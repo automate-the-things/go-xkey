@@ -75,6 +75,9 @@ func newPIVGenerateCmd(t *testing.T) *cobra.Command {
 	cmd.Flags().Int("validity-days", 0, "")
 	cmd.Flags().StringP("output", "o", "", "")
 	addBarrierPasswordFlags(cmd) // the software PIV backend's key store
+	// cobra's Execute sets a context; a direct runPivGenerate call needs one,
+	// since xkms.GeneratePIVKey reads the caller's tenant from it.
+	cmd.SetContext(t.Context())
 	return cmd
 }
 
