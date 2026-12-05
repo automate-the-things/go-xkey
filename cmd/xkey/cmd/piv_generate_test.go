@@ -15,11 +15,16 @@ package cmd
 
 import (
 	"bytes"
+	"context"
+	"crypto/x509"
+	"encoding/pem"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
 func TestRunPivGenerate_EmptyPKCS11SOPINFromStdinIsRefused(t *testing.T) {
@@ -47,4 +52,39 @@ func TestRunPivGenerate_UnknownBackendIsRejected(t *testing.T) {
 	require.ErrorIs(t, err, ErrPIVStorageCreationFailed)
 	require.ErrorIs(t, err, ErrPIVInvalidBackend)
 	require.Empty(t, out.String())
+}
+
+// TestRunPivGenerate_RunsUnderTheCommandContext runs the command the way
+// cobra's Execute does, with a context on the command: runPivGenerate hands
+// that context to xkms, which reads the caller tenant from it, and has no
+// fallback of its own.
+func TestRunPivGenerate_RunsUnderTheCommandContext(t *testing.T) {
+	withFilePIVStorage(t)
+
+	// callerTenant maps a context without identity, context.Background()
+	// included, to the system tenant. Only a non-system tenant on the
+	// command's context tells the command context from a background one.
+	const tenant = "acme"
+	gen := newPIVGenerateCmd(t)
+	gen.SetContext(auth.WithIdentity(context.Background(), &auth.Identity{Subject: "alice", TenantID: tenant}))
+	var out bytes.Buffer
+	gen.SetOut(&out)
+
+	slot := string(xkms.PIVSlotAuthentication)
+	require.NoError(t, runPivGenerate(gen, []string{slot}))
+	require.NotEmpty(t, out.String())
+
+	resp, err := xkms.GetPIVCertificate(gen.Context(), &transport.GetPIVCertificateRequest{
+		Backend: string(PIVBackendSoftware),
+		Slot:    slot,
+		Format:  "pem",
+	})
+	require.NoError(t, err)
+	block, _ := pem.Decode(resp.Certificate)
+	require.NotNil(t, block, "the stored slot certificate is PEM")
+	cert, err := x509.ParseCertificate(block.Bytes)
+	require.NoError(t, err)
+	require.NotEmpty(t, cert.Subject.OrganizationalUnit)
+	require.Equal(t, tenant, cert.Subject.OrganizationalUnit[0],
+		"the certificate carries the tenant from the command's context")
 }
