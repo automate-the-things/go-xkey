@@ -7,14 +7,20 @@
 
 The phone backend is configured in the `backends.phone` section of the xkmsd
 YAML configuration file. xkmsd only logs the configured transport at start-up
-(`initPhoneBackend`, `pkg/server/backend_phone.go:32`); the backend is
+(`initPhoneBackend`, `pkg/server/backend_phone.go:40`); the backend is
 registered when the embedder that owns the phone connection supplies a
-`Sender` (`RegisterPhoneBackend`, `pkg/server/backend_phone.go:58`). Nothing
-in this repository calls `RegisterPhoneBackend`.
+`Sender` (`RegisterPhoneBackend`, `pkg/server/backend_phone.go:82`). Nothing
+in this repository calls `RegisterPhoneBackend`. Registration, and every
+request the backend later sends to the phone, is refused unless the go-xkms
+device registry holds an active record named by `tenant` and `device_id`
+whose identity key is the phone's Noise static key
+([device-registry](../../../../docs/device-registry/architecture.md#the-verifier));
+until row device-share-policy adds its verbs, only an embedder that writes the
+record through `devicereg.Registry.Pair` can register a phone backend.
 
 ## xkmsd Configuration
 
-`PhoneConfig` (`pkg/config/config.go:1267`):
+`PhoneConfig` (`pkg/config/config.go:1313`):
 
 ```yaml
 backends:
@@ -24,6 +30,8 @@ backends:
     device_address: "AA:BB:CC:DD:EE:FF"   # BLE MAC, or host:port for tcp
     noise_static_key: "<secret reference>" # this host's Noise static private key
     phone_static_key: "<hex>"         # the paired phone's Noise static public key
+    tenant: "<tenant>"                # tenant whose device registry holds the phone
+    device_id: "<device id>"          # the phone's record ID in that tenant
     request_timeout: "30s"            # per-operation timeout; 0 = 30s default
     config_path: ""                   # declared, not read by xkmsd
 ```

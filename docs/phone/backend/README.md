@@ -79,7 +79,7 @@ Phone uses laptop keys (remote.* methods):
 ### Configuration
 
 The xkmsd `backends.phone` section maps to `PhoneConfig`
-(`pkg/config/config.go:1267`); see [configuration.md](configuration.md):
+(`pkg/config/config.go:1313`); see [configuration.md](configuration.md):
 
 ```yaml
 backends:
@@ -89,6 +89,8 @@ backends:
     device_address: "AA:BB:CC:DD:EE:FF"
     noise_static_key: "<secret reference>"
     phone_static_key: "<hex public key of the paired phone>"
+    tenant: "<tenant>"             # device registry tenant of the phone's record
+    device_id: "<device id>"       # the phone's record ID in that tenant
     request_timeout: 30s
 ```
 
