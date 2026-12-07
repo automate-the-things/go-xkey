@@ -32,8 +32,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-enclave"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
 
 // testSRKUserPIN is a test-local literal; no real PIN is ever written.
@@ -321,6 +323,93 @@ func TestFIDO2TPM2BackendCloseClosesTPM(t *testing.T) {
 	assert.Equal(t, 1, closes, "Close closes the TPM the backend opened")
 	require.NoError(t, backend.Close())
 	assert.Equal(t, 1, closes, "a second Close does not close the TPM again")
+}
+
+// TestFIDO2TPM2BackendCloseDestroysSRKPassword proves the Platform SRK
+// password copy the backend sets on the SRK attributes is destroyed by
+// Close: it is unreadable afterwards and the process allocator's locked
+// bytes return to their level before the backend was created.
+func TestFIDO2TPM2BackendCloseDestroysSRKPassword(t *testing.T) {
+	sim := installTPMForSRK(t)
+	pinFile := writeSRKPINFile(t, testSRKUserPIN)
+	_, err := runSRKEnroll(t, "", "--pin-file", pinFile)
+	require.NoError(t, err)
+
+	openFreshSRKTPM(t, sim)
+	savedOpenForDevice := openTPMForDevice
+	t.Cleanup(func() { openTPMForDevice = savedOpenForDevice })
+	openTPMForDevice = func(string) (xkms.TrustedPlatformModule, error) {
+		return newSharedTPM(t, sim.tpm), nil
+	}
+	setViperForTest(t, "fido2.pin_file", pinFile)
+	setViperForTest(t, "fido2.pin_stdin", false)
+
+	alloc, err := enclave.ProcessAllocator()
+	require.NoError(t, err)
+	lockedBefore := alloc.InUse()
+
+	cfg := &FIDO2Config{TPMDevice: ""}
+	cfg.PlatformSRKPIN, cfg.PlatformSRKPINErr = resolveFIDO2PlatformSRKPIN()
+	backend, err := createFIDO2TPM2KeyBackend(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	require.NoError(t, err)
+
+	owned, ok := backend.(*ownedTPM2KeyBackend)
+	require.True(t, ok, "the tpm2 backend is an ownedTPM2KeyBackend")
+	password := owned.srkPassword
+	require.NotNil(t, password, "the backend owns the SRK password it set")
+	pin := password.Bytes()
+	require.Equal(t, testSRKUserPIN, string(pin))
+	secure.Wipe(pin)
+	assert.Greater(t, alloc.InUse(), lockedBefore, "the SRK password is held in locked memory while the backend is open")
+
+	require.NoError(t, backend.Close())
+	assert.Nil(t, password.Bytes(), "Close destroys the SRK password")
+	assert.Nil(t, owned.srkPassword)
+	assert.Equal(t, lockedBefore, alloc.InUse(), "Close releases every locked byte the backend allocated")
+}
+
+// TestFIDO2TPM2BackendFailureDestroysSRKPassword: when the TPM2 backend
+// constructor fails after the Platform SRK PIN was loaded into locked
+// memory, createFIDO2TPM2KeyBackend destroys that password copy, so the
+// process allocator's locked bytes return to their level before the call.
+func TestFIDO2TPM2BackendFailureDestroysSRKPassword(t *testing.T) {
+	sim := installTPMForSRK(t)
+	pinFile := writeSRKPINFile(t, testSRKUserPIN)
+	_, err := runSRKEnroll(t, "", "--pin-file", pinFile)
+	require.NoError(t, err)
+
+	openFreshSRKTPM(t, sim)
+	savedOpenForDevice := openTPMForDevice
+	t.Cleanup(func() { openTPMForDevice = savedOpenForDevice })
+	openTPMForDevice = func(string) (xkms.TrustedPlatformModule, error) {
+		return newSharedTPM(t, sim.tpm), nil
+	}
+	setViperForTest(t, "fido2.pin_file", pinFile)
+	setViperForTest(t, "fido2.pin_stdin", false)
+
+	alloc, err := enclave.ProcessAllocator()
+	require.NoError(t, err)
+	lockedBefore := alloc.InUse()
+
+	errConstruct := errors.New("tpm2 backend construction failed")
+	savedNewBackend := newFIDO2TPM2Backend
+	t.Cleanup(func() { newFIDO2TPM2Backend = savedNewBackend })
+	reached := false
+	newFIDO2TPM2Backend = func(*xkms.TPM2BackendExternalConfig) (*xkms.TPM2Backend, error) {
+		reached = true
+		assert.Greater(t, alloc.InUse(), lockedBefore, "the SRK password is in locked memory when the backend is constructed")
+		return nil, errConstruct
+	}
+
+	cfg := &FIDO2Config{TPMDevice: ""}
+	cfg.PlatformSRKPIN, cfg.PlatformSRKPINErr = resolveFIDO2PlatformSRKPIN()
+	backend, err := createFIDO2TPM2KeyBackend(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	require.ErrorIs(t, err, errConstruct)
+	require.ErrorIs(t, err, ErrFIDO2TPMBackendCreationFailed)
+	assert.Nil(t, backend)
+	require.True(t, reached, "the constructor runs after the PIN was loaded")
+	assert.NotContains(t, err.Error(), testSRKUserPIN)
+	assert.Equal(t, lockedBefore, alloc.InUse(), "a failed construction releases every locked byte the SRK password held")
 }
 
 // TestTPMSRKEnrollFreshOpenIdempotent: enrolling again from a fresh open of

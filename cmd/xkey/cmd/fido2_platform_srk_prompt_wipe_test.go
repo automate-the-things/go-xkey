@@ -66,7 +66,8 @@ func TestFIDO2PlatformSRKPromptedPINIsWipedOnEveryPath(t *testing.T) {
 			promptFIDO2PlatformSRKPIN = func() ([]byte, error) { return prompted, nil }
 
 			pks := &fakeSRKKeyStore{verifyErr: tc.verify}
-			err := loadFIDO2PlatformSRKAuth(&FIDO2Config{}, func() (xkms.PlatformKeyStorer, error) { return tc.attach(pks) })
+			password, err := loadFIDO2PlatformSRKAuth(&FIDO2Config{}, func() (xkms.PlatformKeyStorer, error) { return tc.attach(pks) })
+			t.Cleanup(func() { clearFIDO2SRKPassword(password) })
 			if len(tc.wantErr) == 0 {
 				require.NoError(t, err)
 			}
