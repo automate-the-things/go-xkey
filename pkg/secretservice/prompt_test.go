@@ -99,6 +99,42 @@ func TestPrompt_WrongCredentialsDismisses(t *testing.T) {
 	assert.True(t, barrier.IsSealed(), "a wrong password must never unseal the barrier")
 }
 
+// TestPrompt_EmptyCredentialsDoNotPanic pins that an UnlockFunc returning
+// empty (hardware-factor) credentials, whose Secret is nil, completes the
+// prompt and audits the unseal instead of panicking on the wipe.
+func TestPrompt_EmptyCredentialsDoNotPanic(t *testing.T) {
+	barrier := newTestBarrier(t)
+	d := newBusDaemonWithBarrier(t, newMemoryStore(), barrier).Daemon
+	require.NoError(t, barrier.Seal())
+
+	auditLog := &recordingAudit{}
+	d.SetAuditLogger(auditLog)
+
+	d.SetUnlockFunc(func(context.Context) (xkms.SealCredentials, error) {
+		return xkms.SealCredentials{}, nil
+	})
+
+	collectionPath := d.mapper.CollectionPathFromFolder("")
+	_, promptPath, dbusErr := d.Unlock([]dbus.ObjectPath{collectionPath})
+	require.Nil(t, dbusErr)
+
+	p := &promptObject{daemon: d, path: promptPath}
+	require.NotPanics(t, func() { _ = p.Prompt("") })
+
+	d.promptsMu.Lock()
+	_, stillPending := d.prompts[promptPath]
+	d.promptsMu.Unlock()
+	assert.False(t, stillPending, "the prompt must complete when the credentials are empty")
+
+	var sawUnlockEvent bool
+	for _, e := range auditLog.recorded() {
+		if e.Operation == "secretservice_unlock" {
+			sawUnlockEvent = true
+		}
+	}
+	assert.True(t, sawUnlockEvent, "an unseal with empty credentials must be audited")
+}
+
 func TestPrompt_Dismiss(t *testing.T) {
 	barrier := newTestBarrier(t)
 	d := newBusDaemonWithBarrier(t, newMemoryStore(), barrier).Daemon
