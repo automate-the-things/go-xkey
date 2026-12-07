@@ -8,8 +8,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
 )
 
 // c704cOSStore stands in for the operating system's certificate store.
@@ -38,6 +38,10 @@ func (s *c704cOSStore) Remove(label string) error {
 func (s *c704cOSStore) IsInstalled(label string) (bool, error) {
 	_, ok := s.installed[label]
 	return ok, nil
+}
+
+func (s *c704cOSStore) InstalledCertificate(label string) (*x509.Certificate, error) {
+	return s.installed[label], nil
 }
 
 func (s *c704cOSStore) RefreshSystemStore() error { return nil }
@@ -135,9 +139,12 @@ func TestC704cTrustUninstall_OSStoreFailures(t *testing.T) {
 		"remove": {removeErr: truststore.ErrRemoveFailed},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, fp, _ := c704cTrustedCA(t)
+			cert, fp, _ := c704cTrustedCA(t)
 			osStore := c704cOS(t, tt.openErr)
 			osStore.removeErr = tt.removeErr
+			// Remove is reached only for an installed entry that holds
+			// the named certificate.
+			osStore.installed[osTrustLabel(fp)] = cert
 
 			cmd, out := trustTestCmd(t)
 			err := runTrustUninstall(cmd, []string{fp})

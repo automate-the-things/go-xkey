@@ -15,6 +15,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -22,6 +23,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"math/big"
@@ -30,11 +32,13 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
+	sdkembedded "github.com/jeremyhahn/go-xkms/sdk/go/transport/embedded"
+	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
 	"github.com/jeremyhahn/go-xkms/xkey/pkg/xhome"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -1855,4 +1859,136 @@ func TestRunTrustAdd_ReportsMixedAddedAndSkipped(t *testing.T) {
 
 	assert.Contains(t, secondOut.String(), "Certificates added: 1")
 	assert.Contains(t, secondOut.String(), "Certificates skipped (already present): 1")
+}
+
+// TestTrustStandalone_AddListUsesEmbeddedService checks that, with no xkmsd
+// endpoint, trust add and trust list reach the local FileStore through the
+// sdk/go embedded transport's TrustRootService, not a second code path.
+func TestTrustStandalone_AddListUsesEmbeddedService(t *testing.T) {
+	isolateXKMSdEndpoint(t)
+	isolateLocalTrustStore(t, "standalone existing root")
+
+	opened := 0
+	previous := openLocalTrustRoots
+	openLocalTrustRoots = func(ctx context.Context) (trustRootClient, error) {
+		client, err := previous(ctx)
+		if err == nil {
+			opened++
+			local, ok := client.(*localTrustRoots)
+			require.True(t, ok, "standalone client is %T, want *localTrustRoots", client)
+			require.NotNil(t, local.Transport)
+			require.IsType(t, &sdkembedded.Transport{}, local.Transport)
+		}
+		return client, err
+	}
+	t.Cleanup(func() { openLocalTrustRoots = previous })
+
+	pemFile, fingerprint := writeTrustPEMFile(t, "standalone added root")
+	var addBuf bytes.Buffer
+	addCmd := &cobra.Command{}
+	addCmd.SetOut(&addBuf)
+	addCmd.Flags().String("purpose", "", "")
+	addCmd.Flags().String("source", "", "")
+	require.NoError(t, runTrustAdd(addCmd, []string{pemFile}))
+	require.Contains(t, addBuf.String(), "Certificates added: 1")
+
+	var listBuf bytes.Buffer
+	listCmd := &cobra.Command{}
+	listCmd.SetOut(&listBuf)
+	require.NoError(t, runTrustList(listCmd, nil))
+	require.Contains(t, listBuf.String(), "standalone added root")
+	require.Contains(t, listBuf.String(), "standalone existing root")
+	require.Contains(t, listBuf.String(), fingerprint[:16])
+
+	require.Equal(t, 2, opened, "add and list must each open the embedded service")
+}
+
+// TestTrustList_FullFingerprintShowRoundTrip checks that trust list prints
+// each root's full 64-hex fingerprint and that trust show accepts the value
+// list printed.
+func TestTrustList_FullFingerprintShowRoundTrip(t *testing.T) {
+	isolateXKMSdEndpoint(t)
+	isolateLocalTrustStore(t, "listed root")
+
+	var listBuf bytes.Buffer
+	listCmd := &cobra.Command{}
+	listCmd.SetOut(&listBuf)
+	require.NoError(t, runTrustList(listCmd, nil))
+
+	var listed string
+	for _, field := range strings.Fields(listBuf.String()) {
+		if len(field) == 64 {
+			if _, err := hex.DecodeString(field); err == nil {
+				listed = field
+			}
+		}
+	}
+	require.NotEmpty(t, listed, "trust list printed no full fingerprint:\n%s", listBuf.String())
+	require.NotContains(t, listBuf.String(), "...")
+
+	var showBuf bytes.Buffer
+	showCmd := &cobra.Command{}
+	showCmd.SetOut(&showBuf)
+	require.NoError(t, runTrustShow(showCmd, []string{listed}))
+	require.Contains(t, showBuf.String(), "Fingerprint:    "+listed)
+}
+
+// TestTrustUninstall_VerifiesFullFingerprint checks that trust uninstall
+// takes only an installed root's full fingerprint: a truncated or a wrong
+// one is refused, in server and in standalone mode, and the OS store entry
+// stays.
+func TestTrustUninstall_VerifiesFullFingerprint(t *testing.T) {
+	wrong := strings.Repeat("ab", 32)
+
+	t.Run("server", func(t *testing.T) {
+		fake := c704cOS(t, nil)
+		fingerprint := startTrustXKMSd(t)
+		require.NoError(t, runTrustInstall(&cobra.Command{}, []string{fingerprint}))
+		require.Len(t, fake.installed, 1)
+
+		for _, arg := range []string{fingerprint[:16], wrong, wrongSuffix(t, fingerprint)} {
+			cmd := &cobra.Command{}
+			cmd.SetOut(&bytes.Buffer{})
+			require.Error(t, runTrustUninstall(cmd, []string{arg}), "uninstall %q", arg)
+			require.Len(t, fake.installed, 1, "uninstall %q removed the OS entry", arg)
+		}
+	})
+
+	t.Run("standalone", func(t *testing.T) {
+		isolateXKMSdEndpoint(t)
+		isolateLocalTrustStore(t, "uninstall verify root")
+		fake := c704cOS(t, nil)
+
+		var listBuf bytes.Buffer
+		listCmd := &cobra.Command{}
+		listCmd.SetOut(&listBuf)
+		require.NoError(t, runTrustList(listCmd, nil))
+		var fingerprint string
+		for _, field := range strings.Fields(listBuf.String()) {
+			if len(field) == 64 {
+				fingerprint = field
+			}
+		}
+		require.NotEmpty(t, fingerprint)
+		require.NoError(t, runTrustInstall(&cobra.Command{}, []string{fingerprint}))
+		require.Len(t, fake.installed, 1)
+
+		for _, arg := range []string{fingerprint[:16], wrong, wrongSuffix(t, fingerprint)} {
+			cmd := &cobra.Command{}
+			cmd.SetOut(&bytes.Buffer{})
+			require.Error(t, runTrustUninstall(cmd, []string{arg}), "uninstall %q", arg)
+			require.Len(t, fake.installed, 1, "uninstall %q removed the OS entry", arg)
+		}
+	})
+}
+
+// wrongSuffix keeps the first 16 hex digits of fingerprint, which name the
+// OS store entry, and replaces the other 48.
+func wrongSuffix(t *testing.T, fingerprint string) string {
+	t.Helper()
+	suffix := strings.Repeat("0", 48)
+	if fingerprint[16:] == suffix {
+		suffix = strings.Repeat("1", 48)
+	}
+	return fingerprint[:16] + suffix
 }
