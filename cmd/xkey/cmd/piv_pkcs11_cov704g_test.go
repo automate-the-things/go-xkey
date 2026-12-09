@@ -87,7 +87,9 @@ func TestEnsurePKCS11Backend_RefusesAMissingLibrary(t *testing.T) {
 	cfg := pkcs11PIVConfig(t, "xkey-piv-no-lib")
 	cfg.PKCS11Library = filepath.Join(t.TempDir(), "missing.so")
 
-	require.ErrorIs(t, ensurePKCS11Backend(cfg, discardLogger()), xkms.ServiceErrBackendNotFound)
+	// The backend registry refuses the default backend with the cause its
+	// factory gave: the library path that does not exist.
+	require.ErrorIs(t, ensurePKCS11Backend(cfg, discardLogger()), pkcs11backend.ErrLibraryNotFound)
 }
 
 // TestEnsurePKCS11Backend_RequiresThePIVManager proves that a token login

@@ -23,6 +23,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/xkey/pkg/audit"
@@ -131,7 +132,9 @@ type PhoneStatusProvider interface {
 // The admin panel is hidden by default and only accessible to users with
 // appropriate system privileges.
 type AdminService struct {
-	ctx              context.Context
+	// ctx is the context audit reads decide with (the identity bound to it).
+	// Held atomically: SetContext may run while a read is in flight.
+	ctx              atomic.Pointer[context.Context]
 	counters         []KeyCounter
 	connInfoFn       func() *ConnectionInfo
 	remoteBackendsFn RemoteBackendListFunc
@@ -145,7 +148,9 @@ type AdminService struct {
 	configUpdateFunc func(backendID string) error
 	pivRegisterFn    func(backendID, category string)
 	keyLister        BackendKeyLister
-	authorizer       xkmssdk.QRDBAuthorizer
+	// authorizer decides audit:read; nil refuses every read. Held
+	// atomically: SetAuthorizer may run while a read is in flight.
+	authorizer atomic.Pointer[xkmssdk.QRDBAuthorizer]
 }
 
 // NewAdminService creates a new AdminService. The cloud connection tester is
@@ -217,23 +222,50 @@ func (s *AdminService) totalKeyCount() int {
 
 // SetContext is called by the Wails startup lifecycle hook.
 func (s *AdminService) SetContext(ctx context.Context) {
-	s.ctx = ctx
+	s.ctx.Store(&ctx)
+}
+
+// loadContext returns the context set by SetContext, or nil.
+func (s *AdminService) loadContext() context.Context {
+	if p := s.ctx.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+
+// loadAuthorizer returns the authorizer set by SetAuthorizer, or nil.
+func (s *AdminService) loadAuthorizer() xkmssdk.QRDBAuthorizer {
+	if p := s.authorizer.Load(); p != nil {
+		return *p
+	}
+	return nil
 }
 
 // SetAuthorizer sets the go-qrdb authorizer that decides audit reads. Without
 // one every audit read is refused: xkey keeps no local authorizer.
 func (s *AdminService) SetAuthorizer(authorizer xkmssdk.QRDBAuthorizer) {
-	s.authorizer = authorizer
+	if authorizer == nil {
+		s.authorizer.Store(nil)
+		return
+	}
+	s.authorizer.Store(&authorizer)
 }
 
 // authorizeAuditRead asks the go-qrdb authorizer whether the identity bound
 // to the service context holds audit:read. A missing authorizer, a missing
 // identity and a denial are all refusals.
 func (s *AdminService) authorizeAuditRead() error {
-	if s.authorizer == nil {
+	return checkAuditRead(s.loadContext(), s.loadAuthorizer())
+}
+
+// checkAuditRead is the one audit-read decision of every audit-read surface
+// (AdminService and AuditService): the go-qrdb authorizer decides whether
+// the identity bound to ctx holds audit:read. A missing authorizer, a missing
+// identity or a denial refuses with *AuditReadDeniedError.
+func checkAuditRead(ctx context.Context, authorizer xkmssdk.QRDBAuthorizer) error {
+	if authorizer == nil {
 		return &AuditReadDeniedError{Reason: "no authorizer"}
 	}
-	ctx := s.ctx
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -242,7 +274,7 @@ func (s *AdminService) authorizeAuditRead() error {
 		return &AuditReadDeniedError{Reason: "no identity"}
 	}
 	perm := xkmssdk.QRDBPermissionAuditRead
-	if err := s.authorizer.Authorize(ctx, identity,
+	if err := authorizer.Authorize(ctx, identity,
 		xkmssdk.QRDBPermissionResource(perm), xkmssdk.QRDBPermissionAction(perm)); err != nil {
 		return &AuditReadDeniedError{Reason: "denied", Err: err}
 	}
@@ -837,7 +869,8 @@ func (s *AdminService) GetAuditLogs(filter *AuditFilter) ([]AuditEntry, error) {
 	}
 	// Delegate to shared audit query logic.
 	auditSvc := NewAuditService(s.auditStore)
-	auditSvc.SetContext(s.ctx)
+	auditSvc.SetContext(s.loadContext())
+	auditSvc.SetAuthorizer(s.loadAuthorizer())
 	return auditSvc.GetEntries(filter)
 }
 
@@ -937,7 +970,8 @@ func (s *AdminService) ExportAuditLogs(format string) ([]byte, error) {
 	}
 
 	auditSvc := NewAuditService(s.auditStore)
-	auditSvc.SetContext(s.ctx)
+	auditSvc.SetContext(s.loadContext())
+	auditSvc.SetAuthorizer(s.loadAuthorizer())
 
 	entries, err := auditSvc.GetEntries(nil)
 	if err != nil {
@@ -1120,7 +1154,7 @@ func (s *AdminService) testCloudConnection(provider CloudProvider, config map[st
 		}
 	}
 
-	if err := s.cloudTester.TestConnection(s.ctx, provider, config); err != nil {
+	if err := s.cloudTester.TestConnection(s.loadContext(), provider, config); err != nil {
 		// Redact before the error reaches either the log or the GUI: a
 		// provider may echo the credential it rejected back in its message.
 		detail := redactCloudSecrets(err.Error(), config)

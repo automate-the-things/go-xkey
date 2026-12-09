@@ -1,0 +1,474 @@
+package audit
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+)
+
+// ErrNilBarrierBackend is returned by OpenBarrierSink without a backend.
+var ErrNilBarrierBackend = errors.New("audit: nil barrier backend")
+
+// ErrChainUnsupported is returned by QRDBStore.VerifyChain while its sink
+// keeps no hash chain (the start-up ring buffer, or no barrier).
+var ErrChainUnsupported = errors.New("audit: the current sink keeps no hash chain")
+
+// ChainBrokenError reports the first persisted record whose link to its
+// predecessor does not hold.
+type ChainBrokenError struct {
+	Key    string
+	Reason string
+}
+
+func (e *ChainBrokenError) Error() string {
+	return fmt.Sprintf("audit: hash chain broken at record %s: %s", e.Key, e.Reason)
+}
+
+// BarrierSink is xkey's go-qrdb audit sink while the barrier is unsealed.
+// Every record is persisted through the barrier-encrypted storage backend,
+// so no audit field reaches the disk in plaintext, and an in-process go-qrdb
+// ring buffer answers queries. Each persisted record carries in PrevHash the
+// SHA-256 digest of the previous record's plaintext encoding: the stored set
+// is a hash chain over the plaintext records, which VerifyChain walks.
+//
+// The backend is not owned: the barrier service closes it.
+type BarrierSink struct {
+	mu      sync.Mutex
+	backend xkms.StorageBackend
+	ring    xkms.QRDBNodeAuditLogger
+	seq     uint64
+	head    string
+	lock    *writerLock
+	// cpPending is set when the checkpoint of the last record failed to
+	// persist; the next Emit seals it before appending, so the checkpoint
+	// is never more than one record behind the chain.
+	cpPending bool
+	// pendingRaw holds the bytes of a record whose Put returned an error;
+	// no append runs until record seq+1 is reconciled against it.
+	pendingRaw []byte
+	pendingEv  xkms.QRDBNodeAuditEvent
+	closed     bool
+}
+
+// ErrAuditWriterLocked is returned by OpenBarrierSink when another sink,
+// in this process or another one, holds the audit writer lock: two writers
+// on one chain would both append at the same sequence number.
+var ErrAuditWriterLocked = errors.New("audit: another audit writer holds the barrier audit chain")
+
+// ErrBarrierSinkClosed is returned by Emit after Close.
+var ErrBarrierSinkClosed = errors.New("audit: barrier audit sink is closed")
+
+// legacySourceAttr names the attribute a migrated legacy record carries:
+// its BackendStore key, so an interrupted migration resumes without
+// appending a record twice.
+const legacySourceAttr = "legacy_source"
+
+// BarrierSinkOption configures OpenBarrierSink.
+type BarrierSinkOption func(*barrierSinkOptions)
+
+type barrierSinkOptions struct {
+	lockPath string
+}
+
+// WithWriterLock makes the sink hold an exclusive lock on path for its
+// lifetime, so a second sink over the same chain (a second xkey process on
+// the same data dir) fails to open with ErrAuditWriterLocked instead of
+// overwriting records.
+func WithWriterLock(path string) BarrierSinkOption {
+	return func(o *barrierSinkOptions) { o.lockPath = path }
+}
+
+// OpenBarrierSink opens the sink over backend (a prefix of the barrier
+// backend), verifies the records already stored there, loads them into a
+// ring buffer of ringCapacity events and migrates any legacy BackendStore
+// records. With WithWriterLock the sink is the chain's only writer until
+// Close.
+func OpenBarrierSink(ctx context.Context, backend xkms.StorageBackend, ringCapacity int, opts ...BarrierSinkOption) (*BarrierSink, error) {
+	if backend == nil {
+		return nil, ErrNilBarrierBackend
+	}
+	var o barrierSinkOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	s := &BarrierSink{backend: backend}
+	if o.lockPath != "" {
+		l, err := acquireWriterLock(o.lockPath)
+		if err != nil {
+			return nil, err
+		}
+		s.lock = l
+	}
+	s.ring = xkms.NewQRDBAuditRingBuffer(ringCapacity)
+	migrated := map[string]bool{}
+	seq, head, err := s.walk(ctx, func(ev xkms.QRDBNodeAuditEvent) error {
+		if src, ok := ev.Attributes[legacySourceAttr].(string); ok {
+			migrated[src] = true
+		}
+		return s.ring.Emit(ctx, ev)
+	})
+	if err != nil {
+		_ = s.Close()
+		return nil, err
+	}
+	s.seq, s.head = seq, head
+	if err := s.checkCheckpoint(ctx, true); err != nil {
+		_ = s.Close()
+		return nil, err
+	}
+	if err := s.migrateLegacy(ctx, migrated); err != nil {
+		_ = s.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// legacyRecord is one Entry the removed BackendStore persisted at
+// audit/<unix_nano>-<seq>.json in the same barrier backend.
+type legacyRecord struct {
+	key   string
+	nano  uint64
+	seq   uint64
+	entry Entry
+}
+
+// parseLegacyKey reports whether key (prefix stripped) is a BackendStore
+// record key, <unix_nano>-<seq>.json, and returns its two numbers.
+func parseLegacyKey(key string) (nano, seq uint64, ok bool) {
+	name := key[strings.LastIndex(key, "/")+1:]
+	base, found := strings.CutSuffix(name, ".json")
+	if !found {
+		return 0, 0, false
+	}
+	left, right, found := strings.Cut(base, "-")
+	if !found {
+		return 0, 0, false
+	}
+	nano, errN := strconv.ParseUint(left, 10, 64)
+	seq, errS := strconv.ParseUint(right, 10, 64)
+	if errN != nil || errS != nil {
+		return 0, 0, false
+	}
+	return nano, seq, true
+}
+
+// migrateLegacy appends every record the removed BackendStore left in the
+// backend to the hash chain, oldest first, then deletes the legacy keys, so
+// an upgraded installation keeps its audit trail. Each migrated record
+// carries its legacy key (legacySourceAttr); a key already in the chain
+// (migrated, the set walk collected) is not appended again, so a migration
+// interrupted by a write or delete failure resumes on the next open without
+// duplicating events. A legacy record that does not decode fails the open:
+// it is never dropped silently.
+func (s *BarrierSink) migrateLegacy(ctx context.Context, migrated map[string]bool) error {
+	keys, err := s.backend.List(ctx, "")
+	if err != nil {
+		return fmt.Errorf("audit: list legacy records: %w", err)
+	}
+	var legacy []legacyRecord
+	for _, key := range keys {
+		nano, seq, ok := parseLegacyKey(key)
+		if !ok {
+			continue
+		}
+		raw, err := s.backend.Get(ctx, key)
+		if err != nil {
+			return fmt.Errorf("audit: read legacy record %s: %w", key, err)
+		}
+		var e Entry
+		if err := json.Unmarshal(raw, &e); err != nil {
+			return fmt.Errorf("audit: decode legacy record %s: %w", key, err)
+		}
+		legacy = append(legacy, legacyRecord{key: key, nano: nano, seq: seq, entry: e})
+	}
+	sort.Slice(legacy, func(i, j int) bool {
+		if legacy[i].nano != legacy[j].nano {
+			return legacy[i].nano < legacy[j].nano
+		}
+		return legacy[i].seq < legacy[j].seq
+	})
+	for _, rec := range legacy {
+		if migrated[rec.key] {
+			continue
+		}
+		ev := entryToQRDBEvent(rec.entry)
+		attrs := make(map[string]any, len(ev.Attributes)+1)
+		for k, v := range ev.Attributes {
+			attrs[k] = v
+		}
+		attrs[legacySourceAttr] = rec.key
+		ev.Attributes = attrs
+		if err := s.Emit(ctx, ev); err != nil {
+			return fmt.Errorf("audit: migrate legacy record %s: %w", rec.key, err)
+		}
+	}
+	for _, rec := range legacy {
+		if err := s.backend.Delete(ctx, rec.key); err != nil {
+			return fmt.Errorf("audit: delete migrated legacy record %s: %w", rec.key, err)
+		}
+	}
+	return nil
+}
+
+// Emit links ev to the chain, persists it through the barrier and holds it
+// in the ring. A nil return means the sealed record is stored.
+func (s *BarrierSink) Emit(ctx context.Context, ev xkms.QRDBNodeAuditEvent) error {
+	if ev.Timestamp.IsZero() {
+		ev.Timestamp = time.Now().UTC()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return ErrBarrierSinkClosed
+	}
+	if s.pendingRaw != nil {
+		if err := s.reconcilePending(ctx); err != nil {
+			return err
+		}
+	}
+	if s.cpPending {
+		// Seal the outstanding checkpoint first: appending past it would
+		// leave the checkpoint two records behind, which a reopen refuses.
+		if err := s.writeCheckpoint(ctx); err != nil {
+			return fmt.Errorf("audit: append refused until the outstanding checkpoint persists: %w", err)
+		}
+		s.cpPending = false
+	}
+	ev.PrevHash = s.head
+	raw, err := json.Marshal(ev)
+	if err != nil {
+		return fmt.Errorf("audit: encode event: %w", err)
+	}
+	if err := s.backend.Put(ctx, recordKey(s.seq+1), raw); err != nil {
+		// The record may be stored despite the error; the next Emit reconciles it first.
+		s.pendingRaw, s.pendingEv = raw, ev
+		return fmt.Errorf("audit: persist event through the barrier: %w", err)
+	}
+	s.seq++
+	s.head = digest(raw)
+	if err := s.writeCheckpoint(ctx); err != nil {
+		s.cpPending = true
+		// The record is durable, so it stays queryable while the checkpoint is outstanding.
+		return errors.Join(err, s.ring.Emit(ctx, ev))
+	}
+	return s.ring.Emit(ctx, ev)
+}
+
+// reconcilePending resolves a record Put that returned an error: an absent
+// record frees its sequence, a record equal to the written bytes is adopted
+// into the chain, and any other record refuses appends. Callers hold s.mu.
+func (s *BarrierSink) reconcilePending(ctx context.Context) error {
+	key := recordKey(s.seq + 1)
+	exists, err := s.backend.Exists(ctx, key)
+	if err != nil {
+		return fmt.Errorf("audit: append refused until record %s is reconciled: %w", key, err)
+	}
+	if !exists {
+		s.pendingRaw, s.pendingEv = nil, xkms.QRDBNodeAuditEvent{}
+		return nil
+	}
+	raw, err := s.backend.Get(ctx, key)
+	if err != nil {
+		return fmt.Errorf("audit: append refused until record %s is reconciled: %w", key, err)
+	}
+	if !bytes.Equal(raw, s.pendingRaw) {
+		return &ChainBrokenError{Key: key, Reason: "record stored by a failed write does not match the write"}
+	}
+	ev := s.pendingEv
+	s.pendingRaw, s.pendingEv = nil, xkms.QRDBNodeAuditEvent{}
+	s.seq++
+	s.head = digest(raw)
+	// The adopted record has no checkpoint yet; the caller seals it before appending.
+	s.cpPending = true
+	if err := s.ring.Emit(ctx, ev); err != nil {
+		return fmt.Errorf("audit: load adopted record %s: %w", key, err)
+	}
+	return nil
+}
+
+// Query answers from the ring buffer.
+func (s *BarrierSink) Query(ctx context.Context, f xkms.QRDBNodeAuditFilter) (*xkms.QRDBNodeAuditPage, error) {
+	return s.ring.Query(ctx, f)
+}
+
+// Close releases the ring buffer and the writer lock; the barrier backend
+// stays open.
+func (s *BarrierSink) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil
+	}
+	s.closed = true
+	var err error
+	if s.ring != nil {
+		err = s.ring.Close()
+	}
+	if s.lock != nil {
+		err = errors.Join(err, s.lock.release())
+		s.lock = nil
+	}
+	return err
+}
+
+// VerifyChain re-reads every persisted record and checks that each one
+// links to its predecessor and that the stored chain ends where this sink
+// last wrote.
+func (s *BarrierSink) VerifyChain(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	seq, head, err := s.walk(ctx, nil)
+	if err != nil {
+		return err
+	}
+	if seq != s.seq || head != s.head {
+		return &ChainBrokenError{Key: recordKey(seq), Reason: "stored chain does not end at the last record written"}
+	}
+	return s.checkCheckpoint(ctx, false)
+}
+
+// eachPersisted visits every event of the persisted chain, oldest first.
+// Unlike Query it does not stop at the in-memory ring's capacity.
+func (s *BarrierSink) eachPersisted(ctx context.Context, fn func(xkms.QRDBNodeAuditEvent)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, _, err := s.walk(ctx, func(ev xkms.QRDBNodeAuditEvent) error {
+		fn(ev)
+		return nil
+	})
+	return err
+}
+
+// checkpointKey holds the chain head (last sequence number and record
+// digest), written through the barrier after every record. The barrier
+// seals it, so it cannot be forged without the barrier key, and it is kept
+// apart from the record sequence: deleting records from the tail while xkey
+// is stopped leaves a checkpoint ahead of the stored chain, and the reopen
+// refuses it.
+const checkpointKey = "checkpoint"
+
+type chainCheckpoint struct {
+	Seq  uint64 `json:"seq"`
+	Head string `json:"head"`
+}
+
+func (s *BarrierSink) writeCheckpoint(ctx context.Context) error {
+	raw, err := json.Marshal(chainCheckpoint{Seq: s.seq, Head: s.head})
+	if err != nil {
+		return fmt.Errorf("audit: encode chain checkpoint: %w", err)
+	}
+	if err := s.backend.Put(ctx, checkpointKey, raw); err != nil {
+		return fmt.Errorf("audit: persist chain checkpoint through the barrier: %w", err)
+	}
+	return nil
+}
+
+// checkCheckpoint compares the stored chain (s.seq, s.head) with the sealed
+// checkpoint. A chain with records needs a checkpoint, and it must name the
+// last record. On open (repair=true) one case is repaired: a crash between
+// a record's write and its checkpoint's leaves the checkpoint exactly one
+// record behind, naming that record's predecessor; the checkpoint is then
+// rewritten. Every other mismatch is a ChainBrokenError.
+func (s *BarrierSink) checkCheckpoint(ctx context.Context, repair bool) error {
+	raw, err := s.backend.Get(ctx, checkpointKey)
+	if err != nil {
+		exists, existsErr := s.backend.Exists(ctx, checkpointKey)
+		if existsErr == nil && !exists {
+			if s.seq == 0 {
+				// A fresh chain: seal a sequence-zero checkpoint before any
+				// append, so a crash between record 1 and its checkpoint is
+				// the one-behind case the repair below handles.
+				return s.writeCheckpoint(ctx)
+			}
+			return &ChainBrokenError{Key: checkpointKey, Reason: "chain checkpoint is missing"}
+		}
+		return fmt.Errorf("audit: read chain checkpoint: %w", err)
+	}
+	var cp chainCheckpoint
+	if err := json.Unmarshal(raw, &cp); err != nil {
+		return &ChainBrokenError{Key: checkpointKey, Reason: "chain checkpoint does not decode"}
+	}
+	if cp.Seq == s.seq && cp.Head == s.head {
+		return nil
+	}
+	if repair && s.seq == cp.Seq+1 {
+		last, err := s.backend.Get(ctx, recordKey(s.seq))
+		if err != nil {
+			return fmt.Errorf("audit: read sealed record %s: %w", recordKey(s.seq), err)
+		}
+		var ev xkms.QRDBNodeAuditEvent
+		if err := json.Unmarshal(last, &ev); err == nil && ev.PrevHash == cp.Head {
+			return s.writeCheckpoint(ctx)
+		}
+	}
+	if cp.Seq > s.seq {
+		return &ChainBrokenError{Key: recordKey(s.seq), Reason: fmt.Sprintf("chain truncated: checkpoint names record %d", cp.Seq)}
+	}
+	return &ChainBrokenError{Key: checkpointKey, Reason: "chain checkpoint does not match the last record"}
+}
+
+// walk reads the persisted records in sequence order, checks each link and
+// hands each event to fn (when set). It returns the last sequence number
+// and digest.
+func (s *BarrierSink) walk(ctx context.Context, fn func(xkms.QRDBNodeAuditEvent) error) (uint64, string, error) {
+	keys, err := s.backend.List(ctx, "")
+	if err != nil {
+		return 0, "", fmt.Errorf("audit: list sealed records: %w", err)
+	}
+	sort.Strings(keys)
+	var (
+		seq  uint64
+		head string
+	)
+	for _, key := range keys {
+		if _, _, legacy := parseLegacyKey(key); legacy {
+			continue // migrated by migrateLegacy on open
+		}
+		if key[strings.LastIndex(key, "/")+1:] == checkpointKey {
+			continue // the chain head, checked by checkCheckpoint
+		}
+		n, err := strconv.ParseUint(key[strings.LastIndex(key, "/")+1:], 10, 64)
+		if err != nil {
+			return 0, "", &ChainBrokenError{Key: key, Reason: "not a record key"}
+		}
+		if n != seq+1 {
+			return 0, "", &ChainBrokenError{Key: key, Reason: fmt.Sprintf("expected record %d", seq+1)}
+		}
+		raw, err := s.backend.Get(ctx, key)
+		if err != nil {
+			return 0, "", fmt.Errorf("audit: read sealed record %s: %w", key, err)
+		}
+		var ev xkms.QRDBNodeAuditEvent
+		if err := json.Unmarshal(raw, &ev); err != nil {
+			return 0, "", &ChainBrokenError{Key: key, Reason: "record does not decode"}
+		}
+		if ev.PrevHash != head {
+			return 0, "", &ChainBrokenError{Key: key, Reason: "previous-record digest does not match"}
+		}
+		if fn != nil {
+			if err := fn(ev); err != nil {
+				return 0, "", fmt.Errorf("audit: load sealed record %s: %w", key, err)
+			}
+		}
+		seq, head = n, digest(raw)
+	}
+	return seq, head, nil
+}
+
+func recordKey(seq uint64) string { return fmt.Sprintf("%020d", seq) }
+
+func digest(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}

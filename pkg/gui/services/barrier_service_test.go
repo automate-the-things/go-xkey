@@ -15,6 +15,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"path/filepath"
 	"testing"
@@ -29,6 +30,65 @@ import (
 func newTestBarrierService(t *testing.T) *BarrierService {
 	t.Helper()
 	return NewBarrierService(t.TempDir(), slog.Default())
+}
+
+// Start-up work runs only on a barrier no store is bound to yet: once a
+// start-up pass has bound stores, a second pass is refused without running
+// its work, and never tears down the barrier those stores hold.
+func TestBarrierService_CompleteAutoUnsealRefusesBoundBarrier(t *testing.T) {
+	svc := newTestBarrierService(t)
+	require.NoError(t, svc.Initialize("bind-test-password", "passphrase"))
+	backend := svc.GetBackend()
+	require.NoError(t, CompleteAutoUnseal(svc, func() error { return nil }))
+
+	ran := false
+	err := CompleteAutoUnseal(svc, func() error {
+		ran = true
+		return errors.New("start failed")
+	})
+	require.ErrorIs(t, err, ErrBarrierAlreadyBound)
+	assert.False(t, ran, "a refused pass must not run its work")
+	assert.True(t, svc.IsUnsealed(), "a refused pass must not seal the barrier")
+	assert.Same(t, backend, svc.GetBackend(), "a refused pass must keep the bound backend")
+}
+
+// The post-unseal hook binds the stores, so start-up work is refused after a
+// hooked Initialize.
+func TestBarrierService_CompleteAutoUnsealRefusesHookBoundBarrier(t *testing.T) {
+	svc := newTestBarrierService(t)
+	svc.SetPostUnsealHook(func() error { return nil })
+	require.NoError(t, svc.Initialize("bind-test-password", "passphrase"))
+
+	err := CompleteAutoUnseal(svc, func() error { return nil })
+	require.ErrorIs(t, err, ErrBarrierAlreadyBound)
+	assert.True(t, svc.IsUnsealed())
+}
+
+// A failed start-up pass on an unbound barrier seals and drops it, as a
+// failed post-unseal hook does, so the next Unseal rebuilds the barrier and
+// the start-up work can run again.
+func TestBarrierService_CompleteAutoUnsealFailureDropsUnboundBarrier(t *testing.T) {
+	svc := newTestBarrierService(t)
+	require.NoError(t, svc.Initialize("bind-test-password", "passphrase"))
+
+	startErr := errors.New("audit store did not start")
+	err := CompleteAutoUnseal(svc, func() error { return startErr })
+	require.ErrorIs(t, err, ErrBarrierPostUnsealFailed)
+	require.ErrorIs(t, err, startErr)
+	assert.Nil(t, svc.GetBarrier(), "a failed pass drops the barrier")
+
+	require.NoError(t, svc.Unseal("bind-test-password", "passphrase"))
+	require.NoError(t, CompleteAutoUnseal(svc, func() error { return nil }))
+}
+
+// Start-up work needs an unsealed barrier.
+func TestBarrierService_CompleteAutoUnsealNeedsUnsealedBarrier(t *testing.T) {
+	svc := newTestBarrierService(t)
+	require.ErrorIs(t, CompleteAutoUnseal(svc, func() error { return nil }), ErrBarrierNotInitialized)
+
+	require.NoError(t, svc.Initialize("bind-test-password", "passphrase"))
+	require.NoError(t, svc.Seal())
+	require.ErrorIs(t, CompleteAutoUnseal(svc, func() error { return nil }), ErrBarrierSealed)
 }
 
 // The seal-state hook fires once per successful transition, after the state

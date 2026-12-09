@@ -17,9 +17,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"time"
 
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/xkey/pkg/audit"
 	"github.com/jeremyhahn/go-xkms/xkey/pkg/config"
 )
@@ -65,13 +67,37 @@ var validExportFormats = map[string]struct{}{
 
 // AuditService exposes audit log operations to the frontend.
 type AuditService struct {
-	ctx   context.Context
+	// ctx is the context audit reads decide with (the identity bound to it).
+	// Held atomically: SetContext may run while a read is in flight.
+	ctx   atomic.Pointer[context.Context]
 	store audit.Store
 
 	// policy is the enterprise policy section whose UserCanViewAuditLog
 	// field gates GetEntries and ExportEntries. nil in personal mode.
 	// See SetPolicy.
 	policy atomic.Pointer[config.PolicySection]
+
+	// authorizer decides audit:read for the go-qrdb identity bound to ctx.
+	// nil refuses every read (checkAuditRead). See SetAuthorizer.
+	authorizer atomic.Pointer[xkmssdk.QRDBAuthorizer]
+}
+
+// SetAuthorizer installs go-qrdb's authorizer (go-xkms's Service.Authorizer
+// through sdk/go). GetEntries and ExportEntries require audit:read for the
+// identity bound to the service context; with no authorizer they refuse.
+func (s *AuditService) SetAuthorizer(authorizer xkmssdk.QRDBAuthorizer) {
+	if authorizer == nil {
+		s.authorizer.Store(nil)
+		return
+	}
+	s.authorizer.Store(&authorizer)
+}
+
+func (s *AuditService) loadAuthorizer() xkmssdk.QRDBAuthorizer {
+	if p := s.authorizer.Load(); p != nil {
+		return *p
+	}
+	return nil
 }
 
 // NewAuditService creates a new AuditService.
@@ -83,7 +109,15 @@ func NewAuditService(store audit.Store) *AuditService {
 
 // SetContext is called by the Wails startup lifecycle hook.
 func (s *AuditService) SetContext(ctx context.Context) {
-	s.ctx = ctx
+	s.ctx.Store(&ctx)
+}
+
+// loadContext returns the context set by SetContext, or nil.
+func (s *AuditService) loadContext() context.Context {
+	if p := s.ctx.Load(); p != nil {
+		return *p
+	}
+	return nil
 }
 
 // SetPolicy installs the enterprise policy section that gates GetEntries
@@ -122,6 +156,9 @@ func (s *AuditService) GetEntries(filter *AuditFilter) ([]AuditEntry, error) {
 	if err := s.requireViewAuditLog("get_entries"); err != nil {
 		return nil, err
 	}
+	if err := checkAuditRead(s.loadContext(), s.loadAuthorizer()); err != nil {
+		return nil, err
+	}
 	if s.store == nil {
 		return []AuditEntry{}, nil
 	}
@@ -143,7 +180,10 @@ func (s *AuditService) GetEntries(filter *AuditFilter) ([]AuditEntry, error) {
 		}
 	}
 
-	entries := s.store.Query(qf)
+	entries, err := s.store.Query(qf)
+	if err != nil {
+		return nil, fmt.Errorf("read audit log: %w", err)
+	}
 	result := make([]AuditEntry, len(entries))
 	for i, e := range entries {
 		result[i] = AuditEntry{

@@ -219,8 +219,10 @@ func TestBarrierService_Initialize_FiresPostUnsealHook_ErrorLogged(t *testing.T)
 	})
 
 	err := svc.Initialize("password", "passphrase")
-	require.NoError(t, err, "Initialize must succeed even if post-unseal hook returns error")
+	require.ErrorIs(t, err, ErrBarrierPostUnsealFailed, "Initialize must fail when the post-unseal hook returns an error")
+	require.ErrorIs(t, err, ErrBarrierNotInitialized)
 	assert.True(t, hookCalled)
+	assert.False(t, svc.IsUnsealed())
 }
 
 // ---------------------------------------------------------------------------

@@ -254,23 +254,25 @@ func TestCoverageBoostPhase3_BarrierService_Unseal_PostUnsealHook_Error(t *testi
 	svc := NewBarrierService(dir, slog.Default())
 	svc.SetContext(context.Background())
 
+	// Initialize the barrier first so Unseal finds it.
+	err := svc.Initialize("test-pass", "passphrase")
+	require.NoError(t, err)
+	err = svc.Seal()
+	require.NoError(t, err)
+
+	// A restarted service unseals from the root key and runs the hook.
+	restarted := NewBarrierService(dir, slog.Default())
+	restarted.SetContext(context.Background())
 	hookCalled := false
-	svc.SetPostUnsealHook(func() error {
+	restarted.SetPostUnsealHook(func() error {
 		hookCalled = true
 		return errors.New("hook failed")
 	})
 
-	// Initialize the barrier first so Unseal finds it.
-	err := svc.Initialize("test-pass", "passphrase")
-	require.NoError(t, err)
-
-	// Seal it, then unseal to trigger hook.
-	err = svc.Seal()
-	require.NoError(t, err)
-
-	err = svc.Unseal("test-pass", "passphrase")
-	require.NoError(t, err) // Hook errors are logged but don't fail Unseal.
+	err = restarted.Unseal("test-pass", "passphrase")
+	require.ErrorIs(t, err, ErrBarrierPostUnsealFailed) // Hook errors fail Unseal.
 	assert.True(t, hookCalled)
+	assert.False(t, restarted.IsUnsealed())
 }
 
 func TestCoverageBoostPhase3_BarrierService_Unseal_PostUnsealHook_Success(t *testing.T) {

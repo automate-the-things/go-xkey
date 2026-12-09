@@ -72,9 +72,17 @@ type BarrierService struct {
 	// requires PutIfAbsent). Cached so a single instance — and thus a single
 	// mutex — guards check-then-write across all callers in this process.
 	barrierBackend *xkms.BarrierBackend
-	configDir      string
-	dataDir        string
-	baseBackendFn  BaseBackendFactory
+	// baseBackend is the storage the barrier encrypts into; a failed
+	// binding pass (bindStores) closes it when the barrier is dropped.
+	baseBackend xkms.StorageBackend
+	// bound reports that a binding pass (the post-unseal hook or
+	// CompleteAutoUnseal) has claimed the current barrier: downstream
+	// stores hold its BarrierBackend, so it is never dropped again by a
+	// later pass. It resets when a fresh barrier is built or dropped.
+	bound         bool
+	configDir     string
+	dataDir       string
+	baseBackendFn BaseBackendFactory
 
 	// tpmSealerFn is called to obtain a TPM2 sealer when probing strategies.
 	// If nil, TPM2 strategy is unavailable.
@@ -159,7 +167,9 @@ func (s *BarrierService) SetBaseBackendFactory(fn BaseBackendFactory) {
 // SetPostUnsealHook registers a callback that runs after every successful
 // Unseal(). The hook is invoked outside the service mutex so the callback
 // may safely call BarrierService methods (e.g. GetBackend, IsUnsealed).
-// Errors from the hook are logged but do not affect the unseal result.
+// A hook error after Unseal seals and drops the barrier and fails the
+// unseal or Initialize with ErrBarrierPostUnsealFailed, so a retry (an
+// Unseal of the stored root key) runs the hook again.
 func (s *BarrierService) SetPostUnsealHook(fn func() error) {
 	s.mu.Lock()
 	s.postUnsealHook = fn
@@ -391,6 +401,8 @@ func (s *BarrierService) Initialize(password, strategyID string) (err error) {
 
 	s.barrier = barrier
 	s.barrierBackend = xkms.NewBarrierBackend(barrier)
+	s.baseBackend = base
+	s.bound = false
 	s.lastStrategy = strategyID
 	hook := s.postUnsealHook
 	s.log.Info("barrier initialized", slog.String("strategy", strategyID))
@@ -405,9 +417,12 @@ func (s *BarrierService) Initialize(password, strategyID string) (err error) {
 	// Run the post-unseal hook outside the mutex. Initialize leaves the
 	// barrier in the unsealed state, so barrier-dependent services (data
 	// directory, PIN, FIDO2, etc.) can be initialized immediately.
+	// A hook failure (e.g. the durable audit sink did not open) seals the
+	// barrier again, as in Unseal: the root key stays, so the next Unseal
+	// rebuilds the barrier and reruns the hook.
 	if hook != nil {
-		if err := hook(); err != nil {
-			s.log.Warn("post-init hook failed", "error", err)
+		if err := s.bindStores(barrier, base, "post-init hook", hook); err != nil {
+			return err
 		}
 	}
 	s.notifySealState()
@@ -537,6 +552,8 @@ func (s *BarrierService) Unseal(password, strategyID string) (err error) {
 
 	s.barrier = barrier
 	s.barrierBackend = xkms.NewBarrierBackend(barrier)
+	s.baseBackend = base
+	s.bound = false
 	s.lastStrategy = strategyID
 	hook := s.postUnsealHook
 	s.log.Info("barrier unsealed", slog.String("strategy", strategyID))
@@ -550,8 +567,8 @@ func (s *BarrierService) Unseal(password, strategyID string) (err error) {
 	// Run the post-unseal hook outside the mutex to allow re-entrant
 	// calls to BarrierService methods (e.g. GetBackend, IsUnsealed).
 	if hook != nil {
-		if err := hook(); err != nil {
-			s.log.Warn("post-unseal hook failed", "error", err)
+		if err := s.bindStores(barrier, base, "post-unseal hook", hook); err != nil {
+			return err
 		}
 	}
 	s.notifySealState()
@@ -585,6 +602,76 @@ func (s *BarrierService) Seal() error {
 
 	s.notifySealState()
 	return auditErr
+}
+
+// CompleteAutoUnseal runs the start-up work for a barrier that was unsealed
+// without its post-unseal hook (the auto-unseal at application start), with
+// the hook's contract: the work binds downstream stores to the barrier, and
+// if it fails the barrier is sealed and dropped with its base backend, so a
+// later manual Unseal rebuilds it and runs the post-unseal work again.
+//
+// The teardown is safe only on a barrier no store was bound to before the
+// work ran, so the work claims the barrier first: a barrier already claimed
+// by the post-unseal hook or an earlier pass returns ErrBarrierAlreadyBound
+// without running start, and a missing or sealed barrier returns
+// ErrBarrierNotInitialized or ErrBarrierSealed.
+//
+// It is a function, not a BarrierService method, because Wails binds every
+// exported service method to the frontend; only the App's start-up runs it.
+func CompleteAutoUnseal(s *BarrierService, start func() error) error {
+	s.mu.Lock()
+	barrier, base := s.barrier, s.baseBackend
+	switch {
+	case barrier == nil:
+		s.mu.Unlock()
+		return ErrBarrierNotInitialized
+	case barrier.IsSealed():
+		s.mu.Unlock()
+		return ErrBarrierSealed
+	}
+	s.mu.Unlock()
+	return s.bindStores(barrier, base, "start-up after auto-unseal", start)
+}
+
+// bindStores claims barrier for one binding pass and runs work, which binds
+// downstream stores to it, outside the mutex so work may call back into the
+// service. The claim fails with ErrBarrierAlreadyBound when the barrier was
+// replaced or an earlier pass already bound stores to it: dropping such a
+// barrier would strand those stores on a dead object (see Unseal). A failed
+// pass seals and drops the barrier and closes base; only the stores that
+// pass bound hold the dropped object, and the next full Unseal rebinds them.
+func (s *BarrierService) bindStores(barrier *xkms.Barrier, base xkms.StorageBackend, what string, work func() error) error {
+	s.mu.Lock()
+	if s.barrier != barrier || s.bound {
+		s.mu.Unlock()
+		return ErrBarrierAlreadyBound
+	}
+	s.bound = true
+	s.mu.Unlock()
+
+	workErr := work()
+	if workErr == nil {
+		return nil
+	}
+	s.log.Error(what+" failed - sealing the barrier again", "error", workErr)
+	s.mu.Lock()
+	var sealErr error
+	if s.barrier == barrier {
+		if !barrier.IsSealed() {
+			sealErr = barrier.Seal()
+		}
+		s.barrier = nil
+		s.barrierBackend = nil
+		s.baseBackend = nil
+		s.bound = false
+	}
+	var closeErr error
+	if base != nil {
+		closeErr = base.Close()
+	}
+	s.mu.Unlock()
+	s.notifySealState()
+	return &SentinelCauseError{Sentinel: ErrBarrierPostUnsealFailed, Cause: errors.Join(workErr, sealErr, closeErr)}
 }
 
 // ChangePassword re-seals the barrier root key with new credentials after
