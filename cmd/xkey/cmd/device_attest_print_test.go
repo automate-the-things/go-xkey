@@ -36,7 +36,7 @@ import (
 
 // selfSignedCert builds a minimal, real self-signed certificate for the
 // given subject/issuer pair, used by the printing-function tests below.
-func selfSignedCert(t *testing.T, cn string, organization ...string) *x509.Certificate {
+func selfSignedAttestCert(t *testing.T, cn string, organization ...string) *x509.Certificate {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
@@ -57,21 +57,21 @@ func selfSignedCert(t *testing.T, cn string, organization ...string) *x509.Certi
 }
 
 func TestFindMatchingTrustRoot_EmptyChain(t *testing.T) {
-	require.Nil(t, findMatchingTrustRoot(nil, []*x509.Certificate{selfSignedCert(t, "root")}))
+	require.Nil(t, findMatchingTrustRoot(nil, []*x509.Certificate{selfSignedAttestCert(t, "root")}))
 }
 
 func TestFindMatchingTrustRoot_Match(t *testing.T) {
-	root := selfSignedCert(t, "shared-root")
-	leaf := selfSignedCert(t, "leaf")
+	root := selfSignedAttestCert(t, "shared-root")
+	leaf := selfSignedAttestCert(t, "leaf")
 	chain := []*x509.Certificate{leaf, root}
 
-	got := findMatchingTrustRoot(chain, []*x509.Certificate{selfSignedCert(t, "other"), root})
+	got := findMatchingTrustRoot(chain, []*x509.Certificate{selfSignedAttestCert(t, "other"), root})
 	require.Same(t, root, got)
 }
 
 func TestFindMatchingTrustRoot_NoMatch(t *testing.T) {
-	chain := []*x509.Certificate{selfSignedCert(t, "leaf"), selfSignedCert(t, "device-root")}
-	got := findMatchingTrustRoot(chain, []*x509.Certificate{selfSignedCert(t, "unrelated")})
+	chain := []*x509.Certificate{selfSignedAttestCert(t, "leaf"), selfSignedAttestCert(t, "device-root")}
+	got := findMatchingTrustRoot(chain, []*x509.Certificate{selfSignedAttestCert(t, "unrelated")})
 	require.Nil(t, got)
 }
 
@@ -80,17 +80,17 @@ func TestFormatTrustAnchor_Nil(t *testing.T) {
 }
 
 func TestFormatTrustAnchor_OrganizationAndCommonName(t *testing.T) {
-	cert := selfSignedCert(t, "GlobalSign Root", "Google")
+	cert := selfSignedAttestCert(t, "GlobalSign Root", "Google")
 	require.Equal(t, "Google - GlobalSign Root", formatTrustAnchor(cert))
 }
 
 func TestFormatTrustAnchor_CommonNameOnly(t *testing.T) {
-	cert := selfSignedCert(t, "Some Root")
+	cert := selfSignedAttestCert(t, "Some Root")
 	require.Equal(t, "Some Root", formatTrustAnchor(cert))
 }
 
 func TestFormatTrustAnchor_OrganizationOnly(t *testing.T) {
-	cert := selfSignedCert(t, "", "Acme Org")
+	cert := selfSignedAttestCert(t, "", "Acme Org")
 	require.Equal(t, "Acme Org", formatTrustAnchor(cert))
 }
 
@@ -124,8 +124,8 @@ func TestFormatTrustAnchor_Empty(t *testing.T) {
 }
 
 func TestPrintAttestationCertificateChain_NoTrustInfo(t *testing.T) {
-	leaf := selfSignedCert(t, "leaf")
-	root := selfSignedCert(t, "root")
+	leaf := selfSignedAttestCert(t, "leaf")
+	root := selfSignedAttestCert(t, "root")
 	out := captureDeviceInfoStdout(t, func() {
 		printAttestationCertificateChain([]*x509.Certificate{leaf, root})
 	})
@@ -136,9 +136,9 @@ func TestPrintAttestationCertificateChain_NoTrustInfo(t *testing.T) {
 }
 
 func TestPrintAttestationCertificateChain_WithTrustInfo(t *testing.T) {
-	leaf := selfSignedCert(t, "leaf")
-	inter := selfSignedCert(t, "intermediate")
-	root := selfSignedCert(t, "root", "Google")
+	leaf := selfSignedAttestCert(t, "leaf")
+	inter := selfSignedAttestCert(t, "intermediate")
+	root := selfSignedAttestCert(t, "root", "Google")
 	chain := []*x509.Certificate{leaf, inter, root}
 
 	out := captureDeviceInfoStdout(t, func() {
@@ -197,7 +197,7 @@ func TestPrintAttestationCertificateChain_ShowsSubjectAltNamesAndUsage(t *testin
 // constraint prints none of those headings.
 func TestPrintAttestationCertificateChain_OmitsAbsentSections(t *testing.T) {
 	out := captureDeviceInfoStdout(t, func() {
-		printAttestationCertificateChain([]*x509.Certificate{selfSignedCert(t, "bare")})
+		printAttestationCertificateChain([]*x509.Certificate{selfSignedAttestCert(t, "bare")})
 	})
 	require.NotContains(t, out, "Subject Alt Names:")
 	require.NotContains(t, out, "Extended Key Usage:")

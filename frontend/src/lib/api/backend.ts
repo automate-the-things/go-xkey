@@ -854,6 +854,53 @@ export interface TPMPolicyStatus {
   scope: string;
 }
 
+// ACME types: mirror services.ACMEConnection, services.ACMEAccountInfo,
+// services.ACMERenewRequest, services.ACMEEnrollRequest and
+// services.ACMEEnrollmentInfo in wailsjs models.ts. The GUI passes paths only.
+
+export interface ACMEConnection {
+  directoryUrl: string;
+  accountKeyPath: string;
+  trustedRootPaths: string[];
+  systemRoots: boolean;
+  eabKeyId?: string;
+  eabHmacKeyPath?: string;
+}
+
+export interface ACMEAccountInfo {
+  uri: string;
+  status: string;
+  contacts: string[];
+}
+
+export interface ACMERenewRequest {
+  certPath: string;
+  domain: string;
+  authzType: string;
+  challenge: string;
+  csrPath: string;
+  httpAddr: string;
+}
+
+export interface ACMEEnrollRequest {
+  challenge: string;
+  ipAddress: string;
+  port: number;
+  listenHost: string;
+  commonName: string;
+  timeoutSeconds: number;
+}
+
+export interface ACMEEnrollmentInfo {
+  /** Role of certificatePem: idevid, ek or attested. */
+  role: string;
+  /** Display name of the role. */
+  label: string;
+  certificatePem: string;
+  iakPem: string;
+  chainPem: string;
+}
+
 /** The policy authority a rotation installed (services.TPMAuthorityInfo). */
 export interface TPMAuthorityInfo {
   generation: number;

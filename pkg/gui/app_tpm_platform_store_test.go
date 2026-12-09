@@ -160,3 +160,23 @@ func TestApp_GetTPM_UnusableDataDirOpensWithoutPersistentStorage(t *testing.T) {
 	assert.Nil(t, opened.Backend, "no storage factory means no key backend")
 	assert.Nil(t, app.tpmStorageFactory)
 }
+
+func TestApp_GetTPM_OpensWithACertificateStore(t *testing.T) {
+	tpm := &closingTPM{}
+	var opened *xkmssdk.TPMParams
+	app := &App{log: lifecycleTestLogger(), config: DefaultGUIConfig(), dataDir: t.TempDir()}
+	app.newTPM = func(params *xkmssdk.TPMParams) (xkmssdk.TrustedPlatformModule, error) {
+		opened = params
+		return tpm, nil
+	}
+	presentTPMDevice(t, app)
+	t.Cleanup(func() {
+		if app.tpmStorageFactory != nil {
+			assert.NoError(t, app.tpmStorageFactory.Close())
+		}
+	})
+
+	assert.Same(t, tpm, app.getTPM())
+	require.NotNil(t, opened)
+	assert.NotNil(t, opened.CertStore, "the IAK certificate needs a store when IAK.CertHandle is 0")
+}
