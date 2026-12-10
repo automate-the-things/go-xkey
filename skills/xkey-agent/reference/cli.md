@@ -1234,6 +1234,16 @@ Usage: `xkey key ota-image create <board-id> [flags]`
 | `--algorithm` | string | ES256 | Key algorithm (ES256 is the only one accepted) |
 | `--json` | bool | false | output the result as JSON |
 
+## xkey key ota-image export
+
+Export a board's OTA image public key
+
+Usage: `xkey key ota-image export <board-id> [flags]`
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--json` | bool | false | output the result as JSON |
+
 ## xkey key ota-image rotate
 
 Rotate a board's OTA image-signing key

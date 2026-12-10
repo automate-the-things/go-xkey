@@ -16,6 +16,7 @@ package cmd
 import (
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -36,6 +37,9 @@ var (
 
 	// ErrOTAImageKeyRotateFailed indicates failure to rotate a board's key.
 	ErrOTAImageKeyRotateFailed = errors.New("ota-image: failed to rotate OTA image key")
+
+	// ErrOTAImagePublicKeyExportFailed indicates failure to export a board's public key.
+	ErrOTAImagePublicKeyExportFailed = errors.New("ota-image: failed to export OTA image public key")
 
 	// ErrOTAImageSignFailed indicates failure to sign an OTA image.
 	ErrOTAImageSignFailed = errors.New("ota-image: failed to sign OTA image")
@@ -107,6 +111,20 @@ Example:
 	RunE: runKeyOTAImageRotate,
 }
 
+var keyOTAImageExportCmd = &cobra.Command{
+	Use:   "export <board-id>",
+	Short: "Export a board's OTA image public key",
+	Long: `Export the public half of the current version of a board's OTA image key:
+the key id, the board id, the version, the raw 64-byte X||Y point in hex and
+the COSE_Key in base64. A board image embeds the raw point to verify its
+images.
+
+Example:
+  xkey key ota-image export cm4 --backend software`,
+	Args: cobra.ExactArgs(1),
+	RunE: runKeyOTAImageExport,
+}
+
 // keyOTAImageSignCmd signs an OTA image with a board's key.
 var keyOTAImageSignCmd = &cobra.Command{
 	Use:   "sign <board-id> <image-file>",
@@ -123,7 +141,7 @@ Example:
 
 func init() {
 	keyCmd.AddCommand(keyOTAImageCmd)
-	keyOTAImageCmd.AddCommand(keyOTAImageCreateCmd, keyOTAImageRotateCmd, keyOTAImageSignCmd)
+	keyOTAImageCmd.AddCommand(keyOTAImageCreateCmd, keyOTAImageRotateCmd, keyOTAImageExportCmd, keyOTAImageSignCmd)
 
 	keyCmd.PersistentFlags().String(tlsCAFlagName, "",
 		"TLS CA certificate file used to verify the xkmsd server")
@@ -132,7 +150,7 @@ func init() {
 		cmd.Flags().String("algorithm", "ES256", "Key algorithm (ES256 is the only one accepted)")
 	}
 	keyOTAImageSignCmd.Flags().Bool("digest", false, "The file holds the image's SHA-256 digest, not the image")
-	for _, cmd := range []*cobra.Command{keyOTAImageCreateCmd, keyOTAImageRotateCmd, keyOTAImageSignCmd} {
+	for _, cmd := range []*cobra.Command{keyOTAImageCreateCmd, keyOTAImageRotateCmd, keyOTAImageExportCmd, keyOTAImageSignCmd} {
 		cmd.Flags().Bool("json", false, "output the result as JSON")
 	}
 
@@ -182,6 +200,25 @@ func runKeyOTAImageRotate(cmd *cobra.Command, args []string) error {
 		return &SentinelCauseError{Sentinel: ErrOTAImageOutputFailed, Cause: err}
 	}
 	return nil
+}
+
+func runKeyOTAImageExport(cmd *cobra.Command, args []string) error {
+	boardID := args[0]
+	if boardID == "" {
+		return ErrOTAImageBoardIDRequired
+	}
+	req := &transport.OTAImageKeyRequest{Backend: viper.GetString("backend"), BoardID: boardID}
+	var resp *transport.OTAImagePublicKeyResponse
+	err := callOTAImage(cmd, ErrOTAImagePublicKeyExportFailed, func(ctx context.Context, client transport.Client) (err error) {
+		resp, err = client.ExportOTAImagePublicKey(ctx, req)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	message := fmt.Sprintf("Key ID: %s\nBoard ID: %s\nVersion: %d\nPublic key (raw X||Y, hex): %s\nCOSE_Key (base64): %s",
+		resp.KeyID, resp.BoardID, resp.Version, hex.EncodeToString(resp.Raw), base64.StdEncoding.EncodeToString(resp.COSEKey))
+	return printOTAImageResult(cmd, resp, message)
 }
 
 // runKeyOTAImageSign executes the key ota-image sign command.

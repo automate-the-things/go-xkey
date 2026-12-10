@@ -333,6 +333,7 @@ Each trusted-firmware board has one ES256 key, `ota-image-<board-id>`, that sign
 ```bash
 xkey key ota-image create cm4 --backend tpm2
 xkey key ota-image rotate cm4 --backend tpm2         # older images still verify
+xkey key ota-image export cm4 --backend tpm2   # public key: raw X||Y hex and COSE_Key base64
 xkey key ota-image sign cm4 firmware.bin --backend tpm2   # base64 signature; --digest when the file is a SHA-256 digest
 ```
 

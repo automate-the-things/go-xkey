@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -63,6 +64,20 @@ func (c *otaImageSDKClient) RotateOTAImageKey(_ context.Context, req *transport.
 		KeyID:                      "ota-image-" + req.BoardID,
 		KeyVersion:                 2,
 		CertificateReissueRequired: c.reissue,
+	}, nil
+}
+
+func (c *otaImageSDKClient) ExportOTAImagePublicKey(_ context.Context, req *transport.OTAImageKeyRequest) (*transport.OTAImagePublicKeyResponse, error) {
+	c.keyReq = req
+	if err := c.fail(req.BoardID); err != nil {
+		return nil, err
+	}
+	return &transport.OTAImagePublicKeyResponse{
+		KeyID:   "ota-image-" + req.BoardID,
+		BoardID: req.BoardID,
+		Version: 2,
+		Raw:     bytes.Repeat([]byte{0x01}, 64),
+		COSEKey: []byte{0xa1, 0x01, 0x02},
 	}, nil
 }
 
@@ -136,6 +151,9 @@ func TestKeyOTAImageCommandTree(t *testing.T) {
 	found, _, err := RootCmd.Find([]string{"key", "ota-image", "sign"})
 	require.NoError(t, err)
 	assert.Equal(t, keyOTAImageSignCmd, found)
+	found, _, err = RootCmd.Find([]string{"key", "ota-image", "export"})
+	require.NoError(t, err)
+	assert.Equal(t, keyOTAImageExportCmd, found)
 	assert.NotNil(t, keyOTAImageCreateCmd.Flags().Lookup("algorithm"))
 	assert.NotNil(t, keyOTAImageRotateCmd.Flags().Lookup("algorithm"))
 	assert.NotNil(t, keyOTAImageSignCmd.Flags().Lookup("digest"))
@@ -282,4 +300,56 @@ func TestRunKeyOTAImageSign_MalformedBoardID(t *testing.T) {
 	err := runKeyOTAImageSign(keyOTAImageSignCmd, []string{"CM4!", writeOTAImage(t, []byte("image"))})
 	assert.ErrorIs(t, err, ErrOTAImageSignFailed)
 	assert.ErrorIs(t, err, errOTATestBoardID)
+}
+
+func TestRunKeyOTAImageExport_Success(t *testing.T) {
+	client := &otaImageSDKClient{}
+	useOTAImageClient(t, client, nil)
+	useOTABackend(t, "software")
+	stdout, _ := captureOTAImageOutput(t, keyOTAImageExportCmd)
+
+	require.NoError(t, runKeyOTAImageExport(keyOTAImageExportCmd, []string{"cm4"}))
+
+	assert.Equal(t, &transport.OTAImageKeyRequest{Backend: "software", BoardID: "cm4"}, client.keyReq)
+	out := stdout.String()
+	assert.Contains(t, out, "Key ID: ota-image-cm4\n")
+	assert.Contains(t, out, "Board ID: cm4\n")
+	assert.Contains(t, out, "Version: 2\n")
+	assert.Contains(t, out, "Public key (raw X||Y, hex): "+hex.EncodeToString(bytes.Repeat([]byte{0x01}, 64))+"\n")
+	assert.Contains(t, out, "COSE_Key (base64): "+base64.StdEncoding.EncodeToString([]byte{0xa1, 0x01, 0x02})+"\n")
+	assert.True(t, client.closed)
+}
+
+func TestRunKeyOTAImageExport_JSON(t *testing.T) {
+	useOTAImageClient(t, &otaImageSDKClient{}, nil)
+	stdout, _ := captureOTAImageOutput(t, keyOTAImageExportCmd)
+	require.NoError(t, setFlagForTest(t, keyOTAImageExportCmd.Flags(), "json", "true"))
+
+	require.NoError(t, runKeyOTAImageExport(keyOTAImageExportCmd, []string{"cm4"}))
+
+	var got transport.OTAImagePublicKeyResponse
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &got))
+	assert.Equal(t, transport.OTAImagePublicKeyResponse{
+		KeyID:   "ota-image-cm4",
+		BoardID: "cm4",
+		Version: 2,
+		Raw:     bytes.Repeat([]byte{0x01}, 64),
+		COSEKey: []byte{0xa1, 0x01, 0x02},
+	}, got)
+}
+
+func TestRunKeyOTAImageExport_EmptyBoardID(t *testing.T) {
+	refuseOTAImageClient(t)
+
+	err := runKeyOTAImageExport(keyOTAImageExportCmd, []string{""})
+	assert.ErrorIs(t, err, ErrOTAImageBoardIDRequired)
+}
+
+func TestRunKeyOTAImageExport_SDKError(t *testing.T) {
+	errUnavailable := errors.New("xkmsd unavailable")
+	useOTAImageClient(t, &otaImageSDKClient{err: errUnavailable}, nil)
+
+	err := runKeyOTAImageExport(keyOTAImageExportCmd, []string{"cm4"})
+	assert.ErrorIs(t, err, ErrOTAImagePublicKeyExportFailed)
+	assert.ErrorIs(t, err, errUnavailable)
 }
