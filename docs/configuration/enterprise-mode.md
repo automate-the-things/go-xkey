@@ -134,6 +134,11 @@ it is true the sealed policy does. All default to false, the safe value
 | `pairing_allowed_applications`, `pairing_allow_unpinned_signatures` / `lock_pairing_application_policy` | Which xkey-android builds attested pairing accepts; when locked, the policy list is used in full, never merged with `devices.yaml` |
 | `phone_sync_allow_secret_export` / `lock_phone_sync_policy` | May `xkey device listen`/`relay` export password-vault or OATH secrets to the phone? |
 
+The answers of these fields (not the locks) form one `DeviceSharePolicy`
+(`xkey/pkg/config/device_share_policy.go:29`), read only from a sealed,
+verified section. A host merges it with its backend's policy by taking the
+stricter answer: a permission holds only when both allow it.
+
 ### Organization
 
 | Field | Type | Default | Description |
