@@ -192,6 +192,8 @@ github.com/dolthub/jsonpath v0.0.2-0.20260807003725-336cd89c1c76 h1:ZmLDDKnfbWc8
 github.com/dolthub/jsonpath v0.0.2-0.20260807003725-336cd89c1c76/go.mod h1:2/2zjLQ/JOOSbbSboojeg+cAwcRV0fDLzIiWch/lhqI=
 github.com/dolthub/vitess v0.0.0-20260728212736-0542037326d7 h1:gvOpHisi0CbG3hixdGulNQdXy3V7+AWxe37kGBgTmRI=
 github.com/dolthub/vitess v0.0.0-20260728212736-0542037326d7/go.mod h1:5SVEJgAhw5nnQUFnGgKI1Svqes1Mw+zKUsalyxmOuG0=
+github.com/dunglas/httpsfv v1.1.1 h1:HoSs101zIE9I23DlqlmljJ/OIi7ILwrH347pXhRZdxI=
+github.com/dunglas/httpsfv v1.1.1/go.mod h1:zID2mqw9mFsnt7YC3vYQ9/cjq30q41W+1AnDwH8TiMg=
 github.com/dustin/go-humanize v1.1.0 h1:dbKTrvD0klcbBV/h4AWJdMuZogJACoMlvWIWZ5b2xWg=
 github.com/dustin/go-humanize v1.1.0/go.mod h1:hc1CvRkJMsgxqjmjMQF3QNRAZBwY8AXBAzKYoSX9sFI=
 github.com/envoyproxy/go-control-plane v0.14.0 h1:hbG2kr4RuFj222B6+7T83thSPqLjwBIfQawTkC++2HA=
@@ -338,8 +340,8 @@ github.com/jackc/pgpassfile v1.0.0 h1:/6Hmqy13Ss2zCq62VdNG8tM1wchn8zjSGOBJ6icpsI
 github.com/jackc/pgpassfile v1.0.0/go.mod h1:CEx0iS5ambNFdcRtxPj5JhEz+xB6uRky5eyVu/W2HEg=
 github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 h1:iCEnooe7UlwOQYpKFhBabPMi4aNAfoODPEFNiAnClxo=
 github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761/go.mod h1:5TJZWKEWniPve33vlWYSoGYefn3gLQRzjfDlhSJ9ZKM=
-github.com/jackc/pgx/v5 v5.12.0 h1:hWwax8YiGT0YiN50U1oIDn5kgR7KC2tG3rmavwpPkxY=
-github.com/jackc/pgx/v5 v5.12.0/go.mod h1:u2Fi6no03HCSBYE+ZVdLxbwdu3xyi2vU+K/YNJioSds=
+github.com/jackc/pgx/v5 v5.13.0 h1:Hl08k64maU0nrRyVUEbwCnK6/gT0EhMrtAqBHz9/gA4=
+github.com/jackc/pgx/v5 v5.13.0/go.mod h1:u2Fi6no03HCSBYE+ZVdLxbwdu3xyi2vU+K/YNJioSds=
 github.com/jackc/puddle/v2 v2.2.3 h1:f8HoREISb3l5eO9coPgK7U3hKLhWGokOFVcThl5jrao=
 github.com/jackc/puddle/v2 v2.2.3/go.mod h1:vriiEXHvEE654aYKXXjOvZM39qJ0q+azkZFrfEOc3H4=
 github.com/jchv/go-winloader v0.0.0-20250406163304-c1995be93bd1 h1:njuLRcjAuMKr7kI3D85AXWkw6/+v9PwtV6M6o11sWHQ=
@@ -354,10 +356,10 @@ github.com/jeremyhahn/go-luks2 v1.0.3-alpha h1:sS1qNFVqSmAt1hRoX6AgophNPMnXyqwGn
 github.com/jeremyhahn/go-luks2 v1.0.3-alpha/go.mod h1:EgV4GfbP689tBCLMUbnImNmg2PTjt6cmxeOvV6DjB80=
 github.com/jeremyhahn/go-objstore v0.9.1-alpha h1:kUsb1l3FCSJDlw4juVuHryv9Ahxp7FXG/7hj96BoCLE=
 github.com/jeremyhahn/go-objstore v0.9.1-alpha/go.mod h1:D8Rt0ihpl0e4K8ErgdtBxzKORaAHCEw8c/S494LbOYU=
-github.com/jeremyhahn/go-qrdb v0.58.5-alpha h1:anHue6EZ0rL+oroeEhZlXUxmnv5oGLneOCjJRW3tBaQ=
-github.com/jeremyhahn/go-qrdb v0.58.5-alpha/go.mod h1:5P07iFHWtC8FdnApbCq0xPHzJyDnunVa07x1lqeVpPM=
-github.com/jeremyhahn/go-qrdb/sdk/go v0.58.5-alpha h1:2BqsurB9Zj7BaQP/WOA8Vam4XHy3E85wmYlWanyUZ+s=
-github.com/jeremyhahn/go-qrdb/sdk/go v0.58.5-alpha/go.mod h1:QRJOHyqcZXWGuD+KktyrnC9LqWuPPiZTpWBhe0XxNE4=
+github.com/jeremyhahn/go-qrdb v0.58.7-alpha h1:85DpbJkIqT0fe6xq7A++jwJq6vIBXWS64HBKxm1O+z4=
+github.com/jeremyhahn/go-qrdb v0.58.7-alpha/go.mod h1:c1RPPWPRvdHUveZy/UCyMAjmjw1Tsh4+qgmwKsbTp6I=
+github.com/jeremyhahn/go-qrdb/sdk/go v0.58.7-alpha h1:yo9whyVNBIiRr+swMFHbag6m7jMYfJy2khswZbYtPFY=
+github.com/jeremyhahn/go-qrdb/sdk/go v0.58.7-alpha/go.mod h1:2gilWkZ7x0z3kScXJssRXfVK0tlwn8A2YfibJRdle5E=
 github.com/jeremyhahn/go-quicraft v0.24.3-alpha h1:H3THFLG7y2MNuwOpKD4qYLbNsc+e+p7HpSmw8XPZx/o=
 github.com/jeremyhahn/go-quicraft v0.24.3-alpha/go.mod h1:Hm/paNouotRYgQhlqw59vKuSRQplQg+pPyRuAl5tQT8=
 github.com/jeremyhahn/go-tpm v0.0.0-20261108040111-edb18e51d83f h1:WurSKYWHVDIHPHv7NcvVCo9o6JoQRmBBlsYtOYAqaZg=
@@ -382,8 +384,8 @@ github.com/keybase/go-keychain v0.0.1 h1:way+bWYa6lDppZoZcgMbYsvC7GxljxrskdNInRt
 github.com/keybase/go-keychain v0.0.1/go.mod h1:PdEILRW3i9D8JcdM+FmY6RwkHGnhHxXwkPPMeUgOK1k=
 github.com/kisielk/errcheck v1.5.0/go.mod h1:pFxgyoBC7bSaBwPgfKdkLd5X25qrDl4LWUI2bnpBCr8=
 github.com/kisielk/gotool v1.0.0/go.mod h1:XhKaO+MFFWcvkIS/tQcRk01m1F5IRFswLeQ+oQHNcck=
-github.com/klauspost/compress v1.20.1 h1:T7kKElXUMXrUJ2E9QhQhxFtcK5rPyLdsGZvdbLMPdiQ=
-github.com/klauspost/compress v1.20.1/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
+github.com/klauspost/compress v1.20.4 h1:dD0v/bvxtjCBqQu6sx1TNWkalEY5lNTIe+HY9w8TeNI=
+github.com/klauspost/compress v1.20.4/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
 github.com/konsorten/go-windows-terminal-sequences v1.0.1/go.mod h1:T0+1ngSBFLxvqU3pZ+m/2kptfBszLMUkC4ZK/EgS/cQ=
 github.com/kr/pretty v0.2.1/go.mod h1:ipq/a2n7PKx3OHsz4KJII5eveXtPO4qwEXGdVfWzfnI=
 github.com/kr/pretty v0.3.1 h1:flRD4NNwYAUpkphVc1HcthR4KEIFJ65n8Mw5qdRn3LE=
