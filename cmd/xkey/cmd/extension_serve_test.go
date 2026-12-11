@@ -393,23 +393,15 @@ func TestExtensionServeCmd_NoBarrier_IPCConnectivity(t *testing.T) {
 		serverErr <- err
 	}()
 
-	// Wait for the socket to appear.
-	deadline := time.After(5 * time.Second)
-	for {
-		select {
-		case err := <-serverErr:
-			t.Fatalf("server exited prematurely: %v", err)
-		case <-deadline:
-			t.Fatal("timed out waiting for IPC socket")
-		default:
-			if _, err := os.Stat(socketPath); err == nil {
-				goto socketReady
-			}
-			time.Sleep(50 * time.Millisecond)
+	// Wait for a dial to succeed, bounded by the test's own deadline rather
+	// than a fixed wall clock (go-xkms#2788).
+	if waited, ready, exitErr := awaitDial("unix", socketPath, serverErr, daemonWaitBound(t)); !ready {
+		if waited < 0 {
+			t.Fatalf("server exited prematurely: %v", exitErr)
 		}
+		t.Fatalf("timed out waiting for IPC socket (waited %s)", waited.Round(time.Millisecond))
 	}
 
-socketReady:
 	// Connect with IPC client and verify status.
 	client := ipc.NewClient(socketPath)
 	defer client.Close()
@@ -451,7 +443,7 @@ socketReady:
 
 	// Wait for the server goroutine to finish.
 	select {
-	case <-time.After(5 * time.Second):
+	case <-time.After(daemonWaitBound(t)):
 		t.Fatal("timed out waiting for server shutdown")
 	case err := <-serverErr:
 		// The server may return nil or context-cancelled -- both acceptable.
@@ -497,23 +489,15 @@ func TestExtensionServeCmd_BarrierMode_IPCConnectivity(t *testing.T) {
 		serverErr <- err
 	}()
 
-	// Wait for the socket to appear.
-	deadline := time.After(5 * time.Second)
-	for {
-		select {
-		case err := <-serverErr:
-			t.Fatalf("server exited prematurely: %v", err)
-		case <-deadline:
-			t.Fatal("timed out waiting for IPC socket")
-		default:
-			if _, err := os.Stat(socketPath); err == nil {
-				goto socketReady
-			}
-			time.Sleep(50 * time.Millisecond)
+	// Wait for a dial to succeed, bounded by the test's own deadline rather
+	// than a fixed wall clock (go-xkms#2788).
+	if waited, ready, exitErr := awaitDial("unix", socketPath, serverErr, daemonWaitBound(t)); !ready {
+		if waited < 0 {
+			t.Fatalf("server exited prematurely: %v", exitErr)
 		}
+		t.Fatalf("timed out waiting for IPC socket (waited %s)", waited.Round(time.Millisecond))
 	}
 
-socketReady:
 	client := ipc.NewClient(socketPath)
 	defer client.Close()
 
@@ -528,7 +512,7 @@ socketReady:
 	cancel()
 
 	select {
-	case <-time.After(5 * time.Second):
+	case <-time.After(daemonWaitBound(t)):
 		t.Fatal("timed out waiting for server shutdown")
 	case err := <-serverErr:
 		if err != nil && !errors.Is(err, context.Canceled) {
@@ -991,23 +975,15 @@ func TestExtensionServeCmd_NoAuth_NoBarrier(t *testing.T) {
 		serverErr <- err
 	}()
 
-	// Wait for the socket to appear.
-	deadline := time.After(5 * time.Second)
-	for {
-		select {
-		case err := <-serverErr:
-			t.Fatalf("server exited prematurely: %v", err)
-		case <-deadline:
-			t.Fatal("timed out waiting for IPC socket")
-		default:
-			if _, err := os.Stat(socketPath); err == nil {
-				goto socketReady
-			}
-			time.Sleep(50 * time.Millisecond)
+	// Wait for a dial to succeed, bounded by the test's own deadline rather
+	// than a fixed wall clock (go-xkms#2788).
+	if waited, ready, exitErr := awaitDial("unix", socketPath, serverErr, daemonWaitBound(t)); !ready {
+		if waited < 0 {
+			t.Fatalf("server exited prematurely: %v", exitErr)
 		}
+		t.Fatalf("timed out waiting for IPC socket (waited %s)", waited.Round(time.Millisecond))
 	}
 
-socketReady:
 	// Connect with IPC client and verify the server is operational.
 	client := ipc.NewClient(socketPath)
 	defer client.Close()
@@ -1039,7 +1015,7 @@ socketReady:
 	cancel()
 
 	select {
-	case <-time.After(5 * time.Second):
+	case <-time.After(daemonWaitBound(t)):
 		t.Fatal("timed out waiting for server shutdown")
 	case err := <-serverErr:
 		if err != nil && !errors.Is(err, context.Canceled) {

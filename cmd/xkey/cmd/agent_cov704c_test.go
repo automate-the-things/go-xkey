@@ -26,7 +26,7 @@ func c704cStopWithSIGTERM(t *testing.T, done <-chan error) error {
 	signal.Notify(guard, syscall.SIGTERM)
 	defer signal.Stop(guard)
 
-	deadline := time.After(10 * time.Second)
+	deadline := time.After(daemonWaitBound(t))
 	for {
 		require.NoError(t, syscall.Kill(os.Getpid(), syscall.SIGTERM))
 		select {
@@ -62,7 +62,7 @@ func TestC704cRunAgentStart_ServesUntilSignalled(t *testing.T) {
 	go func() { done <- runAgentStart(cmd, nil) }()
 
 	var bound string
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(daemonWaitBound(t))
 	for bound == "" {
 		if state, err := readAgentServerState(); err == nil && !strings.HasSuffix(state.ListenAddr, ":0") {
 			bound = state.ListenAddr

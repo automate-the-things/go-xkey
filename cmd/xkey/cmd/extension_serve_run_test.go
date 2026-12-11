@@ -73,11 +73,12 @@ func startServe(t *testing.T, cmd *cobra.Command, socketPath string) (*ipc.Clien
 			if exited {
 				return
 			}
+			bound := daemonWaitBound(t)
 			select {
 			case err := <-done:
 				assert.NoError(t, err, "serve should stop cleanly")
-			case <-time.After(10 * time.Second):
-				t.Error("serve did not stop after its context was cancelled")
+			case <-time.After(bound):
+				t.Errorf("serve did not stop within %s after its context was cancelled", bound)
 			}
 		})
 	}
@@ -85,27 +86,69 @@ func startServe(t *testing.T, cmd *cobra.Command, socketPath string) (*ipc.Clien
 
 	// Wait for a dial to succeed, not for the socket file to appear:
 	// net.Listen binds (creating the file) before it listens, and a dial in
-	// between is refused.
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		if conn, err := net.Dial("unix", socketPath); err == nil {
-			require.NoError(t, conn.Close())
-			break
-		}
-		select {
-		case err := <-done:
+	// between is refused. Store init under slow fsync can take many seconds
+	// on a loaded node (go-xkms#2788), so the wait is bounded by the test's
+	// own deadline, not a fixed wall clock.
+	waited, ready, exitErr := awaitDial("unix", socketPath, done, daemonWaitBound(t))
+	if !ready {
+		if exitErr != nil || waited < 0 {
 			exited = true
-			t.Fatalf("serve exited before listening: %v", err)
-		case <-time.After(20 * time.Millisecond):
+			t.Fatalf("serve exited before listening: %v", exitErr)
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("serve never opened its socket")
-		}
+		t.Fatalf("serve never opened its socket (waited %s)", waited.Round(time.Millisecond))
 	}
 
 	client := ipc.NewClient(socketPath)
 	t.Cleanup(func() { assert.NoError(t, client.Close()) })
 	return client, stop
+}
+
+// daemonWaitFloor is how long a daemon test waits for the daemon to start
+// or stop when the test has no deadline of its own.
+const daemonWaitFloor = 2 * time.Minute
+
+// daemonWaitMargin is kept back from the test's deadline so a wait that
+// runs out reports its own failure before the test binary is killed.
+const daemonWaitMargin = 10 * time.Second
+
+// daemonWaitBound is how long a test waits for an in-process daemon to
+// become ready or to stop: the time left before the test's deadline, less
+// a margin, or daemonWaitFloor when the test has no deadline. A fixed
+// short wall-clock wait flakes on a loaded node (go-xkms#2788).
+func daemonWaitBound(t *testing.T) time.Duration {
+	t.Helper()
+	deadline, ok := t.Deadline()
+	if !ok {
+		return daemonWaitFloor
+	}
+	left := time.Until(deadline)
+	if left > 2*daemonWaitMargin {
+		return left - daemonWaitMargin
+	}
+	return left / 2
+}
+
+// awaitDial dials network/addr until a dial succeeds (ready), the daemon's
+// done channel yields (it exited: waited is negative and exitErr is what
+// it returned, which may be nil), or bound passes. waited is how long it
+// waited.
+func awaitDial(network, addr string, done <-chan error, bound time.Duration) (waited time.Duration, ready bool, exitErr error) {
+	start := time.Now()
+	timeout := time.NewTimer(bound)
+	defer timeout.Stop()
+	for {
+		if conn, err := net.Dial(network, addr); err == nil {
+			_ = conn.Close()
+			return time.Since(start), true, nil
+		}
+		select {
+		case err := <-done:
+			return -1, false, err
+		case <-timeout.C:
+			return time.Since(start), false, nil
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
 }
 
 // requireLockState asserts the lock state the running daemon reports.
