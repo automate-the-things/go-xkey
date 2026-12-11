@@ -1,7 +1,7 @@
 # Live device state vs on-disk state
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Background for how xkey's live-state commands choose and label their source; superseded by [seal/](../seal/architecture.md) and [pin-management](../../../docs/pin-management/user.md). Where they disagree, the feature folders win.
+> Background for how xkey's live-state commands choose and label their source; superseded by [seal/](../seal/architecture.md) and [pin-management](https://github.com/automate-the-things/go-xkms/blob/main/docs/pin-management/user.md). Where they disagree, the feature folders win.
 
 `xkey pin status`, `xkey barrier status`, `xkey password list` and
 `xkey password status` report the state of a *device*, not of a directory.

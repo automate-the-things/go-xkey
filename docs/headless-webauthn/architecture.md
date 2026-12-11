@@ -21,7 +21,7 @@ credential holder.
   by `pkg/fido2` — the same adapter `xkmsctl` uses, and the same driver whose
   `RelyingParty` seam (`TransportRelyingParty`) speaks the SDK transport
   routes this feature runs over. Documented in
-  [`../../../docs/webauthn/engineering.md`](../../../docs/webauthn/engineering.md)
+  [`../../../docs/webauthn/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/engineering.md)
   §"The headless client".
 - **[`../virtual-authenticator/`](../virtual-authenticator/architecture.md)** —
   xkey's own CTAP2 authenticator (its uhid device), which the hardware

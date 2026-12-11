@@ -210,7 +210,7 @@ The local TPM policy service it runs on is
 `localtpm.Open(localtpm.Params{TPM, Keys, DataDir, OpenStore, Lock,
 Logger})` -- the GUI passes its `TPMAccessor.Lock` -- or, by the CLI,
 `localtpm.OpenHost`, over `BuildTPMPolicyService`; see
-[docs/tpm-policies/](../../../docs/tpm-policies/) for the policy model and
+[docs/tpm-policies/](https://github.com/automate-the-things/go-xkms/tree/main/docs/tpm-policies/) for the policy model and
 the GUI's `TPMPolicyService`.
 
 The headless CLI counterpart lives in `xkey/cmd/xkey/cmd`, never

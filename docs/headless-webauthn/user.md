@@ -133,4 +133,4 @@ copied off the machine.
 - The authenticator holding the credential: [`../virtual-authenticator/user.md`](../virtual-authenticator/user.md)
 - Running unattended: [`../agent-automation/user.md`](../agent-automation/user.md)
 - Getting the SPKI pin and the CA bundle: [`../platform-trust/user.md`](../platform-trust/user.md)
-- The server side: [`../../../docs/webauthn/user.md`](../../../docs/webauthn/user.md)
+- The server side: [`../../../docs/webauthn/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/user.md)

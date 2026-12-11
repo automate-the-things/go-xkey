@@ -461,8 +461,8 @@ literally. The LAK is created once per device (not per credential) and
 certified by the IAK via `TPM2_Certify`
 (`pkg/tpm2.(*TPM2).CreateLAK`/`CertifyLAK`), then issued a certificate in the
 WebAuthn §8.3.1 profile by `ca.IssueLAKCertificate`
-(see [`../../../docs/certificate-authority/engineering.md`](../../../docs/certificate-authority/engineering.md)
-and [`../../../docs/tpm2/engineering.md`](../../../docs/tpm2/engineering.md)
+(see [`../../../docs/certificate-authority/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/engineering.md)
+and [`../../../docs/tpm2/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm2/engineering.md)
 for the CA- and TPM-side halves). `ErrTPMLAKUnavailable` is returned when no
 LAK has been provisioned; there is no fallback to the IAK.
 

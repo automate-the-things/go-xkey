@@ -9,7 +9,7 @@
 > through `sdkluks.IsMounted`/`IsUnlocked` (package vars `checkMounted`/
 > `checkUnlocked` in `detect.go`, kept for test substitution). `Volume`'s own
 > method set, used throughout this document, is unchanged. See
-> [`../../../docs/luks/engineering.md`](../../../docs/luks/engineering.md)
+> [`../../../docs/luks/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/luks/engineering.md)
 > for the shared `Executor`/`Manager`/`TPMSealer` contract this package now
 > builds on.
 

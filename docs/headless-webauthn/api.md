@@ -3,7 +3,7 @@
 > **Status: NORMATIVE** · Feature: `headless-webauthn` · Module: `go-xkey` · Last verified: 2026-09-04
 
 Transport shapes:
-[`../../../docs/key-management/api.md`](../../../docs/key-management/api.md).
+[`../../../docs/key-management/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/api.md).
 
 ## There is no separate API
 
@@ -39,7 +39,7 @@ gated on `hasIssuer`: without a token issuer configured they are not registered
 at all, which is why `xkey auth login` against such a server fails with a 404
 rather than an authentication error.
 
-Full detail: [`../../../docs/webauthn/api.md`](../../../docs/webauthn/api.md).
+Full detail: [`../../../docs/webauthn/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/api.md).
 
 ## Local IPC
 

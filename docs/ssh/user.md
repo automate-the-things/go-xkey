@@ -122,6 +122,6 @@ manual unlock), then retry the CLI command. See
   local passthrough) work the way they do
 - Root SSH docs (backend-native key generation, the console protocol,
   agent-only signing sessions for `git commit -S`):
-  [`../../../docs/ssh-keys/`](../../../docs/ssh-keys/),
-  [`../../../docs/ssh-sessions/`](../../../docs/ssh-sessions/),
-  [`../../../docs/ssh-agent-sessions/user.md`](../../../docs/ssh-agent-sessions/user.md)
+  [`../../../docs/ssh-keys/`](https://github.com/automate-the-things/go-xkms/tree/main/docs/ssh-keys/),
+  [`../../../docs/ssh-sessions/`](https://github.com/automate-the-things/go-xkms/tree/main/docs/ssh-sessions/),
+  [`../../../docs/ssh-agent-sessions/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/ssh-agent-sessions/user.md)

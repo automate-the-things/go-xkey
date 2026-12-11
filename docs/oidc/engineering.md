@@ -200,7 +200,7 @@ DAO factory for every database (`xkms.NewStoreDAOFactory`) and opens
   persist as go-qrdb DAO entities (`OIDCTokenEntity`, keyed by normalized
   issuer), encrypted by the same barrier backend as before the move off a
   raw `Put`/`Get` pair (`oidc.BackendTokenStore`, deleted; see
-  [`../../../docs/datastore/architecture.md`](../../../docs/datastore/architecture.md)'s
+  [`../../../docs/datastore/architecture.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/datastore/architecture.md)'s
   "Feature-owned databases").
 - **Without a barrier**: `SetDataDir` builds the token store over
   `qrdbsdk.NewMemoryKVStore()` and logs one `slog.Warn` — "no barrier available:

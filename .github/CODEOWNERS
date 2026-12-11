@@ -1,0 +1,5 @@
+# The CI workflows, the build and its scripts.
+/.github/ @jeremyhahn
+/Makefile @jeremyhahn
+/scripts/ @jeremyhahn
+/build/ @jeremyhahn

@@ -27,7 +27,7 @@ Key CLI topics:
 - [Administrator Management](cli/admin.md) - Administrative operations and controls
 - [FIDO2 Security Keys](cli/fido2.md) - Hardware security key operations
 - [Threshold Signatures (FROST)](cli/frost.md) - Distributed threshold cryptography
-- [TLS Operations](../../../docs/certificate-authority/cli.md) - TLS certificate and chain retrieval (canonical: `docs/certificate-authority/`)
+- [TLS Operations](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/cli.md) - TLS certificate and chain retrieval (canonical: `docs/certificate-authority/`)
 
 ## Key Management
 
@@ -67,6 +67,6 @@ See the `examples/` directory in the repository for complete working examples:
 
 ## See Also
 
-- [Backend Documentation](../../../docs/crypto-backends/user.md)
+- [Backend Documentation](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/user.md)
 - [Configuration Guide](../configuration/)
 - [Testing Documentation](../testing/)

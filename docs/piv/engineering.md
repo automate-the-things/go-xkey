@@ -80,7 +80,7 @@ alias `xkms`): `PIVSlot`, `ValidatePIVSlot`, `PIVSlotName`,
 `PIVFileStorageConfig`, `NewFileStorageBackend`, `NewPIVFileBackend`,
 `PIVManagerConfig` (`sdk/go/xkms_service.go`, aliasing `pkg/xkms`),
 `InitializePIV`, `RegisterPIVStore`. See
-[docs/piv-smartcard](../../../docs/piv-smartcard/engineering.md) for these
+[docs/piv-smartcard](https://github.com/automate-the-things/go-xkms/blob/main/docs/piv-smartcard/engineering.md) for these
 types' own contract; this page only records that xkey depends on them,
 not their internals.
 

@@ -153,4 +153,4 @@ ceremony) — see the presence-handler invariant in
   `FIDO2Service.StartPhoneBridge` and `--backend phone` is
   [`phone-hsm`](../phone-hsm/architecture.md).
 - **It is not the relying party.** Verification is
-  [`go-xkms/pkg/webauthn`](../../../docs/webauthn/architecture.md).
+  [`go-xkms/pkg/webauthn`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/architecture.md).

@@ -168,9 +168,9 @@ is already filed as `bootstrap-ca`. Classify only to give it another purpose.
 
 ## Where to go next
 
-- What each bootstrap method anchors on: [`../../../docs/trust-bootstrap/user.md`](../../../docs/trust-bootstrap/user.md)
-- The CA serving the bundle: [`../../../docs/certificate-authority/user.md`](../../../docs/certificate-authority/user.md)
-- What TPM anchors are used for: [`../../../docs/tpm2/user.md`](../../../docs/tpm2/user.md)
+- What each bootstrap method anchors on: [`../../../docs/trust-bootstrap/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/user.md)
+- The CA serving the bundle: [`../../../docs/certificate-authority/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/user.md)
+- What TPM anchors are used for: [`../../../docs/tpm2/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm2/user.md)
 - Launching a browser that already trusts what you just imported:
   [`../browser-trust-injection/user.md`](../browser-trust-injection/user.md)
 - Logging in once the browser (or the CLI itself) trusts the server:

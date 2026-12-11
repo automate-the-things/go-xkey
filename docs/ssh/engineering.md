@@ -102,7 +102,7 @@ directly — only the SDK.
   both default to `"ask"`; `knownHostsPolicy` on both defaults to
   `"barrier"` — chosen so a fresh install's first connection raises a
   fingerprint prompt instead of hard-failing against an empty pin store.
-  See [`../../../docs/ssh-sessions/engineering.md`](../../../docs/ssh-sessions/engineering.md#host-key-policy-on-the-websocket-bridge)
+  See [`../../../docs/ssh-sessions/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/ssh-sessions/engineering.md#host-key-policy-on-the-websocket-bridge)
   for the full TOFU policy semantics.
 
 ## Configuration

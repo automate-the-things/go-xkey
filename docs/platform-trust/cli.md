@@ -17,7 +17,7 @@ xkey trust bootstrap --method dane,spki --timeout 60s
 ```
 
 The methods are the same set as everywhere else in the stack, deliberately —
-see [`../../../docs/trust-bootstrap/cli.md`](../../../docs/trust-bootstrap/cli.md)
+see [`../../../docs/trust-bootstrap/cli.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/cli.md)
 for what each one anchors on. `direct` trusts the public web PKI and verifies
 nothing else.
 

@@ -9,7 +9,7 @@ Linux desktop applications that need to store a password or token — browsers,
 freedesktop.org [Secret Service API](https://specifications.freedesktop.org/secret-service/)
 on the session bus as `org.freedesktop.secrets`: usually GNOME Keyring or
 KWallet. xkey already has an encrypted, barrier-backed password store
-(`pkg/staticpw`, see [`../../../docs/password-vault/`](../../../docs/password-vault/));
+(`pkg/staticpw`, see [`../../../docs/password-vault/`](https://github.com/automate-the-things/go-xkms/tree/main/docs/password-vault/));
 this feature exposes that store over the same D-Bus contract, so
 `secret-tool`, `git-credential-libsecret`, and browsers can use xkey as their
 secret store without knowing xkey exists.

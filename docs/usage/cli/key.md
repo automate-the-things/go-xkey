@@ -1,7 +1,7 @@
 # CLI Key Command Reference
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: `xkmsctl key`, the go-xkms server CLI (`cmd/xkmsctl/key.go`, `cmd/xkmsctl/key_version.go`); the normative reference is [`docs/key-management/cli.md`](../../../../docs/key-management/cli.md).
+> Scope: `xkmsctl key`, the go-xkms server CLI (`cmd/xkmsctl/key.go`, `cmd/xkmsctl/key_version.go`); the normative reference is [`docs/key-management/cli.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/cli.md).
 
 > **Scope:** this page documents the go-xkms **server** CLI `xkmsctl key`
 > (source: `cmd/xkmsctl/`), **not** the `xkey` desktop CLI. It lives under
@@ -305,8 +305,8 @@ xkmsctl --backend tpm2 key policy device-key
 
 ## See Also
 
-- [Key management](../../../../docs/key-management/user.md) — the normative feature folder
+- [Key management](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/user.md) — the normative feature folder
 - [Key Import/Export Guide](../key-import-export.md)
 - [Advanced Cryptography Guide](../advanced-crypto.md)
-- [Backend Documentation](../../../../docs/crypto-backends/user.md)
+- [Backend Documentation](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/user.md)
 - [Certificate Management CLI](./cert.md)

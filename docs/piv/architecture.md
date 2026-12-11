@@ -11,7 +11,7 @@ PIV slot, across three key/storage backends.
 
 The slot semantics, the certificate storage backends themselves (file,
 TPM2 NV, PKCS#11), and their wire-level detail are owned by the go-xkms SDK
-and documented in the root module: **[docs/piv-smartcard](../../../docs/piv-smartcard/)**
+and documented in the root module: **[docs/piv-smartcard](https://github.com/automate-the-things/go-xkms/tree/main/docs/piv-smartcard/)**
 is the normative feature folder for that layer, including the TPM2 NV and
 PKCS#11 storage detail. This folder links there rather than re-describing slot
 NV offsets, file layout, or PKCS#11 object attributes.
@@ -104,7 +104,7 @@ The superseded `xkey/docs/piv/README.md` documented `store`, `show`, `list`,
 ## What this feature deliberately does not do
 
 - **It does not implement PIV slot or card semantics.** That is
-  [docs/piv-smartcard](../../../docs/piv-smartcard/), consumed through the SDK.
+  [docs/piv-smartcard](https://github.com/automate-the-things/go-xkms/tree/main/docs/piv-smartcard/), consumed through the SDK.
 - **It does not maintain its own certificate store.** `createPIVStorage`
   only selects and configures one of the SDK's existing storage
   implementations; there is no xkey-specific persistence format.

@@ -213,7 +213,7 @@ See [engineering.md](engineering.md) for the exported method groups and
   the general Backend API, proxying to the phone over `local.*` JSON-RPC
   (`pkg/backend/phone/backend.go:53-62`). It is a `go-xkms` root capability,
   listed as the `phone` row of the capability matrix in
-  [`../../../docs/crypto-backends/engineering.md`](../../../docs/crypto-backends/engineering.md);
+  [`../../../docs/crypto-backends/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/engineering.md);
   phone-hsm's architecture.md also places it in its component table. This
   folder only names it as the destination on the other end of the
   bidirectional bridge above.

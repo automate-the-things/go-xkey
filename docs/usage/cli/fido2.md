@@ -1,7 +1,7 @@
 # FIDO2 CLI Commands
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: `xkmsctl fido2`, the go-xkms server CLI (`cmd/xkmsctl/fido2.go`); the normative reference is [`docs/fido2-ctap2/cli.md`](../../../../docs/fido2-ctap2/cli.md).
+> Scope: `xkmsctl fido2`, the go-xkms server CLI (`cmd/xkmsctl/fido2.go`); the normative reference is [`docs/fido2-ctap2/cli.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/fido2-ctap2/cli.md).
 
 > **This page documents `xkmsctl fido2`**, the go-xkms **server** CLI, which
 > drives *external* FIDO2 hardware security keys over CTAP2/HID. It is **not**
@@ -164,6 +164,6 @@ registered with `--user-verification` needs a key with a PIN set.
 
 ## See Also
 
-- [FIDO2 / CTAP2 client](../../../../docs/fido2-ctap2/user.md) — the normative feature folder
+- [FIDO2 / CTAP2 client](https://github.com/automate-the-things/go-xkms/blob/main/docs/fido2-ctap2/user.md) — the normative feature folder
 - [WebAuthn Documentation](../webauthn.md)
 - [CTAP2 Specification](https://fidoalliance.org/specs/fido-v2.0-ps-20190130/fido-client-to-authenticator-protocol-v2.0-ps-20190130.html)

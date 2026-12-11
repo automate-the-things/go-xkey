@@ -102,5 +102,5 @@ All errors are declared in `pkg/xkeysigner/errors.go`.
 
 ## Cross-References
 
-- [PKCS#11 Module](../../../docs/pkcs11-provider-module/user.md) -- PKCS#11 token integration
+- [PKCS#11 Module](https://github.com/automate-the-things/go-xkms/blob/main/docs/pkcs11-provider-module/user.md) -- PKCS#11 token integration
 - [TLS Configuration](../configuration/README.md) -- server TLS setup

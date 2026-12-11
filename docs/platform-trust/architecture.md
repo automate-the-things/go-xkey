@@ -17,7 +17,7 @@ Two halves.
 
 **Bootstrap** — `xkey trust bootstrap` runs the same dispatch library the rest
 of the stack uses, `go-xkms/pkg/trust/bootstrap`
-([`../../../docs/trust-bootstrap/architecture.md`](../../../docs/trust-bootstrap/architecture.md)),
+([`../../../docs/trust-bootstrap/architecture.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/architecture.md)),
 with `--method dane,noise,spki,direct`. Nothing is reimplemented here; xkey is a
 client of that library, which is the architecture rule between the modules.
 

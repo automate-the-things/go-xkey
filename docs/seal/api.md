@@ -10,7 +10,7 @@ bindings (`BarrierAutoUnsealService.GetAutoUnsealStatus`,
 `EnableAutoUnseal(policy, password)`, `DisableAutoUnseal`). The named TPM
 policies auto-unseal is bound to are the shared TPM policy service, whose
 transports are documented in
-[docs/tpm-policies/api.md](../../../docs/tpm-policies/api.md). Neither is served over REST, gRPC, or any other transport, and
+[docs/tpm-policies/api.md](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm-policies/api.md). Neither is served over REST, gRPC, or any other transport, and
 neither requires (or talks to) an `xkmsd` server.
 
 This is not to be confused with `xkey platform-store`

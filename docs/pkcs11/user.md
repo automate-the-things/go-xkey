@@ -82,4 +82,4 @@ scripted or headless PIV/SSH/barrier operations.
 - [CLI](cli.md) — every command that accepts `--backend pkcs11`
 - [Architecture](architecture.md) — why the surface is split this way
 - Root PKCS#11 module (for embedding xkey behind a system PKCS#11
-  library): [`../../../docs/pkcs11-provider-module/user.md`](../../../docs/pkcs11-provider-module/user.md)
+  library): [`../../../docs/pkcs11-provider-module/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/pkcs11-provider-module/user.md)

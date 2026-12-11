@@ -127,4 +127,4 @@ The underlying implementation is go-truststrap's `pkg/noiseproto`.
 ## See Also
 
 - [Bootstrap CLI](bootstrap.md) -- the full bootstrap command group
-- [Key management API](../../../../docs/key-management/api.md) -- where the Noise port sits among the transports
+- [Key management API](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/api.md) -- where the Noise port sits among the transports

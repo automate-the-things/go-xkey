@@ -32,7 +32,7 @@ feature folder was created to document (go-xkms headless-agent work,
 named TPM policy the TPM itself enforces, from both the GUI at startup and
 every headless CLI command that needs the barrier unsealed. The named
 policies themselves are the shared TPM policy service, normative in
-[`docs/tpm-policies/`](../../../docs/tpm-policies/).
+[`docs/tpm-policies/`](https://github.com/automate-the-things/go-xkms/tree/main/docs/tpm-policies/).
 
 Out of scope: `xkey platform-store` (a *different* thing with a confusingly
 similar name — a key-value secret store served by a remote **xkmsd**
@@ -288,7 +288,7 @@ together; see [setup-wizard/](../setup-wizard/).
 
 - [engineering.md](engineering.md) — exported surface, invariants, errors, tests
 - [cli.md](cli.md) — every `xkey barrier` verb and flag, and `xkey tpm policy auto-unseal`
-- [docs/tpm-policies/](../../../docs/tpm-policies/) — the named TPM policy service (normative)
+- [docs/tpm-policies/](https://github.com/automate-the-things/go-xkms/tree/main/docs/tpm-policies/) — the named TPM policy service (normative)
 - [api.md](api.md) — network-transport surface (none)
 - [user.md](user.md) — task-oriented usage, including agent auto-unseal setup
 - [xkey-agent skill](../../skills/xkey-agent/SKILL.md) — the agent-facing summary of this feature

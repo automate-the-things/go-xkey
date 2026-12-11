@@ -87,5 +87,5 @@ xkmsd server, proxying operations to a phone over the `local.*` methods via
 a `Sender` interface any `pairingproto.Transport`-backed sender can satisfy
 (`pkg/backend/phone/backend.go:36-62`). This is a `go-xkms` root capability
 consumed by xkmsd, not something `xkey/pkg/phone` calls into directly — see
-[`../../../docs/crypto-backends/engineering.md`](../../../docs/crypto-backends/engineering.md) and
+[`../../../docs/crypto-backends/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/engineering.md) and
 phone-hsm's architecture.md for where it sits in the stack.

@@ -95,7 +95,7 @@ Zeroes the DEK. Idempotent.
 ## `xkey tpm policy auto-unseal`
 
 The named TPM policies themselves are managed with `xkey tpm policy`,
-documented in [docs/tpm-policies/cli.md](../../../docs/tpm-policies/cli.md).
+documented in [docs/tpm-policies/cli.md](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm-policies/cli.md).
 The verb that belongs to this feature is `auto-unseal`:
 
 | Usage | Notes |

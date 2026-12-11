@@ -1,7 +1,7 @@
 # Quick Start: First-Time Setup
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> First-time setup walkthrough; the canonical references are [docs/pin-management/](../../../docs/pin-management/user.md), [docs/xkmsd-configuration/](../../../docs/xkmsd-configuration/user.md) and [docs/certificate-authority/](../../../docs/certificate-authority/cli.md). Where they disagree, the feature folders win.
+> First-time setup walkthrough; the canonical references are [docs/pin-management/](https://github.com/automate-the-things/go-xkms/blob/main/docs/pin-management/user.md), [docs/xkmsd-configuration/](https://github.com/automate-the-things/go-xkms/blob/main/docs/xkmsd-configuration/user.md) and [docs/certificate-authority/](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/cli.md). Where they disagree, the feature folders win.
 
 This guide walks through the complete first-time setup of xkms, from installation through establishing your first admin connection. It covers barrier initialization, PIN setup, and the available authentication methods for initial system configuration.
 
@@ -50,7 +50,7 @@ xkmsctl pin so-verify
 Each PIN flag (`--new-pin`, `--so-pin`, `--pin`) accepts `-` to read stdin and
 is prompted for when omitted (`cmd/xkmsctl/pin.go:500-519`).
 
-> **Deep dive**: [PIN Management](../../../docs/pin-management/user.md) | [PIN CLI Reference](cli/pin.md)
+> **Deep dive**: [PIN Management](https://github.com/automate-the-things/go-xkms/blob/main/docs/pin-management/user.md) | [PIN CLI Reference](cli/pin.md)
 
 ## Step 4: Test Basic Operations
 
@@ -127,7 +127,7 @@ xkmsctl --tls-cert /etc/xkms/tls/admin.pem \
         admin status
 ```
 
-> **Deep dive**: [Authentication Configuration](../../../docs/xkmsd-configuration/engineering.md#authentication-and-client-certificate-settings) | [TLS CLI Reference](../../../docs/certificate-authority/cli.md)
+> **Deep dive**: [Authentication Configuration](https://github.com/automate-the-things/go-xkms/blob/main/docs/xkmsd-configuration/engineering.md#authentication-and-client-certificate-settings) | [TLS CLI Reference](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/cli.md)
 
 ---
 
@@ -156,7 +156,7 @@ xkmsctl piv export 9a --backend pkcs11 > /etc/xkms/tls/admin-piv.pem
 
 **3. Configure mTLS to trust the PIV CA** and connect using the PIV-backed certificate. The PKCS#11 module handles the private key operations on the hardware token.
 
-> **Deep dive**: [PIV Documentation](../piv/user.md) | [PIV CLI Reference](cli/piv.md) | [PKCS#11 Backend](../../../docs/pkcs11-backend/user.md)
+> **Deep dive**: [PIV Documentation](../piv/user.md) | [PIV CLI Reference](cli/piv.md) | [PKCS#11 Backend](https://github.com/automate-the-things/go-xkms/blob/main/docs/pkcs11-backend/user.md)
 
 ---
 
@@ -272,8 +272,8 @@ The server unseals the barrier on each restart through the configured seal strat
 | Backend selection and Go API | [Getting Started](getting-started.md) |
 | Full initialization procedures | [Initialization Guide](initialization.md) |
 | Barrier encryption architecture | [Seal/Unseal Architecture](../seal/architecture.md) |
-| Bootstrap for new nodes | [Bootstrap Configuration](../../../docs/trust-bootstrap/engineering.md#configuration) |
+| Bootstrap for new nodes | [Bootstrap Configuration](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/engineering.md#configuration) |
 | CLI command reference | [CLI Overview](cli/README.md) |
 | PIV slot management | [PIV Documentation](../piv/user.md) |
 | xKey security key interface | [xKey Overview](../README.md) |
-| Docker deployment | [Docker Quick Start](../../../docs/deployment/docker-quickstart.md) |
+| Docker deployment | [Docker Quick Start](https://github.com/automate-the-things/go-xkms/blob/main/docs/deployment/docker-quickstart.md) |

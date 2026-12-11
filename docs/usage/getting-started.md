@@ -1,7 +1,7 @@
 # Getting Started with go-xkms
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Library walkthrough for the `pkg/xkms` service API and the Go SDK; superseded by [crypto-backends](../../../docs/crypto-backends/user.md) and the [Go SDK README](../../../sdk/go/README.md). Where they disagree, those win.
+> Library walkthrough for the `pkg/xkms` service API and the Go SDK; superseded by [crypto-backends](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/user.md) and the [Go SDK README](https://github.com/automate-the-things/go-xkms/blob/main/sdk/go/README.md). Where they disagree, those win.
 
 ## Overview
 
@@ -67,7 +67,7 @@ go build -tags "awskms" ./...
 | FROST | `frost` | `WITH_FROST` |
 
 The full toggle list, provider umbrellas and profile targets are in
-[Build toggles](../../../docs/crypto-backends/engineering.md#build-toggles).
+[Build toggles](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/engineering.md#build-toggles).
 
 ## Quick Start (Pattern A: Auto-Initialize)
 
@@ -256,8 +256,8 @@ sig3, err := xkms.Sign(ctx, "awskms:::cloud-key", data, nil)
 ```
 
 How to construct each hardware or cloud backend is in its feature docs:
-[TPM2](../../../docs/tpm2/user.md), [PKCS#11](../../../docs/pkcs11-backend/user.md)
-and [crypto-backends](../../../docs/crypto-backends/user.md) for the cloud
+[TPM2](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm2/user.md), [PKCS#11](https://github.com/automate-the-things/go-xkms/blob/main/docs/pkcs11-backend/user.md)
+and [crypto-backends](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/user.md) for the cloud
 providers.
 
 ## Go SDK - Client/Server (Pattern C)
@@ -315,7 +315,7 @@ func main() {
 
 `NewFromURL` is `sdk/go/xkms.go:260`; the request types are re-exported at
 `sdk/go/xkms.go:333` and `:345` from `pkg/api/transport/types.go:68` and `:146`.
-The supported URL schemes are listed in the [Go SDK README](../../../sdk/go/README.md).
+The supported URL schemes are listed in the [Go SDK README](https://github.com/automate-the-things/go-xkms/blob/main/sdk/go/README.md).
 
 ### Embedded Mode (In-Process)
 
@@ -441,7 +441,7 @@ All segments except `keyname` are optional:
 | Cloud-hosted workloads | AWS KMS, GCP KMS, Azure Key Vault |
 | Central secrets platform | HashiCorp Vault |
 
-Per-backend capabilities are in [crypto-backends](../../../docs/crypto-backends/user.md).
+Per-backend capabilities are in [crypto-backends](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/user.md).
 
 ## Key Management Patterns
 
@@ -590,12 +590,12 @@ xkey cert request --server https://kms.example.com:8443 --cn "alice@example.com"
 
 The barrier, including Shamir quorums, belongs to go-qrdb; the server unseals
 it through its configured seal strategy. See the
-[trust bootstrap architecture](../../../docs/trust-bootstrap/architecture.md)
+[trust bootstrap architecture](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/architecture.md)
 for DANE, Noise and SPKI trust.
 
 ## Additional Resources
 
-- [Crypto backends](../../../docs/crypto-backends/user.md)
-- [TPM2](../../../docs/tpm2/user.md)
-- [PKCS#11 backend](../../../docs/pkcs11-backend/user.md)
-- [Go SDK README](../../../sdk/go/README.md)
+- [Crypto backends](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/user.md)
+- [TPM2](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm2/user.md)
+- [PKCS#11 backend](https://github.com/automate-the-things/go-xkms/blob/main/docs/pkcs11-backend/user.md)
+- [Go SDK README](https://github.com/automate-the-things/go-xkms/blob/main/sdk/go/README.md)

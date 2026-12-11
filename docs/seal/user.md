@@ -131,7 +131,7 @@ xkey tpm policy delete old-policy     # refused, listing the objects, while anyt
 ```
 
 Everything else about named TPM policies is in
-[docs/tpm-policies/user.md](../../../docs/tpm-policies/user.md).
+[docs/tpm-policies/user.md](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm-policies/user.md).
 
 ## GUI: TPM-sealed LUKS volume auto-unseal
 

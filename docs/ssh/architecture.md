@@ -11,11 +11,11 @@ one store and one view of the operator's local SSH tooling. It does not
 cover `pkg/ssh/*` (key lifecycle, host-key pinning, sessions, the console
 wire protocol) or `sdk/go/client/ssh` (the transport-agnostic client) —
 both are root-owned and documented at
-[`../../../docs/ssh-keys/`](../../../docs/ssh-keys/) and
-[`../../../docs/ssh-sessions/`](../../../docs/ssh-sessions/). Agent-only
+[`../../../docs/ssh-keys/`](https://github.com/automate-the-things/go-xkms/tree/main/docs/ssh-keys/) and
+[`../../../docs/ssh-sessions/`](https://github.com/automate-the-things/go-xkms/tree/main/docs/ssh-sessions/). Agent-only
 signing sessions (no connection target — `git commit -S`,
 `ssh-keygen -Y sign`) are a separate, already-converted feature: see
-[`../../../docs/ssh-agent-sessions/`](../../../docs/ssh-agent-sessions/),
+[`../../../docs/ssh-agent-sessions/`](https://github.com/automate-the-things/go-xkms/tree/main/docs/ssh-agent-sessions/),
 which is NORMATIVE for that capability.
 
 ## The problem
@@ -162,5 +162,5 @@ instead.
 - [CLI](cli.md) — every `xkey ssh` verb and flag
 - [API](api.md) — GUI bindings and the local package surface
 - [User Guide](user.md) — task-oriented usage
-- Root SSH library and SDK: [`../../../docs/ssh-keys/`](../../../docs/ssh-keys/), [`../../../docs/ssh-sessions/`](../../../docs/ssh-sessions/)
-- Agent-only sessions (no connection target): [`../../../docs/ssh-agent-sessions/`](../../../docs/ssh-agent-sessions/)
+- Root SSH library and SDK: [`../../../docs/ssh-keys/`](https://github.com/automate-the-things/go-xkms/tree/main/docs/ssh-keys/), [`../../../docs/ssh-sessions/`](https://github.com/automate-the-things/go-xkms/tree/main/docs/ssh-sessions/)
+- Agent-only sessions (no connection target): [`../../../docs/ssh-agent-sessions/`](https://github.com/automate-the-things/go-xkms/tree/main/docs/ssh-agent-sessions/)

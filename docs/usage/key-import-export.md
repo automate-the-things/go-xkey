@@ -217,4 +217,4 @@ The `backend.` sentinels are in `pkg/backend/errors.go`. Match them with
 
 - [`xkmsctl key`](cli/key.md): `get-import-params`, `wrap`, `unwrap`, `import`, `export`, `export-material`, `copy`
 - [API parity](api-parity.md): the import and export operations on each transport
-- [Crypto backends](../../../docs/crypto-backends/user.md)
+- [Crypto backends](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/user.md)

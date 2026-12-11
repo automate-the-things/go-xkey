@@ -13,7 +13,7 @@ to the operating system as a USB HID device, so browsers and every WebAuthn
 consumer treat it as real hardware. The credentials it holds live under xkey's
 own protection: a TPM, a PKCS#11 token, a paired phone, or software.
 
-This is the mirror image of [`go-xkms/pkg/fido2`](../../../docs/fido2-ctap2/architecture.md),
+This is the mirror image of [`go-xkms/pkg/fido2`](https://github.com/automate-the-things/go-xkms/blob/main/docs/fido2-ctap2/architecture.md),
 which *drives* an authenticator. Here xkey *is* one.
 
 ## Shape chosen: a CTAP2 implementation behind a UHID device
@@ -123,8 +123,8 @@ bridge, for driving browser tests without a real device on the bus.
 
 - **It does not claim to be hardware it is not.**
 - **It is not the relying party.** Verification is
-  [`go-xkms/pkg/webauthn`](../../../docs/webauthn/architecture.md).
+  [`go-xkms/pkg/webauthn`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/architecture.md).
 - **It does not drive other authenticators** — that is
-  [`go-xkms/pkg/fido2`](../../../docs/fido2-ctap2/architecture.md).
+  [`go-xkms/pkg/fido2`](https://github.com/automate-the-things/go-xkms/blob/main/docs/fido2-ctap2/architecture.md).
 - **It is Linux-only for the UHID path.** `uhid_stub.go` is the non-Linux build;
   the CDP bridge is the cross-platform route for browser testing.

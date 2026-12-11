@@ -1,7 +1,7 @@
 # CLI Reference: PIN Commands
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: `xkmsctl pin`, the go-xkms server CLI (`cmd/xkmsctl/pin.go`); the normative reference is [`docs/pin-management/cli.md`](../../../../docs/pin-management/cli.md).
+> Scope: `xkmsctl pin`, the go-xkms server CLI (`cmd/xkmsctl/pin.go`); the normative reference is [`docs/pin-management/cli.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/pin-management/cli.md).
 
 > **Scope:** this page documents the go-xkms **server** CLI `xkmsctl pin`
 > (source: `cmd/xkmsctl/`), **not** the `xkey` desktop CLI. It lives under
@@ -134,7 +134,7 @@ xkmsctl pin lockout-reset    # or wait for the lockout to expire
 ```
 
 The lockout policy (attempt limit, duration, backoff) is the server's; see
-[PIN management engineering](../../../../docs/pin-management/engineering.md).
+[PIN management engineering](https://github.com/automate-the-things/go-xkms/blob/main/docs/pin-management/engineering.md).
 
 ## `xkey --unified-pin` (out of scope for this page)
 
@@ -145,5 +145,5 @@ authenticator's own CTAP2 PIN; see
 
 ## See Also
 
-- [PIN management](../../../../docs/pin-management/user.md) — the normative feature folder
+- [PIN management](https://github.com/automate-the-things/go-xkms/blob/main/docs/pin-management/user.md) — the normative feature folder
 - [Configuration Reference](../../configuration/README.md)

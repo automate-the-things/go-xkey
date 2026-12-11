@@ -3,7 +3,7 @@
 > **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-09-25
 
 Transport shapes:
-[`../../../docs/key-management/api.md`](../../../docs/key-management/api.md).
+[`../../../docs/key-management/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/api.md).
 
 ## The seventh transport
 
