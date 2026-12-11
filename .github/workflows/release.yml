@@ -1,0 +1,144 @@
+# release (go-xkey, repository-specific): the xkey Linux binaries for a `v*`
+# tag of this repository. Carried from go-xkms's release.yml, which built
+# xkey beside xkmsctl and xkmsd: the standard (CGO) legs only, linux amd64
+# and arm64, each `xkey-<version>-linux-<arch>` with its `.sha256`, built in
+# the digest-pinned Go image of scripts/tool-pins.sh with the key-backend
+# tags go-xkms's standard build used. No FIPS variant: xkey needs CGO.
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+# One run per tag, never cancelled: a half-uploaded release is worse than a
+# slow one.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ github.ref_name }}
+  # go-xkms release.yml's standard BUILD_FLAGS: every key backend at once.
+  XKEY_RELEASE_TAGS: pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault,frost
+
+jobs:
+  create-release:
+    name: Create Release
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write   # the release and its notes
+    outputs:
+      version: ${{ steps.get_version.outputs.version }}
+      commit: ${{ steps.get_version.outputs.commit }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Get version from tag
+        id: get_version
+        run: |
+          version=${RELEASE_TAG#v}
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "Version: ${version} at $(git rev-parse HEAD)"
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.get_version.outputs.version }}
+        run: |
+          set -euo pipefail
+          prev=$(git describe --abbrev=0 --tags "$(git rev-list --tags --skip=1 --max-count=1)" 2>/dev/null || true)
+          if [ -n "$prev" ]; then
+            log=$(git log "${prev}..HEAD" --pretty=format:'* %s (%h)' --no-merges)
+          else
+            log=$(git log --pretty=format:'* %s (%h)' --no-merges)
+          fi
+          {
+            printf '%s\n\n' "$log"
+            printf '**Binaries**: %sxkey-%s-linux-{amd64,arm64}%s, each with its .sha256.\n' '`' "$VERSION" '`'
+          } > notes.md
+          pre=
+          case $VERSION in *alpha* | *beta* | *rc*) pre=--prerelease ;; esac
+          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --title "$RELEASE_TAG" --notes-file notes.md ${pre:+"$pre"}
+
+  build-binaries:
+    name: Build xkey (linux/${{ matrix.arch }})
+    needs: create-release
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      contents: write   # upload the release assets
+    strategy:
+      # Each leg uploads its own assets, so one leg's failure leaves the other.
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # Both legs cross-compile in the same amd64 Go image (no QEMU), the arm64
+      # leg through aarch64-linux-gnu-gcc, as go-xkms's release did. The image
+      # is the digest-pinned GO_IMAGE, pulled by digest before `docker create`.
+      # The checkout is copied in with `docker cp`, never bind-mounted.
+      - name: Build xkey in the pinned Go image
+        env:
+          VERSION: ${{ needs.create-release.outputs.version }}
+          COMMIT: ${{ needs.create-release.outputs.commit }}
+          GOARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          . scripts/tool-pins.sh
+          module=$(awk '/^module /{print $2; exit}' go.mod)
+          cat > build.sh <<'EOF'
+          set -e
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates file git build-essential pkg-config
+          if [ "$GOARCH" = arm64 ]; then
+            dpkg --add-architecture arm64
+            apt-get update
+            apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu \
+              libtss2-dev:arm64 libicu-dev:arm64 libusb-1.0-0-dev:arm64 libssl-dev:arm64
+            export CC=aarch64-linux-gnu-gcc
+          else
+            apt-get install -y --no-install-recommends libtss2-dev libicu-dev libusb-1.0-0-dev libssl-dev
+          fi
+          pkg="${MODULE}/cmd/xkey/cmd"
+          ldflags="-X ${pkg}.Version=${VERSION} -X ${pkg}.Commit=${COMMIT} -X ${pkg}.Date=${DATE} -s -w -linkmode external -extldflags '-static'"
+          mkdir -p /src/dist
+          CGO_ENABLED=1 go build -buildvcs=false -tags "${TAGS}" -ldflags="${ldflags}" -o /src/dist/xkey ./cmd/xkey
+          file /src/dist/xkey
+          EOF
+          docker pull "$GO_IMAGE"
+          cid=$(docker create -w /src \
+            -e VERSION="$VERSION" -e COMMIT="$COMMIT" -e GOARCH="$GOARCH" \
+            -e DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" -e MODULE="$module" -e TAGS="$XKEY_RELEASE_TAGS" \
+            "$GO_IMAGE" bash /src/build.sh)
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          docker cp . "$cid":/src
+          docker start -a "$cid"
+          mkdir -p dist
+          docker cp "$cid":/src/dist/. ./dist/
+
+      - name: Prepare and upload the release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.create-release.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          name="xkey-${VERSION}-linux-${ARCH}"
+          cp dist/xkey "$name"
+          sha256sum "$name" > "${name}.sha256"
+          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber "$name" "${name}.sha256"

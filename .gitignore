@@ -5,3 +5,10 @@
 /e2eprobe
 /sshechod
 /xkey-storage-helper
+
+# module-fetch credentials (make stage-gomodauth)
+/build/docker/devcontainer/gomodauth.env
+# build outputs
+/build/bin/
+/build/coverage/
+/build/xkey-backends
