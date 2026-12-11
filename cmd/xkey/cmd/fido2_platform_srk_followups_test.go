@@ -134,7 +134,7 @@ func TestFIDO2PlatformSRKPromptedPINIsWiped(t *testing.T) {
 // TestXKeyUnitPreventsRestartOnSRKAuthRejected keeps the systemd unit and
 // the exit code in step (#2325 (4)).
 func TestXKeyUnitPreventsRestartOnSRKAuthRejected(t *testing.T) {
-	unit, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "deploy", "systemd", "xkey.service"))
+	unit, err := os.ReadFile(filepath.Join("..", "..", "..", "deploy", "systemd", "xkey.service"))
 	require.NoError(t, err)
 	want := fmt.Sprintf("RestartPreventExitStatus=%d", ExitCodePlatformSRKAuthRejected)
 	assert.True(t, strings.Contains(string(unit), want), "xkey.service lists %s", want)
