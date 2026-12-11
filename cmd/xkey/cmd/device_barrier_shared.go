@@ -23,9 +23,9 @@ import (
 	"github.com/jeremyhahn/go-enclave"
 	"github.com/spf13/cobra"
 
+	"github.com/jeremyhahn/go-xkey/pkg/gui/services"
+	"github.com/jeremyhahn/go-xkey/pkg/pairing"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/services"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/pairing"
 )
 
 // Device barrier errors (#42). The Noise static private key is sealed under

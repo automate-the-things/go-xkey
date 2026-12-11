@@ -17,7 +17,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/ipc"
+	"github.com/jeremyhahn/go-xkey/pkg/ipc"
 	"github.com/spf13/cobra"
 )
 

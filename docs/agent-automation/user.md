@@ -1,6 +1,6 @@
 # Agent Automation — User Guide
 
-> **Status: NORMATIVE** · Feature: `agent-automation` · Module: `go-xkms/xkey` · Last verified: 2026-09-27
+> **Status: NORMATIVE** · Feature: `agent-automation` · Module: `go-xkey` · Last verified: 2026-09-27
 
 ## The problem this solves
 

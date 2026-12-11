@@ -1,6 +1,6 @@
 # Seal & Auto-Unseal — CLI
 
-> **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkms/xkey` · Last verified: 2026-10-07
+> **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkey` · Last verified: 2026-10-07
 
 Every flag below is verified against `xkey <group> <verb> --help` built from
 this checkout. See [architecture.md](architecture.md) for the auto-unseal

@@ -21,8 +21,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/luks"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/xhome"
+	"github.com/jeremyhahn/go-xkey/pkg/luks"
+	"github.com/jeremyhahn/go-xkey/pkg/xhome"
 )
 
 // A lock that fails while a migration rolls back is reported, and the

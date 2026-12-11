@@ -1,6 +1,6 @@
 # PKCS#11 — Architecture
 
-> **Status: NORMATIVE** · Feature: `pkcs11` · Module: `go-xkms/xkey` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `pkcs11` · Module: `go-xkey` · Last verified: 2026-10-12
 
 ## Scope
 

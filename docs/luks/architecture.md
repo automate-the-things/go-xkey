@@ -1,6 +1,6 @@
 # LUKS2 Encrypted Storage — Architecture
 
-> **Status: NORMATIVE** · Feature: `luks` · Module: `go-xkms/xkey` · Last verified: 2026-09-30
+> **Status: NORMATIVE** · Feature: `luks` · Module: `go-xkey` · Last verified: 2026-09-30
 
 > **go-xkms#917 (2026-09-30):** `xkey/pkg/luks` no longer drives
 > `github.com/jeremyhahn/go-luks2` directly. `luks.Volume`'s lifecycle

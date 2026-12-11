@@ -29,10 +29,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkey/pkg/serverregistry"
+	"github.com/jeremyhahn/go-xkey/pkg/tokenstore"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/serverregistry"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/tokenstore"
 )
 
 // --- Constants ---

@@ -1,6 +1,6 @@
 # LUKS2 Encrypted Storage — Engineering
 
-> **Status: NORMATIVE** · Feature: `luks` · Module: `go-xkms/xkey` · Last verified: 2026-09-30
+> **Status: NORMATIVE** · Feature: `luks` · Module: `go-xkey` · Last verified: 2026-09-30
 
 > **go-xkms#917:** `xkey/pkg/luks.Volume`'s `Create`/`Unlock`/`Mount`/
 > `Lock`/`Unmount` delegate to a package-level `volumeExecutor

@@ -21,7 +21,7 @@ import (
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 
-	xkeyconfig "github.com/jeremyhahn/go-xkms/xkey/pkg/config"
+	xkeyconfig "github.com/jeremyhahn/go-xkey/pkg/config"
 )
 
 // Configuration command errors.

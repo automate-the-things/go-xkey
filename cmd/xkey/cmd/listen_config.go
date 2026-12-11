@@ -18,7 +18,7 @@ package cmd
 import (
 	"github.com/spf13/cobra"
 
-	xkeyconfig "github.com/jeremyhahn/go-xkms/xkey/pkg/config"
+	xkeyconfig "github.com/jeremyhahn/go-xkey/pkg/config"
 )
 
 // listenerConfig returns the loaded configuration's listener sections, or

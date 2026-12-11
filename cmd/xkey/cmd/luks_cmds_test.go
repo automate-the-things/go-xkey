@@ -25,8 +25,8 @@ import (
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/luks"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/xhome"
+	"github.com/jeremyhahn/go-xkey/pkg/luks"
+	"github.com/jeremyhahn/go-xkey/pkg/xhome"
 )
 
 // pipeStdin replaces os.Stdin with a pipe carrying content for the duration

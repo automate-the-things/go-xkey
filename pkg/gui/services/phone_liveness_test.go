@@ -23,8 +23,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	xkeyAttestation "github.com/jeremyhahn/go-xkey/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
-	xkeyAttestation "github.com/jeremyhahn/go-xkms/xkey/pkg/attestation"
 )
 
 // The GUI's half of the #129 enforcement (go-xkms#130).

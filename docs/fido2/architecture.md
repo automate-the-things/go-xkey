@@ -1,6 +1,6 @@
 # FIDO2 Daemon and GUI Device Host — Architecture
 
-> **Status: NORMATIVE** · Feature: `fido2` · Module: `go-xkms/xkey` · Last verified: 2026-09-27
+> **Status: NORMATIVE** · Feature: `fido2` · Module: `go-xkey` · Last verified: 2026-09-27
 
 ## Boundary with `virtual-authenticator`
 

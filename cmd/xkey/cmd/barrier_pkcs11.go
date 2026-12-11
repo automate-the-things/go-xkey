@@ -22,7 +22,7 @@ import (
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/config"
+	"github.com/jeremyhahn/go-xkey/pkg/config"
 )
 
 // barrierPresealSubdir is the directory, under the barrier data directory,

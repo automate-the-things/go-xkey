@@ -26,11 +26,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-xkey/internal/tpmpolicyfake"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
-	"github.com/jeremyhahn/go-xkms/xkey/internal/tpmpolicyfake"
 
+	"github.com/jeremyhahn/go-xkey/pkg/audit"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/audit"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

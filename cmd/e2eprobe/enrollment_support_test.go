@@ -20,9 +20,9 @@ import (
 	"crypto/x509"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkey/pkg/attestation/attesttest"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fipstest"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/attestation/attesttest"
 )
 
 func TestBytesEqual(t *testing.T) {

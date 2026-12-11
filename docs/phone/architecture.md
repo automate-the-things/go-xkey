@@ -1,6 +1,6 @@
 # Phone Backend — Architecture
 
-> **Status: NORMATIVE** · Feature: `phone` · Module: `go-xkms/xkey` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `phone` · Module: `go-xkey` · Last verified: 2026-09-29
 
 ## Scope: this folder vs. [phone-hsm](../phone-hsm/)
 

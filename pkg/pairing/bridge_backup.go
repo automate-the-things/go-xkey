@@ -20,12 +20,12 @@ import (
 	"os"
 	"strings"
 
+	"github.com/jeremyhahn/go-xkey/pkg/backup"
+	xkeysync "github.com/jeremyhahn/go-xkey/pkg/sync"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/backup"
-	xkeysync "github.com/jeremyhahn/go-xkms/xkey/pkg/sync"
 )
 
 // remote.createBackup and remote.restoreBackup seal and open archives with a

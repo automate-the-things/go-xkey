@@ -27,12 +27,12 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/jeremyhahn/go-xkey/pkg/serverregistry"
+	"github.com/jeremyhahn/go-xkey/pkg/tokenstore"
+	"github.com/jeremyhahn/go-xkey/pkg/xhome"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	webauthnclient "github.com/jeremyhahn/go-xkms/sdk/go/webauthnclient"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/serverregistry"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/tokenstore"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/xhome"
 	"github.com/spf13/cobra"
 )
 

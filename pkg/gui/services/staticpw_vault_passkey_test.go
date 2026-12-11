@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkey/pkg/audit"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/auth"
 	fido2 "github.com/jeremyhahn/go-xkms/sdk/go/fido2"
@@ -30,7 +31,6 @@ import (
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport/embedded"
 	"github.com/jeremyhahn/go-xkms/sdk/go/vaultpasskey"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/audit"
 )
 
 // vaultSimKey is the shared simulated security key (vaulttest.SimulatedKey).

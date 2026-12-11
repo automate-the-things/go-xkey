@@ -25,8 +25,8 @@ import (
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/audit"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/config"
+	"github.com/jeremyhahn/go-xkey/pkg/audit"
+	"github.com/jeremyhahn/go-xkey/pkg/config"
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 

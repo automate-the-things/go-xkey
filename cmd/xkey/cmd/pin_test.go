@@ -28,8 +28,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/services"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/xhome"
+	"github.com/jeremyhahn/go-xkey/pkg/gui/services"
+	"github.com/jeremyhahn/go-xkey/pkg/xhome"
 )
 
 // isolatePIN gives a test its own PIN data directory and neutralises every

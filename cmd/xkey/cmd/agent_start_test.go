@@ -24,7 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/agent"
+	"github.com/jeremyhahn/go-xkey/pkg/agent"
 )
 
 // TestRunAgentStart_InvalidListenAddressFailsValidation exercises the real

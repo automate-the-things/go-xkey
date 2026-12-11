@@ -31,13 +31,13 @@ import (
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 
 	"github.com/jeremyhahn/go-enclave"
+	"github.com/jeremyhahn/go-xkey/pkg/backendregistry"
+	"github.com/jeremyhahn/go-xkey/pkg/backup"
+	"github.com/jeremyhahn/go-xkey/pkg/oath"
+	xkeysync "github.com/jeremyhahn/go-xkey/pkg/sync"
+	"github.com/jeremyhahn/go-xkey/pkg/xhome"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/backendregistry"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/backup"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/oath"
-	xkeysync "github.com/jeremyhahn/go-xkms/xkey/pkg/sync"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/xhome"
 	"github.com/spf13/cobra"
 )
 

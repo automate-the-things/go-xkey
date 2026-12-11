@@ -30,10 +30,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkey/pkg/gui/services"
+	"github.com/jeremyhahn/go-xkey/pkg/oath"
+	"github.com/jeremyhahn/go-xkey/pkg/xhome"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/services"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/oath"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/xhome"
 )
 
 // initTestOATHBarrier initializes a real passphrase barrier at the data

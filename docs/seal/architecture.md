@@ -1,6 +1,6 @@
 # Seal & Auto-Unseal — Architecture
 
-> **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkms/xkey` · Last verified: 2026-10-07
+> **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkey` · Last verified: 2026-10-07
 
 ## Scope
 

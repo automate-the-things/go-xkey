@@ -31,8 +31,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-xkey/pkg/agent"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/agent"
 )
 
 // caTestFixture is a real, self-signed certificate authority used to give

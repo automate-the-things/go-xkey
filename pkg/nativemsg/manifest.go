@@ -21,8 +21,8 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/shellquote"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/xhome"
+	"github.com/jeremyhahn/go-xkey/pkg/shellquote"
+	"github.com/jeremyhahn/go-xkey/pkg/xhome"
 )
 
 // Manifest represents a native messaging host manifest for Chrome (and all

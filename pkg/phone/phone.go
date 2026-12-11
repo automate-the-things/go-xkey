@@ -33,14 +33,14 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jeremyhahn/go-xkey/internal/lifecycle"
+	"github.com/jeremyhahn/go-xkey/pkg/audit"
+	"github.com/jeremyhahn/go-xkey/pkg/notify"
+	"github.com/jeremyhahn/go-xkey/pkg/pairing"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/keybackend"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
-	"github.com/jeremyhahn/go-xkms/xkey/internal/lifecycle"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/audit"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/notify"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/pairing"
 )
 
 // Backend type constant.

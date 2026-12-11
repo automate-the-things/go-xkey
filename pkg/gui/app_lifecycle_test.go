@@ -25,12 +25,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkey/pkg/audit"
+	"github.com/jeremyhahn/go-xkey/pkg/backendregistry"
+	"github.com/jeremyhahn/go-xkey/pkg/gui/events"
+	"github.com/jeremyhahn/go-xkey/pkg/gui/services"
+	"github.com/jeremyhahn/go-xkey/pkg/luks"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/audit"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/backendregistry"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/events"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/services"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/luks"
 )
 
 // lifecycleTestLogger returns a logger that discards output.

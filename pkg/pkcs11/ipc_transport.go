@@ -22,9 +22,9 @@ import (
 	"os"
 	"time"
 
+	"github.com/jeremyhahn/go-xkey/pkg/ipc"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/ipc"
 )
 
 const (

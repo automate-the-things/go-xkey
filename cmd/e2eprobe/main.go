@@ -41,10 +41,10 @@ import (
 	"os"
 	"time"
 
+	"github.com/jeremyhahn/go-xkey/pkg/pairing"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/pairing"
 )
 
 type noopHandler struct{}

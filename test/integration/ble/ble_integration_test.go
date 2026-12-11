@@ -24,9 +24,9 @@ import (
 	"time"
 
 	"github.com/godbus/dbus/v5"
+	"github.com/jeremyhahn/go-xkey/pkg/phone"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/phone"
 )
 
 const (

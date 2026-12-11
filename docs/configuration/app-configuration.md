@@ -379,7 +379,7 @@ This prevents partial writes from corrupting the config on crash or power loss.
 ## Programmatic Usage
 
 ```go
-import "github.com/jeremyhahn/go-xkms/xkey/pkg/config"
+import "github.com/jeremyhahn/go-xkey/pkg/config"
 
 // Load from default paths with env overlay
 cfg, err := config.Load()

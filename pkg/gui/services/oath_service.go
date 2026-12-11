@@ -21,9 +21,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/audit"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/oath"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/qrscan"
+	"github.com/jeremyhahn/go-xkey/pkg/audit"
+	"github.com/jeremyhahn/go-xkey/pkg/oath"
+	"github.com/jeremyhahn/go-xkey/pkg/qrscan"
 )
 
 // OATH service errors.

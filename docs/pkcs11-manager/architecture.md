@@ -1,6 +1,6 @@
 # PKCS#11 Module/Token Manager — Architecture
 
-> **Status: NORMATIVE** · Feature: `pkcs11-manager` · Module: `go-xkms/xkey` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `pkcs11-manager` · Module: `go-xkey` · Last verified: 2026-10-12
 
 ## The problem
 

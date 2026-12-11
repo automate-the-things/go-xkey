@@ -21,8 +21,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/ipc"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/notify"
+	"github.com/jeremyhahn/go-xkey/pkg/ipc"
+	"github.com/jeremyhahn/go-xkey/pkg/notify"
 )
 
 var errTestNotifierClose = errors.New("notifier close failed")

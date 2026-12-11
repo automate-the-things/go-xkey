@@ -26,7 +26,7 @@ import (
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/xkmstest"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/config"
+	"github.com/jeremyhahn/go-xkey/pkg/config"
 )
 
 // keepOpen is the closer the barrier code receives for the shared simulator:

@@ -22,11 +22,11 @@ import (
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkey/pkg/audit"
+	"github.com/jeremyhahn/go-xkey/pkg/ipc"
+	"github.com/jeremyhahn/go-xkey/pkg/oath"
+	"github.com/jeremyhahn/go-xkey/pkg/staticpw"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/audit"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/ipc"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/oath"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/staticpw"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

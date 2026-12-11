@@ -28,7 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/config"
+	"github.com/jeremyhahn/go-xkey/pkg/config"
 )
 
 // mockPINBackend implements qrdbsdk.PINBackend for testing.

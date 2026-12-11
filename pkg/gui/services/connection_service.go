@@ -22,9 +22,9 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/events"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/serverid"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/tokenstore"
+	"github.com/jeremyhahn/go-xkey/pkg/gui/events"
+	"github.com/jeremyhahn/go-xkey/pkg/serverid"
+	"github.com/jeremyhahn/go-xkey/pkg/tokenstore"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	sshclient "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"

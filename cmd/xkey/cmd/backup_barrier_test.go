@@ -28,7 +28,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/oath"
+	"github.com/jeremyhahn/go-xkey/pkg/oath"
 )
 
 func TestBackupLifecycle_BarrierBackedOATHStore(t *testing.T) {

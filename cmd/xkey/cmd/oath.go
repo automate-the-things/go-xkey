@@ -25,10 +25,10 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-enclave"
+	"github.com/jeremyhahn/go-xkey/pkg/backendregistry"
+	"github.com/jeremyhahn/go-xkey/pkg/oath"
+	"github.com/jeremyhahn/go-xkey/pkg/qrscan"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/backendregistry"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/oath"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/qrscan"
 	"github.com/spf13/cobra"
 )
 

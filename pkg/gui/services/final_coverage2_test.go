@@ -26,8 +26,8 @@ import (
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/events"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/oath"
+	"github.com/jeremyhahn/go-xkey/pkg/gui/events"
+	"github.com/jeremyhahn/go-xkey/pkg/oath"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

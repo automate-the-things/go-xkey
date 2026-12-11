@@ -22,10 +22,10 @@ import (
 	"strings"
 
 	gotpm2 "github.com/google/go-tpm/tpm2"
+	"github.com/jeremyhahn/go-xkey/pkg/audit"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/audit"
 )
 
 // TCG/IDevID enrollment defaults and limits.

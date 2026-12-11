@@ -1,6 +1,6 @@
 # Browser Extension AutoFill — Engineering
 
-> **Status: NORMATIVE** · Feature: `autofill` · Module: `go-xkms/xkey` · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Feature: `autofill` · Module: `go-xkey` · Last verified: 2026-10-09
 
 See [architecture.md](architecture.md) for the component map and data flow
 before reading this document.

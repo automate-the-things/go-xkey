@@ -1,6 +1,6 @@
 # Setup Wizard — Architecture
 
-> **Status: NORMATIVE** · Feature: `setup-wizard` · Module: `go-xkms/xkey` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `setup-wizard` · Module: `go-xkey` · Last verified: 2026-09-29
 
 ## The problem
 

@@ -21,10 +21,10 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/attestation"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/attestation/attesttest"
-	xkeyconfig "github.com/jeremyhahn/go-xkms/xkey/pkg/config"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/pairing"
+	"github.com/jeremyhahn/go-xkey/pkg/attestation"
+	"github.com/jeremyhahn/go-xkey/pkg/attestation/attesttest"
+	xkeyconfig "github.com/jeremyhahn/go-xkey/pkg/config"
+	"github.com/jeremyhahn/go-xkey/pkg/pairing"
 )
 
 // applicationLockedConfig is the policy a fleet that locks the attested-

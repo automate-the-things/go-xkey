@@ -19,8 +19,8 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/jeremyhahn/go-xkey/pkg/backup"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/backup"
 )
 
 // The encrypted password-vault backup is a JSON envelope whose header --

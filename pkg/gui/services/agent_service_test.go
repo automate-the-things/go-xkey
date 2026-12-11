@@ -27,8 +27,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/agent"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/events"
+	"github.com/jeremyhahn/go-xkey/pkg/agent"
+	"github.com/jeremyhahn/go-xkey/pkg/gui/events"
 )
 
 // testCtxKey is a typed context key for test context round-trip assertions.

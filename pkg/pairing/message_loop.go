@@ -22,11 +22,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jeremyhahn/go-xkey/internal/lifecycle"
+	"github.com/jeremyhahn/go-xkey/pkg/notify"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
-	"github.com/jeremyhahn/go-xkms/xkey/internal/lifecycle"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/notify"
 )
 
 // RequestHandler processes inbound JSON-RPC requests from a remote peer.

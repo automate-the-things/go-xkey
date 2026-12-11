@@ -1,6 +1,6 @@
 # Phone Backend — User Guide
 
-> **Status: NORMATIVE** · Feature: `phone` · Module: `go-xkms/xkey` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `phone` · Module: `go-xkey` · Last verified: 2026-09-29
 
 ## What this does
 

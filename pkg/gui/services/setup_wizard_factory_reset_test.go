@@ -24,7 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/config"
+	"github.com/jeremyhahn/go-xkey/pkg/config"
 )
 
 // FactoryReset destroys the TPM hierarchy, the policy HMAC and the GUI config.

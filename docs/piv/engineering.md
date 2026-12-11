@@ -1,6 +1,6 @@
 # PIV Certificate Management — Engineering
 
-> **Status: NORMATIVE** · Feature: `piv` · Module: `go-xkms/xkey` · Last verified: 2026-09-28
+> **Status: NORMATIVE** · Feature: `piv` · Module: `go-xkey` · Last verified: 2026-09-28
 
 ## Exported surface — `cmd/xkey/cmd` (piv group)
 

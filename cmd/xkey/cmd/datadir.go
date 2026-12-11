@@ -19,7 +19,7 @@ import (
 
 	"github.com/spf13/viper"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/xhome"
+	"github.com/jeremyhahn/go-xkey/pkg/xhome"
 )
 
 // resolveDataDir resolves the xKey data directory shared by every command

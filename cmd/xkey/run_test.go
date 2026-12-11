@@ -23,8 +23,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jeremyhahn/go-xkms/xkey/cmd/xkey/cmd"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui"
+	"github.com/jeremyhahn/go-xkey/cmd/xkey/cmd"
+	"github.com/jeremyhahn/go-xkey/pkg/gui"
 )
 
 // isolateRun saves and restores every piece of global state run() touches.

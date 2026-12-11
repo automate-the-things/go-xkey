@@ -25,10 +25,10 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/jeremyhahn/go-xkey/pkg/audit"
+	"github.com/jeremyhahn/go-xkey/pkg/backendregistry"
+	"github.com/jeremyhahn/go-xkey/pkg/config"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/audit"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/backendregistry"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/config"
 )
 
 // Admin service errors.

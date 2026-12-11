@@ -29,7 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/phone"
+	"github.com/jeremyhahn/go-xkey/pkg/phone"
 )
 
 // writeDevicesConfigForTest points HOME at a temp directory and writes a

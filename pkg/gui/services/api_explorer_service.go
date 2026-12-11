@@ -32,10 +32,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/audit"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/config"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/serverregistry"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/tokenstore"
+	"github.com/jeremyhahn/go-xkey/pkg/audit"
+	"github.com/jeremyhahn/go-xkey/pkg/config"
+	"github.com/jeremyhahn/go-xkey/pkg/serverregistry"
+	"github.com/jeremyhahn/go-xkey/pkg/tokenstore"
 )
 
 const (

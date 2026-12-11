@@ -1051,7 +1051,7 @@ loadedKey, err := oidc.DeserializeDPoPKey(pemData)
 
 ```go
 import (
-    "github.com/jeremyhahn/go-xkms/xkey/pkg/oidc/handlers"
+    "github.com/jeremyhahn/go-xkey/pkg/oidc/handlers"
 )
 
 // AWS credentials handler

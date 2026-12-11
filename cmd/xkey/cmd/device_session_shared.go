@@ -18,10 +18,10 @@ import (
 	"log/slog"
 	"os"
 
+	"github.com/jeremyhahn/go-xkey/pkg/attestation"
+	"github.com/jeremyhahn/go-xkey/pkg/pairing"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/attestation"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/pairing"
 )
 
 // Not ble-gated: neither function touches Bluetooth, and go-xkms#1306 needs

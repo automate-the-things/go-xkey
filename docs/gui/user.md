@@ -1,6 +1,6 @@
 # xKey Desktop GUI — User Guide
 
-> **Status: NORMATIVE** · Feature: `gui` · Module: `go-xkms/xkey` · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Feature: `gui` · Module: `go-xkey` · Last verified: 2026-10-09
 
 ## Launching it
 

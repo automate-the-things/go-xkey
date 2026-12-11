@@ -1,6 +1,6 @@
 # OATH TOTP/HOTP — API
 
-> **Status: NORMATIVE** · Feature: `oath` · Module: `go-xkms/xkey` · Last verified: 2026-09-27
+> **Status: NORMATIVE** · Feature: `oath` · Module: `go-xkey` · Last verified: 2026-09-27
 
 No network-transport surface. OATH credential management is reachable
 through the CLI ([cli.md](cli.md)) and, for the desktop GUI, through direct

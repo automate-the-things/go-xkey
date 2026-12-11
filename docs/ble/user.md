@@ -1,6 +1,6 @@
 # BLE Transport — User Guide
 
-> **Status: NORMATIVE** · Feature: `ble` · Module: `go-xkms/xkey` · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `ble` · Module: `go-xkey` · Last verified: 2026-09-24
 
 This page covers pairing over Bluetooth specifically. For what pairing
 gives you once it's done — using the phone as a FIDO2 backend, syncing

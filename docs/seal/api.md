@@ -1,6 +1,6 @@
 # Seal & Auto-Unseal — API
 
-> **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkms/xkey` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkey` · Last verified: 2026-09-29
 
 No network-transport API surface. The Barrier and barrier auto-unseal are
 local-only: reachable through the CLI (see [cli.md](cli.md)), and for the

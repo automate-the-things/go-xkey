@@ -23,9 +23,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	xkeyconfig "github.com/jeremyhahn/go-xkms/xkey/pkg/config"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/services"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/oath"
+	xkeyconfig "github.com/jeremyhahn/go-xkey/pkg/config"
+	"github.com/jeremyhahn/go-xkey/pkg/gui/services"
+	"github.com/jeremyhahn/go-xkey/pkg/oath"
 )
 
 var totpLine = regexp.MustCompile(`^\d{6}  \(expires in \d+s\)\n$`)

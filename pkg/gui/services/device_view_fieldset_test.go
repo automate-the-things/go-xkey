@@ -19,7 +19,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/pairing"
+	"github.com/jeremyhahn/go-xkey/pkg/pairing"
 )
 
 // pairedDeviceViewFieldSource is the reviewed correspondence between the

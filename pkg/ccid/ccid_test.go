@@ -19,7 +19,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gadget"
+	"github.com/jeremyhahn/go-xkey/pkg/gadget"
 )
 
 // mockGadgetTransport implements gadget.Transport for unit testing.

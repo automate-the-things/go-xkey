@@ -1,6 +1,6 @@
 # Phone Backend — API
 
-> **Status: NORMATIVE** · Feature: `phone` · Module: `go-xkms/xkey` · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `phone` · Module: `go-xkey` · Last verified: 2026-09-24
 
 `xkey/pkg/phone` has no network-facing API of its own — it is a Go library
 consumed by the `xkey fido2` daemon and by the GUI. The two surfaces below are

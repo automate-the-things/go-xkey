@@ -20,9 +20,9 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/jeremyhahn/go-xkey/pkg/attestation"
+	xkeyconfig "github.com/jeremyhahn/go-xkey/pkg/config"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/attestation"
-	xkeyconfig "github.com/jeremyhahn/go-xkms/xkey/pkg/config"
 )
 
 // Not ble-gated: none of this touches Bluetooth, and go-xkms#1306 needs

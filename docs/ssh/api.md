@@ -1,6 +1,6 @@
 # SSH — API
 
-> **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkms/xkey` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkey` · Last verified: 2026-10-12
 
 No REST/gRPC/QUIC/MCP transport surface belongs to xkey itself — the
 network transports for keys/host-keys/authorized-keys/`Session.Dial` are

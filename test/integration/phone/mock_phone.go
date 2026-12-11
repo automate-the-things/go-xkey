@@ -23,9 +23,9 @@ import (
 	"math/big"
 	"sync"
 
+	"github.com/jeremyhahn/go-xkey/pkg/phone"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/phone"
 )
 
 // MockPhone simulates the Android phone's behavior for integration testing.

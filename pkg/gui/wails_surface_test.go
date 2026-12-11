@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/services"
+	"github.com/jeremyhahn/go-xkey/pkg/gui/services"
 )
 
 // TestWailsSurface_KeepsGoOnlySeamsOff proves the seams only the Go side

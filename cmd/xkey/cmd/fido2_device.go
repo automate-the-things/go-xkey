@@ -22,8 +22,8 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jeremyhahn/go-xkey/pkg/phone"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/keybackend"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/phone"
 )
 
 // createFIDO2PhoneKeyBackend creates a phone-backed FIDO2 key backend.

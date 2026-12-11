@@ -25,9 +25,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jeremyhahn/go-xkey/pkg/audit"
+	"github.com/jeremyhahn/go-xkey/pkg/gui/events"
 	"github.com/jeremyhahn/go-xkms/sdk/go/vaulttoken"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/audit"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/events"
 )
 
 // The browser bridge: the web console unlocks the vault with a key factor

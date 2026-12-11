@@ -1,6 +1,6 @@
 # Setup Wizard — Engineering
 
-> **Status: NORMATIVE** · Feature: `setup-wizard` · Module: `go-xkms/xkey` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `setup-wizard` · Module: `go-xkey` · Last verified: 2026-09-29
 
 Package: `xkey/pkg/gui/services`, file `setup_wizard_service.go`. Errors in
 `errors.go`. Frontend contract in `xkey/frontend/src/lib/types/setup.ts`.

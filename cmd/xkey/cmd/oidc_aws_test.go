@@ -24,7 +24,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/oidc/handlers"
+	"github.com/jeremyhahn/go-xkey/pkg/oidc/handlers"
 )
 
 func TestOIDCAWSCmd_Help(t *testing.T) {

@@ -23,7 +23,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/xhome"
+	"github.com/jeremyhahn/go-xkey/pkg/xhome"
 )
 
 // withIsolatedAgentHome points the xKey home at a private temporary

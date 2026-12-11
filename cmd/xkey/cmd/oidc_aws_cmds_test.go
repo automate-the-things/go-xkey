@@ -29,9 +29,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-xkey/pkg/oidc/aws"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/oidc"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/oidc/aws"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

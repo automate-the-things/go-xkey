@@ -1,6 +1,6 @@
 # Virtual FIDO2 Authenticator — Architecture
 
-> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkms/xkey` · Last verified: 2026-09-21
+> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-09-21
 
 ## The problem
 

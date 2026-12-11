@@ -16,7 +16,7 @@ package secretservice
 import (
 	"github.com/godbus/dbus/v5"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/audit"
+	"github.com/jeremyhahn/go-xkey/pkg/audit"
 )
 
 // itemObject implements org.freedesktop.Secret.Item and

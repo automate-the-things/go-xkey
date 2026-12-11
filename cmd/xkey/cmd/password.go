@@ -23,11 +23,11 @@ import (
 	"strings"
 
 	"github.com/jeremyhahn/go-enclave"
+	"github.com/jeremyhahn/go-xkey/pkg/ipc"
+	"github.com/jeremyhahn/go-xkey/pkg/staticpw"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/ipc"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/staticpw"
 	"github.com/spf13/cobra"
 )
 

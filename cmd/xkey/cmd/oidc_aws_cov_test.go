@@ -13,8 +13,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkey/pkg/oidc/aws"
 	"github.com/jeremyhahn/go-xkms/sdk/go/oidc"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/oidc/aws"
 )
 
 // awsLoginArgs holds the runAWSLogin parameters a test varies.

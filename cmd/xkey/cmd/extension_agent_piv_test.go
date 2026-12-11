@@ -32,10 +32,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkey/pkg/agent"
+	xkeyconfig "github.com/jeremyhahn/go-xkey/pkg/config"
+	"github.com/jeremyhahn/go-xkey/pkg/xhome"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/agent"
-	xkeyconfig "github.com/jeremyhahn/go-xkms/xkey/pkg/config"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/xhome"
 )
 
 func runDetached(t *testing.T, run func(*cobra.Command, []string) error, args ...string) (string, error) {

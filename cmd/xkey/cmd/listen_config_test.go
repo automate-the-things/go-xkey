@@ -22,7 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	xkeyconfig "github.com/jeremyhahn/go-xkms/xkey/pkg/config"
+	xkeyconfig "github.com/jeremyhahn/go-xkey/pkg/config"
 )
 
 // withListenerConfig installs a loaded configuration carrying the given

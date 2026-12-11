@@ -14,9 +14,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/attestation"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/config"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/pairing"
+	"github.com/jeremyhahn/go-xkey/pkg/attestation"
+	"github.com/jeremyhahn/go-xkey/pkg/config"
+	"github.com/jeremyhahn/go-xkey/pkg/pairing"
 )
 
 // TestAllowUnattestablePairingResolvesTheTwoPlanes exercises the whole

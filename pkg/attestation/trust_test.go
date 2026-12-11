@@ -21,11 +21,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkey/pkg/attestation"
+	"github.com/jeremyhahn/go-xkey/pkg/attestation/attesttest"
+	"github.com/jeremyhahn/go-xkey/pkg/pairing"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/attestation"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/attestation/attesttest"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/pairing"
 )
 
 // newFileStore opens an empty file-backed trust store that is closed when the

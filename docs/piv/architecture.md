@@ -1,6 +1,6 @@
 # PIV Certificate Management — Architecture
 
-> **Status: NORMATIVE** · Feature: `piv` · Module: `go-xkms/xkey` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `piv` · Module: `go-xkey` · Last verified: 2026-10-12
 
 ## Scope: the xkey CLI/GUI surface, not the PIV storage implementation
 

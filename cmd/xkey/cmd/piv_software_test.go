@@ -25,9 +25,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkey/pkg/xhome"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	pkgxkms "github.com/jeremyhahn/go-xkms/sdk/go/xkms"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/xhome"
 )
 
 // testPIVBarrierPassword unseals the barrier withSoftwarePIVKeyStore makes.

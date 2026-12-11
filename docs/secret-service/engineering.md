@@ -1,10 +1,10 @@
 # Secret Service — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `secret-service` · Module: `go-xkms/xkey` · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `secret-service` · Module: `go-xkey` · Last verified: 2026-09-24
 
 ## Exported surface
 
-Package `github.com/jeremyhahn/go-xkms/xkey/pkg/secretservice`.
+Package `github.com/jeremyhahn/go-xkey/pkg/secretservice`.
 
 ```go
 func NewDaemon(store xkms.StaticPasswordStore, barrier *xkms.Barrier,

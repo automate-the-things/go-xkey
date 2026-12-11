@@ -27,10 +27,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkey/pkg/attestation"
+	"github.com/jeremyhahn/go-xkey/pkg/pairing"
+	xkeysync "github.com/jeremyhahn/go-xkey/pkg/sync"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/attestation"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/pairing"
-	xkeysync "github.com/jeremyhahn/go-xkms/xkey/pkg/sync"
 )
 
 // quarantineTestApplications is a configured allow-list, so LoadTrust in this

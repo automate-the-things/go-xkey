@@ -31,9 +31,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkey/pkg/nativemsg"
+	"github.com/jeremyhahn/go-xkey/pkg/xhome"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/nativemsg"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/xhome"
 )
 
 // Truth-table tests for the command groups that adopted the shared

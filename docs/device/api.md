@@ -1,6 +1,6 @@
 # Device Pairing and Enrollment — API
 
-> **Status: NORMATIVE** · Feature: `device` · Module: `go-xkms/xkey` · Last verified: 2026-10-23
+> **Status: NORMATIVE** · Feature: `device` · Module: `go-xkey` · Last verified: 2026-10-23
 
 No REST, gRPC or MCP transport surface of its own, and — unlike most
 CLI-fronted xkey features — **no GUI (Wails) binding either.**

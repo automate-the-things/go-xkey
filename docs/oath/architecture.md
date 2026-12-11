@@ -1,6 +1,6 @@
 # OATH TOTP/HOTP — Architecture
 
-> **Status: NORMATIVE** · Feature: `oath` · Module: `go-xkms/xkey` · Last verified: 2026-10-21
+> **Status: NORMATIVE** · Feature: `oath` · Module: `go-xkey` · Last verified: 2026-10-21
 
 ## Scope
 

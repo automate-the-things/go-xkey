@@ -23,7 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-luks2/pkg/dmcrypt"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/luks"
+	"github.com/jeremyhahn/go-xkey/pkg/luks"
 )
 
 // TestLUKS2Cmd_Help verifies luks2 command help output contains expected information.

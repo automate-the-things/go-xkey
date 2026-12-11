@@ -18,8 +18,8 @@ import (
 
 	"github.com/godbus/dbus/v5"
 
+	"github.com/jeremyhahn/go-xkey/pkg/audit"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/audit"
 )
 
 // collectionObject implements org.freedesktop.Secret.Collection and

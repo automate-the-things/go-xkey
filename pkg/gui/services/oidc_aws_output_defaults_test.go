@@ -18,7 +18,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/oidc/handlers"
+	"github.com/jeremyhahn/go-xkey/pkg/oidc/handlers"
 )
 
 func TestAWSOutputDefaults(t *testing.T) {

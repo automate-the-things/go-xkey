@@ -16,7 +16,7 @@ package config
 import (
 	"encoding/json"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/pairing"
+	"github.com/jeremyhahn/go-xkey/pkg/pairing"
 )
 
 // PolicySection holds organization-level security policy that governs

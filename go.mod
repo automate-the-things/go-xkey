@@ -1,14 +1,6 @@
-module github.com/jeremyhahn/go-xkms/xkey
+module github.com/jeremyhahn/go-xkey
 
 go 1.27.4
-
-// Intra-repo submodule resolution (valid in-workspace and standalone on GitHub).
-// Cross-repo deps resolve via the parent go.work `use` directives; no cross-repo
-// local-path replaces are committed here.
-replace (
-	github.com/jeremyhahn/go-xkms => ../
-	github.com/jeremyhahn/go-xkms/sdk/go => ../sdk/go
-)
 
 require (
 	fyne.io/systray v1.12.2
@@ -32,8 +24,8 @@ require (
 	github.com/jeremyhahn/go-luks2 v1.0.3-alpha
 	github.com/jeremyhahn/go-qrdb/sdk/go v0.58.7-alpha
 	github.com/jeremyhahn/go-truststrap v0.7.1-alpha
-	github.com/jeremyhahn/go-xkms v0.64.0-alpha
-	github.com/jeremyhahn/go-xkms/sdk/go v0.64.0-alpha
+	github.com/jeremyhahn/go-xkms v0.67.0-alpha // indirect
+	github.com/jeremyhahn/go-xkms/sdk/go v0.67.0-alpha
 	github.com/kbinani/screenshot v0.0.0-20250624051815-089614a94018
 	github.com/makiuchi-d/gozxing v0.1.1
 	github.com/mdp/qrterminal/v3 v3.2.1

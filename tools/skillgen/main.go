@@ -29,7 +29,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
-	"github.com/jeremyhahn/go-xkms/xkey/cmd/xkey/cmd"
+	"github.com/jeremyhahn/go-xkey/cmd/xkey/cmd"
 )
 
 func main() {

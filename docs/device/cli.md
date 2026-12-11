@@ -1,6 +1,6 @@
 # Device Pairing and Enrollment — CLI
 
-> **Status: NORMATIVE** · Feature: `device` · Module: `go-xkms/xkey` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `device` · Module: `go-xkey` · Last verified: 2026-09-29
 
 Binary: `xkey`. Parent command: `xkey device` (also reachable as `xkey
 phone`, its cobra alias — `cmd/xkey/cmd/device.go:Aliases`).

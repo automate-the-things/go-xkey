@@ -1,6 +1,6 @@
 # Seal & Auto-Unseal — Engineering
 
-> **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkms/xkey` · Last verified: 2026-10-07
+> **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkey` · Last verified: 2026-10-07
 
 See [architecture.md](architecture.md) for the two-layer shape (Barrier vs.
 the legacy sealed-blob store) and the auto-unseal decision order before

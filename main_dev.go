@@ -26,9 +26,9 @@ import (
 	"io/fs"
 	"os"
 
-	"github.com/jeremyhahn/go-xkms/xkey/cmd/xkey/cmd"
-	"github.com/jeremyhahn/go-xkms/xkey/frontend"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui"
+	"github.com/jeremyhahn/go-xkey/cmd/xkey/cmd"
+	"github.com/jeremyhahn/go-xkey/frontend"
+	"github.com/jeremyhahn/go-xkey/pkg/gui"
 )
 
 func main() {

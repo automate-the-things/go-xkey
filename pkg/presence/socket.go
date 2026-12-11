@@ -20,9 +20,9 @@ import (
 	"log/slog"
 	"sync/atomic"
 
+	"github.com/jeremyhahn/go-xkey/pkg/audit"
+	"github.com/jeremyhahn/go-xkey/pkg/notify"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/audit"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/notify"
 )
 
 // pendingPresenceRequest wraps a user presence request with a buffered result

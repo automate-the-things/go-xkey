@@ -23,11 +23,11 @@ import (
 	"math"
 	"time"
 
+	"github.com/jeremyhahn/go-xkey/pkg/pairing"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/pairing"
 )
 
 // Device attestation: the security decision that judges whether a phone is the

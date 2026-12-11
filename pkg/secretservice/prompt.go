@@ -21,7 +21,7 @@ import (
 
 	"github.com/godbus/dbus/v5"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/audit"
+	"github.com/jeremyhahn/go-xkey/pkg/audit"
 )
 
 // promptObject implements org.freedesktop.Secret.Prompt. The only prompt

@@ -1,6 +1,6 @@
 # Device Pairing and Enrollment — Architecture
 
-> **Status: NORMATIVE** · Feature: `device` · Module: `go-xkms/xkey` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `device` · Module: `go-xkey` · Last verified: 2026-09-29
 
 ## The problem
 

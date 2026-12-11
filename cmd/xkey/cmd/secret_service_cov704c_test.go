@@ -6,7 +6,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/secretservice"
+	"github.com/jeremyhahn/go-xkey/pkg/secretservice"
 )
 
 // c704cBus stands in for the D-Bus session bus the daemon claims.

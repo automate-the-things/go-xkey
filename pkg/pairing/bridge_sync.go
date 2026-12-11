@@ -19,10 +19,10 @@ import (
 	"errors"
 	"time"
 
+	"github.com/jeremyhahn/go-xkey/pkg/audit"
+	xkeysync "github.com/jeremyhahn/go-xkey/pkg/sync"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/audit"
-	xkeysync "github.com/jeremyhahn/go-xkms/xkey/pkg/sync"
 )
 
 // Sync status checksum map keys, matching the convention local.syncStatus

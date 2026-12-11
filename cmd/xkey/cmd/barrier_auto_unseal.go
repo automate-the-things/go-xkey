@@ -19,9 +19,9 @@ import (
 	"io"
 	"log/slog"
 
+	"github.com/jeremyhahn/go-xkey/pkg/gui/services"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/localtpm"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/services"
 )
 
 // ErrLocalTPMPoliciesOpenFailed indicates the TPM policy service over this

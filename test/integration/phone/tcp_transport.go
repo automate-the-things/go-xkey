@@ -21,8 +21,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-xkey/pkg/phone"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/phone"
 )
 
 // TCPTransport implements a BLE-like transport over TCP for integration testing.

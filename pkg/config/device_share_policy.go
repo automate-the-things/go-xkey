@@ -17,7 +17,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/pairing"
+	"github.com/jeremyhahn/go-xkey/pkg/pairing"
 )
 
 // DeviceSharePolicy is the set of device-share decisions: whether a phone

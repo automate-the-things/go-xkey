@@ -24,10 +24,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkey/pkg/serverid"
+	"github.com/jeremyhahn/go-xkey/pkg/serverid/serveridtest"
+	"github.com/jeremyhahn/go-xkey/pkg/tokenstore"
 	sshclient "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/serverid"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/serverid/serveridtest"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/tokenstore"
 )
 
 // authRecordingRESTServer answers every request with a health body over
