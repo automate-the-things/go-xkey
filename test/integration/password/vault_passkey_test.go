@@ -21,8 +21,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/test/integration/xkeytest"
-	"github.com/jeremyhahn/go-xkms/test/integration/xkmsdtest"
+	"github.com/jeremyhahn/go-xkms/sdk/go/xkeytest"
+	"github.com/jeremyhahn/go-xkms/sdk/go/xkmsdtest"
 )
 
 // passkeyPIN is the PIN of the virtual authenticator.

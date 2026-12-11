@@ -18,15 +18,15 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/jeremyhahn/go-xkms/pkg/testutil/vaulttest"
+	"github.com/jeremyhahn/go-xkms/sdk/go/testutil/vaulttest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/pkg/auth"
-	"github.com/jeremyhahn/go-xkms/pkg/testutil/vaulttest/vaultservice"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/auth"
 	fido2 "github.com/jeremyhahn/go-xkms/sdk/go/fido2"
+	"github.com/jeremyhahn/go-xkms/sdk/go/testutil/vaulttest/vaultservice"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport/embedded"
 	"github.com/jeremyhahn/go-xkms/sdk/go/vaultpasskey"

@@ -22,7 +22,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/jeremyhahn/go-xkms/test/integration/xkmsdtest"
+	"github.com/jeremyhahn/go-xkms/sdk/go/xkmsdtest"
 )
 
 // The personal password vault, end to end: a real xkmsd (xkmsdtest) and

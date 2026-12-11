@@ -25,8 +25,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	pkgxkms "github.com/jeremyhahn/go-xkms/pkg/xkms"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	pkgxkms "github.com/jeremyhahn/go-xkms/sdk/go/xkms"
 	"github.com/jeremyhahn/go-xkms/xkey/pkg/xhome"
 )
 

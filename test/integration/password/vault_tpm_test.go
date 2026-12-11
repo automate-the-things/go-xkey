@@ -29,12 +29,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/pkg/localtpm"
-	"github.com/jeremyhahn/go-xkms/pkg/storage"
-	"github.com/jeremyhahn/go-xkms/pkg/tpm2"
-	"github.com/jeremyhahn/go-xkms/pkg/tpm2/store"
-	"github.com/jeremyhahn/go-xkms/pkg/tpm2/tpm2test"
-	"github.com/jeremyhahn/go-xkms/pkg/types"
+	"github.com/jeremyhahn/go-xkms/sdk/go/localtpm"
+	"github.com/jeremyhahn/go-xkms/sdk/go/storage"
+	"github.com/jeremyhahn/go-xkms/sdk/go/tpm2"
+	"github.com/jeremyhahn/go-xkms/sdk/go/tpm2/store"
+	"github.com/jeremyhahn/go-xkms/sdk/go/tpm2/tpm2test"
+	"github.com/jeremyhahn/go-xkms/sdk/go/types"
 )
 
 // tpmPolicyPCR is the PCR the named-policy test selects: an application PCR

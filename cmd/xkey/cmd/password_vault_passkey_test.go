@@ -20,19 +20,18 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jeremyhahn/go-xkms/pkg/testutil/vaulttest"
+	"github.com/jeremyhahn/go-xkms/sdk/go/testutil/vaulttest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/pkg/auth"
-	pkgfido2 "github.com/jeremyhahn/go-xkms/pkg/fido2"
-	"github.com/jeremyhahn/go-xkms/pkg/testutil/vaulttest/vaultservice"
-	pkgxkms "github.com/jeremyhahn/go-xkms/pkg/xkms"
-	fido2 "github.com/jeremyhahn/go-xkms/sdk/go/fido2"
+	"github.com/jeremyhahn/go-xkms/sdk/go/auth"
+	"github.com/jeremyhahn/go-xkms/sdk/go/fido2"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
+	"github.com/jeremyhahn/go-xkms/sdk/go/testutil/vaulttest/vaultservice"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/sdk/go/vaultpasskey"
+	pkgxkms "github.com/jeremyhahn/go-xkms/sdk/go/xkms"
 )
 
 // vaultSimKey is the shared simulated security key (vaulttest.SimulatedKey).
@@ -408,5 +407,5 @@ func TestNewVaultAuthenticator_UsesTheWebAuthnEnumerator(t *testing.T) {
 	require.NoError(t, err)
 	defer pin.Destroy()
 	_, err = vaultpasskey.Enroll(a, vaultpasskey.Options{PIN: pin, RelyingPartyID: vaulttest.RelyingParty})
-	assert.ErrorIs(t, err, pkgfido2.ErrNoDeviceFound)
+	assert.ErrorIs(t, err, fido2.ErrNoDeviceFound)
 }

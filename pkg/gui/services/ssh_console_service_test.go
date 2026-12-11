@@ -32,8 +32,8 @@ import (
 	"golang.org/x/crypto/ssh"
 	sshagent "golang.org/x/crypto/ssh/agent"
 
-	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	sshclient "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
+	"github.com/jeremyhahn/go-xkms/sdk/go/storage"
 )
 
 func setupConsole(t *testing.T) *SSHConsoleService {

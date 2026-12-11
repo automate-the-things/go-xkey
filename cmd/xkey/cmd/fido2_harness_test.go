@@ -23,7 +23,7 @@ import (
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/test/integration/logins"
+	"github.com/jeremyhahn/go-xkms/sdk/go/logins"
 )
 
 // The logins integration harness execs the built xkey binary with a fixed

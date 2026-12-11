@@ -21,10 +21,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/internal/softhsmtest"
-	pkcs11backend "github.com/jeremyhahn/go-xkms/pkg/backend/pkcs11"
-	"github.com/jeremyhahn/go-xkms/pkg/pivcert"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	pkcs11backend "github.com/jeremyhahn/go-xkms/sdk/go/backend/pkcs11"
+	"github.com/jeremyhahn/go-xkms/sdk/go/pivcert"
+	"github.com/jeremyhahn/go-xkms/sdk/go/softhsmtest"
 )
 
 // pkcs11PIVConfig returns a PIV configuration bound to a fresh SoftHSM

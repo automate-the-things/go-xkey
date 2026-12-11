@@ -17,8 +17,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	sshclient "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
+	"github.com/jeremyhahn/go-xkms/sdk/go/storage"
 )
 
 // ctxKeyTest is a unique context key type for SetContext round-trip tests.

@@ -24,11 +24,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
-	pkgstorage "github.com/jeremyhahn/go-xkms/pkg/storage"
-	"github.com/jeremyhahn/go-xkms/pkg/types"
-	pkgxkms "github.com/jeremyhahn/go-xkms/pkg/xkms"
+	"github.com/jeremyhahn/go-xkms/sdk/go/backend/software"
+	pkgstorage "github.com/jeremyhahn/go-xkms/sdk/go/storage"
+	"github.com/jeremyhahn/go-xkms/sdk/go/types"
 	"github.com/jeremyhahn/go-xkms/sdk/go/vaulttoken"
+	pkgxkms "github.com/jeremyhahn/go-xkms/sdk/go/xkms"
 )
 
 // useKeyBackend makes the key-factor verbs see one software backend named

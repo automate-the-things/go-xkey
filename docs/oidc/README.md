@@ -967,7 +967,7 @@ The `pkg/oidc` package includes built-in provider templates that provide sensibl
 ### Using Templates in Go
 
 ```go
-import "github.com/jeremyhahn/go-xkms/pkg/oidc"
+import "github.com/jeremyhahn/go-xkms/sdk/go/oidc"
 
 // Create config from template
 config, err := oidc.NewExtendedProviderConfig("aws")
@@ -1028,7 +1028,7 @@ Field list from `pkg/oidc/templates.go:42`.
 ### DPoP Key Management
 
 ```go
-import "github.com/jeremyhahn/go-xkms/pkg/oidc"
+import "github.com/jeremyhahn/go-xkms/sdk/go/oidc"
 
 // Generate new DPoP key
 dpopKey, err := oidc.GenerateDPoPKey()

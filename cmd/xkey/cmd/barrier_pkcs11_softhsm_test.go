@@ -22,8 +22,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/internal/softhsmtest"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/softhsmtest"
 )
 
 // TestPKCS11Barrier_UnsealsUnattendedAfterInit proves the strategy `barrier

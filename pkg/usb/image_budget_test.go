@@ -20,7 +20,7 @@ import (
 
 	"github.com/jeremyhahn/go-enclave"
 
-	"github.com/jeremyhahn/go-xkms/pkg/testing/enclavetest"
+	"github.com/jeremyhahn/go-xkms/sdk/go/enclavetest"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
 

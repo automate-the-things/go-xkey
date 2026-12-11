@@ -22,7 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/pkg/tpm2"
+	"github.com/jeremyhahn/go-xkms/sdk/go/tpm2"
 )
 
 // TestOpenTPMModule_SimulatorUnavailable proves that requesting the

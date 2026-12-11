@@ -19,8 +19,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/jeremyhahn/go-xkms/pkg/types"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/types"
 	"github.com/jeremyhahn/go-xkms/xkey/pkg/backendregistry"
 
 	"github.com/stretchr/testify/assert"

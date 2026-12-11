@@ -17,7 +17,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/jeremyhahn/go-xkms/pkg/testutil/secrettest"
+	"github.com/jeremyhahn/go-xkms/sdk/go/testutil/secrettest"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )

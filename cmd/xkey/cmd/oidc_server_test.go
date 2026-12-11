@@ -33,8 +33,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/pkg/oidc/credential"
-	"github.com/jeremyhahn/go-xkms/pkg/testutil/barriertest"
+	"github.com/jeremyhahn/go-xkms/sdk/go/oidc/credential"
+	"github.com/jeremyhahn/go-xkms/sdk/go/testutil/barriertest"
 )
 
 // startOIDCXKMSd starts the harness xkmsd with an OIDC credential service
