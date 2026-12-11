@@ -618,6 +618,40 @@ func TestSSHConsole_OpenConsole_ManagedKeyNotFound(t *testing.T) {
 	}
 }
 
+// TestSSHConsoleService_KeyOwnerDefault pins the GUI default owner to local: its client is always the embedded store (#2284).
+func TestSSHConsoleService_KeyOwnerDefault(t *testing.T) {
+	svc := setupConsole(t)
+	defer svc.Shutdown()
+	if _, err := svc.sshClient.Keys().Generate(context.Background(), sshclient.GenerateRequest{
+		Scope: "user", Owner: "alice", Name: "work", Algorithm: "ed25519",
+	}); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+
+	cases := []struct {
+		name, owner, key string
+		ok               bool
+	}{
+		{"empty owner is local", "", "laptop", true},
+		{"empty owner reaches no other owner", "", "work", false},
+		{"given owner is sent as given", "alice", "work", true},
+		{"given owner local", "local", "laptop", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := svc.OpenConsole(SSHConnectParams{
+				Host: "server.example.com", User: "deploy", KeyScope: "user", KeyOwner: tc.owner, KeyName: tc.key,
+			})
+			if tc.ok && err != nil {
+				t.Fatalf("OpenConsole: %v", err)
+			}
+			if !tc.ok && err == nil {
+				t.Fatal("OpenConsole resolved a key outside the local owner")
+			}
+		})
+	}
+}
+
 // TestSSHConsole_SessionCRUD verifies the persisted-session surface the GUI
 // tabs drive: save (ID assigned), list (most recent first), delete.
 func TestSSHConsole_SessionCRUD(t *testing.T) {

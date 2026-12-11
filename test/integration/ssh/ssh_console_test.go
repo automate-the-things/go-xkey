@@ -250,6 +250,42 @@ func TestSSHConsoleEmbedded(t *testing.T) {
 	}
 }
 
+// TestSSHConsoleNoKeyOwnerDefaultsLocal runs console with no server and no --key-owner: key and host pin resolve under local (#2284).
+func TestSSHConsoleNoKeyOwnerDefaultsLocal(t *testing.T) {
+	h := NewSSHTestHelper(t)
+	host, port, hostKey := startConsoleEchoServer(t)
+
+	keyName := "console-local-key"
+	gen := h.RunSSHKeys("generate",
+		"--scope", "user", "--owner", "local",
+		"--name", keyName, "--type", "ed25519")
+	if !gen.Success() {
+		t.Fatalf("generate key failed: %s", gen.Combined())
+	}
+	pin := h.RunSSHHostKeys("add",
+		"--scope", "user", "--owner", "local",
+		"--host", host, "--key", hostKey,
+		"--source", "manual")
+	if !pin.Success() {
+		t.Fatalf("pin host key failed: %s", pin.Combined())
+	}
+
+	marker := "xkey-console-owner-default-2284"
+	res := runConsole(t, h, marker+"\nexit\n", 20*time.Second,
+		h.User()+"@"+host,
+		"--key", keyName,
+		"--key-scope", "user",
+		"--port", strconv.Itoa(port),
+	)
+	if !res.Success() {
+		t.Fatalf("console exited non-zero: %s", res.Combined())
+	}
+	if !res.OutputContains(marker) {
+		t.Fatalf("console stream did not echo marker %q\nstdout: %s\nstderr: %s",
+			marker, res.Stdout, res.Stderr)
+	}
+}
+
 // TestSSHConsoleProfile proves the console resolves a saved profile (host, port,
 // user, key) by name, the same path the GUI uses.
 func TestSSHConsoleProfile(t *testing.T) {

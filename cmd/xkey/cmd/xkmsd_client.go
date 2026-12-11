@@ -187,7 +187,7 @@ func xkmsdSupportedSchemes() string {
 // flag when the command declares one, then XKMSD_TLS_CA, then the config's
 // xkmsd.tls_ca_file. cmd may be nil for callers outside a cobra invocation.
 func resolveXKMSdEndpoint(cmd *cobra.Command) (XKMSdEndpoint, error) {
-	return resolveXKMSdEndpointContext(context.Background(), cmd)
+	return resolveXKMSdEndpointContext(commandContext(cmd), cmd)
 }
 
 // resolveXKMSdEndpointContext is resolveXKMSdEndpoint under ctx: the saved
@@ -214,6 +214,17 @@ func withXKMSdToken(ctx context.Context, endpoint XKMSdEndpoint) (XKMSdEndpoint,
 	}
 	endpoint.Token = token
 	return endpoint, nil
+}
+
+// commandContext is cmd's context, or the background context for a nil
+// command or one not yet executed.
+func commandContext(cmd *cobra.Command) context.Context {
+	if cmd != nil {
+		if ctx := cmd.Context(); ctx != nil {
+			return ctx
+		}
+	}
+	return context.Background()
 }
 
 // resolveXKMSdToken returns the bearer token presented to the endpoint's
@@ -484,7 +495,7 @@ func (e XKMSdEndpoint) Client() (transport.Client, error) {
 // newXKMSdClient resolves the endpoint for cmd and constructs an unconnected
 // transport client. cmd may be nil.
 func newXKMSdClient(cmd *cobra.Command) (transport.Client, error) {
-	return newXKMSdClientContext(context.Background(), cmd)
+	return newXKMSdClientContext(commandContext(cmd), cmd)
 }
 
 // newXKMSdClientContext is newXKMSdClient with endpoint resolution (the
@@ -502,7 +513,7 @@ func newXKMSdClientContext(ctx context.Context, cmd *cobra.Command) (transport.C
 // client is closed before returning an error, so a successful call always
 // hands back a client the caller must Close.
 func connectXKMSdClient(cmd *cobra.Command) (transport.Client, error) {
-	return connectXKMSdClientContext(context.Background(), cmd)
+	return connectXKMSdClientContext(commandContext(cmd), cmd)
 }
 
 // connectXKMSdClientContext is connectXKMSdClient under parent: the connect

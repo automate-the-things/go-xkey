@@ -192,12 +192,12 @@ func TestSSHClientWithHostKeys_OneBackendOnPebble(t *testing.T) {
 				Fingerprint: gossh.FingerprintSHA256(hostKey),
 				PublicKey:   strings.TrimSpace(string(gossh.MarshalAuthorizedKey(hostKey))),
 			}); err != nil {
-				closer()
+				closer.all()
 				t.Fatalf("pin through the client: %v", err)
 			}
 		}
 		pins, err := hostKeys.List(ctx, "", "")
-		closer()
+		closer.all()
 		if err != nil {
 			t.Fatalf("list %d: %v", attempt, err)
 		}
@@ -241,7 +241,7 @@ func TestSSHClientWithHostKeys_ServerFlagPairsARemoteClientWithLocalPins(t *test
 	if err != nil {
 		t.Fatalf("sshClientWithHostKeys: %v", err)
 	}
-	defer closer()
+	defer closer.all()
 	if client == nil || hostKeys == nil {
 		t.Fatalf("got client=%v hostKeys=%v, want both", client, hostKeys)
 	}

@@ -127,7 +127,7 @@ xkey ssh authorized-keys remove --name ci-runner
 | `--user` | *(empty)* | Remote user |
 | `--key` | *(empty)* | xkey-managed key name |
 | `--key-scope` | `user` | Key scope |
-| `--key-owner` | *(empty — defaults to `local`)* | Key owner |
+| `--key-owner` | *(empty — none for a server profile, so the server uses the caller; `local` with `--key-source local`)* | Key owner |
 | `--key-source` | *(empty — xkey-managed)* | `""` or `local` |
 | `--ssh-config-alias` | *(empty)* | `ssh_config(5)` `Host` alias (implies `--key-source local`) |
 | `--identity` | *(empty)* | Identity file path or `agent:<SHA256-fingerprint>` (implies `--key-source local`) |
@@ -156,7 +156,7 @@ binary.
 |---|---|---|
 | `--key` | *(from profile)* | xkey-managed key name to authenticate with |
 | `--key-scope` | `user` | Key scope |
-| `--key-owner` | *(empty — defaults to `local` for GUI keys, `$USER` for CLI keys)* | Key owner |
+| `--key-owner` | *(empty — none sent to an xkmsd server, which resolves it to the caller, also for a profile saved with owner `local` but no `--key-source local` (pass `--key-owner local` per call to reach that owner); `local` for the local store (no server configured), `--local`, `--identity` or `--ssh-config-alias`)* | Key owner |
 | `--port` | `0` (→ `22`) | Target port |
 | `--user` | *(empty)* | Remote user (for `user@host` targets without an inline user) |
 | `--known-hosts-policy` | `barrier` | Where to record new pins: `barrier`\|`system`\|`both` |
@@ -180,13 +180,21 @@ authenticates). See [architecture.md](architecture.md#shape-chosen-three-ways-to
 ## `xkey ssh console [profile|user@host]`
 
 Opens an interactive SSH PTY **in-process** (no `ssh` subprocess), through
-the same capability the embedded GUI console uses.
+the same capability the embedded GUI console uses. Against an xkmsd server
+the PTY still runs in this process: it signs with the server-held key
+through `Keys().Signer` (no owner sent unless `--key-owner` gives one) and
+verifies the host against this machine's pin store under `local` (or the
+given owner), like `connect`. A server-held RSA key signs as
+`rsa-sha2-256` or `rsa-sha2-512`: the signer passes the algorithm the
+handshake negotiates to the server, which signs with it, so the console
+works against OpenSSH 8.8 and later and FIPS targets that refuse `ssh-rsa`
+(SHA-1).
 
 | Flag | Default | Description |
 |---|---|---|
 | `--key` | *(from profile)* | xkey-managed key name |
 | `--key-scope` | `user` | Key scope |
-| `--key-owner` | *(empty — defaults to `local`)* | Key owner |
+| `--key-owner` | *(empty — none sent to an xkmsd server, which resolves it to the caller, also for a profile saved with owner `local` but no `--key-source local` (pass `--key-owner local` per call to reach that owner); `local` for the local store (no server configured), `--local`, `--identity` or no key)* | Key owner |
 | `--port` | `0` (→ `22`) | Target port |
 | `--user` | *(empty)* | Remote user |
 | `--local` | `false` | Authenticate via the operator's own ssh-agent/`~/.ssh` identities |

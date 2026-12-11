@@ -21,9 +21,12 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
+	gossh "golang.org/x/crypto/ssh"
 	"golang.org/x/term"
 
 	sshsdk "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
@@ -46,18 +49,26 @@ func init() {
 	SSHCmd.AddCommand(sshConsoleCmd)
 	sshConsoleCmd.Flags().String("key", "", "SSH key name to authenticate with")
 	sshConsoleCmd.Flags().String("key-scope", "user", "Key scope")
-	sshConsoleCmd.Flags().String("key-owner", "", "Key owner (defaults to local)")
+	sshConsoleCmd.Flags().String("key-owner", "", "Key owner (default: none sent to an xkmsd server, which uses the caller; local for the local store, --local, --identity or no key)")
 	sshConsoleCmd.Flags().Int("port", 0, "Target port (default 22)")
 	sshConsoleCmd.Flags().String("user", "", "Remote user")
 	sshConsoleCmd.Flags().Bool("local", false, "Authenticate using the local ssh-agent/~/.ssh identities instead of an xkey-managed key")
 	sshConsoleCmd.Flags().String("identity", "", "Local identity to authenticate with: an identity file path or agent:<SHA256-fingerprint> (implies --local)")
 }
 
-func runSSHConsole(cmd *cobra.Command, args []string) error {
-	target := strings.TrimSpace(args[0])
-	if target == "" {
-		return ErrSSHConnectTarget
-	}
+// sshConsoleResolved is the target, key and key source runSSHConsole
+// resolved from its flags and an optional saved profile.
+type sshConsoleResolved struct {
+	host, user                  string
+	port                        int
+	keyName, keyScope, keyOwner string
+	identity                    string
+	local                       bool
+}
+
+// resolveSSHConsole resolves the console flags and the saved profile named
+// by target (if any) into the target, key and key source.
+func resolveSSHConsole(cmd *cobra.Command, target string) sshConsoleResolved {
 	keyName, _ := cmd.Flags().GetString("key")
 	keyScope, _ := cmd.Flags().GetString("key-scope")
 	keyOwner, _ := cmd.Flags().GetString("key-owner")
@@ -68,9 +79,6 @@ func runSSHConsole(cmd *cobra.Command, args []string) error {
 	identity = strings.TrimSpace(identity)
 	if identity != "" {
 		local = true
-	}
-	if keyOwner == "" {
-		keyOwner = "local"
 	}
 
 	host := target
@@ -87,9 +95,11 @@ func runSSHConsole(cmd *cobra.Command, args []string) error {
 			if p.KeyScope != "" {
 				keyScope = p.KeyScope
 			}
-			if p.KeyOwner != "" {
-				keyOwner = p.KeyOwner
-			}
+		}
+		// The profile's owner applies with or without --key: only an
+		// explicit --key-owner changes it.
+		if keyOwner == "" {
+			keyOwner = savedSSHKeyOwner(p, sshTargetsServer(cmd))
 		}
 		if p.KeySource == "local" {
 			local = true
@@ -109,6 +119,26 @@ func runSSHConsole(cmd *cobra.Command, args []string) error {
 	if keyName == "" {
 		local = true
 	}
+	// Only the local store path (local identities, or no xkmsd server)
+	// defaults the owner to "local": it has no logged-in caller. A server
+	// resolves an empty owner to the caller.
+	keyOwner = defaultSSHKeyOwner(keyOwner, local || !sshTargetsServer(cmd))
+	return sshConsoleResolved{
+		host: host, user: user, port: port,
+		keyName: keyName, keyScope: keyScope, keyOwner: keyOwner,
+		identity: identity, local: local,
+	}
+}
+
+func runSSHConsole(cmd *cobra.Command, args []string) error {
+	target := strings.TrimSpace(args[0])
+	if target == "" {
+		return ErrSSHConnectTarget
+	}
+	r := resolveSSHConsole(cmd, target)
+	host, user, port := r.host, r.user, r.port
+	keyScope, keyOwner := r.keyScope, r.keyOwner
+	identity, local := r.identity, r.local
 
 	// Initial terminal size + type.
 	rows, cols := 24, 80
@@ -145,20 +175,152 @@ func runSSHConsole(cmd *cobra.Command, args []string) error {
 		return runConsoleSession(cons, fd)
 	}
 
-	client, closer, err := sshClient(cmd)
-	if err != nil {
-		return err
-	}
-	defer closer()
-
-	cons, err = client.Console(context.Background(), sshsdk.ConsoleConnectRequest{
-		KeyScope: keyScope, KeyOwner: keyOwner, KeyName: keyName,
-		Host: host, Port: port, User: user,
-	}, consoleCfg)
+	cons, err := openSSHConsole(cmd, r, consoleCfg)
 	if err != nil {
 		return err
 	}
 	return runConsoleSession(cons, fd)
+}
+
+// sshConsoleRemoteTimeout bounds the remote key lookup and handshake
+// signing of a server-backed console (a variable so tests can shorten it).
+var sshConsoleRemoteTimeout = 30 * time.Second
+
+// openSSHConsole opens the console for a managed (xkey-held) key r names.
+// The PTY session runs in this process: the key signs through the
+// client's Keys().Signer (an xkmsd server signs remotely; no owner is sent
+// unless --key-owner gave one) and the host is verified against this
+// machine's pin store under sshHostPinOwner, like `xkey ssh connect`.
+// The returned session releases the client when it is closed.
+// A server-held RSA key signs as rsa-sha2-256/512: the remote signers
+// pass the algorithm x/crypto/ssh negotiates to the server, which signs
+// with it.
+func openSSHConsole(cmd *cobra.Command, r sshConsoleResolved, cfg sshsdk.ConsoleConfig) (sshsdk.ConsoleSession, error) {
+	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// Every blocking step of console setup runs under one bounded
+	// context: the server connection (MCP initialisation and health
+	// probe), the public-key lookup, and the SSH dial through the
+	// session, pty and shell requests. A server or target that never
+	// answers fails the console instead of hanging it with the pin store
+	// held. The bound is released once the console is open; the console
+	// session itself is not bound by it.
+	setupCtx, cancel := context.WithTimeout(ctx, sshConsoleRemoteTimeout)
+	defer cancel()
+	cmd.SetContext(setupCtx)
+	client, hostKeys, release, err := sshConnectClient(cmd)
+	cmd.SetContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	signer, err := client.Keys().Signer(setupCtx, sshsdk.GetKeyRequest{Scope: r.keyScope, Owner: r.keyOwner, Name: r.keyName})
+	if err != nil {
+		releaseWithin(setupCtx, &release)
+		return nil, err
+	}
+	// The remote signer outlives setupCtx; its handshake signatures are
+	// part of the setup and run under setupCtx.
+	signer = setupBoundSigner(setupCtx, signer)
+	cons, err := sshsdk.OpenConsoleWithSigners(setupCtx, []gossh.Signer{signer}, sshsdk.ConsoleRequest{
+		Host: r.host, Port: r.port, User: r.user,
+		HostKeys: hostKeys, Scope: r.keyScope, Owner: sshHostPinOwner(r.keyOwner),
+	}, cfg)
+	// The pin store is only needed to verify the host key during the
+	// handshake: release it now, so a second command on the same xkey home
+	// can open it while this shell runs.
+	release.releaseHostKeys()
+	if err != nil {
+		releaseWithin(setupCtx, &release)
+		return nil, err
+	}
+	return &closingConsole{ConsoleSession: cons, release: release.all}, nil
+}
+
+// releaseWithin releases what a failed console setup opened without waiting
+// past ctx: the local pin store at once, then the client, whose session
+// DELETE to a stalled server is left to finish on its own bounded timeout
+// once ctx is done.
+func releaseWithin(ctx context.Context, release *sshConnectRelease) {
+	release.releaseHostKeys()
+	closeClient := release.client
+	release.client = nil
+	if closeClient == nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		closeClient()
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+}
+
+// contextSigner is a remote signer whose signatures can run under a
+// caller's context (the REST, gRPC and MCP signers).
+type contextSigner interface {
+	gossh.Signer
+	SignContext(ctx context.Context, rand io.Reader, data []byte) (*gossh.Signature, error)
+}
+
+// setupBoundSigner runs every signature of a remote signer under ctx, so a
+// cancelled or expired console setup ends a signature in flight. A local
+// signer is returned unchanged. A remote signer that picks the signature
+// algorithm keeps that ability, so an RSA key still signs rsa-sha2-*.
+func setupBoundSigner(ctx context.Context, s gossh.Signer) gossh.Signer {
+	cs, ok := s.(contextSigner)
+	if !ok {
+		return s
+	}
+	if as, ok := s.(contextAlgorithmSigner); ok {
+		return &ctxAlgorithmSigner{ctxSigner: ctxSigner{ctx: ctx, s: cs}, as: as}
+	}
+	return &ctxSigner{ctx: ctx, s: cs}
+}
+
+// contextAlgorithmSigner is a remote signer that also signs with a chosen
+// algorithm under a caller's context (rsa-sha2-256/512 for an RSA key).
+type contextAlgorithmSigner interface {
+	SignContextWithAlgorithm(ctx context.Context, rand io.Reader, data []byte, algorithm string) (*gossh.Signature, error)
+}
+
+type ctxSigner struct {
+	ctx context.Context
+	s   contextSigner
+}
+
+func (b *ctxSigner) PublicKey() gossh.PublicKey { return b.s.PublicKey() }
+
+func (b *ctxSigner) Sign(rand io.Reader, data []byte) (*gossh.Signature, error) {
+	return b.s.SignContext(b.ctx, rand, data)
+}
+
+// ctxAlgorithmSigner is a ctxSigner that also implements ssh.AlgorithmSigner.
+type ctxAlgorithmSigner struct {
+	ctxSigner
+	as contextAlgorithmSigner
+}
+
+func (b *ctxAlgorithmSigner) SignWithAlgorithm(rand io.Reader, data []byte, algorithm string) (*gossh.Signature, error) {
+	return b.as.SignContextWithAlgorithm(b.ctx, rand, data, algorithm)
+}
+
+// closingConsole runs release once after the wrapped session closes, so the
+// client the session signs through outlives it.
+type closingConsole struct {
+	sshsdk.ConsoleSession
+	release func()
+	once    sync.Once
+}
+
+func (c *closingConsole) Close() error {
+	err := c.ConsoleSession.Close()
+	c.once.Do(c.release)
+	return err
 }
 
 // runConsoleSession bridges a live console session to the current terminal:

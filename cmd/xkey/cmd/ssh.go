@@ -264,43 +264,68 @@ func sshClient(cmd *cobra.Command) (sshsdk.Client, func(), error) {
 }
 
 // sshClientWithHostKeys returns the SSH client and the local host-key pin
-// store for a command that needs both, with one closer for the pair. On the
+// store for a command that needs both, with their releases. On the
 // local shared SSH store both run over the one backend the client opened:
 // the Pebble engine refuses a second open in the same process while the
 // first is still held.
-func sshClientWithHostKeys(cmd *cobra.Command) (sshsdk.Client, sshsdk.HostKeyStore, func(), error) {
+func sshClientWithHostKeys(cmd *cobra.Command) (sshsdk.Client, sshsdk.HostKeyStore, sshConnectRelease, error) {
 	endpoint, remote, err := sshServerEndpoint(cmd)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, sshConnectRelease{}, err
 	}
 	if !remote {
+		// The embedded client and the pin store share one backend: the
+		// client release frees both.
 		client, stores, closer, err := openLocalSSHClient()
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, sshConnectRelease{}, err
 		}
-		return client, stores.KnownHosts, closer, nil
+		return client, stores.KnownHosts, sshConnectRelease{client: closer}, nil
 	}
 
-	client, closeClient, err := sshClientForEndpoint(endpoint)
+	client, closeClient, err := sshClientForEndpointContext(commandContext(cmd), endpoint)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, sshConnectRelease{}, err
 	}
 	hostKeys, closeHostKeys, err := xkeyHostKeyStore()
 	if err != nil {
 		closeClient()
-		return nil, nil, nil, err
+		return nil, nil, sshConnectRelease{}, err
 	}
-	return client, hostKeys, func() {
-		closeHostKeys()
-		closeClient()
-	}, nil
+	return client, hostKeys, sshConnectRelease{hostKeys: closeHostKeys, client: closeClient}, nil
+}
+
+// sshConnectRelease releases what sshClientWithHostKeys opened. The local
+// host-key pin store and the client are released separately, so a caller
+// done with the pin store (a remote console once it is open) lets go of it
+// while it keeps the client.
+type sshConnectRelease struct {
+	hostKeys func()
+	client   func()
+}
+
+// releaseHostKeys releases the local pin store; later calls are no-ops.
+func (r *sshConnectRelease) releaseHostKeys() {
+	if r.hostKeys != nil {
+		r.hostKeys()
+		r.hostKeys = nil
+	}
+}
+
+// all releases the pin store and then the client.
+func (r *sshConnectRelease) all() {
+	r.releaseHostKeys()
+	if r.client != nil {
+		r.client()
+		r.client = nil
+	}
 }
 
 // sshServerEndpoint resolves the xkmsd endpoint an SSH command acts on. It
 // reports false when the command runs on the local shared SSH store instead.
 func sshServerEndpoint(cmd *cobra.Command) (XKMSdEndpoint, bool, error) {
 	if server := strings.TrimSpace(commandFlagString(cmd, "server")); server != "" {
-		endpoint, err := withXKMSdToken(context.Background(), XKMSdEndpoint{
+		endpoint, err := withXKMSdToken(commandContext(cmd), XKMSdEndpoint{
 			URL:         server,
 			TLSCAFile:   resolveXKMSdTLSCAFile(cmd),
 			TLSCertFile: strings.TrimSpace(os.Getenv(envXKMSdTLSCert)),
@@ -358,19 +383,34 @@ func sshUseServer(cmd *cobra.Command) (bool, error) {
 	return !local, nil
 }
 
+// sshTargetsServer reports whether the ssh command's key store is an xkmsd
+// server (the --server flag, or a configured xkmsd URL without --local)
+// rather than the embedded local store; it mirrors sshServerEndpoint
+// without resolving a token.
+func sshTargetsServer(cmd *cobra.Command) bool {
+	if strings.TrimSpace(commandFlagString(cmd, "server")) != "" {
+		return true
+	}
+	useServer, err := sshUseServer(cmd)
+	return err == nil && useServer
+}
+
 // sshClientForEndpoint constructs the SDK SSH client for an xkmsd endpoint.
 // The scheme dispatch (http(s)→REST, grpc(s)→gRPC, unix→gRPC-over-UDS,
 // quic→HTTP/3, mcp(s)→JSON-RPC) lives in the SDK so xkey and other consumers
 // share one code path.
 func sshClientForEndpoint(endpoint XKMSdEndpoint) (sshsdk.Client, func(), error) {
+	return sshClientForEndpointContext(context.Background(), endpoint)
+}
+
+// sshClientForEndpointContext is sshClientForEndpoint with the client's
+// connection setup bound by ctx.
+func sshClientForEndpointContext(ctx context.Context, endpoint XKMSdEndpoint) (sshsdk.Client, func(), error) {
 	tlsConfig, err := endpoint.TLSConfig()
 	if err != nil {
 		return nil, nil, err
 	}
-	client, err := sshsdk.NewClientForServerWith(endpoint.URL, sshsdk.ServerOptions{
-		TLSConfig: tlsConfig,
-		Token:     endpoint.Token,
-	})
+	client, err := sshsdk.NewClientForServerContext(ctx, endpoint.URL, sshsdk.ServerOptions{TLSConfig: tlsConfig, Token: endpoint.Token})
 	if err != nil {
 		return nil, nil, &SentinelCauseError{Sentinel: ErrSSHClientConstruct, Cause: err}
 	}

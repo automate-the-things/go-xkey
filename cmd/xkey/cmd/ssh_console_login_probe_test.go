@@ -1,0 +1,67 @@
+package cmd
+
+import (
+	"net"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jeremyhahn/go-xkms/xkey/pkg/tokenstore"
+)
+
+// stalledTLSListener accepts connections and never answers, so a TLS
+// handshake against it blocks until the client gives up.
+func stalledTLSListener(t *testing.T) (string, *atomic.Int32) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var accepted atomic.Int32
+	conns := make(chan net.Conn, 16)
+	// The accept loop owns conns and closes it on exit, so a connection
+	// accepted while the test ends is never sent on a closed channel.
+	// Closing the listener ends the loop; the drain then runs to its close.
+	t.Cleanup(func() {
+		_ = ln.Close()
+		for c := range conns {
+			_ = c.Close()
+		}
+	})
+	go func() {
+		defer close(conns)
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			accepted.Add(1)
+			select {
+			case conns <- c:
+			default:
+				_ = c.Close()
+			}
+		}
+	}()
+	return ln.Addr().String(), &accepted
+}
+
+// With a populated login store, the server-identity probe that picks the
+// stored login runs under the console's setup context: a server that never
+// completes the TLS handshake fails the console at the setup bound, not at
+// the probe's own longer allowance.
+func TestOpenSSHConsole_StalledLoginProbeEndsAtTheBound(t *testing.T) {
+	withCLIHome(t)
+	boundConsoleSetup(t)
+	isolateXKMSdEndpoint(t)
+	storeLogin(t, &tokenstore.TokenEntry{ServerURL: "https://x:1", ServerID: "id", Token: "t"})
+	addr, accepted := stalledTLSListener(t)
+	t.Setenv(envXKMSdURL, "https://"+addr)
+
+	openConsoleWithin(t, sshConsoleTestCmd(), sshConsoleResolved{
+		host: "server.example.test", port: 22, user: "bob", keyScope: "user", keyName: "laptop",
+	}, 5*time.Second)
+	if accepted.Load() == 0 {
+		t.Fatal("console setup never probed the server")
+	}
+}
