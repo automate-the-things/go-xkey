@@ -1,0 +1,14 @@
+{
+ "version": 1,
+ "comment": "go-xkey's data for the template tests (ci-template v1.86.0, testdata/ci_data.py): the template scripts live in scripts/; no integration image family (integration-image, integration, soak, publish-integration-image: go-xkms's CI ran none of this module's integration suites), so no shard map; the LOCAL xkey-legs job takes the run's one toolchain image and scopes the pool caches like lint and image; lint and image run the selector; ci.yml keeps its schedule trigger, so the affected-audit job stays.",
+ "consumers": ["lint", "image", "lint-gates", "xkey-legs"],
+ "class_jobs": ["lint", "image", "lint-gates", "xkey-legs"],
+ "pool_jobs": ["lint", "image", "lint-gates", "xkey-legs"],
+ "it_needs": {},
+ "it_family": false,
+ "soak": false,
+ "it_shards": false,
+ "it_apk_sum": false,
+ "selector_jobs": ["lint", "image"],
+ "go_scoped_jobs": ["image"]
+}
