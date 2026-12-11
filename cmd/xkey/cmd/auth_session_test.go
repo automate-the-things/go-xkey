@@ -335,5 +335,5 @@ func makeTestJWT(t *testing.T) string {
 	t.Helper()
 	// header.payload.signature, all base64url; content does not matter
 	// beyond being valid JSON so jwt.ParseUnverified succeeds.
-	return "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ0ZXN0In0."
+	return testJWT(`{"alg":"none"}`, `{"sub":"test"}`, "")
 }

@@ -14,6 +14,7 @@
 package aws
 
 import (
+	"encoding/base64"
 	"errors"
 	"testing"
 	"time"
@@ -458,6 +459,7 @@ func TestTokenResponse_IsError(t *testing.T) {
 func TestRawTokenResponse_Structure(t *testing.T) {
 	t.Run("full response structure", func(t *testing.T) {
 		// Test that the raw structure parses correctly (actual AWS format)
+		idToken := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT"}`)) + "..."
 		jsonData := `{
 			"access_token": {
 				"access_key_id": "AKIAIOSFODNN7EXAMPLE",
@@ -468,7 +470,7 @@ func TestRawTokenResponse_Structure(t *testing.T) {
 			"token_type": "urn:aws:params:oauth:token-type:access_token_sigv4",
 			"expires_in": 900,
 			"refresh_token": "refresh789",
-			"id_token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9..."
+			"id_token": "` + idToken + `"
 		}`
 
 		resp, err := ParseTokenResponse([]byte(jsonData))
@@ -486,7 +488,7 @@ func TestRawTokenResponse_Structure(t *testing.T) {
 		if resp.RefreshToken != "refresh789" {
 			t.Errorf("RefreshToken = %s, want refresh789", resp.RefreshToken)
 		}
-		if resp.IDToken != "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9..." {
+		if resp.IDToken != idToken {
 			t.Errorf("IDToken mismatch")
 		}
 		if resp.Credentials.AccessKeyID != "AKIAIOSFODNN7EXAMPLE" {

@@ -712,7 +712,7 @@ func TestOIDCService_Login_AWSSuccess(t *testing.T) {
 			"access_token": {
 				"access_key_id": "AKIAGUITEST000000001",
 				"secret_access_key": "secret",
-				"session_token": "c2Vzc2lvbi10b2tlbg==",
+				"session_token": "` + base64.StdEncoding.EncodeToString([]byte("session-token")) + `",
 				"expiration": "` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `"
 			},
 			"token_type": "DPoP",

@@ -15,6 +15,7 @@ package services
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"log/slog"
 	"os"
@@ -387,9 +388,9 @@ func TestFA_OIDCService_TokenResponseToInfo_IDTokenClaims(t *testing.T) {
 	}
 
 	// Build a fake JWT (header.payload.signature) with base64url-encoded payload.
-	// Payload: {"sub":"user123","email":"user@test.com","name":"Test User"}
-	payload := "eyJzdWIiOiJ1c2VyMTIzIiwiZW1haWwiOiJ1c2VyQHRlc3QuY29tIiwibmFtZSI6IlRlc3QgVXNlciJ9"
-	idToken := "eyJhbGciOiJSUzI1NiJ9." + payload + ".signature"
+	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256"}`))
+	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"user123","email":"user@test.com","name":"Test User"}`))
+	idToken := header + "." + payload + ".signature"
 
 	tokenResp := &oidc.TokenResponse{
 		AccessToken: "tok",

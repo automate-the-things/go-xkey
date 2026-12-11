@@ -128,12 +128,12 @@ type WebAuthnCeremony interface {
 // webauthnCeremonyFactory constructs the ceremony driver. It is a
 // package-level variable so tests can substitute an in-process authenticator
 // for the attached hardware.
-var webauthnCeremonyFactory = newFIDO2Ceremony
+var webauthnCeremonyFactory func() (WebAuthnCeremony, error) = newFIDO2Ceremony
 
 // webauthnEnumeratorFactory enumerates the host's CTAP2 HID devices. It is a
 // package-level variable so tests can drive the device-discovery paths
 // without depending on hardware being attached to the machine.
-var webauthnEnumeratorFactory = fido2.NewDefaultEnumerator
+var webauthnEnumeratorFactory func() fido2.HIDDeviceEnumerator = fido2.NewDefaultEnumerator
 
 // fido2Ceremony drives a CTAP2 authenticator over HID through
 // webauthnclient.HardwareAdapter, the SDK re-export of the single canonical

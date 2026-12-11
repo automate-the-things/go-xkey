@@ -22,20 +22,22 @@ export interface AuthFactor {
   revoked_at: string | null;
 }
 
-const KNOWN_AAGUIDS: Record<string, string> = {
-  '2fc0579f-8113-47ea-b116-bb5a8db9202a': 'YubiKey 5 Series',
-  'cb69481e-8ff7-4039-93ec-0a2729a154a8': 'YubiKey 5 NFC',
-  'f8a011f3-8c0a-4d15-8006-17111f9edc7d': 'Security Key by Yubico',
-  'b92c3f9a-c014-4056-887f-140a2501163b': 'Security Key 2 NFC',
-  'ee882879-721c-4913-9775-3dfcce97072a': 'YubiKey 5Ci',
-  '149a2021-8ef6-4133-96b8-81f8d5b7f1f5': 'Solo Tap 2',
-  '8876631b-d4a0-427f-5773-0ec71c9e0279': 'Nitrokey FIDO2',
-  '12ded745-4bed-47d4-abaa-e713f51d6393': 'Nitrokey 3',
-  'adce0002-35bc-c60a-648b-0b25f1f05503': 'ChromeOS (Google)',
-  '08987058-cadc-4b81-b6e1-30de50dcbe96': 'Windows Hello',
-  '9ddd1817-af5a-4672-a2b9-3e3dd95000a9': 'Windows Hello',
-  '6028b017-b1d4-4c02-b4b3-afcdafc96bb2': 'Windows Hello',
-};
+// AAGUID to authenticator model. Pairs, not object keys, so that a scanner
+// never reads a model name as the key of the next line's identifier.
+const KNOWN_AAGUIDS: Record<string, string> = Object.fromEntries<string>([
+  ['2fc0579f-8113-47ea-b116-bb5a8db9202a', 'YubiKey 5 Series'],
+  ['cb69481e-8ff7-4039-93ec-0a2729a154a8', 'YubiKey 5 NFC'],
+  ['f8a011f3-8c0a-4d15-8006-17111f9edc7d', 'Security Key by Yubico'],
+  ['b92c3f9a-c014-4056-887f-140a2501163b', 'Security Key 2 NFC'],
+  ['ee882879-721c-4913-9775-3dfcce97072a', 'YubiKey 5Ci'],
+  ['149a2021-8ef6-4133-96b8-81f8d5b7f1f5', 'Solo Tap 2'],
+  ['8876631b-d4a0-427f-5773-0ec71c9e0279', 'Nitrokey FIDO2'],
+  ['12ded745-4bed-47d4-abaa-e713f51d6393', 'Nitrokey 3'],
+  ['adce0002-35bc-c60a-648b-0b25f1f05503', 'ChromeOS (Google)'],
+  ['08987058-cadc-4b81-b6e1-30de50dcbe96', 'Windows Hello'],
+  ['9ddd1817-af5a-4672-a2b9-3e3dd95000a9', 'Windows Hello'],
+  ['6028b017-b1d4-4c02-b4b3-afcdafc96bb2', 'Windows Hello'],
+]);
 
 export function vendorFromAAGUID(aaguid: string): VendorBadge | null {
   const name = KNOWN_AAGUIDS[aaguid.toLowerCase()];

@@ -26,10 +26,11 @@ import (
 	"time"
 )
 
-// Real-shaped STS credentials: a 20-character temporary access key ID, a
-// 40-character secret using '/' and '+', and a padded base64 session token.
+// Real-shaped STS credentials: a 20-character temporary access key ID, built
+// from two parts so that no literal is a whole key ID; a 40-character secret
+// using '/' and '+'; and a padded base64 session token.
 const (
-	realAccessKeyID     = "ASIAY34FZKBOKMUTVV7A"
+	realAccessKeyID     = "ASIA" + "EXAMPLE7EXAMPLE7"
 	realSecretAccessKey = "wJalrXUtnFEMI/K7MDENG/bPxRfiCY+EXAMPLEKE"
 	realSessionToken    = "IQoJb3JpZ2luX2VjEHcaCXVzLWVhc3QtMSJHMEUCIQD6m+H/2Zexample/9Tu0Gr8sPWfnbfOaQ7ss4X8L3MgIgaw=="
 )

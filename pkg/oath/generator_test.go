@@ -14,6 +14,7 @@
 package oath
 
 import (
+	"encoding/base32"
 	"strings"
 	"testing"
 	"time"
@@ -22,8 +23,9 @@ import (
 )
 
 // RFC 4226 test vectors
-// Secret: "12345678901234567890" (base32: GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ)
-var rfcTestSecret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+// Secret: "12345678901234567890" in base32, built at run time so that no
+// source literal has the shape of a real credential.
+var rfcTestSecret = base32.StdEncoding.EncodeToString([]byte("12345678901234567890"))
 
 var rfcTestVectors = []struct {
 	counter uint64

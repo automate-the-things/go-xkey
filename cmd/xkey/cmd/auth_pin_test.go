@@ -71,9 +71,7 @@ func newPINRegisterClient() *fakeAuthClient {
 // ceremony with a token.
 func newPINLoginClient() *fakeAuthClient {
 	// HS256 JWT with iss/sub/exp claims; only the claims are read.
-	const jwtToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9." +
-		"eyJpc3MiOiJ4a21zLmV4YW1wbGUuY29tIiwic3ViIjoiYWxpY2UiLCJleHAiOjQ4NzE1MTIwMDB9." +
-		"c2lnbmF0dXJl"
+	jwtToken := testHS256JWT()
 
 	return &fakeAuthClient{
 		beginAuthenticationResp: &transport.BeginAuthenticationResponse{

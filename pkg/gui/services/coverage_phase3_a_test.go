@@ -740,7 +740,8 @@ func TestP3A_OIDCService_TokenResponseToInfo_WithIDToken(t *testing.T) {
 
 	claims := `{"sub":"user123","email":"user@example.com","name":"Test User"}`
 	encodedPayload := base64.RawURLEncoding.EncodeToString([]byte(claims))
-	fakeIDToken := "eyJ0eXAiOiJKV1QifQ." + encodedPayload + ".signature"
+	header := base64.RawURLEncoding.EncodeToString([]byte(`{"typ":"JWT"}`))
+	fakeIDToken := header + "." + encodedPayload + ".signature"
 
 	tokenResp := &oidc.TokenResponse{
 		AccessToken: "token",

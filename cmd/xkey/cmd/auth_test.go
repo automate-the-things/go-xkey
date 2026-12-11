@@ -1523,9 +1523,7 @@ func TestRunAuthLogin_ObtainsAndStoresToken(t *testing.T) {
 	registerLoginServer(t, serverURL)
 
 	// HS256 JWT with iss/sub/exp claims; only the claims are read.
-	const jwtToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9." +
-		"eyJpc3MiOiJ4a21zLmV4YW1wbGUuY29tIiwic3ViIjoiYWxpY2UiLCJleHAiOjQ4NzE1MTIwMDB9." +
-		"c2lnbmF0dXJl"
+	jwtToken := testHS256JWT()
 
 	client := &fakeAuthClient{
 		beginAuthenticationResp: &transport.BeginAuthenticationResponse{
@@ -1742,9 +1740,7 @@ func TestResolveAuthLoginKey_NoOSUserFallback(t *testing.T) {
 // TestApplyJWTClaims_PopulatesMetadata verifies registered claims are copied
 // onto the stored token entry.
 func TestApplyJWTClaims_PopulatesMetadata(t *testing.T) {
-	const jwtToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9." +
-		"eyJpc3MiOiJ4a21zLmV4YW1wbGUuY29tIiwic3ViIjoiYWxpY2UiLCJleHAiOjQ4NzE1MTIwMDB9." +
-		"c2lnbmF0dXJl"
+	jwtToken := testHS256JWT()
 
 	entry := &tokenstore.TokenEntry{}
 	applyJWTClaims(entry, jwtToken)

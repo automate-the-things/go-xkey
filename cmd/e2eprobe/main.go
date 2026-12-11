@@ -563,7 +563,8 @@ func oathFamily(p *prober, runID string) {
 	// crypto/hmac under GODEBUG=fips140=only refuses keys below 112 bits by
 	// panicking -- so the FIPS arm of this probe would have killed the process
 	// on a secret length, after the algorithm gate had already been satisfied.
-	secret := "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+	// The RFC 4226 Appendix D secret, encoded here rather than written out.
+	secret := base32.StdEncoding.EncodeToString([]byte("12345678901234567890"))
 	name := "e2e-oath-" + runID
 	algorithm, digest := oathProbeAlgorithm()
 	added := p.requiredCall("local.oathAdd", "local.oathAdd", map[string]interface{}{

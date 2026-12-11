@@ -55,7 +55,7 @@ func TestPhoneConfigRoundTripsTheGUIFixtureContentIdentical(t *testing.T) {
 	assert.Equal(t, "Pixel 9 Pro Fold", bound.Name)
 	assert.Equal(t, "AA:BB:CC:DD:EE:01", bound.Address)
 	assert.Equal(t, "cGhvbmUtcHVibGljLWtleS1iYXNlNjQ=", bound.NoisePublicKey)
-	assert.Equal(t, "bG9jYWwtcHJpdmF0ZS1rZXktYmFzZTY0", bound.LocalNoisePrivateKey)
+	assert.Equal(t, "AAAAAAAAAAAAAAAAAAAAAAAA", bound.LocalNoisePrivateKey)
 	assert.True(t, bound.PairedAt.Equal(time.Date(2026, 3, 15, 10, 30, 0, 0, time.UTC)))
 	assert.True(t, bound.LastDeviceAttestationTime.Equal(time.Date(2026, 3, 15, 10, 31, 5, 0, time.UTC)))
 	assert.Equal(t, "strongbox", bound.SecurityLevel)
