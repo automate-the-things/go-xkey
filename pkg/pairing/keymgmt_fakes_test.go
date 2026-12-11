@@ -69,6 +69,14 @@ func (m *mockTransportClient) UpdateKeyStatus(context.Context, *transport.Update
 	return nil, nil
 }
 
+func (m *mockTransportClient) ScheduleKeyDeletion(context.Context, *transport.ScheduleKeyDeletionRequest) (*transport.KeyDeletionResponse, error) {
+	return nil, nil
+}
+
+func (m *mockTransportClient) CancelKeyDeletion(context.Context, *transport.KeyManagementRequest) (*transport.KeyDeletionResponse, error) {
+	return nil, nil
+}
+
 func (m *mockTransportClient) GetKeyMetadata(context.Context, *transport.KeyManagementRequest) (*transport.KeyMetadataResponse, error) {
 	return nil, nil
 }

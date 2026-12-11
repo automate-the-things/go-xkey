@@ -69,6 +69,14 @@ func (m *mockCAClient) UpdateKeyStatus(context.Context, *transport.UpdateKeyStat
 	return nil, nil
 }
 
+func (m *mockCAClient) ScheduleKeyDeletion(context.Context, *transport.ScheduleKeyDeletionRequest) (*transport.KeyDeletionResponse, error) {
+	return nil, nil
+}
+
+func (m *mockCAClient) CancelKeyDeletion(context.Context, *transport.KeyManagementRequest) (*transport.KeyDeletionResponse, error) {
+	return nil, nil
+}
+
 func (m *mockCAClient) GetKeyMetadata(context.Context, *transport.KeyManagementRequest) (*transport.KeyMetadataResponse, error) {
 	return nil, nil
 }
@@ -177,6 +185,14 @@ func (m *mockClient) UpdateKeyStatus(context.Context, *transport.UpdateKeyStatus
 	return nil, nil
 }
 
+func (m *mockClient) ScheduleKeyDeletion(context.Context, *transport.ScheduleKeyDeletionRequest) (*transport.KeyDeletionResponse, error) {
+	return nil, nil
+}
+
+func (m *mockClient) CancelKeyDeletion(context.Context, *transport.KeyManagementRequest) (*transport.KeyDeletionResponse, error) {
+	return nil, nil
+}
+
 func (m *mockClient) GetKeyMetadata(context.Context, *transport.KeyManagementRequest) (*transport.KeyMetadataResponse, error) {
 	return nil, nil
 }
@@ -282,6 +298,14 @@ func (m *mockPIVClient) RevokeKey(context.Context, *transport.RevokeKeyRequest) 
 }
 
 func (m *mockPIVClient) UpdateKeyStatus(context.Context, *transport.UpdateKeyStatusRequest) (*transport.UpdateKeyStatusResponse, error) {
+	return nil, nil
+}
+
+func (m *mockPIVClient) ScheduleKeyDeletion(context.Context, *transport.ScheduleKeyDeletionRequest) (*transport.KeyDeletionResponse, error) {
+	return nil, nil
+}
+
+func (m *mockPIVClient) CancelKeyDeletion(context.Context, *transport.KeyManagementRequest) (*transport.KeyDeletionResponse, error) {
 	return nil, nil
 }
 

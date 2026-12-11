@@ -69,6 +69,14 @@ func (m *baseSDKClient) UpdateKeyStatus(context.Context, *transport.UpdateKeySta
 	return nil, nil
 }
 
+func (m *baseSDKClient) ScheduleKeyDeletion(context.Context, *transport.ScheduleKeyDeletionRequest) (*transport.KeyDeletionResponse, error) {
+	return nil, nil
+}
+
+func (m *baseSDKClient) CancelKeyDeletion(context.Context, *transport.KeyManagementRequest) (*transport.KeyDeletionResponse, error) {
+	return nil, nil
+}
+
 func (m *baseSDKClient) GetKeyMetadata(context.Context, *transport.KeyManagementRequest) (*transport.KeyMetadataResponse, error) {
 	return nil, nil
 }
@@ -174,6 +182,14 @@ func (m *listBackendsClient) RevokeKey(context.Context, *transport.RevokeKeyRequ
 }
 
 func (m *listBackendsClient) UpdateKeyStatus(context.Context, *transport.UpdateKeyStatusRequest) (*transport.UpdateKeyStatusResponse, error) {
+	return nil, nil
+}
+
+func (m *listBackendsClient) ScheduleKeyDeletion(context.Context, *transport.ScheduleKeyDeletionRequest) (*transport.KeyDeletionResponse, error) {
+	return nil, nil
+}
+
+func (m *listBackendsClient) CancelKeyDeletion(context.Context, *transport.KeyManagementRequest) (*transport.KeyDeletionResponse, error) {
 	return nil, nil
 }
 
