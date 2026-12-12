@@ -28,7 +28,7 @@ RUN timeout 300 apt-get update && timeout 300 apt-get install -y --no-install-re
     && rm -rf /var/lib/apt/lists/*
 
 # Install Go (GOTOOLCHAIN=auto will fetch the exact version needed)
-RUN curl -fsSL https://go.dev/dl/go1.27.4.linux-amd64.tar.gz | tar -C /usr/local -xzf -
+RUN curl -fsSL https://go.dev/dl/go1.27.5.linux-amd64.tar.gz | tar -C /usr/local -xzf -
 ENV PATH="/usr/local/go/bin:/root/go/bin:${PATH}"
 
 # Install Node.js 20.x LTS for Svelte/Vite frontend build
