@@ -71,11 +71,11 @@ type baseSDKClient struct {
 	// SigningKeyService and AttestationAppraisalService complete
 	// transport.Client; these tests never call them.
 	transport.SigningKeyService
-	transport.AttestationAppraisalService
 
 	// ReleaseSigningService completes transport.Client; these tests never
 	// call it.
 	transport.ReleaseSigningService
+	transport.AttestationAppraisalService
 }
 
 func (b *baseSDKClient) ListKeyVersions(context.Context, *transport.ListKeyVersionsRequest) (*transport.ListKeyVersionsResponse, error) {

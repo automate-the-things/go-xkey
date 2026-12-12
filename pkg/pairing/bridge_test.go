@@ -3175,5 +3175,5 @@ func (*mockTransportClient) AppraiseAttestationQuote(context.Context, *transport
 }
 
 func (*mockTransportClient) SignReleaseCoRIM(context.Context, *transport.SignReleaseCoRIMRequest) (*transport.SignReleaseCoRIMResponse, error) {
-	return nil, errNotImplemented
+	return nil, nil
 }
