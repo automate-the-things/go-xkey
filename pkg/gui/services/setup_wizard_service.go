@@ -765,9 +765,10 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 			if requested == "" {
 				requested = choices.PasswordStoreMode
 			}
-			slog.Warn("wizard: sealing strategy downgraded from hardware to passphrase",
-				"requested", requested,
-				"actual", barrierStrategy)
+			// The log line records the downgrade only: the requested mode
+			// describes the password store's protection and stays in the
+			// warning returned to the user, out of the process log.
+			slog.Warn("wizard: sealing strategy downgraded from hardware to passphrase")
 			result.Warnings = append(result.Warnings,
 				fmt.Sprintf(
 					"sealing strategy downgraded: requested %q but barrier initialized with %q "+
