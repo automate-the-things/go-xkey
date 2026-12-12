@@ -55,6 +55,10 @@ type mockCAClient struct {
 	transport.SigningKeyService
 	transport.AttestationAppraisalService
 
+	// ReleaseSigningService completes transport.Client; these tests never
+	// call it.
+	transport.ReleaseSigningService
+
 	getCACertificateResp  *transport.GetCACertificateResponse
 	getCACertificateErr   error
 	issueCertificateResp  *transport.IssueCertificateResponse
