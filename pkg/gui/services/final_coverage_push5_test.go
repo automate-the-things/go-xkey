@@ -25,9 +25,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkey/pkg/gui/events"
-	"github.com/jeremyhahn/go-xkey/pkg/oath"
-	"github.com/jeremyhahn/go-xkey/pkg/staticpw"
+	"github.com/automate-the-things/go-xkey/pkg/gui/events"
+	"github.com/automate-the-things/go-xkey/pkg/oath"
+	"github.com/automate-the-things/go-xkey/pkg/staticpw"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
 )
 

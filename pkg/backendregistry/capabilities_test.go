@@ -17,7 +17,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/jeremyhahn/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/config"
 )
 
 func TestConfiguredFor_NilConfig(t *testing.T) {

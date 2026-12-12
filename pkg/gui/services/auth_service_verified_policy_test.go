@@ -20,8 +20,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/config"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	"github.com/jeremyhahn/go-xkey/pkg/config"
 )
 
 // recordingPolicyHandler captures what LoginSO hands to the verified-policy

@@ -1,4 +1,4 @@
-module github.com/jeremyhahn/go-xkey
+module github.com/automate-the-things/go-xkey
 
 go 1.27.4
 

@@ -19,7 +19,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/jeremyhahn/go-xkey/pkg/oath"
+	"github.com/automate-the-things/go-xkey/pkg/oath"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	"github.com/jeremyhahn/go-xkms/sdk/go/secure"

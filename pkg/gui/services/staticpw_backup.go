@@ -19,7 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 
-	"github.com/jeremyhahn/go-xkey/pkg/backup"
+	"github.com/automate-the-things/go-xkey/pkg/backup"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 

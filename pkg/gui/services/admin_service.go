@@ -25,9 +25,9 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/jeremyhahn/go-xkey/pkg/audit"
-	"github.com/jeremyhahn/go-xkey/pkg/backendregistry"
-	"github.com/jeremyhahn/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/audit"
+	"github.com/automate-the-things/go-xkey/pkg/backendregistry"
+	"github.com/automate-the-things/go-xkey/pkg/config"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 

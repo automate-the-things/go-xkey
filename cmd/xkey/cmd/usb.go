@@ -24,7 +24,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
-	"github.com/jeremyhahn/go-xkey/pkg/usb"
+	"github.com/automate-the-things/go-xkey/pkg/usb"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
 

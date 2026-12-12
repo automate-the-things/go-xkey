@@ -18,8 +18,8 @@ import (
 	"errors"
 	"log/slog"
 
-	xkeyconfig "github.com/jeremyhahn/go-xkey/pkg/config"
-	"github.com/jeremyhahn/go-xkey/pkg/xhome"
+	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/sdk/go/vaulttoken"

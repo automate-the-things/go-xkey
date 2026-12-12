@@ -17,7 +17,7 @@ import (
 	"errors"
 	"io"
 
-	"github.com/jeremyhahn/go-xkey/pkg/audit"
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 	fido2 "github.com/jeremyhahn/go-xkms/sdk/go/fido2"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"

@@ -31,9 +31,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkey/pkg/audit"
-	"github.com/jeremyhahn/go-xkey/pkg/backup"
-	xkeysync "github.com/jeremyhahn/go-xkey/pkg/sync"
+	"github.com/automate-the-things/go-xkey/pkg/audit"
+	"github.com/automate-the-things/go-xkey/pkg/backup"
+	xkeysync "github.com/automate-the-things/go-xkey/pkg/sync"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
 )

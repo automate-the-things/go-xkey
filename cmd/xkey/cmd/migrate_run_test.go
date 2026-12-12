@@ -20,7 +20,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkey/pkg/luks"
+	"github.com/automate-the-things/go-xkey/pkg/luks"
 )
 
 // TestRunMigrate_RequiresRoot exercises the real, unprivileged code path:

@@ -27,8 +27,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jeremyhahn/go-xkey/pkg/oidc/aws"
-	"github.com/jeremyhahn/go-xkey/pkg/oidc/handlers"
+	"github.com/automate-the-things/go-xkey/pkg/oidc/aws"
+	"github.com/automate-the-things/go-xkey/pkg/oidc/handlers"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
 	"github.com/jeremyhahn/go-xkms/sdk/go/oidc"
 	"github.com/spf13/cobra"

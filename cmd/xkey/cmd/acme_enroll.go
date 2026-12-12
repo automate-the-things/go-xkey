@@ -24,9 +24,9 @@ import (
 	"strings"
 	"time"
 
-	xkeyconfig "github.com/jeremyhahn/go-xkey/pkg/config"
-	guiapp "github.com/jeremyhahn/go-xkey/pkg/gui"
-	"github.com/jeremyhahn/go-xkey/pkg/gui/services"
+	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
+	guiapp "github.com/automate-the-things/go-xkey/pkg/gui"
+	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	sdkacme "github.com/jeremyhahn/go-xkms/sdk/go/acme"
 	"github.com/spf13/cobra"

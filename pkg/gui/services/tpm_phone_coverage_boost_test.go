@@ -23,8 +23,8 @@ import (
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 
+	"github.com/automate-the-things/go-xkey/pkg/gui/events"
 	"github.com/google/go-tpm/tpm2"
-	"github.com/jeremyhahn/go-xkey/pkg/gui/events"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"

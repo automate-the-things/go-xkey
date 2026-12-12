@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkey/pkg/luks"
+	"github.com/automate-the-things/go-xkey/pkg/luks"
 )
 
 // errC704cHost is the failure the fake LUKS host injects.

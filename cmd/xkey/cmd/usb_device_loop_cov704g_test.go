@@ -21,8 +21,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkey/pkg/ccid"
-	"github.com/jeremyhahn/go-xkey/pkg/pkcs11"
+	"github.com/automate-the-things/go-xkey/pkg/ccid"
+	"github.com/automate-the-things/go-xkey/pkg/pkcs11"
 )
 
 // blockingCCIDTransport is an in-memory gadget.Transport whose Read blocks

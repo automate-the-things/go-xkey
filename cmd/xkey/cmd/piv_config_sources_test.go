@@ -19,7 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	xkeyconfig "github.com/jeremyhahn/go-xkey/pkg/config"
+	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
 )
 
 // withLoadedPIVConfig injects cfg into the package-level loadedConfig for the

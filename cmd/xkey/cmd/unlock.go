@@ -21,7 +21,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/jeremyhahn/go-xkey/pkg/ipc"
+	"github.com/automate-the-things/go-xkey/pkg/ipc"
 )
 
 // This file wires the app unlock to a CLI verb.

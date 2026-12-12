@@ -26,8 +26,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/jeremyhahn/go-xkey/pkg/backup"
-	"github.com/jeremyhahn/go-xkey/pkg/phone"
+	"github.com/automate-the-things/go-xkey/pkg/backup"
+	"github.com/automate-the-things/go-xkey/pkg/phone"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 )
 

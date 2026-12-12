@@ -32,8 +32,8 @@ import (
 	"testing"
 	"time"
 
-	xkeyconfig "github.com/jeremyhahn/go-xkey/pkg/config"
-	"github.com/jeremyhahn/go-xkey/pkg/xhome"
+	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"

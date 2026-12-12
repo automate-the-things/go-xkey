@@ -22,7 +22,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/jeremyhahn/go-xkey/pkg/shellquote"
+	"github.com/automate-the-things/go-xkey/pkg/shellquote"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
 )
 

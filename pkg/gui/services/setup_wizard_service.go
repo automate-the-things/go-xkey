@@ -29,8 +29,8 @@ import (
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 
-	"github.com/jeremyhahn/go-xkey/pkg/config"
-	"github.com/jeremyhahn/go-xkey/pkg/gui/events"
+	"github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/gui/events"
 )
 
 // Valid setup operating modes.

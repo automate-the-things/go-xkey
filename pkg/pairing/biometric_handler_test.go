@@ -18,7 +18,7 @@ import (
 	"log/slog"
 	"testing"
 
-	"github.com/jeremyhahn/go-xkey/pkg/notify"
+	"github.com/automate-the-things/go-xkey/pkg/notify"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	"github.com/stretchr/testify/assert"
 )

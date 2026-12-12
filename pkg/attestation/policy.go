@@ -12,8 +12,8 @@ package attestation
 import (
 	"errors"
 
-	"github.com/jeremyhahn/go-xkey/pkg/config"
-	"github.com/jeremyhahn/go-xkey/pkg/pairing"
+	"github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/pairing"
 )
 
 // ErrApplicationPolicyUnverifiable indicates this machine's config directory

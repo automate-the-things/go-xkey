@@ -14,9 +14,9 @@
 package cmd
 
 import (
-	"github.com/jeremyhahn/go-xkey/pkg/backup"
-	"github.com/jeremyhahn/go-xkey/pkg/cdp"
-	"github.com/jeremyhahn/go-xkey/pkg/oath"
+	"github.com/automate-the-things/go-xkey/pkg/backup"
+	"github.com/automate-the-things/go-xkey/pkg/cdp"
+	"github.com/automate-the-things/go-xkey/pkg/oath"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )

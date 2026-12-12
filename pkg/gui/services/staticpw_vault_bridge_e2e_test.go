@@ -25,8 +25,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkey/pkg/ipc"
-	"github.com/jeremyhahn/go-xkey/pkg/nativemsg"
+	"github.com/automate-the-things/go-xkey/pkg/ipc"
+	"github.com/automate-the-things/go-xkey/pkg/nativemsg"
 )
 
 // bridgeIPCHandler is the app's IPC handler as far as the vault bridge

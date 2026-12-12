@@ -22,7 +22,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/jeremyhahn/go-xkey/pkg/ipc"
+	"github.com/automate-the-things/go-xkey/pkg/ipc"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )

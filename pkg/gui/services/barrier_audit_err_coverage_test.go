@@ -20,7 +20,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/jeremyhahn/go-xkey/pkg/audit"
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 )
 
 // failingBarrierAuditLogger implements audit.Logger, failing every Log call

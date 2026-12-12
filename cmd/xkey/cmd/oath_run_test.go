@@ -27,7 +27,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkey/pkg/oath"
+	"github.com/automate-the-things/go-xkey/pkg/oath"
 )
 
 // newOATHCmd builds a detached copy of an oath subcommand wired to a

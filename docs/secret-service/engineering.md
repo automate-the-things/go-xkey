@@ -4,7 +4,7 @@
 
 ## Exported surface
 
-Package `github.com/jeremyhahn/go-xkey/pkg/secretservice`.
+Package `github.com/automate-the-things/go-xkey/pkg/secretservice`.
 
 ```go
 func NewDaemon(store xkms.StaticPasswordStore, barrier *xkms.Barrier,

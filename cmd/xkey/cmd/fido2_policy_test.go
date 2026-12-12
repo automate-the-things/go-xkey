@@ -24,7 +24,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jeremyhahn/go-xkey/pkg/xhome"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
 	"github.com/spf13/pflag"
 	"github.com/spf13/viper"

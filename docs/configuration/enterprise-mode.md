@@ -326,7 +326,7 @@ PINs are set, plus an `enterprise_wizard_mode`:
 ## Programmatic Usage
 
 ```go
-import "github.com/jeremyhahn/go-xkey/pkg/config"
+import "github.com/automate-the-things/go-xkey/pkg/config"
 
 // Check enterprise mode
 isEnterprise := config.IsEnterpriseMode(config.ConfigDir())

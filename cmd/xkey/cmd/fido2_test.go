@@ -26,10 +26,10 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/jeremyhahn/go-xkey/pkg/ipc"
-	"github.com/jeremyhahn/go-xkey/pkg/notify"
-	"github.com/jeremyhahn/go-xkey/pkg/presence"
-	"github.com/jeremyhahn/go-xkey/pkg/xhome"
+	"github.com/automate-the-things/go-xkey/pkg/ipc"
+	"github.com/automate-the-things/go-xkey/pkg/notify"
+	"github.com/automate-the-things/go-xkey/pkg/presence"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
 )
 

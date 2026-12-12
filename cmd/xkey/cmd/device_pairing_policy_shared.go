@@ -20,8 +20,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/jeremyhahn/go-xkey/pkg/attestation"
-	xkeyconfig "github.com/jeremyhahn/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/attestation"
+	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 

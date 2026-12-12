@@ -25,11 +25,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkey/pkg/audit"
-	"github.com/jeremyhahn/go-xkey/pkg/backendregistry"
-	"github.com/jeremyhahn/go-xkey/pkg/gui/events"
-	"github.com/jeremyhahn/go-xkey/pkg/gui/services"
-	"github.com/jeremyhahn/go-xkey/pkg/luks"
+	"github.com/automate-the-things/go-xkey/pkg/audit"
+	"github.com/automate-the-things/go-xkey/pkg/backendregistry"
+	"github.com/automate-the-things/go-xkey/pkg/gui/events"
+	"github.com/automate-the-things/go-xkey/pkg/gui/services"
+	"github.com/automate-the-things/go-xkey/pkg/luks"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 

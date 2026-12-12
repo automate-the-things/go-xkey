@@ -26,7 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkey/pkg/xhome"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
 
 // Test secrets. Distinct values so a test that mixes them up (the exact bug

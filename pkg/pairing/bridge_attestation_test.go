@@ -26,8 +26,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 	gotpm2 "github.com/google/go-tpm/tpm2"
-	"github.com/jeremyhahn/go-xkey/pkg/audit"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	"github.com/stretchr/testify/assert"

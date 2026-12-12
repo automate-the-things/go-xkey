@@ -22,8 +22,8 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/jeremyhahn/go-xkey/pkg/pairing"
-	"github.com/jeremyhahn/go-xkey/pkg/phone"
+	"github.com/automate-the-things/go-xkey/pkg/pairing"
+	"github.com/automate-the-things/go-xkey/pkg/phone"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 	"github.com/spf13/cobra"

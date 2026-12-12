@@ -24,8 +24,8 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
-	"github.com/jeremyhahn/go-xkey/pkg/luks"
-	"github.com/jeremyhahn/go-xkey/pkg/xhome"
+	"github.com/automate-the-things/go-xkey/pkg/luks"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
 
 // Unseal command errors.

@@ -20,8 +20,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/jeremyhahn/go-xkey/pkg/backup"
-	xkeysync "github.com/jeremyhahn/go-xkey/pkg/sync"
+	"github.com/automate-the-things/go-xkey/pkg/backup"
+	xkeysync "github.com/automate-the-things/go-xkey/pkg/sync"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"

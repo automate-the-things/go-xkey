@@ -36,10 +36,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
-	xkeyAttestation "github.com/jeremyhahn/go-xkey/pkg/attestation"
-	"github.com/jeremyhahn/go-xkey/pkg/config"
-	"github.com/jeremyhahn/go-xkey/pkg/gui/events"
-	"github.com/jeremyhahn/go-xkey/pkg/pairing"
+	xkeyAttestation "github.com/automate-the-things/go-xkey/pkg/attestation"
+	"github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/gui/events"
+	"github.com/automate-the-things/go-xkey/pkg/pairing"
 )
 
 func TestNewPhoneService(t *testing.T) {

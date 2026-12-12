@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/jeremyhahn/go-xkey/pkg/nativemsg"
-	"github.com/jeremyhahn/go-xkey/pkg/nssdb"
+	"github.com/automate-the-things/go-xkey/pkg/nativemsg"
+	"github.com/automate-the-things/go-xkey/pkg/nssdb"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fipstest"
 	"github.com/stretchr/testify/assert"

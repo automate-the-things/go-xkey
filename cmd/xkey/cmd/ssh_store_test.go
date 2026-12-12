@@ -25,7 +25,7 @@ import (
 	"github.com/spf13/cobra"
 	gossh "golang.org/x/crypto/ssh"
 
-	xkeyconfig "github.com/jeremyhahn/go-xkey/pkg/config"
+	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	sshsdk "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 )

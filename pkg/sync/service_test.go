@@ -29,7 +29,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-xkey/pkg/backup"
+	"github.com/automate-the-things/go-xkey/pkg/backup"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

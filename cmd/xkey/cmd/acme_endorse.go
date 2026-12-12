@@ -19,7 +19,7 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/jeremyhahn/go-xkey/pkg/gui/services"
+	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	sdkacme "github.com/jeremyhahn/go-xkms/sdk/go/acme"
 	"github.com/spf13/cobra"
 )

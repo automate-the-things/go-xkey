@@ -22,7 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkey/pkg/gui/events"
+	"github.com/automate-the-things/go-xkey/pkg/gui/events"
 )
 
 // newHealthyRESTServer starts a loopback HTTP server (an OS-assigned

@@ -25,7 +25,7 @@ import (
 	"log/slog"
 	"testing"
 
-	"github.com/jeremyhahn/go-xkey/pkg/cdp"
+	"github.com/automate-the-things/go-xkey/pkg/cdp"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/keybackend"
 	"github.com/stretchr/testify/assert"

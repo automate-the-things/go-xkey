@@ -23,7 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkey/pkg/ipc"
+	"github.com/automate-the-things/go-xkey/pkg/ipc"
 )
 
 // These cases reproduce the defect in #271 and pin the fix: on a running,

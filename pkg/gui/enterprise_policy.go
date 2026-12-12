@@ -19,9 +19,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jeremyhahn/go-xkey/pkg/audit"
-	"github.com/jeremyhahn/go-xkey/pkg/config"
-	"github.com/jeremyhahn/go-xkey/pkg/gui/services"
+	"github.com/automate-the-things/go-xkey/pkg/audit"
+	"github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
 )
 

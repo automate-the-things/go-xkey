@@ -24,9 +24,9 @@ import (
 	"sync"
 	"testing"
 
-	xkeyconfig "github.com/jeremyhahn/go-xkey/pkg/config"
-	"github.com/jeremyhahn/go-xkey/pkg/serverregistry"
-	"github.com/jeremyhahn/go-xkey/pkg/tokenstore"
+	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/serverregistry"
+	"github.com/automate-the-things/go-xkey/pkg/tokenstore"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"

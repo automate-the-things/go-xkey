@@ -28,7 +28,7 @@ import (
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 
-	"github.com/jeremyhahn/go-xkey/pkg/backendregistry"
+	"github.com/automate-the-things/go-xkey/pkg/backendregistry"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 

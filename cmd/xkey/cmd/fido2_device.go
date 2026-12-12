@@ -22,7 +22,7 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/jeremyhahn/go-xkey/pkg/phone"
+	"github.com/automate-the-things/go-xkey/pkg/phone"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/keybackend"
 )
 

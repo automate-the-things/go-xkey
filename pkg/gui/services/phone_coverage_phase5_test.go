@@ -32,9 +32,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
-	"github.com/jeremyhahn/go-xkey/pkg/gui/events"
-	"github.com/jeremyhahn/go-xkey/pkg/pairing"
-	"github.com/jeremyhahn/go-xkey/pkg/phone"
+	"github.com/automate-the-things/go-xkey/pkg/gui/events"
+	"github.com/automate-the-things/go-xkey/pkg/pairing"
+	"github.com/automate-the-things/go-xkey/pkg/phone"
 )
 
 // p5cSetupHomeWithConfig creates a temp HOME dir, writes a phone.yaml config,

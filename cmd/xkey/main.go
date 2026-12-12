@@ -22,9 +22,9 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/jeremyhahn/go-xkey/cmd/xkey/cmd"
-	"github.com/jeremyhahn/go-xkey/frontend"
-	"github.com/jeremyhahn/go-xkey/pkg/gui"
+	"github.com/automate-the-things/go-xkey/cmd/xkey/cmd"
+	"github.com/automate-the-things/go-xkey/frontend"
+	"github.com/automate-the-things/go-xkey/pkg/gui"
 	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
 

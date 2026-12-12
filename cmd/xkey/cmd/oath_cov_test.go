@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkey/pkg/qrscan"
+	"github.com/automate-the-things/go-xkey/pkg/qrscan"
 )
 
 const (

@@ -30,8 +30,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/jeremyhahn/go-xkey/pkg/agent"
-	"github.com/jeremyhahn/go-xkey/pkg/gui/services"
+	"github.com/automate-the-things/go-xkey/pkg/agent"
+	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 )
 
 // withAgentCLIFixture wires an isolated agent home and a fake xkmsd CA

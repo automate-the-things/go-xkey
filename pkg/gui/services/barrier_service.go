@@ -25,7 +25,7 @@ import (
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 
-	"github.com/jeremyhahn/go-xkey/pkg/audit"
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 )
 
 // barrierSubdir is the subdirectory under configDir for barrier storage.

@@ -23,7 +23,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/jeremyhahn/go-xkey/internal/tpmpolicyfake"
+	"github.com/automate-the-things/go-xkey/internal/tpmpolicyfake"
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	"github.com/spf13/pflag"

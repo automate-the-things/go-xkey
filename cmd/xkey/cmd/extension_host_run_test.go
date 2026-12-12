@@ -23,7 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkey/pkg/nativemsg"
+	"github.com/automate-the-things/go-xkey/pkg/nativemsg"
 )
 
 // newExtensionHostTestCmd returns a command carrying the host's own flag,

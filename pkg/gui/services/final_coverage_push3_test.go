@@ -37,8 +37,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkey/pkg/serverregistry"
-	"github.com/jeremyhahn/go-xkey/pkg/tokenstore"
+	"github.com/automate-the-things/go-xkey/pkg/serverregistry"
+	"github.com/automate-the-things/go-xkey/pkg/tokenstore"
 	"github.com/jeremyhahn/go-xkms/sdk/go/oidc"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
 )

@@ -25,7 +25,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	xkeysync "github.com/jeremyhahn/go-xkey/pkg/sync"
+	xkeysync "github.com/automate-the-things/go-xkey/pkg/sync"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 )
 

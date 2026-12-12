@@ -21,7 +21,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
-	xkeyconfig "github.com/jeremyhahn/go-xkey/pkg/config"
+	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/jeremyhahn/go-xkms/sdk/go/oidc"
 )
 

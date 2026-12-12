@@ -25,9 +25,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jeremyhahn/go-xkey/pkg/audit"
-	"github.com/jeremyhahn/go-xkey/pkg/notify"
-	"github.com/jeremyhahn/go-xkey/pkg/presence"
+	"github.com/automate-the-things/go-xkey/pkg/audit"
+	"github.com/automate-the-things/go-xkey/pkg/notify"
+	"github.com/automate-the-things/go-xkey/pkg/presence"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/uhid"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/virtualdevice"

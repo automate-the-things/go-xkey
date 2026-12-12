@@ -23,9 +23,9 @@ import (
 	"path/filepath"
 	"time"
 
-	xkeyconfig "github.com/jeremyhahn/go-xkey/pkg/config"
-	"github.com/jeremyhahn/go-xkey/pkg/pairing"
-	"github.com/jeremyhahn/go-xkey/pkg/xhome"
+	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/pairing"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"

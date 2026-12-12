@@ -26,7 +26,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jeremyhahn/go-xkey/pkg/pairing"
+	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"

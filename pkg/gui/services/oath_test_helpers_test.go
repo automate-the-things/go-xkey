@@ -5,7 +5,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkey/pkg/oath"
+	"github.com/automate-the-things/go-xkey/pkg/oath"
 )
 
 // oathCredWithSecret installs secret on c through SetSecret and returns c.

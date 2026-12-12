@@ -23,7 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkey/pkg/luks"
+	"github.com/automate-the-things/go-xkey/pkg/luks"
 )
 
 // fakeImportDataVolume stands in for *luks.Volume in importDataToVolume and

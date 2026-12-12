@@ -16,7 +16,7 @@ package backendregistry
 import (
 	"slices"
 
-	"github.com/jeremyhahn/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/config"
 )
 
 // SoftwareBackendID is the local software backend, which the registry

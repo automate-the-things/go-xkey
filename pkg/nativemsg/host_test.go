@@ -29,7 +29,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-xkey/pkg/ipc"
+	"github.com/automate-the-things/go-xkey/pkg/ipc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

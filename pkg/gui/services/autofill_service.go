@@ -31,9 +31,9 @@ import (
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
 
-	"github.com/jeremyhahn/go-xkey/pkg/audit"
-	"github.com/jeremyhahn/go-xkey/pkg/ipc"
-	"github.com/jeremyhahn/go-xkey/pkg/staticpw"
+	"github.com/automate-the-things/go-xkey/pkg/audit"
+	"github.com/automate-the-things/go-xkey/pkg/ipc"
+	"github.com/automate-the-things/go-xkey/pkg/staticpw"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
 )
 

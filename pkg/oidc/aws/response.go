@@ -17,7 +17,7 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/jeremyhahn/go-xkey/pkg/oidc/handlers"
+	"github.com/automate-the-things/go-xkey/pkg/oidc/handlers"
 )
 
 // RawTokenResponse represents the raw AWS signin API response.

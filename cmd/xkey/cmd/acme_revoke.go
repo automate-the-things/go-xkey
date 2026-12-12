@@ -17,7 +17,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/jeremyhahn/go-xkey/pkg/gui/services"
+	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	"github.com/spf13/cobra"
 )
 

@@ -26,9 +26,9 @@ import (
 	"github.com/jeremyhahn/go-enclave"
 	"github.com/spf13/cobra"
 
-	"github.com/jeremyhahn/go-xkey/pkg/audit"
-	"github.com/jeremyhahn/go-xkey/pkg/secretservice"
-	"github.com/jeremyhahn/go-xkey/pkg/staticpw"
+	"github.com/automate-the-things/go-xkey/pkg/audit"
+	"github.com/automate-the-things/go-xkey/pkg/secretservice"
+	"github.com/automate-the-things/go-xkey/pkg/staticpw"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 

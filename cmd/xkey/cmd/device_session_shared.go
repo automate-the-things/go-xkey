@@ -18,8 +18,8 @@ import (
 	"log/slog"
 	"os"
 
-	"github.com/jeremyhahn/go-xkey/pkg/attestation"
-	"github.com/jeremyhahn/go-xkey/pkg/pairing"
+	"github.com/automate-the-things/go-xkey/pkg/attestation"
+	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )

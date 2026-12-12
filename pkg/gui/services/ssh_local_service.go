@@ -16,7 +16,7 @@ package services
 import (
 	"log/slog"
 
-	"github.com/jeremyhahn/go-xkey/pkg/sshlocal"
+	"github.com/automate-the-things/go-xkey/pkg/sshlocal"
 )
 
 // SSHConfigHostEntry is the frontend-facing view of one Host alias resolved

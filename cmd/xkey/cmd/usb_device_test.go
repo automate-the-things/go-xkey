@@ -27,9 +27,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkey/pkg/gui/services"
-	"github.com/jeremyhahn/go-xkey/pkg/ipc"
-	"github.com/jeremyhahn/go-xkey/pkg/pkcs11"
+	"github.com/automate-the-things/go-xkey/pkg/gui/services"
+	"github.com/automate-the-things/go-xkey/pkg/ipc"
+	"github.com/automate-the-things/go-xkey/pkg/pkcs11"
 )
 
 // --- Parent device command structure ---

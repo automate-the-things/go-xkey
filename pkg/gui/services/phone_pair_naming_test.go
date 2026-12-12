@@ -24,7 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
-	"github.com/jeremyhahn/go-xkey/pkg/attestation/attesttest"
+	"github.com/automate-the-things/go-xkey/pkg/attestation/attesttest"
 )
 
 // writeAmbiguousDevicesConfig writes a devices.yaml under HOME holding two

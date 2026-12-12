@@ -26,11 +26,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-xkey/internal/tpmpolicyfake"
+	"github.com/automate-the-things/go-xkey/internal/tpmpolicyfake"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 
-	"github.com/jeremyhahn/go-xkey/pkg/backendregistry"
+	"github.com/automate-the-things/go-xkey/pkg/backendregistry"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

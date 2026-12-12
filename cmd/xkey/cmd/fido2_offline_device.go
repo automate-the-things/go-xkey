@@ -17,7 +17,7 @@ import (
 	"errors"
 	"io"
 
-	"github.com/jeremyhahn/go-xkey/pkg/ipc"
+	"github.com/automate-the-things/go-xkey/pkg/ipc"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
 )
 

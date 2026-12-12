@@ -20,7 +20,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/jeremyhahn/go-xkey/pkg/gui/services"
+	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 	"github.com/spf13/cobra"
 	"golang.org/x/crypto/acme"

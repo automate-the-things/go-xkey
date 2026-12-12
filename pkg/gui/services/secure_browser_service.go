@@ -29,8 +29,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/jeremyhahn/go-xkey/pkg/nativemsg"
-	"github.com/jeremyhahn/go-xkey/pkg/nssdb"
+	"github.com/automate-the-things/go-xkey/pkg/nativemsg"
+	"github.com/automate-the-things/go-xkey/pkg/nssdb"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
 	"github.com/jeremyhahn/go-xkms/sdk/go/urlsafety"
 )

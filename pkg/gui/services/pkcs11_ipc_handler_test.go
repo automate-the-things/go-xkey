@@ -21,8 +21,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkey/pkg/ipc"
-	pkcs11svc "github.com/jeremyhahn/go-xkey/pkg/pkcs11"
+	"github.com/automate-the-things/go-xkey/pkg/ipc"
+	pkcs11svc "github.com/automate-the-things/go-xkey/pkg/pkcs11"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 

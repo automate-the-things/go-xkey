@@ -25,7 +25,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkey/pkg/phone"
+	"github.com/automate-the-things/go-xkey/pkg/phone"
 	"github.com/jeremyhahn/go-xkms/sdk/go/attestation/android"
 	"github.com/jeremyhahn/go-xkms/sdk/go/attestation/appraisal/appraisaltest"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"

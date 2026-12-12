@@ -27,7 +27,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/jeremyhahn/go-xkey/pkg/pairing"
+	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"

@@ -30,7 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 	gossh "golang.org/x/crypto/ssh"
 
-	"github.com/jeremyhahn/go-xkey/pkg/tokenstore"
+	"github.com/automate-the-things/go-xkey/pkg/tokenstore"
 	sshsdk "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 )
 

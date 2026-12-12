@@ -26,7 +26,7 @@ import (
 	"github.com/jeremyhahn/go-luks2/pkg/loop"
 	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 
-	"github.com/jeremyhahn/go-xkey/pkg/luks"
+	"github.com/automate-the-things/go-xkey/pkg/luks"
 )
 
 // Package-level function variables allow tests to replace external

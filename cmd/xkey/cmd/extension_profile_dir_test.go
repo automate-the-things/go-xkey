@@ -24,9 +24,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkey/pkg/nativemsg"
-	"github.com/jeremyhahn/go-xkey/pkg/shellquote"
-	"github.com/jeremyhahn/go-xkey/pkg/xhome"
+	"github.com/automate-the-things/go-xkey/pkg/nativemsg"
+	"github.com/automate-the-things/go-xkey/pkg/shellquote"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
 
 // withIsolatedExtensionHome points xhome.Resolve (which runExtensionInstall

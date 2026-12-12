@@ -14,7 +14,7 @@
 package sync
 
 import (
-	"github.com/jeremyhahn/go-xkey/pkg/backup"
+	"github.com/automate-the-things/go-xkey/pkg/backup"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )

@@ -14,7 +14,7 @@
 package services
 
 import (
-	"github.com/jeremyhahn/go-xkey/pkg/audit"
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 )
 
 // recordingAuditLogger is a test-only audit.Logger that records every call,
