@@ -71,6 +71,7 @@ func newPairingHarness(t *testing.T) *pairingHarness {
 	t.Helper()
 
 	home := isolateHome(t)
+	useLocalAttestationStatusList(t)
 
 	store, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: filepath.Join(home, "trust")})
 	require.NoError(t, err)
