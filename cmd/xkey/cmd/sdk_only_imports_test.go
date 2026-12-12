@@ -17,27 +17,62 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 )
 
-// TestXKey_NoRootInternalImports guards SPEC row xkey-sdk-only: xkey reaches
-// go-xkms through sdk/go only, so no non-test file under xkey/ imports
-// go-xkms's root internal/ packages.
-func TestXKey_NoRootInternalImports(t *testing.T) {
-	const forbidden = "github.com/jeremyhahn/go-xkms/internal/"
-	root, err := filepath.Abs(filepath.Join("..", "..", ".."))
+// xkeyModulePath is the module whose tree the guard walks.
+const xkeyModulePath = "github.com/automate-the-things/go-xkey"
+
+// findModuleRoot walks up from the working directory to the nearest go.mod
+// and checks that it declares xkeyModulePath, so the guard walks the go-xkey
+// module whatever its checkout folder is named.
+func findModuleRoot(t *testing.T) string {
+	t.Helper()
+	dir, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if filepath.Base(root) != "xkey" {
-		t.Fatalf("module root %q is not xkey/", root)
+	for {
+		data, rerr := os.ReadFile(filepath.Join(dir, "go.mod"))
+		if rerr == nil {
+			for _, line := range strings.Split(string(data), "\n") {
+				fields := strings.Fields(line)
+				if len(fields) == 2 && fields[0] == "module" {
+					if fields[1] != xkeyModulePath {
+						t.Fatalf("module root %q declares %q, want %q", dir, fields[1], xkeyModulePath)
+					}
+					return dir
+				}
+			}
+			t.Fatalf("%s/go.mod has no module line", dir)
+		}
+		if !os.IsNotExist(rerr) {
+			t.Fatal(rerr)
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			t.Fatal("no go.mod above the test's working directory")
+		}
+		dir = parent
 	}
+}
+
+// TestXKey_NoRootInternalImports guards SPEC row xkey-sdk-only: xkey reaches
+// go-xkms through sdk/go only, so no non-test file in the module imports
+// go-xkms's root pkg/ or internal/ packages.
+func TestXKey_NoRootInternalImports(t *testing.T) {
+	forbidden := []string{
+		"github.com/jeremyhahn/go-xkms/internal/",
+		"github.com/jeremyhahn/go-xkms/pkg/",
+	}
+	root := findModuleRoot(t)
 	fset := token.NewFileSet()
 	walked := 0
-	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, werr error) error {
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, werr error) error {
 		if werr != nil {
 			return werr
 		}
@@ -58,9 +93,11 @@ func TestXKey_NoRootInternalImports(t *testing.T) {
 		walked++
 		for _, imp := range f.Imports {
 			p, _ := strconv.Unquote(imp.Path.Value)
-			if strings.HasPrefix(p, forbidden) {
-				rel, _ := filepath.Rel(root, path)
-				t.Errorf("%s imports %s: xkey reaches go-xkms through sdk/go only", rel, p)
+			for _, prefix := range forbidden {
+				if strings.HasPrefix(p, prefix) {
+					rel, _ := filepath.Rel(root, path)
+					t.Errorf("%s imports %s: xkey reaches go-xkms through sdk/go only", rel, p)
+				}
 			}
 		}
 		return nil
