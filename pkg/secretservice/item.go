@@ -63,14 +63,14 @@ func (d *Daemon) unexportItem(path dbus.ObjectPath) {
 func (i *itemObject) Delete() (dbus.ObjectPath, *dbus.Error) {
 	d := i.daemon
 	if d.barrier.IsSealed() {
-		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceItemDeleted, false, ErrCollectionLocked, map[string]any{"id": i.passwordID}); auditErr != nil {
+		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceItemDeleted, false, ErrCollectionLocked, nil); auditErr != nil {
 			return "/", dbus.MakeFailedError(auditErr)
 		}
 		return "/", dbusIsLockedError(ErrCollectionLocked)
 	}
 
 	if err := d.store.Delete(i.passwordID); err != nil {
-		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceItemDeleted, false, err, map[string]any{"id": i.passwordID}); auditErr != nil {
+		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceItemDeleted, false, err, nil); auditErr != nil {
 			return "/", dbus.MakeFailedError(auditErr)
 		}
 		return "/", dbus.MakeFailedError(err)
@@ -78,7 +78,7 @@ func (i *itemObject) Delete() (dbus.ObjectPath, *dbus.Error) {
 
 	d.unexportItem(i.path)
 
-	if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceItemDeleted, true, nil, map[string]any{"id": i.passwordID}); auditErr != nil {
+	if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceItemDeleted, true, nil, nil); auditErr != nil {
 		return "/", dbus.MakeFailedError(auditErr)
 	}
 	return "/", nil
@@ -104,7 +104,7 @@ func (i *itemObject) GetSecret(session dbus.ObjectPath) (SecretStruct, *dbus.Err
 func (i *itemObject) SetSecret(secret SecretStruct) *dbus.Error {
 	d := i.daemon
 	if d.barrier.IsSealed() {
-		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceSecretAccessed, false, ErrCollectionLocked, map[string]any{"id": i.passwordID, "op": "set_secret"}); auditErr != nil {
+		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceSecretAccessed, false, ErrCollectionLocked, map[string]any{"op": "set_secret"}); auditErr != nil {
 			return dbus.MakeFailedError(auditErr)
 		}
 		return dbusIsLockedError(ErrCollectionLocked)
@@ -112,13 +112,13 @@ func (i *itemObject) SetSecret(secret SecretStruct) *dbus.Error {
 
 	value, decErr := d.decryptSecret(secret)
 	if decErr != nil {
-		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceSecretAccessed, false, decErr, map[string]any{"id": i.passwordID, "op": "set_secret"}); auditErr != nil {
+		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceSecretAccessed, false, decErr, map[string]any{"op": "set_secret"}); auditErr != nil {
 			return dbus.MakeFailedError(auditErr)
 		}
 		return mapSecretError(decErr)
 	}
 	if len(value) == 0 {
-		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceSecretAccessed, false, ErrSecretValueEmpty, map[string]any{"id": i.passwordID, "op": "set_secret"}); auditErr != nil {
+		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceSecretAccessed, false, ErrSecretValueEmpty, map[string]any{"op": "set_secret"}); auditErr != nil {
 			return dbus.MakeFailedError(auditErr)
 		}
 		return dbus.MakeFailedError(ErrSecretValueEmpty)
@@ -126,7 +126,7 @@ func (i *itemObject) SetSecret(secret SecretStruct) *dbus.Error {
 
 	pw, err := d.store.Get(i.passwordID)
 	if err != nil {
-		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceSecretAccessed, false, err, map[string]any{"id": i.passwordID, "op": "set_secret"}); auditErr != nil {
+		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceSecretAccessed, false, err, map[string]any{"op": "set_secret"}); auditErr != nil {
 			return dbus.MakeFailedError(auditErr)
 		}
 		return dbusNoSuchObjectError(err)
@@ -134,13 +134,13 @@ func (i *itemObject) SetSecret(secret SecretStruct) *dbus.Error {
 
 	pw.Password = string(value)
 	if err := d.store.Update(pw); err != nil {
-		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceSecretAccessed, false, err, map[string]any{"id": i.passwordID, "op": "set_secret"}); auditErr != nil {
+		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceSecretAccessed, false, err, map[string]any{"op": "set_secret"}); auditErr != nil {
 			return dbus.MakeFailedError(auditErr)
 		}
 		return dbus.MakeFailedError(err)
 	}
 
-	if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceSecretAccessed, true, nil, map[string]any{"id": i.passwordID, "op": "set_secret"}); auditErr != nil {
+	if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceSecretAccessed, true, nil, map[string]any{"op": "set_secret"}); auditErr != nil {
 		return dbus.MakeFailedError(auditErr)
 	}
 	return nil

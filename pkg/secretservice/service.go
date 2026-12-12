@@ -667,12 +667,14 @@ func (d *Daemon) GetSecrets(items []dbus.ObjectPath, session dbus.ObjectPath) (m
 
 	result := make(map[dbus.ObjectPath]SecretStruct, len(items))
 
-	for _, itemPath := range items {
+	// The warnings below name an item by its position in the request,
+	// never by its id or path: both reveal the stored entry's label.
+	for idx, itemPath := range items {
 		// Parse item path to get password ID
 		_, passwordID, err := d.mapper.PasswordIDFromItemPath(itemPath)
 		if err != nil {
 			d.logger.Warn("failed to parse item path",
-				slog.String("path", string(itemPath)),
+				slog.Int("item", idx),
 				slog.String("error", err.Error()))
 			continue
 		}
@@ -681,7 +683,7 @@ func (d *Daemon) GetSecrets(items []dbus.ObjectPath, session dbus.ObjectPath) (m
 		pw, err := d.store.Get(passwordID)
 		if err != nil {
 			d.logger.Warn("failed to get password",
-				slog.String("id", passwordID),
+				slog.Int("item", idx),
 				slog.String("error", err.Error()))
 			continue
 		}
@@ -698,7 +700,7 @@ func (d *Daemon) GetSecrets(items []dbus.ObjectPath, session dbus.ObjectPath) (m
 			iv, ciphertext, err := crypto.Encrypt([]byte(pw.Password))
 			if err != nil {
 				d.logger.Warn("failed to encrypt secret",
-					slog.String("id", passwordID),
+					slog.Int("item", idx),
 					slog.String("error", err.Error()))
 				continue
 			}
