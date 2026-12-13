@@ -175,10 +175,12 @@ func (b *Bridge) handleSyncAll(ctx context.Context, params json.RawMessage) (int
 		return nil, pairingproto.ErrBridgeInvalidParams
 	}
 
+	// The password-sync scope stays out of the log (CodeQL
+	// go/clear-text-logging); the trust-store and OATH flags are enough to
+	// trace the request.
 	b.logger.Info("full sync requested",
 		"includeTrustStore", p.IncludeTrustStore,
-		"includeOATH", p.IncludeOATH,
-		"includePasswords", p.IncludePasswords)
+		"includeOATH", p.IncludeOATH)
 
 	if err := b.approveSync(ctx, pairingproto.MethodRemoteSyncAll); err != nil {
 		return nil, err

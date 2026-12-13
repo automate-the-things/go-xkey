@@ -14,6 +14,7 @@
 package pairing
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -22,9 +23,12 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"log/slog"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
@@ -616,6 +620,47 @@ func TestBridge_HandleSyncAll_AllIncluded(t *testing.T) {
 	assert.Len(t, result.TrustStore.Local, 1)
 	assert.Len(t, result.OATH.Local, 1)
 	assert.Len(t, result.Passwords.Local, 1)
+}
+
+// TestBridge_HandleSyncAll_LogOmitsPasswordScope verifies that the "full sync
+// requested" log line keeps the trust-store and OATH flags but never says
+// whether passwords were requested (CodeQL go/clear-text-logging).
+func TestBridge_HandleSyncAll_LogOmitsPasswordScope(t *testing.T) {
+	svc, _, _, _ := newTestSyncService(t)
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	client := &mockTransportClient{}
+	b, err := NewBridge(client, &BridgeConfig{Logger: logger, SyncService: svc, SyncApproval: AlwaysApproveSync})
+	require.NoError(t, err)
+
+	req := newRemoteRequest(pairingproto.MethodRemoteSyncAll, pairingproto.RemoteSyncAllParams{
+		IncludeTrustStore: true,
+		IncludeOATH:       true,
+		IncludePasswords:  true,
+	})
+	resp := b.HandleRequest(context.Background(), req)
+	result := decodeResult[pairingproto.RemoteSyncAllResult](t, resp)
+	require.NotNil(t, result.Passwords)
+
+	var line map[string]any
+	for _, raw := range bytes.Split(logBuf.Bytes(), []byte("\n")) {
+		if len(raw) == 0 {
+			continue
+		}
+		var entry map[string]any
+		require.NoError(t, json.Unmarshal(raw, &entry))
+		if entry["msg"] == "full sync requested" {
+			line = entry
+		}
+	}
+	require.NotNil(t, line, "full sync requested was not logged")
+	assert.Equal(t, true, line["includeTrustStore"])
+	assert.Equal(t, true, line["includeOATH"])
+	assert.NotContains(t, line, "includePasswords")
+	for key := range line {
+		assert.NotContains(t, strings.ToLower(key), "password", "log key %q names the password scope", key)
+	}
 }
 
 func TestBridge_HandleSyncAll_TrustStoreOnly(t *testing.T) {
