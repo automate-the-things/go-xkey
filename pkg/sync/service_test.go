@@ -16,6 +16,7 @@ package sync
 import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
@@ -26,6 +27,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -1418,6 +1420,39 @@ func TestComputeChecksum_DifferentInputsDifferentOutput(t *testing.T) {
 	cs1 := computeChecksum([]byte("input1"))
 	cs2 := computeChecksum([]byte("input2"))
 	assert.NotEqual(t, cs1, cs2)
+}
+
+// TestPasswordChecksum_Keyed verifies the password store's checksum is an
+// HMAC-SHA-256 under the service's own random key (CodeQL
+// go/weak-sensitive-data-hashing): tagged "hmac-sha256:", stable within one
+// service, different between two services, never the plain SHA-256 of the
+// data, and equal to an HMAC recomputed under the service's key.
+func TestPasswordChecksum_Keyed(t *testing.T) {
+	data := []byte(`{"passwords":[{"id":"p1","password":"hunter2"}]}`)
+
+	svc, err := NewService(testConfig())
+	require.NoError(t, err)
+	require.Len(t, svc.passwordChecksumKey, passwordChecksumKeySize)
+
+	sum := svc.PasswordChecksum(data)
+	require.True(t, strings.HasPrefix(sum, PasswordChecksumPrefix), "checksum %q lacks the hmac-sha256 tag", sum)
+	digest := strings.TrimPrefix(sum, PasswordChecksumPrefix)
+	assert.Len(t, digest, sha256.Size*2)
+
+	assert.Equal(t, sum, svc.PasswordChecksum(data), "checksum must be stable within one service")
+	assert.NotEqual(t, sum, svc.PasswordChecksum([]byte("other")), "checksum must track the data")
+
+	plain := sha256.Sum256(data)
+	assert.NotEqual(t, hex.EncodeToString(plain[:]), digest, "checksum must not be the plain SHA-256")
+	assert.NotEqual(t, Checksum(data), digest)
+
+	mac := hmac.New(sha256.New, svc.passwordChecksumKey)
+	mac.Write(data)
+	assert.Equal(t, hex.EncodeToString(mac.Sum(nil)), digest, "checksum must be HMAC-SHA-256 under the service key")
+
+	other, err := NewService(testConfig())
+	require.NoError(t, err)
+	assert.NotEqual(t, sum, other.PasswordChecksum(data), "each service must draw its own key")
 }
 
 // ---------------------------------------------------------------------------

@@ -279,7 +279,7 @@ func (b *Bridge) handleSyncStatus(_ context.Context, _ json.RawMessage) (interfa
 	}
 	if delta, dErr := b.syncService.ComputeLocalPasswordDelta(); dErr == nil && delta != nil {
 		if data, mErr := json.Marshal(delta); mErr == nil {
-			checksums[syncChecksumPasswords] = xkeysync.Checksum(data)
+			checksums[syncChecksumPasswords] = b.syncService.PasswordChecksum(data)
 			secure.Wipe(data)
 		}
 		delta.Destroy()

@@ -869,6 +869,39 @@ func TestBridge_HandleSyncStatus_WithSyncService(t *testing.T) {
 	assert.NotEmpty(t, result.StoreChecksums["trust_store"])
 }
 
+// TestBridge_HandleSyncStatus_PasswordChecksumKeyed verifies remote.syncStatus
+// reports the password store's checksum as the sync service's keyed
+// "hmac-sha256:" value, not a plain SHA-256 of the password data, while the
+// trust-store checksum stays plain SHA-256 hex.
+func TestBridge_HandleSyncStatus_PasswordChecksumKeyed(t *testing.T) {
+	svc, ts, _, pwAcc := newTestSyncService(t)
+	cert := newTestPIVCertificate(t, "laptop-cert")
+	ts.certs[certFingerprintForTest(cert)] = cert
+	pw := &backup.PasswordInfo{ID: "p1", Name: "GitHub"}
+	require.NoError(t, pw.SetPassword([]byte("pw1")))
+	require.NoError(t, pwAcc.Add(pw))
+
+	client := &mockTransportClient{}
+	b, err := NewBridge(client, &BridgeConfig{Logger: testLogger(), SyncService: svc})
+	require.NoError(t, err)
+
+	req := newRemoteRequest(pairingproto.MethodRemoteSyncStatus, nil)
+	result := decodeResult[pairingproto.RemoteSyncStatusResult](t, b.HandleRequest(context.Background(), req))
+
+	pwSum := result.StoreChecksums["passwords"]
+	require.True(t, strings.HasPrefix(pwSum, xkeysync.PasswordChecksumPrefix), "password checksum %q is not keyed", pwSum)
+	assert.Len(t, strings.TrimPrefix(pwSum, xkeysync.PasswordChecksumPrefix), sha256.Size*2)
+
+	again := decodeResult[pairingproto.RemoteSyncStatusResult](t, b.HandleRequest(context.Background(), newRemoteRequest(pairingproto.MethodRemoteSyncStatus, nil)))
+	assert.Equal(t, pwSum, again.StoreChecksums["passwords"], "password checksum must be stable within one service")
+
+	tsSum := result.StoreChecksums["trust_store"]
+	assert.False(t, strings.HasPrefix(tsSum, xkeysync.PasswordChecksumPrefix))
+	_, decErr := hex.DecodeString(tsSum)
+	assert.NoError(t, decErr, "trust-store checksum stays plain SHA-256 hex")
+	assert.Len(t, tsSum, sha256.Size*2)
+}
+
 // --- Error mapping tests ---
 
 func TestMapErrorToRPC_SyncFailed(t *testing.T) {

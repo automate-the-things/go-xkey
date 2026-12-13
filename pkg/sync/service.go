@@ -23,6 +23,8 @@
 package sync
 
 import (
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
@@ -124,6 +126,13 @@ type Service struct {
 	oath       OATHAccessor
 	passwords  PasswordAccessor
 	caReader   backup.CAReader
+
+	// passwordChecksumKey keys PasswordChecksum. It is 32 random bytes
+	// drawn when the service is created and never leaves the process: the
+	// password store's change-detection checksum is computed over data that
+	// holds plaintext passwords, so an unkeyed hash of it would let anyone
+	// who sees the checksum test password guesses offline.
+	passwordChecksumKey []byte
 }
 
 // Option is a functional option for configuring the sync service.
@@ -156,7 +165,11 @@ func NewService(config *Config, opts ...Option) (*Service, error) {
 	if config == nil {
 		return nil, ErrNilConfig
 	}
-	svc := &Service{config: config}
+	key := make([]byte, passwordChecksumKeySize)
+	if _, err := rand.Read(key); err != nil {
+		return nil, fmt.Errorf("sync: generate password checksum key: %w", err)
+	}
+	svc := &Service{config: config, passwordChecksumKey: key}
 	for _, opt := range opts {
 		opt(svc)
 	}
@@ -625,6 +638,27 @@ func computeChecksum(data []byte) string {
 // that could disagree on what "the same data" hashes to.
 func Checksum(data []byte) string {
 	return computeChecksum(data)
+}
+
+// passwordChecksumKeySize is the size in bytes of the HMAC-SHA-256 key behind
+// PasswordChecksum.
+const passwordChecksumKeySize = 32
+
+// PasswordChecksumPrefix tags a PasswordChecksum value with its algorithm, so
+// a reader can tell it from the plain SHA-256 hex Checksum returns.
+const PasswordChecksumPrefix = "hmac-sha256:"
+
+// PasswordChecksum returns the password store's change-detection checksum:
+// "hmac-sha256:" followed by the hex HMAC-SHA-256 of data under this
+// service's process-local random key. The trust-store and OATH checksums
+// stay plain SHA-256 (Checksum); the password data holds plaintext
+// passwords, so its checksum must not be an unkeyed hash of them. The value
+// is stable for the life of the service and changes when the service is
+// recreated, which only costs a peer one extra comparison miss.
+func (s *Service) PasswordChecksum(data []byte) string {
+	mac := hmac.New(sha256.New, s.passwordChecksumKey)
+	mac.Write(data)
+	return PasswordChecksumPrefix + hex.EncodeToString(mac.Sum(nil))
 }
 
 // certFingerprint returns the hex-encoded SHA-256 fingerprint of a
