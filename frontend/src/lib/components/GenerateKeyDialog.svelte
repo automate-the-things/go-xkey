@@ -101,7 +101,7 @@
   <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
   <div class="dialog-overlay" role="presentation" tabindex="-1" on:click={handleClose} on:keydown={(e) => e.key === 'Escape' && handleClose()}>
     <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
-    <div class="dialog" on:click|stopPropagation on:keydown|stopPropagation role="dialog" aria-label="Generate Key" aria-modal="true">
+    <div class="dialog" on:click|stopPropagation on:keydown|stopPropagation role="dialog" tabindex="-1" aria-label="Generate Key" aria-modal="true">
       <div class="dialog-header">
         <h2 class="text-title-large">Generate Key</h2>
         <button class="dialog-close" on:click={handleClose}>

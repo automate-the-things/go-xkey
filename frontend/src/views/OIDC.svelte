@@ -261,7 +261,7 @@
       {#if activeTab === 'providers'}
         <SearchBar placeholder="Search providers..." value={state.searchQuery} onChange={setOIDCSearch} />
       {/if}
-      <div class="toolbar-spacer" />
+      <div class="toolbar-spacer"></div>
       <Button variant="outline" size="sm" icon={mdiPlay} on:click={() => (showScriptDialog = true)}>
         Run Script
       </Button>

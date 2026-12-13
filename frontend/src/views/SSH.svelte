@@ -675,7 +675,7 @@
             on:change={(e) => { keyFilterBackend = e.detail; }}
           />
         {/if}
-        <div class="toolbar-spacer" />
+        <div class="toolbar-spacer"></div>
         {#if keySource === 'xkey'}
           <Button
             variant="primary"
@@ -810,7 +810,7 @@
 
       <div class="connections-main">
         <ViewToolbar>
-          <div class="toolbar-spacer" />
+          <div class="toolbar-spacer"></div>
           <Button
             variant="outline"
             size="sm"

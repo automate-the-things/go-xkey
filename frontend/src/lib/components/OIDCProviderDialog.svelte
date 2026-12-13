@@ -231,8 +231,8 @@
         <Input label="AWS Region" placeholder="us-east-1" bind:value={awsRegion} />
         <Input label="AWS Profile" placeholder="default" bind:value={awsProfile} />
         <div class="toggle-row">
-          <span class="text-body-medium">Cross-device flow</span>
-          <Toggle bind:checked={awsCrossDevice} />
+          <span class="text-body-medium" id="oidc-provider-aws-cross-device">Cross-device flow</span>
+          <Toggle labelledby="oidc-provider-aws-cross-device" bind:checked={awsCrossDevice} />
         </div>
       {:else if isCustom}
         <!-- Custom: show Type selector + all core fields -->
@@ -279,18 +279,18 @@
           <Input label="Scopes" placeholder="openid profile email offline_access" bind:value={scopes} helperText="Space-separated list of scopes" />
           <div class="toggle-row">
             <div class="toggle-label-group">
-              <span class="text-body-medium">DPoP token binding (RFC 9449)</span>
+              <span class="text-body-medium" id="oidc-provider-dpop">DPoP token binding (RFC 9449)</span>
               <span class="text-body-small helper-text">Binds tokens to a cryptographic key to prevent replay</span>
             </div>
-            <Toggle bind:checked={dpop} />
+            <Toggle labelledby="oidc-provider-dpop" bind:checked={dpop} />
           </div>
           <Input label="Exec Script" placeholder="/path/to/script.sh" bind:value={execScript} helperText="Script executed with token environment" />
           <div class="inline-field">
             <Input label="Auto-Refresh (seconds)" placeholder="0" type="number" bind:value={autoRefresh} on:change={() => { if (Number(autoRefresh) < 0) autoRefresh = 0; }} />
           </div>
           <div class="toggle-row">
-            <span class="text-body-medium">Background mode</span>
-            <Toggle bind:checked={background} />
+            <span class="text-body-medium" id="oidc-provider-background">Background mode</span>
+            <Toggle labelledby="oidc-provider-background" bind:checked={background} />
           </div>
           <Input label="Log File" placeholder="(optional)" bind:value={logFile} />
 

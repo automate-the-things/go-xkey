@@ -151,7 +151,7 @@
     border-color: var(--color-error);
   }
 
-  .input-error .input-focused .input-field {
+  .input-error.input-focused .input-field {
     box-shadow: 0 0 0 1px var(--color-error);
   }
 

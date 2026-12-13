@@ -151,7 +151,7 @@
         bind:selected={selectedBackend}
         data-testid="oath-backend-selector"
       />
-      <div class="toolbar-spacer" />
+      <div class="toolbar-spacer"></div>
       <Button variant="primary" size="sm" icon={mdiPlus} on:click={() => (showAddDialog = true)}>
         Add Account
       </Button>

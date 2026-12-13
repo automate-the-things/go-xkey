@@ -83,7 +83,7 @@
           aria-current={$currentView === item.id ? 'page' : undefined}
           title={$sidebarCollapsed ? item.label : undefined}
         >
-          <span class="nav-active-indicator" />
+          <span class="nav-active-indicator"></span>
           <span class="nav-icon">
             <Icon path={item.icon} size={22} />
           </span>
@@ -95,7 +95,7 @@
           {/if}
         </div>
         {#if item.dividerAfter}
-          <div class="nav-divider" />
+          <div class="nav-divider"></div>
         {/if}
       {/if}
     {/each}

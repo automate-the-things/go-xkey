@@ -375,6 +375,25 @@ func (s *PairingService) GetExtensionFullStatus() *ExtensionFullStatus {
 	return status
 }
 
+// ListPairedExtensions reads the pairing file and returns the extensions it
+// pairs. Unlike GetExtensionFullStatus, a file that cannot be read or
+// parsed, or a missing verifier, is an error and never the verifier's
+// cached list, so a caller can keep what it shows; a missing file is an
+// empty list.
+func (s *PairingService) ListPairedExtensions() ([]*PairingStatus, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if s.verifier == nil {
+		return nil, ErrPairingNotConfigured
+	}
+	if err := s.verifier.Reload(); err != nil && !errors.Is(err, os.ErrNotExist) {
+		s.log.Warn("failed to read pairing state", "error", err)
+		return nil, &SentinelCauseError{Sentinel: ErrPairingFailed, Cause: err}
+	}
+	return s.getPairedExtensionsLocked(), nil
+}
+
 // parseBrowser converts a user-facing browser string to nativemsg.Browser.
 // Accepted values: "chrome", "firefox" (case-insensitive).
 func parseBrowser(browser string) (nativemsg.Browser, error) {

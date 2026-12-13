@@ -82,10 +82,10 @@
     {#if isTPMAvailable}
       <div class="auto-unseal-option">
         <div class="setting-info">
-          <span class="text-title-small">Auto-unseal with TPM</span>
+          <span class="text-title-small" id="unseal-auto-unseal-tpm">Auto-unseal with TPM</span>
           <span class="text-body-small setting-desc">Use TPM-sealed credentials to unseal without a password</span>
         </div>
-        <Toggle bind:checked={autoUnseal} />
+        <Toggle labelledby="unseal-auto-unseal-tpm" bind:checked={autoUnseal} />
       </div>
     {/if}
 

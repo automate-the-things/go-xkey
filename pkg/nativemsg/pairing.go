@@ -288,7 +288,13 @@ func (v *PairingVerifier) CompletePairing(identityKey []byte, origin, code strin
 		return ErrPairingRejected
 	}
 
-	// Upsert the pairing into the map.
+	// Upsert the pairing into the state on disk, not into the map loaded
+	// earlier: another process may have changed the file since.
+	release, err := v.beginStateWriteLocked(true)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = release() }()
 	v.states[origin] = &PairingState{
 		IdentityKey: identityKey,
 		PairedAt:    time.Now(),
@@ -310,6 +316,12 @@ func (v *PairingVerifier) UnpairOrigin(origin string) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
+	release, err := v.beginStateWriteLocked(true)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = release() }()
+
 	delete(v.states, origin)
 	if auditErr := v.logPairingEvent(audit.OpPairingUnpaired, true, nil, map[string]any{"origin": origin}); auditErr != nil {
 		return auditErr
@@ -325,6 +337,12 @@ func (v *PairingVerifier) UnpairOrigin(origin string) error {
 func (v *PairingVerifier) UnpairAll() error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+
+	release, err := v.beginStateWriteLocked(false)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = release() }()
 
 	v.states = make(map[string]*PairingState)
 	v.pending = nil
@@ -494,6 +512,29 @@ func (v *PairingVerifier) removeStateLocked() error {
 		return &WrappedError{Msg: "nativemsg: failed to remove pairing state", Err: err}
 	}
 	return nil
+}
+
+// beginStateWriteLocked takes the pairing-file lock that every verifier on
+// statePath shares (the GUI, the CLI and each native host keep their own)
+// and reloads the state from disk under it, so the caller's change applies
+// to what is on disk and not to the map this verifier loaded earlier: a
+// stale map written back would restore identities another process revoked.
+// The caller holds v.mu and calls release once the file is written.
+func (v *PairingVerifier) beginStateWriteLocked(reload bool) (release func() error, err error) {
+	if err := os.MkdirAll(filepath.Dir(v.statePath), 0700); err != nil {
+		return nil, &WrappedError{Msg: "nativemsg: failed to create pairing directory", Err: err}
+	}
+	release, err = lockFile(v.statePath + ".lock")
+	if err != nil {
+		return nil, &WrappedError{Msg: "nativemsg: failed to lock pairing state", Err: err}
+	}
+	if reload {
+		if err := v.loadLocked(); err != nil && !errors.Is(err, os.ErrNotExist) {
+			_ = release()
+			return nil, err
+		}
+	}
+	return release, nil
 }
 
 // computeSignData computes SHA-256(ephemeralPubKey || origin || identitySignContext).
