@@ -96,13 +96,12 @@ export default defineConfig({
   resolve: {
     alias: {
       '$lib': path.resolve('./src/lib'),
-      // The console subpath must precede the bare package alias: Vite string
-      // aliases match by prefix, so '@go-xkms/sdk' would otherwise swallow it.
-      '@go-xkms/sdk/ssh-console': path.resolve('../../sdk/ts/src/ssh-console.ts'),
-      '@go-xkms/sdk': path.resolve('../../sdk/ts/src/index.ts'),
-      // Pin @go-xkms/sdk's bare xterm imports to this app's copy so only one
-      // Terminal implementation ships (sdk/ts is aliased to raw source above,
-      // so its own node_modules copy would otherwise resolve independently).
+      // go-xkms's TypeScript SDK is not published to a registry, so the SSH
+      // console client it ships is vendored from go-xkms v0.67.0-alpha
+      // (src/lib/vendor/go-xkms-sdk/README.md).
+      '@go-xkms/sdk/ssh-console': path.resolve('./src/lib/vendor/go-xkms-sdk/ssh-console.ts'),
+      // Pin the console's bare xterm imports to this app's copy so only one
+      // Terminal implementation ships.
       '@xterm/xterm': path.resolve('./node_modules/@xterm/xterm'),
       '@xterm/addon-fit': path.resolve('./node_modules/@xterm/addon-fit'),
     },
