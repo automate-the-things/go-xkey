@@ -88,6 +88,23 @@ jobs:
         with:
           persist-credentials: false
 
+      # frontend/dist is built, never committed: the GUI frontend (npm ci from
+      # the lockfile, then vite build) is built on the runner before the
+      # checkout is copied into the Go image, so the release binary embeds it.
+      # Node at the tool pin, as in ci.yml's frontend job.
+      - name: Node version (tool pins)
+        id: node
+        run: |
+          . scripts/tool-pins.sh
+          echo "version=${NODE_VERSION#v}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: ${{ steps.node.outputs.version }}
+
+      - name: make check-frontend-dist
+        run: make check-frontend-dist
+
       # Both legs cross-compile in the same amd64 Go image (no QEMU), the arm64
       # leg through aarch64-linux-gnu-gcc, as go-xkms's release did. The image
       # is the digest-pinned GO_IMAGE, pulled by digest before `docker create`.

@@ -192,8 +192,9 @@ CYAN := \033[36m
 ## build: Build xkey (build-docker; build-native inside the toolchain image, XKEY_NATIVE_BUILD=1)
 # The toolchain image (build/docker/devcontainer/Dockerfile) sets
 # XKEY_NATIVE_BUILD=1: it has the CGO headers but no Docker daemon and no
-# Node.js, so CI's `make build` compiles natively against the committed
-# frontend/dist. A developer's `make build` keeps the Docker builder.
+# Node.js, so CI's `make build` compiles natively against the frontend/dist
+# the job built on the runner first (make frontend-build; frontend/dist is
+# never committed). A developer's `make build` keeps the Docker builder.
 ifeq ($(XKEY_NATIVE_BUILD),1)
 build: build-native
 else
@@ -258,12 +259,12 @@ build-local: frontend-build extension-build
 	@echo "$(GREEN)  Run as CLI:    ./$(BIN_DIR)/xkey --no-gui$(RESET)"
 
 .PHONY: build-full
-## build-full: Compile every package and build xkey locally with every WITH_* feature on (committed frontend)
+## build-full: Compile every package and build xkey locally with every WITH_* feature on (embeds frontend/dist as built)
 build-full:
 	@$(MAKE) --no-print-directory build-profile BUILD_PROFILE=full $(addsuffix =1,$(FEATURE_TOGGLES))
 
 .PHONY: build-minimal
-## build-minimal: Compile every package and build xkey locally with every WITH_* feature off (committed frontend)
+## build-minimal: Compile every package and build xkey locally with every WITH_* feature off (embeds frontend/dist as built)
 build-minimal:
 	@$(MAKE) --no-print-directory build-profile BUILD_PROFILE=minimal $(addsuffix =0,$(FEATURE_TOGGLES))
 
@@ -272,7 +273,7 @@ build-minimal:
 # ./cmd/xkey under them).
 XKEY_BACKEND_TAGS := pkcs8,tpm2,awskms,gcpkms,azurekv,pkcs11,vault,frost
 
-## build-native: Compile every package untagged and under BUILD_TAGS, link xkey (committed frontend/dist) and xkey under XKEY_BACKEND_TAGS
+## build-native: Compile every package untagged and under BUILD_TAGS, link xkey (frontend/dist as built: make frontend-build first) and xkey under XKEY_BACKEND_TAGS
 # The untagged `go build ./...` is go-xkms ci.yml's Nested Module Build of
 # xkey; the XKEY_BACKEND_TAGS link is its `build` job's xkey line.
 build-native:
@@ -285,8 +286,8 @@ build-native:
 	@echo "$(GREEN)Binary built: $(BIN_DIR)/xkey$(RESET)"
 
 # build-profile compiles the module and links xkey under the feature toggles
-# its caller sets, embedding the committed frontend/dist; build-local rebuilds
-# the frontend first.
+# its caller sets, embedding frontend/dist as built (make frontend-build;
+# only a placeholder is committed); build-local rebuilds the frontend first.
 .PHONY: build-profile
 build-profile:
 	@echo "$(CYAN)$(BOLD)Building the $(BUILD_PROFILE) profile [tags: $(strip $(BUILD_TAGS))]$(RESET)"
@@ -357,10 +358,24 @@ frontend-install:
 
 .PHONY: frontend-build
 ## frontend-build: Build frontend for production (installs deps if needed)
+# vite empties frontend/dist before it writes; the tracked placeholder
+# //go:embed all:dist needs on a clean clone is put back after it.
 frontend-build: frontend-install
 	@echo "$(CYAN)Building frontend...$(RESET)"
 	@cd $(FRONTEND_DIR) && $(VITE) build
+	@touch $(FRONTEND_DIR)/dist/.gitkeep
 	@echo "$(GREEN)Frontend built$(RESET)"
+
+.PHONY: check-frontend-dist
+## check-frontend-dist: Build the frontend (npm ci, vite build) and fail unless frontend/dist holds index.html
+# frontend/dist is not committed: CI's frontend job runs this gate, and every
+# job that links the real GUI binary runs make frontend-build first.
+check-frontend-dist: frontend-build
+	@if [ ! -s $(FRONTEND_DIR)/dist/index.html ]; then \
+		echo "$(RED)✗ make frontend-build left frontend/dist without index.html$(RESET)"; \
+		exit 1; \
+	fi
+	@echo "$(GREEN)✓ frontend/dist built (index.html present)$(RESET)"
 
 .PHONY: frontend-dev
 ## frontend-dev: Start frontend development server

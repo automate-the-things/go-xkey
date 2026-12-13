@@ -4359,6 +4359,28 @@ jobs:
             ${{ steps.gocache.outputs.prefix }}
             ${{ steps.gocache.outputs.class }}
 
+      # frontend/dist is built, never committed (Tenant 18:15Z 12-13): the
+      # toolchain image has no Node and runs with no network, so the runner
+      # builds the GUI frontend (make frontend-build: npm ci from the
+      # lockfile, then vite build) before `make build` copies the checkout
+      # into the image and links the xkey GUI binary that embeds it. Node at
+      # the tool pin, as in the frontend job.
+      - name: Node version (tool pins)
+        id: node
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' }}
+        run: |
+          . scripts/tool-pins.sh
+          echo "version=${NODE_VERSION#v}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' }}
+        with:
+          node-version: ${{ steps.node.outputs.version }}
+
+      - name: make frontend-build
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' }}
+        run: make frontend-build
+
       # CUSTOMIZE: nested modules (sdk/go, xkey) and variants (FIPS) are built
       # by `make build` itself, never by an extra step here.
       # v1.86.0 (ruling 1926): the affected-package selection,
@@ -5043,6 +5065,12 @@ jobs:
 
       - name: make test-web
         run: make test-web
+
+      # frontend/dist is built in CI, never committed (Tenant 18:15Z 12-13):
+      # npm ci from the lockfile and vite build, failing the gate when the
+      # build fails or leaves frontend/dist without index.html.
+      - name: make check-frontend-dist
+        run: make check-frontend-dist
   # <<< CUSTOMIZE
 
   # v1.78 (DS-11247, Tenant Agent order 2026-12-03 04:47Z): the template's
