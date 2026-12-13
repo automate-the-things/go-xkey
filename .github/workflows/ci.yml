@@ -4034,13 +4034,27 @@ jobs:
       # exits non-zero and fails this job. It reads the vulnerability
       # database, so the stage gets the network. The tag list takes commas
       # (devops.md §8).
+      #
+      # Memory (PR #1, 2026-12-13): when a module or the standard library has
+      # a finding, govulncheck builds the whole program's SSA and call graph,
+      # about 9.2 GB peak RSS for go-xkey (all of ./..., or ./cmd/... or
+      # ./pkg/... alone: the shared dependencies dominate, so a split does
+      # not help). A GitHub-hosted job has no cgroup memory.max, so
+      # in-toolchain-image.sh caps the stage at its 8g default and the kernel
+      # killed the scan (exit 137). GOMEMLIMIT=7GiB makes the collector hold
+      # the heap near 7 GiB (7.5 GB peak, same packages, same findings), and
+      # a job with no memory limit of its own gives the stage 12g of the
+      # hosted runner's 16 GB. A job slot with a cgroup limit keeps it.
       - name: govulncheck (go.mod or go.sum changed, v1.81)
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.event_name == 'pull_request' && needs.preflight.outputs.gomod == 'true' }}
         env:
           IN_IMAGE_NETWORK: bridge
         run: |
           tags=$(printf '%s' "$GO_BUILD_TAGS" | tr -s ' ' ',')
-          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "govulncheck -tags '$tags' ./..."
+          limit=max
+          if [ -r /sys/fs/cgroup/memory.max ]; then read -r limit < /sys/fs/cgroup/memory.max; fi
+          if [ "$limit" = max ] && [ -z "${IN_IMAGE_MEMORY:-}" ]; then export IN_IMAGE_MEMORY=12g; fi
+          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "GOMEMLIMIT=7GiB govulncheck -tags '$tags' ./..."
 
       # v1.42 (ruling 742 (1)): `Base commit for deps-check (ruling 640)` and
       # `make deps-check` left this job. deps-check reads the module proxy and
