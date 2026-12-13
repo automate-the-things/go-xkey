@@ -1184,10 +1184,14 @@ gosec:
 
 .PHONY: vuln
 ## vuln: Run govulncheck under LINT_TAGS
+# VULN_GOMEMLIMIT: govulncheck's soft heap limit. A finding makes it build the
+# whole program's call graph (about 9 GB peak; 7.5 GB under 7GiB), which an
+# 8g stage cannot hold (PR #1).
+VULN_GOMEMLIMIT ?= 7GiB
 vuln:
 	@echo "$(CYAN)$(BOLD)→ Running govulncheck...$(RESET)"
 	@command -v govulncheck >/dev/null 2>&1 || { echo "$(RED)✗ govulncheck is required (make install-govulncheck)$(RESET)"; exit 1; }
-	@govulncheck$(call go_tags_flag,$(LINT_TAGS)) ./...
+	@GOMEMLIMIT=$(VULN_GOMEMLIMIT) govulncheck$(call go_tags_flag,$(LINT_TAGS)) ./...
 
 .PHONY: modverify
 ## modverify: Verify module integrity against go.sum
