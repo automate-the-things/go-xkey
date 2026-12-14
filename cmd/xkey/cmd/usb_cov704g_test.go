@@ -23,7 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/usb"
+	"github.com/automate-the-things/go-xkey/pkg/usb"
 )
 
 var errC704gUSB = errors.New("usb host failure")

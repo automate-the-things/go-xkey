@@ -1,6 +1,6 @@
 # OATH TOTP/HOTP — User Guide
 
-> **Status: NORMATIVE** · Feature: `oath` · Module: `go-xkms/xkey` · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `oath` · Module: `go-xkey` · Last verified: 2026-09-24
 
 ## Add a credential
 

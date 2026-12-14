@@ -24,8 +24,8 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/automate-the-things/go-xkey/pkg/phone"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/phone"
 )
 
 // HandlerFunc is a function that processes a JSON-RPC request and returns a

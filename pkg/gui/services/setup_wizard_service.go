@@ -29,8 +29,8 @@ import (
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/config"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/events"
+	"github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/gui/events"
 )
 
 // Valid setup operating modes.
@@ -765,9 +765,10 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 			if requested == "" {
 				requested = choices.PasswordStoreMode
 			}
-			slog.Warn("wizard: sealing strategy downgraded from hardware to passphrase",
-				"requested", requested,
-				"actual", barrierStrategy)
+			// The log line records the downgrade only: the requested mode
+			// describes the password store's protection and stays in the
+			// warning returned to the user, out of the process log.
+			slog.Warn("wizard: sealing strategy downgraded from hardware to passphrase")
 			result.Warnings = append(result.Warnings,
 				fmt.Sprintf(
 					"sealing strategy downgraded: requested %q but barrier initialized with %q "+

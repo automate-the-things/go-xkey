@@ -33,8 +33,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/tokenstore"
 	"github.com/jeremyhahn/go-xkms/sdk/go/oidc"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/tokenstore"
 )
 
 // ===========================================================================

@@ -21,7 +21,7 @@ import (
 )
 
 // Version information variables set via ldflags at build time.
-// Example: go build -ldflags "-X github.com/jeremyhahn/go-xkms/xkey/cmd/xkey/cmd.Version=1.0.0"
+// Example: go build -ldflags "-X github.com/automate-the-things/go-xkey/cmd/xkey/cmd.Version=1.0.0"
 var (
 	// Version is the semantic version of the application.
 	Version = "dev"

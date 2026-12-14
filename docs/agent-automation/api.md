@@ -1,9 +1,9 @@
 # Agent Automation — API
 
-> **Status: NORMATIVE** · Feature: `agent-automation` · Module: `go-xkms/xkey` · Last verified: 2026-09-28
+> **Status: NORMATIVE** · Feature: `agent-automation` · Module: `go-xkey` · Last verified: 2026-09-28
 
 Transport shapes:
-[`../../../docs/key-management/api.md`](../../../docs/key-management/api.md).
+[`../../../docs/key-management/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/api.md).
 
 ## There is no network API, and that is the design
 
@@ -109,7 +109,7 @@ to loopback and leave it off outside test runs.
 
 The ordinary WebAuthn ceremonies —
 [`../headless-webauthn/api.md`](../headless-webauthn/api.md) and
-[`../../../docs/webauthn/api.md`](../../../docs/webauthn/api.md). No additional
+[`../../../docs/webauthn/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/api.md). No additional
 field, header or claim marks a login as automated. The UP and UV flags are the
 ordinary ones, and true.
 

@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/automate-the-things/go-xkey/pkg/agent"
+	"github.com/automate-the-things/go-xkey/pkg/gui/events"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/agent"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/events"
 )
 
 // agentTestListenAddress keeps test agent servers on loopback.

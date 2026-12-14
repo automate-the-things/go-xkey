@@ -23,9 +23,9 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/automate-the-things/go-xkey/pkg/attestation/attesttest"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/attestation/attesttest"
 )
 
 // Every enrollment step is informational: an emulator cannot produce evidence

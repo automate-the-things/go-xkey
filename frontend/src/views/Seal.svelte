@@ -344,7 +344,7 @@
         >{sealer.label || sealer.id}</button>
       {/each}
     </div>
-    <div class="toolbar-spacer" />
+    <div class="toolbar-spacer"></div>
     <Button
       icon={mdiDelete}
       variant="outline"

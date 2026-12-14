@@ -21,10 +21,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/automate-the-things/go-xkey/pkg/oath"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/oath"
 	"github.com/spf13/cobra"
 )
 

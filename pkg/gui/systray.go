@@ -18,7 +18,7 @@ import (
 
 	"fyne.io/systray"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/icon"
+	"github.com/automate-the-things/go-xkey/pkg/gui/icon"
 )
 
 // TrayManager manages the system tray icon, tooltip, and context menu.

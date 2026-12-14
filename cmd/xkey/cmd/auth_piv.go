@@ -22,9 +22,9 @@ import (
 	"log/slog"
 	"time"
 
+	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/serverregistry"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
-	xkeyconfig "github.com/jeremyhahn/go-xkms/xkey/pkg/config"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/serverregistry"
 	"github.com/spf13/cobra"
 )
 

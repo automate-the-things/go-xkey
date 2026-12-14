@@ -3,6 +3,9 @@
 
   export let checked: boolean = false;
   export let label: string = '';
+  // id of the visible caption that names the switch, when the caption
+  // lives outside the component (a settings row's title).
+  export let labelledby: string | undefined = undefined;
   export let disabled: boolean = false;
   export let onChange: (checked: boolean) => void = () => {};
 
@@ -22,6 +25,8 @@
     class:toggle-on={checked}
     role="switch"
     aria-checked={checked}
+    aria-label={label || undefined}
+    aria-labelledby={labelledby}
     {disabled}
     on:click={handleToggle}
   >

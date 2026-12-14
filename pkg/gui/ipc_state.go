@@ -16,7 +16,7 @@ package gui
 import (
 	"errors"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/ipc"
+	"github.com/automate-the-things/go-xkey/pkg/ipc"
 )
 
 // This file makes the running GUI answer the questions the CLI used to

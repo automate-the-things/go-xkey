@@ -17,9 +17,9 @@ import (
 	"context"
 	"sync"
 
+	"github.com/automate-the-things/go-xkey/pkg/phone"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/phone"
 )
 
 // MockTransport simulates BLE transport for integration testing.

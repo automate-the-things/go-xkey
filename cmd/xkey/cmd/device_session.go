@@ -23,10 +23,10 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/automate-the-things/go-xkey/pkg/attestation"
+	"github.com/automate-the-things/go-xkey/pkg/phone"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/attestation"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/phone"
 )
 
 // ErrSessionRPC means the phone answered with a JSON-RPC error. The
@@ -321,6 +321,11 @@ func newPairedDeviceBackendConfig(
 		// silently skipping the proof.
 		RequireLiveAttestation: true,
 		LiveAttest:             newLiveAttestor(device, logger),
+
+		// The user-verification key's chain is checked against the same
+		// trust on every call; nothing from an earlier answer is kept
+		// (ruling 167).
+		VerifyUser: attestation.NewUserVerifier(loadPairingAttestationTrust, logger),
 
 		ScanTimeout:      30 * time.Second,
 		ConnectTimeout:   30 * time.Second,

@@ -5,3 +5,14 @@
 /e2eprobe
 /sshechod
 /xkey-storage-helper
+
+# module-fetch credentials (make stage-gomodauth)
+/build/docker/devcontainer/gomodauth.env
+# build outputs
+# frontend/dist is built (make frontend-build), never committed; the tracked
+# .gitkeep lets //go:embed all:dist compile on a clean clone with no Node.
+/frontend/dist/*
+!/frontend/dist/.gitkeep
+/build/bin/
+/build/coverage/
+/build/xkey-backends

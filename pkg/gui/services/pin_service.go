@@ -21,9 +21,9 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/automate-the-things/go-xkey/pkg/audit"
+	"github.com/automate-the-things/go-xkey/pkg/config"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/audit"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/config"
 )
 
 // PINStatusInfo describes the current PIN state for the frontend.

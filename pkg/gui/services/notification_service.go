@@ -19,7 +19,7 @@ import (
 	"log/slog"
 	"sync/atomic"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/notify"
+	"github.com/automate-the-things/go-xkey/pkg/notify"
 )
 
 // Notification service errors.

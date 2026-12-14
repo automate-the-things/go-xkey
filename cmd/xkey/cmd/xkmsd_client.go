@@ -30,9 +30,9 @@ import (
 	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/serverid"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/tokenstore"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/xhome"
+	"github.com/automate-the-things/go-xkey/pkg/serverid"
+	"github.com/automate-the-things/go-xkey/pkg/tokenstore"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
 
 // This file is the single place where the xkey CLI turns configuration into

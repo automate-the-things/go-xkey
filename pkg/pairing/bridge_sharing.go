@@ -21,9 +21,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/audit"
 )
 
 // handleSharePublicKey imports a public key (and optional certificate) from the

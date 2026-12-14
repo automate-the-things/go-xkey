@@ -1,7 +1,7 @@
 # User Management
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Pointer page for user accounts in xkmsd; superseded by [user-onboarding](../../../docs/user-onboarding/user.md) and [rbac](../../../docs/rbac/user.md). Where they disagree, the feature folders win.
+> Pointer page for user accounts in xkmsd; superseded by [user-onboarding](https://github.com/automate-the-things/go-xkms/blob/main/docs/user-onboarding/user.md) and [rbac](https://github.com/automate-the-things/go-xkms/blob/main/docs/rbac/user.md). Where they disagree, the feature folders win.
 
 go-xkms has no user package of its own. The user and identity model, role
 assignment and certificate binding belong to go-qrdb and are reached through
@@ -48,7 +48,7 @@ an `auth.ResourceUsers` permission:
 
 ## Related Documentation
 
-- [User onboarding](../../../docs/user-onboarding/architecture.md) - Enrollment and identity flow
-- [WebAuthn](../../../docs/webauthn/user.md) - Passwordless authentication
-- [RBAC](../../../docs/rbac/architecture.md) - Role-based access control
-- [xkmsd Configuration](../../../docs/xkmsd-configuration/user.md) - API server configuration
+- [User onboarding](https://github.com/automate-the-things/go-xkms/blob/main/docs/user-onboarding/architecture.md) - Enrollment and identity flow
+- [WebAuthn](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/user.md) - Passwordless authentication
+- [RBAC](https://github.com/automate-the-things/go-xkms/blob/main/docs/rbac/architecture.md) - Role-based access control
+- [xkmsd Configuration](https://github.com/automate-the-things/go-xkms/blob/main/docs/xkmsd-configuration/user.md) - API server configuration

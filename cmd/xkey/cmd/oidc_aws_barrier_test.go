@@ -40,7 +40,7 @@ func TestOpenAWSSessionStore_NoBarrier_WarnsAndUsesFileStore(t *testing.T) {
 	session := AWSStoredSession{
 		Region:       "us-east-1",
 		RefreshToken: "refresh-1",
-		DPoPKeyPEM:   "-----BEGIN EC PRIVATE KEY-----\ntest\n-----END EC PRIVATE KEY-----",
+		DPoPKeyPEM:   testPEM("EC PRIVATE KEY", "test"),
 	}
 	require.NoError(t, storeAWSSession(cmd, "", session))
 

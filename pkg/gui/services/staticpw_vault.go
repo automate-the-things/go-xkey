@@ -17,11 +17,11 @@ import (
 	"errors"
 	"io"
 
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 	fido2 "github.com/jeremyhahn/go-xkms/sdk/go/fido2"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/sdk/go/vaultpasskey"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/audit"
 )
 
 // This file is the personal password vault half of StaticPasswordService:

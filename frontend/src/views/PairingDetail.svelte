@@ -12,7 +12,7 @@
     mdiLanConnect, mdiPuzzleOutline
   } from '$lib/utils/icons';
   import { navigateTo, appState } from '$lib/stores/app';
-  import { pairedDevices, updateDeviceAttestation, updateDevicePolicy, removeDevice } from '$lib/stores/pairing';
+  import { pairedDevices, deviceKey, updateDeviceAttestation, updateDevicePolicy, removeDevice } from '$lib/stores/pairing';
   import { formatRelativeTime, formatDateTime, formatFingerprint } from '$lib/utils/format';
   import type { PairedDevice, DeviceAttestation, AttestationPolicy, PairedDeviceType } from '$lib/stores/pairing';
   import { addNotification } from '$lib/stores/notifications';
@@ -34,15 +34,32 @@
   let attesting = false;
   let showCertChain = false;
 
-  // Get device from store based on modal props
+  // The device the modal props name, or null ("Device not found") when no
+  // device carries that key: the view never substitutes another device.
   let device: PairedDevice | null = null;
+  // The key of the device an open Unpair confirmation acts on.
+  let confirmKey: string | null = null;
 
   $: {
-    const addr = $appState.modalProps?.deviceAddress as string | undefined;
-    device = $pairedDevices.find((d) => d.address === addr) || $pairedDevices[0] || null;
+    const key = $appState.modalProps?.deviceKey as string | undefined;
+    device = key === undefined
+      ? $pairedDevices[0] || null
+      : $pairedDevices.find((d) => deviceKey(d) === key) || null;
+  }
+
+  // An open confirmation closes when the device it was opened for is gone.
+  $: if (showUnpairConfirm && (!device || deviceKey(device) !== confirmKey)) {
+    showUnpairConfirm = false;
+  }
+
+  function openUnpairConfirm(): void {
+    if (!device) return;
+    confirmKey = deviceKey(device);
+    showUnpairConfirm = true;
   }
 
   $: isConnected = device?.attestationStatus === 'connected';
+  $: connectionStatus = isConnected ? 'connected' as const : device?.attestationStatus === 'paired' ? 'paired' as const : 'disconnected' as const;
   $: attestation = device?.attestation || null;
   $: policy = device?.policy || null;
   $: hasAttestation = attestation !== null && attestation.chain_length > 0;
@@ -63,7 +80,7 @@
     try {
       const result = await callBackend<DeviceAttestation>('PhoneService', 'AttestDevice', device.name);
       if (result) {
-        updateDeviceAttestation(device.address, result);
+        updateDeviceAttestation(device, result);
         if (result.verified) {
           addNotification('success', `Attestation verified for ${device.name}`);
         } else {
@@ -84,7 +101,7 @@
       // Refetch policy
       const pol = await callBackend<AttestationPolicy>('PhoneService', 'GetAttestationPolicy', device.name);
       if (pol) {
-        updateDevicePolicy(device.address, pol);
+        updateDevicePolicy(device, pol);
       }
       addNotification('success', 'Attestation connection policy set');
     } catch (err) {
@@ -96,23 +113,31 @@
     if (!device) return;
     try {
       await callBackend('PhoneService', 'ClearAttestationPolicy', device.name);
-      updateDevicePolicy(device.address, null);
+      updateDevicePolicy(device, null);
       addNotification('info', 'Attestation connection policy cleared');
     } catch (err) {
       addNotification('error', `Failed to clear policy: ${err}`);
     }
   }
 
+  // Unpairs the device the confirmation was opened for: a browser extension
+  // through the pairing service by its origin, an agent through the agent
+  // service by its ID, a phone through the phone service by its name.
   async function handleUnpair(): Promise<void> {
-    if (!device) return;
+    const target = device;
+    if (!showUnpairConfirm || !target || deviceKey(target) !== confirmKey) return;
     showUnpairConfirm = false;
-    const ok = await callBackendVoid('PhoneService', 'Unpair', device.name);
+    const ok = target.type === 'extension'
+      ? await callBackendVoid('PairingService', 'Unpair', target.address)
+      : target.type === 'agent'
+        ? await callBackendVoid('AgentService', 'RemoveAgent', target.agentId ?? '')
+        : await callBackendVoid('PhoneService', 'Unpair', target.name);
     if (ok) {
-      removeDevice(device.address);
-      addNotification('info', `Device ${device.name} unpaired`);
+      removeDevice(target);
+      addNotification('info', `Device ${target.name} unpaired`);
       navigateTo('pairing');
     } else {
-      addNotification('error', `Failed to unpair ${device.name}`);
+      addNotification('error', `Failed to unpair ${target.name}`);
     }
   }
 </script>
@@ -144,7 +169,7 @@
           <div class="detail-grid">
             <div class="detail-field">
               <span class="text-label-small field-label">Status</span>
-              <StatusBadge status={isConnected ? 'connected' : 'disconnected'} />
+              <StatusBadge status={connectionStatus} />
             </div>
             <div class="detail-field">
               <span class="text-label-small field-label">
@@ -348,6 +373,7 @@
               </div>
             {/if}
 
+            {#if device.type === 'phone'}
             <div class="section-actions">
               <Button variant="tertiary" size="sm" on:click={handleAttestNow} disabled={attesting}>
                 {attesting ? 'Attesting...' : 'Attest Now'}
@@ -360,6 +386,7 @@
                 {/if}
               {/if}
             </div>
+            {/if}
           </div>
         </Card>
       {/if}
@@ -434,7 +461,7 @@
           <p class="text-body-medium danger-description">
             Unpair this device. All keys stored on this device will become inaccessible from this desktop.
           </p>
-          <Button variant="danger" size="sm" on:click={() => (showUnpairConfirm = true)}>
+          <Button variant="danger" size="sm" on:click={openUnpairConfirm}>
             Unpair Device
           </Button>
         </div>

@@ -23,9 +23,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/automate-the-things/go-xkey/pkg/oath"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/oath"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

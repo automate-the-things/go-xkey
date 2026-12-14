@@ -1,7 +1,7 @@
 # Certificate Authority CLI
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: `xkmsctl ca`, the go-xkms server CLI (`cmd/xkmsctl/ca.go`, `cmd/xkmsctl/ca_tcg.go`); the normative reference is [`docs/certificate-authority/cli.md`](../../../../docs/certificate-authority/cli.md).
+> Scope: `xkmsctl ca`, the go-xkms server CLI (`cmd/xkmsctl/ca.go`, `cmd/xkmsctl/ca_tcg.go`); the normative reference is [`docs/certificate-authority/cli.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/cli.md).
 
 > **Scope:** this page documents the go-xkms **server** CLI `xkmsctl ca`
 > (source: `cmd/xkmsctl/`), **not** the `xkey` desktop CLI. It lives under
@@ -230,6 +230,6 @@ xkmsctl --server https://kms.example.com:8443 \
 
 ## See Also
 
-- [Certificate authority](../../../../docs/certificate-authority/user.md)
+- [Certificate authority](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/user.md)
 - [Certificate Management CLI](./cert.md)
 - [Certificate Management Guide](../certificate-management.md)

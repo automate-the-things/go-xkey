@@ -23,7 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/phone"
+	"github.com/automate-the-things/go-xkey/pkg/phone"
 )
 
 // c704gPairDevices writes a devices.yaml under a temporary HOME. Each

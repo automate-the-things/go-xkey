@@ -7,7 +7,7 @@ xKey is a unified security key interface that provides FIDO2/WebAuthn, OATH TOTP
 
 ## Feature documentation
 
-[docs/SPEC.md](../../docs/SPEC.md) is the contract: every feature and its
+[docs/SPEC.md](SPEC.md) is the contract: every feature and its
 requirements. Each feature below has a documentation folder: read the folder
 before reading the code, and change the folder in the same commit that changes
 the behavior.
@@ -46,10 +46,10 @@ tell.
 | [xkeysigner](xkeysigner/) | `crypto.Signer` over IPC to the xKey GUI's PIV slot, used by the go-xkms SDK's `WithXKeyAuth` mTLS option | `xkeysigner/README.md` |
 
 The core capabilities these build on live in the root module — the
-[password vault](../../docs/password-vault/), the
-[WebAuthn relying party](../../docs/webauthn/), the
-[FIDO2/CTAP2 client](../../docs/fido2-ctap2/), [PIV](../../docs/piv-smartcard/)
-and [trust bootstrap](../../docs/trust-bootstrap/). That split follows the rule
+[password vault](https://github.com/automate-the-things/go-xkms/tree/main/docs/password-vault/), the
+[WebAuthn relying party](https://github.com/automate-the-things/go-xkms/tree/main/docs/webauthn/), the
+[FIDO2/CTAP2 client](https://github.com/automate-the-things/go-xkms/tree/main/docs/fido2-ctap2/), [PIV](https://github.com/automate-the-things/go-xkms/tree/main/docs/piv-smartcard/)
+and [trust bootstrap](https://github.com/automate-the-things/go-xkms/tree/main/docs/trust-bootstrap/). That split follows the rule
 between the two modules: reusable logic lives in `go-xkms/pkg/*` and xkey
 consumes it through `go-xkms/sdk/go`, so these folders document a product
 surface rather than a second implementation.
@@ -185,7 +185,7 @@ make -C xkey build-full      # every WITH_* feature on
 make -C xkey build-minimal   # every WITH_* feature off
 ```
 
-The toggle list is in [Build toggles](../../docs/crypto-backends/engineering.md#build-toggles).
+The toggle list is in [Build toggles](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/engineering.md#build-toggles).
 
 ### Requirements
 
@@ -391,5 +391,5 @@ xkey
 
 ## See Also
 
-- [go-xkms Backends](../../docs/crypto-backends/) -- All supported backends
-- [go-xkms Documentation](../../docs/README.md) -- Library documentation
+- [go-xkms Backends](https://github.com/automate-the-things/go-xkms/tree/main/docs/crypto-backends/) -- All supported backends
+- [go-xkms Documentation](https://github.com/automate-the-things/go-xkms/blob/main/docs/README.md) -- Library documentation

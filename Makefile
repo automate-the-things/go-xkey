@@ -9,16 +9,22 @@
 # (dependency-resolution.md §2). Immunizes against stray go.work files.
 export GOWORK=off
 
-# go_tags: the one GO_BUILD_TAGS join, shared with the root Makefile.
-include ../scripts/go-build-tags.mk
+# go_tags: the one GO_BUILD_TAGS join (scripts/go-build-tags.mk).
+include scripts/go-build-tags.mk
 
-# Version management (use parent VERSION file, fallback to local)
-VERSION := $(shell cat ../VERSION 2>/dev/null || cat VERSION 2>/dev/null || echo "0.0.1-alpha")
+# Tool pins: the base image and every tool version (scripts/tool-pins.sh), the
+# same file the devcontainer Dockerfile sources.
+TOOL_PINS := scripts/tool-pins.sh
+include $(TOOL_PINS)
+
+# Version management: this repository's VERSION file.
+VERSION := $(shell cat VERSION 2>/dev/null || echo "0.0.1-alpha")
 GIT_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
 BUILD_DATE := $(shell date -u +"%Y-%m-%dT%H:%M:%SZ")
 
-# Go module path for ldflags injection
-LDFLAGS_PKG := github.com/jeremyhahn/go-xkms/xkey/cmd/xkey/cmd
+# Go module path, read from go.mod, and the package ldflags inject into.
+MODULE := $(shell awk '/^module /{print $$2; exit}' go.mod)
+LDFLAGS_PKG := $(MODULE)/cmd/xkey/cmd
 LDFLAGS := -X $(LDFLAGS_PKG).Version=$(VERSION) \
            -X $(LDFLAGS_PKG).Commit=$(GIT_COMMIT) \
            -X $(LDFLAGS_PKG).Date=$(BUILD_DATE)
@@ -112,29 +118,24 @@ TEST_TAGS := production codec_json tpm_simulator $(PKCS11_TAG)$(WEBKIT_TAG) $(OB
 GO := go
 GOBUILD := $(GO) build -buildvcs=false -tags "$(call go_tags,$(BUILD_TAGS))" -ldflags "$(LDFLAGS)"
 GOCLEAN := $(GO) clean
-GOTEST := $(GO) test -tags "$(TEST_TAGS)"
+GOTEST := $(GO) test -tags "$(call go_tags,$(TEST_TAGS))"
 GOVET := $(GO) vet -tags "$(BUILD_TAGS)"
 GOFMT := gofmt
 
 # Project structure
-MODULE := github.com/jeremyhahn/go-xkms/xkey
 PROJECT_ROOT := $(CURDIR)
-WORKSPACE_ROOT := $(PROJECT_ROOT)/..
-SOURCES_ROOT := $(realpath $(WORKSPACE_ROOT)/..)
 FRONTEND_DIR := $(PROJECT_ROOT)/frontend
 
 # Build artifacts
 BUILD_DIR := build
-# The xkey binary is written directly to the top-level go-xkms build/bin/
-# directory so there is a single authoritative output location for the
-# whole project (overridable via `make BIN_DIR=...`). BUILD_DIR itself
-# stays under xkey/ for coverage and benchmark artefacts.
-BIN_DIR ?= $(WORKSPACE_ROOT)/build/bin
+# The xkey binary goes to build/bin/ (overridable via `make BIN_DIR=...`);
+# coverage and benchmark artefacts stay under BUILD_DIR.
+BIN_DIR ?= build/bin
 COVERAGE_DIR := $(BUILD_DIR)/coverage
 
 # Docker builder image — all CGO deps (webkit, libusb, bluetooth, Node.js)
 # are baked in so builds work on any machine with Docker.
-BUILDER_IMAGE := go-xkms-xkey-builder:latest
+BUILDER_IMAGE := go-xkey-builder:latest
 
 # Tool binaries
 WAILS := $(shell command -v wails 2>/dev/null)
@@ -151,7 +152,7 @@ VITEST := node $(FRONTEND_DIR)/node_modules/vitest/vitest.mjs
 TEST_FLAGS := -v -race
 COVERAGE_FILE := $(COVERAGE_DIR)/coverage.out
 COVERAGE_HTML := $(COVERAGE_DIR)/coverage.html
-COVERAGE_THRESHOLD := 90
+COVERAGE_THRESHOLD ?= 90
 
 # Integration test flags include tpm_simulator so the in-process TPM
 # simulator (CGO, MS TPM reference implementation) is available for tests.
@@ -187,27 +188,39 @@ CYAN := \033[36m
 # Primary Build Targets
 # ==============================================================================
 
-.PHONY: build
-## build: Build the xkey binary with embedded frontend (GUI + CLI in one)
+.PHONY: build build-docker build-native
+## build: Build xkey (build-docker; build-native inside the toolchain image, XKEY_NATIVE_BUILD=1)
+# The toolchain image (build/docker/devcontainer/Dockerfile) sets
+# XKEY_NATIVE_BUILD=1: it has the CGO headers but no Docker daemon and no
+# Node.js, so CI's `make build` compiles natively against the frontend/dist
+# the job built on the runner first (make frontend-build; frontend/dist is
+# never committed). A developer's `make build` keeps the Docker builder.
+ifeq ($(XKEY_NATIVE_BUILD),1)
+build: build-native
+else
+build: build-docker
+endif
+
+## build-docker: Build the xkey binary with embedded frontend (GUI + CLI in one)
 ## Uses Docker to ensure all CGO dependencies (webkit, libusb, bluetooth) are available.
-build: builder-image
+build-docker: builder-image
 	@echo "$(CYAN)$(BOLD)Building xKey frontend...$(RESET)"
 	@docker run --rm \
-		-v $(SOURCES_ROOT):/sources:cached \
-		-w /sources/go-xkms/xkey/frontend \
+		-v $(PROJECT_ROOT):/workspace:cached \
+		-w /workspace/frontend \
 		$(BUILDER_IMAGE) \
 		bash -c "npm ci --silent && node ./node_modules/vite/bin/vite.js build"
 	@echo "$(CYAN)$(BOLD)Building browser extension...$(RESET)"
 	@docker run --rm \
-		-v $(SOURCES_ROOT):/sources:cached \
-		-w /sources/go-xkms/xkey/extension \
+		-v $(PROJECT_ROOT):/workspace:cached \
+		-w /workspace/extension \
 		$(BUILDER_IMAGE) \
 		bash -c "set -e && rm -rf node_modules && npm ci --silent && node node_modules/typescript/lib/tsc.js && cp manifest.json dist/ && cp src/popup.html dist/ && mkdir -p dist/icons && (cp -r src/icons/* dist/icons/ 2>/dev/null || true)"
 	@echo "$(CYAN)$(BOLD)Building xKey binary...$(RESET)"
 	@mkdir -p $(BIN_DIR)
 	@docker run --rm \
-		-v $(SOURCES_ROOT):/sources:cached \
-		-w /sources/go-xkms/xkey \
+		-v $(PROJECT_ROOT):/workspace:cached \
+		-w /workspace \
 		$(BUILDER_IMAGE) \
 		bash -c "CGO_ENABLED=1 go build -buildvcs=false -tags '$(BUILD_TAGS)' -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/xkey ./cmd/xkey"
 	@echo "$(GREEN)Binary built: $(BIN_DIR)/xkey$(RESET)"
@@ -218,6 +231,16 @@ build: builder-image
 ## print-build-tags: Print the production build tags (the root Makefile builds xkey with them)
 print-build-tags:
 	$(info $(BUILD_TAGS))
+
+.PHONY: print-test-tags
+## print-test-tags: Print the unit-test build tags (nightly.yml's FIPS job tests with them)
+print-test-tags:
+	$(info $(call go_tags,$(TEST_TAGS)))
+
+.PHONY: print-coverage-threshold
+## print-coverage-threshold: Print COVERAGE_THRESHOLD (CI's xkey coverage gate reads it)
+print-coverage-threshold:
+	@echo $(COVERAGE_THRESHOLD)
 
 .PHONY: builder-image
 ## builder-image: Build the Docker builder image with all CGO dependencies
@@ -236,18 +259,35 @@ build-local: frontend-build extension-build
 	@echo "$(GREEN)  Run as CLI:    ./$(BIN_DIR)/xkey --no-gui$(RESET)"
 
 .PHONY: build-full
-## build-full: Compile every package and build xkey locally with every WITH_* feature on (committed frontend)
+## build-full: Compile every package and build xkey locally with every WITH_* feature on (embeds frontend/dist as built)
 build-full:
 	@$(MAKE) --no-print-directory build-profile BUILD_PROFILE=full $(addsuffix =1,$(FEATURE_TOGGLES))
 
 .PHONY: build-minimal
-## build-minimal: Compile every package and build xkey locally with every WITH_* feature off (committed frontend)
+## build-minimal: Compile every package and build xkey locally with every WITH_* feature off (embeds frontend/dist as built)
 build-minimal:
 	@$(MAKE) --no-print-directory build-profile BUILD_PROFILE=minimal $(addsuffix =0,$(FEATURE_TOGGLES))
 
+# XKEY_BACKEND_TAGS: every key-backend tag at once, so a tag that only breaks
+# in combination fails the build (go-xkms ci.yml job `build`, which built
+# ./cmd/xkey under them).
+XKEY_BACKEND_TAGS := pkcs8,tpm2,awskms,gcpkms,azurekv,pkcs11,vault,frost
+
+## build-native: Compile every package untagged and under BUILD_TAGS, link xkey (frontend/dist as built: make frontend-build first) and xkey under XKEY_BACKEND_TAGS
+# The untagged `go build ./...` is go-xkms ci.yml's Nested Module Build of
+# xkey; the XKEY_BACKEND_TAGS link is its `build` job's xkey line.
+build-native:
+	@echo "$(CYAN)$(BOLD)Building xKey natively [tags: $(call go_tags,$(BUILD_TAGS))]$(RESET)"
+	@mkdir -p $(BIN_DIR) $(BUILD_DIR)
+	@CGO_ENABLED=1 $(GO) build -buildvcs=false ./...
+	@CGO_ENABLED=1 $(GO) build -buildvcs=false -tags "$(call go_tags,$(BUILD_TAGS))" ./...
+	@CGO_ENABLED=1 $(GOBUILD) -o $(BIN_DIR)/xkey ./cmd/xkey
+	@CGO_ENABLED=1 $(GO) build -buildvcs=false -tags "$(XKEY_BACKEND_TAGS)" -o $(BUILD_DIR)/xkey-backends ./cmd/xkey
+	@echo "$(GREEN)Binary built: $(BIN_DIR)/xkey$(RESET)"
+
 # build-profile compiles the module and links xkey under the feature toggles
-# its caller sets, embedding the committed frontend/dist; build-local rebuilds
-# the frontend first.
+# its caller sets, embedding frontend/dist as built (make frontend-build;
+# only a placeholder is committed); build-local rebuilds the frontend first.
 .PHONY: build-profile
 build-profile:
 	@echo "$(CYAN)$(BOLD)Building the $(BUILD_PROFILE) profile [tags: $(strip $(BUILD_TAGS))]$(RESET)"
@@ -318,10 +358,24 @@ frontend-install:
 
 .PHONY: frontend-build
 ## frontend-build: Build frontend for production (installs deps if needed)
+# vite empties frontend/dist before it writes; the tracked placeholder
+# //go:embed all:dist needs on a clean clone is put back after it.
 frontend-build: frontend-install
 	@echo "$(CYAN)Building frontend...$(RESET)"
 	@cd $(FRONTEND_DIR) && $(VITE) build
+	@touch $(FRONTEND_DIR)/dist/.gitkeep
 	@echo "$(GREEN)Frontend built$(RESET)"
+
+.PHONY: check-frontend-dist
+## check-frontend-dist: Build the frontend (npm ci, vite build) and fail unless frontend/dist holds index.html
+# frontend/dist is not committed: CI's frontend job runs this gate, and every
+# job that links the real GUI binary runs make frontend-build first.
+check-frontend-dist: frontend-build
+	@if [ ! -s $(FRONTEND_DIR)/dist/index.html ]; then \
+		echo "$(RED)✗ make frontend-build left frontend/dist without index.html$(RESET)"; \
+		exit 1; \
+	fi
+	@echo "$(GREEN)✓ frontend/dist built (index.html present)$(RESET)"
 
 .PHONY: frontend-dev
 ## frontend-dev: Start frontend development server
@@ -381,6 +435,10 @@ extension-build-firefox:
 # Unit tests never reach the host's hardware TPM (go-xkms pkg/tpm2/tpmdev):
 # this flag holds every process a test runs to that rule too. Opt in with
 # XKMS_TEST_HARDWARE_TPM=1.
+# GO_TEST_PKGS: the packages `make test` and `make coverage` run; CI's
+# affected-package selection (scripts/ci-affected.py) narrows it on a scoped
+# pull request.
+GO_TEST_PKGS ?= ./cmd/... ./pkg/...
 test: export XKMS_DENY_HARDWARE_TPM := 1
 test:
 	@echo "$(CYAN)$(BOLD)Running unit tests...$(RESET)"
@@ -388,7 +446,7 @@ test:
 	@$(GOTEST) $(TEST_FLAGS) \
 		-coverprofile=$(COVERAGE_FILE) \
 		-covermode=atomic \
-		./cmd/... ./pkg/...
+		$(GO_TEST_PKGS)
 	@$(GO) tool cover -func=$(COVERAGE_FILE) | tail -1
 	@echo "$(GREEN)Unit tests passed$(RESET)"
 
@@ -540,7 +598,7 @@ integration-test-phone-tcp:
 ## integration-test-phone-android: Run Go ↔ real Android app E2E tests (Docker emulator)
 integration-test-phone-android:
 	@echo "$(CYAN)$(BOLD)Starting Android emulator E2E tests...$(RESET)"
-	@. ../scripts/tool-pins.sh && GO_IMAGE="$$GO_IMAGE" docker compose -f test/integration/phone/docker-compose.yml up --build --abort-on-container-exit --exit-code-from test-runner
+	@. scripts/tool-pins.sh && GO_IMAGE="$$GO_IMAGE" docker compose -f test/integration/phone/docker-compose.yml up --build --abort-on-container-exit --exit-code-from test-runner
 	@echo "$(GREEN)Android E2E tests passed$(RESET)"
 
 .PHONY: integration-test-oath
@@ -654,16 +712,22 @@ integration-test-ble:
 # ==============================================================================
 
 .PHONY: coverage
-## coverage: Generate aggregate coverage report for all xkey packages
+## coverage: Run the unit suite with -race over GO_TEST_PKGS and fail below COVERAGE_THRESHOLD
+coverage: export XKMS_DENY_HARDWARE_TPM := 1
 coverage:
 	@echo "$(CYAN)$(BOLD)Generating aggregate coverage report...$(RESET)"
 	@mkdir -p $(COVERAGE_DIR)
 	@$(GOTEST) -race \
 		-coverprofile=$(COVERAGE_FILE) \
 		-covermode=atomic \
-		./cmd/... ./pkg/...
+		$(GO_TEST_PKGS)
 	@$(GO) tool cover -html=$(COVERAGE_FILE) -o $(COVERAGE_HTML)
-	@$(GO) tool cover -func=$(COVERAGE_FILE) | tail -1
+	@total=$$($(GO) tool cover -func=$(COVERAGE_FILE) | awk '/^total:/{sub(/%/,"",$$NF); print $$NF}'); \
+	echo "total coverage: $$total% (threshold $(COVERAGE_THRESHOLD)%)"; \
+	if [ -z "$$total" ] || awk -v t="$$total" -v m="$(COVERAGE_THRESHOLD)" 'BEGIN{exit !(t < m)}'; then \
+		echo "$(RED)✗ coverage $$total% is below COVERAGE_THRESHOLD $(COVERAGE_THRESHOLD)%$(RESET)"; \
+		exit 1; \
+	fi
 	@echo "$(GREEN)Coverage report: $(COVERAGE_HTML)$(RESET)"
 
 .PHONY: coverage-full
@@ -799,25 +863,34 @@ fmt-check:
 	fi
 	@echo "$(GREEN)Code formatting check passed$(RESET)"
 
+# LINT_TAGS: the widest tag set that compiles together, the transport and
+# hardware tags plus every production backend (go-xkms Makefile
+# LINT_TAGS_xkey, which go-xkms's `make vet`, `make lint` and
+# secure-analyzer passed for xkey). A linter analyses only the files its
+# tags select.
+LINT_TAGS := ble,pkcs11,usb,codec_json,tpm_simulator,tpm2,awskms,azurekv,gcpkms,vault
+# GO_LINT_PKGS: the packages golangci-lint reads; CI's affected-package
+# selection narrows it on a scoped pull request.
+GO_LINT_PKGS ?= ./...
+
 .PHONY: vet
-## vet: Run go vet on the codebase
+## vet: Run go vet over the module under LINT_TAGS
 vet:
-	@echo "$(CYAN)Running go vet...$(RESET)"
-	@$(GOVET) ./...
+	@echo "$(CYAN)Running go vet [tags: $(call go_tags,$(LINT_TAGS))]...$(RESET)"
+	@$(GO) vet -tags "$(call go_tags,$(LINT_TAGS))" ./...
 	@echo "$(GREEN)Vet checks passed$(RESET)"
 
 .PHONY: lint
-## lint: Run golangci-lint (falls back to go vet)
-lint:
-	@echo "$(CYAN)$(BOLD)Running linters...$(RESET)"
-	@if [ -x "$(GOLANGCI_LINT)" ]; then \
-		$(GOLANGCI_LINT) run --build-tags "$(BUILD_TAGS)" ./...; \
-		echo "$(GREEN)Linter checks passed$(RESET)"; \
-	else \
-		echo "$(YELLOW)golangci-lint not found, falling back to go vet$(RESET)"; \
-		$(GOVET) ./...; \
-		echo "$(GREEN)Vet checks passed$(RESET)"; \
+## lint: Run actionlint over the workflows, then golangci-lint under LINT_TAGS over GO_LINT_PKGS
+lint: actionlint
+	@echo "$(CYAN)$(BOLD)Running linters [tags: $(call go_tags,$(LINT_TAGS))]...$(RESET)"
+	@if [ ! -x "$(GOLANGCI_LINT)" ]; then \
+		echo "$(RED)✗ golangci-lint is required but not installed$(RESET)"; \
+		echo "$(YELLOW)  Install with: make install-tools$(RESET)"; \
+		exit 1; \
 	fi
+	@$(GOLANGCI_LINT) run --build-tags "$(call go_tags,$(LINT_TAGS))" $(GO_LINT_PKGS)
+	@echo "$(GREEN)Linter checks passed$(RESET)"
 
 .PHONY: lint-frontend
 ## lint-frontend: Run svelte-check and eslint on the frontend
@@ -1011,6 +1084,263 @@ check-skill-reference:
 	rm -f "$$tmp"; \
 	GOWORK=off $(GO) run -tags '$(SKILLGEN_TAGS)' ./tools/skillgen -check skills/xkey-agent/SKILL.md || { echo "$(RED)✗ SKILL.md cites a command or flag xkey does not have$(RESET)"; exit 1; }; \
 	echo "$(GREEN)✓ skill reference is current and SKILL.md matches the command tree$(RESET)"
+
+# ==============================================================================
+# CI Targets (handbook ci-standard.md; ci-template v1.86.0)
+# ==============================================================================
+# ci.yml, nightly.yml and scans.yml run these in the toolchain image
+# (scripts/in-toolchain-image.sh), so a stage that fails in CI fails the same
+# way on a workstation.
+
+# The xKey GUI's Wails bindings are generated from its Go services. The wails
+# CLI runs at the version go.mod pins, as pkg@version so its own dependencies
+# stay out of this module, with the build tags wails.json names.
+WAILS_VERSION = $(shell awk '/github.com\/wailsapp\/wails\/v2 /{print $$2}' go.mod)
+WAILS_TAGS = $(shell sed -n 's/.*"tags": *"\([^"]*\)".*/\1/p' wails.json)
+
+.PHONY: generate-wailsjs
+## generate-wailsjs: Regenerate the xKey GUI's Wails bindings (frontend/wailsjs)
+generate-wailsjs:
+	@echo "$(CYAN)$(BOLD)→ Generating the xKey GUI's Wails bindings ($(WAILS_VERSION))...$(RESET)"
+	@out=$$(GOWORK=off $(GO) run github.com/wailsapp/wails/v2/cmd/wails@$(WAILS_VERSION) generate module -tags "$(WAILS_TAGS)" 2>&1) || { echo "$$out"; exit 1; }
+
+.PHONY: check-wailsjs
+## check-wailsjs: Fail when the committed Wails bindings differ from the Go services
+check-wailsjs: generate-wailsjs
+	@if [ -n "$$(git -c core.fileMode=false status --porcelain --untracked-files=all -- frontend/wailsjs)" ]; then \
+		echo "$(RED)$(BOLD)✗ The xKey GUI's Wails bindings are out of date with its Go services:$(RESET)"; \
+		git -c core.fileMode=false status --short -- frontend/wailsjs; \
+		echo "$(YELLOW)  Commit the regenerated frontend/wailsjs (make generate-wailsjs).$(RESET)"; \
+		exit 1; \
+	fi
+	@echo "$(GREEN)✓ Wails bindings match the Go services$(RESET)"
+
+.PHONY: test-web
+## test-web: Type-check and unit-test the xKey GUI frontend (npm ci, svelte-check with warnings as errors, vitest coverage)
+# go-xkms `make test-web`'s xKey GUI leg, the command its CI ran.
+test-web:
+	@echo "$(CYAN)$(BOLD)→ Type-checking and testing the xKey GUI frontend...$(RESET)"
+	@cd $(FRONTEND_DIR) && npm ci --silent && npm run check -- --fail-on-warnings && npm run test:coverage
+	@echo "$(GREEN)✓ xKey GUI frontend tests passed$(RESET)"
+
+# actionlint validates workflow syntax, expressions, runner labels and every
+# run: script (with shellcheck on PATH). Pinned at ACTIONLINT_VERSION
+# (scripts/tool-pins.sh); a missing or different version is replaced by the
+# pin. Findings print path, line and message only (ci-standard.md §5).
+ACTIONLINT_MODULE := github.com/rhysd/actionlint/cmd/actionlint
+ACTIONLINT_CONFIG := $(CURDIR)/.github/actionlint.yaml
+ACTIONLINT_FORMAT := {{range $$err := .}}{{$$err.Filepath}}:{{$$err.Line}}:{{$$err.Column}}: {{$$err.Message}} [{{$$err.Kind}}]{{println}}{{end}}
+
+.PHONY: actionlint
+## actionlint: Lint .github/workflows with actionlint at ACTIONLINT_VERSION
+actionlint:
+	@echo "$(CYAN)$(BOLD)→ Running actionlint $(ACTIONLINT_VERSION)...$(RESET)"
+	@[ -f "$(ACTIONLINT_CONFIG)" ] || { echo "$(RED)✗ $(ACTIONLINT_CONFIG) is missing$(RESET)"; exit 1; }
+	@set --; for f in .github/workflows/*.yml .github/workflows/*.yaml; do [ -f "$$f" ] && set -- "$$@" "$$f"; done; \
+	[ $$# -gt 0 ] || { echo "$(RED)✗ no workflows in .github/workflows$(RESET)"; exit 1; }; \
+	bin=$$(command -v actionlint 2>/dev/null || echo "$$($(GO) env GOPATH)/bin/actionlint"); \
+	if [ "$$($$bin -version 2>/dev/null | head -n 1)" != "$(ACTIONLINT_VERSION)" ]; then \
+		$(MAKE) --no-print-directory install-actionlint || exit 1; \
+		bin="$$($(GO) env GOPATH)/bin/actionlint"; \
+	fi; \
+	$$bin -config-file "$(ACTIONLINT_CONFIG)" -format '$(ACTIONLINT_FORMAT)' "$$@" || { echo "$(RED)✗ actionlint found problems$(RESET)"; exit 1; }
+	@echo "$(GREEN)✓ Workflows pass actionlint$(RESET)"
+
+# The secure-analyzer sweep (go-xkms#549): go-qrdb's pkg/secure analyzer run as
+# `go vet -vettool` over the module under LINT_TAGS, as go-xkms swept xkey.
+# scripts/secure-analyzer-allowlist.txt is the exemption list, not a baseline.
+export SECURE_ANALYZER_RUNGS := . $(LINT_TAGS)
+export SECURE_ANALYZER_ALLOWLIST := $(CURDIR)/scripts/secure-analyzer-allowlist.txt
+
+.PHONY: secure-analyzer
+## secure-analyzer: Run go-qrdb's pkg/secure analyzer over the module under LINT_TAGS
+secure-analyzer:
+	@./scripts/secure-analyzer.sh --sweep
+
+.PHONY: secure-analyzer-selftest
+## secure-analyzer-selftest: Prove the secure-analyzer gate goes red on a planted violation and green on its clean counterpart
+secure-analyzer-selftest:
+	@./scripts/secure-analyzer-selftest.sh
+
+# The repository's own gates beside `make lint`, run by ci.yml's lint-gates
+# job in the toolchain image with no network: none starts a container, calls
+# sudo or installs a tool.
+.PHONY: lint-gates
+## lint-gates: Run the gates beside lint (fmt-check, vet, check-skill-reference, secure-analyzer-selftest, secure-analyzer)
+lint-gates: fmt-check vet check-skill-reference secure-analyzer-selftest secure-analyzer
+	@echo "$(GREEN)$(BOLD)✓ Lint gates passed$(RESET)"
+
+# gosec exclusions are go-xkms's (each documented there); go-xkms's gosec run
+# excluded xkey/, so this is the first gosec gate over this tree.
+GOSEC_EXCLUDE := G103,G104,G115,G117,G204,G302,G304,G306,G401,G402,G407,G501,G505,G703,G704,G705
+
+.PHONY: gosec
+## gosec: Run gosec (fails on MEDIUM or higher)
+gosec:
+	@echo "$(CYAN)$(BOLD)→ Running gosec...$(RESET)"
+	@command -v gosec >/dev/null 2>&1 || { echo "$(RED)✗ gosec is required (make install-gosec)$(RESET)"; exit 1; }
+	@gosec$(call go_tags_flag,$(LINT_TAGS)) -exclude=$(GOSEC_EXCLUDE) -severity medium -confidence medium \
+		-exclude-dir=test -exclude-dir=testdata -exclude-generated ./...
+
+.PHONY: vuln
+## vuln: Run govulncheck under LINT_TAGS
+# VULN_GOMEMLIMIT: govulncheck's soft heap limit. A finding makes it build the
+# whole program's call graph (about 9 GB peak; 7.5 GB under 7GiB), which an
+# 8g stage cannot hold (PR #1).
+VULN_GOMEMLIMIT ?= 7GiB
+vuln:
+	@echo "$(CYAN)$(BOLD)→ Running govulncheck...$(RESET)"
+	@command -v govulncheck >/dev/null 2>&1 || { echo "$(RED)✗ govulncheck is required (make install-govulncheck)$(RESET)"; exit 1; }
+	@GOMEMLIMIT=$(VULN_GOMEMLIMIT) govulncheck$(call go_tags_flag,$(LINT_TAGS)) ./...
+
+.PHONY: modverify
+## modverify: Verify module integrity against go.sum
+modverify:
+	@$(GO) mod verify
+
+.PHONY: trivy
+## trivy: Trivy filesystem scan (vuln, secret; CRITICAL and HIGH fail)
+trivy:
+	@command -v trivy >/dev/null 2>&1 || { echo "$(RED)✗ trivy is required (make install-trivy)$(RESET)"; exit 1; }
+	@trivy fs --scanners vuln,secret --severity CRITICAL,HIGH --exit-code 1 --ignorefile .trivyignore \
+		--skip-dirs test --skip-dirs build --skip-dirs frontend/node_modules --skip-dirs extension/node_modules .
+
+.PHONY: security
+## security: The devops.md §8 suite (gosec, govulncheck, go mod verify, trivy fs)
+security: gosec vuln modverify trivy
+	@echo "$(GREEN)$(BOLD)✓ All security scans passed$(RESET)"
+
+# DEPS_CHECK_LAG is the scans.yml contract (fail on the full gate); the check
+# fails on any direct requirement behind a release 7 days old or older.
+DEPS_CHECK_LAG ?= fail
+
+.PHONY: deps-check
+## deps-check: Fail when a direct dependency is behind its newest release (7-day grace, `// held:` reasons)
+deps-check:
+	@./scripts/deps-check.sh
+
+.PHONY: deps-bump
+## deps-bump: Move every direct requirement deps-check reports to its newest release, then tidy
+deps-bump:
+	@$(GO) list -m -u -f '{{if and (not .Main) (not .Indirect) (not .Replace) .Update}}{{.Path}}@{{.Update.Version}}{{end}}' all | \
+		while read -r m; do [ -z "$$m" ] || grep -q "^[[:space:]]*$${m%@*} .*// held:" go.mod || echo "$$m"; done | \
+		xargs -r $(GO) get
+	@$(GO) mod tidy
+
+.PHONY: install-actionlint
+## install-actionlint: Install actionlint at ACTIONLINT_VERSION into GOPATH/bin
+install-actionlint:
+	@$(GO) install $(ACTIONLINT_MODULE)@$(ACTIONLINT_VERSION)
+
+.PHONY: install-gosec
+## install-gosec: Install gosec at GOSEC_VERSION
+install-gosec:
+	@$(GO) install github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION)
+
+.PHONY: install-govulncheck
+## install-govulncheck: Install govulncheck at GOVULNCHECK_VERSION
+install-govulncheck:
+	@$(GO) install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
+
+.PHONY: install-trivy
+## install-trivy: Install the pinned, checksum-verified trivy (.trivy-version)
+install-trivy:
+	@./scripts/install-trivy.sh "$$($(GO) env GOPATH)/bin"
+
+.PHONY: install-tools
+## install-tools: Install golangci-lint, gosec, govulncheck, trivy and actionlint at their pins
+install-tools: install-gosec install-govulncheck install-trivy install-actionlint
+	@$(GO) install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_VERSION)
+
+# Module-fetch credentials as a BuildKit secret file (dependency-resolution.md
+# §6): sourceable `export` lines from the environment's GOPRIVATE and
+# GIT_CONFIG_*, written 0600 into build/docker/devcontainer/ (gitignored and
+# dockerignored). Empty when none is set: modules resolve publicly.
+GOMODAUTH_FILE := build/docker/devcontainer/gomodauth.env
+
+.PHONY: stage-gomodauth
+stage-gomodauth:
+	@umask 077; : > $(GOMODAUTH_FILE); \
+	if [ -n "$${GIT_CONFIG_COUNT:-}" ] && [ "$${GIT_CONFIG_COUNT}" != 0 ]; then \
+		{ \
+			printf 'export GOPRIVATE=%s\n' "$${GOPRIVATE:-}"; \
+			printf 'export GIT_CONFIG_COUNT=%s\n' "$$GIT_CONFIG_COUNT"; \
+			printf 'export GIT_CONFIG_KEY_0=%s\n' "$${GIT_CONFIG_KEY_0:-}"; \
+			printf 'export GIT_CONFIG_VALUE_0=%s\n' "$${GIT_CONFIG_VALUE_0:-}"; \
+		} > $(GOMODAUTH_FILE); \
+	fi
+
+# The devcontainer image (build/docker/devcontainer/Dockerfile) every CI stage
+# runs in (ci-standard.md §2). TOOLCHAIN_TAG hashes everything the toolchain
+# stage is built from, so an unchanged tree reuses its image (§9).
+DEVCONTAINER_DIR := build/docker/devcontainer
+TOOLCHAIN_INPUTS := $(DEVCONTAINER_DIR)/Dockerfile $(DEVCONTAINER_DIR)/openssl-pkcs11.cnf \
+	$(TOOL_PINS) scripts/build-softhsm.sh go.mod go.sum
+TOOLCHAIN_TAG = $(shell cat $(TOOLCHAIN_INPUTS) | sha256sum | cut -c1-16)
+TOOLCHAIN_IMAGE = go-xkey-toolchain:$(TOOLCHAIN_TAG)
+IT_IMAGE ?= go-xkey-it:local
+# IT_CI_IMAGE: the integration image named by its content, the committed tree
+# plus any uncommitted or untracked change, and APK_INDEX_SUM (`none` here: no
+# base image has apk).
+APK_INDEX_SUM ?=
+IT_CI_IMAGE = go-xkey-ci-it:$(shell { git rev-parse 'HEAD^{tree}'; git diff HEAD; \
+	git ls-files -oz --exclude-standard | xargs -0r sha256sum; \
+	$(if $(APK_INDEX_SUM),printf 'APK_INDEX_SUM=%s\n' '$(APK_INDEX_SUM)';) } 2>/dev/null | sha256sum | cut -c1-16)
+MODULE_ENV_FILE ?= $(GOMODAUTH_FILE)
+# GO_BUILD_PROXY reaches the build only as the BuildKit secret goproxy, never
+# as a build argument (devcontainer.md §4).
+GO_BUILD_PROXY ?=
+export GO_BUILD_PROXY
+GOPROXY_SECRET = goproxy_secret=$$(mktemp) || exit 1; \
+	trap 'rm -f -- "$$goproxy_secret"' EXIT; \
+	printf '%s' "$${GO_BUILD_PROXY:-}" > "$$goproxy_secret";
+DEVCONTAINER_BUILD = DOCKER_BUILDKIT=1 docker buildx build --load \
+	--build-arg GO_IMAGE=$(GO_IMAGE) \
+	--secret id=goproxy,src="$$goproxy_secret" \
+	--secret id=apt_proxy,env=DEVCACHE_APT_PROXY \
+	--secret id=gomodauth,src=$(MODULE_ENV_FILE) \
+	-f $(DEVCONTAINER_DIR)/Dockerfile
+REQUIRE_BUILDX = @docker buildx version >/dev/null 2>&1 || { echo "docker buildx is required to build $(DEVCONTAINER_DIR)/Dockerfile" >&2; exit 1; }
+
+.PHONY: toolchain-image
+## toolchain-image: Print the toolchain image tag (go-xkey-toolchain:<hash>)
+toolchain-image:
+	@echo $(TOOLCHAIN_IMAGE)
+
+.PHONY: it-image
+## it-image: Print the content-addressed integration image tag (go-xkey-ci-it:<hash>)
+it-image:
+	@echo $(IT_CI_IMAGE)
+
+.PHONY: docker-build
+## docker-build: Build the toolchain and integration images
+docker-build: docker-build-toolchain docker-build-it
+
+.PHONY: docker-build-toolchain
+## docker-build-toolchain: Build the toolchain image every CI stage runs in
+# The tag is content-addressed, so a present image is current; a lost load
+# race between jobs on one daemon is success once the image is there.
+docker-build-toolchain: stage-gomodauth
+	$(REQUIRE_BUILDX)
+	$(GOPROXY_SECRET) \
+	if docker image inspect $(TOOLCHAIN_IMAGE) >/dev/null 2>&1; then \
+		echo "$(TOOLCHAIN_IMAGE) is present"; \
+	else \
+		$(DEVCONTAINER_BUILD) --target toolchain -t $(TOOLCHAIN_IMAGE) . || \
+			docker image inspect $(TOOLCHAIN_IMAGE) >/dev/null 2>&1; \
+	fi
+
+.PHONY: docker-build-it
+## docker-build-it: Build the integration image (the `integration` stage)
+docker-build-it: stage-gomodauth
+	$(REQUIRE_BUILDX)
+	$(GOPROXY_SECRET) \
+	if [ "$(IT_IMAGE)" = "$(IT_CI_IMAGE)" ] && docker image inspect $(IT_IMAGE) >/dev/null 2>&1; then \
+		echo "$(IT_IMAGE) is present"; \
+	else \
+		$(DEVCONTAINER_BUILD) --target integration --build-arg APK_INDEX_SUM='$(APK_INDEX_SUM)' -t $(IT_IMAGE) . || \
+			{ [ "$(IT_IMAGE)" = "$(IT_CI_IMAGE)" ] && docker image inspect $(IT_IMAGE) >/dev/null 2>&1; }; \
+	fi
 
 # ==============================================================================
 # Help Target

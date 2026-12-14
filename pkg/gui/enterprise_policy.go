@@ -19,10 +19,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/automate-the-things/go-xkey/pkg/audit"
+	"github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/audit"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/config"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/services"
 )
 
 // startupEnterprisePolicy resolves the enterprise policy the GUI may apply

@@ -1,6 +1,6 @@
 # BLE Transport — Architecture
 
-> **Status: NORMATIVE** · Feature: `ble` · Module: `go-xkms/xkey` · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `ble` · Module: `go-xkey` · Last verified: 2026-09-24
 
 ## Scope
 

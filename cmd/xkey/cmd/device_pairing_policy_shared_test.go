@@ -19,9 +19,9 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/attestation"
-	xkeyconfig "github.com/jeremyhahn/go-xkms/xkey/pkg/config"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/pairing"
+	"github.com/automate-the-things/go-xkey/pkg/attestation"
+	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/pairing"
 )
 
 // TestAllowUnattestablePairing_ProjectsTheUserPlane pins what is genuinely

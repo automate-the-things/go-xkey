@@ -1,7 +1,7 @@
 # FROST CLI Documentation
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: a flag-level summary of `xkmsctl frost`; the normative reference is [`docs/frost-threshold-signing/cli.md`](../../../../docs/frost-threshold-signing/cli.md).
+> Scope: a flag-level summary of `xkmsctl frost`; the normative reference is [`docs/frost-threshold-signing/cli.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/frost-threshold-signing/cli.md).
 
 > **Scope:** this page documents the go-xkms **server** CLI `xkmsctl frost`
 > (source: `cmd/xkmsctl/`), **not** the `xkey` desktop CLI. It lives under
@@ -22,7 +22,7 @@ key. Signing has two rounds and an aggregation step:
 3. **Aggregation** (`frost aggregate`): the shares become one signature.
 
 The protocol, the security model and worked M-of-N sessions are in the
-[FROST feature folder](../../../../docs/frost-threshold-signing/).
+[FROST feature folder](https://github.com/automate-the-things/go-xkms/tree/main/docs/frost-threshold-signing/).
 
 ## Build Requirements
 
@@ -211,4 +211,4 @@ xkmsctl frost aggregate -k corp-signing-key -c alice.commit,bob.commit \
 
 ## See Also
 
-- [FROST threshold signing](../../../../docs/frost-threshold-signing/) — the normative feature folder
+- [FROST threshold signing](https://github.com/automate-the-things/go-xkms/tree/main/docs/frost-threshold-signing/) — the normative feature folder

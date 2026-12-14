@@ -18,6 +18,10 @@ export function IsPaired() {
   return window['go']['services']['PairingService']['IsPaired']();
 }
 
+export function ListPairedExtensions() {
+  return window['go']['services']['PairingService']['ListPairedExtensions']();
+}
+
 export function RequestPairing(arg1, arg2) {
   return window['go']['services']['PairingService']['RequestPairing'](arg1, arg2);
 }

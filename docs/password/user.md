@@ -1,6 +1,6 @@
 # Static Passwords — User Guide
 
-> **Status: NORMATIVE** · Feature: `password` · Module: `go-xkms/xkey` · Last verified: 2026-10-01
+> **Status: NORMATIVE** · Feature: `password` · Module: `go-xkey` · Last verified: 2026-10-01
 
 ## Store a password
 

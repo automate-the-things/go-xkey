@@ -30,9 +30,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/internal/tpmpolicyfake"
+	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
-	"github.com/jeremyhahn/go-xkms/xkey/internal/tpmpolicyfake"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/services"
 )
 
 // serverTPMPolicies points the tpm policy commands at a fake xkmsd for the

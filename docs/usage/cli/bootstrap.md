@@ -1,7 +1,7 @@
 # Bootstrap CLI Commands
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: `xkmsctl bootstrap`, the go-xkms server CLI (`cmd/xkmsctl/bootstrap*.go`); the normative reference is [`docs/trust-bootstrap/cli.md`](../../../../docs/trust-bootstrap/cli.md).
+> Scope: `xkmsctl bootstrap`, the go-xkms server CLI (`cmd/xkmsctl/bootstrap*.go`); the normative reference is [`docs/trust-bootstrap/cli.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/cli.md).
 
 > **Scope:** this page documents the go-xkms **server** CLI `xkmsctl bootstrap`
 > (source: `cmd/xkmsctl/`), **not** the `xkey` desktop CLI. It lives under
@@ -12,7 +12,7 @@
 The `bootstrap` command group fetches a CA bundle for a first-contact client
 before TLS trust exists, and manages the DANE/TLSA records, Noise keys and SPKI
 pins that make the fetch verifiable. For the protocol see the
-[trust bootstrap architecture](../../../../docs/trust-bootstrap/architecture.md).
+[trust bootstrap architecture](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/architecture.md).
 
 ## Command Tree
 
@@ -229,6 +229,6 @@ xkmsctl bootstrap auto --noise-addr kms.example.com:8444 \
 
 ## See Also
 
-- [Trust bootstrap architecture](../../../../docs/trust-bootstrap/architecture.md)
-- [Trust bootstrap engineering](../../../../docs/trust-bootstrap/engineering.md#configuration) — the `trust:` config section
-- [Trust bootstrap CLI](../../../../docs/trust-bootstrap/cli.md) — normative
+- [Trust bootstrap architecture](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/architecture.md)
+- [Trust bootstrap engineering](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/engineering.md#configuration) — the `trust:` config section
+- [Trust bootstrap CLI](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/cli.md) — normative

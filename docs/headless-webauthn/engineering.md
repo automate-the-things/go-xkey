@@ -1,6 +1,6 @@
 # Headless WebAuthn — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `headless-webauthn` · Module: `go-xkms/xkey` · Last verified: 2026-09-23
+> **Status: NORMATIVE** · Feature: `headless-webauthn` · Module: `go-xkey` · Last verified: 2026-09-23
 
 ## Exported surface
 
@@ -13,7 +13,7 @@ CTAP2 adapter (go-xkms#721). `xkey/cmd/xkey/cmd/webauthn_ceremony.go`'s
 `ErrWebAuthnAuthenticatorUnavailable` when no authenticator can be
 enumerated), and `Register`/`Assert` call its `MakeCredential`/`GetAssertion`.
 Full driver contract:
-[`../../../docs/webauthn/engineering.md`](../../../docs/webauthn/engineering.md)
+[`../../../docs/webauthn/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/engineering.md)
 §"The headless client".
 
 The server-side ceremony calls (`BeginRegistration` / `FinishRegistration` /
@@ -173,7 +173,7 @@ invalid setup token, an origin or RP-id mismatch, or an expired ceremony session
 all refuse. Nothing falls back to a weaker credential.
 
 Note that the relying party deliberately returns a uniform 401 for every
-ceremony failure ([`../../../docs/webauthn/api.md`](../../../docs/webauthn/api.md)),
+ceremony failure ([`../../../docs/webauthn/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/api.md)),
 so the client's error is often the more specific of the two — and the server log
 is where the real reason is.
 

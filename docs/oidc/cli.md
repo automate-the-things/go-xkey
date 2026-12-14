@@ -32,7 +32,7 @@ Flags that only mean something to the local backend (`--exec`,
 `--auto-refresh`, `--background`, `--no-browser`, `--redirect-url`,
 `--jwks-uri`, the AWS flags, ...) are refused in server mode with a pointer
 to `--local`. The full server reference is
-[docs/oidc-credentials/cli.md](../../../docs/oidc-credentials/cli.md).
+[docs/oidc-credentials/cli.md](https://github.com/automate-the-things/go-xkms/blob/main/docs/oidc-credentials/cli.md).
 
 ## Session storage flags (login, token, refresh, logout)
 

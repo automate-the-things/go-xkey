@@ -22,8 +22,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/automate-the-things/go-xkey/pkg/shellquote"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/shellquote"
 )
 
 // Extension import is a Chrome-only, isolated-mode capability that copies

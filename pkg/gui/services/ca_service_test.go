@@ -26,7 +26,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-xkms/xkey/internal/tpmpolicyfake"
+	"github.com/automate-the-things/go-xkey/internal/tpmpolicyfake"
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
@@ -54,6 +54,10 @@ type mockCAClient struct {
 	// transport.Client; these tests never call them.
 	transport.SigningKeyService
 	transport.AttestationAppraisalService
+
+	// ReleaseSigningService completes transport.Client; these tests never
+	// call it.
+	transport.ReleaseSigningService
 
 	getCACertificateResp  *transport.GetCACertificateResponse
 	getCACertificateErr   error

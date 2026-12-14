@@ -20,7 +20,7 @@ import (
 
 	sdkluks "github.com/jeremyhahn/go-xkms/sdk/go/luks"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/xhome"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
 
 // MapperName is the device-mapper name for the LUKS volume.

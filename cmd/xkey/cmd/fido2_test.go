@@ -26,11 +26,11 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/automate-the-things/go-xkey/pkg/ipc"
+	"github.com/automate-the-things/go-xkey/pkg/notify"
+	"github.com/automate-the-things/go-xkey/pkg/presence"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/ipc"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/notify"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/presence"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/xhome"
 )
 
 func TestFIDO2Cmd_Help(t *testing.T) {

@@ -20,8 +20,8 @@ import (
 
 	"github.com/jeremyhahn/go-enclave"
 
+	"github.com/automate-the-things/go-xkey/pkg/phone"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/phone"
 )
 
 // newLeasedConnection wires a PhoneService with a live active connection and

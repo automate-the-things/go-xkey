@@ -23,10 +23,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/agent"
+	"github.com/automate-the-things/go-xkey/pkg/gui/events"
+	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/agent"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/events"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/services"
 )
 
 // agentTestListenAddress keeps test agent servers on loopback.

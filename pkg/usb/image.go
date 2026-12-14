@@ -27,8 +27,8 @@ import (
 	"github.com/jeremyhahn/go-luks2/pkg/filesystem"
 	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/xhome"
 )
 
 const (

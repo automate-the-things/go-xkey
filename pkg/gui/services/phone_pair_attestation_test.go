@@ -25,15 +25,15 @@ import (
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
+	xkeyAttestation "github.com/automate-the-things/go-xkey/pkg/attestation"
+	"github.com/automate-the-things/go-xkey/pkg/attestation/attesttest"
+	"github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/gui/events"
+	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
-	xkeyAttestation "github.com/jeremyhahn/go-xkms/xkey/pkg/attestation"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/attestation/attesttest"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/config"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/events"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/pairing"
 )
 
 // These tests are the GUI half of the pairing-time attestation contract
@@ -71,6 +71,7 @@ func newPairingHarness(t *testing.T) *pairingHarness {
 	t.Helper()
 
 	home := isolateHome(t)
+	useLocalAttestationStatusList(t)
 
 	store, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: filepath.Join(home, "trust")})
 	require.NoError(t, err)

@@ -18,7 +18,7 @@ import (
 	"log/slog"
 	"sync/atomic"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/config"
 )
 
 // AuthMode represents the current authentication state.

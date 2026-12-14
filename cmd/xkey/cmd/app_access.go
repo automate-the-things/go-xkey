@@ -19,7 +19,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui"
+	"github.com/automate-the-things/go-xkey/pkg/gui"
 )
 
 // App access command errors.

@@ -1,6 +1,6 @@
 # xkeysigner — User Guide
 
-> **Status: NORMATIVE** · Feature: `xkeysigner` · Module: `go-xkms/xkey` · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `xkeysigner` · Module: `go-xkey` · Last verified: 2026-09-24
 
 xkeysigner isn't something you run directly — it's the piece that lets a
 go-xkms client (the `xkmsd` server itself, another service, a CLI tool

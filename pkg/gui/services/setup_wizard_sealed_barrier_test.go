@@ -24,7 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/config"
 )
 
 // TestApplySetupDoesNotFallBackOverAnExistingBarrier covers the gate on the

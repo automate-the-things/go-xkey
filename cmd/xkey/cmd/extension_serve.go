@@ -31,15 +31,15 @@ import (
 
 	"github.com/jeremyhahn/go-enclave"
 
+	"github.com/automate-the-things/go-xkey/pkg/audit"
+	"github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/gui/services"
+	"github.com/automate-the-things/go-xkey/pkg/ipc"
+	"github.com/automate-the-things/go-xkey/pkg/staticpw"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/audit"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/config"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/services"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/ipc"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/staticpw"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/xhome"
 )
 
 // Extension serve command errors.

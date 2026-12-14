@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/nativemsg"
+	"github.com/automate-the-things/go-xkey/pkg/nativemsg"
 )
 
 // TestC704cProvision_BlankAgentNameRefuses proves an agent name of only

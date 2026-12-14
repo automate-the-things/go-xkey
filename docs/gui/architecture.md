@@ -1,6 +1,6 @@
 # xKey Desktop GUI — Architecture
 
-> **Status: NORMATIVE** · Feature: `gui` · Module: `go-xkms/xkey` · Last verified: 2026-10-10
+> **Status: NORMATIVE** · Feature: `gui` · Module: `go-xkey` · Last verified: 2026-10-10
 
 This file replaces the pre-convention `gui/architecture.md`. The other files
 in this folder — `README.md`, `features.md`, `design-system.md`,

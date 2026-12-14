@@ -21,7 +21,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/xhome"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
 
 func TestSoftwarePIV_UnusableHomeRequiresTheEncryptedKeyStore(t *testing.T) {

@@ -18,7 +18,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/services"
+	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 )
 
 // pinSetSOCmd sets the host PIN service's Security Officer PIN.

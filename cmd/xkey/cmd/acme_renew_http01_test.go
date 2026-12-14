@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	sdkacme "github.com/jeremyhahn/go-xkms/sdk/go/acme"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/services"
 )
 
 // cliHTTP01CA stands in for the ACME client and CA behind a pending http-01

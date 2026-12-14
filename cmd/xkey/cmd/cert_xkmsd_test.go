@@ -23,7 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	xkeyconfig "github.com/jeremyhahn/go-xkms/xkey/pkg/config"
+	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
 )
 
 // isolateCertPIV points the cert commands' PIV plumbing at a fresh software

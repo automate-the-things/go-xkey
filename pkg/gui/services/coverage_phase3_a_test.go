@@ -32,9 +32,9 @@ import (
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 
+	"github.com/automate-the-things/go-xkey/pkg/audit"
+	"github.com/automate-the-things/go-xkey/pkg/gui/events"
 	"github.com/jeremyhahn/go-xkms/sdk/go/oidc"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/audit"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/events"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -740,7 +740,8 @@ func TestP3A_OIDCService_TokenResponseToInfo_WithIDToken(t *testing.T) {
 
 	claims := `{"sub":"user123","email":"user@example.com","name":"Test User"}`
 	encodedPayload := base64.RawURLEncoding.EncodeToString([]byte(claims))
-	fakeIDToken := "eyJ0eXAiOiJKV1QifQ." + encodedPayload + ".signature"
+	header := base64.RawURLEncoding.EncodeToString([]byte(`{"typ":"JWT"}`))
+	fakeIDToken := header + "." + encodedPayload + ".signature"
 
 	tokenResp := &oidc.TokenResponse{
 		AccessToken: "token",

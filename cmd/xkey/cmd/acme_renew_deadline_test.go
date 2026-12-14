@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	sdkacme "github.com/jeremyhahn/go-xkms/sdk/go/acme"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/services"
 )
 
 // cliPendingCA serves the http-01 token on req.HTTP01Addr, as the client

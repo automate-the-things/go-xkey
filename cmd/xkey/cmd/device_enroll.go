@@ -34,8 +34,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/automate-the-things/go-xkey/pkg/agent"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/agent"
 )
 
 // Device enrollment file names written under the agent certificate

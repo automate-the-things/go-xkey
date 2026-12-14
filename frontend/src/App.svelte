@@ -34,9 +34,7 @@
     setAuthMode(e.detail.mode as AuthMode);
   }
 
-  import { addDevice } from '$lib/stores/pairing';
   import { applySSHPolicies } from '$lib/stores/ssh';
-  import type { PairedDevice } from '$lib/stores/pairing';
   import Dashboard from './views/Dashboard.svelte';
   import Pairing from './views/Pairing.svelte';
   import PairingDetail from './views/PairingDetail.svelte';
@@ -190,24 +188,10 @@
           vaultRequestOpen = false;
         }
       });
-      (window as any).runtime.EventsOn('extension:paired', (data: any) => {
+      (window as any).runtime.EventsOn('extension:paired', () => {
         extensionPairingSuccess = true;
-        // Add the extension to the unified pairing store.
-        const payload = data?.payload || data;
-        const extDevice: PairedDevice = {
-          name: payload?.name || `Extension (${extensionPairingOrigin || 'unknown'})`,
-          address: extensionPairingOrigin || payload?.origin || 'extension',
-          paired: new Date().toISOString(),
-          securityLevel: 'browser',
-          attestationStatus: 'connected',
-          lastAttestation: null,
-          isDefault: false,
-          isBackend: false,
-          attestation: null,
-          policy: null,
-          type: 'extension',
-        };
-        addDevice(extDevice);
+        // The pairing store records the extension in the shared
+        // extension:paired handler (lib/stores/events.ts).
       });
     }
 

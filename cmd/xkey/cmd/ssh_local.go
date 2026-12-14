@@ -19,7 +19,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/sshlocal"
+	"github.com/automate-the-things/go-xkey/pkg/sshlocal"
 )
 
 // sshLocalCmd groups read-only discovery of the operator's local SSH

@@ -81,9 +81,9 @@ RUN timeout 300 apt-get update && timeout 300 apt-get install -y --no-install-re
     && rm -rf /var/lib/apt/lists/*
 
 # ---------------------------------------------------------------------------
-# Go 1.27.4 (GOTOOLCHAIN=auto will fetch exact version if needed)
+# Go 1.27.5 (GOTOOLCHAIN=auto will fetch exact version if needed)
 # ---------------------------------------------------------------------------
-RUN curl -fsSL https://go.dev/dl/go1.27.4.linux-amd64.tar.gz | tar -C /usr/local -xzf -
+RUN curl -fsSL https://go.dev/dl/go1.27.5.linux-amd64.tar.gz | tar -C /usr/local -xzf -
 ENV PATH="/usr/local/go/bin:/root/go/bin:${PATH}"
 
 # ---------------------------------------------------------------------------

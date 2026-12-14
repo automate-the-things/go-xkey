@@ -235,5 +235,5 @@ Returns a non-zero exit code if no token exists or the token has expired.
 
 ## See Also
 
-- [Bootstrap Architecture](../../../../docs/trust-bootstrap/architecture.md) -- Trust establishment overview
+- [Bootstrap Architecture](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/architecture.md) -- Trust establishment overview
 - [CLI Reference](./README.md) -- Full CLI command index

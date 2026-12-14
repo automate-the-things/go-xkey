@@ -72,7 +72,7 @@ func xkeyModuleRoot(t *testing.T) string {
 	}
 	for {
 		data, err := os.ReadFile(filepath.Join(dir, "go.mod"))
-		if err == nil && strings.HasPrefix(strings.TrimSpace(string(data)), "module github.com/jeremyhahn/go-xkms/xkey\n") {
+		if err == nil && strings.HasPrefix(strings.TrimSpace(string(data)), "module github.com/automate-the-things/go-xkey\n") {
 			return dir
 		}
 		parent := filepath.Dir(dir)

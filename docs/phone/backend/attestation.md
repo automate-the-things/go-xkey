@@ -205,5 +205,5 @@ whose boot state is not `verified`.
 - [Phone Backend](README.md)
 - [Phone Backend Configuration](configuration.md)
 - [Bidirectional Attestation](../attestation.md)
-- [TPM2](../../../../docs/tpm2/architecture.md)
-- [Key Attestation Guide](../../../../docs/attestation-verifier/user.md)
+- [TPM2](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm2/architecture.md)
+- [Key Attestation Guide](https://github.com/automate-the-things/go-xkms/blob/main/docs/attestation-verifier/user.md)

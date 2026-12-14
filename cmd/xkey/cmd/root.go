@@ -27,9 +27,9 @@ import (
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
-	xkeyconfig "github.com/jeremyhahn/go-xkms/xkey/pkg/config"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/luks"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/xhome"
+	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/luks"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
 
 // LUKS-related errors.

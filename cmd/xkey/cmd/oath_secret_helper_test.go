@@ -14,11 +14,11 @@
 package cmd
 
 import (
+	"github.com/automate-the-things/go-xkey/pkg/backup"
+	"github.com/automate-the-things/go-xkey/pkg/cdp"
+	"github.com/automate-the-things/go-xkey/pkg/oath"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/backup"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/cdp"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/oath"
 )
 
 // withOATHSecret stores secret on cred and returns cred, preserving the shape

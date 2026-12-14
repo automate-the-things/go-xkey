@@ -1,6 +1,6 @@
 # Setup Wizard — API
 
-> **Status: NORMATIVE** · Feature: `setup-wizard` · Module: `go-xkms/xkey` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `setup-wizard` · Module: `go-xkey` · Last verified: 2026-09-29
 
 One transport: Wails bindings, called from the frontend as
 `window.go.services.SetupWizardService.<Method>(...)` through

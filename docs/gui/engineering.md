@@ -1,6 +1,6 @@
 # xKey Desktop GUI — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `gui` · Module: `go-xkms/xkey` · Last verified: 2026-10-10
+> **Status: NORMATIVE** · Feature: `gui` · Module: `go-xkey` · Last verified: 2026-10-10
 
 ## Exported surface — `*App` itself
 

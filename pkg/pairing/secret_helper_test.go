@@ -14,10 +14,10 @@
 package pairing
 
 import (
+	"github.com/automate-the-things/go-xkey/pkg/backup"
+	"github.com/automate-the-things/go-xkey/pkg/oath"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/backup"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/oath"
 )
 
 // secretText returns the credential's secret as a string for assertions, or ""

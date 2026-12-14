@@ -26,9 +26,9 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/automate-the-things/go-xkey/pkg/backup"
+	"github.com/automate-the-things/go-xkey/pkg/phone"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/backup"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/phone"
 )
 
 // Device backup errors.

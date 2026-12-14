@@ -11,8 +11,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/services"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/xhome"
+	"github.com/automate-the-things/go-xkey/pkg/gui/services"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
 
 // c704cBrowserHome points the xKey home at a fresh directory, with the

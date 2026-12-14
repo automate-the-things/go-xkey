@@ -1,6 +1,6 @@
 # Browser Extension AutoFill — User Guide
 
-> **Status: NORMATIVE** · Feature: `autofill` · Module: `go-xkms/xkey` · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Feature: `autofill` · Module: `go-xkey` · Last verified: 2026-10-09
 
 ## Install the browser extension
 

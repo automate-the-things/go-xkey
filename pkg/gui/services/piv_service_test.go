@@ -26,12 +26,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-xkms/xkey/internal/tpmpolicyfake"
+	"github.com/automate-the-things/go-xkey/internal/tpmpolicyfake"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 
+	"github.com/automate-the-things/go-xkey/pkg/backendregistry"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/backendregistry"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -54,6 +54,10 @@ type mockPIVClient struct {
 	// transport.Client; these tests never call them.
 	transport.SigningKeyService
 	transport.AttestationAppraisalService
+
+	// ReleaseSigningService completes transport.Client; these tests never
+	// call it.
+	transport.ReleaseSigningService
 
 	listPIVSlotsResp *transport.ListPIVSlotsResponse
 	listPIVSlotsErr  error

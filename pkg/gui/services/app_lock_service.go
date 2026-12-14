@@ -24,7 +24,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/ipc"
+	"github.com/automate-the-things/go-xkey/pkg/ipc"
 )
 
 // Subsystem names reported by UnlockVerified. They are the vocabulary an

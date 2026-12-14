@@ -1,6 +1,6 @@
 # Phone Backend — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `phone` · Module: `go-xkms/xkey` · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `phone` · Module: `go-xkey` · Last verified: 2026-09-24
 
 For the Noise session, JSON-RPC protocol, and `device` CLI verbs, see
 [phone-hsm/engineering.md](../phone-hsm/engineering.md). This document covers

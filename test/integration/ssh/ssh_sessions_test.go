@@ -27,9 +27,9 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/automate-the-things/go-xkey/pkg/sshstore"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	sshsdk "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/sshstore"
 )
 
 // sharedSSHDAOs opens the helper's shared SSH store exactly the way the GUI

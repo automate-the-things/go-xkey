@@ -21,8 +21,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/luks"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/xhome"
+	"github.com/automate-the-things/go-xkey/pkg/luks"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
 
 // Wipe command errors.

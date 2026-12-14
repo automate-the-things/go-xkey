@@ -1,9 +1,9 @@
 # Platform Trust — API
 
-> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkms/xkey` · Last verified: 2026-09-25
+> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-09-25
 
 Transport shapes:
-[`../../../docs/key-management/api.md`](../../../docs/key-management/api.md).
+[`../../../docs/key-management/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/api.md).
 
 ## Mostly a client, with one endpoint it calls
 
@@ -45,7 +45,7 @@ rather than a bundle for an unauthenticated caller, which is the intended
 effect of the route move, not a `trust fetch` limitation to work around.
 
 Why the bootstrap route has no gRPC or MCP form is covered in
-[`../../../docs/trust-bootstrap/api.md`](../../../docs/trust-bootstrap/api.md):
+[`../../../docs/trust-bootstrap/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/api.md):
 a client with no trust and no credentials has HTTP and little else. The same
 reasoning applies to `pkg/trust/fetcher`: it has no gRPC, QUIC or MCP form
 either, for the same reason — first contact has no credentials to authenticate
@@ -56,7 +56,7 @@ any of those transports with.
 `--method dane,noise,spki,direct` maps to the dispatch library's `Mode` values,
 which are deliberately identical to the CLI verb and SDK accessor names so the
 three cannot drift. Semantics, anchors and the per-mode configuration are in
-[`../../../docs/trust-bootstrap/api.md`](../../../docs/trust-bootstrap/api.md).
+[`../../../docs/trust-bootstrap/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/api.md).
 
 `--timeout` (default `60s`) bounds the whole operation including fallbacks;
 per-method bounding is `Config.PerMethodTimeout` on the library side.

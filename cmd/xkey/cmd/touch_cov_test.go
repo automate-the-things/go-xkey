@@ -22,7 +22,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/ipc"
+	"github.com/automate-the-things/go-xkey/pkg/ipc"
 )
 
 // touchDaemonHandler answers touch and type-password requests with a fixed

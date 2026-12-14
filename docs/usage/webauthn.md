@@ -1,7 +1,7 @@
 # WebAuthn Authentication
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: the go-xkms WebAuthn relying party (`pkg/webauthn`, `pkg/webauthn/http`); the normative reference is [`docs/webauthn/`](../../../docs/webauthn/architecture.md).
+> Scope: the go-xkms WebAuthn relying party (`pkg/webauthn`, `pkg/webauthn/http`); the normative reference is [`docs/webauthn/`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/architecture.md).
 
 go-xkms provides the server side of WebAuthn: passkey registration, login
 with discoverable or account-bound credentials, and the ceremony session

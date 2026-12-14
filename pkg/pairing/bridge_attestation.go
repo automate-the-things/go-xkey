@@ -21,11 +21,11 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 	gotpm2 "github.com/google/go-tpm/tpm2"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/audit"
 )
 
 // TCG/IDevID enrollment defaults and limits.

@@ -1,6 +1,6 @@
 # Virtual FIDO2 Authenticator — API
 
-> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkms/xkey` · Last verified: 2026-09-06
+> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-09-06
 
 ## The API is CTAP2 over USB HID
 
@@ -94,7 +94,7 @@ documented in go-xkms:
 | Registration ceremony | `POST /api/v1/webauthn/registration/begin` · `/finish` | `BeginRegistration` · `FinishRegistration` | same as REST | **MISSING — docs/13** | `FIDO2Service.*` |
 | Authentication ceremony | `POST /api/v1/webauthn/login/begin` · `/finish` | `BeginAuthentication` · `FinishAuthentication` | same as REST | **MISSING — docs/13** | `FIDO2Service.*` |
 
-Detail: [`../../../docs/webauthn/api.md`](../../../docs/webauthn/api.md).
+Detail: [`../../../docs/webauthn/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/api.md).
 
 ## Error mapping
 

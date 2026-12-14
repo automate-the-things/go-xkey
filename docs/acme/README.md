@@ -1,7 +1,7 @@
 # ACME Client Namespace
 
-> **Status: COMPLETE** · Feature: `acme` · Module: `go-xkms/xkey` · Built: `account`, `endorse`, `enroll`, `renew`, `revoke` in the CLI and in the GUI service and view
-> Scope: the `xkey acme` namespace; the ACME client itself is [acme-issuance](../../../docs/acme-issuance/).
+> **Status: COMPLETE** · Feature: `acme` · Module: `go-xkey` · Built: `account`, `endorse`, `enroll`, `renew`, `revoke` in the CLI and in the GUI service and view
+> Scope: the `xkey acme` namespace; the ACME client itself is [acme-issuance](https://github.com/automate-the-things/go-xkms/tree/main/docs/acme-issuance/).
 
 ## Purpose
 
@@ -66,4 +66,4 @@ dialog), revoke and renew; it handles paths only, never key material. GUI
 `EndorseDevice` run on the GUI's shared `TPMAccessor` (wired in
 `xkey/pkg/gui/app.go` through `NewACMETPMSource`, which releases the accessor
 and never closes the TPM), and the view's Device enrollment card calls them.
-See the `acme` row in [docs/SPEC.md](../../../docs/SPEC.md#xkey).
+See the `acme` row in [docs/SPEC.md](https://github.com/automate-the-things/go-xkms/blob/main/docs/SPEC.md#xkey).

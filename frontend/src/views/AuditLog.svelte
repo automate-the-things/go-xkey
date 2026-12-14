@@ -159,7 +159,7 @@
         <option value="failure">Failure</option>
       </select>
     </div>
-    <div class="toolbar-spacer" />
+    <div class="toolbar-spacer"></div>
     <Button variant="outline" size="sm" icon={mdiExport} on:click={() => (showExportModal = true)}>
       Export
     </Button>

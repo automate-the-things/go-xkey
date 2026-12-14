@@ -1771,7 +1771,7 @@ func TestTPMService_ImportEKCert_InvalidPEM(t *testing.T) {
 
 func TestTPMService_ImportEKCert_WrongBlockType(t *testing.T) {
 	svc := NewTPMService()
-	err := svc.ImportEKCert("-----BEGIN RSA PRIVATE KEY-----\nYQ==\n-----END RSA PRIVATE KEY-----\n")
+	err := svc.ImportEKCert(string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: []byte("a")})))
 	assert.ErrorIs(t, err, ErrTPMInvalidCert)
 }
 

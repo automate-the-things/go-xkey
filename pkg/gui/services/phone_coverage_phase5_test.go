@@ -32,9 +32,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/events"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/pairing"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/phone"
+	"github.com/automate-the-things/go-xkey/pkg/gui/events"
+	"github.com/automate-the-things/go-xkey/pkg/pairing"
+	"github.com/automate-the-things/go-xkey/pkg/phone"
 )
 
 // p5cSetupHomeWithConfig creates a temp HOME dir, writes a phone.yaml config,
@@ -101,12 +101,12 @@ func p5cGenerateRSATestCert(t *testing.T, cn string, isCA bool) *x509.Certificat
 }
 
 // ===========================================================================
-// ListDevices: YAML parse error fallback path
+// ListDevices: read and parse errors
 // ===========================================================================
 
-// TestP5C_ListDevices_InvalidYAML verifies that ListDevices returns an empty
-// list (not an error) when the config file contains invalid YAML. This covers
-// the s.log.Warn path at line 257.
+// TestP5C_ListDevices_InvalidYAML verifies that ListDevices returns an error
+// and no list when the config file contains invalid YAML: an empty list would
+// tell the GUI that no device is paired.
 func TestP5C_ListDevices_InvalidYAML(t *testing.T) {
 	tmpDir := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(tmpDir, ".xkey"), 0700))
@@ -122,8 +122,25 @@ func TestP5C_ListDevices_InvalidYAML(t *testing.T) {
 
 	svc := NewPhoneService()
 	devices, err := svc.ListDevices()
-	require.NoError(t, err)
-	assert.Empty(t, devices)
+	require.ErrorIs(t, err, ErrPhoneDeviceListUnreadable)
+	assert.Nil(t, devices)
+}
+
+// TestP5C_ListDevices_ReadError verifies that ListDevices returns an error
+// and no list when the config file exists but cannot be read.
+func TestP5C_ListDevices_ReadError(t *testing.T) {
+	tmpDir := t.TempDir()
+	// A directory in the file's place makes the read fail with an error
+	// other than "does not exist".
+	require.NoError(t, os.MkdirAll(filepath.Join(tmpDir, ".xkey", "devices.yaml"), 0700))
+	origHome := os.Getenv("HOME")
+	defer os.Setenv("HOME", origHome)
+	os.Setenv("HOME", tmpDir)
+
+	svc := NewPhoneService()
+	devices, err := svc.ListDevices()
+	require.ErrorIs(t, err, ErrPhoneDeviceListUnreadable)
+	assert.Nil(t, devices)
 }
 
 // TestP5C_ListDevices_ConnectedDeviceMarked verifies that ListDevices correctly

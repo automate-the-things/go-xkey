@@ -19,8 +19,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/automate-the-things/go-xkey/pkg/gui/events"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/events"
 )
 
 // TenantInfo is the frontend-visible tenant metadata.

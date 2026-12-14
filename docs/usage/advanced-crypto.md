@@ -162,7 +162,7 @@ macKey, err := ecdh.DeriveKey(secret, nil, []byte("authentication"), 32)
 ```
 
 For X25519 key agreement, see the
-[x25519-ecdh example](../../../examples/advanced/x25519-ecdh/).
+[x25519-ecdh example](https://github.com/automate-the-things/go-xkms/tree/main/examples/advanced/x25519-ecdh/).
 
 ## Choosing a scheme
 
@@ -177,6 +177,6 @@ For X25519 key agreement, see the
 
 ## See Also
 
-- [ECIES examples](../../../examples/advanced/ecies/README.md): basic use, and use with a backend-held key
-- [Crypto backends](../../../docs/crypto-backends/user.md)
+- [ECIES examples](https://github.com/automate-the-things/go-xkms/blob/main/examples/advanced/ecies/README.md): basic use, and use with a backend-held key
+- [Crypto backends](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/user.md)
 - [Key import and export](key-import-export.md)

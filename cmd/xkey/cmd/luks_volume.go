@@ -13,7 +13,7 @@
 
 package cmd
 
-import "github.com/jeremyhahn/go-xkms/xkey/pkg/luks"
+import "github.com/automate-the-things/go-xkey/pkg/luks"
 
 // luksVolume is the *luks.Volume behaviour the luks2 commands (seal, unseal,
 // lock, migrate, import-data) drive: the container file, its mount and

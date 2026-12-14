@@ -1,6 +1,6 @@
 # Network Agent — API
 
-> **Status: NORMATIVE** · Feature: `agent` · Module: `go-xkms/xkey` · Last verified: 2026-09-23
+> **Status: NORMATIVE** · Feature: `agent` · Module: `go-xkey` · Last verified: 2026-09-23
 
 No REST/gRPC/MCP transport surface of its own. This feature is reachable
 through two façades that both call the same service layer

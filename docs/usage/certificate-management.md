@@ -180,6 +180,6 @@ These sentinels are in `pkg/storage/hardware/errors.go`:
 ## See Also
 
 - [`xkmsctl cert`](cli/cert.md)
-- [PKCS#11 backend](../../../docs/pkcs11-backend/user.md)
-- [TPM 2.0](../../../docs/tpm2/user.md)
+- [PKCS#11 backend](https://github.com/automate-the-things/go-xkms/blob/main/docs/pkcs11-backend/user.md)
+- [TPM 2.0](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm2/user.md)
 - [Key import and export](key-import-export.md)

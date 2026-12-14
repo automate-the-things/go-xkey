@@ -21,7 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/notify"
+	"github.com/automate-the-things/go-xkey/pkg/notify"
 )
 
 // sudoRunuserBin is the runuser(1) binary (util-linux) used to run desktop

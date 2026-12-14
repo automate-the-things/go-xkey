@@ -1,5 +1,5 @@
 import { writable } from 'svelte/store';
-import { pairingState, updateDeviceAttestation, updateDeviceConnection } from './pairing';
+import { pairingState, updateDeviceAttestation, updateDeviceConnection, upsertDevice, removeExtensionDevices } from './pairing';
 import type { DeviceAttestation } from './pairing';
 import { addKey, removeKey } from './keys';
 import { addBridgeAuthentication, setBridgeStatus, setCredentials } from './fido2';
@@ -152,7 +152,7 @@ export async function setupEventListeners(): Promise<void> {
 
     // Update the phone store with attestation data if provided
     if (payload.attestation && payload.address) {
-      updateDeviceAttestation(payload.address, payload.attestation);
+      updateDeviceAttestation({ type: 'phone', address: payload.address }, payload.attestation);
     }
   });
 
@@ -280,11 +280,27 @@ export async function setupEventListeners(): Promise<void> {
   on('extension:paired', (data) => {
     const payload = data as { payload?: { origin?: string } } & { origin?: string };
     const origin = payload.payload?.origin || payload.origin || '';
+    // One record per origin: pairing the same extension again replaces it.
+    upsertDevice({
+      name: `Extension (${origin || 'unknown'})`,
+      address: origin || 'extension',
+      paired: new Date().toISOString(),
+      securityLevel: 'browser',
+      attestationStatus: 'paired',
+      lastAttestation: null,
+      isDefault: false,
+      isBackend: false,
+      attestation: null,
+      policy: null,
+      type: 'extension',
+    });
     extensionPairingChanged.update((n) => n + 1);
     addNotification('success', `Extension paired: ${origin}`);
   });
 
-  on('extension:unpaired', () => {
+  on('extension:unpaired', (data) => {
+    const payload = (data ?? {}) as { payload?: { origin?: string } } & { origin?: string };
+    removeExtensionDevices(payload.payload?.origin || payload.origin || '');
     extensionPairingChanged.update((n) => n + 1);
     addNotification('info', 'Extension unpaired');
   });

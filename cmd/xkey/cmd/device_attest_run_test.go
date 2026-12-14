@@ -20,16 +20,19 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/phone"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/attestation/android"
 	"github.com/jeremyhahn/go-xkms/sdk/go/attestation/appraisal/appraisaltest"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/phone"
 )
 
 // runAttestWithPhone pairs a device, answers local.attestKey through the
@@ -144,6 +147,7 @@ func TestRunDeviceAttest_NoVerifyPrintsTheChain(t *testing.T) {
 // root in the local trust store, is reported as FAILED and returns
 // ErrDeviceAttestVerifyFailed.
 func TestRunDeviceAttest_UntrustedChainFailsVerification(t *testing.T) {
+	useEmptyStatusList(t)
 	transport := attestResultTransport(&pairingproto.LocalAttestKeyResult{
 		CertificateChain: [][]byte{generateTestCertDER(t, x509.ECDSA)},
 	})
@@ -152,6 +156,26 @@ func TestRunDeviceAttest_UntrustedChainFailsVerification(t *testing.T) {
 	require.ErrorIs(t, err, ErrDeviceAttestVerifyFailed)
 	assert.Contains(t, out, "Chain Status:        FAILED")
 	assert.NotContains(t, out, "VERIFIED")
+}
+
+// TestRunDeviceAttest_UnreadableStatusListFailsClosed pins ruling 180: a
+// configured status list that cannot be read refuses verification before any
+// chain verdict is printed.
+func TestRunDeviceAttest_UnreadableStatusListFailsClosed(t *testing.T) {
+	cfg := xkeyconfig.DefaultConfig()
+	cfg.Phone.AttestationStatusFile = filepath.Join(t.TempDir(), "absent.json")
+	previous := loadedConfig
+	loadedConfig = cfg
+	t.Cleanup(func() { loadedConfig = previous })
+	transport := attestResultTransport(&pairingproto.LocalAttestKeyResult{
+		CertificateChain: [][]byte{generateTestCertDER(t, x509.ECDSA)},
+	})
+
+	out, err := runAttestWithPhone(t, transport, false)
+
+	require.ErrorIs(t, err, ErrDeviceAttestVerifyFailed)
+	require.ErrorIs(t, err, xkms.ErrAndroidStatusListUnavailable)
+	assert.NotContains(t, out, "Chain Status:")
 }
 
 // echoNonceTransport answers local.attestKey with chain and echoes the
@@ -177,6 +201,7 @@ func (e *echoNonceTransport) SendRequest(ctx context.Context, req *pairingproto.
 // it live.
 func TestRunDeviceAttest_ReplayedChainWithEchoedNonceIsRefused(t *testing.T) {
 	isolatedBackupHome(t)
+	useEmptyStatusList(t)
 	configureTrustStorePath(t)
 	pairTestDevice(t, "Test Phone")
 

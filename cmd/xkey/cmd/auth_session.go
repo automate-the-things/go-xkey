@@ -21,9 +21,9 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/automate-the-things/go-xkey/pkg/serverregistry"
+	"github.com/automate-the-things/go-xkey/pkg/tokenstore"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/serverregistry"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/tokenstore"
 	"github.com/spf13/cobra"
 )
 

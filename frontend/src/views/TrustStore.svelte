@@ -381,7 +381,7 @@
     {#if certCount > 0}
       <span class="cert-count-badge">{certCount}</span>
     {/if}
-    <div class="toolbar-spacer" />
+    <div class="toolbar-spacer"></div>
     <Button variant="outline" size="sm" icon={mdiRefresh} on:click={loadData}>Refresh</Button>
     <Button variant="primary" icon={mdiImport} data-testid="truststore-import-btn" on:click={() => { importPemData = ''; importTab = 'paste'; resetTruststrapForm(); showImportDialog = true; }}>
       Import

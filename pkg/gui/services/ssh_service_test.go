@@ -19,12 +19,12 @@ import (
 	"log/slog"
 	"testing"
 
+	"github.com/automate-the-things/go-xkey/pkg/audit"
+	"github.com/automate-the-things/go-xkey/pkg/backendregistry"
 	"github.com/jeremyhahn/go-xkms/sdk/go/backend/software"
 	sshclient "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 	"github.com/jeremyhahn/go-xkms/sdk/go/storage"
 	"github.com/jeremyhahn/go-xkms/sdk/go/types"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/audit"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/backendregistry"
 )
 
 // newTestSSHService builds an SSHService backed by an embedded SSH client over

@@ -34,12 +34,12 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 
+	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
+	oidcaws "github.com/automate-the-things/go-xkey/pkg/oidc/aws"
+	"github.com/automate-the-things/go-xkey/pkg/oidc/handlers"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
 	"github.com/jeremyhahn/go-xkms/sdk/go/oidc"
 	"github.com/jeremyhahn/go-xkms/sdk/go/urlsafety"
-	xkeyconfig "github.com/jeremyhahn/go-xkms/xkey/pkg/config"
-	oidcaws "github.com/jeremyhahn/go-xkms/xkey/pkg/oidc/aws"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/oidc/handlers"
 	"github.com/pkg/browser"
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )

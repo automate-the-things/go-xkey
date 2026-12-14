@@ -1,7 +1,7 @@
 # Initialization Guide
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> First-run walkthrough for xkmsd and xkmsctl; superseded by [xkmsd-configuration](../../../docs/xkmsd-configuration/user.md), [pin-management](../../../docs/pin-management/user.md) and [seal/](../seal/architecture.md). Where they disagree, the feature folders win.
+> First-run walkthrough for xkmsd and xkmsctl; superseded by [xkmsd-configuration](https://github.com/automate-the-things/go-xkms/blob/main/docs/xkmsd-configuration/user.md), [pin-management](https://github.com/automate-the-things/go-xkms/blob/main/docs/pin-management/user.md) and [seal/](../seal/architecture.md). Where they disagree, the feature folders win.
 
 After installing go-xkms, these steps bring the system to a fully operational state. The process covers barrier initialization for at-rest encryption, PIN setup for access control, backend configuration, and verifying the system is ready.
 
@@ -43,7 +43,7 @@ pin:
   lockout_duration: 5m
 ```
 
-`barrier.strategy` takes `none`, `passphrase`, `shamir`, `tpm2`, `pkcs11`, `awskms`, `gcpkms`, `azurekv` or `vault`; empty means `passphrase` (`BarrierConfig`, `pkg/config/config.go:160`). `pin` has only `enabled`, `strategy`, `max_attempts` and `lockout_duration` (`PINConfig`, `config.go:261`); `pin.strategy` is `auto` (the default), `software` or `tpm2` (`pkg/server/pin_manager.go:32-37`). The full key reference is [xkmsd-configuration/engineering.md](../../../docs/xkmsd-configuration/engineering.md).
+`barrier.strategy` takes `none`, `passphrase`, `shamir`, `tpm2`, `pkcs11`, `awskms`, `gcpkms`, `azurekv` or `vault`; empty means `passphrase` (`BarrierConfig`, `pkg/config/config.go:160`). `pin` has only `enabled`, `strategy`, `max_attempts` and `lockout_duration` (`PINConfig`, `config.go:261`); `pin.strategy` is `auto` (the default), `software` or `tpm2` (`pkg/server/pin_manager.go:32-37`). The full key reference is [xkmsd-configuration/engineering.md](https://github.com/automate-the-things/go-xkms/blob/main/docs/xkmsd-configuration/engineering.md).
 
 ## Step 2: Initialize the Barrier
 
@@ -142,7 +142,7 @@ auth:
   enable_rbac: true
 ```
 
-See [Authentication Configuration](../../../docs/xkmsd-configuration/engineering.md#authentication-and-client-certificate-settings) for the full reference, including composite authentication (mTLS + JWT), PKCS#11 token-backed client certificates, and RBAC role mapping.
+See [Authentication Configuration](https://github.com/automate-the-things/go-xkms/blob/main/docs/xkmsd-configuration/engineering.md#authentication-and-client-certificate-settings) for the full reference, including composite authentication (mTLS + JWT), PKCS#11 token-backed client certificates, and RBAC role mapping.
 
 ## Daily Operations
 
@@ -162,6 +162,6 @@ The server unseals the barrier on each restart through the configured seal strat
 - [PIN Commands](cli/pin.md) -- Full PIN CLI reference
 - [Barrier Architecture](../seal/architecture.md) -- Encryption design and threat model
 - [Configuration Reference](../configuration/README.md) -- Complete configuration options
-- [Authentication Configuration](../../../docs/xkmsd-configuration/engineering.md#authentication-and-client-certificate-settings) -- mTLS, JWT, and composite authentication
+- [Authentication Configuration](https://github.com/automate-the-things/go-xkms/blob/main/docs/xkmsd-configuration/engineering.md#authentication-and-client-certificate-settings) -- mTLS, JWT, and composite authentication
 - [Getting Started (Backend Selection)](getting-started.md) -- Backend comparison and Go API examples
 - [Bootstrap Commands](cli/bootstrap.md) -- Secure CA bundle bootstrap for new nodes

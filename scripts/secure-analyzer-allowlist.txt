@@ -1,0 +1,93 @@
+# Copied from automate-the-things/go-xkms scripts/secure-analyzer-allowlist.txt
+# secure-analyzer allowlist (go-xkms#549, re-keyed by go-xkms#607)
+#
+# go-xkey carries no entry: go-xkms's two entries name pkg/ssh/keys, a go-xkms
+# path, and none named an xkey path. The rules and the key scheme below are
+# go-xkms's, unchanged.
+#
+# Every non-comment line is one exempted finding, in the form:
+#
+#   <repo-relative path><TAB><rule><TAB><symbol><TAB><reason>
+#
+# scripts/secure-analyzer.sh matches a diagnostic's path + rule + symbol
+# against the first three fields, VERBATIM -- not a glob, not a package, an
+# exact triple. <rule> is 1, 2 or 3, matching pkg/secure/analyzer's three
+# rules. <symbol> is:
+#
+#   rule 1 -- the forbidden import path (always "github.com/awnumar/memguard";
+#             go-qrdb's analyzer bans exactly one import).
+#   rule 2 -- the call expression's own source text, e.g.
+#             "ssh.ParsePrivateKey(pem)".
+#   rule 3 -- "<Struct>.<Field>", e.g. "PKCS11Config.PIN".
+#
+# rule 1's symbol is read straight out of the diagnostic message (the
+# message quotes the constant it banned); rule 2 and rule 3's are not --
+# rule 2's message is the identical fixed string for every call site, and
+# rule 3's never names the struct -- so both are read back out of the
+# source at the diagnostic's own file:line:col by
+# scripts/secure-analyzer-symbol, a go/ast-based helper built alongside the
+# analyzer itself.
+#
+# THIS IS THE SECOND KEY SCHEME. The first (go-xkms#549) keyed on
+# <path>:<line>, and an edit anywhere above an exempted line silently
+# invalidated the entry by shifting the line number -- with no signal
+# beyond a red Lint job on main days later. It broke twice within a week
+# (fido2.go 208->207 after go-xkms#181, mock_extended.go after go-xkms#154)
+# before go-xkms#607 replaced it with this one. A symbol survives everything
+# that does not touch the finding itself: reformatting, adding code above
+# it, renaming the file's OTHER fields. It stops matching only when the
+# finding's own shape changes -- the call is rewritten, the field is
+# renamed, the struct is renamed, or the field is fixed -- which is exactly
+# when the exemption SHOULD stop matching.
+#
+# One consequence of keying on the call expression's source text rather
+# than its line: multiple call sites in the same file that are textually
+# identical (same receiver, same arguments) collapse onto the same key.
+# pkg/ssh/keys/signer.go below once had three call sites under one entry; the
+# sites now share one helper (parseSealedPEM), so the entry names a single
+# call. A file whose sites differ in any way (different variable, different
+# argument) still gets one entry per distinct call text.
+#
+# This file is not a baseline. Rule 1 (raw memguard import) is absolute
+# everywhere, with no exemption. Rule 2 (ssh.ParsePrivateKey) is absolute
+# everywhere except the one class below; nothing here is a general
+# suppression of it, and a new violation of any other shape fails the gate
+# the same as it would with an empty file.
+#
+# One exemption class:
+#
+# 1. rule-2 narrowing filed on go-qrdb (rule 2) -- pkg/ssh/keys already
+#    parses only *secure.Buffer/*secure.Secret-backed bytes at every one of
+#    these sites (see pkg/ssh/keys/parse.go's ParsePEM and signer.go's
+#    enclaveSigner). ssh.ParsePrivateKey is called first ONLY to distinguish
+#    an unencrypted key from *ssh.PassphraseMissingError, because
+#    ssh.ParsePrivateKeyWithPassphrase cannot parse an unencrypted key at
+#    all -- there is no other way to support both key kinds through one
+#    entry point. The rule's own diagnostic asks for
+#    "ParsePrivateKeyWithPassphrase on *secure.Buffer-backed bytes", and the
+#    second half already holds at every site below; the narrowing needed is
+#    upstream, in the rule's detection, not in this package.
+#
+# A second class -- pre-existing rule-3 findings -- is listed at the bottom.
+# These are NOT rule-2 exemptions and none of the reasoning above applies
+# to them; see that section's own header.
+
+# --- rule-2 narrowing filed on go-qrdb: already Buffer/Secret-backed -------
+
+# --- Pre-existing rule-3 findings (holder fields typed string/[]byte) ------
+#
+# NOT a rule-2 exemption class, and none of the reasoning at the top
+# of this file applies here. Every entry below predates this gate: the field
+# was already string/[]byte before secure-analyzer was wired in, wiring the
+# gate did not introduce any of them, and each one's fix is
+# *secure.Secret/*secure.Buffer -- an API change to an exported (or, for the
+# unexported few, still call-site-bound) struct field, reaching every
+# construction site across the owning package and, for several, across
+# module boundaries (config loaders, CLI flag plumbing, mock test doubles).
+# That is real work this repository owes, scoped per struct rather than
+# guessed at in the change that only wires the gate, and is being reported
+# to the repository owner for triage rather than converted here without
+# review, per go-xkms#549 item 4 ("Rule-3 findings outside the four clauses
+# are real work"). Removing an entry as its struct is converted is expected;
+# adding a new one for a field this gate has never seen is not -- that is a
+# new violation, not a pre-existing one, and must be fixed or scoped instead.

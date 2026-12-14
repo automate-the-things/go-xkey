@@ -23,9 +23,9 @@ import (
 	"strings"
 	"time"
 
+	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
-	xkeyconfig "github.com/jeremyhahn/go-xkms/xkey/pkg/config"
 	"github.com/spf13/cobra"
 )
 

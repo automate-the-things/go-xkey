@@ -23,12 +23,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	xkeyconfig "github.com/jeremyhahn/go-xkms/xkey/pkg/config"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/services"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/oath"
+	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/gui/services"
+	"github.com/automate-the-things/go-xkey/pkg/oath"
 )
-
-const multiBackendTestSecret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
 
 var totpLine = regexp.MustCompile(`^\d{6}  \(expires in \d+s\)\n$`)
 
@@ -54,7 +52,7 @@ func addOATHCredential(t *testing.T, name, backend string) (string, error) {
 	// SHA-256, not the SHA-1 default: crypto/hmac refuses SHA-1 under
 	// GODEBUG=fips140=only, and these tests are about backend routing.
 	require.NoError(t, setFlagForTest(t, cmd.Flags(), "algorithm", oath.AlgorithmSHA256))
-	t.Setenv("XKEY_OATH_SECRET", multiBackendTestSecret)
+	t.Setenv("XKEY_OATH_SECRET", rfc4226Secret())
 	err := runOATHAdd(cmd, nil)
 	return out.String(), err
 }
@@ -129,7 +127,7 @@ func TestOATH864_BarrierMode_RoundTripTwoBackends(t *testing.T) {
 	_, err := addOATHCredential(t, "VPN", "token1")
 	require.NoError(t, err)
 	raw := readStorageEntry(t, dataDir, "oath@token1/vpn.json")
-	assert.NotContains(t, string(raw), multiBackendTestSecret, "the barrier must hold only ciphertext")
+	assert.NotContains(t, string(raw), rfc4226Secret(), "the barrier must hold only ciphertext")
 	removeOATHCredential(t, "VPN")
 
 	roundTripTwoBackends(t)
@@ -159,7 +157,7 @@ func TestOATH864_ExistingDefaultBackendCredential(t *testing.T) {
 	// no BackendID.
 	legacy, err := oath.NewFileStore(filepath.Join(backupTestDataDir(home), oathStoreFilename))
 	require.NoError(t, err)
-	cred, err := oath.NewCredentialFromManualEntry("Legacy", "", multiBackendTestSecret)
+	cred, err := oath.NewCredentialFromManualEntry("Legacy", "", rfc4226Secret())
 	require.NoError(t, err)
 	require.Empty(t, cred.BackendID)
 	cred.Algorithm = oath.AlgorithmSHA256

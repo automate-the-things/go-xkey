@@ -16,8 +16,8 @@ package cmd
 import (
 	"testing"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/luks"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/xhome"
+	"github.com/automate-the-things/go-xkey/pkg/luks"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )

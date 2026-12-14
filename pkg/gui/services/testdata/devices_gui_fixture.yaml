@@ -2,7 +2,7 @@ devices:
     - name: Pixel 9 Pro Fold
       address: AA:BB:CC:DD:EE:01
       noise_public_key: cGhvbmUtcHVibGljLWtleS1iYXNlNjQ=
-      local_noise_private_key: bG9jYWwtcHJpdmF0ZS1rZXktYmFzZTY0
+      local_noise_private_key: AAAAAAAAAAAAAAAAAAAAAAAA
       paired_at: 2026-03-15T10:30:00Z
       last_device_attestation_time: 2026-03-15T10:31:05Z
       security_level: strongbox
@@ -30,7 +30,7 @@ devices:
     - name: Legacy Phone
       address: 11:22:33:44:55:66
       noise_public_key: bGVnYWN5LXB1YmxpYy1rZXk=
-      local_noise_private_key: bGVnYWN5LXByaXZhdGUta2V5
+      local_noise_private_key: AQEBAQEBAQEBAQEBAQEBAQEB
       paired_at: 2026-03-15T10:30:00Z
 default_device: Pixel 9 Pro Fold
 attestation_policy:

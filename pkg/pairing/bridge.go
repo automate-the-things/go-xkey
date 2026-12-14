@@ -23,12 +23,12 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/automate-the-things/go-xkey/pkg/audit"
+	"github.com/automate-the-things/go-xkey/pkg/oath"
+	xkeysync "github.com/automate-the-things/go-xkey/pkg/sync"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/audit"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/oath"
-	xkeysync "github.com/jeremyhahn/go-xkms/xkey/pkg/sync"
 )
 
 // DefaultBridgeRequestTimeout is the default timeout for individual xkmsd requests.

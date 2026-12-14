@@ -1,6 +1,6 @@
 # Platform Trust — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkms/xkey` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-09-29
 
 ## Exported surface
 
@@ -65,7 +65,7 @@ so the two verbs can never drift on flag names or defaults.
 `--method` takes the same mode names as the dispatch library, which is the point:
 `Mode` values there are pinned to the CLI verb and SDK accessor names so the
 three cannot drift
-([`../../../docs/trust-bootstrap/engineering.md`](../../../docs/trust-bootstrap/engineering.md)).
+([`../../../docs/trust-bootstrap/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/engineering.md)).
 
 ## Invariants
 

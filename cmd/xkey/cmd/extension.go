@@ -26,8 +26,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/nativemsg"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/xhome"
+	"github.com/automate-the-things/go-xkey/pkg/nativemsg"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
 
 // Extension command errors.

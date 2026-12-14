@@ -19,9 +19,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/automate-the-things/go-xkey/pkg/audit"
+	"github.com/automate-the-things/go-xkey/pkg/backendregistry"
 	sshclient "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/audit"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/backendregistry"
 )
 
 // sshDefaultScope / sshDefaultOwner are the fixed identity the desktop GUI

@@ -20,8 +20,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/automate-the-things/go-xkey/pkg/backup"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/backup"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

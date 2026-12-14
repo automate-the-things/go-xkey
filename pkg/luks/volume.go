@@ -32,7 +32,7 @@ import (
 
 	sdkluks "github.com/jeremyhahn/go-xkms/sdk/go/luks"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/xhome"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
 
 // volumeExecutor is the shared, production LUKS Executor every Volume

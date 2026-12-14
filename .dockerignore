@@ -1,0 +1,7 @@
+# The module-fetch credentials `make stage-gomodauth` writes reach a build
+# only as the BuildKit secret gomodauth, never as build context.
+build/docker/devcontainer/gomodauth.env
+build/bin/
+build/coverage/
+frontend/node_modules/
+extension/node_modules/

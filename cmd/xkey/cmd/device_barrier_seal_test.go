@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/pairing"
+	"github.com/automate-the-things/go-xkey/pkg/pairing"
 )
 
 // errSealTestEncrypt is the failure sealTestBarrier returns when told to.

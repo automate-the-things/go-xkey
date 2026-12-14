@@ -22,7 +22,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/config"
 )
 
 // This file makes reaching the developer's real configuration a compile-and-run

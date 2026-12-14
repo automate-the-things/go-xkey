@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/services"
+	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 )
 
 // TestApp_InitializeSSHServices_UnopenableStoreDisablesSSH verifies that an

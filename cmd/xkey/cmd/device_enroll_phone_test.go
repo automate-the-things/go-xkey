@@ -30,8 +30,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/pairing"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -39,7 +39,7 @@ import (
 // The captured emulator chain, shared with the attestation package's tests so
 // the CLI is exercised against bytes a real device produced.
 const (
-	enrollFixtureChain  = "../../../../pkg/attestation/android/testdata/android_emulator_chain.txt"
+	enrollFixtureChain  = "../../../pkg/attestation/testdata/android_emulator_chain.txt"
 	enrollFixtureNonce  = "xkey-fixture-challenge"
 	enrollFixturePkg    = "com.automatethethings.xkey.debug"
 	enrollFixtureSigner = "471812d11ee2279da7a6957997c7b66a2d1fd8ccbba106f5fbf9c4c024a30aba"

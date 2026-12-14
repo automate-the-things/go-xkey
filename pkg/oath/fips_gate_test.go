@@ -398,8 +398,9 @@ func strictFIPSChild(t *testing.T) {
 	}
 }
 
-// longFIPSSecret is 20 bytes decoded, the RFC 4226 recommended length.
-const longFIPSSecret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+// longFIPSSecret is 20 bytes decoded, the RFC 4226 recommended length: the
+// RFC 4226 test secret.
+var longFIPSSecret = rfcTestSecret
 
 // Enrolment is refused through a STORE, not just through Validate.
 //

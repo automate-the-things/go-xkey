@@ -30,8 +30,8 @@ import (
 	"github.com/stretchr/testify/require"
 	gossh "golang.org/x/crypto/ssh"
 
+	"github.com/automate-the-things/go-xkey/pkg/tokenstore"
 	sshsdk "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/tokenstore"
 )
 
 // sshTestCmd builds a detached cobra command carrying the union of every

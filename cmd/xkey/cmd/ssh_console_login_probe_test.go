@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/tokenstore"
+	"github.com/automate-the-things/go-xkey/pkg/tokenstore"
 )
 
 // stalledTLSListener accepts connections and never answers, so a TLS

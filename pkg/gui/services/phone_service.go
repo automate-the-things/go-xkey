@@ -36,27 +36,30 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/automate-the-things/go-xkey/internal/lifecycle"
+	xkeyAttestation "github.com/automate-the-things/go-xkey/pkg/attestation"
+	"github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/gui/events"
+	"github.com/automate-the-things/go-xkey/pkg/pairing"
+	"github.com/automate-the-things/go-xkey/pkg/phone"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
-	"github.com/jeremyhahn/go-xkms/xkey/internal/lifecycle"
-	xkeyAttestation "github.com/jeremyhahn/go-xkms/xkey/pkg/attestation"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/config"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/events"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/pairing"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/phone"
 )
 
 // Phone service errors.
 var (
 	ErrPhoneNotConnected   = errors.New("phone_service: no device connected")
 	ErrPhoneDeviceNotFound = errors.New("phone_service: device not found")
-	ErrPhoneScanFailed     = errors.New("phone_service: scan failed")
-	ErrPhonePairFailed     = errors.New("phone_service: pairing failed")
-	ErrPhoneAttestFailed   = errors.New("phone_service: attestation failed")
-	ErrPhoneInvalidTimeout = errors.New("phone_service: invalid timeout value")
-	ErrPhoneBLEUnavailable = errors.New("phone_service: bluetooth unavailable - ensure bluetooth is enabled")
-	ErrPhoneAlreadyPaired  = errors.New("phone_service: device already paired")
+	// ErrPhoneDeviceListUnreadable is returned when the paired device file
+	// exists but cannot be read or parsed.
+	ErrPhoneDeviceListUnreadable = errors.New("phone_service: paired device list could not be read")
+	ErrPhoneScanFailed           = errors.New("phone_service: scan failed")
+	ErrPhonePairFailed           = errors.New("phone_service: pairing failed")
+	ErrPhoneAttestFailed         = errors.New("phone_service: attestation failed")
+	ErrPhoneInvalidTimeout       = errors.New("phone_service: invalid timeout value")
+	ErrPhoneBLEUnavailable       = errors.New("phone_service: bluetooth unavailable - ensure bluetooth is enabled")
+	ErrPhoneAlreadyPaired        = errors.New("phone_service: device already paired")
 	// ErrPhoneShutdownIncomplete reports that a teardown finished without
 	// confirming every in-flight operation had released the connection, so
 	// the protected static key was retained rather than destroyed. The
@@ -556,7 +559,9 @@ func (s *PhoneService) ConnectedDeviceName() string {
 	return name
 }
 
-// ListDevices returns all paired devices from the shared config file.
+// ListDevices returns all paired devices from the shared config file. A
+// missing file means no device is paired; a file that cannot be read or
+// parsed is an error, so the caller never mistakes it for an empty list.
 func (s *PhoneService) ListDevices() ([]PairedDevice, error) {
 	cfg, err := s.loadConfig()
 	if err != nil {
@@ -564,7 +569,7 @@ func (s *PhoneService) ListDevices() ([]PairedDevice, error) {
 			return []PairedDevice{}, nil
 		}
 		s.log.Warn("failed to load phone config", "error", err)
-		return []PairedDevice{}, nil
+		return nil, &SentinelCauseError{Sentinel: ErrPhoneDeviceListUnreadable, Cause: err}
 	}
 
 	isConnected := s.connState.connected.Load()
@@ -2295,7 +2300,16 @@ func (s *PhoneService) loadAttestationTrust() (*xkms.AndroidDeviceTrust, error) 
 	if err != nil {
 		return nil, err
 	}
-	return xkeyAttestation.LoadTrust(s.trustStore, apps)
+
+	unified, err := config.Load()
+	if err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrPhoneAttestFailed, Cause: err}
+	}
+	revocation, err := xkeyAttestation.RevocationSource(unified.Phone)
+	if err != nil {
+		return nil, err
+	}
+	return xkeyAttestation.LoadTrust(s.trustStore, apps, revocation)
 }
 
 // ResolvedApplicationPolicy returns the attested-application allow-list a

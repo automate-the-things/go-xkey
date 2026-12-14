@@ -1,6 +1,6 @@
 # FIDO2 Daemon and GUI Device Host — Architecture
 
-> **Status: NORMATIVE** · Feature: `fido2` · Module: `go-xkms/xkey` · Last verified: 2026-09-27
+> **Status: NORMATIVE** · Feature: `fido2` · Module: `go-xkey` · Last verified: 2026-09-27
 
 ## Boundary with `virtual-authenticator`
 
@@ -153,4 +153,4 @@ ceremony) — see the presence-handler invariant in
   `FIDO2Service.StartPhoneBridge` and `--backend phone` is
   [`phone-hsm`](../phone-hsm/architecture.md).
 - **It is not the relying party.** Verification is
-  [`go-xkms/pkg/webauthn`](../../../docs/webauthn/architecture.md).
+  [`go-xkms/pkg/webauthn`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/architecture.md).

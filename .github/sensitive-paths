@@ -1,0 +1,7 @@
+# go-xkey: key, secret and credential packages the stems may miss. Seeded
+# from the handbook's go-xkms seed: its xkey/ entries, re-rooted.
+^pkg/secretservice/
+^pkg/oath/
+^pkg/ccid/
+^pkg/pwimport/
+^pkg/staticpw/

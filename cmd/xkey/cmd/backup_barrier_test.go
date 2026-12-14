@@ -28,7 +28,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/oath"
+	"github.com/automate-the-things/go-xkey/pkg/oath"
 )
 
 func TestBackupLifecycle_BarrierBackedOATHStore(t *testing.T) {
@@ -42,7 +42,7 @@ func TestBackupLifecycle_BarrierBackedOATHStore(t *testing.T) {
 	addCmd, _ := newDetachedOATHCmd(t, oathAddCmd)
 	require.NoError(t, setFlagForTest(t, addCmd.Flags(), "name", "BarrierOATH"))
 	require.NoError(t, setFlagForTest(t, addCmd.Flags(), "algorithm", "SHA256"))
-	t.Setenv("XKEY_OATH_SECRET", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")
+	t.Setenv("XKEY_OATH_SECRET", rfc4226Secret())
 	require.NoError(t, setFlagForTest(t, addCmd.Flags(), "issuer", "Example"))
 	t.Setenv("XKEY_BARRIER_PASSWORD", barrierPassword)
 	require.NoError(t, runOATHAdd(addCmd, nil))
@@ -74,7 +74,7 @@ func TestBackupLifecycle_BarrierBackedOATHStore(t *testing.T) {
 	// The sealed backup file must never carry the plaintext secret.
 	raw, err := os.ReadFile(output)
 	require.NoError(t, err)
-	assert.NotContains(t, string(raw), "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")
+	assert.NotContains(t, string(raw), rfc4226Secret())
 	assert.NotContains(t, string(raw), "BarrierOATH")
 
 	// Restore into a second, barrier-free home.
@@ -95,7 +95,7 @@ func TestBackupLifecycle_BarrierBackedOATHStore(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, creds, 1)
 	assert.Equal(t, "BarrierOATH", creds[0].Name)
-	assert.Equal(t, "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", secretText(creds[0]))
+	assert.Equal(t, rfc4226Secret(), secretText(creds[0]))
 }
 
 func TestResolveOATHBackupStore_BarrierInitialized_UsesBackendStore(t *testing.T) {
@@ -119,10 +119,10 @@ func TestResolveOATHBackupStore_BarrierInitialized_UsesBackendStore(t *testing.T
 		Algorithm: oath.AlgorithmSHA256,
 		Digits:    6,
 		Period:    30,
-	}, "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")))
+	}, rfc4226Secret())))
 
 	raw := readStorageEntry(t, dataDir, "oath/resolve-test.json")
-	assert.NotContains(t, string(raw), "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")
+	assert.NotContains(t, string(raw), rfc4226Secret())
 }
 
 func TestResolveOATHBackupStore_ExplicitPathBypassesBarrier(t *testing.T) {
@@ -150,11 +150,11 @@ func TestResolveOATHBackupStore_ExplicitPathBypassesBarrier(t *testing.T) {
 		Algorithm: oath.AlgorithmSHA256,
 		Digits:    6,
 		Period:    30,
-	}, "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")))
+	}, rfc4226Secret())))
 
 	raw, err := os.ReadFile(explicitPath)
 	require.NoError(t, err)
-	assert.Contains(t, string(raw), "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+	assert.Contains(t, string(raw), rfc4226Secret(),
 		"the plain file store must hold the secret in the historical format")
 }
 

@@ -12,9 +12,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/oath"
+	"github.com/automate-the-things/go-xkey/pkg/oidc/aws"
 	"github.com/jeremyhahn/go-xkms/sdk/go/oidc"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/oath"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/oidc/aws"
 )
 
 // awsLoginHarness runs the real aws.Login flow against a local token

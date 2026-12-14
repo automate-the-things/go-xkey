@@ -1,6 +1,6 @@
 # Setup Wizard — Architecture
 
-> **Status: NORMATIVE** · Feature: `setup-wizard` · Module: `go-xkms/xkey` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `setup-wizard` · Module: `go-xkey` · Last verified: 2026-09-29
 
 ## The problem
 
@@ -67,7 +67,7 @@ is sealed under the built-in `platform` policy. When the TPM owner hierarchy
 was given the SO PIN as its password, the SO PIN authorizes the policy's NV
 index. A failure is a warning: setup completes and the barrier needs its
 password on restart. See [../seal/](../seal/architecture.md) and
-[docs/tpm-policies](../../../docs/tpm-policies/architecture.md).
+[docs/tpm-policies](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm-policies/architecture.md).
 
 ## Credential placement
 

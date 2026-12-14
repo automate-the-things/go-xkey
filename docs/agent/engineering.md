@@ -1,6 +1,6 @@
 # Network Agent — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `agent` · Module: `go-xkms/xkey` · Last verified: 2026-09-28
+> **Status: NORMATIVE** · Feature: `agent` · Module: `go-xkey` · Last verified: 2026-09-28
 
 ## Exported surface
 

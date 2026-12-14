@@ -528,7 +528,7 @@
     <Button icon={mdiImport} variant="outline" on:click={openImportDialog}>Import</Button>
     <Button icon={mdiUpload} variant="outline" on:click={openRestoreDialog}>Restore</Button>
     <Button icon={mdiDownload} variant="outline" on:click={openBackupDialog}>Backup</Button>
-    <div class="toolbar-spacer" />
+    <div class="toolbar-spacer"></div>
     <Button icon={mdiPlus} variant="primary" on:click={() => { showAddDialog = true; }}>Add Password</Button>
   </ViewToolbar>
 

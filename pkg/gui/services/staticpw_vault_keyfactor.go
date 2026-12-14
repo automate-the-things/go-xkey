@@ -16,10 +16,10 @@ package services
 import (
 	"context"
 
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/sdk/go/vaulttoken"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/audit"
 )
 
 // This file is the key-factor half of the personal vault: a PIV card's

@@ -25,9 +25,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/automate-the-things/go-xkey/pkg/serverregistry"
+	"github.com/automate-the-things/go-xkey/pkg/tokenstore"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/serverregistry"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/tokenstore"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -335,5 +335,5 @@ func makeTestJWT(t *testing.T) string {
 	t.Helper()
 	// header.payload.signature, all base64url; content does not matter
 	// beyond being valid JSON so jwt.ParseUnverified succeeds.
-	return "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ0ZXN0In0."
+	return testJWT(`{"alg":"none"}`, `{"sub":"test"}`, "")
 }

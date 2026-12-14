@@ -952,31 +952,31 @@
             <h2 class="text-title-medium section-heading">General</h2>
             <div class="setting-row">
               <div class="setting-info">
-                <span class="text-title-small">Start with system</span>
+                <span class="text-title-small" id="setting-start-with-system">Start with system</span>
                 <span class="text-body-small setting-desc">Launch xKey automatically when you log in</span>
               </div>
-              <Toggle bind:checked={startWithSystem} on:change={autoSave} />
+              <Toggle labelledby="setting-start-with-system" bind:checked={startWithSystem} on:change={autoSave} />
             </div>
             <div class="setting-row">
               <div class="setting-info">
-                <span class="text-title-small">Start minimized</span>
+                <span class="text-title-small" id="setting-start-minimized">Start minimized</span>
                 <span class="text-body-small setting-desc">Start in the system tray instead of showing the window</span>
               </div>
-              <Toggle bind:checked={startMinimized} on:change={autoSave} />
+              <Toggle labelledby="setting-start-minimized" bind:checked={startMinimized} on:change={autoSave} />
             </div>
             <div class="setting-row">
               <div class="setting-info">
-                <span class="text-title-small">Auto-connect to default device</span>
+                <span class="text-title-small" id="setting-auto-connect-to-default-device">Auto-connect to default device</span>
                 <span class="text-body-small setting-desc">Automatically connect to the default phone on startup</span>
               </div>
-              <Toggle bind:checked={autoConnect} on:change={autoSave} />
+              <Toggle labelledby="setting-auto-connect-to-default-device" bind:checked={autoConnect} on:change={autoSave} />
             </div>
             <div class="setting-row">
               <div class="setting-info">
-                <span class="text-title-small">FIDO2 Virtual Authenticator</span>
+                <span class="text-title-small" id="setting-fido2-virtual-authenticator">FIDO2 Virtual Authenticator</span>
                 <span class="text-body-small setting-desc">Enable the virtual FIDO2/WebAuthn authenticator for passwordless authentication</span>
               </div>
-              <Toggle bind:checked={fido2AuthenticatorEnabled} on:change={() => {
+              <Toggle labelledby="setting-fido2-virtual-authenticator" bind:checked={fido2AuthenticatorEnabled} on:change={() => {
                 if (isWailsAvailable()) {
                   callBackendVoid('AppService', 'ToggleFIDO2Authenticator', fido2AuthenticatorEnabled);
                 }
@@ -985,13 +985,13 @@
             </div>
             <div class="setting-row">
               <div class="setting-info">
-                <span class="text-title-small">Require touch (user presence)</span>
+                <span class="text-title-small" id="setting-require-touch-user-presence">Require touch (user presence)</span>
                 <span class="text-body-small setting-desc">Require physical touch for FIDO2 operations. Matches the YubiKey experience where the device lights up and waits for touch.</span>
                 {#if $isEnterpriseMode && $enterprisePolicy?.fido2_require_user_presence !== undefined}
                   <span class="text-label-small extension-enforced-badge">Enforced by organization policy</span>
                 {/if}
               </div>
-              <Toggle
+              <Toggle labelledby="setting-require-touch-user-presence"
                 bind:checked={fido2RequireUserPresence}
                 onChange={handleToggleFIDO2UserPresence}
                 disabled={$isEnterpriseMode && $enterprisePolicy?.fido2_require_user_presence !== undefined}
@@ -999,13 +999,13 @@
             </div>
             <div class="setting-row">
               <div class="setting-info">
-                <span class="text-title-small">Multi-key intent check</span>
+                <span class="text-title-small" id="setting-multi-key-intent-check">Multi-key intent check</span>
                 <span class="text-body-small setting-desc">When multiple security keys are connected, show a confirmation before entering xKey's PIN flow. This lets you decline and use a different key (e.g. YubiKey).</span>
                 {#if $isEnterpriseMode && $enterprisePolicy?.fido2_user_intent_check !== undefined}
                   <span class="text-label-small extension-enforced-badge">Enforced by organization policy</span>
                 {/if}
               </div>
-              <Toggle
+              <Toggle labelledby="setting-multi-key-intent-check"
                 bind:checked={fido2UserIntentCheck}
                 onChange={handleToggleFIDO2IntentCheck}
                 disabled={$isEnterpriseMode && $enterprisePolicy?.fido2_user_intent_check !== undefined}
@@ -1081,31 +1081,31 @@
             </p>
             <div class="setting-row">
               <div class="setting-info">
-                <span class="text-title-small">allow-same-origin</span>
+                <span class="text-title-small" id="setting-allow-same-origin">allow-same-origin</span>
                 <span class="text-body-small setting-desc">Allow the preview to access same-origin resources</span>
               </div>
-              <Toggle bind:checked={sandboxAllowSameOrigin} disabled={sandboxPolicyLocked} on:change={autoSave} />
+              <Toggle labelledby="setting-allow-same-origin" bind:checked={sandboxAllowSameOrigin} disabled={sandboxPolicyLocked} on:change={autoSave} />
             </div>
             <div class="setting-row">
               <div class="setting-info">
-                <span class="text-title-small">allow-scripts</span>
+                <span class="text-title-small" id="setting-allow-scripts">allow-scripts</span>
                 <span class="text-body-small setting-desc">Allow JavaScript execution in the preview</span>
               </div>
-              <Toggle bind:checked={sandboxAllowScripts} disabled={sandboxPolicyLocked} on:change={autoSave} />
+              <Toggle labelledby="setting-allow-scripts" bind:checked={sandboxAllowScripts} disabled={sandboxPolicyLocked} on:change={autoSave} />
             </div>
             <div class="setting-row">
               <div class="setting-info">
-                <span class="text-title-small">allow-forms</span>
+                <span class="text-title-small" id="setting-allow-forms">allow-forms</span>
                 <span class="text-body-small setting-desc">Allow form submissions in the preview</span>
               </div>
-              <Toggle bind:checked={sandboxAllowForms} disabled={sandboxPolicyLocked} on:change={autoSave} />
+              <Toggle labelledby="setting-allow-forms" bind:checked={sandboxAllowForms} disabled={sandboxPolicyLocked} on:change={autoSave} />
             </div>
             <div class="setting-row">
               <div class="setting-info">
-                <span class="text-title-small">allow-popups</span>
+                <span class="text-title-small" id="setting-allow-popups">allow-popups</span>
                 <span class="text-body-small setting-desc">Allow opening popup windows from the preview</span>
               </div>
-              <Toggle bind:checked={sandboxAllowPopups} disabled={sandboxPolicyLocked} on:change={autoSave} />
+              <Toggle labelledby="setting-allow-popups" bind:checked={sandboxAllowPopups} disabled={sandboxPolicyLocked} on:change={autoSave} />
             </div>
           </div>
         </Card>
@@ -1162,18 +1162,18 @@
             </div>
             <div class="setting-row">
               <div class="setting-info">
-                <span class="text-title-small">TLS</span>
+                <span class="text-title-small" id="setting-tls">TLS</span>
                 <span class="text-body-small setting-desc">Enable TLS encryption for the server connection</span>
               </div>
-              <Toggle bind:checked={serverTLSEnabled} on:change={autoSave} />
+              <Toggle labelledby="setting-tls" bind:checked={serverTLSEnabled} on:change={autoSave} />
             </div>
             {#if serverTLSEnabled}
               <div class="setting-row">
                 <div class="setting-info">
-                  <span class="text-title-small">Skip TLS verification</span>
+                  <span class="text-title-small" id="setting-skip-tls-verification">Skip TLS verification</span>
                   <span class="text-body-small setting-desc setting-warn">Insecure: skip server certificate verification</span>
                 </div>
-                <Toggle bind:checked={serverTLSSkipVerify} on:change={autoSave} />
+                <Toggle labelledby="setting-skip-tls-verification" bind:checked={serverTLSSkipVerify} on:change={autoSave} />
               </div>
               <div class="setting-row">
                 <div class="setting-info">
@@ -1187,10 +1187,10 @@
             {/if}
             <div class="setting-row">
               <div class="setting-info">
-                <span class="text-title-small">Auto-connect</span>
+                <span class="text-title-small" id="setting-auto-connect">Auto-connect</span>
                 <span class="text-body-small setting-desc">Automatically connect to server on startup</span>
               </div>
-              <Toggle bind:checked={serverAutoConnect} on:change={autoSave} />
+              <Toggle labelledby="setting-auto-connect" bind:checked={serverAutoConnect} on:change={autoSave} />
             </div>
           </div>
         </Card>
@@ -1271,24 +1271,24 @@
             </div>
             <div class="setting-row">
               <div class="setting-info">
-                <span class="text-title-small">Lock on screen lock</span>
+                <span class="text-title-small" id="setting-lock-on-screen-lock">Lock on screen lock</span>
                 <span class="text-body-small setting-desc">Automatically lock the app when the OS screen lock activates</span>
               </div>
-              <Toggle bind:checked={lockOnScreenLock} on:change={autoSave} />
+              <Toggle labelledby="setting-lock-on-screen-lock" bind:checked={lockOnScreenLock} on:change={autoSave} />
             </div>
             <div class="setting-row">
               <div class="setting-info">
-                <span class="text-title-small">Auto-Unseal on Startup</span>
+                <span class="text-title-small" id="setting-auto-unseal-on-startup">Auto-Unseal on Startup</span>
                 <span class="text-body-small setting-desc">When enabled, the app automatically unseals using the TPM on startup without requiring a PIN. When disabled, you must enter your User PIN each time.</span>
               </div>
-              <Toggle bind:checked={barrierAutoUnsealEnabled} on:change={() => handleBarrierAutoUnsealToggle(barrierAutoUnsealEnabled)} />
+              <Toggle labelledby="setting-auto-unseal-on-startup" bind:checked={barrierAutoUnsealEnabled} on:change={() => handleBarrierAutoUnsealToggle(barrierAutoUnsealEnabled)} />
             </div>
             <div class="setting-row">
               <div class="setting-info">
-                <span class="text-title-small">Require authentication for sensitive operations</span>
+                <span class="text-title-small" id="setting-require-authentication-for-sensitive-operations">Require authentication for sensitive operations</span>
                 <span class="text-body-small setting-desc">Require PIN/password for key operations, deletions, and settings changes</span>
               </div>
-              <Toggle bind:checked={requireAuth} onChange={(val) => {
+              <Toggle labelledby="setting-require-authentication-for-sensitive-operations" bind:checked={requireAuth} onChange={(val) => {
                 if (!val) guardSecurityToggle('requireAuth');
                 else autoSave();
               }} />
@@ -1824,10 +1824,10 @@
             <h2 class="text-title-medium section-heading">Desktop Notifications</h2>
             <div class="setting-row">
               <div class="setting-info">
-                <span class="text-title-small">Enable desktop notifications</span>
+                <span class="text-title-small" id="setting-enable-desktop-notifications">Enable desktop notifications</span>
                 <span class="text-body-small setting-desc">Send system notifications for FIDO2 touch prompts and important events</span>
               </div>
-              <Toggle bind:checked={desktopNotifications} on:change={() => {
+              <Toggle labelledby="setting-enable-desktop-notifications" bind:checked={desktopNotifications} on:change={() => {
                 if (isWailsAvailable()) {
                   callBackend('NotificationService', 'SetEnabled', desktopNotifications);
                 }
@@ -1860,24 +1860,24 @@
             <h2 class="text-title-medium section-heading">Event Notifications</h2>
             <div class="setting-row">
               <div class="setting-info">
-                <span class="text-title-small">Device connection events</span>
+                <span class="text-title-small" id="setting-device-connection-events">Device connection events</span>
                 <span class="text-body-small setting-desc">Notify when a phone connects or disconnects</span>
               </div>
-              <Toggle bind:checked={notifyOnConnect} on:change={autoSave} />
+              <Toggle labelledby="setting-device-connection-events" bind:checked={notifyOnConnect} on:change={autoSave} />
             </div>
             <div class="setting-row">
               <div class="setting-info">
-                <span class="text-title-small">Authentication events</span>
+                <span class="text-title-small" id="setting-authentication-events">Authentication events</span>
                 <span class="text-body-small setting-desc">Notify on WebAuthn authentication attempts</span>
               </div>
-              <Toggle bind:checked={notifyOnAuth} on:change={autoSave} />
+              <Toggle labelledby="setting-authentication-events" bind:checked={notifyOnAuth} on:change={autoSave} />
             </div>
             <div class="setting-row">
               <div class="setting-info">
-                <span class="text-title-small">Error events</span>
+                <span class="text-title-small" id="setting-error-events">Error events</span>
                 <span class="text-body-small setting-desc">Notify on errors and failures</span>
               </div>
-              <Toggle bind:checked={notifyOnError} on:change={autoSave} />
+              <Toggle labelledby="setting-error-events" bind:checked={notifyOnError} on:change={autoSave} />
             </div>
           </div>
         </Card>
@@ -1942,13 +1942,13 @@
 
               <div class="setting-row">
                 <div class="setting-info">
-                  <span class="text-title-small">Include CA trust bundle</span>
+                  <span class="text-title-small" id="setting-include-ca-trust-bundle">Include CA trust bundle</span>
                   <span class="text-body-small setting-desc">
                     Inject your private CA certificates into the browser via SSL_CERT_FILE
                     so it trusts websites signed by your private CAs
                   </span>
                 </div>
-                <Toggle
+                <Toggle labelledby="setting-include-ca-trust-bundle"
                   bind:checked={browserConfig.include_trust_bundle}
                   data-testid="trust-bundle-toggle"
                   on:change={browserAutoSave}
@@ -2089,12 +2089,12 @@
                 <!-- Local App Access Toggle -->
                 <div class="setting-row">
                   <div class="setting-info">
-                    <span class="text-title-small">Let other apps use my keys while xKey is open</span>
+                    <span class="text-title-small" id="setting-let-other-apps-use-my-keys-while-xkey-is-open">Let other apps use my keys while xKey is open</span>
                     <span class="text-body-small setting-desc">
                       Opens a private local socket, only while xKey is unlocked, for the browser extension and the PKCS#11 module. Off: nothing listens.
                     </span>
                   </div>
-                  <Toggle
+                  <Toggle labelledby="setting-let-other-apps-use-my-keys-while-xkey-is-open"
                     bind:checked={localAppAccess}
                     onChange={handleToggleLocalAppAccess}
                     disabled={$isEnterpriseMode && ($enterprisePolicy?.extension_enabled === false || $enterprisePolicy?.user_can_configure_extension === false)}
@@ -2172,7 +2172,7 @@
                 <!-- FIDO2 Auth Toggle -->
                 <div class="setting-row">
                   <div class="setting-info">
-                    <span class="text-title-small">Require FIDO2 authentication for autofill</span>
+                    <span class="text-title-small" id="setting-require-fido2-authentication-for-autofill">Require FIDO2 authentication for autofill</span>
                     <span class="text-body-small setting-desc">
                       When enabled, xKey requires PIN verification and touch before filling credentials.
                     </span>
@@ -2180,7 +2180,7 @@
                       <span class="text-label-small extension-enforced-badge">Enforced by organization policy</span>
                     {/if}
                   </div>
-                  <Toggle
+                  <Toggle labelledby="setting-require-fido2-authentication-for-autofill"
                     bind:checked={requireAutofillAuth}
                     onChange={handleToggleAutofillAuth}
                     disabled={($isEnterpriseMode && $enterprisePolicy?.extension_require_authentication === true) || ($isEnterpriseMode && $enterprisePolicy?.user_can_configure_extension === false)}
@@ -2323,14 +2323,14 @@
             </div>
             <div class="setting-row">
               <div class="setting-info">
-                <span class="text-title-small">Debug mode</span>
+                <span class="text-title-small" id="setting-debug-mode">Debug mode</span>
                 <span class="text-body-small setting-desc">Enable developer tools and extended logging</span>
               </div>
-              <Toggle bind:checked={debugMode} on:change={autoSave} />
+              <Toggle labelledby="setting-debug-mode" bind:checked={debugMode} on:change={autoSave} />
             </div>
             <div class="setting-row">
               <div class="setting-info">
-                <span class="text-title-small">Developer Tools</span>
+                <span class="text-title-small" id="setting-developer-tools">Developer Tools</span>
                 <span class="text-body-small setting-desc">
                   Show API Explorer and OIDC in the sidebar
                   {#if $isEnterpriseMode && $enterprisePolicy?.developer_tools_enabled === false}
@@ -2338,7 +2338,7 @@
                   {/if}
                 </span>
               </div>
-              <Toggle
+              <Toggle labelledby="setting-developer-tools"
                 checked={$devToolsStore}
                 disabled={$isEnterpriseMode && $enterprisePolicy?.developer_tools_enabled === false}
                 on:change={handleDevToolsToggle}

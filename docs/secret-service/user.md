@@ -1,6 +1,6 @@
 # Secret Service — User Guide
 
-> **Status: NORMATIVE** · Feature: `secret-service` · Module: `go-xkms/xkey` · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `secret-service` · Module: `go-xkey` · Last verified: 2026-09-24
 
 ## What this is for
 

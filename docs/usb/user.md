@@ -1,6 +1,6 @@
 # USB — User Guide
 
-> **Status: NORMATIVE** · Feature: `usb` · Module: `go-xkms/xkey` · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `usb` · Module: `go-xkey` · Last verified: 2026-09-24
 
 ## Carrying xKey on a USB drive
 

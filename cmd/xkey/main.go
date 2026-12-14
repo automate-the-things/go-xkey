@@ -22,10 +22,10 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/automate-the-things/go-xkey/cmd/xkey/cmd"
+	"github.com/automate-the-things/go-xkey/frontend"
+	"github.com/automate-the-things/go-xkey/pkg/gui"
 	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
-	"github.com/jeremyhahn/go-xkms/xkey/cmd/xkey/cmd"
-	"github.com/jeremyhahn/go-xkms/xkey/frontend"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui"
 )
 
 // guiRun starts the Wails GUI. It is a variable so tests can exercise the

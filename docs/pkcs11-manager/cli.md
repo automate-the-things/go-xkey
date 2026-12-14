@@ -1,6 +1,6 @@
 # PKCS#11 Module/Token Manager — CLI
 
-> **Status: NORMATIVE** · Feature: `pkcs11-manager` · Module: `go-xkms/xkey` · Last verified: 2026-09-23
+> **Status: NORMATIVE** · Feature: `pkcs11-manager` · Module: `go-xkey` · Last verified: 2026-09-23
 
 No CLI surface: `PKCS11Service` and the per-slot backend-registry
 synchronization it performs are reachable only through the xkey GUI

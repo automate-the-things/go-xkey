@@ -1,6 +1,6 @@
 # Setup Wizard — User Guide
 
-> **Status: NORMATIVE** · Feature: `setup-wizard` · Module: `go-xkms/xkey` · Last verified: 2026-09-21
+> **Status: NORMATIVE** · Feature: `setup-wizard` · Module: `go-xkey` · Last verified: 2026-09-21
 
 The wizard runs the first time you open xKey. It sets up two PINs and the
 encrypted storage behind them.

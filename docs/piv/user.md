@@ -1,6 +1,6 @@
 # PIV Certificate Management — User Guide
 
-> **Status: NORMATIVE** · Feature: `piv` · Module: `go-xkms/xkey` · Last verified: 2026-09-27
+> **Status: NORMATIVE** · Feature: `piv` · Module: `go-xkey` · Last verified: 2026-09-27
 
 `xkey piv` stores and manages X.509 certificates in NIST SP 800-73-4 PIV
 slots, across a software file store, TPM2 NV storage, or a PKCS#11 hardware

@@ -19,7 +19,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	xkeysync "github.com/jeremyhahn/go-xkms/xkey/pkg/sync"
+	xkeysync "github.com/automate-the-things/go-xkey/pkg/sync"
 )
 
 // Not ble-gated: neither the sync service opener nor its error touches

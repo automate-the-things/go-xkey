@@ -9,8 +9,8 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 
+	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
 	sshsdk "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
-	xkeyconfig "github.com/jeremyhahn/go-xkms/xkey/pkg/config"
 )
 
 // TestOpenSSHConsole_RemoteConsoleReleasesThePinStore proves a server-backed

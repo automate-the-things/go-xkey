@@ -25,7 +25,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gadget"
+	"github.com/automate-the-things/go-xkey/pkg/gadget"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

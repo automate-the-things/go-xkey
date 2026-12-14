@@ -23,9 +23,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/autofill"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gui/services"
 )
 
 // unmappedGUIConfigDataFields lists every gui.GUIConfig field that

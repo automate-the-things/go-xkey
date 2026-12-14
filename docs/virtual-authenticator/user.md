@@ -1,6 +1,6 @@
 # Virtual FIDO2 Authenticator — User Guide
 
-> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkms/xkey` · Last verified: 2026-09-27
+> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-09-27
 
 ## What this does
 
@@ -144,4 +144,4 @@ xkey at all can use Chrome's virtual authenticator on its own instead — see
 - Logging in headlessly: [`../headless-webauthn/user.md`](../headless-webauthn/user.md)
 - Automating presence for agents and CI: [`../agent-automation/user.md`](../agent-automation/user.md)
 - Using a phone as the secure element: [`../phone-hsm/user.md`](../phone-hsm/user.md)
-- The server side that verifies all this: [`../../../docs/webauthn/user.md`](../../../docs/webauthn/user.md)
+- The server side that verifies all this: [`../../../docs/webauthn/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/user.md)

@@ -1,6 +1,6 @@
 # PKCS#11 Module/Token Manager — API
 
-> **Status: NORMATIVE** · Feature: `pkcs11-manager` · Module: `go-xkms/xkey` · Last verified: 2026-09-23
+> **Status: NORMATIVE** · Feature: `pkcs11-manager` · Module: `go-xkey` · Last verified: 2026-09-23
 
 ## Transport: Wails frontend bindings
 

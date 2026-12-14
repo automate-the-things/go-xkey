@@ -39,16 +39,16 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/serverid"
+	"github.com/automate-the-things/go-xkey/pkg/serverid/serveridtest"
+	"github.com/automate-the-things/go-xkey/pkg/tokenstore"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	grpctransport "github.com/jeremyhahn/go-xkms/sdk/go/transport/grpc"
 	mcptransport "github.com/jeremyhahn/go-xkms/sdk/go/transport/mcp"
 	quictransport "github.com/jeremyhahn/go-xkms/sdk/go/transport/quic"
 	resttransport "github.com/jeremyhahn/go-xkms/sdk/go/transport/rest"
 	unixtransport "github.com/jeremyhahn/go-xkms/sdk/go/transport/unix"
-	xkeyconfig "github.com/jeremyhahn/go-xkms/xkey/pkg/config"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/serverid"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/serverid/serveridtest"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/tokenstore"
 )
 
 // configuredTransport exposes the resolved transport configuration. Every SDK

@@ -88,7 +88,7 @@ The backend IDs `xkmsctl --backend` accepts are `software`, `pkcs11`, `tpm2`,
 `awskms`, `gcpkms`, `azurekv` and `vault`. Which of them a given server offers
 depends on its build tags and configuration. The full per-backend capability
 matrix is normative in
-[crypto backends — engineering](../../../../docs/crypto-backends/engineering.md#backend-capability-matrix).
+[crypto backends — engineering](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/engineering.md#backend-capability-matrix).
 
 ## Connecting to a server
 
@@ -117,7 +117,7 @@ The root flags most relevant here (`xkmsctl --help`):
 
 A backend exists in a server only if the server binary was built with its tag.
 Every optional backend toggle defaults on in the Makefile; see
-[Build toggles](../../../../docs/crypto-backends/engineering.md#build-toggles).
+[Build toggles](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/engineering.md#build-toggles).
 
 ```bash
 # Drop backends the deployment does not use
@@ -150,6 +150,6 @@ xkmsctl --verbose --server https://kms.example.com:8443 --tls-ca /path/to/ca.pem
 ## See Also
 
 - [Getting Started Guide](../getting-started.md) - Backend selection and configuration
-- [Crypto backends](../../../../docs/crypto-backends/user.md)
-- [TPM2 Backend](../../../../docs/tpm2/user.md)
-- [PKCS#11 Backend](../../../../docs/pkcs11-backend/user.md)
+- [Crypto backends](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/user.md)
+- [TPM2 Backend](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm2/user.md)
+- [PKCS#11 Backend](https://github.com/automate-the-things/go-xkms/blob/main/docs/pkcs11-backend/user.md)

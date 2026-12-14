@@ -60,6 +60,8 @@ export interface PairedDevice {
   attestation: DeviceAttestation | null;
   policy: AttestationPolicy | null;
   type: PairedDeviceType;
+  /** The enrollment id of an agent, which AgentService.RemoveAgent takes. */
+  agentId?: string;
 }
 
 export interface PairingState {
@@ -136,10 +138,124 @@ export function addDevice(device: PairedDevice): void {
   }));
 }
 
-export function removeDevice(address: string): void {
+/**
+ * Identifies one paired device. A browser-extension origin is supplied by
+ * the caller and may equal a phone or agent address, so the address alone
+ * does not identify a device: the type is part of its identity.
+ */
+export interface DeviceRef {
+  type: PairedDeviceType;
+  address: string;
+}
+
+/** Returns the store and table key of a device: its type and address. */
+export function deviceKey(ref: DeviceRef): string {
+  return `${ref.type}:${ref.address}`;
+}
+
+function sameDevice(d: DeviceRef, ref: DeviceRef): boolean {
+  return d.type === ref.type && d.address === ref.address;
+}
+
+let extensionChanges = 0;
+
+/**
+ * Counts the extension pairings and removals this process has seen
+ * (events and the Pairing view's own unpair). A caller that reads the
+ * pairing file compares the count before and after the read: a change in
+ * between is newer than the read's snapshot.
+ */
+export function extensionChangeCount(): number {
+  return extensionChanges;
+}
+
+/**
+ * Adds the device, or replaces the device of the same type already recorded
+ * at its address in place: re-pairing must never list one device twice, and
+ * never replaces a device of another type.
+ */
+export function upsertDevice(device: PairedDevice): void {
+  if (device.type === 'extension') extensionChanges++;
+  pairingState.update((s) => {
+    const at = s.devices.findIndex((d) => sameDevice(d, device));
+    if (at < 0) {
+      return { ...s, devices: [...s.devices, device] };
+    }
+    const devices = [...s.devices];
+    devices[at] = device;
+    return { ...s, devices };
+  });
+}
+
+/**
+ * Replaces the rows of one type with a backend's list of that type and
+ * keeps every other row: the phone service lists phones only, the agent
+ * service enrolled agents only and the pairing service extensions only, so
+ * no list says anything about another type's rows.
+ */
+export function replaceDevicesOfType(type: PairedDeviceType, devices: PairedDevice[]): void {
   pairingState.update((s) => ({
     ...s,
-    devices: s.devices.filter((d) => d.address !== address),
+    devices: [...s.devices.filter((d) => d.type !== type), ...devices.map((d) => ({ ...d, type }))],
+  }));
+}
+
+/** One extension in PairingService.GetExtensionFullStatus's paired_extensions. */
+export interface BackendExtensionPairing {
+  paired: boolean;
+  origin: string;
+  paired_at: string;
+}
+
+/**
+ * Replaces every browser-extension row with the extensions the pairing
+ * service reports paired, keeping phones and agents. The pairing file is
+ * shared with the xkey CLI, which pairs and unpairs without a GUI event, so
+ * the service's list, not the events this process saw, is authoritative.
+ */
+export function reconcileExtensionDevices(pairings: BackendExtensionPairing[]): void {
+  pairingState.update((s) => {
+    const known = new Map(s.devices.filter((d) => d.type === 'extension').map((d) => [d.address, d]));
+    const extensions = pairings
+      .filter((p) => p.paired && p.origin)
+      .map((p): PairedDevice => {
+        const prev = known.get(p.origin);
+        return {
+          name: `Extension (${p.origin})`,
+          address: p.origin,
+          paired: p.paired_at || prev?.paired || '',
+          securityLevel: 'browser',
+          // Persisted, not a live session: Connected needs a confirmed one.
+          attestationStatus: 'paired',
+          lastAttestation: prev?.lastAttestation ?? null,
+          isDefault: false,
+          isBackend: false,
+          attestation: null,
+          policy: null,
+          type: 'extension',
+        };
+      });
+    return { ...s, devices: [...s.devices.filter((d) => d.type !== 'extension'), ...extensions] };
+  });
+}
+
+/**
+ * Removes the browser extension paired from origin, or every paired
+ * extension when origin is empty (the backend unpaired them all).
+ */
+export function removeExtensionDevices(origin: string): void {
+  extensionChanges++;
+  pairingState.update((s) => ({
+    ...s,
+    devices: s.devices.filter((d) => d.type !== 'extension' || (origin !== '' && d.address !== origin)),
+  }));
+}
+
+export function removeDevice(ref: DeviceRef): void {
+  if (ref.type === 'extension') extensionChanges++;
+  pairingState.update((s) => ({
+    ...s,
+    devices: s.devices.filter((d) => !sameDevice(d, ref)),
   }));
 }
 
@@ -154,22 +270,22 @@ export function updateDeviceConnection(name: string, connected: boolean): void {
   }));
 }
 
-export function updateDeviceAttestation(address: string, attestation: DeviceAttestation): void {
+export function updateDeviceAttestation(ref: DeviceRef, attestation: DeviceAttestation): void {
   pairingState.update((s) => ({
     ...s,
     devices: s.devices.map((d) =>
-      d.address === address
+      sameDevice(d, ref)
         ? { ...d, attestation, lastAttestation: attestation.attest_time, attestationStatus: attestation.verified ? 'verified' : 'unverified' }
         : d
     ),
   }));
 }
 
-export function updateDevicePolicy(address: string, policy: AttestationPolicy | null): void {
+export function updateDevicePolicy(ref: DeviceRef, policy: AttestationPolicy | null): void {
   pairingState.update((s) => ({
     ...s,
     devices: s.devices.map((d) =>
-      d.address === address ? { ...d, policy } : d
+      sameDevice(d, ref) ? { ...d, policy } : d
     ),
   }));
 }

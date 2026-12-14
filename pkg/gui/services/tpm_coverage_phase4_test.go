@@ -652,7 +652,7 @@ func TestP4A_ImportEKECCCert_NoTPM(t *testing.T) {
 }
 
 func TestP4A_ImportEKCert_NotCertBlock(t *testing.T) {
-	assert.ErrorIs(t, newServiceWithMock(defaultMockTPM()).ImportEKCert("-----BEGIN RSA PRIVATE KEY-----\nZm9v\n-----END RSA PRIVATE KEY-----\n"), ErrTPMInvalidCert)
+	assert.ErrorIs(t, newServiceWithMock(defaultMockTPM()).ImportEKCert(string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: []byte("foo")}))), ErrTPMInvalidCert)
 }
 
 func TestP4A_ImportEKECCCert_NotCertBlock(t *testing.T) {

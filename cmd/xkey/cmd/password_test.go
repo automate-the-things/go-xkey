@@ -23,10 +23,10 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/automate-the-things/go-xkey/pkg/ipc"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/ipc"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/xhome"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
@@ -700,7 +700,8 @@ func TestPasswordCmd_AddWithMetadata(t *testing.T) {
 	}
 	t.Cleanup(func() { os.RemoveAll(storePath) })
 
-	t.Setenv("XKEY_STATIC_PASSWORD", "gh_tok_abc123")
+	const wantPassword = "correct horse battery staple"
+	t.Setenv("XKEY_STATIC_PASSWORD", wantPassword)
 
 	buf := new(bytes.Buffer)
 	RootCmd.SetOut(buf)
@@ -735,8 +736,8 @@ func TestPasswordCmd_AddWithMetadata(t *testing.T) {
 	if pw.Name != "GitHubWork" {
 		t.Errorf("stored entry name = %q, want %q", pw.Name, "GitHubWork")
 	}
-	if pw.Password != "gh_tok_abc123" {
-		t.Errorf("stored entry password = %q, want %q", pw.Password, "gh_tok_abc123")
+	if pw.Password != wantPassword {
+		t.Errorf("stored entry password = %q, want %q", pw.Password, wantPassword)
 	}
 	if pw.Title != "GitHub (Work)" {
 		t.Errorf("stored entry title = %q, want %q", pw.Title, "GitHub (Work)")

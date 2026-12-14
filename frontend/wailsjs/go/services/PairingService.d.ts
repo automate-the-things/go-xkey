@@ -13,6 +13,8 @@ export function InstallManifest(arg1:string):Promise<void>;
 
 export function IsPaired():Promise<boolean>;
 
+export function ListPairedExtensions():Promise<Array<services.PairingStatus>>;
+
 export function RequestPairing(arg1:string,arg2:string):Promise<string>;
 
 export function SetAuditLogger(arg1:audit.Logger):Promise<void>;

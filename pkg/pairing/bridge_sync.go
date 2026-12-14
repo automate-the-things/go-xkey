@@ -19,10 +19,10 @@ import (
 	"errors"
 	"time"
 
+	"github.com/automate-the-things/go-xkey/pkg/audit"
+	xkeysync "github.com/automate-the-things/go-xkey/pkg/sync"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/audit"
-	xkeysync "github.com/jeremyhahn/go-xkms/xkey/pkg/sync"
 )
 
 // Sync status checksum map keys, matching the convention local.syncStatus
@@ -175,10 +175,12 @@ func (b *Bridge) handleSyncAll(ctx context.Context, params json.RawMessage) (int
 		return nil, pairingproto.ErrBridgeInvalidParams
 	}
 
+	// The password-sync scope stays out of the log (CodeQL
+	// go/clear-text-logging); the trust-store and OATH flags are enough to
+	// trace the request.
 	b.logger.Info("full sync requested",
 		"includeTrustStore", p.IncludeTrustStore,
-		"includeOATH", p.IncludeOATH,
-		"includePasswords", p.IncludePasswords)
+		"includeOATH", p.IncludeOATH)
 
 	if err := b.approveSync(ctx, pairingproto.MethodRemoteSyncAll); err != nil {
 		return nil, err
@@ -277,7 +279,7 @@ func (b *Bridge) handleSyncStatus(_ context.Context, _ json.RawMessage) (interfa
 	}
 	if delta, dErr := b.syncService.ComputeLocalPasswordDelta(); dErr == nil && delta != nil {
 		if data, mErr := json.Marshal(delta); mErr == nil {
-			checksums[syncChecksumPasswords] = xkeysync.Checksum(data)
+			checksums[syncChecksumPasswords] = b.syncService.PasswordChecksum(data)
 			secure.Wipe(data)
 		}
 		delta.Destroy()

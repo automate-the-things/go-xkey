@@ -1,6 +1,6 @@
 # Seal & Auto-Unseal — User Guide
 
-> **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkms/xkey` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkey` · Last verified: 2026-09-29
 
 ## Set up the barrier
 
@@ -131,7 +131,7 @@ xkey tpm policy delete old-policy     # refused, listing the objects, while anyt
 ```
 
 Everything else about named TPM policies is in
-[docs/tpm-policies/user.md](../../../docs/tpm-policies/user.md).
+[docs/tpm-policies/user.md](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm-policies/user.md).
 
 ## GUI: TPM-sealed LUKS volume auto-unseal
 

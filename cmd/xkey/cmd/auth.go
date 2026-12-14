@@ -26,13 +26,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/automate-the-things/go-xkey/pkg/serverregistry"
+	"github.com/automate-the-things/go-xkey/pkg/tokenstore"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	"github.com/golang-jwt/jwt/v5"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	webauthnclient "github.com/jeremyhahn/go-xkms/sdk/go/webauthnclient"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/serverregistry"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/tokenstore"
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/xhome"
 	"github.com/spf13/cobra"
 )
 

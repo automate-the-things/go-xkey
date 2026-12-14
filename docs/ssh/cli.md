@@ -1,6 +1,6 @@
 # SSH — CLI
 
-> **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkms/xkey` · Last verified: 2026-09-27
+> **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkey` · Last verified: 2026-09-27
 
 Binary: `xkey`. Parent command: `xkey ssh` (`SSHCmd`, `xkey/cmd/xkey/cmd/ssh.go`).
 

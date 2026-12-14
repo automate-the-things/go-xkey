@@ -1,6 +1,6 @@
 # PKCS#11 — CLI
 
-> **Status: NORMATIVE** · Feature: `pkcs11` · Module: `go-xkms/xkey` · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Feature: `pkcs11` · Module: `go-xkey` · Last verified: 2026-10-09
 
 Binary: `xkey`. **There is no `xkey pkcs11` command.** PKCS#11 is a backend
 choice accepted by several otherwise-unrelated commands. Every flag below

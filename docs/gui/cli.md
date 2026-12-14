@@ -1,6 +1,6 @@
 # xKey Desktop GUI — CLI
 
-> **Status: NORMATIVE** · Feature: `gui` · Module: `go-xkms/xkey` · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Feature: `gui` · Module: `go-xkey` · Last verified: 2026-10-09
 
 The GUI has no launch subcommand of its own (`xkey app-access`, below, only
 changes one of its settings) — `xkey` is one binary that launches

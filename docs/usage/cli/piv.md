@@ -341,6 +341,6 @@ Common error conditions:
 ## See Also
 
 - [PIV Architecture](../../piv/architecture.md)
-- [PKCS#11 Module](../../../../docs/pkcs11-provider-module/user.md)
-- [Backends](../../../../docs/crypto-backends/user.md)
+- [PKCS#11 Module](https://github.com/automate-the-things/go-xkms/blob/main/docs/pkcs11-provider-module/user.md)
+- [Backends](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/user.md)
 - [Configuration Reference](../../configuration/README.md)

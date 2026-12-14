@@ -20,7 +20,7 @@ import (
 	"log/slog"
 	"sync/atomic"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/gadget"
+	"github.com/automate-the-things/go-xkey/pkg/gadget"
 )
 
 // CCID message types (PC to Reader direction).

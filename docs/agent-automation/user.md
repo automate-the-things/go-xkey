@@ -1,6 +1,6 @@
 # Agent Automation — User Guide
 
-> **Status: NORMATIVE** · Feature: `agent-automation` · Module: `go-xkms/xkey` · Last verified: 2026-09-27
+> **Status: NORMATIVE** · Feature: `agent-automation` · Module: `go-xkey` · Last verified: 2026-09-27
 
 ## The problem this solves
 
@@ -358,4 +358,4 @@ up, and the SSH public key and fingerprint. It never prints a secret.
 
 - The authenticator itself: [`../virtual-authenticator/user.md`](../virtual-authenticator/user.md)
 - Enrolling and signing in headlessly: [`../headless-webauthn/user.md`](../headless-webauthn/user.md)
-- The password vault behind `xkey touch --password`: [`../../../docs/password-vault/user.md`](../../../docs/password-vault/user.md)
+- The password vault behind `xkey touch --password`: [`../../../docs/password-vault/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/password-vault/user.md)

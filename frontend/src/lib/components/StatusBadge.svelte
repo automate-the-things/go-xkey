@@ -1,10 +1,11 @@
 <script lang="ts">
-  export let status: 'connected' | 'disconnected' | 'advertising' | 'error' | 'pairing' | 'verified' | 'unverified' | 'warning' | 'neutral' | 'success' | 'inactive' = 'disconnected';
+  export let status: 'connected' | 'paired' | 'disconnected' | 'advertising' | 'error' | 'pairing' | 'verified' | 'unverified' | 'warning' | 'neutral' | 'success' | 'inactive' = 'disconnected';
   export let label: string = '';
   export let text: string = '';
 
   const labelMap: Record<string, string> = {
     connected: 'Connected',
+    paired: 'Paired',
     disconnected: 'Disconnected',
     advertising: 'Advertising',
     error: 'Error',
@@ -50,6 +51,15 @@
   .badge-connected .badge-dot {
     background-color: var(--color-security-verified);
     animation: pulse-indicator 2s ease-in-out infinite;
+  }
+
+  /* A persisted pairing with no confirmed live session: no pulse. */
+  .badge-paired {
+    background-color: var(--color-security-verified-container);
+    color: var(--color-on-security-verified-container);
+  }
+  .badge-paired .badge-dot {
+    background-color: var(--color-security-verified);
   }
 
   .badge-disconnected {

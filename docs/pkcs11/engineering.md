@@ -1,6 +1,6 @@
 # PKCS#11 — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `pkcs11` · Module: `go-xkms/xkey` · Last verified: 2026-10-10
+> **Status: NORMATIVE** · Feature: `pkcs11` · Module: `go-xkey` · Last verified: 2026-10-10
 
 ## Exported surface
 

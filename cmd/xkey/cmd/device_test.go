@@ -15,6 +15,7 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"testing"
@@ -43,7 +44,7 @@ func TestPhoneConfig_LoadSave(t *testing.T) {
 				Name:                 "Test Phone",
 				Address:              "AA:BB:CC:DD:EE:FF",
 				NoisePublicKey:       "dGVzdC1wdWJsaWMta2V5",
-				LocalNoisePrivateKey: "dGVzdC1wcml2YXRlLWtleQ==",
+				LocalNoisePrivateKey: base64.StdEncoding.EncodeToString([]byte("test-private-key")),
 				PairedAt:             time.Date(2025, 1, 15, 10, 30, 0, 0, time.UTC),
 			},
 		},

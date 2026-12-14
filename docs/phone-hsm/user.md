@@ -1,6 +1,6 @@
 # Phone as HSM — User Guide
 
-> **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkms/xkey` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-09-29
 
 ## What this does
 
@@ -318,4 +318,4 @@ which stored record is at fault without opening the file.
 
 - The authenticator that uses the phone: [`../virtual-authenticator/user.md`](../virtual-authenticator/user.md)
 - Trusting Android attestation roots: [`../platform-trust/user.md`](../platform-trust/user.md)
-- Hardware-backed keys generally: [`../../../docs/crypto-backends/user.md`](../../../docs/crypto-backends/user.md)
+- Hardware-backed keys generally: [`../../../docs/crypto-backends/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/user.md)

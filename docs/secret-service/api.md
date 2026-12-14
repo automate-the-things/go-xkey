@@ -1,6 +1,6 @@
 # Secret Service — API
 
-> **Status: NORMATIVE** · Feature: `secret-service` · Module: `go-xkms/xkey` · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `secret-service` · Module: `go-xkey` · Last verified: 2026-09-24
 
 ## Transport: D-Bus only
 

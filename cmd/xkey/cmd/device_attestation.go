@@ -19,7 +19,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/jeremyhahn/go-xkms/xkey/pkg/attestation"
+	"github.com/automate-the-things/go-xkey/pkg/attestation"
 )
 
 const (

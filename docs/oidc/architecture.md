@@ -9,7 +9,7 @@ xkey's OIDC has a **local** backend — everything below: providers, browser
 logins, refresh loops and tokens on this host — and, when an xkmsd is
 configured (`--xkmsd-url`, `XKMSD_URL` or the config), a **server** backend:
 the same `xkey oidc` commands then act on the server's OIDC credentials,
-which xkmsd holds and refreshes ([docs/oidc-credentials](../../../docs/oidc-credentials/)).
+which xkmsd holds and refreshes ([docs/oidc-credentials](https://github.com/automate-the-things/go-xkms/tree/main/docs/oidc-credentials/)).
 `providers list` shows both; `--local` keeps a command on the local backend.
 Without an xkmsd the local backend is exactly what it always was. Both run
 on the one OIDC core, the root module's `pkg/oidc`

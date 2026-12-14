@@ -1,6 +1,6 @@
 # Platform Trust — CLI
 
-> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkms/xkey` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-09-29
 
 Binary: `xkey`, group `trust` (`xkey/cmd/xkey/cmd/trust.go`, plus `fetch` and
 `import-platform` in `xkey/cmd/xkey/cmd/trust_fetch.go`).
@@ -17,7 +17,7 @@ xkey trust bootstrap --method dane,spki --timeout 60s
 ```
 
 The methods are the same set as everywhere else in the stack, deliberately —
-see [`../../../docs/trust-bootstrap/cli.md`](../../../docs/trust-bootstrap/cli.md)
+see [`../../../docs/trust-bootstrap/cli.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/cli.md)
 for what each one anchors on. `direct` trusts the public web PKI and verifies
 nothing else.
 

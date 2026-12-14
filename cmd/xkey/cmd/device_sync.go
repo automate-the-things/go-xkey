@@ -25,8 +25,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	xkeysync "github.com/automate-the-things/go-xkey/pkg/sync"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
-	xkeysync "github.com/jeremyhahn/go-xkms/xkey/pkg/sync"
 )
 
 // ErrDeviceSyncNoScope indicates no sync scope was specified.
