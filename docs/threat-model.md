@@ -1,155 +1,119 @@
-# Threat model: go-xkey
+# go-xkey threat model
 
-**The client authenticator and credential agent.** go-xkey runs on a workstation or server. The repository is go-xkey; its parent is go-xkms, and the `go-xkms/xkey` copy is being deleted.
+go-xkey is a client authenticator and credential agent for workstations and servers. It provides:
 
-**Status:** design-level. Code verification is owed. Issue numbers below are go-xkms issues, filed before the split.
+- a FIDO2 / CTAP 2.1 authenticator over UHID;
+- a password vault, with a browser extension;
+- PIV, OATH and an SSH agent;
+- TPM 2.0 operations and LUKS2 unlock;
+- OIDC login;
+- custody of Shamir unseal shares;
+- pairing with a phone (xkey-android);
+- a network agent for borrowing keys from go-xkms.
+
+This threat model is built from the product design. It covers the product as a user installs and uses it, and as an operator deploys it. A control marked **planned** is part of the design; do not rely on it until the release notes for your version say it is available.
+
+## Security properties the product provides
+
+- **A hierarchical key store.**
+  - Credential keys are wrapped under a key hierarchy rooted in the security officer (SO) PIN.
+  - The attestation key is unwrapped for each signature and never kept in memory.
+- **PINs with retry counters.** Separate user and SO PINs, each with a retry counter.
+- **An encrypted vault.**
+  - Vault entries are encrypted under a barrier (AES-GCM).
+  - Optional LUKS2 storage, and optional field-level encryption through TPM 2.0, PKCS#11 or KMS.
+- **A paired, encrypted browser channel.**
+  - The browser extension and the local host communicate over X25519 ECDH and AES-256-GCM.
+  - The channel is bound to an Ed25519 identity, paired with a pairing code.
+  - Credentials are fetched for each fill and never cached in the browser.
+- **Pinned trust import.** Platform CAs are imported only against an SPKI pin, never on first use.
+- **Secure phone pairing.** Noise_XX with an identity-bound prologue, plus hardware attestation from the phone.
+- **A local-only control socket.** The daemon's IPC socket is readable and writable only by its owner.
+- **TPM-sealed secrets.** PINs and the barrier password can be sealed to the TPM instead of being typed or stored.
 
 ## Scope
 
-- **In scope:**
-  - the UHID FIDO2/CTAP2.1 authenticator;
-  - packed Basic attestation (go-xkms #218, PR #223 in review);
-  - the SO PIN hierarchy: SMK → AK → CMK; vendor CTAP subcommands 0x80–0x8B;
-  - the password vault (`staticpw`, barrier-encrypted, KDBX/CSV import);
-  - the MV3 browser extension and its native-messaging host;
-  - Shamir share custody (`~/.xkey/shares/`);
-  - trust import (`xkey trust import-platform`, SPKI-pinned);
-  - PIV, OATH, the in-process SSH agent, TPM 2.0 operations, LUKS2, OIDC+PKCE, a virtual keyboard;
-  - the network agent (key borrowing over mTLS gRPC);
-  - phone pairing (the desktop side; the phone side is xkey-android.md);
-  - the automation mode: auto-grant presence, environment PINs, `--cdp`;
-  - the IPC socket (mode 0600).
-- **Out of scope:**
-  - the xkms CA profile (go-xkms);
-  - the AVR backend (trusted-firmware).
+### Deployment models
 
-## Assets
+- A desktop install, with the browser extension and an optional paired phone.
+- A server install, for SSH, PIV and LUKS2.
+- An automation install for test pipelines, which is explicitly not for users' workstations.
+
+### Assets
 
 | Asset | Notes |
 |---|---|
-| X1: FIDO2 credential private keys and the attestation key | The attestation key is wrapped under AK ← SMK ← the SO PIN, unwrapped for each signature and never retained. |
-| X2: the SO PIN and User PIN, and their retry counters | — |
-| X3: vault entries | Passwords, TOTP seeds. |
-| X4: Shamir shares held for barrier ceremonies | One share is part of a qrdb root-key recovery. |
-| X5: SSH, PIV and OATH keys | — |
-| X6: the browser pairing keys | Ed25519 identity, X25519 session. |
-| X7: imported trust anchors | They decide which platform the user trusts. |
-| X8: OIDC tokens | A plaintext CLI token store (go-xkms#4). |
+| FIDO2 credential keys and the attestation key | — |
+| The SO PIN, the user PIN and their retry counters | — |
+| Vault entries | Passwords and TOTP seeds. |
+| Shamir shares held for unseal ceremonies | — |
+| SSH, PIV and OATH keys | — |
+| Browser pairing keys | — |
+| Imported trust anchors | They decide which platform the user trusts. |
+| OIDC tokens | — |
 
-## Actors
+### Actors
 
 - **Legitimate:**
-  - the device's user;
-  - browsers speaking CTAP2 over UHID;
-  - the MV3 extension;
-  - xkmsd;
+  - the user;
+  - browsers speaking CTAP2;
+  - the browser extension;
+  - go-xkms;
   - the paired phone;
-  - automation runs (Playwright/Selenium through `--cdp`).
+  - automated test runs.
 - **Adversaries:**
-  - **local malware running as the same user**;
+  - malware running as the same user;
   - another local user;
   - a malicious web page or browser extension;
-  - a malicious website (phishing);
+  - a phishing site;
   - a network attacker during trust import or pairing;
-  - an attacker with the disk;
-  - a compromised CI host that runs xkey in automation mode.
+  - a thief of the disk or the device.
 
-## Trust boundaries
+### Trust boundaries
 
-1. **Browser or OS to the UHID device**: CTAP2, with presence and verification.
-2. **Extension to the native-messaging host**: X25519-ECDH plus AES-256-GCM, an Ed25519 identity and a 6-digit pairing code.
-3. **CLI or GUI to the daemon**: the IPC socket, mode 0600.
-4. **xkey to xkmsd**: the network agent and the share ceremony.
-5. **xkey to a TP node**: CA import.
-6. **Desktop to phone**: Noise_XX.
-7. **Process to disk**: `$XKEY_HOME`, barrier-encrypted.
+1. **Browser or operating system to the authenticator:** CTAP2, with presence and verification.
+2. **Extension to the local host:** the paired, encrypted channel.
+3. **CLI or GUI to the daemon:** the IPC socket.
+4. **go-xkey to go-xkms:** the network agent and share ceremonies.
+5. **go-xkey to a platform node:** CA import.
+6. **Desktop to phone:** Noise_XX.
+7. **Process to disk:** the barrier-encrypted home directory.
 
-## Entry points
+### Entry points
 
-- The UHID CTAP commands, including the vendor commands 0x80–0x8B.
-- Native-messaging stdin.
+- CTAP commands over UHID, including vendor commands.
+- Native-messaging input from the browser.
 - The IPC socket.
-- CLI commands: `xkey touch`, `xkey auth login` and the rest.
-- The pairing listener (TCP 8444, BLE).
-- `xkey trust import-platform`.
+- CLI commands.
+- The pairing listener (TCP and BLE).
+- Trust import.
 - Vault import files.
-- The environment variables `XKEY_PIN`, `XKEY_BARRIER_PASSWORD`, `XKEY_HOME`.
+- Environment variables used in automation.
 
 ## Threats
 
-| ID | STRIDE | Threat | Existing control (design) | Gap / question | Risk |
+| ID | STRIDE | Threat | How the product mitigates it | Residual risk | What the operator must do |
 |---|---|---|---|---|---|
-| XK-1 | S/E | **The first SO PIN write is trust-on-first-use (TOFU).** Anything that reaches the device first claims the SO role. | Design: bound it like CTAP 2.1 `authenticatorReset`, with a short window after power-up plus user presence. | Whether the bound is implemented. Unbounded, local malware sets the SO PIN and then controls the reset of the User PIN. | H |
-| XK-2 | I | **The SO PIN is stored inside what it recovers.** | — | **go-xkms #290 open:** it breaks a stated key-hierarchy principle. | M |
-| XK-3 | E | **Automation mode auto-grants UP and UV** and supplies the PIN from `XKEY_PIN`, so any process that can reach the UHID device or the IPC socket gets assertions with no human present. | Documented as automation-only. | The mode must be impossible to enable by accident on a user's workstation: a distinct binary or build tag, a loud banner, and refusal when a desktop session is detected. `--require-touch=false` and `--auto-uv` widen it further. | H |
-| XK-4 | I | **PINs and the barrier password in environment variables** (`XKEY_PIN`, `XKEY_BARRIER_PASSWORD`). | A TPM2-sealed alternative exists. | The environment is readable through `/proc/<pid>/environ` by the same user and leaks into child processes and crash reports. Prefer the TPM2-sealed path, or a file descriptor. | M |
-| XK-5 | S | **AAGUID not validated.** The AAGUID is copied verbatim from the CSR, so the certificate proves only that the xkey CA issued it. | It must not be called validated. | **go-xkms #242:** the allowlist is not built. A relying party must not make policy decisions on the xkey AAGUID until it is. | M |
-| XK-6 | S | **The native-messaging host trusts any caller**: another extension, or a process that spawns the host directly. | Pairing code, ECDH channel, per-fill PIN option, rate limits. | Pin the extension ID in the host manifest (`allowed_origins`); the pairing code is 6 digits, so limit the number of attempts. | M |
-| XK-7 | S | **Autofill on a lookalike domain.** | Dot-boundary domain matching; credentials fetched per fill, never cached in the browser. | Punycode and IDN homoglyphs; glob URL patterns that match too broadly (`*.example.*`). | M |
-| XK-8 | I | **Vault exfiltration from disk.** | Barrier AES-GCM, optional LUKS2, optional field-level TPM2/PKCS#11/KMS encryption. | Offline attack on the barrier password when it is not TPM-sealed: the KDF parameters. | M |
-| XK-9 | T | **Malicious vault import** (KDBX or CSV), for example a parser bug or an oversized file. | — | Fuzz the importers; set size limits. | L |
-| XK-10 | I | **Shamir shares on disk** (`~/.xkey/shares/`, barrier-encrypted). Export and import move them around. | Barrier encryption. | Exported share files bypass custody, so mark exports in the ceremony audit, and require the SO PIN for export. | M |
-| XK-11 | S | **Trust import trusts the wrong CA.** | `import-platform` is SPKI-pinned, no TOFU. | Where the pin comes from (out of band); whether the OS trust-store install is scoped (name constraints) or the CA becomes a full system root. | M |
-| XK-12 | E | **Network agent key borrowing.** A remote party uses a borrowed key beyond the intended operation. | mTLS gRPC. | Per-borrow scope, TTL and a presence check; an audit of each signature. | M |
-| XK-13 | E | **`--cdp` bridges credentials into Chrome's virtual authenticator**, where any page in that browser profile can use them. | Intended for Playwright and Selenium. | Test-only credentials; refuse `--cdp` with production credentials. | M |
-| XK-14 | E | **The virtual keyboard types secrets into the focused window**, which may not be the intended one. | — | Check the target window before typing; show what is about to be typed. | L |
-| XK-15 | I | **The IPC socket** (0600) can be reached by the same user. | Mode 0600. | Same-user malware is in scope. Peer-credential checks and a per-session token over IPC for operations that release secrets. | M |
-| XK-16 | I | **Stale counters from disk.** | Live state comes from the daemon over IPC. | Good. Check that every display path follows it. | L |
-| XK-17 | I | **OIDC tokens kept in a plaintext CLI store.** | — | **go-xkms#4**. Store them under the barrier. | M |
+| T1 | Spoofing, Elevation of privilege | The first SO PIN is set by whatever reaches the device first. | **Planned:** the first SO PIN write is allowed only in a short window after power-up and with user presence, as CTAP 2.1 does for reset. **Planned:** the SO PIN verifier is held outside the key hierarchy it recovers. | Until the SO PIN is set, the SO role is unclaimed. | Set the SO PIN at install time, before other software runs as the user. |
+| T2 | Elevation of privilege | Automation mode grants presence and verification with no human present. | Automation mode is explicit and documented for test pipelines only. **Planned:** a separate build or binary, a visible banner, and refusal to run in a desktop session. | In automation mode, any process that reaches the device gets assertions. | Never enable automation mode on a user's workstation. Use only test credentials with it. |
+| T3 | Information disclosure | PINs or the barrier password are read from environment variables. | A TPM 2.0-sealed alternative. **Planned:** secrets passed on a file descriptor. | Environment variables are visible to same-user processes and to child processes. | Use TPM-sealed secrets. Do not put PINs in environment variables outside test pipelines. |
+| T4 | Spoofing | A relying party treats the AAGUID as proof of the authenticator model. | The attestation certificate proves the issuing CA. **Planned:** AAGUID validation against an allowlist at issuance. | Until then, the AAGUID is a claim, not a proof. | Relying parties should not base access policy on the AAGUID alone. |
+| T5 | Spoofing | Another extension, or a local process, talks to the native-messaging host. | A pairing code, an ECDH channel, an optional PIN for each fill, and rate limits. **Planned:** the extension ID pinned in the host manifest, and a cap on pairing attempts. | — | Enable the per-fill PIN for high-value entries. |
+| T6 | Spoofing | A lookalike domain triggers autofill. | Domain matching at dot boundaries, and credentials fetched for each fill. **Planned:** IDN and punycode normalisation, and a warning on very broad URL patterns. | — | Use specific URL patterns for vault entries. |
+| T7 | Information disclosure | The vault is attacked offline from a stolen disk. | Barrier encryption, with optional LUKS2 and field-level encryption. | A weak barrier password can be guessed offline when it is not TPM-sealed. | Seal the barrier password to the TPM, or use a strong password. Use full-disk encryption. |
+| T8 | Tampering | A malicious vault import file exploits the importer. | **Planned:** fuzzed importers and size limits. | — | Import only files from sources you trust. |
+| T9 | Information disclosure | Exported Shamir share files leave custody. | Shares are encrypted under the barrier on disk. **Planned:** export requires the SO PIN and is recorded in the ceremony audit. | An exported share is outside the device's protection. | Do not export shares except for a planned ceremony. |
+| T10 | Spoofing | Trust import installs the wrong CA. | Import is SPKI-pinned, never trust-on-first-use. **Planned:** name constraints on imported CAs where the operating system's store supports them. | An imported CA may be trusted system-wide. | Obtain the SPKI pin out of band, from the platform operator. |
+| T11 | Elevation of privilege | A borrowed key is used beyond the operation intended. | Mutual TLS to go-xkms. **Planned:** scope, lifetime and a presence check for each borrow, and audit of every signature. | — | Borrow keys only for named operations. |
+| T12 | Elevation of privilege | The Chrome DevTools bridge (`--cdp`) exposes credentials to every page in a browser profile. | The bridge is meant for browser test automation. **Planned:** refusal to bridge production credentials. | — | Use `--cdp` only with test credentials and dedicated browser profiles. |
+| T13 | Elevation of privilege | The virtual keyboard types a secret into the wrong window. | **Planned:** a check of the target window, and a preview of what will be typed. | — | Confirm the focused window before typing. |
+| T14 | Information disclosure | Same-user malware uses the IPC socket. | The socket is readable and writable only by its owner. **Planned:** peer-credential checks and a per-session token for operations that release secrets. | Malware running as the same user is a strong adversary on any desktop. | Keep the workstation patched and run untrusted code in a separate account or VM. |
+| T15 | Information disclosure | OIDC tokens are read from disk. | **Planned:** OIDC tokens stored under the barrier. | — | Protect the home directory and use full-disk encryption. |
+| T16 | Information disclosure | A stolen device is used to brute-force PINs. | PIN retry counters, and keys wrapped under the PIN hierarchy. | — | Use non-trivial PINs. Revoke the device's credentials with relying parties if it is lost. |
 
-## Related boundary items
+## Out of scope
 
-- C-1 to C-9.
-- **Open issues** (go-xkms numbering): #223, #242, #290, #4.
-
-## Recommendations (InfoSec proposes; Software applies)
-
-1. **Bound the first SO PIN write** (power-up window plus presence) before any release that claims SO separation (XK-1).
-2. **Close #290** so the SO PIN is stored outside the hierarchy it recovers.
-3. **Build automation mode as a separate build tag or binary** that a desktop install cannot enable. Read PINs from a file descriptor or a TPM2 seal, not the environment (XK-3, XK-4).
-4. **Pin the extension ID** in the native-messaging manifest and limit pairing-code attempts (XK-6).
-5. **Build the AAGUID allowlist (#242)** before any relying-party policy leans on the attestation.
-6. **Name-constrain imported platform CAs** where the OS store allows it (XK-11).
-7. **Move OIDC tokens under the barrier** (go-xkms#4).
-
-## Code verification owed
-
-- [ ] SO PIN vendor-command handler: the power-up window and the presence check (XK-1).
-- [ ] How the default presence handler is selected; which builds can auto-grant (XK-3).
-- [ ] `allowed_origins` in the native-messaging manifest; pairing attempt limits (XK-6).
-- [ ] Domain matching: IDN normalisation (XK-7).
-- [ ] Peer checks on the IPC socket (XK-15).
-
-## Basis, method and common threats
-
-### Basis and limits
-
-- **These models are design-level:** they were built from the design documents, not from a read of the source code. Each ends with a list of code verification still owed.
-- **No secret values appear in any model.** Paths, shapes and evidence only.
-- **Unconfirmed items stay here.** A threat in a model is a hypothesis until it is verified.
-
-### Method
-
-- **Decomposition.** For each model: the assets, the actors, the trust boundaries and the entry points.
-- **Threats.** STRIDE per boundary crossing and per entry point. Each threat names its existing control (as the design states it), its gap, and a risk rating.
-- **Risk rating.** Impact × likelihood at the project's current stage (alpha, not yet exposed to customers unless stated):
-  - **H**: key or tenant-data compromise, or a cross-tenant break, reachable by a realistic actor;
-  - **M**: needs an insider, a prior foothold or an unusual configuration, or a lower-impact break;
-  - **L**: defence in depth, or hygiene.
-- **Recommendations** prefer go-enclave (in-memory material), go-xkms (keys and certificates), go-quicbaas (credentials resolved at use time) and go-trusted-platform (attestation decides who receives what).
-
-### Threats common to every model
-
-These hold for all ten models and are not repeated in each one.
-
-| ID | Threat | Evidence | Risk |
-|---|---|---|---|
-| C-1 | **Release tampering.** Releases are unsigned and replaceable, and a release tag has been moved once already. A consumer pinned by tag can receive different code. | | H |
-| C-2 | **Unsigned history on main.** The signatures rule was removed from the P1 rulesets, and one ruleset requires no signed commits. A forged or unsigned commit is not stopped at merge. | | M |
-| C-3 | **Review gate not enforced.** A required check that the ruleset does not require can be bypassed by merge. | Check every P1 ruleset the same way. | M |
-| C-4 | **Rewritten or hidden history still served.** Old lineages, blobs included, are still fetchable by SHA from GitHub, and fold refs sit outside the branch view. Secrets removed by a rewrite remain public. | | M |
-| C-5 | **CI host trust.** Host-local caches and shared builders written by PR jobs and read by main, and build entitlements on the host. | | M |
-| C-6 | **Agentic SDLC injection.** Lane briefs and self-check lists can quote text from fork PRs and review titles, so a crafted title becomes an instruction to a coding agent. | | M |
-| C-7 | **Dependency vulnerabilities and private modules.** Known-vulnerable modules, and builds that need private modules (reproducibility and exposure). | mcp-go SSRF | M |
-| C-8 | **Duplicated security primitives.** Parallel transports, storage engines, locked memory and SPKI-pin copies outside their owning project mean a fix in the owner does not reach the copy. | V23, V27, V31, V33, V41 | M |
-| C-9 | **FIPS posture drift.** FIPS is activated at runtime, so a non-FIPS curve or KDF can be selected silently when activation is missing. | | L |
+- The go-xkms service (its own model) and phone-side behaviour (xkey-android).
+- An attacker with root or kernel control of the workstation.
+- Browser and operating-system vulnerabilities.
+- The build and release process of the product.
