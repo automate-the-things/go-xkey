@@ -1193,6 +1193,12 @@ export SECURE_ANALYZER_ALLOWLIST := $(CURDIR)/scripts/secure-analyzer-allowlist.
 secure-analyzer:
 	@./scripts/secure-analyzer.sh --sweep
 
+.PHONY: build-tags-selftest
+## build-tags-selftest: Prove the WITH_* toggles select the same tags on the command line and as assignments, and the opt-outs drop theirs
+# go-xkms test/scripts/xkey-build-tags.test.sh, ported (go-xkms #2982).
+build-tags-selftest:
+	@./scripts/xkey-build-tags.test.sh
+
 .PHONY: secure-analyzer-selftest
 ## secure-analyzer-selftest: Prove the secure-analyzer gate goes red on a planted violation and green on its clean counterpart
 secure-analyzer-selftest:
@@ -1202,8 +1208,8 @@ secure-analyzer-selftest:
 # job in the toolchain image with no network: none starts a container, calls
 # sudo or installs a tool.
 .PHONY: lint-gates
-## lint-gates: Run the gates beside lint (fmt-check, vet, check-skill-reference, secure-analyzer-selftest, secure-analyzer)
-lint-gates: fmt-check vet check-skill-reference secure-analyzer-selftest secure-analyzer
+## lint-gates: Run the gates beside lint (fmt-check, vet, check-skill-reference, secure-analyzer-selftest, secure-analyzer, build-tags-selftest)
+lint-gates: fmt-check vet check-skill-reference secure-analyzer-selftest secure-analyzer build-tags-selftest
 	@echo "$(GREEN)$(BOLD)✓ Lint gates passed$(RESET)"
 
 # gosec exclusions are go-xkms's (each documented there); go-xkms's gosec run
