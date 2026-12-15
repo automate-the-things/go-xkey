@@ -237,6 +237,11 @@ print-build-tags:
 print-test-tags:
 	$(info $(call go_tags,$(TEST_TAGS)))
 
+.PHONY: print-test-pkgs
+## print-test-pkgs: Print GO_TEST_PKGS (scripts/ci-test-shard.sh splits them into CI's unit-test shards)
+print-test-pkgs:
+	$(info $(GO_TEST_PKGS))
+
 .PHONY: print-coverage-threshold
 ## print-coverage-threshold: Print COVERAGE_THRESHOLD (CI's xkey coverage gate reads it)
 print-coverage-threshold:
@@ -750,17 +755,29 @@ integration-test-xkmsd-truststrap:
 # ==============================================================================
 # Coverage Targets
 # ==============================================================================
-
 .PHONY: coverage
 ## coverage: Run the unit suite with -race over GO_TEST_PKGS and fail below COVERAGE_THRESHOLD
-coverage: export XKMS_DENY_HARDWARE_TPM := 1
+# CI runs the two halves apart: coverage-profile in each test shard (its own
+# GO_TEST_PKGS, scripts/ci-test-shard.sh), then coverage-check once on the
+# shards' profiles joined, so the threshold is still the whole suite's.
 coverage:
+	@$(MAKE) --no-print-directory coverage-profile
+	@$(MAKE) --no-print-directory coverage-check
+
+.PHONY: coverage-profile
+## coverage-profile: Run the unit suite with -race over GO_TEST_PKGS and write COVERAGE_FILE (no threshold)
+coverage-profile: export XKMS_DENY_HARDWARE_TPM := 1
+coverage-profile:
 	@echo "$(CYAN)$(BOLD)Generating aggregate coverage report...$(RESET)"
 	@mkdir -p $(COVERAGE_DIR)
 	@$(GOTEST) -race \
 		-coverprofile=$(COVERAGE_FILE) \
 		-covermode=atomic \
 		$(GO_TEST_PKGS)
+
+.PHONY: coverage-check
+## coverage-check: Write the HTML report of COVERAGE_FILE and fail below COVERAGE_THRESHOLD
+coverage-check:
 	@$(GO) tool cover -html=$(COVERAGE_FILE) -o $(COVERAGE_HTML)
 	@total=$$($(GO) tool cover -func=$(COVERAGE_FILE) | awk '/^total:/{sub(/%/,"",$$NF); print $$NF}'); \
 	echo "total coverage: $$total% (threshold $(COVERAGE_THRESHOLD)%)"; \
