@@ -26,6 +26,17 @@ devcontainer targets run without a server), with their go-xkms build tags
 and environment, and run once go-xkey has an xkmsd to point them at. No
 assertion is changed and none skips.
 
+Tried on the lane's node (2026-12-15): `XKMS_SRC=<go-xkms v0.67.0-alpha
+checkout> make integration-test-xkmsd-oidc-credentials` builds xkmsd, xkmsctl
+and xkey and starts xkmsd (`xkmsd init` completes), but the suite's setup
+fails before any test runs: `xkmsdtest: unseal the barrier through the sealed
+window: the barrier was never initialized`. The harness (`xkmsdtest`) is the
+same at v0.67.0-alpha and at the sha read; the likely cause is that it
+resolves its dependencies (go-qrdb) through go-xkey's module graph while
+xkmsd builds with go-xkms's own. Open: settle this when go-xkey gets its xkmsd
+setup. The api, logins and truststrap suites need a server this node does not
+run, so they were compiled only.
+
 ## The 11 files
 
 | # | go-xkms path | What it tests | Status | Evidence |
