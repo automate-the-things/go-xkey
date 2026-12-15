@@ -724,11 +724,14 @@ integration-test-xkmsd:
 ## integration-test-xkmsd-logins: Run the xkey FIDO2 login leg against an xkmsd it starts (test/xkmsd/logins; needs XKMS_SRC and uhid, runs under sudo)
 # go-xkms integration-test-logins's xkey leg: the virtual authenticator opens
 # a uhid device, so the suite runs under sudo, as it did there. Its TestMain
-# builds xkmsd from XKMS_SRC and starts it through xkmsdtest.Start.
+# builds xkmsd from XKMS_SRC and starts it through xkmsdtest.Start. Where
+# sudo cannot run without a prompt (CI's toolchain image: non-root,
+# no-new-privileges) the suite runs as the caller, without uhid.
 integration-test-xkmsd-logins:
 	@mkdir -p $(BIN_DIR)
 	@$(GO) build -buildvcs=false -tags='codec_json' -o $(BIN_DIR)/xkey-logins ./cmd/xkey
-	@XKEY_CLI_BIN=$(CURDIR)/$(BIN_DIR)/xkey-logins sudo -E $$(command -v $(GO)) test -v -count=1 -tags='integration logins' -timeout=10m ./test/xkmsd/logins/...
+	@sudo=; if [ "$$(id -u)" != 0 ] && sudo -n true 2>/dev/null; then sudo='sudo -E'; fi; \
+	XKEY_CLI_BIN=$(CURDIR)/$(BIN_DIR)/xkey-logins $$sudo $$(command -v $(GO)) test -v -count=1 -tags='integration logins' -timeout=10m ./test/xkmsd/logins/...
 
 .PHONY: integration-test-xkmsd-oidc-credentials
 ## integration-test-xkmsd-oidc-credentials: Run xkey's server-side OIDC credential tests against an xkmsd the suite starts (test/xkmsd/oidccredentials; needs XKMS_SRC)
