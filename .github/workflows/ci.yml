@@ -3497,7 +3497,7 @@ jobs:
   toolchain:
     name: Toolchain image [build once, hand to the jobs]
     needs: [preflight]   # v1.85.2: a list, as in every job
-    if: ${{ github.server_url == 'https://github.com' && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.toolchain_hit == 'false' && !contains(needs.preflight.outputs.runner_docker, 'self-hosted') && !(contains(needs.preflight.outputs.mq_skip, ',lint,') && contains(needs.preflight.outputs.mq_skip, ',image,') && contains(needs.preflight.outputs.mq_skip, ',lint-gates,') && contains(needs.preflight.outputs.mq_skip, ',xkey-legs,')) }}
+    if: ${{ github.server_url == 'https://github.com' && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.toolchain_hit == 'false' && !contains(needs.preflight.outputs.runner_docker, 'self-hosted') && !(contains(needs.preflight.outputs.mq_skip, ',lint,') && contains(needs.preflight.outputs.mq_skip, ',image,') && contains(needs.preflight.outputs.mq_skip, ',lint-gates,') && contains(needs.preflight.outputs.mq_skip, ',xkey-legs,') && contains(needs.preflight.outputs.mq_skip, ',xkmsd-suites,')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 60       # CUSTOMIZE: ceil(1.5 x a cold toolchain build's p95)
     permissions:
@@ -5042,6 +5042,165 @@ jobs:
         if: always()
         run: rm -rf "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/handoff-toolchain"
 
+  # CUSTOMIZE (go-xkey): the xkey-against-xkmsd suites go-xkms #2982 moved
+  # here (docs/tests-from-go-xkms-2982.md): test/xkmsd/api, logins and
+  # oidccredentials. Each suite's TestMain builds xkmsd (and xkmsctl) from a
+  # go-xkms checkout at XKMS_REF, which must be the version go.mod requires,
+  # and starts it through xkmsdtest.Start, so the job needs no compose stack.
+  # The image runs without root, so the logins target runs without sudo
+  # there. Full tier, as the integration suites are. The truststrap runner
+  # (make integration-test-xkmsd-truststrap) needs go-xkms's bootstrap
+  # compose stack and is not run here (the doc's row 6 says why).
+  xkmsd-suites:
+    name: xkmsd suites
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}
+    needs: [preflight, toolchain]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' }}
+    timeout-minutes: 60
+    env:
+      CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
+      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}
+      CI_IMAGE_NAMESPACE: ${{ vars.CI_IMAGE_NAMESPACE }}
+      # The go-xkms the suites build xkmsd and xkmsctl from; the skips the
+      # doc records are this version's.
+      XKMS_REF: v0.67.0-alpha
+      # The job runs on the full tier only, as xkey-legs' full legs do.
+      LEG_ON: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      - name: Mask the LAN addresses
+        env:
+          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
+        run: scripts/ci-mask-lan.sh
+
+      - name: Scope the host caches by trust class (v1.85.0)
+        if: ${{ runner.environment == 'self-hosted' }}
+        run: |
+          if [ -z "${CI_HOST_CACHE:-}" ]; then
+            echo "no CI_HOST_CACHE on this runner; the job uses its class-scoped volumes only"
+            exit 0
+          fi
+          case $CI_CACHE_CLASS in
+            pr | mq | main) ;;
+            *) echo "::error::CI_CACHE_CLASS must be pr, mq or main, not '$CI_CACHE_CLASS': the job would write outside its trust class"; exit 1 ;;
+          esac
+          d="$CI_HOST_CACHE/$CI_CACHE_CLASS"
+          if mkdir -p "$d/gocache" "$d/gomod" "$d/host" 2>/dev/null && [ -w "$d/gocache" ] && [ -w "$d/gomod" ] && [ -w "$d/host" ]; then
+            { echo "GOCACHE=$d/gocache"; echo "GOMODCACHE=$d/gomod"; echo "CI_HOST_CACHE=$d/host"; } >> "$GITHUB_ENV"
+            exit 0
+          fi
+          l="${RUNNER_TEMP:?}/ci-cache-$CI_CACHE_CLASS"
+          mkdir -p "$l/gocache" "$l/gomod" "$l/host"
+          echo "::notice::the runner's $d is read-only on this runner; the job runs with a job-local cache"
+          { echo "GOCACHE=$l/gocache"; echo "GOMODCACHE=$l/gomod"; echo "CI_HOST_CACHE=$l/host"; } >> "$GITHUB_ENV"
+
+      # XKMS_SRC: go-xkms at XKMS_REF, inside the checkout so the copy into
+      # the image carries it (a dot directory, which ./... never walks). A
+      # go.mod that requires another go-xkms fails here, so the job never
+      # runs the suites against a server the module was not built for.
+      - name: Check out go-xkms (XKMS_SRC)
+        if: ${{ env.LEG_ON == 'true' }}
+        run: |
+          req=$(awk '$1 == "github.com/jeremyhahn/go-xkms" { print $2; exit }' go.mod)
+          if [ "$req" != "$XKMS_REF" ]; then
+            echo "::error::go.mod requires go-xkms ${req:-nothing} but the xkmsd-suites job checks out $XKMS_REF: update XKMS_REF and the doc's skips together"
+            exit 1
+          fi
+          git clone --quiet --depth 1 --branch "$XKMS_REF" https://github.com/jeremyhahn/go-xkms.git .xkms-src
+
+      - name: Reap stale CI stacks
+        if: ${{ env.LEG_ON == 'true' }}
+        run: scripts/reap-stale-ci-stacks.sh "$CI_STACK_PREFIX"
+
+      - name: Download the run's toolchain image (v1.85.0)
+        if: ${{ env.LEG_ON == 'true' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: ${{ needs.toolchain.outputs.artifact }}
+          path: ${{ runner.temp }}/handoff-toolchain
+      - name: Pull the toolchain image from the registry cache
+        id: tcache
+        if: ${{ env.LEG_ON == 'true' }}
+        env:
+          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}
+          IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}
+          IMAGE_TAR: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}
+          IMAGE_ID: ${{ needs.toolchain.outputs.id }}
+        run: |
+          if scripts/ci-image-cache.sh pull; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+            echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+          else
+            echo "::notice title=toolchain-image::no cached toolchain image for this hash; this job builds it"
+          fi
+
+      - name: Build the toolchain image
+        if: ${{ env.LEG_ON == 'true' && steps.tcache.outputs.hit != 'true' }}
+        env:
+          HANDED_OVER: ${{ needs.preflight.outputs.toolchain_ref || needs.toolchain.outputs.artifact }}
+        run: |
+          if [ -n "$HANDED_OVER" ] && [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
+            echo "::error::this run handed over the toolchain image ($HANDED_OVER) and this job could not take it; no job builds a second copy"
+            exit 1
+          fi
+          ( umask 077; : > "$RUNNER_TEMP/gomodauth.env"
+            for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+              if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
+            done )
+          bp=
+          if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
+            bp="GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org"
+          fi
+          make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
+          rm -f "$RUNNER_TEMP/gomodauth.env"
+          echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+
+      - name: Check the images carry no private address
+        if: ${{ !cancelled() && env.LEG_ON == 'true' && env.TOOLCHAIN_IMAGE != '' }}
+        run: scripts/ci-image-history.sh "$TOOLCHAIN_IMAGE"
+
+      - name: Trim the CI caches
+        if: ${{ !cancelled() && env.LEG_ON == 'true' && env.TOOLCHAIN_IMAGE != '' }}
+        run: scripts/trim-ci-caches.sh "$CI_STACK_PREFIX" "$TOOLCHAIN_IMAGE"
+
+      # Every suite runs even when one before it fails; the step fails if
+      # any did. The network fetches go-xkms's modules for its build.
+      - name: xkmsd suites (toolchain image)
+        if: ${{ !cancelled() && env.LEG_ON == 'true' && env.TOOLCHAIN_IMAGE != '' }}
+        env:
+          IN_IMAGE_NETWORK: bridge
+          SUITES_RUN: |
+            export XKMS_SRC=/src/.xkms-src
+            rc=0
+            for t in integration-test-xkmsd integration-test-xkmsd-logins integration-test-xkmsd-oidc-credentials; do
+              echo "== make $t"
+              make "$t" || { echo "FAIL make $t"; rc=1; }
+            done
+            exit $rc
+        run: |
+          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "$SUITES_RUN"
+
+      - name: Not on this tier
+        if: ${{ env.LEG_ON != 'true' }}
+        run: echo "the xkmsd suites run on the full tier (ci:full, the merge queue, main, the nightly)"
+
+      - name: Tear down
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/handoff-toolchain" .xkms-src
+
   # The xKey GUI frontend (Svelte, npm): go-xkms `make test-web`'s xKey leg,
   # which its CI ran on every pull request (npm ci, svelte-check with
   # warnings as errors, vitest coverage). Node at the tool pin; no Go and
@@ -5284,7 +5443,7 @@ jobs:
     # CUSTOMIZE: the repo's job list. Add every CUSTOMIZE job here AND as a
     # check line below; remove none of the template's jobs. v1.30: lint
     # joins; publish-images is the one job outside the gate (see its comment).
-    needs: [preflight, toolchain, row, lint, image, lint-gates, xkey-legs, frontend, template-harness, gitleaks]   # v1.34; v1.35.2 signatures.yml; v1.55 row; v1.78 template-harness; v1.80 gitleaks; v1.85.0 toolchain; CUSTOMIZE (go-xkey): xkey-legs, frontend; no integration-image family
+    needs: [preflight, toolchain, row, lint, image, lint-gates, xkey-legs, xkmsd-suites, frontend, template-harness, gitleaks]   # v1.34; v1.35.2 signatures.yml; v1.55 row; v1.78 template-harness; v1.80 gitleaks; v1.85.0 toolchain; CUSTOMIZE (go-xkey): xkey-legs, xkmsd-suites, frontend; no integration-image family
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -5376,7 +5535,7 @@ jobs:
             [ "${TOOLCHAIN_HIT}" != false ] && return 0
             case "${RUNNER_DOCKER}" in *self-hosted*) return 0;; esac
             [ "${SERVER_URL}" != https://github.com ] && return 0
-            for j in lint image lint-gates xkey-legs; do   # CUSTOMIZE: as the toolchain job's if:
+            for j in lint image lint-gates xkey-legs xkmsd-suites; do   # CUSTOMIZE: as the toolchain job's if:
               case "${MQ_SKIP}" in *",$j,"*) ;; *) return 1;; esac
             done
           }
@@ -5441,6 +5600,7 @@ jobs:
           check image       "${{ needs.image.result }}" code
           check lint-gates  "${{ needs.lint-gates.result }}" scoped
           check xkey-legs   "${{ needs.xkey-legs.result }}" code   # CUSTOMIZE (go-xkey): its full-tier legs gate themselves inside the job
+          check xkmsd-suites "${{ needs.xkmsd-suites.result }}" code   # CUSTOMIZE (go-xkey): full tier, gated inside the job as xkey-legs is
           check frontend    "${{ needs.frontend.result }}" code   # CUSTOMIZE (go-xkey)
           check template-harness "${{ needs.template-harness.result }}" code   # v1.78
           check gitleaks    "${{ needs.gitleaks.result }}" diff   # v1.80
@@ -5570,7 +5730,7 @@ jobs:
   # dispatch run. CUSTOMIZE: needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    needs: [preflight, toolchain, publish-images, row, lint, image, lint-gates, xkey-legs, frontend, template-harness, gitleaks, ci-gate, queue-sweep, affected-audit]   # v1.86.0: queue-sweep, affected-audit
+    needs: [preflight, toolchain, publish-images, row, lint, image, lint-gates, xkey-legs, xkmsd-suites, frontend, template-harness, gitleaks, ci-gate, queue-sweep, affected-audit]   # v1.86.0: queue-sweep, affected-audit
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write
