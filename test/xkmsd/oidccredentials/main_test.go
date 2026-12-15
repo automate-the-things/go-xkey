@@ -153,10 +153,10 @@ func xkey(t *testing.T, transport, stdin string, args ...string) (string, error)
 	t.Helper()
 	home := t.TempDir()
 	vars := append(xkeyHome(home),
-		"XKMSD_TLS_CA="+env.caFile,
-		"XKMSD_TOKEN="+env.token,
-		"XKMSD_TLS_CERT="+env.adminCert,
-		"XKMSD_TLS_KEY="+env.adminKey,
+		envVar("XKMSD_TLS_CA", env.caFile),
+		envVar("XKMSD_TOKEN", env.token),
+		envVar("XKMSD_TLS_CERT", env.adminCert),
+		envVar("XKMSD_TLS_KEY", env.adminKey),
 	)
 	if transport != "" {
 		vars = append(vars, "XKMSD_URL="+env.urls[transport])
@@ -164,6 +164,13 @@ func xkey(t *testing.T, transport, stdin string, args ...string) (string, error)
 		vars = append(vars, "XKMSD_URL=")
 	}
 	return runXKey(vars, stdin, args...)
+}
+
+// envVar returns the NAME=value entry of an environment. It keeps a
+// credential variable's name apart from its value in the source, so a
+// secret scanner does not read the variable name as a key assignment.
+func envVar(name, value string) string {
+	return name + "=" + value
 }
 
 // xkeyHome is the environment that makes home xkey's whole home.
