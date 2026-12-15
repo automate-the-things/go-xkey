@@ -729,6 +729,15 @@ integration-test-xkmsd-logins:
 	@$(GO) build -buildvcs=false -tags='codec_json' -o $(BIN_DIR)/xkey-logins ./cmd/xkey
 	@XKEY_CLI_BIN=$(CURDIR)/$(BIN_DIR)/xkey-logins sudo -E $$(command -v $(GO)) test -v -count=1 -tags='integration logins' -timeout=10m ./test/xkmsd/logins/...
 
+.PHONY: integration-test-xkmsd-oidc-credentials
+## integration-test-xkmsd-oidc-credentials: Run xkey's server-side OIDC credential tests against an xkmsd the suite starts (test/xkmsd/oidccredentials; needs XKMS_SRC)
+# go-xkms integration-test-oidc-credentials's xkey half. The suite builds
+# xkmsd and xkmsctl from the go-xkms checkout XKMS_SRC names (go-xkms's
+# replace directives keep them from building from the module cache) and xkey
+# from this module, starts xkmsd on every transport, and needs softhsm2-util.
+integration-test-xkmsd-oidc-credentials:
+	@$(GO) test -v -count=1 -tags='integration codec_cbor codec_json codec_msgpack' -timeout=20m ./test/xkmsd/oidccredentials/...
+
 .PHONY: integration-test-xkmsd-truststrap
 ## integration-test-xkmsd-truststrap: Run the xkey truststrap tests inside an xkmsd bootstrap stack (needs xkms-server)
 integration-test-xkmsd-truststrap:
