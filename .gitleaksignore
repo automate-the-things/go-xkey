@@ -1,0 +1,6 @@
+# gitleaks false positives, one fingerprint per line (commit:file:rule:line).
+#
+# generic-api-key in the oidccredentials suite's xkmsd environment: the match
+# is environment variable names joined to test-harness fields, no secret value.
+# The finding is in a commit of PR #14 that cannot be rewritten.
+8ffd446c55bd9e867802af21da92928097d800e7:test/xkmsd/oidccredentials/main_test.go:generic-api-key:137
