@@ -12,7 +12,7 @@ table accounts for each one, read from go-xkms at `0571d063^`
 | `make build-tags-selftest` (in `make lint-gates`) | `scripts/xkey-build-tags.test.sh` (row 11) | yes: the lint-gates job |
 | `make integration-test-xkmsd` | `test/xkmsd/api` (rows 4, 5), tag `integration` | no: needs xkmsd |
 | `make integration-test-xkmsd-logins` | `test/xkmsd/logins` (row 7), tags `integration logins`, under sudo | no: needs xkmsd |
-| `make integration-test-xkmsd-oidc-credentials` | `test/xkmsd/oidccredentials` (rows 8-10), tags `integration codec_cbor codec_json codec_msgpack`; set `XKMS_SRC` | no: needs xkmsd |
+| `make integration-test-xkmsd-oidc-credentials` | `test/xkmsd/oidccredentials` (rows 8-10), tags `integration codec_cbor codec_json codec_msgpack`; \1| no: needs xkmsd; skips at v0.67.0-alpha on the upstream sealed-window status bug (`XKMSDTEST_REQUIRE_UNSEAL=1` fails instead) |
 | `make integration-test-xkmsd-truststrap` | `test/xkmsd/scripts/run-xkey-truststrap-tests.sh` (row 6) in an xkmsd bootstrap stack | no: needs xkmsd |
 
 go-xkey's integration setup has no xkmsd image or binary
@@ -30,12 +30,19 @@ Tried on the lane's node (2026-12-15): `XKMS_SRC=<go-xkms v0.67.0-alpha
 checkout> make integration-test-xkmsd-oidc-credentials` builds xkmsd, xkmsctl
 and xkey and starts xkmsd (`xkmsd init` completes), but the suite's setup
 fails before any test runs: `xkmsdtest: unseal the barrier through the sealed
-window: the barrier was never initialized`. The harness (`xkmsdtest`) is the
-same at v0.67.0-alpha and at the sha read; the likely cause is that it
-resolves its dependencies (go-qrdb) through go-xkey's module graph while
-xkmsd builds with go-xkms's own. Open: settle this when go-xkey gets its xkmsd
-setup. The api, logins and truststrap suites need a server this node does not
-run, so they were compiled only.
+window: the barrier was never initialized`. The cause is upstream, not version skew
+(go-xkms at both versions and go-xkey all resolve go-qrdb v0.58.7-alpha, and the
+harness is identical at v0.67.0-alpha and at the sha read): run by hand with the
+harness's config, xkmsd v0.67.0-alpha's sealed window answers
+`GET /v1/barrier/status` with `{"initialized":true,"sealed":true,"strategy":""}`
+and no `initialized_at`, and `xkmsdtest.OpenBarrier` treats a status without
+`initialized_at` as never initialized. Unsealing the same server by hand
+(`POST /v1/barrier/unseal`) returns 204 and the server boots. So the suite's
+`TestMain` skips, with that reason, when `xkmsdtest.Start` fails with
+`xkmsdtest.ErrBarrierUninitialized`; any other failure still fails, and
+`XKMSDTEST_REQUIRE_UNSEAL=1` makes this one fail too. The api, logins and
+truststrap suites need a server this node does not run, so they were compiled
+only.
 
 ## The 11 files
 
