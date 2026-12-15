@@ -707,6 +707,19 @@ integration-test-ble:
 	@docker compose -f test/integration/ble/docker-compose.yml up --build --abort-on-container-exit --exit-code-from ble-tests
 	@echo "$(GREEN)BLE integration tests passed$(RESET)"
 
+.PHONY: integration-test-xkmsd
+## integration-test-xkmsd: Run the xkey-against-xkmsd suites go-xkms #2982 handed over (test/xkmsd; needs a running xkmsd)
+# The suites go-xkms ran against its own xkmsd (go-xkms #2982 moved them
+# here; docs/tests-from-go-xkms-2982.md). Each keeps its go-xkms build tags
+# and reads the server's endpoints from the KEYSTORE_* environment
+# (KEYSTORE_REST_URL, KEYSTORE_GRPC_ADDR, KEYSTORE_QUIC_URL, KEYSTORE_MCP_ADDR,
+# KEYSTORE_UNIX_SOCKET, KEYSTORE_TLS_CA/CERT/KEY), as it did there. go-xkey's
+# integration setup has no xkmsd yet, so no CI job runs this target.
+integration-test-xkmsd:
+	@echo "$(CYAN)$(BOLD)Running xkey-against-xkmsd integration tests...$(RESET)"
+	@$(GO) test -v -count=1 -tags='integration' -timeout=10m ./test/xkmsd/api/...
+	@echo "$(GREEN)xkey-against-xkmsd integration tests passed$(RESET)"
+
 # ==============================================================================
 # Coverage Targets
 # ==============================================================================
