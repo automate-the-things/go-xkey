@@ -2,5 +2,7 @@
 #
 # generic-api-key in the oidccredentials suite's xkmsd environment: the match
 # is environment variable names joined to test-harness fields, no secret value.
-# The finding is in a commit of PR #14 that cannot be rewritten.
+# The finding is in a commit of PR #14 that cannot be rewritten. The same
+# commit exists on the forge as fa765bab (re-signed), so both are listed.
 8ffd446c55bd9e867802af21da92928097d800e7:test/xkmsd/oidccredentials/main_test.go:generic-api-key:137
+fa765bab1b29e7bc9cac209249f6958755eb0427:test/xkmsd/oidccredentials/main_test.go:generic-api-key:137
