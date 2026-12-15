@@ -720,6 +720,20 @@ integration-test-xkmsd:
 	@$(GO) test -v -count=1 -tags='integration' -timeout=10m ./test/xkmsd/api/...
 	@echo "$(GREEN)xkey-against-xkmsd integration tests passed$(RESET)"
 
+.PHONY: integration-test-xkmsd-logins
+## integration-test-xkmsd-logins: Run the xkey FIDO2 login leg against xkmsd (test/xkmsd/logins; needs xkmsd and uhid, runs under sudo)
+# go-xkms integration-test-logins's xkey leg: the virtual authenticator opens
+# a uhid device, so the suite runs under sudo, as it did there.
+integration-test-xkmsd-logins:
+	@mkdir -p $(BIN_DIR)
+	@$(GO) build -buildvcs=false -tags='codec_json' -o $(BIN_DIR)/xkey-logins ./cmd/xkey
+	@XKEY_CLI_BIN=$(CURDIR)/$(BIN_DIR)/xkey-logins sudo -E $$(command -v $(GO)) test -v -count=1 -tags='integration logins' -timeout=10m ./test/xkmsd/logins/...
+
+.PHONY: integration-test-xkmsd-truststrap
+## integration-test-xkmsd-truststrap: Run the xkey truststrap tests inside an xkmsd bootstrap stack (needs xkms-server)
+integration-test-xkmsd-truststrap:
+	@sh test/xkmsd/scripts/run-xkey-truststrap-tests.sh
+
 # ==============================================================================
 # Coverage Targets
 # ==============================================================================
