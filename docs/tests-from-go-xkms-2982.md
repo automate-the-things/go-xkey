@@ -10,9 +10,9 @@ table accounts for each one, read from go-xkms at `0571d063^`
 | Make target | Runs | In CI |
 |---|---|---|
 | `make build-tags-selftest` (in `make lint-gates`) | `scripts/xkey-build-tags.test.sh` (row 11) | yes: the lint-gates job |
-| `make integration-test-xkmsd` | `test/xkmsd/api` (rows 4, 5), tag `integration` | no: needs xkmsd |
-| `make integration-test-xkmsd-logins` | `test/xkmsd/logins` (row 7), tags `integration logins`, under sudo | no: needs xkmsd |
-| `make integration-test-xkmsd-oidc-credentials` | `test/xkmsd/oidccredentials` (rows 8-10), tags `integration codec_cbor codec_json codec_msgpack`; \1| no: needs xkmsd; skips at v0.67.0-alpha on the upstream sealed-window status bug (`XKMSDTEST_REQUIRE_UNSEAL=1` fails instead) |
+| `make integration-test-xkmsd` | `test/xkmsd/api` (rows 4, 5), tag `integration`; its `TestMain` builds xkmsd and xkmsctl from `XKMS_SRC` and starts xkmsd on every transport | yes: the xkmsd-suites job; skips at v0.67.0-alpha on the upstream sealed-window status bug (`XKMSDTEST_REQUIRE_UNSEAL=1` fails instead) |
+| `make integration-test-xkmsd-logins` | `test/xkmsd/logins` (row 7), tags `integration logins`, under sudo; its `TestMain` builds xkmsd from `XKMS_SRC` and starts it | yes: the xkmsd-suites job; skips at v0.67.0-alpha on the upstream sealed-window status bug (`XKMSDTEST_REQUIRE_UNSEAL=1` fails instead) |
+| `make integration-test-xkmsd-oidc-credentials` | `test/xkmsd/oidccredentials` (rows 8-10), tags `integration codec_cbor codec_json codec_msgpack` | yes: the xkmsd-suites job; skips at v0.67.0-alpha on the upstream sealed-window status bug (`XKMSDTEST_REQUIRE_UNSEAL=1` fails instead) |
 | `make integration-test-xkmsd-truststrap` | `test/xkmsd/scripts/run-xkey-truststrap-tests.sh` (row 6) in an xkmsd bootstrap stack | no: needs xkmsd |
 
 go-xkey's integration setup has no xkmsd image or binary

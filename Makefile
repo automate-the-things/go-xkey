@@ -708,22 +708,23 @@ integration-test-ble:
 	@echo "$(GREEN)BLE integration tests passed$(RESET)"
 
 .PHONY: integration-test-xkmsd
-## integration-test-xkmsd: Run the xkey-against-xkmsd suites go-xkms #2982 handed over (test/xkmsd; needs a running xkmsd)
+## integration-test-xkmsd: Run the xkey-against-xkmsd api suite go-xkms #2982 handed over against an xkmsd it starts (test/xkmsd/api; needs XKMS_SRC)
 # The suites go-xkms ran against its own xkmsd (go-xkms #2982 moved them
-# here; docs/tests-from-go-xkms-2982.md). Each keeps its go-xkms build tags
-# and reads the server's endpoints from the KEYSTORE_* environment
-# (KEYSTORE_REST_URL, KEYSTORE_GRPC_ADDR, KEYSTORE_QUIC_URL, KEYSTORE_MCP_ADDR,
-# KEYSTORE_UNIX_SOCKET, KEYSTORE_TLS_CA/CERT/KEY), as it did there. go-xkey's
-# integration setup has no xkmsd yet, so no CI job runs this target.
+# here; docs/tests-from-go-xkms-2982.md). Each keeps its go-xkms build tags.
+# The suite's TestMain builds xkmsd and xkmsctl from the go-xkms checkout
+# XKMS_SRC names, starts xkmsd on every transport through xkmsdtest.Start,
+# and sets the KEYSTORE_* environment the harness reads. CI's xkmsd-suites
+# job runs this target.
 integration-test-xkmsd:
 	@echo "$(CYAN)$(BOLD)Running xkey-against-xkmsd integration tests...$(RESET)"
 	@$(GO) test -v -count=1 -tags='integration' -timeout=10m ./test/xkmsd/api/...
 	@echo "$(GREEN)xkey-against-xkmsd integration tests passed$(RESET)"
 
 .PHONY: integration-test-xkmsd-logins
-## integration-test-xkmsd-logins: Run the xkey FIDO2 login leg against xkmsd (test/xkmsd/logins; needs xkmsd and uhid, runs under sudo)
+## integration-test-xkmsd-logins: Run the xkey FIDO2 login leg against an xkmsd it starts (test/xkmsd/logins; needs XKMS_SRC and uhid, runs under sudo)
 # go-xkms integration-test-logins's xkey leg: the virtual authenticator opens
-# a uhid device, so the suite runs under sudo, as it did there.
+# a uhid device, so the suite runs under sudo, as it did there. Its TestMain
+# builds xkmsd from XKMS_SRC and starts it through xkmsdtest.Start.
 integration-test-xkmsd-logins:
 	@mkdir -p $(BIN_DIR)
 	@$(GO) build -buildvcs=false -tags='codec_json' -o $(BIN_DIR)/xkey-logins ./cmd/xkey
