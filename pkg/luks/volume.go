@@ -274,7 +274,11 @@ func chownTreeToCallingUser(root string) {
 		slog.Warn("chown walk: open root failed", "root", root, "error", err)
 		return
 	}
-	defer r.Close()
+	defer func() {
+		if closeErr := r.Close(); closeErr != nil {
+			slog.Warn("chown walk: close root failed", "root", root, "error", closeErr)
+		}
+	}()
 
 	err = fs.WalkDir(r.FS(), ".", func(path string, _ fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
