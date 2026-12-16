@@ -211,7 +211,10 @@ jobs:
       # would publish from this tree.
       - name: Build the devcontainer images
         run: |
-          APK_INDEX_SUM=$(scripts/apk-index-sum.sh)
+          # The devcontainer Dockerfile's FROM is ${GO_IMAGE}, which has no
+          # ARG default on purpose; name the digest-pinned image the Makefile
+          # builds from (scripts/tool-pins.sh) so the index probe reads it.
+          APK_INDEX_SUM=$(. scripts/tool-pins.sh && APK_BASE_IMAGES="$GO_IMAGE" scripts/apk-index-sum.sh)
           export APK_INDEX_SUM
           echo "APK_INDEX_SUM=$APK_INDEX_SUM" >> "$GITHUB_ENV"
           it=$(make -s it-image)
@@ -432,7 +435,10 @@ jobs:
       # As in `scans`: the images ci.yml's image job builds from this tree.
       - name: Build the devcontainer images
         run: |
-          APK_INDEX_SUM=$(scripts/apk-index-sum.sh)
+          # The devcontainer Dockerfile's FROM is ${GO_IMAGE}, which has no
+          # ARG default on purpose; name the digest-pinned image the Makefile
+          # builds from (scripts/tool-pins.sh) so the index probe reads it.
+          APK_INDEX_SUM=$(. scripts/tool-pins.sh && APK_BASE_IMAGES="$GO_IMAGE" scripts/apk-index-sum.sh)
           export APK_INDEX_SUM
           echo "APK_INDEX_SUM=$APK_INDEX_SUM" >> "$GITHUB_ENV"
           it=$(make -s it-image)
