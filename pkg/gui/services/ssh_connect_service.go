@@ -433,7 +433,9 @@ func (s *SSHConnectService) watch(ctx context.Context, id string, sess *sshclien
 			}
 			polling = make(chan error, 1)
 			go func(done chan<- error) {
-				syncCtx, cancelSync := context.WithTimeout(context.Background(), sshSyncBound)
+				// Derived from the watch ctx: StopAll's cancel also ends a poll
+				// against a store that honours its context.
+				syncCtx, cancelSync := context.WithTimeout(ctx, sshSyncBound)
 				_, err := sess.Sync(syncCtx)
 				cancelSync()
 				done <- err
