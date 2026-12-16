@@ -396,7 +396,7 @@ func deleteObjects(db *sql.DB, ids []int64) (err error) {
 			return errors.Join(err, stmt.Close())
 		}
 	}
-	if err = stmt.Close(); err != nil {
+	if err := stmt.Close(); err != nil {
 		return err
 	}
 	return tx.Commit()
