@@ -122,7 +122,7 @@ func runUHIDSetup(cmd *cobra.Command, _ []string) error {
 
 	// Step 1: Write udev rule.
 	udevRulePath := filepath.Join(uhidSetupRoot, uhidUdevRulePath)
-	if err := os.MkdirAll(filepath.Dir(udevRulePath), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(udevRulePath), 0755); err != nil { // #nosec G301 -- /etc/udev/rules.d is a system config dir that is world-readable by convention (udevadm and other users read it)
 		return &SentinelCauseError{Sentinel: ErrUHIDSetupUdevDirFailed, Cause: err}
 	}
 	if err := os.WriteFile(udevRulePath, []byte(uhidUdevRuleContent), 0644); err != nil {
@@ -132,7 +132,7 @@ func runUHIDSetup(cmd *cobra.Command, _ []string) error {
 
 	// Step 2: Ensure uhid module loads at boot.
 	moduleLoadPath := filepath.Join(uhidSetupRoot, uhidModuleLoadPath)
-	if err := os.MkdirAll(filepath.Dir(moduleLoadPath), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(moduleLoadPath), 0755); err != nil { // #nosec G301 -- /etc/modules-load.d is a system config dir that is world-readable by convention (systemd tools read it as any user)
 		return &SentinelCauseError{Sentinel: ErrUHIDSetupModulesDirFailed, Cause: err}
 	}
 	if err := os.WriteFile(moduleLoadPath, []byte(uhidModuleLoadContent), 0644); err != nil {
