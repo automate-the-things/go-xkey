@@ -154,7 +154,11 @@ func TestRunDeviceRelay_StopsOnSignal(t *testing.T) {
 	cmd, out := pairedRelayCommand(t, "0s")
 	require.NoError(t, setFlagForTest(t, cmd.Flags(), "attestation-mode", "software"))
 
-	require.NoError(t, runDeviceRelay(cmd, nil))
+	err := runDeviceRelay(cmd, nil)
+	if !relayOutsideFIPS(t, err) {
+		return
+	}
+	require.NoError(t, err)
 
 	assert.Contains(t, out.String(), "Stopping relay server...")
 	assert.NotContains(t, out.String(), "Relay timeout reached")
@@ -168,7 +172,11 @@ func TestRunDeviceRelay_TPM2AttestationServesAndClosesTPM(t *testing.T) {
 	cmd, out := pairedRelayCommand(t, "0s")
 	require.NoError(t, setFlagForTest(t, cmd.Flags(), "attestation-mode", "tpm2"))
 
-	require.NoError(t, runDeviceRelay(cmd, nil), "a TPM close failure is logged, not returned")
+	err := runDeviceRelay(cmd, nil)
+	if !relayOutsideFIPS(t, err) {
+		return
+	}
+	require.NoError(t, err, "a TPM close failure is logged, not returned")
 
 	assert.Contains(t, out.String(), "Attestation mode: TPM2 (hardware)")
 	assert.True(t, tpm.closed, "the relay closes the TPM it opened")
@@ -180,7 +188,11 @@ func TestRunDeviceRelay_AutoModeFallsBackToSoftware(t *testing.T) {
 	cmd, out := pairedRelayCommand(t, "0s")
 	require.NoError(t, setFlagForTest(t, cmd.Flags(), "attestation-mode", "auto"))
 
-	require.NoError(t, runDeviceRelay(cmd, nil))
+	err := runDeviceRelay(cmd, nil)
+	if !relayOutsideFIPS(t, err) {
+		return
+	}
+	require.NoError(t, err)
 
 	assert.Contains(t, out.String(), "Attestation mode: software")
 }

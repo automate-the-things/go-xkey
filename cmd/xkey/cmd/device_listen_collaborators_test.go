@@ -188,6 +188,9 @@ func listenOATHAdd(t *testing.T, bridge *pairing.Bridge, name, secret string) st
 // opens, so a second instance would back up a stale copy, hide restored
 // credentials from remote.oathGenerate, and overwrite them on the next write.
 func TestBuildListenBridgeConfig_BackupSharesTheLiveOATHStore(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	const backupPassword = "listen-wiring-test-password"
 	cmd := &cobra.Command{}
 	xkmsdCfg := loadXKMSdBridgeConfig()

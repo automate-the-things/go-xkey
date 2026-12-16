@@ -128,7 +128,11 @@ func TestRunDeviceRelay_ServesWithXKMSdBridge(t *testing.T) {
 	address, _ := startTestXKMSd(t)
 	c704dEnableXKMSd(t, address)
 
-	require.NoError(t, runDeviceRelay(cmd, nil))
+	err := runDeviceRelay(cmd, nil)
+	if !relayOutsideFIPS(t, err) {
+		return
+	}
+	require.NoError(t, err)
 
 	assert.Contains(t, out.String(), "xkmsd bridge: enabled (full remote.* method set)")
 	assert.Contains(t, out.String(), "Relay timeout reached")
@@ -142,6 +146,9 @@ func TestRunDeviceRelay_RefusesWhenXKMSdBridgeCannotConnect(t *testing.T) {
 	viper.Set("xkmsd.protocol", "websocket")
 
 	err := runDeviceRelay(cmd, nil)
+	if !relayOutsideFIPS(t, err) {
+		return
+	}
 
 	require.ErrorIs(t, err, ErrXKMSdConnectionFailed)
 	assert.NotContains(t, out.String(), "TCP pairing relay listening")
