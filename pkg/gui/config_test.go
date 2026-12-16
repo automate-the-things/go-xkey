@@ -138,6 +138,7 @@ func TestSaveAndLoadGUIConfig(t *testing.T) {
 	tmpDir := t.TempDir()
 	origHome := os.Getenv("HOME")
 	t.Setenv("HOME", tmpDir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpDir, ".config")) // CI runners export it
 	defer func() {
 		_ = os.Setenv("HOME", origHome)
 	}()
@@ -199,6 +200,7 @@ func TestLoadGUIConfig_NoFile(t *testing.T) {
 	tmpDir := t.TempDir()
 	origHome := os.Getenv("HOME")
 	t.Setenv("HOME", tmpDir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpDir, ".config")) // CI runners export it
 	defer func() {
 		_ = os.Setenv("HOME", origHome)
 	}()
@@ -213,6 +215,7 @@ func TestLoadGUIConfig_CorruptFile(t *testing.T) {
 	tmpDir := t.TempDir()
 	origHome := os.Getenv("HOME")
 	t.Setenv("HOME", tmpDir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpDir, ".config")) // CI runners export it
 	defer func() {
 		_ = os.Setenv("HOME", origHome)
 	}()
@@ -268,6 +271,7 @@ func TestGUIConfig_SetupComplete_RoundTrip(t *testing.T) {
 	tmpDir := t.TempDir()
 	origHome := os.Getenv("HOME")
 	t.Setenv("HOME", tmpDir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpDir, ".config")) // CI runners export it
 	defer func() {
 		_ = os.Setenv("HOME", origHome)
 	}()
@@ -296,6 +300,7 @@ func TestConfigDir_ReturnsXKeySubdir(t *testing.T) {
 	tmpDir := t.TempDir()
 	origHome := os.Getenv("HOME")
 	t.Setenv("HOME", tmpDir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpDir, ".config")) // CI runners export it
 	defer func() { _ = os.Setenv("HOME", origHome) }()
 
 	dir, err := configDir()
@@ -312,6 +317,7 @@ func TestConfigDir_CreatesDirectory(t *testing.T) {
 	tmpDir := t.TempDir()
 	origHome := os.Getenv("HOME")
 	t.Setenv("HOME", tmpDir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpDir, ".config")) // CI runners export it
 	defer func() { _ = os.Setenv("HOME", origHome) }()
 
 	dir, err := configDir()
@@ -340,6 +346,7 @@ func TestConfigDir_HomeUnset_ReturnsError(t *testing.T) {
 func TestConfigDir_MkdirAllFails(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Setenv("HOME", tmpDir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpDir, ".config")) // CI runners export it
 
 	cfgBase := filepath.Join(tmpDir, ".config")
 	require.NoError(t, os.MkdirAll(cfgBase, 0700))
@@ -370,6 +377,7 @@ func TestSaveLoadGUIConfig_SetupCompleteRoundTrip(t *testing.T) {
 	tmpDir := t.TempDir()
 	origHome := os.Getenv("HOME")
 	t.Setenv("HOME", tmpDir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpDir, ".config")) // CI runners export it
 	defer func() { _ = os.Setenv("HOME", origHome) }()
 
 	cfg := DefaultGUIConfig()
@@ -391,6 +399,7 @@ func TestSaveLoadGUIConfig_SetupCompleteDefaultFalse(t *testing.T) {
 	tmpDir := t.TempDir()
 	origHome := os.Getenv("HOME")
 	t.Setenv("HOME", tmpDir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpDir, ".config")) // CI runners export it
 	defer func() { _ = os.Setenv("HOME", origHome) }()
 
 	// No config file exists at this path; LoadGUIConfig should return defaults.
@@ -403,6 +412,7 @@ func TestSaveLoadGUIConfig_AllBarrierFieldsPreserved(t *testing.T) {
 	tmpDir := t.TempDir()
 	origHome := os.Getenv("HOME")
 	t.Setenv("HOME", tmpDir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpDir, ".config")) // CI runners export it
 	defer func() { _ = os.Setenv("HOME", origHome) }()
 
 	cfg := DefaultGUIConfig()
@@ -430,6 +440,7 @@ func TestSaveGUIConfig_CreatesFile(t *testing.T) {
 	tmpDir := t.TempDir()
 	origHome := os.Getenv("HOME")
 	t.Setenv("HOME", tmpDir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpDir, ".config")) // CI runners export it
 	defer func() { _ = os.Setenv("HOME", origHome) }()
 
 	cfg := DefaultGUIConfig()

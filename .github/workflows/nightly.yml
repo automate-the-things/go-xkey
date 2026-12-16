@@ -151,12 +151,14 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
 
       # CUSTOMIZE (go-xkey): the module's CGO headers (Dockerfile.builder's
-      # package set), which the unit suite's tags need.
+      # package set), which the unit suite's tags need, and softhsm2, whose
+      # libsofthsm2.so the PKCS#11 unit tests load (softhsmtest).
       - name: Install cgo dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential pkg-config libicu-dev \
-            libgtk-3-dev libwebkit2gtk-4.1-dev libbluetooth-dev libusb-1.0-0-dev libp11-kit-dev libpcsclite-dev
+            libgtk-3-dev libwebkit2gtk-4.1-dev libbluetooth-dev libusb-1.0-0-dev libp11-kit-dev libpcsclite-dev \
+            softhsm2
 
       - name: Build all packages (FIPS mode)
         run: go build ./...

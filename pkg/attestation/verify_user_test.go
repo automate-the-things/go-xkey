@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/pairingproto"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
+	"github.com/jeremyhahn/go-xkms/sdk/go/fipstest"
 	"github.com/jeremyhahn/go-xkms/sdk/go/userverify"
 )
 
@@ -207,14 +208,19 @@ func TestNewUserVerifier_TrustOutageIsUnavailable(t *testing.T) {
 // Noise XX session to the fixture phone, which derives its own channel binding
 // and signs with its UVK, judged by the desktop verifier.
 func TestNewUserVerifier_OverANoiseSession(t *testing.T) {
+	// Noise_XX is pinned to X25519, which fips140=only refuses: there the
+	// refusal is asserted and the test re-runs with fips140=off.
+	desktopKey, err := bootstrap.GenerateNoiseStaticKey()
+	if !fipstest.OutsideFIPSAfterRefusal(t, err, bootstrap.ErrNoiseFIPSUnsupported) {
+		return
+	}
+	require.NoError(t, err)
+	defer desktopKey.Destroy()
+
 	ca := attesttest.NewCA(t, "Trusted Attestation Root")
 	device := attesttest.NewPhone(t, attesttest.NewDAK(t, ca, attesttest.GenesisChallenge(),
 		xkms.AndroidSecurityLevelStrongBox, attesttest.AttestedBootState()))
 	device.UVK = attesttest.NewUVK(t, ca, attesttest.UserVerificationKeyClaims())
-
-	desktopKey, err := bootstrap.GenerateNoiseStaticKey()
-	require.NoError(t, err)
-	defer desktopKey.Destroy()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
