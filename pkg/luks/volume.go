@@ -24,6 +24,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/user"
@@ -265,14 +266,24 @@ func chownTreeToCallingUser(root string) {
 		return
 	}
 
-	err := filepath.Walk(root, func(path string, info os.FileInfo, walkErr error) error {
+	// Walk and chown through an os.Root so a path swapped for a symlink
+	// between the walk visiting it and the chown cannot redirect the chown
+	// outside the volume (gosec G122).
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		slog.Warn("chown walk: open root failed", "root", root, "error", err)
+		return
+	}
+	defer r.Close()
+
+	err = fs.WalkDir(r.FS(), ".", func(path string, _ fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			slog.Warn("chown walk: access error", "path", path, "error", walkErr)
+			slog.Warn("chown walk: access error", "path", filepath.Join(root, path), "error", walkErr)
 			return nil // best-effort: skip inaccessible entries
 		}
-		if chownErr := os.Lchown(path, uid, gid); chownErr != nil {
+		if chownErr := r.Lchown(path, uid, gid); chownErr != nil {
 			slog.Warn("chown walk: failed to chown",
-				"path", path,
+				"path", filepath.Join(root, path),
 				"uid", uid,
 				"gid", gid,
 				"error", chownErr,
