@@ -352,22 +352,15 @@ func (w *Writer) RemoveByPrefix(prefix string) (err error) {
 		}
 	}
 
-	// Gather all IDs to delete (certs + trust objects) and run a single
-	// DELETE.
+	// Gather all IDs to delete (certs + trust objects) and delete them in one
+	// transaction, one bound-parameter DELETE per id.
 	allIDs := make([]int64, 0, len(certs)+len(trustIDs))
 	for _, c := range certs {
 		allIDs = append(allIDs, c.id)
 	}
 	allIDs = append(allIDs, trustIDs...)
 
-	placeholders := make([]string, len(allIDs))
-	args := make([]any, len(allIDs))
-	for i, id := range allIDs {
-		placeholders[i] = "?"
-		args[i] = id
-	}
-	query := "DELETE FROM nssPublic WHERE id IN (" + strings.Join(placeholders, ",") + ")"
-	if _, err := w.certDB.Exec(query, args...); err != nil {
+	if err := deleteObjects(w.certDB, allIDs); err != nil {
 		return &DetailError{Err: ErrRemoveCertificate, Detail: fmt.Sprintf(": %s", err)}
 	}
 
@@ -380,6 +373,34 @@ func (w *Writer) RemoveByPrefix(prefix string) (err error) {
 	}
 
 	return nil
+}
+
+
+// deleteObjects deletes the nssPublic rows with the given ids in a single
+// transaction: all of them or none.
+func deleteObjects(db *sql.DB, ids []int64) (err error) {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, tx.Rollback())
+		}
+	}()
+	stmt, err := tx.Prepare("DELETE FROM nssPublic WHERE id = ?")
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if _, err = stmt.Exec(id); err != nil {
+			return errors.Join(err, stmt.Close())
+		}
+	}
+	if err = stmt.Close(); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // Close closes both the cert9.db and key4.db database connections.
@@ -534,19 +555,45 @@ func (w *Writer) buildTrustAttrs(cert *x509.Certificate, serialDER []byte) map[s
 	}
 }
 
+// insertTables and insertColumns are the only identifiers insertObject will
+// interpolate into SQL: table and column names cannot be bound parameters, so
+// each is checked against this fixed set first. The columns are the NSS
+// attribute columns buildCertAttrs and buildTrustAttrs write.
+var (
+	insertTables = map[string]bool{"nssPublic": true}
+
+	insertColumns = map[string]bool{
+		"a0": true, "a1": true, "a2": true, "a3": true, "a11": true,
+		"a80": true, "a81": true, "a82": true, "a101": true, "a102": true,
+		"a170": true,
+		"ace536358": true, "ace536359": true, "ace53635a": true,
+		"ace53635b": true, "ace536360": true, "ace5363b4": true,
+		"ace5363b5": true,
+	}
+)
+
 // insertObject inserts a row into the specified table with the given ID and
-// attribute column values.
+// attribute column values. The table and every column name must be in
+// insertTables / insertColumns; the values are bound parameters.
 func (w *Writer) insertObject(db *sql.DB, table string, id int64, attrs map[string][]byte) error {
+	if !insertTables[table] {
+		return fmt.Errorf("nssdb: insert into unknown table %q", table)
+	}
+
 	cols := []string{"id"}
 	placeholders := []string{"?"}
 	values := []any{id}
 
 	for col, val := range attrs {
+		if !insertColumns[col] {
+			return fmt.Errorf("nssdb: insert of unknown column %q", col)
+		}
 		cols = append(cols, col)
 		placeholders = append(placeholders, "?")
 		values = append(values, val)
 	}
 
+	// #nosec G201 -- table and columns are checked against the fixed allowlists above; values are bound
 	query := fmt.Sprintf(
 		"INSERT INTO %s (%s) VALUES (%s)",
 		table,
