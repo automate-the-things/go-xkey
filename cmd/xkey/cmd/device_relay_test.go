@@ -176,7 +176,6 @@ func relayOutsideFIPS(t *testing.T, err error) bool {
 	return fipstest.OutsideFIPSAfterRefusal(t, err, bootstrap.ErrNoiseFIPSUnsupported)
 }
 
-
 // noiseOutsideFIPS reports whether the calling test may run the phone's
 // Noise_XX channel in this process, for a test whose first Noise step is not
 // a call whose error it holds. Noise_XX is pinned to X25519, which the FIPS
