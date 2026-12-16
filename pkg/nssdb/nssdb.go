@@ -375,7 +375,6 @@ func (w *Writer) RemoveByPrefix(prefix string) (err error) {
 	return nil
 }
 
-
 // deleteObjects deletes the nssPublic rows with the given ids in a single
 // transaction: all of them or none.
 func deleteObjects(db *sql.DB, ids []int64) (err error) {
@@ -565,7 +564,7 @@ var (
 	insertColumns = map[string]bool{
 		"a0": true, "a1": true, "a2": true, "a3": true, "a11": true,
 		"a80": true, "a81": true, "a82": true, "a101": true, "a102": true,
-		"a170": true,
+		"a170":      true,
 		"ace536358": true, "ace536359": true, "ace53635a": true,
 		"ace53635b": true, "ace536360": true, "ace5363b4": true,
 		"ace5363b5": true,
