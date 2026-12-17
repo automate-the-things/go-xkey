@@ -88,6 +88,10 @@ export interface SetupChoices {
   // FIDO2 authenticator policy fields
   fido2_require_user_presence?: boolean;
   fido2_user_intent_check?: boolean;
+  // Phone transport policy (SPEC row phone-tcp-opt-in): may TCP be
+  // enabled, and is that answer locked. Sealed by SO provisioning.
+  phone_allow_tcp_transport?: boolean;
+  lock_phone_transport_policy?: boolean;
   quick_setup?: boolean;
 }
 

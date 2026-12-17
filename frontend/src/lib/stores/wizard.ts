@@ -51,6 +51,8 @@ const defaultChoices: SetupChoices = {
   allow_configure_extension: true,
   fido2_require_user_presence: true,
   fido2_user_intent_check: true,
+  phone_allow_tcp_transport: false,
+  lock_phone_transport_policy: false,
 };
 
 const defaultOnboardingChoices: UserOnboardingChoices = {
