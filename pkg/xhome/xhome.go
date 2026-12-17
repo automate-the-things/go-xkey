@@ -26,6 +26,8 @@
 package xhome
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -100,7 +102,7 @@ type Home struct {
 var systemDir = "/etc/xkey"
 
 func Resolve() (*Home, error) {
-	return resolve(true, os.UserHomeDir)
+	return resolve(resolveCreate, os.UserHomeDir)
 }
 
 // ResolveForUser probes the same strategies as Resolve, in the same order,
@@ -111,7 +113,7 @@ func Resolve() (*Home, error) {
 // portable mode still take precedence exactly as they do for Resolve. An
 // empty homeDir skips the per-user strategy.
 func ResolveForUser(homeDir string) (*Home, error) {
-	return resolve(true, func() (string, error) {
+	return resolve(resolveCreate, func() (string, error) {
 		if homeDir == "" {
 			return "", ErrHomeNotResolved
 		}
@@ -124,15 +126,38 @@ func ResolveForUser(homeDir string) (*Home, error) {
 // already exists. Read-only commands use it so that inspecting state
 // cannot manufacture an empty xKey home that masks a misresolved path.
 func ResolveExisting() (*Home, error) {
-	return resolve(false, os.UserHomeDir)
+	return resolve(resolveExisting, os.UserHomeDir)
 }
 
-// resolve implements Resolve, ResolveForUser and ResolveExisting. When
-// create is true, missing XKEY_HOME and ~/.xkey/ candidates are created on
-// first use; when false, only directories that already exist can win.
+// ResolvePlanned returns the home Resolve would return, probing the same
+// strategies in the same order, but creates nothing: a missing XKEY_HOME,
+// or a missing ~/.xkey/ that Resolve could create, is returned as it would
+// be once created. A command that only inspects the active home's
+// configuration uses it so that it reads the same home as a command that
+// resolves with Resolve, without leaving state behind. Unlike
+// ResolveExisting, a missing ~/.xkey/ does not yield to /etc/xkey/.
+func ResolvePlanned() (*Home, error) {
+	return resolve(resolvePlanned, os.UserHomeDir)
+}
+
+// resolveMode selects how resolve treats a candidate that does not exist yet.
+type resolveMode int
+
+const (
+	// resolveCreate creates a missing XKEY_HOME or ~/.xkey/ on first use.
+	resolveCreate resolveMode = iota
+	// resolveExisting lets only directories that already exist win.
+	resolveExisting
+	// resolvePlanned returns the directory resolveCreate would create,
+	// without creating it.
+	resolvePlanned
+)
+
+// resolve implements Resolve, ResolveForUser, ResolveExisting and
+// ResolvePlanned; mode selects how a missing candidate is treated.
 // userHome supplies the home directory the per-user strategy is evaluated
 // against; an error from it skips that strategy.
-func resolve(create bool, userHome func() (string, error)) (*Home, error) {
+func resolve(mode resolveMode, userHome func() (string, error)) (*Home, error) {
 	// Check test override first.
 	if ptr := override.Load(); ptr != nil && *ptr != "" {
 		return &Home{Root: *ptr}, nil
@@ -147,8 +172,13 @@ func resolve(create bool, userHome func() (string, error)) (*Home, error) {
 		if isDir(abs) {
 			return &Home{Root: abs}, nil
 		}
-		if !create {
+		switch mode {
+		case resolveExisting:
 			return nil, ErrHomeNotResolved
+		case resolvePlanned:
+			// Resolve would create it, or fail: either way no other
+			// strategy is consulted.
+			return &Home{Root: abs}, nil
 		}
 		// If the env var is set, treat it as authoritative even if the
 		// directory doesn't exist yet — create it.
@@ -172,9 +202,14 @@ func resolve(create bool, userHome func() (string, error)) (*Home, error) {
 		if isDir(userDir) {
 			return &Home{Root: userDir}, nil
 		}
-		// Create the directory on first use.
-		if create {
+		switch mode {
+		case resolveCreate:
+			// Create the directory on first use.
 			if err := os.MkdirAll(userDir, 0700); err == nil {
+				return &Home{Root: userDir}, nil
+			}
+		case resolvePlanned:
+			if canCreateDir(userDir) {
 				return &Home{Root: userDir}, nil
 			}
 		}
@@ -294,4 +329,24 @@ func isDir(path string) bool {
 func fileExists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
+}
+
+// nearestExistingDir returns the nearest ancestor of path, path included,
+// that exists, and whether it is a directory. Only a missing component is
+// climbed past: any other lookup error stops the walk with ok false.
+func nearestExistingDir(path string) (string, bool) {
+	for dir := filepath.Clean(path); ; {
+		info, err := os.Stat(dir)
+		if err == nil {
+			return dir, info.IsDir()
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", false
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", false
+		}
+		dir = parent
+	}
 }
