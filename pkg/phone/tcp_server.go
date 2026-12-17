@@ -160,6 +160,14 @@ type TCPPairingConfig struct {
 	// (DefaultLiveAttestTimeout), matching the CLI's own connect-and-call
 	// budget for the same proof.
 	LiveAttestTimeout time.Duration
+
+	// TCPEnabled is the resolved TCP transport opt-in (config key
+	// phone.tcp_transport_enabled or flag --enable-tcp; SPEC row
+	// phone-tcp-opt-in). The zero value refuses:
+	// NewTCPPairingServer returns *pairing.TCPTransportDisabledError before
+	// anything is bound, and before it adopts a supplied static key, so a
+	// refused construction leaves the key with the caller.
+	TCPEnabled bool
 }
 
 // TCPPairingServer accepts TCP connections from remote devices.
@@ -210,6 +218,10 @@ type TCPPairingServer struct {
 func NewTCPPairingServer(cfg *TCPPairingConfig) (*TCPPairingServer, error) {
 	if cfg == nil {
 		cfg = &TCPPairingConfig{}
+	}
+	// The opt-in is checked first: a refused server never binds.
+	if err := pairing.CheckTCPTransportEnabled(cfg.TCPEnabled); err != nil {
+		return nil, err
 	}
 
 	// Validated before anything below takes ownership of a supplied key: a
