@@ -36,7 +36,17 @@ services:
     command: >
       sh -c "cd /workspace/xkey &&
              go build -o /tmp/xkey ./cmd/xkey &&
-             /tmp/xkey device relay --listen :8444"
+             /tmp/xkey device relay --listen :8444 --enable-tcp"
+    # TCP is opt-in (SPEC row phone-tcp-opt-in): without --enable-tcp the
+    # relay refuses and exits. Healthy only once the relay is listening, so
+    # the runner never starts against a relay that refused or is still
+    # building.
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8444"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 300s
     ports:
       - "0:8444"
     depends_on:
@@ -68,7 +78,7 @@ services:
       android-emulator:
         condition: service_healthy
       xkey-desktop:
-        condition: service_started
+        condition: service_healthy
 
 secrets:
   # Ruling 888: the pool's LAN package caches as BuildKit secrets, which no
