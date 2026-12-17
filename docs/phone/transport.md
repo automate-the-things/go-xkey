@@ -141,6 +141,21 @@ connection performs a Noise XX handshake and then serves JSON-RPC requests
 How the phone reaches the listener (for example ADB port forwarding over a USB
 cable) is phone-side and not verified here.
 
+### Off by default
+
+The TCP transport is off by default. `pairing.NewTCPTransport` and
+`phone.NewTCPPairingServer` refuse with `*pairing.TCPTransportDisabledError`
+(`errors.Is(err, pairing.ErrTCPTransportDisabled)`) before any dial or bind
+unless their config sets `TCPEnabled` (`xkey/pkg/pairing/tcp_optin.go`). A nil
+config is refused too. `xkey device relay` and `cmd/e2eprobe` set it only when
+one of these is given:
+
+- the config key `phone.tcp_transport_enabled: true`, or
+- the flag `--enable-tcp`.
+
+The refusal names both. `xkey device relay` checks the opt-in before it reads
+the SO PIN, the barrier or the devices file, so a refused relay binds nothing.
+
 ### Framing over TCP
 
 BLE fragmentation is not needed over TCP. Each Noise-encrypted message is
