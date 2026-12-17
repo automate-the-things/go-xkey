@@ -194,15 +194,7 @@ func initTPMForAttestation(devicePath string, logger *slog.Logger) (xkms.Trusted
 
 	logger.Debug("initializing TPM2 for attestation", slog.String("device", devicePath))
 
-	tpmCfg := &xkms.TPMConfig{
-		Device: devicePath,
-		Hash:   "SHA-256",
-	}
-
-	tpmModule, err := newAttestationTPM(&xkms.TPMParams{
-		Config: tpmCfg,
-		Logger: logger,
-	})
+	tpmModule, err := newAttestationTPM(pairing.AttestationTPMParams(devicePath, logger))
 	if err != nil {
 		// Check if it's a "not initialized" error which means TPM is present but not provisioned
 		if errors.Is(err, xkms.ErrTPMNotInitialized) {

@@ -121,24 +121,7 @@ func OpenTPMEnroller(config *TPMEnrollerConfig) (TPMEnrollerCloser, error) {
 		return nil, unreachableTPM(logger, device, err)
 	}
 
-	// Everything except the device and the hash comes from the pkg/tpm2
-	// defaults, so the enrollment TPM agrees with the rest of xkey on the EK
-	// handle, the IAK and IDevID profiles and the platform PCR bank. Building
-	// a bare Config instead would zero PlatformPCRBank and every EK read would
-	// fail computing the platform policy digest. UseSimulator defaults to true
-	// and must be cleared for the device path to be taken at all.
-	tpmConfig := xkms.DefaultTPMConfig
-	tpmConfig.Device = device
-	tpmConfig.Hash = hash
-	tpmConfig.UseSimulator = false
-	if config.PlatformPCRBank != "" {
-		tpmConfig.PlatformPCRBank = config.PlatformPCRBank
-	}
-
-	tpm, err := xkms.NewTPM2(&xkms.TPMParams{
-		Config: &tpmConfig,
-		Logger: logger,
-	})
+	tpm, err := xkms.NewTPM2(tpmEnrollerParams(device, hash, config.PlatformPCRBank, logger))
 	if err != nil {
 		// NewTPM2 can hand back a partially initialized TPM alongside its
 		// error; leaving it open would hold the device handle for the life of
@@ -155,6 +138,47 @@ func OpenTPMEnroller(config *TPMEnrollerConfig) (TPMEnrollerCloser, error) {
 
 	logger.Info("TPM opened for TCG device enrollment", slog.String("device", device))
 	return tpm, nil
+}
+
+// tpmEnrollerParams are the parameters OpenTPMEnroller opens the TPM at
+// device with.
+//
+// Everything except the device and the hash comes from the pkg/tpm2
+// defaults, so the enrollment TPM agrees with the rest of xkey on the EK
+// handle, the IAK and IDevID profiles and the platform PCR bank. Building a
+// bare Config instead would zero PlatformPCRBank and every EK read would fail
+// computing the platform policy digest. UseSimulator defaults to true and
+// must be cleared for the device path to be taken at all.
+//
+// No certificate store is injected: the EK certificate is read from the
+// TPM's NV RAM, as the manufacturer provisioned it, and a TPM without one is
+// refused with ErrEKCertificateMissing.
+func tpmEnrollerParams(device, hash, pcrBank string, logger *slog.Logger) *xkms.TPMParams {
+	tpmConfig := xkms.DefaultTPMConfig
+	tpmConfig.Device = device
+	tpmConfig.Hash = hash
+	tpmConfig.UseSimulator = false
+	if pcrBank != "" {
+		tpmConfig.PlatformPCRBank = pcrBank
+	}
+	return &xkms.TPMParams{
+		Config: &tpmConfig,
+		Logger: logger,
+	}
+}
+
+// AttestationTPMParams are the parameters "xkey device listen" and "xkey
+// device relay" open the attestation TPM at device with; when enrollment is
+// enabled the bridge answers it from that same TPM. Like the enrollment TPM
+// it is given no certificate store.
+func AttestationTPMParams(device string, logger *slog.Logger) *xkms.TPMParams {
+	return &xkms.TPMParams{
+		Config: &xkms.TPMConfig{
+			Device: device,
+			Hash:   DefaultTPMEnrollerHash,
+		},
+		Logger: logger,
+	}
 }
 
 // unreachableTPM logs why a TPM that is present could not be used and returns
