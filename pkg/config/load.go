@@ -24,6 +24,7 @@ import (
 
 	"github.com/go-viper/mapstructure/v2"
 	"github.com/spf13/viper"
+	"gopkg.in/yaml.v3"
 
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
@@ -252,7 +253,7 @@ func configKeyName(field reflect.StructField) string {
 // zero, still wins.
 func unmarshalAndValidate(v *viper.Viper) (*Config, error) {
 	cfg := DefaultConfig()
-	allowList := &allowListDecode{}
+	allowList := readAllowList(v)
 	if err := v.Unmarshal(cfg, viper.DecodeHook(mapstructure.ComposeDecodeHookFunc(
 		mapstructure.StringToTimeDurationHookFunc(),
 		allowList.hook,
@@ -328,8 +329,9 @@ var allowedApplicationKeys = map[string]string{
 	"signingdigests":  "signing_digests",
 }
 
-// allowListDecode collects, over one load, what was wrong with the
-// policy.pairing_allowed_applications entries and the list as written.
+// allowListDecode collects, over one load, the
+// policy.pairing_allowed_applications list as the config file wrote it and
+// what was wrong with it.
 //
 // A faulty entry does not fail the load (#45): the CLI loads xkey.yaml
 // before it dispatches any command, and an entry that loaded before this
@@ -337,33 +339,110 @@ var allowedApplicationKeys = map[string]string{
 // is kept on the PolicySection instead, and refused where the allow-list is
 // used: PolicyCanonicalJSON, which sealing and every seal verification
 // compute, returns it, so the allow-list can be neither sealed nor applied.
+//
+// The entries are decoded from the file as written, not from viper's copy:
+// viper lower-cases every key, inside list entries too, so two spellings of
+// one field that differ only in case reach mapstructure as one key holding
+// one of the two values, and the conflict could not be seen.
 type allowListDecode struct {
+	written  bool // the config file gives the list
+	raw      any  // the list as written, keys in their original case
 	problems []error
-	raw      any
 }
 
-// hook is the mapstructure decode hook. It records the list as written, and
-// rewrites each entry map onto the tagged key names, or records why it
-// cannot: a key it does not know (mapstructure would ignore it, so a
-// misspelled signing_digests would load with no pins, which
-// AllowUnpinnedSignatures, set for another entry, would honour for any
-// signer), two spellings of one field with different values, or a
-// signing_digests that is not a list (the weak decoder would turn an empty
-// string into an empty, unpinned list).
-func (d *allowListDecode) hook(from reflect.Type, to reflect.Type, data any) (any, error) {
-	if from.Kind() == reflect.Slice && to == reflect.TypeOf([]pairing.AllowedApplication(nil)) {
-		d.raw = data
-		return data, nil
+// readAllowList reads policy.pairing_allowed_applications, with its keys as
+// written, from the config file v loaded.
+func readAllowList(v *viper.Viper) *allowListDecode {
+	d := &allowListDecode{}
+	path := v.ConfigFileUsed()
+	if path == "" {
+		return d
 	}
-	if to != reflect.TypeOf(pairing.AllowedApplication{}) || from.Kind() != reflect.Map {
-		return data, nil
-	}
-	entry, err := normalizeAllowedApplication(reflect.ValueOf(data))
+	data, err := os.ReadFile(path)
 	if err != nil {
-		d.problems = append(d.problems, err)
-		return map[string]any{}, nil
+		// No file is the first-run state; any list viper still holds is
+		// refused by hook, which finds nothing written.
+		return d
 	}
-	return entry, nil
+	var doc any
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		d.problems = append(d.problems, fmt.Errorf("reading %s: %w", path, err))
+		return d
+	}
+	var lists []any
+	for _, section := range mapValuesFold(doc, "policy") {
+		lists = append(lists, mapValuesFold(section, "pairing_allowed_applications")...)
+	}
+	switch len(lists) {
+	case 0:
+	case 1:
+		d.written, d.raw = true, lists[0]
+	default:
+		d.written = true
+		d.problems = append(d.problems, errors.New("the list is written more than once, under keys that differ only in case"))
+	}
+	return d
+}
+
+// mapValuesFold returns the values m, if it is a mapping, holds under every
+// key equal to key under case folding, the way viper matches a key.
+func mapValuesFold(m any, key string) []any {
+	value := reflect.ValueOf(m)
+	if !value.IsValid() || value.Kind() != reflect.Map {
+		return nil
+	}
+	var out []any
+	for iter := value.MapRange(); iter.Next(); {
+		if k, ok := iter.Key().Interface().(string); ok && strings.EqualFold(k, key) {
+			out = append(out, iter.Value().Interface())
+		}
+	}
+	return out
+}
+
+// hook is the mapstructure decode hook. It replaces the list viper decoded
+// with the entries as the file wrote them, each rewritten onto the tagged key
+// names. An entry that cannot be rewritten faithfully is recorded, with its
+// position, and decodes as an empty placeholder, so one bad entry neither
+// fails the load nor is applied; see normalizeAllowedApplication.
+func (d *allowListDecode) hook(from reflect.Type, to reflect.Type, data any) (any, error) {
+	if to != reflect.TypeOf([]pairing.AllowedApplication(nil)) {
+		return data, nil
+	}
+	fromViper, isList := data.([]any)
+	if !d.written && !isList {
+		return data, nil
+	}
+	written, writtenList := d.raw.([]any)
+	switch {
+	case len(d.problems) > 0:
+		d.raw = data
+		return []any{}, nil
+	case !d.written:
+		d.raw = data
+		d.problems = append(d.problems, errors.New("the list was not found as written in the config file"))
+		return []any{}, nil
+	case !writtenList && !isList:
+		// A scalar or null the list decoder handles as before.
+		return data, nil
+	case !writtenList:
+		d.raw = data
+		d.problems = append(d.problems, fmt.Errorf("the list is written as %T, want a list", d.raw))
+		return []any{}, nil
+	case isList && len(fromViper) != len(written):
+		d.problems = append(d.problems, errors.New("the list changed while the config file was loaded"))
+		return []any{}, nil
+	}
+	out := make([]any, len(written))
+	for i, raw := range written {
+		entry, err := normalizeAllowedApplication(raw)
+		if err != nil {
+			d.problems = append(d.problems, fmt.Errorf("entry %d: %w", i+1, err))
+			entry = map[string]any{}
+		}
+		out[i] = entry
+	}
+	return out, nil
 }
 
 // issue returns the load's allow-list fault for decoded, or nil.
@@ -379,11 +458,20 @@ func (d *allowListDecode) issue(decoded []pairing.AllowedApplication) *allowList
 	}
 }
 
-// normalizeAllowedApplication returns entry keyed by the tagged field names.
-// Every spelling of a field must carry the same value; an entry that gives
-// one field two different values is refused rather than resolved, so neither
-// value can silently replace the other.
-func normalizeAllowedApplication(entry reflect.Value) (map[string]any, error) {
+// normalizeAllowedApplication returns entry, as the file wrote it, keyed by
+// the tagged field names, or why it cannot: an entry that is not a mapping,
+// a key it does not know (mapstructure would ignore it, so a misspelled
+// signing_digests would load with no pins, which AllowUnpinnedSignatures, set
+// for another entry, would honour for any signer), two spellings of one field
+// with different values (neither may silently replace the other), a
+// package_name that is not a string, or a signing_digests that is not a list
+// of strings (the weak decoder would turn an empty string into an empty,
+// unpinned list, and a mapping element would fail the whole load).
+func normalizeAllowedApplication(raw any) (map[string]any, error) {
+	entry := reflect.ValueOf(raw)
+	if !entry.IsValid() || entry.Kind() != reflect.Map {
+		return nil, fmt.Errorf("entry is %T, want a mapping", raw)
+	}
 	values := make(map[string][]any, 2)
 	for iter := entry.MapRange(); iter.Next(); {
 		key, ok := iter.Key().Interface().(string)
@@ -405,9 +493,20 @@ func normalizeAllowedApplication(entry reflect.Value) (map[string]any, error) {
 		}
 		out[field] = vs[0]
 	}
+	if name, set := out["package_name"]; set {
+		if _, ok := name.(string); !ok {
+			return nil, fmt.Errorf("entry's package_name is %T, want a string", name)
+		}
+	}
 	if digests, set := out["signing_digests"]; set {
-		if digests == nil || reflect.TypeOf(digests).Kind() != reflect.Slice {
+		list, ok := digests.([]any)
+		if !ok {
 			return nil, fmt.Errorf("entry's signing_digests is %T, want a list", digests)
+		}
+		for i, digest := range list {
+			if _, ok := digest.(string); !ok {
+				return nil, fmt.Errorf("entry's signing_digests[%d] is %T, want a string", i, digest)
+			}
 		}
 	}
 	return out, nil
