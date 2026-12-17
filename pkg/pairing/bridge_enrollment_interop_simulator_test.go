@@ -1539,6 +1539,14 @@ func (tcgNoEKCertTPM) EKCertificate() (*x509.Certificate, error) {
 	return nil, xkms.ErrTPMEndorsementCertNotFound
 }
 
+// tcgNilEKCertTPM is the software TPM as a TPMEnroller that reports no EK
+// certificate without an error.
+type tcgNilEKCertTPM struct{ pairing.TPMEnroller }
+
+func (tcgNilEKCertTPM) EKCertificate() (*x509.Certificate, error) {
+	return nil, nil
+}
+
 func TestBridge_TCGEnrollmentInterop_PairedOverTCP(t *testing.T) {
 	verifyTCGFixtureChecksums(t)
 	if !tcgNoiseOutsideFIPS(t) {
@@ -1737,29 +1745,32 @@ func TestBridge_TCGEnrollmentInterop_PairedOverTCP(t *testing.T) {
 		}
 	}
 
-	// A TPM with no EK certificate. xkey-android's pinned
-	// remote.getTCGCSRIDevID.result.without-ekCert.json expects a CSR result
-	// with ekCert left out; the desktop does not send one. It fails closed,
-	// since a CSR without an EK certificate is not one a CA can act on, and
-	// answers with a JSON-RPC error instead. OPEN CONTRACT QUESTION for the
-	// owner: the Android contract must either handle that error or the
-	// desktop must send the pinned result; until one changes, this case does
-	// not interoperate. What is asserted here is that the desktop refuses
-	// rather than sending a result the phone would act on, and that the
-	// refusal is a well-formed error the handset can read. The refusal's
-	// exact code is pinned by cmd/xkey/cmd's desktop-only
-	// TestListenRequestHandler_TCGEnrollmentInterop_MissingEKCertRefused.
-	pinnedNoEK := loadTCGFixture(t, getCSR+".result.without-ekCert.json")
-	_, pinnedHasEKCert := pinnedNoEK["ekCert"]
-	require.False(t, pinnedHasEKCert, "the pinned missing-EK result leaves ekCert out")
-	noEK, err := pairing.NewBridge(tcgNoXKMSClient{}, &pairing.BridgeConfig{Logger: interopLogger(), TPM: tcgNoEKCertTPM{TPMEnroller: tpm}})
-	require.NoError(t, err)
-	noEKPhone := connectPaired(t, handset, startTCGRelay(t, desktop, handset, noEK))
-	resp = noEKPhone.call(getCSR, requests[getCSR])
-	require.NotNil(t, resp.Error, "the desktop must refuse %s for a TPM with no EK certificate, not answer the pinned result", getCSR)
-	assert.Empty(t, resp.Result)
-	assert.Equal(t, codes["ATTESTATION_FAILED"], resp.Error.Code,
-		"the SDK's EK-certificate-not-found is a TPM operation failure on the wire")
+	// A TPM with no EK certificate. The Tenant's ruling (2026-12-17): the
+	// desktop refuses remote.getTCGCSRIDevID with -32010
+	// ATTESTATION_UNSUPPORTED, whether the SDK reports the certificate as not
+	// found or returns none, since a CSR without an EK certificate is not one
+	// a CA can act on. xkey-android's pinned
+	// remote.getTCGCSRIDevID.result.without-ekCert.json, a result with ekCert
+	// left out, is superseded by that ruling; xkey-android is changing its
+	// fixture and handling the error, so it is not asserted here.
+	for _, noEKTPM := range []struct {
+		name string
+		tpm  pairing.TPMEnroller
+	}{
+		{"EK certificate not found", tcgNoEKCertTPM{TPMEnroller: tpm}},
+		{"no EK certificate", tcgNilEKCertTPM{TPMEnroller: tpm}},
+	} {
+		noEK, err := pairing.NewBridge(tcgNoXKMSClient{}, &pairing.BridgeConfig{Logger: interopLogger(), TPM: noEKTPM.tpm})
+		require.NoError(t, err)
+		noEKPhone := connectPaired(t, handset, startTCGRelay(t, desktop, handset, noEK))
+		resp := noEKPhone.call(getCSR, requests[getCSR])
+		require.NotNil(t, resp.Error, "%s: the desktop must refuse %s", noEKTPM.name, getCSR)
+		assert.Empty(t, resp.Result)
+		assert.Equal(t, codes["ATTESTATION_UNSUPPORTED"], resp.Error.Code,
+			"%s: the desktop must refuse with ATTESTATION_UNSUPPORTED (-32010)", noEKTPM.name)
+		assert.Equal(t, -32010, resp.Error.Code, "%s: the ruled code is -32010", noEKTPM.name)
+		assert.Equal(t, "the TPM has no endorsement key certificate", resp.Error.Message, noEKTPM.name)
+	}
 
 	// A relay under any other desktop key is not the desktop the handset
 	// paired with, even holding the same record: the paired handset refuses

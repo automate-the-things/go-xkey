@@ -19,6 +19,8 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
@@ -179,6 +181,13 @@ func (b *Bridge) handleGetTCGCSRIDevID(_ context.Context, params json.RawMessage
 // buildTCGCSRIDevID assembles the enrollment package from the TPM.
 func buildTCGCSRIDevID(tpm TPMEnroller) (*pairingproto.RemoteGetTCGCSRIDevIDResult, error) {
 	ekCert, err := tpm.EKCertificate()
+	// A TPM with no EK certificate is refused with ATTESTATION_UNSUPPORTED
+	// whether the SDK reports it as not found or returns no certificate: a
+	// CSR without one is not one a CA can act on, and the phone must be able
+	// to tell this TPM from one that failed. Any other error is a failure.
+	if errors.Is(err, xkms.ErrTPMEndorsementCertNotFound) {
+		return nil, tpmError(fmt.Errorf("%w: %w", pairingproto.ErrEKCertificateMissing, err))
+	}
 	if err != nil {
 		return nil, tpmError(err)
 	}

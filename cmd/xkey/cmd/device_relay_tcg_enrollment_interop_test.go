@@ -350,12 +350,12 @@ func (n noEKCertEnroller) EKCertificate() (*x509.Certificate, error) {
 }
 
 // TestListenRequestHandler_TCGEnrollmentInterop_MissingEKCertRefused pins the
-// desktop's own answer to remote.getTCGCSRIDevID on a TPM with no EK
-// certificate. It is the desktop's expectation, not the Android contract:
-// xkey-android's pinned remote.getTCGCSRIDevID.result.without-ekCert.json
-// expects a result with ekCert left out, which the desktop, failing closed,
-// does not send. Which side changes is an open contract question for the
-// owner; pkg/pairing's interop test asserts the refusal end to end.
+// desktop's answer to remote.getTCGCSRIDevID on a TPM with no EK certificate,
+// as the Tenant ruled it (2026-12-17): a -32010 ATTESTATION_UNSUPPORTED
+// refusal. xkey-android's pinned
+// remote.getTCGCSRIDevID.result.without-ekCert.json, a result with ekCert
+// left out, is superseded by that ruling and xkey-android is changing it;
+// pkg/pairing's interop test asserts the refusal end to end.
 func TestListenRequestHandler_TCGEnrollmentInterop_MissingEKCertRefused(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
 	tpm := noEKCertEnroller{&recordingTCGEnroller{}}
@@ -381,6 +381,6 @@ func TestListenRequestHandler_TCGEnrollmentInterop_MissingEKCertRefused(t *testi
 	assert.Equal(t, []tcgCall{{method: "EKCertificate"}}, tpm.calls)
 	require.NotNil(t, resp.Error, "a TPM with no EK certificate must be refused, not answered with a CSR")
 	assert.Empty(t, resp.Result)
-	assert.JSONEq(t, `{"code": -32009, "message": "TPM operation failed"}`, string(resp.RawError),
-		"the desktop's refusal: the SDK's EK-certificate-not-found as a TPM operation failure")
+	assert.JSONEq(t, `{"code": -32010, "message": "the TPM has no endorsement key certificate"}`, string(resp.RawError),
+		"the desktop's refusal: the SDK's EK-certificate-not-found as ATTESTATION_UNSUPPORTED")
 }
