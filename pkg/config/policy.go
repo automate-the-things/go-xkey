@@ -15,6 +15,7 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 
@@ -140,14 +141,24 @@ type allowListIssue struct {
 	decoded []pairing.AllowedApplication
 }
 
-// pendingAllowList returns the load's allow-list fault while
-// PairingAllowedApplications is still the list that load decoded, or nil: a
-// caller that replaces the list has replaced the faulty entries with it.
+// pendingAllowList returns the load's allow-list fault, or nil. The fault
+// stays with the section, whatever is done to PairingAllowedApplications,
+// until ReplacePairingAllowedApplications replaces the whole list: a faulty
+// entry decodes as an empty placeholder, which an edit elsewhere in the list
+// does not repair, so no edit short of a replacement may clear it.
 func (p *PolicySection) pendingAllowList() *allowListIssue {
-	if p == nil || p.allowList == nil || !reflect.DeepEqual(p.allowList.decoded, p.PairingAllowedApplications) {
+	if p == nil {
 		return nil
 	}
 	return p.allowList
+}
+
+// ReplacePairingAllowedApplications sets PairingAllowedApplications to apps
+// and discards any fault the load recorded for the list it replaces, along
+// with the list as xkey.yaml wrote it (#45).
+func (p *PolicySection) ReplacePairingAllowedApplications(apps []pairing.AllowedApplication) {
+	p.PairingAllowedApplications = apps
+	p.allowList = nil
 }
 
 // DefaultPolicy returns a PolicySection populated with secure defaults
@@ -251,7 +262,13 @@ func (p PolicySection) MarshalYAML() (interface{}, error) {
 		}
 		if issue := p.pendingAllowList(); issue != nil {
 			// Write the faulty list back as it was written, so that saving
-			// an unrelated setting neither repairs nor loses it.
+			// an unrelated setting neither repairs nor loses it. An edit to
+			// the list cannot be saved over it: the edit would either be
+			// lost or overwrite the faulty entries' original data.
+			if !reflect.DeepEqual(issue.decoded, p.PairingAllowedApplications) {
+				return nil, fmt.Errorf("pairing_allowed_applications was edited while the list loaded from xkey.yaml "+
+					"is refused; replace the whole list with ReplacePairingAllowedApplications: %w", issue.err)
+			}
 			var raw yaml.Node
 			if err := raw.Encode(issue.raw); err != nil {
 				return nil, err

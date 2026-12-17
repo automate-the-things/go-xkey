@@ -17,7 +17,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -231,8 +230,8 @@ func TestPairingAllowedApplications_MisspelledDigestKeyIsRefused(t *testing.T) {
 		t.Run("misspelled "+key+" is refused at use", func(t *testing.T) {
 			loaded, err := LoadFromPath(write(t, "      "+key+": ["+allowListDigestA+"]\n"))
 			require.NoError(t, err, "an allow-list fault must not fail the load")
-			// viper lower-cases the keys of a list entry before the hook sees them.
-			requireAllowListRefused(t, loaded, strings.ToLower(key))
+			// The entry is read as written, so the fault names the key as written.
+			requireAllowListRefused(t, loaded, `"`+key+`"`)
 		})
 	}
 }
@@ -249,11 +248,19 @@ func requireAllowListRefused(t *testing.T, loaded *Config, want string) {
 	_, err = ComputePolicyHMAC(&loaded.Policy, testSOPIN, []byte("0123456789abcdef"))
 	require.Error(t, err, "sealing must refuse the allow-list")
 
-	configDir := sealPolicy(t, DefaultConfig(), testSOPIN)
+	// Seal exactly the fields the load decoded, so the recorded fault is the
+	// only reason verification can fail.
+	sealed := DefaultConfig()
+	sealed.Policy = loaded.Policy
+	sealed.Policy.ReplacePairingAllowedApplications(loaded.Policy.PairingAllowedApplications)
+	configDir := sealPolicy(t, sealed, testSOPIN)
 	vp, err := LoadVerifiedPolicy(loaded, configDir, testSOPIN)
 	require.Error(t, err, "verification must refuse the allow-list")
 	assert.Nil(t, vp)
 	assert.ErrorIs(t, err, ErrPolicyUnverifiable)
+	assert.ErrorIs(t, err, ErrConfigInvalid, "the recorded fault must be why verification fails")
+	assert.NotErrorIs(t, err, ErrPolicyHMACMismatch)
+	assert.Contains(t, err.Error(), want)
 }
 
 // TestPairingAllowedApplications_ConflictingSpellingsAreRefused: an entry
@@ -323,7 +330,7 @@ func TestPairingAllowedApplications_EmptyScalarDigestsAreRefused(t *testing.T) {
 // TestPairingAllowedApplications_FaultySaveKeepsWhatWasWritten: saving a
 // config whose allow-list was refused writes the list back as written, so a
 // save of an unrelated setting neither repairs nor drops it; a caller that
-// replaces the list clears the fault.
+// replaces the whole list clears the fault.
 func TestPairingAllowedApplications_FaultySaveKeepsWhatWasWritten(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "xkey.yaml")
 	require.NoError(t, os.WriteFile(path, []byte(`policy:
@@ -338,9 +345,9 @@ func TestPairingAllowedApplications_FaultySaveKeepsWhatWasWritten(t *testing.T) 
 	again := saveAndReload(t, loaded)
 	requireAllowListRefused(t, again, `"note"`)
 
-	again.Policy.PairingAllowedApplications = []pairing.AllowedApplication{
+	again.Policy.ReplacePairingAllowedApplications([]pairing.AllowedApplication{
 		{PackageName: "com.automatethethings.xkey", SigningDigests: []string{allowListDigestA}},
-	}
+	})
 	_, err = PolicyCanonicalJSON(&again.Policy)
 	require.NoError(t, err)
 	fixed := saveAndReload(t, again)
@@ -380,4 +387,90 @@ func TestPairingAllowedApplications_MixedSpellingUpgradeFailsClosed(t *testing.T
 	assert.Nil(t, vp)
 	assert.ErrorIs(t, err, ErrPolicyUnverifiable)
 	assert.ErrorIs(t, err, ErrPolicyHMACMismatch)
+}
+
+// loadAllowList writes policy, the body of the policy section, to xkey.yaml
+// and loads it, which must succeed whatever is wrong with the allow-list.
+func loadAllowList(t *testing.T, policy string) (*Config, string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "xkey.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("policy:\n"+policy), 0o600))
+	loaded, err := LoadFromPath(path)
+	require.NoError(t, err, "an allow-list fault must not fail the load")
+	return loaded, path
+}
+
+// TestPairingAllowedApplications_CaseOnlyConflictIsRefused: viper lower-cases
+// the keys of a list entry, so two spellings of a field that differ only in
+// case would reach the decoder as one key holding one of the two values. The
+// entry is read as written, so the conflict is seen, and an unpinned rule the
+// file also pins can be neither sealed nor verified.
+func TestPairingAllowedApplications_CaseOnlyConflictIsRefused(t *testing.T) {
+	for name, entry := range map[string]string{
+		"pinned then empty digests": "    - package_name: com.automatethethings.xkey\n" +
+			"      signing_digests: [" + allowListDigestA + "]\n      Signing_Digests: []\n",
+		"empty then pinned digests": "    - package_name: com.automatethethings.xkey\n" +
+			"      Signing_Digests: []\n      signing_digests: [" + allowListDigestA + "]\n",
+		"package names": "    - package_name: com.example.other\n      Package_Name: com.automatethethings.xkey\n" +
+			"      signing_digests: [" + allowListDigestA + "]\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			loaded, _ := loadAllowList(t, "  pairing_allow_unpinned_signatures: true\n"+
+				"  pairing_allowed_applications:\n"+entry)
+			requireAllowListRefused(t, loaded, "two different values")
+		})
+	}
+}
+
+// TestPairingAllowedApplications_EditKeepsAnotherEntrysFault: a refused
+// entry decodes as an empty placeholder, so an edit elsewhere in the list
+// does not repair it. The fault stays until the whole list is replaced, and
+// the edited list cannot be saved over the refused entry's original data.
+func TestPairingAllowedApplications_EditKeepsAnotherEntrysFault(t *testing.T) {
+	loaded, path := loadAllowList(t, "  pairing_allowed_applications:\n"+
+		"    - package_name: com.example.good\n      signing_digests: ["+allowListDigestA+"]\n"+
+		"    - package_name: com.example.bad\n      signing_digests: ["+allowListDigestB+"]\n      note: kept\n")
+	require.Len(t, loaded.Policy.PairingAllowedApplications, 2)
+	assert.Equal(t, pairing.AllowedApplication{}, loaded.Policy.PairingAllowedApplications[1])
+	written, err := os.ReadFile(path)
+	require.NoError(t, err)
+
+	loaded.Policy.PairingAllowedApplications = append(loaded.Policy.PairingAllowedApplications,
+		pairing.AllowedApplication{PackageName: "com.example.new", SigningDigests: []string{allowListDigestC}})
+	requireAllowListRefused(t, loaded, `entry 2: entry has unknown key "note"`)
+
+	err = SaveToPath(loaded, path)
+	require.Error(t, err, "an edited list must not be saved over a refused entry")
+	assert.Contains(t, err.Error(), "ReplacePairingAllowedApplications")
+	after, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, string(written), string(after))
+}
+
+// TestPairingAllowedApplications_BadElementFailsOnlyItsEntry: a package name
+// or digest of the wrong type is a fault of its own entry, recorded like any
+// other, never a failure of the whole load, which would stop every command,
+// `config path` included. The other entries still decode.
+func TestPairingAllowedApplications_BadElementFailsOnlyItsEntry(t *testing.T) {
+	good := pairing.AllowedApplication{PackageName: "com.example.good", SigningDigests: []string{allowListDigestA}}
+	for name, tc := range map[string]struct{ entry, want string }{
+		"mapping digest": {"    - package_name: com.example.bad\n      signing_digests:\n        - {sha256: " +
+			allowListDigestB + "}\n", "entry's signing_digests[0] is map"},
+		"number digest": {"    - package_name: com.example.bad\n      signing_digests: [" +
+			allowListDigestB + ", 12345]\n", "entry's signing_digests[1] is int"},
+		"nested list digest": {"    - package_name: com.example.bad\n      signing_digests: [[" +
+			allowListDigestB + "]]\n", "entry's signing_digests[0] is []interface"},
+		"mapping package name": {"    - package_name: {name: com.example.bad}\n", "entry's package_name is map"},
+		"number package name":  {"    - package_name: 12345\n", "entry's package_name is int"},
+		"entry not a mapping":  {"    - com.example.bad\n", "entry is string"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			loaded, _ := loadAllowList(t, "  pairing_allowed_applications:\n"+
+				"    - package_name: com.example.good\n      signing_digests: ["+allowListDigestA+"]\n"+tc.entry)
+			require.Len(t, loaded.Policy.PairingAllowedApplications, 2)
+			assert.Equal(t, good, loaded.Policy.PairingAllowedApplications[0])
+			assert.Equal(t, pairing.AllowedApplication{}, loaded.Policy.PairingAllowedApplications[1])
+			requireAllowListRefused(t, loaded, "entry 2: "+tc.want)
+		})
+	}
 }
