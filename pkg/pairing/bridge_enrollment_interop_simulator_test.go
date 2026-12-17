@@ -13,12 +13,15 @@
 
 //go:build tpm_simulator
 
-package cmd
+package pairing_test
 
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -26,6 +29,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -57,6 +61,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	sdktpm2 "github.com/jeremyhahn/go-xkms/sdk/go/tpm2"
 	"github.com/jeremyhahn/go-xkms/sdk/go/tpm2/store"
+	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
 // This file proves the desktop half of IAK and IDevID enrollment against the
@@ -70,15 +75,24 @@ import (
 // with the public go-tpm API and the standard library, as a CA outside
 // go-xkms would write it.
 //
-// The requests travel the path the phone uses in production, `xkey device
-// relay`: the desktop listens with phone.TCPPairingServer under its stable,
-// paired Noise identity, the handset dials it and initiates Noise, and the
-// relay hands every request to listenRequestHandler, which dispatches the
-// enrollment methods to the bridge. The test lives in package cmd because
-// listenRequestHandler, the relay's dispatch, is unexported here, and
-// pkg/pairing cannot import this package.
+// The handset and the desktop first pair over TCP, as `xkey device pair`
+// does: the desktop dials, initiates Noise, has the handset confirm, and
+// verifies its pairing attestation; the record it writes from that, and the
+// desktop key the handset stores, are all the rest starts from. The
+// enrollment requests then travel the path the phone uses in production,
+// `xkey device relay`: the desktop listens with phone.TCPPairingServer under
+// the Noise key sealed in the record, pinned to the handset key the record
+// holds, the handset dials it, initiates Noise and pins the desktop key it
+// stored, and the relay hands every request to the bridge. The relay's own
+// dispatcher, listenRequestHandler, is unexported in cmd/xkey/cmd, and its
+// dispatch of these methods is tested there.
 
-const tcgFixtureDir = "../../../pkg/pairing/testdata/tcg-enrollment"
+const tcgFixtureDir = "testdata/tcg-enrollment"
+
+// tcgNoXKMSClient is the bridge's xkmsd client. The enrollment methods are
+// served by the bridge's TPM alone and never reach xkmsd, so any call on it
+// is a defect: it panics on the nil interface it embeds.
+type tcgNoXKMSClient struct{ transport.Client }
 
 // tcgFixtureMethods returns the enrollment methods the phone's fixtures are
 // named for, in the order the fixtures' README lists their request files
@@ -321,110 +335,427 @@ func (p *tcgPhone) call(method string, params json.RawMessage) *pairingproto.Res
 	return &resp
 }
 
-// pairedHandset is xkey-android as a desktop that paired with it knows it: a
-// persistent Noise identity and a persistent attested device key (DAK)
-// chaining to a root the desktop trusts, recorded in a PairedDevice bound
-// under attestation protocol version 2.
-type pairedHandset struct {
+// tcgHandset is xkey-android: a persistent Noise identity and a persistent
+// attested device key (DAK) chaining to a root the desktop trusts. It knows
+// nothing about the desktop until the two pair.
+type tcgHandset struct {
 	ca        *attesttest.CA
 	dak       *attesttest.DAK
 	staticKey *bootstrap.NoiseStaticKey
 	staticPub []byte
-	record    *pairing.PairedDevice
 
 	// desktopPub is the desktop's Noise static public key, which the
 	// handset stores when it pairs and pins on every later connection.
 	desktopPub []byte
 }
 
-func newPairedHandset(t *testing.T) *pairedHandset {
+func newTCGHandset(t *testing.T) *tcgHandset {
 	t.Helper()
 	ca := attesttest.NewCA(t, "tcg-enrollment interop attestation root")
 	dak := attesttest.NewDAK(t, ca, attesttest.GenesisChallenge(), xkms.AndroidSecurityLevelStrongBox, attesttest.AttestedBootState())
 	key, err := bootstrap.GenerateNoiseStaticKey()
 	require.NoError(t, err)
 	t.Cleanup(key.Destroy)
-	return &pairedHandset{
-		ca:        ca,
-		dak:       dak,
-		staticKey: key,
-		staticPub: key.PublicBytes(),
-		record: &pairing.PairedDevice{
-			Name:                       "tcg-enrollment phone",
-			DeviceFingerprint:          hex.EncodeToString(dak.Fingerprint()),
-			AttestationProtocolVersion: pairingproto.AttestProtocolV2,
-		},
+	return &tcgHandset{ca: ca, dak: dak, staticKey: key, staticPub: key.PublicBytes()}
+}
+
+// trust is the desktop's attestation trust material for the handset: the
+// root its DAK chains to and the application allow-list.
+func (h *tcgHandset) trust() (*xkms.AndroidDeviceTrust, error) {
+	return &xkms.AndroidDeviceTrust{
+		Roots:        h.ca.Pool(),
+		Applications: attesttest.Applications(),
+		Revocation:   attesttest.NoRevocations(),
+	}, nil
+}
+
+// attest is the handset's local.attestDevice answer: the challenge signed
+// with its attested key over the channel binding the handset derived itself,
+// never one it was handed. It returns errors rather than failing the test,
+// as it also runs on the handset's pairing goroutine.
+func (h *tcgHandset) attest(params *pairingproto.LocalAttestDeviceParams, binding []byte) (*pairingproto.LocalAttestDeviceResult, error) {
+	if params.ProtocolVersion != pairingproto.AttestProtocolV2 {
+		return nil, fmt.Errorf("the desktop asked for attestation protocol version %d", params.ProtocolVersion)
 	}
+	sig, err := h.dak.SignRaw(params.Purpose, params.Nonce, binding)
+	if err != nil {
+		return nil, err
+	}
+	return &pairingproto.LocalAttestDeviceResult{
+		ProtocolVersion:    pairingproto.AttestProtocolV2,
+		Format:             "android-keystore",
+		CertificateChain:   h.dak.Chain,
+		SecurityLevel:      "strongbox",
+		Nonce:              params.Nonce,
+		Purpose:            params.Purpose,
+		Signature:          sig,
+		SignatureAlgorithm: pairingproto.AttestSignatureES256,
+	}, nil
 }
 
-// tcgDesktop is the desktop's stable relay identity: the Noise static
-// private key the desktop keeps for its paired device, which every run of
-// `xkey device relay` loads afresh, as the relay unseals it from the barrier.
+// errTCGHandsetPairing is the handset refusing something in the desktop's
+// side of pairing.
+var errTCGHandsetPairing = errors.New("the handset refused the pairing")
+
+// tcgReadRequest reads and decrypts one JSON-RPC request.
+func tcgReadRequest(conn net.Conn, session *bootstrap.NoiseSession) (*pairingproto.Request, error) {
+	ciphertext, err := tcgReadFrame(conn)
+	if err != nil {
+		return nil, err
+	}
+	plaintext, err := session.Decrypt(ciphertext)
+	if err != nil {
+		return nil, err
+	}
+	return pairingproto.DecodeRequest(plaintext)
+}
+
+// tcgDecodeParams decodes a request's generic params into the wire struct.
+func tcgDecodeParams(req *pairingproto.Request, into any) error {
+	raw, err := json.Marshal(req.Params)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, into)
+}
+
+// tcgRespond encrypts and sends the answer to req.
+func tcgRespond(conn net.Conn, session *bootstrap.NoiseSession, req *pairingproto.Request, result any) error {
+	answer, err := pairingproto.EncodeResponse(req.ID, req.Generation, result)
+	if err != nil {
+		return err
+	}
+	ciphertext, err := session.Encrypt(answer)
+	if err != nil {
+		return err
+	}
+	return tcgWriteFrame(conn, ciphertext)
+}
+
+// servePairing is the handset's side of `xkey device pair` over TCP. It
+// accepts the desktop's connection on ln, answers the identity frame as a
+// handset that has never seen this desktop, runs Noise XX as the responder
+// under its persistent key, confirms the pairing, and answers the pairing
+// attestation over the channel binding it derives itself. Only then does it
+// store the desktop key the handshake authenticated.
+func (h *tcgHandset) servePairing(ln net.Listener) error {
+	conn, err := ln.Accept()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+
+	id, err := tcgReadFrame(conn)
+	if err != nil {
+		return err
+	}
+	if len(id) != pairingproto.IdentityMsgSize || id[0] != pairingproto.IdentityMsgVersion {
+		return fmt.Errorf("%w: bad identity frame of %d bytes", errTCGHandsetPairing, len(id))
+	}
+	if err := tcgWriteFrame(conn, []byte{pairingproto.IdentityAckUnknown}); err != nil {
+		return err
+	}
+
+	session, err := bootstrap.NewNoiseSession(&bootstrap.NoiseSessionConfig{LocalStaticKey: h.staticKey})
+	if err != nil {
+		return err
+	}
+	if err := session.InitHandshake(); err != nil {
+		return err
+	}
+	msg1, err := tcgReadFrame(conn)
+	if err != nil {
+		return err
+	}
+	msg2, complete, err := session.HandshakeMessage(msg1)
+	if err != nil {
+		return err
+	}
+	if complete {
+		return fmt.Errorf("%w: the handshake completed on its first message", errTCGHandsetPairing)
+	}
+	if err := tcgWriteFrame(conn, msg2); err != nil {
+		return err
+	}
+	msg3, err := tcgReadFrame(conn)
+	if err != nil {
+		return err
+	}
+	if _, complete, err = session.HandshakeMessage(msg3); err != nil {
+		return err
+	}
+	if !complete {
+		return fmt.Errorf("%w: the handshake did not complete on its third message", errTCGHandsetPairing)
+	}
+	desktopPub := append([]byte(nil), session.RemoteStaticPublicKey()...)
+	if !bytes.Equal(desktopPub, id[1:]) {
+		return fmt.Errorf("%w: the identity frame names a key the handshake did not authenticate", errTCGHandsetPairing)
+	}
+
+	req, err := tcgReadRequest(conn, session)
+	if err != nil {
+		return err
+	}
+	if req.Method != pairingproto.MethodPairingConfirm {
+		return fmt.Errorf("%w: expected %s, got %q", errTCGHandsetPairing, pairingproto.MethodPairingConfirm, req.Method)
+	}
+	var confirm pairingproto.PairingConfirmParams
+	if err := tcgDecodeParams(req, &confirm); err != nil {
+		return err
+	}
+	if confirm.PublicKeyHex != hex.EncodeToString(desktopPub) {
+		return fmt.Errorf("%w: pairing.confirm names a key the handshake did not authenticate", errTCGHandsetPairing)
+	}
+	if err := tcgRespond(conn, session, req, &pairingproto.PairingConfirmResult{Confirmed: true, DeviceName: "tcg-enrollment phone"}); err != nil {
+		return err
+	}
+
+	req, err = tcgReadRequest(conn, session)
+	if err != nil {
+		return err
+	}
+	if req.Method != pairingproto.MethodLocalAttestDevice {
+		return fmt.Errorf("%w: expected %s, got %q", errTCGHandsetPairing, pairingproto.MethodLocalAttestDevice, req.Method)
+	}
+	var params pairingproto.LocalAttestDeviceParams
+	if err := tcgDecodeParams(req, &params); err != nil {
+		return err
+	}
+	if params.Purpose != pairingproto.AttestPurposePair {
+		return fmt.Errorf("%w: pairing attestation for purpose %q", errTCGHandsetPairing, params.Purpose)
+	}
+	answer, err := h.attest(&params, attesttest.ChannelBinding(desktopPub, h.staticPub, nil))
+	if err != nil {
+		return err
+	}
+	if err := tcgRespond(conn, session, req, answer); err != nil {
+		return err
+	}
+
+	h.desktopPub = desktopPub
+	return nil
+}
+
+// tcgBarrier is the desktop's barrier: AES-256-GCM under a random key,
+// standing in for the barrier `xkey device pair` seals the desktop's Noise
+// key under and `xkey device relay` unseals it from.
+type tcgBarrier struct{ aead cipher.AEAD }
+
+func newTCGBarrier(t *testing.T) *tcgBarrier {
+	t.Helper()
+	key := make([]byte, 32)
+	_, err := rand.Read(key)
+	require.NoError(t, err)
+	block, err := aes.NewCipher(key)
+	require.NoError(t, err)
+	aead, err := cipher.NewGCM(block)
+	require.NoError(t, err)
+	return &tcgBarrier{aead: aead}
+}
+
+func (b *tcgBarrier) Encrypt(plaintext []byte) ([]byte, error) {
+	nonce := make([]byte, b.aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, err
+	}
+	return b.aead.Seal(nonce, nonce, plaintext, nil), nil
+}
+
+func (b *tcgBarrier) Decrypt(ciphertext []byte) ([]byte, error) {
+	if len(ciphertext) < b.aead.NonceSize() {
+		return nil, errors.New("sealed value shorter than its nonce")
+	}
+	nonce, sealed := ciphertext[:b.aead.NonceSize()], ciphertext[b.aead.NonceSize():]
+	return b.aead.Open(nil, nonce, sealed, nil)
+}
+
+// tcgDesktop is the desktop after pairing: its barrier and the record
+// `xkey device pair` wrote for the handset, which is all `xkey device relay`
+// starts from: the handset's Noise key it pins, the attested identity live
+// attestation is judged against, and the desktop's own sealed Noise key.
 type tcgDesktop struct {
-	private []byte
-	pub     []byte
+	barrier *tcgBarrier
+	record  pairing.PairedDevice
 }
 
-func newTCGDesktop(t *testing.T) *tcgDesktop {
+// pairOverTCP is `xkey device pair` with the handset over TCP, as
+// device_pair.go runs it: the desktop generates its Noise key, dials the
+// handset with pairing.TCPTransport, runs the identity exchange and Noise XX
+// as the initiator, has the handset confirm, and verifies the handset's
+// pairing attestation with attestation.AttestOverSession. The record is
+// built from what that verified, and the handset stores the desktop key the
+// handshake authenticated.
+func pairOverTCP(t *testing.T, handset *tcgHandset) *tcgDesktop {
+	t.Helper()
+	logger := interopLogger()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	handsetDone := make(chan error, 1)
+	go func() { handsetDone <- handset.servePairing(ln) }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	localKey, err := bootstrap.GenerateNoiseStaticKey()
+	require.NoError(t, err)
+	defer localKey.Destroy()
+	session, err := bootstrap.NewNoiseSession(&bootstrap.NoiseSessionConfig{LocalStaticKey: localKey, IsInitiator: true})
+	require.NoError(t, err)
+
+	transport, err := pairing.NewTCPTransport(&pairing.TCPTransportConfig{Address: ln.Addr().String(), Logger: logger})
+	require.NoError(t, err)
+	defer func() { _ = transport.Close() }()
+	require.NoError(t, transport.Connect(ctx), "the desktop must reach the handset over TCP")
+	require.NoError(t, pairingproto.PerformHandshake(ctx, &pairingproto.HandshakeConfig{
+		Transport:            transport,
+		Session:              session,
+		Logger:               logger,
+		LocalStaticPublicKey: session.LocalStaticPublicKey(),
+	}), "the pairing handshake must complete")
+
+	confirmPlaintext, err := pairingproto.EncodeRequest(pairingproto.NewRequest(pairingproto.MethodPairingConfirm, &pairingproto.PairingConfirmParams{
+		DeviceName:   "tcg-enrollment desktop",
+		PublicKeyHex: hex.EncodeToString(session.LocalStaticPublicKey()),
+	}))
+	require.NoError(t, err)
+	confirmCiphertext, err := session.Encrypt(confirmPlaintext)
+	require.NoError(t, err)
+	replyCiphertext, err := transport.SendAndReceive(ctx, confirmCiphertext)
+	require.NoError(t, err)
+	replyPlaintext, err := session.Decrypt(replyCiphertext)
+	require.NoError(t, err)
+	reply, err := pairingproto.DecodeResponse(replyPlaintext)
+	require.NoError(t, err)
+	confirmed := decodeResult[pairingproto.PairingConfirmResult](t, reply)
+	require.True(t, confirmed.Confirmed, "the handset must confirm the pairing")
+
+	verified, err := attestation.AttestOverSession(ctx, transport, session, mustTrust(t, handset), pairingproto.AttestPurposePair, logger)
+	require.NoError(t, err, "the desktop must verify the handset's pairing attestation")
+	require.NoError(t, <-handsetDone, "the handset's side of pairing must succeed")
+
+	desktop := &tcgDesktop{barrier: newTCGBarrier(t)}
+	require.NoError(t, bootstrap.WithNoisePrivateKey(localKey, func(private []byte) error {
+		sealed, err := pairing.SealLocalNoiseKey(desktop.barrier, private)
+		desktop.record.LocalNoisePrivateKey = sealed
+		return err
+	}))
+	desktop.record.Name = confirmed.DeviceName
+	desktop.record.Address = ln.Addr().String()
+	desktop.record.NoisePublicKey = base64.StdEncoding.EncodeToString(session.RemoteStaticPublicKey())
+	desktop.record.PairedAt = time.Now().UTC()
+	attestation.ApplyVerifiedAttestation(&desktop.record, verified.Result)
+
+	// What pairing recorded is the handset's identity as the wire proved it,
+	// and the handset holds the key the desktop paired under.
+	require.Equal(t, base64.StdEncoding.EncodeToString(handset.staticPub), desktop.record.NoisePublicKey,
+		"the record must pin the handset's Noise key")
+	require.Equal(t, hex.EncodeToString(handset.dak.Fingerprint()), desktop.record.DeviceFingerprint,
+		"the record must bind the handset's attested key")
+	require.Equal(t, pairingproto.AttestProtocolV2, desktop.record.AttestationProtocolVersion)
+	require.Equal(t, localKey.PublicBytes(), handset.desktopPub, "the handset must store the key the desktop paired under")
+	return desktop
+}
+
+// mustTrust is the desktop's trust material for the handset.
+func mustTrust(t *testing.T, handset *tcgHandset) *xkms.AndroidDeviceTrust {
+	t.Helper()
+	trust, err := handset.trust()
+	require.NoError(t, err)
+	return trust
+}
+
+// withNewKey is a desktop holding the same pairing record under a different
+// Noise key: what an impostor relay presents to the paired handset.
+func (d *tcgDesktop) withNewKey(t *testing.T) *tcgDesktop {
 	t.Helper()
 	key, err := bootstrap.GenerateNoiseStaticKey()
 	require.NoError(t, err)
 	defer key.Destroy()
-	d := &tcgDesktop{pub: key.PublicBytes()}
+	impostor := &tcgDesktop{barrier: d.barrier, record: d.record}
 	require.NoError(t, bootstrap.WithNoisePrivateKey(key, func(private []byte) error {
-		d.private = append([]byte(nil), private...)
-		return nil
+		sealed, err := pairing.SealLocalNoiseKey(impostor.barrier, private)
+		impostor.record.LocalNoisePrivateKey = sealed
+		return err
 	}))
-	return d
+	return impostor
 }
 
-// startTCGRelay runs the desktop's `xkey device relay` for the handset, as
-// runDeviceRelay builds it: listenRequestHandler in software attestation mode
-// over the given bridge, behind a phone.TCPPairingServer that listens under
-// the desktop's stored static key, accepts only the handset's paired Noise
-// key, and requires a verified live attestation from the handset, judged by
-// attestation.NewLiveAttestor against the trusted root with the paired
-// record's binding, before serving any request. It returns the relay's
-// address.
-func startTCGRelay(t *testing.T, desktop *tcgDesktop, handset *pairedHandset, bridge *pairing.Bridge) string {
+// tcgBridgeHandler is the relay's dispatch of an enrollment request: decode
+// it and hand it to the bridge, as listenRequestHandler.handleViaBridge
+// does. listenRequestHandler is unexported in cmd/xkey/cmd, where its own
+// dispatch of these methods to the bridge is tested.
+type tcgBridgeHandler struct{ bridge *pairing.Bridge }
+
+func (h tcgBridgeHandler) HandleRequest(ctx context.Context, request []byte) ([]byte, error) {
+	req, err := pairingproto.DecodeRequest(request)
+	if err != nil {
+		return pairingproto.EncodeErrorResponse(0, 0, pairingproto.ErrorCodeParseError, "Failed to parse request", nil)
+	}
+	resp := h.bridge.HandleRequest(ctx, req)
+	if resp == nil {
+		return pairingproto.EncodeErrorResponse(req.ID, req.Generation, pairingproto.ErrorCodeInternalError, "Bridge returned no response", nil)
+	}
+	return json.Marshal(resp)
+}
+
+// startTCGRelay runs `xkey device relay` from the desktop's pairing record,
+// as runDeviceRelay builds it: the desktop's Noise key unsealed from the
+// record, a phone.TCPPairingServer that listens under it, accepts only the
+// Noise key the record pins, and requires a verified live attestation judged
+// by attestation.NewLiveAttestor against the record's binding before serving
+// any request, which it hands to the bridge. It returns the relay's address.
+func startTCGRelay(t *testing.T, desktop *tcgDesktop, handset *tcgHandset, bridge *pairing.Bridge) string {
 	t.Helper()
 	logger := interopLogger()
 
-	handler, err := newListenRequestHandler(logger, nil, pairing.AttestationModeSoftware, bridge)
+	expectedRemoteStatic, err := base64.StdEncoding.DecodeString(desktop.record.NoisePublicKey)
+	require.NoError(t, err)
+	private, err := pairing.UnsealLocalNoiseKey(desktop.barrier, desktop.record.LocalNoisePrivateKey)
+	require.NoError(t, err, "the relay must unseal the desktop's paired Noise key")
+	defer private.Destroy()
+	localStaticKey, err := bootstrap.LoadNoiseStaticKeyFromBuffer(private)
 	require.NoError(t, err)
 
-	localStaticKey, err := bootstrap.LoadNoiseStaticKey(desktop.private)
-	require.NoError(t, err)
-	loadTrust := func() (*xkms.AndroidDeviceTrust, error) {
-		return &xkms.AndroidDeviceTrust{
-			Roots:        handset.ca.Pool(),
-			Applications: attesttest.Applications(),
-			Revocation:   attesttest.NoRevocations(),
-		}, nil
-	}
 	server, err := phone.NewTCPPairingServer(&phone.TCPPairingConfig{
 		ListenAddr:           "127.0.0.1:0",
 		LocalStaticKey:       localStaticKey,
 		OwnsStaticKey:        true,
-		ExpectedRemoteStatic: handset.staticPub,
-		RequestHandler:       handler,
+		ExpectedRemoteStatic: expectedRemoteStatic,
+		RequestHandler:       tcgBridgeHandler{bridge: bridge},
 		Logger:               logger,
-		LiveAttest:           attestation.NewLiveAttestor(attestation.DeviceBindingFor(*handset.record), loadTrust, logger),
+		LiveAttest:           attestation.NewLiveAttestor(attestation.DeviceBindingFor(desktop.record), handset.trust, logger),
 		RequestTimeout:       60 * time.Second,
 	})
 	if err != nil {
 		localStaticKey.Destroy()
 	}
 	require.NoError(t, err)
-	require.NoError(t, server.Start())
+	if err := server.Start(); err != nil {
+		// The server owns the key from construction, so Stop is what
+		// releases it on a failed start, as runDeviceRelay does.
+		require.NoError(t, errors.Join(err, server.Stop()), "starting the relay")
+	}
 	t.Cleanup(func() { assert.NoError(t, server.Stop(), "stopping the relay") })
-	require.Equal(t, desktop.pub, server.LocalStaticPublicKey(), "the relay must serve under the desktop's stored key")
 	return server.Addr()
 }
 
 // errTCGIdentityAck is a relay answering the handset's identity frame with
 // anything but the one-byte UNKNOWN acknowledgement.
 var errTCGIdentityAck = errors.New("unexpected identity acknowledgement")
+
+// errTCGRelayKeyRefused is the handset breaking off the handshake while it
+// processes the relay's second message, the one that carries the relay's
+// static key: before it sends the third message, and so before the relay
+// learns the handset's own static key.
+var errTCGRelayKeyRefused = errors.New("the handset refused the relay's second handshake message")
+
+// errTCGPinNotEnforced is a handshake that completed with a relay key other
+// than the pinned one. It deliberately does not wrap
+// bootstrap.ErrNoiseStaticKeyMismatch: a pin found wrong only after the
+// handshake is a pin Noise did not enforce.
+var errTCGPinNotEnforced = errors.New("the handshake completed under a key other than the pinned one")
 
 func tcgWriteFrame(conn net.Conn, payload []byte) error {
 	frame := make([]byte, tcgFrameHeaderSize+len(payload))
@@ -455,12 +786,12 @@ func tcgReadFrame(conn net.Conn) ([]byte, error) {
 // dialRelay is the handset connecting to the desktop's relay, as
 // xkey-android does: it dials, names its own static key in the identity
 // frame, and initiates Noise XX with its persistent key. pinned is the
-// desktop key the handset stored at pairing: the handshake fails, before the
-// handset sends its own static key, unless the relay proves it holds that
-// key. A nil pin is the first contact at pairing, which pins nothing. Once
+// desktop key the handset stored at pairing; a nil pin pins nothing. A relay
+// under any other key is refused while the handset processes the second
+// handshake message (errTCGRelayKeyRefused), before it sends the third. Once
 // the handshake is done the handset answers the relay's live-attestation
 // challenge with its attested device key, bound to this session.
-func (h *pairedHandset) dialRelay(t *testing.T, addr string, pinned []byte) (*tcgPhone, error) {
+func (h *tcgHandset) dialRelay(t *testing.T, addr string, pinned []byte) (*tcgPhone, error) {
 	t.Helper()
 	conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
 	if err != nil {
@@ -506,7 +837,7 @@ func (h *pairedHandset) dialRelay(t *testing.T, addr string, pinned []byte) (*tc
 	}
 	msg3, complete, err := session.HandshakeMessage(msg2)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errTCGRelayKeyRefused, err)
 	}
 	if !complete {
 		return nil, errors.New("the handset's handshake did not complete on its third message")
@@ -516,69 +847,37 @@ func (h *pairedHandset) dialRelay(t *testing.T, addr string, pinned []byte) (*tc
 	}
 	desktopPub := session.RemoteStaticPublicKey()
 	if pinned != nil && !bytes.Equal(desktopPub, pinned) {
-		return nil, bootstrap.ErrNoiseStaticKeyMismatch
+		return nil, fmt.Errorf("%w: %x", errTCGPinNotEnforced, desktopPub)
 	}
 
 	// Live attestation: before serving anything, the relay challenges the
 	// handset to sign a fresh nonce with the attested key, bound to this
 	// session. The handset derives the channel binding itself.
-	ciphertext, err := tcgReadFrame(conn)
-	if err != nil {
-		return nil, err
-	}
-	plaintext, err := session.Decrypt(ciphertext)
-	if err != nil {
-		return nil, err
-	}
-	req, err := pairingproto.DecodeRequest(plaintext)
+	req, err := tcgReadRequest(conn, session)
 	if err != nil {
 		return nil, err
 	}
 	if req.Method != pairingproto.MethodLocalAttestDevice {
 		return nil, fmt.Errorf("the relay's first request on a paired connection must be the liveness challenge, got %q", req.Method)
 	}
-	rawParams, err := json.Marshal(req.Params)
-	if err != nil {
-		return nil, err
-	}
 	var params pairingproto.LocalAttestDeviceParams
-	if err := json.Unmarshal(rawParams, &params); err != nil {
+	if err := tcgDecodeParams(req, &params); err != nil {
 		return nil, err
 	}
-	require.Equal(t, pairingproto.AttestProtocolV2, params.ProtocolVersion)
 	require.Equal(t, pairingproto.AttestPurposeReattest, params.Purpose)
-	binding := attesttest.ChannelBinding(h.staticPub, desktopPub, nil)
-	answer, err := pairingproto.EncodeResponse(req.ID, req.Generation, h.dak.Respond(t, params.Purpose, params.Nonce, binding))
+	answer, err := h.attest(&params, attesttest.ChannelBinding(h.staticPub, desktopPub, nil))
 	if err != nil {
 		return nil, err
 	}
-	ciphertext, err = session.Encrypt(answer)
-	if err != nil {
-		return nil, err
-	}
-	if err := tcgWriteFrame(conn, ciphertext); err != nil {
+	if err := tcgRespond(conn, session, req, answer); err != nil {
 		return nil, err
 	}
 	return &tcgPhone{t: t, conn: conn, session: session}, nil
 }
 
-// pair is the handset's first contact with the desktop: it connects without
-// a pin, proves its liveness, has the relay answer a ping, and stores the
-// desktop key the handshake authenticated, which it pins from then on.
-func (h *pairedHandset) pair(t *testing.T, addr string, desktop *tcgDesktop) {
-	t.Helper()
-	p, err := h.dialRelay(t, addr, nil)
-	require.NoError(t, err, "the handset must pair with the relay")
-	resp := p.call(pairingproto.MethodPing, nil)
-	require.True(t, decodeResult[pairingproto.PingResult](t, resp).Pong, "the relay must serve the paired handset")
-	h.desktopPub = append([]byte(nil), p.session.RemoteStaticPublicKey()...)
-	require.Equal(t, desktop.pub, h.desktopPub, "the handset must store the key the desktop's relay holds")
-	_ = p.conn.Close()
-}
-
 // connectPaired is the handset's enrollment connection to the relay at addr,
 // pinned to the desktop key it stored at pairing.
-func connectPaired(t *testing.T, handset *pairedHandset, addr string) *tcgPhone {
+func connectPaired(t *testing.T, handset *tcgHandset, addr string) *tcgPhone {
 	t.Helper()
 	require.NotEmpty(t, handset.desktopPub, "the handset must have paired before it enrolls")
 	p, err := handset.dialRelay(t, addr, handset.desktopPub)
@@ -978,14 +1277,10 @@ func assertFixtureBytesEqual(t *testing.T, fixture string, written []byte) {
 	assert.JSONEq(t, string(data), string(written), "the desktop's result must marshal to the phone's %s", fixture)
 }
 
-// TestBridge_TCGEnrollmentInterop_OverTCPNoise drives the desktop's four
-// enrollment handlers exactly as xkey-android does: a paired phone over TCP,
-// admitted by the desktop's paired-device path (identity, Noise, live
-// attestation), with requests in the phone's message shapes through the Noise
-// session, against a bridge whose BridgeConfig.TPM is a software TPM.
-// tcgEnrollmentTPM, ported from pkg/pairing's enrollmentTPM, is a
-// provisioned simulator-backed TPM that owns a complete device identity: an EK with a certificate the CA can see, the IAK that
-// Provision creates, and an IDevID minted on top of both.
+// tcgEnrollmentTPM is enrollmentTPM for the external test package: a
+// provisioned simulator-backed TPM that owns a complete device identity: an
+// EK with a certificate the CA can see, the IAK that Provision creates, and
+// an IDevID minted on top of both.
 func tcgEnrollmentTPM(t *testing.T) sdktpm2.TrustedPlatformModule {
 	t.Helper()
 
@@ -1012,6 +1307,12 @@ func tcgEnrollmentTPM(t *testing.T) sdktpm2.TrustedPlatformModule {
 	config := sdktpm2.DefaultConfig
 	config.UseSimulator = false // the transport is supplied explicitly
 	config.Device = ""
+	// DefaultConfig is shared by the whole test process and its IDevID is a
+	// pointer: changing the copy's fields in place would change every later
+	// test's defaults. The fixture's identity goes on a copy of its own.
+	require.NotNil(t, sdktpm2.DefaultConfig.IDevID)
+	idevid := *sdktpm2.DefaultConfig.IDevID
+	config.IDevID = &idevid
 	config.IDevID.CN = "enrollment-device-001"
 	config.IDevID.Model = "xkey-test-laptop"
 	config.IDevID.Serial = "SN-ENROLL-0001"
@@ -1077,7 +1378,13 @@ func tcgManufacturerEKCert(t *testing.T, pub crypto.PublicKey) *x509.Certificate
 	return cert
 }
 
-func TestDeviceRelay_TCGEnrollmentInterop_HandsetInitiated(t *testing.T) {
+// TestBridge_TCGEnrollmentInterop_PairedOverTCP drives the desktop's four
+// enrollment handlers exactly as xkey-android does: the handset pairs with
+// the desktop over TCP, then dials the desktop's relay as the Noise
+// initiator, pinning the desktop key it stored, and sends the requests in
+// the phone's message shapes through the Noise session to a bridge whose
+// BridgeConfig.TPM is a software TPM.
+func TestBridge_TCGEnrollmentInterop_PairedOverTCP(t *testing.T) {
 	verifyTCGFixtureChecksums(t)
 	if !tcgNoiseOutsideFIPS(t) {
 		return
@@ -1129,18 +1436,18 @@ func TestDeviceRelay_TCGEnrollmentInterop_HandsetInitiated(t *testing.T) {
 	require.NoError(t, err)
 	assertFixtureBytesEqual(t, storeCerts+".result.not-stored.json", notStored)
 
-	// Pairing: the desktop's relay runs under its stored static key, and the
-	// handset, on first contact, stores the key the handshake authenticated.
-	handset := newPairedHandset(t)
-	desktop := newTCGDesktop(t)
-	tpm := tcgEnrollmentTPM(t)
-	bridge, err := pairing.NewBridge(&baseSDKClient{}, &pairing.BridgeConfig{Logger: interopLogger(), TPM: tpm})
-	require.NoError(t, err)
-	handset.pair(t, startTCGRelay(t, desktop, handset, bridge), desktop)
+	// Pairing: `xkey device pair` over TCP. The record it writes and the
+	// desktop key the handset stores are all the enrollment starts from.
+	handset := newTCGHandset(t)
+	desktop := pairOverTCP(t, handset)
 
-	// The enrollment connection is a later run of the relay. It is accepted
-	// because the desktop's key is stable across runs and is the one the
-	// handset stored; the handset pins it.
+	// The enrollment connection is a run of `xkey device relay` from that
+	// record. The handset dials it and pins the desktop key it stored at
+	// pairing; the relay pins the handset key and attested identity the
+	// record holds.
+	tpm := tcgEnrollmentTPM(t)
+	bridge, err := pairing.NewBridge(tcgNoXKMSClient{}, &pairing.BridgeConfig{Logger: interopLogger(), TPM: tpm})
+	require.NoError(t, err)
 	device := connectPaired(t, handset, startTCGRelay(t, desktop, handset, bridge))
 
 	// 1. remote.getTCGCSRIDevID: the phone's CA receives the CSR, the EK
@@ -1265,7 +1572,7 @@ func TestDeviceRelay_TCGEnrollmentInterop_HandsetInitiated(t *testing.T) {
 		{"no TPM", &pairing.BridgeConfig{Logger: interopLogger()}, "ATTESTATION_UNSUPPORTED"},
 		{"TPM unreachable", &pairing.BridgeConfig{Logger: interopLogger(), TPMOpenErr: os.ErrPermission}, "ATTESTATION_FAILED"},
 	} {
-		noTPM, err := pairing.NewBridge(&baseSDKClient{}, relay.cfg)
+		noTPM, err := pairing.NewBridge(tcgNoXKMSClient{}, relay.cfg)
 		require.NoError(t, err)
 		noTPMPhone := connectPaired(t, handset, startTCGRelay(t, desktop, handset, noTPM))
 		for _, method := range methods {
@@ -1277,17 +1584,19 @@ func TestDeviceRelay_TCGEnrollmentInterop_HandsetInitiated(t *testing.T) {
 	}
 
 	// A relay under any other desktop key is not the desktop the handset
-	// paired with: the paired handset refuses it in the handshake, before
-	// it sends a request, even though the relay is pinned to the handset and
-	// would serve it.
-	impostor := newTCGDesktop(t)
-	require.NotEqual(t, desktop.pub, impostor.pub)
+	// paired with, even holding the same record: the paired handset refuses
+	// it while processing the relay's second handshake message, before it
+	// sends the third, so the impostor never completes a session.
+	impostor := desktop.withNewKey(t)
 	_, err = handset.dialRelay(t, startTCGRelay(t, impostor, handset, bridge), handset.desktopPub)
+	require.ErrorIs(t, err, errTCGRelayKeyRefused,
+		"the paired handset must refuse a desktop key other than the one it stored at the second handshake message")
 	require.ErrorIs(t, err, bootstrap.ErrNoiseStaticKeyMismatch,
-		"the paired handset must refuse a desktop key other than the one it stored")
-	// The same relay is served to a handset that pins nothing, so the
-	// refusal above is the handset's pin, not a broken relay.
+		"the refusal must be the handshake's pin check")
+	// The same relay serves a handset that pins nothing, so the refusal
+	// above is the handset's pin, not a broken relay.
 	unpinned, err := handset.dialRelay(t, startTCGRelay(t, impostor, handset, bridge), nil)
 	require.NoError(t, err)
-	assert.True(t, decodeResult[pairingproto.PingResult](t, unpinned.call(pairingproto.MethodPing, nil)).Pong)
+	resp = unpinned.call(getCSR, requests[getCSR])
+	require.Nil(t, resp.Error, "the impostor relay must serve a handset that does not pin it")
 }
