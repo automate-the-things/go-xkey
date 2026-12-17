@@ -794,7 +794,7 @@ coverage-full:
 	@mkdir -p $(COVERAGE_DIR)
 	@echo "$(CYAN)Step 1: Running unit tests with coverage...$(RESET)"
 	@$(GOTEST) -race -coverprofile=$(COVERAGE_DIR)/unit.out -covermode=atomic \
-		./cmd/... ./pkg/... 2>&1 | tee $(COVERAGE_DIR)/unit.log; \
+		$(GO_TEST_PKGS) 2>&1 | tee $(COVERAGE_DIR)/unit.log; \
 		unit_exit=$$?; \
 		if [ ! -f "$(COVERAGE_DIR)/unit.out" ] || [ ! -s "$(COVERAGE_DIR)/unit.out" ]; then \
 			echo "$(RED)✗ Unit test coverage profile missing or empty$(RESET)"; \
