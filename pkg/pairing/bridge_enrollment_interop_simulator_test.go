@@ -54,6 +54,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/automate-the-things/go-xkey/internal/tcgwiretest"
+	"github.com/automate-the-things/go-xkey/internal/tpmparams"
 	"github.com/automate-the-things/go-xkey/pkg/attestation"
 	"github.com/automate-the-things/go-xkey/pkg/attestation/attesttest"
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
@@ -1694,9 +1695,11 @@ func TestBridge_TCGEnrollmentInterop_PairedOverTCP(t *testing.T) {
 		params *xkms.TPMParams
 	}{
 		{"enrollment TPM (OpenTPMEnroller)", pairing.TPMEnrollerParams("", pairing.DefaultTPMEnrollerHash, "", nil)},
-		// TODO(#38): the attestation TPM's parameters
-		// (pairing.AttestationTPMParams) fail before the NV lookup and reach
-		// the phone as -32009; add that case once they are fixed.
+		// --tpm-enrollment with attestation mode auto or tpm2: the bridge
+		// shares the TPM initTPMForAttestation opened, with the configured
+		// --tpm-pcr-bank.
+		{"attestation TPM (initTPMForAttestation), default PCR bank", tpmparams.Host("", pairing.DefaultTPMEnrollerHash, "", nil)},
+		{"attestation TPM (initTPMForAttestation), --tpm-pcr-bank sha256", tpmparams.Host("", pairing.DefaultTPMEnrollerHash, "sha256", nil)},
 	} {
 		relayBridge, err := pairing.NewBridge(tcgNoXKMSClient{}, &pairing.BridgeConfig{Logger: interopLogger(), TPM: openAsRelay(relayTPM.params)})
 		require.NoError(t, err)
