@@ -22,6 +22,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/big"
 	"testing"
 	"time"
@@ -479,6 +480,22 @@ func TestBuildTCGCSRIDevID_EKCertificateMissing(t *testing.T) {
 	tpm := &mockTPMEnroller{ekCert: nil}
 	_, err := buildTCGCSRIDevID(tpm)
 	assert.ErrorIs(t, err, pairingproto.ErrEKCertificateMissing)
+	code, msg := mapErrorToRPC(err)
+	assert.Equal(t, pairingproto.ErrorCodeAttestUnsupported, code)
+	assert.Equal(t, "the TPM has no endorsement key certificate", msg)
+}
+
+// The SDK's EK-certificate-not-found is the same missing EK as a nil
+// certificate, and is refused with the same -32010 ATTESTATION_UNSUPPORTED,
+// not -32009 ATTESTATION_FAILED.
+func TestBuildTCGCSRIDevID_EKCertificateNotFound(t *testing.T) {
+	tpm := &mockTPMEnroller{ekCertErr: fmt.Errorf("read EK NV index: %w", xkms.ErrTPMEndorsementCertNotFound)}
+	_, err := buildTCGCSRIDevID(tpm)
+	assert.ErrorIs(t, err, pairingproto.ErrEKCertificateMissing)
+	assert.ErrorIs(t, err, xkms.ErrTPMEndorsementCertNotFound, "the SDK's cause must be kept")
+	code, msg := mapErrorToRPC(err)
+	assert.Equal(t, pairingproto.ErrorCodeAttestUnsupported, code)
+	assert.Equal(t, "the TPM has no endorsement key certificate", msg)
 }
 
 func TestBuildTCGCSRIDevID_IAKAttributesError(t *testing.T) {
