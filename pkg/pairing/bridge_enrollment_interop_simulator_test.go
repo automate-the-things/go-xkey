@@ -472,10 +472,15 @@ func newCredentialChallenge(t *testing.T, ekPub crypto.PublicKey, iakName []byte
 		ekArea.Unique = gotpm2.NewTPMUPublicID(gotpm2.TPMAlgRSA, &gotpm2.TPM2BPublicKeyRSA{Buffer: key.N.Bytes()})
 	case *ecdsa.PublicKey:
 		require.Equal(t, elliptic.P256(), key.Curve, "the default ECC EK template is NIST P-256")
+		// Bytes is the uncompressed SEC 1 point 0x04 || X || Y, each
+		// coordinate 32 bytes for P-256.
+		point, err := key.Bytes()
+		require.NoError(t, err)
+		require.Len(t, point, 65, "an uncompressed P-256 point is 65 bytes")
 		ekArea = gotpm2.ECCEKTemplate
 		ekArea.Unique = gotpm2.NewTPMUPublicID(gotpm2.TPMAlgECC, &gotpm2.TPMSECCPoint{
-			X: gotpm2.TPM2BECCParameter{Buffer: key.X.FillBytes(make([]byte, 32))},
-			Y: gotpm2.TPM2BECCParameter{Buffer: key.Y.FillBytes(make([]byte, 32))},
+			X: gotpm2.TPM2BECCParameter{Buffer: point[1:33]},
+			Y: gotpm2.TPM2BECCParameter{Buffer: point[33:65]},
 		})
 	default:
 		require.Failf(t, "unexpected EK key type", "%T", ekPub)
