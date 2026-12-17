@@ -40,11 +40,14 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **virtual-authenticator** — the virtual FIDO2/CTAP2 authenticator over Linux UHID — [v0.9.0-alpha](https://github.com/automate-the-things/go-xkms/releases/tag/v0.9.0-alpha) — done
 - **xkeysigner** — `crypto.Signer` over IPC to the GUI's PIV slot — [v0.3.0-alpha](https://github.com/automate-the-things/go-xkms/releases/tag/v0.3.0-alpha) — done
 - **acme** — the `xkey acme` namespace (account, enroll, endorse, renew, revoke) over `pkg/acme/client` through `sdk/go` — [#2085](https://github.com/automate-the-things/go-xkms/issues/2085), [SPEC](docs/SPEC.md#features) — done
+- **phone-verify-user** — on-demand user verification from the paired phone — [#1764](https://github.com/automate-the-things/go-xkms/issues/1764), [SPEC](docs/SPEC.md#features) — done
+- **xkey-ci-coverage** — the unit suite with `-race` and coverage in shards, held to `COVERAGE_THRESHOLD` 90 by `image-coverage` — [#2629](https://github.com/automate-the-things/go-xkms/issues/2629), [SPEC](docs/SPEC.md#features) — done
 
 ## Now
 
-- **device-policy-source** — xkey applies the stricter of its SO-sealed and the go-xkms device policy — [SPEC](docs/SPEC.md#features) — open
-- **phone-verify-user** — on-demand user verification from the paired phone — [SPEC](docs/SPEC.md#features) — open
+- **device-policy-source** — xkey applies the stricter of its SO-sealed and the go-xkms device policy — [#2628](https://github.com/automate-the-things/go-xkms/issues/2628), [SPEC](docs/SPEC.md#features) — open; the remote source waits for a go-xkms row (owner, ruling 2039)
+- **authz-xkey-uid0** — audit reads authorized through go-qrdb identity and RBAC; the desktop reads as a fixed local system identity (owner, ruling 2039) — [#2188](https://github.com/automate-the-things/go-xkms/issues/2188), [SPEC](docs/SPEC.md#features) — open
+- **xkey-sdk-only** — xkey on `sdk/go` only, every feature kept in both modes; the embedded client and five test files remain — [#2084](https://github.com/automate-the-things/go-xkms/issues/2084), [SPEC](docs/SPEC.md#features) — open
 
 ## Next
 
@@ -52,10 +55,13 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 
 ## Later
 
-- **ca** — standalone xkey CA, local or remote-only — [#729](https://github.com/automate-the-things/go-xkms/issues/729) — blocked: decision pending
-- **xkey-sdk-only** — xkey on `sdk/go` only, every feature kept in both modes and nothing removed: standalone on the embedded transport, against a server on the remote transport. 176 xkey `.go` files, all `_test.go`, import 34 root `pkg/` packages, most `pkg/pairingproto` (70), `pkg/attestation/truststore` (35), `pkg/trust/bootstrap` (31), `pkg/oidc` (27) and `pkg/fido2/authenticator` (24). One PR per package set, in order: pairing and trust (`pairingproto`, `trust/bootstrap`, `attestation/*`), FIDO2 (`fido2/*`), OIDC (`oidc/*`), storage and keys (`storage`, `types`, `xkms`, `backend/software`, `auth`, `autofill`), CA and API (`ca/*`, `certstore`, `crypto/spki`, `api/*`), TPM (`tpm2/*`, `localtpm`), test helpers (`testutil/*`, `testing/enclavetest`) — [Dev complete](https://github.com/automate-the-things/go-xkms/milestone/14) — open
-- **xkey-ci-coverage** — Nested Module Tests runs xkey with `-cover` against its `COVERAGE_THRESHOLD` of 90; today no CI workflow measures xkey coverage, and the root `make coverage` gate cannot reach the nested module — [Dev complete](https://github.com/automate-the-things/go-xkms/milestone/14) — open
-- **xkey-sdk-only** — after RC, xkey moves to its own repository, pinned on a released go-xkms; xkey-android is already separate — [SPEC](docs/SPEC.md#features) — blocked: after RC
+- **tcg-enrollment-interop** — the desktop side of IAK and IDevID enrollment against the phone's wire format — [SPEC](docs/SPEC.md#features) — open; first (ruling 2039)
+- **phone-tcp-opt-in** — the TCP pairing transport and relay off by default — [go-xkms#2534](https://github.com/automate-the-things/go-xkms/issues/2534), [SPEC](docs/SPEC.md#features) — open
+- **signed-policy-file** — the SO-signed policy file the desktop and the phone both verify — [go-xkms#2572](https://github.com/automate-the-things/go-xkms/issues/2572), [SPEC](docs/SPEC.md#features) — open
+- **e2eprobe-usb** — `cmd/e2eprobe` over USB — [go-xkms#2560](https://github.com/automate-the-things/go-xkms/issues/2560), [SPEC](docs/SPEC.md#features) — blocked: the go-xkms `pairingproto-usb-export` release
+- **usb-store-scheme** — the `usb://` server URL for the phone's stores — [SPEC](docs/SPEC.md#features) — blocked: after e2eprobe-usb
+- **oidc-dpop-hardware-key** — the AWS Console login's DPoP key on a TPM or the phone — [SPEC](docs/SPEC.md#features) — blocked: the go-xkms `dpop-signer` release
+- **ca** — a local `TrustedCA` in standalone xkey as well as a server's CA, in both modes (owner, ruling 2039) — [#2627](https://github.com/automate-the-things/go-xkms/issues/2627), [SPEC](docs/SPEC.md#features) — open
 
 ## Future
 
