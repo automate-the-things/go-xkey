@@ -313,13 +313,14 @@ func secretValueDecodeHookFunc(from reflect.Type, to reflect.Type, data any) (an
 
 // allowedApplicationLegacyKeys maps the lower-cased field names an
 // allow-list entry was written with before AllowedApplication carried
-// mapstructure tags onto the tagged names. mapstructure then matched a key
-// against the Go field name, case-insensitively, so a hand-written
-// xkey.yaml with PackageName and SigningDigests loaded, was sealed, and
-// verified.
-var allowedApplicationLegacyKeys = map[string]string{
-	"packagename":    "package_name",
-	"signingdigests": "signing_digests",
+// mapstructure tags onto the Go field name and the tagged name. mapstructure
+// then matched a key against the Go field name, the exact spelling first and
+// then case-insensitively, and ignored package_name and signing_digests, so
+// a hand-written xkey.yaml with PackageName and SigningDigests loaded, was
+// sealed, and verified.
+var allowedApplicationLegacyKeys = map[string]struct{ field, tag string }{
+	"packagename":    {field: "PackageName", tag: "package_name"},
+	"signingdigests": {field: "SigningDigests", tag: "signing_digests"},
 }
 
 // allowedApplicationKeysDecodeHookFunc keeps those earlier spellings
@@ -327,7 +328,9 @@ var allowedApplicationLegacyKeys = map[string]string{
 // case, of a map decoded into a pairing.AllowedApplication to package_name
 // or signing_digests. Without it such an entry decodes empty, its canonical
 // JSON changes, and the seal written over it no longer verifies. When an
-// entry carries both spellings of a field, the tagged one wins.
+// entry carries both spellings of a field, the earlier spelling wins, as the
+// earlier decoder read it, so the entry decodes to the policy the seal was
+// written over; among earlier spellings the exact Go field name wins.
 func allowedApplicationKeysDecodeHookFunc(from reflect.Type, to reflect.Type, data any) (any, error) {
 	if to != reflect.TypeOf(pairing.AllowedApplication{}) || from.Kind() != reflect.Map {
 		return data, nil
@@ -335,14 +338,18 @@ func allowedApplicationKeysDecodeHookFunc(from reflect.Type, to reflect.Type, da
 	in := reflect.ValueOf(data)
 	out := make(map[string]any, in.Len())
 	legacy := make(map[string]any)
+	exact := make(map[string]bool)
 	iter := in.MapRange()
 	for iter.Next() {
 		key, ok := iter.Key().Interface().(string)
 		if !ok {
 			return data, nil
 		}
-		if name, isLegacy := allowedApplicationLegacyKeys[strings.ToLower(key)]; isLegacy {
-			legacy[name] = iter.Value().Interface()
+		if names, isLegacy := allowedApplicationLegacyKeys[strings.ToLower(key)]; isLegacy {
+			if _, seen := legacy[names.tag]; !seen || (key == names.field && !exact[names.tag]) {
+				legacy[names.tag] = iter.Value().Interface()
+				exact[names.tag] = key == names.field
+			}
 			continue
 		}
 		out[key] = iter.Value().Interface()
@@ -351,22 +358,14 @@ func allowedApplicationKeysDecodeHookFunc(from reflect.Type, to reflect.Type, da
 		return data, nil
 	}
 	for name, value := range legacy {
-		if !hasKeyFold(out, name) {
-			out[name] = value
+		for k := range out {
+			if strings.EqualFold(k, name) {
+				delete(out, k)
+			}
 		}
+		out[name] = value
 	}
 	return out, nil
-}
-
-// hasKeyFold reports whether m has key, compared case-insensitively as
-// mapstructure compares a key with a field's tag.
-func hasKeyFold(m map[string]any, key string) bool {
-	for k := range m {
-		if strings.EqualFold(k, key) {
-			return true
-		}
-	}
-	return false
 }
 
 // isConfigNotFoundError returns true when the error indicates the config file

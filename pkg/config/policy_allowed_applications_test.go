@@ -161,7 +161,9 @@ func TestPairingAllowedApplications_NilAndEmptyDigestsSurviveSaveAndLoad(t *test
 // TestPairingAllowedApplications_LegacyKeysVerifyOriginalSeal: an allow-list
 // hand-written with the Go field names, which decoded before the
 // mapstructure tags were added, still decodes in full and verifies the seal
-// written over it, in any case and alongside the tagged spellings.
+// written over it, in any case and alongside the tagged spellings. Where an
+// entry carries both spellings of a field, the seal is over the value the
+// earlier decoder read, the Go field name's.
 func TestPairingAllowedApplications_LegacyKeysVerifyOriginalSeal(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Policy.PairingAllowedApplications = []pairing.AllowedApplication{
@@ -180,9 +182,10 @@ func TestPairingAllowedApplications_LegacyKeysVerifyOriginalSeal(t *testing.T) {
         - `+allowListDigestB+`
     - packageName: com.example.Mixed
       signingdigests: [`+allowListDigestC+`]
-    - package_name: com.example.Both
-      PackageName: com.example.Ignored
-      signing_digests: [`+allowListDigestA+`]
+    - package_name: com.example.Ignored
+      PackageName: com.example.Both
+      signing_digests: [`+allowListDigestC+`]
+      SigningDigests: [`+allowListDigestA+`]
 `), 0o600))
 	loaded, err := LoadFromPath(path)
 	require.NoError(t, err)
