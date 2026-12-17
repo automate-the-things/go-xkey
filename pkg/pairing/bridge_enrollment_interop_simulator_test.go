@@ -298,6 +298,9 @@ type tcgWireResponse struct {
 	Generation uint64          `json:"generation"`
 	Result     json.RawMessage `json:"result,omitempty"`
 	Error      *tcgWireError   `json:"error,omitempty"`
+
+	// rawError is the error object as it was on the wire.
+	rawError json.RawMessage
 }
 
 // tcgWireError is a JSON-RPC error object as the handset reads it.
@@ -307,28 +310,109 @@ type tcgWireError struct {
 	Data    json.RawMessage `json:"data,omitempty"`
 }
 
-// tcgDecodeWire decodes one envelope the handset received. Go's decoder
-// matches field names without regard to case, so the members the handset
-// relies on are first checked under their exact wire names, and the
-// version must be JSON-RPC 2.0.
-func tcgDecodeWire(plaintext []byte, into any, required ...string) error {
+// tcgWireMembers splits one envelope the handset received into its members,
+// and requires its version to be JSON-RPC 2.0. Go's struct decoder matches
+// field names without regard to case, so the handset never decodes an
+// envelope into a struct: it reads each member under its exact wire name,
+// as a handset looking the names up does.
+func tcgWireMembers(plaintext []byte) (map[string]json.RawMessage, error) {
 	var members map[string]json.RawMessage
 	if err := json.Unmarshal(plaintext, &members); err != nil {
-		return err
-	}
-	for _, name := range append([]string{"jsonrpc"}, required...) {
-		if _, ok := members[name]; !ok {
-			return fmt.Errorf("envelope has no %q member: %s", name, plaintext)
-		}
+		return nil, err
 	}
 	var version string
-	if err := json.Unmarshal(members["jsonrpc"], &version); err != nil {
-		return err
+	if err := tcgWireMember(members, "jsonrpc", &version); err != nil {
+		return nil, err
 	}
 	if version != tcgWireJSONRPC {
-		return fmt.Errorf("envelope jsonrpc is %q, want %q", version, tcgWireJSONRPC)
+		return nil, fmt.Errorf("envelope jsonrpc is %q, want %q", version, tcgWireJSONRPC)
 	}
-	return json.Unmarshal(plaintext, into)
+	return members, nil
+}
+
+// tcgWireMember decodes the member of a JSON object named exactly name,
+// which must be present.
+func tcgWireMember(members map[string]json.RawMessage, name string, into any) error {
+	raw, ok := members[name]
+	if !ok {
+		return fmt.Errorf("no %q member among %v", name, tcgWireKeys(members))
+	}
+	if err := json.Unmarshal(raw, into); err != nil {
+		return fmt.Errorf("member %q: %w", name, err)
+	}
+	return nil
+}
+
+func tcgWireKeys(members map[string]json.RawMessage) []string {
+	keys := make([]string, 0, len(members))
+	for k := range members {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// tcgDecodeWireRequest reads a request the desktop sent the handset.
+func tcgDecodeWireRequest(plaintext []byte) (*tcgWireRequest, error) {
+	members, err := tcgWireMembers(plaintext)
+	if err != nil {
+		return nil, err
+	}
+	req := &tcgWireRequest{JSONRPC: tcgWireJSONRPC}
+	if err := tcgWireMember(members, "id", &req.ID); err != nil {
+		return nil, err
+	}
+	if err := tcgWireMember(members, "method", &req.Method); err != nil {
+		return nil, err
+	}
+	if _, ok := members["generation"]; ok {
+		if err := tcgWireMember(members, "generation", &req.Generation); err != nil {
+			return nil, err
+		}
+	}
+	req.Params = members["params"]
+	return req, nil
+}
+
+// tcgDecodeWireResponse reads a response the desktop sent the handset,
+// member by member under the exact names the handset looks up: id,
+// generation, and exactly one of result and error, whose error object
+// must carry code and message.
+func tcgDecodeWireResponse(plaintext []byte) (*tcgWireResponse, error) {
+	members, err := tcgWireMembers(plaintext)
+	if err != nil {
+		return nil, err
+	}
+	resp := &tcgWireResponse{JSONRPC: tcgWireJSONRPC}
+	if err := tcgWireMember(members, "id", &resp.ID); err != nil {
+		return nil, err
+	}
+	if err := tcgWireMember(members, "generation", &resp.Generation); err != nil {
+		return nil, err
+	}
+	result, hasResult := members["result"]
+	rawError, hasError := members["error"]
+	if hasResult == hasError {
+		return nil, fmt.Errorf("a response must carry exactly one of \"result\" and \"error\", got %v", tcgWireKeys(members))
+	}
+	if hasResult {
+		resp.Result = result
+		return resp, nil
+	}
+	var errMembers map[string]json.RawMessage
+	if err := json.Unmarshal(rawError, &errMembers); err != nil {
+		return nil, fmt.Errorf("member \"error\": %w", err)
+	}
+	resp.Error = &tcgWireError{}
+	if err := tcgWireMember(errMembers, "code", &resp.Error.Code); err != nil {
+		return nil, fmt.Errorf("error object: %w", err)
+	}
+	if err := tcgWireMember(errMembers, "message", &resp.Error.Message); err != nil {
+		return nil, fmt.Errorf("error object: %w", err)
+	}
+	resp.Error.Data = errMembers["data"]
+	resp.rawError = rawError
+	return resp, nil
 }
 
 // tcgFrameHeaderSize is the pairing transport's 2-byte big-endian length
@@ -386,13 +470,13 @@ func (p *tcgPhone) call(method string, params json.RawMessage) *tcgWireResponse 
 
 	reply, err := p.session.Decrypt(p.readFrame())
 	require.NoError(p.t, err)
-	var resp tcgWireResponse
-	require.NoError(p.t, tcgDecodeWire(reply, &resp, "id", "generation"), "%s: the desktop's reply must be a JSON-RPC 2.0 response the handset can read", method)
+	resp, err := tcgDecodeWireResponse(reply)
+	require.NoError(p.t, err, "%s: the desktop's reply must be a JSON-RPC 2.0 response the handset can read", method)
 	require.Equal(p.t, tcgWireJSONRPC, resp.JSONRPC, "%s: the desktop must answer JSON-RPC 2.0", method)
 	require.Equal(p.t, req.ID, resp.ID, "%s: the desktop must echo the request's ID", method)
 	require.Equal(p.t, req.Generation, resp.Generation, "%s: the desktop must echo the request's generation, not its ID", method)
 	require.True(p.t, (resp.Error == nil) != (len(resp.Result) == 0), "%s: the reply must carry exactly one of result and error", method)
-	return &resp
+	return resp
 }
 
 // tcgHandset is xkey-android: a persistent Noise identity and a persistent
@@ -481,11 +565,7 @@ func tcgReadRequest(conn net.Conn, session *bootstrap.NoiseSession) (*tcgWireReq
 	if err != nil {
 		return nil, err
 	}
-	var req tcgWireRequest
-	if err := tcgDecodeWire(plaintext, &req, "id", "method"); err != nil {
-		return nil, err
-	}
-	return &req, nil
+	return tcgDecodeWireRequest(plaintext)
 }
 
 // tcgDecodeParams decodes a request's generic params into the wire struct.
@@ -1496,6 +1576,12 @@ func tcgManufacturerEKCert(t *testing.T, pub crypto.PublicKey) *x509.Certificate
 // initiator, pinning the desktop key it stored, and sends the requests in
 // the phone's message shapes through the Noise session to a bridge whose
 // BridgeConfig.TPM is a software TPM.
+// tcgNoEKCertTPM is the software TPM as a host whose TPM holds no
+// manufacturer EK certificate reports it: no certificate and no error.
+type tcgNoEKCertTPM struct{ pairing.TPMEnroller }
+
+func (tcgNoEKCertTPM) EKCertificate() (*x509.Certificate, error) { return nil, nil }
+
 func TestBridge_TCGEnrollmentInterop_PairedOverTCP(t *testing.T) {
 	verifyTCGFixtureChecksums(t)
 	if !tcgNoiseOutsideFIPS(t) {
@@ -1534,12 +1620,11 @@ func TestBridge_TCGEnrollmentInterop_PairedOverTCP(t *testing.T) {
 	assertDesktopReadsPhoneRequest(t, request(getQuote), &pairingproto.RemoteGetAttestationQuoteParams{})
 	assertDesktopReadsPhoneRequest(t, request(storeCerts), &pairingproto.RemoteStoreEnrollmentCertsParams{})
 
-	// Every result the phone reads, including the two variants a live
-	// simulator cannot produce here (a TPM with no EK certificate, and a
-	// store that did not happen), is exactly what the desktop's result types
-	// write.
+	// Every result the phone reads, including the variant a live simulator
+	// cannot produce here (a store that did not happen), is exactly what the
+	// desktop's result types write. A TPM with no EK certificate is not a
+	// result: the bridge refuses it, driven below.
 	assertDesktopWritesFixture(t, result(getCSR), &pairingproto.RemoteGetTCGCSRIDevIDResult{})
-	assertDesktopWritesFixture(t, getCSR+".result.without-ekCert.json", &pairingproto.RemoteGetTCGCSRIDevIDResult{})
 	assertDesktopWritesFixture(t, result(activate), &pairingproto.RemoteActivateCredentialResult{})
 	assertDesktopWritesFixture(t, result(getQuote), &pairingproto.RemoteGetAttestationQuoteResult{})
 	assertDesktopWritesFixture(t, result(storeCerts), &pairingproto.RemoteStoreEnrollmentCertsResult{})
@@ -1694,6 +1779,23 @@ func TestBridge_TCGEnrollmentInterop_PairedOverTCP(t *testing.T) {
 			assert.Equal(t, codes[relay.code], resp.Error.Code, "%s: %s must answer %s", relay.name, method, relay.code)
 		}
 	}
+
+	// A TPM that holds no EK certificate cannot back a CSR a CA can act on,
+	// so the bridge fails closed: remote.getTCGCSRIDevID answers the phone's
+	// ATTESTATION_UNSUPPORTED error, exactly the phone's
+	// remote.getTCGCSRIDevID.error.without-ekCert.json, and never a result
+	// with ekCert left out.
+	noEK, err := pairing.NewBridge(tcgNoXKMSClient{}, &pairing.BridgeConfig{Logger: interopLogger(), TPM: tcgNoEKCertTPM{TPMEnroller: tpm}})
+	require.NoError(t, err)
+	noEKPhone := connectPaired(t, handset, startTCGRelay(t, desktop, handset, noEK))
+	resp = noEKPhone.call(getCSR, requests[getCSR])
+	require.NotNil(t, resp.Error, "a TPM with no EK certificate must refuse %s", getCSR)
+	assert.Empty(t, resp.Result)
+	assert.Equal(t, codes["ATTESTATION_UNSUPPORTED"], resp.Error.Code)
+	noEKFixture, err := os.ReadFile(filepath.Join(tcgFixtureDir, getCSR+".error.without-ekCert.json"))
+	require.NoError(t, err)
+	assert.JSONEq(t, string(noEKFixture), string(resp.rawError),
+		"the desktop's refusal must be the phone's %s.error.without-ekCert.json", getCSR)
 
 	// A relay under any other desktop key is not the desktop the handset
 	// paired with, even holding the same record: the paired handset refuses

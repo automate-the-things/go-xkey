@@ -11,7 +11,7 @@ file is one message, named for its method and direction:
 |------|------------|---------|
 | `remote.getTCGCSRIDevID.request.json` | phone | desktop |
 | `remote.getTCGCSRIDevID.result.json` | desktop | phone |
-| `remote.getTCGCSRIDevID.result.without-ekCert.json` | desktop (a TPM with no EK certificate) | phone |
+| `remote.getTCGCSRIDevID.error.without-ekCert.json` | desktop (a TPM with no EK certificate: a JSON-RPC error object, not a result) | phone |
 | `remote.activateCredential.request.json` | phone | desktop |
 | `remote.activateCredential.result.json` | desktop | phone |
 | `remote.getAttestationQuote.request.json` | phone | desktop |
@@ -26,6 +26,12 @@ writes a `[]byte`; `pcrValues` is an object with decimal string keys, as Go
 writes a `map[int][]byte`; an `omitempty` field the desktop leaves out is
 absent. `error-codes.json` maps the phone's `ErrorCodes` names to their
 JSON-RPC codes.
+
+A TPM with no EK certificate cannot back a CSR a CA can act on, so the
+desktop fails closed: `remote.getTCGCSRIDevID` answers with the JSON-RPC
+error object in `remote.getTCGCSRIDevID.error.without-ekCert.json`
+(`ATTESTATION_UNSUPPORTED`), never a result with `ekCert` left out. The
+phone must handle that error.
 
 One suite reads these files today:
 
