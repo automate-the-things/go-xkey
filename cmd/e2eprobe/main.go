@@ -43,9 +43,7 @@ import (
 	"time"
 
 	"github.com/automate-the-things/go-xkey/internal/tcpoptin"
-	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
-	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
@@ -153,26 +151,6 @@ func main() {
 	}
 }
 
-// probe pairs with the phone over tr, runs the conformance families and
-// reports them to out. It takes ownership of tr and staticKey, and reports
-// whether every required step passed and teardown released the key.
-// activeTCPOptIn reads the config key phone.tcp_transport_enabled from the
-// active xKey home, resolved and loaded exactly as the xkey relay does
-// (xhome.Resolve, then config.LoadFromHome), so the probe and the relay
-// agree on one setting. A configuration that cannot be read, decoded or
-// validated is an error: the probe cannot tell whether TCP is permitted.
-func activeTCPOptIn() (bool, error) {
-	home, err := xhome.Resolve()
-	if err != nil {
-		return false, &SetupError{Step: "resolve xkey home", Err: err}
-	}
-	cfg, err := xkeyconfig.LoadFromHome(home)
-	if err != nil {
-		return false, &SetupError{Step: "load xkey config", Err: err}
-	}
-	return cfg.Phone.TCPTransportEnabled, nil
-}
-
 // setupProbe is the probe's entry up to a connected transport. TCP is opt-in
 // (SPEC row phone-tcp-opt-in): the config key phone.tcp_transport_enabled or
 // --enable-tcp. The transport is constructed, and so refused without the
@@ -223,6 +201,9 @@ func setupProbe(ctx context.Context, argv []string, out io.Writer) (*pairing.TCP
 	return tr, staticKey, nil
 }
 
+// probe pairs with the phone over tr, runs the conformance families and
+// reports them to out. It takes ownership of tr and staticKey, and reports
+// whether every required step passed and teardown released the key.
 func probe(ctx context.Context, tr pairingproto.Transport, staticKey *bootstrap.NoiseStaticKey,
 	logger *slog.Logger, out io.Writer) (passed bool) {
 	c := &console{w: out}
