@@ -250,7 +250,6 @@ func TestRunDeviceRelay_AuditFailureRefusesTheEnable(t *testing.T) {
 	requireUnbound(t, addr)
 }
 
-
 // Round 2 finding: under sudo the relay serves SUDO_USER's paired device,
 // so it applies SUDO_USER's policy seal, not root's. Root's config
 // directory is unsealed and enables the key; the invoking user's is sealed

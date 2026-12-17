@@ -55,7 +55,6 @@ func resolvePhoneTCPTransport(command string, keyEnabled, flagEnabled bool, poli
 		audit.NewWriterLogger(tcpOptInAuditWriter), logger)
 }
 
-
 // resolveRelayTCPInputs resolves the relay's TCP key and enterprise policy
 // for the identity that owns the paired device. Without sudo that is this
 // process's: the loaded config (LoadResolved) and xkeyconfig.ConfigDir().

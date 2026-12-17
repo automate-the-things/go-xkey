@@ -142,19 +142,25 @@ var probeAuditWriter io.Writer = os.Stderr
 //
 // On error it returns what failed, for the FAIL line, and owns nothing.
 func prepareProbe(args probeArgs, logger *slog.Logger) (*pairing.TCPTransport, *bootstrap.NoiseStaticKey, string, error) {
-	home, err := xhome.Resolve()
+	// Read-only discovery: an absent xkey home is not created, and the
+	// opt-in then comes from the XDG or system config or the defaults.
+	home, err := xhome.ResolveExisting()
+	if errors.Is(err, xhome.ErrHomeNotResolved) {
+		home, err = nil, nil
+	}
 	if err != nil {
 		return nil, nil, "resolve the xkey home", err
 	}
-	cfg, err := xkeyconfig.LoadResolved("", home)
+	// The probe takes no SO PIN: a sealed config directory leaves the
+	// policy unverified, which refuses an enable.
+	inputs, err := xkeyconfig.LoadTCPTransportInputs("", home, xkeyconfig.ConfigDir(), "")
 	if err != nil {
+		if errors.Is(err, xkeyconfig.ErrPolicyUnverifiable) {
+			return nil, nil, "load the enterprise policy", err
+		}
 		return nil, nil, "load the xkey config (" + pairing.TCPTransportConfigKey + " cannot be read)", err
 	}
-	policy, err := xkeyconfig.PolicyForUnattended(cfg, xkeyconfig.ConfigDir())
-	if err != nil {
-		return nil, nil, "load the enterprise policy", err
-	}
-	optIn, err := xkeyconfig.ResolveTCPTransport(cfg.Phone.TCPTransportEnabled, args.enableTCP, policy,
+	optIn, err := xkeyconfig.ResolveTCPTransport(inputs.KeyEnabled, args.enableTCP, inputs.Policy,
 		"e2eprobe", audit.NewWriterLogger(probeAuditWriter), logger)
 	if err != nil {
 		return nil, nil, "create transport", err
