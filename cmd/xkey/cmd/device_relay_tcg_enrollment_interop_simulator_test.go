@@ -53,8 +53,8 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/phone"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
-	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fipstest"
+	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	sdktpm2 "github.com/jeremyhahn/go-xkms/sdk/go/tpm2"
 	"github.com/jeremyhahn/go-xkms/sdk/go/tpm2/store"
 )
