@@ -207,13 +207,19 @@ func setupProbe(ctx context.Context, argv []string, out io.Writer) (*pairing.TCP
 	if err != nil {
 		return nil, nil, &SetupError{Step: "load static key", Err: errors.Join(err, tr.Close())}
 	}
-	fmt.Fprintln(out, "OK   static public key:", base64.StdEncoding.EncodeToString(staticKey.PublicBytes()))
+	if _, err := fmt.Fprintln(out, "OK   static public key:", base64.StdEncoding.EncodeToString(staticKey.PublicBytes())); err != nil {
+		staticKey.Destroy()
+		return nil, nil, &SetupError{Step: "report", Err: errors.Join(err, tr.Close())}
+	}
 
 	if err := tr.Connect(ctx); err != nil {
 		staticKey.Destroy()
 		return nil, nil, &SetupError{Step: "tcp connect to " + args.addr, Err: errors.Join(err, tr.Close())}
 	}
-	fmt.Fprintln(out, "OK   tcp connected:", args.addr)
+	if _, err := fmt.Fprintln(out, "OK   tcp connected:", args.addr); err != nil {
+		staticKey.Destroy()
+		return nil, nil, &SetupError{Step: "report", Err: errors.Join(err, tr.Close())}
+	}
 	return tr, staticKey, nil
 }
 
