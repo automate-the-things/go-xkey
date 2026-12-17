@@ -38,6 +38,20 @@ func attestedApp(t *testing.T, pkg, digestHex string) *xkms.AndroidAttestationAp
 	}
 }
 
+// TestAllowedApplicationYAML_KeepsDevicesFileFormat: devices.yaml marshals
+// AllowedApplication directly, and writes an entry with no digests as
+// `signing_digests: []`, as it always has. Omitting a nil list is
+// xkey.yaml's PolicySection encoding only (#45).
+func TestAllowedApplicationYAML_KeepsDevicesFileFormat(t *testing.T) {
+	out, err := yaml.Marshal([]AllowedApplication{
+		{PackageName: "com.example.unpinned"},
+		{PackageName: "com.example.pinned", SigningDigests: []string{appPolicyDigest}},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "- package_name: com.example.unpinned\n  signing_digests: []\n"+
+		"- package_name: com.example.pinned\n  signing_digests:\n    - "+appPolicyDigest+"\n", string(out))
+}
+
 // pinnedPolicy allow-lists testPackage signed by appPolicyDigest only.
 func pinnedPolicy() ApplicationPolicy {
 	return ApplicationPolicy{AllowedApplications: []AllowedApplication{{
