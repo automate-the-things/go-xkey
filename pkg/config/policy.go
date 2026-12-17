@@ -15,6 +15,10 @@ package config
 
 import (
 	"encoding/json"
+	"reflect"
+	"strings"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
 )
@@ -165,4 +169,50 @@ func DefaultPolicy() *PolicySection {
 // which is the correct direction to fail but is a migration step, not a bug.
 func PolicyCanonicalJSON(p *PolicySection) ([]byte, error) {
 	return json.Marshal(p)
+}
+
+// policySectionYAML is PolicySection without its MarshalYAML method, so
+// MarshalYAML can encode the section's fields without recursing.
+type policySectionYAML PolicySection
+
+// MarshalYAML writes the section with every nil slice field omitted, so that
+// xkey.yaml loads back exactly the section that was saved.
+//
+// The seal covers PolicyCanonicalJSON, where a nil slice is `null` and an
+// empty one is `[]`. yaml.v3 writes both as `[]`, and viper decodes `[]` as
+// an empty, non-nil slice, so a policy sealed with a nil slice (every
+// DefaultPolicy-derived section: allowed_backends, extension_*_domains,
+// pairing_allowed_applications) failed verification once xkey.yaml had been
+// saved and loaded again (#45). An omitted key decodes onto DefaultConfig's
+// value, which is nil for every slice field, while an empty non-nil slice
+// is still written as `[]` and loads back as one.
+func (p PolicySection) MarshalYAML() (interface{}, error) {
+	var node yaml.Node
+	if err := node.Encode(policySectionYAML(p)); err != nil {
+		return nil, err
+	}
+
+	omit := make(map[string]bool)
+	v := reflect.ValueOf(p)
+	t := v.Type()
+	for i := 0; i < t.NumField(); i++ {
+		f := v.Field(i)
+		if f.Kind() != reflect.Slice || !f.IsNil() {
+			continue
+		}
+		name, _, _ := strings.Cut(t.Field(i).Tag.Get("yaml"), ",")
+		if name != "" && name != "-" {
+			omit[name] = true
+		}
+	}
+
+	kept := node.Content[:0]
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		if omit[node.Content[i].Value] {
+			continue
+		}
+		kept = append(kept, node.Content[i], node.Content[i+1])
+	}
+	node.Content = kept
+	return &node, nil
 }

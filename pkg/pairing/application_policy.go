@@ -49,12 +49,18 @@ var (
 type AllowedApplication struct {
 	// PackageName is the Android package, e.g. com.automatethethings.xkey.
 	// Compared exactly: Android package names are case-sensitive.
-	PackageName string `json:"package_name" yaml:"package_name"`
+	//
+	// Every field carries a mapstructure tag as well as json and yaml: viper
+	// decodes xkey.yaml's policy.pairing_allowed_applications through
+	// mapstructure, which without the tag matches neither package_name nor
+	// signing_digests, so each entry came back empty and a sealed allow-list
+	// no longer verified (#45).
+	PackageName string `json:"package_name" yaml:"package_name" mapstructure:"package_name"`
 
 	// SigningDigests are hex SHA-256 digests of acceptable signing
 	// certificates. Empty means any signature, which is only honoured when
 	// ApplicationPolicy.AllowUnpinnedSignatures is set.
-	SigningDigests []string `json:"signing_digests,omitempty" yaml:"signing_digests"`
+	SigningDigests []string `json:"signing_digests,omitempty" yaml:"signing_digests" mapstructure:"signing_digests"`
 }
 
 // ApplicationPolicy is the allow-list of application builds whose hardware
