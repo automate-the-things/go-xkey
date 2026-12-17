@@ -36,6 +36,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/internal/tcgwiretest"
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
@@ -88,8 +89,8 @@ func TestListenRequestHandler_TCGEnrollmentInterop_DispatchesToBridge(t *testing
 				// Each request has its own nonzero generation, far from
 				// its ID, so an echo of one as the other is caught.
 				id, generation := uint64(i+1), uint64(0x7e57_0000+3*(i+1))
-				request, err := json.Marshal(&pairingproto.Request{
-					JSONRPC:    pairingproto.JSONRPCVersion,
+				request, err := json.Marshal(&tcgwiretest.Request{
+					JSONRPC:    tcgwiretest.JSONRPC,
 					ID:         id,
 					Generation: generation,
 					Method:     method,
@@ -99,8 +100,8 @@ func TestListenRequestHandler_TCGEnrollmentInterop_DispatchesToBridge(t *testing
 
 				reply, err := handler.HandleRequest(context.Background(), request)
 				require.NoError(t, err)
-				var resp pairingproto.Response
-				require.NoError(t, json.Unmarshal(reply, &resp))
+				resp, err := tcgwiretest.DecodeResponse(reply)
+				require.NoError(t, err, "the relay's reply must be one the handset reads: %s", reply)
 				assert.Equal(t, id, resp.ID, "%s: the relay must echo the request's ID", method)
 				assert.Equal(t, generation, resp.Generation, "%s: the relay must echo the request's generation, not its ID", method)
 				require.NotNil(t, resp.Error, "%s: %s must fail", tc.name, method)
@@ -311,8 +312,8 @@ func TestListenRequestHandler_TCGEnrollmentInterop_RoutesEachMethod(t *testing.T
 		t.Run(tc.method, func(t *testing.T) {
 			tpm.calls = nil
 			id, generation := uint64(i+1), uint64(0x7e57_1000+5*(i+1))
-			request, err := json.Marshal(&pairingproto.Request{
-				JSONRPC:    pairingproto.JSONRPCVersion,
+			request, err := json.Marshal(&tcgwiretest.Request{
+				JSONRPC:    tcgwiretest.JSONRPC,
 				ID:         id,
 				Generation: generation,
 				Method:     tc.method,
@@ -322,8 +323,8 @@ func TestListenRequestHandler_TCGEnrollmentInterop_RoutesEachMethod(t *testing.T
 
 			reply, err := handler.HandleRequest(context.Background(), request)
 			require.NoError(t, err)
-			var resp pairingproto.Response
-			require.NoError(t, json.Unmarshal(reply, &resp))
+			resp, err := tcgwiretest.DecodeResponse(reply)
+			require.NoError(t, err, "the relay's reply must be one the handset reads: %s", reply)
 			assert.Equal(t, id, resp.ID)
 			assert.Equal(t, generation, resp.Generation)
 			assert.Equal(t, tc.calls, tpm.calls, "%s must reach its own bridge handler", tc.method)
@@ -337,4 +338,49 @@ func TestListenRequestHandler_TCGEnrollmentInterop_RoutesEachMethod(t *testing.T
 			tc.check(t, resp.Result)
 		})
 	}
+}
+
+// noEKCertEnroller is a TPM whose certificate store holds no manufacturer EK
+// certificate, as the SDK reports it.
+type noEKCertEnroller struct{ *recordingTCGEnroller }
+
+func (n noEKCertEnroller) EKCertificate() (*x509.Certificate, error) {
+	n.record("EKCertificate")
+	return nil, xkms.ErrTPMEndorsementCertNotFound
+}
+
+// TestListenRequestHandler_TCGEnrollmentInterop_MissingEKCertRefused pins the
+// desktop's own answer to remote.getTCGCSRIDevID on a TPM with no EK
+// certificate. It is the desktop's expectation, not the Android contract:
+// xkey-android's pinned remote.getTCGCSRIDevID.result.without-ekCert.json
+// expects a result with ekCert left out, which the desktop, failing closed,
+// does not send. Which side changes is an open contract question for the
+// owner; pkg/pairing's interop test asserts the refusal end to end.
+func TestListenRequestHandler_TCGEnrollmentInterop_MissingEKCertRefused(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
+	tpm := noEKCertEnroller{&recordingTCGEnroller{}}
+	bridge, err := pairing.NewBridge(&baseSDKClient{}, &pairing.BridgeConfig{Logger: logger, TPM: tpm})
+	require.NoError(t, err)
+	handler, err := newListenRequestHandler(logger, nil, pairing.AttestationModeSoftware, bridge)
+	require.NoError(t, err)
+
+	request, err := json.Marshal(&tcgwiretest.Request{
+		JSONRPC:    tcgwiretest.JSONRPC,
+		ID:         7,
+		Generation: 0x7e57_2000,
+		Method:     pairingproto.MethodRemoteGetTCGCSRIDevID,
+		Params:     relayTCGParams(t, pairingproto.MethodRemoteGetTCGCSRIDevID, nil),
+	})
+	require.NoError(t, err)
+	reply, err := handler.HandleRequest(context.Background(), request)
+	require.NoError(t, err)
+	resp, err := tcgwiretest.DecodeResponse(reply)
+	require.NoError(t, err, "the relay's reply must be one the handset reads: %s", reply)
+	assert.Equal(t, uint64(7), resp.ID)
+	assert.Equal(t, uint64(0x7e57_2000), resp.Generation)
+	assert.Equal(t, []tcgCall{{method: "EKCertificate"}}, tpm.calls)
+	require.NotNil(t, resp.Error, "a TPM with no EK certificate must be refused, not answered with a CSR")
+	assert.Empty(t, resp.Result)
+	assert.JSONEq(t, `{"code": -32009, "message": "TPM operation failed"}`, string(resp.RawError),
+		"the desktop's refusal: the SDK's EK-certificate-not-found as a TPM operation failure")
 }
