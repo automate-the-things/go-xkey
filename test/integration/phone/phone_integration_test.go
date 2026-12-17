@@ -309,7 +309,7 @@ func TestDevice_Relay_StartStop(t *testing.T) {
 	defer cancel()
 
 	// Start relay as a subprocess on an ephemeral port
-	cmd := exec.CommandContext(ctx, h.binaryPath, "device", "relay", "--listen", ":0")
+	cmd := exec.CommandContext(ctx, h.binaryPath, "device", "relay", "--listen", ":0", "--enable-tcp")
 
 	// syncBuilder rather than strings.Builder: the poll below reads stdout
 	// while exec.Cmd's output copier goroutine is still writing to it.
@@ -361,6 +361,29 @@ func TestDevice_Relay_StartStop(t *testing.T) {
 		strings.Contains(combined, "listening") || strings.Contains(combined, "Listening") ||
 			strings.Contains(combined, "TCP pairing relay"),
 		"relay output should indicate it started listening, got:\n%s (exit: %v)", combined, exitErr)
+}
+
+// TestDevice_Relay_RefusedWithoutOptIn checks that the relay binary refuses
+// before binding when neither phone.tcp_transport_enabled nor --enable-tcp is
+// set, and that the error names both ways to enable it.
+func TestDevice_Relay_RefusedWithoutOptIn(t *testing.T) {
+	h := NewDeviceTestHelper(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, h.binaryPath, "device", "relay", "--listen", "127.0.0.1:0")
+	var stdout, stderr syncBuilder
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	err := cmd.Run()
+	combined := stdout.String() + "\n" + stderr.String()
+	require.Error(t, err, "relay must exit non-zero without the opt-in; output:\n%s", combined)
+	require.NoError(t, ctx.Err(), "relay must refuse promptly, not run until the timeout")
+	assert.Contains(t, combined, "phone.tcp_transport_enabled")
+	assert.Contains(t, combined, "--enable-tcp")
+	assert.NotContains(t, combined, "TCP pairing relay")
 }
 
 func TestDevice_SyncHelp(t *testing.T) {

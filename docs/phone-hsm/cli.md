@@ -171,10 +171,10 @@ xkey device sync-status --device "Pixel-8"
 
 ```
 xkey device listen
-xkey device relay
-xkey device relay --device "Pixel-8"
-xkey device relay --listen 192.0.2.10:8444
-xkey device relay --allow-sync
+xkey device relay --enable-tcp
+xkey device relay --enable-tcp --device "Pixel-8"
+xkey device relay --enable-tcp --listen 192.0.2.10:8444
+xkey device relay --enable-tcp --allow-sync
 ```
 
 (`device connect <address>` above is unrelated to phone pairing: it is the
