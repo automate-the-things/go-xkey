@@ -30,6 +30,8 @@ import (
 	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
+	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
+	"github.com/jeremyhahn/go-xkms/sdk/go/fipstest"
 )
 
 func TestParseProbeArgs(t *testing.T) {
@@ -138,6 +140,28 @@ func requireRefused(t *testing.T, tr *pairing.TCPTransport, key any, what string
 	return typed
 }
 
+// enabledProbe checks an enabled prepareProbe. The opt-in and its one audit
+// event come before the probe's X25519 static key, so they are asserted
+// first, in every mode. Under fips140=only that key is then refused ("load
+// static key"): the refusal is asserted, the test re-runs itself with
+// fips140=off for the rest, and enabledProbe reports false.
+func enabledProbe(t *testing.T, env *probeEnv, tr *pairing.TCPTransport, key *bootstrap.NoiseStaticKey, what string, err error) bool {
+	t.Helper()
+	require.NotErrorIs(t, err, pairing.ErrTCPTransportDisabled, what)
+	require.Len(t, env.events(t), 1, "one enable, one audit event")
+	if err != nil {
+		assert.Equal(t, "load static key", what)
+	}
+	if !fipstest.OutsideFIPSAfterRefusal(t, err, nil) {
+		return false
+	}
+	require.NoError(t, err, what)
+	require.NotNil(t, tr)
+	require.NotNil(t, key)
+	t.Cleanup(func() { _ = tr.Close(); key.Destroy() })
+	return true
+}
+
 // SPEC row phone-tcp-opt-in: refused by default; enabled by the flag or by
 // the config key, each with exactly one audit event that a WARN-only
 // logger does not drop.
@@ -168,12 +192,8 @@ func TestPrepareProbe_OptIn(t *testing.T) {
 				assert.Empty(t, env.events(t))
 				return
 			}
-			require.NoError(t, err, what)
-			require.NotNil(t, tr)
-			require.NotNil(t, key)
-			t.Cleanup(func() { _ = tr.Close(); key.Destroy() })
+			enabledProbe(t, env, tr, key, what, err)
 			events := env.events(t)
-			require.Len(t, events, 1, "one enable, one audit event")
 			details, ok := events[0]["details"].(map[string]any)
 			require.True(t, ok)
 			assert.Equal(t, "e2eprobe", details["command"])
@@ -220,10 +240,48 @@ func TestPrepareProbe_ReadsTheRelaysConfigFile(t *testing.T) {
 		env.writeHomeConfig(t, "phone:\n  tcp_transport_enabled: true\n")
 
 		tr, key, what, err := prepareProbe(probeArgs{addr: "127.0.0.1:1"}, warnOnlyLogger())
-		require.NoError(t, err, what)
-		t.Cleanup(func() { _ = tr.Close(); key.Destroy() })
-		assert.Len(t, env.events(t), 1)
+		enabledProbe(t, env, tr, key, what, err)
 	})
+}
+
+// Round 2 finding: checking the opt-in creates nothing on disk. XKEY_HOME
+// names a directory that does not exist; a refused probe leaves it absent,
+// and an enabled one reads the key from the XDG config without it.
+func TestPrepareProbe_AbsentHomeIsNotCreated(t *testing.T) {
+	env := newProbeEnv(t)
+	xhome.ResetRoot()
+	missing := filepath.Join(t.TempDir(), "no-such-home")
+	t.Setenv("XKEY_HOME", missing)
+
+	tr, key, what, err := prepareProbe(probeArgs{addr: "127.0.0.1:1"}, warnOnlyLogger())
+	requireRefused(t, tr, key, what, err)
+	assert.NoDirExists(t, missing, "a refused probe creates no xkey home")
+
+	env.writeXDGConfig(t, "phone:\n  tcp_transport_enabled: true\n")
+	tr, key, what, err = prepareProbe(probeArgs{addr: "127.0.0.1:1"}, warnOnlyLogger())
+	assert.NoDirExists(t, missing, "nor does an enabled one")
+	if !enabledProbe(t, env, tr, key, what, err) {
+		return
+	}
+	details, ok := env.events(t)[0]["details"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, pairing.TCPOptInSourceConfigKey, details["source"])
+}
+
+// Round 2 finding: a seal lookup that fails for any reason but "does not
+// exist" refuses the probe, even with the flag.
+func TestPrepareProbe_SealLookupErrorRefuses(t *testing.T) {
+	env := newProbeEnv(t)
+	notADir := filepath.Join(t.TempDir(), "config-is-a-file")
+	require.NoError(t, os.WriteFile(notADir, []byte("x"), 0o600))
+	xkeyconfig.SetConfigDir(notADir)
+
+	tr, key, what, err := prepareProbe(probeArgs{addr: "127.0.0.1:1", enableTCP: true}, warnOnlyLogger())
+	require.ErrorIs(t, err, xkeyconfig.ErrPolicySealLookupFailed)
+	assert.Equal(t, "load the enterprise policy", what)
+	assert.Nil(t, tr)
+	assert.Nil(t, key)
+	assert.Empty(t, env.events(t))
 }
 
 // Review finding: the probe applies the enterprise policy the relay does.
