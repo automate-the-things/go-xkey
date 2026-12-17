@@ -440,10 +440,13 @@ extension-build-firefox:
 # Unit tests never reach the host's hardware TPM (go-xkms pkg/tpm2/tpmdev):
 # this flag holds every process a test runs to that rule too. Opt in with
 # XKMS_TEST_HARDWARE_TPM=1.
+# UNIT_TEST_PKGS: the full unit suite. It is fixed: targets that report on
+# the whole suite (coverage-full) run it, never a narrowed GO_TEST_PKGS.
 # GO_TEST_PKGS: the packages `make test` and `make coverage` run; CI's
-# affected-package selection (scripts/ci-affected.py) narrows it on a scoped
-# pull request.
-GO_TEST_PKGS ?= ./cmd/... ./pkg/...
+# affected-package selection (scripts/ci-affected.py) and unit-test shards
+# narrow it, so only targets that support a partial run read it.
+UNIT_TEST_PKGS := ./cmd/... ./pkg/... ./internal/tcgwiretest/... ./internal/tpmparams/...
+GO_TEST_PKGS ?= $(UNIT_TEST_PKGS)
 test: export XKMS_DENY_HARDWARE_TPM := 1
 test:
 	@echo "$(CYAN)$(BOLD)Running unit tests...$(RESET)"
@@ -794,7 +797,7 @@ coverage-full:
 	@mkdir -p $(COVERAGE_DIR)
 	@echo "$(CYAN)Step 1: Running unit tests with coverage...$(RESET)"
 	@$(GOTEST) -race -coverprofile=$(COVERAGE_DIR)/unit.out -covermode=atomic \
-		./cmd/... ./pkg/... 2>&1 | tee $(COVERAGE_DIR)/unit.log; \
+		$(UNIT_TEST_PKGS) 2>&1 | tee $(COVERAGE_DIR)/unit.log; \
 		unit_exit=$$?; \
 		if [ ! -f "$(COVERAGE_DIR)/unit.out" ] || [ ! -s "$(COVERAGE_DIR)/unit.out" ]; then \
 			echo "$(RED)✗ Unit test coverage profile missing or empty$(RESET)"; \
