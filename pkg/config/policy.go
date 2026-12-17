@@ -125,6 +125,29 @@ type PolicySection struct {
 
 	OrganizationName string `yaml:"organization_name" json:"organization_name" mapstructure:"organization_name"`
 	PolicyVersion    int    `yaml:"policy_version" json:"policy_version" mapstructure:"policy_version"`
+
+	// allowList is set by the load when a pairing_allowed_applications entry
+	// could not be decoded faithfully (#45). Unexported, it is in neither the
+	// canonical JSON nor xkey.yaml.
+	allowList *allowListIssue
+}
+
+// allowListIssue is a pairing_allowed_applications fault found at load: the
+// error, the list as xkey.yaml wrote it, and the list it decoded to.
+type allowListIssue struct {
+	err     error
+	raw     any
+	decoded []pairing.AllowedApplication
+}
+
+// pendingAllowList returns the load's allow-list fault while
+// PairingAllowedApplications is still the list that load decoded, or nil: a
+// caller that replaces the list has replaced the faulty entries with it.
+func (p *PolicySection) pendingAllowList() *allowListIssue {
+	if p == nil || p.allowList == nil || !reflect.DeepEqual(p.allowList.decoded, p.PairingAllowedApplications) {
+		return nil
+	}
+	return p.allowList
 }
 
 // DefaultPolicy returns a PolicySection populated with secure defaults
@@ -167,7 +190,14 @@ func DefaultPolicy() *PolicySection {
 // deployment must RE-SEAL its policy (ComputePolicyHMAC) after upgrading to a
 // build with a different field set. An unsealed upgrade reads as tampered,
 // which is the correct direction to fail but is a migration step, not a bug.
+//
+// A policy whose pairing_allowed_applications entries could not be decoded
+// faithfully has no canonical encoding: it can be neither sealed nor
+// verified, so the allow-list is never applied (#45).
 func PolicyCanonicalJSON(p *PolicySection) ([]byte, error) {
+	if issue := p.pendingAllowList(); issue != nil {
+		return nil, issue.err
+	}
 	return json.Marshal(p)
 }
 
@@ -214,5 +244,48 @@ func (p PolicySection) MarshalYAML() (interface{}, error) {
 		kept = append(kept, node.Content[i], node.Content[i+1])
 	}
 	node.Content = kept
+
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		if node.Content[i].Value != "pairing_allowed_applications" {
+			continue
+		}
+		if issue := p.pendingAllowList(); issue != nil {
+			// Write the faulty list back as it was written, so that saving
+			// an unrelated setting neither repairs nor loses it.
+			var raw yaml.Node
+			if err := raw.Encode(issue.raw); err != nil {
+				return nil, err
+			}
+			node.Content[i+1] = &raw
+			continue
+		}
+		omitNilSigningDigests(node.Content[i+1], p.PairingAllowedApplications)
+	}
 	return &node, nil
+}
+
+// omitNilSigningDigests drops signing_digests from each encoded allow-list
+// entry whose SigningDigests is nil, and only from those: yaml.v3 writes a
+// nil list as [], which loads back as an empty, non-nil slice, while an
+// omitted key loads back nil, so the saved allow-list loads back exactly
+// (#45). An explicitly empty list is still written as [] and loads back
+// empty. This is done here, not in a pairing.AllowedApplication marshaler,
+// so devices.yaml, which marshals the same type, keeps its format.
+func omitNilSigningDigests(list *yaml.Node, apps []pairing.AllowedApplication) {
+	if list.Kind != yaml.SequenceNode {
+		return
+	}
+	for j, entry := range list.Content {
+		if j >= len(apps) || apps[j].SigningDigests != nil || entry.Kind != yaml.MappingNode {
+			continue
+		}
+		kept := entry.Content[:0]
+		for k := 0; k+1 < len(entry.Content); k += 2 {
+			if entry.Content[k].Value == "signing_digests" {
+				continue
+			}
+			kept = append(kept, entry.Content[k], entry.Content[k+1])
+		}
+		entry.Content = kept
+	}
 }

@@ -252,14 +252,16 @@ func configKeyName(field reflect.StructField) string {
 // zero, still wins.
 func unmarshalAndValidate(v *viper.Viper) (*Config, error) {
 	cfg := DefaultConfig()
+	allowList := &allowListDecode{}
 	if err := v.Unmarshal(cfg, viper.DecodeHook(mapstructure.ComposeDecodeHookFunc(
 		mapstructure.StringToTimeDurationHookFunc(),
+		allowList.hook,
 		stringToWeakSliceHookFunc(","),
 		secretValueDecodeHookFunc,
-		allowedApplicationKeysDecodeHookFunc,
 	))); err != nil {
 		return nil, errors.Join(ErrConfigLoadFailed, err)
 	}
+	cfg.Policy.allowList = allowList.issue(cfg.Policy.PairingAllowedApplications)
 	if err := cfg.Validate(); err != nil {
 		return nil, errors.Join(ErrConfigInvalid, err)
 	}
@@ -312,77 +314,101 @@ func secretValueDecodeHookFunc(from reflect.Type, to reflect.Type, data any) (an
 	return xkms.SecretValue{Raw: raw}, nil
 }
 
-// allowedApplicationLegacyKeys maps the lower-cased field names an
-// allow-list entry was written with before AllowedApplication carried
-// mapstructure tags onto the Go field name and the tagged name. mapstructure
-// then matched a key against the Go field name, the exact spelling first and
-// then case-insensitively, and ignored package_name and signing_digests, so
-// a hand-written xkey.yaml with PackageName and SigningDigests loaded, was
+// allowedApplicationKeys maps every lower-cased key an allow-list entry may
+// carry onto the tagged name of its field. The Go field names are the
+// spellings an entry was written with before AllowedApplication carried
+// mapstructure tags: mapstructure then matched a key against the Go field
+// name case-insensitively and ignored package_name and signing_digests, so a
+// hand-written xkey.yaml with PackageName and SigningDigests loaded, was
 // sealed, and verified.
-var allowedApplicationLegacyKeys = map[string]struct{ field, tag string }{
-	"packagename":    {field: "PackageName", tag: "package_name"},
-	"signingdigests": {field: "SigningDigests", tag: "signing_digests"},
+var allowedApplicationKeys = map[string]string{
+	"package_name":    "package_name",
+	"packagename":     "package_name",
+	"signing_digests": "signing_digests",
+	"signingdigests":  "signing_digests",
 }
 
-// allowedApplicationKnownKeys are the lower-cased keys an allow-list entry
-// may carry: the tagged names, which mapstructure matches case-insensitively,
-// and the earlier spellings in allowedApplicationLegacyKeys.
-var allowedApplicationKnownKeys = map[string]bool{
-	"package_name":    true,
-	"signing_digests": true,
-	"packagename":     true,
-	"signingdigests":  true,
+// allowListDecode collects, over one load, what was wrong with the
+// policy.pairing_allowed_applications entries and the list as written.
+//
+// A faulty entry does not fail the load (#45): the CLI loads xkey.yaml
+// before it dispatches any command, and an entry that loaded before this
+// check must not stop a command that never reads the allow-list. The fault
+// is kept on the PolicySection instead, and refused where the allow-list is
+// used: PolicyCanonicalJSON, which sealing and every seal verification
+// compute, returns it, so the allow-list can be neither sealed nor applied.
+type allowListDecode struct {
+	problems []error
+	raw      any
 }
 
-// allowedApplicationKeysDecodeHookFunc refuses an allow-list entry with a
-// key it does not know (#45): mapstructure would ignore it, so an entry with
-// a misspelled signing_digests would load with its package name and no pins,
-// which AllowUnpinnedSignatures, set for another entry, would honour for any
-// signer. It also keeps the earlier spellings decoding: it renames a PackageName or SigningDigests key, in any
-// case, of a map decoded into a pairing.AllowedApplication to package_name
-// or signing_digests. Without it such an entry decodes empty, its canonical
-// JSON changes, and the seal written over it no longer verifies. When an
-// entry carries both spellings of a field, the earlier spelling wins, as the
-// earlier decoder read it, so the entry decodes to the policy the seal was
-// written over; among earlier spellings the exact Go field name wins.
-func allowedApplicationKeysDecodeHookFunc(from reflect.Type, to reflect.Type, data any) (any, error) {
+// hook is the mapstructure decode hook. It records the list as written, and
+// rewrites each entry map onto the tagged key names, or records why it
+// cannot: a key it does not know (mapstructure would ignore it, so a
+// misspelled signing_digests would load with no pins, which
+// AllowUnpinnedSignatures, set for another entry, would honour for any
+// signer), two spellings of one field with different values, or a
+// signing_digests that is not a list (the weak decoder would turn an empty
+// string into an empty, unpinned list).
+func (d *allowListDecode) hook(from reflect.Type, to reflect.Type, data any) (any, error) {
+	if from.Kind() == reflect.Slice && to == reflect.TypeOf([]pairing.AllowedApplication(nil)) {
+		d.raw = data
+		return data, nil
+	}
 	if to != reflect.TypeOf(pairing.AllowedApplication{}) || from.Kind() != reflect.Map {
 		return data, nil
 	}
-	in := reflect.ValueOf(data)
-	out := make(map[string]any, in.Len())
-	legacy := make(map[string]any)
-	exact := make(map[string]bool)
-	iter := in.MapRange()
-	for iter.Next() {
+	entry, err := normalizeAllowedApplication(reflect.ValueOf(data))
+	if err != nil {
+		d.problems = append(d.problems, err)
+		return map[string]any{}, nil
+	}
+	return entry, nil
+}
+
+// issue returns the load's allow-list fault for decoded, or nil.
+func (d *allowListDecode) issue(decoded []pairing.AllowedApplication) *allowListIssue {
+	if len(d.problems) == 0 {
+		return nil
+	}
+	return &allowListIssue{
+		err: fmt.Errorf("%w: policy.pairing_allowed_applications: %w",
+			ErrConfigInvalid, errors.Join(d.problems...)),
+		raw:     d.raw,
+		decoded: append([]pairing.AllowedApplication(nil), decoded...),
+	}
+}
+
+// normalizeAllowedApplication returns entry keyed by the tagged field names.
+// Every spelling of a field must carry the same value; an entry that gives
+// one field two different values is refused rather than resolved, so neither
+// value can silently replace the other.
+func normalizeAllowedApplication(entry reflect.Value) (map[string]any, error) {
+	values := make(map[string][]any, 2)
+	for iter := entry.MapRange(); iter.Next(); {
 		key, ok := iter.Key().Interface().(string)
 		if !ok {
-			return nil, fmt.Errorf("%w: pairing_allowed_applications entry has a non-string key %v",
-				ErrConfigInvalid, iter.Key().Interface())
+			return nil, fmt.Errorf("entry has a non-string key %v", iter.Key().Interface())
 		}
-		if !allowedApplicationKnownKeys[strings.ToLower(key)] {
-			return nil, fmt.Errorf("%w: pairing_allowed_applications entry has unknown key %q "+
-				"(want package_name or signing_digests)", ErrConfigInvalid, key)
+		field, known := allowedApplicationKeys[strings.ToLower(key)]
+		if !known {
+			return nil, fmt.Errorf("entry has unknown key %q (want package_name or signing_digests)", key)
 		}
-		if names, isLegacy := allowedApplicationLegacyKeys[strings.ToLower(key)]; isLegacy {
-			if _, seen := legacy[names.tag]; !seen || (key == names.field && !exact[names.tag]) {
-				legacy[names.tag] = iter.Value().Interface()
-				exact[names.tag] = key == names.field
-			}
-			continue
-		}
-		out[key] = iter.Value().Interface()
+		values[field] = append(values[field], iter.Value().Interface())
 	}
-	if len(legacy) == 0 {
-		return data, nil
-	}
-	for name, value := range legacy {
-		for k := range out {
-			if strings.EqualFold(k, name) {
-				delete(out, k)
+	out := make(map[string]any, len(values))
+	for field, vs := range values {
+		for _, v := range vs[1:] {
+			if !reflect.DeepEqual(v, vs[0]) {
+				return nil, fmt.Errorf("entry gives %s two different values", field)
 			}
 		}
-		out[name] = value
+		out[field] = vs[0]
+	}
+	if digests, set := out["signing_digests"]; set {
+		if digests == nil || reflect.TypeOf(digests).Kind() != reflect.Slice {
+			return nil, fmt.Errorf("entry's signing_digests is %T, want a list", digests)
+		}
 	}
 	return out, nil
 }
