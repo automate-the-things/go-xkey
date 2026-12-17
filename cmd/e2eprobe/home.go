@@ -15,8 +15,8 @@ package main
 
 import (
 	"errors"
+	"io/fs"
 	"os"
-	"path/filepath"
 
 	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/automate-the-things/go-xkey/pkg/luks"
@@ -24,49 +24,44 @@ import (
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
-// userHomeDirName is the per-user xKey home under $HOME, the directory
-// xhome.Resolve creates on first use.
-const userHomeDirName = ".xkey"
+// errHomeChangedDuringLoad reports that the active home's state changed
+// between the lock check and the configuration load: its config.yaml was
+// missing when read, yet it is there now, or cannot be looked up.
+var errHomeChangedDuringLoad = errors.New("xkey home changed while its configuration was read")
 
-// Test hooks: the mount state of the home's LUKS volume, and the
-// configuration load, so a test can drive a locked home and count loads.
+// Test hooks: the lookup of the home's LUKS container, its mount state,
+// and the configuration load, so a test can drive a locked home, a failed
+// lookup and a controlled system configuration, and count loads.
 var (
+	probeVolumeLookup  = (*luks.Volume).Lookup
 	probeVolumeMounted = (*luks.Volume).IsMounted
-	loadProbeConfig    = xkeyconfig.LoadFromHome
+	loadProbeConfig    = xkeyconfig.LoadFromHomeGuarded
 )
 
-// probeHome resolves the active xKey home the way xhome.Resolve does, but
-// creates nothing: checking the TCP opt-in must not leave state behind,
-// least of all when TCP is refused. A home that does not exist yet is the
-// directory xhome.Resolve would create (XKEY_HOME, else ~/.xkey); it holds
-// no config.yaml, so the load falls through to the system configuration,
-// then to the defaults and the environment, as on a first run.
+// probeHome resolves the active xKey home as the relay does (xhome.Resolve:
+// XKEY_HOME, portable mode, ~/.xkey, /etc/xkey, in that order), but creates
+// nothing: checking the TCP opt-in must not leave state behind, least of
+// all when TCP is refused. A home that does not exist yet is the directory
+// xhome.Resolve would create; it holds no config.yaml, so the load falls
+// through to the system configuration, then to the defaults and the
+// environment, as on a first run.
 func probeHome() (*xhome.Home, error) {
-	home, err := xhome.ResolveExisting()
-	if err == nil || !errors.Is(err, xhome.ErrHomeNotResolved) {
-		return home, err
-	}
-	if env := os.Getenv(xhome.EnvHome); env != "" {
-		abs, absErr := filepath.Abs(env)
-		if absErr != nil {
-			return nil, errors.Join(err, absErr)
-		}
-		return &xhome.Home{Root: abs}, nil
-	}
-	userHome, homeErr := os.UserHomeDir()
-	if homeErr != nil {
-		return nil, errors.Join(err, homeErr)
-	}
-	return &xhome.Home{Root: filepath.Join(userHome, userHomeDirName)}, nil
+	return xhome.ResolvePlanned()
 }
 
 // requireHomeUnlocked refuses a home whose LUKS volume exists but is not
 // mounted, as the relay does before it loads configuration. Locked, the
 // home's config.yaml is hidden and the loader would fall back to the system
-// configuration, whose opt-in is not the active home's.
+// configuration, whose opt-in is not the active home's. Only a confirmed
+// missing container counts as "no volume": a lookup that fails for any
+// other reason leaves the lock state unknown, and is returned.
 func requireHomeUnlocked(home *xhome.Home) error {
 	vol := luks.NewVolumeFromHome(home)
-	if !vol.Exists() {
+	exists, err := probeVolumeLookup(vol)
+	if err != nil {
+		return err
+	}
+	if !exists {
 		return nil
 	}
 	mounted, err := probeVolumeMounted(vol)
@@ -77,6 +72,23 @@ func requireHomeUnlocked(home *xhome.Home) error {
 		return xkmssdk.ErrLUKSVolumeLocked
 	}
 	return nil
+}
+
+// homeUnchangedBeforeFallback is the guard the configuration load runs when
+// the home's config.yaml is missing, before it falls back to the system
+// configuration. The home must still pass requireHomeUnlocked, and its
+// config.yaml must still be missing: a home locked after the check hides
+// its config.yaml, and its opt-in must not be replaced by the system's.
+func homeUnchangedBeforeFallback(home *xhome.Home) func() error {
+	return func() error {
+		if err := requireHomeUnlocked(home); err != nil {
+			return err
+		}
+		if _, err := os.Lstat(home.ConfigPath()); !errors.Is(err, fs.ErrNotExist) {
+			return errors.Join(errHomeChangedDuringLoad, err)
+		}
+		return nil
+	}
 }
 
 // activeTCPOptIn reads phone.tcp_transport_enabled from the active xKey
@@ -91,7 +103,7 @@ func activeTCPOptIn() (bool, error) {
 	if err := requireHomeUnlocked(home); err != nil {
 		return false, &SetupError{Step: "check xkey home", Err: err}
 	}
-	cfg, err := loadProbeConfig(home)
+	cfg, err := loadProbeConfig(home, homeUnchangedBeforeFallback(home))
 	if err != nil {
 		return false, &SetupError{Step: "load xkey config", Err: err}
 	}

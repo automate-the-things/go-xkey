@@ -215,15 +215,27 @@ func stubVolumeMounted(t *testing.T, mounted bool, err error) {
 }
 
 // recordConfigLoads records the root of every home whose configuration the
-// probe loads.
-func recordConfigLoads(t *testing.T) *[]string {
+// probe loads, and replaces the system configuration the loader falls back
+// to with systemYAML, so a test does not depend on /etc/xkey/xkey.yaml. The
+// fallback runs the probe's guard first, as xkeyconfig.LoadFromHomeGuarded
+// does.
+func recordConfigLoads(t *testing.T, systemYAML string) *[]string {
 	t.Helper()
 	original := loadProbeConfig
 	t.Cleanup(func() { loadProbeConfig = original })
+	system := filepath.Join(t.TempDir(), "xkey.yaml")
+	require.NoError(t, os.WriteFile(system, []byte(systemYAML), 0o600))
 	var roots []string
-	loadProbeConfig = func(h *xhome.Home) (*xkeyconfig.Config, error) {
+	loadProbeConfig = func(h *xhome.Home, beforeSystemFallback func() error) (*xkeyconfig.Config, error) {
 		roots = append(roots, h.Root)
-		return original(h)
+		cfg, err := xkeyconfig.LoadFromPath(h.ConfigPath())
+		if !errors.Is(err, xkeyconfig.ErrConfigNotFound) {
+			return cfg, err
+		}
+		if err := beforeSystemFallback(); err != nil {
+			return nil, err
+		}
+		return xkeyconfig.LoadFromPath(system)
 	}
 	return &roots
 }
@@ -243,7 +255,7 @@ func TestSetupProbe_LockedHomeIsRefusedBeforeItsConfig(t *testing.T) {
 		probeHomes(t, "", "")
 		withLUKSVolume(t)
 		stubVolumeMounted(t, false, nil)
-		loads := recordConfigLoads(t)
+		loads := recordConfigLoads(t, "")
 
 		out, err := setupForTest(t, append(argv, acceptingListener(t))...)
 		require.ErrorIs(t, err, xkmssdk.ErrLUKSVolumeLocked, "argv %v", argv)
@@ -261,7 +273,7 @@ func TestSetupProbe_UnknownMountStateIsAnError(t *testing.T) {
 	probeHomes(t, tcpOn, "")
 	withLUKSVolume(t)
 	stubVolumeMounted(t, false, &MessageError{Msg: "mountinfo unreadable"})
-	loads := recordConfigLoads(t)
+	loads := recordConfigLoads(t, "")
 
 	_, err := setupForTest(t, acceptingListener(t))
 	var msg *MessageError
@@ -274,7 +286,7 @@ func TestSetupProbe_MountedHomeIsRead(t *testing.T) {
 	probeHomes(t, tcpOn, "")
 	withLUKSVolume(t)
 	stubVolumeMounted(t, true, nil)
-	loads := recordConfigLoads(t)
+	loads := recordConfigLoads(t, "")
 
 	out, err := setupForTest(t, acceptingListener(t))
 	assert.Equal(t, []string{os.Getenv(xhome.EnvHome)}, *loads)
@@ -282,26 +294,133 @@ func TestSetupProbe_MountedHomeIsRead(t *testing.T) {
 }
 
 // Checking the opt-in creates no xKey home: a missing XKEY_HOME or ~/.xkey
-// is read as the empty home it would be, and TCP is refused by default.
+// is selected as the relay's xhome.Resolve would select it, read as the
+// empty home it would be, and the system configuration (controlled here)
+// decides the opt-in. Nothing on disk changes.
 func TestSetupProbe_MissingHomeIsNotCreated(t *testing.T) {
-	t.Run("XKEY_HOME", func(t *testing.T) {
-		probeHomes(t, "", "")
-		missing := filepath.Join(t.TempDir(), "not-yet")
-		t.Setenv(xhome.EnvHome, missing)
-		loads := recordConfigLoads(t)
+	cases := []struct {
+		name string
+		// planned sets up the environment and returns the home the relay
+		// would create.
+		planned func(t *testing.T) string
+	}{
+		{"XKEY_HOME", func(t *testing.T) string {
+			missing := filepath.Join(os.Getenv("HOME"), "not-yet")
+			t.Setenv(xhome.EnvHome, missing)
+			return missing
+		}},
+		{"~/.xkey", func(t *testing.T) string {
+			t.Setenv(xhome.EnvHome, "")
+			return filepath.Join(os.Getenv("HOME"), ".xkey")
+		}},
+	}
+	for _, tc := range cases {
+		for _, system := range []struct {
+			yaml    string
+			enabled bool
+		}{{"", false}, {tcpOff, false}, {tcpOn, true}} {
+			t.Run(tc.name, func(t *testing.T) {
+				probeHomes(t, "", "")
+				planned := tc.planned(t)
+				before := treeOf(t, os.Getenv("HOME"))
+				loads := recordConfigLoads(t, system.yaml)
 
-		_, err := setupForTest(t, acceptingListener(t))
-		require.ErrorIs(t, err, pairing.ErrTCPTransportDisabled)
-		assert.Equal(t, []string{missing}, *loads)
-		assert.NoDirExists(t, missing)
-	})
-	t.Run("~/.xkey", func(t *testing.T) {
-		probeHomes(t, "", "")
-		t.Setenv(xhome.EnvHome, "")
-		userHome := os.Getenv("HOME")
+				out, err := setupForTest(t, acceptingListener(t))
+				if system.enabled {
+					requireConnected(t, out, err)
+				} else {
+					require.ErrorIs(t, err, pairing.ErrTCPTransportDisabled)
+				}
+				assert.Equal(t, []string{planned}, *loads)
+				assert.NoDirExists(t, planned)
+				assert.Equal(t, before, treeOf(t, os.Getenv("HOME")), "checking the opt-in changed the filesystem")
+			})
+		}
+	}
+}
 
-		_, err := setupForTest(t, acceptingListener(t))
-		require.ErrorIs(t, err, pairing.ErrTCPTransportDisabled)
-		assert.NoDirExists(t, filepath.Join(userHome, userHomeDirName))
+// treeOf lists every path under root.
+func treeOf(t *testing.T, root string) []string {
+	t.Helper()
+	var paths []string
+	require.NoError(t, filepath.WalkDir(root, func(path string, _ os.DirEntry, err error) error {
+		paths = append(paths, path)
+		return err
+	}))
+	return paths
+}
+
+// A LUKS container whose lookup fails for any reason other than its absence
+// leaves the home's lock state unknown: the probe refuses before reading any
+// configuration, even one that enables TCP.
+func TestSetupProbe_FailedLUKSLookupIsAnError(t *testing.T) {
+	probeHomes(t, tcpOn, "")
+	luksPath := (&xhome.Home{Root: os.Getenv(xhome.EnvHome)}).LUKSPath()
+	if err := os.Symlink(luksPath, luksPath); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	loads := recordConfigLoads(t, tcpOn)
+
+	out, err := setupForTest(t, tcpoptin.Flag, acceptingListener(t))
+	require.ErrorIs(t, err, luks.ErrVolumeLookupFailed)
+	var setup *SetupError
+	require.ErrorAs(t, err, &setup)
+	assert.Equal(t, "check xkey home", setup.Step)
+	assert.Empty(t, *loads)
+	assert.Empty(t, out)
+}
+
+// stubVolumeMountedSequence makes the home's LUKS volume report each state
+// of states in turn, running then (if non-nil) on the last.
+func stubVolumeMountedSequence(t *testing.T, states []bool, then func()) {
+	t.Helper()
+	original := probeVolumeMounted
+	t.Cleanup(func() { probeVolumeMounted = original })
+	calls := 0
+	probeVolumeMounted = func(*luks.Volume) (bool, error) {
+		state := states[min(calls, len(states)-1)]
+		calls++
+		if calls == len(states) && then != nil {
+			then()
+		}
+		return state, nil
+	}
+}
+
+// A home locked between the mount check and the configuration load hides
+// its config.yaml; the probe refuses instead of taking the system
+// configuration's opt-in, even when that enables TCP.
+func TestSetupProbe_HomeLockedDuringLoadIsRefused(t *testing.T) {
+	for _, argv := range [][]string{nil, {tcpoptin.Flag}} {
+		probeHomes(t, "", "")
+		withLUKSVolume(t)
+		stubVolumeMountedSequence(t, []bool{true, false}, nil)
+		loads := recordConfigLoads(t, tcpOn)
+
+		out, err := setupForTest(t, append(argv, acceptingListener(t))...)
+		require.ErrorIs(t, err, xkmssdk.ErrLUKSVolumeLocked, "argv %v", argv)
+		var setup *SetupError
+		require.ErrorAs(t, err, &setup)
+		assert.Equal(t, "load xkey config", setup.Step)
+		assert.Equal(t, []string{os.Getenv(xhome.EnvHome)}, *loads)
+		assert.Empty(t, out)
+	}
+}
+
+// A home whose config.yaml was missing when read but is present before the
+// fallback changed during the load (unmounted and remounted): the probe
+// refuses rather than take the system configuration's opt-in.
+func TestSetupProbe_HomeConfigReappearingDuringLoadIsRefused(t *testing.T) {
+	probeHomes(t, "", "")
+	withLUKSVolume(t)
+	home := &xhome.Home{Root: os.Getenv(xhome.EnvHome)}
+	stubVolumeMountedSequence(t, []bool{true, true}, func() {
+		require.NoError(t, os.WriteFile(home.ConfigPath(), []byte(tcpOff), 0o600))
 	})
+	loads := recordConfigLoads(t, tcpOn)
+
+	out, err := setupForTest(t, acceptingListener(t))
+	require.ErrorIs(t, err, errHomeChangedDuringLoad)
+	assert.Equal(t, []string{home.Root}, *loads)
+	assert.Empty(t, out)
 }
