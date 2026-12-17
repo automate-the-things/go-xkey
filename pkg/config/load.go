@@ -24,6 +24,7 @@ import (
 	"github.com/go-viper/mapstructure/v2"
 	"github.com/spf13/viper"
 
+	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
@@ -254,6 +255,7 @@ func unmarshalAndValidate(v *viper.Viper) (*Config, error) {
 		mapstructure.StringToTimeDurationHookFunc(),
 		stringToWeakSliceHookFunc(","),
 		secretValueDecodeHookFunc,
+		allowedApplicationDecodeHookFunc,
 	))); err != nil {
 		return nil, errors.Join(ErrConfigLoadFailed, err)
 	}
@@ -307,6 +309,23 @@ func secretValueDecodeHookFunc(from reflect.Type, to reflect.Type, data any) (an
 	}
 	raw, _ := data.(string)
 	return xkms.SecretValue{Raw: raw}, nil
+}
+
+// allowedApplicationDecodeHookFunc lets an allow-list entry in
+// policy.pairing_allowed_applications spell its keys PackageName and
+// SigningDigests as well as package_name and signing_digests. Before
+// pairing.AllowedApplication carried mapstructure tags, mapstructure matched
+// its Go field names case-insensitively, so an xkey.yaml written then may use
+// them, and a policy sealed over it must still load and verify (#45).
+func allowedApplicationDecodeHookFunc(from reflect.Type, to reflect.Type, data any) (any, error) {
+	if to != reflect.TypeOf(pairing.AllowedApplication{}) {
+		return data, nil
+	}
+	raw, ok := data.(map[string]any)
+	if !ok {
+		return data, nil
+	}
+	return pairing.DecodeAllowedApplicationKeys(raw), nil
 }
 
 // isConfigNotFoundError returns true when the error indicates the config file

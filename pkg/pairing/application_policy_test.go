@@ -147,3 +147,58 @@ allow_unpinned_signatures: true
 	var bad ApplicationPolicy
 	assert.Error(t, yaml.Unmarshal([]byte("allowed_applications: not-a-list"), &bad))
 }
+
+// TestDecodeAllowedApplicationKeys_AcceptsBothSpellings: an entry written
+// with the Go field names, in any case, decodes onto the snake_case keys, and
+// keys naming no field are kept.
+func TestDecodeAllowedApplicationKeys_AcceptsBothSpellings(t *testing.T) {
+	digests := []any{appPolicyDigest}
+	for _, raw := range []map[string]any{
+		{"PackageName": "com.example.app", "SigningDigests": digests},
+		{"packagename": "com.example.app", "signingdigests": digests},
+		{"package_name": "com.example.app", "signing_digests": digests},
+		{"Package_Name": "com.example.app", "SIGNING_DIGESTS": digests},
+	} {
+		got := DecodeAllowedApplicationKeys(raw)
+		assert.Equal(t, map[string]any{"package_name": "com.example.app", "signing_digests": digests}, got, "%v", raw)
+	}
+
+	got := DecodeAllowedApplicationKeys(map[string]any{"package_name": "a", "unknown": 1})
+	assert.Equal(t, map[string]any{"package_name": "a", "unknown": 1}, got)
+}
+
+// TestDecodeAllowedApplicationKeys_SnakeCaseWins: when an entry spells one
+// field both ways, the snake_case key decides, whichever order it is read in,
+// and the input map is left unchanged.
+func TestDecodeAllowedApplicationKeys_SnakeCaseWins(t *testing.T) {
+	for i := 0; i < 20; i++ { // map order is random: try it several times
+		raw := map[string]any{"PackageName": "legacy", "package_name": "current"}
+		got := DecodeAllowedApplicationKeys(raw)
+		assert.Equal(t, map[string]any{"package_name": "current"}, got)
+		assert.Len(t, raw, 2)
+	}
+}
+
+// TestAllowedApplication_MarshalYAMLTellsNilFromEmptyDigests: a nil digest
+// list is left out of the YAML and an empty one is written as [], so each
+// reads back as it was written.
+func TestAllowedApplication_MarshalYAMLTellsNilFromEmptyDigests(t *testing.T) {
+	out, err := yaml.Marshal(AllowedApplication{PackageName: "com.example.unpinned"})
+	require.NoError(t, err)
+	assert.Equal(t, "package_name: com.example.unpinned\n", string(out))
+	var nilBack AllowedApplication
+	require.NoError(t, yaml.Unmarshal(out, &nilBack))
+	assert.Nil(t, nilBack.SigningDigests)
+
+	out, err = yaml.Marshal(AllowedApplication{PackageName: "com.example.unpinned", SigningDigests: []string{}})
+	require.NoError(t, err)
+	assert.Equal(t, "package_name: com.example.unpinned\nsigning_digests: []\n", string(out))
+	var emptyBack AllowedApplication
+	require.NoError(t, yaml.Unmarshal(out, &emptyBack))
+	require.NotNil(t, emptyBack.SigningDigests)
+	assert.Empty(t, emptyBack.SigningDigests)
+
+	out, err = yaml.Marshal(AllowedApplication{PackageName: "com.example.app", SigningDigests: []string{appPolicyDigest}})
+	require.NoError(t, err)
+	assert.Equal(t, "package_name: com.example.app\nsigning_digests:\n    - "+appPolicyDigest+"\n", string(out))
+}

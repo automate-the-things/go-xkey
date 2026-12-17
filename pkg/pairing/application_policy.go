@@ -54,13 +54,61 @@ type AllowedApplication struct {
 	// decodes xkey.yaml's policy.pairing_allowed_applications through
 	// mapstructure, which without the tag matches neither package_name nor
 	// signing_digests, so each entry came back empty and a sealed allow-list
-	// no longer verified (#45).
+	// no longer verified (#45). Before those tags, mapstructure matched the
+	// Go field names case-insensitively, so a file may still spell the keys
+	// PackageName and SigningDigests: DecodeAllowedApplicationKeys maps
+	// those spellings onto the tagged keys at load.
 	PackageName string `json:"package_name" yaml:"package_name" mapstructure:"package_name"`
 
 	// SigningDigests are hex SHA-256 digests of acceptable signing
 	// certificates. Empty means any signature, which is only honoured when
 	// ApplicationPolicy.AllowUnpinnedSignatures is set.
+	// MarshalYAML leaves the key out when the list is nil, so that a nil list
+	// reloads as nil and an empty one as empty.
 	SigningDigests []string `json:"signing_digests,omitempty" yaml:"signing_digests" mapstructure:"signing_digests"`
+}
+
+// allowedApplicationKeys maps each decoding key of AllowedApplication,
+// lower-cased with underscores removed, to the key it is decoded from. It
+// covers the snake_case tags and the Go field names an xkey.yaml written
+// before the mapstructure tags may still carry.
+var allowedApplicationKeys = map[string]string{
+	"packagename":    "package_name",
+	"signingdigests": "signing_digests",
+}
+
+// DecodeAllowedApplicationKeys returns a copy of raw, one allow-list entry as
+// a config loader decoded it from YAML, with every spelling of a field's key
+// renamed to the field's snake_case key: PackageName and package_name (in any
+// case) both become package_name. When raw spells one field twice, the
+// snake_case spelling wins. Keys naming no field are kept as they are.
+func DecodeAllowedApplicationKeys(raw map[string]any) map[string]any {
+	out := make(map[string]any, len(raw))
+	for k, v := range raw {
+		canonical, ok := allowedApplicationKeys[strings.ToLower(strings.ReplaceAll(k, "_", ""))]
+		if !ok {
+			out[k] = v
+			continue
+		}
+		if _, set := out[canonical]; set && !strings.EqualFold(k, canonical) {
+			continue
+		}
+		out[canonical] = v
+	}
+	return out
+}
+
+// MarshalYAML writes the entry with its tagged keys, leaving signing_digests
+// out when SigningDigests is nil. A nil list written as [] would reload as an
+// empty, non-nil one; written as nothing, it reloads as nil.
+func (a AllowedApplication) MarshalYAML() (interface{}, error) {
+	if a.SigningDigests == nil {
+		return struct {
+			PackageName string `yaml:"package_name"`
+		}{a.PackageName}, nil
+	}
+	type plain AllowedApplication
+	return plain(a), nil
 }
 
 // ApplicationPolicy is the allow-list of application builds whose hardware
