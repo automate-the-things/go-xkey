@@ -108,6 +108,39 @@ func requireConnectedOrFIPSKey(t *testing.T, out string, err error) {
 	assert.Contains(t, out, "OK   tcp connected:")
 }
 
+// failingWriter fails every write after the first ok writes.
+type failingWriter struct{ ok int }
+
+func (w *failingWriter) Write(p []byte) (int, error) {
+	if w.ok == 0 {
+		return 0, &MessageError{Msg: "write refused"}
+	}
+	w.ok--
+	return len(p), nil
+}
+
+// A progress line that cannot be written fails the setup, at either line,
+// and the transport and key it held are released rather than returned.
+func TestSetupProbe_ReportWriteFailureFailsTheSetup(t *testing.T) {
+	for _, ok := range []int{0, 1} {
+		probeHomes(t, tcpOn, "")
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		tr, key, err := setupProbe(ctx, []string{acceptingListener(t)}, &failingWriter{ok: ok})
+		cancel()
+		require.Nil(t, tr)
+		require.Nil(t, key)
+		var setup *SetupError
+		require.ErrorAs(t, err, &setup)
+		if fipsMode() {
+			require.Equal(t, "load static key", setup.Step)
+			continue
+		}
+		require.Equal(t, "report", setup.Step, "write %d", ok+1)
+		var msg *MessageError
+		require.ErrorAs(t, err, &msg)
+	}
+}
+
 // SPEC row phone-tcp-opt-in: the probe reads the key from the active xKey
 // home, as the relay does, not from the XDG file config.Load reads.
 func TestSetupProbe_ReadsTheActiveHome(t *testing.T) {
