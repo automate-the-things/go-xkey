@@ -54,7 +54,6 @@ func TestLoadFromPath_TCPTransportEnabled_FileThenEnvironment(t *testing.T) {
 	assert.True(t, fromEnv.Phone.TCPTransportEnabled)
 }
 
-
 // A non-boolean phone.tcp_transport_enabled is refused at load, before the
 // weakly typed decoder could read a nonzero number as true, from the file the
 // relay and the probe read (LoadFromHome) and from an explicit path alike.
