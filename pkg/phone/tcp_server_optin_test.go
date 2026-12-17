@@ -32,9 +32,10 @@ import (
 // tcpOptInForTest is an enabled opt-in whose audit event is discarded.
 func tcpOptInForTest() *pairing.TCPOptIn {
 	return &pairing.TCPOptIn{
-		Command: "test",
-		Source:  pairing.TCPOptInSourceFlag,
-		Audit:   audit.NewWriterLogger(io.Discard),
+		Command:     "test",
+		Source:      pairing.TCPOptInSourceFlag,
+		PolicyState: pairing.TCPPolicyStateUnsealed,
+		Audit:       audit.NewWriterLogger(io.Discard),
 	}
 }
 
@@ -130,9 +131,10 @@ func TestNewTCPPairingServer_EnableWritesOneAuditEvent(t *testing.T) {
 	var buf bytes.Buffer
 	srv, err := NewTCPPairingServer(&TCPPairingConfig{
 		TCPOptIn: &pairing.TCPOptIn{
-			Command: "direct caller",
-			Source:  pairing.TCPOptInSourceConfigKey,
-			Audit:   audit.NewWriterLogger(&buf),
+			Command:     "direct caller",
+			Source:      pairing.TCPOptInSourceConfigKey,
+			PolicyState: pairing.TCPPolicyStateUnsealed,
+			Audit:       audit.NewWriterLogger(&buf),
 		},
 		ListenAddr:     "127.0.0.1:0",
 		RequestHandler: &mockRequestHandler{},
@@ -152,18 +154,36 @@ func TestNewTCPPairingServer_EnableWritesOneAuditEvent(t *testing.T) {
 	require.Equal(t, pairing.TCPOptInSourceConfigKey, details["source"])
 }
 
-// Review finding (direct Go callers): an opt-in without an audit logger, or
-// whose audit write fails, is refused before anything is bound.
+// Review findings (direct Go callers): an opt-in without an audit logger,
+// whose audit write fails, whose logger cannot confirm a write (round 2: a
+// WARN-only SlogLogger drops the event and returns nil), that reports a
+// locked denial, or that names an unrecognized source is refused before
+// anything is bound.
 func TestNewTCPPairingServer_UnauditableEnableRefused_NoListener(t *testing.T) {
 	addr := freeLoopbackAddr(t)
-	cases := map[string]audit.Logger{
-		"no audit logger":    nil,
-		"audit write failed": audit.NewWriterLogger(failingWriter{}),
+	var filteredLogs bytes.Buffer
+	filtered := audit.NewSlogLogger(slog.New(slog.NewJSONHandler(&filteredLogs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	optIn := func(mutate func(*pairing.TCPOptIn)) *pairing.TCPOptIn {
+		o := &pairing.TCPOptIn{Command: "direct caller", Source: pairing.TCPOptInSourceFlag,
+			PolicyState: pairing.TCPPolicyStateUnsealed, Audit: audit.NewWriterLogger(io.Discard)}
+		mutate(o)
+		return o
 	}
-	for name, auditLogger := range cases {
+	cases := map[string]struct {
+		optIn  *pairing.TCPOptIn
+		reason pairing.TCPRefusalReason
+	}{
+		"no audit logger":           {optIn(func(o *pairing.TCPOptIn) { o.Audit = nil }), pairing.TCPAuditFailed},
+		"audit write failed":        {optIn(func(o *pairing.TCPOptIn) { o.Audit = audit.NewWriterLogger(failingWriter{}) }), pairing.TCPAuditFailed},
+		"filtered audit logger":     {optIn(func(o *pairing.TCPOptIn) { o.Audit = filtered }), pairing.TCPAuditFailed},
+		"unrecognized source":       {optIn(func(o *pairing.TCPOptIn) { o.Source = "anything" }), pairing.TCPOptInInvalid},
+		"locked denial":             {optIn(func(o *pairing.TCPOptIn) { o.PolicyState = pairing.TCPPolicyStateSealedVerified; o.PolicyLocked = true }), pairing.TCPPolicyLocked},
+		"unrecognized policy state": {optIn(func(o *pairing.TCPOptIn) { o.PolicyState = "" }), pairing.TCPOptInInvalid},
+	}
+	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			srv, err := NewTCPPairingServer(&TCPPairingConfig{
-				TCPOptIn:       &pairing.TCPOptIn{Command: "direct caller", Source: pairing.TCPOptInSourceFlag, Audit: auditLogger},
+				TCPOptIn:       c.optIn,
 				ListenAddr:     addr,
 				RequestHandler: &mockRequestHandler{},
 				Logger:         slog.New(slog.DiscardHandler),
@@ -173,7 +193,7 @@ func TestNewTCPPairingServer_UnauditableEnableRefused_NoListener(t *testing.T) {
 			require.Nil(t, srv)
 			var typed *pairing.TCPTransportDisabledError
 			require.True(t, errors.As(err, &typed))
-			require.Equal(t, pairing.TCPAuditFailed, typed.Reason)
+			require.Equal(t, c.reason, typed.Reason)
 
 			l, listenErr := net.Listen("tcp", addr)
 			require.NoError(t, listenErr, "a refused server must not bind")

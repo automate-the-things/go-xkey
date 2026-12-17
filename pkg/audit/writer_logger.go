@@ -136,5 +136,23 @@ func (l *WriterLogger) LogUserPresenceEvent(op OperationType, source string, suc
 	return l.Log(Entry{Operation: op, Backend: source, Success: success, Details: details})
 }
 
-// Compile-time check.
-var _ Logger = (*WriterLogger)(nil)
+// ConfirmingLogger is a Logger whose nil return confirms the entry was
+// written: no handler, level or filter can drop it and still return nil.
+// A caller that must not proceed unless an event is on record (the TCP
+// transport enable, pairing.EnableTCPTransport) accepts only this. SlogLogger
+// is not one: a handler that filters the event out still returns nil.
+type ConfirmingLogger interface {
+	Logger
+	// ConfirmsWrites marks the implementation; it does nothing.
+	ConfirmsWrites()
+}
+
+// ConfirmsWrites marks WriterLogger as a ConfirmingLogger: every return
+// from Log is the result of the write itself.
+func (l *WriterLogger) ConfirmsWrites() {}
+
+// Compile-time checks.
+var (
+	_ Logger           = (*WriterLogger)(nil)
+	_ ConfirmingLogger = (*WriterLogger)(nil)
+)
