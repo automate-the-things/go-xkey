@@ -249,6 +249,9 @@ func configKeyName(field reflect.StructField) string {
 // keeps its default while an explicit value, including an explicit false or
 // zero, still wins.
 func unmarshalAndValidate(v *viper.Viper) (*Config, error) {
+	if err := checkTCPTransportEnabledType(v); err != nil {
+		return nil, err
+	}
 	cfg := DefaultConfig()
 	if err := v.Unmarshal(cfg, viper.DecodeHook(mapstructure.ComposeDecodeHookFunc(
 		mapstructure.StringToTimeDurationHookFunc(),
