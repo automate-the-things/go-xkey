@@ -15,17 +15,29 @@ package cmd
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
+	"math/big"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	gotpm2 "github.com/google/go-tpm/tpm2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 )
 
@@ -95,6 +107,234 @@ func TestListenRequestHandler_TCGEnrollmentInterop_DispatchesToBridge(t *testing
 				assert.Empty(t, resp.Result)
 				assert.Equal(t, codes[tc.code], resp.Error.Code, "%s: %s must answer the bridge's %s", tc.name, method, tc.code)
 			}
+		})
+	}
+}
+
+// tcgCall is one call the dispatcher's bridge made into the TPM: the
+// enroller method and the byte arguments it was given.
+type tcgCall struct {
+	method string
+	args   [][]byte
+}
+
+// recordingTCGEnroller records every TPM call the bridge makes. Each
+// enrollment method reaches a different first TPM operation, so the record
+// shows which bridge handler a request was routed to. It answers
+// remote.activateCredential and remote.storeEnrollmentCerts with a
+// method-specific success and fails the other two at a known step.
+type recordingTCGEnroller struct {
+	calls  []tcgCall
+	secret []byte
+}
+
+var errRecordingTCGEnroller = errors.New("recording enroller: refused")
+
+func (r *recordingTCGEnroller) record(method string, args ...[]byte) {
+	r.calls = append(r.calls, tcgCall{method: method, args: args})
+}
+
+func (r *recordingTCGEnroller) EKCertificate() (*x509.Certificate, error) {
+	r.record("EKCertificate")
+	return nil, errRecordingTCGEnroller
+}
+
+func (r *recordingTCGEnroller) IAKAttributes() (*xkms.KeyAttributes, error) {
+	r.record("IAKAttributes")
+	return &xkms.KeyAttributes{TPMAttributes: &xkms.TPMAttributes{HashAlg: gotpm2.TPMAlgSHA256}}, nil
+}
+
+func (r *recordingTCGEnroller) IDevIDAttributes() (*xkms.KeyAttributes, error) {
+	r.record("IDevIDAttributes")
+	return nil, errRecordingTCGEnroller
+}
+
+func (r *recordingTCGEnroller) CreateTCG_CSR_IDEVID(*x509.Certificate, *xkms.KeyAttributes, *xkms.KeyAttributes) (xkms.TCG_CSR_IDEVID, error) {
+	r.record("CreateTCG_CSR_IDEVID")
+	return xkms.TCG_CSR_IDEVID{}, errRecordingTCGEnroller
+}
+
+func (r *recordingTCGEnroller) ActivateCredential(credentialBlob, encryptedSecret []byte) ([]byte, error) {
+	r.record("ActivateCredential", credentialBlob, encryptedSecret)
+	return append([]byte(nil), r.secret...), nil
+}
+
+func (r *recordingTCGEnroller) Quote(pcrs []uint, nonce []byte) (xkms.Quote, error) {
+	indices := make([]byte, len(pcrs))
+	for i, pcr := range pcrs {
+		indices[i] = byte(pcr)
+	}
+	r.record("Quote", indices, nonce)
+	return xkms.Quote{}, errRecordingTCGEnroller
+}
+
+func (r *recordingTCGEnroller) FixedProperties() (*xkms.PropertiesFixed, error) {
+	r.record("FixedProperties")
+	return nil, errRecordingTCGEnroller
+}
+
+func (r *recordingTCGEnroller) ProvisionIAKCert(_ []byte, cert *x509.Certificate) error {
+	r.record("ProvisionIAKCert", cert.Raw)
+	return nil
+}
+
+func (r *recordingTCGEnroller) ProvisionIDevIDCert(_ []byte, cert *x509.Certificate) error {
+	r.record("ProvisionIDevIDCert", cert.Raw)
+	return nil
+}
+
+// relayTCGTestCert returns the DER of a fresh self-signed certificate.
+func relayTCGTestCert(t *testing.T, cn string) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: cn},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+	return der
+}
+
+// relayTCGParams reads a fixture's params and replaces the named byte
+// fields, which must already be in the fixture, so the field names on the
+// wire stay the handset's.
+func relayTCGParams(t *testing.T, method string, replace map[string]any) json.RawMessage {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(relayTCGFixtureDir, method+".request.json"))
+	require.NoError(t, err)
+	if len(replace) == 0 {
+		return raw
+	}
+	var fields map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(raw, &fields))
+	for name, value := range replace {
+		require.Contains(t, fields, name, "%s fixture must carry %q", method, name)
+		encoded, err := json.Marshal(value)
+		require.NoError(t, err)
+		fields[name] = encoded
+	}
+	out, err := json.Marshal(fields)
+	require.NoError(t, err)
+	return out
+}
+
+// TestListenRequestHandler_TCGEnrollmentInterop_RoutesEachMethod drives each
+// enrollment request through the production dispatcher to a bridge over a
+// recording TPM, and checks that each reached its own handler: the TPM
+// operations it made, with the request's own arguments, and the
+// method-specific result. A dispatcher that sent every request to one
+// handler, or swapped two, records the wrong operations.
+func TestListenRequestHandler_TCGEnrollmentInterop_RoutesEachMethod(t *testing.T) {
+	var codes map[string]int
+	codesJSON, err := os.ReadFile(filepath.Join(relayTCGFixtureDir, "error-codes.json"))
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(codesJSON, &codes))
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
+	tpm := &recordingTCGEnroller{secret: []byte("activate-credential-secret")}
+	bridge, err := pairing.NewBridge(&baseSDKClient{}, &pairing.BridgeConfig{Logger: logger, TPM: tpm})
+	require.NoError(t, err)
+	handler, err := newListenRequestHandler(logger, nil, pairing.AttestationModeSoftware, bridge)
+	require.NoError(t, err)
+
+	// The fixture's certificate bytes are placeholders that do not parse;
+	// real DER lets remote.storeEnrollmentCerts reach the TPM.
+	iakDER := relayTCGTestCert(t, "IAK")
+	idevidDER := relayTCGTestCert(t, "IDevID")
+	chainDER := relayTCGTestCert(t, "CA")
+
+	var activateParams pairingproto.RemoteActivateCredentialParams
+	require.NoError(t, json.Unmarshal(relayTCGParams(t, pairingproto.MethodRemoteActivateCredential, nil), &activateParams))
+	var quoteParams pairingproto.RemoteGetAttestationQuoteParams
+	require.NoError(t, json.Unmarshal(relayTCGParams(t, pairingproto.MethodRemoteGetAttestationQuote, nil), &quoteParams))
+	quotePCRs := make([]byte, len(quoteParams.PCRIndices))
+	for i, pcr := range quoteParams.PCRIndices {
+		quotePCRs[i] = byte(pcr)
+	}
+
+	for i, tc := range []struct {
+		method  string
+		replace map[string]any
+		calls   []tcgCall
+		code    string
+		check   func(t *testing.T, result json.RawMessage)
+	}{
+		{
+			method: pairingproto.MethodRemoteGetTCGCSRIDevID,
+			calls:  []tcgCall{{method: "EKCertificate"}},
+			code:   "ATTESTATION_FAILED",
+		},
+		{
+			method: pairingproto.MethodRemoteActivateCredential,
+			calls: []tcgCall{{method: "ActivateCredential", args: [][]byte{
+				activateParams.CredentialBlob, activateParams.EncryptedSecret,
+			}}},
+			check: func(t *testing.T, result json.RawMessage) {
+				var got pairingproto.RemoteActivateCredentialResult
+				require.NoError(t, json.Unmarshal(result, &got))
+				assert.Equal(t, tpm.secret, got.DecryptedSecret)
+			},
+		},
+		{
+			method: pairingproto.MethodRemoteGetAttestationQuote,
+			calls: []tcgCall{
+				{method: "IAKAttributes"},
+				{method: "Quote", args: [][]byte{quotePCRs, quoteParams.Nonce}},
+			},
+			code: "ATTESTATION_FAILED",
+		},
+		{
+			method: pairingproto.MethodRemoteStoreEnrollmentCerts,
+			replace: map[string]any{
+				"iakCert":    iakDER,
+				"idevidCert": idevidDER,
+				"chain":      [][]byte{chainDER},
+			},
+			calls: []tcgCall{
+				{method: "ProvisionIAKCert", args: [][]byte{iakDER}},
+				{method: "ProvisionIDevIDCert", args: [][]byte{idevidDER}},
+			},
+			check: func(t *testing.T, result json.RawMessage) {
+				var got pairingproto.RemoteStoreEnrollmentCertsResult
+				require.NoError(t, json.Unmarshal(result, &got))
+				assert.True(t, got.Stored)
+				iakSum, idevidSum := sha256.Sum256(iakDER), sha256.Sum256(idevidDER)
+				assert.Equal(t, hex.EncodeToString(iakSum[:]), got.IAKCertFingerprint)
+				assert.Equal(t, hex.EncodeToString(idevidSum[:]), got.IDevIDCertFingerprint)
+			},
+		},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			tpm.calls = nil
+			id, generation := uint64(i+1), uint64(0x7e57_1000+5*(i+1))
+			request, err := json.Marshal(&pairingproto.Request{
+				JSONRPC:    pairingproto.JSONRPCVersion,
+				ID:         id,
+				Generation: generation,
+				Method:     tc.method,
+				Params:     relayTCGParams(t, tc.method, tc.replace),
+			})
+			require.NoError(t, err)
+
+			reply, err := handler.HandleRequest(context.Background(), request)
+			require.NoError(t, err)
+			var resp pairingproto.Response
+			require.NoError(t, json.Unmarshal(reply, &resp))
+			assert.Equal(t, id, resp.ID)
+			assert.Equal(t, generation, resp.Generation)
+			assert.Equal(t, tc.calls, tpm.calls, "%s must reach its own bridge handler", tc.method)
+
+			if tc.check == nil {
+				require.NotNil(t, resp.Error, "%s must fail at the recording TPM", tc.method)
+				assert.Equal(t, codes[tc.code], resp.Error.Code)
+				return
+			}
+			require.Nil(t, resp.Error, "%s must succeed", tc.method)
+			tc.check(t, resp.Result)
 		})
 	}
 }
