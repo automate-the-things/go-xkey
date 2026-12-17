@@ -85,6 +85,9 @@ func verifyUserThroughBackend(t *testing.T, trusted *attesttest.CA, dak *attestt
 // end: a paired phone answers local.verifyUser with its user-verification key
 // and the desktop checks the Google-root chain and the fresh signature.
 func TestPhoneKeyBackendVerifyUser_ThroughAttestedPhone(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	ca := attesttest.NewCA(t, "Trusted Attestation Root")
 	dak := attesttest.NewDAK(t, ca, attesttest.GenesisChallenge(), xkms.AndroidSecurityLevelStrongBox, attesttest.AttestedBootState())
 
