@@ -51,14 +51,17 @@ private key) sealed behind your barrier when one is set up, the same way
 ## 4. No line of sight to your phone's BLE? Use the TCP relay
 
 ```
-xkey device relay
+xkey device relay --enable-tcp
 ```
 
 Serves an **already-paired** phone's session over plain TCP instead of BLE
 — useful when the phone and desktop are not in Bluetooth range of each
 other but can reach each other over a network (go-xkms#1306). It is not a
 pairing mechanism: pair the phone first with `xkey device pair` (BLE), then
-use `xkey device relay` for later sessions. It pins to that paired device's
+use `xkey device relay` for later sessions. TCP is off by default, so the
+relay refuses to start unless you pass `--enable-tcp`, as above, or set
+`phone.tcp_transport_enabled: true` in the active xKey home's `config.yaml`.
+It pins to that paired device's
 Noise static key and requires the same live attestation proof `xkey device
 listen` requires, and binds to loopback only unless you pass `--listen` with
 a non-loopback address. See phone-hsm's [cli.md](../phone-hsm/cli.md) for

@@ -65,13 +65,13 @@ an explicit choice: pass --listen with a non-loopback address (for example
 --listen 0.0.0.0:8444) only when you intend the relay to accept connections
 from other hosts.
 
-Examples:
-  xkey device relay                          Serve the default paired device on 127.0.0.1:8444
-  xkey device relay --device "John's Pixel"  Serve a specific paired device
-  xkey device relay --listen :9443           Serve on loopback, a custom port
-  xkey device relay --listen 0.0.0.0:8444    Accept connections from the network
-  xkey device relay --enable-tcp             Serve over TCP for this invocation
-  xkey device relay --allow-sync             Also allow this session to export the password vault/OATH secrets`,
+Examples (each passes --enable-tcp; with phone.tcp_transport_enabled set to
+true in the active home's config.yaml the flag can be omitted):
+  xkey device relay --enable-tcp                                Serve the default paired device on 127.0.0.1:8444
+  xkey device relay --enable-tcp --device "John's Pixel"        Serve a specific paired device
+  xkey device relay --enable-tcp --listen 127.0.0.1:9443        Serve on loopback, a custom port
+  xkey device relay --enable-tcp --listen 0.0.0.0:8444          Accept connections from the network
+  xkey device relay --enable-tcp --allow-sync                   Also allow this session to export the password vault/OATH secrets`,
 	RunE: runDeviceRelay,
 }
 

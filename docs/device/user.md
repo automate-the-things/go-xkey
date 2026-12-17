@@ -30,11 +30,13 @@ network segment), `xkey device relay` serves that same paired device's
 session over TCP instead:
 
 ```
-xkey device relay
-xkey device relay --device "Pixel-8"
+xkey device relay --enable-tcp
+xkey device relay --enable-tcp --device "Pixel-8"
 ```
 
-It binds loopback only by default; see
+TCP is off by default: without `--enable-tcp`, or
+`phone.tcp_transport_enabled: true` in the active home's `config.yaml`, the
+relay refuses to start. It binds loopback only by default; see
 [phone-hsm/user.md](../phone-hsm/user.md#when-the-phone-is-not-on-the-same-bus)
 for reaching it from the network and the rest of its flags.
 
