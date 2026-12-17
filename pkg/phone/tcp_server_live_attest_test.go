@@ -34,6 +34,7 @@ func TestTCPPairingServer_LiveAttestNil_RefusesConnection(t *testing.T) {
 	}
 	handler := &mockRequestHandler{response: []byte(`{"jsonrpc":"2.0","id":1,"result":{"pong":true}}`)}
 	srv, err := NewTCPPairingServer(&TCPPairingConfig{
+		TCPEnabled:     true,
 		ListenAddr:     "127.0.0.1:0",
 		RequestHandler: handler,
 		// LiveAttest deliberately left nil.
@@ -74,6 +75,7 @@ func TestTCPPairingServer_LiveAttest_DeniedRefusesConnection(t *testing.T) {
 	handler := &mockRequestHandler{response: []byte(`{"jsonrpc":"2.0","id":1,"result":{"pong":true}}`)}
 	denyErr := errors.New("test: attestation refused")
 	srv, err := NewTCPPairingServer(&TCPPairingConfig{
+		TCPEnabled:     true,
 		ListenAddr:     "127.0.0.1:0",
 		RequestHandler: handler,
 		LiveAttest: func(context.Context, pairingproto.RPCExchange, []byte) error {
@@ -123,6 +125,7 @@ func TestTCPPairingServer_LiveAttest_ChallengeExchange(t *testing.T) {
 
 	var sawMethod string
 	srv, err := NewTCPPairingServer(&TCPPairingConfig{
+		TCPEnabled:     true,
 		ListenAddr:     "127.0.0.1:0",
 		RequestHandler: handler,
 		LiveAttest: func(ctx context.Context, exchange pairingproto.RPCExchange, binding []byte) error {
