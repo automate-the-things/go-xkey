@@ -1,0 +1,9 @@
+{
+  "csr": "AQIDBA==",
+  "ekCert": "+/8=",
+  "iakPublicKey": "BQY=",
+  "idevidPublicKey": "Bwg=",
+  "platformManufacturer": "Example TPM",
+  "platformModel": "Model 1",
+  "platformSerial": ""
+}
