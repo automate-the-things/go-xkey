@@ -15,9 +15,11 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync/atomic"
 
@@ -249,6 +251,9 @@ func configKeyName(field reflect.StructField) string {
 // keeps its default while an explicit value, including an explicit false or
 // zero, still wins.
 func unmarshalAndValidate(v *viper.Viper) (*Config, error) {
+	if err := validateStrictBools(v); err != nil {
+		return nil, errors.Join(ErrConfigInvalid, err)
+	}
 	cfg := DefaultConfig()
 	if err := v.Unmarshal(cfg, viper.DecodeHook(mapstructure.ComposeDecodeHookFunc(
 		mapstructure.StringToTimeDurationHookFunc(),
@@ -261,6 +266,33 @@ func unmarshalAndValidate(v *viper.Viper) (*Config, error) {
 		return nil, errors.Join(ErrConfigInvalid, err)
 	}
 	return cfg, nil
+}
+
+// strictBoolKeys are boolean keys that gate a security boundary. The weakly
+// typed decoder would turn any nonzero number into true, so a typo such as
+// tcp_transport_enabled: 8444 would enable the feature; these keys are
+// checked before decoding, while the value still has its original type.
+var strictBoolKeys = []string{
+	"phone.tcp_transport_enabled",
+}
+
+// validateStrictBools accepts each strictBoolKeys value only as a YAML
+// boolean, or as a string strconv.ParseBool accepts (the form an XKEY_
+// environment variable takes). A number, list, map or any other string is
+// rejected.
+func validateStrictBools(v *viper.Viper) error {
+	for _, key := range strictBoolKeys {
+		switch raw := v.Get(key).(type) {
+		case nil, bool:
+		case string:
+			if _, err := strconv.ParseBool(raw); err != nil {
+				return fmt.Errorf("%s: %q is not a boolean (use true or false)", key, raw)
+			}
+		default:
+			return fmt.Errorf("%s: %v (%T) is not a boolean (use true or false)", key, raw, raw)
+		}
+	}
+	return nil
 }
 
 // stringToWeakSliceHookFunc splits a string into a []string on sep for ANY

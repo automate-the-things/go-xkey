@@ -16,6 +16,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -50,4 +51,38 @@ func TestLoadFromPath_TCPTransportEnabled_FileThenEnvironment(t *testing.T) {
 	fromEnv, err := LoadFromPath(omitted)
 	require.NoError(t, err)
 	assert.True(t, fromEnv.Phone.TCPTransportEnabled)
+}
+
+// The weakly typed decoder turns a nonzero number into true, so a non-boolean
+// value for the opt-in is rejected before decoding instead of enabling TCP.
+func TestLoadFromPath_TCPTransportEnabled_RejectsNonBoolean(t *testing.T) {
+	dir := t.TempDir()
+	for name, value := range map[string]string{
+		"port number": "8444",
+		"one":         "1",
+		"float":       "1.5",
+		"word":        "yes",
+		"list":        "[true]",
+		"map":         "{on: true}",
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(dir, strings.ReplaceAll(name, " ", "-")+".yaml")
+			require.NoError(t, os.WriteFile(path, []byte("phone:\n  tcp_transport_enabled: "+value+"\n"), 0600))
+			cfg, err := LoadFromPath(path)
+			require.ErrorIs(t, err, ErrConfigInvalid)
+			assert.Nil(t, cfg)
+			assert.Contains(t, err.Error(), "phone.tcp_transport_enabled")
+		})
+	}
+
+	// A quoted boolean and the environment's string form still load.
+	quoted := filepath.Join(dir, "quoted.yaml")
+	require.NoError(t, os.WriteFile(quoted, []byte("phone:\n  tcp_transport_enabled: \"false\"\n"), 0600))
+	cfg, err := LoadFromPath(quoted)
+	require.NoError(t, err)
+	assert.False(t, cfg.Phone.TCPTransportEnabled)
+
+	t.Setenv("XKEY_PHONE_TCP_TRANSPORT_ENABLED", "8444")
+	_, err = LoadFromPath(quoted)
+	require.ErrorIs(t, err, ErrConfigInvalid, "a numeric environment value is rejected too")
 }
