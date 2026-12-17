@@ -140,9 +140,9 @@ func TestTCPTransportDisabledError_Messages(t *testing.T) {
 	unverified := error(&TCPTransportDisabledError{Reason: TCPPolicyUnverified})
 	require.ErrorIs(t, unverified, ErrTCPTransportDisabled)
 	assert.Contains(t, unverified.Error(), "SO PIN")
-	// Round 2 finding: the probe takes no SO PIN, so the message says what
-	// it can do instead.
-	assert.Contains(t, unverified.Error(), "e2eprobe")
+	// Round 4: the message names every SO PIN input, including the
+	// probe's XKEY_SO_PIN.
+	assert.Contains(t, unverified.Error(), "e2eprobe: XKEY_SO_PIN")
 	assert.Contains(t, unverified.Error(), "--so-pin-stdin")
 
 	cause := errors.New("disk full")

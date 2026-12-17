@@ -56,7 +56,7 @@ relay` afterwards when BLE is not available.
 ```
 xkey device relay                          # serve the default paired device on 127.0.0.1:8444
 xkey device relay --device "Pixel-8"       # serve a specific paired device
-xkey device relay --listen :9443           # override the listen address (still loopback)
+xkey device relay --listen 127.0.0.1:9443  # override the listen address (loopback, custom port)
 xkey device relay --listen 0.0.0.0:8444    # accept connections from the network (explicit opt-in)
 xkey device relay --allow-sync             # also allow this session to export the password vault/OATH secrets
 ```

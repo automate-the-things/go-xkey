@@ -161,45 +161,59 @@ with no home it reads the XDG `xkey.yaml`, then the system config. If that
 config cannot be loaded, the probe refuses rather than reading the key as
 false.
 
-The policy is read only from the config directory that holds the seal
-(`xkey_policy.hmac`, `config.ConfigDir()`). When the seal exists, the section
-verified is the one in that directory's `xkey.yaml`, the file it was sealed
-over. If that file is missing or cannot be read, a supplied SO PIN cannot
-verify anything and TCP is refused (`config.ErrPolicyUnverifiable`).
+A policy seal (`xkey_policy.hmac`) counts in either of two places
+(`config.TCPTransportInputsFor`):
 
-Both commands refuse TCP under `sudo` (`SUDO_USER` or `SUDO_UID` set to
-another account), or when the config directory or the xkey home is owned by
-another account (`config.CheckTCPIdentity`). They never apply one account's
-policy to another account's config or store. The refusal names
-`phone.tcp_transport_enabled` and `--enable-tcp`: run the command as the
-account that owns them, without `sudo`.
+- the xkey home, which holds `devices.yaml` and the barrier. Its seal covers
+  the home's `config.yaml`, or an `xkey.yaml` beside it (the `/etc/xkey`
+  layout);
+- the XDG config directory (`config.ConfigDir()`). Its seal covers that
+  directory's `xkey.yaml`, the file SO provisioning saves.
 
-The seal lookup fails closed: if `xkey_policy.hmac` cannot be checked for any
-reason other than "does not exist" (a permission error, a config directory
-that is not a directory), the policy is treated as sealed and unverifiable
-(`config.ErrPolicySealLookupFailed`) and TCP is refused. The lookup does not
-follow a symlink, so a dangling seal link counts as sealed.
+Only a confirmed absence in both is unsealed, so pointing `XDG_CONFIG_HOME`
+somewhere else does not unseal a sealed home. With an SO PIN, every seal
+present must verify the section of the file it covers. If that file is
+missing or cannot be read, the PIN cannot verify anything and TCP is
+refused (`config.ErrPolicyUnverifiable`). The home's policy governs, except
+that a locked denial from either seal wins, so a second seal never widens
+TCP.
+
+Both commands refuse TCP under `sudo` as another account (`SUDO_USER` or
+`SUDO_UID` set, and `SUDO_UID` not the effective uid;
+`config.CheckTCPIdentity`). The refusal names `phone.tcp_transport_enabled`
+and `--enable-tcp`: run the command as your own account, without `sudo`. A
+readable home owned by another account, such as the `/etc/xkey` fallback,
+is not refused; its seal applies as above.
+
+The seal lookup fails closed: if `xkey_policy.hmac` cannot be checked in
+either place for any reason other than "does not exist" (a permission
+error, a directory that is not a directory), the policy is treated as
+sealed and unverifiable (`config.ErrPolicySealLookupFailed`) and TCP is
+refused. The lookup does not follow a symlink, so a dangling seal link
+counts as sealed.
 
 The refusal names both. Two enterprise policy fields follow the lock pattern
 of the other phone policies (see
 [enterprise-mode.md](../configuration/enterprise-mode.md#phone-pairing-and-sync)):
 
-| Config directory | `lock_phone_transport_policy` | `phone_allow_tcp_transport` | Result |
+| Policy seals | `lock_phone_transport_policy` | `phone_allow_tcp_transport` | Result |
 |---|---|---|---|
-| unsealed | any (ignored) | any | The key or flag decides. If the policy does not allow TCP, a warning is logged. |
+| none in either place | any (ignored) | any | The key or flag decides. If the policy does not allow TCP, a warning is logged. |
 | sealed, not verified (no SO PIN) | unknown | unknown | Refused even with the key or flag. Supply the SO PIN to verify the policy. |
 | sealed and verified | false | any | The key or flag decides. If the policy does not allow TCP, a warning is logged. |
 | sealed and verified | true | true | The key or flag decides. |
 | sealed and verified | true | false | Refused even with the key or flag. The error names the policy fields. |
 
-`cmd/e2eprobe` takes no SO PIN, so it refuses on a sealed config directory;
-run it with an unsealed one. The refusal says so, and names
-`phone.tcp_transport_enabled`, `--enable-tcp` and the SO PIN inputs
-(`--so-pin-stdin`, `XKEY_SO_PIN`) of the commands that take one.
+`xkey device relay` takes the SO PIN from `--so-pin-stdin` or
+`XKEY_SO_PIN`; `cmd/e2eprobe` takes it from `XKEY_SO_PIN`. Without one, a
+sealed policy refuses, and the refusal names `phone.tcp_transport_enabled`,
+`--enable-tcp` and those inputs. The relay verifies the policy once at
+startup and its live attestation of each phone uses that verified policy.
 
-The gate also refuses an opt-in it cannot account for: one with no source or
-an unrecognized source, an unrecognized policy state, or a locked policy that
-was not verified.
+`pairing.TCPOptIn` is opaque: only `config.ResolveTCPTransport` issues one.
+The gate refuses a value it did not issue (the zero value or one built by
+hand), and an opt-in it cannot account for: an unrecognized source or
+policy state, or a locked policy that was not verified.
 
 `phone_allow_tcp_transport` never enables TCP by itself. Each enable writes
 one `phone_tcp_transport_enabled` audit event at security severity. The
@@ -214,8 +228,11 @@ audit logger must confirm its writes (`audit.ConfirmingLogger`, which
 an error, such as `audit.SlogLogger` behind a handler filtered above its
 level, is refused.
 
-SO provisioning (the setup wizard's `ApplySOProvisioning`) writes both
-fields, so an SO can provision a sealed denial with the lock set.
+SO provisioning (the setup wizard's `ApplySOProvisioning`, its enterprise
+policy step "Phone Transport") writes both fields, so an SO can provision a
+sealed denial with the lock set. It writes the policy and the seal only
+after the SO PIN was set or the existing SO PIN verified; with a rejected
+PIN both files are left unchanged and the result reports failure.
 
 The seal is written over the wizard's in-memory section and verified over
 the section read back from YAML. `config.PolicyCanonicalJSON` therefore

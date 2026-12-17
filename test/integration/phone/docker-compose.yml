@@ -38,8 +38,10 @@ services:
              go build -o /tmp/xkey ./cmd/xkey &&
              /tmp/xkey device relay --listen 0.0.0.0:8444 --enable-tcp"
     # TCP is opt-in (SPEC row phone-tcp-opt-in): without --enable-tcp the
-    # relay refuses and exits. A bare ":8444" binds loopback only, which the
-    # runner in its own container cannot reach, so the address is explicit.
+    # relay refuses and exits. The relay's default (127.0.0.1:8444) is
+    # loopback only, which the runner in its own container cannot reach, so
+    # the container address is explicit. (A bare ":8444" would listen on all
+    # interfaces, not loopback.)
     # The relay serves an already-paired device; this stack does not pair
     # one, so until the app pairs with it the relay exits "No paired
     # devices", as it does on main.
