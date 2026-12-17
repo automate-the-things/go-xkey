@@ -37,8 +37,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -47,9 +47,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	// The phone's CA side (ActivationKeyName, NewCredentialChallenge) is not
+	// exported by sdk/go/tpm2 at the pinned version, so it comes from pkg/tpm2.
 	xkmstpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
+	sdktpm2 "github.com/jeremyhahn/go-xkms/sdk/go/tpm2"
 )
 
 // This file proves the desktop half of IAK and IDevID enrollment against the
@@ -63,13 +66,30 @@ import (
 
 const tcgFixtureDir = "testdata/tcg-enrollment"
 
-// tcgEnrollmentMethods are the four enrollment requests, in the order the
-// phone sends them.
-var tcgEnrollmentMethods = []string{
-	pairingproto.MethodRemoteGetTCGCSRIDevID,
-	pairingproto.MethodRemoteActivateCredential,
-	pairingproto.MethodRemoteGetAttestationQuote,
-	pairingproto.MethodRemoteStoreEnrollmentCerts,
+// tcgFixtureMethods returns the enrollment methods the phone's fixtures are
+// named for, in the order the fixtures' README lists their request files
+// (the order the phone sends them), and checks that list against the
+// request files actually present.
+func tcgFixtureMethods(t *testing.T) []string {
+	t.Helper()
+	readme, err := os.ReadFile(filepath.Join(tcgFixtureDir, "README.md"))
+	require.NoError(t, err)
+	var methods []string
+	for _, m := range regexp.MustCompile("`(remote\\.[A-Za-z]+)\\.request\\.json`").FindAllSubmatch(readme, -1) {
+		methods = append(methods, string(m[1]))
+	}
+
+	entries, err := os.ReadDir(tcgFixtureDir)
+	require.NoError(t, err)
+	var fromFiles []string
+	for _, e := range entries {
+		if method, ok := strings.CutSuffix(e.Name(), ".request.json"); ok {
+			fromFiles = append(fromFiles, method)
+		}
+	}
+	require.NotEmpty(t, methods)
+	require.ElementsMatch(t, fromFiles, methods, "the README must list every request fixture")
+	return methods
 }
 
 // verifyTCGFixtureChecksums checks every file SHA256SUMS lists against its
@@ -255,8 +275,8 @@ func (p *tcgPhone) call(method string, params json.RawMessage) *pairingproto.Res
 
 // pairOverTCP pairs a desktop running handler with a phone over a real TCP
 // connection: the phone listens, the desktop dials with the pairing
-// TCPTransport, the two run the Noise XX handshake over it (desktop as
-// initiator), and the desktop's MessageRouter then serves the phone's
+// TCPTransport and runs the production pairingproto.PerformHandshake
+// (identity frame, then Noise XX as initiator) against the phone, and the desktop's MessageRouter then serves the phone's
 // requests with handler.
 func pairOverTCP(t *testing.T, handler RequestHandler) *tcgPhone {
 	t.Helper()
@@ -293,32 +313,43 @@ func pairOverTCP(t *testing.T, handler RequestHandler) *tcgPhone {
 	require.NoError(t, err)
 	phoneSession, err := bootstrap.NewNoiseSession(&bootstrap.NoiseSessionConfig{IsInitiator: false})
 	require.NoError(t, err)
-	require.NoError(t, desktop.InitHandshake())
 	require.NoError(t, phoneSession.InitHandshake())
 
 	phone := &tcgPhone{t: t, conn: acc.conn, session: phoneSession}
-	ctx := context.Background()
 
-	msg1, _, err := desktop.HandshakeMessage(nil)
-	require.NoError(t, err)
-	require.NoError(t, transport.Send(ctx, msg1))
+	// The desktop runs the production handshake, identity frame included,
+	// exactly as pkg/phone does over TCP. The phone answers the identity
+	// frame as a phone meeting this desktop for the first time (unknown,
+	// empty prologue), then completes Noise XX as the responder.
+	desktopKey := desktop.LocalStaticPublicKey()
+	handshakeDone := make(chan error, 1)
+	go func() {
+		handshakeDone <- pairingproto.PerformHandshake(context.Background(), &pairingproto.HandshakeConfig{
+			Transport:            transport,
+			Session:              desktop,
+			Logger:               testLogger(),
+			LocalStaticPublicKey: desktopKey,
+		})
+	}()
+
+	identity := phone.readFrame()
+	require.Len(t, identity, pairingproto.IdentityMsgSize, "the desktop must open with its identity frame")
+	require.Equal(t, byte(pairingproto.IdentityMsgVersion), identity[0])
+	require.Equal(t, desktopKey, identity[1:], "the identity frame must carry the desktop's static key")
+	phone.writeFrame([]byte{pairingproto.IdentityAckUnknown})
 
 	msg2, _, err := phoneSession.HandshakeMessage(phone.readFrame())
 	require.NoError(t, err)
 	phone.writeFrame(msg2)
 
-	got2, err := transport.Receive(ctx)
-	require.NoError(t, err)
-	msg3, complete, err := desktop.HandshakeMessage(got2)
-	require.NoError(t, err)
-	require.True(t, complete)
-	require.NoError(t, transport.Send(ctx, msg3))
-
-	_, complete, err = phoneSession.HandshakeMessage(phone.readFrame())
+	_, complete, err := phoneSession.HandshakeMessage(phone.readFrame())
 	require.NoError(t, err)
 	require.True(t, complete, "the phone must complete the Noise handshake")
+	require.NoError(t, <-handshakeDone, "the desktop's handshake must succeed")
 	require.Equal(t, desktop.RemoteStaticPublicKey(), phoneSession.LocalStaticPublicKey(),
 		"the desktop must have authenticated the phone's static key")
+	require.Equal(t, desktopKey, phoneSession.RemoteStaticPublicKey(),
+		"the phone must have authenticated the key the identity frame named")
 
 	router := NewMessageRouter(transport, desktop, handler, testLogger())
 	router.Start()
@@ -361,9 +392,22 @@ func publicKeyFromArea(t *testing.T, area []byte) crypto.PublicKey {
 }
 
 // verifyQuoteOverNonce checks a quote as the phone's CA does: a
-// TPM-generated quote carrying nonce, whose PCR digest is SHA-256 over the
+// TPM-generated quote carrying nonce, selecting exactly the requested bank
+// and PCRs, whose PCR digest is SHA-256 over the
 // reported PCR values in index order, signed by the IAK.
-func verifyQuoteOverNonce(quoted, signature []byte, iak crypto.PublicKey, nonce []byte, pcrValues map[int][]byte) error {
+func verifyQuoteOverNonce(quoted, signature []byte, iak crypto.PublicKey, nonce []byte, bank string, indices []int, pcrValues map[int][]byte) error {
+	bankAlg, ok := map[string]gotpm2.TPMAlgID{
+		"sha1":   gotpm2.TPMAlgSHA1,
+		"sha256": gotpm2.TPMAlgSHA256,
+		"sha384": gotpm2.TPMAlgSHA384,
+		"sha512": gotpm2.TPMAlgSHA512,
+	}[bank]
+	if !ok {
+		return fmt.Errorf("unknown PCR bank %q", bank)
+	}
+	want := append([]int(nil), indices...)
+	sort.Ints(want)
+
 	info, err := gotpm2.Unmarshal[gotpm2.TPMSAttest](quoted)
 	if err != nil {
 		return err
@@ -378,14 +422,38 @@ func verifyQuoteOverNonce(quoted, signature []byte, iak crypto.PublicKey, nonce 
 	if err != nil {
 		return err
 	}
-	indices := make([]int, 0, len(pcrValues))
-	for i := range pcrValues {
-		indices = append(indices, i)
+
+	// The TPM signed over exactly one selection: the requested bank and the
+	// requested PCRs, no more and no fewer.
+	selections := quoteInfo.PCRSelect.PCRSelections
+	if len(selections) != 1 {
+		return fmt.Errorf("quote selects %d PCR banks, want 1", len(selections))
 	}
-	sort.Ints(indices)
+	if selections[0].Hash != bankAlg {
+		return fmt.Errorf("quote selects bank %v, want %s", selections[0].Hash, bank)
+	}
+	var selected []int
+	for byteIndex, bits := range selections[0].PCRSelect {
+		for bit := 0; bit < 8; bit++ {
+			if bits&(1<<bit) != 0 {
+				selected = append(selected, byteIndex*8+bit)
+			}
+		}
+	}
+	if fmt.Sprint(selected) != fmt.Sprint(want) {
+		return fmt.Errorf("quote selects PCRs %v, want %v", selected, want)
+	}
+	if len(pcrValues) != len(want) {
+		return fmt.Errorf("%d PCR values reported, want %d", len(pcrValues), len(want))
+	}
+
 	digest := sha256.New()
-	for _, i := range indices {
-		digest.Write(pcrValues[i])
+	for _, i := range want {
+		value, ok := pcrValues[i]
+		if !ok {
+			return fmt.Errorf("PCR %d is selected but not reported", i)
+		}
+		digest.Write(value)
 	}
 	if !bytes.Equal(quoteInfo.PCRDigest.Buffer, digest.Sum(nil)) {
 		return errors.New("quote PCR digest does not match the PCR values")
@@ -404,6 +472,30 @@ func verifyQuoteOverNonce(quoted, signature []byte, iak crypto.PublicKey, nonce 
 	}
 }
 
+// assertDesktopWritesFixture asserts the desktop's result type reads every
+// field of a result fixture and, marshalled, writes the fixture back: the
+// same fields, the same encodings, and an omitted field still omitted.
+func assertDesktopWritesFixture(t *testing.T, fixture string, result interface{}) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(tcgFixtureDir, fixture))
+	require.NoError(t, err)
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	require.NoError(t, dec.Decode(result), "the desktop must know every field of the phone's %s", fixture)
+	written, err := json.Marshal(result)
+	require.NoError(t, err)
+	assert.JSONEq(t, string(data), string(written), "the desktop's result must marshal to the phone's %s", fixture)
+}
+
+// assertFixtureBytesEqual asserts a value the desktop marshalled equals a
+// fixture as JSON.
+func assertFixtureBytesEqual(t *testing.T, fixture string, written []byte) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(tcgFixtureDir, fixture))
+	require.NoError(t, err)
+	assert.JSONEq(t, string(data), string(written), "the desktop's result must marshal to the phone's %s", fixture)
+}
+
 // TestBridge_TCGEnrollmentInterop_OverTCPNoise drives the desktop's four
 // enrollment handlers exactly as xkey-android does: paired over TCP, through
 // the Noise session, with requests in the phone's message shapes, against a
@@ -413,6 +505,19 @@ func TestBridge_TCGEnrollmentInterop_OverTCPNoise(t *testing.T) {
 	if !noiseOutsideFIPS(t) {
 		return
 	}
+
+	// The methods sent are the ones the phone's fixtures are named for, and
+	// the desktop's method constants must be those names.
+	methods := tcgFixtureMethods(t)
+	require.Equal(t, []string{
+		pairingproto.MethodRemoteGetTCGCSRIDevID,
+		pairingproto.MethodRemoteActivateCredential,
+		pairingproto.MethodRemoteGetAttestationQuote,
+		pairingproto.MethodRemoteStoreEnrollmentCerts,
+	}, methods, "the desktop's enrollment methods must be the phone's")
+	getCSR, activate, getQuote, storeCerts := methods[0], methods[1], methods[2], methods[3]
+	request := func(method string) string { return method + ".request.json" }
+	result := func(method string) string { return method + ".result.json" }
 
 	// The phone's error codes are the desktop's.
 	var codes map[string]int
@@ -428,10 +533,24 @@ func TestBridge_TCGEnrollmentInterop_OverTCPNoise(t *testing.T) {
 	}, codes, "the desktop's JSON-RPC codes must be the phone's ErrorCodes")
 
 	// Every field the phone sends is one the desktop reads.
-	assertDesktopReadsPhoneRequest(t, "remote.getTCGCSRIDevID.request.json", &pairingproto.RemoteGetTCGCSRIDevIDParams{})
-	assertDesktopReadsPhoneRequest(t, "remote.activateCredential.request.json", &pairingproto.RemoteActivateCredentialParams{})
-	assertDesktopReadsPhoneRequest(t, "remote.getAttestationQuote.request.json", &pairingproto.RemoteGetAttestationQuoteParams{})
-	assertDesktopReadsPhoneRequest(t, "remote.storeEnrollmentCerts.request.json", &pairingproto.RemoteStoreEnrollmentCertsParams{})
+	assertDesktopReadsPhoneRequest(t, request(getCSR), &pairingproto.RemoteGetTCGCSRIDevIDParams{})
+	assertDesktopReadsPhoneRequest(t, request(activate), &pairingproto.RemoteActivateCredentialParams{})
+	assertDesktopReadsPhoneRequest(t, request(getQuote), &pairingproto.RemoteGetAttestationQuoteParams{})
+	assertDesktopReadsPhoneRequest(t, request(storeCerts), &pairingproto.RemoteStoreEnrollmentCertsParams{})
+
+	// Every result the phone reads, including the two variants a live
+	// simulator cannot produce here (a TPM with no EK certificate, and a
+	// store that did not happen), is exactly what the desktop's result types
+	// write.
+	assertDesktopWritesFixture(t, result(getCSR), &pairingproto.RemoteGetTCGCSRIDevIDResult{})
+	assertDesktopWritesFixture(t, getCSR+".result.without-ekCert.json", &pairingproto.RemoteGetTCGCSRIDevIDResult{})
+	assertDesktopWritesFixture(t, result(activate), &pairingproto.RemoteActivateCredentialResult{})
+	assertDesktopWritesFixture(t, result(getQuote), &pairingproto.RemoteGetAttestationQuoteResult{})
+	assertDesktopWritesFixture(t, result(storeCerts), &pairingproto.RemoteStoreEnrollmentCertsResult{})
+	assertDesktopWritesFixture(t, storeCerts+".result.not-stored.json", &pairingproto.RemoteStoreEnrollmentCertsResult{})
+	notStored, err := json.Marshal(&pairingproto.RemoteStoreEnrollmentCertsResult{Stored: false})
+	require.NoError(t, err)
+	assertFixtureBytesEqual(t, storeCerts+".result.not-stored.json", notStored)
 
 	tpm := enrollmentTPM(t)
 	bridge, err := NewBridge(&mockTransportClient{}, &BridgeConfig{Logger: testLogger(), TPM: tpm})
@@ -439,29 +558,38 @@ func TestBridge_TCGEnrollmentInterop_OverTCPNoise(t *testing.T) {
 	phone := pairOverTCP(t, bridge)
 
 	// 1. remote.getTCGCSRIDevID: the phone's CA receives the CSR, the EK
-	// certificate and both public areas.
-	resp := phone.call(pairingproto.MethodRemoteGetTCGCSRIDevID, phoneRequest(t, "remote.getTCGCSRIDevID.request.json", nil))
-	require.Nil(t, resp.Error, "a bridge with a TPM must answer remote.getTCGCSRIDevID")
-	assertFixtureShape(t, "remote.getTCGCSRIDevID.result.json", resp.Result)
+	// certificate and both public areas, and enrolls from what the signed
+	// CSR itself carries: the loose fields must be the CSR's own.
+	resp := phone.call(getCSR, phoneRequest(t, request(getCSR), nil))
+	require.Nil(t, resp.Error, "a bridge with a TPM must answer %s", getCSR)
+	assertFixtureShape(t, result(getCSR), resp.Result)
 	csrResult := decodeResult[pairingproto.RemoteGetTCGCSRIDevIDResult](t, resp)
-	ekCert, err := x509.ParseCertificate(csrResult.EKCert)
+	parsedCSR, err := sdktpm2.UnmarshalIDevIDCSR(csrResult.CSR)
+	require.NoError(t, err, "the CSR must parse as a TCG-CSR-IDEVID")
+	csr, err := sdktpm2.UnpackIDevIDCSR(parsedCSR)
+	require.NoError(t, err, "the CSR must unpack into its TCG fields")
+	require.Equal(t, csrResult.EKCert, csr.CsrContents.EkCert, "the EK certificate must be the one inside the CSR")
+	require.Equal(t, csrResult.IAKPublicKey, csr.CsrContents.AttestPub, "the IAK public area must be the one inside the CSR")
+	require.Equal(t, csrResult.IDevIDPublicKey, csr.CsrContents.SigningPub, "the IDevID public area must be the one inside the CSR")
+	ekCert, err := x509.ParseCertificate(csr.CsrContents.EkCert)
 	require.NoError(t, err, "the EK certificate must be DER the phone can parse")
-	iakPub := publicKeyFromArea(t, csrResult.IAKPublicKey)
-	idevidPub := publicKeyFromArea(t, csrResult.IDevIDPublicKey)
+	iakPub := publicKeyFromArea(t, csr.CsrContents.AttestPub)
+	idevidPub := publicKeyFromArea(t, csr.CsrContents.SigningPub)
 
 	// 2. remote.activateCredential: a fresh TPM2_MakeCredential challenge to
-	// the EK the certificate names, bound to the IAK's Name from the wire.
-	iakName, err := xkmstpm2.ActivationKeyName(csrResult.IAKPublicKey)
+	// the EK the CSR names, bound to the Name of the CSR's IAK.
+	iakName, err := xkmstpm2.ActivationKeyName(csr.CsrContents.AttestPub)
 	require.NoError(t, err)
 	challenge, secret, err := xkmstpm2.NewCredentialChallenge(ekCert.PublicKey, iakName)
 	require.NoError(t, err)
 	require.NotEmpty(t, secret)
-	resp = phone.call(pairingproto.MethodRemoteActivateCredential, phoneRequest(t, "remote.activateCredential.request.json", map[string]interface{}{
+	activateParams := phoneRequest(t, request(activate), map[string]interface{}{
 		"credentialBlob":  challenge.CredentialBlob,
 		"encryptedSecret": challenge.EncryptedSecret,
-	}))
+	})
+	resp = phone.call(activate, activateParams)
 	require.Nil(t, resp.Error, "the TPM holding the EK and IAK must answer the challenge")
-	assertFixtureShape(t, "remote.activateCredential.result.json", resp.Result)
+	assertFixtureShape(t, result(activate), resp.Result)
 	activated := decodeResult[pairingproto.RemoteActivateCredentialResult](t, resp)
 	assert.Equal(t, secret, activated.DecryptedSecret, "the recovered secret must be the challenge's secret")
 
@@ -469,24 +597,21 @@ func TestBridge_TCGEnrollmentInterop_OverTCPNoise(t *testing.T) {
 	nonce := make([]byte, 32)
 	_, err = rand.Read(nonce)
 	require.NoError(t, err)
-	resp = phone.call(pairingproto.MethodRemoteGetAttestationQuote, phoneRequest(t, "remote.getAttestationQuote.request.json", map[string]interface{}{
-		"nonce": nonce,
-	}))
+	quoteParams := phoneRequest(t, request(getQuote), map[string]interface{}{"nonce": nonce})
+	resp = phone.call(getQuote, quoteParams)
 	require.Nil(t, resp.Error, "a bridge with a TPM must produce a quote")
-	assertFixtureShape(t, "remote.getAttestationQuote.result.json", resp.Result)
+	assertFixtureShape(t, result(getQuote), resp.Result)
 	quote := decodeResult[pairingproto.RemoteGetAttestationQuoteResult](t, resp)
 	assert.Equal(t, nonce, quote.Nonce)
 	var quoteReq pairingproto.RemoteGetAttestationQuoteParams
-	require.NoError(t, json.Unmarshal(phoneRequest(t, "remote.getAttestationQuote.request.json", nil), &quoteReq))
-	require.Len(t, quote.PCRValues, len(quoteReq.PCRIndices), "every requested PCR must be reported")
-	for _, i := range quoteReq.PCRIndices {
-		assert.Contains(t, quote.PCRValues, i, "PCR %s must be reported", strconv.Itoa(i))
-	}
-	assert.NoError(t, verifyQuoteOverNonce(quote.Quoted, quote.Signature, iakPub, nonce, quote.PCRValues),
-		"the quote must verify over the fresh nonce with the IAK from the CSR")
+	require.NoError(t, json.Unmarshal(quoteParams, &quoteReq))
+	require.NotEmpty(t, quoteReq.PCRIndices)
+	assert.Equal(t, quoteReq.PCRBank, quote.PCRBank, "the quote must be over the requested bank")
+	assert.NoError(t, verifyQuoteOverNonce(quote.Quoted, quote.Signature, iakPub, nonce, quote.PCRBank, quoteReq.PCRIndices, quote.PCRValues),
+		"the quote must select the requested bank and PCRs and verify over the fresh nonce with the CSR's IAK")
 
 	// 4. remote.storeEnrollmentCerts: the phone's CA issues both certificates
-	// over the keys the TPM attested to, and the desktop stores them.
+	// over the keys the CSR attests to, and the desktop stores them.
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	caTemplate := &x509.Certificate{
@@ -505,13 +630,14 @@ func TestBridge_TCGEnrollmentInterop_OverTCPNoise(t *testing.T) {
 	iakDER := issueEnrollmentCert(t, "iak", iakPub, caCert, caKey)
 	idevidDER := issueEnrollmentCert(t, "idevid", idevidPub, caCert, caKey)
 
-	resp = phone.call(pairingproto.MethodRemoteStoreEnrollmentCerts, phoneRequest(t, "remote.storeEnrollmentCerts.request.json", map[string]interface{}{
+	storeParams := phoneRequest(t, request(storeCerts), map[string]interface{}{
 		"iakCert":    iakDER,
 		"idevidCert": idevidDER,
 		"chain":      [][]byte{caDER},
-	}))
+	})
+	resp = phone.call(storeCerts, storeParams)
 	require.Nil(t, resp.Error, "the desktop must store the CA's certificates")
-	assertFixtureShape(t, "remote.storeEnrollmentCerts.result.json", resp.Result)
+	assertFixtureShape(t, result(storeCerts), resp.Result)
 	stored := decodeResult[pairingproto.RemoteStoreEnrollmentCertsResult](t, resp)
 	assert.True(t, stored.Stored)
 	iakSum, idevidSum := sha256.Sum256(iakDER), sha256.Sum256(idevidDER)
@@ -530,10 +656,10 @@ func TestBridge_TCGEnrollmentInterop_OverTCPNoise(t *testing.T) {
 	// ATTESTATION_FAILED (ErrTPMUnavailable), so the phone can tell the two
 	// apart.
 	requests := map[string]json.RawMessage{
-		pairingproto.MethodRemoteGetTCGCSRIDevID:      phoneRequest(t, "remote.getTCGCSRIDevID.request.json", nil),
-		pairingproto.MethodRemoteActivateCredential:   phoneRequest(t, "remote.activateCredential.request.json", map[string]interface{}{"credentialBlob": challenge.CredentialBlob, "encryptedSecret": challenge.EncryptedSecret}),
-		pairingproto.MethodRemoteGetAttestationQuote:  phoneRequest(t, "remote.getAttestationQuote.request.json", map[string]interface{}{"nonce": nonce}),
-		pairingproto.MethodRemoteStoreEnrollmentCerts: phoneRequest(t, "remote.storeEnrollmentCerts.request.json", map[string]interface{}{"iakCert": iakDER, "idevidCert": idevidDER, "chain": [][]byte{caDER}}),
+		getCSR:     phoneRequest(t, request(getCSR), nil),
+		activate:   activateParams,
+		getQuote:   quoteParams,
+		storeCerts: storeParams,
 	}
 	for _, desktop := range []struct {
 		name string
@@ -546,7 +672,7 @@ func TestBridge_TCGEnrollmentInterop_OverTCPNoise(t *testing.T) {
 		noTPM, err := NewBridge(&mockTransportClient{}, desktop.cfg)
 		require.NoError(t, err)
 		noTPMPhone := pairOverTCP(t, noTPM)
-		for _, method := range tcgEnrollmentMethods {
+		for _, method := range methods {
 			resp := noTPMPhone.call(method, requests[method])
 			require.NotNil(t, resp.Error, "%s: %s must fail", desktop.name, method)
 			assert.Empty(t, resp.Result)
