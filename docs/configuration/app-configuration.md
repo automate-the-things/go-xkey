@@ -171,6 +171,7 @@ phone:
   server_address: ""
   server_protocol: ""
   relay_listen_address: "127.0.0.1:8444"  # xkey device relay binds this (host:port); --listen overrides
+  tcp_transport_enabled: false  # TCP pairing transport and xkey device relay; off by default, --enable-tcp also enables
   tpm_enrollment: false     # Offer TCG-CSR-IDEVID enrollment of this host's TPM over the phone bridge
   server_tls_enabled: false
   device_filter: ""
@@ -189,6 +190,12 @@ reach the published list; otherwise the list is fetched from
 (RFC 9111 §4.2). Revocation fails closed: an unreadable file, an unreachable
 URL or a stale list refuses the chain, and there is no setting that skips the
 check. `attestation_status_url` must be an absolute `http` or `https` URL.
+
+`tcp_transport_enabled` (env `XKEY_PHONE_TCP_TRANSPORT_ENABLED`) turns on the
+TCP pairing transport. While it is false, `xkey device relay` refuses before
+binding unless `--enable-tcp` is given. A sealed policy can forbid both
+(`phone_allow_tcp_transport` with `lock_phone_transport_policy`; see
+[phone/transport.md](../phone/transport.md#off-by-default)).
 
 ### xkmsd
 
