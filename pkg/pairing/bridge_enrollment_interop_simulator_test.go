@@ -125,19 +125,66 @@ func tcgFixtureMethods(t *testing.T) []string {
 
 // verifyTCGFixtureChecksums checks every file SHA256SUMS lists against its
 // recorded digest, and that no file in the directory is left unlisted.
+// tcgFixtureRepository is the repository the pinned fixtures are copied from.
+const tcgFixtureRepository = "automate-the-things/xkey-android"
+
+// tcgFixtureSource is the provenance SHA256SUMS records for the fixtures:
+// enough to fetch the exact files again.
+type tcgFixtureSource struct {
+	Repository string // owner/name
+	Revision   string // a full 40-hex commit ID
+	Path       string // the fixture directory within the repository
+}
+
+var tcgFullCommitID = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// parseTCGFixtureSource reads the one "# SOURCE <repository> <revision>
+// <path>" line of a SHA256SUMS manifest and checks each field: the
+// repository must be xkey-android's, the revision a full commit ID (a branch,
+// tag or short ID can move or become ambiguous), and the path a relative
+// directory inside the repository.
+func parseTCGFixtureSource(sums []byte) (tcgFixtureSource, error) {
+	var lines []string
+	for _, line := range strings.Split(string(sums), "\n") {
+		fields := strings.Fields(strings.TrimPrefix(line, "#"))
+		if strings.HasPrefix(line, "#") && len(fields) > 0 && fields[0] == "SOURCE" {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) != 1 {
+		return tcgFixtureSource{}, fmt.Errorf("want exactly one \"# SOURCE\" line, got %d", len(lines))
+	}
+	fields := strings.Fields(strings.TrimPrefix(lines[0], "#"))
+	if len(fields) != 4 {
+		return tcgFixtureSource{}, fmt.Errorf("source line %q: want \"# SOURCE <repository> <revision> <path>\"", lines[0])
+	}
+	src := tcgFixtureSource{Repository: fields[1], Revision: fields[2], Path: fields[3]}
+	if src.Repository != tcgFixtureRepository {
+		return tcgFixtureSource{}, fmt.Errorf("source repository is %q, want %q", src.Repository, tcgFixtureRepository)
+	}
+	if !tcgFullCommitID.MatchString(src.Revision) {
+		return tcgFixtureSource{}, fmt.Errorf("source revision %q is not a full 40-hex commit ID", src.Revision)
+	}
+	if clean := filepath.ToSlash(filepath.Clean(src.Path)); filepath.IsAbs(src.Path) || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+		return tcgFixtureSource{}, fmt.Errorf("source path %q is not a directory inside the repository", src.Path)
+	}
+	return src, nil
+}
+
 func verifyTCGFixtureChecksums(t *testing.T) {
 	t.Helper()
 
 	sums, err := os.ReadFile(filepath.Join(tcgFixtureDir, "SHA256SUMS"))
 	require.NoError(t, err)
 
+	_, err = parseTCGFixtureSource(sums)
+	require.NoError(t, err, "SHA256SUMS must name the xkey-android repository, commit and path the fixtures came from")
+
 	listed := map[string]bool{}
-	sawSource := false
 	scanner := bufio.NewScanner(bytes.NewReader(sums))
 	for scanner.Scan() {
 		line := scanner.Text()
 		if strings.HasPrefix(line, "#") {
-			sawSource = sawSource || strings.Contains(line, "SOURCE")
 			continue
 		}
 		if strings.TrimSpace(line) == "" {
@@ -152,7 +199,6 @@ func verifyTCGFixtureChecksums(t *testing.T) {
 		listed[name] = true
 	}
 	require.NoError(t, scanner.Err())
-	assert.True(t, sawSource, "SHA256SUMS must name the xkey-android commit the fixtures came from")
 
 	entries, err := os.ReadDir(tcgFixtureDir)
 	require.NoError(t, err)
@@ -161,6 +207,39 @@ func verifyTCGFixtureChecksums(t *testing.T) {
 			continue
 		}
 		assert.True(t, listed[e.Name()], "fixture %s has no checksum", e.Name())
+	}
+}
+
+// TestBridge_TCGEnrollmentInterop_FixtureSource holds SHA256SUMS to a
+// provenance line that reproduces the copy: a bare marker, a short or symbolic
+// revision, or a missing path must not pass.
+func TestBridge_TCGEnrollmentInterop_FixtureSource(t *testing.T) {
+	sums, err := os.ReadFile(filepath.Join(tcgFixtureDir, "SHA256SUMS"))
+	require.NoError(t, err)
+	src, err := parseTCGFixtureSource(sums)
+	require.NoError(t, err)
+	assert.Equal(t, tcgFixtureRepository, src.Repository)
+
+	const (
+		commit = "d988a73c8cf8c46ec332e48b9a4c3782b0e09a5d"
+		digest = "0000000000000000000000000000000000000000000000000000000000000000  README.md\n"
+	)
+	for name, manifest := range map[string]string{
+		"no source line":   digest,
+		"bare SOURCE":      "# SOURCE\n" + digest,
+		"SOURCE in prose":  "# the SOURCE is elsewhere\n" + digest,
+		"short revision":   "# SOURCE " + tcgFixtureRepository + " d988a73 app/src/test/resources/tcg-enrollment/\n" + digest,
+		"branch revision":  "# SOURCE " + tcgFixtureRepository + " main app/src/test/resources/tcg-enrollment/\n" + digest,
+		"upper-case hex":   "# SOURCE " + tcgFixtureRepository + " " + strings.ToUpper(commit) + " app/src/test/resources/tcg-enrollment/\n" + digest,
+		"no path":          "# SOURCE " + tcgFixtureRepository + " " + commit + "\n" + digest,
+		"absolute path":    "# SOURCE " + tcgFixtureRepository + " " + commit + " /etc/\n" + digest,
+		"escaping path":    "# SOURCE " + tcgFixtureRepository + " " + commit + " ../elsewhere/\n" + digest,
+		"other repository": "# SOURCE someone/else " + commit + " app/src/test/resources/tcg-enrollment/\n" + digest,
+		"extra field":      "# SOURCE " + tcgFixtureRepository + " " + commit + " app/ extra\n" + digest,
+		"two source lines": "# SOURCE " + tcgFixtureRepository + " " + commit + " app/\n# SOURCE " + tcgFixtureRepository + " " + commit + " app/\n" + digest,
+	} {
+		_, err := parseTCGFixtureSource([]byte(manifest))
+		assert.Error(t, err, "%s: the provenance check must refuse %q", name, manifest)
 	}
 }
 
