@@ -86,6 +86,7 @@ func newProbeEnv(t *testing.T) *probeEnv {
 	t.Setenv("XKEY_PROBE_STATIC_KEY", "")
 	t.Setenv("SUDO_USER", "")
 	t.Setenv("SUDO_UID", "")
+	t.Setenv(soPINEnvVar, "")
 
 	var buf bytes.Buffer
 	previous := probeAuditWriter
@@ -288,7 +289,7 @@ func TestPrepareProbe_SealLookupErrorRefuses(t *testing.T) {
 }
 
 // Review finding: the probe applies the enterprise policy the relay does.
-// It takes no SO PIN, so a sealed config directory refuses even the flag.
+// Without XKEY_SO_PIN, a sealed config directory refuses even the flag.
 func TestPrepareProbe_SealedPolicyRefused(t *testing.T) {
 	env := newProbeEnv(t)
 	hmacPath := xkeyconfig.PolicyHMACPath(env.xdg)
@@ -301,6 +302,82 @@ func TestPrepareProbe_SealedPolicyRefused(t *testing.T) {
 	assert.Equal(t, pairing.TCPPolicyUnverified, typed.Reason)
 	assert.Nil(t, key)
 	assert.Empty(t, env.events(t))
+}
+
+// sealPolicy saves cfg to path and seals its policy section in dir under
+// soPIN, as SO provisioning does.
+func sealPolicy(t *testing.T, cfg *xkeyconfig.Config, path, dir, soPIN string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	require.NoError(t, xkeyconfig.SaveToPath(cfg, path))
+	require.NoError(t, xkeyconfig.WritePolicyHMAC(&cfg.Policy, soPIN, xkeyconfig.PolicyHMACPath(dir)))
+}
+
+// Round 4 finding: the probe takes the SO PIN from XKEY_SO_PIN and verifies
+// a sealed policy with it, as the relay does with --so-pin-stdin: an
+// allowing seal enables, a locked denial refuses even the flag, and a
+// wrong PIN refuses. A seal in the xkey home governs as one in the XDG
+// directory does.
+func TestPrepareProbe_SOPINVerifiesSealedPolicy(t *testing.T) {
+	const soPIN = "135790"
+	policy := func(allow, lock bool) *xkeyconfig.Config {
+		cfg := xkeyconfig.DefaultConfig()
+		cfg.Phone.TCPTransportEnabled = true
+		cfg.Policy.PhoneAllowTCPTransport = allow
+		cfg.Policy.LockPhoneTransportPolicy = lock
+		return cfg
+	}
+	seal := func(t *testing.T, env *probeEnv, inHome bool, cfg *xkeyconfig.Config) {
+		if inHome {
+			sealPolicy(t, cfg, env.home.ConfigPath(), env.home.Root, soPIN)
+			return
+		}
+		env.writeHomeConfig(t, "phone:\n  tcp_transport_enabled: true\n")
+		sealPolicy(t, cfg, filepath.Join(env.xdg, "xkey.yaml"), env.xdg, soPIN)
+	}
+	for _, inHome := range []bool{false, true} {
+		where := map[bool]string{false: "xdg seal", true: "home seal"}[inHome]
+		t.Run(where+", allowing seal enables", func(t *testing.T) {
+			env := newProbeEnv(t)
+			seal(t, env, inHome, policy(true, true))
+			t.Setenv(soPINEnvVar, soPIN)
+
+			tr, key, what, err := prepareProbe(probeArgs{addr: "127.0.0.1:1", enableTCP: true}, warnOnlyLogger())
+			enabledProbe(t, env, tr, key, what, err)
+			details, ok := env.events(t)[0]["details"].(map[string]any)
+			require.True(t, ok)
+			assert.Equal(t, pairing.TCPPolicyStateSealedVerified, details["policy_state"])
+		})
+		t.Run(where+", locked denial refuses the flag", func(t *testing.T) {
+			env := newProbeEnv(t)
+			seal(t, env, inHome, policy(false, true))
+			t.Setenv(soPINEnvVar, soPIN)
+
+			tr, key, what, err := prepareProbe(probeArgs{addr: "127.0.0.1:1", enableTCP: true}, warnOnlyLogger())
+			typed := requireRefused(t, tr, key, what, err)
+			assert.Equal(t, pairing.TCPPolicyLocked, typed.Reason)
+			assert.Empty(t, env.events(t))
+		})
+		t.Run(where+", no PIN is unverified", func(t *testing.T) {
+			env := newProbeEnv(t)
+			seal(t, env, inHome, policy(true, true))
+
+			tr, key, what, err := prepareProbe(probeArgs{addr: "127.0.0.1:1", enableTCP: true}, warnOnlyLogger())
+			typed := requireRefused(t, tr, key, what, err)
+			assert.Equal(t, pairing.TCPPolicyUnverified, typed.Reason)
+		})
+		t.Run(where+", wrong PIN refuses", func(t *testing.T) {
+			env := newProbeEnv(t)
+			seal(t, env, inHome, policy(true, true))
+			t.Setenv(soPINEnvVar, "000000")
+
+			tr, key, _, err := prepareProbe(probeArgs{addr: "127.0.0.1:1", enableTCP: true}, warnOnlyLogger())
+			require.ErrorIs(t, err, xkeyconfig.ErrPolicyUnverifiable)
+			assert.Nil(t, tr)
+			assert.Nil(t, key)
+			assert.Empty(t, env.events(t))
+		})
+	}
 }
 
 // Review finding: a config that cannot be loaded refuses -- the flag does
