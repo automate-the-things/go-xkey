@@ -69,7 +69,7 @@ from other hosts.
 Examples:
   xkey device relay                          Serve the default paired device on 127.0.0.1:8444
   xkey device relay --device "John's Pixel"  Serve a specific paired device
-  xkey device relay --listen :9443           Serve on loopback, a custom port
+  xkey device relay --listen 127.0.0.1:9443  Serve on loopback, a custom port
   xkey device relay --listen 0.0.0.0:8444    Accept connections from the network
   xkey device relay --enable-tcp             Serve over TCP for this invocation
   xkey device relay --allow-sync             Also allow this session to export the password vault/OATH secrets`,

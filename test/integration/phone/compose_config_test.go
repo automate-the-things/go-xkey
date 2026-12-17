@@ -44,6 +44,7 @@ func TestDockerCompose_RelayOptsInOnAReachableAddress(t *testing.T) {
 	require.True(t, ok, "the relay service")
 	assert.Contains(t, relay.Command, "device relay")
 	assert.Contains(t, relay.Command, "--enable-tcp", "without the opt-in the relay refuses and exits")
-	assert.Contains(t, relay.Command, "--listen 0.0.0.0:8444", "a bare :8444 binds loopback only")
+	assert.Contains(t, relay.Command, "--listen 0.0.0.0:8444",
+		"the default 127.0.0.1:8444 is loopback only; the container address is explicit")
 	assert.NotContains(t, relay.Command, "devices.yaml", "no fake paired device")
 }
