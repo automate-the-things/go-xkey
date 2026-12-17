@@ -33,6 +33,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"flag"
 	"fmt"
 	"hash"
 	"io"
@@ -41,6 +42,7 @@ import (
 	"os"
 	"time"
 
+	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
@@ -91,6 +93,33 @@ const probeShutdownTimeout = 5 * time.Second
 // not going to.
 const probeCallTimeout = 30 * time.Second
 
+// probeArgs is the probe's parsed command line: [--enable-tcp] [address].
+type probeArgs struct {
+	addr       string
+	tcpEnabled bool
+}
+
+// parseProbeArgs parses args (os.Args[1:]). keyEnabled is the config key
+// phone.tcp_transport_enabled; --enable-tcp enables TCP for this run too.
+// Neither leaves tcpEnabled false, and the transport constructor refuses.
+func parseProbeArgs(args []string, keyEnabled bool) (probeArgs, error) {
+	fs := flag.NewFlagSet("e2eprobe", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	enableTCP := fs.Bool("enable-tcp", false, "enable the TCP pairing transport (off by default; config key "+pairing.TCPTransportConfigKey+")")
+	if err := fs.Parse(args); err != nil {
+		return probeArgs{}, err
+	}
+	if fs.NArg() > 1 {
+		return probeArgs{}, &MessageError{Msg: "usage: e2eprobe [--enable-tcp] [address]"}
+	}
+	out := probeArgs{addr: "localhost:8444"}
+	if fs.NArg() == 1 {
+		out.addr = fs.Arg(0)
+	}
+	out.tcpEnabled = *enableTCP || keyEnabled
+	return out, nil
+}
+
 // probeExit carries a non-zero status out of the teardown defer. Registered
 // first below so it runs LAST, after teardown has had its say.
 var probeExit int
@@ -110,10 +139,18 @@ func main() {
 		}
 	}()
 
-	addr := "localhost:8444"
-	if len(os.Args) > 1 {
-		addr = os.Args[1]
+	// TCP is opt-in (SPEC row phone-tcp-opt-in): the config key
+	// phone.tcp_transport_enabled or --enable-tcp. Without either the
+	// transport constructor below refuses before anything is dialled.
+	keyEnabled := false
+	if cfg, cfgErr := xkeyconfig.Load(); cfgErr == nil {
+		keyEnabled = cfg.Phone.TCPTransportEnabled
+	} else {
+		fmt.Fprintln(os.Stderr, "WARN xkey config not loaded, "+pairing.TCPTransportConfigKey+" reads as false:", cfgErr)
 	}
+	args, err := parseProbeArgs(os.Args[1:], keyEnabled)
+	fatalIf(err, "arguments")
+	addr := args.addr
 
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
@@ -131,6 +168,7 @@ func main() {
 
 	tr, err := pairing.NewTCPTransport(&pairing.TCPTransportConfig{
 		Address: addr, ConnectTimeout: 10 * time.Second, OperationTimeout: 30 * time.Second,
+		TCPEnabled: args.tcpEnabled,
 	})
 	fatalIf(err, "create transport")
 	fatalIf(tr.Connect(ctx), "tcp connect to "+addr)
