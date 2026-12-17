@@ -33,14 +33,32 @@ services:
         softhsm-pin: ../../../../scripts
       secrets:
         - apt_proxy
+    # The relay serves an already-paired device: with no devices.yaml it
+    # exits "No paired devices" and never turns healthy. Before it starts,
+    # the command seeds one test identity in an isolated XKEY_HOME, the same
+    # record the subprocess relay test uses (TestDevice_Relay_StartStop):
+    # random Noise keys, the local one in the legacy plaintext form the relay
+    # accepts with a warning when no barrier is initialized.
+    environment:
+      XKEY_HOME: /tmp/xkey-home
     command: >
-      sh -c "cd /workspace/xkey &&
+      sh -c "set -e && cd /workspace/xkey &&
              go build -o /tmp/xkey ./cmd/xkey &&
-             /tmp/xkey device relay --listen :8444 --enable-tcp"
+             mkdir -p -m 700 $$XKEY_HOME &&
+             peer=$$(head -c 32 /dev/urandom | base64) &&
+             local=$$(head -c 32 /dev/urandom | base64) &&
+             { echo 'devices:' &&
+               echo '  - name: Pixel' &&
+               echo '    address: \"11:22:33:44:55:66\"' &&
+               echo '    noise_public_key:' $$peer &&
+               echo '    local_noise_private_key:' $$local ; } > $$XKEY_HOME/devices.yaml &&
+             chmod 600 $$XKEY_HOME/devices.yaml &&
+             /tmp/xkey device relay --listen 0.0.0.0:8444 --enable-tcp"
     # TCP is opt-in (SPEC row phone-tcp-opt-in): without --enable-tcp the
-    # relay refuses and exits. Healthy only once the relay is listening, so
-    # the runner never starts against a relay that refused or is still
-    # building.
+    # relay refuses and exits. A bare ":8444" binds loopback only, which the
+    # runner in its own container cannot reach, so the address is explicit.
+    # Healthy only once the relay is listening, so the runner never starts
+    # against a relay that refused or is still building.
     healthcheck:
       test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8444"]
       interval: 5s
