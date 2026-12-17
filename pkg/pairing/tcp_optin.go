@@ -16,6 +16,7 @@ package pairing
 import (
 	"errors"
 	"fmt"
+	"reflect"
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
 )
@@ -86,6 +87,11 @@ const (
 	// unrecognized source or policy state, or a lock reported outside a
 	// sealed, verified policy); Cause says which.
 	TCPOptInInvalid
+	// TCPIdentityMismatch: the process runs as a different account from
+	// the one that owns the config and the store it would use (sudo), so
+	// whose policy applies is not this process's to decide; Cause says
+	// which account or path.
+	TCPIdentityMismatch
 )
 
 // The xkey CLI's SO PIN inputs, named in the unverified-policy refusal.
@@ -127,6 +133,10 @@ func (e *TCPTransportDisabledError) Error() string {
 	case TCPAuditFailed:
 		return fmt.Sprintf("%v: the enable by the config key %s or the flag %s could not be audited: %v",
 			ErrTCPTransportDisabled, TCPTransportConfigKey, TCPTransportFlag, e.Cause)
+	case TCPIdentityMismatch:
+		return fmt.Sprintf("%v: %v; neither the config key %s nor the flag %s enables TCP for another account's config or store: "+
+			"run the command as the account that owns them, without sudo",
+			ErrTCPTransportDisabled, e.Cause, TCPTransportConfigKey, TCPTransportFlag)
 	case TCPOptInInvalid:
 		return fmt.Sprintf("%v: the opt-in is not a resolved enable (%v); enable it with the config key %s: true or the flag %s",
 			ErrTCPTransportDisabled, e.Cause, TCPTransportConfigKey, TCPTransportFlag)
@@ -180,7 +190,7 @@ func EnableTCPTransport(o *TCPOptIn) error {
 	if err := checkTCPOptIn(o); err != nil {
 		return err
 	}
-	if o.Audit == nil {
+	if isNilLogger(o.Audit) {
 		return &TCPTransportDisabledError{Reason: TCPAuditFailed, Cause: errors.New("no audit logger")}
 	}
 	sink, ok := o.Audit.(audit.ConfirmingLogger)
@@ -198,6 +208,22 @@ func EnableTCPTransport(o *TCPOptIn) error {
 		return &TCPTransportDisabledError{Reason: TCPAuditFailed, Cause: err}
 	}
 	return nil
+}
+
+// isNilLogger reports whether l is nil or an interface holding a nil
+// pointer (a typed nil such as (*audit.WriterLogger)(nil)), which would
+// panic on its first write rather than return the refusal.
+func isNilLogger(l audit.Logger) bool {
+	if l == nil {
+		return true
+	}
+	v := reflect.ValueOf(l)
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Interface, reflect.Chan:
+		return v.IsNil()
+	default:
+		return false
+	}
 }
 
 // checkTCPOptIn enforces, for a direct Go caller as much as for the

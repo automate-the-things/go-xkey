@@ -4766,6 +4766,8 @@ export namespace services {
 	    force_extension_pairing: boolean;
 	    force_extension_audit: boolean;
 	    allow_configure_extension: boolean;
+	    phone_allow_tcp_transport: boolean;
+	    lock_phone_transport_policy: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new SetupChoices(source);
@@ -4815,6 +4817,8 @@ export namespace services {
 	        this.force_extension_pairing = source["force_extension_pairing"];
 	        this.force_extension_audit = source["force_extension_audit"];
 	        this.allow_configure_extension = source["allow_configure_extension"];
+	        this.phone_allow_tcp_transport = source["phone_allow_tcp_transport"];
+	        this.lock_phone_transport_policy = source["lock_phone_transport_policy"];
 	    }
 	}
 	export class SetupResult {
