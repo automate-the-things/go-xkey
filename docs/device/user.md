@@ -30,10 +30,12 @@ network segment), `xkey device relay` serves that same paired device's
 session over TCP instead:
 
 ```
-xkey device relay
-xkey device relay --device "Pixel-8"
+xkey device relay --enable-tcp
+xkey device relay --enable-tcp --device "Pixel-8"
 ```
 
+TCP is off by default: `--enable-tcp` turns it on for one run, and
+`phone.tcp_transport_enabled: true` in the config turns it on for every run.
 It binds loopback only by default; see
 [phone-hsm/user.md](../phone-hsm/user.md#when-the-phone-is-not-on-the-same-bus)
 for reaching it from the network and the rest of its flags.

@@ -175,6 +175,57 @@ func TestVolume_Exists(t *testing.T) {
 	})
 }
 
+// Lookup returns (false, nil) only for a confirmed missing container; a
+// lookup that fails for any other reason is an error, never "no volume".
+func TestVolume_Lookup(t *testing.T) {
+	symlink := func(t *testing.T, target, link string) {
+		t.Helper()
+		if err := os.Symlink(target, link); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+	}
+
+	t.Run("missing", func(t *testing.T) {
+		vol := NewVolumeWithPaths(filepath.Join(t.TempDir(), "xkey.luks"), "/tmp/mount")
+		exists, err := vol.Lookup()
+		require.NoError(t, err)
+		assert.False(t, exists)
+	})
+
+	t.Run("present", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "xkey.luks")
+		require.NoError(t, os.WriteFile(path, nil, 0o600))
+		exists, err := NewVolumeWithPaths(path, "/tmp/mount").Lookup()
+		require.NoError(t, err)
+		assert.True(t, exists)
+	})
+
+	t.Run("symlink loop", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "xkey.luks")
+		symlink(t, path, path)
+		vol := NewVolumeWithPaths(path, "/tmp/mount")
+		exists, err := vol.Lookup()
+		require.ErrorIs(t, err, ErrVolumeLookupFailed)
+		assert.False(t, exists)
+		assert.False(t, vol.Exists(), "Exists reports the failed lookup as absent")
+	})
+
+	t.Run("dangling symlink", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "xkey.luks")
+		symlink(t, filepath.Join(dir, "gone"), path)
+		_, err := NewVolumeWithPaths(path, "/tmp/mount").Lookup()
+		require.ErrorIs(t, err, ErrVolumeLookupFailed)
+	})
+
+	t.Run("parent not a directory", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "file")
+		require.NoError(t, os.WriteFile(file, nil, 0o600))
+		_, err := NewVolumeWithPaths(filepath.Join(file, "xkey.luks"), "/tmp/mount").Lookup()
+		require.ErrorIs(t, err, ErrVolumeLookupFailed)
+	})
+}
+
 func TestVolume_StateChecks(t *testing.T) {
 	vol := &Volume{
 		LUKSPath:   "/nonexistent.luks",

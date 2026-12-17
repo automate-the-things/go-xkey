@@ -692,6 +692,33 @@ func TestLoadFromHome_NoConfigFiles_EnvironmentStillApplies(t *testing.T) {
 	assert.ErrorIs(t, err, ErrConfigInvalid)
 }
 
+// LoadFromHomeGuarded consults its guard only when the home's config.yaml
+// is missing, before the system configuration, and a guard error refuses
+// the load instead of falling back.
+func TestLoadFromHomeGuarded_GuardPrecedesSystemFallback(t *testing.T) {
+	t.Setenv("XKEY_PHONE_TCP_TRANSPORT_ENABLED", "")
+	errChanged := errors.New("home changed")
+
+	t.Run("home config present", func(t *testing.T) {
+		home := &xhome.Home{Root: t.TempDir()}
+		require.NoError(t, os.WriteFile(home.ConfigPath(), []byte("phone:\n  tcp_transport_enabled: true\n"), 0o600))
+		calls := 0
+		cfg, err := LoadFromHomeGuarded(home, func() error { calls++; return errChanged })
+		require.NoError(t, err)
+		assert.True(t, cfg.Phone.TCPTransportEnabled)
+		assert.Zero(t, calls, "the guard is for the fallback only")
+	})
+
+	t.Run("home config missing", func(t *testing.T) {
+		home := &xhome.Home{Root: t.TempDir()}
+		calls := 0
+		cfg, err := LoadFromHomeGuarded(home, func() error { calls++; return errChanged })
+		require.ErrorIs(t, err, errChanged)
+		assert.Nil(t, cfg)
+		assert.Equal(t, 1, calls)
+	})
+}
+
 // TestLoad_UserConfigExists verifies that Load() reads the user config file
 // from ConfigPath() when it exists.
 func TestLoad_UserConfigExists(t *testing.T) {

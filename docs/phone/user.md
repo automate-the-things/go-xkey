@@ -51,8 +51,12 @@ private key) sealed behind your barrier when one is set up, the same way
 ## 4. No line of sight to your phone's BLE? Use the TCP relay
 
 ```
-xkey device relay
+xkey device relay --enable-tcp
 ```
+
+TCP is off by default: `--enable-tcp` turns it on for this run, and
+`phone.tcp_transport_enabled: true` in the config turns it on for every run
+([transport.md](transport.md#off-by-default)).
 
 Serves an **already-paired** phone's session over plain TCP instead of BLE
 — useful when the phone and desktop are not in Bluetooth range of each

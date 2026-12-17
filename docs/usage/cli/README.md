@@ -190,7 +190,7 @@ refused), and the PEM-format CSR export is a subcommand of `csr` --
 
 ```bash
 xkey device pair --device "John's Pixel"
-xkey device relay               # serve the paired phone on 127.0.0.1:8444
+xkey device relay --enable-tcp  # serve the paired phone on 127.0.0.1:8444 (TCP is opt-in)
 xkey device list
 ```
 
