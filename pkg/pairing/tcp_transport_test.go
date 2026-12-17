@@ -164,7 +164,15 @@ func TestDefaultTCPTransportConfig(t *testing.T) {
 func TestNewTCPTransport_NilConfig(t *testing.T) {
 	t.Parallel()
 
-	transport, err := NewTCPTransport(nil)
+	// A nil config is the default config, and the default refuses: the
+	// TCP transport is opt-in (SPEC row phone-tcp-opt-in).
+	refused, err := NewTCPTransport(nil)
+	require.ErrorIs(t, err, ErrTCPTransportDisabled)
+	require.Nil(t, refused)
+
+	cfg := DefaultTCPTransportConfig()
+	cfg.TCPEnabled = true
+	transport, err := NewTCPTransport(cfg)
 
 	require.NoError(t, err)
 	require.NotNil(t, transport)
@@ -181,7 +189,8 @@ func TestNewTCPTransport_EmptyAddress(t *testing.T) {
 	t.Parallel()
 
 	transport, err := NewTCPTransport(&TCPTransportConfig{
-		Address: "",
+		TCPEnabled: true,
+		Address:    "",
 	})
 
 	require.NoError(t, err)
@@ -200,6 +209,7 @@ func TestNewTCPTransport_CustomConfig(t *testing.T) {
 		ConnectTimeout:   5 * time.Second,
 		OperationTimeout: 30 * time.Second,
 		Logger:           customLogger,
+		TCPEnabled:       true,
 	}
 
 	transport, err := NewTCPTransport(cfg)
@@ -217,6 +227,7 @@ func TestNewTCPTransport_ZeroTimeoutsUseDefaults(t *testing.T) {
 	t.Parallel()
 
 	transport, err := NewTCPTransport(&TCPTransportConfig{
+		TCPEnabled:       true,
 		Address:          "127.0.0.1:1234",
 		ConnectTimeout:   0,
 		OperationTimeout: 0,
@@ -234,8 +245,9 @@ func TestNewTCPTransport_NilLoggerUsesDefault(t *testing.T) {
 	t.Parallel()
 
 	transport, err := NewTCPTransport(&TCPTransportConfig{
-		Address: "127.0.0.1:1234",
-		Logger:  nil,
+		TCPEnabled: true,
+		Address:    "127.0.0.1:1234",
+		Logger:     nil,
 	})
 
 	require.NoError(t, err)
@@ -257,7 +269,8 @@ func TestTCPTransport_Connect(t *testing.T) {
 	t.Cleanup(cleanup)
 
 	transport, err := NewTCPTransport(&TCPTransportConfig{
-		Address: addr,
+		TCPEnabled: true,
+		Address:    addr,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { transport.Close() })
@@ -275,7 +288,8 @@ func TestTCPTransport_ConnectAlreadyConnected(t *testing.T) {
 	t.Cleanup(cleanup)
 
 	transport, err := NewTCPTransport(&TCPTransportConfig{
-		Address: addr,
+		TCPEnabled: true,
+		Address:    addr,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { transport.Close() })
@@ -294,7 +308,8 @@ func TestTCPTransport_ConnectClosed(t *testing.T) {
 	t.Parallel()
 
 	transport, err := NewTCPTransport(&TCPTransportConfig{
-		Address: "127.0.0.1:0",
+		TCPEnabled: true,
+		Address:    "127.0.0.1:0",
 	})
 	require.NoError(t, err)
 
@@ -318,6 +333,7 @@ func TestTCPTransport_ConnectFailure(t *testing.T) {
 	listener.Close()
 
 	transport, err := NewTCPTransport(&TCPTransportConfig{
+		TCPEnabled:     true,
 		Address:        closedAddr,
 		ConnectTimeout: 1 * time.Second,
 	})
@@ -339,6 +355,7 @@ func TestTCPTransport_ConnectCancelledContext(t *testing.T) {
 	t.Cleanup(cleanup)
 
 	transport, err := NewTCPTransport(&TCPTransportConfig{
+		TCPEnabled:     true,
 		Address:        addr,
 		ConnectTimeout: 30 * time.Second,
 	})
@@ -360,7 +377,8 @@ func TestTCPTransport_Disconnect(t *testing.T) {
 	t.Cleanup(cleanup)
 
 	transport, err := NewTCPTransport(&TCPTransportConfig{
-		Address: addr,
+		TCPEnabled: true,
+		Address:    addr,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { transport.Close() })
@@ -378,7 +396,8 @@ func TestTCPTransport_DisconnectNotConnected(t *testing.T) {
 	t.Parallel()
 
 	transport, err := NewTCPTransport(&TCPTransportConfig{
-		Address: "127.0.0.1:0",
+		TCPEnabled: true,
+		Address:    "127.0.0.1:0",
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { transport.Close() })
@@ -395,7 +414,8 @@ func TestTCPTransport_DisconnectThenReconnect(t *testing.T) {
 	t.Cleanup(cleanup)
 
 	transport, err := NewTCPTransport(&TCPTransportConfig{
-		Address: addr,
+		TCPEnabled: true,
+		Address:    addr,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { transport.Close() })
@@ -420,7 +440,8 @@ func TestTCPTransport_Close(t *testing.T) {
 	t.Cleanup(cleanup)
 
 	transport, err := NewTCPTransport(&TCPTransportConfig{
-		Address: addr,
+		TCPEnabled: true,
+		Address:    addr,
 	})
 	require.NoError(t, err)
 
@@ -440,7 +461,8 @@ func TestTCPTransport_CloseIdempotent(t *testing.T) {
 	t.Cleanup(cleanup)
 
 	transport, err := NewTCPTransport(&TCPTransportConfig{
-		Address: addr,
+		TCPEnabled: true,
+		Address:    addr,
 	})
 	require.NoError(t, err)
 
@@ -459,7 +481,8 @@ func TestTCPTransport_CloseWithoutConnect(t *testing.T) {
 	t.Parallel()
 
 	transport, err := NewTCPTransport(&TCPTransportConfig{
-		Address: "127.0.0.1:0",
+		TCPEnabled: true,
+		Address:    "127.0.0.1:0",
 	})
 	require.NoError(t, err)
 
@@ -474,7 +497,8 @@ func TestTCPTransport_IsConnected(t *testing.T) {
 	t.Cleanup(cleanup)
 
 	transport, err := NewTCPTransport(&TCPTransportConfig{
-		Address: addr,
+		TCPEnabled: true,
+		Address:    addr,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { transport.Close() })
@@ -508,7 +532,8 @@ func TestTCPTransport_SendReceive(t *testing.T) {
 	t.Cleanup(cleanup)
 
 	transport, err := NewTCPTransport(&TCPTransportConfig{
-		Address: addr,
+		TCPEnabled: true,
+		Address:    addr,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { transport.Close() })
@@ -532,7 +557,8 @@ func TestTCPTransport_SendReceiveEmptyMessage(t *testing.T) {
 	t.Cleanup(cleanup)
 
 	transport, err := NewTCPTransport(&TCPTransportConfig{
-		Address: addr,
+		TCPEnabled: true,
+		Address:    addr,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { transport.Close() })
@@ -556,7 +582,8 @@ func TestTCPTransport_SendLargeMessage(t *testing.T) {
 	t.Cleanup(cleanup)
 
 	transport, err := NewTCPTransport(&TCPTransportConfig{
-		Address: addr,
+		TCPEnabled: true,
+		Address:    addr,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { transport.Close() })
@@ -585,7 +612,8 @@ func TestTCPTransport_SendTooLarge(t *testing.T) {
 	t.Cleanup(cleanup)
 
 	transport, err := NewTCPTransport(&TCPTransportConfig{
-		Address: addr,
+		TCPEnabled: true,
+		Address:    addr,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { transport.Close() })
@@ -606,7 +634,8 @@ func TestTCPTransport_SendNotConnected(t *testing.T) {
 	t.Parallel()
 
 	transport, err := NewTCPTransport(&TCPTransportConfig{
-		Address: "127.0.0.1:0",
+		TCPEnabled: true,
+		Address:    "127.0.0.1:0",
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { transport.Close() })
@@ -620,7 +649,8 @@ func TestTCPTransport_SendClosed(t *testing.T) {
 	t.Parallel()
 
 	transport, err := NewTCPTransport(&TCPTransportConfig{
-		Address: "127.0.0.1:0",
+		TCPEnabled: true,
+		Address:    "127.0.0.1:0",
 	})
 	require.NoError(t, err)
 	require.NoError(t, transport.Close())
@@ -636,7 +666,8 @@ func TestTCPTransport_SendNilConn(t *testing.T) {
 	// Simulate the race condition where connected is true but conn is nil.
 	// This exercises the conn == nil guard in Send.
 	transport, err := NewTCPTransport(&TCPTransportConfig{
-		Address: "127.0.0.1:0",
+		TCPEnabled: true,
+		Address:    "127.0.0.1:0",
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { transport.Close() })
@@ -655,7 +686,8 @@ func TestTCPTransport_ReceiveNilConn(t *testing.T) {
 	// Simulate the race condition where connected is true but conn is nil.
 	// This exercises the conn == nil guard in Receive.
 	transport, err := NewTCPTransport(&TCPTransportConfig{
-		Address: "127.0.0.1:0",
+		TCPEnabled: true,
+		Address:    "127.0.0.1:0",
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { transport.Close() })
@@ -673,7 +705,8 @@ func TestTCPTransport_ReceiveNotConnected(t *testing.T) {
 	t.Parallel()
 
 	transport, err := NewTCPTransport(&TCPTransportConfig{
-		Address: "127.0.0.1:0",
+		TCPEnabled: true,
+		Address:    "127.0.0.1:0",
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { transport.Close() })
@@ -688,7 +721,8 @@ func TestTCPTransport_ReceiveClosed(t *testing.T) {
 	t.Parallel()
 
 	transport, err := NewTCPTransport(&TCPTransportConfig{
-		Address: "127.0.0.1:0",
+		TCPEnabled: true,
+		Address:    "127.0.0.1:0",
 	})
 	require.NoError(t, err)
 	require.NoError(t, transport.Close())
@@ -718,6 +752,7 @@ func TestTCPTransport_ReceivePeerDisconnect(t *testing.T) {
 	t.Cleanup(func() { listener.Close() })
 
 	transport, err := NewTCPTransport(&TCPTransportConfig{
+		TCPEnabled:       true,
 		Address:          addr,
 		OperationTimeout: 5 * time.Second,
 	})
@@ -741,6 +776,7 @@ func TestTCPTransport_ReceiveTimeout(t *testing.T) {
 	t.Cleanup(cleanup)
 
 	transport, err := NewTCPTransport(&TCPTransportConfig{
+		TCPEnabled:       true,
 		Address:          addr,
 		OperationTimeout: 50 * time.Millisecond,
 	})
@@ -780,6 +816,7 @@ func TestTCPTransport_SendWriteToClosedConn(t *testing.T) {
 	t.Cleanup(func() { listener.Close() })
 
 	transport, err := NewTCPTransport(&TCPTransportConfig{
+		TCPEnabled:       true,
 		Address:          addr,
 		OperationTimeout: 2 * time.Second,
 	})
@@ -817,7 +854,8 @@ func TestTCPTransport_SendAndReceive(t *testing.T) {
 	t.Cleanup(cleanup)
 
 	transport, err := NewTCPTransport(&TCPTransportConfig{
-		Address: addr,
+		TCPEnabled: true,
+		Address:    addr,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { transport.Close() })
@@ -835,7 +873,8 @@ func TestTCPTransport_SendAndReceiveNotConnected(t *testing.T) {
 	t.Parallel()
 
 	transport, err := NewTCPTransport(&TCPTransportConfig{
-		Address: "127.0.0.1:0",
+		TCPEnabled: true,
+		Address:    "127.0.0.1:0",
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { transport.Close() })
@@ -853,7 +892,8 @@ func TestTCPTransport_SendAndReceiveTooLarge(t *testing.T) {
 	t.Cleanup(cleanup)
 
 	transport, err := NewTCPTransport(&TCPTransportConfig{
-		Address: addr,
+		TCPEnabled: true,
+		Address:    addr,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { transport.Close() })
@@ -874,7 +914,8 @@ func TestTCPTransport_MultipleRoundTrips(t *testing.T) {
 	t.Cleanup(cleanup)
 
 	transport, err := NewTCPTransport(&TCPTransportConfig{
-		Address: addr,
+		TCPEnabled: true,
+		Address:    addr,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { transport.Close() })
@@ -926,6 +967,7 @@ func TestTCPTransport_SendAfterPeerDisconnect(t *testing.T) {
 	t.Cleanup(func() { listener.Close() })
 
 	transport, err := NewTCPTransport(&TCPTransportConfig{
+		TCPEnabled:       true,
 		Address:          addr,
 		OperationTimeout: 2 * time.Second,
 	})
@@ -959,6 +1001,7 @@ func TestTCPTransport_ResolveDeadlineWithContextDeadline(t *testing.T) {
 	t.Cleanup(cleanup)
 
 	transport, err := NewTCPTransport(&TCPTransportConfig{
+		TCPEnabled:       true,
 		Address:          addr,
 		OperationTimeout: 30 * time.Second,
 	})
@@ -988,6 +1031,7 @@ func TestTCPTransport_SendAndReceiveWithContextDeadline(t *testing.T) {
 	t.Cleanup(cleanup)
 
 	transport, err := NewTCPTransport(&TCPTransportConfig{
+		TCPEnabled:       true,
 		Address:          addr,
 		OperationTimeout: 30 * time.Second,
 	})
@@ -1014,7 +1058,7 @@ func TestTCPTransport_SendAndReceiveWithContextDeadline(t *testing.T) {
 func TestTCPTransport_ImplementsTransport(t *testing.T) {
 	t.Parallel()
 
-	transport, err := NewTCPTransport(nil)
+	transport, err := NewTCPTransport(&TCPTransportConfig{TCPEnabled: true})
 	require.NoError(t, err)
 	t.Cleanup(func() { transport.Close() })
 
@@ -1057,7 +1101,8 @@ func BenchmarkTCPTransport_SendReceive(b *testing.B) {
 	defer cleanup()
 
 	transport, err := NewTCPTransport(&TCPTransportConfig{
-		Address: addr,
+		TCPEnabled: true,
+		Address:    addr,
 	})
 	if err != nil {
 		b.Fatal(err)
@@ -1085,7 +1130,8 @@ func BenchmarkTCPTransport_SendReceiveLarge(b *testing.B) {
 	defer cleanup()
 
 	transport, err := NewTCPTransport(&TCPTransportConfig{
-		Address: addr,
+		TCPEnabled: true,
+		Address:    addr,
 	})
 	if err != nil {
 		b.Fatal(err)
@@ -1140,6 +1186,7 @@ func TestTCPTransport_ClassifyReadError_GenericError(t *testing.T) {
 
 	cfg := DefaultTCPTransportConfig()
 	cfg.Logger = testLogger()
+	cfg.TCPEnabled = true
 
 	transport, err := NewTCPTransport(cfg)
 	require.NoError(t, err)
