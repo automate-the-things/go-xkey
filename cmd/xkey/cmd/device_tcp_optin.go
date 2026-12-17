@@ -54,3 +54,60 @@ func resolvePhoneTCPTransport(command string, keyEnabled, flagEnabled bool, poli
 	return xkeyconfig.ResolveTCPTransport(keyEnabled, flagEnabled, policy, command,
 		audit.NewWriterLogger(tcpOptInAuditWriter), logger)
 }
+
+
+// resolveRelayTCPInputs resolves the relay's TCP key and enterprise policy
+// for the identity that owns the paired device. Without sudo that is this
+// process's: the loaded config (LoadResolved) and xkeyconfig.ConfigDir().
+// Under sudo it is SUDO_USER's, the same identity resolveInvokingUserHome
+// gives the devices file and the barrier: that user's xkey home and config
+// directory, so root's unsealed configuration cannot enable TCP for a
+// device whose owner's sealed policy locks it off.
+//
+// It replaces resolvePairingPolicy for the relay (the SO PIN is read once):
+// an SO PIN that does not verify the sealed section, or a seal lookup that
+// fails, refuses with ErrPairingPolicyRefused.
+func resolveRelayTCPInputs(cmd *cobra.Command, logger *slog.Logger) (*xkeyconfig.TCPTransportInputs, error) {
+	soPIN, err := resolveSOPINInput(cmd)
+	if err != nil {
+		return nil, err
+	}
+
+	var inputs *xkeyconfig.TCPTransportInputs
+	configDir := xkeyconfig.ConfigDir()
+	if userHome, ok := sudoInvokingUserHomeDir(); ok {
+		configDir = xkeyconfig.ConfigDirForUserHome(userHome)
+		home, homeErr := resolveInvokingUserHome()
+		if homeErr != nil {
+			return nil, homeErr
+		}
+		inputs, err = xkeyconfig.LoadTCPTransportInputs(cfgFile, home, configDir, soPIN)
+	} else {
+		inputs, err = xkeyconfig.TCPTransportInputsFor(unifiedConfigOrDefault(), configDir, soPIN)
+	}
+	if err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrPairingPolicyRefused, Cause: err}
+	}
+	switch {
+	case inputs.Policy == nil:
+		logger.Info("sealed enterprise policy not consulted: no SO PIN supplied", "config_dir", configDir)
+	case inputs.Policy.State == xkeyconfig.PolicySealedVerified:
+		logger.Info("enterprise policy verified", "state", inputs.Policy.State.String())
+	}
+	return inputs, nil
+}
+
+// sudoInvokingUserHomeDir returns SUDO_USER's home directory when this
+// process runs under sudo and the account resolves, as
+// resolveInvokingUserHome does.
+func sudoInvokingUserHomeDir() (string, bool) {
+	sudoUser := os.Getenv("SUDO_USER")
+	if sudoUser == "" {
+		return "", false
+	}
+	homeDir, err := lookupUserHome(sudoUser)
+	if err != nil || homeDir == "" {
+		return "", false
+	}
+	return homeDir, true
+}

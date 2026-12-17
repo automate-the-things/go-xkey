@@ -107,10 +107,15 @@ func runDeviceRelay(cmd *cobra.Command, args []string) (runErr error) {
 	// Resolved before anything else touches the network: an SO PIN that
 	// fails to verify a sealed policy must refuse the whole session, not
 	// just the sync methods it happens to govern (go-xkms#1306).
-	syncPolicy, err := resolvePairingPolicy(cmd, unifiedConfigOrDefault(), logger)
+	//
+	// The policy, its seal and the TCP key are those of the identity that
+	// owns the paired device: under sudo, the invoking user's, as the
+	// devices file and the barrier are (resolveRelayTCPInputs).
+	tcpInputs, err := resolveRelayTCPInputs(cmd, logger)
 	if err != nil {
 		return err
 	}
+	syncPolicy := tcpInputs.Policy
 	syncAllowed := allowPhoneSyncExport(allowSyncFlag, syncPolicy)
 
 	// TCP is opt-in (SPEC row phone-tcp-opt-in): resolved here, before the
@@ -118,8 +123,7 @@ func runDeviceRelay(cmd *cobra.Command, args []string) (runErr error) {
 	// nothing. The key or the flag decides unless a sealed policy locks it,
 	// and a sealed policy that was not verified (no SO PIN) refuses.
 	enableTCP, _ := cmd.Flags().GetBool(enableTCPFlag)
-	_, phoneCfg := listenerConfig()
-	tcpOptIn, err := resolvePhoneTCPTransport("device relay", phoneCfg.TCPTransportEnabled, enableTCP, syncPolicy, logger)
+	tcpOptIn, err := resolvePhoneTCPTransport("device relay", tcpInputs.KeyEnabled, enableTCP, syncPolicy, logger)
 	if err != nil {
 		return err
 	}

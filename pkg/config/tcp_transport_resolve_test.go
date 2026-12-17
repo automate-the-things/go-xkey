@@ -174,7 +174,6 @@ func TestLoadResolved_HomeWinsOverXDG(t *testing.T) {
 	assert.True(t, cfg.Phone.TCPTransportEnabled, "an explicit path wins")
 }
 
-
 // Round 2 finding: a seal lookup that fails for any reason but "does not
 // exist" is never personal mode. configDir is a regular file here, so the
 // seal's lookup fails with ENOTDIR; every entry point refuses.

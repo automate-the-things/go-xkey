@@ -91,13 +91,26 @@ type TCPTransportInputs struct {
 //     it is nil (not verified); with one that does not verify it is an
 //     ErrPolicyUnverifiable error.
 func LoadTCPTransportInputs(cfgFile string, home *xhome.Home, configDir, soPIN string) (*TCPTransportInputs, error) {
-	sealed, err := PolicySealed(configDir)
-	if err != nil {
+	if _, err := PolicySealed(configDir); err != nil {
 		return nil, errors.Join(ErrPolicyUnverifiable, err)
 	}
 	cfg, err := loadDiscovered(cfgFile, home, configDir)
 	if err != nil {
 		return nil, err
+	}
+	return TCPTransportInputsFor(cfg, configDir, soPIN)
+}
+
+// TCPTransportInputsFor is LoadTCPTransportInputs for a config already
+// loaded for the identity configDir belongs to (the CLI's own, loaded by
+// LoadResolved with the same discovery).
+func TCPTransportInputsFor(cfg *Config, configDir, soPIN string) (*TCPTransportInputs, error) {
+	if cfg == nil {
+		return nil, errors.Join(ErrConfigInvalid, errors.New("config is nil"))
+	}
+	sealed, err := PolicySealed(configDir)
+	if err != nil {
+		return nil, errors.Join(ErrPolicyUnverifiable, err)
 	}
 	in := &TCPTransportInputs{KeyEnabled: cfg.Phone.TCPTransportEnabled}
 	if !sealed {
@@ -107,11 +120,19 @@ func LoadTCPTransportInputs(cfgFile string, home *xhome.Home, configDir, soPIN s
 	if soPIN == "" {
 		return in, nil
 	}
-	sealedCfg, err := LoadFromPath(filepath.Join(configDir, configFileName))
-	if err != nil {
-		return nil, errors.Join(ErrPolicyUnverifiable, err)
+	// The section verified is the one the seal covers: configDir's
+	// xkey.yaml when it exists. Without it, cfg's own section is checked;
+	// either way only a section that matches the SO PIN's HMAC verifies.
+	policyCfg := cfg
+	sealedPath := filepath.Join(configDir, configFileName)
+	if _, statErr := os.Stat(sealedPath); statErr == nil {
+		if policyCfg, err = LoadFromPath(sealedPath); err != nil {
+			return nil, errors.Join(ErrPolicyUnverifiable, err)
+		}
+	} else if !errors.Is(statErr, fs.ErrNotExist) {
+		return nil, errors.Join(ErrPolicyUnverifiable, statErr)
 	}
-	policy, err := LoadVerifiedPolicy(sealedCfg, configDir, soPIN)
+	policy, err := LoadVerifiedPolicy(policyCfg, configDir, soPIN)
 	if err != nil {
 		return nil, err
 	}
