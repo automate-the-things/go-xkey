@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"os"
 
+	"github.com/automate-the-things/go-xkey/internal/tpmparams"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 )
@@ -141,44 +142,13 @@ func OpenTPMEnroller(config *TPMEnrollerConfig) (TPMEnrollerCloser, error) {
 }
 
 // tpmEnrollerParams are the parameters OpenTPMEnroller opens the TPM at
-// device with.
-//
-// Everything except the device and the hash comes from the pkg/tpm2
-// defaults, so the enrollment TPM agrees with the rest of xkey on the EK
-// handle, the IAK and IDevID profiles and the platform PCR bank. Building a
-// bare Config instead would zero PlatformPCRBank and every EK read would fail
-// computing the platform policy digest. UseSimulator defaults to true and
-// must be cleared for the device path to be taken at all.
-//
-// No certificate store is injected: the EK certificate is read from the
-// TPM's NV RAM, as the manufacturer provisioned it, and a TPM without one is
-// refused with ErrEKCertificateMissing.
+// device with: the pkg/tpm2 defaults with this device, hash and, when set,
+// platform PCR bank, and no certificate store, so a TPM without an EK
+// certificate in NV RAM is refused with ErrEKCertificateMissing. "xkey device
+// listen" and "xkey device relay" open their attestation TPM, which the
+// bridge shares for enrollment, through the same internal/tpmparams.Host.
 func tpmEnrollerParams(device, hash, pcrBank string, logger *slog.Logger) *xkms.TPMParams {
-	tpmConfig := xkms.DefaultTPMConfig
-	tpmConfig.Device = device
-	tpmConfig.Hash = hash
-	tpmConfig.UseSimulator = false
-	if pcrBank != "" {
-		tpmConfig.PlatformPCRBank = pcrBank
-	}
-	return &xkms.TPMParams{
-		Config: &tpmConfig,
-		Logger: logger,
-	}
-}
-
-// AttestationTPMParams are the parameters "xkey device listen" and "xkey
-// device relay" open the attestation TPM at device with; when enrollment is
-// enabled the bridge answers it from that same TPM. Like the enrollment TPM
-// it is given no certificate store.
-func AttestationTPMParams(device string, logger *slog.Logger) *xkms.TPMParams {
-	return &xkms.TPMParams{
-		Config: &xkms.TPMConfig{
-			Device: device,
-			Hash:   DefaultTPMEnrollerHash,
-		},
-		Logger: logger,
-	}
+	return tpmparams.Host(device, hash, pcrBank, logger)
 }
 
 // unreachableTPM logs why a TPM that is present could not be used and returns

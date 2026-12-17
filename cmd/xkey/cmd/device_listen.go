@@ -187,7 +187,7 @@ func runDeviceListen(cmd *cobra.Command, args []string) (runErr error) {
 	// Initialize TPM2 if mode is not software-only
 	var tpmModule xkms.TrustedPlatformModule
 	if attestMode != pairing.AttestationModeSoftware {
-		tpmModule, err = initTPMForAttestation(tpmDevice, logger)
+		tpmModule, err = initTPMForAttestation(tpmDevice, tpmPCRBank, logger)
 		if err != nil {
 			if attestMode == pairing.AttestationModeTPM2 {
 				return &SentinelCauseError{Sentinel: ErrTPM2InitFailed, Cause: err}
