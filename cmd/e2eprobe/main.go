@@ -44,8 +44,10 @@ import (
 
 	"github.com/automate-the-things/go-xkey/internal/tcpoptin"
 	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/luks"
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
@@ -157,20 +159,51 @@ func main() {
 // reports them to out. It takes ownership of tr and staticKey, and reports
 // whether every required step passed and teardown released the key.
 // activeTCPOptIn reads the config key phone.tcp_transport_enabled from the
-// active xKey home, resolved and loaded exactly as the xkey relay does
-// (xhome.Resolve, then config.LoadFromHome), so the probe and the relay
-// agree on one setting. A configuration that cannot be read, decoded or
-// validated is an error: the probe cannot tell whether TCP is permitted.
+// active xKey home, as the xkey relay does: the home is resolved, a LUKS
+// volume that holds it must be unlocked, and only then is config.LoadFromHome
+// read. A locked volume hides the home's config.yaml, and the loader would
+// otherwise fall back to the system configuration, so a locked home is an
+// error rather than a reason to read another file. The home is resolved
+// without being created (xhome.ResolvePlanned): checking the opt-in leaves no
+// state behind, while a first run still sees the defaults, the environment
+// and the system configuration. A configuration that cannot be read, decoded
+// or validated is an error: the probe cannot tell whether TCP is permitted.
 func activeTCPOptIn() (bool, error) {
-	home, err := xhome.Resolve()
+	home, err := xhome.ResolvePlanned()
 	if err != nil {
 		return false, &SetupError{Step: "resolve xkey home", Err: err}
 	}
-	cfg, err := xkeyconfig.LoadFromHome(home)
+	if err := requireUnlockedHome(home); err != nil {
+		return false, &SetupError{Step: "check xkey home", Err: err}
+	}
+	cfg, err := loadHomeConfig(home)
 	if err != nil {
 		return false, &SetupError{Step: "load xkey config", Err: err}
 	}
 	return cfg.Phone.TCPTransportEnabled, nil
+}
+
+// requireUnlockedHome fails with xkmssdk.ErrLUKSVolumeLocked when the home
+// is held in a LUKS volume that is not mounted. A home without a volume, or
+// one that does not exist yet, has nothing to unlock.
+// loadHomeConfig is config.LoadFromHome; a variable so a test can stand in a
+// system configuration that opts in, which the real loader reads from a
+// fixed path.
+var loadHomeConfig = xkeyconfig.LoadFromHome
+
+func requireUnlockedHome(home *xhome.Home) error {
+	vol := luks.NewVolumeFromHome(home)
+	if !vol.Exists() {
+		return nil
+	}
+	mounted, err := vol.IsMounted()
+	if err != nil {
+		return err
+	}
+	if !mounted {
+		return fmt.Errorf("%w: unlock %s before running the probe", xkmssdk.ErrLUKSVolumeLocked, vol.LUKSPath)
+	}
+	return nil
 }
 
 // setupProbe is the probe's entry up to a connected transport. TCP is opt-in

@@ -813,6 +813,70 @@ func TestResolveExisting_EnvMissingDirNotResolved(t *testing.T) {
 	}
 }
 
+// ResolvePlanned returns the ~/.xkey/ that Resolve would create, so a
+// configuration lookup on a first run reads the same place, but it does not
+// create the directory.
+func TestResolvePlanned_MissingUserDirIsReturnedNotCreated(t *testing.T) {
+	ResetRoot()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv(EnvHome, "")
+
+	previousSystem := systemDir
+	systemDir = t.TempDir()
+	t.Cleanup(func() { systemDir = previousSystem })
+
+	h, err := ResolvePlanned()
+	if err != nil {
+		t.Fatalf("ResolvePlanned() error = %v", err)
+	}
+	if want := filepath.Join(home, userDirName); h.Root != want {
+		t.Errorf("ResolvePlanned().Root = %q, want %q", h.Root, want)
+	}
+	if _, statErr := os.Stat(filepath.Join(home, userDirName)); !os.IsNotExist(statErr) {
+		t.Errorf("ResolvePlanned must not create ~/.xkey (stat: %v)", statErr)
+	}
+}
+
+// An XKEY_HOME that does not exist yet stays authoritative, as it is for
+// Resolve, but ResolvePlanned does not create it.
+func TestResolvePlanned_EnvMissingDirIsReturnedNotCreated(t *testing.T) {
+	ResetRoot()
+	missing := filepath.Join(t.TempDir(), "not-created")
+	t.Setenv(EnvHome, missing)
+
+	h, err := ResolvePlanned()
+	if err != nil {
+		t.Fatalf("ResolvePlanned() error = %v", err)
+	}
+	if h.Root != missing {
+		t.Errorf("ResolvePlanned().Root = %q, want %q", h.Root, missing)
+	}
+	if _, statErr := os.Stat(missing); !os.IsNotExist(statErr) {
+		t.Errorf("ResolvePlanned must not create XKEY_HOME (stat: %v)", statErr)
+	}
+}
+
+// An existing ~/.xkey/ wins exactly as it does for Resolve.
+func TestResolvePlanned_ExistingUserDirWins(t *testing.T) {
+	ResetRoot()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv(EnvHome, "")
+	userDir := filepath.Join(home, userDirName)
+	if err := os.Mkdir(userDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	h, err := ResolvePlanned()
+	if err != nil {
+		t.Fatalf("ResolvePlanned() error = %v", err)
+	}
+	if h.Root != userDir {
+		t.Errorf("ResolvePlanned().Root = %q, want %q", h.Root, userDir)
+	}
+}
+
 // ResolveForUser evaluates the per-user strategy against the home it is
 // given, which is what lets a command run under sudo share the invoking
 // user's ~/.xkey/ instead of root's.

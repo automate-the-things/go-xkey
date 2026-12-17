@@ -100,7 +100,7 @@ type Home struct {
 var systemDir = "/etc/xkey"
 
 func Resolve() (*Home, error) {
-	return resolve(true, os.UserHomeDir)
+	return resolve(resolveCreate, os.UserHomeDir)
 }
 
 // ResolveForUser probes the same strategies as Resolve, in the same order,
@@ -111,7 +111,7 @@ func Resolve() (*Home, error) {
 // portable mode still take precedence exactly as they do for Resolve. An
 // empty homeDir skips the per-user strategy.
 func ResolveForUser(homeDir string) (*Home, error) {
-	return resolve(true, func() (string, error) {
+	return resolve(resolveCreate, func() (string, error) {
 		if homeDir == "" {
 			return "", ErrHomeNotResolved
 		}
@@ -124,15 +124,40 @@ func ResolveForUser(homeDir string) (*Home, error) {
 // already exists. Read-only commands use it so that inspecting state
 // cannot manufacture an empty xKey home that masks a misresolved path.
 func ResolveExisting() (*Home, error) {
-	return resolve(false, os.UserHomeDir)
+	return resolve(resolveExisting, os.UserHomeDir)
 }
+
+// ResolvePlanned probes the same strategies as Resolve, in the same order,
+// and returns the Home that Resolve would return, but never creates a
+// directory: an XKEY_HOME that does not exist yet, or a missing ~/.xkey/,
+// is returned as the path Resolve would create. A command that only reads
+// configuration uses it, so a first run sees the same defaults, environment
+// overrides and system configuration as Resolve without leaving state
+// behind.
+func ResolvePlanned() (*Home, error) {
+	return resolve(resolvePlanned, os.UserHomeDir)
+}
+
+// resolveMode selects what resolve does with a candidate directory that
+// does not exist yet.
+type resolveMode int
+
+const (
+	// resolveCreate creates the missing XKEY_HOME or ~/.xkey/ directory.
+	resolveCreate resolveMode = iota
+	// resolveExisting skips a candidate that does not exist.
+	resolveExisting
+	// resolvePlanned returns the candidate Resolve would create, without
+	// creating it.
+	resolvePlanned
+)
 
 // resolve implements Resolve, ResolveForUser and ResolveExisting. When
 // create is true, missing XKEY_HOME and ~/.xkey/ candidates are created on
 // first use; when false, only directories that already exist can win.
 // userHome supplies the home directory the per-user strategy is evaluated
 // against; an error from it skips that strategy.
-func resolve(create bool, userHome func() (string, error)) (*Home, error) {
+func resolve(mode resolveMode, userHome func() (string, error)) (*Home, error) {
 	// Check test override first.
 	if ptr := override.Load(); ptr != nil && *ptr != "" {
 		return &Home{Root: *ptr}, nil
@@ -147,8 +172,11 @@ func resolve(create bool, userHome func() (string, error)) (*Home, error) {
 		if isDir(abs) {
 			return &Home{Root: abs}, nil
 		}
-		if !create {
+		switch mode {
+		case resolveExisting:
 			return nil, ErrHomeNotResolved
+		case resolvePlanned:
+			return &Home{Root: abs}, nil
 		}
 		// If the env var is set, treat it as authoritative even if the
 		// directory doesn't exist yet — create it.
@@ -173,10 +201,13 @@ func resolve(create bool, userHome func() (string, error)) (*Home, error) {
 			return &Home{Root: userDir}, nil
 		}
 		// Create the directory on first use.
-		if create {
+		switch mode {
+		case resolveCreate:
 			if err := os.MkdirAll(userDir, 0700); err == nil {
 				return &Home{Root: userDir}, nil
 			}
+		case resolvePlanned:
+			return &Home{Root: userDir}, nil
 		}
 	}
 
