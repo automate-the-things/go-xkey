@@ -1008,6 +1008,27 @@
             </div>
           </div>
 
+          <!-- Phone transport (SPEC row phone-tcp-opt-in) -->
+          <div class="section-group">
+            <div class="section-header">
+              <Icon path={mdiShieldLockOutline} size={20} />
+              <span class="text-title-medium">Phone Transport</span>
+            </div>
+            <div class="security-fields">
+              <label class="toggle-row">
+                <input type="checkbox" data-testid="phone-allow-tcp-transport" checked={choices.phone_allow_tcp_transport ?? false} on:change={(e) => setChoice('phone_allow_tcp_transport', e.currentTarget.checked)} />
+                <span class="text-body-large">Allow the TCP pairing transport</span>
+              </label>
+              <span class="field-help text-body-small">Users may enable the phone TCP transport and relay (phone.tcp_transport_enabled or --enable-tcp). Off by default.</span>
+
+              <label class="toggle-row">
+                <input type="checkbox" data-testid="lock-phone-transport-policy" checked={choices.lock_phone_transport_policy ?? false} on:change={(e) => setChoice('lock_phone_transport_policy', e.currentTarget.checked)} />
+                <span class="text-body-large">Lock the phone transport policy</span>
+              </label>
+              <span class="field-help text-body-small">Users cannot override this choice. Locked with TCP not allowed, the config key and the flag cannot enable TCP.</span>
+            </div>
+          </div>
+
           <div class="step-actions">
             <button class="btn btn-text" on:click={prevStep}>Back</button>
             <button class="btn btn-primary" on:click={nextStepEnterprisePolicy}>Next</button>
