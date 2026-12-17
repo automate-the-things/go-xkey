@@ -180,7 +180,9 @@ xkey device relay --enable-tcp --allow-sync
 The TCP transport is off by default: without `--enable-tcp` or
 `phone.tcp_transport_enabled: true` the relay refuses before binding, and a
 sealed policy with `lock_phone_transport_policy` can forbid it even then. A
-sealed policy refuses it too when it is not verified: pass the SO PIN. Each
+sealed policy refuses it too when it is not verified: pass the SO PIN. Under
+`sudo` the relay applies the invoking user's config and policy seal, the
+owner of the paired device it serves. Each
 enable writes one audit event as a JSON line on stderr, whatever
 `--log-level` says
 ([phone/transport.md](../phone/transport.md#off-by-default)).
