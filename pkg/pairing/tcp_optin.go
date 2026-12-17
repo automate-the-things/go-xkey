@@ -16,6 +16,8 @@ package pairing
 import (
 	"errors"
 	"fmt"
+
+	"github.com/automate-the-things/go-xkey/internal/tcpoptin"
 )
 
 // TCP transport opt-in (SPEC row phone-tcp-opt-in, go-xkey #39).
@@ -29,16 +31,7 @@ import (
 // Resolving the opt-in (the config key and the flag) is the caller's job:
 // pkg/config imports this package, so the resolution cannot live here. The
 // cmd layer resolves it and hands the result to the constructor's config.
-
-const (
-	// TCPTransportConfigKey is the configuration key that enables the TCP
-	// pairing transport and relay (default false).
-	TCPTransportConfigKey = "phone.tcp_transport_enabled"
-
-	// TCPTransportFlag is the command-line flag that enables the TCP
-	// pairing transport and relay for one invocation.
-	TCPTransportFlag = "--enable-tcp"
-)
+// The key and flag spellings live in internal/tcpoptin.
 
 // ErrTCPTransportDisabled is the sentinel every TCP transport refusal
 // matches with errors.Is. The concrete error is *TCPTransportDisabledError.
@@ -51,7 +44,7 @@ type TCPTransportDisabledError struct{}
 // Error implements error.
 func (*TCPTransportDisabledError) Error() string {
 	return fmt.Sprintf("%v: it is off by default; enable it with the config key %s: true or the flag %s",
-		ErrTCPTransportDisabled, TCPTransportConfigKey, TCPTransportFlag)
+		ErrTCPTransportDisabled, tcpoptin.ConfigKey, tcpoptin.Flag)
 }
 
 // Is makes errors.Is(err, ErrTCPTransportDisabled) match.
