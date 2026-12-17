@@ -25,18 +25,15 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
+	"github.com/automate-the-things/go-xkey/pkg/internal/tcpoptin"
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 )
 
 // tcpOptInForTest is an enabled opt-in whose audit event is discarded.
 func tcpOptInForTest() *pairing.TCPOptIn {
-	return &pairing.TCPOptIn{
-		Command:     "test",
-		Source:      pairing.TCPOptInSourceFlag,
-		PolicyState: pairing.TCPPolicyStateUnsealed,
-		Audit:       audit.NewWriterLogger(io.Discard),
-	}
+	return tcpoptin.New("test", pairing.TCPOptInSourceFlag, pairing.TCPPolicyStateUnsealed, false, false,
+		audit.NewWriterLogger(io.Discard))
 }
 
 // failingWriter fails every write.
@@ -130,12 +127,8 @@ func TestNewTCPPairingServer_EnableWritesOneAuditEvent(t *testing.T) {
 	}
 	var buf bytes.Buffer
 	srv, err := NewTCPPairingServer(&TCPPairingConfig{
-		TCPOptIn: &pairing.TCPOptIn{
-			Command:     "direct caller",
-			Source:      pairing.TCPOptInSourceConfigKey,
-			PolicyState: pairing.TCPPolicyStateUnsealed,
-			Audit:       audit.NewWriterLogger(&buf),
-		},
+		TCPOptIn: tcpoptin.New("direct caller", pairing.TCPOptInSourceConfigKey, pairing.TCPPolicyStateUnsealed,
+			false, false, audit.NewWriterLogger(&buf)),
 		ListenAddr:     "127.0.0.1:0",
 		RequestHandler: &mockRequestHandler{},
 		Logger:         slog.New(slog.DiscardHandler),
@@ -163,22 +156,29 @@ func TestNewTCPPairingServer_UnauditableEnableRefused_NoListener(t *testing.T) {
 	addr := freeLoopbackAddr(t)
 	var filteredLogs bytes.Buffer
 	filtered := audit.NewSlogLogger(slog.New(slog.NewJSONHandler(&filteredLogs, &slog.HandlerOptions{Level: slog.LevelWarn})))
-	optIn := func(mutate func(*pairing.TCPOptIn)) *pairing.TCPOptIn {
-		o := &pairing.TCPOptIn{Command: "direct caller", Source: pairing.TCPOptInSourceFlag,
-			PolicyState: pairing.TCPPolicyStateUnsealed, Audit: audit.NewWriterLogger(io.Discard)}
-		mutate(o)
-		return o
+	type fields struct {
+		source, state string
+		locked        bool
+		audit         audit.Logger
+	}
+	optIn := func(mutate func(*fields)) *pairing.TCPOptIn {
+		f := &fields{source: pairing.TCPOptInSourceFlag, state: pairing.TCPPolicyStateUnsealed,
+			audit: audit.NewWriterLogger(io.Discard)}
+		mutate(f)
+		return tcpoptin.New("direct caller", f.source, f.state, f.locked, false, f.audit)
 	}
 	cases := map[string]struct {
 		optIn  *pairing.TCPOptIn
 		reason pairing.TCPRefusalReason
 	}{
-		"no audit logger":           {optIn(func(o *pairing.TCPOptIn) { o.Audit = nil }), pairing.TCPAuditFailed},
-		"audit write failed":        {optIn(func(o *pairing.TCPOptIn) { o.Audit = audit.NewWriterLogger(failingWriter{}) }), pairing.TCPAuditFailed},
-		"filtered audit logger":     {optIn(func(o *pairing.TCPOptIn) { o.Audit = filtered }), pairing.TCPAuditFailed},
-		"unrecognized source":       {optIn(func(o *pairing.TCPOptIn) { o.Source = "anything" }), pairing.TCPOptInInvalid},
-		"locked denial":             {optIn(func(o *pairing.TCPOptIn) { o.PolicyState = pairing.TCPPolicyStateSealedVerified; o.PolicyLocked = true }), pairing.TCPPolicyLocked},
-		"unrecognized policy state": {optIn(func(o *pairing.TCPOptIn) { o.PolicyState = "" }), pairing.TCPOptInInvalid},
+		"no audit logger":           {optIn(func(f *fields) { f.audit = nil }), pairing.TCPAuditFailed},
+		"audit write failed":        {optIn(func(f *fields) { f.audit = audit.NewWriterLogger(failingWriter{}) }), pairing.TCPAuditFailed},
+		"filtered audit logger":     {optIn(func(f *fields) { f.audit = filtered }), pairing.TCPAuditFailed},
+		"unrecognized source":       {optIn(func(f *fields) { f.source = "anything" }), pairing.TCPOptInInvalid},
+		"locked denial":             {optIn(func(f *fields) { f.state = pairing.TCPPolicyStateSealedVerified; f.locked = true }), pairing.TCPPolicyLocked},
+		"unrecognized policy state": {optIn(func(f *fields) { f.state = "" }), pairing.TCPOptInInvalid},
+		// Round 4 finding: a value the resolver did not issue is refused.
+		"zero value": {&pairing.TCPOptIn{}, pairing.TCPOptInInvalid},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {

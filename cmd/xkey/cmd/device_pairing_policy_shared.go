@@ -119,17 +119,54 @@ func resolveEnterpriseApplicationPolicy(unified *xkeyconfig.Config) (*xkeyconfig
 // devices.yaml allow-lists nothing, so LoadTrust refuses with
 // pairing.ErrApplicationPolicyUnconfigured; one that cannot be read refuses
 // outright rather than being mistaken for an absent policy.
-func loadPairingAttestationTrust() (_ *xkms.AndroidDeviceTrust, err error) {
+func loadPairingAttestationTrust() (*xkms.AndroidDeviceTrust, error) {
+	return loadAttestationTrustWith(func() (*xkeyconfig.PolicySection, error) {
+		return resolveEnterpriseApplicationPolicy(GetConfig())
+	})
+}
+
+// sessionAttestationTrust returns the trust loader for a session whose
+// enterprise policy was already resolved and verified at startup ("xkey
+// device relay": resolveRelayTCPInputs, with the SO PIN from --so-pin-stdin
+// or XKEY_SO_PIN, against the sealed section of the file each seal
+// covers). Live attestation then uses that same policy for every
+// connection instead of re-reading GetConfig() (possibly the home config,
+// not the sealed one) and the environment PIN (absent under
+// --so-pin-stdin), which would reject every phone of a relay that started.
+//
+// An unsealed policy is personal mode (devices.yaml governs); a sealed,
+// verified one supplies the enterprise allow-list; nil (sealed, not
+// verified) refuses with attestation.ErrApplicationPolicyUnverifiable.
+func sessionAttestationTrust(policy *xkeyconfig.VerifiedPolicy) func() (*xkms.AndroidDeviceTrust, error) {
+	return func() (*xkms.AndroidDeviceTrust, error) {
+		return loadAttestationTrustWith(func() (*xkeyconfig.PolicySection, error) {
+			switch {
+			case policy == nil:
+				return nil, &SentinelCauseError{
+					Sentinel: attestation.ErrApplicationPolicyUnverifiable, Cause: xkeyconfig.ErrPolicySOPINRequired}
+			case policy.State == xkeyconfig.PolicySealedVerified:
+				section := policy.Policy
+				return &section, nil
+			default:
+				return nil, nil
+			}
+		})
+	}
+}
+
+// loadAttestationTrustWith is loadPairingAttestationTrust with the
+// enterprise plane supplied by enterprise.
+func loadAttestationTrustWith(enterprise func() (*xkeyconfig.PolicySection, error)) (_ *xkms.AndroidDeviceTrust, err error) {
 	devices, err := loadDevicesConfig()
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, &SentinelCauseError{Sentinel: ErrDeviceConfigLoadFailed, Cause: err}
 	}
 
-	enterprise, err := resolveEnterpriseApplicationPolicy(GetConfig())
+	enterprisePolicy, err := enterprise()
 	if err != nil {
 		return nil, err
 	}
-	apps := attestation.ResolveApplicationPolicy(devices.applicationPolicy(), enterprise)
+	apps := attestation.ResolveApplicationPolicy(devices.applicationPolicy(), enterprisePolicy)
 
 	revocation, err := attestation.RevocationSource(unifiedConfigOrDefault().Phone)
 	if err != nil {

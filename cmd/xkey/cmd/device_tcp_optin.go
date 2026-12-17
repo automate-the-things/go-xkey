@@ -57,13 +57,16 @@ func resolvePhoneTCPTransport(command string, keyEnabled, flagEnabled bool, poli
 }
 
 // resolveRelayTCPInputs resolves the relay's TCP key and enterprise policy:
-// the key from the CLI's loaded config, the policy from the config
-// directory that holds the seal (xkeyconfig.TCPTransportInputsFor).
+// the key from the CLI's loaded config, the policy from the policy seals of
+// the xkey home that holds devices.yaml and the barrier and of the XDG
+// config directory (xkeyconfig.TCPTransportInputsFor): a seal in either
+// counts, so moving XDG_CONFIG_HOME away from a seal does not unseal the
+// store.
 //
-// The relay refuses first if it does not run as the account that owns its
-// config directory and xkey home (xkeyconfig.CheckTCPIdentity): under sudo
-// the devices file, the barrier and the sync stores can be another
-// account's, and this process does not pick whose policy governs them.
+// The relay refuses first under sudo as another account
+// (xkeyconfig.CheckTCPIdentity): the devices file, the barrier and the sync
+// stores can be another account's, and this process does not pick whose
+// policy governs them.
 //
 // It replaces resolvePairingPolicy for the relay (the SO PIN is read once):
 // an SO PIN that does not verify the sealed section, or a seal lookup that
@@ -74,7 +77,7 @@ func resolveRelayTCPInputs(cmd *cobra.Command, logger *slog.Logger) (*xkeyconfig
 	if home, homeErr := xhome.ResolveExisting(); homeErr == nil {
 		homeRoot = home.Root
 	}
-	if err := xkeyconfig.CheckTCPIdentity(configDir, homeRoot); err != nil {
+	if err := xkeyconfig.CheckTCPIdentity(); err != nil {
 		return nil, err
 	}
 
@@ -82,13 +85,13 @@ func resolveRelayTCPInputs(cmd *cobra.Command, logger *slog.Logger) (*xkeyconfig
 	if err != nil {
 		return nil, err
 	}
-	inputs, err := xkeyconfig.TCPTransportInputsFor(unifiedConfigOrDefault(), configDir, soPIN)
+	inputs, err := xkeyconfig.TCPTransportInputsFor(unifiedConfigOrDefault(), homeRoot, configDir, soPIN)
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrPairingPolicyRefused, Cause: err}
 	}
 	switch {
 	case inputs.Policy == nil:
-		logger.Info("sealed enterprise policy not consulted: no SO PIN supplied", "config_dir", configDir)
+		logger.Info("sealed enterprise policy not consulted: no SO PIN supplied", "config_dir", configDir, "xkey_home", homeRoot)
 	case inputs.Policy.State == xkeyconfig.PolicySealedVerified:
 		logger.Info("enterprise policy verified", "state", inputs.Policy.State.String())
 	}

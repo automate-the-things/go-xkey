@@ -15,9 +15,12 @@ package services
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -336,9 +339,8 @@ func TestApplySOProvisioning_ExtensionFields(t *testing.T) {
 	tw := newTestSetupWizard(&GUIConfigData{})
 	tw.svc.SetConfigDir(tmpDir)
 
-	// Wire a minimal PINService so SO PIN setup succeeds.
-	pinSvc := NewPINService()
-	tw.svc.SetPINService(pinSvc)
+	// Wire a PIN service whose SO PIN setup succeeds (SO authorization).
+	tw.svc.SetPINService(newTestPINService(&mockPINBackend{strategy: qrdbsdk.PINStrategySoftware}))
 	tw.svc.SetInitDataDirFunc(func() error { return nil })
 
 	choices := &SetupChoices{
@@ -390,8 +392,7 @@ func TestApplySOProvisioning_ExtensionFieldsDefaults(t *testing.T) {
 	tw := newTestSetupWizard(&GUIConfigData{})
 	tw.svc.SetConfigDir(tmpDir)
 
-	pinSvc := NewPINService()
-	tw.svc.SetPINService(pinSvc)
+	tw.svc.SetPINService(newTestPINService(&mockPINBackend{strategy: qrdbsdk.PINStrategySoftware}))
 	tw.svc.SetInitDataDirFunc(func() error { return nil })
 
 	choices := &SetupChoices{
@@ -440,25 +441,26 @@ func TestApplySOProvisioning_PhoneTransportLock(t *testing.T) {
 
 	tw := newTestSetupWizard(&GUIConfigData{})
 	tw.svc.SetConfigDir(tmpDir)
-	tw.svc.SetPINService(NewPINService())
+	tw.svc.SetPINService(newTestPINService(&mockPINBackend{strategy: qrdbsdk.PINStrategySoftware}))
 	tw.svc.SetInitDataDirFunc(func() error { return nil })
 
-	choices := &SetupChoices{
-		Mode:                     "standalone",
-		SOPin:                    testSOPin,
-		OrganizationName:         "TransportLockOrg",
-		PhoneAllowTCPTransport:   false,
-		LockPhoneTransportPolicy: true,
-	}
-	_, err := tw.svc.ApplySOProvisioning(choices)
+	// Round 4 finding: the wizard's own JSON payload (the frontend's
+	// SetupChoices keys) carries both transport choices.
+	var choices SetupChoices
+	require.NoError(t, json.Unmarshal([]byte(`{"mode":"standalone","so_pin":"`+testSOPin+
+		`","organization_name":"TransportLockOrg","phone_allow_tcp_transport":false,"lock_phone_transport_policy":true}`),
+		&choices))
+	require.True(t, choices.LockPhoneTransportPolicy)
+	result, err := tw.svc.ApplySOProvisioning(&choices)
 	require.NoError(t, err)
+	require.True(t, result.Success, "SO provisioning succeeded: %v", result.Errors)
 
 	saved, err := config.Load()
 	require.NoError(t, err)
 	assert.False(t, saved.Policy.PhoneAllowTCPTransport)
 	assert.True(t, saved.Policy.LockPhoneTransportPolicy)
 
-	inputs, err := config.TCPTransportInputsFor(saved, tmpDir, testSOPin)
+	inputs, err := config.TCPTransportInputsFor(saved, "", tmpDir, testSOPin)
 	require.NoError(t, err)
 	require.NotNil(t, inputs.Policy, "the provisioned seal must verify")
 	assert.Equal(t, config.PolicySealedVerified, inputs.Policy.State)
@@ -467,6 +469,111 @@ func TestApplySOProvisioning_PhoneTransportLock(t *testing.T) {
 	var denied *pairing.TCPTransportDisabledError
 	require.ErrorAs(t, err, &denied)
 	assert.Equal(t, pairing.TCPPolicyLocked, denied.Reason, "a provisioned denial must block --enable-tcp")
+}
+
+// Round 4 finding (P0): SO provisioning with a PIN that is neither set nor
+// verified changes neither the policy nor its seal -- a sealed locked TCP
+// denial survives byte for byte -- and reports failure.
+func TestApplySOProvisioning_RejectedPINPreservesPolicyAndSeal(t *testing.T) {
+	tmpDir := t.TempDir()
+	config.SetConfigDir(tmpDir)
+	t.Cleanup(config.ResetConfigDir)
+
+	sealed := config.DefaultConfig()
+	sealed.Policy.LockPhoneTransportPolicy = true
+	sealed.Policy.PhoneAllowTCPTransport = false
+	require.NoError(t, config.Save(sealed))
+	require.NoError(t, config.WritePolicyHMAC(&sealed.Policy, testSOPin, config.PolicyHMACPath(tmpDir)))
+	cfgBefore, err := os.ReadFile(config.ConfigPath())
+	require.NoError(t, err)
+	sealBefore, err := os.ReadFile(config.PolicyHMACPath(tmpDir))
+	require.NoError(t, err)
+
+	tw := newTestSetupWizard(&GUIConfigData{})
+	tw.svc.SetConfigDir(tmpDir)
+	tw.svc.SetPINService(newTestPINService(&mockPINBackend{
+		strategy:    qrdbsdk.PINStrategySoftware,
+		setSOPINErr: errors.New("SO PIN already set"),
+		verifySOErr: errors.New("wrong SO PIN"),
+	}))
+	tw.svc.SetInitDataDirFunc(func() error { return nil })
+
+	result, err := tw.svc.ApplySOProvisioning(&SetupChoices{
+		Mode:                     "standalone",
+		SOPin:                    "999999",
+		OrganizationName:         "Attacker",
+		PhoneAllowTCPTransport:   true,
+		LockPhoneTransportPolicy: false,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.False(t, result.Success)
+	assert.False(t, result.SetupComplete)
+
+	cfgAfter, err := os.ReadFile(config.ConfigPath())
+	require.NoError(t, err)
+	sealAfter, err := os.ReadFile(config.PolicyHMACPath(tmpDir))
+	require.NoError(t, err)
+	assert.Equal(t, cfgBefore, cfgAfter, "the policy file is unchanged")
+	assert.Equal(t, sealBefore, sealAfter, "the seal is unchanged")
+
+	// The original SO PIN still verifies the original locked denial.
+	inputs, err := config.TCPTransportInputsFor(sealed, "", tmpDir, testSOPin)
+	require.NoError(t, err)
+	_, err = config.ResolveTCPTransport(false, true, inputs.Policy, "test", nil, nil)
+	var denied *pairing.TCPTransportDisabledError
+	require.ErrorAs(t, err, &denied)
+	assert.Equal(t, pairing.TCPPolicyLocked, denied.Reason)
+}
+
+// Round 4 finding (P0): an SO PIN already set that the supplied PIN
+// verifies authorizes re-provisioning.
+func TestApplySOProvisioning_ExistingPINVerifiedIsAuthorized(t *testing.T) {
+	tmpDir := t.TempDir()
+	config.SetConfigDir(tmpDir)
+	t.Cleanup(config.ResetConfigDir)
+	require.NoError(t, config.Save(config.DefaultConfig()))
+
+	tw := newTestSetupWizard(&GUIConfigData{})
+	tw.svc.SetConfigDir(tmpDir)
+	tw.svc.SetPINService(newTestPINService(&mockPINBackend{
+		strategy:    qrdbsdk.PINStrategySoftware,
+		setSOPINErr: errors.New("SO PIN already set"),
+	}))
+	tw.svc.SetInitDataDirFunc(func() error { return nil })
+
+	result, err := tw.svc.ApplySOProvisioning(&SetupChoices{
+		Mode:                     "standalone",
+		SOPin:                    testSOPin,
+		OrganizationName:         "ReprovisionOrg",
+		LockPhoneTransportPolicy: true,
+	})
+	require.NoError(t, err)
+	assert.True(t, result.Success, "errors: %v", result.Errors)
+	sealed, err := config.PolicySealed(tmpDir)
+	require.NoError(t, err)
+	assert.True(t, sealed)
+}
+
+// Round 4 finding (P1): a seal lookup error is not proof of SO
+// provisioning. GetStartupState and ApplyUserOnboarding return it and do
+// not advance to user onboarding.
+func TestUserOnboarding_SealLookupErrorRefuses(t *testing.T) {
+	notADir := filepath.Join(t.TempDir(), "config-is-a-file")
+	require.NoError(t, os.WriteFile(notADir, []byte("x"), 0o600))
+
+	tw := newTestSetupWizard(&GUIConfigData{})
+	tw.svc.SetConfigDir(notADir)
+	tw.svc.SetPINService(newTestPINService(&mockPINBackend{strategy: qrdbsdk.PINStrategySoftware}))
+
+	state, err := tw.svc.GetStartupState()
+	require.ErrorIs(t, err, config.ErrPolicySealLookupFailed)
+	assert.Nil(t, state)
+
+	result, err := tw.svc.ApplyUserOnboarding(&UserOnboardingChoices{SOPIN: testSOPin, UserPIN: testUserPin})
+	require.ErrorIs(t, err, ErrSetupNotSOProvisioned)
+	require.ErrorIs(t, err, config.ErrPolicySealLookupFailed)
+	assert.Nil(t, result, "onboarding does not advance")
 }
 
 // ---------------------------------------------------------------------------

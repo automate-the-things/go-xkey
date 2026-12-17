@@ -28,12 +28,19 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
+	"github.com/automate-the-things/go-xkey/pkg/internal/tcpoptin"
 )
 
 // tcpOptInForTest is an enabled opt-in whose audit event is discarded.
 func tcpOptInForTest() *TCPOptIn {
-	return &TCPOptIn{Command: "test", Source: TCPOptInSourceFlag, PolicyState: TCPPolicyStateUnsealed,
-		Audit: audit.NewWriterLogger(io.Discard)}
+	return tcpoptin.New("test", TCPOptInSourceFlag, TCPPolicyStateUnsealed, false, false,
+		audit.NewWriterLogger(io.Discard))
+}
+
+// issuedOptIn stands in for the resolver: tcpoptin.New is the only way to
+// produce an issued decision, and only pkg/... can import it.
+func issuedOptIn(command, source, state string, locked, allows bool, auditLogger audit.Logger) *TCPOptIn {
+	return tcpoptin.New(command, source, state, locked, allows, auditLogger)
 }
 
 // failingAuditWriter fails every write.
@@ -166,27 +173,27 @@ func TestTCPTransportDisabledError_Messages(t *testing.T) {
 func TestEnableTCPTransport_RejectsUnresolvedOptIns(t *testing.T) {
 	t.Parallel()
 
+	type fields struct {
+		source, state  string
+		locked, allows bool
+	}
 	cases := map[string]struct {
-		optIn  TCPOptIn
+		f      fields
 		reason TCPRefusalReason
 	}{
-		"locked denial": {TCPOptIn{Source: TCPOptInSourceFlag, PolicyState: TCPPolicyStateSealedVerified,
-			PolicyLocked: true, PolicyAllows: false}, TCPPolicyLocked},
-		"unrecognized source": {TCPOptIn{Source: "env XKEY_TCP", PolicyState: TCPPolicyStateUnsealed}, TCPOptInInvalid},
-		"no policy state":     {TCPOptIn{Source: TCPOptInSourceFlag}, TCPOptInInvalid},
-		"unknown policy state": {TCPOptIn{Source: TCPOptInSourceConfigKey, PolicyState: "unknown"},
-			TCPOptInInvalid},
-		"lock outside a sealed policy": {TCPOptIn{Source: TCPOptInSourceFlag, PolicyState: TCPPolicyStateUnsealed,
-			PolicyLocked: true, PolicyAllows: true}, TCPOptInInvalid},
+		"locked denial":                {fields{TCPOptInSourceFlag, TCPPolicyStateSealedVerified, true, false}, TCPPolicyLocked},
+		"unrecognized source":          {fields{"env XKEY_TCP", TCPPolicyStateUnsealed, false, false}, TCPOptInInvalid},
+		"no policy state":              {fields{TCPOptInSourceFlag, "", false, false}, TCPOptInInvalid},
+		"unknown policy state":         {fields{TCPOptInSourceConfigKey, "unknown", false, false}, TCPOptInInvalid},
+		"lock outside a sealed policy": {fields{TCPOptInSourceFlag, TCPPolicyStateUnsealed, true, true}, TCPOptInInvalid},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			var buf bytes.Buffer
-			optIn := c.optIn
-			optIn.Audit = audit.NewWriterLogger(&buf)
+			optIn := issuedOptIn("test", c.f.source, c.f.state, c.f.locked, c.f.allows, audit.NewWriterLogger(&buf))
 
-			transport, err := NewTCPTransport(&TCPTransportConfig{TCPOptIn: &optIn, Logger: testLogger()})
+			transport, err := NewTCPTransport(&TCPTransportConfig{TCPOptIn: optIn, Logger: testLogger()})
 			require.ErrorIs(t, err, ErrTCPTransportDisabled)
 			require.Nil(t, transport)
 			var typed *TCPTransportDisabledError
@@ -198,8 +205,8 @@ func TestEnableTCPTransport_RejectsUnresolvedOptIns(t *testing.T) {
 
 	// A locked policy that allows TCP is a valid enable.
 	var buf bytes.Buffer
-	require.NoError(t, EnableTCPTransport(&TCPOptIn{Source: TCPOptInSourceFlag, PolicyState: TCPPolicyStateSealedVerified,
-		PolicyLocked: true, PolicyAllows: true, Audit: audit.NewWriterLogger(&buf)}))
+	require.NoError(t, EnableTCPTransport(issuedOptIn("test", TCPOptInSourceFlag, TCPPolicyStateSealedVerified,
+		true, true, audit.NewWriterLogger(&buf))))
 	assert.NotZero(t, buf.Len())
 }
 
@@ -217,9 +224,8 @@ func TestNewTCPTransport_FilteredAuditLoggerRefused(t *testing.T) {
 	require.Zero(t, logs.Len(), "the premise: and writes nothing")
 
 	transport, err := NewTCPTransport(&TCPTransportConfig{
-		TCPOptIn: &TCPOptIn{Command: "direct caller", Source: TCPOptInSourceFlag,
-			PolicyState: TCPPolicyStateUnsealed, Audit: filtered},
-		Logger: testLogger(),
+		TCPOptIn: issuedOptIn("direct caller", TCPOptInSourceFlag, TCPPolicyStateUnsealed, false, false, filtered),
+		Logger:   testLogger(),
 	})
 	require.ErrorIs(t, err, ErrTCPTransportDisabled)
 	require.Nil(t, transport)
@@ -229,15 +235,39 @@ func TestNewTCPTransport_FilteredAuditLoggerRefused(t *testing.T) {
 	assert.Contains(t, err.Error(), "does not confirm")
 }
 
-func TestEnableTCPTransport_NoSourceRefused(t *testing.T) {
+// Round 4 finding: TCPOptIn is opaque. A value the resolver did not issue --
+// the zero value, a declared variable, a copy of the zero value -- is
+// refused, so a Go caller cannot hand-build an enable.
+func TestEnableTCPTransport_UnissuedOptInRefused(t *testing.T) {
 	t.Parallel()
 
-	var buf bytes.Buffer
-	err := EnableTCPTransport(&TCPOptIn{Audit: audit.NewWriterLogger(&buf)})
-	var typed *TCPTransportDisabledError
-	require.True(t, errors.As(err, &typed))
-	assert.Equal(t, TCPNotEnabled, typed.Reason)
-	assert.Zero(t, buf.Len(), "a refused enable writes no audit event")
+	var declared TCPOptIn
+	zeroCopy := *new(TCPOptIn)
+	cases := map[string]*TCPOptIn{
+		"zero value literal": {},
+		"declared variable":  &declared,
+		"copied zero value":  &zeroCopy,
+	}
+	for name, optIn := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.False(t, optIn.Issued())
+			for _, err := range []error{
+				EnableTCPTransport(optIn),
+				func() error {
+					tr, err := NewTCPTransport(&TCPTransportConfig{TCPOptIn: optIn, Logger: testLogger()})
+					require.Nil(t, tr)
+					return err
+				}(),
+			} {
+				var typed *TCPTransportDisabledError
+				require.True(t, errors.As(err, &typed))
+				assert.Equal(t, TCPOptInInvalid, typed.Reason)
+				assert.Contains(t, err.Error(), "not issued")
+			}
+		})
+	}
+	require.True(t, tcpOptInForTest().Issued(), "the resolver's decision is issued")
 }
 
 // Review finding (direct Go callers): the constructor's own enable path
@@ -248,8 +278,8 @@ func TestNewTCPTransport_EnableIsAudited(t *testing.T) {
 
 	var buf bytes.Buffer
 	transport, err := NewTCPTransport(&TCPTransportConfig{
-		TCPOptIn: &TCPOptIn{Command: "direct caller", Source: TCPOptInSourceConfigKey, PolicyState: "unsealed",
-			Audit: audit.NewWriterLogger(&buf)},
+		TCPOptIn: issuedOptIn("direct caller", TCPOptInSourceConfigKey, "unsealed", false, false,
+			audit.NewWriterLogger(&buf)),
 		Logger: testLogger(),
 	})
 	require.NoError(t, err)
@@ -282,8 +312,8 @@ func TestNewTCPTransport_UnauditableEnableRefused(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			transport, err := NewTCPTransport(&TCPTransportConfig{
-				TCPOptIn: &TCPOptIn{Command: "direct caller", Source: TCPOptInSourceFlag,
-					PolicyState: TCPPolicyStateUnsealed, Audit: auditLogger},
+				TCPOptIn: issuedOptIn("direct caller", TCPOptInSourceFlag, TCPPolicyStateUnsealed, false, false,
+					auditLogger),
 				Logger: testLogger(),
 			})
 			require.ErrorIs(t, err, ErrTCPTransportDisabled)
@@ -294,8 +324,8 @@ func TestNewTCPTransport_UnauditableEnableRefused(t *testing.T) {
 		})
 	}
 	_, err := NewTCPTransport(&TCPTransportConfig{
-		TCPOptIn: &TCPOptIn{Source: TCPOptInSourceFlag, PolicyState: TCPPolicyStateUnsealed,
-			Audit: audit.NewWriterLogger(failingAuditWriter{})},
+		TCPOptIn: issuedOptIn("", TCPOptInSourceFlag, TCPPolicyStateUnsealed, false, false,
+			audit.NewWriterLogger(failingAuditWriter{})),
 	})
 	var writeErr *audit.ErrAuditWriteFailed
 	require.True(t, errors.As(err, &writeErr), "the audit write error is the cause")

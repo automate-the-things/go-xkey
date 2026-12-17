@@ -34,6 +34,7 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/automate-the-things/go-xkey/pkg/gui/events"
 	"github.com/automate-the-things/go-xkey/pkg/oath"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/oidc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -920,7 +921,9 @@ func TestP5B_SetupWizard_ApplySOProvisioning_EmitProgressEvents(t *testing.T) {
 		eventLog = append(eventLog, 1)
 	})
 
-	svc.SetPINService(&PINService{})
+	// SO authorization (round 4): the policy and its seal are written only
+	// when the SO PIN was set or verified.
+	svc.SetPINService(newTestPINService(&mockPINBackend{strategy: qrdbsdk.PINStrategySoftware}))
 
 	choices := &SetupChoices{
 		SOPin: "123456",

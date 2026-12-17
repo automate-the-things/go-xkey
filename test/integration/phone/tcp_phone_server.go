@@ -26,16 +26,22 @@ import (
 	"sync"
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
+	"github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	"github.com/automate-the-things/go-xkey/pkg/phone"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 )
 
 // tcpOptInForTest is an enabled TCP opt-in (SPEC row phone-tcp-opt-in) whose
-// audit event goes to the test's stderr.
+// audit event goes to the test's stderr. TCPOptIn is opaque, so it comes from
+// the shared resolver, as --enable-tcp on an unsealed policy would.
 func tcpOptInForTest() *pairing.TCPOptIn {
-	return &pairing.TCPOptIn{Command: "integration test", Source: pairing.TCPOptInSourceFlag,
-		PolicyState: pairing.TCPPolicyStateUnsealed, Audit: audit.NewWriterLogger(os.Stderr)}
+	optIn, err := config.ResolveTCPTransport(false, true, &config.VerifiedPolicy{State: config.PolicyUnsealed},
+		"integration test", audit.NewWriterLogger(os.Stderr), nil)
+	if err != nil || optIn == nil {
+		panic(fmt.Sprintf("resolve the TCP opt-in: %v", err))
+	}
+	return optIn
 }
 
 // HandlerFunc is a function that processes a JSON-RPC request and returns a

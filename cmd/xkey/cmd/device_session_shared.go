@@ -20,6 +20,7 @@ import (
 
 	"github.com/automate-the-things/go-xkey/pkg/attestation"
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
@@ -79,6 +80,13 @@ func unsealDeviceLocalKey(device *PairedDevice, logger *slog.Logger) (*secure.Bu
 // connections takes effect instead of a stale pool refusing a device the
 // machine now trusts.
 func newLiveAttestor(device *PairedDevice, logger *slog.Logger) pairingproto.LiveAttestFunc {
+	return newLiveAttestorWithTrust(device, loadPairingAttestationTrust, logger)
+}
+
+// newLiveAttestorWithTrust is newLiveAttestor with the trust loader
+// supplied: the relay passes sessionAttestationTrust with the policy it
+// verified at startup.
+func newLiveAttestorWithTrust(device *PairedDevice, loadTrust func() (*xkms.AndroidDeviceTrust, error), logger *slog.Logger) pairingproto.LiveAttestFunc {
 	return attestation.NewLiveAttestor(
-		attestation.DeviceBindingFor(*device), loadPairingAttestationTrust, logger)
+		attestation.DeviceBindingFor(*device), loadTrust, logger)
 }

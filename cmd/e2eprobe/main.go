@@ -126,18 +126,22 @@ func parseProbeArgs(args []string) (probeArgs, error) {
 // tests can observe it.
 var probeAuditWriter io.Writer = os.Stderr
 
+// soPINEnvVar is the xkey CLI's SO PIN environment input; the probe reads
+// it to verify a sealed enterprise policy.
+const soPINEnvVar = "XKEY_SO_PIN"
+
 // prepareProbe resolves the TCP opt-in exactly as "xkey device relay" does
 // and only then loads the static key, so a refused run reports the refusal
 // even when key loading would fail (SPEC row phone-tcp-opt-in):
 //
-//  0. under sudo, or as an account that does not own the config directory
-//     or the xkey home, it refuses (config.CheckTCPIdentity);
+//  0. under sudo as another account it refuses (config.CheckTCPIdentity);
 //  1. the config is loaded the way the xkey CLI loads it -- an existing
 //     xkey home's config.yaml, then the system config; with no home, the
 //     XDG xkey.yaml, then the system config -- and a load error refuses
 //     rather than reading the key as false;
-//  2. the enterprise policy is consulted: the probe takes no SO PIN, so a
-//     sealed config directory leaves the policy unverified and refuses;
+//  2. the enterprise policy is consulted: a seal in the xkey home or the
+//     XDG config directory is verified with XKEY_SO_PIN, and without it
+//     the policy is unverified and an enable refuses;
 //  3. config.ResolveTCPTransport decides, and the transport constructor
 //     audits the enable through a verbosity-independent writer;
 //  4. the static key is loaded last.
@@ -153,19 +157,16 @@ func prepareProbe(args probeArgs, logger *slog.Logger) (*pairing.TCPTransport, *
 	if err != nil {
 		return nil, nil, "resolve the xkey home", err
 	}
-	// Under sudo, or as an account that does not own the config directory
-	// and the xkey home, the probe refuses: it never applies one account's
-	// policy to another's.
-	homeRoot := ""
-	if home != nil {
-		homeRoot = home.Root
-	}
-	if err := xkeyconfig.CheckTCPIdentity(xkeyconfig.ConfigDir(), homeRoot); err != nil {
+	// Under sudo as another account the probe refuses: it never applies
+	// one account's policy to another's.
+	if err := xkeyconfig.CheckTCPIdentity(); err != nil {
 		return nil, nil, "check the account", err
 	}
-	// The probe takes no SO PIN: a sealed config directory leaves the
-	// policy unverified, which refuses an enable.
-	inputs, err := xkeyconfig.LoadTCPTransportInputs("", home, xkeyconfig.ConfigDir(), "")
+	// The SO PIN comes from XKEY_SO_PIN, the xkey CLI's environment input:
+	// a sealed policy (in the xkey home or the XDG config directory) is
+	// verified with it, and without it the policy is unverified, which
+	// refuses an enable.
+	inputs, err := xkeyconfig.LoadTCPTransportInputs("", home, xkeyconfig.ConfigDir(), os.Getenv(soPINEnvVar))
 	if err != nil {
 		if errors.Is(err, xkeyconfig.ErrPolicyUnverifiable) {
 			return nil, nil, "load the enterprise policy", err
