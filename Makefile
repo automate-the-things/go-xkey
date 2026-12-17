@@ -443,7 +443,7 @@ extension-build-firefox:
 # GO_TEST_PKGS: the packages `make test` and `make coverage` run; CI's
 # affected-package selection (scripts/ci-affected.py) narrows it on a scoped
 # pull request.
-GO_TEST_PKGS ?= ./cmd/... ./pkg/...
+GO_TEST_PKGS ?= ./cmd/... ./pkg/... ./internal/tcgwiretest/...
 test: export XKMS_DENY_HARDWARE_TPM := 1
 test:
 	@echo "$(CYAN)$(BOLD)Running unit tests...$(RESET)"
