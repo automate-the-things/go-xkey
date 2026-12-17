@@ -17,6 +17,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -26,25 +27,30 @@ import (
 )
 
 // freeLoopbackAddr returns a loopback address nothing is listening on.
-func freeLoopbackAddr(t *testing.T) string {
+// countListens replaces the server's listener creation point with one that
+// counts its calls, restoring it on cleanup. Tests that use it do not run in
+// parallel: listenTCP is package state.
+func countListens(t *testing.T) *atomic.Int32 {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	addr := l.Addr().String()
-	require.NoError(t, l.Close())
-	return addr
+	var calls atomic.Int32
+	previous := listenTCP
+	listenTCP = func(network, address string) (net.Listener, error) {
+		calls.Add(1)
+		return previous(network, address)
+	}
+	t.Cleanup(func() { listenTCP = previous })
+	return &calls
 }
 
 // SPEC row phone-tcp-opt-in: every exported TCP constructor refuses without
 // the opt-in (this package's half; pairing.NewTCPTransport has its own), and
 // a refused server binds nothing.
 func TestNewTCPPairingServer_EveryConfigRefusesWithoutOptIn_NoListener(t *testing.T) {
-	addr := freeLoopbackAddr(t)
 	cases := map[string]*TCPPairingConfig{
 		"nil config":  nil,
 		"zero config": {},
 		"full config": {
-			ListenAddr:     addr,
+			ListenAddr:     "127.0.0.1:0",
 			RequestHandler: &mockRequestHandler{},
 			Logger:         slog.New(slog.DiscardHandler),
 			LiveAttest:     alwaysLiveAttestForTest,
@@ -52,16 +58,16 @@ func TestNewTCPPairingServer_EveryConfigRefusesWithoutOptIn_NoListener(t *testin
 	}
 	for name, cfg := range cases {
 		t.Run(name, func(t *testing.T) {
+			listens := countListens(t)
 			srv, err := NewTCPPairingServer(cfg)
 			require.ErrorIs(t, err, pairing.ErrTCPTransportDisabled)
 			var typed *pairing.TCPTransportDisabledError
 			require.True(t, errors.As(err, &typed))
 			require.Nil(t, srv)
 
-			// Nothing bound: the configured address is still free.
-			l, listenErr := net.Listen("tcp", addr)
-			require.NoError(t, listenErr, "a refused server must not bind")
-			require.NoError(t, l.Close())
+			// Nothing bound, not even briefly: the listener creation point
+			// was never reached.
+			require.Zero(t, listens.Load(), "a refused server must not create a listener")
 		})
 	}
 }
@@ -89,6 +95,7 @@ func TestNewTCPPairingServer_EnabledByOptIn(t *testing.T) {
 	if !noiseOutsideFIPS(t) {
 		return
 	}
+	listens := countListens(t)
 	srv, err := NewTCPPairingServer(&TCPPairingConfig{
 		TCPEnabled:     true,
 		ListenAddr:     "127.0.0.1:0",
@@ -99,5 +106,7 @@ func TestNewTCPPairingServer_EnabledByOptIn(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, srv.Start())
 	require.NotEmpty(t, srv.Addr())
+	// The observation the refusal test relies on does see a bind.
+	require.Equal(t, int32(1), listens.Load())
 	require.NoError(t, srv.Stop())
 }

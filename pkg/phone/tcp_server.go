@@ -173,6 +173,11 @@ type TCPPairingConfig struct {
 // TCPPairingServer accepts TCP connections from remote devices.
 // Each connection performs a Noise XX handshake then handles
 // JSON-RPC requests over the encrypted channel.
+// listenTCP is the one point where the TCP pairing server creates its
+// listener. A test replaces it to observe binds: a server refused by the
+// opt-in check (SPEC row phone-tcp-opt-in) never reaches it.
+var listenTCP = net.Listen
+
 type TCPPairingServer struct {
 	cfg      *TCPPairingConfig
 	listener net.Listener
@@ -298,7 +303,7 @@ func (s *TCPPairingServer) Start() error {
 		return ErrTCPServerAlreadyRunning
 	}
 
-	listener, err := net.Listen("tcp", s.cfg.ListenAddr)
+	listener, err := listenTCP("tcp", s.cfg.ListenAddr)
 	if err != nil {
 		s.running.Store(false)
 		s.log.Error("failed to listen", "address", s.cfg.ListenAddr, "error", err)
