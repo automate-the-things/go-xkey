@@ -796,7 +796,7 @@ func TestBridge_CreateBackup_TooLargeForTransport(t *testing.T) {
 		}
 	}()
 
-	laptop, err := NewTCPTransport(&TCPTransportConfig{TCPEnabled: true, Address: listener.Addr().String()})
+	laptop, err := NewTCPTransport(&TCPTransportConfig{TCPOptIn: tcpOptInForTest(), Address: listener.Addr().String()})
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, laptop.Close()) })
 	require.NoError(t, laptop.Connect(context.Background()))

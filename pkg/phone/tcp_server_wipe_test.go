@@ -50,7 +50,7 @@ func TestTCPPairingServer_WipesRequestAndResponsePlaintext(t *testing.T) {
 	}
 	handler := &retainingHandler{}
 	srv, err := NewTCPPairingServer(&TCPPairingConfig{
-		TCPEnabled:     true,
+		TCPOptIn:       tcpOptInForTest(),
 		ListenAddr:     "127.0.0.1:0",
 		RequestHandler: handler,
 		LiveAttest:     alwaysLiveAttestForTest,

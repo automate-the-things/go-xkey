@@ -64,11 +64,13 @@ type TCPTransportConfig struct {
 	// Logger is the structured logger.
 	Logger *slog.Logger
 
-	// TCPEnabled is the resolved TCP transport opt-in (config key
+	// TCPOptIn is the resolved TCP transport opt-in (config key
 	// phone.tcp_transport_enabled or flag --enable-tcp, subject to the
-	// enterprise policy). The zero value refuses: NewTCPTransport returns
-	// *TCPTransportDisabledError before anything is dialled.
-	TCPEnabled bool
+	// enterprise policy; see config.ResolveTCPTransport). Nil refuses:
+	// NewTCPTransport returns *TCPTransportDisabledError before anything is
+	// dialled. A non-nil opt-in is audited by EnableTCPTransport before the
+	// transport is built; a failed audit write refuses.
+	TCPOptIn *TCPOptIn
 }
 
 // DefaultTCPTransportConfig returns default configuration values.
@@ -103,7 +105,7 @@ func NewTCPTransport(cfg *TCPTransportConfig) (*TCPTransport, error) {
 		cfg = DefaultTCPTransportConfig()
 	}
 	// The opt-in is checked first: a refused transport never dials.
-	if err := CheckTCPTransportEnabled(cfg.TCPEnabled); err != nil {
+	if err := EnableTCPTransport(cfg.TCPOptIn); err != nil {
 		return nil, err
 	}
 	if cfg.Address == "" {

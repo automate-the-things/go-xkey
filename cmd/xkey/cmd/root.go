@@ -272,14 +272,9 @@ func initConfig() error {
 	var cfg *xkeyconfig.Config
 	var err error
 
-	switch {
-	case cfgFile != "":
-		cfg, err = xkeyconfig.LoadFromPath(cfgFile)
-	case resolvedHome != nil:
-		cfg, err = xkeyconfig.LoadFromHome(resolvedHome)
-	default:
-		cfg, err = xkeyconfig.Load()
-	}
+	// The same loader cmd/e2eprobe uses, so both read the TCP opt-in from
+	// the same file.
+	cfg, err = xkeyconfig.LoadResolved(cfgFile, resolvedHome)
 	if err != nil {
 		return &ConfigError{Operation: "load_config", Err: err}
 	}
