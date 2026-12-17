@@ -69,6 +69,17 @@ func ConfigDir() string {
 	return filepath.Join(base, configDirName)
 }
 
+// ConfigDirForUserHome is ConfigDir for the account whose home directory is
+// homeDir: <homeDir>/.config/xkey. A command that runs under sudo uses it to
+// find the invoking user's config directory (and policy seal) rather than
+// root's. If SetConfigDir has been called, the override is returned.
+func ConfigDirForUserHome(homeDir string) string {
+	if ptr := configDirOverride.Load(); ptr != nil && *ptr != "" {
+		return *ptr
+	}
+	return filepath.Join(homeDir, ".config", configDirName)
+}
+
 // ConfigPath returns the full path to the config file: ~/.config/xkey/xkey.yaml
 func ConfigPath() string {
 	return filepath.Join(ConfigDir(), configFileName)
