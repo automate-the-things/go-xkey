@@ -42,8 +42,10 @@ import (
 	"os"
 	"time"
 
+	"github.com/automate-the-things/go-xkey/internal/tcpoptin"
 	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
@@ -105,7 +107,7 @@ type probeArgs struct {
 func parseProbeArgs(args []string, keyEnabled bool) (probeArgs, error) {
 	fs := flag.NewFlagSet("e2eprobe", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	enableTCP := fs.Bool("enable-tcp", false, "enable the TCP pairing transport (off by default; config key "+pairing.TCPTransportConfigKey+")")
+	enableTCP := fs.Bool(tcpoptin.FlagName, false, "enable the TCP pairing transport (off by default; config key "+tcpoptin.ConfigKey+")")
 	if err := fs.Parse(args); err != nil {
 		return probeArgs{}, err
 	}
@@ -139,40 +141,12 @@ func main() {
 		}
 	}()
 
-	// TCP is opt-in (SPEC row phone-tcp-opt-in): the config key
-	// phone.tcp_transport_enabled or --enable-tcp. Without either the
-	// transport constructor below refuses before anything is dialled.
-	keyEnabled := false
-	if cfg, cfgErr := xkeyconfig.Load(); cfgErr == nil {
-		keyEnabled = cfg.Phone.TCPTransportEnabled
-	} else {
-		fmt.Fprintln(os.Stderr, "WARN xkey config not loaded, "+pairing.TCPTransportConfigKey+" reads as false:", cfgErr)
-	}
-	args, err := parseProbeArgs(os.Args[1:], keyEnabled)
-	fatalIf(err, "arguments")
-	addr := args.addr
-
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 
-	// A fixed key can be supplied so the phone already knows this peer and
-	// auto-confirms pairing. Approving a new peer is a human decision by
-	// design, so an unattended run pre-establishes the trust relationship
-	// instead of trying to automate the tap.
-	//
-	//   XKEY_PROBE_STATIC_KEY=<base64 32-byte private key>
-	staticKey, err := probeStaticKey()
-	fatalIf(err, "load static key")
-	fmt.Println("OK   static public key:", base64.StdEncoding.EncodeToString(staticKey.PublicBytes()))
-
-	tr, err := pairing.NewTCPTransport(&pairing.TCPTransportConfig{
-		Address: addr, ConnectTimeout: 10 * time.Second, OperationTimeout: 30 * time.Second,
-		TCPEnabled: args.tcpEnabled,
-	})
-	fatalIf(err, "create transport")
-	fatalIf(tr.Connect(ctx), "tcp connect to "+addr)
-	fmt.Println("OK   tcp connected:", addr)
+	tr, staticKey, err := setupProbe(ctx, os.Args[1:], os.Stdout)
+	fatalIf(err, "setup")
 
 	if !probe(ctx, tr, staticKey, logger, os.Stdout) {
 		probeExit = 1
@@ -182,6 +156,67 @@ func main() {
 // probe pairs with the phone over tr, runs the conformance families and
 // reports them to out. It takes ownership of tr and staticKey, and reports
 // whether every required step passed and teardown released the key.
+// activeTCPOptIn reads the config key phone.tcp_transport_enabled from the
+// active xKey home, resolved and loaded exactly as the xkey relay does
+// (xhome.Resolve, then config.LoadFromHome), so the probe and the relay
+// agree on one setting. A configuration that cannot be read, decoded or
+// validated is an error: the probe cannot tell whether TCP is permitted.
+func activeTCPOptIn() (bool, error) {
+	home, err := xhome.Resolve()
+	if err != nil {
+		return false, &SetupError{Step: "resolve xkey home", Err: err}
+	}
+	cfg, err := xkeyconfig.LoadFromHome(home)
+	if err != nil {
+		return false, &SetupError{Step: "load xkey config", Err: err}
+	}
+	return cfg.Phone.TCPTransportEnabled, nil
+}
+
+// setupProbe is the probe's entry up to a connected transport. TCP is opt-in
+// (SPEC row phone-tcp-opt-in): the config key phone.tcp_transport_enabled or
+// --enable-tcp. The transport is constructed, and so refused without the
+// opt-in, before the Noise static key is loaded, so a key problem cannot
+// hide the refusal and its instructions. On success the caller owns the
+// transport and the key.
+func setupProbe(ctx context.Context, argv []string, out io.Writer) (*pairing.TCPTransport, *bootstrap.NoiseStaticKey, error) {
+	keyEnabled, err := activeTCPOptIn()
+	if err != nil {
+		return nil, nil, err
+	}
+	args, err := parseProbeArgs(argv, keyEnabled)
+	if err != nil {
+		return nil, nil, &SetupError{Step: "arguments", Err: err}
+	}
+
+	tr, err := pairing.NewTCPTransport(&pairing.TCPTransportConfig{
+		Address: args.addr, ConnectTimeout: 10 * time.Second, OperationTimeout: 30 * time.Second,
+		TCPEnabled: args.tcpEnabled,
+	})
+	if err != nil {
+		return nil, nil, &SetupError{Step: "create transport", Err: err}
+	}
+
+	// A fixed key can be supplied so the phone already knows this peer and
+	// auto-confirms pairing. Approving a new peer is a human decision by
+	// design, so an unattended run pre-establishes the trust relationship
+	// instead of trying to automate the tap.
+	//
+	//   XKEY_PROBE_STATIC_KEY=<base64 32-byte private key>
+	staticKey, err := probeStaticKey()
+	if err != nil {
+		return nil, nil, &SetupError{Step: "load static key", Err: errors.Join(err, tr.Close())}
+	}
+	fmt.Fprintln(out, "OK   static public key:", base64.StdEncoding.EncodeToString(staticKey.PublicBytes()))
+
+	if err := tr.Connect(ctx); err != nil {
+		staticKey.Destroy()
+		return nil, nil, &SetupError{Step: "tcp connect to " + args.addr, Err: errors.Join(err, tr.Close())}
+	}
+	fmt.Fprintln(out, "OK   tcp connected:", args.addr)
+	return tr, staticKey, nil
+}
+
 func probe(ctx context.Context, tr pairingproto.Transport, staticKey *bootstrap.NoiseStaticKey,
 	logger *slog.Logger, out io.Writer) (passed bool) {
 	c := &console{w: out}
