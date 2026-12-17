@@ -257,7 +257,11 @@ func runDeviceRelay(cmd *cobra.Command, args []string) (runErr error) {
 		// to the phone and requires a verified answer before serving any
 		// request (go-xkms#1306). newLiveAttestor is the exact verifier
 		// PhoneKeyBackend.Connect uses on the initiator side.
-		LiveAttest: newLiveAttestor(targetDevice, logger),
+		// Its trust loader uses the policy verified at startup (with the
+		// SO PIN from --so-pin-stdin or XKEY_SO_PIN), not GetConfig() and
+		// the environment again, so a relay that started accepts the phones
+		// that policy allows.
+		LiveAttest: newLiveAttestorWithTrust(targetDevice, sessionAttestationTrust(syncPolicy), logger),
 		// Resolved above (resolvePhoneTCPTransport); the constructor writes
 		// the audit event, and a failed write refuses before the bind.
 		TCPOptIn: tcpOptIn,

@@ -1330,6 +1330,7 @@ func TestP6B_SetupWizard_ApplySOProvisioning_NilPINService(t *testing.T) {
 func TestP6B_SetupWizard_ApplySOProvisioning_PINSetupError(t *testing.T) {
 	mgr := &p6bMockPINManager{
 		setSOPINErr: errors.New("pin error"),
+		verifySOErr: errors.New("wrong SO PIN"),
 	}
 	pinSvc := NewPINService()
 	backendSvc := qrdbsdk.NewPINService(mgr, slog.Default())
@@ -1350,6 +1351,8 @@ func TestP6B_SetupWizard_ApplySOProvisioning_PINSetupError(t *testing.T) {
 	assert.False(t, result.Success)
 	assert.True(t, len(result.Errors) > 0)
 	assert.Contains(t, result.Errors[0], "SO PIN setup failed")
+	// Round 4: without SO authorization the policy is not written.
+	assert.Contains(t, result.Errors, "security policy not written: SO authorization failed (the SO PIN could not be set or verified)")
 }
 
 func TestP6B_SetupWizard_GetPolicy_ConfigLoadError(t *testing.T) {

@@ -1238,8 +1238,14 @@ func (s *SetupWizardService) GetStartupState() (result *StartupState, retErr err
 		}
 	}
 
-	// Check enterprise mode via HMAC file existence.
-	state.EnterpriseMode = config.IsEnterpriseMode(s.configDir)
+	// Check enterprise mode via HMAC file existence. A seal lookup that
+	// fails is not proof of SO provisioning: the error is returned, so the
+	// wizard does not advance to user onboarding on it.
+	sealed, sealErr := config.PolicySealed(s.configDir)
+	if sealErr != nil {
+		return nil, sealErr
+	}
+	state.EnterpriseMode = sealed
 
 	// Check PIN status.
 	if s.pinSvc != nil {
@@ -1296,13 +1302,27 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 		Warnings: make([]string, 0),
 	}
 
-	// Step 1: Configure SO PIN.
+	// Step 1: Configure SO PIN. soAuthorized records whether the SO is
+	// authorized to write the policy: the SO PIN was set now, or the
+	// supplied PIN verifies the SO PIN already set. Without it the policy
+	// and its seal are left untouched (steps 6 and 7), so a rejected PIN
+	// cannot replace a sealed policy -- a locked TCP denial among it --
+	// with one sealed under a PIN of the caller's choosing.
 	s.emitSOProvisioningProgress(1, "Configuring SO PIN")
+	soAuthorized := false
 	if s.pinSvc != nil {
 		if err := s.pinSvc.SetSOPIN("", choices.SOPin); err != nil {
-			result.Errors = append(result.Errors,
-				fmt.Sprintf("SO PIN setup failed: %v", err))
-			result.Success = false
+			if verifyErr := s.pinSvc.VerifySOPIN(choices.SOPin); verifyErr == nil {
+				soAuthorized = true
+				result.Warnings = append(result.Warnings,
+					"SO PIN already set; the supplied SO PIN verified it")
+			} else {
+				result.Errors = append(result.Errors,
+					fmt.Sprintf("SO PIN setup failed: %v", err))
+				result.Success = false
+			}
+		} else {
+			soAuthorized = true
 		}
 	} else {
 		result.Errors = append(result.Errors, "PIN service unavailable")
@@ -1396,6 +1416,16 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 	policy.PhoneAllowTCPTransport = choices.PhoneAllowTCPTransport
 	policy.LockPhoneTransportPolicy = choices.LockPhoneTransportPolicy
 
+	// Steps 6 and 7 change the policy and its seal only under SO
+	// authorization (step 1).
+	if !soAuthorized {
+		result.Errors = append(result.Errors,
+			"security policy not written: SO authorization failed (the SO PIN could not be set or verified)")
+		result.Success = false
+		result.SetupComplete = false
+		return result, nil
+	}
+
 	// Load the unified config, set the policy section, and save.
 	cfg, loadErr := config.Load()
 	if loadErr != nil {
@@ -1447,8 +1477,13 @@ func (s *SetupWizardService) ApplyUserOnboarding(choices *UserOnboardingChoices)
 		}
 	}()
 
-	// Verify that SO provisioning has been completed.
-	if !config.IsEnterpriseMode(s.configDir) {
+	// Verify that SO provisioning has been completed: a seal lookup that
+	// fails is not that proof, and refuses with its error.
+	sealed, sealErr := config.PolicySealed(s.configDir)
+	if sealErr != nil {
+		return nil, errors.Join(ErrSetupNotSOProvisioned, sealErr)
+	}
+	if !sealed {
 		return nil, ErrSetupNotSOProvisioned
 	}
 

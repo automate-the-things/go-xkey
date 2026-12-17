@@ -97,11 +97,12 @@ func TestResolveTCPTransport_PolicyMatrix(t *testing.T) {
 				default:
 					require.NoError(t, err)
 					require.NotNil(t, optIn)
-					assert.Equal(t, o.source, optIn.Source)
-					assert.Equal(t, "test", optIn.Command)
-					assert.Same(t, auditLogger, optIn.Audit)
-					assert.Equal(t, p.policy.State.String(), optIn.PolicyState)
-					assert.Equal(t, p.allows, optIn.PolicyAllows)
+					assert.True(t, optIn.Issued())
+					assert.Equal(t, o.source, optIn.Source())
+					assert.Equal(t, "test", optIn.Command())
+					assert.Equal(t, auditLogger, optIn.Audit())
+					assert.Equal(t, p.policy.State.String(), optIn.PolicyState())
+					assert.Equal(t, p.allows, optIn.PolicyAllows())
 					if p.allows {
 						assert.NotContains(t, logs.String(), "level=WARN")
 					} else {
@@ -278,6 +279,103 @@ func TestLoadTCPTransportInputs_ProvisionedSeal(t *testing.T) {
 	assert.Equal(t, pairing.TCPPolicyLocked, typed.Reason)
 }
 
+// Round 4 finding: a seal in the xkey home (which holds devices.yaml and the
+// barrier) governs TCP wherever XDG_CONFIG_HOME points. Moving the config
+// search path to an empty directory keeps a locked denial; only a
+// confirmed absence in both locations is unsealed.
+func TestTCPTransportInputs_HomeSealSurvivesXDGMove(t *testing.T) {
+	const soPIN = "123456"
+	home := &xhome.Home{Root: t.TempDir()}
+	denied := DefaultConfig()
+	denied.Phone.TCPTransportEnabled = true
+	denied.Policy.PhoneAllowTCPTransport = false
+	denied.Policy.LockPhoneTransportPolicy = true
+	sealOnDisk(t, denied, home.Root, soPIN)
+
+	for _, xdg := range []string{t.TempDir(), filepath.Join(t.TempDir(), "missing")} {
+		t.Setenv("XDG_CONFIG_HOME", xdg)
+		SetConfigDir(filepath.Join(xdg, "xkey"))
+		t.Cleanup(ResetConfigDir)
+
+		in, err := LoadTCPTransportInputs("", home, ConfigDir(), soPIN)
+		require.NoError(t, err)
+		require.NotNil(t, in.Policy)
+		assert.Equal(t, PolicySealedVerified, in.Policy.State)
+		_, err = ResolveTCPTransport(in.KeyEnabled, true, in.Policy, "test", audit.NewWriterLogger(io.Discard), nil)
+		var typed *pairing.TCPTransportDisabledError
+		require.True(t, errors.As(err, &typed))
+		assert.Equal(t, pairing.TCPPolicyLocked, typed.Reason, "the home seal still locks TCP off")
+
+		in, err = LoadTCPTransportInputs("", home, ConfigDir(), "")
+		require.NoError(t, err)
+		assert.Nil(t, in.Policy, "no SO PIN: the home is sealed and not verified")
+		_, err = ResolveTCPTransport(in.KeyEnabled, true, in.Policy, "test", audit.NewWriterLogger(io.Discard), nil)
+		require.True(t, errors.As(err, &typed))
+		assert.Equal(t, pairing.TCPPolicyUnverified, typed.Reason)
+
+		_, err = LoadTCPTransportInputs("", home, ConfigDir(), "654321")
+		require.ErrorIs(t, err, ErrPolicyUnverifiable, "a wrong PIN does not verify the home seal")
+	}
+
+	// The relay's path (TCPTransportInputsFor with the loaded config) agrees.
+	in, err := TCPTransportInputsFor(DefaultConfig(), home.Root, t.TempDir(), soPIN)
+	require.NoError(t, err)
+	assert.True(t, lockedTCPDenial(in.Policy))
+}
+
+// Round 4 finding: with seals in both locations, a locked denial in either
+// governs, so a second seal never widens TCP.
+func TestTCPTransportInputs_EitherSealsLockedDenialGoverns(t *testing.T) {
+	const soPIN = "123456"
+	allowing := DefaultConfig()
+	allowing.Policy.PhoneAllowTCPTransport = true
+	denied := DefaultConfig()
+	denied.Policy.LockPhoneTransportPolicy = true
+
+	for name, c := range map[string]struct{ home, xdg *Config }{
+		"home denies": {denied, allowing},
+		"xdg denies":  {allowing, denied},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home, xdg := t.TempDir(), t.TempDir()
+			sealOnDisk(t, c.home, home, soPIN)
+			sealOnDisk(t, c.xdg, xdg, soPIN)
+			in, err := TCPTransportInputsFor(DefaultConfig(), home, xdg, soPIN)
+			require.NoError(t, err)
+			assert.True(t, lockedTCPDenial(in.Policy))
+		})
+	}
+}
+
+// Round 4 finding: a home seal that cannot be looked up refuses, even when
+// the XDG directory has confirmed no seal.
+func TestTCPTransportInputs_HomeSealLookupErrorRefuses(t *testing.T) {
+	notADir := filepath.Join(t.TempDir(), "home-is-a-file")
+	require.NoError(t, os.WriteFile(notADir, []byte("x"), 0o600))
+
+	_, err := LoadTCPTransportInputs("", &xhome.Home{Root: notADir}, t.TempDir(), "123456")
+	require.ErrorIs(t, err, ErrPolicyUnverifiable)
+	require.ErrorIs(t, err, ErrPolicySealLookupFailed)
+	_, err = TCPTransportInputsFor(DefaultConfig(), notADir, t.TempDir(), "")
+	require.ErrorIs(t, err, ErrPolicySealLookupFailed)
+}
+
+// Round 4 finding: a readable home another account owns (the /etc/xkey
+// fallback) is not refused; only sudo as another account is.
+func TestCheckTCPIdentity_OtherOwnedHomeAllowed(t *testing.T) {
+	t.Setenv("SUDO_USER", "")
+	t.Setenv("SUDO_UID", "")
+	require.NoError(t, CheckTCPIdentity())
+	if os.Geteuid() == 0 {
+		t.Skip("needs a directory another account owns")
+	}
+	// "/" belongs to root: an unsealed, readable home there resolves.
+	in, err := TCPTransportInputsFor(DefaultConfig(), "/", t.TempDir(), "")
+	require.NoError(t, err)
+	require.NotNil(t, in.Policy)
+	assert.Equal(t, PolicyUnsealed, in.Policy.State)
+}
+
 // Round 3 finding: PolicyCanonicalJSON gives nil and empty lists the same
 // bytes, so the seal the wizard writes from memory verifies against the
 // section read back from YAML.
@@ -326,22 +424,20 @@ func TestPolicySealed_DanglingLinkRefuses(t *testing.T) {
 func TestTCPTransportInputsFor_MissingSealedFileRefuses(t *testing.T) {
 	dir := t.TempDir()
 	sealConfigDirForTest(t, dir)
-	_, err := TCPTransportInputsFor(DefaultConfig(), dir, "123456")
+	_, err := TCPTransportInputsFor(DefaultConfig(), "", dir, "123456")
 	require.ErrorIs(t, err, ErrPolicyUnverifiable)
 }
 
-// Round 3 findings 1-3: the TCP opt-in refuses under sudo, or when the
-// config or store it would use belongs to another account, naming the
-// config key and the flag. It never picks a policy from another account.
+// Round 3 findings 1-3: the TCP opt-in refuses under sudo as another
+// account, naming the config key and the flag.
 func TestCheckTCPIdentity(t *testing.T) {
-	owned := t.TempDir()
 	t.Setenv("SUDO_USER", "")
 	t.Setenv("SUDO_UID", "")
-	require.NoError(t, CheckTCPIdentity(owned, "", filepath.Join(owned, "missing")))
+	require.NoError(t, CheckTCPIdentity())
 
 	t.Setenv("SUDO_USER", "someone")
 	t.Setenv("SUDO_UID", fmt.Sprint(os.Geteuid()+1))
-	err := CheckTCPIdentity(owned)
+	err := CheckTCPIdentity()
 	require.ErrorIs(t, err, pairing.ErrTCPTransportDisabled)
 	var typed *pairing.TCPTransportDisabledError
 	require.True(t, errors.As(err, &typed))
@@ -352,20 +448,5 @@ func TestCheckTCPIdentity(t *testing.T) {
 
 	// sudo to the same account is not a different identity.
 	t.Setenv("SUDO_UID", fmt.Sprint(os.Geteuid()))
-	require.NoError(t, CheckTCPIdentity(owned))
-
-	// A path another account owns refuses.
-	if os.Geteuid() != 0 {
-		err = CheckTCPIdentity("/")
-		require.ErrorIs(t, err, pairing.ErrTCPTransportDisabled)
-		assert.Contains(t, err.Error(), "owned by uid 0")
-	}
-
-	// An unreadable path is not skipped.
-	t.Setenv("SUDO_USER", "")
-	t.Setenv("SUDO_UID", "")
-	notADir := filepath.Join(t.TempDir(), "file")
-	require.NoError(t, os.WriteFile(notADir, []byte("x"), 0o600))
-	err = CheckTCPIdentity(filepath.Join(notADir, "child"))
-	require.ErrorIs(t, err, pairing.ErrTCPTransportDisabled)
+	require.NoError(t, CheckTCPIdentity())
 }

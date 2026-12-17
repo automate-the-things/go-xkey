@@ -19,6 +19,7 @@ import (
 	"reflect"
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
+	"github.com/automate-the-things/go-xkey/pkg/internal/tcpoptin"
 )
 
 // TCP transport opt-in (SPEC row phone-tcp-opt-in, go-xkey #39).
@@ -36,8 +37,10 @@ import (
 // enable TCP without the audit event.
 //
 // Resolving the opt-in (the config key, the flag and the enterprise policy)
-// is the caller's job: pkg/config imports this package, so the resolution
-// lives there (config.ResolveTCPTransport) and produces the *TCPOptIn.
+// is the shared resolver's job: pkg/config imports this package, so the
+// resolution lives there (config.ResolveTCPTransport), and it is the only
+// producer of a *TCPOptIn the gate accepts (an opaque value from
+// pkg/internal/tcpoptin, which code outside pkg/ cannot construct).
 
 const (
 	// TCPTransportConfigKey is the configuration key that enables the TCP
@@ -75,17 +78,17 @@ const (
 	// transport and does not allow TCP; the key and the flag cannot
 	// override it.
 	TCPPolicyLocked
-	// TCPPolicyUnverified: the config directory is sealed (enterprise mode)
-	// but its policy was not verified, so whether it locks TCP off is
+	// TCPPolicyUnverified: the xkey home or the config directory is sealed
+	// (enterprise mode) but the policy was not verified, so whether it locks TCP off is
 	// unknown and the enable fails closed.
 	TCPPolicyUnverified
 	// TCPAuditFailed: the enable could not be audited (no audit logger, or
 	// the write failed, or the logger cannot confirm a write); Cause
 	// carries the write error.
 	TCPAuditFailed
-	// TCPOptInInvalid: the opt-in is not one a resolver produces (an
-	// unrecognized source or policy state, or a lock reported outside a
-	// sealed, verified policy); Cause says which.
+	// TCPOptInInvalid: the opt-in is not one the resolver issued (the zero
+	// value or a hand-built one, an unrecognized source or policy state, or
+	// a lock reported outside a sealed, verified policy); Cause says which.
 	TCPOptInInvalid
 	// TCPIdentityMismatch: the process runs as a different account from
 	// the one that owns the config and the store it would use (sudo), so
@@ -125,11 +128,10 @@ func (e *TCPTransportDisabledError) Error() string {
 		return fmt.Sprintf("%v: refused by the enterprise policy (%s: true, %s: false); the config key %s and the flag %s cannot override a locked policy",
 			ErrTCPTransportDisabled, tcpPolicyLockField, tcpPolicyAllowField, TCPTransportConfigKey, TCPTransportFlag)
 	case TCPPolicyUnverified:
-		return fmt.Sprintf("%v: the config directory is sealed by an enterprise policy that was not verified, so whether %s locks TCP off is unknown "+
-			"and neither the config key %s nor the flag %s can enable it; the xkey CLI verifies the policy with the SO PIN "+
-			"(--%s or %s), while a command that takes no SO PIN (e2eprobe) cannot enable TCP under a sealed config directory: "+
-			"run it with an unsealed one",
-			ErrTCPTransportDisabled, tcpPolicyLockField, TCPTransportConfigKey, TCPTransportFlag, soPINStdinFlag, soPINEnvVar)
+		return fmt.Sprintf("%v: the xkey home or the config directory is sealed by an enterprise policy that was not verified, so whether %s locks TCP off is unknown "+
+			"and neither the config key %s nor the flag %s can enable it; supply the SO PIN to verify the policy "+
+			"(the xkey CLI: --%s or %s; e2eprobe: %s)",
+			ErrTCPTransportDisabled, tcpPolicyLockField, TCPTransportConfigKey, TCPTransportFlag, soPINStdinFlag, soPINEnvVar, soPINEnvVar)
 	case TCPAuditFailed:
 		return fmt.Sprintf("%v: the enable by the config key %s or the flag %s could not be audited: %v",
 			ErrTCPTransportDisabled, TCPTransportConfigKey, TCPTransportFlag, e.Cause)
@@ -159,51 +161,44 @@ func (e *TCPTransportDisabledError) Unwrap() error {
 
 // TCPOptIn is a resolved enable of the TCP pairing transport: what enabled
 // it, the enterprise policy it was checked against, and the audit logger
-// the enable is recorded through.
-type TCPOptIn struct {
-	// Command names the caller ("device relay", "e2eprobe").
-	Command string
-	// Source is TCPOptInSourceFlag or TCPOptInSourceConfigKey; empty
-	// refuses.
-	Source string
-	// PolicyState, PolicyLocked and PolicyAllows describe the enterprise
-	// policy for the audit event.
-	PolicyState  string
-	PolicyLocked bool
-	PolicyAllows bool
-	// Audit receives the OpPhoneTCPTransportEnabled event. It must not be
-	// nil, and it must be an audit.ConfirmingLogger (audit.WriterLogger):
-	// a logger whose nil return may mean "filtered out" (audit.SlogLogger
-	// under a level that drops the event) is refused.
-	Audit audit.Logger
-}
+// the enable is recorded through. It is opaque: its fields are unexported
+// and only config.ResolveTCPTransport (the shared resolver) issues one, so
+// a caller cannot declare its own source, policy state or lock decision.
+// The zero value, or any value the resolver did not issue, refuses with
+// TCPOptInInvalid.
+//
+// The audit logger the resolver was given must be an
+// audit.ConfirmingLogger (audit.WriterLogger): a logger whose nil return
+// may mean "filtered out" (audit.SlogLogger under a level that drops the
+// event) is refused.
+type TCPOptIn = tcpoptin.Decision
 
 // EnableTCPTransport is the one gate in front of every TCP constructor. It
-// refuses a nil opt-in, one with no source, and one a resolver could not
+// refuses a nil opt-in and one the resolver did not issue or could not
 // have produced (checkTCPOptIn), and otherwise writes the
 // OpPhoneTCPTransportEnabled audit event, refusing when that is impossible.
 // Each call that returns nil has written exactly one event.
 func EnableTCPTransport(o *TCPOptIn) error {
-	if o == nil || o.Source == "" {
+	if o == nil {
 		return &TCPTransportDisabledError{Reason: TCPNotEnabled}
 	}
 	if err := checkTCPOptIn(o); err != nil {
 		return err
 	}
-	if isNilLogger(o.Audit) {
+	if isNilLogger(o.Audit()) {
 		return &TCPTransportDisabledError{Reason: TCPAuditFailed, Cause: errors.New("no audit logger")}
 	}
-	sink, ok := o.Audit.(audit.ConfirmingLogger)
+	sink, ok := o.Audit().(audit.ConfirmingLogger)
 	if !ok {
 		return &TCPTransportDisabledError{Reason: TCPAuditFailed,
-			Cause: fmt.Errorf("audit logger %T does not confirm its writes", o.Audit)}
+			Cause: fmt.Errorf("audit logger %T does not confirm its writes", o.Audit())}
 	}
 	if err := sink.LogServiceEvent(audit.OpPhoneTCPTransportEnabled, map[string]any{
-		"command":       o.Command,
-		"source":        o.Source,
-		"policy_state":  o.PolicyState,
-		"policy_locked": o.PolicyLocked,
-		"policy_allows": o.PolicyAllows,
+		"command":       o.Command(),
+		"source":        o.Source(),
+		"policy_state":  o.PolicyState(),
+		"policy_locked": o.PolicyLocked(),
+		"policy_allows": o.PolicyAllows(),
 	}); err != nil {
 		return &TCPTransportDisabledError{Reason: TCPAuditFailed, Cause: err}
 	}
@@ -226,28 +221,32 @@ func isNilLogger(l audit.Logger) bool {
 	}
 }
 
-// checkTCPOptIn enforces, for a direct Go caller as much as for the
-// resolver, what a resolved opt-in can say: a recognized source and policy
-// state, a lock only under a sealed, verified policy, and never a locked
-// denial.
+// checkTCPOptIn enforces what a resolved opt-in can say: issued by the
+// resolver (never the zero value or a hand-built one), a recognized source
+// and policy state, a lock only under a sealed, verified policy, and never
+// a locked denial.
 func checkTCPOptIn(o *TCPOptIn) error {
-	switch o.Source {
+	if !o.Issued() {
+		return &TCPTransportDisabledError{Reason: TCPOptInInvalid,
+			Cause: errors.New("the opt-in was not issued by the TCP transport resolver (config.ResolveTCPTransport)")}
+	}
+	switch o.Source() {
 	case TCPOptInSourceFlag, TCPOptInSourceConfigKey:
 	default:
 		return &TCPTransportDisabledError{Reason: TCPOptInInvalid,
-			Cause: fmt.Errorf("unrecognized source %q", o.Source)}
+			Cause: fmt.Errorf("unrecognized source %q", o.Source())}
 	}
-	switch o.PolicyState {
+	switch o.PolicyState() {
 	case TCPPolicyStateUnsealed, TCPPolicyStateSealedVerified:
 	default:
 		return &TCPTransportDisabledError{Reason: TCPOptInInvalid,
-			Cause: fmt.Errorf("unrecognized policy state %q", o.PolicyState)}
+			Cause: fmt.Errorf("unrecognized policy state %q", o.PolicyState())}
 	}
-	if o.PolicyLocked && o.PolicyState != TCPPolicyStateSealedVerified {
+	if o.PolicyLocked() && o.PolicyState() != TCPPolicyStateSealedVerified {
 		return &TCPTransportDisabledError{Reason: TCPOptInInvalid,
-			Cause: fmt.Errorf("a locked policy in state %q", o.PolicyState)}
+			Cause: fmt.Errorf("a locked policy in state %q", o.PolicyState())}
 	}
-	if o.PolicyLocked && !o.PolicyAllows {
+	if o.PolicyLocked() && !o.PolicyAllows() {
 		return &TCPTransportDisabledError{Reason: TCPPolicyLocked}
 	}
 	return nil

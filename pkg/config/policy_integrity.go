@@ -69,7 +69,11 @@ type PolicyHMAC struct {
 
 // IsEnterpriseMode returns true if the HMAC file exists in the config
 // directory, or if its lookup failed for any reason other than the file not
-// existing (fail closed: see PolicySealed).
+// existing (fail closed: see PolicySealed). That fail-closed answer is for
+// callers that restrict on a seal; it is not proof that SO provisioning
+// completed, so a caller that needs that proof (the setup wizard's
+// GetStartupState and ApplyUserOnboarding) uses PolicySealed and refuses
+// on its error.
 // Enterprise mode is detected by HMAC file existence, not a config flag.
 // This allows the application to load policy without requiring the SO PIN
 // at startup; tamper detection is deferred until the SO logs in.
