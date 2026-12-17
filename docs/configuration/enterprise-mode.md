@@ -20,7 +20,7 @@ No config flag is needed. The application infers the mode from filesystem state:
 |------------------|------|-----------|
 | No | Personal | None (barrier unseal is sufficient) |
 | Yes | Enterprise | SO PIN or User PIN required at login |
-| Cannot be checked | Enterprise | Fails closed: any error other than "does not exist" (`PolicySealed`, `ErrPolicySealLookupFailed`) is treated as sealed, never as personal mode |
+| Cannot be checked | Enterprise | Fails closed: any error other than "does not exist" (`PolicySealed`, `ErrPolicySealLookupFailed`) is treated as sealed, never as personal mode. The lookup does not follow a symlink, so a dangling link is sealed |
 
 ## Policy Section
 
@@ -134,7 +134,7 @@ it is true the sealed policy does. All default to false, the safe value
 | `pairing_allow_unattestable_devices` / `lock_pairing_attestation_policy` | May `xkey device pair` accept a phone whose hardware attestation cannot be verified? |
 | `pairing_allowed_applications`, `pairing_allow_unpinned_signatures` / `lock_pairing_application_policy` | Which xkey-android builds attested pairing accepts; when locked, the policy list is used in full, never merged with `devices.yaml` |
 | `phone_sync_allow_secret_export` / `lock_phone_sync_policy` | May `xkey device listen`/`relay` export password-vault or OATH secrets to the phone? |
-| `phone_allow_tcp_transport` / `lock_phone_transport_policy` | May `phone.tcp_transport_enabled` or `--enable-tcp` turn on the TCP pairing transport and `xkey device relay`? Allowing it never enables TCP by itself. A sealed section that is not verified (no SO PIN, or a seal that cannot be checked) refuses TCP. The section verified is the one in the sealed directory's `xkey.yaml` ([phone/transport.md](../phone/transport.md#off-by-default)) |
+| `phone_allow_tcp_transport` / `lock_phone_transport_policy` | May `phone.tcp_transport_enabled` or `--enable-tcp` turn on the TCP pairing transport and `xkey device relay`? Allowing it never enables TCP by itself. A sealed section that is not verified (no SO PIN, or a seal that cannot be checked) refuses TCP. The section verified is the one in the sealed directory's `xkey.yaml`. SO provisioning sets both fields ([phone/transport.md](../phone/transport.md#off-by-default)) |
 
 The answers of these fields (not the locks, and not `phone_allow_tcp_transport`) form one `DeviceSharePolicy`
 (`xkey/pkg/config/device_share_policy.go:29`), read only from a sealed,
@@ -173,7 +173,9 @@ HKDF provides domain separation, so the policy integrity key is independent of o
 ### Canonical JSON
 
 The section is serialized with `encoding/json`, which marshals struct fields
-in declaration order (`PolicyCanonicalJSON`, `policy.go:166`):
+in declaration order (`PolicyCanonicalJSON`, `policy.go`). An empty list or
+map is encoded as absent (`null`), so the section the SO wizard seals from
+memory and the same section read back from YAML give the same bytes:
 
 ```
 HMAC-SHA256(key, canonical_json(PolicySection)) -> tag
@@ -181,7 +183,8 @@ HMAC-SHA256(key, canonical_json(PolicySection)) -> tag
 
 Adding, removing or reordering a field changes this encoding, so an
 enterprise deployment must re-seal its policy after upgrading to a build with
-a different field set; until then it reads as tampered (`policy.go:161-165`).
+a different field set, or with a different empty-list rule; until then it
+reads as tampered.
 
 ### HMAC File Format
 

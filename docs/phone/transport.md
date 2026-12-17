@@ -153,26 +153,32 @@ build one through the same decision, `config.ResolveTCPTransport`
 - the config key `phone.tcp_transport_enabled: true`, or
 - the flag `--enable-tcp`.
 
-Both commands read the key through the same discovery
-(`config.LoadResolved`, the loader of the xkey CLI): the first file that
-exists of the resolved xkey home's `config.yaml`, the XDG `xkey.yaml`
-(`~/.config/xkey/xkey.yaml`, the file `xkey config init` and SO provisioning
-write), then the system config. If that config cannot be loaded, the probe
-refuses rather than reading the key as false. The probe only looks for an
-existing xkey home (`xhome.ResolveExisting`): checking the opt-in never
-creates a directory.
+Both commands read the key the way every xkey command loads its config:
+`--config` if given, otherwise the xkey home's `config.yaml`, then the system
+config. The probe only looks for an existing xkey home
+(`xhome.ResolveExisting`), so checking the opt-in never creates a directory;
+with no home it reads the XDG `xkey.yaml`, then the system config. If that
+config cannot be loaded, the probe refuses rather than reading the key as
+false.
 
-The policy is read from the config directory that holds the seal
-(`xkey_policy.hmac`). When the seal exists, the section that was verified is
-the one in that directory's `xkey.yaml`, the file it was sealed over, not
-whichever config file discovery found first. Under `sudo`, `xkey device
-relay` serves the invoking user's paired device, so it also uses that
-user's config, config directory and seal (`SUDO_USER`), not root's.
+The policy is read only from the config directory that holds the seal
+(`xkey_policy.hmac`, `config.ConfigDir()`). When the seal exists, the section
+verified is the one in that directory's `xkey.yaml`, the file it was sealed
+over. If that file is missing or cannot be read, a supplied SO PIN cannot
+verify anything and TCP is refused (`config.ErrPolicyUnverifiable`).
+
+Both commands refuse TCP under `sudo` (`SUDO_USER` or `SUDO_UID` set to
+another account), or when the config directory or the xkey home is owned by
+another account (`config.CheckTCPIdentity`). They never apply one account's
+policy to another account's config or store. The refusal names
+`phone.tcp_transport_enabled` and `--enable-tcp`: run the command as the
+account that owns them, without `sudo`.
 
 The seal lookup fails closed: if `xkey_policy.hmac` cannot be checked for any
 reason other than "does not exist" (a permission error, a config directory
 that is not a directory), the policy is treated as sealed and unverifiable
-(`config.ErrPolicySealLookupFailed`) and TCP is refused.
+(`config.ErrPolicySealLookupFailed`) and TCP is refused. The lookup does not
+follow a symlink, so a dangling seal link counts as sealed.
 
 The refusal names both. Two enterprise policy fields follow the lock pattern
 of the other phone policies (see
@@ -208,8 +214,16 @@ audit logger must confirm its writes (`audit.ConfirmingLogger`, which
 an error, such as `audit.SlogLogger` behind a handler filtered above its
 level, is refused.
 
-Adding the two policy fields changes the canonical policy JSON that the seal
-covers. An enterprise deployment must re-seal its policy after upgrading;
+SO provisioning (the setup wizard's `ApplySOProvisioning`) writes both
+fields, so an SO can provision a sealed denial with the lock set.
+
+The seal is written over the wizard's in-memory section and verified over
+the section read back from YAML. `config.PolicyCanonicalJSON` therefore
+encodes an empty list the same as an absent one, so both sides sign the
+same bytes.
+
+Adding the two policy fields, and that list rule, change the canonical
+policy JSON that the seal covers. An enterprise deployment must re-seal its policy after upgrading;
 until then the policy reads as tampered (see
 [Canonical JSON](../configuration/enterprise-mode.md#canonical-json)).
 
