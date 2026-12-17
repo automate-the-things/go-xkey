@@ -63,6 +63,24 @@ type AllowedApplication struct {
 	SigningDigests []string `json:"signing_digests,omitempty" yaml:"signing_digests" mapstructure:"signing_digests"`
 }
 
+// allowedApplicationYAML is AllowedApplication without its MarshalYAML
+// method, so MarshalYAML can encode the fields without recursing.
+type allowedApplicationYAML AllowedApplication
+
+// MarshalYAML omits signing_digests when SigningDigests is nil, and only
+// then, so a saved allow-list loads back exactly as it was: YAML writes a nil
+// list as [], which decodes as an empty, non-nil slice, while an omitted key
+// decodes as nil. An explicitly empty list is still written as [] and loads
+// back empty and non-nil.
+func (a AllowedApplication) MarshalYAML() (interface{}, error) {
+	if a.SigningDigests == nil {
+		return struct {
+			PackageName string `yaml:"package_name"`
+		}{a.PackageName}, nil
+	}
+	return allowedApplicationYAML(a), nil
+}
+
 // ApplicationPolicy is the allow-list of application builds whose hardware
 // attestation is accepted.
 //
