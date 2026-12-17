@@ -22,11 +22,20 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
 	"sync"
 
+	"github.com/automate-the-things/go-xkey/pkg/audit"
+	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	"github.com/automate-the-things/go-xkey/pkg/phone"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 )
+
+// tcpOptInForTest is an enabled TCP opt-in (SPEC row phone-tcp-opt-in) whose
+// audit event goes to the test's stderr.
+func tcpOptInForTest() *pairing.TCPOptIn {
+	return &pairing.TCPOptIn{Command: "integration test", Source: pairing.TCPOptInSourceFlag, Audit: audit.NewWriterLogger(os.Stderr)}
+}
 
 // HandlerFunc is a function that processes a JSON-RPC request and returns a
 // JSON-RPC response. Used for map-based dispatch of JSON-RPC methods.
@@ -299,7 +308,7 @@ func NewTCPPhoneServer() (*TCPPhoneServer, error) {
 	handler := NewMockPhoneRequestHandler()
 
 	server, err := phone.NewTCPPairingServer(&phone.TCPPairingConfig{
-		TCPEnabled:     true,
+		TCPOptIn:       tcpOptInForTest(),
 		ListenAddr:     ":0",
 		RequestHandler: handler,
 		// This harness plays the phone's TCP server role for tests that

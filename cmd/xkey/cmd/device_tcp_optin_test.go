@@ -15,11 +15,13 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
-	"fmt"
+	"io"
 	"log/slog"
 	"net"
-	"strings"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -30,27 +32,41 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
 )
 
-// captureTCPOptInAudit routes the TCP enable audit event into a buffer and
-// returns a function counting the events written.
-func captureTCPOptInAudit(t *testing.T) func() int {
+// captureTCPOptInAudit points the production audit writer at a buffer and
+// returns a function returning the TCP enable events written, decoded.
+func captureTCPOptInAudit(t *testing.T) func() []map[string]any {
 	t.Helper()
 	var buf bytes.Buffer
-	previous := newTCPOptInAuditLogger
-	newTCPOptInAuditLogger = func(*slog.Logger) audit.Logger {
-		return audit.NewSlogLogger(slog.New(slog.NewTextHandler(&buf, nil)))
+	setTCPOptInAuditWriter(t, &buf)
+	return func() []map[string]any {
+		var events []map[string]any
+		for _, line := range bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n")) {
+			if len(line) == 0 {
+				continue
+			}
+			var rec map[string]any
+			require.NoError(t, json.Unmarshal(line, &rec))
+			if rec["operation"] == string(audit.OpPhoneTCPTransportEnabled) {
+				events = append(events, rec)
+			}
+		}
+		return events
 	}
-	t.Cleanup(func() { newTCPOptInAuditLogger = previous })
-	return func() int { return strings.Count(buf.String(), string(audit.OpPhoneTCPTransportEnabled)) }
 }
 
-// refusingTCPAuditLogger refuses every write, as a full audit sink would.
-type refusingTCPAuditLogger struct{ audit.Logger }
+func setTCPOptInAuditWriter(t *testing.T, w io.Writer) {
+	t.Helper()
+	previous := tcpOptInAuditWriter
+	tcpOptInAuditWriter = w
+	t.Cleanup(func() { tcpOptInAuditWriter = previous })
+}
+
+// failingTCPAuditWriter fails every write, as a full audit sink would.
+type failingTCPAuditWriter struct{}
 
 var errAuditSinkFull = errors.New("audit sink full")
 
-func (refusingTCPAuditLogger) LogServiceEvent(audit.OperationType, map[string]any) error {
-	return errAuditSinkFull
-}
+func (failingTCPAuditWriter) Write([]byte) (int, error) { return 0, errAuditSinkFull }
 
 // tcpOptInConfig loads a config whose phone.tcp_transport_enabled is
 // enabled, for the duration of the test.
@@ -61,6 +77,34 @@ func tcpOptInConfig(t *testing.T, enabled bool) {
 	withLoadedConfig(t, cfg)
 }
 
+// freeRelayAddr points the relay at a loopback address nothing listens on
+// and returns it.
+func freeRelayAddr(t *testing.T) string {
+	t.Helper()
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr := probe.Addr().String()
+	require.NoError(t, probe.Close())
+	return addr
+}
+
+// withWarnOnlyDefaultLogger makes slog.Default WARN-only for the test, as
+// --log-level warn does.
+func withWarnOnlyDefaultLogger(t *testing.T) {
+	t.Helper()
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+}
+
+// requireUnbound checks nothing is listening on addr.
+func requireUnbound(t *testing.T, addr string) {
+	t.Helper()
+	l, err := net.Listen("tcp", addr)
+	require.NoError(t, err, "a refused relay must leave its address unbound")
+	require.NoError(t, l.Close())
+}
+
 // SPEC row phone-tcp-opt-in: the relay binds nothing when refused, writes
 // no audit event, and the error names the key and the flag.
 func TestRunDeviceRelay_RefusedByDefault_BindsNothing(t *testing.T) {
@@ -69,27 +113,59 @@ func TestRunDeviceRelay_RefusedByDefault_BindsNothing(t *testing.T) {
 	cmd, out := pairedRelayCommand(t, "50ms")
 	require.NoError(t, cmd.Flags().Set(enableTCPFlag, "false"))
 	require.NoError(t, setFlagForTest(t, cmd.Flags(), "attestation-mode", "software"))
-
-	probe, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	addr := probe.Addr().String()
-	require.NoError(t, probe.Close())
+	addr := freeRelayAddr(t)
 	require.NoError(t, setFlagForTest(t, cmd.Flags(), "listen", addr))
 
-	err = runDeviceRelay(cmd, nil)
+	err := runDeviceRelay(cmd, nil)
 
 	require.ErrorIs(t, err, pairing.ErrTCPTransportDisabled)
 	assert.Contains(t, err.Error(), "phone.tcp_transport_enabled")
 	assert.Contains(t, err.Error(), "--enable-tcp")
 	assert.NotContains(t, out.String(), "TCP pairing relay listening")
-	assert.Zero(t, events(), "a refusal writes no audit event")
-
-	l, listenErr := net.Listen("tcp", addr)
-	require.NoError(t, listenErr, "a refused relay must leave its address unbound")
-	require.NoError(t, l.Close())
+	assert.Empty(t, events(), "a refusal writes no audit event")
+	requireUnbound(t, addr)
 }
 
-// SPEC row phone-tcp-opt-in: enabled by flag, with exactly one audit event.
+// Review finding: a sealed config directory whose policy is not verified
+// (no SO PIN) is not read as unlocked -- the relay refuses an enable, by
+// the flag or by the key, before it binds.
+func TestRunDeviceRelay_SealedPolicyWithoutSOPIN_Refused(t *testing.T) {
+	sealed := t.TempDir()
+	xkeyconfig.SetConfigDir(sealed)
+	t.Cleanup(xkeyconfig.ResetConfigDir)
+	hmacPath := xkeyconfig.PolicyHMACPath(sealed)
+	require.NoError(t, os.MkdirAll(filepath.Dir(hmacPath), 0o700))
+	require.NoError(t, os.WriteFile(hmacPath, []byte("sealed"), 0o600))
+	require.True(t, xkeyconfig.IsEnterpriseMode(sealed))
+
+	for name, keyEnabled := range map[string]bool{"by flag": false, "by key": true} {
+		t.Run(name, func(t *testing.T) {
+			events := captureTCPOptInAudit(t)
+			tcpOptInConfig(t, keyEnabled)
+			cmd, out := pairedRelayCommand(t, "50ms")
+			if keyEnabled {
+				require.NoError(t, cmd.Flags().Set(enableTCPFlag, "false"))
+			}
+			require.NoError(t, setFlagForTest(t, cmd.Flags(), "attestation-mode", "software"))
+			addr := freeRelayAddr(t)
+			require.NoError(t, setFlagForTest(t, cmd.Flags(), "listen", addr))
+
+			err := runDeviceRelay(cmd, nil)
+
+			require.ErrorIs(t, err, pairing.ErrTCPTransportDisabled)
+			var typed *pairing.TCPTransportDisabledError
+			require.True(t, errors.As(err, &typed))
+			assert.Equal(t, pairing.TCPPolicyUnverified, typed.Reason)
+			assert.Contains(t, err.Error(), "SO PIN")
+			assert.NotContains(t, out.String(), "TCP pairing relay listening")
+			assert.Empty(t, events())
+			requireUnbound(t, addr)
+		})
+	}
+}
+
+// SPEC row phone-tcp-opt-in: enabled by flag, with exactly one audit event
+// on the production writer.
 func TestRunDeviceRelay_EnabledByFlag(t *testing.T) {
 	events := captureTCPOptInAudit(t)
 	tcpOptInConfig(t, false)
@@ -102,7 +178,12 @@ func TestRunDeviceRelay_EnabledByFlag(t *testing.T) {
 	}
 	require.NoError(t, err)
 	assert.Contains(t, out.String(), "TCP pairing relay listening on 127.0.0.1:")
-	assert.Equal(t, 1, events(), "one enable, one audit event")
+	got := events()
+	require.Len(t, got, 1, "one enable, one audit event")
+	details, ok := got[0]["details"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "device relay", details["command"])
+	assert.Equal(t, pairing.TCPOptInSourceFlag, details["source"])
 }
 
 // SPEC row phone-tcp-opt-in: enabled by the config key, with exactly one
@@ -120,103 +201,45 @@ func TestRunDeviceRelay_EnabledByConfigKey(t *testing.T) {
 	}
 	require.NoError(t, err)
 	assert.Contains(t, out.String(), "TCP pairing relay listening on 127.0.0.1:")
-	assert.Equal(t, 1, events(), "one enable, one audit event")
+	got := events()
+	require.Len(t, got, 1, "one enable, one audit event")
+	details, ok := got[0]["details"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, pairing.TCPOptInSourceConfigKey, details["source"])
+}
+
+// Review finding: the event is written whatever --log-level says. The
+// relay's diagnostic logger is WARN-only here; the event still lands.
+func TestRunDeviceRelay_AuditIndependentOfLogLevel(t *testing.T) {
+	events := captureTCPOptInAudit(t)
+	withWarnOnlyDefaultLogger(t)
+	tcpOptInConfig(t, false)
+	cmd, _ := pairedRelayCommand(t, "50ms")
+	require.NoError(t, setFlagForTest(t, cmd.Flags(), "attestation-mode", "software"))
+
+	err := runDeviceRelay(cmd, nil)
+	if !relayOutsideFIPS(t, err) {
+		return
+	}
+	require.NoError(t, err)
+	assert.Len(t, events(), 1)
 }
 
 // The enable is a security event: a failed audit write refuses the relay
 // before it binds.
 func TestRunDeviceRelay_AuditFailureRefusesTheEnable(t *testing.T) {
-	previous := newTCPOptInAuditLogger
-	newTCPOptInAuditLogger = func(*slog.Logger) audit.Logger { return refusingTCPAuditLogger{} }
-	t.Cleanup(func() { newTCPOptInAuditLogger = previous })
+	setTCPOptInAuditWriter(t, failingTCPAuditWriter{})
 	cmd, out := pairedRelayCommand(t, "50ms")
+	require.NoError(t, setFlagForTest(t, cmd.Flags(), "attestation-mode", "software"))
+	addr := freeRelayAddr(t)
+	require.NoError(t, setFlagForTest(t, cmd.Flags(), "listen", addr))
 
 	err := runDeviceRelay(cmd, nil)
 
+	require.ErrorIs(t, err, pairing.ErrTCPTransportDisabled)
 	require.ErrorIs(t, err, errAuditSinkFull)
+	var writeErr *audit.ErrAuditWriteFailed
+	require.True(t, errors.As(err, &writeErr))
 	assert.NotContains(t, out.String(), "TCP pairing relay listening")
-}
-
-// SPEC row phone-tcp-opt-in: the policy matrix.
-func TestResolvePhoneTCPTransport_PolicyMatrix(t *testing.T) {
-	policy := func(state xkeyconfig.PolicyState, allow, lock bool) *xkeyconfig.VerifiedPolicy {
-		vp := &xkeyconfig.VerifiedPolicy{State: state}
-		vp.Policy.PhoneAllowTCPTransport = allow
-		vp.Policy.LockPhoneTransportPolicy = lock
-		return vp
-	}
-	policies := map[string]struct {
-		policy *xkeyconfig.VerifiedPolicy
-		locked bool // locked and not allowed: refused whatever the key/flag say
-		allows bool // no warning when enabled
-	}{
-		"absent (sealed, no SO PIN)":   {policy: nil},
-		"unsealed, not allowed":        {policy: policy(xkeyconfig.PolicyUnsealed, false, false)},
-		"unsealed, lock ignored":       {policy: policy(xkeyconfig.PolicyUnsealed, false, true)},
-		"unsealed, allowed":            {policy: policy(xkeyconfig.PolicyUnsealed, true, false), allows: true},
-		"sealed unlocked, not allowed": {policy: policy(xkeyconfig.PolicySealedVerified, false, false)},
-		"sealed unlocked, allowed":     {policy: policy(xkeyconfig.PolicySealedVerified, true, false), allows: true},
-		"sealed locked, not allowed":   {policy: policy(xkeyconfig.PolicySealedVerified, false, true), locked: true},
-		"sealed locked, allowed":       {policy: policy(xkeyconfig.PolicySealedVerified, true, true), allows: true},
-	}
-	optIns := []struct {
-		key, flag bool
-		source    string
-	}{
-		{false, false, ""},
-		{true, false, tcpOptInSourceConfigKey},
-		{false, true, tcpOptInSourceFlag},
-		{true, true, tcpOptInSourceFlag},
-	}
-
-	for name, p := range policies {
-		for _, o := range optIns {
-			t.Run(fmt.Sprintf("%s/key=%t,flag=%t", name, o.key, o.flag), func(t *testing.T) {
-				var logs bytes.Buffer
-				logger := slog.New(slog.NewTextHandler(&logs, nil))
-
-				source, err := resolvePhoneTCPTransport(o.key, o.flag, p.policy, logger)
-
-				switch {
-				case p.locked:
-					require.ErrorIs(t, err, pairing.ErrTCPTransportDisabled)
-					var typed *pairing.TCPTransportDisabledError
-					require.True(t, errors.As(err, &typed))
-					assert.True(t, typed.PolicyLocked)
-					assert.Contains(t, err.Error(), "lock_phone_transport_policy")
-					assert.Contains(t, err.Error(), "phone_allow_tcp_transport")
-					assert.Empty(t, source)
-				case !o.key && !o.flag:
-					// Allowed never enables TCP by itself.
-					require.ErrorIs(t, err, pairing.ErrTCPTransportDisabled)
-					var typed *pairing.TCPTransportDisabledError
-					require.True(t, errors.As(err, &typed))
-					assert.False(t, typed.PolicyLocked)
-					assert.Empty(t, source)
-				default:
-					require.NoError(t, err)
-					assert.Equal(t, o.source, source)
-					if p.allows {
-						assert.NotContains(t, logs.String(), "level=WARN")
-					} else {
-						assert.Contains(t, logs.String(), "level=WARN", "the key or flag decides, with a warning when the policy says no")
-					}
-				}
-			})
-		}
-	}
-}
-
-func TestAuditTCPTransportEnabled_NamesSourceAndPolicyState(t *testing.T) {
-	var buf bytes.Buffer
-	logger := audit.NewSlogLogger(slog.New(slog.NewTextHandler(&buf, nil)))
-	vp := &xkeyconfig.VerifiedPolicy{State: xkeyconfig.PolicySealedVerified}
-	vp.Policy.PhoneAllowTCPTransport = true
-
-	require.NoError(t, auditTCPTransportEnabled(logger, "device relay", tcpOptInSourceFlag, vp))
-
-	got := buf.String()
-	assert.Equal(t, 1, strings.Count(got, string(audit.OpPhoneTCPTransportEnabled)))
-	assert.Contains(t, got, "--enable-tcp")
-	assert.Contains(t, got, "sealed-verified")
+	requireUnbound(t, addr)
 }

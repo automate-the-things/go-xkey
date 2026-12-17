@@ -14,16 +14,34 @@
 package phone
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 )
+
+// tcpOptInForTest is an enabled opt-in whose audit event is discarded.
+func tcpOptInForTest() *pairing.TCPOptIn {
+	return &pairing.TCPOptIn{
+		Command: "test",
+		Source:  pairing.TCPOptInSourceFlag,
+		Audit:   audit.NewWriterLogger(io.Discard),
+	}
+}
+
+// failingWriter fails every write.
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("audit sink unavailable") }
 
 // freeLoopbackAddr returns a loopback address nothing is listening on.
 func freeLoopbackAddr(t *testing.T) string {
@@ -90,7 +108,7 @@ func TestNewTCPPairingServer_EnabledByOptIn(t *testing.T) {
 		return
 	}
 	srv, err := NewTCPPairingServer(&TCPPairingConfig{
-		TCPEnabled:     true,
+		TCPOptIn:       tcpOptInForTest(),
 		ListenAddr:     "127.0.0.1:0",
 		RequestHandler: &mockRequestHandler{},
 		Logger:         slog.New(slog.DiscardHandler),
@@ -100,4 +118,66 @@ func TestNewTCPPairingServer_EnabledByOptIn(t *testing.T) {
 	require.NoError(t, srv.Start())
 	require.NotEmpty(t, srv.Addr())
 	require.NoError(t, srv.Stop())
+}
+
+// Review finding (direct Go callers): the enable path the constructor itself
+// runs writes exactly one audit event per enabled construction, through the
+// production writer, with nothing the caller has to remember.
+func TestNewTCPPairingServer_EnableWritesOneAuditEvent(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
+	var buf bytes.Buffer
+	srv, err := NewTCPPairingServer(&TCPPairingConfig{
+		TCPOptIn: &pairing.TCPOptIn{
+			Command: "direct caller",
+			Source:  pairing.TCPOptInSourceConfigKey,
+			Audit:   audit.NewWriterLogger(&buf),
+		},
+		ListenAddr:     "127.0.0.1:0",
+		RequestHandler: &mockRequestHandler{},
+		Logger:         slog.New(slog.DiscardHandler),
+		LiveAttest:     alwaysLiveAttestForTest,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = srv.Stop() })
+
+	lines := bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n"))
+	require.Len(t, lines, 1, "one audit event per enable")
+	var rec map[string]any
+	require.NoError(t, json.Unmarshal(lines[0], &rec))
+	require.Equal(t, string(audit.OpPhoneTCPTransportEnabled), rec["operation"])
+	details := rec["details"].(map[string]any)
+	require.Equal(t, "direct caller", details["command"])
+	require.Equal(t, pairing.TCPOptInSourceConfigKey, details["source"])
+}
+
+// Review finding (direct Go callers): an opt-in without an audit logger, or
+// whose audit write fails, is refused before anything is bound.
+func TestNewTCPPairingServer_UnauditableEnableRefused_NoListener(t *testing.T) {
+	addr := freeLoopbackAddr(t)
+	cases := map[string]audit.Logger{
+		"no audit logger":    nil,
+		"audit write failed": audit.NewWriterLogger(failingWriter{}),
+	}
+	for name, auditLogger := range cases {
+		t.Run(name, func(t *testing.T) {
+			srv, err := NewTCPPairingServer(&TCPPairingConfig{
+				TCPOptIn:       &pairing.TCPOptIn{Command: "direct caller", Source: pairing.TCPOptInSourceFlag, Audit: auditLogger},
+				ListenAddr:     addr,
+				RequestHandler: &mockRequestHandler{},
+				Logger:         slog.New(slog.DiscardHandler),
+				LiveAttest:     alwaysLiveAttestForTest,
+			})
+			require.ErrorIs(t, err, pairing.ErrTCPTransportDisabled)
+			require.Nil(t, srv)
+			var typed *pairing.TCPTransportDisabledError
+			require.True(t, errors.As(err, &typed))
+			require.Equal(t, pairing.TCPAuditFailed, typed.Reason)
+
+			l, listenErr := net.Listen("tcp", addr)
+			require.NoError(t, listenErr, "a refused server must not bind")
+			require.NoError(t, l.Close())
+		})
+	}
 }

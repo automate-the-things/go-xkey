@@ -130,7 +130,7 @@ func TestTCPPairingServer_StartStop(t *testing.T) {
 		return
 	}
 	srv, err := NewTCPPairingServer(&TCPPairingConfig{
-		TCPEnabled: true,
+		TCPOptIn:   tcpOptInForTest(),
 		ListenAddr: "127.0.0.1:0",
 	})
 	if err != nil {
@@ -170,7 +170,7 @@ func TestTCPPairingServer_NilConfig(t *testing.T) {
 		t.Fatalf("NewTCPPairingServer(nil) = %v, %v; want the opt-in refusal", refused, err)
 	}
 	// An otherwise-empty config that opted in takes every default.
-	srv, err := NewTCPPairingServer(&TCPPairingConfig{TCPEnabled: true})
+	srv, err := NewTCPPairingServer(&TCPPairingConfig{TCPOptIn: tcpOptInForTest()})
 	if err != nil {
 		t.Fatalf("NewTCPPairingServer(opted-in empty config): %v", err)
 	}
@@ -190,7 +190,7 @@ func TestTCPPairingServer_DoubleStart(t *testing.T) {
 		return
 	}
 	srv, err := NewTCPPairingServer(&TCPPairingConfig{
-		TCPEnabled: true,
+		TCPOptIn:   tcpOptInForTest(),
 		ListenAddr: "127.0.0.1:0",
 	})
 	if err != nil {
@@ -213,7 +213,7 @@ func TestTCPPairingServer_StopNotRunning(t *testing.T) {
 		return
 	}
 	srv, err := NewTCPPairingServer(&TCPPairingConfig{
-		TCPEnabled: true,
+		TCPOptIn:   tcpOptInForTest(),
 		ListenAddr: "127.0.0.1:0",
 	})
 	if err != nil {
@@ -237,7 +237,7 @@ func TestTCPPairingServer_HandshakeAndRequest(t *testing.T) {
 	}
 
 	srv, err := NewTCPPairingServer(&TCPPairingConfig{
-		TCPEnabled:     true,
+		TCPOptIn:       tcpOptInForTest(),
 		ListenAddr:     "127.0.0.1:0",
 		RequestHandler: handler,
 		LiveAttest:     alwaysLiveAttestForTest,
@@ -302,7 +302,7 @@ func TestTCPPairingServer_MultipleConnections(t *testing.T) {
 	handler := &mockRequestHandler{}
 
 	srv, err := NewTCPPairingServer(&TCPPairingConfig{
-		TCPEnabled:     true,
+		TCPOptIn:       tcpOptInForTest(),
 		ListenAddr:     "127.0.0.1:0",
 		RequestHandler: handler,
 		LiveAttest:     alwaysLiveAttestForTest,
@@ -368,7 +368,7 @@ func TestTCPPairingServer_StopDrainsConnections(t *testing.T) {
 	}
 
 	srv, err := NewTCPPairingServer(&TCPPairingConfig{
-		TCPEnabled:     true,
+		TCPOptIn:       tcpOptInForTest(),
 		ListenAddr:     "127.0.0.1:0",
 		RequestHandler: handler,
 		LiveAttest:     alwaysLiveAttestForTest,
@@ -435,7 +435,7 @@ func TestTCPPairingServer_LocalStaticPublicKey(t *testing.T) {
 	}
 
 	srv, err := NewTCPPairingServer(&TCPPairingConfig{
-		TCPEnabled:     true,
+		TCPOptIn:       tcpOptInForTest(),
 		ListenAddr:     "127.0.0.1:0",
 		LocalStaticKey: key,
 	})
@@ -481,7 +481,7 @@ func TestTCPPairingServer_AddrBeforeStart(t *testing.T) {
 		return
 	}
 	srv, err := NewTCPPairingServer(&TCPPairingConfig{
-		TCPEnabled: true,
+		TCPOptIn:   tcpOptInForTest(),
 		ListenAddr: "127.0.0.1:0",
 	})
 	if err != nil {
@@ -500,7 +500,7 @@ func TestTCPPairingServer_NoHandler(t *testing.T) {
 	}
 	// Server with no RequestHandler should return a "method not found" error.
 	srv, err := NewTCPPairingServer(&TCPPairingConfig{
-		TCPEnabled: true,
+		TCPOptIn:   tcpOptInForTest(),
 		ListenAddr: "127.0.0.1:0",
 		// No RequestHandler
 		LiveAttest: alwaysLiveAttestForTest,
@@ -569,7 +569,7 @@ func TestTCPPairingServer_HandlerError(t *testing.T) {
 	}
 
 	srv, err := NewTCPPairingServer(&TCPPairingConfig{
-		TCPEnabled:     true,
+		TCPOptIn:       tcpOptInForTest(),
 		ListenAddr:     "127.0.0.1:0",
 		RequestHandler: handler,
 		LiveAttest:     alwaysLiveAttestForTest,
@@ -631,7 +631,7 @@ func TestTCPPairingServer_StartAfterStop(t *testing.T) {
 		return
 	}
 	srv, err := NewTCPPairingServer(&TCPPairingConfig{
-		TCPEnabled: true,
+		TCPOptIn:   tcpOptInForTest(),
 		ListenAddr: "127.0.0.1:0",
 	})
 	if err != nil {
@@ -657,7 +657,7 @@ func TestTCPPairingServer_StartBadAddress(t *testing.T) {
 		return
 	}
 	srv, err := NewTCPPairingServer(&TCPPairingConfig{
-		TCPEnabled: true,
+		TCPOptIn:   tcpOptInForTest(),
 		ListenAddr: "invalid-address-no-port",
 	})
 	if err != nil {
@@ -677,7 +677,7 @@ func TestTCPPairingServer_ConcurrentConnections(t *testing.T) {
 	handler := &mockRequestHandler{}
 
 	srv, err := NewTCPPairingServer(&TCPPairingConfig{
-		TCPEnabled:     true,
+		TCPOptIn:       tcpOptInForTest(),
 		ListenAddr:     "127.0.0.1:0",
 		RequestHandler: handler,
 		LiveAttest:     alwaysLiveAttestForTest,
@@ -756,7 +756,7 @@ func TestTCPPairingServer_DefaultTimeouts(t *testing.T) {
 	if !noiseOutsideFIPS(t) {
 		return
 	}
-	srv, err := NewTCPPairingServer(&TCPPairingConfig{TCPEnabled: true})
+	srv, err := NewTCPPairingServer(&TCPPairingConfig{TCPOptIn: tcpOptInForTest()})
 	if err != nil {
 		t.Fatalf("NewTCPPairingServer: %v", err)
 	}
@@ -776,7 +776,7 @@ func TestTCPPairingServer_DefaultTimeouts(t *testing.T) {
 
 	// Verify custom values override defaults.
 	custom, err := NewTCPPairingServer(&TCPPairingConfig{
-		TCPEnabled:       true,
+		TCPOptIn:         tcpOptInForTest(),
 		HandshakeTimeout: 10 * time.Second,
 		IdleTimeout:      2 * time.Minute,
 		RequestTimeout:   15 * time.Second,
@@ -806,7 +806,7 @@ func TestTCPPairingServer_MaxConnections(t *testing.T) {
 	handler := &mockRequestHandler{}
 
 	srv, err := NewTCPPairingServer(&TCPPairingConfig{
-		TCPEnabled:     true,
+		TCPOptIn:       tcpOptInForTest(),
 		ListenAddr:     "127.0.0.1:0",
 		RequestHandler: handler,
 		MaxConnections: 2,
@@ -865,7 +865,7 @@ func TestTCPPairingServer_HandshakeTimeout(t *testing.T) {
 		return
 	}
 	srv, err := NewTCPPairingServer(&TCPPairingConfig{
-		TCPEnabled:       true,
+		TCPOptIn:         tcpOptInForTest(),
 		ListenAddr:       "127.0.0.1:0",
 		HandshakeTimeout: 150 * time.Millisecond,
 	})
@@ -941,7 +941,7 @@ func TestTCPPairingServer_HandshakeDeadlineFailureReturnsPromptly(t *testing.T) 
 		return
 	}
 	srv, err := NewTCPPairingServer(&TCPPairingConfig{
-		TCPEnabled:       true,
+		TCPOptIn:         tcpOptInForTest(),
 		HandshakeTimeout: time.Second,
 	})
 	if err != nil {
@@ -983,7 +983,7 @@ func TestTCPPairingServer_RequestLoopReadDeadlineFailureReturnsPromptly(t *testi
 		return
 	}
 	srv, err := NewTCPPairingServer(&TCPPairingConfig{
-		TCPEnabled:  true,
+		TCPOptIn:    tcpOptInForTest(),
 		IdleTimeout: time.Second,
 	})
 	if err != nil {
@@ -1098,7 +1098,7 @@ func TestTCPPairingServer_StopKeepsSuppliedKey(t *testing.T) {
 	defer key.Destroy()
 
 	srv, err := NewTCPPairingServer(&TCPPairingConfig{
-		TCPEnabled:     true,
+		TCPOptIn:       tcpOptInForTest(),
 		ListenAddr:     "127.0.0.1:0",
 		LocalStaticKey: key,
 		RequestHandler: &mockRequestHandler{},
@@ -1131,7 +1131,7 @@ func TestTCPPairingServer_StopReleasesGeneratedKey(t *testing.T) {
 		return
 	}
 	srv, err := NewTCPPairingServer(&TCPPairingConfig{
-		TCPEnabled:     true,
+		TCPOptIn:       tcpOptInForTest(),
 		ListenAddr:     "127.0.0.1:0",
 		RequestHandler: &mockRequestHandler{},
 	})
@@ -1194,7 +1194,7 @@ func TestTCPPairingServer_StopReleasesKeyAfterFailedStart(t *testing.T) {
 	defer func() { _ = occupied.Close() }()
 
 	srv, err := NewTCPPairingServer(&TCPPairingConfig{
-		TCPEnabled:     true,
+		TCPOptIn:       tcpOptInForTest(),
 		ListenAddr:     occupied.Addr().String(),
 		RequestHandler: &mockRequestHandler{},
 	})
@@ -1254,7 +1254,7 @@ func TestStopBoundsTheHandlerJoin(t *testing.T) {
 	defer close(handler.released)
 
 	srv, err := NewTCPPairingServer(&TCPPairingConfig{
-		TCPEnabled:     true,
+		TCPOptIn:       tcpOptInForTest(),
 		ListenAddr:     "127.0.0.1:0",
 		RequestHandler: handler,
 	})
@@ -1311,7 +1311,7 @@ func TestSecondStopDoesNotDestroyARetainedKey(t *testing.T) {
 	defer close(handler.released)
 
 	srv, err := NewTCPPairingServer(&TCPPairingConfig{
-		TCPEnabled:     true,
+		TCPOptIn:       tcpOptInForTest(),
 		ListenAddr:     "127.0.0.1:0",
 		RequestHandler: handler,
 	})
@@ -1367,7 +1367,7 @@ func TestTCPPairingServer_OwnsSuppliedKey(t *testing.T) {
 		LocalStaticKey: key,
 		OwnsStaticKey:  true,
 		RequestHandler: &mockRequestHandler{},
-		TCPEnabled:     true,
+		TCPOptIn:       tcpOptInForTest(),
 	}
 	srv, err := NewTCPPairingServer(cfg)
 	if err != nil {
@@ -1455,7 +1455,7 @@ func TestAcceptLoop_TransientErrorContinuesAccepting(t *testing.T) {
 	}
 	defer real.Close()
 
-	srv, err := NewTCPPairingServer(&TCPPairingConfig{TCPEnabled: true, Logger: slog.New(slog.DiscardHandler)})
+	srv, err := NewTCPPairingServer(&TCPPairingConfig{TCPOptIn: tcpOptInForTest(), Logger: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatalf("NewTCPPairingServer: %v", err)
 	}

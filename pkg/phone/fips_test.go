@@ -43,7 +43,7 @@ func noiseOutsideFIPS(t *testing.T) bool {
 // opts in to TCP (SPEC row phone-tcp-opt-in), so the opt-in refusal cannot
 // mask the X25519 one: it is the only config field set.
 func TestNewTCPPairingServer_SurfacesTheX25519Refusal(t *testing.T) {
-	srv, err := NewTCPPairingServer(&TCPPairingConfig{TCPEnabled: true})
+	srv, err := NewTCPPairingServer(&TCPPairingConfig{TCPOptIn: tcpOptInForTest()})
 	if err != nil {
 		require.ErrorIs(t, err, ErrTCPServerStartFailed)
 	}

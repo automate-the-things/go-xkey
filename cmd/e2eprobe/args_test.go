@@ -14,54 +14,244 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/audit"
+	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
 
-// SPEC row phone-tcp-opt-in: the probe refuses TCP by default and is
-// enabled by the config key or by --enable-tcp.
-func TestParseProbeArgs_TCPOptIn(t *testing.T) {
+func TestParseProbeArgs(t *testing.T) {
 	cases := []struct {
-		name       string
-		args       []string
-		keyEnabled bool
-		addr       string
-		enabled    bool
-		source     string
+		name      string
+		args      []string
+		addr      string
+		enableTCP bool
 	}{
-		{"refused by default", nil, false, "localhost:8444", false, ""},
-		{"refused by default with an address", []string{"10.0.0.2:8444"}, false, "10.0.0.2:8444", false, ""},
-		{"enabled by flag", []string{"--enable-tcp", "10.0.0.2:8444"}, false, "10.0.0.2:8444", true, "flag --enable-tcp"},
-		{"enabled by key", []string{"10.0.0.2:8444"}, true, "10.0.0.2:8444", true, "config phone.tcp_transport_enabled"},
-		{"flag wins the source", []string{"-enable-tcp"}, true, "localhost:8444", true, "flag --enable-tcp"},
+		{"defaults", nil, "localhost:8444", false},
+		{"an address", []string{"10.0.0.2:8444"}, "10.0.0.2:8444", false},
+		{"the flag", []string{"--enable-tcp", "10.0.0.2:8444"}, "10.0.0.2:8444", true},
+		{"the single-dash flag", []string{"-enable-tcp"}, "localhost:8444", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := parseProbeArgs(tc.args, tc.keyEnabled)
+			got, err := parseProbeArgs(tc.args)
 			require.NoError(t, err)
 			assert.Equal(t, tc.addr, got.addr)
-			assert.Equal(t, tc.enabled, got.tcpEnabled)
-			assert.Equal(t, tc.source, got.tcpSource)
-
-			// What the probe hands the constructor: refused unless opted in.
-			tr, err := pairing.NewTCPTransport(&pairing.TCPTransportConfig{Address: got.addr, TCPEnabled: got.tcpEnabled})
-			if tc.enabled {
-				require.NoError(t, err)
-				require.NoError(t, tr.Close())
-			} else {
-				require.ErrorIs(t, err, pairing.ErrTCPTransportDisabled)
-			}
+			assert.Equal(t, tc.enableTCP, got.enableTCP)
 		})
 	}
 }
 
 func TestParseProbeArgs_RejectsBadArguments(t *testing.T) {
-	_, err := parseProbeArgs([]string{"--no-such-flag"}, false)
+	_, err := parseProbeArgs([]string{"--no-such-flag"})
 	require.Error(t, err)
-	_, err = parseProbeArgs([]string{"a:1", "b:2"}, false)
+	_, err = parseProbeArgs([]string{"a:1", "b:2"})
 	require.Error(t, err)
+}
+
+// probeEnv isolates the probe's config resolution: an xkey home and an XDG
+// config directory of the test's own, no environment override of the key,
+// and the audit writer captured. It returns the home and the XDG directory.
+type probeEnv struct {
+	home  *xhome.Home
+	xdg   string
+	audit *bytes.Buffer
+}
+
+func newProbeEnv(t *testing.T) *probeEnv {
+	t.Helper()
+	root := t.TempDir()
+	xhome.SetRoot(root)
+	t.Cleanup(xhome.ResetRoot)
+	xdg := t.TempDir()
+	xkeyconfig.SetConfigDir(xdg)
+	t.Cleanup(xkeyconfig.ResetConfigDir)
+	t.Setenv("XKEY_HOME", "")
+	t.Setenv("XKEY_PHONE_TCP_TRANSPORT_ENABLED", "")
+	t.Setenv("XKEY_PROBE_STATIC_KEY", "")
+
+	var buf bytes.Buffer
+	previous := probeAuditWriter
+	probeAuditWriter = &buf
+	t.Cleanup(func() { probeAuditWriter = previous })
+
+	home, err := xhome.Resolve()
+	require.NoError(t, err)
+	require.Equal(t, root, home.Root)
+	return &probeEnv{home: home, xdg: xdg, audit: &buf}
+}
+
+func (e *probeEnv) writeHomeConfig(t *testing.T, body string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Dir(e.home.ConfigPath()), 0o700))
+	require.NoError(t, os.WriteFile(e.home.ConfigPath(), []byte(body), 0o600))
+}
+
+func (e *probeEnv) writeXDGConfig(t *testing.T, body string) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(filepath.Join(e.xdg, "xkey.yaml"), []byte(body), 0o600))
+}
+
+func (e *probeEnv) events(t *testing.T) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, line := range bytes.Split(bytes.TrimSpace(e.audit.Bytes()), []byte("\n")) {
+		if len(line) == 0 {
+			continue
+		}
+		var rec map[string]any
+		require.NoError(t, json.Unmarshal(line, &rec))
+		if rec["operation"] == string(audit.OpPhoneTCPTransportEnabled) {
+			out = append(out, rec)
+		}
+	}
+	return out
+}
+
+// warnOnlyLogger is the probe's own diagnostic logger.
+func warnOnlyLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelWarn}))
+}
+
+// requireRefused checks a refused prepareProbe: the TCP refusal, reported
+// as the transport step, with nothing returned.
+func requireRefused(t *testing.T, tr *pairing.TCPTransport, key any, what string, err error) *pairing.TCPTransportDisabledError {
+	t.Helper()
+	require.ErrorIs(t, err, pairing.ErrTCPTransportDisabled)
+	assert.Equal(t, "create transport", what)
+	assert.Nil(t, tr)
+	assert.Nil(t, key)
+	var typed *pairing.TCPTransportDisabledError
+	require.True(t, errors.As(err, &typed))
+	return typed
+}
+
+// SPEC row phone-tcp-opt-in: refused by default; enabled by the flag or by
+// the config key, each with exactly one audit event that a WARN-only
+// logger does not drop.
+func TestPrepareProbe_OptIn(t *testing.T) {
+	cases := []struct {
+		name    string
+		flag    bool
+		key     bool
+		enabled bool
+		source  string
+	}{
+		{"refused by default", false, false, false, ""},
+		{"enabled by flag", true, false, true, pairing.TCPOptInSourceFlag},
+		{"enabled by key", false, true, true, pairing.TCPOptInSourceConfigKey},
+		{"flag wins the source", true, true, true, pairing.TCPOptInSourceFlag},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newProbeEnv(t)
+			if tc.key {
+				env.writeHomeConfig(t, "phone:\n  tcp_transport_enabled: true\n")
+			}
+			tr, key, what, err := prepareProbe(probeArgs{addr: "127.0.0.1:1", enableTCP: tc.flag}, warnOnlyLogger())
+			if !tc.enabled {
+				typed := requireRefused(t, tr, key, what, err)
+				assert.Equal(t, pairing.TCPNotEnabled, typed.Reason)
+				assert.Nil(t, key)
+				assert.Empty(t, env.events(t))
+				return
+			}
+			require.NoError(t, err, what)
+			require.NotNil(t, tr)
+			require.NotNil(t, key)
+			t.Cleanup(func() { _ = tr.Close(); key.Destroy() })
+			events := env.events(t)
+			require.Len(t, events, 1, "one enable, one audit event")
+			details, ok := events[0]["details"].(map[string]any)
+			require.True(t, ok)
+			assert.Equal(t, "e2eprobe", details["command"])
+			assert.Equal(t, tc.source, details["source"])
+		})
+	}
+}
+
+// Review finding: a disabled probe reports the TCP refusal even when the
+// static key would fail to load -- the key is not touched first.
+func TestPrepareProbe_RefusalBeforeStaticKey(t *testing.T) {
+	env := newProbeEnv(t)
+	t.Setenv("XKEY_PROBE_STATIC_KEY", "not base64 !!")
+
+	tr, key, what, err := prepareProbe(probeArgs{addr: "127.0.0.1:1"}, warnOnlyLogger())
+	requireRefused(t, tr, key, what, err)
+	assert.Nil(t, key)
+
+	// The control: enabled, the same key does fail to load.
+	tr, key, what, err = prepareProbe(probeArgs{addr: "127.0.0.1:1", enableTCP: true}, warnOnlyLogger())
+	require.Error(t, err)
+	assert.Equal(t, "load static key", what)
+	assert.NotErrorIs(t, err, pairing.ErrTCPTransportDisabled)
+	assert.Nil(t, tr)
+	assert.Nil(t, key)
+	assert.Len(t, env.events(t), 1, "the enable itself was audited")
+}
+
+// Review finding: the probe reads phone.tcp_transport_enabled from the same
+// file the relay does -- the xkey home config -- not the XDG config. The
+// two files disagree here, both ways.
+func TestPrepareProbe_ReadsTheRelaysConfigFile(t *testing.T) {
+	t.Run("xdg enables, home disables", func(t *testing.T) {
+		env := newProbeEnv(t)
+		env.writeXDGConfig(t, "phone:\n  tcp_transport_enabled: true\n")
+		env.writeHomeConfig(t, "phone:\n  tcp_transport_enabled: false\n")
+
+		tr, key, what, err := prepareProbe(probeArgs{addr: "127.0.0.1:1"}, warnOnlyLogger())
+		requireRefused(t, tr, key, what, err)
+	})
+	t.Run("xdg disables, home enables", func(t *testing.T) {
+		env := newProbeEnv(t)
+		env.writeXDGConfig(t, "phone:\n  tcp_transport_enabled: false\n")
+		env.writeHomeConfig(t, "phone:\n  tcp_transport_enabled: true\n")
+
+		tr, key, what, err := prepareProbe(probeArgs{addr: "127.0.0.1:1"}, warnOnlyLogger())
+		require.NoError(t, err, what)
+		t.Cleanup(func() { _ = tr.Close(); key.Destroy() })
+		assert.Len(t, env.events(t), 1)
+	})
+}
+
+// Review finding: the probe applies the enterprise policy the relay does.
+// It takes no SO PIN, so a sealed config directory refuses even the flag.
+func TestPrepareProbe_SealedPolicyRefused(t *testing.T) {
+	env := newProbeEnv(t)
+	hmacPath := xkeyconfig.PolicyHMACPath(env.xdg)
+	require.NoError(t, os.MkdirAll(filepath.Dir(hmacPath), 0o700))
+	require.NoError(t, os.WriteFile(hmacPath, []byte("sealed"), 0o600))
+	env.writeHomeConfig(t, "phone:\n  tcp_transport_enabled: true\n")
+
+	tr, key, what, err := prepareProbe(probeArgs{addr: "127.0.0.1:1", enableTCP: true}, warnOnlyLogger())
+	typed := requireRefused(t, tr, key, what, err)
+	assert.Equal(t, pairing.TCPPolicyUnverified, typed.Reason)
+	assert.Nil(t, key)
+	assert.Empty(t, env.events(t))
+}
+
+// Review finding: a config that cannot be loaded refuses -- the flag does
+// not enable TCP past an unreadable policy.
+func TestPrepareProbe_ConfigLoadErrorRefuses(t *testing.T) {
+	env := newProbeEnv(t)
+	env.writeHomeConfig(t, "phone: [this is not a mapping\n")
+
+	tr, key, what, err := prepareProbe(probeArgs{addr: "127.0.0.1:1", enableTCP: true}, warnOnlyLogger())
+	require.Error(t, err)
+	assert.Contains(t, what, "load the xkey config")
+	assert.Nil(t, tr)
+	assert.Nil(t, key)
+	assert.Empty(t, env.events(t))
 }

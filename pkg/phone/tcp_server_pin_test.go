@@ -47,7 +47,7 @@ func TestNewTCPPairingServer_RejectsInvalidPin(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			srv, err := NewTCPPairingServer(&TCPPairingConfig{TCPEnabled: true, ExpectedRemoteStatic: tt.pin})
+			srv, err := NewTCPPairingServer(&TCPPairingConfig{TCPOptIn: tcpOptInForTest(), ExpectedRemoteStatic: tt.pin})
 			if tt.wantErr != nil {
 				if !errors.Is(err, tt.wantErr) {
 					t.Fatalf("got error %v, want %v", err, tt.wantErr)
@@ -82,7 +82,7 @@ func TestTCPPairingServer_PinRefusesAnUnexpectedInitiator(t *testing.T) {
 
 	handler := &mockRequestHandler{response: []byte(`{"jsonrpc":"2.0","id":1,"result":{"pong":true}}`)}
 	srv, err := NewTCPPairingServer(&TCPPairingConfig{
-		TCPEnabled:           true,
+		TCPOptIn:             tcpOptInForTest(),
 		ListenAddr:           "127.0.0.1:0",
 		RequestHandler:       handler,
 		LiveAttest:           alwaysLiveAttestForTest,

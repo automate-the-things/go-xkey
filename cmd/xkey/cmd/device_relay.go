@@ -115,14 +115,12 @@ func runDeviceRelay(cmd *cobra.Command, args []string) (runErr error) {
 
 	// TCP is opt-in (SPEC row phone-tcp-opt-in): resolved here, before the
 	// barrier, the devices file or the listener, so a refused relay binds
-	// nothing. The key or the flag decides unless a sealed policy locks it.
+	// nothing. The key or the flag decides unless a sealed policy locks it,
+	// and a sealed policy that was not verified (no SO PIN) refuses.
 	enableTCP, _ := cmd.Flags().GetBool(enableTCPFlag)
 	_, phoneCfg := listenerConfig()
-	tcpSource, err := resolvePhoneTCPTransport(phoneCfg.TCPTransportEnabled, enableTCP, syncPolicy, logger)
+	tcpOptIn, err := resolvePhoneTCPTransport("device relay", phoneCfg.TCPTransportEnabled, enableTCP, syncPolicy, logger)
 	if err != nil {
-		return err
-	}
-	if err := auditTCPTransportEnabled(newTCPOptInAuditLogger(logger), "device relay", tcpSource, syncPolicy); err != nil {
 		return err
 	}
 
@@ -256,8 +254,9 @@ func runDeviceRelay(cmd *cobra.Command, args []string) (runErr error) {
 		// request (go-xkms#1306). newLiveAttestor is the exact verifier
 		// PhoneKeyBackend.Connect uses on the initiator side.
 		LiveAttest: newLiveAttestor(targetDevice, logger),
-		// Resolved and audited above (resolvePhoneTCPTransport).
-		TCPEnabled: true,
+		// Resolved above (resolvePhoneTCPTransport); the constructor writes
+		// the audit event, and a failed write refuses before the bind.
+		TCPOptIn: tcpOptIn,
 	})
 	if err == nil {
 		transferred = true

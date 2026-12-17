@@ -134,7 +134,7 @@ func startTCPPairingServer(t *testing.T, cfg *TCPPairingConfig) *TCPPairingServe
 	}
 	// The TCP transport is opt-in (SPEC row phone-tcp-opt-in); every test
 	// server built here has opted in.
-	cfg.TCPEnabled = true
+	cfg.TCPOptIn = tcpOptInForTest()
 
 	srv, err := NewTCPPairingServer(cfg)
 	require.NoError(t, err)
@@ -151,7 +151,7 @@ func dialPhoneBackend(t *testing.T, srv *TCPPairingServer, cfg *PhoneKeyBackendC
 	t.Helper()
 
 	transport, err := pairing.NewTCPTransport(&pairing.TCPTransportConfig{
-		TCPEnabled:       true,
+		TCPOptIn:         tcpOptInForTest(),
 		Address:          srv.Addr(),
 		ConnectTimeout:   5 * time.Second,
 		OperationTimeout: 5 * time.Second,
@@ -269,7 +269,7 @@ func TestTCPPairingServer_RemoteKeyMismatchAbortsHandshake(t *testing.T) {
 	require.NoError(t, err)
 
 	transport, err := pairing.NewTCPTransport(&pairing.TCPTransportConfig{
-		TCPEnabled:       true,
+		TCPOptIn:         tcpOptInForTest(),
 		Address:          srv.Addr(),
 		OperationTimeout: 5 * time.Second,
 		Logger:           slog.New(slog.DiscardHandler),
