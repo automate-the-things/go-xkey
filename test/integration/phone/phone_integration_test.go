@@ -325,6 +325,11 @@ func pairedRelayEnv(t *testing.T, h *DeviceTestHelper) []string {
     local_noise_private_key: %q
 `, randomNoiseKey(t), randomNoiseKey(t))
 	require.NoError(t, os.WriteFile(filepath.Join(home, "devices.yaml"), []byte(devices), 0o600))
+	// An empty config.yaml, so the home's config is found and the loader does
+	// not fall back to the system-wide /etc/xkey/xkey.yaml: a host that enables
+	// TCP there must not turn the refusal tests into listeners. Every key,
+	// phone.tcp_transport_enabled included, then reads as its default.
+	require.NoError(t, os.WriteFile(filepath.Join(home, "config.yaml"), nil, 0o600))
 
 	return append(os.Environ(),
 		"XKEY_HOME="+home,
