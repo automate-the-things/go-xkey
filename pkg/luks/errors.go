@@ -25,6 +25,11 @@ var (
 	// configured path. It is sdkluks.ErrVolumeNotFound to errors.Is.
 	ErrVolumeNotFound = sdkluks.ErrVolumeNotFound
 
+	// ErrVolumeLookupFailed reports that whether a LUKS container exists
+	// could not be established: the lookup failed for a reason other than
+	// the container being absent.
+	ErrVolumeLookupFailed = errors.New("luks: volume lookup failed")
+
 	// ErrVolumeAlreadyExists reports that a LUKS container already exists
 	// at the configured path, with xkey's own CLI remedy. It is
 	// sdkluks.ErrVolumeAlreadyExists to errors.Is.
