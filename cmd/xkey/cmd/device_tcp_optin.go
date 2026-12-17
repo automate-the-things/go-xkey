@@ -14,20 +14,19 @@
 package cmd
 
 import (
-	"github.com/automate-the-things/go-xkey/pkg/pairing"
+	"github.com/automate-the-things/go-xkey/internal/tcpoptin"
 	"github.com/spf13/cobra"
 )
 
 // enableTCPFlag is the flag that opts one invocation in to the TCP pairing
-// transport (SPEC row phone-tcp-opt-in); pairing.TCPTransportFlag is its
-// spelling on the command line.
-const enableTCPFlag = "enable-tcp"
+// transport (SPEC row phone-tcp-opt-in).
+const enableTCPFlag = tcpoptin.FlagName
 
 // addEnableTCPFlag registers --enable-tcp on a command that constructs a
 // TCP pairing transport or server.
 func addEnableTCPFlag(cmd *cobra.Command) {
 	cmd.Flags().Bool(enableTCPFlag, false,
-		"Enable the TCP pairing transport for this invocation (off by default; config key "+pairing.TCPTransportConfigKey+")")
+		"Enable the TCP pairing transport for this invocation (off by default; config key "+tcpoptin.ConfigKey+")")
 }
 
 // phoneTCPTransportEnabled resolves the TCP transport opt-in for cmd: the

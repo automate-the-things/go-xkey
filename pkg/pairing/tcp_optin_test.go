@@ -22,6 +22,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/automate-the-things/go-xkey/internal/tcpoptin"
 )
 
 // SPEC row phone-tcp-opt-in: refused by default, with no dial.
@@ -100,8 +102,8 @@ func TestTCPTransportDisabledError_NamesKeyAndFlag(t *testing.T) {
 	require.ErrorIs(t, err, ErrTCPTransportDisabled)
 	var typed *TCPTransportDisabledError
 	require.True(t, errors.As(err, &typed))
-	assert.Contains(t, err.Error(), TCPTransportConfigKey)
-	assert.Contains(t, err.Error(), TCPTransportFlag)
+	assert.Contains(t, err.Error(), tcpoptin.ConfigKey)
+	assert.Contains(t, err.Error(), tcpoptin.Flag)
 	assert.Contains(t, err.Error(), "phone.tcp_transport_enabled")
 	assert.Contains(t, err.Error(), "--enable-tcp")
 
