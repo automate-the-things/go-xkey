@@ -20,6 +20,12 @@ as they would be over a file. This is a valid first-run state: the active
 configuration is defaults plus environment, never a file-less `DefaultConfig()`
 that ignores the environment.
 
+The xkey CLI loads through `config.LoadResolved`
+(`xkey/pkg/config/tcp_transport.go`): `--config` if given, otherwise the first
+file that exists of the resolved xkey home's `config.yaml`, the user file
+above, then the system file. A file that exists but cannot be checked (a
+permission error) fails the load rather than being skipped.
+
 ## Partial Sections Merge Over Defaults
 
 A file does not have to be complete. Each section is merged over
@@ -196,7 +202,8 @@ TCP pairing transport. While it is false, `xkey device relay` refuses before
 binding unless `--enable-tcp` is given. A sealed policy can forbid both
 (`phone_allow_tcp_transport` with `lock_phone_transport_policy`), and a sealed
 policy that is not verified (no SO PIN) refuses both. `cmd/e2eprobe` reads
-this key from the same file as the relay (the xkey home's `config.yaml`); see
+this key from the same file as the relay (`config.LoadResolved` above), and
+under `sudo` the relay reads the invoking user's; see
 [phone/transport.md](../phone/transport.md#off-by-default).
 
 ### xkmsd

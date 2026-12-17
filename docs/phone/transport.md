@@ -153,10 +153,26 @@ build one through the same decision, `config.ResolveTCPTransport`
 - the config key `phone.tcp_transport_enabled: true`, or
 - the flag `--enable-tcp`.
 
-Both commands read the key from the same file: the resolved xkey home's
-`config.yaml`, then the system config (`config.LoadResolved`, the loader of
-the xkey CLI). If that config cannot be loaded, the probe refuses rather than
-reading the key as false.
+Both commands read the key through the same discovery
+(`config.LoadResolved`, the loader of the xkey CLI): the first file that
+exists of the resolved xkey home's `config.yaml`, the XDG `xkey.yaml`
+(`~/.config/xkey/xkey.yaml`, the file `xkey config init` and SO provisioning
+write), then the system config. If that config cannot be loaded, the probe
+refuses rather than reading the key as false. The probe only looks for an
+existing xkey home (`xhome.ResolveExisting`): checking the opt-in never
+creates a directory.
+
+The policy is read from the config directory that holds the seal
+(`xkey_policy.hmac`). When the seal exists, the section that was verified is
+the one in that directory's `xkey.yaml`, the file it was sealed over, not
+whichever config file discovery found first. Under `sudo`, `xkey device
+relay` serves the invoking user's paired device, so it also uses that
+user's config, config directory and seal (`SUDO_USER`), not root's.
+
+The seal lookup fails closed: if `xkey_policy.hmac` cannot be checked for any
+reason other than "does not exist" (a permission error, a config directory
+that is not a directory), the policy is treated as sealed and unverifiable
+(`config.ErrPolicySealLookupFailed`) and TCP is refused.
 
 The refusal names both. Two enterprise policy fields follow the lock pattern
 of the other phone policies (see
@@ -170,7 +186,14 @@ of the other phone policies (see
 | sealed and verified | true | true | The key or flag decides. |
 | sealed and verified | true | false | Refused even with the key or flag. The error names the policy fields. |
 
-`cmd/e2eprobe` takes no SO PIN, so it refuses on a sealed config directory.
+`cmd/e2eprobe` takes no SO PIN, so it refuses on a sealed config directory;
+run it with an unsealed one. The refusal says so, and names
+`phone.tcp_transport_enabled`, `--enable-tcp` and the SO PIN inputs
+(`--so-pin-stdin`, `XKEY_SO_PIN`) of the commands that take one.
+
+The gate also refuses an opt-in it cannot account for: one with no source or
+an unrecognized source, an unrecognized policy state, or a locked policy that
+was not verified.
 
 `phone_allow_tcp_transport` never enables TCP by itself. Each enable writes
 one `phone_tcp_transport_enabled` audit event at security severity. The
@@ -179,7 +202,11 @@ caller that builds a transport or server directly cannot skip it. The event
 records the command, the source (flag or config key) and the policy state.
 The two commands write it as one JSON line on stderr through
 `audit.WriterLogger`, which ignores `--log-level`. If the event cannot be
-written, the enable is refused before anything is dialled or bound.
+written, the enable is refused before anything is dialled or bound. The
+audit logger must confirm its writes (`audit.ConfirmingLogger`, which
+`audit.WriterLogger` implements): a logger that can drop the event without
+an error, such as `audit.SlogLogger` behind a handler filtered above its
+level, is refused.
 
 Adding the two policy fields changes the canonical policy JSON that the seal
 covers. An enterprise deployment must re-seal its policy after upgrading;
