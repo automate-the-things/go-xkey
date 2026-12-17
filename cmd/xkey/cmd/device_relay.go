@@ -85,6 +85,11 @@ func init() {
 }
 
 // runDeviceRelay executes the device relay command.
+// startTCPPairingServer starts the relay's server, which is where it binds
+// its listener. A test replaces it to observe binds: a relay refused by the
+// opt-in check (SPEC row phone-tcp-opt-in) never reaches it.
+var startTCPPairingServer = (*phone.TCPPairingServer).Start
+
 func runDeviceRelay(cmd *cobra.Command, args []string) (runErr error) {
 	out := cmd.OutOrStdout()
 	logger := slog.Default()
@@ -261,7 +266,7 @@ func runDeviceRelay(cmd *cobra.Command, args []string) (runErr error) {
 		return &SentinelCauseError{Sentinel: ErrDeviceRelayStartFailed, Cause: err}
 	}
 
-	if err := server.Start(); err != nil {
+	if err := startTCPPairingServer(server); err != nil {
 		logger.Error("failed to start TCP pairing server", slog.String("error", err.Error()))
 		// The server took ownership of the key at construction, so a failed
 		// bind still has to go through Stop -- it is the only thing that

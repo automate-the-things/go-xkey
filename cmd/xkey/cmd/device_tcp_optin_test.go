@@ -14,15 +14,17 @@
 package cmd
 
 import (
-	"net"
+	"sync/atomic"
 	"testing"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/internal/tcpoptin"
 	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
+	"github.com/automate-the-things/go-xkey/pkg/phone"
 )
 
 // withTCPTransportKey loads a default config whose phone.tcp_transport_enabled
@@ -74,25 +76,34 @@ func TestEnableTCPFlag_Registered(t *testing.T) {
 	flag := deviceRelayCmd.Flags().Lookup(enableTCPFlag)
 	require.NotNil(t, flag)
 	assert.Equal(t, "false", flag.DefValue)
-	assert.Contains(t, flag.Usage, pairing.TCPTransportConfigKey)
+	assert.Contains(t, flag.Usage, tcpoptin.ConfigKey)
 }
 
 // SPEC row phone-tcp-opt-in: the relay binds nothing when refused. A paired
 // device is present, so the relay would otherwise bind --listen; it refuses
 // with the typed error before the barrier, the devices file or the listener.
+// countRelayStarts replaces the relay's server start, where it binds its
+// listener, with one that counts its calls, restoring it on cleanup. Tests
+// that use it do not run in parallel: startTCPPairingServer is package state.
+func countRelayStarts(t *testing.T) *atomic.Int32 {
+	t.Helper()
+	var calls atomic.Int32
+	previous := startTCPPairingServer
+	startTCPPairingServer = func(server *phone.TCPPairingServer) error {
+		calls.Add(1)
+		return previous(server)
+	}
+	t.Cleanup(func() { startTCPPairingServer = previous })
+	return &calls
+}
+
 func TestRunDeviceRelay_RefusedByDefault_BindsNothing(t *testing.T) {
 	withTCPTransportKey(t, false)
+	starts := countRelayStarts(t)
 	cmd, out := pairedRelayCommand(t, "50ms")
 	require.NoError(t, cmd.Flags().Set(enableTCPFlag, "false"))
 
-	// A free port the relay would bind if it were not refused.
-	probe, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	addr := probe.Addr().String()
-	require.NoError(t, probe.Close())
-	require.NoError(t, setFlagForTest(t, cmd.Flags(), "listen", addr))
-
-	err = runDeviceRelay(cmd, nil)
+	err := runDeviceRelay(cmd, nil)
 	require.ErrorIs(t, err, pairing.ErrTCPTransportDisabled)
 	var typed *pairing.TCPTransportDisabledError
 	require.ErrorAs(t, err, &typed)
@@ -100,10 +111,9 @@ func TestRunDeviceRelay_RefusedByDefault_BindsNothing(t *testing.T) {
 	assert.Contains(t, err.Error(), "--enable-tcp")
 	assert.NotContains(t, out.String(), "listening", "a refused relay must not report a listener")
 
-	// Nothing holds the port.
-	again, err := net.Listen("tcp", addr)
-	require.NoError(t, err, "a refused relay must not bind its listen address")
-	require.NoError(t, again.Close())
+	// Nothing bound, not even briefly: the relay never reached the point
+	// where its server creates the listener.
+	require.Zero(t, starts.Load(), "a refused relay must not start its server")
 }
 
 // The opt-in is checked before the devices file: with no paired device the
@@ -121,6 +131,7 @@ func TestRunDeviceRelay_RefusedBeforeTheDevicesFile(t *testing.T) {
 
 func TestRunDeviceRelay_EnabledByKey(t *testing.T) {
 	withTCPTransportKey(t, true)
+	starts := countRelayStarts(t)
 	cmd, out := pairedRelayCommand(t, "50ms")
 	require.NoError(t, cmd.Flags().Set(enableTCPFlag, "false"))
 	require.NoError(t, setFlagForTest(t, cmd.Flags(), "attestation-mode", "software"))
@@ -131,10 +142,13 @@ func TestRunDeviceRelay_EnabledByKey(t *testing.T) {
 	}
 	require.NoError(t, err)
 	assert.Contains(t, out.String(), "TCP pairing relay listening on 127.0.0.1:")
+	// The observation the refusal test relies on does see the start.
+	assert.Equal(t, int32(1), starts.Load())
 }
 
 func TestRunDeviceRelay_EnabledByFlag(t *testing.T) {
 	withTCPTransportKey(t, false)
+	starts := countRelayStarts(t)
 	cmd, out := pairedRelayCommand(t, "50ms")
 	require.NoError(t, cmd.Flags().Set(enableTCPFlag, "true"))
 	require.NoError(t, setFlagForTest(t, cmd.Flags(), "attestation-mode", "software"))
@@ -145,4 +159,6 @@ func TestRunDeviceRelay_EnabledByFlag(t *testing.T) {
 	}
 	require.NoError(t, err)
 	assert.Contains(t, out.String(), "TCP pairing relay listening on 127.0.0.1:")
+	// The observation the refusal test relies on does see the start.
+	assert.Equal(t, int32(1), starts.Load())
 }
