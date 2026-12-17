@@ -79,7 +79,11 @@ func LoadVerifiedPolicy(cfg *Config, configDir string, soPIN string) (*VerifiedP
 		return nil, errors.Join(ErrConfigInvalid, errors.New("config is nil"))
 	}
 
-	if !IsEnterpriseMode(configDir) {
+	sealed, err := PolicySealed(configDir)
+	if err != nil {
+		return nil, errors.Join(ErrPolicyUnverifiable, err)
+	}
+	if !sealed {
 		return &VerifiedPolicy{Policy: cfg.Policy, State: PolicyUnsealed}, nil
 	}
 

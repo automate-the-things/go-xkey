@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"sync/atomic"
 	"testing"
@@ -31,7 +32,8 @@ import (
 
 // tcpOptInForTest is an enabled opt-in whose audit event is discarded.
 func tcpOptInForTest() *TCPOptIn {
-	return &TCPOptIn{Command: "test", Source: TCPOptInSourceFlag, Audit: audit.NewWriterLogger(io.Discard)}
+	return &TCPOptIn{Command: "test", Source: TCPOptInSourceFlag, PolicyState: TCPPolicyStateUnsealed,
+		Audit: audit.NewWriterLogger(io.Discard)}
 }
 
 // failingAuditWriter fails every write.
@@ -131,12 +133,95 @@ func TestTCPTransportDisabledError_Messages(t *testing.T) {
 	unverified := error(&TCPTransportDisabledError{Reason: TCPPolicyUnverified})
 	require.ErrorIs(t, unverified, ErrTCPTransportDisabled)
 	assert.Contains(t, unverified.Error(), "SO PIN")
+	// Round 2 finding: the probe takes no SO PIN, so the message says what
+	// it can do instead.
+	assert.Contains(t, unverified.Error(), "e2eprobe")
+	assert.Contains(t, unverified.Error(), "--so-pin-stdin")
 
 	cause := errors.New("disk full")
 	auditFailed := error(&TCPTransportDisabledError{Reason: TCPAuditFailed, Cause: cause})
 	require.ErrorIs(t, auditFailed, ErrTCPTransportDisabled)
 	require.ErrorIs(t, auditFailed, cause)
 	assert.Contains(t, auditFailed.Error(), "audited")
+	assert.Contains(t, auditFailed.Error(), "disk full")
+
+	// Round 2 finding: every refusal reason names both opt-ins.
+	for _, reason := range []TCPRefusalReason{TCPNotEnabled, TCPPolicyLocked, TCPPolicyUnverified, TCPAuditFailed, TCPOptInInvalid} {
+		msg := (&TCPTransportDisabledError{Reason: reason, Cause: cause}).Error()
+		assert.Contains(t, msg, TCPTransportConfigKey, "reason %d", reason)
+		assert.Contains(t, msg, TCPTransportFlag, "reason %d", reason)
+	}
+}
+
+// Round 2 finding: the shared gate, not only the resolver, refuses an
+// opt-in a resolver could not have produced -- a locked denial, an
+// unrecognized source or policy state, a lock outside a sealed policy --
+// through both a direct EnableTCPTransport call and the constructor, and
+// writes no audit event for it.
+func TestEnableTCPTransport_RejectsUnresolvedOptIns(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		optIn  TCPOptIn
+		reason TCPRefusalReason
+	}{
+		"locked denial": {TCPOptIn{Source: TCPOptInSourceFlag, PolicyState: TCPPolicyStateSealedVerified,
+			PolicyLocked: true, PolicyAllows: false}, TCPPolicyLocked},
+		"unrecognized source": {TCPOptIn{Source: "env XKEY_TCP", PolicyState: TCPPolicyStateUnsealed}, TCPOptInInvalid},
+		"no policy state":     {TCPOptIn{Source: TCPOptInSourceFlag}, TCPOptInInvalid},
+		"unknown policy state": {TCPOptIn{Source: TCPOptInSourceConfigKey, PolicyState: "unknown"},
+			TCPOptInInvalid},
+		"lock outside a sealed policy": {TCPOptIn{Source: TCPOptInSourceFlag, PolicyState: TCPPolicyStateUnsealed,
+			PolicyLocked: true, PolicyAllows: true}, TCPOptInInvalid},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var buf bytes.Buffer
+			optIn := c.optIn
+			optIn.Audit = audit.NewWriterLogger(&buf)
+
+			transport, err := NewTCPTransport(&TCPTransportConfig{TCPOptIn: &optIn, Logger: testLogger()})
+			require.ErrorIs(t, err, ErrTCPTransportDisabled)
+			require.Nil(t, transport)
+			var typed *TCPTransportDisabledError
+			require.True(t, errors.As(err, &typed))
+			assert.Equal(t, c.reason, typed.Reason)
+			assert.Zero(t, buf.Len(), "a refused enable writes no audit event")
+		})
+	}
+
+	// A locked policy that allows TCP is a valid enable.
+	var buf bytes.Buffer
+	require.NoError(t, EnableTCPTransport(&TCPOptIn{Source: TCPOptInSourceFlag, PolicyState: TCPPolicyStateSealedVerified,
+		PolicyLocked: true, PolicyAllows: true, Audit: audit.NewWriterLogger(&buf)}))
+	assert.NotZero(t, buf.Len())
+}
+
+// Round 2 finding: an audit logger whose nil return does not confirm the
+// write -- audit.SlogLogger behind a WARN-only handler drops the event and
+// still returns nil -- is refused by the constructor, not taken as an
+// audited enable.
+func TestNewTCPTransport_FilteredAuditLoggerRefused(t *testing.T) {
+	t.Parallel()
+
+	var logs bytes.Buffer
+	filtered := audit.NewSlogLogger(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	require.NoError(t, filtered.LogServiceEvent(audit.OpPhoneTCPTransportEnabled, nil),
+		"the premise: a filtered SlogLogger reports success")
+	require.Zero(t, logs.Len(), "the premise: and writes nothing")
+
+	transport, err := NewTCPTransport(&TCPTransportConfig{
+		TCPOptIn: &TCPOptIn{Command: "direct caller", Source: TCPOptInSourceFlag,
+			PolicyState: TCPPolicyStateUnsealed, Audit: filtered},
+		Logger: testLogger(),
+	})
+	require.ErrorIs(t, err, ErrTCPTransportDisabled)
+	require.Nil(t, transport)
+	var typed *TCPTransportDisabledError
+	require.True(t, errors.As(err, &typed))
+	assert.Equal(t, TCPAuditFailed, typed.Reason)
+	assert.Contains(t, err.Error(), "does not confirm")
 }
 
 func TestEnableTCPTransport_NoSourceRefused(t *testing.T) {
@@ -188,8 +273,9 @@ func TestNewTCPTransport_UnauditableEnableRefused(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			transport, err := NewTCPTransport(&TCPTransportConfig{
-				TCPOptIn: &TCPOptIn{Command: "direct caller", Source: TCPOptInSourceFlag, Audit: auditLogger},
-				Logger:   testLogger(),
+				TCPOptIn: &TCPOptIn{Command: "direct caller", Source: TCPOptInSourceFlag,
+					PolicyState: TCPPolicyStateUnsealed, Audit: auditLogger},
+				Logger: testLogger(),
 			})
 			require.ErrorIs(t, err, ErrTCPTransportDisabled)
 			require.Nil(t, transport)
@@ -199,7 +285,8 @@ func TestNewTCPTransport_UnauditableEnableRefused(t *testing.T) {
 		})
 	}
 	_, err := NewTCPTransport(&TCPTransportConfig{
-		TCPOptIn: &TCPOptIn{Source: TCPOptInSourceFlag, Audit: audit.NewWriterLogger(failingAuditWriter{})},
+		TCPOptIn: &TCPOptIn{Source: TCPOptInSourceFlag, PolicyState: TCPPolicyStateUnsealed,
+			Audit: audit.NewWriterLogger(failingAuditWriter{})},
 	})
 	var writeErr *audit.ErrAuditWriteFailed
 	require.True(t, errors.As(err, &writeErr), "the audit write error is the cause")

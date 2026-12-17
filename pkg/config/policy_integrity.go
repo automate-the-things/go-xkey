@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -66,13 +67,37 @@ type PolicyHMAC struct {
 	TPMNVIndex uint32 `json:"tpm_nv_index,omitempty"`
 }
 
-// IsEnterpriseMode returns true if the HMAC file exists in the config directory.
+// IsEnterpriseMode returns true if the HMAC file exists in the config
+// directory, or if its lookup failed for any reason other than the file not
+// existing (fail closed: see PolicySealed).
 // Enterprise mode is detected by HMAC file existence, not a config flag.
 // This allows the application to load policy without requiring the SO PIN
 // at startup; tamper detection is deferred until the SO logs in.
 func IsEnterpriseMode(configDir string) bool {
+	sealed, err := PolicySealed(configDir)
+	return sealed || err != nil
+}
+
+// ErrPolicySealLookupFailed is returned when whether a config directory is
+// sealed cannot be determined: the HMAC file's lookup failed with an error
+// other than "does not exist" (an inaccessible directory, an I/O error).
+var ErrPolicySealLookupFailed = errors.New("config: could not determine whether the policy is sealed")
+
+// PolicySealed reports whether configDir carries the policy HMAC file. Only
+// a confirmed missing file (fs.ErrNotExist) is unsealed; every other lookup
+// error is returned, joined with ErrPolicySealLookupFailed, because the
+// seal it hides may protect a locked denial. A caller that only needs a
+// boolean uses IsEnterpriseMode, which treats such an error as sealed.
+func PolicySealed(configDir string) (bool, error) {
 	_, err := os.Stat(PolicyHMACPath(configDir))
-	return err == nil
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	default:
+		return false, errors.Join(ErrPolicySealLookupFailed, err)
+	}
 }
 
 // PolicyHMACPath returns the path to the HMAC file in the given config directory.

@@ -34,7 +34,8 @@ import (
 // tcpOptInForTest is an enabled TCP opt-in (SPEC row phone-tcp-opt-in) whose
 // audit event goes to the test's stderr.
 func tcpOptInForTest() *pairing.TCPOptIn {
-	return &pairing.TCPOptIn{Command: "integration test", Source: pairing.TCPOptInSourceFlag, Audit: audit.NewWriterLogger(os.Stderr)}
+	return &pairing.TCPOptIn{Command: "integration test", Source: pairing.TCPOptInSourceFlag,
+		PolicyState: pairing.TCPPolicyStateUnsealed, Audit: audit.NewWriterLogger(os.Stderr)}
 }
 
 // HandlerFunc is a function that processes a JSON-RPC request and returns a

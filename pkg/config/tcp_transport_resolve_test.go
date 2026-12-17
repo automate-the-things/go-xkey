@@ -173,3 +173,127 @@ func TestLoadResolved_HomeWinsOverXDG(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, cfg.Phone.TCPTransportEnabled, "an explicit path wins")
 }
+
+
+// Round 2 finding: a seal lookup that fails for any reason but "does not
+// exist" is never personal mode. configDir is a regular file here, so the
+// seal's lookup fails with ENOTDIR; every entry point refuses.
+func TestSealLookupError_Refuses(t *testing.T) {
+	notADir := filepath.Join(t.TempDir(), "config-is-a-file")
+	require.NoError(t, os.WriteFile(notADir, []byte("x"), 0o600))
+	cfg := DefaultConfig()
+	cfg.Phone.TCPTransportEnabled = true
+
+	sealed, err := PolicySealed(notADir)
+	require.ErrorIs(t, err, ErrPolicySealLookupFailed)
+	assert.False(t, sealed)
+	assert.True(t, IsEnterpriseMode(notADir), "the boolean helper fails closed")
+
+	_, err = LoadVerifiedPolicy(cfg, notADir, "")
+	require.ErrorIs(t, err, ErrPolicyUnverifiable)
+	require.ErrorIs(t, err, ErrPolicySealLookupFailed)
+
+	vp, err := PolicyForUnattended(cfg, notADir)
+	require.ErrorIs(t, err, ErrPolicySealLookupFailed)
+	assert.Nil(t, vp)
+
+	in, err := LoadTCPTransportInputs("", nil, notADir, "")
+	require.ErrorIs(t, err, ErrPolicySealLookupFailed)
+	assert.Nil(t, in)
+
+	// A confirmed missing seal is still personal mode.
+	sealed, err = PolicySealed(t.TempDir())
+	require.NoError(t, err)
+	assert.False(t, sealed)
+}
+
+// The policy states the resolver hands the pairing gate are the ones the
+// gate recognizes.
+func TestPolicyStateStrings_MatchTheGate(t *testing.T) {
+	assert.Equal(t, pairing.TCPPolicyStateUnsealed, PolicyUnsealed.String())
+	assert.Equal(t, pairing.TCPPolicyStateSealedVerified, PolicySealedVerified.String())
+}
+
+// Round 2 finding: `xkey config init` writes the XDG xkey.yaml
+// (ConfigPath), so with an xkey home that has no config.yaml, the key set
+// there enables TCP for every TCP caller.
+func TestLoadTCPTransportInputs_ConfigInitFile(t *testing.T) {
+	xdg := t.TempDir()
+	SetConfigDir(xdg)
+	t.Cleanup(ResetConfigDir)
+	cfg := DefaultConfig()
+	cfg.Phone.TCPTransportEnabled = true
+	require.NoError(t, SaveToPath(cfg, ConfigPath())) // what runConfigInit does, after an edit
+
+	home := &xhome.Home{Root: t.TempDir()} // no config.yaml
+	in, err := LoadTCPTransportInputs("", home, xdg, "")
+	require.NoError(t, err)
+	assert.True(t, in.KeyEnabled, "the generated XDG file is read")
+	require.NotNil(t, in.Policy)
+	assert.Equal(t, PolicyUnsealed, in.Policy.State)
+
+	loaded, err := LoadResolved("", home)
+	require.NoError(t, err)
+	assert.True(t, loaded.Phone.TCPTransportEnabled, "the CLI's loader agrees")
+}
+
+// sealOnDisk writes cfg as configDir's xkey.yaml and seals the section as
+// it reads back from disk (the canonical form the verifier sees: a nil
+// list in memory reads back empty).
+func sealOnDisk(t *testing.T, cfg *Config, configDir, soPIN string) {
+	t.Helper()
+	path := filepath.Join(configDir, configFileName)
+	require.NoError(t, SaveToPath(cfg, path))
+	onDisk, err := LoadFromPath(path)
+	require.NoError(t, err)
+	require.NoError(t, WritePolicyHMAC(&onDisk.Policy, soPIN, PolicyHMACPath(configDir)))
+}
+
+// Round 2 finding: SO provisioning writes and seals the XDG xkey.yaml. The
+// policy verified is that sealed section -- not the home config's, which
+// would not match the seal and reject a correct SO PIN.
+func TestLoadTCPTransportInputs_ProvisionedSeal(t *testing.T) {
+	const soPIN = "123456"
+	xdg := t.TempDir()
+	SetConfigDir(xdg)
+	t.Cleanup(ResetConfigDir)
+
+	provisioned := DefaultConfig()
+	provisioned.Policy.PhoneAllowTCPTransport = true
+	provisioned.Policy.LockPhoneTransportPolicy = true
+	sealOnDisk(t, provisioned, xdg, soPIN)
+
+	// The user's home config enables the key and carries the default
+	// (different) policy section.
+	home := &xhome.Home{Root: t.TempDir()}
+	homeCfg := DefaultConfig()
+	homeCfg.Phone.TCPTransportEnabled = true
+	require.NoError(t, SaveToPath(homeCfg, home.ConfigPath()))
+
+	in, err := LoadTCPTransportInputs("", home, xdg, soPIN)
+	require.NoError(t, err, "a correct SO PIN verifies the section that was sealed")
+	assert.True(t, in.KeyEnabled)
+	require.NotNil(t, in.Policy)
+	assert.Equal(t, PolicySealedVerified, in.Policy.State)
+	assert.True(t, in.Policy.Policy.PhoneAllowTCPTransport)
+	assert.True(t, in.Policy.Policy.LockPhoneTransportPolicy)
+
+	in, err = LoadTCPTransportInputs("", home, xdg, "")
+	require.NoError(t, err)
+	assert.Nil(t, in.Policy, "no SO PIN: sealed and not verified")
+
+	_, err = LoadTCPTransportInputs("", home, xdg, "654321")
+	require.ErrorIs(t, err, ErrPolicyUnverifiable)
+
+	// A sealed denial applies to the key the home config sets.
+	denied := DefaultConfig()
+	denied.Policy.PhoneAllowTCPTransport = false
+	denied.Policy.LockPhoneTransportPolicy = true
+	sealOnDisk(t, denied, xdg, soPIN)
+	in, err = LoadTCPTransportInputs("", home, xdg, soPIN)
+	require.NoError(t, err)
+	_, err = ResolveTCPTransport(in.KeyEnabled, true, in.Policy, "test", audit.NewWriterLogger(io.Discard), nil)
+	var typed *pairing.TCPTransportDisabledError
+	require.True(t, errors.As(err, &typed))
+	assert.Equal(t, pairing.TCPPolicyLocked, typed.Reason)
+}
