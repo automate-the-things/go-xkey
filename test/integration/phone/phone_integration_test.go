@@ -19,8 +19,12 @@ package phone
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -302,14 +306,58 @@ func TestDevice_SharePolicyHelp(t *testing.T) {
 	}
 }
 
+// pairedRelayEnv writes a devices.yaml holding one paired device into an
+// isolated xkey home and returns the environment that points the xkey binary
+// at it. No barrier is initialized there, so the record carries the legacy
+// plaintext local Noise key, which the relay accepts with a warning. Both
+// keys are random: the test never completes a handshake, it only needs the
+// relay to resolve a pinned device and bind.
+func pairedRelayEnv(t *testing.T, h *DeviceTestHelper) []string {
+	t.Helper()
+
+	home := filepath.Join(h.ConfigPath(), "xkey-home")
+	require.NoError(t, os.MkdirAll(home, 0o700))
+
+	devices := fmt.Sprintf(`devices:
+  - name: Pixel
+    address: "11:22:33:44:55:66"
+    noise_public_key: %q
+    local_noise_private_key: %q
+`, randomNoiseKey(t), randomNoiseKey(t))
+	require.NoError(t, os.WriteFile(filepath.Join(home, "devices.yaml"), []byte(devices), 0o600))
+
+	return append(os.Environ(),
+		"XKEY_HOME="+home,
+		"HOME="+h.ConfigPath(),
+		"SUDO_USER=",
+		"XKEY_BARRIER_PASSWORD=",
+		"XKEY_PHONE_TCP_TRANSPORT_ENABLED=",
+	)
+}
+
+// randomNoiseKey returns a base64 32-byte Noise static key.
+func randomNoiseKey(t *testing.T) string {
+	t.Helper()
+	key := make([]byte, 32)
+	_, err := rand.Read(key)
+	require.NoError(t, err)
+	return base64.StdEncoding.EncodeToString(key)
+}
+
 func TestDevice_Relay_StartStop(t *testing.T) {
 	h := NewDeviceTestHelper(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
+	// The relay serves an already-paired device (go-xkms#1306), so seed one
+	// in an isolated home before starting it.
+	env := pairedRelayEnv(t, h)
+
 	// Start relay as a subprocess on an ephemeral port
-	cmd := exec.CommandContext(ctx, h.binaryPath, "device", "relay", "--listen", ":0", "--enable-tcp")
+	cmd := exec.CommandContext(ctx, h.binaryPath, "device", "relay",
+		"--listen", "127.0.0.1:0", "--enable-tcp", "--attestation-mode", "software")
+	cmd.Env = env
 
 	// syncBuilder rather than strings.Builder: the poll below reads stdout
 	// while exec.Cmd's output copier goroutine is still writing to it.
@@ -372,7 +420,10 @@ func TestDevice_Relay_RefusedWithoutOptIn(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, h.binaryPath, "device", "relay", "--listen", "127.0.0.1:0")
+	// Paired, so the only thing missing is the opt-in.
+	cmd := exec.CommandContext(ctx, h.binaryPath, "device", "relay",
+		"--listen", "127.0.0.1:0", "--attestation-mode", "software")
+	cmd.Env = pairedRelayEnv(t, h)
 	var stdout, stderr syncBuilder
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
