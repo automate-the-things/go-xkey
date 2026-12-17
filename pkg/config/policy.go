@@ -119,6 +119,24 @@ type PolicySection struct {
 	PhoneSyncAllowSecretExport bool `yaml:"phone_sync_allow_secret_export" json:"phone_sync_allow_secret_export" mapstructure:"phone_sync_allow_secret_export"`
 	LockPhoneSyncPolicy        bool `yaml:"lock_phone_sync_policy" json:"lock_phone_sync_policy" mapstructure:"lock_phone_sync_policy"`
 
+	// Phone transport policy (SPEC row phone-tcp-opt-in).
+	//
+	// PhoneAllowTCPTransport is the enterprise/SO answer to "may this host
+	// run the TCP pairing transport and relay (`xkey device relay`,
+	// cmd/e2eprobe) at all?". LockPhoneTransportPolicy decides whether it is
+	// the answer that counts: while it is false the operator's own config
+	// key phone.tcp_transport_enabled or --enable-tcp flag decides (with a
+	// warning when this field says no), and while it is true and this field
+	// is false TCP is refused even with the key or the flag. Allowed never
+	// enables TCP by itself: the key or the flag still has to. Mirrors
+	// LockPhoneSyncPolicy's precedent above.
+	//
+	// Both zero values are the safe ones, for the same reason
+	// PairingAllowUnattestableDevices's are: unset here means not locked,
+	// and not allowed.
+	PhoneAllowTCPTransport   bool `yaml:"phone_allow_tcp_transport" json:"phone_allow_tcp_transport" mapstructure:"phone_allow_tcp_transport"`
+	LockPhoneTransportPolicy bool `yaml:"lock_phone_transport_policy" json:"lock_phone_transport_policy" mapstructure:"lock_phone_transport_policy"`
+
 	OrganizationName string `yaml:"organization_name" json:"organization_name" mapstructure:"organization_name"`
 	PolicyVersion    int    `yaml:"policy_version" json:"policy_version" mapstructure:"policy_version"`
 }

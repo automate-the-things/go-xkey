@@ -34,6 +34,11 @@ func relayCommand(t *testing.T) *cobra.Command {
 	t.Helper()
 	cmd := listenCommand(t)
 	cmd.Flags().String("listen", "", "")
+	// The relay is opt-in TCP (SPEC row phone-tcp-opt-in). Every relay test
+	// that is about something else opts in with --enable-tcp; the opt-in
+	// tests set it back to false.
+	addEnableTCPFlag(cmd)
+	require.NoError(t, cmd.Flags().Set(enableTCPFlag, "true"))
 	return cmd
 }
 
@@ -54,6 +59,7 @@ func TestDeviceRelayCmd_Flags(t *testing.T) {
 		"listen", "device", "name", "timeout", "attestation-mode",
 		"tpm-device", "tpm-enrollment", "tpm-pcr-bank", "allow-sync",
 		"so-pin-stdin", "barrier-password-stdin", "barrier-password-file",
+		"enable-tcp",
 	} {
 		assert.NotNil(t, deviceRelayCmd.Flags().Lookup(name), "flag %q must be registered", name)
 	}
