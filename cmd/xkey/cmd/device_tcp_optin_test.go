@@ -14,6 +14,7 @@
 package cmd
 
 import (
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -161,4 +162,26 @@ func TestRunDeviceRelay_EnabledByFlag(t *testing.T) {
 	assert.Contains(t, out.String(), "TCP pairing relay listening on 127.0.0.1:")
 	// The observation the refusal test relies on does see the start.
 	assert.Equal(t, int32(1), starts.Load())
+}
+
+// Every relay example in the help runs with the default configuration: it
+// passes --enable-tcp. The one labelled loopback names a loopback address,
+// since a bare ":port" binds every interface.
+func TestDeviceRelayHelp_ExamplesOptIn(t *testing.T) {
+	_, examples, found := strings.Cut(deviceRelayCmd.Long, "Examples")
+	require.True(t, found)
+	var seen int
+	for _, line := range strings.Split(examples, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "xkey device relay") {
+			continue
+		}
+		seen++
+		assert.Contains(t, line, tcpoptin.Flag, line)
+		assert.NotRegexp(t, `--listen :`, line)
+		if strings.Contains(line, "loopback") {
+			assert.Contains(t, line, "--listen 127.0.0.1:", line)
+		}
+	}
+	assert.GreaterOrEqual(t, seen, 5)
 }

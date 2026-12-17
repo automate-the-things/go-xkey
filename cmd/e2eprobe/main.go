@@ -10,7 +10,10 @@
 // certificate and backup round-trips). Validates real wire interop between
 // go-xkms pkg/pairing and the Kotlin RequestHandler/StreamPairingSession.
 //
-// Usage: go run ./cmd/e2eprobe [host:port]   (default localhost:8444)
+// Usage: go run ./cmd/e2eprobe --enable-tcp [host:port]   (default localhost:8444)
+//
+// TCP is off by default: --enable-tcp, or phone.tcp_transport_enabled: true
+// in the active xKey home's config.yaml, is required.
 package main
 
 import (
