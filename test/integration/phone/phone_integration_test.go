@@ -330,6 +330,7 @@ func pairedRelayEnv(t *testing.T, h *DeviceTestHelper) []string {
 		"XKEY_HOME="+home,
 		"HOME="+h.ConfigPath(),
 		"SUDO_USER=",
+		"SUDO_UID=",
 		"XKEY_BARRIER_PASSWORD=",
 		"XKEY_PHONE_TCP_TRANSPORT_ENABLED=",
 	)
