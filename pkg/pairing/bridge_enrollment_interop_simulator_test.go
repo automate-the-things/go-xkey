@@ -330,17 +330,6 @@ func interopLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
 }
 
-// decodeResult unmarshals a successful response's result into T.
-func decodeResult[T any](t *testing.T, resp *tcgWireResponse) T {
-	t.Helper()
-	require.NotNil(t, resp)
-	require.Nil(t, resp.Error, "expected success but got error: %v", resp.Error)
-	require.NotNil(t, resp.Result)
-	var result T
-	require.NoError(t, json.Unmarshal(resp.Result, &result))
-	return result
-}
-
 // phoneMember decodes one member of a successful live result the way
 // xkey-android reads it: by its exact member name, into a plain value, with
 // no desktop result type involved. Decoding with the desktop's own types
