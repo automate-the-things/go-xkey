@@ -341,6 +341,26 @@ func decodeResult[T any](t *testing.T, resp *tcgWireResponse) T {
 	return result
 }
 
+// phoneMember decodes one member of a successful live result the way
+// xkey-android reads it: by its exact member name, into a plain value, with
+// no desktop result type involved. Decoding with the desktop's own types
+// would undo a swap of two members' JSON names (iakPublicKey and
+// idevidPublicKey, or the two certificate fingerprints) that the phone would
+// receive under the wrong names.
+func phoneMember[T any](t *testing.T, resp *tcgWireResponse, name string) T {
+	t.Helper()
+	require.NotNil(t, resp)
+	require.Nil(t, resp.Error, "expected success but got error: %v", resp.Error)
+	var members map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(resp.Result, &members), "the result must be a JSON object")
+	raw, ok := members[name]
+	require.True(t, ok, "the result has no %q member", name)
+	require.NotEqual(t, "null", string(bytes.TrimSpace(raw)), "member %q must not be null", name)
+	var value T
+	require.NoError(t, json.Unmarshal(raw, &value), "member %q must decode as the phone reads it", name)
+	return value
+}
+
 // tcgPhone is the phone's end of a paired TCP connection to the desktop's
 // relay: the Noise initiator, speaking the pairing transport's 2-byte
 // length-prefixed frames.
@@ -1427,7 +1447,12 @@ func assertFixtureBytesEqual(t *testing.T, fixture string, written []byte) {
 // provisioned simulator-backed TPM that owns a complete device identity: an
 // EK with a certificate the CA can see, the IAK that Provision creates, and
 // an IDevID minted on top of both.
-func tcgEnrollmentTPM(t *testing.T) (sdktpm2.TrustedPlatformModule, func() *x509.Certificate) {
+//
+// openAsRelay opens the same provisioned simulator a second time with the
+// parameters the relay opens the host TPM with, so with no certificate store
+// injected: its EK certificate lookup is the relay's own, over NV RAM in
+// which no EK certificate index has been defined.
+func tcgEnrollmentTPM(t *testing.T) (tpm sdktpm2.TrustedPlatformModule, publishEK func() *x509.Certificate, openAsRelay func(*xkms.TPMParams) sdktpm2.TrustedPlatformModule) {
 	t.Helper()
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -1463,7 +1488,7 @@ func tcgEnrollmentTPM(t *testing.T) (sdktpm2.TrustedPlatformModule, func() *x509
 	config.IDevID.Model = "xkey-test-laptop"
 	config.IDevID.Serial = "SN-ENROLL-0001"
 
-	tpm, err := sdktpm2.NewTPM2(&sdktpm2.Params{
+	tpm, err = sdktpm2.NewTPM2(&sdktpm2.Params{
 		Config:    &config,
 		Logger:    logger,
 		Backend:   storageFactory.KeyBackend(),
@@ -1486,7 +1511,7 @@ func tcgEnrollmentTPM(t *testing.T) (sdktpm2.TrustedPlatformModule, func() *x509
 	// the TPM mints the IDevID that the CSR binds to the IAK. Until it runs
 	// the TPM has no EK certificate, so a caller can first drive a request
 	// through the real SDK's empty certificate store.
-	publishEK := func() *x509.Certificate {
+	publishEK = func() *x509.Certificate {
 		t.Helper()
 		ekPub, err := tpm.EKRSA()
 		require.NoError(t, err, "the provisioned EK must be readable")
@@ -1505,7 +1530,20 @@ func tcgEnrollmentTPM(t *testing.T) (sdktpm2.TrustedPlatformModule, func() *x509
 		require.NoError(t, err, "the TPM must be able to mint an IDevID")
 		return root
 	}
-	return tpm, publishEK
+
+	openAsRelay = func(params *xkms.TPMParams) sdktpm2.TrustedPlatformModule {
+		t.Helper()
+		require.Nil(t, params.CertStore, "the relay injects no certificate store")
+		params.Transport = sim.Transport()
+		params.Logger = logger
+		relayTPM, err := sdktpm2.NewTPM2(params)
+		if relayTPM != nil {
+			t.Cleanup(func() { assert.NoError(t, relayTPM.Close(), "closing the relay's TPM") })
+		}
+		require.NoError(t, err, "the provisioned simulator must open with the relay's parameters")
+		return relayTPM
+	}
+	return tpm, publishEK, openAsRelay
 }
 
 // tcgManufacturerEKCert issues, from a manufacturer CA, a certificate over
@@ -1642,7 +1680,7 @@ func TestBridge_TCGEnrollmentInterop_PairedOverTCP(t *testing.T) {
 	// record. The handset dials it and pins the desktop key it stored at
 	// pairing; the relay pins the handset key and attested identity the
 	// record holds.
-	tpm, publishEK := tcgEnrollmentTPM(t)
+	tpm, publishEK, openAsRelay := tcgEnrollmentTPM(t)
 	bridge, err := pairing.NewBridge(tcgNoXKMSClient{}, &pairing.BridgeConfig{Logger: interopLogger(), TPM: tpm})
 	require.NoError(t, err)
 	device := connectPaired(t, handset, startTCGRelay(t, desktop, handset, bridge))
@@ -1657,6 +1695,29 @@ func TestBridge_TCGEnrollmentInterop_PairedOverTCP(t *testing.T) {
 	assert.Equal(t, -32010, resp.Error.Code, "the real SDK's empty certificate store must reach the phone as -32010")
 	assert.Equal(t, codes["ATTESTATION_UNSUPPORTED"], resp.Error.Code)
 	assert.Equal(t, "the TPM has no endorsement key certificate", resp.Error.Message)
+
+	// The relay opens the host TPM with no certificate store, so its EK
+	// certificate lookup is NV RAM's. Opened that way, each with the
+	// parameters of a path the relay takes, the provisioned simulator, which
+	// has no EK certificate index defined, must be refused alike.
+	for _, relayTPM := range []struct {
+		name   string
+		params *xkms.TPMParams
+	}{
+		{"enrollment TPM (OpenTPMEnroller)", pairing.TPMEnrollerParams("", pairing.DefaultTPMEnrollerHash, "", nil)},
+		// TODO(#38): the attestation TPM's parameters
+		// (pairing.AttestationTPMParams) fail before the NV lookup and reach
+		// the phone as -32009; add that case once they are fixed.
+	} {
+		relayBridge, err := pairing.NewBridge(tcgNoXKMSClient{}, &pairing.BridgeConfig{Logger: interopLogger(), TPM: openAsRelay(relayTPM.params)})
+		require.NoError(t, err)
+		relayPhone := connectPaired(t, handset, startTCGRelay(t, desktop, handset, relayBridge))
+		resp := relayPhone.call(getCSR, phoneRequest(t, request(getCSR), nil))
+		require.NotNil(t, resp.Error, "%s: a TPM with no EK certificate index must refuse %s", relayTPM.name, getCSR)
+		assert.Empty(t, resp.Result)
+		assert.Equal(t, -32010, resp.Error.Code, "%s: a missing NV EK certificate must reach the phone as -32010", relayTPM.name)
+		assert.Equal(t, "the TPM has no endorsement key certificate", resp.Error.Message, relayTPM.name)
+	}
 	manufacturerRoot := publishEK()
 
 	// 1. remote.getTCGCSRIDevID: the phone's CA receives the CSR, the EK
@@ -1665,16 +1726,16 @@ func TestBridge_TCGEnrollmentInterop_PairedOverTCP(t *testing.T) {
 	resp = device.call(getCSR, phoneRequest(t, request(getCSR), nil))
 	require.Nil(t, resp.Error, "a bridge with a TPM must answer %s", getCSR)
 	assertFixtureShape(t, result(getCSR), resp.Result)
-	csrResult := decodeResult[pairingproto.RemoteGetTCGCSRIDevIDResult](t, resp)
-	parsedCSR, err := sdktpm2.UnmarshalIDevIDCSR(csrResult.CSR)
+	csrDER := phoneMember[[]byte](t, resp, "csr")
+	parsedCSR, err := sdktpm2.UnmarshalIDevIDCSR(csrDER)
 	require.NoError(t, err, "the CSR must parse as a TCG-CSR-IDEVID")
 	csr, err := sdktpm2.UnpackIDevIDCSR(parsedCSR)
 	require.NoError(t, err, "the CSR must unpack into its TCG fields")
-	require.Equal(t, csrResult.EKCert, csr.CsrContents.EkCert, "the EK certificate must be the one inside the CSR")
-	require.Equal(t, csrResult.IAKPublicKey, csr.CsrContents.AttestPub, "the IAK public area must be the one inside the CSR")
-	require.Equal(t, csrResult.IDevIDPublicKey, csr.CsrContents.SigningPub, "the IDevID public area must be the one inside the CSR")
+	require.Equal(t, phoneMember[[]byte](t, resp, "ekCert"), csr.CsrContents.EkCert, "ekCert must be the EK certificate inside the CSR")
+	require.Equal(t, phoneMember[[]byte](t, resp, "iakPublicKey"), csr.CsrContents.AttestPub, "iakPublicKey must be the IAK public area inside the CSR")
+	require.Equal(t, phoneMember[[]byte](t, resp, "idevidPublicKey"), csr.CsrContents.SigningPub, "idevidPublicKey must be the IDevID public area inside the CSR")
 	require.NoError(t, verifyCSRAsCA(tcgCSR{
-		raw:         csrResult.CSR,
+		raw:         csrDER,
 		hashAlgoID:  csr.CsrContents.HashAlgoId,
 		signature:   csr.Signature,
 		iakArea:     csr.CsrContents.AttestPub,
@@ -1710,8 +1771,7 @@ func TestBridge_TCGEnrollmentInterop_PairedOverTCP(t *testing.T) {
 	resp = device.call(activate, activateParams)
 	require.Nil(t, resp.Error, "the TPM holding the EK and IAK must answer the challenge")
 	assertFixtureShape(t, result(activate), resp.Result)
-	activated := decodeResult[pairingproto.RemoteActivateCredentialResult](t, resp)
-	assert.Equal(t, secret, activated.DecryptedSecret, "the recovered secret must be the challenge's secret")
+	assert.Equal(t, secret, phoneMember[[]byte](t, resp, "decryptedSecret"), "the recovered secret must be the challenge's secret")
 
 	// 3. remote.getAttestationQuote over a fresh nonce.
 	nonce := make([]byte, 32)
@@ -1721,13 +1781,14 @@ func TestBridge_TCGEnrollmentInterop_PairedOverTCP(t *testing.T) {
 	resp = device.call(getQuote, quoteParams)
 	require.Nil(t, resp.Error, "a bridge with a TPM must produce a quote")
 	assertFixtureShape(t, result(getQuote), resp.Result)
-	quote := decodeResult[pairingproto.RemoteGetAttestationQuoteResult](t, resp)
-	assert.Equal(t, nonce, quote.Nonce)
+	quotePCRBank := phoneMember[string](t, resp, "pcrBank")
+	assert.Equal(t, nonce, phoneMember[[]byte](t, resp, "nonce"))
 	var quoteReq pairingproto.RemoteGetAttestationQuoteParams
 	require.NoError(t, json.Unmarshal(quoteParams, &quoteReq))
 	require.NotEmpty(t, quoteReq.PCRIndices)
-	assert.Equal(t, quoteReq.PCRBank, quote.PCRBank, "the quote must be over the requested bank")
-	assert.NoError(t, verifyQuoteOverNonce(quote.Quoted, quote.Signature, iakPub, nonce, quote.PCRBank, quoteReq.PCRIndices, quote.PCRValues),
+	assert.Equal(t, quoteReq.PCRBank, quotePCRBank, "the quote must be over the requested bank")
+	assert.NoError(t, verifyQuoteOverNonce(phoneMember[[]byte](t, resp, "quoted"), phoneMember[[]byte](t, resp, "signature"),
+		iakPub, nonce, quotePCRBank, quoteReq.PCRIndices, phoneMember[map[int][]byte](t, resp, "pcrValues")),
 		"the quote must select the requested bank and PCRs and verify over the fresh nonce with the CSR's IAK")
 
 	// 4. remote.storeEnrollmentCerts: the phone's CA, having verified the CSR,
@@ -1759,11 +1820,10 @@ func TestBridge_TCGEnrollmentInterop_PairedOverTCP(t *testing.T) {
 	resp = device.call(storeCerts, storeParams)
 	require.Nil(t, resp.Error, "the desktop must store the CA's certificates")
 	assertFixtureShape(t, result(storeCerts), resp.Result)
-	stored := decodeResult[pairingproto.RemoteStoreEnrollmentCertsResult](t, resp)
-	assert.True(t, stored.Stored)
+	assert.True(t, phoneMember[bool](t, resp, "stored"))
 	iakSum, idevidSum := sha256.Sum256(iakDER), sha256.Sum256(idevidDER)
-	assert.Equal(t, hex.EncodeToString(iakSum[:]), stored.IAKCertFingerprint)
-	assert.Equal(t, hex.EncodeToString(idevidSum[:]), stored.IDevIDCertFingerprint)
+	assert.Equal(t, hex.EncodeToString(iakSum[:]), phoneMember[string](t, resp, "iakCertFingerprint"), "iakCertFingerprint must be the IAK certificate's")
+	assert.Equal(t, hex.EncodeToString(idevidSum[:]), phoneMember[string](t, resp, "idevidCertFingerprint"), "idevidCertFingerprint must be the IDevID certificate's")
 
 	readIAK, err := tpm.IAKCertificate()
 	require.NoError(t, err, "the stored IAK certificate must read back")
