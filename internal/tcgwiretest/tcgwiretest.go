@@ -24,6 +24,7 @@
 package tcgwiretest
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -79,11 +80,16 @@ func members(plaintext []byte) (map[string]json.RawMessage, error) {
 }
 
 // member decodes the member of a JSON object named exactly name, which must
-// be present.
+// be present and not null. Go's decoder leaves a string or integer unchanged
+// when it reads null, so a null member would otherwise pass as its zero
+// value; the handset requires a value of the member's type.
 func member(m map[string]json.RawMessage, name string, into any) error {
 	raw, ok := m[name]
 	if !ok {
 		return fmt.Errorf("no %q member among %v", name, keys(m))
+	}
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return fmt.Errorf("member %q is null", name)
 	}
 	if err := json.Unmarshal(raw, into); err != nil {
 		return fmt.Errorf("member %q: %w", name, err)

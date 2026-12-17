@@ -47,6 +47,13 @@ func TestDecodeResponse_ExactMembers(t *testing.T) {
 		"capitalized Message": `{"jsonrpc":"2.0","id":3,"generation":9,"error":{"code":1,"Message":"m"}}`,
 		"result and error":    `{"jsonrpc":"2.0","id":3,"generation":9,"result":{},"error":{"code":1,"message":"m"}}`,
 		"neither":             `{"jsonrpc":"2.0","id":3,"generation":9}`,
+		"null jsonrpc":        `{"jsonrpc":null,"id":3,"generation":9,"result":{}}`,
+		"null id":             `{"jsonrpc":"2.0","id":null,"generation":9,"result":{}}`,
+		"null generation":     `{"jsonrpc":"2.0","id":3,"generation":null,"result":{}}`,
+		"null error":          `{"jsonrpc":"2.0","id":3,"generation":9,"error":null}`,
+		"null code":           `{"jsonrpc":"2.0","id":3,"generation":9,"error":{"code":null,"message":"m"}}`,
+		"null message":        `{"jsonrpc":"2.0","id":3,"generation":9,"error":{"code":-32009,"message":null}}`,
+		"spaced null message": `{"jsonrpc":"2.0","id":3,"generation":9,"error":{"code":-32009,"message": null }}`,
 	} {
 		_, err := DecodeResponse([]byte(reply))
 		assert.Error(t, err, "%s: the handset must not read %s", name, reply)
@@ -65,6 +72,10 @@ func TestDecodeRequest_ExactMembers(t *testing.T) {
 		"no jsonrpc":         `{"id":1,"method":"m"}`,
 		"capitalized Method": `{"jsonrpc":"2.0","id":1,"Method":"m"}`,
 		"capitalized ID":     `{"jsonrpc":"2.0","ID":1,"method":"m"}`,
+		"null jsonrpc":       `{"jsonrpc":null,"id":1,"method":"m"}`,
+		"null id":            `{"jsonrpc":"2.0","id":null,"method":"m"}`,
+		"null method":        `{"jsonrpc":"2.0","id":1,"method":null}`,
+		"null generation":    `{"jsonrpc":"2.0","id":1,"generation":null,"method":"m"}`,
 	} {
 		_, err := DecodeRequest([]byte(request))
 		assert.Error(t, err, "%s: the handset must not read %s", name, request)
