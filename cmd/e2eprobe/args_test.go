@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -83,6 +84,8 @@ func newProbeEnv(t *testing.T) *probeEnv {
 	t.Setenv("XKEY_HOME", "")
 	t.Setenv("XKEY_PHONE_TCP_TRANSPORT_ENABLED", "")
 	t.Setenv("XKEY_PROBE_STATIC_KEY", "")
+	t.Setenv("SUDO_USER", "")
+	t.Setenv("SUDO_UID", "")
 
 	var buf bytes.Buffer
 	previous := probeAuditWriter
@@ -309,6 +312,28 @@ func TestPrepareProbe_ConfigLoadErrorRefuses(t *testing.T) {
 	tr, key, what, err := prepareProbe(probeArgs{addr: "127.0.0.1:1", enableTCP: true}, warnOnlyLogger())
 	require.Error(t, err)
 	assert.Contains(t, what, "load the xkey config")
+	assert.Nil(t, tr)
+	assert.Nil(t, key)
+	assert.Empty(t, env.events(t))
+}
+
+// Round 3 findings 1-3: under sudo the probe refuses, even with the flag,
+// naming the config key and the flag; it never applies one account's
+// policy to another's.
+func TestPrepareProbe_SudoRefuses(t *testing.T) {
+	env := newProbeEnv(t)
+	env.writeHomeConfig(t, "phone:\n  tcp_transport_enabled: true\n")
+	t.Setenv("SUDO_USER", "alice")
+	t.Setenv("SUDO_UID", strconv.Itoa(os.Geteuid()+1))
+
+	tr, key, what, err := prepareProbe(probeArgs{addr: "127.0.0.1:1", enableTCP: true}, warnOnlyLogger())
+	require.ErrorIs(t, err, pairing.ErrTCPTransportDisabled)
+	var typed *pairing.TCPTransportDisabledError
+	require.True(t, errors.As(err, &typed))
+	assert.Equal(t, pairing.TCPIdentityMismatch, typed.Reason)
+	assert.Contains(t, err.Error(), pairing.TCPTransportConfigKey)
+	assert.Contains(t, err.Error(), pairing.TCPTransportFlag)
+	assert.Equal(t, "check the account", what)
 	assert.Nil(t, tr)
 	assert.Nil(t, key)
 	assert.Empty(t, env.events(t))

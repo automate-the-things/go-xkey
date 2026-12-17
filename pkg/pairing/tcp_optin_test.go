@@ -145,8 +145,13 @@ func TestTCPTransportDisabledError_Messages(t *testing.T) {
 	assert.Contains(t, auditFailed.Error(), "audited")
 	assert.Contains(t, auditFailed.Error(), "disk full")
 
+	// Round 3: under sudo the refusal says to run as the owning account.
+	identity := (&TCPTransportDisabledError{Reason: TCPIdentityMismatch, Cause: cause}).Error()
+	assert.Contains(t, identity, "without sudo")
+	assert.Contains(t, identity, "disk full")
+
 	// Round 2 finding: every refusal reason names both opt-ins.
-	for _, reason := range []TCPRefusalReason{TCPNotEnabled, TCPPolicyLocked, TCPPolicyUnverified, TCPAuditFailed, TCPOptInInvalid} {
+	for _, reason := range []TCPRefusalReason{TCPNotEnabled, TCPPolicyLocked, TCPPolicyUnverified, TCPAuditFailed, TCPOptInInvalid, TCPIdentityMismatch} {
 		msg := (&TCPTransportDisabledError{Reason: reason, Cause: cause}).Error()
 		assert.Contains(t, msg, TCPTransportConfigKey, "reason %d", reason)
 		assert.Contains(t, msg, TCPTransportFlag, "reason %d", reason)
@@ -265,9 +270,13 @@ func TestNewTCPTransport_EnableIsAudited(t *testing.T) {
 func TestNewTCPTransport_UnauditableEnableRefused(t *testing.T) {
 	t.Parallel()
 
+	var typedNil *audit.WriterLogger
 	cases := map[string]audit.Logger{
 		"no audit logger":    nil,
 		"audit write failed": audit.NewWriterLogger(failingAuditWriter{}),
+		// Round 3 finding: a nil *WriterLogger in the interface passes a
+		// plain nil check and would panic on its mutex; it refuses.
+		"typed-nil audit logger": typedNil,
 	}
 	for name, auditLogger := range cases {
 		t.Run(name, func(t *testing.T) {

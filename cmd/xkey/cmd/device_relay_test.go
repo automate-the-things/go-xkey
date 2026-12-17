@@ -154,6 +154,8 @@ func TestRunDeviceRelay_RefusesEmptyPinnedKey(t *testing.T) {
 func pairedRelayCommand(t *testing.T, timeout string) (*cobra.Command, *bytes.Buffer) {
 	t.Helper()
 	isolateDeviceBarrierHome(t)
+	// The TCP opt-in refuses under sudo (CheckTCPIdentity).
+	t.Setenv("SUDO_UID", "")
 	require.NoError(t, saveDevicesConfig(&DevicesConfig{
 		Devices: []PairedDevice{{
 			Name:                 "Pixel",

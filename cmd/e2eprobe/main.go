@@ -130,12 +130,14 @@ var probeAuditWriter io.Writer = os.Stderr
 // and only then loads the static key, so a refused run reports the refusal
 // even when key loading would fail (SPEC row phone-tcp-opt-in):
 //
-//  1. the config is loaded the way the xkey CLI loads it -- the resolved
-//     xkey home's config.yaml, then the system config
-//     (config.LoadResolved) -- and a load error refuses rather than reading
-//     the key as false;
+//  0. under sudo, or as an account that does not own the config directory
+//     or the xkey home, it refuses (config.CheckTCPIdentity);
+//  1. the config is loaded the way the xkey CLI loads it -- an existing
+//     xkey home's config.yaml, then the system config; with no home, the
+//     XDG xkey.yaml, then the system config -- and a load error refuses
+//     rather than reading the key as false;
 //  2. the enterprise policy is consulted: the probe takes no SO PIN, so a
-//     sealed config directory refuses (config.PolicyForUnattended);
+//     sealed config directory leaves the policy unverified and refuses;
 //  3. config.ResolveTCPTransport decides, and the transport constructor
 //     audits the enable through a verbosity-independent writer;
 //  4. the static key is loaded last.
@@ -150,6 +152,16 @@ func prepareProbe(args probeArgs, logger *slog.Logger) (*pairing.TCPTransport, *
 	}
 	if err != nil {
 		return nil, nil, "resolve the xkey home", err
+	}
+	// Under sudo, or as an account that does not own the config directory
+	// and the xkey home, the probe refuses: it never applies one account's
+	// policy to another's.
+	homeRoot := ""
+	if home != nil {
+		homeRoot = home.Root
+	}
+	if err := xkeyconfig.CheckTCPIdentity(xkeyconfig.ConfigDir(), homeRoot); err != nil {
+		return nil, nil, "check the account", err
 	}
 	// The probe takes no SO PIN: a sealed config directory leaves the
 	// policy unverified, which refuses an enable.

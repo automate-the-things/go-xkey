@@ -15,52 +15,33 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strconv"
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
 
-// LoadResolved loads the configuration the way the xkey CLI does, so every
-// TCP caller (the relay and cmd/e2eprobe) reads phone.tcp_transport_enabled
-// from the same file: an explicit path wins, then the resolved xkey home's
-// config.yaml, then the XDG xkey.yaml that `xkey config init` and SO
-// provisioning write (ConfigPath), then the system config.
+// LoadResolved loads the configuration with the xkey CLI's precedence
+// (cmd/xkey/cmd initConfig), so cmd/e2eprobe reads phone.tcp_transport_enabled
+// from the file the relay reads: an explicit path wins, then the resolved
+// xkey home (LoadFromHome: its config.yaml, then the system config), and
+// with no home, Load (the user's xkey.yaml, then the system config).
 func LoadResolved(cfgFile string, home *xhome.Home) (*Config, error) {
-	return loadDiscovered(cfgFile, home, ConfigDir())
-}
-
-// loadDiscovered is LoadResolved for an explicit config directory: an
-// explicit path wins; otherwise the first of the xkey home's config.yaml
-// (home may be nil), configDir's xkey.yaml -- the file `xkey config init`
-// and SO provisioning write, next to the policy seal -- and the system
-// config that exists is loaded, and with none of them, the defaults and
-// the environment. A lookup error other than "does not exist" fails.
-func loadDiscovered(cfgFile string, home *xhome.Home, configDir string) (*Config, error) {
-	if cfgFile != "" {
+	switch {
+	case cfgFile != "":
 		return LoadFromPath(cfgFile)
+	case home != nil:
+		return LoadFromHome(home)
+	default:
+		return Load()
 	}
-	var candidates []string
-	if home != nil {
-		candidates = append(candidates, home.ConfigPath())
-	}
-	candidates = append(candidates, filepath.Join(configDir, configFileName), SystemConfigPath())
-	for _, path := range candidates {
-		_, err := os.Stat(path)
-		switch {
-		case err == nil:
-			return LoadFromPath(path)
-		case errors.Is(err, fs.ErrNotExist):
-			continue
-		default:
-			return nil, errors.Join(ErrConfigLoadFailed, err)
-		}
-	}
-	return unmarshalAndValidate(newViperInstance())
 }
 
 // TCPTransportInputs is what a TCP enable is decided from, for one
@@ -75,35 +56,34 @@ type TCPTransportInputs struct {
 	Policy *VerifiedPolicy
 }
 
-// LoadTCPTransportInputs reads the TCP opt-in and the enterprise policy of
-// one identity: cfgFile (the --config flag, may be empty), that identity's
-// xkey home (may be nil) and its config directory (the one holding
-// xkey.yaml and the policy seal). Every TCP caller goes through it, so the
-// relay and cmd/e2eprobe discover the same files the writers wrote.
-//
-//   - The seal lookup comes first. Only a confirmed missing seal is
-//     personal mode; any other lookup error refuses (ErrPolicyUnverifiable
-//     joined with ErrPolicySealLookupFailed).
-//   - The key comes from the discovered config (loadDiscovered).
-//   - Unsealed, the policy is that config's own section.
-//   - Sealed, the policy verified is the one the seal covers: the
-//     configDir xkey.yaml, never the home or system file. Without an SO PIN
-//     it is nil (not verified); with one that does not verify it is an
-//     ErrPolicyUnverifiable error.
+// LoadTCPTransportInputs reads the TCP opt-in and the enterprise policy:
+// the config LoadResolved loads (cfgFile may be empty, home may be nil),
+// and the policy seal in configDir (TCPTransportInputsFor). The seal lookup
+// comes first, so a config directory whose seal cannot be checked refuses
+// before any config is read.
 func LoadTCPTransportInputs(cfgFile string, home *xhome.Home, configDir, soPIN string) (*TCPTransportInputs, error) {
 	if _, err := PolicySealed(configDir); err != nil {
 		return nil, errors.Join(ErrPolicyUnverifiable, err)
 	}
-	cfg, err := loadDiscovered(cfgFile, home, configDir)
+	cfg, err := LoadResolved(cfgFile, home)
 	if err != nil {
 		return nil, err
 	}
 	return TCPTransportInputsFor(cfg, configDir, soPIN)
 }
 
-// TCPTransportInputsFor is LoadTCPTransportInputs for a config already
-// loaded for the identity configDir belongs to (the CLI's own, loaded by
-// LoadResolved with the same discovery).
+// TCPTransportInputsFor takes the key from cfg and the enterprise policy
+// from configDir, the directory that holds the policy seal:
+//
+//   - Only a confirmed missing seal is personal mode, and the policy is
+//     cfg's own section. Any other seal lookup error refuses
+//     (ErrPolicyUnverifiable joined with ErrPolicySealLookupFailed).
+//   - Sealed without an SO PIN, the policy is nil (not verified), which
+//     refuses an enable.
+//   - Sealed with an SO PIN, the section verified is the one the seal
+//     covers: configDir's xkey.yaml, the file SO provisioning saved next to
+//     it, never a home or system file. If that file cannot be read, or its
+//     section does not match the seal, it is an ErrPolicyUnverifiable error.
 func TCPTransportInputsFor(cfg *Config, configDir, soPIN string) (*TCPTransportInputs, error) {
 	if cfg == nil {
 		return nil, errors.Join(ErrConfigInvalid, errors.New("config is nil"))
@@ -120,19 +100,11 @@ func TCPTransportInputsFor(cfg *Config, configDir, soPIN string) (*TCPTransportI
 	if soPIN == "" {
 		return in, nil
 	}
-	// The section verified is the one the seal covers: configDir's
-	// xkey.yaml when it exists. Without it, cfg's own section is checked;
-	// either way only a section that matches the SO PIN's HMAC verifies.
-	policyCfg := cfg
-	sealedPath := filepath.Join(configDir, configFileName)
-	if _, statErr := os.Stat(sealedPath); statErr == nil {
-		if policyCfg, err = LoadFromPath(sealedPath); err != nil {
-			return nil, errors.Join(ErrPolicyUnverifiable, err)
-		}
-	} else if !errors.Is(statErr, fs.ErrNotExist) {
-		return nil, errors.Join(ErrPolicyUnverifiable, statErr)
+	sealedCfg, err := LoadFromPath(filepath.Join(configDir, configFileName))
+	if err != nil {
+		return nil, errors.Join(ErrPolicyUnverifiable, err)
 	}
-	policy, err := LoadVerifiedPolicy(policyCfg, configDir, soPIN)
+	policy, err := LoadVerifiedPolicy(sealedCfg, configDir, soPIN)
 	if err != nil {
 		return nil, err
 	}
@@ -140,20 +112,67 @@ func TCPTransportInputsFor(cfg *Config, configDir, soPIN string) (*TCPTransportI
 	return in, nil
 }
 
-// PolicyForUnattended is the enterprise policy a command that takes no SO
-// PIN sees: the unsealed policy section when configDir is not sealed, and
-// nil -- not verified -- when it is. A seal lookup that fails for any
-// reason but "does not exist" is an error, never personal mode.
-// ResolveTCPTransport refuses an enable against a nil policy.
-func PolicyForUnattended(cfg *Config, configDir string) (*VerifiedPolicy, error) {
-	sealed, err := PolicySealed(configDir)
-	if err != nil {
-		return nil, errors.Join(ErrPolicyUnverifiable, err)
+// CheckTCPIdentity refuses a TCP enable from a process that does not run
+// as the account owning the config and the store it would use. Under sudo
+// (SUDO_USER or SUDO_UID set, and SUDO_UID not this process's effective
+// uid) it refuses outright: the policy that governs is the invoking
+// account's or root's, and that is not this process's to pick. Each path
+// that exists (the config directory, the xkey home) must be owned by the
+// effective uid where the platform reports an owner; one that cannot be
+// checked refuses. A path that does not exist is skipped.
+//
+// The refusal is a *pairing.TCPTransportDisabledError with reason
+// TCPIdentityMismatch, whose message names the config key and the flag.
+func CheckTCPIdentity(paths ...string) error {
+	euid := os.Geteuid()
+	sudoUser, sudoUID := os.Getenv("SUDO_USER"), os.Getenv("SUDO_UID")
+	if (sudoUser != "" || sudoUID != "") && sudoUID != strconv.Itoa(euid) {
+		return tcpIdentityMismatch(fmt.Errorf("running under sudo as uid %d for user %q (SUDO_UID %q)", euid, sudoUser, sudoUID))
 	}
-	if sealed {
-		return nil, nil
+	for _, path := range paths {
+		if path == "" {
+			continue
+		}
+		info, err := os.Stat(path)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			continue
+		case err != nil:
+			return tcpIdentityMismatch(fmt.Errorf("cannot check the owner of %s: %w", path, err))
+		}
+		if owner, ok := fileOwnerUID(info); ok && euid >= 0 && owner != euid {
+			return tcpIdentityMismatch(fmt.Errorf("%s is owned by uid %d, but this process runs as uid %d", path, owner, euid))
+		}
 	}
-	return LoadVerifiedPolicy(cfg, configDir, "")
+	return nil
+}
+
+func tcpIdentityMismatch(cause error) error {
+	return &pairing.TCPTransportDisabledError{Reason: pairing.TCPIdentityMismatch, Cause: cause}
+}
+
+// fileOwnerUID returns the owner uid info's platform data carries (the Uid
+// field of a Unix stat), and false on a platform with none.
+func fileOwnerUID(info fs.FileInfo) (int, bool) {
+	v := reflect.ValueOf(info.Sys())
+	if v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			return 0, false
+		}
+		v = v.Elem()
+	}
+	if v.Kind() != reflect.Struct {
+		return 0, false
+	}
+	uid := v.FieldByName("Uid")
+	switch uid.Kind() {
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return int(uid.Uint()), true
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return int(uid.Int()), true
+	default:
+		return 0, false
+	}
 }
 
 // ResolveTCPTransport decides whether this invocation may construct a TCP

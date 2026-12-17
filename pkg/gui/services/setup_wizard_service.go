@@ -123,6 +123,12 @@ type SetupChoices struct {
 	ForceExtensionPairing   bool `json:"force_extension_pairing"`
 	ForceExtensionAudit     bool `json:"force_extension_audit"`
 	AllowConfigureExtension bool `json:"allow_configure_extension"`
+
+	// Phone transport policy (SPEC row phone-tcp-opt-in): may the TCP
+	// pairing transport and relay be enabled, and is that answer locked.
+	// Both zero values (not allowed, not locked) are the defaults.
+	PhoneAllowTCPTransport   bool `json:"phone_allow_tcp_transport"`
+	LockPhoneTransportPolicy bool `json:"lock_phone_transport_policy"`
 }
 
 // SetupResult describes the outcome of applying wizard choices.
@@ -1383,6 +1389,12 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 		policy.ExtensionForceAudit = choices.ForceExtensionAudit
 		policy.UserCanConfigureExtension = choices.AllowConfigureExtension
 	}
+
+	// The transport policy is sealed as the SO chose it, organization or
+	// not: the zero values are the defaults, so an SO that says nothing
+	// seals an unlocked policy, and one that locks TCP off seals that.
+	policy.PhoneAllowTCPTransport = choices.PhoneAllowTCPTransport
+	policy.LockPhoneTransportPolicy = choices.LockPhoneTransportPolicy
 
 	// Load the unified config, set the policy section, and save.
 	cfg, loadErr := config.Load()

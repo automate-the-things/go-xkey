@@ -22,6 +22,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -250,48 +251,28 @@ func TestRunDeviceRelay_AuditFailureRefusesTheEnable(t *testing.T) {
 	requireUnbound(t, addr)
 }
 
-// Round 2 finding: under sudo the relay serves SUDO_USER's paired device,
-// so it applies SUDO_USER's policy seal, not root's. Root's config
-// directory is unsealed and enables the key; the invoking user's is sealed
-// and not verified (no SO PIN), so the relay refuses before it binds.
-func TestRunDeviceRelay_SudoUsesTheInvokingUsersPolicy(t *testing.T) {
+// Round 3 findings 1-3: under sudo the relay would serve another account's
+// paired device with that account's config. It does not pick a policy from
+// another account: it refuses before it audits or binds, naming the config
+// key and the flag.
+func TestRunDeviceRelay_SudoRefuses(t *testing.T) {
 	events := captureTCPOptInAudit(t)
 	tcpOptInConfig(t, true)
 	cmd, out := pairedRelayCommand(t, "50ms")
 	require.NoError(t, setFlagForTest(t, cmd.Flags(), "attestation-mode", "software"))
 	addr := freeRelayAddr(t)
 	require.NoError(t, setFlagForTest(t, cmd.Flags(), "listen", addr))
-
-	rootHome, userHome := t.TempDir(), t.TempDir()
-	t.Setenv("HOME", rootHome)
-	t.Setenv("XDG_CONFIG_HOME", "")
-	t.Setenv(soPINEnvVar, "")
-	xkeyconfig.ResetConfigDir()
 	t.Setenv("SUDO_USER", "alice")
-	previous := lookupUserHome
-	lookupUserHome = func(name string) (string, error) {
-		if name == "alice" {
-			return userHome, nil
-		}
-		return "", errors.New("no such user")
-	}
-	t.Cleanup(func() { lookupUserHome = previous })
-
-	rootConfigDir := filepath.Join(rootHome, ".config", "xkey")
-	require.Equal(t, rootConfigDir, xkeyconfig.ConfigDir(), "the process's own config directory is root's")
-	require.NoError(t, os.MkdirAll(rootConfigDir, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(rootConfigDir, "xkey.yaml"),
-		[]byte("phone:\n  tcp_transport_enabled: true\n"), 0o600))
-	userHMAC := xkeyconfig.PolicyHMACPath(filepath.Join(userHome, ".config", "xkey"))
-	require.NoError(t, os.MkdirAll(filepath.Dir(userHMAC), 0o700))
-	require.NoError(t, os.WriteFile(userHMAC, []byte("sealed"), 0o600))
+	t.Setenv("SUDO_UID", strconv.Itoa(os.Geteuid()+1))
 
 	err := runDeviceRelay(cmd, nil)
 
 	require.ErrorIs(t, err, pairing.ErrTCPTransportDisabled)
 	var typed *pairing.TCPTransportDisabledError
 	require.True(t, errors.As(err, &typed))
-	assert.Equal(t, pairing.TCPPolicyUnverified, typed.Reason, "the invoking user's seal applies")
+	assert.Equal(t, pairing.TCPIdentityMismatch, typed.Reason)
+	assert.Contains(t, err.Error(), pairing.TCPTransportConfigKey)
+	assert.Contains(t, err.Error(), pairing.TCPTransportFlag)
 	assert.NotContains(t, out.String(), "TCP pairing relay listening")
 	assert.Empty(t, events())
 	requireUnbound(t, addr)

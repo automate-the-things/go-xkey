@@ -15,6 +15,7 @@ package config
 
 import (
 	"encoding/json"
+	"reflect"
 
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
 )
@@ -181,6 +182,26 @@ func DefaultPolicy() *PolicySection {
 // deployment must RE-SEAL its policy (ComputePolicyHMAC) after upgrading to a
 // build with a different field set. An unsealed upgrade reads as tampered,
 // which is the correct direction to fail but is a migration step, not a bug.
+//
+// An empty list or map encodes as null, the same as one never set: the SO
+// wizard seals the policy it built in memory (DefaultPolicy leaves the lists
+// nil), and a verifier reads it back from the saved YAML, where an empty
+// list may come back as an empty, non-nil slice. Both must sign the same
+// bytes.
 func PolicyCanonicalJSON(p *PolicySection) ([]byte, error) {
-	return json.Marshal(p)
+	if p == nil {
+		return json.Marshal(p)
+	}
+	canonical := *p
+	v := reflect.ValueOf(&canonical).Elem()
+	for i := 0; i < v.NumField(); i++ {
+		field := v.Field(i)
+		switch field.Kind() {
+		case reflect.Slice, reflect.Map:
+			if field.CanSet() && field.Len() == 0 && !field.IsNil() {
+				field.Set(reflect.Zero(field.Type()))
+			}
+		}
+	}
+	return json.Marshal(&canonical)
 }

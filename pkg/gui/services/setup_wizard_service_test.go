@@ -23,6 +23,7 @@ import (
 
 	"github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/automate-the-things/go-xkey/pkg/gui/events"
+	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -426,6 +427,46 @@ func TestApplySOProvisioning_ExtensionFieldsDefaults(t *testing.T) {
 	assert.False(t, saved.Policy.UserCanConfigureExtension,
 		"UserCanConfigureExtension should be false when SO chose false")
 	assert.Equal(t, "ZeroFieldsOrg", saved.Policy.OrganizationName)
+}
+
+// TestApplySOProvisioning_PhoneTransportLock verifies that SO provisioning
+// writes the phone transport fields, so a provisioned denial with the lock set
+// is the sealed policy that blocks --enable-tcp.
+func TestApplySOProvisioning_PhoneTransportLock(t *testing.T) {
+	tmpDir := t.TempDir()
+	config.SetConfigDir(tmpDir)
+	t.Cleanup(config.ResetConfigDir)
+	require.NoError(t, config.Save(config.DefaultConfig()))
+
+	tw := newTestSetupWizard(&GUIConfigData{})
+	tw.svc.SetConfigDir(tmpDir)
+	tw.svc.SetPINService(NewPINService())
+	tw.svc.SetInitDataDirFunc(func() error { return nil })
+
+	choices := &SetupChoices{
+		Mode:                     "standalone",
+		SOPin:                    testSOPin,
+		OrganizationName:         "TransportLockOrg",
+		PhoneAllowTCPTransport:   false,
+		LockPhoneTransportPolicy: true,
+	}
+	_, err := tw.svc.ApplySOProvisioning(choices)
+	require.NoError(t, err)
+
+	saved, err := config.Load()
+	require.NoError(t, err)
+	assert.False(t, saved.Policy.PhoneAllowTCPTransport)
+	assert.True(t, saved.Policy.LockPhoneTransportPolicy)
+
+	inputs, err := config.TCPTransportInputsFor(saved, tmpDir, testSOPin)
+	require.NoError(t, err)
+	require.NotNil(t, inputs.Policy, "the provisioned seal must verify")
+	assert.Equal(t, config.PolicySealedVerified, inputs.Policy.State)
+
+	_, err = config.ResolveTCPTransport(false, true, inputs.Policy, "xkey device relay", nil, nil)
+	var denied *pairing.TCPTransportDisabledError
+	require.ErrorAs(t, err, &denied)
+	assert.Equal(t, pairing.TCPPolicyLocked, denied.Reason, "a provisioned denial must block --enable-tcp")
 }
 
 // ---------------------------------------------------------------------------

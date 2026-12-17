@@ -84,12 +84,16 @@ func IsEnterpriseMode(configDir string) bool {
 var ErrPolicySealLookupFailed = errors.New("config: could not determine whether the policy is sealed")
 
 // PolicySealed reports whether configDir carries the policy HMAC file. Only
-// a confirmed missing file (fs.ErrNotExist) is unsealed; every other lookup
+// a confirmed missing entry (fs.ErrNotExist) is unsealed; every other lookup
 // error is returned, joined with ErrPolicySealLookupFailed, because the
 // seal it hides may protect a locked denial. A caller that only needs a
 // boolean uses IsEnterpriseMode, which treats such an error as sealed.
+//
+// The directory entry itself is checked (Lstat): a seal that is a symlink
+// to a missing or unreadable target is sealed, and its verification then
+// fails, rather than reading as personal mode.
 func PolicySealed(configDir string) (bool, error) {
-	_, err := os.Stat(PolicyHMACPath(configDir))
+	_, err := os.Lstat(PolicyHMACPath(configDir))
 	switch {
 	case err == nil:
 		return true, nil

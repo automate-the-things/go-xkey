@@ -108,9 +108,9 @@ func runDeviceRelay(cmd *cobra.Command, args []string) (runErr error) {
 	// fails to verify a sealed policy must refuse the whole session, not
 	// just the sync methods it happens to govern (go-xkms#1306).
 	//
-	// The policy, its seal and the TCP key are those of the identity that
-	// owns the paired device: under sudo, the invoking user's, as the
-	// devices file and the barrier are (resolveRelayTCPInputs).
+	// Under sudo, or as an account that does not own the config directory
+	// and the xkey home, the relay refuses here: it never applies one
+	// account's policy to another account's stores (resolveRelayTCPInputs).
 	tcpInputs, err := resolveRelayTCPInputs(cmd, logger)
 	if err != nil {
 		return err
