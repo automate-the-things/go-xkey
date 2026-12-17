@@ -44,6 +44,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -249,7 +251,7 @@ func interopLogger() *slog.Logger {
 }
 
 // decodeResult unmarshals a successful response's result into T.
-func decodeResult[T any](t *testing.T, resp *pairingproto.Response) T {
+func decodeResult[T any](t *testing.T, resp *tcgWireResponse) T {
 	t.Helper()
 	require.NotNil(t, resp)
 	require.Nil(t, resp.Error, "expected success but got error: %v", resp.Error)
@@ -271,6 +273,62 @@ type tcgPhone struct {
 	// apart from the request IDs, and starts far from them, so that a
 	// desktop echoing the ID as the generation (or the reverse) is caught.
 	generation uint64
+}
+
+// The handset's own JSON-RPC 2.0 envelope, written from the wire format the
+// xkey-android fixtures and the handset use, and deliberately not the
+// desktop's pairingproto.Request and pairingproto.Response: a field the
+// desktop renamed on both sides of its own codec would still round-trip
+// through those, but no longer reach the handset.
+const tcgWireJSONRPC = "2.0"
+
+// tcgWireRequest is a request as the handset writes and reads it.
+type tcgWireRequest struct {
+	JSONRPC    string          `json:"jsonrpc"`
+	ID         uint64          `json:"id"`
+	Generation uint64          `json:"generation"`
+	Method     string          `json:"method"`
+	Params     json.RawMessage `json:"params,omitempty"`
+}
+
+// tcgWireResponse is a response as the handset writes and reads it.
+type tcgWireResponse struct {
+	JSONRPC    string          `json:"jsonrpc"`
+	ID         uint64          `json:"id"`
+	Generation uint64          `json:"generation"`
+	Result     json.RawMessage `json:"result,omitempty"`
+	Error      *tcgWireError   `json:"error,omitempty"`
+}
+
+// tcgWireError is a JSON-RPC error object as the handset reads it.
+type tcgWireError struct {
+	Code    int             `json:"code"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data,omitempty"`
+}
+
+// tcgDecodeWire decodes one envelope the handset received. Go's decoder
+// matches field names without regard to case, so the members the handset
+// relies on are first checked under their exact wire names, and the
+// version must be JSON-RPC 2.0.
+func tcgDecodeWire(plaintext []byte, into any, required ...string) error {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(plaintext, &members); err != nil {
+		return err
+	}
+	for _, name := range append([]string{"jsonrpc"}, required...) {
+		if _, ok := members[name]; !ok {
+			return fmt.Errorf("envelope has no %q member: %s", name, plaintext)
+		}
+	}
+	var version string
+	if err := json.Unmarshal(members["jsonrpc"], &version); err != nil {
+		return err
+	}
+	if version != tcgWireJSONRPC {
+		return fmt.Errorf("envelope jsonrpc is %q, want %q", version, tcgWireJSONRPC)
+	}
+	return json.Unmarshal(plaintext, into)
 }
 
 // tcgFrameHeaderSize is the pairing transport's 2-byte big-endian length
@@ -305,7 +363,7 @@ func (p *tcgPhone) readFrame() []byte {
 
 // call sends one JSON-RPC request through the Noise session, as the phone
 // does, and returns the desktop's response to it.
-func (p *tcgPhone) call(method string, params json.RawMessage) *pairingproto.Response {
+func (p *tcgPhone) call(method string, params json.RawMessage) *tcgWireResponse {
 	p.t.Helper()
 	p.nextID++
 	if p.generation == 0 {
@@ -313,8 +371,8 @@ func (p *tcgPhone) call(method string, params json.RawMessage) *pairingproto.Res
 	}
 	p.generation += 3
 	require.NotEqual(p.t, p.nextID, p.generation, "the request's generation must not be its ID")
-	req := &pairingproto.Request{
-		JSONRPC:    pairingproto.JSONRPCVersion,
+	req := &tcgWireRequest{
+		JSONRPC:    tcgWireJSONRPC,
 		ID:         p.nextID,
 		Generation: p.generation,
 		Method:     method,
@@ -328,10 +386,12 @@ func (p *tcgPhone) call(method string, params json.RawMessage) *pairingproto.Res
 
 	reply, err := p.session.Decrypt(p.readFrame())
 	require.NoError(p.t, err)
-	var resp pairingproto.Response
-	require.NoError(p.t, json.Unmarshal(reply, &resp))
+	var resp tcgWireResponse
+	require.NoError(p.t, tcgDecodeWire(reply, &resp, "id", "generation"), "%s: the desktop's reply must be a JSON-RPC 2.0 response the handset can read", method)
+	require.Equal(p.t, tcgWireJSONRPC, resp.JSONRPC, "%s: the desktop must answer JSON-RPC 2.0", method)
 	require.Equal(p.t, req.ID, resp.ID, "%s: the desktop must echo the request's ID", method)
 	require.Equal(p.t, req.Generation, resp.Generation, "%s: the desktop must echo the request's generation, not its ID", method)
+	require.True(p.t, (resp.Error == nil) != (len(resp.Result) == 0), "%s: the reply must carry exactly one of result and error", method)
 	return &resp
 }
 
@@ -347,6 +407,10 @@ type tcgHandset struct {
 	// desktopPub is the desktop's Noise static public key, which the
 	// handset stores when it pairs and pins on every later connection.
 	desktopPub []byte
+
+	// serving counts servePairing calls still running, which use
+	// staticKey: the key must not be destroyed while one does.
+	serving atomic.Int32
 }
 
 func newTCGHandset(t *testing.T) *tcgHandset {
@@ -355,8 +419,18 @@ func newTCGHandset(t *testing.T) *tcgHandset {
 	dak := attesttest.NewDAK(t, ca, attesttest.GenesisChallenge(), xkms.AndroidSecurityLevelStrongBox, attesttest.AttestedBootState())
 	key, err := bootstrap.GenerateNoiseStaticKey()
 	require.NoError(t, err)
-	t.Cleanup(key.Destroy)
-	return &tcgHandset{ca: ca, dak: dak, staticKey: key, staticPub: key.PublicBytes()}
+	h := &tcgHandset{ca: ca, dak: dak, staticKey: key, staticPub: key.PublicBytes()}
+	t.Cleanup(func() {
+		// Every path out of pairOverTCP joins the handset's goroutine
+		// before this runs. If one did not, the handshake could still be
+		// using the key: report it and leave the key rather than race.
+		if n := h.serving.Load(); n != 0 {
+			t.Errorf("the handset key would be destroyed while %d pairing goroutine(s) still use it", n)
+			return
+		}
+		key.Destroy()
+	})
+	return h
 }
 
 // trust is the desktop's attestation trust material for the handset: the
@@ -398,7 +472,7 @@ func (h *tcgHandset) attest(params *pairingproto.LocalAttestDeviceParams, bindin
 var errTCGHandsetPairing = errors.New("the handset refused the pairing")
 
 // tcgReadRequest reads and decrypts one JSON-RPC request.
-func tcgReadRequest(conn net.Conn, session *bootstrap.NoiseSession) (*pairingproto.Request, error) {
+func tcgReadRequest(conn net.Conn, session *bootstrap.NoiseSession) (*tcgWireRequest, error) {
 	ciphertext, err := tcgReadFrame(conn)
 	if err != nil {
 		return nil, err
@@ -407,21 +481,30 @@ func tcgReadRequest(conn net.Conn, session *bootstrap.NoiseSession) (*pairingpro
 	if err != nil {
 		return nil, err
 	}
-	return pairingproto.DecodeRequest(plaintext)
+	var req tcgWireRequest
+	if err := tcgDecodeWire(plaintext, &req, "id", "method"); err != nil {
+		return nil, err
+	}
+	return &req, nil
 }
 
 // tcgDecodeParams decodes a request's generic params into the wire struct.
-func tcgDecodeParams(req *pairingproto.Request, into any) error {
-	raw, err := json.Marshal(req.Params)
-	if err != nil {
-		return err
-	}
-	return json.Unmarshal(raw, into)
+func tcgDecodeParams(req *tcgWireRequest, into any) error {
+	return json.Unmarshal(req.Params, into)
 }
 
 // tcgRespond encrypts and sends the answer to req.
-func tcgRespond(conn net.Conn, session *bootstrap.NoiseSession, req *pairingproto.Request, result any) error {
-	answer, err := pairingproto.EncodeResponse(req.ID, req.Generation, result)
+func tcgRespond(conn net.Conn, session *bootstrap.NoiseSession, req *tcgWireRequest, result any) error {
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		return err
+	}
+	answer, err := json.Marshal(&tcgWireResponse{
+		JSONRPC:    tcgWireJSONRPC,
+		ID:         req.ID,
+		Generation: req.Generation,
+		Result:     encoded,
+	})
 	if err != nil {
 		return err
 	}
@@ -438,11 +521,9 @@ func tcgRespond(conn net.Conn, session *bootstrap.NoiseSession, req *pairingprot
 // under its persistent key, confirms the pairing, and answers the pairing
 // attestation over the channel binding it derives itself. Only then does it
 // store the desktop key the handshake authenticated.
-func (h *tcgHandset) servePairing(ln net.Listener) error {
-	conn, err := ln.Accept()
-	if err != nil {
-		return err
-	}
+func (h *tcgHandset) servePairing(conn net.Conn) error {
+	h.serving.Add(1)
+	defer h.serving.Add(-1)
 	defer func() { _ = conn.Close() }()
 
 	id, err := tcgReadFrame(conn)
@@ -591,9 +672,38 @@ func pairOverTCP(t *testing.T, handset *tcgHandset) *tcgDesktop {
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = ln.Close() })
+	// The handset serves pairing on its own goroutine, using its static
+	// key. On every exit path, a failed assertion included, cleanup closes
+	// the listener and the accepted connection to unblock it, then joins
+	// it, before newTCGHandset's cleanup (registered earlier, so run later)
+	// destroys the key.
+	var (
+		connMu      sync.Mutex
+		handsetConn net.Conn
+	)
 	handsetDone := make(chan error, 1)
-	go func() { handsetDone <- handset.servePairing(ln) }()
+	handsetExited := make(chan struct{})
+	go func() {
+		defer close(handsetExited)
+		conn, err := ln.Accept()
+		if err != nil {
+			handsetDone <- err
+			return
+		}
+		connMu.Lock()
+		handsetConn = conn
+		connMu.Unlock()
+		handsetDone <- handset.servePairing(conn)
+	}()
+	t.Cleanup(func() {
+		_ = ln.Close()
+		connMu.Lock()
+		if handsetConn != nil {
+			_ = handsetConn.Close()
+		}
+		connMu.Unlock()
+		<-handsetExited
+	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -628,7 +738,9 @@ func pairOverTCP(t *testing.T, handset *tcgHandset) *tcgDesktop {
 	require.NoError(t, err)
 	reply, err := pairingproto.DecodeResponse(replyPlaintext)
 	require.NoError(t, err)
-	confirmed := decodeResult[pairingproto.PairingConfirmResult](t, reply)
+	require.Nil(t, reply.Error, "the handset must confirm the pairing")
+	var confirmed pairingproto.PairingConfirmResult
+	require.NoError(t, json.Unmarshal(reply.Result, &confirmed))
 	require.True(t, confirmed.Confirmed, "the handset must confirm the pairing")
 
 	verified, err := attestation.AttestOverSession(ctx, transport, session, mustTrust(t, handset), pairingproto.AttestPurposePair, logger)
