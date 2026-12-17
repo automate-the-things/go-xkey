@@ -1427,7 +1427,7 @@ func assertFixtureBytesEqual(t *testing.T, fixture string, written []byte) {
 // provisioned simulator-backed TPM that owns a complete device identity: an
 // EK with a certificate the CA can see, the IAK that Provision creates, and
 // an IDevID minted on top of both.
-func tcgEnrollmentTPM(t *testing.T) sdktpm2.TrustedPlatformModule {
+func tcgEnrollmentTPM(t *testing.T) (sdktpm2.TrustedPlatformModule, func() *x509.Certificate) {
 	t.Helper()
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -1481,33 +1481,38 @@ func tcgEnrollmentTPM(t *testing.T) sdktpm2.TrustedPlatformModule {
 		require.NoError(t, err)
 	}
 
-	// Publish an EK certificate over the TPM's real EK public key, then mint
-	// the IDevID that the CSR binds to the IAK.
-	ekPub, err := tpm.EKRSA()
-	require.NoError(t, err, "the provisioned EK must be readable")
-	ekAttrs, err := tpm.EKAttributes()
-	require.NoError(t, err)
-	require.NoError(t, certStore.Save(ekAttrs, tcgManufacturerEKCert(t, ekPub)))
+	// publishEK plays the manufacturer: its CA issues an EK certificate over
+	// the TPM's real EK public key, the certificate store publishes it, and
+	// the TPM mints the IDevID that the CSR binds to the IAK. Until it runs
+	// the TPM has no EK certificate, so a caller can first drive a request
+	// through the real SDK's empty certificate store.
+	publishEK := func() *x509.Certificate {
+		t.Helper()
+		ekPub, err := tpm.EKRSA()
+		require.NoError(t, err, "the provisioned EK must be readable")
+		ekAttrs, err := tpm.EKAttributes()
+		require.NoError(t, err)
+		root, rootKey := tcgManufacturerCA(t)
+		require.NoError(t, certStore.Save(ekAttrs, tcgManufacturerEKCert(t, ekPub, root, rootKey)))
 
-	ekCert, err := tpm.EKCertificate()
-	require.NoError(t, err, "the bridge reads the EK certificate through the TPM")
+		ekCert, err := tpm.EKCertificate()
+		require.NoError(t, err, "the bridge reads the EK certificate through the TPM")
 
-	iakAttrs, err := tpm.IAKAttributes()
-	require.NoError(t, err, "provisioning must leave a usable IAK behind")
+		iakAttrs, err := tpm.IAKAttributes()
+		require.NoError(t, err, "provisioning must leave a usable IAK behind")
 
-	_, _, err = tpm.CreateIDevID(iakAttrs, ekCert, nil)
-	require.NoError(t, err, "the TPM must be able to mint an IDevID")
-
-	return tpm
+		_, _, err = tpm.CreateIDevID(iakAttrs, ekCert, nil)
+		require.NoError(t, err, "the TPM must be able to mint an IDevID")
+		return root
+	}
+	return tpm, publishEK
 }
 
-// tcgManufacturerEKCert issues a throwaway certificate over the TPM's real EK
-// public key, standing in for the certificate a TPM vendor ships in NV RAM.
-func tcgManufacturerEKCert(t *testing.T, pub crypto.PublicKey) *x509.Certificate {
+// tcgManufacturerEKCert issues, from a manufacturer CA, a certificate over
+// the TPM's real EK public key, standing in for the certificate a TPM vendor
+// ships in NV RAM.
+func tcgManufacturerEKCert(t *testing.T, pub crypto.PublicKey, issuer *x509.Certificate, issuerKey crypto.Signer) *x509.Certificate {
 	t.Helper()
-
-	issuer, err := rsa.GenerateKey(rand.Reader, 2048)
-	require.NoError(t, err)
 
 	template := &x509.Certificate{
 		SerialNumber: big.NewInt(time.Now().UnixNano()),
@@ -1516,12 +1521,59 @@ func tcgManufacturerEKCert(t *testing.T, pub crypto.PublicKey) *x509.Certificate
 		NotAfter:     time.Now().Add(time.Hour),
 		KeyUsage:     x509.KeyUsageKeyEncipherment,
 	}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, pub, issuer)
+	der, err := x509.CreateCertificate(rand.Reader, template, issuer, pub, issuerKey)
 	require.NoError(t, err)
 
 	cert, err := x509.ParseCertificate(der)
 	require.NoError(t, err)
 	return cert
+}
+
+// tcgManufacturerCA returns a self-signed test TPM manufacturer root and its
+// key. Every call makes a new key under the same name, so a second CA is an
+// impostor whose certificates differ from the real root's only in signature.
+func tcgManufacturerCA(t *testing.T) (*x509.Certificate, crypto.Signer) {
+	t.Helper()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(time.Now().UnixNano()),
+		Subject:               pkix.Name{Organization: []string{"Test TPM Manufacturer"}, CommonName: "test manufacturer EK root"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return cert, key
+}
+
+// verifyEKCertAsPhone is the phone's check of a received EK certificate: it
+// must chain to the manufacturer root the phone trusts before the phone
+// encrypts a credential challenge to its key. An EK certificate carries no
+// extended key usage, so any is accepted.
+func verifyEKCertAsPhone(ekCert, manufacturerRoot *x509.Certificate) error {
+	roots := x509.NewCertPool()
+	roots.AddCert(manufacturerRoot)
+	_, err := ekCert.Verify(x509.VerifyOptions{
+		Roots:     roots,
+		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+	})
+	return err
+}
+
+// tcgNilEKCertTPM is the software TPM as a TPMEnroller that reports no EK
+// certificate without an error. The SDK's own report of an empty certificate
+// store is driven through the real simulator-backed TPM instead.
+type tcgNilEKCertTPM struct{ pairing.TPMEnroller }
+
+func (tcgNilEKCertTPM) EKCertificate() (*x509.Certificate, error) {
+	return nil, nil
 }
 
 // TestBridge_TCGEnrollmentInterop_PairedOverTCP drives the desktop's four
@@ -1530,23 +1582,6 @@ func tcgManufacturerEKCert(t *testing.T, pub crypto.PublicKey) *x509.Certificate
 // initiator, pinning the desktop key it stored, and sends the requests in
 // the phone's message shapes through the Noise session to a bridge whose
 // BridgeConfig.TPM is a software TPM.
-// tcgNoEKCertTPM is the software TPM as the SDK reports a TPM whose
-// certificate store holds no manufacturer EK certificate: the SDK's
-// xkms.ErrTPMEndorsementCertNotFound.
-type tcgNoEKCertTPM struct{ pairing.TPMEnroller }
-
-func (tcgNoEKCertTPM) EKCertificate() (*x509.Certificate, error) {
-	return nil, xkms.ErrTPMEndorsementCertNotFound
-}
-
-// tcgNilEKCertTPM is the software TPM as a TPMEnroller that reports no EK
-// certificate without an error.
-type tcgNilEKCertTPM struct{ pairing.TPMEnroller }
-
-func (tcgNilEKCertTPM) EKCertificate() (*x509.Certificate, error) {
-	return nil, nil
-}
-
 func TestBridge_TCGEnrollmentInterop_PairedOverTCP(t *testing.T) {
 	verifyTCGFixtureChecksums(t)
 	if !tcgNoiseOutsideFIPS(t) {
@@ -1607,15 +1642,27 @@ func TestBridge_TCGEnrollmentInterop_PairedOverTCP(t *testing.T) {
 	// record. The handset dials it and pins the desktop key it stored at
 	// pairing; the relay pins the handset key and attested identity the
 	// record holds.
-	tpm := tcgEnrollmentTPM(t)
+	tpm, publishEK := tcgEnrollmentTPM(t)
 	bridge, err := pairing.NewBridge(tcgNoXKMSClient{}, &pairing.BridgeConfig{Logger: interopLogger(), TPM: tpm})
 	require.NoError(t, err)
 	device := connectPaired(t, handset, startTCGRelay(t, desktop, handset, bridge))
 
+	// 0. Before the manufacturer's EK certificate is published, the real
+	// SDK's certificate store has none: whatever error the SDK returns for
+	// that, the desktop must refuse remote.getTCGCSRIDevID with -32010
+	// ATTESTATION_UNSUPPORTED (Tenant ruling 2026-12-17), not -32009.
+	resp := device.call(getCSR, phoneRequest(t, request(getCSR), nil))
+	require.NotNil(t, resp.Error, "a TPM with no EK certificate must refuse %s", getCSR)
+	assert.Empty(t, resp.Result)
+	assert.Equal(t, -32010, resp.Error.Code, "the real SDK's empty certificate store must reach the phone as -32010")
+	assert.Equal(t, codes["ATTESTATION_UNSUPPORTED"], resp.Error.Code)
+	assert.Equal(t, "the TPM has no endorsement key certificate", resp.Error.Message)
+	manufacturerRoot := publishEK()
+
 	// 1. remote.getTCGCSRIDevID: the phone's CA receives the CSR, the EK
 	// certificate and both public areas, and enrolls from what the signed
 	// CSR itself carries: the loose fields must be the CSR's own.
-	resp := device.call(getCSR, phoneRequest(t, request(getCSR), nil))
+	resp = device.call(getCSR, phoneRequest(t, request(getCSR), nil))
 	require.Nil(t, resp.Error, "a bridge with a TPM must answer %s", getCSR)
 	assertFixtureShape(t, result(getCSR), resp.Result)
 	csrResult := decodeResult[pairingproto.RemoteGetTCGCSRIDevIDResult](t, resp)
@@ -1637,6 +1684,15 @@ func TestBridge_TCGEnrollmentInterop_PairedOverTCP(t *testing.T) {
 	}), "the CSR must be signed by its IDevID, which its IAK must have certified")
 	ekCert, err := x509.ParseCertificate(csr.CsrContents.EkCert)
 	require.NoError(t, err, "the EK certificate must be DER the phone can parse")
+	// The phone trusts the EK only once its certificate chains to the
+	// manufacturer's root; a certificate over the same EK under the same
+	// issuer name, signed by any other key, must not pass that check.
+	require.NoError(t, verifyEKCertAsPhone(ekCert, manufacturerRoot),
+		"the EK certificate must verify against the manufacturer root before the phone challenges its key")
+	impostorRoot, impostorKey := tcgManufacturerCA(t)
+	require.Equal(t, manufacturerRoot.RawSubject, impostorRoot.RawSubject)
+	require.Error(t, verifyEKCertAsPhone(tcgManufacturerEKCert(t, ekCert.PublicKey, impostorRoot, impostorKey), manufacturerRoot),
+		"an EK certificate not signed by the manufacturer root must fail the phone's check")
 	iakPub := publicKeyFromArea(t, csr.CsrContents.AttestPub)
 	idevidPub := publicKeyFromArea(t, csr.CsrContents.SigningPub)
 
@@ -1753,11 +1809,12 @@ func TestBridge_TCGEnrollmentInterop_PairedOverTCP(t *testing.T) {
 	// remote.getTCGCSRIDevID.result.without-ekCert.json, a result with ekCert
 	// left out, is superseded by that ruling; xkey-android is changing its
 	// fixture and handling the error, so it is not asserted here.
+	// The SDK's not-found error is driven through the real TPM in step 0;
+	// a TPMEnroller that returns no certificate and no error is refused alike.
 	for _, noEKTPM := range []struct {
 		name string
 		tpm  pairing.TPMEnroller
 	}{
-		{"EK certificate not found", tcgNoEKCertTPM{TPMEnroller: tpm}},
 		{"no EK certificate", tcgNilEKCertTPM{TPMEnroller: tpm}},
 	} {
 		noEK, err := pairing.NewBridge(tcgNoXKMSClient{}, &pairing.BridgeConfig{Logger: interopLogger(), TPM: noEKTPM.tpm})
