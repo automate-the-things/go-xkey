@@ -30,6 +30,8 @@ import (
 	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/fipstest"
 )
 
 // probeHomes isolates the probe's configuration: activeYAML is the active
@@ -93,15 +95,15 @@ func setupForTest(t *testing.T, argv ...string) (string, error) {
 	return out.String(), err
 }
 
-// requireConnectedOrFIPSKey accepts a connected setup, or, in a FIPS-only
-// process where no Noise static key can be made, a failure at the key step:
-// either way the opt-in let the transport be constructed.
+// requireConnectedOrFIPSKey accepts a connected setup. Under fips140=only,
+// where no Noise static key can be made, it accepts a failure at the key step
+// only when that failure is the module's own refusal, and then re-runs the
+// calling test with fips140=off so the connection is still proved.
 func requireConnectedOrFIPSKey(t *testing.T, out string, err error) {
 	t.Helper()
-	if fipsMode() && err != nil {
-		var setup *SetupError
-		require.ErrorAs(t, err, &setup)
-		require.Equal(t, "load static key", setup.Step)
+	var setup *SetupError
+	if errors.As(err, &setup) && setup.Step == "load static key" &&
+		!fipstest.OutsideFIPSAfterRefusal(t, err, nil) {
 		return
 	}
 	require.NoError(t, err)
@@ -122,6 +124,18 @@ func (w *failingWriter) Write(p []byte) (int, error) {
 // A progress line that cannot be written fails the setup, at either line,
 // and the transport and key it held are released rather than returned.
 func TestSetupProbe_ReportWriteFailureFailsTheSetup(t *testing.T) {
+	// The setup generates a Noise key before its first line. Under
+	// fips140=only that is refused, so the refusal is asserted and the test
+	// re-runs with fips140=off; under fips140=on the key is made and the
+	// writer assertions run here.
+	t.Setenv("XKEY_PROBE_STATIC_KEY", "")
+	key, err := probeStaticKey()
+	if !fipstest.OutsideFIPSAfterRefusal(t, err, nil) {
+		return
+	}
+	require.NoError(t, err)
+	key.Destroy()
+
 	for _, ok := range []int{0, 1} {
 		probeHomes(t, tcpOn, "")
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -131,10 +145,6 @@ func TestSetupProbe_ReportWriteFailureFailsTheSetup(t *testing.T) {
 		require.Nil(t, key)
 		var setup *SetupError
 		require.ErrorAs(t, err, &setup)
-		if fipsMode() {
-			require.Equal(t, "load static key", setup.Step)
-			continue
-		}
 		require.Equal(t, "report", setup.Step, "write %d", ok+1)
 		var msg *MessageError
 		require.ErrorAs(t, err, &msg)
@@ -191,4 +201,58 @@ func TestSetupProbe_RefusalPrecedesTheStaticKey(t *testing.T) {
 	require.ErrorAs(t, err, &setup)
 	assert.Equal(t, "load static key", setup.Step)
 	assert.False(t, errors.Is(err, pairing.ErrTCPTransportDisabled))
+}
+
+// SPEC row phone-tcp-opt-in: a home held in a LUKS volume that is not
+// unlocked hides its config.yaml. The probe refuses, as the relay does,
+// instead of falling through to a system configuration that opts in, and the
+// flag does not override the refusal.
+func TestSetupProbe_LockedHomeDoesNotFallThroughToTheSystemConfig(t *testing.T) {
+	probeHomes(t, "", "")
+	// The loader stands in for a system configuration that opts in, which
+	// a home without its config.yaml would fall back to.
+	loaded := false
+	previous := loadHomeConfig
+	loadHomeConfig = func(*xhome.Home) (*xkeyconfig.Config, error) {
+		loaded = true
+		cfg := xkeyconfig.DefaultConfig()
+		cfg.Phone.TCPTransportEnabled = true
+		return cfg, nil
+	}
+	t.Cleanup(func() { loadHomeConfig = previous })
+
+	home, err := xhome.ResolvePlanned()
+	require.NoError(t, err)
+	// The volume file is present and nothing is mounted on the home.
+	require.NoError(t, os.WriteFile(home.LUKSPath(), nil, 0o600))
+
+	for _, argv := range [][]string{{acceptingListener(t)}, {tcpoptin.Flag, acceptingListener(t)}} {
+		out, err := setupForTest(t, argv...)
+		require.ErrorIs(t, err, xkmssdk.ErrLUKSVolumeLocked, "argv %v", argv)
+		var setup *SetupError
+		require.ErrorAs(t, err, &setup)
+		assert.Equal(t, "check xkey home", setup.Step)
+		assert.Empty(t, out)
+	}
+	assert.False(t, loaded, "a locked home's configuration must not be loaded")
+}
+
+// Checking the opt-in creates no xKey home: a first run with neither
+// XKEY_HOME's directory nor ~/.xkey present is refused and leaves both absent.
+func TestSetupProbe_RefusalCreatesNoHome(t *testing.T) {
+	probeHomes(t, "", "")
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv(xhome.EnvHome, "")
+	_, err := setupForTest(t, acceptingListener(t))
+	require.ErrorIs(t, err, pairing.ErrTCPTransportDisabled)
+	_, statErr := os.Stat(filepath.Join(root, ".xkey"))
+	assert.True(t, os.IsNotExist(statErr), "~/.xkey was created: %v", statErr)
+
+	missing := filepath.Join(root, "not-created")
+	t.Setenv(xhome.EnvHome, missing)
+	_, err = setupForTest(t, acceptingListener(t))
+	require.ErrorIs(t, err, pairing.ErrTCPTransportDisabled)
+	_, statErr = os.Stat(missing)
+	assert.True(t, os.IsNotExist(statErr), "XKEY_HOME was created: %v", statErr)
 }
