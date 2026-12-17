@@ -141,6 +141,37 @@ connection performs a Noise XX handshake and then serves JSON-RPC requests
 How the phone reaches the listener (for example ADB port forwarding over a USB
 cable) is phone-side and not verified here.
 
+### Off by default
+
+The TCP transport is off by default. `pairing.NewTCPTransport` and
+`phone.NewTCPPairingServer` refuse with `pairing.ErrTCPTransportDisabled`
+before any dial or bind unless their config sets `TCPEnabled`
+(`xkey/pkg/pairing/tcp_optin.go`). `xkey device relay` and `cmd/e2eprobe` set
+it only when one of these is given:
+
+- the config key `phone.tcp_transport_enabled: true`, or
+- the flag `--enable-tcp`.
+
+The refusal names both. Two enterprise policy fields follow the lock pattern
+of the other phone policies (see
+[enterprise-mode.md](../configuration/enterprise-mode.md#phone-pairing-and-sync)):
+
+| `lock_phone_transport_policy` | `phone_allow_tcp_transport` | Result |
+|---|---|---|
+| false (or no verified policy) | any | The key or flag decides. If the policy does not allow TCP, a warning is logged. |
+| true, sealed and verified | true | The key or flag decides. |
+| true, sealed and verified | false | Refused even with the key or flag. The error names the policy fields. |
+
+`phone_allow_tcp_transport` never enables TCP by itself. Each enable writes
+one `phone_tcp_transport_enabled` audit event at security severity. The event
+records the command, the source (flag or config key) and the policy state. If
+the event cannot be written, the enable is refused.
+
+Adding the two policy fields changes the canonical policy JSON that the seal
+covers. An enterprise deployment must re-seal its policy after upgrading;
+until then the policy reads as tampered (see
+[Canonical JSON](../configuration/enterprise-mode.md#canonical-json)).
+
 ### Framing over TCP
 
 BLE fragmentation is not needed over TCP. Each Noise-encrypted message is

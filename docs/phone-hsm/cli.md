@@ -171,11 +171,16 @@ xkey device sync-status --device "Pixel-8"
 
 ```
 xkey device listen
-xkey device relay
-xkey device relay --device "Pixel-8"
-xkey device relay --listen 192.0.2.10:8444
-xkey device relay --allow-sync
+xkey device relay --enable-tcp
+xkey device relay --enable-tcp --device "Pixel-8"
+xkey device relay --enable-tcp --listen 192.0.2.10:8444
+xkey device relay --enable-tcp --allow-sync
 ```
+
+The TCP transport is off by default: without `--enable-tcp` or
+`phone.tcp_transport_enabled: true` the relay refuses before binding, and a
+sealed policy with `lock_phone_transport_policy` can forbid it even then
+([phone/transport.md](../phone/transport.md#off-by-default)).
 
 (`device connect <address>` above is unrelated to phone pairing: it is the
 agent-enrollment verb that reaches a previously enrolled master xkmsd using

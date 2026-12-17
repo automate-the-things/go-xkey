@@ -61,7 +61,7 @@ this host's `local.*` FIDO2 requests
 | `xkey device pair` | Pair a phone before `--backend phone` can use it |
 | `xkey device scan` / `list` / `status` / `unpair` | Inventory management |
 | `xkey device listen` | Desktop as BLE peripheral (phone connects to it) — uses `phone.BLEPeripheral` from this package |
-| `xkey device relay` | TCP relay path — uses `phone.TCPPairingServer` from this package |
+| `xkey device relay` | TCP relay path — uses `phone.TCPPairingServer` from this package. Off by default: needs `--enable-tcp` or `phone.tcp_transport_enabled: true`, and a locked policy can forbid it ([transport.md](transport.md#off-by-default)) |
 | `xkey device attest-device` | Manual attestation check |
 
 See [../phone-hsm/cli.md](../phone-hsm/cli.md) for flags and examples.
