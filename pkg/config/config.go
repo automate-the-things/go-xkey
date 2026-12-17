@@ -135,6 +135,12 @@ type PhoneConfig struct {
 	// the defaults-layer value `--listen` overrides.
 	RelayListenAddress string `yaml:"relay_listen_address" json:"relay_listen_address" mapstructure:"relay_listen_address"`
 
+	// TCPTransportEnabled turns on the TCP pairing transport and relay
+	// (`xkey device relay`, cmd/e2eprobe). Off by default (SPEC row
+	// phone-tcp-opt-in): every TCP constructor refuses unless this key or
+	// the --enable-tcp flag enables it.
+	TCPTransportEnabled bool `yaml:"tcp_transport_enabled" json:"tcp_transport_enabled" mapstructure:"tcp_transport_enabled"`
+
 	// TPMEnrollment offers TCG-CSR-IDEVID device enrollment from this host's
 	// TPM over the phone bridge, so a paired phone acting as a Certificate
 	// Authority can enroll this machine's device identity. Off by default:
@@ -456,6 +462,8 @@ func DefaultConfig() *Config {
 		},
 		Phone: PhoneConfig{
 			RelayListenAddress: "127.0.0.1:8444",
+			// Off by default (SPEC row phone-tcp-opt-in).
+			TCPTransportEnabled: false,
 		},
 		Log: LogConfig{
 			Level: "info",

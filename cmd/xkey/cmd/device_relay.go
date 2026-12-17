@@ -56,6 +56,10 @@ attestation proof (the laptop challenges the phone with local.attestDevice)
 before serving anything. Pair the phone first with "xkey device pair" (BLE),
 then use "xkey device relay" for later sessions when BLE is not available.
 
+TCP is off by default: the relay refuses to start, binding nothing, unless
+the config key phone.tcp_transport_enabled or the flag --enable-tcp enables
+it.
+
 It binds to loopback (127.0.0.1) by default. Reachable from the network is
 an explicit choice: pass --listen with a non-loopback address (for example
 --listen 0.0.0.0:8444) only when you intend the relay to accept connections
@@ -66,6 +70,7 @@ Examples:
   xkey device relay --device "John's Pixel"  Serve a specific paired device
   xkey device relay --listen :9443           Serve on loopback, a custom port
   xkey device relay --listen 0.0.0.0:8444    Accept connections from the network
+  xkey device relay --enable-tcp             Serve over TCP for this invocation
   xkey device relay --allow-sync             Also allow this session to export the password vault/OATH secrets`,
 	RunE: runDeviceRelay,
 }
@@ -74,12 +79,23 @@ func init() {
 	deviceCmd.AddCommand(deviceRelayCmd)
 	deviceRelayCmd.Flags().String("listen", "", "TCP listen address as host:port (default: phone.relay_listen_address, 127.0.0.1:8444)")
 	registerDeviceListenFlags(deviceRelayCmd)
+	// The relay is a TCP server, and TCP is opt-in (SPEC row
+	// phone-tcp-opt-in): --enable-tcp or phone.tcp_transport_enabled.
+	addEnableTCPFlag(deviceRelayCmd)
 }
 
 // runDeviceRelay executes the device relay command.
 func runDeviceRelay(cmd *cobra.Command, args []string) (runErr error) {
 	out := cmd.OutOrStdout()
 	logger := slog.Default()
+
+	// TCP is opt-in (SPEC row phone-tcp-opt-in): checked first, before the
+	// SO PIN, the barrier, the devices file or the listener, so a refused
+	// relay reads nothing and binds nothing.
+	tcpEnabled := phoneTCPTransportEnabled(cmd)
+	if err := pairing.CheckTCPTransportEnabled(tcpEnabled); err != nil {
+		return err
+	}
 
 	// The listen address is configuration: --listen over
 	// phone.relay_listen_address over the built-in default (loopback).
@@ -234,6 +250,8 @@ func runDeviceRelay(cmd *cobra.Command, args []string) (runErr error) {
 		// request (go-xkms#1306). newLiveAttestor is the exact verifier
 		// PhoneKeyBackend.Connect uses on the initiator side.
 		LiveAttest: newLiveAttestor(targetDevice, logger),
+		// Resolved above (phoneTCPTransportEnabled).
+		TCPEnabled: tcpEnabled,
 	})
 	if err == nil {
 		transferred = true
