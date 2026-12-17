@@ -30,6 +30,8 @@ import (
 func TestLoadGUIConfig_ViperOverlayUnset(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Setenv("HOME", tmpDir)
+	// os.UserConfigDir prefers XDG_CONFIG_HOME, which CI runners export.
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpDir, ".config"))
 	viper.Reset()
 	t.Cleanup(viper.Reset)
 
@@ -46,6 +48,8 @@ func TestLoadGUIConfig_ViperOverlayUnset(t *testing.T) {
 func TestLoadGUIConfig_FileThenViperOverride(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Setenv("HOME", tmpDir)
+	// os.UserConfigDir prefers XDG_CONFIG_HOME, which CI runners export.
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpDir, ".config"))
 	viper.Reset()
 	t.Cleanup(viper.Reset)
 
@@ -72,6 +76,8 @@ func TestLoadGUIConfig_FileThenViperOverride(t *testing.T) {
 func TestLoadGUIConfig_ViperOverlayAllKeys(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Setenv("HOME", tmpDir)
+	// os.UserConfigDir prefers XDG_CONFIG_HOME, which CI runners export.
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpDir, ".config"))
 	viper.Reset()
 	t.Cleanup(viper.Reset)
 
@@ -164,6 +170,8 @@ func TestLoadGUIConfig_ViperOverlayAllKeys(t *testing.T) {
 func TestLoadGUIConfig_ReadFileNonNotExistError(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Setenv("HOME", tmpDir)
+	// os.UserConfigDir prefers XDG_CONFIG_HOME, which CI runners export.
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpDir, ".config"))
 	viper.Reset()
 	t.Cleanup(viper.Reset)
 
@@ -181,6 +189,8 @@ func TestLoadGUIConfig_ReadFileNonNotExistError(t *testing.T) {
 func TestSaveGUIConfig_MkdirAllFails(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Setenv("HOME", tmpDir)
+	// os.UserConfigDir prefers XDG_CONFIG_HOME, which CI runners export.
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpDir, ".config"))
 
 	// Occupy ~/.config with a file so configDir()'s MkdirAll("~/.config/xkey")
 	// fails: "not a directory".
@@ -200,6 +210,8 @@ func TestSaveGUIConfig_MkdirAllFails(t *testing.T) {
 func TestSaveGUIConfig_WriteFileFails(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Setenv("HOME", tmpDir)
+	// os.UserConfigDir prefers XDG_CONFIG_HOME, which CI runners export.
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpDir, ".config"))
 
 	// Create the directory writable first (MkdirAll needs write access on
 	// the parent to create each path segment), then lock it down.

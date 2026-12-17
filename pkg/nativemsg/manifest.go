@@ -60,7 +60,10 @@ const (
 	manifestFileName = NativeHostName + ".json"
 
 	// manifestDirMode is the permission mode for the manifest directory.
-	manifestDirMode = 0755
+	// Every directory it is used for lives under the user's home or browser
+	// profile and is read by a browser running as that same user, so no
+	// other user needs access to it.
+	manifestDirMode = 0750
 
 	// manifestFileMode is the permission mode for the manifest file.
 	manifestFileMode = 0644

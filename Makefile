@@ -237,6 +237,11 @@ print-build-tags:
 print-test-tags:
 	$(info $(call go_tags,$(TEST_TAGS)))
 
+.PHONY: print-test-pkgs
+## print-test-pkgs: Print GO_TEST_PKGS (scripts/ci-test-shard.sh splits them into CI's unit-test shards)
+print-test-pkgs:
+	$(info $(GO_TEST_PKGS))
+
 .PHONY: print-coverage-threshold
 ## print-coverage-threshold: Print COVERAGE_THRESHOLD (CI's xkey coverage gate reads it)
 print-coverage-threshold:
@@ -707,20 +712,72 @@ integration-test-ble:
 	@docker compose -f test/integration/ble/docker-compose.yml up --build --abort-on-container-exit --exit-code-from ble-tests
 	@echo "$(GREEN)BLE integration tests passed$(RESET)"
 
+.PHONY: integration-test-xkmsd
+## integration-test-xkmsd: Run the xkey-against-xkmsd api suite go-xkms #2982 handed over against an xkmsd it starts (test/xkmsd/api; needs XKMS_SRC)
+# The suites go-xkms ran against its own xkmsd (go-xkms #2982 moved them
+# here; docs/tests-from-go-xkms-2982.md). Each keeps its go-xkms build tags.
+# The suite's TestMain builds xkmsd and xkmsctl from the go-xkms checkout
+# XKMS_SRC names, starts xkmsd on every transport through xkmsdtest.Start,
+# and sets the KEYSTORE_* environment the harness reads. CI's xkmsd-suites
+# job runs this target.
+integration-test-xkmsd:
+	@echo "$(CYAN)$(BOLD)Running xkey-against-xkmsd integration tests...$(RESET)"
+	@$(GO) test -v -count=1 -tags='integration' -timeout=10m ./test/xkmsd/api/...
+	@echo "$(GREEN)xkey-against-xkmsd integration tests passed$(RESET)"
+
+.PHONY: integration-test-xkmsd-logins
+## integration-test-xkmsd-logins: Run the xkey FIDO2 login leg against an xkmsd it starts (test/xkmsd/logins; needs XKMS_SRC and uhid, runs under sudo)
+# go-xkms integration-test-logins's xkey leg: the virtual authenticator opens
+# a uhid device, so the suite runs under sudo, as it did there. Its TestMain
+# builds xkmsd from XKMS_SRC and starts it through xkmsdtest.Start. Where
+# sudo cannot run without a prompt (CI's toolchain image: non-root,
+# no-new-privileges) the suite runs as the caller, without uhid.
+integration-test-xkmsd-logins:
+	@mkdir -p $(BIN_DIR)
+	@$(GO) build -buildvcs=false -tags='codec_json' -o $(BIN_DIR)/xkey-logins ./cmd/xkey
+	@sudo=; if [ "$$(id -u)" != 0 ] && sudo -n true 2>/dev/null; then sudo='sudo -E'; fi; \
+	XKEY_CLI_BIN=$(CURDIR)/$(BIN_DIR)/xkey-logins $$sudo $$(command -v $(GO)) test -v -count=1 -tags='integration logins' -timeout=10m ./test/xkmsd/logins/...
+
+.PHONY: integration-test-xkmsd-oidc-credentials
+## integration-test-xkmsd-oidc-credentials: Run xkey's server-side OIDC credential tests against an xkmsd the suite starts (test/xkmsd/oidccredentials; needs XKMS_SRC)
+# go-xkms integration-test-oidc-credentials's xkey half. The suite builds
+# xkmsd and xkmsctl from the go-xkms checkout XKMS_SRC names (go-xkms's
+# replace directives keep them from building from the module cache) and xkey
+# from this module, starts xkmsd on every transport, and needs softhsm2-util.
+integration-test-xkmsd-oidc-credentials:
+	@$(GO) test -v -count=1 -tags='integration codec_cbor codec_json codec_msgpack' -timeout=20m ./test/xkmsd/oidccredentials/...
+
+.PHONY: integration-test-xkmsd-truststrap
+## integration-test-xkmsd-truststrap: Run the xkey truststrap tests inside an xkmsd bootstrap stack (needs xkms-server)
+integration-test-xkmsd-truststrap:
+	@sh test/xkmsd/scripts/run-xkey-truststrap-tests.sh
+
 # ==============================================================================
 # Coverage Targets
 # ==============================================================================
-
 .PHONY: coverage
 ## coverage: Run the unit suite with -race over GO_TEST_PKGS and fail below COVERAGE_THRESHOLD
-coverage: export XKMS_DENY_HARDWARE_TPM := 1
+# CI runs the two halves apart: coverage-profile in each test shard (its own
+# GO_TEST_PKGS, scripts/ci-test-shard.sh), then coverage-check once on the
+# shards' profiles joined, so the threshold is still the whole suite's.
 coverage:
+	@$(MAKE) --no-print-directory coverage-profile
+	@$(MAKE) --no-print-directory coverage-check
+
+.PHONY: coverage-profile
+## coverage-profile: Run the unit suite with -race over GO_TEST_PKGS and write COVERAGE_FILE (no threshold)
+coverage-profile: export XKMS_DENY_HARDWARE_TPM := 1
+coverage-profile:
 	@echo "$(CYAN)$(BOLD)Generating aggregate coverage report...$(RESET)"
 	@mkdir -p $(COVERAGE_DIR)
 	@$(GOTEST) -race \
 		-coverprofile=$(COVERAGE_FILE) \
 		-covermode=atomic \
 		$(GO_TEST_PKGS)
+
+.PHONY: coverage-check
+## coverage-check: Write the HTML report of COVERAGE_FILE and fail below COVERAGE_THRESHOLD
+coverage-check:
 	@$(GO) tool cover -html=$(COVERAGE_FILE) -o $(COVERAGE_HTML)
 	@total=$$($(GO) tool cover -func=$(COVERAGE_FILE) | awk '/^total:/{sub(/%/,"",$$NF); print $$NF}'); \
 	echo "total coverage: $$total% (threshold $(COVERAGE_THRESHOLD)%)"; \
@@ -1157,6 +1214,12 @@ export SECURE_ANALYZER_ALLOWLIST := $(CURDIR)/scripts/secure-analyzer-allowlist.
 secure-analyzer:
 	@./scripts/secure-analyzer.sh --sweep
 
+.PHONY: build-tags-selftest
+## build-tags-selftest: Prove the WITH_* toggles select the same tags on the command line and as assignments, and the opt-outs drop theirs
+# go-xkms test/scripts/xkey-build-tags.test.sh, ported (go-xkms #2982).
+build-tags-selftest:
+	@./scripts/xkey-build-tags.test.sh
+
 .PHONY: secure-analyzer-selftest
 ## secure-analyzer-selftest: Prove the secure-analyzer gate goes red on a planted violation and green on its clean counterpart
 secure-analyzer-selftest:
@@ -1166,8 +1229,8 @@ secure-analyzer-selftest:
 # job in the toolchain image with no network: none starts a container, calls
 # sudo or installs a tool.
 .PHONY: lint-gates
-## lint-gates: Run the gates beside lint (fmt-check, vet, check-skill-reference, secure-analyzer-selftest, secure-analyzer)
-lint-gates: fmt-check vet check-skill-reference secure-analyzer-selftest secure-analyzer
+## lint-gates: Run the gates beside lint (fmt-check, vet, check-skill-reference, secure-analyzer-selftest, secure-analyzer, build-tags-selftest)
+lint-gates: fmt-check vet check-skill-reference secure-analyzer-selftest secure-analyzer build-tags-selftest
 	@echo "$(GREEN)$(BOLD)✓ Lint gates passed$(RESET)"
 
 # gosec exclusions are go-xkms's (each documented there); go-xkms's gosec run

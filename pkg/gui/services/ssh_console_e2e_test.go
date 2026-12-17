@@ -202,6 +202,9 @@ func expectEcho(t *testing.T, conn *websocket.Conn, marker string) {
 // live shell. A second connection then verifies silently against the pin
 // recorded on accept.
 func TestSSHConsoleE2E_FirstContact_ManagedKey_AskAcceptFlow(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	srv := startEchoSSHTestServer(t)
 	svc := setupConsole(t) // fresh service — deliberately no policy overrides
 	defer svc.Shutdown()
@@ -241,6 +244,9 @@ func TestSSHConsoleE2E_FirstContact_ManagedKey_AskAcceptFlow(t *testing.T) {
 // TestSSHConsoleE2E_FirstContact_Reject verifies rejecting the fingerprint
 // prompt fails the session with an error frame instead of connecting.
 func TestSSHConsoleE2E_FirstContact_Reject(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	srv := startEchoSSHTestServer(t)
 	svc := setupConsole(t)
 	defer svc.Shutdown()
@@ -268,6 +274,9 @@ func TestSSHConsoleE2E_FirstContact_Reject(t *testing.T) {
 // TestSSHConsoleE2E_StrictPolicy_FirstContactFails documents the strict
 // ("yes") policy: an unpinned host fails with an error frame and no prompt.
 func TestSSHConsoleE2E_StrictPolicy_FirstContactFails(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	srv := startEchoSSHTestServer(t)
 	svc := setupConsole(t)
 	defer svc.Shutdown()
@@ -290,6 +299,9 @@ func TestSSHConsoleE2E_StrictPolicy_FirstContactFails(t *testing.T) {
 // "No key" GUI flow: no managed key, identities resolved from the system
 // agent, first-contact prompt accepted, live shell echo.
 func TestSSHConsoleE2E_NoKey_AgentSigner_AskAcceptFlow(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	srv := startEchoSSHTestServer(t)
 	svc := setupConsole(t)
 	defer svc.Shutdown()
@@ -326,6 +338,9 @@ func TestSSHConsoleE2E_NoKey_AgentSigner_AskAcceptFlow(t *testing.T) {
 // at once, each echoing only its own bytes, and closing one leaves the
 // other running.
 func TestSSHConsoleE2E_ConcurrentSessions(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	srvA := startEchoSSHTestServerOn(t, "127.0.0.1")
 	srvB := startEchoSSHTestServerOn(t, "127.0.0.2")
 	svc := setupConsole(t)

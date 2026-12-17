@@ -176,6 +176,23 @@ func relayOutsideFIPS(t *testing.T, err error) bool {
 	return fipstest.OutsideFIPSAfterRefusal(t, err, bootstrap.ErrNoiseFIPSUnsupported)
 }
 
+// noiseOutsideFIPS reports whether the calling test may run the phone's
+// Noise_XX channel in this process, for a test whose first Noise step is not
+// a call whose error it holds. Noise_XX is pinned to X25519, which the FIPS
+// 140-3 module refuses: under GODEBUG=fips140=only it asserts the typed
+// refusal, re-runs the test with fips140=off and reports false, so the caller
+// returns at once.
+func noiseOutsideFIPS(t *testing.T) bool {
+	t.Helper()
+	key, err := bootstrap.GenerateNoiseStaticKey()
+	if !fipstest.OutsideFIPSAfterRefusal(t, err, bootstrap.ErrNoiseFIPSUnsupported) {
+		return false
+	}
+	require.NoError(t, err)
+	key.Destroy()
+	return true
+}
+
 // TestRunDeviceRelay_ServesUntilTimeoutInSoftwareMode pins the relay's whole
 // session: it binds the configured address, reports software attestation,
 // a disabled bridge and refused sync, then stops cleanly at the timeout.

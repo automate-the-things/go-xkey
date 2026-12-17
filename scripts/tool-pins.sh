@@ -17,7 +17,7 @@ GO_IMAGE=golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc
 GOLANGCI_VERSION=v2.14.0
 ACTIONLINT_VERSION=v1.7.12
 GOSEC_VERSION=v2.30.0
-XTOOLS_VERSION=v0.52.0
+XTOOLS_VERSION=v0.53.0
 GOVULNCHECK_VERSION=v1.8.0
 PROTOBUF_GO_VERSION=v1.36.12
 PROTOC_GEN_GO_GRPC_VERSION=v1.6.2
@@ -28,8 +28,13 @@ GRPCURL_GRPC_VERSION=v1.85.0
 # go-jose 4.1.4, which grpcurl's go.mod names, carries a HIGH finding fixed
 # in 4.1.6 that Trivy refuses in the toolchain image (DS-11403).
 GRPCURL_GO_JOSE_VERSION=v4.1.6
-# golang.org/x/net raised in the gosec and grpcurl builds (Trivy HIGH fixes).
-XNET_VERSION=v0.62.0
+# golang.org/x/net raised in the gosec, grpcurl and trivy builds (Trivy HIGH
+# fixes; v0.64.0 fixes CVE-2026-97044 and CVE-2026-97047). Matches go.mod.
+XNET_VERSION=v0.65.0
+# trivy is built from source with GO_IMAGE's Go and XNET_VERSION: the
+# v0.77.0 release binary carries Go 1.27.4 and x/net v0.62.0, which its own
+# publish gate refuses (#31). The module proxy checksums cover it.
+TRIVY_VERSION=v0.77.0
 
 # Go-installed devcontainer conveniences.
 DELVE_VERSION=v1.27.2
@@ -40,9 +45,6 @@ IMPL_VERSION=v1.5.0
 STATICCHECK_VERSION=v0.8.2
 
 # Release binaries.
-TRIVY_VERSION=v0.77.0
-TRIVY_SHA256_LINUX_AMD64=c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
-TRIVY_SHA256_LINUX_ARM64=fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
 # actionlint runs shellcheck over every run: script, and its findings differ by
 # release: bookworm's apt shellcheck (0.9.0) reports an SC2015 that 0.11.0 does
 # not, in the fleet's code-review.yml (#1558). The image carries this release.
