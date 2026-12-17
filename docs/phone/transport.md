@@ -145,27 +145,41 @@ cable) is phone-side and not verified here.
 
 The TCP transport is off by default. `pairing.NewTCPTransport` and
 `phone.NewTCPPairingServer` refuse with `pairing.ErrTCPTransportDisabled`
-before any dial or bind unless their config sets `TCPEnabled`
-(`xkey/pkg/pairing/tcp_optin.go`). `xkey device relay` and `cmd/e2eprobe` set
-it only when one of these is given:
+before any dial or bind unless their config carries a `TCPOptIn`
+(`xkey/pkg/pairing/tcp_optin.go`). `xkey device relay` and `cmd/e2eprobe`
+build one through the same decision, `config.ResolveTCPTransport`
+(`xkey/pkg/config/tcp_transport.go`), and only when one of these is given:
 
 - the config key `phone.tcp_transport_enabled: true`, or
 - the flag `--enable-tcp`.
+
+Both commands read the key from the same file: the resolved xkey home's
+`config.yaml`, then the system config (`config.LoadResolved`, the loader of
+the xkey CLI). If that config cannot be loaded, the probe refuses rather than
+reading the key as false.
 
 The refusal names both. Two enterprise policy fields follow the lock pattern
 of the other phone policies (see
 [enterprise-mode.md](../configuration/enterprise-mode.md#phone-pairing-and-sync)):
 
-| `lock_phone_transport_policy` | `phone_allow_tcp_transport` | Result |
-|---|---|---|
-| false (or no verified policy) | any | The key or flag decides. If the policy does not allow TCP, a warning is logged. |
-| true, sealed and verified | true | The key or flag decides. |
-| true, sealed and verified | false | Refused even with the key or flag. The error names the policy fields. |
+| Config directory | `lock_phone_transport_policy` | `phone_allow_tcp_transport` | Result |
+|---|---|---|---|
+| unsealed | any (ignored) | any | The key or flag decides. If the policy does not allow TCP, a warning is logged. |
+| sealed, not verified (no SO PIN) | unknown | unknown | Refused even with the key or flag. Supply the SO PIN to verify the policy. |
+| sealed and verified | false | any | The key or flag decides. If the policy does not allow TCP, a warning is logged. |
+| sealed and verified | true | true | The key or flag decides. |
+| sealed and verified | true | false | Refused even with the key or flag. The error names the policy fields. |
+
+`cmd/e2eprobe` takes no SO PIN, so it refuses on a sealed config directory.
 
 `phone_allow_tcp_transport` never enables TCP by itself. Each enable writes
-one `phone_tcp_transport_enabled` audit event at security severity. The event
-records the command, the source (flag or config key) and the policy state. If
-the event cannot be written, the enable is refused.
+one `phone_tcp_transport_enabled` audit event at security severity. The
+constructors write it themselves (`pairing.EnableTCPTransport`), so a Go
+caller that builds a transport or server directly cannot skip it. The event
+records the command, the source (flag or config key) and the policy state.
+The two commands write it as one JSON line on stderr through
+`audit.WriterLogger`, which ignores `--log-level`. If the event cannot be
+written, the enable is refused before anything is dialled or bound.
 
 Adding the two policy fields changes the canonical policy JSON that the seal
 covers. An enterprise deployment must re-seal its policy after upgrading;
