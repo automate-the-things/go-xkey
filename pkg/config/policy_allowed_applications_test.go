@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -195,4 +196,75 @@ func TestPairingAllowedApplications_LegacyKeysVerifyOriginalSeal(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, PolicySealedVerified, vp.State)
 	assert.Equal(t, cfg.Policy.PairingAllowedApplications, vp.Policy.PairingAllowedApplications)
+}
+
+// TestPairingAllowedApplications_MisspelledDigestKeyIsRefused tells an
+// entry that omits signing_digests, which loads unpinned, from one that
+// misspells it, which must not: mapstructure ignores an unknown key, so the
+// misspelled entry would load with its package name and no pins, and
+// AllowUnpinnedSignatures, set for another entry, would accept any signer.
+func TestPairingAllowedApplications_MisspelledDigestKeyIsRefused(t *testing.T) {
+	write := func(t *testing.T, entry string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "xkey.yaml")
+		require.NoError(t, os.WriteFile(path, []byte(`policy:
+  pairing_allow_unpinned_signatures: true
+  pairing_allowed_applications:
+    - package_name: com.example.debug
+    - package_name: com.automatethethings.xkey
+`+entry), 0o600))
+		return path
+	}
+
+	t.Run("omitted digest list loads unpinned", func(t *testing.T) {
+		loaded, err := LoadFromPath(write(t, ""))
+		require.NoError(t, err)
+		require.Len(t, loaded.Policy.PairingAllowedApplications, 2)
+		assert.Equal(t, "com.automatethethings.xkey", loaded.Policy.PairingAllowedApplications[1].PackageName)
+		assert.Nil(t, loaded.Policy.PairingAllowedApplications[1].SigningDigests)
+	})
+
+	for _, key := range []string{"signing_digest", "signingdigest", "signing-digests", "SigningDigest"} {
+		t.Run("misspelled "+key+" is refused", func(t *testing.T) {
+			loaded, err := LoadFromPath(write(t, "      "+key+": ["+allowListDigestA+"]\n"))
+			require.Error(t, err)
+			assert.Nil(t, loaded)
+			assert.ErrorIs(t, err, ErrConfigInvalid)
+			// viper lower-cases the keys of a list entry before the hook sees them.
+			assert.Contains(t, err.Error(), strings.ToLower(key))
+		})
+	}
+}
+
+// TestPairingAllowedApplications_MixedSpellingUpgradeFailsClosed is the
+// upgrade fixture for an entry sealed with PackageName beside
+// signing_digests. The earlier decoder read the package name and ignored the
+// digest list, so the seal was written over an unpinned entry; this decoder
+// reads both, the canonical JSON differs, and the old seal must be refused,
+// never honoured with either reading. The SO reviews and reseals such a
+// policy after the upgrade (CHANGELOG.md).
+func TestPairingAllowedApplications_MixedSpellingUpgradeFailsClosed(t *testing.T) {
+	asSealed := DefaultConfig()
+	asSealed.Policy.PairingAllowedApplications = []pairing.AllowedApplication{
+		{PackageName: "com.automatethethings.xkey"},
+	}
+	configDir := sealPolicy(t, asSealed, testSOPIN)
+
+	path := filepath.Join(t.TempDir(), "xkey.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(`policy:
+  pairing_allowed_applications:
+    - PackageName: com.automatethethings.xkey
+      signing_digests: [`+allowListDigestA+`]
+`), 0o600))
+	loaded, err := LoadFromPath(path)
+	require.NoError(t, err)
+	assert.Equal(t, []pairing.AllowedApplication{
+		{PackageName: "com.automatethethings.xkey", SigningDigests: []string{allowListDigestA}},
+	}, loaded.Policy.PairingAllowedApplications)
+
+	vp, err := LoadVerifiedPolicy(loaded, configDir, testSOPIN)
+	require.Error(t, err)
+	assert.Nil(t, vp)
+	assert.ErrorIs(t, err, ErrPolicyUnverifiable)
+	assert.ErrorIs(t, err, ErrPolicyHMACMismatch)
 }

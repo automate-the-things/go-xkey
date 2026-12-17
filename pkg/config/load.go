@@ -15,6 +15,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -323,8 +324,21 @@ var allowedApplicationLegacyKeys = map[string]struct{ field, tag string }{
 	"signingdigests": {field: "SigningDigests", tag: "signing_digests"},
 }
 
-// allowedApplicationKeysDecodeHookFunc keeps those earlier spellings
-// decoding (#45): it renames a PackageName or SigningDigests key, in any
+// allowedApplicationKnownKeys are the lower-cased keys an allow-list entry
+// may carry: the tagged names, which mapstructure matches case-insensitively,
+// and the earlier spellings in allowedApplicationLegacyKeys.
+var allowedApplicationKnownKeys = map[string]bool{
+	"package_name":    true,
+	"signing_digests": true,
+	"packagename":     true,
+	"signingdigests":  true,
+}
+
+// allowedApplicationKeysDecodeHookFunc refuses an allow-list entry with a
+// key it does not know (#45): mapstructure would ignore it, so an entry with
+// a misspelled signing_digests would load with its package name and no pins,
+// which AllowUnpinnedSignatures, set for another entry, would honour for any
+// signer. It also keeps the earlier spellings decoding: it renames a PackageName or SigningDigests key, in any
 // case, of a map decoded into a pairing.AllowedApplication to package_name
 // or signing_digests. Without it such an entry decodes empty, its canonical
 // JSON changes, and the seal written over it no longer verifies. When an
@@ -343,7 +357,12 @@ func allowedApplicationKeysDecodeHookFunc(from reflect.Type, to reflect.Type, da
 	for iter.Next() {
 		key, ok := iter.Key().Interface().(string)
 		if !ok {
-			return data, nil
+			return nil, fmt.Errorf("%w: pairing_allowed_applications entry has a non-string key %v",
+				ErrConfigInvalid, iter.Key().Interface())
+		}
+		if !allowedApplicationKnownKeys[strings.ToLower(key)] {
+			return nil, fmt.Errorf("%w: pairing_allowed_applications entry has unknown key %q "+
+				"(want package_name or signing_digests)", ErrConfigInvalid, key)
 		}
 		if names, isLegacy := allowedApplicationLegacyKeys[strings.ToLower(key)]; isLegacy {
 			if _, seen := legacy[names.tag]; !seen || (key == names.field && !exact[names.tag]) {
