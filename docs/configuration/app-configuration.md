@@ -194,7 +194,9 @@ check. `attestation_status_url` must be an absolute `http` or `https` URL.
 `tcp_transport_enabled` (env `XKEY_PHONE_TCP_TRANSPORT_ENABLED`) turns on the
 TCP pairing transport. While it is false, `xkey device relay` and
 `cmd/e2eprobe` refuse before binding or dialling unless `--enable-tcp` is
-given (see [phone/transport.md](../phone/transport.md#off-by-default)).
+given (see [phone/transport.md](../phone/transport.md#off-by-default)). Both
+read the key from the active xKey home's `config.yaml` (`XKEY_HOME`), and the
+probe also refuses, flag or not, when that configuration cannot be loaded.
 
 ### xkmsd
 
