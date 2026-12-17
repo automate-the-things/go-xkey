@@ -184,6 +184,15 @@ const (
 	// event: it is how a peer changes local data, so it is never
 	// informational.
 	OpSyncApplied OperationType = "sync_applied"
+
+	// Phone transport operations.
+	//
+	// OpPhoneTCPTransportEnabled records a session that enabled the TCP
+	// pairing transport or relay (SPEC row phone-tcp-opt-in): one event per
+	// enable, naming the source (config key or flag) and the policy state.
+	// It is a security event: TCP widens the phone's reach beyond Bluetooth
+	// range, so a failed write refuses the enable.
+	OpPhoneTCPTransportEnabled OperationType = "phone_tcp_transport_enabled"
 )
 
 // Entry represents an audit log entry.

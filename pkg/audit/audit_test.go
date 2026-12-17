@@ -566,6 +566,15 @@ func TestOperationType_Constants(t *testing.T) {
 
 		// Configuration operations.
 		OpConfigUpdated,
+
+		// Sync and phone transport operations.
+		OpSyncApplied,
+		OpPhoneTCPTransportEnabled,
+	}
+
+	// Enabling the TCP transport is a security event: never informational.
+	if OpPhoneTCPTransportEnabled.Severity() != SeveritySecurity {
+		t.Errorf("%s must classify SeveritySecurity", OpPhoneTCPTransportEnabled)
 	}
 
 	seen := make(map[OperationType]bool)
