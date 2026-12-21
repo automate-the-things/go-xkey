@@ -10,7 +10,7 @@ This software is dual-licensed:
 
 2. Commercial License
    Contact: licensing@automatethethings.com
-   See LICENSE-COMMERCIAL file for details
+   See LICENSE-COMMERCIAL.md file for details
 
 ---
 
@@ -57,7 +57,7 @@ https://github.com/hashicorp/vault
 
 TRADEMARKS
 
-"xHSM" is a trademark of Automate The Things, LLC.
+"xKey" is a trademark of Automate The Things, LLC.
 
 TPM, Trusted Platform Module are trademarks of Trusted Computing Group.
 PKCS is a trademark of RSA Security LLC.

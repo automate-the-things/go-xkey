@@ -1,4 +1,4 @@
-# COMMERCIAL SOFTWARE LICENSE AGREEMENT
+# xKey COMMERCIAL SOFTWARE LICENSE AGREEMENT
 
 ---
 
@@ -8,7 +8,7 @@ THIS COMMERCIAL SOFTWARE LICENSE AGREEMENT (the "Agreement") IS A LEGAL AGREEMEN
 
 ### Why Choose the Commercial License?
 
-This software is dual-licensed under AGPL-3.0 (free, open source) and this Commercial License (paid). The key difference is:
+xKey is dual-licensed under AGPL-3.0 (free, open source) and this Commercial License (paid). The key difference is:
 
 **AGPL-3.0 (Free)** requires you to:
 - Disclose your source code if you provide the software as a network service
@@ -25,13 +25,13 @@ This software is dual-licensed under AGPL-3.0 (free, open source) and this Comme
 - **Professional support options** available
 - **Legal indemnification** and warranty provisions
 
-This commercial license is ideal for businesses that want to use this software in proprietary software, SaaS platforms, or commercial products without the restrictions of the AGPL-3.0 license.
+This commercial license is ideal for businesses that want to use xKey in proprietary software, SaaS platforms, or commercial products without the restrictions of the AGPL-3.0 license.
 
 ---
 
 ## 1. DEFINITIONS
 
-**1.1 "Software"** means this software program, including all source code, object code, documentation, and related materials provided by Licensor under this Agreement.
+**1.1 "Software"** means xKey, the security key software that Licensor publishes as the go-xkey project (the `xkey` command-line program, the desktop application, the browser extension, the SSH agent and the local IPC service), including all source code, object code, documentation, and related materials provided by Licensor under this Agreement.
 
 **1.2 "Licensed Application"** means any application developed by Licensee that incorporates or uses the Software.
 
