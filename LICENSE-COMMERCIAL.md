@@ -207,9 +207,9 @@ This commercial license is ideal for businesses that want to use xKey in proprie
 
 ## 11. GENERAL PROVISIONS
 
-**11.1 Governing Law.** This Agreement shall be governed by and construed in accordance with the laws of the State of [YOUR STATE], without regard to its conflict of laws principles. The United Nations Convention on Contracts for the International Sale of Goods shall not apply to this Agreement.
+**11.1 Governing Law.** This Agreement shall be governed by and construed in accordance with the laws of the State of Florida, without regard to its conflict of laws principles. The United Nations Convention on Contracts for the International Sale of Goods shall not apply to this Agreement.
 
-**11.2 Jurisdiction.** Any legal action or proceeding arising out of or relating to this Agreement shall be instituted in the state or federal courts located in [YOUR COUNTY], [YOUR STATE], and each party irrevocably submits to the exclusive jurisdiction of such courts.
+**11.2 Jurisdiction.** Any legal action or proceeding arising out of or relating to this Agreement shall be instituted in the state or federal courts located in Palm Beach County, Florida, and each party irrevocably submits to the exclusive jurisdiction of such courts.
 
 **11.3 Export Compliance.** Licensee acknowledges that the Software may be subject to export control laws and regulations. Licensee agrees to comply with all applicable export and import laws and regulations and shall not export, re-export, or transfer the Software in violation of such laws.
 
