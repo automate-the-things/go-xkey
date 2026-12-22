@@ -16,13 +16,20 @@
 # that already exists fails it, and a tag never moves (§3).
 #
 # Tags are created through the REST API (an annotated tag object, then its
-# refs/tags ref), not with `git push`. GitHub refuses a git push by a GitHub
-# App token without the workflows permission when the pushed ref's commits
-# carry workflow files ("refusing to allow a GitHub App to create or update
-# workflow ... without workflows permission"), and the job token
-# (GITHUB_TOKEN) can never hold that permission: run 51175005209 stopped at
-# d023cfee that way, and every later run with it (#56). The git/tags and
-# git/refs endpoints need only contents: write.
+# refs/tags ref) with a GitHub App installation token, never the job token.
+# GitHub refuses a ref to a commit that adds or changes a workflow file unless
+# the token holds the workflows permission, by `git push` ("refusing to allow
+# a GitHub App to create or update workflow ... without workflows permission",
+# run 51175005209) and by the git/refs endpoint alike (HTTP 403 "Resource not
+# accessible by integration", run 51191492867). The job token (GITHUB_TOKEN)
+# can never hold that permission, so every run stopped at d023cfee, the
+# commit that added this file (#56, DS-12890). The App token is minted per
+# run by actions/create-github-app-token from the repository variable
+# RELEASE_APP_ID and the secret RELEASE_APP_KEY, which the Tenant provisions
+# (docs/release.md): an App with Contents, Workflows and Actions read and
+# write on this repository. With either unset the run fails at once, naming
+# both. A tag-API failure prints the HTTP status and GitHub's
+# X-Accepted-GitHub-Permissions header, never the request or the token.
 #
 # The walk, commit by commit, oldest first (history order, never finish order):
 #   - a commit a v* tag already names is skipped;
@@ -38,8 +45,11 @@
 # Tagging and dispatch are separate: a tag created by a run that then failed to
 # dispatch is not "done". Each run first checks the highest v* tag, and if it
 # has no GitHub release and no release.yml run in flight, dispatches it again.
-# A tag created with GITHUB_TOKEN starts no workflow, so release.yml is
-# dispatched from main with the tag as its input (`gh workflow run release.yml
+# A tag ref the App token creates is a tag push and starts release.yml by
+# itself; the walk waits for that run and dispatches release.yml only when
+# none is listed, so a tag is not released twice (the second run's `gh release
+# create` would fail on the release the first one made). The resume step and
+# that fallback dispatch release.yml from main with the tag as its input (`gh workflow run release.yml
 # --ref main -f tag=<tag>`): main's release.yml checks out the tag and builds
 # that commit's source. Never `--ref <tag>`: release.yml at a commit older
 # than its workflow_dispatch trigger refuses the dispatch (HTTP 422), and the
@@ -71,10 +81,39 @@ jobs:
     if: ${{ github.event.workflow_run.event == 'push' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # The job token only checks out: the tags, the CI and release.yml run
+    # lookups and the dispatches all use the release App's token.
     permissions:
-      contents: write   # create the tags (git/tags, git/refs)
-      actions: write    # read CI runs and dispatch release.yml
+      contents: read
     steps:
+      # Before anything else, so a repository without the settings fails with
+      # this line, not with a bare 403 from the tag API. Only whether the
+      # secret is set reaches the shell, never the key.
+      - name: Check the release App settings
+        env:
+          RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
+          HAS_RELEASE_APP_KEY: ${{ secrets.RELEASE_APP_KEY != '' }}
+        run: |
+          set -euo pipefail
+          if [ -z "$RELEASE_APP_ID" ] || [ "$HAS_RELEASE_APP_KEY" != true ]; then
+            echo "::error::release-on-push needs the repository variable RELEASE_APP_ID and the repository secret RELEASE_APP_KEY (a GitHub App with Contents, Workflows and Actions write; docs/release.md), and at least one is unset"
+            exit 1
+          fi
+
+      # Contents write creates the tags, Workflows write lets a tag name a
+      # commit that carries a workflow file, Actions write reads the CI and
+      # release.yml runs and dispatches release.yml. The action masks the
+      # token in the log and revokes it when the job ends.
+      - name: Mint the release App token
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_KEY }}
+          permission-contents: write
+          permission-workflows: write
+          permission-actions: write
+
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
@@ -89,7 +128,7 @@ jobs:
 
       - name: Resume the release of the highest tag
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           set -euo pipefail
           latest=$(git -c versionsort.suffix=- for-each-ref --count=1 --sort=-v:refname --format='%(refname:lstrip=2)' 'refs/tags/v*')
@@ -117,7 +156,7 @@ jobs:
       # DRY_RUN_CI_STATE stands in for every commit's CI state (default success).
       - name: Tag and dispatch every untagged green push, oldest first
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
@@ -128,6 +167,36 @@ jobs:
             if [ "$dry" = 1 ]; then echo "${DRY_RUN_CI_STATE:-success}"; return; fi
             gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=$1&event=push&branch=main&per_page=100" \
               --jq '.workflow_runs | if any(.[]; .conclusion == "success") then "success" elif any(.[]; .status != "completed") then "running" else "none" end'
+          }
+          # POST to the tag API and print the response body. On a failure it
+          # prints, on stderr, the HTTP status and the permissions GitHub
+          # wanted (X-Accepted-GitHub-Permissions), never the request, so
+          # never the token, and fails.
+          tag_api() {
+            local resp rc=0 status accepted
+            resp=$(mktemp)
+            gh api -i --method POST "$@" >"$resp" || rc=$?
+            if [ "$rc" != 0 ]; then
+              status=$(head -n 1 "$resp" | tr -d '\r')
+              accepted=$(grep -i '^x-accepted-github-permissions:' "$resp" | tr -d '\r' || true)
+              echo "::error::POST $1: ${status:-no HTTP response}; ${accepted:-no X-Accepted-GitHub-Permissions header}" >&2
+              rm -f "$resp"
+              return 1
+            fi
+            awk 'body { print } /^\r?$/ { body = 1 }' "$resp"
+            rm -f "$resp"
+          }
+          # Whether a release.yml run titled "Release <tag>" (pushed or
+          # dispatched) is listed, polled for up to a minute.
+          release_listed() {
+            local n
+            for _ in $(seq 1 30); do
+              n=$(TAG=$1 gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/release.yml/runs?per_page=20" \
+                --jq '[.workflow_runs[] | select(.display_title == "Release " + env.TAG)] | length') || n=0
+              [ "$n" != 0 ] && return 0
+              sleep 2
+            done
+            return 1
           }
           latest=$(git -c versionsort.suffix=- for-each-ref --count=1 --sort=-v:refname --format='%(refname:lstrip=2)' 'refs/tags/v*')
           if [ -z "$latest" ]; then
@@ -163,21 +232,23 @@ jobs:
             # Through the REST API, not `git push` (see the header): the
             # annotated tag object first, then its ref. Never forced: a ref
             # that already exists is a 422 "Reference already exists", which
-            # fails gh api and this run, so a tag never moves.
-            tag_obj=$(gh api --method POST "repos/${GITHUB_REPOSITORY}/git/tags" \
-              -f tag="$tag" -f message="$tag" -f object="$sha" -f type=commit --jq .sha)
-            gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
-              -f ref="refs/tags/${tag}" -f sha="$tag_obj" --silent
-            # A dispatch that fails here leaves the tag without a release: the
-            # next run's resume step dispatches it again.
-            gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref main -f tag="$tag"
-            echo "dispatched release.yml for $tag"
-            # Wait until the dispatched run is listed, so the next run's resume
-            # step sees it in flight and does not dispatch it twice.
-            for _ in $(seq 1 30); do
-              n=$(TAG=$tag gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/release.yml/runs?event=workflow_dispatch&per_page=20" \
-                --jq '[.workflow_runs[] | select(.display_title == "Release " + env.TAG)] | length') || n=0
-              [ "$n" != 0 ] && break
-              sleep 2
-            done
+            # fails tag_api and this run, so a tag never moves.
+            tag_obj=$(tag_api "repos/${GITHUB_REPOSITORY}/git/tags" \
+              -f tag="$tag" -f message="$tag" -f object="$sha" -f type=commit | jq -r .sha)
+            [[ $tag_obj =~ ^[0-9a-f]{40}$ ]] || { echo "::error::the tag object for $tag has no sha"; exit 1; }
+            tag_api "repos/${GITHUB_REPOSITORY}/git/refs" \
+              -f ref="refs/tags/${tag}" -f sha="$tag_obj" >/dev/null
+            # The App token's tag ref is a tag push, which starts release.yml.
+            # Dispatch only when no run for the tag is listed, so it is not
+            # released twice. Either way the wait leaves the run listed, so
+            # the next run's resume step sees it in flight. A dispatch that
+            # fails leaves the tag without a release: that resume step
+            # dispatches it again.
+            if release_listed "$tag"; then
+              echo "the tag push started release.yml for $tag"
+            else
+              gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref main -f tag="$tag"
+              echo "dispatched release.yml for $tag"
+              release_listed "$tag" || echo "::warning::the release.yml run for $tag is not listed yet"
+            fi
           done
