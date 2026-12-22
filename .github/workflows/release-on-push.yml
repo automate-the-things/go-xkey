@@ -1,0 +1,163 @@
+# release-on-push (go-xkey, #56): publish an -alpha on every green push to
+# main (handbook release-versioning.md, "Publish on every push to `main`",
+# owner ruling 2123). Each completed CI run for a push to main starts this
+# workflow, which reconciles: it walks main's first-parent history from the
+# highest v* tag to the commit that CI run tested and, oldest first, tags every
+# commit that has a successful CI push run and no v* tag with the next -alpha
+# version, then dispatches release.yml for that tag, which builds and publishes
+# it exactly as a pushed tag would.
+#
+# The version is the one `make release-alpha` would be given: the highest v*
+# tag (versionsort, pre-releases below their release), its pre-release dropped,
+# PATCH incremented, `-alpha` appended (release-versioning.md §2: the alpha
+# recipe increments only PATCH). v0.67.0-alpha and v0.67.0 both give
+# v0.67.1-alpha, and each further commit in the same walk bumps from the tag
+# before it. No build-metadata (+) form. The tag push is never forced: a tag
+# that already exists fails it, and a tag never moves (§3).
+#
+# The walk, commit by commit, oldest first (history order, never finish order):
+#   - a commit a v* tag already names is skipped;
+#   - a commit whose CI push run succeeded is tagged and its release dispatched;
+#   - a commit whose CI push run is still queued or running STOPS the walk:
+#     nothing after it is tagged, so no later commit takes a version ahead of
+#     it. Its own CI completion starts this workflow again and continues the
+#     walk from there (that is why this runs on every CI conclusion, not only
+#     on success: a failed run must still let the walk move past it);
+#   - any other commit (CI failed or was cancelled, or it was not the head of
+#     its push and so has no CI run) is not published, and the walk goes on.
+#
+# Tagging and dispatch are separate: a tag pushed by a run that then failed to
+# dispatch is not "done". Each run first checks the highest v* tag, and if it
+# has no GitHub release and no release.yml run in flight, dispatches it again.
+# A tag pushed with GITHUB_TOKEN starts no workflow, so release.yml is
+# dispatched for the tag (`gh workflow run --ref <tag>`), and takes the version
+# from that ref as it does from a pushed tag.
+name: Release on push
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+# One at a time, never cancelled: each run reads the tags the previous one
+# pushed, so two runs never compute the same version. GitHub keeps at most one
+# pending run in the group and replaces it with a newer one; that drops no
+# green push, because the newer run's walk covers every commit before its head.
+concurrency:
+  group: release-on-push
+  cancel-in-progress: false
+
+jobs:
+  tag-and-release:
+    name: Tag every untagged green push and dispatch its release
+    if: ${{ github.event.workflow_run.event == 'push' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write   # push the tags
+      actions: write    # read CI runs and dispatch release.yml
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Fetch the tags
+        run: |
+          set -euo pipefail
+          git fetch --force --tags origin
+
+      - name: Resume the release of the highest tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          latest=$(git -c versionsort.suffix=- for-each-ref --count=1 --sort=-v:refname --format='%(refname:lstrip=2)' 'refs/tags/v*')
+          if [ -z "$latest" ]; then
+            echo "no v* tag yet"
+            exit 0
+          fi
+          if gh release view "$latest" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "$latest has its release"
+            exit 0
+          fi
+          inflight=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/release.yml/runs?branch=${latest}&per_page=100" \
+            --jq '[.workflow_runs[] | select(.status != "completed")] | length')
+          if [ "$inflight" != 0 ]; then
+            echo "$latest has a release.yml run in flight"
+            exit 0
+          fi
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$latest"
+          echo "::notice::$latest had no release and no release.yml run in flight: dispatched release.yml again"
+
+      # DRY_RUN=1 (a local check of the selection, never set here) prints
+      # "<sha> <tag>" for each commit it would publish and changes nothing;
+      # DRY_RUN_CI_STATE stands in for every commit's CI state (default success).
+      - name: Tag and dispatch every untagged green push, oldest first
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          [[ $HEAD_SHA =~ ^[0-9a-f]{40}$ ]] || { echo "::error::the workflow_run head '$HEAD_SHA' is not a commit sha"; exit 1; }
+          dry=${DRY_RUN:-}
+          # success | running | none, from the CI workflow's push runs on main for the commit.
+          ci_state() {
+            if [ "$dry" = 1 ]; then echo "${DRY_RUN_CI_STATE:-success}"; return; fi
+            gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=$1&event=push&branch=main&per_page=100" \
+              --jq '.workflow_runs | if any(.[]; .conclusion == "success") then "success" elif any(.[]; .status != "completed") then "running" else "none" end'
+          }
+          latest=$(git -c versionsort.suffix=- for-each-ref --count=1 --sort=-v:refname --format='%(refname:lstrip=2)' 'refs/tags/v*')
+          if [ -z "$latest" ]; then
+            echo "::error::no v* tag exists to bump from; cut the first release by hand"
+            exit 1
+          fi
+          prev=$latest
+          for sha in $(git rev-list --first-parent --reverse "${latest}..${HEAD_SHA}"); do
+            if [ -n "$(git tag --points-at "$sha" --list 'v*')" ]; then
+              echo "$sha is already tagged"
+              continue
+            fi
+            state=$(ci_state "$sha")
+            case $state in
+              success) ;;
+              running)
+                echo "CI for $sha is still running: the walk stops here, and that run's completion continues it"
+                break ;;
+              *)
+                echo "$sha has no successful CI push run ($state): not published"
+                continue ;;
+            esac
+            core=${prev#v}
+            core=${core%%-*}
+            [[ $core =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "::error::tag $prev is not vX.Y.Z[-pre]"; exit 1; }
+            tag="v${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))-alpha"
+            prev=$tag
+            if [ "$dry" = 1 ]; then
+              echo "$sha $tag"
+              continue
+            fi
+            echo "tagging $sha as $tag"
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              tag -a "$tag" -m "$tag" "$sha"
+            # Never forced: a tag that already exists on the remote fails this push.
+            auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+            git -c "http.extraheader=AUTHORIZATION: basic ${auth}" push origin "refs/tags/${tag}"
+            # A dispatch that fails here leaves the tag without a release: the
+            # next run's resume step dispatches it again.
+            gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$tag"
+            echo "dispatched release.yml for $tag"
+            # Wait until the dispatched run is listed, so the next run's resume
+            # step sees it in flight and does not dispatch it twice.
+            for _ in $(seq 1 30); do
+              n=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/release.yml/runs?branch=${tag}&per_page=1" --jq '.total_count') || n=0
+              [ "$n" != 0 ] && break
+              sleep 2
+            done
+          done
