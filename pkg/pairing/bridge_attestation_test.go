@@ -64,7 +64,18 @@ type mockTPMEnroller struct {
 	provisionIDevIDErr error
 	provisionedIAK     *x509.Certificate
 	provisionedIDevID  *x509.Certificate
+
+	// storedIAK and storedIDevID are the certificates the TPM currently
+	// holds: a successful Provision* replaces one, DeleteIAKCertificate
+	// clears it, and the readers return it (errMockCertNotFound when nil).
+	storedIAK    *x509.Certificate
+	storedIDevID *x509.Certificate
+	// failIDevIDCN fails ProvisionIDevIDCert only for a certificate with
+	// this common name, so a rollback's re-store of the previous one works.
+	failIDevIDCN string
 }
+
+var errMockCertNotFound = errors.New("mock: certificate not found")
 
 func (m *mockTPMEnroller) EKCertificate() (*x509.Certificate, error) { return m.ekCert, m.ekCertErr }
 func (m *mockTPMEnroller) IAKAttributes() (*xkms.KeyAttributes, error) {
@@ -87,11 +98,38 @@ func (m *mockTPMEnroller) FixedProperties() (*xkms.PropertiesFixed, error) {
 }
 func (m *mockTPMEnroller) ProvisionIAKCert(_ []byte, cert *x509.Certificate) error {
 	m.provisionedIAK = cert
-	return m.provisionIAKErr
+	if m.provisionIAKErr != nil {
+		return m.provisionIAKErr
+	}
+	m.storedIAK = cert
+	return nil
 }
 func (m *mockTPMEnroller) ProvisionIDevIDCert(_ []byte, cert *x509.Certificate) error {
 	m.provisionedIDevID = cert
-	return m.provisionIDevIDErr
+	if m.provisionIDevIDErr != nil {
+		return m.provisionIDevIDErr
+	}
+	if m.failIDevIDCN != "" && cert.Subject.CommonName == m.failIDevIDCN {
+		return errors.New("mock: IDevID write failed")
+	}
+	m.storedIDevID = cert
+	return nil
+}
+func (m *mockTPMEnroller) IAKCertificate() (*x509.Certificate, error) {
+	if m.storedIAK == nil {
+		return nil, errMockCertNotFound
+	}
+	return m.storedIAK, nil
+}
+func (m *mockTPMEnroller) IDevIDCertificate() (*x509.Certificate, error) {
+	if m.storedIDevID == nil {
+		return nil, errMockCertNotFound
+	}
+	return m.storedIDevID, nil
+}
+func (m *mockTPMEnroller) DeleteIAKCertificate([]byte) error {
+	m.storedIAK = nil
+	return nil
 }
 
 var _ TPMEnroller = (*mockTPMEnroller)(nil)
@@ -535,6 +573,46 @@ func TestHandleStoreEnrollmentCerts_ProvisionIDevIDFails(t *testing.T) {
 	_, err = b.handleStoreEnrollmentCerts(context.Background(), params)
 	assert.ErrorIs(t, err, pairingproto.ErrTPMOperationFailed)
 	assert.NotNil(t, tpm.provisionedIAK, "the IAK cert was provisioned before the IDevID failure")
+}
+
+// TestHandleStoreEnrollmentCerts_SecondWriteFailureKeepsThePreviousPair
+// stores one pair, then fails the IDevID write of the next: the TPM must
+// still read back the first pair, not the new IAK beside the old IDevID.
+func TestHandleStoreEnrollmentCerts_SecondWriteFailureKeepsThePreviousPair(t *testing.T) {
+	store := func(b *Bridge, iak, idevid *x509.Certificate) error {
+		params, err := json.Marshal(pairingproto.RemoteStoreEnrollmentCertsParams{IAKCert: iak.Raw, IDevIDCert: idevid.Raw})
+		require.NoError(t, err)
+		_, err = b.handleStoreEnrollmentCerts(context.Background(), params)
+		return err
+	}
+
+	t.Run("previous pair restored", func(t *testing.T) {
+		tpm := &mockTPMEnroller{failIDevIDCN: "idevid-2"}
+		b := newTestBridgeWithTPM(t, tpm)
+		iak1, idevid1 := selfSignedTestCert(t, "iak-1"), selfSignedTestCert(t, "idevid-1")
+		require.NoError(t, store(b, iak1, idevid1))
+
+		err := store(b, selfSignedTestCert(t, "iak-2"), selfSignedTestCert(t, "idevid-2"))
+		require.ErrorIs(t, err, pairingproto.ErrTPMOperationFailed)
+
+		gotIAK, err := tpm.IAKCertificate()
+		require.NoError(t, err)
+		gotIDevID, err := tpm.IDevIDCertificate()
+		require.NoError(t, err)
+		assert.Equal(t, iak1.Raw, gotIAK.Raw, "the previous IAK certificate is back")
+		assert.Equal(t, idevid1.Raw, gotIDevID.Raw, "the previous IDevID certificate is kept")
+	})
+
+	t.Run("no previous pair leaves none", func(t *testing.T) {
+		tpm := &mockTPMEnroller{failIDevIDCN: "idevid-2"}
+		b := newTestBridgeWithTPM(t, tpm)
+
+		err := store(b, selfSignedTestCert(t, "iak-2"), selfSignedTestCert(t, "idevid-2"))
+		require.ErrorIs(t, err, pairingproto.ErrTPMOperationFailed)
+
+		_, err = tpm.IAKCertificate()
+		assert.ErrorIs(t, err, errMockCertNotFound, "the new IAK certificate is not left alone")
+	})
 }
 
 // --- publicArea ---

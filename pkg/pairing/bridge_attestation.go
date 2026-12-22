@@ -89,6 +89,18 @@ type TPMEnroller interface {
 
 	// ProvisionIDevIDCert stores the CA-issued IDevID certificate.
 	ProvisionIDevIDCert(_ []byte, cert *x509.Certificate) error
+
+	// IAKCertificate returns the stored IAK certificate. Storing a new
+	// pair reads it first, to put it back if the IDevID write fails.
+	IAKCertificate() (*x509.Certificate, error)
+
+	// IDevIDCertificate returns the stored IDevID certificate, read for the
+	// same rollback.
+	IDevIDCertificate() (*x509.Certificate, error)
+
+	// DeleteIAKCertificate removes the stored IAK certificate: the rollback
+	// when there was no readable IAK certificate before.
+	DeleteIAKCertificate(hierarchyAuth []byte) error
 }
 
 // Compile-time proof that the concrete TPM satisfies the narrow interface.
@@ -451,15 +463,8 @@ func (b *Bridge) handleStoreEnrollmentCerts(_ context.Context, params json.RawMe
 		}
 	}
 
-	if err := tpm.ProvisionIAKCert(nil, iakCert); err != nil {
-		b.logger.Error("IAK certificate provisioning failed", "error", err)
-		if auditErr := b.logTPM(audit.OpTPMProvisioned, pairingproto.MethodRemoteStoreEnrollmentCerts, false, err); auditErr != nil {
-			return nil, auditErr
-		}
-		return nil, tpmError(err)
-	}
-	if err := tpm.ProvisionIDevIDCert(nil, idevidCert); err != nil {
-		b.logger.Error("IDevID certificate provisioning failed", "error", err)
+	if err := storeEnrollmentCertPair(tpm, iakCert, idevidCert); err != nil {
+		b.logger.Error("enrollment certificate provisioning failed", "error", err)
 		if auditErr := b.logTPM(audit.OpTPMProvisioned, pairingproto.MethodRemoteStoreEnrollmentCerts, false, err); auditErr != nil {
 			return nil, auditErr
 		}
@@ -478,6 +483,44 @@ func (b *Bridge) handleStoreEnrollmentCerts(_ context.Context, params json.RawMe
 		IAKCertFingerprint:    certFingerprint(iakCert),
 		IDevIDCertFingerprint: certFingerprint(idevidCert),
 	}, nil
+}
+
+// storeEnrollmentCertPair stores the IAK and IDevID certificates as a pair.
+// The TPM has no transaction over its two certificate slots, so the pair
+// already stored is read first and, when the IDevID write fails after the
+// IAK write succeeded, the IAK slot is put back: the previous IAK
+// certificate is re-stored, or the new one deleted when there was no
+// readable one before, and the IDevID slot is re-stored when it was
+// readable. A device is thus never left with a new IAK certificate beside
+// an old IDevID one. A rollback that itself fails is joined to the error.
+func storeEnrollmentCertPair(tpm TPMEnroller, iakCert, idevidCert *x509.Certificate) error {
+	prevIAK, prevIAKErr := tpm.IAKCertificate()
+	prevIDevID, prevIDevIDErr := tpm.IDevIDCertificate()
+
+	if err := tpm.ProvisionIAKCert(nil, iakCert); err != nil {
+		return fmt.Errorf("store the IAK certificate: %w", err)
+	}
+	err := tpm.ProvisionIDevIDCert(nil, idevidCert)
+	if err == nil {
+		return nil
+	}
+	err = fmt.Errorf("store the IDevID certificate: %w", err)
+
+	var rollbackErr error
+	if prevIAKErr == nil && prevIAK != nil {
+		rollbackErr = tpm.ProvisionIAKCert(nil, prevIAK)
+	} else {
+		rollbackErr = tpm.DeleteIAKCertificate(nil)
+	}
+	if rollbackErr != nil {
+		err = errors.Join(err, fmt.Errorf("restore the previous IAK certificate: %w", rollbackErr))
+	}
+	if prevIDevIDErr == nil && prevIDevID != nil {
+		if restoreErr := tpm.ProvisionIDevIDCert(nil, prevIDevID); restoreErr != nil {
+			err = errors.Join(err, fmt.Errorf("restore the previous IDevID certificate: %w", restoreErr))
+		}
+	}
+	return err
 }
 
 // certFingerprint returns the hex-encoded SHA-256 digest of a certificate's DER

@@ -184,6 +184,21 @@ func (r *recordingTCGEnroller) ProvisionIDevIDCert(_ []byte, cert *x509.Certific
 	return nil
 }
 
+// IAKCertificate and IDevIDCertificate are the reads a certificate store
+// makes to roll back a failed pair; they hold nothing and are not recorded.
+func (r *recordingTCGEnroller) IAKCertificate() (*x509.Certificate, error) {
+	return nil, errRecordingTCGEnroller
+}
+
+func (r *recordingTCGEnroller) IDevIDCertificate() (*x509.Certificate, error) {
+	return nil, errRecordingTCGEnroller
+}
+
+func (r *recordingTCGEnroller) DeleteIAKCertificate([]byte) error {
+	r.record("DeleteIAKCertificate")
+	return nil
+}
+
 // relayTCGTestCert returns the DER of a fresh self-signed certificate.
 func relayTCGTestCert(t *testing.T, cn string) []byte {
 	t.Helper()
