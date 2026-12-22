@@ -13,12 +13,21 @@
 # FIPS 140-3 module works with CGO, so they keep the standard leg's CGO. The
 # CLI-only builds are `make build-cli` (the nogui tag): no desktop GUI, so no
 # Wails, WebKit or embedded frontend.
+#
+# Two triggers, one behaviour. A pushed `v*` tag runs it, and so does a
+# dispatch on a `v*` tag (`gh workflow run release.yml --ref <tag>`), which is
+# how release-on-push.yml publishes the -alpha it tags on every green push to
+# main (a tag pushed with GITHUB_TOKEN starts no workflow). Either way
+# github.ref is refs/tags/<tag>, so the version is the tag the run was given;
+# every variant is built and uploaded on both triggers.
+# A dispatch on a branch builds nothing: every job requires a tag ref.
 name: Release
 
 on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -65,7 +74,10 @@ jobs:
           VERSION: ${{ steps.get_version.outputs.version }}
         run: |
           set -euo pipefail
-          prev=$(git describe --abbrev=0 --tags "$(git rev-list --tags --skip=1 --max-count=1)" 2>/dev/null || true)
+          # The previous tag is the nearest v* tag on the released commit's
+          # first-parent history, never the second-newest tag overall: a tag
+          # cut later (on a newer commit) must not change, or empty, the notes.
+          prev=$(git describe --tags --abbrev=0 --first-parent --match 'v*' "${RELEASE_TAG}^" 2>/dev/null || true)
           if [ -n "$prev" ]; then
             log=$(git log "${prev}..HEAD" --pretty=format:'* %s (%h)' --no-merges)
           else
