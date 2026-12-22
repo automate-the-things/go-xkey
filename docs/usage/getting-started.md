@@ -1,7 +1,7 @@
 # Getting Started with go-xkms
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Library walkthrough for the `pkg/xkms` service API and the Go SDK; superseded by [crypto-backends](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/user.md) and the [Go SDK README](https://github.com/automate-the-things/go-xkms/blob/main/sdk/go/README.md). Where they disagree, those win.
+> Library walkthrough for the `go-xkms/pkg/xkms` service API and the Go SDK; superseded by [crypto-backends](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/user.md) and the [Go SDK README](https://github.com/automate-the-things/go-xkms/blob/main/sdk/go/README.md). Where they disagree, those win.
 
 ## Overview
 
@@ -21,7 +21,7 @@ go-xkms uses build tags to compile its optional backends. Through `make`,
 **every backend is compiled in by default** (`Makefile:19-41`); opt one out
 with its `WITH_*=0` variable. A configuration that names a backend the binary
 was built without fails `AutoInitialize` with an `*xkms.FeatureNotCompiledError`
-(`pkg/xkms/errors_auto.go:35`) naming the toggle to set.
+(`go-xkms/pkg/xkms/errors_auto.go:35`) naming the toggle to set.
 
 ### Build Profiles
 
@@ -71,7 +71,7 @@ The full toggle list, provider umbrellas and profile targets are in
 
 ## Quick Start (Pattern A: Auto-Initialize)
 
-`AutoInitialize` (`pkg/xkms/auto.go:71`) discovers all compiled-in backends and sets them up. Every key, sign and certificate call takes a `context.Context`:
+`AutoInitialize` (`go-xkms/pkg/xkms/auto.go:71`) discovers all compiled-in backends and sets them up. Every key, sign and certificate call takes a `context.Context`:
 
 ```go
 package main
@@ -127,11 +127,11 @@ func main() {
 
 `KeyAttributes.Backend` is the registry name that routes the call;
 `StoreType` is derived from the resolved backend and is not used for routing
-(`pkg/types/types.go:1178-1195`).
+(`go-xkms/pkg/types/types.go:1178-1195`).
 
 ### Auto-Initialize with Persistent Storage
 
-`AutoConfig` (`pkg/xkms/auto.go:23`) has three fields: `Datastore`,
+`AutoConfig` (`go-xkms/pkg/xkms/auto.go:23`) has three fields: `Datastore`,
 `DefaultBackend` and `BackendConfigs`. The package never opens a directory
 itself; pass a `storage.Backend` as `Datastore` and every backend's key
 storage is a prefixed view of it:
@@ -163,7 +163,7 @@ defer xkms.Close()
 
 ## Multi-Backend Architecture (Pattern B: Manual Init)
 
-For full control over which backends are initialized, build them yourself and call `Initialize` (`pkg/xkms/service.go:507`):
+For full control over which backends are initialized, build them yourself and call `Initialize` (`go-xkms/pkg/xkms/service.go:507`):
 
 ```go
 package main
@@ -230,9 +230,9 @@ func main() {
 }
 ```
 
-`file.New` is `pkg/storage/file/storage.go:59`, `software.NewBackend` is
-`pkg/backend/software/software.go:147`, and `xkms.New` with `BackendConfig` is
-`pkg/xkms/keystore.go:217-248`. `ServiceConfig` also has a `KeyProviders` map
+`file.New` is `go-xkms/pkg/storage/file/storage.go:59`, `software.NewBackend` is
+`go-xkms/pkg/backend/software/software.go:147`, and `xkms.New` with `BackendConfig` is
+`go-xkms/pkg/xkms/keystore.go:217-248`. `ServiceConfig` also has a `KeyProviders` map
 for partial providers (`service.go:216`).
 
 ### Multiple Backends
@@ -314,7 +314,7 @@ func main() {
 ```
 
 `NewFromURL` is `sdk/go/xkms.go:260`; the request types are re-exported at
-`sdk/go/xkms.go:333` and `:345` from `pkg/api/transport/types.go:68` and `:146`.
+`sdk/go/xkms.go:333` and `:345` from `go-xkms/pkg/api/transport/types.go:68` and `:146`.
 The supported URL schemes are listed in the [Go SDK README](https://github.com/automate-the-things/go-xkms/blob/main/sdk/go/README.md).
 
 ### Embedded Mode (In-Process)
@@ -346,13 +346,13 @@ resp, err := client.GenerateKey(ctx, &transport.GenerateKeyRequest{
 })
 ```
 
-Here `xkms` is `pkg/xkms`, `xkmssdk` is `sdk/go` and `transport` is
+Here `xkms` is `go-xkms/pkg/xkms`, `xkmssdk` is `sdk/go` and `transport` is
 `sdk/go/transport`.
 
 ## Service API Reference
 
-Once initialized, `pkg/xkms` exposes these top-level functions (all in
-`pkg/xkms/service.go` unless noted). Every function except the discovery
+Once initialized, `go-xkms/pkg/xkms` exposes these top-level functions (all in
+`go-xkms/pkg/xkms/service.go` unless noted). Every function except the discovery
 helpers takes a `context.Context` first.
 
 ### Key Operations
@@ -424,7 +424,7 @@ helpers takes a `context.Context` first.
 
 ### Key ID Format
 
-The string-based API uses `backend:type:algo:keyname` (`pkg/xkms/keyid.go:27-44`).
+The string-based API uses `backend:type:algo:keyname` (`go-xkms/pkg/xkms/keyid.go:27-44`).
 All segments except `keyname` are optional:
 
 - `"my-key"` -- uses the default backend
@@ -512,7 +512,7 @@ decrypted, err := xkms.Decrypt(ctx, "software:::my-encryption-key", encrypted, &
 })
 ```
 
-`types.SymmetricAES256GCM` is `pkg/types/types.go:477`; AES-128 and AES-192
+`types.SymmetricAES256GCM` is `go-xkms/pkg/types/types.go:477`; AES-128 and AES-192
 GCM have sibling constants.
 
 ## Testing
@@ -534,7 +534,7 @@ make integration-test-azurekv
 make integration-test-vault
 ```
 
-Backend integration tests live in `test/integration/backend/` (software,
+Backend integration tests live in `go-xkms/test/integration/backend/` (software,
 symmetric, TPM2) and in per-backend folders under `test/integration/`
 (`pkcs11`, `awskms`, `gcpkms`, `azurekv`, `vault`, `tpm2`).
 
@@ -566,7 +566,7 @@ if _, err := xkms.GenerateKey(ctx, attrs); err != nil {
 }
 ```
 
-The sentinels are in `pkg/xkms/errors.go:31`, `:222` and `:367`.
+The sentinels are in `go-xkms/pkg/xkms/errors.go:31`, `:222` and `:367`.
 
 ## Server Bootstrap
 
@@ -584,9 +584,9 @@ xkey cert request --server https://kms.example.com:8443 --cn "alice@example.com"
 
 `auth register` takes `--server`, `--email` (both required), `--spki-pin`,
 `--tls-ca`, `--setup-token` and `--display-name`
-(`xkey/cmd/xkey/cmd/auth.go:518-523`). `cert request` takes `--server` and
+(`cmd/xkey/cmd/auth.go:518-523`). `cert request` takes `--server` and
 `--cn` (required), `--slot`, `--organization`, `--spki-pin`, `--profile` and
-`--validity-days` (`xkey/cmd/xkey/cmd/cert.go:195-205`).
+`--validity-days` (`cmd/xkey/cmd/cert.go:195-205`).
 
 The barrier, including Shamir quorums, belongs to go-qrdb; the server unseals
 it through its configured seal strategy. See the

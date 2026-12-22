@@ -5,7 +5,7 @@
 ## Boundary with `virtual-authenticator`
 
 This folder and [`../virtual-authenticator/`](../virtual-authenticator/architecture.md)
-both touch `pkg/fido2/authenticator`, and the split is deliberate rather than an
+both touch `go-xkms/pkg/fido2/authenticator`, and the split is deliberate rather than an
 oversight:
 
 - **`virtual-authenticator`** owns the CTAP2 authenticator as a product
@@ -13,8 +13,8 @@ oversight:
   it, and the top-level trust model. Read it first.
 - **`fido2`** (this folder) owns two things `virtual-authenticator` does not:
   the **process that hosts** the authenticator — the CLI daemon
-  (`xkey/cmd/xkey/cmd/fido2.go`'s `fido2Device`) and the GUI's parallel host
-  (`xkey/pkg/gui/services`) — and the **protocol-level depth** beneath the
+  (`cmd/xkey/cmd/fido2.go`'s `fido2Device`) and the GUI's parallel host
+  (`pkg/gui/services`) — and the **protocol-level depth** beneath the
   authenticator's CLI surface: the PIN protocol wire format, the hmac-secret
   extension protocol, credential-management enforcement, and the Security
   Officer / tamper-lock security analysis. That depth used to live in this
@@ -36,14 +36,14 @@ different lifecycles for the same engine.
 
 ## Shape chosen: one authenticator engine, two hosts
 
-`pkg/fido2/authenticator.Authenticator` (documented in
+`go-xkms/pkg/fido2/authenticator.Authenticator` (documented in
 [`virtual-authenticator/engineering.md`](../virtual-authenticator/engineering.md))
 is constructed once and driven by whichever process is running it:
 
 | Host | Where | Front end |
 |---|---|---|
-| CLI daemon | `fido2Device` in `xkey/cmd/xkey/cmd/fido2.go:634` | `pkg/fido2/uhid.Device` + `authenticator.CTAPHIDHandler`, or the CDP bridge under `--cdp` |
-| GUI | `pkg/gui/services.FIDO2DeviceService` | `pkg/fido2/virtualdevice.NativeVirtualDevice`, which wraps the same UHID + CTAPHID pieces for the Wails app |
+| CLI daemon | `fido2Device` in `cmd/xkey/cmd/fido2.go:634` | `go-xkms/pkg/fido2/uhid.Device` + `authenticator.CTAPHIDHandler`, or the CDP bridge under `--cdp` |
+| GUI | `pkg/gui/services.FIDO2DeviceService` | `go-xkms/pkg/fido2/virtualdevice.NativeVirtualDevice`, which wraps the same UHID + CTAPHID pieces for the Wails app |
 
 Both hosts hold the same kind of moving parts — a UHID device, a presence
 handler, a notifier — but they are two independent Go processes with two
@@ -68,14 +68,14 @@ simpler than inventing a third process to own it.
 
 | Piece | Package | Role |
 |---|---|---|
-| CLI daemon composition | `xkey/cmd/xkey/cmd/fido2.go` (`fido2Device`) | Owns the UHID device, IPC server, keyboard, password store, notifier and CDP bridge for one foreground process |
-| IPC transport | `xkey/pkg/ipc` | Unix socket serving `touch`, `unlock`, `status`, `autofill`, `pkcs11`, `pairing`, `state` messages; this folder covers the FIDO2-relevant subset |
-| Notifications | `xkey/pkg/notify` | Tells a human a touch is pending: D-Bus, a custom command, a log line, or the GUI's own event bus |
-| Virtual keyboard | `xkey/pkg/keyboard` | Types a stored password into whatever has focus, on `xkey touch --password` |
-| GUI device host | `xkey/pkg/gui/services` (`FIDO2DeviceService`, `FIDO2Service`) | Runs the authenticator inside the Wails app; manages credentials and RP policy for the GUI |
-| GUI UHID bridge | `pkg/fido2/virtualdevice` | `NativeVirtualDevice`: the GUI's equivalent of the daemon's `uhidDevice` + `hidHandler` pair |
-| CTAP2 authenticator | `pkg/fido2/authenticator`, `pkg/fido2/uhid` | Owned by [`virtual-authenticator`](../virtual-authenticator/architecture.md) |
-| Attestation identity provisioning | `xkey/cmd/xkey/cmd/fido2_provision_attestation.go` | CLI verb that turns on real attestation; talks to the xkms enterprise CA over `sdk/go/transport` |
+| CLI daemon composition | `cmd/xkey/cmd/fido2.go` (`fido2Device`) | Owns the UHID device, IPC server, keyboard, password store, notifier and CDP bridge for one foreground process |
+| IPC transport | `pkg/ipc` | Unix socket serving `touch`, `unlock`, `status`, `autofill`, `pkcs11`, `pairing`, `state` messages; this folder covers the FIDO2-relevant subset |
+| Notifications | `pkg/notify` | Tells a human a touch is pending: D-Bus, a custom command, a log line, or the GUI's own event bus |
+| Virtual keyboard | `pkg/keyboard` | Types a stored password into whatever has focus, on `xkey touch --password` |
+| GUI device host | `pkg/gui/services` (`FIDO2DeviceService`, `FIDO2Service`) | Runs the authenticator inside the Wails app; manages credentials and RP policy for the GUI |
+| GUI UHID bridge | `go-xkms/pkg/fido2/virtualdevice` | `NativeVirtualDevice`: the GUI's equivalent of the daemon's `uhidDevice` + `hidHandler` pair |
+| CTAP2 authenticator | `go-xkms/pkg/fido2/authenticator`, `go-xkms/pkg/fido2/uhid` | Owned by [`virtual-authenticator`](../virtual-authenticator/architecture.md) |
+| Attestation identity provisioning | `cmd/xkey/cmd/fido2_provision_attestation.go` | CLI verb that turns on real attestation; talks to the xkms enterprise CA over `sdk/go/transport` |
 
 ## Data flow
 

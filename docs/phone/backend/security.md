@@ -104,7 +104,7 @@ The attestation extension indicates the actual security level:
 The phone backend accepts software attestations unless
 `backends.phone` attestation sets `min_security_level` to `tee` or
 `strongbox`; an empty or unrecognised value maps to software
-(`mapMinSecurityLevel`, `pkg/backend/phone/android/verifier.go:119`).
+(`mapMinSecurityLevel`, `go-xkms/pkg/backend/phone/android/verifier.go:119`).
 
 ## Noise Protocol Security
 
@@ -136,7 +136,7 @@ Properties:
 
 - First pairing derives a short authentication string (SAS) from the Noise
   handshake's channel binding and prints it on the desktop
-  (`ShortAuthString`, `xkey/pkg/pairing/sas.go`). It is informational today: the
+  (`ShortAuthString`, `pkg/pairing/sas.go`). It is informational today: the
   Android app does not yet display the matching code, so nothing currently
   blocks pairing on the operator confirming a match. Once the app shows it,
   comparing the two is what catches an active MITM that substituted its own
@@ -151,7 +151,7 @@ Properties:
 Keys generated with `biometricRequired` need biometric authentication on the
 phone for key operations (sign, decrypt, ECDH); the flag and
 `authDurationSeconds` are per-key (`LocalGenerateKeyParams`,
-`pkg/pairingproto/protocol_local.go:53`) and can be changed with
+`go-xkms/pkg/pairingproto/protocol_local.go:53`) and can be changed with
 `local.setKeyPolicy`.
 
 ### Authentication Duration
@@ -181,8 +181,8 @@ phone for key operations (sign, decrypt, ECDH); the flag and
 ### Stage 2: Android Open Accessory
 
 xkey's own USB transport uses Android Open Accessory mode instead of ADB, so
-USB debugging is not needed (`pkg/pairingproto/aoa.go`,
-`pkg/pairingproto/usb_transport.go`). The xkmsd phone backend itself still
+USB debugging is not needed (`go-xkms/pkg/pairingproto/aoa.go`,
+`go-xkms/pkg/pairingproto/usb_transport.go`). The xkmsd phone backend itself still
 reaches a USB phone over `tcp` through ADB forwarding.
 
 ## Best Practices

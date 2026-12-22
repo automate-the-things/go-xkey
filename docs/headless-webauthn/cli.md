@@ -2,7 +2,7 @@
 
 > **Status: NORMATIVE** · Feature: `headless-webauthn` · Module: `go-xkey` · Last verified: 2026-09-25
 
-Binary: `xkey`, group `auth` (`xkey/cmd/xkey/cmd/auth.go`). Needs a running
+Binary: `xkey`, group `auth` (`cmd/xkey/cmd/auth.go`). Needs a running
 `xkey fido2` daemon to hold the credential — see
 [`../virtual-authenticator/cli.md`](../virtual-authenticator/cli.md).
 
@@ -62,14 +62,14 @@ this applies to a default install.** An authenticator with no PIN configured
 needs none, and both verbs work unchanged without these flags.
 
 There is no `--pin` value flag on `xkey auth register`/`xkey auth login`
-(go-xkms#272 removed it, `xkey/cmd/xkey/cmd/pin_input.go:170-174,181`): a
+(go-xkms#272 removed it, `cmd/xkey/cmd/pin_input.go:170-174,181`): a
 value on the command line is visible to every other process on the host via
 `ps`. Unrelated to the authenticator's PIN is `--spki-pin`, the server's
 public-key pin — the two are easy to confuse on `auth register`, where both
 appear.
 
 The PIN is resolved by `resolvePINInput`
-(`xkey/cmd/xkey/cmd/pin_input.go:159-161,181`), the same resolver and the
+(`cmd/xkey/cmd/pin_input.go:159-161,181`), the same resolver and the
 same precedence order `xkey unlock` uses:
 
 | Source | Precedence | Notes |

@@ -4,7 +4,7 @@
 > Scope: a flag-level summary of `xkmsctl frost`; the normative reference is [`docs/frost-threshold-signing/cli.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/frost-threshold-signing/cli.md).
 
 > **Scope:** this page documents the go-xkms **server** CLI `xkmsctl frost`
-> (source: `cmd/xkmsctl/`), **not** the `xkey` desktop CLI. It lives under
+> (source: `go-xkms/cmd/xkmsctl/`), **not** the `xkey` desktop CLI. It lives under
 > `xkey/docs/` for historical reasons.
 > There is no `xkey` equivalent. For the xkey command tree see
 > [the xkey CLI reference](README.md).
@@ -36,7 +36,7 @@ go build -tags frost ./cmd/xkmsctl  # direct build
 
 ## Supported Algorithms
 
-From `xkmsctl frost --help` (`cmd/xkmsctl/frost.go:137`):
+From `xkmsctl frost --help` (`go-xkms/cmd/xkmsctl/frost.go:137`):
 
 | Algorithm | Note |
 |-----------|------|
@@ -149,7 +149,7 @@ xkmsctl frost delete <key-id> [--force]
 
 Generates nonces and commitments. The commitment goes to `--output`; the
 secret nonces go to the same path with a `.nonces` suffix
-(`cmd/xkmsctl/frost.go:870`). Never share or reuse the `.nonces` file.
+(`go-xkms/cmd/xkmsctl/frost.go:870`). Never share or reuse the `.nonces` file.
 
 | Flag | Description |
 |------|-------------|

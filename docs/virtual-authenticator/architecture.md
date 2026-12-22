@@ -18,8 +18,8 @@ which *drives* an authenticator. Here xkey *is* one.
 
 ## Shape chosen: a CTAP2 implementation behind a UHID device
 
-`pkg/fido2/uhid` creates a Linux UHID device — the kernel then presents it to
-userspace as an ordinary USB HID authenticator. `pkg/fido2/authenticator`
+`go-xkms/pkg/fido2/uhid` creates a Linux UHID device — the kernel then presents it to
+userspace as an ordinary USB HID authenticator. `go-xkms/pkg/fido2/authenticator`
 implements the CTAP2 side of that wire:
 
 | CTAP2 command | File |
@@ -54,13 +54,13 @@ Rejected alternatives:
 
 | Piece | Package |
 |---|---|
-| UHID device (Linux) | `pkg/fido2/uhid` (`uhid_linux.go`, `uhid_stub.go` elsewhere) |
-| CTAP2 authenticator | `pkg/fido2/authenticator` |
-| HID framing adapter | `pkg/fido2/authenticator/hid_adapter.go` |
-| Key material backends | `pkg/fido2/authenticator/keybackend`, `key_manager.go`, `key_wrapper.go` |
+| UHID device (Linux) | `go-xkms/pkg/fido2/uhid` (`uhid_linux.go`, `uhid_stub.go` elsewhere) |
+| CTAP2 authenticator | `go-xkms/pkg/fido2/authenticator` |
+| HID framing adapter | `go-xkms/pkg/fido2/authenticator/hid_adapter.go` |
+| Key material backends | `go-xkms/pkg/fido2/authenticator/keybackend`, `key_manager.go`, `key_wrapper.go` |
 | Credential and RP-policy stores | `dao_credential_store.go`, `dao_rp_policy_store.go` |
-| Chrome DevTools bridge | `xkey/pkg/cdp` |
-| Notification / user presence | `xkey/pkg/notify` |
+| Chrome DevTools bridge | `pkg/cdp` |
+| Notification / user presence | `pkg/notify` |
 | Reusable crypto and vault primitives | `go-xkms/pkg/*`, consumed via `go-xkms/sdk/go` |
 
 Capability row: **"Virtual FIDO2/CTAP2 authenticator (Linux UHID USB HID
@@ -98,7 +98,7 @@ bridge, for driving browser tests without a real device on the bus.
   where it lives.** The authenticator refuses to construct without one; the
   daemon installs a socket handler answered by a dialog or `xkey touch`, or a
   terminal handler under `--interactive`. Programmatic devices
-  (`pkg/fido2/virtualdevice`, the CDP bridge) name an auto-grant handler at
+  (`go-xkms/pkg/fido2/virtualdevice`, the CDP bridge) name an auto-grant handler at
   their own construction site, so the decision to drop the human is visible
   in the code that made it, never a default.
 - **User verification is never asserted, only performed.** The UV flag is set

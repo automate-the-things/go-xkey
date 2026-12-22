@@ -22,9 +22,9 @@ xkey reaches a paired phone over three transports. All carry the same Noise XX e
 
 | Transport | Code | Build tag |
 |-----------|------|-----------|
-| BLE GATT | `xkey/pkg/phone/ble_transport.go`, `ble_peripheral.go` | `ble` |
-| USB (Android Open Accessory) | `pkg/pairingproto/usb_transport.go`, `aoa.go` | `usb` |
-| TCP | `xkey/pkg/phone/tcp_server.go` | none |
+| BLE GATT | `pkg/phone/ble_transport.go`, `ble_peripheral.go` | `ble` |
+| USB (Android Open Accessory) | `go-xkms/pkg/pairingproto/usb_transport.go`, `aoa.go` | `usb` |
+| TCP | `pkg/phone/tcp_server.go` | none |
 
 Without the tag, the BLE and USB files are replaced by stubs
 (`ble_transport_stub.go`, `usb_transport_stub.go`).
@@ -35,7 +35,7 @@ Without the tag, the BLE and USB files are replaced by stubs
 
 ### GATT Service
 
-UUIDs from `xkey/pkg/phone/phone.go:53-63`:
+UUIDs from `pkg/phone/phone.go:53-63`:
 
 ```
 xkey Service
@@ -57,7 +57,7 @@ UUID: f1d0f1d0-f1d0-f1d0-f1d0-f1d0f1d0f1d0
 ### Fragmentation
 
 Messages larger than the BLE MTU are fragmented before transmission and
-reassembled on the receiver side (`pkg/pairingproto/fragmentation.go`).
+reassembled on the receiver side (`go-xkms/pkg/pairingproto/fragmentation.go`).
 
 **Fragment header (7 bytes, `FragmentHeaderSize`):**
 
@@ -78,7 +78,7 @@ reassembled on the receiver side (`pkg/pairingproto/fragmentation.go`).
 | Length | 2 bytes | Payload length in this fragment (big-endian) |
 
 **Default MTU:** 247 bytes (`DefaultMTU`, `phone.go:66`)
-**Minimum MTU:** 23 bytes (`MinMTU`, `pkg/pairingproto/constants.go:19`)
+**Minimum MTU:** 23 bytes (`MinMTU`, `go-xkms/pkg/pairingproto/constants.go:19`)
 
 **Reassembly** (`Reassembler.AddFragment`, `fragmentation.go:210`):
 
@@ -118,7 +118,7 @@ The Noise XX handshake runs again on every reconnection, with new ephemeral keys
 
 Built with the `usb` tag. The laptop switches the phone into accessory mode
 and talks to it over USB bulk endpoints, with no ADB or debug mode. Accessory
-devices are matched by Google's AOA IDs (`pkg/pairingproto/aoa.go:30-36`):
+devices are matched by Google's AOA IDs (`go-xkms/pkg/pairingproto/aoa.go:30-36`):
 vendor `0x18D1`, product `0x2D00` (accessory) or `0x2D01` (accessory + ADB).
 
 Each message is framed with a 2-byte big-endian length prefix
@@ -132,9 +132,9 @@ See [usb/architecture.md](../usb/architecture.md).
 ## TCP Transport
 
 `xkey device relay` serves a paired phone's session over TCP instead of BLE
-(`xkey/cmd/xkey/cmd/device_relay.go:44-45`). It listens on `--listen`, else
+(`cmd/xkey/cmd/device_relay.go:44-45`). It listens on `--listen`, else
 `phone.relay_listen_address`, else `127.0.0.1:8444`
-(`DefaultTCPListenAddr`, `xkey/pkg/phone/tcp_server.go:69`). Each accepted
+(`DefaultTCPListenAddr`, `pkg/phone/tcp_server.go:69`). Each accepted
 connection performs a Noise XX handshake and then serves JSON-RPC requests
 (`TCPPairingServer`, `tcp_server.go:165`).
 
@@ -146,7 +146,7 @@ cable) is phone-side and not verified here.
 The TCP transport is off by default. `pairing.NewTCPTransport` and
 `phone.NewTCPPairingServer` refuse with `*pairing.TCPTransportDisabledError`
 (`errors.Is(err, pairing.ErrTCPTransportDisabled)`) before any dial or bind
-unless their config sets `TCPEnabled` (`xkey/pkg/pairing/tcp_optin.go`). A nil
+unless their config sets `TCPEnabled` (`pkg/pairing/tcp_optin.go`). A nil
 config is refused too. `xkey device relay` and `cmd/e2eprobe` set it only when
 one of these is given:
 
@@ -191,14 +191,14 @@ The same Noise static key pair is used on every transport. Pairing over one tran
 
 | Constant | Value | Source |
 |----------|-------|--------|
-| `ScanTimeout` | 30s | `xkey/pkg/phone/phone.go:69` |
+| `ScanTimeout` | 30s | `pkg/phone/phone.go:69` |
 | `ConnectTimeout` | 10s | `phone.go:72` |
 | `OperationTimeout` (includes biometric wait) | 60s | `phone.go:75` |
 | `DefaultUSBOperationTimeout` | 60s | `usb_transport.go:38` |
 | `DefaultHandshakeTimeout` (TCP) | 30s | `tcp_server.go:74` |
 | `DefaultRequestTimeout` (TCP) | 30s | `tcp_server.go:80` |
 | `DefaultIdleTimeout` (TCP) | 5m | `tcp_server.go:77` |
-| `DefaultLiveAttestTimeout` | 120s | `xkey/pkg/phone/errors.go:33` |
+| `DefaultLiveAttestTimeout` | 120s | `pkg/phone/errors.go:33` |
 
 Biometric operations share the same timeout regardless of transport, since the bottleneck is user interaction on the phone.
 

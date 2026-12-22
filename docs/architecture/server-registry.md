@@ -5,11 +5,11 @@
 
 Tracks registered xkms server connections and the pin each one is trusted by.
 
-**Package:** `xkey/pkg/serverregistry/`
+**Package:** `pkg/serverregistry/`
 
 ## Overview
 
-When `xkey auth` registers an xkms server, the entry records its URL, protocol, and `CAFingerprint`. Later `xkey auth` commands pass that fingerprint as the SPKI pin of the client connection (`xkey/cmd/xkey/cmd/auth_session.go:136`, `auth_piv.go:177`), so a registered server is reached without manual certificate management.
+When `xkey auth` registers an xkms server, the entry records its URL, protocol, and `CAFingerprint`. Later `xkey auth` commands pass that fingerprint as the SPKI pin of the client connection (`cmd/xkey/cmd/auth_session.go:136`, `auth_piv.go:177`), so a registered server is reached without manual certificate management.
 
 ```
 Request URL -> ServerRegistry.Lookup(url) -> CAFingerprint -> SPKI pin -> TLS config
@@ -49,7 +49,7 @@ Request URL -> ServerRegistry.Lookup(url) -> CAFingerprint -> SPKI pin -> TLS co
 
 ## Configuration
 
-`BackendServerRegistry` requires an `xkms.StorageBackend` and a key prefix (`backend_store.go:42`). When backed by a barrier, server entries are encrypted at rest. `xkey auth` uses the prefix `servers/` (`xkey/cmd/xkey/cmd/auth.go:1146`). `DAOStore` is built with `NewDAOStore(kvStore)` (`dao_store.go:40`).
+`BackendServerRegistry` requires an `xkms.StorageBackend` and a key prefix (`backend_store.go:42`). When backed by a barrier, server entries are encrypted at rest. `xkey auth` uses the prefix `servers/` (`cmd/xkey/cmd/auth.go:1146`). `DAOStore` is built with `NewDAOStore(kvStore)` (`dao_store.go:40`).
 
 ```go
 registry, err := serverregistry.NewBackendServerRegistry(barrierBackend, "servers/")
@@ -74,7 +74,7 @@ registry, err := serverregistry.NewBackendServerRegistry(barrierBackend, "server
 | `ErrServerExists` | URL already registered |
 | `ErrDAOCreation` | `NewDAOStore` could not build the DAO |
 
-Errors are declared in `xkey/pkg/serverregistry/errors.go:24-46`.
+Errors are declared in `pkg/serverregistry/errors.go:24-46`.
 
 ## Cross-References
 

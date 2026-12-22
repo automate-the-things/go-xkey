@@ -21,7 +21,7 @@ NV offsets, file layout, or PKCS#11 object attributes.
 `cmd/xkey/cmd/piv.go` defines a `PIVConfig` (backend, storage type, storage
 path, TPM device, PKCS#11 library/token/PIN/SO-PIN) that
 `createPIVStorage` turns into an `xkms.PIVCertificateStorage`
-(`sdk/go/pivcert.go`, re-exporting `pkg/pivcert`), which it then registers
+(`sdk/go/pivcert.go`, re-exporting `go-xkms/pkg/pivcert`), which it then registers
 with the SDK's process-wide PIV manager (`xkms.InitializePIV`,
 `xkms.RegisterPIVStore`). Every `piv` subcommand — `store`, `show`, `list`,
 `export`, `delete`, `status`, `csr`, `generate`, `import` — operates through

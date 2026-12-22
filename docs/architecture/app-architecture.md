@@ -40,7 +40,7 @@ The GUI services layer is the boundary between the Wails frontend and the go-xkm
 
 ## Unified Configuration
 
-CLI and GUI share one YAML file at `~/.config/xkey/xkey.yaml` (`ConfigPath`, `xkey/pkg/config/load.go:71`). GUI bootstrap state needed before the barrier opens stays in `gui.json` (`xkey/pkg/gui/config.go:287`).
+CLI and GUI share one YAML file at `~/.config/xkey/xkey.yaml` (`ConfigPath`, `pkg/config/load.go:71`). GUI bootstrap state needed before the barrier opens stays in `gui.json` (`pkg/gui/config.go:287`).
 
 ```
 ~/.config/xkey/
@@ -54,13 +54,13 @@ CLI and GUI share one YAML file at `~/.config/xkey/xkey.yaml` (`ConfigPath`, `xk
 2. `/etc/xkey/xkey.yaml` (system fallback)
 3. `DefaultConfig()` (built-in defaults)
 
-Only the first file found is read (`Load`, `xkey/pkg/config/load.go:84`). Environment variables with the `XKEY_` prefix override any loaded value (`load.go:33`, `:156`); Viper handles merging.
+Only the first file found is read (`Load`, `pkg/config/load.go:84`). Environment variables with the `XKEY_` prefix override any loaded value (`load.go:33`, `:156`); Viper handles merging.
 
 See [app-configuration.md](../configuration/app-configuration.md) for the field reference.
 
 ## Enterprise Mode Detection
 
-Enterprise mode uses state-driven inference rather than a config flag (`IsEnterpriseMode`, `xkey/pkg/config/policy_integrity.go:72`):
+Enterprise mode uses state-driven inference rather than a config flag (`IsEnterpriseMode`, `pkg/config/policy_integrity.go:72`):
 
 ```
 HMAC file exists?
@@ -110,7 +110,7 @@ SO login triggers HMAC verification. The result is cached in an atomic bool for 
 
 ### Session State
 
-`AuthService` (`xkey/pkg/gui/services/auth_service.go`) uses `sync/atomic` for lock-free state management:
+`AuthService` (`pkg/gui/services/auth_service.go`) uses `sync/atomic` for lock-free state management:
 
 - `mode` (`atomic.Value`): current `AuthMode` (locked, user, so_admin)
 - `policyVerified` (`atomic.Bool`): HMAC verified this session
@@ -139,7 +139,7 @@ HMAC-SHA256(key, canonical_json(PolicySection))
 Tag stored in xkey_policy.hmac
 ```
 
-Verification occurs on SO login. `WritePolicyHMAC` (`xkey/pkg/config/policy_integrity.go:146`) draws a fresh salt on each policy write, preventing salt reuse across policy revisions.
+Verification occurs on SO login. `WritePolicyHMAC` (`pkg/config/policy_integrity.go:146`) draws a fresh salt on each policy write, preventing salt reuse across policy revisions.
 
 See [enterprise-mode.md](../configuration/enterprise-mode.md) for full details.
 
@@ -157,7 +157,7 @@ The SO can switch to user mode for testing. Logout always returns to `locked`.
 
 ## Setup Workflows
 
-Step counts are the progress steps each apply method emits (`xkey/pkg/gui/services/setup_wizard_service.go:464`, `:1180`, `:1196`); the [setup-wizard](../setup-wizard/) feature folder is normative.
+Step counts are the progress steps each apply method emits (`pkg/gui/services/setup_wizard_service.go:464`, `:1180`, `:1196`); the [setup-wizard](../setup-wizard/) feature folder is normative.
 
 ### Personal Setup (9 steps)
 
@@ -192,9 +192,9 @@ type StartupState struct {
 
 | Package | Path | Responsibility |
 |---------|------|---------------|
-| `config` | `xkey/pkg/config/` | Unified config, policy, HMAC, migration |
-| `services` | `xkey/pkg/gui/services/` | GUI service layer (auth, setup, PIN, TPM, etc.) |
-| `events` | `xkey/pkg/gui/events/` | Frontend event system |
-| `authenticator` | `pkg/fido2/authenticator/` | CTAP2 authenticator implementation |
-| `uhid` | `pkg/fido2/uhid/` | Linux UHID virtual USB HID interface |
-| `virtualdevice` | `pkg/fido2/virtualdevice/` | Native virtual device |
+| `config` | `pkg/config/` | Unified config, policy, HMAC, migration |
+| `services` | `pkg/gui/services/` | GUI service layer (auth, setup, PIN, TPM, etc.) |
+| `events` | `pkg/gui/events/` | Frontend event system |
+| `authenticator` | `go-xkms/pkg/fido2/authenticator/` | CTAP2 authenticator implementation |
+| `uhid` | `go-xkms/pkg/fido2/uhid/` | Linux UHID virtual USB HID interface |
+| `virtualdevice` | `go-xkms/pkg/fido2/virtualdevice/` | Native virtual device |

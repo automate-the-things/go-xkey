@@ -33,7 +33,7 @@ The `KeystoreManager` is extended beyond the original ES256 FIDO2 signing to sup
 | AES-256-GCM | 256 bits | GCM | 12-byte IV, 16-byte tag |
 
 On the wire `local.generateKey` names these `AES128` and `AES256`
-(`LocalGenerateKeyParams`, `pkg/pairingproto/protocol_local.go:51`).
+(`LocalGenerateKeyParams`, `go-xkms/pkg/pairingproto/protocol_local.go:51`).
 
 ### HMAC
 
@@ -163,7 +163,7 @@ val spec = KeyGenParameterSpec.Builder(alias, PURPOSE_SIGN)
 2. Intermediate certificate
 3. Google hardware attestation root
 
-**Attestation extension OID:** `1.3.6.1.4.1.11129.2.1.17` (read on the desktop side by go-xkms `pkg/attestation/android/extension.go:647`, `VerifyKeyAttestation`, which xkey reaches through `sdk/go` as `VerifyAndroidKeyAttestation`)
+**Attestation extension OID:** `1.3.6.1.4.1.11129.2.1.17` (read on the desktop side by go-xkms `go-xkms/pkg/attestation/android/extension.go:647`, `VerifyKeyAttestation`, which xkey reaches through `sdk/go` as `VerifyAndroidKeyAttestation`)
 
 The extension contains:
 - Attestation version and security level (Software, TEE, StrongBox)

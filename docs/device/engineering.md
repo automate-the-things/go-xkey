@@ -5,7 +5,7 @@
 For the phone-pairing verbs (`pair`, `scan`, `listen`, `relay`, `attest*`,
 `*-sync`, `share*`) see [phone-hsm/engineering.md](../phone-hsm/engineering.md);
 this page covers only the client-side agent-enrollment flow, the
-devices.yaml config surface, and the `xkey/pkg/qrgen`/`xkey/pkg/qrscan`
+devices.yaml config surface, and the `pkg/qrgen`/`pkg/qrscan`
 library surface, which as of go-xkms#1306 has no CLI caller at all — see
 [architecture.md](architecture.md#qr-pairing-was-removed-from-device-relay-go-xkms1306).
 
@@ -14,7 +14,7 @@ library surface, which as of go-xkms#1306 has no CLI caller at all — see
 Types (`cmd/xkey/cmd/device.go`):
 
 - `PairedDevice = pairing.PairedDevice` — alias to the one owned type
-  (`xkey/pkg/pairing/device.go`); the CLI never defines its own pairing
+  (`pkg/pairing/device.go`); the CLI never defines its own pairing
   record.
 - `Duration = pairing.Duration` — YAML-marshalable `time.Duration` alias,
   likewise owned by `pkg/pairing`.
@@ -83,7 +83,7 @@ bind -- is documented in [phone-hsm/engineering.md](../phone-hsm/engineering.md#
 alongside `device listen`, since the two share their request handler and
 bridge wiring.
 
-## Exported surface — `xkey/pkg/qrgen`
+## Exported surface — `pkg/qrgen`
 
 Unused by any CLI verb as of go-xkms#1306 (`device relay --qr` was removed
 — see [architecture.md](architecture.md#qr-pairing-was-removed-from-device-relay-go-xkms1306)).
@@ -98,15 +98,15 @@ The package itself is unchanged and still a usable library.
   base64url round trip, with `validate()` enforced on both directions.
 - `ToURI(*PairingPayload) (string, error)` / `FromURI(string)
   (*PairingPayload, error)` — the `xkey-pair://<base64url-json>` scheme.
-- `GenerateTerminalQR` — ASCII-terminal QR rendering (`xkey/pkg/qrgen/qrgen.go`).
+- `GenerateTerminalQR` — ASCII-terminal QR rendering (`pkg/qrgen/qrgen.go`).
 - Errors: `ErrInvalidPayload`, `ErrUnsupportedVersion`, `ErrInvalidURI`,
   `ErrInvalidTransport`, `ErrInvalidNoisePub`, `ErrInvalidAddr`,
   `ErrNameTooLong`.
 
-## Exported surface — `xkey/pkg/qrscan`
+## Exported surface — `pkg/qrscan`
 
 `Scanner` with a `Mode` of `ScanModeOTP`, `ScanModePairing` or `ScanModeAny`
-(`xkey/pkg/qrscan/scanner.go`); see [engineering.md](../oath/engineering.md)
+(`pkg/qrscan/scanner.go`); see [engineering.md](../oath/engineering.md)
 for the only mode with a shipped CLI verb today (`xkey oath scan`).
 
 ## Invariants
@@ -134,12 +134,12 @@ for the only mode with a shipped CLI verb today (`xkey oath scan`).
 ## Configuration
 
 Two `device.*` settings have config-file/environment meaning and resolve
-through the real, layered config system (`xkey/pkg/config`, env prefix
+through the real, layered config system (`pkg/config`, env prefix
 `XKEY_`), the same three-tier precedence `device relay --listen` already used
 (`configuredAddress`, `cmd/xkey/cmd/listen_config.go:38`): an explicitly-set
 flag, then the unified config (environment beats the config file inside
 `xkeyconfig.Load`), then a built-in default. `xkeyconfig.DeviceConfig`
-(`xkey/pkg/config/config.go`) is the typed home for both:
+(`pkg/config/config.go`) is the typed home for both:
 
 | Setting | Flag | Config key | Env | Default | Resolver |
 |---|---|---|---|---|---|
@@ -154,7 +154,7 @@ still overrides a config file that turned the setting on
 (`TestGetTrustNewDevices_FlagBeatsConfiguration`,
 `cmd/xkey/cmd/device_config_test.go`). `xkeyconfig.Config.Validate` rejects a
 `device.scan_timeout` of zero or less, from any source, before `GetConfig()`
-can ever return it (`xkey/pkg/config/config.go`).
+can ever return it (`pkg/config/config.go`).
 
 Four other `device.*` settings are per-invocation choices with no
 config-file meaning and are read directly off the flag, with no viper
@@ -179,7 +179,7 @@ unconverted; do not assume they resolve through configuration until they
 are.
 
 `devicesConfigFileName = "devices.yaml"` is the on-disk file name, resolved
-under the xkey home directory (`xkey/pkg/xhome`); see
+under the xkey home directory (`pkg/xhome`); see
 [architecture/xhome.md](../architecture/xhome.md). It is unrelated to
 `xkeyconfig.DeviceConfig` above: `devices.yaml` holds paired-device records
 (`DevicesConfig`), not settings.
@@ -209,7 +209,7 @@ settings had no config/environment claim to make true in the first place (its
   longer mirror into the package-level `viper` singleton. Companion generic
   tests for `commandFlagBool`/`commandFlagDuration`/`commandFlagChanged` live
   in `cmd/xkey/cmd/xkmsd_client_test.go`, beside `commandFlagString`.
-- `xkey/pkg/config/config_test.go`, `load_test.go` — `DeviceConfig`'s
+- `pkg/config/config_test.go`, `load_test.go` — `DeviceConfig`'s
   defaults, `Validate` rejecting a non-positive `scan_timeout`, and that
   `XKEY_DEVICE_TRUST_NEW_DEVICES`/`XKEY_DEVICE_SCAN_TIMEOUT` win over the
   config file the same way every other leaf does.
@@ -226,6 +226,6 @@ settings had no config/environment claim to make true in the first place (its
   `device_barrier_test.go`, `device_listen_bridge_test.go`,
   `device_listen_enrollment_test.go` — `ble`-tagged; exercise the phone flow
   this folder points at [phone-hsm](../phone-hsm/) for.
-- `xkey/pkg/qrgen/payload_test.go`, `qrgen_test.go` — payload validation,
+- `pkg/qrgen/payload_test.go`, `qrgen_test.go` — payload validation,
   encode/decode, and URI round-tripping.
-- `xkey/pkg/qrscan/scanner_test.go` — scanner mode behavior.
+- `pkg/qrscan/scanner_test.go` — scanner mode behavior.

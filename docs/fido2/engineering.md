@@ -4,7 +4,7 @@
 
 This file has two halves. The first documents the exported surface this
 folder actually owns: the daemon and GUI process composition. The second is a
-protocol/security reference for `pkg/fido2/authenticator` — PIN protocol wire
+protocol/security reference for `go-xkms/pkg/fido2/authenticator` — PIN protocol wire
 behavior, hmac-secret, credential-management enforcement and the SO/tamper
 security model — kept here rather than in
 [`virtual-authenticator/engineering.md`](../virtual-authenticator/engineering.md)
@@ -14,7 +14,7 @@ same package; neither repeats the other's tables.
 
 ## Exported surface: process composition
 
-### `xkey/cmd/xkey/cmd` (CLI daemon)
+### `cmd/xkey/cmd` (CLI daemon)
 
 `fido2Device` (`fido2.go:634`) is the daemon's composition root:
 
@@ -47,7 +47,7 @@ administer the CTAP2 authenticator's SO-gated state, not the daemon process —
 they are documented in
 [`virtual-authenticator/cli.md`](../virtual-authenticator/cli.md#the-token-lifecycle--init-token-and-change-so-pin).
 
-### `xkey/pkg/ipc`
+### `pkg/ipc`
 
 The daemon's Unix socket protocol (`socket.go`, `protocol.go`, `server.go`,
 `client.go`). Message types relevant to this folder:
@@ -65,7 +65,7 @@ Typed errors: `ErrDaemonNotRunning`, `ErrConnectionFailed`,
 `ErrSocketPermission`, `ErrTimeout`, `ErrUnlockRefused`,
 `ErrUnlockNoResult`, `ErrBarrierSealed` (`errors.go`).
 
-### `xkey/pkg/notify`
+### `pkg/notify`
 
 `Notifier` (`notifier.go:51`): `NotifyTouchRequired(req *TouchRequest) error`
 and `Close() error`. Implementations: `DBusNotifier`, `CommandNotifier`,
@@ -73,14 +73,14 @@ and `Close() error`. Implementations: `DBusNotifier`, `CommandNotifier`,
 which fans out to several without one failure blocking the rest. Selected by
 `--notify` / `--notify-command` (virtual-authenticator owns the flags).
 
-### `xkey/pkg/keyboard`
+### `pkg/keyboard`
 
 `Keyboard` (`keyboard.go:79`), constructed by `New` (real `/dev/uinput`
 device) or `NewWithDevice` (an injected `DeviceWriter`, for tests). Used by
 the daemon and the GUI to type stored passwords via `xkey touch --password`
 and default-password-on-bare-touch.
 
-### `xkey/pkg/gui/services` (GUI device host)
+### `pkg/gui/services` (GUI device host)
 
 `FIDO2DeviceService` (`fido2_device_service.go:80`) runs the UHID bridge
 inside the GUI process:
@@ -105,7 +105,7 @@ GUI's FIDO2 settings screen — no UHID involvement:
 | `StartPhoneBridge`, `StopPhoneBridge`, `GetBridgeStatus`, `HandleBridgeRequest` | The phone pairing bridge — [`phone-hsm`](../phone-hsm/engineering.md) owns this, not `fido2` |
 | `StoreAuthResponse`, `GetAuthResponses`, `GetLatestToken` | Records completed WebAuthn ceremonies for the GUI's own history view |
 
-### `pkg/fido2/virtualdevice`
+### `go-xkms/pkg/fido2/virtualdevice`
 
 `NativeVirtualDevice` (`native_virtual_device.go:121`), constructed by
 `NewNativeVirtualDevice`. It is the GUI's equivalent of the CLI daemon's
@@ -143,7 +143,7 @@ wire the GUI's authenticator instance to it.
   `ErrAttestProvisionVolatileStorage` rather than provisioning something
   that cannot survive a restart.
 
-## Protocol reference: `pkg/fido2/authenticator`
+## Protocol reference: `go-xkms/pkg/fido2/authenticator`
 
 The exported Go surface (types, storage seams, key wrapping) is
 `virtual-authenticator`'s to document. What follows is wire-level and
@@ -331,7 +331,7 @@ authenticator. The refusal sentinels unwrap to the status sentinel they map to
 (`hmacSecretError`, `ext_hmac_secret.go:50`), so `errors.Is` matches both.
 
 Tests (`ext_hmac_secret_test.go`) drive the authenticator with the repository's
-own client, `pkg/fido2` (`DeriveSecret`, `PINUVAuthSession`), over an in-memory
+own client, `go-xkms/pkg/fido2` (`DeriveSecret`, `PINUVAuthSession`), over an in-memory
 CTAPHID loopback: protocols 1 and 2, with and without UV, one and two salts,
 output stability, every refusal above, and that a refusal leaves `signCount`
 unchanged.
@@ -447,7 +447,7 @@ the wrapping-key borrow before the plaintext borrow is taken.
 
 ### WebAuthn Level 2 §8.3 "tpm" attestation attests with the LAK, not the IAK (go-xkms#715)
 
-`keybackend.TPM2AttestingBackend` (`pkg/fido2/authenticator/keybackend/tpm_attestation.go`)
+`keybackend.TPM2AttestingBackend` (`go-xkms/pkg/fido2/authenticator/keybackend/tpm_attestation.go`)
 produces the "tpm" attestation statement for a TPM2-backed credential by
 certifying the credential's key with `TPM2_Certify`. The attesting key is the
 device's Local Attestation Key (LAK), not its Initial Attestation Key (IAK):
@@ -459,7 +459,7 @@ Subject to be a unique X.500 DN, while WebAuthn §8.3.1 requires the "tpm"
 format's AIK certificate Subject to be empty, and go-webauthn enforces this
 literally. The LAK is created once per device (not per credential) and
 certified by the IAK via `TPM2_Certify`
-(`pkg/tpm2.(*TPM2).CreateLAK`/`CertifyLAK`), then issued a certificate in the
+(`go-xkms/pkg/tpm2.(*TPM2).CreateLAK`/`CertifyLAK`), then issued a certificate in the
 WebAuthn §8.3.1 profile by `ca.IssueLAKCertificate`
 (see [`../../../docs/certificate-authority/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/engineering.md)
 and [`../../../docs/tpm2/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm2/engineering.md)
@@ -493,10 +493,10 @@ CTAP2 status codes returned by the authenticator itself are
   `fido2_phone_bridge_test.go`, `fido2_policy_test.go`,
   `fido2_policy_partial_test.go`, `fido2_provision_attestation_test.go`,
   `fido2_set_pin_test.go`, `fido2_status_store_test.go`, `touch_test.go`,
-  `unlock_test.go` — all in `xkey/cmd/xkey/cmd`.
+  `unlock_test.go` — all in `cmd/xkey/cmd`.
 - **GUI**: `fido2_device_service_test.go`,
   `fido2_device_service_presence_test.go`, `fido2_service_test.go`,
-  `fido2_service_enrollment_test.go` in `xkey/pkg/gui/services`.
+  `fido2_service_enrollment_test.go` in `pkg/gui/services`.
 - **Cross-module**: `go-xkms/test/integration/{webauthn-browser,logins}`
   exercise the daemon end to end; see
   [`virtual-authenticator/engineering.md`](../virtual-authenticator/engineering.md#test-strategy).

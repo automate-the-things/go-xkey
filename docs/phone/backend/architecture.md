@@ -1,13 +1,13 @@
 # Phone Backend Architecture
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Architecture background for the xkmsd phone backend (`pkg/backend/phone`); superseded by [phone-hsm/architecture.md](../../phone-hsm/architecture.md). Where they disagree, the feature folder wins. Phone-side (Android) behaviour is unverified here.
+> Architecture background for the xkmsd phone backend (`go-xkms/pkg/backend/phone`); superseded by [phone-hsm/architecture.md](../../phone-hsm/architecture.md). Where they disagree, the feature folder wins. Phone-side (Android) behaviour is unverified here.
 
 ## Overview
 
 The phone backend is an xkmsd backend that delegates all cryptographic operations to an Android phone. It implements the `types.KeyProvider` interface family, making the phone a backend alongside TPM2, PKCS#11 and software.
 
-The Android phone's hardware-backed Keystore (TEE/StrongBox) serves as the cryptographic engine, with biometric authentication gating access to key material. The backend itself holds no connection: it sends every request through a `Sender` (`pkg/backend/phone/backend.go:39`) supplied by the embedder that owns the Noise XX session with the phone.
+The Android phone's hardware-backed Keystore (TEE/StrongBox) serves as the cryptographic engine, with biometric authentication gating access to key material. The backend itself holds no connection: it sends every request through a `Sender` (`go-xkms/pkg/backend/phone/backend.go:39`) supplied by the embedder that owns the Noise XX session with the phone.
 
 ```
 +-----------------------------------------------------------------------+
@@ -72,15 +72,15 @@ pkg/backend/phone/
 
 `RotateKey` returns `ErrRotationNotSupported` (`backend.go:439`). There is no
 `local.verify` or `local.encrypt` method; the full `local.*` set is
-`localMethodNames` (`pkg/pairingproto/protocol_local.go:392`).
+`localMethodNames` (`go-xkms/pkg/pairingproto/protocol_local.go:392`).
 
 ## Transport and Noise
 
 The backend validates `transport` (`ble` or `tcp`), `device_address` and both
 static keys, but never opens a connection or reads `NoiseStaticKey`
-(`pkg/server/backend_phone.go:91`). The embedder that owns the phone link
+(`go-xkms/pkg/server/backend_phone.go:91`). The embedder that owns the phone link
 performs the Noise XX handshake and passes a `Sender` to
-`Server.RegisterPhoneBackend` (`pkg/server/backend_phone.go:58`). Nothing in
+`Server.RegisterPhoneBackend` (`go-xkms/pkg/server/backend_phone.go:58`). Nothing in
 this repository calls it, so a stock xkmsd never registers the backend.
 
 The transports and their framing are documented in
@@ -149,8 +149,8 @@ xkmsd                Phone Backend           Phone (Android Keystore)
 
 `local.*` requests flow from the laptop to the phone through this backend.
 `remote.*` requests flow the other way — the phone using laptop keys — and are
-served by the xkey bridge (`xkey/pkg/pairing/bridge.go`), not by this package.
-The `remote.*` set is in `pkg/pairingproto/protocol_remote.go:20-32`; see
+served by the xkey bridge (`pkg/pairing/bridge.go`), not by this package.
+The `remote.*` set is in `go-xkms/pkg/pairingproto/protocol_remote.go:20-32`; see
 [../bidirectional.md](../bidirectional.md).
 
 ## Error Handling

@@ -5,7 +5,7 @@
 
 Platform-aware browser launcher for xkey. Used by OIDC login flows and any feature that needs to open a URL in the user's browser.
 
-**Package:** `xkey/pkg/gui/services/browser_service.go`
+**Package:** `pkg/gui/services/browser_service.go`
 
 ## Overview
 
@@ -93,7 +93,7 @@ own list):
 
 ## Errors
 
-Declared in `xkey/pkg/gui/services/browser_errors.go`:
+Declared in `pkg/gui/services/browser_errors.go`:
 
 | Error | Description |
 |-------|-------------|

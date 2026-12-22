@@ -12,7 +12,7 @@
    xkey extension install firefox
    ```
 
-2. Load the extension itself (from `xkey/extension/dist/` for a development
+2. Load the extension itself (from `extension/dist/` for a development
    build, or your browser's extension store for a packaged release).
 
 3. Turn on local app access, which is off by default: **Settings → Browser →

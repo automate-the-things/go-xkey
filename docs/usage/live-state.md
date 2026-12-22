@@ -17,7 +17,7 @@ answer, so they name their source in every invocation.
 
 A live-state command prefers the daemon, falls back to the on-disk data
 directory when no daemon is running, and **labels which answered**
-(`Source: %s`, `xkey/cmd/xkey/cmd/state_source.go:136`):
+(`Source: %s`, `cmd/xkey/cmd/state_source.go:136`):
 
 ```
 $ xkey barrier status
@@ -55,8 +55,8 @@ information in the `source`, `source_location` and `source_reason` fields
 
 | Flag | Meaning |
 |---|---|
-| `--socket` | Global flag (`xkey/cmd/xkey/cmd/root.go:242`): the daemon's IPC socket. Defaults to `ipc.DefaultSocketPath` (`xkey/pkg/ipc/socket.go:57`): `XKEY_IPC_SOCKET`, else the `XKEY_HOME` instance socket, else `<runtime dir>/xkey/xkey.sock`, where the runtime dir is `$XDG_RUNTIME_DIR`, `$TMPDIR` on macOS, or `~/.xkey/run`. It never falls back to `/tmp`. |
-| `--source` | Added to each live-state command (`state_source.go:246`). `auto` (default: daemon, then disk), `daemon` (fail if the daemon cannot answer), `disk` (read the data directory, ignoring any daemon). `xkey password status` also accepts `xkmsd` (`xkey/cmd/xkey/cmd/password.go:1127`). |
+| `--socket` | Global flag (`cmd/xkey/cmd/root.go:242`): the daemon's IPC socket. Defaults to `ipc.DefaultSocketPath` (`pkg/ipc/socket.go:57`): `XKEY_IPC_SOCKET`, else the `XKEY_HOME` instance socket, else `<runtime dir>/xkey/xkey.sock`, where the runtime dir is `$XDG_RUNTIME_DIR`, `$TMPDIR` on macOS, or `~/.xkey/run`. It never falls back to `/tmp`. |
+| `--source` | Added to each live-state command (`state_source.go:246`). `auto` (default: daemon, then disk), `daemon` (fail if the daemon cannot answer), `disk` (read the data directory, ignoring any daemon). `xkey password status` also accepts `xkmsd` (`cmd/xkey/cmd/password.go:1127`). |
 
 `--source daemon` never falls back. An operator who asked the daemon and got
 the data directory's answer instead is exactly the failure this design
@@ -95,7 +95,7 @@ running as that user. The live-state verbs are therefore *descriptive only*:
   credential-exfiltration path.
 - `password list` over IPC returns metadata — name, title, username, URL,
   folder, timestamps — and never a password value. The wire type
-  (`ipc.PasswordEntryInfo`, `xkey/pkg/ipc/state_types.go:93`) has no field
+  (`ipc.PasswordEntryInfo`, `pkg/ipc/state_types.go:93`) has no field
   that could carry one.
 - `xkey password list --show-passwords` therefore requires `--source disk`
   (`password.go:1122`), which reads the store directly and needs the barrier.

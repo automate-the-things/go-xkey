@@ -82,17 +82,17 @@ Rejected alternatives:
 
 | Piece | Where |
 |---|---|
-| Presence handlers (terminal, auto-grant) | `pkg/fido2/authenticator` (`user_presence*.go`) |
-| Presence handler (IPC socket) | `xkey/pkg/presence` (`socket.go`) |
-| UP/UV flag decisions | `pkg/fido2/authenticator` (`cmd_makecredential.go`, `cmd_getassertion.go`) |
-| Programmatic device (explicit auto-grant) | `pkg/fido2/virtualdevice` |
-| Notification routing | `xkey/pkg/notify` |
-| PIN input (`--pin-stdin`, `XKEY_PIN`) | `xkey/cmd/xkey/cmd/pin_input.go` |
-| Unlock-attempt budget | `xkey/pkg/gui/services/app_lock_attempts.go` |
-| PIN/touch IPC | `xkey/pkg/ipc`, `xkey/cmd/xkey/cmd/{unlock,touch}.go` |
-| Chrome DevTools bridge | `xkey/pkg/cdp` |
-| Synthetic keyboard input | `xkey/pkg/keyboard` |
-| Agent lifecycle | `xkey/pkg/agent`, `xkey/cmd/xkey/cmd/agent*.go` |
+| Presence handlers (terminal, auto-grant) | `go-xkms/pkg/fido2/authenticator` (`user_presence*.go`) |
+| Presence handler (IPC socket) | `pkg/presence` (`socket.go`) |
+| UP/UV flag decisions | `go-xkms/pkg/fido2/authenticator` (`cmd_makecredential.go`, `cmd_getassertion.go`) |
+| Programmatic device (explicit auto-grant) | `go-xkms/pkg/fido2/virtualdevice` |
+| Notification routing | `pkg/notify` |
+| PIN input (`--pin-stdin`, `XKEY_PIN`) | `cmd/xkey/cmd/pin_input.go` |
+| Unlock-attempt budget | `pkg/gui/services/app_lock_attempts.go` |
+| PIN/touch IPC | `pkg/ipc`, `cmd/xkey/cmd/{unlock,touch}.go` |
+| Chrome DevTools bridge | `pkg/cdp` |
+| Synthetic keyboard input | `pkg/keyboard` |
+| Agent lifecycle | `pkg/agent`, `cmd/xkey/cmd/agent*.go` |
 | SDK integration | `go-xkms/sdk/go` `XKEY_IPC_SOCKET` (`sdk/go/options.go`) |
 
 Capability row: **"PIN/touch automation for agents and CI"** under the xkey
@@ -116,11 +116,11 @@ agent / CI                      xkey fido2 (--require-touch=false --notify none)
 ```
 
 `xkey touch` answers the daemon's pending presence request — optionally typing
-a named password through `xkey/pkg/keyboard`, which is what makes the vault
+a named password through `pkg/keyboard`, which is what makes the vault
 usable from a non-browser context. `xkey unlock` is for an xkey instance that
 owns an app lock (the GUI or headless app); `xkey fido2` owns none and says so.
 
-A programmatic device — `pkg/fido2/virtualdevice`, or the Chrome virtual
+A programmatic device — `go-xkms/pkg/fido2/virtualdevice`, or the Chrome virtual
 authenticator behind `--cdp` — has no daemon and no socket. It states
 auto-grant at construction and drives ceremonies in-process.
 
@@ -139,7 +139,7 @@ auto-grant at construction and drives ceremonies in-process.
   control, and both ends enforce them: the server refuses a directory that is
   a symlink, someone else's, or wider than `0700`, and the client additionally
   refuses a listener whose kernel-reported uid is not the user's, root's, or
-  the `sudo` user's (`xkey/pkg/ipc/socketdir.go:51`, `xkey/pkg/ipc/peercred.go:26`;
+  the `sudo` user's (`pkg/ipc/socketdir.go:51`, `pkg/ipc/peercred.go:26`;
   #1117). There is no shared `/tmp` fallback path.
 - **There is no PIN value flag to put a PIN in the process list.** It existed
   through v0.9.x and was removed (go-xkms#272): `--pin-stdin` is the only

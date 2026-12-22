@@ -14,7 +14,7 @@ After completion (or skip), the wizard sets `setup_complete` to `true` and never
 
 ## Flows
 
-The frontend wizard store (`xkey/frontend/src/lib/stores/wizard.ts:11`) has
+The frontend wizard store (`frontend/src/lib/stores/wizard.ts:11`) has
 two flows, with step bounds set by `wizardMaxStep` (`wizard.ts:89`):
 
 | Flow | Steps |
@@ -23,7 +23,7 @@ two flows, with step bounds set by `wizardMaxStep` (`wizard.ts:89`):
 | `user_onboarding` | 3 |
 
 The backend reports apply progress over 9 steps (`setupTotalSteps`,
-`xkey/pkg/gui/services/setup_wizard_service.go:465`). The step-by-step
+`pkg/gui/services/setup_wizard_service.go:465`). The step-by-step
 content of each flow, including PINs, the barrier, sealing and enterprise
 policy, is described in the
 [Setup Wizard feature folder](../setup-wizard/architecture.md).
@@ -52,7 +52,7 @@ when `cryptsetup` is available.
 
 ### Backend
 
-**SetupWizardService** (`xkey/pkg/gui/services/setup_wizard_service.go`) is the Go backend orchestrator. Its dependencies are injected with setters during the Wails startup lifecycle (`SetContext`, `SetStorageService`, `SetTPMService`, `SetPINService`, `SetSealService`, `SetBarrierService`, `SetStaticPasswordService`, `SetAdminService`, `SetTPMStatusFunc`, `SetConfigFunc`, `SetConfigSaveFunc`, `SetEventEmitter`, and others).
+**SetupWizardService** (`pkg/gui/services/setup_wizard_service.go`) is the Go backend orchestrator. Its dependencies are injected with setters during the Wails startup lifecycle (`SetContext`, `SetStorageService`, `SetTPMService`, `SetPINService`, `SetSealService`, `SetBarrierService`, `SetStaticPasswordService`, `SetAdminService`, `SetTPMStatusFunc`, `SetConfigFunc`, `SetConfigSaveFunc`, `SetEventEmitter`, and others).
 
 Key methods:
 
@@ -70,12 +70,12 @@ For the backend execution flow (including TPM provisioning, Platform SRK initial
 
 ### Frontend
 
-- **SetupWizard.svelte** (`xkey/frontend/src/views/SetupWizard.svelte`) -- full-screen overlay component rendered when setup is incomplete
-- **Wizard store** (`xkey/frontend/src/lib/stores/wizard.ts`) -- Svelte writable store managing `WizardState` with flow, step navigation, choices, and result tracking
+- **SetupWizard.svelte** (`frontend/src/views/SetupWizard.svelte`) -- full-screen overlay component rendered when setup is incomplete
+- **Wizard store** (`frontend/src/lib/stores/wizard.ts`) -- Svelte writable store managing `WizardState` with flow, step navigation, choices, and result tracking
 
 ### Events
 
-Defined in `xkey/pkg/gui/events/events.go:94-96`:
+Defined in `pkg/gui/events/events.go:94-96`:
 
 | Event | Payload | Trigger |
 |-------|---------|---------|

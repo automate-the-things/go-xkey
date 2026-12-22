@@ -3,7 +3,7 @@
 > **Status: REFERENCE** · Last verified: 2026-10-13
 > Superseded background for the [phone](architecture.md) and [phone-hsm](../phone-hsm/architecture.md) feature folders; where they disagree, the feature folders win.
 
-The xkey binary communicates with an Android phone over BLE, USB or TCP for cryptographic operations (`xkey/pkg/phone/ble_transport.go`, `usb_transport.go`, `tcp_server.go`). The phone can serve as a FIDO2 key backend, a general-purpose HSM, or a bidirectional key-sharing peer where each device uses the other's key backends.
+The xkey binary communicates with an Android phone over BLE, USB or TCP for cryptographic operations (`pkg/phone/ble_transport.go`, `usb_transport.go`, `tcp_server.go`). The phone can serve as a FIDO2 key backend, a general-purpose HSM, or a bidirectional key-sharing peer where each device uses the other's key backends.
 
 ## Documentation
 
@@ -37,7 +37,7 @@ The xkey binary communicates with an Android phone over BLE, USB or TCP for cryp
                                         +------------------+
 ```
 
-The protocol is bidirectional. The laptop sends `local.*` methods to operate on phone keys (`pkg/pairingproto/protocol_local.go:28`), and the phone sends `remote.*` methods to operate on laptop xkmsd backends (`pkg/pairingproto/protocol_remote.go:20`). Both directions share the same Noise XX encrypted channel.
+The protocol is bidirectional. The laptop sends `local.*` methods to operate on phone keys (`go-xkms/pkg/pairingproto/protocol_local.go:28`), and the phone sends `remote.*` methods to operate on laptop xkmsd backends (`go-xkms/pkg/pairingproto/protocol_remote.go:20`). Both directions share the same Noise XX encrypted channel.
 
 ## Capabilities
 
@@ -51,7 +51,7 @@ The protocol is bidirectional. The laptop sends `local.*` methods to operate on 
 
 ## Quick Start
 
-Phone verbs live in the `xkey device` group (`xkey/cmd/xkey/cmd/device*.go`);
+Phone verbs live in the `xkey device` group (`cmd/xkey/cmd/device*.go`);
 the full reference is [phone-hsm/cli.md](../phone-hsm/cli.md).
 
 ```bash
@@ -72,7 +72,7 @@ xkey device list
 ## Configuration
 
 The `phone:` section of the xkey config file maps to `PhoneConfig`
-(`xkey/pkg/config/config.go:121`):
+(`pkg/config/config.go:121`):
 
 ```yaml
 phone:

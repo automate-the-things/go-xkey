@@ -1,9 +1,9 @@
 # xKey Unified Configuration
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> The `xkey.yaml` schema, defaults and loader, from `xkey/pkg/config`; cross-cutting, no feature folder.
+> The `xkey.yaml` schema, defaults and loader, from `pkg/config`; cross-cutting, no feature folder.
 
-xKey uses a single YAML configuration file that merges all subsystem settings (CLI, GUI, FIDO2, TPM, policy, etc.) into one location. The schema is the `Config` struct in `xkey/pkg/config/config.go:28-48`; defaults are `DefaultConfig()` (`config.go:399`).
+xKey uses a single YAML configuration file that merges all subsystem settings (CLI, GUI, FIDO2, TPM, policy, etc.) into one location. The schema is the `Config` struct in `pkg/config/config.go:28-48`; defaults are `DefaultConfig()` (`config.go:399`).
 
 ## File Locations
 
@@ -13,7 +13,7 @@ xKey uses a single YAML configuration file that merges all subsystem settings (C
 | 2 | `/etc/xkey/xkey.yaml` | System-wide fallback |
 | 3 | Built-in defaults | The base every load starts from |
 
-`Load()` (`xkey/pkg/config/load.go:84`) reads the user file, else the system
+`Load()` (`pkg/config/load.go:84`) reads the user file, else the system
 file. If neither file exists, the built-in defaults are loaded and the `XKEY_`
 environment overrides are still applied and validated on top of them, exactly
 as they would be over a file. This is a valid first-run state: the active
@@ -353,7 +353,7 @@ barrier:
     token: ""
 ```
 
-Provider settings for barrier seal strategies (`xkey/pkg/config/barrier_cloud.go`,
+Provider settings for barrier seal strategies (`pkg/config/barrier_cloud.go`,
 `barrier_pkcs11.go`); see [seal](../seal/) for how the barrier uses them.
 
 ### device

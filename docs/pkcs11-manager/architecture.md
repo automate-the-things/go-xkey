@@ -16,7 +16,7 @@ The module/token lifecycle itself (`RegisterModule`, `RefreshSlots`,
 consumes hardware crypto exclusively through `go-xkms/sdk/go` per the
 project's ownership-and-SDK-boundary rules (`00-ownership-and-sdk-boundary.md`).
 What xkey does own is bridging that manager's view of the world into its own
-backend registry (`xkey/pkg/backendregistry`), which is what every other part
+backend registry (`pkg/backendregistry`), which is what every other part
 of the GUI and CLI reads to discover available backends.
 
 ## Shape chosen: PKCS11Service owns registry synchronization, the manager owns hardware
@@ -29,13 +29,13 @@ of the GUI and CLI reads to discover available backends.
                │ xkms.PKCS11Manager (sdk/go alias)
                ▼
 ┌─────────────────────────────┐
-│ xkey/pkg/gui/services        │  wraps the manager, translates its types to
+│ pkg/gui/services        │  wraps the manager, translates its types to
 │   .PKCS11Service              │  the frontend's JSON shape, and -- the
 └──────────────┬───────────────┘  subject of this feature -- keeps
                │                  backendregistry in sync with the manager's
                ▼                  slot table
 ┌─────────────────────────────┐
-│ xkey/pkg/backendregistry     │  what the rest of xkey (admin UI, setup
+│ pkg/backendregistry     │  what the rest of xkey (admin UI, setup
 └───────────────────────────────┘  wizard, key operations) reads
 ```
 
@@ -74,23 +74,23 @@ resolves to across restarts.
 ## Where this used to live, and why it moved
 
 Before this feature, per-slot auto-registration lived in a package called
-`xkey/pkg/pkcs11mgr` -- a complete, independent reimplementation of the
+`pkg/pkcs11mgr` -- a complete, independent reimplementation of the
 module/token manager that happened to also know how to register slots in
-`backendregistry`. It duplicated everything `pkg/pkcs11/manager` already did
+`backendregistry`. It duplicated everything `go-xkms/pkg/pkcs11/manager` already did
 (module load, slot enumeration, sessions, errors) with one added capability
 and, critically, was never wired into the running application: nothing in
-`xkey/cmd` or `xkey/pkg/gui` imported it. It was dead code carrying live
+`xkey/cmd` or `pkg/gui` imported it. It was dead code carrying live
 logic nobody could reach.
 
 `pkcs11mgr` has been deleted. The one behavior worth keeping --
 auto-registering each present slot as a backend -- now lives directly in
 `PKCS11Service`, built on the same manager the rest of xkey already uses
-(`pkg/pkcs11/manager` via `sdk/go`), instead of a second implementation next
+(`go-xkms/pkg/pkcs11/manager` via `sdk/go`), instead of a second implementation next
 to it.
 
 ## Rejected: teaching the manager about the registry
 
-An alternative was to give `pkg/pkcs11/manager` itself a
+An alternative was to give `go-xkms/pkg/pkcs11/manager` itself a
 `WithRegistry`-style option and have it call into `backendregistry` directly,
 mirroring `pkcs11mgr`'s original constructor shape. That was rejected: the
 manager is hardware-crypto logic owned by go-xkms proper and reached by

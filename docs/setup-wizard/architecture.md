@@ -14,17 +14,17 @@ credentials the device will demand from them later.
 
 ## Shape
 
-`SetupWizardService` (`xkey/pkg/gui/services/setup_wizard_service.go`) is an
+`SetupWizardService` (`pkg/gui/services/setup_wizard_service.go`) is an
 orchestrator in the GUI services layer. It owns no state of its own beyond
 the `setup_complete` flag in the GUI config; every step delegates to the
 service that owns the capability (`PINService`, `BarrierService`,
 `TPMService`, `StaticPasswordService`, `TPMPolicyService`,
 `BarrierAutoUnsealService`, `AutoUnsealService`, `StorageService`). Dependencies are injected by setters
-during Wails startup (`xkey/pkg/gui/app.go`), which is what lets the tests
+during Wails startup (`pkg/gui/app.go`), which is what lets the tests
 wire an in-memory password store and a mock PIN backend around the real
 orchestration.
 
-The frontend (`xkey/frontend/src/views/SetupWizard.svelte`, state in
+The frontend (`frontend/src/views/SetupWizard.svelte`, state in
 `lib/stores/wizard.ts`) collects choices and calls the service over Wails
 bindings. It holds no business logic: validation that matters is repeated in
 Go, and the Go side is the one that refuses.

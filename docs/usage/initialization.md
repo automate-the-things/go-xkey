@@ -8,7 +8,7 @@ After installing go-xkms, these steps bring the system to a fully operational st
 ## Prerequisites
 
 - go-xkms binary installed (`xkmsctl` CLI available on `$PATH`)
-- `xkmsctl` configuration at the default location (`$HOME/.xkms.yaml`, `cmd/xkmsctl/root.go:116`) or specified via `--config`
+- `xkmsctl` configuration at the default location (`$HOME/.xkms.yaml`, `go-xkms/cmd/xkmsctl/root.go:116`) or specified via `--config`
 - For hardware backends: TPM 2.0 device (`/dev/tpmrm0`) or PKCS#11 token available
 
 ## Step 1: Configuration File
@@ -59,7 +59,7 @@ The SO PIN is the master PIN used for administrative operations. It must be set 
 xkmsctl pin so-set
 ```
 
-The new PIN is prompted for when `--new-pin` is omitted; `--new-pin -` reads it from stdin. Replacing an existing SO PIN needs `--current-pin` (`cmd/xkmsctl/pin.go:500-501`). Store this PIN securely -- it is needed for lockout recovery and user PIN management.
+The new PIN is prompted for when `--new-pin` is omitted; `--new-pin -` reads it from stdin. Replacing an existing SO PIN needs `--current-pin` (`go-xkms/cmd/xkmsctl/pin.go:500-501`). Store this PIN securely -- it is needed for lockout recovery and user PIN management.
 
 ## Step 4: Set the User PIN
 
@@ -104,7 +104,7 @@ xkmsctl key sign test-key "hello world"
 xkmsctl key delete test-key
 ```
 
-`key generate`, `list`, `delete` and `sign <key-id> <data>` are defined in `cmd/xkmsctl/key.go:42`, `:160`, `:265` and `:314`. If all commands succeed, the barrier, PIN, and backend layers are operational.
+`key generate`, `list`, `delete` and `sign <key-id> <data>` are defined in `go-xkms/cmd/xkmsctl/key.go:42`, `:160`, `:265` and `:314`. If all commands succeed, the barrier, PIN, and backend layers are operational.
 
 ## Step 7: (Optional) Set Up PIV
 

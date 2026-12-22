@@ -3,7 +3,7 @@
 > **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-09-29
 
 Binary: `xkey`. Groups: `fido2` (the daemon, token lifecycle, and per-RP
-policy) and `uhid` (device setup). Sources: `xkey/cmd/xkey/cmd/fido2.go`,
+policy) and `uhid` (device setup). Sources: `cmd/xkey/cmd/fido2.go`,
 `fido2_init_token.go`, `fido2_provision_attestation.go`, `fido2_policy.go`,
 `uhid.go`.
 
@@ -299,6 +299,6 @@ opened.
 ## Parity coverage
 
 The multiprotocol parity runner in `go-xkms` covers `xkmsctl`, not `xkey`.
-Coverage here is the `pkg/fido2/authenticator` unit suites, the Playwright
+Coverage here is the `go-xkms/pkg/fido2/authenticator` unit suites, the Playwright
 browser specs via the CDP bridge, and
 `go-xkms/test/integration/{webauthn-browser,logins}`.

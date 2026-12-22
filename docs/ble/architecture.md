@@ -13,31 +13,31 @@ other two transports (USB AOA, TCP relay) that carry the same protocol are
 `xkey/docs/phone-hsm/`. Read that folder first; this one is the BLE-specific
 layer underneath it.
 
-There is no `xkey/pkg/ble` package. BLE support lives in two places:
+There is no `pkg/ble` package. BLE support lives in two places:
 
-- `xkey/pkg/phone` — the BLE-specific code, gated behind the `ble` build
+- `pkg/phone` — the BLE-specific code, gated behind the `ble` build
   tag: `ble_transport.go` (central/client role), `ble_peripheral.go`
   (peripheral/server role), `ble_notify.go` (GATT-notify fragment writer).
   Each has a `!ble` stub (`ble_transport_stub.go`, `ble_peripheral_stub.go`)
   that returns `ErrBLEUnavailable` for every method, so a binary built
   without the tag still links and the CLI verbs that need it still exist
   (`cli.md`).
-- `pkg/pairingproto`, `pkg/trust/bootstrap` and `xkey/pkg/pairing` — the
+- `go-xkms/pkg/pairingproto`, `go-xkms/pkg/trust/bootstrap` and `pkg/pairing` — the
   transport-agnostic machinery BLE shares with the USB AOA and TCP relay
-  transports: `Fragmenter`/`Reassembler` (`pkg/pairingproto/fragmentation.go`),
-  the `Transport` interface (`pkg/pairingproto/transport.go`), the Noise XX
-  session (`pkg/trust/bootstrap/noise_session.go`) and the `NoiseKeyBarrier`
-  type (`xkey/pkg/pairing/noise_key_seal.go`). None of these files carry a
+  transports: `Fragmenter`/`Reassembler` (`go-xkms/pkg/pairingproto/fragmentation.go`),
+  the `Transport` interface (`go-xkms/pkg/pairingproto/transport.go`), the Noise XX
+  session (`go-xkms/pkg/trust/bootstrap/noise_session.go`) and the `NoiseKeyBarrier`
+  type (`pkg/pairing/noise_key_seal.go`). None of these files carry a
   build tag; they compile into every xkey binary.
 
 ## Two roles, one GATT service
 
-**Central** (`BLETransport`, `xkey/pkg/phone/ble_transport.go`): the
+**Central** (`BLETransport`, `pkg/phone/ble_transport.go`): the
 desktop scans for and connects to a phone advertising the xKey service,
 using `tinygo.org/x/bluetooth` over BlueZ's D-Bus API. `xkey device pair`
 and `xkey device scan` use it (`cli.md`).
 
-**Peripheral** (`BLEPeripheral`, `xkey/pkg/phone/ble_peripheral.go`): the
+**Peripheral** (`BLEPeripheral`, `pkg/phone/ble_peripheral.go`): the
 desktop advertises the xKey service itself and waits for a *phone* to
 connect — the reverse role, used when the phone needs to initiate (for
 example, to ask the laptop to re-attest itself). `xkey device listen` uses
@@ -63,18 +63,18 @@ Both roles use the same 7-byte wire header from `pkg/pairingproto/
 fragmentation.go`: `[1 byte flags][2 bytes sequence][2 bytes
 total][2 bytes length]`, flags `0x01` first / `0x02` last / `0x03` single /
 `0x00` middle. `MinMTU = 23` (`pairingproto`) and the central's
-`DefaultMTU = 247` (`xkey/pkg/phone/phone.go:66`) come straight from BLE 4.0's floor and
+`DefaultMTU = 247` (`pkg/phone/phone.go:66`) come straight from BLE 4.0's floor and
 the ATT default negotiated MTU. The peripheral cannot read back the ATT
 MTU the central actually negotiated — `tinygo.org/x/bluetooth`'s
 `DeviceCharacteristic.GetMTU` exists only on the central side — so it
 reserves 7 bytes of headroom per notification rather than the strict
 3-byte `ATT_HANDLE_VALUE_NTF` header cost, documented in
-`xkey/pkg/phone/ble_notify.go:26-38`.
+`pkg/phone/ble_notify.go:26-38`.
 
 ## Security model — what the code actually establishes
 
 The **one** cryptographic layer this code establishes is the Noise XX
-session (`Noise_XX_25519_ChaChaPoly_SHA256`, `pkg/trust/bootstrap/noise_session.go:29`)
+session (`Noise_XX_25519_ChaChaPoly_SHA256`, `go-xkms/pkg/trust/bootstrap/noise_session.go:29`)
 documented in `xkey/docs/phone-hsm/`. Two things worth stating plainly,
 because they correct a claim in the superseded `xkey/docs/ble/`
 documentation (see this repo's docs conventions on legacy-vs-code
@@ -150,12 +150,12 @@ blocks for roughly 25 seconds on a machine with no BLE hardware, so `make
 test` builds against the `!ble` stub instead and gets fast, hardware-free
 runs (`xkey/Makefile:23-27, 88-95`). Real-hardware and virtual-HCI coverage
 runs separately under `make integration-test-ble`, in a privileged
-container (`xkey/Makefile:609-618`, `xkey/test/integration/ble`).
+container (`xkey/Makefile:609-618`, `test/integration/ble`).
 
 ## Naming collision to avoid
 
 `xkey usb` (`xkey/docs/usb/`) and the phone-hsm USB **AOA** transport
-(`pkg/pairingproto/usb_transport.go`, gated by a *different* build tag,
+(`go-xkms/pkg/pairingproto/usb_transport.go`, gated by a *different* build tag,
 `usb`) are unrelated features that happen to share the word "USB": one is
 a virtual CCID reader and portable disk image, the other is a wired
 alternative to this BLE transport for the same pairing protocol. Neither

@@ -27,7 +27,7 @@ Comprehensive feature specifications for the xKey Desktop GUI, designed to match
 
 ## 1. System Tray
 
-The tray is built in `xkey/pkg/gui/systray.go` with `fyne.io/systray`.
+The tray is built in `pkg/gui/systray.go` with `fyne.io/systray`.
 
 ### 1.1 Tray Icon
 
@@ -166,8 +166,8 @@ Each status card shows:
    before anything is saved — the same decision as `xkey device pair`. A device
    that cannot be verified is refused by default; `devices.yaml`'s
    `attestation_policy.allow_unattestable_devices`
-   (`xkey/pkg/gui/services/phone_service.go:241`, lockable by the enterprise
-   policy `pairing_allow_unattestable_devices`, `xkey/pkg/config/policy.go:81`)
+   (`pkg/gui/services/phone_service.go:241`, lockable by the enterprise
+   policy `pairing_allow_unattestable_devices`, `pkg/config/policy.go:81`)
    lets it pair with no attestation claim on record
 7. **Complete**: Show success with the verified security level
 
@@ -644,7 +644,7 @@ Form fields:
 ## 11. Keyboard Shortcuts
 
 There are no application-wide shortcuts. `Escape` closes a non-persistent
-modal (`xkey/frontend/src/lib/components/Modal.svelte:17`); other key
+modal (`frontend/src/lib/components/Modal.svelte:17`); other key
 handling is local to individual views and dialogs.
 
 ---

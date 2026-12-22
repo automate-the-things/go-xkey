@@ -1,10 +1,10 @@
 # User Management CLI
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: `xkmsctl user`, the go-xkms server CLI (`cmd/xkmsctl/user.go`, `cmd/xkmsctl/user_invite.go`).
+> Scope: `xkmsctl user`, the go-xkms server CLI (`go-xkms/cmd/xkmsctl/user.go`, `go-xkms/cmd/xkmsctl/user_invite.go`).
 
 > **Scope:** this page documents the go-xkms **server** CLI `xkmsctl user`
-> (source: `cmd/xkmsctl/`), **not** the `xkey` desktop CLI. It lives under
+> (source: `go-xkms/cmd/xkmsctl/`), **not** the `xkey` desktop CLI. It lives under
 > `xkey/docs/` for historical reasons.
 > There is no `xkey` equivalent. For the xkey command tree see
 > [the xkey CLI reference](README.md).
@@ -34,7 +34,7 @@ xkmsctl user
 ```
 
 Every `user` subcommand also declares `--storage-path`
-(`cmd/xkmsctl/user.go:1126`), but none of them reads it: they act through the
+(`go-xkms/cmd/xkmsctl/user.go:1126`), but none of them reads it: they act through the
 server, not on local storage.
 
 ## Commands
@@ -44,7 +44,7 @@ server, not on local storage.
 Creates the account pending and prints a one-time activation invitation. The
 invitation is shown exactly once, since the server stores only its digest. Send
 the link to the invitee, or redeem it yourself with `user invite redeem`
-(`cmd/xkmsctl/user.go:138`).
+(`go-xkms/cmd/xkmsctl/user.go:138`).
 
 | Flag | Description |
 |------|-------------|
@@ -53,7 +53,7 @@ the link to the invitee, or redeem it yourself with `user invite redeem`
 | `--role` | `so`, `admin`, `operator`, `user` or `auditor` (`cmd/xkmsctl/roles.go:39`); defaults to `user` |
 
 The first user registered always gets `admin`, whatever `--role` says
-(`cmd/xkmsctl/user.go:220`).
+(`go-xkms/cmd/xkmsctl/user.go:220`).
 
 ```bash
 xkmsctl user register admin --email admin@example.com --display-name "Admin User"
@@ -65,7 +65,7 @@ xkmsctl user register operator --email operator@example.com --role operator
 Redeems an invitation from `user register` or `admin create`. It enrolls the
 invitee's first credential and activates the account. It takes either the full
 invitation link, which carries the tenant and token, or a bare token with
-`--tenant-id` (`cmd/xkmsctl/user_invite.go:123`).
+`--tenant-id` (`go-xkms/cmd/xkmsctl/user_invite.go:123`).
 
 | Flag | Default | Description |
 |------|---------|-------------|
@@ -87,7 +87,7 @@ xkmsctl user invite redeem '<invitation-link>' --method piv --piv-cert-file alic
 
 Runs the WebAuthn authentication ceremony with the local FIDO2 key and prints a
 JWT for later calls. The argument is the account's email address
-(`cmd/xkmsctl/user.go:315`).
+(`go-xkms/cmd/xkmsctl/user.go:315`).
 
 | Flag | Default | Description |
 |------|---------|-------------|
@@ -108,12 +108,12 @@ printf '%s' "$PIN" | xkmsctl user login admin@example.com --pin-stdin --origin h
 **Origin.** `--origin` names the WebAuthn origin bound into the ceremony. When
 it is omitted, the origin is taken from an `http://` or `https://` `--server`
 URL. Any other transport, including the default unix socket, has no origin to
-derive, so `--origin` is then required (`cmd/xkmsctl/webauthn_origin.go:44`).
+derive, so `--origin` is then required (`go-xkms/cmd/xkmsctl/webauthn_origin.go:44`).
 
 **PIN.** An authenticator with a CTAP2 PIN set refuses the ceremony without
 it. Supply it, in precedence order, with `--pin-stdin`, the `XKMS_FIDO2_PIN`
 environment variable or `--pin`; `--pin` is visible in the process list
-(`cmd/xkmsctl/pin_input.go:56`).
+(`go-xkms/cmd/xkmsctl/pin_input.go:56`).
 
 ### user list, get, status
 
@@ -130,7 +130,7 @@ three accept the global `--output json`.
 
 Lists the FIDO2 credentials registered for a user. The server supplies the
 allow-list during `user login` by itself, so these IDs are informational
-(`cmd/xkmsctl/user.go:850`).
+(`go-xkms/cmd/xkmsctl/user.go:850`).
 
 ```bash
 xkmsctl user credentials admin@example.com
@@ -139,7 +139,7 @@ xkmsctl user credentials admin@example.com
 ### user bind-cert
 
 Binds an mTLS client certificate to a user. The binding identifier is the qrdb
-SPKI SHA-256 thumbprint (`cmd/xkmsctl/user.go:1007`).
+SPKI SHA-256 thumbprint (`go-xkms/cmd/xkmsctl/user.go:1007`).
 
 | Flag | Description |
 |------|-------------|
@@ -155,7 +155,7 @@ xkmsctl user bind-cert alice --thumbprint <hex-thumbprint> --not-after 176722560
 ### user update, enable, disable
 
 `update` needs exactly one of `--enable` or `--disable`
-(`cmd/xkmsctl/user.go:922`). `enable` and `disable` do the same without a flag.
+(`go-xkms/cmd/xkmsctl/user.go:922`). `enable` and `disable` do the same without a flag.
 A disabled account cannot authenticate.
 
 ```bash

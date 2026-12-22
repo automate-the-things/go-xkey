@@ -21,8 +21,8 @@ tell.
 | [agent](agent/) | Network agent enrollment, connection-time revocation checking, and removal | `agent/` |
 | [agent-automation](agent-automation/) | PIN and touch automation for headless agents and CI | `agent/` |
 | [device](device/) | The `xkey device` CLI namespace: client-side agent enrollment (`enroll`/`connect`) and QR-code pairing | `device/README.md`, `device/pairing.md`, `device/qr-pairing.md`, `device/tcp-relay.md` |
-| [browser-trust-injection](browser-trust-injection/) | Injecting xkey trust-store CA certificates into Chrome- and Firefox-family browsers via a pure-Go NSS `cert9.db` writer, isolated/shared profile modes, and Chrome extension import | root `docs/browser/README.md` — **absorbed and deleted** (go-xkms#1433): its on-disk layout and detected browsers, corrected against the code, are in `engineering.md`; its `MOZ_POLICIES_FILE` mechanism, browser-name `--browser` values and single `trust-hash` file were wrong, and its `CT,C,C` trust-flag claim has no counterpart in `xkey/pkg/nssdb`; all were dropped |
-| [fido2](fido2/) | The `xkey fido2` daemon process, IPC-facing verbs (`touch`, `unlock`, `status`, `provision-attestation`), the GUI's FIDO2 device/service host, and a PIN/hmac-secret/SO-token protocol reference for `pkg/fido2/authenticator` | `fido2/README.md`, `fido2/overview.md`, `fido2/authenticator-*.md`, `fido2/daemon-*.md` (with `virtual-authenticator`) |
+| [browser-trust-injection](browser-trust-injection/) | Injecting xkey trust-store CA certificates into Chrome- and Firefox-family browsers via a pure-Go NSS `cert9.db` writer, isolated/shared profile modes, and Chrome extension import | root `docs/browser/README.md` — **absorbed and deleted** (go-xkms#1433): its on-disk layout and detected browsers, corrected against the code, are in `engineering.md`; its `MOZ_POLICIES_FILE` mechanism, browser-name `--browser` values and single `trust-hash` file were wrong, and its `CT,C,C` trust-flag claim has no counterpart in `pkg/nssdb`; all were dropped |
+| [fido2](fido2/) | The `xkey fido2` daemon process, IPC-facing verbs (`touch`, `unlock`, `status`, `provision-attestation`), the GUI's FIDO2 device/service host, and a PIN/hmac-secret/SO-token protocol reference for `go-xkms/pkg/fido2/authenticator` | `fido2/README.md`, `fido2/overview.md`, `fido2/authenticator-*.md`, `fido2/daemon-*.md` (with `virtual-authenticator`) |
 | [gui](gui/) | The Wails v2 desktop GUI: the `App` composition root, the ~44-service Wails-bound backend surface, the opt-in Unix-socket IPC server (local app access, `xkey app-access`), events, and the Svelte frontend | `gui/architecture.md` (`gui/README.md`, `gui/features.md`, `gui/design-system.md`, `gui/setup-wizard.md`, `gui/api-explorer.md`, `gui/browser-settings.md` remain as superseded background) |
 | [ble](ble/) | The Bluetooth Low Energy transport for the phone-as-HSM pairing protocol: GATT wire shape, central and peripheral roles, BlueZ integration | `ble/README.md`, `ble/architecture.md`, `ble/protocol.md`, `ble/android-app.md`, `ble/testing.md` |
 | [headless-webauthn](headless-webauthn/) | Programmatic WebAuthn ceremonies without a browser or a human | `fido2/` (with `virtual-authenticator`) |
@@ -30,7 +30,7 @@ tell.
 | [oath](oath/) | TOTP/HOTP credential management, QR scanning, barrier-backed storage | `oath/README.md` |
 | [oidc](oidc/) | OpenID Connect relying-party login and the CLI's barrier-backed session token store | `oidc/` |
 | [password](password/) | Static password storage, folders, browser-autofill metadata, xkmsd-backed session access modes | `password/README.md` |
-| [phone](phone/) | The `xkey/pkg/phone` FIDO2 key backend (`--backend phone`), its BLE/USB/TCP transports, device-fingerprint continuity, the bidirectional xkmsd bridge, and the GUI's `PhoneService` | `phone/README.md`, `phone/protocol.md`, `phone/attestation.md`, `phone/bidirectional.md`, `phone/transport.md`, `phone/android/`, `phone/backend/` |
+| [phone](phone/) | The `pkg/phone` FIDO2 key backend (`--backend phone`), its BLE/USB/TCP transports, device-fingerprint continuity, the bidirectional xkmsd bridge, and the GUI's `PhoneService` | `phone/README.md`, `phone/protocol.md`, `phone/attestation.md`, `phone/bidirectional.md`, `phone/transport.md`, `phone/android/`, `phone/backend/` |
 | [phone-hsm](phone-hsm/) | The phone-as-HSM backend and its pairing protocol | `phone/` |
 | [piv](piv/) | The `xkey piv` CLI/GUI surface over the SDK's PIV certificate manager | `piv/README.md` |
 | [luks](luks/) | LUKS2 encrypted storage: the fail-closed lock gate shared by the CLI and GUI, over the shared go-xkms `pkg/luks` volume lifecycle (`sdk/go/luks`) and xkey-specific privilege-drop/wipe glue | `luks/README.md` |
@@ -77,7 +77,7 @@ Every feature folder is converted. Not features and staying as they are:
 | [oath/](oath/) | OATH TOTP/HOTP credential management with QR scanning |
 | [oidc/](oidc/) | OpenID Connect authentication flows and provider management |
 | [password/](password/) | Static password management with encryption and access modes |
-| [phone/](phone/) | The `xkey/pkg/phone` FIDO2 key backend, its transports, and the GUI's `PhoneService` (converted; see [Feature documentation](#feature-documentation) above; pairing/protocol/CLI is [phone-hsm/](phone-hsm/)) |
+| [phone/](phone/) | The `pkg/phone` FIDO2 key backend, its transports, and the GUI's `PhoneService` (converted; see [Feature documentation](#feature-documentation) above; pairing/protocol/CLI is [phone-hsm/](phone-hsm/)) |
 | [piv/](piv/) | PIV smart card certificate management |
 | [pkcs11/](pkcs11/) | xkey's PKCS#11 module/slot/token management, transports, and `--backend pkcs11` surface (feature folder) |
 | [roadmap/](roadmap/) | Feature roadmaps for media, PIV, and web |
@@ -324,7 +324,7 @@ reference — is [virtual-authenticator](virtual-authenticator/).
 - [Testing](ble/testing.md) -- BLE integration testing guide
 
 ### [Phone](phone/)
-- [Architecture](phone/architecture.md) -- `xkey/pkg/phone`'s FIDO2 key backend, its transports, fingerprint continuity, the bidirectional xkmsd bridge, and the GUI's `PhoneService`; pairing, the Noise session, and the `device` CLI group are [phone-hsm/](phone-hsm/)
+- [Architecture](phone/architecture.md) -- `pkg/phone`'s FIDO2 key backend, its transports, fingerprint continuity, the bidirectional xkmsd bridge, and the GUI's `PhoneService`; pairing, the Noise session, and the `device` CLI group are [phone-hsm/](phone-hsm/)
 - [Engineering](phone/engineering.md) -- exported surface, invariants, errors, configuration, tests
 - [CLI](phone/cli.md) -- `xkey fido2 --backend phone`
 - [API](phone/api.md) -- the GUI's `PhoneService` Wails surface

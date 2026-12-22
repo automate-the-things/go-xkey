@@ -7,9 +7,9 @@
 
 The phone backend is configured in the `backends.phone` section of the xkmsd
 YAML configuration file. xkmsd only logs the configured transport at start-up
-(`initPhoneBackend`, `pkg/server/backend_phone.go:40`); the backend is
+(`initPhoneBackend`, `go-xkms/pkg/server/backend_phone.go:40`); the backend is
 registered when the embedder that owns the phone connection supplies a
-`Sender` (`RegisterPhoneBackend`, `pkg/server/backend_phone.go:82`). Nothing
+`Sender` (`RegisterPhoneBackend`, `go-xkms/pkg/server/backend_phone.go:82`). Nothing
 in this repository calls `RegisterPhoneBackend`. Registration, and every
 request the backend later sends to the phone, is refused unless the go-xkms
 device registry holds an active record named by `tenant` and `device_id`
@@ -38,14 +38,14 @@ backends:
 
 ## Go Configuration Struct
 
-The backend's own `Config` (`pkg/backend/phone/config.go:76`) carries
+The backend's own `Config` (`go-xkms/pkg/backend/phone/config.go:76`) carries
 `Transport`, `DeviceAddress`, `NoiseStaticKey`, `PhoneStaticKey`,
 `ScanTimeout`, `ConnectTimeout`, `RequestTimeout`, `Attestation` and `Logger`.
 `Attestation` (`AttestationConfig`, `config.go:52`) holds `platform`
 (required, `android`), `trust_store`, `min_security_level`,
 `verify_boot_state`, `status_list_url` and `status_list_file`; when nil,
 attestation chains are returned unverified. `NewAndroidVerifier`
-(`pkg/backend/phone/android/verifier.go:68`) builds the Android attestation
+(`go-xkms/pkg/backend/phone/android/verifier.go:68`) builds the Android attestation
 revocation status list source once (ruling 180): `status_list_file` when set,
 else `status_list_url` (empty means Google's
 `https://android.googleapis.com/attestation/status`), cached for the freshness
@@ -113,7 +113,7 @@ ADB tunnels the local port to the phone.
 ## Sharing Policy (Bidirectional)
 
 Which laptop backends the phone may reach over `remote.*` is set in the xkey
-config, not xkmsd's (`xkey/cmd/xkey/cmd/dial_xkmsd.go:88-99`):
+config, not xkmsd's (`cmd/xkey/cmd/dial_xkmsd.go:88-99`):
 
 ```yaml
 xkmsd:
@@ -130,7 +130,7 @@ xkmsd:
 
 ## Timeouts
 
-Defaults in `pkg/backend/phone/config.go:33-39`:
+Defaults in `go-xkms/pkg/backend/phone/config.go:33-39`:
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|

@@ -80,7 +80,7 @@ Defined by the Android Key Attestation schema:
 
 ### Request: `local.attestKey`
 
-`LocalAttestKeyParams` (`pkg/pairingproto/protocol_local.go:236`):
+`LocalAttestKeyParams` (`go-xkms/pkg/pairingproto/protocol_local.go:236`):
 
 ```json
 {
@@ -113,7 +113,7 @@ Defined by the Android Key Attestation schema:
 
 ### Error Responses
 
-Codes from `pkg/pairingproto/protocol.go:47`:
+Codes from `go-xkms/pkg/pairingproto/protocol.go:47`:
 
 | Code | Constant |
 |------|----------|
@@ -124,26 +124,26 @@ Codes from `pkg/pairingproto/protocol.go:47`:
 
 ## Go-Side Verification
 
-`Backend.AttestKey` (`pkg/backend/phone/attestation.go:83`) sends
+`Backend.AttestKey` (`go-xkms/pkg/backend/phone/attestation.go:83`) sends
 `local.attestKey` with the key's CN as `keyId` and the caller's nonce. What
 happens next depends on whether the backend `Config.Attestation` is set (see
 [configuration.md](configuration.md)); the xkmsd `backends.phone` section has
 no attestation key, so a backend registered by xkmsd
-(`RegisterPhoneBackend`, `pkg/server/backend_phone.go:58`) never has one:
+(`RegisterPhoneBackend`, `go-xkms/pkg/server/backend_phone.go:58`) never has one:
 
 - **No verifier configured** — the raw chain is returned with
   `Verified: false`.
 - **Verifier configured** — the platform verifier registered for
   `attestation.platform` checks the chain. The Android verifier
   (`AndroidVerifier.VerifyAttestation`,
-  `pkg/backend/phone/android/verifier.go:85`) parses the DER chain and calls
+  `go-xkms/pkg/backend/phone/android/verifier.go:85`) parses the DER chain and calls
   `VerifyKeyAttestation` with the configured trust roots, the expected nonce,
   `min_security_level` and `verify_boot_state`. Any failure returns
   `ErrChainVerificationFailed`.
 
 The Android verifier is activated by a blank import of
 `github.com/jeremyhahn/go-xkms/pkg/backend/phone/android`
-(`pkg/backend/phone/doc.go`).
+(`go-xkms/pkg/backend/phone/doc.go`).
 
 Software-level attestations are accepted unless `min_security_level` is set
 to `tee` or `strongbox` (see [security.md](security.md)).
@@ -151,7 +151,7 @@ to `tee` or `strongbox` (see [security.md](security.md)).
 ## Attestation Result
 
 `AttestKey` returns an `AttestationResult`
-(`pkg/backend/phone/attestation.go:28`):
+(`go-xkms/pkg/backend/phone/attestation.go:28`):
 
 ```go
 type AttestationResult struct {
@@ -167,7 +167,7 @@ type AttestationResult struct {
 
 ### Security Level to Backend Mapping
 
-`securityLevelMapping` (`pkg/backend/phone/attestation.go:56`):
+`securityLevelMapping` (`go-xkms/pkg/backend/phone/attestation.go:56`):
 
 | `securityLevel` | Backend String |
 |-----------------|----------------|
@@ -181,9 +181,9 @@ xkmsctl key attest my-signing-key --backend phone
 xkmsctl key attest my-signing-key --backend phone --nonce <base64> --output attestation.json
 ```
 
-`key attest` is defined at `cmd/xkmsctl/key.go:1340`; `--nonce` (random 32
+`key attest` is defined at `go-xkms/cmd/xkmsctl/key.go:1340`; `--nonce` (random 32
 bytes when omitted) and `--output` at `key.go:1984-1985`; `--backend` is the
-global flag (`cmd/xkmsctl/root.go:118`).
+global flag (`go-xkms/cmd/xkmsctl/root.go:118`).
 
 ## Root of Trust Verification
 

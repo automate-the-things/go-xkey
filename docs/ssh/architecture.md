@@ -6,7 +6,7 @@
 
 This folder covers xkey's SSH **product layer**: the `xkey ssh …` CLI
 verbs, the GUI's SSH services, and the two small packages
-(`xkey/pkg/sshstore`, `xkey/pkg/sshlocal`) that make the CLI and GUI share
+(`pkg/sshstore`, `pkg/sshlocal`) that make the CLI and GUI share
 one store and one view of the operator's local SSH tooling. It does not
 cover `pkg/ssh/*` (key lifecycle, host-key pinning, sessions, the console
 wire protocol) or `sdk/go/client/ssh` (the transport-agnostic client) —
@@ -29,7 +29,7 @@ other; a host-key pin accepted in one has to be honored by the other.
 
 ## Shape chosen: one shared storage resolver, routed by barrier state
 
-`xkey/pkg/sshstore.ResolveBackend(dataDir, engineKind, barrierBackend)` is
+`pkg/sshstore.ResolveBackend(dataDir, engineKind, barrierBackend)` is
 the single construction point for the SSH key/profile/host-key-pin
 `xkmssdk.StorageBackend` both front ends build their `sdk/go/client/ssh`
 store types on top of. The `sdk/go/client/ssh` stores persist through go-qrdb
@@ -50,12 +50,12 @@ There is **no migration** between the two forms: a plaintext store from
 before the barrier was initialized is not imported into the
 barrier-encrypted store when the barrier is later initialized (this
 repository's pre-release, no-backward-compatibility policy — see the
-package doc comment in `xkey/pkg/sshstore/store.go`). The operator
+package doc comment in `pkg/sshstore/store.go`). The operator
 re-adds keys, profiles, and pins after initializing the barrier.
 
 ## Shape chosen: the CLI has no unlock flow, and fails closed
 
-`xkeySSHBackend()` (`xkey/cmd/xkey/cmd/ssh.go`) resolves the CLI's SSH
+`xkeySSHBackend()` (`cmd/xkey/cmd/ssh.go`) resolves the CLI's SSH
 backend by checking whether a barrier root key exists at the resolved
 data directory. If it does, every SSH command returns
 `ErrSSHStoreBarrierEncrypted` — a typed sentinel naming the fix ("unlock
@@ -113,18 +113,18 @@ that plain-passthrough argv for the CLI; the GUI's
 exist so path 3 can never accidentally acquire agent/known-hosts
 side effects that belong to path 1.
 
-## Shape chosen: `xkey/pkg/sshlocal` — one read-only presentation package
+## Shape chosen: `pkg/sshlocal` — one read-only presentation package
 
 Read-only discovery of the operator's *existing* `ssh_config(5)` hosts and
 `ssh-agent`/`~/.ssh` identities (`ssh local hosts`/`keys` on the CLI, the
 Keys-tab local toggle and "From ~/.ssh/config" section on the GUI) is
-implemented once, in `xkey/pkg/sshlocal`, and called directly by both the
+implemented once, in `pkg/sshlocal`, and called directly by both the
 CLI (`ssh_local.go`) and the GUI (`SSHLocalService`). The package itself
 does no SSH protocol or config parsing — it calls the SDK's
 `LoadLocalSSHConfig` / `DiscoverLocalIdentities` / `DialLocalAgent`
 (`sdk/go/client/ssh`, documented at the root) and reshapes the results for
 display, deduplicating an agent-held key against its on-disk identity
-file by fingerprint. `xkey/pkg/sshlocal` never imports `go-xkms/pkg`
+file by fingerprint. `pkg/sshlocal` never imports `go-xkms/pkg`
 directly (package doc comment, `hosts.go`) — matching the boundary
 `xkey/CLAUDE.md` sets for the rest of this module: only through the SDK.
 xkey never writes `~/.ssh/config`, `/etc/ssh/ssh_config`, or anything

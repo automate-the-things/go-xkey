@@ -20,10 +20,10 @@ The xKey Desktop GUI provides a system tray application with full window support
 ## Current Status
 
 All 10 implementation phases (0-9) of the original roadmap are
-complete. The frontend views are in `xkey/frontend/src/views/`, shared
-components in `xkey/frontend/src/lib/components/`, stores in
-`xkey/frontend/src/lib/stores/`, and the Go services bound to the frontend in
-`xkey/pkg/gui/services/`.
+complete. The frontend views are in `frontend/src/views/`, shared
+components in `frontend/src/lib/components/`, stores in
+`frontend/src/lib/stores/`, and the Go services bound to the frontend in
+`pkg/gui/services/`.
 
 ## Quick Start
 
@@ -75,8 +75,8 @@ xkey/
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
-The GUI/CLI decision is in `xkey/cmd/xkey/main.go:65-73`;
-`hasGUIEnvironment()` is at `xkey/cmd/xkey/main.go:295`.
+The GUI/CLI decision is in `cmd/xkey/main.go:65-73`;
+`hasGUIEnvironment()` is at `cmd/xkey/main.go:295`.
 
 ## Build Commands
 
@@ -94,12 +94,12 @@ The GUI/CLI decision is in `xkey/cmd/xkey/main.go:65-73`;
 The GUI persists its own configuration as JSON at `gui.json` in the `xkey`
 directory under the OS user config dir (`os.UserConfigDir()`, e.g.
 `$XDG_CONFIG_HOME/xkey/gui.json` on Linux; `configDir` and `guiConfigPath` in
-`xkey/pkg/gui/config.go:263` and `:283`). Writes are atomic
-(`fsutil.WriteFileAtomic`, `xkey/pkg/gui/config.go:445`). Viper keys under
+`pkg/gui/config.go:263` and `:283`). Writes are atomic
+(`fsutil.WriteFileAtomic`, `pkg/gui/config.go:445`). Viper keys under
 `gui.` (for example `gui.theme`) override the JSON file values when set
-(`LoadGUIConfig`, `xkey/pkg/gui/config.go:294`).
+(`LoadGUIConfig`, `pkg/gui/config.go:294`).
 
-A subset of the fields (`GUIConfig`, `xkey/pkg/gui/config.go`):
+A subset of the fields (`GUIConfig`, `pkg/gui/config.go`):
 
 ```json
 {
@@ -119,7 +119,7 @@ A subset of the fields (`GUIConfig`, `xkey/pkg/gui/config.go`):
 
 1. **Viper keys** (`gui.*`, from flags, environment or the xkey config file)
 2. **JSON file** (`gui.json`)
-3. **Defaults** (`DefaultGUIConfig`, `xkey/pkg/gui/config.go:196`)
+3. **Defaults** (`DefaultGUIConfig`, `pkg/gui/config.go:196`)
 
 ## Documentation
 

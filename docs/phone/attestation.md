@@ -18,10 +18,10 @@ Uses Android Key Attestation as defined in the Android Keystore specification.
 
 The desktop attests a phone with `local.attestDevice` everywhere: pairing,
 reconnect, and the manual "Attest Device" action all go through the single
-decision in `xkey/pkg/attestation` — `AttestOverSession` and
-`VerifyDeviceAttestation` (`xkey/pkg/attestation/device.go`). The hardware
+decision in `pkg/attestation` — `AttestOverSession` and
+`VerifyDeviceAttestation` (`pkg/attestation/device.go`). The hardware
 bar — chain, security level, boot state, key origin and application — is the
-SDK's `xkms.VerifyAndroidDeviceKey` (`pkg/attestation/android_device.go`);
+SDK's `xkms.VerifyAndroidDeviceKey` (`go-xkms/pkg/attestation/android_device.go`);
 xkey adds only the pairing protocol's checks. A certificate's attestation challenge is fixed for the
 life of a persistent key, so comparing it with a nonce proves nothing after
 first use; the phone therefore also signs a live transcript covering the
@@ -42,7 +42,7 @@ Leaf Certificate (key attestation)
        +-- Google Hardware Attestation Root CA
 ```
 
-The leaf certificate contains the attestation extension at OID `1.3.6.1.4.1.11129.2.1.17` (read by go-xkms `pkg/attestation/android/extension.go:647`, `VerifyKeyAttestation`, which xkey reaches through `sdk/go` as `VerifyAndroidKeyAttestation`), which encodes the key properties and device security state.
+The leaf certificate contains the attestation extension at OID `1.3.6.1.4.1.11129.2.1.17` (read by go-xkms `go-xkms/pkg/attestation/android/extension.go:647`, `VerifyKeyAttestation`, which xkey reaches through `sdk/go` as `VerifyAndroidKeyAttestation`), which encodes the key properties and device security state.
 
 ### Attestation Extension Fields
 
@@ -74,14 +74,14 @@ Laptop                                    Phone
 ```
 
 Params and result are `LocalAttestKeyParams` / `LocalAttestKeyResult`
-(`pkg/pairingproto/protocol_local.go:236`, `:242`).
+(`go-xkms/pkg/pairingproto/protocol_local.go:236`, `:242`).
 
 ---
 
 ## Laptop to Phone Attestation
 
 The phone calls `remote.attestKey` (`RemoteAttestKeyParams`:
-`backend`, `keyId`, `nonce`; `pkg/pairingproto/protocol_remote.go:233`). The
+`backend`, `keyId`, `nonce`; `go-xkms/pkg/pairingproto/protocol_remote.go:233`). The
 laptop bridge forwards it to xkmsd, and the result (`RemoteAttestKeyResult`,
 `protocol_remote.go:240`) carries `format`, `certificateChain`,
 `attestationData` and the echoed `nonce`. The attestation format depends on
@@ -114,7 +114,7 @@ certificates, others only provide basic certificate chains.
 
 A backend without attestation (for example the software backend) fails
 `remote.attestKey` with `-32010` `ErrorCodeAttestUnsupported`
-(`pkg/pairingproto/protocol.go:47`; mapped in `xkey/pkg/pairing/bridge.go:1021`).
+(`go-xkms/pkg/pairingproto/protocol.go:47`; mapped in `pkg/pairing/bridge.go:1021`).
 
 ### Verification Flow (Phone Side)
 
@@ -153,7 +153,7 @@ Phone                                     Laptop
 ## Per-device attestation policy
 
 Each paired device record can pin its later attestations
-(`PairedDevice.AttestationPolicy`, `xkey/pkg/pairing/device.go:113`;
+(`PairedDevice.AttestationPolicy`, `pkg/pairing/device.go:113`;
 `PairedDeviceAttestationPolicy`, `device.go:137`):
 
 ```yaml
@@ -167,7 +167,7 @@ attestation_policy:
 ```
 
 The `phone.attestation_policy` key of the xkey config is a single string
-(`PhoneConfig.AttestationPolicy`, `xkey/pkg/config/config.go:127`).
+(`PhoneConfig.AttestationPolicy`, `pkg/config/config.go:127`).
 
 ---
 
@@ -176,9 +176,9 @@ The `phone.attestation_policy` key of the xkey config is a single string
 Beyond key attestation, device-level attestation verifies the overall device
 state:
 
-- Phone: `local.attestDevice` (`pkg/pairingproto/protocol_local.go`).
+- Phone: `local.attestDevice` (`go-xkms/pkg/pairingproto/protocol_local.go`).
 - Laptop: `remote.attestDevice` and `remote.getAttestationQuote`, a TPM2 quote
-  over PCR values (`pkg/pairingproto/protocol_remote.go:32`, `:62`).
+  over PCR values (`go-xkms/pkg/pairingproto/protocol_remote.go:32`, `:62`).
 
 ---
 

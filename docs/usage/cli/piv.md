@@ -1,10 +1,10 @@
 # CLI Reference: PIV Commands
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: `xkmsctl piv`, the go-xkms server CLI (flags at `cmd/xkmsctl/piv.go:523`).
+> Scope: `xkmsctl piv`, the go-xkms server CLI (flags at `go-xkms/cmd/xkmsctl/piv.go:523`).
 
 > **Scope:** this page documents the go-xkms **server** CLI `xkmsctl piv`
-> (source: `cmd/xkmsctl/`), **not** the `xkey` desktop CLI. It lives under
+> (source: `go-xkms/cmd/xkmsctl/`), **not** the `xkey` desktop CLI. It lives under
 > `xkey/docs/` for historical reasons.
 > `xkey` has its own `xkey piv` command group with a different surface —
 > see [the xkey CLI reference](README.md).

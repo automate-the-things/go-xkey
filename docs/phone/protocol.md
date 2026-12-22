@@ -19,11 +19,11 @@ Both directions share the same encrypted Noise channel.
 |----------|-------|
 | Version | JSON-RPC 2.0 |
 | Encoding | JSON; `[]byte` fields are base64 strings |
-| Encryption | `Noise_XX_25519_ChaChaPoly_SHA256` (`pkg/trust/bootstrap/noise_session.go:29`) |
+| Encryption | `Noise_XX_25519_ChaChaPoly_SHA256` (`go-xkms/pkg/trust/bootstrap/noise_session.go:29`) |
 | Transport | BLE GATT, USB (AOA) or TCP; see [transport.md](transport.md) |
 | Fragmentation | BLE only, for messages larger than the MTU |
 | Request IDs | One process-wide `atomic.Uint64` counter (`requestIDCounter`, `protocol.go:143`) |
-| Max message size | `NoiseMaxMessageSize` plaintext (`pkg/trust/bootstrap/noise_session.go:35`) |
+| Max message size | `NoiseMaxMessageSize` plaintext (`go-xkms/pkg/trust/bootstrap/noise_session.go:35`) |
 
 ### Request Format
 
@@ -70,7 +70,7 @@ Both directions share the same encrypted Noise channel.
 
 ## `local.*` Methods (Laptop to Phone)
 
-These methods are sent by the laptop and executed on the phone's Android Keystore (TEE/StrongBox). The core set is `pkg/pairingproto/protocol_local.go:28-47`:
+These methods are sent by the laptop and executed on the phone's Android Keystore (TEE/StrongBox). The core set is `go-xkms/pkg/pairingproto/protocol_local.go:28-47`:
 
 | Method | Description |
 |--------|-------------|
@@ -117,7 +117,7 @@ Further `local.*` families live in their own files:
 
 These methods are sent by the phone and served on the laptop by the xkey
 bridge, which forwards them to xkmsd (see [bidirectional.md](bidirectional.md)).
-The core set is `pkg/pairingproto/protocol_remote.go:20-32`, plus the TPM
+The core set is `go-xkms/pkg/pairingproto/protocol_remote.go:20-32`, plus the TPM
 enrollment methods at `:60-67`.
 
 | Method | Description |
@@ -226,7 +226,7 @@ plus optional `platformPcrs`, `quoteData`, `quoteSignature`,
 
 ## Base Methods (No Namespace Prefix)
 
-`pkg/pairingproto/protocol.go:35-41`:
+`go-xkms/pkg/pairingproto/protocol.go:35-41`:
 
 | Method | Description |
 |--------|-------------|
@@ -244,7 +244,7 @@ The FIDO2 methods are documented in the [BLE Protocol Specification](../ble/prot
 
 ## Error Code Registry
 
-`pkg/pairingproto/protocol.go:47-139`.
+`go-xkms/pkg/pairingproto/protocol.go:47-139`.
 
 ### Standard JSON-RPC Errors
 
@@ -309,7 +309,7 @@ The FIDO2 methods are documented in the [BLE Protocol Specification](../ble/prot
 
 ### `local.verifyUser` Refusals
 
-`pkg/pairingproto/verify_user.go:202-210`; a user who cancels the prompt is
+`go-xkms/pkg/pairingproto/verify_user.go:202-210`; a user who cancels the prompt is
 `-32001` `ErrorCodeUserCancelled`.
 
 | Code | Constant |

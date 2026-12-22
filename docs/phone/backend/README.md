@@ -1,11 +1,11 @@
 # Phone Backend
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Background for the xkmsd phone backend (`pkg/backend/phone`); superseded by [phone-hsm/architecture.md](../../phone-hsm/architecture.md). Where they disagree, the feature folder wins.
+> Background for the xkmsd phone backend (`go-xkms/pkg/backend/phone`); superseded by [phone-hsm/architecture.md](../../phone-hsm/architecture.md). Where they disagree, the feature folder wins.
 
 ## Overview
 
-The phone backend (`pkg/backend/phone`) enables an Android phone to function as a hardware security module (HSM) for xkmsd. Private keys are stored in the Android Keystore (TEE or StrongBox) and all cryptographic operations are performed on the phone. The configured transport is BLE, or TCP for USB with ADB forwarding (`TransportBLE`, `TransportTCP`, `pkg/backend/phone/config.go:27-30`); the Noise XX connection itself is owned by the embedder and handed to the backend as a `Sender` (`pkg/backend/phone/backend.go:39`).
+The phone backend (`go-xkms/pkg/backend/phone`) enables an Android phone to function as a hardware security module (HSM) for xkmsd. Private keys are stored in the Android Keystore (TEE or StrongBox) and all cryptographic operations are performed on the phone. The configured transport is BLE, or TCP for USB with ADB forwarding (`TransportBLE`, `TransportTCP`, `go-xkms/pkg/backend/phone/config.go:27-30`); the Noise XX connection itself is owned by the embedder and handed to the backend as a `Sender` (`go-xkms/pkg/backend/phone/backend.go:39`).
 
 This is a **bidirectional** key sharing architecture: the laptop can use keys stored on the phone (via `local.*` JSON-RPC methods), and the phone can use keys stored on the laptop's xkmsd backends (via `remote.*` JSON-RPC methods).
 
@@ -105,7 +105,7 @@ After pairing, the Noise XX handshake establishes a shared secret. Subsequent co
 ## Capabilities
 
 The phone backend returns the following capabilities
-(`pkg/backend/phone/backend.go:191`):
+(`go-xkms/pkg/backend/phone/backend.go:191`):
 
 ```go
 types.Capabilities{
@@ -128,11 +128,11 @@ types.Capabilities{
 
 | Interface | Assertion |
 |-----------|-----------|
-| `types.KeyProvider` | `pkg/backend/phone/backend.go:111` |
-| `types.AttestingKeyProvider` | `pkg/backend/phone/attestation.go:25` |
-| `types.SymmetricKeyProvider` | `pkg/backend/phone/symmetric.go:27` |
-| `types.KeyAgreementProvider` | `pkg/backend/phone/key_agreement.go:24` |
-| `backend.ImportExportBackend` | `pkg/backend/phone/import_export.go:25` (public key export only) |
+| `types.KeyProvider` | `go-xkms/pkg/backend/phone/backend.go:111` |
+| `types.AttestingKeyProvider` | `go-xkms/pkg/backend/phone/attestation.go:25` |
+| `types.SymmetricKeyProvider` | `go-xkms/pkg/backend/phone/symmetric.go:27` |
+| `types.KeyAgreementProvider` | `go-xkms/pkg/backend/phone/key_agreement.go:24` |
+| `backend.ImportExportBackend` | `go-xkms/pkg/backend/phone/import_export.go:25` (public key export only) |
 
 ## Security Properties
 

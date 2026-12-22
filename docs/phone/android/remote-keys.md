@@ -1,7 +1,7 @@
 # Remote Key Access (remote.* Client)
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Wire reference for the `remote.*` methods; superseded by [phone-hsm/api.md](../../phone-hsm/api.md). The phone-side `RemoteKeyClient`, Room references and UI belong to xkey-android, a separate Kotlin repository, and are not verifiable here; the Go wire types (`pkg/pairingproto/protocol_remote.go`) and the bridge are.
+> Wire reference for the `remote.*` methods; superseded by [phone-hsm/api.md](../../phone-hsm/api.md). The phone-side `RemoteKeyClient`, Room references and UI belong to xkey-android, a separate Kotlin repository, and are not verifiable here; the Go wire types (`go-xkms/pkg/pairingproto/protocol_remote.go`) and the bridge are.
 
 ## Overview
 
@@ -43,7 +43,7 @@ Noise Encrypted Channel (BLE GATT / USB / TCP)
 Go Binary (xkey)
     |
     v
-Bridge (xkey/pkg/pairing/bridge.go)
+Bridge (pkg/pairing/bridge.go)
     |
     v
 Go SDK (go-xkms SDK)
@@ -60,7 +60,7 @@ Response back through the same path
 
 ## Method Reference
 
-Method names are the constants in `pkg/pairingproto/protocol_remote.go:20`:
+Method names are the constants in `go-xkms/pkg/pairingproto/protocol_remote.go:20`:
 `listBackends`, `listKeys`, `getPublicKey`, `sign`, `verify`, `encrypt`,
 `decrypt`, `deriveKey`, `generateKey`, `getKeyInfo`, `deleteKey`, `attestKey`,
 `attestDevice`, `getTCGCSRIDevID`, `activateCredential`,
@@ -241,7 +241,7 @@ Phone-side behaviour of xkey-android, unverified here. The Key Management screen
 
 The laptop decides which backends the phone may reach. `xkey` reads the
 backend lists from the `xkmsd.sharing` section of its config
-(`xkey/cmd/xkey/cmd/dial_xkmsd.go:95-96`):
+(`cmd/xkey/cmd/dial_xkmsd.go:95-96`):
 
 ```yaml
 xkmsd:
@@ -251,10 +251,10 @@ xkmsd:
 ```
 
 These populate `BridgeConfig.AllowedBackends` and `DeniedBackends`
-(`xkey/pkg/pairing/bridge.go:39`). The bridge enforces them before forwarding a
+(`pkg/pairing/bridge.go:39`). The bridge enforces them before forwarding a
 request; an operation on a backend that is not allowed fails with `-32008`
 `ErrorCodeBackendDenied`, "backend access denied" (`bridge.go:1017`). Per-key
-sharing is a separate policy (`xkey/pkg/pairing/sharing_policy.go`).
+sharing is a separate policy (`pkg/pairing/sharing_policy.go`).
 
 ## Use Cases
 
@@ -274,7 +274,7 @@ Phone app -> remote.encrypt("pkcs11", "rsa-enc", plaintext)
 
 ## Error Handling
 
-Remote key errors use the JSON-RPC codes in `pkg/pairingproto/protocol.go:47`,
+Remote key errors use the JSON-RPC codes in `go-xkms/pkg/pairingproto/protocol.go:47`,
 including:
 
 | Code | Constant |

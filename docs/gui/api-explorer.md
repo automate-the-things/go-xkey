@@ -5,7 +5,7 @@
 
 GUI service for executing authenticated HTTP requests against xkms servers. Automatically injects JWT tokens from the Token Store.
 
-**Package:** `xkey/pkg/gui/services/api_explorer_service.go`
+**Package:** `pkg/gui/services/api_explorer_service.go`
 
 ## Overview
 
@@ -74,7 +74,7 @@ svc, err := services.NewAPIExplorerService(&services.ExplorerConfig{
 
 ## Errors
 
-Declared in `xkey/pkg/gui/services/api_explorer_errors.go`:
+Declared in `pkg/gui/services/api_explorer_errors.go`:
 
 | Error | Description |
 |-------|-------------|

@@ -5,9 +5,9 @@
 ## Scope
 
 RFC 4226 (HOTP) and RFC 6238 (TOTP) credential management for `xkey`: the
-credential model and in-memory secret protection (`xkey/pkg/oath`), the CLI
-(`xkey oath`), the screen-based QR enrollment path (`xkey/pkg/qrscan`), and
-the GUI's `OATHService` (`xkey/pkg/gui/services/oath_service.go`). At-rest
+credential model and in-memory secret protection (`pkg/oath`), the CLI
+(`xkey oath`), the screen-based QR enrollment path (`pkg/qrscan`), and
+the GUI's `OATHService` (`pkg/gui/services/oath_service.go`). At-rest
 storage location and encryption (the barrier vs. the plain JSON file) is a
 `seal`-feature decision this document only summarizes; see
 [seal/architecture.md](../seal/architecture.md) for the full mechanism.
@@ -20,7 +20,7 @@ autofill, documented in [autofill/](../autofill/) — that service calls
 
 ## Components
 
-### Credential model (`xkey/pkg/oath/credential.go`)
+### Credential model (`pkg/oath/credential.go`)
 
 `Credential` holds a TOTP or HOTP definition: `ID`, `Name`, `Issuer`,
 `AccountName`, `Type` (`totp`/`hotp`), `Algorithm` (`SHA1`/`SHA256`/`SHA512`),
@@ -39,7 +39,7 @@ Three construction paths converge on the same validated `Credential`:
 `NewCredential` (programmatic, secret supplied separately). `GenerateSecret`
 produces a random Base32 secret for a new enrollment.
 
-### Generator (`xkey/pkg/oath/generator.go`)
+### Generator (`pkg/oath/generator.go`)
 
 `Generator` wraps a `Credential` and implements the RFC 4226/6238 HMAC
 computation: `Generate`/`GenerateAt` (TOTP, current or given time),
@@ -47,7 +47,7 @@ computation: `Generate`/`GenerateAt` (TOTP, current or given time),
 (TOTP with an allowed clock-skew window), `TimeRemaining`, `Counter`, and
 `IncrementCounter`.
 
-### Stores (`xkey/pkg/oath/store.go`, `backend_store.go`, `composite_store.go`)
+### Stores (`pkg/oath/store.go`, `backend_store.go`, `composite_store.go`)
 
 Three implementations of the `Store` interface (`Add`, `Get`, `List`,
 `Update`, `Delete`, `Close`):
@@ -65,7 +65,7 @@ Three implementations of the `Store` interface (`Add`, `Get`, `List`,
   `pkg/oath/composite_store.go:225`), because `Get`/`Delete` look a
   credential up across every backend.
 
-### Multi-backend partitions (`xkey/pkg/oath/backends.go`)
+### Multi-backend partitions (`pkg/oath/backends.go`)
 
 Both surfaces open OATH as a `CompositeStore` with one partition per
 OATH-capable backend. `backendregistry.ConfiguredFor`
@@ -109,7 +109,7 @@ otherwise it defers to `resolveSecretStoreBackend` (shared with
 file; both paths go through `openOATHStores` (`cmd/xkey/cmd/oath.go:294`),
 which supplies the configured backend list. `xkey oath add --backend <id>`
 (`cmd/xkey/cmd/oath.go:779`) sets `Credential.BackendID`.
-`xkey/pkg/gui/services/oath_service.go`'s `OATHService` takes an
+`pkg/gui/services/oath_service.go`'s `OATHService` takes an
 already-constructed `oath.Store` (via `NewOATHService`/`SetStore`); the GUI
 builds the same composite at startup (`pkg/gui/app.go:817`), and
 `xkey extension serve` does too (`initPlainStores`/`initBarrierStores`,
@@ -123,7 +123,7 @@ The archive records each credential's `backend_id`, and restore adds it back
 to that backend; a backend not configured on the restoring host fails that
 credential with `ErrStoreNotFound` in the restore errors.
 
-### QR scanning (`xkey/pkg/qrscan`)
+### QR scanning (`pkg/qrscan`)
 
 `Scanner.ScanScreen`/`ScanAllScreens` capture the desktop display(s) and
 decode QR codes with `gozxing`; `ScanScreenForOTP` is the convenience entry

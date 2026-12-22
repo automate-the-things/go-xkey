@@ -37,11 +37,11 @@ Both sides run a JSON-RPC dispatcher that routes incoming requests to the approp
 
 ## xkmsd Bridge
 
-The xkey binary bridges the phone to xkmsd backends on the laptop. When the phone sends a `remote.*` request, `pairing.Bridge` (`xkey/pkg/pairing/bridge.go:151`) dispatches it to xkmsd through the Go SDK transport client.
+The xkey binary bridges the phone to xkmsd backends on the laptop. When the phone sends a `remote.*` request, `pairing.Bridge` (`pkg/pairing/bridge.go:151`) dispatches it to xkmsd through the Go SDK transport client.
 
 The bridge reaches xkmsd over the unix socket only; any other `xkmsd.protocol`
 fails with `ErrXKMSdUnsupportedProtocol` (`createXKMSdClient`,
-`xkey/cmd/xkey/cmd/dial_xkmsd.go`). The socket is the qrdb node's TLS
+`cmd/xkey/cmd/dial_xkmsd.go`). The socket is the qrdb node's TLS
 listener, so the bridge dials it over TLS and presents the configured client
 certificate. The keys are read by `loadXKMSdBridgeConfig` in the same file:
 
@@ -65,7 +65,7 @@ xkmsd:
 ```
 
 The phone-bridge wiring itself is built only with the
-`ble` build tag (`xkey/cmd/xkey/cmd/fido2_phone_bridge.go`).
+`ble` build tag (`cmd/xkey/cmd/fido2_phone_bridge.go`).
 
 ---
 
@@ -75,9 +75,9 @@ The phone-bridge wiring itself is built only with the
 
 The phone decides which of its keys the laptop may use. On the wire, a key's
 `shareable` flag is reported in `KeyInfo` and changed with
-`local.setKeyPolicy` (`pkg/pairingproto/protocol_local.go:223`); refusals
+`local.setKeyPolicy` (`go-xkms/pkg/pairingproto/protocol_local.go:223`); refusals
 come back as `-32018` `ErrorCodeShareDenied` or `-32019`
-`ErrorCodeShareNotExportable` (`pkg/pairingproto/protocol.go:47`). How the
+`ErrorCodeShareNotExportable` (`go-xkms/pkg/pairingproto/protocol.go:47`). How the
 Android app presents and prompts for these policies is phone-side and not
 verified here.
 
@@ -183,7 +183,7 @@ not increment phone credential counters itself.
 ### Channel Security
 
 All bidirectional traffic uses the same Noise channel,
-`Noise_XX_25519_ChaChaPoly_SHA256` (`pkg/trust/bootstrap/noise_session.go:29`):
+`Noise_XX_25519_ChaChaPoly_SHA256` (`go-xkms/pkg/trust/bootstrap/noise_session.go:29`):
 
 - Mutual authentication via static Curve25519 keys
 - Forward secrecy via ephemeral key exchange

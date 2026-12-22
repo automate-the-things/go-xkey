@@ -1,7 +1,7 @@
 # Browser Extension
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: the `xkey extension` command group (`xkey/cmd/xkey/cmd/extension.go`, `extension_serve.go`); the normative reference is [`../../autofill/`](../../autofill/architecture.md).
+> Scope: the `xkey extension` command group (`cmd/xkey/cmd/extension.go`, `extension_serve.go`); the normative reference is [`../../autofill/`](../../autofill/architecture.md).
 
 The xKey browser extension fills passwords and TOTP codes into web forms. It
 talks to a running xKey instance — the desktop app, or the headless
@@ -18,8 +18,8 @@ Browser extension  <-->  Native messaging host  <-->  xKey IPC server (GUI or se
 The browser launches the xkey binary as its native messaging host. Chrome
 passes `chrome-extension://<id>/` and Firefox passes the manifest path; xkey
 detects either and runs the hidden `xkey extension host` command
-(`xkey/cmd/xkey/main.go:274`). The host name is `com.automatethethings.xkey`
-and messages are limited to 1 MB (`xkey/pkg/nativemsg/protocol.go:24`).
+(`cmd/xkey/main.go:274`). The host name is `com.automatethethings.xkey`
+and messages are limited to 1 MB (`pkg/nativemsg/protocol.go:24`).
 
 | Layer | Mechanism |
 |-------|-----------|
@@ -44,14 +44,14 @@ paired at once. Later connections sign
 origin is rejected.
 
 Pairing state lives in `extension/pairing.json` under the xKey data directory
-(`~/.xkey/data` by default; `xkey/cmd/xkey/cmd/extension.go:437`). The failure
+(`~/.xkey/data` by default; `cmd/xkey/cmd/extension.go:437`). The failure
 counters live beside it in `pairing-limits.json`, so relaunching the host does
-not reset a lockout (`xkey/pkg/nativemsg/pairing_limits.go:27`).
+not reset a lockout (`pkg/nativemsg/pairing_limits.go:27`).
 
 ### Autofill actions
 
 After the handshake the extension sends encrypted IPC requests with one of
-these actions (`xkey/pkg/ipc/autofill_types.go:20`):
+these actions (`pkg/ipc/autofill_types.go:20`):
 
 | Action | Purpose | Fields |
 |--------|---------|--------|
@@ -104,7 +104,7 @@ xkey extension uninstall firefox
 pinning the host to this instance's socket and data, so two xkey instances
 run by the same OS user can each pair with their own Chrome profile.
 
-Manifest locations on Linux and macOS (`xkey/pkg/nativemsg/manifest.go:128`):
+Manifest locations on Linux and macOS (`pkg/nativemsg/manifest.go:128`):
 
 | Browser | Linux | macOS |
 |---------|-------|-------|
@@ -162,11 +162,11 @@ xkey extension serve --no-barrier --no-pairing --log-level debug
 
 The barrier password is taken from, in order, `--barrier-password-stdin`,
 `--barrier-password-file`, `XKEY_BARRIER_PASSWORD`, and a no-echo prompt when
-stdin is a terminal (`xkey/cmd/xkey/cmd/extension_serve.go:694`). There is no
+stdin is a terminal (`cmd/xkey/cmd/extension_serve.go:694`). There is no
 `--barrier-password` value flag.
 
 The barrier strategy is read from the stored root key and unsealed
-headlessly where possible (`xkey/cmd/xkey/cmd/extension_serve.go:242`):
+headlessly where possible (`cmd/xkey/cmd/extension_serve.go:242`):
 
 - `software` (Argon2id passphrase) uses the barrier password. With no barrier
   initialized yet, `serve` initializes one with this strategy.
@@ -190,7 +190,7 @@ honoured only after it verifies with the SO PIN (`--so-pin-stdin` or
 otherwise `$XDG_RUNTIME_DIR/xkey/xkey.sock`. Without `XDG_RUNTIME_DIR` it uses a
 per-user directory: `/run/user/$SUDO_UID` under sudo, `$TMPDIR` on macOS,
 `~/.xkey/run` elsewhere. It never falls back to a shared directory such as
-`/tmp` (`xkey/pkg/ipc/socket.go:78`).
+`/tmp` (`pkg/ipc/socket.go:78`).
 
 ## Security notes
 
@@ -203,12 +203,12 @@ per-user directory: `/run/user/$SUDO_UID` under sudo, `$TMPDIR` on macOS,
 | Pairing code guessing | 3 failures: 15-minute lockout; codes expire after 5 minutes |
 | Identity verification flooding | 5 failures: 5-minute lockout |
 
-The constants are in `xkey/pkg/nativemsg/pairing.go:35`. The extension
+The constants are in `pkg/nativemsg/pairing.go:35`. The extension
 manifest declares no `externally_connectable`, so other extensions and web
 pages cannot message the host.
 
 On Linux the host accepts only these parent binaries
-(`xkey/pkg/nativemsg/pairing.go:365`): `chrome`, `chromium`, `google-chrome`,
+(`pkg/nativemsg/pairing.go:365`): `chrome`, `chromium`, `google-chrome`,
 `google-chrome-stable`, `chromium-browser`, `brave-browser`, `vivaldi-bin`,
 `opera`, `microsoft-edge`, `firefox`, `firefox-esr`, `firefox-bin`. Where
 `/proc` cannot be read the check is skipped; it is defence in depth, not the
