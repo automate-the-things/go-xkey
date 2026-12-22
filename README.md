@@ -105,12 +105,16 @@ These SPEC features are not finished. Their status and requirements are in
 | Browser mode | future | [roadmap/web.md](docs/roadmap/web.md) |
 
 CI coverage (SPEC row `xkey-ci-coverage`) is shipped: CI fails when unit-test
-coverage falls below the Makefile's `COVERAGE_THRESHOLD`. How the test suites
-run is in [docs/testing/](docs/testing/).
+coverage falls below the Makefile's `COVERAGE_THRESHOLD`, and when a package
+with tests is in neither CI's unit-test shards (`UNIT_TEST_PKGS`) nor
+`GO_TEST_EXEMPT_PKGS` (`make assert-tests-in-ci`). How the test suites run is
+in [docs/testing/](docs/testing/).
 
 ## Install
 
-Each release on the
+Every push to `main` whose CI passes is tagged with the next `-alpha` version
+(the highest `v*` tag with its PATCH incremented, for example `v0.67.1-alpha`)
+and published as a pre-release. Each release on the
 [releases page](https://github.com/automate-the-things/go-xkey/releases)
 carries Linux binaries for amd64 and arm64, each with a `.sha256` file:
 
