@@ -179,10 +179,13 @@ func TestTPMPolicyGetUpdateRevoke(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, out, "Approved:     yes")
 
+	// A pcr policy is re-approved only from a signed CoRIM: update by name
+	// alone is refused, and the refusal says so.
 	fake.SetPCR(7, []byte{0xbb})
-	out, err = runTPMPolicyCommand(t, runTPMPolicyUpdate, "boot")
-	require.NoError(t, err)
-	assert.Contains(t, out, "bb")
+	_, err = runTPMPolicyCommand(t, runTPMPolicyUpdate, "boot")
+	assert.ErrorIs(t, err, services.ErrTPMPolicyCoRIMRequired)
+	assert.ErrorIs(t, err, xkms.ErrTPMPolicyBranchUpdate)
+	assert.Contains(t, err.Error(), "signed CoRIM")
 
 	out, err = runTPMPolicyCommand(t, runTPMPolicyRevoke, "boot")
 	require.NoError(t, err)
