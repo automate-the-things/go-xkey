@@ -6,7 +6,7 @@ The GUI's API is the set of Go types Wails binds to the frontend — there is
 no separate network protocol for it (the Unix-socket IPC server is a
 different, non-Wails surface; see [architecture.md](architecture.md)). Every
 method listed below is generated into
-`xkey/frontend/wailsjs/go/services/<Service>` and callable as
+`frontend/wailsjs/go/services/<Service>` and callable as
 `await window.go.services.<Service>.<Method>(...)` from Svelte.
 
 Method lists are the exported (capitalized) methods on each service type as
@@ -32,7 +32,7 @@ full method-by-method detail instead of repeating it.
 
 ## Remaining services, by method group
 
-`xkey/pkg/gui/services/<file>.go`, each type's exported methods:
+`pkg/gui/services/<file>.go`, each type's exported methods:
 
 | Service | Method groups | File |
 |---|---|---|
@@ -76,6 +76,6 @@ full method-by-method detail instead of repeating it.
   non-Wails transport for the CLI, the browser extension and the PKCS#11 IPC
   transport. It runs only while local app access is on and xKey is unlocked;
   see [architecture.md](architecture.md).
-- `xkey/pkg/backend/phone` and other `go-xkms` SDK-level backend
+- `go-xkms/pkg/backend/phone` and other `go-xkms` SDK-level backend
   implementations — the GUI reaches them through the services above, not
   directly.

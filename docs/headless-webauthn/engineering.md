@@ -7,7 +7,7 @@
 The authenticator half of both ceremonies runs through
 `go-xkms/pkg/webauthn/client.HardwareAdapter`, re-exported at
 `sdk/go/webauthnclient` — the single canonical WebAuthn ceremony driver's
-CTAP2 adapter (go-xkms#721). `xkey/cmd/xkey/cmd/webauthn_ceremony.go`'s
+CTAP2 adapter (go-xkms#721). `cmd/xkey/cmd/webauthn_ceremony.go`'s
 `fido2Ceremony` type is a thin wrapper over it: `newFIDO2Ceremony` opens a
 `webauthnclient.HardwareAdapter` (failing closed via
 `ErrWebAuthnAuthenticatorUnavailable` when no authenticator can be
@@ -18,15 +18,15 @@ Full driver contract:
 
 The server-side ceremony calls (`BeginRegistration` / `FinishRegistration` /
 `BeginAuthentication` / `FinishAuthentication`) are made directly by
-`xkey/cmd/xkey/cmd/auth.go` over its SDK transport connection (`AuthClientService`)
+`cmd/xkey/cmd/auth.go` over its SDK transport connection (`AuthClientService`)
 — xkey does not (yet) drive them through the driver's `Client`/`RelyingParty`
 seam; only the authenticator side is unified. `xkmsctl` follows the same
 shape: its own SDK-transport calls plus the same `HardwareAdapter`.
 
 xkey supplies the adapter's authenticator (its own virtual/hardware CTAP2
-device), the CLI (`xkey/cmd/xkey/cmd/auth.go`, `auth_piv.go`,
-`auth_session.go`), and storage (`xkey/pkg/tokenstore`,
-`xkey/pkg/serverregistry`).
+device), the CLI (`cmd/xkey/cmd/auth.go`, `auth_piv.go`,
+`auth_session.go`), and storage (`pkg/tokenstore`,
+`pkg/serverregistry`).
 
 ## CLI contract
 
@@ -60,7 +60,7 @@ device), the CLI (`xkey/cmd/xkey/cmd/auth.go`, `auth_piv.go`,
 
 Both PIN flags, on every command that takes a PIN, are declared by one helper
 and read by one resolver — `addPINFlags` and `resolvePINInput` in
-`xkey/cmd/xkey/cmd/pin_input.go`. `xkey unlock` uses the same pair, so the
+`cmd/xkey/cmd/pin_input.go`. `xkey unlock` uses the same pair, so the
 precedence (`--pin-stdin` -> `XKEY_PIN` -> `--pin`) cannot drift between verbs.
 
 Invariants:
@@ -84,7 +84,7 @@ the PIN to the relying party as an origin. `fido2Ceremony.Register`/`Assert`
 copy it field-for-field into `webauthnclient.CeremonyOptions{OptionsJSON,
 Origin, PIN}` for the driver's `HardwareAdapter.MakeCredential`/`GetAssertion`,
 which in turn set `fido2.WebAuthnRegistrationOptions.PIN` /
-`fido2.WebAuthnAssertionRequest.PIN` for `pkg/fido2`.
+`fido2.WebAuthnAssertionRequest.PIN` for `go-xkms/pkg/fido2`.
 
 **Every hop is `*secure.Secret`** (`go-xkms/sdk/go/secure`), not a plain
 string: the resolved PIN is sealed into protected memory by
@@ -96,7 +96,7 @@ A nil `*secure.Secret` is the zero value for "no PIN configured", replacing
 the empty string.
 
 Both ceremonies authorize through the one `Authenticator.AuthorizeWithPIN`
-path inside `pkg/fido2` — there is no second authorization route.
+path inside `go-xkms/pkg/fido2` — there is no second authorization route.
 
 ## PIN failure reporting
 
@@ -125,7 +125,7 @@ says so. `errors.Is(err, fido2.ErrInvalidPIN)` still matches.
 - **`--spki-pin` is verified before any credential is created.** Enrolling
   against an unverified server is the failure this flag exists to prevent.
 - **The xKey trust store is a first-class CA source for `auth`.**
-  `defaultAuthClientFactory` (`xkey/cmd/xkey/cmd/auth.go`) builds the client's
+  `defaultAuthClientFactory` (`cmd/xkey/cmd/auth.go`) builds the client's
   `*tls.Config` from the system roots, the trust store `xkey trust add`
   populates, and `--tls-ca`. A CA the operator has added is therefore sufficient
   on its own; pinning is not the only route. It previously read none of them,
@@ -146,14 +146,14 @@ says so. `errors.Is(err, fido2.ErrInvalidPIN)` still matches.
   the current OS user, in a CI container `root` or a random UID — could only
   miss that lookup, and on a relying party with public registration enabled a
   miss is a sign-up that enrols the credential onto an account nobody created.
-- **Tokens are session credentials.** `xkey/pkg/tokenstore` holds them; treat
+- **Tokens are session credentials.** `pkg/tokenstore` holds them; treat
   the store's protection as the credential's protection.
 - **Concurrency.** One ceremony at a time per authenticator; the CTAP2 channel
   is not multiplexed.
 
 ## Error semantics
 
-Failures surface as xkey's own typed errors (`xkey/cmd/xkey/cmd/auth.go`,
+Failures surface as xkey's own typed errors (`cmd/xkey/cmd/auth.go`,
 `webauthn_ceremony.go`): `ErrAuthServerRequired`, `ErrAuthEmailRequired`,
 `ErrAuthLoginKeyNotEmail`, `ErrAuthConnectFailed`,
 `ErrAuthBeginRegistrationFailed`, `ErrAuthFinishRegistrationFailed`,
@@ -185,13 +185,13 @@ is set where the authenticator runs
 not on the `auth` verbs — a headless login inherits whatever backend the running
 `xkey fido2` daemon was started with.
 
-`xkey/pkg/serverregistry` records the servers this xkey knows, so `--server` can
+`pkg/serverregistry` records the servers this xkey knows, so `--server` can
 be a known name rather than a full URL after the first enrolment.
 
 ## Persistence
 
 Credentials live in the authenticator's store; session tokens in
-`xkey/pkg/tokenstore`; server records in `xkey/pkg/serverregistry`.
+`pkg/tokenstore`; server records in `pkg/serverregistry`.
 
 ## Test strategy
 
@@ -199,7 +199,7 @@ Credentials live in the authenticator's store; session tokens in
   and drives real registration and login against a running server. This is the
   suite that actually covers this feature.
 - **Client unit** — `go-xkms/pkg/webauthn` client and `SoftwareAdapter` suites.
-- **CLI** — `xkey/cmd/xkey/cmd/auth_test.go`, `auth_piv_test.go`,
+- **CLI** — `cmd/xkey/cmd/auth_test.go`, `auth_piv_test.go`,
   `auth_session_test.go`.
 
 ## Observability

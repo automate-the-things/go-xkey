@@ -1,10 +1,10 @@
 # Certificate Management CLI
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: `xkmsctl cert`, the go-xkms server CLI (`cmd/xkmsctl/cert.go`): the server's certificate store, plus local CA and certificate generation.
+> Scope: `xkmsctl cert`, the go-xkms server CLI (`go-xkms/cmd/xkmsctl/cert.go`): the server's certificate store, plus local CA and certificate generation.
 
 > **Scope:** this page documents the go-xkms **server** CLI `xkmsctl cert`
-> (source: `cmd/xkmsctl/`), **not** the `xkey` desktop CLI. It lives under
+> (source: `go-xkms/cmd/xkmsctl/`), **not** the `xkey` desktop CLI. It lives under
 > `xkey/docs/` for historical reasons.
 > `xkey` has its own `xkey cert` command group with a different surface —
 > see [the xkey CLI reference](README.md).
@@ -39,9 +39,9 @@ The store commands take the global `-o/--output` (`text`, `json` or `table`).
 ### save and save-chain
 
 `save` reads a PEM certificate, checks that it parses as X.509, and stores it
-under the key ID (`cmd/xkmsctl/cert.go:47`). `save-chain` stores several
+under the key ID (`go-xkms/cmd/xkmsctl/cert.go:47`). `save-chain` stores several
 certificates as one chain, ordered from leaf to root
-(`cmd/xkmsctl/cert.go:322`).
+(`go-xkms/cmd/xkmsctl/cert.go:322`).
 
 ```bash
 xkmsctl cert save my-server-key server.crt
@@ -71,13 +71,13 @@ xkmsctl --backend pkcs11 cert list
 Both commands print the certificate details, the certificate PEM and, unless
 `--key-output` is given, the private key PEM to stdout. `--output` writes the
 certificate to a file with mode 0644; `--key-output` writes the PKCS#8 private
-key to a file with mode 0600 (`cmd/xkmsctl/cert.go:788`). Their local
+key to a file with mode 0600 (`go-xkms/cmd/xkmsctl/cert.go:788`). Their local
 `--output` hides the global `-o/--output` format flag.
 
 ### generate-ca
 
-Generates a self-signed CA certificate and key (`cmd/xkmsctl/cert.go:713`;
-flags at `cmd/xkmsctl/cert.go:1114`).
+Generates a self-signed CA certificate and key (`go-xkms/cmd/xkmsctl/cert.go:713`;
+flags at `go-xkms/cmd/xkmsctl/cert.go:1114`).
 
 | Flag | Default | Description |
 |------|---------|-------------|
@@ -99,7 +99,7 @@ xkmsctl cert generate-ca --cn "Example Root CA" --org "Example Corp" \
 
 Issues a server or client certificate signed by a CA certificate and key read
 from files. The CA key may be PKCS#8, PKCS#1 (RSA) or SEC 1 (EC) PEM
-(`cmd/xkmsctl/cert.go:938`; flags at `cmd/xkmsctl/cert.go:1128`).
+(`go-xkms/cmd/xkmsctl/cert.go:938`; flags at `go-xkms/cmd/xkmsctl/cert.go:1128`).
 
 | Flag | Default | Description |
 |------|---------|-------------|

@@ -13,7 +13,7 @@ authenticator itself presents is
 The daemon's Unix socket (`--socket`, default
 `$XDG_RUNTIME_DIR/xkey/xkey.sock`) is the local API this folder owns a slice
 of. Filesystem permissions are its access control — there is no
-authentication on top. Message types relevant here (`xkey/pkg/ipc/protocol.go`):
+authentication on top. Message types relevant here (`pkg/ipc/protocol.go`):
 
 | Message | Client method | Used by |
 |---|---|---|

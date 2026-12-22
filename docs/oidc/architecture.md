@@ -13,7 +13,7 @@ which xkmsd holds and refreshes ([docs/oidc-credentials](https://github.com/auto
 `providers list` shows both; `--local` keeps a command on the local backend.
 Without an xkmsd the local backend is exactly what it always was. Both run
 on the one OIDC core, the root module's `pkg/oidc`
-(`xkey/cmd/xkey/cmd/oidc_server.go` holds the server-mode dispatch).
+(`cmd/xkey/cmd/oidc_server.go` holds the server-mode dispatch).
 
 ## Scope
 
@@ -24,12 +24,12 @@ native DPoP login, provider configuration management, and an access/refresh
 token lifecycle including a background auto-refresh worker. This document
 covers the CLI's (`xkey oidc ...`) session storage architecture specifically
 — where the access, refresh, and ID tokens obtained from a provider live at
-rest and in memory. The OIDC protocol client (`pkg/oidc/client.go`),
-discovery (`pkg/oidc/provider.go`), and DPoP (`pkg/oidc/dpop.go`) are out of
+rest and in memory. The OIDC protocol client (`go-xkms/pkg/oidc/client.go`),
+discovery (`go-xkms/pkg/oidc/provider.go`), and DPoP (`go-xkms/pkg/oidc/dpop.go`) are out of
 scope here; see the package's own doc comments.
 
 The xkey GUI's OIDC service (`pkg/gui/services/oidc_service.go`) is a
-separate consumer of the same `pkg/oidc.TokenStore` interface with its own
+separate consumer of the same `go-xkms/pkg/oidc.TokenStore` interface with its own
 storage wiring (`SetDataDir`/`SetBackend`); this document is about the CLI's
 `xkey oidc login`/`token`/`refresh`/`logout` commands only. See
 [engineering.md](engineering.md#gui-token-store-go-xkms1203) for the GUI's
@@ -38,11 +38,11 @@ below — keeps tokens in memory only rather than on disk when no barrier is
 available (go-xkms#1203).
 
 The AWS login *mechanism* itself (not its storage) is shared rather than
-duplicated: `xkey/pkg/oidc/aws.Login` runs the DPoP-bound PKCE authorization
+duplicated: `pkg/oidc/aws.Login` runs the DPoP-bound PKCE authorization
 flow — the callback listener, the browser hand-off, the code exchange — and
 `aws.RefreshCredentials` runs one credential refresh. Both the CLI's `xkey
 oidc aws` command and the GUI's `OIDCService.Login` (for an
-`OIDCProviderTypeAWS` provider) call these; `xkey/pkg/oidc/handlers.NewForMode`
+`OIDCProviderTypeAWS` provider) call these; `pkg/oidc/handlers.NewForMode`
 is the shared output-mode dispatch (`aws-credentials`/`json`/`exec`/`none`)
 both use to turn the resulting credentials into a credentials-file write, a
 JSON print, or an exec invocation. The CLI layers its own session
@@ -83,7 +83,7 @@ complementary properties:
 2. **In memory**: `OIDCStoredToken`'s `AccessToken`, `RefreshToken`, and
    `IDToken` fields are `*secure.Buffer` (`sdk/go/secure`) — mlocked,
    guard-paged memory — rather than plain Go strings, reached only through
-   accessor and setter methods. This mirrors `xkey/pkg/oath`'s `Credential`,
+   accessor and setter methods. This mirrors `pkg/oath`'s `Credential`,
    which holds its shared TOTP/HOTP secret the same way. `Destroy()` wipes
    the buffers; every command path and the auto-refresh loop calls it once
    the token is no longer needed.
@@ -97,7 +97,7 @@ is orthogonal and applies either way.
 
 ## Why one active session, not one per issuer
 
-`pkg/oidc.TokenStore` (used by the GUI) indexes tokens by issuer, supporting
+`go-xkms/pkg/oidc.TokenStore` (used by the GUI) indexes tokens by issuer, supporting
 multiple concurrent provider sessions. The CLI never adopted that model: a
 `login` always replaces whatever was previously stored, `token`/`refresh`/
 `logout` always operate on that one stored entry, and the `--provider` flag
@@ -106,7 +106,7 @@ several stored sessions to update. `openOIDCTokenStore` keeps this
 single-active-session behavior deliberately — extending the CLI to concurrent
 multi-provider sessions is a product decision independent of go-xkms#4 and
 is not made here. `oidcCLITokenStore` is therefore a single Put/Get/Delete
-key, not the issuer-keyed `pkg/oidc.DAOStore` the GUI uses; reusing it
+key, not the issuer-keyed `go-xkms/pkg/oidc.DAOStore` the GUI uses; reusing it
 would have required inventing a synthetic per-CLI issuer
 key with no real meaning.
 
@@ -188,7 +188,7 @@ argument.
 ## Rejected alternatives
 
 - **A second, OIDC-specific encryption scheme** (e.g. an AES-GCM key fixed or
-  derived independently of the barrier). The GUI's own `pkg/oidc.FileTokenStore`
+  derived independently of the barrier). The GUI's own `go-xkms/pkg/oidc.FileTokenStore`
   no-barrier fallback did exactly this through go-xkms#1203 — a key compiled
   into the binary is not a secret, so it gave `tokens.json` no real
   confidentiality — and was replaced by an in-memory-only store rather than
@@ -203,7 +203,7 @@ argument.
   stack's no-backward-compatibility policy during the pre-release alpha: an
   automatic migration path is itself a legacy read path this stack does not
   carry.
-- **Per-issuer token storage** (reusing `pkg/oidc.DAOStore` directly).
+- **Per-issuer token storage** (reusing `go-xkms/pkg/oidc.DAOStore` directly).
   Rejected because the CLI's UX has never supported concurrent provider
   sessions; adopting it here would be a silent, unrequested product change
   bundled into a storage-hardening fix.
@@ -212,5 +212,5 @@ argument.
 
 - [engineering.md](engineering.md) — exported surface, invariants, tests
 - [cli.md](cli.md) — every `xkey oidc` verb and flag
-- `xkey/pkg/oath` — `Credential`'s `*secure.Buffer` pattern this design mirrors
+- `pkg/oath` — `Credential`'s `*secure.Buffer` pattern this design mirrors
 - `barrier_store.go` — `resolveSecretStoreBackend`, the shared barrier decision

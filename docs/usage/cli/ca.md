@@ -1,10 +1,10 @@
 # Certificate Authority CLI
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: `xkmsctl ca`, the go-xkms server CLI (`cmd/xkmsctl/ca.go`, `cmd/xkmsctl/ca_tcg.go`); the normative reference is [`docs/certificate-authority/cli.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/cli.md).
+> Scope: `xkmsctl ca`, the go-xkms server CLI (`go-xkms/cmd/xkmsctl/ca.go`, `go-xkms/cmd/xkmsctl/ca_tcg.go`); the normative reference is [`docs/certificate-authority/cli.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/cli.md).
 
 > **Scope:** this page documents the go-xkms **server** CLI `xkmsctl ca`
-> (source: `cmd/xkmsctl/`), **not** the `xkey` desktop CLI. It lives under
+> (source: `go-xkms/cmd/xkmsctl/`), **not** the `xkey` desktop CLI. It lives under
 > `xkey/docs/` for historical reasons.
 > `xkey` has its own `xkey ca` command group with a different surface —
 > see [the xkey CLI reference](README.md).
@@ -39,7 +39,7 @@ directory, which hides the global `-o/--output` format flag on those commands.
 
 ## CA Commands
 
-Flags are defined in `cmd/xkmsctl/ca.go:568` onward.
+Flags are defined in `go-xkms/cmd/xkmsctl/ca.go:568` onward.
 
 ### bundle
 
@@ -96,7 +96,7 @@ private key.
 | `--output` | | Write the certificate (PEM) to this file |
 
 With `--output`, the private key goes to `<output>.key` with mode 0600
-(`cmd/xkmsctl/ca.go:312`). Without it, the key is printed to stdout.
+(`go-xkms/cmd/xkmsctl/ca.go:312`). Without it, the key is printed to stdout.
 
 ```bash
 xkmsctl ca issue --cn server.example.com --profile server \
@@ -137,7 +137,7 @@ xkmsctl ca status --serial 01AB23CD -o json
 
 ## TCG Commands
 
-Flags are defined in `cmd/xkmsctl/ca_tcg.go:630` onward.
+Flags are defined in `go-xkms/cmd/xkmsctl/ca_tcg.go:630` onward.
 
 ### tcg issue-ek and tcg issue-ak
 
@@ -161,7 +161,7 @@ xkmsctl ca tcg issue-ak --cn device-001-ak --pub ak_pub.der --output ak_cert.pem
 Issues a Local Attestation Key certificate in the WebAuthn Level 2 §8.3.1 TPM
 attestation profile. The LAK must already exist on the device, certified
 under its IAK with TPM2_Certify (`xkey tpm lak create`). The CA verifies the
-submitted evidence before issuing (`cmd/xkmsctl/ca_tcg.go:492`).
+submitted evidence before issuing (`go-xkms/cmd/xkmsctl/ca_tcg.go:492`).
 
 | Flag | Description |
 |------|-------------|
@@ -209,7 +209,7 @@ a credential-activation challenge for the device.
 | `--cn` | Common name for the device (required) |
 | `--packed-csr` | Packed TCG-CSR-IDEVID file (required) |
 | `--org` | Organization |
-| `--output` | Directory; receives `iak_cert.der`, `idevid_cert.der` and, when the server returns a challenge, `credential_blob.bin` and `encrypted_secret.bin` (`cmd/xkmsctl/ca_tcg.go:460`) |
+| `--output` | Directory; receives `iak_cert.der`, `idevid_cert.der` and, when the server returns a challenge, `credential_blob.bin` and `encrypted_secret.bin` (`go-xkms/cmd/xkmsctl/ca_tcg.go:460`) |
 
 ```bash
 xkmsctl ca tcg enroll --cn device-001 --packed-csr tcg_csr.bin --output ./enrollment

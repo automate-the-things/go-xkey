@@ -14,7 +14,7 @@ cannot be verified from this repository and are documented there, not here.
 ## What this repository defines for the app
 
 The app is a BLE peripheral (GATT server) that the desktop central finds by
-the xkey service UUID (`XKeyServiceUUID`, `xkey/pkg/phone/ble_transport.go:33`).
+the xkey service UUID (`XKeyServiceUUID`, `pkg/phone/ble_transport.go:33`).
 The wire contract it must match — GATT UUIDs, fragment header, Noise XX
 session, JSON-RPC methods — is specified in [protocol.md](protocol.md) and
 [engineering.md](engineering.md). A change to any of it is a coordinated,
@@ -26,7 +26,7 @@ wire-compatible change on both sides.
 2. On the desktop, run `xkey device pair` (there is no `xkey phone pair`;
    see phone-hsm's [cli.md](../phone-hsm/cli.md)).
 3. The desktop prints a verification code derived from the Noise handshake
-   (`xkey/cmd/xkey/cmd/device_pair.go:363`); the app does not yet display a
+   (`cmd/xkey/cmd/device_pair.go:363`); the app does not yet display a
    matching code.
 
 The desktop does not perform OS-level BLE pairing or bonding; it trusts the

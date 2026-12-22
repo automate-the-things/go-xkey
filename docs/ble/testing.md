@@ -5,8 +5,8 @@
 
 ## Unit Tests
 
-The phone backend is `xkey/pkg/phone`; the wire protocol, fragmentation and
-Noise session it uses are `xkey/pkg/pairing`.
+The phone backend is `pkg/phone`; the wire protocol, fragmentation and
+Noise session it uses are `pkg/pairing`.
 
 ```bash
 cd xkey
@@ -19,9 +19,9 @@ go test ./pkg/trust/bootstrap/ -run TestNoiseSession_FullHandshake
 
 | Area | Test files |
 |------|-----------|
-| Noise handshake and transport | `pkg/trust/bootstrap/noise_session_test.go`, `pkg/pairingproto/handshake_test.go` |
-| JSON-RPC encoding | `pkg/pairingproto/protocol_test.go` and `protocol_*_test.go` |
-| Fragment / reassemble | `pkg/pairingproto/fragmentation_test.go` |
+| Noise handshake and transport | `go-xkms/pkg/trust/bootstrap/noise_session_test.go`, `go-xkms/pkg/pairingproto/handshake_test.go` |
+| JSON-RPC encoding | `go-xkms/pkg/pairingproto/protocol_test.go` and `protocol_*_test.go` |
+| Fragment / reassemble | `go-xkms/pkg/pairingproto/fragmentation_test.go` |
 | Backend, config, error paths | `pkg/phone/phone_test.go`, `phone_*_test.go`, `errors_test.go` |
 | BLE central and peripheral (via seams and fakes, no hardware) | `pkg/phone/ble_transport_*_test.go`, `ble_peripheral_*_test.go` |
 | Builds without the `ble` tag | `pkg/phone/ble_stub_test.go` |
@@ -33,8 +33,8 @@ go test -bench=. ./pkg/phone/                                # in xkey/
 go test -bench=. ./pkg/pairingproto/ ./pkg/trust/bootstrap/  # in the repo root
 ```
 
-- `BenchmarkNoiseHandshake`, `BenchmarkNoiseEncrypt` (`pkg/trust/bootstrap/noise_session_test.go:483`, `:894`)
-- `BenchmarkFragment`, `BenchmarkReassemble` (`pkg/pairingproto/fragmentation_test.go:311`, `:322`)
+- `BenchmarkNoiseHandshake`, `BenchmarkNoiseEncrypt` (`go-xkms/pkg/trust/bootstrap/noise_session_test.go:483`, `:894`)
+- `BenchmarkFragment`, `BenchmarkReassemble` (`go-xkms/pkg/pairingproto/fragmentation_test.go:311`, `:322`)
 - `BenchmarkHexEncodeCredentialID` (`pkg/phone/phone_test.go:325`)
 
 ## Phone Integration Tests

@@ -3,9 +3,9 @@
 > **Status: REFERENCE** · Last verified: 2026-10-13
 > Superseded background: the GUI feature folder, starting with [architecture.md](architecture.md), is normative.
 
-The tokens below are defined in `xkey/frontend/src/app.css` (light theme at
+The tokens below are defined in `frontend/src/app.css` (light theme at
 `:20` onwards, dark theme `[data-theme="dark"]` at `:225`) and
-`xkey/frontend/tailwind.config.js`; those files win where this page differs.
+`frontend/tailwind.config.js`; those files win where this page differs.
 
 This design system ensures visual parity between the xKey Desktop GUI and the Android app. All colors, typography, spacing, and component styles are derived from the Android implementation.
 
@@ -831,7 +831,7 @@ All color combinations meet WCAG AA (4.5:1 for normal text, 3:1 for large text):
 
 ## Dark Theme
 
-The dark theme uses navy-charcoal surfaces (never pure black) for premium depth. The theme store is `xkey/frontend/src/lib/stores/theme.ts`:
+The dark theme uses navy-charcoal surfaces (never pure black) for premium depth. The theme store is `frontend/src/lib/stores/theme.ts`:
 
 - `ThemeMode` is `light`, `dark` or `system` (`theme.ts:3`); the choice is saved in `localStorage` under `xkey-theme` (`:5`).
 - The effective theme is written to `data-theme` on the document element (`:32`); `system` follows `prefers-color-scheme` and tracks changes to it (`initTheme`, `:40`).

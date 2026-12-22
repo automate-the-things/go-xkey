@@ -10,7 +10,7 @@ This document describes the backend execution flow of the setup wizard, the retu
 
 ## Setup Wizard Backend Execution (ApplySetup)
 
-The `SetupWizardService.ApplySetup()` method executes 9 sequential steps (`setupTotalSteps`, `xkey/pkg/gui/services/setup_wizard_service.go:464`). Each step delegates to a dedicated service. Failures in non-critical steps are recorded as warnings; critical failures abort the wizard.
+The `SetupWizardService.ApplySetup()` method executes 9 sequential steps (`setupTotalSteps`, `pkg/gui/services/setup_wizard_service.go:464`). Each step delegates to a dedicated service. Failures in non-critical steps are recorded as warnings; critical failures abort the wizard.
 
 ```mermaid
 flowchart TD
@@ -84,7 +84,7 @@ flowchart TD
 
 ### Step 4 Detail: Platform SRK Provisioning
 
-The Platform SRK (at handle `0x81000002`) is the sole key used for PIN verification. The `ensureSRKAuth` method (`pkg/tpm2/platform_keystore.go:345`) handles the case where the SRK already exists from a prior installation:
+The Platform SRK (at handle `0x81000002`) is the sole key used for PIN verification. The `ensureSRKAuth` method (`go-xkms/pkg/tpm2/platform_keystore.go:345`) handles the case where the SRK already exists from a prior installation:
 
 ```mermaid
 flowchart TD

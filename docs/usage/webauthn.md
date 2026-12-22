@@ -1,7 +1,7 @@
 # WebAuthn Authentication
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: the go-xkms WebAuthn relying party (`pkg/webauthn`, `pkg/webauthn/http`); the normative reference is [`docs/webauthn/`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/architecture.md).
+> Scope: the go-xkms WebAuthn relying party (`go-xkms/pkg/webauthn`, `go-xkms/pkg/webauthn/http`); the normative reference is [`docs/webauthn/`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/architecture.md).
 
 go-xkms provides the server side of WebAuthn: passkey registration, login
 with discoverable or account-bound credentials, and the ceremony session
@@ -27,13 +27,13 @@ Implementations      go-qrdb users + DAO credentials · in-memory sessions
 | `/api/v1/webauthn/credentials/begin` | POST | Start adding a passkey to the signed-in account (session required) |
 
 xkmsd also serves `/api/v1/webauthn/sdk/registration/{begin,finish}` and
-`/api/v1/webauthn/sdk/authentication/{begin,finish}` (`pkg/api/rest/routes.go:443`).
+`/api/v1/webauthn/sdk/authentication/{begin,finish}` (`go-xkms/pkg/api/rest/routes.go:443`).
 
 The mount helpers `MountChi`, `MountMux`, `MountStdlib`, `Handler.Routes` and
 `Handler.HandlerFunc` register only the four public ceremonies
-(`pkg/webauthn/http/routes.go:30`). `BeginAddCredential` must be mounted by
+(`go-xkms/pkg/webauthn/http/routes.go:30`). `BeginAddCredential` must be mounted by
 hand behind authentication middleware; the account comes from the session
-identity, never from the request (`pkg/webauthn/http/handler.go:98`).
+identity, never from the request (`go-xkms/pkg/webauthn/http/handler.go:98`).
 
 ## Server setup
 
@@ -81,7 +81,7 @@ go service.SweepSessions(ctx, webauthn.DefaultSessionSweepInterval)
 
 Registration is invite-only by default: `Config.AllowPublicRegistration` is
 nil, meaning false, so `registration/begin` creates no account for an email it
-has never seen (`pkg/webauthn/config.go:67`). An account provisioned through
+has never seen (`go-xkms/pkg/webauthn/config.go:67`). An account provisioned through
 the authorized user-creation path still enrols its first passkey through
 `registration/begin`. An account that already has a passkey adds more through
 `credentials/begin`.
@@ -112,7 +112,7 @@ an unknown email in the same way, so it does not reveal which accounts exist.
 
 ## Store interfaces
 
-Defined in `pkg/webauthn/interfaces.go`:
+Defined in `go-xkms/pkg/webauthn/interfaces.go`:
 
 ```go
 type UserStore interface {
@@ -146,14 +146,14 @@ two concurrent finish requests cannot both validate against one challenge.
 ## Sessions
 
 `NewMemorySessionStore` holds sessions for 2 minutes
-(`pkg/webauthn/session_store.go:99`); `NewMemorySessionStoreWithTTL` sets
+(`go-xkms/pkg/webauthn/session_store.go:99`); `NewMemorySessionStoreWithTTL` sets
 another TTL. A store that implements `SessionCleaner` keeps expired sessions
 until swept; run `Service.SweepSessions` (or the package-level
-`SweepSessions`) on a goroutine you own (`pkg/webauthn/session_sweeper.go:34`).
+`SweepSessions`) on a goroutine you own (`go-xkms/pkg/webauthn/session_sweeper.go:34`).
 
 ## Errors
 
-Sentinels in `pkg/webauthn/errors.go` include `ErrUserNotFound`,
+Sentinels in `go-xkms/pkg/webauthn/errors.go` include `ErrUserNotFound`,
 `ErrUserAlreadyExists`, `ErrCredentialNotFound`, `ErrCredentialAlreadyExists`,
 `ErrSessionNotFound`, `ErrSessionExpired`, `ErrInvalidRequest`,
 `ErrVerificationFailed`, `ErrNoCredentials`, `ErrClonedAuthenticator`,

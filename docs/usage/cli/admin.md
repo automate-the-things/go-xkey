@@ -1,10 +1,10 @@
 # Admin Account Management
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: `xkmsctl admin`, the go-xkms server CLI (`cmd/xkmsctl/admin.go`).
+> Scope: `xkmsctl admin`, the go-xkms server CLI (`go-xkms/cmd/xkmsctl/admin.go`).
 
 > **Scope:** this page documents the go-xkms **server** CLI `xkmsctl admin`
-> (source: `cmd/xkmsctl/`), **not** the `xkey` desktop CLI. It lives under
+> (source: `go-xkms/cmd/xkmsctl/`), **not** the `xkey` desktop CLI. It lives under
 > `xkey/docs/` for historical reasons.
 > There is no `xkey` equivalent. For the xkey command tree see
 > [the xkey CLI reference](README.md).
@@ -24,7 +24,7 @@ The FIDO2 method requires `--email`, the canonical login key WebAuthn resolves
 the account by. It does not enroll a passkey inline: it creates the account
 pending and prints a one-time activation invitation, which the invitee redeems
 from the machine holding the security key with `xkmsctl user invite redeem`
-(`cmd/xkmsctl/admin.go:46`).
+(`go-xkms/cmd/xkmsctl/admin.go:46`).
 
 ```bash
 xkmsctl admin create admin --email admin@example.com
@@ -54,7 +54,7 @@ xkmsctl admin create admin \
 
 ### Flags
 
-Defined in `cmd/xkmsctl/admin.go:729`.
+Defined in `go-xkms/cmd/xkmsctl/admin.go:729`.
 
 | Flag | Description |
 |------|-------------|

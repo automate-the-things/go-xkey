@@ -5,7 +5,7 @@
 See [architecture.md](architecture.md) for the component map before reading
 this document.
 
-## Exported surface: `xkey/pkg/oath`
+## Exported surface: `pkg/oath`
 
 ```go
 // credential.go
@@ -77,12 +77,12 @@ type BackendError struct{ Err error; BackendID string }
 ```
 
 The backend IDs come from `backendregistry.ConfiguredFor(cfg, CapOATH)`
-(`xkey/pkg/backendregistry/capabilities.go:32`), which both the CLI and the
+(`pkg/backendregistry/capabilities.go:32`), which both the CLI and the
 GUI call.
 
 ## Exported surface: GUI service
 
-`xkey/pkg/gui/services.OATHService` (`oath_service.go`):
+`pkg/gui/services.OATHService` (`oath_service.go`):
 
 ```go
 func NewOATHService(store oath.Store) *OATHService
@@ -99,10 +99,10 @@ func (s *OATHService) GenerateHOTP(id string) (*HOTPCode, error)
 func (s *OATHService) ScanQR(displayIndex int) (*QRScanResult, error)
 ```
 
-`GenerateTOTP` is the same method `xkey/pkg/gui/services.AutoFillService`
+`GenerateTOTP` is the same method `pkg/gui/services.AutoFillService`
 calls for browser-extension TOTP autofill (`autofill/engineering.md`).
 
-## Exported surface: `xkey/pkg/qrscan`
+## Exported surface: `pkg/qrscan`
 
 ```go
 func NewScanner() *Scanner
@@ -124,10 +124,10 @@ func ScanScreenForOTP() (string, error)
   way to wipe it, and hand-rolling HMAC to avoid that would forfeit FIPS
   validation on the exact path this package makes FIPS-safe. Documented at
   the call site in `Generator.GenerateCounter`
-  (`xkey/pkg/oath/generator.go:73`).
+  (`pkg/oath/generator.go:73`).
 - **Under `GODEBUG=fips140=only`, SHA-1 and secrets shorter than 112 bits
   (14 bytes) are refused with a typed error, not a stdlib panic.**
-  `fipsMode` (`xkey/pkg/oath/fips.go:22`) is `crypto/fips140.Enforced`, the
+  `fipsMode` (`pkg/oath/fips.go:22`) is `crypto/fips140.Enforced`, the
   flag `crypto/hmac` itself checks, so the package refuses exactly what the
   stdlib refuses (owner ruling 116). Under `fips140=on` the stdlib still
   computes both, so they are accepted there. See `ErrAlgorithmNotFIPSApproved` and
@@ -137,20 +137,20 @@ func ScanScreenForOTP() (string, error)
 - **A credential ID or name is unique across every backend.**
   `CompositeStore.Get`/`Delete` search all partitions, so `Add` refuses a
   duplicate held by any backend with `ErrCredentialExists`
-  (`xkey/pkg/oath/composite_store.go:227`). `Add` holds the write lock
+  (`pkg/oath/composite_store.go:227`). `Add` holds the write lock
   across that check and the insertion, so concurrent adds of one name to
   two backends cannot both succeed (`composite_store.go:70`).
 - **A partition file is named after its store file** (`<stem>@<id><ext>`,
-  `xkey/pkg/oath/backends.go:75`), and a store path containing `@` in its
+  `pkg/oath/backends.go:75`), and a store path containing `@` in its
   file name is refused (`ErrInvalidStorePath`), so two stores never share or
   alias a partition.
 - **The `software` partition is the historical location** (`oath/` keys,
   `oath.json`), so credentials with no `BackendID` stay reachable
-  (`xkey/pkg/oath/backends.go:28`).
+  (`pkg/oath/backends.go:28`).
 
 ## Errors
 
-`xkey/pkg/oath` (`credential.go`, `store.go`, `composite_store.go`,
+`pkg/oath` (`credential.go`, `store.go`, `composite_store.go`,
 `backends.go`, `generator.go`):
 
 | Sentinel | Meaning |
@@ -167,7 +167,7 @@ func ScanScreenForOTP() (string, error)
 | `ErrInvalidStorePath` | `OpenStores`/`FilePartitionPath`: an empty store path, or one whose file name contains `@` |
 | `ErrInvalidCode`, `ErrCodeExpired` | `Generator.Validate`/`ValidateWithSkew` |
 
-`xkey/pkg/gui/services` (`oath_service.go`): `ErrOATHStoreNotSet`,
+`pkg/gui/services` (`oath_service.go`): `ErrOATHStoreNotSet`,
 `ErrOATHInvalidURI`, `ErrOATHInvalidID`, `ErrOATHAccountNotFound`,
 `ErrOATHGenerateFailed`, `ErrOATHQRNotFound`, `ErrOATHQRInvalidURI`,
 `ErrOATHQRScanFailed`, `ErrOATHMissingSecret`.
@@ -192,18 +192,18 @@ func ScanScreenForOTP() (string, error)
 
 | File | Tags | Covers |
 |---|---|---|
-| `xkey/pkg/oath/credential_test.go` | (none) | `Credential` construction, validation, URI round-trip, secret protection |
-| `xkey/pkg/oath/secret_protected_test.go`, `secret_first_assignment_test.go`, `secret_helper_test.go` | (none) | mlocked-buffer invariants (go-xkms#210) |
-| `xkey/pkg/oath/generator_test.go` | (none) | RFC 4226/6238 vectors, skew validation |
-| `xkey/pkg/oath/fips_gate_test.go` | (none) | FIPS-mode algorithm/secret-length refusal |
-| `xkey/pkg/oath/store_test.go` | (none) | `FileStore`/`MemoryStore` CRUD |
-| `xkey/pkg/oath/backend_store_test.go` | (none) | `BackendStore` over a fake `xkms.StorageBackend` |
-| `xkey/pkg/oath/composite_store_test.go` | (none) | `CompositeStore` routing/merge, unregistered-backend error |
-| `xkey/pkg/oath/backends_test.go` | (none) | partition prefixes/files, legacy credentials on `software`, invalid IDs, cross-backend duplicates (concurrent, under `-race`), partition files named after the store file, two stores in one directory isolated |
-| `xkey/pkg/backendregistry/capabilities_test.go` | (none) | `ConfiguredFor` backend selection and default |
-| `xkey/cmd/xkey/cmd/oath_test.go`, `oath_barrier_test.go`, `oath_run_test.go`, `oath_secret_helper_test.go` | `ble codec_json` | CLI verbs, barrier-vs-file store resolution, generate/list/remove flows |
-| `xkey/test/integration/oath/oath_test.go` | `integration` | the `xkey` binary end to end; `TestOATHCLI_MultiBackend` drives `--backend` across two backends via `--config` |
-| `xkey/cmd/xkey/cmd/oath_multibackend_864_test.go` | `ble codec_json` | `--backend` add/list/generate/remove over two backends (file and barrier), unknown-backend refusal, existing default-backend credentials, a `token1` credential through `xkey backup` create/restore and listed by the extension server |
+| `pkg/oath/credential_test.go` | (none) | `Credential` construction, validation, URI round-trip, secret protection |
+| `pkg/oath/secret_protected_test.go`, `secret_first_assignment_test.go`, `secret_helper_test.go` | (none) | mlocked-buffer invariants (go-xkms#210) |
+| `pkg/oath/generator_test.go` | (none) | RFC 4226/6238 vectors, skew validation |
+| `pkg/oath/fips_gate_test.go` | (none) | FIPS-mode algorithm/secret-length refusal |
+| `pkg/oath/store_test.go` | (none) | `FileStore`/`MemoryStore` CRUD |
+| `pkg/oath/backend_store_test.go` | (none) | `BackendStore` over a fake `xkms.StorageBackend` |
+| `pkg/oath/composite_store_test.go` | (none) | `CompositeStore` routing/merge, unregistered-backend error |
+| `pkg/oath/backends_test.go` | (none) | partition prefixes/files, legacy credentials on `software`, invalid IDs, cross-backend duplicates (concurrent, under `-race`), partition files named after the store file, two stores in one directory isolated |
+| `pkg/backendregistry/capabilities_test.go` | (none) | `ConfiguredFor` backend selection and default |
+| `cmd/xkey/cmd/oath_test.go`, `oath_barrier_test.go`, `oath_run_test.go`, `oath_secret_helper_test.go` | `ble codec_json` | CLI verbs, barrier-vs-file store resolution, generate/list/remove flows |
+| `test/integration/oath/oath_test.go` | `integration` | the `xkey` binary end to end; `TestOATHCLI_MultiBackend` drives `--backend` across two backends via `--config` |
+| `cmd/xkey/cmd/oath_multibackend_864_test.go` | `ble codec_json` | `--backend` add/list/generate/remove over two backends (file and barrier), unknown-backend refusal, existing default-backend credentials, a `token1` credential through `xkey backup` create/restore and listed by the extension server |
 
 Run the package tests:
 

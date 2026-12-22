@@ -12,7 +12,7 @@
 
 Enterprise mode is detected by the existence of the HMAC file
 `~/.config/xkey/xkey_policy.hmac`, not by a config flag
-(`IsEnterpriseMode`, `xkey/pkg/config/policy_integrity.go:72`). A CLI command
+(`IsEnterpriseMode`, `pkg/config/policy_integrity.go:72`). A CLI command
 that acts on the policy consults it only through `config.LoadVerifiedPolicy`,
 which fails closed in enterprise mode until the SO PIN is supplied (see
 [enterprise-mode.md](enterprise-mode.md#verification-on-the-cli-path)).
@@ -20,7 +20,7 @@ which fails closed in enterprise mode until the SO PIN is supplied (see
 ## Unified Config
 
 All settings live in one YAML file. `Load` reads the first one found; the
-system file is a fallback, not a merge (`xkey/pkg/config/load.go:82-95`):
+system file is a fallback, not a merge (`pkg/config/load.go:82-95`):
 
 | Path | Role |
 |------|------|
@@ -28,7 +28,7 @@ system file is a fallback, not a merge (`xkey/pkg/config/load.go:82-95`):
 | `/etc/xkey/xkey.yaml` | Read only when there is no user config (`load.go:34`, `:77`) |
 
 `XKEY_`-prefixed environment variables override the file (`XKEY_LOG_LEVEL=debug`).
-The top-level sections are those of `Config` (`xkey/pkg/config/config.go:28-48`):
+The top-level sections are those of `Config` (`pkg/config/config.go:28-48`):
 `policy`, `backend`, `backends`, `fido2`, `piv`, `oath`, `phone`, `xkmsd`,
 `oidc`, `agent`, `tpm`, `password_protection`, `trust`, `attestation`, `log`,
 `gui`, `state`, `barrier` and `device`. Their keys are in
@@ -41,7 +41,7 @@ freely by the user.
 
 | Scenario | Result |
 |----------|--------|
-| Policy section modified | HMAC mismatch at SO login; the SO is logged in with `tamper_detected` set and `DefaultPolicy()` stays in effect (`xkey/pkg/gui/services/auth_service.go:184-201`) |
+| Policy section modified | HMAC mismatch at SO login; the SO is logged in with `tamper_detected` set and `DefaultPolicy()` stays in effect (`pkg/gui/services/auth_service.go:184-201`) |
 | HMAC file deleted | Enterprise mode is no longer detected; the device runs in personal mode |
 | Both intact | Policy verified at SO login and applied for the session |
 
@@ -86,10 +86,10 @@ The full field list, defaults and the requirement checks are in
 
 ## Factory Reset
 
-The confirmation screen (`xkey/frontend/src/views/FactoryReset.svelte:10`)
+The confirmation screen (`frontend/src/views/FactoryReset.svelte:10`)
 asks for the phrase `FACTORY RESET` and the SO PIN.
 `SetupWizardService.FactoryReset`
-(`xkey/pkg/gui/services/setup_wizard_service.go:1630`) refuses without a
+(`pkg/gui/services/setup_wizard_service.go:1630`) refuses without a
 verified SO PIN, then:
 
 1. Resets the TPM (`TPMService.FactoryReset`, `tpm_service.go:1398`)
@@ -103,16 +103,16 @@ Step failures are collected and reported together rather than stopping the reset
 
 | File | Purpose |
 |------|---------|
-| `xkey/pkg/config/config.go` | `Config` struct and validation |
-| `xkey/pkg/config/load.go` | Path resolution, Viper loading |
-| `xkey/pkg/config/save.go` | Atomic config persistence |
-| `xkey/pkg/config/policy.go` | `PolicySection`, canonical JSON, defaults |
-| `xkey/pkg/config/policy_integrity.go` | HMAC compute, verify, write, key derivation |
-| `xkey/pkg/gui/services/setup_wizard_service.go` | `ApplySetup`, `ApplySOProvisioning`, `ApplyUserOnboarding`, `FactoryReset` |
-| `xkey/pkg/gui/services/auth_service.go` | `LoginSO`, `LoginUser`, mode management |
-| `xkey/frontend/src/views/SetupWizard.svelte` | Setup wizard UI |
-| `xkey/frontend/src/views/AdminApp.svelte` | SO admin shell |
-| `xkey/frontend/src/views/FactoryReset.svelte` | Factory reset confirmation |
-| `xkey/frontend/src/lib/components/AuthLoginGate.svelte` | Enterprise login overlay |
-| `xkey/frontend/src/lib/stores/auth.ts` | Auth state store |
-| `xkey/frontend/src/lib/stores/wizard.ts` | Wizard state store |
+| `pkg/config/config.go` | `Config` struct and validation |
+| `pkg/config/load.go` | Path resolution, Viper loading |
+| `pkg/config/save.go` | Atomic config persistence |
+| `pkg/config/policy.go` | `PolicySection`, canonical JSON, defaults |
+| `pkg/config/policy_integrity.go` | HMAC compute, verify, write, key derivation |
+| `pkg/gui/services/setup_wizard_service.go` | `ApplySetup`, `ApplySOProvisioning`, `ApplyUserOnboarding`, `FactoryReset` |
+| `pkg/gui/services/auth_service.go` | `LoginSO`, `LoginUser`, mode management |
+| `frontend/src/views/SetupWizard.svelte` | Setup wizard UI |
+| `frontend/src/views/AdminApp.svelte` | SO admin shell |
+| `frontend/src/views/FactoryReset.svelte` | Factory reset confirmation |
+| `frontend/src/lib/components/AuthLoginGate.svelte` | Enterprise login overlay |
+| `frontend/src/lib/stores/auth.ts` | Auth state store |
+| `frontend/src/lib/stores/wizard.ts` | Wizard state store |

@@ -2,8 +2,8 @@
 
 > **Status: NORMATIVE** · Feature: `setup-wizard` · Module: `go-xkey` · Last verified: 2026-09-29
 
-Package: `xkey/pkg/gui/services`, file `setup_wizard_service.go`. Errors in
-`errors.go`. Frontend contract in `xkey/frontend/src/lib/types/setup.ts`.
+Package: `pkg/gui/services`, file `setup_wizard_service.go`. Errors in
+`errors.go`. Frontend contract in `frontend/src/lib/types/setup.ts`.
 
 ## Exported surface
 
@@ -109,7 +109,7 @@ SOPINRecorded   bool   `json:"so_pin_recorded"`    // quick setup: operator reco
    `assembleStrategy`, already in place.
 8. **The wizard does not touch the app lock's unlock-attempt budget
    (go-xkms#272).** That budget (`AppLockPINMaxAttempts`,
-   `xkey/pkg/gui/services/app_lock_attempts.go`) is a property of
+   `pkg/gui/services/app_lock_attempts.go`) is a property of
    `AppLockService`, not of the PIN the wizard establishes, and starts at
    its full value for a fresh data directory with no wizard involvement
    needed. `ApplySetup` neither reads nor resets it; only a Security
@@ -161,7 +161,7 @@ daemon always hard-coded software, so a PIN enrolled through a TPM2 wizard
 run authenticated through the GUI but not through either of them.
 
 The choice now lives at `<dataDir>/pin/strategy`, beside the PIN state
-itself, written and read by `pkg/pinselect` (reached through `xkmssdk.ResolvePINBackend`) — a plain package with
+itself, written and read by `go-xkms/pkg/pinselect` (reached through `xkmssdk.ResolvePINBackend`) — a plain package with
 no cgo or Wails dependency, so the GUI, `xkey pin` and `xkey extension
 serve` all resolve it the same way (`pinselect.Resolve`,
 `services.ResolvePINBackend` on the GUI side). `App.initPINService`
@@ -186,7 +186,7 @@ nothing ever consulted, while `ApplySOProvisioning` separately wrote
 `policy.RequirePlatformPolicy = true` into the persisted config
 unconditionally — regardless of what the checkbox held. Both write paths
 and the field itself (`PolicySection.RequirePlatformPolicy`,
-`xkey/pkg/config/policy.go`) are removed outright: a stale
+`pkg/config/policy.go`) are removed outright: a stale
 `require_platform_policy` key in an existing `config.yaml` is now ignored
 by the lenient YAML loader rather than round-tripped. Removing the field
 changes `PolicyCanonicalJSON`'s byte output, so a sealed enterprise policy

@@ -2,7 +2,7 @@
 
 > **Status: NORMATIVE** · Feature: `browser-trust-injection` · Repo: `go-xkms` (`xkey/`) · Last verified: 2026-10-12
 
-## Exported surface — `xkey/pkg/gui/services`
+## Exported surface — `pkg/gui/services`
 
 - `NewBrowserService(configPath string, logger *slog.Logger) (*BrowserService,
   error)` (`browser_service.go:119-153`). Empty `configPath` defaults to
@@ -34,7 +34,7 @@
 - `SecureBrowserService.Rebuild() error` — force-resyncs both families
   regardless of the trust hash (`secure_browser_service.go:292-317`).
 
-## Exported surface — `xkey/pkg/nssdb`
+## Exported surface — `pkg/nssdb`
 
 - `InitDir(nssdbDir string) error` — creates the directory, writes
   `pkcs11.txt`, and opens/closes a `Writer` once to create schema and the
@@ -88,12 +88,12 @@ certificate whose current trust object is valid (`nssdb.go:268-379`).
 
 ## Errors
 
-`xkey/pkg/gui/services/browser_errors.go`: `ErrBrowserEmptyURL`,
+`pkg/gui/services/browser_errors.go`: `ErrBrowserEmptyURL`,
 `ErrBrowserLaunchFailed`, `ErrBrowserInvalidConfig`, `ErrBrowserConfigSave`,
 `ErrBrowserConfigLoad`, `ErrBrowserTrustBundleExport`,
 `ErrBrowserTrustBundleManifestWrite`.
 
-`xkey/pkg/gui/services/secure_browser_errors.go`: `ErrSecureBrowserEmptyURL`,
+`pkg/gui/services/secure_browser_errors.go`: `ErrSecureBrowserEmptyURL`,
 `ErrSecureBrowserEmptyPath`, `ErrSecureBrowserUnknownFamily`,
 `ErrSecureBrowserLaunchFailed`, `ErrSecureBrowserCertSync`,
 `ErrSecureBrowserNoCerts`, `ErrSecureBrowserPolicyWrite`,
@@ -103,7 +103,7 @@ certificate whose current trust object is valid (`nssdb.go:268-379`).
 `ErrSecureBrowserExtImportUnsupported`, `ErrSecureBrowserSourceProfile`,
 `ErrSecureBrowserExtImport`.
 
-`xkey/pkg/nssdb/errors.go`: `ErrDirNotExist`, `ErrOpenDatabase`,
+`pkg/nssdb/errors.go`: `ErrDirNotExist`, `ErrOpenDatabase`,
 `ErrCloseDatabase`, `ErrCreateSchema`, `ErrWriterClosed`,
 `ErrNilCertificate`, `ErrEmptyLabel`, `ErrInsertCertificate`,
 `ErrInsertTrust`, `ErrRemoveCertificate`, `ErrRemoveTrust`,
@@ -165,18 +165,18 @@ contains (`classifyBrowser`, `secure_browser_service.go:811`): `chrome`,
   not trust the xkey CA any differently than it would unlaunched.
 - **GUI and CLI resolve `baseDir` through two different paths** — the GUI
   hardcodes `filepath.Join(home, ".xkey", "browsers")`
-  (`xkey/pkg/gui/app.go:1823-1826`) while the CLI resolves it through
-  `xhome.Resolve()` (`xkey/cmd/xkey/cmd/browser.go:101-133`). In the common
+  (`pkg/gui/app.go:1823-1826`) while the CLI resolves it through
+  `xhome.Resolve()` (`cmd/xkey/cmd/browser.go:101-133`). In the common
   case these resolve to the same directory, but a deployment with a
   non-default `xhome` root would see the CLI and GUI manage separate browser
   profile trees.
 
 ## Tests
 
-`xkey/pkg/gui/services/browser_service_test.go`,
+`pkg/gui/services/browser_service_test.go`,
 `secure_browser_service_test.go`, `secure_browser_extensions_test.go`;
-`xkey/pkg/nssdb/nssdb_test.go` and `nssdb_failure_test.go` (error-injection
-coverage for the writer); `xkey/cmd/xkey/cmd/browser_test.go` for the CLI
+`pkg/nssdb/nssdb_test.go` and `nssdb_failure_test.go` (error-injection
+coverage for the writer); `cmd/xkey/cmd/browser_test.go` for the CLI
 verb. Frontend end-to-end coverage:
-`xkey/frontend/tests/e2e/browser-settings.spec.ts`,
+`frontend/tests/e2e/browser-settings.spec.ts`,
 `secure-browser.spec.ts`, `truststrap-to-browser.spec.ts`.

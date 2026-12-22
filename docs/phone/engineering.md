@@ -4,14 +4,14 @@
 
 For the Noise session, JSON-RPC protocol, and `device` CLI verbs, see
 [phone-hsm/engineering.md](../phone-hsm/engineering.md). This document covers
-only `xkey/pkg/phone` and the GUI's `PhoneService`.
+only `pkg/phone` and the GUI's `PhoneService`.
 
-## Exported surface — `xkey/pkg/phone`
+## Exported surface — `pkg/phone`
 
 ### The FIDO2 key backend
 
 ```go
-// xkey/pkg/phone/phone.go
+// pkg/phone/phone.go
 const BackendTypePhone xkms.BackendType = xkms.BackendTypePhone
 
 type PhoneKeyBackendConfig struct {
@@ -45,12 +45,12 @@ type PhoneKeyBackend struct{ … } // implements keybackend.FIDO2KeyBackend
 the phone), `Close`, `IsConnected`, `ConnectedAddress`,
 `LocalStaticPublicKey`, `RemoteStaticPublicKey`, `GetDeviceInfo`, `Ping`,
 `SendPairingConfirm`, `ListFido2Credentials`, `SignFido2Assertion`,
-`Notifier` (`xkey/pkg/phone/phone.go:435-1603`).
+`Notifier` (`pkg/phone/phone.go:435-1603`).
 
 ### Transports
 
 ```go
-// xkey/pkg/phone/transport.go
+// pkg/phone/transport.go
 type BLECapableTransport interface {
 	pairingproto.Transport
 	Scan(ctx context.Context) ([]ScanResult, error)
@@ -66,7 +66,7 @@ type BLECapableTransport interface {
 |---|---|---|---|
 | `BLETransport` | `ble_transport.go` | `ble` | BLE central (this host initiates) |
 | `BLEPeripheral` | `ble_peripheral.go` | `ble` | BLE peripheral/GATT server (this host accepts) |
-| `pairingproto.USBTransport` | `pkg/pairingproto/usb_transport.go` | `usb` | USB Accessory Mode client |
+| `pairingproto.USBTransport` | `go-xkms/pkg/pairingproto/usb_transport.go` | `usb` | USB Accessory Mode client |
 | `TCPPairingServer` | `tcp_server.go` | (none) | TCP relay responder, default `:8444` |
 
 Without the `ble`/`usb` tag, `BLETransport`/`BLEPeripheral`/`USBTransport`
@@ -74,12 +74,12 @@ still exist with the identical exported surface (constructors, config
 structs, methods) but every method returns `ErrBLEUnavailable` /
 `pairingproto.ErrUSBUnavailable` — callers compile against one surface
 regardless of build (`ble_transport_stub.go`, `ble_peripheral_stub.go`,
-`pkg/pairingproto/usb_transport_stub.go`).
+`go-xkms/pkg/pairingproto/usb_transport_stub.go`).
 
 ### Attestation continuity
 
 ```go
-// xkey/pkg/phone/fingerprint.go
+// pkg/phone/fingerprint.go
 const DeviceFingerprintSize = pairingproto.IdentityAckKnownSize - 1 // 32
 
 func DecodeDeviceFingerprint(encoded string) ([]byte, error)
@@ -97,10 +97,10 @@ the only input that does. Every other invalid input returns
 `*InvalidDeviceFingerprintError`, never `(nil, nil)`
 (`fingerprint.go:168-196`).
 
-### Errors — `xkey/pkg/phone/errors.go`
+### Errors — `pkg/phone/errors.go`
 
-Most sentinels are re-exported from `pkg/pairingproto` (and the Noise ones
-from `pkg/trust/bootstrap`) so `errors.Is` matches across packages
+Most sentinels are re-exported from `go-xkms/pkg/pairingproto` (and the Noise ones
+from `go-xkms/pkg/trust/bootstrap`) so `errors.Is` matches across packages
 (`ErrNotConnected`, `ErrConnectionFailed`, `ErrDeviceNotFound`,
 `ErrPairingFailed`, `ErrNoiseHandshakeFailed`, `ErrBackendClosed`,
 `ErrUnsupportedAlgorithm`, `ErrExportNotSupported`, `ErrImportNotSupported`,
@@ -159,7 +159,7 @@ the package.
 ### Bidirectional xkmsd bridge (`xkey fido2 --backend phone` only)
 
 No CLI flags — config file / environment only, read via viper
-(`xkey/cmd/xkey/cmd/fido2_phone_bridge.go:91-104`):
+(`cmd/xkey/cmd/fido2_phone_bridge.go:91-104`):
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -176,7 +176,7 @@ No CLI flags — config file / environment only, read via viper
 
 ## Exported surface — GUI `PhoneService`
 
-`xkey/pkg/gui/services/phone_service.go`. Grouped by concern (all are
+`pkg/gui/services/phone_service.go`. Grouped by concern (all are
 Wails-bound; see [api.md](api.md)):
 
 | Group | Methods |
@@ -219,9 +219,9 @@ Representative files (not exhaustive): `phone_happy_path_test.go`,
 `ble_peripheral_advertising_test.go`, `ble_peripheral_handlewrite_test.go`,
 `usb_transport_test.go`, `usb_framing_test.go`, `usb_transport_stub_test.go`,
 `tcp_server_test.go`, `tcp_e2e_test.go`, `errors_test.go` (all under
-`xkey/pkg/phone/`), plus `phone_service_test.go`,
+`pkg/phone/`), plus `phone_service_test.go`,
 `phone_service_coverage_test.go`, `phone_service_drain_test.go`,
 `phone_service_teardown_test.go`, `phone_pair_attestation_test.go`,
 `phone_liveness_test.go`, `phone_record_roundtrip_test.go`,
 `phone_barrier_test_helper_test.go`,
-`phone_storage_trust_coverage_test.go` (under `xkey/pkg/gui/services/`).
+`phone_storage_trust_coverage_test.go` (under `pkg/gui/services/`).

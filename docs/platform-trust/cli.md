@@ -2,8 +2,8 @@
 
 > **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-09-29
 
-Binary: `xkey`, group `trust` (`xkey/cmd/xkey/cmd/trust.go`, plus `fetch` and
-`import-platform` in `xkey/cmd/xkey/cmd/trust_fetch.go`).
+Binary: `xkey`, group `trust` (`cmd/xkey/cmd/trust.go`, plus `fetch` and
+`import-platform` in `cmd/xkey/cmd/trust_fetch.go`).
 
 ## `xkey trust bootstrap`
 
@@ -36,21 +36,21 @@ source; the local store is never written. The output is the same
 ## `xkey trust fetch <url>` (SPKI-pinned direct fetch)
 
 `xkey trust fetch` and `xkey trust import-platform` (below) go through a
-**different, lower-level path than `trust bootstrap`**: `pkg/trust/fetcher`
+**different, lower-level path than `trust bootstrap`**: `go-xkms/pkg/trust/fetcher`
 (re-exported as `xkms.TrustFetcherFetch` in `sdk/go/trust.go`), a single-method
 HTTPS client that only ever verifies by SPKI pin — it does not run the
 DANE/Noise/SPKI/Direct dispatch chain `trust bootstrap` does
-(`xkey/cmd/xkey/cmd/trust_fetch.go:191`, `executeTrustFetch`).
+(`cmd/xkey/cmd/trust_fetch.go:191`, `executeTrustFetch`).
 
 | Flag | Type | Default | Purpose |
 |---|---|---|---|
 | `--spki-pin` | string | — | **Required.** 64-char hex SHA-256 of the server's leaf certificate SPKI. Obtain out-of-band. |
-| `--purpose` | string | `bootstrap-ca` | Certificate purpose recorded for every certificate added (`truststore.PurposeBootstrapCA`, `pkg/attestation/truststore/types.go`) |
+| `--purpose` | string | `bootstrap-ca` | Certificate purpose recorded for every certificate added (`truststore.PurposeBootstrapCA`, `go-xkms/pkg/attestation/truststore/types.go`) |
 | `--source` | string | `platform:<host:port>` of the URL | Recorded provenance string, overrides the default `platform:<host>` label |
 | `--install-system` | bool | `false` | After adding to the xKey trust store, install any self-signed root certificates in the bundle to the OS trust store |
 | `--timeout` | duration | `30s` (`xkms.TrustFetcherDefaultTimeout`) | HTTP transaction timeout |
 
-(`xkey/cmd/xkey/cmd/trust_fetch.go:115`, `registerTrustFetchFlags` — both `fetch`
+(`cmd/xkey/cmd/trust_fetch.go:115`, `registerTrustFetchFlags` — both `fetch`
 and `import-platform` share this exact flag set.)
 
 ```
@@ -88,7 +88,7 @@ trust on first use** — if the pin does not verify, nothing is stored.
 
 The convenience wrapper: builds `https://<host:port>/v1/ca/bootstrap` (the
 fetcher's `DefaultBundlePath`) and calls the exact same logic as `fetch`
-(`xkey/cmd/xkey/cmd/trust_fetch.go:145`, `runTrustImportPlatform`). Same flags
+(`cmd/xkey/cmd/trust_fetch.go:145`, `runTrustImportPlatform`). Same flags
 as `fetch`, above — `--spki-pin` is required here too.
 
 ```
@@ -260,6 +260,6 @@ The `go-xkms` parity runner covers `xkmsctl`. Bootstrap itself is covered by
 `go-xkms/pkg/trust/bootstrap/*_test.go` and
 `go-xkms/test/integration/bootstrap`; `fetch`/`import-platform` are covered by
 `pkg/trust/fetcher/*_test.go` (the HTTP/TLS/pin layer) and
-`xkey/cmd/xkey/cmd/trust_fetch_test.go` (the CLI flag and dispatch layer, over
+`cmd/xkey/cmd/trust_fetch_test.go` (the CLI flag and dispatch layer, over
 an `httptest.Server`); xkey's remaining own coverage is the truststore and NSS
 suites.

@@ -13,8 +13,8 @@ local, host-level operations reachable only through the CLI (`cli.md`):
   directly and requires root; it is not something a remote client or the
   GUI's Wails bridge exposes either.
 
-No `xkey/pkg/gui/services` file imports `xkey/pkg/usb`, `xkey/pkg/ccid`, or
-`xkey/pkg/gadget`, and no frontend component references either feature —
+No `pkg/gui/services` file imports `pkg/usb`, `pkg/ccid`, or
+`pkg/gadget`, and no frontend component references either feature —
 this is CLI-only by construction, not an oversight this folder is filling
 a gap for.
 

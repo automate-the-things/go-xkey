@@ -4,7 +4,7 @@
 
 No CLI surface: `PKCS11Service` and the per-slot backend-registry
 synchronization it performs are reachable only through the xkey GUI
-(`xkey/pkg/gui`), which binds `PKCS11Service`'s methods to the Wails
+(`pkg/gui`), which binds `PKCS11Service`'s methods to the Wails
 frontend. See [api.md](api.md) for that surface.
 
 `cmd/xkey/cmd/piv_pkcs11.go` (`-tags pkcs11`) is a separate, unrelated CLI

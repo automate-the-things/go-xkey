@@ -1,24 +1,24 @@
 # API Parity Status
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: how the `Backend` interface (`pkg/xkms/keystore.go`) and the `XKMSService` (`pkg/xkms/service.go`) reach each client transport of xkmsd.
+> Scope: how the `Backend` interface (`go-xkms/pkg/xkms/keystore.go`) and the `XKMSService` (`go-xkms/pkg/xkms/service.go`) reach each client transport of xkmsd.
 
 go-xkms reaches its key store through five client transports:
 
-- **REST**: the routes in `pkg/api/rest/routes.go`, under `/api/v1`.
-- **gRPC**: `KeystoreService` in `pkg/api/grpc/proto/xkmsv1/xkms.proto`.
-- **MCP**: the JSON-RPC dispatch table `rpcMethodHandlers` (`pkg/api/mcp/server.go:247`).
+- **REST**: the routes in `go-xkms/pkg/api/rest/routes.go`, under `/api/v1`.
+- **gRPC**: `KeystoreService` in `go-xkms/pkg/api/grpc/proto/xkmsv1/xkms.proto`.
+- **MCP**: the JSON-RPC dispatch table `rpcMethodHandlers` (`go-xkms/pkg/api/mcp/server.go:247`).
 - **QUIC**: HTTP/3 on the REST port, advertised through Alt-Svc
-  (`pkg/server/server.go:2422`). The QUIC client
-  (`pkg/api/transport/quic/transport.go`) calls the same `/api/v1` paths as
+  (`go-xkms/pkg/server/server.go:2422`). The QUIC client
+  (`go-xkms/pkg/api/transport/quic/transport.go`) calls the same `/api/v1` paths as
   REST, so every REST row below holds for QUIC too.
 - **CLI**: `xkmsctl`, which drives any of these transports. Its `--transport`
   flag takes `rest`, `grpc`, `quic`, `mcp`, `unix` or `embedded`, and the
-  default is `unix` (`cmd/xkmsctl/root.go:29`, `cmd/xkmsctl/config.go:29`).
+  default is `unix` (`go-xkms/cmd/xkmsctl/root.go:29`, `go-xkms/cmd/xkmsctl/config.go:29`).
 
 ## The Backend interface
 
-`Backend` (`pkg/xkms/keystore.go:39`) has 28 methods:
+`Backend` (`go-xkms/pkg/xkms/keystore.go:39`) has 28 methods:
 
 | Group | Methods |
 |-------|---------|
@@ -32,11 +32,11 @@ go-xkms reaches its key store through five client transports:
 | In-process only | `Type`, `KeyProvider`, `CertStorage`, `SignerStore`, `Close` |
 
 Symmetric keys use the separate `types.SymmetricKeyProvider` interface
-(`pkg/types/types.go:2112`): `GenerateSymmetricKey`, `GetSymmetricKey` and
+(`go-xkms/pkg/types/types.go:2112`): `GenerateSymmetricKey`, `GetSymmetricKey` and
 `SymmetricEncrypter`. No transport has its own symmetric operations. A
 symmetric key is generated through the generic generate-key operation, which
 switches to the backend's `SymmetricKeyProvider` when the request names a
-symmetric algorithm (`pkg/xkms/servicer_key.go:119`). It is then used through
+symmetric algorithm (`go-xkms/pkg/xkms/servicer_key.go:119`). It is then used through
 encrypt and decrypt.
 
 ## Transport matrix
@@ -95,7 +95,7 @@ and have no transport operation.
 | Attestation | `POST /attest` | `AttestKey` | `xkms.attestKey` | `key attest` |
 
 Both HTTP clients call `POST /api/v1/keys/derive` for key derivation
-(`pkg/api/transport/rest/transport.go:839`, `pkg/api/transport/quic/transport.go:1050`),
+(`go-xkms/pkg/api/transport/rest/transport.go:839`, `go-xkms/pkg/api/transport/quic/transport.go:1050`),
 but `routes.go` registers no such route. Generic key derivation is reachable
 only over gRPC (`xkms.proto:123`) and MCP (`server.go:290`).
 
@@ -105,12 +105,12 @@ and the gRPC hardware-resident ECDH RPCs (`DeriveKeyECDHSecure`,
 outside the Backend interface. The PIV, CA, PIN, tenant, user, TPM-policy,
 OIDC and SSH families are documented in their feature folders.
 
-`pkg/api/keyops_parity_test/parity_test.go` checks that key operations give
+`go-xkms/pkg/api/keyops_parity_test/parity_test.go` checks that key operations give
 the same results over REST and gRPC.
 
 ## XKMSService
 
-`XKMSService` (`pkg/xkms/service.go:68`) puts the configured backends behind
+`XKMSService` (`go-xkms/pkg/xkms/service.go:68`) puts the configured backends behind
 one API. Most of it is package-level functions that act on a process-wide
 singleton:
 
@@ -135,7 +135,7 @@ err := xkms.Initialize(&xkms.ServiceConfig{
 
 Key IDs use the format `backend:type:algo:keyname`. Every segment except
 `keyname` is optional, so `my-key` and `pkcs11:::my-key` are both valid
-(`pkg/xkms/keyid.go:27`).
+(`go-xkms/pkg/xkms/keyid.go:27`).
 
 | Group | Package functions |
 |-------|-------------------|

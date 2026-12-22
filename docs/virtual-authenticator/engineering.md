@@ -4,13 +4,13 @@
 
 ## Exported surface
 
-### `pkg/fido2/uhid`
+### `go-xkms/pkg/fido2/uhid`
 
 Linux UHID device creation and the HID report wire format:
 `uhid_linux.go` (real), `uhid_stub.go` (non-Linux builds), `types.go`,
 `serialize.go`, `errors.go`.
 
-### `pkg/fido2/authenticator`
+### `go-xkms/pkg/fido2/authenticator`
 
 The CTAP2 implementation. One file per command:
 
@@ -48,7 +48,7 @@ PIN state lives on the authenticator as `state.PINHash` with a fixed
 `PINHashSize` (`cmd_config.go:474`), and `key_manager.go:253` carries a
 `PINSyncPending` path that re-initializes the user PIN when a sync was deferred.
 
-### `pkg/fido2/authenticator` — exported Go surface
+### `go-xkms/pkg/fido2/authenticator` — exported Go surface
 
 Constructor: `authenticator.go:256` `NewAuthenticator(config *Config) (*Authenticator, error)`.
 Returns `ErrUserPresenceHandlerRequired` (`user_presence.go:28`) when
@@ -214,7 +214,7 @@ sentinel to CTAP2 status byte for every one of them.
 
 ## Configuration — `xkey fido2` flags
 
-Defaults are constants at `xkey/cmd/xkey/cmd/fido2.go:164-170`.
+Defaults are constants at `cmd/xkey/cmd/fido2.go:164-170`.
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -292,8 +292,8 @@ first run and the wrong one for daily use.
   `BackendStorage` over a plain file backend instead — a `0600` file with no
   encryption of its own, which is a legitimate configuration, not a bug.
   Both plain-file construction sites (`createFIDO2Storage`'s
-  `FIDO2StorageTypeFile` case in `xkey/cmd/xkey/cmd/fido2.go`, and the
-  no-barrier branch of `initializeDataDir` in `xkey/pkg/gui/app.go`) log one
+  `FIDO2StorageTypeFile` case in `cmd/xkey/cmd/fido2.go`, and the
+  no-barrier branch of `initializeDataDir` in `pkg/gui/app.go`) log one
   `slog.Warn` naming the exposure and pointing at `xkey barrier init` every
   time the store is opened — never a refusal, never a silent fallback.
   `--storage memory` never touches disk and is exempt. `BackendStorage`
@@ -367,7 +367,7 @@ first run and the wrong one for daily use.
 
 ## Error semantics
 
-`pkg/fido2/authenticator/errors.go` and `pkg/fido2/uhid/errors.go`. CTAP2 status
+`go-xkms/pkg/fido2/authenticator/errors.go` and `go-xkms/pkg/fido2/uhid/errors.go`. CTAP2 status
 codes are returned to the consumer, so failures surface as `CTAP2_ERR_*` in a
 browser's console rather than as Go errors.
 
@@ -391,15 +391,15 @@ material through `keybackend` to software, TPM or phone. RP policies are
 `dao_rp_policy_store.go`.
 
 `migration.go` handles moving between earlier PIN-state layouts —
-`xkey/pkg/gui/migration.go` documents the historical paths
+`pkg/gui/migration.go` documents the historical paths
 (`<dataDir>/pin-state.json` for the CLI path, `<dataDir>/tpm/pin_state.json`
 for the GUI/TPM path) and the deprecated `FilePINManager` they came from.
 
 ## Test strategy
 
-- **Unit** — per-command suites in `pkg/fido2/authenticator`, plus PIN protocol,
+- **Unit** — per-command suites in `go-xkms/pkg/fido2/authenticator`, plus PIN protocol,
   extensions, key wrapping, `BackendStorage`, and the RP policy DAO store.
-- **UHID** — `pkg/fido2/uhid` serialization and device tests; the stub build is
+- **UHID** — `go-xkms/pkg/fido2/uhid` serialization and device tests; the stub build is
   compiled on non-Linux.
 - **Browser end to end** — Playwright specs against the CDP bridge, and
   `go-xkms/test/integration/webauthn-browser`.

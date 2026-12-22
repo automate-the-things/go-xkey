@@ -2,7 +2,7 @@
 
 > **Status: NORMATIVE** · Feature: `browser-trust-injection` · Repo: `go-xkms` (`xkey/`) · Last verified: 2026-09-24
 
-Binary: `xkey`. Group: `browser`. Source: `xkey/cmd/xkey/cmd/browser.go`.
+Binary: `xkey`. Group: `browser`. Source: `cmd/xkey/cmd/browser.go`.
 
 ## `xkey browser launch`
 
@@ -47,7 +47,7 @@ There is no `--mode` flag to force isolated vs. shared profile mode from the
 CLI — that is configured through `BrowserConfig.ChromeProfileMode` /
 `FirefoxProfileMode`, persisted at `<xkey-home>/config/browser.json`, which
 this command group has no verb to edit directly (the GUI's Browser panel,
-`xkey/frontend/src/views/Browser.svelte`, does; see [`user.md`](user.md)).
+`frontend/src/views/Browser.svelte`, does; see [`user.md`](user.md)).
 There is also no `xkey browser rebuild`
 verb — a forced resync happens automatically on trust-store mutation inside
 the GUI process (`SetOnMutate`), or implicitly on the next `launch` whose

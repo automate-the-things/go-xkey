@@ -27,11 +27,11 @@ Setup Wizard → GUIConfig.SealerBackend → AdminService.SetDefaultBackend()
 
 | Component | Role |
 |-----------|------|
-| `SetupWizardService.ApplySetup()` | Auto-fills `SealerBackend` from `SealService.BestSealer()` if not explicitly chosen, else `"passphrase"` (`xkey/pkg/gui/services/setup_wizard_service.go:656-663`) |
+| `SetupWizardService.ApplySetup()` | Auto-fills `SealerBackend` from `SealService.BestSealer()` if not explicitly chosen, else `"passphrase"` (`pkg/gui/services/setup_wizard_service.go:656-663`) |
 | `AdminService.SetDefaultBackend()` | Validates backend, updates registry defaults for all supported capabilities, syncs SealService, persists to config (`admin_service.go:836`) |
 | `AdminService.GetSystemDefaultBackend()` | Returns current default: SealService default, else the registry's `signing` default, else `"software"` (`admin_service.go:892`, `:823`) |
 | `SealService` | Manages sealers; `BestSealer()` picks the highest `SecurityLevel`, ties broken by ID (`seal_service.go:458`) |
-| `GUIConfig.SealerBackend` | Persistent storage in `gui.json` (`xkey/pkg/gui/config.go:153`) |
+| `GUIConfig.SealerBackend` | Persistent storage in `gui.json` (`pkg/gui/config.go:153`) |
 
 ### Auto-Selection Priority
 
@@ -52,7 +52,7 @@ Keys.svelte (filter chips + dialog selector)
 
 `Keys.svelte` loads every key and filters client-side; per-key operations
 pass the key's backend (`KeyService.DeleteKey('local', backend, keyId)`).
-`KeyService.ListKeys(source, backend)` (`xkey/pkg/gui/services/key_service.go:349`)
+`KeyService.ListKeys(source, backend)` (`pkg/gui/services/key_service.go:349`)
 queries a single backend. The `source` parameter selects local vs remote
 client; the `backend` parameter routes to a specific backend within the server.
 
@@ -92,7 +92,7 @@ The `BackendSelector` component filters backends by capability:
 <BackendSelector capability="fido2" bind:selected={selectedBackend} />
 ```
 
-Capabilities are defined in `xkey/pkg/backendregistry/types.go:113-121`:
+Capabilities are defined in `pkg/backendregistry/types.go:113-121`:
 
 | Capability | Description |
 |------------|-------------|

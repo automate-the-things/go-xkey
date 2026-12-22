@@ -217,7 +217,7 @@ xkey touch --socket "$XDG_RUNTIME_DIR/xkey/xkey.sock"
 
 `xkey fido2` accepts these flags for password-typing and touch support
 while the daemon runs. Each is bound to a Viper key (`fido2.*`) with
-`viper.BindPFlag` (`xkey/cmd/xkey/cmd/fido2.go:436-440`), but that call is on
+`viper.BindPFlag` (`cmd/xkey/cmd/fido2.go:436-440`), but that call is on
 the global Viper singleton, which the `xkey` command tree never points at a
 config file (`ReadInConfig`) and never enables for the environment
 (`AutomaticEnv`/`SetEnvPrefix`). No `XKEY_FIDO2_*` environment variable

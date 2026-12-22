@@ -88,7 +88,7 @@ happened is exactly the class of bug this issue exists to close. See
 `resolveUnlockPrompt`'s doc comment in `prompt.go`.
 
 Every audit write failure for a `SeveritySecurity` operation (create,
-delete, unlock, lock, secret read — see `xkey/pkg/audit/severity.go`) fails
+delete, unlock, lock, secret read — see `pkg/audit/severity.go`) fails
 the D-Bus call, per go-xkms#688/#765: `logSecretServiceEvent`'s return value
 is always propagated as the call's own error. A real `audit.Logger`
 implementation applies the informational/security distinction internally
@@ -101,8 +101,8 @@ whenever `crypto/fips140.Enabled()` is true (`GODEBUG=fips140=only`/`=on`, or
 a `GOFIPS140` build), and offers only `plain` in that mode
 (`ErrAlgorithmNotFIPSApproved`). This is go-xkms's usual rule — FIPS
 enforcement is the Go stdlib's job, never a locally maintained
-approved-algorithm list (`xkey/pkg/secretservice/fips.go` mirrors the
-pattern already used in `xkey/pkg/oath/fips.go`).
+approved-algorithm list (`pkg/secretservice/fips.go` mirrors the
+pattern already used in `pkg/oath/fips.go`).
 
 **Why dh-ietf1024 specifically**: the underlying primitives (AES-128-CBC,
 SHA-256) are themselves FIPS-approved, but the session key derivation in
@@ -170,16 +170,16 @@ specific names to decide whether to retry after a prompt:
 
 ## Tests
 
-- `xkey/pkg/secretservice/*_test.go` — unit tests, including a loopback
+- `pkg/secretservice/*_test.go` — unit tests, including a loopback
   in-process D-Bus bus (`newLoopbackBus`/`newBusDaemon` in
   `service_dbus_test.go`) that exercises real object export and signal
   emission without a session bus, a real barrier
   (`newTestBarrier`) for every locked/unlocked-path test, and a
   `failingAuditLogger` double (`audit_failure_test.go`) that exercises the
   audit-failure-fails-the-call and re-seal-on-unauditable-unlock paths.
-- `xkey/cmd/xkey/cmd/secret_service_test.go` — password resolution
+- `cmd/xkey/cmd/secret_service_test.go` — password resolution
   precedence and command registration.
-- `xkey/test/integration/secretservice_test.go` — `secret-tool`
+- `test/integration/secretservice_test.go` — `secret-tool`
   store/lookup/clear and `git-credential-libsecret` store/get/erase against
   a live daemon under `dbus-run-session`; run via `make
   integration-test-secretservice` in the devcontainer. As of this writing

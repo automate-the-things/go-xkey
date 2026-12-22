@@ -99,10 +99,10 @@ round trip).
 | List `ssh_config(5)` hosts | `ListConfigHosts() ([]SSHConfigHostEntry, error)` |
 | List local agent/`~/.ssh` keys | `ListLocalKeys() ([]SSHLocalKeyInfo, error)` |
 
-A thin pass-through to `xkey/pkg/sshlocal` — see
+A thin pass-through to `pkg/sshlocal` — see
 [engineering.md](engineering.md#package-xkeypkgsshlocal).
 
-## `xkey/pkg/sshstore` and `xkey/pkg/sshlocal`
+## `pkg/sshstore` and `pkg/sshlocal`
 
 Not Wails-bound — plain Go packages called by both the CLI and the GUI's
 service constructors. See

@@ -53,7 +53,7 @@ Re-exported in `sdk/go/autofill.go` as `xkms.AutoFillPolicy`,
 `xkms.AutoFillMatchesEntry`, `xkms.NewAssertionVerifier`,
 `xkms.NewAssertionVerifierWithOptions`, `xkms.NewAutoFillRateLimiter`, plus
 `xkms.FillModeAutoFill`/`FillModeClickToFill`/`TOTPPolicyPrompt` constants —
-xkey imports only this SDK surface, never `pkg/autofill` directly.
+xkey imports only this SDK surface, never `go-xkms/pkg/autofill` directly.
 
 ## Exported surface: `AutoFillService` (`pkg/gui/services/autofill_service.go`)
 
@@ -280,15 +280,15 @@ strategies whose backend cannot be built — see the doc comments at each sentin
 | File | Tags | Covers |
 |---|---|---|
 | `go-xkms/pkg/autofill/domain_test.go`, `policy_test.go`, `verifier_test.go` (root module) | (none) | Domain matching edge cases, policy validation, CTAP2 assertion verification (including replay/UV/signature failure) |
-| `xkey/pkg/gui/services/autofill_service_test.go` | (none) | Search/get/save/ignore flows, enterprise policy overrides, CTAP2 registration/auth, audit-on-deny |
-| `xkey/pkg/nativemsg/crypto_test.go`, `pairing_test.go`, `host_test.go`, `protocol_test.go`, `manifest_test.go` | (none) | ECDH handshake, pairing ceremony + lockouts + migration, host relay loop, wire framing, manifest install/status |
-| `xkey/pkg/nativemsg/pairing_limits_test.go` | (none) | Pairing/verify failures and lockouts survive a new host instance over the same state dir, 0600 mode, unpair does not clear a lockout, corrupt/unwritable limits fail closed |
-| `xkey/pkg/ipc/server_autofill_test.go`, `autofill_types_test.go` | (none) | IPC dispatch, payload validation |
-| `xkey/pkg/gui/services/pairing_service_test.go` | (none) | GUI pairing service, event emission |
-| `xkey/cmd/xkey/cmd/extension_test.go`, `extension_serve_test.go`, `extension_serve_policy_test.go`, `extension_agent_piv_test.go` | `ble codec_json` | CLI verbs, headless barrier-strategy handling, enterprise policy wiring |
-| `xkey/cmd/xkey/cmd/app_access_test.go` | `ble codec_json` | `app-access` verbs persist the setting; `serve` refuses with no socket while it is off |
-| `xkey/pkg/gui/ipc_server_test.go` | `ble codec_json` | GUI socket follows the setting, the app lock and the barrier seal |
-| `xkey/test/integration/extension/tests/autofill.spec.ts`, `ipc-autofill.spec.ts` | (Playwright, `make integration-test`) | Extension-side end-to-end fill flow |
+| `pkg/gui/services/autofill_service_test.go` | (none) | Search/get/save/ignore flows, enterprise policy overrides, CTAP2 registration/auth, audit-on-deny |
+| `pkg/nativemsg/crypto_test.go`, `pairing_test.go`, `host_test.go`, `protocol_test.go`, `manifest_test.go` | (none) | ECDH handshake, pairing ceremony + lockouts + migration, host relay loop, wire framing, manifest install/status |
+| `pkg/nativemsg/pairing_limits_test.go` | (none) | Pairing/verify failures and lockouts survive a new host instance over the same state dir, 0600 mode, unpair does not clear a lockout, corrupt/unwritable limits fail closed |
+| `pkg/ipc/server_autofill_test.go`, `autofill_types_test.go` | (none) | IPC dispatch, payload validation |
+| `pkg/gui/services/pairing_service_test.go` | (none) | GUI pairing service, event emission |
+| `cmd/xkey/cmd/extension_test.go`, `extension_serve_test.go`, `extension_serve_policy_test.go`, `extension_agent_piv_test.go` | `ble codec_json` | CLI verbs, headless barrier-strategy handling, enterprise policy wiring |
+| `cmd/xkey/cmd/app_access_test.go` | `ble codec_json` | `app-access` verbs persist the setting; `serve` refuses with no socket while it is off |
+| `pkg/gui/ipc_server_test.go` | `ble codec_json` | GUI socket follows the setting, the app lock and the barrier seal |
+| `test/integration/extension/tests/autofill.spec.ts`, `ipc-autofill.spec.ts` | (Playwright, `make integration-test`) | Extension-side end-to-end fill flow |
 
 Run the root-module package tests:
 

@@ -27,13 +27,13 @@ The one endpoint involved:
 `https://<host:port>/v1/ca/bootstrap` — the **public, unauthenticated**
 bootstrap route, the same one `trust bootstrap`'s `direct`/`spki` modes reach,
 not the session-authenticated `/api/v1/ca/bundle` row above. Both go through
-`pkg/trust/fetcher.Fetch` over **SPKI-pinned TLS**, never through
-`pkg/trust/bootstrap`'s dispatch chain. There is **no Go import** between
+`go-xkms/pkg/trust/fetcher.Fetch` over **SPKI-pinned TLS**, never through
+`go-xkms/pkg/trust/bootstrap`'s dispatch chain. There is **no Go import** between
 xkey and whatever go-xkms-based server it bootstraps trust from, in either
 direction — the wire contract is exactly this: a pinned GET of a public
 bundle.
 
-`pkg/trust/fetcher`'s doc comment (`pkg/trust/fetcher/fetcher.go:44`) records
+`go-xkms/pkg/trust/fetcher`'s doc comment (`go-xkms/pkg/trust/fetcher/fetcher.go:44`) records
 why the default moved off `/api/v1/ca/bundle`: that route only worked
 unauthenticated while adaptive authentication served it anonymously, and the
 canonical first-boot ceremony closes that window by creating the
@@ -47,7 +47,7 @@ effect of the route move, not a `trust fetch` limitation to work around.
 Why the bootstrap route has no gRPC or MCP form is covered in
 [`../../../docs/trust-bootstrap/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/api.md):
 a client with no trust and no credentials has HTTP and little else. The same
-reasoning applies to `pkg/trust/fetcher`: it has no gRPC, QUIC or MCP form
+reasoning applies to `go-xkms/pkg/trust/fetcher`: it has no gRPC, QUIC or MCP form
 either, for the same reason — first contact has no credentials to authenticate
 any of those transports with.
 
@@ -63,7 +63,7 @@ per-method bounding is `Config.PerMethodTimeout` on the library side.
 
 ## SPKI-pinned fetch (`fetch`/`import-platform`)
 
-`pkg/trust/fetcher.Options` (`xkms.TrustFetcherOptions`) maps directly onto
+`go-xkms/pkg/trust/fetcher.Options` (`xkms.TrustFetcherOptions`) maps directly onto
 the shared `fetch`/`import-platform` flag set:
 
 | `Options` field | CLI flag | Default |
@@ -80,14 +80,14 @@ is always equal to the supplied pin on success.
 The client requests `Accept: application/x-pem-file, application/json;q=0.5`
 and accepts either: a raw PEM response, or the platform's
 `{code,error,success,payload:{bundle}}` / bare `{bundle}` JSON envelope,
-base64-decoded (`pkg/trust/fetcher/fetcher.go:57-81`).
+base64-decoded (`go-xkms/pkg/trust/fetcher/fetcher.go:57-81`).
 
 ## Local state, not an API
 
 | Thing | Where | Notes |
 |---|---|---|
-| Stored certificates, purposes, sources | `pkg/attestation/truststore` | keyed by fingerprint |
-| NSS database integration | `xkey/pkg/nssdb` | `trust install` / `uninstall` |
+| Stored certificates, purposes, sources | `go-xkms/pkg/attestation/truststore` | keyed by fingerprint |
+| NSS database integration | `pkg/nssdb` | `trust install` / `uninstall` |
 | OS trust store | system-dependent | mutated by `trust install` |
 
 There is no network API for the truststore, and there should not be: a remote
@@ -102,10 +102,10 @@ attempted `Mode`, matching `ErrFetch`, unwrapping to the truststrap cause).
 The `fetch`/`import-platform` path fails closed the same way, through its own,
 separate error set: CLI-level sentinels `ErrTrustFetchInvalidArgs`,
 `ErrTrustFetchFailed`, `ErrTrustImportPlatformFailed`, `ErrTrustHostRequired`
-(`xkey/cmd/xkey/cmd/trust_fetch.go:29-43`), wrapping `pkg/trust/fetcher`'s own
+(`cmd/xkey/cmd/trust_fetch.go:29-43`), wrapping `go-xkms/pkg/trust/fetcher`'s own
 `ErrInvalidURL`, `ErrInvalidPin`, `ErrPinRequired`, `ErrPinMismatch`,
 `ErrHTTPStatus`, `ErrEmptyBundle`, `ErrInvalidPEM`, `ErrInvalidJSON`,
-`ErrNoLeafCert` (`pkg/trust/fetcher/errors.go`) — all reachable through
+`ErrNoLeafCert` (`go-xkms/pkg/trust/fetcher/errors.go`) — all reachable through
 `errors.Is` on the CLI-level error.
 
 | Condition | Result |

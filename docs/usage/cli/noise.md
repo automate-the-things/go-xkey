@@ -1,10 +1,10 @@
 # Noise Protocol Key Management
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: `xkmsctl bootstrap noise`, the go-xkms server CLI (`cmd/xkmsctl/bootstrap_noise.go`, `cmd/xkmsctl/bootstrap_p256.go`).
+> Scope: `xkmsctl bootstrap noise`, the go-xkms server CLI (`go-xkms/cmd/xkmsctl/bootstrap_noise.go`, `go-xkms/cmd/xkmsctl/bootstrap_p256.go`).
 
 > **Scope:** this page documents the go-xkms **server** CLI
-> `xkmsctl bootstrap noise` (source: `cmd/xkmsctl/bootstrap_noise.go`), **not**
+> `xkmsctl bootstrap noise` (source: `go-xkms/cmd/xkmsctl/bootstrap_noise.go`), **not**
 > the `xkey` desktop CLI. It lives under `xkey/docs/` for historical reasons.
 > `xkey` has no `noise` command — the Noise XX handshake it performs when
 > pairing a phone is internal to `xkey device pair` and is not separately
@@ -25,7 +25,7 @@ xkmsctl bootstrap noise show-p256-key
 xkmsctl bootstrap noise show-spki-pin
 ```
 
-Flags are defined in `cmd/xkmsctl/bootstrap.go:311`.
+Flags are defined in `go-xkms/cmd/xkmsctl/bootstrap.go:311`.
 
 ## generate-key
 
@@ -53,7 +53,7 @@ xkmsctl bootstrap noise generate-key --output /etc/xkms/noise.key
 
 Generates a P-256 static keypair for the `TSBOOT1_P256_AESGCM_SHA256` bootstrap
 suite, the one a FIPS build serves: Noise NK mandates X25519, which SP 800-56A
-Rev. 3 does not approve (`cmd/xkmsctl/bootstrap_p256.go:46`). `--output`
+Rev. 3 does not approve (`go-xkms/cmd/xkmsctl/bootstrap_p256.go:46`). `--output`
 behaves exactly as for `generate-key`. There is no config field pointing the
 server at this file; to use it instead of a server-generated key, place it at
 `<storage.path>/bootstrap-noise-p256.key` before the server's first boot.
