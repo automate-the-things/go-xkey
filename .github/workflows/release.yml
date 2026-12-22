@@ -6,18 +6,29 @@
 # tags go-xkms's standard build used. No FIPS variant: xkey needs CGO.
 #
 # Two triggers, one behaviour. A pushed `v*` tag runs it, and so does a
-# dispatch on a `v*` tag (`gh workflow run release.yml --ref <tag>`), which is
-# how release-on-push.yml publishes the -alpha it tags on every green push to
-# main (a tag pushed with GITHUB_TOKEN starts no workflow). Either way
-# github.ref is refs/tags/<tag>, so the version is the tag the run was given.
-# A dispatch on a branch builds nothing: every job requires a tag ref.
+# dispatch from main with the tag as an input
+# (`gh workflow run release.yml --ref main -f tag=<tag>`), which is how
+# release-on-push.yml publishes the -alpha it tags on every green push to main
+# (a tag pushed with GITHUB_TOKEN starts no workflow). The dispatch runs main's
+# copy of this file, never the tag's (#56): a tag on a commit that predates
+# the workflow_dispatch trigger could not be dispatched on its own ref (HTTP
+# 422). Either way every job checks out the tag (refs/tags/<tag>), so the
+# source, version, notes and assets are the tag's. A dispatch's tag must be
+# vX.Y.Z[-pre] and must exist as a tag; the run is named after it (run-name),
+# which is how release-on-push.yml finds a dispatched run in flight.
 name: Release
+run-name: Release ${{ inputs.tag || github.ref_name }}
 
 on:
   push:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      tag:
+        description: The v* tag to release (vX.Y.Z or vX.Y.Z-pre); it must already exist.
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -25,18 +36,19 @@ permissions:
 # One run per tag, never cancelled: a half-uploaded release is worse than a
 # slow one.
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 env:
-  RELEASE_TAG: ${{ github.ref_name }}
+  # The tag this run releases: the dispatch input, or the pushed tag.
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
   # go-xkms release.yml's standard BUILD_FLAGS: every key backend at once.
   XKEY_RELEASE_TAGS: pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault,frost
 
 jobs:
   create-release:
     name: Create Release
-    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -45,14 +57,26 @@ jobs:
       version: ${{ steps.get_version.outputs.version }}
       commit: ${{ steps.get_version.outputs.commit }}
     steps:
+      # Checked before the tag reaches the checkout: a dispatch's input is
+      # free text.
+      - name: Check the dispatched tag
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          set -euo pipefail
+          [[ $RELEASE_TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::tag '$RELEASE_TAG' is not vX.Y.Z[-pre]"; exit 1; }
+
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
           persist-credentials: false
           fetch-depth: 0
 
       - name: Get version from tag
         id: get_version
         run: |
+          set -euo pipefail
+          git rev-parse -q --verify "refs/tags/${RELEASE_TAG}^{commit}" >/dev/null || { echo "::error::tag $RELEASE_TAG does not exist"; exit 1; }
+          [ "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/${RELEASE_TAG}^{commit}")" ] || { echo "::error::the checkout is not tag $RELEASE_TAG"; exit 1; }
           version=${RELEASE_TAG#v}
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
@@ -79,12 +103,12 @@ jobs:
           } > notes.md
           pre=
           case $VERSION in *alpha* | *beta* | *rc*) pre=--prerelease ;; esac
-          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --title "$RELEASE_TAG" --notes-file notes.md ${pre:+"$pre"}
+          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$RELEASE_TAG" --notes-file notes.md ${pre:+"$pre"}
 
   build-binaries:
     name: Build xkey (linux/${{ matrix.arch }})
     needs: create-release
-    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
     permissions:
@@ -95,8 +119,11 @@ jobs:
       matrix:
         arch: [amd64, arm64]
     steps:
+      # The commit create-release resolved from the tag, so both legs build
+      # exactly the source the release names.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          ref: ${{ needs.create-release.outputs.commit }}
           persist-credentials: false
 
       # frontend/dist is built, never committed: the GUI frontend (npm ci from
