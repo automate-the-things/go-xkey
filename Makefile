@@ -796,19 +796,24 @@ coverage-full:
 	@echo "$(CYAN)$(BOLD)Running comprehensive coverage (unit + integration)...$(RESET)"
 	@mkdir -p $(COVERAGE_DIR)
 	@echo "$(CYAN)Step 1: Running unit tests with coverage...$(RESET)"
-	@$(GOTEST) -race -coverprofile=$(COVERAGE_DIR)/unit.out -covermode=atomic \
-		$(UNIT_TEST_PKGS) 2>&1 | tee $(COVERAGE_DIR)/unit.log; \
-		unit_exit=$$?; \
+	@# A pipeline's status is tee's under /bin/sh (no pipefail), and a failing
+	@# test still writes a nonempty profile: the test process's own status is
+	@# carried out of the pipeline in a file, so a failing assertion fails here.
+	@rm -f $(COVERAGE_DIR)/unit.exit; \
+		{ $(GOTEST) -race -coverprofile=$(COVERAGE_DIR)/unit.out -covermode=atomic \
+		$(UNIT_TEST_PKGS) 2>&1; echo $$? > $(COVERAGE_DIR)/unit.exit; } | tee $(COVERAGE_DIR)/unit.log; \
+		unit_exit=$$(cat $(COVERAGE_DIR)/unit.exit 2>/dev/null || echo 1); \
 		if [ ! -f "$(COVERAGE_DIR)/unit.out" ] || [ ! -s "$(COVERAGE_DIR)/unit.out" ]; then \
 			echo "$(RED)✗ Unit test coverage profile missing or empty$(RESET)"; \
 			exit 1; \
 		fi; \
 		if [ $$unit_exit -ne 0 ]; then exit $$unit_exit; fi
 	@echo "$(CYAN)Step 2: Running integration tests with coverage...$(RESET)"
-	@$(GO) test $(INTEGRATION_TEST_FLAGS) -race \
+	@rm -f $(COVERAGE_DIR)/integration.exit; \
+		{ $(GO) test $(INTEGRATION_TEST_FLAGS) -race \
 		-coverprofile=$(COVERAGE_DIR)/integration.out -covermode=atomic \
-		./test/integration/... 2>&1 | tee $(COVERAGE_DIR)/integration.log; \
-		integration_exit=$$?; \
+		./test/integration/... 2>&1; echo $$? > $(COVERAGE_DIR)/integration.exit; } | tee $(COVERAGE_DIR)/integration.log; \
+		integration_exit=$$(cat $(COVERAGE_DIR)/integration.exit 2>/dev/null || echo 1); \
 		if [ ! -f "$(COVERAGE_DIR)/integration.out" ] || [ ! -s "$(COVERAGE_DIR)/integration.out" ]; then \
 			echo "$(RED)✗ Integration test coverage profile missing or empty$(RESET)"; \
 			exit 1; \
