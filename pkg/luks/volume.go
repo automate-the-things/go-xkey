@@ -93,6 +93,26 @@ func (v *Volume) Exists() bool {
 	return err == nil
 }
 
+// Lookup reports whether the LUKS file exists, telling a confirmed absence
+// apart from a failed lookup: it returns (false, nil) only when neither the
+// path nor a symlink at the path exists. Any other error, an I/O error, a
+// permission error on the path or its symlink target, or a symlink whose
+// target is missing, is returned, wrapped in ErrVolumeLookupFailed, so a
+// caller that must establish the volume's lock state does not mistake an
+// unknown state for "no volume".
+func (v *Volume) Lookup() (bool, error) {
+	_, err := os.Stat(v.LUKSPath)
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		if _, lerr := os.Lstat(v.LUKSPath); errors.Is(lerr, fs.ErrNotExist) {
+			return false, nil
+		}
+	}
+	return false, errors.Join(ErrVolumeLookupFailed, err)
+}
+
 // IsLUKS checks if the file is a valid LUKS volume.
 func (v *Volume) IsLUKS() bool {
 	return IsLUKSVolume(v.LUKSPath)

@@ -813,6 +813,98 @@ func TestResolveExisting_EnvMissingDirNotResolved(t *testing.T) {
 	}
 }
 
+// withSystemDir points the system-wide strategy at dir for one test.
+func withSystemDir(t *testing.T, dir string) {
+	t.Helper()
+	previous := systemDir
+	systemDir = dir
+	t.Cleanup(func() { systemDir = previous })
+}
+
+// TestResolvePlanned_MissingUserDirPrecedesSystemDir verifies that, with a
+// writable user home and no ~/.xkey/ yet, ResolvePlanned selects ~/.xkey/
+// as Resolve does, not an existing /etc/xkey/ whose config.yaml a reader
+// would otherwise consult, and creates nothing.
+func TestResolvePlanned_MissingUserDirPrecedesSystemDir(t *testing.T) {
+	ResetRoot()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv(EnvHome, "")
+	sysDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(sysDir, configFile), []byte("phone:\n  tcp_transport_enabled: true\n"), 0600); err != nil {
+		t.Fatalf("WriteFile() error: %v", err)
+	}
+	withSystemDir(t, sysDir)
+	userDir := filepath.Join(home, userDirName)
+
+	planned, err := ResolvePlanned()
+	if err != nil {
+		t.Fatalf("ResolvePlanned() error: %v", err)
+	}
+	if planned.Root != userDir {
+		t.Fatalf("ResolvePlanned().Root = %q, want %q", planned.Root, userDir)
+	}
+	if _, statErr := os.Stat(userDir); !os.IsNotExist(statErr) {
+		t.Fatalf("ResolvePlanned must not create ~/.xkey (stat: %v)", statErr)
+	}
+
+	resolved, err := Resolve()
+	if err != nil {
+		t.Fatalf("Resolve() error: %v", err)
+	}
+	if resolved.Root != planned.Root {
+		t.Errorf("Resolve().Root = %q, ResolvePlanned().Root = %q", resolved.Root, planned.Root)
+	}
+}
+
+// TestResolvePlanned_UncreatableUserDirYieldsToSystemDir verifies that a
+// ~/.xkey/ Resolve could not create yields to /etc/xkey/ under
+// ResolvePlanned exactly as it does under Resolve.
+func TestResolvePlanned_UncreatableUserDirYieldsToSystemDir(t *testing.T) {
+	ResetRoot()
+	notADir := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(notADir, nil, 0600); err != nil {
+		t.Fatalf("WriteFile() error: %v", err)
+	}
+	t.Setenv("HOME", filepath.Join(notADir, "home"))
+	t.Setenv(EnvHome, "")
+	sysDir := t.TempDir()
+	withSystemDir(t, sysDir)
+
+	planned, err := ResolvePlanned()
+	if err != nil {
+		t.Fatalf("ResolvePlanned() error: %v", err)
+	}
+	resolved, err := Resolve()
+	if err != nil {
+		t.Fatalf("Resolve() error: %v", err)
+	}
+	if planned.Root != sysDir || resolved.Root != sysDir {
+		t.Errorf("ResolvePlanned().Root = %q, Resolve().Root = %q, want %q", planned.Root, resolved.Root, sysDir)
+	}
+}
+
+// TestResolvePlanned_MissingEnvDirIsPlanned verifies that an XKEY_HOME
+// that does not exist yet is returned, not created, and no later strategy
+// is consulted.
+func TestResolvePlanned_MissingEnvDirIsPlanned(t *testing.T) {
+	ResetRoot()
+	missing := filepath.Join(t.TempDir(), "not-created")
+	t.Setenv(EnvHome, missing)
+	withSystemDir(t, t.TempDir())
+
+	h, err := ResolvePlanned()
+	if err != nil {
+		t.Fatalf("ResolvePlanned() error: %v", err)
+	}
+	if h.Root != missing {
+		t.Errorf("Root = %q, want %q", h.Root, missing)
+	}
+	if _, statErr := os.Stat(missing); !os.IsNotExist(statErr) {
+		t.Errorf("ResolvePlanned must not create XKEY_HOME (stat: %v)", statErr)
+	}
+}
+
 // ResolveForUser evaluates the per-user strategy against the home it is
 // given, which is what lets a command run under sudo share the invoking
 // user's ~/.xkey/ instead of root's.

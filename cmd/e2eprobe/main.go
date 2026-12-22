@@ -10,7 +10,10 @@
 // certificate and backup round-trips). Validates real wire interop between
 // go-xkms pkg/pairing and the Kotlin RequestHandler/StreamPairingSession.
 //
-// Usage: go run ./cmd/e2eprobe [host:port]   (default localhost:8444)
+// Usage: go run ./cmd/e2eprobe --enable-tcp [host:port]   (default localhost:8444)
+//
+// TCP is off by default: --enable-tcp, or phone.tcp_transport_enabled: true
+// in the active xKey home's config.yaml, is required.
 package main
 
 import (
@@ -33,6 +36,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"flag"
 	"fmt"
 	"hash"
 	"io"
@@ -41,6 +45,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/automate-the-things/go-xkey/internal/tcpoptin"
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
@@ -91,6 +96,33 @@ const probeShutdownTimeout = 5 * time.Second
 // not going to.
 const probeCallTimeout = 30 * time.Second
 
+// probeArgs is the probe's parsed command line: [--enable-tcp] [address].
+type probeArgs struct {
+	addr       string
+	tcpEnabled bool
+}
+
+// parseProbeArgs parses args (os.Args[1:]). keyEnabled is the config key
+// phone.tcp_transport_enabled; --enable-tcp enables TCP for this run too.
+// Neither leaves tcpEnabled false, and the transport constructor refuses.
+func parseProbeArgs(args []string, keyEnabled bool) (probeArgs, error) {
+	fs := flag.NewFlagSet("e2eprobe", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	enableTCP := fs.Bool(tcpoptin.FlagName, false, "enable the TCP pairing transport (off by default; config key "+tcpoptin.ConfigKey+")")
+	if err := fs.Parse(args); err != nil {
+		return probeArgs{}, err
+	}
+	if fs.NArg() > 1 {
+		return probeArgs{}, &MessageError{Msg: "usage: e2eprobe [--enable-tcp] [address]"}
+	}
+	out := probeArgs{addr: "localhost:8444"}
+	if fs.NArg() == 1 {
+		out.addr = fs.Arg(0)
+	}
+	out.tcpEnabled = *enableTCP || keyEnabled
+	return out, nil
+}
+
 // probeExit carries a non-zero status out of the teardown defer. Registered
 // first below so it runs LAST, after teardown has had its say.
 var probeExit int
@@ -110,14 +142,41 @@ func main() {
 		}
 	}()
 
-	addr := "localhost:8444"
-	if len(os.Args) > 1 {
-		addr = os.Args[1]
-	}
-
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+	tr, staticKey, err := setupProbe(ctx, os.Args[1:], os.Stdout)
+	fatalIf(err, "setup")
+
+	if !probe(ctx, tr, staticKey, logger, os.Stdout) {
+		probeExit = 1
+	}
+}
+
+// setupProbe is the probe's entry up to a connected transport. TCP is opt-in
+// (SPEC row phone-tcp-opt-in): the config key phone.tcp_transport_enabled or
+// --enable-tcp. The transport is constructed, and so refused without the
+// opt-in, before the Noise static key is loaded, so a key problem cannot
+// hide the refusal and its instructions. On success the caller owns the
+// transport and the key.
+func setupProbe(ctx context.Context, argv []string, out io.Writer) (*pairing.TCPTransport, *bootstrap.NoiseStaticKey, error) {
+	keyEnabled, err := activeTCPOptIn()
+	if err != nil {
+		return nil, nil, err
+	}
+	args, err := parseProbeArgs(argv, keyEnabled)
+	if err != nil {
+		return nil, nil, &SetupError{Step: "arguments", Err: err}
+	}
+
+	tr, err := pairing.NewTCPTransport(&pairing.TCPTransportConfig{
+		Address: args.addr, ConnectTimeout: 10 * time.Second, OperationTimeout: 30 * time.Second,
+		TCPEnabled: args.tcpEnabled,
+	})
+	if err != nil {
+		return nil, nil, &SetupError{Step: "create transport", Err: err}
+	}
 
 	// A fixed key can be supplied so the phone already knows this peer and
 	// auto-confirms pairing. Approving a new peer is a human decision by
@@ -126,19 +185,23 @@ func main() {
 	//
 	//   XKEY_PROBE_STATIC_KEY=<base64 32-byte private key>
 	staticKey, err := probeStaticKey()
-	fatalIf(err, "load static key")
-	fmt.Println("OK   static public key:", base64.StdEncoding.EncodeToString(staticKey.PublicBytes()))
-
-	tr, err := pairing.NewTCPTransport(&pairing.TCPTransportConfig{
-		Address: addr, ConnectTimeout: 10 * time.Second, OperationTimeout: 30 * time.Second,
-	})
-	fatalIf(err, "create transport")
-	fatalIf(tr.Connect(ctx), "tcp connect to "+addr)
-	fmt.Println("OK   tcp connected:", addr)
-
-	if !probe(ctx, tr, staticKey, logger, os.Stdout) {
-		probeExit = 1
+	if err != nil {
+		return nil, nil, &SetupError{Step: "load static key", Err: errors.Join(err, tr.Close())}
 	}
+	if _, err := fmt.Fprintln(out, "OK   static public key:", base64.StdEncoding.EncodeToString(staticKey.PublicBytes())); err != nil {
+		staticKey.Destroy()
+		return nil, nil, &SetupError{Step: "report", Err: errors.Join(err, tr.Close())}
+	}
+
+	if err := tr.Connect(ctx); err != nil {
+		staticKey.Destroy()
+		return nil, nil, &SetupError{Step: "tcp connect to " + args.addr, Err: errors.Join(err, tr.Close())}
+	}
+	if _, err := fmt.Fprintln(out, "OK   tcp connected:", args.addr); err != nil {
+		staticKey.Destroy()
+		return nil, nil, &SetupError{Step: "report", Err: errors.Join(err, tr.Close())}
+	}
+	return tr, staticKey, nil
 }
 
 // probe pairs with the phone over tr, runs the conformance families and

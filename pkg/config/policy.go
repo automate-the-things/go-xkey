@@ -15,6 +15,11 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
+	"reflect"
+	"strings"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
 )
@@ -121,6 +126,39 @@ type PolicySection struct {
 
 	OrganizationName string `yaml:"organization_name" json:"organization_name" mapstructure:"organization_name"`
 	PolicyVersion    int    `yaml:"policy_version" json:"policy_version" mapstructure:"policy_version"`
+
+	// allowList is set by the load when a pairing_allowed_applications entry
+	// could not be decoded faithfully (#45). Unexported, it is in neither the
+	// canonical JSON nor xkey.yaml.
+	allowList *allowListIssue
+}
+
+// allowListIssue is a pairing_allowed_applications fault found at load: the
+// error, the list as xkey.yaml wrote it, and the list it decoded to.
+type allowListIssue struct {
+	err     error
+	raw     any
+	decoded []pairing.AllowedApplication
+}
+
+// pendingAllowList returns the load's allow-list fault, or nil. The fault
+// stays with the section, whatever is done to PairingAllowedApplications,
+// until ReplacePairingAllowedApplications replaces the whole list: a faulty
+// entry decodes as an empty placeholder, which an edit elsewhere in the list
+// does not repair, so no edit short of a replacement may clear it.
+func (p *PolicySection) pendingAllowList() *allowListIssue {
+	if p == nil {
+		return nil
+	}
+	return p.allowList
+}
+
+// ReplacePairingAllowedApplications sets PairingAllowedApplications to apps
+// and discards any fault the load recorded for the list it replaces, along
+// with the list as xkey.yaml wrote it (#45).
+func (p *PolicySection) ReplacePairingAllowedApplications(apps []pairing.AllowedApplication) {
+	p.PairingAllowedApplications = apps
+	p.allowList = nil
 }
 
 // DefaultPolicy returns a PolicySection populated with secure defaults
@@ -163,6 +201,108 @@ func DefaultPolicy() *PolicySection {
 // deployment must RE-SEAL its policy (ComputePolicyHMAC) after upgrading to a
 // build with a different field set. An unsealed upgrade reads as tampered,
 // which is the correct direction to fail but is a migration step, not a bug.
+//
+// A policy whose pairing_allowed_applications entries could not be decoded
+// faithfully has no canonical encoding: it can be neither sealed nor
+// verified, so the allow-list is never applied (#45).
 func PolicyCanonicalJSON(p *PolicySection) ([]byte, error) {
+	if issue := p.pendingAllowList(); issue != nil {
+		return nil, issue.err
+	}
 	return json.Marshal(p)
+}
+
+// policySectionYAML is PolicySection without its MarshalYAML method, so
+// MarshalYAML can encode the section's fields without recursing.
+type policySectionYAML PolicySection
+
+// MarshalYAML writes the section with every nil slice field omitted, so that
+// xkey.yaml loads back exactly the section that was saved.
+//
+// The seal covers PolicyCanonicalJSON, where a nil slice is `null` and an
+// empty one is `[]`. yaml.v3 writes both as `[]`, and viper decodes `[]` as
+// an empty, non-nil slice, so a policy sealed with a nil slice (every
+// DefaultPolicy-derived section: allowed_backends, extension_*_domains,
+// pairing_allowed_applications) failed verification once xkey.yaml had been
+// saved and loaded again (#45). An omitted key decodes onto DefaultConfig's
+// value, which is nil for every slice field, while an empty non-nil slice
+// is still written as `[]` and loads back as one.
+func (p PolicySection) MarshalYAML() (interface{}, error) {
+	var node yaml.Node
+	if err := node.Encode(policySectionYAML(p)); err != nil {
+		return nil, err
+	}
+
+	omit := make(map[string]bool)
+	v := reflect.ValueOf(p)
+	t := v.Type()
+	for i := 0; i < t.NumField(); i++ {
+		f := v.Field(i)
+		if f.Kind() != reflect.Slice || !f.IsNil() {
+			continue
+		}
+		name, _, _ := strings.Cut(t.Field(i).Tag.Get("yaml"), ",")
+		if name != "" && name != "-" {
+			omit[name] = true
+		}
+	}
+
+	kept := node.Content[:0]
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		if omit[node.Content[i].Value] {
+			continue
+		}
+		kept = append(kept, node.Content[i], node.Content[i+1])
+	}
+	node.Content = kept
+
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		if node.Content[i].Value != "pairing_allowed_applications" {
+			continue
+		}
+		if issue := p.pendingAllowList(); issue != nil {
+			// Write the faulty list back as it was written, so that saving
+			// an unrelated setting neither repairs nor loses it. An edit to
+			// the list cannot be saved over it: the edit would either be
+			// lost or overwrite the faulty entries' original data.
+			if !reflect.DeepEqual(issue.decoded, p.PairingAllowedApplications) {
+				return nil, fmt.Errorf("pairing_allowed_applications was edited while the list loaded from xkey.yaml "+
+					"is refused; replace the whole list with ReplacePairingAllowedApplications: %w", issue.err)
+			}
+			var raw yaml.Node
+			if err := raw.Encode(issue.raw); err != nil {
+				return nil, err
+			}
+			node.Content[i+1] = &raw
+			continue
+		}
+		omitNilSigningDigests(node.Content[i+1], p.PairingAllowedApplications)
+	}
+	return &node, nil
+}
+
+// omitNilSigningDigests drops signing_digests from each encoded allow-list
+// entry whose SigningDigests is nil, and only from those: yaml.v3 writes a
+// nil list as [], which loads back as an empty, non-nil slice, while an
+// omitted key loads back nil, so the saved allow-list loads back exactly
+// (#45). An explicitly empty list is still written as [] and loads back
+// empty. This is done here, not in a pairing.AllowedApplication marshaler,
+// so devices.yaml, which marshals the same type, keeps its format.
+func omitNilSigningDigests(list *yaml.Node, apps []pairing.AllowedApplication) {
+	if list.Kind != yaml.SequenceNode {
+		return
+	}
+	for j, entry := range list.Content {
+		if j >= len(apps) || apps[j].SigningDigests != nil || entry.Kind != yaml.MappingNode {
+			continue
+		}
+		kept := entry.Content[:0]
+		for k := 0; k+1 < len(entry.Content); k += 2 {
+			if entry.Content[k].Value == "signing_digests" {
+				continue
+			}
+			kept = append(kept, entry.Content[k], entry.Content[k+1])
+		}
+		entry.Content = kept
+	}
 }
