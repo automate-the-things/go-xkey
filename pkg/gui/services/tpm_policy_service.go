@@ -46,7 +46,33 @@ var (
 
 	// ErrTPMPolicyKeyIDInvalid indicates a key ID that cannot be parsed.
 	ErrTPMPolicyKeyIDInvalid = errors.New("tpm_policy: invalid key ID")
+
+	// ErrTPMPolicyCoRIMRequired indicates an update by name alone of a policy
+	// with a PCR condition. go-xkms re-approves such a policy only from a
+	// signed CoRIM for a named branch, never from the current PCR values.
+	ErrTPMPolicyCoRIMRequired = errors.New("tpm_policy: a policy with a PCR condition is re-approved only from a signed CoRIM for a named branch")
 )
+
+// TPMPolicyCoRIMRequiredError is UpdatePolicy's refusal of a policy with a PCR
+// condition: go-xkms re-approves it only from a signed CoRIM for a named
+// branch (UpdateBranch). It matches ErrTPMPolicyCoRIMRequired and wraps
+// go-xkms's refusal (xkms.ErrTPMPolicyBranchUpdate).
+type TPMPolicyCoRIMRequiredError struct {
+	// Policy is the name of the policy whose update was refused.
+	Policy string
+	// Err is go-xkms's refusal.
+	Err error
+}
+
+// Error implements error.
+func (e *TPMPolicyCoRIMRequiredError) Error() string {
+	return fmt.Sprintf("%s: policy %q: %v", ErrTPMPolicyCoRIMRequired.Error(), e.Policy, e.Err)
+}
+
+// Unwrap returns go-xkms's refusal and ErrTPMPolicyCoRIMRequired.
+func (e *TPMPolicyCoRIMRequiredError) Unwrap() []error {
+	return []error{ErrTPMPolicyCoRIMRequired, e.Err}
+}
 
 // TPM policy service modes: where the operations run.
 const (
@@ -347,13 +373,20 @@ func (s *TPMPolicyService) GetPolicy(name string) (retVal *TPMPolicyInfo, retErr
 	return policyInfo(p, count), nil
 }
 
-// UpdatePolicy re-captures the policy's PCR values from the TPM and
-// re-approves it. No object is re-keyed; a revoked policy is approved again.
+// UpdatePolicy re-approves the policy by name. No object is re-keyed.
+// go-xkms re-approves a policy with a PCR condition only from a signed CoRIM
+// for a named branch (UpdateBranch), never from the current PCR values, so
+// for such a policy UpdatePolicy returns a *TPMPolicyCoRIMRequiredError
+// (matching ErrTPMPolicyCoRIMRequired) and changes nothing.
 func (s *TPMPolicyService) UpdatePolicy(name string) (retVal *TPMPolicyInfo, retErr error) {
 	defer s.recoverPanic("UpdatePolicy", &retErr)
-	return s.changePolicy(name, func(b tpmPolicyBackend, ctx context.Context, req *transport.TPMPolicyRequest) (*transport.TPMPolicy, error) {
+	info, err := s.changePolicy(name, func(b tpmPolicyBackend, ctx context.Context, req *transport.TPMPolicyRequest) (*transport.TPMPolicy, error) {
 		return b.TPMPolicyUpdate(ctx, &transport.TPMPolicyUpdateRequest{Name: req.Name})
 	})
+	if err != nil && errors.Is(err, xkms.ErrTPMPolicyBranchUpdate) {
+		return nil, &TPMPolicyCoRIMRequiredError{Policy: name, Err: err}
+	}
+	return info, err
 }
 
 // UpdateBranch updates the policy's branch named branch, such as "next", to
