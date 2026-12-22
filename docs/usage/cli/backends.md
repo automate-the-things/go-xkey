@@ -149,7 +149,7 @@ xkmsctl --verbose --server https://kms.example.com:8443 --tls-ca /path/to/ca.pem
 
 ## See Also
 
-- [Getting Started Guide](../getting-started.md) - Backend selection and configuration
+- [Backend selection](../../architecture/backend-selection.md)
 - [Crypto backends](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/user.md)
 - [TPM2 Backend](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm2/user.md)
 - [PKCS#11 Backend](https://github.com/automate-the-things/go-xkms/blob/main/docs/pkcs11-backend/user.md)

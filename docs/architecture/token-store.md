@@ -92,4 +92,4 @@ Errors are declared in `pkg/tokenstore/errors.go:22-87`.
 
 - [Barrier Architecture](../seal/architecture.md) - Encryption at rest
 - [Server Registry](server-registry.md) - Maps server URLs to CA fingerprints
-- [API Explorer](../gui/api-explorer.md) - Reads tokens from the store (`pkg/gui/services/api_explorer_service.go:133`)
+- API Explorer ([gui/](../gui/architecture.md)) - Reads tokens from the store (`pkg/gui/services/api_explorer_service.go:133`)

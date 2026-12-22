@@ -206,6 +206,21 @@ the desktop GUI's **Pairing** view
 See [engineering.md](engineering.md) for the exported method groups and
 [api.md](api.md) for the Wails-facing surface.
 
+## TCP is off by default
+
+The TCP transport is off by default. `pairing.NewTCPTransport` and
+`phone.NewTCPPairingServer` refuse with `*pairing.TCPTransportDisabledError`
+(`errors.Is(err, pairing.ErrTCPTransportDisabled)`) before any dial or bind
+unless their config sets `TCPEnabled` (`pkg/pairing/tcp_transport.go`). A nil
+config is refused too. `xkey device relay` and `cmd/e2eprobe` set it only when
+one of these is given:
+
+- the config key `phone.tcp_transport_enabled: true`, or
+- the flag `--enable-tcp`.
+
+The refusal names both. `xkey device relay` checks the opt-in before it reads
+the SO PIN, the barrier or the devices file, so a refused relay binds nothing.
+
 ## What is out of scope here
 
 - `go-xkms/pkg/backend/phone` — the xkmsd-side `types.KeyProvider`

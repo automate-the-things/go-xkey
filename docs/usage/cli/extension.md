@@ -286,6 +286,5 @@ clear the lockout.
 
 - [Autofill feature folder](../../autofill/user.md)
 - [FIDO2 CLI Commands](./fido2.md)
-- [Getting Started Guide](../getting-started.md)
 - [WebAuthn Documentation](../webauthn.md)
 - [Chrome Native Messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging)

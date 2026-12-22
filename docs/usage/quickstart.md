@@ -259,7 +259,7 @@ The global `--backend` flag selects which backend the *server* should use
 > only `software`, `tpm2` or `phone`. The FIDO2 authenticator has no
 > xkmsd-backed key mode — see [FIDO2 Daemon Configuration](../virtual-authenticator/cli.md).
 
-> **Deep dive**: [xKey Overview](../README.md) | [xKey Phone Backend](../phone/README.md)
+> **Deep dive**: [xKey Overview](../README.md) | [xKey Phone Backend](../phone/architecture.md)
 
 ## Step 6: Daily Operations
 
@@ -269,8 +269,7 @@ The server unseals the barrier on each restart through the configured seal strat
 
 | Topic | Document |
 |-------|----------|
-| Backend selection and Go API | [Getting Started](getting-started.md) |
-| Full initialization procedures | [Initialization Guide](initialization.md) |
+| Backend selection | [Backend selection](../architecture/backend-selection.md) |
 | Barrier encryption architecture | [Seal/Unseal Architecture](../seal/architecture.md) |
 | Bootstrap for new nodes | [Bootstrap Configuration](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/engineering.md#configuration) |
 | CLI command reference | [CLI Overview](cli/README.md) |

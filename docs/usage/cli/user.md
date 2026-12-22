@@ -206,4 +206,3 @@ Raise `--timeout` (for example `--timeout 60s`) on `user login` or
 
 - [Admin Management CLI](./admin.md)
 - [WebAuthn Guide](../webauthn.md)
-- [Getting Started](../getting-started.md)

@@ -8,9 +8,6 @@ This directory contains guides and tutorials for using go-xkms in your applicati
 ## Getting Started
 
 - [Quick Start](quickstart.md) - First-time setup, unsealing, and initial admin connection
-- [Live device state vs on-disk state](live-state.md) - How `pin status`, `barrier status` and the password commands choose between the running daemon and the data directory, and how they label the answer
-- [Getting Started](getting-started.md) - Backend selection and Go API guide
-- [Initialization](initialization.md) - Barrier, PIN, and backend setup procedures
 - [API Parity](api-parity.md) - API compatibility across different backends
 
 ## Command Line Interface
@@ -36,7 +33,6 @@ Key CLI topics:
 
 ## Authentication & Authorization
 
-- [User Management](user.md) - User accounts, roles, and permissions
 - [WebAuthn](webauthn.md) - Passwordless authentication with FIDO2/passkeys
 
 ## Usage Guides
