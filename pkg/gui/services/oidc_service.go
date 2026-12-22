@@ -35,13 +35,13 @@ import (
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
+	wailsruntime "github.com/automate-the-things/go-xkey/pkg/gui/wailsrt"
 	oidcaws "github.com/automate-the-things/go-xkey/pkg/oidc/aws"
 	"github.com/automate-the-things/go-xkey/pkg/oidc/handlers"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
 	"github.com/jeremyhahn/go-xkms/sdk/go/oidc"
 	"github.com/jeremyhahn/go-xkms/sdk/go/urlsafety"
 	"github.com/pkg/browser"
-	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // Default OIDC service configuration values.

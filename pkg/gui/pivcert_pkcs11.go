@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-//go:build pkcs11
+//go:build pkcs11 && !nogui
 
 package gui
 
