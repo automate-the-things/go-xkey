@@ -72,6 +72,12 @@ type TPMEnrollerConfig struct {
 	// policy digest, and without this there is no way to correct it.
 	PlatformPCRBank string
 
+	// StoreDir is the host's persistent TPM store, <dataDir>/tpm. The IAK
+	// and IDevID certificates enrollment issues name no NV handle in the
+	// pkg/tpm2 defaults, so they are kept there: with it empty the TPM opens
+	// with no store and remote.storeEnrollmentCerts cannot store them.
+	StoreDir string
+
 	// Logger receives the single startup line that says whether device
 	// enrollment is available on this host and, when it is not, why. If nil,
 	// slog.Default() is used.
@@ -122,7 +128,7 @@ func OpenTPMEnroller(config *TPMEnrollerConfig) (TPMEnrollerCloser, error) {
 		return nil, unreachableTPM(logger, device, err)
 	}
 
-	tpm, err := xkms.NewTPM2(tpmEnrollerParams(device, hash, config.PlatformPCRBank, logger))
+	tpm, err := tpmparams.OpenStored(tpmEnrollerParams(device, hash, config.PlatformPCRBank, logger), config.StoreDir, newEnrollerTPM)
 	if err != nil {
 		// NewTPM2 can hand back a partially initialized TPM alongside its
 		// error; leaving it open would hold the device handle for the life of
@@ -143,13 +149,16 @@ func OpenTPMEnroller(config *TPMEnrollerConfig) (TPMEnrollerCloser, error) {
 
 // tpmEnrollerParams are the parameters OpenTPMEnroller opens the TPM at
 // device with: the pkg/tpm2 defaults with this device, hash and, when set,
-// platform PCR bank, and no certificate store, so a TPM without an EK
-// certificate in NV RAM is refused with ErrEKCertificateMissing. "xkey device
-// listen" and "xkey device relay" open their attestation TPM, which the
-// bridge shares for enrollment, through the same internal/tpmparams.Host.
+// platform PCR bank. OpenTPMEnroller adds the persistent store of
+// TPMEnrollerConfig.StoreDir through internal/tpmparams.OpenStored. "xkey
+// device listen" and "xkey device relay" open their attestation TPM, which
+// the bridge shares for enrollment, through the same internal/tpmparams.
 func tpmEnrollerParams(device, hash, pcrBank string, logger *slog.Logger) *xkms.TPMParams {
 	return tpmparams.Host(device, hash, pcrBank, logger)
 }
+
+// newEnrollerTPM opens the enrollment TPM. It is xkms.NewTPM2.
+var newEnrollerTPM = xkms.NewTPM2
 
 // unreachableTPM logs why a TPM that is present could not be used and returns
 // the sentinel with the cause attached.
