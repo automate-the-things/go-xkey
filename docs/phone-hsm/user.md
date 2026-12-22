@@ -174,9 +174,12 @@ the same live attestation proof. Pair with `device pair` (BLE) first.
 
 ```
 xkey device listen
-xkey device relay
-xkey device relay --device "Pixel-8"
+xkey device relay --enable-tcp
+xkey device relay --enable-tcp --device "Pixel-8"
 ```
+
+TCP is off by default: the relay examples here pass `--enable-tcp`, which can
+be left out when the config sets `phone.tcp_transport_enabled: true`.
 
 (`device connect <address>` is a different, unrelated verb: agent
 enrollment against a master xkmsd, not phone connectivity.)
@@ -193,8 +196,8 @@ phone:
 ```
 
 ```
-XKEY_PHONE_RELAY_LISTEN_ADDRESS=192.0.2.10:8444 xkey device relay
-xkey device relay --listen 192.0.2.10:8444
+XKEY_PHONE_RELAY_LISTEN_ADDRESS=192.0.2.10:8444 xkey device relay --enable-tcp
+xkey device relay --enable-tcp --listen 192.0.2.10:8444
 ```
 
 `--allow-sync` opts the session in to serving `remote.syncPasswords`,

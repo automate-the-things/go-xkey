@@ -127,12 +127,28 @@ func LoadFromPath(path string) (*Config, error) {
 // LoadFromHome loads config using the resolved xhome.Home directory.
 // It checks Home.ConfigPath() first, then SystemConfigPath(), then defaults.
 func LoadFromHome(h *xhome.Home) (*Config, error) {
+	return LoadFromHomeGuarded(h, nil)
+}
+
+// LoadFromHomeGuarded loads config as LoadFromHome does, but when the
+// home's config.yaml is not found it calls beforeSystemFallback, if
+// non-nil, before SystemConfigPath() is consulted, and returns its error
+// instead of falling back. A caller that established the home's state
+// before the load (an encrypted home checked mounted) uses it to confirm
+// that state still holds, so a home locked during the load cannot hand
+// its configuration over to the system-wide file.
+func LoadFromHomeGuarded(h *xhome.Home, beforeSystemFallback func() error) (*Config, error) {
 	v := newViperInstance()
 
 	v.SetConfigFile(h.ConfigPath())
 	if readErr := v.ReadInConfig(); readErr != nil {
 		if !isConfigNotFoundError(readErr) {
 			return nil, errors.Join(ErrConfigLoadFailed, readErr)
+		}
+		if beforeSystemFallback != nil {
+			if err := beforeSystemFallback(); err != nil {
+				return nil, err
+			}
 		}
 		// Home config not found; try system config.
 		v.SetConfigFile(SystemConfigPath())
@@ -252,6 +268,9 @@ func configKeyName(field reflect.StructField) string {
 // keeps its default while an explicit value, including an explicit false or
 // zero, still wins.
 func unmarshalAndValidate(v *viper.Viper) (*Config, error) {
+	if err := checkTCPTransportEnabledType(v); err != nil {
+		return nil, err
+	}
 	cfg := DefaultConfig()
 	allowList := readAllowList(v)
 	if err := v.Unmarshal(cfg, viper.DecodeHook(mapstructure.ComposeDecodeHookFunc(
