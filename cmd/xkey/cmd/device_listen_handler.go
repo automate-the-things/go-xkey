@@ -188,56 +188,93 @@ func newSessionSyncApproval(deviceName string, allowed bool, logger *slog.Logger
 // device.
 var newAttestationTPM = xkms.NewTPM2
 
-// enrollmentTPMStoreDir is the persistent TPM store the bridge's TPM is
+// enrollmentDataDir resolves the data directory the enrollment TPM store
+// lives under. It is resolveDataDir; tests replace it to make it fail.
+var enrollmentDataDir = resolveDataDir
+
+// enrollmentTPMStoreDir is the persistent TPM store the enrollment TPM is
 // opened over, <dataDir>/tpm: the store the GUI and "xkey acme enroll" give
 // the same TPM. TCG device enrollment keeps the IAK and IDevID certificates
 // the phone's CA issues there, since the pkg/tpm2 defaults name no NV handle
-// for them. With no data directory the TPM opens without a store, and
-// enrollment can then not store its certificates.
-func enrollmentTPMStoreDir(logger *slog.Logger) string {
-	dataDir, err := resolveDataDir("")
+// for them. With no data directory there is no store, and enrollment reports
+// the error rather than opening a TPM that cannot keep its certificates.
+func enrollmentTPMStoreDir() (string, error) {
+	dataDir, err := enrollmentDataDir("")
 	if err != nil {
-		logger.Warn("no data directory for the TPM store; TCG enrollment cannot store its certificates",
-			slog.String("error", err.Error()))
-		return ""
+		return "", fmt.Errorf("no data directory for the TPM store; TCG enrollment cannot store its certificates: %w", err)
 	}
-	return filepath.Join(dataDir, "tpm")
+	return filepath.Join(dataDir, "tpm"), nil
 }
 
 // initTPMForAttestation attempts to initialize a TPM2 connection for attestation.
 //
-// It is opened over the persistent TPM store, with the enrollment defaults and the configured platform PCR
+// It is opened with the enrollment defaults and the configured platform PCR
 // bank, because resolveListenEnroller shares this handle with the bridge for
 // TCG device enrollment: a bare configuration leaves the PCR bank empty, every
 // EK read then fails before the EK certificate's NV index is looked up, and a
 // TPM with no EK certificate would reach the phone as -32009, not -32010.
-func initTPMForAttestation(devicePath, pcrBank string, logger *slog.Logger) (xkms.TrustedPlatformModule, error) {
+//
+// When enrollment is on, the TPM is opened over the persistent TPM store, so
+// enrollment can keep its certificates. Attestation never depends on that
+// store: when it has no data directory or will not open, the TPM opens
+// without it and the store's error is returned as enrollErr (the second
+// result), for resolveListenEnroller to hand the bridge. The last result is
+// the TPM's own open error.
+func initTPMForAttestation(
+	devicePath, pcrBank string,
+	enrollment bool,
+	logger *slog.Logger,
+) (xkms.TrustedPlatformModule, error, error) {
 	if devicePath == "" {
 		devicePath = defaultTPMDevice
 	}
 
 	logger.Debug("initializing TPM2 for attestation", slog.String("device", devicePath))
 
+	var enrollErr error
+	// The store is only opened when enrollment will share this handle, and
+	// a store that cannot open (or has no data directory to live in) is
+	// enrollment's error, never attestation's: the TPM then opens without it.
+	storeDir := ""
+	if enrollment {
+		storeDir, enrollErr = enrollmentTPMStoreDir()
+	}
+	tpmModule, err := openAttestationTPM(devicePath, pcrBank, storeDir, logger)
+	if err != nil && errors.Is(err, tpmparams.ErrStoreOpen) {
+		enrollErr = err
+		tpmModule, err = openAttestationTPM(devicePath, pcrBank, "", logger)
+	}
+	if err != nil {
+		// Check if it's a "not initialized" error which means TPM is present but not provisioned
+		if errors.Is(err, xkms.ErrTPMNotInitialized) {
+			logger.Warn("TPM2 present but not initialized for attestation")
+		}
+		return nil, nil, err
+	}
+	if enrollErr != nil {
+		logger.Warn("TPM store unavailable; TCG enrollment cannot store its certificates",
+			slog.String("error", enrollErr.Error()))
+	}
+
+	logger.Info("TPM2 initialized for attestation", slog.String("device", devicePath))
+	return tpmModule, enrollErr, nil
+}
+
+// openAttestationTPM opens the attestation TPM over storeDir (none when
+// empty). A TPM the open hands back with its error still holds the device
+// and its store; it is closed here, since nothing else will.
+func openAttestationTPM(devicePath, pcrBank, storeDir string, logger *slog.Logger) (xkms.TrustedPlatformModule, error) {
 	tpmModule, err := tpmparams.OpenStored(
 		tpmparams.Host(devicePath, pairing.DefaultTPMEnrollerHash, pcrBank, logger),
-		enrollmentTPMStoreDir(logger), newAttestationTPM)
+		storeDir, newAttestationTPM)
 	if err != nil {
-		// A TPM the open hands back with its error still holds the device
-		// and its store; nothing else will close it.
 		if tpmModule != nil {
 			if closeErr := tpmModule.Close(); closeErr != nil {
 				logger.Warn("failed to close partially initialized TPM", slog.String("error", closeErr.Error()))
 			}
 		}
-		// Check if it's a "not initialized" error which means TPM is present but not provisioned
-		if errors.Is(err, xkms.ErrTPMNotInitialized) {
-			logger.Warn("TPM2 present but not initialized for attestation")
-			return nil, err
-		}
 		return nil, err
 	}
-
-	logger.Info("TPM2 initialized for attestation", slog.String("device", devicePath))
 	return tpmModule, nil
 }
 
@@ -256,6 +293,7 @@ func initTPMForAttestation(devicePath, pcrBank string, logger *slog.Logger) (xkm
 func resolveListenEnroller(
 	enabled bool,
 	attestTPM xkms.TrustedPlatformModule,
+	attestStoreErr error,
 	devicePath string,
 	pcrBank string,
 	logger *slog.Logger,
@@ -264,8 +302,19 @@ func resolveListenEnroller(
 		return nil, nil, nil
 	}
 	if attestTPM != nil {
+		// The attestation TPM opened without the store enrollment needs:
+		// the bridge reports why on the first enrollment request.
+		if attestStoreErr != nil {
+			return nil, nil, attestStoreErr
+		}
 		logger.Info("TCG device enrollment enabled on the attestation TPM")
 		return attestTPM, nil, nil
+	}
+
+	storeDir, err := enrollmentTPMStoreDir()
+	if err != nil {
+		logger.Warn("TCG device enrollment unavailable", slog.String("error", err.Error()))
+		return nil, nil, err
 	}
 
 	// The reason is logged by OpenTPMEnroller, at INFO when this host simply
@@ -273,7 +322,7 @@ func resolveListenEnroller(
 	enroller, err := pairing.OpenTPMEnroller(&pairing.TPMEnrollerConfig{
 		Device:          devicePath,
 		PlatformPCRBank: pcrBank,
-		StoreDir:        enrollmentTPMStoreDir(logger),
+		StoreDir:        storeDir,
 		Logger:          logger,
 	})
 	if err != nil {

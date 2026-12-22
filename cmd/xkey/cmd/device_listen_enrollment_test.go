@@ -68,7 +68,7 @@ func TestResolveListenEnroller(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			enroller, closer, _ := resolveListenEnroller(tt.enabled, nil, tt.device, "", newTestLogger())
+			enroller, closer, _ := resolveListenEnroller(tt.enabled, nil, nil, tt.device, "", newTestLogger())
 
 			assert.Nil(t, enroller, "an unusable TPM must leave enrollment unavailable")
 			assert.Nil(t, closer, "nothing was opened, so there is nothing to close")
@@ -83,7 +83,7 @@ func TestResolveListenEnroller(t *testing.T) {
 func TestResolveListenEnroller_ReusesTheAttestationTPM(t *testing.T) {
 	attestTPM := &stubAttestationTPM{}
 
-	enroller, closer, _ := resolveListenEnroller(true, attestTPM, "/dev/does-not-matter", "", newTestLogger())
+	enroller, closer, _ := resolveListenEnroller(true, attestTPM, nil, "/dev/does-not-matter", "", newTestLogger())
 
 	assert.Same(t, attestTPM, enroller, "the already-open TPM must be reused")
 	assert.Nil(t, closer, "the attestor still owns the handle")

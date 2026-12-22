@@ -16,6 +16,8 @@ package tpmparams
 import (
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"testing"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -48,4 +50,24 @@ func TestHost(t *testing.T) {
 		assert.NotEqual(t, params.Config.Device, xkms.DefaultTPMConfig.Device)
 		assert.NotEqual(t, "sha384", xkms.DefaultTPMConfig.PlatformPCRBank)
 	})
+}
+
+// TestOpenStored_StoreFailureIsMarked proves a store that cannot open is
+// reported as ErrStoreOpen before the TPM is touched, so attestation can
+// still open the TPM without it.
+func TestOpenStored_StoreFailureIsMarked(t *testing.T) {
+	blocker := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(blocker, nil, 0o600))
+	opened := false
+
+	tpm, err := OpenStored(Host("/dev/tpmrm0", "SHA-256", "", slog.New(slog.NewTextHandler(io.Discard, nil))),
+		filepath.Join(blocker, "tpm"),
+		func(*xkms.TPMParams) (xkms.TrustedPlatformModule, error) {
+			opened = true
+			return nil, nil
+		})
+
+	require.ErrorIs(t, err, ErrStoreOpen)
+	assert.Nil(t, tpm)
+	assert.False(t, opened, "the TPM is not opened when its store will not open")
 }

@@ -186,8 +186,9 @@ func runDeviceRelay(cmd *cobra.Command, args []string) (runErr error) {
 
 	// Initialize TPM2 if mode is not software-only.
 	var tpmModule xkms.TrustedPlatformModule
+	var tpmStoreErr error
 	if attestMode != pairing.AttestationModeSoftware {
-		tpmModule, err = initTPMForAttestation(tpmDevice, tpmPCRBank, logger)
+		tpmModule, tpmStoreErr, err = initTPMForAttestation(tpmDevice, tpmPCRBank, tpmEnrollment, logger)
 		if err != nil {
 			if attestMode == pairing.AttestationModeTPM2 {
 				return &SentinelCauseError{Sentinel: ErrTPM2InitFailed, Cause: err}
@@ -204,7 +205,7 @@ func runDeviceRelay(cmd *cobra.Command, args []string) (runErr error) {
 		}()
 	}
 
-	enroller, ownedEnroller, enrollerErr := resolveListenEnroller(tpmEnrollment, tpmModule, tpmDevice, tpmPCRBank, logger)
+	enroller, ownedEnroller, enrollerErr := resolveListenEnroller(tpmEnrollment, tpmModule, tpmStoreErr, tpmDevice, tpmPCRBank, logger)
 	if ownedEnroller != nil {
 		defer func() {
 			if closeErr := ownedEnroller.Close(); closeErr != nil {
