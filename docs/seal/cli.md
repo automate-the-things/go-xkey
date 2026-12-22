@@ -184,7 +184,10 @@ printf '%s\n%s\n%s\n' "$TOKEN_PIN" "$BARRIER_PASSWORD" "$BARRIER_PASSWORD" |
   xkey barrier init --strategy pkcs11 \
     --pkcs11-library /usr/lib/softhsm/libsofthsm2.so --pkcs11-token xkey-barrier
 
-# After a firmware/kernel update changes the measured boot state
-xkey tpm policy verify boot-policy   # reports the change, non-zero exit
-xkey tpm policy update boot-policy   # re-captures and re-approves; nothing is re-sealed
+# Before a firmware/kernel update changes the measured boot state: set the
+# "next" branch from the update's signed CoRIM (a PCR policy is re-approved
+# only from a signed CoRIM, never from the current PCR values); nothing is
+# re-sealed
+xkey tpm policy update boot-policy --branch next --reference-values kernel-v2.corim
+xkey tpm policy verify boot-policy   # after the update: reports a change, non-zero exit
 ```

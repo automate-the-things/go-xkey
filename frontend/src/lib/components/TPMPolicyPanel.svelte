@@ -159,7 +159,7 @@
       return;
     }
     addNotification('success', method === 'UpdatePolicy'
-      ? `Policy "${name}" re-captured and re-approved`
+      ? `Policy "${name}" re-approved`
       : `Policy "${name}" revoked`);
     await load();
   }
@@ -348,9 +348,10 @@
     <p class="text-body-small description">
       A named policy is one or more branches, each requiring all of its conditions: the live values of
       selected PCRs, the object's password, or the TPM locality. It is approved by a TPM-resident authority,
-      and keys and sealed data bound to it open only while a branch holds. After an intended change (a
-      firmware update), <em>Update</em> re-captures and re-approves it without re-keying anything. Before an
-      update, a policy's details can instead set one branch to the values a signed CoRIM predicts.
+      and keys and sealed data bound to it open only while a branch holds. <em>Update</em> re-approves a
+      policy with no PCR condition without re-keying anything. A policy with a PCR condition is re-approved
+      only from a signed CoRIM: before an intended change (a firmware update), set one of its branches, in
+      the policy's details, to the values the CoRIM predicts.
     </p>
 
     {#if loading}

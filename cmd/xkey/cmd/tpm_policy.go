@@ -155,9 +155,9 @@ the policy registry kept in the xKey data directory (shared with the GUI).`,
   # List policies with the number of objects bound to each
   xkey tpm policy list
 
-  # After a firmware update: check, then re-capture and re-approve
+  # Before a firmware update: set the "next" branch from its signed CoRIM
+  xkey tpm policy update boot --branch next --reference-values bootloader-v2.corim
   xkey tpm policy verify boot
-  xkey tpm policy update boot
 
   # Make the policy the barrier's auto-unseal policy
   xkey tpm policy auto-unseal boot`,
@@ -224,13 +224,15 @@ var tpmPolicyGetCmd = &cobra.Command{
 // tpmPolicyUpdateCmd is `xkey tpm policy update`.
 var tpmPolicyUpdateCmd = &cobra.Command{
 	Use:   "update <name>",
-	Short: "Update the PCR values and re-approve the policy",
-	Long: `Update the policy's PCR values and re-approve it, for an intended change
-of platform state (a firmware or boot loader update). No key or sealed object
-is re-keyed; a revoked policy is approved again.
+	Short: "Re-approve the policy, or set a branch from a signed CoRIM",
+	Long: `Re-approve the policy, or update one branch's PCR values from a signed
+CoRIM, for an intended change of platform state (a firmware or boot loader
+update). No key or sealed object is re-keyed.
 
-Without --branch, every branch's PCR values are re-captured from the TPM,
-so the update runs after the change.
+Without --branch, the policy is re-approved as it is. A policy with a pcr
+condition is re-approved only from a signed CoRIM for a named branch, never
+from the current PCR values: without --branch such a policy is refused, and
+nothing changes.
 
 With --branch <name> and --reference-values, only the named branch is
 updated, to the PCR values the signed CoRIM predicts the platform will hold
@@ -239,7 +241,7 @@ change and the objects unseal unattended after it. The CoRIM must verify
 under the reference signer xkmsd is configured with. A policy with a
 "current" and a "next" branch approves the running image and the registered
 one at once: update "next" before the change, and both images unseal.`,
-	Example: `  xkey tpm policy update boot
+	Example: `  xkey tpm policy update pin-only
   xkey tpm policy update boot --branch next --reference-values bootloader-v2.corim`,
 	Args: cobra.ExactArgs(1),
 	RunE: runTPMPolicyUpdate,
