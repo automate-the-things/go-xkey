@@ -30,8 +30,13 @@
 # dispatch is not "done". Each run first checks the highest v* tag, and if it
 # has no GitHub release and no release.yml run in flight, dispatches it again.
 # A tag pushed with GITHUB_TOKEN starts no workflow, so release.yml is
-# dispatched for the tag (`gh workflow run --ref <tag>`), and takes the version
-# from that ref as it does from a pushed tag.
+# dispatched from main with the tag as its input (`gh workflow run release.yml
+# --ref main -f tag=<tag>`): main's release.yml checks out the tag and builds
+# that commit's source. Never `--ref <tag>`: release.yml at a commit older
+# than its workflow_dispatch trigger refuses the dispatch (HTTP 422), and the
+# resume step would retry that tag, and fail, on every run. A dispatched run
+# runs on main, so its run-name ("Release <tag>") is how a run is matched to
+# its tag.
 name: Release on push
 
 on:
@@ -87,13 +92,15 @@ jobs:
             echo "$latest has its release"
             exit 0
           fi
-          inflight=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/release.yml/runs?branch=${latest}&per_page=100" \
-            --jq '[.workflow_runs[] | select(.status != "completed")] | length')
+          # A run for the tag: a dispatch (on main, titled "Release <tag>") or
+          # a pushed tag (on the tag's ref).
+          inflight=$(LATEST=$latest gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/release.yml/runs?per_page=100" \
+            --jq '[.workflow_runs[] | select(.status != "completed") | select(.display_title == "Release " + env.LATEST or .head_branch == env.LATEST)] | length')
           if [ "$inflight" != 0 ]; then
             echo "$latest has a release.yml run in flight"
             exit 0
           fi
-          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$latest"
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref main -f tag="$latest"
           echo "::notice::$latest had no release and no release.yml run in flight: dispatched release.yml again"
 
       # DRY_RUN=1 (a local check of the selection, never set here) prints
@@ -151,12 +158,13 @@ jobs:
             git -c "http.extraheader=AUTHORIZATION: basic ${auth}" push origin "refs/tags/${tag}"
             # A dispatch that fails here leaves the tag without a release: the
             # next run's resume step dispatches it again.
-            gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$tag"
+            gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref main -f tag="$tag"
             echo "dispatched release.yml for $tag"
             # Wait until the dispatched run is listed, so the next run's resume
             # step sees it in flight and does not dispatch it twice.
             for _ in $(seq 1 30); do
-              n=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/release.yml/runs?branch=${tag}&per_page=1" --jq '.total_count') || n=0
+              n=$(TAG=$tag gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/release.yml/runs?event=workflow_dispatch&per_page=20" \
+                --jq '[.workflow_runs[] | select(.display_title == "Release " + env.TAG)] | length') || n=0
               [ "$n" != 0 ] && break
               sleep 2
             done
