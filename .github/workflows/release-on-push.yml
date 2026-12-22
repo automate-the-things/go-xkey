@@ -12,8 +12,17 @@
 # PATCH incremented, `-alpha` appended (release-versioning.md §2: the alpha
 # recipe increments only PATCH). v0.67.0-alpha and v0.67.0 both give
 # v0.67.1-alpha, and each further commit in the same walk bumps from the tag
-# before it. No build-metadata (+) form. The tag push is never forced: a tag
+# before it. No build-metadata (+) form. Tag creation is never forced: a tag
 # that already exists fails it, and a tag never moves (§3).
+#
+# Tags are created through the REST API (an annotated tag object, then its
+# refs/tags ref), not with `git push`. GitHub refuses a git push by a GitHub
+# App token without the workflows permission when the pushed ref's commits
+# carry workflow files ("refusing to allow a GitHub App to create or update
+# workflow ... without workflows permission"), and the job token
+# (GITHUB_TOKEN) can never hold that permission: run 51175005209 stopped at
+# d023cfee that way, and every later run with it (#56). The git/tags and
+# git/refs endpoints need only contents: write.
 #
 # The walk, commit by commit, oldest first (history order, never finish order):
 #   - a commit a v* tag already names is skipped;
@@ -26,10 +35,10 @@
 #   - any other commit (CI failed or was cancelled, or it was not the head of
 #     its push and so has no CI run) is not published, and the walk goes on.
 #
-# Tagging and dispatch are separate: a tag pushed by a run that then failed to
+# Tagging and dispatch are separate: a tag created by a run that then failed to
 # dispatch is not "done". Each run first checks the highest v* tag, and if it
 # has no GitHub release and no release.yml run in flight, dispatches it again.
-# A tag pushed with GITHUB_TOKEN starts no workflow, so release.yml is
+# A tag created with GITHUB_TOKEN starts no workflow, so release.yml is
 # dispatched from main with the tag as its input (`gh workflow run release.yml
 # --ref main -f tag=<tag>`): main's release.yml checks out the tag and builds
 # that commit's source. Never `--ref <tag>`: release.yml at a commit older
@@ -49,7 +58,7 @@ permissions:
   contents: read
 
 # One at a time, never cancelled: each run reads the tags the previous one
-# pushed, so two runs never compute the same version. GitHub keeps at most one
+# created, so two runs never compute the same version. GitHub keeps at most one
 # pending run in the group and replaces it with a newer one; that drops no
 # green push, because the newer run's walk covers every commit before its head.
 concurrency:
@@ -63,7 +72,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
-      contents: write   # push the tags
+      contents: write   # create the tags (git/tags, git/refs)
       actions: write    # read CI runs and dispatch release.yml
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -151,11 +160,14 @@ jobs:
               continue
             fi
             echo "tagging $sha as $tag"
-            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-              tag -a "$tag" -m "$tag" "$sha"
-            # Never forced: a tag that already exists on the remote fails this push.
-            auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
-            git -c "http.extraheader=AUTHORIZATION: basic ${auth}" push origin "refs/tags/${tag}"
+            # Through the REST API, not `git push` (see the header): the
+            # annotated tag object first, then its ref. Never forced: a ref
+            # that already exists is a 422 "Reference already exists", which
+            # fails gh api and this run, so a tag never moves.
+            tag_obj=$(gh api --method POST "repos/${GITHUB_REPOSITORY}/git/tags" \
+              -f tag="$tag" -f message="$tag" -f object="$sha" -f type=commit --jq .sha)
+            gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+              -f ref="refs/tags/${tag}" -f sha="$tag_obj" --silent
             # A dispatch that fails here leaves the tag without a release: the
             # next run's resume step dispatches it again.
             gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref main -f tag="$tag"
