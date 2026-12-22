@@ -238,9 +238,14 @@ print-test-tags:
 	$(info $(call go_tags,$(TEST_TAGS)))
 
 .PHONY: print-test-pkgs
-## print-test-pkgs: Print GO_TEST_PKGS (scripts/ci-test-shard.sh splits them into CI's unit-test shards)
+## print-test-pkgs: Print UNIT_TEST_PKGS, CI's unit-test package set (scripts/ci-test-shard.sh splits it into shards; nightly.yml's FIPS job tests it)
 print-test-pkgs:
-	$(info $(GO_TEST_PKGS))
+	$(info $(UNIT_TEST_PKGS))
+
+.PHONY: print-test-exempt-pkgs
+## print-test-exempt-pkgs: Print GO_TEST_EXEMPT_PKGS (the tested packages the unit-test shards leave out; scripts/assert-tests-in-ci.sh)
+print-test-exempt-pkgs:
+	$(info $(GO_TEST_EXEMPT_PKGS))
 
 .PHONY: print-coverage-threshold
 ## print-coverage-threshold: Print COVERAGE_THRESHOLD (CI's xkey coverage gate reads it)
@@ -440,13 +445,23 @@ extension-build-firefox:
 # Unit tests never reach the host's hardware TPM (go-xkms pkg/tpm2/tpmdev):
 # this flag holds every process a test runs to that rule too. Opt in with
 # XKMS_TEST_HARDWARE_TPM=1.
-# UNIT_TEST_PKGS: the full unit suite. It is fixed: targets that report on
-# the whole suite (coverage-full) run it, never a narrowed GO_TEST_PKGS.
+# UNIT_TEST_PKGS: the full unit suite, the package set CI runs. It is fixed:
+# CI's unit-test shards (print-test-pkgs, scripts/ci-test-shard.sh), the
+# nightly FIPS job and the reports on the whole suite (coverage-full) run it,
+# never a narrowed GO_TEST_PKGS. Every package with a _test.go file under the
+# unit-test tags and -race is in it or in GO_TEST_EXEMPT_PKGS, which says
+# why: make assert-tests-in-ci (go-xkey #36) fails on a tested package in
+# neither. ./frontend is in it: its test reads frontend/dist, which CI's
+# image-tests jobs build first (make frontend-build).
+UNIT_TEST_PKGS := ./cmd/... ./pkg/... ./internal/... ./test/... ./tools/... ./scripts/... ./frontend
 # GO_TEST_PKGS: the packages `make test` and `make coverage` run; CI's
 # affected-package selection (scripts/ci-affected.py) and unit-test shards
-# narrow it, so only targets that support a partial run read it.
-UNIT_TEST_PKGS := ./cmd/... ./pkg/... ./internal/tcgwiretest/... ./internal/tpmparams/...
-GO_TEST_PKGS ?= $(UNIT_TEST_PKGS)
+# narrow it, so only targets that support a partial run read it. A local
+# default leaves out ./frontend, whose test needs a `make frontend-build`
+# first; CI passes its packages explicitly.
+GO_TEST_PKGS ?= $(filter-out ./frontend,$(UNIT_TEST_PKGS))
+# Tested packages no CI unit-test job runs, each with the reason (none now).
+GO_TEST_EXEMPT_PKGS ?=
 test: export XKMS_DENY_HARDWARE_TPM := 1
 test:
 	@echo "$(CYAN)$(BOLD)Running unit tests...$(RESET)"
@@ -792,7 +807,9 @@ coverage-check:
 
 .PHONY: coverage-full
 ## coverage-full: Generate comprehensive coverage (unit + integration tests)
-coverage-full:
+# The unit half runs UNIT_TEST_PKGS, the package set CI's unit-test shards
+# run; ./frontend is in it, so the frontend is built first.
+coverage-full: frontend-build
 	@echo "$(CYAN)$(BOLD)Running comprehensive coverage (unit + integration)...$(RESET)"
 	@mkdir -p $(COVERAGE_DIR)
 	@echo "$(CYAN)Step 1: Running unit tests with coverage...$(RESET)"
@@ -1217,6 +1234,18 @@ export SECURE_ANALYZER_ALLOWLIST := $(CURDIR)/scripts/secure-analyzer-allowlist.
 secure-analyzer:
 	@./scripts/secure-analyzer.sh --sweep
 
+.PHONY: assert-tests-in-ci
+## assert-tests-in-ci: Fail when a package with _test.go files is in neither UNIT_TEST_PKGS (CI's unit-test shards) nor GO_TEST_EXEMPT_PKGS
+# go-xkey #36: tests that no pull request ran. CI runs it in unit-test shard 1
+# (scripts/ci-test-shard.sh).
+assert-tests-in-ci:
+	@GO_BUILD_TAGS='$(call go_tags,$(TEST_TAGS))' GO_TEST_PKGS='$(UNIT_TEST_PKGS)' GO_TEST_EXEMPT_PKGS='$(GO_TEST_EXEMPT_PKGS)' sh scripts/assert-tests-in-ci.sh
+
+.PHONY: assert-tests-in-ci-selftest
+## assert-tests-in-ci-selftest: Prove assert-tests-in-ci fails on a module-wide go list failure and on a race-only tested package outside the patterns
+assert-tests-in-ci-selftest:
+	@./scripts/assert-tests-in-ci.test.sh
+
 .PHONY: build-tags-selftest
 ## build-tags-selftest: Prove the WITH_* toggles select the same tags on the command line and as assignments, and the opt-outs drop theirs
 # go-xkms test/scripts/xkey-build-tags.test.sh, ported (go-xkms #2982).
@@ -1232,8 +1261,8 @@ secure-analyzer-selftest:
 # job in the toolchain image with no network: none starts a container, calls
 # sudo or installs a tool.
 .PHONY: lint-gates
-## lint-gates: Run the gates beside lint (fmt-check, vet, check-skill-reference, secure-analyzer-selftest, secure-analyzer, build-tags-selftest)
-lint-gates: fmt-check vet check-skill-reference secure-analyzer-selftest secure-analyzer build-tags-selftest
+## lint-gates: Run the gates beside lint (fmt-check, vet, check-skill-reference, secure-analyzer-selftest, secure-analyzer, build-tags-selftest, assert-tests-in-ci-selftest)
+lint-gates: fmt-check vet check-skill-reference secure-analyzer-selftest secure-analyzer build-tags-selftest assert-tests-in-ci-selftest
 	@echo "$(GREEN)$(BOLD)✓ Lint gates passed$(RESET)"
 
 # gosec exclusions are go-xkms's (each documented there); go-xkms's gosec run
