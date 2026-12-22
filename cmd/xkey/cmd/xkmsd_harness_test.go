@@ -123,6 +123,9 @@ func newTestXKMSService(t *testing.T) *pkgxkms.XKMSService {
 		},
 		RevocationStore: storage.NewMemory(),
 		CertStore:       certStore,
+		// The harness CA has no transparency log; go-xkms refuses to issue
+		// without one unless unlogged issuance is opted into, as for tests.
+		UnloggedIssuance: true,
 	})
 	require.NoError(t, err)
 	require.NoError(t, caIface.Init(context.Background()))

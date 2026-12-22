@@ -60,6 +60,11 @@ type baseSDKClient struct {
 	// Fake serves the TPM policy API, which these tests do not exercise.
 	*tpmpolicyfake.Fake
 
+	// CryptoPolicyService and DeviceService complete transport.Client;
+	// these tests never call them.
+	transport.CryptoPolicyService
+	transport.DeviceService
+
 	// OIDCCredentialService is never called by these tests; a nil embed
 	// completes the client's method set.
 	transport.OIDCCredentialService
@@ -76,6 +81,23 @@ type baseSDKClient struct {
 	// call it.
 	transport.ReleaseSigningService
 	transport.AttestationAppraisalService
+}
+
+// OfflineSigningRequests completes transport.Client; these tests never call
+// it.
+func (b *baseSDKClient) OfflineSigningRequests(context.Context, *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error) {
+	return nil, errors.ErrUnsupported
+}
+
+// ImportIssuedCA completes transport.Client; these tests never call it.
+func (b *baseSDKClient) ImportIssuedCA(context.Context, *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error) {
+	return nil, errors.ErrUnsupported
+}
+
+// CompleteDeviceEnrollment completes transport.Client; these tests never
+// call it.
+func (b *baseSDKClient) CompleteDeviceEnrollment(context.Context, *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	return nil, errors.ErrUnsupported
 }
 
 func (b *baseSDKClient) ListKeyVersions(context.Context, *transport.ListKeyVersionsRequest) (*transport.ListKeyVersionsResponse, error) {

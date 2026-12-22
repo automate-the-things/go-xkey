@@ -42,6 +42,11 @@ type mockPIVClient struct {
 	// Fake serves the TPM policy API, which these tests do not exercise.
 	*tpmpolicyfake.Fake
 
+	// CryptoPolicyService and DeviceService complete transport.Client;
+	// these tests never call them.
+	transport.CryptoPolicyService
+	transport.DeviceService
+
 	// OIDCCredentialService completes transport.Client; these tests never
 	// call it.
 	transport.OIDCCredentialService
@@ -92,6 +97,23 @@ type mockPIVClient struct {
 	// listKeysResp above.
 	deleteKeyResp *transport.DeleteKeyResponse
 	deleteKeyErr  error
+}
+
+// OfflineSigningRequests completes transport.Client; these tests never call
+// it.
+func (m *mockPIVClient) OfflineSigningRequests(context.Context, *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error) {
+	return nil, errors.ErrUnsupported
+}
+
+// ImportIssuedCA completes transport.Client; these tests never call it.
+func (m *mockPIVClient) ImportIssuedCA(context.Context, *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error) {
+	return nil, errors.ErrUnsupported
+}
+
+// CompleteDeviceEnrollment completes transport.Client; these tests never
+// call it.
+func (m *mockPIVClient) CompleteDeviceEnrollment(context.Context, *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	return nil, errors.ErrUnsupported
 }
 
 var errMockNotImplemented = errors.New("mock: not implemented")
