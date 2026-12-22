@@ -14,12 +14,17 @@
 package pairing
 
 import (
+	"context"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 )
 
 var (
@@ -110,4 +115,64 @@ func TestStoreEnrollmentCertPair_RollbackFailuresAreReported(t *testing.T) {
 		assert.True(t, store.deleted, "with no previous IAK certificate the new one is deleted")
 		assert.Len(t, store.idevidWrites, 1, "with no previous IDevID certificate none is written back")
 	})
+}
+
+// TestEnrollmentHandlers_AuditWriteFailureIsReturned proves every TCG
+// enrollment handler returns the audit sink's error, on success and on
+// failure alike: an operation the audit log cannot record is not reported
+// as done.
+func TestEnrollmentHandlers_AuditWriteFailureIsReturned(t *testing.T) {
+	auditErr := errors.New("r38m: audit sink unavailable")
+	sha1PCRs, err := xkms.EncodePCRs([]xkms.PCRBank{
+		{Algorithm: "sha1", PCRs: []xkms.PCR{{ID: 0, Value: []byte{0x01}}}},
+	})
+	require.NoError(t, err)
+
+	csrReady := func() *mockTPMEnroller {
+		return &mockTPMEnroller{
+			ekCert:      selfSignedTestCert(t, "ek"),
+			iakAttrs:    validIAKAttrs(),
+			idevidAttrs: validIDevIDAttrs(),
+			fixedProps:  &xkms.PropertiesFixed{Manufacturer: "ACME"},
+		}
+	}
+	quote := pairingproto.RemoteGetAttestationQuoteParams{Nonce: []byte("n"), PCRIndices: []int{0}}
+	certs := pairingproto.RemoteStoreEnrollmentCertsParams{
+		IAKCert:    selfSignedTestCert(t, "iak").Raw,
+		IDevIDCert: selfSignedTestCert(t, "idevid").Raw,
+	}
+	activate := pairingproto.RemoteActivateCredentialParams{CredentialBlob: []byte{0x01}, EncryptedSecret: []byte{0x02}}
+
+	tests := []struct {
+		name   string
+		tpm    *mockTPMEnroller
+		params any
+		call   func(*Bridge, context.Context, json.RawMessage) (interface{}, error)
+	}{
+		{"csr built", csrReady(), pairingproto.RemoteGetTCGCSRIDevIDParams{}, (*Bridge).handleGetTCGCSRIDevID},
+		{"csr fails", &mockTPMEnroller{ekCertErr: errors.New("ek unreadable")}, pairingproto.RemoteGetTCGCSRIDevIDParams{}, (*Bridge).handleGetTCGCSRIDevID},
+		{"activate fails", &mockTPMEnroller{activateErr: errors.New("activate failed")}, activate, (*Bridge).handleActivateCredential},
+		{"quote made", &mockTPMEnroller{iakAttrs: quoteReadyIAKAttrs(), quote: xkms.Quote{PCRs: encodedSHA256PCRs(t)}}, quote, (*Bridge).handleGetAttestationQuote},
+		{"quote fails", &mockTPMEnroller{iakAttrs: quoteReadyIAKAttrs(), quoteErr: errors.New("quote failed")}, quote, (*Bridge).handleGetAttestationQuote},
+		{"quote bank unavailable", &mockTPMEnroller{iakAttrs: quoteReadyIAKAttrs(), quote: xkms.Quote{PCRs: sha1PCRs}}, quote, (*Bridge).handleGetAttestationQuote},
+		{"certs stored", &mockTPMEnroller{}, certs, (*Bridge).handleStoreEnrollmentCerts},
+		{"certs not stored", &mockTPMEnroller{provisionIAKErr: errors.New("nvram full")}, certs, (*Bridge).handleStoreEnrollmentCerts},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b, err := NewBridge(&mockTransportClient{}, &BridgeConfig{
+				Logger:      testLogger(),
+				TPM:         tt.tpm,
+				AuditLogger: &mockAuditLogger{logErr: auditErr},
+			})
+			require.NoError(t, err)
+			params, err := json.Marshal(tt.params)
+			require.NoError(t, err)
+
+			result, err := tt.call(b, context.Background(), params)
+
+			require.ErrorIs(t, err, auditErr)
+			assert.Nil(t, result)
+		})
+	}
 }
