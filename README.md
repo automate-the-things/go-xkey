@@ -116,13 +116,11 @@ Every push to `main` whose CI passes is tagged with the next `-alpha` version
 (the highest `v*` tag with its PATCH incremented, for example `v0.67.1-alpha`)
 and published as a pre-release. Each release on the
 [releases page](https://github.com/automate-the-things/go-xkey/releases)
-carries Linux binaries for amd64 and arm64, each with a `.sha256` file:
-
-| Artifact | For |
-|---|---|
-| Desktop build | The desktop app and the CLI in one binary. Needs WebKitGTK. |
-| CLI-only build | Servers and CI: the CLI without the desktop app. |
-| FIPS build | The CLI with Go's FIPS 140-3 cryptographic module. |
+carries the `xkey` CLI for Linux amd64 and arm64, `xkey-<version>-linux-amd64`
+and `xkey-<version>-linux-arm64`, each with a `.sha256` file. These binaries
+are built without the desktop tags, so they are CLI-only: for the desktop app,
+build from source with `make build` (see [Build](#build)). FIPS builds are
+coming with [#59](https://github.com/automate-the-things/go-xkey/issues/59).
 
 ```sh
 sha256sum -c xkey-<version>-linux-amd64.sha256

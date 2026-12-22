@@ -16,7 +16,10 @@ These suites live under `test/xkmsd/`, outside `./test/integration/...`, which r
 ## Running them
 
 - Set `XKMS_SRC` to a go-xkms checkout at the version `go.mod` requires. Each suite's `TestMain` builds `xkmsd` (and `xkmsctl`) from it, starts the server and sets the environment the harness reads. A go-xkms release cannot be built from the module cache, because its `go.mod` replaces `sdk/go` with a local path.
-- `XKEY_CLI_BIN` overrides the `xkey` binary the suites build from the repository root.
+- The `xkey` binary each target runs:
+  - `make integration-test-xkmsd`: the API suite runs the binary `XKEY_CLI_BIN` names; unset, it builds `xkey` (tag `codec_json`) from the repository root.
+  - `make integration-test-xkmsd-logins`: the recipe builds `build/bin/xkey-logins` (tag `codec_json`) and sets `XKEY_CLI_BIN` to it, so a caller's `XKEY_CLI_BIN` has no effect.
+  - `make integration-test-xkmsd-oidc-credentials`: the suite's `TestMain` always builds its own `xkey` from this module (`env.xkey`) and ignores `XKEY_CLI_BIN`.
 - The logins suite uses `sudo` for uhid only where `sudo -n` works. Without uhid the virtual authenticator cannot start.
 - The truststrap runner needs `XKMSCTL` and go-xkms's bootstrap stack. It runs where that stack runs.
 
