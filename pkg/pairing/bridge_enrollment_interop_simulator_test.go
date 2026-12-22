@@ -758,7 +758,7 @@ func pairOverTCP(t *testing.T, handset *tcgHandset) *tcgDesktop {
 	session, err := bootstrap.NewNoiseSession(&bootstrap.NoiseSessionConfig{LocalStaticKey: localKey, IsInitiator: true})
 	require.NoError(t, err)
 
-	transport, err := pairing.NewTCPTransport(&pairing.TCPTransportConfig{Address: ln.Addr().String(), Logger: logger})
+	transport, err := pairing.NewTCPTransport(&pairing.TCPTransportConfig{TCPEnabled: true, Address: ln.Addr().String(), Logger: logger})
 	require.NoError(t, err)
 	defer func() { _ = transport.Close() }()
 	require.NoError(t, transport.Connect(ctx), "the desktop must reach the handset over TCP")
@@ -875,6 +875,7 @@ func startTCGRelay(t *testing.T, desktop *tcgDesktop, handset *tcgHandset, bridg
 	require.NoError(t, err)
 
 	server, err := phone.NewTCPPairingServer(&phone.TCPPairingConfig{
+		TCPEnabled:           true,
 		ListenAddr:           "127.0.0.1:0",
 		LocalStaticKey:       localStaticKey,
 		OwnsStaticKey:        true,
