@@ -1,0 +1,109 @@
+# release-on-push (go-xkey, #56): publish an -alpha on every green push to
+# main (handbook release-versioning.md, "Publish on every push to `main`",
+# owner ruling 2123). When the CI workflow completes with success for a push
+# to main, this tags the commit CI tested with the next -alpha version and
+# dispatches release.yml for that tag, which builds and publishes it exactly as
+# a pushed tag would.
+#
+# The version is the one `make release-alpha` would be given: the highest v*
+# tag (versionsort, pre-releases below their release), its pre-release dropped,
+# PATCH incremented, `-alpha` appended (release-versioning.md §2: the alpha
+# recipe increments only PATCH). v0.67.0-alpha and v0.67.0 both give
+# v0.67.1-alpha. No build-metadata (+) form. A commit that a v* tag already
+# names is not tagged again, and a commit that is already contained in the
+# highest tag is not tagged at all (an older run finishing late never publishes
+# older content under a higher version). The tag push is never forced: a tag
+# that already exists fails it, and a tag never moves (§3).
+#
+# A tag pushed with GITHUB_TOKEN starts no workflow, so release.yml is
+# dispatched for the tag (`gh workflow run --ref <tag>`), and takes the version
+# from that ref as it does from a pushed tag.
+name: Release on push
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+# One at a time, never cancelled: each run reads the tags the previous one
+# pushed, so two green pushes never compute the same version.
+concurrency:
+  group: release-on-push
+  cancel-in-progress: false
+
+jobs:
+  tag-and-release:
+    name: Tag the next -alpha and dispatch the release
+    if: ${{ github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write   # push the tag
+      actions: write    # dispatch release.yml
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Compute the next -alpha tag
+        id: version
+        env:
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          [[ $HEAD_SHA =~ ^[0-9a-f]{40}$ ]] || { echo "::error::the workflow_run head '$HEAD_SHA' is not a commit sha"; exit 1; }
+          git fetch --force --tags origin
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA" || { echo "::error::checked out $(git rev-parse HEAD), not $HEAD_SHA"; exit 1; }
+          existing=$(git tag --points-at "$HEAD_SHA" --list 'v*')
+          if [ -n "$existing" ]; then
+            echo "$HEAD_SHA is already tagged ($(echo "$existing" | tr '\n' ' ')); nothing to publish"
+            echo "tag=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          latest=$(git -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname | head -n 1)
+          if [ -z "$latest" ]; then
+            echo "::error::no v* tag exists to bump from; cut the first release by hand"
+            exit 1
+          fi
+          if git merge-base --is-ancestor "$HEAD_SHA" "$latest"; then
+            echo "$HEAD_SHA is already contained in $latest; nothing to publish"
+            echo "tag=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          core=${latest#v}
+          core=${core%%-*}
+          [[ $core =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "::error::highest tag $latest is not vX.Y.Z[-pre]"; exit 1; }
+          tag="v${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))-alpha"
+          echo "next after $latest: $tag on $HEAD_SHA"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+      - name: Push the tag
+        if: ${{ steps.version.outputs.tag != '' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            tag -a "$TAG" -m "$TAG" "$HEAD_SHA"
+          # Never forced: a tag that already exists on the remote fails this push.
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          git -c "http.extraheader=AUTHORIZATION: basic ${auth}" push origin "refs/tags/${TAG}"
+
+      - name: Dispatch release.yml for the tag
+        if: ${{ steps.version.outputs.tag != '' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG"
+          echo "Dispatched release.yml for $TAG"
