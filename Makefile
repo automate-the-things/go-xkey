@@ -445,12 +445,15 @@ extension-build-firefox:
 # Unit tests never reach the host's hardware TPM (go-xkms pkg/tpm2/tpmdev):
 # this flag holds every process a test runs to that rule too. Opt in with
 # XKMS_TEST_HARDWARE_TPM=1.
+# UNIT_TEST_PKGS: the full unit suite. It is fixed: targets that report on
+# the whole suite (coverage-full) run it, never a narrowed GO_TEST_PKGS.
+UNIT_TEST_PKGS := ./cmd/... ./pkg/... ./internal/... ./test/... ./tools/... ./scripts/...
 # GO_TEST_PKGS: the packages `make test` and `make coverage` run; CI's
 # affected-package selection (scripts/ci-affected.py) narrows it on a scoped
 # pull request. Every package with a _test.go file is in it or in
 # GO_TEST_EXEMPT_PKGS, which says why: make assert-tests-in-ci (go-xkey #36)
 # fails on a tested package in neither.
-GO_TEST_PKGS ?= ./cmd/... ./pkg/... ./internal/... ./test/... ./tools/... ./scripts/...
+GO_TEST_PKGS ?= $(UNIT_TEST_PKGS)
 # ./frontend: its test reads frontend/dist, which only an npm build
 # (make frontend-build) writes; a clone without it cannot pass `make test`.
 GO_TEST_EXEMPT_PKGS ?= ./frontend
@@ -804,7 +807,7 @@ coverage-full:
 	@mkdir -p $(COVERAGE_DIR)
 	@echo "$(CYAN)Step 1: Running unit tests with coverage...$(RESET)"
 	@$(GOTEST) -race -coverprofile=$(COVERAGE_DIR)/unit.out -covermode=atomic \
-		./cmd/... ./pkg/... 2>&1 | tee $(COVERAGE_DIR)/unit.log; \
+		$(UNIT_TEST_PKGS) 2>&1 | tee $(COVERAGE_DIR)/unit.log; \
 		unit_exit=$$?; \
 		if [ ! -f "$(COVERAGE_DIR)/unit.out" ] || [ ! -s "$(COVERAGE_DIR)/unit.out" ]; then \
 			echo "$(RED)✗ Unit test coverage profile missing or empty$(RESET)"; \
