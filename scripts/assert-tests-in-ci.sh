@@ -9,7 +9,9 @@
 # must be in GO_TEST_PKGS's expansion, or in GO_TEST_EXEMPT_PKGS, whose
 # Makefile comment says why the shards leave it out. Tests behind a tag the
 # unit suite does not build (an integration or e2e tag) belong to their own
-# jobs and are not counted.
+# jobs and are not counted. Every `go list` here builds with -race, as the
+# unit-test jobs' `go test -race` does, so a package whose only test file is
+# `//go:build race` counts as tested.
 #
 # Inputs (the Makefile's assert-tests-in-ci target passes them): GO_BUILD_TAGS
 # (the unit-test tags), GO_TEST_PKGS, GO_TEST_EXEMPT_PKGS. Run it in the
@@ -23,13 +25,25 @@ exempt=${GO_TEST_EXEMPT_PKGS-}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-go list -tags "$tags" -f '{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}' ./... |
-  awk 'NF' | sort -u > "$tmp/tested"
+# The module-wide listing goes to a file with its own checked command: in a
+# pipeline, sh would report only the last command's status, and a failed
+# discovery would pass as "no tested package".
+if ! go list -race -tags "$tags" -f '{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}' ./... > "$tmp/tested.raw"; then
+  echo "::error::assert-tests-in-ci: go list ./... failed: the module's tested packages are unknown"
+  exit 1
+fi
+awk 'NF' "$tmp/tested.raw" | sort -u > "$tmp/tested"
 # shellcheck disable=SC2086 # the package lists are lists of patterns
-go list -tags "$tags" $pkgs > "$tmp/run"
+if ! go list -race -tags "$tags" $pkgs > "$tmp/run"; then
+  echo "::error::assert-tests-in-ci: go list of GO_TEST_PKGS failed: $pkgs"
+  exit 1
+fi
 if [ -n "$exempt" ]; then
   # shellcheck disable=SC2086
-  go list -tags "$tags" $exempt >> "$tmp/run"
+  if ! go list -race -tags "$tags" $exempt >> "$tmp/run"; then
+    echo "::error::assert-tests-in-ci: go list of GO_TEST_EXEMPT_PKGS failed: $exempt"
+    exit 1
+  fi
 fi
 sort -u -o "$tmp/run" "$tmp/run"
 
