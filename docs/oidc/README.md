@@ -247,7 +247,7 @@ and a token endpoint out of band. Supply `--authorization-endpoint`,
 `--token-endpoint`, and `--jwks-uri` together (`--userinfo-endpoint` too, if
 the provider has one) and `xkey oidc login` / `xkey oidc providers add`
 never dial `.well-known` at all — the supplied endpoints are used directly.
-This mirrors `pkg/oidc.ProviderConfig.SkipDiscovery` in the Go SDK, which the
+This mirrors `go-xkms/pkg/oidc.ProviderConfig.SkipDiscovery` in the Go SDK, which the
 xkey GUI and CLI both build on.
 
 ```bash
@@ -291,7 +291,7 @@ xkey oidc providers add --name json-token-endpoint \
 
 An unrecognized value (anything other than `form` or `json`) is refused
 immediately. The encoding decision is made in one place,
-`pkg/oidc.EncodeTokenRequestBody`, used by both the CLI and the `pkg/oidc`
+`go-xkms/pkg/oidc.EncodeTokenRequestBody`, used by both the CLI and the `pkg/oidc`
 library the GUI is built on, so the two never diverge.
 
 ### Callback listener

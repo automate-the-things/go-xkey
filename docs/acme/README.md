@@ -1,6 +1,6 @@
 # ACME Client Namespace
 
-> **Status: COMPLETE** · Feature: `acme` · Module: `go-xkey` · Built: `account`, `endorse`, `enroll`, `renew`, `revoke` in the CLI and in the GUI service and view
+> **Status: NORMATIVE** · Last verified: 2026-12-22 · Built: `account`, `endorse`, `enroll`, `renew`, `revoke` in the CLI and in the GUI service and view
 > Scope: the `xkey acme` namespace; the ACME client itself is [acme-issuance](https://github.com/automate-the-things/go-xkms/tree/main/docs/acme-issuance/).
 
 ## Purpose

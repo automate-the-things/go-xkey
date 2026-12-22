@@ -200,26 +200,3 @@ example `PhoneService`'s local Noise private key), it follows the same
 fail-closed rule documented in [../phone-hsm/engineering.md](../phone-hsm/engineering.md)
 (#42): sealed when a barrier is open, refused when one is initialized but
 not open, and unsealed-with-a-warning only when no barrier exists.
-
-## Disagreements with the superseded `gui/` files
-
-Verified against the code as of this revision:
-
-- **`gui/architecture.md`'s "Backend Services" section listed six services**
-  (`AppService`, `PhoneService`, `FIDO2Service`, `OATHService`,
-  `TPMService`, `AdminService`). The actual `Run()` binding list is
-  ~44 services (`app.go:2578-2650`) — see [api.md](api.md).
-- **Its "Directory Structure" showed `pkg/gui/bindings/bindings.go`.** No
-  such file or package exists; the `Bind` slice is built inline in
-  `App.Run()`.
-- **Its frontend view list included `Devices.svelte`.** The actual view is
-  `Pairing.svelte`/`PairingDetail.svelte`
-  (`frontend/src/views/Pairing.svelte`); there is no `Devices.svelte`.
-  Its view list is also missing the large majority of the ~30 views that
-  exist today (SSH, PIV, TPM detail, Seal, SecurityFactors, OIDC, Browser,
-  APIExplorer, TrustStore, Admin sub-views, Settings sub-views,
-  SetupWizard, and more).
-- **Its System Architecture diagram's Go-backend box names a "Crypto
-  Backend" service.** No service by that name exists; cryptographic backend
-  selection is a `go-xkms` SDK concept the individual credential services
-  (FIDO2, PIV, SSH, ...) each configure, not a single GUI service.

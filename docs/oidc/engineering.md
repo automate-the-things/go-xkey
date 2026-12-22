@@ -297,7 +297,7 @@ The GUI token store's barrier-first decision (go-xkms#1203) is covered by:
 |---|---|
 | `go-xkms/pkg/oidc/store_test.go` | `normalizeIssuer` — `oidc.FileTokenStore` and its dedicated tests were deleted outright by go-xkms#1325 once confirmed unused in production since #1203 |
 | `go-xkms/pkg/oidc/dao_store_test.go` | `DAOStore`'s CRUD, closed-store, duplicate-issuer (upsert), concurrency, and pagination behavior on a real in-process DAO factory; tokens persisting through the factory into the `oidc` database; a nil factory and an unserved `oidc` database refused with `ErrDAOCreation` |
-| `sdk/go/oidc/oidc_test.go` | `NewDAOStore`/`DatabaseName` through the `sdk/go/oidc` re-export, with the nil-factory error reaching `pkg/oidc.ErrDAOCreation` across the alias |
+| `sdk/go/oidc/oidc_test.go` | `NewDAOStore`/`DatabaseName` through the `sdk/go/oidc` re-export, with the nil-factory error reaching `go-xkms/pkg/oidc.ErrDAOCreation` across the alias |
 | `pkg/gui/services/oidc_token_store_security_test.go` | No barrier: no file named `tokens*` is ever written to the data directory, `svc.tokenStore` is an `*oidc.DAOStore`, a token round-trips within the session, and the warning logs exactly once naming the exposure; with a barrier: `SetBackend` still round-trips through the storage backend under the `oidc/tokens/` key prefix |
 | `pkg/gui/oidc_token_store_warning_test.go` | The same behavior end to end through `App.initializeDataDir()`, mirroring `fido2_passkey_store_warning_test.go`'s pattern for the FIDO2 passkey store: the warning fires without a barrier and does not fire with one, and the `oidc/` data directory carries no token file |
 
