@@ -242,6 +242,11 @@ print-test-tags:
 print-test-pkgs:
 	$(info $(GO_TEST_PKGS))
 
+.PHONY: print-test-exempt-pkgs
+## print-test-exempt-pkgs: Print GO_TEST_EXEMPT_PKGS (the tested packages the unit-test shards leave out; scripts/assert-tests-in-ci.sh)
+print-test-exempt-pkgs:
+	$(info $(GO_TEST_EXEMPT_PKGS))
+
 .PHONY: print-coverage-threshold
 ## print-coverage-threshold: Print COVERAGE_THRESHOLD (CI's xkey coverage gate reads it)
 print-coverage-threshold:
@@ -442,8 +447,13 @@ extension-build-firefox:
 # XKMS_TEST_HARDWARE_TPM=1.
 # GO_TEST_PKGS: the packages `make test` and `make coverage` run; CI's
 # affected-package selection (scripts/ci-affected.py) narrows it on a scoped
-# pull request.
-GO_TEST_PKGS ?= ./cmd/... ./pkg/...
+# pull request. Every package with a _test.go file is in it or in
+# GO_TEST_EXEMPT_PKGS, which says why: make assert-tests-in-ci (go-xkey #36)
+# fails on a tested package in neither.
+GO_TEST_PKGS ?= ./cmd/... ./pkg/... ./internal/... ./test/... ./tools/... ./scripts/...
+# ./frontend: its test reads frontend/dist, which only an npm build
+# (make frontend-build) writes; a clone without it cannot pass `make test`.
+GO_TEST_EXEMPT_PKGS ?= ./frontend
 test: export XKMS_DENY_HARDWARE_TPM := 1
 test:
 	@echo "$(CYAN)$(BOLD)Running unit tests...$(RESET)"
@@ -1213,6 +1223,13 @@ export SECURE_ANALYZER_ALLOWLIST := $(CURDIR)/scripts/secure-analyzer-allowlist.
 ## secure-analyzer: Run go-qrdb's pkg/secure analyzer over the module under LINT_TAGS
 secure-analyzer:
 	@./scripts/secure-analyzer.sh --sweep
+
+.PHONY: assert-tests-in-ci
+## assert-tests-in-ci: Fail when a package with _test.go files is in neither GO_TEST_PKGS (CI's unit-test shards) nor GO_TEST_EXEMPT_PKGS
+# go-xkey #36: tests that no pull request ran. CI runs it in unit-test shard 1
+# (scripts/ci-test-shard.sh).
+assert-tests-in-ci:
+	@GO_BUILD_TAGS='$(call go_tags,$(TEST_TAGS))' GO_TEST_PKGS='$(GO_TEST_PKGS)' GO_TEST_EXEMPT_PKGS='$(GO_TEST_EXEMPT_PKGS)' sh scripts/assert-tests-in-ci.sh
 
 .PHONY: build-tags-selftest
 ## build-tags-selftest: Prove the WITH_* toggles select the same tags on the command line and as assignments, and the opt-outs drop theirs

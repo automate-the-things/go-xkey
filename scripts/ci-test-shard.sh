@@ -34,6 +34,15 @@ fi
 pkgs=${GO_TEST_PKGS:-$(make -s --no-print-directory print-test-pkgs)}
 tags=$(make -s --no-print-directory print-test-tags)
 
+# go-xkey #36: shard 1 first proves every package with a _test.go file is in
+# the Makefile's GO_TEST_PKGS or GO_TEST_EXEMPT_PKGS (make assert-tests-in-ci),
+# so a tested package no shard runs fails the unit-test job. It checks the
+# Makefile's list, not a scoped run's selection (GO_TEST_PKGS unset), and
+# writes to stderr: stdout is the package list.
+if [ "$shard" -eq 1 ]; then
+  env -u GO_TEST_PKGS make -s --no-print-directory assert-tests-in-ci >&2
+fi
+
 # One line per package: <weight> <import path>. -e keeps a package go list
 # cannot load (a tag set that excludes every file) in the list, so go test
 # reports it, as a single `make coverage` run would.
