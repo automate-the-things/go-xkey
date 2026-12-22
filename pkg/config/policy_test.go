@@ -610,6 +610,7 @@ var policySectionFieldReaders = map[string]string{
 	"LockPairingApplicationPolicy":    "pkg/attestation/policy.go ResolveApplicationPolicy (#1305)",
 	"PhoneSyncAllowSecretExport":      "cmd/xkey/cmd/device_pairing_policy_shared.go allowPhoneSyncExport (go-xkms#1306)",
 	"LockPhoneSyncPolicy":             "cmd/xkey/cmd/device_pairing_policy_shared.go allowPhoneSyncExport (go-xkms#1306)",
+	"allowList":                       "pkg/config/policy.go PolicyCanonicalJSON and MarshalYAML (#45)",
 	"OrganizationName":                "pkg/gui/services/setup_wizard_service.go SO provisioning event payload",
 	"PolicyVersion":                   "pkg/gui/services/setup_wizard_service.go SO provisioning event payload",
 }
