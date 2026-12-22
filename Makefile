@@ -273,6 +273,36 @@ build-full:
 build-minimal:
 	@$(MAKE) --no-print-directory build-profile BUILD_PROFILE=minimal $(addsuffix =0,$(FEATURE_TOGGLES))
 
+# CLI-only build: the nogui tag leaves the desktop GUI out (pkg/gui's Wails
+# app, the Wails runtime behind pkg/gui/wailsrt and the embedded frontend), so
+# the binary links no Wails or WebKit and needs no frontend/dist. CLI_TAGS
+# defaults to BUILD_TAGS without production and webkit2_41; the release passes
+# its own (space or comma separated). XKEY_FIPS=1 builds it FIPS-capable (handbook 04-security-model.md
+# §1, conventions/configuration.md: GOFIPS140=latest and the fips tag).
+CLI_TAGS ?= ble usb codec_json $(PKCS11_TAG) $(OBJSTORE_TAGS)
+CLI_LDFLAGS ?=
+CLI_BIN ?= $(BIN_DIR)/xkey-cli
+XKEY_FIPS ?= 0
+FIPS_GOFIPS140 ?= latest
+CLI_BUILD_TAGS = nogui $(call go_tags_words,$(CLI_TAGS))$(if $(filter 1,$(XKEY_FIPS)), fips)
+CLI_GOENV = CGO_ENABLED=1$(if $(filter 1,$(XKEY_FIPS)), GOFIPS140=$(FIPS_GOFIPS140))
+
+.PHONY: build-cli build-cli-fips print-cli-tags
+## build-cli: Build the CLI-only xkey (no GUI: no Wails, WebKit or frontend) to CLI_BIN (XKEY_FIPS=1: FIPS-capable)
+build-cli:
+	@echo "$(CYAN)$(BOLD)Building CLI-only xKey [tags: $(call go_tags,$(strip $(CLI_BUILD_TAGS)))]$(RESET)"
+	@mkdir -p $(dir $(CLI_BIN))
+	@$(CLI_GOENV) $(GO) build -buildvcs=false -tags "$(call go_tags,$(strip $(CLI_BUILD_TAGS)))" -ldflags "$(LDFLAGS) $(CLI_LDFLAGS)" -o $(CLI_BIN) ./cmd/xkey
+	@echo "$(GREEN)Binary built: $(CLI_BIN)$(RESET)"
+
+## build-cli-fips: Build the FIPS-capable CLI-only xkey (GOFIPS140=latest, fips tag) to build/bin/xkey-cli-fips
+build-cli-fips:
+	@$(MAKE) --no-print-directory build-cli XKEY_FIPS=1 CLI_BIN=$(if $(filter command line,$(origin CLI_BIN)),$(CLI_BIN),$(BIN_DIR)/xkey-cli-fips)
+
+## print-cli-tags: Print the CLI-only build tags (build-cli builds xkey with them)
+print-cli-tags:
+	$(info $(call go_tags,$(strip $(CLI_BUILD_TAGS))))
+
 # XKEY_BACKEND_TAGS: every key-backend tag at once, so a tag that only breaks
 # in combination fails the build (go-xkms ci.yml job `build`, which built
 # ./cmd/xkey under them).

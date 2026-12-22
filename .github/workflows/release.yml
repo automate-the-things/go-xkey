@@ -1,9 +1,18 @@
 # release (go-xkey, repository-specific): the xkey Linux binaries for a `v*`
 # tag of this repository. Carried from go-xkms's release.yml, which built
-# xkey beside xkmsctl and xkmsd: the standard (CGO) legs only, linux amd64
-# and arm64, each `xkey-<version>-linux-<arch>` with its `.sha256`, built in
-# the digest-pinned Go image of scripts/tool-pins.sh with the key-backend
-# tags go-xkms's standard build used. No FIPS variant: xkey needs CGO.
+# xkey beside xkmsctl and xkmsd. Linux amd64 and arm64, each binary with its
+# `.sha256`, built with CGO in the digest-pinned Go image of
+# scripts/tool-pins.sh with the key-backend tags go-xkms's standard build used,
+# in four variants:
+#   standard      xkey-<version>-linux-<arch>
+#   fips          xkey-<version>-linux-<arch>-fips
+#   cli           xkey-cli-<version>-linux-<arch>
+#   cli-fips      xkey-cli-<version>-linux-<arch>-fips
+# FIPS builds are FIPS-capable as handbook 04-security-model.md §1 and
+# conventions/configuration.md define (GOFIPS140=latest and the fips tag); Go's
+# FIPS 140-3 module works with CGO, so they keep the standard leg's CGO. The
+# CLI-only builds are `make build-cli` (the nogui tag): no desktop GUI, so no
+# Wails, WebKit or embedded frontend.
 name: Release
 
 on:
@@ -64,14 +73,21 @@ jobs:
           fi
           {
             printf '%s\n\n' "$log"
-            printf '**Binaries**: %sxkey-%s-linux-{amd64,arm64}%s, each with its .sha256.\n' '`' "$VERSION" '`'
+            printf '**Binaries** (linux amd64 and arm64), each with its .sha256:\n\n'
+            q='`'
+            for arch in amd64 arm64; do
+              printf -- '- %sxkey-%s-linux-%s%s: standard\n' "$q" "$VERSION" "$arch" "$q"
+              printf -- '- %sxkey-%s-linux-%s-fips%s: FIPS 140-3 capable (GOFIPS140=latest, fips tag; set GODEBUG=fips140=only for strict mode)\n' "$q" "$VERSION" "$arch" "$q"
+              printf -- '- %sxkey-cli-%s-linux-%s%s: CLI only, no desktop GUI\n' "$q" "$VERSION" "$arch" "$q"
+              printf -- '- %sxkey-cli-%s-linux-%s-fips%s: CLI only, FIPS 140-3 capable\n' "$q" "$VERSION" "$arch" "$q"
+            done
           } > notes.md
           pre=
           case $VERSION in *alpha* | *beta* | *rc*) pre=--prerelease ;; esac
           gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --title "$RELEASE_TAG" --notes-file notes.md ${pre:+"$pre"}
 
   build-binaries:
-    name: Build xkey (linux/${{ matrix.arch }})
+    name: Build xkey ${{ matrix.variant }} (linux/${{ matrix.arch }})
     needs: create-release
     if: ${{ startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
@@ -83,6 +99,7 @@ jobs:
       fail-fast: false
       matrix:
         arch: [amd64, arm64]
+        variant: [standard, fips, cli, cli-fips]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -91,18 +108,22 @@ jobs:
       # frontend/dist is built, never committed: the GUI frontend (npm ci from
       # the lockfile, then vite build) is built on the runner before the
       # checkout is copied into the Go image, so the release binary embeds it.
-      # Node at the tool pin, as in ci.yml's frontend job.
+      # Node at the tool pin, as in ci.yml's frontend job. The CLI-only
+      # variants embed no frontend, so they skip it.
       - name: Node version (tool pins)
+        if: ${{ !startsWith(matrix.variant, 'cli') }}
         id: node
         run: |
           . scripts/tool-pins.sh
           echo "version=${NODE_VERSION#v}" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        if: ${{ !startsWith(matrix.variant, 'cli') }}
         with:
           node-version: ${{ steps.node.outputs.version }}
 
       - name: make check-frontend-dist
+        if: ${{ !startsWith(matrix.variant, 'cli') }}
         run: make check-frontend-dist
 
       # Both legs cross-compile in the same amd64 Go image (no QEMU), the arm64
@@ -114,6 +135,7 @@ jobs:
           VERSION: ${{ needs.create-release.outputs.version }}
           COMMIT: ${{ needs.create-release.outputs.commit }}
           GOARCH: ${{ matrix.arch }}
+          VARIANT: ${{ matrix.variant }}
         run: |
           set -euo pipefail
           . scripts/tool-pins.sh
@@ -132,14 +154,46 @@ jobs:
             apt-get install -y --no-install-recommends libtss2-dev libicu-dev libusb-1.0-0-dev libssl-dev
           fi
           pkg="${MODULE}/cmd/xkey/cmd"
-          ldflags="-X ${pkg}.Version=${VERSION} -X ${pkg}.Commit=${COMMIT} -X ${pkg}.Date=${DATE} -s -w -linkmode external -extldflags '-static'"
+          linkflags="-s -w -linkmode external -extldflags '-static'"
+          ldflags="-X ${pkg}.Version=${VERSION} -X ${pkg}.Commit=${COMMIT} -X ${pkg}.Date=${DATE} ${linkflags}"
+          fips=0
+          case "$VARIANT" in *fips) fips=1 ;; esac
           mkdir -p /src/dist
-          CGO_ENABLED=1 go build -buildvcs=false -tags "${TAGS}" -ldflags="${ldflags}" -o /src/dist/xkey ./cmd/xkey
+          case "$VARIANT" in
+            cli | cli-fips)
+              # The Makefile's CLI-only build (nogui tag); XKEY_FIPS=1 adds
+              # GOFIPS140=latest and the fips tag.
+              make build-cli XKEY_FIPS="$fips" CLI_TAGS="$TAGS" CLI_BIN=/src/dist/xkey \
+                CLI_LDFLAGS="$linkflags" VERSION="$VERSION" GIT_COMMIT="$COMMIT" BUILD_DATE="$DATE"
+              ;;
+            standard)
+              CGO_ENABLED=1 go build -buildvcs=false -tags "${TAGS}" -ldflags="${ldflags}" -o /src/dist/xkey ./cmd/xkey
+              ;;
+            fips)
+              CGO_ENABLED=1 GOFIPS140=latest go build -buildvcs=false -tags "${TAGS},fips" -ldflags="${ldflags}" -o /src/dist/xkey ./cmd/xkey
+              ;;
+            *)
+              echo "unknown variant: $VARIANT" >&2
+              exit 1
+              ;;
+          esac
           file /src/dist/xkey
+          go version -m /src/dist/xkey > /src/dist/buildinfo.txt
+          if [ "$fips" = 1 ]; then
+            grep -q 'GOFIPS140=latest' /src/dist/buildinfo.txt || { echo "FIPS build without GOFIPS140" >&2; exit 1; }
+          fi
+          case "$VARIANT" in
+            cli*)
+              if grep -Eiq 'wails|webkit' /src/dist/buildinfo.txt; then
+                echo "CLI-only build links the GUI" >&2
+                exit 1
+              fi
+              ;;
+          esac
           EOF
           docker pull "$GO_IMAGE"
           cid=$(docker create -w /src \
-            -e VERSION="$VERSION" -e COMMIT="$COMMIT" -e GOARCH="$GOARCH" \
+            -e VERSION="$VERSION" -e COMMIT="$COMMIT" -e GOARCH="$GOARCH" -e VARIANT="$VARIANT" \
             -e DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" -e MODULE="$module" -e TAGS="$XKEY_RELEASE_TAGS" \
             "$GO_IMAGE" bash /src/build.sh)
           trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
@@ -153,9 +207,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.create-release.outputs.version }}
           ARCH: ${{ matrix.arch }}
+          VARIANT: ${{ matrix.variant }}
         run: |
           set -euo pipefail
-          name="xkey-${VERSION}-linux-${ARCH}"
+          case "$VARIANT" in
+            standard) name="xkey-${VERSION}-linux-${ARCH}" ;;
+            fips) name="xkey-${VERSION}-linux-${ARCH}-fips" ;;
+            cli) name="xkey-cli-${VERSION}-linux-${ARCH}" ;;
+            cli-fips) name="xkey-cli-${VERSION}-linux-${ARCH}-fips" ;;
+            *) echo "unknown variant: $VARIANT" >&2; exit 1 ;;
+          esac
           cp dist/xkey "$name"
           sha256sum "$name" > "${name}.sha256"
           gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber "$name" "${name}.sha256"
