@@ -32,12 +32,16 @@ Every `luks2` command (`seal`, `unseal`, `lock`, `import-data`, `migrate`,
 else `$HOME`), not from the user who called `sudo`. Where `sudo` resets `HOME`
 to root's, pass your own every time, as the commands on this page do with
 `sudo HOME="$HOME" xkey luks2 ...`, or name the files with `--path` and
-`--mount-point`. `seal` prints the LUKS file and mount point it used.
+`--mount-point`. `migrate` has no `--mount-point`: its `--path` names the
+new container, `--source-path` the existing one, and its mount point always
+comes from the home, so under `sudo` it always needs `HOME` or `XKEY_HOME`.
+`seal` prints the LUKS file and mount point it used.
 
 The container is `~/.xkey/xkey.luks` (or `$XKEY_HOME/xkey.luks`), and it is
 mounted on `~/.xkey`. The unlock gate described below looks only at this
 path: a container you create elsewhere with `--path` is not detected, and
-every later `luks2` command needs the same `--path`.
+every later `luks2` command needs the same `--path` (for `migrate`, the same
+`--source-path`).
 
 During first-run setup (GUI wizard, or the command above), choose the
 encrypted-storage option and pick a size

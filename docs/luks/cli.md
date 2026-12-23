@@ -13,12 +13,15 @@ itself, `~/.xkey` (`pkg/xhome/xhome.go`). Every `luks2` command resolves
 the home from the environment it runs in: under `sudo`, `HOME` is usually
 root's, so the defaults become `/root/.xkey/...`. Pass your own home
 (`sudo XKEY_HOME="$HOME/.xkey" xkey luks2 ...`), or give
-`--path` and `--mount-point` explicitly. The examples below assume one of
-these.
+`--path` and `--mount-point` explicitly. The exception is `migrate`: it has
+no `--mount-point`, its `--path` names the new container and `--source-path`
+the existing one, and its mount point always comes from the home, so under
+`sudo` it always needs `HOME` or `XKEY_HOME` (`cmd/xkey/cmd/migrate.go`).
+The examples below assume one of these.
 
 The unlock gate sees only the default path. A container made with `--path`
 elsewhere is not detected by the gate, and every later `luks2` command
-needs the same `--path`.
+needs the same `--path` (for `migrate`, the same `--source-path`).
 
 ## The unlock gate (every other command)
 
