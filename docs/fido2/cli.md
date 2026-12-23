@@ -71,10 +71,12 @@ xkey touch --socket "$XDG_RUNTIME_DIR/xkey/xkey.sock"
 
 ## `xkey unlock`
 
-Unlocks a running instance by sending its user PIN over IPC (`unlock.go`).
-A locked instance refuses CTAP2 operations with "operation denied", which
-names no lock at all — `unlock` is what to reach for when an enrollment or
-ceremony is denied by a daemon that is otherwise running.
+Unlocks a running `xkey extension serve` by sending its user PIN over IPC
+(`unlock.go`); that handler implements the unlock request
+(`extension_serve.go`, `HandleUnlock`). The `xkey fido2` daemon has no app
+lock: its IPC handler answers touch, type-password and status only, so it
+rejects an unlock request with "handler does not implement UnlockHandler"
+(`pkg/ipc/server.go`). Unlock the desktop app in its own window.
 
 The PIN is supplied the same two ways as every PIN-accepting command in
 xkey, resolved by `resolvePINInput`
@@ -151,6 +153,19 @@ x5c chain. This is a Security Officer operation: the SO PIN gates
 provisioning the identity, not using it, and the command prompts for it on
 the terminal (`Enter SO PIN: `). It has no `--so-pin-stdin` flag and does not
 read `XKEY_SO_PIN`.
+
+Before you run it:
+
+1. Point it at the daemon's store: it has no `--storage` flag and reads
+   `fido2.storage` and `fido2.storage_path`, so set `XKEY_FIDO2_STORAGE=file`
+   (or `barrier`, and `XKEY_FIDO2_STORAGE_PATH` if the daemon uses one) or
+   the config keys, and run it as the same user as the daemon. On the default
+   `memory` storage it refuses (`ErrAttestProvisionVolatileStorage`).
+2. Stop the daemon.
+3. Set the SO PIN once with `xkey fido2 init-token`; on a device without one
+   it refuses (`ErrAttestProvisionSOPINNotSet`).
+4. Have the xkmsd endpoint and credentials ready; the command reaches the CA
+   through the CLI's xkmsd endpoint resolver.
 
 | Flag | Default | Notes |
 |---|---|---|

@@ -97,7 +97,7 @@ sudo xkey fido2 --backend tpm2 --notify dialog
    ├── auth (authenticator.Authenticator) ──► CTAP2, per virtual-authenticator
    ├── ipcServer ──► $XDG_RUNTIME_DIR/xkey/xkey.sock
    │      ▲
-   │      │  xkey touch / xkey unlock / xkey fido2 status / browser extension
+   │      │  xkey touch / xkey fido2 status / browser extension
    ├── socketHandler ──► turns an "xkey touch" into a CTAP2 presence answer
    ├── notifier ──► tells a human a touch is pending
    └── keyboard + pwStore ──► "xkey touch --password NAME" types a password
