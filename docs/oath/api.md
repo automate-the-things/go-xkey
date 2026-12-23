@@ -45,6 +45,11 @@ OATH-capable backend) and hands it to `SetStore`.
 - Codes: `ErrInvalidCode`, `ErrCodeExpired`
 - Stores: `ErrStoreNotInitialized`, `ErrStoreClosed`, `ErrStoreNotFound`,
   `ErrNilBackend`, `ErrBackendStoreClosed`, `ErrDuplicateCredential`
+- Partitions (`backends.go`): `ErrInvalidBackendID` (a backend id that is
+  empty or holds anything but letters, digits, `-`, `_`, `.`),
+  `ErrBackendStoreOpen` (one backend's store cannot be opened),
+  `ErrInvalidStorePath` (a file store path that is empty or whose file name
+  holds `@`, the partition separator)
 
 The typed errors `DetailError`, `SentinelCauseError`, `WrappedError` and
 `BackendError` carry context and unwrap to their cause; `MessageError`
