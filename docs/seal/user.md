@@ -72,9 +72,11 @@ token unattended.
 
 Once initialized, every barrier-aware command (`xkey oath`, `xkey backup`,
 `xkey fido2 --storage barrier`, the OIDC token store, `xkey extension
-serve`) encrypts its data at rest automatically. A `tpm2` barrier (the
-default on a host with a TPM) opens for those commands only through an enrolled
-TPM auto-unseal policy (see
+serve`) encrypts its data at rest automatically. Of those, only `xkey
+extension serve` opens a cloud KMS or `pkcs11` barrier: the others do not set
+up those strategies, so their unseal fails with "strategy unavailable". A
+`tpm2` barrier (the default on a host with a TPM) made by `xkey barrier init`
+opens for those commands only through an enrolled TPM auto-unseal policy (see
 [below](#let-an-agent-or-a-headless-daemon-unseal-without-a-password)); the
 barrier password does not open it for them, and BLE pairing and `xkey device
 pair` cannot use a `tpm2` barrier at all. Without a policy, use
@@ -118,18 +120,33 @@ From then on:
 # An agent runs this instead of ever touching a password:
 xkey barrier unseal --auto
 
-# Headless daemons try the same thing automatically before falling back:
+# This headless daemon tries the same thing automatically:
 xkey extension serve --socket /run/xkey/xkey.sock
-xkey fido2 --storage barrier
 ```
+
+`xkey fido2 --storage barrier` also tries the policy on a `tpm2` barrier, but
+it refuses to start without `XKEY_BARRIER_PASSWORD`,
+`--barrier-password-stdin` or `--barrier-password-file`, even with the policy
+enrolled. On a `tpm2` barrier it does not use the value, so any non-empty
+value will do; it is not the barrier password:
+
+```bash
+XKEY_BARRIER_PASSWORD=unused xkey fido2 --storage barrier
+```
+
+On a `software` barrier `fido2` never tries the policy and needs the real
+barrier password.
 
 If the platform's measured boot state ever changes (a firmware or kernel
 update), the TPM refuses the policy and auto-unseal stops working — see
-"Recover after a platform change" below. It fails loudly (a logged warning
-naming the refusal, then the command's normal fallback — a password) rather
-than silently degrading, so this is something an operator will notice, not
-something that quietly stops protecting the barrier. The check is the TPM's:
-xKey never compares PCRs itself.
+"Recover after a platform change" below. It fails loudly rather than silently
+degrading: on a `tpm2` barrier, `xkey extension serve` and `xkey fido2` log a
+warning naming the refusal, then retry a direct TPM unseal with an empty
+password, which a barrier made by `xkey barrier init` refuses, so the command
+stops with an error. They do not fall back to the barrier password; only
+`xkey barrier unseal` accepts it. This is something an operator will notice,
+not something that quietly stops protecting the barrier. The check is the
+TPM's: xKey never compares PCRs itself.
 
 For the agent-facing version of this guidance — including which commands
 are safe to run unattended and which are human-only — see the

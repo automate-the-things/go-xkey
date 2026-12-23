@@ -71,7 +71,7 @@ After `xkey barrier init`, `xkey oath` at the default store location keeps
 credentials in the barrier, and each command needs the barrier password: a
 terminal prompt, `--barrier-password-file`, `--barrier-password-stdin` or
 `XKEY_BARRIER_PASSWORD`. That holds for a barrier created with `xkey barrier
-init --strategy software`. A `tpm2` barrier opens for `xkey oath` only
+init --strategy software`. A `tpm2` barrier made by `xkey barrier init` opens for `xkey oath` only
 through an enrolled TPM auto-unseal policy (`xkey tpm policy auto-unseal`); the
 barrier password does not open it. With the policy enrolled the command
 unseals through the TPM but still asks for a password, so in scripts set
