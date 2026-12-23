@@ -1,6 +1,6 @@
 # OIDC OpenID Connect Authentication
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Scope: background overview of xkey OIDC; the feature folder ([architecture.md](architecture.md), [cli.md](cli.md)) is normative.
 
 xkey includes comprehensive support for OpenID Connect (OIDC) authentication with two distinct approaches:
@@ -129,7 +129,9 @@ xkey oidc aws [flags]
 | `--auto-refresh` | `0` | Auto-refresh interval in seconds |
 | `--session-store` | `~/.xkey/aws-session` | Directory of an unencrypted AWS session store (bypasses the barrier when set) |
 | `--background` | `false` | Run auto-refresh in background |
-| `--log-file` | (auto-generated) | Log file for background refresh |
+| `--log-file` | `~/.xkey/logs/aws-<region>.log` | Log file for background refresh |
+| `--barrier-password-stdin` | `false` | Read the barrier password from standard input |
+| `--barrier-password-file` | | Read the barrier password from the first line of this file |
 | `--callback-host` | `oidc.callback_host` (`localhost`) | Host the local callback listener binds; AWS redirects to `127.0.0.1`, so only `localhost`, `127.0.0.1` or `""` can serve it |
 | `--callback-port` | `oidc.callback_port` (`8085`) | Port of the `http://127.0.0.1:<port>/oauth/callback` redirect URL (1-65535) |
 
@@ -170,15 +172,16 @@ xkey oidc stop aws-us-east-1
 | `exec` | Pass credentials to script via environment variables |
 | `none` | Authenticate but don't output credentials |
 
-**JSON Output Format:**
+**JSON Output Format** (the AWS CLI `credential_process` shape; `Expiration`
+is left out when unknown):
 
 ```json
 {
-  "access_key_id": "ASIAXXX...",
-  "secret_access_key": "xxx...",
-  "session_token": "xxx...",
-  "expiration": "2025-02-01T18:00:00Z",
-  "region": "us-east-1"
+  "Version": 1,
+  "AccessKeyId": "ASIAXXX...",
+  "SecretAccessKey": "xxx...",
+  "SessionToken": "xxx...",
+  "Expiration": "2025-02-01T18:00:00Z"
 }
 ```
 
@@ -190,7 +193,8 @@ xkey oidc stop aws-us-east-1
 | `AWS_SECRET_ACCESS_KEY` | AWS secret access key |
 | `AWS_SESSION_TOKEN` | AWS session token |
 | `AWS_REGION`, `AWS_DEFAULT_REGION` | AWS region (set when known) |
-| `AWS_CREDENTIAL_EXPIRATION` | Credential expiration time, UTC (`pkg/oidc/handlers/exec.go:196`) |
+| `AWS_CREDENTIAL_EXPIRATION` | Credential expiration time, UTC (`pkg/oidc/handlers/exec.go`) |
+| `OIDC_ACCESS_TOKEN`, `OIDC_REFRESH_TOKEN`, `OIDC_ID_TOKEN`, `OIDC_TOKEN_TYPE`, `OIDC_EXPIRES_IN`, `OIDC_EXPIRY`, `OIDC_SCOPE` | The underlying token values, each set only when present |
 
 ### Session Storage
 
@@ -547,7 +551,7 @@ xkey oidc logout [flags]
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--all` | `false` | Kept for compatibility; the CLI keeps one active session, so `--all` and the default form both remove it (`cmd/xkey/cmd/oidc.go:1005`) |
+| `--all` | `false` | Kept for compatibility; the CLI keeps one active session, so `--all` and the default form both remove it (`runOIDCLogout` in `cmd/xkey/cmd/oidc.go`) |
 
 ### oidc status
 
@@ -574,8 +578,7 @@ Background Refresh Processes (2):
 ```
 
 Log and PID files default to `logs/` and `pids/` beside the token store
-directory (`getDefaultLogFile`, `getPIDDir` in `cmd/xkey/cmd/oidc.go:1933`,
-`:1943`). With a status file present the block also shows `Last Refresh`,
+directory (`getDefaultLogFile`, `getPIDDir` in `cmd/xkey/cmd/oidc.go`). With a status file present the block also shows `Last Refresh`,
 `Next Refresh` and `Refreshes`.
 
 ### oidc stop
@@ -589,6 +592,9 @@ xkey oidc stop [provider] [flags]
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--all` | `false` | Stop all background refresh processes |
+| `--token-store` | `~/.xkey/tokens` | Its parent directory holds `pids/` |
+
+`status` takes the same `--token-store` flag.
 
 ### oidc providers list
 
@@ -599,6 +605,9 @@ xkey oidc providers list [flags]
 ```
 
 Aliases: `ls`
+
+`list`, `add` and `remove` take `--token-store` (default `~/.xkey/tokens`);
+the providers file is `oidc-providers.json` in its parent directory.
 
 ### oidc providers add
 
@@ -663,7 +672,7 @@ Aliases: `rm`, `delete`
 
 ### Standard OIDC Authorization Code Flow with PKCE
 
-1. Generates PKCE code verifier (43 bytes, base64url) and challenge (SHA-256)
+1. Generates PKCE code verifier (32 random bytes, 43 base64url characters) and challenge (SHA-256)
 2. Generates cryptographic state parameter (32 bytes)
 3. Discovers endpoints via `/.well-known/openid-configuration`
 4. Opens browser to authorization endpoint
@@ -683,7 +692,7 @@ Aliases: `rm`, `delete`
 6. Receives authorization code
 7. Generates DPoP proof JWT signed with private key
 8. Exchanges code for tokens (includes DPoP header)
-9. Handles `use_dpop_nonce` error with automatic retry (up to 3 times)
+9. Handles `use_dpop_nonce` error with automatic retry (at most 3 attempts in all)
 10. Receives AWS credentials (access key, secret key, session token)
 11. Writes credentials to `~/.aws/credentials`
 
@@ -960,14 +969,18 @@ The `pkg/oidc` package includes built-in provider templates that provide sensibl
 | `auth0` | Auth0 (requires issuer URL) | No | exec |
 | `keycloak` | Keycloak (requires issuer URL) | No | exec |
 | `openai` | OpenAI ChatGPT login (the codex CLI's); device login or import | No | none |
-| `anthropic` | Claude Code long-lived token; imported, never refreshed | No | none |
+| `anthropic` | Anthropic Claude Code long-lived token (`claude setup-token`); imported, never refreshed | No | none |
 
-`BuiltinTemplates` in `go-xkms/pkg/oidc/templates.go:143` is the source of this table.
+`BuiltinTemplates` in `go-xkms/pkg/oidc/templates.go` is the source of this table.
 
 ### Using Templates in Go
 
+`NewExtendedProviderConfig` and `ExtendedProviderConfig` are in
+`go-xkms/pkg/oidc`; the SDK package `go-xkms/sdk/go/oidc` does not re-export
+them.
+
 ```go
-import "github.com/jeremyhahn/go-xkms/sdk/go/oidc"
+import "github.com/jeremyhahn/go-xkms/pkg/oidc"
 
 // Create config from template
 config, err := oidc.NewExtendedProviderConfig("aws")
@@ -1023,7 +1036,7 @@ type ProviderTemplate struct {
 }
 ```
 
-Field list from `go-xkms/pkg/oidc/templates.go:42`.
+Field list from `go-xkms/pkg/oidc/templates.go`.
 
 ### DPoP Key Management
 
