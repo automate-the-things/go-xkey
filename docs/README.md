@@ -28,12 +28,23 @@ A first run on a Linux desktop, from a fresh install to an OATH code and a
 running FIDO2 virtual authenticator. It needs `xkey` on `$PATH`, the `uhid`
 kernel module and `sudo` rights once, for the `/dev/uhid` setup.
 
+Each `read -rs` line below is a block of its own: it waits for typed input,
+so a pasted line after it would be read as the password or the PIN.
+
 ```bash
 read -rs XKEY_BARRIER_PASSWORD && export XKEY_BARRIER_PASSWORD
-xkey barrier init
+```
+
+```bash
+xkey barrier init --strategy software
 echo JBSWY3DPEHPK3PXP | xkey oath add --name GitHub --issuer GitHub --secret-stdin
 xkey oath generate GitHub
 sudo xkey uhid setup          # then log out and back in
+```
+
+After logging back in, run the first block again, then:
+
+```bash
 read -rs XKEY_PIN && printf '%s\n' "$XKEY_PIN" | xkey fido2 --storage barrier --set-pin-stdin; unset XKEY_PIN
 ```
 
@@ -46,10 +57,17 @@ you.
    that carries the secret. The variable stays set for the rest of the shell
    session; `unset XKEY_BARRIER_PASSWORD` when you are done.
 2. `xkey barrier init` encrypts xkey's data directory at rest. Run it once,
-   before `xkey tpm`, `xkey pin` or any store on a fresh data directory. It
-   picks TPM 2.0 when there is one, otherwise the password-based `software`
-   strategy, which asks for the password twice in the terminal (type the one
-   you exported); `--strategy` forces one. See [seal/user.md](seal/user.md).
+   before `xkey tpm`, `xkey pin` or any store on a fresh data directory. Every
+   strategy asks for the password twice in the terminal (type the one you
+   exported). `--strategy software` seals the root key with that password
+   alone. Without `--strategy`, `init` picks TPM 2.0 when there is one and
+   binds the password to the sealed object; `oath add`, `oath generate` and
+   `fido2 --storage barrier` then unseal through the TPM with an empty
+   password, which fails unless a TPM auto-unseal policy is enrolled, so this
+   quick start uses `software`. See [seal/user.md](seal/user.md).
+   A reader who did the "First task" in the [project README](../README.md)
+   already has a barrier and skips `xkey barrier init`, which refuses a
+   second run on the same data directory.
 3. `xkey oath add` reads the secret from stdin (`--secret-stdin`) or
    `XKEY_OATH_SECRET`; there is no value flag, because a command-line value is
    visible to other processes. See [oath/user.md](oath/user.md).
@@ -67,7 +85,9 @@ you.
    `software` backend's keys, so its passkeys stop working after a restart.
    `--set-pin-stdin` sets the first PIN, read from stdin without echo, and is
    for the first start only: once the store holds a PIN, `xkey fido2` refuses
-   it, so start it later with `xkey fido2 --storage barrier`. See
+   it, so start it later with `xkey fido2 --storage barrier`. The PIN is
+   saved before `/dev/uhid` is opened, so if the open fails, the retry drops
+   `--set-pin-stdin`. See
    [virtual-authenticator/user.md](virtual-authenticator/user.md).
 
 To run certificate and secret commands against an xkmsd server, see

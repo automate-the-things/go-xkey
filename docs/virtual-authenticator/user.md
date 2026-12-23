@@ -45,26 +45,32 @@ run `xkey barrier init` once and then use the barrier store, which holds the
 records and the `software` backend's keys:
 
 ```
-xkey barrier init
+xkey barrier init --strategy software
+```
+
+```
 read -rs -p 'Barrier password: ' XKEY_BARRIER_PASSWORD; echo; export XKEY_BARRIER_PASSWORD
+```
+
+```
 xkey fido2 --storage barrier
 ```
+
+Or use `--backend phone` with `--storage file` or `barrier`, whose keys stay
+on the paired phone. `--backend tpm2` does not keep its keys across a restart
+with any storage.
 
 `--barrier-password-stdin` reads standard input to its end, so typed at a
 terminal the password is shown and needs Ctrl-D to finish; use it for a pipe
 or a redirect, and otherwise the environment variable as above or
 `--barrier-password-file`.
 
-or use `--backend phone` with `--storage file` or `barrier`, whose keys stay on
-the paired phone.
-`--backend tpm2` does not keep its keys across a restart with any storage.
-
 ## The configuration to actually use
 
 Once, before the first start, initialize the barrier:
 
 ```
-xkey barrier init
+xkey barrier init --strategy software
 ```
 
 Then:
