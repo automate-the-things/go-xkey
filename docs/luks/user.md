@@ -18,8 +18,20 @@ layers; not choosing it still gives you the Barrier alone.
 
 ## Setting it up
 
-During first-run setup (GUI wizard, or `xkey luks2 seal` from the CLI before
-running anything else), choose the encrypted-storage option and pick a size
+From the CLI, create the container before running anything else. It needs root:
+
+```
+sudo xkey luks2 seal --size 500M    # default size is 100M
+```
+
+`luks2 seal` finds the xKey home from the environment it runs in (`XKEY_HOME`,
+else `$HOME`), not from the user who called `sudo`. Where `sudo` resets `HOME`
+to root's, pass your own: `sudo HOME="$HOME" xkey luks2 seal --size 500M`, or
+name the files with `--path` and `--mount-point`. The command prints the LUKS
+file and mount point it used.
+
+During first-run setup (GUI wizard, or the command above), choose the
+encrypted-storage option and pick a size
 (on the CLI, `--size` defaults to 100M, plenty for most installs; the GUI
 asks for a whole number of gigabytes between 1 and 100; you can grow it
 later with `xkey luks2 migrate`). The GUI requires a passphrase of at least

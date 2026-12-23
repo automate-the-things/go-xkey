@@ -15,8 +15,8 @@ the surface a human does.
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
 |---|---|---|---|---|---|
-| Begin / finish registration | `POST /api/v1/webauthn/registration/begin` · `/finish` | `BeginRegistration` · `FinishRegistration` | same as REST | — | `FIDO2Service.*` |
-| Begin / finish login | `POST /api/v1/webauthn/login/begin` · `/finish` | `BeginAuthentication` · `FinishAuthentication` | same as REST | — | `FIDO2Service.*` |
+| Begin / finish registration | `POST /api/v1/webauthn/registration/begin` · `/finish` | `BeginRegistration` · `FinishRegistration` | same as REST | excluded by design (`mcp.ErrIdentityCeremonyExcluded`) | `FIDO2Service.*` |
+| Begin / finish login | `POST /api/v1/webauthn/login/begin` · `/finish` | `BeginAuthentication` · `FinishAuthentication` | same as REST | excluded by design (`mcp.ErrIdentityCeremonyExcluded`) | `FIDO2Service.*` |
 | SDK ceremony variants | `POST /api/v1/webauthn/sdk/registration/begin` · `/finish` · `/sdk/authentication/begin` · `/finish` | — | same as REST | — | — |
 | PIV login (`--piv`) | `POST /api/v1/auth/login/piv` | — | same as REST | — | — |
 | Refresh | `POST /api/v1/auth/refresh` | — | same as REST | — | — |
@@ -34,8 +34,10 @@ server ever sees it. `--pin-stdin` therefore changes what happens on the wire
 between xkey and the security key, and nothing about what happens on the
 network.
 
-All of these are `RouteAuthPublic` in their groups — **they are the
-authentication** — and sit behind the login rate limiter. The `auth/*` routes are
+The ceremony routes, `/auth/login/piv` and `/auth/refresh` are `RouteAuthPublic`:
+**they are the authentication**, and sit behind the login rate limiter.
+`/auth/me`, `/auth/validate` and `/auth/logout` are `RouteAuthSession` and need a
+live session. The `auth/*` routes are
 gated on `hasIssuer`: without a token issuer configured they are not registered
 at all, which is why `xkey auth login` against such a server fails with a 404
 rather than an authentication error.

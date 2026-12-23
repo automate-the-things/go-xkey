@@ -13,6 +13,21 @@ Store CRUD (`add`/`get`/`list`/`remove`) and the GUI's
 [engineering.md](engineering.md)) reach the store directly — no network
 transport, no `xkmsd` server required.
 
+`StaticPasswordService`: entries `ListPasswords`, `GetPassword`,
+`AddPassword(AddPasswordParams)`, `UpdatePassword(UpdatePasswordParams)`,
+`DeletePassword`, `DeletePasswordForce`, `SearchPasswords`; generation
+`GeneratePassword(length, charset)`, `Generate(length, upper, lower, digits,
+symbols)`; folders `ListFolders`, `CreateFolder`, `ListPasswordsByFolder`,
+`MovePassword`, `RenameFolder`, `DeleteFolder`; backup and import
+`BackupPasswords`, `SaveBackupFileAs`, `OpenBackupFileDialog`,
+`RestorePasswords`, `OpenImportFileDialog`, `PreviewImport`, `ImportPasswords`,
+`GetSupportedImportFormats`; store `Lock`, `Unlock`, `GetStoreStatus`,
+`SetAccessMode`; vault `VaultStatus`, `EnrollPassphrase`, `RotatePassphrase`,
+`RemoveVaultFactor`, `RecoverWithPassphrase`, `EnrollPasskey`,
+`UnlockWithPasskey`, `RecoverWithPasskey`, `EnrollKeyFactor`,
+`RecoverWithKeyFactor`, `UnlockWithKeyFactor`, `BrowserUnlockWithKeyFactor`,
+`ApproveBrowserVaultRequest`, `DenyBrowserVaultRequest`.
+
 `xkey touch` and `xkey password type` talk to the running `xkey fido2`
 daemon over a local Unix domain socket (mode `0600`), the same IPC server
 documented in [autofill/api.md](../autofill/api.md) (`touch`,
@@ -21,6 +36,11 @@ daemon|auto` and `xkey password status --source daemon|auto` use the same
 socket to ask the daemon for its live view of the barrier-backed store
 (`ipc.Client.StatePasswordList`/`StatePasswordStore`) — read-only, no
 values.
+
+The browser extension's native host asks xKey to unlock the server vault with
+the IPC message `vault` (`pkg/ipc/vault_types.go`; flow in
+[architecture.md](architecture.md)). `vault` carries `VaultPayload{action, origin, fingerprints}`; the one
+action is `unlock_key_factor`. The answer is `VaultResult{unlocked}`.
 
 ## Remote: `xkmsd` session server
 

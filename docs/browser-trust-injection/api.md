@@ -1,6 +1,7 @@
 # Browser Trust Injection — API
 
 > **Status: NORMATIVE** · Feature: `browser-trust-injection` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 **No REST, gRPC, QUIC, or MCP surface.** This feature is reachable only
 through the `xkey` CLI (see [`cli.md`](cli.md)) and the Wails IPC bindings
@@ -15,7 +16,7 @@ TypeScript bindings under `frontend/wailsjs/go/services/`:
 
 ### `BrowserService` (`frontend/wailsjs/go/services/BrowserService.d.ts`)
 
-| Method | Go signature |
+| Method | TypeScript signature |
 |---|---|
 | `DetectBrowsers` | `() Promise<BrowserInfo[]>` |
 | `GetConfig` | `() Promise<BrowserConfig>` |
@@ -28,7 +29,7 @@ TypeScript bindings under `frontend/wailsjs/go/services/`:
 
 ### `SecureBrowserService` (`frontend/wailsjs/go/services/SecureBrowserService.d.ts`)
 
-| Method | Go signature |
+| Method | TypeScript signature |
 |---|---|
 | `DetectBrowsers` | `() Promise<BrowserInfo[]>` — `BrowserService.DetectBrowsers` minus the `system` entry and any binary that is not Chrome- or Firefox-family |
 | `LaunchBrowser` | `(browserPath: string, url: string) Promise<LaunchResult>` |

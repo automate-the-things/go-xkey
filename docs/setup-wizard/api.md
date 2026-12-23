@@ -1,10 +1,11 @@
 # Setup Wizard — API
 
 > **Status: NORMATIVE** · Feature: `setup-wizard` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 One transport: Wails bindings, called from the frontend as
 `window.go.services.SetupWizardService.<Method>(...)` through
-`callBackend` / `callBackendWithError` in `lib/api/backend.ts`. Not exposed
+`callBackend` / `callBackendWithError` in `frontend/src/lib/api/backend.ts`. Not exposed
 over the IPC socket, REST, gRPC or the CLI. Requests and responses are the
 JSON forms of the Go types in `setup_wizard_service.go`.
 
@@ -21,7 +22,7 @@ JSON forms of the Go types in `setup_wizard_service.go`.
 | `SkipSetup()` | — | — |
 | `IsSetupComplete()` | — | `bool` |
 | `GetPolicy()` | — | policy object |
-| `FactoryReset(so_pin)` | `string` | — |
+| `FactoryReset(soPin)` | `string` | — |
 
 `enterprise_wizard_mode` is `""`, `"so_provisioning"` or `"user_onboarding"`.
 
@@ -48,8 +49,8 @@ the error `setup_wizard: generated SO PIN must be acknowledged as recorded
 out of band before setup can apply` and nothing has happened on the device.
 
 `save_pins_to_store` (manual setup) saves the **User PIN** to the `xKey`
-folder of the password store. It has never had a way to save the SO PIN
-since go-xkms#290; sending it with quick setup is harmless and redundant,
+folder of the password store. It has no way to save the SO PIN;
+sending it with quick setup is harmless and redundant,
 because quick-setup personal mode saves the User PIN regardless.
 
 No method returns the SO PIN after `GenerateSetupPINs`. `GetStartupState`
@@ -67,7 +68,7 @@ and the `setup:completed` event carry `so_pin_set` booleans only.
 
 ## Frontend elements the contract depends on
 
-In `views/SetupWizard.svelte`, quick-setup step 4:
+In `frontend/src/views/SetupWizard.svelte`, quick-setup step 4:
 
 | Element | `data-testid` | Role |
 |---|---|---|

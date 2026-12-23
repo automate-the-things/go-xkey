@@ -75,11 +75,6 @@ command uses (`trustDataSubdir`, `oathStoreFilename`,
 `passwordStoreFeature` in `cmd/xkey/cmd`), so backup and the command
 that actually reads or writes the store can never drift apart.
 
-Note that `xkey oath` and `xkey password` default their own `--store` flag to
-a path relative to the current working directory. Pass the paths above to
-those commands (or pass `--oath-store`/`--password-store` to `backup`) when
-the two must refer to the same store.
-
 `ca-data` is never included: xkey has no local CA store, and CA material is
 served by the `xkmsd` daemon. `create` and `to-device` also report, under the
 same `Not included:` heading, any source whose default location has never
@@ -152,6 +147,13 @@ XChaCha20-Poly1305, are refused with `backup.ErrVersionMismatch`
 (`pkg/backup/service.go:1212`); neither is migrated.
 
 ## Example
+
+If you ran `xkey barrier init`, these commands fail with
+`backup: xkey data directory is barrier-encrypted`: the trust and password
+stores behind the barrier cannot be backed up or restored from the CLI yet.
+`create`, `restore` and the device verbs share the same check.
+
+Keep the password file readable only by you (`chmod 600 backup-password.txt`).
 
 ```bash
 # Back up to an explicit path, password from a file on stdin
