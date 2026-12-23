@@ -1,6 +1,6 @@
 # FIDO2/WebAuthn Security Key
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Orientation for `xkey fido2`; the [fido2](architecture.md) and [virtual-authenticator](../virtual-authenticator/architecture.md) feature folders are normative.
 
 `xkey fido2` runs a FIDO2/WebAuthn authenticator that appears to the browser
@@ -12,7 +12,7 @@ backend, a TPM 2.0, or a paired phone. `getInfo` advertises
 ## Quick Start
 
 ```bash
-# Software backend (the default, fido2.go:190)
+# Software backend (the default, defaultFIDO2Backend in fido2.go)
 sudo xkey fido2
 
 # TPM-backed keys
@@ -26,15 +26,15 @@ echo 123456 | sudo xkey fido2 --set-pin-stdin --interactive
 ```
 
 `--backend` accepts only `software`, `tpm2` and `phone`; anything else fails
-with `ErrFIDO2InvalidBackend` (`cmd/xkey/cmd/fido2.go:59`, `:277`).
+with `ErrFIDO2InvalidBackend` (`cmd/xkey/cmd/fido2.go`).
 Credentials are kept in memory unless `--storage file` or `--storage barrier`
-is given (`fido2.go:377`). Every flag, its environment variable and its
+is given (`defaultFIDO2StorageType`, `fido2.go`). Every flag, its environment variable and its
 config-file key are in
 [virtual-authenticator/cli.md](../virtual-authenticator/cli.md#xkey-fido2--run-the-authenticator).
 
 ## Commands
 
-`xkey fido2` (alias `xkey fido`, `fido2.go:306-307`) and its subcommands:
+`xkey fido2` (alias `xkey fido`, `fido2Cmd` in `fido2.go`) and its subcommands:
 
 | Command | Source | Documented in |
 |---------|--------|---------------|
@@ -44,14 +44,14 @@ config-file key are in
 | `xkey fido2 init-token`, `change-so-pin` | `fido2_init_token.go:90`, `:125` | [virtual-authenticator/cli.md](../virtual-authenticator/cli.md) |
 | `xkey fido2 provision-attestation` | `fido2_provision_attestation.go:137` | [cli.md](cli.md#xkey-fido2-provision-attestation) |
 | `xkey touch` | `touch.go:32` | [cli.md](cli.md#xkey-touch) |
-| `xkey unlock` | `unlock.go` | [cli.md](cli.md#xkey-unlock) |
+| `xkey unlock` | `unlock.go:64` | [cli.md](cli.md#xkey-unlock) |
 
 ## User Presence
 
-`--require-touch` defaults to `true`, so every ceremony waits for presence
-(`fido2.go:399`). Presence is answered in the terminal with `--interactive`
-(`:397`), or through a desktop notification (`--notify`, default `dialog`,
-`:425`) followed by `xkey touch`. A script can approve with `xkey touch`
+`--require-touch` defaults to `true`, so every ceremony waits for presence.
+Presence is answered in the terminal with `--interactive`, or through a
+desktop notification (`--notify`, default `dialog`) followed by `xkey touch`.
+All three flags are declared in `cmd/xkey/cmd/fido2.go`. A script can approve with `xkey touch`
 against the daemon's IPC socket. See [user.md](user.md).
 
 ## Security Officer PIN
@@ -66,7 +66,8 @@ The authenticator's own CTAP2 SO PIN is a separate credential, set with
 `xkey fido2 init-token` and changed with `change-so-pin`. Over CTAP it is
 reached through the `authenticatorConfig` vendor subcommand
 (`AuthConfigCmdVendorPrototype`, `0x80`), which carries vendor command IDs
-`0x01`-`0x0B` (`pkg/fido2/authenticator/cmd_config.go:38-75`). See
+`0x01`-`0x0C`, `VendorCmdSetSOPIN` to `VendorCmdSetAttestCert`
+(`go-xkms/pkg/fido2/authenticator/cmd_config.go`). See
 [virtual-authenticator/cli.md](../virtual-authenticator/cli.md#the-token-lifecycle--init-token-change-so-pin-and-provision-attestation).
 
 ## Where to Go Next
