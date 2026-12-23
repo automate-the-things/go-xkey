@@ -14,6 +14,8 @@ you register and connect to a token through the desktop app, then select
 
 ## Register and connect a token (GUI)
 
+Available in personal mode. In enterprise mode the Admin view is hidden.
+
 1. In the xkey desktop app, open **Admin** and click **Add Backend**.
 2. Choose **YubiKey** or **PKCS#11 / HSM**. Choosing **YubiKey** looks for
    `libykcs11.so` on common install paths automatically and probes its
@@ -38,8 +40,10 @@ Once connected, `pkcs11` becomes a usable `--backend` value on:
 
 ```bash
 # PIV certificates and key generation
-xkey piv --backend pkcs11 --pkcs11-library /usr/lib/libykcs11.so \
-  --pkcs11-token "YubiKey PIV" --pkcs11-pin-stdin status <<< "123456"
+read -rs PKCS11_PIN
+printf '%s\n' "$PKCS11_PIN" | xkey piv --backend pkcs11 \
+  --pkcs11-library /usr/lib/libykcs11.so --pkcs11-token "YubiKey PIV" \
+  --pkcs11-pin-stdin status
 
 # PIV-over-mTLS login
 xkey auth login --server https://xkms.example.com:8443 --piv --slot 9c --backend pkcs11
@@ -47,7 +51,8 @@ xkey auth login --server https://xkms.example.com:8443 --piv --slot 9c --backend
 # SSH keys
 xkey ssh keys generate --name yubikey-ssh --type ecdsa-p256 --backend pkcs11
 
-# Barrier sealing
+# Barrier sealing (saves the module and token to ~/.config/xkey/xkey.yaml;
+# the CLI reads ~/.xkey/config.yaml, see the note below)
 xkey barrier init --strategy pkcs11 --pkcs11-library /usr/lib/libykcs11.so \
   --pkcs11-token "YubiKey PIV"
 
@@ -61,7 +66,11 @@ path and token label as `--pkcs11-library` and `--pkcs11-token` (or the
 config keys `piv.pkcs11_library` and `piv.pkcs11_token`, which `auth login`
 also reads), and the PIN from `--pkcs11-pin-stdin` or the
 `XKEY_PIV_PKCS11_PIN` environment variable — never as a flag value. `barrier
-init` prompts for the token PIN once and seals it to this host's TPM. See
+init` prompts for the token PIN once and seals it to this host's TPM. It
+saves the module and token label to `~/.config/xkey/xkey.yaml`, the desktop
+app's file, while `xkey barrier unseal` reads the CLI's file
+(`~/.xkey/config.yaml`): give the unseal `--config ~/.config/xkey/xkey.yaml`
+or copy the `barrier.pkcs11` settings across. See
 [CLI](cli.md) for every flag.
 
 ## When to use the GUI vs. the CLI
@@ -93,4 +102,4 @@ scripted or headless PIV/SSH/barrier operations.
 - [CLI](cli.md) — every command that accepts `--backend pkcs11`
 - [Architecture](architecture.md) — why the surface is split this way
 - Root PKCS#11 module (for embedding xkey behind a system PKCS#11
-  library): [`../../../docs/pkcs11-provider-module/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/pkcs11-provider-module/user.md)
+  library): [`go-xkms/docs/pkcs11-provider-module/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/pkcs11-provider-module/user.md)

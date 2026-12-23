@@ -84,7 +84,7 @@ redeclared in xkey — `PKCS11Service.SetManager` /
   failed. A local export path also released `CKA_SENSITIVE` keys. With
   delegation, secret keys (`Algorithm: "Symmetric"`, AES-128/192/256)
   generate, and the service's export refusal of sensitive and
-  non-exportable keys applies. The PIV operations call the `sdk/go` PIV
+  non-exportable keys applies. The PIV operations call the `go-xkms/sdk/go` PIV
   functions directly.
 - `EmbeddedTransport.WrapKeyByID`/`UnwrapKeyByID` (`service.go`) are the
   in-process routes for the PKCS#11 `C_WrapKey`/`C_UnwrapKey` primitives,
@@ -97,7 +97,7 @@ redeclared in xkey — `PKCS11Service.SetManager` /
   unrelated feature (bringing externally generated material into a
   backend) and always wraps under a freshly generated ephemeral key pair
   — never the caller's own wrapping key — so it can never produce or
-  consume a `C_WrapKey`/`C_UnwrapKey` blob (go-xkms#1195).
+  consume a `C_WrapKey`/`C_UnwrapKey` blob.
 - `EmbeddedTransport.Sign`/`Verify` (`service.go`) carry no signing rules
   of their own: each is one call to the xkms service's `Sign`/`Verify`
   (`go-xkms/pkg/xkms/servicer_crypto.go`), so a request means the same in-process,
