@@ -1,6 +1,6 @@
 # Virtual FIDO2 Authenticator — API
 
-> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-09-06
+> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## The API is CTAP2 over USB HID
@@ -22,40 +22,51 @@ someone else's security key.
 | `authenticatorMakeCredential` | `go-xkms/pkg/fido2/authenticator/cmd_makecredential.go` |
 | `authenticatorGetAssertion` | `cmd_getassertion.go` |
 | `authenticatorGetInfo` | `cmd_getinfo.go` |
-| `authenticatorClientPIN` | `cmd_clientpin.go`, `pin_protocol.go`, `pin_protocol_v1.go` |
+| `authenticatorClientPIN` | `cmd_clientpin.go`, `pin_protocol.go`, `pin_protocol_v1.go`, `pin_protocol_v2.go` |
 | `authenticatorCredentialManagement` | `cmd_credmgmt.go` |
 | `authenticatorConfig` | `cmd_config.go` |
 | `authenticatorReset` | `cmd_reset.go` |
+| `authenticatorGetNextAssertion` | `cmd_getassertion.go` |
+| `authenticatorSelection` | `authenticator.go` (always approves, no touch) |
+| `authenticatorLargeBlobs` | `cmd_largeblobs.go` |
+
+`authenticatorBioEnrollment` is refused with `ErrCommandNotSupported`: there
+is no fingerprint sensor.
 
 Extensions: **`hmac-secret`** (`ext_hmac_secret.go`) — the derived-key extension
 that lets a credential produce a stable secret from a salt — and a device-config
-extension (`ext_deviceconfig.go`).
+extension (`ext_deviceconfig.go`). `authenticatorGetInfo` always advertises
+**`credProtect`**, and **`largeBlobKey`** when large blobs are on.
 
 `authenticatorGetInfo` is what a client uses to discover all of the above;
 capabilities are not assumed.
 
 ### Vendor subcommands of `authenticatorConfig`
 
-`authenticatorConfig` (`0x0D`) carries a vendor-prototype range above `0x80`
-that administers the token's Security Officer role (`cmd_config.go`). The
+`authenticatorConfig` (`0x0D`) carries one vendor subcommand,
+`AuthConfigCmdVendorPrototype` (`0x80`). Its `vendorCmd` parameter selects an
+operation that administers the token's Security Officer role
+(`cmd_config.go`). The
 lifecycle ones:
 
 | Subcommand | Method it dispatches to | Requires |
 |---|---|---|
-| `setSOPIN` | `Authenticator.InitializeToken` | nothing — the token has no SO yet |
-| `changeSOPIN` | `Authenticator.ChangeSOPIN` | the current SO PIN |
-| `unlockWithSOPIN` | `Authenticator.UnlockSO` | the SO PIN |
-| `getTokenInfo` | `Authenticator.TokenFlags` | nothing — read-only, returns no secret |
+| `VendorCmdSetSOPIN` (`0x01`) | `Authenticator.InitializeToken` | nothing — the token has no SO yet |
+| `VendorCmdChangeSOPIN` (`0x02`) | `Authenticator.ChangeSOPIN` | the current SO PIN |
+| `VendorCmdUnlockWithSOPIN` (`0x03`) | `Authenticator.UnlockSO` | the SO PIN |
+| `VendorCmdGetTokenInfo` (`0x06`) | `Authenticator.TokenFlags` | nothing — read-only, returns no secret |
 
-Every mutating vendor handler — `resetUserPIN`, `replaceAttestKey`,
-`setAttestCert`, `setRPPolicy`, `deleteRPPolicy`, `setProfile` — begins at
+Every mutating vendor handler — `VendorCmdResetUserPIN` (`0x04`),
+`VendorCmdReplaceAttestKey` (`0x05`), `VendorCmdSetAttestCert` (`0x0C`),
+`VendorCmdSetRPPolicy` (`0x07`), `VendorCmdDeleteRPPolicy` (`0x09`),
+`VendorCmdSetProfile` (`0x0B`) — begins at
 `requireSOUnlocked`, which distinguishes the two refusals that would otherwise
 look identical: a token with no Security Officer at all
 (`ErrTokenUninitialized`) and a Security Officer who has not authenticated
 (`ErrKeyManagerLocked`). It never permits. The read-only policy queries
-(`getRPPolicy`, `listRPPolicies`) return no secret and are not SO-gated.
+(`VendorCmdGetRPPolicy` (`0x08`), `VendorCmdListRPPolicies` (`0x0A`)) return no secret and are not SO-gated.
 
-`setSOPIN` carries no `pinUvAuthParam` because there is nothing yet to
+`VendorCmdSetSOPIN` carries no `pinUvAuthParam` because there is nothing yet to
 authenticate against. `InitializeToken` bounds that trust-on-first-use window
 with CTAP 2.1 §6.9's own two conditions — accepted only within
 `Config.TokenInitWindow` (10 s) of power-up, and requiring user presence. The
@@ -82,7 +93,7 @@ host. It is a local Unix socket, not a network API, and its access control is
 filesystem permissions.
 
 `go-xkms/sdk/go` reaches this socket through `XKEY_IPC_SOCKET`
-(`sdk/go/options.go`) for its xkey-auth option, which is how an SDK consumer can
+(`go-xkms/sdk/go/options.go`) for its xkey-auth option, which is how an SDK consumer can
 authenticate using a running xkey.
 
 ## The relying-party side
@@ -92,10 +103,10 @@ documented in go-xkms:
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
 |---|---|---|---|---|---|
-| Registration ceremony | `POST /api/v1/webauthn/registration/begin` · `/finish` | `BeginRegistration` · `FinishRegistration` | same as REST | **MISSING — docs/13** | `FIDO2Service.*` |
-| Authentication ceremony | `POST /api/v1/webauthn/login/begin` · `/finish` | `BeginAuthentication` · `FinishAuthentication` | same as REST | **MISSING — docs/13** | `FIDO2Service.*` |
+| Registration ceremony | `POST /api/v1/webauthn/registration/begin` · `/finish` | `BeginRegistration` · `FinishRegistration` | same as REST | excluded by design (`mcp.ErrIdentityCeremonyExcluded`) | `FIDO2Service.*` |
+| Authentication ceremony | `POST /api/v1/webauthn/login/begin` · `/finish` | `BeginAuthentication` · `FinishAuthentication` | same as REST | excluded by design (`mcp.ErrIdentityCeremonyExcluded`) | `FIDO2Service.*` |
 
-Detail: [`../../../docs/webauthn/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/api.md).
+Detail: [`go-xkms/docs/webauthn/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/api.md).
 
 ## Error mapping
 
@@ -116,7 +127,6 @@ does nothing".
 
 CTAP2 is a FIDO Alliance specification; version and capability negotiation is
 `authenticatorGetInfo`. The PIN protocol has versioned implementations
-(`pin_protocol_v1.go`) because clients differ in which they use.
+(`pin_protocol_v1.go`, `pin_protocol_v2.go`) because clients differ in which they use.
 
-`migration.go` handles xkey's own stored-state layout changes — see
-[`engineering.md`](engineering.md) §Persistence.
+Stored state: [`engineering.md`](engineering.md#persistence).
