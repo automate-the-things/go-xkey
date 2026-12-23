@@ -1,13 +1,14 @@
 # Usage Documentation
 
 > **Status: REFERENCE** · Last verified: 2026-12-23
-> Index of the legacy usage guides; superseded by the feature folders listed in [xkey/docs/README.md](../README.md). Where they disagree, the feature folders win.
+> Index of the legacy usage guides; superseded by the feature folders listed in [docs/README.md](../README.md). Where they disagree, the feature folders win.
 
-This directory contains guides and tutorials for using go-xkms in your applications.
+This directory contains guides for xkey and for the go-xkms library and server
+that xkey builds on. Start with the [Quick Start](quickstart.md).
 
 ## Getting Started
 
-- [Quick Start](quickstart.md) - First-time setup, unsealing, and initial admin connection
+- [Quick Start](quickstart.md) - First run of xkey: barrier, OATH, FIDO2 authenticator, connecting to xkmsd
 - [API Parity](api-parity.md) - API compatibility across different backends
 
 ## Command Line Interface
@@ -22,7 +23,7 @@ Key CLI topics (`xkmsctl`, documented in go-xkms):
 - [User and Administrator Management](https://github.com/automate-the-things/go-xkms/blob/main/docs/user-onboarding/cli.md) - `xkmsctl user` and `xkmsctl admin`
 - [FIDO2 Security Keys](https://github.com/automate-the-things/go-xkms/blob/main/docs/fido2-ctap2/cli.md) - Hardware security key operations
 - [Threshold Signatures (FROST)](https://github.com/automate-the-things/go-xkms/blob/main/docs/frost-threshold-signing/cli.md) - Distributed threshold cryptography
-- [TLS Operations](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/cli.md) - TLS certificate and chain retrieval (canonical: `docs/certificate-authority/`)
+- [TLS Operations](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/cli.md) - TLS certificate and chain retrieval (canonical: `go-xkms/docs/certificate-authority/`)
 
 ## Key Management
 
@@ -35,7 +36,7 @@ Key CLI topics (`xkmsctl`, documented in go-xkms):
 
 ## Usage Guides
 
-### Basic Operations
+### Basic Operations (go-xkms library)
 
 1. **Initialize go-xkms** with your chosen backend
 2. **Generate or import keys** using the appropriate key type
