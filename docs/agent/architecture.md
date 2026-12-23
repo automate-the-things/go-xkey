@@ -5,11 +5,12 @@
 
 ## The problem
 
-The xKey network agent lets a remote machine use the xKey services running on
-a master machine — PKCS#11, FIDO2, PIV, CCID, crypto, SSH — without ever
-holding key material itself. That guarantee only holds if the master's agent
-server can tell, on every connection, exactly which remote machines it has
-agreed to trust, and can stop trusting one the moment an administrator says
+The xKey network agent is the trust layer for letting a remote machine use a
+master machine's keys without ever holding key material itself. Only that layer
+exists: the gRPC server registers no services, so no PKCS#11, FIDO2, PIV, CCID,
+crypto or SSH operation is proxied. That guarantee only holds if the master's
+agent server can tell, on every connection, exactly which remote machines it
+has agreed to trust, and can stop trusting one the moment an administrator says
 so. Two properties have to hold together for that to be true:
 
 - a certificate that chains to the trusted CA is **necessary** to connect,
@@ -110,11 +111,12 @@ never reaches past a service layer into business logic directly.
 
 ## Shape chosen: codes and pending requests are persisted, not held in memory
 
-`agent start` is a separate, long-running process, so it must see codes and
-requests that a later `xkey agent` command creates. `EnrollmentStore` persists all three record types, each under its own
-namespace so they can never be confused for one another (`FileStore`'s
-`agents/`, `codes/`, `pending/` subdirectories; `DAOStore`'s `agents`,
-`codes`, `pending` DAO namespaces):
+`agent start` is a separate, long-running process, so records that a later
+`xkey agent` command creates must be visible to it. No RPC redeems a code or
+submits a request. `EnrollmentStore` persists all three record types, each
+under its own namespace so they can never be confused for one another
+(`FileStore`'s `agents/`, `codes/`, `pending/` subdirectories; `DAOStore`'s
+`agents`, `codes`, `pending` DAO namespaces):
 
 - **One-time codes** are stored by the hex-encoded SHA-256 hash of the code
   value (`hashCode`), never the plaintext code, so a compromised store

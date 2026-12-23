@@ -64,7 +64,7 @@ xkey product surface.
 ## Data flow
 
 ```
-xkey auth register --server https://kms.example.com:8443 --spki-pin … --setup-token …
+xkey auth register --server https://kms.example.com:8443 --spki-pin …
    → SDK transport: BeginRegistration (/api/v1/webauthn/sdk/registration/begin)
      → HardwareAdapter.MakeCredential  (presence satisfied locally)
    → SDK transport: FinishRegistration (/api/v1/webauthn/sdk/registration/finish)
@@ -84,9 +84,10 @@ useful where the relying party already trusts a certificate.
 - **`--spki-pin` verifies the server before enrolling.** At registration time
   the client may have no CA bundle; the pin is what stops enrolment against an
   impostor. See [`../platform-trust/architecture.md`](../platform-trust/architecture.md).
-- **`--setup-token` is a pre-authorized enrolment credential.** It is a
-  bearer secret with a narrow purpose and should be short-lived — it authorizes
-  creating a credential, which is the highest-value thing in this flow.
+- **`--setup-token` does not change the outcome of a registration.** The client
+  sends it as a bearer token, and the server's registration endpoints do not
+  read it. Whether a server accepts a new account is decided by its own
+  registration setting, which refuses when it is not set.
 - **The credential is only as strong as the authenticator's backend.** A
   headless login backed by `--backend software` proves possession of a file.
 - **User presence is satisfied without a human.** That is the entire point, and

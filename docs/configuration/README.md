@@ -127,14 +127,14 @@ no xkmsd-backed key mode ([virtual-authenticator/cli.md](../virtual-authenticato
 
 ## FIDO2 Credential Storage
 
-`xkey fido2 --storage` selects where credentials live
+`xkey fido2 --storage` selects where the PIN and the credential records live
 (`cmd/xkey/cmd/fido2.go:392-395`):
 
 | Value | Description |
 |-------|-------------|
 | `memory` | Default (`fido2.go:197`); credentials are lost on exit |
-| `file` | Persistent; `--storage-path` overrides the directory (default `<data dir>/fido2`) |
-| `barrier` | Persistent and barrier-encrypted |
+| `file` | Keeps the PIN and the credential records, but not the signing keys of the `software` and `tpm2` backends; `--storage-path` overrides the directory (default `<data dir>/fido2`) |
+| `barrier` | Persistent and barrier-encrypted; keeps the signing keys with `--backend software`, not with `tpm2` |
 
 ```bash
 sudo HOME="$HOME" xkey fido2 --storage file
@@ -143,9 +143,9 @@ sudo HOME="$HOME" xkey fido2 --storage file
 The default `--storage-path` is under the xKey data directory, which comes
 from `XKEY_DATA_DIR`, else the xKey home
 (`XKEY_HOME`, else `$HOME/.xkey`). Where `sudo` resets `HOME` to root's, a
-bare `sudo xkey fido2 --storage file` keeps the credentials under root's
-home (`/root/.xkey/data/fido2`), not yours: pass your own `HOME`, as above, or
-give `--storage-path`.
+bare `sudo xkey fido2 --storage file` keeps the store under root's home
+(`/root/.xkey/data/fido2`), not yours: pass your own `HOME`, as above, or give
+`--storage-path`.
 
 The LUKS2 commands are registered under `xkey luks2`
 (`seal.go:89`, `unseal.go:66`, `lock.go:58`, `migrate.go:102`, `wipe.go:89`,

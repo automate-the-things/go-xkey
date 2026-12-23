@@ -169,9 +169,11 @@ xkey device device-info "Pixel-8"
 xkey device status --device "Pixel-8"
 ```
 
-Android hardware attestation proves the key was generated inside the phone's
-secure element, and the evidence chains to Google's roots — which have to be in
-your truststore, classified `android-hardware`. See
+`device status` prints the stored pairing record; it neither contacts the phone
+nor checks an attestation. Android hardware attestation proves the key was
+generated inside the phone's secure element, and the evidence chains to
+Google's roots — which have to be in your truststore, classified
+`android-hardware`. See
 [`../platform-trust/user.md`](../platform-trust/user.md).
 
 ## PIV, OATH and sync

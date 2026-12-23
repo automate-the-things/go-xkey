@@ -98,7 +98,7 @@ The phone-side app must match them
 
 #### MTU Handling
 
-Default MTU: 247 bytes (`DefaultMTU`, `pkg/phone/phone.go:83`)
+MTU: 247 bytes (`DefaultMTU`, `pkg/phone/phone.go:83`), used by both roles whatever the link negotiated
 Minimum MTU: 23 bytes (`MinMTU`, `go-xkms/pkg/pairingproto/constants.go`)
 Max payload per fragment: MTU - 7 (header)
 

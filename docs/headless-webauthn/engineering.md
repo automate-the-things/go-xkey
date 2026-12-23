@@ -38,7 +38,7 @@ device), the CLI (`cmd/xkey/cmd/auth.go`, `auth_piv.go`,
 | `--server` | — | **required** — server URL |
 | `--spki-pin` | `""` | SPKI SHA-256 pin for certificate pinning |
 | `--tls-ca` | `""` | extra PEM CA bundle, on top of the xKey trust store |
-| `--setup-token` | `""` | pre-authorized enrolment token |
+| `--setup-token` | `""` | sent as a bearer token; the server's registration endpoints do not read it |
 | `--email` | — | **required** — the canonical login key to enrol |
 | `--display-name` | the login key | human-readable name |
 | `--pin-stdin` | `false` | read the authenticator's CTAP2 PIN from standard input |
@@ -143,8 +143,8 @@ token; a WebAuthn session fails with `ErrAuthRefreshTokenMissing`),
   unrelated certificate in the trust store cannot break a working pinned
   invocation. Named together with `--tls-ca`, the pin is additive on top of
   chain validation (`xkms.VerifySPKIPinnedConnection`) rather than discarded.
-- **A setup token is single-purpose and should be short-lived.** It authorizes
-  creating a credential.
+- **A setup token has no effect on registration.** The server's own
+  registration setting decides whether it accepts a new account.
 - **`--piv` is a different authentication path, not a fallback.** It uses mTLS
   with a slot certificate; WebAuthn is not attempted.
 - **The login key is an email, and it has no default.** The server resolves
@@ -174,9 +174,9 @@ Failures surface as xkey's own typed errors (`cmd/xkey/cmd/auth.go`,
 `newFIDO2Ceremony` wrap into the xkey-specific ones above so the operator sees
 the flags that resolve each failure.
 
-**Fail closed:** an SPKI mismatch, an unavailable authenticator, an expired or
-invalid setup token, an origin or RP-id mismatch, or an expired ceremony session
-all refuse. Nothing falls back to a weaker credential.
+**Fail closed:** an SPKI mismatch, an unavailable authenticator, a server that
+does not accept new accounts, an origin or RP-id mismatch, or an expired
+ceremony session all refuse. Nothing falls back to a weaker credential.
 
 Note that the relying party deliberately returns a uniform 401 for every
 ceremony failure ([`go-xkms/docs/webauthn/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/api.md)),

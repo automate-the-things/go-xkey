@@ -95,14 +95,18 @@ secret-tool clear service myservice username me
 
 ## What "collections" mean here
 
-Every folder in xkey's password manager (see
-[`../password/user.md`](../password/user.md)) is a Secret Service
-"collection". The default collection (what most tools use when they do not
-ask for one by name) is the root folder. Passwords the app saved in the barrier are
-visible to Secret Service clients: this is the same store, viewed through a
-different protocol, not a separate copy. Passwords added with
-`xkey password add`, or saved in the app before `xkey barrier init`, are in
-a separate store and are not visible here.
+A folder in xkey's password manager (see
+[`../password/user.md`](../password/user.md)) is a Secret Service "collection"
+if its name has only the letters `A`-`Z` and `a`-`z`, digits and `_`. One
+folder with any other name (a space, `-`, `.`, an accent, or a nested folder)
+stops the export at startup: the daemon logs `failed to export existing
+collections`, and the folders after it and all existing items are not exported.
+The default collection (what most tools use when they do not ask for one by
+name) is the root folder. Passwords the app saved in the barrier are visible to
+Secret Service clients: this is the same store, viewed through a different
+protocol, not a separate copy. Passwords added with `xkey password add`, or
+saved in the app before `xkey barrier init`, are in a separate store and are
+not visible here.
 
 ## FIPS mode
 

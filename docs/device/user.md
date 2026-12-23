@@ -4,10 +4,11 @@
 > Conflicts with this document are defects. Fix them here first.
 
 This page covers the two things you bring a second machine into xkey's trust
-boundary for: using a phone as a hardware key backend, and letting a remote
-host reuse this one's key backends as an agent. For the day-to-day phone
-operations after pairing (signing, FIDO2, PIV sync, OATH sync, sharing),
-see [phone-hsm/user.md](../phone-hsm/user.md).
+boundary for: using a phone as a hardware key backend, and enrolling a remote
+host as an agent of this one. Enrolment issues the certificate only: the agent
+server offers no service, so a remote host cannot use this one's key backends.
+For the day-to-day phone operations after pairing (signing, FIDO2, PIV sync,
+OATH sync, sharing), see [phone-hsm/user.md](../phone-hsm/user.md).
 
 ## Pair a phone over Bluetooth
 
@@ -64,10 +65,9 @@ for reaching it from the network and the rest of its flags.
 
 ## Enroll this machine as a remote agent
 
-On the machine you want to grant remote access *to* xkey's local backends
-(the master), start the agent server first — see
-[agent/user.md](../agent/user.md). Then, on the machine that will connect
-remotely:
+On the machine that remote devices enroll with (the master), start the agent
+server first — see [agent/user.md](../agent/user.md). Then, on the machine that
+will connect remotely:
 
 ```
 xkey device enroll --server master.example.com:9443 --xkmsd-url grpcs://xkms.example.com:8443
@@ -75,8 +75,8 @@ xkey device enroll --server master.example.com:9443 --xkmsd-url grpcs://xkms.exa
 
 This device generates its own key pair, gets it signed by the xkmsd
 certificate authority, and confirms the master accepts the resulting
-certificate — all in one step. A successful `enroll` means `connect` will
-work immediately:
+certificate — all in one step. A successful `enroll` leaves the files `connect`
+needs. `connect` prints `Connected to master` without calling the master:
 
 ```
 xkey device connect master.example.com:9443

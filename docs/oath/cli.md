@@ -130,7 +130,7 @@ The credential goes to the default backend; `scan` has no `--backend` flag.
 | `--display` | `-1` | Display index to scan (`-1` = all) |
 | `--list-displays` | `false` | List available displays and exit |
 | `-y, --yes` | `false` | Skip the confirmation prompt |
-| `--index` | `-1` | Select a QR code by index when multiple are found (without it, several codes list and fail with `ErrOATHMultipleQRFound`) |
+| `--index` | `-1` | Select a QR code by index when multiple are found, which needs several displays: one code at most is read from each (without it, several codes list and fail with `ErrOATHMultipleQRFound`) |
 | `--barrier-password-stdin`, `--barrier-password-file` | | Same as `add` |
 
 ```bash

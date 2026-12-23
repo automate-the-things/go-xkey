@@ -19,7 +19,7 @@ config key `device.trust_new_devices`, `false`).
 | `device scan` | `--timeout` (scan timeout; default from `device.scan_timeout`, `30s`) |
 | `device pair` | `--device` (name or address), `--timeout` (scan timeout; default from `device.scan_timeout`, `30s`), `--force` (re-pair even if already paired), `--so-pin-stdin` / `XKEY_SO_PIN` (verify a sealed enterprise policy so it is honoured in both directions; see below), `--barrier-password-stdin` / `--barrier-password-file` / `XKEY_BARRIER_PASSWORD` (seal the new pairing's key, if a barrier exists; see *The barrier, when one exists* below) |
 | `device list` | — |
-| `device status` | `--device` (check a specific device) |
+| `device status` | `--device` (name filter); prints the stored pairing record and does not contact the phone |
 | `device unpair <device-name>` | `--force` (skip confirmation) |
 
 ```

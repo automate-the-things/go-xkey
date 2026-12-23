@@ -108,9 +108,10 @@ management (`ListFolders`, `CreateFolder`, `MovePassword`, `RenameFolder`,
 Argon2id `XKPW` envelope with an authenticated header, see
 [engineering.md](engineering.md#encrypted-backup-format)), and KeePass
 KDBX / CSV / XML import (`pkg/pwimport`) — **GUI-only**, no CLI
-verb calls `pwimport`. It also drives the session verbs
-(`Unlock`/`Lock`/`GetStoreStatus`/`SetAccessMode`) through the same
-`transport.Client` the CLI's session verbs use, and the personal-vault verbs
+verb calls `pwimport`. It also binds the session verbs
+(`Unlock`/`Lock`/`GetStoreStatus`/`SetAccessMode`) over the same
+`transport.Client` the CLI's session verbs use, although no view calls
+`GetStoreStatus` or `SetAccessMode`, and the personal-vault verbs
 (`PasswordVaultPanel`: first-run enrollment with the one-time recovery code,
 unlock, rotate, remove, recover). There is no auto-unlock: a personal session
 opens only with the user's own factor.

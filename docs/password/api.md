@@ -26,7 +26,10 @@ symbols)`; folders `ListFolders`, `CreateFolder`, `ListPasswordsByFolder`,
 `RemoveVaultFactor`, `RecoverWithPassphrase`, `EnrollPasskey`,
 `UnlockWithPasskey`, `RecoverWithPasskey`, `EnrollKeyFactor`,
 `RecoverWithKeyFactor`, `UnlockWithKeyFactor`, `BrowserUnlockWithKeyFactor`,
-`ApproveBrowserVaultRequest`, `DenyBrowserVaultRequest`.
+`ApproveBrowserVaultRequest`, `DenyBrowserVaultRequest`. No view of the app
+calls `GetPassword`, `SearchPasswords`, `ListPasswordsByFolder`,
+`MovePassword`, `GetSupportedImportFormats`, `GetStoreStatus` or
+`SetAccessMode`.
 
 `xkey touch` and `xkey password type` talk to the running `xkey fido2`
 daemon over a local Unix domain socket (mode `0600`), the same IPC server

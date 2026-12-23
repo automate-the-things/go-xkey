@@ -98,8 +98,8 @@ authority named by `--xkmsd-url`/`XKMSD_URL` sign the resulting CSR, writes
 the key, CSR, certificate and CA trust anchor under the agent certificate
 directory (`agent-key.pem` 0600, `agent-csr.pem`, `agent-cert.pem`,
 `ca-cert.pem`), and then opens a mutually authenticated TLS connection to
-`--server` to confirm the master accepts the new certificate. A successful
-run always leaves the device able to run `device connect` immediately after.
+`--server` to confirm the master accepts the new certificate. A successful run
+leaves the certificate files that `device connect` reads.
 
 `--code` exists as a flag but always fails with
 `ErrDeviceEnrollCodeUnsupported`: a one-time enrollment code is redeemed by
@@ -108,9 +108,12 @@ the master's own enrollment service (`xkey agent` — see
 call it against. Drop `--code` and point `--xkmsd-url`/`XKMSD_URL` at the
 certificate authority instead.
 
-`connect` opens a connection to a previously enrolled master using the
-certificate `enroll` wrote; `--tls-cert`/`--tls-key`/`--tls-ca` override the
-default file locations when needed.
+`connect` prepares a client for a previously enrolled master from the
+certificate `enroll` wrote, prints `Connected to master at ...` and waits for a
+signal. It makes no call to the master, so the message does not show that the
+master was reached, and the master offers no service to call yet;
+`--tls-cert`/`--tls-key`/`--tls-ca` override the default file locations when
+needed.
 
 No CLI verb corresponds to the master's side of this exchange — that is
 `xkey agent start`/`status`/`code`/`pending`/`approve`/`reject`/`remove`,
