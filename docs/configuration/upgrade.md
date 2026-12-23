@@ -88,7 +88,8 @@ which has neither `production` nor `ble`. Without a Wails tag
 (`production`, `dev` or `bindings`) `cmd/xkey/gui_disabled.go` is built in, so
 a bare `xkey` prints build instructions instead of opening the desktop GUI;
 without `ble` the phone and BLE commands under `xkey device` are stubs that
-report the feature unavailable. For the desktop GUI or BLE, build from source
+report the feature unavailable, and `xkey device attest-device` and
+`xkey device enroll-phone` are missing (they have no stub). For the desktop GUI or BLE, build from source
 with `make build` or `make build-local` (see
 [the README](../README.md#building)).
 
