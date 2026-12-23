@@ -19,6 +19,35 @@ which accepts the same flags), the full `xkey fido2` flag reference (`--storage`
 [`virtual-authenticator/cli.md`](../virtual-authenticator/cli.md). `xkey auth
 register` / `login` are [`headless-webauthn/cli.md`](../headless-webauthn/cli.md).
 
+## Commands
+
+`xkey fido2` (alias `xkey fido`, `fido2Cmd` in `fido2.go`) and its subcommands:
+
+| Command | Source | Documented in |
+|---------|--------|---------------|
+| `xkey fido2`, `xkey fido2 start` | `fido2.go`, `fido2_status.go:48` | [virtual-authenticator/cli.md](../virtual-authenticator/cli.md) |
+| `xkey fido2 status` | `fido2_status.go:63` | [below](#xkey-fido2-status) |
+| `xkey fido2 policy`, `profile` | `fido2_policy.go:62`, `:123` | [virtual-authenticator/cli.md](../virtual-authenticator/cli.md) |
+| `xkey fido2 init-token`, `change-so-pin` | `fido2_init_token.go:90`, `:125` | [virtual-authenticator/cli.md](../virtual-authenticator/cli.md) |
+| `xkey fido2 provision-attestation` | `fido2_provision_attestation.go:137` | [below](#xkey-fido2-provision-attestation) |
+| `xkey touch` | `touch.go:32` | [below](#xkey-touch) |
+| `xkey unlock` | `unlock.go:64` | [below](#xkey-unlock) |
+
+`--backend` accepts only `software` (the default, `defaultFIDO2Backend`),
+`tpm2` and `phone`; anything else fails with `ErrFIDO2InvalidBackend`
+(`cmd/xkey/cmd/fido2.go`). Credentials are kept in memory unless
+`--storage file` or `--storage barrier` is given (`defaultFIDO2StorageType`,
+`fido2.go`). `--require-touch` defaults to `true`; `--interactive` and
+`--notify` (default `dialog`) are declared in the same file.
+
+`xkey fido2` registers no SO PIN flags. The host PIN service's SO and User
+PINs are managed by `xkey pin`: `set-so`, `set-user` (`pin_set.go:32`, `:61`),
+`change-so`, `change-user` (`pin_change.go:23`, `:41`), `verify`
+(`pin_verify.go:30`), `status` (`pin_status.go:54`) and `reset-lockout`
+(`pin_reset.go:25`).
+
+## `xkey touch`
+
 ## `xkey touch`
 
 Approves a pending user-presence request over IPC, or types a stored
