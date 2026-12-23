@@ -50,10 +50,12 @@ A cloud KMS strategy authenticates with the provider's own ambient
 credentials by default (the AWS SDK's default credential chain, GCP
 Application Default Credentials, Azure `DefaultAzureCredential`, or Vault's
 `VAULT_TOKEN` environment variable) — nothing further to set up if the
-machine already has those. `xkey barrier init` remembers the strategy's
-connection settings (region, project, vault URL, etc.) in the config file,
-so `xkey barrier unseal` and `xkey extension serve` need no flags to find
-the same key again. This binary must have been built with the matching Go
+machine already has those. `xkey barrier init` saves the strategy's
+connection settings (region, project, vault URL, etc.) to
+`~/.config/xkey/xkey.yaml`, the desktop app's file, not to the file the CLI
+reads, so a later `xkey barrier unseal` or `xkey extension serve` finds the
+same key again only when given `--config ~/.config/xkey/xkey.yaml`, or after
+the settings are copied into the CLI's file (see above). This binary must have been built with the matching Go
 build tag (`awskms`, `gcpkms`, `azurekv`, or `vault`) for the strategy to be
 available at all; a build without it reports which tag is missing rather
 than silently falling back to another strategy.
@@ -109,8 +111,15 @@ xkey barrier unseal --auto                       # TPM policy only, no password 
 
 A barrier sealed with a cloud KMS strategy needs no password at all —
 `xkey barrier unseal` (and `xkey extension serve`) rebuild the strategy from
-the connection settings `xkey barrier init` persisted and authenticate with
-the same ambient (or configured) credentials.
+the connection settings in the config file the CLI loads and authenticate
+with the same ambient (or configured) credentials. `xkey barrier init` saved
+those settings to `~/.config/xkey/xkey.yaml`, so pass
+`--config ~/.config/xkey/xkey.yaml`, or copy the settings into the CLI's
+file first:
+
+```bash
+xkey barrier unseal --config ~/.config/xkey/xkey.yaml
+```
 
 ## Recover after a platform change
 
