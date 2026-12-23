@@ -49,3 +49,29 @@ func TestHost(t *testing.T) {
 		assert.NotEqual(t, "sha384", xkms.DefaultTPMConfig.PlatformPCRBank)
 	})
 }
+
+// TestHost_PinsKeyBlocks pins the key blocks a host TPM is opened with:
+// go-xkms's defaults, and none of the "xkey tpm" commands' handles.
+func TestHost_PinsKeyBlocks(t *testing.T) {
+	config := Host("/dev/tpmrm0", "SHA-256", "", slog.New(slog.DiscardHandler)).Config
+	require.NotNil(t, config)
+
+	for name, block := range map[string]struct{ want, got any }{
+		"EK":           {xkms.DefaultTPMConfig.EK, config.EK},
+		"SSRK":         {xkms.DefaultTPMConfig.SSRK, config.SSRK},
+		"Platform SRK": {xkms.DefaultTPMConfig.PlatformSRK, config.PlatformSRK},
+		"IAK":          {xkms.DefaultTPMConfig.IAK, config.IAK},
+		"IDevID":       {xkms.DefaultTPMConfig.IDevID, config.IDevID},
+		"LAK":          {xkms.DefaultTPMConfig.LAK, config.LAK},
+	} {
+		require.NotNil(t, block.got, name)
+		assert.Equal(t, block.want, block.got, name)
+	}
+
+	require.NotNil(t, config.IAK)
+	assert.Equal(t, uint32(0x81020001), config.IAK.Handle)
+	assert.Equal(t, "RSA", config.IAK.KeyAlgorithm)
+	require.NotNil(t, config.LAK)
+	assert.Equal(t, uint32(0x81020002), config.LAK.Handle)
+	assert.Equal(t, "ECDSA", config.LAK.KeyAlgorithm)
+}
