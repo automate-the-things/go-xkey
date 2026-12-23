@@ -91,7 +91,7 @@ var tpmPolicySessionFactory = openTPMPolicySession
 // openTPMPolicySession opens the TPM policy service a command runs on, with
 // the same rule as every other xkey command: a configured xkmsd
 // (--xkmsd-url, XKMSD_URL or the config) makes it server mode; otherwise it
-// runs locally over this host's TPM (the tpm group's --device/--simulator),
+// runs locally over this host's TPM (the tpm group's --device),
 // with the registry in the xKey data directory, shared with the GUI.
 func openTPMPolicySession(cmd *cobra.Command) (*tpmPolicySession, error) {
 	svc := services.NewTPMPolicyService()
@@ -109,7 +109,7 @@ func openTPMPolicySession(cmd *cobra.Command) (*tpmPolicySession, error) {
 		return nil, err
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: getLogLevel()}))
-	local, err := openLocalTPMPolicies(logger, dataDir, tpmCfg.device, tpmCfg.useSimulator)
+	local, err := openLocalTPMPolicies(logger, dataDir, tpmCfg.device)
 	if err != nil {
 		return nil, err
 	}

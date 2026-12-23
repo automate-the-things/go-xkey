@@ -43,18 +43,18 @@ var acmeEnrollChallenges = map[string]bool{
 // module; the returned func releases it. Tests replace it with a stub.
 var openACMETPMModuleFunc = openACMETPMModule
 
-func openACMETPMModule(logger *slog.Logger, dataDir, device string, useSimulator bool) (sdkacme.ACMETPMModule, func() error, error) {
+func openACMETPMModule(logger *slog.Logger, dataDir, device string) (sdkacme.ACMETPMModule, func() error, error) {
 	dir, err := resolveDataDir(dataDir)
 	if err != nil {
 		return nil, nil, err
 	}
 	device = resolveTPMDevice(device)
-	if _, overTCP := strings.CutPrefix(device, tcpTPMDevicePrefix); !useSimulator && !overTCP {
+	if _, overTCP := strings.CutPrefix(device, tcpTPMDevicePrefix); !overTCP {
 		if _, statErr := os.Stat(device); statErr != nil {
 			return nil, nil, fmt.Errorf("acme: open tpm: tpm device %s not found: %w", device, statErr)
 		}
 	}
-	config, err := acmeEnrollTPMConfig(device, useSimulator)
+	config, err := acmeEnrollTPMConfig(device)
 	if err != nil {
 		return nil, nil, fmt.Errorf("acme: tpm config: %w", err)
 	}
@@ -79,7 +79,7 @@ func openACMETPMModule(logger *slog.Logger, dataDir, device string, useSimulator
 // newACMETPM opens the TPM the ACME client enrolls with.
 func newACMETPM(params *xkms.TPMParams) (xkms.TrustedPlatformModule, error) {
 	config := params.Config
-	tpm, err := xkms.NewTPM2(params)
+	tpm, err := newTPM2(params)
 	// An unprovisioned TPM still serves the ACME client; provisioning is an operator action.
 	unprovisioned := errors.Is(err, xkms.ErrTPMNotInitialized) && tpm != nil
 	if err != nil && !unprovisioned {
@@ -113,8 +113,8 @@ func loadACMEEKAttributes(tpm xkms.TrustedPlatformModule) error {
 const tcpTPMDevicePrefix = "tcp://"
 
 // acmeEnrollTPMConfig is the enrollment TPM configuration, with the handles `xkey tpm provision` uses.
-func acmeEnrollTPMConfig(device string, useSimulator bool) (*xkms.TPMConfig, error) {
-	base, err := newTPMConfig(device, useSimulator, ekCertHandleRSA)
+func acmeEnrollTPMConfig(device string) (*xkms.TPMConfig, error) {
+	base, err := newTPMConfig(device, ekCertHandleRSA)
 	if err != nil {
 		return nil, err
 	}
@@ -133,9 +133,11 @@ func acmeEnrollTPMConfig(device string, useSimulator bool) (*xkms.TPMConfig, err
 	}
 	config := merged
 	config.Device = device
-	config.UseSimulator = useSimulator
+	// An old config file may still set tpm.simulator; no setting selects
+	// the in-memory simulator, so the merge never turns it on.
+	config.UseSimulator = false
 	config.CommandAddress = ""
-	if address, overTCP := strings.CutPrefix(device, tcpTPMDevicePrefix); overTCP && !useSimulator {
+	if address, overTCP := strings.CutPrefix(device, tcpTPMDevicePrefix); overTCP {
 		config.Device = ""
 		config.CommandAddress = address
 	}
@@ -169,7 +171,6 @@ type acmeEnrollFlags struct {
 	timeout    time.Duration
 	dataDir    string
 	tpmDevice  string
-	simulator  bool
 	outDir     string
 }
 
@@ -270,7 +271,7 @@ ever written.`,
 			if err := ef.validate(); err != nil {
 				return err
 			}
-			tpm, release, err := openACMETPMModuleFunc(slog.Default(), ef.dataDir, ef.tpmDevice, ef.simulator)
+			tpm, release, err := openACMETPMModuleFunc(slog.Default(), ef.dataDir, ef.tpmDevice)
 			if err != nil {
 				return err
 			}
@@ -295,7 +296,6 @@ ever written.`,
 	fl.DurationVar(&ef.timeout, "timeout", 30*time.Second, "enrollment timeout")
 	fl.StringVar(&ef.dataDir, "data-dir", "", "xkey data directory (TPM key store)")
 	fl.StringVar(&ef.tpmDevice, "tpm-device", "", "TPM device path")
-	fl.BoolVar(&ef.simulator, "tpm-simulator", false, "use the TPM simulator")
 	fl.StringVar(&ef.outDir, "out-dir", "", "directory for the issued certificate (idevid.pem, ek.pem or attested.pem), iak.pem and chain.pem (default stdout)")
 	return c
 }
