@@ -50,8 +50,9 @@ printf '%s\n' "$PKCS11_PIN" | xkey piv --backend pkcs11 \
 # PIV-over-mTLS login
 xkey auth login --server https://xkms.example.com:8443 --piv --slot 9c --backend pkcs11
 
-# SSH keys
-xkey ssh keys generate --name yubikey-ssh --type ecdsa-p256 --backend pkcs11
+# SSH keys (only against an xkmsd: --server or a configured server)
+xkey ssh keys generate --server https://xkms.example.com:8443 \
+  --name yubikey-ssh --type ecdsa-p256 --backend pkcs11
 
 # Barrier sealing (saves the module and token to ~/.config/xkey/xkey.yaml;
 # the CLI reads ~/.xkey/config.yaml, see the note below)
@@ -59,7 +60,8 @@ xkey barrier init --strategy pkcs11 --pkcs11-library /usr/lib/libykcs11.so \
   --pkcs11-token "YubiKey PIV"
 
 # Virtual CCID smartcard device backed by the token (needs the open,
-# unlocked xKey app and local app access on; root or /dev/uhid access)
+# unlocked xKey app and local app access on; root or /dev/uhid access;
+# restart an xKey app that is already open after app-access enable)
 xkey app-access enable
 sudo HOME="$HOME" XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}" \
   XKEY_IPC_SOCKET="$XKEY_IPC_SOCKET" xkey usb device start --device-backend pkcs11
@@ -67,7 +69,13 @@ sudo HOME="$HOME" XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}" \
 
 Except for `usb device start`, none of these needs the GUI running to
 reach the token, as long as the token itself is plugged in and the PIN is
-correct. `usb device start` uses the keys of the open, unlocked xKey app
+correct. `ssh keys generate --backend pkcs11` works only against an xkmsd
+(`--server` or a configured one): the local SSH store has no backend
+provider and rejects any `--backend` value with `BackendUnavailableError`,
+and with an initialized barrier the local SSH store is refused altogether.
+`xkey app-access enable` only writes the settings file: an xKey app that is
+already open reads it at startup, so restart the app afterwards, or turn
+the setting on in the app's Settings, which applies at once. `usb device start` uses the keys of the open, unlocked xKey app
 over its socket, and fails with `xkey/pkcs11: xkms service not
 initialized` while local app access is off. `piv` takes the library
 path and token label as `--pkcs11-library` and `--pkcs11-token` (or the
@@ -98,8 +106,9 @@ scripted or headless PIV/SSH/barrier operations.
   certificate management — but each one fails while the barrier is sealed.
   Keys marked non-exportable stay non-exportable over the socket.
 - **The IPC socket is off by default.** Turn on **Settings → Browser → Let
-  other apps use my keys while xKey is open** (or `xkey app-access enable`)
-  and unlock xKey before an external application can reach it. `xkey usb
+  other apps use my keys while xKey is open** (or run `xkey app-access
+  enable` and restart an xKey app that is already open, since the command
+  only writes the settings file) and unlock xKey before an external application can reach it. `xkey usb
   device start` also needs the setting on: it uses the open xKey's keys and
   fails if no unlocked xKey is listening; with the setting off, it fails
   with `xkey/pkcs11: xkms service not initialized`.

@@ -63,14 +63,17 @@ operator re-adds keys, profiles, and pins after initializing the barrier.
 
 `xkeySSHBackend()` (`cmd/xkey/cmd/ssh.go`) resolves the CLI's SSH
 backend by checking whether a barrier root key exists at the resolved
-data directory. If it does, every SSH command returns
-`ErrSSHStoreBarrierEncrypted` rather than guessing at a passphrase prompt
+data directory. If it does, every SSH command that opens the local store
+returns `ErrSSHStoreBarrierEncrypted` rather than guessing at a passphrase prompt
 or re-implementing the GUI's TPM/PCR-policy auto-unseal machinery a second
 time. The check looks only for the root key, so it fails whether the
 barrier is locked or unlocked: unlocking in the app, which the sentinel's
 message suggests, does not let the CLI in. Barrier-encrypted SSH data is
-managed through the GUI, or the CLI works against an xkmsd with
-`--server`; this is a documented, deliberate gap — see
+managed through the GUI. With `--server` the CLI still runs `keys`,
+`host-keys`, `authorized-keys` and a `connect` without an xkey key (plain
+`ssh`), but a managed-key `connect` and every `console` read host-key pins
+from the local store and fail, and `profile` and `sessions` always use the
+local store. This is a documented, deliberate gap — see
 [engineering.md](engineering.md#known-gaps).
 
 ## Shape chosen: identical transport selection, one helper per front end
