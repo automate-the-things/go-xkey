@@ -37,6 +37,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 )
 
 // =============================================================================
@@ -484,6 +485,7 @@ func TestFIDO2_GetAssertion(t *testing.T) {
 	cred := registerCredential(t, client, true)
 	assertion, err := getAssertion(client, testRPID, nil, nil)
 	require.NoError(t, err, "GetAssertion should find the discoverable credential")
+	require.NoError(t, checkAssertionIdentity(cred, assertion))
 	requireValidAssertion(t, cred, assertion)
 }
 
@@ -633,6 +635,7 @@ func TestCTAPHIDClient_RegisterAndSign(t *testing.T) {
 	discoverable := registerCredential(t, client, true)
 	assertion, err = getAssertion(client, testRPID, nil, nil)
 	require.NoError(t, err)
+	require.NoError(t, checkAssertionIdentity(discoverable, assertion))
 	requireValidAssertion(t, discoverable, assertion)
 
 	require.Equal(t, 4, touches, "Each ceremony should take one touch")
@@ -801,14 +804,172 @@ func TestCeremonyRequests_CanonicalCBOR(t *testing.T) {
 	), sender.data)
 }
 
+// replySender answers every request with the same response.
+type replySender []byte
+
+func (r replySender) SendCBOR(byte, []byte) ([]byte, error) { return r, nil }
+
+// TestGetAssertion_Identity verifies that the IDs of a response are decoded and
+// that an assertion for another or an unnamed credential or user is refused.
+func TestGetAssertion_Identity(t *testing.T) {
+	cred := &MakeCredentialResult{CredentialID: []byte("credential"), UserID: []byte("user")}
+	entity := func(id any) map[string]any { return map[string]any{"id": id} }
+
+	tests := []struct {
+		name             string
+		credential, user any
+		decodeErr        string
+		identityErr      string
+	}{
+		{"registered", entity(cred.CredentialID), entity(cred.UserID), "", ""},
+		{"other credential", entity([]byte("other")), entity(cred.UserID), "", "assertion names credential"},
+		{"other user", entity(cred.CredentialID), entity([]byte("other")), "", "assertion names user"},
+		{"no credential", nil, entity(cred.UserID), "", "assertion names credential"},
+		{"no user", entity(cred.CredentialID), nil, "", "assertion names user"},
+		{"credential is not a map", "credential", entity(cred.UserID), "credential descriptor is not a map", ""},
+		{"user ID is not bytes", entity(cred.CredentialID), entity("user"), "user entity has no id", ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			response := map[int]any{2: []byte("authData"), 3: []byte("signature")}
+			if tc.credential != nil {
+				response[1] = tc.credential
+			}
+			if tc.user != nil {
+				response[4] = tc.user
+			}
+			data, err := marshalCTAP2(response)
+			require.NoError(t, err)
+
+			assertion, err := getAssertion(replySender(append([]byte{statusOK}, data...)), testRPID, nil, nil)
+			if tc.decodeErr != "" {
+				require.ErrorContains(t, err, tc.decodeErr)
+				return
+			}
+			require.NoError(t, err)
+			err = checkAssertionIdentity(cred, assertion)
+			if tc.identityErr != "" {
+				require.ErrorContains(t, err, tc.identityErr)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+// TestCTAPHIDClient_RequiresTouch verifies that a ceremony which succeeds
+// without an approved touch of its own is an error, and that a refused ceremony
+// and a command that needs no touch are returned as they are.
+func TestCTAPHIDClient_RequiresTouch(t *testing.T) {
+	cid := [4]byte{1, 2, 3, 4}
+	packet := func(cmd, value byte) []byte {
+		p := make([]byte, ctapHIDReportSize)
+		copy(p, append(cid[:], cmd, 0, 1, value))
+		return p
+	}
+
+	const noTouch = "without an approved touch"
+	tests := []struct {
+		name     string
+		cmd      byte
+		asks     bool
+		approves bool
+		status   byte
+		wantErr  string
+	}{
+		{"registration not asking", cmdMakeCredential, false, true, statusOK, noTouch},
+		{"assertion not asking", cmdGetAssertion, false, true, statusOK, noTouch},
+		{"registration not approved", cmdMakeCredential, true, false, statusOK, noTouch},
+		{"assertion not approved", cmdGetAssertion, true, false, statusOK, noTouch},
+		{"registration approved", cmdMakeCredential, true, true, statusOK, ""},
+		{"assertion approved", cmdGetAssertion, true, true, statusOK, ""},
+		{"assertion refused", cmdGetAssertion, false, true, statusNoCredentials, ""},
+		{"no ceremony", cmdGetInfo, false, true, statusOK, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			asks, approves := true, true
+			status := byte(statusOK)
+			conn := &fakeHIDConn{reports: make(chan []byte, 2)}
+			conn.respond = func([]byte) {
+				if asks {
+					conn.reports <- packet(ctapHIDKeepalive, ctapHIDKeepaliveTouch)
+				}
+				conn.reports <- packet(ctapHIDCBOR, status)
+			}
+			client := &ctapHIDClient{conn: conn, cid: cid, touch: func() (bool, error) {
+				return approves, nil
+			}}
+
+			// The touch of an earlier ceremony must not count for the next.
+			_, err := client.SendCBOR(cmdMakeCredential, nil)
+			require.NoError(t, err)
+
+			asks, approves, status = tc.asks, tc.approves, tc.status
+			resp, err := client.SendCBOR(tc.cmd, nil)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, []byte{tc.status}, resp)
+		})
+	}
+}
+
 // TestOpenHIDRaw_RefusesOtherNodes verifies that a node the kernel does not
 // report as the daemon's device is never returned to a caller.
 func TestOpenHIDRaw_RefusesOtherNodes(t *testing.T) {
-	_, err := openHIDRaw(os.DevNull, "xkey-e2e", 0)
+	_, err := openHIDRaw(os.DevNull, "xkey-e2e", 0, hidRawName)
 	require.ErrorContains(t, err, "failed to read HID device name")
 
-	_, err = openHIDRaw(filepath.Join(t.TempDir(), "missing"), "xkey-e2e", 0)
+	_, err = openHIDRaw(filepath.Join(t.TempDir(), "missing"), "xkey-e2e", 0, hidRawName)
 	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
+// TestOpenCTAPHIDClient_RefusesOtherName verifies that nothing is written to a
+// node whose name lookup works and returns another name. A FIFO stands in for
+// the node: what the client writes to it stays there for the test to read.
+func TestOpenCTAPHIDClient_RefusesOtherName(t *testing.T) {
+	// The device refuses the channel at once, so a client that gets as far as
+	// writing its request does not wait for an answer.
+	refusal := make([]byte, ctapHIDReportSize)
+	copy(refusal, append(broadcastCID[:], ctapHIDError, 0, 1, 0x06))
+
+	open := func(t *testing.T, name string) (left []byte, err error) {
+		path := filepath.Join(t.TempDir(), "hidraw")
+		require.NoError(t, unix.Mkfifo(path, 0o600))
+		fd, err := unix.Open(path, unix.O_RDWR|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+		require.NoError(t, err)
+		defer func() { _ = unix.Close(fd) }()
+		_, err = unix.Write(fd, refusal)
+		require.NoError(t, err)
+
+		lookups := 0
+		client, openErr := openCTAPHIDClient(path, "xkey-e2e", 0, func(f *os.File) (string, error) {
+			lookups++
+			require.Equal(t, path, f.Name())
+			return name, nil
+		}, nil)
+		require.Nil(t, client)
+		require.Equal(t, 1, lookups)
+
+		buf := make([]byte, 4*ctapHIDReportSize)
+		n, err := unix.Read(fd, buf)
+		require.NoError(t, err)
+		return buf[:n], openErr
+	}
+
+	left, err := open(t, "another-key")
+	require.ErrorContains(t, err, `is device "another-key", not the daemon's device "xkey-e2e"`)
+	require.Equal(t, refusal, left, "Only the device's own report should be in the node")
+
+	// With the daemon's name the client takes that report and writes INIT, so
+	// the check above sees a write when there is one.
+	left, err = open(t, "xkey-e2e")
+	require.ErrorContains(t, err, "CTAPHID error 0x06")
+	require.Len(t, left, ctapHIDReportSize+1)
+	require.Equal(t, byte(ctapHIDInit), left[5])
 }
 
 // =============================================================================

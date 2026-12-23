@@ -16,6 +16,7 @@
 package fido2
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/rand"
@@ -661,6 +662,7 @@ func makeCredential(sender cborSender, rpID, rpName, userName, userDisplayName s
 		AuthData:       authData,
 		ClientDataHash: clientDataHash,
 		RPID:           rpID,
+		UserID:         userID,
 	}, nil
 }
 
@@ -730,11 +732,53 @@ func getAssertion(sender cborSender, rpID string, credentialID []byte, clientDat
 		return nil, errors.New("missing signature")
 	}
 
+	credID, err := entityID(result, 1, "credential descriptor")
+	if err != nil {
+		return nil, err
+	}
+	userID, err := entityID(result, 4, "user entity")
+	if err != nil {
+		return nil, err
+	}
+
 	return &GetAssertionResult{
+		CredentialID:   credID,
 		AuthData:       authData,
 		Signature:      signature,
 		ClientDataHash: clientDataHash,
+		UserID:         userID,
 	}, nil
+}
+
+// entityID returns the "id" of the map at key in a GetAssertion response, or
+// nil when the response has no such member, which CTAP2 allows for a request
+// with an allow list.
+func entityID(response map[int]interface{}, key int, what string) ([]byte, error) {
+	member, ok := response[key]
+	if !ok {
+		return nil, nil
+	}
+	entity, ok := member.(map[interface{}]interface{})
+	if !ok {
+		return nil, &MessageError{Msg: what + " is not a map"}
+	}
+	id, ok := entity["id"].([]byte)
+	if !ok {
+		return nil, &MessageError{Msg: what + " has no id"}
+	}
+	return id, nil
+}
+
+// checkAssertionIdentity returns an error unless the assertion names the
+// credential and the user of the registration.
+func checkAssertionIdentity(cred *MakeCredentialResult, assertion *GetAssertionResult) error {
+	if len(assertion.CredentialID) == 0 || !bytes.Equal(assertion.CredentialID, cred.CredentialID) {
+		return &MessageError{Msg: fmt.Sprintf("assertion names credential %x, registered %x", assertion.CredentialID, cred.CredentialID)}
+	}
+	if len(assertion.UserID) == 0 || !bytes.Equal(assertion.UserID, cred.UserID) {
+		return &MessageError{Msg: fmt.Sprintf("assertion names user %x, registered %x", assertion.UserID, cred.UserID)}
+	}
+	return nil
 }
 
 // GetInfo retrieves authenticator information.
@@ -814,10 +858,12 @@ type MakeCredentialResult struct {
 	AuthData       []byte
 	ClientDataHash []byte
 	RPID           string
+	UserID         []byte
 }
 
 // GetAssertionResult holds the result of a GetAssertion operation.
 type GetAssertionResult struct {
+	CredentialID   []byte
 	AuthData       []byte
 	Signature      []byte
 	ClientDataHash []byte
