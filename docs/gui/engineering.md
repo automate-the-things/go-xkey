@@ -4,7 +4,7 @@
 
 ## Exported surface — `*App` itself
 
-`App` is bound alongside its services (`xkey/pkg/gui/app.go:2579`), so these
+`App` is bound alongside its services (`pkg/gui/app.go:2579`), so these
 top-level methods are also frontend-callable:
 
 | Method | Purpose |
@@ -148,7 +148,7 @@ beyond the type name.)
   go-xkms#1122, where the predecessor `dataToConfig` rebuilt `GUIConfig`
   from the DTO alone and silently zeroed both fields on every save.
 
-## Errors — `xkey/pkg/gui/errors.go`
+## Errors — `pkg/gui/errors.go`
 
 GUI-lifecycle sentinels: `ErrWindowCreate`, `ErrWindowShow`, `ErrWindowHide`,
 `ErrConfigLoad`, `ErrConfigSave`, `ErrServiceStart`, `ErrServiceStop`,
@@ -160,10 +160,10 @@ there is no shared error type across services beyond Go's `error` interface.
 
 ## Configuration
 
-`xkey/pkg/gui/config.go` — theme (`ThemeLight`/`ThemeDark`/`ThemeSystem`),
+`pkg/gui/config.go` — theme (`ThemeLight`/`ThemeDark`/`ThemeSystem`),
 window geometry, start-minimized, and other GUI-local settings, loaded
 through the same config precedence the CLI uses (flags > env > config file).
-`xkey/pkg/gui/enterprise_policy.go`'s `startupEnterprisePolicy` resolves an
+`pkg/gui/enterprise_policy.go`'s `startupEnterprisePolicy` resolves an
 enterprise policy that can apply before the Security Officer has logged in —
 see [../setup-wizard/](../setup-wizard/engineering.md).
 
@@ -182,7 +182,7 @@ through `SaveGUIConfig`.
 
 ## Tests
 
-`xkey/pkg/gui` and `xkey/pkg/gui/services` are two of the largest test
+`pkg/gui` and `pkg/gui/services` are two of the largest test
 surfaces in the module — each backend service file above has a matching
 `_test.go`, and `services/` additionally carries dozens of
 `coverage_*_test.go`/`final_*_test.go`/`surgical_*_test.go` files targeting

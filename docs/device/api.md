@@ -9,7 +9,7 @@ CLI-fronted xkey features — **no GUI (Wails) binding either.**
 
 Every verb under `xkey device` is exercised the same way: as a cobra command
 in `cmd/xkey/cmd/device*.go`. There is no `pkg/gui/services` type that wraps
-`xkey/pkg/pairing` or the agent-enrollment CSR flow. This is a real gap
+`pkg/pairing` or the agent-enrollment CSR flow. This is a real gap
 relative to most other xkey features, not an omission from this page:
 
 - `pkg/gui/services/pairing_service.go`'s `PairingService` is a **different
@@ -26,7 +26,7 @@ alongside it.
 
 ## SDK
 
-`xkey/pkg/qrgen` and `xkey/pkg/qrscan` are ordinary Go packages any Go
+`pkg/qrgen` and `pkg/qrscan` are ordinary Go packages any Go
 program in this module can import directly (payload encode/decode, terminal
 QR rendering, screen scanning) — there is no separate SDK facade for them,
 and none is needed since they have no network or IPC surface of their own.

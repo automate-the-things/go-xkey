@@ -1,7 +1,7 @@
 # Key Import and Export
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: the import, export and copy functions of the `pkg/xkms` service and the wrapping algorithms each backend accepts; for the CLI see [`xkmsctl key`](cli/key.md).
+> Scope: the import, export and copy functions of the `go-xkms/pkg/xkms` service and the wrapping algorithms each backend accepts; for the CLI see [`xkmsctl key`](cli/key.md).
 
 go-xkms moves keys between systems as wrapped key material. The key is
 encrypted under a wrapping public key that the destination backend provides,
@@ -9,7 +9,7 @@ and only the destination can unwrap it.
 
 ## Service API
 
-Each function takes a `context.Context` first (`pkg/xkms/service.go:1849-2088`):
+Each function takes a `context.Context` first (`go-xkms/pkg/xkms/service.go:1849-2088`):
 
 | Function | Description |
 |----------|-------------|
@@ -21,7 +21,7 @@ Each function takes a `context.Context` first (`pkg/xkms/service.go:1849-2088`):
 | `CopyKey(ctx, sourceKID, destBackend, destAttrs)` | Copy a key from one backend to another |
 | `WrapKeyByID`, `UnwrapKeyByID` | Wrap and unwrap under a key the server holds, addressed by ID |
 
-The types are in `pkg/backend/backend_importexport.go`:
+The types are in `go-xkms/pkg/backend/backend_importexport.go`:
 
 - `ImportParameters` (`:74`): `WrappingPublicKey`, `ImportToken`, `Algorithm`,
   `ExpiresAt` (a `*time.Time`, nil when the parameters do not expire) and
@@ -33,7 +33,7 @@ A backend supports import if it implements `backend.ImportBackend` (`:132`), and
 export if it implements `ExportBackend`. `ImportExportBackend` (`:281`) embeds
 both. `types.Capabilities` reports the halves as `Import` and `Export`, and
 `SupportsImportExport()` is true only when both are set
-(`pkg/types/types.go:1670-1705`).
+(`go-xkms/pkg/types/types.go:1670-1705`).
 
 ## Wrapping algorithms
 
@@ -70,16 +70,16 @@ material (`:103`). Prefer the SHA-256 variants.
 
 Citations:
 
-- Software: `pkg/backend/software/software.go:494`, `:727`, `:1075`.
-- Symmetric: `pkg/keyprovider/symmetric/backend.go:1381`, `:1627`.
-- PKCS#11: `pkg/backend/pkcs11/pkcs11_importexport.go:99`, `:755`.
-- AWS: `pkg/backend/awskms/awskms.go:1071`, `:1221`, `:1278`.
-- GCP: `pkg/backend/gcpkms/gcpkms_importexport.go:94`, `:264`, `:302`.
-- Azure: `pkg/backend/azurekv/azurekv_importexport.go:116`, `:467`.
-- Vault: `pkg/backend/vault/vault_importexport.go:80`, `:312`.
-- TPM 2.0: `pkg/backend/tpm2/importexport.go:62`, `:225`, `:265`. A tenant-scoped
+- Software: `go-xkms/pkg/backend/software/software.go:494`, `:727`, `:1075`.
+- Symmetric: `go-xkms/pkg/keyprovider/symmetric/backend.go:1381`, `:1627`.
+- PKCS#11: `go-xkms/pkg/backend/pkcs11/pkcs11_importexport.go:99`, `:755`.
+- AWS: `go-xkms/pkg/backend/awskms/awskms.go:1071`, `:1221`, `:1278`.
+- GCP: `go-xkms/pkg/backend/gcpkms/gcpkms_importexport.go:94`, `:264`, `:302`.
+- Azure: `go-xkms/pkg/backend/azurekv/azurekv_importexport.go:116`, `:467`.
+- Vault: `go-xkms/pkg/backend/vault/vault_importexport.go:80`, `:312`.
+- TPM 2.0: `go-xkms/pkg/backend/tpm2/importexport.go:62`, `:225`, `:265`. A tenant-scoped
   TPM backend refuses imports outside the system tenant (`:238`).
-- Phone: `pkg/backend/phone/import_export.go:58`.
+- Phone: `go-xkms/pkg/backend/phone/import_export.go:58`.
 
 The wrapping private key stays in the destination backend. Wrapping happens
 outside it, so the plaintext material exists in the caller's memory until it
@@ -191,7 +191,7 @@ destination's own parameters instead.
 
 | Error | Returned when |
 |-------|---------------|
-| `xkms.ErrImportExportNotSupported` | The backend implements neither half, or not the half requested (`pkg/xkms/errors.go:282`) |
+| `xkms.ErrImportExportNotSupported` | The backend implements neither half, or not the half requested (`go-xkms/pkg/xkms/errors.go:282`) |
 | `xkms.ErrBackendNotFound` | No backend has that name (`errors.go:222`) |
 | `backend.ErrExportNotSupported` | The backend never releases key material |
 | `backend.ErrImportNotSupported` | The backend cannot import |
@@ -200,7 +200,7 @@ destination's own parameters instead.
 | `backend.ErrNotSupported`, `backend.ErrOperationNotSupported` | Azure and Vault's form of "not supported" |
 | `backend.ErrKeyAlreadyExists` | A key with that name already exists |
 
-The `backend.` sentinels are in `pkg/backend/errors.go`. Match them with
+The `backend.` sentinels are in `go-xkms/pkg/backend/errors.go`. Match them with
 `errors.Is`.
 
 ## Troubleshooting

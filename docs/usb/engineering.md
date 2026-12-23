@@ -4,7 +4,7 @@
 
 ## Exported surface — virtual CCID device
 
-### `xkey/pkg/ccid`
+### `pkg/ccid`
 
 | Symbol | Kind | Notes |
 |---|---|---|
@@ -27,13 +27,13 @@ Supported APDU instructions (`bridge.go:164-169`, dispatched by a
 compute/verify signature and encipher/decipher (`bridge.go:240-261` and
 surrounding).
 
-### `xkey/pkg/gadget`
+### `pkg/gadget`
 
 | Symbol | Kind | Notes |
 |---|---|---|
 | `gadget.Transport` | interface | `Read(ctx) ([]byte, error)`, `Write(data) error`, `Close() error` (`transport.go:18-33`) — deliberately small "to accommodate future transports such as NFC" |
 | `gadget.TransportType` | type | `TransportUHID`, and the ConfigFS/FunctionFS equivalent |
-| `gadget.UHIDTransport` / `NewUHIDTransport(dev *uhid.Device, logger)` | type/func | wraps `pkg/fido2/uhid` |
+| `gadget.UHIDTransport` / `NewUHIDTransport(dev *uhid.Device, logger)` | type/func | wraps `go-xkms/pkg/fido2/uhid` |
 | `gadget.FunctionFSTransport` / `NewFunctionFSTransport(mountDir, fs, logger)` | type/func | ConfigFS/FunctionFS gadget I/O |
 | `gadget.ConfigFS` / `NewConfigFS(config, fs, logger)` | type/func | `Create`, `Bind`, `Unbind`, `Destroy`, `GadgetDir`, `IsBound` — manages the kernel gadget's ConfigFS tree |
 | `gadget.GadgetConfig` / `DefaultGadgetConfig()` | type/func | vendor/product IDs, functions to enable |
@@ -41,7 +41,7 @@ surrounding).
 | `gadget.WithFileSystem(fs)`, `gadget.WithHIDDevicePath(path)` | `Option` funcs | functional options on `New` |
 | `gadget.BuildCCIDDescriptors()`, `BuildFunctionFSStrings()` | func | USB descriptor bytes for the CCID class and FunctionFS |
 
-## Errors — CCID (`xkey/pkg/ccid/errors.go`)
+## Errors — CCID (`pkg/ccid/errors.go`)
 
 | Sentinel | Meaning |
 |---|---|
@@ -53,10 +53,10 @@ surrounding).
 | `ccid.ErrLoginFailed` / `ErrSignFailed` / `ErrVerifyFailed` / `ErrEncryptFailed` / `ErrDecryptFailed` / `ErrKeyGenerationFailed` / `ErrCertificateReadFailed` | PKCS#11 operation failures surfaced back through the bridge |
 
 `gadget` has its own error types (`GadgetError`, `DetailError`,
-`SentinelCauseError`, `WrappedError`, `xkey/pkg/gadget/errors.go`) used to
+`SentinelCauseError`, `WrappedError`, `pkg/gadget/errors.go`) used to
 wrap ConfigFS/FunctionFS filesystem failures with the operation and cause.
 
-## Exported surface — portable USB disk images (`xkey/pkg/usb`)
+## Exported surface — portable USB disk images (`pkg/usb`)
 
 | Symbol | Kind | Notes |
 |---|---|---|
@@ -78,7 +78,7 @@ wrap ConfigFS/FunctionFS filesystem failures with the operation and cause.
 **not** a plain `string`; `CreateImage` rejects a `nil` passphrase. It takes
 the caller's `context.Context` first and opens the passphrase under it.
 
-## Errors — disk images (`xkey/pkg/usb/errors.go`)
+## Errors — disk images (`pkg/usb/errors.go`)
 
 | Sentinel | Meaning |
 |---|---|

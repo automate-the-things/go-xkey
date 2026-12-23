@@ -24,7 +24,7 @@ xkey is a virtual FIDO2/WebAuthn authenticator that exposes itself as a USB HID 
          | /dev/uhid
          v
 +-------------------+
-|    fido2Device    |  xkey/cmd/xkey/cmd
+|    fido2Device    |  cmd/xkey/cmd
 |                   |
 +-------------------+
          |
@@ -105,7 +105,7 @@ The Credential Master Key (CMK) is wrapped twice, once by the Admin Key (AK) der
 
 ### KeyManager Component
 
-`KeyManager` (`pkg/fido2/authenticator/key_manager.go:93`) orchestrates all key
+`KeyManager` (`go-xkms/pkg/fido2/authenticator/key_manager.go:93`) orchestrates all key
 derivation, wrapping, and unwrapping. It holds the unwrapped AK, CMK, SMK, and
 UMK in go-enclave-backed `*secure.Buffer`s (mlocked, wiped on `Lock`) and never
 caches the attestation key unwrapped: `AttestationSigner` unwraps it for each
@@ -127,7 +127,7 @@ signature.
 ### Key Derivation Parameters
 
 The UMK is derived with Argon2id using these parameters (`umk*` constants,
-`pkg/fido2/authenticator/key_manager.go:67-79`); the SMK is derived by the SO
+`go-xkms/pkg/fido2/authenticator/key_manager.go:67-79`); the SMK is derived by the SO
 PIN manager:
 
 | Parameter | Value | Description |
@@ -142,7 +142,7 @@ PIN manager:
 
 ### fido2Device
 
-**Location**: `xkey/cmd/xkey/cmd/fido2.go:747`
+**Location**: `cmd/xkey/cmd/fido2.go:747`
 
 The top-level component behind `xkey fido2` that manages the virtual FIDO2 device lifecycle.
 
@@ -164,7 +164,7 @@ notifier, and CDP bridge.
 
 ### CTAPHIDHandler
 
-**Location**: `pkg/fido2/authenticator/hid_adapter.go`
+**Location**: `go-xkms/pkg/fido2/authenticator/hid_adapter.go`
 
 Handles CTAP-HID protocol framing over the 64-byte HID packets.
 
@@ -176,7 +176,7 @@ Handles CTAP-HID protocol framing over the 64-byte HID packets.
 
 ### Authenticator
 
-**Location**: `pkg/fido2/authenticator/authenticator.go`
+**Location**: `go-xkms/pkg/fido2/authenticator/authenticator.go`
 
 The core CTAP2 authenticator implementation.
 
@@ -267,7 +267,7 @@ Xkey implements the `deviceConfig` extension for relying party configuration ver
 
 **Extension Processing:**
 
-`DeviceConfigExtension` (`pkg/fido2/authenticator/ext_deviceconfig.go:47`):
+`DeviceConfigExtension` (`go-xkms/pkg/fido2/authenticator/ext_deviceconfig.go:47`):
 
 ```go
 type DeviceConfigExtension struct {
@@ -299,7 +299,7 @@ marshals it to JSON, and returns its SHA-256.
 
 ## UserPresenceHandler Interface
 
-**Location**: `pkg/fido2/authenticator/user_presence.go`
+**Location**: `go-xkms/pkg/fido2/authenticator/user_presence.go`
 
 Abstracts user presence and verification handling, allowing different implementations for automation vs. interactive use.
 
@@ -344,7 +344,7 @@ type UserVerificationResult struct {
 
 ### AutoGrantHandler
 
-**Location**: `pkg/fido2/authenticator/user_presence_auto.go`
+**Location**: `go-xkms/pkg/fido2/authenticator/user_presence_auto.go`
 
 Automatically approves all user presence and verification requests. Default for automation scenarios.
 
@@ -360,7 +360,7 @@ Behavior:
 
 ### InteractiveHandler
 
-**Location**: `pkg/fido2/authenticator/user_presence_interactive.go`
+**Location**: `go-xkms/pkg/fido2/authenticator/user_presence_interactive.go`
 
 Prompts the user via terminal for presence confirmation and PIN entry.
 
@@ -383,7 +383,7 @@ Behavior:
 
 ## FIDO2KeyBackend Interface
 
-**Location**: `pkg/fido2/authenticator/keybackend/keybackend.go`
+**Location**: `go-xkms/pkg/fido2/authenticator/keybackend/keybackend.go`
 
 Abstracts cryptographic key operations, allowing different backend implementations.
 
@@ -440,7 +440,7 @@ type FIDO2KeyCapabilities struct {
 
 ### BackendAdapter
 
-**Location**: `pkg/fido2/authenticator/keybackend/adapter.go`
+**Location**: `go-xkms/pkg/fido2/authenticator/keybackend/adapter.go`
 
 There are no per-backend FIDO2 implementations. A single adapter wraps any
 go-xkms `KeyProvider` and implements `FIDO2KeyBackend` on top of it, translating
@@ -504,9 +504,9 @@ With LUKS:      App --> Barrier (AES-256-GCM) --> luks.Backend --> filestorage.B
 | Barrier (always active) | AES-256-GCM per-value | Root key sealed by strategy (TPM2, software, cloud KMS) |
 | LUKS (optional base) | AES-256-XTS full-volume | Passphrase + Argon2id (kernel dm-crypt) |
 
-The barrier is initialized during the setup wizard regardless of whether LUKS is selected. When LUKS is selected as the storage type, the barrier writes its encrypted data into the LUKS mount point, providing dual-layer encryption. The root module's `luks.Backend` (`pkg/storage/luks/backend.go:43`) implements `storage.Backend` by delegating to a `pkg/storage/file` store rooted at the LUKS mount point when unlocked (`backend.go:89`).
+The barrier is initialized during the setup wizard regardless of whether LUKS is selected. When LUKS is selected as the storage type, the barrier writes its encrypted data into the LUKS mount point, providing dual-layer encryption. The root module's `luks.Backend` (`go-xkms/pkg/storage/luks/backend.go:43`) implements `storage.Backend` by delegating to a `go-xkms/pkg/storage/file` store rooted at the LUKS mount point when unlocked (`backend.go:89`).
 
-The GUI's TPM auto-unseal records the sealed passphrase's blob ID in `gui.auto_unseal_blob_id` (`AutoUnsealBlobID`, `xkey/pkg/gui/config.go:109`). For a returning user the `App` tries it at startup (`xkey/pkg/gui/app.go:2966`) and reseals the blob with current PCR values on shutdown (`app.go:3573`).
+The GUI's TPM auto-unseal records the sealed passphrase's blob ID in `gui.auto_unseal_blob_id` (`AutoUnsealBlobID`, `pkg/gui/config.go:109`). For a returning user the `App` tries it at startup (`pkg/gui/app.go:2966`) and reseals the blob with current PCR values on shutdown (`app.go:3573`).
 
 Static passwords and other sensitive data stored through the barrier backend are transparently encrypted by the barrier's AES-256-GCM layer before reaching the base storage.
 
@@ -514,7 +514,7 @@ For full details on the barrier, barrier auto-unseal, and LUKS integration, see 
 
 ### CredentialStorage Interface
 
-**Location**: `pkg/fido2/authenticator/config.go`
+**Location**: `go-xkms/pkg/fido2/authenticator/config.go`
 
 Basic credential persistence interface.
 
@@ -531,7 +531,7 @@ type CredentialStorage interface {
 
 ### StatefulCredentialStorage Interface
 
-**Location**: `pkg/fido2/authenticator/storage.go`
+**Location**: `go-xkms/pkg/fido2/authenticator/storage.go`
 
 Extended interface with authenticator state persistence.
 
@@ -547,9 +547,9 @@ type StatefulCredentialStorage interface {
 
 ### Implementations
 
-**MemoryStorage** (`pkg/fido2/authenticator/storage_memory.go:25`): In-memory implementation for testing.
+**MemoryStorage** (`go-xkms/pkg/fido2/authenticator/storage_memory.go:25`): In-memory implementation for testing.
 
-**BackendStorage** (`pkg/fido2/authenticator/storage_backend.go:83`): Wraps a storage backend for persistent storage.
+**BackendStorage** (`go-xkms/pkg/fido2/authenticator/storage_backend.go:83`): Wraps a storage backend for persistent storage.
 
 ## Data Flow
 

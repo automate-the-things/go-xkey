@@ -30,7 +30,7 @@ because it checked it.
 
 `xkey auth register` and `xkey auth login` take the authenticator's CTAP2 PIN
 two ways, resolved by `resolvePINInput`
-(`xkey/cmd/xkey/cmd/pin_input.go:159-161,181`), in precedence order:
+(`cmd/xkey/cmd/pin_input.go:159-161,181`), in precedence order:
 
 | Source | Notes |
 |---|---|
@@ -165,7 +165,7 @@ gets a stored password.
 ## `xkey agent`
 
 Lifecycle management for a long-running xkey agent instance
-(`xkey/cmd/xkey/cmd/agent*.go`), including its CA integration.
+(`cmd/xkey/cmd/agent*.go`), including its CA integration.
 
 ```
 xkey agent --help
@@ -176,7 +176,7 @@ xkey agent --help
 Runs the whole first-time setup for one agent's instance — barrier init, the
 host PIN service, the FIDO2 authenticator's Security Officer PIN, all four
 primary PIV slots (9a, 9c, 9d, 9e), and an SSH key — in one non-interactive
-call (`xkey/cmd/xkey/cmd/provision.go`). It calls the same service-layer
+call (`cmd/xkey/cmd/provision.go`). It calls the same service-layer
 functions `barrier init`, `pin set-so`/`set-user`, `fido2 init-token`, `piv
 generate` and `ssh keys generate` each already call; there is no separate
 implementation of any of those ceremonies.

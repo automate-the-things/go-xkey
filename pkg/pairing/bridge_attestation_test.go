@@ -22,6 +22,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/big"
 	"testing"
 	"time"
@@ -136,6 +137,117 @@ func newTestBridgeWithTPM(t *testing.T, tpm TPMEnroller) *Bridge {
 	})
 	require.NoError(t, err)
 	return b
+}
+
+// untouchableTPM is a TPMEnroller whose every method fails the test: a
+// handler that hands it to the TPM after its backend authorization should
+// have refused the request is caught here, not in a later assertion.
+type untouchableTPM struct {
+	TPMEnroller
+	t *testing.T
+}
+
+func (u untouchableTPM) touched(method string) {
+	u.t.Fatalf("TPM %s called on a refused enrollment request", method)
+}
+func (u untouchableTPM) EKCertificate() (*x509.Certificate, error) {
+	u.touched("EKCertificate")
+	return nil, nil
+}
+func (u untouchableTPM) IAKAttributes() (*xkms.KeyAttributes, error) {
+	u.touched("IAKAttributes")
+	return nil, nil
+}
+func (u untouchableTPM) ActivateCredential([]byte, []byte) ([]byte, error) {
+	u.touched("ActivateCredential")
+	return nil, nil
+}
+func (u untouchableTPM) ProvisionIAKCert([]byte, *x509.Certificate) error {
+	u.touched("ProvisionIAKCert")
+	return nil
+}
+
+// enrollmentOperations lists the four host enrollment handlers with a request
+// for each that names the given backend and is otherwise well formed.
+func enrollmentOperations(t *testing.T, backend string) map[string]func(*Bridge) error {
+	t.Helper()
+	ctx := context.Background()
+	marshal := func(v any) json.RawMessage {
+		raw, err := json.Marshal(v)
+		require.NoError(t, err)
+		return raw
+	}
+	cert := selfSignedTestCert(t, "enrollment").Raw
+	return map[string]func(*Bridge) error{
+		"getTCGCSRIDevID": func(b *Bridge) error {
+			_, err := b.handleGetTCGCSRIDevID(ctx, marshal(pairingproto.RemoteGetTCGCSRIDevIDParams{Backend: backend}))
+			return err
+		},
+		"activateCredential": func(b *Bridge) error {
+			_, err := b.handleActivateCredential(ctx, marshal(pairingproto.RemoteActivateCredentialParams{
+				Backend: backend, CredentialBlob: []byte{1}, EncryptedSecret: []byte{2},
+			}))
+			return err
+		},
+		"getAttestationQuote": func(b *Bridge) error {
+			_, err := b.handleGetAttestationQuote(ctx, marshal(pairingproto.RemoteGetAttestationQuoteParams{
+				Backend: backend, PCRIndices: []int{0}, Nonce: []byte{3},
+			}))
+			return err
+		},
+		"storeEnrollmentCerts": func(b *Bridge) error {
+			_, err := b.handleStoreEnrollmentCerts(ctx, marshal(pairingproto.RemoteStoreEnrollmentCertsParams{
+				Backend: backend, IAKCert: cert, IDevIDCert: cert,
+			}))
+			return err
+		},
+	}
+}
+
+// A policy that denies tpm2 but permits another backend must refuse every
+// host enrollment operation, whichever backend name the phone sends, before
+// the TPM is touched: all four are served by the host TPM.
+func TestEnrollmentOperations_PolicyDenyingTPM2RefusesEveryBackendName(t *testing.T) {
+	for _, requested := range []string{"", BackendTPM2, "pkcs11"} {
+		for name, op := range enrollmentOperations(t, requested) {
+			t.Run(name+"/backend="+requested, func(t *testing.T) {
+				b, err := NewBridge(&mockTransportClient{}, &BridgeConfig{
+					Logger:          testLogger(),
+					TPM:             untouchableTPM{t: t},
+					AllowedBackends: []string{"pkcs11"},
+					DeniedBackends:  []string{BackendTPM2},
+				})
+				require.NoError(t, err)
+				require.True(t, b.isBackendAllowed("pkcs11"), "the policy under test must permit the other backend")
+
+				err = op(b)
+				require.Error(t, err)
+				if requested == "pkcs11" {
+					assert.ErrorIs(t, err, pairingproto.ErrBridgeInvalidParams)
+				} else {
+					assert.ErrorIs(t, err, pairingproto.ErrBridgeBackendDenied)
+				}
+			})
+		}
+	}
+}
+
+// A request naming a backend other than tpm2 conflicts with the host TPM that
+// would serve it and is refused before any TPM call, even under a policy that
+// permits both backends.
+func TestEnrollmentOperations_ConflictingBackendNameRefused(t *testing.T) {
+	for name, op := range enrollmentOperations(t, "pkcs11") {
+		t.Run(name, func(t *testing.T) {
+			b := newTestBridgeWithTPM(t, untouchableTPM{t: t})
+			require.True(t, b.isBackendAllowed("pkcs11"))
+			require.True(t, b.isBackendAllowed(BackendTPM2))
+
+			err := op(b)
+			require.Error(t, err)
+			assert.ErrorIs(t, err, pairingproto.ErrBridgeInvalidParams)
+			assert.Contains(t, err.Error(), "pkcs11")
+		})
+	}
 }
 
 // --- certFingerprint ---
@@ -479,6 +591,22 @@ func TestBuildTCGCSRIDevID_EKCertificateMissing(t *testing.T) {
 	tpm := &mockTPMEnroller{ekCert: nil}
 	_, err := buildTCGCSRIDevID(tpm)
 	assert.ErrorIs(t, err, pairingproto.ErrEKCertificateMissing)
+	code, msg := mapErrorToRPC(err)
+	assert.Equal(t, pairingproto.ErrorCodeAttestUnsupported, code)
+	assert.Equal(t, "the TPM has no endorsement key certificate", msg)
+}
+
+// The SDK's EK-certificate-not-found is the same missing EK as a nil
+// certificate, and is refused with the same -32010 ATTESTATION_UNSUPPORTED,
+// not -32009 ATTESTATION_FAILED.
+func TestBuildTCGCSRIDevID_EKCertificateNotFound(t *testing.T) {
+	tpm := &mockTPMEnroller{ekCertErr: fmt.Errorf("read EK NV index: %w", xkms.ErrTPMEndorsementCertNotFound)}
+	_, err := buildTCGCSRIDevID(tpm)
+	assert.ErrorIs(t, err, pairingproto.ErrEKCertificateMissing)
+	assert.ErrorIs(t, err, xkms.ErrTPMEndorsementCertNotFound, "the SDK's cause must be kept")
+	code, msg := mapErrorToRPC(err)
+	assert.Equal(t, pairingproto.ErrorCodeAttestUnsupported, code)
+	assert.Equal(t, "the TPM has no endorsement key certificate", msg)
 }
 
 func TestBuildTCGCSRIDevID_IAKAttributesError(t *testing.T) {

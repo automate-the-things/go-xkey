@@ -1,7 +1,7 @@
 # Certificate Management
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: the certificate functions of the `pkg/xkms` service and the hardware certificate storage in `pkg/storage/hardware`; for the CLI see [`xkmsctl cert`](cli/cert.md).
+> Scope: the certificate functions of the `go-xkms/pkg/xkms` service and the hardware certificate storage in `go-xkms/pkg/storage/hardware`; for the CLI see [`xkmsctl cert`](cli/cert.md).
 
 go-xkms stores each key's certificate and certificate chain next to the key.
 By default, certificates go in the backend's certificate storage, which is a
@@ -25,9 +25,9 @@ Each function takes a `context.Context` first. It addresses the key either by
 | `TLSCertificate` | `TLSCertificateByID` | Get a `tls.Certificate`: the private key, leaf and chain |
 | `ListCertificates(ctx, backend...)` | — | List certificate IDs across all backends, or only those named |
 
-These functions are defined in `pkg/xkms/service.go:984-1074` and
-`pkg/xkms/service.go:1226-1272`, and the `ByID` chain, exists and TLS forms at
-`pkg/xkms/service.go:1779-1831`.
+These functions are defined in `go-xkms/pkg/xkms/service.go:984-1074` and
+`go-xkms/pkg/xkms/service.go:1226-1272`, and the `ByID` chain, exists and TLS forms at
+`go-xkms/pkg/xkms/service.go:1779-1831`.
 
 ### Example
 
@@ -75,8 +75,8 @@ same, err := xkms.CertificateByID(ctx, "software:::api.example.com")
 
 ## Hardware certificate storage
 
-`pkg/storage/hardware` stores certificates on the device. Hardware storage
-implements `HardwareCertStorage` (`pkg/storage/hardware/interface.go`):
+`go-xkms/pkg/storage/hardware` stores certificates on the device. Hardware storage
+implements `HardwareCertStorage` (`go-xkms/pkg/storage/hardware/interface.go`):
 
 - the certificate and chain operations
 - `GetCapacity`, which returns the total and available slots, or
@@ -91,12 +91,12 @@ implements `HardwareCertStorage` (`pkg/storage/hardware/interface.go`):
 
 In hybrid mode a save falls back to external storage only when the device
 fails with a capacity error or a hardware-unavailable error. Any other device
-error is returned (`pkg/storage/hardware/hybrid_cert_storage.go:369`).
+error is returned (`go-xkms/pkg/storage/hardware/hybrid_cert_storage.go:369`).
 
 ### PKCS#11
 
 A PKCS#11 token stores certificates as `CKO_CERTIFICATE` objects.
-`(*pkcs11.Backend).CreateCertificateStorage` (`pkg/backend/pkcs11/cert_config.go:78`)
+`(*pkcs11.Backend).CreateCertificateStorage` (`go-xkms/pkg/backend/pkcs11/cert_config.go:78`)
 builds certificate storage from a `CertStorageConfig`. It returns a
 `storage.Backend`:
 
@@ -123,7 +123,7 @@ On a YubiKey PIV token, deletes use the SO PIN, because libykcs11 refuses
 ### TPM 2.0
 
 TPM NV RAM holds certificates through `hardware.NewTPM2CertStorage(tpm, cfg)`
-(`pkg/storage/hardware/tpm2_cert_storage.go:132`). It takes an open TPM
+(`go-xkms/pkg/storage/hardware/tpm2_cert_storage.go:132`). It takes an open TPM
 transport and a `TPM2CertStorageConfig`:
 
 | Field | Default | Rule |
@@ -141,7 +141,7 @@ TPM there. To combine it with external storage, wrap it in
 
 The storage returned by `CreateCertificateStorage` in hardware or hybrid mode
 is a `*hardware.HardwareBackendAdapter`. `GetHardwareStorage()`
-(`pkg/storage/hardware/backend_adapter.go:263`) returns the underlying
+(`go-xkms/pkg/storage/hardware/backend_adapter.go:263`) returns the underlying
 `HardwareCertStorage`:
 
 ```go
@@ -153,7 +153,7 @@ if adapter, ok := certStorage.(*hardware.HardwareBackendAdapter); ok {
 
 ## Errors
 
-These sentinels are in `pkg/storage/hardware/errors.go`:
+These sentinels are in `go-xkms/pkg/storage/hardware/errors.go`:
 
 | Error | Meaning |
 |-------|---------|

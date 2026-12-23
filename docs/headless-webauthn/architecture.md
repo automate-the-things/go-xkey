@@ -18,7 +18,7 @@ credential holder.
   the single canonical headless WebAuthn ceremony driver in the stack
   (go-xkms#721). xkey drives the authenticator half of both ceremonies
   through its `HardwareAdapter` (`webauthnclient.NewHardwareAdapter`), backed
-  by `pkg/fido2` — the same adapter `xkmsctl` uses, and the same driver whose
+  by `go-xkms/pkg/fido2` — the same adapter `xkmsctl` uses, and the same driver whose
   `RelyingParty` seam (`TransportRelyingParty`) speaks the SDK transport
   routes this feature runs over. Documented in
   [`../../../docs/webauthn/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/engineering.md)
@@ -28,7 +28,7 @@ credential holder.
   adapter drives like any other attached security key: HID enumeration does
   not distinguish it from real hardware.
 
-xkey's own code (`xkey/cmd/xkey/cmd/auth.go`) supplies the server-side
+xkey's own code (`cmd/xkey/cmd/auth.go`) supplies the server-side
 ceremony glue directly over its SDK transport connection — `BeginRegistration`
 / `FinishRegistration` / `BeginAuthentication` / `FinishAuthentication` — plus
 the credential storage. Nothing about the relying party changes: from the
@@ -51,11 +51,11 @@ Rejected alternatives:
 | Piece | Where |
 |---|---|
 | Authenticator adapter | `go-xkms/pkg/webauthn/client.HardwareAdapter`, re-exported at `sdk/go/webauthnclient` |
-| Authenticator | `pkg/fido2/authenticator`, `pkg/fido2/uhid` |
-| CLI and server-side ceremony glue | `xkey/cmd/xkey/cmd/auth.go`, `xkey/cmd/xkey/cmd/webauthn_ceremony.go` |
-| Session and token storage | `xkey/pkg/tokenstore`, `xkey/pkg/serverregistry` |
-| PIV login alternative | `xkey/cmd/xkey/cmd/auth_piv.go`, `pkg/pivcert` |
-| Relying party | `go-xkms/pkg/webauthn`, served over the SDK ceremony routes (`pkg/api/rest`'s `/api/v1/webauthn/sdk/...`) |
+| Authenticator | `go-xkms/pkg/fido2/authenticator`, `go-xkms/pkg/fido2/uhid` |
+| CLI and server-side ceremony glue | `cmd/xkey/cmd/auth.go`, `cmd/xkey/cmd/webauthn_ceremony.go` |
+| Session and token storage | `pkg/tokenstore`, `pkg/serverregistry` |
+| PIV login alternative | `cmd/xkey/cmd/auth_piv.go`, `go-xkms/pkg/pivcert` |
+| Relying party | `go-xkms/pkg/webauthn`, served over the SDK ceremony routes (`go-xkms/pkg/api/rest`'s `/api/v1/webauthn/sdk/...`) |
 
 Capability row: **"Headless WebAuthn registration/login (no browser)"** under the
 xkey product surface.
@@ -92,7 +92,7 @@ useful where the relying party already trusts a certificate.
   it is why this belongs to agents and CI rather than to workstations. See
   [`../agent-automation/architecture.md`](../agent-automation/architecture.md).
 - **Tokens returned by login are session credentials** and are stored by
-  `xkey/pkg/tokenstore` — which store, and whether it is encrypted, matters.
+  `pkg/tokenstore` — which store, and whether it is encrypted, matters.
 
 ## What this feature deliberately does not do
 

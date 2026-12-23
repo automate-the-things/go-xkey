@@ -27,7 +27,7 @@ import (
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/config"
-	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
+	wailsruntime "github.com/automate-the-things/go-xkey/pkg/gui/wailsrt"
 )
 
 // Version is the xKey application version. It is set at build time.

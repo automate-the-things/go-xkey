@@ -7,7 +7,7 @@
 Automation is configuration and IPC rather than a Go API, with one exception:
 the presence handler an authenticator is constructed with.
 
-### `xkey fido2` flags (`xkey/cmd/xkey/cmd/fido2.go`)
+### `xkey fido2` flags (`cmd/xkey/cmd/fido2.go`)
 
 | Flag | Default | Effect |
 |---|---|---|
@@ -24,7 +24,7 @@ the presence handler an authenticator is constructed with.
 | `--cdp-port` | `9222` | DevTools port |
 | `--default-password` | `""` | password typed on a bare touch |
 
-### PIN input (`xkey/cmd/xkey/cmd/pin_input.go`)
+### PIN input (`cmd/xkey/cmd/pin_input.go`)
 
 `xkey auth register`, `xkey auth login` and `xkey unlock` share one resolver,
 in precedence order: `--pin-stdin`, then `XKEY_PIN`.
@@ -45,7 +45,7 @@ which is the server's public-key pin and remains a value flag (it carries a
 fingerprint, never a credential). An authenticator with no PIN configured
 needs none.
 
-### `xkey unlock` (`xkey/cmd/xkey/cmd/unlock.go`)
+### `xkey unlock` (`cmd/xkey/cmd/unlock.go`)
 
 Takes the PIN flags above plus `--socket` (auto-detect). Errors:
 `ErrUnlockDaemonNotRunning`, `ErrUnlockMissingPIN`, `ErrUnlockFailed`,
@@ -53,7 +53,7 @@ Takes the PIN flags above plus `--socket` (auto-detect). Errors:
 gates on: the daemon granted the unlock but still reports itself locked, or
 released some subsystems and left others (the barrier) locked.
 
-The PIN `unlock` verifies against is resolved by `pkg/pinselect` (reached through `xkmssdk.ResolvePINBackend`)
+The PIN `unlock` verifies against is resolved by `go-xkms/pkg/pinselect` (reached through `xkmssdk.ResolvePINBackend`)
 (go-xkms#307): the persisted strategy at `<dataDir>/pin/strategy`, read by
 the GUI, `xkey extension serve` and `xkey pin` alike, so the same value
 authenticates everywhere. `xkey extension serve` resolves it once at
@@ -69,14 +69,14 @@ status` for the governing strategy before relying on `unlock` there.
 
 #### The unlock-attempt budget (go-xkms#272)
 
-`AppLockService` (`xkey/pkg/gui/services/app_lock_service.go`) enforces its
+`AppLockService` (`pkg/gui/services/app_lock_service.go`) enforces its
 own budget of `AppLockPINMaxAttempts` (8) unlock attempts, independent of
 and in addition to whatever counter the PIN backend or hardware strategy
 keeps. It exists because that other counter is not reachable on every
 branch `Unlock` takes: the software PIN backend keeps none of its own, and
 a sealed barrier's counter lives behind the very barrier the PIN is trying
 to open. The budget is persisted at `<dataDir>/pin/unlock_attempts`
-(`xkey/pkg/gui/services/app_lock_attempts.go`; JSON, atomic
+(`pkg/gui/services/app_lock_attempts.go`; JSON, atomic
 temp-file-then-rename, `0600`), a sibling of the PIN state, NOT behind the
 barrier — deliberately, so it is readable and writable while the barrier
 stays sealed.
@@ -106,7 +106,7 @@ separate process from the daemon whose `AppLockService` holds the live
 counter, so they reach the same persisted file directly through
 `services.ResetAppLockAttempts(dataDir)` instead.
 
-### `xkey touch` (`xkey/cmd/xkey/cmd/touch.go`)
+### `xkey touch` (`cmd/xkey/cmd/touch.go`)
 
 | Flag | Default | Notes |
 |---|---|---|
@@ -118,7 +118,7 @@ a no-op unless the daemon was started with `--default-password`, in which case
 it types that password; a script that loops on `xkey touch` must run the
 daemon without one.
 
-### Presence handlers (`pkg/fido2/authenticator`, `xkey/pkg/presence`)
+### Presence handlers (`go-xkms/pkg/fido2/authenticator`, `pkg/presence`)
 
 `NewAuthenticator` returns `ErrUserPresenceHandlerRequired` when
 `Config.UserPresenceHandler` is nil. There is no default. The handlers:
@@ -135,10 +135,10 @@ itself.
 
 ### Programmatic devices
 
-`pkg/fido2/virtualdevice` (`native_virtual_device.go`) installs
+`go-xkms/pkg/fido2/virtualdevice` (`native_virtual_device.go`) installs
 `NewAutoGrantHandler()` when its caller supplies no handler, with the reason
 stated at that line: a native virtual device is driven programmatically and
-has no prompt channel. The CDP bridge (`xkey/pkg/cdp`) registers a Chrome
+has no prompt channel. The CDP bridge (`pkg/cdp`) registers a Chrome
 virtual authenticator with automatic presence simulation and user
 verification simulated by Chrome. Both are test devices; neither is the
 daemon a browser or `xkey auth` talks to.
@@ -150,7 +150,7 @@ daemon a browser or `xkey auth` talks to.
 `ErrXKeyAuthFailed`. That is how an SDK consumer authenticates through a running
 xkey instead of a key file.
 
-### `xkey provision` (`xkey/cmd/xkey/cmd/provision.go`, #1033)
+### `xkey provision` (`cmd/xkey/cmd/provision.go`, #1033)
 
 Sequences the same service-layer functions "barrier init", "pin
 set-so"/"set-user", "fido2 init-token", "piv generate" and "ssh keys
@@ -216,7 +216,7 @@ it as skipped, rather than failing the whole run over one step that cannot
 succeed either way it is ordered.
 
 FIDO2 token initialization normally waits on an interactive user-presence
-prompt (`requestUserPresence`, `pkg/fido2/authenticator/token.go`).
+prompt (`requestUserPresence`, `go-xkms/pkg/fido2/authenticator/token.go`).
 `provisionFIDO2` substitutes `authenticator.NewAutoGrantHandler()` — the same
 handler `extension_serve.go` installs for headless operation — for the
 interactive handler `fido2 init-token` installs. It also forces
@@ -376,7 +376,7 @@ finds it.
 ## Persistence
 
 Nothing new. Credentials are the authenticator's; sessions are
-`xkey/pkg/tokenstore`; the socket is ephemeral.
+`pkg/tokenstore`; the socket is ephemeral.
 
 ## Test strategy
 
@@ -384,24 +384,24 @@ Nothing new. Credentials are the authenticator's; sessions are
   daemon headlessly and drives registration and login unattended, supplying
   presence with `xkey touch` in a loop. Automation is what makes that suite
   possible, so it is also the suite that covers it.
-- **Presence and verification flags** — `pkg/fido2/authenticator` suites prove
+- **Presence and verification flags** — `go-xkms/pkg/fido2/authenticator` suites prove
   that a missing handler is refused, that auto-grant sets UP and not UV, and
   that UV follows a verified PIN or a verifying backend only.
 - **Browser automation** — Playwright specs through the CDP bridge.
-- **IPC** — `xkey/pkg/ipc` suites; `xkey/cmd/xkey/cmd/{unlock,touch}` paths.
-- **Agent lifecycle** — `xkey/cmd/xkey/cmd/agent_lifecycle_test.go`.
-- **Unlock-attempt budget** — `xkey/pkg/gui/services/app_lock_attempts_test.go`
+- **IPC** — `pkg/ipc` suites; `cmd/xkey/cmd/{unlock,touch}` paths.
+- **Agent lifecycle** — `cmd/xkey/cmd/agent_lifecycle_test.go`.
+- **Unlock-attempt budget** — `pkg/gui/services/app_lock_attempts_test.go`
   (the persisted counter directly: restarts, corruption, concurrent
   writers under `-race`) and `app_lock_service_test.go` /
   `app_lock_attempts_test.go` (through `Unlock`: decrements only on a real
   rejection, not on a fault; blocks at zero without evaluating the PIN;
   resets on success and on `ResetAttempts`). `pin_service_test.go` proves
   `ResetLockout` / `SetUserPIN` reach a wired `AppLockService`.
-  `xkey/cmd/xkey/cmd/pin_test.go` proves `reset-lockout` / `set-user` reach
+  `cmd/xkey/cmd/pin_test.go` proves `reset-lockout` / `set-user` reach
   the persisted file from a separate process; `unlock_test.go` proves the
   CLI surfaces the remaining-attempts count and that `--pin` no longer
   parses.
-- **`xkey provision`** — `xkey/cmd/xkey/cmd/provision_test.go`, driven
+- **`xkey provision`** — `cmd/xkey/cmd/provision_test.go`, driven
   through `RootCmd.Execute()` end to end with three *distinct* secrets (a
   test that collapsed them back to one value would pass by coincidence, so
   the suite deliberately does not): a fresh temp home provisions completely
@@ -430,9 +430,9 @@ different.
 ## Socket resolution and instances (#1033)
 
 `--socket` is one persistent root flag, bound to `XKEY_IPC_SOCKET` through viper
-(`xkey/cmd/xkey/cmd/root.go`). Every command resolves it through
+(`cmd/xkey/cmd/root.go`). Every command resolves it through
 `resolvedSocketPath` (`state_source.go`): first the flag, then the env var, then
-`ipc.DefaultSocketPath()`. `DefaultSocketPath` (`xkey/pkg/ipc/socket.go`) checks,
+`ipc.DefaultSocketPath()`. `DefaultSocketPath` (`pkg/ipc/socket.go`) checks,
 in order:
 
 1. `XKEY_IPC_SOCKET`.
@@ -459,7 +459,7 @@ in order:
    is no `/tmp` fallback: a shared directory lets another local user create the
    directory first and receive the PIN (#1117).
 
-The socket directory is checked on both ends (`xkey/pkg/ipc/socketdir.go`):
+The socket directory is checked on both ends (`pkg/ipc/socketdir.go`):
 
 - `NewServer` (`server.go:495`) calls `ensureSocketDir` (`socketdir.go:100`),
   which creates each missing component with `Mkdir(0700)` and re-validates it
@@ -473,7 +473,7 @@ The socket directory is checked on both ends (`xkey/pkg/ipc/socketdir.go`):
 - A stale socket is unlinked only through `reclaimSocket` (`socketdir.go:147`):
   directory valid, file is a socket, owned by a trusted uid. A regular file at the
   socket path is never deleted. The GUI takes over a live socket
-  (`xkey/pkg/gui/app.go:3330-3337`) only on `ErrSocketInUse` and only through
+  (`pkg/gui/app.go:3330-3337`) only on `ErrSocketInUse` and only through
   `ipc.ReclaimSocket`.
 - `ipc.Dial` (`client.go:273`) validates the directory, connects, then reads the
   listener's uid with `peerUID` — `peercred_linux.go` (`SO_PEERCRED`),
@@ -503,14 +503,14 @@ socket in it chmod it to `0700` first (`privateDir` / `privateTempDir`).
 `<XKEY_HOME>/run/extension-host-launcher.sh` (mode 0700), which exports
 `XKEY_HOME` and execs `xkey extension host`. Chrome can't pass arguments to a
 native host, so the launcher is what pins a profile to its instance
-(`xkey/pkg/nativemsg/manifest.go` `GenerateLauncherScript`,
+(`pkg/nativemsg/manifest.go` `GenerateLauncherScript`,
 `InstallProfileManifest`). `--profile-dir` is Chrome-only
 (`ErrExtensionProfileDirChromeOnly`).
 
 The acceptance tests are `instance_isolation_test.go` (two daemons under one
 UID, where a client naming B never sees A's credential),
-`extension_profile_dir_test.go` and `xkey/pkg/nativemsg/profile_manifest_test.go`.
+`extension_profile_dir_test.go` and `pkg/nativemsg/profile_manifest_test.go`.
 
-`xkey/pkg/pkcs11/ipc_transport.go`'s `NewIPCTransport` resolves its default
+`pkg/pkcs11/ipc_transport.go`'s `NewIPCTransport` resolves its default
 socket through `ipc.DefaultSocketPath()` as well (#1038), so the module and
 the CLI always agree on which instance an unqualified caller talks to.

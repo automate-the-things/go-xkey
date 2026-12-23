@@ -19,6 +19,8 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
@@ -108,6 +110,28 @@ func (b *Bridge) enroller() (TPMEnroller, error) {
 	return b.tpm, nil
 }
 
+// authorizeHostTPM authorizes a remote.* enrollment request against the
+// bridge's backend policy. Every enrollment operation is served by the one
+// host TPM, whatever backend name the phone supplies, so the policy is always
+// checked for BackendTPM2: checking the phone's name instead would let a
+// policy that denies tpm2 but permits another backend reach the TPM. A
+// request that names any backend other than tpm2 conflicts with the device
+// that would serve it and is refused before the TPM is touched. An empty name
+// means tpm2. The returned name is the backend the request is served by.
+func (b *Bridge) authorizeHostTPM(requested string) (string, error) {
+	if requested != "" && requested != BackendTPM2 {
+		b.logger.Warn("enrollment request names a backend other than the host TPM", "backend", requested)
+		return "", &pairingproto.SentinelCauseError{
+			Sentinel: pairingproto.ErrBridgeInvalidParams,
+			Cause:    fmt.Errorf("enrollment is served by the %q backend, not %q", BackendTPM2, requested),
+		}
+	}
+	if err := b.checkBackendAccess(BackendTPM2); err != nil {
+		return "", err
+	}
+	return BackendTPM2, nil
+}
+
 // tpmError wraps a TPM failure so that callers match both ErrTPMOperationFailed
 // and the underlying cause, while the cause still reaches the phone in the
 // JSON-RPC error message.
@@ -143,11 +167,8 @@ func (b *Bridge) handleGetTCGCSRIDevID(_ context.Context, params json.RawMessage
 		return nil, pairingproto.ErrBridgeInvalidParams
 	}
 
-	backend := p.Backend
-	if backend == "" {
-		backend = BackendTPM2
-	}
-	if err := b.checkBackendAccess(backend); err != nil {
+	backend, err := b.authorizeHostTPM(p.Backend)
+	if err != nil {
 		return nil, err
 	}
 
@@ -179,6 +200,13 @@ func (b *Bridge) handleGetTCGCSRIDevID(_ context.Context, params json.RawMessage
 // buildTCGCSRIDevID assembles the enrollment package from the TPM.
 func buildTCGCSRIDevID(tpm TPMEnroller) (*pairingproto.RemoteGetTCGCSRIDevIDResult, error) {
 	ekCert, err := tpm.EKCertificate()
+	// A TPM with no EK certificate is refused with ATTESTATION_UNSUPPORTED
+	// whether the SDK reports it as not found or returns no certificate: a
+	// CSR without one is not one a CA can act on, and the phone must be able
+	// to tell this TPM from one that failed. Any other error is a failure.
+	if errors.Is(err, xkms.ErrTPMEndorsementCertNotFound) {
+		return nil, tpmError(fmt.Errorf("%w: %w", pairingproto.ErrEKCertificateMissing, err))
+	}
 	if err != nil {
 		return nil, tpmError(err)
 	}
@@ -260,11 +288,8 @@ func (b *Bridge) handleActivateCredential(_ context.Context, params json.RawMess
 		return nil, pairingproto.ErrBridgeInvalidParams
 	}
 
-	backend := p.Backend
-	if backend == "" {
-		backend = BackendTPM2
-	}
-	if err := b.checkBackendAccess(backend); err != nil {
+	backend, err := b.authorizeHostTPM(p.Backend)
+	if err != nil {
 		return nil, err
 	}
 
@@ -307,11 +332,8 @@ func (b *Bridge) handleGetAttestationQuote(_ context.Context, params json.RawMes
 		return nil, pairingproto.ErrBridgeInvalidParams
 	}
 
-	backend := p.Backend
-	if backend == "" {
-		backend = BackendTPM2
-	}
-	if err := b.checkBackendAccess(backend); err != nil {
+	backend, err := b.authorizeHostTPM(p.Backend)
+	if err != nil {
 		return nil, err
 	}
 
@@ -398,11 +420,8 @@ func (b *Bridge) handleStoreEnrollmentCerts(_ context.Context, params json.RawMe
 		return nil, pairingproto.ErrBridgeInvalidParams
 	}
 
-	backend := p.Backend
-	if backend == "" {
-		backend = BackendTPM2
-	}
-	if err := b.checkBackendAccess(backend); err != nil {
+	backend, err := b.authorizeHostTPM(p.Backend)
+	if err != nil {
 		return nil, err
 	}
 

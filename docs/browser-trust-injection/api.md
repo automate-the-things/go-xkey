@@ -11,9 +11,9 @@ live on the same machine as the GUI/CLI process.
 ## Wails-bound service methods
 
 Two Go services are bound to the frontend via Wails and exposed as generated
-TypeScript bindings under `xkey/frontend/wailsjs/go/services/`:
+TypeScript bindings under `frontend/wailsjs/go/services/`:
 
-### `BrowserService` (`xkey/frontend/wailsjs/go/services/BrowserService.d.ts`)
+### `BrowserService` (`frontend/wailsjs/go/services/BrowserService.d.ts`)
 
 | Method | Go signature |
 |---|---|
@@ -25,7 +25,7 @@ TypeScript bindings under `xkey/frontend/wailsjs/go/services/`:
 | `OpenURL` | `(string) Promise<void>` |
 | `SetContext` | `(context.Context) Promise<void>` — Wails startup lifecycle hook, not caller-invoked |
 
-### `SecureBrowserService` (`xkey/frontend/wailsjs/go/services/SecureBrowserService.d.ts`)
+### `SecureBrowserService` (`frontend/wailsjs/go/services/SecureBrowserService.d.ts`)
 
 | Method | Go signature |
 |---|---|
@@ -41,17 +41,17 @@ TypeScript bindings under `xkey/frontend/wailsjs/go/services/`:
 snake_case keys. `LaunchOptions` (`secure_browser_service.go:75-93`) has no
 `json` tags of its own, so Wails marshals its fields under their Go names
 (`IncludeExtensions`, `ExtensionIDs`, `SourceProfile`); confirm the generated
-`xkey/frontend/wailsjs/go/models.ts` for the exact casing before consuming it
+`frontend/wailsjs/go/models.ts` for the exact casing before consuming it
 from new frontend code.
 
 The frontend calls these through a `callBackend<T>(service, method, ...args)`
-helper (`xkey/frontend/src/views/Browser.svelte:101-162`), not by importing
+helper (`frontend/src/views/Browser.svelte:101-162`), not by importing
 the generated bindings directly in every call site — that indirection is a
 frontend implementation detail, not part of this feature's contract.
 
 ## GUI wiring
 
-`xkey/pkg/gui/app.go:1814-1835` constructs `BrowserService`, then
+`pkg/gui/app.go:1814-1835` constructs `BrowserService`, then
 `SecureBrowserService`, wires `browserSvc.SetTrustSyncer(secureBrowserSvc)`
 so `BrowserService.OpenURL`'s optional trust-bundle sync
 (`IncludeTrustBundle`) reaches the browser certificate stores rather than

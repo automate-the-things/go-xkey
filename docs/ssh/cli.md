@@ -2,7 +2,7 @@
 
 > **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkey` · Last verified: 2026-09-27
 
-Binary: `xkey`. Parent command: `xkey ssh` (`SSHCmd`, `xkey/cmd/xkey/cmd/ssh.go`).
+Binary: `xkey`. Parent command: `xkey ssh` (`SSHCmd`, `cmd/xkey/cmd/ssh.go`).
 
 Persistent flags on `xkey ssh` (inherited by every subcommand):
 
@@ -215,7 +215,7 @@ forwarded to resize the remote PTY.
 ## `xkey ssh local`
 
 Read-only discovery of the operator's existing OpenSSH tooling. Backed by
-`xkey/pkg/sshlocal` — the same package the GUI's local-source toggle
+`pkg/sshlocal` — the same package the GUI's local-source toggle
 calls.
 
 | Command | Purpose |

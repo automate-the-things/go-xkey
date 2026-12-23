@@ -4,10 +4,10 @@
 
 ## Exported surface
 
-### Package `xkey/pkg/sshstore`
+### Package `pkg/sshstore`
 
 Single construction point for the shared SSH storage backend (package doc
-comment, `store.go`). Must not import `xkey/pkg/gui` — it sits below both
+comment, `store.go`). Must not import `pkg/gui` — it sits below both
 front ends.
 
 - `ResolveBackend(dataDir string, engineKind xkmssdk.StorageEngineKind,
@@ -18,7 +18,7 @@ front ends.
 - `MissingDataDirError` — returned when `barrierBackend == nil` and
   `dataDir == ""`.
 
-### Package `xkey/pkg/sshlocal`
+### Package `pkg/sshlocal`
 
 Read-only local `ssh_config(5)`/agent/`~/.ssh` discovery, shared by the
 CLI and GUI (package doc comment, `hosts.go`). Never imports `go-xkms/pkg`
@@ -36,12 +36,12 @@ directly — only the SDK.
   `SourceAgent` or `SourceFile`).
 - `ConfigLoadError{Err}`, `IdentityDiscoveryError{Err}`.
 
-### Package `xkey/pkg/gui/services` (SSH surface)
+### Package `pkg/gui/services` (SSH surface)
 
 - `SSHService` — key generation/list/get/export/delete and backend
   selection. `NewSSHService(embedded sshclient.Client) *SSHService`.
   Types: `SSHKeyInfo`, `SSHGenerateParams`, `SSHBackendInfo`. Errors (in
-  `xkey/pkg/gui/services/errors.go`): `ErrSSHUnavailable`,
+  `pkg/gui/services/errors.go`): `ErrSSHUnavailable`,
   `ErrSSHMissingName`. See [api.md](api.md) for the full method table.
 - `SSHProfileService` — folder-organized connection profiles.
   `NewSSHProfileService(store sshclient.ProfileStore) *SSHProfileService`.
@@ -60,11 +60,11 @@ directly — only the SDK.
   `ErrSSHConsoleNotConfigured`, `ErrSSHConsoleProfileNotFound`,
   `ErrSSHConsoleMissingAlias`, `ErrSSHConsoleInvalidToken`,
   `ErrSSHConsoleSessionStoreNotSet`.
-- `SSHLocalService` — thin Wails wrapper over `xkey/pkg/sshlocal`.
+- `SSHLocalService` — thin Wails wrapper over `pkg/sshlocal`.
   `NewSSHLocalService() *SSHLocalService`. Types: `SSHConfigHostEntry`,
   `SSHLocalKeyInfo`.
 
-### Package `xkey/cmd/xkey/cmd` (SSH surface)
+### Package `cmd/xkey/cmd` (SSH surface)
 
 `SSHCmd` (`Use: "ssh"`) and its subtree (`ssh.go`, `ssh_connect.go`,
 `ssh_console_cmd.go`, `ssh_local.go`, `ssh_sessions.go`) — see
@@ -113,7 +113,7 @@ directly — only the SDK.
 | Environment | `XKMSD_TOKEN` | `sshClient` (CLI) via `resolveXKMSdToken` — bearer token on every transport; when unset, the login `xkey auth login` stored for the server URL |
 | Environment | `XKMSD_TLS_CA`, `XKMSD_TLS_CERT`, `XKMSD_TLS_KEY` | `sshClient` (CLI) — server trust and mTLS client credential on TLS transports |
 | Config file | `xkmsd_url` (viper), `xkmsd.address` | `sshClient` (CLI) — same effect as `XKMSD_URL`, lower precedence |
-| Config file | `State.StorageEngine` (`xkey/pkg/config`) | `xkeySSHStorageEngineKind` — selects `file`/`pebble`/`memory` for the plain-engine store; defaults to `file` |
+| Config file | `State.StorageEngine` (`pkg/config`) | `xkeySSHStorageEngineKind` — selects `file`/`pebble`/`memory` for the plain-engine store; defaults to `file` |
 | Environment | `SSH_AUTH_SOCK` | `sshlocal.ListLocalKeys`, `ResolveLocalSigners` (via the SDK) — system agent socket |
 | Environment | `TERM` | `runSSHConsole` (CLI) — terminal type sent to the remote PTY; falls back to `xterm-256color` |
 | Environment | `USER`, `LOGNAME` | `defaultOwner` (CLI) — default `--owner` when unset |
@@ -123,7 +123,7 @@ There is no `ssh:` section in the xkey config file — every other setting
 policy) is a CLI flag, or, on the GUI, an in-memory `SSHConnectService`/
 `SSHConsoleService` setter (`SetKnownHostsPolicy`, `SetHostKeyPolicy`,
 `SetStrictHostKeyChecking`, `SetTerminalCommand`) with no
-`xkey/pkg/config`-backed persistence: `xkey/pkg/gui/app.go` never calls
+`pkg/config`-backed persistence: `pkg/gui/app.go` never calls
 any of them at startup, so whatever the Settings → SSH page does to
 restore a choice across restarts happens entirely on the frontend side,
 outside this module's Go surface.
@@ -141,32 +141,32 @@ outside this module's Go surface.
 
 ## Tests
 
-- `xkey/pkg/sshstore/store_test.go` — `ResolveBackend` (barrier-routed,
+- `pkg/sshstore/store_test.go` — `ResolveBackend` (barrier-routed,
   plain-engine, missing-data-dir error).
-- `xkey/pkg/sshlocal/hosts_test.go`, `keys_test.go` — config-host
+- `pkg/sshlocal/hosts_test.go`, `keys_test.go` — config-host
   resolution and local-key discovery/dedup, including the
   missing-config/missing-agent non-error paths.
-- `xkey/pkg/gui/services/ssh_service_test.go`,
+- `pkg/gui/services/ssh_service_test.go`,
   `ssh_profile_service_test.go`, `ssh_local_service_test.go` — key
   CRUD/backend selection, profile CRUD/folder operations, and local
   discovery pass-through.
-- `xkey/pkg/gui/services/ssh_connect_service_test.go` — profile/one-time/
+- `pkg/gui/services/ssh_connect_service_test.go` — profile/one-time/
   config-host connect launch paths, terminal resolution, and session
   bookkeeping (register/watch/`StopAll`).
-- `xkey/pkg/gui/services/ssh_console_service_test.go` — ticket issuance,
+- `pkg/gui/services/ssh_console_service_test.go` — ticket issuance,
   policy defaults, session save/list/delete, and token resolution.
-- `xkey/pkg/gui/services/ssh_console_e2e_test.go` — a fresh
+- `pkg/gui/services/ssh_console_e2e_test.go` — a fresh
   `SSHConsoleService` (default policies, empty pin store) driven through a
   real WebSocket client and an in-process SSH server, added after a unit
   test that pre-pinned the host missed a first-contact regression on a
   fresh install.
-- `xkey/cmd/xkey/cmd/ssh_cmds_test.go` — every `keys`/`host-keys`/
+- `cmd/xkey/cmd/ssh_cmds_test.go` — every `keys`/`host-keys`/
   `authorized-keys` verb, success and error cases.
-- `xkey/cmd/xkey/cmd/ssh_connect_test.go` — `resolveSSHConnect` /
+- `cmd/xkey/cmd/ssh_connect_test.go` — `resolveSSHConnect` /
   `buildLocalSSHArgs` resolution logic (profile merge, `--local`
   inference, target parsing).
-- `xkey/cmd/xkey/cmd/ssh_local_test.go` — `ssh local hosts`/`keys` output.
-- `xkey/cmd/xkey/cmd/ssh_store_test.go` — `xkeySSHBackend` /
+- `cmd/xkey/cmd/ssh_local_test.go` — `ssh local hosts`/`keys` output.
+- `cmd/xkey/cmd/ssh_store_test.go` — `xkeySSHBackend` /
   `resolveXKeySSHDataDir` resolution, including the
   barrier-encrypted-store rejection.
 

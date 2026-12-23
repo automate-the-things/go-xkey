@@ -238,9 +238,14 @@ print-test-tags:
 	$(info $(call go_tags,$(TEST_TAGS)))
 
 .PHONY: print-test-pkgs
-## print-test-pkgs: Print GO_TEST_PKGS (scripts/ci-test-shard.sh splits them into CI's unit-test shards)
+## print-test-pkgs: Print UNIT_TEST_PKGS, CI's unit-test package set (scripts/ci-test-shard.sh splits it into shards; nightly.yml's FIPS job tests it)
 print-test-pkgs:
-	$(info $(GO_TEST_PKGS))
+	$(info $(UNIT_TEST_PKGS))
+
+.PHONY: print-test-exempt-pkgs
+## print-test-exempt-pkgs: Print GO_TEST_EXEMPT_PKGS (the tested packages the unit-test shards leave out; scripts/assert-tests-in-ci.sh)
+print-test-exempt-pkgs:
+	$(info $(GO_TEST_EXEMPT_PKGS))
 
 .PHONY: print-coverage-threshold
 ## print-coverage-threshold: Print COVERAGE_THRESHOLD (CI's xkey coverage gate reads it)
@@ -272,6 +277,36 @@ build-full:
 ## build-minimal: Compile every package and build xkey locally with every WITH_* feature off (embeds frontend/dist as built)
 build-minimal:
 	@$(MAKE) --no-print-directory build-profile BUILD_PROFILE=minimal $(addsuffix =0,$(FEATURE_TOGGLES))
+
+# CLI-only build: the nogui tag leaves the desktop GUI out (pkg/gui's Wails
+# app, the Wails runtime behind pkg/gui/wailsrt and the embedded frontend), so
+# the binary links no Wails or WebKit and needs no frontend/dist. CLI_TAGS
+# defaults to BUILD_TAGS without production and webkit2_41; the release passes
+# its own (space or comma separated). XKEY_FIPS=1 builds it FIPS-capable (handbook 04-security-model.md
+# §1, conventions/configuration.md: GOFIPS140=latest and the fips tag).
+CLI_TAGS ?= ble usb codec_json $(PKCS11_TAG) $(OBJSTORE_TAGS)
+CLI_LDFLAGS ?=
+CLI_BIN ?= $(BIN_DIR)/xkey-cli
+XKEY_FIPS ?= 0
+FIPS_GOFIPS140 ?= latest
+CLI_BUILD_TAGS = nogui $(call go_tags_words,$(CLI_TAGS))$(if $(filter 1,$(XKEY_FIPS)), fips)
+CLI_GOENV = CGO_ENABLED=1$(if $(filter 1,$(XKEY_FIPS)), GOFIPS140=$(FIPS_GOFIPS140))
+
+.PHONY: build-cli build-cli-fips print-cli-tags
+## build-cli: Build the CLI-only xkey (no GUI: no Wails, WebKit or frontend) to CLI_BIN (XKEY_FIPS=1: FIPS-capable)
+build-cli:
+	@echo "$(CYAN)$(BOLD)Building CLI-only xKey [tags: $(call go_tags,$(strip $(CLI_BUILD_TAGS)))]$(RESET)"
+	@mkdir -p $(dir $(CLI_BIN))
+	@$(CLI_GOENV) $(GO) build -buildvcs=false -tags "$(call go_tags,$(strip $(CLI_BUILD_TAGS)))" -ldflags "$(LDFLAGS) $(CLI_LDFLAGS)" -o $(CLI_BIN) ./cmd/xkey
+	@echo "$(GREEN)Binary built: $(CLI_BIN)$(RESET)"
+
+## build-cli-fips: Build the FIPS-capable CLI-only xkey (GOFIPS140=latest, fips tag) to build/bin/xkey-cli-fips
+build-cli-fips:
+	@$(MAKE) --no-print-directory build-cli XKEY_FIPS=1 CLI_BIN=$(if $(filter command line,$(origin CLI_BIN)),$(CLI_BIN),$(BIN_DIR)/xkey-cli-fips)
+
+## print-cli-tags: Print the CLI-only build tags (build-cli builds xkey with them)
+print-cli-tags:
+	$(info $(call go_tags,$(strip $(CLI_BUILD_TAGS))))
 
 # XKEY_BACKEND_TAGS: every key-backend tag at once, so a tag that only breaks
 # in combination fails the build (go-xkms ci.yml job `build`, which built
@@ -440,10 +475,23 @@ extension-build-firefox:
 # Unit tests never reach the host's hardware TPM (go-xkms pkg/tpm2/tpmdev):
 # this flag holds every process a test runs to that rule too. Opt in with
 # XKMS_TEST_HARDWARE_TPM=1.
+# UNIT_TEST_PKGS: the full unit suite, the package set CI runs. It is fixed:
+# CI's unit-test shards (print-test-pkgs, scripts/ci-test-shard.sh), the
+# nightly FIPS job and the reports on the whole suite (coverage-full) run it,
+# never a narrowed GO_TEST_PKGS. Every package with a _test.go file under the
+# unit-test tags and -race is in it or in GO_TEST_EXEMPT_PKGS, which says
+# why: make assert-tests-in-ci (go-xkey #36) fails on a tested package in
+# neither. ./frontend is in it: its test reads frontend/dist, which CI's
+# image-tests jobs build first (make frontend-build).
+UNIT_TEST_PKGS := ./cmd/... ./pkg/... ./internal/... ./test/... ./tools/... ./scripts/... ./frontend
 # GO_TEST_PKGS: the packages `make test` and `make coverage` run; CI's
-# affected-package selection (scripts/ci-affected.py) narrows it on a scoped
-# pull request.
-GO_TEST_PKGS ?= ./cmd/... ./pkg/...
+# affected-package selection (scripts/ci-affected.py) and unit-test shards
+# narrow it, so only targets that support a partial run read it. A local
+# default leaves out ./frontend, whose test needs a `make frontend-build`
+# first; CI passes its packages explicitly.
+GO_TEST_PKGS ?= $(filter-out ./frontend,$(UNIT_TEST_PKGS))
+# Tested packages no CI unit-test job runs, each with the reason (none now).
+GO_TEST_EXEMPT_PKGS ?=
 test: export XKMS_DENY_HARDWARE_TPM := 1
 test:
 	@echo "$(CYAN)$(BOLD)Running unit tests...$(RESET)"
@@ -789,12 +837,14 @@ coverage-check:
 
 .PHONY: coverage-full
 ## coverage-full: Generate comprehensive coverage (unit + integration tests)
-coverage-full:
+# The unit half runs UNIT_TEST_PKGS, the package set CI's unit-test shards
+# run; ./frontend is in it, so the frontend is built first.
+coverage-full: frontend-build
 	@echo "$(CYAN)$(BOLD)Running comprehensive coverage (unit + integration)...$(RESET)"
 	@mkdir -p $(COVERAGE_DIR)
 	@echo "$(CYAN)Step 1: Running unit tests with coverage...$(RESET)"
 	@$(GOTEST) -race -coverprofile=$(COVERAGE_DIR)/unit.out -covermode=atomic \
-		./cmd/... ./pkg/... 2>&1 | tee $(COVERAGE_DIR)/unit.log; \
+		$(UNIT_TEST_PKGS) 2>&1 | tee $(COVERAGE_DIR)/unit.log; \
 		unit_exit=$$?; \
 		if [ ! -f "$(COVERAGE_DIR)/unit.out" ] || [ ! -s "$(COVERAGE_DIR)/unit.out" ]; then \
 			echo "$(RED)✗ Unit test coverage profile missing or empty$(RESET)"; \
@@ -1214,6 +1264,18 @@ export SECURE_ANALYZER_ALLOWLIST := $(CURDIR)/scripts/secure-analyzer-allowlist.
 secure-analyzer:
 	@./scripts/secure-analyzer.sh --sweep
 
+.PHONY: assert-tests-in-ci
+## assert-tests-in-ci: Fail when a package with _test.go files is in neither UNIT_TEST_PKGS (CI's unit-test shards) nor GO_TEST_EXEMPT_PKGS
+# go-xkey #36: tests that no pull request ran. CI runs it in unit-test shard 1
+# (scripts/ci-test-shard.sh).
+assert-tests-in-ci:
+	@GO_BUILD_TAGS='$(call go_tags,$(TEST_TAGS))' GO_TEST_PKGS='$(UNIT_TEST_PKGS)' GO_TEST_EXEMPT_PKGS='$(GO_TEST_EXEMPT_PKGS)' sh scripts/assert-tests-in-ci.sh
+
+.PHONY: assert-tests-in-ci-selftest
+## assert-tests-in-ci-selftest: Prove assert-tests-in-ci fails on a module-wide go list failure and on a race-only tested package outside the patterns
+assert-tests-in-ci-selftest:
+	@./scripts/assert-tests-in-ci.test.sh
+
 .PHONY: build-tags-selftest
 ## build-tags-selftest: Prove the WITH_* toggles select the same tags on the command line and as assignments, and the opt-outs drop theirs
 # go-xkms test/scripts/xkey-build-tags.test.sh, ported (go-xkms #2982).
@@ -1229,8 +1291,8 @@ secure-analyzer-selftest:
 # job in the toolchain image with no network: none starts a container, calls
 # sudo or installs a tool.
 .PHONY: lint-gates
-## lint-gates: Run the gates beside lint (fmt-check, vet, check-skill-reference, secure-analyzer-selftest, secure-analyzer, build-tags-selftest)
-lint-gates: fmt-check vet check-skill-reference secure-analyzer-selftest secure-analyzer build-tags-selftest
+## lint-gates: Run the gates beside lint (fmt-check, vet, check-skill-reference, secure-analyzer-selftest, secure-analyzer, build-tags-selftest, assert-tests-in-ci-selftest)
+lint-gates: fmt-check vet check-skill-reference secure-analyzer-selftest secure-analyzer build-tags-selftest assert-tests-in-ci-selftest
 	@echo "$(GREEN)$(BOLD)✓ Lint gates passed$(RESET)"
 
 # gosec exclusions are go-xkms's (each documented there); go-xkms's gosec run

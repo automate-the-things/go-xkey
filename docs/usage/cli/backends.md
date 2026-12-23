@@ -1,10 +1,10 @@
 # Backends CLI Command
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: `xkmsctl backends`, the go-xkms server CLI (`cmd/xkmsctl/backends.go`).
+> Scope: `xkmsctl backends`, the go-xkms server CLI (`go-xkms/cmd/xkmsctl/backends.go`).
 
 > **Scope:** this page documents the go-xkms **server** CLI `xkmsctl backends`
-> (source: `cmd/xkmsctl/`), **not** the `xkey` desktop CLI. It lives under
+> (source: `go-xkms/cmd/xkmsctl/`), **not** the `xkey` desktop CLI. It lives under
 > `xkey/docs/` for historical reasons.
 > There is no `xkey` equivalent. For the xkey command tree see
 > [the xkey CLI reference](README.md).
@@ -12,7 +12,7 @@
 The `backends` command lists the cryptographic backends an xkmsd server has
 and shows a summary of each one's capabilities. Both subcommands connect to the
 server named by the global `--server` flag and ask it
-(`cmd/xkmsctl/backends.go:43`); there is no offline mode, so the answer
+(`go-xkms/cmd/xkmsctl/backends.go:43`); there is no offline mode, so the answer
 reflects the **server's** build and configuration, not the `xkmsctl` binary's.
 
 ## Available Commands
@@ -50,7 +50,7 @@ The entries are the backend IDs the server reports.
 xkmsctl backends info <backend-name>
 ```
 
-**Output (text or table format)** (`cmd/xkmsctl/output.go:124`):
+**Output (text or table format)** (`go-xkms/cmd/xkmsctl/output.go:124`):
 ```
 Backend: software
 Capabilities:
@@ -80,7 +80,7 @@ xkmsctl --output json backends info software
 ```
 
 `Hardware Backed` is true when either the backend's capabilities or its backend
-info say so (`cmd/xkmsctl/backends.go:122`).
+info say so (`go-xkms/cmd/xkmsctl/backends.go:122`).
 
 ## Backend Types
 
@@ -138,7 +138,7 @@ The server was built without it, or its configuration does not enable it.
 Rebuild with the toggle back on (for example `make build WITH_VAULT=1`). A
 configuration that names a backend the binary was built without fails with
 `xkms: backend "<name>" is not compiled into this binary; build with
-WITH_<FEATURE>=1 (build tag "<tag>")` (`pkg/xkms/errors_auto.go:47`).
+WITH_<FEATURE>=1 (build tag "<tag>")` (`go-xkms/pkg/xkms/errors_auto.go:47`).
 
 ### Server Connection Failed
 
@@ -149,7 +149,7 @@ xkmsctl --verbose --server https://kms.example.com:8443 --tls-ca /path/to/ca.pem
 
 ## See Also
 
-- [Getting Started Guide](../getting-started.md) - Backend selection and configuration
+- [Backend selection](../../architecture/backend-selection.md)
 - [Crypto backends](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/user.md)
 - [TPM2 Backend](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm2/user.md)
 - [PKCS#11 Backend](https://github.com/automate-the-things/go-xkms/blob/main/docs/pkcs11-backend/user.md)

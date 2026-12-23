@@ -11,12 +11,12 @@
 //  2. Commercial License
 //     Contact licensing@automatethethings.com for commercial licensing options.
 
-//go:build !production && !dev && !bindings
+//go:build (!production && !dev && !bindings) || nogui
 
 package main
 
 // guiBuildTagPresent is false when the binary was built without any Wails
-// build tag. In this state the Wails library compiles a stub CreateApp that
+// build tag, or with the nogui tag of the CLI-only build (make build-cli). In this state the Wails library compiles a stub CreateApp that
 // returns "Wails applications will not build without the correct build tags."
 // at runtime — confusing for end users. main.go consults this constant to
 // substitute a clear, actionable error message before invoking Wails.

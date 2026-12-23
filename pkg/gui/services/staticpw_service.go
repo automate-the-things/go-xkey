@@ -26,8 +26,8 @@ import (
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
 	"github.com/jeremyhahn/go-xkms/sdk/go/vaulttoken"
 
+	wailsruntime "github.com/automate-the-things/go-xkey/pkg/gui/wailsrt"
 	"github.com/jeremyhahn/go-enclave"
-	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/pwimport"

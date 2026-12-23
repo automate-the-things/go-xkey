@@ -4,7 +4,7 @@
 
 ## Exported surface
 
-### `xkey/pkg/phone` — central (`ble_transport.go`, build tag `ble`)
+### `pkg/phone` — central (`ble_transport.go`, build tag `ble`)
 
 | Symbol | Kind | Notes |
 |---|---|---|
@@ -20,7 +20,7 @@
 | `(*BLETransport).IsConnected/ConnectedAddress/StatusChannel/SetMTU/MTU/Close` | methods | — |
 | `(*BLETransport).CleanStaleBlueZEntry(address)` | method | removes a stale classic-BT cache entry before a scan |
 
-### `xkey/pkg/phone` — peripheral (`ble_peripheral.go`, build tag `ble`)
+### `pkg/phone` — peripheral (`ble_peripheral.go`, build tag `ble`)
 
 | Symbol | Kind | Notes |
 |---|---|---|
@@ -32,14 +32,14 @@
 | `(*BLEPeripheral).AcceptConnection(ctx)` | method | performs the Noise handshake, then serves requests until disconnect |
 | `(*BLEPeripheral).IsConnected()` / `LocalStaticPublicKey()` | methods | — |
 
-### `xkey/pkg/phone` — stubs (`ble_transport_stub.go`, `ble_peripheral_stub.go`, build tag `!ble`)
+### `pkg/phone` — stubs (`ble_transport_stub.go`, `ble_peripheral_stub.go`, build tag `!ble`)
 
 Same type and method signatures as above; every method returns
 `ErrBLEUnavailable` (transport) or the equivalent peripheral error. This is
 what `make test` links against (architecture.md "Where BLE sits in the
 build").
 
-### `pkg/pairingproto`, `pkg/trust/bootstrap`, `xkey/pkg/pairing` — shared, no build tag
+### `go-xkms/pkg/pairingproto`, `go-xkms/pkg/trust/bootstrap`, `pkg/pairing` — shared, no build tag
 
 | Symbol | Kind | Notes |
 |---|---|---|
@@ -54,7 +54,7 @@ build").
 
 ## Errors
 
-BLE-only sentinels, from `xkey/pkg/phone/errors.go`:
+BLE-only sentinels, from `pkg/phone/errors.go`:
 
 | Sentinel | Meaning |
 |---|---|
@@ -72,8 +72,8 @@ BLE-only sentinels, from `xkey/pkg/phone/errors.go`:
 Every generic pairing-session error (`ErrNotConnected`, `ErrConnectionFailed`,
 `ErrDeviceNotFound`, `ErrTimeout`, `ErrBackendClosed`, `ErrNoiseHandshakeFailed`,
 and the rest of `pairingproto.Err*`) is re-exported by value from
-`pkg/pairingproto` and `pkg/trust/bootstrap` so `errors.Is` matches
-identically regardless of transport (`xkey/pkg/phone/errors.go:46-116`); the full list belongs to
+`go-xkms/pkg/pairingproto` and `go-xkms/pkg/trust/bootstrap` so `errors.Is` matches
+identically regardless of transport (`pkg/phone/errors.go:46-116`); the full list belongs to
 `xkey/docs/phone-hsm/engineering.md`, not duplicated here.
 
 ## Configuration
@@ -94,7 +94,7 @@ and TCP relay alternatives are separate commands/flags documented in
 | `pkg/phone` | `ble_peripheral_test.go` | request/response notify path, large-response fragmentation, send-failure propagation, MTU selection, fragment reassembly, malformed-fragment handling, `IsConnected`, `LocalStaticPublicKey` |
 | `pkg/phone` | `ble_peripheral_advertising_test.go`, `ble_peripheral_shutdown_test.go` | advertising lifecycle; shutdown / `OwnsStaticKey` release semantics |
 | `pkg/phone` | `phone_connect_ble_test.go` | central `Connect` retry logic: handshake retry, stale D-Bus recovery, scan-failure fallback to a saved address |
-| root `pkg/pairingproto`, `pkg/trust/bootstrap` | `fragmentation_test.go`; `noise_session_test.go`, `noise_session_android_test.go` | wire-format round-trips; Noise handshake compatibility with the Android app's expected byte sequences |
+| root `go-xkms/pkg/pairingproto`, `go-xkms/pkg/trust/bootstrap` | `fragmentation_test.go`; `noise_session_test.go`, `noise_session_android_test.go` | wire-format round-trips; Noise handshake compatibility with the Android app's expected byte sequences |
 | `test/integration/ble` | `ble_integration_test.go` (build tags `integration linux ble`) | a virtual-HCI harness (`TestVirtualHCIHarness`) and full peripheral round-trip/repeated-request tests against it — no physical hardware, but a real BlueZ stack |
 
 `make test` links the `!ble` stub (fast, no adapter) per architecture.md;

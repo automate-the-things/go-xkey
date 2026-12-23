@@ -1,7 +1,7 @@
 # USB Disk Image Support
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: background on portable USB images (`xkey/pkg/usb`); the usb feature folder ([architecture.md](architecture.md), [cli.md](cli.md)) is normative.
+> Scope: background on portable USB images (`pkg/usb`); the usb feature folder ([architecture.md](architecture.md), [cli.md](cli.md)) is normative.
 
 xkey can create bootable USB disk images for portable deployments. Images work with both physical USB flash drives and QEMU virtual machines, allowing you to carry xkey and all its encrypted data on a single USB device.
 
@@ -31,7 +31,7 @@ The FAT32 partition is readable on any OS and contains multi-architecture xkey b
 | 1 | FAT32 | 512 MB (fixed) | EF00 (EFI System) | Binaries, launcher, marker |
 | 2 | LUKS2 + ext4 | Remaining space | 8300 (Linux) | Encrypted data |
 
-Minimum image size is 1 GB (`MinImageSize`, `xkey/pkg/usb/size.go:34`). The GPT partition table is created with `sgdisk`, the FAT32 partition with `mkfs.vfat`.
+Minimum image size is 1 GB (`MinImageSize`, `pkg/usb/size.go:34`). The GPT partition table is created with `sgdisk`, the FAT32 partition with `mkfs.vfat`.
 
 ## CLI Commands
 
@@ -124,7 +124,7 @@ The FAT32 partition includes `xkey.sh`, a POSIX shell script that detects the ho
 
 ## API Reference
 
-The `xkey/pkg/usb` package provides the programmatic interface.
+The `pkg/usb` package provides the programmatic interface.
 
 | Function | Description |
 |----------|-------------|
@@ -148,12 +148,12 @@ type ImageConfig struct {
 }
 ```
 
-Defined in `xkey/pkg/usb/image.go:46`.
+Defined in `pkg/usb/image.go:46`.
 
 ## Security Notes
 
 - The FAT32 partition is **not encrypted**. Do not store secrets on it.
-- The LUKS2 header is written by go-luks2 with its default format parameters (`luks2.FormatParams{}`, `xkey/pkg/usb/image.go:318`).
+- The LUKS2 header is written by go-luks2 with its default format parameters (`luks2.FormatParams{}`, `pkg/usb/image.go:318`).
 - Always safely eject the USB drive before removing it.
 - Keep a secure backup of your passphrase; it is not recoverable.
 - `ValidateBlockDevice` prevents accidental writes to system disks by checking `/proc/mounts`.
