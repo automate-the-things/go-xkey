@@ -1,6 +1,6 @@
 # xkey auth -- Server Authentication
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Scope: the `xkey auth` command group (`cmd/xkey/cmd/auth.go`, `auth_session.go`).
 
 Manage authentication with xkms servers. Server entries and tokens are stored
@@ -225,7 +225,7 @@ xkey auth token --server <url>
 xkey auth token --server https://kms.example.com:8443
 
 # Set as environment variable
-export XKMS_TOKEN=$(xkey auth token --server https://kms.example.com:8443)
+export XKMSD_TOKEN=$(xkey auth token --server https://kms.example.com:8443)
 
 # Use with xkmsctl
 xkmsctl --server https://kms.example.com:8443 --token $(xkey auth token --server https://kms.example.com:8443) key list
