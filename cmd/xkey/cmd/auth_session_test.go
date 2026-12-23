@@ -16,7 +16,11 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -25,6 +29,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/automate-the-things/go-xkey/pkg/serverid"
 	"github.com/automate-the-things/go-xkey/pkg/serverregistry"
 	"github.com/automate-the-things/go-xkey/pkg/tokenstore"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -37,6 +42,19 @@ func authServerCmd(serverURL string) *cobra.Command {
 	cmd := &cobra.Command{}
 	cmd.Flags().String("server", serverURL, "")
 	return cmd
+}
+
+// authServerCACmd is authServerCmd with a --tls-ca file.
+func authServerCACmd(serverURL, caFile string) *cobra.Command {
+	cmd := authServerCmd(serverURL)
+	cmd.Flags().String("tls-ca", caFile, "")
+	return cmd
+}
+
+// sessionVerbs are the commands that send the stored refresh token.
+var sessionVerbs = map[string]func(*cobra.Command, []string) error{
+	"refresh": runAuthRefresh,
+	"logout":  runAuthLogout,
 }
 
 // --- runAuthRefresh ---
@@ -100,7 +118,42 @@ type sessionTestRequest struct {
 func newSessionTestServer(t *testing.T) *sessionTestServer {
 	t.Helper()
 	s := &sessionTestServer{}
-	s.Server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s.Server = httptest.NewTLSServer(s.handler(t))
+	t.Cleanup(s.Close)
+	s.register(t, tlsServerPin(t, s.Server))
+	return s
+}
+
+// newPrivateCASessionTestServer is a session server whose certificate a
+// private CA issued. It is not registered. Its CA is in no trust store: the
+// trust store of the test is empty.
+func newPrivateCASessionTestServer(t *testing.T) (*sessionTestServer, *authTLSFixture) {
+	t.Helper()
+	resetViperForTest(t)
+	seedAuthTrustStore(t)
+	s := &sessionTestServer{}
+	fixture := newAuthTLSFixtureServing(t, s.handler(t))
+	s.Server = fixture.server
+	return s, fixture
+}
+
+// handler answers the session plane's PIV login, refresh and logout verbs and
+// records the refresh and logout requests.
+func (s *sessionTestServer) handler(t *testing.T) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/auth/login/piv" {
+			if len(r.TLS.PeerCertificates) == 0 {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			writeTestJSON(t, w, http.StatusOK, map[string]any{
+				"access_token":  "login-access-token",
+				"refresh_token": "login-refresh-token",
+				"token_type":    "Bearer",
+				"expires_in":    900,
+			})
+			return
+		}
 		var body struct {
 			RefreshToken string `json:"refresh_token"`
 		}
@@ -130,9 +183,13 @@ func newSessionTestServer(t *testing.T) *sessionTestServer {
 		default:
 			http.NotFound(w, r)
 		}
-	}))
-	t.Cleanup(s.Close)
+	}
+}
 
+// register records the server in the server registry, with pin when it is not
+// empty.
+func (s *sessionTestServer) register(t *testing.T, pin string) {
+	t.Helper()
 	registry, cleanup, err := openServerRegistry(slog.Default())
 	require.NoError(t, err)
 	defer cleanup()
@@ -140,9 +197,8 @@ func newSessionTestServer(t *testing.T) *sessionTestServer {
 		URL:           s.URL,
 		Name:          "session",
 		Protocol:      serverregistry.ProtocolREST,
-		CAFingerprint: tlsServerPin(t, s.Server),
+		CAFingerprint: pin,
 	}))
-	return s
 }
 
 func (s *sessionTestServer) received() []sessionTestRequest {
@@ -196,6 +252,168 @@ func TestRunAuthRefresh_ServerRefusalKeepsTheStoredPair(t *testing.T) {
 	entry, err := loadStoredSession(t, srv.URL)
 	require.NoError(t, err)
 	assert.Equal(t, "old-refresh-token", entry.RefreshToken)
+}
+
+// TestRunAuthRefresh_FailedIdentifyKeepsTheSession proves the server is
+// identified before the refresh token is used: when that connection fails, the
+// server sees no refresh request and the stored pair is still the valid one.
+func TestRunAuthRefresh_FailedIdentifyKeepsTheSession(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	srv := newSessionTestServer(t)
+	storeOldSession(t, srv.URL)
+
+	probe := probeServerID
+	t.Cleanup(func() { probeServerID = probe })
+	probeErr := errors.New("connection reset")
+	probeServerID = func(context.Context, string, *tls.Config) (string, error) { return "", probeErr }
+
+	err := runAuthRefresh(authServerCmd(srv.URL), nil)
+	require.ErrorIs(t, err, ErrAuthConnectFailed)
+	require.ErrorIs(t, err, probeErr)
+
+	assert.Empty(t, srv.received())
+	requireOldSession(t, srv.URL)
+}
+
+// --- --tls-ca on refresh and logout ---
+
+func storeOldSession(t *testing.T, serverURL string) {
+	t.Helper()
+	require.NoError(t, storeAuthTokenPair(context.Background(), slog.Default(), loginServer{URL: serverURL}, tokenstore.SourcePIV,
+		&xkms.TokenPair{AccessToken: "old-access-token", RefreshToken: "old-refresh-token", ExpiresIn: 900}))
+}
+
+func requireOldSession(t *testing.T, serverURL string) {
+	t.Helper()
+	entry, err := loadStoredSession(t, serverURL)
+	require.NoError(t, err)
+	assert.Equal(t, "old-access-token", entry.Token)
+	assert.Equal(t, "old-refresh-token", entry.RefreshToken)
+}
+
+func TestAuthSessionCommands_DeclareTheLoginTLSCAFlag(t *testing.T) {
+	login := authLoginCmd.Flags().Lookup("tls-ca")
+	require.NotNil(t, login)
+	for _, cmd := range []*cobra.Command{authRefreshCmd, authLogoutCmd} {
+		flag := cmd.Flags().Lookup("tls-ca")
+		require.NotNil(t, flag, cmd.Name())
+		assert.Equal(t, login.Usage, flag.Usage, cmd.Name())
+		assert.Contains(t, cmd.Long, "--tls-ca", cmd.Name())
+	}
+}
+
+// TestAuthSession_PrivateCAByFlag takes one PIV session through login, refresh
+// and logout against a server whose CA only --tls-ca supplies.
+func TestAuthSession_PrivateCAByFlag(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	isolateCertPIV(t)
+	generateTestPIVKey(t)
+	srv, fixture := newPrivateCASessionTestServer(t)
+	srv.register(t, "")
+	caFile := fixture.writeCAFile(t)
+
+	login := authPIVCmd("9a", "software")
+	login.Flags().String("tls-ca", caFile, "")
+	login.SetOut(io.Discard)
+	require.NoError(t, runAuthLoginPIV(login, slog.Default(), srv.URL))
+
+	refresh := authServerCACmd(srv.URL, caFile)
+	refresh.SetOut(io.Discard)
+	require.NoError(t, runAuthRefresh(refresh, nil))
+	entry, err := loadStoredSession(t, srv.URL)
+	require.NoError(t, err)
+	assert.Equal(t, "rotated-access-token", entry.Token)
+	assert.Equal(t, "rotated-refresh-token", entry.RefreshToken)
+	assert.Equal(t, serverid.Of(srv.Certificate()), entry.ServerID)
+
+	logout := authServerCACmd(srv.URL, caFile)
+	logout.SetOut(io.Discard)
+	require.NoError(t, runAuthLogout(logout, nil))
+	_, err = loadStoredSession(t, srv.URL)
+	require.Error(t, err)
+
+	got := srv.received()
+	require.Len(t, got, 2)
+	assert.Equal(t, "/api/v1/auth/refresh", got[0].path)
+	assert.Equal(t, "login-refresh-token", got[0].refreshToken)
+	assert.Equal(t, "/api/v1/auth/logout", got[1].path)
+	assert.Equal(t, "rotated-refresh-token", got[1].refreshToken)
+}
+
+// TestAuthSession_PrivateCAWithoutTheFlag proves the flag is what makes
+// TestAuthSession_PrivateCAByFlag pass.
+func TestAuthSession_PrivateCAWithoutTheFlag(t *testing.T) {
+	want := map[string]error{"refresh": ErrAuthConnectFailed, "logout": ErrAuthLogoutFailed}
+	for verb, run := range sessionVerbs {
+		t.Run(verb, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			srv, _ := newPrivateCASessionTestServer(t)
+			srv.register(t, "")
+			storeOldSession(t, srv.URL)
+
+			require.ErrorIs(t, run(authServerCmd(srv.URL), nil), want[verb])
+			assert.Empty(t, srv.received())
+			requireOldSession(t, srv.URL)
+		})
+	}
+}
+
+// TestAuthSession_PinnedServerWithAnotherCA proves a CA on the command line is
+// checked for a pinned server too, before a token is sent.
+func TestAuthSession_PinnedServerWithAnotherCA(t *testing.T) {
+	for verb, run := range sessionVerbs {
+		t.Run(verb, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			srv, _ := newPrivateCASessionTestServer(t)
+			srv.register(t, tlsServerPin(t, srv.Server))
+			storeOldSession(t, srv.URL)
+			otherCA := newAuthTLSFixture(t).writeCAFile(t)
+
+			require.ErrorIs(t, run(authServerCACmd(srv.URL, otherCA), nil), ErrAuthConnectFailed)
+			assert.Empty(t, srv.received())
+			requireOldSession(t, srv.URL)
+		})
+	}
+}
+
+// TestAuthSession_PinnedServerWithItsCA is the companion: the pin and the
+// server's own CA together are accepted.
+func TestAuthSession_PinnedServerWithItsCA(t *testing.T) {
+	for verb, run := range sessionVerbs {
+		t.Run(verb, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			srv, fixture := newPrivateCASessionTestServer(t)
+			srv.register(t, tlsServerPin(t, srv.Server))
+			storeOldSession(t, srv.URL)
+
+			cmd := authServerCACmd(srv.URL, fixture.writeCAFile(t))
+			cmd.SetOut(io.Discard)
+			require.NoError(t, run(cmd, nil))
+			assert.Len(t, srv.received(), 1)
+		})
+	}
+}
+
+func TestAuthSession_UnreadableCAFile(t *testing.T) {
+	for verb, run := range sessionVerbs {
+		for _, pinned := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/pinned=%t", verb, pinned), func(t *testing.T) {
+				t.Setenv("HOME", t.TempDir())
+				srv, _ := newPrivateCASessionTestServer(t)
+				pin := ""
+				if pinned {
+					pin = tlsServerPin(t, srv.Server)
+				}
+				srv.register(t, pin)
+				storeOldSession(t, srv.URL)
+
+				absent := filepath.Join(t.TempDir(), "absent.pem")
+				require.ErrorIs(t, run(authServerCACmd(srv.URL, absent), nil), ErrAuthTLSCARead)
+				assert.Empty(t, srv.received())
+				requireOldSession(t, srv.URL)
+			})
+		}
+	}
 }
 
 // --- runAuthLogout ---
@@ -317,13 +535,13 @@ func TestStoreAuthTokenPair_StorageFailure(t *testing.T) {
 // --- newSessionLoginClient ---
 
 func TestNewSessionLoginClient_Success(t *testing.T) {
-	client, err := newSessionLoginClient(&serverregistry.ServerEntry{URL: "https://example.com:8443"})
+	client, err := newSessionLoginClient(&serverregistry.ServerEntry{URL: "https://example.com:8443"}, "")
 	require.NoError(t, err)
 	assert.NotNil(t, client)
 }
 
 func TestNewSessionLoginClient_RequiresURL(t *testing.T) {
-	_, err := newSessionLoginClient(&serverregistry.ServerEntry{})
+	_, err := newSessionLoginClient(&serverregistry.ServerEntry{}, "")
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrAuthSessionClientCreationFailed)
 }
