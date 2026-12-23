@@ -3539,12 +3539,24 @@ type guiIPCHandler struct {
 // timeout and failed with "operation denied" — which reads as an authenticator
 // rejection rather than "nobody answered the prompt".
 //
-// ApproveTouchRequest is the only look at the waiting request: it approves the
+// ApprovePendingTouch is the only look at the waiting request: it approves the
 // one it saw, or none. A separate check before it could see one request and
 // approve the next.
 func (h *guiIPCHandler) HandleTouch() (*ipc.Response, error) {
 	svc := h.app.fido2DeviceService
-	if svc == nil || !svc.ApproveTouchRequest() {
+	if svc == nil {
+		return ipc.OKResponse(ipc.ActionNoPending), nil
+	}
+	// The service has a touch prompt on Linux only.
+	touch, ok := any(svc).(interface{ ApprovePendingTouch() (bool, error) })
+	if !ok {
+		return ipc.OKResponse(ipc.ActionNoPending), nil
+	}
+	approved, err := touch.ApprovePendingTouch()
+	if err != nil {
+		return nil, err
+	}
+	if !approved {
 		// Nothing was waiting, or another answer or the timeout settled the
 		// request first. Neither is an error.
 		return ipc.OKResponse(ipc.ActionNoPending), nil
