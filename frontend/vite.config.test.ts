@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, it, expect } from 'vitest';
 import path from 'path';
-import { dependencyFile, stylesheetPaths } from './vite.config';
+import { aliasLines, dependencyFile, shippedStylesheets, stylesheetPaths } from './vite.config';
 
 /**
  * Vite reports module IDs with forward slashes on every platform. The
@@ -56,5 +56,71 @@ describe('stylesheetPaths', () => {
       'node_modules/@xterm/xterm/css/xterm.css',
       'src/app.css',
     ]);
+  });
+});
+
+
+/**
+ * PostCSS processes every stylesheet the module graph reaches, before the
+ * bundler drops unused modules. Only a stylesheet whose module an emitted
+ * chunk holds ships, so only its reads reach the record.
+ */
+describe('shippedStylesheets', () => {
+  const read = new Map<string, string[]>([
+    ['/f/src/app.css', ['/f/src/app.css', '/f/node_modules/tailwindcss/index.css']],
+    ['/f/src/unused.css', ['/f/src/unused.css', '/f/node_modules/unused-pkg/x.css']],
+  ]);
+
+  it('keeps what a stylesheet an emitted chunk holds read', () => {
+    expect(shippedStylesheets(read, ['/f/src/main.ts', '/f/src/app.css'], path.posix).sort()).toEqual([
+      '/f/node_modules/tailwindcss/index.css',
+      '/f/src/app.css',
+    ]);
+  });
+
+  it('drops what an unused ?inline import read, as the bundler drops its module', () => {
+    expect(shippedStylesheets(read, ['/f/src/main.ts', '/f/src/app.css'], path.posix)).not.toContain(
+      '/f/node_modules/unused-pkg/x.css',
+    );
+  });
+
+  it('keeps an ?inline stylesheet a chunk holds', () => {
+    expect(shippedStylesheets(read, ['/f/src/unused.css?inline'], path.posix)).toEqual([
+      '/f/src/unused.css',
+      '/f/node_modules/unused-pkg/x.css',
+    ]);
+  });
+
+  it('matches a slash-separated Vite id to the native PostCSS path on Windows', () => {
+    const win = new Map([['C:\\f\\src\\app.css', ['C:\\f\\node_modules\\tailwindcss\\index.css']]]);
+    expect(shippedStylesheets(win, ['C:/f/src/app.css'], path.win32)).toEqual([
+      'C:\\f\\node_modules\\tailwindcss\\index.css',
+    ]);
+  });
+});
+
+/**
+ * The licence inventory finds the vendored go-xkms SDK through the aliases
+ * the build resolved, so the record holds each string alias and its target
+ * relative to the frontend directory.
+ */
+describe('aliasLines', () => {
+  it('records string aliases with relative forward-slash targets, sorted', () => {
+    const aliases = [
+      { find: '@go-xkms/sdk/ssh-console', replacement: '/f/src/lib/vendor/go-xkms-sdk/ssh-console.ts' },
+      { find: /^\/?@vite\/client/, replacement: '/@fs/f/node_modules/vite/dist/client/client.mjs' },
+      { find: '$lib', replacement: '/f/src/lib' },
+      { find: 'bare', replacement: 'other-pkg' },
+    ];
+    expect(aliasLines('/f', aliases, path.posix)).toEqual([
+      '$lib\tsrc/lib',
+      '@go-xkms/sdk/ssh-console\tsrc/lib/vendor/go-xkms-sdk/ssh-console.ts',
+      'bare\tother-pkg',
+    ]);
+  });
+
+  it('writes forward slashes on Windows', () => {
+    const aliases = [{ find: '@go-xkms/sdk', replacement: 'C:\\f\\src\\lib\\vendor\\go-xkms-sdk' }];
+    expect(aliasLines('C:\\f', aliases, path.win32)).toEqual(['@go-xkms/sdk\tsrc/lib/vendor/go-xkms-sdk']);
   });
 });
