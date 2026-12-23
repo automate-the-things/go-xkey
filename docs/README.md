@@ -15,6 +15,10 @@ the [WebAuthn relying party](https://github.com/automate-the-things/go-xkms/tree
 the [FIDO2/CTAP2 client](https://github.com/automate-the-things/go-xkms/tree/main/docs/fido2-ctap2/),
 [PIV](https://github.com/automate-the-things/go-xkms/tree/main/docs/piv-smartcard/)
 and [trust bootstrap](https://github.com/automate-the-things/go-xkms/tree/main/docs/trust-bootstrap/).
+So are key import and export, certificate storage, the ECIES and ECDH
+helpers, how each backend reaches xkmsd's transports, and the library examples
+in `go-xkms/examples/`: see the
+[go-xkms documentation index](https://github.com/automate-the-things/go-xkms/blob/main/docs/README.md).
 A path written `go-xkms/pkg/...` in these documents is in that repository;
 any other path is in this one.
 
