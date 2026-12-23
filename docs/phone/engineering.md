@@ -1,6 +1,7 @@
 # Phone Backend — Engineering Contract
 
 > **Status: NORMATIVE** · Feature: `phone` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 For the Noise session, JSON-RPC protocol, and `device` CLI verbs, see
 [phone-hsm/engineering.md](../phone-hsm/engineering.md). This document covers
@@ -197,7 +198,7 @@ Wails-bound; see [api.md](api.md)):
 
 `resolveNoiseKeyBarrier`/`sealOrWarnLocalNoiseKey`
 (`phone_service.go:506-549`) mirror the CLI's `device_barrier_shared.go`
-behavior documented in phone-hsm's engineering.md (#42 owner ruling): if a barrier is
+behavior documented in phone-hsm's engineering.md: if a barrier is
 initialized on this host but not currently open, `Pair`/`Connect` refuse
 with `ErrPhoneBarrierRequired` rather than falling back to plaintext. A host
 with **no barrier at all** is not refused — the key is written unsealed with

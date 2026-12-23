@@ -1,6 +1,7 @@
 # LUKS2 Encrypted Storage — API
 
 > **Status: NORMATIVE** · Feature: `luks` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 No REST or gRPC surface: LUKS is a local, host-filesystem feature reachable
 only through the CLI (`cli.md`) and the desktop GUI's Wails IPC bridge.
