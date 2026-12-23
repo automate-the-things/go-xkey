@@ -73,8 +73,13 @@ The URL resolves in this order (`resolveXKMSdURL`,
 
 1. the `--xkmsd-url` flag
 2. `XKMSD_URL`, then `XKEY_XKMSD_URL`
-3. the `xkmsd_url` config key
-4. the `xkmsd.address` key of the unified xkey config
+3. the `xkmsd.address` key of the unified xkey config
+
+The chain also reads the `xkmsd_url` key of the CLI's global viper
+(`xkmsd_client.go:330`), but that key is bound only to `--xkmsd-url`
+(`cmd/xkey/cmd/root.go:250`), so a config file cannot set it: `xkmsd_url` in
+`config.yaml` has no effect. Name the server in a config file with
+`xkmsd.address`.
 
 The auth token is `XKMSD_TOKEN` when set; otherwise xkey presents the login
 `xkey auth login` stored for that server, and an expired login fails naming the

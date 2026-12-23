@@ -156,14 +156,23 @@ the package.
 
 | Source | Key | Meaning |
 |---|---|---|
-| flag | `--phone-device` | Device name or address; falls back to the config's default device, then the first paired device (`fido2_device.go:40-73`); bound to `fido2.phone_device` |
+| flag | `--phone-device` | Device name or address; falls back to the config's default device, then the first paired device (`fido2_device.go:40-73`); bound to `fido2.phone_device` (`fido2.go:473`), which only the flag sets: a config file's `fido2.phone_device` has no effect |
 | `devices.yaml` | shared with the CLI's `device` group | Paired-device records: name, address, static keys, stored fingerprint, attestation policy |
 
-### Bidirectional xkmsd bridge (`xkey fido2 --backend phone` only)
+### Bidirectional xkmsd bridge
 
-No CLI flags — config file / environment only, read via viper
-(`loadXKMSdBridgeConfig`, `cmd/xkey/cmd/dial_xkmsd.go:87-103`; defaults at
-`:36-41`):
+`loadXKMSdBridgeConfig` (`cmd/xkey/cmd/dial_xkmsd.go:88-103`; defaults at
+`:36-41`) reads these keys from the CLI's global viper. No flag is bound to
+any of them, and the config file and the `XKEY_*` variables load into a
+separate viper instance (`pkg/config/load.go:169-177`), so nothing sets them:
+a config file or environment variable with an `xkmsd.*` key does not reach
+the bridge (`xkmsd.address` in the config file still names the server for
+the `--xkmsd-url` chain, `xkmsd_client.go:332-334`). `xkmsd.enabled` is
+always `false`, so the CLI cannot turn the bridge on:
+`xkey fido2 --backend phone` and `xkey device listen` skip it (`fido2_phone_bridge.go:105`,
+`device_listen_handler.go:467`). `xkey device share` dials xkmsd without
+checking `xkmsd.enabled` (`device_share.go:307`), always with the defaults
+below.
 
 | Key | Default | Meaning |
 |---|---|---|
