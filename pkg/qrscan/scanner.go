@@ -20,6 +20,7 @@ import (
 
 	"github.com/kbinani/screenshot"
 	"github.com/makiuchi-d/gozxing"
+	multiqrcode "github.com/makiuchi-d/gozxing/multi/qrcode"
 	"github.com/makiuchi-d/gozxing/qrcode"
 )
 
@@ -68,8 +69,9 @@ type ScanResult struct {
 
 // Scanner scans screens for QR codes.
 type Scanner struct {
-	// AllowMultiple permits scanning when multiple QR codes are found.
-	// If false, ErrMultipleQRCodesFound is returned when multiple are found.
+	// AllowMultiple returns every distinct QR code of each display. If false,
+	// only the first code of a display is read, and ErrMultipleQRCodesFound is
+	// returned when several displays show one.
 	AllowMultiple bool
 
 	// Mode controls which URI schemes are accepted. Defaults to ScanModeOTP.
@@ -151,11 +153,16 @@ func (s *Scanner) scanDisplay(displayIndex int) ([]*ScanResult, error) {
 	return s.scanImage(img, displayIndex)
 }
 
-// scanImage scans an image for QR codes using a multi-pass strategy.
-// It first tries the full image, then falls back to scanning overlapping
-// subregions for better detection of small QR codes on large/HiDPI displays.
+// scanImage scans an image for QR codes using a multi-pass strategy: the full
+// image, then overlapping subregions for better detection of small QR codes on
+// large/HiDPI displays. It returns the first code found, or, with
+// AllowMultiple, every distinct code in the order found, which is the same for
+// the same image.
 func (s *Scanner) scanImage(img image.Image, displayIndex int) ([]*ScanResult, error) {
-	// Try full image first
+	if s.AllowMultiple {
+		return s.scanImageMultiple(img, displayIndex), nil
+	}
+
 	if result := s.decodeQR(img); result != nil {
 		return []*ScanResult{{
 			RawContent:   result.GetText(),
@@ -163,18 +170,57 @@ func (s *Scanner) scanImage(img image.Image, displayIndex int) ([]*ScanResult, e
 		}}, nil
 	}
 
-	// Fall back to scanning subregions for small QR codes on large displays.
-	// Each region is 60% of total dimensions, giving 20% overlap between
-	// adjacent quadrants so QR codes near boundaries aren't split.
-	bounds := img.Bounds()
+	for _, r := range subregions(img.Bounds()) {
+		if result := s.decodeQR(cropImage(img, r)); result != nil {
+			return []*ScanResult{{
+				RawContent:   result.GetText(),
+				DisplayIndex: displayIndex,
+			}}, nil
+		}
+	}
+
+	return nil, nil
+}
+
+// scanImageMultiple searches the full image and every subregion, whatever the
+// earlier passes found, since a small code may be readable only in a
+// subregion. The subregions overlap, so codes are told apart by content.
+func (s *Scanner) scanImageMultiple(img image.Image, displayIndex int) []*ScanResult {
+	var results []*ScanResult
+	seen := make(map[string]struct{})
+	collect := func(contents []string) {
+		for _, content := range contents {
+			if _, ok := seen[content]; ok {
+				continue
+			}
+			seen[content] = struct{}{}
+			results = append(results, &ScanResult{
+				RawContent:   content,
+				DisplayIndex: displayIndex,
+			})
+		}
+	}
+
+	collect(s.decodeAllQR(img))
+	for _, r := range subregions(img.Bounds()) {
+		collect(s.decodeAllQR(cropImage(img, r)))
+	}
+	return results
+}
+
+// subregions returns the overlapping parts of an image to search for small QR
+// codes, or nil when the image is too small to need them. Each region is 60%
+// of the total dimensions, giving 20% overlap between adjacent quadrants so QR
+// codes near boundaries aren't split.
+func subregions(bounds image.Rectangle) []image.Rectangle {
 	w, h := bounds.Dx(), bounds.Dy()
 
 	if w <= 400 || h <= 400 {
-		return nil, nil
+		return nil
 	}
 
 	subW, subH := w*6/10, h*6/10
-	regions := []image.Rectangle{
+	return []image.Rectangle{
 		// Center crop (most likely location for browser-displayed QR codes)
 		{
 			Min: image.Point{X: bounds.Min.X + (w-subW)/2, Y: bounds.Min.Y + (h-subH)/2},
@@ -201,18 +247,6 @@ func (s *Scanner) scanImage(img image.Image, displayIndex int) ([]*ScanResult, e
 			Max: bounds.Max,
 		},
 	}
-
-	for _, r := range regions {
-		subImg := cropImage(img, r)
-		if result := s.decodeQR(subImg); result != nil {
-			return []*ScanResult{{
-				RawContent:   result.GetText(),
-				DisplayIndex: displayIndex,
-			}}, nil
-		}
-	}
-
-	return nil, nil
 }
 
 // decodeQR attempts to decode a QR code from the given image using
@@ -223,12 +257,42 @@ func (s *Scanner) decodeQR(img image.Image) *gozxing.Result {
 		return nil
 	}
 
-	reader := qrcode.NewQRCodeReader()
-	hints := map[gozxing.DecodeHintType]interface{}{
-		gozxing.DecodeHintType_TRY_HARDER: true,
+	return decodeBitmap(bmp)
+}
+
+// decodeAllQR returns the contents of the QR codes in the given image. The
+// single-code reader always runs too: it can find a code that the several-code
+// reader misses. The result may repeat a content.
+func (s *Scanner) decodeAllQR(img image.Image) []string {
+	bmp, err := gozxing.NewBinaryBitmapFromImage(img)
+	if err != nil {
+		return nil
 	}
 
-	result, err := reader.Decode(bmp, hints)
+	var contents []string
+	if result := decodeBitmap(bmp); result != nil {
+		contents = append(contents, result.GetText())
+	}
+
+	// An error means that no code, or no further code, was found; the results
+	// beside it are valid.
+	found, _ := multiqrcode.NewQRCodeMultiReader().DecodeMultiple(bmp, decodeHints())
+	for _, result := range found {
+		contents = append(contents, result.GetText())
+	}
+	return contents
+}
+
+// decodeHints asks the readers for a slower, more thorough search.
+func decodeHints() map[gozxing.DecodeHintType]interface{} {
+	return map[gozxing.DecodeHintType]interface{}{
+		gozxing.DecodeHintType_TRY_HARDER: true,
+	}
+}
+
+// decodeBitmap decodes one QR code from the bitmap, or returns nil.
+func decodeBitmap(bmp *gozxing.BinaryBitmap) *gozxing.Result {
+	result, err := qrcode.NewQRCodeReader().Decode(bmp, decodeHints())
 	if err != nil {
 		return nil
 	}
