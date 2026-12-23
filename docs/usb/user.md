@@ -53,12 +53,14 @@ xkey usb status /tmp/xkey.img
 ```
 
 The small partition with the program is **not encrypted**: do not store
-secrets on it. Always safely eject the drive before removing it. To try an
-image without a drive, boot it in QEMU:
+secrets on it. Always safely eject the drive before removing it.
 
-```bash
-qemu-system-x86_64 -drive file=/tmp/xkey.img,format=raw
-```
+The image does not boot: it holds no bootloader, kernel or operating
+system. Its first partition holds only the `.xkey-home` marker, `xkey.sh`,
+`README.txt` and the xKey binaries; the second holds the encrypted data.
+To try an image without a drive, attach it as a raw disk to a virtual
+machine that runs its own operating system, and run `xkey.sh` from the
+first partition there, as you would on a real drive.
 
 ## Using xKey as a hardware smartcard
 

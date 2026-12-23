@@ -18,13 +18,15 @@ so. Two properties have to hold together for that to be true:
 - removing an agent has to mean the certificate stops working, not just that
   a row disappears from a list.
 
-An audit of the server (`pkg/agent/server.go`) and the GUI's removal
-path (`pkg/gui/services/agent_service.go`) found both properties
-violated: the server accepted any certificate that chained to the configured
-CA, with no check against the enrollment store or the CA's revocation state,
-and removing an agent deleted its store record without ever calling
-`CAService.RevokeCertificate`. A removed agent's certificate stayed valid
-indefinitely.
+The threat the two checks close is a machine the master no longer trusts
+that still connects. Chain validation alone admits any certificate the CA
+ever issued, so an agent an administrator removed, or whose certificate was
+revoked, would keep full access until the certificate expires. The agent
+server (`pkg/agent/server.go`) therefore checks every connection against the
+enrollment store and the CA's revocation state, and the GUI's removal path
+(`pkg/gui/services/agent_service.go`) revokes the certificate through
+`CAService.RevokeCertificate` as well as deleting the store record, so a
+removed agent fails both checks.
 
 ## Shape chosen: two independent, fail-closed checks at connect time
 
@@ -136,13 +138,12 @@ go-qrdb `GenericDAO` exposes no atomic primitive for it yet — `DAOStore` is
 the clustered/embedded backend, not the default CLI/GUI path, so this is a
 documented gap rather than a blocking one.
 
-Why hash the code rather than store it as `EnrollWithCode` compared it
-before (plain equality against the map key)? A one-time code already
+Why hash the code rather than store it in plaintext? A one-time code
 carries enough entropy (`generateSecureCode`) that hashing needs no salt to
 resist guessing, and a single hash-equality check is exactly as strong a
-gate as the plaintext comparison it replaces — the only thing that changes
-is that the store's on-disk (or DAO-backed) representation never contains
-a value an attacker with read access to the store could redeem directly.
+gate as a plaintext comparison; what the hash adds is that the store's
+on-disk (or DAO-backed) representation never contains a value an attacker
+with read access to the store could redeem directly.
 
 ## Shape chosen: the connected-agent table is keyed on identity and bounded
 

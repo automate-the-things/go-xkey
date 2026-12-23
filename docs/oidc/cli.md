@@ -186,7 +186,7 @@ xkey oidc logout [flags]
 
 | Flag | Default | Description |
 |---|---|---|
-| `--all` | `false` | Kept for compatibility with earlier releases' flag set; the CLI keeps exactly one active session, so `--all` and the default form both remove that one entry |
+| `--all` | `false` | The CLI keeps exactly one active session, so `--all` and the default form both remove that one entry; only the confirmation line differs (`All tokens cleared.`) |
 | plus the session storage flags above | | |
 
 ## `xkey oidc status`

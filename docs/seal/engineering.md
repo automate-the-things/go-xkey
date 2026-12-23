@@ -4,7 +4,7 @@
 > Conflicts with this document are defects. Fix them here first.
 
 See [architecture.md](architecture.md) for the two-layer shape (Barrier vs.
-the legacy sealed-blob store) and the auto-unseal decision order before
+the GUI's sealed-blob store) and the auto-unseal decision order before
 reading this document.
 
 ## Exported surface: Barrier
@@ -295,7 +295,7 @@ Sealed-blob store (`SealService`/`AutoUnsealService`, GUI-only):
 | Sentinel | Meaning |
 |---|---|
 | `ErrSealTPMNotAvailable`, `ErrSealBackendNotFound`, `ErrSealPolicyRequiresTPM` | Sealer/backend resolution failures; a TPM policy on a non-TPM backend |
-| `ErrSealBlobNotFound`, `ErrSealBlobBackendIDMissing` | A sealed blob record is missing, or predates the required `backend_id` (rejected, never defaulted) |
+| `ErrSealBlobNotFound`, `ErrSealBlobBackendIDMissing` | A sealed blob record is missing, or lacks the required `backend_id` (rejected, never defaulted) |
 | `ErrSealPasswordRequired`, `ErrSealPolicyMismatch` | A non-TPM blob's password is missing or wrong (the TPM checks a tpm2 blob's password itself) |
 | `ErrAutoUnsealNotConfigured`, `ErrAutoUnsealUnsealFailed`, `ErrAutoUnsealMountFailed`, `ErrAutoUnsealResealFailed` | LUKS-volume auto-unseal (`AutoUnsealService`) |
 
