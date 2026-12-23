@@ -136,8 +136,14 @@ it is true the sealed policy does. All default to false, the safe value
 
 The answers of these fields (not the locks) form one `DeviceSharePolicy`
 (`pkg/config/device_share_policy.go:29`), read only from a sealed,
-verified section. A host merges it with its backend's policy by taking the
-stricter answer: a permission holds only when both allow it.
+verified section. No production code reads that value or merges it with a
+backend's policy (`DeviceSharePolicy.Stricter` has no caller outside its
+tests). Each decision is resolved on its own, between the user's setting and
+the policy: when the policy locks the decision, the policy's answer governs;
+otherwise the user's setting does (`devices.yaml` for pairing, the
+`--allow-sync` flag for secret export). See
+`attestation.AllowUnattestablePairing`, `attestation.ResolveApplicationPolicy`
+and `allowPhoneSyncExport` (`cmd/xkey/cmd/device_pairing_policy_shared.go`).
 
 ### Organization
 
