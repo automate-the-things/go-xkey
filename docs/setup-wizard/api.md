@@ -27,8 +27,21 @@ JSON forms of the Go types in `setup_wizard_service.go`.
 `enterprise_wizard_mode` is `""`, `"so_provisioning"` or `"user_onboarding"`.
 
 `SetupResult` is `{success, errors[], warnings[], setup_complete}`. A
-rejected pre-flight check (see errors in [engineering.md](engineering.md))
-arrives as the binding's error, not as a result.
+rejected pre-flight check and a TPM provisioning failure (see errors in
+[engineering.md](engineering.md#errors)) arrive as the binding's error, not
+as a result.
+
+`ApplySetup` and `ApplySOProvisioning` provision the TPM keys and the
+platform key store before they write any xkey state. When the host has a TPM
+and provisioning fails, both return `(nil, *SetupTPMProvisionError)`; the
+error matches `ErrSetupTPMProvisioningFailed`, names the failed step
+(`TPM key provisioning` or `platform key store initialization`) and says
+what to do next. The exception is an explicit Passphrase choice under Data
+Sealing without `RequireTPM`: setup goes on and adds a warning that the TPM
+is not in use. With no TPM on the host, setup goes on with the warning
+`no TPM found on this host: TPM provisioning skipped`, unless the `tpm2`
+barrier or `RequireTPM` was asked for; then it returns
+`(nil, *SetupTPMProvisionError)` with `ErrTPMNotAvailable` as the cause.
 
 ## The generated-credential contract
 
