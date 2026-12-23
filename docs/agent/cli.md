@@ -38,16 +38,21 @@ xkey agent start --tls-cert server.pem --tls-key server-key.pem --tls-ca ca.pem
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
 | `--listen` | string | `agent.listen_address`, else `:9443` | Listen address as `host:port` |
-| `--tls-cert` | string | | Server TLS certificate file |
-| `--tls-key` | string | | Server TLS private key file |
-| `--tls-ca` | string | | CA certificate file used to verify connecting agents. Not the xkmsd trust bundle (that is `XKMSD_TLS_CA`) |
+| `--tls-cert` | string | `agent.tls_cert_file` | Server TLS certificate file; required |
+| `--tls-key` | string | `agent.tls_key_file` | Server TLS private key file; required |
+| `--tls-ca` | string | `agent.tls_ca_file` | CA certificate file used to verify connecting agents. Not the xkmsd trust bundle (that is `XKMSD_TLS_CA`) |
 | `--cert-profile` | string | `client` | xkmsd CA profile used to sign enrolling agent CSRs |
 | `--cert-validity-days` | int | `0` | Validity of issued agent certificates; `0` uses the CA default |
 
 Transport security follows the files given:
 
-- `--tls-cert` and `--tls-key` together turn on a TLS 1.3 listener; without
-  both the server listens in plaintext (development only).
+- Each flag overrides its `agent.*` key, which the config file or
+  `XKEY_AGENT_TLS_CERT_FILE`, `XKEY_AGENT_TLS_KEY_FILE` and
+  `XKEY_AGENT_TLS_CA_FILE` set.
+- The certificate and key are required: the server listens only on TLS 1.3.
+  If either is missing, `agent start` fails with `agent: failed to start server`
+  (`agent: a TLS certificate and key are required`) before it claims the
+  run-state file, and nothing listens.
 - `--tls-ca` on top of them turns on mTLS: every connection must present a
   client certificate that chains to that CA, and is then checked against
   the enrollment store and the CA's revocation state before it is accepted
@@ -63,8 +68,8 @@ Agent server started
   TLS:    enabled (mTLS)
 ```
 
-The `TLS:` line reads `enabled (mTLS)` whenever `--tls-cert` is given and
-`disabled (development mode)` otherwise. On shutdown the command prints
+The `TLS:` line reads `enabled (mTLS)` when a CA file is set and
+`enabled (client certificates not checked)` when it is not. On shutdown the command prints
 `Shutting down agent server...`.
 
 ## `xkey agent stop`

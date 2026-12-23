@@ -124,7 +124,7 @@ oath:                    # OATH TOTP/HOTP module
 phone:                   # Phone-as-a-token backend
 xkmsd:                   # xkmsd server connection
 oidc:                    # Local OAuth2 callback listener for OIDC and AWS login
-agent:                   # Agent server bind address
+agent:                   # Agent server bind address and TLS files
 tpm:                     # Direct TPM access parameters
 password_protection:     # Password-store protection settings
 trust:                   # Root certificates and system trust
@@ -304,9 +304,18 @@ flags) and binds the same way.
 ```yaml
 agent:
   listen_address: ":9443"   # xkey agent start binds this (host:port; ":port" = every interface)
+  tls_cert_file: ""         # server certificate (PEM); required to start
+  tls_key_file: ""          # server private key (PEM); required to start
+  tls_ca_file: ""           # CA that agent client certificates must chain to; unset = none requested
 ```
 
-`--listen` on `xkey agent start` overrides the section for one run.
+Each key is also read from `XKEY_AGENT_LISTEN_ADDRESS`,
+`XKEY_AGENT_TLS_CERT_FILE`, `XKEY_AGENT_TLS_KEY_FILE` and
+`XKEY_AGENT_TLS_CA_FILE`. `--listen`, `--tls-cert`, `--tls-key` and
+`--tls-ca` on `xkey agent start` override the section for one run. Without
+a certificate and key the agent server does not start; without a CA it
+serves TLS 1.3 without checking client certificates. See
+[agent/user.md](../agent/user.md#server-configuration).
 
 ### tpm
 
