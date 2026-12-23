@@ -58,7 +58,7 @@ store location encrypts credentials transparently — nothing else to do. See
 [seal/user.md](../seal/user.md) to set the barrier up (including
 TPM auto-unseal, so an agent never needs a password). Without a barrier,
 credentials are stored as plain JSON at `~/.xkey/data/oath.json` for the
-default backend, with one `oath@<backend>.json` beside it for each other
+`software` backend, with one `oath@<backend>.json` beside it for each other
 backend (or wherever `--store` points; an explicit `--store` never uses the
 barrier). `XKEY_DATA_DIR` or the `data_dir` config key moves the data
 directory. Protect those files with filesystem permissions.
