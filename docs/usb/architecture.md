@@ -98,9 +98,13 @@ The stack has three layers: `CCIDDevice` receives PC_to_RDR messages,
 extracts APDU payloads from XfrBlock messages and sends RDR_to_PC responses
 back; `PKCS11Bridge` implements the `APDUHandler` interface and manages card
 sessions and applet selection state; `PKCS11Transport` (`pkg/ccid/bridge.go`)
-is the backend abstraction. When local app access is off it is the
-in-process transport; when it is on, the running xKey's socket
-(`usbDevicePKCS11Transport`, `cmd/xkey/cmd/usb_device.go:256`).
+is the backend abstraction. When local app access is on, it is the
+running xKey's socket (`usbDevicePKCS11Transport`,
+`cmd/xkey/cmd/usb_device.go`). When it is off, the command asks for the
+in-process transport, but nothing in `xkey usb device start` initializes
+the xkms service, so `pkcs11.NewEmbeddedTransport` returns
+`ErrServiceNotInitialized` and the start fails: in practice the device
+works only with local app access on.
 
 ### PSO sub-operations
 
@@ -136,8 +140,11 @@ GetSlotStatus, XfrBlock, GetParameters, Escape, Abort.
 
 - UHID mode: Linux kernel with UHID support (`CONFIG_UHID`) and access to `/dev/uhid`
 - Gadget mode: OTG-capable hardware with a UDC
-- With local app access on, an open and unlocked xKey; otherwise the start
-  fails with `ErrUSBDeviceGUINotListening`
+- Local app access on (`xkey app-access enable`); with it off, the start
+  fails with `xkey/pkcs11: xkms service not initialized`
+- An open and unlocked xKey; otherwise the start fails with
+  `ErrUSBDeviceGUINotListening`. Under `sudo`, the caller's own `HOME`,
+  `XDG_CONFIG_HOME` and `XKEY_IPC_SOCKET` must reach the process
 
 ### CLI wiring and the LUKS-exempt group
 
