@@ -1,6 +1,7 @@
 # Phone Backend — CLI
 
 > **Status: NORMATIVE** · Feature: `phone` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 There is no `xkey phone` command group. Pairing, scanning, listening, the TCP
 relay, and attestation-by-hand are all under `xkey device *`, documented in
