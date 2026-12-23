@@ -48,7 +48,7 @@ device), the CLI (`cmd/xkey/cmd/auth.go`, `auth_piv.go`,
 | Flag | Default | Meaning |
 |---|---|---|
 | `--server` | — | **required** |
-| `--email` | — | **required** — the canonical login key to authenticate |
+| `--email` | — | **required** for WebAuthn — the canonical login key to authenticate; not required and not read with `--piv`, where the slot certificate identifies the user |
 | `--tls-ca` | `""` | extra PEM CA bundle, on top of the xKey trust store |
 | `--piv` | `false` | authenticate with a PIV slot certificate over mTLS instead of WebAuthn |
 | `--slot` | `9a` (`PIVSlotAuthentication`) | PIV slot, with `--piv` |

@@ -21,20 +21,13 @@ layers, and either one alone gives you only that layer.
 
 ## Setting it up
 
+\1
+
 From the CLI, create the container before running anything else. It needs root:
 
 ```
-sudo xkey luks2 seal --size 500M    # default size is 100M
+sudo HOME="$HOME" xkey luks2 seal --size 500M    # default size is 100M
 ```
-
-Every `luks2` command (`seal`, `unseal`, `lock`, `import-data`, `migrate`,
-`wipe`) finds the xKey home from the environment it runs in (`XKEY_HOME`,
-else `$HOME`), not from the user who called `sudo`. Where `sudo` resets `HOME`
-to root's, pass your own every time: `sudo HOME="$HOME" xkey luks2 seal
---size 500M`, `sudo HOME="$HOME" xkey luks2 unseal`, and so on, or name the
-files with `--path` and `--mount-point`. The `sudo xkey luks2 ...` commands
-on this page assume one of these. `seal` prints the LUKS file and mount
-point it used.
 
 The container is `~/.xkey/xkey.luks` (or `$XKEY_HOME/xkey.luks`), and it is
 mounted on `~/.xkey`. The unlock gate described below looks only at this
@@ -123,17 +116,37 @@ Migration failed: staged copy preserved at /tmp/xkey-migrate-1234567890
 This directory holds an UNENCRYPTED copy of your plaintext secrets -- copy what you need out of it, then securely delete it (e.g. `shred -u -r /tmp/xkey-migrate-1234567890`)
 ```
 
+The `shred` command in this hint does not work as printed: GNU `shred`
+has no `-r` option and does not descend into directories. To securely
+delete the staging directory, shred every file in it and then remove the
+directory tree:
+
+```bash
+sudo find /tmp/xkey-migrate-1234567890 -type f -exec shred -u {} +
+sudo rm -r /tmp/xkey-migrate-1234567890
+```
+
 Your original data is untouched in this case. But recovery isn't simply
 "re-run `seal`": by the time it reports a staged copy, `seal` has already
 created the encrypted container, so running `seal` again refuses with
-"luks: encrypted container already exists". Instead, recover with `import-data`, pointing it
-at the container `seal` already created and the reported staging
-directory:
+"luks: encrypted container already exists". Instead, recover with `import-data`, pointing it at the container `seal`
+already created and the reported staging directory.
+
+`seal` creates the container before it stages your home, and the staging
+copy takes everything in the home, so with the default `--path` the
+staging directory holds a copy of the new container as
+`xkey.luks`. `import-data` copies its whole source with no exclusion, so
+delete that copy first (it holds no secrets: it is the empty container
+`seal` just created, and the original stays at `~/.xkey/xkey.luks`):
 
 ```bash
+sudo rm /tmp/xkey-migrate-1234567890/xkey.luks
 sudo HOME="$HOME" xkey luks2 import-data --source /tmp/xkey-migrate-1234567890 \
   --cleanup
 ```
+
+If you gave `seal` a `--path` outside your xKey home, the staging
+directory holds no container and the `rm` step does not apply.
 
 If you gave `seal` a `--path`, add the same `--path` here; otherwise omit
 it, since both commands default to `~/.xkey/xkey.luks`. Once the import
@@ -142,11 +155,17 @@ staging directory itself behind, empty; remove it with `rmdir` afterwards.
 
 ### `import-data`
 
-`import-data` always targets a container that already exists, so if it
-fails while unlocking, copying or locking, it's safe to fix whatever the
-error reported and re-run the exact same command; your source directory is
-never touched until the copy has succeeded and the volume has been locked
-(cleanup, if you passed `--cleanup`, only runs after that).
+`import-data` always targets a container that already exists, and your
+source directory is never touched until the copy has succeeded and the
+volume has been locked (cleanup, if you passed `--cleanup`, only runs after
+that). If it fails while unlocking or copying and the volume was locked
+again, fix whatever the error reported and re-run the same command: the
+copy writes each file again over what the failed run left in the volume.
+Two cases need more first. If the source contains the container (the
+default source `~/.xkey` holds the default container), every run copies
+the container into the volume it holds: pass a `--source` that does not hold the `--path`
+file. If the volume is still open at the temporary mount point (below),
+lock it before you re-run.
 
 Unlike `seal`, `import-data` doesn't stage a separate plaintext copy — it
 unlocks the volume at a *temporary mount point* (rather than your normal

@@ -244,7 +244,7 @@ Defaults are the `defaultFIDO2*` constants in `cmd/xkey/cmd/fido2.go`.
 | `--default-password` | `""` | password name typed on a bare touch |
 | `--notify-command` | `""` | custom notification command |
 | `--notify` | `dialog` | `dialog`, `passive`, `log`, or `none` |
-| `--unified-pin` | `true` | propagate the host PIN service's user PIN to this authenticator's CTAP2 PIN hash on set/change/verify (`authenticator.Config.UnifiedPIN`); not a PKCS#11 or file PIN sync — go-xkms has one governing PIN backend per device |
+| `--unified-pin` | `true` | bound to `fido2.unified_pin` and stored in `FIDO2Config.UnifiedPIN`, but `newFIDO2Device` does not pass it to `authenticator.Config`: it has no effect in this daemon |
 | `--cdp` | `false` | Chrome DevTools virtual-authenticator bridge |
 | `--cdp-host` | `localhost` | DevTools host |
 | `--cdp-port` | `9222` | DevTools debugging port |
@@ -398,7 +398,11 @@ backend that cannot reach its TPM does not silently become `software`.
   `BackendStorage` over a plain `xkms.StorageBackend`; plaintext at rest
   (see the at-rest invariant above).
 - **`barrier`** — the same `BackendStorage` over the barrier's
-  `xkms.StorageBackend` instead; encrypted, keyed by the barrier password.
+  `xkms.StorageBackend` instead; encrypted. With the password-based strategy
+  the barrier password unseals it. With the `tpm2` strategy the TPM unseals it
+  (`openBarrierBackend` in `barrier_store.go`) and the password is ignored,
+  yet `FIDO2Config.Validate` still refuses `barrier` storage without a
+  password or password file, so any non-empty value has to be supplied.
 
 Credential records go through `storage_backend.go`'s `BackendStorage`; key
 material through `keybackend` to software, TPM or phone. RP policies are
