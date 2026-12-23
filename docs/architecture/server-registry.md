@@ -1,6 +1,6 @@
 # Server Registry
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The `serverregistry` package API; server trust and pinning are owned by the [platform-trust](../platform-trust/) feature folder.
 
 Tracks registered xkms server connections and the pin each one is trusted by.
@@ -9,7 +9,7 @@ Tracks registered xkms server connections and the pin each one is trusted by.
 
 ## Overview
 
-When `xkey auth` registers an xkms server, the entry records its URL, protocol, and `CAFingerprint`. Later `xkey auth` commands pass that fingerprint as the SPKI pin of the client connection (`cmd/xkey/cmd/auth_session.go:136`, `auth_piv.go:177`), so a registered server is reached without manual certificate management.
+When `xkey auth` registers an xkms server, the entry records its URL, protocol, and `CAFingerprint`. Later `xkey auth` commands pass that fingerprint as the SPKI pin of the client connection (`cmd/xkey/cmd/auth_session.go:137`, `auth_piv.go:178`), so a registered server is reached without manual certificate management.
 
 ```
 Request URL -> ServerRegistry.Lookup(url) -> CAFingerprint -> SPKI pin -> TLS config
@@ -23,9 +23,9 @@ Request URL -> ServerRegistry.Lookup(url) -> CAFingerprint -> SPKI pin -> TLS co
 |------|-------------|
 | `ServerEntry` | Registered server: URL, Name, CAFingerprint, Protocol, RegisteredAt, LastConnectedAt (`types.go:30`) |
 | `ServerRegistry` | Persistence interface (`types.go:48`) |
-| `BackendServerRegistry` | Persistence via `xkms.StorageBackend`, used by the CLI (`backend_store.go:29`) |
-| `DAOStore` | Persistence via a go-qrdb `GenericDAO` keyed by a hash of the URL (`dao_store.go:28`) |
-| `MemoryServerRegistry` | In-memory store, used by the GUI (`memory_store.go:24`) |
+| `BackendServerRegistry` | Persistence via `xkms.StorageBackend`, used by the CLI (`backend_store.go:30`) |
+| `DAOStore` | Persistence via a go-qrdb `GenericDAO` keyed by a hash of the URL (`dao_store.go:29`) |
+| `MemoryServerRegistry` | In-memory store, used by the GUI (`memory_store.go:25`, `pkg/gui/app.go:2010`) |
 
 ### Protocol Constants
 
@@ -49,7 +49,7 @@ Request URL -> ServerRegistry.Lookup(url) -> CAFingerprint -> SPKI pin -> TLS co
 
 ## Configuration
 
-`BackendServerRegistry` requires an `xkms.StorageBackend` and a key prefix (`backend_store.go:42`). When backed by a barrier, server entries are encrypted at rest. `xkey auth` uses the prefix `servers/` (`cmd/xkey/cmd/auth.go:1146`). `DAOStore` is built with `NewDAOStore(kvStore)` (`dao_store.go:40`).
+`BackendServerRegistry` requires an `xkms.StorageBackend` and a key prefix (`backend_store.go:43`). When backed by a barrier, server entries are encrypted at rest. `xkey auth` uses the prefix `servers/` (`cmd/xkey/cmd/auth.go:1147`). `DAOStore` is built with `NewDAOStore(kvStore)` (`dao_store.go:41`); no command builds one today. Besides the interface methods it has `Page(ctx, qrdbsdk.PageQuery)` (`dao_store.go:211`), which returns one page of `ServerEntity` values (`entity.go:20`).
 
 ```go
 registry, err := serverregistry.NewBackendServerRegistry(barrierBackend, "servers/")
@@ -74,7 +74,7 @@ registry, err := serverregistry.NewBackendServerRegistry(barrierBackend, "server
 | `ErrServerExists` | URL already registered |
 | `ErrDAOCreation` | `NewDAOStore` could not build the DAO |
 
-Errors are declared in `pkg/serverregistry/errors.go:24-46`.
+Errors are declared in `pkg/serverregistry/errors.go:25-59`.
 
 ## Cross-References
 
