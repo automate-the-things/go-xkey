@@ -152,8 +152,8 @@ func ScanScreenForPairing() (string, error)
   `pkg/oath/backends.go:76`), and a store path containing `@` in its
   file name is refused (`ErrInvalidStorePath`), so two stores never share or
   alias a partition.
-- **The `software` partition is the historical location** (`oath/` keys,
-  `oath.json`), so credentials with no `BackendID` stay reachable
+- **The `software` partition holds credentials with no `BackendID`**
+  (`oath/` keys, `oath.json`), so they stay reachable
   (`DefaultBackendID`, `pkg/oath/backends.go:29`).
 
 ## Errors

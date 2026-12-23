@@ -165,8 +165,7 @@ object lifecycle, worth keeping in mind when reading or changing it:
   `refreshBlueZDevice`, `isDevicePaired`, `ble_transport.go:1162-1222`), which is BlueZ-specific.
   **Cross-platform (macOS/Windows) BLE central support is not verifiable
   from this code**: every recovery path assumes `bluetoothctl` is on
-  `PATH`, which is Linux/BlueZ-only. Treat a superseded claim of macOS or
-  Windows support as unconfirmed rather than repeating it here.
+  `PATH`, which is Linux/BlueZ-only.
 
 ## The Android app is out of scope for this repository
 

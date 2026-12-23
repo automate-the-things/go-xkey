@@ -221,9 +221,9 @@ persists in the server's trust-root store through `TrustRootImport`,
   vs. JSON decoding, HTTP status handling, no-leaf-cert). The CLI layer is
   `cmd/xkey/cmd/trust_fetch_test.go`: a happy path against a real
   `httptest.NewTLSServer` bound to the fetcher's own
-  `xkms.TrustFetcherDefaultBundlePath` constant (a regression guard — the
-  fixture and the client drifted apart once already, when the fetcher moved
-  off the session-authenticated `/api/v1/ca/bundle` route), pin
+  `xkms.TrustFetcherDefaultBundlePath` constant (a regression guard that keeps
+  the fixture and the client on the same route, not the session-authenticated
+  `/api/v1/ca/bundle`), pin
   validation, purpose validation, `import-platform`'s scheme-stripping and
   empty-argument handling, and an explicit regression test that
   `--insecure-first-touch` is never reintroduced
