@@ -89,7 +89,7 @@ unaccounted for; re-enroll the agent.
 
 `RemoveAgent`, `GenerateOneTimeCode`, `ListPending`, `ApproveEnrollment`, and
 `RejectEnrollment` all live on `agent.EnrollmentService` — the
-business-logic layer this feature has always had.
+business-logic layer.
 `pkg/gui/services.AgentService` is a thin Wails-facing wrapper around
 it; the CLI (`xkey agent code|pending|approve|reject|remove`) builds the
 identical `*services.AgentService`, wired to the same on-disk `FileStore`
