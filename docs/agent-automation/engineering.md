@@ -33,11 +33,10 @@ in precedence order: `--pin-stdin`, then `XKEY_PIN`.
 |---|---|---|
 | `--pin-stdin` | `false` | read the PIN from standard input |
 
-There is no `--pin` value flag (go-xkms#272 removed it, breaking any script
-that passed `--pin <value>`): a value on the command line is visible to every
-other process on the host via `ps`. `addPINFlags`/`addSOPINFlags` now declare
-only the `-stdin` bool flag; `resolve` falls through to `os.Getenv` when it is
-unset. `pinSource.valueFlag` no longer exists as a field.
+There is no `--pin` value flag (go-xkms#272): a value on the command line is
+visible to every other process on the host via `ps`. `addPINFlags`/`addSOPINFlags`
+declare only the `-stdin` bool flag; `resolve` falls through to `os.Getenv` when
+it is unset.
 
 For `auth register` / `auth login` this is the authenticator's CTAP2 PIN, sent
 with the ceremony as a browser would send it. It is unrelated to `--spki-pin`,
@@ -264,9 +263,8 @@ state, the PIV slots set up, and the SSH key's public half and fingerprint.
   ceremony it sees is ordinary, and what it says about UP and UV is true.
 - **There is no `--pin` / `--so-pin` value flag anywhere in this feature.**
   Only `--pin-stdin` / `--so-pin-stdin` and the `XKEY_PIN` / `XKEY_SO_PIN`
-  environment variables (go-xkms#272). Do not reintroduce a value flag to
-  "make scripting easier" — that is the exact capability that was removed,
-  and for the reason stated in its own former help text.
+  environment variables (go-xkms#272). Do not add a value flag to
+  "make scripting easier": it puts the PIN in the process list.
 - **The app lock's own unlock-attempt budget is independent of the PIN
   backend's counter, and both apply.** A build against a backend that keeps
   its own lockout (TPM2 DA, a future hardware strategy) still enforces
@@ -399,8 +397,8 @@ Nothing new. Credentials are the authenticator's; sessions are
   `ResetLockout` / `SetUserPIN` reach a wired `AppLockService`.
   `cmd/xkey/cmd/pin_test.go` proves `reset-lockout` / `set-user` reach
   the persisted file from a separate process; `unlock_test.go` proves the
-  CLI surfaces the remaining-attempts count and that `--pin` no longer
-  parses.
+  CLI surfaces the remaining-attempts count and that `--pin` does not
+  parse.
 - **`xkey provision`** — `cmd/xkey/cmd/provision_test.go`, driven
   through `RootCmd.Execute()` end to end with three *distinct* secrets (a
   test that collapsed them back to one value would pass by coincidence, so
@@ -488,7 +486,7 @@ The socket directory is checked on both ends (`pkg/ipc/socketdir.go`):
   a `Warn` carrying `peer_uid`; one whose credentials cannot be read — including
   every connection on a platform without peer credentials — is closed with a
   `Warn` and no uid. The `0700` directory and `0600` socket remain a first gate,
-  but access control no longer depends on nothing loosening them.
+  but access control does not depend on nothing loosening them.
 
 Tests simulate "another user" without chown by passing a trusted-uid set that
 excludes the test's own uid (`socketdir_test.go` `foreignUIDs`, the

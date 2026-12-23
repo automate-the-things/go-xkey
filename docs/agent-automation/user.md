@@ -147,10 +147,9 @@ WebDriver session can answer it. Registration can look like it works around
 this because Chrome takes the `pinUvAuthToken` route there, but assertions
 stop cold.
 
-**Why xkms will not change this:** #395 asked for `uv=true` to be reported
-whenever the barrier is unsealed, on the reasoning that an unsealed barrier
-already proves a human was present. The owner's ruling (2026-09-21, option A)
-upholds #365/#280 instead: CTAP 2.1 §6.1.2/§6.2.2 define the UV flag as the
+**Why xkms does not report `uv=true` whenever the barrier is unsealed**
+(#395, #365, #280): an unsealed barrier does not prove a human was present
+in this ceremony. CTAP 2.1 §6.1.2/§6.2.2 define the UV flag as the
 outcome of a verification method — PIN, biometric — performed *inside that
 ceremony*, not a property inherited from an earlier, unrelated event such as
 unsealing at startup; WebAuthn L2 §5.2.1 lets a relying party gate
@@ -248,7 +247,7 @@ const options = {
 const assertion = await navigator.credentials.get({ publicKey: options });
 ```
 
-What the RP gives up: it can no longer treat this assertion as evidence a
+What the RP gives up: it cannot treat this assertion as evidence a
 human was verified for that ceremony, only that a credential holder was
 present. Any policy gated on UV — administrator enrolment, `credProtect`
 level 3 selection, a step-up requirement — has to ask for
@@ -323,7 +322,7 @@ call; give the other two as a file or an environment variable.
 
 Running it again against an already-provisioned home refuses unless you add
 `--force`, in which case it does whatever is still needed (PIN, FIDO2, PIV)
-and reports the SSH step as skipped, since the SSH store can no longer be
+and reports the SSH step as skipped, since the SSH store cannot be
 reached once a barrier exists.
 
 Add `--chrome-profile-dir <dir>` to also pair a Chrome profile in the same
