@@ -1,6 +1,6 @@
 # xKey Desktop GUI — User Guide
 
-> **Status: NORMATIVE** · Feature: `gui` · Module: `go-xkey` · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Feature: `gui` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## Launching it
 
@@ -24,7 +24,7 @@ enterprise SO provisioning. Everything below assumes setup is complete.
 
 The GUI is organized as a set of views, one per capability area: Dashboard,
 Pairing (phone), FIDO2, OATH, PIV, TPM, SSH, Passwords, Certificates, Keys,
-Seal (barrier), Security Factors, OIDC, Browser, API Explorer, Trust Store,
+Seal (barrier), Security Factors, OIDC, ACME, Browser, API Explorer, Trust Store,
 Audit Log, Admin, and Settings. Which of these are visible depends on what
 you have set up and, for Admin, whether your account has server-admin
 privileges (`AdminService` — see [engineering.md](engineering.md)).
@@ -34,9 +34,10 @@ privileges (`AdminService` — see [engineering.md](engineering.md)).
 If your desktop supports it, xkey runs a tray icon with quick status and
 actions: connection status, a Phone submenu (connect/disconnect/attest),
 managed-key count, storage status, an FIDO2 submenu (start/stop the phone
-bridge, view credentials), and shortcuts to Settings and the Audit Log.
-Closing the main window minimizes to tray rather than quitting, unless you
-choose Quit from the tray menu.
+bridge, view credentials), OATH, PIV and TPM entries, and shortcuts to
+Settings and the Audit Log. Closing the main window hides it to the tray
+rather than quitting, unless you choose Quit from the tray menu. This is the
+`auto_tray` setting, on by default; with it off, closing the window quits.
 
 ## Pairing a phone
 
@@ -67,7 +68,7 @@ socket at once.
 | Symptom | Likely cause |
 |---|---|
 | `xkey` opens a terminal help screen instead of the window | No display detected (`$DISPLAY`/`$WAYLAND_DISPLAY` unset on Linux), or a subcommand was given. Use `xkey --gui` to force it. |
-| "this binary was built without GUI support" | Rebuild with `make -C xkey build-local`, or with `-tags 'ble production codec_json'` — see [cli.md](cli.md) |
+| "this binary was built without GUI support" | Rebuild from the repository root with `make build-local`, or with `-tags 'ble production codec_json'` — see [cli.md](cli.md) |
 | The Admin view is missing | Your account does not have server-admin privileges, or the GUI has no active server connection |
 | The browser extension or PKCS#11 module cannot reach xKey | Local app access is off, or xKey is locked or closed. Turn the setting on and unlock xKey |
 | A view's action fails with a barrier-related error | A barrier is initialized on this host but not currently unsealed — unseal it first (Seal view or `xkey barrier unseal`) |

@@ -1,6 +1,6 @@
 # Phone Backend — CLI
 
-> **Status: NORMATIVE** · Feature: `phone` · Module: `go-xkey` · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `phone` · Module: `go-xkey` · Last verified: 2026-12-23
 
 There is no `xkey phone` command group. Pairing, scanning, listening, the TCP
 relay, and attestation-by-hand are all under `xkey device *`, documented in
@@ -17,6 +17,9 @@ Binary: `xkey`, command `fido2` (`cmd/xkey/cmd/fido2.go`).
 | `--backend` | `software` | Set to `phone` to use a paired phone's TEE/StrongBox for FIDO2 credential keys |
 | `--phone-device` | `""` (default paired device) | Device name or address from `devices.yaml`; falls back to the config's default device, then the first paired device |
 
+The flags bind to the config keys `fido2.backend` and `fido2.phone_device`
+(`cmd/xkey/cmd/fido2.go:469-472`).
+
 ```
 # Requires a device already paired via `xkey device pair` (phone-hsm)
 sudo xkey fido2 --backend phone
@@ -32,7 +35,7 @@ Requirements, verified in code:
   (`cmd/xkey/cmd/fido2_phone_stub.go`).
 - A device already present in `devices.yaml` (paired via `xkey device pair`)
   — otherwise `ErrFIDO2DeviceConfigRequired`
-  (`cmd/xkey/cmd/fido2_device.go:36-38, 66-72`).
+  (`cmd/xkey/cmd/fido2_device.go:34-37, 66-72`).
 - If `--phone-device` is given and matches no paired device's name or
   address, `xkey fido2` fails to start with a detailed
   "device '<name>' not found in paired devices" error
@@ -40,9 +43,9 @@ Requirements, verified in code:
 
 `xkey fido2 --backend phone` pre-connects to the phone before serving any
 FIDO2 request, so a failure is visible at startup rather than on the first
-authentication attempt (`fido2_device.go:103-110`). If Android has rotated
+authentication attempt (`fido2_device.go:104-114`). If Android has rotated
 its BLE Resolvable Private Address since pairing, the connected address is
-written back into `devices.yaml` automatically (`fido2_device.go:112-131`).
+written back into `devices.yaml` automatically (`fido2_device.go:116-136`).
 
 ### Bidirectional xkmsd bridge
 
@@ -52,7 +55,7 @@ this — see [engineering.md](engineering.md)'s configuration table),
 enables bidirectional routing, so the phone can call back into this host's
 key backends over `remote.*` requests while the phone continues answering
 this host's `local.*` FIDO2 requests
-(`cmd/xkey/cmd/fido2_phone_bridge.go:177-224`).
+(`cmd/xkey/cmd/fido2_phone_bridge.go:103-179`).
 
 ## Related verbs (documented in phone-hsm)
 
@@ -61,7 +64,7 @@ this host's `local.*` FIDO2 requests
 | `xkey device pair` | Pair a phone before `--backend phone` can use it |
 | `xkey device scan` / `list` / `status` / `unpair` | Inventory management |
 | `xkey device listen` | Desktop as BLE peripheral (phone connects to it) — uses `phone.BLEPeripheral` from this package |
-| `xkey device relay` | TCP relay path — uses `phone.TCPPairingServer` from this package. Off by default: needs `--enable-tcp` or `phone.tcp_transport_enabled: true` ([transport.md](architecture.md#tcp-is-off-by-default)) |
+| `xkey device relay` | TCP relay path — uses `phone.TCPPairingServer` from this package. Off by default: needs `--enable-tcp` or `phone.tcp_transport_enabled: true` ([architecture.md](architecture.md#tcp-is-off-by-default)) |
 | `xkey device attest-device` | Manual attestation check |
 
 See [../phone-hsm/cli.md](../phone-hsm/cli.md) for flags and examples.
