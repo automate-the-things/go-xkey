@@ -1,6 +1,7 @@
 # PKCS#11 — API
 
 > **Status: NORMATIVE** · Feature: `pkcs11` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 No REST/gRPC/QUIC/MCP transport surface. This feature is reachable through
 two xkey-local capabilities: Wails GUI bindings, and a Unix-socket IPC

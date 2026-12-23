@@ -1,6 +1,7 @@
 # xkeysigner — Engineering
 
 > **Status: NORMATIVE** · Feature: `xkeysigner` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 `go-xkms/pkg/xkeysigner` lives in the **root `go-xkms` module**
 (`github.com/jeremyhahn/go-xkms/pkg/xkeysigner`), not `xkey`; it is
