@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/oidc"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -135,8 +136,19 @@ func TestStartBackgroundRefresh_SpawnsTheLoginWorker(t *testing.T) {
 	jsonEncoding := oidc.TokenEncoding("json")
 
 	var out bytes.Buffer
-	err := startBackgroundRefresh(&out, "corp", "https://idp.example.com/token", "client-1",
-		tokenStore, "notify-send refreshed", logFile, "/etc/xkey/barrier.pw", 90, jsonEncoding)
+	err := startBackgroundRefresh(&out, oidcBackgroundRefresh{
+		name:                "corp",
+		savedProvider:       "corp",
+		tokenEndpoint:       "https://idp.example.com/token",
+		clientID:            "client-1",
+		statePath:           tokenStore,
+		tokenStore:          tokenStore,
+		execCmd:             "notify-send refreshed",
+		logFile:             logFile,
+		barrierPasswordFile: "/etc/xkey/barrier.pw",
+		autoRefresh:         90,
+		encoding:            jsonEncoding,
+	})
 	require.NoError(t, err)
 
 	assert.Contains(t, out.String(), "Background refresh started for 'corp'")
@@ -158,6 +170,8 @@ func TestStartBackgroundRefresh_SpawnsTheLoginWorker(t *testing.T) {
 		"token-store":           tokenStore,
 		"log-file":              logFile,
 		"provider-name":         "corp",
+		"provider":              "corp",
+		"state-path":            tokenStore,
 		"exec":                  "notify-send refreshed",
 		"token-encoding":        string(jsonEncoding),
 		"barrier-password-file": "/etc/xkey/barrier.pw",
@@ -182,8 +196,16 @@ func TestRunBackgroundWorker_RunsWhatTheLoginHandedIt(t *testing.T) {
 	require.NoError(t, store.Save(seed))
 
 	spawnLog := filepath.Join(t.TempDir(), "spawn.log")
-	require.NoError(t, startBackgroundRefresh(&bytes.Buffer{}, "corp", "https://idp.example.com/token", "client-1",
-		tokenStore, "", spawnLog, "", 1, oidc.TokenEncodingForm))
+	require.NoError(t, startBackgroundRefresh(&bytes.Buffer{}, oidcBackgroundRefresh{
+		name:          "corp",
+		tokenEndpoint: "https://idp.example.com/token",
+		clientID:      "client-1",
+		statePath:     tokenStore,
+		tokenStore:    tokenStore,
+		logFile:       spawnLog,
+		autoRefresh:   1,
+		encoding:      oidc.TokenEncodingForm,
+	}))
 	waitForWorkerExit(t, getPIDFile(tokenStore, "corp"), spawnLog)
 
 	_, worker := parseWorkerArgs(t, *got)
@@ -225,6 +247,164 @@ func TestRunBackgroundWorker_Refusals(t *testing.T) {
 
 		require.ErrorIs(t, runBackgroundWorker(cmd, nil), ErrOIDCTokenStoreFailed)
 	})
+}
+
+// TestStartBackgroundRefresh_ForwardsTheTokenStoreOnlyWhenSet proves that a
+// login without --token-store leaves the flag off the worker's argv, where it
+// would bypass the barrier, and still tells it where the PID file is.
+func TestStartBackgroundRefresh_ForwardsTheTokenStoreOnlyWhenSet(t *testing.T) {
+	got := withStandInWorker(t)
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "tokens")
+	logFile := filepath.Join(dir, "refresh.log")
+	require.NoError(t, startBackgroundRefresh(&bytes.Buffer{}, oidcBackgroundRefresh{
+		name:          "default",
+		tokenEndpoint: "https://idp.example.com/token",
+		clientID:      "client",
+		statePath:     statePath,
+		logFile:       logFile,
+		autoRefresh:   60,
+	}))
+	waitForWorkerExit(t, getPIDFile(statePath, "default"), logFile)
+
+	_, worker := parseWorkerArgs(t, *got)
+	assert.False(t, worker.Flags().Changed("token-store"))
+	assert.False(t, worker.Flags().Changed("provider"), "the default name is a label, not a saved provider")
+	assert.Equal(t, statePath, flagString(t, worker, "state-path"))
+}
+
+// runWorkerForOneTick runs the background worker on args until its first
+// refresh and returns the status it recorded.
+func runWorkerForOneTick(t *testing.T, args []string, statePath, name string) *OIDCRefreshStatus {
+	t.Helper()
+	_, worker := parseWorkerArgs(t, args)
+	stop := withRefreshLoopStop(t)
+	done := make(chan error, 1)
+	go func() { done <- runBackgroundWorker(worker, nil) }()
+	return waitForRefreshTick(t, done, stop, statePath, name)
+}
+
+// TestBackgroundWorker_LoadsTheClientSecretFromTheSavedProvider logs in with
+// a saved confidential client, then runs the worker on the argv it was given:
+// it refreshes, and the secret is in none of the places others can read.
+func TestBackgroundWorker_LoadsTheClientSecretFromTheSavedProvider(t *testing.T) {
+	var spawned *exec.Cmd
+	var args []string
+	withWorkerCommand(t, func(a ...string) (*exec.Cmd, error) {
+		args = append([]string(nil), a...)
+		spawned = exec.Command(os.Args[0], "-test.run=^$")
+		return spawned, nil
+	})
+	idp := newConfidentialOIDCTestIdP(t)
+	cmd, store := oidcFlowCmd(t, map[string]string{
+		"provider":      "corp",
+		"client-secret": testClientSecret, // the saved value, so the worker can load it
+		"auto-refresh":  "1",
+		"background":    "true",
+	})
+	addStandardProvider(t, store, map[string]string{
+		"name": "corp", "issuer": idp.URL, "client-id": "client", "client-secret": testClientSecret,
+		"redirect-url": "http://127.0.0.1:" + freeLoopbackPort(t) + "/cb",
+	})
+
+	flow := completeOIDCLogin(t, cmd, idp)
+	require.NoError(t, flow.result(t))
+	logFile := getDefaultLogFile(store, "corp")
+	waitForWorkerExit(t, getPIDFile(store, "corp"), logFile)
+
+	status := runWorkerForOneTick(t, args, store, "corp")
+	assert.Equal(t, "success", status.LastStatus, status.LastError)
+	token, err := loadToken(cmd, store)
+	require.NoError(t, err)
+	defer token.Destroy()
+	assert.NotEqual(t, "access-1", string(token.AccessToken()), "the worker must have replaced the login's token")
+
+	assert.NotContains(t, strings.Join(args, "\n"), testClientSecret)
+	assert.NotContains(t, strings.Join(spawned.Environ(), "\n"), testClientSecret)
+	assert.NotContains(t, flow.out.String(), testClientSecret)
+	for _, path := range []string{logFile, getStatusFile(store, "corp")} {
+		content, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.NotContains(t, string(content), testClientSecret, path)
+	}
+}
+
+// TestBackgroundWorker_DefaultNameLoadsNoProvider proves that the name a
+// login without --provider runs under is not looked up as a saved provider.
+func TestBackgroundWorker_DefaultNameLoadsNoProvider(t *testing.T) {
+	got := withStandInWorker(t)
+	idp := newOIDCTestIdP(t, replyWithTokens(OIDCTokenResponse{
+		AccessToken: xkms.SecretBytes("access"), RefreshToken: xkms.SecretBytes("refresh"), ExpiresIn: 600,
+	}))
+	cmd, store := oidcFlowCmd(t, map[string]string{
+		"issuer": idp.URL, "client-id": "client", "callback-port": freeLoopbackPort(t),
+		"auto-refresh": "1", "background": "true",
+	})
+	addStandardProvider(t, store, map[string]string{
+		"name": "default", "issuer": idp.URL, "client-id": "client", "client-secret": testClientSecret,
+	})
+
+	require.NoError(t, completeOIDCLogin(t, cmd, idp).result(t))
+	waitForWorkerExit(t, getPIDFile(store, "default"), getDefaultLogFile(store, "default"))
+	status := runWorkerForOneTick(t, *got, store, "default")
+	assert.Equal(t, "success", status.LastStatus, status.LastError)
+
+	requests := idp.tokenRequests()
+	require.GreaterOrEqual(t, len(requests), 2)
+	for _, form := range requests {
+		assert.NotContains(t, form, "client_secret")
+	}
+}
+
+func TestRunBackgroundWorker_MissingSavedProviderIsTyped(t *testing.T) {
+	cmd, _, _ := oidcTestCmd(t)
+	setOIDCFlags(t, cmd, map[string]string{"provider": "gone", "log-file": filepath.Join(t.TempDir(), "worker.log")})
+
+	require.ErrorIs(t, runBackgroundWorker(cmd, nil), ErrOIDCConfigLoadFailed)
+}
+
+// TestBackgroundWorker_UsesTheStoreOfALoginWithoutTokenStore proves that the
+// worker loads and saves the session where a login without --token-store put
+// it: in the barrier when there is one, else in the data directory.
+func TestBackgroundWorker_UsesTheStoreOfALoginWithoutTokenStore(t *testing.T) {
+	for _, barrier := range []bool{true, false} {
+		t.Run(map[bool]string{true: "barrier", false: "no barrier"}[barrier], func(t *testing.T) {
+			home := isolatedBackupHome(t)
+			t.Chdir(t.TempDir())
+			withLoadedConfig(t, nil)
+			if barrier {
+				const password = "correct-horse-battery-staple"
+				initTestOATHBarrier(t, home, password)
+				t.Setenv("XKEY_BARRIER_PASSWORD", password)
+			}
+			got := withStandInWorker(t)
+			idp := newConfidentialOIDCTestIdP(t)
+			addStandardProvider(t, defaultOIDCTokenStorePath, map[string]string{
+				"name": "corp", "issuer": idp.URL, "client-id": "client", "client-secret": testClientSecret,
+				"redirect-url": "http://127.0.0.1:" + freeLoopbackPort(t) + "/cb",
+			})
+
+			cmd, _ := newDetachedOIDCCmd(t, oidcLoginCmd)
+			setOIDCFlags(t, cmd, map[string]string{
+				"provider": "corp", "no-browser": "true", "auto-refresh": "1", "background": "true",
+			})
+			require.NoError(t, completeOIDCLogin(t, cmd, idp).result(t))
+			waitForWorkerExit(t, getPIDFile(defaultOIDCTokenStorePath, "corp"),
+				getDefaultLogFile(defaultOIDCTokenStorePath, "corp"))
+
+			status := runWorkerForOneTick(t, *got, defaultOIDCTokenStorePath, "corp")
+			assert.Equal(t, "success", status.LastStatus, status.LastError)
+
+			token, err := loadToken(cmd, defaultOIDCTokenStorePath)
+			require.NoError(t, err)
+			defer token.Destroy()
+			assert.NotEqual(t, "access-1", string(token.AccessToken()), "the worker must have replaced the login's token")
+			raw := string(readStorageEntry(t, backupTestDataDir(home), oidcCLITokenStoreKey))
+			assert.Equal(t, !barrier, strings.Contains(raw, string(token.AccessToken())),
+				"only a store without a barrier is readable on disk")
+			assert.NoDirExists(t, expandPath(defaultOIDCTokenStorePath), "no second store may appear")
+		})
+	}
 }
 
 func TestStartBackgroundRefresh_WorkerDoesNotStart(t *testing.T) {
