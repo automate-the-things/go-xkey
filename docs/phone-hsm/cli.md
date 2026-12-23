@@ -78,11 +78,11 @@ XKEY_BARRIER_PASSWORD="$(cat /run/secrets/xkey-barrier)" xkey device listen
 **There is no migration between the two forms.** Which form a reader expects
 is decided by this host's barrier state at read time, not by inspecting the
 stored record: with a barrier open, only the sealed form is accepted; with
-none open, only the legacy plaintext form is. A device paired before a
+none open, only the plaintext form is. A device paired before a
 barrier existed keeps connecting as long as that stays true — but running
-`xkey barrier init` on a host with existing legacy-plaintext pairings does
+`xkey barrier init` on a host with existing plaintext pairings does
 **not** upgrade them: the next `device listen` or `device attest-device`
-against one now refuses with a re-pair message (`pairing:` `... re-pair this
+against one refuses with a re-pair message (`pairing:` `... re-pair this
 device`) instead of connecting. Re-pair the device (`xkey device pair`) to
 write a fresh sealed record. Every other device-backed verb below
 (`oath sync`, `share`, `import`, `sync-*`, `enroll-phone`, `fido2 --backend
