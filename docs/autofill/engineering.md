@@ -88,7 +88,8 @@ func (s *AutoFillService) GetAutoFillPolicy() *ipc.AutofillPolicyResult
 AllowedDomains, BlockedDomains, MaxFillsPerMinute, UserCanConfigure}` — SO
 overrides that always win over the user's own policy.
 `PolicyPersistFunc func(*xkms.AutoFillPolicy) error` writes a changed policy
-back to config.
+back to config. Only `SetRequireAuthentication` calls it; `SetPolicy`
+changes the in-memory policy only.
 
 `AutoFillService` also implements `ipc.AutofillHandler` (nine
 `Handle*` methods, one per `ipc.Action*` constant — see below) for direct
@@ -307,9 +308,9 @@ strategies whose backend cannot be built — see the doc comments at each sentin
 | Local app access | `local_app_access_enabled` in `$XDG_CONFIG_HOME/xkey/gui.json`; Settings → Browser or `xkey app-access` | Off by default. Gates the GUI socket, `xkey extension serve`, and `AutoFillService.SetEnabled` |
 | IPC socket | `--socket` (GUI: fixed path; headless: flag) → `ipc.DefaultSocketPath()` | Shared by the GUI and `xkey extension serve`; the GUI's exists only while local app access is on and xKey is unlocked |
 | Native messaging manifest | Installed by `xkey extension install`; browser launches the host via `os.Executable()`'s resolved path | See [cli.md](cli.md) |
-| Pairing state | `<data dir>/extension/pairing.json`, created only by `extension host`/`extension serve` (never by a read-only command) | `--no-pairing` skips identity verification (development only) |
+| Pairing state | `<data dir>/extension/pairing.json`, created only by `extension host` (never by `serve` or a read-only command) | `xkey extension host --no-pairing` skips identity verification (development only); `serve` only logs the flag |
 | Pairing rate limits | `<data dir>/extension/pairing-limits.json` (0600), derived from the pairing state path (`limitsPathFor`); shared by the GUI and every native host instance | Deleting it by hand clears a lockout; a corrupt file refuses pairing until removed |
-| Autofill policy | In-memory (`atomic.Pointer`), persisted via `PolicyPersistFunc` to config; `EnterpriseExtensionPolicy` layered on top | See architecture.md |
+| Autofill policy | In-memory (`atomic.Pointer`); `SetRequireAuthentication` persists via `PolicyPersistFunc` to config, `SetPolicy` does not; `EnterpriseExtensionPolicy` layered on top | See architecture.md |
 
 ## Tests
 

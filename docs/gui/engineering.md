@@ -163,8 +163,9 @@ there is no shared error type across services beyond Go's `error` interface.
 `pkg/gui/config.go` — theme (`ThemeLight`/`ThemeDark`/`ThemeSystem`),
 window geometry, start-minimized, and other GUI-local settings.
 `LoadGUIConfig` starts from `DefaultGUIConfig`, reads the settings file, then
-overlays each `gui.*` viper key that is set (flags and environment override
-the file).
+overlays each `gui.*` viper key that is set. No flag, environment variable
+or config file sets these keys today, so `gui.json` and the defaults decide
+the GUI's settings.
 `pkg/gui/enterprise_policy.go`'s `startupEnterprisePolicy` resolves an
 enterprise policy that can apply before the Security Officer has logged in —
 see [../setup-wizard/](../setup-wizard/engineering.md).
@@ -1028,13 +1029,13 @@ breakpoints (`sm:` … `2xl:` prefixes):
 
 #### Color Contrast
 
-All color combinations meet WCAG AA (4.5:1 for normal text, 3:1 for large text):
+The light theme's color pairs against WCAG AA (4.5:1 for normal text, 3:1 for large text). on-tertiary (`#FFFFFF`) on tertiary (`#00897B`) passes AA only for large text:
 
 | Foreground | Background | Ratio | Pass |
 |------------|------------|-------|------|
 | on-primary | primary | 12.6:1 | AAA |
 | on-secondary | secondary | 7.2:1 | AAA |
-| on-tertiary | tertiary | 4.6:1 | AA |
+| on-tertiary | tertiary | 4.3:1 | AA large text only |
 | on-surface | surface | 14.1:1 | AAA |
 | on-background | background | 14.1:1 | AAA |
 
