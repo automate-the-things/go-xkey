@@ -1784,6 +1784,20 @@ func (a *App) PostBarrierUnseal() error {
 // stored under, ~/.xkey/browsers. Extracted from NewApp so its
 // user-home-directory resolution failure is unit-testable without
 // invoking the rest of NewApp's service construction.
+// agentTLSFilesFromConfig reads the agent server's TLS files from
+// agent.tls_cert_file, agent.tls_key_file and agent.tls_ca_file.
+func agentTLSFilesFromConfig() (services.AgentTLSFiles, error) {
+	ucfg, err := config.Load()
+	if err != nil {
+		return services.AgentTLSFiles{}, err
+	}
+	return services.AgentTLSFiles{
+		CertFile: ucfg.Agent.TLSCertFile,
+		KeyFile:  ucfg.Agent.TLSKeyFile,
+		CAFile:   ucfg.Agent.TLSCAFile,
+	}, nil
+}
+
 func resolveBrowsersDir() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -2109,7 +2123,7 @@ func NewApp(cfg *GUIConfig) *App {
 		appLockService:           appLockSvc,
 		pkcs11Service:            services.NewPKCS11Service(),
 		tenantService:            services.NewTenantService(),
-		agentService:             services.NewAgentService(),
+		agentService:             services.NewAgentService(services.WithAgentTLSFiles(agentTLSFilesFromConfig)),
 		teamService:              services.NewTeamService(),
 		autofillService:          autofillSvc,
 		pairingService:           pairingSvc,
