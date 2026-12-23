@@ -92,11 +92,27 @@ outcome.
 
 ## A CI job, start to finish
 
-```
-xkey fido2 --storage file --storage-path "$XDG_DATA_HOME/xkey" \
-           --backend tpm2 --require-touch=false --notify none &
+A normal user cannot open `/dev/uhid`, so the daemon fails until the host is
+set up once, as root:
 
+```
+sudo xkey uhid setup      # loads uhid, installs the udev rule, adds you to group input
+# log out and back in (or start a new login session for the CI user)
+```
+
+Then, in the job:
+
+```
 # $PIN is the server's SPKI pin; $XKEY_PIN is the authenticator's CTAP2 PIN.
+# First run on a new store: --set-pin-stdin gives it its first PIN.
+printf '%s' "$XKEY_PIN" | xkey fido2 --storage file --backend tpm2 \
+    --set-pin-stdin --require-touch=false --notify none &
+tries=0
+until xkey fido2 status >/dev/null 2>&1; do
+    tries=$((tries + 1)); [ "$tries" -ge 30 ] && exit 1
+    sleep 1
+done
+
 printf '%s' "$XKEY_PIN" | xkey auth register --pin-stdin \
                    --server "$XKMS" --spki-pin "$PIN" \
                    --setup-token "$SETUP_TOKEN" --email agent-build@example.com
@@ -105,6 +121,14 @@ printf '%s' "$XKEY_PIN" | xkey auth login --pin-stdin \
 
 xkmsctl --server "$XKMS" --token "$(xkey auth token --server "$XKMS")" key list
 ```
+
+The store is `~/.xkey/data/fido2` unless `--storage-path` names another
+directory. A new store has no PIN, and `auth register --pin-stdin` against it
+fails with PIN-not-set, so the first daemon start seeds one with
+`--set-pin-stdin`. That flag sets the first PIN only: on a store that already
+holds a PIN the daemon refuses to start, so a job that reuses its store drops
+`--set-pin-stdin` from the second run on. The wait loop holds the job until the
+daemon answers, and gives up after 30 seconds.
 
 The PIN sent with each ceremony is the user verification, and
 `--require-touch=false` tells the daemon not to ask for a touch on top of it.
