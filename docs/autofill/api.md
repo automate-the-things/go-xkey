@@ -1,6 +1,6 @@
 # Browser Extension AutoFill — API
 
-> **Status: NORMATIVE** · Feature: `autofill` · Module: `go-xkey` · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Feature: `autofill` · Module: `go-xkey` · Last verified: 2026-12-23
 
 Three transports carry this feature's traffic, all local to the machine
 running xKey — none of it crosses the network.
@@ -9,7 +9,8 @@ running xKey — none of it crosses the network.
 
 stdin/stdout, length-prefixed JSON (`pkg/nativemsg.ReadMessage`/
 `WriteMessage`: 4-byte little-endian length + JSON payload, 1 MB max per
-Chrome's limit). Message types (`pkg/nativemsg/host.go`):
+Chrome's limit). Message types (`MsgType*` constants in
+`pkg/nativemsg/protocol.go`):
 `handshake`/`handshake_ok` (X25519 key exchange), `handshake_pair` (host
 requires pairing), `handshake_rejected` (identity check failed),
 `pairing_confirm`/`pairing_ok`/`pairing_failed` (pairing-code ceremony),
@@ -31,13 +32,15 @@ feature owns:
 
 - `autofill` — `AutofillPayload{Action, Domain, ID, Challenge, Username,
   Password, Title}`, actions `search`, `get`, `totp`, `totp_by_id`,
-  `status`, `policy`, `save`, `ignore_domain`, `focus`. Dispatched to
-  whichever process implements `ipc.AutofillHandler` — `AutoFillService`
-  in both the GUI and `xkey extension serve`.
+  `status`, `policy`, `save`, `ignore_domain`, `focus`. Every action
+  answers with an `AutofillResult{Credentials, Fill, TOTP, Status, Policy,
+  Saved, Exists}`. Dispatched to whichever process implements
+  `ipc.AutofillHandler` — `AutoFillService` in both the GUI and
+  `xkey extension serve`.
 - `pairing` — `PairingPayload{Action, Code, IdentityKey, Origin}`, actions
   `notify_code` (host → server: display this code) and `completed` (host →
-  server: pairing finished for this origin). Dispatched to
-  `ipc.PairingHandler`.
+  server: pairing finished for this origin), answered with
+  `PairingResult{Acknowledged}`. Dispatched to `ipc.PairingHandler`.
 
 See [engineering.md](engineering.md) for the full payload/result type
 definitions and the handler interfaces.

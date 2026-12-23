@@ -1,13 +1,13 @@
 # BLE Protocol Specification
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
-> Fragment framing and the core JSON-RPC key methods, from `pkg/pairing`; the [ble](architecture.md) feature folder is normative.
+> **Status: REFERENCE** · Last verified: 2026-12-23
+> Fragment framing and the core JSON-RPC key methods, from `go-xkms/pkg/pairingproto`; the [ble](architecture.md) feature folder is normative.
 
 ## Message Framing
 
 ### Fragment Header (7 bytes)
 
-`FragmentHeaderSize` and the flag constants are in `go-xkms/pkg/pairingproto/fragmentation.go:22-33`.
+`FragmentHeaderSize` and the flag constants (`FlagFirstFragment`, `FlagLastFragment`, `FlagSingleFragment`) are in `go-xkms/pkg/pairingproto/fragmentation.go`.
 
 ```
 ┌─────────┬──────────┬─────────┬──────────┐
@@ -30,15 +30,22 @@
 
 ### MTU Handling
 
-Default MTU: 247 bytes (`DefaultMTU`, `pkg/phone/phone.go:66`)
-Minimum MTU: 23 bytes (`MinMTU`, `go-xkms/pkg/pairingproto/constants.go:18`)
+Default MTU: 247 bytes (`DefaultMTU`, `pkg/phone/phone.go:83`)
+Minimum MTU: 23 bytes (`MinMTU`, `go-xkms/pkg/pairingproto/constants.go`)
 Max payload per fragment: MTU - 7 (header)
 
 Large messages are split across multiple fragments and reassembled in order.
 
 ## JSON-RPC 2.0 Protocol
 
-All messages use JSON-RPC 2.0 format over the Noise-encrypted channel.
+All messages use JSON-RPC 2.0 format over the Noise-encrypted channel
+(`Request`, `Response` and `RPCError` in `go-xkms/pkg/pairingproto`).
+Both envelopes add a `generation` field: the sender assigns it from a
+per-connection counter that starts at 1, and a response must echo the
+request's `generation` verbatim, errors included. The receiver drops a
+response whose `generation` is missing or does not match the pending
+request. The examples below omit it for brevity; a real message carries
+it.
 
 ### Request Format
 
@@ -46,6 +53,7 @@ All messages use JSON-RPC 2.0 format over the Noise-encrypted channel.
 {
   "jsonrpc": "2.0",
   "id": 1,
+  "generation": 1,
   "method": "methodName",
   "params": { ... }
 }
@@ -57,6 +65,7 @@ All messages use JSON-RPC 2.0 format over the Noise-encrypted channel.
 {
   "jsonrpc": "2.0",
   "id": 1,
+  "generation": 1,
   "result": { ... }
 }
 ```
@@ -67,6 +76,7 @@ All messages use JSON-RPC 2.0 format over the Noise-encrypted channel.
 {
   "jsonrpc": "2.0",
   "id": 1,
+  "generation": 1,
   "error": {
     "code": -32000,
     "message": "error description",
@@ -77,8 +87,11 @@ All messages use JSON-RPC 2.0 format over the Noise-encrypted channel.
 
 ## Methods
 
-The core methods are declared in `go-xkms/pkg/pairingproto/protocol.go:34-40` and
-their parameter and result types at `protocol.go:151-249`. Byte fields
+The core methods are the `Method*` constants in
+`go-xkms/pkg/pairingproto` (`MethodPing`, `MethodGetInfo`,
+`MethodGenerateKey`, `MethodSign`, `MethodDeleteKey`, `MethodLoadKey`,
+`MethodPairingConfirm`), with their `*Params` and `*Result` types in the
+same package. Byte fields
 (`credentialId`, `publicKey`, `dataHash`, `signature`) are `[]byte` and
 therefore standard base64 in JSON. Further method families (attestation,
 sync, PIV, OATH, backup, sharing) live in the sibling `protocol_*.go` files.
@@ -153,7 +166,7 @@ Generate a new signing key pair.
 
 **Parameters:**
 - `credentialId`: Base64-encoded credential identifier
-- `algorithm`: COSE algorithm identifier (`protocol.go:27-29`)
+- `algorithm`: COSE algorithm identifier (`COSEAlgES256`, `COSEAlgES384`, `COSEAlgES512`)
   - `-7` (ES256): ECDSA with P-256 and SHA-256
   - `-35` (ES384): ECDSA with P-384 and SHA-384
   - `-36` (ES512): ECDSA with P-521 and SHA-512
@@ -263,7 +276,9 @@ Load/verify a key exists.
 ### pairing.confirm
 
 Confirms a pairing. Params carry `deviceName` and `publicKeyHex`; the result
-carries `confirmed` and `deviceName` (`protocol.go:242-249`).
+carries `confirmed` and `deviceName` (`PairingConfirmParams`,
+`PairingConfirmResult`). A result with `confirmed: false` fails pairing
+with `ErrPairingRejected`.
 
 ## Error Codes
 
@@ -277,11 +292,12 @@ carries `confirmed` and `deviceName` (`protocol.go:242-249`).
 | -32602 | Invalid params | Invalid method parameters |
 | -32603 | Internal error | Internal server error |
 
-Declared at `go-xkms/pkg/pairingproto/protocol.go:46-50`.
+Declared as `ErrorCodeParseError` through `ErrorCodeInternalError` in
+`go-xkms/pkg/pairingproto`.
 
 ### Application Errors
 
-The key-operation codes (`protocol.go:53-60`):
+The key-operation codes:
 
 | Code | Constant |
 |------|----------|
@@ -295,8 +311,10 @@ The key-operation codes (`protocol.go:53-60`):
 | -32007 | `ErrorCodeOperationTimeout` |
 
 Codes -32008 through -32040 cover backend denial, attestation, ECDH/HMAC,
-pairing, sharing, backup, OATH, PIV, sync and the transport message limit
-(`protocol.go:62-144`).
+pairing, sharing, backup, OATH, PIV, sync, feature and platform
+availability, attestation-protocol downgrade, sync approval and the
+transport message limit (`ErrorCodeBackendDenied` through
+`ErrorCodeMessageTooLarge`).
 
 ## COSE Key Format
 
@@ -318,8 +336,8 @@ Public keys are returned in COSE_Key format (CBOR encoded):
 
 | Operation | Timeout |
 |-----------|---------|
-| BLE scan | 30 seconds (`ScanTimeout`, `pkg/phone/phone.go:69`) |
-| Connection | 10 seconds (`ConnectTimeout`, `phone.go:72`) |
-| Operation (sign, generate) | 60 seconds (`OperationTimeout`, `phone.go:75`) |
+| BLE scan | 30 seconds (`ScanTimeout`, `pkg/phone/phone.go:86`) |
+| Connection | 10 seconds (`ConnectTimeout`, `phone.go:89`) |
+| Operation (sign, generate) | 60 seconds (`OperationTimeout`, `phone.go:92`) |
 
 Operations requiring biometric may take longer as they wait for user interaction.
