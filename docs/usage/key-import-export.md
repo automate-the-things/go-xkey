@@ -1,7 +1,7 @@
 # Key Import and Export
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: the import, export and copy functions of the `go-xkms/pkg/xkms` service and the wrapping algorithms each backend accepts; for the CLI see [`xkmsctl key`](cli/key.md).
+> Scope: the import, export and copy functions of the `go-xkms/pkg/xkms` service and the wrapping algorithms each backend accepts; for the CLI see [`xkmsctl key`](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/cli.md).
 
 go-xkms moves keys between systems as wrapped key material. The key is
 encrypted under a wrapping public key that the destination backend provides,
@@ -9,7 +9,7 @@ and only the destination can unwrap it.
 
 ## Service API
 
-Each function takes a `context.Context` first (`go-xkms/pkg/xkms/service.go:1849-2088`):
+Each function takes a `context.Context` first (`go-xkms/pkg/xkms/service.go:2020-2187`):
 
 | Function | Description |
 |----------|-------------|
@@ -33,7 +33,7 @@ A backend supports import if it implements `backend.ImportBackend` (`:132`), and
 export if it implements `ExportBackend`. `ImportExportBackend` (`:281`) embeds
 both. `types.Capabilities` reports the halves as `Import` and `Export`, and
 `SupportsImportExport()` is true only when both are set
-(`go-xkms/pkg/types/types.go:1670-1705`).
+(`go-xkms/pkg/types/types.go:1672-1740`).
 
 ## Wrapping algorithms
 
@@ -48,11 +48,11 @@ both. `types.Capabilities` reports the halves as `Import` and `Export`, and
 | `WrappingAlgorithmRSA_OAEP_4096_SHA256` | `RSA_OAEP_4096_SHA256` | GCP plain RSA-OAEP, RSA-4096 |
 | `WrappingAlgorithmVaultTransitBYOK` | `VAULT_TRANSIT_BYOK_RSA_OAEP_SHA256_AES256_GCM96` | Vault Transit BYOK format |
 
-The constants are defined at `backend_importexport.go:37-68`. Plain RSA-OAEP can
+The constants are defined at `go-xkms/pkg/backend/backend_importexport.go:37-68`. Plain RSA-OAEP can
 wrap only material smaller than the RSA modulus less the padding, which is
 enough for a symmetric key. Use a hybrid algorithm for private keys. In a
 hybrid algorithm, `WrappedKey` is the wrapped AES key followed by the wrapped
-material (`:103`). Prefer the SHA-256 variants.
+material (`go-xkms/pkg/backend/backend_importexport.go:105`). Prefer the SHA-256 variants.
 
 ## Backend support
 
@@ -70,13 +70,13 @@ material (`:103`). Prefer the SHA-256 variants.
 
 Citations:
 
-- Software: `go-xkms/pkg/backend/software/software.go:494`, `:727`, `:1075`.
-- Symmetric: `go-xkms/pkg/keyprovider/symmetric/backend.go:1381`, `:1627`.
-- PKCS#11: `go-xkms/pkg/backend/pkcs11/pkcs11_importexport.go:99`, `:755`.
-- AWS: `go-xkms/pkg/backend/awskms/awskms.go:1071`, `:1221`, `:1278`.
-- GCP: `go-xkms/pkg/backend/gcpkms/gcpkms_importexport.go:94`, `:264`, `:302`.
-- Azure: `go-xkms/pkg/backend/azurekv/azurekv_importexport.go:116`, `:467`.
-- Vault: `go-xkms/pkg/backend/vault/vault_importexport.go:80`, `:312`.
+- Software: `go-xkms/pkg/backend/software/software.go:505`, `:664`, `:720`, `:1086`.
+- Symmetric: `go-xkms/pkg/keyprovider/symmetric/backend.go:1353`, `:1522`, `:1601`.
+- PKCS#11: `go-xkms/pkg/backend/pkcs11/pkcs11_importexport.go:86`, `:234`, `:756`.
+- AWS: `go-xkms/pkg/backend/awskms/awskms.go:1301`, `:1440`, `:1491`, `:1548`.
+- GCP: `go-xkms/pkg/backend/gcpkms/gcpkms_importexport.go:44`, `:169`, `:265`, `:303`.
+- Azure: `go-xkms/pkg/backend/azurekv/azurekv_importexport.go:105`, `:299`, `:467`.
+- Vault: `go-xkms/pkg/backend/vault/vault_importexport.go:76`, `:217`, `:312`.
 - TPM 2.0: `go-xkms/pkg/backend/tpm2/importexport.go:62`, `:225`, `:265`. A tenant-scoped
   TPM backend refuses imports outside the system tenant (`:238`).
 - Phone: `go-xkms/pkg/backend/phone/import_export.go:58`.
@@ -87,12 +87,12 @@ is wrapped.
 
 ## Copying a key between backends
 
-`CopyKey` copies in one call (`service.go:2016`). It:
+`CopyKey` copies in one call (`go-xkms/pkg/xkms/service.go:2187`). It:
 
 1. Loads the source key's stored attributes, so a key generated with
    `Exportable: true` can be copied.
-2. Gets the destination's import parameters with `RSAES_OAEP_SHA_256`
-   (`service.go:2068`).
+2. Gets the destination's import parameters with `RSAES_OAEP_SHA_256`,
+   a fixed algorithm.
 3. Wraps the key for those parameters with the source's `ExportKeyTo`.
 4. Imports it into the destination.
 
@@ -109,7 +109,7 @@ import (
 
 ctx := context.Background()
 
-// A nil Datastore keeps everything in memory (pkg/xkms/auto.go:23).
+// A nil Datastore keeps everything in memory (go-xkms/pkg/xkms/auto.go:26).
 if err := xkms.AutoInitialize(&xkms.AutoConfig{}); err != nil {
     return err
 }
@@ -177,7 +177,7 @@ if params.ExpiresAt != nil && time.Now().After(*params.ExpiresAt) {
 ## Exporting a key
 
 `ExportKey` loads the key's stored attributes, so the backend sees the
-`Exportable` flag the key was generated with (`service.go:2002`). It returns
+`Exportable` flag the key was generated with (`go-xkms/pkg/xkms/service.go:2151`). It returns
 material wrapped under a key the source backend creates:
 
 ```go
@@ -191,8 +191,8 @@ destination's own parameters instead.
 
 | Error | Returned when |
 |-------|---------------|
-| `xkms.ErrImportExportNotSupported` | The backend implements neither half, or not the half requested (`go-xkms/pkg/xkms/errors.go:282`) |
-| `xkms.ErrBackendNotFound` | No backend has that name (`errors.go:222`) |
+| `xkms.ErrImportExportNotSupported` | The backend implements neither half, or not the half requested (`go-xkms/pkg/xkms/errors.go:310`) |
+| `xkms.ErrBackendNotFound` | No backend has that name (`go-xkms/pkg/xkms/errors.go:250`) |
 | `backend.ErrExportNotSupported` | The backend never releases key material |
 | `backend.ErrImportNotSupported` | The backend cannot import |
 | `backend.ErrKeyNotExportable` | The key is not marked `Exportable` or `CKA_EXTRACTABLE` |
@@ -215,6 +215,6 @@ The `backend.` sentinels are in `go-xkms/pkg/backend/errors.go`. Match them with
 
 ## See Also
 
-- [`xkmsctl key`](cli/key.md): `get-import-params`, `wrap`, `unwrap`, `import`, `export`, `export-material`, `copy`
+- [`xkmsctl key`](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/cli.md): `get-import-params`, `wrap`, `unwrap`, `import`, `export`, `export-material`, `copy`
 - [API parity](api-parity.md): the import and export operations on each transport
 - [Crypto backends](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/user.md)

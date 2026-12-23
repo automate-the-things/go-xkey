@@ -1,6 +1,6 @@
 # SSH — Architecture
 
-> **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkey` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## Scope
 
@@ -67,22 +67,29 @@ an oversight — see [engineering.md](engineering.md#known-gaps).
 
 ## Shape chosen: identical transport selection, one helper per front end
 
-Both front ends resolve an `sshsdk.Client` through the same three-step
-precedence, driven by the same SDK dispatch
-(`sshsdk.NewClientForServer` / `NewREST` / `NewEmbedded`):
+Both front ends resolve an `sshsdk.Client` through the same SDK
+constructors (`sshsdk.NewClientForServer*` for a server, `NewEmbedded`
+for the local store), in the same precedence:
 
 1. An explicit `--server <url>` (CLI) selects a transport by URL scheme —
    `http(s)`, `grpc(s)`, `unix://`, `quic://`, `mcp(s)` — so one command
    works unmodified against every protocol xkmsd serves.
-2. `XKMSD_URL` (env) or the `xkmsd_url` config key falls back to REST.
+2. A configured xkmsd (`--xkmsd-url`, `XKMSD_URL`, `XKEY_XKMSD_URL`, the
+   `xkmsd_url` or `xkmsd.address` config key; any scheme) is used the
+   same way, unless `--local` is given (`sshServerEndpoint`,
+   `sshUseServer`).
 3. Otherwise, the local embedded client is built on the shared
-   `sshstore`-resolved backend described above.
+   `sshstore`-resolved backend described above (`openLocalSSHClient`).
 
-The CLI's `sshClient(cmd)` (`ssh.go`) and the GUI's `SSHService` /
-`SSHConnectService` / `SSHConsoleService` (each taking an already-built
-`sshclient.Client` at construction, via `SetEmbeddedClient` /
-`SetSSHClient`) both terminate at the same three SDK constructors — there
-is no second transport-selection implementation.
+The CLI's `sshClient(cmd)` (`ssh.go`) makes this choice per command. The
+GUI's `SSHService` holds the embedded client (`SetEmbeddedClient`) and
+follows the server connection: the app hands it a server client built
+with `NewClientForServerWith` (`connection_service.go`) through
+`SetServerClient` while connected, `SetServerClient(nil)` on disconnect,
+and `SetServerUnavailable` when the server's SSH API cannot be dialed
+(key operations then fail closed). `SSHConnectService` /
+`SSHConsoleService` take their client through `SetSSHClient`. There is no
+second transport-selection implementation.
 
 ## Shape chosen: three ways to reach a host, chosen by key source
 
@@ -125,8 +132,9 @@ does no SSH protocol or config parsing — it calls the SDK's
 (`sdk/go/client/ssh`, documented at the root) and reshapes the results for
 display, deduplicating an agent-held key against its on-disk identity
 file by fingerprint. `pkg/sshlocal` never imports `go-xkms/pkg`
-directly (package doc comment, `hosts.go`) — matching the boundary
-`xkey/CLAUDE.md` sets for the rest of this module: only through the SDK.
+directly (package doc comment, `hosts.go`) — matching the boundary the
+`xkey-sdk-only` row of [SPEC](../SPEC.md) sets for the rest of this
+module: only through the SDK.
 xkey never writes `~/.ssh/config`, `/etc/ssh/ssh_config`, or anything
 under `~/.ssh`; this package only reads.
 
