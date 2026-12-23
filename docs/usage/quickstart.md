@@ -1,211 +1,107 @@
-# Quick Start: First-Time Setup
+# Quick Start
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
-> First-time setup walkthrough; the canonical references are [docs/pin-management/](https://github.com/automate-the-things/go-xkms/blob/main/docs/pin-management/user.md), [docs/xkmsd-configuration/](https://github.com/automate-the-things/go-xkms/blob/main/docs/xkmsd-configuration/user.md) and [docs/certificate-authority/](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/cli.md). Where they disagree, the feature folders win.
+> **Status: REFERENCE** · Last verified: 2026-12-23
+> First run of xkey on a Linux desktop; the canonical references are the feature folders it links to ([seal](../seal/user.md), [oath](../oath/user.md), [virtual-authenticator](../virtual-authenticator/user.md)). Where they disagree, the feature folders win.
 
-This guide walks through the complete first-time setup of xkms, from installation through establishing your first admin connection. It covers barrier initialization, PIN setup, and the available authentication methods for initial system configuration.
+This guide takes a fresh install of xkey to a working OATH code and a running
+FIDO2 virtual authenticator. Setting up an xkmsd server is a go-xkms task; the
+last section shows how xkey connects to one.
 
 ## Prerequisites
 
-- `xkmsd` server binary built and installed
-- `xkmsctl` CLI binary on `$PATH`
-- `xkey` binary on `$PATH` (for FIDO2/PIV admin setup)
-- Configuration file created (see [Configuration Reference](../configuration/README.md))
+- `xkey` binary on `$PATH`
+- Linux with the `uhid` kernel module (for the FIDO2 authenticator)
+- `sudo` rights, once, for the `/dev/uhid` setup
 
-## Step 1: Start the Server
-
-Start xkmsd with your configuration file:
+## The short version
 
 ```bash
-xkmsd --config /etc/xkms/xkmsd.yaml
+xkey barrier init
+echo JBSWY3DPEHPK3PXP | xkey oath add --name GitHub --issuer GitHub --secret-stdin
+xkey oath generate GitHub
+sudo xkey uhid setup          # then log out and back in
+xkey fido2 --storage file
 ```
 
-On first boot, the server starts in a **sealed** state. No key operations are available until the barrier is initialized and unsealed.
+`JBSWY3DPEHPK3PXP` is a public example secret. Use the secret your service
+gives you.
 
-## Step 2: Initialize the Barrier
+## Step 1: Initialize the barrier
 
-The barrier provides transparent at-rest encryption for all stored key material. It belongs to go-qrdb: `xkmsd` initializes it from the `seal` configuration, and `xkmsctl` has no `barrier` verb. On a desktop, run `xkey barrier init` before `xkey tpm` or `xkey pin` on a fresh data directory.
-
-> **Deep dive**: [Barrier Architecture](../seal/architecture.md)
-
-## Step 3: Set Up PINs
-
-The dual-PIN model controls access: the Security Officer (SO) PIN for admin operations, and the User PIN for day-to-day access.
+The barrier encrypts xkey's data directory at rest. Run it once, before
+`xkey tpm`, `xkey pin` or any store on a fresh data directory:
 
 ```bash
-# Set the SO PIN (master admin PIN)
-xkmsctl pin so-set
-# Enter new SO PIN: ********
-
-# Set the User PIN (requires SO PIN authorization)
-xkmsctl pin user-set
-# Enter SO PIN: ********
-# Enter new User PIN: ********
-
-# Verify both PINs
-xkmsctl pin user-verify
-xkmsctl pin so-verify
+xkey barrier init
 ```
 
-Each PIN flag (`--new-pin`, `--so-pin`, `--pin`) accepts `-` to read stdin and
-is prompted for when omitted (`go-xkms/cmd/xkmsctl/pin.go:500-519`).
+It picks the best available seal strategy (TPM 2.0 first; the
+password-based `software` strategy is always available and prompts for a
+password). `--strategy` forces one.
 
-> **Deep dive**: [PIN Management](https://github.com/automate-the-things/go-xkms/blob/main/docs/pin-management/user.md) | [PIN CLI Reference](https://github.com/automate-the-things/go-xkms/blob/main/docs/pin-management/cli.md)
+> **Deep dive**: [Seal and barrier](../seal/user.md)
 
-## Step 4: Test Basic Operations
+## Step 2: Add an OATH credential and read a code
 
-Confirm the system is operational by generating a test key:
+The secret is read from stdin (or `XKEY_OATH_SECRET`); there is no value flag
+for it, because a command-line value is visible to other processes.
 
 ```bash
-xkmsctl key generate test-key --key-type signing --key-algorithm ed25519
-xkmsctl key list
-xkmsctl key sign test-key "hello world"
-xkmsctl key delete test-key
+echo JBSWY3DPEHPK3PXP | xkey oath add --name GitHub --issuer GitHub --secret-stdin
+xkey oath generate GitHub
 ```
 
-If all commands succeed, the barrier, PIN, and backend layers are working correctly.
+> **Deep dive**: [OATH](../oath/user.md)
 
-## Step 5: Establish Admin Connection
+## Step 3: Allow access to /dev/uhid
 
-Choose one or more of the following authentication methods for your initial admin connection. These methods can be combined for defense in depth.
-
----
-
-### Option A: Mutual TLS (mTLS)
-
-mTLS provides certificate-based mutual authentication. Both the server and client present certificates signed by a shared CA.
-
-**1. Generate CA and certificates:**
+A normal user cannot open `/dev/uhid`, so `xkey fido2` fails until it is set
+up. `xkey uhid setup` must run as root: it loads the `uhid` module, installs
+the udev rule `/etc/udev/rules.d/99-xkey-uhid.rules` (read and write for group
+`input`) and adds the user who ran `sudo` to group `input`.
 
 ```bash
-# Generate a self-signed CA (or use your existing PKI)
-xkmsctl cert generate-ca --cn "xkms CA" --org MyOrg \
-  --output /etc/xkms/tls/ca.pem --key-output /etc/xkms/tls/ca-key.pem
-
-# Generate server certificate
-xkmsctl cert issue \
-  --ca-cert /etc/xkms/tls/ca.pem --ca-key /etc/xkms/tls/ca-key.pem \
-  --cn xkmsd --org MyOrg --type server \
-  --dns localhost --ip 127.0.0.1 \
-  --output /etc/xkms/tls/server.pem --key-output /etc/xkms/tls/server-key.pem
-
-# Generate admin client certificate
-xkmsctl cert issue \
-  --ca-cert /etc/xkms/tls/ca.pem --ca-key /etc/xkms/tls/ca-key.pem \
-  --cn admin --org MyOrg --type client \
-  --output /etc/xkms/tls/admin.pem --key-output /etc/xkms/tls/admin-key.pem
+sudo xkey uhid setup      # loads uhid, installs the udev rule, adds you to group input
 ```
 
-Flags: `cert generate-ca` at `go-xkms/cmd/xkmsctl/cert.go:1114-1124`, `cert issue` at
-`go-xkms/cmd/xkmsctl/cert.go:1128-1144`.
+Log out and back in so that the new group membership applies.
 
-**2. Configure the server** (`xkmsd.yaml`):
-
-```yaml
-tls:
-  enabled: true
-  cert_file: /etc/xkms/tls/server.pem
-  key_file: /etc/xkms/tls/server-key.pem
-  ca_file: /etc/xkms/tls/ca.pem
-  client_auth: require_and_verify
-  client_cas:
-    - /etc/xkms/tls/ca.pem
-
-auth:
-  enabled: true
-  type: mtls
-  mtls: true
-  enable_rbac: true
-```
-
-**3. Connect with the admin certificate:**
+## Step 4: Start the FIDO2 authenticator
 
 ```bash
-xkmsctl --tls-cert /etc/xkms/tls/admin.pem \
-        --tls-key /etc/xkms/tls/admin-key.pem \
-        --tls-ca /etc/xkms/tls/ca.pem \
-        admin status
+xkey fido2 --storage file
 ```
 
-> **Deep dive**: [Authentication Configuration](https://github.com/automate-the-things/go-xkms/blob/main/docs/xkmsd-configuration/engineering.md#authentication-and-client-certificate-settings) | [TLS CLI Reference](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/cli.md)
-
----
-
-### Option B: PIV (Smart Card / YubiKey)
-
-PIV provides hardware-backed certificate authentication using smart card slots. This is ideal for environments with PKCS#11-capable tokens.
-
-**1. Generate a PIV authentication key:**
+The authenticator appears to the browser as a USB security key while the
+command runs. `--storage` is `memory` (the default, lost on exit), `file` or
+`barrier`. To set a PIN at startup, pass it on stdin with `--set-pin-stdin`
+and read it without echo:
 
 ```bash
-# List available PIV slots
-xkmsctl piv list --backend pkcs11
-
-# Generate key in the Authentication slot (9a)
-xkmsctl piv generate 9a --backend pkcs11 --algorithm ecdsap256 --subject "CN=Admin"
-
-# Generate a CSR for CA signing (optional, for enterprise PKI)
-xkmsctl piv csr 9a --backend pkcs11 --subject "CN=Admin,O=MyOrg"
+read -rs XKEY_PIN && printf '%s\n' "$XKEY_PIN" | xkey fido2 --storage file --set-pin-stdin; unset XKEY_PIN
 ```
 
-**2. Export the certificate for client auth:**
+> **Deep dive**: [Virtual authenticator](../virtual-authenticator/user.md) | [FIDO2 daemon flags](../virtual-authenticator/cli.md) | [xKey FIDO2](../fido2/architecture.md)
 
-```bash
-xkmsctl piv export 9a --backend pkcs11 > /etc/xkms/tls/admin-piv.pem
-```
+## Connect xkey to an xkmsd server
 
-**3. Configure mTLS to trust the PIV CA** and connect using the PIV-backed certificate. The PKCS#11 module handles the private key operations on the hardware token.
+Setting up the server itself (barrier, PINs, mTLS, PIV and FIDO2 admin login)
+is documented in go-xkms:
+[xkmsd configuration](https://github.com/automate-the-things/go-xkms/blob/main/docs/xkmsd-configuration/user.md),
+[PIN management](https://github.com/automate-the-things/go-xkms/blob/main/docs/pin-management/user.md),
+[certificate authority](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/cli.md),
+[PIV](https://github.com/automate-the-things/go-xkms/blob/main/docs/piv-smartcard/cli.md) and
+[FIDO2](https://github.com/automate-the-things/go-xkms/blob/main/docs/fido2-ctap2/cli.md).
 
-> **Deep dive**: [PIV Documentation](../piv/user.md) | [PIV CLI Reference](https://github.com/automate-the-things/go-xkms/blob/main/docs/piv-smartcard/cli.md) | [PKCS#11 Backend](https://github.com/automate-the-things/go-xkms/blob/main/docs/pkcs11-backend/user.md)
-
----
-
-### Option C: FIDO2 / WebAuthn
-
-FIDO2 provides passwordless authentication using security keys or the xkey virtual authenticator.
-
-**1. Start the xkey FIDO2 virtual authenticator** (or use a hardware security key):
-
-```bash
-# Software backend for development
-echo 123456 | sudo xkey fido2 --pin --set-pin-stdin
-
-# Or with TPM-backed keys for production
-echo 123456 | sudo xkey fido2 --backend tpm2 --pin --set-pin-stdin
-```
-
-**2. Register the admin FIDO2 credential:**
-
-```bash
-xkmsctl admin create admin --method fido2 --email admin@example.com
-```
-
-Follow the prompts to touch your security key or approve in the xkey terminal.
-
-**3. Authenticate with FIDO2:**
-
-```bash
-xkmsctl auth login --method fido2
-```
-
-`--method` is one of `mtls`, `fido2`, `piv`, `pkcs11`
-(`validAuthMethods`, `go-xkms/cmd/xkmsctl/auth_factor_handlers.go:51`).
-
-> **Deep dive**: [WebAuthn Documentation](webauthn.md) | [FIDO2 CLI Reference](https://github.com/automate-the-things/go-xkms/blob/main/docs/fido2-ctap2/cli.md) | [xKey FIDO2](../fido2/architecture.md)
-
----
-
-### Option D: xkey in Server Mode against xkmsd
-
-xkey can reach an xkmsd server so that certificate and secret operations run
-against the server's backends instead of locally. This is enabled by the global
+xkey reaches a server so that certificate and secret operations run against
+the server's backends instead of locally. This is enabled by the global
 `--xkmsd-url` flag — there is no `xkmsd` *backend* value.
 
 **1. Point xkey at the server:**
 
 ```bash
 # Unix socket
-xkey ca info --xkmsd-url unix:///var/run/xkms/xkms.sock
+xkey ca info --xkmsd-url unix:///run/xkms/xkms.sock
 
 # gRPC
 xkey ca info --xkmsd-url grpc://localhost:9443
@@ -249,7 +145,7 @@ the system roots and `--tls-ca`.
 *requires* it — xkey never signs certificates locally:
 
 ```bash
-xkey agent start --xkmsd-url unix:///var/run/xkmsd.sock
+xkey agent start --xkmsd-url unix:///run/xkms/xkms.sock
 ```
 
 The global `--backend` flag selects which backend the *server* should use
@@ -262,18 +158,14 @@ The global `--backend` flag selects which backend the *server* should use
 
 > **Deep dive**: [xKey Overview](../README.md) | [xKey Phone Backend](../phone/architecture.md)
 
-## Step 6: Daily Operations
-
-The server unseals the barrier on each restart through the configured seal strategy; TPM 2.0 and PKCS#11 strategies need no passphrase.
-
 ## What's Next
 
 | Topic | Document |
 |-------|----------|
+| Configuration | [Configuration Reference](../configuration/README.md) |
 | Backend selection | [Backend selection](../architecture/backend-selection.md) |
 | Barrier encryption architecture | [Seal/Unseal Architecture](../seal/architecture.md) |
-| Bootstrap for new nodes | [Bootstrap Configuration](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/engineering.md#configuration) |
 | CLI command reference | [CLI Overview](cli/README.md) |
 | PIV slot management | [PIV Documentation](../piv/user.md) |
+| Backup and restore | [Backup](backup.md) |
 | xKey security key interface | [xKey Overview](../README.md) |
-| Docker deployment | [Docker Quick Start](https://github.com/automate-the-things/go-xkms/blob/main/docs/deployment/docker-quickstart.md) |

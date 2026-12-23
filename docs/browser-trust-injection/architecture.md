@@ -1,6 +1,7 @@
 # Browser Trust Injection — Architecture
 
 > **Status: NORMATIVE** · Feature: `browser-trust-injection` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## The problem
 
@@ -21,9 +22,7 @@ The whole feature lives in this repository, under `pkg/gui/services/` and
 go-xkms it uses only the trust store (`go-xkms/sdk/go/truststore`) and the
 launch-URL check (`go-xkms/sdk/go/urlsafety`) — this is an xKey product
 surface, not shared library code, so its documentation is this folder (see
-[`../README.md`](../README.md)). It absorbed a legacy
-`docs/browser/README.md`, which was stale on a load-bearing point (below)
-and has been deleted (go-xkms#1433).
+[`../README.md`](../README.md)).
 
 ## Shape chosen: a pure-Go NSS writer plus a Firefox-policy exporter, both driven by one trust-hash gate
 
@@ -41,9 +40,8 @@ gate:
   `sftkdb_HMACSDB`-compatible HMAC construction for trust-object signatures
   (`writeTrustSignatures` through `encodeSignatureData`, `nssdb.go:687-776`,
   citing `lib/softoken/sftkdb.c` by name).
-- **Firefox family** (Firefox, LibreWolf, Waterfox): trust is **not** set
-  through a `policies.json` file via `MOZ_POLICIES_FILE`, because that
-  mechanism does not work: "Firefox
+- **Firefox family** (Firefox, LibreWolf, Waterfox) does not take its
+  trust from `policies.json` or `MOZ_POLICIES_FILE`: "Firefox
   enterprise policies (policies.json) are NOT used because Mozilla only loads
   policies.json from system-protected paths (`/etc/firefox/policies/`,
   `<install>/distribution/`) — there is no env var or per-user override that

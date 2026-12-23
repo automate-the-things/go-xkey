@@ -17,7 +17,7 @@ registrations in `cmd/xkey/cmd/`.
 > commands are documented in go-xkms, one `cli.md` per feature folder, indexed
 > from the [go-xkms documentation](https://github.com/automate-the-things/go-xkms/blob/main/docs/README.md)
 > (go-xkms `v0.67.0-alpha`, the version `go.mod` pins); the flags every
-> `xkmsctl` command inherits are in its `key-management/cli.md`. `xkmsctl` and
+> `xkmsctl` command inherits are in `go-xkms/docs/key-management/cli.md`. `xkmsctl` and
 > `xkey` both have `barrier`, `ca`, `cert`, `pin`, `piv` and `fido2` command
 > groups, with **different** surfaces on each side.
 
@@ -130,7 +130,7 @@ they are not available on `policy` or `profile`. `policy` takes
 `uhid` module; the GUI normally runs it through privilege escalation
 (`cmd/xkey/cmd/uhid_setup.go:81`).
 (`xkmsctl fido2` is a different thing: it drives *external* FIDO2 hardware
-keys, and go-xkms documents it in `fido2-ctap2/cli.md`.)
+keys, and go-xkms documents it in `go-xkms/docs/fido2-ctap2/cli.md`.)
 
 ### Secrets
 
@@ -159,12 +159,14 @@ and `oath`. `xkey password vault` takes `enroll`, `status`, `rotate`,
 | `xkey ca` | `info`, `issue`, `sign-csr`, `revoke`, `crl`, `check-revocation`, `bundle` |
 | `xkey cert` | `request`, `show`, `export` |
 | `xkey trust` | `list`, `add`, `remove`, `show`, `bootstrap`, `classify`, `install`, `uninstall`, `fetch`, `import-platform` |
+| `xkey acme` | `account` (`register`, `update`, `deactivate`), `revoke`, `renew`, `enroll`, `endorse` |
+| `xkey key` | `ota-image` (`create`, `rotate`, `export`, `sign`), on xkmsd |
 
 ### Hardware
 
 | Command | Subcommands |
 |---------|-------------|
-| `xkey tpm` | `status`, `info`, `pcrs`, `quote`, `ek`, `iak`, `idevid`, `lak`, `provision`, `install`, `clear`, `policy`, `authority` |
+| `xkey tpm` | `status`, `info`, `pcrs`, `quote`, `ek`, `iak`, `idevid`, `lak`, `srk`, `provision`, `install`, `clear`, `policy`, `authority` |
 | `xkey piv` | `list`, `show`, `store`, `import`, `export`, `delete`, `generate`, `csr`, `status`, `phone-generate`, `phone-list`, `phone-push-cert`, `phone-pull-cert` |
 | `xkey usb` | `create`, `status`, `update`, `device` |
 

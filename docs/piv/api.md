@@ -1,11 +1,12 @@
 # PIV Certificate Management — API
 
 > **Status: NORMATIVE** · Feature: `piv` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 No REST/gRPC/MCP transport surface of its own — the CLI and the GUI both
 call into the same go-xkms SDK types and, for remote backends, the same
 xkmsd transport documented in
-[docs/piv-smartcard/api.md](https://github.com/automate-the-things/go-xkms/blob/main/docs/piv-smartcard/api.md). This page
+[go-xkms/docs/piv-smartcard/api.md](https://github.com/automate-the-things/go-xkms/blob/main/docs/piv-smartcard/api.md). This page
 only maps the two xkey-side façades to each other.
 
 | Capability | CLI (`xkey piv ...`) | GUI (`services.PIVService`, Wails binding) |
@@ -34,12 +35,12 @@ reader coming from either side is looking for.
 
 ## SDK
 
-`sdk/go` re-exports the PIV manager and storage types xkey depends on
+`go-xkms/sdk/go` re-exports the PIV manager and storage types xkey depends on
 (`PIVCertificateStorage`, `PIVManagerConfig`, `InitializePIV`,
 `RegisterPIVStore`, `PIVSlot`, `PIVSlotName`, `PIVPrimarySlots`,
 `PIVCertFormat`, `ValidatePIVSlot`, `NewFileStorageBackend`,
 `PIVFileStorageConfig`, `NewPIVFileBackend`) — see
 [engineering.md](engineering.md#exported-surface--sdk-types-this-feature-consumes)
 for the full list and
-[docs/piv-smartcard/engineering.md](https://github.com/automate-the-things/go-xkms/blob/main/docs/piv-smartcard/engineering.md)
+[go-xkms/docs/piv-smartcard/engineering.md](https://github.com/automate-the-things/go-xkms/blob/main/docs/piv-smartcard/engineering.md)
 for their contract.

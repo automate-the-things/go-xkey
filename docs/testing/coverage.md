@@ -1,6 +1,7 @@
 # Unit-test coverage and its gate
 
 > **Status: NORMATIVE** · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 > How the unit suite's coverage profile is made and where CI enforces the threshold.
 
 ## The Makefile targets

@@ -88,7 +88,7 @@ barrier or `devices.yaml`, or binds anything. The listen address resolves
 through `relayListenAddress` (`cmd/xkey/cmd/listen_config.go:57`): `--listen`,
 then `phone.relay_listen_address`, then `127.0.0.1:8444`. `device relay` itself -- its pinning to a
 specific paired device, its `LiveAttest` gate, and its loopback-default
-bind -- is documented in [phone-hsm/engineering.md](../phone-hsm/engineering.md#live-attestation-on-a-phone-initiated-connection-go-xkms1306),
+bind -- is documented in [phone-hsm/engineering.md](../phone-hsm/engineering.md#live-attestation-on-a-phone-initiated-connection),
 alongside `device listen`, since the two share their request handler and
 bridge wiring.
 
@@ -132,7 +132,7 @@ for the only mode with a shipped CLI verb today (`xkey oath scan`).
   `ble` tag required). `openDeviceBarrier`/`openDeviceBarrierWithPassword`
   live in `cmd/xkey/cmd/device_barrier_shared.go` (no build tag) so `device relay` reaches the same barrier `device listen`
   (`ble`-gated) does without depending on Bluetooth support being compiled
-  in. See [phone-hsm/cli.md](../phone-hsm/cli.md#the-barrier-when-one-exists-42)
+  in. See [phone-hsm/cli.md](../phone-hsm/cli.md#the-barrier-when-one-exists)
   for the full rule; it is not re-derived here.
 - **`device enroll` persists credentials before probing the master.** A
   rejected probe still leaves an operator with material to inspect

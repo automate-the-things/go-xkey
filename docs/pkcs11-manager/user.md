@@ -1,6 +1,7 @@
 # PKCS#11 Module/Token Manager — User Guide
 
 > **Status: NORMATIVE** · Feature: `pkcs11-manager` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## What this does
 
@@ -11,6 +12,8 @@ list -- carrying its label, manufacturer, model, and serial number -- so
 you can see what's actually plugged in, not only the slot you connected.
 
 ## Adding a module
+
+Available in personal mode. In enterprise mode the Admin view is hidden.
 
 1. Open **Admin** and click **Add Backend**.
 2. Choose **PKCS#11 / HSM**, or **YubiKey**, which looks for `libykcs11.so`
