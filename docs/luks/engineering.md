@@ -1,24 +1,24 @@
 # LUKS2 Encrypted Storage — Engineering
 
 > **Status: NORMATIVE** · Feature: `luks` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
-> **go-xkms#917:** `pkg/luks.Volume`'s `Create`/`Unlock`/`Lock` delegate to a
+> `pkg/luks.Volume`'s `Create`/`Unlock`/`Lock` delegate to a
 > package-level `volumeExecutor sdkluks.Executor`
-> (`sdkluks.NewLibExecutor()` by default), not to
-> `github.com/jeremyhahn/go-luks2` directly; `Unlock` and `Lock` call the
+> (`sdkluks.NewLibExecutor()` by default); `Unlock` and `Lock` call the
 > executor's mount and unmount steps themselves (`Volume` has no
 > `Mount`/`Unmount` method). `Volume.IsMounted` (returns `(bool, error)`) and
 > `IsOpen` read through `sdkluks.IsMounted`/`IsUnlocked` (package vars
 > `checkMounted`/`checkUnlocked` in `detect.go`, kept for test substitution).
 > `Volume`'s method set is `GetMountPoint`, `Exists`, `Lookup`, `IsLUKS`,
 > `IsMounted`, `IsOpen`, `Create`, `Unlock`, `Lock` and `CopyDataToVolume`. See
-> [`../../../docs/luks/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/luks/engineering.md)
-> for the shared `Executor`/`Manager`/`TPMSealer` contract this package now
+> [`go-xkms/docs/luks/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/luks/engineering.md)
+> for the shared `Executor`/`Manager`/`TPMSealer` contract this package
 > builds on.
 
 ## Exported surface
 
-### go-xkms (`go-xkms/pkg/storage/luks`, re-exported via `sdk/go`)
+### go-xkms (`go-xkms/pkg/storage/luks`, re-exported via `go-xkms/sdk/go`)
 
 | Symbol | Kind | Notes |
 |---|---|---|
@@ -73,8 +73,7 @@ branches is what step 3 sees on every subsequent call.
 
 Both `xkey luks2 seal` (existing-data migration) and `xkey luks2
 import-data` move a plaintext directory into an encrypted volume. Neither
-may lose the only copy of that data if a step fails partway through
-(`#1012`).
+may lose the only copy of that data if a step fails partway through.
 
 ### `migrateExistingData` (`cmd/xkey/cmd/seal.go`)
 
@@ -151,7 +150,7 @@ assume the deferred cleanup handled it.
 ## Errors
 
 All sentinels are typed values from `go-xkms/pkg/storage/luks`, re-exported
-by `sdk/go` — never re-declared locally in xkey:
+by `go-xkms/sdk/go` — never re-declared locally in xkey:
 
 | Sentinel | Meaning |
 |---|---|
