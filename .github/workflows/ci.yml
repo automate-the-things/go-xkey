@@ -5596,8 +5596,12 @@ jobs:
   # oidccredentials. Each suite's TestMain builds xkmsd (and xkmsctl) from a
   # go-xkms checkout at XKMS_REF, which must be the version go.mod requires,
   # and starts it through xkmsdtest.Start, so the job needs no compose stack.
-  # The image runs without root, so the logins target runs without sudo
-  # there. Full tier, as the integration suites are. The truststrap runner
+  # The image runs without root, no capabilities and no device, so the
+  # logins suite (its virtual authenticator opens /dev/uhid and creates a
+  # hidraw node, both as root) runs on the runner host instead, and only on
+  # a GitHub-hosted runner: a throwaway VM with sudo that needs no prompt.
+  # A self-hosted runner is not throwaway, so there the job warns that the
+  # logins suite did not run. Full tier, as the integration suites are. The truststrap runner
   # (make integration-test-xkmsd-truststrap) needs go-xkms's bootstrap
   # compose stack and is not run here (the doc's row 6 says why).
   xkmsd-suites:
@@ -5726,7 +5730,8 @@ jobs:
         run: scripts/trim-ci-caches.sh "$CI_STACK_PREFIX" "$TOOLCHAIN_IMAGE"
 
       # Every suite runs even when one before it fails; the step fails if
-      # any did. The network fetches go-xkms's modules for its build.
+      # any did, and the host logins steps below run after a failure here
+      # too. The network fetches go-xkms's modules for its build.
       - name: xkmsd suites (toolchain image)
         if: ${{ !cancelled() && env.LEG_ON == 'true' && env.TOOLCHAIN_IMAGE != '' }}
         env:
@@ -5734,13 +5739,65 @@ jobs:
           SUITES_RUN: |
             export XKMS_SRC=/src/.xkms-src
             rc=0
-            for t in integration-test-xkmsd integration-test-xkmsd-logins integration-test-xkmsd-oidc-credentials; do
+            for t in integration-test-xkmsd integration-test-xkmsd-oidc-credentials; do
               echo "== make $t"
               make "$t" || { echo "FAIL make $t"; rc=1; }
             done
             exit $rc
         run: |
           scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "$SUITES_RUN"
+
+      # The logins suite on the runner host (#18): Go from go.mod, uhid
+      # loaded, the target under sudo. xkey, xkmsd and the suite link no
+      # C library beyond libc, so the runner image's gcc is all the cgo
+      # build needs. A missing /dev/uhid fails the job; it never skips.
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        if: ${{ !cancelled() && env.LEG_ON == 'true' && runner.environment == 'github-hosted' }}
+        with:
+          go-version-file: go.mod
+          cache: ${{ runner.environment != 'self-hosted' }}
+
+      - name: Load uhid on the runner (logins suite)
+        id: uhid
+        if: ${{ !cancelled() && env.LEG_ON == 'true' && runner.environment == 'github-hosted' }}
+        run: |
+          wait_uhid() { for _ in 1 2 3 4 5 6 7 8 9 10; do [ -c /dev/uhid ] && return 0; sleep 0.5; done; return 1; }
+          if ! [ -c /dev/uhid ]; then
+            if ! { sudo modprobe uhid && wait_uhid; }; then
+              echo "::notice::uhid did not load from the base modules of kernel $(uname -r); installing linux-modules-extra-$(uname -r)"
+              sudo apt-get update -q || true
+              sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q "linux-modules-extra-$(uname -r)" || true
+              sudo modprobe uhid || true
+              wait_uhid || true
+            fi
+          fi
+          if ! [ -c /dev/uhid ]; then
+            echo "::error::/dev/uhid is missing on this runner (kernel $(uname -r)) after modprobe uhid and linux-modules-extra-$(uname -r): the xkmsd logins suite needs it and did not run"
+            exit 1
+          fi
+          ls -l /dev/uhid
+
+      - name: xkmsd logins suite (runner host, uhid, sudo)
+        if: ${{ !cancelled() && env.LEG_ON == 'true' && runner.environment == 'github-hosted' && steps.uhid.outcome == 'success' }}
+        run: |
+          sudo -n true
+          XKMS_SRC="$GITHUB_WORKSPACE/.xkms-src" make integration-test-xkmsd-logins
+
+      # The suite runs as root, so files it leaves in the workspace and the
+      # Go caches go back to the runner user before setup-go saves its
+      # cache and Tear down removes .xkms-src.
+      - name: Return the logins suite's files to the runner user
+        if: ${{ always() && env.LEG_ON == 'true' && runner.environment == 'github-hosted' }}
+        run: |
+          dirs=("$GITHUB_WORKSPACE")
+          if command -v go >/dev/null; then dirs+=("$(go env GOCACHE)" "$(go env GOMODCACHE)"); fi
+          for d in "${dirs[@]}"; do
+            if [ -e "$d" ]; then sudo chown -R "$(id -u):$(id -g)" "$d"; fi
+          done
+
+      - name: Logins suite not run on this runner
+        if: ${{ !cancelled() && env.LEG_ON == 'true' && runner.environment != 'github-hosted' }}
+        run: echo "::warning::the xkmsd logins suite (make integration-test-xkmsd-logins) did not run on this self-hosted runner; it needs root and /dev/uhid and runs only on a GitHub-hosted runner"
 
       - name: Not on this tier
         if: ${{ env.LEG_ON != 'true' }}

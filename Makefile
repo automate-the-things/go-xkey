@@ -777,9 +777,12 @@ integration-test-xkmsd:
 ## integration-test-xkmsd-logins: Run the xkey FIDO2 login leg against an xkmsd it starts (test/xkmsd/logins; needs XKMS_SRC and uhid, runs under sudo)
 # go-xkms integration-test-logins's xkey leg: the virtual authenticator opens
 # a uhid device, so the suite runs under sudo, as it did there. Its TestMain
-# builds xkmsd from XKMS_SRC and starts it through xkmsdtest.Start. Where
-# sudo cannot run without a prompt (CI's toolchain image: non-root,
-# no-new-privileges) the suite runs as the caller, without uhid.
+# builds xkmsd from XKMS_SRC and starts it through xkmsdtest.Start. It needs
+# root and /dev/uhid (the harness also creates a hidraw node); its build needs
+# only Go and a C compiler. Where sudo cannot run without a prompt the suite
+# runs as the caller and fails without uhid. CI's toolchain image has neither
+# root nor uhid, so the xkmsd-suites job runs this target on the runner host,
+# only on a GitHub-hosted runner, after loading uhid (docs/testing/xkmsd-suites.md).
 integration-test-xkmsd-logins:
 	@mkdir -p $(BIN_DIR)
 	@$(GO) build -buildvcs=false -tags='codec_json' -o $(BIN_DIR)/xkey-logins ./cmd/xkey

@@ -8,7 +8,7 @@ These suites live under `test/xkmsd/`, outside `./test/integration/...`, which r
 | Make target | Runs | In CI |
 |---|---|---|
 | `make integration-test-xkmsd` | `test/xkmsd/api`, tag `integration`: `xkey ssh` against xkmsd on every remote transport | the `xkmsd-suites` job |
-| `make integration-test-xkmsd-logins` | `test/xkmsd/logins`, tags `integration logins`: `xkey auth register`, `login` and `token` through a headless virtual authenticator | the `xkmsd-suites` job |
+| `make integration-test-xkmsd-logins` | `test/xkmsd/logins`, tags `integration logins`: `xkey auth register`, `login` and `token` through a headless virtual authenticator | the `xkmsd-suites` job, on the runner host and only on a GitHub-hosted runner (see below) |
 | `make integration-test-xkmsd-oidc-credentials` | `test/xkmsd/oidccredentials`, tags `integration codec_cbor codec_json codec_msgpack`: PIV login, server credentials and local-only mode | the `xkmsd-suites` job |
 | `make integration-test-xkmsd-truststrap` | `test/xkmsd/scripts/run-xkey-truststrap-tests.sh` inside go-xkms's bootstrap compose stack | no: it needs that stack and root |
 | `make build-tags-selftest` | `scripts/xkey-build-tags.test.sh`: `print-build-tags` follows the `WITH_*` toggles | the lint-gates job (`make lint-gates`) |
@@ -21,6 +21,16 @@ These suites live under `test/xkmsd/`, outside `./test/integration/...`, which r
   - `make integration-test-xkmsd-logins`: the recipe builds `build/bin/xkey-logins` (tag `codec_json`) and sets `XKEY_CLI_BIN` to it, so a caller's `XKEY_CLI_BIN` has no effect.
   - `make integration-test-xkmsd-oidc-credentials`: the suite's `TestMain` always builds its own `xkey` from this module (`env.xkey`) and ignores `XKEY_CLI_BIN`.
 - The logins suite uses `sudo` for uhid only where `sudo -n` works. Without uhid the virtual authenticator cannot start.
+- The logins suite needs root and `/dev/uhid`: the virtual authenticator opens uhid and the harness creates a hidraw node. Its build needs only Go (the version `go.mod` names) and a C compiler: `xkey`, `xkmsd` and the suite link no C library beyond libc.
+
+## Where the logins suite runs in CI
+
+The toolchain image runs non-root, with no capabilities, `no-new-privileges` and no device, so the `xkmsd-suites` job runs the API and OIDC credential suites in the image and the logins suite on the runner host:
+
+- On a GitHub-hosted runner (a throwaway VM whose `sudo` needs no prompt), the job installs Go from `go.mod` with `actions/setup-go`, loads uhid (`sudo modprobe uhid`; if that fails, it installs `linux-modules-extra-$(uname -r)` and tries again) and runs `make integration-test-xkmsd-logins` with `XKMS_SRC` set to its go-xkms checkout. If `/dev/uhid` is still missing, the job fails with an `::error::`; it never skips the suite or passes it without uhid.
+- The suite runs as root, so a later step gives the workspace and the Go caches back to the runner user.
+- On a self-hosted runner, which is not throwaway, the job does not run the logins suite and prints a `::warning::` that it did not run there.
+- The logins steps run even when the image suites fail, and the job fails if any suite failed.
 - The truststrap runner needs `XKMSCTL` and go-xkms's bootstrap stack. It runs where that stack runs.
 
 ## Known skip
