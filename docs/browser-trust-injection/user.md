@@ -37,9 +37,12 @@ recommended mode for anything security-sensitive.
 
 Switch a family to **shared mode** (your existing default browser profile,
 with xkey's CA certificates injected into it) from the GUI's Browser panel,
-per-family, or by setting `chrome_profile_mode` / `firefox_profile_mode` to
-`shared` in `~/.xkey/config/browser.json`. There is no CLI flag for this —
-see [`cli.md`](cli.md).
+per-family. The GUI keeps this in `~/.config/xkey/browser.json` (the OS
+config directory), while `xkey browser launch` reads
+`~/.xkey/config/browser.json` (`$XKEY_HOME/config/browser.json` when set):
+a mode chosen in the GUI does not apply to the CLI. For the CLI, set
+`chrome_profile_mode` / `firefox_profile_mode` to `shared` in its file.
+There is no CLI flag for this — see [`cli.md`](cli.md).
 
 Shared-mode Chrome injects certificates into your real
 `~/.pki/nssdb`. **Shared-mode Firefox does not inject anything** — xkey will

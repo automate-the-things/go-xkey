@@ -60,8 +60,10 @@ CLI — that is configured through `BrowserConfig.ChromeProfileMode` /
 `FirefoxProfileMode` (JSON keys `chrome_profile_mode` / `firefox_profile_mode`,
 values `isolated` or `shared`, default `isolated`), persisted at
 `<xkey-home>/config/browser.json`, which this command group has no verb to
-edit directly (the GUI's Browser panel,
-`frontend/src/views/Browser.svelte`, does; see [`user.md`](user.md)).
+edit directly. The GUI's Browser panel (`frontend/src/views/Browser.svelte`)
+edits the GUI's own copy, `<os-config-dir>/xkey/browser.json`, which this
+command does not read; see [`user.md`](user.md) and
+[`engineering.md`](engineering.md#configuration).
 There is also no `xkey browser rebuild`
 verb — a forced resync happens automatically on trust-store mutation inside
 the GUI process (`SetOnMutate`), or implicitly on the next `launch` whose
