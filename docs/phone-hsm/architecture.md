@@ -1,6 +1,7 @@
 # Phone as HSM — Architecture
 
 > **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## The problem
 
@@ -18,7 +19,7 @@ The wire protocol is **Noise XX** — mutual authentication with both static
 public keys exchanged during the handshake:
 
 ```go
-// go-xkms pkg/trust/bootstrap/noise_session.go
+// go-xkms/pkg/trust/bootstrap/noise_session.go
 NoiseXXProtocolName = "Noise_XX_25519_ChaChaPoly_SHA256"
 ```
 
@@ -86,11 +87,10 @@ register, and **"Phone pairing (xkey-android)"** under the xkey product surface.
 holds; the CLI (`cmd/xkey/cmd`) and the GUI (`pkg/gui/services`) both read and
 write it directly rather than each keeping their own mirror of the file, and
 the GUI's Wails-facing view model is a projection of it, never a second
-definition. This closed a repeated defect: with two independent mirrors, a
-field one surface added and the other did not — `attestation_protocol_version`
-— silently reset a device's challenge-response binding on the surface that
-lacked it (#95, #124 round 1, #130). See *The paired-device record — one owned
-type (#130)* in `engineering.md` for the field-level detail.
+definition. Two independent mirrors would let a field one surface adds and
+the other does not — such as `attestation_protocol_version` — silently reset
+a device's challenge-response binding on the surface that lacks it. See *The
+paired-device record — one owned type* in `engineering.md` for the field-level detail.
 
 **Coupling is by wire compatibility, not by import.** xkey-android is a Kotlin
 application; there is no Go dependency in either direction. The consequence is a
@@ -134,7 +134,7 @@ phone's attestation fingerprint into the Noise prologue.
   monotonic nonce per message, so concurrent senders would put frames on the
   wire out of nonce order and the phone would reject them."*
 - **A response must match the request it answers on both `id` and
-  `generation`** (#128). `generation` is not a secret -- it disambiguates two
+  `generation`**. `generation` is not a secret -- it disambiguates two
   attempts that share an `id`, which Noise's peer authentication does not by
   itself do. See *Request generation matching* in `engineering.md`.
 - **Pairing is the moment of trust.** Everything afterwards rests on the keys
@@ -146,9 +146,9 @@ phone's attestation fingerprint into the Noise prologue.
   `config.LoadVerifiedPolicy`, which returns it only when the config directory
   is unsealed or the section verifies under the SO PIN, and fails closed
   otherwise. An unverified sealed policy is a value any local user could have
-  written, and it grants nothing (#118).
+  written, and it grants nothing.
 - **This host's own Noise static private key is sealed in the barrier when
-  this host has one** (#42). It is the credential that authenticates this
+  this host has one**. It is the credential that authenticates this
   host to the paired phone, so its exposure is symmetric with "keys never
   leave the phone" above: a copy of it lets a peer impersonate the host, the
   same way a copy of the phone's key would let a peer impersonate the phone.
@@ -163,8 +163,8 @@ phone's attestation fingerprint into the Noise prologue.
 
 ## Known constraint: the cipher suite is fixed and not FIPS-approved
 
-`NoiseXXProtocolName` (go-xkms `go-xkms/pkg/trust/bootstrap`, reached through
-`sdk/go/bootstrap`) is a constant. ChaChaPoly is not a FIPS-approved cipher,
+`NoiseXXProtocolName` (`go-xkms/pkg/trust/bootstrap`, reached through
+`go-xkms/sdk/go/bootstrap`) is a constant. ChaChaPoly is not a FIPS-approved cipher,
 there is no AES-GCM alternative, and the suite is also fixed in
 the Android compatibility tests. Under the portfolio's FIPS mandate that is a
 real gap, and it is a **cross-repo** one: changing the suite requires
@@ -177,20 +177,20 @@ documentation change.
 ## Where the SO PIN comes from for policy verification
 
 The policy HMAC is keyed from the SO PIN, so verifying it needs the PIN, and a
-pairing command has no SO at the keyboard. The choice made for #118 is that
+pairing command has no SO at the keyboard. The choice made is that
 the SO PIN is **supplied at the point of use, never demanded**: through
 one of two sources (`--so-pin-stdin` or the `XKEY_SO_PIN` environment
 variable), and a command run without one fails closed. It is the only source
 that exists in the product today, and it adds no secret at rest.
 
 Rejected, or rather deferred, because each creates a new secret whose custody
-is the open owner question on #290 (where a generated SO PIN may live):
+is not decided (where a generated SO PIN may live):
 
 | Alternative | Why not here |
 |---|---|
 | A TPM-sealed policy key (`PolicyHMAC.TPMNVIndex` exists and is unused) | A symmetric key any local process can ask the TPM to release can also forge the HMAC; it needs an authorization policy design of its own. |
 | An SO-signed policy, verified with a public key | Removes the PIN from verification entirely, but replaces the sealing format and every writer of it; an architecture change, not a fix. |
-| An escrowed SO PIN (platform keychain, separate sealed blob) | Exactly #290, and explicitly left to the owner there. |
+| An escrowed SO PIN (platform keychain, separate sealed blob) | Not built. |
 
 Nothing in this feature precludes any of them: `LoadVerifiedPolicy` takes the
 SO PIN as a string, so a future source plugs in without changing a consumer.
