@@ -15,7 +15,7 @@ Release binaries have no desktop app. Build it from a checkout of this
 repository and start it from there:
 
 ```
-make build               # release binaries have no desktop app
+make build   # needs Docker; without it use make build-local (needs Node.js and the webkit, libusb and bluetooth development packages)
 build/bin/xkey --gui
 ```
 
@@ -32,8 +32,8 @@ enterprise SO provisioning. Everything below assumes setup is complete.
 ## Getting around
 
 The GUI is organized as a set of views, one per capability area: Dashboard,
-Pairing (phone), FIDO2, OATH, PIV, TPM, SSH, Passwords, Certificates, Keys,
-Seal (barrier), Security Factors, OIDC, ACME, Browser, API Explorer, Trust Store,
+Pairing (phone), FIDO2, OATH, PIV, TPM 2.0 (only when a TPM is found), SSH,
+Passwords, Certificates, Keys, Sealed Data, OIDC, ACME, Browser, API Explorer, Trust Store,
 Audit Log, Admin, and Settings. Which of these are visible depends on what
 you have set up and on the mode: Admin is available in personal mode; in
 enterprise mode the Admin view is hidden, and the enterprise policy can hide
@@ -44,11 +44,13 @@ tools are turned on.
 
 If your desktop supports it, xkey runs a tray icon with quick status and
 actions: connection status, a Phone submenu (connect/disconnect/attest),
-managed-key count, storage status, an FIDO2 submenu (start/stop the phone
-bridge, view credentials), OATH, PIV and TPM entries, and shortcuts to
-Settings and the Audit Log. Closing the main window hides it to the tray
-rather than quitting, unless you choose Quit from the tray menu. This is the
-`auto_tray` setting, on by default; with it off, closing the window quits.
+managed-key count, storage status, a FIDO2 submenu (start/stop the phone
+bridge, Credentials), OATH, PIV and TPM entries, and Settings and Audit Log
+entries. The OATH, PIV, TPM and FIDO2 Credentials entries do nothing when
+clicked. Settings and Audit Log open the main window but do not switch view.
+Closing the main window hides it to the tray rather than quitting, unless you
+choose Quit from the tray menu. This is the `auto_tray` setting, on by
+default; with it off there is no tray icon, and closing the window quits.
 
 ## Pairing a phone
 
@@ -82,7 +84,7 @@ socket at once.
 | "this binary was built without GUI support" | Rebuild from the repository root with `make build-local`, or with `-tags 'ble production codec_json'` — see [cli.md](cli.md) |
 | The Admin view is missing | xKey is in enterprise mode, where the Admin view is always hidden; it is shown only in personal mode |
 | The browser extension or PKCS#11 module cannot reach xKey | Local app access is off, or xKey is locked or closed. Turn the setting on and unlock xKey |
-| A view's action fails with a barrier-related error | A barrier is initialized on this host but not currently unsealed — unseal it first (Seal view or `xkey barrier unseal`) |
+| A view's action fails with a barrier-related error | A barrier is initialized on this host but not currently unsealed. Lock xKey and unlock it again with the password or PIN you unlock xKey with; unlocking also unseals the barrier. `xkey barrier unseal` runs in its own process and does not unseal the window's barrier |
 
 ## See also
 

@@ -93,8 +93,9 @@ separate "resync now" verb.
   you launched it through `xkey browser launch` (or the GUI's launch button)
   rather than the browser's normal shortcut — untouched browser launches get
   no certificate injection at all. If you recently flipped a family between
-  isolated and shared mode, launch once more: the store for the newly
-  selected mode may not have been synced yet.
+  isolated and shared mode, close the browser and launch it again through
+  xKey after changing the mode; every launch syncs the current mode's
+  store first.
 - **Firefox specifically.** If a system-wide Firefox policy
   deployment reads `~/.xkey/browsers/firefox/policies.json`, note that the *launched* isolated-profile
   Firefox does not depend on that file at all — it reads its own profile's
