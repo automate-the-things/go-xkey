@@ -248,9 +248,15 @@ type BLETransport struct {
 	closed           atomic.Bool
 	connectedAddress atomic.Value // stores the actual connected address (string)
 
+	// attemptAddress is the address of the newest connection attempt,
+	// whether or not it reached a link. Removing the BlueZ entry of a failed
+	// attempt goes by it: connectedAddress still names the previous phone
+	// then, whose bond must stay. Guarded by mu.
+	attemptAddress string
+
 	// grantedTrust holds the addresses this transport marked trusted in
-	// BlueZ that were not trusted before. Close restores them to untrusted
-	// unless KeepTrust was called: a connection is trusted before the app's
+	// BlueZ that were not trusted before. Close restores them to untrusted,
+	// except the one KeepTrust was called for: a connection is trusted before the app's
 	// identity is checked, and a device that then fails that check (or a
 	// pairing that is refused) must not stay trusted. Guarded by mu.
 	grantedTrust map[string]struct{}
@@ -492,11 +498,14 @@ func (t *BLETransport) ConnectWithBondedAddress(ctx context.Context, address, bo
 		"conn_epoch", epoch)
 
 	// Parse the scanned address
+	t.attemptAddress = ""
 	addr, err := parseMACAddress(address)
 	if err != nil {
 		t.log.Error("failed to parse MAC address", "address", address, "error", err)
 		return ErrDeviceNotFound
 	}
+
+	t.attemptAddress = address
 
 	// Clean up BlueZ state before connecting.
 	// This helps with Android's RPA rotation where stale device objects
@@ -504,8 +513,9 @@ func (t *BLETransport) ConnectWithBondedAddress(ctx context.Context, address, bo
 	t.log.Debug("preparing BlueZ state for connection")
 
 	// If the address changed (Android RPA rotation), refresh the old address state
-	// but preserve bonding info so we don't need to re-pair
-	if bondedAddress != "" && bondedAddress != address {
+	// but preserve bonding info so we don't need to re-pair. The refresh can
+	// remove an entry, so an attempt whose context ended skips it.
+	if bondedAddress != "" && bondedAddress != address && ctx.Err() == nil {
 		t.log.Info("detected address change (Android RPA rotation)",
 			"old_address", bondedAddress,
 			"new_address", address)
@@ -532,6 +542,14 @@ func (t *BLETransport) ConnectWithBondedAddress(ctx context.Context, address, bo
 		device, connectErr = t.adapter.Connect(addr)
 		if connectErr == nil {
 			break // Success
+		}
+
+		// The recovery below removes BlueZ entries. An attempt whose context
+		// ended is over, whatever the adapter reported, and removes nothing.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			t.log.Debug("connection attempt ended with its context",
+				"address", address, "error", connectErr)
+			return errors.Join(ErrTimeout, ctxErr)
 		}
 
 		// Check if this is a BlueZ D-Bus stale object error
@@ -769,7 +787,7 @@ func (t *BLETransport) ConnectWithBondedAddress(ctx context.Context, address, bo
 		if disconnectErr := t.disconnectLocked(false); disconnectErr != nil {
 			t.log.Warn("failed to disconnect after context cancellation", "address", address, "error", disconnectErr)
 		}
-		return ErrTimeout
+		return errors.Join(ErrTimeout, ctx.Err())
 	default:
 	}
 
@@ -969,10 +987,10 @@ func (t *BLETransport) DisconnectAndRemove() error {
 // all stale D-Bus GATT state (cached characteristic handles, pending operations).
 func (t *BLETransport) disconnectLocked(forceRemove bool) error {
 	if !t.connected.Load() {
-		// Even if not connected, force-remove cleans stale BlueZ state.
+		// Even if not connected, force-remove cleans the stale BlueZ state
+		// of the newest attempt, and only that one.
 		if forceRemove {
-			if addr := t.connectedAddress.Load(); addr != nil {
-				address := addr.(string)
+			if address := t.attemptAddress; address != "" {
 				t.log.Info("force-removing BlueZ device (not connected)", "address", address)
 				if err := t.removeBlueZDevice(address); err != nil {
 					t.log.Warn("failed to remove BlueZ device", "address", address, "error", err)
@@ -1122,13 +1140,10 @@ func (t *BLETransport) CleanStaleBlueZEntry(address string) {
 }
 
 // blueZEntryUnpaired reports whether bluetoothctl info output states the
-// device is neither paired nor bonded. Output that lacks the Paired line,
-// or says yes to Paired or Bonded, is not unpaired.
+// device is neither paired nor bonded. Both have to read "no": output that
+// lacks either line leaves the bond unknown, and an unknown bond is kept.
 func blueZEntryUnpaired(info string) bool {
-	if contains(info, "Paired: yes") || contains(info, "Bonded: yes") {
-		return false
-	}
-	return contains(info, "Paired: no")
+	return contains(info, "Paired: no") && contains(info, "Bonded: no")
 }
 
 // Close closes the transport and releases resources.
@@ -1251,20 +1266,27 @@ func (t *BLETransport) trustBlueZDevice(address string) error {
 }
 
 // grantTrustLocked marks address trusted in BlueZ so the bond survives
-// reconnects. A device that was not trusted before is recorded in
+// reconnects. A device BlueZ reports as not trusted is recorded in
 // grantedTrust: the grant stays provisional until KeepTrust, and Close
 // restores the device to untrusted otherwise. A device BlueZ already
-// reports as trusted is left alone and never untrusted by Close. Caller
-// holds t.mu.
+// reports as trusted is left alone. A device whose trust cannot be read is
+// trusted for the connection but not recorded: the trust may be older than
+// this transport, so Close must not take it away. Caller holds t.mu.
 func (t *BLETransport) grantTrustLocked(address string) error {
-	if _, granted := t.grantedTrust[address]; !granted {
+	_, granted := t.grantedTrust[address]
+	if !granted {
 		info, err := t.bluetoothctl("info", address)
 		if err == nil && contains(string(info), "Trusted: yes") {
 			return nil
 		}
+		granted = err == nil && contains(string(info), "Trusted: no")
 	}
 	if err := t.trustBlueZDevice(address); err != nil {
 		return err
+	}
+	if !granted {
+		t.log.Debug("trust state of BlueZ device unknown, leaving its trust in place", "address", address)
+		return nil
 	}
 	if t.grantedTrust == nil {
 		t.grantedTrust = make(map[string]struct{})
@@ -1273,14 +1295,15 @@ func (t *BLETransport) grantTrustLocked(address string) error {
 	return nil
 }
 
-// KeepTrust makes the trust this transport granted permanent. Call it once
-// the device proved who it is (pairing saved, or a session handshake with
-// a paired device succeeded); without it Close untrusts every device this
-// transport trusted.
+// KeepTrust makes the trust granted to the device of the newest link
+// permanent, also after that link was closed. Call it once the device proved
+// who it is (pairing saved, or a session handshake with a paired device
+// succeeded). Trust granted to any other address during earlier attempts
+// stays provisional: nothing was proved there, and Close revokes it.
 func (t *BLETransport) KeepTrust() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.grantedTrust = nil
+	delete(t.grantedTrust, t.ConnectedAddress())
 }
 
 // revokeGrantedTrust untrusts every device whose trust this transport

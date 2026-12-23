@@ -62,7 +62,7 @@ func newCentralTransport(t *testing.T, central *fakeCentral, ctl *fakeBluetoothc
 func connectedTransport(t *testing.T) (*BLETransport, *fakePhone, *fakeBluetoothctl) {
 	t.Helper()
 	phone := newFakePhone()
-	ctl := newFakeBluetoothctl()
+	ctl := newFakeBluetoothctl().reply("info", "Trusted: no", nil)
 	tr := newCentralTransport(t, &fakeCentral{device: phone.device}, ctl)
 	if err := tr.Connect(context.Background(), phoneAddr); err != nil {
 		t.Fatalf("Connect() error = %v", err)
@@ -297,6 +297,69 @@ func TestBLETransport_Connect_LeavesTrustedDeviceAlone(t *testing.T) {
 	}
 	if ctl.called("trust", phoneAddr) != 0 || ctl.called("untrust", phoneAddr) != 0 {
 		t.Fatalf("bluetoothctl calls = %v, want an already trusted device left alone", ctl.calls)
+	}
+}
+
+// Trust is revoked at Close only when BlueZ said the device was untrusted
+// before: anything else may be trust that is older than this transport.
+func TestBLETransport_Close_LeavesTrustOfUnknownOrigin(t *testing.T) {
+	tests := []struct {
+		name    string
+		info    string
+		infoErr error
+	}{
+		{name: "info fails", info: "Trusted: no", infoErr: errors.New("exit status 1")},
+		{name: "no Trusted line", info: "Paired: yes\nBonded: yes"},
+		{name: "empty output"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctl := newFakeBluetoothctl().reply("info", tc.info, tc.infoErr)
+			tr := newCentralTransport(t, &fakeCentral{device: newFakePhone().device}, ctl)
+			if err := tr.Connect(context.Background(), phoneAddr); err != nil {
+				t.Fatalf("Connect() error = %v", err)
+			}
+
+			if err := tr.Close(); err != nil {
+				t.Fatalf("Close() error = %v", err)
+			}
+			if ctl.called("trust", phoneAddr) != 1 || ctl.called("untrust", phoneAddr) != 0 {
+				t.Fatalf("bluetoothctl calls = %v, want the device trusted and never untrusted", ctl.calls)
+			}
+		})
+	}
+}
+
+// KeepTrust speaks for the device that proved who it is. The address of an
+// earlier attempt that failed proved nothing and is untrusted at Close.
+func TestBLETransport_KeepTrust_KeepsOnlyTheVerifiedAddress(t *testing.T) {
+	refused := errors.New("le-connection-abort-by-local")
+	ctl := newFakeBluetoothctl().reply("info", "Paired: no\nBonded: no\nTrusted: no", nil)
+	central := &fakeCentral{
+		connectErrs: []error{refused, refused, refused},
+		device:      newFakePhone().device,
+	}
+	tr := newCentralTransport(t, central, ctl)
+	if err := tr.Connect(context.Background(), bondedAddr); !errors.Is(err, ErrConnectionFailed) {
+		t.Fatalf("Connect() error = %v, want %v", err, ErrConnectionFailed)
+	}
+	if err := tr.Connect(context.Background(), phoneAddr); err != nil {
+		t.Fatalf("Connect() error = %v", err)
+	}
+
+	// The pairing command closes the link before it saves and keeps the trust.
+	if err := tr.Disconnect(); err != nil {
+		t.Fatalf("Disconnect() error = %v", err)
+	}
+	tr.KeepTrust()
+	if err := tr.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+	if ctl.called("untrust", phoneAddr) != 0 {
+		t.Fatalf("bluetoothctl calls = %v, want the verified phone to stay trusted", ctl.calls)
+	}
+	if ctl.called("untrust", bondedAddr) != 1 {
+		t.Fatalf("bluetoothctl calls = %v, want the failed address untrusted", ctl.calls)
 	}
 }
 
@@ -609,6 +672,52 @@ func TestBLETransport_Connect_CancelledContextDisconnects(t *testing.T) {
 	}
 }
 
+// An attempt whose context ended, by a cancel or by its deadline, removes no
+// BlueZ entry and reports which of the two ended it.
+func TestBLETransport_Connect_EndedContextRemovesNothing(t *testing.T) {
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	expired, cancelExpired := context.WithDeadline(context.Background(), time.Unix(0, 0))
+	defer cancelExpired()
+	stale := errors.New("Method org.freedesktop.DBus.Properties doesn't exist")
+
+	for _, ended := range []struct {
+		name string
+		ctx  context.Context
+		want error
+	}{
+		{name: "cancelled", ctx: cancelled, want: context.Canceled},
+		{name: "deadline", ctx: expired, want: context.DeadlineExceeded},
+	} {
+		for _, adapter := range []struct {
+			name         string
+			errs         []error
+			wantConnects int
+		}{
+			{name: "stale object", errs: []error{stale}, wantConnects: 1},
+			{name: "transient failure", errs: []error{errors.New("le-connection-abort-by-local")}, wantConnects: 1},
+			{name: "link comes up", wantConnects: 1},
+		} {
+			t.Run(ended.name+"/"+adapter.name, func(t *testing.T) {
+				ctl := newFakeBluetoothctl().reply("info", "Paired: no\nBonded: no\nTrusted: no", nil)
+				central := &fakeCentral{connectErrs: adapter.errs, device: newFakePhone().device}
+				tr := newCentralTransport(t, central, ctl)
+
+				err := tr.ConnectWithBondedAddress(ended.ctx, phoneAddr, bondedAddr)
+				if !errors.Is(err, ErrTimeout) || !errors.Is(err, ended.want) {
+					t.Fatalf("ConnectWithBondedAddress() error = %v, want %v and %v", err, ErrTimeout, ended.want)
+				}
+				if connects, _ := central.counts(); connects != adapter.wantConnects {
+					t.Fatalf("adapter Connect calls = %d, want %d", connects, adapter.wantConnects)
+				}
+				if ctl.called("remove", phoneAddr) != 0 || ctl.called("remove", bondedAddr) != 0 {
+					t.Fatalf("bluetoothctl calls = %v, want no entry removed", ctl.calls)
+				}
+			})
+		}
+	}
+}
+
 // --- sending ---
 
 func TestBLETransport_SendAndReceive_RoundTrip(t *testing.T) {
@@ -762,6 +871,42 @@ func TestBLETransport_DisconnectAndRemove_RemovesDevice(t *testing.T) {
 	}
 }
 
+// After a reconnect that failed, only the entry of that attempt is removed.
+// The phone connected before it keeps its bond.
+func TestBLETransport_DisconnectAndRemove_RemovesOnlyTheFailedAttempt(t *testing.T) {
+	tests := []struct {
+		name       string
+		address    string
+		wantRemove int
+	}{
+		{name: "adapter refuses the new address", address: bondedAddr, wantRemove: 1},
+		{name: "address that never reached BlueZ", address: "not-a-mac"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tr, _, ctl := connectedTransport(t)
+			ctl.reply("info", "Paired: yes\nBonded: yes\nTrusted: yes", nil)
+			if err := tr.Disconnect(); err != nil {
+				t.Fatalf("Disconnect() error = %v", err)
+			}
+			refused := errors.New("le-connection-abort-by-local")
+			central := &fakeCentral{connectErrs: []error{refused, refused, refused}}
+			tr.adapter = central
+			if err := tr.Connect(context.Background(), tc.address); err == nil {
+				t.Fatal("Connect() succeeded, want an error")
+			}
+
+			if err := tr.DisconnectAndRemove(); err != nil {
+				t.Fatalf("DisconnectAndRemove() error = %v", err)
+			}
+			if ctl.called("remove", phoneAddr) != 0 || ctl.called("remove", bondedAddr) != tc.wantRemove {
+				t.Fatalf("bluetoothctl calls = %v, want %d remove of %s and none of %s",
+					ctl.calls, tc.wantRemove, bondedAddr, phoneAddr)
+			}
+		})
+	}
+}
+
 func TestBLETransport_DisconnectAndRemove_NeverConnectedIsANoop(t *testing.T) {
 	ctl := newFakeBluetoothctl()
 	tr := newCentralTransport(t, newFakeCentral(), ctl)
@@ -792,7 +937,10 @@ func TestBLETransport_CleanStaleBlueZEntry(t *testing.T) {
 		{name: "classic entry of unknown pairing state is kept", info: "UUID: Audio Sink\nConnected: no"},
 		{name: "audio sink", info: "Paired: no\nBonded: no\nUUID: Audio Sink\nConnected: no", wantRemove: true},
 		{name: "handsfree", info: "Paired: no\nBonded: no\nUUID: Handsfree\nConnected: no", wantRemove: true},
-		{name: "obex", info: "Paired: no\nUUID: OBEX Object Push", wantRemove: true},
+		{name: "obex", info: "Paired: no\nBonded: no\nUUID: OBEX Object Push", wantRemove: true},
+		{name: "classic entry without a Bonded line is kept", info: "Paired: no\nUUID: OBEX Object Push"},
+		{name: "classic entry without a Paired line is kept", info: "Bonded: no\nUUID: OBEX Object Push"},
+		{name: "classic entry of unknown bond is kept", info: "Paired: no\nBonded: unknown\nUUID: OBEX Object Push"},
 		{name: "A2DP UUID", info: "Paired: no\nBonded: no\nUUID: 0000110a-0000-1000-8000-00805f9b34fb", wantRemove: true},
 		{name: "HSP UUID", info: "Paired: no\nBonded: no\nUUID: 00001112-0000-1000-8000-00805f9b34fb", wantRemove: true},
 		{name: "OPP UUID", info: "Paired: no\nBonded: no\nUUID: 00001105-0000-1000-8000-00805f9b34fb", wantRemove: true},
