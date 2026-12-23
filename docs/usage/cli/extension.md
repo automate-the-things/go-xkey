@@ -1,6 +1,6 @@
 # Browser Extension
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Scope: the `xkey extension` command group (`cmd/xkey/cmd/extension.go`, `extension_serve.go`); the normative reference is [`../../autofill/`](../../autofill/architecture.md).
 
 The xKey browser extension fills passwords and TOTP codes into web forms. It
@@ -18,7 +18,7 @@ Browser extension  <-->  Native messaging host  <-->  xKey IPC server (GUI or se
 The browser launches the xkey binary as its native messaging host. Chrome
 passes `chrome-extension://<id>/` and Firefox passes the manifest path; xkey
 detects either and runs the hidden `xkey extension host` command
-(`cmd/xkey/main.go:274`). The host name is `com.automatethethings.xkey`
+(`cmd/xkey/main.go:259`). The host name is `com.automatethethings.xkey`
 and messages are limited to 1 MB (`pkg/nativemsg/protocol.go:24`).
 
 | Layer | Mechanism |
@@ -162,7 +162,7 @@ xkey extension serve --no-barrier --no-pairing --log-level debug
 
 The barrier password is taken from, in order, `--barrier-password-stdin`,
 `--barrier-password-file`, `XKEY_BARRIER_PASSWORD`, and a no-echo prompt when
-stdin is a terminal (`cmd/xkey/cmd/extension_serve.go:694`). There is no
+stdin is a terminal (`cmd/xkey/cmd/extension_serve.go:735`). There is no
 `--barrier-password` value flag.
 
 The barrier strategy is read from the stored root key and unsealed
@@ -260,7 +260,7 @@ ssh -L "$XDG_RUNTIME_DIR/xkey/xkey.sock:/run/user/1000/xkey/xkey.sock" remote-ho
 ## Integration tests
 
 ```bash
-cd xkey && make integration-test-extension
+make integration-test-extension
 ```
 
 The tests talk to the IPC socket directly, with no browser.
