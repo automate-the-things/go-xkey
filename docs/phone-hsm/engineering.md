@@ -638,8 +638,9 @@ the SHA-256 of the device's persistent **attested key**'s
    extension of the **verified** leaf, never from the RPC result's sibling
    JSON fields, which nothing binds to the certificates — a device must not
    be recorded as having a verified boot state on its own say-so. A verified
-   chain carrying no `RootOfTrust` records no boot claim rather than a
-   favourable default.
+   chain carrying no `RootOfTrust` is refused by `RequireAttestedBootState`
+   (above) and writes nothing, on re-attestation as on pairing; the record
+   is never written with an empty or favourable boot claim.
 
    The `Nonce` echoed in the RPC result is deliberately **not** checked: it is
    an unsigned field the peer controls, so matching it would prove only that
