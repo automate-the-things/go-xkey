@@ -1,6 +1,7 @@
 # xKey Desktop GUI — Architecture
 
 > **Status: NORMATIVE** · Feature: `gui` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 This file replaces the pre-convention `gui/architecture.md`. The visual
 design system (tokens, typography, components) is in
@@ -16,7 +17,7 @@ frontend`, frontend build via `npm run build`, tags `ble,production,codec_json`)
 
 ```
 Frontend (Svelte, frontend/src)
-    views/*.svelte  --calls-->  wailsjs/go/services/<Service>  (generated)
+    views/*.svelte  --calls-->  frontend/wailsjs/go/services/<Service>  (generated)
                                         |
                                         v
 Go backend (pkg/gui)
@@ -24,7 +25,7 @@ Go backend (pkg/gui)
                                         |
                                         v
                     pkg/*  (phone, authenticator, ssh, pkcs11, ...)
-                    go-xkms sdk/go  (xkmsd, backends)
+                    go-xkms/sdk/go  (xkmsd, backends)
 ```
 
 ## Entry point and the App type
@@ -44,7 +45,7 @@ service types (43 always bound, three appended only when non-nil).
 ## The backend-service surface
 
 Every struct in `pkg/gui/services` that `Run()` binds becomes a
-frontend-callable object at `wailsjs/go/services/<TypeName>`. The set is
+frontend-callable object at `frontend/wailsjs/go/services/<TypeName>`. The set is
 large — see [api.md](api.md) for the full inventory with citations — and
 groups naturally by domain:
 
@@ -96,7 +97,7 @@ default, so a fresh install runs no socket at all.
 The setting is the user's request. An enterprise policy can refuse it: when
 the verified policy section sets `extension_enabled` to false,
 `AutoFillService` rejects the setting and `AutoFillService.IsEnabled`
-reports off whatever the setting says (`services/autofill_service.go`). That
+reports off whatever the setting says (`pkg/gui/services/autofill_service.go`). That
 one effective answer gates both the socket and the autofill operations, so
 there is no second copy of the setting to drift from it.
 
@@ -181,17 +182,17 @@ apply before the Security Officer has logged in — see
 ## Frontend
 
 `frontend` is Svelte 5 + Vite + TypeScript + Tailwind (`package.json`).
-Structure: `src/views` (one `.svelte` per screen — Dashboard, ACME, Pairing,
+Structure: `frontend/src/views` (one `.svelte` per screen — Dashboard, ACME, Pairing,
 PairingDetail, FIDO2, FIDO2Credential, OATH, PIV, PIVSlot, TPM, TPMInfo, SSH,
 Passwords, Certificates, Keys, IdentityKeys, PlatformKeys, Seal,
 SecurityFactors, OIDC, Browser, APIExplorer, TrustStore, AuditLog, Admin and
 its sub-views, Settings and its sub-views, SetupWizard, FactoryReset,
-PolicyEditor, UserPINManagement — `frontend/src/views/`), `src/lib/
-stores` (Svelte stores per domain: `app`, `auth`, `auth-factors`, `backends`,
+PolicyEditor, UserPINManagement), `frontend/src/lib/stores` (Svelte stores per domain: `app`, `auth`, `auth-factors`, `backends`,
 `connection`, `events`, `fido2`, `keys`, `notifications`, `oath`, `oidc`,
-`pairing`, `ssh`, `theme`, `touch`, `wizard`), `src/lib/components`,
-`src/lib/api`, `src/lib/actions`, `src/lib/types`, `src/lib/utils`, `src/lib/vendor`, and the generated
-`src/wailsjs`/`wailsjs` bindings directories.
+`pairing`, `ssh`, `theme`, `touch`, `wizard`), `frontend/src/lib/components`,
+`frontend/src/lib/api`, `frontend/src/lib/actions`, `frontend/src/lib/types`,
+`frontend/src/lib/utils`, `frontend/src/lib/vendor`, and the generated
+`frontend/src/wailsjs` and `frontend/wailsjs` bindings directories.
 
 ## Security architecture, briefly
 
@@ -200,6 +201,6 @@ barrier, PIN, TPM, and backend-registry primitives the CLI uses, through the
 service layer above rather than by re-implementing key handling. Where a
 service must hold sensitive material at rest before a barrier exists (for
 example `PhoneService`'s local Noise private key), it follows the same
-fail-closed rule documented in [../phone-hsm/engineering.md](../phone-hsm/engineering.md)
-(#42): sealed when a barrier is open, refused when one is initialized but
+fail-closed rule documented in [../phone-hsm/engineering.md](../phone-hsm/engineering.md):
+sealed when a barrier is open, refused when one is initialized but
 not open, and unsealed-with-a-warning only when no barrier exists.
