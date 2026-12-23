@@ -9,12 +9,13 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 const NOTICES = 'THIRD-PARTY-NOTICES.md';
 
 /**
- * Where the production build records the stylesheets it read, relative to
- * the frontend directory, for scripts/licence-inventory.sh. It lies outside
- * dist, so it never ships, and inside node_modules, which git does not
- * track and npm ci empties.
+ * Where the production build records, for scripts/licence-inventory.sh, the
+ * stylesheets it ships and the aliases it resolved, relative to the frontend
+ * directory. They lie outside dist, so they never ship, and inside
+ * node_modules, which git does not track and npm ci empties.
  */
 const STYLESHEET_RECORD = 'node_modules/.cache/xkey-licence/stylesheets.txt';
+const ALIAS_RECORD = 'node_modules/.cache/xkey-licence/aliases.txt';
 
 /** Returns the name and version of the package that holds file. */
 function packageOf(file: string): string | null {
@@ -56,25 +57,78 @@ export function stylesheetPaths(root: string, ids: Iterable<string>, p: path.Pla
 }
 
 /**
- * Records every stylesheet the production build reads: each one PostCSS
- * processes, and each one it inlines into another (an @import of a
- * package's stylesheet, and that stylesheet's own imports). Tailwind's
- * stylesheet reaches the bundle this way, and the license notices do not
- * name it, so the licence inventory reads this record. The PostCSS plugin
- * collects, and the Vite plugin writes the record once the bundle is out,
- * leaving out the virtual ids the Svelte preprocessor gives component styles.
+ * Returns the files the stylesheets among moduleIds read: each stylesheet
+ * and what PostCSS inlined into it, from read (stylesheet file to the files
+ * it read). moduleIds are the ids of the modules the emitted chunks hold,
+ * so a stylesheet whose importing module the build dropped (an unused
+ * `?inline` import) is not among them, and neither is what it imports.
+ */
+export function shippedStylesheets(
+  read: Map<string, Iterable<string>>,
+  moduleIds: Iterable<string>,
+  p: path.PlatformPath = path,
+): string[] {
+  const byFile = new Map<string, Iterable<string>>();
+  for (const [file, deps] of read) byFile.set(p.normalize(file), deps);
+  const shipped = new Set<string>();
+  for (const id of moduleIds) {
+    const deps = byFile.get(p.normalize(id.split('?')[0]));
+    if (deps) for (const dep of deps) shipped.add(dep);
+  }
+  return [...shipped];
+}
+
+/**
+ * Returns the lines of ALIAS_RECORD: each string alias the build resolved,
+ * a tab, and its replacement, relative to root with forward slashes when it
+ * is a path, sorted. RegExp aliases (Vite's own for its client) are left
+ * out: the inventory reads only package names.
+ */
+export function aliasLines(
+  root: string,
+  aliases: readonly { find: string | RegExp; replacement: string }[],
+  p: path.PlatformPath = path,
+): string[] {
+  const lines: string[] = [];
+  for (const { find, replacement } of aliases) {
+    if (typeof find !== 'string') continue;
+    const target = p.isAbsolute(replacement)
+      ? p.relative(p.normalize(root), p.normalize(replacement)).split(p.sep).join('/') || '.'
+      : replacement;
+    lines.push(`${find}\t${target}`);
+  }
+  return lines.sort();
+}
+
+/**
+ * Records every stylesheet the production build ships: each one PostCSS
+ * processes whose module an emitted chunk holds, and each one PostCSS
+ * inlines into such a stylesheet (an @import of a package's stylesheet, and
+ * that stylesheet's own imports). Tailwind's stylesheet reaches the bundle
+ * this way, and the license notices do not name it, so the licence
+ * inventory reads this record. The PostCSS plugin collects what each
+ * stylesheet reads; the Vite plugin keeps the stylesheets the bundle's
+ * chunks hold, leaving out the virtual ids the Svelte preprocessor gives
+ * component styles, and writes the record once the bundle is out, with the
+ * resolved aliases beside it (the inventory finds the vendored go-xkms SDK
+ * through them).
  */
 function stylesheetRecord(): { postcss: PostcssPlugin; vite: Plugin } {
-  const read = new Set<string>();
+  const read = new Map<string, Set<string>>();
+  let shipped: string[] = [];
+  let aliases: string[] = [];
   let root = process.cwd();
   return {
     postcss: {
       postcssPlugin: 'xkey-stylesheet-record',
       OnceExit(css, { result }) {
-        if (css.source?.input.file) read.add(css.source.input.file);
+        const file = css.source?.input.file;
+        if (!file) return;
+        const deps = read.get(file) ?? new Set<string>([file]);
         for (const message of result.messages) {
-          if (message.type === 'dependency' && typeof message.file === 'string') read.add(message.file);
+          if (message.type === 'dependency' && typeof message.file === 'string') deps.add(message.file);
         }
+        read.set(file, deps);
       },
     },
     vite: {
@@ -82,15 +136,26 @@ function stylesheetRecord(): { postcss: PostcssPlugin; vite: Plugin } {
       apply: 'build',
       configResolved(config) {
         root = config.root;
+        aliases = aliasLines(root, config.resolve.alias);
       },
       buildStart() {
         read.clear();
+        shipped = [];
         rmSync(path.join(root, STYLESHEET_RECORD), { force: true });
+        rmSync(path.join(root, ALIAS_RECORD), { force: true });
+      },
+      generateBundle(_options, bundle) {
+        const ids: string[] = [];
+        for (const output of Object.values(bundle)) {
+          if (output.type === 'chunk') ids.push(...output.moduleIds);
+        }
+        shipped = shippedStylesheets(read, ids);
       },
       writeBundle() {
         const record = path.join(root, STYLESHEET_RECORD);
         mkdirSync(path.dirname(record), { recursive: true });
-        writeFileSync(record, stylesheetPaths(root, [...read].filter((file) => existsSync(file))).map((line) => `${line}\n`).join(''));
+        writeFileSync(record, stylesheetPaths(root, shipped.filter((file) => existsSync(file))).map((line) => `${line}\n`).join(''));
+        writeFileSync(path.join(root, ALIAS_RECORD), aliases.map((line) => `${line}\n`).join(''));
       },
     },
   };
