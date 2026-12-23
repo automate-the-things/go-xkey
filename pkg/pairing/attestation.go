@@ -15,6 +15,7 @@ package pairing
 
 import (
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -28,11 +29,13 @@ import (
 type AttestationMode string
 
 const (
-	// AttestationModeAuto automatically selects TPM2 if available, otherwise software.
+	// AttestationModeAuto answers with a TPM2 quote when a TPM is available,
+	// and with an error that says why when it is not.
 	AttestationModeAuto AttestationMode = "auto"
 	// AttestationModeTPM2 requires TPM2 attestation.
 	AttestationModeTPM2 AttestationMode = "tpm2"
-	// AttestationModeSoftware uses software-only attestation.
+	// AttestationModeSoftware does not use the TPM. A host without a TPM has
+	// no evidence to attest with, so this mode answers ErrAttestationNoEvidence.
 	AttestationModeSoftware AttestationMode = "software"
 )
 
@@ -55,6 +58,10 @@ var (
 
 	// ErrAttestationGenerationFailed indicates attestation generation failed.
 	ErrAttestationGenerationFailed = errors.New("pairing: attestation generation failed")
+
+	// ErrAttestationNoEvidence indicates this host has no TPM evidence to
+	// attest with, so it gives no device attestation.
+	ErrAttestationNoEvidence = errors.New("pairing: no device attestation evidence on this host")
 )
 
 // LaptopAttestor generates attestation for the laptop/desktop.
@@ -69,9 +76,13 @@ type LaptopAttestor interface {
 
 // LaptopAttestorConfig configures the laptop attestor.
 type LaptopAttestorConfig struct {
-	Mode   AttestationMode
-	TPM    xkms.TrustedPlatformModule // nil if TPM2 not available
-	Logger *slog.Logger
+	Mode AttestationMode
+	TPM  xkms.TrustedPlatformModule // nil if TPM2 not available
+	// TPMOpenErr is why TPM is nil, when the TPM was tried and did not open
+	// (for example pairingproto.ErrTPMNotConfigured or ErrTPMUnavailable).
+	// The auto mode answers with it, so the phone learns why there is no quote.
+	TPMOpenErr error
+	Logger     *slog.Logger
 	// PCRs to include in TPM2 quote (default: 0, 1, 7)
 	PCRs []uint
 }
@@ -121,65 +132,113 @@ func (a *laptopAttestor) GenerateAttestation(nonce []byte) (*pairingproto.Remote
 		return nil, ErrInvalidAttestationNonce
 	}
 
-	// Determine which attestation method to use
-	useTPM2 := false
-	switch a.cfg.Mode {
-	case AttestationModeTPM2:
-		if !a.IsTPM2Available() {
-			return nil, ErrTPM2Required
-		}
-		useTPM2 = true
-	case AttestationModeAuto:
-		useTPM2 = a.IsTPM2Available()
-	case AttestationModeSoftware:
-		useTPM2 = false
-	default:
-		// Default to auto mode behavior
-		useTPM2 = a.IsTPM2Available()
-	}
-
-	if useTPM2 {
+	if a.IsTPM2Available() && a.cfg.Mode != AttestationModeSoftware {
 		return a.generateTPM2Attestation(nonce)
 	}
-	return a.generateSoftwareAttestation(nonce)
+
+	// No usable TPM: there is no evidence, so there is no attestation.
+	switch a.cfg.Mode {
+	case AttestationModeTPM2:
+		return nil, ErrTPM2Required
+	case AttestationModeSoftware:
+		return nil, ErrAttestationNoEvidence
+	default:
+		if a.cfg.TPMOpenErr != nil {
+			return nil, a.cfg.TPMOpenErr
+		}
+		return nil, ErrAttestationNoEvidence
+	}
 }
 
 // generateTPM2Attestation generates attestation using TPM2.
 func (a *laptopAttestor) generateTPM2Attestation(nonce []byte) (*pairingproto.RemoteAttestDeviceResult, error) {
-	a.log.Info("generating TPM2 attestation", slog.Int("nonce_len", len(nonce)))
-
-	tpmDevice := a.cfg.TPM
-
-	// Generate TPM2 Quote with the provided nonce
-	quote, err := tpmDevice.Quote(a.cfg.PCRs, nonce)
+	result, err := buildTPMAttestation(a.cfg.TPM, a.cfg.PCRs, nonce, a.log)
 	if err != nil {
-		a.log.Error("TPM2 quote failed", slog.String("error", err.Error()))
+		// buildTPMAttestation has logged the cause; the answer carries only
+		// the sentinel.
 		return nil, ErrAttestationGenerationFailed
 	}
+	return result, nil
+}
 
-	// Get certificates
-	var certChain [][]byte
+// attestationTPM is the part of a TPM the attestation answer needs. Both
+// xkms.TrustedPlatformModule and TPMEnroller satisfy it.
+type attestationTPM interface {
+	Quote(pcrs []uint, nonce []byte) (xkms.Quote, error)
+	EKCertificate() (*x509.Certificate, error)
+	FixedProperties() (*xkms.PropertiesFixed, error)
+}
 
-	// Try to get IAK certificate
-	iakCert, err := tpmDevice.IAKCertificate()
-	if err == nil && iakCert != nil {
-		certChain = append(certChain, iakCert.Raw)
+// iakCertificateSource is implemented by a TPM that holds an IAK certificate.
+// TPMEnroller does not require it, so it is checked for, not demanded.
+type iakCertificateSource interface {
+	IAKCertificate() (*x509.Certificate, error)
+}
+
+// buildTPMAttestation answers remote.attestDevice with a TPM2 quote over pcrs,
+// bound to nonce. A failed quote is an error wrapping
+// ErrAttestationGenerationFailed and the cause; it never falls back to an
+// answer without evidence.
+//
+// BootStateVerified is never set: xkey has no reference PCR values, so it
+// cannot verify a boot state. The answer carries the evidence (the quote, its
+// signature, the PCR values, the IAK and EK certificates and the TPM's fixed
+// properties) and the phone judges it.
+func buildTPMAttestation(tpm attestationTPM, pcrs []uint, nonce []byte, log *slog.Logger) (*pairingproto.RemoteAttestDeviceResult, error) {
+	log.Info("generating TPM2 attestation", slog.Int("nonce_len", len(nonce)))
+
+	quote, err := tpm.Quote(pcrs, nonce)
+	if err != nil {
+		log.Error("TPM2 quote failed", slog.String("error", err.Error()))
+		return nil, fmt.Errorf("%w: %w", ErrAttestationGenerationFailed, err)
 	}
 
-	// Try to get EK certificate
-	ekCert, err := tpmDevice.EKCertificate()
-	if err == nil && ekCert != nil {
+	var certChain [][]byte
+	if iak, ok := tpm.(iakCertificateSource); ok {
+		if iakCert, err := iak.IAKCertificate(); err == nil && iakCert != nil {
+			certChain = append(certChain, iakCert.Raw)
+		}
+	}
+	if ekCert, err := tpm.EKCertificate(); err == nil && ekCert != nil {
 		certChain = append(certChain, ekCert.Raw)
 	}
 
-	// Decode PCR values from the quote
-	pcrBanks, err := xkms.DecodePCRs(quote.PCRs)
-	if err != nil {
-		a.log.Warn("failed to decode PCRs from quote", slog.String("error", err.Error()))
-		// Continue without PCR values - they're optional for the response
+	pcrMap := quotePCRMap(quote.PCRs, log)
+
+	firmwareVersion := ""
+	if props, err := tpm.FixedProperties(); err == nil && props != nil {
+		firmwareVersion = fmt.Sprintf("%d.%d", props.FwMajor, props.FwMinor)
 	}
 
-	// Convert PCR values to map, preferring SHA256 bank
+	result := &pairingproto.RemoteAttestDeviceResult{
+		Format:           "tpm2",
+		SecurityLevel:    "hardware",
+		Nonce:            nonce,
+		CertificateChain: certChain,
+		PlatformPCRs:     pcrMap,
+		QuoteData:        quote.Quoted,
+		QuoteSignature:   quote.Signature,
+		FirmwareVersion:  firmwareVersion,
+		BootHashHex:      computeBootHash(pcrMap),
+	}
+
+	log.Info("TPM2 attestation generated",
+		slog.Int("cert_count", len(certChain)),
+		slog.Int("pcr_count", len(pcrMap)),
+		slog.String("firmware_version", firmwareVersion),
+	)
+	return result, nil
+}
+
+// quotePCRMap decodes the PCR values a quote carries, preferring the SHA-256
+// bank and otherwise taking the first bank. PCR values are optional in the
+// answer, so a decode failure leaves the map empty.
+func quotePCRMap(encoded []byte, log *slog.Logger) map[int][]byte {
+	pcrBanks, err := xkms.DecodePCRs(encoded)
+	if err != nil {
+		log.Warn("failed to decode PCRs from quote", slog.String("error", err.Error()))
+	}
+
 	pcrMap := make(map[int][]byte)
 	for _, bank := range pcrBanks {
 		if bank.Algorithm == "SHA256" {
@@ -189,65 +248,12 @@ func (a *laptopAttestor) generateTPM2Attestation(nonce []byte) (*pairingproto.Re
 			break
 		}
 	}
-
-	// If no SHA256 bank found, use first available bank
 	if len(pcrMap) == 0 && len(pcrBanks) > 0 {
 		for _, pcr := range pcrBanks[0].PCRs {
 			pcrMap[int(pcr.ID)] = pcr.Value
 		}
 	}
-
-	// Compute boot hash from PCR values
-	bootHash := computeBootHash(pcrMap)
-
-	// Get firmware version from TPM fixed properties if available
-	firmwareVersion := ""
-	props, err := tpmDevice.FixedProperties()
-	if err == nil && props != nil {
-		// Construct firmware version from major.minor
-		firmwareVersion = fmt.Sprintf("%d.%d", props.FwMajor, props.FwMinor)
-	}
-
-	result := &pairingproto.RemoteAttestDeviceResult{
-		Format:            "tpm2",
-		SecurityLevel:     "hardware",
-		Nonce:             nonce,
-		CertificateChain:  certChain,
-		PlatformPCRs:      pcrMap,
-		QuoteData:         quote.Quoted,
-		QuoteSignature:    quote.Signature,
-		FirmwareVersion:   firmwareVersion,
-		BootHashHex:       bootHash,
-		BootStateVerified: true, // TPM2 quote implies verified boot chain
-	}
-
-	a.log.Info("TPM2 attestation generated",
-		slog.Int("cert_count", len(certChain)),
-		slog.Int("pcr_count", len(pcrMap)),
-		slog.String("firmware_version", firmwareVersion),
-	)
-
-	return result, nil
-}
-
-// generateSoftwareAttestation generates software-only attestation.
-func (a *laptopAttestor) generateSoftwareAttestation(nonce []byte) (*pairingproto.RemoteAttestDeviceResult, error) {
-	a.log.Info("generating software attestation", slog.Int("nonce_len", len(nonce)))
-
-	result := &pairingproto.RemoteAttestDeviceResult{
-		Format:            "software",
-		SecurityLevel:     "software",
-		Nonce:             nonce,
-		CertificateChain:  nil, // No certificates for software attestation
-		PlatformPCRs:      nil,
-		QuoteData:         nil,
-		QuoteSignature:    nil,
-		FirmwareVersion:   "",
-		BootHashHex:       "",
-		BootStateVerified: false,
-	}
-
-	return result, nil
+	return pcrMap
 }
 
 // computeBootHash computes a combined hash of PCR values.

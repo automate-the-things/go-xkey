@@ -53,7 +53,7 @@ env:
   # dispatched run (which runs on main) by that title.
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
   # go-xkms release.yml's standard BUILD_FLAGS: every key backend at once.
-  XKEY_RELEASE_TAGS: pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault,frost
+  XKEY_RELEASE_TAGS: pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault,frost,ble
 
 jobs:
   create-release:
@@ -215,6 +215,9 @@ jobs:
           esac
           file /src/dist/xkey
           go version -m /src/dist/xkey > /src/dist/buildinfo.txt
+          # Every variant pairs a phone over BLE: without the ble tag
+          # `xkey device pair` and `--backend phone` are stubs.
+          grep -Eq -- '-tags=([^ ]*,)?ble(,| |$)' /src/dist/buildinfo.txt || { echo "$VARIANT build without the ble tag: the released xkey could not pair a phone" >&2; exit 1; }
           if [ "$fips" = 1 ]; then
             grep -q 'GOFIPS140=latest' /src/dist/buildinfo.txt || { echo "FIPS build without GOFIPS140" >&2; exit 1; }
           fi
