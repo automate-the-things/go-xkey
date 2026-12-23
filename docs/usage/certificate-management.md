@@ -1,7 +1,7 @@
 # Certificate Management
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: the certificate functions of the `go-xkms/pkg/xkms` service and the hardware certificate storage in `go-xkms/pkg/storage/hardware`; for the CLI see [`xkmsctl cert`](cli/cert.md).
+> Scope: the certificate functions of the `go-xkms/pkg/xkms` service and the hardware certificate storage in `go-xkms/pkg/storage/hardware`; for the CLI see [`xkmsctl cert`](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/cli.md).
 
 go-xkms stores each key's certificate and certificate chain next to the key.
 By default, certificates go in the backend's certificate storage, which is a
@@ -179,7 +179,7 @@ These sentinels are in `go-xkms/pkg/storage/hardware/errors.go`:
 
 ## See Also
 
-- [`xkmsctl cert`](cli/cert.md)
+- [`xkmsctl cert`](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/cli.md)
 - [PKCS#11 backend](https://github.com/automate-the-things/go-xkms/blob/main/docs/pkcs11-backend/user.md)
 - [TPM 2.0](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm2/user.md)
 - [Key import and export](key-import-export.md)
