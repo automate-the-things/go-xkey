@@ -1,6 +1,7 @@
 # Headless WebAuthn — User Guide
 
 > **Status: NORMATIVE** · Feature: `headless-webauthn` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## What this is for
 
@@ -133,4 +134,4 @@ copied off the machine.
 - The authenticator holding the credential: [`../virtual-authenticator/user.md`](../virtual-authenticator/user.md)
 - Running unattended: [`../agent-automation/user.md`](../agent-automation/user.md)
 - Getting the SPKI pin and the CA bundle: [`../platform-trust/user.md`](../platform-trust/user.md)
-- The server side: [`../../../docs/webauthn/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/user.md)
+- The server side: [`go-xkms/docs/webauthn/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/user.md)
