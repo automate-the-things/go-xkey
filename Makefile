@@ -390,20 +390,22 @@ dev-browser-e2e-clean:
 
 .PHONY: frontend-install
 ## frontend-install: Install frontend npm dependencies
+# The frontend recipes write their progress to stderr, so a target that
+# depends on them keeps stdout for its own output (make licence-inventory).
 frontend-install:
-	@echo "$(CYAN)Installing frontend dependencies...$(RESET)"
-	@cd $(FRONTEND_DIR) && npm ci
-	@echo "$(GREEN)Frontend dependencies installed$(RESET)"
+	@echo "$(CYAN)Installing frontend dependencies...$(RESET)" >&2
+	@cd $(FRONTEND_DIR) && npm ci >&2
+	@echo "$(GREEN)Frontend dependencies installed$(RESET)" >&2
 
 .PHONY: frontend-build
 ## frontend-build: Build frontend for production (installs deps if needed)
 # vite empties frontend/dist before it writes; the tracked placeholder
 # //go:embed all:dist needs on a clean clone is put back after it.
 frontend-build: frontend-install
-	@echo "$(CYAN)Building frontend...$(RESET)"
-	@cd $(FRONTEND_DIR) && $(VITE) build
+	@echo "$(CYAN)Building frontend...$(RESET)" >&2
+	@cd $(FRONTEND_DIR) && $(VITE) build >&2
 	@touch $(FRONTEND_DIR)/dist/.gitkeep
-	@echo "$(GREEN)Frontend built$(RESET)"
+	@echo "$(GREEN)Frontend built$(RESET)" >&2
 
 .PHONY: check-frontend-dist
 ## check-frontend-dist: Build the frontend (npm ci, vite build) and fail unless frontend/dist holds index.html
@@ -1316,7 +1318,10 @@ build-tags-selftest:
 .PHONY: licence-inventory licence-inventory-selftest
 ## licence-inventory: Build the frontend, then list the resolved Go module graph and the frontend packages with their licences and where each ships, marked allowed, off-list or unknown against docs/licence-allowlist (needs the pinned trivy: make install-trivy)
 # The frontend build's notices name what the production bundle holds; the
-# self-test below needs no build.
+# self-test below needs no build. frontend-build stays a prerequisite, so
+# beside another target that needs it (make -j licence-inventory
+# check-frontend-dist) Make builds once; its recipes write to stderr, so
+# stdout holds only the rows (make licence-inventory > inventory.tsv).
 licence-inventory: frontend-build
 	@XKEY_RELEASE_TAGS="$(XKEY_BACKEND_TAGS)" GO="$(GO)" ./scripts/licence-inventory.sh
 

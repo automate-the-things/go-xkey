@@ -21,15 +21,19 @@
 #   only some architectures do; `not-shipped` when no variant links it. A replaced module is shown `path => new`,
 #   with the replacement's version and licence.
 # - Their licences come from Trivy's license scanner over go.mod, which reads
-#   each module's licence file in the module cache.
-# - The go-xkms SDK source the GUI vendors (VENDORED_SDK) has a `vendored`
+#   each module's licence file in the module cache; `go mod download` fetches
+#   every listed module's source first, and a failed download fails.
+# - The go-xkms SDK source the GUI vendors (the directory vite.config.ts
+#   aliases @go-xkms/sdk to) has a `vendored`
 #   row: the release its README names, the licence its file headers state,
 #   and the GUI variants. No lockfile names it.
 # - Frontend packages come from package-lock.json's `license` fields.
 #   `variants` is `standard,fips`, the variants that embed the GUI, for a
 #   package the production bundle holds (a `## name - version (licence)`
-#   heading of FRONTEND_NOTICES, the notices `make frontend-build` writes),
-#   otherwise `not-shipped`. `npm-dev` is npm's `dev` mark, kept apart: a
+#   heading of frontend/dist/THIRD-PARTY-NOTICES.md, the notices `make
+#   frontend-build` writes), or a package installation the production
+#   build read a stylesheet from (the record vite.config.ts writes), which
+#   PostCSS inlines and the notices may omit, otherwise `not-shipped`. `npm-dev` is npm's `dev` mark, kept apart: a
 #   dev package can still be bundled (svelte is). Go modules read `-` there.
 #
 # status: `allowed` when every licence named is on the list, `off-list` when
@@ -40,17 +44,20 @@
 # Environment: XKEY_RELEASE_TAGS (required; the Makefile passes
 # XKEY_BACKEND_TAGS), GO, TRIVY (default: GOPATH/bin/trivy, where
 # `make install-trivy` puts it, else the first on PATH; it must report the
-# version in .trivy-version), LICENCE_ALLOWLIST, PACKAGE_LOCK,
-# FRONTEND_NOTICES, VENDORED_SDK, LICENCE_ARCHES (default "amd64 arm64").
+# version in .trivy-version). Every input file, the pin among them, is read
+# at its path in this checkout and no setting names another, so one commit
+# gives one answer.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 GO=${GO:-go}
-ALLOWLIST=${LICENCE_ALLOWLIST:-$ROOT/docs/licence-allowlist}
-PACKAGE_LOCK=${PACKAGE_LOCK:-$ROOT/frontend/package-lock.json}
-FRONTEND_NOTICES=${FRONTEND_NOTICES:-$ROOT/frontend/dist/THIRD-PARTY-NOTICES.md}
-VENDORED_SDK=${VENDORED_SDK:-$ROOT/frontend/src/lib/vendor/go-xkms-sdk}
-ARCHES=${LICENCE_ARCHES:-amd64 arm64}
+ALLOWLIST=$ROOT/docs/licence-allowlist
+PACKAGE_LOCK=$ROOT/frontend/package-lock.json
+FRONTEND_NOTICES=$ROOT/frontend/dist/THIRD-PARTY-NOTICES.md
+VITE_CONFIG=$ROOT/frontend/vite.config.ts
+TRIVY_VERSION_FILE=$ROOT/.trivy-version
+STYLESHEETS=$ROOT/frontend/node_modules/.cache/xkey-licence/stylesheets.txt
+ARCHES="amd64 arm64"
 VARIANTS="standard fips cli cli-fips"
 
 die() {
@@ -70,12 +77,19 @@ fi
 if [ -z "$TRIVY" ] || { [ ! -x "$TRIVY" ] && ! command -v "$TRIVY" >/dev/null 2>&1; }; then
 	die "trivy is required (make install-trivy)"
 fi
-pin=$(tr -d '[:space:]' <"$ROOT/.trivy-version") || die "cannot read $ROOT/.trivy-version"
-[ -n "$pin" ] || die "$ROOT/.trivy-version is empty"
+# scripts/install-trivy.sh's rule: the file holds exactly one
+# whitespace-delimited token (a split `0.74 .0` or a second line is refused,
+# not joined), and that token is a bare semver.
+[ -r "$TRIVY_VERSION_FILE" ] || die "cannot read $TRIVY_VERSION_FILE"
+pins=()
+read -r -d '' -a pins <"$TRIVY_VERSION_FILE" || true
+[ "${#pins[@]}" -eq 1 ] || die "$TRIVY_VERSION_FILE must hold one version, it holds ${#pins[@]} words"
+pin=${pins[0]}
+[[ $pin =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]] || die "$TRIVY_VERSION_FILE: '$pin' is not a bare semver"
 have=$("$TRIVY" --version 2>/dev/null) || die "$TRIVY --version failed"
 have=${have#*Version: }
 have=${have%%[[:space:]]*}
-[ "$have" = "$pin" ] || die "$TRIVY is trivy $have, .trivy-version pins $pin (make install-trivy)"
+[ "$have" = "$pin" ] || die "$TRIVY is trivy $have, $TRIVY_VERSION_FILE pins $pin (make install-trivy)"
 [ -r "$ALLOWLIST" ] || die "cannot read the allowlist $ALLOWLIST"
 [ -r "$PACKAGE_LOCK" ] || die "cannot read $PACKAGE_LOCK"
 [ -r "$FRONTEND_NOTICES" ] || die "cannot read $FRONTEND_NOTICES (make frontend-build writes it)"
@@ -125,6 +139,23 @@ while IFS=$'\t' read -r path ver rpath rver; do
 	printf '%s\x1f%s\x1f%s\x1f%s\n' "$path" "$ver" "${rpath:-}" "${rver:-}"
 done <"$WORK/list" >"$WORK/graph"
 [ "$n" -gt 0 ] || die "go list -m all named no module"
+
+# go list -m all resolves versions from go.mod files alone, and Trivy reads
+# each licence from the module's source in the cache, so fetch the source of
+# every listed module (a replaced one as its replacement; a local
+# replacement is already on disk) and fail when a download does: otherwise a
+# test-only module's licence would depend on what this machine's cache holds.
+fetch=()
+while IFS=$US read -r path ver rpath rver; do
+	if [ -n "$rpath" ]; then
+		[ -z "$rver" ] || fetch+=("$rpath@$rver")
+	else
+		fetch+=("$path@$ver")
+	fi
+done <"$WORK/graph"
+if [ "${#fetch[@]}" -gt 0 ]; then
+	(cd "$ROOT" && "$GO" mod download "${fetch[@]}") >&2 || die "go mod download failed"
+fi
 
 tags=${XKEY_RELEASE_TAGS//[[:space:]]/,}
 fmt='{{with .Module}}{{if not .Main}}{{.Path}}{{"\t"}}{{.Version}}{{with .Replace}}{{"\t"}}{{.Path}}{{"\t"}}{{.Version}}{{end}}{{end}}{{end}}'
@@ -209,6 +240,30 @@ while IFS= read -r line || [ -n "$line" ]; do
 done <"$FRONTEND_NOTICES"
 [ "${#BUNDLED[@]}" -gt 0 ] || die "$FRONTEND_NOTICES names no bundled package"
 
+# The packages the production stylesheet holds: every stylesheet the
+# production build read (app.css's `@import "tailwindcss"` and what that
+# imports in turn), as vite.config.ts records them in STYLESHEETS, one path
+# relative to frontend/ per line. The notices may omit such a package, as
+# they omit tailwindcss. A stylesheet under node_modules ships the package
+# installed there: its lockfile key, the path up to the package's name.
+[ -r "$STYLESHEETS" ] || die "cannot read $STYLESHEETS (make frontend-build writes it)"
+declare -A CSS_KEY=()
+n=0
+while IFS= read -r line || [ -n "$line" ]; do
+	[ -n "$line" ] || continue
+	n=$((n + 1))
+	case "$line" in node_modules/* | */node_modules/*) ;; *) continue ;; esac
+	rest=${line##*node_modules/}
+	case "$rest" in
+	@*/*/*) name=${rest#*/} && name="${rest%%/*}/${name%%/*}" ;;
+	@*) die "$STYLESHEETS: $line names no file in a package" ;;
+	*/*) name=${rest%%/*} ;;
+	*) die "$STYLESHEETS: $line names no file in a package" ;;
+	esac
+	CSS_KEY["${line%"$rest"}$name"]=1
+done <"$STYLESHEETS"
+[ "$n" -gt 0 ] || die "$STYLESHEETS names no stylesheet"
+
 # headerlicence FILE prints the licence the leading // comment of FILE
 # states: its SPDX-License-Identifier, else the licences it names (go-xkms's
 # header names AGPL-3.0 and a commercial licence), joined by OR when it says
@@ -234,8 +289,30 @@ headerlicence() {
 # @go-xkms/sdk/ssh-console to it), which no lockfile names: the release its
 # README names, and the licence its sources' headers state, which every
 # source (tests aside) must share.
+# The directory is the one the build bundles from: the @go-xkms/sdk aliases
+# of VITE_CONFIG, path.resolve'd from the config's
+# directory (the Makefile runs vite there). A config with no such alias, or
+# aliases into two directories, fails: the SDK row would go missing.
+VENDORED_SDK=
+{
+	[ -r "$VITE_CONFIG" ] || die "cannot read $VITE_CONFIG"
+	cfgdir=$(dirname "$VITE_CONFIG")
+	alias_re="^[[:space:]]*'@go-xkms/sdk[^']*':[[:space:]]*path[.]resolve[(]'([^']+)'[)]"
+	while IFS= read -r line || [ -n "$line" ]; do
+		[[ $line =~ $alias_re ]] || continue
+		dir=${BASH_REMATCH[1]%/*}
+		[ "$dir" != "${BASH_REMATCH[1]}" ] || dir=.
+		case "$dir" in /*) ;; *) dir="$cfgdir/${dir#./}" ;; esac
+		[ -z "$VENDORED_SDK" ] || [ "$VENDORED_SDK" = "$dir" ] ||
+			die "$VITE_CONFIG aliases @go-xkms/sdk into $VENDORED_SDK and $dir"
+		VENDORED_SDK=$dir
+	done <"$VITE_CONFIG"
+	[ -n "$VENDORED_SDK" ] || die "$VITE_CONFIG has no @go-xkms/sdk alias to read the vendored SDK from"
+}
+[ -d "$VENDORED_SDK" ] || die "the vendored SDK directory $VENDORED_SDK does not exist"
+[ -r "$VENDORED_SDK/README.md" ] || die "cannot read $VENDORED_SDK/README.md"
 sdk_row=
-if [ -d "$VENDORED_SDK" ]; then
+{
 	release='go-xkms (v[0-9]+[.][0-9]+[.][0-9]+([-+][0-9A-Za-z.-]*[0-9A-Za-z])?)'
 	sdk_ver=
 	while IFS= read -r line || [ -n "$line" ]; do
@@ -257,7 +334,7 @@ if [ -d "$VENDORED_SDK" ]; then
 	done
 	[ "$n" -gt 0 ] || die "$VENDORED_SDK holds no source"
 	sdk_row="vendored"$'\t'"@go-xkms/sdk"$'\t'"$sdk_ver"$'\t'"${sdk_lic:--}"$'\t'"standard,fips"$'\t'"-"$'\t'"$(status "$sdk_lic")"
-fi
+}
 
 {
 	for key in "${!MOD_LIC[@]}"; do
@@ -281,24 +358,54 @@ fi
 		printf 'go\t%s\t%s\t%s\t%s\t%s\n' "$key" "${lic:--}" "${used:-not-shipped}" - "$(status "$lic")"
 	done
 
-	# 4. The frontend's packages, from package-lock.json.
+	# 4. The frontend's packages, from package-lock.json. An entry's key is
+	# where it is installed; for an npm alias ("x": "npm:real@1") that is the
+	# alias, and the entry's name is the package the notices name. The row
+	# takes the name, and the stylesheet record is matched by the key.
 	jq -r '.packages // {} | to_entries[]
 		| select(.key | test("(^|/)node_modules/")) | select(.value.link != true)
-		| [(.key | sub(".*node_modules/"; "")), (.value.version // "-"),
+		| [(.value.name // (.key | sub(".*node_modules/"; ""))), (.value.version // "-"),
 		   (.value.license
 			| if type == "string" then .
 			  elif type == "object" then (.type // "")
 			  elif type == "array" then (map(if type == "string" then . else (.type // "") end) | join(","))
 			  else "" end),
-		   (if .value.dev == true then "dev" else "-" end)]
+		   (if .value.dev == true then "dev" else "-" end), .key]
 		| join("\u001f")' "$PACKAGE_LOCK" >"$WORK/npm" || die "cannot read $PACKAGE_LOCK"
-	while IFS=$US read -r name ver lic dev; do
+	while IFS=$US read -r name ver lic dev key; do
 		used=not-shipped
 		[ -z "${BUNDLED["$name"$'\t'"$ver"]:-}" ] || used=standard,fips
+		[ -z "${CSS_KEY[$key]:-}" ] || used=standard,fips
 		printf 'npm\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$ver" "${lic:--}" "$used" "$dev" "$(status "$lic")"
 	done <"$WORK/npm"
 	[ -z "$sdk_row" ] || printf '%s\n' "$sdk_row"
 } | LC_ALL=C sort -u >"$WORK/out"
+
+# Every package the notices name must have a row: a bundled name and version
+# the lockfile does not hold would otherwise go missing.
+declare -A NPM_ROW=()
+while IFS=$'\t' read -r eco name ver _; do
+	[ "$eco" != npm ] || NPM_ROW["$name"$'\t'"$ver"]=1
+done <"$WORK/out"
+missing=()
+for key in "${!BUNDLED[@]}"; do
+	[ -n "${NPM_ROW[$key]:-}" ] || missing+=("${key/$'\t'/ }")
+done
+if [ "${#missing[@]}" -gt 0 ]; then
+	die "$FRONTEND_NOTICES names bundled packages $PACKAGE_LOCK does not hold: $(printf '%s\n' "${missing[@]}" | LC_ALL=C sort | paste -sd, -)"
+fi
+# And every package installation the build's stylesheets were read from.
+declare -A NPM_KEY=()
+while IFS=$US read -r _ _ _ _ key; do
+	NPM_KEY[$key]=1
+done <"$WORK/npm"
+missing=()
+for key in "${!CSS_KEY[@]}"; do
+	[ -n "${NPM_KEY[$key]:-}" ] || missing+=("$key")
+done
+if [ "${#missing[@]}" -gt 0 ]; then
+	die "$STYLESHEETS names stylesheets of packages $PACKAGE_LOCK does not hold: $(printf '%s\n' "${missing[@]}" | LC_ALL=C sort | paste -sd, -)"
+fi
 
 cat "$WORK/out"
 allowed=0 offlist=0 unknown=0
