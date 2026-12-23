@@ -559,7 +559,7 @@ func TestSSHConnect_KnownHostsPolicyValues(t *testing.T) {
 		// Opening the store here would fail for want of a password.
 		withBarrierSSHStore(t)
 		refuseSSHClientRuns(t)
-		for _, policy := range []string{"sytem", "Barrier", ""} {
+		for _, policy := range []string{"unknown", "Barrier", ""} {
 			cmd := newSSHConnectCmd(t)
 			require.NoError(t, cmd.Flags().Set("known-hosts-policy", policy))
 			err := runSSHConnect(cmd, []string{"ops@host.example.com"})
