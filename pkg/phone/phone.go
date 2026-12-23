@@ -955,6 +955,7 @@ func (b *PhoneKeyBackend) SendRequest(ctx context.Context, req *pairingproto.Req
 	responseCiphertext, err := transport.SendAndReceive(ctx, ciphertext)
 	if err != nil {
 		b.log.Error("SendAndReceive failed", "error", err)
+		b.sessionLost(transport, err)
 		return nil, err
 	}
 	b.log.Debug("received response from phone", "ciphertext_len", len(responseCiphertext))
@@ -963,6 +964,7 @@ func (b *PhoneKeyBackend) SendRequest(ctx context.Context, req *pairingproto.Req
 	responsePlaintext, err := session.Decrypt(responseCiphertext)
 	if err != nil {
 		b.log.Error("failed to decrypt response", "error", err)
+		b.sessionLost(transport, err)
 		return nil, err
 	}
 	b.log.Debug("response decrypted", "plaintext_len", len(responsePlaintext))
@@ -980,6 +982,43 @@ func (b *PhoneKeyBackend) SendRequest(ctx context.Context, req *pairingproto.Req
 	)
 
 	return resp, nil
+}
+
+
+// sessionLost marks the Noise session unusable after a failed exchange or a
+// link that went down. The next operation then reconnects with the existing
+// pairing: the transport is disconnected so a BLE link reconnects and a
+// socket link redials, and Connect runs a fresh handshake.
+//
+// The failed request itself is never sent again. The pairing protocol has
+// no request identifier the phone deduplicates on, and a sign request that
+// reached the phone may already have been approved by the user and produced
+// a signature; resending it would ask for a second approval and produce a
+// second signature. The caller gets the error and decides.
+func (b *PhoneKeyBackend) sessionLost(transport pairingproto.Transport, cause error) {
+	if !b.connected.CompareAndSwap(true, false) {
+		return
+	}
+	b.log.Warn("phone session lost, the next request reconnects with the existing pairing", "error", cause)
+	if link, ok := transport.(interface{ Disconnect() error }); ok {
+		if err := link.Disconnect(); err != nil {
+			b.log.Warn("failed to disconnect the lost phone link", "error", err)
+		}
+	}
+}
+
+// transportUp reports whether the transport says its link is up. A
+// transport that cannot tell is taken as up.
+func (b *PhoneKeyBackend) transportUp() bool {
+	link, ok := b.currentTransport().(interface{ IsConnected() bool })
+	return !ok || link.IsConnected()
+}
+
+// currentTransport returns the transport under b.mu.
+func (b *PhoneKeyBackend) currentTransport() pairingproto.Transport {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.transport
 }
 
 // GenerateCredentialKey creates a new key pair on the phone.
@@ -1065,7 +1104,12 @@ func (b *PhoneKeyBackend) Sign(handle keybackend.KeyHandle, algorithm int, data 
 	ctx, cancel := context.WithTimeout(context.Background(), b.cfg.OperationTimeout)
 	defer cancel()
 
-	// Ensure connected
+	// Ensure connected. A session whose link is down (the phone restarted,
+	// the socket closed) is lost before anything is sent, so reconnecting
+	// here cannot repeat a request.
+	if b.connected.Load() && !b.transportUp() {
+		b.sessionLost(b.currentTransport(), ErrNotConnected)
+	}
 	if !b.connected.Load() {
 		b.log.Debug("Sign: not connected, attempting to connect")
 		if err := b.Connect(ctx); err != nil {
