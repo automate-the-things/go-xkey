@@ -30,8 +30,10 @@ active configuration is defaults plus environment, never a file-less
 exist is an error before the command runs.
 
 `xkey config init` writes a default file to the `--config` path or, without
-it, to the desktop app's path, `~/.config/xkey/xkey.yaml`, as does `xkey
-barrier init` when it saves cloud KMS or PKCS#11 settings. `xkey config show`
+it, to the desktop app's path, `~/.config/xkey/xkey.yaml`. `xkey barrier
+init`, when it saves cloud KMS or PKCS#11 settings, always writes to
+`~/.config/xkey/xkey.yaml` and ignores `--config` (`config.Save`,
+`pkg/config/save.go`). `xkey config show`
 prints the values the CLI loaded, in the CLI's order above; only its header
 names a path, the `--config` file or else `~/.config/xkey/xkey.yaml`, which
 need not be the file the values came from (`cmd/xkey/cmd/config.go`,
@@ -93,9 +95,14 @@ XKEY_TPM_PLATFORM_PCRS=0,2,4,7
 
 A variable has an effect only when some code reads its key: the variable for
 a key that the sections below name as read by no code (such as
-`XKEY_BACKEND_DEFAULT`, `XKEY_GUI_THEME` or `XKEY_TRUST_ROOTS`) is loaded and
-validated, and changes nothing. No code reads `policy.allowed_backends`
-either, so `XKEY_POLICY_ALLOWED_BACKENDS` is only validated.
+`XKEY_BACKEND_DEFAULT`, `XKEY_GUI_THEME` or `XKEY_TRUST_ROOTS`) is loaded,
+checked against any rule under [Validation Rules](#validation-rules), and
+changes nothing. Nothing enforces `policy.allowed_backends`
+either: `Validate()` has no rule for it and no code restricts backends by it;
+the desktop app only displays it. It is part of the sealed policy, though
+(`PolicyCanonicalJSON`, `pkg/config/policy.go`), so on a sealed install
+setting `XKEY_POLICY_ALLOWED_BACKENDS` to a value other than the sealed one
+makes the policy seal check fail.
 
 A value from the environment is validated exactly like one from the file.
 
@@ -140,7 +147,9 @@ backend:
     hash: ""
 ```
 
-Loaded and validated, but no code reads it: `backend.default` and `backend.tpm2.*`.
+Loaded, but no code reads it: `backend.default` and `backend.tpm2.*`.
+`Validate()` checks only that `backend.default` is one of `software`,
+`tpm2`, `pkcs11` or `phone`.
 The CLI's `--backend` flag is a separate setting, not this key.
 
 ### backends
@@ -155,6 +164,11 @@ backends:
       # tpm2: {device, simulator}, pkcs11: {library_path, slot_id}, seal_strategy
   remote: []                # id, name, address, protocol, tls_enabled, spki_pin, auto_connect
 ```
+
+Of `remote[]`, the desktop app uses only `id`, `name`, `address` and
+`protocol`. `local[].seal_strategy` and `remote[].tls_enabled`, `spki_pin`
+and `auto_connect` are loaded, but no code reads them: setting them does not
+turn on TLS, pin a key or connect on start.
 
 ### fido2
 
@@ -176,7 +190,7 @@ fido2:
 `device_name` and `attestation`, and `xkey extension serve` reads
 `attestation`, from the desktop app's file (see [File Locations](#file-locations)).
 
-Loaded and validated, but no code reads it: `rpid_hash`, `always_uv`, `resident_key`,
+Loaded, but no code reads it: `rpid_hash`, `always_uv`, `resident_key`,
 `conformance_mode` and `extensions`.
 
 ### piv
@@ -202,7 +216,7 @@ oath:
   period: 0                 # TOTP period in seconds
 ```
 
-Loaded and validated, but no code reads it: every `oath.*` key.
+Loaded, but no code reads it: every `oath.*` key.
 
 ### phone
 
@@ -234,7 +248,7 @@ reach the published list; otherwise the list is fetched from
 URL or a stale list refuses the chain, and there is no setting that skips the
 check. `attestation_status_url` must be an absolute `http` or `https` URL.
 
-Loaded and validated, but no code reads it: `phone.backend`, `phone.server_address`,
+Loaded, but no code reads it: `phone.backend`, `phone.server_address`,
 `phone.server_protocol`, `phone.server_tls_enabled`, `phone.device_filter` and
 `phone.attestation_policy`.
 
@@ -259,7 +273,7 @@ xkmsd:
   server_name: ""           # Names the server on a transport without TLS (Unix socket)
 ```
 
-Loaded and validated, but no code reads it: `xkmsd.protocol`, `xkmsd.tls_enabled`,
+Loaded, but no code reads it: `xkmsd.protocol`, `xkmsd.tls_enabled`,
 `xkmsd.tls_skip_verify`, `xkmsd.tls_cert_file` and `xkmsd.tls_key_file`. The
 phone bridge looks up `xkmsd.protocol`, `xkmsd.tls_cert_file` and
 `xkmsd.tls_key_file` in the CLI's global viper (`cmd/xkey/cmd/dial_xkmsd.go:88`),
@@ -310,7 +324,7 @@ sealing PCR set, which the go-xkms SDK reads from the same key
 go-xkms default. `Validate()` refuses a resettable PCR (16 or 23), an index
 outside 0-23, a duplicate, and an explicit empty list.
 
-Loaded and validated, but no code reads it: `tpm.srk_handle` and `tpm.ek_handle`.
+Loaded, but no code reads it: `tpm.srk_handle` and `tpm.ek_handle`.
 
 ### password_protection
 
@@ -320,7 +334,7 @@ password_protection:
   mode: ""
 ```
 
-Loaded and validated, but no code reads it: every `password_protection.*` key.
+Loaded, but no code reads it: every `password_protection.*` key.
 
 ### trust
 
@@ -330,7 +344,7 @@ trust:
   system_trust: false       # Include system trust store
 ```
 
-Loaded and validated, but no code reads it: `trust.roots` and `trust.system_trust`.
+Loaded, but no code reads it: `trust.roots` and `trust.system_trust`.
 
 ### attestation
 
@@ -341,7 +355,7 @@ attestation:
   ca_key: ""                # CA private key path
 ```
 
-Loaded and validated, but no code reads it: every `attestation.*` key.
+Loaded, but no code reads it: every `attestation.*` key.
 
 ### log
 
@@ -381,11 +395,13 @@ gui:
     backend: ""
 ```
 
-Loaded and validated, but no code reads it: every `gui.*` key in this file, beyond the
-range checks under [Validation Rules](#validation-rules). The desktop app keeps
+Loaded, but no code reads it: every `gui.*` key in this file. `Validate()`
+range-checks `clipboard_timeout`, `window_width` and `window_height` (see
+[Validation Rules](#validation-rules)). The desktop app keeps
 its settings in `gui.json` in its config directory, `~/.config/xkey/` on Linux
 (`pkg/gui/config.go:283`).
 
+### state
 
 ```yaml
 state:
@@ -404,7 +420,8 @@ registry (`cmd/xkey/cmd/barrier_auto_unseal.go:50`) and the SSH store
 with the file engine whatever the key says (`barrier.go:240`, `fido2.go:1684`,
 `auth.go:1142`, `oidc_token_store.go:352`).
 
-Loaded and validated, but no code reads it: `state.storage_type` and `state.mode`.
+Loaded, but no code reads it: `state.storage_type` and `state.mode`.
+`Validate()` checks only that `state.mode` is `personal` or `enterprise`.
 `state.setup_complete` and `state.barrier_initialized` are only written, by the
 desktop app's setup wizard (`pkg/gui/services/setup_wizard_service.go:1571`);
 no code reads them back.

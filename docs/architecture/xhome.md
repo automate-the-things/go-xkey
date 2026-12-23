@@ -20,17 +20,20 @@ If none of the strategies succeed, `Resolve()` returns `ErrHomeNotResolved`.
 
 ## Directory Layout
 
-Once a root is resolved, `Home` exposes well-known paths beneath it:
+Once a root is resolved, the CLI keeps its files in these places beneath it:
 
 ```
 <root>/
-  config.yaml     # ConfigPath()   - application configuration
+  config.yaml      # ConfigPath()   - application configuration
   xkey.luks        # LUKSPath()     - LUKS2 encrypted container
+  devices.yaml     # paired device configs (getDevicesConfigPath, cmd/xkey/cmd/device.go)
   data/            # DataDir()      - barrier-encrypted data
-  trust/           # TrustDir()     - public CA certificates
-  ca/              # CADir()        - local User CA
-  devices/         # DevicesDir()   - paired device configs
+    trust/         # public CA certificates (`xkey trust`, the same <data>/trust the GUI opens)
 ```
+
+`Home` also has `TrustDir()`, `CADir()` and `DevicesDir()` (`<root>/trust`,
+`<root>/ca`, `<root>/devices`, below), but no code outside `pkg/xhome` calls
+them, so none of those directories is used.
 
 ## API Reference
 
@@ -164,8 +167,9 @@ empty data directory). Feature groups obtain `<dataDir>/<feature>` from
 | `oath`, the OIDC token and AWS session stores | the secret-store backend opened over `<dataDir>` (`resolveSecretStoreBackend`) | creating |
 
 Because they share the chain, all of these groups honour `XKEY_HOME`, the
-portable `.xkey-home` marker, and `XKEY_DATA_DIR` identically. The config file has no
-`data_dir` key: only `--data-dir` and `XKEY_DATA_DIR` move the data directory.
+portable `.xkey-home` marker, and `XKEY_DATA_DIR` identically. No config key moves
+the data directory: the config file has no `data_dir` key, and only
+`--data-dir`, `XKEY_DATA_DIR`, `XKEY_HOME` and the `.xkey-home` marker do.
 A test in the CLI package (`TestNoAdHocDataDirLiterals`, `cmd/xkey/cmd/datadir_adoption_test.go:724`) fails the build
 if any command source outside `datadir.go` spells the data directory by
 hand.
@@ -186,8 +190,9 @@ For portable or USB deployments, place an empty `.xkey-home` file next to the xk
   xkey              # binary
   .xkey-home        # marker file (can be empty)
   config.yaml
+  devices.yaml
   data/
-  trust/
+    trust/
 ```
 
 When the binary detects this marker in its own directory, it uses that directory as the xKey home without requiring environment variables or a user home directory.
