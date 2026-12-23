@@ -1,6 +1,6 @@
 # Phone Backend — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `phone` · Module: `go-xkey` · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `phone` · Module: `go-xkey` · Last verified: 2026-12-23
 
 For the Noise session, JSON-RPC protocol, and `device` CLI verbs, see
 [phone-hsm/engineering.md](../phone-hsm/engineering.md). This document covers
@@ -29,6 +29,7 @@ type PhoneKeyBackendConfig struct {
 	DeviceName                 string
 	RequireLiveAttestation     bool
 	LiveAttest                 pairingproto.LiveAttestFunc
+	VerifyUser                 pairingproto.VerifyUserFunc
 }
 
 func DefaultPhoneKeyBackendConfig() *PhoneKeyBackendConfig
@@ -38,14 +39,15 @@ func NewPhoneKeyBackendWithTransport(cfg *PhoneKeyBackendConfig, transport pairi
 type PhoneKeyBackend struct{ … } // implements keybackend.FIDO2KeyBackend
 ```
 
-`PhoneKeyBackend` methods: `Type`, `Capabilities`, `Connect`,
+`PhoneKeyBackend` methods: `Type`, `HandlesUserVerificationFor`,
+`HandlesUserPresenceFor`, `Capabilities`, `Connect`, `VerifyUser`,
 `EnableBidirectional`, `SendRequest`, `GenerateCredentialKey`, `Sign`,
 `LoadKey`, `DeleteKey`, `ExportPrivateKey`/`ImportPrivateKey` (both return
 `ErrExportNotSupported`/`ErrImportNotSupported` — private keys never leave
 the phone), `Close`, `IsConnected`, `ConnectedAddress`,
 `LocalStaticPublicKey`, `RemoteStaticPublicKey`, `GetDeviceInfo`, `Ping`,
 `SendPairingConfirm`, `ListFido2Credentials`, `SignFido2Assertion`,
-`Notifier` (`pkg/phone/phone.go:435-1603`).
+`Notifier` (`pkg/phone/phone.go:460-1715`).
 
 ### Transports
 
@@ -67,7 +69,7 @@ type BLECapableTransport interface {
 | `BLETransport` | `ble_transport.go` | `ble` | BLE central (this host initiates) |
 | `BLEPeripheral` | `ble_peripheral.go` | `ble` | BLE peripheral/GATT server (this host accepts) |
 | `pairingproto.USBTransport` | `go-xkms/pkg/pairingproto/usb_transport.go` | `usb` | USB Accessory Mode client |
-| `TCPPairingServer` | `tcp_server.go` | (none) | TCP relay responder, default `:8444` |
+| `TCPPairingServer` | `tcp_server.go` | (none) | TCP relay responder, default `127.0.0.1:8444` (`DefaultTCPListenAddr`); refused unless `TCPEnabled` is set ([architecture.md](architecture.md#tcp-is-off-by-default)) |
 
 Without the `ble`/`usb` tag, `BLETransport`/`BLEPeripheral`/`USBTransport`
 still exist with the identical exported surface (constructors, config
@@ -95,7 +97,7 @@ type InvalidDeviceFingerprintError struct {
 `""` decodes to `(nil, nil)` — "no fingerprint policy configured" — and is
 the only input that does. Every other invalid input returns
 `*InvalidDeviceFingerprintError`, never `(nil, nil)`
-(`fingerprint.go:168-196`).
+(`fingerprint.go:168-196`; the error type at `:47-63`).
 
 ### Errors — `pkg/phone/errors.go`
 
@@ -104,7 +106,7 @@ from `go-xkms/pkg/trust/bootstrap`) so `errors.Is` matches across packages
 (`ErrNotConnected`, `ErrConnectionFailed`, `ErrDeviceNotFound`,
 `ErrPairingFailed`, `ErrNoiseHandshakeFailed`, `ErrBackendClosed`,
 `ErrUnsupportedAlgorithm`, `ErrExportNotSupported`, `ErrImportNotSupported`,
-and ~50 more — see `errors.go:46-116` for the full list). The USB transport's
+and ~65 more — see `errors.go:54-125` for the full list). The USB transport's
 `pairingproto.ErrUSBUnavailable` (built without `-tags usb`) lives with the
 transport. Phone-only sentinels:
 
@@ -115,11 +117,11 @@ transport. Phone-only sentinels:
 | `ErrAdapterDisabled` | Bluetooth adapter disabled |
 | `ErrServiceNotFound` / `ErrCharacteristicNotFound` | The xKey BLE GATT service/characteristic was not found — see [../ble/](../ble/architecture.md) |
 | `ErrDBusStaleObject` | BlueZ D-Bus stale object; caller should re-scan |
-| `ErrShutdownIncomplete` | `Close`/`Stop` could not confirm every reader finished; the component IS shut down, but a caller that supplied a *borrowed* static key must not destroy it on this error — see the doc comment at `errors.go:142-160` |
+| `ErrShutdownIncomplete` | `Close`/`Stop` could not confirm every reader finished; the component IS shut down, but a caller that supplied a *borrowed* static key must not destroy it on this error — see the doc comment at `errors.go:151-169` |
 | `ErrLiveAttestationUnavailable` | `RequireLiveAttestation` set with no `LiveAttest` verifier configured — a refusal, not a skip (`errors.go:35-44`) |
 
 Typed wrappers `MessageError`, `SentinelCauseError`, `WrappedError`
-(`errors.go:163-207`) replace inline `fmt.Errorf` construction throughout
+(`errors.go:174-216`) replace inline `fmt.Errorf` construction throughout
 the package.
 
 ## Invariants
@@ -129,23 +131,23 @@ the package.
   must not keep using the pointer afterward — `newPhoneKeyBackend` and
   `NewTCPPairingServer` both consume it out of the config on success rather
   than leaving a second owner for the same protected pages
-  (`phone.go:344-362`, `tcp_server.go:194-201`).
+  (`phone.go:339-345`, `:386`, `tcp_server.go:280`).
 - **`Close`/`Stop` is idempotent and latched**, not "first caller wins."
   `sync.Once` ensures every caller — concurrent or repeated — observes the
   same outcome, including `ErrShutdownIncomplete`
-  (`phone.go:1148-1165`, `tcp_server.go:262-272`).
+  (`phone.go:259-261`, `:1275`, `tcp_server.go:342-352`).
 - **A borrowed key is retained, never destroyed, on `ErrShutdownIncomplete`.**
   The error means "a reader might still be using those pages," and it is
   reported precisely so the key's actual owner — not this package — decides
-  whether to free them (`phone.go:1135-1165`, `errors.go:142-160`).
+  whether to free them (`phone.go:1260-1376`, `errors.go:151-169`).
 - **`directMu` serializes the whole encrypt→send→receive→decrypt sequence**
   on the direct (non-router) send path, because a Noise `CipherState`
   advances a monotonic nonce per message and is not concurrency-safe
-  (`phone.go:199-211`).
+  (`phone.go:224-236`, `:921-922`).
 - **`RequireLiveAttestation` fails closed on a missing verifier.** Treating
   a nil `LiveAttest` as "no policy configured" would make the control
   vanish on exactly the caller mistake it exists to catch
-  (`phone.go:138-149`).
+  (`phone.go:155-166`, `:734-737`).
 
 ## Configuration
 
@@ -153,13 +155,14 @@ the package.
 
 | Source | Key | Meaning |
 |---|---|---|
-| flag | `--phone-device` | Device name or address; falls back to the config's default device, then the first paired device (`fido2_device.go:38-71`) |
+| flag | `--phone-device` | Device name or address; falls back to the config's default device, then the first paired device (`fido2_device.go:40-73`); bound to `fido2.phone_device` |
 | `devices.yaml` | shared with the CLI's `device` group | Paired-device records: name, address, static keys, stored fingerprint, attestation policy |
 
 ### Bidirectional xkmsd bridge (`xkey fido2 --backend phone` only)
 
 No CLI flags — config file / environment only, read via viper
-(`cmd/xkey/cmd/fido2_phone_bridge.go:91-104`):
+(`loadXKMSdBridgeConfig`, `cmd/xkey/cmd/dial_xkmsd.go:87-103`; defaults at
+`:36-41`):
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -181,19 +184,19 @@ Wails-bound; see [api.md](api.md)):
 
 | Group | Methods |
 |---|---|
-| Setup | `SetContext`, `SetEventEmitter`, `SetStatusChangeFunc`, `SetTrustStore`, `SetBarrierService` |
+| Setup | `SetPolicy`, `SetEnterpriseSealed`, `SetContext`, `SetEventEmitter`, `SetStatusChangeFunc`, `SetTrustStore`, `SetBarrierService` |
 | Discovery / inventory | `ListDevices`, `GetDeviceStatus`, `Scan` |
 | Pairing | `Pair`, `Unpair`, `SetDeviceAsBackend`, `GetBackendDevices` |
 | Connection | `Connect`, `Disconnect`, `IsConnected`, `ConnectedDeviceName`, `RetainedKeyCount` |
-| Attestation | `AttestDevice`, `SetAttestationPolicy`, `ClearAttestationPolicy`, `GetAttestationPolicy` |
+| Attestation | `AttestDevice`, `SetAttestationPolicy`, `ClearAttestationPolicy`, `GetAttestationPolicy`, `ResolvedApplicationPolicy` |
 
-(line numbers: `phone_service.go:334-2153`, exact per-method lines listed in
+(line numbers: `phone_service.go:392-2331`, exact per-method lines listed in
 [api.md](api.md)).
 
 ### The local Noise private key is barrier-sealed, not written in plaintext by default policy
 
 `resolveNoiseKeyBarrier`/`sealOrWarnLocalNoiseKey`
-(`phone_service.go:387-461`) mirror the CLI's `device_barrier_shared.go`
+(`phone_service.go:506-549`) mirror the CLI's `device_barrier_shared.go`
 behavior documented in phone-hsm's engineering.md (#42 owner ruling): if a barrier is
 initialized on this host but not currently open, `Pair`/`Connect` refuse
 with `ErrPhoneBarrierRequired` rather than falling back to plaintext. A host
@@ -204,7 +207,7 @@ a logged warning, the same legacy-compat behavior the CLI path uses.
 
 `GetDeviceStatus(name)` returns `ErrPhoneDeviceNotFound` for an empty name
 and `ErrPhoneNotConnected` for every non-empty name today — it does not
-look up per-device live status yet (`phone_service.go:494-499`). Documented
+look up per-device live status yet (`phone_service.go:587-592`). Documented
 here rather than assumed, per this folder's citation requirement.
 
 ## Tests
@@ -217,11 +220,15 @@ Representative files (not exhaustive): `phone_happy_path_test.go`,
 `ble_transport_seams_test.go`, `ble_peripheral_shutdown_test.go`,
 `ble_peripheral_acceptconnection_test.go`,
 `ble_peripheral_advertising_test.go`, `ble_peripheral_handlewrite_test.go`,
-`usb_transport_test.go`, `usb_framing_test.go`, `usb_transport_stub_test.go`,
-`tcp_server_test.go`, `tcp_e2e_test.go`, `errors_test.go` (all under
-`pkg/phone/`), plus `phone_service_test.go`,
+`ble_peripheral_live_attest_test.go`, `live_attestation_test.go`,
+`phone_verify_user_test.go`, `tcp_server_test.go`, `tcp_server_optin_test.go`,
+`tcp_server_live_attest_test.go`, `tcp_e2e_test.go`, `errors_test.go` (all under
+`pkg/phone/`); the USB transport's `usb_transport_test.go`,
+`usb_framing_test.go` and `usb_transport_stub_test.go` are in
+`go-xkms/pkg/pairingproto`; plus `phone_service_test.go`,
 `phone_service_coverage_test.go`, `phone_service_drain_test.go`,
 `phone_service_teardown_test.go`, `phone_pair_attestation_test.go`,
+`phone_pair_naming_test.go`,
 `phone_liveness_test.go`, `phone_record_roundtrip_test.go`,
 `phone_barrier_test_helper_test.go`,
 `phone_storage_trust_coverage_test.go` (under `pkg/gui/services/`).

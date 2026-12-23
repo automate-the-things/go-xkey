@@ -1,4 +1,5 @@
 # Releases
+> **Status: REFERENCE** · Last verified: 2026-12-23
 
 ## Release on push
 
@@ -16,8 +17,9 @@ The workflow creates each tag through the REST API (an annotated tag, then
 its `refs/tags` ref). That tag push starts `.github/workflows/release.yml`,
 which builds the binaries and publishes the release. If no release run for
 the tag is listed within a minute, the workflow dispatches `release.yml` from
-`main` with the tag as its input. A tag left without a release and without a
-release run in flight is dispatched again by the next run.
+`main` with the tag as its input. If the highest `v*` tag has no release and
+no release run in flight, the next run dispatches `release.yml` for it again.
+With no `v*` tag at all the run fails: the first release is cut by hand.
 
 ### The release App
 

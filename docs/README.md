@@ -1,6 +1,6 @@
 # xKey documentation
 
-> **Status: REFERENCE** · Last verified: 2026-12-22
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Index of the documentation in this repository: one folder per [SPEC.md](SPEC.md) feature, then the cross-cutting folders.
 
 [SPEC.md](SPEC.md) lists every feature, its requirements and its status. Each
@@ -60,7 +60,8 @@ any other path is in this one.
 | browser-mode | [roadmap/web.md](roadmap/web.md) | Future: the GUI as a browser web app |
 
 `ca`, `xkey-sdk-only`, `xkey-ci-coverage` and `authz-xkey-uid0` have no
-folder yet; their SPEC rows hold their detail.
+folder yet; their SPEC rows hold their detail. `docs-match-main` is this
+index's own row: the documentation describes what `main` does today.
 
 ## Cross-cutting
 
@@ -69,8 +70,9 @@ folder yet; their SPEC rows hold their detail.
 | [architecture/](architecture/) | How the app is put together: backend selection, stores, setup and unlock |
 | [configuration/](configuration/) | `xkey.yaml`, enterprise mode and enterprise setup |
 | [testing/](testing/) | Test suites that need a phone or a live xkmsd |
-| [usage/](usage/) | Task guides and the [CLI reference](usage/cli/) |
+| [usage/](usage/) | The [quick start](usage/quickstart.md), task guides and the [CLI reference](usage/cli/) |
 | [roadmap/](roadmap/) | Designs for the future SPEC features |
+| [release.md](release.md) | The `-alpha` release on every green push to `main`, the release App, the binaries |
 
 ## Tools
 
