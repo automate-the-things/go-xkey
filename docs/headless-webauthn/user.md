@@ -1,6 +1,6 @@
 # Headless WebAuthn — User Guide
 
-> **Status: NORMATIVE** · Feature: `headless-webauthn` · Module: `go-xkey` · Last verified: 2026-09-06
+> **Status: NORMATIVE** · Feature: `headless-webauthn` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## What this is for
 
@@ -49,8 +49,8 @@ printf '%s' "$CTAP_PIN" | xkey auth register --pin-stdin \
     --spki-pin "$SPKI_PIN" --email agent-build@example.com
 ```
 
-`XKEY_PIN` works too, and `--pin` exists for local development only — anyone on
-the machine can read it out of `ps`.
+`XKEY_PIN` works too. There is no `--pin` flag: a PIN on the command line can be
+read out of `ps` by anyone on the machine.
 
 If you leave the PIN out, the command tells you so by name rather than reporting
 a CTAP error. If you get it wrong, it tells you how many attempts remain. **Do
@@ -64,7 +64,7 @@ A key with no PIN configured needs none of this and works as before.
 ```
 printf '%s' "$CTAP_PIN" | xkey auth login --pin-stdin \
     --server https://kms.example.com:8443 --email agent-build@example.com
-xkey auth status -o json
+xkey auth status
 ```
 
 Drop the `--pin-stdin` pipe if your authenticator has no PIN.
@@ -120,7 +120,7 @@ copied off the machine.
 | What you see | What it means | What to do |
 |---|---|---|
 | SPKI pin mismatch | the server did not verify | **stop.** Confirm the pin out of band |
-| "authenticator not found" | no `xkey fido2` daemon running | start it first |
+| "no FIDO2 authenticator available" | no security key attached and no `xkey fido2` daemon running | start it first |
 | enrolment created an account nobody asked for | the login key defaulted to the OS user, which the server looked up as an email and missed | pass `--email`; there is no default and no `--username` flag |
 | a bare 401 with no detail | intentional — the server does not say why | read the client's error, then the server log |
 | routes return 404 | the server has no token issuer configured | server-side |

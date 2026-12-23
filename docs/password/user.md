@@ -1,6 +1,6 @@
 # Static Passwords — User Guide
 
-> **Status: NORMATIVE** · Feature: `password` · Module: `go-xkey` · Last verified: 2026-10-01
+> **Status: NORMATIVE** · Feature: `password` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## Store a password
 
@@ -65,8 +65,8 @@ see a barrier-encrypted store) or the on-disk store directory did.
 
 ## Session-based access (requires an `xkmsd` server)
 
-These three verbs manage a password session on a remote `xkmsd` server, not
-the local store's location:
+These verbs manage your personal vault and its password session on a remote
+`xkmsd` server, not the local store's location:
 
 ```bash
 # First time: create your personal vault (prints a one-time recovery code)
@@ -74,6 +74,8 @@ XKEY_VAULT_PASSPHRASE=... xkey password vault enroll --xkmsd-url https://xkms.ex
 
 # Unlock your personal entries with your own passphrase until you lock
 XKEY_VAULT_PASSPHRASE=... xkey password unlock --xkmsd-url https://xkms.example.com
+# ...or with a passkey on your FIDO2 security key (enrolled with vault enroll --passkey)
+XKEY_PIN=... xkey password unlock --passkey --xkmsd-url https://xkms.example.com
 xkey password lock --xkmsd-url https://xkms.example.com
 
 # See the session's access mode and lock state
