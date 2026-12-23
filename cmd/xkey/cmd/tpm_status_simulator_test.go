@@ -51,8 +51,10 @@ func TestRunTPMStatus_Simulator_JSON(t *testing.T) {
 	if err := json.Unmarshal(buf.Bytes(), &status); err != nil {
 		t.Fatalf("json.Unmarshal(%q) error = %v", buf.String(), err)
 	}
-	if status.Type != "Simulator" {
-		t.Errorf("status.Type = %q, want %q", status.Type, "Simulator")
+	// No xkey flag or setting selects the simulator, so xkey reports every
+	// TPM it opens as a hardware TPM.
+	if status.Type != "Hardware" {
+		t.Errorf("status.Type = %q, want %q", status.Type, "Hardware")
 	}
 	if status.Provisioned {
 		t.Error("status.Provisioned = true on a fresh simulator, want false")

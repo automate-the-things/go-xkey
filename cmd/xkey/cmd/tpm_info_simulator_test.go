@@ -52,8 +52,10 @@ func TestRunTPMInfo_Simulator_JSON(t *testing.T) {
 	if err := json.Unmarshal(buf.Bytes(), &info); err != nil {
 		t.Fatalf("json.Unmarshal(%q) error = %v", buf.String(), err)
 	}
-	if info.Type != "Simulator" {
-		t.Errorf("info.Type = %q, want %q", info.Type, "Simulator")
+	// No xkey flag or setting selects the simulator, so xkey reports every
+	// TPM it opens as a hardware TPM.
+	if info.Type != "Hardware" {
+		t.Errorf("info.Type = %q, want %q", info.Type, "Hardware")
 	}
 	// A freshly opened simulator has no EK/SRK/IAK/IDevID persisted yet.
 	if info.Provisioned {
@@ -82,8 +84,8 @@ func TestRunTPMInfo_Simulator_Text(t *testing.T) {
 	if !strings.Contains(out, "TPM Information") {
 		t.Errorf("output = %q, want a %q heading", out, "TPM Information")
 	}
-	if wantType := fmt.Sprintf("  Type:             %s\n", "Simulator"); !strings.Contains(out, wantType) {
-		t.Errorf("output = %q, want the simulator type line %q", out, wantType)
+	if wantType := fmt.Sprintf("  Type:             %s\n", "Hardware"); !strings.Contains(out, wantType) {
+		t.Errorf("output = %q, want the type line %q", out, wantType)
 	}
 	if wantProvisioned := fmt.Sprintf("  Provisioned:      %t\n", false); !strings.Contains(out, wantProvisioned) {
 		t.Errorf("output = %q, want Provisioned: false on a fresh simulator", out)

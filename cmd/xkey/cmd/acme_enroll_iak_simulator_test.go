@@ -35,11 +35,13 @@ func guiTPMConfig() *xkms.TPMConfig {
 	return &cfg
 }
 
-// cliEnrollTPMConfig is the configuration `xkey acme enroll` opens the TPM with.
+// cliEnrollTPMConfig is the configuration `xkey acme enroll` opens the TPM
+// with, over the in-memory simulator these tests open it with directly.
 func cliEnrollTPMConfig(t *testing.T) *xkms.TPMConfig {
 	t.Helper()
 	cfg, err := acmeEnrollTPMConfig("")
 	require.NoError(t, err)
+	cfg.UseSimulator = true
 	return cfg
 }
 

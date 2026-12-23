@@ -26,6 +26,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/sdk/go/localtpm"
 )
 
 // isolateTPM2Barrier isolates the barrier flags and data directory and
@@ -89,6 +91,9 @@ func TestOpenBarrierBackend_TPM2WithoutDeviceIsTPMUnavailable(t *testing.T) {
 	dir := isolateTPM2Barrier(t)
 	plantTPM2RootKey(t, dir)
 
+	// This barrier opens the missing device itself, not the simulator; the
+	// cleanup of useTPMSimulator restores the openers.
+	openLocalTPMDevice, openLocalTPMHost = localtpm.OpenDevice, localtpm.OpenHost
 	missing := filepath.Join(t.TempDir(), "tpmrm0")
 	backend, err := openBarrierBackend("", dir, missing)
 	require.ErrorIs(t, err, ErrBarrierStoreTPMUnavailable)

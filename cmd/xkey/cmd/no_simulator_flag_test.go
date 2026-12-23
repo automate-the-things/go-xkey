@@ -38,7 +38,9 @@ func TestNoCommandHasASimulatorFlag(t *testing.T) {
 				t.Errorf("%q has the flag --%s: no xkey flag may select the TPM simulator", c.CommandPath(), f.Name)
 			}
 		}
-		c.LocalFlags().VisitAll(check)
+		// Flags, not LocalFlags: LocalFlags merges the parents' persistent
+		// flags into the command, which changes it for later tests.
+		c.Flags().VisitAll(check)
 		c.PersistentFlags().VisitAll(check)
 		for _, sub := range c.Commands() {
 			walk(sub)
