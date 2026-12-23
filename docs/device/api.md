@@ -17,7 +17,7 @@ Every verb under `xkey device` is a cobra command in
   `Scan`, `Pair`, `Unpair`, `Connect`, `Disconnect`, `AttestDevice`,
   `SetAttestationPolicy`, `ClearAttestationPolicy`,
   `GetAttestationPolicy`), over the same `devices.yaml` records the CLI
-  uses. Its methods are documented in [ble/api.md](../ble/api.md).
+  uses. Its methods are documented in [phone/api.md](../phone/api.md).
 - `pkg/gui/services`'s `AgentService` covers only the master side of the
   agent feature. No GUI service runs the client-side `device enroll` CSR
   flow.
@@ -66,4 +66,4 @@ that omits it. The one-shot `local.attestDevice` exchange
 `math.MaxUint64`, which a router's counter never reaches, and refuses a
 response whose `id` or `generation` differs with a `ResponseMismatchError`
 wrapped in `ErrDeviceAttestFailed`. See
-[phone-hsm/engineering.md](../phone-hsm/engineering.md#request-generation-matching-128).
+[phone-hsm/engineering.md](../phone-hsm/engineering.md#request-generation-matching).
