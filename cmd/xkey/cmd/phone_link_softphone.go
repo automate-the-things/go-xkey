@@ -1,0 +1,170 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+//go:build ble && softphone
+
+// The software-phone build: a test binary that reaches a software phone on
+// loopback TCP instead of a real phone over Bluetooth. It replaces the link
+// and nothing else -- the Noise identity checks, the stored fingerprint, the
+// live attestation and the signer policy run exactly as in a release build.
+// No release, development or CLI build tag set holds `softphone`
+// (phone_link_test.go reads them and fails if one does).
+
+package cmd
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"os"
+
+	"github.com/automate-the-things/go-xkey/pkg/pairing"
+	"github.com/automate-the-things/go-xkey/pkg/phone"
+)
+
+const (
+	// softphoneAddrEnv names the software phone's loopback host:port. It is
+	// read only in this file, so only a `softphone` build can be pointed at
+	// a software phone.
+	softphoneAddrEnv = "XKEY_SOFTPHONE_ADDR"
+
+	// softphoneBanner is printed to stderr every time the link is opened.
+	softphoneBanner = "SOFTWARE PHONE BUILD: not for use with a real phone"
+
+	// softphoneName is the name discovery reports for the software phone.
+	softphoneName = "xkey-softphone"
+)
+
+// ErrSoftphoneAddress is returned when XKEY_SOFTPHONE_ADDR is empty, is not
+// a host:port, or names anything but a literal loopback IP address.
+var ErrSoftphoneAddress = errors.New("software phone: " + softphoneAddrEnv + " must be a loopback IP host:port")
+
+// softphoneBannerOut is where the banner goes; a variable for tests only.
+var softphoneBannerOut io.Writer = os.Stderr
+
+// softphoneAddress reads and checks the software phone's address. Only a
+// literal loopback IP is accepted: a host name is refused rather than
+// resolved, so nothing the resolver says can move the link off this machine.
+func softphoneAddress() (string, error) {
+	addr := os.Getenv(softphoneAddrEnv)
+	if addr == "" {
+		return "", fmt.Errorf("%w: it is not set", ErrSoftphoneAddress)
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || port == "" {
+		return "", fmt.Errorf("%w: %q", ErrSoftphoneAddress, addr)
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		return "", fmt.Errorf("%w: %q is not a loopback address", ErrSoftphoneAddress, addr)
+	}
+	return addr, nil
+}
+
+// newSoftphoneTCP opens the desktop end of the TCP link, after printing the
+// banner, to the checked address.
+func newSoftphoneTCP(cfg *pairing.TCPTransportConfig) (*pairing.TCPTransport, error) {
+	addr, err := softphoneAddress()
+	if err != nil {
+		return nil, err
+	}
+	_, _ = fmt.Fprintln(softphoneBannerOut, softphoneBanner)
+	cfg.Address = addr
+	cfg.TCPEnabled = true
+	return pairing.NewTCPTransport(cfg)
+}
+
+// softphoneTransport gives the TCP link the shape pairing and device sessions
+// use: discovery reports the one software phone, and Connect dials it.
+type softphoneTransport struct {
+	*pairing.TCPTransport
+	address string
+	logger  *slog.Logger
+}
+
+var _ pairingTransport = (*softphoneTransport)(nil)
+
+func (t *softphoneTransport) Scan(context.Context) ([]phone.ScanResult, error) {
+	return []phone.ScanResult{{Address: t.address, LocalName: softphoneName}}, nil
+}
+
+func (t *softphoneTransport) ScanAll(ctx context.Context) ([]phone.ScanResult, error) {
+	return t.Scan(ctx)
+}
+
+// Connect dials the software phone at XKEY_SOFTPHONE_ADDR whatever address
+// the record holds: the link never leaves loopback, and the phone's identity
+// is proved by the Noise keys, the fingerprint and the attestation, not by
+// its address.
+func (t *softphoneTransport) Connect(ctx context.Context, address string) error {
+	if address != t.address {
+		t.logger.Warn("software phone: record address differs; dialling "+softphoneAddrEnv,
+			"record_address", address, "address", t.address)
+	}
+	return t.TCPTransport.Connect(ctx)
+}
+
+// openPhoneTransport is the software-phone build's link for pairing and
+// device sessions.
+func openPhoneTransport(cfg *phone.BLETransportConfig) (pairingTransport, error) {
+	tcpCfg := &pairing.TCPTransportConfig{}
+	logger := slog.Default()
+	if cfg != nil {
+		tcpCfg.ConnectTimeout = cfg.ConnectTimeout
+		tcpCfg.OperationTimeout = cfg.OperationTimeout
+		if cfg.Logger != nil {
+			logger = cfg.Logger
+		}
+	}
+	tcpCfg.Logger = logger
+	tcp, err := newSoftphoneTCP(tcpCfg)
+	if err != nil {
+		return nil, err
+	}
+	return &softphoneTransport{TCPTransport: tcp, address: tcpCfg.Address, logger: logger}, nil
+}
+
+// openPhoneKeyBackend dials the software phone and hands the connected link
+// to phone.NewPhoneKeyBackendWithTransport, whose non-BLE Connect expects the
+// transport already connected. cfg.OwnsStaticKey keeps its meaning: a failure
+// before the hand-over releases an owned key here, as NewPhoneKeyBackend does
+// for a Bluetooth failure, and from the hand-over on the backend's own rules
+// decide.
+func openPhoneKeyBackend(cfg *phone.PhoneKeyBackendConfig) (*phone.PhoneKeyBackend, error) {
+	if cfg == nil {
+		cfg = phone.DefaultPhoneKeyBackendConfig()
+	}
+	release := func() {
+		if cfg.OwnsStaticKey && cfg.LocalStaticKey != nil {
+			cfg.LocalStaticKey.Destroy()
+			cfg.LocalStaticKey = nil
+		}
+	}
+	tcp, err := newSoftphoneTCP(&pairing.TCPTransportConfig{
+		ConnectTimeout:   cfg.ConnectTimeout,
+		OperationTimeout: cfg.OperationTimeout,
+		Logger:           cfg.Logger,
+	})
+	if err != nil {
+		release()
+		return nil, err
+	}
+	if err := tcp.Connect(context.Background()); err != nil {
+		release()
+		return nil, errors.Join(err, tcp.Close())
+	}
+	return phone.NewPhoneKeyBackendWithTransport(cfg, tcp)
+}
