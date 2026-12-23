@@ -1462,6 +1462,7 @@ func (a *App) initLocalKeyStore(barrierBackend xkmssdk.StorageBackend) {
 			ds = ns
 		}
 	}
+	a.reportPasskeyLifetime(ds != nil)
 
 	if err := xkmssdk.AutoInitialize(&xkmssdk.AutoConfig{
 		Datastore:      ds,
@@ -1564,6 +1565,25 @@ func (a *App) initLocalKeyStore(barrierBackend xkmssdk.StorageBackend) {
 	}
 
 	a.log.Info("local key store initialized", "barrier_active", barrierBackend != nil)
+}
+
+// sessionOnlyPasskeyNotice is what the app says while its key store is in
+// memory. It leaves out cloud KMS keys: they stay in the cloud.
+const sessionOnlyPasskeyNotice = "Software and TPM passkeys last for this session only: " +
+	"their keys are held in memory and are lost when xKey closes. " +
+	"Barrier storage keeps them."
+
+// reportPasskeyLifetime logs, and puts in the FIDO2 device status, that
+// software and TPM passkeys are lost when the app closes. lasting is true
+// when the local key store has a barrier-backed datastore; the status then
+// carries no statement.
+func (a *App) reportPasskeyLifetime(lasting bool) {
+	if lasting {
+		services.SetFIDO2PasskeyNotice(a.fido2DeviceService, "")
+		return
+	}
+	a.log.Warn(sessionOnlyPasskeyNotice)
+	services.SetFIDO2PasskeyNotice(a.fido2DeviceService, sessionOnlyPasskeyNotice)
 }
 
 // pkcs11BackendFactory looks up the PKCS#11 KeyProvider factory, which the
