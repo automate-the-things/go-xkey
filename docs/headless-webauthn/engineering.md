@@ -120,12 +120,16 @@ with the authenticator's own remaining-attempts counter
 says so. `errors.Is(err, fido2.ErrInvalidPIN)` still matches.
 
 Session verbs: `xkey auth status [--server <url>]`, `xkey auth token --server <url>`,
-`xkey auth refresh --server <url>`, `xkey auth logout --server <url>`.
+`xkey auth refresh --server <url>` (only `--piv` sessions carry a refresh
+token; a WebAuthn session fails with `ErrAuthRefreshTokenMissing`),
+`xkey auth logout --server <url>`.
 
 ## Invariants
 
 - **The relying party is unmodified.** These are the standard
-  `/api/v1/webauthn/*` ceremonies; there is no headless-specific endpoint and
+  SDK ceremony routes (`/api/v1/webauthn/sdk/...`) that `xkey auth` reaches
+  through the transport client's `BeginRegistration` and siblings; there is
+  no headless-specific endpoint and
   no server-side relaxation.
 - **`--spki-pin` is verified before any credential is created.** Enrolling
   against an unverified server is the failure this flag exists to prevent.
