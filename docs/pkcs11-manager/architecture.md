@@ -1,6 +1,6 @@
 # PKCS#11 Module/Token Manager — Architecture
 
-> **Status: NORMATIVE** · Feature: `pkcs11-manager` · Module: `go-xkey` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `pkcs11-manager` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## The problem
 
@@ -22,21 +22,21 @@ of the GUI and CLI reads to discover available backends.
 ## Shape chosen: PKCS11Service owns registry synchronization, the manager owns hardware
 
 ```
-┌─────────────────────────────┐
+┌──────────────────────────────┐
 │ go-xkms/pkg/pkcs11/manager   │  module load, slot enumeration, token
 │ (reached via sdk/go)         │  init, sessions -- hardware concerns only,
 └──────────────┬───────────────┘  no knowledge that xkey or a registry exist
                │ xkms.PKCS11Manager (sdk/go alias)
                ▼
-┌─────────────────────────────┐
-│ pkg/gui/services        │  wraps the manager, translates its types to
-│   .PKCS11Service              │  the frontend's JSON shape, and -- the
+┌──────────────────────────────┐
+│ pkg/gui/services             │  wraps the manager, translates its types to
+│   .PKCS11Service             │  the frontend's JSON shape, and -- the
 └──────────────┬───────────────┘  subject of this feature -- keeps
-               │                  backendregistry in sync with the manager's
-               ▼                  slot table
-┌─────────────────────────────┐
-│ pkg/backendregistry     │  what the rest of xkey (admin UI, setup
-└───────────────────────────────┘  wizard, key operations) reads
+               │                   backendregistry in sync with the manager's
+               ▼                   slot table
+┌──────────────────────────────┐
+│ pkg/backendregistry          │  what the rest of xkey (admin UI, setup
+└──────────────────────────────┘  wizard, key operations) reads
 ```
 
 `PKCS11Service` is built entirely on the sdk/go-exposed manager
@@ -79,7 +79,7 @@ module/token manager that happened to also know how to register slots in
 `backendregistry`. It duplicated everything `go-xkms/pkg/pkcs11/manager` already did
 (module load, slot enumeration, sessions, errors) with one added capability
 and, critically, was never wired into the running application: nothing in
-`xkey/cmd` or `pkg/gui` imported it. It was dead code carrying live
+`cmd/xkey/cmd` or `pkg/gui` imported it. It was dead code carrying live
 logic nobody could reach.
 
 `pkcs11mgr` has been deleted. The one behavior worth keeping --
@@ -104,8 +104,8 @@ boundary already, so the synchronization logic belongs there.
 
 - [PKCS#11 module/token manager](https://github.com/automate-the-things/go-xkms/blob/main/docs/pkcs11-provider-module/engineering.md#pkgpkcs11manager) -- the
   manager this feature is built on
-- [PKCS#11 IPC transport](../pkcs11/architecture.md) -- a different PKCS#11-adjacent
-  concern in xkey (external processes talking to a running xkey instance),
-  not converted to the feature-folder convention yet
+- [PKCS#11 transport](../pkcs11/architecture.md) -- the `pkcs11` feature: the
+  embedded and IPC `PKCS11Transport` and `--backend pkcs11`, a different
+  PKCS#11-adjacent concern in xkey
 - `00-ownership-and-sdk-boundary.md` -- the ownership-and-SDK-boundary
   constitution (company standards repository)
