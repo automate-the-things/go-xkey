@@ -1,6 +1,7 @@
 # LUKS2 Encrypted Storage — User Guide
 
 > **Status: NORMATIVE** · Feature: `luks` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## What this protects, and what it doesn't
 
