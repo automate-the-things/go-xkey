@@ -171,9 +171,15 @@ Needs the xkey-android app and a desktop built with the `ble` tag
 
 ```bash
 xkey device pair                 # pair (prints the verification code, cmd/xkey/cmd/device_pair.go:386)
-xkey device status               # show paired devices
-xkey fido2 --backend phone       # then register/authenticate on a WebAuthn test site (fido2.go:423, --phone-device fido2.go:429)
+xkey device status               # print the stored pairing record (does not contact the phone)
+sudo --preserve-env=XKEY_BARRIER_PASSWORD xkey fido2 --backend phone       # then register/authenticate on a WebAuthn test site (fido2.go:423, --phone-device fido2.go:429)
 ```
+
+`xkey fido2` opens `/dev/uhid`, so it needs root or access to that device.
+A pairing key sealed under a barrier is unsealed only from
+`XKEY_BARRIER_PASSWORD` (`unsealDeviceLocalKey`,
+`cmd/xkey/cmd/device_session_shared.go`); `--preserve-env` keeps it through
+`sudo`. With no barrier initialized at pairing time, plain `sudo` is enough.
 
 Debugging on Linux:
 

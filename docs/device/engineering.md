@@ -120,7 +120,7 @@ for the only mode with a shipped CLI verb today (`xkey oath scan`).
 ## Invariants
 
 - **`devices.yaml` is written with mode 0600** (`saveDevicesConfig`,
-  `cmd/xkey/cmd/device.go) — it holds `LocalNoisePrivateKey`.
+  `cmd/xkey/cmd/device.go`) — it holds `LocalNoisePrivateKey`.
 - **Under `sudo`, the CLI resolves the invoking user's home, not root's.**
   `resolveInvokingUserHome` reads `SUDO_USER` and calls
   `xhome.ResolveForUser` against that account's home directory so `sudo xkey
