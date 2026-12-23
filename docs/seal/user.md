@@ -72,7 +72,13 @@ token unattended.
 
 Once initialized, every barrier-aware command (`xkey oath`, `xkey backup`,
 `xkey fido2 --storage barrier`, the OIDC token store, `xkey extension
-serve`) encrypts its data at rest automatically.
+serve`) encrypts its data at rest automatically. A `tpm2` barrier (the
+default on a host with a TPM) opens for those commands only through an enrolled
+TPM auto-unseal policy (see
+[below](#let-an-agent-or-a-headless-daemon-unseal-without-a-password)); the
+barrier password does not open it for them, and BLE pairing and `xkey device
+pair` cannot use a `tpm2` barrier at all. Without a policy, use
+`--strategy software`.
 
 A cloud KMS strategy authenticates with the provider's own ambient
 credentials by default (the AWS SDK's default credential chain, GCP

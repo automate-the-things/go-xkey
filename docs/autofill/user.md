@@ -129,7 +129,7 @@ Then start the server:
 
 ```bash
 printf '%s' "$XKEY_BARRIER_PW" | xkey extension serve --barrier-password-stdin
-# or, with an already-provisioned TPM-sealed barrier:
+# or, with a TPM-sealed barrier that has an enrolled auto-unseal policy:
 xkey extension serve --tpm-device /dev/tpmrm0
 ```
 

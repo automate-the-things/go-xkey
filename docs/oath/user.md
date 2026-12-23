@@ -70,9 +70,12 @@ xkey oath remove --force "GitHub" "AWS"
 After `xkey barrier init`, `xkey oath` at the default store location keeps
 credentials in the barrier, and each command needs the barrier password: a
 terminal prompt, `--barrier-password-file`, `--barrier-password-stdin` or
-`XKEY_BARRIER_PASSWORD`. A TPM-sealed barrier unseals through the TPM and
-does not use the password, but the command still asks for one, so in
-scripts set `XKEY_BARRIER_PASSWORD` to any value. See
+`XKEY_BARRIER_PASSWORD`. That holds for a barrier created with `xkey barrier
+init --strategy software`. A `tpm2` barrier opens for `xkey oath` only
+through an enrolled TPM auto-unseal policy (`xkey tpm policy auto-unseal`); the
+barrier password does not open it. With the policy enrolled the command
+unseals through the TPM but still asks for a password, so in scripts set
+`XKEY_BARRIER_PASSWORD` to any value. See
 [seal/user.md](../seal/user.md) to set the barrier up.
 
 Credentials already in `oath.json` are not moved into the barrier. Before
