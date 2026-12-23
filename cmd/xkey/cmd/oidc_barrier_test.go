@@ -234,7 +234,7 @@ func TestRunAutoRefresh_ReusesTheSameOpenBarrier_NotReopenedPerTick(t *testing.T
 	stop := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		done <- runAutoRefresh(server.URL, "client", store, defaultOIDCTokenStorePath, "", "", 10*time.Millisecond, &buf, oidc.TokenEncodingForm, stop)
+		done <- runAutoRefresh(server.URL, "client", "", store, defaultOIDCTokenStorePath, "", "", 10*time.Millisecond, &buf, oidc.TokenEncodingForm, stop)
 	}()
 
 	// Wait for the fourth token request; a loop that returns early instead

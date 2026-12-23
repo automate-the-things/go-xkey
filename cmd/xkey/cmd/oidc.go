@@ -83,7 +83,16 @@ var (
 	ErrOIDCNoAuthCode            = errors.New("oidc: no authorization code received")
 	ErrOIDCMissingProviderArg    = errors.New("oidc: specify provider name or use --all")
 	ErrOIDCInvalidLaunchURL      = errors.New("oidc: authorization URL failed launch validation")
+	ErrOIDCRefreshRefused        = errors.New("oidc: token endpoint refused the refresh request")
+
+	// ErrOIDCBackgroundSecretNotSaved refuses a background login whose
+	// client secret the detached worker has no saved provider to read from.
+	ErrOIDCBackgroundSecretNotSaved = errors.New("oidc: background refresh cannot use a --client-secret that no saved provider holds; " + oidcSaveClientSecretHint)
 )
+
+// oidcSaveClientSecretHint names the supported way to give a refresh the
+// client secret.
+const oidcSaveClientSecretHint = "save the client with 'xkey oidc providers add --client-secret', then use --provider NAME"
 
 // openLaunchURL validates url before handing it to the system browser
 // opener (github.com/pkg/browser). It is the one place every "xkey oidc"
@@ -510,6 +519,7 @@ func runOIDCLogin(cmd *cobra.Command, args []string) error {
 	tokenEncoding := oidc.TokenEncoding(tokenEncodingStr)
 
 	// If --provider is specified, load configuration from saved provider
+	var savedClientSecret string
 	if providerName != "" {
 		configPath := getConfigPath(tokenStore)
 		config, err := loadOIDCConfig(configPath)
@@ -540,8 +550,9 @@ func runOIDCLogin(cmd *cobra.Command, args []string) error {
 		if clientID == "" {
 			clientID = provider.ClientID
 		}
+		savedClientSecret = provider.ClientSecret
 		if clientSecret == "" {
-			clientSecret = provider.ClientSecret
+			clientSecret = savedClientSecret
 		}
 		if !cmd.Flags().Changed("redirect-url") {
 			redirectURL = provider.RedirectURL
@@ -593,6 +604,12 @@ func runOIDCLogin(cmd *cobra.Command, args []string) error {
 	}
 	if clientID == "" {
 		return ErrOIDCMissingClientID
+	}
+
+	// The background worker reads the client secret from the saved provider,
+	// so a secret held nowhere else would fail its every refresh.
+	if background && autoRefresh > 0 && clientSecret != savedClientSecret {
+		return ErrOIDCBackgroundSecretNotSaved
 	}
 
 	scopes := strings.Split(scopesStr, ",")
@@ -782,11 +799,25 @@ func runOIDCLogin(cmd *cobra.Command, args []string) error {
 
 		if background {
 			// Start background process
-			if providerName == "" {
-				providerName = "default"
+			worker := oidcBackgroundRefresh{
+				name:          providerName,
+				savedProvider: providerName,
+				tokenEndpoint: discovery.TokenEndpoint,
+				clientID:      clientID,
+				statePath:     tokenStore,
+				execCmd:       execCmd,
+				logFile:       logFile,
+				autoRefresh:   autoRefresh,
+				encoding:      tokenEncoding,
 			}
-			barrierPasswordFile, _ := cmd.Flags().GetString("barrier-password-file")
-			return startBackgroundRefresh(out, providerName, discovery.TokenEndpoint, clientID, tokenStore, execCmd, logFile, barrierPasswordFile, autoRefresh, tokenEncoding)
+			if worker.name == "" {
+				worker.name = "default"
+			}
+			if cmd.Flags().Changed("token-store") {
+				worker.tokenStore = tokenStore
+			}
+			worker.barrierPasswordFile, _ = cmd.Flags().GetString("barrier-password-file")
+			return startBackgroundRefresh(out, worker)
 		}
 
 		_, _ = fmt.Fprintf(out, "\nAuto-refresh enabled: refreshing every %d seconds\n", autoRefresh)
@@ -796,7 +827,7 @@ func runOIDCLogin(cmd *cobra.Command, args []string) error {
 		// tokenCLIStore is opened once, here, and reused for every refresh
 		// tick below -- not reopened (and, for a barrier-backed store, not
 		// re-unsealed) on every interval.
-		return runAutoRefresh(discovery.TokenEndpoint, clientID, tokenCLIStore, tokenStore, execCmd, providerName, time.Duration(autoRefresh)*time.Second, nil, tokenEncoding, refreshLoopStop)
+		return runAutoRefresh(discovery.TokenEndpoint, clientID, clientSecret, tokenCLIStore, tokenStore, execCmd, providerName, time.Duration(autoRefresh)*time.Second, nil, tokenEncoding, refreshLoopStop)
 	}
 
 	return nil
@@ -919,7 +950,7 @@ func runOIDCRefresh(cmd *cobra.Command, args []string) error {
 	// A named provider carries its manual endpoints (if any) and its token
 	// encoding; without one, refresh falls back to discovering the issuer's
 	// endpoints and posting the request as a form, exactly as before.
-	var tokenEndpoint string
+	var tokenEndpoint, clientSecret string
 	tokenEncoding := oidc.TokenEncodingForm
 	if providerName != "" {
 		provider, loadErr := loadProvider(tokenStore, providerName)
@@ -927,6 +958,11 @@ func runOIDCRefresh(cmd *cobra.Command, args []string) error {
 			return &DetailError{Err: ErrOIDCProviderNotFound, Detail: fmt.Sprintf(": %s", providerName)}
 		}
 		tokenEncoding = provider.TokenEncoding
+		// The request goes out for the stored token's issuer and client, so
+		// the saved secret is sent only when it belongs to both.
+		if provider.Issuer == token.Issuer && provider.ClientID == token.ClientID {
+			clientSecret = provider.ClientSecret
+		}
 		manual := manualOIDCEndpoints{
 			AuthorizationEndpoint: provider.AuthorizationEndpoint,
 			TokenEndpoint:         provider.TokenEndpoint,
@@ -952,8 +988,18 @@ func runOIDCRefresh(cmd *cobra.Command, args []string) error {
 	// Refresh tokens
 	refreshToken := token.RefreshToken()
 	defer secure.Wipe(refreshToken)
-	newTokens, err := refreshTokens(tokenEndpoint, token.ClientID, refreshToken, tokenEncoding)
+	newTokens, err := refreshTokens(tokenEndpoint, token.ClientID, clientSecret, refreshToken, tokenEncoding)
 	if err != nil {
+		var refused *oidcTokenEndpointError
+		if providerName == "" && errors.As(err, &refused) && refused.refused() {
+			return &DetailError{
+				Err: &SentinelCauseError{
+					Sentinel: ErrOIDCTokenRefreshFailed,
+					Cause:    &SentinelCauseError{Sentinel: ErrOIDCRefreshRefused, Cause: err},
+				},
+				Detail: "; if the client has a secret, " + oidcSaveClientSecretHint,
+			}
+		}
 		return &SentinelCauseError{Sentinel: ErrOIDCTokenRefreshFailed, Cause: err}
 	}
 	defer newTokens.Wipe()
@@ -1540,9 +1586,10 @@ func exchangeCodeForTokens(endpoint, clientID, clientSecret, code, redirectURL, 
 	return doOIDCTokenRequest(endpoint, data, encoding)
 }
 
-// refreshTokens refreshes tokens using a refresh token.
+// refreshTokens refreshes tokens using a refresh token. clientSecret is sent
+// only when it is not empty: a public client has none.
 // encoding selects the token request body format; see exchangeCodeForTokens.
-func refreshTokens(endpoint, clientID string, refreshToken []byte, encoding oidc.TokenEncoding) (*OIDCTokenResponse, error) {
+func refreshTokens(endpoint, clientID, clientSecret string, refreshToken []byte, encoding oidc.TokenEncoding) (*OIDCTokenResponse, error) {
 	// url.Values is string-typed, so the refresh token becomes a string here
 	// and only here, to form the token request body.
 	data := url.Values{
@@ -1551,7 +1598,27 @@ func refreshTokens(endpoint, clientID string, refreshToken []byte, encoding oidc
 		"refresh_token": {string(refreshToken)},
 	}
 
+	if clientSecret != "" {
+		data.Set("client_secret", clientSecret)
+	}
+
 	return doOIDCTokenRequest(endpoint, data, encoding)
+}
+
+// oidcTokenEndpointError reports a token endpoint answer other than 200 OK.
+type oidcTokenEndpointError struct {
+	status int
+}
+
+// Error implements the error interface.
+func (e *oidcTokenEndpointError) Error() string {
+	return fmt.Sprintf("token endpoint returned status %d", e.status)
+}
+
+// refused reports whether the endpoint rejected the request itself (4xx), as
+// opposed to failing to serve it.
+func (e *oidcTokenEndpointError) refused() bool {
+	return e.status >= http.StatusBadRequest && e.status < http.StatusInternalServerError
 }
 
 // doOIDCTokenRequest POSTs a token request body to endpoint, encoded per
@@ -1578,7 +1645,7 @@ func doOIDCTokenRequest(endpoint string, data url.Values, encoding oidc.TokenEnc
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, &MessageError{Msg: fmt.Sprintf("token endpoint returned status %d", resp.StatusCode)}
+		return nil, &oidcTokenEndpointError{status: resp.StatusCode}
 	}
 
 	var tokens OIDCTokenResponse
@@ -1657,7 +1724,9 @@ func loadOIDCConfig(path string) (*OIDCConfig, error) {
 	return &config, nil
 }
 
-// loadProvider loads a specific provider by name from the OIDC config.
+// loadProvider loads a specific provider by name from the OIDC config. Names
+// that differ only in case can both be saved, so an exact match wins over a
+// case-insensitive one.
 func loadProvider(tokenStore, providerName string) (*OIDCProvider, error) {
 	configPath := getConfigPath(tokenStore)
 	config, err := loadOIDCConfig(configPath)
@@ -1665,6 +1734,11 @@ func loadProvider(tokenStore, providerName string) (*OIDCProvider, error) {
 		return nil, err
 	}
 
+	for i := range config.Providers {
+		if config.Providers[i].Name == providerName {
+			return &config.Providers[i], nil
+		}
+	}
 	for i := range config.Providers {
 		if strings.EqualFold(config.Providers[i].Name, providerName) {
 			return &config.Providers[i], nil
@@ -1729,13 +1803,14 @@ func formatDuration(d time.Duration) string {
 // for every tick below, so a barrier-backed store is unsealed once for the
 // life of the loop rather than on every interval (go-xkms#4). If logWriter
 // is nil, output goes to stdout. encoding selects the token request body
-// format used for every refresh in the loop.
+// format used for every refresh in the loop. clientSecret authenticates each
+// refresh and is empty for a public client.
 //
 // stop, when non-nil, ends the loop the same way an OS interrupt does; every
 // production call site passes nil, so only an OS signal can stop it there.
 // It exists so a test can end the loop deterministically after a known
 // number of ticks instead of sending the process a real signal.
-func runAutoRefresh(tokenEndpoint, clientID string, store *oidcCLITokenStore, tokenStorePath, execCmd, providerName string, interval time.Duration, logWriter io.Writer, encoding oidc.TokenEncoding, stop <-chan struct{}) error {
+func runAutoRefresh(tokenEndpoint, clientID, clientSecret string, store *oidcCLITokenStore, tokenStorePath, execCmd, providerName string, interval time.Duration, logWriter io.Writer, encoding oidc.TokenEncoding, stop <-chan struct{}) error {
 	if logWriter == nil {
 		logWriter = os.Stdout
 	}
@@ -1797,7 +1872,7 @@ func runAutoRefresh(tokenEndpoint, clientID string, store *oidcCLITokenStore, to
 		// Refresh the token
 		refreshToken := token.RefreshToken()
 		defer secure.Wipe(refreshToken)
-		newTokens, err := refreshTokens(tokenEndpoint, clientID, refreshToken, encoding)
+		newTokens, err := refreshTokens(tokenEndpoint, clientID, clientSecret, refreshToken, encoding)
 		if err != nil {
 			log("  Error refreshing: %v\n", err)
 			updateStatus("error", fmt.Sprintf("refresh failed: %v", err))
@@ -2009,9 +2084,31 @@ var backgroundWorkerCommand = func(args ...string) (*exec.Cmd, error) {
 	return exec.Command(executable, args...), nil
 }
 
+// oidcBackgroundRefresh describes the refresh loop a --background login hands
+// to its detached worker. It holds no client secret: the worker reads that
+// from savedProvider.
+type oidcBackgroundRefresh struct {
+	name                string // label of the PID, status and log files
+	savedProvider       string // the login's --provider, empty without one
+	tokenEndpoint       string
+	clientID            string
+	statePath           string // token store path the PID, status and provider files sit beside
+	tokenStore          string // the login's --token-store, empty when not set
+	execCmd             string
+	logFile             string
+	barrierPasswordFile string
+	autoRefresh         int // seconds
+	encoding            oidc.TokenEncoding
+}
+
 // startBackgroundRefresh starts a background refresh process.
 //
-// barrierPasswordFile, if non-empty, is forwarded to the detached process as
+// --token-store is forwarded only when the login set it: the flag bypasses
+// the barrier, so passing its default would point the worker at another store
+// than the one the login saved to. The place of the PID and status files goes
+// in --state-path instead.
+//
+// worker.barrierPasswordFile, if non-empty, is forwarded to the detached process as
 // --barrier-password-file so it can unseal a barrier-backed token store
 // non-interactively (go-xkms#4). A --barrier-password VALUE is never
 // forwarded on argv: that would put the barrier password in `ps` output for
@@ -2020,27 +2117,27 @@ var backgroundWorkerCommand = func(args ...string) (*exec.Cmd, error) {
 // process inherits from its environment like any other exec.Command with no
 // Env override) does not reach the background worker; use one of the other
 // two non-interactive sources for --background --auto-refresh.
-func startBackgroundRefresh(out io.Writer, providerName, tokenEndpoint, clientID, tokenStorePath, execCmd, logFile, barrierPasswordFile string, autoRefresh int, encoding oidc.TokenEncoding) error {
+func startBackgroundRefresh(out io.Writer, worker oidcBackgroundRefresh) error {
 	// Ensure log directory exists
-	logDir := filepath.Dir(logFile)
+	logDir := filepath.Dir(worker.logFile)
 	if err := os.MkdirAll(logDir, 0700); err != nil {
 		return &WrappedError{Msg: "failed to create log directory", Err: err}
 	}
 
 	// Ensure PID directory exists
-	pidDir := getPIDDir(tokenStorePath)
+	pidDir := getPIDDir(worker.statePath)
 	if err := os.MkdirAll(pidDir, 0700); err != nil {
 		return &WrappedError{Msg: "failed to create PID directory", Err: err}
 	}
 
 	// Check if already running
-	pidFile := getPIDFile(tokenStorePath, providerName)
+	pidFile := getPIDFile(worker.statePath, worker.name)
 	if pid, running := isProcessRunning(pidFile); running {
-		return &MessageError{Msg: fmt.Sprintf("background refresh for '%s' is already running (PID %d)", providerName, pid)}
+		return &MessageError{Msg: fmt.Sprintf("background refresh for '%s' is already running (PID %d)", worker.name, pid)}
 	}
 
 	// Open log file
-	logFileHandle, err := os.OpenFile(logFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	logFileHandle, err := os.OpenFile(worker.logFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
 		return &WrappedError{Msg: "failed to open log file", Err: err}
 	}
@@ -2049,21 +2146,27 @@ func startBackgroundRefresh(out io.Writer, providerName, tokenEndpoint, clientID
 	args := []string{
 		"oidc", "login",
 		"--background-worker",
-		"--token-endpoint", tokenEndpoint,
-		"--client-id", clientID,
-		"--token-store", tokenStorePath,
-		"--auto-refresh", strconv.Itoa(autoRefresh),
-		"--log-file", logFile,
-		"--provider-name", providerName,
+		"--token-endpoint", worker.tokenEndpoint,
+		"--client-id", worker.clientID,
+		"--state-path", worker.statePath,
+		"--auto-refresh", strconv.Itoa(worker.autoRefresh),
+		"--log-file", worker.logFile,
+		"--provider-name", worker.name,
 	}
-	if execCmd != "" {
-		args = append(args, "--exec", execCmd)
+	if worker.savedProvider != "" {
+		args = append(args, "--provider", worker.savedProvider)
 	}
-	if encoding != "" {
-		args = append(args, "--token-encoding", string(encoding))
+	if worker.tokenStore != "" {
+		args = append(args, "--token-store", worker.tokenStore)
 	}
-	if barrierPasswordFile != "" {
-		args = append(args, "--barrier-password-file", barrierPasswordFile)
+	if worker.execCmd != "" {
+		args = append(args, "--exec", worker.execCmd)
+	}
+	if worker.encoding != "" {
+		args = append(args, "--token-encoding", string(worker.encoding))
+	}
+	if worker.barrierPasswordFile != "" {
+		args = append(args, "--barrier-password-file", worker.barrierPasswordFile)
 	}
 
 	cmd, err := backgroundWorkerCommand(args...)
@@ -2099,16 +2202,18 @@ func startBackgroundRefresh(out io.Writer, providerName, tokenEndpoint, clientID
 		}
 	}()
 
-	_, _ = fmt.Fprintf(out, "Background refresh started for '%s'\n", providerName)
+	_, _ = fmt.Fprintf(out, "Background refresh started for '%s'\n", worker.name)
 	_, _ = fmt.Fprintf(out, "  PID:      %d\n", cmd.Process.Pid)
-	_, _ = fmt.Fprintf(out, "  Log file: %s\n", logFile)
+	_, _ = fmt.Fprintf(out, "  Log file: %s\n", worker.logFile)
 	_, _ = fmt.Fprintf(out, "\nUse 'xkey oidc status' to see running refreshes\n")
-	_, _ = fmt.Fprintf(out, "Use 'xkey oidc stop %s' to stop\n", providerName)
+	_, _ = fmt.Fprintf(out, "Use 'xkey oidc stop %s' to stop\n", worker.name)
 
 	return nil
 }
 
-// runBackgroundWorker runs the actual auto-refresh loop (called by background process).
+// runBackgroundWorker runs the actual auto-refresh loop (called by background
+// process). It reads the client secret from the saved provider the login
+// named with --provider; --provider-name is only a label and loads nothing.
 func runBackgroundWorker(cmd *cobra.Command, args []string) (err error) {
 	tokenEndpoint, _ := cmd.Flags().GetString("token-endpoint")
 	clientID, _ := cmd.Flags().GetString("client-id")
@@ -2117,6 +2222,11 @@ func runBackgroundWorker(cmd *cobra.Command, args []string) (err error) {
 	autoRefresh, _ := cmd.Flags().GetInt("auto-refresh")
 	logFile, _ := cmd.Flags().GetString("log-file")
 	providerName, _ := cmd.Flags().GetString("provider-name")
+	savedProvider, _ := cmd.Flags().GetString("provider")
+	statePath, _ := cmd.Flags().GetString("state-path")
+	if statePath == "" {
+		statePath = tokenStore
+	}
 	tokenEncodingStr, _ := cmd.Flags().GetString("token-encoding")
 	tokenEncoding := oidc.TokenEncoding(tokenEncodingStr)
 
@@ -2143,6 +2253,15 @@ func runBackgroundWorker(cmd *cobra.Command, args []string) (err error) {
 	}
 	_, _ = fmt.Fprintf(logWriter, "\n")
 
+	var clientSecret string
+	if savedProvider != "" {
+		provider, loadErr := loadProvider(statePath, savedProvider)
+		if loadErr != nil {
+			return &SentinelCauseError{Sentinel: ErrOIDCConfigLoadFailed, Cause: loadErr}
+		}
+		clientSecret = provider.ClientSecret
+	}
+
 	// Opened once for the life of this (detached) process, exactly as the
 	// foreground loop opens it once for the life of runOIDCLogin: a
 	// barrier-backed store is unsealed here, not re-unsealed on every tick.
@@ -2151,7 +2270,7 @@ func runBackgroundWorker(cmd *cobra.Command, args []string) (err error) {
 		return err
 	}
 
-	return runAutoRefresh(tokenEndpoint, clientID, tokenCLIStore, tokenStore, execCmd, providerName, time.Duration(autoRefresh)*time.Second, logWriter, tokenEncoding, refreshLoopStop)
+	return runAutoRefresh(tokenEndpoint, clientID, clientSecret, tokenCLIStore, statePath, execCmd, providerName, time.Duration(autoRefresh)*time.Second, logWriter, tokenEncoding, refreshLoopStop)
 }
 
 // isProcessRunning checks if a process with the given PID file is running.
@@ -2499,7 +2618,9 @@ func init() {
 	// endpoint and the resolved endpoint carried across the re-exec.
 	oidcLoginCmd.Flags().Bool("background-worker", false, "Internal: run as background worker")
 	oidcLoginCmd.Flags().String("provider-name", "", "Internal: provider name for PID file")
+	oidcLoginCmd.Flags().String("state-path", "", "Internal: token store path the PID and status files sit beside")
 	_ = oidcLoginCmd.Flags().MarkHidden("background-worker")
+	_ = oidcLoginCmd.Flags().MarkHidden("state-path")
 	_ = oidcLoginCmd.Flags().MarkHidden("provider-name")
 
 	// oidc token flags
