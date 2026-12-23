@@ -737,7 +737,7 @@ backward-compatibility code): a peer that omits `generation` answers with the
 zero value, which never matches a real pending entry's assigned generation, so
 every response from such a peer is dropped. The Go side and
 `jeremyhahn/xkey-android` must agree on it, per *Wire compatibility with
-xkey-android is binding* in `architecture.md`.
+xkey-android is binding* earlier in this document.
 
 ## Challenge-response attestation
 
