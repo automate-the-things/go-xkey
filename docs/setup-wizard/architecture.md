@@ -1,6 +1,6 @@
 # Setup Wizard — Architecture
 
-> **Status: NORMATIVE** · Feature: `setup-wizard` · Module: `go-xkey` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `setup-wizard` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## The problem
 
@@ -19,8 +19,9 @@ orchestrator in the GUI services layer. It owns no state of its own beyond
 the `setup_complete` flag in the GUI config; every step delegates to the
 service that owns the capability (`PINService`, `BarrierService`,
 `TPMService`, `StaticPasswordService`, `TPMPolicyService`,
-`BarrierAutoUnsealService`, `AutoUnsealService`, `StorageService`). Dependencies are injected by setters
-during Wails startup (`pkg/gui/app.go`), which is what lets the tests
+`BarrierAutoUnsealService`, `AutoUnsealService`, `StorageService`). `PINService` is the
+constructor's one required argument; every other dependency is injected by
+setters during Wails startup (`pkg/gui/app.go`), which is what lets the tests
 wire an in-memory password store and a mock PIN backend around the real
 orchestration.
 
@@ -46,12 +47,12 @@ Go, and the Go side is the one that refuses.
 | Step | Label | Delegate |
 |---|---|---|
 | 1 | Creating encrypted storage | `StorageService` (LUKS only) |
-| 2 | Configuring PINs | `PINService` (may fail here; retried at 7) |
+| 2 | Configuring PINs | `PINService` (may fail here; retried at 6) |
 | 3 | Provisioning TPM keys | `TPMService` |
 | 4 | Initializing platform key store | `TPMService` |
 | 5 | Initializing built-in encryption | `BarrierService` |
 | 6 | Initializing data directory | `initDataDirFunc`, then PIN retry |
-| 7 | Configuring password protection | `StaticPasswordService`, `PasswordProtectionService` |
+| 7 | Configuring password protection | `StaticPasswordService` (saves the User PIN copy) |
 | 8 | Configuring auto-unseal | `AutoUnsealService` (LUKS), `TPMPolicyService` + `BarrierAutoUnsealService` (barrier) |
 | 9 | Saving configuration | config save, `setup:completed` |
 
