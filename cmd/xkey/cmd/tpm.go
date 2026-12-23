@@ -53,7 +53,6 @@ var (
 // tpmConfig holds TPM-specific configuration
 type tpmConfig struct {
 	device        string
-	useSimulator  bool
 	verbose       bool
 	outputFormat  string
 	hierarchyAuth string
@@ -97,8 +96,6 @@ func init() {
 	// Add persistent flags for TPM commands
 	tpmCmd.PersistentFlags().StringVar(&tpmCfg.device, "device", "/dev/tpmrm0",
 		"TPM device path")
-	tpmCmd.PersistentFlags().BoolVar(&tpmCfg.useSimulator, "simulator", false,
-		"Use TPM simulator instead of hardware TPM")
 	tpmCmd.PersistentFlags().BoolVarP(&tpmCfg.verbose, "verbose", "v", false,
 		"Enable verbose output")
 	tpmCmd.PersistentFlags().StringVarP(&tpmCfg.outputFormat, "output", "o", "text",
@@ -123,9 +120,9 @@ func init() {
 // openTPMForProvisioningWithPCROverrides are the TPM openers every `tpm`
 // subcommand goes through; openTPMForEKCert and openTPMForEKRestore take the
 // NV index an EK certificate is written to. They are variables so tests
-// can route a sequence of subcommands through one provisioned simulator: the
-// in-process simulator is re-manufactured, and so loses every key, on each
-// open.
+// can route a sequence of subcommands through one provisioned TPM simulator (tests reach the
+// simulator through newTPM2): the in-process simulator is re-manufactured,
+// and so loses every key, on each open.
 var (
 	openTPM                                = openConfiguredTPM
 	openTPMForEKCert                       = openConfiguredTPMForEKCert
@@ -164,7 +161,7 @@ func openConfiguredTPMForEKCert(ekCertHandle uint32) (xkms.TrustedPlatformModule
 // writes the certificate to such a TPM, and the caller must close it. Any
 // other error closes the TPM and returns nil.
 func openConfiguredTPMForEKRestore(ekCertHandle uint32) (xkms.TrustedPlatformModule, error) {
-	config, err := newTPMConfig(tpmCfg.device, tpmCfg.useSimulator, ekCertHandle)
+	config, err := newTPMConfig(tpmCfg.device, ekCertHandle)
 	if err != nil {
 		return nil, err
 	}
@@ -186,7 +183,7 @@ func openConfiguredTPMForEKRestore(ekCertHandle uint32) (xkms.TrustedPlatformMod
 // backend -- that have their own device flag. A TPM `tpm install` has not
 // provisioned is closed and reported as ErrTPMNotInitialized.
 func openProvisionedTPMForDevice(device string) (xkms.TrustedPlatformModule, error) {
-	config, err := newTPMConfig(device, false, ekCertHandleRSA)
+	config, err := newTPMConfig(device, ekCertHandleRSA)
 	if err != nil {
 		return nil, err
 	}
@@ -205,16 +202,15 @@ func openProvisionedTPMForDevice(device string) (xkms.TrustedPlatformModule, err
 // newTPMConfig is the configuration every `tpm` command opens the TPM
 // with: the TCG RSA EK at 0x81010001, its certificate at ekCertHandle, and
 // the shared SRK, IAK, IDevID and LAK at xkey's handles.
-func newTPMConfig(device string, useSimulator bool, ekCertHandle uint32) (*xkms.TPMConfig, error) {
+func newTPMConfig(device string, ekCertHandle uint32) (*xkms.TPMConfig, error) {
 	hierarchyAuth, err := xkms.NewLiteralSecretValue(context.Background(), []byte(tpmCfg.hierarchyAuth))
 	if err != nil {
 		return nil, err
 	}
 
 	return &xkms.TPMConfig{
-		Device:       device,
-		UseSimulator: useSimulator,
-		Hash:         "SHA-256",
+		Device: device,
+		Hash:   "SHA-256",
 		EK: &xkms.EKConfig{
 			Handle:        0x81010001,
 			CertHandle:    ekCertHandle,
@@ -278,7 +274,7 @@ func newConfiguredTPM2(config *xkms.TPMConfig) (xkms.TrustedPlatformModule, erro
 		return nil, err
 	}
 	params.StorageCloser = storage
-	tpm, err := xkms.NewTPM2(params)
+	tpm, err := newTPM2(params)
 	if tpm == nil {
 		if closeErr := storage.Close(); closeErr != nil {
 			err = errors.Join(err, closeErr)
@@ -287,6 +283,11 @@ func newConfiguredTPM2(config *xkms.TPMConfig) (xkms.TrustedPlatformModule, erro
 	}
 	return tpm, err
 }
+
+// newTPM2 is xkms.NewTPM2, through which every xkey command opens a TPM
+// from a TPMConfig. Only tests replace it, to open the in-memory TPM
+// simulator: no flag or setting of xkey selects the simulator.
+var newTPM2 = xkms.NewTPM2
 
 // tpmStorageCloser is the part of the TPM key-store factory the TPM's owner
 // must release.
@@ -350,21 +351,21 @@ func openTPMForProvisioning() (xkms.TrustedPlatformModule, error) {
 
 // openConfiguredTPMForProvisioningWithPCROverrides creates a TPM connection for provisioning
 // with optional PCR configuration overrides, using the `tpm` command group's
-// own --device/--simulator flags (tpmCfg).
+// own --device flag (tpmCfg).
 // - pcrBank: override the platform PCR bank (empty string uses default "sha256")
 // - goldenPCRs: override which PCRs to include in golden measurement (nil uses config default)
 // - platformPCRs: override the sealing PCR set (nil keeps configuredPlatformPCRs)
 func openConfiguredTPMForProvisioningWithPCROverrides(pcrBank string, goldenPCRs, platformPCRs []uint) (xkms.TrustedPlatformModule, error) {
-	return openTPMForProvisioningWithDeviceAndPCROverrides(tpmCfg.device, tpmCfg.useSimulator, pcrBank, goldenPCRs, platformPCRs)
+	return openTPMForProvisioningWithDeviceAndPCROverrides(tpmCfg.device, pcrBank, goldenPCRs, platformPCRs)
 }
 
 // openTPMForProvisioningWithDeviceAndPCROverrides is the device-parameterized
 // variant of openTPMForProvisioningWithPCROverrides. It exists so callers
 // outside the `tpm` command group (e.g. `policy`, which has its own
-// --tpm-device/--tpm-simulator flags) can open a TPM connection without
+// --tpm-device flag) can open a TPM connection without
 // depending on the `tpm` command's package-level tpmCfg flags.
-func openTPMForProvisioningWithDeviceAndPCROverrides(device string, useSimulator bool, pcrBank string, goldenPCRs, platformPCRs []uint) (xkms.TrustedPlatformModule, error) {
-	config, err := newTPMConfig(device, useSimulator, ekCertHandleRSA)
+func openTPMForProvisioningWithDeviceAndPCROverrides(device string, pcrBank string, goldenPCRs, platformPCRs []uint) (xkms.TrustedPlatformModule, error) {
+	config, err := newTPMConfig(device, ekCertHandleRSA)
 	if err != nil {
 		return nil, err
 	}

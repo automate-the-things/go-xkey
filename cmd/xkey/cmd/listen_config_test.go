@@ -88,6 +88,37 @@ func TestListenerAddresses_FlagOverridesConfiguration(t *testing.T) {
 	assert.Equal(t, "10.0.0.5:8444", relayListenAddress(bare))
 }
 
+// TestAgentTLSFiles_FlagOverConfiguration proves each --tls-* flag the user
+// set wins over its agent.tls_* key, and an unset flag resolves the key.
+func TestAgentTLSFiles_FlagOverConfiguration(t *testing.T) {
+	withListenerConfig(t, "", "")
+	loadedConfig.Agent.TLSCertFile = "/etc/xkey/server.pem"
+	loadedConfig.Agent.TLSKeyFile = "/etc/xkey/server-key.pem"
+	loadedConfig.Agent.TLSCAFile = "/etc/xkey/agents-ca.pem"
+
+	cmd := &cobra.Command{Use: "tls-test"}
+	for _, flag := range []string{"tls-cert", "tls-key", "tls-ca"} {
+		cmd.Flags().String(flag, "", "")
+	}
+	certFile, keyFile, caFile := agentTLSFiles(cmd)
+	assert.Equal(t, "/etc/xkey/server.pem", certFile)
+	assert.Equal(t, "/etc/xkey/server-key.pem", keyFile)
+	assert.Equal(t, "/etc/xkey/agents-ca.pem", caFile)
+
+	require.NoError(t, setFlagForTest(t, cmd.Flags(), "tls-cert", "flag.pem"))
+	require.NoError(t, setFlagForTest(t, cmd.Flags(), "tls-ca", "flag-ca.pem"))
+	certFile, keyFile, caFile = agentTLSFiles(cmd)
+	assert.Equal(t, "flag.pem", certFile)
+	assert.Equal(t, "/etc/xkey/server-key.pem", keyFile)
+	assert.Equal(t, "flag-ca.pem", caFile)
+
+	withListenerConfig(t, "", "")
+	certFile, keyFile, caFile = agentTLSFiles(&cobra.Command{Use: "bare"})
+	assert.Empty(t, certFile)
+	assert.Empty(t, keyFile)
+	assert.Empty(t, caFile)
+}
+
 // TestListenerCommands_RegisterTheirFlagsWithConfigurationDefaults proves the
 // real commands carry the flags with an empty default, so an unset flag
 // means "from configuration" rather than a literal.

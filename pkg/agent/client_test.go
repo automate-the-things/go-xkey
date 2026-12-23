@@ -50,22 +50,11 @@ func TestNewClient_Success(t *testing.T) {
 
 func TestClient_ConnectToServer(t *testing.T) {
 	// Start a real server to test connection.
-	serverCfg := DefaultConfig()
-	serverCfg.ListenAddress = "localhost:0"
-	enrollment, _ := testEnrollmentService(t)
-	server, err := NewServer(serverCfg, enrollment, testLogger())
-	if err != nil {
-		t.Fatalf("failed to create server: %v", err)
-	}
-	if err := server.Start(); err != nil {
-		t.Fatalf("failed to start server: %v", err)
-	}
-	defer server.Stop()
+	certs := generateTestCerts(t)
+	server := startTestTLSServer(t, certs)
 
-	// Create and connect client.
-	clientCfg := DefaultClientConfig()
-	clientCfg.MasterAddress = server.Addr()
-	clientCfg.ReconnectBackoffMax = 0 // Disable reconnection for test.
+	// Create and connect client (testTLSClientConfig disables reconnection).
+	clientCfg := testTLSClientConfig(certs, server.Addr())
 
 	client, err := NewClient(clientCfg, testLogger())
 	if err != nil {
@@ -95,23 +84,20 @@ func TestClient_ConnectToServer(t *testing.T) {
 }
 
 func TestClient_DoubleConnect(t *testing.T) {
-	serverCfg := DefaultConfig()
-	serverCfg.ListenAddress = "localhost:0"
-	enrollment, _ := testEnrollmentService(t)
-	server, _ := NewServer(serverCfg, enrollment, testLogger())
-	_ = server.Start()
-	defer server.Stop()
+	certs := generateTestCerts(t)
+	server := startTestTLSServer(t, certs)
 
-	clientCfg := DefaultClientConfig()
-	clientCfg.MasterAddress = server.Addr()
-	clientCfg.ReconnectBackoffMax = 0
-
-	client, _ := NewClient(clientCfg, testLogger())
+	client, err := NewClient(testTLSClientConfig(certs, server.Addr()), testLogger())
+	if err != nil {
+		t.Fatalf("failed to create client: %v", err)
+	}
 	ctx := context.Background()
-	_ = client.Connect(ctx)
+	if err := client.Connect(ctx); err != nil {
+		t.Fatalf("connect failed: %v", err)
+	}
 	defer client.Disconnect()
 
-	err := client.Connect(ctx)
+	err = client.Connect(ctx)
 	if !errors.Is(err, ErrClientAlreadyConnected) {
 		t.Errorf("expected ErrClientAlreadyConnected, got %v", err)
 	}
@@ -148,17 +134,17 @@ func TestClient_Connection_NotConnected(t *testing.T) {
 	}
 }
 
-func TestClient_BuildDialOptions_Insecure(t *testing.T) {
+func TestClient_BuildDialOptions_RefusesWithoutCertificate(t *testing.T) {
 	clientCfg := DefaultClientConfig()
 	clientCfg.MasterAddress = "localhost:9999"
 	client, _ := NewClient(clientCfg, testLogger())
 
 	opts, err := client.buildDialOptions()
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	if !errors.Is(err, ErrTLSCertificateRequired) {
+		t.Fatalf("expected ErrTLSCertificateRequired, got %v", err)
 	}
-	if len(opts) == 0 {
-		t.Error("should have at least one dial option")
+	if opts != nil {
+		t.Error("should return no dial options")
 	}
 }
 

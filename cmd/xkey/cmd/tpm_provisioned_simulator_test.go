@@ -121,7 +121,7 @@ func withProvisionedSimulatorTPMForECCert(t *testing.T) *provisionedSimulator {
 	t.Helper()
 	withSimulatorTPMCfg(t)
 
-	config, err := newTPMConfig("", true, ekCertHandleEC)
+	config, err := newTPMConfig("", ekCertHandleEC)
 	require.NoError(t, err)
 	tpm, err := newConfiguredTPM2(config)
 	require.ErrorIs(t, err, xkms.ErrTPMNotInitialized)
@@ -135,9 +135,9 @@ func withSimulatorTPMCfg(t *testing.T) {
 	if os.Getenv("XKEY_DATA_DIR") == "" {
 		t.Setenv("XKEY_DATA_DIR", t.TempDir())
 	}
+	useTPMSimulator(t)
 	withTPMCfg(t, func(c *tpmConfig) {
 		c.device = ""
-		c.useSimulator = true
 		c.outputFormat = "text"
 		c.hierarchyAuth = ""
 	})
@@ -835,7 +835,6 @@ func TestRunIAKCreate_RejectsUnknownTemplate(t *testing.T) {
 func TestRunIAKCommands_MissingDevice(t *testing.T) {
 	withTPMCfg(t, func(c *tpmConfig) {
 		c.device = "/nonexistent/xkey-test-tpm0"
-		c.useSimulator = false
 		c.outputFormat = "text"
 	})
 	setVar(t, &iakCreateTemplate, "rsa-pss")
@@ -1218,7 +1217,6 @@ func TestRunLAKCreate_ProvisionedSimulator(t *testing.T) {
 func TestRunLAKCommands_MissingDevice(t *testing.T) {
 	withTPMCfg(t, func(c *tpmConfig) {
 		c.device = "/nonexistent/xkey-test-tpm0"
-		c.useSimulator = false
 		c.outputFormat = "text"
 	})
 
@@ -1436,9 +1434,9 @@ func TestRunTPMInstall_ProvisionedSimulator(t *testing.T) {
 }
 
 func TestRunTPMProvision_FreshSimulator(t *testing.T) {
+	useTPMSimulator(t)
 	withTPMCfg(t, func(c *tpmConfig) {
 		c.device = ""
-		c.useSimulator = true
 		c.outputFormat = "text"
 		c.hierarchyAuth = ""
 	})
@@ -1510,9 +1508,9 @@ func TestRunTPMProvision_TakesOwnershipWithTheSuppliedHierarchyAuth(t *testing.T
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			useTPMSimulator(t)
 			withTPMCfg(t, func(c *tpmConfig) {
 				c.device = ""
-				c.useSimulator = true
 				c.outputFormat = "text"
 				c.hierarchyAuth = tt.configAuth
 			})
@@ -1550,7 +1548,6 @@ func TestRunTPMProvision_TakesOwnershipWithTheSuppliedHierarchyAuth(t *testing.T
 func TestRunTPMInstallAndProvision_MissingDeviceIsDeviceNotFound(t *testing.T) {
 	withTPMCfg(t, func(c *tpmConfig) {
 		c.device = "/nonexistent/xkey-test-tpm0"
-		c.useSimulator = false
 		c.outputFormat = "text"
 		c.hierarchyAuth = ""
 	})

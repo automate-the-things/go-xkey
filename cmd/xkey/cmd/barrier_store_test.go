@@ -26,7 +26,7 @@ func TestOpenBarrierBackend_UnresolvableHomeIsError(t *testing.T) {
 	writeBarrierRootKey(t, dir, softwareRootKey)
 	breakXKeyHome(t)
 
-	backend, err := openBarrierBackend("correct-horse", dir, "", false)
+	backend, err := openBarrierBackend("correct-horse", dir, "")
 	var resolveErr *xhome.ResolveError
 	require.ErrorAs(t, err, &resolveErr)
 	assert.Nil(t, backend)
@@ -36,7 +36,7 @@ func TestOpenBarrierBackend_UninitializedBarrierIsError(t *testing.T) {
 	dir := isolateBarrier(t)
 	t.Setenv(xhome.EnvHome, t.TempDir())
 
-	backend, err := openBarrierBackend("correct-horse", dir, "", false)
+	backend, err := openBarrierBackend("correct-horse", dir, "")
 	require.Error(t, err)
 	assert.Nil(t, backend)
 	assert.False(t, barrierRootKeyExists(dir), "opening must never create a root key")

@@ -42,8 +42,8 @@ var (
 )
 
 // openBarrierPresealTPM opens the TPM the pre-barrier store seals through.
-// Tests replace it to hold one provisioned simulator open across init and
-// unseal, because the in-process simulator is reset on every open.
+// Tests replace it to hold one provisioned TPM simulator open across init
+// and unseal, because the in-process simulator is reset on every open.
 var openBarrierPresealTPM = openTPMModule
 
 // ErrBarrierPKCS11PINEmpty indicates an empty PKCS#11 token PIN was entered.
@@ -80,7 +80,7 @@ func initBarrierPKCS11(ctx context.Context, out io.Writer, strategyFlag, dataDir
 	if err != nil {
 		return err
 	}
-	if err := sealBarrierPKCS11PIN(ctx, dataDir, barrierTPMDevice, barrierTPMSimulator, []byte(pin)); err != nil {
+	if err := sealBarrierPKCS11PIN(ctx, dataDir, barrierTPMDevice, []byte(pin)); err != nil {
 		return err
 	}
 
@@ -93,9 +93,9 @@ func initBarrierPKCS11(ctx context.Context, out io.Writer, strategyFlag, dataDir
 
 // sealBarrierPKCS11PIN seals pin into the pre-barrier secret store under
 // dataDir, replacing any PIN sealed before, and wipes pin.
-func sealBarrierPKCS11PIN(ctx context.Context, dataDir, tpmDevice string, tpmSimulator bool, pin []byte) error {
+func sealBarrierPKCS11PIN(ctx context.Context, dataDir, tpmDevice string, pin []byte) error {
 	defer clear(pin)
-	store, closeStore, err := openBarrierPreseal(dataDir, tpmDevice, tpmSimulator)
+	store, closeStore, err := openBarrierPreseal(dataDir, tpmDevice)
 	if err != nil {
 		return err
 	}
@@ -106,9 +106,9 @@ func sealBarrierPKCS11PIN(ctx context.Context, dataDir, tpmDevice string, tpmSim
 }
 
 // buildPKCS11BarrierStrategy releases the token PIN `xkey barrier init
-// --strategy pkcs11` sealed to the TPM tpmDevice and tpmSimulator select,
-// and logs in to the configured token with it.
-func buildPKCS11BarrierStrategy(ctx context.Context, dataDir, tpmDevice string, tpmSimulator bool) (xkms.SealingStrategy, io.Closer, error) {
+// --strategy pkcs11` sealed to the TPM tpmDevice names, and
+// logs in to the configured token with it.
+func buildPKCS11BarrierStrategy(ctx context.Context, dataDir, tpmDevice string) (xkms.SealingStrategy, io.Closer, error) {
 	cfg := GetConfig()
 	if cfg == nil {
 		return nil, nil, ErrBarrierConfigNotLoaded
@@ -118,7 +118,7 @@ func buildPKCS11BarrierStrategy(ctx context.Context, dataDir, tpmDevice string, 
 		return nil, nil, err
 	}
 
-	store, closeStore, err := openBarrierPreseal(dataDir, tpmDevice, tpmSimulator)
+	store, closeStore, err := openBarrierPreseal(dataDir, tpmDevice)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -133,12 +133,12 @@ func buildPKCS11BarrierStrategy(ctx context.Context, dataDir, tpmDevice string, 
 	return strategy, closer, nil
 }
 
-// openBarrierPreseal opens the TPM tpmDevice and tpmSimulator select and the
+// openBarrierPreseal opens the TPM tpmDevice names and the
 // pre-barrier secret store under dataDir. The returned func closes the store
 // and then the TPM.
-func openBarrierPreseal(dataDir, tpmDevice string, tpmSimulator bool) (*xkms.PresealStore, func() error, error) {
+func openBarrierPreseal(dataDir, tpmDevice string) (*xkms.PresealStore, func() error, error) {
 	logger := slog.Default()
-	tpm, tpmCloser, err := openBarrierPresealTPM(logger, dataDir, tpmDevice, tpmSimulator)
+	tpm, tpmCloser, err := openBarrierPresealTPM(logger, dataDir, tpmDevice)
 	if err != nil {
 		return nil, nil, &BarrierError{Operation: "open_tpm", Err: err}
 	}

@@ -1736,7 +1736,7 @@ func createBarrierStorage(cfg *FIDO2Config) (authenticator.StatefulCredentialSto
 		password = strings.TrimSpace(strings.SplitN(string(raw), "\n", 2)[0])
 	}
 
-	barrierBackend, err := openBarrierBackend(password, dataDir, cfg.TPMDevice, false)
+	barrierBackend, err := openBarrierBackend(password, dataDir, cfg.TPMDevice)
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrFIDO2BarrierUnsealFailed, Cause: err}
 	}
@@ -1966,7 +1966,7 @@ func createFIDO2XKMSSoftwareKeyBackend(cfg *FIDO2Config, logger *slog.Logger) (k
 		password = strings.TrimSpace(strings.SplitN(string(raw), "\n", 2)[0])
 	}
 
-	barrierBackend, err := openBarrierBackend(password, dataDir, cfg.TPMDevice, false)
+	barrierBackend, err := openBarrierBackend(password, dataDir, cfg.TPMDevice)
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrFIDO2BarrierUnsealFailed, Cause: err}
 	}

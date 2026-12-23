@@ -312,6 +312,9 @@ func probeMasterWithClientCert(address string, clientCert tls.Certificate, roots
 		RootCAs:      roots,
 		ServerName:   host,
 		MinVersion:   tls.VersionTLS13,
+		// The master is a gRPC server, which refuses a TLS client that
+		// offers no ALPN protocol.
+		NextProtos: []string{"h2"},
 	})
 	if err != nil {
 		return err

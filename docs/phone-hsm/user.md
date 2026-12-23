@@ -340,6 +340,7 @@ which stored record is at fault without opening the file.
 
 ## Where to go next
 
+- From install to a phone-signed xkmsd login, with restarts: [`live-pairing.md`](live-pairing.md)
 - The authenticator that uses the phone: [`../virtual-authenticator/user.md`](../virtual-authenticator/user.md)
 - Trusting Android attestation roots: [`../platform-trust/user.md`](../platform-trust/user.md)
 - Hardware-backed keys generally: [`go-xkms/docs/crypto-backends/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/user.md)
