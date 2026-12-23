@@ -1,6 +1,6 @@
 # Setup Wizard — CLI
 
-> **Status: NORMATIVE** · Feature: `setup-wizard` · Module: `go-xkey` · Last verified: 2026-09-21
+> **Status: NORMATIVE** · Feature: `setup-wizard` · Module: `go-xkey` · Last verified: 2026-12-23
 
 No CLI surface: the wizard is reachable only through the desktop GUI's Wails
 bindings (see [api.md](api.md)). There is deliberately no `xkey setup` verb,
@@ -9,7 +9,7 @@ their acknowledgement; a non-interactive path would have nowhere to put that.
 
 After setup, the PINs the wizard established are managed with the `xkey pin`
 group, which resolves the same governing PIN backend the wizard selected
-(software or TPM2 — see [../pin strategy](../setup-wizard/engineering.md#shared-governing-pin-strategy-go-xkms307)
+(software or TPM2 — see [the shared PIN strategy](engineering.md#shared-governing-pin-strategy-go-xkms307)
 and `xkey pin status`). Note that `xkey pin set-so` is the host PIN
 service's SO PIN, not the FIDO2 authenticator's, which is a different
 credential (go-xkms#233).
