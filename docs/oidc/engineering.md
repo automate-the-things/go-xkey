@@ -247,7 +247,7 @@ the underlying cause.
 | `--barrier-password-stdin` | `login`, `token`, `refresh`, `logout`, `aws` | Read the barrier password from standard input |
 | `--barrier-password-file <path>` | `login`, `token`, `refresh`, `logout`, `aws` | First line of the named file |
 | `XKEY_BARRIER_PASSWORD` | (environment) | Read when neither flag is set; the source the detached background worker relies on via environment inheritance |
-| `XKEY_DATA_DIR` / `data_dir` config key | (shared, `resolveDataDir`) | Overrides where the barrier-backed and no-barrier-fallback stores are rooted (default `~/.xkey/data`); the OIDC commands have no `--data-dir` flag |
+| `XKEY_DATA_DIR` | (shared, `resolveDataDir`) | Overrides where the barrier-backed and no-barrier-fallback stores are rooted (default `~/.xkey/data`); the OIDC commands have no `--data-dir` flag |
 
 There is no `--barrier-password` value flag: a value on the command line is
 visible to every other process on the host via `ps`.

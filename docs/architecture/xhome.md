@@ -140,8 +140,7 @@ persists state resolves the data directory through one chain in
 |----------|--------|-------|
 | 1 | The group's `--data-dir` flag | Only `pin`, `barrier`, `secret-service`, `acme enroll` and `acme endorse` expose one (`pin.go:140`, `barrier.go:110`, `secret_service.go:98`, `acme_enroll.go:296`, `acme_endorse.go:67`). |
 | 2 | `XKEY_DATA_DIR` env var | Used as given (cleaned), whether or not it exists. |
-| 3 | Config key `data_dir` | Same handling as the env var. |
-| 4 | `Home.DataDir()` | `<root>/data` under the home resolved by the order above. |
+| 3 | `Home.DataDir()` | `<root>/data` under the home resolved by the order above. |
 
 The chain has a creating variant (`resolveDataDir`, used by commands that
 initialise state) and a non-creating variant (`resolveDataDirExisting`,
@@ -165,7 +164,8 @@ empty data directory). Feature groups obtain `<dataDir>/<feature>` from
 | `oath`, the OIDC token and AWS session stores | the secret-store backend opened over `<dataDir>` (`resolveSecretStoreBackend`) | creating |
 
 Because they share the chain, all of these groups honour `XKEY_HOME`, the
-portable `.xkey-home` marker, `XKEY_DATA_DIR` and `data_dir` identically.
+portable `.xkey-home` marker, and `XKEY_DATA_DIR` identically. The config file has no
+`data_dir` key: only `--data-dir` and `XKEY_DATA_DIR` move the data directory.
 A test in the CLI package (`TestNoAdHocDataDirLiterals`, `cmd/xkey/cmd/datadir_adoption_test.go:724`) fails the build
 if any command source outside `datadir.go` spells the data directory by
 hand.
