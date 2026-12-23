@@ -115,7 +115,7 @@ directly — only the SDK.
 | Source | Key / variable | Read by |
 |---|---|---|
 | Environment | `XKMSD_URL`, `XKEY_XKMSD_URL` | `sshClient` (CLI) via `resolveXKMSdEndpoint` — selects the server (any scheme) when `--server` is unset and `--local` is not given |
-| Environment | `XKMSD_TOKEN` | `sshClient` (CLI) via `resolveXKMSdToken` — bearer token on every transport; when unset, the login `xkey auth login` stored for the server URL |
+| Environment | `XKMSD_TOKEN` | `sshClient` (CLI) via `resolveXKMSdToken` — bearer token on every transport; when unset, the login `xkey auth login` stored for the server, matched by the TLS identity the server presents, or on a transport without TLS by the configured server name (`xkmsdServerRef`) |
 | Environment | `XKMSD_TLS_CA`, `XKMSD_TLS_CERT`, `XKMSD_TLS_KEY` | `sshClient` (CLI) — server trust and mTLS client credential on TLS transports |
 | Environment / config file | `XKMSD_SERVER_NAME`, then `xkmsd.server_name` | `resolveXKMSdServerName` (CLI) — names a server reached without TLS, so the login `xkey auth login` stored for it is found |
 | Config file | `xkmsd.tls_ca_file` | `resolveXKMSdTLSCAFile` (CLI) — CA bundle used when neither `--tls-ca` nor `XKMSD_TLS_CA` is set |
