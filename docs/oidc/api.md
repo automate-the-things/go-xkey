@@ -1,0 +1,89 @@
+# OIDC — API
+
+> **Status: NORMATIVE** · Feature: `oidc` · Module: `go-xkey` · Last verified: 2026-12-23
+
+xkey serves no OIDC transport of its own: it is a relying party of the
+providers it logs in to. Its API is the GUI's Wails binding `OIDCService`
+and the Go packages `pkg/oidc/aws` and `pkg/oidc/handlers`, which the CLI
+(`cmd/xkey/cmd/oidc_aws.go`) and the GUI share. The connected xkmsd's
+server-side credentials have their own binding, `OIDCServerService`, listed
+in [../gui/api.md](../gui/api.md). Design: [architecture.md](architecture.md).
+Exported surface, invariants and tests: [engineering.md](engineering.md).
+
+## GUI binding: `OIDCService` (`oidc_service.go`)
+
+| Capability | Method |
+|---|---|
+| Provider templates | `GetTemplates() []OIDCProviderTemplateInfo` |
+| List / get providers | `GetProviders() []OIDCProviderEntry`, `GetProvider(name string) (*OIDCProviderEntry, error)` |
+| Add / update / delete a provider | `AddProvider(entry *OIDCProviderEntry) error`, `UpdateProvider(name string, entry *OIDCProviderEntry) error`, `DeleteProvider(name string) error` |
+| Discovery | `DiscoverProvider(issuer string) (*oidc.Provider, error)` |
+| Log in / out | `Login(providerName string) (*OIDCLoginResult, error)`, `Logout(providerName string) error` |
+| Tokens | `GetTokenInfo(providerName string) (*OIDCTokenInfo, error)`, `GetRawTokenResponse(providerName string) (string, error)`, `GetAccessToken(providerName string) (string, error)`, `GetAllTokens() []OIDCTokenInfo`, `RefreshToken(providerName string) (*OIDCTokenInfo, error)` |
+| Auto-refresh | `StartAutoRefresh(providerName string) error`, `StopAutoRefresh(providerName string) error`, `StopAllRefresh() error`, `GetRefreshStatus(providerName string) (*OIDCRefreshStatus, error)`, `GetAllRefreshStatus() []OIDCRefreshStatus` |
+| Run a script or program on a token | `ExecuteScript(providerName string, script string) (*OIDCExecResult, error)`, `ExecuteProgram(providerName string, programPath string) (*OIDCExecResult, error)`, `ExecuteScriptFile(providerName string, filePath string) (*OIDCExecResult, error)` |
+| Saved scripts | `SaveScript(name string, content string) (*OIDCSavedScript, error)`, `ListScripts() ([]*OIDCSavedScript, error)`, `GetScriptContent(fileName string) (string, error)`, `DeleteScript(fileName string) error`, `GetSavedScriptPath(fileName string) (string, error)`, `BrowseScriptFile() (string, error)` |
+| Go-side (wiring, called by `App`) | `SetCallback`, `SetCallbackUnavailable`, `Callback`, `SetDataDir`, `SetBackend`, `SetTokenStore`, `SetContext`, `SetBrowserOpen`, `SetAWSEndpointOverrides`, `Close` |
+
+## Package API
+
+`pkg/oidc/aws` — AWS sign-in with DPoP:
+
+- `NewClient(config *ClientConfig, dpopKey *oidc.DPoPKey) (*Client, error)`;
+  `(*Client).AuthCodeURL`, `Exchange`, `Refresh`, `AuthorizeEndpoint`,
+  `TokenEndpoint`, `GetConfig`, `SetDPoPKey`, `GetDPoPKey`,
+  `SetDPoPNonce`, `GetDPoPNonce`
+- `Login(ctx context.Context, opts LoginOptions, onAuthURL func(authURL string)) (*LoginResult, error)`
+- `RefreshCredentials(ctx context.Context, client *Client, refreshToken string) (*TokenResponse, string, error)`
+- `ParseTokenResponse(data []byte) (*TokenResponse, error)`; `(*TokenResponse).ToTokenData`,
+  `GetCredentials`, `GetExpirationTime`, `IsCredentialsExpired`,
+  `CredentialsTimeRemaining`, `HasCredentials`, `IsError`
+
+`pkg/oidc/handlers` — where a token goes after login:
+
+- `NewForMode(mode, profile, credentialsFile, execCmd string) (OutputHandler, error)`
+- The `OutputHandler` interface, implemented by `NewAWSCredentialsHandler(profile string)`,
+  `NewExecHandler(command string)`, `NewJSONHandler()`, `NewNoopHandler()` and
+  `NewChainHandler(handlers ...OutputHandler)`
+- `ValidateTokenData(data *TokenData) error`
+
+## Errors
+
+`OIDCService` sentinels (`pkg/gui/services/errors.go`):
+`ErrOIDCProviderNotFound`, `ErrOIDCProviderExists`,
+`ErrOIDCProviderNameRequired`, `ErrOIDCInvalidProvider`,
+`ErrOIDCInvalidIssuer`, `ErrOIDCDiscoveryFailed`, `ErrOIDCInvalidLaunchURL`,
+`ErrOIDCLoginFailed`, `ErrOIDCAWSRegionRequired`, `ErrOIDCCallbackFailed`,
+`ErrOIDCCallbackTimeout`, `ErrOIDCCallbackNoCode`, `ErrOIDCStateMismatch`,
+`ErrOIDCTokenExchangeFailed`, `ErrOIDCTokenNotFound`,
+`ErrOIDCTokenStoreUnavailable`, `ErrOIDCNoRefreshToken`,
+`ErrOIDCRefreshFailed`, `ErrOIDCLogoutFailed`, `ErrOIDCAutoRefreshDisabled`,
+`ErrOIDCRefreshAlreadyRunning`, `ErrOIDCExecEmpty`, `ErrOIDCExecFailed`,
+`ErrOIDCTemplateNotFound`, `ErrOIDCScriptNameRequired`,
+`ErrOIDCScriptContentRequired`, `ErrOIDCScriptNotFound`,
+`ErrOIDCScriptDirUnavailable`.
+
+`pkg/oidc/aws` sentinels: `ErrMissingRegion`, `ErrMissingClientID`,
+`ErrMissingDPoPKey`, `ErrTokenRequestFailed`, `ErrAuthorizationFailed`,
+`ErrInvalidResponse`, `ErrMissingCredentials`, `ErrDPoPNonceRequired`,
+`ErrCredentialsExpired`, `ErrNonceRetryExhausted`, `ErrLoginFailed`,
+`ErrCallbackFailed`, `ErrLoginTimeout`, `ErrStateMismatch`,
+`ErrNoAuthorizationCode`, `ErrTokenExchangeFailed`, `ErrRefreshFailed`.
+
+`pkg/oidc/handlers` sentinels: `ErrExecCommandRequired`,
+`ErrExecCommandFailed`, `ErrJSONMarshalFailed`,
+`ErrAWSCredentialsPathRequired`, `ErrAWSProfileRequired`,
+`ErrAWSCredentialsWrite`, `ErrAWSCredentialsRead`,
+`ErrAWSResponseMissingCredentials`, `ErrAWSInvalidAccessKeyID`,
+`ErrAWSInvalidSecretAccessKey`, `ErrAWSInvalidSessionToken`,
+`ErrAWSInvalidProfile`, `ErrAWSInvalidRegion`, `ErrInvalidAWSResponse`,
+`ErrNilTokenResponse`, `ErrOutputWriteFailed`, `ErrUnknownOutputMode`,
+`ErrExecModeRequiresCommand`.
+
+Both packages also define `DetailError` and `SentinelCauseError`, which
+carry context around a sentinel.
+
+## See also
+
+- [cli.md](cli.md) — every `xkey oidc` verb and flag
+- [user.md](user.md) — task-oriented usage
