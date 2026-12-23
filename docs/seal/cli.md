@@ -110,8 +110,9 @@ The verb that belongs to this feature is `auto-unseal`:
 | `xkey tpm policy auto-unseal --off` | Clears the mark and deletes the sealed password; the barrier then needs its password |
 | `xkey tpm policy create <name> --pcrs ... --auto-unseal` | Creates the policy and enables auto-unseal in one step |
 
-With `--xkmsd-url` (or `XKMSD_URL`) the verb sets the mark on the server's
-policy instead, for the server's barrier.
+With an xkmsd server configured (`--xkmsd-url`, `XKMSD_URL`,
+`XKEY_XKMSD_URL` or `xkmsd.address` in the xkey config) the verb sets the
+mark on the server's policy instead, for the server's barrier.
 
 ## Other `xkey tpm` flags
 
@@ -162,7 +163,12 @@ xkey tpm policy update boot --branch next --reference-values bootloader-v2.corim
 Writes the TPM's EK certificates to `<dir>/ek-cert-rsa.pem` and
 `<dir>/ek-cert-ec.pem` (mode 0600, written atomically; the directory is
 created with mode 0750 when missing) and prints the issuer CN and serial of
-each. Run it before `tpm provision`, which destroys the manufacturer keys.
+each. It opens the TPM like the other `tpm` verbs, which needs a persistent
+EK: on a TPM without one it fails with `ErrTPMNotInitialized` (`tpm: not
+initialized - run 'tpm provision' first`) before it reads any certificate.
+Where a persistent EK exists, run it before `tpm provision`, which destroys
+the manufacturer keys; where none exists, it cannot run before
+`tpm provision`.
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -172,7 +178,7 @@ each. Run it before `tpm provision`, which destroys the manufacturer keys.
 xkey tpm ek backup --output ./ek-backup
 ```
 
-With neither certificate on the TPM it fails with
+With a persistent EK but neither certificate on the TPM it fails with
 `no EK certificates available to backup`. `tpm ek export` also takes
 `--output`, and there it is required.
 
@@ -181,9 +187,11 @@ With neither certificate on the TPM it fails with
 Takes no arguments. Replaces the scope's TPM-resident policy authority:
 every policy is re-approved under the new authority and the old authority
 stops authorizing. Nothing is re-keyed. It prints the new authority's
-generation, name and epoch (`-o json` for JSON). With `--xkmsd-url` or
-`XKMSD_URL` set it rotates the server's authority; otherwise the local
-one.
+generation, name and epoch (`-o json` for JSON). With an xkmsd server
+configured it rotates the server's authority, otherwise the local one. The
+server is the first of `--xkmsd-url`, `XKMSD_URL`, `XKEY_XKMSD_URL` and the
+`xkmsd.address` key of the xkey config, so an `xkmsd.address` in the config
+alone sends the rotation to the server.
 
 ```bash
 xkey tpm authority rotate
@@ -193,8 +201,9 @@ xkey tpm authority rotate
 
 Lists the ids of the keys and sealed objects bound to the policy, or prints
 `No objects are bound to "<name>"`. `-o json` prints JSON. Like the other
-`tpm policy` verbs it acts on xkmsd when `--xkmsd-url` or `XKMSD_URL` is
-set, and on the local policies otherwise.
+`tpm policy` verbs it acts on xkmsd when a server is configured
+(`--xkmsd-url`, `XKMSD_URL`, `XKEY_XKMSD_URL` or `xkmsd.address` in the xkey
+config), and on the local policies otherwise.
 
 ```bash
 xkey tpm policy objects boot
@@ -208,8 +217,8 @@ The Initial Attestation Key, persisted at handle `0x81010002` by default.
 |---|---|---|
 | `iak show` | `-o json` | Shows the IAK |
 | `iak create` | `--force` (`false`): recreate an existing IAK; `--template string` (`rsa2048`): `rsa2048`, `rsa-pss` or `ecc256`, applied only when set, otherwise the configured key type is used | Creates the IAK; needs the EK |
-| `iak export` | `--output string` (**required**; `-` for stdout) | Exports the IAK public key |
-| `iak csr` | `--output string` (**required**); `--subject string` | Writes a TCG-CSR-IDEVID; needs the IDevID and the IAK, and warns when no EK certificate is present |
+| `iak export` | `--output string` (**required**; `-` for stdout) | Exports the IAK certificate as PEM; fails with `ErrCertificateNotFound` when the TPM holds none |
+| `iak csr` | `--output string` (**required**); `--subject string`, which has no effect | Writes a TCG-CSR-IDEVID; needs the IDevID and the IAK, and warns when no EK certificate is present |
 
 ```bash
 xkey tpm iak create --template ecc256
@@ -220,7 +229,8 @@ Errors: `ErrInvalidIAKTemplate` (`tpm: invalid IAK template - must be
 rsa2048, rsa-pss, or ecc256`); `ErrIAKAlreadyExists` (`tpm: IAK already
 exists - use --force to recreate`); `EK not found - run 'tpm provision'
 first`; for `csr`, `IDevID not found - create with 'tpm idevid create'
-first` and `IAK not found - run 'tpm provision' first`.
+first` and `IAK not found - run 'tpm provision' first`; for `export`,
+`ErrCertificateNotFound` when there is no IAK certificate.
 
 ### `xkey tpm idevid`
 
@@ -229,10 +239,10 @@ default.
 
 | Verb | Flags | What it does |
 |---|---|---|
-| `idevid show` | none | Shows the IDevID key and certificate |
+| `idevid show` | `-o json` | Shows the IDevID key and certificate |
 | `idevid create` | `--force` (`false`): recreate, removing the old certificate; `--template string` (`rsa2048`); `--model string` (**required**); `--serial string` (**required**) | Creates the IDevID key; needs the IAK. The model and serial are printed |
 | `idevid export` | `--output string` (**required**; `-` for stdout) | Exports the IDevID certificate |
-| `idevid csr` | `--output string` (**required**); `--subject string` | Writes a TCG-CSR-IDEVID |
+| `idevid csr` | `--output string` (**required**); `--subject string`, which has no effect | Writes a TCG-CSR-IDEVID |
 | `idevid csr export` | `--output string` (**required**; `-` for stdout); `--organization`, `--organizational-unit`, `--country`, `--province`, `--locality` (each overrides the OpenSSL config default) | Writes a PEM X.509 CSR signed by the IDevID key |
 | `idevid cert import` | `--cert string` (**required**); `--force` (`false`): skip the public key check | Stores a CA-issued IDevID certificate in owner-hierarchy NV, authorized with `--hierarchy-auth` |
 
@@ -257,7 +267,7 @@ SRK.
 
 | Verb | Flags | What it does |
 |---|---|---|
-| `lak show` | none | Shows the LAK |
+| `lak show` | `-o json` | Shows the LAK |
 | `lak create` | `--force` (`false`): recreate an existing LAK | Creates the LAK, with `--hierarchy-auth` as owner auth; needs the IAK and the enrolled Platform SRK (`xkey tpm srk enroll`) |
 | `lak cert export` | `--certify-info`, `--signature`, `--public-area` (all **required**); `--nonce` (hex) | Certifies the LAK under the IAK with TPM2_Certify and writes the evidence `xkmsctl ca tcg issue-lak` takes (flags in the table above) |
 | `lak cert import` | `--cert string` (**required**); `--force` (`false`): skip the public key check | Stores the CA-issued LAK certificate |
@@ -281,7 +291,8 @@ trusted-firmware board's OTA images, on xkmsd. Each board has one key,
 named `ota-image-<board-id>`. A board id is 1-63 characters of `a-z`, `0-9`
 and single inner hyphens; xkmsd refuses a malformed one. Every verb is
 remote only: the server is chosen as for `xkey ca` (`--xkmsd-url`, then
-`XKMSD_URL`, then the config), and with none configured the verb fails with
+`XKMSD_URL`, then `XKEY_XKMSD_URL`, then `xkmsd.address` in the xkey
+config), and with none configured the verb fails with
 `ErrXKMSdURLRequired`, wrapped in its own error. The global `--backend`
 flag (default `software`) names the key backend on the server.
 
@@ -372,8 +383,11 @@ from the server is `ErrOTAImageSignFailed`.
 barrier`) both accept the barrier flags below. For a `tpm2`-strategy
 barrier they try TPM-policy auto-unseal first, then a direct TPM unseal. For a
 cloud KMS strategy (`aws_kms`, `gcp_kms`, `azure_kv`, `vault`) they rebuild
-the backend from the connection settings `xkey barrier init` persisted to
-the config file the CLI reads (see `xkey barrier init`) and unseal with it — no password. For `pkcs11` they release
+the backend from the connection settings in the config file the CLI loaded
+and unseal with it — no password. `xkey barrier init` saved those settings
+to `~/.config/xkey/xkey.yaml`, which the CLI does not read by default, so
+pass `--config ~/.config/xkey/xkey.yaml` or copy the settings into the
+CLI's file (see `xkey barrier init`). For `pkcs11` they release
 the token PIN that `xkey barrier init` sealed to the TPM, log in to the token
 named in the config file, and unseal, again with no password. For `software`
 they need a password. `shamir` is refused with a typed error naming the

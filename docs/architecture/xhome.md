@@ -20,17 +20,20 @@ If none of the strategies succeed, `Resolve()` returns `ErrHomeNotResolved`.
 
 ## Directory Layout
 
-Once a root is resolved, `Home` exposes well-known paths beneath it:
+Once a root is resolved, the CLI keeps its files in these places beneath it:
 
 ```
 <root>/
-  config.yaml     # ConfigPath()   - application configuration
+  config.yaml      # ConfigPath()   - application configuration
   xkey.luks        # LUKSPath()     - LUKS2 encrypted container
+  devices.yaml     # paired device configs (getDevicesConfigPath, cmd/xkey/cmd/device.go)
   data/            # DataDir()      - barrier-encrypted data
-  trust/           # TrustDir()     - public CA certificates
-  ca/              # CADir()        - local User CA
-  devices/         # DevicesDir()   - paired device configs
+    trust/         # public CA certificates (`xkey trust`, the same <data>/trust the GUI opens)
 ```
+
+`Home` also has `TrustDir()`, `CADir()` and `DevicesDir()` (`<root>/trust`,
+`<root>/ca`, `<root>/devices`, below), but no code outside `pkg/xhome` calls
+them, so none of those directories is used.
 
 ## API Reference
 
@@ -187,8 +190,9 @@ For portable or USB deployments, place an empty `.xkey-home` file next to the xk
   xkey              # binary
   .xkey-home        # marker file (can be empty)
   config.yaml
+  devices.yaml
   data/
-  trust/
+    trust/
 ```
 
 When the binary detects this marker in its own directory, it uses that directory as the xKey home without requiring environment variables or a user home directory.
