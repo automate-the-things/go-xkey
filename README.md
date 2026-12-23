@@ -150,8 +150,14 @@ xkey --help
 Encrypt the local store, then store a one-time-code secret and read a code,
 with no server:
 
+The `read -rs` line waits for typed input, so it is a block of its own: paste
+it, type the password and press Enter, then paste the next block.
+
 ```sh
 read -rs XKEY_BARRIER_PASSWORD && export XKEY_BARRIER_PASSWORD
+```
+
+```sh
 xkey barrier init --strategy software   # asks for the same password twice
 echo JBSWY3DPEHPK3PXP | xkey oath add --name GitHub --issuer GitHub --secret-stdin
 xkey oath generate GitHub

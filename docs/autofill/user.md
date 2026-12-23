@@ -47,8 +47,16 @@
    let `serve` create it: if no barrier exists, the password you give
    becomes the barrier password, so check it for typos. Then:
 
+   Type the barrier password; the `read -rs` line waits for typed input, so
+   paste it on its own:
+
    ```bash
    read -rs XKEY_BARRIER_PW
+   ```
+
+   Then start the server:
+
+   ```bash
    printf '%s' "$XKEY_BARRIER_PW" | xkey extension serve --barrier-password-stdin
    ```
 
@@ -108,7 +116,18 @@ use.
 
 ```bash
 xkey barrier init --strategy software   # once, if the barrier does not exist yet
+```
+
+Type the barrier password; the `read -rs` line waits for typed input, so
+paste it on its own:
+
+```bash
 read -rs XKEY_BARRIER_PW
+```
+
+Then start the server:
+
+```bash
 printf '%s' "$XKEY_BARRIER_PW" | xkey extension serve --barrier-password-stdin
 # or, with an already-provisioned TPM-sealed barrier:
 xkey extension serve --tpm-device /dev/tpmrm0

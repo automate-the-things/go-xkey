@@ -79,6 +79,11 @@ stdin — it is not an interactive-only command:
 
 ```bash
 read -rs BARRIER_PASSWORD
+```
+
+The `read -rs` line waits for typed input, so paste it on its own, then:
+
+```bash
 printf '%s\n' "$BARRIER_PASSWORD" | xkey barrier unseal
 ```
 
@@ -443,7 +448,16 @@ xkey barrier init --strategy tpm2
 # A human captures the current boot state as a named TPM policy and seals
 # the barrier password under it
 xkey tpm policy create boot-policy --pcrs 0,2,4,7 --bank sha256
+```
+
+Type the barrier password; each `read -rs` line in this section waits for
+typed input, so paste it on its own:
+
+```bash
 read -rs BARRIER_PASSWORD
+```
+
+```bash
 printf '%s\n' "$BARRIER_PASSWORD" | xkey tpm policy auto-unseal boot-policy
 
 # From then on, an agent's unseal needs no password
@@ -451,14 +465,24 @@ xkey barrier unseal --auto
 
 # ...and neither does a headless daemon
 xkey extension serve --socket /run/xkey/xkey.sock
+```
 
-# A PKCS#11 token seals the root key; its PIN (first line) is sealed to the TPM
+A PKCS#11 token seals the root key; its PIN (first line) is sealed to the
+TPM. Type the token PIN:
+
+```bash
 read -rs TOKEN_PIN
+```
+
+```bash
 printf '%s\n%s\n%s\n' "$TOKEN_PIN" "$BARRIER_PASSWORD" "$BARRIER_PASSWORD" |
   xkey barrier init --strategy pkcs11 \
     --pkcs11-library /usr/lib/softhsm/libsofthsm2.so --pkcs11-token xkey-barrier
+```
 
-# After a firmware/kernel update changes the measured boot state
+After a firmware or kernel update changes the measured boot state:
+
+```bash
 xkey tpm policy verify boot-policy   # reports the change, non-zero exit
 xkey tpm policy update boot-policy   # re-captures and re-approves; nothing is re-sealed
 ```
