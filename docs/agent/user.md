@@ -5,11 +5,11 @@
 
 ## What this is
 
-The xKey network agent lets a remote machine use the xKey services running
-on a master machine — PKCS#11, FIDO2, PIV, CCID, crypto, SSH — without the
-remote machine ever holding key material. All operations are proxied over
-an mTLS connection back to the master, which is the only place private keys
-live.
+The xKey network agent is the trust layer between a master machine and remote
+machines: the master's mTLS server, the enrollment records and their removal.
+The server offers no service: PKCS#11, FIDO2, PIV, CCID, crypto and SSH
+operations are not proxied, so an enrolled machine cannot use the master's
+keys.
 
 ## Enroll and start the server
 
@@ -24,28 +24,26 @@ xkey agent start --xkmsd-url grpcs://kms.example.com:8443 \
     --tls-cert server.pem --tls-key server-key.pem --tls-ca ca.pem
 ```
 
-Then generate a code for the remote device's operator to use. This can be
-run from any machine and process with access to the same xKey data
-directory the running `agent start` uses — a separate terminal, a script,
-or later — since the code's hash is persisted to the enrollment store and
-honored by whichever process the enrolling agent reaches:
+`agent code` generates a one-time code and persists its hash to the enrollment
+store in the xKey data directory. No command and no network call redeems a
+code, so a remote device cannot enroll with one:
 
 ```
 xkey agent code --validity 30m
 ```
 
-The code is redeemed by the master's own enrollment service, which has no
-remote API: `xkey device enroll` on a remote device refuses `--code`. A
-remote device enrolls against the xkmsd certificate authority instead, then
-connects to the master:
+The master's enrollment service has no remote API, and `xkey device enroll` on
+a remote device refuses `--code`. A remote device enrolls against the xkmsd
+certificate authority instead. `device connect` then prepares the connection;
+it calls nothing on the master, although it prints `Connected to master`:
 
 ```
 xkey device enroll --server master.example.com:9443 --xkmsd-url grpcs://kms.example.com:8443
 xkey device connect master.example.com:9443
 ```
 
-If the remote device instead submits a request for manual approval, list
-and approve it from the master:
+No remote call submits a request for manual approval, so `agent pending` lists
+none from a remote device. The verbs for requests in the store are:
 
 ```
 xkey agent pending
