@@ -619,6 +619,7 @@ func TestDaemon_ReadWriteAlias(t *testing.T) {
 	})
 
 	t.Run("set_alias_on_a_store_without_alias_persistence_is_a_no-op", func(t *testing.T) {
+		require.NoError(t, store.CreateFolder("Custom"))
 		collectionPath := daemon.mapper.CollectionPathFromFolder("Custom")
 		dbusErr := daemon.SetAlias("custom", collectionPath)
 
@@ -648,6 +649,7 @@ func TestDaemon_ReadWriteAlias_Persisted(t *testing.T) {
 	daemon, err := NewDaemon(store, newTestBarrier(t), nil, nil)
 	require.NoError(t, err)
 
+	require.NoError(t, store.CreateFolder("Custom"))
 	collectionPath := daemon.mapper.CollectionPathFromFolder("Custom")
 	dbusErr := daemon.SetAlias("custom", collectionPath)
 	require.Nil(t, dbusErr)
