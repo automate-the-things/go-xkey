@@ -124,13 +124,11 @@ family reporting itself unconfigured.
 `cmd/xkey/cmd/fido2_phone_bridge.go`'s `connectXKMSdBridge` — the bridge
 `xkey fido2` builds when it pairs the FIDO2 phone backend to xkmsd — calls
 this exact same `buildListenBridgeConfig`, passing the `fido2` command's own
-`--barrier-password`/`--barrier-password-file` flags through (go-xkms#1041).
-Before that change it built its own `pairing.BridgeConfig` with nothing but
-the TPM enroller wired, so a phone paired through `xkey fido2` got
-`ErrorCodeFeatureUnavailable` for `remote.oath*`, `remote.pivListSlots`/
-`pivGetCert`, and `remote.sync*` even when a phone paired through
-`xkey device listen` reached them fine. There is exactly one place either
-command wires these collaborators now, and exactly one place
+`--barrier-password`/`--barrier-password-file` flags through (go-xkms#1041),
+so a phone paired through `xkey fido2` reaches `remote.oath*`,
+`remote.pivListSlots`/`pivGetCert` and `remote.sync*` exactly as one paired
+through `xkey device listen` does. There is exactly one place either
+command wires these collaborators, and exactly one place
 (`listenBridgeCollaborators.Close`, called from both `connectListenBridge`'s
 and `connectXKMSdBridge`'s shutdown paths) that releases them.
 
@@ -294,16 +292,13 @@ phone. None degrade to an unencrypted or unauthenticated path.
 
 **What the fingerprint proves — and what it does not.** `DeviceFingerprint` is
 the SHA-256 of the device's persistent **attested key**'s
-`SubjectPublicKeyInfo` (#93/#129). Two of the three limits that used to apply
-are closed; read this section as the history of how, because each was a real
-defect and the shape of the fix is what the current design is for.
+`SubjectPublicKeyInfo` (`pairingproto.AttestedKeyFingerprint(chain[0])` in
+`attestation.VerifyDeviceAttestation`, `pkg/attestation/device.go`).
 
-1. **Device-unique (was: not device-unique).** The value used to be the hash of
-   the attestation chain's **root** — on a verified chain a *configured*
-   Android-hardware trust anchor, shared by every handset issued under it. It
-   identified a vendor, not a device, and two handsets of the same family
-   produced the same value. It is now the attested key itself, generated inside
-   **this** handset's TEE/StrongBox and certified by the chain.
+1. **It is device-unique.** The attested key is generated inside **this**
+   handset's TEE/StrongBox and certified by the chain. A trust anchor would
+   not do: it is a vendor CA shared by every handset issued under it, so it
+   identifies a vendor, not a device.
 
    Hashing the **SPKI** rather than the leaf DER is deliberate: re-attesting the
    same key reissues the leaf with a fresh serial and validity window, so an
@@ -311,54 +306,52 @@ defect and the shape of the fix is what the current design is for.
    key rotation — which is exactly the event a pairing must be re-established
    for.
 
-   The anchor is still read back out of the chain x509 built
-   (go-xkms `attestation.VerifiedTrustAnchor`), but only for display. "Configured" is broader than
-   "embedded": `Verifier.BuildTrustPool` merges the local trust store's
-   `PurposeAndroidHardware` certificates with `truststore.LoadEmbeddedRoots`, so
-   a chain can verify under a root an operator installed with `xkey trust` and
-   never appear in the embedded set at all. `findMatchingTrustRoot` is called
-   with whatever root list its caller passes; the GUI passes the embedded roots
+   The anchor the chain verified **under** is reported for display only
+   (`Verified.TrustAnchor`, from the SDK's `xkms.VerifyAndroidDeviceKey`),
+   never `chain[len-1]`: verification proves the leaf chains to some
+   certificate in the pool and says nothing about what the peer appended after
+   it. There is one pool (`verifier.BuildTrustPool(truststore.PurposeAndroidHardware)`
+   in `attestation.LoadTrust`), and the anchor comes from the verification, not
+   from a second root list that could disagree with it. "Configured" is broader
+   than "embedded": the pool merges the local trust store's
+   `PurposeAndroidHardware` certificates with the embedded roots, so a chain
+   can verify under a root an operator installed with `xkey trust` and never
+   appear in the embedded set at all. `findMatchingTrustRoot` is called with
+   whatever root list its caller passes; the GUI passes the embedded roots
    alone, so there it is a display lookup that can return `nil` for a chain that
    verified perfectly well under an operator-installed root.
 
-2. **Live attestation at connect time (was: not an attestation).** The identity
-   ack still compares the stored value against bytes **the peer sends**:
+2. **It is re-attested live on every connection.** The identity ack compares
+   the stored value against bytes **the peer sends**:
 
    ```go
    receivedFingerprint := ack[1:]                       // peer-supplied
    bytes.Equal(receivedFingerprint, cfg.ExpectedDeviceFingerprint)
    ```
 
-   That comparison is unchanged and still proves only continuity — it runs
-   before the handshake, so there is nothing else it *could* be. What changed is
-   that it is no longer the last word: since #129 a connection to a device bound
-   under protocol version 2 runs a **challenge-response re-attestation** once
-   the Noise session is up (`attestOverSession` with purpose `reattest`), and
-   the device must present its attestation chain **and** a fresh signature by
-   the attested key over this session's challenge. See *Challenge-response
+   That comparison proves only continuity — it runs before the handshake, so
+   there is nothing else it *could* be. It is not the last word: once the
+   Noise session is up, the connection runs a **challenge-response
+   re-attestation** (`attestation.VerifyReattestation`, purpose `reattest`),
+   and the device must present its attestation chain **and** a fresh signature
+   by the attested key over this session's challenge. See *Challenge-response
    attestation* below.
 
-3. **It is derived from a verified attestation — on every path.** This
-   was the third limit until #95, and it was the largest: pairing sent a nonce,
-   took the last certificate of whatever chain the phone returned, hashed it
-   and stored it, without calling `VerifyAndroidKeyAttestation`, without
-   comparing the nonce to the attestation extension, and without checking the
-   chain against any anchor. Every failure was a warning that let pairing
-   complete, so the stored value was the hash of a certificate **the phone
-   chose**.
+3. **It is derived from a verified attestation — on every path.**
+   `performPairingAttestation` (`cmd/xkey/cmd/device_pair.go`) and
+   `device attest-device` (`cmd/xkey/cmd/device_attest_device.go`) both call
+   `attestation.AttestOverSession`, which loads the trust material before it
+   asks for evidence and refuses unless the chain verifies against those
+   anchors AND the device signs this exchange's challenge with the key that
+   chain certifies. Both therefore apply the same hardware bar, so the gate
+   that establishes the binding is never weaker than the one that re-checks
+   it.
 
-   `performPairingAttestation` (`cmd/xkey/cmd/device_pair.go`) now **fails
-   closed**. It builds the trust material before it asks for evidence, and
-   `verifyPairingAttestation` refuses unless the chain verifies against those
-   anchors AND the device signs this pairing's challenge with the key that
-   chain certifies.
-
-   **What happens on a refusal is policy; what is recorded is not.** By the
-   owner ruling of 2026-08-23 on #95, whether pairing *aborts* on an
-   unattestable device is a setting, defaulting to abort. Whether an
-   **unverified claim may be written down** is not a setting and never becomes
-   one: that was the #95 defect itself. When policy allows an unattestable
-   pairing to proceed, `newPairedDeviceRecord` writes the pairing half of the
+   **What happens on a refusal is policy; what is recorded is not.** Whether
+   pairing *aborts* on an unattestable device is a setting, defaulting to
+   abort. Whether an **unverified claim may be written down** is not a setting
+   and never becomes one. When policy allows an unattestable pairing to
+   proceed, `newPairedDeviceRecord` writes the pairing half of the
    record — name, address, Noise keys, timestamp — and **nothing** about the
    device's hardware: no `SecurityLevel`, no `BootStateVerified`, no
    `DeviceBootHashHex`, no `DeviceFingerprint`, and no
@@ -387,10 +380,7 @@ defect and the shape of the fix is what the current design is for.
    | Sealed | no | `nil` — the plane exists but is unknown | **refuse**, whatever `devices.yaml` says |
    | Sealed, does not verify | yes | nothing: `ErrPairingPolicyRefused` | the pairing does not run |
 
-   This is the #118 contract and it replaced the monotone mitigation of #110.
-   That mitigation let an unverified section make the answer stricter and
-   never wider, which closed the fail-open Codex found — anyone who could
-   edit `xkey.yaml` could write
+   An edit to a sealed `xkey.yaml` such as
 
    ```yaml
    policy:
@@ -398,66 +388,35 @@ defect and the shape of the fix is what the current design is for.
      pairing_allow_unattestable_devices: true
    ```
 
-   and pair an unattestable device over a `devices.yaml` that refuses — but
-   it could not honour a deployment that legitimately locks the setting
-   **open** (a fleet that pairs development handsets). Now the same edit is
-   refused outright when the SO PIN is supplied and ignored when it is not,
-   and a sealed policy that verifies is obeyed in the permissive direction.
+   cannot pair an unattestable device over a `devices.yaml` that refuses: it
+   is refused outright when the SO PIN is supplied and ignored when it is not.
+   A sealed policy that verifies is obeyed in the permissive direction too, so
+   a deployment can legitimately lock the setting **open** (a fleet that pairs
+   development handsets).
 
    The SO PIN is never demanded: an ordinary pairing has no SO at the
    keyboard, and the price of not supplying it is the fail-closed answer.
-   When it is wanted it comes from the same three sources as the user PIN —
-   `--so-pin-stdin`, `XKEY_SO_PIN`, `--so-pin`, in that precedence
-   (`soPINUsage`). Where an SO PIN might live for a command with no operator
-   is an open owner decision on #290 and is not answered here.
+   When it is wanted it comes from `--so-pin-stdin` or `XKEY_SO_PIN`, in that
+   precedence (`soPINUsage`, `cmd/xkey/cmd/pin_input.go`); there is no
+   `--so-pin` value flag. Where an SO PIN might live for a command with no
+   operator is an open owner decision on #290 and is not answered here.
 
-   **Every absent value still means refuse.** Both policy fields are designed
-   so that the zero value is the safe one — "not locked, not allowed" — and a
-   `nil` policy is refuse by construction. That was originally forced by a
-   partial `policy:` block zeroing the keys it omitted (#114); with that
-   fixed it remains the right shape, because a default that means refuse and
-   a zero that means refuse agree.
+   **Every absent value means refuse.** Both policy fields are designed so
+   that the zero value is the safe one — "not locked, not allowed" — and a
+   `nil` policy is refuse by construction, so a partial `policy:` block that
+   omits a key, a default and a zero all agree.
 
-   One migration note that follows from `PolicyCanonicalJSON`: adding fields to
-   `PolicySection` changes the canonical encoding, so an enterprise deployment
-   must **re-seal** its policy after upgrading to a build with a different field
-   set. An unsealed upgrade reads as tampered — the correct direction to fail,
-   but a step someone has to take.
+   Because of `PolicyCanonicalJSON`, adding fields to `PolicySection` changes
+   the canonical encoding, so an enterprise deployment must **re-seal** its
+   policy after upgrading to a build with a different field set. An unsealed
+   upgrade reads as tampered — the correct direction to fail, but a step
+   someone has to take.
 
-   The stored fingerprint is the **anchor x509 actually verified under**, read
-   back out of the chain the verifier built (`attestation.VerifiedTrustAnchor`), never
-   `chain[len-1]`. The distinction is not cosmetic: verification proves the
-   leaf chains to some certificate in the pool and says nothing about what the
-   peer appended after it, so a valid chain with a trailing certificate still
-   verifies while `chain[len-1]` is attacker-chosen. An appended certificate is
-   therefore what it is — an unused extra — and cannot become the record.
-
-   Reading the anchor back is also why there is no second list of roots. The
-   first version of this fix kept a flat root list beside the pool and matched
-   by fingerprint; the list was built from the store's certificates for **every
-   purpose** while the pool held the Android-hardware ones alone, so a peer
-   could append a certificate stored under an unrelated purpose and have it
-   named as the anchor. Two sets that must agree are two sets that can
-   disagree. There is one pool, and the anchor comes from the verification.
-
-   `device attest-device` was corrected the same way — it verifies the chain
-   properly but hashed `chain[len-1]`, and `recordDeviceAttestation` overwrites
-   the pairing record, so it could have rewritten the value one command later.
-
-   Pairing verifies at the same bar `device attest-device` enforces —
-   `MinSecurityLevel: TrustedEnvironment` and `VerifyBootState: true` — which
-   is alignment rather than new policy. Without it pairing ADMITTED a device
-   that its own first re-attestation would refuse, so the weaker of the two
-   gates was the one establishing the binding.
-
-   **`VerifyBootState` is not sufficient on its own**, and pairing no longer
-   relies on it alone. The SDK's contract is *"if a `RootOfTrust` is present, it
-   must say verified"*, so an extension carrying **none** passes it. A trusted,
-   nonce-matching, StrongBox chain with no `RootOfTrust` was therefore reported
-   as `Chain Status: VERIFIED`, got a security level and an attestation
-   timestamp written to the record, and paired — having claimed nothing
-   whatsoever about its boot chain. For a phone-as-HSM pairing that claim *is*
-   the product.
+   **The boot state must be claimed, not merely not contradicted.** The SDK's
+   key-attestation contract is *"if a `RootOfTrust` is present, it must say
+   verified"*, so an extension carrying **none** passes it — a trusted,
+   nonce-matching StrongBox chain that claims nothing about its boot chain.
+   For a phone-as-HSM pairing that claim *is* the product.
 
    `android.RequireAttestedBootState` enforces the missing half, and refuses
    unless the extension carries a `RootOfTrust`, the bootloader is **locked**,
@@ -467,10 +426,8 @@ defect and the shape of the fix is what the current design is for.
    claimed" contract of `VerifyKeyAttestation` is deliberate and other callers
    depend on it. `attestation.VerifyAndroidDeviceKey`
    (`go-xkms/pkg/attestation/android_device.go`, SDK `xkms.VerifyAndroidDeviceKey`)
-   applies it with the rest of the hardware bar (#1548). `device attest-device` inherits
-   the SDK's looser reading and is **not** changed here — pairing being the
-   stricter of the two is the safe direction, since anything that pairs also
-   passes re-attestation.
+   applies it with the rest of the hardware bar (#1548), on every path that
+   goes through `attestation.VerifyDeviceAttestation`.
 
    **`RequireAttestedKeyOrigin` requires the TEE's own claim that the key was
    generated in place, not merely held there (#132).** Everything above this
@@ -653,13 +610,10 @@ defect and the shape of the fix is what the current design is for.
      outright, not merely left ungated.
 
    **Two pairing surfaces, one gate (#115, #131).** The desktop GUI pairs
-   phones too, through `PhoneService.Pair` in `pkg/gui/services`, and
-   until #115 that path ran the handshake, sent `pairing.confirm` and wrote
-   the record without requesting an attestation at all. It was not the
-   pre-#95 defect repeated — it wrote no unverified claim, because it obtained
-   none — but the **gate** was missing: an unattestable device paired from the
-   GUI without anything noticing, and its record carried no fingerprint, so
-   the reconnect fingerprint check was inert for it. `Pair` now splits into
+   phones too, through `PhoneService.Pair` in `pkg/gui/services`, and that
+   path applies the same gate as the CLI: without it an unattestable device
+   would pair from the GUI unnoticed, and a record carrying no fingerprint
+   leaves the reconnect fingerprint check inert. `Pair` splits into
    the BLE half and `pairOverTransport`, and the latter runs, in order:
    handshake, `pairing.confirm`, `attestation.AttestOverSession` with purpose
    `pair` against the GUI's trust store, the policy, and only then the record.
@@ -679,12 +633,12 @@ defect and the shape of the fix is what the current design is for.
    `attesttest.Phone`: a real Noise XX responder with a persistent attested
    key that derives its own channel binding and lays out its own transcript.
 
-   `SecurityLevel`, boot state and the boot hash now come from the parsed
-   extension of the **verified** leaf. They used to be copied from the RPC
-   result's sibling JSON fields, which nothing binds to the certificates — a
-   device reporting `bootState == 0` was recorded as having a verified boot
-   state on its own say-so. A verified chain carrying no `RootOfTrust` records
-   no boot claim rather than a favourable default.
+   `SecurityLevel`, boot state and the boot hash come from the parsed
+   extension of the **verified** leaf, never from the RPC result's sibling
+   JSON fields, which nothing binds to the certificates — a device must not
+   be recorded as having a verified boot state on its own say-so. A verified
+   chain carrying no `RootOfTrust` records no boot claim rather than a
+   favourable default.
 
    The `Nonce` echoed in the RPC result is deliberately **not** checked: it is
    an unsigned field the peer controls, so matching it would prove only that
@@ -723,7 +677,7 @@ connection, even across different `id` values. `routeResponse` requires
 a response whose `id` matches but whose `generation` does not, or whose
 `generation` is the wire zero value (valid generations start at 1, so a
 peer that omits the field cannot accidentally match), is dropped and logged
-at `Warn` exactly like the pre-existing unknown-id and full-channel drops.
+at `Warn` exactly like the unknown-id and full-channel drops.
 
 `generation` is not a secret. Its only job is disambiguating one attempt from
 another that happens to reuse the same `id`; the Noise channel already
@@ -748,54 +702,40 @@ does not match the request is refused with a `ResponseMismatchError`
 error or result is read, since an answer to another request is not this
 exchange's.
 
-### Why `retired` (#39/#66) was deleted rather than kept alongside it
+### What generation matching covers
 
-Before this change, an ID whose request was abandoned without a response
-(cancelled or timed out after the bytes may have reached the peer) was
-permanently tombstoned in a per-connection `retired` map, capped at
-`maxRetiredIDs` (4096); reaching the cap refused all new requests and forced
-a reconnect. The tombstone existed because `pending` is keyed only by `id`:
-without it, a late answer to an abandoned request could be delivered to
-whichever later request happened to reuse that `id` -- the wrong result (or
-signature) returned to the wrong caller. Its own doc comment named the
-residual gap explicitly: *"this protects abandoned IDs, not a
-normally-completed ID that the caller later reuses -- a duplicate response
-there could still cross-talk. Closing that needs a per-request
-generation/nonce validated in every response ... tracked as go-xkms#128."*
-
-Generation matching closes that gap directly, at the point of delivery,
-for **every** reused `id` -- abandoned or normally completed -- not only the
-abandoned case `retired` covered:
+`pending` is keyed by `id`, so without a generation a late answer to an
+abandoned request (cancelled or timed out after the bytes may have reached the
+peer) could be delivered to whichever later request reuses that `id` -- the
+wrong result (or signature) returned to the wrong caller. Generation matching
+closes that at the point of delivery, for **every** reused `id`, abandoned or
+normally completed:
 
 - A late or duplicate answer to an abandoned request carries that request's
-  (now stale) generation. If the `id` has since been reused by a live
-  request, `routeResponse` finds a pending entry but the generations differ,
-  so the stale answer is dropped and the live request is unaffected.
-- If the `id` has not been reused, the pending entry no longer exists at
-  all (`finalize` deleted it when the abandoned request exited), so the late
-  answer is dropped as an unknown `id` -- exactly as it always was for a
-  never-reused id.
+  stale generation. If the `id` has been reused by a live request,
+  `routeResponse` (`pkg/pairing/message_loop.go`) finds a pending entry but
+  the generations differ, so the stale answer is dropped and the live request
+  is unaffected.
+- If the `id` has not been reused, the pending entry does not exist
+  (`finalize` deleted it when the abandoned request exited), so the late
+  answer is dropped as an unknown `id`.
 
-Because generation checking subsumes it in both cases, `retired`, its
-`maxRetiredIDs` cap, the `ErrTooManyAbandonedRequests` reconnect-forcing
-error, and the answered/sent bookkeeping `finalizeAbandon` used to compute a
-retirement decision are deleted rather than kept as a second, now-redundant
-guard; `finalizeAbandon` is replaced by `finalize`, which only frees the
-pending route. The **duplicate-ID-while-in-flight** refusal
-(`ErrDuplicateRequestID`, checked against `pending` before a second
-registration for the same live `id`) is unrelated and stays: it prevents a
-second concurrent `SendRequest` call from silently overwriting -- and
+No per-`id` tombstone is kept beside it, so abandoned requests never force a
+reconnect. The **duplicate-ID-while-in-flight** refusal
+(`pairingproto.ErrDuplicateRequestID`, checked against `pending` before a
+second registration for the same live `id`) is a separate guard: it prevents
+a second concurrent `SendRequest` call from silently overwriting -- and
 thereby orphaning -- a still-in-flight request's route, which generation
-matching does not address (both requests would still each get assigned a
-distinct generation; the problem is the map entry itself being overwritten,
-not which generation a response carries).
+matching does not address (both requests would still each get a distinct
+generation; the problem is the map entry itself being overwritten, not which
+generation a response carries).
 
-This is a wire-protocol change with no compatibility path (the project
-carries no backward-compatibility code): a peer that omits `generation`
-answers with the zero value, which never matches a real pending entry's
-assigned generation, so every response from an unpatched peer is dropped.
-It ships as a coordinated flag day with `jeremyhahn/xkey-android#10`, per
-*Wire compatibility with xkey-android is binding* in `architecture.md`.
+The wire protocol has no compatibility path (the project carries no
+backward-compatibility code): a peer that omits `generation` answers with the
+zero value, which never matches a real pending entry's assigned generation, so
+every response from such a peer is dropped. The Go side and
+`jeremyhahn/xkey-android` must agree on it, per *Wire compatibility with
+xkey-android is binding* in `architecture.md`.
 
 ## Challenge-response attestation (#129)
 
@@ -814,9 +754,8 @@ certificate. Android Keystore fixes the attestation challenge at key
 *generation* (`setAttestationChallenge`) and offers no way to re-attest an
 existing key, so a per-pairing challenge forces a per-pairing key — a stable
 identity and an embedded-challenge freshness proof are mutually exclusive on
-that platform. Version 1 chose the embedded challenge and therefore could not
-have a stable identity; version 2 moves freshness to a live signature and keeps
-both.
+that platform. Protocol version 2 therefore takes freshness from a live
+signature, not the certificate, and keeps both.
 
 **The transcript** (`pairing.BuildAttestTranscript`), fixed-width except for the
 length-prefixed purpose:
@@ -852,8 +791,8 @@ handshake — so the residual gap is two concurrent sessions between the same
 pair of keys, where the fresh nonce is what keeps a signature from moving.
 
 **The genesis challenge.** The DAK's certificate carries the challenge it was
-*generated* under, which version 2 must never compare against a live nonce. It
-is still checked for what it can say: it must begin with
+*generated* under, which version 2 never compares against a live nonce. It
+is checked for what it can say: it must begin with
 `xkey-device-attestation-v1`, so a chain minted for an unrelated Android
 attestation cannot be presented to this protocol. Trailing bytes are reserved,
 so a prover may append install-unique material without a version bump.
@@ -864,9 +803,8 @@ record carries `attestation_protocol_version`, which only ever moves up
 (`recordDeviceAttestation`), so a device bound under challenge-response cannot
 shed the liveness proof by claiming it cannot produce one — otherwise the
 protocol version would be chosen at connect time by the party being checked.
-Records established before #129 are refused outright (BREAKING, go-xkms
-compat cleanup PR5, removing the original grace period that kept them
-connecting in the weaker mode) -- `DeviceBinding.Validate` rejects any
+A record with no challenge-response binding is refused outright, with no
+weaker fallback mode: `DeviceBinding.Validate` rejects any
 `ProtocolVersion` below 2 with `ErrDeviceAttestationVersionUnsupported`, and
 the device must be re-paired.
 
@@ -879,8 +817,8 @@ operator's revalidation into a rebind. Legitimate rotation is an explicit
 re-pair.
 
 The stored value is the hash of a **public** key, so it is not a shared secret,
-and the identity ack remains a continuity check. What has changed is that it is
-no longer the strongest thing the connection establishes.
+and the identity ack is a continuity check. It is not the strongest thing the
+connection establishes.
 
 The other check that is proven rather than echoed is `ExpectedRemoteStatic`,
 the peer's pinned Noise static public key: `noiseproto.Session` returns
@@ -937,13 +875,12 @@ Everything in the previous section is the laptop-as-INITIATOR case: this
 host dials out (`PhoneKeyBackend.Connect`, `openDeviceSession`) and drives
 `AttestOverSession`/`enforceReattestation` itself. `xkey device listen`
 (BLE peripheral) and `xkey device relay` (TCP) are the opposite direction —
-the phone dials in — and until go-xkms#1306 that direction served the full
-`remote.*` bridge on Noise static-key possession alone, with no liveness
-check: `ExpectedRemoteStatic` proves the peer holds the key paired earlier
-(see above), never that it is hardware-bound, so a copied Noise key was
-sufficient.
+the phone dials in. That direction serves the full `remote.*` bridge, and
+`ExpectedRemoteStatic` alone proves only that the peer holds the key paired
+earlier (see above), never that it is hardware-bound, so a copied Noise key
+would be sufficient without a liveness check.
 
-Both `phone.TCPPairingConfig` and `phone.BLEPeripheralConfig` now carry a
+Both `phone.TCPPairingConfig` and `phone.BLEPeripheralConfig` carry a
 required `LiveAttest pairingproto.LiveAttestFunc`. Immediately after the Noise
 handshake completes and before any request reaches `RequestHandler`, the
 responder runs it: derives `session.AttestChannelBinding()`, builds a
@@ -973,7 +910,7 @@ static public key, so an unrelated initiator's handshake fails
 (`ErrStaticKeyMismatch`) before the connection reaches the live-attestation
 step at all.
 
-## On-demand user verification (ruling 167)
+## On-demand user verification
 
 `local.verifyUser` is the desktop asking the phone to verify its user **now**
 and prove it did, so the FIDO2 authenticator can mint a `pinUvAuthToken`
@@ -990,7 +927,7 @@ Keystore as:
 | Property | Value |
 |---|---|
 | Algorithm | EC P-256, `PURPOSE_SIGN`, digest SHA-256 |
-| User authentication | `setUserAuthenticationRequired(true)` with `setUserAuthenticationParameters(0, AUTH_BIOMETRIC_STRONG \| AUTH_DEVICE_CREDENTIAL)`: a timeout of 0, so every signature needs a fresh strong biometric or the device credential (PIN, pattern or password) (ruling 180) |
+| User authentication | `setUserAuthenticationRequired(true)` with `setUserAuthenticationParameters(0, AUTH_BIOMETRIC_STRONG \| AUTH_DEVICE_CREDENTIAL)`: a timeout of 0, so every signature needs a fresh strong biometric or the device credential (PIN, pattern or password) |
 | Attestation challenge | begins with `xkey-user-verification-v1`; trailing bytes are reserved for the prover |
 | Hardware | TEE or StrongBox (StrongBox when available) |
 
@@ -1005,7 +942,7 @@ use and persists nothing, a regenerated UVK needs no re-pairing.
 |---|---|---|
 | `protocolVersion` | int | `2` |
 | `nonce` | bytes (base64) | 32 fresh random bytes from the desktop |
-| `rpName` | string, required | the relying party the token is for, 1 to 64 bytes of UTF-8 with no control character (`ValidateVerifyUserRPName`); bound into the transcript (ruling 180) |
+| `rpName` | string, required | the relying party the token is for, 1 to 64 bytes of UTF-8 with no control character (`ValidateVerifyUserRPName`); bound into the transcript |
 
 `rpName` is the CTAP `rpId` of the token request. A request whose permissions
 are not RP-scoped carries no `rpId`; the desktop then names itself, `xkey`
@@ -1020,7 +957,7 @@ It carries no purpose and no channel binding, for the reason given for
 `local.attestDevice` above: the purpose is fixed by the method, and each side
 derives the binding from its own session.
 
-**Transcript** (`BuildVerifyUserTranscript`, ruling 180). The version 2
+**Transcript** (`BuildVerifyUserTranscript`). The version 2
 transcript with the purpose `verify-user` and the UVK's fingerprint, followed
 by SHA-256 of the RP name:
 
@@ -1034,8 +971,7 @@ The RP name is bound as WebAuthn L2 §6.1 binds the RP into authenticator data
 through `rpIdHash`: a fixed-length hash, so the transcript needs no length
 prefix, and a signature the user gave for one RP does not verify for another.
 The vector for the RP name `example.com` is in `attest_vectors_test.go`
-(SHA-256 `a47b57ba…aa141c`; the ruling 167 transcript without the RP name,
-`30f3f98d…d11a04`, is retired).
+(SHA-256 `a47b57ba…aa141c`).
 
 `channelBinding` is `pairingproto.ComputeAttestChannelBinding` over this
 session. The phone shows the user-authentication prompt naming `rpName` (a
@@ -1088,7 +1024,7 @@ in this order. Steps 2 to 7 are the library decision `userverify.Verify`
    closed: no source is `ErrNoAndroidRevocationSource`
    (`go-xkms/pkg/attestation/android_device.go:82`), and a list that cannot be read or
    fetched fresh is `ErrAndroidStatusListUnavailable`; there is no fail-open
-   setting (ruling 180).
+   setting.
 4. The leaf's attestation challenge begins with `xkey-user-verification-v1`
    (`VerifyUserVerificationGenesisChallenge`), so a DAK chain cannot stand in
    for a UVK.
@@ -1096,7 +1032,7 @@ in this order. Steps 2 to 7 are the library decision `userverify.Verify`
    use: `userAuthType` (tag 504) is `1` (device credential), `2` (biometric)
    or `3` (either), and `0` or any other bit is
    `ErrAndroidKeyUserAuthTypeNotUserVerification`
-   (`go-xkms/pkg/attestation/android/device.go:165`, ruling 180); `authTimeout`
+   (`go-xkms/pkg/attestation/android/device.go:165`); `authTimeout`
    (tag 505) and `allowWhileOnBody` (tag 506) are absent, and `noAuthRequired`
    (tag 503) is absent from both lists.
 6. The transcript is rebuilt (`BuildVerifyUserTranscript`) from the nonce and
@@ -1138,10 +1074,10 @@ the verifier (`go-xkms/pkg/attestation/userverify/userverify.go:120`, through
 (`pkg/phone/phone.go:793`) and the authenticator path
 (`go-xkms/pkg/fido2/authenticator/cmd_clientpin.go:877`) are in place, tested end
 to end against the `attesttest` phone (`device_session_verify_user_test.go`);
-the authenticator no longer refuses UV tokens when its key backend is a
-`UserVerifier` (#1145). Ruling 180 settled two of ruling 167's open choices:
-the UVK accepts biometric or device credential (`userAuthType` 1, 2 or 3), and
-the request names the RP, bound into the transcript. The desktop still
+the authenticator accepts UV tokens when its key backend is a
+`UserVerifier` (#1145).
+The UVK accepts biometric or device credential (`userAuthType` 1, 2 or 3), and
+the request names the RP, bound into the transcript. The desktop
 persists nothing about the UVK. The phone side is xkey-android #13.
 
 ## Configuration
@@ -1152,8 +1088,7 @@ Transport selection is USB AOA, TCP relay (`tcp_transport.go`) or BLE.
 server's bind address is `phone.relay_listen_address` in the unified config
 (`pkg/config`, validated as `host:port`; `XKEY_PHONE_RELAY_LISTEN_ADDRESS`),
 resolved by `xkey device relay` as flag (`--listen`) over configuration over
-the built-in default, `127.0.0.1:8444` — loopback only (go-xkms#1306; #140
-set the resolution order, not this default). Reachable from the network
+the built-in default, `127.0.0.1:8444` — loopback only (go-xkms#1306). Reachable from the network
 needs an explicit non-loopback address.
 
 Device-side policy: `device_enrollment_policy.go`, `sharing_policy.go`.
@@ -1168,18 +1103,13 @@ disconnect.
 
 `pairing.PairedDevice` (`pkg/pairing/device.go`) is the **one** record
 type for a paired device, and it is what the CLI's `devices.yaml` and the
-GUI's mirror of that same file both read and write. Before #130 the CLI
-(`cmd/xkey/cmd/device.go`), the GUI's file mirror
-(`pkg/gui/services/phone_service.go`) and this package each hand-maintained
-their own struct for the same record, and the drift between the first two
-silently dropped `attestation_protocol_version` from the GUI's copy — three
-separate times (#95, #124 round 1, and the GUI mirror's own omission before
-this unification) — so a CLI-paired challenge-response device reconnected
-through the GUI as if it had never been attested.
-
-`cmd.PairedDevice` and `services.phoneConfigDevice` are now type aliases to
-`pairing.PairedDevice`, not separate definitions, so there is nothing left to
-drift. Every persisted field carries both a `yaml` and a `json` tag; the
+GUI's mirror of that same file both read and write.
+`cmd.PairedDevice` (`cmd/xkey/cmd/device.go`) and `services.phoneConfigDevice`
+(`pkg/gui/services/phone_service.go`) are type aliases to
+`pairing.PairedDevice`, not separate definitions, so the CLI and GUI cannot
+drift apart — a drift that drops `attestation_protocol_version` makes a
+CLI-paired challenge-response device reconnect through the GUI as if it had
+never been attested. Every persisted field carries both a `yaml` and a `json` tag; the
 `yaml` tags are byte-compatible with the pre-unification CLI record (see the
 round-trip test in `cmd/xkey/cmd/device_record_roundtrip_test.go`), because
 `PairedDevice`'s field order was carried forward from the CLI's struct. The
@@ -1250,10 +1180,9 @@ type NoiseKeyBarrier interface {
 
 `UnsealLocalNoiseKey` picks which form it expects from barrier presence
 alone, not from the stored value: a non-nil barrier means the record must be
-sealed, a nil barrier means it must be legacy plaintext. A record in the
+sealed, a nil barrier means it must be plaintext. A record in the
 other form is refused with `ErrNoiseKeyFormMismatch` — there is no migration
-between the two forms (BREAKING, go-xkms compat cleanup PR5, removing the
-reseal-on-use path #42 originally shipped); the operator re-pairs the device
+between the two forms; the operator re-pairs the device
 so a fresh record is written in the form that matches this host's current
 barrier state. The unsealed material never exists as a Go string:
 `SealLocalNoiseKey` takes the raw scalar as `[]byte` (lent by
@@ -1261,7 +1190,7 @@ barrier state. The unsealed material never exists as a Go string:
 `MemoryEnclave`, valid only for that borrow) and `UnsealLocalNoiseKey`
 returns an `sdk/go/secure.Buffer`, mlocked and wiped on `Destroy`.
 
-#### The barrier-absent case degrades, it does not refuse (owner ruling, recorded on #42)
+#### The barrier-absent case degrades, it does not refuse (#42)
 
 `SealLocalNoiseKey`/`UnsealLocalNoiseKey` above are about one *value*: given a
 barrier or not, seal or read accordingly, refuse a sealed value with no
@@ -1269,9 +1198,9 @@ barrier. What a **whole host** does when it has never run `xkey barrier init`
 is a policy question one level up, decided per surface:
 
 - **No barrier initialized on this host at all**: never refused. `Pair`
-  writes the legacy plaintext form and logs `slog.Warn` once, pointing at
+  writes the plaintext form and logs `slog.Warn` once, pointing at
   `xkey barrier init`; `Connect`/`device listen`/`device attest-device` read
-  a (necessarily legacy) record the same way, with the same warning.
+  a (necessarily plaintext) record the same way, with the same warning.
 - **A barrier exists but cannot currently be opened** (sealed — an app lock
   — or the CLI wasn't given a working password): still refused
   (`ErrPhoneBarrierRequired` / `ErrDeviceBarrierUnsealFailed`). The operator
@@ -1309,15 +1238,15 @@ does.
 
 | Surface | Where | Barrier source | No barrier configured | Exists but sealed |
 |---|---|---|---|---|
-| GUI `Pair`/`Connect` | `pkg/gui/services/phone_service.go` | `PhoneService.SetBarrierService`, re-resolved on every use so an app lock/unlock is honoured | legacy plaintext + one `slog.Warn` | refuses (`ErrPhoneBarrierRequired`) |
-| CLI `device pair`, `device listen`, `device relay`, `device attest-device` | `cmd/xkey/cmd/device_barrier_shared.go` (`openDeviceBarrier`) | `--barrier-password`/`--barrier-password-file` flags, then `XKEY_BARRIER_PASSWORD`; resolved before the devices file is even read | legacy plaintext + one `slog.Warn` | refuses (`ErrDeviceBarrierUnsealFailed`) |
-| Every other device-backed command (OATH sync, backup, sharing, re-attest, phone enrollment, FIDO2 phone backend) | `cmd/xkey/cmd/device_session_shared.go` (`unsealDeviceLocalKey`, behind `openDeviceSession`/`newPairedDeviceBackendConfig`) | `XKEY_BARRIER_PASSWORD` only, opened and closed around the one unseal | unaffected — a legacy record already needed no barrier | refuses (only reached for an already-sealed record, which always needs a barrier) |
+| GUI `Pair`/`Connect` | `pkg/gui/services/phone_service.go` | `PhoneService.SetBarrierService`, re-resolved on every use so an app lock/unlock is honoured | plaintext + one `slog.Warn` | refuses (`ErrPhoneBarrierRequired`) |
+| CLI `device pair`, `device listen`, `device relay`, `device attest-device` | `cmd/xkey/cmd/device_barrier_shared.go` (`openDeviceBarrier`) | `--barrier-password`/`--barrier-password-file` flags, then `XKEY_BARRIER_PASSWORD`; resolved before the devices file is even read | plaintext + one `slog.Warn` | refuses (`ErrDeviceBarrierUnsealFailed`) |
+| Every other device-backed command (OATH sync, backup, sharing, re-attest, phone enrollment, FIDO2 phone backend) | `cmd/xkey/cmd/device_session_shared.go` (`unsealDeviceLocalKey`, behind `openDeviceSession`/`newPairedDeviceBackendConfig`) | `XKEY_BARRIER_PASSWORD` only, opened and closed around the one unseal | unaffected — a plaintext record needs no barrier | refuses (only reached for an already-sealed record, which always needs a barrier) |
 
 **No migration.** A device's record stays in whichever form it was written
-in until the operator re-pairs it. There is no reseal-on-use: a legacy
+in until the operator re-pairs it. There is no reseal-on-use: a
 plaintext record on a host that later gets a barrier initialized is not
 transparently upgraded to the sealed form by `Connect`, `device listen`, or
-`device attest-device` — those now return `ErrNoiseKeyFormMismatch`
+`device attest-device` — those return `ErrNoiseKeyFormMismatch`
 (surfaced as `ErrPhoneMissingKeys` on the GUI side) once the barrier is
 open, telling the operator to re-pair. Re-pairing (`xkey device pair` /
 the GUI pairing flow) always writes the form that matches the barrier state
