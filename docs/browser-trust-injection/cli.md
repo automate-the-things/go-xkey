@@ -50,9 +50,11 @@ Any other failure is wrapped in `browser: launch failed`
 (`ErrBrowserLaunchFailed`) (`browser.go:31-32`, `:155-164`).
 
 Output reports the resolved family, profile mode, and certificate/extension
-counts, e.g. `Launched chrome (isolated mode, 4 certificates)` or, when
-extensions were imported, `Launched chrome (isolated mode, 4 certificates, 2
-extensions)` (`browser.go:178-186`).
+counts. The certificate count is the number in the trust store, not the number
+added to the browser: a certificate that could not be added is only logged, and
+Firefox with a shared profile gets none. Examples: `Launched chrome (isolated
+mode, 4 certificates)` or, when extensions were imported, `Launched chrome
+(isolated mode, 4 certificates, 2 extensions)` (`browser.go:178-186`).
 
 ## What this command does not expose
 
