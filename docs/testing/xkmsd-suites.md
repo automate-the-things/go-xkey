@@ -1,6 +1,7 @@
 # Suites against a live xkmsd
 
 > **Status: NORMATIVE** · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 > How the tests that drive xkey against a real go-xkms server (`xkmsd`) run, locally and in CI.
 
 These suites live under `test/xkmsd/`, outside `./test/integration/...`, which runs without a server. Each keeps its go-xkms build tags.

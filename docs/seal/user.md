@@ -1,6 +1,7 @@
 # Seal & Auto-Unseal — User Guide
 
 > **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## Set up the barrier
 
@@ -25,7 +26,17 @@ xkey barrier init --strategy pkcs11 \
   --pkcs11-library /usr/lib/softhsm/libsofthsm2.so --pkcs11-token xkey-barrier
 ```
 
-The pkcs11 strategy saves the module and token label in the config file.
+The cloud strategies are in the release binaries; a source build needs the
+matching tag (`awskms`, `gcpkms`, `azurekv`, `vault`).
+
+The cloud and pkcs11 strategies save their settings to
+`~/.config/xkey/xkey.yaml`, the desktop app's file. The CLI reads
+`~/.xkey/config.yaml` (or `$XKEY_HOME/config.yaml`), so give a later
+`xkey barrier unseal` `--config ~/.config/xkey/xkey.yaml`, or copy the
+settings into the CLI's file (see
+[configuration](../configuration/app-configuration.md)).
+
+The pkcs11 strategy saves the module and token label in that file.
 Its token PIN is never a flag: it is prompted for (or read from the first
 line of piped stdin, before the barrier password) and sealed to this host's
 TPM under the platform PCR policy, so every later unseal logs in to the
@@ -144,7 +155,7 @@ xkey tpm policy delete old-policy     # refused, listing the objects, while anyt
 ```
 
 Everything else about named TPM policies is in
-[docs/tpm-policies/user.md](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm-policies/user.md).
+[go-xkms/docs/tpm-policies/user.md](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm-policies/user.md).
 
 ## GUI: TPM-sealed LUKS volume auto-unseal
 

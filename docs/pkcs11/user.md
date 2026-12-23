@@ -1,6 +1,7 @@
 # PKCS#11 — User Guide
 
 > **Status: NORMATIVE** · Feature: `pkcs11` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## What this is
 
