@@ -36,7 +36,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **usb** — the virtual USB CCID smartcard and portable USB disk images — [v0.3.0-alpha](https://github.com/automate-the-things/go-xkms/releases/tag/v0.3.0-alpha) — done
 - **virtual-authenticator** — the virtual FIDO2/CTAP2 authenticator over Linux UHID — [v0.9.0-alpha](https://github.com/automate-the-things/go-xkms/releases/tag/v0.9.0-alpha) — done
 - **xkeysigner** — `crypto.Signer` over IPC to the GUI's PIV slot — [v0.3.0-alpha](https://github.com/automate-the-things/go-xkms/releases/tag/v0.3.0-alpha) — done
-- **acme** — the `xkey acme` namespace (account, enroll, endorse, renew, revoke) over `pkg/acme/client` through `sdk/go` — [#2085](https://github.com/automate-the-things/go-xkms/issues/2085), [SPEC](docs/SPEC.md#features) — done
+- **acme** — the `xkey acme` namespace (account, enroll, endorse, renew, revoke) over `go-xkms/pkg/acme/client` through `sdk/go` — [#2085](https://github.com/automate-the-things/go-xkms/issues/2085), [SPEC](docs/SPEC.md#features) — done
 - **phone-verify-user** — on-demand user verification from the paired phone — [#1764](https://github.com/automate-the-things/go-xkms/issues/1764), [SPEC](docs/SPEC.md#features) — done
 - **xkey-ci-coverage** — the unit suite with `-race` and coverage in shards, held to `COVERAGE_THRESHOLD` 90 by `image-coverage` — [#2629](https://github.com/automate-the-things/go-xkms/issues/2629), [#2906](https://github.com/automate-the-things/go-xkms/issues/2906), [SPEC](docs/SPEC.md#features) — done
 - **tcg-enrollment-interop** — the desktop side of IAK and IDevID enrollment against the phone's wire format — [#38](https://github.com/automate-the-things/go-xkey/issues/38), [SPEC](docs/SPEC.md#features) — done
@@ -50,6 +50,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **authz-xkey-uid0** — audit reads authorized through go-qrdb identity and RBAC; production binds no desktop identity yet — [#2188](https://github.com/automate-the-things/go-xkms/issues/2188), [SPEC](docs/SPEC.md#features) — open
 - **xkey-sdk-only** — xkey on `sdk/go` only, every feature kept in both modes; the embedded client and five test files remain — [#2084](https://github.com/automate-the-things/go-xkms/issues/2084), [SPEC](docs/SPEC.md#features) — open
 - **phone-tcp-opt-in** — the TCP pairing transport and relay off by default; the policy fields and audit event remain — [#39](https://github.com/automate-the-things/go-xkey/issues/39), [go-xkms#2534](https://github.com/automate-the-things/go-xkms/issues/2534), [SPEC](docs/SPEC.md#features) — open
+- **docs-match-main** — every document describes what main does today — [#67](https://github.com/automate-the-things/go-xkey/issues/67), [SPEC](docs/SPEC.md#features) — open
 
 ## Next
 
@@ -62,7 +63,6 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **usb-store-scheme** — the `usb://` server URL for the phone's stores — [go-xkms#1775](https://github.com/automate-the-things/go-xkms/issues/1775), [SPEC](docs/SPEC.md#features) — blocked: after e2eprobe-usb
 - **oidc-dpop-hardware-key** — the AWS Console login's DPoP key on a TPM or the phone — [SPEC](docs/SPEC.md#features) — blocked: the go-xkms `dpop-signer` release
 - **ca** — a local `TrustedCA` in standalone xkey as well as a server's CA, in both modes — [#2627](https://github.com/automate-the-things/go-xkms/issues/2627), [SPEC](docs/SPEC.md#features) — open
-- **docs-match-main** — every document describes what main does today — [#67](https://github.com/automate-the-things/go-xkey/issues/67), [SPEC](docs/SPEC.md#features) — open
 
 ## Future
 
