@@ -111,12 +111,12 @@ tag; without it they are stubs that report the feature unavailable.
 | `xkey password` | `add`, `list`, `get`, `remove`, `type`, `unlock`, `lock`, `status`, `access-mode`, `vault` | [password/cli.md](password/cli.md) |
 | `xkey oath` | `add`, `list`, `generate`, `remove`, `scan`, `sync`, `push`, `pull` | [oath/cli.md](oath/cli.md) |
 | `xkey platform-store` | `put`, `get`, `delete`, `list`, `reseal`, `status` | [architecture/platform-store.md](architecture/platform-store.md) |
-| `xkey ca` | `info`, `issue`, `sign-csr`, `revoke`, `crl`, `check-revocation`, `bundle` | [configuration/](configuration/README.md#connecting-to-an-xkmsd-server) |
-| `xkey cert` | `request`, `show`, `export` | [piv/cli.md](piv/cli.md) |
+| `xkey ca` | `info`, `issue`, `sign-csr`, `revoke`, `crl`, `check-revocation`, `bundle` | [platform-trust/cli.md](platform-trust/cli.md#xkey-ca) |
+| `xkey cert` | `request`, `show`, `export` | [piv/cli.md](piv/cli.md), [`cert show`](piv/cli.md#xkey-cert-show) |
 | `xkey trust` | `list`, `add`, `remove`, `show`, `bootstrap`, `classify`, `install`, `uninstall`, `fetch`, `import-platform` | [platform-trust/cli.md](platform-trust/cli.md) |
 | `xkey acme` | `account` (`register`, `update`, `deactivate`), `revoke`, `renew`, `enroll`, `endorse` | [acme/](acme/) |
-| `xkey key` | `ota-image` (`create`, `rotate`, `export`, `sign`), on xkmsd | |
-| `xkey tpm` | `status`, `info`, `pcrs`, `quote`, `ek`, `iak`, `idevid`, `lak`, `srk`, `provision`, `install`, `clear`, `policy`, `authority` | [seal/](seal/) |
+| `xkey key` | `ota-image` (`create`, `rotate`, `export`, `sign`), on xkmsd | [seal/cli.md](seal/cli.md#xkey-key-ota-image) |
+| `xkey tpm` | `status`, `info`, `pcrs`, `quote`, `ek`, `iak`, `idevid`, `lak`, `srk`, `provision`, `install`, `clear`, `policy`, `authority` | [seal/](seal/), [seal/cli.md](seal/cli.md#other-xkey-tpm-flags) |
 | `xkey piv` | `list`, `show`, `store`, `import`, `export`, `delete`, `generate`, `csr`, `status`, `phone-generate`, `phone-list`, `phone-push-cert`, `phone-pull-cert` | [piv/](piv/) |
 | `xkey usb` | `create`, `status`, `update`, `device` (`start`, `stop`, `status`) | [usb/](usb/) |
 | `xkey device` (alias `phone`) | `list`, `status`, `pair`, `unpair`, `scan`, `enroll`, `enroll-phone`, `connect`, `listen`, `relay`, `attest`, `attest-device`, `device-info`, `share`, `share-policy`, `import`, `sync`, `sync-status`, `sync-push`, `sync-pull` | [device/cli.md](device/cli.md) |

@@ -171,9 +171,10 @@ vocabulary and the Wails runtime's own dispatch.
 `ThemeLight`/`ThemeDark`/`ThemeSystem`, window geometry, start-minimized,
 remember-position, server connection, auto-unseal, local app access). `LoadGUIConfig`
 starts from `DefaultGUIConfig`, reads `gui.json` in the xKey config directory,
-then overlays each `gui.*` viper key that is set (`gui.theme`,
-`gui.window_width`, `gui.start_minimized`, ...), so flags and environment
-override the file. `pkg/gui/enterprise_policy.go`'s
+then overlays each `gui.*` key that is set in the process-wide viper
+(`gui.theme`, `gui.window_width`, `gui.start_minimized`, ...). No flag,
+environment variable or config file sets those keys, so `gui.json` and the
+defaults decide the GUI's settings. `pkg/gui/enterprise_policy.go`'s
 `startupEnterprisePolicy` resolves an enterprise policy the GUI may need to
 apply before the Security Officer has logged in — see
 [setup-wizard](../setup-wizard/architecture.md) for what that policy governs.
