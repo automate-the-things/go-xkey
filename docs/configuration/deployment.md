@@ -178,12 +178,14 @@ With `XKEY_HOME=/var/lib/xkms/xkey` (`pkg/xhome/xhome.go`):
 |---|---|
 | `/var/lib/xkms/xkey/data/fido2` | credentials and authenticator profile (`--storage file`; `--storage-path` overrides) |
 | `/var/lib/xkms/xkey/data` | other barrier-encrypted data |
-| `/var/lib/xkms/xkey/trust`, `ca`, `devices` | trust store, local User CA, paired devices |
+| `/var/lib/xkms/xkey/data/trust` | trust store |
+| `/var/lib/xkms/xkey/devices.yaml` | paired devices |
 | `/var/lib/xkms/xkey/xkey.luks` | LUKS container, if one was created |
 | `/etc/xkms/xkey.yaml` | configuration |
 
-If `xkey.luks` exists and is not mounted, every command except the LUKS,
-barrier and PIN commands asks for the passphrase on the terminal, and a
+If `xkey.luks` exists and is not mounted, every command except the
+`luks2`, `barrier`, `pin`, `usb` and `provision` commands and
+`xkey extension host` asks for the passphrase on the terminal, and a
 non-root user is refused (`checkLUKSVolume`, `root.go`). A service has no
 terminal, so unlock the container before you start the unit
 ([luks/cli.md](../luks/cli.md)).

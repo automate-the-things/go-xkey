@@ -206,7 +206,7 @@ user/SO PIN collapse would be. The barrier password comes from
 parameter) and is used for nothing else. `addBarrierPasswordFlags`
 (`barrier_store.go`) and `resolveBarrierPassword` (`extension_serve.go`) are
 the same functions `extension serve` and `resolveSecretStoreBackend` (behind
-`xkey oath`, `xkey backup` and `xkey device oath-sync`) use, so those commands
+`xkey oath`, `xkey backup` and `xkey oath sync`) use, so those commands
 take the barrier password through the same flags. `xkey fido2`'s
 `--storage barrier` mode registers the same flag names itself
 (`barrierPasswordSource.addFlags` and its own `--barrier-password-file`) and
