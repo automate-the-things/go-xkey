@@ -39,8 +39,9 @@ import (
 // dataDir, and returns the service. The simulator stays open for the test.
 func localSimTPMPolicies(t *testing.T, dataDir string) (*localtpm.Host, *slog.Logger) {
 	t.Helper()
+	useTPMSimulator(t)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	opened, err := openTPMWithKeyStore(logger, dataDir, "", true)
+	opened, err := openTPMWithKeyStore(logger, dataDir, "")
 	require.NoError(t, err)
 	require.NoError(t, opened.TPM().Provision(nil))
 	cfg := xkms.DefaultTPMConfig
@@ -141,10 +142,11 @@ func TestTPMPolicyAutoUnseal_LocalSealsTheBarrierCredential(t *testing.T) {
 func TestTryBarrierPolicyAutoUnseal_UnprovisionedTPMCannotOpen(t *testing.T) {
 	// A fresh simulator has no Platform SRK, so the local service cannot be
 	// built over it and the caller is told why.
+	useTPMSimulator(t)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	barrierSvc := services.NewBarrierService(t.TempDir(), logger)
 	unsealed, closer, err := tryBarrierPolicyAutoUnseal(context.Background(), logger, barrierSvc, t.TempDir(),
-		xkms.StrategyTPM2, "", true)
+		xkms.StrategyTPM2, "")
 	assert.False(t, unsealed)
 	assert.Nil(t, closer)
 	assert.ErrorIs(t, err, ErrLocalTPMPoliciesOpenFailed)

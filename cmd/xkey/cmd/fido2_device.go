@@ -22,7 +22,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/automate-the-things/go-xkey/pkg/phone"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/keybackend"
 )
 
@@ -96,7 +95,7 @@ func createFIDO2PhoneKeyBackend(cfg *FIDO2Config, logger *slog.Logger) (keybacke
 	backendCfg.ScanTimeout = 30 * time.Second
 	backendCfg.ConnectTimeout = 10 * time.Second
 
-	backend, err := phone.NewPhoneKeyBackend(backendCfg)
+	backend, err := phoneLink.backend(backendCfg)
 	if err != nil {
 		return nil, errors.Join(ErrFIDO2DeviceBackendCreationFailed, err)
 	}

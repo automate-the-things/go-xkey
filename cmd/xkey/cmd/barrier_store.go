@@ -114,9 +114,9 @@ func addBarrierPasswordPersistentFlags(cmd *cobra.Command) {
 // fido2.barrier_password_file viper config for fido2 (createBarrierStorage
 // in fido2.go), which predates and does not use resolveBarrierPassword's
 // environment-variable and interactive-prompt fallbacks. password is unused
-// for the tpm2 strategy, which unseals via tpmDevice/tpmSimulator instead
+// for the tpm2 strategy, which unseals via tpmDevice instead
 // (PCR-policy auto-unseal first, then a direct TPM unseal).
-func openBarrierBackend(password, dataDir, tpmDevice string, tpmSimulator bool) (xkms.StorageBackend, error) {
+func openBarrierBackend(password, dataDir, tpmDevice string) (xkms.StorageBackend, error) {
 	home, err := xhome.Resolve()
 	if err != nil {
 		return nil, err
@@ -131,7 +131,7 @@ func openBarrierBackend(password, dataDir, tpmDevice string, tpmSimulator bool) 
 	barrierSvc.SetDataDir(dataDir)
 
 	if strategy == xkms.StrategyTPM2 {
-		if err := unsealTPM2BarrierService(barrierSvc, dataDir, tpmDevice, tpmSimulator); err != nil {
+		if err := unsealTPM2BarrierService(barrierSvc, dataDir, tpmDevice); err != nil {
 			return nil, err
 		}
 	} else if err := barrierSvc.Unseal(password, string(strategy)); err != nil {
@@ -155,10 +155,10 @@ func openBarrierBackend(password, dataDir, tpmDevice string, tpmSimulator bool) 
 // long time and receive a graceful stop signal), this deliberately never
 // closes it: every caller here is a single process that exits when its
 // command finishes, and the OS reclaims the device handle at exit.
-func unsealTPM2BarrierService(barrierSvc *services.BarrierService, dataDir, tpmDevice string, tpmSimulator bool) error {
+func unsealTPM2BarrierService(barrierSvc *services.BarrierService, dataDir, tpmDevice string) error {
 	logger := slog.Default()
 
-	unsealed, _, autoErr := tryBarrierPolicyAutoUnseal(context.Background(), logger, barrierSvc, dataDir, xkms.StrategyTPM2, tpmDevice, tpmSimulator)
+	unsealed, _, autoErr := tryBarrierPolicyAutoUnseal(context.Background(), logger, barrierSvc, dataDir, xkms.StrategyTPM2, tpmDevice)
 	if autoErr != nil {
 		logger.Warn("barrier TPM-policy auto-unseal failed, falling back to direct TPM unseal", "error", autoErr)
 	} else if unsealed {
@@ -166,7 +166,7 @@ func unsealTPM2BarrierService(barrierSvc *services.BarrierService, dataDir, tpmD
 		return nil
 	}
 
-	tpm, _ := probeTPMModule(logger, dataDir, tpmDevice, tpmSimulator)
+	tpm, _ := probeTPMModule(logger, dataDir, tpmDevice)
 	if tpm == nil {
 		return ErrBarrierStoreTPMUnavailable
 	}
@@ -203,7 +203,7 @@ func resolveSecretStoreBackend(cmd *cobra.Command, dataDir, storeName string, lo
 		return nil, false, &SentinelCauseError{Sentinel: ErrBarrierStoreOpenFailed, Cause: err}
 	}
 
-	backend, err := openBarrierBackend(password, dataDir, "", false)
+	backend, err := openBarrierBackend(password, dataDir, "")
 	if err != nil {
 		return nil, false, &SentinelCauseError{Sentinel: ErrBarrierStoreOpenFailed, Cause: err}
 	}

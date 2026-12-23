@@ -41,7 +41,7 @@ func useACMEConfigDir(t *testing.T, yaml string) {
 // both look up the same IAK/EK certificate names.
 func TestACMEEnrollTPMConfig_KeepsTheConfiguredIDevID(t *testing.T) {
 	useACMEConfigDir(t, "tpm:\n  idevid:\n    model: edge-gw\n    serial: SN-42\n")
-	enroll, err := acmeEnrollTPMConfig("/dev/tpmrm0", false)
+	enroll, err := acmeEnrollTPMConfig("/dev/tpmrm0")
 	require.NoError(t, err)
 	require.NotNil(t, enroll.IDevID)
 	assert.Equal(t, "edge-gw", enroll.IDevID.Model)
@@ -52,7 +52,7 @@ func TestACMEEnrollTPMConfig_KeepsTheConfiguredIDevID(t *testing.T) {
 // xkey.yaml, the CLI uses the GUI's default device identity.
 func TestACMEEnrollTPMConfig_DefaultIDevIDWithoutConfig(t *testing.T) {
 	useACMEConfigDir(t, "")
-	enroll, err := acmeEnrollTPMConfig("/dev/tpmrm0", false)
+	enroll, err := acmeEnrollTPMConfig("/dev/tpmrm0")
 	require.NoError(t, err)
 	require.NotNil(t, enroll.IDevID)
 	assert.Equal(t, xkms.DefaultTPMConfig.IDevID.Model, enroll.IDevID.Model)

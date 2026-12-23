@@ -74,9 +74,9 @@ func isolateProvisionEnv(t *testing.T) string {
 	// TPM. Unit tests never touch host hardware: point the probe at a
 	// device that does not exist, so the barrier takes the software
 	// strategy.
-	previousDevice, previousSimulator := barrierTPMDevice, barrierTPMSimulator
-	barrierTPMDevice, barrierTPMSimulator = "/nonexistent-tpm-device-for-test", false
-	t.Cleanup(func() { barrierTPMDevice, barrierTPMSimulator = previousDevice, previousSimulator })
+	previousDevice := barrierTPMDevice
+	barrierTPMDevice = "/nonexistent-tpm-device-for-test"
+	t.Cleanup(func() { barrierTPMDevice = previousDevice })
 
 	// Provisioning initializes the process-wide xkms service and PIV
 	// manager (the software PIV key store); a later test must start from

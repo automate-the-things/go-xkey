@@ -146,7 +146,6 @@ func TestRunEKBackup_NoCertificates(t *testing.T) {
 func TestRunEKCommands_MissingDevice(t *testing.T) {
 	withTPMCfg(t, func(c *tpmConfig) {
 		c.device = filepath.Join(t.TempDir(), "no-such-tpm-device")
-		c.useSimulator = false
 		c.outputFormat = "text"
 	})
 	backupDir := filepath.Join(t.TempDir(), "backup")

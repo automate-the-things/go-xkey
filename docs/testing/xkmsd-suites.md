@@ -10,6 +10,8 @@ These suites live under `test/xkmsd/`, outside `./test/integration/...`, which r
 | `make integration-test-xkmsd` | `test/xkmsd/api`, tag `integration`: `xkey ssh` against xkmsd on every remote transport | the `xkmsd-suites` job |
 | `make integration-test-xkmsd-logins` | `test/xkmsd/logins`, tags `integration logins`: `xkey auth register`, `login` and `token` through a headless virtual authenticator | the `xkmsd-suites` job, on the runner host and only on a GitHub-hosted runner (see below) |
 | `make integration-test-xkmsd-oidc-credentials` | `test/xkmsd/oidccredentials`, tags `integration codec_cbor codec_json codec_msgpack`: PIV login, server credentials and local-only mode | the `xkmsd-suites` job |
+| `make integration-test-xkmsd-live-pairing` | `test/xkmsd/livepairing`, tag `integration`, under sudo: `xkey auth login --piv` through SoftHSM across an `xkmsd` restart; and `TestLivePairing_SoftwarePhone`, which pairs the `softphone` build of xkey with attesttest's software phone, registers and logs in through `xkey fido2 --backend phone` over uhid, restarts the desktop, the phone and `xkmsd` in turn and logs in again after each with no new pairing, refuses an app signed by another signer, and fails to sign once the phone's state is emptied. It needs uhid and fails without it, never skips, and fails at go-xkms v0.67.0-alpha. Its last line is `real phone: NOT RUN` | no: CI does not run it yet |
+| `make integration-test-xkmsd-live-pairing-real` | the same flow, tags `integration realphone`: `TestLivePairing_RealPhone`, the xkey app on a handset over adb and the release xkey. Every `XKEY_REAL_PHONE_*` input the Makefile lists is required, and a `softphone` build of xkey is refused | no: it needs a handset |
 | `make integration-test-xkmsd-truststrap` | `test/xkmsd/scripts/run-xkey-truststrap-tests.sh` inside go-xkms's bootstrap compose stack | no: it needs that stack and root |
 | `make build-tags-selftest` | `scripts/xkey-build-tags.test.sh`: `print-build-tags` follows the `WITH_*` toggles | the lint-gates job (`make lint-gates`) |
 
@@ -22,6 +24,7 @@ These suites live under `test/xkmsd/`, outside `./test/integration/...`, which r
   - `make integration-test-xkmsd-oidc-credentials`: the suite's `TestMain` always builds its own `xkey` from this module (`env.xkey`) and ignores `XKEY_CLI_BIN`.
 - The logins suite uses `sudo` for uhid only where `sudo -n` works. Without uhid the virtual authenticator cannot start.
 - The logins suite needs root and `/dev/uhid`: the virtual authenticator opens uhid and the harness creates a hidraw node. Its build needs only Go (the version `go.mod` names) and a C compiler: `xkey`, `xkmsd` and the suite link no C library beyond libc.
+- The truststrap runner needs `XKMSCTL` and go-xkms's bootstrap stack. It runs where that stack runs.
 
 ## Where the logins suite runs in CI
 
@@ -31,11 +34,10 @@ The toolchain image runs non-root, with no capabilities, `no-new-privileges` and
 - The suite runs as root, so a later step gives the workspace and the Go caches back to the runner user.
 - On a self-hosted runner, which is not throwaway, the job does not run the logins suite and prints a `::warning::` that it did not run there.
 - The logins steps run even when the image suites fail, and the job fails if any suite failed.
-- The truststrap runner needs `XKMSCTL` and go-xkms's bootstrap stack. It runs where that stack runs.
 
 ## Known skip
 
-At go-xkms v0.67.0-alpha the server's sealed window reports barrier status without `initialized_at`, so `xkmsdtest.Start` fails with `xkmsdtest.ErrBarrierUninitialized`. Each suite's `TestMain` then prints `SKIP` and passes; any other failure still fails. Set `XKMSDTEST_REQUIRE_UNSEAL=1` to make the skip fail. It lifts when `go.mod` moves to a go-xkms whose sealed window reports `initialized_at` (bump `XKMS_REF` in CI with it).
+At go-xkms v0.67.0-alpha the server's sealed window reports barrier status without `initialized_at`, so `xkmsdtest.Start` fails with `xkmsdtest.ErrBarrierUninitialized`. Each suite's `TestMain` then prints `SKIP` and passes; any other failure still fails. The live-pairing suite is the exception: it fails on this fault and never skips. Set `XKMSDTEST_REQUIRE_UNSEAL=1` to make the skip fail. It lifts when `go.mod` moves to a go-xkms whose sealed window reports `initialized_at` (bump `XKMS_REF` in CI with it).
 
 At go-xkms v0.70.6-alpha (`XKMS_REF` in CI) the API suite's xkmsd starts unsealed with `XKMSDTEST_REQUIRE_UNSEAL=1` set, so the skip no longer fires there.
 
