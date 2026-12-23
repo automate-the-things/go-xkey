@@ -5,6 +5,11 @@
 
 ## Add a credential
 
+Once a barrier exists, each command needs the barrier password (see
+[At-rest protection](#at-rest-protection)). The piped examples below cannot
+prompt for it, because standard input carries the secret: also pass
+`--barrier-password-file` or set `XKEY_BARRIER_PASSWORD`.
+
 ```bash
 # Easiest: scan the QR code a service shows on screen
 xkey oath scan --name "GitHub"
@@ -22,17 +27,15 @@ echo JBSWY3DPEHPK3PXP | xkey oath add --name "VPN" --secret-stdin --backend toke
 
 Without `--name`, a credential from a QR code or URI is named after its
 issuer and account, here `GitHub (user@example.com)`. `generate` and
-`remove` need the credential's full name (any case) or its ID, so run
-`xkey oath list` to see the exact name.
+`remove` need the credential's full name (any case), so run `xkey oath
+list` to see the exact name. They also accept the credential's ID, which
+`list` does not print: the name in lower case for a credential added with
+`--name` and a secret, and `issuer:account` in lower case for one added from
+a QR code or URI, even with `--name`.
 
 Without `--backend`, a credential goes to `backends.defaults.oath` in the
 config, else `software`. `list`, `generate` and `remove` work across every
 backend.
-
-Once a barrier exists, each command needs the barrier password (see
-[At-rest protection](#at-rest-protection)). The piped examples above cannot
-prompt for it, because standard input carries the secret: also pass
-`--barrier-password-file` or set `XKEY_BARRIER_PASSWORD`.
 
 ## Generate a code
 
@@ -73,8 +76,10 @@ scripts set `XKEY_BARRIER_PASSWORD` to any value. See
 [seal/user.md](../seal/user.md) to set the barrier up.
 
 Credentials already in `oath.json` are not moved into the barrier. Before
-`xkey barrier init`, export them with `xkey oath list --uri`; afterwards add
-each one again with `xkey oath add --uri`, then delete the old file.
+`xkey barrier init`, take a copy with `xkey backup create`, or list them
+with `xkey oath list --secrets`; afterwards add each one again (see
+[Migrate credentials to a new machine](#migrate-credentials-to-a-new-machine)),
+then delete the old file.
 
 Without a barrier,
 credentials are stored as plain JSON at `~/.xkey/data/oath.json` for the
@@ -84,20 +89,35 @@ barrier). `XKEY_DATA_DIR` moves the data directory. Protect those files with fil
 
 ## Migrate credentials to a new machine
 
+Use `xkey backup create` and `xkey backup restore`: they carry OATH
+credentials, each back to the backend it came from.
+
+`xkey oath list --uri` followed by `xkey oath add --uri` is not a faithful
+copy. The URI holds only the issuer and the account name, not the name or
+the backend shown by `list`, and a credential added with `--name` and a
+secret has no account name. Such a credential's URI gives an empty name,
+which `add` refuses, and two of them with the same issuer get the same ID,
+so the second `add --uri` fails as a duplicate even with `--name`. To
+re-add one by hand, read its secret, name, issuer and backend from `xkey
+oath list --secrets` and add it again with the secret, `--name`, `--issuer`
+and `--backend` (and `--type`, `--algorithm`, `--digits` or `--period`
+where `list` shows a value other than the default; `add` has no counter
+flag, so an HOTP credential restarts at counter 0). A URI whose label has an
+account name works with `add --uri`; pass `--name` and `--backend` to keep
+the name and backend.
+
 ```bash
-# On the old machine: list prints a block per credential; keep the URI lines
-xkey oath list --uri
+# On the old machine
+xkey oath list --secrets
 
-# On the new machine, for each URI
-xkey oath add --uri "otpauth://totp/..."
+# On the new machine, for each credential
+echo JBSWY3DPEHPK3PXP | xkey oath add --name "VPN" --issuer "Corp" --secret-stdin --backend token1
 ```
-
-`xkey backup create` and `xkey backup restore` also carry OATH credentials,
-each back to the backend it came from.
 
 ## Back up credentials
 
 ```bash
+xkey backup create         # an encrypted backup that keeps names and backends
 xkey oath list --secrets   # shows each secret in the listing
-xkey oath list --uri       # adds each otpauth:// URI, re-importable with oath add --uri
+xkey oath list --uri       # adds each otpauth:// URI, for a QR code; see above before re-adding from it
 ```
