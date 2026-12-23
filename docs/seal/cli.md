@@ -229,6 +229,7 @@ default.
 
 | Verb | Flags | What it does |
 |---|---|---|
+| `idevid show` | none | Shows the IDevID key and certificate |
 | `idevid create` | `--force` (`false`): recreate, removing the old certificate; `--template string` (`rsa2048`); `--model string` (**required**); `--serial string` (**required**) | Creates the IDevID key; needs the IAK. The model and serial are printed |
 | `idevid export` | `--output string` (**required**; `-` for stdout) | Exports the IDevID certificate |
 | `idevid csr` | `--output string` (**required**); `--subject string` | Writes a TCG-CSR-IDEVID |
