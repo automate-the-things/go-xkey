@@ -386,7 +386,50 @@ var (
 	// barrier_strategy: tpm2, leaving a config this build's GUI can never
 	// unseal on its own (#510 item 1).
 	ErrSetupSealStrategyUnavailable = errors.New("setup_wizard: requested barrier strategy is unavailable on this build/host - refusing to persist it")
+
+	// ErrSetupTPMProvisioningFailed indicates that a TPM is present but
+	// provisioning it failed, so setup stopped before it wrote any xkey
+	// state. The error that carries it is a *SetupTPMProvisionError, which
+	// names the failed step.
+	ErrSetupTPMProvisioningFailed = errors.New("setup_wizard: TPM provisioning failed")
 )
+
+// Steps a SetupTPMProvisionError names.
+const (
+	// SetupTPMStepInstall is TPMService.Install: the EK, shared SRK, IAK and
+	// IDevID keys, and the hierarchy password when one is set.
+	SetupTPMStepInstall = "TPM key provisioning"
+	// SetupTPMStepPlatformKeyStore is the platform key store and its SRK.
+	SetupTPMStepPlatformKeyStore = "platform key store initialization"
+)
+
+// SetupTPMProvisionError reports the TPM provisioning step that failed
+// during setup. errors.Is matches both ErrSetupTPMProvisioningFailed and the
+// cause. Its text names the step and the cause and says what to do next; it
+// never contains a PIN.
+type SetupTPMProvisionError struct {
+	Step  string
+	Cause error
+}
+
+// Error implements the error interface.
+func (e *SetupTPMProvisionError) Error() string {
+	cause := "unknown error"
+	if e.Cause != nil {
+		cause = e.Cause.Error()
+	}
+	return ErrSetupTPMProvisioningFailed.Error() + " at step \"" + e.Step + "\": " + cause +
+		". Setup stopped and wrote no xkey state. Fix the TPM and run setup again with the same SO PIN," +
+		" or go back, choose manual setup and select Passphrase under Data Sealing."
+}
+
+// Unwrap returns the sentinel and the cause for errors.Is / errors.As.
+func (e *SetupTPMProvisionError) Unwrap() []error {
+	if e.Cause == nil {
+		return []error{ErrSetupTPMProvisioningFailed}
+	}
+	return []error{ErrSetupTPMProvisioningFailed, e.Cause}
+}
 
 // BarrierService errors.
 var (

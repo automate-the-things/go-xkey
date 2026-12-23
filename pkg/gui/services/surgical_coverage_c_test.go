@@ -317,10 +317,12 @@ func TestSC_SetupWizard_AutoUnseal_EnableFails(t *testing.T) {
 
 // TestSC_SOProvisioning_TPMInstallAndPlatformKeyStore covers L742-756.
 func TestSC_SOProvisioning_TPMInstallAndPlatformKeyStore(t *testing.T) {
+	isolateHome(t)
 	pinSvc := scNewPINServiceWithManager(t)
 	require.NoError(t, pinSvc.SetSOPIN("", "test-so-pin"))
 
-	tpmSvc := &TPMService{log: slog.Default().With("component", "tpm_service")}
+	tpm, pks := newProvisioningTPM()
+	tpmSvc := newProvisioningTPMService(t, tpm, true)
 
 	wiz := &SetupWizardService{}
 	wiz.SetContext(context.Background())
@@ -333,7 +335,9 @@ func TestSC_SOProvisioning_TPMInstallAndPlatformKeyStore(t *testing.T) {
 	result, err := wiz.ApplySOProvisioning(choices)
 	require.NoError(t, err)
 	require.NotNil(t, result)
-	assert.True(t, len(result.Warnings) >= 2, "expected TPM install warnings, got: %v", result.Warnings)
+	// The SO PIN goes to Install and to the key store, with no User PIN.
+	assert.Equal(t, []string{"test-so-pin"}, tpm.installCalls)
+	assert.Equal(t, [][2]string{{"test-so-pin", ""}}, pks.initCalls)
 }
 
 // TestSC_SOProvisioning_ConfigLoadFails covers L779-789.
