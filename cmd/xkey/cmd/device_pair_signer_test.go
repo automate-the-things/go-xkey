@@ -18,6 +18,7 @@ package cmd
 import (
 	"context"
 	"crypto/x509"
+	"errors"
 	"testing"
 	"time"
 
@@ -110,6 +111,32 @@ func TestRunDevicePair_PairsThePhoneSignedByTheAllowedSigner(t *testing.T) {
 // runDevicePair, then installs the resulting record as the real devices file,
 // with allowed_applications in it, and the phone's root in the real trust
 // store, so later reconnects verify against loadPairingAttestationTrust.
+// errDevicesFileFull is the injected failure to write the devices file.
+var errDevicesFileFull = errors.New("no space left for the devices file")
+
+// TestRunDevicePair_FailedSaveKeepsNoTrust: the phone attests and is
+// accepted, but its record cannot be written. The command reports the save
+// error and leaves the BlueZ trust for the link's Close to revoke.
+func TestRunDevicePair_FailedSaveKeepsNoTrust(t *testing.T) {
+	ca := attesttest.NewCA(t, "Trusted Attestation Root")
+	flow := newSignerPairFlow(t, ca, attesttest.AppSigningDigest())
+	saves := 0
+	pairSeams.saveDevices = func(cfg *DevicesConfig) error {
+		saves++
+		require.Len(t, cfg.Devices, 1)
+		assert.NotEmpty(t, cfg.Devices[0].DeviceFingerprint, "the attestation must have succeeded")
+		return errDevicesFileFull
+	}
+
+	err := runDevicePair(pairCommand(t), nil)
+
+	require.ErrorIs(t, err, ErrDeviceConfigSaveFailed)
+	require.ErrorIs(t, err, errDevicesFileFull)
+	assert.Equal(t, 1, saves)
+	assert.False(t, flow.link.keptTrust, "a pairing that was not saved must not keep the BlueZ trust")
+	require.NoError(t, <-flow.done)
+}
+
 func pairedSignerPhone(t *testing.T) (*attesttest.CA, *attesttest.Phone, PairedDevice) {
 	t.Helper()
 	isolatedBackupHome(t)
