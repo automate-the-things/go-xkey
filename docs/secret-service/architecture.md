@@ -1,6 +1,6 @@
 # Secret Service — Architecture
 
-> **Status: NORMATIVE** · Feature: `secret-service` · Module: `go-xkey` · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `secret-service` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## The problem
 
@@ -9,7 +9,7 @@ Linux desktop applications that need to store a password or token — browsers,
 freedesktop.org [Secret Service API](https://specifications.freedesktop.org/secret-service/)
 on the session bus as `org.freedesktop.secrets`: usually GNOME Keyring or
 KWallet. xkey already has an encrypted, barrier-backed password store
-(`pkg/staticpw`, see [`../../../docs/password-vault/`](https://github.com/automate-the-things/go-xkms/tree/main/docs/password-vault/));
+(`pkg/staticpw`, see [`../password/`](../password/));
 this feature exposes that store over the same D-Bus contract, so
 `secret-tool`, `git-credential-libsecret`, and browsers can use xkey as their
 secret store without knowing xkey exists.
@@ -52,8 +52,9 @@ engineering.md for the exact contract.
 failing outright, matching the API. Resolving that prompt calls a
 `secretservice.UnlockFunc` supplied by whoever wires the daemon — the CLI
 verb resolves a password exactly the way `xkey barrier unseal` does
-(`--barrier-password`, `--barrier-password-file`, `XKEY_BARRIER_PASSWORD`,
-then an interactive terminal prompt), so this feature does not introduce a
+(`--barrier-password-stdin`, `--barrier-password-file`, `XKEY_BARRIER_PASSWORD`,
+then an interactive terminal prompt, or a line of piped standard input when
+there is no terminal), so this feature does not introduce a
 second unseal code path. A GUI wiring (not shipped by this issue) would
 supply a GUI dialog instead; the daemon itself does not know or care which.
 
@@ -63,28 +64,28 @@ The previous, incomplete revision of this package defaulted `AutoUnlock:
 true` in its config and never wired it to anything. Auto-unlocking a secret
 store the moment a process asks for it defeats the purpose of a barrier —
 any session-bus client could read every secret, which is the vulnerability
-go-xkms#723 was filed to close (see the Security section of
-engineering.md). There is no auto-unlock option in the shipped
+go-xkms#723 was filed to close (see the "Locking — the security-critical
+contract" section of engineering.md). There is no auto-unlock option in the shipped
 configuration.
 
 ## Storage: what changed in `pkg/staticpw`
 
-Two small, additive changes to the shared password store, used only by this
-feature today:
+Two small, additive changes to the shared password store (go-xkms's
+`pkg/staticpw`, re-exported by this module's `pkg/staticpw`), used only by
+this feature today:
 
 - `StaticPassword.Attributes map[string]string` — a generic attribute bag.
   Secret Service items carry arbitrary caller-defined attributes (`protocol`,
   `host`, `xdg:schema`, …); `pkg/staticpw`'s existing fields cover the
   password-manager UI's fixed set (name/username/url/notes) but not that.
-  JSON round-trips it like every other field; DAO-backed stores (used by
-  quicbaas, not by xkey) carry it through `PasswordEntity.Attributes` too, so
-  no consumer silently drops it.
-- `BackendStore.SetAlias` / `GetAlias` — a persisted alias name → folder-path
-  mapping, using the same "marker key" technique the store already uses for
-  empty folders (`CreateFolder`/`RemoveFolder`). Not part of the `Store`
-  interface (see engineering.md "Capability interfaces"): only the canonical
-  barrier-backed `BackendStore` implements it, so DAO/encrypted/scoped
-  stores are not forced to carry alias bookkeeping they have no caller for.
+  The store persists it with the rest of the entry, so no consumer silently
+  drops it.
+- `DAOStore.SetAlias` / `GetAlias` — a persisted alias name → folder-path
+  mapping, kept as alias records beside the entries and folder markers
+  (`CreateFolder`/`RemoveFolder`). Not part of the `Store` interface (see
+  engineering.md "Capability interfaces"): the daemon probes for it, and
+  `DAOStore`, which xkey opens over the barrier with
+  `staticpw.NewBackendStore`, implements it.
 
 ## Component map
 
@@ -99,14 +100,16 @@ pkg/secretservice/
   crypto.go        dh-ietf1024-sha256-aes128-cbc-pkcs7 session transport crypto
   fips.go          FIPS 140 algorithm gate (see engineering.md)
   errors.go        Typed sentinel errors + Secret.Error D-Bus name mapping
+  types.go         Interface/path constants, ServiceConfig, UnlockFunc, SecretStruct
 
 cmd/xkey/cmd/secret_service.go   `xkey secret-service` daemon verb
 ```
 
 Wiring direction: the CLI verb constructs a `*xkms.Barrier` and a
-`xkms.StaticPasswordStore` on top of it (`xkms.NewBarrierBackend` +
-`xkms.NewStaticPasswordStore`) — the same pattern `xkey barrier unseal`
-already uses — and hands both to `secretservice.NewDaemon`. The package
+`xkms.StaticPasswordStore` on top of it
+(`staticpw.NewBackendStore(xkms.NewBarrierBackend(barrier))`), hands both to
+`secretservice.NewDaemon`, and attaches an in-memory audit store
+(`audit.NewQRDBStartupStore`) with `SetAuditLogger`. The package
 itself never imports `os/exec`, terminal I/O, or GUI code: it stays testable
 in-process (see the loopback-bus test harness in
 `pkg/secretservice/service_dbus_test.go`) and reusable from a future GUI
@@ -117,7 +120,6 @@ toggle without change.
 - [`../seal/architecture.md`](../seal/architecture.md) — the barrier this
   feature locks and unlocks.
 - [`../password/architecture.md`](../password/architecture.md) — the password-manager
-  GUI/CLI surface over the same `pkg/staticpw` store (not yet converted to
-  the five-file convention).
+  GUI/CLI surface over the same `pkg/staticpw` store.
 - [Secret Service API specification](https://specifications.freedesktop.org/secret-service/) —
   the upstream contract this package implements.

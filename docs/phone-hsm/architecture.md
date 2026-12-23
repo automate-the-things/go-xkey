@@ -1,6 +1,6 @@
 # Phone as HSM — Architecture
 
-> **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-10-23
+> **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## The problem
 
@@ -18,7 +18,7 @@ The wire protocol is **Noise XX** — mutual authentication with both static
 public keys exchanged during the handshake:
 
 ```go
-// pkg/trust/bootstrap/noise_session.go:29
+// go-xkms pkg/trust/bootstrap/noise_session.go
 NoiseXXProtocolName = "Noise_XX_25519_ChaChaPoly_SHA256"
 ```
 
@@ -43,10 +43,11 @@ are in `go-xkms/pkg/pairingproto/`; xkey's bridges that serve them are in
 | IDevID | `protocol_idevid.go` | — |
 | local / remote modes | `protocol_local.go`, `protocol_remote.go` | — |
 
-The PIV, OATH, and sync bridges delegate to real xkey services
-(`pkg/oath`, `pkg/sync`, and PIV certificate storage) that the CLI
-wires into `BridgeConfig` per host; the backup bridge does not yet, pending
-an open key-sourcing and persistence decision. See
+The PIV, OATH, sync and backup bridges delegate to real xkey services
+(`pkg/oath`, `pkg/sync`, PIV certificate storage, and the trust store, OATH
+and password stores the backup bridge seals) that the CLI wires into
+`BridgeConfig` per host (`OATHStore`, `PIVStorage`, `SyncService`,
+`BackupTrustStore`, `BackupOATH`, `BackupPasswords`). See
 [`engineering.md`](engineering.md) §"Bridge collaborators are optional, and
 say so honestly" for the wiring contract and what each unconfigured method
 reports.
@@ -71,7 +72,7 @@ Rejected alternatives:
 |---|---|---|
 | Pairing wire protocol | `go-xkms/pkg/pairingproto` | go-xkms |
 | Noise XX session | `go-xkms/pkg/trust/bootstrap` | go-xkms |
-| Bridges, pairing record, TCP relay | `pkg/pairing` | go-xkms |
+| Bridges, pairing record, TCP relay | `pkg/pairing` | go-xkey |
 | Phone key backend | `go-xkms/pkg/backend/phone` | go-xkms |
 | USB AOA transport | `go-xkms/pkg/api/transport/usb` | go-xkms |
 | Android attestation verification | `go-xkms/pkg/attestation/android` | go-xkms |
@@ -177,9 +178,9 @@ documentation change.
 
 The policy HMAC is keyed from the SO PIN, so verifying it needs the PIN, and a
 pairing command has no SO at the keyboard. The choice made for #118 is that
-the SO PIN is **supplied at the point of use, never demanded**: through the
-same three sources as the user PIN (`--so-pin-stdin`, `XKEY_SO_PIN`,
-`--so-pin`), and a command run without one fails closed. It is the only source
+the SO PIN is **supplied at the point of use, never demanded**: through
+one of two sources (`--so-pin-stdin` or the `XKEY_SO_PIN` environment
+variable), and a command run without one fails closed. It is the only source
 that exists in the product today, and it adds no secret at rest.
 
 Rejected, or rather deferred, because each creates a new secret whose custody
@@ -199,5 +200,7 @@ SO PIN as a string, so a future source plugs in without changing a consumer.
 - **It does not implement the phone side** — that is xkey-android.
 - **It does not extract keys.** There is no operation that could.
 - **It does not negotiate the cipher suite.** One constant, both sides.
-- **It does not carry the password vault.** The USB transport implements the
-  `PasswordService` methods and returns `ErrNotSupported` for every one.
+- **It does not reach the password vault from the xkey CLI.** The go-xkms USB
+  transport carries the `Password*` and `SealStore*` methods to the phone, but
+  no xkey command calls them; the server methods it does not carry return
+  `ErrNotSupported` (see [`api.md`](api.md)).

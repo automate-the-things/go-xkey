@@ -1,6 +1,6 @@
 # OIDC — User Guide
 
-> **Status: NORMATIVE** · Last verified: 2026-10-13
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Log in to a standard OIDC provider
