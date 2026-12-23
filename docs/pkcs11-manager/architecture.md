@@ -71,28 +71,20 @@ are the three tokens plugged in right now, pick one" before the user commits
 to a slot. The module-level entry is what the user's saved configuration
 resolves to across restarts.
 
-## Where this used to live, and why it moved
+## One manager, no second implementation
 
-Before this feature, per-slot auto-registration lived in a package called
-`pkg/pkcs11mgr` -- a complete, independent reimplementation of the
-module/token manager that happened to also know how to register slots in
-`backendregistry`. It duplicated everything `go-xkms/pkg/pkcs11/manager` already did
-(module load, slot enumeration, sessions, errors) with one added capability
-and, critically, was never wired into the running application: nothing in
-`cmd/xkey/cmd` or `pkg/gui` imported it. It was dead code carrying live
-logic nobody could reach.
-
-`pkcs11mgr` has been deleted. The one behavior worth keeping --
-auto-registering each present slot as a backend -- now lives directly in
-`PKCS11Service`, built on the same manager the rest of xkey already uses
-(`go-xkms/pkg/pkcs11/manager` via `sdk/go`), instead of a second implementation next
-to it.
+Auto-registering each present slot as a backend lives directly in
+`PKCS11Service`, built on the same manager the rest of xkey uses
+(`go-xkms/pkg/pkcs11/manager` via `sdk/go`). There is no separate
+module/token manager package beside it: a second implementation would
+duplicate module load, slot enumeration, sessions and errors for one added
+capability.
 
 ## Rejected: teaching the manager about the registry
 
 An alternative was to give `go-xkms/pkg/pkcs11/manager` itself a
-`WithRegistry`-style option and have it call into `backendregistry` directly,
-mirroring `pkcs11mgr`'s original constructor shape. That was rejected: the
+`WithRegistry`-style option and have it call into `backendregistry` directly.
+That was rejected: the
 manager is hardware-crypto logic owned by go-xkms proper and reached by
 several consumers beyond xkey (see
 [docs/pkcs11-provider-module/engineering.md](https://github.com/automate-the-things/go-xkms/blob/main/docs/pkcs11-provider-module/engineering.md#pkgpkcs11manager)); teaching it about

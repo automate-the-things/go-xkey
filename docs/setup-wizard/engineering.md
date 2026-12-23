@@ -34,12 +34,10 @@ a test double), `SetSealService`, `SetTPMPolicyService`,
 gate that every wizard phase authorizes against: `ApplySetup` and
 `ApplySOProvisioning` configure the SO and User PINs, `ApplyUserOnboarding`
 and `FactoryReset` verify the SO PIN before a destructive operation proceeds.
-Earlier revisions accepted it through `SetPINService` and guarded each use
-with `if s.pinSvc != nil`, so a caller that forgot the setter got a wizard
-whose credential checks silently passed instead of refusing to run —
-observed for `FactoryReset`, a full device wipe. `NewSetupWizardService`
-refuses a nil `pinSvc` with `ErrSetupWizardPINServiceRequired`, so that
-construction is no longer possible through the public constructor.
+`NewSetupWizardService` refuses a nil `pinSvc` with
+`ErrSetupWizardPINServiceRequired`, so no wizard built through the public
+constructor can have credential checks that silently pass instead of
+refusing to run — for `FactoryReset`, a full device wipe.
 
 Every other collaborator stays a setter because each may legitimately be
 absent on a given build or host — e.g. a device with no TPM (#510) — and the
@@ -177,24 +175,14 @@ governing. The existing step ordering (barrier, then data directory
 initialization, then PIN calls) already satisfies this — `initPINService`
 runs once per app startup, well before the wizard's PIN steps.
 
-### `require_platform_policy` removed (#313, BREAKING)
+### No `require_platform_policy` setting (#313)
 
-The enterprise wizard no longer offers a "Require platform policy" choice.
-The field previously had two write paths and no reader: `SetupChoices`
-carried a `require_platform_policy` value the frontend checkbox set, which
-nothing ever consulted, while `ApplySOProvisioning` separately wrote
-`policy.RequirePlatformPolicy = true` into the persisted config
-unconditionally — regardless of what the checkbox held. Both write paths
-and the field itself (`PolicySection.RequirePlatformPolicy`,
-`pkg/config/policy.go`) are removed outright: a stale
-`require_platform_policy` key in an existing `config.yaml` is now ignored
-by the lenient YAML loader rather than round-tripped. Removing the field
-changes `PolicyCanonicalJSON`'s byte output, so a sealed enterprise policy
-must be re-sealed (`ComputePolicyHMAC`) after upgrading to a build with
-this change — an unsealed upgrade reads as tampered, which is the correct
-failure direction. Wiring an actual PCR-policy precondition remains
-tracked as #313 (A)/(B), along with the other 20 inert `PolicySection`
-fields the same audit found.
+The enterprise wizard offers no "Require platform policy" choice, and
+`PolicySection` (`pkg/config/policy.go`) has no `RequirePlatformPolicy`
+field: a setting nothing reads would be a claim the code does not keep. A
+`require_platform_policy` key in a `config.yaml` is ignored by the lenient
+YAML loader rather than round-tripped. Wiring an actual PCR-policy
+precondition is tracked as #313 (A)/(B).
 
 ## Events
 
