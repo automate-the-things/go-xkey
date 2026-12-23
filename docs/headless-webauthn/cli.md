@@ -1,6 +1,6 @@
 # Headless WebAuthn — CLI
 
-> **Status: NORMATIVE** · Feature: `headless-webauthn` · Module: `go-xkey` · Last verified: 2026-09-25
+> **Status: NORMATIVE** · Feature: `headless-webauthn` · Module: `go-xkey` · Last verified: 2026-12-23
 
 Binary: `xkey`, group `auth` (`cmd/xkey/cmd/auth.go`). Needs a running
 `xkey fido2` daemon to hold the credential — see
@@ -62,15 +62,14 @@ this applies to a default install.** An authenticator with no PIN configured
 needs none, and both verbs work unchanged without these flags.
 
 There is no `--pin` value flag on `xkey auth register`/`xkey auth login`
-(go-xkms#272 removed it, `cmd/xkey/cmd/pin_input.go:170-174,181`): a
+(go-xkms#272 removed it; see `pinUsage` in `cmd/xkey/cmd/pin_input.go`): a
 value on the command line is visible to every other process on the host via
 `ps`. Unrelated to the authenticator's PIN is `--spki-pin`, the server's
 public-key pin — the two are easy to confuse on `auth register`, where both
 appear.
 
-The PIN is resolved by `resolvePINInput`
-(`cmd/xkey/cmd/pin_input.go:159-161,181`), the same resolver and the
-same precedence order `xkey unlock` uses:
+The PIN is resolved by `resolvePINInput` (`cmd/xkey/cmd/pin_input.go`), the
+same resolver and the same precedence order `xkey unlock` uses:
 
 | Source | Precedence | Notes |
 |---|---|---|
@@ -116,6 +115,12 @@ zero is locked out.
 | `--slot` | string | `9a` | PIV slot, with `--piv` |
 | `--backend` | string | `software` | PIV backend: `software` or `pkcs11`, with `--piv` |
 | `--pin-stdin` | bool | `false` | when the authenticator has a CTAP2 PIN set |
+| `--barrier-password-stdin` | bool | `false` | read the barrier password from standard input; with `--piv --backend software` |
+| `--barrier-password-file` | string | `""` | read the barrier password from a file (first line); with `--piv --backend software` |
+
+The software PIV backend's key store sits behind the barrier, so `--piv
+--backend software` needs the barrier password: `--barrier-password-stdin`,
+`--barrier-password-file` or the `XKEY_BARRIER_PASSWORD` environment variable.
 
 ```
 xkey auth login --server https://kms.example.com:8443 --email agent-build@example.com
@@ -136,13 +141,13 @@ a certificate.
 
 | Verb | Flags |
 |---|---|
-| `auth status` | `--server` (filter to one server) |
+| `auth status` | `--server` (filter to one server); prints text, there is no JSON output |
 | `auth token` | `--server` (**required**) |
 | `auth refresh` | `--server` (**required**) — rotates the stored access/refresh token pair |
 | `auth logout` | `--server` (**required**) — revokes the stored session and removes it locally |
 
 ```
-xkey auth status -o json
+xkey auth status
 export TOKEN=$(xkey auth token --server https://kms.example.com:8443)
 xkmsctl --server https://kms.example.com:8443 --token "$TOKEN" key list
 ```
