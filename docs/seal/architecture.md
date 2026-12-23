@@ -260,7 +260,8 @@ This is not to be confused with `xkey platform-store`
 ([docs/architecture/platform-store.md](../architecture/platform-store.md)),
 a key-value store of sealed secrets served by an `xkmsd` process — that
 command group does need a running `xkmsd` (chosen with `--xkmsd-url`, the
-`XKMSD_URL` environment variable or the `xkmsd_url` config key) and can
+`XKMSD_URL` or `XKEY_XKMSD_URL` environment variable, or `xkmsd.address` in
+the config file) and can
 cross the network. Nothing in
 this feature folder does.
 

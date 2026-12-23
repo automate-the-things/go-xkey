@@ -106,8 +106,8 @@ accepts `--server`:
 xkey ssh keys list --server grpcs://kms.example.com:9443 --tls-ca ca.crt
 ```
 
-Without `--server`, a configured xkmsd (`--xkmsd-url`, `XKMSD_URL`, or the
-`xkmsd_url` config key; any scheme) has the same effect unless you pass
+Without `--server`, a configured xkmsd (`--xkmsd-url`, `XKMSD_URL`, or
+`xkmsd.address` in your config file; any scheme) has the same effect unless you pass
 `--local`; with no xkmsd configured, commands use your local store. On
 `connect` and `console`, `--local` instead means "authenticate with my own
 agent/`~/.ssh` keys" (see above).

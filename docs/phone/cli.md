@@ -19,8 +19,10 @@ Binary: `xkey`, command `fido2` (`cmd/xkey/cmd/fido2.go`).
 | `--backend` | `software` | Set to `phone` to use a paired phone's TEE/StrongBox for FIDO2 credential keys |
 | `--phone-device` | `""` (default paired device) | Device name or address from `devices.yaml`; falls back to the config's default device, then the first paired device |
 
-The flags bind to the config keys `fido2.backend` and `fido2.phone_device`
-(`cmd/xkey/cmd/fido2.go:469-472`).
+The flags bind to the keys `fido2.backend` and `fido2.phone_device` of the
+CLI's global viper (`cmd/xkey/cmd/fido2.go:470`, `:473`). Only the flags set
+them: a config file or `XKEY_*` variable with these keys has no effect, so
+pass `--backend phone` on the command line.
 
 ```
 # Requires a device already paired via `xkey device pair` (phone-hsm)
@@ -52,13 +54,15 @@ written back into `devices.yaml` automatically (`fido2_device.go:116-136`).
 
 ### Bidirectional xkmsd bridge
 
-When `xkmsd.enabled: true` is set in the xkey config (there is no flag for
-this — see [engineering.md](engineering.md)'s configuration table),
-`xkey fido2 --backend phone` also connects to this host's own xkmsd and
-enables bidirectional routing, so the phone can call back into this host's
-key backends over `remote.*` requests while the phone continues answering
-this host's `local.*` FIDO2 requests
-(`cmd/xkey/cmd/fido2_phone_bridge.go:103-179`).
+`connectXKMSdBridge` (`cmd/xkey/cmd/fido2_phone_bridge.go:103-179`) would
+connect `xkey fido2 --backend phone` to this host's own xkmsd and enable
+bidirectional routing, so the phone could call back into this host's key
+backends over `remote.*` requests while it answers this host's `local.*`
+FIDO2 requests. The CLI cannot turn the bridge on: it runs only when
+`xkmsd.enabled` is true, no flag sets that key, and a config file's
+`xkmsd.enabled` does not reach the global viper the bridge reads, so the
+bridge is always skipped (see [engineering.md](engineering.md)'s
+configuration table).
 
 ## Related verbs (documented in phone-hsm)
 
