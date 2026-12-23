@@ -1,6 +1,6 @@
 # USB — User Guide
 
-> **Status: NORMATIVE** · Feature: `usb` · Module: `go-xkey` · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `usb` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## Carrying xKey on a USB drive
 
@@ -12,10 +12,10 @@ sudo xkey usb create /tmp/xkey.img --size 4G
 ```
 
 This creates an image file with two parts: a small unencrypted partition
-with the xkey program itself (for every CPU type you included, via
-`--binary`, plus the current one by default) and a launcher script, and a
+with the xkey program itself (one copy for each `--binary` you give, or
+the program you are running if you give none) and a launcher script, and a
 larger encrypted partition (LUKS2, the same encryption xKey's optional
-full-home encryption uses — see `xkey/docs/luks/`) that holds everything
+full-home encryption uses — see [`docs/luks/`](../luks/)) that holds everything
 else. You'll be asked to set a passphrase for the encrypted part; write it
 down somewhere safe, because there's no way to recover it if you forget.
 
@@ -43,7 +43,9 @@ recreating the whole drive:
 sudo xkey usb update /tmp/xkey.img --binary ./build/xkey-linux-amd64
 ```
 
-Check what's on a drive or image without mounting it yourself:
+Check a drive or image's sizes and whether its encrypted part is unlocked
+(the list of binaries is shown only for a drive whose first partition is
+already mounted):
 
 ```bash
 xkey usb status /tmp/xkey.img

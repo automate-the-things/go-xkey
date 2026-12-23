@@ -1,6 +1,6 @@
 # SSH — API
 
-> **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkey` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkey` · Last verified: 2026-12-23
 
 No REST/gRPC/QUIC/MCP transport surface belongs to xkey itself — the
 network transports for keys/host-keys/authorized-keys/`Session.Dial` are
@@ -26,11 +26,17 @@ source file for exact field lists.
 | List SSH-capable backends | `ListBackends() ([]SSHBackendInfo, error)` |
 | Get/set the default backend | `GetDefaultBackend() string` / `SetDefaultBackend(backendID string) error` |
 | Algorithms a backend supports | `SupportedAlgorithms(backendID string) []string` |
-| Wiring (not Wails-bound) | `SetContext`, `SetEmbeddedClient`, `SetRemoteClientFunc`, `SetRegistry`, `SetAuditLogger`, `SetLogger` |
+| Whether keys live on a connected server | `Connected() bool` |
+| Wiring (not Wails-bound) | `SetContext`, `SetEmbeddedClient`, `SetServerClient`, `SetServerUnavailable`, `SetRegistry`, `SetAuditLogger`, `SetLogger` |
 
 Keys are always scoped `user`/`local` from the GUI (`sshDefaultScope`,
 `sshDefaultOwner`) — the CLI exposes the full scope/owner surface for
 multi-tenant use; the GUI operates a single local custodian.
+While a server is connected (`SetServerClient` with a non-nil client),
+every key operation runs on that xkmsd; `SetServerClient(nil)` returns the
+service to the local store. `SetServerUnavailable` records a connected
+server whose SSH API could not be dialed, and key operations then fail
+closed rather than fall back to the local store.
 `SupportedAlgorithms` derives its answer from the backend's registered
 category (software/tpm2/pkcs11/phone) via the SDK's
 `sshclient.SupportedAlgorithms` — the same mapping the CLI's `--type`
@@ -100,7 +106,7 @@ round trip).
 | List local agent/`~/.ssh` keys | `ListLocalKeys() ([]SSHLocalKeyInfo, error)` |
 
 A thin pass-through to `pkg/sshlocal` — see
-[engineering.md](engineering.md#package-xkeypkgsshlocal).
+[engineering.md](engineering.md#package-pkgsshlocal).
 
 ## `pkg/sshstore` and `pkg/sshlocal`
 
