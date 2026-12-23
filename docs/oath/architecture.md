@@ -42,7 +42,7 @@ defaults to `SHA256`, and `Validate`, `NewGenerator` and code generation refuse
 Three construction paths converge on the same validated `Credential`:
 `ParseURI` (an `otpauth://` URI, from a QR code or manual paste),
 `NewCredentialFromManualEntry` (name/issuer/secret typed by hand), and
-`NewCredential` (programmatic, secret supplied separately). `GenerateSecret`
+`NewCredential` (programmatic; it generates a random 160-bit secret). `GenerateSecret`
 produces a random Base32 secret for a new enrollment.
 
 ### Generator (`pkg/oath/generator.go`)

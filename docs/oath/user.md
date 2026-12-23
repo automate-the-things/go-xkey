@@ -95,8 +95,8 @@ credentials, each back to the backend it came from.
 `xkey oath list --uri` followed by `xkey oath add --uri` is not a faithful
 copy. The URI holds only the issuer and the account name, not the name or
 the backend shown by `list`, and a credential added with `--name` and a
-secret has no account name. Such a credential's URI gives an empty name,
-which `add` refuses, and two of them with the same issuer get the same ID,
+secret has no account name. Such a credential's URI gives its issuer as the
+name (only with no issuer is the name empty, which `add` refuses), and two of them with the same issuer get the same ID,
 so the second `add --uri` fails as a duplicate even with `--name`. To
 re-add one by hand, read its secret, name, issuer and backend from `xkey
 oath list --secrets` and add it again with the secret, `--name`, `--issuer`
@@ -104,7 +104,9 @@ and `--backend` (and `--type`, `--algorithm`, `--digits` or `--period`
 where `list` shows a value other than the default; `add` has no counter
 flag, so an HOTP credential restarts at counter 0). A URI whose label has an
 account name works with `add --uri`; pass `--name` and `--backend` to keep
-the name and backend.
+the name and backend. `list --uri` escapes the label twice, so an account
+name with a space or another character that needs escaping comes back with
+the escape (`%20`) in it: re-add such a credential by hand as above.
 
 ```bash
 # On the old machine
