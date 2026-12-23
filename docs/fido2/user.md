@@ -17,8 +17,8 @@ user cannot open; that is why the lines below use `sudo`. To run it without
 
 ```bash
 sudo xkey uhid setup      # loads uhid, installs the udev rule, adds you to group input
-# log out and back in, then:
-xkey fido2 --storage file
+# log out and back in, then (after xkey barrier init, with XKEY_BARRIER_PASSWORD set):
+xkey fido2 --storage barrier
 ```
 
 ```bash
@@ -31,7 +31,9 @@ sudo xkey fido2 --backend tpm2
 # Keys on a paired phone: run `xkey device pair` first
 sudo xkey fido2 --backend phone
 
-# Once: establish the PIN in a persistent store, then stop with Ctrl-C
+# Once: establish the PIN in a persistent store, then stop with Ctrl-C.
+# --storage file keeps the PIN and the credential records, not the software
+# backend's keys: its passkeys stop working after a restart.
 read -rs PIN
 printf '%s' "$PIN" | sudo xkey fido2 --storage file --set-pin-stdin
 unset PIN
@@ -42,7 +44,9 @@ sudo xkey fido2 --storage file --interactive
 
 `--interactive` reads presence from the terminal, so it cannot share stdin
 with `--set-pin-stdin`; and the default `memory` storage would lose the PIN
-when the daemon exits.
+when the daemon exits. With the default `software` backend, `--storage file`
+keeps the PIN and the credential records but not the passkeys' signing keys;
+for daily use, start with `--storage barrier` instead (below).
 
 Pick one form and stay with it. Without `--storage-path`, the store lives in
 the data directory of the user who runs the daemon: under `sudo` that is

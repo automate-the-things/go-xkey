@@ -400,9 +400,13 @@ backend that cannot reach its TPM does not silently become `software`.
 - **`barrier`** — the same `BackendStorage` over the barrier's
   `xkms.StorageBackend` instead; encrypted. With the password-based strategy
   the barrier password unseals it. With the `tpm2` strategy the TPM unseals it
-  (`openBarrierBackend` in `barrier_store.go`) and the password is ignored,
-  yet `FIDO2Config.Validate` still refuses `barrier` storage without a
-  password or password file, so any non-empty value has to be supplied.
+  (`openBarrierBackend` in `barrier_store.go`): first through an enrolled
+  TPM auto-unseal policy, otherwise directly with an empty password and the
+  given password ignored. A barrier made by `xkey barrier init` has the
+  password typed at init bound to the sealed object, so that direct unseal
+  fails unless an auto-unseal policy is enrolled. `FIDO2Config.Validate`
+  still refuses `barrier` storage without a password or password file, so a
+  non-empty value has to be supplied either way.
 
 Credential records go through `storage_backend.go`'s `BackendStorage`; key
 material through `keybackend` to software, TPM or phone. RP policies are
