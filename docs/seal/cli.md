@@ -124,6 +124,9 @@ Persistent flags on the whole `tpm` group:
 | Flag | Default | Meaning |
 |---|---|---|
 | `--hierarchy-auth string` | empty | Hierarchy authorization password. `tpm policy create` and `delete` use it as the TPM owner password for the policy's NV index; `tpm clear` falls back to it when `--lockout-auth` is unset; `ek restore`, `idevid`, `lak` and `provision`/`install` pass it to the TPM as well |
+| `--device string` | `/dev/tpmrm0` | TPM device path |
+| `--simulator` | `false` | Use the TPM simulator instead of a device |
+| `--output`, `-o string` | `text` | Output format, `text` or `json`. `ek backup`, `ek export`, `iak export`/`csr` and `idevid export`/`csr`/`csr export` declare their own `--output` file or directory flag, which takes its place there |
 | `--verbose`, `-v` | `false` | Enable verbose output |
 
 | Command | Flag | Default | Meaning |
@@ -154,15 +157,214 @@ xkey tpm policy create boot --branch 'name=current;pcr=0,7' --branch 'name=next;
 xkey tpm policy update boot --branch next --reference-values bootloader-v2.corim
 ```
 
-## `xkey key ota-image sign`
+### `xkey tpm ek backup`
 
-No feature page owns `xkey key` either. `xkey key ota-image sign
-<board-id> <image-file>` signs an OTA image with the board's key on xkmsd:
+Writes the TPM's EK certificates to `<dir>/ek-cert-rsa.pem` and
+`<dir>/ek-cert-ec.pem` (mode 0600, written atomically; the directory is
+created with mode 0750 when missing) and prints the issuer CN and serial of
+each. Run it before `tpm provision`, which destroys the manufacturer keys.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--output string` | `.` | Directory the certificates are written to |
+
+```bash
+xkey tpm ek backup --output ./ek-backup
+```
+
+With neither certificate on the TPM it fails with
+`no EK certificates available to backup`. `tpm ek export` also takes
+`--output`, and there it is required.
+
+### `xkey tpm authority rotate`
+
+Takes no arguments. Replaces the scope's TPM-resident policy authority:
+every policy is re-approved under the new authority and the old authority
+stops authorizing. Nothing is re-keyed. It prints the new authority's
+generation, name and epoch (`-o json` for JSON). With `--xkmsd-url` or
+`XKMSD_URL` set it rotates the server's authority; otherwise the local
+one.
+
+```bash
+xkey tpm authority rotate
+```
+
+### `xkey tpm policy objects <name>`
+
+Lists the ids of the keys and sealed objects bound to the policy, or prints
+`No objects are bound to "<name>"`. `-o json` prints JSON. Like the other
+`tpm policy` verbs it acts on xkmsd when `--xkmsd-url` or `XKMSD_URL` is
+set, and on the local policies otherwise.
+
+```bash
+xkey tpm policy objects boot
+```
+
+### `xkey tpm iak`
+
+The Initial Attestation Key, persisted at handle `0x81010002` by default.
+
+| Verb | Flags | What it does |
+|---|---|---|
+| `iak show` | `-o json` | Shows the IAK |
+| `iak create` | `--force` (`false`): recreate an existing IAK; `--template string` (`rsa2048`): `rsa2048`, `rsa-pss` or `ecc256`, applied only when set, otherwise the configured key type is used | Creates the IAK; needs the EK |
+| `iak export` | `--output string` (**required**; `-` for stdout) | Exports the IAK public key |
+| `iak csr` | `--output string` (**required**); `--subject string` | Writes a TCG-CSR-IDEVID; needs the IDevID and the IAK, and warns when no EK certificate is present |
+
+```bash
+xkey tpm iak create --template ecc256
+xkey tpm iak export --output iak.pem
+```
+
+Errors: `ErrInvalidIAKTemplate` (`tpm: invalid IAK template - must be
+rsa2048, rsa-pss, or ecc256`); `ErrIAKAlreadyExists` (`tpm: IAK already
+exists - use --force to recreate`); `EK not found - run 'tpm provision'
+first`; for `csr`, `IDevID not found - create with 'tpm idevid create'
+first` and `IAK not found - run 'tpm provision' first`.
+
+### `xkey tpm idevid`
+
+The Initial Device Identity key, persisted at handle `0x81020000` by
+default.
+
+| Verb | Flags | What it does |
+|---|---|---|
+| `idevid show` | none | Shows the IDevID key and certificate |
+| `idevid create` | `--force` (`false`): recreate, removing the old certificate; `--template string` (`rsa2048`); `--model string` (**required**); `--serial string` (**required**) | Creates the IDevID key; needs the IAK. The model and serial are printed |
+| `idevid export` | `--output string` (**required**; `-` for stdout) | Exports the IDevID certificate |
+| `idevid csr` | `--output string` (**required**); `--subject string` | Writes a TCG-CSR-IDEVID |
+| `idevid csr export` | `--output string` (**required**; `-` for stdout); `--organization`, `--organizational-unit`, `--country`, `--province`, `--locality` (each overrides the OpenSSL config default) | Writes a PEM X.509 CSR signed by the IDevID key |
+| `idevid cert import` | `--cert string` (**required**); `--force` (`false`): skip the public key check | Stores a CA-issued IDevID certificate in owner-hierarchy NV, authorized with `--hierarchy-auth` |
+
+```bash
+xkey tpm idevid create --model edge-1 --serial SN0001
+xkey tpm idevid csr export --output idevid.csr --organization Example
+xkey tpm idevid cert import --cert idevid.pem
+```
+
+Errors: `ErrInvalidIDevIDTemplate`; `ErrIDevIDExists` (`tpm: IDevID
+already exists - use --force to recreate`); `ErrIDevIDCertRemove` when
+`--force` cannot remove the old certificate; `ErrCertificateNotFound` from
+`export` with no certificate; `ErrIDevIDCSRExportFailed`;
+`ErrIDevIDInvalidCertificate` for bad PEM or a self-signed certificate
+(subject equal to issuer); `ErrIDevIDPublicKeyMismatch` (`use --force to
+override`); `ErrIDevIDCertImportFailed`.
+
+### `xkey tpm lak`
+
+The Local Attestation Key: a restricted, sign-only child of the Platform
+SRK.
+
+| Verb | Flags | What it does |
+|---|---|---|
+| `lak show` | none | Shows the LAK |
+| `lak create` | `--force` (`false`): recreate an existing LAK | Creates the LAK, with `--hierarchy-auth` as owner auth; needs the IAK and the enrolled Platform SRK (`xkey tpm srk enroll`) |
+| `lak cert export` | `--certify-info`, `--signature`, `--public-area` (all **required**); `--nonce` (hex) | Certifies the LAK under the IAK with TPM2_Certify and writes the evidence `xkmsctl ca tcg issue-lak` takes (flags in the table above) |
+| `lak cert import` | `--cert string` (**required**); `--force` (`false`): skip the public key check | Stores the CA-issued LAK certificate |
+
+```bash
+xkey tpm lak create
+xkey tpm lak cert export --certify-info lak.attest --signature lak.sig --public-area lak.pub
+xkey tpm lak cert import --cert lak.pem
+```
+
+Errors: `ErrLAKPlatformSRKNotEnrolled`; `tpm: LAK already exists - use
+--force to recreate`; `ErrLAKCreateFailed`; `ErrLAKCertifyFailed`;
+`ErrLAKInvalidCertificate` for a self-signed certificate;
+`ErrLAKPublicKeyMismatch`; `ErrLAKCertImportFailed`.
+
+## `xkey key ota-image`
+
+No feature page owns `xkey key` either. `xkey key ota-image`
+(`cmd/xkey/cmd/key_ota_image.go`) manages the ES256 key that signs a
+trusted-firmware board's OTA images, on xkmsd. Each board has one key,
+named `ota-image-<board-id>`. A board id is 1-63 characters of `a-z`, `0-9`
+and single inner hyphens; xkmsd refuses a malformed one. Every verb is
+remote only: the server is chosen as for `xkey ca` (`--xkmsd-url`, then
+`XKMSD_URL`, then the config), and with none configured the verb fails with
+`ErrXKMSdURLRequired`, wrapped in its own error. The global `--backend`
+flag (default `software`) names the key backend on the server.
+
+Persistent flag on the whole `key` group:
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--tls-ca string` | empty (`XKMSD_TLS_CA`) | TLS CA certificate file used to verify the xkmsd server on a TLS transport |
+
+Every verb takes `--json` (default `false`), which prints the server's
+response as JSON instead of the text line. An empty board id is
+`ErrOTAImageBoardIDRequired`.
+
+### `xkey key ota-image create <board-id>`
+
+Creates the board's key and prints
+`Successfully created OTA image key: <key-id>`.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--algorithm string` | `ES256` | Key algorithm; xkmsd accepts only `ES256` |
+| `--json` | `false` | Output the result as JSON |
+
+```bash
+xkey key ota-image create cm4 --backend software
+```
+
+A refusal from the server (a malformed board id, another algorithm) is
+`ErrOTAImageKeyCreateFailed`.
+
+### `xkey key ota-image rotate <board-id>`
+
+Rotates the board's key to a new version and prints
+`Successfully rotated OTA image key: <key-id> (current version <n>)`.
+Images signed with an earlier version still verify. When the key has a
+certificate, a warning on standard error says it still certifies the
+previous version and has to be re-issued.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--algorithm string` | `ES256` | Key algorithm; xkmsd accepts only `ES256` |
+| `--json` | `false` | Output the result as JSON |
+
+```bash
+xkey key ota-image rotate cm4 --backend software
+```
+
+A refusal from the server is `ErrOTAImageKeyRotateFailed`.
+
+### `xkey key ota-image export <board-id>`
+
+Prints the public half of the current version of the board's key: the key
+id, the board id, the version, the raw 64-byte `X||Y` point in hex and the
+COSE_Key in base64. A board image embeds the raw point to verify its
+images.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--json` | `false` | Output the result as JSON |
+
+```bash
+xkey key ota-image export cm4 --json
+```
+
+A refusal from the server is `ErrOTAImagePublicKeyExportFailed`.
+
+### `xkey key ota-image sign <board-id> <image-file>`
+
+Signs an OTA image with the current version of the board's key on xkmsd
+and prints the base64 ES256 signature; `--json` prints the signature and
+the key version.
 
 | Flag | Default | Meaning |
 |---|---|---|
 | `--digest` | `false` | `<image-file>` holds the image's SHA-256 digest, not the image |
 | `--json` | `false` | Output the result as JSON |
+
+```bash
+xkey key ota-image sign cm4 firmware.bin --backend software
+```
+
+An image file that cannot be read is `ErrOTAImageReadFailed`; a refusal
+from the server is `ErrOTAImageSignFailed`.
 
 ## Headless daemons that auto-unseal
 
@@ -202,8 +404,7 @@ Shared by every command that persists barrier, policy, or PIN state
 
 1. The command's own `--data-dir` flag
 2. `XKEY_DATA_DIR` environment variable
-3. `data_dir` config key
-4. `XKEY_HOME`-relative (or default `~/.xkey/`) `data/` subdirectory
+3. `XKEY_HOME`-relative (or default `~/.xkey/`) `data/` subdirectory
 
 ## `barrier status` fields
 

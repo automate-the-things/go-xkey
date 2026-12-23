@@ -19,13 +19,20 @@ which fails closed in enterprise mode until the SO PIN is supplied (see
 
 ## Unified Config
 
-All settings live in one YAML file. `Load` reads the first one found; the
-system file is a fallback, not a merge (`pkg/config/load.go:88-110`):
+All settings live in one YAML file. Each reader takes the first file found;
+the system file is a fallback, not a merge. The CLI and the desktop app look
+in different places:
 
-| Path | Role |
-|------|------|
-| `~/.config/xkey/xkey.yaml` | Per-user config, read first |
-| `/etc/xkey/xkey.yaml` | Read only when there is no user config (`SystemConfigPath`, `load.go:81-83`) |
+| Used by | Path | Role |
+|---------|------|------|
+| CLI | `--config <file>` | When given, the only file read; it must exist |
+| CLI | `$XKEY_HOME/config.yaml`, or `~/.xkey/config.yaml` | The home's config, read first (`LoadFromHome`, `pkg/config/load.go:129-165`) |
+| Desktop app | `~/.config/xkey/xkey.yaml` | Per-user config, read first (`Load`, `load.go:88-110`) |
+| Both | `/etc/xkey/xkey.yaml` | Read only when there is no per-user or home config (`SystemConfigPath`) |
+
+`xkey fido2` and `xkey extension serve` read their `fido2.*` keys in the
+desktop app's order (see
+[app-configuration.md](app-configuration.md#file-locations)).
 
 `XKEY_`-prefixed environment variables override the file (`XKEY_LOG_LEVEL=debug`).
 The top-level sections are those of `Config` (`pkg/config/config.go:29-49`):

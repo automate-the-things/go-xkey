@@ -183,6 +183,28 @@ xkey piv import 9a new-cert.pem
 xkey piv import 9a new-cert.pem --force
 ```
 
+## `xkey cert show`
+
+Prints the client certificate stored in a PIV slot: a
+`Client Certificate - Slot <slot> (<name>)` header, then Subject, Issuer,
+Serial Number, Not Before and Not After (RFC 3339), Key Algorithm and
+Signature; DNS Names, Email, Key Usage and Ext Key Usage when present;
+Is CA; and a Status line, `VALID (<n> days remaining)` or
+`EXPIRED (expired <duration> ago)`. Like the other `cert` verbs it takes
+its PIV settings from the config file or `XKEY_PIV_*` only.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--slot string` | `9a` | PIV slot to read the certificate from: `9a`, `9c`, `9d` or `9e` (case-insensitive) |
+
+```bash
+xkey cert show --slot 9c
+```
+
+Errors: `ErrPIVInvalidSlot` for another slot; `ErrPIVStorageCreationFailed`
+(`piv: storage creation failed`); `ErrCertNotFound`
+(`cert: no certificate found in slot`).
+
 ## Phone-held PIV slots
 
 `piv phone-list`, `piv phone-generate <slot>`, `piv phone-push-cert <slot>
