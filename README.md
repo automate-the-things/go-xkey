@@ -36,7 +36,7 @@ go-xkms only through its Go SDK, `github.com/jeremyhahn/go-xkms/sdk/go`.
 | Desktop app | The Wails desktop app with a Svelte frontend. In a desktop build (`make build`), `xkey` with no arguments opens it in a graphical session; `xkey --gui` asks for it. No release binary contains it. | [gui/](docs/gui/) |
 | CLI | Every feature from the shell. `xkey --no-gui` or any subcommand. | [usage/cli/](docs/usage/cli/) |
 | Setup wizard | First-run personal or enterprise setup and the Security Officer PIN. | [setup-wizard/](docs/setup-wizard/) |
-| Configuration | `xkey.yaml`, enterprise mode and the SO-sealed policy. | [configuration/](docs/configuration/) |
+| Configuration | The config files, enterprise mode and the SO-sealed policy. The CLI reads `~/.xkey/config.yaml` (or `$XKEY_HOME/config.yaml`), the desktop app `~/.config/xkey/xkey.yaml`; both fall back to `/etc/xkey/xkey.yaml`. | [configuration/](docs/configuration/) |
 
 ### Authenticators
 
@@ -100,7 +100,6 @@ These SPEC features are not finished. Their status and requirements are in
 | SDK-only access to go-xkms | in progress | SPEC row `xkey-sdk-only` |
 | Audit reads through go-qrdb RBAC | in progress | SPEC row `authz-xkey-uid0` |
 | Network agent enrolment | in progress | [agent/](docs/agent/) |
-| QR pairing | in progress | [device/](docs/device/) |
 | TCP pairing off by default | in progress | [phone/](docs/phone/) |
 | Signed policy file | planned | [enterprise mode](docs/configuration/enterprise-mode.md) |
 | USB in `cmd/e2eprobe` | planned | [phone/](docs/phone/) |
@@ -140,7 +139,7 @@ source with `make build` (see [Build](#build)).
 
 ```sh
 sha256sum -c xkey-<version>-linux-amd64.sha256
-install -m 0755 xkey-<version>-linux-amd64 ~/.local/bin/xkey
+sudo install -m 0755 xkey-<version>-linux-amd64 /usr/local/bin/xkey
 xkey --help
 ```
 
