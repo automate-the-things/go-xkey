@@ -1,6 +1,7 @@
 # Device Pairing and Enrollment — Engineering
 
 > **Status: NORMATIVE** · Feature: `device` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 For the phone-pairing verbs (`pair`, `scan`, `listen`, `relay`, `attest*`,
 `*-sync`, `share*`) see [phone-hsm/engineering.md](../phone-hsm/engineering.md);

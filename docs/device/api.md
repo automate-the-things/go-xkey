@@ -1,6 +1,7 @@
 # Device Pairing and Enrollment — API
 
 > **Status: NORMATIVE** · Feature: `device` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 No REST, gRPC or MCP transport surface of its own. The phone side has a
 GUI (Wails) binding; client-side agent enrollment does not.
