@@ -28,7 +28,7 @@ source file for exact field lists.
 | Get/set the default backend | `GetDefaultBackend() string` / `SetDefaultBackend(backendID string) error` |
 | Algorithms a backend supports | `SupportedAlgorithms(backendID string) []string` |
 | Whether keys live on a connected server | `Connected() bool` |
-| Wiring (not Wails-bound) | `SetContext`, `SetEmbeddedClient`, `SetServerClient`, `SetServerUnavailable`, `SetRegistry`, `SetAuditLogger`, `SetLogger` |
+| Go-side, not called by the frontend (Wails binds them too) | `SetContext`, `SetEmbeddedClient`, `SetServerClient`, `SetServerUnavailable`, `SetRegistry`, `SetAuditLogger`, `SetLogger` |
 
 Keys are always scoped `user`/`local` from the GUI (`sshDefaultScope`,
 `sshDefaultOwner`) — the CLI exposes the full scope/owner surface for
