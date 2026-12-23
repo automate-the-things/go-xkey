@@ -1,6 +1,6 @@
 # WebAuthn Authentication
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Scope: the go-xkms WebAuthn relying party (`go-xkms/pkg/webauthn`, `go-xkms/pkg/webauthn/http`); the normative reference is [`docs/webauthn/`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/architecture.md).
 
 go-xkms provides the server side of WebAuthn: passkey registration, login
@@ -10,8 +10,8 @@ state between the begin and finish steps.
 ## Architecture
 
 ```
-HTTP handlers        pkg/webauthn/http (Handler, Mount* helpers)
-WebAuthn service     pkg/webauthn/service.go (Service)
+HTTP handlers        go-xkms/pkg/webauthn/http (Handler, Mount* helpers)
+WebAuthn service     go-xkms/pkg/webauthn/service.go (Service)
 Stores               UserStore · SessionStore · CredentialStore (interfaces)
 Implementations      go-qrdb users + DAO credentials · in-memory sessions
 ```
@@ -27,13 +27,14 @@ Implementations      go-qrdb users + DAO credentials · in-memory sessions
 | `/api/v1/webauthn/credentials/begin` | POST | Start adding a passkey to the signed-in account (session required) |
 
 xkmsd also serves `/api/v1/webauthn/sdk/registration/{begin,finish}` and
-`/api/v1/webauthn/sdk/authentication/{begin,finish}` (`go-xkms/pkg/api/rest/routes.go:443`).
+`/api/v1/webauthn/sdk/authentication/{begin,finish}` (`go-xkms/pkg/api/rest/routes.go:571`). xkmsd mounts
+`credentials/begin` behind a session (`go-xkms/pkg/api/rest/routes.go:575`).
 
-The mount helpers `MountChi`, `MountMux`, `MountStdlib`, `Handler.Routes` and
+The mount helpers `MountChi`, `MountMux`, `MountGorillaMux`, `MountStdlib`, `Handler.Routes` and
 `Handler.HandlerFunc` register only the four public ceremonies
-(`go-xkms/pkg/webauthn/http/routes.go:30`). `BeginAddCredential` must be mounted by
+(`go-xkms/pkg/webauthn/http/routes.go:31`). `BeginAddCredential` must be mounted by
 hand behind authentication middleware; the account comes from the session
-identity, never from the request (`go-xkms/pkg/webauthn/http/handler.go:98`).
+identity, never from the request (`go-xkms/pkg/webauthn/http/handler.go:115`).
 
 ## Server setup
 
@@ -75,13 +76,13 @@ r.Route("/api/v1/webauthn", func(r chi.Router) {
 go service.SweepSessions(ctx, webauthn.DefaultSessionSweepInterval)
 ```
 
-`ServiceParams` also takes an optional `JWTGenerator` and `AuditLogger`.
+`ServiceParams` also takes an optional `JWTGenerator`, `Logger` and `AuditLogger`.
 
 ## Registration
 
 Registration is invite-only by default: `Config.AllowPublicRegistration` is
 nil, meaning false, so `registration/begin` creates no account for an email it
-has never seen (`go-xkms/pkg/webauthn/config.go:67`). An account provisioned through
+has never seen (`go-xkms/pkg/webauthn/config.go:93`). An account provisioned through
 the authorized user-creation path still enrols its first passkey through
 `registration/begin`. An account that already has a passkey adds more through
 `credentials/begin`.
@@ -118,6 +119,7 @@ Defined in `go-xkms/pkg/webauthn/interfaces.go`:
 type UserStore interface {
     GetByID(ctx context.Context, userID []byte) (User, error)
     GetByEmail(ctx context.Context, email string) (User, error)
+    GetByUsername(ctx context.Context, username string) (User, error)
     Create(ctx context.Context, email, displayName string) (User, error)
     Save(ctx context.Context, user User) error
     Delete(ctx context.Context, userID []byte) error
@@ -135,6 +137,7 @@ type CredentialStore interface {
     GetByUserID(ctx context.Context, userID []byte) ([]*Credential, error)
     GetByCredentialID(ctx context.Context, credID []byte) (*Credential, error)
     Update(ctx context.Context, cred *Credential) error
+    UpdateSignCount(ctx context.Context, cred *Credential, checked uint32) error
     Delete(ctx context.Context, credID []byte) error
     DeleteByUserID(ctx context.Context, userID []byte) error
 }
@@ -142,6 +145,8 @@ type CredentialStore interface {
 
 `Take` claims a session atomically, returning it and removing it at once, so
 two concurrent finish requests cannot both validate against one challenge.
+`UpdateSignCount` writes a credential only while its stored sign counter still
+equals `checked`, and otherwise returns `ErrCredentialUpdateConflict`.
 
 ## Sessions
 
@@ -163,7 +168,7 @@ Sentinels in `go-xkms/pkg/webauthn/errors.go` include `ErrUserNotFound`,
 ## Testing
 
 Tests run the production stores on a real in-process DAO factory over a
-memory store (`testutil.NewMemoryDAOFactory()`) and go-qrdb's in-process user
+memory store (`testutil.NewMemoryDAOFactory()`, `go-xkms/pkg/testutil/dao_factory.go:26`) and go-qrdb's in-process user
 client, so there is no separate test-only user or credential store.
 
 ## Security considerations
