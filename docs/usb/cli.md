@@ -128,7 +128,7 @@ environment `sudo` passes on, which is usually root's, so pass your own
 [../pkcs11/cli.md](../pkcs11/cli.md).
 
 ```bash
-xkey app-access enable          # once; then open and unlock xKey
+xkey app-access enable          # once; then open (or restart) and unlock xKey
 me=(HOME="$HOME" XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
     XKEY_IPC_SOCKET="$XKEY_IPC_SOCKET")
 sudo "${me[@]}" xkey usb device start                        # UHID, software backend
@@ -136,6 +136,10 @@ sudo "${me[@]}" xkey usb device start --device-backend tpm2
 sudo "${me[@]}" xkey usb device start --transport gadget
 sudo "${me[@]}" xkey usb device start --transport gadget --udc dummy_udc.0
 ```
+
+`xkey app-access enable` only writes the settings file; an xKey app that
+is already open reads it at startup, so restart it after the command (the
+Settings toggle in the app applies at once).
 
 ### `xkey usb device status` — show virtual device status
 
