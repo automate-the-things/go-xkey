@@ -1,6 +1,7 @@
 # Network Agent — API
 
 > **Status: NORMATIVE** · Feature: `agent` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 No REST/gRPC/MCP transport surface of its own. This feature is reachable
 through two façades that both call the same service layer
@@ -45,12 +46,11 @@ stays atomic across processes sharing the store.
 `EnrollmentService` and the connection-time verifier reach the certificate
 authority through `agent.CAService`, implemented by
 `pkg/agent.XKMSdCA` over the go-xkms SDK transport
-(`sdk/go/transport.Client`). The two calls this feature added or now
-exercises for the first time:
+(`go-xkms/sdk/go/transport.Client`). The two calls this feature uses:
 
-- `RevokeCertificate(serialNumber)` — now actually called, by
-  `EnrollmentService.RemoveAgent`. Previously implemented but unreferenced.
-- `IsRevoked(serialNumber)` — new. Wraps the transport client's
+- `RevokeCertificate(serialNumber)` — called by
+  `EnrollmentService.RemoveAgent`.
+- `IsRevoked(serialNumber)` — wraps the transport client's
   `IsRevoked`, which reaches xkmsd's `GET /api/v1/ca/revoked/{serial}`
   (or the equivalent verb on gRPC/QUIC/Unix/embedded transports). See the
   xkms CA feature docs for the wire contract; this feature adds no new
@@ -60,7 +60,7 @@ exercises for the first time:
 
 Out of scope for this document: the mTLS handshake a remote agent performs
 to connect (`pkg/agent.Client`) is unchanged by this feature except
-that the master now enforces the two checks in
+that the master enforces the two checks in
 [architecture.md](architecture.md) during that handshake's certificate
 verification. There is no new request/response shape on the wire; a
 rejected agent sees a standard TLS handshake failure.

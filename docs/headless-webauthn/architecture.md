@@ -1,6 +1,7 @@
 # Headless WebAuthn — Architecture
 
 > **Status: NORMATIVE** · Feature: `headless-webauthn` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## The problem
 
@@ -14,14 +15,14 @@ attached CTAP2 security key) as the credential holder.
 
 ## Shape chosen: the single ceremony driver's hardware adapter, plus xkey's own SDK-transport glue
 
-- **`go-xkms/pkg/webauthn/client`**, re-exported at `sdk/go/webauthnclient` —
-  the single canonical headless WebAuthn ceremony driver in the stack
-  (go-xkms#721). xkey drives the authenticator half of both ceremonies
+- **`go-xkms/pkg/webauthn/client`**, re-exported at `go-xkms/sdk/go/webauthnclient` —
+  the single canonical headless WebAuthn ceremony driver in the stack.
+  xkey drives the authenticator half of both ceremonies
   through its `HardwareAdapter` (`webauthnclient.NewHardwareAdapter`), backed
   by `go-xkms/pkg/fido2` — the same adapter `xkmsctl` uses, and the same driver whose
   `RelyingParty` seam (`TransportRelyingParty`) speaks the SDK transport
   routes this feature runs over. Documented in
-  [`../../../docs/webauthn/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/engineering.md)
+  [`go-xkms/docs/webauthn/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/engineering.md)
   §"The headless client".
 - **[`../virtual-authenticator/`](../virtual-authenticator/architecture.md)** —
   xkey's own CTAP2 authenticator (its uhid device), which the hardware
@@ -50,7 +51,7 @@ Rejected alternatives:
 
 | Piece | Where |
 |---|---|
-| Authenticator adapter | `go-xkms/pkg/webauthn/client.HardwareAdapter`, re-exported at `sdk/go/webauthnclient` |
+| Authenticator adapter | `go-xkms/pkg/webauthn/client.HardwareAdapter`, re-exported at `go-xkms/sdk/go/webauthnclient` |
 | Authenticator | `go-xkms/pkg/fido2/authenticator`, `go-xkms/pkg/fido2/uhid` |
 | CLI and server-side ceremony glue | `cmd/xkey/cmd/auth.go`, `cmd/xkey/cmd/webauthn_ceremony.go` |
 | Session and token storage | `pkg/tokenstore`, `pkg/serverregistry` |

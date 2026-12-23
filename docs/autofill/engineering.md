@@ -1,11 +1,12 @@
 # Browser Extension AutoFill — Engineering
 
 > **Status: NORMATIVE** · Feature: `autofill` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 See [architecture.md](architecture.md) for the component map and data flow
 before reading this document.
 
-## Exported surface: `go-xkms/pkg/autofill` (root module, via `sdk/go/autofill.go`)
+## Exported surface: `go-xkms/pkg/autofill` (root module, via `go-xkms/sdk/go/autofill.go`)
 
 ```go
 // domain.go
@@ -47,7 +48,7 @@ func NewAssertionVerifierWithOptions(rpID string, publicKeyCOSE []byte, opts Ver
 func (v *AssertionVerifier) Verify(authData, signature, clientDataHash []byte) error
 ```
 
-Re-exported in `sdk/go/autofill.go` as `xkms.AutoFillPolicy`,
+Re-exported in `go-xkms/sdk/go/autofill.go` as `xkms.AutoFillPolicy`,
 `xkms.AssertionVerifier`, `xkms.AutoFillVerifierOptions`,
 `xkms.AutoFillRateLimiter`, `xkms.DefaultAutoFillPolicy`,
 `xkms.AutoFillMatchesEntry`, `xkms.NewAssertionVerifier`,
@@ -251,7 +252,7 @@ Emits Wails events `extension:pairing_request` and `extension:paired`/
   verified** (`SessionCrypto.Decrypt`, `pkg/nativemsg/crypto.go`). A forged frame with a
   high counter but an invalid tag is rejected by `gcm.Open` before the
   replay window is touched, so it cannot desynchronize the receiver and
-  DoS every later legitimate frame (go-xkms#1205).
+  DoS every later legitimate frame.
 
 ## Errors
 

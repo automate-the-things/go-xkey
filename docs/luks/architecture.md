@@ -1,24 +1,21 @@
 # LUKS2 Encrypted Storage — Architecture
 
 > **Status: NORMATIVE** · Feature: `luks` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
-> `pkg/luks` does not drive `github.com/jeremyhahn/go-luks2` directly
-> (go-xkms#917). `luks.Volume`'s lifecycle methods (`Create`/`Unlock`/`Lock`;
-> mounting and unmounting happen inside `Unlock`/`Lock`, `Volume` has no
-> `Mount` method of its own) delegate to `sdk/go/luks`'s `Executor`
-> (`sdkluks.NewLibExecutor()`), the one production LUKS implementation in the
-> stack, which lives in the root module's `pkg/luks` and is documented in
-> [`../../../docs/luks/`](https://github.com/automate-the-things/go-xkms/tree/main/docs/luks/).
-> What is local to `pkg/luks` is the privilege-drop chown
-> (`resolveCallingUser`/`chownTreeToCallingUser`) and the secure wipe
-> (`Wipe`); see [`engineering.md`](engineering.md) for the exported surface.
+> `luks.Volume`'s `Create`, `Unlock` and `Lock` delegate to the `Executor` of
+> `go-xkms/sdk/go/luks` (`sdkluks.NewLibExecutor()`), documented in
+> [`go-xkms/docs/luks/`](https://github.com/automate-the-things/go-xkms/tree/main/docs/luks/).
+> Mounting happens inside `Unlock` and `Lock`. Local to `pkg/luks` are the
+> privilege-drop chown (`resolveCallingUser`, `chownTreeToCallingUser`) and
+> the secure wipe (`Wipe`); see [`engineering.md`](engineering.md).
 
 ## Scope
 
 LUKS2 is xKey's optional **base storage layer**: a dm-crypt encrypted
 container file that the whole xKey home directory (`~/.xkey/` by default,
 or `$XKEY_HOME`) is mounted onto when selected. It sits *underneath* the
-Barrier (`xkey/docs/seal/`), which is always active regardless of whether
+Barrier (`docs/seal/`), which is always active regardless of whether
 LUKS is in use:
 
 ```
@@ -27,16 +24,15 @@ With LUKS:     App --> Barrier (AES-256-GCM) --> filestorage --> ~/.xkey/ (LUKS 
 ```
 
 This document covers the LUKS2 container lifecycle (`pkg/luks`, driven
-by `xkey luks2 *` and `pkg/gui/services.StorageService`) and — the subject
-of go-xkms#722 — the **lock gate** that makes it safe for either front end to
+by `xkey luks2 *` and `pkg/gui/services.StorageService`) and the **lock gate** that makes it safe for either front end to
 call into a home directory that might not actually be mounted yet:
-`go-xkms/pkg/storage/luks.Backend`, re-exported through `sdk/go` as
+`go-xkms/pkg/storage/luks.Backend`, re-exported through `go-xkms/sdk/go` as
 `xkms.LUKSStorageBackend`, and `StorageService.RequireUnlocked`.
 
 Out of scope: the Barrier itself and PCR-policy auto-unseal
-(`xkey/docs/seal/`); the setup wizard's own step ordering, which decides
+(`docs/seal/`); the setup wizard's own step ordering, which decides
 *whether* LUKS is offered and when its container is created
-(`xkey/docs/setup-wizard/`).
+(`docs/setup-wizard/`).
 
 ## Why a lock gate
 
@@ -54,13 +50,13 @@ path opens `<home>/data/...` while the container is configured but still
 locked, the OS silently creates and writes to a plain directory on the
 underlying (unencrypted) filesystem, and every store built on top of it —
 credentials, passwords, trust anchors, OIDC tokens — persists in plaintext.
-Before go-xkms#722 nothing enforced "the volume must be mounted before any
-store opens": the CLI's `PersistentPreRunE` gate (`checkLUKSVolume`,
-`cmd/xkey/cmd/root.go`) covered every ordinary command invocation, but nothing
-symmetrical existed for the GUI's `App.initializeDataDir`, and neither front
-end used the one piece of code built to answer "is it safe to write yet" as a
-reusable, typed decision: `go-xkms/pkg/storage/luks.Backend` in the root go-xkms
-module.
+Without the gate nothing would enforce "the volume must be mounted before any
+store opens" for both front ends: the CLI's `PersistentPreRunE` gate
+(`checkLUKSVolume`, `cmd/xkey/cmd/root.go`) covers every ordinary command
+invocation, but nothing symmetrical would exist for the GUI's
+`App.initializeDataDir`. The one piece of code built to answer "is it safe to
+write yet" as a reusable, typed decision is `go-xkms/pkg/storage/luks.Backend`
+in the root go-xkms module; the GUI's `StorageService` holds one.
 
 ## The gate: `go-xkms/pkg/storage/luks.Backend`
 
@@ -83,8 +79,7 @@ go-xkms back into xkey). It holds an atomic locked/unlocked state:
   performing a LUKS open of its own. See "Two processes, one volume" below.
 - **`Lock()`**: closes the delegate and locks the volume.
 
-This package lived unwired in go-xkms until go-xkms#722: it existed, was
-fully tested, and had no caller. Wiring it is exactly "use the mechanism
+Using it is exactly "use the mechanism
 that already encodes fail-closed semantics" rather than re-deriving an
 `IsMounted()` check at each of the dozen places a store gets opened.
 
@@ -174,5 +169,5 @@ migrate` / `luks2 wipe` / `luks2 seal` / `luks2 unseal` / `luks2 lock` /
 they are exactly the code that must be able to run *before* a mount exists.
 They are excluded from `checkLUKSVolume`'s gate via `luksExemptGroups`
 (`cmd/xkey/cmd/root.go`, which also exempts the `barrier`, `pin`, `usb` and
-`provision` groups; `isLUKSExempt` additionally exempts `extension host`) and were not changed by go-xkms#722; see
+`provision` groups; `isLUKSExempt` additionally exempts `extension host`); see
 `cli.md` for their full reference.

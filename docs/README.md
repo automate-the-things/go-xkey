@@ -23,12 +23,12 @@ any other path is in this one.
 | SPEC feature | Folder | What it covers |
 |---|---|---|
 | acme | [acme/](acme/) | The `xkey acme` namespace in the CLI and the GUI |
-| agent | [agent/](agent/) | Network agent enrolment, revocation checks at connect time, removal |
+| agent | [agent/](agent/) | The network agent server; enrolment is in progress |
 | agent-automation | [agent-automation/](agent-automation/) | PIN and touch automation for headless agents and CI |
 | autofill | [autofill/](autofill/) | Browser-extension password and TOTP autofill, pairing, policy |
 | ble | [ble/](ble/) | The BLE transport for the phone pairing protocol |
 | browser-trust-injection | [browser-trust-injection/](browser-trust-injection/) | CA certificates into Chrome- and Firefox-family browsers |
-| device | [device/](device/) | `xkey device`: agent enrolment and QR pairing |
+| device | [device/](device/) | `xkey device`: phone pairing over Bluetooth, paired-device commands and agent certificates |
 | fido2 | [fido2/](fido2/) | The `xkey fido2` daemon, its IPC verbs, the GUI's FIDO2 host |
 | gui | [gui/](gui/) | The Wails desktop app, its bound services, IPC, events, the Svelte frontend |
 | headless-webauthn | [headless-webauthn/](headless-webauthn/) | WebAuthn ceremonies without a browser or a person |
@@ -72,6 +72,7 @@ index's own row: the documentation describes what `main` does today.
 | [testing/](testing/) | Test suites that need a phone or a live xkmsd |
 | [usage/](usage/) | The [quick start](usage/quickstart.md), task guides and the [CLI reference](usage/cli/) |
 | [roadmap/](roadmap/) | Designs for the future SPEC features |
+| [reference/](reference/) | The standards the code implements |
 | [release.md](release.md) | The `-alpha` release on every green push to `main`, the release App, the binaries |
 
 ## Tools

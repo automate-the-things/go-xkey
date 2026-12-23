@@ -1,6 +1,7 @@
 # LUKS2 Encrypted Storage — CLI
 
 > **Status: NORMATIVE** · Feature: `luks` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 All LUKS commands live under `xkey luks2` and require root (directly, or via
 `sudo`). They are exempt from the ordinary unlock gate described below —
@@ -197,7 +198,7 @@ WantedBy=multi-user.target
 ```
 
 For an unattended, hardware-backed alternative see the GUI's TPM
-auto-unseal (`xkey/docs/seal/`, `AutoUnsealService`) — it does not use this
+auto-unseal (`docs/seal/`, `AutoUnsealService`) — it does not use this
 systemd unit.
 
 ## Troubleshooting

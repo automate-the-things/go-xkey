@@ -1,6 +1,7 @@
 # Network Agent — Engineering Contract
 
 > **Status: NORMATIVE** · Feature: `agent` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
 
@@ -147,7 +148,7 @@ func (s *EnrollmentService) VerifyAgentCertificate(cert *x509.Certificate) error
 // left in place and the error is returned.
 func (s *EnrollmentService) RemoveAgent(id string) error
 
-// CleanExpiredCodes now delegates to the store and can fail.
+// CleanExpiredCodes delegates to the store and can fail.
 func (s *EnrollmentService) CleanExpiredCodes() (int, error)
 ```
 
@@ -184,7 +185,7 @@ convention:
 | `ErrRevocationCheckFailed` | `VerifyAgentCertificate` could not determine revocation status (CA unreachable, etc.) — treated as a rejection. |
 | `ErrAgentRevocationFailed` | The CA refused or failed to revoke a certificate during `RemoveAgent`. |
 | `ErrAgentNotFound` | (pre-existing) also returned by `VerifyAgentCertificate` and `RemoveAgent` when the store has no matching record. |
-| `ErrCertificateRevoked` | (pre-existing, now actually reachable) `VerifyAgentCertificate` when the CA reports the certificate revoked. |
+| `ErrCertificateRevoked` | `VerifyAgentCertificate` when the CA reports the certificate revoked. |
 | `ErrCertificateInvalid` | (pre-existing) malformed certificate, or an empty verified chain reaching `Server.verifyConnection`. |
 
 `pkg/agent/xkmsd_ca.go` adds `ErrCARevocationCheckFailed` for the
@@ -203,7 +204,7 @@ returns `ErrRequestNotFound`.
 
 ## Service layer: `services.AgentService`
 
-`RemoveAgent(agentID string) error` now calls
+`RemoveAgent(agentID string) error` calls
 `EnrollmentService.RemoveAgent` instead of deleting the store record
 directly. It still requires both `SetEnrollmentService` and
 `SetEnrollmentStore` to have been called (`ErrAgentServiceNotReady` /
@@ -326,7 +327,7 @@ Neither limit is configurable.
 Every test that exercises `EnrollWithCode` or `ApproveEnrollment` needs
 a `CAService.SignCSR` stub that returns a real, parseable certificate
 embedding the CSR's own public key (`certificateSerialHex` parses it); a
-placeholder string like `"fake-cert"` does not round-trip.
+placeholder string like `"fake-cert"` fails.
 
 ## See also
 
