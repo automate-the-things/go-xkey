@@ -141,10 +141,10 @@ sudo HOME="$HOME" xkey fido2 --storage file
 ```
 
 The default `--storage-path` is under the xKey data directory, which comes
-from `XKEY_DATA_DIR` or the `data_dir` config key, else the xKey home
+from `XKEY_DATA_DIR`, else the xKey home
 (`XKEY_HOME`, else `$HOME/.xkey`). Where `sudo` resets `HOME` to root's, a
 bare `sudo xkey fido2 --storage file` keeps the credentials under root's
-home (`/root/.xkey/fido2`), not yours: pass your own `HOME`, as above, or
+home (`/root/.xkey/data/fido2`), not yours: pass your own `HOME`, as above, or
 give `--storage-path`.
 
 The LUKS2 commands are registered under `xkey luks2`
