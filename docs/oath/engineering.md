@@ -74,7 +74,8 @@ const DefaultBackendID = "software"
 func OpenStores(storage xkms.StorageBackend, path string, ids []string, defaultID string) (*CompositeStore, error)
 func FilePartitionPath(path, id string) (string, error)
 
-// errors.go -- typed wrappers; each unwraps to its sentinel
+// errors.go -- typed wrappers; all but MessageError (which wraps nothing)
+// unwrap to the error they wrap
 type BackendError struct{ Err error; BackendID string }
 type DetailError, MessageError, SentinelCauseError, WrappedError
 ```
