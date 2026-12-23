@@ -126,7 +126,7 @@ Persistent flags on the whole `tpm` group:
 | `--hierarchy-auth string` | empty | Hierarchy authorization password. `tpm policy create` and `delete` use it as the TPM owner password for the policy's NV index; `tpm clear` falls back to it when `--lockout-auth` is unset; `ek restore`, `idevid`, `lak` and `provision`/`install` pass it to the TPM as well |
 | `--device string` | `/dev/tpmrm0` | TPM device path |
 | `--simulator` | `false` | Use the TPM simulator instead of a device |
-| `--output`, `-o string` | `text` | Output format, `text` or `json`. `ek backup`, `ek export`, `iak`, `idevid` and `lak cert` verbs declare their own `--output` file or directory flag, which takes its place there |
+| `--output`, `-o string` | `text` | Output format, `text` or `json`. `ek backup`, `ek export`, `iak export`/`csr` and `idevid export`/`csr`/`csr export` declare their own `--output` file or directory flag, which takes its place there |
 | `--verbose`, `-v` | `false` | Enable verbose output |
 
 | Command | Flag | Default | Meaning |
