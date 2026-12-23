@@ -1,6 +1,6 @@
 # OIDC — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-10-13
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 `xkey oidc` performs browser-based OIDC login against any OIDC-compliant
@@ -27,7 +27,8 @@ server's OIDC credentials instead of this host's; `--local` (on every
 | `logout` | Refused: remove the credential, or add `--local` |
 
 `--scope` is `user` (personal, default) or `tenant` (shared); `--owner` and
-`--tenant` address another owner's or tenant's credential where allowed.
+`--tenant` (on `login`, `token`, `refresh`, `import` and `providers
+add`/`remove`; `providers list` takes `--tenant` only) address another owner's or tenant's credential where allowed.
 Flags that only mean something to the local backend (`--exec`,
 `--auto-refresh`, `--background`, `--no-browser`, `--redirect-url`,
 `--jwks-uri`, the AWS flags, ...) are refused in server mode with a pointer
@@ -38,7 +39,7 @@ to `--local`. The full server reference is
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--token-store <dir>` | `~/.xkey/tokens` | Sets the directory every derived artifact (provider config, PID files, logs) is rooted under. Also, when explicitly set, the token content itself is written to an unencrypted go-qrdb file store in exactly this directory, bypassing barrier auto-detection (matches `xkey oath --store`). Left at its default, the token content instead follows the barrier decision below, independently of this path. |
+| `--token-store <dir>` | `~/.xkey/tokens` | Its parent directory (`~/.xkey` by default) holds every derived artifact: `oidc-providers.json`, `pids/` and `logs/`. Also, when explicitly set, the token content itself is written to an unencrypted go-qrdb file store in exactly this directory, bypassing barrier auto-detection (matches `xkey oath --store`). Left at its default, the token content instead follows the barrier decision below, independently of this path. |
 | `--barrier-password-stdin` | `false` | Read the barrier password from standard input. There is no `--barrier-password` value flag; a value on the command line is visible in `ps`. |
 | `--barrier-password-file <path>` | | Read the barrier password from the first line of this file. |
 
@@ -81,7 +82,7 @@ xkey oidc login [flags]
 | `--exec` | | Execute a script after login (receives a JSON payload on stdin and as env vars) |
 | `--auto-refresh` | `0` | Auto-refresh interval in seconds (0 disables) |
 | `--background` | `false` | Run auto-refresh as a detached process (requires `--auto-refresh`) |
-| `--log-file` | (auto-generated under `<token-store dir>/logs`) | Log file for background refresh |
+| `--log-file` | `<parent of --token-store>/logs/<provider>.log` (`default.log` without a provider) | Log file for background refresh |
 | `--authorization-endpoint`, `--token-endpoint`, `--jwks-uri` | | Manual endpoints, supplied together, skip `.well-known` discovery entirely; `--userinfo-endpoint` is optional alongside them |
 | `--token-encoding` | `form` | Token request body encoding: `form` or `json` |
 | plus the session storage flags above | | |
@@ -137,7 +138,7 @@ xkey oidc aws [flags]
 | `--barrier-password-stdin` | `false` | Read the barrier password from standard input |
 | `--barrier-password-file <path>` | | Read the barrier password from the first line of this file |
 | `--background` | `false` | Run auto-refresh in background |
-| `--log-file` | (auto-generated) | Log file for background refresh |
+| `--log-file` | `~/.xkey/logs/aws-<region>.log` | Log file for background refresh |
 | `--callback-host`, `--callback-port` | `oidc.callback_host`/`oidc.callback_port` | Local callback listener; AWS redirects to `127.0.0.1`, so only `localhost`, `127.0.0.1`, or `""` can serve it |
 
 Environment: `XKEY_BARRIER_PASSWORD` is read when neither barrier flag is
@@ -191,10 +192,10 @@ xkey oidc logout [flags]
 ## `xkey oidc status`
 
 Show running background refresh processes (from PID/status files under
-`<token-store dir>/pids`; unaffected by the barrier decision).
+`pids/` in the parent directory of `--token-store`, `~/.xkey/pids` by default; unaffected by the barrier decision).
 
 ```
-xkey oidc status
+xkey oidc status [--token-store <dir>]
 ```
 
 ## `xkey oidc stop [provider]`
@@ -208,18 +209,23 @@ xkey oidc stop [provider] [flags]
 | Flag | Default | Description |
 |---|---|---|
 | `--all` | `false` | Stop all background refresh processes |
+| `--token-store <dir>` | `~/.xkey/tokens` | Its parent directory holds `pids/` |
 
 ## `xkey oidc providers list` / `add` / `remove`
 
-Manage saved provider configurations (`<token-store dir>/oidc-providers.json`
+Manage saved provider configurations (`oidc-providers.json` in the parent
+directory of `--token-store`, `~/.xkey/oidc-providers.json` by default
 — unaffected by the barrier decision; provider configuration is out of
 scope for go-xkms#4, which covers the token store only).
 
 ```
-xkey oidc providers list
+xkey oidc providers list [--token-store <dir>]
 xkey oidc providers add --name <name> [flags]
-xkey oidc providers remove <name>
+xkey oidc providers remove <name> [--token-store <dir>]
 ```
+
+`list` has the alias `ls`. All three take `--token-store` (default
+`~/.xkey/tokens`); the providers file is in its parent directory.
 
 `add`'s common flags: `--name` (required), `--type` (`oidc` default or
 `aws`), `--exec`, `--auto-refresh`, `--background`, `--log-file`.
