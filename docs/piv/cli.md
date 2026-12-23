@@ -167,7 +167,8 @@ xkey piv generate 9d --output-format ca-signed --subject Alice
 
 `--output-format ca-signed` only produces a certificate where a certificate
 authority is configured for the active backend — the GUI's
-`PIVService.GetCAAvailability()` reports the same thing per backend; see
+`PIVService.GetCAAvailability()` reports the same thing for its `local` and
+`remote` paths; see
 [architecture.md](architecture.md#gui-a-localremote-split-mirroring-the-clis-backendstorage-split).
 
 ## `xkey piv import <slot> <cert-file>`
