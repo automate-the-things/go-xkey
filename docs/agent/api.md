@@ -58,9 +58,10 @@ authority through `agent.CAService`, implemented by
 
 ## Agent-side connection protocol
 
-Out of scope for this document: the mTLS handshake a remote agent performs
-to connect (`pkg/agent.Client`) is a standard mTLS handshake; the master
-enforces the two checks in [architecture.md](architecture.md) during that
-handshake's certificate verification. There is no request/response shape
+Out of scope for this document: a remote agent (`pkg/agent.Client`) connects
+over TLS, presenting its certificate, only when both its certificate and key
+files are set; otherwise it connects in plaintext. The master enforces the two
+checks in [architecture.md](architecture.md) during the TLS handshake's
+certificate verification, and only when its own `tls_ca_file` is set. There is no request/response shape
 of its own on the wire; a
 rejected agent sees a standard TLS handshake failure.

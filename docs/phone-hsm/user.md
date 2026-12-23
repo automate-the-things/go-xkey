@@ -270,7 +270,7 @@ to change in the same release, so it is coordinated work rather than a setting.
 | `password` commands fail over the phone | no xkey command reaches the phone's vault | expected — use the desktop store |
 | the phone app disconnects when it sleeps | power management | keep it awake for long operations |
 | **stored device fingerprint is not valid hex** | the saved pairing record is corrupt or truncated | re-pair the device; the connection is refused until you do |
-| **pairing key stored unencrypted: no barrier is initialized...** (a warning, not an error) | no barrier exists on this host, so this desktop's own pairing key was written/read in the legacy plaintext form | informational; run `xkey barrier init` if you want it protected |
+| **pairing key stored unencrypted: no barrier is initialized...** (a warning, not an error) | no barrier exists on this host, so this desktop's own pairing key was written/read in plaintext | informational; run `xkey barrier init` if you want it protected |
 | **barrier password required** / **failed to unseal barrier** | a barrier exists but no password (or the wrong one) was supplied; the operation is refused, since a barrier you set up does not fall back to plaintext | `--barrier-password-stdin`, `--barrier-password-file`, or `XKEY_BARRIER_PASSWORD` |
 
 Those two rows are security events rather than nuisances, and the key mismatch

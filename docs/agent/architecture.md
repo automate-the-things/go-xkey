@@ -21,9 +21,12 @@ so. Two properties have to hold together for that to be true:
 The threat the two checks close is a machine the master no longer trusts
 that still connects. Chain validation alone admits any certificate the CA
 ever issued, so an agent an administrator removed, or whose certificate was
-revoked, would keep full access until the certificate expires. The agent
-server (`pkg/agent/server.go`) therefore checks every connection against the
-enrollment store and the CA's revocation state, and the GUI's removal path
+revoked, would keep full access until the certificate expires. When `tls_ca_file`
+is set, the agent server (`pkg/agent/server.go`) therefore checks every
+connection against the enrollment store and the CA's revocation state; with a
+certificate and key but no `tls_ca_file` it serves TLS without asking for a
+client certificate, and without a certificate and key it listens in
+plaintext; in either case neither check runs. The GUI's removal path
 (`pkg/gui/services/agent_service.go`) revokes the certificate through
 `CAService.RevokeCertificate` as well as deleting the store record, so a
 removed agent fails both checks.

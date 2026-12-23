@@ -75,7 +75,7 @@ Returns `ErrUserPresenceHandlerRequired` (`user_presence.go:28`) when
 | `UserPresenceTimeout` | `time.Duration` | timeout for an interactive presence/verification request (default 30s) |
 | `RequireUserPresence` | `bool` | require a touch even after a verified PIN, like hardware keys (default false) |
 | `EnableUserIntentCheck` | `bool` | prompts for presence before returning `ErrPINRequired`, so a user can decline and fall through to another key (default false) |
-| `KeyBackend` | `keybackend.FIDO2KeyBackend` | pluggable key backend; nil uses the legacy `crypto.go` path |
+| `KeyBackend` | `keybackend.FIDO2KeyBackend` | pluggable key backend; nil uses the `crypto.go` path, which generates and signs credential keys in process (`GenerateCredentialKey`, `Sign`) |
 | `AttestationFormat` | `string` | `none`, `packed`, or `tpm`; an unprovisioned or uncertified attestation key falls back to `none` (default `none`) |
 | `Storage` | `CredentialStorage` | required; must be set before `Validate()` |
 | `Logger` | `*slog.Logger` | structured logging for CTAP2 commands; nil disables it |
