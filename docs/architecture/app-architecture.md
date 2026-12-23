@@ -1,6 +1,6 @@
 # xKey Architecture
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Application-level overview (layers, config, enterprise auth gate); [setup-wizard](../setup-wizard/) is normative for setup flows.
 
 xKey is the desktop GUI and CLI application for go-xkms, built with Wails (Go backend) and Svelte (frontend). It provides hardware security key management, FIDO2 authentication, OATH tokens, and enterprise policy enforcement.
@@ -40,27 +40,29 @@ The GUI services layer is the boundary between the Wails frontend and the go-xkm
 
 ## Unified Configuration
 
-CLI and GUI share one YAML file at `~/.config/xkey/xkey.yaml` (`ConfigPath`, `pkg/config/load.go:71`). GUI bootstrap state needed before the barrier opens stays in `gui.json` (`pkg/gui/config.go:287`).
+The GUI reads `~/.config/xkey/xkey.yaml` (`ConfigPath`, `pkg/config/load.go:76`) through `config.Load()`. The CLI resolves the xKey home first (`cmd/xkey/cmd/root.go:179`) and reads, in order of precedence, the `--config` file (`LoadFromPath`), the home's `config.yaml` (`LoadFromHome`, see [xhome.md](xhome.md)), and only without a home `config.Load()` (`initConfig`, `root.go:270`). The two files hold the same schema; they are one file only when the xKey home's `config.yaml` and `~/.config/xkey/xkey.yaml` are the same path. GUI bootstrap state needed before the barrier opens stays in `gui.json` (`pkg/gui/config.go:288`).
 
 ```
 ~/.config/xkey/
-  xkey.yaml            # Unified config (all sections)
+  xkey.yaml            # GUI config (all sections)
   xkey_policy.hmac     # Policy integrity tag (enterprise mode)
 ```
 
 ### Load Order
 
+`config.Load()` (`pkg/config/load.go:88`):
+
 1. `~/.config/xkey/xkey.yaml` (user config)
 2. `/etc/xkey/xkey.yaml` (system fallback)
 3. `DefaultConfig()` (built-in defaults)
 
-Only the first file found is read (`Load`, `pkg/config/load.go:84`). Environment variables with the `XKEY_` prefix override any loaded value (`load.go:33`, `:156`); Viper handles merging.
+`LoadFromHome` follows the same order with the home's `config.yaml` in place of the first file. Only the first file found is read. Environment variables with the `XKEY_` prefix override any loaded value (`envPrefix`, `load.go:37`; `newViperInstance`, `:176`); Viper handles merging.
 
 See [app-configuration.md](../configuration/app-configuration.md) for the field reference.
 
 ## Enterprise Mode Detection
 
-Enterprise mode uses state-driven inference rather than a config flag (`IsEnterpriseMode`, `pkg/config/policy_integrity.go:72`):
+Enterprise mode uses state-driven inference rather than a config flag (`IsEnterpriseMode`, `pkg/config/policy_integrity.go:73`):
 
 ```
 HMAC file exists?
@@ -116,6 +118,8 @@ SO login triggers HMAC verification. The result is cached in an atomic bool for 
 - `policyVerified` (`atomic.Bool`): HMAC verified this session
 - `tamperDetected` (`atomic.Bool`): HMAC mismatch detected
 
+Its bound methods are `LoginUser`, `LoginSO`, `Logout`, `SetModeUser`, `GetMode`, `IsEnterpriseMode`, `IsPolicyVerified`, `IsTamperDetected` and `SetVerifiedPolicyHandler`.
+
 ## Policy Integrity
 
 The HMAC tamper detection chain:
@@ -139,7 +143,7 @@ HMAC-SHA256(key, canonical_json(PolicySection))
 Tag stored in xkey_policy.hmac
 ```
 
-Verification occurs on SO login. `WritePolicyHMAC` (`pkg/config/policy_integrity.go:146`) draws a fresh salt on each policy write, preventing salt reuse across policy revisions.
+Verification occurs on SO login. `WritePolicyHMAC` (`pkg/config/policy_integrity.go:147`) draws a fresh salt on each policy write, preventing salt reuse across policy revisions.
 
 See [enterprise-mode.md](../configuration/enterprise-mode.md) for full details.
 
@@ -157,7 +161,7 @@ The SO can switch to user mode for testing. Logout always returns to `locked`.
 
 ## Setup Workflows
 
-Step counts are the progress steps each apply method emits (`pkg/gui/services/setup_wizard_service.go:464`, `:1180`, `:1196`); the [setup-wizard](../setup-wizard/) feature folder is normative.
+Step counts are the progress steps each apply method emits (`pkg/gui/services/setup_wizard_service.go:465`, `:1182`, `:1198`); the [setup-wizard](../setup-wizard/) feature folder is normative.
 
 ### Personal Setup (9 steps)
 
@@ -175,7 +179,7 @@ The user verifies SO PIN, sets their User PIN, initializes/unseals barrier, and 
 
 ### Startup State Router
 
-`GetStartupState()` produces a `StartupState` struct (`setup_wizard_service.go:138`) that the frontend uses to determine the initial view:
+`GetStartupState()` produces a `StartupState` struct (`setup_wizard_service.go:139`) that the frontend uses to determine the initial view:
 
 ```go
 type StartupState struct {
