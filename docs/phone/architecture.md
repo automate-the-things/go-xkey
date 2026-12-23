@@ -167,7 +167,9 @@ machine's key backends:
    `RequireLiveAttestation` wired in via `newPairedDeviceBackendConfig`),
    connects, then calls `connectXKMSdBridge`.
 2. `connectXKMSdBridge` (`cmd/xkey/cmd/fido2_phone_bridge.go:103-179`)
-   is a no-op unless `xkmsd.enabled` is set in config. When enabled it
+   is a no-op unless `xkmsd.enabled` is true in the CLI's global viper,
+   which no flag sets and the config file does not reach, so from the CLI
+   it is always a no-op ([engineering.md](engineering.md#bidirectional-xkmsd-bridge)). When enabled it
    dials xkmsd with the SDK client, builds a `pairing.Bridge`
    (`pairing.NewBridge`), and calls
    `PhoneKeyBackend.EnableBidirectional` — starting a `pairing.MessageRouter`

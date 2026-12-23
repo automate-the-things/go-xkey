@@ -85,8 +85,10 @@ sudo xkey usb device start [flags]
 | `--transport` | string | `uhid` | USB transport: `uhid` (software HID emulation, any Linux) or `gadget` (real USB device, requires OTG hardware) |
 | `--udc` | string | (auto-detect) | UDC controller name for gadget mode |
 
-The three flags are bound to the config keys `usb.device.backend`,
-`usb.device.transport` and `usb.device.udc`.
+The three flags are bound to the keys `usb.device.backend`,
+`usb.device.transport` and `usb.device.udc` of the CLI's global viper. Only
+the flags set them: a config file or `XKEY_*` variable with these keys has
+no effect.
 
 Runs in the foreground until `Ctrl+C` or `SIGTERM`. Requires root or access
 to `/dev/uhid`.
