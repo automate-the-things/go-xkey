@@ -1,6 +1,6 @@
 # Headless WebAuthn — Architecture
 
-> **Status: NORMATIVE** · Feature: `headless-webauthn` · Module: `go-xkey` · Last verified: 2026-09-23
+> **Status: NORMATIVE** · Feature: `headless-webauthn` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## The problem
 
@@ -9,8 +9,8 @@ neither, and yet those are exactly the identities that most need a credential
 stronger than a token in a file.
 
 `xkey auth register` and `xkey auth login` run the full WebAuthn ceremonies with
-no browser and no human — using xkey's own virtual authenticator as the
-credential holder.
+no browser and no human — using xkey's own virtual authenticator (or any
+attached CTAP2 security key) as the credential holder.
 
 ## Shape chosen: the single ceremony driver's hardware adapter, plus xkey's own SDK-transport glue
 
