@@ -1,6 +1,6 @@
 # Agent Automation — CLI
 
-> **Status: NORMATIVE** · Feature: `agent-automation` · Module: `go-xkey` · Last verified: 2026-09-27
+> **Status: NORMATIVE** · Feature: `agent-automation` · Module: `go-xkey` · Last verified: 2026-12-23
 
 Binary: `xkey`. This feature is a set of flags and two verbs rather than a
 command group of its own.
@@ -16,6 +16,10 @@ On `xkey fido2` ([`../virtual-authenticator/cli.md`](../virtual-authenticator/cl
 | `--notify log` | `dialog` | nobody is there, but you want a record |
 | `--cdp` | `false` | driving a browser in tests |
 | `--default-password` | `""` | a bare touch should type a specific password |
+| `--pin-stdin`, `--pin-file`, `XKEY_PIN` | none | `--backend tpm2` under a service manager: the user PIN that authorizes the Platform SRK, with nobody at a prompt |
+
+`--notify` also takes `passive` (a desktop notification). `--pin-stdin` and
+`--set-pin-stdin` cannot both read standard input in one invocation.
 
 ```
 xkey fido2 --storage file --storage-path "$XDG_DATA_HOME/xkey" \
@@ -28,9 +32,9 @@ because it checked it.
 
 ## The PIN on the ceremony
 
-`xkey auth register` and `xkey auth login` take the authenticator's CTAP2 PIN
-two ways, resolved by `resolvePINInput`
-(`cmd/xkey/cmd/pin_input.go:159-161,181`), in precedence order:
+`xkey auth register`, `xkey auth login`, `xkey unlock` and `xkey provision`
+take the user PIN two ways, resolved by `resolvePINInput`
+(`cmd/xkey/cmd/pin_input.go`), in precedence order:
 
 | Source | Notes |
 |---|---|
@@ -46,8 +50,8 @@ Use `--pin-stdin`. There is no `--pin` value flag (go-xkms#272 removed it): a
 value on the command line is visible to every other process on the host via
 `ps`, which is a wider audience than the IPC socket or the server connection
 the PIN is usually headed for. `--spki-pin` is the server's public-key pin, an
-unrelated, still-present value flag — it never carries a credential, only a
-fingerprint.
+unrelated, still-present value flag on `xkey auth register` — it never carries a credential, only a
+fingerprint, and is recorded on the server entry for later runs.
 
 ## `xkey unlock`
 
@@ -57,7 +61,10 @@ For an xkey instance that owns an app lock — the GUI or the headless app.
 | Flag | Type | Default | Notes |
 |---|---|---|---|
 | `--pin-stdin` | bool | `false` | read the PIN from standard input |
-| `--socket` | string | auto-detect | IPC socket path |
+| `--socket` | string | auto-detect | IPC socket path (a global flag; `XKEY_IPC_SOCKET` sets it too) |
+
+Without `--pin-stdin` the PIN comes from `XKEY_PIN`; with neither, `unlock`
+refuses with `unlock: a PIN is required (--pin-stdin or XKEY_PIN)`.
 
 ```
 printf '%s' "$XKEY_PIN" | xkey unlock --pin-stdin
@@ -106,8 +113,9 @@ Specifically:
 |---|---|---|
 | unlock granted, daemon reports unlocked | `0` | `Unlocked: …` |
 | unlock granted, daemon still reports locked | non-zero | `unlock: the daemon is still locked` |
-| unlock released the app lock, barrier still sealed | non-zero | `unlock: incomplete`, naming what stayed locked |
+| unlock released the app lock, barrier still sealed | non-zero | `unlock: incomplete: still locked: …`, then what did unlock |
 | unlock refused | non-zero | `unlock: failed: <the daemon's reason>` |
+| no daemon at the socket | non-zero | `unlock: daemon is not running` |
 | daemon owns no app lock (e.g. `xkey fido2`) | `0` | `Unlocked` plus `Lock state could not be confirmed: this daemon does not report one` |
 
 So a script may gate on the exit code:
@@ -134,7 +142,7 @@ headlessly from a container or CI runner with no TPM reachable, has a
 governing strategy the automation host cannot serve. `xkey extension serve`
 resolves it once at startup and refuses to come up at all rather than
 starting against a different backend than the one that governs the device
-— so `unlock` against such a host fails as "daemon not running", not a live
+— so `unlock` against such a host fails with `unlock: daemon is not running`, not a live
 PIN rejection. `xkey pin verify` (no daemon involved) refuses per call with
 a typed error naming the unreachable strategy, for the same reason. Run
 `xkey pin status` first to see which backend governs before scripting
@@ -147,7 +155,7 @@ stop — there is no software fallback to reach for.
 | Flag | Type | Default | Purpose |
 |---|---|---|---|
 | `--password` | string | `""` | name of the password to type |
-| `--socket` | string | auto-detect | IPC socket path |
+| `--socket` | string | auto-detect | IPC socket path (global flag) |
 
 ```
 xkey touch
@@ -164,12 +172,13 @@ gets a stored password.
 
 ## `xkey agent`
 
-Lifecycle management for a long-running xkey agent instance
-(`cmd/xkey/cmd/agent*.go`), including its CA integration.
-
-```
-xkey agent --help
-```
+Not part of this feature, despite the name. `xkey agent` manages the agent
+server on the master machine, which accepts enrolled remote devices and
+proxies their requests to local xkey services (`cmd/xkey/cmd/agent.go`,
+`cmd/xkey/cmd/agent_verbs.go`). Its verbs are `start`, `stop`, `status`,
+`code`, `pending`, `approve <request-id>`, `reject <request-id>` and
+`remove <agent-id>`; every verb and flag is in
+[`../agent/cli.md`](../agent/cli.md).
 
 ## `xkey provision`
 
@@ -214,7 +223,7 @@ xkey already uses for it elsewhere:
 |---|---|---|
 | User PIN | `--pin-stdin`, then `XKEY_PIN` (`resolvePINInput`) | the host PIN service's User PIN |
 | SO PIN | `--so-pin-stdin`, then `XKEY_SO_PIN` (`resolveSOPINInput`) | both the host PIN service's SO PIN and the FIDO2 authenticator's own, separate Security Officer PIN |
-| Barrier password | `--barrier-password`, `--barrier-password-file`, `XKEY_BARRIER_PASSWORD`, then an interactive prompt (`resolveBarrierPassword`) | the barrier's password |
+| Barrier password | `--barrier-password-stdin`, `--barrier-password-file`, `XKEY_BARRIER_PASSWORD`, then an interactive prompt on a terminal (`resolveBarrierPassword`) | the barrier's password |
 
 Making the SO PIN equal the user PIN would erase the SO/user separation the
 host PIN service exists to enforce (the SO can reset or unblock the user;

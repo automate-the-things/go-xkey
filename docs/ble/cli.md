@@ -1,29 +1,38 @@
 # BLE Transport — CLI
 
-> **Status: NORMATIVE** · Feature: `ble` · Module: `go-xkey` · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `ble` · Module: `go-xkey` · Last verified: 2026-12-23
 
 BLE is reached through `xkey device` (aliased `xkey phone`), the same
-command group `xkey/docs/phone-hsm/` documents for every transport. This
+command group [phone-hsm](../phone-hsm/) documents for every transport. This
 page covers only the three verbs whose implementation is BLE-specific —
 `pair`, `scan`, and `listen` — and the build-tag gate that applies to
-(almost) the entire `device` group. Every other `device` verb (`attest`,
+most of the `device` group. Every other `device` verb (`attest`,
 `sync`, `share`, `enroll-phone`, ...) operates on an already-connected
-session and is documented in `xkey/docs/phone-hsm/cli.md`.
+session and is documented in [phone-hsm/cli.md](../phone-hsm/cli.md).
 
 ## The `ble` build-tag gate
 
-Every file under `cmd/xkey/cmd/device_*.go` except `device.go`,
-`device_enroll.go`, `device_relay.go` (TCP relay — no BLE needed), and
-`device_share_policy.go` carries `//go:build ble`, with a matching
-`//go:build !ble` stub registering the same `Use`, flags, and help text but
-returning `ErrDeviceBLEUnavailable` from `RunE`
-(`cmd/xkey/cmd/device_pair_stub.go` and siblings). A binary built without
-`-tags ble` (the default `go build ./cmd/xkey` with no tags) still shows
-these commands in `--help`; running one fails with that sentinel and a
-"rebuild with `-tags ble`" hint in `--help`'s long description. The
-Makefile's `make build` target **does** include `ble` (architecture.md),
-so the combined GUI+CLI binary it produces has it; a bare `go build
-./cmd/xkey` does not.
+The verbs that need the radio or an open session live in `//go:build ble`
+files. Most have a matching `//go:build !ble` stub: `device attest`,
+`device-info`, `import`, `listen`, `pair`, `scan`, `share`, `sync`,
+`sync-status`, `sync-push` and `sync-pull`, plus the phone verbs under
+`xkey oath` (`device_oath_sync*.go`) and `xkey piv` (`phone-list`,
+`phone-push-cert`, `phone-pull-cert`, `phone-generate`;
+`device_piv_sync*.go`). The `ble` file and its stub register flags from
+one untagged `*_flags.go` file, so the flag sets cannot drift. The stub
+keeps the same `Use` and flags, tells the reader to build with
+`-tags ble` in its long help, and returns `ErrDeviceBLEUnavailable`
+(`device.go:37`) from `RunE` (`device_pair_stub.go` and siblings).
+
+`device attest-device` (`device_attest_device.go`) and
+`device enroll-phone` (`device_enroll_phone.go`) are `ble`-only and have
+no stub, so a binary without the tag does not list them. `list`, `unpair`
+and `status` (`device.go`), `enroll` and `connect` (`device_enroll.go`),
+`relay` (`device_relay.go`, TCP relay) and `share-policy`
+(`device_share_policy.go`) carry no tag.
+
+A bare `go build ./cmd/xkey` has no `ble` tag. `make build` adds it
+(`BUILD_TAGS`, `Makefile:100`), so the binary it produces has BLE.
 
 ## `xkey device pair` — central: scan and connect
 
@@ -34,10 +43,11 @@ xkey device pair [flags]
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--device` | string | | Specific device name or address to pair |
-| `--timeout` | duration | `30s` | Scan timeout duration |
+| `--timeout` | duration | `30s` | Scan timeout; when unset, the `device.scan_timeout` config key applies |
 | `--force` | bool | `false` | Force re-pairing even if already paired |
-| `--so-pin-stdin` | bool | `false` | Read the SO PIN from standard input (enterprise policy verification) |
-| `--barrier-password`, `--barrier-password-file` | string | | Barrier password, for sealing the new Noise static key (#42) |
+| `--so-pin-stdin` | bool | `false` | Read the SO PIN from standard input (enterprise policy verification); `XKEY_SO_PIN` is the env alternative |
+| `--barrier-password-stdin` | bool | `false` | Read the barrier password, for sealing the new Noise static key (#42), from standard input; `XKEY_BARRIER_PASSWORD` is the env alternative |
+| `--barrier-password-file` | string | | Read the barrier password from the first line of this file |
 
 ```bash
 xkey device pair                                 # scan and interactively select
@@ -62,7 +72,7 @@ xkey device scan [flags]
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
-| `--timeout` | duration | `30s` | Scan timeout duration |
+| `--timeout` | duration | `30s` | Scan timeout; when unset, the `device.scan_timeout` config key applies |
 
 Lists nearby devices advertising the xKey GATT service without connecting
 or pairing.
@@ -80,9 +90,12 @@ xkey device listen [flags]
 | `--timeout` | duration | `0s` (indefinite) | Listen timeout |
 | `--attestation-mode` | string | `auto` | `auto` \| `tpm2` \| `software` |
 | `--tpm-enrollment` | bool | `false` | Also serve TCG-CSR-IDEVID device enrollment from this host's TPM |
-| `--tpm-device` | string | `/dev/tpmrm0` | TPM2 device path |
-| `--tpm-pcr-bank` | string | | PCR bank for the platform policy digest (default SHA-256) |
-| `--barrier-password`, `--barrier-password-file` | string | | Barrier password |
+| `--tpm-device` | string | (`/dev/tpmrm0`) | TPM2 device path |
+| `--tpm-pcr-bank` | string | (SHA-256) | PCR bank for the platform policy digest; set only if this TPM's SHA-256 bank is not allocated |
+| `--allow-sync` | bool | `false` | Let this session serve `remote.syncPasswords`, `remote.syncOATH` and `remote.syncAll`, which export the password vault and OATH secrets to the phone; without it they are refused (`pairingproto.ErrSyncApprovalRequired`) |
+| `--so-pin-stdin` | bool | `false` | Read the SO PIN from standard input; `XKEY_SO_PIN` is the env alternative |
+| `--barrier-password-stdin` | bool | `false` | Read the barrier password from standard input; `XKEY_BARRIER_PASSWORD` is the env alternative |
+| `--barrier-password-file` | string | | Read the barrier password from the first line of this file |
 
 ```bash
 xkey device listen                          # default paired device, indefinite
@@ -91,7 +104,11 @@ xkey device listen --name "My Laptop"
 xkey device listen --timeout 5m
 xkey device listen --attestation-mode tpm2
 xkey device listen --tpm-enrollment
+xkey device listen --allow-sync
 ```
+
+`xkey device relay` registers the same flags (`registerDeviceListenFlags`,
+`device_listen_flags.go`).
 
 Starts the desktop as a `BLEPeripheral`, advertising the xKey service.
 Once the paired phone connects and completes the Noise handshake, this
@@ -109,8 +126,8 @@ serves everything else, reporting enrollment as unavailable.
   gated verb states which case applies.
 - **Repeated scan failures against a previously-paired phone** — often BLE
   RPA rotation or a stale BlueZ D-Bus object; `device pair`/`connect`
-  retries through this automatically (architecture.md "BlueZ integration
-  quirks"). `bluetoothctl remove <address>` clears a stuck cache entry
+  retries through this automatically
+  ([architecture.md](architecture.md#bluez-integration-quirks)). `bluetoothctl remove <address>` clears a stuck cache entry
   manually.
 - **`xkey device listen` never sees the phone connect** — confirm the phone
   app is actively trying to reach this laptop (it is the one initiating);
