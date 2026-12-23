@@ -41,6 +41,9 @@ A bare `go build ./cmd/xkey` has no `ble` tag. `make build` adds it
 xkey device pair [flags]
 ```
 
+Pairing is refused until the phone app is allow-listed in `devices.yaml`:
+see [Before you pair](../phone-hsm/user.md#before-you-pair-allow-list-the-phone-app).
+
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--device` | string | | Specific device name or address to pair |
