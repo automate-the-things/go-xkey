@@ -82,7 +82,7 @@ operations underneath.
 The virtual reader identifies itself with vendor/product IDs in the
 test/prototype range (`pkg/ccid/descriptor.go:20-37`): vendor
 `0xF1D0`, product `0x0004`, name "xKey CCID Smartcard Reader", serial
-`XKEYCCID001`, CCID spec version 1.10, max IFSD 254 bytes. The ATR
+`XKEYCCID001`, CCID spec version 1.1 (`bcdCCID` `0x0110`), max IFSD 254 bytes. The ATR
 identifies the emulated card as `xKey CCID v1.0`, using direct convention
 with the T=1 protocol; the reader advertises T=0 and T=1 (`CCIDProtocols`).
 
@@ -117,7 +117,7 @@ certificate/object retrieval and `GET DATA` to data object retrieval by tag.
 
 ### CCID message protocol
 
-The device implements the USB CCID 1.10 specification. Messages use a
+The device implements the USB CCID 1.1 specification. Messages use a
 10-byte header (`CCIDHeaderLength`):
 
 ```
