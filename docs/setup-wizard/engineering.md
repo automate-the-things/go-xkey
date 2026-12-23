@@ -1,6 +1,6 @@
 # Setup Wizard — Engineering
 
-> **Status: NORMATIVE** · Feature: `setup-wizard` · Module: `go-xkey` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `setup-wizard` · Module: `go-xkey` · Last verified: 2026-12-23
 
 Package: `pkg/gui/services`, file `setup_wizard_service.go`. Errors in
 `errors.go`. Frontend contract in `frontend/src/lib/types/setup.ts`.
@@ -12,7 +12,7 @@ Package: `pkg/gui/services`, file `setup_wizard_service.go`. Errors in
 | `NewSetupWizardService(pinSvc *PINService) (*SetupWizardService, error)` | Constructor; `pinSvc` is required, everything else arrives through `Set*` setters |
 | `ProbeEnvironment()` | `EnvironmentProbe`: TPM, LUKS, platform, existing storage, barrier strategies, sealers, backends |
 | `GenerateSetupPINs()` | Random SO PIN (16 chars) and User PIN (12 chars), full character-class complexity |
-| `ApplySetup(*SetupChoices)` | Personal setup, ten steps; returns `*SetupResult` |
+| `ApplySetup(*SetupChoices)` | Personal setup, nine steps; returns `*SetupResult` |
 | `ApplySOProvisioning(*SetupChoices)` | Enterprise phase one, seven steps; leaves setup incomplete |
 | `ApplyUserOnboarding(*UserOnboardingChoices)` | Enterprise phase two, four steps; completes setup |
 | `GetStartupState()` | Which view the frontend shows first |
@@ -89,9 +89,10 @@ SOPINRecorded   bool   `json:"so_pin_recorded"`    // quick setup: operator reco
 5. **Validation order** is mode, SO PIN present, User PIN present, then the
    acknowledgement gate. A missing SO PIN reports `ErrSetupSOPINRequired`,
    never `ErrSetupSOPINNotRecorded`.
-6. Steps 6 → 7 → 8 are ordered: barrier, then data directory, then password
-   store. PIN calls that fail at step 2 because the PIN manager does not
-   exist yet are retried at step 7.
+6. Steps 5 → 6 → 7 are ordered: barrier (built-in encryption), then data
+   directory, then password store. PIN calls that fail at step 2 because the
+   PIN manager does not exist yet are retried at step 6, after the data
+   directory is initialized.
 7. **A failed barrier attempt never persists `barrier_strategy: tpm2` on a
    build/host with no usable TPM sealer.** When `ApplySetup`'s barrier step
    fails, the config-commit switch persists `choices.SealerBackend` so the
@@ -136,6 +137,7 @@ All declared in `errors.go`, all typed values, all prefixed `setup_wizard:`.
 | `ErrSetupSOPINVerifyFailed` | user onboarding presented the wrong SO PIN |
 | `ErrSetupPINServiceUnavailable` | an SO-PIN-authorized operation reached without a PIN service; refused, never assumed |
 | `ErrSetupNotSOProvisioned` | user onboarding before SO provisioning |
+| `ErrSetupPasswordFailed` | declared, but no code path returns it |
 | `ErrSetupSealStrategyUnavailable` | a failed barrier attempt requested `tpm2` and no usable TPM sealer is wired in on this build/host; the config write for `barrier_strategy` is skipped |
 
 Step failures inside `ApplySetup` are soft: they land in
@@ -145,7 +147,8 @@ return an error.
 
 ## Configuration
 
-`setup_complete` in the GUI config file (`~/.xkey/gui.json`). `false` shows
+`setup_complete` in the GUI config file, `gui.json` in the `xkey` folder of
+the user configuration directory (`~/.config/xkey/gui.json` on Linux). `false` shows
 the wizard; `true` bypasses it. Nothing about PINs is written there.
 
 ## Shared governing PIN strategy (go-xkms#307)
@@ -156,7 +159,7 @@ runs — software, or TPM2 when a Platform SRK is enrolled. That backend
 choice is what governs, and it must be the *same* choice `xkey pin` and the
 headless daemon see, or a PIN the wizard just set fails to verify through
 the other entry point. Before this fix the GUI alone persisted its choice,
-in `GUIConfig.PINStrategy` (`~/.config/xkey/gui.json`); `xkey pin` and the
+in its own `gui.json`; `xkey pin` and the
 daemon always hard-coded software, so a PIN enrolled through a TPM2 wizard
 run authenticated through the GUI but not through either of them.
 
@@ -164,10 +167,11 @@ The choice now lives at `<dataDir>/pin/strategy`, beside the PIN state
 itself, written and read by `go-xkms/pkg/pinselect` (reached through `xkmssdk.ResolvePINBackend`) — a plain package with
 no cgo or Wails dependency, so the GUI, `xkey pin` and `xkey extension
 serve` all resolve it the same way (`pinselect.Resolve`,
-`services.ResolvePINBackend` on the GUI side). `App.initPINService`
-migrates an older install's `GUIConfig.PINStrategy` into that file once,
-the first time it runs against a data directory with no strategy record of
-its own yet; `GUIConfig.PINStrategy` is otherwise read-only from then on.
+`services.ResolvePINBackend` on the GUI side, called by
+`App.initPINService`). The one-time migration of the old GUI-config field
+into that file was removed with the other on-disk migrations (#635): the
+GUI config no longer has a PIN strategy field, and an install that never
+ran a build with the migration resolves its strategy afresh.
 
 A consequence for this package: `ApplySetup`'s TPM2 path (`SetTPMService`,
 `ApplySOProvisioning`'s hierarchy-auth step) must run after
@@ -200,21 +204,23 @@ fields the same audit found.
 
 | Event | Payload | When |
 |---|---|---|
-| `setup:progress` | `{step, total_steps, label}` | before each step; totals are 9 / 7 / 4 for the three apply methods |
+| `setup:progress` | `{step, total_steps, label}` | before each step; totals are 9 / 7 / 4 for `ApplySetup`, `ApplySOProvisioning`, `ApplyUserOnboarding` |
 | `setup:completed` | `{mode, storage_created, master_password_set, tpm_sealed_passwords, user_pin_set, so_pin_set, barrier_initialized, barrier_strategy}` | end of `ApplySetup` |
-| `setup:skipped` | `{reason}` | `SkipSetup` |
+| `setup:so_provisioned` | `{organization_name, policy_version}` | end of `ApplySOProvisioning` |
+| `setup:user_onboarded` | `{barrier_initialized, barrier_strategy}` | end of `ApplyUserOnboarding` |
+| `setup:skipped` | `{reason}` | `SkipSetup`, and `FactoryReset` with reason `factory reset performed` |
 
 ## Tests
 
-Suite: `make test-gui` from `xkey/` (runs `./pkg/gui/...` with `-race`;
+Suite: `make test-gui` from the repository root (runs `./pkg/gui/...` with `-race`;
 allow several minutes). The #290 contract lives in
 `setup_wizard_so_pin_test.go`, built on a real in-memory
 `StaticPasswordService`, a software mock PIN backend and a real
-`BarrierService`, so `ApplySetup` reaches step 8 for real:
+`BarrierService`, so `ApplySetup` reaches step 7 (password store) for real:
 
 | Test | Proves |
 |---|---|
-| `TestApplySetup_QuickSetupPersonal_NeverStoresSOPIN` | no entry named `SO PIN`, no entry holding the value, name lookup fails, value search is empty; the User PIN entry is the positive control that step 8 ran; the PIN backend holds the verifier |
+| `TestApplySetup_QuickSetupPersonal_NeverStoresSOPIN` | no entry named `SO PIN`, no entry holding the value, name lookup fails, value search is empty; the User PIN entry is the positive control that step 7 ran; the PIN backend holds the verifier |
 | `TestApplySetup_ManualSaveToStore_NeverStoresSOPIN` | the manual opt-in saves the User PIN only |
 | `TestApplySetup_QuickSetup_RefusesUnacknowledgedSOPIN` | `ErrSetupSOPINNotRecorded`; zero PIN calls, no events, empty store, setup not complete |
 | `TestApplySetup_QuickSetup_AcknowledgedSOPINApplies` | the same choices with the flag set run the flow |
@@ -233,6 +239,6 @@ Mutation checks recorded on go-xkms#290: reinstating the `SO PIN` store
 write fails the first two tests at the name, value and lookup assertions;
 deleting the gate fails the third.
 
-The frontend type-checks with `npm run check` in `xkey/frontend`. The
+The frontend type-checks with `npm run check` in `frontend/`. The
 pre-existing `pin_max_attempts` errors there are unrelated to this feature
 and present on `main`.
