@@ -11,8 +11,8 @@ authenticator itself presents is
 
 ## Local IPC
 
-The daemon's Unix socket (`--socket`, config key `ipc.socket`, environment
-variable `XKEY_IPC_SOCKET`; default derived from `XKEY_HOME`, else
+The daemon's Unix socket (`--socket` or the environment variable
+`XKEY_IPC_SOCKET`, no config file key; default derived from `XKEY_HOME`, else
 `$XDG_RUNTIME_DIR/xkey/xkey.sock`, else a per-user fallback) is the local API this folder owns a slice
 of. Filesystem permissions are its access control — there is no
 authentication on top. Message types relevant here (`pkg/ipc/protocol.go`):

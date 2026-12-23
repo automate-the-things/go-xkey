@@ -404,8 +404,7 @@ Shared by every command that persists barrier, policy, or PIN state
 
 1. The command's own `--data-dir` flag
 2. `XKEY_DATA_DIR` environment variable
-3. `data_dir` config key
-4. `XKEY_HOME`-relative (or default `~/.xkey/`) `data/` subdirectory
+3. `XKEY_HOME`-relative (or default `~/.xkey/`) `data/` subdirectory
 
 ## `barrier status` fields
 
