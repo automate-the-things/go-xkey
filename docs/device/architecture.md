@@ -1,6 +1,6 @@
 # Device Pairing and Enrollment — Architecture
 
-> **Status: NORMATIVE** · Feature: `device` · Module: `go-xkey` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `device` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## The problem
 
@@ -22,10 +22,10 @@ unrelated and are owned by different documents.
 
 | | Phone pairing | Agent enrollment |
 |---|---|---|
-| Verbs | `pair`, `scan`, `list`, `unpair`, `status`, `listen`, `relay`, `attest`, `attest-device`, `device-info`, `oath-sync`, `piv-sync`, `share*`, `sync*` | `enroll`, `connect` |
+| Verbs | `pair`, `scan`, `list`, `unpair`, `status`, `listen`, `relay`, `attest`, `attest-device`, `device-info`, `enroll-phone`, `share`, `share-policy`, `import`, `sync*`; and the phone verbs under `xkey oath` and `xkey piv` | `enroll`, `connect` |
 | Trust primitive | Noise XX mutual handshake (`pkg/pairing`) | X.509 client certificate signed by the xkmsd CA |
 | Where the record lives | `devices.yaml` (`pairing.PairedDevice`) | PEM files under the agent certificate directory (`agent-key.pem`, `agent-cert.pem`, `ca-cert.pem`) |
-| Build gate | `ble` build tag (`cmd/xkey/cmd/device_pair.go:14` `//go:build ble`) | none — always compiled |
+| Build gate | `ble` build tag (`cmd/xkey/cmd/device_pair.go:14` `//go:build ble`), except `list`, `unpair`, `status`, `relay` and `share-policy` | none — always compiled |
 | Owning feature folder | [phone-hsm](../phone-hsm/) | [agent](../agent/) (server side); this folder (client side) |
 
 They share a command tree for discoverability — a user reaching for "how do I
@@ -77,7 +77,7 @@ real `PairedDevice` shape.
 ## QR pairing was removed from `device relay` (go-xkms#1306)
 
 `xkey device relay` used to accept a `--qr` flag that rendered a
-`pairing.PairingPayload` (`pkg/qrgen/payload.go`) — protocol version, a
+`qrgen.PairingPayload` (`pkg/qrgen/payload.go`) — protocol version, a
 freshly generated Noise public key, TCP address, transport tag, host name
 — as a terminal QR code and an `xkey-pair://` URI, framed as an alternative
 way to carry the Noise XX bootstrap material to a phone when BLE was not
@@ -107,13 +107,15 @@ restoration of the flag removed here.
 
 ## Build-tag boundary
 
-A binary built without `-tags ble` still has a full `xkey device` command:
-`list`, `unpair`, `status`, `relay`, `enroll`, `connect` all work, because
-none of those six files carry a `ble` build constraint. Every phone-pairing
-verb compiles instead from a `//go:build !ble` stub
-(`cmd/xkey/cmd/device_pair_stub.go` and its siblings) that registers the same
-flags — so `--help` looks identical either way — and returns
-`ErrDeviceBLEUnavailable` when run. This is a compile-time capability split,
+A binary built without `-tags ble` still has a working `xkey device`
+command: `list`, `unpair`, `status`, `relay`, `enroll`, `connect` and
+`share-policy` all work, because their files (`device.go`, `device_relay.go`,
+`device_enroll.go`, `device_share_policy.go`) carry no `ble` build
+constraint. Most phone-pairing verbs compile instead from a `//go:build !ble`
+stub (`cmd/xkey/cmd/device_pair_stub.go` and its siblings) that registers the
+same flags — so `--help` looks identical either way — and returns
+`ErrDeviceBLEUnavailable` when run. `attest-device` and `enroll-phone` have no
+stub: a binary built without the tag does not have them. This is a compile-time capability split,
 not a runtime feature flag: there is no way to detect at runtime which set a
 given `xkey` binary was built with other than trying the command.
 
@@ -121,9 +123,8 @@ given `xkey` binary was built with other than trying the command.
 
 - **Agent enrollment never signs anything locally.** `device enroll` submits
   a CSR to the xkmsd certificate authority named by `--xkmsd-url`/`XKMSD_URL`
-  and fails closed with no CA configured
-  (`cmd/xkey/cmd/device_enroll.go:ErrDeviceEnrollServerRequired` and
-  friends). The issued certificate is only trusted once this same command has
+  and fails closed with no CA configured (`ErrAgentCAUnavailable` from
+  `newAgentCA`, `cmd/xkey/cmd/agent_ca.go`, shared with `xkey agent`). The issued certificate is only trusted once this same command has
   confirmed the master named by `--server` accepts it in a real mTLS
   handshake (`deviceEnrollMasterProbe`).
 - **One-time enrollment codes cannot be redeemed remotely.** `--code` on
@@ -137,12 +138,16 @@ given `xkey` binary was built with other than trying the command.
 
 ## What this feature deliberately does not do
 
-- **It has no GUI binding.** `pkg/gui/services/pairing_service.go`'s
-  `PairingService` is the browser-extension native-messaging pairing service
-  (see the AutoFill/headless-WebAuthn surface) — an unrelated feature that
-  happens to share the word "pairing". `xkey device` (phone and agent) is
-  CLI-only; there is no Wails-bound equivalent of `device pair` or `device
-  enroll` today.
+- **Agent enrollment has no GUI binding.** There is no Wails-bound
+  equivalent of `device enroll` or `device connect`; the GUI's
+  `services.AgentService` (`pkg/gui/services/agent_service.go`) is the
+  master's side only. Phone pairing does have one: the GUI's
+  `services.PhoneService` (`pkg/gui/services/phone_service.go`, bound in
+  `pkg/gui/app.go`) lists, scans, pairs, unpairs and attests phones against
+  the same `devices.yaml`; see [ble/api.md](../ble/api.md).
+  `pkg/gui/services/pairing_service.go`'s `PairingService` is the
+  browser-extension native-messaging pairing service, an unrelated feature
+  that shares the word "pairing".
 - **It does not implement the phone side.** That is xkey-android, per
   [phone-hsm/architecture.md](../phone-hsm/architecture.md#component-boundaries).
 - **It does not persist agent enrollment records.** Those live in

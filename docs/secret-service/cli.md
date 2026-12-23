@@ -1,6 +1,6 @@
 # Secret Service — CLI
 
-> **Status: NORMATIVE** · Feature: `secret-service` · Module: `go-xkey` · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `secret-service` · Module: `go-xkey` · Last verified: 2026-12-23
 
 Binary: `xkey`, verb `secret-service` (`cmd/xkey/cmd/secret_service.go`).
 Requires an already-initialized barrier — run `xkey barrier init` first (see
@@ -17,7 +17,7 @@ process needs to inspect, the same shape as `xkey extension serve`.
 |---|---|---|---|
 | `--bus` | string | `session` | D-Bus bus to own `org.freedesktop.secrets` on: `session` or `system` |
 | `--data-dir` | string | `~/.xkey/data` | Barrier storage directory (same resolution as `xkey barrier`) |
-| `--strategy` | string | the strategy the barrier was initialized with | Barrier seal strategy override: `software`, `tpm2`, `pkcs11` |
+| `--strategy` | string | the strategy the barrier was initialized with | Barrier seal strategy override: `software`, `tpm2`, `pkcs11`, `aws_kms`, `gcp_kms`, `azure_kv`, `vault` |
 | `--tpm-device` | string | `$TPM_DEVICE_PATH` or `/dev/tpmrm0` | TPM device path, with `--strategy tpm2` |
 | `--tpm-simulator` | bool | `false` | Use the in-process TPM simulator (simulator builds only) |
 | `--barrier-password-stdin` | bool | `false` | Read the barrier password from standard input; used both at startup and to resolve every later `Unlock` prompt |
@@ -25,9 +25,15 @@ process needs to inspect, the same shape as `xkey extension serve`.
 
 Password resolution order (identical to `xkey barrier unseal`):
 `--barrier-password-stdin`, then `--barrier-password-file`, then
-`XKEY_BARRIER_PASSWORD`, then — only when a client's `Unlock` opens a
-`Prompt` and the process has a controlling terminal — an interactive
-`term.ReadPassword` prompt.
+`XKEY_BARRIER_PASSWORD`. At startup nothing else is tried. When a client's
+`Unlock` opens a `Prompt` and none of those yields a password, the daemon
+falls back to `readBarrierPassword`: an interactive `term.ReadPassword`
+prompt when standard input is a terminal, otherwise the first line of piped
+standard input.
+
+Under FIPS 140 enforcement (`GODEBUG=fips140=only` or a `GOFIPS140` build),
+`OpenSession` offers only the `plain` session algorithm (see
+[api.md](api.md)).
 
 ```
 # Run on the session bus, unsealing interactively on first client Unlock
@@ -54,6 +60,9 @@ Secret Service daemon started
   Sealed: false
 ```
 
+On `SIGINT`/`SIGTERM` it prints `Shutting down Secret Service daemon...`
+and exits.
+
 `Sealed: true` at startup is not an error — no password was configured up
 front, or it was wrong (a warning is logged, not fatal); every collection
 then reports `Locked` until a client's `Unlock` round-trip succeeds.
@@ -75,4 +84,6 @@ git push   # prompts once, then reuses the stored credential
 
 Both require a session bus reachable at `$DBUS_SESSION_BUS_ADDRESS` — true
 on any normal desktop session; use `dbus-run-session -- xkey secret-service`
-to test under a private bus (see `make integration-test-secretservice`).
+to test under a private bus. The end-to-end tests are in
+`test/integration/secretservice_test.go`; they must run under
+`dbus-run-session`, and no Makefile target wraps them that way today.
