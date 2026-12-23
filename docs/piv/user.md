@@ -83,8 +83,9 @@ added. No stock build has both `ble` and PIV on TPM2. Without the matching
 tag the command fails immediately with a build-tag error (`piv: TPM2 support
 requires the tpm2 build tag`) rather than a confusing runtime failure.
 
-PKCS#11 storage also needs the token's label, or every command fails with
-`ErrPIVPKCS11TokenRequired`:
+PKCS#11 storage also needs the token's label, or every command that opens
+the store fails with `ErrPIVPKCS11TokenRequired`. `xkey piv status` is the
+exception: it prints the error as its `Storage Status` line and exits 0.
 
 ```
 xkey piv --backend pkcs11 --pkcs11-token <label> list
@@ -99,9 +100,11 @@ xkey auth login --server https://kms.example.com --piv --slot 9a --backend softw
 `--email` is not needed with `--piv`, and the server need not be
 registered. `--backend` (`software` or `pkcs11`, default `software`) on
 `auth login` always decides; `XKEY_PIV_BACKEND` has no effect there. The
-software backend reads the barrier password from `--barrier-password-stdin`
-or `--barrier-password-file`; the PKCS#11 PIN comes only from
-`XKEY_PIV_PKCS11_PIN`.
+software backend reads the barrier password from `--barrier-password-stdin`,
+`--barrier-password-file` or `XKEY_BARRIER_PASSWORD`. The pkcs11 backend
+needs the token label, which `auth login` has no flag for: set
+`XKEY_PIV_PKCS11_TOKEN` or `piv.pkcs11_token` in the config file. Its PIN
+comes only from `XKEY_PIV_PKCS11_PIN`.
 
 ## PIV on a paired phone
 

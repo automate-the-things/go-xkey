@@ -6,3 +6,9 @@
 # commit exists on the forge as fa765bab (re-signed), so both are listed.
 8ffd446c55bd9e867802af21da92928097d800e7:test/xkmsd/oidccredentials/main_test.go:generic-api-key:137
 fa765bab1b29e7bc9cac209249f6958755eb0427:test/xkmsd/oidccredentials/main_test.go:generic-api-key:137
+#
+# generic-api-key in the AAGUID table test (PR #78): the constant's name held
+# KEY and its value is xKey's own AAGUID, a public identifier that
+# cmd/xkey/cmd/fido2_provision_attestation_test.go already holds. No secret.
+# The constant is now OWN_AAGUID; the commit cannot be rewritten.
+15e209ea6395026abe9cde53475e9a87114b91e6:frontend/src/lib/utils/vendor-badge.test.ts:generic-api-key:28

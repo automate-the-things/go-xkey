@@ -60,6 +60,12 @@ xkey touch --password "DatabaseProd"
 `xkey fido2` needs access to `/dev/uhid` to type. If its log warns that the
 virtual keyboard is unavailable, typing will not work.
 
+`xkey fido2` types from the password store in its own data directory
+(`XKEY_DATA_DIR` or the `data_dir` config key, else the xKey home from
+`XKEY_HOME` or `$HOME`). Where `sudo` resets `HOME` to root's, `sudo xkey
+fido2` reads root's store, not the one you filled with `xkey password add`:
+run it as `sudo HOME="$HOME" xkey fido2`.
+
 `xkey touch` with no `--password` approves a pending WebAuthn user-presence
 request instead, or types the configured `--default-password` — this is
 the YubiKey-style "just touch it" behavior.

@@ -253,8 +253,14 @@ bindings (`BarrierAutoUnsealService.GetAutoUnsealStatus`,
 `EnableAutoUnseal(policyName, credential)`, `DisableAutoUnseal`). The named TPM
 policies auto-unseal is bound to are the shared TPM policy service, whose
 transports are documented in
-[go-xkms/docs/tpm-policies/api.md](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm-policies/api.md). Neither is served over REST, gRPC, or any other transport, and
-neither requires (or talks to) an `xkmsd` server.
+[go-xkms/docs/tpm-policies/api.md](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm-policies/api.md). xKey serves neither the Barrier nor auto-unseal over REST, gRPC,
+or any other transport, and neither needs an `xkmsd` server. With a server
+configured (`--xkmsd-url`, `XKMSD_URL`, `XKEY_XKMSD_URL` or
+`xkmsd.address`), though, `xkey tpm policy auto-unseal` is a client of it:
+it connects to the server and sets or clears the auto-unseal mark on the
+server's TPM policy, for the server's barrier, instead of the local one
+(`openTPMPolicySession`, `cmd/xkey/cmd/tpm_policy.go`; see
+[cli.md](cli.md)).
 
 This is not to be confused with `xkey platform-store`
 ([docs/architecture/platform-store.md](../architecture/platform-store.md)),
