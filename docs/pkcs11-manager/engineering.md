@@ -77,8 +77,8 @@ It is called from every operation that can change slot state:
 | `Close` (via `unregisterSlotBackends` for every module, before closing the manager) | same, for every module at shutdown |
 
 `syncSlotBackends` and `unregisterSlotBackends` are no-ops when
-`s.registry == nil`: a `PKCS11Service` with no registry wired in behaves
-exactly as it did before this feature.
+`s.registry == nil`: a `PKCS11Service` with no registry wired in manages its
+modules and slots and registers no slot backend anywhere.
 
 `TestConnection` and `ProbeSlots` call `s.manager.RegisterModule` /
 `s.manager.UnregisterModule` directly rather than through the

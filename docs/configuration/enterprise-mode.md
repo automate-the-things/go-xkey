@@ -326,19 +326,34 @@ PINs are set, plus an `enterprise_wizard_mode`:
 ## Programmatic Usage
 
 ```go
-import "github.com/automate-the-things/go-xkey/pkg/config"
+import (
+	"crypto/rand"
+	"io"
 
-// Check enterprise mode
-isEnterprise := config.IsEnterpriseMode(config.ConfigDir())
+	"github.com/automate-the-things/go-xkey/pkg/config"
+)
 
-// Compute HMAC for a policy
-salt := make([]byte, 16)
-io.ReadFull(rand.Reader, salt)
-tag, err := config.ComputePolicyHMAC(&policy, soPIN, salt)
+func policyIntegrity(policy *config.PolicySection, soPIN, hmacPath string) (bool, []byte, bool, error) {
+	// Check enterprise mode
+	isEnterprise := config.IsEnterpriseMode(config.ConfigDir())
 
-// Write HMAC file
-err := config.WritePolicyHMAC(&policy, soPIN, hmacPath)
+	// Compute HMAC for a policy
+	salt := make([]byte, 16)
+	if _, err := io.ReadFull(rand.Reader, salt); err != nil {
+		return isEnterprise, nil, false, err
+	}
+	tag, err := config.ComputePolicyHMAC(policy, soPIN, salt)
+	if err != nil {
+		return isEnterprise, nil, false, err
+	}
 
-// Verify policy integrity
-ok, err := config.VerifyPolicyHMAC(&policy, hmacPath, soPIN)
+	// Write HMAC file
+	if err := config.WritePolicyHMAC(policy, soPIN, hmacPath); err != nil {
+		return isEnterprise, tag, false, err
+	}
+
+	// Verify policy integrity
+	ok, err := config.VerifyPolicyHMAC(policy, hmacPath, soPIN)
+	return isEnterprise, tag, ok, err
+}
 ```
