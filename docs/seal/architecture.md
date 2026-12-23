@@ -1,6 +1,6 @@
 # Seal & Auto-Unseal — Architecture
 
-> **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkey` · Last verified: 2026-10-07
+> **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## Scope
 
@@ -23,7 +23,7 @@ unlocks it again without (or with) a human. Two independent layers make up
    pre-barrier password master key, a user PIN) to a chosen backend, and
    for auto-unsealing a LUKS-encrypted volume at GUI startup. It predates
    the Barrier and is still wired into the first-run setup wizard
-   (`xkey/docs/setup-wizard/`) for LUKS-storage installs; it is not the
+   ([setup-wizard/](../setup-wizard/)) for LUKS-storage installs; it is not the
    mechanism the CLI or headless daemons use.
 
 This document also covers **barrier auto-unseal** — the mechanism this
@@ -36,10 +36,10 @@ policies themselves are the shared TPM policy service, normative in
 
 Out of scope: `xkey platform-store` (a *different* thing with a confusingly
 similar name — a key-value secret store served by a remote **xkmsd**
-server; see `xkey/docs/architecture/platform-store.md`) and LUKS2 container
-management itself (`xkey/docs/luks/`, still unconverted). The setup
-wizard's own step ordering is normative in `xkey/docs/setup-wizard/`; this
-document does not repeat it.
+server; see [docs/architecture/platform-store.md](../architecture/platform-store.md))
+and LUKS2 container management itself ([luks/](../luks/)). The setup
+wizard's own step ordering is normative in [setup-wizard/](../setup-wizard/);
+this document does not repeat it.
 
 ## The Barrier
 
@@ -165,13 +165,14 @@ serve is registered.
 ## Named TPM policies: one service, shared by the GUI and every CLI command
 
 xKey does not keep a policy store of its own. Locally it runs the shared
-TPM policy service (`go-xkms/pkg/tpm2/policy`, reached through `sdk/go`
-`BuildTPMPolicyService`) in-process over its own TPM, in the system scope,
-exactly as `xkmsd` does over its TPM — `localtpm.Open` (go-xkms
-`go-xkms/pkg/localtpm`, the same implementation xkmsctl runs for its TPM vault keys). Its registry lives in
-**`<data dir>/tpm-policies`** and tenant object blobs in
-`<data dir>/tpm-keys`, opened with the storage engine the unified config
-selects; the system scope's own objects (its policy authority, its sealed
+TPM policy service (`go-xkms/pkg/tpm2/policy`, composed by go-xkms's
+`compose.BuildTPMPolicyService`) in-process over its own TPM, in the system
+scope, exactly as `xkmsd` does over its TPM — `localtpm.Open` (go-xkms
+`go-xkms/pkg/localtpm`, the same implementation xkmsctl runs for its TPM
+vault keys); the CLI reaches it through `localtpm.OpenHost`, which opens the
+TPM and then the service. Its registry and the tenant object blobs (TPMBlob
+entities) both live in **`<data dir>/tpm-policies`**, opened with the
+storage engine the unified config selects; the system scope's own objects (its policy authority, its sealed
 scope secrets, the auto-unseal password object) live in the TPM's key store
 at `<data dir>/tpm`. The GUI's `ensureLocalTPMPolicies` and the CLI's
 `openLocalTPMPolicies` open the same stores, so a policy created through
@@ -221,8 +222,8 @@ or `xkmsd` today.
 `pkg/gui/services.SealService` seals arbitrary named secrets (a user PIN, a
 LUKS passphrase, a password master key) to a chosen backend through the SDK
 client — the connected server's, or the embedded local one — and persists
-each as an individual `{id}.sealed.json` file (default
-`~/.xkey/data/sealed/`, mode `0600`, or through the barrier once it is
+each as an individual `{id}.sealed.json` file (in `<data dir>/sealed/`,
+mode `0600`, or through the barrier once it is
 open) that records its own `backend_id`. A blob's protection is:
 
 - a **TPM policy** (tpm2 backend only): none, the built-in `platform`
