@@ -254,7 +254,7 @@ func (d *daemon) ServerCert() (*x509.Certificate, error) {
 	conn, err := tls.DialWithDialer(dialer, "tcp", addr, &tls.Config{
 		RootCAs:    roots,
 		ServerName: xkmsdtest.RelyingParty,
-		MinVersion: tls.VersionTLS12,
+		MinVersion: tls.VersionTLS13,
 	})
 	if err != nil {
 		return nil, err
