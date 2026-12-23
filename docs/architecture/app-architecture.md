@@ -26,7 +26,7 @@ xKey is the desktop GUI and CLI application for go-xkms, built with Wails (Go ba
 +------------------------------------------------------+
                         |
 +------------------------------------------------------+
-|            go-xkms SDK (sdk/go)                      |
+|            go-xkms SDK (go-xkms/sdk/go)              |
 |  Transport abstraction (gRPC, REST, QUIC, embedded)   |
 +------------------------------------------------------+
                         |
@@ -37,6 +37,16 @@ xKey is the desktop GUI and CLI application for go-xkms, built with Wails (Go ba
 ```
 
 The GUI services layer is the boundary between the Wails frontend and the go-xkms library. Reusable logic belongs in `go-xkms/pkg/` or `go-xkms/sdk/go/`, never in `xkey/`. The xkey layer is strictly for GUI services, Wails bindings, and UI-specific glue.
+
+Two small xkey packages serve both CLI and GUI:
+
+- `pkg/serverid` identifies a server by its TLS identity, the SPKI SHA-256
+  thumbprint of the leaf certificate it presents, the same on every
+  transport. `Of(cert *x509.Certificate) string` computes it,
+  `Probe(ctx, rawURL, cfg) (string, error)` connects and reads it, and fails
+  with `*ProbeError` or `ErrNoTLS`. xkey keys stored logins by it.
+- `pkg/shellquote` quotes a value for a generated POSIX shell script:
+  `SingleQuote(s string) string`.
 
 ## Unified Configuration
 
@@ -56,7 +66,7 @@ The GUI reads `~/.config/xkey/xkey.yaml` (`ConfigPath`, `pkg/config/load.go:76`)
 2. `/etc/xkey/xkey.yaml` (system fallback)
 3. `DefaultConfig()` (built-in defaults)
 
-`LoadFromHome` follows the same order with the home's `config.yaml` in place of the first file. Only the first file found is read. Environment variables with the `XKEY_` prefix override any loaded value (`envPrefix`, `load.go:37`; `newViperInstance`, `:176`); Viper handles merging.
+`LoadFromHome` follows the same order with the home's `config.yaml` in place of the first file. Only the first file found is read. Environment variables with the `XKEY_` prefix override any loaded value (`envPrefix`, `load.go:37`; `newViperInstance`, `:169`); Viper handles merging.
 
 See [app-configuration.md](../configuration/app-configuration.md) for the field reference.
 
