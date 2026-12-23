@@ -66,7 +66,10 @@ xkey piv --backend tpm2 status
 ```
 
 TPM2 and PKCS#11 support require a binary built with `-tags tpm2` or `-tags
-pkcs11` respectively; the release binaries carry both. Without the matching
+pkcs11` respectively. The release binaries carry both; `make build` and
+`make build-cli` add `pkcs11` (unless `WITH_PKCS11=0`) but not `tpm2`, so a
+source build for TPM2 needs the tag added. No stock build has both `ble` and
+PIV on TPM2. Without the matching
 tag, `--backend tpm2` or `--piv-storage pkcs11` fails immediately with a
 build-tag error rather than a confusing runtime failure.
 
