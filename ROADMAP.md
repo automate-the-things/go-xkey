@@ -53,6 +53,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **phone-tcp-opt-in** — the TCP pairing transport and relay off by default; the policy fields and audit event remain — [#39](https://github.com/automate-the-things/go-xkey/issues/39), [go-xkms#2534](https://github.com/automate-the-things/go-xkms/issues/2534), [SPEC](docs/SPEC.md#features) — open
 - **docs-match-main** — every document describes what main does today — [#67](https://github.com/automate-the-things/go-xkey/issues/67), [SPEC](docs/SPEC.md#features) — open
 - **tcg-enrollment-interop** — the desktop side of IAK and IDevID enrollment against the phone's wire format — [#38](https://github.com/automate-the-things/go-xkey/issues/38), [SPEC](docs/SPEC.md#features) — open; the desktop departs from xkey-android's pinned no-EK-certificate fixture until that fixture changes
+- **oidc-dpop-hardware-key** — the AWS Console login's DPoP key on a TPM or the phone — [SPEC](docs/SPEC.md#features) — open; the TPM and phone keys wait for the go-xkms `dpop-signer` release, the phone key also for the phone message contract
 
 ## Next
 
@@ -69,7 +70,6 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **tpm-simulator-tests-only** — the in-memory simulator leaves the main path; a software TPM is swtpm — [#74](https://github.com/automate-the-things/go-xkey/issues/74), [SPEC](docs/SPEC.md#features) — open
 - **barrier-pin-binding** — a user PIN change stops when a PIN-bound barrier does not verify the current PIN — [#8](https://github.com/automate-the-things/go-xkey/issues/8), [SPEC](docs/SPEC.md#features) — blocked: go-xkms#2588
 - **usb-store-scheme** — the `usb://` server URL for the phone's stores — [go-xkms#1775](https://github.com/automate-the-things/go-xkms/issues/1775), [SPEC](docs/SPEC.md#features) — blocked: after e2eprobe-usb
-- **oidc-dpop-hardware-key** — the AWS Console login's DPoP key on a TPM or the phone — [SPEC](docs/SPEC.md#features) — blocked: the go-xkms `dpop-signer` release
 - **ca** — a local `TrustedCA` in standalone xkey as well as a server's CA, in both modes — [#2627](https://github.com/automate-the-things/go-xkms/issues/2627), [SPEC](docs/SPEC.md#features) — open
 
 ## Future
