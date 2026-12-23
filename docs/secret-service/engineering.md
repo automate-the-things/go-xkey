@@ -56,10 +56,10 @@ folder name to build a path from. `Collections()` (the Service property) and
 every `Collection`/`Item` property getter special-case the sealed state
 instead of calling the store at all — see "Fail-closed reads" below.
 
-## Locking — the security-critical contract (go-xkms#723)
+## Locking — the security-critical contract
 
-The issue this package was filed to fix: **`Lock` and `Unlock` were no-ops**
-(any session-bus client could read every secret). The fix:
+`Lock` and `Unlock` must act on the barrier: if they did nothing, any
+session-bus client could read every secret. They work as follows:
 
 - **`Lock(objects)`** calls `barrier.Seal()` (idempotent; an error from it
   fails the call) and reports every named object as now locked. It always locks the whole
@@ -91,7 +91,7 @@ happened is exactly the class of bug this issue exists to close. See
 
 Every audit write failure for a `SeveritySecurity` operation (create,
 delete, unlock, lock, secret read — see `pkg/audit/severity.go`) fails
-the D-Bus call, per go-xkms#688/#765: `logSecretServiceEvent`'s return value
+the D-Bus call: `logSecretServiceEvent`'s return value
 is always propagated as the call's own error. A real `audit.Logger`
 implementation applies the informational/security distinction internally
 (`audit.handleWriteFailure`); this package trusts whatever it returns.
@@ -190,12 +190,10 @@ it today.
   a live daemon under `dbus-run-session`. The file is in the
   `./test/integration/` package that `make integration-test-cli` runs, but
   no Makefile target wraps it in `dbus-run-session`, so it fails there
-  (`requireDBusSession`) unless the caller provides a session bus. As of this writing
-  the devcontainer image installs neither `libsecret-tools` nor git's
+  (`requireDBusSession`) unless the caller provides a session bus. The
+  devcontainer image installs neither `libsecret-tools` nor git's
   libsecret credential helper (see `build/docker/devcontainer/Dockerfile`); the test
-  fails loudly with that explanation (`requireTool`) rather than skip —
-  installing those packages is a separate, owner-approved devcontainer
-  change this issue's investigation flagged but did not make.
+  fails loudly with that explanation (`requireTool`) rather than skip.
 
 Run the unit suite with `make test GO_TEST_PKGS=./pkg/secretservice/...`
 (the target composes `TEST_TAGS`); no special hardware or bus is required.
