@@ -211,7 +211,7 @@ Registered Servers (2):
 ```
 # One-time host setup, as root: sudo xkey uhid setup, then log in again.
 # First run on a new store: --set-pin-stdin gives it its first PIN.
-printf '%s' "$CTAP_PIN" | xkey fido2 --storage file --backend tpm2 \
+printf '%s' "$CTAP_PIN" | xkey fido2 --storage file --backend software \
     --set-pin-stdin --require-touch=false --notify none &
 tries=0
 until xkey fido2 status >/dev/null 2>&1; do
@@ -233,6 +233,17 @@ and are exactly what you would not set on a workstation. The PIN on each
 ceremony is the user verification: the daemon asks for no touch after
 verifying it, and reports UV because it did. Nothing here claims a
 verification that did not happen.
+
+The job registers and logs in while one daemon runs. `--storage file` keeps
+the PIN and the credential record, but the `software` backend holds the
+signing key in memory, so a later run that reuses the store cannot sign with
+the old credential; reuse needs `--storage barrier` (after `xkey barrier
+init`, with the password from `--barrier-password-file` or
+`XKEY_BARRIER_PASSWORD`). `--backend tpm2` also loses its keys at a restart,
+and needs `xkey tpm install` first, `xkey tpm srk enroll` if you want an SRK
+PIN, access to `/dev/tpmrm0` for the CI user, and the SRK PIN from
+`--pin-file` (standard input carries the CTAP2 PIN; do not export the CTAP2
+PIN as `XKEY_PIN`, which the `tpm2` backend reads as the SRK PIN).
 
 ## Exit codes
 
