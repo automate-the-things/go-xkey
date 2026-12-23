@@ -22,6 +22,9 @@
 #   with the replacement's version and licence.
 # - Their licences come from Trivy's license scanner over go.mod, which reads
 #   each module's licence file in the module cache.
+# - The go-xkms SDK source the GUI vendors (VENDORED_SDK) has a `vendored`
+#   row: the release its README names, the licence its file headers state,
+#   and the GUI variants. No lockfile names it.
 # - Frontend packages come from package-lock.json's `license` fields.
 #   `variants` is `standard,fips`, the variants that embed the GUI, for a
 #   package the production bundle holds (a `## name - version (licence)`
@@ -38,7 +41,7 @@
 # XKEY_BACKEND_TAGS), GO, TRIVY (default: GOPATH/bin/trivy, where
 # `make install-trivy` puts it, else the first on PATH; it must report the
 # version in .trivy-version), LICENCE_ALLOWLIST, PACKAGE_LOCK,
-# FRONTEND_NOTICES, LICENCE_ARCHES (default "amd64 arm64").
+# FRONTEND_NOTICES, VENDORED_SDK, LICENCE_ARCHES (default "amd64 arm64").
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -46,6 +49,7 @@ GO=${GO:-go}
 ALLOWLIST=${LICENCE_ALLOWLIST:-$ROOT/docs/licence-allowlist}
 PACKAGE_LOCK=${PACKAGE_LOCK:-$ROOT/frontend/package-lock.json}
 FRONTEND_NOTICES=${FRONTEND_NOTICES:-$ROOT/frontend/dist/THIRD-PARTY-NOTICES.md}
+VENDORED_SDK=${VENDORED_SDK:-$ROOT/frontend/src/lib/vendor/go-xkms-sdk}
 ARCHES=${LICENCE_ARCHES:-amd64 arm64}
 VARIANTS="standard fips cli cli-fips"
 
@@ -205,6 +209,56 @@ while IFS= read -r line || [ -n "$line" ]; do
 done <"$FRONTEND_NOTICES"
 [ "${#BUNDLED[@]}" -gt 0 ] || die "$FRONTEND_NOTICES names no bundled package"
 
+# headerlicence FILE prints the licence the leading // comment of FILE
+# states: its SPDX-License-Identifier, else the licences it names (go-xkms's
+# header names AGPL-3.0 and a commercial licence), joined by OR when it says
+# dual-licensed.
+headerlicence() {
+	local line hdr='' ids=() sep=,
+	while IFS= read -r line; do
+		case "$line" in //*) hdr+="${line#//}"$'\n' ;; *) break ;; esac
+	done <"$1"
+	if [[ $hdr =~ SPDX-License-Identifier:[[:space:]]*([^$'\n']*[^[:space:]]) ]]; then
+		printf '%s\n' "${BASH_REMATCH[1]}"
+		return
+	fi
+	case "$hdr" in *"GNU Affero General Public License v3.0"*) ids+=(AGPL-3.0-only) ;; esac
+	case "$hdr" in *"Commercial License"*) ids+=(LicenseRef-go-xkms-Commercial) ;; esac
+	case "$hdr" in *dual-licensed*) sep=" OR " ;; esac
+	local IFS=$'\n'
+	line="${ids[*]}"
+	printf '%s\n' "${line//$'\n'/$sep}"
+}
+
+# The go-xkms SDK source the GUI vendors (vite.config.ts resolves
+# @go-xkms/sdk/ssh-console to it), which no lockfile names: the release its
+# README names, and the licence its sources' headers state, which every
+# source (tests aside) must share.
+sdk_row=
+if [ -d "$VENDORED_SDK" ]; then
+	release='go-xkms (v[0-9]+[.][0-9]+[.][0-9]+([-+][0-9A-Za-z.-]*[0-9A-Za-z])?)'
+	sdk_ver=
+	while IFS= read -r line || [ -n "$line" ]; do
+		if [[ $line =~ $release ]]; then
+			sdk_ver=${BASH_REMATCH[1]}
+			break
+		fi
+	done <"$VENDORED_SDK/README.md" || die "cannot read $VENDORED_SDK/README.md"
+	[ -n "$sdk_ver" ] || die "$VENDORED_SDK/README.md names no go-xkms release"
+	sdk_lic='' n=0
+	for file in "$VENDORED_SDK"/*.ts; do
+		case "$file" in *.test.ts) continue ;; esac
+		[ -f "$file" ] || continue
+		lic=$(headerlicence "$file")
+		if [ "$n" -gt 0 ] && [ "$lic" != "$sdk_lic" ]; then
+			die "$file states licence '${lic:--}', another vendored SDK file '${sdk_lic:--}'"
+		fi
+		sdk_lic=$lic n=$((n + 1))
+	done
+	[ "$n" -gt 0 ] || die "$VENDORED_SDK holds no source"
+	sdk_row="vendored"$'\t'"@go-xkms/sdk"$'\t'"$sdk_ver"$'\t'"${sdk_lic:--}"$'\t'"standard,fips"$'\t'"-"$'\t'"$(status "$sdk_lic")"
+fi
+
 {
 	for key in "${!MOD_LIC[@]}"; do
 		used=
@@ -243,6 +297,7 @@ done <"$FRONTEND_NOTICES"
 		[ -z "${BUNDLED["$name"$'\t'"$ver"]:-}" ] || used=standard,fips
 		printf 'npm\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$ver" "${lic:--}" "$used" "$dev" "$(status "$lic")"
 	done <"$WORK/npm"
+	[ -z "$sdk_row" ] || printf '%s\n' "$sdk_row"
 } | LC_ALL=C sort -u >"$WORK/out"
 
 cat "$WORK/out"

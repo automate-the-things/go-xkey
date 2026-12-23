@@ -137,6 +137,29 @@ MIT License
 ### unbundled - 6.0.0
 EOF
 printf '# Licenses\n\n## Source file copyright headers\n' >"$WORK/notices-none.md"
+# The vendored go-xkms SDK: a README naming the release, sources with a
+# licence header, and a test file without one.
+mkdir -p "$WORK/sdk"
+echo 'Copied from sdk/ts/src/ in go-xkms v1.2.3-alpha, the release go.mod requires.' >"$WORK/sdk/README.md"
+cat >"$WORK/sdk/ssh-console.ts" <<'EOF'
+// Copyright (c) 2025 Example
+//
+// go-xkms is dual-licensed:
+//
+//  1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//
+//  2. Commercial License
+//     Contact licensing@example.com.
+
+export const x = 1;
+EOF
+cp "$WORK/sdk/ssh-console.ts" "$WORK/sdk/protocol.ts"
+echo 'import { x } from "./ssh-console";' >"$WORK/sdk/ssh-console.test.ts"
+mkdir -p "$WORK/sdk-mixed" "$WORK/sdk-nover"
+cp "$WORK/sdk/README.md" "$WORK/sdk/ssh-console.ts" "$WORK/sdk-mixed/"
+printf '// Copyright (c) 2025 Example\n// SPDX-License-Identifier: MIT\nexport const y = 2;\n' >"$WORK/sdk-mixed/protocol.ts"
+echo 'Copied from go-xkms.' >"$WORK/sdk-nover/README.md"
+cp "$WORK/sdk/ssh-console.ts" "$WORK/sdk-nover/"
 
 # run [VAR=value...] runs the inventory on the fixtures; it leaves the
 # output in $WORK/out and the exit code in RC.
@@ -144,7 +167,7 @@ run() {
 	env PATH="$WORK/bin:$PATH" GO="$WORK/bin/go" TRIVY="$WORK/bin/trivy" \
 		XKEY_RELEASE_TAGS=tpm2,pkcs11 LICENCE_ALLOWLIST="$WORK/allowlist" \
 		PACKAGE_LOCK="$WORK/package-lock.json" FAKE_MODCACHE="$WORK/modcache" \
-		FAKE_GOPATH="$WORK/gopath" FAKE_TRIVY_PIN="$PIN" FRONTEND_NOTICES="$WORK/notices.md" \
+		FAKE_GOPATH="$WORK/gopath" FAKE_TRIVY_PIN="$PIN" FRONTEND_NOTICES="$WORK/notices.md" VENDORED_SDK="$WORK/sdk" \
 		FAKE_GO_LIST="$WORK/golist" FAKE_GO_LIST_GUI="$WORK/golist-gui" FAKE_GO_MODS="$WORK/gomods" \
 		FAKE_TRIVY_JSON="$WORK/trivy.json" "$@" "$SCRIPT" >"$WORK/out" 2>"$WORK/err"
 	RC=$?
@@ -177,6 +200,8 @@ eq "an npm package the production bundle holds ships in the GUI variants" "1.0.0
 eq "a dev npm package the bundle holds ships, and keeps its dev mark" "5.0.0${T}MIT${T}standard,fips${T}dev${T}allowed" "$(line npm bundleddev)"
 eq "a non-dev npm package the bundle does not hold is not shipped" "6.0.0${T}MIT${T}not-shipped${T}-${T}allowed" "$(line npm unbundled)"
 eq "a bundled name at another version does not ship this one" "7.0.0${T}MIT${T}not-shipped${T}-${T}allowed" "$(line npm otherversion)"
+eq "the vendored go-xkms SDK has a row with its release, its header's licence and the GUI variants" \
+	"v1.2.3-alpha${T}AGPL-3.0-only OR LicenseRef-go-xkms-Commercial${T}standard,fips${T}-${T}off-list" "$(line vendored @go-xkms/sdk)"
 eq "dev npm package, off-list" "2.0.0${T}0BSD${T}not-shipped${T}dev${T}off-list" "$(line npm devtool)"
 eq "nested npm package, allowed SPDX expression" "3.0.0${T}(MIT OR Apache-2.0)${T}not-shipped${T}dev${T}allowed" "$(line npm either)"
 eq "npm package with no licence is unknown" "4.0.0${T}-${T}not-shipped${T}dev${T}unknown" "$(line npm nolicence)"
@@ -204,6 +229,10 @@ run FRONTEND_NOTICES="$WORK/no-such-notices.md"
 fails "without the production build's notices it fails"
 run FRONTEND_NOTICES="$WORK/notices-none.md"
 fails "notices that name no bundled package fail"
+run VENDORED_SDK="$WORK/sdk-mixed"
+fails "vendored SDK files with different licence headers fail"
+run VENDORED_SDK="$WORK/sdk-nover"
+fails "a vendored SDK README that names no release fails"
 run TRIVY="$WORK/bin/no-such-trivy"
 fails "a missing trivy fails"
 
