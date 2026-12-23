@@ -61,8 +61,7 @@ TPM auto-unseal, so an agent never needs a password). Without a barrier,
 credentials are stored as plain JSON at `~/.xkey/data/oath.json` for the
 `software` backend, with one `oath@<backend>.json` beside it for each other
 backend (or wherever `--store` points; an explicit `--store` never uses the
-barrier). `XKEY_DATA_DIR` or the `data_dir` config key moves the data
-directory. Protect those files with filesystem permissions.
+barrier). `XKEY_DATA_DIR` moves the data directory. Protect those files with filesystem permissions.
 
 ## Migrate credentials to a new machine
 
