@@ -31,10 +31,15 @@ case "$1" in
 env) if [ "${2:-}" = GOPATH ]; then echo "$FAKE_GOPATH"; else echo "$FAKE_MODCACHE"; fi ;;
 list)
 	tags=
-	while [ $# -gt 0 ]; do
-		[ "$1" = -tags ] && tags=$2
-		shift
+	for i in $(seq 1 $#); do
+		[ "${!i}" != -tags ] || { j=$((i + 1)); tags=${!j}; }
 	done
+	mods=
+	for a in "$@"; do [ "$a" != -m ] || mods=1; done
+	if [ -n "$mods" ]; then
+		cat "$FAKE_GO_MODS"
+		exit "${FAKE_GO_RC:-0}"
+	fi
 	cat "$FAKE_GO_LIST"
 	[ "$GOARCH" != amd64 ] || [ -z "${FAKE_GO_LIST_AMD64:-}" ] || cat "$FAKE_GO_LIST_AMD64"
 	case ",$tags," in *,nogui,*) ;; *) [ -z "${FAKE_GO_LIST_GUI:-}" ] || cat "$FAKE_GO_LIST_GUI" ;; esac
@@ -75,6 +80,12 @@ T=$'\t'
 } >"$WORK/golist"
 echo "example.com/guionly${T}v3.0.0" >"$WORK/golist-gui"
 echo "example.com/amd64only${T}v5.0.0" >"$WORK/golist-amd64"
+# The resolved module graph (go list -m all) holds what the variants link
+# and a module only the tests use.
+{
+	LC_ALL=C sort -u "$WORK/golist" "$WORK/golist-gui" "$WORK/golist-amd64"
+	echo "example.com/testonly${T}v0.3.0"
+} >"$WORK/gomods"
 : >"$WORK/empty"
 cat >"$WORK/trivy.json" <<'EOF'
 {"Results": [
@@ -87,7 +98,8 @@ cat >"$WORK/trivy.json" <<'EOF'
   {"Name": "example.com/upstream", "Version": "v1.0.0", "Licenses": ["AGPL-3.0-only"]},
   {"Name": "example.com/fork", "Version": "v1.0.1", "Licenses": ["Apache-2.0"]},
   {"Name": "example.com/guionly", "Version": "v3.0.0", "Licenses": ["MIT"]},
-  {"Name": "example.com/amd64only", "Version": "v5.0.0", "Licenses": ["MIT"]}
+  {"Name": "example.com/amd64only", "Version": "v5.0.0", "Licenses": ["MIT"]},
+  {"Name": "example.com/testonly", "Version": "v0.3.0", "Licenses": ["MIT"]}
  ]}
 ]}
 EOF
@@ -110,7 +122,7 @@ run() {
 		XKEY_RELEASE_TAGS=tpm2,pkcs11 LICENCE_ALLOWLIST="$WORK/allowlist" \
 		PACKAGE_LOCK="$WORK/package-lock.json" FAKE_MODCACHE="$WORK/modcache" \
 		FAKE_GOPATH="$WORK/gopath" FAKE_TRIVY_PIN="$PIN" \
-		FAKE_GO_LIST="$WORK/golist" FAKE_GO_LIST_GUI="$WORK/golist-gui" \
+		FAKE_GO_LIST="$WORK/golist" FAKE_GO_LIST_GUI="$WORK/golist-gui" FAKE_GO_MODS="$WORK/gomods" \
 		FAKE_TRIVY_JSON="$WORK/trivy.json" "$@" "$SCRIPT" >"$WORK/out" 2>"$WORK/err"
 	RC=$?
 }
@@ -136,6 +148,7 @@ eq "two allowed licences are allowed" "v1.1.0${T}Apache-2.0,BSD-3-Clause${T}$ALL
 eq "an allowed and an off-list licence are off-list" "v1.2.0${T}Apache-2.0,TPM-2${T}$ALL${T}off-list" "$(line go example.com/two-mixed)"
 eq "a replaced module carries its replacement's licence" "v1.0.1${T}Apache-2.0${T}$ALL${T}allowed" "$(line go 'example.com/upstream => example.com/fork')"
 eq "a module only the GUI variants link" "v3.0.0${T}MIT${T}standard,fips${T}allowed" "$(line go example.com/guionly)"
+eq "a module in the graph that no variant links is not shipped" "v0.3.0${T}MIT${T}not-shipped${T}allowed" "$(line go example.com/testonly)"
 eq "a module listed twice is one line" 1 "$(line go example.com/allowed | wc -l | tr -d ' ')"
 eq "shipped npm package" "1.0.0${T}MIT${T}standard,fips${T}allowed" "$(line npm shipped)"
 eq "dev npm package, off-list" "2.0.0${T}0BSD${T}dev${T}off-list" "$(line npm devtool)"
@@ -159,6 +172,8 @@ run FAKE_TRIVY_JSON="$WORK/trivy-nopkgs.json"
 fails "trivy with go.mod but no Go package fails"
 run FAKE_GO_LIST="$WORK/empty" FAKE_GO_LIST_GUI=
 fails "an empty module list fails"
+run FAKE_GO_MODS="$WORK/empty"
+fails "an empty module graph fails"
 run TRIVY="$WORK/bin/no-such-trivy"
 fails "a missing trivy fails"
 

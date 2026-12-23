@@ -3,21 +3,22 @@
 # Licence inventory of what the xkey release ships (#54; SPEC row `sbom`,
 # handbook software/conventions/sbom-and-licences.md).
 #
-# Lists every Go module the released xkey binaries link and every package of
+# Lists every module of the resolved Go module graph and every package of
 # frontend/package-lock.json, with its licence, and marks each against
 # docs/licence-allowlist. One tab-separated line per dependency, sorted:
 #
 #   ecosystem  name  version  licence  variants  status
 #
-# - Go modules come from `go list -deps ./cmd/xkey` with CGO_ENABLED=1 for
-#   each release variant (.github/workflows/release.yml) on each
-#   architecture, so test-only modules are left out:
+# - Go modules come from `go list -m all`, the whole resolved graph, so
+#   modules only tests or other build settings use are listed too. Where one
+#   ships comes from `go list -deps ./cmd/xkey` with CGO_ENABLED=1 for each
+#   release variant (.github/workflows/release.yml) on each architecture:
 #     standard  XKEY_RELEASE_TAGS
 #     fips      XKEY_RELEASE_TAGS,fips   GOFIPS140=latest
 #     cli       nogui,XKEY_RELEASE_TAGS
 #     cli-fips  nogui,XKEY_RELEASE_TAGS,fips   GOFIPS140=latest
 #   `variants` names the variants that link the module; `name/arch` when
-#   only some architectures do. A replaced module is shown `path => new`,
+#   only some architectures do; `not-shipped` when no variant links it. A replaced module is shown `path => new`,
 #   with the replacement's version and licence.
 # - Their licences come from Trivy's license scanner over go.mod, which reads
 #   each module's licence file in the module cache.
@@ -104,7 +105,19 @@ status() {
 	if [ "$n" -eq 0 ]; then echo unknown; else echo allowed; fi
 }
 
-# 1. The modules each variant links, on each architecture.
+# 1. The whole resolved module graph (test-only modules and those only other
+# build settings use included), then the modules each variant links, on each
+# architecture, which say only where a module ships.
+(cd "$ROOT" && "$GO" list -m -f '{{if not .Main}}{{.Path}}{{"\t"}}{{.Version}}{{with .Replace}}{{"\t"}}{{.Path}}{{"\t"}}{{.Version}}{{end}}{{end}}' all) \
+	>"$WORK/list" || die "go list -m all failed"
+n=0
+while IFS=$'\t' read -r path ver rpath rver; do
+	[ -n "$path" ] || continue
+	n=$((n + 1))
+	printf '%s\x1f%s\x1f%s\x1f%s\n' "$path" "$ver" "${rpath:-}" "${rver:-}"
+done <"$WORK/list" >"$WORK/graph"
+[ "$n" -gt 0 ] || die "go list -m all named no module"
+
 tags=${XKEY_RELEASE_TAGS//[[:space:]]/,}
 fmt='{{with .Module}}{{if not .Main}}{{.Path}}{{"\t"}}{{.Version}}{{with .Replace}}{{"\t"}}{{.Path}}{{"\t"}}{{.Version}}{{end}}{{end}}{{end}}'
 : >"$WORK/mods"
@@ -154,18 +167,27 @@ while IFS=$US read -r name lic; do
 	[ -n "$name" ] && LICENCE[$name]=$lic
 done <"$WORK/licences"
 
-# 3. One line per module: the variants that link it, collapsed to the
-# variant name when every architecture does.
-declare -A SEEN=() MOD_LIC=()
-while IFS=$US read -r path ver rpath rver variant arch; do
-	if [ -n "$rpath" ]; then
-		key="$path => $rpath"$'\t'"${rver:-(local)}"
-		MOD_LIC[$key]=${LICENCE[$rpath]:-}
+# 3. One line per module of the graph (and of any variant's list): the
+# variants that link it, collapsed to the variant name when every
+# architecture does, or not-shipped when none does.
+declare -A SEEN=() MOD_LIC=() MOD_PATH=()
+# addmod PATH VERSION REPLACEMENT-PATH REPLACEMENT-VERSION sets key.
+addmod() {
+	if [ -n "$3" ]; then
+		key="$1 => $3"$'\t'"${4:-(local)}"
+		MOD_LIC[$key]=${LICENCE[$3]:-}
 	else
-		key="$path"$'\t'"$ver"
-		MOD_LIC[$key]=${LICENCE[$path]:-}
+		key="$1"$'\t'"$2"
+		MOD_LIC[$key]=${LICENCE[$1]:-}
 	fi
-	SEEN["$key"$'\t'"$variant/$arch"]=1
+	MOD_PATH[$key]=$1
+}
+while IFS=$US read -r path ver rpath rver; do
+	addmod "$path" "$ver" "$rpath" "$rver"
+done <"$WORK/graph"
+while IFS=$US read -r path ver rpath rver variant arch; do
+	addmod "$path" "$ver" "$rpath" "$rver"
+	SEEN["$path"$'\t'"$variant/$arch"]=1
 done <"$WORK/mods"
 
 {
@@ -174,7 +196,7 @@ done <"$WORK/mods"
 		for variant in $VARIANTS; do
 			all=1 some=
 			for arch in $ARCHES; do
-				if [ -n "${SEEN["$key"$'\t'"$variant/$arch"]:-}" ]; then
+				if [ -n "${SEEN["${MOD_PATH[$key]}"$'\t'"$variant/$arch"]:-}" ]; then
 					some="${some:+$some,}$variant/$arch"
 				else
 					all=
@@ -187,7 +209,7 @@ done <"$WORK/mods"
 			fi
 		done
 		lic=${MOD_LIC[$key]}
-		printf 'go\t%s\t%s\t%s\t%s\n' "$key" "${lic:--}" "$used" "$(status "$lic")"
+		printf 'go\t%s\t%s\t%s\t%s\n' "$key" "${lic:--}" "${used:-not-shipped}" "$(status "$lic")"
 	done
 
 	# 4. The frontend's packages, from package-lock.json.
