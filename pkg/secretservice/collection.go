@@ -327,7 +327,7 @@ func (c *collectionObject) storeItem(label string, attrs map[string]string, valu
 	d.itemMu.Lock()
 	defer d.itemMu.Unlock()
 
-	existing, err := c.findItem(label, attrs)
+	existing, err := c.findItem(label, attrs, replace)
 	if err != nil {
 		return "", false, err
 	}
@@ -343,7 +343,11 @@ func (c *collectionObject) storeItem(label string, attrs map[string]string, valu
 	}
 
 	pw.Password = value
-	pw.Attributes = attrs
+	if !update || !maps.Equal(ItemAttributesFromPassword(pw), attrs) {
+		// An item found by the attributes it reports keeps the ones it was
+		// created with, so those still find it.
+		pw.Attributes = attrs
+	}
 	if v, ok := attrs["username"]; ok {
 		pw.Username = v
 	}
@@ -371,26 +375,32 @@ func (c *collectionObject) storeItem(label string, attrs map[string]string, valu
 
 // findItem returns the item of this collection whose stored attributes equal
 // attrs, or nil. Without attributes the label has to match as well, since an
-// empty set says nothing about which item is meant. When several items
-// match, one with the same label comes first, then the lowest ID.
-func (c *collectionObject) findItem(label string, attrs map[string]string) (*xkms.StaticPassword, error) {
+// empty set says nothing about which item is meant. With reported, an item
+// also matches by all the attributes it reports to clients, the derived ones
+// included. When several items match, one whose stored attributes match comes
+// first, then one with the same label, then the lowest ID.
+func (c *collectionObject) findItem(label string, attrs map[string]string, reported bool) (*xkms.StaticPassword, error) {
 	passwords, err := c.daemon.store.ListByFolderDirect(c.folder)
 	if err != nil {
 		return nil, err
 	}
 	var found *xkms.StaticPassword
+	var foundRank int
 	for _, pw := range passwords {
+		rank := 0
 		sameLabel := pw.DisplayTitle() == label
-		if !maps.Equal(pw.Attributes, attrs) || (len(attrs) == 0 && !sameLabel) {
-			continue
+		if !sameLabel {
+			rank = 1
 		}
-		if found != nil {
-			foundLabel := found.DisplayTitle() == label
-			if (foundLabel && !sameLabel) || (foundLabel == sameLabel && found.ID < pw.ID) {
+		if !maps.Equal(explicitAttributes(pw), attrs) || (len(attrs) == 0 && !sameLabel) {
+			if !reported || !maps.Equal(ItemAttributesFromPassword(pw), attrs) {
 				continue
 			}
+			rank += 2
 		}
-		found = pw
+		if found == nil || rank < foundRank || (rank == foundRank && pw.ID < found.ID) {
+			found, foundRank = pw, rank
+		}
 	}
 	return found, nil
 }

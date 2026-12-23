@@ -65,6 +65,38 @@ var errAliasNameEmpty = errors.New("alias name must not be empty")
 // storage model, the barrier: Collection/Item Locked properties, and every
 // method that would otherwise touch a secret, read it directly from
 // barrier.IsSealed().
+// serviceNameStore keeps the name an item is found by as its "service" (see
+// itemServiceName) through every update: that name depends on Title for some
+// entries, and a client that changes a label must not lose the item. Where
+// an update would change the name, it is stored under serviceNameKey.
+type serviceNameStore struct {
+	xkms.StaticPasswordStore
+
+	// mu makes reading the stored entry and updating it one step.
+	mu sync.Mutex
+}
+
+// Update stores entry under the service name its stored version has.
+func (s *serviceNameStore) Update(entry *xkms.StaticPassword) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	stored, err := s.Get(entry.ID)
+	if err != nil {
+		return err
+	}
+	service := itemServiceName(stored)
+
+	updated := *entry
+	updated.Attributes = explicitAttributes(entry)
+	if itemServiceName(&updated) != service {
+		if updated.Attributes == nil {
+			updated.Attributes = make(map[string]string, 1)
+		}
+		updated.Attributes[serviceNameKey] = service
+	}
+	return s.StaticPasswordStore.Update(&updated)
+}
+
 type Daemon struct {
 	mu      sync.RWMutex
 	config  *ServiceConfig
@@ -136,7 +168,7 @@ func NewDaemon(store xkms.StaticPasswordStore, barrier *xkms.Barrier, config *Se
 
 	return &Daemon{
 		config:   config,
-		store:    store,
+		store:    &serviceNameStore{StaticPasswordStore: store},
 		barrier:  barrier,
 		mapper:   NewPathMapper(config),
 		logger:   logger,
@@ -1146,19 +1178,15 @@ func (d *Daemon) restoreAliasesLocked(folders []string) {
 func (d *Daemon) Collections() ([]dbus.ObjectPath, *dbus.Error) {
 	d.logger.Debug("Collections property accessed")
 
-	collections := []dbus.ObjectPath{d.mapper.CollectionPathFromFolder(d.config.DefaultCollectionFolder)}
-
 	if d.barrier.IsSealed() {
-		return collections, nil
+		return []dbus.ObjectPath{d.mapper.CollectionPathFromFolder(d.config.DefaultCollectionFolder)}, nil
 	}
 
-	// Get all folders
-	folders, err := d.store.ListFolders()
+	folders, err := d.collectionFolders()
 	if err != nil {
 		return nil, dbus.MakeFailedError(err)
 	}
-
-	// Add a collection for each folder
+	collections := make([]dbus.ObjectPath, 0, len(folders))
 	for _, folder := range folders {
 		collections = append(collections, d.mapper.CollectionPathFromFolder(folder))
 	}
