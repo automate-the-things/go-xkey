@@ -9,8 +9,9 @@ enrolling and connecting from the agent side is `xkey device enroll` /
 
 Every verb needs a reachable xkmsd certificate authority except `stop` and
 `status`. The authority is resolved from the global `--xkmsd-url` flag,
-then the `XKMSD_URL` / `XKEY_XKMSD_URL` environment variables, then the
-`xkmsd_url` config key, then `xkmsd.address` in the xkey config; its TLS
+then the `XKMSD_URL` / `XKEY_XKMSD_URL` environment variables, then
+`xkmsd.address` in the xkey config (a config file has no `xkmsd_url` key:
+that key is bound only to the flag, `cmd/xkey/cmd/root.go:250`); its TLS
 trust bundle comes from `XKMSD_TLS_CA` (or `xkmsd.tls_ca_file`). A verb
 that cannot reach the authority fails before it touches the enrollment
 store. Every verb exits non-zero on failure.

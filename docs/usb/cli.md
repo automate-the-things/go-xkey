@@ -64,12 +64,17 @@ script. Requires root.
 sudo xkey usb update /tmp/xkey.img --binary ./build/xkey-linux-amd64
 ```
 
-### Flashing and testing an image
+### Flashing an image
 
 ```bash
 sudo dd if=/tmp/xkey.img of=/dev/sdX bs=4M status=progress
-qemu-system-x86_64 -drive file=/tmp/xkey.img,format=raw
 ```
+
+The image does not boot: it holds no bootloader, kernel or operating
+system, only the FAT32 partition (marker, `xkey.sh`, `README.txt`,
+binaries) and the LUKS2 data partition. To test it without a drive,
+attach the image file as a raw disk to a virtual machine that runs its
+own operating system and run `xkey.sh` from the first partition.
 
 ## Virtual CCID device
 
@@ -85,8 +90,10 @@ sudo xkey usb device start [flags]
 | `--transport` | string | `uhid` | USB transport: `uhid` (software HID emulation, any Linux) or `gadget` (real USB device, requires OTG hardware) |
 | `--udc` | string | (auto-detect) | UDC controller name for gadget mode |
 
-The three flags are bound to the config keys `usb.device.backend`,
-`usb.device.transport` and `usb.device.udc`.
+The three flags are bound to the keys `usb.device.backend`,
+`usb.device.transport` and `usb.device.udc` of the CLI's global viper. Only
+the flags set them: a config file or `XKEY_*` variable with these keys has
+no effect.
 
 Runs in the foreground until `Ctrl+C` or `SIGTERM`. Requires root or access
 to `/dev/uhid`.

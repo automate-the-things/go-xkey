@@ -154,7 +154,7 @@ empty data directory). Feature groups obtain `<dataDir>/<feature>` from
 | `pin` | `<dataDir>/pin` | creating for `set-*`, existing for reads |
 | `barrier` | `<dataDir>` | creating |
 | `extension` | `<dataDir>/extension/pairing.json` | creating for `host`, existing for `unpair` / `pair-status` |
-| `trust` (and `browser launch`) | `trust.store_path` if set, else `<dataDir>/trust` | creating (the store creates itself on open) |
+| `trust` (and `browser launch`) | `<dataDir>/trust` (`trustStoreDir` also checks the global viper's `trust.store_path`, which no flag sets and a config file does not reach) | creating (the store creates itself on open) |
 | `auth` | `<dataDir>/auth` | creating (the storage backend creates itself on open) |
 | `agent` / `device enroll` | `<dataDir>/agent` | creating |
 | `backup` / `device sync` | `<dataDir>` | creating |

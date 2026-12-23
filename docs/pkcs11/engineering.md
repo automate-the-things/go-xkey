@@ -79,12 +79,10 @@ redeclared in xkey — `PKCS11Service.SetManager` /
   uninitialized service is the operation's sentinel plus
   `ErrServiceNotInitialized`; anything else is the operation's sentinel
   (`ErrKeyGenerationFailed`, `ErrSigningFailed`, …). Every error carries
-  the service error. An earlier local key-generation switch knew only RSA,
-  ECDSA and Ed25519, so `C_GenerateKey` for an AES or generic secret key
-  failed. A local export path also released `CKA_SENSITIVE` keys. With
-  delegation, secret keys (`Algorithm: "Symmetric"`, AES-128/192/256)
-  generate, and the service's export refusal of sensitive and
-  non-exportable keys applies. The PIV operations call the `go-xkms/sdk/go` PIV
+  the service error. Because key generation goes to the service,
+  `C_GenerateKey` generates secret keys (`Algorithm: "Symmetric"`,
+  AES-128/192/256) as well as RSA, ECDSA and Ed25519 keys, and export goes
+  through the service's refusal of sensitive and non-exportable keys. The PIV operations call the `go-xkms/sdk/go` PIV
   functions directly.
 - `EmbeddedTransport.WrapKeyByID`/`UnwrapKeyByID` (`service.go`) are the
   in-process routes for the PKCS#11 `C_WrapKey`/`C_UnwrapKey` primitives,

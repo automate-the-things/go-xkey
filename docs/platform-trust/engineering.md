@@ -93,8 +93,9 @@ three cannot drift
   source and tags. A missing or unrecognized recorded purpose is refused
   before any certificate is written, with `*backup.RecordedPurposeError`
   matching `backup.ErrRestoreFailed` and `ErrMissingRecordedPurpose` /
-  `ErrInvalidRecordedPurpose`; pre-release, there is no fallback for older
-  archives (`TestRestoreTrustStore_PreservesEveryRecordedPurpose`,
+  `ErrInvalidRecordedPurpose`. There is no fallback purpose: restoring a
+  certificate under a guessed purpose could grant it trust the archive never
+  recorded (`TestRestoreTrustStore_PreservesEveryRecordedPurpose`,
   `TestRestoreTrustStore_RefusesUnrecordedOrInvalidPurpose`,
   `TestBackupLifecycle_CreateContentsRestore`).
 - **`android-hardware` is never inferred from the certificate.**

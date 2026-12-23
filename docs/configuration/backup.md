@@ -19,8 +19,12 @@ credentials, and static passwords.
 
 `create` writes to `--output`/`-o`, by default
 `<xkey home>/backups/backup-{timestamp}.xkb` (`cmd/xkey/cmd/backup.go:334`).
-`to-device` and `from-device` take `--device` and `--timeout` (default `1m0s`; config keys `backup.to_device.timeout` and `backup.from_device.timeout`)
-as well as the store and credential flags below.
+`to-device` and `from-device` take `--device` and `--timeout` (default `1m0s`)
+as well as the store and credential flags below. Only the flags set these
+values: the commands read `backup.to_device.*` and `backup.from_device.*`
+from the CLI's global viper, which is bound to the flags alone
+(`cmd/xkey/cmd/backup_device_flags.go:34-35`, `:49-50`), so a config file
+or `XKEY_*` variable with these keys has no effect.
 
 ## Credentials
 
@@ -90,7 +94,7 @@ destination store that does not exist yet is created normally.
 | Situation | Behavior |
 |-----------|----------|
 | Every store empty | Fails with `backup: no data available to back up`; no file is written |
-| Barrier initialized and no explicit `--trust-store` or `--password-store` | Fails with `backup: xkey data directory is barrier-encrypted`: those two stores have no barrier-backed CLI path yet. Pass explicit paths for both (`cmd/xkey/cmd/backup.go:637`) |
+| Barrier initialized and `--trust-store` or `--password-store` not given (`create`, `restore`, `to-device`, `from-device`) | Fails with `backup: xkey data directory is barrier-encrypted`: those two stores have no barrier-backed CLI path. Pass explicit paths for both (`cmd/xkey/cmd/backup.go:639`) |
 | Default source never written to (`create`/`to-device`) | Not an error: the category is listed under `Not included:` and left out, instead of being auto-created empty |
 | `--trust-store`/`--oath-store`/`--password-store` names a path that does not exist (`create`/`to-device`) | Fails with `backup: source does not exist`, naming the category and path |
 | Store cannot be opened | Fails with `backup: data store unavailable`, naming the category and path |
@@ -148,10 +152,13 @@ XChaCha20-Poly1305, are refused with `backup.ErrVersionMismatch`
 
 ## Example
 
-If you ran `xkey barrier init`, these commands fail with
-`backup: xkey data directory is barrier-encrypted`: the trust and password
-stores behind the barrier cannot be backed up or restored from the CLI yet.
-`create`, `restore` and the device verbs share the same check.
+If you ran `xkey barrier init`, `create`, `restore`, `to-device` and
+`from-device` fail with `backup: xkey data directory is barrier-encrypted`
+unless you pass both `--trust-store` and `--password-store`: the trust and
+password stores have no barrier-backed CLI path, so the commands refuse to
+read or write their default locations (`cmd/xkey/cmd/backup.go:639`). With
+both paths given, the commands use those two stores and the barrier-encrypted
+OATH store. `contents` and `list` open no store and do not run this check.
 
 Keep the password file readable only by you (`chmod 600 backup-password.txt`).
 

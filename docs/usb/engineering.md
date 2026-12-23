@@ -105,10 +105,13 @@ external command is a `usb.CommandError` (`hooks.go`).
 
 ## Configuration
 
-The CCID device's three `xkey usb device start` flags are bound to the
-config keys `usb.device.backend`, `usb.device.transport` and
-`usb.device.udc` (`cmd/xkey/cmd/usb_device.go`), so a config file or
-environment can set them; whether the keys come from local app access is
+The CCID device's three `xkey usb device start` flags are bound to the keys
+`usb.device.backend`, `usb.device.transport` and `usb.device.udc` of the
+CLI's global viper (`cmd/xkey/cmd/usb_device.go:197-199`), which the command
+reads (`:210`, `:215`, `:317`). Only the flags set them: the config file and
+the `XKEY_*` variables load into a separate viper instance
+(`pkg/config/load.go:169-177`), so a config file or environment variable
+with these keys has no effect; whether the keys come from local app access is
 set separately (`cli.md`). The disk-image tools take all parameters as CLI
 flags or `ImageConfig` fields, with no config keys.
 

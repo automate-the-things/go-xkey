@@ -82,15 +82,15 @@ the terminal that runs it.
 
 ## Scope
 
-These tests cover the set of operations that *must* round-trip through
-the real backend to be meaningful:
+The live tier has one spec, `truststrap-import.spec.ts`, with three tests,
+all of the Trust Store's truststrap import from the live xkms-server:
 
-- Trust Store ↔ xkms-server bootstrap (Direct, SPKI, Noise, DANE)
-- CA operations (issue, sign CSR, revoke, CRL)
-- Key management against remote backends
-- Admin backends list / status
-- OIDC flows that require the server
-- Tenant lifecycle
+- SPKI: fetches and imports a real CA bundle
+- SPKI: a wrong SPKI pin is rejected without corrupting the trust store
+- Noise: fetches a CA bundle over Noise_NK
+
+No other feature (CA operations, key management, admin, OIDC, tenants,
+the Direct or DANE truststrap methods) has a live test.
 
 Purely local features (local FIDO2 virtual authenticator, TPM, local
 password store, etc.) are covered by the mocked-UI tests and do not
