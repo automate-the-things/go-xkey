@@ -265,6 +265,12 @@ type PhoneKeyBackend struct {
 	notifier    notify.Notifier
 	auditLogger audit.Logger
 
+	// routerHandler serves the phone's inbound requests. It is kept so that a
+	// reconnect can route to it again. routerCancel ends the transport read
+	// the router's receive loop is parked in. Both are set with router.
+	routerHandler pairing.RequestHandler
+	routerCancel  context.CancelFunc
+
 	connected atomic.Bool
 	closed    atomic.Bool
 }
@@ -519,6 +525,12 @@ func (b *PhoneKeyBackend) Connect(ctx context.Context) error {
 		return ErrNotConnected
 	}
 
+	// A router left over from a lost session must have stopped reading the
+	// transport, or it would take the handshake's messages.
+	if err := b.joinLostRouterLocked(); err != nil {
+		return err
+	}
+
 	// Check if the transport supports BLE-specific operations.
 	bleTransport, isBLE := b.transport.(BLECapableTransport)
 	if isBLE {
@@ -531,6 +543,7 @@ func (b *PhoneKeyBackend) Connect(ctx context.Context) error {
 		return err
 	}
 
+	b.resumeRoutingLocked()
 	b.connected.Store(true)
 	b.log.Info("connected to phone via transport")
 
@@ -575,6 +588,11 @@ func (b *PhoneKeyBackend) connectBLE(ctx context.Context, bleTransport BLECapabl
 		}
 
 		address, err := b.scanForDevice(ctx, bleTransport)
+		// The scan does not report an ended context, and nothing after it
+		// could still succeed.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return errors.Join(ctxErr, lastErr, err)
+		}
 		if err != nil {
 			lastErr = err
 			continue
@@ -586,6 +604,9 @@ func (b *PhoneKeyBackend) connectBLE(ctx context.Context, bleTransport BLECapabl
 		if err := bleTransport.ConnectWithBondedAddress(ctx, address, b.cfg.DeviceAddress); err != nil {
 			b.log.Warn("connection failed", "address", address, "error", err, "attempt", attempt)
 			lastErr = err
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return b.abandonConnect(bleTransport, err)
+			}
 
 			// ErrDBusStaleObject means the device was removed from BlueZ.
 			// A fresh scan should find the device at a new address.
@@ -612,6 +633,9 @@ func (b *PhoneKeyBackend) connectBLE(ctx context.Context, bleTransport BLECapabl
 		// Perform Noise handshake (this verifies the phone's static key if ExpectedRemoteStatic is set)
 		if err := b.performHandshake(ctx); err != nil {
 			b.log.Warn("handshake failed", "address", address, "error", err, "attempt", attempt)
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return b.abandonConnect(bleTransport, err)
+			}
 
 			// Use DisconnectAndRemove to force-remove the device from BlueZ.
 			// This is critical: a timed-out BLE write goroutine can leave a pending
@@ -630,7 +654,16 @@ func (b *PhoneKeyBackend) connectBLE(ctx context.Context, bleTransport BLECapabl
 			return err
 		}
 
-		// Success!
+		// Success! A phone that proved the paired static key keeps the
+		// BlueZ trust the transport granted to connect; without an
+		// expected key nothing was proved and the transport's Close
+		// revokes the grant.
+		if len(b.cfg.ExpectedRemoteStatic) > 0 {
+			if keeper, ok := bleTransport.(interface{ KeepTrust() }); ok {
+				keeper.KeepTrust()
+			}
+		}
+		b.resumeRoutingLocked()
 		b.connected.Store(true)
 		b.log.Info("connected to phone", "address", address)
 
@@ -656,6 +689,16 @@ func (b *PhoneKeyBackend) connectBLE(ctx context.Context, bleTransport BLECapabl
 		return lastErr
 	}
 	return ErrConnectionFailed
+}
+
+// abandonConnect ends a connect the caller cancelled. A cancel says nothing
+// about the BlueZ entry, so the link is only disconnected: removing the
+// device would delete its bond.
+func (b *PhoneKeyBackend) abandonConnect(bleTransport BLECapableTransport, cause error) error {
+	if err := bleTransport.Disconnect(); err != nil {
+		b.log.Warn("failed to disconnect after a cancelled connect", "error", err)
+	}
+	return errors.Join(context.Canceled, cause)
 }
 
 // scanForDevice scans for a xKey device and returns its current BLE address.
@@ -781,9 +824,13 @@ func (b *PhoneKeyBackend) proveLiveness(ctx context.Context) error {
 // with no RP — a permission that is not RP-scoped, such as credential
 // management — names the authenticator itself, VerifyUserAuthenticatorName.
 //
+// Without a session, or with one whose link is down, it first connects with
+// the existing pairing, as Sign does: a login asks for the user before it
+// signs. A request that was sent is never sent again.
+//
 // A call that reached no decision about the user wraps
 // keybackend.ErrUserVerificationUnavailable, so the authenticator spends no
-// uvRetries on it (CTAP 2.1 §6.5.5.7.3): no verifier, no session, an
+// uvRetries on it (CTAP 2.1 §6.5.5.7.3): no verifier, a failed connect, an
 // exchange the phone never answered — a lost connection or a timeout — a
 // trust that could not be loaded, so no prompt was sent, or a revocation
 // status list that could not be read, so the answer was never judged. A
@@ -795,8 +842,9 @@ func (b *PhoneKeyBackend) VerifyUser(ctx context.Context, rpName string) error {
 		b.log.Error("user verification was requested but no verifier was supplied")
 		return userVerificationUnavailable(ErrUserVerifierUnavailable)
 	}
-	if !b.connected.Load() {
-		return userVerificationUnavailable(ErrNotConnected)
+	// Connect before the lease: the binding below must be the new session's.
+	if err := b.connectToVerifyUser(ctx); err != nil {
+		return err
 	}
 
 	// The lease keeps the session alive while its channel binding is read;
@@ -887,10 +935,68 @@ func (b *PhoneKeyBackend) EnableBidirectional(handler pairing.RequestHandler) er
 		return nil
 	}
 
-	b.router = pairing.NewMessageRouter(b.transport, b.session, handler, b.log)
-	b.router.Start()
+	b.startRouterLocked(handler)
 	b.log.Info("bidirectional message routing enabled")
 	return nil
+}
+
+// routedTransport is the transport as one MessageRouter sees it. The
+// router's receive loop reads with a background context; reading with ctx
+// instead lets a lost session end that read without closing the transport.
+type routedTransport struct {
+	pairingproto.Transport
+	ctx context.Context
+}
+
+// Receive waits for the next message until the router's session is lost.
+func (t *routedTransport) Receive(context.Context) ([]byte, error) {
+	return t.Transport.Receive(t.ctx)
+}
+
+// startRouterLocked starts a router for the current session. Must be called
+// with b.mu held.
+func (b *PhoneKeyBackend) startRouterLocked(handler pairing.RequestHandler) {
+	ctx, cancel := context.WithCancel(context.Background())
+	b.routerHandler = handler
+	b.routerCancel = cancel
+	b.router = pairing.NewMessageRouter(&routedTransport{Transport: b.transport, ctx: ctx}, b.session, handler, b.log)
+	b.router.Start()
+}
+
+// stopRouterLocked signals the router to stop and ends its transport read. It
+// does not wait. Must be called with b.mu held.
+func (b *PhoneKeyBackend) stopRouterLocked() {
+	if b.router == nil {
+		return
+	}
+	b.router.Stop()
+	b.routerCancel()
+}
+
+// joinLostRouterLocked waits for the router of a lost session to finish. The
+// stopped router stays in b.router until a new one replaces it, so Close still
+// accounts for it. Must be called with b.mu held.
+func (b *PhoneKeyBackend) joinLostRouterLocked() error {
+	if b.router == nil {
+		return nil
+	}
+	b.stopRouterLocked()
+	if !b.router.Join(routerShutdownTimeout) {
+		b.log.Error("cannot reconnect: the lost session's message router is still running")
+		return ErrConnectionFailed
+	}
+	return nil
+}
+
+// resumeRoutingLocked replaces a lost session's router with one for the new
+// session and the same handler. Without a router it does nothing. Must be
+// called with b.mu held, before the backend is marked connected.
+func (b *PhoneKeyBackend) resumeRoutingLocked() {
+	if b.router == nil {
+		return
+	}
+	b.startRouterLocked(b.routerHandler)
+	b.log.Info("bidirectional message routing resumed")
 }
 
 // SendRequest sends an encrypted request and receives the decrypted response.
@@ -915,7 +1021,7 @@ func (b *PhoneKeyBackend) SendRequest(ctx context.Context, req *pairingproto.Req
 	router := b.router
 	b.mu.RUnlock()
 	if router != nil {
-		return router.SendRequest(ctx, req)
+		return b.sendRouted(ctx, router, transport, req)
 	}
 
 	b.directMu.Lock()
@@ -947,6 +1053,7 @@ func (b *PhoneKeyBackend) SendRequest(ctx context.Context, req *pairingproto.Req
 	responseCiphertext, err := transport.SendAndReceive(ctx, ciphertext)
 	if err != nil {
 		b.log.Error("SendAndReceive failed", "error", err)
+		b.sessionLost(nil, transport, err)
 		return nil, err
 	}
 	b.log.Debug("received response from phone", "ciphertext_len", len(responseCiphertext))
@@ -955,6 +1062,7 @@ func (b *PhoneKeyBackend) SendRequest(ctx context.Context, req *pairingproto.Req
 	responsePlaintext, err := session.Decrypt(responseCiphertext)
 	if err != nil {
 		b.log.Error("failed to decrypt response", "error", err)
+		b.sessionLost(nil, transport, err)
 		return nil, err
 	}
 	b.log.Debug("response decrypted", "plaintext_len", len(responsePlaintext))
@@ -974,6 +1082,132 @@ func (b *PhoneKeyBackend) SendRequest(ctx context.Context, req *pairingproto.Req
 	return resp, nil
 }
 
+// sendRouted sends req through the message router. An RPC error the phone
+// answered with arrives as a response, not as an error. A request that was
+// refused before it was sent, or that the caller cancelled, says nothing
+// about the link either. Any other failure, including a phone that did not
+// answer in time, means the session is lost.
+func (b *PhoneKeyBackend) sendRouted(ctx context.Context, router *pairing.MessageRouter, transport pairingproto.Transport, req *pairingproto.Request) (*pairingproto.Response, error) {
+	resp, err := router.SendRequest(ctx, req)
+	switch {
+	case err == nil:
+		return resp, nil
+	case errors.Is(err, pairingproto.ErrDuplicateRequestID),
+		errors.Is(err, ErrProtocolError),
+		errors.Is(err, context.Canceled):
+		return nil, err
+	}
+	b.log.Error("routed request failed", "method", req.Method, "error", err)
+	b.sessionLost(router, transport, err)
+	if errors.Is(err, ErrBackendClosed) && !b.closed.Load() {
+		// The router was stopped because another request lost the session;
+		// the backend itself is open and can reconnect.
+		return nil, ErrNotConnected
+	}
+	return nil, err
+}
+
+// sessionLost marks the Noise session unusable after a failed exchange or a
+// link that went down. The next operation then reconnects with the existing
+// pairing: the message router is stopped, the transport is disconnected so a
+// BLE link reconnects and a socket link redials, and Connect runs a fresh
+// handshake and routes to the same handler again.
+//
+// router is the router the failed exchange used, nil for the direct path. A
+// failure on a router that was already replaced belongs to an earlier session
+// and is ignored.
+//
+// The failed request itself is never sent again. The pairing protocol has
+// no request identifier the phone deduplicates on, and a sign request that
+// reached the phone may already have been approved by the user and produced
+// a signature; resending it would ask for a second approval and produce a
+// second signature. The caller gets the error and decides.
+func (b *PhoneKeyBackend) sessionLost(router *pairing.MessageRouter, transport pairingproto.Transport, cause error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if router != nil && router != b.router {
+		return
+	}
+	if !b.connected.CompareAndSwap(true, false) {
+		return
+	}
+	b.log.Warn("phone session lost, the next request reconnects with the existing pairing", "error", cause)
+	b.stopRouterLocked()
+	if link, ok := transport.(interface{ Disconnect() error }); ok {
+		if err := link.Disconnect(); err != nil {
+			b.log.Warn("failed to disconnect the lost phone link", "error", err)
+		}
+	}
+}
+
+// ensureConnected connects with the existing pairing when no session is up.
+// A session whose link is down (the phone restarted, the socket closed) is
+// lost first. It runs before an operation sends anything, so reconnecting
+// here cannot repeat a request.
+func (b *PhoneKeyBackend) ensureConnected(ctx context.Context) error {
+	if b.connected.Load() && !b.transportUp() {
+		b.sessionLost(nil, b.currentTransport(), ErrNotConnected)
+	}
+	if b.connected.Load() {
+		return nil
+	}
+	b.log.Debug("not connected, connecting with the existing pairing")
+	return b.Connect(ctx)
+}
+
+// connectToVerifyUser is ensureConnected for VerifyUser. The caller's cancel
+// ends it at once, also while a Bluetooth call that takes no context is still
+// running; that connect then stops by itself at its next step. A host cancel
+// is kept over the error it caused, as in verifyUserExchange. Any other
+// failure is marked unavailable: the user was never asked.
+func (b *PhoneKeyBackend) connectToVerifyUser(ctx context.Context) error {
+	if b.connected.Load() && b.transportUp() {
+		return nil
+	}
+	connectCtx, cancel := context.WithTimeout(ctx, b.cfg.OperationTimeout)
+	done := make(chan error, 1)
+	go func() {
+		defer cancel()
+		done <- b.ensureConnected(connectCtx)
+	}()
+
+	var err error
+	select {
+	case err = <-done:
+	case <-connectCtx.Done():
+		// The goroutine cancels connectCtx when it finishes, so prefer its
+		// result if there is one.
+		select {
+		case err = <-done:
+		default:
+			err = connectCtx.Err()
+		}
+	}
+	if err == nil {
+		return nil
+	}
+	b.log.Error("VerifyUser: connection failed", "error", err)
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return errors.Join(context.Canceled, err)
+	}
+	return userVerificationUnavailable(err)
+}
+
+// transportUp reports whether the transport says its link is up. A
+// transport that cannot tell is taken as up.
+func (b *PhoneKeyBackend) transportUp() bool {
+	link, ok := b.currentTransport().(interface{ IsConnected() bool })
+	return !ok || link.IsConnected()
+}
+
+// currentTransport returns the transport under b.mu.
+func (b *PhoneKeyBackend) currentTransport() pairingproto.Transport {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.transport
+}
+
 // GenerateCredentialKey creates a new key pair on the phone.
 func (b *PhoneKeyBackend) GenerateCredentialKey(algorithm int, credentialID []byte) (keybackend.KeyHandle, []byte, error) {
 	if b.closed.Load() {
@@ -991,11 +1225,8 @@ func (b *PhoneKeyBackend) GenerateCredentialKey(algorithm int, credentialID []by
 	ctx, cancel := context.WithTimeout(context.Background(), b.cfg.OperationTimeout)
 	defer cancel()
 
-	// Ensure connected
-	if !b.connected.Load() {
-		if err := b.Connect(ctx); err != nil {
-			return nil, nil, err
-		}
+	if err := b.ensureConnected(ctx); err != nil {
+		return nil, nil, err
 	}
 
 	// Send generate request
@@ -1057,13 +1288,9 @@ func (b *PhoneKeyBackend) Sign(handle keybackend.KeyHandle, algorithm int, data 
 	ctx, cancel := context.WithTimeout(context.Background(), b.cfg.OperationTimeout)
 	defer cancel()
 
-	// Ensure connected
-	if !b.connected.Load() {
-		b.log.Debug("Sign: not connected, attempting to connect")
-		if err := b.Connect(ctx); err != nil {
-			b.log.Error("Sign: connection failed", "error", err)
-			return nil, err
-		}
+	if err := b.ensureConnected(ctx); err != nil {
+		b.log.Error("Sign: connection failed", "error", err)
+		return nil, err
 	}
 
 	// Send sign request
@@ -1134,13 +1361,9 @@ func (b *PhoneKeyBackend) LoadKey(credentialID []byte, algorithm int) (keybacken
 	ctx, cancel := context.WithTimeout(context.Background(), b.cfg.OperationTimeout)
 	defer cancel()
 
-	// Ensure connected
-	if !b.connected.Load() {
-		b.log.Debug("LoadKey: not connected, attempting to connect")
-		if err := b.Connect(ctx); err != nil {
-			b.log.Error("LoadKey: connection failed", "error", err)
-			return nil, err
-		}
+	if err := b.ensureConnected(ctx); err != nil {
+		b.log.Error("LoadKey: connection failed", "error", err)
+		return nil, err
 	}
 
 	// Send load request to verify key exists
@@ -1205,11 +1428,8 @@ func (b *PhoneKeyBackend) DeleteKey(handle keybackend.KeyHandle) error {
 	ctx, cancel := context.WithTimeout(context.Background(), b.cfg.OperationTimeout)
 	defer cancel()
 
-	// Ensure connected
-	if !b.connected.Load() {
-		if err := b.Connect(ctx); err != nil {
-			return err
-		}
+	if err := b.ensureConnected(ctx); err != nil {
+		return err
 	}
 
 	// Send delete request
@@ -1311,11 +1531,9 @@ func (b *PhoneKeyBackend) close() error {
 	//
 	// Joining before the close meant an idle backend burned the full timeout,
 	// concluded the loop was still running, and kept the key forever.
+	b.stopRouterLocked()
 	router := b.router
 	b.router = nil
-	if router != nil {
-		router.Stop()
-	}
 
 	// Also unblocks any leaseholder's round trip rather than leaving it to
 	// wait out its own timeout.
@@ -1466,10 +1684,8 @@ func (b *PhoneKeyBackend) GetDeviceInfo(ctx context.Context) (*pairingproto.GetI
 		return nil, ErrBackendClosed
 	}
 
-	if !b.connected.Load() {
-		if err := b.Connect(ctx); err != nil {
-			return nil, err
-		}
+	if err := b.ensureConnected(ctx); err != nil {
+		return nil, err
 	}
 
 	req := pairingproto.NewRequest(pairingproto.MethodGetInfo, nil)
@@ -1609,10 +1825,8 @@ func (b *PhoneKeyBackend) ListFido2Credentials(ctx context.Context, rpID string)
 		return nil, ErrInvalidRpID
 	}
 
-	if !b.connected.Load() {
-		if err := b.Connect(ctx); err != nil {
-			return nil, err
-		}
+	if err := b.ensureConnected(ctx); err != nil {
+		return nil, err
 	}
 
 	req := pairingproto.NewRequest(pairingproto.MethodLocalListFido2Credentials, &pairingproto.LocalListFido2CredentialsParams{
@@ -1666,10 +1880,8 @@ func (b *PhoneKeyBackend) SignFido2Assertion(ctx context.Context, params *pairin
 		return nil, ErrInvalidRpID
 	}
 
-	if !b.connected.Load() {
-		if err := b.Connect(ctx); err != nil {
-			return nil, err
-		}
+	if err := b.ensureConnected(ctx); err != nil {
+		return nil, err
 	}
 
 	credIDHex := hex.EncodeToString(params.CredentialID)
