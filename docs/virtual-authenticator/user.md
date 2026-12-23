@@ -83,7 +83,7 @@ path=... remedy="run 'xkey barrier init' to encrypt the passkey store"
 
 `--storage memory` never touches disk, so it never carries this warning.
 `xkey fido2 status` also reports which store is live and whether it is
-encrypted — see [`cli.md`](cli.md#xkey-fido2-start--status).
+encrypted — see [`cli.md`](cli.md#xkey-fido2-status).
 
 ## Choosing where the keys live
 
