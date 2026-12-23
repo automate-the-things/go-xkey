@@ -207,9 +207,7 @@ index's own row: the documentation describes what `main` does today.
 | [configuration/](configuration/) | The CLI's and the desktop app's config files, enterprise mode and enterprise setup, the xkmsd connection, [backup and restore](configuration/backup.md) |
 | [testing/](testing/) | The coverage gate ([coverage.md](testing/coverage.md)) and the suites that need a phone ([phone-e2e.md](testing/phone-e2e.md)) or a live xkmsd ([xkmsd-suites.md](testing/xkmsd-suites.md)) |
 | [roadmap/](roadmap/) | Designs for the future SPEC features |
-| [reference/](reference/) | The standards the code implements |
-| [release.md](release.md) | The `-alpha` release on every green push to `main`, the release App, the binaries |
-
+\1\2
 ## Tools
 
 | Tool | Purpose |
