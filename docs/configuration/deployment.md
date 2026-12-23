@@ -78,6 +78,13 @@ The CLI does not read the file the desktop app reads
 | CLI | `--config <file>`; `$XKEY_HOME/config.yaml` or `~/.xkey/config.yaml`; `/etc/xkey/xkey.yaml`; built-in defaults |
 | Desktop app | `~/.config/xkey/xkey.yaml`; `/etc/xkey/xkey.yaml`; built-in defaults |
 
+One exception: `xkey fido2` and `xkey extension serve` read their `fido2.*`
+keys in the desktop app's order, from `~/.config/xkey/xkey.yaml` of the user
+who runs them, else `/etc/xkey/xkey.yaml`, and from the `XKEY_FIDO2_*`
+variables (`cmd/xkey/cmd/fido2.go:579`, `extension_serve.go:600`). A `fido2:`
+section in the `--config` file or the home's `config.yaml` has no effect on
+them.
+
 The service names its file with `--config /etc/xkms/xkey.yaml`. With
 `--config`, the file must exist: a missing file is an error before the
 command runs (`LoadFromPath`). `xkey config init` writes a file of defaults
@@ -127,7 +134,11 @@ ExecStart=/usr/bin/xkey --config /etc/xkms/xkey.yaml fido2 --storage file --noti
 ```
 
 The empty `ExecStart=` clears the shipped command before the new one is set.
-Each line was checked against the code:
+A `fido2:` section in `/etc/xkms/xkey.yaml` has no effect on this command,
+although it passes `--config`: set the FIDO2 daemon with its flags, as here,
+with `Environment=XKEY_FIDO2_...` lines in the drop-in, or with a `fido2:`
+section in `/etc/xkey/xkey.yaml`, which applies when the service user has no
+`~/.config/xkey/xkey.yaml`. Each line was checked against the code:
 
 | Line | Code |
 |---|---|

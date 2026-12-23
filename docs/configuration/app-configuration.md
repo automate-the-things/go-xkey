@@ -14,6 +14,13 @@ The CLI and the desktop app read different files:
 | CLI | `--config <file>`; `$XKEY_HOME/config.yaml` or `~/.xkey/config.yaml`; `/etc/xkey/xkey.yaml`; built-in defaults |
 | Desktop app | `~/.config/xkey/xkey.yaml`; `/etc/xkey/xkey.yaml`; built-in defaults |
 
+One exception: `xkey fido2` and `xkey extension serve` read their `fido2.*`
+keys with `Load()`, the desktop app's order (`cmd/xkey/cmd/fido2.go:579`,
+`extension_serve.go:600`). They take `fido2.*` from
+`~/.config/xkey/xkey.yaml`, else `/etc/xkey/xkey.yaml`, and from the
+`XKEY_FIDO2_*` variables; a `fido2:` section in the `--config` file or in the
+home's `config.yaml` has no effect on them.
+
 The CLI loads its file with `LoadFromHome` (`pkg/config/load.go`), the desktop
 app with `Load()`. If no file exists, the built-in defaults are loaded and the
 `XKEY_` environment overrides are still applied and validated on top of them,
@@ -22,11 +29,15 @@ active configuration is defaults plus environment, never a file-less
 `DefaultConfig()` that ignores the environment. A `--config` file that does not
 exist is an error before the command runs.
 
-`xkey config init` writes a default file, `xkey config show` prints the
-loaded configuration, and `xkey config path` lists the paths. All three use
-the desktop app's path, `~/.config/xkey/xkey.yaml`, as does `xkey barrier
-init` when it saves cloud KMS or PKCS#11 settings. To create a file the CLI
-reads:
+`xkey config init` writes a default file to the `--config` path or, without
+it, to the desktop app's path, `~/.config/xkey/xkey.yaml`, as does `xkey
+barrier init` when it saves cloud KMS or PKCS#11 settings. `xkey config show`
+prints the values the CLI loaded, in the CLI's order above; only its header
+names a path, the `--config` file or else `~/.config/xkey/xkey.yaml`, which
+need not be the file the values came from (`cmd/xkey/cmd/config.go`,
+`runConfigShow`). `xkey config path` lists `~/.config/xkey/xkey.yaml` and
+`/etc/xkey/xkey.yaml`, and the `--config` file when one is given. To create a
+file the CLI reads:
 
 ```bash
 xkey config init
@@ -73,15 +84,18 @@ empty variable is the same as an absent one. Lists split on commas.
 
 ```bash
 XKEY_LOG_LEVEL=debug
-XKEY_BACKEND_DEFAULT=tpm2
-XKEY_BACKEND_TPM2_DEVICE=/dev/tpmrm0
-XKEY_GUI_THEME=dark
-XKEY_GUI_SERVER_ADDRESS=xkmsd.example.com:8443
+XKEY_PIV_BACKEND=tpm2
 XKEY_TPM_DEVICE=/dev/tpmrm0
-XKEY_FIDO2_ALWAYS_UV=true
-XKEY_TRUST_ROOTS=/etc/xkey/root-a.pem,/etc/xkey/root-b.pem
-XKEY_POLICY_ALLOWED_BACKENDS=software,tpm2
+XKEY_DEVICE_SCAN_TIMEOUT=60s
+XKEY_FIDO2_STORAGE=file
+XKEY_TPM_PLATFORM_PCRS=0,2,4,7
 ```
+
+A variable has an effect only when some code reads its key: the variable for
+a key that the sections below name as read by no code (such as
+`XKEY_BACKEND_DEFAULT`, `XKEY_GUI_THEME` or `XKEY_TRUST_ROOTS`) is loaded and
+validated, and changes nothing. No code reads `policy.allowed_backends`
+either, so `XKEY_POLICY_ALLOWED_BACKENDS` is only validated.
 
 A value from the environment is validated exactly like one from the file.
 
@@ -126,6 +140,9 @@ backend:
     hash: ""
 ```
 
+Loaded and validated, but no code reads it: `backend.default` and `backend.tpm2.*`.
+The CLI's `--backend` flag is a separate setting, not this key.
+
 ### backends
 
 ```yaml
@@ -155,7 +172,12 @@ fido2:
 ```
 
 `attestation` is the only FIDO2 key with a built-in default
-(`config.go:446`).
+(`config.go:446`). `xkey fido2` reads `storage`, `storage_path`,
+`device_name` and `attestation`, and `xkey extension serve` reads
+`attestation`, from the desktop app's file (see [File Locations](#file-locations)).
+
+Loaded and validated, but no code reads it: `rpid_hash`, `always_uv`, `resident_key`,
+`conformance_mode` and `extensions`.
 
 ### piv
 
@@ -179,6 +201,8 @@ oath:
   digits: 0                 # OTP digit count (6 or 8)
   period: 0                 # TOTP period in seconds
 ```
+
+Loaded and validated, but no code reads it: every `oath.*` key.
 
 ### phone
 
@@ -210,6 +234,10 @@ reach the published list; otherwise the list is fetched from
 URL or a stale list refuses the chain, and there is no setting that skips the
 check. `attestation_status_url` must be an absolute `http` or `https` URL.
 
+Loaded and validated, but no code reads it: `phone.backend`, `phone.server_address`,
+`phone.server_protocol`, `phone.server_tls_enabled`, `phone.device_filter` and
+`phone.attestation_policy`.
+
 `tcp_transport_enabled` (env `XKEY_PHONE_TCP_TRANSPORT_ENABLED`) turns on the
 TCP pairing transport. While it is false, `xkey device relay` and
 `cmd/e2eprobe` refuse before binding or dialling unless `--enable-tcp` is
@@ -230,6 +258,12 @@ xkmsd:
   tls_key_file: ""
   server_name: ""           # Names the server on a transport without TLS (Unix socket)
 ```
+
+Loaded and validated, but no code reads it: `xkmsd.protocol`, `xkmsd.tls_enabled`,
+`xkmsd.tls_skip_verify`, `xkmsd.tls_cert_file` and `xkmsd.tls_key_file`. The
+phone bridge looks up `xkmsd.protocol`, `xkmsd.tls_cert_file` and
+`xkmsd.tls_key_file` in the CLI's global viper (`cmd/xkey/cmd/dial_xkmsd.go:88`),
+which a config file does not fill.
 
 ### oidc
 
@@ -276,6 +310,8 @@ sealing PCR set, which the go-xkms SDK reads from the same key
 go-xkms default. `Validate()` refuses a resettable PCR (16 or 23), an index
 outside 0-23, a duplicate, and an explicit empty list.
 
+Loaded and validated, but no code reads it: `tpm.srk_handle` and `tpm.ek_handle`.
+
 ### password_protection
 
 ```yaml
@@ -284,6 +320,8 @@ password_protection:
   mode: ""
 ```
 
+Loaded and validated, but no code reads it: every `password_protection.*` key.
+
 ### trust
 
 ```yaml
@@ -291,6 +329,8 @@ trust:
   roots: []                 # Additional root certificate paths
   system_trust: false       # Include system trust store
 ```
+
+Loaded and validated, but no code reads it: `trust.roots` and `trust.system_trust`.
 
 ### attestation
 
@@ -301,11 +341,13 @@ attestation:
   ca_key: ""                # CA private key path
 ```
 
+Loaded and validated, but no code reads it: every `attestation.*` key.
+
 ### log
 
 ```yaml
 log:
-  level: "info"             # trace | debug | info | warn | error
+  level: "info"             # debug | info | warn | error
   file: ""                  # Log file path (empty = stderr)
 ```
 
@@ -339,7 +381,11 @@ gui:
     backend: ""
 ```
 
-### state
+Loaded and validated, but no code reads it: every `gui.*` key in this file, beyond the
+range checks under [Validation Rules](#validation-rules). The desktop app keeps
+its settings in `gui.json` in its config directory, `~/.config/xkey/` on Linux
+(`pkg/gui/config.go:283`).
+
 
 ```yaml
 state:
@@ -351,10 +397,17 @@ state:
   mode: ""                  # personal | enterprise
 ```
 
-`storage_engine` selects the go-qrdb storage engine backing **all** local
-persistence (barrier-sealed component stores, trust store, PIN, PIV, FIDO2,
-OATH, passwords). It is orthogonal to `storage_type`, which chooses plain-disk
-vs LUKS at-rest encryption for the data directory (`config.go:345-350`).
+`storage_engine` selects the go-qrdb storage engine of the desktop app's
+local stores (`pkg/gui/app.go:749`). The CLI reads it only for the TPM policy
+registry (`cmd/xkey/cmd/barrier_auto_unseal.go:50`) and the SSH store
+(`ssh.go:456`); it opens its other stores (barrier, FIDO2, auth, OIDC tokens)
+with the file engine whatever the key says (`barrier.go:240`, `fido2.go:1684`,
+`auth.go:1142`, `oidc_token_store.go:352`).
+
+Loaded and validated, but no code reads it: `state.storage_type` and `state.mode`.
+`state.setup_complete` and `state.barrier_initialized` are only written, by the
+desktop app's setup wizard (`pkg/gui/services/setup_wizard_service.go:1571`);
+no code reads them back.
 
 - `file` (default) — one flat file per key under the data directory
   (`<dir>/<key>`). It is the default on-disk layout, so using it needs **no
@@ -394,7 +447,8 @@ device:
 
 `Config.Validate()` (`config.go:530`) enforces:
 
-- `log.level` must be one of: trace, debug, info, warn, error
+- `log.level` must be one of: trace, debug, info, warn, error (`trace` logs
+  as `info`, `cmd/xkey/cmd/root.go:347`)
 - `gui.clipboard_timeout` must be >= 0
 - `gui.window_width` and `gui.window_height` must be > 0
 - `oidc.callback_port` must be 1-65535
