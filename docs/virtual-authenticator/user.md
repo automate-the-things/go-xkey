@@ -24,8 +24,9 @@ TPM, or on a paired phone.
   ```
 
   `xkey uhid setup` refuses to run without root. Log out and back in
-  afterwards so the new group applies. "Cannot create device" almost always
-  means this step is missing, not a broken build.
+  afterwards so the new group applies. `fido2: UHID open failed` or
+  `fido2: UHID create failed` almost always means this step is missing, not a
+  broken build.
 
 ## First run
 
@@ -34,30 +35,63 @@ xkey fido2
 ```
 
 That works, and it uses `--storage memory`, which means **your credentials
-disappear when you stop it**. Fine for a look; not what you want next. To
-keep them, in `~/.xkey/data/fido2` by default:
+disappear when you stop it**. Fine for a look; not what you want next.
+
+`--storage file` (in `~/.xkey/data/fido2` by default) keeps the PIN and the
+credential records, but the signing keys of the `software` backend are held
+in memory and are lost when the daemon stops: after a restart the site no
+longer finds a usable credential. To keep passkeys usable after a restart,
+run `xkey barrier init` once and then use the barrier store, which holds the
+records and the `software` backend's keys:
 
 ```
-xkey fido2 --storage file
+xkey barrier init
+xkey fido2 --storage barrier --barrier-password-stdin   # type the barrier password
 ```
+
+or use `--backend phone` with `--storage file` or `barrier`, whose keys stay on
+the paired phone.
+`--backend tpm2` does not keep its keys across a restart with any storage.
 
 ## The configuration to actually use
 
+Once, before the first start, initialize the barrier:
+
 ```
-read -rs -p 'PIN: ' PIN; echo
+xkey barrier init
+```
+
+Then:
+
+```
+read -rs -p 'Barrier password: ' XKEY_BARRIER_PASSWORD; echo; export XKEY_BARRIER_PASSWORD
+read -rs -p 'New FIDO2 PIN: ' PIN; echo
 echo "$PIN" | xkey fido2 \
-    --storage file --storage-path "${XDG_DATA_HOME:-$HOME/.local/share}/xkey" \
-    --backend tpm2 --attestation tpm \
+    --storage barrier --backend software --attestation packed \
     --pin --set-pin-stdin --require-touch \
     --notify dialog
 ```
 
-- **`--storage file`** — credentials survive restarts. `--storage barrier`
-  encrypts them.
-- **`--backend tpm2`** — the keys live in the machine's TPM rather than in a
-  file. `--backend phone` puts them in a paired phone's secure element.
-- **`--attestation tpm`** — the authenticator tells relying parties honestly
-  what it is. `none` says nothing.
+Use `--set-pin-stdin` on the first start only. Once the store holds a PIN, the
+daemon refuses it (`fido2: --set-pin-stdin refused: a PIN is already
+configured in this store`); drop the flag and the pipe afterwards.
+
+- **`--storage barrier`** — encrypts the credential records and, with the
+  `software` backend, also keeps the signing keys, so passkeys keep working
+  after a restart. It needs `xkey barrier init` first and the barrier password
+  from `--barrier-password-stdin`, `--barrier-password-file` or
+  `XKEY_BARRIER_PASSWORD`. `--storage file` keeps the records and the PIN
+  but not the `software` backend's keys.
+- **`--backend software`** — the keys live in xkey's own store.
+  `--backend phone` puts them in a paired phone's secure element; run
+  `xkey device pair` first. `--backend tpm2` creates the keys in the machine's
+  TPM; run `xkey tpm install` first, and if you enrolled a Platform SRK PIN
+  (`xkey tpm srk enroll`), pass it with `--pin-file` or `XKEY_PIN`, because
+  standard input already carries the CTAP2 PIN. The `tpm2` backend does not
+  keep its keys across a restart with any storage.
+- **`--attestation packed`** — the authenticator tells relying parties
+  what it is. `none` says nothing. `tpm` attests with the TPM and requires
+  `--backend tpm2`.
 - **`--pin` / `--require-touch`** — a PIN and a deliberate act, the way a real
   key works. Both are already the defaults.
 
@@ -140,8 +174,8 @@ xkey at all can use Chrome's virtual authenticator on its own instead — see
 
 | What you see | What it means | What to do |
 |---|---|---|
-| "cannot create device" | no permission for `/dev/uhid` | `sudo xkey uhid setup`, then log out and back in |
-| credentials gone after a restart | `--storage memory`, the default | use `--storage file` or `barrier` |
+| `fido2: UHID open failed` or `fido2: UHID create failed` | no permission for `/dev/uhid` | `sudo xkey uhid setup`, then log out and back in |
+| credentials gone after a restart | `--storage memory`, the default; or `--storage file` with the `software` backend, or `--backend tpm2` with any storage, which keep the records but lose the signing keys | use `--storage barrier --backend software`, or `--backend phone` with `file` or `barrier` storage |
 | the browser hangs at "touch your key" | you were never prompted | `--notify none` with `--require-touch` — set `--notify dialog` |
 | the site does not offer the key | the daemon is not running, or the device was not created | `xkey fido2 status` |
 | "no credentials" on a site you registered with | credentials are per relying party, and were lost or are in another store | check `--storage` and `--storage-path` |
