@@ -2,9 +2,9 @@
 
 > **Status: NORMATIVE** · Feature: `gui` · Module: `go-xkey` · Last verified: 2026-12-23
 
-This file replaces the pre-convention `gui/architecture.md`. The folder also
-holds [design-system.md](design-system.md), which predates the five-file
-convention and is superseded where it disagrees with the five files.
+This file replaces the pre-convention `gui/architecture.md`. The visual
+design system (tokens, typography, components) is in
+[engineering.md](engineering.md#design-system).
 
 ## What it is
 

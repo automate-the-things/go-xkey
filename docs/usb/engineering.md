@@ -1,6 +1,6 @@
 # USB — Engineering
 
-> **Status: NORMATIVE** · Feature: `usb` · Module: `go-xkey` · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `usb` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## Exported surface — virtual CCID device
 
@@ -8,19 +8,22 @@
 
 | Symbol | Kind | Notes |
 |---|---|---|
-| `ccid.APDUHandler` | interface | `HandleAPDU([]byte) []byte`, `GetATR() []byte` |
+| `ccid.APDUHandler` | interface | `HandleAPDU(*CommandAPDU) *ResponseAPDU`, `GetATR() []byte` |
 | `ccid.CCIDDevice` | type | the event loop / CCID message framing |
 | `ccid.NewCCIDDevice(handler, transport gadget.Transport, logger)` | func | — |
 | `(*CCIDDevice).Start(ctx)` / `Stop()` / `IsRunning()` | methods | `Start` runs the event loop until `ctx` is cancelled or `Stop` is called |
-| `ccid.PKCS11Transport` | interface | `GenerateKey`/`Sign`/`Verify`/`Encrypt`/`Decrypt`, all `(ctx, *transport.XRequest) (*transport.XResponse, error)` — the subset of `sdk/go/transport` the bridge needs |
+| `ccid.PKCS11Transport` | interface | `GenerateKey`/`Sign`/`Verify`/`Encrypt`/`Decrypt`, each `(ctx, *transport.<Op>Request) (*transport.<Op>Response, error)` (for example `Sign(ctx, *transport.SignRequest) (*transport.SignResponse, error)`) — the subset of `sdk/go/transport` the bridge needs |
 | `ccid.PKCS11Bridge` | type | implements `APDUHandler` |
 | `ccid.NewPKCS11Bridge(t PKCS11Transport, logger)` | func | — |
+| `(*PKCS11Bridge).SetDefaultBackend(backend)` / `SessionCount()` / `CloseAllSessions()` | methods | backend selection and card-session bookkeeping |
+| `ccid.SessionState` | type | per-session login and applet state |
+| `ccid.CommandAPDU` / `ccid.ResponseAPDU` | type | ISO 7816 command and response (`apdu.go`) |
 | `ccid.AppletID` | type | `AppletNone`, `AppletPIV`, `AppletOpenPGP` |
 | `ccid.VendorIDCCID`, `ProductIDCCID`, `CCIDDeviceName`, `CCIDDeviceSerial`, `CCIDMaxIFSD` | const | `0xF1D0`, `0x0004`, `"xKey CCID Smartcard Reader"`, `"XKEYCCID001"`, `254` (`descriptor.go`) |
 | `ccid.AIDPIV`, `ccid.AIDOpenPGP` | var | applet AID byte slices |
 
 Supported APDU instructions (`bridge.go:164-169`, dispatched by a
-`map[byte]handlerFunc`, matching this project's map-dispatch convention):
+`map[byte]apduHandlerFunc` built by `apduHandlers()`, matching this project's map-dispatch convention):
 `INS_SELECT` (`0xA4`), `INS_VERIFY` (`0x20`), `INS_PSO` (`0x2A`),
 `INS_READ_BINARY` (`0xB0`), `INS_GENERATE_ASYMMETRIC` (`0x47`),
 `INS_GET_DATA` (`0xCA`). PSO sub-operations dispatch further on P1/P2 for
@@ -31,15 +34,17 @@ surrounding).
 
 | Symbol | Kind | Notes |
 |---|---|---|
-| `gadget.Transport` | interface | `Read(ctx) ([]byte, error)`, `Write(data) error`, `Close() error` (`transport.go:18-33`) — deliberately small "to accommodate future transports such as NFC" |
-| `gadget.TransportType` | type | `TransportUHID`, and the ConfigFS/FunctionFS equivalent |
-| `gadget.UHIDTransport` / `NewUHIDTransport(dev *uhid.Device, logger)` | type/func | wraps `go-xkms/pkg/fido2/uhid` |
-| `gadget.FunctionFSTransport` / `NewFunctionFSTransport(mountDir, fs, logger)` | type/func | ConfigFS/FunctionFS gadget I/O |
+| `gadget.Transport` | interface | `Read(ctx) ([]byte, error)`, `Write(data) error`, `Close() error` (`transport.go:21-33`) — deliberately small "to accommodate future transports such as NFC" |
+| `gadget.TransportType` | type | `TransportUHID` (`"uhid"`), `TransportGadget` (`"gadget"`) |
+| `gadget.UHIDTransport` / `NewUHIDTransport(dev *uhid.Device, logger)` | type/func | wraps `go-xkms/pkg/fido2/uhid`; `Device()` returns the wrapped device |
+| `gadget.FunctionFSTransport` / `NewFunctionFSTransport(mountDir, fs, logger)` | type/func | ConfigFS/FunctionFS gadget I/O; `Initialize(ctx)` writes the descriptors, `MountDir()` |
+| `gadget.HIDGadgetTransport` / `NewHIDGadgetTransport(devPath, logger)` | type/func | the HID function's `/dev/hidgN` I/O; `DevicePath()` |
 | `gadget.ConfigFS` / `NewConfigFS(config, fs, logger)` | type/func | `Create`, `Bind`, `Unbind`, `Destroy`, `GadgetDir`, `IsBound` — manages the kernel gadget's ConfigFS tree |
-| `gadget.GadgetConfig` / `DefaultGadgetConfig()` | type/func | vendor/product IDs, functions to enable |
+| `gadget.GadgetConfig` / `DefaultGadgetConfig()` | type/func | vendor/product IDs, functions to enable (`FunctionConfig`, `FunctionType`) |
 | `gadget.Gadget` / `gadget.New(config, logger, opts...)` | type/func | top-level orchestrator; `Start`, `Stop`, `CCIDTransport()`, `HIDTransport()`, `IsBound()` |
 | `gadget.WithFileSystem(fs)`, `gadget.WithHIDDevicePath(path)` | `Option` funcs | functional options on `New` |
 | `gadget.BuildCCIDDescriptors()`, `BuildFunctionFSStrings()` | func | USB descriptor bytes for the CCID class and FunctionFS |
+| `gadget.FileSystem` / `OSFileSystem` | interface/type | the file and mount calls the gadget code makes, faked in tests |
 
 ## Errors — CCID (`pkg/ccid/errors.go`)
 
@@ -52,7 +57,7 @@ surrounding).
 | `ccid.ErrCCIDMessageTooShort` / `ErrCCIDUnsupportedMessage` | CCID framing |
 | `ccid.ErrLoginFailed` / `ErrSignFailed` / `ErrVerifyFailed` / `ErrEncryptFailed` / `ErrDecryptFailed` / `ErrKeyGenerationFailed` / `ErrCertificateReadFailed` | PKCS#11 operation failures surfaced back through the bridge |
 
-`gadget` has its own error types (`GadgetError`, `DetailError`,
+`gadget` has its own error types (`GadgetError` with `NewGadgetError`, `DetailError`,
 `SentinelCauseError`, `WrappedError`, `pkg/gadget/errors.go`) used to
 wrap ConfigFS/FunctionFS filesystem failures with the operation and cause.
 
@@ -72,6 +77,7 @@ wrap ConfigFS/FunctionFS filesystem failures with the operation and cause.
 | `usb.ParseSize(s) (int64, error)` / `usb.FormatSize(bytes) string` | func | units `K`/`M`/`G`/`T`, case-insensitive |
 | `usb.GenerateLauncher() string` / `usb.GenerateReadme() string` | func | text written onto the FAT32 partition |
 | `usb.MinImageSize`, `usb.FAT32PartitionSize` | const | `1 GB`, `512 MB` |
+| `usb.KB`, `MB`, `GB`, `TB` | const | binary units (1024) used by `ParseSize` and `FormatSize` |
 
 `ImageConfig.Passphrase` is `*secure.Secret`
 (`github.com/jeremyhahn/go-xkms/sdk/go/secure`) — held in protected memory,
@@ -91,12 +97,19 @@ the caller's `context.Context` first and opens the passphrase under it.
 | `usb.ErrLoopSetupFailed` | loop device setup for a file-backed image |
 | `usb.ErrDeviceBusy` | device already in use |
 
+The sentinels are wrapped in `usb.USBError` (operation, path, cause),
+`usb.DetailError` (cause plus detail text) and `usb.SentinelCauseError`
+(a sentinel and its cause, both matchable with `errors.Is`); a failed
+external command is a `usb.CommandError` (`hooks.go`).
+
 ## Configuration
 
-No dedicated config file schema for either sub-feature. The CCID device's
-backend and transport are pure CLI flags (`cli.md`); the disk-image tools
-take all parameters as CLI flags or `ImageConfig` fields — there is no
-persisted "USB settings" section in `xkey`'s config.
+The CCID device's three `xkey usb device start` flags are bound to the
+config keys `usb.device.backend`, `usb.device.transport` and
+`usb.device.udc` (`cmd/xkey/cmd/usb_device.go`), so a config file or
+environment can set them; whether the keys come from local app access is
+set separately (`cli.md`). The disk-image tools take all parameters as CLI
+flags or `ImageConfig` fields, with no config keys.
 
 ## Tests
 
@@ -110,9 +123,11 @@ persisted "USB settings" section in `xkey`'s config.
 | `pkg/usb` | `device_test.go`, `size_test.go`, `launcher_test.go`, `hooks_test.go`, `errors_test.go` | block-device detection/validation, size parsing/formatting, launcher/README generation, command-hook error wrapping |
 | `test/integration/gadget` | `gadget_integration_test.go` | real ConfigFS/FunctionFS gadget bring-up in a privileged container |
 
-`make test-ccid` runs the CCID package unit tests; `make
-integration-test-gadget` runs the privileged-Docker gadget integration
-suite (`xkey/Makefile:430-431, 609-611`).
+`make test-ccid` and `make test-gadget` run the `pkg/ccid` and
+`pkg/gadget` unit tests; `make integration-test-gadget` runs the
+privileged-Docker gadget integration suite (all three in the `Makefile`).
+There is no `pkg/usb` target of its own: its tests run with the ordinary
+unit-test targets.
 
 ## Non-goals
 
@@ -120,4 +135,4 @@ suite (`xkey/Makefile:430-431, 609-611`).
 - No support for USB gadget mode on non-Linux hosts (ConfigFS/FunctionFS
   are Linux kernel interfaces).
 - The FAT32 boot partition is deliberately unencrypted — only the LUKS2
-  data partition protects data at rest (`xkey/docs/luks/`).
+  data partition protects data at rest ([`docs/luks/`](../luks/)).

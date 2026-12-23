@@ -2,6 +2,16 @@
 
 > **Status: NORMATIVE** · Feature: `fido2` · Module: `go-xkey` · Last verified: 2026-12-23
 
+## Overview
+
+`xkey fido2` runs a FIDO2/WebAuthn authenticator that appears to the browser
+as a USB HID security key through Linux UHID. Keys are held by the software
+backend, a TPM 2.0, or a paired phone. `getInfo` advertises
+`pinUvAuthProtocols: [2, 1]`, and the client picks the protocol per request
+(see [engineering.md](engineering.md#pin-protocol-v1-and-v2)). The CTAP2
+engine and its storage are the
+[virtual-authenticator](../virtual-authenticator/architecture.md) feature.
+
 ## Boundary with `virtual-authenticator`
 
 This folder and [`../virtual-authenticator/`](../virtual-authenticator/architecture.md)

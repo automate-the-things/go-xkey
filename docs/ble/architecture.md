@@ -30,6 +30,40 @@ There is no `pkg/ble` package. BLE support lives in two places:
   type (`pkg/pairing/noise_key_seal.go`). None of these files carry a
   build tag; they compile into every xkey binary.
 
+## Overview
+
+Use an Android phone as a FIDO2 key backend over Bluetooth Low Energy: xkey
+uses the phone as a remote signing device. Key storage, biometric prompts
+and the GATT server live in the separate **xkey-android** app; this
+repository holds the desktop side (`pkg/phone`) and the wire contract the
+app must match ([below](#the-android-app-is-out-of-scope-for-this-repository)).
+
+```
+┌─────────────────┐      USB HID       ┌─────────────────┐
+│     Browser     │◄──────────────────►│    xkey         │
+│   (WebAuthn)    │                    │   (Desktop)     │
+└─────────────────┘                    │   BLE Central   │
+                                       └────────┬────────┘
+                                                │
+                                           BLE GATT
+                                       (Noise XX session)
+                                                │
+                                       ┌────────▼────────┐
+                                       │ Android Phone   │
+                                       │ BLE Peripheral  │
+                                       │  (GATT Server)  │
+                                       └─────────────────┘
+```
+
+- **Application-layer encryption**: every exchange runs inside a Noise XX
+  session; the desktop does not perform OS-level BLE pairing or require an
+  encrypted link ([Security model](#security-model--what-the-code-actually-establishes)).
+- **No network required**: direct BLE connection, works offline.
+- **Linux (BlueZ)**: the central's recovery paths shell out to
+  `bluetoothctl` (`trustBlueZDevice`, `removeBlueZDevice` and their siblings
+  in `pkg/phone/ble_transport.go`), so macOS and Windows support is
+  unconfirmed.
+
 ## Two roles, one GATT service
 
 **Central** (`BLETransport`, `pkg/phone/ble_transport.go`): the
@@ -98,6 +132,14 @@ apply is opportunistic, not something this code configures, checks, or
 depends on. Document threats against that model, not against a two-layer
 one.
 
+| Threat | Mitigation |
+|--------|------------|
+| BLE eavesdropping | Noise XX session encryption |
+| BLE MITM | Noise XX against the phone's pinned static key (`ExpectedRemoteStatic`, required unless `TrustNewDevices`, `pkg/phone/phone.go:400`) |
+| Compromised BLE stack | Noise layer still protects |
+| Stolen laptop | No keys stored, just pairing info |
+| Replay attacks | Noise transport nonces |
+
 ## BlueZ integration quirks
 
 `ble_transport.go` carries real operational complexity for BlueZ's D-Bus
@@ -138,6 +180,16 @@ implementation. What is verifiable and documented here is the wire shape
 (GATT UUIDs, fragment header, JSON-RPC methods) that any phone-side
 implementation must match; a change to any of it is a coordinated,
 wire-compatible change on both sides.
+
+The app is a BLE peripheral (GATT server) that the desktop central finds by
+the xkey service UUID (`XKeyServiceUUID`, `pkg/phone/ble_transport.go:34`).
+The wire contract it must match — GATT UUIDs, fragment header, Noise XX
+session, JSON-RPC methods — is specified in
+[api.md](api.md#phone-wire-protocol) and [engineering.md](engineering.md).
+The app's Gradle build, signing, source layout, permissions, key storage
+and UI are documented in its own repository. When paired, the desktop
+prints a verification code derived from the Noise handshake; the app does
+not yet display a matching code.
 
 ## Where BLE sits in the build
 

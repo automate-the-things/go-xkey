@@ -456,7 +456,7 @@ type PIVKeyBackend interface {
 
 ### Phase 6: Virtual CCID Device (`pkg/ccid/`) — Done (different layout)
 
-xkey presents a USB smart card reader to the host OS. The CCID message layer is `pkg/ccid/ccid.go` (`PC_to_RDR_XfrBlock` → `handleXfrBlock` → `RDR_to_PC_DataBlock`, `ccid.go:317`, `:391`); descriptors are in `descriptor.go`; APDUs go to the `PKCS11Bridge` of Phase 5. The USB transports (UHID or USB gadget) live in `go-xkms/pkg/fido2/uhid/` and `pkg/gadget/`; see [usb/ccid.md](../usb/ccid.md). There are no `uhid.go` or `transport.go` files in `pkg/ccid/`.
+xkey presents a USB smart card reader to the host OS. The CCID message layer is `pkg/ccid/ccid.go` (`PC_to_RDR_XfrBlock` → `handleXfrBlock` → `RDR_to_PC_DataBlock`, `ccid.go:317`, `:391`); descriptors are in `descriptor.go`; APDUs go to the `PKCS11Bridge` of Phase 5. The USB transports (UHID or USB gadget) live in `go-xkms/pkg/fido2/uhid/` and `pkg/gadget/`; see [usb/architecture.md](../usb/architecture.md#1-virtual-ccid-device). There are no `uhid.go` or `transport.go` files in `pkg/ccid/`.
 
 ### Phase 7: Derived Credentials + Phone Provisioning — Open
 
