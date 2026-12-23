@@ -30,6 +30,8 @@
 #   `variants` is `standard,fips`, the variants that embed the GUI, for a
 #   package the production bundle holds (a `## name - version (licence)`
 #   heading of FRONTEND_NOTICES, the notices `make frontend-build` writes),
+#   or a top-level package a stylesheet of CSS_SOURCES (default frontend/src)
+#   imports by bare name, which PostCSS inlines and the notices may omit,
 #   otherwise `not-shipped`. `npm-dev` is npm's `dev` mark, kept apart: a
 #   dev package can still be bundled (svelte is). Go modules read `-` there.
 #
@@ -55,6 +57,7 @@ FRONTEND_NOTICES=${FRONTEND_NOTICES:-$ROOT/frontend/dist/THIRD-PARTY-NOTICES.md}
 VITE_CONFIG=${VITE_CONFIG:-$ROOT/frontend/vite.config.ts}
 VENDORED_SDK=${VENDORED_SDK:-}
 TRIVY_VERSION_FILE=${TRIVY_VERSION_FILE:-$ROOT/.trivy-version}
+CSS_SOURCES=${CSS_SOURCES:-$ROOT/frontend/src}
 ARCHES=${LICENCE_ARCHES:-amd64 arm64}
 VARIANTS="standard fips cli cli-fips"
 
@@ -238,6 +241,29 @@ while IFS= read -r line || [ -n "$line" ]; do
 done <"$FRONTEND_NOTICES"
 [ "${#BUNDLED[@]}" -gt 0 ] || die "$FRONTEND_NOTICES names no bundled package"
 
+# The packages the production stylesheet holds: PostCSS inlines a bare
+# package @import or @plugin of CSS_SOURCES' stylesheets (app.css's
+# `@import "tailwindcss"`), and the notices may omit it, as they omit
+# tailwindcss. Such a package ships at the version the frontend resolves,
+# its top-level node_modules copy.
+[ -d "$CSS_SOURCES" ] || die "the stylesheet directory $CSS_SOURCES does not exist"
+declare -A CSS_INPUT=()
+css_re="^[[:space:]]*@(import|plugin)[[:space:]]+[\"']([^\"']+)[\"']"
+find "$CSS_SOURCES" -name node_modules -prune -o -type f -name '*.css' -print >"$WORK/css" ||
+	die "cannot list the stylesheets of $CSS_SOURCES"
+while IFS= read -r file; do
+	while IFS= read -r line || [ -n "$line" ]; do
+		[[ $line =~ $css_re ]] || continue
+		spec=${BASH_REMATCH[2]}
+		case "$spec" in .* | /* | *:*) continue ;; esac
+		case "$spec" in
+		@*/*) rest=${spec#*/} && spec="${spec%%/*}/${rest%%/*}" ;;
+		*) spec=${spec%%/*} ;;
+		esac
+		CSS_INPUT[$spec]=1
+	done <"$file" || die "cannot read $file"
+done <"$WORK/css"
+
 # headerlicence FILE prints the licence the leading // comment of FILE
 # states: its SPDX-License-Identifier, else the licences it names (go-xkms's
 # header names AGPL-3.0 and a commercial licence), joined by OR when it says
@@ -340,11 +366,14 @@ sdk_row=
 			  elif type == "object" then (.type // "")
 			  elif type == "array" then (map(if type == "string" then . else (.type // "") end) | join(","))
 			  else "" end),
-		   (if .value.dev == true then "dev" else "-" end)]
+		   (if .value.dev == true then "dev" else "-" end), .key]
 		| join("\u001f")' "$PACKAGE_LOCK" >"$WORK/npm" || die "cannot read $PACKAGE_LOCK"
-	while IFS=$US read -r name ver lic dev; do
+	while IFS=$US read -r name ver lic dev key; do
 		used=not-shipped
 		[ -z "${BUNDLED["$name"$'\t'"$ver"]:-}" ] || used=standard,fips
+		if [ -n "${CSS_INPUT[$name]:-}" ] && [ "$key" = "node_modules/$name" ]; then
+			used=standard,fips
+		fi
 		printf 'npm\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$ver" "${lic:--}" "$used" "$dev" "$(status "$lic")"
 	done <"$WORK/npm"
 	[ -z "$sdk_row" ] || printf '%s\n' "$sdk_row"
@@ -362,6 +391,18 @@ for key in "${!BUNDLED[@]}"; do
 done
 if [ "${#missing[@]}" -gt 0 ]; then
 	die "$FRONTEND_NOTICES names bundled packages $PACKAGE_LOCK does not hold: $(printf '%s\n' "${missing[@]}" | LC_ALL=C sort | paste -sd, -)"
+fi
+# And every package a stylesheet imports, at the frontend's top level.
+declare -A NPM_TOP=()
+while IFS=$US read -r _ _ _ _ key; do
+	NPM_TOP[$key]=1
+done <"$WORK/npm"
+missing=()
+for name in "${!CSS_INPUT[@]}"; do
+	[ -n "${NPM_TOP["node_modules/$name"]:-}" ] || missing+=("$name")
+done
+if [ "${#missing[@]}" -gt 0 ]; then
+	die "$CSS_SOURCES imports packages $PACKAGE_LOCK does not hold at the top level: $(printf '%s\n' "${missing[@]}" | LC_ALL=C sort | paste -sd, -)"
 fi
 
 cat "$WORK/out"

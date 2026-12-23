@@ -123,9 +123,25 @@ cat >"$WORK/package-lock.json" <<'EOF'
  "node_modules/bundleddev": {"version": "5.0.0", "license": "MIT", "dev": true},
  "node_modules/unbundled": {"version": "6.0.0", "license": "MIT"},
  "node_modules/otherversion": {"version": "7.0.0", "license": "MIT"},
- "node_modules/shipped/node_modules/otherversion": {"version": "7.0.1", "license": "MIT"}
+ "node_modules/shipped/node_modules/otherversion": {"version": "7.0.1", "license": "MIT"},
+ "node_modules/cssonly": {"version": "8.0.0", "license": "MIT", "dev": true},
+ "node_modules/shipped/node_modules/cssonly": {"version": "8.1.0", "license": "MIT", "dev": true},
+ "node_modules/@scope/cssplugin": {"version": "9.0.0", "license": "MIT", "dev": true},
+ "node_modules/cssprocessor": {"version": "10.0.0", "license": "MIT", "dev": true}
 }}
 EOF
+# The frontend's stylesheets: PostCSS writes a bare package @import or
+# @plugin into the production stylesheet, and the notices may not name it.
+mkdir -p "$WORK/css/views"
+cat >"$WORK/css/app.css" <<'EOF'
+@import url('https://fonts.example.com/css2?family=Inter');
+@import "cssonly";
+@import './views/local.css';
+.a { color: red; }
+EOF
+printf '@plugin "@scope/cssplugin/typography";\n@import "./other.css";\n' >"$WORK/css/views/local.css"
+mkdir -p "$WORK/css-unlocked"
+printf '@import "notlocked";\n' >"$WORK/css-unlocked/app.css"
 # The production build's notices (vite build.license): one `## name -
 # version (licence)` heading per bundled package, then other sections.
 cat >"$WORK/notices.md" <<'EOF'
@@ -197,7 +213,7 @@ printf "      '@go-xkms/sdk/ssh-console': path.resolve('./src/gone/ssh-console.t
 run() {
 	env PATH="$WORK/bin:$PATH" GO="$WORK/bin/go" TRIVY="$WORK/bin/trivy" \
 		XKEY_RELEASE_TAGS=tpm2,pkcs11 LICENCE_ALLOWLIST="$WORK/allowlist" \
-		PACKAGE_LOCK="$WORK/package-lock.json" FAKE_MODCACHE="$WORK/modcache" \
+		PACKAGE_LOCK="$WORK/package-lock.json" CSS_SOURCES="$WORK/css" FAKE_MODCACHE="$WORK/modcache" \
 		FAKE_GOPATH="$WORK/gopath" FAKE_TRIVY_PIN="$PIN" FRONTEND_NOTICES="$WORK/notices.md" VENDORED_SDK="$WORK/sdk" \
 		FAKE_GO_LIST="$WORK/golist" FAKE_GO_LIST_GUI="$WORK/golist-gui" FAKE_GO_MODS="$WORK/gomods" \
 		FAKE_TRIVY_JSON="$WORK/trivy.json" "$@" "$SCRIPT" >"$WORK/out" 2>"$WORK/err"
@@ -234,6 +250,10 @@ eq "a bundled name at another version does not ship this one" "7.0.0${T}MIT${T}n
 eq "the bundled version of that name ships" "7.0.1${T}MIT${T}standard,fips${T}-${T}allowed" "$(line npm otherversion | tail -n 1)"
 eq "the vendored go-xkms SDK has a row with its release, its header's licence and the GUI variants" \
 	"v1.2.3-alpha${T}AGPL-3.0-only OR LicenseRef-go-xkms-Commercial${T}standard,fips${T}-${T}off-list" "$(line vendored @go-xkms/sdk)"
+eq "a package a stylesheet imports ships, though the notices omit it" "8.0.0${T}MIT${T}standard,fips${T}dev${T}allowed" "$(line npm cssonly | head -n 1)"
+eq "a nested copy of that package does not" "8.1.0${T}MIT${T}not-shipped${T}dev${T}allowed" "$(line npm cssonly | tail -n 1)"
+eq "a scoped package a stylesheet names as a plugin ships" "9.0.0${T}MIT${T}standard,fips${T}dev${T}allowed" "$(line npm @scope/cssplugin)"
+eq "a CSS tool no stylesheet imports does not ship" "10.0.0${T}MIT${T}not-shipped${T}dev${T}allowed" "$(line npm cssprocessor)"
 eq "dev npm package, off-list" "2.0.0${T}0BSD${T}not-shipped${T}dev${T}off-list" "$(line npm devtool)"
 eq "nested npm package, allowed SPDX expression" "3.0.0${T}(MIT OR Apache-2.0)${T}not-shipped${T}dev${T}allowed" "$(line npm either)"
 eq "npm package with no licence is unknown" "4.0.0${T}-${T}not-shipped${T}dev${T}unknown" "$(line npm nolicence)"
@@ -277,6 +297,10 @@ run FRONTEND_NOTICES="$WORK/notices-none.md"
 fails "notices that name no bundled package fail"
 run FRONTEND_NOTICES="$WORK/notices-unlocked.md"
 fails "a bundled package version with no lockfile row fails"
+run CSS_SOURCES="$WORK/css-unlocked"
+fails "a package a stylesheet imports with no lockfile row fails"
+run CSS_SOURCES="$WORK/no-such-css"
+fails "a missing stylesheet directory fails"
 run VENDORED_SDK="$WORK/sdk-mixed"
 fails "vendored SDK files with different licence headers fail"
 run VENDORED_SDK="$WORK/sdk-nover"
