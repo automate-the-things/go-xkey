@@ -67,7 +67,6 @@ var tpmInfoCmd = &cobra.Command{
 	Long: `Display comprehensive TPM information including:
   - Manufacturer and vendor information
   - Firmware version
-  - TPM type (hardware/simulator)
   - Capabilities and limits
   - Current provisioning state
 
@@ -78,8 +77,8 @@ Examples:
   # Show TPM info in JSON format
   xkey tpm info -o json
 
-  # Show TPM info for simulator
-  xkey tpm info --simulator`,
+  # Show the info of a software TPM (swtpm) on its socket
+  xkey tpm info --device /run/swtpm/swtpm.sock`,
 	RunE: runTPMInfo,
 }
 
@@ -136,13 +135,7 @@ func buildTPMInfo(tpm xkms.TrustedPlatformModule, props *xkms.PropertiesFixed) *
 		TransientMin:      props.TransientMin,
 		TransientAvail:    props.TransientAvail,
 		ActiveSessionsMax: props.ActiveSessionsMax,
-	}
-
-	// Determine TPM type
-	if tpmCfg.useSimulator {
-		info.Type = "Simulator"
-	} else {
-		info.Type = "Hardware"
+		Type:              "Hardware",
 	}
 
 	// Check provisioning state

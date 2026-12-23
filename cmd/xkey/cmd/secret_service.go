@@ -98,7 +98,6 @@ func init() {
 	secretServiceCmd.Flags().StringVar(&barrierDataDir, "data-dir", "", "data directory for barrier storage (default: ~/.xkey/data)")
 	secretServiceCmd.Flags().StringVar(&barrierStrategy, "strategy", "", "barrier seal strategy override (default: the strategy the barrier was initialized with)")
 	secretServiceCmd.Flags().StringVar(&barrierTPMDevice, "tpm-device", "", "TPM device path for the tpm2 strategy (default: $TPM_DEVICE_PATH or /dev/tpmrm0)")
-	secretServiceCmd.Flags().BoolVar(&barrierTPMSimulator, "tpm-simulator", false, "use the in-process TPM simulator instead of a hardware device (requires a simulator build)")
 	addBarrierPasswordFlags(secretServiceCmd)
 }
 

@@ -236,9 +236,9 @@ func TestRunTPMPCRs_RejectsBadSelection(t *testing.T) {
 // `tpm pcrs` goes through the provisioning opener, which accepts a TPM that
 // has no EK or SRK yet.
 func TestRunTPMPCRs_FreshSimulator(t *testing.T) {
+	useTPMSimulator(t)
 	withTPMCfg(t, func(c *tpmConfig) {
 		c.device = ""
-		c.useSimulator = true
 		c.outputFormat = "json"
 		c.hierarchyAuth = ""
 	})
@@ -258,7 +258,6 @@ func TestRunTPMPCRs_FreshSimulator(t *testing.T) {
 func TestRunTPMPCRsAndQuote_MissingDevice(t *testing.T) {
 	withTPMCfg(t, func(c *tpmConfig) {
 		c.device = "/nonexistent/xkey-test-tpm0"
-		c.useSimulator = false
 		c.outputFormat = "text"
 		c.hierarchyAuth = ""
 	})
