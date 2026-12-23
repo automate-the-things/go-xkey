@@ -1,6 +1,6 @@
 # Suites against a live xkmsd
 
-> **Status: NORMATIVE** · Last verified: 2026-12-22
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > How the tests that drive xkey against a real go-xkms server (`xkmsd`) run, locally and in CI.
 
 These suites live under `test/xkmsd/`, outside `./test/integration/...`, which runs without a server. Each keeps its go-xkms build tags.
@@ -19,9 +19,9 @@ These suites live under `test/xkmsd/`, outside `./test/integration/...`, which r
 - The `xkey` binary each target runs:
   - `make integration-test-xkmsd`: the API suite runs the binary `XKEY_CLI_BIN` names; unset, it builds `xkey` (tag `codec_json`) from the repository root.
   - `make integration-test-xkmsd-logins`: the recipe builds `build/bin/xkey-logins` (tag `codec_json`) and sets `XKEY_CLI_BIN` to it, so a caller's `XKEY_CLI_BIN` has no effect.
-  - `make integration-test-xkmsd-oidc-credentials`: the suite's `TestMain` always builds its own `xkey` from this module (`env.xkey`) and ignores `XKEY_CLI_BIN`.
+  - `make integration-test-xkmsd-oidc-credentials`: the suite's `TestMain` always builds its own `xkey` from this module (`env.xkey`, tags `codec_cbor codec_json codec_msgpack pkcs11`) and ignores `XKEY_CLI_BIN`.
 - The logins suite uses `sudo` for uhid only where `sudo -n` works. Without uhid the virtual authenticator cannot start.
-- The truststrap runner needs `XKMSCTL` and go-xkms's bootstrap stack. It runs where that stack runs.
+- The truststrap runner needs go-xkms's bootstrap stack and runs as root inside it. It runs `xkmsctl` from `XKMSCTL`; unset, it runs go-xkms's `cmd/xkmsctl` through `go run` at the go-xkms version `go.mod` requires.
 
 ## Known skip
 

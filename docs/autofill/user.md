@@ -1,6 +1,6 @@
 # Browser Extension AutoFill — User Guide
 
-> **Status: NORMATIVE** · Feature: `autofill` · Module: `go-xkey` · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Feature: `autofill` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## Install the browser extension
 
@@ -10,6 +10,14 @@
    xkey extension install          # all supported browsers
    xkey extension install chrome   # Chrome and Chromium derivatives only
    xkey extension install firefox
+   ```
+
+   To pair one Chrome profile with this xKey instance only (for example,
+   two xKey instances run as the same OS user, each with its own profile),
+   name the profile's user-data directory:
+
+   ```bash
+   xkey extension install chrome --profile-dir ~/agents/agent-a/chrome-profile
    ```
 
 2. Load the extension itself (from `extension/dist/` for a development
