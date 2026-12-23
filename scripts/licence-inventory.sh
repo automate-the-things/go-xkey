@@ -31,10 +31,9 @@
 #   `variants` is `standard,fips`, the variants that embed the GUI, for a
 #   package the production bundle holds (a `## name - version (licence)`
 #   heading of frontend/dist/THIRD-PARTY-NOTICES.md, the notices `make
-#   frontend-build` writes), or a top-level package a stylesheet of
-#   frontend/src
-#   imports by bare name, which PostCSS inlines and the notices may omit,
-#   otherwise `not-shipped`. `npm-dev` is npm's `dev` mark, kept apart: a
+#   frontend-build` writes), or a package installation the production
+#   build read a stylesheet from (the record vite.config.ts writes), which
+#   PostCSS inlines and the notices may omit, otherwise `not-shipped`. `npm-dev` is npm's `dev` mark, kept apart: a
 #   dev package can still be bundled (svelte is). Go modules read `-` there.
 #
 # status: `allowed` when every licence named is on the list, `off-list` when
@@ -57,7 +56,7 @@ PACKAGE_LOCK=$ROOT/frontend/package-lock.json
 FRONTEND_NOTICES=$ROOT/frontend/dist/THIRD-PARTY-NOTICES.md
 VITE_CONFIG=$ROOT/frontend/vite.config.ts
 TRIVY_VERSION_FILE=$ROOT/.trivy-version
-CSS_SOURCES=$ROOT/frontend/src
+STYLESHEETS=$ROOT/frontend/node_modules/.cache/xkey-licence/stylesheets.txt
 ARCHES="amd64 arm64"
 VARIANTS="standard fips cli cli-fips"
 
@@ -241,28 +240,29 @@ while IFS= read -r line || [ -n "$line" ]; do
 done <"$FRONTEND_NOTICES"
 [ "${#BUNDLED[@]}" -gt 0 ] || die "$FRONTEND_NOTICES names no bundled package"
 
-# The packages the production stylesheet holds: PostCSS inlines a bare
-# package @import or @plugin of CSS_SOURCES' stylesheets (app.css's
-# `@import "tailwindcss"`), and the notices may omit it, as they omit
-# tailwindcss. Such a package ships at the version the frontend resolves,
-# its top-level node_modules copy.
-[ -d "$CSS_SOURCES" ] || die "the stylesheet directory $CSS_SOURCES does not exist"
-declare -A CSS_INPUT=()
-css_re="^[[:space:]]*@(import|plugin)[[:space:]]+[\"']([^\"']+)[\"']"
-find "$CSS_SOURCES" -name node_modules -prune -o -type f -name '*.css' -print >"$WORK/css" ||
-	die "cannot list the stylesheets of $CSS_SOURCES"
-while IFS= read -r file; do
-	while IFS= read -r line || [ -n "$line" ]; do
-		[[ $line =~ $css_re ]] || continue
-		spec=${BASH_REMATCH[2]}
-		case "$spec" in .* | /* | *:*) continue ;; esac
-		case "$spec" in
-		@*/*) rest=${spec#*/} && spec="${spec%%/*}/${rest%%/*}" ;;
-		*) spec=${spec%%/*} ;;
-		esac
-		CSS_INPUT[$spec]=1
-	done <"$file" || die "cannot read $file"
-done <"$WORK/css"
+# The packages the production stylesheet holds: every stylesheet the
+# production build read (app.css's `@import "tailwindcss"` and what that
+# imports in turn), as vite.config.ts records them in STYLESHEETS, one path
+# relative to frontend/ per line. The notices may omit such a package, as
+# they omit tailwindcss. A stylesheet under node_modules ships the package
+# installed there: its lockfile key, the path up to the package's name.
+[ -r "$STYLESHEETS" ] || die "cannot read $STYLESHEETS (make frontend-build writes it)"
+declare -A CSS_KEY=()
+n=0
+while IFS= read -r line || [ -n "$line" ]; do
+	[ -n "$line" ] || continue
+	n=$((n + 1))
+	case "$line" in node_modules/* | */node_modules/*) ;; *) continue ;; esac
+	rest=${line##*node_modules/}
+	case "$rest" in
+	@*/*/*) name=${rest#*/} && name="${rest%%/*}/${name%%/*}" ;;
+	@*) die "$STYLESHEETS: $line names no file in a package" ;;
+	*/*) name=${rest%%/*} ;;
+	*) die "$STYLESHEETS: $line names no file in a package" ;;
+	esac
+	CSS_KEY["${line%"$rest"}$name"]=1
+done <"$STYLESHEETS"
+[ "$n" -gt 0 ] || die "$STYLESHEETS names no stylesheet"
 
 # headerlicence FILE prints the licence the leading // comment of FILE
 # states: its SPDX-License-Identifier, else the licences it names (go-xkms's
@@ -372,9 +372,7 @@ sdk_row=
 	while IFS=$US read -r name ver lic dev key; do
 		used=not-shipped
 		[ -z "${BUNDLED["$name"$'\t'"$ver"]:-}" ] || used=standard,fips
-		if [ -n "${CSS_INPUT[$name]:-}" ] && [ "$key" = "node_modules/$name" ]; then
-			used=standard,fips
-		fi
+		[ -z "${CSS_KEY[$key]:-}" ] || used=standard,fips
 		printf 'npm\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$ver" "${lic:--}" "$used" "$dev" "$(status "$lic")"
 	done <"$WORK/npm"
 	[ -z "$sdk_row" ] || printf '%s\n' "$sdk_row"
@@ -393,17 +391,17 @@ done
 if [ "${#missing[@]}" -gt 0 ]; then
 	die "$FRONTEND_NOTICES names bundled packages $PACKAGE_LOCK does not hold: $(printf '%s\n' "${missing[@]}" | LC_ALL=C sort | paste -sd, -)"
 fi
-# And every package a stylesheet imports, at the frontend's top level.
-declare -A NPM_TOP=()
+# And every package installation the build's stylesheets were read from.
+declare -A NPM_KEY=()
 while IFS=$US read -r _ _ _ _ key; do
-	NPM_TOP[$key]=1
+	NPM_KEY[$key]=1
 done <"$WORK/npm"
 missing=()
-for name in "${!CSS_INPUT[@]}"; do
-	[ -n "${NPM_TOP["node_modules/$name"]:-}" ] || missing+=("$name")
+for key in "${!CSS_KEY[@]}"; do
+	[ -n "${NPM_KEY[$key]:-}" ] || missing+=("$key")
 done
 if [ "${#missing[@]}" -gt 0 ]; then
-	die "$CSS_SOURCES imports packages $PACKAGE_LOCK does not hold at the top level: $(printf '%s\n' "${missing[@]}" | LC_ALL=C sort | paste -sd, -)"
+	die "$STYLESHEETS names stylesheets of packages $PACKAGE_LOCK does not hold: $(printf '%s\n' "${missing[@]}" | LC_ALL=C sort | paste -sd, -)"
 fi
 
 cat "$WORK/out"

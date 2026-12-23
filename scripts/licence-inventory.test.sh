@@ -130,18 +130,15 @@ cat >"$WORK/package-lock.json" <<'EOF'
  "node_modules/cssprocessor": {"version": "10.0.0", "license": "MIT", "dev": true}
 }}
 EOF
-# The frontend's stylesheets: PostCSS writes a bare package @import or
-# @plugin into the production stylesheet, and the notices may not name it.
-mkdir -p "$WORK/css/views"
-cat >"$WORK/css/app.css" <<'EOF'
-@import url('https://fonts.example.com/css2?family=Inter');
-@import "cssonly";
-@import './views/local.css';
-.a { color: red; }
-EOF
-printf '@plugin "@scope/cssplugin/typography";\n@import "./other.css";\n' >"$WORK/css/views/local.css"
-mkdir -p "$WORK/css-unlocked"
-printf '@import "notlocked";\n' >"$WORK/css-unlocked/app.css"
+# The stylesheets the production build resolved, as its record lists them
+# (relative to frontend/): app.css imports cssonly, whose stylesheet imports
+# @scope/cssplugin's. An unused stylesheet imports cssprocessor, which the
+# build never reads, so the record leaves it out.
+printf '%s\n' src/app.css node_modules/cssonly/index.css node_modules/@scope/cssplugin/css/base.css \
+	src/views/local.css >"$WORK/stylesheets.txt"
+printf '@import "cssprocessor";\n' >"$WORK/unused.css"
+printf '%s\n' src/app.css node_modules/notlocked/index.css >"$WORK/stylesheets-unlocked.txt"
+: >"$WORK/stylesheets-empty.txt"
 # The production build's notices (vite build.license): one `## name -
 # version (licence)` heading per bundled package, then other sections.
 cat >"$WORK/notices.md" <<'EOF'
@@ -212,6 +209,7 @@ PINFILE=.trivy-version
 NOTICES=frontend/dist/THIRD-PARTY-NOTICES.md
 VITE=frontend/vite.config.ts
 SDK=frontend/src/lib/vendor/go-xkms-sdk
+SHEETS=frontend/node_modules/.cache/xkey-licence/stylesheets.txt
 BASE="$WORK/base"
 REPO="$WORK/repo"
 mkdir -p "$BASE/scripts" "$BASE/docs" "$BASE/frontend/dist" "$BASE/frontend/src/lib/vendor"
@@ -223,7 +221,9 @@ cp "$WORK/package-lock.json" "$BASE/frontend/package-lock.json"
 cp "$WORK/notices.md" "$BASE/$NOTICES"
 cp "$WORK/vite.config.ts" "$BASE/$VITE"
 cp -R "$WORK/sdk" "$BASE/$SDK"
-cp -R "$WORK/css/." "$BASE/frontend/src/"
+mkdir -p "$BASE/$(dirname "$SHEETS")"
+cp "$WORK/stylesheets.txt" "$BASE/$SHEETS"
+cp "$WORK/unused.css" "$BASE/frontend/src/unused.css"
 
 # run [@PATH=SOURCE...] [VAR=value...] copies the checkout, puts SOURCE (a
 # file or a directory; an empty SOURCE removes PATH) at PATH in the copy,
@@ -286,10 +286,10 @@ eq "a bundled name at another version does not ship this one" "7.0.0${T}MIT${T}n
 eq "the bundled version of that name ships" "7.0.1${T}MIT${T}standard,fips${T}-${T}allowed" "$(line npm otherversion | tail -n 1)"
 eq "the vendored go-xkms SDK has a row with its release, its header's licence and the GUI variants" \
 	"v1.2.3-alpha${T}AGPL-3.0-only OR LicenseRef-go-xkms-Commercial${T}standard,fips${T}-${T}off-list" "$(line vendored @go-xkms/sdk)"
-eq "a package a stylesheet imports ships, though the notices omit it" "8.0.0${T}MIT${T}standard,fips${T}dev${T}allowed" "$(line npm cssonly | head -n 1)"
+eq "a package the build's stylesheets read ships, though the notices omit it" "8.0.0${T}MIT${T}standard,fips${T}dev${T}allowed" "$(line npm cssonly | head -n 1)"
 eq "a nested copy of that package does not" "8.1.0${T}MIT${T}not-shipped${T}dev${T}allowed" "$(line npm cssonly | tail -n 1)"
-eq "a scoped package a stylesheet names as a plugin ships" "9.0.0${T}MIT${T}standard,fips${T}dev${T}allowed" "$(line npm @scope/cssplugin)"
-eq "a CSS tool no stylesheet imports does not ship" "10.0.0${T}MIT${T}not-shipped${T}dev${T}allowed" "$(line npm cssprocessor)"
+eq "a package only another package's stylesheet imports ships" "9.0.0${T}MIT${T}standard,fips${T}dev${T}allowed" "$(line npm @scope/cssplugin)"
+eq "a package only an unused stylesheet imports does not ship" "10.0.0${T}MIT${T}not-shipped${T}dev${T}allowed" "$(line npm cssprocessor)"
 eq "dev npm package, off-list" "2.0.0${T}0BSD${T}not-shipped${T}dev${T}off-list" "$(line npm devtool)"
 eq "nested npm package, allowed SPDX expression" "3.0.0${T}(MIT OR Apache-2.0)${T}not-shipped${T}dev${T}allowed" "$(line npm either)"
 eq "npm package with no licence is unknown" "4.0.0${T}-${T}not-shipped${T}dev${T}unknown" "$(line npm nolicence)"
@@ -333,10 +333,12 @@ run @$NOTICES="$WORK/notices-none.md"
 fails "notices that name no bundled package fail"
 run @$NOTICES="$WORK/notices-unlocked.md"
 fails "a bundled package version with no lockfile row fails"
-run @frontend/src/app.css="$WORK/css-unlocked/app.css"
-fails "a package a stylesheet imports with no lockfile row fails"
-run @frontend/src=
-fails "a missing stylesheet directory fails"
+run @$SHEETS="$WORK/stylesheets-unlocked.txt"
+fails "a package the build's stylesheets read with no lockfile row fails"
+run @$SHEETS=
+fails "without the build's stylesheet record it fails"
+run @$SHEETS="$WORK/stylesheets-empty.txt"
+fails "an empty stylesheet record fails"
 run @$SDK="$WORK/sdk-mixed"
 fails "vendored SDK files with different licence headers fail"
 run @$SDK="$WORK/sdk-nover"
@@ -379,7 +381,7 @@ fails "TRIVY_VERSION_FILE does not replace .trivy-version"
 run VITE_CONFIG="$WORK/vite-noalias.config.ts" VENDORED_SDK="$WORK/sdk-nover"
 eq "VITE_CONFIG and VENDORED_SDK do not replace the Vite config and its alias" \
 	"v1.2.3-alpha${T}AGPL-3.0-only OR LicenseRef-go-xkms-Commercial${T}standard,fips${T}-${T}off-list" "$(line vendored @go-xkms/sdk)"
-run CSS_SOURCES="$WORK/css-unlocked" FRONTEND_NOTICES="$WORK/notices-unlocked.md" PACKAGE_LOCK="$WORK/no-such-lock.json" \
+run CSS_SOURCES="$WORK" FRONTEND_NOTICES="$WORK/notices-unlocked.md" PACKAGE_LOCK="$WORK/no-such-lock.json" \
 	LICENCE_ALLOWLIST="$WORK/no-such-allowlist" LICENCE_ARCHES=amd64 FAKE_GO_LIST_AMD64="$WORK/golist-amd64"
 eq "settings naming other inputs are ignored" 0 "$RC"
 eq "LICENCE_ARCHES does not narrow the architectures" "v5.0.0${T}MIT${T}standard/amd64,fips/amd64,cli/amd64,cli-fips/amd64${T}-${T}allowed" "$(line go example.com/amd64only)"
