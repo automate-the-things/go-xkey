@@ -214,6 +214,20 @@ then the sole paired device), `--name`, `--timeout`, `--attestation-mode`,
 `--tpm-device`, `--tpm-enrollment`, `--tpm-pcr-bank`, `--allow-sync`, the SO
 PIN and barrier-password flags -- plus its own `--listen` and `--enable-tcp`.
 
+On both `device listen` and `device relay`, the phone's
+`remote.attestDevice` is answered with a TPM2 quote or with an error
+(`attestDeviceErrorToRPC`, `cmd/xkey/cmd/device_listen_handler.go`):
+
+| Code | Message | When |
+|---|---|---|
+| -32010 | `this host gives no device attestation: no TPM evidence` | No TPM evidence: the host has no TPM device node, or `--attestation-mode software` |
+| -32010 | `TPM2 required but not available` | `--attestation-mode tpm2` and no usable TPM |
+| -32009 | `this host has a TPM but xkey cannot reach it` | A TPM is present but would not open |
+| -32009 | `TPM attestation failed` | The TPM2 quote failed |
+
+The messages are fixed text; the cause is written to the log. xkey never
+sends `bootStateVerified` in its answer.
+
 `--enable-tcp` turns on the TCP pairing transport for one run; it is off by
 default, and the config key `phone.tcp_transport_enabled` turns it on for
 every run. Without one of them the relay refuses before it binds anything.
