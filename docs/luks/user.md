@@ -1,6 +1,6 @@
 # LUKS2 Encrypted Storage — User Guide
 
-> **Status: NORMATIVE** · Feature: `luks` · Module: `go-xkey` · Last verified: 2026-09-30
+> **Status: NORMATIVE** · Feature: `luks` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## What this protects, and what it doesn't
 
@@ -19,8 +19,10 @@ layers; not choosing it still gives you the Barrier alone.
 
 During first-run setup (GUI wizard, or `xkey luks2 seal` from the CLI before
 running anything else), choose the encrypted-storage option and pick a size
-(100MB is the default and plenty for most installs; you can grow it later
-with `xkey luks2 migrate`). You'll be asked for a passphrase — write it down
+(on the CLI, `--size` defaults to 100M, plenty for most installs; the GUI
+asks for a whole number of gigabytes between 1 and 100; you can grow it
+later with `xkey luks2 migrate`). The GUI requires a passphrase of at least
+8 characters. You'll be asked for a passphrase — write it down
 somewhere safe; it cannot be recovered if lost, and there is no backdoor.
 
 ## Using xKey day to day
@@ -38,7 +40,7 @@ your disk unencrypted.
 you to unlock it:
 
 ```
-$ xkey oath totp generate --account myservice
+$ xkey oath generate myservice
 Encrypted storage detected at /home/you/.xkey.luks
 Run with sudo to unlock: sudo xkey luks2 unseal
 ```
@@ -50,7 +52,7 @@ directly, inline, and continues.
 A few commands are exceptions and run without unlocking, because they exist
 specifically to manage the encrypted container or the parts of xKey that
 must work before it's open: `xkey luks2 *` itself, `xkey barrier *`, `xkey
-pin *`, and `xkey usb *`.
+pin *`, `xkey usb *`, `xkey provision *`, and `xkey extension host`.
 
 ## Locking it again
 
@@ -94,12 +96,13 @@ path is printed instead of being silently discarded:
 
 ```
 Migration failed: staged copy preserved at /tmp/xkey-migrate-1234567890
+This directory holds an UNENCRYPTED copy of your plaintext secrets -- copy what you need out of it, then securely delete it (e.g. `shred -u -r /tmp/xkey-migrate-1234567890`)
 ```
 
 Your original data is untouched in this case. But recovery isn't simply
 "re-run `seal`": by the time it reports a staged copy, `seal` has already
 created the encrypted container, so running `seal` again refuses with
-"volume already exists". Instead, recover with `import-data`, pointing it
+"luks: encrypted container already exists". Instead, recover with `import-data`, pointing it
 at the container `seal` already created and the reported staging
 directory:
 
@@ -109,8 +112,9 @@ sudo xkey luks2 import-data --source /tmp/xkey-migrate-1234567890 \
 ```
 
 Use the same `--path` you gave `seal` (or omit it if you didn't pass one,
-since both commands default to the same location). `--cleanup` removes the
-staging copy once the import succeeds.
+since both commands default to the same location). Once the import
+succeeds, `--cleanup` deletes the staging copy's contents and leaves the
+staging directory itself behind, empty; remove it with `rmdir` afterwards.
 
 ### `import-data`
 
