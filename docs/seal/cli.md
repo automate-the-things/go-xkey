@@ -154,15 +154,98 @@ xkey tpm policy create boot --branch 'name=current;pcr=0,7' --branch 'name=next;
 xkey tpm policy update boot --branch next --reference-values bootloader-v2.corim
 ```
 
-## `xkey key ota-image sign`
+## `xkey key ota-image`
 
-No feature page owns `xkey key` either. `xkey key ota-image sign
-<board-id> <image-file>` signs an OTA image with the board's key on xkmsd:
+No feature page owns `xkey key` either. `xkey key ota-image`
+(`cmd/xkey/cmd/key_ota_image.go`) manages the ES256 key that signs a
+trusted-firmware board's OTA images, on xkmsd. Each board has one key,
+named `ota-image-<board-id>`. A board id is 1-63 characters of `a-z`, `0-9`
+and single inner hyphens; xkmsd refuses a malformed one. Every verb is
+remote only: the server is chosen as for `xkey ca` (`--xkmsd-url`, then
+`XKMSD_URL`, then the config), and with none configured the verb fails with
+`ErrXKMSdURLRequired`, wrapped in its own error. The global `--backend`
+flag (default `software`) names the key backend on the server.
+
+Persistent flag on the whole `key` group:
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--tls-ca string` | empty (`XKMSD_TLS_CA`) | TLS CA certificate file used to verify the xkmsd server on a TLS transport |
+
+Every verb takes `--json` (default `false`), which prints the server's
+response as JSON instead of the text line. An empty board id is
+`ErrOTAImageBoardIDRequired`.
+
+### `xkey key ota-image create <board-id>`
+
+Creates the board's key and prints
+`Successfully created OTA image key: <key-id>`.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--algorithm string` | `ES256` | Key algorithm; xkmsd accepts only `ES256` |
+| `--json` | `false` | Output the result as JSON |
+
+```bash
+xkey key ota-image create cm4 --backend software
+```
+
+A refusal from the server (a malformed board id, another algorithm) is
+`ErrOTAImageKeyCreateFailed`.
+
+### `xkey key ota-image rotate <board-id>`
+
+Rotates the board's key to a new version and prints
+`Successfully rotated OTA image key: <key-id> (current version <n>)`.
+Images signed with an earlier version still verify. When the key has a
+certificate, a warning on standard error says it still certifies the
+previous version and has to be re-issued.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--algorithm string` | `ES256` | Key algorithm; xkmsd accepts only `ES256` |
+| `--json` | `false` | Output the result as JSON |
+
+```bash
+xkey key ota-image rotate cm4 --backend software
+```
+
+A refusal from the server is `ErrOTAImageKeyRotateFailed`.
+
+### `xkey key ota-image export <board-id>`
+
+Prints the public half of the current version of the board's key: the key
+id, the board id, the version, the raw 64-byte `X||Y` point in hex and the
+COSE_Key in base64. A board image embeds the raw point to verify its
+images.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--json` | `false` | Output the result as JSON |
+
+```bash
+xkey key ota-image export cm4 --json
+```
+
+A refusal from the server is `ErrOTAImagePublicKeyExportFailed`.
+
+### `xkey key ota-image sign <board-id> <image-file>`
+
+Signs an OTA image with the current version of the board's key on xkmsd
+and prints the base64 ES256 signature; `--json` prints the signature and
+the key version.
 
 | Flag | Default | Meaning |
 |---|---|---|
 | `--digest` | `false` | `<image-file>` holds the image's SHA-256 digest, not the image |
 | `--json` | `false` | Output the result as JSON |
+
+```bash
+xkey key ota-image sign cm4 firmware.bin --backend software
+```
+
+An image file that cannot be read is `ErrOTAImageReadFailed`; a refusal
+from the server is `ErrOTAImageSignFailed`.
 
 ## Headless daemons that auto-unseal
 

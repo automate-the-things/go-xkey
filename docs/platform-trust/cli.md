@@ -272,6 +272,146 @@ empty host:port argument.
 A pin or DANE mismatch is the one to stop on rather than retry with `--method
 direct`.
 
+## `xkey ca`
+
+`xkey ca` (`cmd/xkey/cmd/ca.go`) runs Certificate Authority operations on
+the CA built into xkmsd. Every `xkey ca` verb is remote only: it has no
+local backend, and with no server configured it fails with
+`ErrXKMSdURLRequired`, wrapped in the verb's own error. The server is the first of
+`--xkmsd-url`, `XKMSD_URL`, the `xkmsd_url` config key and the
+`xkmsd.address` key of the xkey config. The URL scheme picks the transport
+(`unix://`, `http://`, `https://`, `grpc://`, `grpcs://`, `quic://`,
+`mcp://`, `mcps://`), and `XKMSD_TOKEN` supplies a bearer token. A server
+that cannot be reached fails the same way with `ErrXKMSdConnectFailed`.
+
+Persistent flag on the whole group:
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--tls-ca string` | empty (`XKMSD_TLS_CA`) | TLS CA certificate file used to verify the xkmsd server on a TLS transport |
+
+`issue`, `sign-csr`, `crl` and `bundle` write their PEM output to standard
+output, or with `--output` to that file (mode `0600`, written atomically,
+then `Written to <path>` on standard error). A file that cannot be written
+fails with `ErrCAOutputWriteFailed`.
+
+### `xkey ca info`
+
+Prints the CA certificate's subject, issuer, serial number, validity
+period and whether it is a CA. It takes no arguments or flags. A failure
+is `ErrCAInfoFailed`.
+
+```bash
+xkey ca info
+```
+
+### `xkey ca issue`
+
+Has the CA generate a key pair and issue a certificate for it. The output
+is the certificate, then the chain, then the private key when the server
+returns one, all PEM; the serial goes to standard error as
+`Certificate issued: serial=<serial>`.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--profile string` | none (**required**) | Certificate profile: `server` (ServerAuth) or `client` (ClientAuth) |
+| `--cn string` | none (**required**) | Common name of the subject |
+| `--organization string` | empty | Organization of the subject |
+| `--san string` | empty | Subject alternative names, comma-separated `TYPE:VALUE` pairs; `TYPE` is `DNS`, `IP` or `Email` (case-insensitive) |
+| `--validity-days int` | `0` | Validity in days; `0` takes the CA's default |
+| `--algorithm string` | empty: the CA's default | Key algorithm, passed to the server as given; the help names `ecdsa-p256`, `ecdsa-p384`, `ecdsa-p521`, `rsa2048`, `rsa4096` and `ed25519` |
+| `--output string` | standard output | Output file |
+
+```bash
+xkey ca issue --profile server --cn example.com \
+  --san "DNS:*.example.com,IP:10.0.0.1" --validity-days 365 --output server.pem
+```
+
+Errors: no `--profile` is `ErrCAProfileRequired`, no `--cn` is
+`ErrCACommonNameRequired`. A SAN entry without a `TYPE:` prefix, with an
+empty value, with an unknown type or with an `IP:` value that is not an IP
+address is `ErrCASANParseFailed`, inside `ErrCAIssueFailed`; so is a
+refusal from the server.
+
+### `xkey ca sign-csr`
+
+Signs a PEM-encoded PKCS#10 CSR. The output is the certificate, then the
+chain; the serial goes to standard error as `CSR signed: serial=<serial>`.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--csr string` | none (**required**) | PEM-encoded CSR file |
+| `--profile string` | empty | Certificate profile (`server`, `client`) applied to the certificate |
+| `--validity-days int` | `0` | Validity in days; `0` takes the CA's default |
+| `--output string` | standard output | Output file |
+
+```bash
+xkey ca sign-csr --csr request.csr --profile server --output cert.pem
+```
+
+Errors: no `--csr` is `ErrCACSRRequired`; a CSR file that cannot be read
+is `ErrCACSRReadFailed`; a refusal from the server is `ErrCASignCSRFailed`.
+
+### `xkey ca revoke <serial>`
+
+Revokes the certificate with that serial number. It takes exactly one
+argument. On success it prints `Certificate <serial> revoked successfully`;
+when the server reports no success it prints the server's message instead.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--reason string` | `unspecified` | Revocation reason (case-insensitive): `unspecified` (0), `key-compromise` (1), `ca-compromise` (2), `affiliation-changed` (3), `superseded` (4), `cessation-of-operation` (5) |
+
+```bash
+xkey ca revoke ABC123 --reason key-compromise
+```
+
+Errors: any other reason is `ErrCAInvalidReasonCode`, inside
+`ErrCARevokeFailed`, before the server is contacted; a refusal from the
+server is `ErrCARevokeFailed`.
+
+### `xkey ca crl` (alias `gen-crl`)
+
+Writes the CA's PEM-encoded Certificate Revocation List.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--output string` | standard output | Output file |
+
+```bash
+xkey ca crl --output crl.pem
+```
+
+A failure is `ErrCACRLFailed`.
+
+### `xkey ca check-revocation <serial>`
+
+Asks the CA whether the certificate with that serial number is revoked. It
+takes exactly one argument and no flags. It prints
+`Certificate <serial>: REVOKED (reason: <name>, code: <n>)` or
+`Certificate <serial>: VALID (not revoked)`; both exit `0`.
+
+```bash
+xkey ca check-revocation ABC123
+```
+
+A failure is `ErrCACheckRevocationFailed`.
+
+### `xkey ca bundle`
+
+Writes the CA's PEM-encoded certificate chain, the trust bundle for
+clients of services whose certificates this CA issues.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--output string` | standard output | Output file |
+
+```bash
+xkey ca bundle --output bundle.pem
+```
+
+A failure is `ErrCABundleFailed`.
+
 ## Parity coverage
 
 The `go-xkms` parity runner covers `xkmsctl`. Bootstrap itself is covered by
