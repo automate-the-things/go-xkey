@@ -158,9 +158,9 @@ a value an attacker with read access to the store could redeem directly.
 ## Shape chosen: the connected-agent table is keyed on identity and bounded
 
 `Server.ConnectedAgents` reports the agents currently talking to the master.
-The table behind it used to be keyed on the peer's `ip:port` and cleared only
-by `Stop`, so without mTLS any network peer could grow it without limit by
-reconnecting from fresh source ports. The table is now bounded three ways
+A table keyed on the peer's `ip:port` and cleared only by `Stop` would let
+any network peer without mTLS grow it without limit by reconnecting from
+fresh source ports, so the table is bounded three ways
 (`pkg/agent/server.go`):
 
 1. **Keyed on the authenticated agent ID.** `peerAgentID`
