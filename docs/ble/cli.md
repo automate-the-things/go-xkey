@@ -126,8 +126,8 @@ serves everything else, reporting enrollment as unavailable.
   gated verb states which case applies.
 - **Repeated scan failures against a previously-paired phone** — often BLE
   RPA rotation or a stale BlueZ D-Bus object; `device pair`/`connect`
-  retries through this automatically (architecture.md "BlueZ integration
-  quirks"). `bluetoothctl remove <address>` clears a stuck cache entry
+  retries through this automatically
+  ([architecture.md](architecture.md#bluez-integration-quirks)). `bluetoothctl remove <address>` clears a stuck cache entry
   manually.
 - **`xkey device listen` never sees the phone connect** — confirm the phone
   app is actively trying to reach this laptop (it is the one initiating);
