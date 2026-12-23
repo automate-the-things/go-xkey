@@ -25,8 +25,13 @@ xkey exposes SSH key/profile/host-key/console management through **two**
 front ends — the `xkey` CLI and the desktop GUI — that must never diverge
 on where SSH data lives, how it is protected at rest, or what the
 operator's already-configured `ssh_config`/`ssh-agent` setup looks like.
-A key generated from one front end has to be immediately usable from the
-other; a host-key pin accepted in one has to be honored by the other.
+Both front ends open the same store. The GUI reads and writes only scope
+`user`, owner `local` (`pkg/gui/services/ssh_service.go`), and the CLI's
+`connect` and `console` look keys and pins up under owner `local` on the
+local store. Keys made in the app therefore show in `xkey ssh keys list`;
+a key or pin made by the CLI's `keys` or `host-keys` verbs, whose
+`--owner` defaults to `$USER`, shows in the app and is used by `connect`
+only if it was made with `--owner local`.
 
 ## Shape chosen: one shared storage resolver, routed by barrier state
 
@@ -59,12 +64,14 @@ operator re-adds keys, profiles, and pins after initializing the barrier.
 `xkeySSHBackend()` (`cmd/xkey/cmd/ssh.go`) resolves the CLI's SSH
 backend by checking whether a barrier root key exists at the resolved
 data directory. If it does, every SSH command returns
-`ErrSSHStoreBarrierEncrypted` — a typed sentinel naming the fix ("unlock
-via the xkey app") — rather than guessing at a passphrase prompt or
-re-implementing the GUI's TPM/PCR-policy auto-unseal machinery a second
-time. Barrier-encrypted SSH data is managed through the GUI until the CLI
-gains an unlock flow of its own; this is a documented, deliberate gap, not
-an oversight — see [engineering.md](engineering.md#known-gaps).
+`ErrSSHStoreBarrierEncrypted` rather than guessing at a passphrase prompt
+or re-implementing the GUI's TPM/PCR-policy auto-unseal machinery a second
+time. The check looks only for the root key, so it fails whether the
+barrier is locked or unlocked: unlocking in the app, which the sentinel's
+message suggests, does not let the CLI in. Barrier-encrypted SSH data is
+managed through the GUI, or the CLI works against an xkmsd with
+`--server`; this is a documented, deliberate gap — see
+[engineering.md](engineering.md#known-gaps).
 
 ## Shape chosen: identical transport selection, one helper per front end
 

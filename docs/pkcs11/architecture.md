@@ -48,15 +48,19 @@ operation directly to the matching method of the local `xkms` singleton
 (`xkms.Get()`) — no IPC, no socket, and no key logic of its own. It implements all 21 operations
 of `xkms.PKCS11Transport`: key generation, sign/verify, symmetric and
 asymmetric encrypt/decrypt, key derivation (HKDF / ECDH), key wrap/unwrap
-and import/export, and the eight PIV slot operations. It is the transport
-`xkey usb device start` hands to `ccid.NewPKCS11Bridge`
-(`cmd/xkey/cmd/usb_device.go`) while local app access is off, so the
-virtual CCID smartcard device translates APDUs into PKCS#11 calls
-in-process, and it is what `PKCS11IPCHandler` (below) delegates to on the
-server side.
+and import/export, and the eight PIV slot operations. It is what
+`PKCS11IPCHandler` (below) delegates to on the server side.
+`NewEmbeddedTransport` returns `ErrServiceNotInitialized` when the xkms
+singleton is not initialized. `xkey usb device start`
+(`usbDevicePKCS11Transport`, `cmd/xkey/cmd/usb_device.go`) asks for it
+while local app access is off, but that command never initializes xkms,
+so with the setting off the start fails with `xkey/pkcs11: xkms service
+not initialized`.
 
-While local app access is on, `xkey usb device start` uses `IPCTransport`
-instead, to reach the keys the unlocked GUI holds. If no GUI answers, it
+While local app access is on, `xkey usb device start` uses `IPCTransport`,
+to reach the keys the unlocked GUI holds, and hands it to
+`ccid.NewPKCS11Bridge`, which translates the virtual smartcard's APDUs
+into PKCS#11 calls. This is the only working mode. If no GUI answers, it
 fails with `ErrUSBDeviceGUINotListening` rather than falling back to
 in-process keys: the setting says which process holds the keys, and a silent
 switch would open a second copy of the store behind the user's back.

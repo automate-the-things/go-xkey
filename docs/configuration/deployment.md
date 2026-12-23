@@ -186,7 +186,10 @@ With `XKEY_HOME=/var/lib/xkms/xkey` (`pkg/xhome/xhome.go`):
 If `xkey.luks` exists and is not mounted, every command except the
 `luks2`, `barrier`, `pin`, `usb` and `provision` commands and
 `xkey extension host` asks for the passphrase on the terminal, and a
-non-root user is refused (`checkLUKSVolume`, `root.go`). A service has no
+non-root user is refused (`checkLUKSVolume`, `root.go`). The exemption
+(`isLUKSExempt`) matches a command whose own name or any parent's name is
+`luks2`, `barrier`, `pin`, `usb` or `provision`, so `xkey tpm provision` is
+exempt too. A service has no
 terminal, so unlock the container before you start the unit
 ([luks/cli.md](../luks/cli.md)).
 
