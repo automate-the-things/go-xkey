@@ -28,7 +28,7 @@ mkdir -p "$WORK/bin" "$WORK/modcache"
 cat >"$WORK/bin/go" <<'EOF'
 #!/usr/bin/env bash
 case "$1" in
-env) echo "$FAKE_MODCACHE" ;;
+env) if [ "${2:-}" = GOPATH ]; then echo "$FAKE_GOPATH"; else echo "$FAKE_MODCACHE"; fi ;;
 list)
 	tags=
 	while [ $# -gt 0 ]; do
@@ -43,13 +43,23 @@ list)
 *) exit 2 ;;
 esac
 EOF
-# The stand-in trivy prints FAKE_TRIVY_JSON and exits FAKE_TRIVY_RC.
+# The stand-in trivy prints FAKE_TRIVY_JSON and exits FAKE_TRIVY_RC; asked
+# its version, it reports FAKE_TRIVY_VERSION, by default the pin.
+PIN=$(tr -d '[:space:]' <"$ROOT/.trivy-version")
 cat >"$WORK/bin/trivy" <<'EOF'
 #!/usr/bin/env bash
+if [ "${1:-}" = --version ]; then
+	echo "Version: ${FAKE_TRIVY_VERSION:-$FAKE_TRIVY_PIN}"
+	exit 0
+fi
 cat "$FAKE_TRIVY_JSON"
 exit "${FAKE_TRIVY_RC:-0}"
 EOF
-chmod +x "$WORK/bin/go" "$WORK/bin/trivy"
+# The trivy `make install-trivy` puts in GOPATH/bin always reports the pin.
+mkdir -p "$WORK/gopath/bin" "$WORK/nogopath"
+printf '#!/usr/bin/env bash
+FAKE_TRIVY_VERSION= exec %q "$@"\n' "$WORK/bin/trivy" >"$WORK/gopath/bin/trivy"
+chmod +x "$WORK/bin/go" "$WORK/bin/trivy" "$WORK/gopath/bin/trivy"
 
 printf '# test list\nMIT  # comment\nApache-2.0\nBSD-3-Clause\n' >"$WORK/allowlist"
 T=$'\t'
@@ -99,6 +109,7 @@ run() {
 	env PATH="$WORK/bin:$PATH" GO="$WORK/bin/go" TRIVY="$WORK/bin/trivy" \
 		XKEY_RELEASE_TAGS=tpm2,pkcs11 LICENCE_ALLOWLIST="$WORK/allowlist" \
 		PACKAGE_LOCK="$WORK/package-lock.json" FAKE_MODCACHE="$WORK/modcache" \
+		FAKE_GOPATH="$WORK/gopath" FAKE_TRIVY_PIN="$PIN" \
 		FAKE_GO_LIST="$WORK/golist" FAKE_GO_LIST_GUI="$WORK/golist-gui" \
 		FAKE_TRIVY_JSON="$WORK/trivy.json" "$@" "$SCRIPT" >"$WORK/out" 2>"$WORK/err"
 	RC=$?
@@ -150,6 +161,14 @@ run FAKE_GO_LIST="$WORK/empty" FAKE_GO_LIST_GUI=
 fails "an empty module list fails"
 run TRIVY="$WORK/bin/no-such-trivy"
 fails "a missing trivy fails"
+
+section "the pinned trivy"
+run FAKE_TRIVY_VERSION=0.1.0
+fails "a trivy of another version than .trivy-version fails"
+run TRIVY= FAKE_TRIVY_VERSION=0.1.0
+eq "without TRIVY, the GOPATH/bin trivy is used, not the first on PATH" 0 "$RC"
+run TRIVY= FAKE_TRIVY_VERSION=0.1.0 FAKE_GOPATH="$WORK/nogopath"
+fails "without TRIVY or GOPATH/bin/trivy, a PATH trivy of another version fails"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

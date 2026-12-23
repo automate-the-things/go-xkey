@@ -32,7 +32,9 @@
 # input or an empty module list does.
 #
 # Environment: XKEY_RELEASE_TAGS (required; the Makefile passes
-# XKEY_BACKEND_TAGS), GO, TRIVY, LICENCE_ALLOWLIST, PACKAGE_LOCK,
+# XKEY_BACKEND_TAGS), GO, TRIVY (default: GOPATH/bin/trivy, where
+# `make install-trivy` puts it, else the first on PATH; it must report the
+# version in .trivy-version), LICENCE_ALLOWLIST, PACKAGE_LOCK,
 # LICENCE_ARCHES (default "amd64 arm64").
 set -euo pipefail
 
@@ -50,14 +52,22 @@ die() {
 
 [ -n "${XKEY_RELEASE_TAGS:-}" ] || die "XKEY_RELEASE_TAGS is not set (make licence-inventory sets it)"
 command -v jq >/dev/null 2>&1 || die "jq is required"
+# Trivy: TRIVY, else the one `make install-trivy` puts in GOPATH/bin, else
+# the first on PATH. Whichever it is must be the version in .trivy-version.
 if [ -z "${TRIVY:-}" ]; then
-	TRIVY=$(command -v trivy 2>/dev/null || true)
-	if [ -z "$TRIVY" ]; then
-		gopath=$("$GO" env GOPATH) || die "go env GOPATH failed"
-		TRIVY="${gopath%%:*}/bin/trivy"
-	fi
+	gopath=$("$GO" env GOPATH) || die "go env GOPATH failed"
+	TRIVY="${gopath%%:*}/bin/trivy"
+	[ -x "$TRIVY" ] || TRIVY=$(command -v trivy 2>/dev/null || true)
 fi
-[ -x "$TRIVY" ] || command -v "$TRIVY" >/dev/null 2>&1 || die "trivy is required (make install-trivy)"
+if [ -z "$TRIVY" ] || { [ ! -x "$TRIVY" ] && ! command -v "$TRIVY" >/dev/null 2>&1; }; then
+	die "trivy is required (make install-trivy)"
+fi
+pin=$(tr -d '[:space:]' <"$ROOT/.trivy-version") || die "cannot read $ROOT/.trivy-version"
+[ -n "$pin" ] || die "$ROOT/.trivy-version is empty"
+have=$("$TRIVY" --version 2>/dev/null) || die "$TRIVY --version failed"
+have=${have#*Version: }
+have=${have%%[[:space:]]*}
+[ "$have" = "$pin" ] || die "$TRIVY is trivy $have, .trivy-version pins $pin (make install-trivy)"
 [ -r "$ALLOWLIST" ] || die "cannot read the allowlist $ALLOWLIST"
 [ -r "$PACKAGE_LOCK" ] || die "cannot read $PACKAGE_LOCK"
 
