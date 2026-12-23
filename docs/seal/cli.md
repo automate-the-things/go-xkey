@@ -113,6 +113,57 @@ The verb that belongs to this feature is `auto-unseal`:
 With `--xkmsd-url` (or `XKMSD_URL`) the verb sets the mark on the server's
 policy instead, for the server's barrier.
 
+## Other `xkey tpm` flags
+
+No feature page owns the `xkey tpm` group, so the flags no other page
+documents are listed here (generated help:
+[skills/xkey-agent/reference/cli.md](../../skills/xkey-agent/reference/cli.md)).
+
+Persistent flags on the whole `tpm` group:
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--hierarchy-auth string` | empty | Hierarchy authorization password. `tpm policy create` and `delete` use it as the TPM owner password for the policy's NV index; `tpm clear` falls back to it when `--lockout-auth` is unset; `ek restore`, `idevid`, `lak` and `provision`/`install` pass it to the TPM as well |
+| `--verbose`, `-v` | `false` | Enable verbose output |
+
+| Command | Flag | Default | Meaning |
+|---|---|---|---|
+| `tpm clear` | `--hierarchy string` | `lockout` | Authorization hierarchy of a standard clear: `lockout`, `owner` or `platform` |
+| `tpm clear` | `--lockout-auth string` | empty | Lockout hierarchy password; empty falls back to `--hierarchy-auth`, and empty is valid on a TPM whose lockout hierarchy has none |
+| `tpm ek show`, `export`, `restore` | `--ec` | `false` | Use the EC EK certificate instead of the RSA one |
+| `tpm ek restore` | `--input string` | none (**required**) | PEM file holding the EK certificate to restore |
+| `tpm idevid create` | `--model string` | none (**required**) | Device model name |
+| `tpm install`, `tpm provision` | `--golden-pcrs string` | empty: the go-xkms default (`tpm status` reports `0,7,9,10`) | Comma-separated PCR indices of the golden measurement, e.g. `0,1,2,7` |
+| `tpm install`, `tpm provision` | `--pcr-bank string` | empty: `sha256` | Override the platform PCR bank, e.g. `sha256`, `sha384` |
+| `tpm install`, `tpm provision` | `--platform-pcrs string` | `tpm.platform-pcrs` from the config, else `7,11` | Comma-separated sealing PCR set of the platform policy; `16` and `23` are refused |
+| `tpm provision` | `--confirm` | `false` | Confirm destroying the manufacturer keys; `provision` refuses to run without it |
+| `tpm lak cert export` | `--certify-info string` | none (**required**) | Output file for the raw TPM2_Certify `certifyInfo` (`TPMS_ATTEST`) |
+| `tpm lak cert export` | `--signature string` | none (**required**) | Output file for the IAK's signature over `certifyInfo` |
+| `tpm lak cert export` | `--public-area string` | none (**required**) | Output file for the LAK's marshalled `TPMT_PUBLIC` |
+| `tpm lak cert export` | `--nonce string` | empty: no qualifying data | Hex-encoded qualifying data the evidence echoes |
+| `tpm pcrs` | `--indices string` | all, `0-23` | Comma-separated PCR indices to display |
+| `tpm quote` | `--nonce string` | generated | Hex-encoded nonce; a non-hex value is refused |
+| `tpm quote` | `--include-log` | `false` | Include the event log in the output, when one is available |
+| `tpm policy create` | `--branch string` | none | One policy branch, conditions joined by `;`: `pcr=[BANK:]LIST` (bank `sha256` when omitted), `auth_value`, `locality=LIST` (0-4), `name=NAME` (default `branch-N`). Repeatable; branches are tried in order. Mutually exclusive with `--pcrs` |
+| `tpm policy create` | `--description string` | empty | Free-text description of the policy (change it later with `tpm policy describe`) |
+| `tpm policy update` | `--branch string` | empty: every branch is re-captured from the TPM | Update only the named branch, e.g. `next`; needs `--reference-values` |
+| `tpm policy update` | `--reference-values string` | none | Signed CoRIM file the branch's PCR values are predicted from; it must verify under the reference signer xkmsd is configured with. Needs `--branch` |
+
+```bash
+xkey tpm policy create boot --branch 'name=current;pcr=0,7' --branch 'name=next;pcr=0,7'
+xkey tpm policy update boot --branch next --reference-values bootloader-v2.corim
+```
+
+## `xkey key ota-image sign`
+
+No feature page owns `xkey key` either. `xkey key ota-image sign
+<board-id> <image-file>` signs an OTA image with the board's key on xkmsd:
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--digest` | `false` | `<image-file>` holds the image's SHA-256 digest, not the image |
+| `--json` | `false` | Output the result as JSON |
+
 ## Headless daemons that auto-unseal
 
 `xkey extension serve` and `xkey fido2`/`fido2 start` (with `--storage
