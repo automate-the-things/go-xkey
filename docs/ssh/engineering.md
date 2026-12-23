@@ -1,6 +1,6 @@
 # SSH — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkey` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## Exported surface
 
@@ -42,7 +42,8 @@ directly — only the SDK.
   selection. `NewSSHService(embedded sshclient.Client) *SSHService`.
   Types: `SSHKeyInfo`, `SSHGenerateParams`, `SSHBackendInfo`. Errors (in
   `pkg/gui/services/errors.go`): `ErrSSHUnavailable`,
-  `ErrSSHMissingName`. See [api.md](api.md) for the full method table.
+  `ErrSSHMissingName`, `SSHRemoteUnavailableError`,
+  `SSHServerUnavailableError`, `SSHLocalBackendConnectedError`. See [api.md](api.md) for the full method table.
 - `SSHProfileService` — folder-organized connection profiles.
   `NewSSHProfileService(store sshclient.ProfileStore) *SSHProfileService`.
   Types: `SSHProfileEntry`, `SSHProfileParams`. Error:
@@ -91,10 +92,13 @@ directly — only the SDK.
   `-o`/known-hosts/agent-socket options — the defining property of "local
   passthrough" is that xkey adds nothing to the `ssh` invocation beyond
   `-p`/`-i`/the target.
-- `resolveSSHConnect` / `runSSHConsole` set `Local = true` whenever
-  `--identity` or `--ssh-config-alias` is non-empty, and whenever no key
-  name is resolved (from flags or profile) — a key-less invocation always
-  falls through to local/passthrough rather than erroring.
+- `resolveSSHConnect` sets `Local = true` whenever `--identity` or
+  `--ssh-config-alias` is non-empty or the profile's key source is
+  `local`, and `runSSHConnect` takes the local path whenever no key name
+  is resolved (from flags or profile). `resolveSSHConsole` does the same
+  for `ssh console` (which has `--identity` but no `--ssh-config-alias`).
+  A key-less invocation always falls through to local/passthrough rather
+  than erroring.
 - `SSHConsoleService`'s issued tickets are **single-use**: `resolve`
   deletes the ticket from its map on first lookup, and unclaimed tickets
   are purged after `consoleTicketTTL` (2 minutes).

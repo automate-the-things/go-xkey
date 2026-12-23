@@ -1,6 +1,6 @@
 # Static Passwords — API
 
-> **Status: NORMATIVE** · Feature: `password` · Module: `go-xkey` · Last verified: 2026-10-01
+> **Status: NORMATIVE** · Feature: `password` · Module: `go-xkey` · Last verified: 2026-12-23
 
 Two separate transports, matching the "store location vs. session state"
 split in [architecture.md](architecture.md):
@@ -23,15 +23,22 @@ values.
 
 ## Remote: `xkmsd` session server
 
-`xkey password unlock`/`lock`/`access-mode`, and `xkey password status
---source xkmsd`, are the one part of this feature that crosses the network:
-they use `sdk/go/transport.PasswordService` (`Connect`, `Close`,
-`PasswordStoreUnlock`, `PasswordStoreLock`, `PasswordStoreStatus`,
-`PasswordStoreSetAccessMode`) against an `xkmsd` server selected by
-`--xkmsd-url`/`XKMSD_URL`/config, through the shared `newXKMSdClient`
-helper every xkey command group uses for xkmsd connectivity. The GUI's
-`StaticPasswordService` reaches the identical session verbs through
-`SetClient(transport.Client)`.
+`xkey password unlock`/`lock`/`access-mode`, the `xkey password vault`
+verbs, and `xkey password status --source xkmsd` are the one part of this
+feature that crosses the network. They call go-xkms
+`sdk/go/transport.PasswordService` (`PasswordStoreUnlock`,
+`PasswordStoreLock`, `PasswordStoreStatus`, `PasswordStoreSetAccessMode`,
+`PasswordVaultStatus`, `PasswordVaultEnroll`, `PasswordVaultRotate`,
+`PasswordVaultRemoveFactor`, `PasswordVaultRecover`) through the CLI's
+`PasswordStoreClientService`, which adds `Connect` and `Close`, against an
+`xkmsd` server selected by `--xkmsd-url`, `XKMSD_URL`/`XKEY_XKMSD_URL` or
+config, through the shared `newXKMSdClient` helper every xkey command group
+uses for xkmsd connectivity. The interface also has entry CRUD
+(`PasswordAdd`, `PasswordGet`, `PasswordList`, `PasswordUpdate`,
+`PasswordDelete`) and `PasswordGenerate`, which the CLI does not call (the GUI's server-side
+generator uses `PasswordGenerate`). The
+GUI's `StaticPasswordService` reaches the same session and vault verbs
+through `SetClient(transport.Client)`.
 
 No REST or gRPC surface is defined by this feature folder itself; `xkmsd`'s
 own transport implementation (TLS, auth, wire framing) is documented where
