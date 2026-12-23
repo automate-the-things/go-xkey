@@ -56,6 +56,99 @@ you.
 To run certificate and secret commands against an xkmsd server, see
 [configuration/README.md](configuration/README.md#connecting-to-an-xkmsd-server).
 
+## The CLI
+
+`xkey` is one binary for the GUI and the CLI. Any subcommand (or `--help` /
+`-h`) runs the CLI; no subcommand in a graphical session (`DISPLAY` or
+`WAYLAND_DISPLAY` on Linux) opens the GUI, if the binary was built with it.
+Two meta-flags are read before cobra sees the arguments, so no `--help` shows
+them: `--gui` forces the GUI even with a subcommand, `--no-gui` forces the CLI
+even without one. `xkey <command> --help` is the authoritative flag list; each
+feature's `cli.md` documents its verbs.
+
+`xkmsctl`, the go-xkms admin CLI for `xkmsd` (keys, certificates, users,
+backends, tenants, the cluster), is a different program. Its commands are in
+go-xkms, one `cli.md` per feature folder, indexed from the
+[go-xkms documentation](https://github.com/automate-the-things/go-xkms/blob/main/docs/README.md);
+the flags every `xkmsctl` command inherits are in
+`go-xkms/docs/key-management/cli.md`. Both CLIs have `barrier`, `ca`, `cert`,
+`pin`, `piv` and `fido2` groups, with different surfaces. `xkmsctl fido2`
+drives external FIDO2 hardware keys.
+
+### Building
+
+```bash
+make build-cli      # CLI only: build/bin/xkey-cli
+make build-local    # GUI and CLI: build/bin/xkey (needs the WebKit, libusb and BlueZ dev packages)
+make build          # GUI and CLI in the Docker builder image: build/bin/xkey
+```
+
+`make build-cli` builds with the `nogui` tag: no Wails, WebKit or frontend,
+and a bare `xkey` prints build instructions and exits 2. `make build-cli-fips`
+builds it FIPS-capable to `build/bin/xkey-cli-fips`. The GUI needs one of the
+Wails tags `production`, `dev` or `bindings`; `make build` and
+`make build-local` build the frontend and the browser extension first and use
+the production tag set, which `make print-build-tags` prints
+(`make print-cli-tags` prints the CLI set). Build through these targets, not a
+bare `go build ./cmd/xkey`, which leaves out `codec_json`, the tag the go-qrdb
+JSON codec needs. The phone and BLE commands under `xkey device` need the `ble`
+tag; without it they are stubs that report the feature unavailable.
+
+### Command groups
+
+| Command | Subcommands | Docs |
+|---|---|---|
+| `xkey auth` | `register`, `login`, `logout`, `refresh`, `status`, `token` | [headless-webauthn/cli.md](headless-webauthn/cli.md) |
+| `xkey oidc` | `login`, `token`, `refresh`, `logout`, `status`, `stop`, `providers` (`list`, `add`, `remove`), `import`, `aws` | [oidc/cli.md](oidc/cli.md) |
+| `xkey pin` | `set-so`, `set-user`, `change-so`, `change-user`, `verify`, `status`, `reset-lockout` | [setup-wizard/cli.md](setup-wizard/cli.md) |
+| `xkey unlock`, `xkey touch` | unlock a running instance; approve a presence request or type a password | [agent-automation/cli.md](agent-automation/cli.md) |
+| `xkey fido2` | the daemon itself; `start` (an alias with the same flags), `status`, `init-token`, `change-so-pin`, `provision-attestation`, `policy`, `profile` | [virtual-authenticator/cli.md](virtual-authenticator/cli.md), [fido2/cli.md](fido2/cli.md) |
+| `xkey uhid` | `setup` (Linux, root, hidden from `--help`; see [Quick start](#quick-start)) | [fido2/cli.md](fido2/cli.md) |
+| `xkey password` | `add`, `list`, `get`, `remove`, `type`, `unlock`, `lock`, `status`, `access-mode`, `vault` | [password/cli.md](password/cli.md) |
+| `xkey oath` | `add`, `list`, `generate`, `remove`, `scan`, `sync`, `push`, `pull` | [oath/cli.md](oath/cli.md) |
+| `xkey platform-store` | `put`, `get`, `delete`, `list`, `reseal`, `status` | [architecture/platform-store.md](architecture/platform-store.md) |
+| `xkey ca` | `info`, `issue`, `sign-csr`, `revoke`, `crl`, `check-revocation`, `bundle` | [configuration/](configuration/README.md#connecting-to-an-xkmsd-server) |
+| `xkey cert` | `request`, `show`, `export` | [piv/cli.md](piv/cli.md) |
+| `xkey trust` | `list`, `add`, `remove`, `show`, `bootstrap`, `classify`, `install`, `uninstall`, `fetch`, `import-platform` | [platform-trust/cli.md](platform-trust/cli.md) |
+| `xkey acme` | `account` (`register`, `update`, `deactivate`), `revoke`, `renew`, `enroll`, `endorse` | [acme/](acme/) |
+| `xkey key` | `ota-image` (`create`, `rotate`, `export`, `sign`), on xkmsd | |
+| `xkey tpm` | `status`, `info`, `pcrs`, `quote`, `ek`, `iak`, `idevid`, `lak`, `srk`, `provision`, `install`, `clear`, `policy`, `authority` | [seal/](seal/) |
+| `xkey piv` | `list`, `show`, `store`, `import`, `export`, `delete`, `generate`, `csr`, `status`, `phone-generate`, `phone-list`, `phone-push-cert`, `phone-pull-cert` | [piv/](piv/) |
+| `xkey usb` | `create`, `status`, `update`, `device` (`start`, `stop`, `status`) | [usb/](usb/) |
+| `xkey device` (alias `phone`) | `list`, `status`, `pair`, `unpair`, `scan`, `enroll`, `enroll-phone`, `connect`, `listen`, `relay`, `attest`, `attest-device`, `device-info`, `share`, `share-policy`, `import`, `sync`, `sync-status`, `sync-push`, `sync-pull` | [device/cli.md](device/cli.md) |
+| `xkey ssh` | `keys`, `host-keys`, `authorized-keys`, `connect`, `console`, `profile`, `local`, `sessions` | [ssh/cli.md](ssh/cli.md) |
+| `xkey luks2` | `seal`, `unseal`, `lock`, `wipe`, `migrate`, `import-data` | [luks/cli.md](luks/cli.md) |
+| `xkey barrier` | `init`, `seal`, `unseal`, `status` | [seal/cli.md](seal/cli.md) |
+| `xkey backup` | `create`, `restore`, `list`, `contents`, `to-device`, `from-device` | [seal/user.md](seal/user.md) |
+| `xkey extension` | `install`, `uninstall`, `status`, `serve`, `unpair`, `pair-status` | [autofill/cli.md](autofill/cli.md) |
+| `xkey browser` | `launch` | [browser-trust-injection/cli.md](browser-trust-injection/cli.md) |
+| `xkey agent` | `start`, `stop`, `status`, `code`, `pending`, `approve`, `reject`, `remove` | [agent/cli.md](agent/cli.md) |
+| `xkey config` | `show`, `init`, `path` | [configuration/](configuration/) |
+| `xkey app-access` | `enable`, `disable`, `status` | [autofill/cli.md](autofill/cli.md) |
+| `xkey provision` | provision a fresh instance for one agent | [agent-automation/](agent-automation/) |
+| `xkey secret-service` | run the freedesktop Secret Service daemon | [secret-service/](secret-service/) |
+| `xkey version` | version information | |
+
+The `xkey fido2` daemon flags are local, not persistent, so `policy` and
+`profile` do not take them; `policy` takes `list`, `set`, `get` and `delete`
+per relying party, `profile` takes `set` and `show`, and `status` honours the
+global `--socket`, as do `unlock` and `touch`. The GUI normally runs
+`xkey uhid setup` through privilege escalation
+(`cmd/xkey/cmd/uhid_setup.go:81`). The removal verb of `password` and `oath`
+is `remove`, not `delete`.
+`xkey password vault` takes `enroll`, `status`, `rotate`, `recover` and
+`remove`. Under `xkey tpm`: `ek` takes `show`, `export`, `backup` and
+`restore`; `iak` and `idevid` take `show`, `create`, `export` and `csr`;
+`idevid cert` has the one subcommand `import` (a CA-signed IDevID certificate;
+self-signed is refused), and `xkey tpm idevid csr export` writes the PEM CSR
+beside the bare `csr`, which emits TCG-CSR-IDEVID; `lak` takes `show`,
+`create` and `cert`; `policy` takes `create`, `list`, `get`, `describe`,
+`update`, `revoke`, `verify`, `delete`, `objects`, `key` and `auto-unseal`;
+`authority` takes `rotate`. Under `xkey ssh`: `keys` takes `generate`,
+`import`, `list`, `get`, `delete` and `export`; `host-keys` and
+`authorized-keys` take `add`, `list` and `remove`; `profile` takes `add`,
+`list`, `get`, `remove` and `mv`.
+
 ## Features
 
 | SPEC feature | Folder | What it covers |
