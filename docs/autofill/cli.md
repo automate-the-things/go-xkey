@@ -111,8 +111,7 @@ unreadable settings file fails with `ErrAppAccessLoadFailed`. Unlike the GUI,
 | `--no-auth` | `false` | Disable CTAP2 authentication for autofill (credentials returned without PIN/touch) |
 | `--no-pairing` | `false` | No effect on `serve`, which only logs it: the browser starts `xkey extension host`, which does the pairing check (`xkey extension host --no-pairing` turns it off) |
 | `--so-pin-stdin` | `false` | Read the SO PIN from stdin, to verify a sealed enterprise policy (no `--so-pin` value flag exists, deliberately — see `xkey pin --help`) |
-| `--tpm-device` | `$TPM_DEVICE_PATH` or `/dev/tpmrm0` | TPM device for the `tpm2` barrier strategy |
-| `--tpm-simulator` | `false` | In-process TPM simulator (requires a simulator build) |
+| `--tpm-device` | `$TPM_DEVICE_PATH` or `/dev/tpmrm0` | TPM device for the `tpm2` barrier strategy; a software TPM (swtpm) is named by its socket path |
 
 The barrier password comes from, in order, `--barrier-password-stdin`,
 `--barrier-password-file`, `XKEY_BARRIER_PASSWORD`, and a no-echo prompt when
@@ -174,7 +173,7 @@ xkey extension serve --no-barrier --no-auth
 
 # Unseal a tpm2-strategy barrier
 xkey extension serve --tpm-device /dev/tpm0
-xkey extension serve --tpm-simulator
+xkey extension serve --tpm-device /run/swtpm/swtpm.sock
 
 # Custom socket and log level
 xkey extension serve --socket "$XDG_RUNTIME_DIR/xkey-dev/xkey.sock" --log-level debug
