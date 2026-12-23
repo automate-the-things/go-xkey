@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"time"
 
 	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
@@ -200,7 +201,7 @@ Examples:
   # Unpair a device
   xkey device unpair "John's Pixel"
 
-  # Check connection status
+  # Show the stored pairing record (does not check the connection)
   xkey device status`,
 }
 
@@ -238,20 +239,24 @@ Examples:
 	RunE: runDeviceUnpair,
 }
 
-// deviceStatusCmd shows connection status.
+// deviceStatusCmd shows the stored pairing record.
 var deviceStatusCmd = &cobra.Command{
 	Use:   "status",
-	Short: "Show device connection status",
-	Long: `Display the current connection status of paired devices.
+	Short: "Show the stored pairing record of paired devices",
+	Long: `Show the stored pairing record of paired devices.
 
-Shows whether devices are currently connected, their signal strength,
-and the last time they were seen.
+Displays the name, address and pairing date saved when each device was
+paired. This command does not check the connection: it does not contact the
+device, so a device that is off or out of range is shown in the same way.
+
+With --device, only the device with that name is shown. If no paired device
+has that name, the command fails.
 
 Examples:
-  # Check status of all devices
+  # Show the stored record of all devices
   xkey device status
 
-  # Check status of a specific device
+  # Show the stored record of a specific device
   xkey device status --device "John's Pixel"`,
 	RunE: runDeviceStatus,
 }
@@ -276,7 +281,7 @@ func init() {
 
 	// Status flags. --device filters this one invocation's output and has no
 	// config-file meaning; read directly off the flag (go-xkms#1071).
-	deviceStatusCmd.Flags().String("device", "", "Specific device to check")
+	deviceStatusCmd.Flags().String("device", "", "Show only the paired device with this name")
 }
 
 // runDeviceList executes the device list command.
@@ -391,6 +396,12 @@ func runDeviceStatus(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
+	if deviceFilter != "" && !slices.ContainsFunc(cfg.Devices, func(d PairedDevice) bool {
+		return d.Name == deviceFilter
+	}) {
+		return &DetailError{Err: ErrDeviceNotFound, Detail: fmt.Sprintf(": %s", deviceFilter)}
+	}
+
 	_, _ = fmt.Fprintln(out, "Device Status:")
 	_, _ = fmt.Fprintln(out)
 
@@ -400,7 +411,6 @@ func runDeviceStatus(cmd *cobra.Command, args []string) error {
 			continue
 		}
 
-		// Check connection status
 		status := checkDeviceStatus(device, logger)
 
 		defaultMarker := ""
@@ -418,12 +428,10 @@ func runDeviceStatus(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// checkDeviceStatus checks if a device is reachable.
+// checkDeviceStatus returns the status line of a stored pairing record. It does
+// not contact the device, and the text says so.
 func checkDeviceStatus(device PairedDevice, logger *slog.Logger) string {
-	// For now, we just report the pairing status
-	// In a full implementation, we would attempt a BLE connection
-	// and send a ping to check if the device is online
-	return "Paired (connection check requires BLE)"
+	return "Paired (stored pairing record; connection not checked)"
 }
 
 // loadDevicesConfig loads the devices configuration from disk.
