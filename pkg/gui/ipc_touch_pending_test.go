@@ -46,6 +46,26 @@ func (n *promptNotifier) NotifyTouchRequired(*notify.TouchRequest) error {
 
 func (n *promptNotifier) Close() error { return nil }
 
+// maxTestSocketPathLen keeps test socket paths within AF_UNIX's sun_path:
+// 108 bytes on Linux and 104 on macOS, each including the trailing NUL.
+const maxTestSocketPathLen = 103
+
+// privateSocketPath returns a socket path in a fresh directory with mode 0700.
+// The directory is under TMPDIR unless that makes the path too long to bind.
+func privateSocketPath(t *testing.T) string {
+	t.Helper()
+	const name = "xkey-ipc.sock"
+	path := filepath.Join(t.TempDir(), name)
+	if len(path) > maxTestSocketPathLen {
+		short, err := os.MkdirTemp("/tmp", "xk-")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = os.RemoveAll(short) })
+		path = filepath.Join(short, name)
+	}
+	require.NoError(t, os.Chmod(filepath.Dir(path), 0o700))
+	return path
+}
+
 // TestGUIIPCHandler_TouchCompletesPendingRequest sends a touch over the app's
 // socket while the shared authenticator waits for user presence, and proves
 // the waiting request completes.
@@ -62,11 +82,7 @@ func TestGUIIPCHandler_TouchCompletesPendingRequest(t *testing.T) {
 	app.fido2DeviceService.SetAuthenticator(auth)
 	app.fido2DeviceService.AttachPresenceHandler(notifier)
 
-	// A short private directory: t.TempDir() can exceed the socket path limit.
-	sockDir, err := os.MkdirTemp("", "xk-")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
-	sockPath := filepath.Join(sockDir, "xkey-ipc.sock")
+	sockPath := privateSocketPath(t)
 	srv, err := ipc.NewServer(sockPath, &guiIPCHandler{app: app}, app.log)
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
