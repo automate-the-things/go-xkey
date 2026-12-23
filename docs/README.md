@@ -18,6 +18,44 @@ and [trust bootstrap](https://github.com/automate-the-things/go-xkms/tree/main/d
 A path written `go-xkms/pkg/...` in these documents is in that repository;
 any other path is in this one.
 
+## Quick start
+
+A first run on a Linux desktop, from a fresh install to an OATH code and a
+running FIDO2 virtual authenticator. It needs `xkey` on `$PATH`, the `uhid`
+kernel module and `sudo` rights once, for the `/dev/uhid` setup.
+
+```bash
+xkey barrier init
+echo JBSWY3DPEHPK3PXP | xkey oath add --name GitHub --issuer GitHub --secret-stdin
+xkey oath generate GitHub
+sudo xkey uhid setup          # then log out and back in
+xkey fido2 --storage file
+```
+
+`JBSWY3DPEHPK3PXP` is a public example secret; use the one your service gives
+you.
+
+1. `xkey barrier init` encrypts xkey's data directory at rest. Run it once,
+   before `xkey tpm`, `xkey pin` or any store on a fresh data directory. It
+   picks TPM 2.0 when there is one, otherwise the password-based `software`
+   strategy; `--strategy` forces one. See [seal/user.md](seal/user.md).
+2. `xkey oath add` reads the secret from stdin (`--secret-stdin`) or
+   `XKEY_OATH_SECRET`; there is no value flag, because a command-line value is
+   visible to other processes. See [oath/user.md](oath/user.md).
+3. A normal user cannot open `/dev/uhid`. `sudo xkey uhid setup` loads the
+   `uhid` module, installs the udev rule
+   `/etc/udev/rules.d/99-xkey-uhid.rules` (read and write for group `input`)
+   and adds the user who ran `sudo` to group `input`. Log out and back in so
+   the group applies.
+4. `xkey fido2` shows up in the browser as a USB security key while it runs.
+   `--storage` is `memory` (the default, lost on exit), `file` or `barrier`.
+   To set a PIN at startup, pass it on stdin without echo:
+   `read -rs XKEY_PIN && printf '%s\n' "$XKEY_PIN" | xkey fido2 --storage file --set-pin-stdin; unset XKEY_PIN`.
+   See [virtual-authenticator/user.md](virtual-authenticator/user.md).
+
+To run certificate and secret commands against an xkmsd server, see
+[configuration/README.md](configuration/README.md#connecting-to-an-xkmsd-server).
+
 ## Features
 
 | SPEC feature | Folder | What it covers |
@@ -70,7 +108,6 @@ index's own row: the documentation describes what `main` does today.
 | [architecture/](architecture/) | How the app is put together: backend selection, stores, setup and unlock |
 | [configuration/](configuration/) | The CLI's and the desktop app's config files, enterprise mode and enterprise setup |
 | [testing/](testing/) | Test suites that need a phone or a live xkmsd |
-| [usage/](usage/) | [Setting up a go-xkms server](usage/quickstart.md) to use with xKey, task guides and the [CLI reference](usage/cli/) |
 | [roadmap/](roadmap/) | Designs for the future SPEC features |
 | [reference/](reference/) | The standards the code implements |
 | [release.md](release.md) | The `-alpha` release on every green push to `main`, the release App, the binaries |
