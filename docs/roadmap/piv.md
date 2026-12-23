@@ -1,6 +1,6 @@
 # PIV Implementation Roadmap
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Scope: open plan for PIV-I; each phase is marked done or open against the code. For PIV as built, the [piv feature folder](../piv/architecture.md) is normative.
 
 xkey targets PIV-I (PIV-Interoperable, FIPS 201-3 / NIST SP 800-73-4) to enable physical access control and mTLS authentication from both desktop and mobile devices. The goal is for every PIV key to live on FIPS 140-2/3 validated hardware (PKCS#11 HSMs, TPM2, AWS/Azure/GCP cloud KMS).
@@ -42,7 +42,7 @@ Target: CA private keys, PIV slot keys, and content signing keys all reside in v
 | Requirement | Capability | Status |
 |-------------|-----------|--------|
 | Phishing-resistant MFA (OMB M-22-09) | FIDO2/CTAP2 (`go-xkms/pkg/fido2/`) | Done |
-| mTLS client auth | PKCS#11 module + PIV certificates (`go-xkms/pkg/auth/pkcs11_tls.go:236`) | Done |
+| mTLS client auth | PKCS#11 module + PIV certificates (`go-xkms/pkg/auth/pkcs11_tls.go:237`) | Done |
 | PIV certificate management | All slots, file/TPM2/PKCS#11 storage (`go-xkms/pkg/pivcert/`) | Done |
 | CA with PIV-I certificate profiles | `go-xkms/pkg/ca/` has no PIV profile or PIV OIDs | Open |
 | CRL generation | `go-xkms/pkg/ca/revocation.go` | Done |
@@ -64,7 +64,7 @@ Target: CA private keys, PIV slot keys, and content signing keys all reside in v
 - `module_piv.go` creates PKCS#11 objects (CKO_CERTIFICATE, CKO_PUBLIC_KEY, CKO_PRIVATE_KEY) per slot (`LoadPIVObjects`)
 
 **mTLS via PKCS#11** (`go-xkms/pkg/auth/pkcs11_tls.go`):
-- `NewPKCS11TLSConfig()` (`pkcs11_tls.go:236`) creates a `tls.Config` for PKCS#11-backed client auth
+- `NewPKCS11TLSConfig()` (`pkcs11_tls.go:237`) creates a `tls.Config` for PKCS#11-backed client auth
 - The `libxkms_pkcs11.so` shared library is built by the root `Makefile`
 
 **PIV Certificate Storage** (`go-xkms/pkg/pivcert/`):
@@ -565,7 +565,7 @@ APDUs are transport-agnostic — if the APDU engine passes validation via vpcd, 
 
 ### Makefile Targets
 
-Planned, not yet present. Today's PIV integration target is `make integration-test-piv` in `xkey/Makefile` (`./test/integration/piv/...`, line 580); the targets below, aimed at the planned `pkg/piv/` and vpcd harness, do not exist.
+Planned, not yet present. Today's PIV integration target is `make integration-test-piv` in the `Makefile` (`./test/integration/piv/...`, line 673); the targets below, aimed at the planned `pkg/piv/` and vpcd harness, do not exist.
 
 ```makefile
 test-piv:

@@ -1,6 +1,6 @@
 # Headless WebAuthn — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `headless-webauthn` · Module: `go-xkey` · Last verified: 2026-09-23
+> **Status: NORMATIVE** · Feature: `headless-webauthn` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## Exported surface
 
@@ -41,7 +41,6 @@ device), the CLI (`cmd/xkey/cmd/auth.go`, `auth_piv.go`,
 | `--email` | — | **required** — the canonical login key to enrol |
 | `--display-name` | the login key | human-readable name |
 | `--pin-stdin` | `false` | read the authenticator's CTAP2 PIN from standard input |
-| `--pin` | `""` | the same PIN as a flag value; visible in the process list |
 
 `xkey auth login`:
 
@@ -54,14 +53,19 @@ device), the CLI (`cmd/xkey/cmd/auth.go`, `auth_piv.go`,
 | `--slot` | `9a` (`PIVSlotAuthentication`) | PIV slot, with `--piv` |
 | `--backend` | software | PIV key backend: `software` or `pkcs11`, with `--piv` |
 | `--pin-stdin` | `false` | read the authenticator's CTAP2 PIN from standard input (WebAuthn path only) |
-| `--pin` | `""` | the same PIN as a flag value; visible in the process list |
+| `--barrier-password-stdin` | `false` | read the barrier password from standard input (`--piv --backend software`) |
+| `--barrier-password-file` | `""` | read the barrier password from a file, first line (`--piv --backend software`) |
+
+There is no `--pin` value flag on either verb: a value on the command line is
+visible to every process on the host. `XKEY_PIN` is the only other PIN source,
+and `XKEY_BARRIER_PASSWORD` the other barrier-password source.
 
 ## CTAP2 PIN input
 
-Both PIN flags, on every command that takes a PIN, are declared by one helper
+The PIN flag, on every command that takes a PIN, is declared by one helper
 and read by one resolver — `addPINFlags` and `resolvePINInput` in
 `cmd/xkey/cmd/pin_input.go`. `xkey unlock` uses the same pair, so the
-precedence (`--pin-stdin` -> `XKEY_PIN` -> `--pin`) cannot drift between verbs.
+precedence (`--pin-stdin` -> `XKEY_PIN`) cannot drift between verbs.
 
 Invariants:
 
@@ -114,8 +118,8 @@ with the authenticator's own remaining-attempts counter
 (`Authenticator.PINRetries`, CTAP 2.1 6.5.5.2), so a key approaching lockout
 says so. `errors.Is(err, fido2.ErrInvalidPIN)` still matches.
 
-`xkey auth status --server <url>`, `xkey auth token --server <url>`,
-`xkey auth refresh`, `xkey auth logout`.
+Session verbs: `xkey auth status [--server <url>]`, `xkey auth token --server <url>`,
+`xkey auth refresh --server <url>`, `xkey auth logout --server <url>`.
 
 ## Invariants
 
@@ -185,8 +189,9 @@ is set where the authenticator runs
 not on the `auth` verbs — a headless login inherits whatever backend the running
 `xkey fido2` daemon was started with.
 
-`pkg/serverregistry` records the servers this xkey knows, so `--server` can
-be a known name rather than a full URL after the first enrolment.
+`pkg/serverregistry` records the servers this xkey knows, keyed by URL:
+`--server` is always the full URL given at registration, which `auth login`
+looks up with `Lookup`.
 
 ## Persistence
 

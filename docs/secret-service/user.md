@@ -1,6 +1,6 @@
 # Secret Service — User Guide
 
-> **Status: NORMATIVE** · Feature: `secret-service` · Module: `go-xkey` · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `secret-service` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## What this is for
 
@@ -30,11 +30,17 @@ it prompts on its own terminal:
 Enter barrier password to unlock the secret service:
 ```
 
+Without a terminal it reads the first line of its piped standard input
+instead.
+
 To avoid that prompt, supply the password up front:
 
 ```
 xkey secret-service --barrier-password-file ~/.xkey/barrier-password
 ```
+
+The first line of the file is used. `--barrier-password-stdin` and the
+`XKEY_BARRIER_PASSWORD` environment variable work too (see [cli.md](cli.md)).
 
 Keep that file's permissions restrictive (`chmod 600`) — anyone who can read
 it can unlock your secret store.
@@ -42,9 +48,11 @@ it can unlock your secret store.
 ## Locking and unlocking
 
 There is one lock for everything this daemon exposes: the barrier itself.
-Locking it (from another terminal: `xkey barrier seal`, or a client that
-calls the Secret Service `Lock` method) locks every collection and item at
-once; nothing sealed can be read until it is unlocked again — no session-bus
+The daemon holds its own unsealed barrier in memory: a client that calls
+the Secret Service `Lock` method seals it, and stopping the daemon
+(`Ctrl-C`/`SIGTERM`) drops it. Running `xkey barrier seal` in another
+terminal opens a separate barrier instance and does not lock the running
+daemon. Locking locks every collection and item at once; nothing sealed can be read until it is unlocked again — no session-bus
 client, including a compromised one, can read a secret while it is locked.
 
 ## Using it with git
@@ -81,7 +89,8 @@ protocol, not a separate copy.
 
 ## FIPS mode
 
-Under `GODEBUG=fips140=only` (or a FIPS build), the encrypted D-Bus session
-transport is unavailable; the daemon falls back to its unencrypted
-transport instead. This is safe: that transport only ever crosses the local
+Under `GODEBUG=fips140=only` (or a FIPS build), the daemon refuses the
+encrypted D-Bus session transport (`dh-ietf1024-sha256-aes128-cbc-pkcs7`)
+and accepts only the unencrypted `plain` transport; a client must open its
+session with `plain`. This is safe: that transport only ever crosses the local
 D-Bus session bus on this machine, never a network.
