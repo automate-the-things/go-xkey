@@ -1,6 +1,7 @@
 # Phone as HSM — CLI
 
 > **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 Binary: `xkey`, group `device` (`cmd/xkey/cmd/device*.go`).
 
@@ -36,12 +37,12 @@ been verified with the Security Officer PIN. Supply it with `--so-pin-stdin`
 (preferred) or `XKEY_SO_PIN`; a sealed policy that does not verify
 refuses the pairing (`ErrPairingPolicyRefused`). Without an SO PIN the sealed
 policy is not consulted and an unattestable device is refused whatever
-`devices.yaml` says (#118).
+`devices.yaml` says.
 
 `--force` only when you mean to replace an existing pairing — it discards the
 old binding.
 
-## The barrier, when one exists (#42)
+## The barrier, when one exists
 
 `device pair`, `device listen` and `device attest-device` open this host's
 barrier, if one has been initialized, **before** doing anything else with a
@@ -106,7 +107,7 @@ the verbs below are the phone-specific ones this folder owns.
 | Verb | Flags |
 |---|---|
 | `device attest <key-id>` | `--device` (specific paired device), `--no-verify` (skip certificate chain verification), `--timeout` (default `1m0s`, includes biometric wait) |
-| `device attest-device` | `--device` (defaults to the default device), `--force` (ignore the grace period and re-attest anyway), `--set-grace-period` (duration, e.g. `5m`, `30m`; default `0s`), `--barrier-password-stdin` / `--barrier-password-file` (opens a barrier if one exists — #42, see above) |
+| `device attest-device` | `--device` (defaults to the default device), `--force` (ignore the grace period and re-attest anyway), `--set-grace-period` (duration, e.g. `5m`, `30m`; default `0s`), `--barrier-password-stdin` / `--barrier-password-file` (opens a barrier if one exists, see above) |
 | `device device-info [device-name]` | — |
 | `device enroll-phone` | `--device` (defaults to the default device), `--ca` (`local` or `xkms`, default `local`), `--subject` (subject DN to request), `--validity` (credential lifetime and re-attestation cadence; duration, default `0s` meaning 90 days), `--min-security-level` (`software`, `trusted_environment`, or `strongbox`; default `trusted_environment`), `--require-verified-boot` (default `true`), `--allow-package` (Android package name, repeatable), `--allow-signer` (hex SHA-256 signing digest, repeatable), `--allow-unpinned` (permit an allow-listed package with no signing digest; development only, default `false`) |
 
@@ -171,7 +172,7 @@ xkey device sync-status --device "Pixel-8"
 | Verb | Purpose |
 |---|---|
 | `device connect <address>` | Connect to a specific address |
-| `device listen` | Wait for an inbound connection (opens a barrier if one exists — #42, see above); `--device`, `--name` (advertised name, default the hostname), `--timeout` (`0` waits indefinitely), `--attestation-mode` (`auto`, `tpm2` or `software`; default `auto`), `--tpm-device` (default `/dev/tpmrm0`), `--tpm-enrollment`, `--tpm-pcr-bank`, `--allow-sync`, `--so-pin-stdin`, `--barrier-password-stdin` / `--barrier-password-file` |
+| `device listen` | Wait for an inbound connection (opens a barrier if one exists, see above); `--device`, `--name` (advertised name, default the hostname), `--timeout` (`0` waits indefinitely), `--attestation-mode` (`auto`, `tpm2` or `software`; default `auto`), `--tpm-device` (default `/dev/tpmrm0`), `--tpm-enrollment`, `--tpm-pcr-bank`, `--allow-sync`, `--so-pin-stdin`, `--barrier-password-stdin` / `--barrier-password-file` |
 | `device relay` | Run the TCP relay path |
 
 ```
@@ -186,7 +187,7 @@ xkey device relay --enable-tcp --allow-sync
 agent-enrollment verb that reaches a previously enrolled master xkmsd using
 the certificate obtained during enrollment -- see `device enroll`.)
 
-`device relay` (go-xkms#1306) is the TCP counterpart to `device listen`'s
+`device relay` is the TCP counterpart to `device listen`'s
 BLE peripheral, not a pairing mechanism: it serves an **already-paired**
 device's phone-initiated session, pinned to that device's Noise static key
 exactly the way `device listen` pins to it, and gated on the same live
