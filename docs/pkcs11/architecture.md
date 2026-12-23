@@ -12,8 +12,8 @@ IPC server side that answers them. It does not cover the PKCS#11 module
 itself (`go-xkms/cmd/pkcs11-module`, a cgo shared library other applications
 `dlopen`) or the PKCS#11 crypto **backend** (a way to store xkms keys on an
 HSM) — both are root-owned and documented at
-[`../../../docs/pkcs11-provider-module/`](https://github.com/automate-the-things/go-xkms/tree/main/docs/pkcs11-provider-module/)
-and [`../../../docs/pkcs11-backend/`](https://github.com/automate-the-things/go-xkms/blob/main/docs/pkcs11-backend/architecture.md)
+[`go-xkms/docs/pkcs11-provider-module/`](https://github.com/automate-the-things/go-xkms/tree/main/docs/pkcs11-provider-module/)
+and [`go-xkms/docs/pkcs11-backend/`](https://github.com/automate-the-things/go-xkms/blob/main/docs/pkcs11-backend/architecture.md)
 respectively. There is no `xkey pkcs11` CLI verb group; PKCS#11 is a
 `--backend pkcs11` (or `--device-backend pkcs11`) option accepted by
 several unrelated commands — see [cli.md](cli.md).
@@ -162,5 +162,5 @@ same root `PKCS11Transport` contract.
 - [CLI](cli.md) — every `--backend pkcs11` / `--pkcs11-*` flag, by command
 - [API](api.md) — GUI Wails bindings and the IPC wire protocol
 - [User Guide](user.md) — task-oriented usage
-- Root PKCS#11 module: [`../../../docs/pkcs11-provider-module/`](https://github.com/automate-the-things/go-xkms/tree/main/docs/pkcs11-provider-module/)
-- Root PKCS#11 manager and backend: [`../../../docs/pkcs11-provider-module/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/pkcs11-provider-module/engineering.md#pkgpkcs11manager), [`../../../docs/pkcs11-backend/`](https://github.com/automate-the-things/go-xkms/blob/main/docs/pkcs11-backend/architecture.md)
+- Root PKCS#11 module: [`go-xkms/docs/pkcs11-provider-module/`](https://github.com/automate-the-things/go-xkms/tree/main/docs/pkcs11-provider-module/)
+- Root PKCS#11 manager and backend: [`go-xkms/docs/pkcs11-provider-module/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/pkcs11-provider-module/engineering.md#pkgpkcs11manager), [`go-xkms/docs/pkcs11-backend/`](https://github.com/automate-the-things/go-xkms/blob/main/docs/pkcs11-backend/architecture.md)
