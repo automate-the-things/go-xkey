@@ -36,9 +36,13 @@ the connection goes, it returns to the local store.
 
 Once `xkey barrier init` has run, every command that uses the local store
 fails with `ErrSSHStoreBarrierEncrypted`, even while the app is unlocked
-(`xkeySSHBackend`, `ssh.go`). Manage SSH in the app, or use an xkmsd with
-`--server`. Saved profiles live in that store, so `connect` and `console`
-then treat a profile name as a plain hostname.
+(`xkeySSHBackend`, `ssh.go`). Manage SSH in the app. `--server` helps only
+`keys`, `host-keys`, `authorized-keys` and a `connect` without an xkey key
+(plain passthrough). A `connect` with an xkey key and every `console`, with
+or without `--server`, still open the local pin store and fail
+(`sshClientWithHostKeys`, `ssh.go`; `ssh_console_cmd.go`). `profile` and
+`sessions` always use the local store. Saved profiles live in that store, so
+`connect` and `console` then treat a profile name as a plain hostname.
 
 ## `xkey ssh keys`
 
@@ -95,6 +99,9 @@ Shared flags: `--scope` (default `user`), `--owner` (default `$USER`, then
 `$LOGNAME`, then `default`). `list` has no default for either: it lists
 every scope and owner unless you set them. `connect` and `console` read
 pins under owner `local`, so pass `--owner local` to `add` and `remove`.
+They also always read this machine's pin store, while `add` and `remove`,
+like every `host-keys` verb, act on the xkmsd when one is configured: pass
+`--local` to change the pins that `connect` and `console` use.
 
 | Flag | Applies to | Default | Description |
 |---|---|---|---|
@@ -108,6 +115,7 @@ xkey ssh host-keys add --host bastion.example.com --key "ssh-ed25519 AAAA..." --
 xkey ssh host-keys add --host bastion.example.com --file bastion_host_key.pub --owner local
 xkey ssh host-keys list
 xkey ssh host-keys remove --host bastion.example.com --owner local
+xkey ssh host-keys add --host bastion.example.com --file bastion_host_key.pub --owner local --local  # with an xkmsd configured
 ```
 
 **One of `--key`/`--file` is required** (`--key` wins when both are
@@ -186,7 +194,7 @@ binary.
 | `--key-owner` | *(empty — none sent to an xkmsd server, which resolves it to the caller, also for a profile saved with owner `local` but no `--key-source local` (pass `--key-owner local` per call to reach that owner); `local` for the local store (no server configured), `--local`, `--identity` or `--ssh-config-alias`)* | Key owner |
 | `--port` | `0` (→ `22`) | Target port |
 | `--user` | *(empty)* | Remote user (for `user@host` targets without an inline user) |
-| `--known-hosts-policy` | `barrier` | Where to record new pins: `barrier`\|`system`\|`both` |
+| `--known-hosts-policy` | `barrier` | Where a managed-key `connect` records new pins: `barrier` (xkey's store), `system` (only `~/.ssh/known_hosts`), `both` |
 | `--local` | `false` | Authenticate via the operator's own ssh-agent/`~/.ssh` identities — plain passthrough `ssh` |
 | `--ssh-config-alias` | *(empty)* | `ssh_config(5)` `Host` alias (implies `--local`) |
 | `--identity` | *(empty)* | Identity file path or `agent:<SHA256-fingerprint>` (implies `--local`) |
@@ -228,8 +236,13 @@ works against OpenSSH 8.8 and later and FIPS targets that refuse `ssh-rsa`
 | `--identity` | *(empty)* | Identity file path or `agent:<SHA256-fingerprint>` (implies `--local`) |
 
 The console sends no host-key policy, so an unpinned host fails the
-handshake with no prompt. Connect once with `xkey ssh connect`, or pin the
-host with `xkey ssh host-keys add --owner local`, first. A profile saved
+handshake with no prompt. Connect once with `xkey ssh connect --key
+<name>`, or pin the host with `xkey ssh host-keys add --owner local` (and
+`--local` when an xkmsd is configured), first. Only a `connect` with an
+xkey key records a pin: with no key, `--local`, `--identity` or
+`--ssh-config-alias` it runs plain `ssh`, and `--known-hosts-policy system`
+skips xkey's store. The `--local` and `--identity` examples below therefore
+need a `host-keys add` first. A profile saved
 with `--ssh-config-alias` works with `connect` only: `console` ignores the
 alias.
 
