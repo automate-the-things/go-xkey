@@ -1,6 +1,7 @@
 # Device Pairing and Enrollment — Architecture
 
 > **Status: NORMATIVE** · Feature: `device` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## The problem
 
@@ -40,13 +41,13 @@ interface never touches `pkg/pairing` at all.
 **This folder owns**: the `device enroll` / `device connect` client-side
 agent-enrollment flow (the counterpart to [agent](../agent/)'s server side)
 and the devices.yaml multi-record config format as a CLI artifact.
-`pkg/qrgen`/`pkg/qrscan` are covered under "`device relay` does not
-pair" below — no CLI verb constructs a `qrgen.PairingPayload`.
+`pkg/qrgen`/`pkg/qrscan` are libraries; no CLI verb constructs a
+`qrgen.PairingPayload`.
 
 **[phone-hsm](../phone-hsm/) owns**: everything about *why* phone pairing is
 shaped the way it is — the Noise XX protocol choice, the attestation model,
-the barrier custody of the local Noise private key (#42), the SO-PIN-gated
-enterprise pairing policy (#118), and the full verb-by-verb operational
+the barrier custody of the local Noise private key, the SO-PIN-gated
+enterprise pairing policy, and the full verb-by-verb operational
 reference for `pair`, `scan`, `listen`, `attest*`, `*-sync`, `share*`. Those
 verbs are documented once, in [phone-hsm/cli.md](../phone-hsm/cli.md) and
 [phone-hsm/architecture.md](../phone-hsm/architecture.md); this folder does
@@ -59,36 +60,25 @@ device that runs `enroll` to obtain a certificate and `connect` to use it.
 
 ## Rejected: a unified device-type record
 
-There is no device-type model: no `pairing.DeviceType`
-(phone / agent / desktop / usb), no `pairing.EnrollmentMethod`, and no
-separate `pairing.AttestationPolicy` type (`RequireTPM`, `RequireSecureBoot`,
-…) beside `pairing.PairedDevice`. Nothing would
-construct or enforce them, so the package does not export them as an
-aspirational API. There is no desktop or USB device type; `usb` in this
-feature is a *transport* for phone pairing (USB AOA), not a device kind. See
-[engineering.md](engineering.md) for the real `PairedDevice` shape.
+One record type for phones, agents, desktops and USB devices is rejected:
+agents and phones enrol by different protocols and share no fields. `usb` is
+a transport for phone pairing (USB AOA), not a device kind. See
+[engineering.md](engineering.md) for `PairedDevice`.
 
-## `device relay` does not pair (go-xkms#1306)
+## `device relay` serves a paired device only
 
-`xkey device relay` has no `--qr` flag and no first-pairing role. It is the
-TCP counterpart to `device listen`'s BLE peripheral, serving an **already
-paired** device's session (pinned to that device's stored Noise static key,
-gated on live attestation). A QR code carrying a `qrgen.PairingPayload`
-(`pkg/qrgen/payload.go`) is not a pairing path: a relay that never reads the
-payload's `Code`, wires no `pairing.confirm` handler and generates a
-throwaway key on every invocation has nothing a phone could pin to.
-`xkey device pair` (BLE) has no TCP counterpart.
-See [phone-hsm/cli.md](../phone-hsm/cli.md#connectivity) and
+`xkey device relay` is the TCP counterpart of `device listen`. It serves an
+already paired device's session, pinned to that device's stored Noise static
+key and gated on live attestation. It is not a pairing mechanism: `xkey device
+pair` (BLE) has no TCP counterpart. See
+[phone-hsm/cli.md](../phone-hsm/cli.md#connectivity) and
 [phone-hsm/user.md](../phone-hsm/user.md#when-the-phone-is-not-on-the-same-bus)
 for the command.
 
-`pkg/qrgen` and `pkg/qrscan` are unchanged and still exist, but as
-of this change no `xkey device` (or any other) CLI verb constructs a
-`qrgen.PairingPayload` or drives `qrscan.ScanModePairing` — both packages
-are reachable only as libraries, with no current caller. Reviving a
-QR-based pairing flow would need a real protocol addition (a one-time code
-verified by both sides, at minimum) coordinated with xkey-android, not a
-restoration of the flag removed here.
+No CLI verb constructs a `qrgen.PairingPayload` or drives
+`qrscan.ScanModePairing`. A QR-based pairing flow would need a protocol
+addition (a one-time code verified by both sides, at minimum) coordinated
+with xkey-android.
 
 ## Build-tag boundary
 

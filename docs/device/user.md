@@ -1,6 +1,7 @@
 # Device Pairing and Enrollment — User Guide
 
 > **Status: NORMATIVE** · Feature: `device` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 This page covers the two things you bring a second machine into xkey's trust
 boundary for: using a phone as a hardware key backend, and letting a remote
@@ -16,8 +17,8 @@ xkey device pair
 xkey device pair --device "Pixel-8" --timeout 60s
 ```
 
-Requires a binary built with `-tags ble` (the release binaries are). The
-phone must be running the xkey-android app and advertising. Pairing performs
+Requires a binary built with `-tags ble` (`make build` and `make build-cli`
+are; the release binaries are not). The phone must be running the xkey-android app and advertising. Pairing performs
 a Noise XX handshake and, unless your policy says otherwise, refuses to
 complete if the phone's hardware attestation cannot be verified.
 

@@ -1,6 +1,7 @@
 # Agent Automation — User Guide
 
 > **Status: NORMATIVE** · Feature: `agent-automation` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## The problem this solves
 
@@ -49,8 +50,7 @@ printf '%s' "$XKEY_PIN" | xkey auth login --pin-stdin \
 ```
 
 `auth register` and `auth login` take the authenticator's PIN from
-`--pin-stdin`, then `XKEY_PIN`. There is no `--pin` value flag — it was
-removed, because a value on the command line is visible to every other
+`--pin-stdin`, then `XKEY_PIN`. There is no `--pin` value flag, because a value on the command line is visible to every other
 process on the host via `ps`. Use `--pin-stdin`.
 
 The same two sources drive `xkey unlock`, for an xkey instance that owns an
@@ -147,9 +147,7 @@ WebDriver session can answer it. Registration can look like it works around
 this because Chrome takes the `pinUvAuthToken` route there, but assertions
 stop cold.
 
-**Why xkms does not report `uv=true` whenever the barrier is unsealed**
-(#395, #365, #280): an unsealed barrier does not prove a human was present
-in this ceremony. CTAP 2.1 §6.1.2/§6.2.2 define the UV flag as the
+**An unsealed barrier does not set `uv=true`.** CTAP 2.1 §6.1.2/§6.2.2 define the UV flag as the
 outcome of a verification method — PIN, biometric — performed *inside that
 ceremony*, not a property inherited from an earlier, unrelated event such as
 unsealing at startup; WebAuthn L2 §5.2.1 lets a relying party gate
@@ -257,8 +255,8 @@ actually need it, and keep `"discouraged"` scoped to the flows that do not.
 
 ### `--auto-uv` does not exist, and would not help here anyway
 
-`--auto-uv` on `xkey fido2` was proposed and removed by #365 for the same
-reason `uv=true`-from-unseal was rejected above: it reported verification
+`--auto-uv` on `xkey fido2` is rejected for the same
+reason `uv=true`-from-unseal is rejected above: it would report verification
 that had not happened. The trade that remains for machine identity is
 `--require-touch=false` with a real PIN sent on every ceremony (see "The
 flags", above) — the daemon still performs a verification, it just performs
@@ -350,7 +348,7 @@ up, and the SSH public key and fingerprint. It never prints a secret.
 | `daemon is not running` | the daemon is not running, or `--socket` disagrees | start `xkey fido2`; check the path |
 | the SDK will not authenticate | `XKEY_IPC_SOCKET` unset or wrong | export it |
 | credentials gone after the job restarts | `--storage memory` | use `--storage file` |
-| the PIN turned up in a CI log | a leftover `--pin <value>` from before go-xkms#272 | switch to `--pin-stdin` — `auth`, `unlock` and `provision` have no `--pin` flag at all (on `xkey fido2`, `--pin` is only the on/off switch for PIN support) |
+| the PIN turned up in a CI log | a leftover `--pin <value>` in a script | switch to `--pin-stdin` — `auth`, `unlock` and `provision` have no `--pin` flag at all (on `xkey fido2`, `--pin` is only the on/off switch for PIN support) |
 | `unlock` refuses every PIN, even one you know is right | the unlock-attempt budget hit zero | `xkey pin reset-lockout` against the daemon's data directory |
 | it works locally, not in the container | `$XDG_RUNTIME_DIR` differs, or no TPM | set `--socket` explicitly; check the backend |
 
@@ -358,4 +356,4 @@ up, and the SSH public key and fingerprint. It never prints a secret.
 
 - The authenticator itself: [`../virtual-authenticator/user.md`](../virtual-authenticator/user.md)
 - Enrolling and signing in headlessly: [`../headless-webauthn/user.md`](../headless-webauthn/user.md)
-- The password vault behind `xkey touch --password`: [`../../../docs/password-vault/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/password-vault/user.md)
+- The password vault behind `xkey touch --password`: [`go-xkms/docs/password-vault/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/password-vault/user.md)

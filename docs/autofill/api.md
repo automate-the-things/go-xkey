@@ -1,6 +1,7 @@
 # Browser Extension AutoFill — API
 
 > **Status: NORMATIVE** · Feature: `autofill` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 Three transports carry this feature's traffic, all local to the machine
 running xKey — none of it crosses the network.

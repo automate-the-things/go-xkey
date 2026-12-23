@@ -1,6 +1,7 @@
 # Headless WebAuthn — CLI
 
 > **Status: NORMATIVE** · Feature: `headless-webauthn` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 Binary: `xkey`, group `auth` (`cmd/xkey/cmd/auth.go`). Needs a running
 `xkey fido2` daemon to hold the credential — see
@@ -49,9 +50,9 @@ store cannot break a working pinned invocation.
 yet.** It verifies the server before a credential is created for it.
 
 **Pass `--email`.** It is the canonical login key the server resolves the
-account by, and it has no default. There is no `--username` flag: the old
-default was the current OS user — in a container usually `root` or a numeric
-UID — which the ceremony then looked up as an email and missed.
+account by, and it has no default. There is no `--username` flag: a guessed
+default, such as the current OS user, would be looked up as an email and
+miss.
 
 ### Supplying the authenticator's CTAP2 PIN
 
@@ -62,7 +63,7 @@ this applies to a default install.** An authenticator with no PIN configured
 needs none, and both verbs work unchanged without these flags.
 
 There is no `--pin` value flag on `xkey auth register`/`xkey auth login`
-(go-xkms#272 removed it; see `pinUsage` in `cmd/xkey/cmd/pin_input.go`): a
+(see `pinUsage` in `cmd/xkey/cmd/pin_input.go`): a
 value on the command line is visible to every other process on the host via
 `ps`. Unrelated to the authenticator's PIN is `--spki-pin`, the server's
 public-key pin — the two are easy to confuse on `auth register`, where both
