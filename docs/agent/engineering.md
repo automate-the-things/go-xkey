@@ -1,13 +1,14 @@
 # Network Agent — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `agent` · Module: `go-xkey` · Last verified: 2026-09-28
+> **Status: NORMATIVE** · Feature: `agent` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## Exported surface
 
 Package `pkg/agent`:
 
 - `Server` — the master-side mTLS/gRPC listener. `NewServer(cfg, enrollment, logger)`,
-  `Start()`, `Stop()`, `ConnectedAgents()`, `IsRunning()`, `Addr()`.
+  `Start()`, `Stop()`, `ConnectedAgents()`, `IsRunning()`, `Addr()`. `Start`
+  creates the gRPC server and its listener but registers no gRPC services.
 - `Client` / `SSHProxy` — agent-side connection and the local SSH agent
   socket it backs. Unchanged by this feature.
 - `EnrollmentService` — the business-logic layer for enrollment,
@@ -19,6 +20,11 @@ Package `pkg/agent`:
   of its own. The CLI connects a client for it per command; the GUI's
   `AgentService` binds one to the connected server client on
   `EventServerConnected` and drops it on disconnect.
+  `NewXKMSdCA(client, profile, validityDays)` takes the certificate profile
+  (`CertProfileDefault`, `"client"`) and validity (0 = the CA's default);
+  each call is bounded by `CAOperationTimeout`. `SignCSR` returns the leaf
+  certificate followed by its chain, and a CA refusal surfaces as
+  `*CARefusalError`.
 - `EnrollmentStore` — persistence for enrolled agent records, one-time
   enrollment codes, and pending admin-approval requests.
   `FileStore` (JSON files under `agents/`, `codes/`, `pending/`
@@ -103,9 +109,9 @@ type EnrollmentStore interface {
 Every existing and new `EnrollmentStore` implementation (`FileStore`,
 `MemoryStore`, `DAOStore`, and any test double) must implement all eleven
 methods; there is no default or embeddable base. `EnrollmentService` itself
-now holds no mutex and no in-memory state - `codes`, `pending`, and its
-`sync.RWMutex` fields are gone - since every mutable fact it needs lives in
-the store. Any number of `EnrollmentService` instances, in any number of
+holds no mutex and no in-memory state (its fields are the config, the CA,
+the store and the logger), since every mutable fact it needs lives in the
+store. Any number of `EnrollmentService` instances, in any number of
 processes, backed by the same store observe and mutate the same state.
 
 `FileStore.ConsumeCode`'s cross-process guarantee rests on `os.Remove`'s
@@ -120,7 +126,8 @@ compare-and-delete - go-qrdb's `GenericDAO` has no atomic primitive for it
 yet - documented as a gap in `DAOStore`'s doc comment, since it is the
 clustered/embedded backend, not the default CLI/GUI path (`FileStore`).
 
-`PendingEnrollment.Reason` is gone: `RejectEnrollment` deletes the pending
+`PendingEnrollment` carries `ID`, `CSR`, `Fingerprint`, `RequestedAt` and
+`Status`, and no rejection reason: `RejectEnrollment` deletes the pending
 record instead of marking it `"rejected"`, so there is no resting record
 left to carry a reason. The reason parameter is logged and emitted as an
 event at rejection time only.
@@ -144,17 +151,28 @@ func (s *EnrollmentService) RemoveAgent(id string) error
 func (s *EnrollmentService) CleanExpiredCodes() (int, error)
 ```
 
-`Server.buildTLSConfig` wires `VerifyAgentCertificate` into
-`tls.Config.VerifyPeerCertificate` whenever `tls_ca_file` is configured
-(mTLS mode). Plaintext/no-mTLS mode — development only — has no client
-certificate to verify and does not install the hook.
+`Server.buildTLSConfig` returns no TLS configuration (plaintext) unless both
+`tls_cert_file` and `tls_key_file` are set. With them it requires TLS 1.3
+and sets `SessionTicketsDisabled`. When `tls_ca_file` is also configured
+(mTLS mode) it requires and verifies a client certificate against that CA
+and wires `Server.verifyConnection`, which calls `VerifyAgentCertificate`,
+into `tls.Config.VerifyConnection`. `VerifyConnection` runs on every
+handshake, resumed or not, so a revoked agent cannot get back in by
+resuming a session. Without `tls_ca_file` there is no client certificate
+to verify and the hook is not installed.
+
+`ApproveEnrollment(requestID)` returns the signed certificate and the CA
+certificate. It returns `ErrRequestNotFound` for a missing request and
+`ErrEnrollmentFailed` for one whose status is not `"pending"`; before
+signing it marks the request `"approved"`, so a concurrent second approval
+of the same request fails. `ListPending` lists only requests whose status
+is `"pending"`.
 
 `RejectEnrollment(requestID, reason)` now deletes the pending record
 (previously it only mutated `Status` in an in-memory map that nothing ever
 purged). Approving or rejecting a request that was already rejected
 returns `ErrRequestNotFound`, not a distinct "already rejected" sentinel:
-once deleted, the two cases are indistinguishable, which is why
-`ErrEnrollmentRejected` is removed rather than kept unreachable.
+once deleted, the two cases are indistinguishable.
 
 ## Errors
 
@@ -169,7 +187,7 @@ convention:
 | `ErrAgentRevocationFailed` | The CA refused or failed to revoke a certificate during `RemoveAgent`. |
 | `ErrAgentNotFound` | (pre-existing) also returned by `VerifyAgentCertificate` and `RemoveAgent` when the store has no matching record. |
 | `ErrCertificateRevoked` | (pre-existing, now actually reachable) `VerifyAgentCertificate` when the CA reports the certificate revoked. |
-| `ErrCertificateInvalid` | (pre-existing) malformed certificate, or an empty verified chain reaching `Server.verifyPeerCertificate`. |
+| `ErrCertificateInvalid` | (pre-existing) malformed certificate, or an empty verified chain reaching `Server.verifyConnection`. |
 
 `pkg/agent/xkmsd_ca.go` adds `ErrCARevocationCheckFailed` for the
 `XKMSdCA.IsRevoked` transport call, wrapped in an `AgentError` like
@@ -180,11 +198,10 @@ convention:
 `ErrAgentNotFound` and any other failure (including a revocation failure)
 to the existing `ErrAgentEnrollmentFailed`.
 
-`ErrEnrollmentRejected` is removed: `RejectEnrollment` now deletes the
-pending record instead of marking it `"rejected"`, so a subsequent
+There is no "rejected" sentinel: `RejectEnrollment` deletes the pending
+record instead of marking it `"rejected"`, so a subsequent
 `ApproveEnrollment` call on the same request ID finds no record at all and
-returns `ErrRequestNotFound` - the sentinel that used to distinguish
-"rejected" from "never existed" no longer has a state to describe.
+returns `ErrRequestNotFound`.
 
 ## Service layer: `services.AgentService`
 
@@ -220,27 +237,38 @@ func (s *AgentService) ApproveEnrollmentWithCertificate(requestID string) (*Enro
 
 ## Configuration
 
-`Config` and `ClientConfig` are unchanged by this feature. Their field
-tables live in [user.md](user.md#server-configuration).
+`agent.Config` fields (yaml tags): `listen_address`, `tls_cert_file`,
+`tls_key_file`, `tls_ca_file`, `enrollment_methods`, `require_attestation`,
+`cert_validity_days`, `max_agents`, `one_time_code_length`,
+`one_time_code_validity`, `max_recv_msg_size`, `max_send_msg_size`,
+`connection_timeout`, `max_concurrent_streams`. `DefaultConfig()` supplies
+every default; the enrollment methods are `EnrollOneTimeCode`,
+`EnrollAdminApproval`, `EnrollEnterpriseCA` and `EnrollNoiseDirect`.
+
+The xkey configuration file reads only `agent.listen_address`
+(`config.AgentConfig`). `xkey agent start` builds its `agent.Config` from
+`DefaultConfig()`, that listen address and its own `--tls-*` flags; the
+`xkey agent` verbs add `EnrollAdminApproval` to the methods. The defaults
+are tabled in [user.md](user.md#server-configuration).
 
 ## Connection tracking
 
-`Server.ConnectedAgents()` (`pkg/agent/server.go:200`) returns copies
+`Server.ConnectedAgents()` (`pkg/agent/server.go`) returns copies
 of the tracked entries, so later activity never changes a returned value.
 
 Invariants:
 
 - An mTLS peer with a verified certificate is tracked under its agent ID
-  (`peerAgentID`, `server.go:248`), the public-key fingerprint that also
+  (`peerAgentID`), the public-key fingerprint that also
   keys the enrollment store. Any other peer is tracked under its `ip:port`.
 - Each gRPC connection holds its entry through a `connTag` that the
-  `connTracker` stats handler (`server.go:343`) attaches in `TagConn` and
+  `connTracker` stats handler attaches in `TagConn` and
   releases on `stats.ConnEnd`. The entry is deleted when its last
-  connection closes (`connectionClosed`, `server.go:322`). A connection
+  connection closes (`connectionClosed`). A connection
   whose entry was evicted or replaced never deletes the newer entry.
 - The table holds at most `maxConnectedAgents` (1024) entries. When full,
   entries idle for more than `agentIdleTimeout` (10 minutes) are evicted
-  (`evictIdleLocked`, `server.go:311`); if the table is still full the
+  (`evictIdleLocked`); if the table is still full the
   activity goes untracked.
 
 Neither limit is configurable.
@@ -253,8 +281,14 @@ Neither limit is configurable.
   failure keeps the record, missing-serial refusal), and
   `CertificateSerial` capture on enroll.
 - `pkg/agent/server_test.go` — `buildTLSConfig` installs
-  `VerifyPeerCertificate` in mTLS mode; `Server.verifyPeerCertificate`
-  against enrolled/revoked/unenrolled certificates and an empty chain.
+  `VerifyConnection` in mTLS mode and disables session tickets;
+  `Server.verifyConnection` against enrolled/revoked/unenrolled
+  certificates and an empty chain.
+- `pkg/agent/server_resumption_test.go` — a revoked agent is refused on a
+  resumed session; a non-revoked agent still resumes.
+- `pkg/agent/tls_test.go` — server and client `buildTLSConfig` with
+  certificates, with a CA and with bad CA input; the server starting with
+  TLS and with mTLS.
 - `pkg/agent/server_tracking_test.go` — entries removed on
   disconnect; 100 reconnects leave nothing behind; two connections from one
   mTLS agent share one ID-keyed entry that survives until the last closes;
@@ -268,6 +302,12 @@ Neither limit is configurable.
   fake xkmsd endpoint.
 - `pkg/gui/services/agent_service_test.go` — `RemoveAgent` revokes the
   certificate before deleting, and a revocation failure keeps the record.
+- `pkg/gui/services/agent_service_client_test.go` — `SetClient`: binding
+  a server client lets `StartServer` succeed and revokes through the
+  server's CA; a nil client stops the server.
+- `test/integration/agent_cli_test.go` — `xkey agent start`, `status` and
+  `stop` against a built binary (build tags `integration` and `linux`; run
+  by `make integration-test-cli`).
 - `cmd/xkey/cmd/agent_verbs_test.go` — one success and one error case
   per CLI verb (`code`, `pending`, `approve`, `reject`, `remove`), `--json`
   output shape, and cross-process persistence: a code generated (or a
