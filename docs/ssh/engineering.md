@@ -162,9 +162,8 @@ outside this module's Go surface.
   policy defaults, session save/list/delete, and token resolution.
 - `pkg/gui/services/ssh_console_e2e_test.go` — a fresh
   `SSHConsoleService` (default policies, empty pin store) driven through a
-  real WebSocket client and an in-process SSH server, added after a unit
-  test that pre-pinned the host missed a first-contact regression on a
-  fresh install.
+  real WebSocket client and an in-process SSH server, so it covers first
+  contact on a fresh install, which a test that pre-pins the host does not.
 - `cmd/xkey/cmd/ssh_cmds_test.go` — every `keys`/`host-keys`/
   `authorized-keys` verb, success and error cases.
 - `cmd/xkey/cmd/ssh_connect_test.go` — `resolveSSHConnect` /

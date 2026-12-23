@@ -138,9 +138,8 @@ The CLI changes the same setting with `xkey app-access` (see [cli.md](cli.md)).
 A running GUI reads it only at startup and on its own settings saves, so a
 change made from the CLI takes effect when xKey is next started.
 
-Rejected alternative: a separate `BrowserExtensionEnabled` flag beside a
-socket that always ran. Two overlapping settings let the socket stay open
-with the extension "off". The one setting now gates the socket itself.
+The one setting gates the socket itself, so the socket cannot stay open
+with the extension "off".
 
 ## Systray
 

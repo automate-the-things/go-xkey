@@ -31,7 +31,7 @@ store). The shared secret is never a plain Go field: it lives in an unexported
 `*secure.Buffer` (mlocked, guard-paged memory), set through `SetSecret` and
 read back only through `Secret`, which returns a caller-owned `[]byte` copy
 the caller wipes. `MarshalJSON`/`UnmarshalJSON` round-trip the secret through the
-historical `"secret"` JSON key without ever materializing it as a
+`"secret"` JSON key without ever materializing it as a
 long-lived string.
 
 Under FIPS 140 enforcement (`fipsMode`, `pkg/oath/fips.go`) a new credential
@@ -94,9 +94,8 @@ the GUI, `xkey extension serve` and `xkey backup` all call it:
   name contains `@` is refused with `ErrInvalidStorePath`, so a store file
   can never be another store's partition.
 
-The `software` partition is the historical location, so credentials stored
-before multi-backend routing (no `BackendID`) are still listed, generated
-and removed. A backend ID that cannot name a key prefix or file is refused
+The `software` partition holds credentials with no `BackendID`, so they
+are listed, generated and removed like any other. A backend ID that cannot name a key prefix or file is refused
 with `ErrInvalidBackendID`; a partition that fails to open is
 `ErrBackendStoreOpen`, both wrapped in a `*BackendError` naming the backend
 (`newPartitionedStore`, `pkg/oath/backends.go:99`). Partitions share the
