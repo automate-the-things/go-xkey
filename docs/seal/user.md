@@ -120,7 +120,7 @@ From then on:
 # An agent runs this instead of ever touching a password:
 xkey barrier unseal --auto
 
-# This headless daemon tries the same thing automatically:
+# On a `tpm2` barrier, this headless daemon tries the same thing automatically:
 xkey extension serve --socket /run/xkey/xkey.sock
 ```
 
@@ -160,8 +160,9 @@ echo "$BARRIER_PASSWORD" | xkey barrier unseal   # piped, for scripts
 xkey barrier unseal --auto                       # TPM policy only, no password ever
 ```
 
-A barrier sealed with a cloud KMS strategy needs no password at all —
-`xkey barrier unseal` (and `xkey extension serve`) rebuild the strategy from
+A cloud KMS barrier does not use the password. `xkey extension serve` asks
+for none; `xkey barrier unseal` still asks, and any non-empty value will do.
+Both rebuild the strategy from
 the connection settings in the config file the CLI loads and authenticate
 with the same ambient (or configured) credentials. `xkey barrier init` saved
 those settings to `~/.config/xkey/xkey.yaml`, so pass
@@ -169,7 +170,7 @@ those settings to `~/.config/xkey/xkey.yaml`, so pass
 file first:
 
 ```bash
-xkey barrier unseal --config ~/.config/xkey/xkey.yaml
+xkey barrier unseal --config ~/.config/xkey/xkey.yaml   # prompts; type any non-empty value
 ```
 
 ## Recover after a platform change
@@ -223,7 +224,7 @@ The desktop GUI has a separate auto-unseal path for a LUKS-encrypted
 storage volume (as opposed to the barrier above): the first-run setup
 wizard (or Settings → Storage) seals the LUKS passphrase in the TPM under
 the built-in platform policy, so the volume unlocks automatically at GUI
-startup. This is configured entirely through the setup wizard, not
+startup. This is configured in the GUI (the setup wizard or Settings), not
 the CLI — see [setup-wizard/](../setup-wizard/) for that flow. It is
 unrelated to the barrier auto-unseal above: a LUKS volume (if you chose
 LUKS storage) is unlocked first, and the barrier that lives on top of it is
