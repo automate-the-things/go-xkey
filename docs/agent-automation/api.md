@@ -4,7 +4,7 @@
 > Conflicts with this document are defects. Fix them here first.
 
 Transport shapes:
-[`../../../docs/key-management/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/api.md).
+[`go-xkms/docs/key-management/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/api.md).
 
 ## There is no network API, and that is the design
 
@@ -111,7 +111,7 @@ to loopback and leave it off outside test runs.
 
 The ordinary WebAuthn ceremonies —
 [`../headless-webauthn/api.md`](../headless-webauthn/api.md) and
-[`../../../docs/webauthn/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/api.md). No additional
+[`go-xkms/docs/webauthn/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/api.md). No additional
 field, header or claim marks a login as automated. The UP and UV flags are the
 ordinary ones, and true.
 
