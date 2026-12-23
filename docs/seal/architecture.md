@@ -1,6 +1,7 @@
 # Seal & Auto-Unseal — Architecture
 
 > **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## Scope
 
@@ -8,15 +9,14 @@ Everything that keeps xKey's data at rest encrypted, and everything that
 unlocks it again without (or with) a human. Two independent layers make up
 "seal" in this codebase:
 
-1. **The Barrier** (`sdk/go` `xkms.Barrier`, wrapped by
+1. **The Barrier** (`go-xkms/sdk/go` `xkms.Barrier`, wrapped by
    `pkg/gui/services.BarrierService`) — AES-256-GCM transparent encryption
    that wraps the xKey data directory's storage backend. Every CLI command
    and the GUI that persists a secret (OATH credentials, FIDO2 keys, the
    OIDC token store, static passwords, PIV keys stored in software) writes
    through it once it is initialized. Sealed with one of seven strategies:
    TPM 2.0, PKCS#11, a software Argon2id-derived key, or one of four cloud
-   KMS strategies (AWS KMS, GCP Cloud KMS, Azure Key Vault, HashiCorp Vault
-   — go-xkms#757).
+   KMS strategies (AWS KMS, GCP Cloud KMS, Azure Key Vault, HashiCorp Vault).
 2. **The sealed-blob store** (`pkg/gui/services.SealService`,
    `AutoUnsealService`) — a GUI-only, pre-barrier
    mechanism for sealing individual named secrets (a LUKS passphrase, the
@@ -26,13 +26,11 @@ unlocks it again without (or with) a human. Two independent layers make up
    ([setup-wizard/](../setup-wizard/)) for LUKS-storage installs; it is not the
    mechanism the CLI or headless daemons use.
 
-This document also covers **barrier auto-unseal** — the mechanism this
-feature folder was created to document (go-xkms headless-agent work,
-2026-09-23): unsealing the Barrier itself without a password, driven by a
+This document also covers **barrier auto-unseal** — unsealing the Barrier itself without a password, driven by a
 named TPM policy the TPM itself enforces, from both the GUI at startup and
 every headless CLI command that needs the barrier unsealed. The named
 policies themselves are the shared TPM policy service, normative in
-[`docs/tpm-policies/`](https://github.com/automate-the-things/go-xkms/tree/main/docs/tpm-policies/).
+[`go-xkms/docs/tpm-policies/`](https://github.com/automate-the-things/go-xkms/tree/main/docs/tpm-policies/).
 
 Out of scope: `xkey platform-store` (a *different* thing with a confusingly
 similar name — a key-value secret store served by a remote **xkmsd**
@@ -43,7 +41,7 @@ this document does not repeat it.
 
 ## The Barrier
 
-`xkms.Barrier` (`sdk/go`) implements `storage.Backend`: `Put`/`Get`/`Delete`
+`xkms.Barrier` (`go-xkms/sdk/go`) implements `storage.Backend`: `Put`/`Get`/`Delete`
 transparently encrypt/decrypt with a data encryption key (DEK) derived from
 a root key. The root key is generated once (`xkey barrier init`), sealed
 with the chosen strategy, and stored as the `barrier/root_key` entry of the
@@ -52,8 +50,7 @@ data directory's go-qrdb file engine. The entry is not a file below
 an empty directory (or one carrying its own format marker). Because of that,
 `xkey barrier init` must run **before** any `xkey tpm` or `xkey pin` command
 on a fresh data directory — those write TPM key-store state first and the
-engine then refuses the non-empty directory. A data directory written by an
-earlier release must be re-initialized; there is no migration.
+engine then refuses the non-empty directory. A data directory in any other format must be initialized again.
 Unsealing (`xkey barrier unseal`, or a headless command's own unseal path)
 loads that blob, unseals the root key via the recorded strategy, and derives
 the DEK into memory; sealing (`xkey barrier seal`) zeroes the DEK. The
@@ -109,10 +106,10 @@ This auto-unseal is distinct from — and does not touch — the
 both build a cloud KMS
 seal strategy (`aws_kms`/`gcp_kms`/`azure_kv`/`vault`) through the same
 function, `go-xkms/pkg/seal.BuildCloudKMSStrategy` (re-exported as
-`sdk/go.BuildCloudKMSStrategy`): given an already-constructed backend
+`go-xkms/sdk/go.BuildCloudKMSStrategy`): given an already-constructed backend
 (`AWSKMSBackend`, `GCPKMSBackend`, `AzureKVBackend`, or `VaultBackend`, all
 implementing `types.KeyProvider`), it provisions the symmetric wrapping key
-the barrier root key is sealed under — a fixed name (`sdk/go.SealKeyCN`),
+the barrier root key is sealed under — a fixed name (`go-xkms/sdk/go.SealKeyCN`),
 created on first use and reused thereafter — and returns the matching
 `CloudKMSStrategy`. Sharing this one function is what lets a barrier
 initialized by `xkmsd` unseal under xkey and vice versa; xkmsd's node seal
@@ -124,11 +121,11 @@ store; xkey builds it from its own barrier config:
 
 - `cmd/xkey/cmd/barrier_cloudkms_<provider>.go` (one file per provider,
   gated by that provider's Go build tag — `awskms`, `gcpkms`, `azurekv`,
-  `vault`, matching `pkg/backend/<provider>`'s own gating) constructs the
+  `vault`, matching `go-xkms/pkg/backend/<provider>`'s own gating) constructs the
   backend from `pkg/config.BarrierCloudKMSConfig` (persisted by `xkey
   barrier init --strategy <id> --<provider>-...`, see cli.md) and registers
   itself into a small dispatch map (`cloudKMSStrategyBuilders`,
-  `barrier_cloudkms.go`) keyed by `sdk/go.StrategyID`. A binary built
+  `barrier_cloudkms.go`) keyed by `go-xkms/sdk/go.StrategyID`. A binary built
   without a provider's tag has no entry for that ID and reports a typed
   error naming the missing tag rather than a compile error or a silent
   fallback.
@@ -138,12 +135,10 @@ store; xkey builds it from its own barrier config:
   `func(strategyID string) (xkms.SealingStrategy, error)` the same way
   `SetTPMSealerFunc` injects a TPM2 sealer; `extension serve` builds the
   strategy via the dispatch map above and injects it before calling
-  `Unseal`. This replaces the flat refusal `extension serve` used to return
-  for every cloud KMS strategy (go-xkms#699). `pkcs11` is injected the
-  same way (go-xkms#677). Its token PIN is the pre-barrier secret that
+  `Unseal`. `pkcs11` is injected the same way. Its token PIN is the pre-barrier secret that
   `xkey barrier init` sealed into the preseal store (`<data-dir>/preseal`)
   under the Platform SRK and the platform PCR policy, and
-  `sdk/go.BuildPKCS11StrategyWithSealedPIN` releases it and logs in. That is
+  `go-xkms/sdk/go.BuildPKCS11StrategyWithSealedPIN` releases it and logs in. That is
   the same path `xkmsd` takes for a PKCS#11 node seal. `shamir` is still
   refused (see cli.md), because no headless process can collect an operator
   share quorum.
@@ -151,7 +146,7 @@ store; xkey builds it from its own barrier config:
 Credentials follow the layer that owns the concept: an explicit credential
 is a `*xkms.SecretValue` config field (`BarrierAWSKMSConfig.SecretAccessKey`,
 `BarrierAzureKVConfig.ClientSecret`, `BarrierVaultConfig.Token`), resolved
-through `sdk/go.NewSecretConfigProcessor`/`NewSecretResolverRegistry` — the
+through `go-xkms/sdk/go.NewSecretConfigProcessor`/`NewSecretResolverRegistry` — the
 same go-qrdb secret-reference contract `xkmsd` resolves its own backend
 credentials through (`go-xkms/pkg/server/secret_wiring.go`) — never a plain string.
 xkey registers no resolvers of its own (it has no credential store), so a
@@ -159,7 +154,7 @@ field left `nil` is skipped (ambient credentials — the AWS SDK default
 chain, GCP Application Default Credentials, Azure `DefaultAzureCredential`,
 or Vault's `VAULT_TOKEN`, and the documented default for every provider),
 while a field naming an explicit reference fails closed with
-`sdk/go.ErrUnresolvedSecretURI` until a resolver for a scheme xkey can
+`go-xkms/sdk/go.ErrUnresolvedSecretURI` until a resolver for a scheme xkey can
 serve is registered.
 
 ## Named TPM policies: one service, shared by the GUI and every CLI command
@@ -214,7 +209,7 @@ only one is a reachable code path: **session** (`session_based` —
 `xkmsd` server, and subsequent operations for that tenant succeed until
 `LockTenant`; go-xkms `go-xkms/pkg/staticpw/access.go`, `tenant_store_manager.go`).
 **per-operation** (`pin_per_operation`) is a defined constant with no store
-implementation behind it (go-xkms#864) and is not reachable through `xkey`
+implementation behind it and is not reachable through `xkey`
 or `xkmsd` today.
 
 ## The sealed-blob store (GUI only)
@@ -258,7 +253,7 @@ bindings (`BarrierAutoUnsealService.GetAutoUnsealStatus`,
 `EnableAutoUnseal(policyName, credential)`, `DisableAutoUnseal`). The named TPM
 policies auto-unseal is bound to are the shared TPM policy service, whose
 transports are documented in
-[docs/tpm-policies/api.md](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm-policies/api.md). Neither is served over REST, gRPC, or any other transport, and
+[go-xkms/docs/tpm-policies/api.md](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm-policies/api.md). Neither is served over REST, gRPC, or any other transport, and
 neither requires (or talks to) an `xkmsd` server.
 
 This is not to be confused with `xkey platform-store`
@@ -276,10 +271,7 @@ this feature folder does.
   unsealed with an empty password — the TPM never enforced the policy, and
   a fallback "direct TPM unseal" skipped the check entirely. Auto-unseal now
   has the TPM release the password through the policy's own session.
-- **A separate xKey policy store.** xKey used to keep its own PCR policy
-  DAO (`pkg/pcr_policy`) and a single unnamed "platform policy" file;
-  neither was enforced by the TPM, and both duplicated the shared TPM policy
-  model. Both were removed in favour of the shared service.
+- **A separate xKey policy store.** The TPM would not enforce it, and it would duplicate the shared TPM policy model.
 
 - **Auto-provisioning an unprovisioned TPM's SRK as a side effect of an
   unseal attempt.** The in-process TPM simulator used in tests starts every
@@ -310,7 +302,7 @@ this feature folder does.
 
 - [engineering.md](engineering.md) — exported surface, invariants, errors, tests
 - [cli.md](cli.md) — every `xkey barrier` verb and flag, and `xkey tpm policy auto-unseal`
-- [docs/tpm-policies/](https://github.com/automate-the-things/go-xkms/tree/main/docs/tpm-policies/) — the named TPM policy service (normative)
+- [go-xkms/docs/tpm-policies/](https://github.com/automate-the-things/go-xkms/tree/main/docs/tpm-policies/) — the named TPM policy service (normative)
 - [Transport surface](#transport-surface) — network-transport surface (none)
 - [user.md](user.md) — task-oriented usage, including agent auto-unseal setup
 - [xkey-agent skill](../../skills/xkey-agent/SKILL.md) — the agent-facing summary of this feature
