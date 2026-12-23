@@ -1,6 +1,6 @@
 # Setup Wizard — API
 
-> **Status: NORMATIVE** · Feature: `setup-wizard` · Module: `go-xkey` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `setup-wizard` · Module: `go-xkey` · Last verified: 2026-12-23
 
 One transport: Wails bindings, called from the frontend as
 `window.go.services.SetupWizardService.<Method>(...)` through
@@ -22,6 +22,8 @@ JSON forms of the Go types in `setup_wizard_service.go`.
 | `IsSetupComplete()` | — | `bool` |
 | `GetPolicy()` | — | policy object |
 | `FactoryReset(so_pin)` | `string` | — |
+
+`enterprise_wizard_mode` is `""`, `"so_provisioning"` or `"user_onboarding"`.
 
 `SetupResult` is `{success, errors[], warnings[], setup_complete}`. A
 rejected pre-flight check (see errors in [engineering.md](engineering.md))
@@ -59,7 +61,9 @@ and the `setup:completed` event carry `so_pin_set` booleans only.
 |---|---|
 | `setup:progress` | `{step, total_steps, label}` |
 | `setup:completed` | `{mode, storage_created, master_password_set, tpm_sealed_passwords, user_pin_set, so_pin_set, barrier_initialized, barrier_strategy}` |
-| `setup:skipped` | `{reason}` |
+| `setup:so_provisioned` | `{organization_name, policy_version}` |
+| `setup:user_onboarded` | `{barrier_initialized, barrier_strategy}` |
+| `setup:skipped` | `{reason}`; also sent by `FactoryReset` |
 
 ## Frontend elements the contract depends on
 
