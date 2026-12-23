@@ -1,7 +1,7 @@
 # Key Import and Export
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: the import, export and copy functions of the `go-xkms/pkg/xkms` service and the wrapping algorithms each backend accepts; for the CLI see [`xkmsctl key`](cli/key.md).
+> Scope: the import, export and copy functions of the `go-xkms/pkg/xkms` service and the wrapping algorithms each backend accepts; for the CLI see [`xkmsctl key`](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/cli.md).
 
 go-xkms moves keys between systems as wrapped key material. The key is
 encrypted under a wrapping public key that the destination backend provides,
@@ -215,6 +215,6 @@ The `backend.` sentinels are in `go-xkms/pkg/backend/errors.go`. Match them with
 
 ## See Also
 
-- [`xkmsctl key`](cli/key.md): `get-import-params`, `wrap`, `unwrap`, `import`, `export`, `export-material`, `copy`
+- [`xkmsctl key`](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/cli.md): `get-import-params`, `wrap`, `unwrap`, `import`, `export`, `export-material`, `copy`
 - [API parity](api-parity.md): the import and export operations on each transport
 - [Crypto backends](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/user.md)
