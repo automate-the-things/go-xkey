@@ -1,14 +1,17 @@
 # LUKS2 Encrypted Storage — Engineering
 
-> **Status: NORMATIVE** · Feature: `luks` · Module: `go-xkey` · Last verified: 2026-09-30
+> **Status: NORMATIVE** · Feature: `luks` · Module: `go-xkey` · Last verified: 2026-12-23
 
-> **go-xkms#917:** `pkg/luks.Volume`'s `Create`/`Unlock`/`Mount`/
-> `Lock`/`Unmount` delegate to a package-level `volumeExecutor
-> sdkluks.Executor` (`sdkluks.NewLibExecutor()` by default), not to
-> `github.com/jeremyhahn/go-luks2` directly. `Volume.IsMounted`/`IsOpen` read
-> through `sdkluks.IsMounted`/`IsUnlocked` (package vars `checkMounted`/
-> `checkUnlocked` in `detect.go`, kept for test substitution). `Volume`'s own
-> method set, used throughout this document, is unchanged. See
+> **go-xkms#917:** `pkg/luks.Volume`'s `Create`/`Unlock`/`Lock` delegate to a
+> package-level `volumeExecutor sdkluks.Executor`
+> (`sdkluks.NewLibExecutor()` by default), not to
+> `github.com/jeremyhahn/go-luks2` directly; `Unlock` and `Lock` call the
+> executor's mount and unmount steps themselves (`Volume` has no
+> `Mount`/`Unmount` method). `Volume.IsMounted` (returns `(bool, error)`) and
+> `IsOpen` read through `sdkluks.IsMounted`/`IsUnlocked` (package vars
+> `checkMounted`/`checkUnlocked` in `detect.go`, kept for test substitution).
+> `Volume`'s method set is `GetMountPoint`, `Exists`, `Lookup`, `IsLUKS`,
+> `IsMounted`, `IsOpen`, `Create`, `Unlock`, `Lock` and `CopyDataToVolume`. See
 > [`../../../docs/luks/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/luks/engineering.md)
 > for the shared `Executor`/`Manager`/`TPMSealer` contract this package now
 > builds on.
@@ -27,7 +30,7 @@
 | `(*LUKSStorageBackend).Attach()` | method | attaches to an already-mounted volume; no passphrase |
 | `(*LUKSStorageBackend).Lock()` | method | closes delegate, locks volume |
 | `(*LUKSStorageBackend).IsUnlocked()` | method | in-process state only — see architecture.md "Two processes, one volume" |
-| `(*LUKSStorageBackend).Get/Put/Delete/List/Scan/Exists/Close` | methods | `storage.Backend`; each returns `ErrLUKSVolumeLocked` while locked |
+| `(*LUKSStorageBackend).Get/Put/PutIfAbsent/PutIfAllAbsent/Delete/CompareAndDelete/List/Scan/Exists/Close` | methods | `storage.Backend`; each returns `ErrLUKSVolumeLocked` while locked |
 
 ### xkey
 
@@ -50,12 +53,15 @@ func (s *StorageService) RequireUnlocked() error
 2. Returns `nil` if the volume's container file does not exist
    (`!vol.Exists()`) — **no LUKS configured, no-op**. This is the invariant
    that keeps a plain (no-LUKS) install byte-for-byte unchanged.
-3. Returns `nil` if the service's own `LUKSStorageBackend.IsUnlocked()` is
-   already `true`.
-4. Otherwise, if the volume is mounted (`vol.IsMounted()`) but this
+3. Returns `nil` if the service's `LUKSStorageBackend` cannot be built, or
+   if its `IsUnlocked()` is already `true`.
+4. If `vol.IsMounted()` returns an error, returns a `*WrappedError`
+   (`"storage_service: could not determine volume mount state"`) wrapping
+   it, rather than guessing either way.
+5. Otherwise, if the volume is mounted (`vol.IsMounted()`) but this
    process's backend hasn't unlocked it, calls `Backend.Attach()` and
    returns its result (normally `nil`).
-5. Otherwise — configured, not mounted, not attachable — returns
+6. Otherwise — configured, not mounted, not attachable — returns
    `xkms.ErrLUKSVolumeLocked`.
 
 The same `*xkms.LUKSStorageBackend` instance is reused for the life of the
@@ -93,7 +99,9 @@ Order of operations, each gated on the previous one succeeding:
 
 If any of steps 2–6 fails, the function returns before deleting the source
 or the staging copy: the staging directory is left on disk and its path is
-written to `out` (`"staged copy preserved at %s"`); on a copy or verify
+written to `out` (`"Migration failed: staged copy preserved at %s"`, followed
+by a warning that the directory holds an unencrypted copy of the secrets and
+should be securely deleted once what is needed has been copied out); on a copy or verify
 failure a best-effort `vol.Lock()` is attempted and any failure of that is
 also reported. The source directory is never removed before step 6, so a
 failure at any earlier step leaves both the original plaintext *and* the
@@ -130,8 +138,10 @@ defer removeTempMount(cmd.OutOrStdout(), vol, tmpMount)
 mounted there — because `Unlock` succeeded but `Lock` never ran or itself
 failed — the directory is left in place and a warning is written to `out`
 instead of being deleted; a still-mounted directory holds the copied data,
-and removing it would delete that data. Only when `IsMounted()` is `false`
-does it call `os.RemoveAll(tmpMount)`.
+and removing it would delete that data. If `IsMounted()` itself returns an
+error, the directory is likewise left in place with a warning. Only when
+`IsMounted()` returns `false` without error does it call
+`os.RemoveAll(tmpMount)`.
 
 On a copy failure, `importDataToVolume` also attempts a best-effort
 `vol.Lock()`; if that itself fails, it reports that `tmpMount` is still
@@ -175,8 +185,8 @@ existence. Container and mount point paths come from `xhome.Home`
 | go-xkms `go-xkms/pkg/storage/luks` | `backend_test.go` | `Attach` succeeds against an already-mounted mock volume without calling `volume.Unlock`; fails with `ErrVolumeNotMounted`/`ErrVolumeNotInitialized`/`ErrVolumeAlreadyUnlocked` appropriately; full existing `Unlock`/`Lock`/`Initialize` suite unchanged |
 | xkey `pkg/gui/services` | `storage_service_test.go` (`TestStorageService_RequireUnlocked_*`) | no-LUKS no-op; locked volume returns `ErrLUKSVolumeLocked`; idempotent across repeated calls |
 | xkey `pkg/gui` | `init_data_dir_test.go` (`TestInitializeDataDir_LUKSLocked_*`, `TestInitializeDataDir_StorageServiceWired_NoLUKS_Unchanged`) | `initializeDataDir` fails closed with the sentinel and **asserts on the filesystem** that no `data/` subdirectory is created beneath an unmounted mount point; wiring `storageService` does not change the no-LUKS path |
-| xkey `cmd/xkey/cmd` | `luks_cmds_test.go` (`TestCheckLUKSVolume_*`) | the CLI gate returns the same sentinel for a locked volume; no-op for no volume |
-| xkey `cmd/xkey/cmd` | `seal_test.go` (`TestMigrateExistingData_*`, `TestVerifyDirCopy_*`) | unlock, copy, verify and lock failures during migration all preserve both the plaintext source and the staged copy (fault-injected via `fakeMigrateVolume`, no real LUKS device); a full success removes both |
+| xkey `cmd/xkey/cmd` | `luks_cmds_test.go`, `luks_root_paths_test.go` (`TestCheckLUKSVolume_*`) | the CLI gate returns the same sentinel for a locked volume; no-op for no volume |
+| xkey `cmd/xkey/cmd` | `seal_test.go`, `seal_cov_test.go` (`TestMigrateExistingData_*`, `TestVerifyDirCopy_*`) | unlock, copy, verify and lock failures during migration all preserve both the plaintext source and the staged copy (fault-injected via `fakeMigrateVolume`, no real LUKS device); a full success removes both |
 | xkey `cmd/xkey/cmd` | `import_data_test.go` (`TestImportDataToVolume_*`, `TestRemoveTempMount_*`) | unlock, copy and lock failures during import are reported and, when the volume is still mounted, `removeTempMount` leaves the temp mount point (and its copied data) in place instead of deleting it |
 
 A real cryptsetup/loop-device exercise (actually mounting, unlocking from a
