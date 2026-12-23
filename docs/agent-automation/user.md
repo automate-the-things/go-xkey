@@ -1,6 +1,7 @@
 # Agent Automation — User Guide
 
 > **Status: NORMATIVE** · Feature: `agent-automation` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## The problem this solves
 
@@ -14,11 +15,19 @@ claiming a human did something a human did not do.
 
 ## The flags
 
+A normal user cannot open `/dev/uhid`, so give your account access once, as
+root, before the first run:
+
+```
+sudo xkey uhid setup      # loads uhid, installs the udev rule, adds you to group input
+# log out and back in, then start xkey fido2 as yourself
+```
+
 Start the authenticator with automation on:
 
 ```
 xkey fido2 \
-    --storage file --storage-path "$XDG_DATA_HOME/xkey" \
+    --storage file \
     --backend tpm2 \
     --require-touch=false \
     --notify none
@@ -29,6 +38,8 @@ xkey fido2 \
 - **`--notify none`** — stops it prompting for someone who is not there.
 - **`--storage file`** — credentials survive a restart (`memory` is the default
   and does not). The file is not encrypted; `--storage barrier` encrypts it.
+  It lives in `~/.xkey/data/fido2` unless `--storage-path` names another
+  directory.
 - **`--backend tpm2`** — the credential is bound to this machine and cannot be
   copied off it. This is the part that makes automating its use reasonable.
 
@@ -49,8 +60,7 @@ printf '%s' "$XKEY_PIN" | xkey auth login --pin-stdin \
 ```
 
 `auth register` and `auth login` take the authenticator's PIN from
-`--pin-stdin`, then `XKEY_PIN`. There is no `--pin` value flag — it was
-removed, because a value on the command line is visible to every other
+`--pin-stdin`, then `XKEY_PIN`. There is no `--pin` value flag, because a value on the command line is visible to every other
 process on the host via `ps`. Use `--pin-stdin`.
 
 The same two sources drive `xkey unlock`, for an xkey instance that owns an
@@ -96,8 +106,18 @@ vault entry — useful where the thing asking for a password is not a browser.
 ## A complete CI job
 
 ```
-xkey fido2 --storage file --storage-path "$XDG_DATA_HOME/xkey" \
-           --backend tpm2 --require-touch=false --notify none &
+# Once per host: sudo xkey uhid setup (see "The flags").
+# The first start on a new store sets the authenticator's PIN from stdin.
+printf '%s' "$XKEY_PIN" | xkey fido2 --storage file --backend tpm2 \
+    --set-pin-stdin --require-touch=false --notify none &
+
+# Wait for the daemon, but not forever.
+tries=0
+until xkey fido2 status >/dev/null 2>&1; do
+    tries=$((tries + 1))
+    [ "$tries" -ge 30 ] && { echo "xkey fido2 did not start" >&2; exit 1; }
+    sleep 1
+done
 
 # $PIN is the server's SPKI pin; $XKEY_PIN is the authenticator's CTAP2 PIN.
 printf '%s' "$XKEY_PIN" | xkey auth register --pin-stdin \
@@ -109,6 +129,12 @@ printf '%s' "$XKEY_PIN" | xkey auth login --pin-stdin \
 export XKEY_IPC_SOCKET="$XDG_RUNTIME_DIR/xkey/xkey.sock"
 xkmsctl --server "$XKMS" --token "$(xkey auth token --server "$XKMS")" key list
 ```
+
+`auth register` needs a PIN on the authenticator; a new store has none,
+which is why the first start passes `--set-pin-stdin`. That flag sets the
+first PIN only: on a store that already holds one, `xkey fido2` refuses to
+start, so a job that keeps its store between runs drops `--set-pin-stdin`
+after the first.
 
 `XKEY_IPC_SOCKET` is how the SDK finds the running xkey rather than wanting a
 key file.
@@ -147,10 +173,7 @@ WebDriver session can answer it. Registration can look like it works around
 this because Chrome takes the `pinUvAuthToken` route there, but assertions
 stop cold.
 
-**Why xkms will not change this:** #395 asked for `uv=true` to be reported
-whenever the barrier is unsealed, on the reasoning that an unsealed barrier
-already proves a human was present. The owner's ruling (2026-09-21, option A)
-upholds #365/#280 instead: CTAP 2.1 §6.1.2/§6.2.2 define the UV flag as the
+**An unsealed barrier does not set `uv=true`.** CTAP 2.1 §6.1.2/§6.2.2 define the UV flag as the
 outcome of a verification method — PIN, biometric — performed *inside that
 ceremony*, not a property inherited from an earlier, unrelated event such as
 unsealing at startup; WebAuthn L2 §5.2.1 lets a relying party gate
@@ -258,8 +281,8 @@ actually need it, and keep `"discouraged"` scoped to the flows that do not.
 
 ### `--auto-uv` does not exist, and would not help here anyway
 
-`--auto-uv` on `xkey fido2` was proposed and removed by #365 for the same
-reason `uv=true`-from-unseal was rejected above: it reported verification
+`--auto-uv` on `xkey fido2` is rejected for the same
+reason `uv=true`-from-unseal is rejected above: it would report verification
 that had not happened. The trade that remains for machine identity is
 `--require-touch=false` with a real PIN sent on every ceremony (see "The
 flags", above) — the daemon still performs a verification, it just performs
@@ -351,7 +374,7 @@ up, and the SSH public key and fingerprint. It never prints a secret.
 | `daemon is not running` | the daemon is not running, or `--socket` disagrees | start `xkey fido2`; check the path |
 | the SDK will not authenticate | `XKEY_IPC_SOCKET` unset or wrong | export it |
 | credentials gone after the job restarts | `--storage memory` | use `--storage file` |
-| the PIN turned up in a CI log | a leftover `--pin <value>` from before go-xkms#272 | switch to `--pin-stdin` — `auth`, `unlock` and `provision` have no `--pin` flag at all (on `xkey fido2`, `--pin` is only the on/off switch for PIN support) |
+| the PIN turned up in a CI log | a leftover `--pin <value>` in a script | switch to `--pin-stdin` — `auth`, `unlock` and `provision` have no `--pin` flag at all (on `xkey fido2`, `--pin` is only the on/off switch for PIN support) |
 | `unlock` refuses every PIN, even one you know is right | the unlock-attempt budget hit zero | `xkey pin reset-lockout` against the daemon's data directory |
 | it works locally, not in the container | `$XDG_RUNTIME_DIR` differs, or no TPM | set `--socket` explicitly; check the backend |
 
@@ -359,4 +382,4 @@ up, and the SSH public key and fingerprint. It never prints a secret.
 
 - The authenticator itself: [`../virtual-authenticator/user.md`](../virtual-authenticator/user.md)
 - Enrolling and signing in headlessly: [`../headless-webauthn/user.md`](../headless-webauthn/user.md)
-- The password vault behind `xkey touch --password`: [`../../../docs/password-vault/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/password-vault/user.md)
+- The password vault behind `xkey touch --password`: [`go-xkms/docs/password-vault/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/password-vault/user.md)

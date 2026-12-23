@@ -1,6 +1,7 @@
 # Browser Extension AutoFill — API
 
 > **Status: NORMATIVE** · Feature: `autofill` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 Three transports carry this feature's traffic, all local to the machine
 running xKey — none of it crosses the network.
@@ -55,6 +56,52 @@ JSON marshaling of the same request/result types the IPC transport uses).
 (`extension:pairing_request`, `extension:paired`, `extension:unpaired`) so
 the frontend can react to a pairing ceremony started by an external native
 host process (e.g. Firefox), not just one it initiated itself.
+
+`AutoFillService`: `SetEnabled`, `IsEnabled`, `SetPolicy`, `GetPolicy`,
+`GetRequireAuthentication`, `SetRequireAuthentication`, `SearchCredentials`,
+`GetCredential`, `SaveCredential`, `IgnoreDomain`, `IsIgnoredDomain`,
+`GetTOTPForDomain`, `GetTOTPByID`, `GetStatus`, `GetAutoFillPolicy`,
+`GetEnterprisePolicy`, and the `HandleAutofill*` IPC handlers.
+
+`PairingService`: `IsPaired`, `GetPairedExtensions`,
+`RequestPairing(identityKeyBase64, origin) (string, error)`,
+`VerifyPairingCode(identityKeyBase64, origin, code) error`, `Unpair(origin)`,
+`GetExtensionFullStatus`, `ListPairedExtensions`, `InstallManifest(browser)`,
+`UninstallManifest(browser)`.
+
+## Inside the extension
+
+These messages never leave the browser; the native-messaging host sees only
+what the background worker sends over the transport above.
+
+### Runtime messages (`chrome.runtime.sendMessage`)
+
+The `ExtensionMessage` union in `extension/src/types.ts`. Requests, from the
+content script or popup to the background worker: `search`, `fill`,
+`totp`, `totp_by_id`, `status`, `pairing_submit`, `reconnect`,
+`check_credential`, `save_credential`, `ignore_domain`. Answers, from the
+background worker: `credentials`, `fill_result`, `totp_result`,
+`status_result`, `pairing_status`, `reconnect_result`, `check_result`,
+`save_result`, `error`.
+
+Handled in `extension/src/background.ts` and `popup.ts` outside that union:
+
+| Message | From → to | Answer |
+|---|---|---|
+| `unlock` | popup → background | `unlock_result` |
+| `pairing_cancel` | popup → background | `pairing_cancelled` |
+| `vault_unlock_key_factor` | content script → background | `vault_unlock_result` |
+| `fill_from_popup` | popup → content script | none |
+
+### Page bridge (`window.postMessage`)
+
+The content script accepts messages only from its own window and origin, and
+tags each reply with `source: 'xkey-extension'`:
+
+| Message | From → to | Answer |
+|---|---|---|
+| `xkey-ping` | page → content script | `xkey-pong` |
+| `xkey-vault-unlock` | page → content script | `xkey-vault-unlock-result`, after a `vault_unlock_key_factor` round trip to the background |
 
 ## Not present
 

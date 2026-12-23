@@ -1,6 +1,7 @@
 # Device Pairing and Enrollment — API
 
 > **Status: NORMATIVE** · Feature: `device` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 No REST, gRPC or MCP transport surface of its own. The phone side has a
 GUI (Wails) binding; client-side agent enrollment does not.
@@ -16,7 +17,7 @@ Every verb under `xkey device` is a cobra command in
   `Scan`, `Pair`, `Unpair`, `Connect`, `Disconnect`, `AttestDevice`,
   `SetAttestationPolicy`, `ClearAttestationPolicy`,
   `GetAttestationPolicy`), over the same `devices.yaml` records the CLI
-  uses. Its methods are documented in [ble/api.md](../ble/api.md).
+  uses. Its methods are documented in [phone/api.md](../phone/api.md).
 - `pkg/gui/services`'s `AgentService` covers only the master side of the
   agent feature. No GUI service runs the client-side `device enroll` CSR
   flow.
@@ -55,7 +56,7 @@ surface (`local.*`/`remote.*` JSON-RPC over the paired Noise session) that
 bootstrap that gets a device into that state.
 
 Every request and response on that session carries a top-level `generation`
-beside `id` (#128). The requester assigns it from a per-connection counter
+beside `id`. The requester assigns it from a per-connection counter
 starting at 1, and the responder echoes it verbatim, including on errors. A
 response is delivered only when both `id` and `generation` match; a missing
 (`0`) or stale value is dropped. There is no compatibility path for a peer
@@ -65,4 +66,4 @@ that omits it. The one-shot `local.attestDevice` exchange
 `math.MaxUint64`, which a router's counter never reaches, and refuses a
 response whose `id` or `generation` differs with a `ResponseMismatchError`
 wrapped in `ErrDeviceAttestFailed`. See
-[phone-hsm/engineering.md](../phone-hsm/engineering.md#request-generation-matching-128).
+[phone-hsm/engineering.md](../phone-hsm/engineering.md#request-generation-matching).
