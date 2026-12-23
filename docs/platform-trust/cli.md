@@ -1,6 +1,7 @@
 # Platform Trust — CLI
 
 > **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 Binary: `xkey`, group `trust` (`cmd/xkey/cmd/trust.go`, plus `fetch` and
 `import-platform` in `cmd/xkey/cmd/trust_fetch.go`).

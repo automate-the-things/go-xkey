@@ -1,6 +1,7 @@
 # PIV Certificate Management — API
 
 > **Status: NORMATIVE** · Feature: `piv` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 No REST/gRPC/MCP transport surface of its own — the CLI and the GUI both
 call into the same go-xkms SDK types and, for remote backends, the same
