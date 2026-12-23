@@ -1,6 +1,7 @@
 # ACME Client Namespace — API
 
 > **Status: NORMATIVE** · Feature: `acme` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 xkey serves no ACME transport of its own: it is an ACME client of a
 server reached at a directory URL. Its API is the GUI's Wails binding
