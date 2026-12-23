@@ -76,6 +76,8 @@ func TestPathMapper_CollectionPathEncoding(t *testing.T) {
 	cfg.CollectionFolderMap["team"] = "Work/Team"
 	cfg.CollectionFolderMap["a_2db"] = "Elsewhere"
 	cfg.CollectionFolderMap["not-a-path"] = "Plain"
+	cfg.CollectionFolderMap["_2d"] = "Mapped"
+	cfg.CollectionFolderMap["_"] = "Underscore"
 	mapper := NewPathMapper(cfg)
 	conn, _ := newLoopbackBus(t)
 
@@ -83,6 +85,7 @@ func TestPathMapper_CollectionPathEncoding(t *testing.T) {
 		"", "Work", "Work Passwords", "my-folder", "my.folder", "my/folder", "my_folder", "my%2ffolder",
 		"my_2ffolder", "Größe", "日本語", "_", "__", " ", "\xff",
 		"default", "login", "_64efault", "ssh", "wifi", "team", "Work/Team", "a-b", "Plain",
+		"-", "_2d", "Mapped", "Underscore", "A B", "A_20B", "_/_41", "__41", "bad_", "a_2db", "a_2d",
 	}
 	seen := make(map[dbus.ObjectPath]string, len(folders))
 	for _, folder := range folders {
@@ -109,6 +112,8 @@ func TestPathMapper_CollectionPathFixedNames(t *testing.T) {
 
 	for folder, name := range map[string]string{
 		"": DefaultCollection, "ssh": "ssh", "wifi": "wifi", "Work/Team": "work", "Work": "Work",
+		// Valid path elements: these keep the path they always had.
+		"A_20B": "A_20B", "_": "_", "my_folder": "my_folder", "bad_2": "bad_2",
 	} {
 		assert.Equal(t, dbus.ObjectPath(CollectionPathPrefix+name), mapper.CollectionPathFromFolder(folder))
 	}
@@ -140,11 +145,14 @@ func TestPathMapper_FolderForCollectionPath_Refused(t *testing.T) {
 		"/org/freedesktop/secrets/session/1",
 		CollectionPathPrefix,
 		CollectionPathPrefix + "Work/6162",
-		CollectionPathPrefix + "bad_",
-		CollectionPathPrefix + "bad_2",
-		CollectionPathPrefix + "bad_zz",
-		CollectionPathPrefix + "a_2Db",  // upper-case hex
-		CollectionPathPrefix + "_57ork", // "Work", escaped without need
+		encodedPathPrefix + "bad_",
+		encodedPathPrefix + "bad_2",
+		encodedPathPrefix + "bad_zz",
+		encodedPathPrefix + "a_2Db",  // upper-case hex
+		encodedPathPrefix + "_57ork", // "Work", escaped without need
+		encodedPathPrefix + "Work",   // "Work", encoded without need
+		CollectionPathPrefix + "_/a_20b",
+		CollectionPathPrefix + "a-b",
 		AliasPathPrefix,
 		AliasPathPrefix + "a-b",
 	} {
