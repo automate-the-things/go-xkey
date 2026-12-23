@@ -41,7 +41,8 @@ All four are built with `XKEY_RELEASE_TAGS`
 `production` nor `ble`. No release asset opens the desktop GUI: without a
 Wails tag `cmd/xkey/gui_disabled.go` is built in and a bare `xkey` prints build
 instructions. No release asset has BLE: the phone and BLE commands under
-`xkey device` are stubs. Both need a source build (`make build` or
+`xkey device` are stubs, and `attest-device` and `enroll-phone` are missing
+(they have no stub). Both need a source build (`make build` or
 `make build-local`, see [README.md](README.md#building)). Downloading and
 verifying a release is in
 [configuration/upgrade.md](configuration/upgrade.md#2-download-and-verify-the-release).
