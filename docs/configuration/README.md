@@ -9,7 +9,9 @@ xkey takes its settings from three places, highest precedence first:
    as `--log-level` → `log.level` and `--log-file` → `log.file`
    (`initLogging`, `cmd/xkey/cmd/root.go:297-320`), or `xkey fido2 --storage`
    → `fido2.storage` (`cmd/xkey/cmd/fido2.go:457`).
-2. **`XKEY_` environment variables**, one per config key. A variable has an
+2. **`XKEY_` environment variables**, one per scalar or list-of-scalars
+   config key; a variable for `backends.local`, `backends.remote`,
+   `backends.defaults` or `fido2.extensions` fails the load. A variable has an
    effect only when some code reads its key; app-configuration.md names the
    keys that no code reads.
 3. **The config file**, merged key by key over the built-in defaults. The
@@ -19,7 +21,8 @@ xkey takes its settings from three places, highest precedence first:
    `fido2.*` for `xkey fido2` and `xkey extension serve`: they read it from
    the desktop app's file (else `/etc/xkey/xkey.yaml`) and `XKEY_FIDO2_*`,
    never from `--config` or the home's `config.yaml`. `xkey config init` and
-   `path` work on the desktop app's file; `xkey config show` prints the values
+   `path` work on the desktop app's file unless `--config` is given (`init`
+   then writes the `--config` file, and `path` lists it first); `xkey config show` prints the values
    the CLI loaded, and only its header names the desktop app's file when no
    `--config` is given; see
    [app-configuration.md](app-configuration.md#file-locations).
@@ -106,9 +109,11 @@ logins to two different servers is refused. `xkey auth login --piv` needs no
 prior `xkey auth register`: the server is reached by its `--server` URL and
 verified by the xKey trust store, the system roots and `--tls-ca`.
 
-The commands that use server mode are `xkey ca`, `xkey password`,
+The commands that use server mode include `xkey ca`, `xkey password`,
 `xkey platform-store`, `xkey agent`, `xkey ssh`, `xkey tpm policy`,
-`xkey trust` and `xkey fido2 provision-attestation`. `xkey agent start`
+`xkey trust`, `xkey fido2 provision-attestation`, `xkey device share`,
+`xkey device listen`, `xkey device enroll`, `xkey device enroll-phone` and
+`xkey fido2` with the phone backend. `xkey agent start`
 requires it: xkey never signs certificates locally. The global `--backend`
 picks the backend the server uses (`software`, `tpm2`, `pkcs11`). It is not
 the FIDO2 daemon's key backend: `xkey fido2 --backend` is a local flag that
