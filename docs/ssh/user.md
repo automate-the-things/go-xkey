@@ -3,19 +3,33 @@
 > **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkey` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
+> **Before you start:** once `xkey barrier init` has run, the CLI cannot
+> use the local SSH store, even while the app is unlocked. Manage SSH in
+> the app, or use an xkmsd with `--server`. See
+> [If SSH commands fail with "local store is barrier-encrypted"](#if-ssh-commands-fail-with-local-store-is-barrier-encrypted).
+
 ## Generate a key and use it
 
 ```bash
-xkey ssh keys generate --name laptop --type ed25519
+xkey ssh keys generate --name laptop --type ed25519 --owner local
 xkey ssh keys list
-xkey ssh keys export --name laptop >> ~/.ssh/authorized_keys
+xkey ssh keys export --name laptop --owner local | ssh deploy@web1 'cat >> ~/.ssh/authorized_keys'
 ```
 
-Use `--backend tpm2` or `--backend pkcs11` to generate on hardware
-instead of the software store — the private key then never leaves the
-device; see [`../pkcs11/user.md`](../pkcs11/user.md) for the PKCS#11
-case. Keys generated from the CLI and the GUI share one store, so a key
-made in either front end shows up in the other immediately.
+`connect` and `console` look a key up under owner `local` when you work
+against the local store, while the `keys` verbs default `--owner` to
+`$USER`. Pass `--owner local` to `generate`, `import`, `get`, `export` and
+`delete` so that `connect --key laptop` finds the key.
+
+`--backend` works only with an xkmsd (`--server` or a configured one); the
+local store rejects any `--backend` value. For a local hardware key,
+generate it in the app. `tpm2` has no ed25519, so add `--type ecdsa-p256`
+with `--backend tpm2`. See [`../pkcs11/user.md`](../pkcs11/user.md) for
+the PKCS#11 case.
+
+The CLI and the app share one store, but the app reads only scope `user`,
+owner `local`. Keys made in the app show in `xkey ssh keys list`. A CLI key
+shows in the app only if you made it with `--owner local`.
 
 ## Save a profile and connect
 
@@ -42,7 +56,9 @@ xkey ssh console prod-web
 ```
 
 Runs the same session in-process rather than spawning `ssh` — no
-subprocess, same key, same host-key pins. In the desktop app this is the
+subprocess, same key, same host-key pins. The console never asks about an
+unknown host: it fails instead. Connect once with `xkey ssh connect`, or
+pin the host with `xkey ssh host-keys add --owner local`, first. In the desktop app this is the
 **embedded console** tab in the SSH application; check **Persistent
 session** (or add `--persist-session` to a profile) to have the tab
 survive a reload or app restart — it comes back disconnected, with
@@ -73,6 +89,9 @@ A profile can be pinned to this mode permanently:
 xkey ssh profile add --name bastion --ssh-config-alias prod-bastion
 ```
 
+Such a profile works with `xkey ssh connect` only: `xkey ssh console`
+ignores the profile's `--ssh-config-alias`.
+
 Connecting with **no key at all** (`xkey ssh connect deploy@web1`) also
 falls back to this plain passthrough — the system agent or a password
 prompt authenticates, exactly like typing `ssh` yourself.
@@ -80,10 +99,13 @@ prompt authenticates, exactly like typing `ssh` yourself.
 ## Manage host-key pins
 
 ```bash
-xkey ssh host-keys add --host bastion.example.com --key "ssh-ed25519 AAAA..."
+xkey ssh host-keys add --host bastion.example.com --key "ssh-ed25519 AAAA..." --owner local
 xkey ssh host-keys list
-xkey ssh host-keys remove --host bastion.example.com
+xkey ssh host-keys remove --host bastion.example.com --owner local
 ```
+
+`connect` and `console` read pins under owner `local`, while `host-keys add`
+and `remove` default `--owner` to `$USER`, so pass `--owner local`.
 
 A pin must be created from the **full public key** (`--key` or `--file`)
 — a fingerprint alone is not accepted. Choose `--known-hosts-policy` on
@@ -114,9 +136,11 @@ agent/`~/.ssh` keys" (see above).
 
 ## If SSH commands fail with "local store is barrier-encrypted"
 
-The CLI cannot unlock a barrier-encrypted SSH store on its own. Unlock the
-barrier through the xkey desktop app (TPM/PCR-policy auto-unseal, or a
-manual unlock), then retry the CLI command. See
+Once `xkey barrier init` has run, the CLI cannot use the local SSH store,
+even while the app is unlocked: it refuses whenever the barrier's root key
+exists, so retrying does not help. Manage SSH in the app, or use an xkmsd
+with `--server`. Saved profiles live in the same store, so `connect` and
+`console` then treat a profile name as a plain hostname. See
 [`../seal/user.md`](../seal/user.md).
 
 ## See also
