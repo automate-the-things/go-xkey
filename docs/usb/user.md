@@ -51,8 +51,12 @@ recreating the whole drive:
 
 ```bash
 cp xkey-<version>-linux-amd64 xkey-linux-amd64
-sudo xkey usb update /tmp/xkey.img --binary ./xkey-linux-amd64
+sudo xkey usb update /dev/sdb --binary ./xkey-linux-amd64
 ```
+
+Name the drive itself (here `/dev/sdb`; check yours with `lsblk`).
+Updating the image file you wrote the drive from changes only that file,
+not a drive already written from it.
 
 `xkey.sh` looks for a file named `xkey-linux-amd64`, `xkey-linux-arm64` or
 `xkey-linux-arm`, so copy the downloaded `xkey-<version>-linux-<arch>` file
@@ -91,6 +95,11 @@ xkey app-access enable
 sudo HOME="$HOME" XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}" \
   XKEY_IPC_SOCKET="$XKEY_IPC_SOCKET" xkey usb device start
 ```
+
+`xkey app-access enable` only writes the settings file. An xKey app that
+is already open reads that file at startup, so restart it after the
+command, or turn the setting on in the app's **Settings → Browser**, which
+applies at once.
 
 With local app access off, which is the default, `start` fails with
 `xkey/pkcs11: xkms service not initialized`.

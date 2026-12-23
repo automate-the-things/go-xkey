@@ -164,9 +164,13 @@ A consequence for this package: `ApplySetup`'s TPM2 path (`SetTPMService`,
 `ApplySOProvisioning`'s hierarchy-auth step) must run after
 `initPINService` has resolved and persisted a strategy, or the wizard would
 enroll a PIN against a backend that has not yet been recorded as
-governing. The existing step ordering (barrier, then data directory
-initialization, then PIN calls) already satisfies this — `initPINService`
-runs once per app startup, well before the wizard's PIN steps.
+governing. On a first run, `initPINService` runs inside
+`App.initializeDataDir`, which `ApplySetup` reaches at step 6 (data
+directory); a returning user's startup calls it earlier
+(`startupReturningUser`). The PIN calls of step 2 therefore run before the
+PIN manager exists on a first run and fail; `ApplySetup` retries them after
+step 6, against the PIN manager `initializeDataDir` has just created and
+the strategy it has resolved (see item 6 above).
 
 ## Events
 

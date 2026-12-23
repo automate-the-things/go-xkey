@@ -106,11 +106,17 @@ settings across.
 
 | Flag | Default | Description |
 |---|---|---|
-| `--backend` | *(server/embedded default)* | Crypto backend to generate the key on: `software`, `tpm2`, `pkcs11`, cloud |
+| `--backend` | *(server default)* | Crypto backend to generate the key on: `software`, `tpm2`, `pkcs11`, cloud. Works only against an xkmsd (`--server` or a configured one) |
 
 ```bash
-xkey ssh keys generate --name yubikey-ssh --type ecdsa-p256 --backend pkcs11
+xkey ssh keys generate --server https://xkms.example.com:8443 \
+  --name yubikey-ssh --type ecdsa-p256 --backend pkcs11
 ```
+
+Without a server, the command uses the local SSH store, which has no
+backend provider and rejects any `--backend` value with
+`BackendUnavailableError`; with an initialized barrier, the local SSH store
+is refused altogether (`ErrSSHStoreBarrierEncrypted`).
 
 See [`../ssh/cli.md`](../ssh/cli.md) for the rest of `xkey ssh keys`.
 
@@ -123,7 +129,7 @@ See [`../ssh/cli.md`](../ssh/cli.md) for the rest of `xkey ssh keys`.
 | `--udc` | *(empty)* | UDC controller name for gadget mode (auto-detect if empty) |
 
 ```bash
-xkey app-access enable          # once; then open and unlock xKey
+xkey app-access enable          # once; then open (or restart) and unlock xKey
 sudo HOME="$HOME" XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}" \
   XKEY_IPC_SOCKET="$XKEY_IPC_SOCKET" xkey usb device start --device-backend pkcs11
 ```
@@ -142,7 +148,9 @@ the virtual USB device into PKCS#11 operations — see
 
 It never falls back from one transport to the other, so local app access
 must be on: run `xkey app-access enable`, open and unlock xKey, then start
-the device. Under `sudo`, pass your own `HOME`, `XDG_CONFIG_HOME` and
+the device. `app-access enable` only writes the settings file, and an xKey
+app that is already open reads it at startup: restart it after the command,
+or turn the setting on in the app's Settings, which applies at once. Under `sudo`, pass your own `HOME`, `XDG_CONFIG_HOME` and
 `XKEY_IPC_SOCKET` so the process reads your settings file and finds your
 xKey's socket. Over IPC a sealed barrier fails each PKCS#11 operation.
 
