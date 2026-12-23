@@ -8,6 +8,44 @@ on real attestation. For setting the device up in the first place —
 storage, backend, PIN, flags — see
 [`virtual-authenticator/user.md`](../virtual-authenticator/user.md).
 
+## Quick start
+
+```bash
+# Software backend (the default)
+sudo xkey fido2
+
+# TPM-backed keys
+sudo xkey fido2 --backend tpm2
+
+# Keys on a paired phone
+sudo xkey fido2 --backend phone
+
+# Establish the initial PIN from stdin and prompt in the terminal for presence
+echo 123456 | sudo xkey fido2 --set-pin-stdin --interactive
+```
+
+`--backend` accepts only `software`, `tpm2` and `phone`. Credentials are kept
+in memory unless `--storage file` or `--storage barrier` is given. Every
+flag, its environment variable and its config-file key are in
+[virtual-authenticator/cli.md](../virtual-authenticator/cli.md#xkey-fido2--run-the-authenticator).
+
+`--require-touch` defaults to `true`, so every ceremony waits for presence.
+Presence is answered in the terminal with `--interactive`, or through a
+desktop notification (`--notify`, default `dialog`) followed by `xkey touch`.
+A script can approve with `xkey touch` against the daemon's IPC socket
+([below](#approving-a-touch-without-touching-anything)).
+
+## Two SO PINs
+
+`xkey fido2` has no SO PIN flags. The host PIN service's SO and User PINs
+are managed by `xkey pin` (`set-so`, `set-user`, `change-so`, `change-user`,
+`verify`, `status`, `reset-lockout`). The authenticator's own CTAP2 SO PIN
+is a separate credential, set with `xkey fido2 init-token` and changed with
+`change-so-pin`; over CTAP it is reached through the `authenticatorConfig`
+vendor subcommand ([engineering.md](engineering.md#so-pin-and-the-token-lifecycle-security-reference)).
+See
+[virtual-authenticator/cli.md](../virtual-authenticator/cli.md#the-token-lifecycle--init-token-change-so-pin-and-provision-attestation).
+
 ## Approving a touch without touching anything
 
 Once the daemon is running with its default `--notify dialog` (or `--notify

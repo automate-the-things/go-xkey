@@ -30,12 +30,12 @@ full method-by-method detail instead of repeating it.
 |---|---|
 | `PhoneService` | [../phone/api.md](../phone/api.md) |
 | `SSHService`, `SSHProfileService`, `SSHConnectService`, `SSHConsoleService`, `SSHLocalService` | [../ssh/api.md](../ssh/api.md) |
-| `OATHService` | [../oath/api.md](../oath/api.md) |
+| `OATHService` | [../oath/engineering.md](../oath/engineering.md#exported-surface-gui-service) |
 | `StaticPasswordService` | [../password/api.md](../password/api.md) |
 | `PKCS11Service` | [../pkcs11/api.md](../pkcs11/api.md) |
 | `AgentService` | [../agent/api.md](../agent/api.md) |
 | `AutoFillService` | [../autofill/api.md](../autofill/api.md) |
-| `SealService` | [../seal/api.md](../seal/api.md) |
+| `SealService` | [../seal/architecture.md](../seal/architecture.md#the-sealed-blob-store-gui-only) |
 | `SetupWizardService` | [../setup-wizard/](../setup-wizard/) |
 
 ## Remaining services, by method group

@@ -311,3 +311,204 @@ GOWORK=off go test -tags 'production codec_json tpm_simulator' ./cmd/xkey/cmd/ -
 (roughly 1-3s per barrier-touching test) — the same tradeoff
 `oath_barrier_test.go` already accepts for the identical reason: proving the
 unseal path actually works end to end, not a mock.
+
+## Storage
+
+### Token Store
+
+One active session, stored as a single JSON object under the key
+`oidc/tokens.json`. It is barrier-encrypted when `xkey barrier init` has been
+run. Otherwise it is an unencrypted go-qrdb file store under the xkey data
+directory, or in exactly the `--token-store` directory when that flag is set.
+The fields are `provider`, `issuer`, `client_id`, `access_token`,
+`refresh_token`, `id_token`, `expires_at` and `scopes`
+(`cmd/xkey/cmd/oidc_token_store.go:199`). See
+[architecture.md](architecture.md#where-the-store-lives).
+
+### Provider Configuration
+
+Default: `~/.xkey/oidc-providers.json`
+
+```json
+{
+  "providers": [
+    {
+      "name": "google",
+      "type": "oidc",
+      "issuer": "https://accounts.google.com",
+      "client_id": "YOUR_CLIENT_ID"
+    },
+    {
+      "name": "no-discovery",
+      "type": "oidc",
+      "issuer": "https://auth.example.com",
+      "client_id": "YOUR_CLIENT_ID",
+      "authorization_endpoint": "https://auth.example.com/authorize",
+      "token_endpoint": "https://auth.example.com/token",
+      "jwks_uri": "https://auth.example.com/jwks",
+      "token_encoding": "json"
+    },
+    {
+      "name": "aws-prod",
+      "type": "aws",
+      "aws_region": "us-east-1",
+      "aws_profile": "production",
+      "auto_refresh": 840,
+      "background": true,
+      "log_file": "/home/user/.xkey/logs/aws-prod.log"
+    }
+  ]
+}
+```
+
+`authorization_endpoint`, `token_endpoint`, `jwks_uri`, and
+`userinfo_endpoint` are omitted (or empty) for a normal discovery-based
+provider; setting `authorization_endpoint`, `token_endpoint`, and `jwks_uri`
+together skips discovery for that provider from then on, on both `login` and
+`refresh --provider <name>`. `token_encoding` is `form` when omitted.
+
+### AWS Session Store
+
+Stores the DPoP private key and refresh token for AWS credential refresh.
+Barrier-encrypted when `xkey barrier init` has been run, an unencrypted file
+under the xkey data directory with one warning otherwise, or an unencrypted
+store in exactly the directory `--session-store` names when it is explicitly set (directly, or saved on the
+provider). See [architecture.md](architecture.md#where-the-store-lives) and
+[cli.md](cli.md#xkey-oidc-aws) for the full decision.
+
+---
+
+## Go SDK: Built-in Templates
+
+The `pkg/oidc` package includes built-in provider templates that provide sensible defaults for common providers.
+
+### Available Templates
+
+| Template | Description | DPoP | Default Output |
+|----------|-------------|------|----------------|
+| `aws` | AWS Console credentials (native AWS OIDC) | Yes | aws-credentials |
+| `aws-exec` | AWS Console credentials with exec script | Yes | exec |
+| `google` | Google accounts | No | exec |
+| `microsoft` | Microsoft Entra ID (Azure AD) | No | exec |
+| `okta` | Okta (requires issuer URL) | No | exec |
+| `auth0` | Auth0 (requires issuer URL) | No | exec |
+| `keycloak` | Keycloak (requires issuer URL) | No | exec |
+| `openai` | OpenAI ChatGPT login (the codex CLI's); device login or import | No | none |
+| `anthropic` | Anthropic Claude Code long-lived token (`claude setup-token`); imported, never refreshed | No | none |
+
+`BuiltinTemplates` in `go-xkms/pkg/oidc/templates.go` is the source of this table.
+
+### Using Templates in Go
+
+`NewExtendedProviderConfig` and `ExtendedProviderConfig` are in
+`go-xkms/pkg/oidc`; the SDK package `go-xkms/sdk/go/oidc` does not re-export
+them.
+
+```go
+import "github.com/jeremyhahn/go-xkms/pkg/oidc"
+
+// Create config from template
+config, err := oidc.NewExtendedProviderConfig("aws")
+if err != nil {
+    return err
+}
+
+// Set region (required for AWS)
+config.Region = "us-east-1"
+
+// Customize as needed
+config.AWSProfile = "production"
+config.AutoRefresh = 840
+config.Background = true
+
+// Validate
+if err := config.Validate(); err != nil {
+    return err
+}
+
+// Get template for endpoint resolution
+template, err := oidc.GetTemplate("aws")
+if err != nil {
+    return err
+}
+authEndpoint, tokenEndpoint := config.ResolveEndpoints(template, config.Region)
+```
+
+### Template Properties
+
+```go
+type ProviderTemplate struct {
+    Name                      string
+    Description               string
+    Issuer                    string      // For standard OIDC
+    AuthorizeEndpointTemplate string      // May contain {region}
+    TokenEndpointTemplate     string      // May contain {region}
+    ClientID                  string
+    ClientIDCrossDevice       string
+    Scopes                    []string
+    DPoP                      bool
+    DefaultOutput             OutputMode
+    DefaultAWSProfile         string
+    DefaultAutoRefresh        int
+    SupportsRemoteFlow        bool
+    CustomResponseHandler     string
+    RequiresRegion            bool
+    TokenEncoding             TokenEncoding // empty means form
+    DeviceStyle               DeviceStyle   // empty means RFC 8628
+    Flows                     []Flow        // empty means authorization code only
+    NoRefresh                 bool
+    TokenLifetime             time.Duration
+}
+```
+
+Field list from `go-xkms/pkg/oidc/templates.go`.
+
+### DPoP Key Management
+
+```go
+import "github.com/jeremyhahn/go-xkms/sdk/go/oidc"
+
+// Generate new DPoP key
+dpopKey, err := oidc.GenerateDPoPKey()
+
+// Generate proof for token request
+proof, err := dpopKey.GenerateProof(&oidc.DPoPProofOptions{
+    HTTPMethod: "POST",
+    HTTPUri:    "https://us-east-1.signin.aws.amazon.com/v1/token",
+    Nonce:      serverProvidedNonce,
+})
+
+// Serialize for storage
+pemData, err := dpopKey.SerializePrivateKey()
+
+// Deserialize
+loadedKey, err := oidc.DeserializeDPoPKey(pemData)
+```
+
+### Output Handlers
+
+```go
+import (
+    "github.com/automate-the-things/go-xkey/pkg/oidc/handlers"
+)
+
+// AWS credentials handler
+awsHandler := handlers.NewAWSCredentialsHandler("production").
+    WithPath("~/.aws/credentials").
+    WithRegion("us-east-1")
+
+// JSON handler
+jsonHandler := handlers.NewJSONHandler().
+    WithAWSOnly()
+
+// Exec handler
+execHandler := handlers.NewExecHandler("./my-script.sh")
+
+// Chain handlers
+chain := handlers.NewChainHandler(awsHandler, execHandler)
+if err := chain.Handle(ctx, tokenData); err != nil {
+    return err
+}
+```
+
+---

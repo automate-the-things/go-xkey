@@ -51,6 +51,14 @@ already mounted):
 xkey usb status /tmp/xkey.img
 ```
 
+The small partition with the program is **not encrypted**: do not store
+secrets on it. Always safely eject the drive before removing it. To try an
+image without a drive, boot it in QEMU:
+
+```bash
+qemu-system-x86_64 -drive file=/tmp/xkey.img,format=raw
+```
+
 ## Using xKey as a hardware smartcard
 
 If you want an application that expects a real smartcard reader (OpenSC,

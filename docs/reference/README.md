@@ -13,5 +13,5 @@ The code implements each standard below as published and designs nothing in its 
 ## Notes
 
 - CTAP 2.1: `authenticatorGetInfo` reports the versions `FIDO_2_0`, `FIDO_2_1_PRE` and `FIDO_2_1`, checked by `test/integration/fido2/chrome_ctap21_test.go`. The authenticator is owned and documented by go-xkms; this repository documents only how it wires the authenticator in ([../fido2/architecture.md](../fido2/architecture.md)).
-- CCID: `pkg/ccid` carries ISO 7816 APDUs inside CCID messages to the xKey PKCS#11 service ([../usb/ccid.md](../usb/ccid.md)).
+- CCID: `pkg/ccid` carries ISO 7816 APDUs inside CCID messages to the xKey PKCS#11 service ([../usb/architecture.md](../usb/architecture.md#1-virtual-ccid-device)).
 - No standard here is a draft, so none has a pinned draft revision to watch.
