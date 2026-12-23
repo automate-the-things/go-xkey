@@ -1,7 +1,7 @@
 # xkey backup
 
 > **Status: REFERENCE** · Last verified: 2026-12-23
-> Scope: `xkey backup` (`cmd/xkey/cmd/backup.go`, `backup_device.go`) and the envelope format (`pkg/backup/`).
+> Scope: `xkey backup` (`cmd/xkey/cmd/backup.go`, `backup_device.go`) and the envelope format (`pkg/backup/`). It spans the trust store, OATH and password stores, so it sits here rather than in one feature folder.
 
 Encrypted backup and restore of xkey data: trust store certificates, OATH
 credentials, and static passwords.
@@ -19,7 +19,7 @@ credentials, and static passwords.
 
 `create` writes to `--output`/`-o`, by default
 `<xkey home>/backups/backup-{timestamp}.xkb` (`cmd/xkey/cmd/backup.go:334`).
-`to-device` and `from-device` take `--device` and `--timeout` (default `1m0s`)
+`to-device` and `from-device` take `--device` and `--timeout` (default `1m0s`; config keys `backup.to_device.timeout` and `backup.from_device.timeout`)
 as well as the store and credential flags below.
 
 ## Credentials
