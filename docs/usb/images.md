@@ -1,6 +1,6 @@
 # USB Disk Image Support
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Scope: background on portable USB images (`pkg/usb`); the usb feature folder ([architecture.md](architecture.md), [cli.md](cli.md)) is normative.
 
 xkey can create bootable USB disk images for portable deployments. Images work with both physical USB flash drives and QEMU virtual machines, allowing you to carry xkey and all its encrypted data on a single USB device.
@@ -50,14 +50,14 @@ sudo xkey usb create <path> [flags]
 | `--size` | Total image size (e.g., 1G, 4G, 8G). Ignored for block devices. | 4G |
 | `--binary` | Path to xkey binary to include (repeatable). | Current binary |
 
-Prompts for a LUKS passphrase with confirmation.
+Prompts for a LUKS passphrase with confirmation, or reads two lines from stdin when it is not a terminal.
 
 ### status - Show Image Status
 
-Displays partition sizes, LUKS mount status, and detected binaries. Does not require root.
+Displays the total size, the FAT32 and LUKS2 sizes (computed from the fixed layout), whether the `xkey-usb-data` mapper is open, and the binaries found on a mounted FAT32 partition of a block device. The path is required. Does not require root.
 
 ```bash
-xkey usb status [path]
+xkey usb status <path>
 ```
 
 ### update - Update Binaries
@@ -153,7 +153,7 @@ Defined in `pkg/usb/image.go:46`.
 ## Security Notes
 
 - The FAT32 partition is **not encrypted**. Do not store secrets on it.
-- The LUKS2 header is written by go-luks2 with its default format parameters (`luks2.FormatParams{}`, `pkg/usb/image.go:318`).
+- The LUKS2 header is written by go-luks2 with its default format parameters (`luks2.FormatParams{}` in `formatAndInitLUKS`, `pkg/usb/image.go:351`); the ext4 filesystem inside it is labelled `xkey-data`.
 - Always safely eject the USB drive before removing it.
 - Keep a secure backup of your passphrase; it is not recoverable.
 - `ValidateBlockDevice` prevents accidental writes to system disks by checking `/proc/mounts`.

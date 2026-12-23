@@ -1,6 +1,6 @@
 # Browser Trust Injection — API
 
-> **Status: NORMATIVE** · Feature: `browser-trust-injection` · Repo: `go-xkms` (`xkey/`) · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `browser-trust-injection` · Module: `go-xkey` · Last verified: 2026-12-23
 
 **No REST, gRPC, QUIC, or MCP surface.** This feature is reachable only
 through the `xkey` CLI (see [`cli.md`](cli.md)) and the Wails IPC bindings
@@ -24,12 +24,13 @@ TypeScript bindings under `frontend/wailsjs/go/services/`:
 | `SetTrustBundlePath` | `(string) Promise<void>` |
 | `OpenURL` | `(string) Promise<void>` |
 | `SetContext` | `(context.Context) Promise<void>` — Wails startup lifecycle hook, not caller-invoked |
+| `SetTrustSyncer` | `(TrustSyncer) Promise<void>` — exported for the Go-side wiring below; generated but not meaningful to call from the frontend |
 
 ### `SecureBrowserService` (`frontend/wailsjs/go/services/SecureBrowserService.d.ts`)
 
 | Method | Go signature |
 |---|---|
-| `DetectBrowsers` | `() Promise<BrowserInfo[]>` — filtered to Chrome/Firefox-family only |
+| `DetectBrowsers` | `() Promise<BrowserInfo[]>` — `BrowserService.DetectBrowsers` minus the `system` entry and any binary that is not Chrome- or Firefox-family |
 | `LaunchBrowser` | `(browserPath: string, url: string) Promise<LaunchResult>` |
 | `LaunchBrowserWithOptions` | `(browserPath: string, url: string, opts: LaunchOptions) Promise<LaunchResult>` |
 | `Rebuild` | `() Promise<void>` |
@@ -37,21 +38,29 @@ TypeScript bindings under `frontend/wailsjs/go/services/`:
 
 `LaunchResult` carries explicit `json` tags — `browser`, `family`, `mode`,
 `cert_count`, `pid`, `extensions_imported`
-(`secure_browser_service.go:59-70`) — so the frontend sees exactly those
-snake_case keys. `LaunchOptions` (`secure_browser_service.go:75-93`) has no
-`json` tags of its own, so Wails marshals its fields under their Go names
-(`IncludeExtensions`, `ExtensionIDs`, `SourceProfile`); confirm the generated
-`frontend/wailsjs/go/models.ts` for the exact casing before consuming it
-from new frontend code.
+(`secure_browser_service.go:61-72`) — so the frontend sees exactly those
+snake_case keys. `LaunchOptions` (`secure_browser_service.go:77-95`) has no
+`json` tags of its own, so Wails marshals its fields under their Go names:
+the generated `frontend/wailsjs/go/models.ts` declares `IncludeExtensions`,
+`ExtensionIDs` and `SourceProfile`.
 
-The frontend calls these through a `callBackend<T>(service, method, ...args)`
-helper (`frontend/src/views/Browser.svelte:101-162`), not by importing
+Both launch methods require an `http`/`https` URL with a host (checked by
+`urlsafety.ValidateLaunchURL`; `ErrSecureBrowserInvalidURL` otherwise) and a
+non-empty trust store (`ErrSecureBrowserNoCerts`). The Browser panel sends
+`about:blank` when its URL field is empty, which that check refuses.
+
+The frontend calls these through the `callBackend` / `callBackendWithError`
+helpers from `$lib/api/backend` (`frontend/src/views/Browser.svelte:95-176`:
+`SecureBrowserService.DetectBrowsers`, `BrowserService.GetConfig` /
+`SetConfig`, `SecureBrowserService.LaunchBrowser`), not by importing
 the generated bindings directly in every call site — that indirection is a
 frontend implementation detail, not part of this feature's contract.
 
 ## GUI wiring
 
-`pkg/gui/app.go:1814-1835` constructs `BrowserService`, then
+`pkg/gui/app.go:1957-1988` constructs `BrowserService` from
+`<config-dir>/browser.json` (a config that fails to load is deleted and the
+service rebuilt with defaults), then
 `SecureBrowserService`, wires `browserSvc.SetTrustSyncer(secureBrowserSvc)`
 so `BrowserService.OpenURL`'s optional trust-bundle sync
 (`IncludeTrustBundle`) reaches the browser certificate stores rather than
@@ -62,8 +71,8 @@ immediately.
 
 ## Embedded Go usage
 
-Both services are ordinary exported Go types; embedding go-xkms's xkey
-package does not require Wails:
+Both services are ordinary exported Go types; embedding the go-xkey
+`pkg/gui/services` package does not require Wails:
 
 ```go
 browserSvc, _ := services.NewBrowserService("", logger)

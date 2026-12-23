@@ -1,6 +1,6 @@
 # USB — Architecture
 
-> **Status: NORMATIVE** · Feature: `usb` · Module: `go-xkey` · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `usb` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## Scope
 
@@ -20,7 +20,7 @@ They share nothing at the code level beyond the `xkey usb` command prefix
 and the theme of "acting like a piece of USB hardware." Do not confuse
 either of them with the phone-pairing protocol's **USB AOA transport**
 (`go-xkms/pkg/pairingproto/usb_transport.go`, build tag `usb` — a different tag
-namespace entirely, documented in `xkey/docs/phone-hsm/`): that is a wired
+namespace entirely, documented in [`docs/phone-hsm/`](../phone-hsm/)): that is a wired
 alternative to BLE for reaching a paired phone, not a virtual device or a
 disk image.
 
@@ -45,9 +45,8 @@ Two implementations exist (`pkg/gadget`):
   `--udc <controller>` to pick a specific UDC when more than one is
   present.
 
-This two-transport design is **not documented in the superseded
-`xkey/docs/usb/ccid.md`**, which describes only the UHID path — see this
-feature's handoff report for the full disagreement list.
+[`ccid.md`](ccid.md) gives the flags and the status output for both
+transports.
 
 ```
 +-------------------+    Read/Write/Close    +------------------+     APDU      +----------------+
@@ -90,7 +89,8 @@ identifies the emulated card as `xKey CCID v1.0`.
 `cmd/xkey/cmd/usb_device.go` wires `--device-backend` (PKCS#11 backend:
 `software`/`tpm2`/`pkcs11`), `--transport` (`uhid`/`gadget`), and `--udc`.
 The whole `usb` command group is one of the groups exempt from the LUKS
-unlock gate (`xkey/docs/luks/cli.md` "The unlock gate") — `xkey usb device
+unlock gate ([`docs/luks/cli.md`, "The unlock gate"](../luks/cli.md#the-unlock-gate-every-other-command); the
+group is listed in `luksExemptGroups`, `cmd/xkey/cmd/root.go`) — `xkey usb device
 start` must be runnable before an encrypted home directory is unlocked,
 since it can itself be the way an operator reaches the machine.
 
@@ -114,7 +114,7 @@ is used and `--size` is ignored.
 ### Relationship to the LUKS2 feature
 
 The data partition is a standard LUKS2 container — the same format and
-the same `pkg/luks` lifecycle documented in `xkey/docs/luks/`, just
+the same `pkg/luks` lifecycle documented in [`docs/luks/`](../luks/), just
 created directly by `pkg/usb/image.go`'s `formatLUKS` rather than
 through `xkey luks2 seal`. Once written to a drive, xKey's ordinary home
 resolution (`$XKEY_HOME`, `pkg/xhome`) treats it identically to any
