@@ -1,6 +1,6 @@
 # Network Agent — API
 
-> **Status: NORMATIVE** · Feature: `agent` · Module: `go-xkey` · Last verified: 2026-09-23
+> **Status: NORMATIVE** · Feature: `agent` · Module: `go-xkey` · Last verified: 2026-12-23
 
 No REST/gRPC/MCP transport surface of its own. This feature is reachable
 through two façades that both call the same service layer
@@ -9,7 +9,7 @@ one capability list, not two:
 
 | Capability | GUI (`services.AgentService`, Wails binding) | CLI (`xkey agent ...`) |
 |---|---|---|
-| Start / stop the agent server | `StartServer(address)` / `StopServer()` | `agent start` / `agent stop` |
+| Start / stop the agent server | `StartServer(listenAddress)` / `StopServer()` | `agent start` / `agent stop` |
 | Server status | `GetServerStatus()` | `agent status` |
 | Generate a one-time enrollment code | `GenerateEnrollmentCode()` / `GenerateEnrollmentCodeWithValidity(d)` | `agent code` |
 | List pending enrollment requests | `ListPendingEnrollments()` | `agent pending` |
@@ -17,6 +17,16 @@ one capability list, not two:
 | Reject a pending request | `RejectEnrollment(id, reason)` | `agent reject <id>` |
 | List enrolled agents | `ListAgents()` | `agent status` |
 | Remove an agent (revokes, then deletes) | `RemoveAgent(id)` | `agent remove <id>` |
+| Bind the xkmsd CA client | `SetClient(client)` | per command, from `--xkmsd-url` and the xkmsd settings |
+
+`SetContext`, `SetEventEmitter`, `SetEnrollmentService` and
+`SetEnrollmentStore` wire the GUI service before use; a method called
+before the service and store are set returns `ErrAgentServiceNotReady` or
+`ErrAgentNilStore`. The GUI binds the server's transport client with
+`SetClient` on `EventServerConnected`; a nil client stops the agent server.
+`EnrollmentApprovalResult` (`request_id`, `certificate_pem`,
+`ca_certificate_pem`) holds the PEM as bytes, so its JSON form carries
+them base64-encoded.
 
 The GUI calls these methods in the same process that hosts the agent
 server it is managing. The CLI's `agent start` runs as its own long-lived
@@ -40,8 +50,8 @@ exercises for the first time:
 
 - `RevokeCertificate(serialNumber)` — now actually called, by
   `EnrollmentService.RemoveAgent`. Previously implemented but unreferenced.
-- `IsRevoked(serialNumber)` — new. Wraps the transport's existing
-  `CAService.IsRevoked`, which reaches xkmsd's `GET /api/v1/ca/revoked/{serial}`
+- `IsRevoked(serialNumber)` — new. Wraps the transport client's
+  `IsRevoked`, which reaches xkmsd's `GET /api/v1/ca/revoked/{serial}`
   (or the equivalent verb on gRPC/QUIC/Unix/embedded transports). See the
   xkms CA feature docs for the wire contract; this feature adds no new
   wire format.
