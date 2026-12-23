@@ -1,6 +1,6 @@
 # PKCS#11 — Architecture
 
-> **Status: NORMATIVE** · Feature: `pkcs11` · Module: `go-xkey` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `pkcs11` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## Scope
 
@@ -37,7 +37,7 @@ PKCS#11/HSM sessions. Two shapes of caller exist:
 
 Both shapes need to satisfy the same contract the root module already
 defines: `pkcs11module.PKCS11Transport` (`go-xkms/pkg/pkcs11/module/transport.go`),
-re-exported as `xkms.PKCS11Transport` (`sdk/go/pkcs11_manager.go:85`). xkey
+re-exported as `xkms.PKCS11Transport` (`go-xkms/sdk/go/pkcs11_manager.go`). xkey
 owns two implementations of it.
 
 ## Shape chosen: two `PKCS11Transport` implementations, one per call site
@@ -47,7 +47,7 @@ operation directly to the matching method of the local `xkms` singleton
 (`xkms.Get()`) — no IPC, no socket, and no key logic of its own. It implements all 21 operations
 of `xkms.PKCS11Transport`: key generation, sign/verify, symmetric and
 asymmetric encrypt/decrypt, key derivation (HKDF / ECDH), key wrap/unwrap
-and import/export, and the seven PIV slot operations. It is the transport
+and import/export, and the eight PIV slot operations. It is the transport
 `xkey usb device start` hands to `ccid.NewPKCS11Bridge`
 (`cmd/xkey/cmd/usb_device.go`) while local app access is off, so the
 virtual CCID smartcard device translates APDUs into PKCS#11 calls
@@ -109,15 +109,16 @@ barrier's state ahead of a round trip.
 `PKCS11Service` (`pkg/gui/services/pkcs11_service.go`) is a Wails
 binding, not part of the `PKCS11Transport` contract at all. It operates
 the root-owned `go-xkms/pkg/pkcs11/manager.Manager` directly (aliased
-`xkms.PKCS11Manager` in `sdk/go/pkcs11_manager.go:30`) to register PKCS#11
+`xkms.PKCS11Manager` in `go-xkms/sdk/go/pkcs11_manager.go`) to register PKCS#11
 shared libraries, enumerate slots and tokens, initialize a fresh token (SO
 PIN + user PIN), and open/track authenticated sessions per (module, slot).
 This stays GUI-only by design: it is an inherently interactive,
 credential-entry workflow — PIN and SO PIN prompts, YubiKey
 management-key handling, SoftHSM2 auto-configuration — that the CLI's
 headless PIV verbs do not need. The CLI instead takes a token's library
-path, label, and PIN directly as flags (`xkey piv --backend pkcs11
---pkcs11-library ... --pkcs11-token ... --pkcs11-pin ...`) and lets
+path and label as flags or config keys and its PIN from standard input or
+an environment variable (`xkey piv --backend pkcs11 --pkcs11-library ...
+--pkcs11-token ... --pkcs11-pin-stdin`, or `XKEY_PIV_PKCS11_PIN`) and lets
 `xkms.AutoInitialize` open the session non-interactively; see
 [cli.md](cli.md).
 
@@ -125,8 +126,9 @@ path, label, and PIN directly as flags (`xkey piv --backend pkcs11
 session logic — it is a thin adapter that converts `xkms.PKCS11ModuleInfo`
 / `xkms.PKCS11SlotInfo` into frontend-facing JSON-tagged structs, adds
 SoftHSM2 auto-configuration, YubiKey management-key validation, and a
-`testedModules` cache so a `TestConnection` probe (used by the setup
-wizard to validate a library before committing to it) does not pay a
+`testedModules` cache so a `TestConnection` probe (reached from the Admin
+view's **Add Backend** dialog through `AdminService.TestBackendConnection`,
+to validate a library before committing to it) does not pay a
 second `C_Initialize` cost — YubiKey's `libykcs11` enumerates USB/CCID on
 every load, which is measurably slow.
 
@@ -134,9 +136,9 @@ every load, which is measurably slow.
 
 A registered PKCS#11 module is persisted to the unified xkey config file
 as a `config.LocalBackendConfig{Category: "pkcs11", PKCS11: &PKCS11BackendConfig{LibraryPath}}`
-entry (`pkg/config/config.go:220`, `:247`) via `config.Load()` /
+entry (`pkg/config/config.go`) via `config.Load()` /
 `config.Save()`. At GUI startup, `App.restorePKCS11Modules`
-(`pkg/gui/app.go:496`) re-registers every persisted `pkcs11`-category
+(`pkg/gui/app.go`) re-registers every persisted `pkcs11`-category
 entry through `PKCS11Service.RegisterModuleFromConfig`, which — unlike
 `RegisterModule` — does not re-persist, avoiding a write-on-every-restore
 loop. This is plaintext config, not barrier-encrypted state: it holds a
