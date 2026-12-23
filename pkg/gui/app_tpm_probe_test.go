@@ -121,9 +121,7 @@ func newAddressTPMApp(t *testing.T, device string, tpm xkmssdk.TrustedPlatformMo
 			return tpm, nil
 		},
 	}
-	cfg := xkmssdk.DefaultTPMConfig
-	cfg.Device = device
-	presetTPMConfig(app, cfg)
+	presetTPMConfig(app, xkmssdk.TPMConfig{Device: device})
 	t.Cleanup(func() {
 		if app.tpmStorageFactory != nil {
 			assert.NoError(t, app.tpmStorageFactory.Close())
@@ -221,7 +219,7 @@ func TestSetupWizardProbe_TPMAddress(t *testing.T) {
 		tpmSvc := services.NewTPMService()
 		tpmSvc.SetDevicePath(device)
 		tpmSvc.SetTPMAccessor(services.NewTPMAccessor(app.getTPM))
-		wizard, err := services.NewSetupWizardService(nil)
+		wizard, err := services.NewSetupWizardService(&services.PINService{})
 		require.NoError(t, err)
 		wizard.SetTPMService(tpmSvc)
 
