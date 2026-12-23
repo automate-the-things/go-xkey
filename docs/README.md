@@ -1,7 +1,7 @@
 # xKey documentation
 
 > **Status: REFERENCE** · Last verified: 2026-12-23
-> Index of the documentation in this repository: one folder per [SPEC.md](SPEC.md) feature, then the cross-cutting folders.
+> Index of the documentation in this repository: every [SPEC.md](SPEC.md) feature with the folder or SPEC row that holds its detail, then the cross-cutting folders.
 
 [SPEC.md](SPEC.md) lists every feature, its requirements and its status. Each
 feature's folder holds its detail: `architecture.md`, `engineering.md`,
@@ -193,11 +193,16 @@ beside the bare `csr`, which emits TCG-CSR-IDEVID; `lak` takes `show`,
 | media-signing | [roadmap/media.md](roadmap/media.md) | Future: photo and video signing |
 | piv-i | [roadmap/piv.md](roadmap/piv.md) | Future: PIV-I profiles |
 | browser-mode | [roadmap/web.md](roadmap/web.md) | Future: the GUI as a browser web app |
-
-`ca`, `xkey-sdk-only` and `authz-xkey-uid0` have no folder yet; their SPEC
-rows hold their detail. `xkey-ci-coverage` has its detail in
-[testing/coverage.md](testing/coverage.md). `docs-match-main` is this
-index's own row: the documentation describes what `main` does today.
+| continual-attestation | [phone-hsm/](phone-hsm/), [agent/](agent/) | Planned: go-xkms's keeper for this machine, the phone and agent hosts; requirements in its SPEC row |
+| tpm-auto-config | [setup-wizard/](setup-wizard/) | Planned: one TPM configuration from go-xkms with `auto: true`; requirements in its SPEC row |
+| tpm-simulator-tests-only | [configuration/](configuration/) | Planned: the TPM simulator for tests only, swtpm on hosts; requirements in its SPEC row |
+| tls-no-fallback | [agent/](agent/) | Planned: no plaintext, TLS 1.3 only, no early data on the agent connection; requirements in its SPEC row |
+| tpm-honest-results | [phone-hsm/](phone-hsm/), [setup-wizard/](setup-wizard/) | Planned: no fixed boot state or unproven `software` answer, the wizard stops on TPM failure; requirements in its SPEC row |
+| barrier-pin-binding | [seal/](seal/) | Planned: the record of whether the barrier is bound to the user PIN; requirements in its SPEC row |
+| xkey-ci-coverage | [testing/](testing/) | The CI coverage gate, in [testing/coverage.md](testing/coverage.md) |
+| ca, xkey-sdk-only, authz-xkey-uid0 | none | No folder: each one's SPEC row holds its detail |
+| live-pairing, sbom | none | Planned, no folder: each one's SPEC row holds its requirements |
+| docs-match-main | none | This index's own row: the documentation describes what `main` does today |
 
 ## Cross-cutting
 
