@@ -25,3 +25,18 @@ base64url HMAC key). `enroll` and `endorse` share `--port` (default
 `--data-dir`, `--tpm-device` and `--tpm-simulator`. `account register`
 takes one `--contact`, `account update` a repeatable `--contact`.
 `account deactivate` is irreversible and needs `--yes`.
+
+## Example: register an account
+
+`--account-key` names a PEM private key that xkey reads and never
+creates. Make one first; an `EC PRIVATE KEY`, `RSA PRIVATE KEY` or
+PKCS#8 `PRIVATE KEY` block is accepted, and the key must be able to sign:
+
+```
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out account.pem
+chmod 0600 account.pem
+xkey acme account register --directory https://ca.example.com/acme/directory \
+    --account-key account.pem --contact mailto:you@example.com
+```
+
+Use the same `--directory` and `--account-key` on every later verb.

@@ -1,6 +1,7 @@
 # Platform Trust — API
 
 > **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 Transport shapes:
 [`go-xkms/docs/key-management/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/api.md).
@@ -21,7 +22,7 @@ The one endpoint involved:
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded | Auth |
 |---|---|---|---|---|---|---|
-| Fetch CA bundle (bootstrap route) | `GET /v1/ca/bootstrap` | **MISSING — docs/13** | same as REST | **MISSING — docs/13** | `bootstrap.Fetch(ctx, cfg)` | **public** |
+| Fetch CA bundle (bootstrap route) | `GET /v1/ca/bootstrap` | — (HTTP only by design, see below) | same as REST | — (HTTP only by design, see below) | `bootstrap.Fetch(ctx, cfg)` | **public** |
 | Fetch CA bundle (authenticated) | `GET /api/v1/ca/bundle` | `GetCABundle` | same as REST | `xkms.ca.bundle` | `CAService.GetCABundle` | session |
 
 `xkey trust fetch <url>` hits whatever URL the operator supplies.
