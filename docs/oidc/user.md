@@ -31,7 +31,7 @@ If you've run `xkey barrier init --strategy software`, your OIDC session
 (access token, refresh token, ID token) is automatically encrypted at rest the
 same way your OATH codes and FIDO2 credentials already are — nothing extra to
 do at login time beyond supplying the barrier password when the command needs
-it. A `tpm2` barrier opens for `xkey oidc` only through an enrolled TPM
+it. A `tpm2` barrier made by `xkey barrier init` opens for `xkey oidc` only through an enrolled TPM
 auto-unseal policy (`xkey tpm policy auto-unseal`, see
 [seal/cli.md](../seal/cli.md#xkey-tpm-policy-auto-unseal)); the barrier
 password does not open it. With the policy enrolled the command still asks for
