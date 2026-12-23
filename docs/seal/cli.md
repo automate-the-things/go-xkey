@@ -41,7 +41,7 @@ is prompted for on a terminal, or read from the first line of piped
 standard input, before the barrier password. It is never a flag and never
 written to the config. Every later unseal releases the PIN from the TPM and
 logs in to the token without asking again. The TPM must have the Platform SRK
-enrolled (`xkey setup`). If the platform PCRs change, the PIN is no longer
+enrolled (`xkey tpm srk enroll`). If the platform PCRs change, the PIN is no longer
 released, and `barrier init` has to be run again on a fresh data directory.
 
 The four cloud KMS strategies need no PIN or HSM slot, and no pre-provisioned

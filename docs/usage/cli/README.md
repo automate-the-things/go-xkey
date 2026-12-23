@@ -1,6 +1,6 @@
 # xkey CLI
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Scope: the xkey desktop CLI command index, derived from the cobra tree in `cmd/xkey/cmd/`.
 
 `xkey` is the desktop CLI. The same binary serves the GUI and the CLI; it
@@ -12,32 +12,35 @@ This page indexes the command groups. Run `xkey <command> --help` for the
 authoritative flag list — the tree below is derived from the cobra
 registrations in `cmd/xkey/cmd/`.
 
-> **Not to be confused with `xkmsctl`**, which is the *server* admin CLI for
-> `xkmsd` — key and certificate management, tenants, cluster, backends. Most
-> files in this directory document `xkmsctl` rather than `xkey`, and each now
-> carries a scope banner saying so: `admin.md`, `backends.md`,
-> `bootstrap.md`, `ca.md`, `cert.md`, `fido2.md`, `frost.md`, `key.md`,
-> `noise.md`, `pin.md`, `piv.md` and `user.md`. (On
-> `noise.md`: the top-level `xkmsctl noise` group was removed, and what
-> survives is `xkmsctl bootstrap noise`, so that page documents the command
-> under its current path. `xkey` itself has no `noise` command.)
-> The xkey-scoped pages are this one, `auth.md` and `extension.md`.
->
-> Watch out for the overlapping names: `xkmsctl` and `xkey` both have `barrier`,
-> `ca`, `cert`, `pin`, `piv` and `fido2` command groups, with **different**
-> surfaces on each side.
+> **Not to be confused with `xkmsctl`**, the go-xkms server admin CLI for
+> `xkmsd`: keys, certificates, users, backends, tenants and the cluster. Its
+> commands are documented in go-xkms, one `cli.md` per feature folder, indexed
+> from the [go-xkms documentation](https://github.com/automate-the-things/go-xkms/blob/main/docs/README.md)
+> (go-xkms `v0.67.0-alpha`, the version `go.mod` pins); the flags every
+> `xkmsctl` command inherits are in its `key-management/cli.md`. `xkmsctl` and
+> `xkey` both have `barrier`, `ca`, `cert`, `pin`, `piv` and `fido2` command
+> groups, with **different** surfaces on each side.
 
 ## Building
 
+Build from the repository root:
+
 ```bash
-cd xkey && go build -o xkey ./cmd/xkey
+make build-cli      # CLI only: build/bin/xkey-cli
+make build-local    # GUI and CLI: build/bin/xkey (needs the WebKit, libusb and BlueZ dev packages)
+make build          # GUI and CLI in the Docker builder image: build/bin/xkey
 ```
 
-That produces a **CLI-only** binary. The GUI half needs one of the Wails build
-tags (`production`, `dev`, `bindings`); without one, a bare `xkey` prints build
-instructions and exits 2 rather than opening a window. `make build` (docker) or
-`make build-local` in `xkey/` supply the tags — along with `ble` — and write
-the result to `build/bin/xkey`.
+`make build-cli` builds with the `nogui` tag, so the binary links no Wails,
+WebKit or frontend; a bare `xkey` from it prints build instructions and exits
+2 rather than opening a window. `make build-cli-fips` builds it FIPS-capable
+to `build/bin/xkey-cli-fips`. The GUI half
+needs one of the Wails build tags `production`, `dev` or `bindings`;
+`make build` and `make build-local` build the frontend and the browser
+extension first and compile with the production tag set, which
+`make print-build-tags` prints (`make print-cli-tags` prints the CLI-only
+set). Build through these targets rather than a bare `go build ./cmd/xkey`,
+which leaves out `codec_json`, the tag the go-qrdb JSON codec needs.
 
 Some commands sit behind build tags — notably the phone/BLE commands under
 `xkey device`, which need the `ble` tag. Without the tag the binary carries a
@@ -126,8 +129,8 @@ they are not available on `policy` or `profile`. `policy` takes
 `xkey uhid setup` grants the `input` group access to `/dev/uhid` and loads the
 `uhid` module; the GUI normally runs it through privilege escalation
 (`cmd/xkey/cmd/uhid_setup.go:81`).
-(`fido2.md` in this directory describes a different thing — `xkmsctl fido2`,
-which drives *external* FIDO2 hardware keys.)
+(`xkmsctl fido2` is a different thing: it drives *external* FIDO2 hardware
+keys, and go-xkms documents it in `fido2-ctap2/cli.md`.)
 
 ### Secrets
 
