@@ -504,6 +504,98 @@ func sealBackendForBarrierSealer(sealer string) string {
 	}
 }
 
+
+// barrierStrategyForSealer maps a sealer ID to the barrier strategy of the
+// same name space. The seal feature calls its passphrase sealer "software"
+// (see BestSealer and available_sealers); the barrier calls it "passphrase"
+// and refuses "software". Every other ID is returned unchanged.
+func barrierStrategyForSealer(sealer string) string {
+	if sealer == string(xkms.BackendTypeSoftware) {
+		return "passphrase"
+	}
+	return sealer
+}
+
+// setupTPMPresent reports whether the host has a TPM: a device node at the
+// configured path, or a TPM that opens. Neither means there is no TPM, which
+// is not a provisioning failure. A device node whose TPM will not open is a
+// TPM, and its failure is a provisioning failure.
+func setupTPMPresent(tpmSvc *TPMService) bool {
+	if deviceExists(tpmSvc.DevicePath()) {
+		return true
+	}
+	if _, err := tpmSvc.getTPM(); err != nil {
+		return false
+	}
+	tpmSvc.tpmAccessor.Release()
+	return true
+}
+
+// provisionSetupTPM runs TPMService.Install and then
+// InitializePlatformKeyStore. It returns a *SetupTPMProvisionError at the
+// first failure and does not run the second step after the first failed.
+func (s *SetupWizardService) provisionSetupTPM(
+	progress func(step int, label string), installAuth, pksSOPIN, pksUserPIN string,
+) error {
+	progress(1, "Provisioning TPM keys")
+	if err := s.tpmSvc.Install(installAuth); err != nil {
+		return &SetupTPMProvisionError{Step: SetupTPMStepInstall, Cause: err}
+	}
+	progress(2, "Initializing platform key store")
+	if err := s.tpmSvc.InitializePlatformKeyStore(pksSOPIN, pksUserPIN); err != nil {
+		return &SetupTPMProvisionError{Step: SetupTPMStepPlatformKeyStore, Cause: err}
+	}
+	return nil
+}
+
+// runSetupTPMProvisioning is the TPM provisioning stage both setup flows run
+// before they write any xkey state. A nil error means setup goes on.
+//
+//   - No TPM on the host: when neither the tpm2 barrier nor RequireTPM was
+//     asked for, both calls are skipped with one warning; otherwise setup
+//     stops with ErrTPMNotAvailable as the cause.
+//   - A TPM that fails to provision: setup stops, unless the user chose the
+//     passphrase barrier explicitly (and RequireTPM is not set), in which case
+//     it goes on with one warning that the TPM is not in use. An empty
+//     choice is not explicit. Setup never moves to a passphrase barrier by
+//     itself after provisioning failed.
+//
+// TPM state is not rolled back: a rerun reuses the keys that exist, so it
+// must use the same SO PIN.
+func (s *SetupWizardService) runSetupTPMProvisioning(
+	choices *SetupChoices, progress func(step int, label string),
+	installAuth, pksSOPIN, pksUserPIN string, result *SetupResult,
+) error {
+	if s.tpmSvc == nil {
+		return nil
+	}
+	requested := barrierStrategyForSealer(choices.SealerBackend)
+	if !setupTPMPresent(s.tpmSvc) {
+		if requested == "tpm2" || choices.RequireTPM {
+			return &SetupTPMProvisionError{Step: SetupTPMStepInstall, Cause: ErrTPMNotAvailable}
+		}
+		progress(1, "Provisioning TPM keys")
+		progress(2, "Initializing platform key store")
+		result.Warnings = append(result.Warnings,
+			"no TPM found on this host: TPM provisioning skipped")
+		return nil
+	}
+	err := s.provisionSetupTPM(progress, installAuth, pksSOPIN, pksUserPIN)
+	if err == nil {
+		return nil
+	}
+	var provErr *SetupTPMProvisionError
+	if requested != "passphrase" || choices.RequireTPM || !errors.As(err, &provErr) {
+		return err
+	}
+	slog.Warn("wizard: TPM provisioning failed; going on with the chosen passphrase barrier",
+		"step", provErr.Step)
+	result.Warnings = append(result.Warnings, fmt.Sprintf(
+		"TPM not in use: %s failed (%v); setup goes on with the Passphrase barrier you chose",
+		provErr.Step, provErr.Cause))
+	return nil
+}
+
 // ApplySetup applies the user's wizard choices by delegating to the
 // appropriate services and persisting the configuration.
 func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, error) {
@@ -550,8 +642,23 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 	// Track TPM-specific outcomes for the event payload.
 	tpmSealedPasswords := false
 
-	// Step 1: Apply LUKS encrypted storage (only for LUKS storage type).
-	s.emitProgress(1, "Creating encrypted storage")
+	// Steps 1-2: Provision TPM keys (EK, Shared SRK, IAK, IDevID), then
+	// initialize the Platform Key Store (creates the Platform SRK). This runs
+	// before any xkey state is written: when a TPM is present and provisioning
+	// fails, setup stops here with a *SetupTPMProvisionError. The SO PIN goes
+	// to the TPM only when the user asked for hierarchy authorization; the
+	// User PIN is always the auth value of the Platform SRK.
+	tpmHierarchyAuth := ""
+	if choices.SetHierarchyAuth {
+		tpmHierarchyAuth = choices.SOPin
+	}
+	if err := s.runSetupTPMProvisioning(choices, s.emitProgress,
+		tpmHierarchyAuth, tpmHierarchyAuth, choices.UserPin, result); err != nil {
+		return nil, err
+	}
+
+	// Step 3: Apply LUKS encrypted storage (only for LUKS storage type).
+	s.emitProgress(3, "Creating encrypted storage")
 	if choices.StorageType == "luks" && choices.EnableStorage {
 		if s.storageSvc == nil {
 			result.Warnings = append(result.Warnings, "storage service unavailable")
@@ -567,8 +674,8 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 		}
 	}
 
-	// Step 2: Configure PINs.
-	s.emitProgress(2, "Configuring PINs")
+	// Step 4: Configure PINs.
+	s.emitProgress(4, "Configuring PINs")
 	userPINSet := false
 	soPINSet := false
 	// soPINSupported reflects the active PIN backend's capability, not a
@@ -601,50 +708,11 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 		}
 	}
 
-	// Step 3: Provision TPM keys (EK, Shared SRK, IAK, IDevID).
-	s.emitProgress(3, "Provisioning TPM keys")
-	if s.tpmSvc != nil {
-		soPIN := ""
-		if choices.SetHierarchyAuth {
-			soPIN = choices.SOPin
-		}
-		if err := s.tpmSvc.Install(soPIN); err != nil {
-			result.Warnings = append(result.Warnings,
-				fmt.Sprintf("TPM provisioning: %v", err))
-		}
-	}
-
-	// Step 4: Initialize Platform Key Store (creates Platform SRK).
-	s.emitProgress(4, "Initializing platform key store")
-	if s.tpmSvc != nil {
-		if choices.UserPin != "" {
-			// Always create the SRK with the user PIN as its auth value
-			// when a PIN is provided, regardless of hierarchy auth settings.
-			// The soPIN controls TPM hierarchy passwords (set during Install
-			// at step 3), while userPIN sets the SRK's auth value for PIN
-			// verification.
-			soPIN := ""
-			if choices.SetHierarchyAuth {
-				soPIN = choices.SOPin
-			}
-			if err := s.tpmSvc.InitializePlatformKeyStore(
-				soPIN, choices.UserPin); err != nil {
-				result.Warnings = append(result.Warnings,
-					fmt.Sprintf("Platform key store init: %v", err))
-			}
-		} else {
-			if err := s.tpmSvc.InitializePlatformKeyStoreWithDefaults(); err != nil {
-				result.Warnings = append(result.Warnings,
-					fmt.Sprintf("Platform key store init: %v", err))
-			}
-		}
-	}
-
 	// requestedSealerBackend captures the user's explicit strategy choice before
 	// auto-fill may overwrite an empty value with the best available sealer.
 	// An empty string means "no explicit preference"; "tpm2" / "pkcs11" means
 	// the user or quick-setup explicitly requested hardware-backed sealing.
-	requestedSealerBackend := choices.SealerBackend
+	requestedSealerBackend := barrierStrategyForSealer(choices.SealerBackend)
 	// requestedHardware is true when the user expressed intent for hardware-backed
 	// sealing via a direct backend choice or via the password store mode selection.
 	// It is used to detect a silent hardware->passphrase downgrade after barrier init.
@@ -663,11 +731,14 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 	if choices.SealerBackend == "" {
 		choices.SealerBackend = "passphrase"
 	}
+	// The seal feature's "software" sealer is the barrier's "passphrase"
+	// strategy; the barrier refuses "software" by name.
+	choices.SealerBackend = barrierStrategyForSealer(choices.SealerBackend)
 
 	// Step 5: Initialize built-in encryption (barrier).
 	// Barrier ALWAYS wraps the base backend (filesystem or LUKS).
 	// When LUKS is selected, the barrier encrypts on top of LUKS.
-	// NOTE: This step must run AFTER TPM provisioning (steps 3-4) because
+	// NOTE: This step must run AFTER TPM provisioning (steps 1-2) because
 	// the TPM2 sealing strategy requires a provisioned SRK.
 	s.emitProgress(5, "Initializing built-in encryption")
 	barrierInitialized := false
@@ -677,7 +748,7 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 		result.Warnings = append(result.Warnings, "barrier service unavailable")
 	} else {
 		// When LUKS is the storage type and the volume was created/unlocked
-		// in Step 1, point the barrier at the LUKS mount point so barrier
+		// in Step 3, point the barrier at the LUKS mount point so barrier
 		// data is physically encrypted by LUKS. At wizard time the volume
 		// is already mounted, so plain filestorage on the mount point works.
 		// Runtime LUKS lifecycle (unlock/lock) is handled by app.go.
@@ -793,10 +864,10 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 	}
 
 	// Step 6: Initialize data directory.
-	// NOTE: Must run AFTER barrier init (step 6) so that the static password
+	// NOTE: Must run AFTER barrier init (step 5) so that the static password
 	// store can use the barrier as its encrypted backend.
 	// This also creates the PINManager and starts the FIDO2 device via
-	// postDataDirStartup(). PINs set at step 2 may have failed because
+	// postDataDirStartup(). PINs set at step 4 may have failed because
 	// the PINManager did not exist yet; retry here.
 	s.emitProgress(6, "Initializing data directory")
 	dataDirReady := true
@@ -810,16 +881,16 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 	}
 
 	// Retry PIN setup now that PINManager exists (created in postDataDirStartup).
-	// Step 2 may have failed because the PINManager wasn't initialized yet.
+	// Step 4 may have failed because the PINManager wasn't initialized yet.
 	// Software/PKCS#11 backends need SO PIN configured for user PIN
 	// authorization, regardless of SetHierarchyAuth (which only controls TPM
-	// hierarchy passwords during provisioning at step 3). The tpm2 backend
+	// hierarchy passwords during provisioning at step 1). The tpm2 backend
 	// has no SO PIN concept at all (soPINSupported is false), so this block
-	// is skipped entirely for it — see the capability check in Step 2 above.
+	// is skipped entirely for it — see the capability check in Step 4 above.
 	if dataDirReady && s.pinSvc != nil {
 		// Re-evaluate SO PIN capability: initDataDirFunc re-creates the PIN
 		// manager, and the strategy may have switched (e.g. software → tpm2
-		// once the TPM barrier/platform provisioning completed). The Step 2
+		// once the TPM barrier/platform provisioning completed). The Step 4
 		// snapshot is stale by now; retrying SetSOPIN against a backend that
 		// does not support SO PINs would emit so_pin_failed audit events on
 		// every clean install.
@@ -1290,8 +1361,17 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 		Warnings: make([]string, 0),
 	}
 
-	// Step 1: Configure SO PIN.
-	s.emitSOProvisioningProgress(1, "Configuring SO PIN")
+	// Steps 1-2: Provision TPM keys, then initialize the Platform Key Store,
+	// both with the SO PIN. This runs before any xkey state is written: when
+	// a TPM is present and provisioning fails, setup stops here with a
+	// *SetupTPMProvisionError.
+	if err := s.runSetupTPMProvisioning(choices, s.emitSOProvisioningProgress,
+		choices.SOPin, choices.SOPin, "", result); err != nil {
+		return nil, err
+	}
+
+	// Step 3: Configure SO PIN.
+	s.emitSOProvisioningProgress(3, "Configuring SO PIN")
 	if s.pinSvc != nil {
 		if err := s.pinSvc.SetSOPIN("", choices.SOPin); err != nil {
 			result.Errors = append(result.Errors,
@@ -1303,32 +1383,13 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 		result.Success = false
 	}
 
-	// Step 2: Provision TPM keys (when available).
-	s.emitSOProvisioningProgress(2, "Provisioning TPM keys")
-	if s.tpmSvc != nil {
-		soPIN := choices.SOPin
-		if err := s.tpmSvc.Install(soPIN); err != nil {
-			result.Warnings = append(result.Warnings,
-				fmt.Sprintf("TPM provisioning: %v", err))
-		}
-	}
-
-	// Step 3: Initialize Platform Key Store (when TPM available).
-	s.emitSOProvisioningProgress(3, "Initializing platform key store")
-	if s.tpmSvc != nil {
-		if err := s.tpmSvc.InitializePlatformKeyStore(choices.SOPin, ""); err != nil {
-			result.Warnings = append(result.Warnings,
-				fmt.Sprintf("Platform key store init: %v", err))
-		}
-	}
-
 	// Step 4: Initialize barrier storage.
-	// NOTE: This step must run AFTER TPM provisioning (steps 2-3) because the
+	// NOTE: This step must run AFTER TPM provisioning (steps 1-2) because the
 	// TPM2 sealing strategy requires a provisioned SRK to seal the root key.
 	s.emitSOProvisioningProgress(4, "Initializing built-in encryption")
 	if s.barrierSvc != nil {
 		barrierPW := choices.BarrierPassword
-		s.initBarrier(barrierPW, choices.SealerBackend, result)
+		s.initBarrier(barrierPW, barrierStrategyForSealer(choices.SealerBackend), result)
 	} else {
 		result.Warnings = append(result.Warnings, "barrier service unavailable")
 	}
