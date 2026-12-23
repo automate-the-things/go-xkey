@@ -216,3 +216,100 @@ argument.
 - [cli.md](cli.md) — every `xkey oidc` verb and flag
 - `pkg/oath` — `Credential`'s `*secure.Buffer` pattern this design mirrors
 - `barrier_store.go` — `resolveSecretStoreBackend`, the shared barrier decision
+
+## AWS Console Native Login
+
+xkey supports direct AWS Console authentication using AWS's native OIDC signin endpoints with DPoP (Demonstrating Proof-of-Possession). This provides temporary AWS credentials without needing IAM identity providers or role trust policies.
+
+### How It Works
+
+1. xkey generates an EC P-256 DPoP key pair
+2. Opens browser to AWS signin endpoint (`https://{region}.signin.aws.amazon.com`)
+3. User authenticates with AWS credentials
+4. Receives authorization code via callback
+5. Exchanges code for DPoP-bound tokens
+6. AWS returns temporary credentials (access key, secret key, session token)
+7. Writes credentials to `~/.aws/credentials`
+
+### DPoP (Demonstration of Proof-of-Possession)
+
+DPoP (RFC 9449) is a security mechanism that binds tokens to a specific client by requiring proof of possession of a private key. This prevents token theft and replay attacks.
+
+**How DPoP works:**
+
+1. Client generates an ephemeral EC P-256 key pair
+2. Each token request includes a DPoP proof JWT signed with the private key
+3. The proof contains: HTTP method, target URL, unique identifier, and timestamp
+4. Server validates the proof and binds the token to the client's public key
+5. Subsequent requests must include proofs signed with the same private key
+
+**DPoP Proof JWT Structure:**
+
+```json
+{
+  "typ": "dpop+jwt",
+  "alg": "ES256",
+  "jwk": {
+    "kty": "EC",
+    "crv": "P-256",
+    "x": "...",
+    "y": "..."
+  }
+}
+{
+  "jti": "unique-id",
+  "htm": "POST",
+  "htu": "https://us-east-1.signin.aws.amazon.com/v1/token",
+  "iat": 1706800000
+}
+```
+
+## Authentication Flows
+
+### Standard OIDC Authorization Code Flow with PKCE
+
+1. Generates PKCE code verifier (32 random bytes, 43 base64url characters) and challenge (SHA-256)
+2. Generates cryptographic state parameter (32 bytes)
+3. Discovers endpoints via `/.well-known/openid-configuration`
+4. Opens browser to authorization endpoint
+5. Starts the local callback server on `oidc.callback_host` at the redirect URL's port
+6. Receives authorization code and validates state
+7. Exchanges code for tokens
+8. Validates ID token and extracts claims
+9. Stores tokens locally
+
+### AWS DPoP Authorization Flow
+
+1. Generates EC P-256 DPoP key pair
+2. Generates PKCE code verifier and challenge (trimmed of `=` padding per AWS spec)
+3. Generates cryptographic state parameter
+4. Opens browser to `https://{region}.signin.aws.amazon.com/v1/authorize`
+5. Starts the local callback server on `oidc.callback_host` for `http://127.0.0.1:<oidc.callback_port>/oauth/callback` (AWS requires the literal `127.0.0.1` host and `/oauth/callback` path; the port is configuration)
+6. Receives authorization code
+7. Generates DPoP proof JWT signed with private key
+8. Exchanges code for tokens (includes DPoP header)
+9. Handles `use_dpop_nonce` error with automatic retry (at most 3 attempts in all)
+10. Receives AWS credentials (access key, secret key, session token)
+11. Writes credentials to `~/.aws/credentials`
+
+---
+
+## Security Considerations
+
+- **PKCE** is mandatory for all flows, protecting against code interception
+- **DPoP** binds tokens to the client's key, preventing token theft
+- **State parameters** are cryptographically random (32 bytes) for CSRF protection
+- The token and AWS session stores are barrier-encrypted at rest once `xkey barrier init` has been run
+- DPoP private keys are stored in the session store for refresh operations
+- Logout only clears local tokens - use provider's revocation endpoint for immediate invalidation
+- When using `--exec`, tokens are passed via environment variables - avoid logging them
+
+---
+
+## See Also
+
+- [xkey documentation index](../README.md)
+- [AWS Signin OIDC](https://docs.aws.amazon.com/signin/latest/userguide/oidc-native.html)
+- [DPoP RFC 9449](https://datatracker.ietf.org/doc/html/rfc9449)
+- [PKCE RFC 7636](https://datatracker.ietf.org/doc/html/rfc7636)
+- [Okta Developer Docs](https://developer.okta.com/docs/)
