@@ -1,6 +1,7 @@
 # Phone Backend — User Guide
 
 > **Status: NORMATIVE** · Feature: `phone` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## What this does
 
@@ -60,7 +61,7 @@ TCP is off by default: `--enable-tcp` turns it on for this run, and
 
 Serves an **already-paired** phone's session over plain TCP instead of BLE
 — useful when the phone and desktop are not in Bluetooth range of each
-other but can reach each other over a network (go-xkms#1306). It is not a
+other but can reach each other over a network. It is not a
 pairing mechanism: pair the phone first with `xkey device pair` (BLE), then
 use `xkey device relay` for later sessions. It pins to that paired device's
 Noise static key and requires the same live attestation proof `xkey device
