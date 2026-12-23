@@ -36,8 +36,13 @@ every command group that talks to xkmsd (`platform-store`, `password`, `ssh`,
 
 1. `--xkmsd-url`
 2. `XKMSD_URL`, then `XKEY_XKMSD_URL`
-3. the `xkmsd_url` config key
-4. `xkmsd.address` in the xkey config
+3. `xkmsd.address` in the xkey config
+
+The chain also reads the `xkmsd_url` key of the CLI's global viper
+(`cmd/xkey/cmd/xkmsd_client.go:330`), but that key is bound only to `--xkmsd-url`
+(`cmd/xkey/cmd/root.go:250`), so a config file cannot set it: `xkmsd_url` in
+`config.yaml` has no effect. Name the server in a config file with
+`xkmsd.address`.
 
 The URL scheme selects the SDK transport (`xkmsd_client.go:142-149`):
 

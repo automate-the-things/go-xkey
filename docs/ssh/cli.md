@@ -19,7 +19,7 @@ identities (see below).
 
 SSH switches between server and local the way `xkey oidc` does. Without
 `--server`, a configured xkmsd (`--xkmsd-url`, `XKMSD_URL`,
-`XKEY_XKMSD_URL`, `xkmsd_url`, or `xkmsd.address`; any scheme) makes every
+`XKEY_XKMSD_URL`, or `xkmsd.address` in the config file; any scheme) makes every
 command server-backed, unless `--local` is given; with no xkmsd configured
 the command uses the local embedded store (see
 [engineering.md](engineering.md#configuration)). A server call presents

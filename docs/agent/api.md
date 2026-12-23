@@ -53,14 +53,14 @@ authority through `agent.CAService`, implemented by
 - `IsRevoked(serialNumber)` — wraps the transport client's
   `IsRevoked`, which reaches xkmsd's `GET /api/v1/ca/revoked/{serial}`
   (or the equivalent verb on gRPC/QUIC/Unix/embedded transports). See the
-  xkms CA feature docs for the wire contract; this feature adds no new
-  wire format.
+  xkms CA feature docs for the wire contract; this feature defines no
+  wire format of its own.
 
 ## Agent-side connection protocol
 
 Out of scope for this document: the mTLS handshake a remote agent performs
-to connect (`pkg/agent.Client`) is unchanged by this feature except
-that the master enforces the two checks in
-[architecture.md](architecture.md) during that handshake's certificate
-verification. There is no new request/response shape on the wire; a
+to connect (`pkg/agent.Client`) is a standard mTLS handshake; the master
+enforces the two checks in [architecture.md](architecture.md) during that
+handshake's certificate verification. There is no request/response shape
+of its own on the wire; a
 rejected agent sees a standard TLS handshake failure.

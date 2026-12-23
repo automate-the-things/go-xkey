@@ -47,12 +47,12 @@ authorized_keys stores the embedded `Client` uses):
 - **Barrier not initialized** — a plain engine store (file/pebble/memory,
   per the configured storage engine) rooted at `<dataDir>/ssh`.
 
-There is **no migration** between the two forms: a plaintext store from
-before the barrier was initialized is not imported into the
-barrier-encrypted store when the barrier is later initialized (this
-repository's pre-release, no-backward-compatibility policy — see the
-package doc comment in `pkg/sshstore/store.go`). The operator
-re-adds keys, profiles, and pins after initializing the barrier.
+There is **no migration** between the two forms: `ResolveBackend` opens
+exactly one of them and never reads the other, so a plaintext store is not
+imported into the barrier-encrypted store when the barrier is initialized.
+The encrypted store then holds only what the operator chose to put behind
+the barrier, and plaintext key material never enters it unseen. The
+operator re-adds keys, profiles, and pins after initializing the barrier.
 
 ## Shape chosen: the CLI has no unlock flow, and fails closed
 
@@ -75,8 +75,8 @@ for the local store), in the same precedence:
 1. An explicit `--server <url>` (CLI) selects a transport by URL scheme —
    `http(s)`, `grpc(s)`, `unix://`, `quic://`, `mcp(s)` — so one command
    works unmodified against every protocol xkmsd serves.
-2. A configured xkmsd (`--xkmsd-url`, `XKMSD_URL`, `XKEY_XKMSD_URL`, the
-   `xkmsd_url` or `xkmsd.address` config key; any scheme) is used the
+2. A configured xkmsd (`--xkmsd-url`, `XKMSD_URL`, `XKEY_XKMSD_URL` or the
+   `xkmsd.address` config key; any scheme) is used the
    same way, unless `--local` is given (`sshServerEndpoint`,
    `sshUseServer`).
 3. Otherwise, the local embedded client is built on the shared
