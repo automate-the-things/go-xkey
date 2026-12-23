@@ -1,6 +1,6 @@
 # xkeysigner: crypto.Signer via IPC
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Scope: the root module's `go-xkms/pkg/xkeysigner` package; for PIV itself the [piv feature folder](../piv/architecture.md) is normative.
 
 The `go-xkms/pkg/xkeysigner` package implements Go's `crypto.Signer` interface by delegating signing operations to the running xkey over its IPC Unix domain socket. This enables TLS client certificate authentication backed by hardware-protected PIV keys without importing xkey packages (no import cycle).
@@ -40,7 +40,7 @@ The `go-xkms/pkg/xkeysigner` package implements Go's `crypto.Signer` interface b
 | `Certificate()` | Fetches the PIV slot certificate |
 | `Close()` | Marks signer as closed (idempotent) |
 
-Each `Sign` call opens a fresh Unix socket connection, sends the request, reads the response, and closes the connection. The 5-second IPC timeout (`ipcTimeout`, `go-xkms/pkg/xkeysigner/signer.go:38`) bounds both the dial and the exchange.
+Each `Sign` call opens a fresh Unix socket connection, sends the request, reads the response, and closes the connection. The 5-second IPC timeout (`ipcTimeout` in `go-xkms/pkg/xkeysigner/signer.go`) bounds both the dial and the exchange.
 
 ## TLS Helpers
 
@@ -72,6 +72,10 @@ The socket path is resolved in order:
 2. `$XKEY_IPC_SOCKET` environment variable
 3. `$XDG_RUNTIME_DIR/xkey/xkey.sock`
 4. `/tmp/xkey-$UID/xkey.sock`
+
+Steps 3 and 4 do not follow xkey's own default socket path in every case
+(for example with `$XKEY_HOME` set, or without `$XDG_RUNTIME_DIR`); there,
+set `SocketPath` or `$XKEY_IPC_SOCKET`. See [engineering.md](engineering.md#socket-path-resolution).
 
 ## Configuration
 

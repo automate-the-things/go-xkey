@@ -50,7 +50,7 @@ xkmsctl pin so-verify
 Each PIN flag (`--new-pin`, `--so-pin`, `--pin`) accepts `-` to read stdin and
 is prompted for when omitted (`go-xkms/cmd/xkmsctl/pin.go:500-519`).
 
-> **Deep dive**: [PIN Management](https://github.com/automate-the-things/go-xkms/blob/main/docs/pin-management/user.md) | [PIN CLI Reference](cli/pin.md)
+> **Deep dive**: [PIN Management](https://github.com/automate-the-things/go-xkms/blob/main/docs/pin-management/user.md) | [PIN CLI Reference](https://github.com/automate-the-things/go-xkms/blob/main/docs/pin-management/cli.md)
 
 ## Step 4: Test Basic Operations
 
@@ -156,7 +156,7 @@ xkmsctl piv export 9a --backend pkcs11 > /etc/xkms/tls/admin-piv.pem
 
 **3. Configure mTLS to trust the PIV CA** and connect using the PIV-backed certificate. The PKCS#11 module handles the private key operations on the hardware token.
 
-> **Deep dive**: [PIV Documentation](../piv/user.md) | [PIV CLI Reference](cli/piv.md) | [PKCS#11 Backend](https://github.com/automate-the-things/go-xkms/blob/main/docs/pkcs11-backend/user.md)
+> **Deep dive**: [PIV Documentation](../piv/user.md) | [PIV CLI Reference](https://github.com/automate-the-things/go-xkms/blob/main/docs/piv-smartcard/cli.md) | [PKCS#11 Backend](https://github.com/automate-the-things/go-xkms/blob/main/docs/pkcs11-backend/user.md)
 
 ---
 
@@ -191,7 +191,7 @@ xkmsctl auth login --method fido2
 `--method` is one of `mtls`, `fido2`, `piv`, `pkcs11`
 (`go-xkms/cmd/xkmsctl/auth_factor_handlers.go:303`).
 
-> **Deep dive**: [WebAuthn Documentation](webauthn.md) | [FIDO2 CLI Reference](cli/fido2.md) | [xKey FIDO2](../fido2/architecture.md)
+> **Deep dive**: [WebAuthn Documentation](webauthn.md) | [FIDO2 CLI Reference](https://github.com/automate-the-things/go-xkms/blob/main/docs/fido2-ctap2/cli.md) | [xKey FIDO2](../fido2/architecture.md)
 
 ---
 

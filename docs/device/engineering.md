@@ -1,6 +1,6 @@
 # Device Pairing and Enrollment — Engineering
 
-> **Status: NORMATIVE** · Feature: `device` · Module: `go-xkey` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `device` · Module: `go-xkey` · Last verified: 2026-12-23
 
 For the phone-pairing verbs (`pair`, `scan`, `listen`, `relay`, `attest*`,
 `*-sync`, `share*`) see [phone-hsm/engineering.md](../phone-hsm/engineering.md);
@@ -33,12 +33,12 @@ Types (`cmd/xkey/cmd/device.go`):
 - `deviceConfig() xkeyconfig.DeviceConfig` — the `device` group's
   configuration-layer accessor: `GetConfig().Device` when a configuration was
   loaded, else `xkeyconfig.DefaultConfig().Device`
-  (`cmd/xkey/cmd/device.go:521`); the `device`-group counterpart to
+  (`cmd/xkey/cmd/device.go:557`); the `device`-group counterpart to
   `listenerConfig` (`cmd/xkey/cmd/listen_config.go:26`).
 - `GetTrustNewDevices(cmd *cobra.Command) (bool, error)` — resolves whether
   device commands accept an unpaired device's empty Noise prologue:
   `--trust-new-devices` when explicitly set, else `device.trust_new_devices`
-  from the unified config, else `false` (`cmd/xkey/cmd/device.go:536`);
+  from the unified config, else `false` (`cmd/xkey/cmd/device.go:572`);
   exported so other command files under `cmd/xkey/cmd` that build a phone
   key-backend config resolve the setting the same way. The error is
   `ErrCommandFlagInvalid` from a flag declared with the wrong pflag type; it
@@ -47,7 +47,7 @@ Types (`cmd/xkey/cmd/device.go`):
 - `resolveDeviceScanTimeout(cmd *cobra.Command) (time.Duration, error)` —
   resolves the BLE scan timeout `device pair` (auto-discovery) and `device
   scan` share: `--timeout` when explicitly set, else `device.scan_timeout`
-  from the unified config, else `30s` (`cmd/xkey/cmd/device.go:548`).
+  from the unified config, else `30s` (`cmd/xkey/cmd/device.go:584`).
 
 Sentinel errors (`cmd/xkey/cmd/device.go`): `ErrDeviceBLEUnavailable`,
 `ErrDeviceNoDevicesFound`, `ErrDevicePairingCancelled`, `ErrDeviceNotPaired`,
@@ -77,7 +77,15 @@ Agent-enrollment surface (`cmd/xkey/cmd/device_enroll.go`):
   `agentCertDir()` (shared with `agent/`).
 
 Relay surface (`cmd/xkey/cmd/device_relay.go`): `ErrDeviceRelayStartFailed`,
-`ErrDeviceRelayStopFailed`. `device relay` itself -- its pinning to a
+`ErrDeviceRelayStopFailed`, and `startTCPPairingServer`, a package-level `var`
+over `(*phone.TCPPairingServer).Start` that tests replace to observe binds.
+The TCP opt-in (`cmd/xkey/cmd/device_tcp_optin.go`): `addEnableTCPFlag`
+registers `--enable-tcp` (`enableTCPFlag`), and `phoneTCPTransportEnabled`
+is true when either the flag or `phone.tcp_transport_enabled` is set; `runDeviceRelay` passes the
+answer to `pairing.CheckTCPTransportEnabled` before it reads the SO PIN, the
+barrier or `devices.yaml`, or binds anything. The listen address resolves
+through `relayListenAddress` (`cmd/xkey/cmd/listen_config.go:57`): `--listen`,
+then `phone.relay_listen_address`, then `127.0.0.1:8444`. `device relay` itself -- its pinning to a
 specific paired device, its `LiveAttest` gate, and its loopback-default
 bind -- is documented in [phone-hsm/engineering.md](../phone-hsm/engineering.md#live-attestation-on-a-phone-initiated-connection-go-xkms1306),
 alongside `device listen`, since the two share their request handler and
@@ -136,7 +144,8 @@ for the only mode with a shipped CLI verb today (`xkey oath scan`).
 Two `device.*` settings have config-file/environment meaning and resolve
 through the real, layered config system (`pkg/config`, env prefix
 `XKEY_`), the same three-tier precedence `device relay --listen` already used
-(`configuredAddress`, `cmd/xkey/cmd/listen_config.go:38`): an explicitly-set
+(`relayListenAddress` through `configuredAddress`,
+`cmd/xkey/cmd/listen_config.go:57`, `:38`): an explicitly-set
 flag, then the unified config (environment beats the config file inside
 `xkeyconfig.Load`), then a built-in default. `xkeyconfig.DeviceConfig`
 (`pkg/config/config.go`) is the typed home for both:
@@ -156,7 +165,7 @@ still overrides a config file that turned the setting on
 `device.scan_timeout` of zero or less, from any source, before `GetConfig()`
 can ever return it (`pkg/config/config.go`).
 
-Four other `device.*` settings are per-invocation choices with no
+Three other `device.*` settings are per-invocation choices with no
 config-file meaning and are read directly off the flag, with no viper
 binding of any kind: `device pair --device`/`--force`
 (`cmd/xkey/cmd/device_pair.go:runDevicePair`), and `device status --device`
@@ -170,13 +179,7 @@ them a config-file or environment source; it only made `viper.GetString`/
 `GetBool` on that key mirror the bound flag, and nothing ever called either.
 Every one of those bindings has been deleted (go-xkms#1071); a config file
 or `XKEY_DEVICE_PAIR_*`/`XKEY_DEVICE_STATUS_*` variable naming one of the
-four per-invocation settings is not read by anything and has no effect.
-
-`device listen`'s and `device sync`'s own `device.listen.*`/`device.sync*`
-viper bindings (`cmd/xkey/cmd/device_listen.go`, `device_sync.go`) are the
-same shape of defect but were out of go-xkms#1071's scope and remain
-unconverted; do not assume they resolve through configuration until they
-are.
+three per-invocation settings is not read by anything and has no effect.
 
 `devicesConfigFileName = "devices.yaml"` is the on-disk file name, resolved
 under the xkey home directory (`pkg/xhome`); see
@@ -213,19 +216,26 @@ settings had no config/environment claim to make true in the first place (its
   defaults, `Validate` rejecting a non-positive `scan_timeout`, and that
   `XKEY_DEVICE_TRUST_NEW_DEVICES`/`XKEY_DEVICE_SCAN_TIMEOUT` win over the
   config file the same way every other leaf does.
-- `cmd/xkey/cmd/device_enroll_test.go`, `device_enroll_phone_test.go`,
-  `device_enroll_phone_ca_test.go` — the CSR/CA/probe flow with a fake
-  `deviceEnrollCA` and a fake `deviceEnrollMasterProbe`.
-- `cmd/xkey/cmd/device_relay_test.go` — flag/structure coverage, `ble`-tagged
-  barrier/pin/ambiguous-name refusals shared with `device listen`
-  (`resolveListenTargetDevice`). The wire-level `LiveAttest`/pin tests live
+- `cmd/xkey/cmd/device_enroll_test.go` — the CSR/CA/probe flow with a fake
+  `deviceEnrollCAFactory` and a fake `deviceEnrollMasterProbe`.
+- `cmd/xkey/cmd/device_enroll_phone_test.go`,
+  `device_enroll_phone_ca_test.go` — `ble`-tagged; `device enroll-phone`,
+  documented in [phone-hsm](../phone-hsm/).
+- `cmd/xkey/cmd/device_relay_test.go` — no build tag: flag/structure
+  coverage, the listen address default from configuration, and the
+  barrier-password, empty-pinned-key, attestation-mode and ambiguous-name
+  refusals shared with `device listen` (`resolveListenTargetDevice`,
+  `cmd/xkey/cmd/device_listen_handler.go`).
+- `cmd/xkey/cmd/device_tcp_optin_test.go` — the TCP opt-in (`--enable-tcp`,
+  `phone.tcp_transport_enabled`) that `device relay` checks first. The wire-level `LiveAttest`/pin tests live
   with `phone.TCPPairingServer` in `pkg/phone` (see phone-hsm's
   engineering.md), since that is where the gate is actually enforced.
 - `cmd/xkey/cmd/device_pair_flow_test.go`,
-  `device_pair_reconnect_interop_test.go`, `device_pair_policy_test.go`,
-  `device_barrier_test.go`, `device_listen_bridge_test.go`,
-  `device_listen_enrollment_test.go` — `ble`-tagged; exercise the phone flow
-  this folder points at [phone-hsm](../phone-hsm/) for.
+  `device_pair_reconnect_interop_test.go`, `device_pair_policy_test.go`
+  (`ble`-tagged), and `device_barrier_test.go`,
+  `device_listen_bridge_test.go`, `device_listen_enrollment_test.go` (no
+  build tag) — exercise the phone flow this folder points at
+  [phone-hsm](../phone-hsm/) for.
 - `pkg/qrgen/payload_test.go`, `qrgen_test.go` — payload validation,
   encode/decode, and URI round-tripping.
 - `pkg/qrscan/scanner_test.go` — scanner mode behavior.

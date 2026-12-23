@@ -79,7 +79,7 @@ module/token manager that happened to also know how to register slots in
 `backendregistry`. It duplicated everything `go-xkms/pkg/pkcs11/manager` already did
 (module load, slot enumeration, sessions, errors) with one added capability
 and, critically, was never wired into the running application: nothing in
-`xkey/cmd` or `pkg/gui` imported it. It was dead code carrying live
+`cmd/xkey/cmd` or `pkg/gui` imported it. It was dead code carrying live
 logic nobody could reach.
 
 `pkcs11mgr` has been deleted. The one behavior worth keeping --
