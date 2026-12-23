@@ -14,9 +14,11 @@
 package gui
 
 import (
+	"bytes"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -41,7 +43,7 @@ func TestLoadTPMConfig_NoFile(t *testing.T) {
 
 	assert.Equal(t, xkms.DefaultTPMConfig.Device, cfg.Device)
 	assert.Equal(t, xkms.DefaultTPMConfig.Hash, cfg.Hash)
-	assert.Equal(t, xkms.DefaultTPMConfig.UseSimulator, cfg.UseSimulator)
+	assert.False(t, cfg.UseSimulator, "no setting, and no default, selects the simulator")
 	assert.NotNil(t, cfg.EK)
 	assert.Equal(t, xkms.DefaultTPMConfig.EK.Handle, cfg.EK.Handle)
 }
@@ -238,6 +240,38 @@ func TestLoadTPMConfig_NoTPMSection(t *testing.T) {
 	assert.NotNil(t, cfg.EK)
 }
 
+// TestLoadTPMConfig_SimulatorKeyIgnored verifies a config file whose tpm
+// section still carries simulator: true loads as before, never selects the
+// simulator, and logs one warning naming the key (SPEC
+// tpm-simulator-tests-only).
+func TestLoadTPMConfig_SimulatorKeyIgnored(t *testing.T) {
+	tmpDir := t.TempDir()
+	config.SetConfigDir(tmpDir)
+	defer config.ResetConfigDir()
+
+	require.NoError(t, os.WriteFile(
+		filepath.Join(tmpDir, "xkey.yaml"),
+		[]byte("tpm:\n  device: /dev/tpm0\n  simulator: true\n"),
+		0600,
+	))
+
+	var logs bytes.Buffer
+	cfg, err := loadTPMConfig(slog.New(slog.NewTextHandler(&logs, nil)))
+	require.NoError(t, err)
+
+	assert.Equal(t, "/dev/tpm0", cfg.Device, "the rest of the section still loads")
+	assert.False(t, cfg.UseSimulator)
+	assert.Equal(t, 1, strings.Count(logs.String(), "config key tpm.simulator is ignored"), logs.String())
+	assert.Contains(t, logs.String(), "level=WARN")
+
+	logs.Reset()
+	base := xkms.DefaultTPMConfig
+	base.UseSimulator = true
+	cfg, err = loadTPMConfigFrom(slog.New(slog.NewTextHandler(&logs, nil)), filepath.Join(tmpDir, "absent.yaml"), base)
+	require.NoError(t, err)
+	assert.False(t, cfg.UseSimulator, "with no file the loaded config still opens a device")
+}
+
 // TestMergeTPMConfig verifies the merge behavior for each field category.
 func TestMergeTPMConfig(t *testing.T) {
 	defaults := xkms.DefaultTPMConfig
@@ -272,13 +306,17 @@ func TestMergeTPMConfig(t *testing.T) {
 
 	t.Run("bool fields always apply from file", func(t *testing.T) {
 		file := xkms.TPMConfig{
-			UseSimulator: true,
-			UseEntropy:   true,
+			UseEntropy: true,
 		}
 		merged := mergeTPMConfig(defaults, file)
 
-		assert.True(t, merged.UseSimulator)
 		assert.True(t, merged.UseEntropy)
+	})
+
+	t.Run("the file's simulator setting is never taken", func(t *testing.T) {
+		merged := mergeTPMConfig(xkms.TPMConfig{}, xkms.TPMConfig{UseSimulator: true})
+
+		assert.False(t, merged.UseSimulator)
 	})
 
 	t.Run("sealing PCR set overrides when set", func(t *testing.T) {
@@ -337,16 +375,13 @@ func TestMergeTPMConfig(t *testing.T) {
 // the file config can override true defaults to false.
 func TestMergeTPMConfig_BoolFalseOverridesTrue(t *testing.T) {
 	defaults := xkms.TPMConfig{
-		UseSimulator: true,
-		UseEntropy:   true,
+		UseEntropy: true,
 	}
 	file := xkms.TPMConfig{
-		UseSimulator: false,
-		UseEntropy:   false,
+		UseEntropy: false,
 	}
 	merged := mergeTPMConfig(defaults, file)
 
-	assert.False(t, merged.UseSimulator)
 	assert.False(t, merged.UseEntropy)
 }
 

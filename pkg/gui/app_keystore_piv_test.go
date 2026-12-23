@@ -29,8 +29,9 @@ func TestApp_LocalKeyStore_IsolatesPIVForEveryXKMSBackend(t *testing.T) {
 		ID:       "tpm2-sim",
 		Category: "tpm2",
 		Name:     "Simulated TPM",
-		TPM2:     &config.TPM2BackendConfig{Simulator: true},
+		TPM2:     &config.TPM2BackendConfig{},
 	})
+	simulateXKMSTPM2(t)
 	require.NoError(t, config.Save(ucfg))
 
 	// The unsealed barrier backs both PIV and the key datastore, as in
@@ -96,11 +97,25 @@ func tpm2SimKeyStoreApp(t *testing.T) (*App, *unsealingTPM) {
 		ID:       "tpm2-sim",
 		Category: "tpm2",
 		Name:     "Simulated TPM",
-		TPM2:     &config.TPM2BackendConfig{Simulator: true},
+		TPM2:     &config.TPM2BackendConfig{},
 	})
+	simulateXKMSTPM2(t)
 	require.NoError(t, config.Save(ucfg))
 
 	app.initLocalKeyStore(xkmssdk.NewStorageMemory())
 	t.Cleanup(xkmssdk.Reset)
 	return app, guiTPM
+}
+
+// simulateXKMSTPM2 brings the xkms tpm2 backend the local key store starts up
+// on the in-memory simulator, through the test-only seam: no config setting
+// selects the simulator.
+func simulateXKMSTPM2(t *testing.T) {
+	t.Helper()
+	xkmsBackendConfigsForTest = func(configs map[xkmssdk.ServiceBackendType]map[string]interface{}) {
+		if tpm2, ok := configs["tpm2"]; ok {
+			tpm2["use_simulator"] = true
+		}
+	}
+	t.Cleanup(func() { xkmsBackendConfigsForTest = nil })
 }
