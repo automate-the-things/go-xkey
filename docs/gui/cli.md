@@ -52,7 +52,9 @@ Or run the CLI explicitly with --no-gui.
 The message still names an `xkey` subdirectory; in this repository the
 Makefile is at the root, so the targets are `make build-local` and
 `make build`, and the direct build is
-`go build -tags 'ble production codec_json' -o xkey ./cmd/xkey`.
+`go build -tags 'ble usb production codec_json' -o xkey ./cmd/xkey`
+(the tags of `BUILD_TAGS` in `Makefile`, without the PKCS#11, WebKit and
+object-store tags it adds for the build host).
 
 ## GUI-mode logging flags
 

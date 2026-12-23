@@ -147,8 +147,10 @@ the wizard; `true` bypasses it. Nothing about PINs is written there.
 ## Shared governing PIN strategy
 
 The wizard sets `SOPin`/`UserPin` through whichever `qrdbsdk.PINBackend`
-`App.initPINService` wired into the `PINService` setter before `ApplySetup`
-runs — software, or TPM2 when a Platform SRK is enrolled. That backend
+`App.initPINService` wires into the `PINService` setter — software, or TPM2
+when a Platform SRK is enrolled. On a first run that happens inside
+`ApplySetup`, at step 6 (below); for a returning user it happens at
+startup. That backend
 choice is what governs, and it must be the *same* choice `xkey pin` and the
 headless daemon see, or a PIN the wizard just set fails to verify through
 the other entry point.
