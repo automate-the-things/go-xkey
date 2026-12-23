@@ -53,11 +53,11 @@ credentials are hardware-backed, `--backend` is the flag that makes that true.
 
 Of every `xkey fido2` flag, only four are also settable outside the command
 line, because only these four are declared on `xkeyconfig.FIDO2Config`
-(`pkg/config/config.go:72-82`): `--storage`, `--storage-path`, `--name` and
+(`pkg/config/config.go`): `--storage`, `--storage-path`, `--name` and
 `--attestation`. Every other flag on this page (`--backend`, `--tpm-device`,
 `--pin`, `--interactive`, `--notify*`, `--cdp*`, the phone and password
 settings, …) is CLI-only. `buildFIDO2Config`
-(`cmd/xkey/cmd/fido2.go:553-596`) resolves the four in flag-beats-
+(`cmd/xkey/cmd/fido2.go`) resolves the four in flag-beats-
 environment-beats-config-file order:
 
 | Flag | Config key | Environment variable |
@@ -87,6 +87,8 @@ empty precisely so an unconfigured `xkey fido2` keeps behaving as this page's
 |---|---|---|
 | `--pin` | `true` | require a PIN |
 | `--set-pin-stdin` | `false` | read the initial PIN to establish from standard input (needs `--pin`; refused if a PIN is already set) |
+| `--pin-stdin` | `false` | read the user PIN, the Platform SRK auth for `--backend tpm2`, from standard input; else `--pin-file`, then `XKEY_PIN` |
+| `--pin-file` | `""` | read that PIN from a file's first line |
 | `--require-touch` | `true` | **require a touch even after a verified PIN** |
 | `--unified-pin` | `true` | propagate the host PIN service's user PIN to this authenticator's CTAP2 PIN hash — not a separate PKCS#11/file sync; see [the setup-wizard doc on the one governing PIN backend](../setup-wizard/engineering.md#shared-governing-pin-strategy-go-xkms307) |
 | `--timeout` | `30s` | how long to wait for presence |
@@ -119,7 +121,7 @@ waits for a touch, which `xkey touch` can supply.
 | `--serial` | generated when empty |
 | `--notify` | `dialog` — `dialog`, `passive`, `log`, `none` |
 | `--notify-command` | `""` — custom command, overrides built-in notifications |
-| `--socket` | `$XDG_RUNTIME_DIR/xkey/xkey.sock` |
+| `--socket` | derived from `XKEY_HOME`, else `$XDG_RUNTIME_DIR/xkey/xkey.sock` (a root flag shared by every command) |
 | `--interactive` | `false` |
 
 `--notify-command` is split into argv and run exactly as given — never
@@ -149,7 +151,7 @@ browser hangs until the timeout.
 
 Anything that can reach that debugging port can drive the authenticator.
 
-## `xkey fido2 start` / `status`
+## `xkey fido2 status`
 
 ```
 xkey fido2 status

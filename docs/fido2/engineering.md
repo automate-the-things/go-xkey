@@ -1,6 +1,6 @@
 # FIDO2 Daemon and GUI Device Host — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `fido2` · Module: `go-xkey` · Last verified: 2026-09-30
+> **Status: NORMATIVE** · Feature: `fido2` · Module: `go-xkey` · Last verified: 2026-12-23
 
 This file has two halves. The first documents the exported surface this
 folder actually owns: the daemon and GUI process composition. The second is a
@@ -16,21 +16,21 @@ same package; neither repeats the other's tables.
 
 ### `cmd/xkey/cmd` (CLI daemon)
 
-`fido2Device` (`fido2.go:634`) is the daemon's composition root:
+`fido2Device` (`fido2.go`) is the daemon's composition root:
 
 | Field | Type | Role |
 |---|---|---|
-| `uhidDevice` | `uhid.Device` | The virtual USB HID device |
-| `auth` | `authenticator.Authenticator` | The CTAP2 engine (virtual-authenticator) |
-| `hidHandler` | `authenticator.CTAPHIDHandler` | CTAPHID framing on the UHID device |
+| `uhidDevice` | `*uhid.Device` | The virtual USB HID device |
+| `auth` | `*authenticator.Authenticator` | The CTAP2 engine (virtual-authenticator) |
+| `hidHandler` | `*authenticator.CTAPHIDHandler` | CTAPHID framing on the UHID device |
 | `storage` | `authenticator.StatefulCredentialStorage` | Credential persistence |
 | `keyBackend` | `keybackend.FIDO2KeyBackend` | Where private keys live |
-| `keyboard` | `keyboard.Keyboard` | Types stored passwords |
-| `ipcServer` | `ipc.Server` | The daemon's IPC socket |
-| `pwStore` | `xkms.StaticPasswordDAOStore` | Backs `xkey touch --password` and browser-extension autofill |
-| `socketHandler` | `presence.SocketHandler` | Turns an IPC `touch` into a CTAP2 presence answer |
+| `keyboard` | `*keyboard.Keyboard` | Types stored passwords |
+| `ipcServer` | `*ipc.Server` | The daemon's IPC socket |
+| `pwStore` | `*localPasswordStore` | Backs `xkey touch --password` and browser-extension autofill |
+| `socketHandler` | `*presence.SocketHandler` | Turns an IPC `touch` into a CTAP2 presence answer |
 | `notifier` | `notify.Notifier` | Tells a human a touch is pending |
-| `cdpBridge` | `cdp.Bridge` | Alternative to UHID under `--cdp` |
+| `cdpBridge` | `*cdp.Bridge` | Alternative to UHID under `--cdp` |
 
 CLI verbs this folder owns (see [`cli.md`](cli.md) for flags):
 
@@ -45,44 +45,47 @@ CLI verbs this folder owns (see [`cli.md`](cli.md) for flags):
 registered on `fido2Cmd` (`fido2_policy.go`, `fido2_init_token.go`), but they
 administer the CTAP2 authenticator's SO-gated state, not the daemon process —
 they are documented in
-[`virtual-authenticator/cli.md`](../virtual-authenticator/cli.md#the-token-lifecycle--init-token-and-change-so-pin).
+[`virtual-authenticator/cli.md`](../virtual-authenticator/cli.md#the-token-lifecycle--init-token-change-so-pin-and-provision-attestation).
 
 ### `pkg/ipc`
 
 The daemon's Unix socket protocol (`socket.go`, `protocol.go`, `server.go`,
 `client.go`). Message types relevant to this folder:
 `MessageTypeTouch`, `MessageTypeTypePassword`, `MessageTypeStatus`,
-`MessageTypeUnlock` (`protocol.go:20-27`), served by `ipc.Client`'s `Touch`,
-`TypePassword`, `Status` and `Unlock` methods (`client.go:46-134`).
-`MessageTypeAutofill`, `MessageTypePKCS11`, `MessageTypePairing` and
-`MessageTypeState` share the same socket and server but belong to other
-features — autofill to the password vault, `pkcs11` to
+`MessageTypeUnlock` (`protocol.go`), served by `ipc.Client`'s `Touch`,
+`TypePassword`, `Status` and `Unlock` methods (`client.go`).
+`MessageTypeAutofill`, `MessageTypePKCS11`, `MessageTypePairing`,
+`MessageTypeState` and `MessageTypeVault` share the same socket and server
+but belong to other features — autofill and vault to the password vault, `pkcs11` to
 [`pkcs11/architecture.md`](../pkcs11/architecture.md), `pairing` to device pairing, `state` to
-whichever subsystem (`StatePIN`, `StateBarrier`, `StatePasswordStore`,
-`StatePasswordList`) the query names.
+whichever subsystem the query names (`Client.StatePIN`, `StateBarrier`,
+`StatePasswordStore`, `StatePasswordList`).
 
-Typed errors: `ErrDaemonNotRunning`, `ErrConnectionFailed`,
-`ErrSocketPermission`, `ErrTimeout`, `ErrUnlockRefused`,
-`ErrUnlockNoResult`, `ErrBarrierSealed` (`errors.go`).
+Typed errors this folder's verbs meet (`errors.go`): `ErrDaemonNotRunning`,
+`ErrConnectionFailed`, `ErrSocketPermission`, `ErrTimeout`,
+`ErrUnlockRefused`, `ErrUnlockNoResult`, `ErrBarrierSealed`, and the socket
+placement and peer checks `ErrSocketPathUnresolved`, `ErrSocketDirInsecure`,
+`ErrSocketInUse`, `ErrSocketNotOwned`, `ErrPeerUntrusted`,
+`ErrPeerCredentials`, `ErrPeerCredentialsUnsupported`.
 
 ### `pkg/notify`
 
-`Notifier` (`notifier.go:51`): `NotifyTouchRequired(req *TouchRequest) error`
+`Notifier` (`notifier.go`): `NotifyTouchRequired(req *TouchRequest) error`
 and `Close() error`. Implementations: `DBusNotifier`, `CommandNotifier`,
-`LogNotifier`, `WailsNotifier` (the GUI's event bus), and `MultiNotifier`,
+`LogNotifier`, `FocusNotifier`, `WailsNotifier` (the GUI's event bus), and `MultiNotifier`,
 which fans out to several without one failure blocking the rest. Selected by
 `--notify` / `--notify-command` (virtual-authenticator owns the flags).
 
 ### `pkg/keyboard`
 
-`Keyboard` (`keyboard.go:79`), constructed by `New` (real `/dev/uinput`
+`Keyboard` (`keyboard.go`), constructed by `New` (real `/dev/uinput`
 device) or `NewWithDevice` (an injected `DeviceWriter`, for tests). Used by
 the daemon and the GUI to type stored passwords via `xkey touch --password`
 and default-password-on-bare-touch.
 
 ### `pkg/gui/services` (GUI device host)
 
-`FIDO2DeviceService` (`fido2_device_service.go:80`) runs the UHID bridge
+`FIDO2DeviceService` (`fido2_device_service.go`) runs the UHID bridge
 inside the GUI process:
 
 | Method | Purpose |
@@ -90,11 +93,11 @@ inside the GUI process:
 | `Start(storage, notifier)` / `Stop()` | Bring the UHID device up or down |
 | `AttachPresenceHandler(notifier)` | Install a `SocketHandler`, saving the authenticator's prior handler in `priorUPHandler` |
 | `ApproveTouchRequest` / `DenyTouchRequest` / `HasPendingTouch` | Answer a pending presence request from the GUI |
-| `GetStatus() *FIDO2DeviceStatus` | `Running`, `DeviceName`, `VendorID`, `ProductID`, `HasPending`, `AuthenticatorAvailable` |
+| `GetStatus() *FIDO2DeviceStatus` | `Running`, `DeviceName`, `VendorID`, `ProductID`, `HasPending`, `Reason`, `RawReason`, `AuthenticatorAvailable` |
 | `GetRequireUserPresence` / `SetRequireUserPresence`, `GetUserIntentCheck` / `SetUserIntentCheck` | The GUI's equivalent of `--require-touch` and the user-intent policy |
 | `FixUHIDPermissions()` | Best-effort remediation for a `/dev/uhid` permission failure |
 
-`FIDO2Service` (`fido2_service.go:130`) is the management plane behind the
+`FIDO2Service` (`fido2_service.go`) is the management plane behind the
 GUI's FIDO2 settings screen — no UHID involvement:
 
 | Method group | Purpose |
@@ -107,7 +110,7 @@ GUI's FIDO2 settings screen — no UHID involvement:
 
 ### `go-xkms/pkg/fido2/virtualdevice`
 
-`NativeVirtualDevice` (`native_virtual_device.go:121`), constructed by
+`NativeVirtualDevice` (`native_virtual_device.go`), constructed by
 `NewNativeVirtualDevice`. It is the GUI's equivalent of the CLI daemon's
 `uhidDevice` + `hidHandler` pair: it owns a UHID device and a
 `CTAPHIDHandler`, and exposes `Authenticator() *authenticator.Authenticator`
@@ -152,11 +155,11 @@ security behavior that has no other home in the five-file docs.
 ### PIN protocol v1 and v2
 
 The CTAP path implements both in `cmd_clientpin.go`: `agreeSharedSecret`
-(`cmd_clientpin.go:1060`) performs ECDH against the key `getKeyAgreement`
+(`cmd_clientpin.go`) performs ECDH against the key `getKeyAgreement`
 handed out and applies the protocol's kdf, returning a `pinSharedSecret`
-(`cmd_clientpin.go:1034`); `verifyPinAuth` (`:1152`), `encryptData` (`:1279`)
-and `decryptData` (`:1323`) are the protocol's `verify`, `encrypt` and
-`decrypt`. `deriveSharedSecret` (`:1135`) is the clientPin wrapper that also
+(`cmd_clientpin.go`); `verifyPinAuth`, `encryptData`
+and `decryptData` are the protocol's `verify`, `encrypt` and
+`decrypt`. `deriveSharedSecret` is the clientPin wrapper that also
 records the session's active protocol and keys. `authenticatorGetInfo`
 advertises `pinUvAuthProtocols: [2, 1]` — the client picks per request.
 
@@ -191,32 +194,32 @@ discovering credentials on one token.
 ### Minting a pinUvAuthToken: PIN only (go-xkms#1145)
 
 A token comes from exactly one place, `getPinUvAuthTokenUsingPinWithPermissions`
-(subcommand `0x09`, `cmd_clientpin.go:725`), and every mint goes through
-`beginUsingPinUvAuthTokenLocked` (`cmd_clientpin.go:1286`), which sets the
+(subcommand `0x09`, `cmd_clientpin.go`), and every mint goes through
+`beginUsingPinUvAuthTokenLocked` (`cmd_clientpin.go`), which sets the
 token's `userVerified` flag.
 
 `getPinUvAuthTokenUsingUvWithPermissions` (subcommand `0x06`) is refused with
-`CTAP2_ERR_INVALID_SUBCOMMAND` for every backend (`cmd_clientpin.go:278`). It
+`CTAP2_ERR_INVALID_SUBCOMMAND` for every backend (`cmd_clientpin.go`). It
 used to treat a backend's `HandlesUserVerification` capability as an implicit
 successful verification. The phone backend reports that capability
-(`pkg/phone/phone.go:461`), so any local HID client could mint a `cm`, `acfg`
+(`pkg/phone/phone.go`), so any local HID client could mint a `cm`, `acfg`
 or `lbw` token without anyone being verified, then enumerate or delete
 resident credentials or change configuration. The capability means the backend
 verifies the user *inside its own key operation*: the phone's biometric gates
 `Sign` and `GenerateCredentialKey`. It is not a verification that can be run
-on demand (`keybackend/keybackend.go:65`), and the pairing protocol has no
+on demand (`keybackend/keybackend.go`), and the pairing protocol has no
 biometric-gated "verify user" call whose result the authenticator could check.
 Until one exists, the capability sets the UV flag on the `makeCredential` or
 `getAssertion` whose signature the phone produced and nothing else; see the
 next section for how that is decided per credential.
 
 `getInfo` keeps the two consistent. `supportsPinUvAuthToken`
-(`cmd_getinfo.go:322`) gates `FIDO_2_1`, `credMgmt` and `pinUvAuthToken` on the
+(`cmd_getinfo.go`) gates `FIDO_2_1`, `credMgmt` and `pinUvAuthToken` on the
 PIN alone. `uv=true` is advertised for a verifying backend only when there is no
-`pinUvAuthToken` surface (`cmd_getinfo.go:231`), because CTAP 2.1 §6.4 reads
+`pinUvAuthToken` surface (`cmd_getinfo.go`), because CTAP 2.1 §6.4 reads
 `uv=true` next to `pinUvAuthToken=true` as a promise that subcommand `0x06`
 works. `xkey fido2` always enables credential management, which forces the PIN
-on (`config.go:594`), so the phone daemon reports `uv=false`,
+on (`go-xkms/pkg/fido2/authenticator/config.go`), so the phone daemon reports `uv=false`,
 `pinUvAuthToken=true`: the browser collects the PIN, and the phone still asks
 for the biometric on every signature.
 
@@ -227,46 +230,44 @@ its own key operation, as the phone's biometric prompt does. The authenticator
 relies on that only for the backend that owns the credential key, never for
 the key backend as a whole. It asks
 `FIDO2KeyBackend.HandlesUserPresenceFor(backendID)` and
-`HandlesUserVerificationFor(backendID)` (`keybackend/keybackend.go:127`,
-`:134`) with the credential's `BackendID`, through
+`HandlesUserVerificationFor(backendID)` (`keybackend/keybackend.go`) with the credential's `BackendID`, through
 `backendHandlesUserPresenceFor` and `backendHandlesUserVerificationFor`
-(`cmd_getinfo.go:360`, `:342`).
+(`cmd_getinfo.go`).
 
 - getAssertion skips its local presence check, including the user-intent
   check, only when the owning backend collects presence
-  (`cmd_getassertion.go:833`, `:896`). It sets UV without a `pinUvAuthParam`
-  only when the owning backend verifies (`cmd_getassertion.go:973`).
+  (`cmd_getassertion.go`). It sets UV without a `pinUvAuthParam`
+  only when the owning backend verifies (`cmd_getassertion.go`).
 - makeCredential sets UV without a `pinUvAuthParam` only when the backend
   that created the key verifies. That backend is the `handle.BackendID()`
-  returned by `generateCredentialKeyPair` (`cmd_makecredential.go:434`, and
-  `:1687` for the Go API).
+  returned by `generateCredentialKeyPair` (`cmd_makecredential.go`, for both the
+  CTAP command and the Go API).
 
 `CompositeBackend` routes both questions to the member registered under
 `backendID`, the same routing `Sign` uses. An empty or unregistered ID answers
-false (`keybackend/composite.go:138`, `:150`), so the local presence check runs
+false (`keybackend/composite.go`), so the local presence check runs
 and no UV is claimed. The phone answers true only for its own backend type
-(`pkg/phone/phone.go:442`, `:448`). `BackendAdapter` answers from its
+(`pkg/phone/phone.go`). `BackendAdapter` answers from its
 capabilities, and no go-xkms provider claims either
-(`keybackend/adapter.go:88`, `:95`). Previously the composite OR-merged both
+(`keybackend/adapter.go`). Previously the composite OR-merged both
 capabilities, so registering a phone skipped the local presence check and set
 UP and UV on every software- and TPM-held credential as well.
 
 On a composite, `Capabilities().HandlesUserPresence` and
 `HandlesUserVerification` are now the AND across its members, and false when
-it has none (`keybackend/composite.go:97`, `:122`, `:125`). This is a lower
+it has none (`keybackend/composite.go`). This is a lower
 bound that holds for every credential, so it is used only where the owning
 backend is not known yet:
 
 - makeCredential's presence and user-intent checks run before the key exists
-  (`cmd_makecredential.go:300`, `:348`, `:1606`). A mixed composite always runs
+  (`cmd_makecredential.go`). A mixed composite always runs
   the local check, even when a phone is the default and will then prompt for
   its biometric as well. Only a composite whose every member collects presence
   skips it.
 - The `excludeList` credProtect check also runs before key generation
-  (`cmd_makecredential.go:357`, `:1618`). In a mixed composite, a
+  (`cmd_makecredential.go`). In a mixed composite, a
   `userVerificationRequired` credential is matched only with platform UV.
-- `getInfo`'s `uv` and `makeCredUvNotRqd` options (`cmd_getinfo.go:231`,
-  `:265`). A software-plus-phone composite does not advertise `uv=true`.
+- `getInfo`'s `uv` and `makeCredUvNotRqd` options (`cmd_getinfo.go`). A software-plus-phone composite does not advertise `uv=true`.
   `getInfo` makes no presence claim, and `up` keeps its default.
 
 `getNextAssertion` replays the first assertion's UP and UV flags for the rest
@@ -283,24 +284,24 @@ These tests in `cmd_composite_gesture_test.go` cover this over CTAP:
 
 `changePIN`, `getPinToken` and `getPinUvAuthTokenUsingPinWithPermissions` all
 funnel through `verifyPinHashAndConsumeRetryLocked`
-(`cmd_clientpin.go:926`), which decrements and **persists** the retry
+(`cmd_clientpin.go`), which decrements and **persists** the retry
 counter before comparing the guess, and fails the whole operation closed if
 that persist fails — a caller cannot learn whether an untested guess was
 right by racing a flaky store. A correct guess resets the budget to
-`PINMaxRetries` (default 8) and persists that too, before returning. The
+`Config.PINMaxRetries` (default `DefaultPINMaxRetries`, 8) and persists that too, before returning. The
 budget survives a restart because every step persists before the caller ever
 sees a result.
 
 ### hmac-secret extension
 
-`processHMACSecret` (`ext_hmac_secret.go:122`) implements the getAssertion
+`processHMACSecret` (`ext_hmac_secret.go`) implements the getAssertion
 processing of CTAP 2.1 §12.5. It is the only hmac-secret code path; it runs
-from `processAssertionExtensions` (`cmd_getassertion.go:1132`), which
-`buildSignedAssertion` (`cmd_getassertion.go:982`) calls **before** it spends a
+from `processAssertionExtensions` (`cmd_getassertion.go`), which
+`buildSignedAssertion` (`cmd_getassertion.go`) calls **before** it spends a
 `signCount` value, so a refused input does not advance the counter.
 
 The input is an integer-keyed map (`parseHMACSecretInput`,
-`ext_hmac_secret.go:196`): `1` keyAgreement (the platform's COSE_Key), `2`
+`ext_hmac_secret.go`): `1` keyAgreement (the platform's COSE_Key), `2`
 saltEnc, `3` saltAuth, `4` pinUvAuthProtocol (optional, default 1). The
 WebAuthn client input — plaintext `salt1`/`salt2` — is never an authenticator
 input and is refused.
@@ -317,10 +318,10 @@ input and is refused.
 
 **CredRandom derivation.** A credential stores one 32-byte random secret,
 `StoredCredential.HMACSecretKey`, generated at makeCredential
-(`cmd_makecredential.go:414`). `deriveCredRandom` (`ext_hmac_secret.go:180`)
+(`cmd_makecredential.go`). `deriveCredRandom` (`ext_hmac_secret.go`)
 derives the two CredRandom values from it with HKDF-Expand-SHA-256 under the
 distinct info labels `xkey hmac-secret CredRandomWithUV` and
-`xkey hmac-secret CredRandomWithoutUV` (`ext_hmac_secret.go:42`). The two are
+`xkey hmac-secret CredRandomWithoutUV` (`ext_hmac_secret.go`). The two are
 independent pseudorandom keys, so a secret obtained without UV reveals nothing
 about the one released only with UV. Storing two secrets instead would widen
 the credential record and every storage backend for no security gain.
@@ -328,7 +329,7 @@ the credential record and every storage backend for no security gain.
 The credential secret, CredRandom, the shared secret, the salts and the
 plaintext outputs are wiped after use; only the encrypted output leaves the
 authenticator. The refusal sentinels unwrap to the status sentinel they map to
-(`hmacSecretError`, `ext_hmac_secret.go:50`), so `errors.Is` matches both.
+(`hmacSecretError`, `ext_hmac_secret.go`), so `errors.Is` matches both.
 
 Tests (`ext_hmac_secret_test.go`) drive the authenticator with the repository's
 own client, `go-xkms/pkg/fido2` (`DeriveSecret`, `PINUVAuthSession`), over an in-memory
@@ -340,7 +341,7 @@ unchanged.
 
 Per CTAP 2.1 §12.1, applied identically on the assertion path, the
 `excludeList` check, and the transport's no-credentials deferral heuristic
-(`authenticator.go:729`):
+(`authenticator.go`):
 
 | Level | Usable when |
 |---|---|
@@ -358,18 +359,18 @@ levels would be a second oracle beside the assertion path.
 
 ### Tamper lock
 
-`Authenticator.TamperDetected` (`authenticator.go:208`, an `atomic.Bool`) is
+`Authenticator.TamperDetected` (`authenticator.go`, an `atomic.Bool`) is
 set when the SO-signed policy HMAC fails verification at authenticator
-startup. `requirePolicyIntegrity` (`authenticator.go:609`) gates every
+startup. `requirePolicyIntegrity` (`authenticator.go`) gates every
 user-mode CTAP command and the Go API `MakeCredential`/`GetAssertion` behind
 it, refusing with `ErrPolicyTamperLocked` (`CTAP2_ERR_INTEGRITY_FAILURE`,
-`errors.go:40`) while it is set. `getInfo` and `selection` still answer —
+`errors.go`) while it is set. `getInfo` and `selection` still answer —
 refusing discovery would make a locked device indistinguishable from a dead
 one — and `getInfo` reports the vendor option `policyTamperLocked: true`
-while locked (`cmd_getinfo.go:45-49,288-289`).
+while locked (`cmd_getinfo.go`).
 
 A policy signed under an older field-set schema reports
-`ErrPolicySchemaChanged` instead (`policy.go:315`) and does **not** set
+`ErrPolicySchemaChanged` instead (`policy.go`) and does **not** set
 `TamperDetected` — a routine upgrade must never read as an attack.
 
 **Recovery**: the Security Officer re-signs the policy over the
@@ -381,7 +382,7 @@ Nothing clears the flag at runtime; verification is a startup-only event.
 The CLI-facing lifecycle (`init-token`, `change-so-pin`, the
 uninitialized/initialized state machine) is documented in
 [`virtual-authenticator/engineering.md`](../virtual-authenticator/engineering.md)
-and [`cli.md`](../virtual-authenticator/cli.md#the-token-lifecycle--init-token-and-change-so-pin).
+and [`cli.md`](../virtual-authenticator/cli.md#the-token-lifecycle--init-token-change-so-pin-and-provision-attestation).
 The retry mechanics beneath it:
 
 `SOPINManager` (`so_pin.go`) verifies in three explicit calls —
@@ -396,18 +397,18 @@ caller that crashes or never reports back cannot obtain a free attempt.
 | Persistence | Budget persisted; consecutive counter not | A restart clears the power-cycle block, never the budget |
 
 The user PIN applies the same consecutive-failure rule (CTAP 2.1 §6.5.5.5)
-through the same counter type, `pinMismatchGuard` (`pin_mismatch.go:24,72`),
+through the same counter type, `pinMismatchGuard` (`pin_mismatch.go`),
 which `SOPINManager` also uses. Every `pinHashEnc` check — `changePIN`,
 `getPinToken`, `getPinUvAuthTokenUsingPinWithPermissions` — goes through
-`verifyPinHashAndConsumeRetryLocked` (`cmd_clientpin.go:969`):
+`verifyPinHashAndConsumeRetryLocked` (`cmd_clientpin.go`):
 
 | Control | Behavior |
 |---|---|
 | Retry budget | Spent and persisted before the comparison; exhausted → `ErrPINBlocked` (`CTAP2_ERR_PIN_BLOCKED`) |
-| Mismatch | Regenerates the keyAgreement key (`regenerateKeyAgreementLocked`, `cmd_clientpin.go:1045`), so the platform must run key agreement again; an existing pinUvAuthToken is kept |
-| 3 consecutive mismatches | `ErrPINAuthBlocked` (`CTAP2_ERR_PIN_AUTH_BLOCKED`) even with retries left; every further attempt is refused without spending a retry, and `getPINRetries` reports `powerCycleState: true` (`cmd_clientpin.go:310`) |
+| Mismatch | Regenerates the keyAgreement key (`regenerateKeyAgreementLocked`, `cmd_clientpin.go`), so the platform must run key agreement again; an existing pinUvAuthToken is kept |
+| 3 consecutive mismatches | `ErrPINAuthBlocked` (`CTAP2_ERR_PIN_AUTH_BLOCKED`) even with retries left; every further attempt is refused without spending a retry, and `getPINRetries` reports `powerCycleState: true` (`cmd_clientpin.go`) |
 | Correct PIN | Clears the consecutive count and restores the budget |
-| Restart / `authenticatorReset` | Clears the consecutive count (it lives in `authenticatorPINState`, `cmd_clientpin.go:230`, never persisted) |
+| Restart / `authenticatorReset` | Clears the consecutive count (it lives in `authenticatorPINState`, `cmd_clientpin.go`, never persisted) |
 
 `authenticatorConfig` (`0x0D`) carries the vendor-prototype subcommand
 `AuthConfigCmdVendorPrototype` (`0x80`); the operation is then selected by a
@@ -461,8 +462,8 @@ literally. The LAK is created once per device (not per credential) and
 certified by the IAK via `TPM2_Certify`
 (`go-xkms/pkg/tpm2.(*TPM2).CreateLAK`/`CertifyLAK`), then issued a certificate in the
 WebAuthn §8.3.1 profile by `ca.IssueLAKCertificate`
-(see [`../../../docs/certificate-authority/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/engineering.md)
-and [`../../../docs/tpm2/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm2/engineering.md)
+(see [`go-xkms/docs/certificate-authority/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/engineering.md)
+and [`go-xkms/docs/tpm2/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm2/engineering.md)
 for the CA- and TPM-side halves). `ErrTPMLAKUnavailable` is returned when no
 LAK has been provisioned; there is no fallback to the IAK.
 
@@ -473,14 +474,14 @@ level, never constructed inline: `touch.go` (`ErrTouchDaemonNotRunning`,
 `ErrTouchFailed`), `unlock.go` (`ErrUnlockDaemonNotRunning`,
 `ErrUnlockMissingPIN`, `ErrUnlockFailed`, `ErrUnlockStillLocked`,
 `ErrUnlockIncomplete`), `fido2_status.go` (`ErrFIDO2StatusDaemonNotRunning`,
-`ErrFIDO2StatusFailed`), `fido2_provision_attestation.go` (eleven
+`ErrFIDO2StatusFailed`), `fido2_provision_attestation.go` (thirteen
 `ErrAttestProvision*` sentinels covering storage, SO auth, CA reachability
 and chain installation), `pkg/gui/services/fido2_device_service.go`
 (`ErrFIDO2DeviceAlreadyRunning`, `ErrFIDO2DeviceNotRunning`,
 `ErrFIDO2UHIDNotAvailable`, `ErrFIDO2StorageRequired`,
-`ErrFIDO2UHIDSetupFailed`), `pkg/gui/services/fido2_service.go` (nine
-`ErrFIDO2*` sentinels for credential, RP-policy, token-store and backend
-lookups).
+`ErrFIDO2UHIDSetupFailed`), `pkg/gui/services/fido2_service.go` (eleven
+`ErrFIDO2*` sentinels for credential, phone-bridge, RP-policy, token-store,
+auth-response and backend lookups).
 
 CTAP2 status codes returned by the authenticator itself are
 `virtual-authenticator`'s to document.

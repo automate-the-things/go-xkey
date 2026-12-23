@@ -50,7 +50,7 @@ xkmsctl pin so-verify
 Each PIN flag (`--new-pin`, `--so-pin`, `--pin`) accepts `-` to read stdin and
 is prompted for when omitted (`go-xkms/cmd/xkmsctl/pin.go:500-519`).
 
-> **Deep dive**: [PIN Management](https://github.com/automate-the-things/go-xkms/blob/main/docs/pin-management/user.md) | [PIN CLI Reference](cli/pin.md)
+> **Deep dive**: [PIN Management](https://github.com/automate-the-things/go-xkms/blob/main/docs/pin-management/user.md) | [PIN CLI Reference](https://github.com/automate-the-things/go-xkms/blob/main/docs/pin-management/cli.md)
 
 ## Step 4: Test Basic Operations
 
@@ -97,7 +97,7 @@ xkmsctl cert issue \
 ```
 
 Flags: `cert generate-ca` at `go-xkms/cmd/xkmsctl/cert.go:1114-1124`, `cert issue` at
-`cert.go:1128-1144`.
+`go-xkms/cmd/xkmsctl/cert.go:1128-1144`.
 
 **2. Configure the server** (`xkmsd.yaml`):
 
@@ -156,7 +156,7 @@ xkmsctl piv export 9a --backend pkcs11 > /etc/xkms/tls/admin-piv.pem
 
 **3. Configure mTLS to trust the PIV CA** and connect using the PIV-backed certificate. The PKCS#11 module handles the private key operations on the hardware token.
 
-> **Deep dive**: [PIV Documentation](../piv/user.md) | [PIV CLI Reference](cli/piv.md) | [PKCS#11 Backend](https://github.com/automate-the-things/go-xkms/blob/main/docs/pkcs11-backend/user.md)
+> **Deep dive**: [PIV Documentation](../piv/user.md) | [PIV CLI Reference](https://github.com/automate-the-things/go-xkms/blob/main/docs/piv-smartcard/cli.md) | [PKCS#11 Backend](https://github.com/automate-the-things/go-xkms/blob/main/docs/pkcs11-backend/user.md)
 
 ---
 
@@ -189,9 +189,9 @@ xkmsctl auth login --method fido2
 ```
 
 `--method` is one of `mtls`, `fido2`, `piv`, `pkcs11`
-(`go-xkms/cmd/xkmsctl/auth_factor_handlers.go:303`).
+(`validAuthMethods`, `go-xkms/cmd/xkmsctl/auth_factor_handlers.go:51`).
 
-> **Deep dive**: [WebAuthn Documentation](webauthn.md) | [FIDO2 CLI Reference](cli/fido2.md) | [xKey FIDO2](../fido2/architecture.md)
+> **Deep dive**: [WebAuthn Documentation](webauthn.md) | [FIDO2 CLI Reference](https://github.com/automate-the-things/go-xkms/blob/main/docs/fido2-ctap2/cli.md) | [xKey FIDO2](../fido2/architecture.md)
 
 ---
 
@@ -215,7 +215,7 @@ xkey ca info --xkmsd-url grpcs://xkms.example.com:8443
 ```
 
 `--xkmsd-url` is a persistent root flag, so it applies to any subcommand. It
-resolves in this order (`resolveXKMSdEndpoint`):
+resolves in this order (`resolveXKMSdURL`, `cmd/xkey/cmd/xkmsd_client.go:325`):
 
 1. the explicit `--xkmsd-url` flag
 2. `XKMSD_URL` / `XKEY_XKMSD_URL`
@@ -244,8 +244,9 @@ server is reached by the `--server` URL and verified by the xKey trust store,
 the system roots and `--tls-ca`.
 
 **2. The commands that use server mode** are `xkey ca`, `xkey password`,
-`xkey platform-store` and `xkey agent`. `xkey agent start` *requires* it —
-xkey never signs certificates locally:
+`xkey platform-store`, `xkey agent`, `xkey ssh`, `xkey tpm policy`,
+`xkey trust` and `xkey fido2 provision-attestation`. `xkey agent start`
+*requires* it — xkey never signs certificates locally:
 
 ```bash
 xkey agent start --xkmsd-url unix:///var/run/xkmsd.sock
