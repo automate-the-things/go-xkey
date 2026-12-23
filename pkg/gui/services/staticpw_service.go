@@ -19,7 +19,9 @@ import (
 	"errors"
 	"math"
 	"os"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -153,6 +155,13 @@ type StaticPasswordService struct {
 	// browser holds the browser-extension vault requests awaiting the
 	// user's approval (staticpw_vault_bridge.go).
 	browser browserVaultBridge
+
+	// renameMu serialises RenameFolder and guards renameUndo.
+	renameMu sync.Mutex
+
+	// renameUndo holds the steps that take back the current rename, or a
+	// failed one that could not be taken back yet (see RenameFolder).
+	renameUndo []func() error
 }
 
 // NewStaticPasswordService creates a new StaticPasswordService. If store is nil,
@@ -196,7 +205,10 @@ func (s *StaticPasswordService) logPasswordEvent(op audit.OperationType, idOrNam
 // SetStore replaces the static password store. This is used for deferred
 // initialization when the data directory is created after construction.
 func (s *StaticPasswordService) SetStore(store staticpw.Store) {
+	s.renameMu.Lock()
+	defer s.renameMu.Unlock()
 	s.store = store
+	s.renameUndo = nil // its steps are for the old store
 }
 
 // SetClient sets the transport client used for server-side password store
@@ -484,8 +496,11 @@ func entriesInFolder(all []*staticpw.StaticPassword, folder string) ([]*staticpw
 // the moved entries would get (staticpw.ErrPasswordExists), or when either
 // path is empty (ErrStaticPWInvalidFolderPath).
 //
-// Entries move one at a time. When a move fails the rename stops, with every
-// entry under either the old or the new path.
+// Entries move one at a time. When a step fails the rename stops, with every
+// entry under either the old or the new path, and repeating it moves the rest.
+// When one path is inside the other (A to A/B), a repeat could not tell the
+// moved entries from the others, so the finished steps are taken back; steps
+// that cannot be taken back yet are retried before the next rename.
 func (s *StaticPasswordService) RenameFolder(oldPath string, newPath string) error {
 	if s.store == nil {
 		return ErrStaticPWStoreNotSet
@@ -497,6 +512,36 @@ func (s *StaticPasswordService) RenameFolder(oldPath string, newPath string) err
 		return nil
 	}
 
+	s.renameMu.Lock()
+	defer s.renameMu.Unlock()
+	if err := s.undoRename(); err != nil {
+		return err
+	}
+
+	err := s.renameFolder(oldPath, newPath)
+	if err != nil && (inFolder(newPath, oldPath) || inFolder(oldPath, newPath)) {
+		return errors.Join(err, s.undoRename())
+	}
+	s.renameUndo = nil
+	return err
+}
+
+// undoRename takes back the steps in renameUndo, the last one first. It stops
+// at a step that fails and keeps that step and the ones before it.
+func (s *StaticPasswordService) undoRename() error {
+	for len(s.renameUndo) > 0 {
+		last := len(s.renameUndo) - 1
+		if err := s.renameUndo[last](); err != nil {
+			return err
+		}
+		s.renameUndo = s.renameUndo[:last]
+	}
+	return nil
+}
+
+// renameFolder does the work of RenameFolder and records in renameUndo how to
+// take back each finished step.
+func (s *StaticPasswordService) renameFolder(oldPath, newPath string) error {
 	all, err := s.store.List()
 	if err != nil {
 		return err
@@ -522,12 +567,11 @@ func (s *StaticPasswordService) RenameFolder(oldPath string, newPath string) err
 		}
 	}
 
-	// Read the folders before the first move: a folder without a marker is
-	// listed only while an entry is in it.
 	folders, err := s.store.ListFolders()
 	if err != nil {
 		return err
 	}
+	markers := emptyFolders(folders, all, oldPath)
 
 	for _, pw := range moving {
 		if err := s.moveEntry(pw, newPath+pw.FolderPath[len(oldPath):]); err != nil {
@@ -535,7 +579,7 @@ func (s *StaticPasswordService) RenameFolder(oldPath string, newPath string) err
 		}
 	}
 
-	return s.moveFolderMarkers(folders, oldPath, newPath)
+	return s.moveFolderMarkers(markers, oldPath, newPath)
 }
 
 // moveEntry moves pw to folder in one store operation. The store's
@@ -543,41 +587,88 @@ func (s *StaticPasswordService) RenameFolder(oldPath string, newPath string) err
 // happens when only the case of the folder changes; Update replaces the entry
 // in place then.
 func (s *StaticPasswordService) moveEntry(pw *staticpw.StaticPassword, folder string) error {
-	if staticpw.GenerateID(pw.Name, folder) != staticpw.GenerateID(pw.Name, pw.FolderPath) {
-		return s.store.MoveToFolder(pw.ID, folder)
+	newID := staticpw.GenerateID(pw.Name, folder)
+	if newID == staticpw.GenerateID(pw.Name, pw.FolderPath) {
+		moved := *pw
+		moved.FolderPath = folder
+		return s.store.Update(&moved)
 	}
-	moved := *pw
-	moved.FolderPath = folder
-	return s.store.Update(&moved)
+	if err := s.store.MoveToFolder(pw.ID, folder); err != nil {
+		return err
+	}
+	oldFolder := pw.FolderPath
+	s.renameUndo = append(s.renameUndo, func() error {
+		err := s.store.MoveToFolder(newID, oldFolder)
+		if errors.Is(err, staticpw.ErrPasswordNotFound) ||
+			errors.Is(err, staticpw.ErrPasswordExists) ||
+			errors.Is(err, staticpw.ErrPasswordReadOnly) {
+			// The user changed the entry or its old place since; leave it.
+			return nil
+		}
+		return err
+	})
+	return nil
 }
 
-// moveFolderMarkers moves the persisted markers of oldPath and of the folders
-// beneath it to newPath. The old markers are removed only once every
-// new one is stored, so a failure never loses an empty folder.
-func (s *StaticPasswordService) moveFolderMarkers(folders []string, oldPath, newPath string) error {
-	oldMarkers := []string{oldPath}
+// emptyFolders returns those of folders that are in root and have no entry in
+// or beneath them. The store lists such a folder only because of its marker.
+func emptyFolders(folders []string, entries []*staticpw.StaticPassword, root string) []string {
+	var empty []string
 	for _, folder := range folders {
-		if folder != oldPath && inFolder(folder, oldPath) {
-			oldMarkers = append(oldMarkers, folder)
+		if inFolder(folder, root) && !slices.ContainsFunc(entries, func(pw *staticpw.StaticPassword) bool {
+			return inFolder(pw.FolderPath, folder)
+		}) {
+			empty = append(empty, folder)
 		}
 	}
+	return empty
+}
 
-	created := make(map[string]struct{}, len(oldMarkers))
-	for _, folder := range oldMarkers {
+// moveFolderMarkers moves the persisted folder markers in oldPath to newPath,
+// once the entries have moved. markers are the ones known from before the
+// move; the folders that are still listed in oldPath without an entry are the
+// others. The old markers are removed only once every new one is stored, so a
+// failure never loses an empty folder.
+//
+// The store cannot say whether a folder with entries has a marker. That
+// matters only when one path is inside the other: the marker of a folder that
+// holds entries both before and after the move stays where it is.
+func (s *StaticPasswordService) moveFolderMarkers(markers []string, oldPath, newPath string) error {
+	entries, err := s.store.List()
+	if err != nil {
+		return err
+	}
+	folders, err := s.store.ListFolders()
+	if err != nil {
+		return err
+	}
+	markers = append(markers, emptyFolders(folders, entries, oldPath)...)
+	slices.Sort(markers)
+	markers = slices.Compact(markers)
+
+	created := make(map[string]struct{}, len(markers))
+	for _, folder := range markers {
 		renamed := newPath + folder[len(oldPath):]
 		if err := s.store.CreateFolder(renamed); err != nil {
 			return err
 		}
 		created[renamed] = struct{}{}
+		if !slices.Contains(folders, renamed) {
+			s.renameUndo = append(s.renameUndo, func() error { return s.store.RemoveFolder(renamed) })
+		}
 	}
 
 	var errs []error
-	for _, folder := range oldMarkers {
+	for _, folder := range markers {
 		// A rename into the folder's own subfolder can reuse an old path.
 		if _, inUse := created[folder]; inUse {
 			continue
 		}
-		errs = append(errs, s.store.RemoveFolder(folder))
+		if err := s.store.RemoveFolder(folder); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		s.renameUndo = append(s.renameUndo, func() error { return s.store.CreateFolder(folder) })
 	}
 	return errors.Join(errs...)
 }
