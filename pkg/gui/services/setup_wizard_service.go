@@ -504,7 +504,6 @@ func sealBackendForBarrierSealer(sealer string) string {
 	}
 }
 
-
 // barrierStrategyForSealer maps a sealer ID to the barrier strategy of the
 // same name space. The seal feature calls its passphrase sealer "software"
 // (see BestSealer and available_sealers); the barrier calls it "passphrase"
