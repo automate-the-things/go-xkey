@@ -127,10 +127,17 @@ sudo xkey luks2 import-data [flags]
 | `--unseal` | Unlock the volume at `--mount-point` after import/cleanup, in the same elevated command | `false` |
 | `--mount-point` | Final mount point used with `--unseal` | `~/.xkey` |
 
+The source must not contain the container. `import-data` copies every
+file and directory under `--source` into the volume, with no exclusion, so
+a container inside the source is copied into itself. The defaults overlap:
+the default source `~/.xkey` holds the default container
+`~/.xkey/xkey.luks`. Pass a `--source` that does not hold the `--path`
+file, as in these examples, where the data to import is in `~/xkey-import`:
+
 ```bash
-sudo xkey luks2 import-data --source ~/.xkey --path ~/.xkey/xkey.luks --cleanup
-sudo xkey luks2 import-data --source ~/.xkey --path ~/.xkey/xkey.luks --cleanup --backup
-sudo xkey luks2 import-data --source ~/.xkey --path ~/.xkey/xkey.luks --cleanup --unseal --mount-point ~/.xkey
+sudo xkey luks2 import-data --source ~/xkey-import --path ~/.xkey/xkey.luks --cleanup
+sudo xkey luks2 import-data --source ~/xkey-import --path ~/.xkey/xkey.luks --cleanup --backup
+sudo xkey luks2 import-data --source ~/xkey-import --path ~/.xkey/xkey.luks --cleanup --unseal --mount-point ~/.xkey
 ```
 
 Unlike `seal`, which migrates data into a container it just created,

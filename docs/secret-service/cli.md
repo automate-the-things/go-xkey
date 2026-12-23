@@ -32,7 +32,8 @@ falls back to `readBarrierPassword`: an interactive `term.ReadPassword`
 prompt when standard input is a terminal, otherwise the first line of piped
 standard input.
 
-Under FIPS 140 enforcement (`GODEBUG=fips140=only` or a `GOFIPS140` build),
+Under FIPS 140 mode (`GODEBUG=fips140=on`, `GODEBUG=fips140=only` or a
+`GOFIPS140` build),
 `OpenSession` offers only the `plain` session algorithm (see
 [api.md](api.md)).
 
