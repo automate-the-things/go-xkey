@@ -1,10 +1,14 @@
 # Browser Trust Injection — User Guide
 
 > **Status: NORMATIVE** · Feature: `browser-trust-injection` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## Launch a browser that trusts your xkey CA
 
+The trust store must hold at least one certificate first:
+
 ```
+xkey trust add /path/to/ca.pem --purpose user-ca
 xkey browser launch https://internal.example.com
 ```
 
