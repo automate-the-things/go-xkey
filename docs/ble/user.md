@@ -48,12 +48,14 @@ encrypted channel to the phone, checks the phone's hardware attestation
 (that it really is what it claims to be), and saves the pairing so future
 commands don't need to repeat any of this.
 
-If a barrier is initialized on this host (`xkey barrier init`), pairing
+If a barrier is initialized on this host (`xkey barrier init --strategy
+software`), pairing
 seals the new pairing key under it and needs the barrier password before it
 scans. Pass `--barrier-password-file <path>` or `--barrier-password-stdin`,
 or set `XKEY_BARRIER_PASSWORD`; without one, pairing stops with "barrier
 password required". `xkey barrier unseal` does not leave the barrier open
-for this command.
+for this command. Pairing cannot use a `tpm2` barrier, even with a TPM
+auto-unseal policy enrolled: it opens the barrier only with the password.
 
 If your organization requires a Security Officer PIN to allow pairing with
 a phone that can't prove attestation:

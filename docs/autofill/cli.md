@@ -123,7 +123,10 @@ The barrier strategy is read from the stored root key:
 
 - `software` (Argon2id passphrase) uses the barrier password. With no barrier
   initialized yet, `serve` initializes one with this strategy.
-- `tpm2` tries the TPM auto-unseal policy first, then a direct TPM unseal.
+- `tpm2` tries the TPM auto-unseal policy first, then a direct TPM unseal
+  with an empty password, which works only for a barrier created without a
+  password; `xkey barrier init` always sets one, so a `tpm2` barrier it made
+  needs an enrolled auto-unseal policy (`xkey tpm policy auto-unseal`).
 - `pkcs11` releases the token PIN that `xkey barrier init` sealed under the
   TPM platform policy, so no one types it.
 - `aws_kms`, `gcp_kms`, `azure_kv` and `vault` rebuild the backend from the

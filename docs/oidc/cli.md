@@ -244,7 +244,8 @@ for that provider.
 xkey oidc providers add --name okta --issuer https://example.okta.com --client-id CLIENT_ID
 xkey oidc login --provider okta
 
-# Barrier-encrypted session (barrier already initialized via `xkey barrier init`)
+# Barrier-encrypted session (barrier initialized via `xkey barrier init --strategy software`;
+# a tpm2 barrier opens here only through an enrolled `xkey tpm policy auto-unseal` policy)
 xkey oidc login --issuer https://example.okta.com --client-id CLIENT_ID --barrier-password-file ~/.xkey/barrier.pw
 
 # Inspect and refresh

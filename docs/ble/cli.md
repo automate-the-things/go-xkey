@@ -59,7 +59,7 @@ xkey device pair --device "John's Pixel"
 xkey device pair --timeout 60s
 xkey device pair --device "John's Pixel" --force
 echo -n "$SO_PIN" | xkey device pair --so-pin-stdin
-xkey device pair --barrier-password-file pw.txt  # a barrier is initialized on this host
+xkey device pair --barrier-password-file pw.txt  # a software-strategy barrier is initialized on this host (pairing cannot use tpm2)
 ```
 
 Without `--device`, the scan (`transport.Scan`) stops at the first xKey

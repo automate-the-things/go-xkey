@@ -38,7 +38,9 @@ Its limits:
   unreachable.
 - When the OATH store is barrier-encrypted, give the barrier password with
   `--barrier-password-stdin`, `--barrier-password-file` or
-  `XKEY_BARRIER_PASSWORD`.
+  `XKEY_BARRIER_PASSWORD`. A `tpm2` barrier opens only through an enrolled
+  TPM auto-unseal policy (`xkey tpm policy auto-unseal`); the barrier password
+  does not open it.
 - Once `xkey barrier init` has run, `xkey backup create` (and `restore`)
   fails with `ErrBackupBarrierEncrypted` unless both `--trust-store` and
   `--password-store` are given: the trust and password stores have no

@@ -31,7 +31,7 @@ export XKEY_HOME=~/agents/agent-a/.xkey
 of its own:
 
 ```bash
-xkey barrier init --strategy tpm2
+xkey barrier init --strategy software
 ```
 
 ```bash
@@ -135,9 +135,28 @@ token PIN is the first stdin line, sealed to the TPM):
 xkey barrier init --strategy tpm2
 ```
 
+A `tpm2` barrier made this way opens for other commands (`fido2 start
+--storage barrier`, `oath`, `oidc`, `backup`) and for `barrier unseal --auto`
+only through an enrolled TPM auto-unseal policy; the barrier password does not
+open it for them, and BLE pairing and `device pair` cannot use a `tpm2`
+barrier at all. Enrol the policy between init and use:
+
+```bash
+xkey tpm policy create boot-policy --pcrs 0,7 --bank sha256
+```
+
+`auto-unseal` asks for the barrier password in the terminal, so it runs in a
+block of its own:
+
+```bash
+xkey tpm policy auto-unseal boot-policy
+```
+
+Without a TPM, or without a policy, init with `--strategy software` instead.
+
 ```bash
 xkey barrier status --json          # sealed? which strategy?
-xkey barrier unseal --auto          # TPM-policy auto-unseal, reads no secret
+xkey barrier unseal --auto          # TPM-policy auto-unseal, reads no secret; needs an enrolled policy
 xkey barrier unseal < "$BARRIER_PASSWORD_FILE"   # otherwise, password on stdin
 printf '%s' "$PIN" | xkey unlock --pin-stdin      # unlock a running daemon (app lock + barrier)
 xkey barrier seal                   # lock the barrier again
