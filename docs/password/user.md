@@ -1,6 +1,7 @@
 # Static Passwords — User Guide
 
 > **Status: NORMATIVE** · Feature: `password` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## Store a password
 
@@ -108,7 +109,7 @@ is stretched with Argon2id (64 MiB, random salt), so a stolen backup file
 resists offline guessing. **Restore** needs the same password and the same
 AES size you chose when backing up.
 
-Encrypted backups made before go-xkms#1202 are refused ("not a salted
+Encrypted backups in the older unsalted format are refused ("not a salted
 password backup"): they used an unsalted hash of the password. Restore is
 not possible from them in this release; make a fresh backup.
 

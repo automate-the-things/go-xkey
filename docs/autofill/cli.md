@@ -1,6 +1,7 @@
 # Browser Extension AutoFill — CLI
 
 > **Status: NORMATIVE** · Feature: `autofill` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 Every flag below is read from `cmd/xkey/cmd/extension.go`/`extension_serve.go`'s
 `init()` and matches `xkey extension <verb> --help` built from this
