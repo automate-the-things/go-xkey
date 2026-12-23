@@ -25,8 +25,8 @@ revoked, would keep full access until the certificate expires. When `tls_ca_file
 is set, the agent server (`pkg/agent/server.go`) therefore checks every
 connection against the enrollment store and the CA's revocation state; with a
 certificate and key but no `tls_ca_file` it serves TLS without asking for a
-client certificate, and without a certificate and key it listens in
-plaintext; in either case neither check runs. The GUI's removal path
+client certificate, so neither check runs; without a certificate and key it
+does not start (`ErrTLSCertificateRequired`). The GUI's removal path
 (`pkg/gui/services/agent_service.go`) revokes the certificate through
 `CAService.RevokeCertificate` as well as deleting the store record, so a
 removed agent fails both checks.
@@ -59,7 +59,11 @@ example), the connection is rejected — a rejection is never downgraded to
 The hook is `VerifyConnection` rather than `VerifyPeerCertificate` because
 Go runs `VerifyConnection` on every handshake, including a resumed session,
 whereas `VerifyPeerCertificate` is skipped on resumption. The server also
-requires TLS 1.3 and disables session tickets.
+requires TLS 1.3 and disables session tickets, so it issues no ticket and
+resumes no session; Go's TLS server accepts no early (0-RTT) data, and
+refuses a ClientHello that offers it. Every connection therefore makes a full
+TLS 1.3 handshake, and `VerifyConnection` runs on each one. The client (`Client.buildTLSConfig`) keeps no session cache, so
+it offers neither a session to resume nor early data.
 
 **Why not just check the CRL locally?** xkms's CA already exposes
 `IsRevoked(serialNumber)` as a direct call (`GET /api/v1/ca/revoked/{serial}`
@@ -157,8 +161,8 @@ reconnecting (`pkg/agent/server.go`):
 1. **Keyed on the authenticated agent ID.** `peerAgentID`
    derives the ID from the verified client certificate the same way
    enrollment does, so every connection from one agent shares one entry.
-   A peer without a verified certificate (plaintext development mode) is
-   tracked per connection under its address.
+   A peer without a verified certificate (a server started without
+   `tls_ca_file`) is tracked per connection under its address.
 2. **Released on disconnect.** A gRPC stats handler, `connTracker`,
    tags each connection; `recordActivity`
    binds the tag to the entry on the first RPC, and

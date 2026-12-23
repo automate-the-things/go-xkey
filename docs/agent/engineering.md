@@ -152,9 +152,11 @@ func (s *EnrollmentService) RemoveAgent(id string) error
 func (s *EnrollmentService) CleanExpiredCodes() (int, error)
 ```
 
-`Server.buildTLSConfig` returns no TLS configuration (plaintext) unless both
-`tls_cert_file` and `tls_key_file` are set. With them it requires TLS 1.3
-and sets `SessionTicketsDisabled`. When `tls_ca_file` is also configured
+`Server.buildTLSConfig` returns `ErrTLSCertificateRequired`
+(`Config.RequireTLSCertificate`) unless both `tls_cert_file` and
+`tls_key_file` are set, so `Server.Start` fails and nothing listens. With
+them it requires TLS 1.3 and sets `SessionTicketsDisabled`, so every
+connection makes a full handshake. When `tls_ca_file` is also configured
 (mTLS mode) it requires and verifies a client certificate against that CA
 and wires `Server.verifyConnection`, which calls `VerifyAgentCertificate`,
 into `tls.Config.VerifyConnection`. `VerifyConnection` runs on every
@@ -243,10 +245,14 @@ func (s *AgentService) ApproveEnrollmentWithCertificate(requestID string) (*Enro
 every default; the enrollment methods are `EnrollOneTimeCode`,
 `EnrollAdminApproval`, `EnrollEnterpriseCA` and `EnrollNoiseDirect`.
 
-The xkey configuration file reads only `agent.listen_address`
-(`config.AgentConfig`). `xkey agent start` builds its `agent.Config` from
-`DefaultConfig()`, that listen address and its own `--tls-*` flags; the
-`xkey agent` verbs add `EnrollAdminApproval` to the methods. The defaults
+The xkey configuration file reads `agent.listen_address`,
+`agent.tls_cert_file`, `agent.tls_key_file` and `agent.tls_ca_file`
+(`config.AgentConfig`), each also settable as `XKEY_AGENT_<KEY>`.
+`xkey agent start` builds its `agent.Config` from `DefaultConfig()`, the
+listen address (`agentListenAddress`) and the three TLS files
+(`agentTLSFiles`, `cmd/xkey/cmd/listen_config.go`): each `--listen` or
+`--tls-*` flag over its `agent.*` key. Without a certificate or key it
+refuses to start before it claims the run-state file. The `xkey agent` verbs add `EnrollAdminApproval` to the methods. The defaults
 are tabled in [user.md](user.md#server-configuration).
 
 ## Connection tracking
@@ -282,8 +288,21 @@ Neither limit is configurable.
   `VerifyConnection` in mTLS mode and disables session tickets;
   `Server.verifyConnection` against enrolled/revoked/unenrolled
   certificates and an empty chain.
-- `pkg/agent/server_resumption_test.go` — a revoked agent is refused on a
-  resumed session; a non-revoked agent still resumes.
+- `pkg/agent/server_resumption_test.go` — with session tickets turned on by
+  hand in the test, `verifyConnection` refuses a revoked agent on a resumed
+  session and lets a non-revoked agent resume.
+- `pkg/agent/tls_returning_client_test.go` —
+  `TestServer_ReturningClientMakesFullHandshake`: a client that keeps a
+  session cache and connects twice is given no session, and neither
+  connection resumes; `TestClient_OffersNoResumptionOrEarlyData`: the
+  product client offers neither `pre_shared_key` nor `early_data`, even to
+  a server that issues tickets.
+- `pkg/agent/tls_early_data_test.go` — `TestServer_EarlyDataRefused`: the
+  server refuses a ClientHello that offers early data and still answers an
+  enrolled agent afterwards.
+- `pkg/serverid/serveridtest/serveridtest_test.go` —
+  `TestNewTLSServer_RefusesTLS12`: the test TLS server helper refuses a
+  TLS 1.2 client and completes a TLS 1.3 handshake.
 - `pkg/agent/tls_test.go` — server and client `buildTLSConfig` with
   certificates, with a CA and with bad CA input; the server starting with
   TLS and with mTLS.

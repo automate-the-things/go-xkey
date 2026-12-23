@@ -89,20 +89,25 @@ the same on-disk enrollment store.
 
 ## Server configuration
 
-The xkey config file's `agent:` section has one key, `listen_address`:
+The xkey config file's `agent:` section has four keys:
 
 ```yaml
 agent:
   listen_address: ":9443"
+  tls_cert_file: /etc/xkey/server.pem
+  tls_key_file: /etc/xkey/server-key.pem
+  tls_ca_file: /etc/xkey/ca.pem
 ```
 
-Everything else comes from `xkey agent start` flags or built-in defaults:
+Each key can also be set in the environment as `XKEY_AGENT_<KEY>`
+(`XKEY_AGENT_TLS_CERT_FILE`, for example), and a `xkey agent start` flag
+overrides both. Everything else comes from flags or built-in defaults:
 
 | Setting | Default | Set by |
 |---|---|---|
 | Listen address | `:9443` | `--listen`, then `agent.listen_address` |
-| Server TLS certificate and key | none (plaintext) | `--tls-cert`, `--tls-key` |
-| CA for client verification (enables mTLS and the revocation/enrollment checks) | none | `--tls-ca` |
+| Server TLS certificate and key | none; required | `--tls-cert`, `--tls-key`, then `agent.tls_cert_file`, `agent.tls_key_file` |
+| CA for client verification (enables mTLS and the revocation/enrollment checks) | none | `--tls-ca`, then `agent.tls_ca_file` |
 | Certificate profile for issued agent certificates | `client` | `--cert-profile` |
 | Validity of issued agent certificates | the CA's default | `--cert-validity-days` |
 | Enrollment methods accepted by `agent start` | `one_time_code` | built in |
@@ -116,8 +121,19 @@ Everything else comes from `xkey agent start` flags or built-in defaults:
 The xkmsd certificate authority is reached through `--xkmsd-url` and the
 xkmsd settings described in the [CLI reference](cli.md).
 
-Client-side (`xkey device connect`) configuration is described in the
-device-enrollment documentation.
+Without a certificate and key the server does not start. Without a CA it
+serves TLS 1.3 but asks for no client certificate, so any client can connect
+and neither the enrollment nor the revocation check runs; `xkey agent start`
+and `xkey agent status` then show `TLS: enabled (client certificates not
+checked)`.
+
+The client, `xkey device connect`, reads its files only from `--tls-cert`,
+`--tls-key` and `--tls-ca`, which default to `agent-cert.pem`,
+`agent-key.pem` and `ca-cert.pem` in the agent certificate directory that
+`xkey device enroll` writes; it has no config key or environment variable.
+A missing certificate, key or CA file fails the connection with `agent:
+connection failed`, and the client connects only over TLS 1.3. The rest of
+its configuration is described in the device-enrollment documentation.
 
 ## See also
 
