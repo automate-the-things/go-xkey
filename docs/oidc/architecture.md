@@ -9,7 +9,7 @@ xkey's OIDC has a **local** backend — everything below: providers, browser
 logins, refresh loops and tokens on this host — and, when an xkmsd is
 configured (`--xkmsd-url`, `XKMSD_URL` or the config), a **server** backend:
 the same `xkey oidc` commands then act on the server's OIDC credentials,
-which xkmsd holds and refreshes ([docs/oidc-credentials](https://github.com/automate-the-things/go-xkms/tree/main/docs/oidc-credentials/)).
+which xkmsd holds and refreshes ([go-xkms/docs/oidc-credentials](https://github.com/automate-the-things/go-xkms/tree/main/docs/oidc-credentials/)).
 `providers list` shows both; `--local` keeps a command on the local backend.
 Without an xkmsd the local backend is exactly what it always was. Both run
 on the one OIDC core, `go-xkms/pkg/oidc` from the pinned go-xkms module
@@ -32,10 +32,10 @@ The xkey GUI's OIDC service (`pkg/gui/services/oidc_service.go`) is a
 separate consumer of the same `go-xkms/pkg/oidc.TokenStore` interface with its own
 storage wiring (`SetDataDir`/`SetBackend`); this document is about the CLI's
 `xkey oidc login`/`token`/`refresh`/`logout` commands only. See
-[engineering.md](engineering.md#gui-token-store-go-xkms1203) for the GUI's
+[engineering.md](engineering.md#gui-token-store) for the GUI's
 own barrier-first decision, which — unlike the CLI's plain-file fallback
 below — keeps tokens in memory only rather than on disk when no barrier is
-available (go-xkms#1203).
+available.
 
 The AWS login *mechanism* itself (not its storage) is shared rather than
 duplicated: `pkg/oidc/aws.Login` runs the DPoP-bound PKCE authorization
@@ -81,7 +81,7 @@ complementary properties:
    of `resolveSecretStoreBackend`.
 
 2. **In memory**: `OIDCStoredToken`'s `AccessToken`, `RefreshToken`, and
-   `IDToken` fields are `*secure.Buffer` (`sdk/go/secure`) — mlocked,
+   `IDToken` fields are `*secure.Buffer` (`go-xkms/sdk/go/secure`) — mlocked,
    guard-paged memory — rather than plain Go strings, reached only through
    accessor and setter methods. This mirrors `pkg/oath`'s `Credential`,
    which holds its shared TOTP/HOTP secret the same way. `Destroy()` wipes
@@ -132,20 +132,17 @@ temporarily.
 |---|---|
 | No `--token-store` override, barrier initialized | `<xkey data dir>` via the barrier-backed `xkms.StorageBackend`, key `oidc/tokens.json` |
 | No `--token-store` override, no barrier | `<xkey data dir>`, unencrypted go-qrdb file store, key `oidc/tokens.json` |
-| `--token-store <dir>` explicitly set | `<dir>` exactly, unencrypted go-qrdb file store — bypasses barrier auto-detection entirely, matching `xkey oath --store` |
+| `--token-store <dir>` explicitly set | `<dir>` exactly, unencrypted go-qrdb file store — bypasses barrier auto-detection entirely, matching `xkey oath <subcommand> --store` |
 
 `<xkey data dir>` is the shared `resolveDataDir("")` chain
 (`cmd/xkey/cmd/datadir.go`). The OIDC commands have no `--data-dir` flag and
 pass an empty flag value, so the chain is `XKEY_DATA_DIR`, then the
-`data_dir` config key, then `~/.xkey/data`. This is a deliberate change
-from the pre-#4 fixed `~/.xkey/tokens.json`: the token store now lives
-alongside every other barrier-aware CLI store instead of at its own special
-top-level path.
+`data_dir` config key, then `~/.xkey/data`. The token store lives beside every other
+barrier-aware CLI store.
 
 The AWS DPoP session store (`oidc_aws.go`, `oidc_aws_session_store.go`) is a
 **separate** store holding the AWS-specific DPoP signing key and refresh
-token; it was out of scope for go-xkms#4 and unaffected by that change, but
-go-xkms#1325 closes the gap by moving it behind the identical decision:
+token. It sits behind the identical decision:
 
 | Condition | Location |
 |---|---|
@@ -153,8 +150,8 @@ go-xkms#1325 closes the gap by moving it behind the identical decision:
 | No `--session-store` override, no barrier | `<xkey data dir>`, unencrypted go-qrdb file store, key `oidc/aws-session.json` |
 | `--session-store <dir>` explicitly set (directly on `xkey oidc aws`, or saved on an AWS provider via `xkey oidc providers add --session-store`) | `<dir>` exactly, unencrypted go-qrdb file store — bypasses barrier auto-detection entirely |
 
-`--session-store`'s flag default (`~/.xkey/aws-session`) is no longer
-where the session itself is written when left at that default; the flag's
+`--session-store`'s flag default (`~/.xkey/aws-session`) is not
+where the session is written when left at that default; the flag's
 value is still used, always, to derive the default log-file and PID-file
 directories for `--background`/`--auto-refresh` (`getAWSDefaultLogFile`,
 `getAWSPIDFile`) — those are not secrets, so they keep the historical
@@ -190,18 +187,15 @@ argument.
 ## Rejected alternatives
 
 - **A second, OIDC-specific encryption scheme** (e.g. an AES-GCM key fixed or
-  derived independently of the barrier). The GUI's own `go-xkms/pkg/oidc.FileTokenStore`
-  no-barrier fallback did exactly this through go-xkms#1203 — a key compiled
-  into the binary is not a secret, so it gave `tokens.json` no real
-  confidentiality — and was replaced by an in-memory-only store rather than
-  fixed by inventing a better independent key (see
-  [engineering.md](engineering.md#gui-token-store-go-xkms1203)); go-xkms#1325
-  later deleted `FileTokenStore` itself once nothing called it. The CLI's
+  derived independently of the barrier). A key compiled into the binary is
+  not a secret, so it gives no confidentiality; without a barrier the GUI
+  keeps tokens in memory only (see
+  [engineering.md](engineering.md#gui-token-store)). The CLI's
   other secret stores (`xkey oath`, `xkey fido2 --storage barrier`) never had
   this second scheme; reusing `resolveSecretStoreBackend` here keeps exactly
   one CLI mechanism that decides "is the barrier initialized," rather than a
   second, independently-drifting one.
-- **Migrating the pre-#4 plaintext file automatically.** Rejected per the
+- **Migrating an older plaintext token file automatically.** Rejected per the
   stack's no-backward-compatibility policy during the pre-release alpha: an
   automatic migration path is itself a legacy read path this stack does not
   carry.
