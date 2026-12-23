@@ -32,6 +32,10 @@ import (
 )
 
 // deviceListenCmd starts the BLE peripheral to accept phone-initiated connections.
+// newBLEPeripheral builds the listen command's peripheral from the request
+// handler that answers the phone. Tests replace it.
+var newBLEPeripheral = phone.NewBLEPeripheral
+
 var deviceListenCmd = &cobra.Command{
 	Use:   "listen",
 	Short: "Listen for phone-initiated connections",
@@ -248,7 +252,7 @@ func runDeviceListen(cmd *cobra.Command, args []string) (runErr error) {
 	}
 
 	// Create the BLE peripheral
-	peripheral, err := phone.NewBLEPeripheral(&phone.BLEPeripheralConfig{
+	peripheral, err := newBLEPeripheral(&phone.BLEPeripheralConfig{
 		LocalStaticKey:       localStaticKey,
 		OwnsStaticKey:        true,
 		ExpectedRemoteStatic: expectedRemoteStatic,

@@ -23,54 +23,12 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 )
-
-// attestNonce is the 32-byte nonce the attestation tests send.
-func attestNonce() []byte {
-	nonce := make([]byte, 32)
-	for i := range nonce {
-		nonce[i] = byte(0x40 + i)
-	}
-	return nonce
-}
-
-// checkAttestAnswer checks the wire JSON of a remote.attestDevice answer:
-// a tpm2 quote with no bootStateVerified field when wantCode is 0, otherwise
-// an error with that code, no result, and no mention of devicePath.
-func checkAttestAnswer(t *testing.T, raw []byte, nonce []byte, wantCode int, devicePath string) {
-	t.Helper()
-	var wire map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(raw, &wire))
-	resp := decodeListenResponse(t, raw)
-
-	if wantCode != 0 {
-		require.NotNil(t, resp.Error)
-		assert.Equal(t, wantCode, resp.Error.Code)
-		assert.NotContains(t, wire, "result", "an error answer has no result")
-		if devicePath != "" {
-			assert.NotContains(t, string(raw), devicePath, "the device path stays in the log")
-		}
-		return
-	}
-
-	require.Nil(t, resp.Error)
-	result, err := pairingproto.DecodeResult[pairingproto.RemoteAttestDeviceResult](resp)
-	require.NoError(t, err)
-	assert.Equal(t, "tpm2", result.Format)
-	assert.Equal(t, nonce, result.Nonce)
-	assert.Equal(t, []byte("quoted"), result.QuoteData)
-	assert.Equal(t, []byte("signature"), result.QuoteSignature)
-
-	var fields map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(wire["result"], &fields))
-	assert.NotContains(t, fields, "bootStateVerified", "xkey cannot verify a boot state")
-}
 
 // TestNewPhoneBridge_AttestDeviceAnswers sends remote.attestDevice to the
 // bridge "xkey fido2" builds for a phone and checks the answer with a TPM,

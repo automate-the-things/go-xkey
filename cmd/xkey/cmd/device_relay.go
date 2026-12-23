@@ -89,6 +89,10 @@ func init() {
 // opt-in check (SPEC row phone-tcp-opt-in) never reaches it.
 var startTCPPairingServer = (*phone.TCPPairingServer).Start
 
+// newTCPPairingServer builds the relay's server from the request handler
+// that answers the phone. Tests replace it.
+var newTCPPairingServer = phone.NewTCPPairingServer
+
 // runDeviceRelay executes the device relay command.
 func runDeviceRelay(cmd *cobra.Command, args []string) (runErr error) {
 	out := cmd.OutOrStdout()
@@ -240,7 +244,7 @@ func runDeviceRelay(cmd *cobra.Command, args []string) (runErr error) {
 
 	// Create the TCP pairing server, pinned to the paired device's key and
 	// gated on live attestation exactly like the BLE peripheral is.
-	server, err := phone.NewTCPPairingServer(&phone.TCPPairingConfig{
+	server, err := newTCPPairingServer(&phone.TCPPairingConfig{
 		ListenAddr:     listenAddr,
 		LocalStaticKey: localStaticKey,
 		OwnsStaticKey:  true,

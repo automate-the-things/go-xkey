@@ -149,7 +149,6 @@ func connectXKMSdBridge(backend *phone.PhoneKeyBackend, cmd *cobra.Command, devi
 	}, nil
 }
 
-
 // resolvePhoneBridgeEnroller resolves the TPM the "xkey fido2" bridge answers
 // remote.* enrollment and attestation from. Tests replace it.
 var resolvePhoneBridgeEnroller = resolveListenEnroller
