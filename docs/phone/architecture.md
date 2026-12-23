@@ -147,7 +147,11 @@ this package owns only the first:
 The attestation protocol itself (`local.attestKey`, `remote.attestDevice`,
 the certificate-chain verification) is `pkg/pairing`'s
 `protocol_attestation.go`/`bridge_attestation.go`, documented in phone-hsm's
-engineering.md.
+engineering.md. This host answers `remote.attestDevice` with a TPM2 quote or
+with an error: -32010 when it has no TPM evidence, and -32009 when it has a
+TPM that is present but unreachable or a quote that failed. The error
+messages are fixed text; the cause is logged on this host (see phone-hsm's
+[engineering.md](../phone-hsm/engineering.md#this-hosts-device-attestation-remoteattestdevice)).
 
 Both checks above are the laptop-as-INITIATOR direction. `BLEPeripheral` and
 `TCPPairingServer` (this package) are the opposite direction -- the phone
