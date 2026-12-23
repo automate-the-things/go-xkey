@@ -1,6 +1,6 @@
 # PIV Certificate Management — Architecture
 
-> **Status: NORMATIVE** · Feature: `piv` · Module: `go-xkey` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `piv` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## Scope: the xkey CLI/GUI surface, not the PIV storage implementation
 
@@ -81,8 +81,8 @@ distinction `piv generate --output-format ca-signed` makes on the CLI.
 - **It does not maintain its own certificate store.** `createPIVStorage`
   only selects and configures one of the SDK's existing storage
   implementations; there is no xkey-specific persistence format.
-- **Phone-held PIV slots are a different feature's verbs.** `device
-  phone-list`/`phone-generate`/`phone-push-cert`/`phone-pull-cert`/`piv-sync`
-  operate on a paired phone's PIV material over the pairing protocol; they
+- **Phone-held PIV slots are a different feature's verbs.** `piv
+  phone-list`/`phone-generate`/`phone-push-cert`/`phone-pull-cert`
+  (`device_piv_sync.go`, registered on `PIVCmd`) operate on a paired phone's PIV material over the pairing protocol; they
   are documented in [phone-hsm/cli.md](../phone-hsm/cli.md#piv-on-the-phone),
   not here.
