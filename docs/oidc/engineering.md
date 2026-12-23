@@ -1,6 +1,6 @@
 # OIDC — Engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-10-13
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 This document covers the CLI's token-store surface
@@ -25,13 +25,13 @@ type OIDCStoredToken struct {
 	// unexported: accessToken, refreshToken, idToken *secure.Buffer
 }
 
-func (t *OIDCStoredToken) SetAccessToken(s string) error
-func (t *OIDCStoredToken) AccessToken() string
-func (t *OIDCStoredToken) SetRefreshToken(s string) error
-func (t *OIDCStoredToken) RefreshToken() string
+func (t *OIDCStoredToken) SetAccessToken(b []byte) error
+func (t *OIDCStoredToken) AccessToken() []byte
+func (t *OIDCStoredToken) SetRefreshToken(b []byte) error
+func (t *OIDCStoredToken) RefreshToken() []byte
 func (t *OIDCStoredToken) HasRefreshToken() bool
-func (t *OIDCStoredToken) SetIDToken(s string) error
-func (t *OIDCStoredToken) IDToken() string
+func (t *OIDCStoredToken) SetIDToken(b []byte) error
+func (t *OIDCStoredToken) IDToken() []byte
 func (t *OIDCStoredToken) Destroy()
 ```
 
@@ -170,7 +170,7 @@ such as `credential_process`, which AWS tooling executes. So:
 - **The file is replaced atomically with mode `0600`.** `writeCredentialsFile`
   writes a temporary file in the same directory, `chmod`s it to `0600`,
   writes, `fsync`s, closes, renames it over the target and `fsync`s the
-  directory. A failure before the rename removes the temporary file and
+  directory (`fsutil.WriteFileAtomic`). A failure before the rename removes the temporary file and
   leaves the target untouched. A pre-existing file with a looser mode ends
   up `0600`. The directory is created `0700` when missing.
 - **Merge semantics:** the handler's profile section is replaced
@@ -185,9 +185,9 @@ such as `credential_process`, which AWS tooling executes. So:
 
 ## GUI token store (go-xkms#1203)
 
-`OIDCService.SetDataDir` (`pkg/gui/services/oidc_service.go:286`) and
-`OIDCService.SetBackend` (`:315`) are the GUI's two token-store paths,
-selected by `App.initializeDataDir` (`pkg/gui/app.go:734`) exactly the way
+`OIDCService.SetDataDir` (`pkg/gui/services/oidc_service.go`) and
+`OIDCService.SetBackend` are the GUI's two token-store paths,
+selected by `App.initializeDataDir` (`pkg/gui/app.go`) exactly the way
 every other GUI store picks between its barrier-backed and no-barrier forms.
 Both build the store with `newOIDCTokenStore(kv)`, which serves `kv` as the
 DAO factory for every database (`xkms.NewStoreDAOFactory`) and opens
@@ -259,11 +259,11 @@ the underlying cause.
 
 | Flag | Commands | Meaning |
 |---|---|---|
-| `--token-store <dir>` | `login`, `token`, `refresh`, `logout`, `status`, `stop`, `providers ...` | Default `~/.xkey/tokens`, used verbatim by the derived provider-config/PID/log-file paths regardless of the barrier decision; an explicit `--token-store` also selects an unencrypted go-qrdb file store in exactly that directory for the token content itself (bypasses barrier auto-detection) |
-| `--barrier-password-stdin` | `login`, `token`, `refresh`, `logout` | Read the barrier password from standard input |
-| `--barrier-password-file <path>` | `login`, `token`, `refresh`, `logout` | First line of the named file |
+| `--token-store <dir>` | `login`, `token`, `refresh`, `logout`, `status`, `stop`, `providers ...` | Default `~/.xkey/tokens`; its parent directory (`~/.xkey`) roots the derived `oidc-providers.json`, `pids/` and `logs/` paths regardless of the barrier decision; an explicit `--token-store` also selects an unencrypted go-qrdb file store in exactly that directory for the token content itself (bypasses barrier auto-detection) |
+| `--barrier-password-stdin` | `login`, `token`, `refresh`, `logout`, `aws` | Read the barrier password from standard input |
+| `--barrier-password-file <path>` | `login`, `token`, `refresh`, `logout`, `aws` | First line of the named file |
 | `XKEY_BARRIER_PASSWORD` | (environment) | Read when neither flag is set; the source the detached background worker relies on via environment inheritance |
-| `--data-dir <path>` / `XKEY_DATA_DIR` | (shared, `resolveDataDir`) | Overrides where the barrier-backed and no-barrier-fallback stores are rooted |
+| `XKEY_DATA_DIR` / `data_dir` config key | (shared, `resolveDataDir`) | Overrides where the barrier-backed and no-barrier-fallback stores are rooted (default `~/.xkey/data`); the OIDC commands have no `--data-dir` flag |
 
 There is no `--barrier-password` value flag: a value on the command line is
 visible to every other process on the host via `ps`.
@@ -308,14 +308,14 @@ The AWS credentials writer is covered in `pkg/oidc/handlers`:
 | `aws_credentials_validate_test.go` | Injection refusal (`\n`, `\r`, `[`, `=`, NUL in each field and the profile/region) with the existing file byte-for-byte unchanged and no temporary file left; no `~/.aws` created for a refused write; real-shaped STS credentials round-tripping with other profiles preserved, UTC expiration and mode `0600` over a pre-existing `0644` file; each rule's bounds; errors that report offsets, not values; deterministic formatting; rename-failure cleanup. Every file it writes is under `t.TempDir()`, and the `Handle` tests redirect `HOME` and `AWS_SHARED_CREDENTIALS_FILE` there and write through the default `~/.aws/credentials` path |
 | `aws_credentials_test.go` | Required-field errors, create/update/add-profile merge, region override, expiration toggle, parsing |
 
-Run just this feature's tests. `make -C xkey test-oidc` runs
+Run just this feature's tests. `make test-oidc` runs
 `pkg/oidc/...` (the `aws` and `handlers` packages) with the Makefile's
-`TEST_TAGS` (`xkey/Makefile:105`); the CLI's OIDC tests have no target of
+`TEST_TAGS` (`Makefile`); the CLI's OIDC tests have no target of
 their own, so run them with the same base tags:
 
 ```
-make -C xkey test-oidc
-cd xkey && GOWORK=off go test -tags 'production codec_json tpm_simulator' ./cmd/xkey/cmd/ -run OIDC
+make test-oidc
+GOWORK=off go test -tags 'production codec_json tpm_simulator' ./cmd/xkey/cmd/ -run OIDC
 ```
 
 `oidc_barrier_test.go`'s tests drive a real passphrase barrier
