@@ -22,6 +22,15 @@ import (
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
+// exportStoredCollection and exportStoredItem are the export steps
+// exportExistingCollections runs per folder and per entry. They are seams,
+// the same pattern as dialBus (service.go): every path PathMapper builds is
+// valid, so a test has no other way to make a single export fail.
+var (
+	exportStoredCollection = (*Daemon).exportCollection
+	exportStoredItem       = (*Daemon).exportItem
+)
+
 // collectionObject implements org.freedesktop.Secret.Collection and
 // org.freedesktop.DBus.Properties for a single collection, which corresponds
 // 1:1 to a go-xkms static-password folder (folder == "" is the default/login
@@ -38,20 +47,37 @@ type collectionObject struct {
 // returns its object path. Safe to call more than once for the same folder
 // (e.g. on every Start, and again from CreateCollection): godbus's Export
 // replaces the handler at (path, interface) rather than erroring on the
-// second registration.
+// second registration. The default collection is also served on
+// aliases/default, unless that alias points at another collection.
 func (d *Daemon) exportCollection(folder string) (dbus.ObjectPath, error) {
 	path := d.mapper.CollectionPathFromFolder(folder)
-	if d.conn == nil {
-		return path, nil
+	if err := d.exportCollectionAt(folder, path); err != nil {
+		return "", err
 	}
-	obj := &collectionObject{daemon: d, path: path, folder: folder}
-	if err := d.conn.Export(obj, path, CollectionInterface); err != nil {
-		return "", &WrappedError{Msg: "failed to export Collection", Err: err}
-	}
-	if err := d.conn.Export(obj, path, DBusPropertiesInterface); err != nil {
-		return "", &WrappedError{Msg: "failed to export Collection properties", Err: err}
+	if folder == d.config.DefaultCollectionFolder {
+		if err := d.exportDefaultAlias(); err != nil {
+			return "", err
+		}
 	}
 	return path, nil
+}
+
+// exportCollectionAt exports the collection object for folder at busPath,
+// which is the collection's own path or one of its alias paths. The object
+// itself always carries the collection's own path, so the item paths and
+// signals it hands out are the same whichever path it was called on.
+func (d *Daemon) exportCollectionAt(folder string, busPath dbus.ObjectPath) error {
+	if d.conn == nil {
+		return nil
+	}
+	obj := &collectionObject{daemon: d, path: d.mapper.CollectionPathFromFolder(folder), folder: folder}
+	if err := d.conn.Export(obj, busPath, CollectionInterface); err != nil {
+		return &WrappedError{Msg: "failed to export Collection", Err: err}
+	}
+	if err := d.conn.Export(obj, busPath, DBusPropertiesInterface); err != nil {
+		return &WrappedError{Msg: "failed to export Collection properties", Err: err}
+	}
+	return nil
 }
 
 // unexportCollection removes the collection object (and its item children)
@@ -79,26 +105,32 @@ func (d *Daemon) unexportCollection(path dbus.ObjectPath, itemPaths []dbus.Objec
 // staticpw.Store cannot enumerate anything (folders and passwords are
 // indistinguishable encrypted blobs to it), so there is nothing to export
 // yet beyond the always-present default collection Start already exports
-// unconditionally.
+// unconditionally. A folder or item that cannot be exported is logged and
+// skipped, so it never hides the others.
 func (d *Daemon) exportExistingCollections() error {
 	folders, err := d.store.ListFolders()
 	if err != nil {
 		return &WrappedError{Msg: "failed to list folders", Err: err}
 	}
 	for _, folder := range folders {
-		if _, err := d.exportCollection(folder); err != nil {
-			return err
+		if _, err := exportStoredCollection(d, folder); err != nil {
+			d.logger.Warn("failed to export collection, skipping it",
+				slog.String("folder", folder), slog.String("error", err.Error()))
 		}
 	}
+	d.restoreAliases(folders)
 
 	passwords, err := d.store.List()
 	if err != nil {
 		return &WrappedError{Msg: "failed to list passwords", Err: err}
 	}
-	for _, pw := range passwords {
+	for idx, pw := range passwords {
 		collectionPath := d.mapper.CollectionPathFromFolder(pw.FolderPath)
-		if _, err := d.exportItem(collectionPath, pw.ID); err != nil {
-			return err
+		if _, err := exportStoredItem(d, collectionPath, pw.ID); err != nil {
+			// The error text carries the item path, which reveals the
+			// entry's label, so only the position is logged.
+			d.logger.Warn("failed to export item, skipping it",
+				slog.String("folder", pw.FolderPath), slog.Int("item", idx))
 		}
 	}
 	return nil
@@ -145,6 +177,7 @@ func (c *collectionObject) Delete() (dbus.ObjectPath, *dbus.Error) {
 		}
 	}
 
+	d.dropAliasesOf(c.folder)
 	d.unexportCollection(c.path, itemPaths)
 
 	if emitErr := d.conn.Emit(ServicePath, ServiceInterface+".CollectionDeleted", c.path); emitErr != nil {
