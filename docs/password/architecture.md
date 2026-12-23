@@ -74,7 +74,11 @@ two different authorities, stated directly in the command's own `--help`
 text: **the store lives with whoever holds the barrier** — the running
 daemon first (queried over the local IPC socket,
 `ipc.Client.StatePasswordList`/`StatePasswordStore`), the on-disk store
-directory otherwise (`add`, `get`, `remove`, and the disk fallback of
+directory otherwise. Only the app answers that query, from its own store
+(the barrier store once a barrier exists, otherwise its `passwords`
+directory); `xkey fido2` and `xkey extension serve` reply that they do not
+serve live state (`ipc.ErrStateUnsupported`), and `--source auto` falls
+back to disk. The on-disk store is the CLI's own (`add`, `get`, `remove`, and the disk fallback of
 `list`/`status` all open a plain `DAOStore` over a file backend directly via
 `openPasswordStore`). **A remote `xkmsd` server owns the session verbs** —
 `unlock`, `lock`, `access-mode` — and is consulted for `status` only with
@@ -86,7 +90,7 @@ accepts `xkmsd`) via the same `stateSource` mechanism `xkey barrier status`
 uses — see [seal/architecture.md](../seal/architecture.md). Password
 *values* are never returned over the daemon IPC socket
 (`ErrPasswordValuesNotOverIPC`): `--show-passwords` requires `--source
-disk`, because the daemon socket's only authentication is filesystem
+disk` while a daemon that answers is running, because the daemon socket's only authentication is filesystem
 permission, reachable by every process running as the same user.
 
 `xkey password type` and `xkey touch` connect to the running `xkey fido2`
@@ -117,12 +121,19 @@ opens only with the user's own factor.
    from standard input or `XKEY_STATIC_PASSWORD`; or the GUI equivalent) builds a `StaticPassword` with `Title`/`Username`/`URL`/
    `MatchPatterns` populated.
 2. `StaticPassword.Validate()` checks required fields.
-3. `store.Add` persists it through the resolved backend (barrier-encrypted
-   when a barrier is unsealed).
+3. `store.Add` persists it. The CLI writes its own file store
+   (`~/.xkey/data/staticpw`, `openPasswordStore`); the GUI writes the
+   barrier store once a barrier exists, otherwise `<dir>/passwords`
+   (`pkg/gui/app.go`).
 4. Later, the browser extension's request reaches
    `AutoFillService.SearchCredentials` (`pkg/gui/services/autofill_service.go`), which
    matches page domains against `URL`/`MatchPatterns` via
    `xkms.AutoFillMatchesEntry` — see [autofill/architecture.md](../autofill/architecture.md).
+   The service searches the store of the process serving the extension: the
+   app's store, the barrier store under `xkey extension serve`, or the
+   CLI's `data/staticpw` only under `xkey extension serve --no-barrier`
+   (`initPlainStores`). An entry added with `xkey password add` therefore
+   reaches autofill only in that last case.
 
 ## Vault key factors and the browser bridge
 

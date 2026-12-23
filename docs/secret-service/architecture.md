@@ -119,6 +119,7 @@ toggle without change.
 - [`../seal/architecture.md`](../seal/architecture.md) — the barrier this
   feature locks and unlocks.
 - [`../password/architecture.md`](../password/architecture.md) — the password-manager
-  GUI/CLI surface over the same `pkg/staticpw` store.
+  surface over `pkg/staticpw`; this daemon shares the app's barrier store,
+  not the separate store that `xkey password add` writes.
 - [Secret Service API specification](https://specifications.freedesktop.org/secret-service/) —
   the upstream contract this package implements.
