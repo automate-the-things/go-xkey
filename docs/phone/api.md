@@ -1,6 +1,7 @@
 # Phone Backend — API
 
 > **Status: NORMATIVE** · Feature: `phone` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 `pkg/phone` has no network-facing API of its own — it is a Go library
 consumed by the `xkey fido2` daemon and by the GUI. The two surfaces below are
@@ -99,5 +100,5 @@ xkmsd server, proxying operations to a phone over the `local.*` methods via
 a `Sender` interface any `pairingproto.Transport`-backed sender can satisfy
 (`go-xkms/pkg/backend/phone/backend.go`). This is a `go-xkms` root capability
 consumed by xkmsd, not something `pkg/phone` calls into directly — see
-[`../../../docs/crypto-backends/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/engineering.md) and
+[`go-xkms/docs/crypto-backends/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/engineering.md) and
 phone-hsm's architecture.md for where it sits in the stack.
