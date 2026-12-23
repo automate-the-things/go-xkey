@@ -332,6 +332,20 @@ sdk_row=
 	[ -z "$sdk_row" ] || printf '%s\n' "$sdk_row"
 } | LC_ALL=C sort -u >"$WORK/out"
 
+# Every package the notices name must have a row: a bundled name and version
+# the lockfile does not hold would otherwise go missing.
+declare -A NPM_ROW=()
+while IFS=$'\t' read -r eco name ver _; do
+	[ "$eco" != npm ] || NPM_ROW["$name"$'\t'"$ver"]=1
+done <"$WORK/out"
+missing=()
+for key in "${!BUNDLED[@]}"; do
+	[ -n "${NPM_ROW[$key]:-}" ] || missing+=("${key/$'\t'/ }")
+done
+if [ "${#missing[@]}" -gt 0 ]; then
+	die "$FRONTEND_NOTICES names bundled packages $PACKAGE_LOCK does not hold: $(printf '%s\n' "${missing[@]}" | LC_ALL=C sort | paste -sd, -)"
+fi
+
 cat "$WORK/out"
 allowed=0 offlist=0 unknown=0
 while IFS=$'\t' read -r _ _ _ _ _ _ st; do

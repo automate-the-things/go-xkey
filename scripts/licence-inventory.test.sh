@@ -114,7 +114,8 @@ cat >"$WORK/package-lock.json" <<'EOF'
  "node_modules/nolicence": {"version": "4.0.0", "dev": true},
  "node_modules/bundleddev": {"version": "5.0.0", "license": "MIT", "dev": true},
  "node_modules/unbundled": {"version": "6.0.0", "license": "MIT"},
- "node_modules/otherversion": {"version": "7.0.0", "license": "MIT"}
+ "node_modules/otherversion": {"version": "7.0.0", "license": "MIT"},
+ "node_modules/shipped/node_modules/otherversion": {"version": "7.0.1", "license": "MIT"}
 }}
 EOF
 # The production build's notices (vite build.license): one `## name -
@@ -137,6 +138,11 @@ MIT License
 ### unbundled - 6.0.0
 EOF
 printf '# Licenses\n\n## Source file copyright headers\n' >"$WORK/notices-none.md"
+# Notices naming a version the lockfile does not hold.
+{
+	cat "$WORK/notices.md"
+	printf '\n## shipped - 1.0.9 (MIT)\n'
+} >"$WORK/notices-unlocked.md"
 # The vendored go-xkms SDK: a README naming the release, sources with a
 # licence header, and a test file without one.
 mkdir -p "$WORK/sdk"
@@ -216,7 +222,8 @@ eq "a module listed twice is one line" 1 "$(line go example.com/allowed | wc -l 
 eq "an npm package the production bundle holds ships in the GUI variants" "1.0.0${T}MIT${T}standard,fips${T}-${T}allowed" "$(line npm shipped)"
 eq "a dev npm package the bundle holds ships, and keeps its dev mark" "5.0.0${T}MIT${T}standard,fips${T}dev${T}allowed" "$(line npm bundleddev)"
 eq "a non-dev npm package the bundle does not hold is not shipped" "6.0.0${T}MIT${T}not-shipped${T}-${T}allowed" "$(line npm unbundled)"
-eq "a bundled name at another version does not ship this one" "7.0.0${T}MIT${T}not-shipped${T}-${T}allowed" "$(line npm otherversion)"
+eq "a bundled name at another version does not ship this one" "7.0.0${T}MIT${T}not-shipped${T}-${T}allowed" "$(line npm otherversion | head -n 1)"
+eq "the bundled version of that name ships" "7.0.1${T}MIT${T}standard,fips${T}-${T}allowed" "$(line npm otherversion | tail -n 1)"
 eq "the vendored go-xkms SDK has a row with its release, its header's licence and the GUI variants" \
 	"v1.2.3-alpha${T}AGPL-3.0-only OR LicenseRef-go-xkms-Commercial${T}standard,fips${T}-${T}off-list" "$(line vendored @go-xkms/sdk)"
 eq "dev npm package, off-list" "2.0.0${T}0BSD${T}not-shipped${T}dev${T}off-list" "$(line npm devtool)"
@@ -252,6 +259,8 @@ run FRONTEND_NOTICES="$WORK/no-such-notices.md"
 fails "without the production build's notices it fails"
 run FRONTEND_NOTICES="$WORK/notices-none.md"
 fails "notices that name no bundled package fail"
+run FRONTEND_NOTICES="$WORK/notices-unlocked.md"
+fails "a bundled package version with no lockfile row fails"
 run VENDORED_SDK="$WORK/sdk-mixed"
 fails "vendored SDK files with different licence headers fail"
 run VENDORED_SDK="$WORK/sdk-nover"
