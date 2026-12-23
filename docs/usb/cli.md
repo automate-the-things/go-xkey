@@ -1,9 +1,10 @@
 # USB — CLI
 
-> **Status: NORMATIVE** · Feature: `usb` · Module: `go-xkey` · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Feature: `usb` · Module: `go-xkey` · Last verified: 2026-12-23
 
 All USB commands live under `xkey usb` and are exempt from the LUKS unlock
-gate (`xkey/docs/luks/cli.md` "The unlock gate") — they must be reachable
+gate ([`docs/luks/cli.md`, "The unlock gate"](../luks/cli.md#the-unlock-gate-every-other-command);
+the group is in `luksExemptGroups`, `cmd/xkey/cmd/root.go`) — they must be reachable
 before (or regardless of) an encrypted home directory being unlocked.
 
 ## Portable disk images
@@ -19,7 +20,9 @@ sudo xkey usb create <device-or-image> [flags]
 | `--size` | string | `4G` | Total image size (e.g. `1G`, `4G`, `8G`). Ignored for block devices — the full device size is used |
 | `--binary` | stringArray | `[]` | Path to an xkey binary to include (repeatable). Defaults to the current binary |
 
-Prompts for a LUKS passphrase with confirmation. Requires root.
+Prompts for a LUKS passphrase with confirmation. When stdin is not a
+terminal it reads two lines from stdin instead (passphrase, then
+confirmation); an empty or mismatched passphrase is refused. Requires root.
 
 ```bash
 sudo xkey usb create /tmp/xkey.img --size 4G
@@ -31,11 +34,17 @@ sudo xkey usb create /dev/sdb                 # writes the whole device; --size 
 ### `xkey usb status` — show image or device status
 
 ```bash
-xkey usb status [device-or-image]
+xkey usb status <device-or-image>
 ```
 
-Displays partition sizes, LUKS mount status, and binaries detected on the
-FAT32 partition. Does not require root.
+The argument is required (the help's `Use` line shows it in brackets, but
+the command takes exactly one argument). Prints the type (image file or
+block device), the total size, the FAT32 and LUKS2 sizes (computed from the
+fixed 512 MB layout, not read from the partition table), the LUKS status
+(`Unlocked` when the `xkey-usb-data` mapper is open, else `Locked`), and
+the binaries found on the FAT32 partition. Binaries are only found for a
+block device whose first partition is already mounted; for an image file
+the line reads `(not detected)`. Does not require root.
 
 ### `xkey usb update` — refresh binaries and launcher
 
@@ -75,6 +84,9 @@ sudo xkey usb device start [flags]
 | `--transport` | string | `uhid` | USB transport: `uhid` (software HID emulation, any Linux) or `gadget` (real USB device, requires OTG hardware) |
 | `--udc` | string | (auto-detect) | UDC controller name for gadget mode |
 
+The three flags are bound to the config keys `usb.device.backend`,
+`usb.device.transport` and `usb.device.udc`.
+
 Runs in the foreground until `Ctrl+C` or `SIGTERM`. Requires root or access
 to `/dev/uhid`.
 
@@ -101,8 +113,10 @@ sudo xkey usb device start --transport gadget --udc dummy_udc.0
 xkey usb device status
 ```
 
-Checks UHID availability, device identification, and whether a CCID
-device process is currently running.
+Prints UHID availability (`/dev/uhid`), USB gadget availability
+(`/sys/kernel/config/usb_gadget`), the first UDC controller in
+`/sys/class/udc` if there is one, whether a CCID device process is
+running, and the device name, serial, vendor ID and product ID.
 
 ### `xkey usb device stop` — stop the running device
 
@@ -126,7 +140,8 @@ kill -TERM $(pgrep -f "xkey usb device start")
 - **"no unlocked xKey is listening"** — local app access is on, so the
   device wants the open xKey's keys. Open and unlock xKey, or run `xkey
   app-access disable` to use in-process keys.
-- **`--transport gadget` fails to bind** — needs real OTG hardware with a
+- **`--transport gadget` fails to bind** (`gadget: configfs not available`,
+  `gadget: UDC not found`) — needs ConfigFS and real OTG hardware with a
   UDC; `--udc` lets you pick one explicitly when auto-detection picks the
   wrong controller or more than one is present.
 - **`usb create`/`usb update` fail on a real device** — `ValidateBlockDevice`
