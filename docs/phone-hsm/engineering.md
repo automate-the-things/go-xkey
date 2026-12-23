@@ -1,6 +1,6 @@
 # Phone as HSM — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-10-23
+> **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## Exported surface — `pkg/pairing`
 
@@ -16,19 +16,23 @@ session (go-xkms#1548).
 
 ### Protocol and bridges
 
-One pair per concern: `protocol.go`/`bridge.go` (core),
-`protocol_attestation.go`/`bridge_attestation.go`,
-`protocol_piv.go`/`bridge_piv.go`, `protocol_oath.go`/`bridge_oath.go`,
-`protocol_backup.go`/`bridge_backup.go`,
-`protocol_sharing.go`/`bridge_sharing.go`, `protocol_sync.go`/`bridge_sync.go`,
-plus `protocol_device_enrollment.go`, `protocol_idevid.go`,
-`protocol_local.go`, `protocol_remote.go`.
+The wire types live in go-xkms `go-xkms/pkg/pairingproto`, one file per
+concern: `protocol.go` (core), `protocol_attestation.go`, `protocol_piv.go`,
+`protocol_oath.go`, `protocol_backup.go`, `protocol_sharing.go`,
+`protocol_sync.go`, `protocol_device_enrollment.go`, `protocol_idevid.go`,
+`protocol_local.go` and `protocol_remote.go`, with `fragmentation.go`,
+`handshake_common.go`, `transport.go`, `constants.go` and `errors.go` beside
+them.
 
-Supporting: `device.go`, `attestation.go`, `bridge_attestation.go`,
-`biometric_handler.go`, `device_enrollment_evidence.go`,
-`device_enrollment_policy.go`, `fragmentation.go`, `handshake_common.go`,
-`message_loop.go`, `sharing_policy.go`, `tcp_transport.go`, `tpm_enroller.go`,
-`transport.go`, `constants.go`, `errors.go`.
+This package serves them with one bridge per concern: `bridge.go` (core),
+`bridge_attestation.go`, `bridge_piv.go`, `bridge_oath.go`,
+`bridge_backup.go`, `bridge_sharing.go` and `bridge_sync.go`.
+
+Supporting files in `pkg/pairing`: `device.go`, `device_naming.go`,
+`attestation.go`, `application_policy.go`, `biometric_handler.go`,
+`device_enrollment_evidence.go`, `device_enrollment_policy.go`, `exchange.go`,
+`message_loop.go`, `noise_key_seal.go`, `sas.go`, `sharing_policy.go`,
+`tcp_optin.go`, `tcp_transport.go` and `tpm_enroller.go`.
 
 ### Bridge collaborators are optional, and say so honestly
 
@@ -43,7 +47,7 @@ enrollment:
 | `remote.oath*` | `OATHStore oath.Store` | `pkg/oath` (`Store.Add`/`Get`, `Generator`) |
 | `remote.pivListSlots`, `remote.pivGetCert` | `PIVStorage PIVStorageProvider` | `xkms.PIVCertificateStorage` for the named backend |
 | `remote.pivSign` | *(none — see below)* | `Client.Sign`, the same generic key-signing path `remote.sign` uses |
-| `remote.sync*` | `SyncService *sync.Service` | `pkg/sync` (`ApplyXDelta`/`ComputeLocalXDelta`) |
+| `remote.sync*` | `SyncService *sync.Service` | `pkg/sync` (`ComputeLocalTrustStoreDelta`/`ApplyTrustStoreDelta` and the OATH, password and CA counterparts) |
 
 `remote.pivSign` needs no PIV-specific collaborator: a PIV slot's private key
 is stored under `KeyID == slot` in the same key backend every other key
@@ -234,12 +238,14 @@ pairing keys are configured (`ErrNoiseNotConfigured`).
   nonce per message: concurrent senders would emit frames out of nonce order and
   the phone would reject them. **Do not remove that mutex to gain parallelism.**
 - **`Connect` fails closed with no pairing keys**, before any bus access.
-- **No streaming.** The transport implements only `Connect`/`Close`/`Healthy`/
-  `Request`; USB AOA is request/response.
-- **Every non-transport service method returns `ErrNotSupported`.** The USB
-  channel implements `PasswordService`, `SealStoreService` and `PolicyService`
-  method sets and supports none of them — the phone path carries the pairing
-  protocol, not the general API.
+- **No streaming.** Every operation is a unary `Request`; USB AOA is
+  request/response.
+- **Only the store methods travel.** The USB transport sends the `Password*`
+  and `SealStore*` methods to the phone as JSON-RPC requests; every other
+  server method it implements (TPM policy, trust roots, OIDC credentials,
+  attestation endorsements and reference values, signing key bindings, tenant
+  TPM) returns `ErrNotSupported`. No xkey command calls the store methods over
+  USB today.
 - **Private keys never cross the channel.** No protocol message can export one.
 - **Secret results are wiped once encoded.** `RemoteDecryptResult`,
   `RemoteDeriveKeyResult` and `RemoteActivateCredentialResult` implement
@@ -262,8 +268,9 @@ pairing keys are configured (`ErrNoiseNotConfigured`).
 
 `NoiseXXProtocolName` (go-xkms `go-xkms/pkg/trust/bootstrap/noise_session.go:28`) is a
 constant: `Noise_XX_25519_ChaChaPoly_SHA256`. ChaChaPoly is not FIPS-approved,
-there is **no AES-GCM alternative**, and no `fips` reference anywhere under
-`pkg/pairing/`. The suite
+there is **no AES-GCM alternative**: in FIPS mode go-xkms refuses to create
+the session (`bootstrap.ErrNoiseFIPSUnsupported`), and `pkg/pairing/fips_test.go`
+skips the Noise tests there. The suite
 is also fixed in the Android compatibility tests, and the separate `Noise_NK`
 bootstrap path delegates to `go-truststrap/pkg/noiseproto`.
 
@@ -305,8 +312,8 @@ defect and the shape of the fix is what the current design is for.
    for.
 
    The anchor is still read back out of the chain x509 built
-   (`verifiedTrustAnchor`), but only for display. "Configured" is broader than
-   "embedded": `Verifier.buildTrustPool` merges the local trust store's
+   (go-xkms `attestation.VerifiedTrustAnchor`), but only for display. "Configured" is broader than
+   "embedded": `Verifier.BuildTrustPool` merges the local trust store's
    `PurposeAndroidHardware` certificates with `truststore.LoadEmbeddedRoots`, so
    a chain can verify under a root an operator installed with `xkey trust` and
    never appear in the embedded set at all. `findMatchingTrustRoot` is called
@@ -418,7 +425,7 @@ defect and the shape of the fix is what the current design is for.
    but a step someone has to take.
 
    The stored fingerprint is the **anchor x509 actually verified under**, read
-   back out of the chain the verifier built (`verifiedTrustAnchor`), never
+   back out of the chain the verifier built (`attestation.VerifiedTrustAnchor`), never
    `chain[len-1]`. The distinction is not cosmetic: verification proves the
    leaf chains to some certificate in the pool and says nothing about what the
    peer appended after it, so a valid chain with a trailing certificate still
@@ -865,7 +872,7 @@ the device must be re-paired.
 
 **Rotation.** The fingerprint changes only when the device regenerates its DAK.
 `device attest-device` refuses fail-closed on a change
-(`validateAttestedKeyMatch` → `ErrDeviceIdentityChanged`) rather than silently
+(`DeviceBinding.ValidateAttestedKeyMatch` → `ErrDeviceIdentityChanged`) rather than silently
 rebinding: it *revalidates* an existing binding, and a peer holding the paired
 Noise key plus a valid attestation of its own device would otherwise turn the
 operator's revalidation into a rebind. Legitimate rotation is an explicit
@@ -1060,7 +1067,7 @@ maps to a typed error and `PhoneKeyBackend.VerifyUser` returns:
 in this order. Steps 2 to 7 are the library decision `userverify.Verify`
 (`go-xkms/pkg/attestation/userverify/userverify.go:120`, re-exported by
 `sdk/go/userverify`); step 1 is the exchange, `attestation.NewUserVerifier`
-(`pkg/attestation/verify_user.go:45`).
+(`pkg/attestation/verify_user.go:51`).
 
 1. The response echoes the request's `id` and `generation`, and carries no
    RPC error.
@@ -1127,8 +1134,8 @@ chain certificate is then checked against the revocation status list, as step
 
 Status: shipped on the desktop. The wire definition (`go-xkms/pkg/pairingproto/verify_user.go:106`),
 the verifier (`go-xkms/pkg/attestation/userverify/userverify.go:120`, through
-`sdk/go/userverify`), its exchange (`pkg/attestation/verify_user.go:45`), the phone backend
-(`pkg/phone/phone.go:789`) and the authenticator path
+`sdk/go/userverify`), its exchange (`pkg/attestation/verify_user.go:51`), the phone backend
+(`pkg/phone/phone.go:793`) and the authenticator path
 (`go-xkms/pkg/fido2/authenticator/cmd_clientpin.go:877`) are in place, tested end
 to end against the `attesttest` phone (`device_session_verify_user_test.go`);
 the authenticator no longer refuses UV tokens when its key backend is a
