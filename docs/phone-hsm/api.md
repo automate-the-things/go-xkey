@@ -48,12 +48,12 @@ cannot carry whole.
 `go-xkms/pkg/api/transport/usb/transport.go` carries the password store
 (`PasswordAdd`, `PasswordGet`, `PasswordList`, `PasswordUpdate`,
 `PasswordDelete`, `PasswordGenerate`, `PasswordStoreStatus`,
-`PasswordStoreUnlock`, `PasswordStoreLock`, `PasswordStoreSetAccessMode`) and
+`PasswordStoreUnlock` and `PasswordStoreLock`) and
 the seal store (`SealStorePut`, `SealStoreGet`, `SealStoreList`,
 `SealStoreDelete`, `SealStoreReseal`, `SealStoreStatus`) to the phone as
 JSON-RPC requests over the Noise session.
 
-Every other server method it implements (the TPM policy, trust root, OIDC
+Every other server method it implements (`PasswordStoreSetAccessMode`, and the TPM policy, trust root, OIDC
 credential, attestation endorsement and reference value, signing key binding
 and tenant TPM methods) returns `ErrNotSupported`, *"operation not supported by
 this protocol"*. That is a design statement rather than a gap, which is why it
