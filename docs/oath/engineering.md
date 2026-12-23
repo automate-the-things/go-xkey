@@ -1,6 +1,7 @@
 # OATH TOTP/HOTP — Engineering
 
 > **Status: NORMATIVE** · Feature: `oath` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 See [architecture.md](architecture.md) for the component map before reading
 this document.
@@ -125,7 +126,7 @@ func ScanScreenForPairing() (string, error)
 - **The shared secret is never a plain Go string in `Credential`.** It lives
   in an unexported `*secure.Buffer` (mlocked, guard-paged memory);
   `SetSecret`/`Secret` are the only crossing points, and JSON
-  marshaling round-trips through the same protection (go-xkms#210).
+  marshaling round-trips through the same protection.
 - **`crypto/hmac`'s internal ipad/opad copy during HMAC computation is the
   one accepted residue outside protected memory** — `crypto/hmac` exposes no
   way to wipe it, and hand-rolling HMAC to avoid that would forfeit FIPS
@@ -136,7 +137,7 @@ func ScanScreenForPairing() (string, error)
   (14 bytes) are refused with a typed error, not a stdlib panic.**
   `fipsMode` (`pkg/oath/fips.go:23`) is `crypto/fips140.Enforced`, the
   flag `crypto/hmac` itself checks, so the package refuses exactly what the
-  stdlib refuses (owner ruling 116). Under `fips140=on` the stdlib still
+  stdlib refuses. Under `fips140=on` the stdlib still
   computes both, so they are accepted there. See `ErrAlgorithmNotFIPSApproved` and
   `ErrSecretTooShortForFIPS` below. SHA-1 stays the non-FIPS default: RFC
   6238 and every mainstream authenticator (Google Authenticator, Authy,
@@ -196,7 +197,7 @@ func ScanScreenForPairing() (string, error)
 
 | Setting | Resolution | Notes |
 |---|---|---|
-| Store location | `--store` flag (unset default resolves to `~/.xkey/data/oath.json` via `resolveDataDir`, `datadir.go`, go-xkms#929) → barrier-or-file decision via `resolveSecretStoreBackend` when `--store` is left at default | See architecture.md's "At-rest encryption" |
+| Store location | `--store` flag (unset default resolves to `~/.xkey/data/oath.json` via `resolveDataDir`, `datadir.go`) → barrier-or-file decision via `resolveSecretStoreBackend` when `--store` is left at default | See architecture.md's "At-rest encryption" |
 | OATH backends | `backends.local` entries whose category offers `oath` (`software`, `pkcs11`), plus `software` | `backendregistry.ConfiguredFor` |
 | Default OATH backend | `xkey oath add --backend` → `backends.defaults.oath` → `software` | An unknown `--backend` is refused with `*oath.BackendError` |
 | Barrier password | `--barrier-password-stdin` → `--barrier-password-file` (first line) → `XKEY_BARRIER_PASSWORD` → interactive prompt on a terminal (`resolveBarrierPassword`) | Only consulted when the default store resolves to the barrier |
@@ -206,7 +207,7 @@ func ScanScreenForPairing() (string, error)
 | File | Tags | Covers |
 |---|---|---|
 | `pkg/oath/credential_test.go`, `errors_test.go` | (none) | `Credential` construction, validation, URI round-trip, secret protection |
-| `pkg/oath/secret_protected_test.go`, `secret_first_assignment_test.go`, `secret_helper_test.go`, `secret_bytes_wire_test.go` | (none) | mlocked-buffer invariants (go-xkms#210) |
+| `pkg/oath/secret_protected_test.go`, `secret_first_assignment_test.go`, `secret_helper_test.go`, `secret_bytes_wire_test.go` | (none) | mlocked-buffer invariants |
 | `pkg/oath/generator_test.go` | (none) | RFC 4226/6238 vectors, skew validation |
 | `pkg/oath/fips_gate_test.go` | (none) | FIPS-mode algorithm/secret-length refusal |
 | `pkg/oath/store_test.go` | (none) | `FileStore`/`MemoryStore` CRUD |

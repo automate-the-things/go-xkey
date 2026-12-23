@@ -1,6 +1,7 @@
 # OIDC — API
 
 > **Status: NORMATIVE** · Feature: `oidc` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 xkey serves no OIDC transport of its own: it is a relying party of the
 providers it logs in to. Its API is the GUI's Wails binding `OIDCService`

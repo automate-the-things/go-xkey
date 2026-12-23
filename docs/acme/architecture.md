@@ -1,6 +1,7 @@
 # ACME Client Namespace — Architecture
 
 > **Status: NORMATIVE** · Last verified: 2026-12-23 · Built: `account`, `endorse`, `enroll`, `renew`, `revoke` in the CLI and in the GUI service and view
+> Conflicts with this document are defects. Fix them here first.
 > Scope: the `xkey acme` namespace; the ACME client itself is [acme-issuance](https://github.com/automate-the-things/go-xkms/tree/main/docs/acme-issuance/).
 > Verbs and flags: [cli.md](cli.md). Code, tests and status: [engineering.md](engineering.md).
 
@@ -17,7 +18,7 @@ no client logic of its own.
 xkey acme (CLI and GUI) -> go-xkms/sdk/go -> go-xkms/pkg/acme/client
 ```
 
-xkey reaches the client only through `sdk/go`, as every xkey feature does.
+xkey reaches the client only through `go-xkms/sdk/go`, as every xkey feature does.
 The dedicated `go-xkms/cmd/acme-client` binary is the other front end over the same
 library, for installers, the initrd and hosts without xkey.
 
