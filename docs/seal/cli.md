@@ -122,8 +122,8 @@ mark on the server's policy instead, for the server's barrier.
 
 ## Other `xkey tpm` flags
 
-No feature page owns the `xkey tpm` group, so the flags no other page
-documents are listed here (generated help:
+[tpm.md](tpm.md) explains the group; the flags no other page documents are
+listed here (generated help:
 [skills/xkey-agent/reference/cli.md](../../skills/xkey-agent/reference/cli.md)).
 
 Persistent flags on the whole `tpm` group:

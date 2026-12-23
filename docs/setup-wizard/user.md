@@ -89,6 +89,8 @@ The command line cannot show you the SO PIN either: `xkey password list` and
 `xkey password get` read the password store, and the wizard never puts the
 SO PIN there.
 
+Verbs, flags and input: [cli.md](cli.md).
+
 ## Too many wrong User PINs
 
 Unlocking xKey, in its window or with `xkey unlock` against a running

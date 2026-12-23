@@ -2,7 +2,7 @@
 
 > **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
-> Design: [architecture.md](architecture.md). Code and tests: [engineering.md](engineering.md).
+> Design: [architecture.md](architecture.md). Guide: [user.md](user.md). Code and tests: [engineering.md](engineering.md).
 
 ## Verbs
 

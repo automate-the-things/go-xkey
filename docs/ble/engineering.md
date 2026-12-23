@@ -181,6 +181,8 @@ A pairing key sealed under a barrier is unsealed only from
 `cmd/xkey/cmd/device_session_shared.go`); `--preserve-env` keeps it through
 `sudo`. With no barrier initialized at pairing time, plain `sudo` is enough.
 
+The full procedure, with expected results and refusals, is [../testing/phone-handset.md](../testing/phone-handset.md).
+
 Debugging on Linux:
 
 ```bash

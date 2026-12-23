@@ -154,7 +154,7 @@ and are missing from such a build.
 |---|---|---|
 | `xkey auth` | `register`, `login`, `logout`, `refresh`, `status`, `token` | [headless-webauthn/cli.md](headless-webauthn/cli.md) |
 | `xkey oidc` | `login`, `token`, `refresh`, `logout`, `status`, `stop`, `providers` (`list`, `add`, `remove`), `import`, `aws` | [oidc/cli.md](oidc/cli.md) |
-| `xkey pin` | `set-so`, `set-user`, `change-so`, `change-user`, `verify`, `status`, `reset-lockout` | [setup-wizard/user.md](setup-wizard/user.md) |
+| `xkey pin` | `set-so`, `set-user`, `change-so`, `change-user`, `verify`, `status`, `reset-lockout` | [setup-wizard/cli.md](setup-wizard/cli.md), [setup-wizard/user.md](setup-wizard/user.md) |
 | `xkey unlock`, `xkey touch` | unlock a running instance; approve a presence request or type a password | [agent-automation/cli.md](agent-automation/cli.md) |
 | `xkey fido2` | the daemon itself; `start` (an alias with the same flags), `status`, `init-token`, `change-so-pin`, `provision-attestation`, `policy`, `profile` | [virtual-authenticator/cli.md](virtual-authenticator/cli.md), [fido2/cli.md](fido2/cli.md) |
 | `xkey uhid` | `setup` (Linux, root, hidden from `--help`; see [Quick start](#quick-start)) | [virtual-authenticator/cli.md](virtual-authenticator/cli.md) |
@@ -164,9 +164,9 @@ and are missing from such a build.
 | `xkey ca` | `info`, `issue`, `sign-csr`, `revoke`, `crl`, `check-revocation`, `bundle` | [platform-trust/cli.md](platform-trust/cli.md#xkey-ca) |
 | `xkey cert` | `request`, `show`, `export` | [piv/cli.md](piv/cli.md), [`cert show`](piv/cli.md#xkey-cert-show) |
 | `xkey trust` | `list`, `add`, `remove`, `show`, `bootstrap`, `classify`, `install`, `uninstall`, `fetch`, `import-platform` | [platform-trust/cli.md](platform-trust/cli.md) |
-| `xkey acme` | `account` (`register`, `update`, `deactivate`), `revoke`, `renew`, `enroll`, `endorse` | [acme/](acme/) |
+| `xkey acme` | `account` (`register`, `update`, `deactivate`), `revoke`, `renew`, `enroll`, `endorse` | [acme/user.md](acme/user.md), [acme/cli.md](acme/cli.md) |
 | `xkey key` | `ota-image` (`create`, `rotate`, `export`, `sign`), on xkmsd | [seal/cli.md](seal/cli.md#xkey-key-ota-image) |
-| `xkey tpm` | `status`, `info`, `pcrs`, `quote`, `ek`, `iak`, `idevid`, `lak`, `srk`, `provision`, `install`, `clear`, `policy`, `authority` | [seal/](seal/), [seal/cli.md](seal/cli.md#other-xkey-tpm-flags) |
+| `xkey tpm` | `status`, `info`, `pcrs`, `quote`, `ek`, `iak`, `idevid`, `lak`, `srk`, `provision`, `install`, `clear`, `policy`, `authority` | [seal/tpm.md](seal/tpm.md), [seal/cli.md](seal/cli.md#other-xkey-tpm-flags) |
 | `xkey piv` | `list`, `show`, `store`, `import`, `export`, `delete`, `generate`, `csr`, `status`, `phone-generate`, `phone-list`, `phone-push-cert`, `phone-pull-cert` | [piv/](piv/) |
 | `xkey usb` | `create`, `status`, `update`, `device` (`start`, `stop`, `status`) | [usb/](usb/) |
 | `xkey device` (alias `phone`) | `list`, `status`, `pair`, `unpair`, `scan`, `enroll`, `enroll-phone`, `connect`, `listen`, `relay`, `attest`, `attest-device`, `device-info`, `share`, `share-policy`, `import`, `sync`, `sync-status`, `sync-push`, `sync-pull` | [device/cli.md](device/cli.md) |
@@ -261,7 +261,7 @@ beside the bare `csr`, which emits TCG-CSR-IDEVID; `lak` takes `show`,
 |---|---|
 | [architecture/](architecture/) | How the app is put together: backend selection, stores, setup and unlock |
 | [configuration/](configuration/) | The CLI's and the desktop app's config files, enterprise mode and enterprise setup, the xkmsd connection, [backup and restore](configuration/backup.md) |
-| [testing/](testing/) | The coverage gate ([coverage.md](testing/coverage.md)) and the suites that need a phone ([phone-e2e.md](testing/phone-e2e.md)) or a live xkmsd ([xkmsd-suites.md](testing/xkmsd-suites.md)) |
+| [testing/](testing/) | The coverage gate ([coverage.md](testing/coverage.md)) and the suites that need a phone ([phone-e2e.md](testing/phone-e2e.md), by hand: [phone-handset.md](testing/phone-handset.md)) or a live xkmsd ([xkmsd-suites.md](testing/xkmsd-suites.md)) |
 | [roadmap/](roadmap/) | Designs for the future SPEC features |
 | [reference/](reference/) | The standards the code implements |
 | [release.md](release.md) | The `-alpha` release on every green push to `main`, the release App, the binaries |
