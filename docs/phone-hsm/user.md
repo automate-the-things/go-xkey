@@ -13,10 +13,40 @@ You need the xkey-android app on the phone.
 
 ## Pairing
 
+### Before you pair: allow-list the phone app
+
+Pairing is refused until a phone app is allow-listed. Before pairing, create
+`~/.xkey/devices.yaml` (or `$XKEY_HOME/devices.yaml`); under `sudo`, xkey
+uses the invoking user's file, not root's:
+
+```yaml
+attestation_policy:
+  allowed_applications:
+    - package_name: com.automatethethings.xkey
+      signing_digests:
+        - <hex SHA-256 of the app's signing certificate>
+```
+
+A genuine handset proves its key is held in secure hardware, but not which app
+asked for it; xkey only accepts the xkey-android build you list, by package
+name and signing certificate digest. The digest is compared as hex, ignoring
+case. For an APK you hold, `apksigner verify --print-certs <app>.apk` prints
+it as the signer's certificate SHA-256 digest.
+
+Until at least one application is listed, every pairing and every
+re-attestation is refused with *no application is allow-listed for device
+attestation*. `allow_unpinned_signatures: true` accepts a listed package with
+no digests — for development builds only, since anyone can build an app
+claiming that package name. The package name alone is not proof of anything;
+list a signing digest as soon as you have one from your release keystore, or
+pairing stays refused on purpose.
+
+### Pair
+
 ```
 xkey device scan
 xkey device pair
-xkey device list -o json
+xkey device list
 ```
 
 Or a specific device:
@@ -38,26 +68,8 @@ set `allow_unattestable_devices: true` under `attestation_policy` in
 then completes with no security level, boot state or device fingerprint on
 record, and the GUI says so. An enterprise policy can lock that choice closed.
 
-**Say which phone app you trust before pairing.** A genuine handset proves
-its key is held in secure hardware, but not which app asked for it; xkey only
-accepts the xkey-android build you list, by package name and signing
-certificate digest, in `devices.yaml`:
-
-```yaml
-attestation_policy:
-  allowed_applications:
-    - package_name: com.automatethethings.xkey
-      signing_digests:
-        - <hex SHA-256 of the app's signing certificate>
-```
-
-Until at least one application is listed, every pairing and every
-re-attestation is refused with *no application is allow-listed for device
-attestation*. `allow_unpinned_signatures: true` accepts a listed package with
-no digests — for development builds only, since anyone can build an app
-claiming that package name. The package name alone is not proof of anything;
-list a signing digest as soon as you have one from your release keystore, or
-pairing stays refused on purpose.
+Which phone app you trust is set before pairing: see
+[Before you pair](#before-you-pair-allow-list-the-phone-app).
 
 An enterprise deployment can lock this list too, the same way it can lock
 `allow_unattestable_devices`: while the `policy:` section's

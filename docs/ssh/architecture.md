@@ -1,6 +1,7 @@
 # SSH — Architecture
 
 > **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## Scope
 
@@ -8,14 +9,14 @@ This folder covers xkey's SSH **product layer**: the `xkey ssh …` CLI
 verbs, the GUI's SSH services, and the two small packages
 (`pkg/sshstore`, `pkg/sshlocal`) that make the CLI and GUI share
 one store and one view of the operator's local SSH tooling. It does not
-cover `pkg/ssh/*` (key lifecycle, host-key pinning, sessions, the console
-wire protocol) or `sdk/go/client/ssh` (the transport-agnostic client) —
+cover `go-xkms/pkg/ssh/*` (key lifecycle, host-key pinning, sessions, the console
+wire protocol) or `go-xkms/sdk/go/client/ssh` (the transport-agnostic client) —
 both are root-owned and documented at
-[`../../../docs/ssh-keys/`](https://github.com/automate-the-things/go-xkms/tree/main/docs/ssh-keys/) and
-[`../../../docs/ssh-sessions/`](https://github.com/automate-the-things/go-xkms/tree/main/docs/ssh-sessions/). Agent-only
+[`go-xkms/docs/ssh-keys/`](https://github.com/automate-the-things/go-xkms/tree/main/docs/ssh-keys/) and
+[`go-xkms/docs/ssh-sessions/`](https://github.com/automate-the-things/go-xkms/tree/main/docs/ssh-sessions/). Agent-only
 signing sessions (no connection target — `git commit -S`,
 `ssh-keygen -Y sign`) are a separate, already-converted feature: see
-[`../../../docs/ssh-agent-sessions/`](https://github.com/automate-the-things/go-xkms/tree/main/docs/ssh-agent-sessions/),
+[`go-xkms/docs/ssh-agent-sessions/`](https://github.com/automate-the-things/go-xkms/tree/main/docs/ssh-agent-sessions/),
 which is NORMATIVE for that capability.
 
 ## The problem
@@ -31,8 +32,8 @@ other; a host-key pin accepted in one has to be honored by the other.
 
 `pkg/sshstore.ResolveBackend(dataDir, engineKind, barrierBackend)` is
 the single construction point for the SSH key/profile/host-key-pin
-`xkmssdk.StorageBackend` both front ends build their `sdk/go/client/ssh`
-store types on top of. The `sdk/go/client/ssh` stores persist through go-qrdb
+`xkmssdk.StorageBackend` both front ends build their `go-xkms/sdk/go/client/ssh`
+store types on top of. The `go-xkms/sdk/go/client/ssh` stores persist through go-qrdb
 DAOs, so each front end wraps the resolved backend in
 `xkmssdk.NewKVStoreAdapter` and `xkmssdk.NewStoreDAOFactory` and hands that
 one DAO factory to `NewProfileStore`, `NewHostKeyStore`,
@@ -129,7 +130,7 @@ implemented once, in `pkg/sshlocal`, and called directly by both the
 CLI (`ssh_local.go`) and the GUI (`SSHLocalService`). The package itself
 does no SSH protocol or config parsing — it calls the SDK's
 `LoadLocalSSHConfig` / `DiscoverLocalIdentities` / `DialLocalAgent`
-(`sdk/go/client/ssh`, documented at the root) and reshapes the results for
+(`go-xkms/sdk/go/client/ssh`, documented at the root) and reshapes the results for
 display, deduplicating an agent-held key against its on-disk identity
 file by fingerprint. `pkg/sshlocal` never imports `go-xkms/pkg`
 directly (package doc comment, `hosts.go`) — matching the boundary the
@@ -170,5 +171,5 @@ instead.
 - [CLI](cli.md) — every `xkey ssh` verb and flag
 - [API](api.md) — GUI bindings and the local package surface
 - [User Guide](user.md) — task-oriented usage
-- Root SSH library and SDK: [`../../../docs/ssh-keys/`](https://github.com/automate-the-things/go-xkms/tree/main/docs/ssh-keys/), [`../../../docs/ssh-sessions/`](https://github.com/automate-the-things/go-xkms/tree/main/docs/ssh-sessions/)
-- Agent-only sessions (no connection target): [`../../../docs/ssh-agent-sessions/`](https://github.com/automate-the-things/go-xkms/tree/main/docs/ssh-agent-sessions/)
+- Root SSH library and SDK: [`go-xkms/docs/ssh-keys/`](https://github.com/automate-the-things/go-xkms/tree/main/docs/ssh-keys/), [`go-xkms/docs/ssh-sessions/`](https://github.com/automate-the-things/go-xkms/tree/main/docs/ssh-sessions/)
+- Agent-only sessions (no connection target): [`go-xkms/docs/ssh-agent-sessions/`](https://github.com/automate-the-things/go-xkms/tree/main/docs/ssh-agent-sessions/)

@@ -33,13 +33,13 @@ Flags that only mean something to the local backend (`--exec`,
 `--auto-refresh`, `--background`, `--no-browser`, `--redirect-url`,
 `--jwks-uri`, the AWS flags, ...) are refused in server mode with a pointer
 to `--local`. The full server reference is
-[docs/oidc-credentials/cli.md](https://github.com/automate-the-things/go-xkms/blob/main/docs/oidc-credentials/cli.md).
+[go-xkms/docs/oidc-credentials/cli.md](https://github.com/automate-the-things/go-xkms/blob/main/docs/oidc-credentials/cli.md).
 
 ## Session storage flags (login, token, refresh, logout)
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--token-store <dir>` | `~/.xkey/tokens` | Its parent directory (`~/.xkey` by default) holds every derived artifact: `oidc-providers.json`, `pids/` and `logs/`. Also, when explicitly set, the token content itself is written to an unencrypted go-qrdb file store in exactly this directory, bypassing barrier auto-detection (matches `xkey oath --store`). Left at its default, the token content instead follows the barrier decision below, independently of this path. |
+| `--token-store <dir>` | `~/.xkey/tokens` | Its parent directory (`~/.xkey` by default) holds every derived artifact: `oidc-providers.json`, `pids/` and `logs/`. Also, when explicitly set, the token content itself is written to an unencrypted go-qrdb file store in exactly this directory, bypassing barrier auto-detection (matches `xkey oath <subcommand> --store`). Left at its default, the token content instead follows the barrier decision below, independently of this path. |
 | `--barrier-password-stdin` | `false` | Read the barrier password from standard input. There is no `--barrier-password` value flag; a value on the command line is visible in `ps`. |
 | `--barrier-password-file <path>` | | Read the barrier password from the first line of this file. |
 

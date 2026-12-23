@@ -1,6 +1,7 @@
 # SSH — Engineering Contract
 
 > **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
 
@@ -87,7 +88,7 @@ directly — only the SDK.
   attempted (`xkeySSHBackend`, `ssh.go`).
 - `sshHostPublicKeyFromFlags` (`ssh.go`) requires the **full** host public
   key (`--key` or `--file`) — `ErrSSHMissingHostKey` when neither is set.
-  A pin can no longer be created from a fingerprint alone.
+  A pin cannot be created from a fingerprint alone.
 - `buildLocalSSHArgs` / `SSHConnectService.launchPassthrough` never add
   `-o`/known-hosts/agent-socket options — the defining property of "local
   passthrough" is that xkey adds nothing to the `ssh` invocation beyond
@@ -106,7 +107,7 @@ directly — only the SDK.
   both default to `"ask"`; `knownHostsPolicy` on both defaults to
   `"barrier"` — chosen so a fresh install's first connection raises a
   fingerprint prompt instead of hard-failing against an empty pin store.
-  See [`../../../docs/ssh-sessions/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/ssh-sessions/engineering.md#host-key-policy-on-the-websocket-bridge)
+  See [`go-xkms/docs/ssh-sessions/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/ssh-sessions/engineering.md#host-key-policy-on-the-websocket-bridge)
   for the full TOFU policy semantics.
 
 ## Configuration

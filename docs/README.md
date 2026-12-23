@@ -68,9 +68,9 @@ index's own row: the documentation describes what `main` does today.
 | Folder | What it covers |
 |---|---|
 | [architecture/](architecture/) | How the app is put together: backend selection, stores, setup and unlock |
-| [configuration/](configuration/) | `xkey.yaml`, enterprise mode and enterprise setup |
+| [configuration/](configuration/) | The CLI's and the desktop app's config files, enterprise mode and enterprise setup |
 | [testing/](testing/) | Test suites that need a phone or a live xkmsd |
-| [usage/](usage/) | The [quick start](usage/quickstart.md), task guides and the [CLI reference](usage/cli/) |
+| [usage/](usage/) | [Setting up a go-xkms server](usage/quickstart.md) to use with xKey, task guides and the [CLI reference](usage/cli/) |
 | [roadmap/](roadmap/) | Designs for the future SPEC features |
 | [reference/](reference/) | The standards the code implements |
 | [release.md](release.md) | The `-alpha` release on every green push to `main`, the release App, the binaries |
