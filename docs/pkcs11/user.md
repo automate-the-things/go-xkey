@@ -40,9 +40,15 @@ Once connected, `pkcs11` becomes a usable `--backend` value on the
 commands below, in a binary built with `-tags pkcs11` (`make build`
 includes it unless you pass `WITH_PKCS11=0`):
 
+For PIV certificates and key generation, type the token PIN; the `read -rs`
+line waits for typed input, so paste it on its own:
+
+```bash
+read -rs PKCS11_PIN
+```
+
 ```bash
 # PIV certificates and key generation
-read -rs PKCS11_PIN
 printf '%s\n' "$PKCS11_PIN" | xkey piv --backend pkcs11 \
   --pkcs11-library /usr/lib/libykcs11.so --pkcs11-token "YubiKey PIV" \
   --pkcs11-pin-stdin status
