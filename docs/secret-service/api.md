@@ -22,7 +22,7 @@ protocol existing Secret Service clients (`secret-tool`,
 | `Unlock` | `(ao objects) -> (ao unlocked, o prompt)` | Immediate when already unsealed; otherwise returns a `Prompt` (engineering.md) |
 | `Lock` | `(ao objects) -> (ao locked, o prompt)` | Always seals the whole barrier; `prompt` is always `/` |
 | `GetSecrets` | `(ao items, o session) -> (a{o(oayays)} secrets)` | Refuses `IsLocked` while sealed |
-| `ReadAlias` | `(s name) -> (o collection)` | Persisted alias (consulted only while unsealed), else the built-in default/login/`CollectionFolderMap` heuristics |
+| `ReadAlias` | `(s name) -> (o collection)` | Persisted alias (consulted only while unsealed), else the built-in default/login/`CollectionFolderMap` heuristics; an unknown alias returns the path of a folder of that name, which may not exist, not `/` |
 | `SetAlias` | `(s name, o collection)` | Persisted when the store supports it (engineering.md "Capability interfaces"), a silent no-op otherwise; refuses `IsLocked` while sealed |
 
 Property: `Collections` (`ao`, read-only) — the default collection plus
@@ -34,6 +34,9 @@ exports no `org.freedesktop.DBus.Properties`: the value is served by the
 Signals: `CollectionCreated(o)`, `CollectionDeleted(o)`, `CollectionChanged(o)`.
 
 ## `org.freedesktop.Secret.Collection` — one object per folder
+
+A folder whose name has a character other than `A`-`Z`, `a`-`z`, `0`-`9` or
+`_` cannot be exported (engineering.md, object table).
 
 | Method | Signature | Notes |
 |---|---|---|
