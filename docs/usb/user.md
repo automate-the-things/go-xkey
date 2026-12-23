@@ -41,8 +41,13 @@ To update the binaries later (say, after upgrading xKey) without
 recreating the whole drive:
 
 ```bash
-sudo xkey usb update /tmp/xkey.img --binary ./build/xkey-linux-amd64
+cp xkey-<version>-linux-amd64 xkey-linux-amd64
+sudo xkey usb update /tmp/xkey.img --binary ./xkey-linux-amd64
 ```
+
+`xkey.sh` looks for a file named `xkey-linux-amd64`, `xkey-linux-arm64` or
+`xkey-linux-arm`, so copy the downloaded `xkey-<version>-linux-<arch>` file
+to that name before you add it.
 
 Check a drive or image's sizes and whether its encrypted part is unlocked
 (the list of binaries is shown only for a drive whose first partition is
