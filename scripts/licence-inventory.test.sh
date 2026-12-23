@@ -127,15 +127,18 @@ cat >"$WORK/package-lock.json" <<'EOF'
  "node_modules/cssonly": {"version": "8.0.0", "license": "MIT", "dev": true},
  "node_modules/shipped/node_modules/cssonly": {"version": "8.1.0", "license": "MIT", "dev": true},
  "node_modules/@scope/cssplugin": {"version": "9.0.0", "license": "MIT", "dev": true},
- "node_modules/cssprocessor": {"version": "10.0.0", "license": "MIT", "dev": true}
+ "node_modules/cssprocessor": {"version": "10.0.0", "license": "MIT", "dev": true},
+ "node_modules/aliased": {"name": "realpkg", "version": "11.0.0", "license": "MIT"},
+ "node_modules/cssalias": {"name": "@real/stylepkg", "version": "12.0.0", "license": "MIT", "dev": true}
 }}
 EOF
 # The stylesheets the production build resolved, as its record lists them
 # (relative to frontend/): app.css imports cssonly, whose stylesheet imports
 # @scope/cssplugin's. An unused stylesheet imports cssprocessor, which the
-# build never reads, so the record leaves it out.
+# build never reads, so the record leaves it out. The record names the npm
+# alias cssalias by its installation directory, as the build resolved it.
 printf '%s\n' src/app.css node_modules/cssonly/index.css node_modules/@scope/cssplugin/css/base.css \
-	src/views/local.css >"$WORK/stylesheets.txt"
+	node_modules/cssalias/dist/theme.css src/views/local.css >"$WORK/stylesheets.txt"
 printf '@import "cssprocessor";\n' >"$WORK/unused.css"
 printf '%s\n' src/app.css node_modules/notlocked/index.css >"$WORK/stylesheets-unlocked.txt"
 : >"$WORK/stylesheets-empty.txt"
@@ -153,6 +156,8 @@ MIT License
 ## bundleddev - 5.0.0 (MIT)
 
 ## otherversion - 7.0.1 (MIT)
+
+## realpkg - 11.0.0 (MIT)
 
 ## Source file copyright headers
 
@@ -290,6 +295,9 @@ eq "a package the build's stylesheets read ships, though the notices omit it" "8
 eq "a nested copy of that package does not" "8.1.0${T}MIT${T}not-shipped${T}dev${T}allowed" "$(line npm cssonly | tail -n 1)"
 eq "a package only another package's stylesheet imports ships" "9.0.0${T}MIT${T}standard,fips${T}dev${T}allowed" "$(line npm @scope/cssplugin)"
 eq "a package only an unused stylesheet imports does not ship" "10.0.0${T}MIT${T}not-shipped${T}dev${T}allowed" "$(line npm cssprocessor)"
+eq "an npm alias has the row of the package it installs, which the notices name" "11.0.0${T}MIT${T}standard,fips${T}-${T}allowed" "$(line npm realpkg)"
+eq "an npm alias has no row of its own" "" "$(line npm aliased)"
+eq "an npm alias whose stylesheet the build read ships under the package's name" "12.0.0${T}MIT${T}standard,fips${T}dev${T}allowed" "$(line npm @real/stylepkg)"
 eq "dev npm package, off-list" "2.0.0${T}0BSD${T}not-shipped${T}dev${T}off-list" "$(line npm devtool)"
 eq "nested npm package, allowed SPDX expression" "3.0.0${T}(MIT OR Apache-2.0)${T}not-shipped${T}dev${T}allowed" "$(line npm either)"
 eq "npm package with no licence is unknown" "4.0.0${T}-${T}not-shipped${T}dev${T}unknown" "$(line npm nolicence)"

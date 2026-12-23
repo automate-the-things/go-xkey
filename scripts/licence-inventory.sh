@@ -358,10 +358,13 @@ sdk_row=
 		printf 'go\t%s\t%s\t%s\t%s\t%s\n' "$key" "${lic:--}" "${used:-not-shipped}" - "$(status "$lic")"
 	done
 
-	# 4. The frontend's packages, from package-lock.json.
+	# 4. The frontend's packages, from package-lock.json. An entry's key is
+	# where it is installed; for an npm alias ("x": "npm:real@1") that is the
+	# alias, and the entry's name is the package the notices name. The row
+	# takes the name, and the stylesheet record is matched by the key.
 	jq -r '.packages // {} | to_entries[]
 		| select(.key | test("(^|/)node_modules/")) | select(.value.link != true)
-		| [(.key | sub(".*node_modules/"; "")), (.value.version // "-"),
+		| [(.value.name // (.key | sub(".*node_modules/"; ""))), (.value.version // "-"),
 		   (.value.license
 			| if type == "string" then .
 			  elif type == "object" then (.type // "")
