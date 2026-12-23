@@ -204,6 +204,10 @@ type FIDO2Config struct {
 	StoragePath         string
 	BarrierPassword     string
 	BarrierPasswordFile string
+	// barrierStoreDir is the directory createBarrierStorage opened the
+	// barrier store in. It is always the xkey data directory: StoragePath
+	// does not apply to barrier storage. Empty until the store is open.
+	barrierStoreDir string
 
 	// Device configuration
 	DeviceName   string
@@ -1168,7 +1172,12 @@ func (d *fido2Device) initSupplementarySubsystems(ctx context.Context) {
 func (d *fido2Device) HandleTouch() (*ipc.Response, error) {
 	// Check if a WebAuthn UP request is pending
 	if d.socketHandler != nil && d.socketHandler.HasPending() {
-		d.socketHandler.Approve()
+		if !d.socketHandler.Approve() {
+			// The request timed out or was answered between the check and
+			// the approval, so this touch approved nothing. It was meant
+			// for that request: do not type the default password instead.
+			return ipc.OKResponse(ipc.ActionNoPending), nil
+		}
 		return ipc.OKResponse(ipc.ActionApprovedUP), nil
 	}
 
@@ -1226,7 +1235,7 @@ func (d *fido2Device) describeStorage() *ipc.StorageResult {
 	case FIDO2StorageTypeBarrier:
 		return &ipc.StorageResult{
 			Type:            string(FIDO2StorageTypeBarrier),
-			Path:            d.cfg.StoragePath,
+			Path:            d.cfg.barrierStoreDir,
 			Prefix:          fido2BarrierKeyPrefix,
 			EncryptedAtRest: true,
 		}
@@ -1714,7 +1723,8 @@ func createFIDO2Storage(cfg *FIDO2Config, logger *slog.Logger) (authenticator.St
 // same low-level unseal the oath/backup/device-sync commands use: a
 // tpm2-strategy barrier tries PCR-policy auto-unseal first (see `xkey
 // policy set-auto-unseal`), then a direct TPM unseal using cfg.TPMDevice;
-// every other strategy uses the password resolved below.
+// every other strategy uses the password resolved below. The directory it
+// opened is recorded in cfg.barrierStoreDir, which describeStorage reports.
 func createBarrierStorage(cfg *FIDO2Config) (authenticator.StatefulCredentialStorage, error) {
 	// Resolve xkey home and data directory.
 	home, err := xhome.Resolve()
@@ -1748,6 +1758,7 @@ func createBarrierStorage(cfg *FIDO2Config) (authenticator.StatefulCredentialSto
 		return nil, err
 	}
 
+	cfg.barrierStoreDir = dataDir
 	return storage, nil
 }
 
