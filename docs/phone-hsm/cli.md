@@ -50,7 +50,7 @@ paired device's Noise static private key — pairing to seal the new key into
 it, the other two to unseal an existing one.
 
 **A host that has never run `xkey barrier init` is not refused.** Pairing
-writes the key in the same legacy plaintext form xkey has always used, and
+writes the key in plaintext form (raw base64, no prefix) and
 logs one warning naming the fix:
 
 ```

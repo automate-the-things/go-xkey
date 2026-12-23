@@ -1121,10 +1121,8 @@ attestation result, kept for auto-refresh and "pin as policy" without a fresh
 BLE round trip) and `PairedDeviceAttestationPolicy` (`AttestationPolicy`, a
 per-device baseline the GUI pins later attestations against) — and `IsBackend`
 marks a device usable as a key backend. The CLI does not set any of the
-three; it round-trips them unchanged, which is the point: before the
-unification these three fields existed on the GUI's mirror alone, and a
-CLI-driven save (pairing, re-attestation) had no way to preserve them because
-it did not know they existed.
+three; it round-trips them unchanged, so a CLI-driven save (pairing,
+re-attestation) preserves what the GUI set.
 
 The GUI's Wails-facing view model (`services.PairedDevice`, JSON only — never
 the persisted YAML shape) is a pure projection, `services.deviceView(d
@@ -1137,9 +1135,8 @@ mechanism, not a pin on today's field list.
 
 `attestation.DeviceBindingFor(d pairing.PairedDevice) DeviceBinding` and
 `attestation.ApplyVerifiedAttestation(d *pairing.PairedDevice, result
-*Result)` (`pkg/attestation/device.go`) are the two functions that used
-to be duplicated per surface as `attestationBinding()` and
-`recordVerifiedAttestation`/`recordDeviceAttestation`. They live in
+*Result)` (`pkg/attestation/device.go`) build a device's `DeviceBinding`
+and record a verified attestation result on it. They live in
 `pkg/attestation` rather than as methods on `pairing.PairedDevice` because
 `pkg/attestation` already imports `pkg/pairing` to build `DeviceBinding`'s
 contents; the reverse import would cycle. Neither function reads
@@ -1163,7 +1160,7 @@ type NoiseKeyBarrier interface {
 }
 ```
 
-- **Sealed** (current): `NoiseKeySealedPrefix` + base64 of the private scalar
+- **Sealed** (a barrier on this host): `NoiseKeySealedPrefix` + base64 of the private scalar
   encrypted under the barrier's master key. `*xkms.Barrier` (`go-xkms/sdk/go`; go-qrdb's
   `StorageBarrier`) satisfies `NoiseKeyBarrier` directly — the same two
   methods its own `Put`/`Get` call to encrypt a KV entry at rest, so a key
@@ -1171,8 +1168,8 @@ type NoiseKeyBarrier interface {
   keeps under the barrier, without going through the KV-store surface (the
   private scalar stays embedded in the `devices.yaml` record rather than
   becoming its own storage entry).
-- **Legacy** (no barrier on this host): raw base64 of the private scalar, no
-  prefix.
+- **No barrier** (no barrier on this host): raw base64 of the private
+  scalar, no prefix.
 
 `UnsealLocalNoiseKey` picks which form it expects from barrier presence
 alone, not from the stored value: a non-nil barrier means the record must be
