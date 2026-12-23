@@ -45,7 +45,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 ## Now
 
 - **agent** — network agent enrollment, revocation checking and removal; no RPC redeems a code or takes a request yet — [SPEC](docs/SPEC.md#features) — open
-- **device** — client-side agent enrollment, and pairing and management of paired devices; QR pairing and registration with a master remain — [SPEC](docs/SPEC.md#features) — open
+- **device** — client-side agent enrollment, and pairing and management of paired devices; registration with a master remains — [SPEC](docs/SPEC.md#features) — open
 - **phone** — the phone FIDO2 key backend and its transports; BLE and the TCP relay ship, USB remains — [SPEC](docs/SPEC.md#features) — open
 - **device-policy-source** — xkey applies the stricter of its SO-sealed and the go-xkms device policy — [#45](https://github.com/automate-the-things/go-xkey/issues/45), [go-xkms#2628](https://github.com/automate-the-things/go-xkms/issues/2628), [SPEC](docs/SPEC.md#features) — open; the remote source waits for a go-xkms row
 - **authz-xkey-uid0** — audit reads authorized through go-qrdb identity and RBAC; production binds no desktop identity yet — [#2188](https://github.com/automate-the-things/go-xkms/issues/2188), [SPEC](docs/SPEC.md#features) — open
