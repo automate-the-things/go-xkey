@@ -1,6 +1,6 @@
 # LUKS2 Encrypted Storage — CLI
 
-> **Status: NORMATIVE** · Feature: `luks` · Module: `go-xkey` · Last verified: 2026-09-30
+> **Status: NORMATIVE** · Feature: `luks` · Module: `go-xkey` · Last verified: 2026-12-23
 
 All LUKS commands live under `xkey luks2` and require root (directly, or via
 `sudo`). They are exempt from the ordinary unlock gate described below —
@@ -8,13 +8,20 @@ they *are* the commands that manage the volume the gate checks.
 
 ## The unlock gate (every other command)
 
-Every `xkey` command **other than** `luks2 *`, `barrier *`, `pin *`, and `usb
-*` (see `luksExemptGroups`, `cmd/xkey/cmd/root.go`) passes through
-`checkLUKSVolume()` before it runs:
+Every `xkey` command **other than** `luks2 *`, `barrier *`, `pin *`, `usb *`,
+`provision *` (the groups in `luksExemptGroups`) and the Chrome
+native-messaging host `extension host` (see `isLUKSExempt`,
+`cmd/xkey/cmd/root.go`) passes through `checkLUKSVolume()` before it runs.
+Exemption is decided by command group, walking up the parent chain, so a
+leaf that merely shares a name with an exempt command (`piv status`,
+`extension status`) is still gated:
 
 - No container configured (`~/.xkey.luks` does not exist): no-op, the
   command runs against the plain data directory exactly as it always has.
 - Container exists and is already mounted: no-op, the command runs.
+- Container exists but its mount state cannot be determined: the command
+  fails (`ConfigError`, operation `check_mounted`) rather than treating the
+  volume as unmounted.
 - Container exists, is not mounted, and the process is not root:
 
   ```
@@ -26,8 +33,11 @@ Every `xkey` command **other than** `luks2 *`, `barrier *`, `pin *`, and `usb
   `errors.Is(err, xkms.ErrLUKSVolumeLocked)` — the same sentinel the GUI
   reports for the identical condition. `errors.Is(err,
   luks.ErrPermissionDenied)` also matches, for the more specific cause.
-- Container exists, is not mounted, process is root: prompts for the
-  passphrase on stderr, unlocks and mounts, then the command runs.
+- Container exists, is not mounted, process is root: prompts
+  `Encrypted storage detected. Enter passphrase to unlock:` on stderr,
+  unlocks and mounts, then the command runs. A failed read or unlock
+  returns a `ConfigError` wrapping `ErrLUKSPassphraseRead` or
+  `ErrLUKSUnlockFailed`.
 
 ## seal — create an encrypted container
 
@@ -99,7 +109,7 @@ sudo xkey luks2 import-data [flags]
 | `--source` | Source directory to import from | `~/.xkey` |
 | `--path` | LUKS file path | `~/.xkey.luks` |
 | `--cleanup` | Remove the original plaintext data after a successful import | `false` |
-| `--backup` | With `--cleanup`, rename the source directory to `<source>-backup` instead of deleting it | `false` |
+| `--backup` | With `--cleanup`, rename the source directory to `<source>-backup` (replacing any earlier `<source>-backup`) instead of deleting it | `false` |
 | `--unseal` | Unlock the volume at `--mount-point` after import/cleanup, in the same elevated command | `false` |
 | `--mount-point` | Final mount point used with `--unseal` | `~/.xkey` |
 
@@ -115,7 +125,9 @@ volume at a temporary mount point (not `--mount-point`), copies `--source`
 into it with `Volume.CopyDataToVolume`, and locks it again before any
 `--cleanup`/`--unseal` step runs — this ordering closes the window in which
 a still-running application could recreate plaintext data in `--source`
-between cleanup and the final mount. Fails with `ImportDataError` if
+between cleanup and the final mount. `--cleanup` recreates `--source` as
+an empty directory afterwards, so the volume can be mounted on it. Fails
+with `ImportDataError` if
 `--source` does not exist or is empty, or if the LUKS volume at `--path`
 does not exist yet (create it first with `luks2 seal`). Requires root.
 
@@ -194,16 +206,23 @@ systemd unit.
   when a non-root invocation hits a locked, configured volume; run the
   suggested `sudo xkey luks2 unseal`, or re-run your original command as
   root.
-- **"No encrypted volume found"** — no container at the expected path;
+- **"luks: volume not found"** (`luks.ErrVolumeNotFound`) — no container at
+  the expected path;
   check `ls -la ~/.xkey.luks` or pass `--path`.
-- **"Device or resource busy"** — the container is already open/mounted
+- **"Device or resource busy"**, or `luks.ErrVolumeAlreadyMounted` from
+  `unseal` — the container is already open/mounted
   (possibly by another process); run `xkey luks2 lock` first, or — if a
   second process legitimately needs to use an already-mounted volume —
   that is exactly what `Backend.Attach` (architecture.md) is for; no
   command-line action needed.
-- **"Wrong passphrase"** — self-explanatory; retry.
-- **"kernel keyring preflight failed"** — every operation that creates or
-  unlocks a volume needs `add_key`/`keyctl`/`request_key`, which a
+- **Wrong passphrase** — the unlock fails; retry.
+- **"luks: encrypted container already exists"** from `seal` — a container
+  is already at `--path`; use `luks2 import-data` to put data into it, or
+  `luks2 wipe` first to destroy it.
+- **Kernel keyring preflight failure** (`luks.KeyringError`, matching
+  `luks.ErrKeyringUnavailable`; `migrate` reports it as operation
+  `keyring_preflight`) — every operation that creates or unlocks a volume
+  needs `add_key`/`keyctl`/`request_key`, which a
   container's default seccomp profile (Docker) blocks even with
   `--cap-add SYS_ADMIN`; allow those three syscalls in a custom profile or
   run on the host.

@@ -1,6 +1,6 @@
 # Platform Trust — Architecture
 
-> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## The problem
 
@@ -17,7 +17,7 @@ Two halves.
 
 **Bootstrap** — `xkey trust bootstrap` runs the same dispatch library the rest
 of the stack uses, `go-xkms/pkg/trust/bootstrap`
-([`../../../docs/trust-bootstrap/architecture.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/architecture.md)),
+([`go-xkms/docs/trust-bootstrap/architecture.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/architecture.md)),
 with `--method dane,noise,spki,direct`. Nothing is reimplemented here; xkey is a
 client of that library, which is the architecture rule between the modules.
 
@@ -36,6 +36,13 @@ client of that library, which is the architecture rule between the modules.
 `xkey trust classify <fingerprint> --purpose <purpose>` sets it, and
 `--purpose` is a **required** flag on that verb. A certificate without a purpose
 is not a universal trust anchor; it is an unclassified one.
+
+**Local, or the server's.** The CLI keeps this store locally by default. With
+an xkmsd endpoint configured, every `trust` verb that reads or writes it acts
+on the server's trust-root store through xkmsd's `TrustRoot*` RPCs instead
+(`openTrustRoots`, `cmd/xkey/cmd/trust.go`), with the same purposes, and never
+falls back to the local store. On that path `classify` can only quarantine
+(`--purpose synced`), and `install` accepts only a TLS-anchor purpose.
 
 **Sync never chooses a purpose.** Certificates a paired device sends through
 `remote.syncTrustStore`, `xkey device sync`, or CA sync are stored as `synced`
@@ -125,7 +132,7 @@ between xkey and any server it bootstraps trust from, in either direction.
 xkey trust bootstrap --method dane,noise,spki --timeout 60s
    → go-xkms/pkg/trust/bootstrap.Fetch  (first configured method that verifies)
    ← CA bundle
-   → pkg/attestation/truststore: stored under bootstrap-ca, source platform:<host>
+   → go-xkms/pkg/attestation/truststore (or xkmsd's TrustRootImport): stored under bootstrap-ca, source platform:<host>
 
 xkey trust classify <fingerprint> --purpose tpm-manufacturer
    → the certificate becomes an anchor for that purpose only

@@ -19,7 +19,9 @@ go-xkms only through its Go SDK, `github.com/jeremyhahn/go-xkms/sdk/go`.
 
 - Every feature and its status: [docs/SPEC.md](docs/SPEC.md)
 - Documentation index: [docs/README.md](docs/README.md)
+- Quick start: [docs/usage/quickstart.md](docs/usage/quickstart.md)
 - CLI reference: [docs/usage/cli/](docs/usage/cli/)
+- Releases: [docs/release.md](docs/release.md)
 - The plan: [ROADMAP.md](ROADMAP.md)
 
 ## Components
@@ -28,7 +30,7 @@ go-xkms only through its Go SDK, `github.com/jeremyhahn/go-xkms/sdk/go`.
 
 | Component | What it does | Docs |
 |---|---|---|
-| Desktop app | The Wails desktop app with a Svelte frontend. `xkey` with no arguments opens it in a graphical session. | [gui/](docs/gui/) |
+| Desktop app | The Wails desktop app with a Svelte frontend. `xkey` with no arguments opens it in a graphical session; `xkey --gui` asks for it. | [gui/](docs/gui/) |
 | CLI | Every feature from the shell. `xkey --no-gui` or any subcommand. | [usage/cli/](docs/usage/cli/) |
 | Setup wizard | First-run personal or enterprise setup and the Security Officer PIN. | [setup-wizard/](docs/setup-wizard/) |
 | Configuration | `xkey.yaml`, enterprise mode and the SO-sealed policy. | [configuration/](docs/configuration/) |
@@ -113,14 +115,22 @@ in [docs/testing/](docs/testing/).
 ## Install
 
 Every push to `main` whose CI passes is tagged with the next `-alpha` version
-(the highest `v*` tag with its PATCH incremented, for example `v0.67.1-alpha`)
-and published as a pre-release. Each release on the
+(the highest `v*` tag with its pre-release dropped and PATCH incremented:
+`v0.67.1-alpha` gives `v0.67.2-alpha`) and published as a pre-release
+([docs/release.md](docs/release.md)). Each release on the
 [releases page](https://github.com/automate-the-things/go-xkey/releases)
-carries the `xkey` CLI for Linux amd64 and arm64, `xkey-<version>-linux-amd64`
-and `xkey-<version>-linux-arm64`, each with a `.sha256` file. These binaries
-are built without the desktop tags, so they are CLI-only: for the desktop app,
-build from source with `make build` (see [Build](#build)). FIPS builds are
-coming with [#59](https://github.com/automate-the-things/go-xkey/issues/59).
+carries `xkey` for Linux amd64 and arm64 (`.github/workflows/release.yml`) in
+four variants, each binary with a `.sha256` file:
+
+| Asset | What it is |
+|---|---|
+| `xkey-<version>-linux-<arch>` | standard |
+| `xkey-<version>-linux-<arch>-fips` | FIPS 140-3 capable (`GOFIPS140=latest`, `fips` tag; set `GODEBUG=fips140=only` for strict mode) |
+| `xkey-cli-<version>-linux-<arch>` | CLI only, no desktop GUI (`make build-cli`, the `nogui` tag) |
+| `xkey-cli-<version>-linux-<arch>-fips` | CLI only, FIPS 140-3 capable (`make build-cli-fips`) |
+
+None is built with the Makefile's desktop tags (`production`, `webkit2_41`):
+for the desktop app, build from source with `make build` (see [Build](#build)).
 
 ```sh
 sha256sum -c xkey-<version>-linux-amd64.sha256
@@ -136,14 +146,22 @@ The desktop build needs CGO and the WebKitGTK, libusb and BlueZ headers.
 ```sh
 make build           # desktop app and CLI, built in Docker -> build/bin/xkey
 make build-local     # the same on the host (needs the dev packages)
-make build-minimal   # every optional feature off (WITH_*=0)
-make build-full      # every optional feature on
+make build-minimal   # on the host, every optional feature off (WITH_*=0)
+make build-full      # on the host, every optional feature on
+make build-cli       # CLI only, no desktop GUI -> build/bin/xkey-cli
+make build-cli-fips  # CLI only, FIPS 140-3 capable -> build/bin/xkey-cli-fips
 ```
+
+With `XKEY_NATIVE_BUILD=1`, as in the toolchain image CI uses, `make build`
+compiles on the host instead of in Docker.
 
 Optional features are build toggles: `WITH_PKCS11`, `WITH_AWS_S3`,
 `WITH_MINIO`, `WITH_GCP_STORAGE`, `WITH_AZURE_BLOB`, `WITH_GLACIER` and
-`WITH_AZURE_ARCHIVE`, each on by default. `make print-build-tags` shows the
-tags a build uses. `make help` lists every target.
+`WITH_AZURE_ARCHIVE`, each on by default. `WITH_AWS`, `WITH_GCP` and
+`WITH_AZURE`, unset by default, set a provider's whole object-storage family
+at once. `make print-build-tags` shows the tags a build uses,
+`make print-cli-tags` those of `make build-cli`. `make help` lists every
+target.
 
 ## License
 
