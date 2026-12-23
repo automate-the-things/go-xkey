@@ -1,6 +1,6 @@
 # USB — Architecture
 
-> **Status: NORMATIVE** · Feature: `usb` · Module: `go-xkey` · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `usb` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## Scope
 
@@ -20,7 +20,7 @@ They share nothing at the code level beyond the `xkey usb` command prefix
 and the theme of "acting like a piece of USB hardware." Do not confuse
 either of them with the phone-pairing protocol's **USB AOA transport**
 (`go-xkms/pkg/pairingproto/usb_transport.go`, build tag `usb` — a different tag
-namespace entirely, documented in `xkey/docs/phone-hsm/`): that is a wired
+namespace entirely, documented in [`docs/phone-hsm/`](../phone-hsm/)): that is a wired
 alternative to BLE for reaching a paired phone, not a virtual device or a
 disk image.
 
@@ -45,9 +45,8 @@ Two implementations exist (`pkg/gadget`):
   `--udc <controller>` to pick a specific UDC when more than one is
   present.
 
-This two-transport design is **not documented in the superseded
-`xkey/docs/usb/ccid.md`**, which describes only the UHID path — see this
-feature's handoff report for the full disagreement list.
+[cli.md](cli.md#virtual-ccid-device) gives the flags and the status output for both
+transports.
 
 ```
 +-------------------+    Read/Write/Close    +------------------+     APDU      +----------------+
@@ -83,20 +82,101 @@ The virtual reader identifies itself with vendor/product IDs in the
 test/prototype range (`pkg/ccid/descriptor.go:20-37`): vendor
 `0xF1D0`, product `0x0004`, name "xKey CCID Smartcard Reader", serial
 `XKEYCCID001`, CCID spec version 1.10, max IFSD 254 bytes. The ATR
-identifies the emulated card as `xKey CCID v1.0`.
+identifies the emulated card as `xKey CCID v1.0`, using direct convention
+with the T=1 protocol; the reader advertises T=0 and T=1 (`CCIDProtocols`).
+
+### Purpose
+
+The operating system sees a standard smartcard reader with an inserted
+card, and ISO 7816 APDU commands are translated into PKCS#11 operations
+through the xkey backend. This enables VM passthrough, integration with
+smartcard-aware applications (OpenSC, GnuPG, ssh-agent), and PIV/OpenPGP
+applet emulation.
+
+The stack has three layers: `CCIDDevice` receives PC_to_RDR messages,
+extracts APDU payloads from XfrBlock messages and sends RDR_to_PC responses
+back; `PKCS11Bridge` implements the `APDUHandler` interface and manages card
+sessions and applet selection state; `PKCS11Transport` (`pkg/ccid/bridge.go`)
+is the backend abstraction. When local app access is off it is the
+in-process transport; when it is on, the running xKey's socket
+(`usbDevicePKCS11Transport`, `cmd/xkey/cmd/usb_device.go:256`).
+
+### PSO sub-operations
+
+| P1 | P2 | Operation | PKCS#11 Mapping |
+|----|----|-----------|-----------------|
+| `0x9E` | `0x9A` | Compute Digital Signature | C_Sign (SHA-256) |
+| `0x00` | `0xA8` | Verify Digital Signature | C_Verify |
+| `0x86` | `0x80` | Encipher | C_Encrypt |
+| `0x80` | `0x86` | Decipher | C_Decrypt |
+
+`VERIFY` maps to C_Login (PIN authentication, creates the session),
+`GENERATE ASYMMETRIC KEY PAIR` to C_GenerateKeyPair, `READ BINARY` to
+certificate/object retrieval and `GET DATA` to data object retrieval by tag.
+
+### CCID message protocol
+
+The device implements the USB CCID 1.10 specification. Messages use a
+10-byte header (`CCIDHeaderLength`):
+
+```
+Offset  Field           Size    Description
+0       bMessageType    1       Message type identifier
+1-4     dwLength        4       Data length (little-endian)
+5       bSlot           1       Slot number (always 0)
+6       bSeq            1       Sequence number
+7-9     (varies)        3       Message-specific fields
+```
+
+Supported PC_to_RDR (host to reader) messages: IccPowerOn, IccPowerOff,
+GetSlotStatus, XfrBlock, GetParameters, Escape, Abort.
+
+### Requirements
+
+- UHID mode: Linux kernel with UHID support (`CONFIG_UHID`) and access to `/dev/uhid`
+- Gadget mode: OTG-capable hardware with a UDC
+- With local app access on, an open and unlocked xKey; otherwise the start
+  fails with `ErrUSBDeviceGUINotListening`
 
 ### CLI wiring and the LUKS-exempt group
 
 `cmd/xkey/cmd/usb_device.go` wires `--device-backend` (PKCS#11 backend:
 `software`/`tpm2`/`pkcs11`), `--transport` (`uhid`/`gadget`), and `--udc`.
 The whole `usb` command group is one of the groups exempt from the LUKS
-unlock gate (`xkey/docs/luks/cli.md` "The unlock gate") — `xkey usb device
+unlock gate ([`docs/luks/cli.md`, "The unlock gate"](../luks/cli.md#the-unlock-gate-every-other-command); the
+group is listed in `luksExemptGroups`, `cmd/xkey/cmd/root.go`) — `xkey usb device
 start` must be runnable before an encrypted home directory is unlocked,
 since it can itself be the way an operator reaches the machine.
 
 ## 2. Portable USB disk images
 
 ### Layout
+
+Images work with both physical USB flash drives and QEMU virtual machines,
+so xkey and all its encrypted data travel on a single USB device.
+
+```
++---------------------------+-----------------------------------+
+| Partition 1: FAT32 (512MB)| Partition 2: LUKS2 (remainder)    |
+| Label: XKEY               | Label: xkey-data                  |
+| Type:  EFI System (EF00)  | Type:  Linux (8300)               |
+|                            |                                   |
+| - xkey binaries            | - Encrypted data partition        |
+| - xkey.sh launcher         | - go-luks2 default parameters     |
+| - .xkey-home marker        | - ext4 filesystem inside          |
+| - README.txt               |                                   |
++---------------------------+-----------------------------------+
+```
+
+The FAT32 partition is readable on any OS and contains multi-architecture
+xkey binaries with a launcher script that auto-detects the host CPU; it is
+**not encrypted**. The LUKS2 partition stores all credentials, keys, and
+configuration encrypted at rest. The GPT partition table is created with
+`sgdisk`, the FAT32 partition with `mkfs.vfat`. The LUKS2 header is written
+by go-luks2 with its default format parameters (`luks2.FormatParams{}` in
+`formatAndInitLUKS`, `pkg/usb/image.go:351`); the ext4 filesystem inside it
+is labelled `xkey-data`. `ValidateBlockDevice` prevents accidental writes
+to system disks by checking `/proc/mounts`.
 
 `CreateImage` (`pkg/usb/image.go`) partitions a file or block device
 with `sgdisk` into two GPT partitions:
@@ -106,15 +186,15 @@ with `sgdisk` into two GPT partitions:
 | 1 | FAT32, label `XKEY` | fixed 512 MB (`FAT32PartitionSize`) | `EF00` (EFI System) | xkey binaries, `xkey.sh` launcher, README |
 | 2 | LUKS2 + ext4, label `xkey-data` | remainder | `8300` (Linux) | encrypted xKey home directory |
 
-Minimum total image size is 1 GB (`MinImageSize`, `pkg/usb/size.go`) —
+Minimum total image size is 1 GB (`MinImageSize`, `pkg/usb/size.go:34`) —
 the FAT32 partition alone needs 512 MB, plus room for LUKS2 headers and
-usable data. For a block device (`--path /dev/sdX`), the full device size
+usable data. For a block device (the positional argument, e.g. `/dev/sdX`), the full device size
 is used and `--size` is ignored.
 
 ### Relationship to the LUKS2 feature
 
 The data partition is a standard LUKS2 container — the same format and
-the same `pkg/luks` lifecycle documented in `xkey/docs/luks/`, just
+the same `pkg/luks` lifecycle documented in [`docs/luks/`](../luks/), just
 created directly by `pkg/usb/image.go`'s `formatLUKS` rather than
 through `xkey luks2 seal`. Once written to a drive, xKey's ordinary home
 resolution (`$XKEY_HOME`, `pkg/xhome`) treats it identically to any
