@@ -71,6 +71,7 @@ folder yet; their SPEC rows hold their detail.
 | [testing/](testing/) | Test suites that need a phone or a live xkmsd |
 | [usage/](usage/) | Task guides and the [CLI reference](usage/cli/) |
 | [roadmap/](roadmap/) | Designs for the future SPEC features |
+| [licence-allowlist](licence-allowlist) | The licences the owner allows in shipped dependencies; `make licence-inventory` checks against it |
 
 ## Tools
 
