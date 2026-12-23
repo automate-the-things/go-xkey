@@ -1,10 +1,10 @@
 # xKey Desktop GUI - Design System
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Superseded background: the GUI feature folder, starting with [architecture.md](architecture.md), is normative.
 
-The tokens below are defined in `frontend/src/app.css` (light theme at
-`:20` onwards, dark theme `[data-theme="dark"]` at `:225`) and
+The tokens below are defined in `frontend/src/app.css` (light theme `:root` at
+`:47` onwards, dark theme `[data-theme="dark"]` at `:257`) and
 `frontend/tailwind.config.js`; those files win where this page differs.
 
 This design system ensures visual parity between the xKey Desktop GUI and the Android app. All colors, typography, spacing, and component styles are derived from the Android implementation.
@@ -754,7 +754,7 @@ npm install @mdi/js @mdi/svelte
 | 💳 | `mdiCreditCard` | PIV certificates |
 | 🔒 | `mdiLock` | TPM, locked |
 | ⚙️ | `mdiCog` | Settings |
-| 📋 | `mdiClipboardList` | Audit log |
+| 📋 | `mdiClipboardTextOutline` | Audit log |
 | ✓ | `mdiCheck` | Success, verified |
 | ⚠ | `mdiAlert` | Warning |
 | ✕ | `mdiClose` | Error, close |
