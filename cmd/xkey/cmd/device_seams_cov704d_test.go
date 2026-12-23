@@ -182,11 +182,16 @@ func TestRunDeviceRelay_TPM2AttestationServesAndClosesTPM(t *testing.T) {
 	assert.True(t, tpm.closed, "the relay closes the TPM it opened")
 }
 
-func TestRunDeviceRelay_AutoModeFallsBackToSoftware(t *testing.T) {
+// A TPM device node that will not open: the relay still starts in auto mode,
+// and says that it gives no device attestation because it cannot open the TPM.
+func TestRunDeviceRelay_AutoModeTPMThatWillNotOpen(t *testing.T) {
 	c704dDeliverSignal(t)
 	c704dStubAttestationTPM(t, nil, errC704dTPMOpenFailed)
+	device := filepath.Join(t.TempDir(), "tpmrm0")
+	require.NoError(t, os.WriteFile(device, nil, 0o600))
 	cmd, out := pairedRelayCommand(t, "0s")
 	require.NoError(t, setFlagForTest(t, cmd.Flags(), "attestation-mode", "auto"))
+	require.NoError(t, setFlagForTest(t, cmd.Flags(), "tpm-device", device))
 
 	err := runDeviceRelay(cmd, nil)
 	if !relayOutsideFIPS(t, err) {
@@ -194,7 +199,7 @@ func TestRunDeviceRelay_AutoModeFallsBackToSoftware(t *testing.T) {
 	}
 	require.NoError(t, err)
 
-	assert.Contains(t, out.String(), "Attestation mode: software")
+	assert.Contains(t, out.String(), "Attestation mode: none (no TPM evidence; this host has a TPM that xkey cannot open)")
 }
 
 func TestInitTPMForAttestation_OpensTheConfiguredDevice(t *testing.T) {

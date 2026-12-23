@@ -186,14 +186,15 @@ func runDeviceRelay(cmd *cobra.Command, args []string) (runErr error) {
 
 	// Initialize TPM2 if mode is not software-only.
 	var tpmModule xkms.TrustedPlatformModule
+	var tpmOpenErr error
 	if attestMode != pairing.AttestationModeSoftware {
 		tpmModule, err = initTPMForAttestation(tpmDevice, tpmPCRBank, logger)
 		if err != nil {
 			if attestMode == pairing.AttestationModeTPM2 {
 				return &SentinelCauseError{Sentinel: ErrTPM2InitFailed, Cause: err}
 			}
-			logger.Warn("TPM2 not available, using software attestation",
-				slog.String("error", err.Error()))
+			tpmOpenErr = attestationTPMOpenErr(tpmDevice, err)
+			logNoDeviceAttestation(logger, tpmOpenErr)
 		}
 	}
 	if tpmModule != nil {
@@ -232,7 +233,7 @@ func runDeviceRelay(cmd *cobra.Command, args []string) (runErr error) {
 	}
 	defer collaborators.Close()
 
-	handler, err := newListenRequestHandler(logger, tpmModule, attestMode, bridge)
+	handler, err := newListenRequestHandler(logger, tpmModule, tpmOpenErr, attestMode, bridge)
 	if err != nil {
 		return &WrappedError{Msg: "failed to create request handler", Err: err}
 	}
@@ -276,11 +277,7 @@ func runDeviceRelay(cmd *cobra.Command, args []string) (runErr error) {
 
 	_, _ = fmt.Fprintf(out, "TCP pairing relay listening on %s\n", server.Addr())
 	_, _ = fmt.Fprintf(out, "Serving paired device %q\n", targetDevice.Name)
-	if tpmModule != nil {
-		_, _ = fmt.Fprintln(out, "Attestation mode: TPM2 (hardware)")
-	} else {
-		_, _ = fmt.Fprintln(out, "Attestation mode: software")
-	}
+	_, _ = fmt.Fprintln(out, attestationModeLine(attestMode, tpmModule, tpmOpenErr))
 	if bridge != nil {
 		_, _ = fmt.Fprintln(out, "xkmsd bridge: enabled (full remote.* method set)")
 	} else {

@@ -497,13 +497,15 @@ type listenRequestHandler struct {
 func newListenRequestHandler(
 	logger *slog.Logger,
 	tpmModule xkms.TrustedPlatformModule,
+	tpmOpenErr error,
 	mode pairing.AttestationMode,
 	bridge *pairing.Bridge,
 ) (*listenRequestHandler, error) {
 	attestor, err := pairing.NewLaptopAttestor(&pairing.LaptopAttestorConfig{
-		Mode:   mode,
-		TPM:    tpmModule,
-		Logger: logger,
+		Mode:       mode,
+		TPM:        tpmModule,
+		TPMOpenErr: tpmOpenErr,
+		Logger:     logger,
 	})
 	if err != nil {
 		return nil, &WrappedError{Msg: "failed to create laptop attestor", Err: err}
@@ -614,23 +616,36 @@ func (h *listenRequestHandler) handleRemoteAttestDevice(_ context.Context, req *
 	if err != nil {
 		h.logger.Error("attestation generation failed", slog.String("error", err.Error()))
 
-		// Map errors to appropriate RPC error codes
-		switch {
-		case errors.Is(err, phone.ErrInvalidAttestationNonce):
-			return pairingproto.EncodeErrorResponse(req.ID, req.Generation, pairingproto.ErrorCodeInvalidParams, "Nonce must be 32 bytes", nil)
-		case errors.Is(err, phone.ErrTPM2Required):
-			return pairingproto.EncodeErrorResponse(req.ID, req.Generation, pairingproto.ErrorCodeAttestUnsupported, "TPM2 required but not available", nil)
-		default:
-			return pairingproto.EncodeErrorResponse(req.ID, req.Generation, pairingproto.ErrorCodeAttestFailed, err.Error(), nil)
-		}
+		// The phone gets a fixed message; the cause, which can name the
+		// device path, stays in the log above.
+		code, msg := attestDeviceErrorToRPC(err)
+		return pairingproto.EncodeErrorResponse(req.ID, req.Generation, code, msg, nil)
 	}
 
 	h.logger.Info("returning laptop attestation",
 		slog.String("format", result.Format),
 		slog.String("security_level", result.SecurityLevel),
 		slog.Int("cert_chain_len", len(result.CertificateChain)),
-		slog.Bool("boot_verified", result.BootStateVerified),
 	)
 
 	return pairingproto.EncodeResponse(req.ID, req.Generation, result)
+}
+
+
+// attestDeviceErrorToRPC maps an attestor error to the JSON-RPC error the
+// phone receives: -32010 when this host has no evidence to attest with, and
+// -32009 when it has a TPM that would not open or a quote that failed.
+func attestDeviceErrorToRPC(err error) (int, string) {
+	switch {
+	case errors.Is(err, phone.ErrInvalidAttestationNonce):
+		return pairingproto.ErrorCodeInvalidParams, "Nonce must be 32 bytes"
+	case errors.Is(err, phone.ErrTPM2Required):
+		return pairingproto.ErrorCodeAttestUnsupported, "TPM2 required but not available"
+	case errors.Is(err, pairing.ErrAttestationNoEvidence), errors.Is(err, pairingproto.ErrTPMNotConfigured):
+		return pairingproto.ErrorCodeAttestUnsupported, "this host gives no device attestation: no TPM evidence"
+	case errors.Is(err, pairingproto.ErrTPMUnavailable):
+		return pairingproto.ErrorCodeAttestFailed, "this host has a TPM but xkey cannot reach it"
+	default:
+		return pairingproto.ErrorCodeAttestFailed, "TPM attestation failed"
+	}
 }

@@ -45,14 +45,15 @@ The peripheral advertises the xKey service UUID and waits for the paired
 phone to connect. Once connected, the phone can send requests through the
 established Noise-encrypted channel.
 
-When the phone sends a remote.attestDevice request, this laptop will generate
-its attestation (using TPM2 if available, otherwise software attestation) and
-return it to the phone for verification.
+When the phone sends a remote.attestDevice request, this laptop answers with a
+TPM2 quote over its PCRs, bound to the phone's nonce, for the phone to verify.
+Without a usable TPM it answers with an error and gives no device attestation:
+it never claims a boot state or a security level it has no evidence for.
 
 Attestation Modes:
-  - auto (default): Use TPM2 if available, otherwise fall back to software
-  - tpm2: Require TPM2 attestation, fail if TPM2 is not available
-  - software: Always use software attestation, even if TPM2 is available
+  - auto (default): Use TPM2 if available; otherwise give no device attestation
+  - tpm2: Require TPM2 attestation, fail to start if TPM2 is not available
+  - software: Do not use the TPM; give no device attestation
 
 TCG Device Enrollment:
   --tpm-enrollment additionally offers this laptop's TPM to the phone acting
@@ -83,7 +84,7 @@ Examples:
   # Force TPM2 attestation (fail if TPM2 not available)
   xkey device listen --attestation-mode tpm2
 
-  # Use software attestation only
+  # Do not use the TPM; the phone gets no device attestation
   xkey device listen --attestation-mode software
 
   # Also let the phone enroll this laptop's TPM as a TCG device identity
@@ -186,14 +187,15 @@ func runDeviceListen(cmd *cobra.Command, args []string) (runErr error) {
 
 	// Initialize TPM2 if mode is not software-only
 	var tpmModule xkms.TrustedPlatformModule
+	var tpmOpenErr error
 	if attestMode != pairing.AttestationModeSoftware {
 		tpmModule, err = initTPMForAttestation(tpmDevice, tpmPCRBank, logger)
 		if err != nil {
 			if attestMode == pairing.AttestationModeTPM2 {
 				return &SentinelCauseError{Sentinel: ErrTPM2InitFailed, Cause: err}
 			}
-			logger.Warn("TPM2 not available, using software attestation",
-				slog.String("error", err.Error()))
+			tpmOpenErr = attestationTPMOpenErr(tpmDevice, err)
+			logNoDeviceAttestation(logger, tpmOpenErr)
 		}
 	}
 
@@ -240,7 +242,7 @@ func runDeviceListen(cmd *cobra.Command, args []string) (runErr error) {
 	defer collaborators.Close()
 
 	// Create the request handler that processes phone requests
-	handler, err := newListenRequestHandler(logger, tpmModule, attestMode, bridge)
+	handler, err := newListenRequestHandler(logger, tpmModule, tpmOpenErr, attestMode, bridge)
 	if err != nil {
 		return &WrappedError{Msg: "failed to create request handler", Err: err}
 	}
@@ -322,11 +324,7 @@ func runDeviceListen(cmd *cobra.Command, args []string) (runErr error) {
 
 	fmt.Printf("Listening for connections from \"%s\"...\n", targetDevice.Name)
 	fmt.Printf("Advertising as \"%s\"\n", deviceName)
-	if tpmModule != nil {
-		fmt.Println("Attestation mode: TPM2 (hardware)")
-	} else {
-		fmt.Println("Attestation mode: software")
-	}
+	fmt.Println(attestationModeLine(attestMode, tpmModule, tpmOpenErr))
 	if bridge != nil {
 		fmt.Println("xkmsd bridge: enabled (full remote.* method set)")
 	} else {
