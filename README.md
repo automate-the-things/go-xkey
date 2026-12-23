@@ -19,7 +19,9 @@ go-xkms only through its Go SDK, `github.com/jeremyhahn/go-xkms/sdk/go`.
 
 - Every feature and its status: [docs/SPEC.md](docs/SPEC.md)
 - Documentation index: [docs/README.md](docs/README.md)
+- Quick start: [docs/usage/quickstart.md](docs/usage/quickstart.md)
 - CLI reference: [docs/usage/cli/](docs/usage/cli/)
+- Releases: [docs/release.md](docs/release.md)
 - The plan: [ROADMAP.md](ROADMAP.md)
 
 ## Components
