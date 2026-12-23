@@ -1,6 +1,7 @@
 # USB — API
 
 > **Status: NORMATIVE** · Feature: `usb` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 No REST, gRPC, or GUI (Wails IPC) surface for either sub-feature. Both are
 local, host-level operations reachable only through the CLI (`cli.md`):

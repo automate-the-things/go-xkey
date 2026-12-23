@@ -1,6 +1,7 @@
 # ACME Client Namespace — Architecture
 
 > **Status: NORMATIVE** · Last verified: 2026-12-23 · Built: `account`, `endorse`, `enroll`, `renew`, `revoke` in the CLI and in the GUI service and view
+> Conflicts with this document are defects. Fix them here first.
 > Scope: the `xkey acme` namespace; the ACME client itself is [acme-issuance](https://github.com/automate-the-things/go-xkms/tree/main/docs/acme-issuance/).
 > Verbs and flags: [cli.md](cli.md). Code, tests and status: [engineering.md](engineering.md).
 

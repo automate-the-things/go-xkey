@@ -1,6 +1,7 @@
 # FIDO2 Daemon and GUI Device Host — Architecture
 
 > **Status: NORMATIVE** · Feature: `fido2` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## Overview
 

@@ -1,6 +1,7 @@
 # OATH TOTP/HOTP — Engineering
 
 > **Status: NORMATIVE** · Feature: `oath` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 See [architecture.md](architecture.md) for the component map before reading
 this document.

@@ -1,6 +1,7 @@
 # FIDO2 Daemon and GUI Device Host — Engineering Contract
 
 > **Status: NORMATIVE** · Feature: `fido2` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 This file has two halves. The first documents the exported surface this
 folder actually owns: the daemon and GUI process composition. The second is a
