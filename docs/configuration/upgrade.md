@@ -77,10 +77,20 @@ The release workflow (`.github/workflows/release.yml`) publishes, for each
 
 | Asset | Build |
 |---|---|
-| `xkey-<version>-linux-<arch>` | standard |
-| `xkey-<version>-linux-<arch>-fips` | FIPS 140-3 capable |
-| `xkey-cli-<version>-linux-<arch>` | CLI only, no desktop GUI |
+| `xkey-<version>-linux-<arch>` | standard: the release tag set, without the `nogui` tag |
+| `xkey-<version>-linux-<arch>-fips` | standard, FIPS 140-3 capable |
+| `xkey-cli-<version>-linux-<arch>` | CLI only: the `nogui` tag, links no Wails or WebKit |
 | `xkey-cli-<version>-linux-<arch>-fips` | CLI only, FIPS 140-3 capable |
+
+Every asset is a CLI. The workflow builds all four with the tag set
+`XKEY_RELEASE_TAGS` (`pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault,frost`),
+which has neither `production` nor `ble`. Without a Wails tag
+(`production`, `dev` or `bindings`) `cmd/xkey/gui_disabled.go` is built in, so
+a bare `xkey` prints build instructions instead of opening the desktop GUI;
+without `ble` the phone and BLE commands under `xkey device` are stubs that
+report the feature unavailable. For the desktop GUI or BLE, build from source
+with `make build` or `make build-local` (see
+[the README](../README.md#building)).
 
 `<version>` is the tag without its leading `v`. Each binary has a
 `<asset>.sha256` file, the output of `sha256sum`. Tags with `alpha`, `beta` or
