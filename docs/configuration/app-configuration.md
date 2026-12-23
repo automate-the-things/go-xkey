@@ -7,18 +7,33 @@ xKey uses a single YAML configuration file that merges all subsystem settings (C
 
 ## File Locations
 
-| Priority | Path | Description |
-|----------|------|-------------|
-| 1 | `~/.config/xkey/xkey.yaml` | User config (XDG standard) |
-| 2 | `/etc/xkey/xkey.yaml` | System-wide fallback |
-| 3 | Built-in defaults | The base every load starts from |
+The CLI and the desktop app read different files:
 
-`Load()` (`pkg/config/load.go:88`) reads the user file, else the system
-file. If neither file exists, the built-in defaults are loaded and the `XKEY_`
-environment overrides are still applied and validated on top of them, exactly
-as they would be over a file. This is a valid first-run state: the active
-configuration is defaults plus environment, never a file-less `DefaultConfig()`
-that ignores the environment.
+| Used by | Order |
+|---|---|
+| CLI | `--config <file>`; `$XKEY_HOME/config.yaml` or `~/.xkey/config.yaml`; `/etc/xkey/xkey.yaml`; built-in defaults |
+| Desktop app | `~/.config/xkey/xkey.yaml`; `/etc/xkey/xkey.yaml`; built-in defaults |
+
+The CLI loads its file with `LoadFromHome` (`pkg/config/load.go`), the desktop
+app with `Load()`. If no file exists, the built-in defaults are loaded and the
+`XKEY_` environment overrides are still applied and validated on top of them,
+exactly as they would be over a file. This is a valid first-run state: the
+active configuration is defaults plus environment, never a file-less
+`DefaultConfig()` that ignores the environment. A `--config` file that does not
+exist is an error before the command runs.
+
+`xkey config init` writes a default file, `xkey config show` prints the
+loaded configuration, and `xkey config path` lists the paths. All three use
+the desktop app's path, `~/.config/xkey/xkey.yaml`, as does `xkey barrier
+init` when it saves cloud KMS or PKCS#11 settings. To create a file the CLI
+reads:
+
+```bash
+xkey config init
+mkdir -p -m 700 ~/.xkey
+install -m 600 ~/.config/xkey/xkey.yaml ~/.xkey/config.yaml
+xkey --config ~/.xkey/config.yaml config show
+```
 
 ## Partial Sections Merge Over Defaults
 
@@ -186,7 +201,7 @@ phone:
 parses as one, and any other value fails the load (`pkg/config/tcp_transport.go`).
 
 Every Android attestation chain xkey verifies (pairing, reconnect,
-`device verify-user`, `device attest`, phone enrollment) is checked against the
+on-demand user verification, `device attest`, phone enrollment) is checked against the
 attestation certificate revocation status list (`RevocationSource`,
 `pkg/attestation/revocation.go:34`). `attestation_status_file` names a local copy, for a host that cannot
 reach the published list; otherwise the list is fetched from

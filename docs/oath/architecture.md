@@ -1,6 +1,7 @@
 # OATH TOTP/HOTP — Architecture
 
 > **Status: NORMATIVE** · Feature: `oath` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## Scope
 
@@ -29,7 +30,7 @@ and `BackendID` (which store manages the credential; empty means the default
 store). The shared secret is never a plain Go field: it lives in an unexported
 `*secure.Buffer` (mlocked, guard-paged memory), set through `SetSecret` and
 read back only through `Secret`, which returns a caller-owned `[]byte` copy
-the caller wipes (go-xkms#210, go-xkms#1398). `MarshalJSON`/`UnmarshalJSON` round-trip the secret through the
+the caller wipes. `MarshalJSON`/`UnmarshalJSON` round-trip the secret through the
 historical `"secret"` JSON key without ever materializing it as a
 long-lived string.
 

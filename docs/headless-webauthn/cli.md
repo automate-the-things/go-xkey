@@ -159,8 +159,15 @@ xkmsctl --server https://kms.example.com:8443 --token "$TOKEN" key list
 ## A CI enrolment, end to end
 
 ```
-xkey fido2 --storage file --storage-path "$XDG_DATA_HOME/xkey" \
-           --backend tpm2 --require-touch=false --notify none &
+# One-time host setup, as root: sudo xkey uhid setup, then log in again.
+# First run on a new store: --set-pin-stdin gives it its first PIN.
+printf '%s' "$CTAP_PIN" | xkey fido2 --storage file --backend tpm2 \
+    --set-pin-stdin --require-touch=false --notify none &
+tries=0
+until xkey fido2 status >/dev/null 2>&1; do
+    tries=$((tries + 1)); [ "$tries" -ge 30 ] && exit 1
+    sleep 1
+done
 
 # $SPKI_PIN is the server's SPKI pin; $CTAP_PIN is the authenticator's PIN.
 printf '%s' "$CTAP_PIN" | xkey auth register --pin-stdin \

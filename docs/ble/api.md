@@ -1,6 +1,7 @@
 # BLE Transport — API
 
 > **Status: NORMATIVE** · Feature: `ble` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 No REST or gRPC surface: BLE is a local radio link between this host and a
 paired phone, reachable through the CLI ([cli.md](cli.md)) and the desktop GUI's
@@ -53,11 +54,9 @@ type DiscoveredDevice struct {
 | pairing-time attestation could not be verified | `ErrPhonePairAttestationRefused` |
 | the name is already used by a different paired device | `ErrPhoneDeviceNameCollision` (in a `DetailError`) |
 
-Every other `PhoneService` method (`Connect`, `Attest`, `Sync*`, `Share*`,
-`Unpair`, ...) operates once a session exists and is not BLE-specific; it
-belongs to [phone-hsm](../phone-hsm/), which does not yet document the GUI IPC
-layer — only the go-xkms SDK transport contract. That gap is out of this
-folder's scope.
+The other `PhoneService` methods (`Connect`, `Disconnect`, `AttestDevice`,
+`Unpair`, ...) work once a session exists and are not BLE-specific; they are
+documented in [phone/api.md](../phone/api.md).
 
 ## Frontend
 

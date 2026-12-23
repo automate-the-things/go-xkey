@@ -10,8 +10,12 @@ xkey takes its settings from three places, highest precedence first:
    (`initLogging`, `cmd/xkey/cmd/root.go:297-320`), or `xkey fido2 --storage`
    → `fido2.storage` (`cmd/xkey/cmd/fido2.go:457`).
 2. **`XKEY_` environment variables**, one per config key.
-3. **The `xkey.yaml` file**, merged key by key over the built-in defaults.
-   `--config` names a different file (`root.go:221`).
+3. **The config file**, merged key by key over the built-in defaults. The
+   CLI reads `$XKEY_HOME/config.yaml` (or `~/.xkey/config.yaml`), the desktop
+   app `~/.config/xkey/xkey.yaml`; both fall back to `/etc/xkey/xkey.yaml`.
+   `--config` names a different file (`root.go:221`). `xkey config init`,
+   `show` and `path` work on the desktop app's file; see
+   [app-configuration.md](app-configuration.md#file-locations).
 
 The file schema, defaults, environment mapping and validation rules are in
 [app-configuration.md](app-configuration.md).
@@ -22,7 +26,7 @@ Every command accepts these (`cmd/xkey/cmd/root.go:221-243`):
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--config` | `~/.config/xkey/xkey.yaml` | Config file path |
+| `--config` | `$XKEY_HOME/config.yaml` or `~/.xkey/config.yaml` | Config file path (the help text names `~/.config/xkey/xkey.yaml`, the desktop app's file) |
 | `--log-level` | `info` | `debug`, `info`, `warn`, `error` |
 | `--log-file` | stderr | Log output file |
 | `--xkmsd-url` | | xkmsd server URL; enables server mode for all commands |
@@ -43,6 +47,8 @@ Every command accepts these (`cmd/xkey/cmd/root.go:221-243`):
 | OIDC and AWS login, token and session stores | [oidc](../oidc/) |
 | Enterprise policy and its HMAC | [enterprise-mode.md](enterprise-mode.md), [enterprise-setup.md](enterprise-setup.md) |
 | First-run setup | [setup-wizard](../setup-wizard/) |
+| Deployment | [deployment.md](deployment.md) |
+| Upgrades | [upgrade.md](upgrade.md) |
 
 ## FIDO2 Credential Storage
 

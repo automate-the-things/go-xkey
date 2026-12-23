@@ -1,6 +1,7 @@
 # Virtual FIDO2 Authenticator — CLI
 
-> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 Binary: `xkey`. Groups: `fido2` (the daemon, token lifecycle, and per-RP
 policy) and `uhid` (device setup). Sources: `cmd/xkey/cmd/fido2.go`,
@@ -21,7 +22,7 @@ xkey fido2 --storage file --storage-path ~/.local/share/xkey --pin --require-tou
 | Flag | Default | Notes |
 |---|---|---|
 | `--storage` | `memory` | `memory`, `file`, `barrier` |
-| `--storage-path` | `~/.xkey/data/fido2` | for `file`; resolved through the shared xkey data-directory chain (`XKEY_HOME`/`XKEY_DATA_DIR`), never the working directory (go-xkms#929) |
+| `--storage-path` | `~/.xkey/data/fido2` | for `file`; resolved through the shared xkey data-directory chain (`XKEY_HOME`/`XKEY_DATA_DIR`), never the working directory |
 | `--barrier-password-stdin` | `false` | read the barrier password from standard input, for `barrier` |
 | `--barrier-password-file` | `""` | first line of a file |
 
@@ -71,11 +72,10 @@ environment-beats-config-file order:
 its own flag declares.** `xkeyconfig.DefaultConfig()` bakes in
 `FIDO2.Attestation: "packed"` (`pkg/config/config.go`), and
 `buildFIDO2Config` installs that as the flag's own default whenever no flag,
-environment variable or config file names one -- the same three call sites
-that read `FIDO2.Attestation` from the unified config
-(`cmd/xkey/cmd/fido2.go`, `extension_serve.go`, `pkg/gui/app.go`) already
-agreed on `packed` before go-xkms#871; it only extended the same mechanism to
-`--storage`/`--storage-path`/`--name`. Those three have no such baked
+environment variable or config file names one. The three call sites that
+read `FIDO2.Attestation` from the unified config (`cmd/xkey/cmd/fido2.go`,
+`extension_serve.go`, `pkg/gui/app.go`) all agree on `packed`. The same
+mechanism resolves `--storage`/`--storage-path`/`--name`, which have no baked
 override -- `xkeyconfig.DefaultConfig().FIDO2.Storage`/`.DeviceName` are
 empty precisely so an unconfigured `xkey fido2` keeps behaving as this page's
 "The default is `memory`" says, and only an explicit
@@ -90,7 +90,7 @@ empty precisely so an unconfigured `xkey fido2` keeps behaving as this page's
 | `--pin-stdin` | `false` | read the user PIN, the Platform SRK auth for `--backend tpm2`, from standard input; else `--pin-file`, then `XKEY_PIN` |
 | `--pin-file` | `""` | read that PIN from a file's first line |
 | `--require-touch` | `true` | **require a touch even after a verified PIN** |
-| `--unified-pin` | `true` | propagate the host PIN service's user PIN to this authenticator's CTAP2 PIN hash — not a separate PKCS#11/file sync; see [the setup-wizard doc on the one governing PIN backend](../setup-wizard/engineering.md#shared-governing-pin-strategy-go-xkms307) |
+| `--unified-pin` | `true` | propagate the host PIN service's user PIN to this authenticator's CTAP2 PIN hash — not a separate PKCS#11/file sync; see [the setup-wizard doc on the one governing PIN backend](../setup-wizard/engineering.md#shared-governing-pin-strategy) |
 | `--timeout` | `30s` | how long to wait for presence |
 
 `--set-pin-stdin` is a first-PIN operation. It runs the authenticator's
@@ -243,11 +243,14 @@ what recovers a forgotten user PIN — so nothing can show it to you again.
 
 | Verb | Purpose |
 |---|---|
-| `uhid setup` (hidden; no flags) | Configure `/dev/uhid` permissions (requires root; invoked via privilege escalation, e.g. the GUI's polkit/pkexec helper, not normally run directly) |
+| `uhid setup` (hidden; no flags) | Configure `/dev/uhid` permissions (requires root: run it with `sudo`, or the GUI runs it through its polkit/pkexec helper) |
 
 ```
-xkey uhid setup
+sudo xkey uhid setup      # loads uhid, installs the udev rule, adds you to group input
 ```
+
+It refuses to run without root. Log out and back in afterwards, so the new
+group applies.
 
 ## `xkey fido2 policy` / `xkey fido2 profile` — per-relying-party policy
 
@@ -266,7 +269,6 @@ takes effect. Blocking a relying party therefore survives later writes that
 do not mention `--blocked`.
 
 ```
-xkey uhid setup
 xkey fido2 policy list
 xkey fido2 policy set --rpid example.com --uv required --enterprise
 xkey fido2 policy get --rpid example.com
@@ -279,7 +281,7 @@ xkey fido2 profile show
 
 ```
 xkey fido2 \
-    --storage file --storage-path "$XDG_DATA_HOME/xkey" \
+    --storage file --storage-path "${XDG_DATA_HOME:-$HOME/.local/share}/xkey" \
     --backend tpm2 --attestation tpm \
     --pin --require-touch \
     --notify dialog

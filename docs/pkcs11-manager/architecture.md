@@ -1,6 +1,7 @@
 # PKCS#11 Module/Token Manager — Architecture
 
 > **Status: NORMATIVE** · Feature: `pkcs11-manager` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## The problem
 
@@ -14,19 +15,21 @@ registered, not only after the user has connected to a specific slot.
 The module/token lifecycle itself (`RegisterModule`, `RefreshSlots`,
 `Connect`, ...) is not xkey's to own: it is hardware-crypto logic, and xkey
 consumes hardware crypto exclusively through `go-xkms/sdk/go` per the
-project's ownership-and-SDK-boundary rules (`00-ownership-and-sdk-boundary.md`).
+project's ownership-and-SDK-boundary rules.
 What xkey does own is bridging that manager's view of the world into its own
 backend registry (`pkg/backendregistry`), which is what every other part
 of the GUI and CLI reads to discover available backends.
+`PKCS11Service` registers each present slot as a backend, on the manager from
+`go-xkms/pkg/pkcs11/manager` reached through `go-xkms/sdk/go`.
 
 ## Shape chosen: PKCS11Service owns registry synchronization, the manager owns hardware
 
 ```
 ┌──────────────────────────────┐
 │ go-xkms/pkg/pkcs11/manager   │  module load, slot enumeration, token
-│ (reached via sdk/go)         │  init, sessions -- hardware concerns only,
+│ (via go-xkms/sdk/go)         │  init, sessions -- hardware concerns only,
 └──────────────┬───────────────┘  no knowledge that xkey or a registry exist
-               │ xkms.PKCS11Manager (sdk/go alias)
+               │ xkms.PKCS11Manager (go-xkms/sdk/go alias)
                ▼
 ┌──────────────────────────────┐
 │ pkg/gui/services             │  wraps the manager, translates its types to
@@ -39,23 +42,22 @@ of the GUI and CLI reads to discover available backends.
 └──────────────────────────────┘  wizard, key operations) reads
 ```
 
-`PKCS11Service` is built entirely on the sdk/go-exposed manager
-(`xkms.PKCS11Manager = pkg/pkcs11/manager.Manager`, `xkms.PKCS11SlotInfo =
-pkg/pkcs11/manager.SlotInfo`, ...). It never imports `go-xkms/pkg/*`
-directly, per the architecture gate in `00-ownership-and-sdk-boundary.md`:
-xkey production code imports only sdk/go and its subpackages.
+`PKCS11Service` is built entirely on the manager `go-xkms/sdk/go` exposes
+(`xkms.PKCS11Manager = go-xkms/pkg/pkcs11/manager.Manager`, `xkms.PKCS11SlotInfo =
+go-xkms/pkg/pkcs11/manager.SlotInfo`, ...). It never imports `go-xkms/pkg/*`
+directly, per the architecture gate:
+xkey production code imports only `go-xkms/sdk/go` and its subpackages.
 
 ## Two kinds of registry entry, and why both exist
 
-The registry already had one way to represent a PKCS#11 backend before this
-feature: a coarse, single entry per **configured module**, created either
+The registry represents a PKCS#11 backend in two ways. The first is a coarse, single entry per **configured module**, created either
 when the unified config loads at startup (`App.populateBackendRegistry`) or
 when the user explicitly configures one through the admin UI
 (`AdminService.ConfigureBackend`). That entry's ID is the module ID chosen at
 configuration time, it carries generic PKCS#11 capabilities, and it exists
 whether or not the module is currently loaded.
 
-This feature adds a second, finer-grained kind: a **per-slot entry**,
+The second, finer-grained kind is a **per-slot entry**,
 registered and unregistered automatically as `PKCS11Service` observes the
 manager's slot table change. Its ID is `<moduleID>-slot-<slotID>`, which
 cannot collide with a module-level ID (module IDs never contain `-slot-N`),
@@ -71,23 +73,13 @@ are the three tokens plugged in right now, pick one" before the user commits
 to a slot. The module-level entry is what the user's saved configuration
 resolves to across restarts.
 
-## One manager, no second implementation
-
-Auto-registering each present slot as a backend lives directly in
-`PKCS11Service`, built on the same manager the rest of xkey uses
-(`go-xkms/pkg/pkcs11/manager` via `sdk/go`). There is no separate
-module/token manager package beside it: a second implementation would
-duplicate module load, slot enumeration, sessions and errors for one added
-capability.
-
 ## Rejected: teaching the manager about the registry
 
 An alternative was to give `go-xkms/pkg/pkcs11/manager` itself a
-`WithRegistry`-style option and have it call into `backendregistry` directly.
-That was rejected: the
+`WithRegistry`-style option and have it call into `backendregistry` directly. Rejected: the
 manager is hardware-crypto logic owned by go-xkms proper and reached by
 several consumers beyond xkey (see
-[docs/pkcs11-provider-module/engineering.md](https://github.com/automate-the-things/go-xkms/blob/main/docs/pkcs11-provider-module/engineering.md#pkgpkcs11manager)); teaching it about
+[go-xkms/docs/pkcs11-provider-module/engineering.md](https://github.com/automate-the-things/go-xkms/blob/main/docs/pkcs11-provider-module/engineering.md#pkgpkcs11manager)); teaching it about
 one consumer's GUI-facing registry type would invert the dependency the SDK
 boundary exists to enforce. `PKCS11Service` sits on the xkey side of that
 boundary already, so the synchronization logic belongs there.
@@ -102,7 +94,7 @@ that surface. The feature has no `xkey` verb.
 `cmd/xkey/cmd/piv_pkcs11.go` (`-tags pkcs11`) is a separate, unrelated CLI
 concern -- PIV certificate storage backed by a PKCS#11 token for the `xkey
 piv` command group -- and does not go through `PKCS11Service` or the
-registry synchronization this feature adds.
+registry synchronization this feature performs.
 
 ## Cross-references
 
@@ -111,5 +103,3 @@ registry synchronization this feature adds.
 - [PKCS#11 transport](../pkcs11/architecture.md) -- the `pkcs11` feature: the
   embedded and IPC `PKCS11Transport` and `--backend pkcs11`, a different
   PKCS#11-adjacent concern in xkey
-- `00-ownership-and-sdk-boundary.md` -- the ownership-and-SDK-boundary
-  constitution (company standards repository)

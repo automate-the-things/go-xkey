@@ -1,6 +1,7 @@
 # Secret Service — User Guide
 
 > **Status: NORMATIVE** · Feature: `secret-service` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## What this is for
 
@@ -16,6 +17,10 @@ secret store alongside xkey.
 - A D-Bus session bus — present on any normal desktop login session.
 
 ## Running the daemon
+
+Stop any other secret service first (GNOME Keyring, KWallet): the daemon
+does not replace one that is running, it reports that a service is already
+running and exits.
 
 ```
 xkey secret-service
