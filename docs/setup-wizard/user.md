@@ -10,7 +10,7 @@ The release binaries have no desktop app, so build it from source and start
 it with `--gui`:
 
 ```
-make build               # release binaries have no desktop app
+make build   # needs Docker; without it use make build-local (needs Node.js and the webkit, libusb and bluetooth development packages)
 build/bin/xkey --gui
 ```
 
@@ -53,8 +53,8 @@ the switch is set.
 
 ## Enterprise
 
-The Security Officer runs **SO provisioning** and chooses the SO PIN
-themselves. Each user is later onboarded by entering the SO PIN the
+The Security Officer chooses **Enterprise** in the wizard, provisions the
+installation and chooses the SO PIN themselves. Each user is later onboarded by entering the SO PIN the
 administrator gives them, then choosing their own User PIN. The SO PIN is
 not stored on the user's device at any point.
 
@@ -75,8 +75,10 @@ SO PIN there.
 
 ## Too many wrong User PINs
 
-Unlocking xKey from the command line (`xkey unlock`) is limited to 8 wrong
-attempts before it refuses outright, whatever you type next. This is a
+Unlocking xKey, in its window or with `xkey unlock` against a running
+`xkey extension serve`, is limited to 8 wrong attempts before it refuses
+outright, whatever you type next. (A locked desktop app opens no local
+socket, so `xkey unlock` cannot reach it; unlock it in its window.) This is a
 separate budget from anything the authenticator itself enforces, kept
 specifically because a locked device's own credential store is sealed and
 cannot count attempts against itself while it is sealed — the very state a
