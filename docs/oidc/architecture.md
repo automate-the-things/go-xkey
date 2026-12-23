@@ -11,13 +11,13 @@ configured (`--xkmsd-url`, `XKMSD_URL` or the config), a **server** backend:
 the same `xkey oidc` commands then act on the server's OIDC credentials,
 which xkmsd holds and refreshes ([go-xkms/docs/oidc-credentials](https://github.com/automate-the-things/go-xkms/tree/main/docs/oidc-credentials/)).
 `providers list` shows both; `--local` keeps a command on the local backend.
-Without an xkmsd the local backend is exactly what it always was. Both run
+Without an xkmsd only the local backend exists. Both run
 on the one OIDC core, `go-xkms/pkg/oidc` from the pinned go-xkms module
 (`cmd/xkey/cmd/oidc_server.go` holds the server-mode dispatch).
 
 ## Scope
 
-The `go-xkms/pkg/oidc` package (moved there from xkey so xkmsd shares
+The `go-xkms/pkg/oidc` package (it lives in go-xkms so xkmsd shares
 it; this repository keeps only `pkg/oidc/aws` and `pkg/oidc/handlers`) is an OpenID Connect relying party: PKCE
 authorization-code login against any OIDC-compliant provider, an AWS Console
 native DPoP login, provider configuration management, and an access/refresh
@@ -52,30 +52,28 @@ Neither reimplements the OAuth exchange itself.
 
 ## The problem
 
-Before go-xkms#4, `cmd/xkey/cmd/oidc.go` persisted the CLI's active OIDC
-session as plaintext JSON at a fixed path (`~/.xkey/tokens.json`), through a
-hand-rolled `os.ReadFile`/`os.WriteFile` pair independent of every other
-secret-bearing CLI store. That put an OAuth2 access token, refresh token,
-and ID token — the CLI's most sensitive artifact, since the refresh token is
-a durable bearer credential for the provider account — on disk unencrypted
-whenever a barrier was available and protecting every other CLI secret
-(`xkey oath`, `xkey fido2 --storage barrier`, the Noise pairing key), and
-held them as ordinary Go strings in the process the whole time they were in
-memory.
+The CLI keeps its active OIDC session — an OAuth2 access token, refresh
+token, and ID token — on this host. It is the CLI's most sensitive artifact,
+since the refresh token is a durable bearer credential for the provider
+account. Two exposures have to be closed: the tokens must not sit on disk
+unencrypted while a barrier is available and protects every other CLI secret
+(`xkey oath`, `xkey fido2 --storage barrier`, the Noise pairing key), and they
+must not live in memory as ordinary Go strings, which cannot be wiped and
+may be paged out to swap.
 
 ## The decision
 
-The CLI OIDC token store moves behind the same barrier-first, warn-and-proceed
-decision every other CLI secret store already makes, and holds the token
+The CLI OIDC token store sits behind the same barrier-first, warn-and-proceed
+decision every other CLI secret store makes, and holds the token
 values in protected memory while resident in the process — two independent,
 complementary properties:
 
 1. **At rest**: `openOIDCTokenStore` (`cmd/xkey/cmd/oidc_token_store.go`)
    calls `resolveSecretStoreBackend` (`barrier_store.go`) — the exact
-   function `xkey oath` and `xkey fido2` already call — to decide whether a
+   function `xkey oath` and `xkey fido2` call — to decide whether a
    barrier is initialized. A barrier-encrypted `xkms.StorageBackend` is used
-   when one is; the historical unencrypted file is used, with the one
-   standard "unencrypted at rest" warning `resolveSecretStoreBackend` already
+   when one is; a plain unencrypted file store is used, with the one
+   standard "unencrypted at rest" warning `resolveSecretStoreBackend`
    logs, when none is. There is no second encryption scheme, no separate
    wrapping key, and no code path that decides this question independently
    of `resolveSecretStoreBackend`.
@@ -98,33 +96,30 @@ is orthogonal and applies either way.
 ## Why one active session, not one per issuer
 
 `go-xkms/pkg/oidc.TokenStore` (used by the GUI) indexes tokens by issuer, supporting
-multiple concurrent provider sessions. The CLI never adopted that model: a
-`login` always replaces whatever was previously stored, `token`/`refresh`/
+multiple concurrent provider sessions. The CLI does not use that model: a
+`login` overwrites the one stored session, `token`/`refresh`/
 `logout` always operate on that one stored entry, and the `--provider` flag
 on `refresh` selects which provider's *endpoints* to use, not which of
 several stored sessions to update. `openOIDCTokenStore` keeps this
 single-active-session behavior deliberately — extending the CLI to concurrent
-multi-provider sessions is a product decision independent of go-xkms#4 and
-is not made here. `oidcCLITokenStore` is therefore a single Put/Get/Delete
+multi-provider sessions is a product decision separate from how tokens are
+stored, and this design does not make it. `oidcCLITokenStore` is therefore a single Put/Get/Delete
 key, not the issuer-keyed `go-xkms/pkg/oidc.DAOStore` the GUI uses; reusing it
-would have required inventing a synthetic per-CLI issuer
+would require inventing a synthetic per-CLI issuer
 key with no real meaning.
 
 ## No migration, by design
 
-go-xkms#4 deletes the CLI's ad hoc plaintext format outright: the
-`os.WriteFile`/`os.ReadFile` bodies of `storeToken`/`loadToken`,
-`saveTokenStore` and the `OIDCTokenStore{Tokens []OIDCStoredToken}` envelope
-are gone, not deprecated. `storeToken`/`loadToken` survive only as thin
-`openOIDCTokenStore` + `Save`/`Load` wrappers. `oidcCLITokenStore.Load` treats a value that fails to unmarshal
-as the current format — including a file left over in the old shape, if one
-happens to still exist at the (different) default location — the same as
-"nothing stored": `ErrOIDCNoTokensFound`, prompting the operator to run
-`xkey oidc login` again, never a hard parse failure. The stack's
-pre-release-alpha policy (no deprecated fields, no legacy read paths, no
-compat shims) makes this the correct choice rather than carrying a
-migration path for a data format a handful of local CLI users held
-temporarily.
+The store has exactly one format: the JSON serialization of one
+`OIDCStoredToken` under the store key. `storeToken`/`loadToken` are thin
+`openOIDCTokenStore` + `Save`/`Load` wrappers; nothing in the CLI reads or
+writes tokens through any other path. `oidcCLITokenStore.Load` returns
+`ErrOIDCNoTokensFound` — the same as "nothing stored" — for a value that does
+not unmarshal as an `OIDCStoredToken` or has an empty issuer, prompting the
+operator to run `xkey oidc login` again, never a hard parse failure. There is
+no reader for any other token-file shape: the stack's pre-release-alpha policy
+(no deprecated fields, no legacy read paths, no compat shims) rules one out,
+and logging in again costs the operator one browser round trip.
 
 ## Where the store lives
 
@@ -191,18 +186,17 @@ argument.
   not a secret, so it gives no confidentiality; without a barrier the GUI
   keeps tokens in memory only (see
   [engineering.md](engineering.md#gui-token-store)). The CLI's
-  other secret stores (`xkey oath`, `xkey fido2 --storage barrier`) never had
-  this second scheme; reusing `resolveSecretStoreBackend` here keeps exactly
+  other secret stores (`xkey oath`, `xkey fido2 --storage barrier`) have no
+  second scheme either; reusing `resolveSecretStoreBackend` here keeps exactly
   one CLI mechanism that decides "is the barrier initialized," rather than a
   second, independently-drifting one.
-- **Migrating an older plaintext token file automatically.** Rejected per the
-  stack's no-backward-compatibility policy during the pre-release alpha: an
-  automatic migration path is itself a legacy read path this stack does not
-  carry.
+- **Reading or converting a token file in any other format.** Rejected per
+  the stack's no-backward-compatibility policy during the pre-release alpha: a
+  conversion path is itself a legacy read path this stack does not carry.
 - **Per-issuer token storage** (reusing `go-xkms/pkg/oidc.DAOStore` directly).
-  Rejected because the CLI's UX has never supported concurrent provider
-  sessions; adopting it here would be a silent, unrequested product change
-  bundled into a storage-hardening fix.
+  Rejected because the CLI offers one active session, not concurrent provider
+  sessions; per-issuer storage would change that product behaviour silently,
+  and a storage design is not the place to decide it.
 
 ## See also
 

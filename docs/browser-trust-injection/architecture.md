@@ -10,10 +10,9 @@ certificates to open TLS connections without warnings. `SSL_CERT_FILE` does
 not solve this: it reaches OpenSSL-based child processes, but Chrome reads
 its trust roots from an NSS `cert9.db`/`key4.db` pair and Firefox reads its
 own profile's `cert9.db` — neither consults the OpenSSL environment at all
-(`TrustSyncer` doc comment, `pkg/gui/services/browser_service.go:35-48`). Setting the variable and
-calling the problem solved produced exactly the failure it was meant to
-prevent: a TLS interstitial in a browser the user had just been told to
-trust.
+(`TrustSyncer` doc comment, `pkg/gui/services/browser_service.go:35-48`). Setting only the variable
+leaves the browser showing a TLS interstitial for a CA the user was just told
+to trust.
 
 ## Where this lives
 
@@ -59,9 +58,9 @@ gate:
   resolved target store** — keyed by browser family *and* the currently
   configured profile mode — not globally, because the on-disk store a sync
   writes to depends on both (`secure_browser_service.go:38-51`,
-  `:774-785`). A single global hash was tried first and caused a launch in
-  one profile mode to mark a *different* mode's store falsely up to date,
-  leaving that store with stale CAs. `browserStorePresent`
+  `:774-785`). A single global hash would let a launch in one profile mode
+  mark a *different* mode's store falsely up to date, leaving that store with
+  stale CAs. `browserStorePresent`
   (`secure_browser_service.go:733-742`) additionally probes for the
   resolved store's `cert9.db` on disk, so a store wiped externally after its
   hash was recorded still gets resynced rather than silently skipped.
@@ -126,9 +125,11 @@ the managed profile rather than the user's real home
 - **Shelling out to `certutil`.** Rejected in favor of the pure-Go
   `nssdb.Writer`, removing a runtime dependency on the NSS command-line
   tools being installed.
-- **Firefox `policies.json` via `MOZ_POLICIES_FILE`.** Tried, then
-  abandoned once found non-functional for a per-user, per-profile launcher —
-  see above.
-- **A single global trust-hash.** Tried, then replaced by the
-  per-resolved-target-store keying described above once it was shown to
-  desync a mode-switched store.
+- **Firefox `policies.json` via `MOZ_POLICIES_FILE`.** Rejected: Firefox
+  loads `policies.json` only from system-protected paths and honors no
+  environment variable or per-user override, so it cannot carry trust for a
+  per-user, per-profile launcher — see above.
+- **A single global trust-hash.** Rejected in favor of the
+  per-resolved-target-store keying described above: one hash for every store
+  lets a sync of one profile mode mark a different mode's store up to date,
+  leaving that store with stale CAs.

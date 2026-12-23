@@ -270,7 +270,7 @@ backend is not known yet:
   `getInfo` makes no presence claim, and `up` keeps its default.
 
 `getNextAssertion` replays the first assertion's UP and UV flags for the rest
-of the batch, as CTAP 2.1 §6.3 requires. This is unchanged.
+of the batch, as CTAP 2.1 §6.3 requires.
 
 These tests in `cmd_composite_gesture_test.go` cover this over CTAP:
 `TestCompositeUV_FlagComesFromOwningMember`,

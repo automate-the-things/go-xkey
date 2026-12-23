@@ -267,11 +267,14 @@ this feature folder does.
 
 ## Rejected alternatives
 
-- **Comparing PCRs in software before unsealing.** The previous barrier
-  auto-unseal read the PCRs, compared them with a stored snapshot, and then
-  unsealed with an empty password — the TPM never enforced the policy, and
-  a fallback "direct TPM unseal" skipped the check entirely. Auto-unseal now
-  has the TPM release the password through the policy's own session.
+- **Comparing PCRs in software before unsealing.** A check in xkey's own
+  code is only as strong as the code path that runs it: any caller that
+  skips the comparison, or a process that reads the snapshot and then
+  unseals with an empty password, gets the credential without the platform
+  state ever being proved to the TPM. Auto-unseal instead seals the barrier
+  credential under the policy and has the TPM release it through a policy
+  session, so the TPM checks the PCRs and the policy's approval and refuses
+  when they do not hold; there is no unseal path that bypasses it.
 - **A separate xKey policy store.** The TPM would not enforce it, and it would duplicate the shared TPM policy model.
 
 - **Auto-provisioning an unprovisioned TPM's SRK as a side effect of an
@@ -280,10 +283,10 @@ this feature folder does.
   handle; real hardware is provisioned once, out of band, with `xkey tpm
   provision`/`install`, and stays provisioned. Silently provisioning the
   TPM's owner hierarchy from a headless daemon's unseal path would be a
-  security-relevant behaviour change (it creates persistent TPM objects) no
-  narrower change should make unilaterally, so headless auto-unseal treats
-  "no TPM, or an unprovisioned one" as a typed failure and falls back,
-  exactly as the direct-unseal path already did.
+  security-relevant side effect (it creates persistent TPM objects) that only
+  an explicit operator command should cause, so headless auto-unseal treats
+  "no TPM, or an unprovisioned one" as a typed failure and the caller falls
+  back to a manual unseal.
 - **Threading the auto-unseal TPM connection's closer through one-shot CLI
   commands** (`xkey oath`, `xkey backup`, `xkey barrier unseal --auto`).
   These are single, short-lived processes; the connection is deliberately
@@ -292,12 +295,11 @@ this feature folder does.
   long-running daemon (`xkey extension serve`) does thread it, to an
   explicit shutdown defer.
 - **Moving `BarrierAutoUnsealService`/`TPMAccessor`/`BarrierService` out of
-  `pkg/gui/services`.** That package already compiled into, and was
-  already imported directly by, the plain CLI binary before headless
-  auto-unseal existed (no Wails build tag gates the package as a whole) —
-  it was already the de facto shared, non-GUI-coupled layer despite its
-  path. A real physical move remains open as follow-up work; this feature
-  did not force it.
+  `pkg/gui/services`.** No Wails build tag gates that package as a whole: it
+  compiles into, and is imported directly by, the plain CLI binary, so it
+  serves as the shared, non-GUI-coupled layer despite its path. Headless
+  auto-unseal works from there; a move would change import paths without
+  changing behaviour.
 
 ## See also
 
