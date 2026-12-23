@@ -52,6 +52,17 @@ func agentListenAddress(cmd *cobra.Command) string {
 	return configuredAddress(cmd, "listen", agentCfg.ListenAddress, xkeyconfig.DefaultConfig().Agent.ListenAddress)
 }
 
+// agentTLSFiles resolves the agent server's certificate, key and client CA
+// files: --tls-cert, --tls-key and --tls-ca, else agent.tls_cert_file,
+// agent.tls_key_file and agent.tls_ca_file. A path set in neither place is
+// empty.
+func agentTLSFiles(cmd *cobra.Command) (certFile, keyFile, caFile string) {
+	agentCfg, _ := listenerConfig()
+	return configuredAddress(cmd, "tls-cert", agentCfg.TLSCertFile, ""),
+		configuredAddress(cmd, "tls-key", agentCfg.TLSKeyFile, ""),
+		configuredAddress(cmd, "tls-ca", agentCfg.TLSCAFile, "")
+}
+
 // relayListenAddress resolves the address `xkey device relay` binds:
 // --listen, else phone.relay_listen_address, else the built-in default.
 func relayListenAddress(cmd *cobra.Command) string {

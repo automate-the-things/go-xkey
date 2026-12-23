@@ -14,17 +14,28 @@
 package agent
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 // testCertBundle generates a CA certificate and a signed server/client
@@ -35,6 +46,9 @@ type testCertBundle struct {
 	ServerKeyPath  string
 	ClientCertPath string
 	ClientKeyPath  string
+	// ClientKey is the client certificate's private key, from which a
+	// test derives the agent ID it enrolls.
+	ClientKey *ecdsa.PrivateKey
 }
 
 func generateTestCerts(t *testing.T) *testCertBundle {
@@ -81,10 +95,13 @@ func generateTestCerts(t *testing.T) *testCertBundle {
 		SerialNumber: big.NewInt(2),
 		Subject:      pkix.Name{CommonName: "localhost"},
 		DNSNames:     []string{"localhost"},
-		NotBefore:    time.Now().Add(-1 * time.Hour),
-		NotAfter:     time.Now().Add(24 * time.Hour),
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		// server.Addr() returns an IP address, which a client dials and
+		// verifies, so the certificate names the loopback addresses too.
+		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback},
+		NotBefore:   time.Now().Add(-1 * time.Hour),
+		NotAfter:    time.Now().Add(24 * time.Hour),
+		KeyUsage:    x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
 
 	serverCertDER, err := x509.CreateCertificate(rand.Reader, serverTemplate, caCert, &serverKey.PublicKey, caKey)
@@ -128,6 +145,7 @@ func generateTestCerts(t *testing.T) *testCertBundle {
 		ServerKeyPath:  serverKeyPath,
 		ClientCertPath: clientCertPath,
 		ClientKeyPath:  clientKeyPath,
+		ClientKey:      clientKey,
 	}
 }
 
@@ -146,6 +164,46 @@ func writeECKey(t *testing.T, path string, key *ecdsa.PrivateKey) {
 		t.Fatalf("failed to marshal key: %v", err)
 	}
 	writePEM(t, path, "EC PRIVATE KEY", keyDER)
+}
+
+// testTLSServerConfig returns a server Config on an ephemeral loopback
+// port with the bundle's server certificate and key, and no CA file, so
+// the server does not ask a client for a certificate.
+func testTLSServerConfig(certs *testCertBundle) *Config {
+	cfg := DefaultConfig()
+	cfg.ListenAddress = "127.0.0.1:0"
+	cfg.TLSCertFile = certs.ServerCertPath
+	cfg.TLSKeyFile = certs.ServerKeyPath
+	return cfg
+}
+
+// testTLSClientConfig returns a ClientConfig that dials addr with the
+// bundle's client certificate and key and trusts the bundle's CA. It does
+// not reconnect.
+func testTLSClientConfig(certs *testCertBundle, addr string) *ClientConfig {
+	cfg := DefaultClientConfig()
+	cfg.MasterAddress = addr
+	cfg.TLSCertFile = certs.ClientCertPath
+	cfg.TLSKeyFile = certs.ClientKeyPath
+	cfg.TLSCAFile = certs.CACertPath
+	cfg.ReconnectBackoffMax = 0
+	return cfg
+}
+
+// startTestTLSServer starts a server from testTLSServerConfig and stops it
+// when the test ends.
+func startTestTLSServer(t *testing.T, certs *testCertBundle) *Server {
+	t.Helper()
+	enrollment, _ := testEnrollmentService(t)
+	server, err := NewServer(testTLSServerConfig(certs), enrollment, testLogger())
+	if err != nil {
+		t.Fatalf("failed to create server: %v", err)
+	}
+	if err := server.Start(); err != nil {
+		t.Fatalf("failed to start server: %v", err)
+	}
+	t.Cleanup(func() { _ = server.Stop() })
+	return server
 }
 
 func TestServer_BuildTLSConfig_WithCerts(t *testing.T) {
@@ -378,5 +436,222 @@ func TestServer_StartWithMTLS(t *testing.T) {
 
 	if !server.IsRunning() {
 		t.Error("server should be running")
+	}
+}
+
+// startMTLSTestServer starts a server with the bundle's server certificate,
+// key and CA, and enrolls the bundle's client certificate as an agent.
+func startMTLSTestServer(t *testing.T, certs *testCertBundle) *Server {
+	t.Helper()
+	cfg := DefaultConfig()
+	cfg.ListenAddress = "127.0.0.1:0"
+	cfg.TLSCertFile = certs.ServerCertPath
+	cfg.TLSKeyFile = certs.ServerKeyPath
+	cfg.TLSCAFile = certs.CACertPath
+
+	enrollment, store := testEnrollmentServiceWithStore(t)
+	agentID, err := publicKeyFingerprint(certs.ClientKey.Public())
+	if err != nil {
+		t.Fatalf("fingerprint agent key: %v", err)
+	}
+	if err := store.SaveAgent(&AgentInfo{
+		ID:                     agentID,
+		CertificateFingerprint: agentID,
+		CertificateSerial:      "3",
+		Status:                 "active",
+	}); err != nil {
+		t.Fatalf("save agent: %v", err)
+	}
+
+	server, err := NewServer(cfg, enrollment, testLogger())
+	if err != nil {
+		t.Fatalf("failed to create server: %v", err)
+	}
+	if err := server.Start(); err != nil {
+		t.Fatalf("start with mTLS failed: %v", err)
+	}
+	t.Cleanup(func() { _ = server.Stop() })
+	return server
+}
+
+// invokeUnknown calls a method the server does not implement. A server
+// that completed the handshake answers Unimplemented.
+func invokeUnknown(t *testing.T, conn *grpc.ClientConn) error {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return conn.Invoke(ctx, "/xkey.test.Unknown/Method", &emptypb.Empty{}, &emptypb.Empty{})
+}
+
+func TestServer_MTLS_EnrolledAgentRPCIsAnswered(t *testing.T) {
+	certs := generateTestCerts(t)
+	server := startMTLSTestServer(t, certs)
+
+	clientCfg := DefaultClientConfig()
+	clientCfg.MasterAddress = server.Addr()
+	clientCfg.TLSCertFile = certs.ClientCertPath
+	clientCfg.TLSKeyFile = certs.ClientKeyPath
+	clientCfg.TLSCAFile = certs.CACertPath
+	clientCfg.ReconnectBackoffMax = 0
+
+	client, err := NewClient(clientCfg, testLogger())
+	if err != nil {
+		t.Fatalf("failed to create client: %v", err)
+	}
+	if err := client.Connect(context.Background()); err != nil {
+		t.Fatalf("connect failed: %v", err)
+	}
+	defer func() { _ = client.Disconnect() }()
+
+	err = invokeUnknown(t, client.Connection())
+	if status.Code(err) != codes.Unimplemented {
+		t.Fatalf("expected the server to answer Unimplemented over mTLS, got %v", err)
+	}
+}
+
+func TestServer_MTLS_ClientWithoutCertificateGetsNoAnswer(t *testing.T) {
+	certs := generateTestCerts(t)
+	server := startMTLSTestServer(t, certs)
+
+	caPEM, err := os.ReadFile(certs.CACertPath)
+	if err != nil {
+		t.Fatalf("read CA: %v", err)
+	}
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(caPEM)
+
+	conn, err := grpc.NewClient(server.Addr(), grpc.WithTransportCredentials(
+		credentials.NewTLS(&tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13})))
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	err = invokeUnknown(t, conn)
+	if err == nil || status.Code(err) == codes.Unimplemented {
+		t.Fatalf("expected no answer for a client with no certificate, got %v", err)
+	}
+}
+
+func TestServer_MTLS_ClientWithoutTLSGetsNoAnswer(t *testing.T) {
+	certs := generateTestCerts(t)
+	server := startMTLSTestServer(t, certs)
+
+	conn, err := grpc.NewClient(server.Addr(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	err = invokeUnknown(t, conn)
+	if err == nil || status.Code(err) == codes.Unimplemented {
+		t.Fatalf("expected no answer for a client without TLS, got %v", err)
+	}
+}
+
+// freeLoopbackAddr returns a loopback address with a port nothing listens on.
+func freeLoopbackAddr(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	addr := l.Addr().String()
+	if err := l.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	return addr
+}
+
+func TestServer_Start_RefusesWithoutCertificateAndKey(t *testing.T) {
+	certs := generateTestCerts(t)
+	cases := map[string]struct{ cert, key string }{
+		"no certificate or key": {},
+		"certificate only":      {cert: certs.ServerCertPath},
+		"key only":              {key: certs.ServerKeyPath},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			addr := freeLoopbackAddr(t)
+			cfg := DefaultConfig()
+			cfg.ListenAddress = addr
+			cfg.TLSCertFile = tc.cert
+			cfg.TLSKeyFile = tc.key
+			cfg.TLSCAFile = certs.CACertPath
+
+			enrollment, _ := testEnrollmentService(t)
+			server, err := NewServer(cfg, enrollment, testLogger())
+			if err != nil {
+				t.Fatalf("failed to create server: %v", err)
+			}
+			err = server.Start()
+			if !errors.Is(err, ErrTLSCertificateRequired) {
+				t.Fatalf("expected ErrTLSCertificateRequired, got %v", err)
+			}
+			if server.IsRunning() {
+				t.Error("server should not be running")
+			}
+			if got := server.Addr(); got != "" {
+				t.Errorf("server should have no address, got %q", got)
+			}
+			// The address is still free: the refused start bound nothing.
+			l, err := net.Listen("tcp", addr)
+			if err != nil {
+				t.Fatalf("the refused start left %s bound: %v", addr, err)
+			}
+			_ = l.Close()
+		})
+	}
+}
+
+func TestClient_Connect_RefusesWithoutCertificateAndKey(t *testing.T) {
+	certs := generateTestCerts(t)
+	cases := map[string]struct{ cert, key string }{
+		"no certificate or key": {},
+		"certificate only":      {cert: certs.ClientCertPath},
+		"key only":              {key: certs.ClientKeyPath},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			master, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatalf("listen: %v", err)
+			}
+			defer func() { _ = master.Close() }()
+			accepted := make(chan struct{}, 1)
+			go func() {
+				conn, acceptErr := master.Accept()
+				if acceptErr == nil {
+					accepted <- struct{}{}
+					_ = conn.Close()
+				}
+			}()
+
+			clientCfg := DefaultClientConfig()
+			clientCfg.MasterAddress = master.Addr().String()
+			clientCfg.TLSCertFile = tc.cert
+			clientCfg.TLSKeyFile = tc.key
+			clientCfg.TLSCAFile = certs.CACertPath
+
+			client, err := NewClient(clientCfg, testLogger())
+			if err != nil {
+				t.Fatalf("failed to create client: %v", err)
+			}
+			err = client.Connect(context.Background())
+			if !errors.Is(err, ErrTLSCertificateRequired) {
+				t.Fatalf("expected ErrTLSCertificateRequired, got %v", err)
+			}
+			if client.IsConnected() {
+				t.Error("client should not be connected")
+			}
+			if client.Connection() != nil {
+				t.Error("client should hold no connection")
+			}
+			select {
+			case <-accepted:
+				t.Fatal("the refused client opened a connection to the master")
+			case <-time.After(300 * time.Millisecond):
+			}
+		})
 	}
 }

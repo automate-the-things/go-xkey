@@ -82,7 +82,6 @@ Usage: `xkey acme endorse [flags]`
 | `--port` | string | 8080 | port of the challenge listener |
 | `--timeout` | duration | 30s | endorsement timeout |
 | `--tpm-device` | string |  | TPM device path |
-| `--tpm-simulator` | bool | false | use the TPM simulator |
 
 ## xkey acme enroll
 
@@ -101,7 +100,6 @@ Usage: `xkey acme enroll [flags]`
 | `--port` | string | 8080 | port of the challenge listener |
 | `--timeout` | duration | 30s | enrollment timeout |
 | `--tpm-device` | string |  | TPM device path |
-| `--tpm-simulator` | bool | false | use the TPM simulator |
 
 ## xkey acme renew
 
@@ -210,9 +208,9 @@ Usage: `xkey agent start [flags]`
 | `--cert-profile` | string | client | xkmsd CA profile used to sign enrolling agent CSRs |
 | `--cert-validity-days` | int | 0 | validity period for issued agent certificates (0 uses the CA default) |
 | `--listen` | string |  | Listen address as host:port (default: agent.listen_address, :9443) |
-| `--tls-ca` | string |  | TLS CA certificate file used to verify connecting agents (the xkmsd trust bundle comes from XKMSD_TLS_CA) |
-| `--tls-cert` | string |  | TLS certificate file |
-| `--tls-key` | string |  | TLS private key file |
+| `--tls-ca` | string |  | TLS CA certificate file used to verify connecting agents (default: agent.tls_ca_file; the xkmsd trust bundle comes from XKMSD_TLS_CA) |
+| `--tls-cert` | string |  | TLS certificate file, required (default: agent.tls_cert_file) |
+| `--tls-key` | string |  | TLS private key file, required (default: agent.tls_key_file) |
 
 ## xkey agent status
 
@@ -432,7 +430,6 @@ Inherited by subcommands:
 |---|---|---|---|
 | `--data-dir` | string |  | data directory for barrier storage (default: ~/.xkey/data) |
 | `--tpm-device` | string |  | TPM device path for the tpm2 strategy (default: $TPM_DEVICE_PATH or /dev/tpmrm0) |
-| `--tpm-simulator` | bool | false | Use the in-process TPM simulator instead of a hardware device (requires a simulator build) |
 
 ## xkey barrier init
 
@@ -1009,7 +1006,6 @@ Usage: `xkey extension serve [flags]`
 | `--pin-state` | string |  | PIN state directory path |
 | `--so-pin-stdin` | bool | false | Read the SO PIN from standard input |
 | `--tpm-device` | string |  | TPM device path for the tpm2 barrier strategy (default: $TPM_DEVICE_PATH or /dev/tpmrm0) |
-| `--tpm-simulator` | bool | false | Use the in-process TPM simulator instead of a hardware device (requires a simulator build) |
 
 ## xkey extension status
 
@@ -1917,7 +1913,6 @@ Inherited by subcommands:
 |---|---|---|---|
 | `--data-dir` | string |  | data directory for PIN state (default: ~/.xkey/data) |
 | `--tpm-device` | string |  | TPM device path probed when the governing PIN strategy is tpm2 (default: $TPM_DEVICE_PATH or /dev/tpmrm0) |
-| `--tpm-simulator` | bool | false | use the in-process TPM simulator instead of a hardware device (requires a simulator build) |
 
 ## xkey pin change-so
 
@@ -2233,7 +2228,6 @@ Usage: `xkey secret-service [flags]`
 | `--data-dir` | string |  | data directory for barrier storage (default: ~/.xkey/data) |
 | `--strategy` | string |  | barrier seal strategy override (default: the strategy the barrier was initialized with) |
 | `--tpm-device` | string |  | TPM device path for the tpm2 strategy (default: $TPM_DEVICE_PATH or /dev/tpmrm0) |
-| `--tpm-simulator` | bool | false | use the in-process TPM simulator instead of a hardware device (requires a simulator build) |
 
 ## xkey ssh
 
@@ -2597,7 +2591,6 @@ Inherited by subcommands:
 | `--device` | string | /dev/tpmrm0 | TPM device path |
 | `--hierarchy-auth` | string |  | Hierarchy authorization password |
 | `--output`, `-o` | string | text | Output format (text, json) |
-| `--simulator` | bool | false | Use TPM simulator instead of hardware TPM |
 | `--verbose`, `-v` | bool | false | Enable verbose output |
 
 ## xkey tpm authority

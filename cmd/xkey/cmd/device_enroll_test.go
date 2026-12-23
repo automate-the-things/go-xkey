@@ -18,11 +18,15 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"io"
+	"log/slog"
 	"math/big"
 	"net"
 	"os"
@@ -579,6 +583,85 @@ func TestProbeMasterWithClientCert_InvalidAddress(t *testing.T) {
 	require.True(t, roots.AppendCertsFromPEM(ca.certPEM))
 
 	assert.Error(t, probeMasterWithClientCert("no-port", ca.issueClientCert(t), roots))
+}
+
+// writeServerTLSFiles writes a server certificate from ca, valid for
+// 127.0.0.1, its key and ca's certificate to files, and returns their paths.
+func writeServerTLSFiles(t *testing.T, ca *testCA) (certFile, keyFile, caFile string) {
+	t.Helper()
+
+	serverCert := ca.issueServerCert(t)
+	keyDER, err := x509.MarshalPKCS8PrivateKey(serverCert.PrivateKey)
+	require.NoError(t, err)
+
+	dir := t.TempDir()
+	certFile = filepath.Join(dir, "server.pem")
+	keyFile = filepath.Join(dir, "server-key.pem")
+	caFile = filepath.Join(dir, "agents-ca.pem")
+	require.NoError(t, os.WriteFile(certFile,
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: serverCert.Certificate[0]}), 0o600))
+	require.NoError(t, os.WriteFile(keyFile,
+		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600))
+	require.NoError(t, os.WriteFile(caFile, ca.certPEM, 0o600))
+	return certFile, keyFile, caFile
+}
+
+// revocationFreeCA is a testCA that revokes nothing, so it can back the
+// enrollment service of a real agent.Server.
+type revocationFreeCA struct{ *testCA }
+
+func (revocationFreeCA) RevokeCertificate(string) error { return nil }
+func (revocationFreeCA) IsRevoked(string) (bool, error) { return false, nil }
+
+// startAgentMaster starts a real agent.Server with mTLS against ca, with
+// enrolled as its one enrolled agent, and returns its address.
+func startAgentMaster(t *testing.T, ca *testCA, enrolled tls.Certificate) string {
+	t.Helper()
+
+	cfg := agent.DefaultConfig()
+	cfg.ListenAddress = "127.0.0.1:0"
+	cfg.TLSCertFile, cfg.TLSKeyFile, cfg.TLSCAFile = writeServerTLSFiles(t, ca)
+
+	leaf, err := x509.ParseCertificate(enrolled.Certificate[0])
+	require.NoError(t, err)
+	spki, err := x509.MarshalPKIXPublicKey(leaf.PublicKey)
+	require.NoError(t, err)
+	sum := sha256.Sum256(spki)
+	agentID := hex.EncodeToString(sum[:])
+
+	store := agent.NewMemoryStore()
+	require.NoError(t, store.SaveAgent(&agent.AgentInfo{
+		ID:                     agentID,
+		CertificateFingerprint: agentID,
+		CertificateSerial:      leaf.SerialNumber.Text(16),
+		Status:                 "active",
+	}))
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	enrollment, err := agent.NewEnrollmentService(cfg, revocationFreeCA{ca}, store, logger)
+	require.NoError(t, err)
+	server, err := agent.NewServer(cfg, enrollment, logger)
+	require.NoError(t, err)
+	require.NoError(t, server.Start())
+	t.Cleanup(func() { _ = server.Stop() })
+	return server.Addr()
+}
+
+// TestProbeMasterWithClientCert_RealAgentServer verifies the probe against
+// a real agent server: it succeeds for an enrolled agent and fails for a
+// certificate from another CA.
+func TestProbeMasterWithClientCert_RealAgentServer(t *testing.T) {
+	ca := newTestCA(t)
+	enrolled := ca.issueClientCert(t)
+	address := startAgentMaster(t, ca, enrolled)
+
+	roots := x509.NewCertPool()
+	require.True(t, roots.AppendCertsFromPEM(ca.certPEM))
+
+	assert.NoError(t, probeMasterWithClientCert(address, enrolled, roots))
+
+	stranger := newTestCA(t)
+	assert.Error(t, probeMasterWithClientCert(address, stranger.issueClientCert(t), roots))
 }
 
 // --- command metadata ---

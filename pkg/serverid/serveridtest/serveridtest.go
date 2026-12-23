@@ -79,7 +79,7 @@ func NewTLSServer(t testing.TB, handler http.Handler) (*httptest.Server, string)
 	srv := httptest.NewUnstartedServer(handler)
 	srv.TLS = &tls.Config{
 		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
-		MinVersion:   tls.VersionTLS12,
+		MinVersion:   tls.VersionTLS13,
 	}
 	srv.StartTLS()
 	t.Cleanup(srv.Close)

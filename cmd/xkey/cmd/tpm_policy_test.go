@@ -382,7 +382,7 @@ func TestTPMPolicyCreate_RefusesAnExistingName(t *testing.T) {
 
 func TestOpenLocalTPMPolicies_FailsWithoutATPM(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	_, err := openLocalTPMPolicies(logger, t.TempDir(), filepath.Join(t.TempDir(), "no-such-tpm"), false)
+	_, err := openLocalTPMPolicies(logger, t.TempDir(), filepath.Join(t.TempDir(), "no-such-tpm"))
 	assert.ErrorIs(t, err, ErrLocalTPMPoliciesOpenFailed)
 }
 
@@ -390,7 +390,7 @@ func TestTryBarrierPolicyAutoUnseal_FailsWithoutATPM(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	barrierSvc := services.NewBarrierService(t.TempDir(), logger)
 	unsealed, closer, err := tryBarrierPolicyAutoUnseal(context.Background(), logger, barrierSvc, t.TempDir(),
-		xkms.StrategyPassphrase, filepath.Join(t.TempDir(), "no-such-tpm"), false)
+		xkms.StrategyPassphrase, filepath.Join(t.TempDir(), "no-such-tpm"))
 	assert.False(t, unsealed)
 	assert.Nil(t, closer)
 	assert.ErrorIs(t, err, ErrLocalTPMPoliciesOpenFailed)
