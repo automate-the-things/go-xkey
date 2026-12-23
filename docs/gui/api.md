@@ -1,6 +1,7 @@
 # xKey Desktop GUI — API
 
 > **Status: NORMATIVE** · Feature: `gui` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 The GUI's API is the set of Go types Wails binds to the frontend — there is
 no separate network protocol for it (the Unix-socket IPC server is a
