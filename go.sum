@@ -248,8 +248,8 @@ github.com/go-sql-driver/mysql v1.11.0 h1:0dFnuu2mR7g+8Smo/rL18y1WnTLgVrHttzSahf
 github.com/go-sql-driver/mysql v1.11.0/go.mod h1:evJsoGjlO/9BFsnfXyjtluDYb3OSGzPNOnUaBl/2Dao=
 github.com/go-test/deep v1.1.1 h1:0r/53hagsehfO4bzD2Pgr/+RgHqhmf+k1Bpse2cTu1U=
 github.com/go-test/deep v1.1.1/go.mod h1:5C2ZWiW0ErCdrYzpqxLbTX7MG14M9iiw8DgHncVwcsE=
-github.com/go-viper/mapstructure/v2 v2.5.0 h1:vM5IJoUAy3d7zRSVtIwQgBj7BiWtMPfmPEgAXnvj1Ro=
-github.com/go-viper/mapstructure/v2 v2.5.0/go.mod h1:oJDH3BJKyqBA2TXFhDsKDGDTlndYOZ6rGS0BRZIxGhM=
+github.com/go-viper/mapstructure/v2 v2.6.0 h1:UMNJPL8AWYJALWOsrdHf90VZIHi0WB1ICFrIlbUrtWs=
+github.com/go-viper/mapstructure/v2 v2.6.0/go.mod h1:oJDH3BJKyqBA2TXFhDsKDGDTlndYOZ6rGS0BRZIxGhM=
 github.com/go-webauthn/webauthn v0.18.2 h1:0BeftmEHU7i3Dv0VFwBtidy/ba37Vcdjvqst9EYu8Sk=
 github.com/go-webauthn/webauthn v0.18.2/go.mod h1:hEXaOuLxvZ3zG9miZe3ehlyeVso9AtklXG+kTn36k+A=
 github.com/go-webauthn/x v0.3.1 h1:1ff37z3XfmTTomkhlURgGizLIDyOvPgTt2t9nlzKLRo=
@@ -366,10 +366,10 @@ github.com/jeremyhahn/go-tpm v0.0.0-20261108040111-edb18e51d83f h1:WurSKYWHVDIHP
 github.com/jeremyhahn/go-tpm v0.0.0-20261108040111-edb18e51d83f/go.mod h1:9tkuoXrRnWRb2b6ce36+5HFVBI8MoVLpWAqx5AcR6y0=
 github.com/jeremyhahn/go-truststrap v0.7.1-alpha h1:3yuOg1WBLwKT6HOqTxEn5OUJbGcQ68rszD7XgIyaays=
 github.com/jeremyhahn/go-truststrap v0.7.1-alpha/go.mod h1:UQAVYMRw30DA4GbRNmbgN/Lk4UpKIYfgcbOoJPwbSEE=
-github.com/jeremyhahn/go-xkms v0.70.4-alpha h1:X0lRR3iwlcazgY85BskfRpVRfbmMdOXrbHWNAjfGrGY=
-github.com/jeremyhahn/go-xkms v0.70.4-alpha/go.mod h1:V5aD0DkAFZFHKtuYUouohZAUUeDMlWRXkzL02+naE/I=
-github.com/jeremyhahn/go-xkms/sdk/go v0.70.4-alpha h1:gvplwCQxE1XX8v3GQ4CaBbW6zTwDtRiaWLqfNZE1vdk=
-github.com/jeremyhahn/go-xkms/sdk/go v0.70.4-alpha/go.mod h1:u9N2FM01Nz1fXO0iFHu7Upcd0aiusbTx74PwvZiB9Eg=
+github.com/jeremyhahn/go-xkms v0.70.6-alpha h1:xcbVS8ZwjPIaGSg64Wm956OqEzbWyl32w3mpHDqLxhM=
+github.com/jeremyhahn/go-xkms v0.70.6-alpha/go.mod h1:V5aD0DkAFZFHKtuYUouohZAUUeDMlWRXkzL02+naE/I=
+github.com/jeremyhahn/go-xkms/sdk/go v0.70.6-alpha h1:Utu0RKcGpGIRcKsNPPbKWSd48fALwWd7ah4bI/YfMs4=
+github.com/jeremyhahn/go-xkms/sdk/go v0.70.6-alpha/go.mod h1:u9N2FM01Nz1fXO0iFHu7Upcd0aiusbTx74PwvZiB9Eg=
 github.com/jeroenrinzema/psql-wire v0.20.0 h1:7pW5lAaU/FaOVq+BxI3cZRTtXDsVYPrhDAiwKsXYvfQ=
 github.com/jeroenrinzema/psql-wire v0.20.0/go.mod h1:i7+aXJyIrgcXmbTkij68LdFs03w2f9kt18HIUo+eXmY=
 github.com/jezek/xgb v1.1.1 h1:bE/r8ZZtSv7l9gk6nU0mYx51aXrvnyb44892TwSaqS4=
@@ -568,8 +568,8 @@ github.com/tmc/scp v0.0.0-20170824174625-f7b48647feef h1:7D6Nm4D6f0ci9yttWaKjM1T
 github.com/tmc/scp v0.0.0-20170824174625-f7b48647feef/go.mod h1:WLFStEdnJXpjK8kd4qKLwQKX/1vrDzp5BcDyiZJBHJM=
 github.com/tobischo/argon2 v0.2.0 h1:qo701fE9AsxHUIfHlO9HxBwMgvsW+ADgddXP5GVYvaA=
 github.com/tobischo/argon2 v0.2.0/go.mod h1:CcHsOigH7ztpY+OxaaVC7F4z1RXDU51vXIu/B6gKbho=
-github.com/tobischo/gokeepasslib/v3 v3.7.1 h1:1zGDG4UaL/GMLNmFL2u+NxHnSUWyoUiLrK5R+NgcB9o=
-github.com/tobischo/gokeepasslib/v3 v3.7.1/go.mod h1:x0HfdOwNRR17H0nD239odnOWCZ8J/lP4o+A4u1FciZE=
+github.com/tobischo/gokeepasslib/v3 v3.7.2 h1:fEHhXDV2JTCyTP+VptFrmsfo9emOq7HEKHE1aWbD0oY=
+github.com/tobischo/gokeepasslib/v3 v3.7.2/go.mod h1:pxTLLauNaWTQE75F5JDf6ome+5QbVaRAZ5aomeH4JM4=
 github.com/transparency-dev/merkle v0.0.2 h1:Q9nBoQcZcgPamMkGn7ghV8XiTZ/kRxn1yCG81+twTK4=
 github.com/transparency-dev/merkle v0.0.2/go.mod h1:pqSy+OXefQ1EDUVmAJ8MUhHB9TXGuzVAT58PqBoHz1A=
 github.com/valyala/bytebufferpool v1.0.0 h1:GqA5TC/0021Y/b9FG4Oi9Mr3q7XYx6KllzawFIhcdPw=
@@ -594,8 +594,8 @@ github.com/vmihailenco/tagparser/v2 v2.0.0 h1:y09buUbR+b5aycVFQs/g70pqKVZNBmxwAh
 github.com/vmihailenco/tagparser/v2 v2.0.0/go.mod h1:Wri+At7QHww0WTrCBeu4J6bNtoV6mEfg5OIWRZA9qds=
 github.com/wailsapp/go-webview2 v1.0.23 h1:jmv8qhz1lHibCc79bMM/a/FqOnnzOGEisLav+a0b9P0=
 github.com/wailsapp/go-webview2 v1.0.23/go.mod h1:qJmWAmAmaniuKGZPWwne+uor3AHMB5PFhqiK0Bbj8kc=
-github.com/wailsapp/wails/v2 v2.17.3 h1:e/sfnaeYwiP2gzzz1mduIUvqyePuzaK1LnSu269JGsU=
-github.com/wailsapp/wails/v2 v2.17.3/go.mod h1:oj2ZhYZ3ob7KKOtmYtfm6v5pmacg8IKdA+qY2J1/iWQ=
+github.com/wailsapp/wails/v2 v2.17.4 h1:FOHslJInBrj5eMW3yDzufP7S6ZwGpLnxMOuu1bzCY8k=
+github.com/wailsapp/wails/v2 v2.17.4/go.mod h1:oj2ZhYZ3ob7KKOtmYtfm6v5pmacg8IKdA+qY2J1/iWQ=
 github.com/weppos/publicsuffix-go v0.50.4 h1:5I+2DJPcr6Rouaw+/YuD37rrMTT0vaRd1t9WrpGpANQ=
 github.com/weppos/publicsuffix-go v0.50.4/go.mod h1:/rOa781xBykZhHK/I3QeHo92qdDKVmKZKF7s8qAEM/4=
 github.com/x448/float16 v0.8.4 h1:qLwI1I70+NjRFUR3zs1JPUCgaCXSh3SW62uAKT1mSBM=
