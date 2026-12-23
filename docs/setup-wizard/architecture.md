@@ -47,10 +47,10 @@ Go, and the Go side is the one that refuses.
 
 | Step | Label | Delegate |
 |---|---|---|
-| 1 | Creating encrypted storage | `StorageService` (LUKS only) |
-| 2 | Configuring PINs | `PINService` (may fail here; retried at 6) |
-| 3 | Provisioning TPM keys | `TPMService` |
-| 4 | Initializing platform key store | `TPMService` |
+| 1 | Provisioning TPM keys | `TPMService.Install` |
+| 2 | Initializing platform key store | `TPMService.InitializePlatformKeyStore` |
+| 3 | Creating encrypted storage | `StorageService` (LUKS only) |
+| 4 | Configuring PINs | `PINService` (may fail here; retried at 6) |
 | 5 | Initializing built-in encryption | `BarrierService` |
 | 6 | Initializing data directory | `initDataDirFunc`, then PIN retry |
 | 7 | Configuring password protection | `StaticPasswordService` (saves the User PIN copy) |
@@ -59,6 +59,31 @@ Go, and the Go side is the one that refuses.
 
 Step 5 must precede step 6 so the password store can sit on the barrier.
 Step 6 must precede step 7 because the store does not exist before it.
+
+### `ApplySOProvisioning` step order
+
+| Step | Label | Delegate |
+|---|---|---|
+| 1 | Provisioning TPM keys | `TPMService.Install` |
+| 2 | Initializing platform key store | `TPMService.InitializePlatformKeyStore` |
+| 3 | Configuring SO PIN | `PINService` |
+| 4 | Initializing built-in encryption | `BarrierService` |
+| 5 | Initializing data directory | `initDataDirFunc` |
+| 6 | Writing security policy | `ApplySOProvisioning` |
+| 7 | Computing policy integrity HMAC | `ApplySOProvisioning` |
+
+### TPM provisioning stops setup
+
+Both flows run steps 1 and 2 (`runSetupTPMProvisioning`) before they write
+any xkey state. If step 1 or 2 fails on a host that has a TPM, setup stops,
+saves nothing, and returns `*SetupTPMProvisionError`, which names the failed
+step and matches `ErrSetupTPMProvisioningFailed`. The exception is an explicit
+Passphrase choice under Data Sealing without RequireTPM: setup goes on with a
+warning that the TPM is not in use. With no TPM on the host, steps 1 and 2 are
+skipped with a warning, unless the tpm2 barrier or RequireTPM was asked for;
+then setup stops with `ErrTPMNotAvailable` as the cause. TPM state is not
+rolled back, so a rerun uses the same SO PIN. See
+[api.md](api.md) and [engineering.md](engineering.md).
 
 There is no platform-policy step: the built-in `platform` TPM policy always
 exists. When the operator asks for auto-unseal, step 8 creates the named TPM
