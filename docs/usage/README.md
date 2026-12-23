@@ -16,14 +16,12 @@ The go-xkms CLI provides a comprehensive command-line interface for managing key
 
 - [CLI Documentation](cli/README.md) - Complete CLI reference and usage guide
 
-Key CLI topics:
-- [Key Management Commands](cli/key.md) - Generate, import, export, and manage cryptographic keys
-- [Certificate Management](cli/cert.md) - Issue, import, and manage X.509 certificates
-- [Backend Management](cli/backends.md) - Configure and switch between storage backends
-- [User Management](cli/user.md) - User account operations and permissions
-- [Administrator Management](cli/admin.md) - Administrative operations and controls
-- [FIDO2 Security Keys](cli/fido2.md) - Hardware security key operations
-- [Threshold Signatures (FROST)](cli/frost.md) - Distributed threshold cryptography
+Key CLI topics (`xkmsctl`, documented in go-xkms):
+- [Key Management Commands](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/cli.md) - Generate, import, export, and manage cryptographic keys; also `xkmsctl backends`
+- [Certificate Management](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/cli.md) - Issue, import, and manage X.509 certificates
+- [User and Administrator Management](https://github.com/automate-the-things/go-xkms/blob/main/docs/user-onboarding/cli.md) - `xkmsctl user` and `xkmsctl admin`
+- [FIDO2 Security Keys](https://github.com/automate-the-things/go-xkms/blob/main/docs/fido2-ctap2/cli.md) - Hardware security key operations
+- [Threshold Signatures (FROST)](https://github.com/automate-the-things/go-xkms/blob/main/docs/frost-threshold-signing/cli.md) - Distributed threshold cryptography
 - [TLS Operations](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/cli.md) - TLS certificate and chain retrieval (canonical: `docs/certificate-authority/`)
 
 ## Key Management
