@@ -69,8 +69,10 @@ counterpart to the CLI. It picks between two code paths per call:
   `getRemoteCertificate`, `generateRemoteKey`), used for backends the local
   process cannot reach directly (hardware HSMs behind xkmsd, for example).
 
-`GetCAAvailability()` reports, per registered backend, whether a CA is
-configured to sign PIV keys — the GUI surfaces this so `GenerateKeyAdvanced`
+`GetCAAvailability()` reports, for each of the two paths (`local` and
+`remote`), whether a CA can sign PIV keys: `local` when local storage is
+enabled and `SetLocalCAAvailable(true)` was called, `remote` when a transport
+client is set — the GUI surfaces this so `GenerateKeyAdvanced`
 can offer a CA-signed output format only where one exists, the same
 distinction `piv generate --output-format ca-signed` makes on the CLI.
 
