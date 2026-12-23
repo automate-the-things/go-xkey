@@ -83,8 +83,13 @@ never inspects whether a `*SecretValue` resolves. Every error is
 `*config.DetailError` wrapping the sentinel
 `config.ErrBarrierCloudKMSConfigInvalid` (`errors.go`), naming the specific
 field. `Config.Barrier.CloudKMS` (`BarrierSection`, `config.go`) is the
-persisted location `xkey barrier init` writes to and `xkey barrier
-unseal`/`extension serve` read from.
+section `xkey barrier init` writes, with `config.Save`, to
+`~/.config/xkey/xkey.yaml` (the desktop app's file), and that `xkey barrier
+unseal`/`extension serve` read from the config the CLI loaded: `--config`,
+else `<home>/config.yaml`, else `/etc/xkey/xkey.yaml` (`initConfig`,
+`root.go`). They find the saved settings only with
+`--config ~/.config/xkey/xkey.yaml` or after the settings are copied into
+the CLI's file.
 
 `BarrierAWSKMSConfig.KeyID` is the one field `Validate` does
 NOT format-check: an existing CMK's key ID, key ARN, alias, or alias ARN to
@@ -307,7 +312,7 @@ Sealed-blob store (`SealService`/`AutoUnsealService`, GUI-only):
 | TPM policy registry | `<data dir>/tpm-policies`, opened with `state.storage_engine` (default `file`) | Outside the barrier, so boot-time auto-unseal can read it; the GUI and CLI open the same stores |
 | TPM device | `--tpm-device`/`--tpm-simulator` flags → `TPM_DEVICE_PATH` env → `/dev/tpmrm0` (`resolveTPMDevice`, `extension_serve.go`) | `--tpm-simulator` requires a `-tags tpm_simulator` build; never for production data |
 | Barrier password | `--barrier-password-stdin` flag → `--barrier-password-file` → `XKEY_BARRIER_PASSWORD` env → interactive prompt (terminal only) (`resolveBarrierPassword`) | Not consulted when auto-unseal succeeds, or for a cloud-KMS-strategy barrier |
-| Cloud KMS connection settings | `xkey barrier init --strategy <id> --<provider>-...` flags, persisted to `Config.Barrier.CloudKMS.<Provider>` | Read back by every later `unseal`/`extension serve`; never re-specified on the command line |
+| Cloud KMS connection settings | `xkey barrier init --strategy <id> --<provider>-...` flags, saved to `Config.Barrier.CloudKMS.<Provider>` in `~/.config/xkey/xkey.yaml` | Read by `unseal`/`extension serve` from the config the CLI loaded, so they need `--config ~/.config/xkey/xkey.yaml` or the settings copied into `<home>/config.yaml`; never re-specified as flags |
 
 ## Tests
 
