@@ -119,7 +119,7 @@ func TestSecretServiceCmd_Registered(t *testing.T) {
 	}
 	require.True(t, found, "secret-service must be registered under the root command")
 
-	for _, name := range []string{"bus", "data-dir", "strategy", "tpm-device", "tpm-simulator", "barrier-password-stdin", "barrier-password-file"} {
+	for _, name := range []string{"bus", "data-dir", "strategy", "tpm-device", "barrier-password-stdin", "barrier-password-file"} {
 		assert.NotNil(t, secretServiceCmd.Flags().Lookup(name), "missing --%s flag", name)
 	}
 }

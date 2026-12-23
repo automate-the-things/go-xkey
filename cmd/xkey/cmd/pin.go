@@ -48,9 +48,6 @@ var (
 	// "xkey barrier" and "xkey extension serve" (see resolveTPMDevice).
 	pinTPMDevice string
 
-	// pinTPMSimulator is the --tpm-simulator flag for pin commands.
-	pinTPMSimulator bool
-
 	// pinStdinMu guards pinStdin and pinStdinReader.
 	pinStdinMu sync.Mutex
 
@@ -141,8 +138,6 @@ func init() {
 		"data directory for PIN state (default: ~/.xkey/data)")
 	pinCmd.PersistentFlags().StringVar(&pinTPMDevice, "tpm-device", "",
 		"TPM device path probed when the governing PIN strategy is tpm2 (default: $TPM_DEVICE_PATH or /dev/tpmrm0)")
-	pinCmd.PersistentFlags().BoolVar(&pinTPMSimulator, "tpm-simulator", false,
-		"use the in-process TPM simulator instead of a hardware device (requires a simulator build)")
 }
 
 // getPINStdinReader returns the shared buffered reader for piped stdin.
@@ -272,7 +267,7 @@ func newPINService(dataDir string) (*qrdbsdk.PINService, error) {
 	backend, _, err := xkms.ResolvePINBackend(xkms.PINResolveConfig{
 		PINDir: pinDir,
 		Config: xkms.PINSelectConfig{
-			TPM:      newPINTPMProvider(logger, dataDir, pinTPMDevice, pinTPMSimulator, persistedTPM2),
+			TPM:      newPINTPMProvider(logger, dataDir, pinTPMDevice, persistedTPM2),
 			Software: cliSoftwarePINProvider{pinDir: pinDir},
 			Logger:   logger,
 		},

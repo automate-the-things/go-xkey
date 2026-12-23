@@ -13,7 +13,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -146,6 +149,20 @@ type Phone struct {
 	// and it is a real lifetime bug rather than a test artefact — the same
 	// shape as reading a destroyed key on a slow shutdown.
 	staticPub []byte
+
+	// mu guards the state below: the responder goroutine writes it while a
+	// test reads it.
+	mu sync.Mutex
+
+	// credentials are the FIDO2 credential keys made by generateKey, keyed by
+	// the hex of the credential ID.
+	credentials map[string]*credentialKey
+
+	// paired is the desktop this phone confirmed a pairing with, nil before.
+	paired *pairingRecord
+
+	// dir, when set, is where every change of state is saved (phone_store.go).
+	dir string
 }
 
 // NewPhone builds a phone with a persistent Noise identity and a persistent
@@ -190,7 +207,7 @@ func (p *Phone) StaticPublicKey() []byte { return append([]byte(nil), p.staticPu
 //
 // known selects the identity-ack branch: false is a first pairing (the phone
 // has no record of this desktop), true is a reconnect.
-func (p *Phone) Serve(ctx context.Context, t *testing.T, tr *MemTransport, known bool, exchanges int, done chan<- error) {
+func (p *Phone) Serve(ctx context.Context, t *testing.T, tr pairingproto.Transport, known bool, exchanges int, done chan<- error) {
 	t.Helper()
 
 	go func() {
@@ -202,7 +219,23 @@ func (p *Phone) Serve(ctx context.Context, t *testing.T, tr *MemTransport, known
 // finishes early can stop the responder deterministically instead of leaving it
 // blocked on a receive that will never come. A goroutine outliving its subtest
 // is what let t.Cleanup wipe the static key under it.
-func (p *Phone) Run(ctx context.Context, tr *MemTransport, known bool, exchanges int) error {
+func (p *Phone) Run(ctx context.Context, tr pairingproto.Transport, known bool, exchanges int) error {
+	return p.serve(ctx, tr, func([]byte) (bool, []byte) {
+		if known {
+			return true, p.EchoFingerprint
+		}
+		return false, nil
+	}, exchanges)
+}
+
+// recognise decides, from the initiator's static key, whether the phone
+// answers as a known device and which fingerprint it echoes if so.
+type recognise func(initiatorPub []byte) (known bool, fingerprint []byte)
+
+// serve runs one connection. exchanges < 0 serves until the initiator hangs
+// up (the transport reports io.EOF), which is how the TCP listener runs a
+// desktop session whose length it cannot know in advance.
+func (p *Phone) serve(ctx context.Context, tr pairingproto.Transport, decide recognise, exchanges int) error {
 	// 1. Identity exchange. The initiator sends [0x01, pubkey(32)].
 	idMsg, err := tr.Receive(ctx)
 	if err != nil {
@@ -216,11 +249,12 @@ func (p *Phone) Run(ctx context.Context, tr *MemTransport, known bool, exchanges
 	// 2. Answer as a known or a new device, and compute the prologue the same
 	//    way the initiator does. An empty prologue is the first-pairing case.
 	var prologue []byte
+	known, fingerprint := decide(initiatorPub)
 	if known {
-		if err := tr.Send(ctx, append([]byte{pairingproto.IdentityAckKnown}, p.EchoFingerprint...)); err != nil {
+		if err := tr.Send(ctx, append([]byte{pairingproto.IdentityAckKnown}, fingerprint...)); err != nil {
 			return err
 		}
-		prologue = Prologue(initiatorPub, p.EchoFingerprint)
+		prologue = Prologue(initiatorPub, fingerprint)
 	} else {
 		if err := tr.Send(ctx, []byte{pairingproto.IdentityAckUnknown}); err != nil {
 			return err
@@ -278,20 +312,49 @@ func (p *Phone) Run(ctx context.Context, tr *MemTransport, known bool, exchanges
 	//    lane hit the identical hazard in its own E2E test. Deriving by hand
 	//    here makes the phone an independent oracle, exactly as the DAK lays
 	//    out the transcript by hand rather than calling BuildAttestTranscript.
-	binding := ChannelBinding(initiatorPub, p.staticPub, prologue)
+	session := &exchangeSession{
+		binding:      ChannelBinding(initiatorPub, p.staticPub, prologue),
+		initiatorPub: initiatorPub,
+	}
 
 	// 5. Serve the encrypted exchanges.
-	for i := 0; i < exchanges; i++ {
-		if err := p.serveExchange(ctx, tr, sess, binding); err != nil {
+	for i := 0; exchanges < 0 || i < exchanges; i++ {
+		if err := p.serveExchange(ctx, tr, sess, session); err != nil {
+			if exchanges < 0 && errors.Is(err, errHungUp) {
+				return nil
+			}
 			return err
 		}
 	}
 	return nil
 }
 
+// errHungUp marks the initiator closing the connection between requests: the
+// normal end of an open-ended session.
+var errHungUp = errors.New("initiator hung up")
+
+// exchangeSession is what a handler knows about the session its request
+// arrived on.
+type exchangeSession struct {
+	// binding is the channel binding this phone derived for the session.
+	binding []byte
+	// initiatorPub is the desktop's static Noise key from the identity message.
+	initiatorPub []byte
+}
+
+// rpcRefusal is an answer the phone gives as a JSON-RPC error instead of a
+// result: the connection stays up, as it does on a handset that refuses one
+// request (an unknown credential, say) and serves the next.
+type rpcRefusal struct {
+	code    int
+	message string
+}
+
+func (e *rpcRefusal) Error() string { return fmt.Sprintf("refused (%d): %s", e.code, e.message) }
+
 // exchangeHandler answers one decoded request. The binding is the channel
 // binding this phone derived for the session the request arrived on.
-type exchangeHandler func(p *Phone, req *pairingproto.Request, binding []byte) (any, error)
+type exchangeHandler func(p *Phone, req *pairingproto.Request, session *exchangeSession) (any, error)
 
 // exchangeHandlers routes a request by method. A method a real handset would
 // refuse is refused here too: the loop returns an error rather than inventing
@@ -301,17 +364,24 @@ var exchangeHandlers = map[string]exchangeHandler{
 	pairingproto.MethodPairingConfirm:    (*Phone).confirmPairing,
 	pairingproto.MethodLocalAttestDevice: (*Phone).attestDevice,
 	pairingproto.MethodLocalVerifyUser:   (*Phone).verifyUser,
+	pairingproto.MethodGenerateKey:       (*Phone).generateKey,
+	pairingproto.MethodSign:              (*Phone).sign,
+	pairingproto.MethodLoadKey:           (*Phone).loadKey,
+	pairingproto.MethodDeleteKey:         (*Phone).deleteKey,
 }
 
 // serveExchange handles one encrypted JSON-RPC round trip.
 func (p *Phone) serveExchange(
 	ctx context.Context,
-	tr *MemTransport,
+	tr pairingproto.Transport,
 	sess *bootstrap.NoiseSession,
-	binding []byte,
+	session *exchangeSession,
 ) error {
 	ciphertext, err := tr.Receive(ctx)
 	if err != nil {
+		if errors.Is(err, io.EOF) {
+			return fmt.Errorf("%w: %w", errHungUp, err)
+		}
 		return err
 	}
 	plaintext, err := sess.Decrypt(ciphertext)
@@ -327,12 +397,17 @@ func (p *Phone) serveExchange(
 	if !ok {
 		return fmt.Errorf("unexpected method %q", req.Method)
 	}
-	result, err := handler(p, req, binding)
-	if err != nil {
+	var response []byte
+	result, err := handler(p, req, session)
+	var refusal *rpcRefusal
+	switch {
+	case errors.As(err, &refusal):
+		response, err = pairingproto.EncodeErrorResponse(req.ID, req.Generation, refusal.code, refusal.message, nil)
+	case err != nil:
 		return err
+	default:
+		response, err = pairingproto.EncodeResponse(req.ID, req.Generation, result)
 	}
-
-	response, err := pairingproto.EncodeResponse(req.ID, req.Generation, result)
 	if err != nil {
 		return err
 	}
@@ -345,7 +420,7 @@ func (p *Phone) serveExchange(
 
 // confirmPairing answers pairing.confirm the way a handset whose user tapped
 // "pair" does.
-func (p *Phone) confirmPairing(req *pairingproto.Request, _ []byte) (any, error) {
+func (p *Phone) confirmPairing(req *pairingproto.Request, session *exchangeSession) (any, error) {
 	var params pairingproto.PairingConfirmParams
 	if err := decodeParams(req, &params); err != nil {
 		return nil, err
@@ -353,12 +428,15 @@ func (p *Phone) confirmPairing(req *pairingproto.Request, _ []byte) (any, error)
 	if params.PublicKeyHex == "" {
 		return nil, fmt.Errorf("pairing.confirm carried no desktop public key")
 	}
+	if err := p.recordPairing(session.initiatorPub, p.DAK.Fingerprint()); err != nil {
+		return nil, err
+	}
 	return &pairingproto.PairingConfirmResult{Confirmed: true, DeviceName: p.Name}, nil
 }
 
 // attestDevice answers local.attestDevice by signing the challenge with the
 // persistent attested key.
-func (p *Phone) attestDevice(req *pairingproto.Request, binding []byte) (any, error) {
+func (p *Phone) attestDevice(req *pairingproto.Request, session *exchangeSession) (any, error) {
 	var params pairingproto.LocalAttestDeviceParams
 	if err := decodeParams(req, &params); err != nil {
 		return nil, err
@@ -373,7 +451,7 @@ func (p *Phone) attestDevice(req *pairingproto.Request, binding []byte) (any, er
 	// derivations agreeing — and would hand a relay attacker exactly the
 	// signature the binding exists to deny. This is the one place the fixture
 	// deliberately ignores a field the request carries.
-	sig, err := p.DAK.SignRaw(params.Purpose, params.Nonce, binding)
+	sig, err := p.DAK.SignRaw(params.Purpose, params.Nonce, session.binding)
 	if err != nil {
 		return nil, err
 	}
@@ -397,7 +475,7 @@ func (p *Phone) attestDevice(req *pairingproto.Request, binding []byte) (any, er
 
 // verifyUser answers local.verifyUser with the UVK, signing the binding the
 // phone derived itself, as attestDevice does.
-func (p *Phone) verifyUser(req *pairingproto.Request, binding []byte) (any, error) {
+func (p *Phone) verifyUser(req *pairingproto.Request, session *exchangeSession) (any, error) {
 	var params pairingproto.LocalVerifyUserParams
 	if err := decodeParams(req, &params); err != nil {
 		return nil, err
@@ -413,7 +491,7 @@ func (p *Phone) verifyUser(req *pairingproto.Request, binding []byte) (any, erro
 	}
 	p.verifyUserRPName.Store(&params.RPName)
 
-	sig, err := p.UVK.SignVerifyUserRaw(params.Nonce, binding, params.RPName)
+	sig, err := p.UVK.SignVerifyUserRaw(params.Nonce, session.binding, params.RPName)
 	if err != nil {
 		return nil, err
 	}

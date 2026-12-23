@@ -157,7 +157,7 @@ func runBarrierUnsealAuto(cmd *cobra.Command, dataDir string) error {
 	// is a single short-lived process that exits right after reporting the
 	// outcome below, and the OS reclaims the device handle at exit (see
 	// unsealTPM2BarrierService in barrier_store.go for the same rationale).
-	unsealed, _, err := tryBarrierPolicyAutoUnseal(context.Background(), logger, barrierSvc, dataDir, strategy, barrierTPMDevice, barrierTPMSimulator)
+	unsealed, _, err := tryBarrierPolicyAutoUnseal(context.Background(), logger, barrierSvc, dataDir, strategy, barrierTPMDevice)
 	if err != nil {
 		return &BarrierError{Operation: "auto_unseal", Err: err}
 	}

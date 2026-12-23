@@ -15,6 +15,7 @@ package agent
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"net"
 	"path/filepath"
@@ -44,21 +45,18 @@ func waitUntil(t *testing.T, timeout time.Duration, cond func() bool, msg string
 // TestClient_MonitorConnection_ContextCancel tests that the monitor exits
 // when the context is cancelled immediately.
 func TestClient_MonitorConnection_ContextCancel(t *testing.T) {
-	serverCfg := DefaultConfig()
-	serverCfg.ListenAddress = "localhost:0"
-	enrollment, _ := testEnrollmentService(t)
-	server, _ := NewServer(serverCfg, enrollment, testLogger())
-	_ = server.Start()
-	defer server.Stop()
+	certs := generateTestCerts(t)
+	server := startTestTLSServer(t, certs)
 
-	clientCfg := DefaultClientConfig()
-	clientCfg.MasterAddress = server.Addr()
+	clientCfg := testTLSClientConfig(certs, server.Addr())
 	clientCfg.ReconnectBackoffMax = 5 * time.Second
 
 	client, _ := NewClient(clientCfg, testLogger())
 	ctx, cancel := context.WithCancel(context.Background())
 
-	_ = client.Connect(ctx)
+	if err := client.Connect(ctx); err != nil {
+		t.Fatalf("connect failed: %v", err)
+	}
 
 	// Cancel immediately to trigger the context.Done path. No wait is
 	// needed beforehand: monitorConnection's conn field is now an atomic
@@ -72,21 +70,18 @@ func TestClient_MonitorConnection_ContextCancel(t *testing.T) {
 // TestClient_MonitorConnection_DisconnectDuringMonitor tests that the
 // monitor exits when Disconnect is called while monitoring.
 func TestClient_MonitorConnection_DisconnectDuringMonitor(t *testing.T) {
-	serverCfg := DefaultConfig()
-	serverCfg.ListenAddress = "localhost:0"
-	enrollment, _ := testEnrollmentService(t)
-	server, _ := NewServer(serverCfg, enrollment, testLogger())
-	_ = server.Start()
-	defer server.Stop()
+	certs := generateTestCerts(t)
+	server := startTestTLSServer(t, certs)
 
-	clientCfg := DefaultClientConfig()
-	clientCfg.MasterAddress = server.Addr()
+	clientCfg := testTLSClientConfig(certs, server.Addr())
 	clientCfg.ReconnectBackoffMax = 5 * time.Second
 
 	client, _ := NewClient(clientCfg, testLogger())
 	ctx := context.Background()
 
-	_ = client.Connect(ctx)
+	if err := client.Connect(ctx); err != nil {
+		t.Fatalf("connect failed: %v", err)
+	}
 
 	// Disconnect while monitor is running. The monitor should exit via the
 	// done channel. No wait is needed beforehand or after: the conn field
@@ -99,23 +94,21 @@ func TestClient_MonitorConnection_DisconnectDuringMonitor(t *testing.T) {
 // TestClient_MonitorConnection_ServerRestart tests reconnection when the
 // server restarts.
 func TestClient_MonitorConnection_ServerRestart(t *testing.T) {
-	serverCfg := DefaultConfig()
-	serverCfg.ListenAddress = "localhost:0"
-	enrollment, _ := testEnrollmentService(t)
-	server, _ := NewServer(serverCfg, enrollment, testLogger())
-	_ = server.Start()
+	certs := generateTestCerts(t)
+	server := startTestTLSServer(t, certs)
 
 	addr := server.Addr()
 
-	clientCfg := DefaultClientConfig()
-	clientCfg.MasterAddress = addr
+	clientCfg := testTLSClientConfig(certs, addr)
 	clientCfg.ReconnectBackoffMax = 2 * time.Second
 
 	client, _ := NewClient(clientCfg, testLogger())
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	_ = client.Connect(ctx)
+	if err := client.Connect(ctx); err != nil {
+		t.Fatalf("connect failed: %v", err)
+	}
 	waitUntil(t, 5*time.Second, client.IsConnected, "client never reached the initial connected state")
 
 	// Stop server to trigger failure state. grpc.NewClient dials lazily and
@@ -129,11 +122,16 @@ func TestClient_MonitorConnection_ServerRestart(t *testing.T) {
 	time.Sleep(500 * time.Millisecond)
 
 	// Restart server on the same address.
-	serverCfg2 := DefaultConfig()
+	serverCfg2 := testTLSServerConfig(certs)
 	serverCfg2.ListenAddress = addr
 	enrollment2, _ := testEnrollmentService(t)
-	server2, _ := NewServer(serverCfg2, enrollment2, testLogger())
-	_ = server2.Start()
+	server2, err := NewServer(serverCfg2, enrollment2, testLogger())
+	if err != nil {
+		t.Fatalf("failed to create the second server: %v", err)
+	}
+	if err := server2.Start(); err != nil {
+		t.Fatalf("failed to start the second server: %v", err)
+	}
 	defer server2.Stop()
 
 	// Give time for reconnection, for the same reason as above.
@@ -146,8 +144,16 @@ func TestClient_MonitorConnection_ServerRestart(t *testing.T) {
 // TestSSHProxy_HandleConnection_WithMasterSocket tests the SSH proxy
 // connecting to a real master socket.
 func TestSSHProxy_HandleConnection_WithMasterSocket(t *testing.T) {
-	// Create a mock "master" TCP server that echoes data.
-	listener, err := net.Listen("tcp", "localhost:0")
+	// Create a mock "master" TLS server that echoes data.
+	certs := generateTestCerts(t)
+	serverCert, err := tls.LoadX509KeyPair(certs.ServerCertPath, certs.ServerKeyPath)
+	if err != nil {
+		t.Fatalf("failed to load server certificate: %v", err)
+	}
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		Certificates: []tls.Certificate{serverCert},
+		MinVersion:   tls.VersionTLS13,
+	})
 	if err != nil {
 		t.Fatalf("failed to create listener: %v", err)
 	}
@@ -155,29 +161,35 @@ func TestSSHProxy_HandleConnection_WithMasterSocket(t *testing.T) {
 
 	masterAddr := listener.Addr().String()
 
-	// Accept one connection and echo data back.
+	// Echo data back on every connection: the gRPC client may dial this
+	// listener too, and take the first connection.
 	go func() {
-		conn, err := listener.Accept()
-		if err != nil {
-			return
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				buf := make([]byte, 1024)
+				n, err := conn.Read(buf)
+				if err != nil {
+					return
+				}
+				_, _ = conn.Write(buf[:n])
+			}(conn)
 		}
-		defer conn.Close()
-		buf := make([]byte, 1024)
-		n, err := conn.Read(buf)
-		if err != nil {
-			return
-		}
-		conn.Write(buf[:n])
 	}()
 
-	// Create client pointing to the master TCP server.
-	clientCfg := DefaultClientConfig()
-	clientCfg.MasterAddress = masterAddr
-	clientCfg.ReconnectBackoffMax = 0
-
-	client, _ := NewClient(clientCfg, testLogger())
+	// Create client pointing to the master TLS server.
+	client, err := NewClient(testTLSClientConfig(certs, masterAddr), testLogger())
+	if err != nil {
+		t.Fatalf("failed to create client: %v", err)
+	}
 	ctx := context.Background()
-	_ = client.Connect(ctx)
+	if err := client.Connect(ctx); err != nil {
+		t.Fatalf("connect failed: %v", err)
+	}
 	defer client.Disconnect()
 
 	// HandleConnection below refuses to proxy until IsConnected() is true

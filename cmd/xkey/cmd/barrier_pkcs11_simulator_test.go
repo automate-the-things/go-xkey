@@ -35,30 +35,26 @@ type keepOpen struct{}
 
 func (keepOpen) Close() error { return nil }
 
-// useBarrierTPMSimulator points the barrier commands at one in-process TPM
+// useBarrierTPMSimulator points the barrier commands at one in-memory TPM
 // simulator, provisioned with the Platform SRK `xkey setup` enrolls and held
 // open for the whole test: the simulator is reset on every open, so a PIN
 // sealed by one open could never be released by the next.
 func useBarrierTPMSimulator(t *testing.T) {
 	t.Helper()
+	useTPMSimulator(t)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	opened, err := openTPMWithKeyStore(logger, t.TempDir(), "", true)
+	opened, err := openTPMWithKeyStore(logger, t.TempDir(), "")
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, opened.Close()) })
 	require.NoError(t, opened.TPM().Provision(nil))
 	cfg := xkms.DefaultTPMConfig
 	require.NoError(t, xkmstest.EnrollPlatformSRK(opened.TPM(), &cfg))
 
-	savedSimulator := barrierTPMSimulator
 	savedOpen := openBarrierPresealTPM
-	barrierTPMSimulator = true
-	openBarrierPresealTPM = func(*slog.Logger, string, string, bool) (xkms.TrustedPlatformModule, io.Closer, error) {
+	openBarrierPresealTPM = func(*slog.Logger, string, string) (xkms.TrustedPlatformModule, io.Closer, error) {
 		return opened.TPM(), keepOpen{}, nil
 	}
-	t.Cleanup(func() {
-		barrierTPMSimulator = savedSimulator
-		openBarrierPresealTPM = savedOpen
-	})
+	t.Cleanup(func() { openBarrierPresealTPM = savedOpen })
 }
 
 // TestInitBarrierPKCS11_SealsThePINAndSavesTheToken proves init seals the
@@ -71,7 +67,7 @@ func TestInitBarrierPKCS11_SealsThePINAndSavesTheToken(t *testing.T) {
 
 	require.NoError(t, initBarrierPKCS11(context.Background(), io.Discard, "pkcs11", dataDir))
 
-	store, closeStore, err := openBarrierPreseal(dataDir, "", true)
+	store, closeStore, err := openBarrierPreseal(dataDir, "")
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, closeStore()) })
 	pin, err := store.Get(context.Background(), xkms.PresealPKCS11PIN)
@@ -91,7 +87,7 @@ func TestBuildPKCS11BarrierStrategy_WithoutASealedPINFailsClosed(t *testing.T) {
 	usePKCS11Barrier(t, "/usr/lib/softhsm/libsofthsm2.so", "xkey-barrier")
 	loadedConfig.Barrier.PKCS11 = &config.BarrierPKCS11Config{Library: barrierPKCS11Library, Token: barrierPKCS11Token}
 
-	strategy, closer, err := buildPKCS11BarrierStrategy(context.Background(), t.TempDir(), "", true)
+	strategy, closer, err := buildPKCS11BarrierStrategy(context.Background(), t.TempDir(), "")
 	require.Nil(t, strategy)
 	require.Nil(t, closer)
 	var notFound *xkms.PresealNotFoundError
