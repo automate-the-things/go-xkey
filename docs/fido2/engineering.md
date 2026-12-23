@@ -16,21 +16,21 @@ same package; neither repeats the other's tables.
 
 ### `cmd/xkey/cmd` (CLI daemon)
 
-`fido2Device` (`fido2.go:634`) is the daemon's composition root:
+`fido2Device` (`fido2.go`) is the daemon's composition root:
 
 | Field | Type | Role |
 |---|---|---|
-| `uhidDevice` | `uhid.Device` | The virtual USB HID device |
-| `auth` | `authenticator.Authenticator` | The CTAP2 engine (virtual-authenticator) |
-| `hidHandler` | `authenticator.CTAPHIDHandler` | CTAPHID framing on the UHID device |
+| `uhidDevice` | `*uhid.Device` | The virtual USB HID device |
+| `auth` | `*authenticator.Authenticator` | The CTAP2 engine (virtual-authenticator) |
+| `hidHandler` | `*authenticator.CTAPHIDHandler` | CTAPHID framing on the UHID device |
 | `storage` | `authenticator.StatefulCredentialStorage` | Credential persistence |
 | `keyBackend` | `keybackend.FIDO2KeyBackend` | Where private keys live |
-| `keyboard` | `keyboard.Keyboard` | Types stored passwords |
-| `ipcServer` | `ipc.Server` | The daemon's IPC socket |
-| `pwStore` | `xkms.StaticPasswordDAOStore` | Backs `xkey touch --password` and browser-extension autofill |
-| `socketHandler` | `presence.SocketHandler` | Turns an IPC `touch` into a CTAP2 presence answer |
+| `keyboard` | `*keyboard.Keyboard` | Types stored passwords |
+| `ipcServer` | `*ipc.Server` | The daemon's IPC socket |
+| `pwStore` | `*localPasswordStore` | Backs `xkey touch --password` and browser-extension autofill |
+| `socketHandler` | `*presence.SocketHandler` | Turns an IPC `touch` into a CTAP2 presence answer |
 | `notifier` | `notify.Notifier` | Tells a human a touch is pending |
-| `cdpBridge` | `cdp.Bridge` | Alternative to UHID under `--cdp` |
+| `cdpBridge` | `*cdp.Bridge` | Alternative to UHID under `--cdp` |
 
 CLI verbs this folder owns (see [`cli.md`](cli.md) for flags):
 
@@ -45,44 +45,47 @@ CLI verbs this folder owns (see [`cli.md`](cli.md) for flags):
 registered on `fido2Cmd` (`fido2_policy.go`, `fido2_init_token.go`), but they
 administer the CTAP2 authenticator's SO-gated state, not the daemon process —
 they are documented in
-[`virtual-authenticator/cli.md`](../virtual-authenticator/cli.md#the-token-lifecycle--init-token-and-change-so-pin).
+[`virtual-authenticator/cli.md`](../virtual-authenticator/cli.md#the-token-lifecycle--init-token-change-so-pin-and-provision-attestation).
 
 ### `pkg/ipc`
 
 The daemon's Unix socket protocol (`socket.go`, `protocol.go`, `server.go`,
 `client.go`). Message types relevant to this folder:
 `MessageTypeTouch`, `MessageTypeTypePassword`, `MessageTypeStatus`,
-`MessageTypeUnlock` (`protocol.go:20-27`), served by `ipc.Client`'s `Touch`,
-`TypePassword`, `Status` and `Unlock` methods (`client.go:46-134`).
-`MessageTypeAutofill`, `MessageTypePKCS11`, `MessageTypePairing` and
-`MessageTypeState` share the same socket and server but belong to other
-features — autofill to the password vault, `pkcs11` to
+`MessageTypeUnlock` (`protocol.go`), served by `ipc.Client`'s `Touch`,
+`TypePassword`, `Status` and `Unlock` methods (`client.go`).
+`MessageTypeAutofill`, `MessageTypePKCS11`, `MessageTypePairing`,
+`MessageTypeState` and `MessageTypeVault` share the same socket and server
+but belong to other features — autofill and vault to the password vault, `pkcs11` to
 [`pkcs11/architecture.md`](../pkcs11/architecture.md), `pairing` to device pairing, `state` to
-whichever subsystem (`StatePIN`, `StateBarrier`, `StatePasswordStore`,
-`StatePasswordList`) the query names.
+whichever subsystem the query names (`Client.StatePIN`, `StateBarrier`,
+`StatePasswordStore`, `StatePasswordList`).
 
-Typed errors: `ErrDaemonNotRunning`, `ErrConnectionFailed`,
-`ErrSocketPermission`, `ErrTimeout`, `ErrUnlockRefused`,
-`ErrUnlockNoResult`, `ErrBarrierSealed` (`errors.go`).
+Typed errors this folder's verbs meet (`errors.go`): `ErrDaemonNotRunning`,
+`ErrConnectionFailed`, `ErrSocketPermission`, `ErrTimeout`,
+`ErrUnlockRefused`, `ErrUnlockNoResult`, `ErrBarrierSealed`, and the socket
+placement and peer checks `ErrSocketPathUnresolved`, `ErrSocketDirInsecure`,
+`ErrSocketInUse`, `ErrSocketNotOwned`, `ErrPeerUntrusted`,
+`ErrPeerCredentials`, `ErrPeerCredentialsUnsupported`.
 
 ### `pkg/notify`
 
 `Notifier` (`notifier.go:51`): `NotifyTouchRequired(req *TouchRequest) error`
 and `Close() error`. Implementations: `DBusNotifier`, `CommandNotifier`,
-`LogNotifier`, `WailsNotifier` (the GUI's event bus), and `MultiNotifier`,
+`LogNotifier`, `FocusNotifier`, `WailsNotifier` (the GUI's event bus), and `MultiNotifier`,
 which fans out to several without one failure blocking the rest. Selected by
 `--notify` / `--notify-command` (virtual-authenticator owns the flags).
 
 ### `pkg/keyboard`
 
-`Keyboard` (`keyboard.go:79`), constructed by `New` (real `/dev/uinput`
+`Keyboard` (`keyboard.go`), constructed by `New` (real `/dev/uinput`
 device) or `NewWithDevice` (an injected `DeviceWriter`, for tests). Used by
 the daemon and the GUI to type stored passwords via `xkey touch --password`
 and default-password-on-bare-touch.
 
 ### `pkg/gui/services` (GUI device host)
 
-`FIDO2DeviceService` (`fido2_device_service.go:80`) runs the UHID bridge
+`FIDO2DeviceService` (`fido2_device_service.go`) runs the UHID bridge
 inside the GUI process:
 
 | Method | Purpose |
@@ -90,11 +93,11 @@ inside the GUI process:
 | `Start(storage, notifier)` / `Stop()` | Bring the UHID device up or down |
 | `AttachPresenceHandler(notifier)` | Install a `SocketHandler`, saving the authenticator's prior handler in `priorUPHandler` |
 | `ApproveTouchRequest` / `DenyTouchRequest` / `HasPendingTouch` | Answer a pending presence request from the GUI |
-| `GetStatus() *FIDO2DeviceStatus` | `Running`, `DeviceName`, `VendorID`, `ProductID`, `HasPending`, `AuthenticatorAvailable` |
+| `GetStatus() *FIDO2DeviceStatus` | `Running`, `DeviceName`, `VendorID`, `ProductID`, `HasPending`, `Reason`, `RawReason`, `AuthenticatorAvailable` |
 | `GetRequireUserPresence` / `SetRequireUserPresence`, `GetUserIntentCheck` / `SetUserIntentCheck` | The GUI's equivalent of `--require-touch` and the user-intent policy |
 | `FixUHIDPermissions()` | Best-effort remediation for a `/dev/uhid` permission failure |
 
-`FIDO2Service` (`fido2_service.go:130`) is the management plane behind the
+`FIDO2Service` (`fido2_service.go`) is the management plane behind the
 GUI's FIDO2 settings screen — no UHID involvement:
 
 | Method group | Purpose |
@@ -107,7 +110,7 @@ GUI's FIDO2 settings screen — no UHID involvement:
 
 ### `go-xkms/pkg/fido2/virtualdevice`
 
-`NativeVirtualDevice` (`native_virtual_device.go:121`), constructed by
+`NativeVirtualDevice` (`native_virtual_device.go`), constructed by
 `NewNativeVirtualDevice`. It is the GUI's equivalent of the CLI daemon's
 `uhidDevice` + `hidHandler` pair: it owns a UHID device and a
 `CTAPHIDHandler`, and exposes `Authenticator() *authenticator.Authenticator`
@@ -381,7 +384,7 @@ Nothing clears the flag at runtime; verification is a startup-only event.
 The CLI-facing lifecycle (`init-token`, `change-so-pin`, the
 uninitialized/initialized state machine) is documented in
 [`virtual-authenticator/engineering.md`](../virtual-authenticator/engineering.md)
-and [`cli.md`](../virtual-authenticator/cli.md#the-token-lifecycle--init-token-and-change-so-pin).
+and [`cli.md`](../virtual-authenticator/cli.md#the-token-lifecycle--init-token-change-so-pin-and-provision-attestation).
 The retry mechanics beneath it:
 
 `SOPINManager` (`so_pin.go`) verifies in three explicit calls —
