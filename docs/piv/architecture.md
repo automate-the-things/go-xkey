@@ -1,6 +1,6 @@
 # PIV Certificate Management — Architecture
 
-> **Status: NORMATIVE** · Feature: `piv` · Module: `go-xkey` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `piv` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## Scope: the xkey CLI/GUI surface, not the PIV storage implementation
 
@@ -69,8 +69,10 @@ counterpart to the CLI. It picks between two code paths per call:
   `getRemoteCertificate`, `generateRemoteKey`), used for backends the local
   process cannot reach directly (hardware HSMs behind xkmsd, for example).
 
-`GetCAAvailability()` reports, per registered backend, whether a CA is
-configured to sign PIV keys — the GUI surfaces this so `GenerateKeyAdvanced`
+`GetCAAvailability()` reports, for each of the two paths (`local` and
+`remote`), whether a CA can sign PIV keys: `local` when local storage is
+enabled and `SetLocalCAAvailable(true)` was called, `remote` when a transport
+client is set — the GUI surfaces this so `GenerateKeyAdvanced`
 can offer a CA-signed output format only where one exists, the same
 distinction `piv generate --output-format ca-signed` makes on the CLI.
 
@@ -81,8 +83,8 @@ distinction `piv generate --output-format ca-signed` makes on the CLI.
 - **It does not maintain its own certificate store.** `createPIVStorage`
   only selects and configures one of the SDK's existing storage
   implementations; there is no xkey-specific persistence format.
-- **Phone-held PIV slots are a different feature's verbs.** `device
-  phone-list`/`phone-generate`/`phone-push-cert`/`phone-pull-cert`/`piv-sync`
-  operate on a paired phone's PIV material over the pairing protocol; they
+- **Phone-held PIV slots are a different feature's verbs.** `piv
+  phone-list`/`phone-generate`/`phone-push-cert`/`phone-pull-cert`
+  (`device_piv_sync.go`, registered on `PIVCmd`) operate on a paired phone's PIV material over the pairing protocol; they
   are documented in [phone-hsm/cli.md](../phone-hsm/cli.md#piv-on-the-phone),
   not here.
