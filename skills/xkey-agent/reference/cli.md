@@ -1457,6 +1457,7 @@ Usage: `xkey oath scan [flags]`
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
+| `--backend` | string |  | Backend to store the credential in (default: backends.defaults.oath, else software) |
 | `--barrier-password-file` | string |  | Read barrier password from file (first line) |
 | `--barrier-password-stdin` | bool | false | Read the barrier password from standard input |
 | `--display` | int | -1 | Display index to scan (-1 for all displays) |

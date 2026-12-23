@@ -237,6 +237,9 @@ Examples:
   # Scan and override the credential name
   xkey oath scan --name "My GitHub"
 
+  # Store the credential in a specific backend
+  xkey oath scan --backend token1
+
   # Scan without confirmation prompt
   xkey oath scan --yes
 
@@ -634,6 +637,7 @@ func runOATHScan(cmd *cobra.Command, args []string) (err error) {
 	listDisplays, _ := cmd.Flags().GetBool("list-displays")
 	autoConfirm, _ := cmd.Flags().GetBool("yes")
 	scanIndex, _ := cmd.Flags().GetInt("index")
+	backendID, _ := cmd.Flags().GetString("backend")
 
 	// List displays mode
 	if listDisplays {
@@ -748,11 +752,14 @@ func runOATHScan(cmd *cobra.Command, args []string) (err error) {
 		}
 	}()
 
+	// An empty --backend leaves BackendID empty, so the store's default
+	// backend receives the credential.
+	cred.BackendID = backendID
 	if err := store.Add(cred); err != nil {
 		return &SentinelCauseError{Sentinel: ErrOATHAddFailed, Cause: err}
 	}
 
-	_, _ = fmt.Fprintf(out, "Added OATH credential: %s\n", cred.Name)
+	_, _ = fmt.Fprintf(out, "Added OATH credential: %s (backend %s)\n", cred.Name, cred.BackendID)
 	return nil
 }
 
@@ -803,5 +810,6 @@ func init() {
 	oathScanCmd.Flags().Bool("list-displays", false, "List available displays and exit")
 	oathScanCmd.Flags().BoolP("yes", "y", false, "Don't prompt for confirmation")
 	oathScanCmd.Flags().Int("index", -1, "Select QR code by index when multiple are found")
+	oathScanCmd.Flags().String("backend", "", "Backend to store the credential in (default: backends.defaults.oath, else software)")
 	addBarrierPasswordFlags(oathScanCmd)
 }
