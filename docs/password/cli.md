@@ -1,6 +1,7 @@
 # Static Passwords — CLI
 
 > **Status: NORMATIVE** · Feature: `password` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 Every flag below is read from the `init()` functions of
 `cmd/xkey/cmd/password.go`, `password_vault.go`, `password_vault_passkey.go`,
@@ -27,7 +28,7 @@ the store's location and its session state have different authorities.
 | `--title` | | Display title for the credential |
 | `--username` | | Username or login |
 | `--url` | | Website URL, used by the browser extension for domain matching |
-| `--store` | `~/.xkey/data/staticpw` (resolved via `featureDataDir`, `datadir.go`, go-xkms#929) | Path to the password store |
+| `--store` | `~/.xkey/data/staticpw` (resolved via `featureDataDir`, `datadir.go`) | Path to the password store |
 
 There is no `--password` value flag: a value on the command line is visible
 to every other process on the host via `ps`. The password comes from
@@ -143,7 +144,7 @@ standard input.
 `--passkey` replaces the passphrase on `unlock`, `vault enroll` and
 `vault recover`: the factor is a credential on your FIDO2 security key
 (relying party: the server's `passkey_rp_id`, WebAuthn prf salt transform; see
-go-xkms `docs/password-vault/architecture.md`). The key's PIN is always
+`go-xkms/docs/password-vault/architecture.md`). The key's PIN is always
 required and comes from `--pin-stdin` or `XKEY_PIN`; a PIN given without
 `--passkey` is refused. A passkey cannot be rotated: enroll a new one and
 remove the old one.
@@ -236,8 +237,7 @@ the global Viper singleton, which the `xkey` command tree never points at a
 config file (`ReadInConfig`) and never enables for the environment
 (`AutomaticEnv`/`SetEnvPrefix`). No `XKEY_FIDO2_*` environment variable
 reaches these settings today, whatever the command's own `--help` text
-says — only the flag does. Env-var and config-file support for `fido2.*` is
-tracked in #871; until it lands, set these via flags. The daemon's IPC socket is the global `--socket` flag
+says — only the flag does. Set these via flags. The daemon's IPC socket is the global `--socket` flag
 (above), which `XKEY_IPC_SOCKET` also sets.
 
 | Flag | Default | Description |
