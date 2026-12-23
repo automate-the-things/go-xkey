@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+#
+# Licence inventory of what the xkey release ships (#54; SPEC row `sbom`,
+# handbook software/conventions/sbom-and-licences.md).
+#
+# Lists every Go module the released xkey binaries link and every package of
+# frontend/package-lock.json, with its licence, and marks each against
+# docs/licence-allowlist. One tab-separated line per dependency, sorted:
+#
+#   ecosystem  name  version  licence  variants  status
+#
+# - Go modules come from `go list -deps ./cmd/xkey` with CGO_ENABLED=1 for
+#   each release variant (.github/workflows/release.yml) on each
+#   architecture, so test-only modules are left out:
+#     standard  XKEY_RELEASE_TAGS
+#     fips      XKEY_RELEASE_TAGS,fips   GOFIPS140=latest
+#     cli       nogui,XKEY_RELEASE_TAGS
+#     cli-fips  nogui,XKEY_RELEASE_TAGS,fips   GOFIPS140=latest
+#   `variants` names the variants that link the module; `name/arch` when
+#   only some architectures do. A replaced module is shown `path => new`,
+#   with the replacement's version and licence.
+# - Their licences come from Trivy's license scanner over go.mod, which reads
+#   each module's licence file in the module cache.
+# - Frontend packages come from package-lock.json's `license` fields.
+#   `variants` is `dev` for a package npm marks dev (which can still be
+#   bundled: the mark does not prove it is not shipped), otherwise
+#   `standard,fips`, the variants that embed the GUI.
+#
+# status: `allowed` when every licence named is on the list, `off-list` when
+# one is not, `unknown` when none was detected. This is a report, not a gate:
+# off-list and unknown lines do not fail it. A failing tool, an unreadable
+# input or an empty module list does.
+#
+# Environment: XKEY_RELEASE_TAGS (required; the Makefile passes
+# XKEY_BACKEND_TAGS), GO, TRIVY, LICENCE_ALLOWLIST, PACKAGE_LOCK,
+# LICENCE_ARCHES (default "amd64 arm64").
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+GO=${GO:-go}
+ALLOWLIST=${LICENCE_ALLOWLIST:-$ROOT/docs/licence-allowlist}
+PACKAGE_LOCK=${PACKAGE_LOCK:-$ROOT/frontend/package-lock.json}
+ARCHES=${LICENCE_ARCHES:-amd64 arm64}
+VARIANTS="standard fips cli cli-fips"
+
+die() {
+	echo "licence-inventory: $*" >&2
+	exit 1
+}
+
+[ -n "${XKEY_RELEASE_TAGS:-}" ] || die "XKEY_RELEASE_TAGS is not set (make licence-inventory sets it)"
+command -v jq >/dev/null 2>&1 || die "jq is required"
+if [ -z "${TRIVY:-}" ]; then
+	TRIVY=$(command -v trivy 2>/dev/null || true)
+	if [ -z "$TRIVY" ]; then
+		gopath=$("$GO" env GOPATH) || die "go env GOPATH failed"
+		TRIVY="${gopath%%:*}/bin/trivy"
+	fi
+fi
+[ -x "$TRIVY" ] || command -v "$TRIVY" >/dev/null 2>&1 || die "trivy is required (make install-trivy)"
+[ -r "$ALLOWLIST" ] || die "cannot read the allowlist $ALLOWLIST"
+[ -r "$PACKAGE_LOCK" ] || die "cannot read $PACKAGE_LOCK"
+
+# US separates the fields of the working files: a tab is IFS whitespace, so
+# read would merge an empty field into its neighbour.
+US=$'\x1f'
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+# The allowlist: one SPDX identifier per line, `#` comments.
+declare -A ALLOWED=()
+while IFS= read -r line || [ -n "$line" ]; do
+	line=${line%%#*}
+	line=${line//[[:space:]]/}
+	[ -n "$line" ] && ALLOWED[$line]=1
+done <"$ALLOWLIST"
+[ "${#ALLOWED[@]}" -gt 0 ] || die "the allowlist $ALLOWLIST names no licence"
+
+# status LICENCES prints allowed, off-list or unknown. LICENCES is a comma
+# list or an SPDX expression; every identifier in it must be allowed (an
+# OR is read as an AND, and a WITH exception must itself be on the list).
+status() {
+	local words word n=0
+	set -f
+	words=${1//[(),]/ }
+	for word in $words; do
+		case "$word" in OR | AND | or | and | WITH | with) continue ;; esac
+		n=$((n + 1))
+		[ -n "${ALLOWED[$word]:-}" ] || {
+			echo off-list
+			return
+		}
+	done
+	if [ "$n" -eq 0 ]; then echo unknown; else echo allowed; fi
+}
+
+# 1. The modules each variant links, on each architecture.
+tags=${XKEY_RELEASE_TAGS//[[:space:]]/,}
+fmt='{{with .Module}}{{if not .Main}}{{.Path}}{{"\t"}}{{.Version}}{{with .Replace}}{{"\t"}}{{.Path}}{{"\t"}}{{.Version}}{{end}}{{end}}{{end}}'
+: >"$WORK/mods"
+for arch in $ARCHES; do
+	for variant in $VARIANTS; do
+		case "$variant" in
+		standard) vtags=$tags ;;
+		fips) vtags=$tags,fips ;;
+		cli) vtags=nogui,$tags ;;
+		cli-fips) vtags=nogui,$tags,fips ;;
+		esac
+		fips140=
+		case "$variant" in *fips) fips140=latest ;; esac
+		(cd "$ROOT" && env CGO_ENABLED=1 GOOS=linux GOARCH="$arch" ${fips140:+GOFIPS140=$fips140} \
+			"$GO" list -deps -tags "$vtags" -f "$fmt" ./cmd/xkey) >"$WORK/list" ||
+			die "go list failed for $variant/$arch"
+		n=0
+		while IFS=$'\t' read -r path ver rpath rver; do
+			[ -n "$path" ] || continue
+			n=$((n + 1))
+			printf '%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\n' "$path" "$ver" "${rpath:-}" "${rver:-}" "$variant" "$arch"
+		done <"$WORK/list" >>"$WORK/mods"
+		[ "$n" -gt 0 ] || die "go list named no module for $variant/$arch"
+	done
+done
+
+# 2. Their licences, from Trivy over go.mod and the module cache. Trivy finds
+# the cache at $GOPATH/pkg/mod, so GOPATH points at a directory whose pkg/mod
+# is the cache Go uses (GOMODCACHE may be elsewhere).
+modcache=$("$GO" env GOMODCACHE) || die "go env GOMODCACHE failed"
+[ -n "$modcache" ] || die "go env GOMODCACHE is empty"
+mkdir -p "$WORK/gopath/pkg" "$WORK/scan"
+ln -s "$modcache" "$WORK/gopath/pkg/mod"
+cp "$ROOT/go.mod" "$WORK/scan/go.mod"
+[ ! -f "$ROOT/go.sum" ] || cp "$ROOT/go.sum" "$WORK/scan/go.sum"
+GOPATH="$WORK/gopath" "$TRIVY" fs --quiet --scanners license --format json "$WORK/scan" >"$WORK/trivy.json" ||
+	die "trivy failed"
+jq -e 'any(.Results[]?; .Class == "lang-pkgs" and .Target == "go.mod")' "$WORK/trivy.json" >/dev/null ||
+	die "trivy reported no Go modules for go.mod"
+jq -r '.Results[] | select(.Class == "lang-pkgs" and .Target == "go.mod") | .Packages[]
+	| [.Name, ((.Licenses // []) | join(","))] | join("\u001f")' "$WORK/trivy.json" >"$WORK/licences" ||
+	die "cannot read trivy's output"
+declare -A LICENCE=()
+while IFS=$US read -r name lic; do
+	[ -n "$name" ] && LICENCE[$name]=$lic
+done <"$WORK/licences"
+
+# 3. One line per module: the variants that link it, collapsed to the
+# variant name when every architecture does.
+declare -A SEEN=() MOD_LIC=()
+while IFS=$US read -r path ver rpath rver variant arch; do
+	if [ -n "$rpath" ]; then
+		key="$path => $rpath"$'\t'"${rver:-(local)}"
+		MOD_LIC[$key]=${LICENCE[$rpath]:-}
+	else
+		key="$path"$'\t'"$ver"
+		MOD_LIC[$key]=${LICENCE[$path]:-}
+	fi
+	SEEN["$key"$'\t'"$variant/$arch"]=1
+done <"$WORK/mods"
+
+{
+	for key in "${!MOD_LIC[@]}"; do
+		used=
+		for variant in $VARIANTS; do
+			all=1 some=
+			for arch in $ARCHES; do
+				if [ -n "${SEEN["$key"$'\t'"$variant/$arch"]:-}" ]; then
+					some="${some:+$some,}$variant/$arch"
+				else
+					all=
+				fi
+			done
+			if [ -n "$all" ]; then
+				used="${used:+$used,}$variant"
+			elif [ -n "$some" ]; then
+				used="${used:+$used,}$some"
+			fi
+		done
+		lic=${MOD_LIC[$key]}
+		printf 'go\t%s\t%s\t%s\t%s\n' "$key" "${lic:--}" "$used" "$(status "$lic")"
+	done
+
+	# 4. The frontend's packages, from package-lock.json.
+	jq -r '.packages // {} | to_entries[]
+		| select(.key | test("(^|/)node_modules/")) | select(.value.link != true)
+		| [(.key | sub(".*node_modules/"; "")), (.value.version // "-"),
+		   (.value.license
+			| if type == "string" then .
+			  elif type == "object" then (.type // "")
+			  elif type == "array" then (map(if type == "string" then . else (.type // "") end) | join(","))
+			  else "" end),
+		   (if .value.dev == true then "dev" else "standard,fips" end)]
+		| join("\u001f")' "$PACKAGE_LOCK" >"$WORK/npm" || die "cannot read $PACKAGE_LOCK"
+	while IFS=$US read -r name ver lic used; do
+		printf 'npm\t%s\t%s\t%s\t%s\t%s\n' "$name" "$ver" "${lic:--}" "$used" "$(status "$lic")"
+	done <"$WORK/npm"
+} | LC_ALL=C sort -u >"$WORK/out"
+
+cat "$WORK/out"
+allowed=0 offlist=0 unknown=0
+while IFS=$'\t' read -r _ _ _ _ _ st; do
+	case "$st" in
+	allowed) allowed=$((allowed + 1)) ;;
+	off-list) offlist=$((offlist + 1)) ;;
+	*) unknown=$((unknown + 1)) ;;
+	esac
+done <"$WORK/out"
+echo "licence-inventory: $allowed allowed, $offlist off-list, $unknown unknown (a report: off-list and unknown do not fail it)" >&2
