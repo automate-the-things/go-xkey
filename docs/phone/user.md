@@ -1,6 +1,6 @@
 # Phone Backend — User Guide
 
-> **Status: NORMATIVE** · Feature: `phone` · Module: `go-xkey` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `phone` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## What this does
 
@@ -18,7 +18,7 @@ full walkthrough:
 ```
 xkey device scan
 xkey device pair
-xkey device list -o json
+xkey device list
 ```
 
 Or, from the desktop GUI, use the **Pairing** view.
@@ -56,7 +56,7 @@ xkey device relay --enable-tcp
 
 TCP is off by default: `--enable-tcp` turns it on for this run, and
 `phone.tcp_transport_enabled: true` in the config turns it on for every run
-([transport.md](architecture.md#tcp-is-off-by-default)).
+([architecture.md](architecture.md#tcp-is-off-by-default)).
 
 Serves an **already-paired** phone's session over plain TCP instead of BLE
 — useful when the phone and desktop are not in Bluetooth range of each
@@ -66,8 +66,9 @@ use `xkey device relay` for later sessions. It pins to that paired device's
 Noise static key and requires the same live attestation proof `xkey device
 listen` requires, and binds to loopback only unless you pass `--listen` with
 a non-loopback address. See phone-hsm's [cli.md](../phone-hsm/cli.md) for
-every flag, including `--device`, `--allow-sync`, and the config key that
-sets a default listen address.
+every flag, including `--device` and `--allow-sync`; the config key
+`phone.relay_listen_address` sets a default listen address
+(`127.0.0.1:8444` when unset).
 
 ## Troubleshooting
 
