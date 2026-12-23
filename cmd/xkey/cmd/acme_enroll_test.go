@@ -35,7 +35,6 @@ type stubACMETPM struct {
 type tpmStubRecord struct {
 	opened, released bool
 	dataDir, device  string
-	simulator        bool
 	module           *stubACMETPM
 }
 
@@ -43,8 +42,8 @@ func stubACMETPMModule(t *testing.T) *tpmStubRecord {
 	t.Helper()
 	rec := &tpmStubRecord{module: &stubACMETPM{}}
 	prev := openACMETPMModuleFunc
-	openACMETPMModuleFunc = func(_ *slog.Logger, dataDir, device string, sim bool) (sdkacme.ACMETPMModule, func() error, error) {
-		rec.opened, rec.dataDir, rec.device, rec.simulator = true, dataDir, device, sim
+	openACMETPMModuleFunc = func(_ *slog.Logger, dataDir, device string) (sdkacme.ACMETPMModule, func() error, error) {
+		rec.opened, rec.dataDir, rec.device = true, dataDir, device
 		return rec.module, func() error { rec.released = true; return nil }, nil
 	}
 	t.Cleanup(func() { openACMETPMModuleFunc = prev })
@@ -62,7 +61,7 @@ func TestACMEEnrollCallsClientWithConfig(t *testing.T) {
 	}
 	args := append([]string{"enroll", "--challenge", sdkacme.ACMEChallengeTypeEnroll01, "--ip", "192.0.2.7",
 		"--port", "9443", "--listen-host", "0.0.0.0", "--common-name", "dev-1",
-		"--timeout", "45s", "--tpm-device", "/dev/tpmrm0", "--tpm-simulator", "--data-dir", "/tmp/xk"}, env.common()...)
+		"--timeout", "45s", "--tpm-device", "/dev/tpmrm0", "--data-dir", "/tmp/xk"}, env.common()...)
 	out, err := env.run(t, args...)
 	if err != nil {
 		t.Fatalf("enroll: %v (%s)", err, out)
@@ -74,7 +73,7 @@ func TestACMEEnrollCallsClientWithConfig(t *testing.T) {
 	if !reflect.DeepEqual(env.fake.enrollConfig, want) {
 		t.Fatalf("config = %+v, want %+v", env.fake.enrollConfig, want)
 	}
-	if tpm.device != "/dev/tpmrm0" || !tpm.simulator || tpm.dataDir != "/tmp/xk" || !tpm.released {
+	if tpm.device != "/dev/tpmrm0" || tpm.dataDir != "/tmp/xk" || !tpm.released {
 		t.Fatalf("tpm module = %+v", tpm)
 	}
 	rest := []byte(out)

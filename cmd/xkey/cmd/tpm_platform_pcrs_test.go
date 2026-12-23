@@ -30,7 +30,7 @@ func TestTPMConfig_PlatformPCRsFromConfigFile(t *testing.T) {
 	writePlatformPCRsConfig(t, "[0, 7, 14]")
 	require.NoError(t, initConfig())
 
-	config, err := newTPMConfig("", true, 0)
+	config, err := newTPMConfig("", 0)
 	require.NoError(t, err)
 	assert.Equal(t, xkms.TPMPCRSet{0, 7, 14}, config.PlatformPCRs)
 

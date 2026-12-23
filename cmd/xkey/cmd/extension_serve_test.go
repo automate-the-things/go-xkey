@@ -52,7 +52,6 @@ func newTestServeCmd() *cobra.Command {
 	cmd.Flags().Bool("no-auth", false, "")
 	cmd.Flags().Bool("no-pairing", false, "")
 	cmd.Flags().String("tpm-device", "", "")
-	cmd.Flags().Bool("tpm-simulator", false, "")
 	addSOPINFlags(cmd)
 	return cmd
 }
@@ -1084,14 +1083,14 @@ func newBufferedLogger(buf *bytes.Buffer) *slog.Logger {
 	return slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 }
 
-// TestProbeTPMSealer_HardwareMode_DeviceNotFound verifies that, in hardware
-// mode (useSimulator=false), a missing device path short-circuits before any
-// TPM open attempt and returns (nil, nil).
+// TestProbeTPMSealer_HardwareMode_DeviceNotFound verifies that a missing
+// device path short-circuits before any TPM open attempt and returns
+// (nil, nil).
 func TestProbeTPMSealer_HardwareMode_DeviceNotFound(t *testing.T) {
 	var buf bytes.Buffer
 	logger := newBufferedLogger(&buf)
 
-	sealer, closer := probeTPMSealer(logger, t.TempDir(), "/nonexistent-tpm-device-for-test", false)
+	sealer, closer := probeTPMSealer(logger, t.TempDir(), "/nonexistent-tpm-device-for-test")
 	if sealer != nil {
 		t.Fatal("expected nil sealer for missing device")
 	}
@@ -1100,36 +1099,5 @@ func TestProbeTPMSealer_HardwareMode_DeviceNotFound(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "tpm device") || !strings.Contains(buf.String(), "not found") {
 		t.Fatalf("expected a 'tpm device ... not found' log message, got: %s", buf.String())
-	}
-}
-
-// TestProbeTPMSealer_SimulatorMode_SkipsDeviceStat verifies that, in
-// simulator mode (useSimulator=true), the device stat check is skipped even
-// when the supplied device path does not exist -- the function must proceed
-// straight to opening the TPM (simulator) rather than short-circuiting on a
-// missing device file. This is the regression this fix targets: previously
-// probeTPMSealer always stat'd a hardcoded hardware device path.
-func TestProbeTPMSealer_SimulatorMode_SkipsDeviceStat(t *testing.T) {
-	var buf bytes.Buffer
-	logger := newBufferedLogger(&buf)
-
-	// The device path does not exist on disk; if the stat-skip logic were
-	// broken, probeTPMSealer would short-circuit here with a "tpm device
-	// ... not found" debug message instead of attempting to open the TPM.
-	//
-	// The assertion below matches that exact message, not a bare "not
-	// found": under -tags tpm_simulator, opening the TPM proceeds far
-	// enough to log unrelated messages that also contain "not found" (e.g.
-	// "persistent EK not found, checking NV RAM for manufacturer
-	// certificate"), which is the success path this test wants, not the
-	// regression it guards against.
-	sealer, closer := probeTPMSealer(logger, t.TempDir(), "/nonexistent-tpm-device-for-test", true)
-	if closer != nil {
-		defer closer.Close()
-	}
-	_ = sealer
-
-	if strings.Contains(buf.String(), "tpm device") && strings.Contains(buf.String(), "not found") {
-		t.Fatalf("expected device stat to be skipped in simulator mode, got: %s", buf.String())
 	}
 }

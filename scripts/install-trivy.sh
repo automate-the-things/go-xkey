@@ -123,8 +123,8 @@ TMP=$(mktemp -d)
 trap "rm -rf '${TMP}'" EXIT INT TERM
 
 echo "→ downloading trivy ${VERSION} (${ARTIFACT})"
-curl -sSfL --proto '=https' --tlsv1.2 -o "${TMP}/${ARTIFACT}" "${BASE_URL}/${ARTIFACT}"
-curl -sSfL --proto '=https' --tlsv1.2 -o "${TMP}/checksums.txt" "${BASE_URL}/trivy_${VERSION}_checksums.txt"
+curl -sSfL --proto '=https' --tlsv1.3 -o "${TMP}/${ARTIFACT}" "${BASE_URL}/${ARTIFACT}"
+curl -sSfL --proto '=https' --tlsv1.3 -o "${TMP}/checksums.txt" "${BASE_URL}/trivy_${VERSION}_checksums.txt"
 
 echo "→ verifying SHA-256"
 # Reduce the published list to the ONE line for our artifact and check that.
