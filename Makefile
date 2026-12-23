@@ -1288,8 +1288,10 @@ build-tags-selftest:
 # its licence from the pinned Trivy, against docs/licence-allowlist. A
 # report, not a gate: off-list and unknown lines do not fail it.
 .PHONY: licence-inventory licence-inventory-selftest
-## licence-inventory: List the release's Go modules and frontend packages with their licences, marked allowed, off-list or unknown against docs/licence-allowlist (needs trivy: make install-trivy)
-licence-inventory:
+## licence-inventory: Build the frontend, then list the resolved Go module graph and the frontend packages with their licences and where each ships, marked allowed, off-list or unknown against docs/licence-allowlist (needs the pinned trivy: make install-trivy)
+# The frontend build's notices name what the production bundle holds; the
+# self-test below needs no build.
+licence-inventory: frontend-build
 	@XKEY_RELEASE_TAGS="$(XKEY_BACKEND_TAGS)" GO="$(GO)" ./scripts/licence-inventory.sh
 
 ## licence-inventory-selftest: Prove the licence inventory marks allowed, off-list, unknown and two-licence dependencies right and fails on a failed tool or an empty module list (fixtures, no network)

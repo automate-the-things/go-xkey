@@ -111,9 +111,32 @@ cat >"$WORK/package-lock.json" <<'EOF'
  "node_modules/shipped": {"version": "1.0.0", "license": "MIT"},
  "node_modules/devtool": {"version": "2.0.0", "license": "0BSD", "dev": true},
  "node_modules/a/node_modules/either": {"version": "3.0.0", "license": "(MIT OR Apache-2.0)", "dev": true},
- "node_modules/nolicence": {"version": "4.0.0", "dev": true}
+ "node_modules/nolicence": {"version": "4.0.0", "dev": true},
+ "node_modules/bundleddev": {"version": "5.0.0", "license": "MIT", "dev": true},
+ "node_modules/unbundled": {"version": "6.0.0", "license": "MIT"},
+ "node_modules/otherversion": {"version": "7.0.0", "license": "MIT"}
 }}
 EOF
+# The production build's notices (vite build.license): one `## name -
+# version (licence)` heading per bundled package, then other sections.
+cat >"$WORK/notices.md" <<'EOF'
+# Licenses
+
+The app bundles dependencies which contain the following licenses:
+
+## shipped - 1.0.0 (MIT)
+
+MIT License
+
+## bundleddev - 5.0.0 (MIT)
+
+## otherversion - 7.0.1 (MIT)
+
+## Source file copyright headers
+
+### unbundled - 6.0.0
+EOF
+printf '# Licenses\n\n## Source file copyright headers\n' >"$WORK/notices-none.md"
 
 # run [VAR=value...] runs the inventory on the fixtures; it leaves the
 # output in $WORK/out and the exit code in RC.
@@ -121,7 +144,7 @@ run() {
 	env PATH="$WORK/bin:$PATH" GO="$WORK/bin/go" TRIVY="$WORK/bin/trivy" \
 		XKEY_RELEASE_TAGS=tpm2,pkcs11 LICENCE_ALLOWLIST="$WORK/allowlist" \
 		PACKAGE_LOCK="$WORK/package-lock.json" FAKE_MODCACHE="$WORK/modcache" \
-		FAKE_GOPATH="$WORK/gopath" FAKE_TRIVY_PIN="$PIN" \
+		FAKE_GOPATH="$WORK/gopath" FAKE_TRIVY_PIN="$PIN" FRONTEND_NOTICES="$WORK/notices.md" \
 		FAKE_GO_LIST="$WORK/golist" FAKE_GO_LIST_GUI="$WORK/golist-gui" FAKE_GO_MODS="$WORK/gomods" \
 		FAKE_TRIVY_JSON="$WORK/trivy.json" "$@" "$SCRIPT" >"$WORK/out" 2>"$WORK/err"
 	RC=$?
@@ -140,26 +163,29 @@ ALL=standard,fips,cli,cli-fips
 section "statuses"
 run
 eq "an off-list licence does not fail the inventory" 0 "$RC"
-eq "allowed licence" "v1.0.0${T}MIT${T}$ALL${T}allowed" "$(line go example.com/allowed)"
-eq "off-list licence" "v2.0.0${T}AGPL-3.0-only${T}$ALL${T}off-list" "$(line go example.com/offlist)"
-eq "no licence detected is unknown" "v0.1.0${T}-${T}$ALL${T}unknown" "$(line go example.com/nolicence)"
-eq "a module Trivy did not report is unknown" "v0.2.0${T}-${T}$ALL${T}unknown" "$(line go example.com/notscanned)"
-eq "two allowed licences are allowed" "v1.1.0${T}Apache-2.0,BSD-3-Clause${T}$ALL${T}allowed" "$(line go example.com/two-allowed)"
-eq "an allowed and an off-list licence are off-list" "v1.2.0${T}Apache-2.0,TPM-2${T}$ALL${T}off-list" "$(line go example.com/two-mixed)"
-eq "a replaced module carries its replacement's licence" "v1.0.1${T}Apache-2.0${T}$ALL${T}allowed" "$(line go 'example.com/upstream => example.com/fork')"
-eq "a module only the GUI variants link" "v3.0.0${T}MIT${T}standard,fips${T}allowed" "$(line go example.com/guionly)"
-eq "a module in the graph that no variant links is not shipped" "v0.3.0${T}MIT${T}not-shipped${T}allowed" "$(line go example.com/testonly)"
+eq "allowed licence" "v1.0.0${T}MIT${T}$ALL${T}-${T}allowed" "$(line go example.com/allowed)"
+eq "off-list licence" "v2.0.0${T}AGPL-3.0-only${T}$ALL${T}-${T}off-list" "$(line go example.com/offlist)"
+eq "no licence detected is unknown" "v0.1.0${T}-${T}$ALL${T}-${T}unknown" "$(line go example.com/nolicence)"
+eq "a module Trivy did not report is unknown" "v0.2.0${T}-${T}$ALL${T}-${T}unknown" "$(line go example.com/notscanned)"
+eq "two allowed licences are allowed" "v1.1.0${T}Apache-2.0,BSD-3-Clause${T}$ALL${T}-${T}allowed" "$(line go example.com/two-allowed)"
+eq "an allowed and an off-list licence are off-list" "v1.2.0${T}Apache-2.0,TPM-2${T}$ALL${T}-${T}off-list" "$(line go example.com/two-mixed)"
+eq "a replaced module carries its replacement's licence" "v1.0.1${T}Apache-2.0${T}$ALL${T}-${T}allowed" "$(line go 'example.com/upstream => example.com/fork')"
+eq "a module only the GUI variants link" "v3.0.0${T}MIT${T}standard,fips${T}-${T}allowed" "$(line go example.com/guionly)"
+eq "a module in the graph that no variant links is not shipped" "v0.3.0${T}MIT${T}not-shipped${T}-${T}allowed" "$(line go example.com/testonly)"
 eq "a module listed twice is one line" 1 "$(line go example.com/allowed | wc -l | tr -d ' ')"
-eq "shipped npm package" "1.0.0${T}MIT${T}standard,fips${T}allowed" "$(line npm shipped)"
-eq "dev npm package, off-list" "2.0.0${T}0BSD${T}dev${T}off-list" "$(line npm devtool)"
-eq "nested npm package, allowed SPDX expression" "3.0.0${T}(MIT OR Apache-2.0)${T}dev${T}allowed" "$(line npm either)"
-eq "npm package with no licence is unknown" "4.0.0${T}-${T}dev${T}unknown" "$(line npm nolicence)"
+eq "an npm package the production bundle holds ships in the GUI variants" "1.0.0${T}MIT${T}standard,fips${T}-${T}allowed" "$(line npm shipped)"
+eq "a dev npm package the bundle holds ships, and keeps its dev mark" "5.0.0${T}MIT${T}standard,fips${T}dev${T}allowed" "$(line npm bundleddev)"
+eq "a non-dev npm package the bundle does not hold is not shipped" "6.0.0${T}MIT${T}not-shipped${T}-${T}allowed" "$(line npm unbundled)"
+eq "a bundled name at another version does not ship this one" "7.0.0${T}MIT${T}not-shipped${T}-${T}allowed" "$(line npm otherversion)"
+eq "dev npm package, off-list" "2.0.0${T}0BSD${T}not-shipped${T}dev${T}off-list" "$(line npm devtool)"
+eq "nested npm package, allowed SPDX expression" "3.0.0${T}(MIT OR Apache-2.0)${T}not-shipped${T}dev${T}allowed" "$(line npm either)"
+eq "npm package with no licence is unknown" "4.0.0${T}-${T}not-shipped${T}dev${T}unknown" "$(line npm nolicence)"
 eq "the output is sorted" "$(LC_ALL=C sort "$WORK/out")" "$(cat "$WORK/out")"
 
 section "variants per architecture"
 run LICENCE_ARCHES="amd64 arm64" FAKE_GO_LIST_AMD64="$WORK/golist-amd64"
-eq "every architecture collapses to the variant" "v1.0.0${T}MIT${T}$ALL${T}allowed" "$(line go example.com/allowed)"
-eq "a module one architecture links names it" "v5.0.0${T}MIT${T}standard/amd64,fips/amd64,cli/amd64,cli-fips/amd64${T}allowed" "$(line go example.com/amd64only)"
+eq "every architecture collapses to the variant" "v1.0.0${T}MIT${T}$ALL${T}-${T}allowed" "$(line go example.com/allowed)"
+eq "a module one architecture links names it" "v5.0.0${T}MIT${T}standard/amd64,fips/amd64,cli/amd64,cli-fips/amd64${T}-${T}allowed" "$(line go example.com/amd64only)"
 
 section "failures exit non-zero"
 run FAKE_GO_RC=1
@@ -174,6 +200,10 @@ run FAKE_GO_LIST="$WORK/empty" FAKE_GO_LIST_GUI=
 fails "an empty module list fails"
 run FAKE_GO_MODS="$WORK/empty"
 fails "an empty module graph fails"
+run FRONTEND_NOTICES="$WORK/no-such-notices.md"
+fails "without the production build's notices it fails"
+run FRONTEND_NOTICES="$WORK/notices-none.md"
+fails "notices that name no bundled package fail"
 run TRIVY="$WORK/bin/no-such-trivy"
 fails "a missing trivy fails"
 

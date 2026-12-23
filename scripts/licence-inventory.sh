@@ -7,7 +7,7 @@
 # frontend/package-lock.json, with its licence, and marks each against
 # docs/licence-allowlist. One tab-separated line per dependency, sorted:
 #
-#   ecosystem  name  version  licence  variants  status
+#   ecosystem  name  version  licence  variants  npm-dev  status
 #
 # - Go modules come from `go list -m all`, the whole resolved graph, so
 #   modules only tests or other build settings use are listed too. Where one
@@ -23,9 +23,11 @@
 # - Their licences come from Trivy's license scanner over go.mod, which reads
 #   each module's licence file in the module cache.
 # - Frontend packages come from package-lock.json's `license` fields.
-#   `variants` is `dev` for a package npm marks dev (which can still be
-#   bundled: the mark does not prove it is not shipped), otherwise
-#   `standard,fips`, the variants that embed the GUI.
+#   `variants` is `standard,fips`, the variants that embed the GUI, for a
+#   package the production bundle holds (a `## name - version (licence)`
+#   heading of FRONTEND_NOTICES, the notices `make frontend-build` writes),
+#   otherwise `not-shipped`. `npm-dev` is npm's `dev` mark, kept apart: a
+#   dev package can still be bundled (svelte is). Go modules read `-` there.
 #
 # status: `allowed` when every licence named is on the list, `off-list` when
 # one is not, `unknown` when none was detected. This is a report, not a gate:
@@ -36,13 +38,14 @@
 # XKEY_BACKEND_TAGS), GO, TRIVY (default: GOPATH/bin/trivy, where
 # `make install-trivy` puts it, else the first on PATH; it must report the
 # version in .trivy-version), LICENCE_ALLOWLIST, PACKAGE_LOCK,
-# LICENCE_ARCHES (default "amd64 arm64").
+# FRONTEND_NOTICES, LICENCE_ARCHES (default "amd64 arm64").
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 GO=${GO:-go}
 ALLOWLIST=${LICENCE_ALLOWLIST:-$ROOT/docs/licence-allowlist}
 PACKAGE_LOCK=${PACKAGE_LOCK:-$ROOT/frontend/package-lock.json}
+FRONTEND_NOTICES=${FRONTEND_NOTICES:-$ROOT/frontend/dist/THIRD-PARTY-NOTICES.md}
 ARCHES=${LICENCE_ARCHES:-amd64 arm64}
 VARIANTS="standard fips cli cli-fips"
 
@@ -71,6 +74,7 @@ have=${have%%[[:space:]]*}
 [ "$have" = "$pin" ] || die "$TRIVY is trivy $have, .trivy-version pins $pin (make install-trivy)"
 [ -r "$ALLOWLIST" ] || die "cannot read the allowlist $ALLOWLIST"
 [ -r "$PACKAGE_LOCK" ] || die "cannot read $PACKAGE_LOCK"
+[ -r "$FRONTEND_NOTICES" ] || die "cannot read $FRONTEND_NOTICES (make frontend-build writes it)"
 
 # US separates the fields of the working files: a tab is IFS whitespace, so
 # read would merge an empty field into its neighbour.
@@ -190,6 +194,17 @@ while IFS=$US read -r path ver rpath rver variant arch; do
 	SEEN["$path"$'\t'"$variant/$arch"]=1
 done <"$WORK/mods"
 
+# The packages the production bundle holds: the `## name - version
+# (licence)` headings of the notices vite's build.license writes.
+declare -A BUNDLED=()
+heading='^## (.+) - ([^ ]+) [(].*[)]$'
+while IFS= read -r line || [ -n "$line" ]; do
+	if [[ $line =~ $heading ]]; then
+		BUNDLED["${BASH_REMATCH[1]}"$'\t'"${BASH_REMATCH[2]}"]=1
+	fi
+done <"$FRONTEND_NOTICES"
+[ "${#BUNDLED[@]}" -gt 0 ] || die "$FRONTEND_NOTICES names no bundled package"
+
 {
 	for key in "${!MOD_LIC[@]}"; do
 		used=
@@ -209,7 +224,7 @@ done <"$WORK/mods"
 			fi
 		done
 		lic=${MOD_LIC[$key]}
-		printf 'go\t%s\t%s\t%s\t%s\n' "$key" "${lic:--}" "${used:-not-shipped}" "$(status "$lic")"
+		printf 'go\t%s\t%s\t%s\t%s\t%s\n' "$key" "${lic:--}" "${used:-not-shipped}" - "$(status "$lic")"
 	done
 
 	# 4. The frontend's packages, from package-lock.json.
@@ -221,16 +236,18 @@ done <"$WORK/mods"
 			  elif type == "object" then (.type // "")
 			  elif type == "array" then (map(if type == "string" then . else (.type // "") end) | join(","))
 			  else "" end),
-		   (if .value.dev == true then "dev" else "standard,fips" end)]
+		   (if .value.dev == true then "dev" else "-" end)]
 		| join("\u001f")' "$PACKAGE_LOCK" >"$WORK/npm" || die "cannot read $PACKAGE_LOCK"
-	while IFS=$US read -r name ver lic used; do
-		printf 'npm\t%s\t%s\t%s\t%s\t%s\n' "$name" "$ver" "${lic:--}" "$used" "$(status "$lic")"
+	while IFS=$US read -r name ver lic dev; do
+		used=not-shipped
+		[ -z "${BUNDLED["$name"$'\t'"$ver"]:-}" ] || used=standard,fips
+		printf 'npm\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$ver" "${lic:--}" "$used" "$dev" "$(status "$lic")"
 	done <"$WORK/npm"
 } | LC_ALL=C sort -u >"$WORK/out"
 
 cat "$WORK/out"
 allowed=0 offlist=0 unknown=0
-while IFS=$'\t' read -r _ _ _ _ _ st; do
+while IFS=$'\t' read -r _ _ _ _ _ _ st; do
 	case "$st" in
 	allowed) allowed=$((allowed + 1)) ;;
 	off-list) offlist=$((offlist + 1)) ;;
