@@ -1,6 +1,6 @@
 # Usage Documentation
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Index of the legacy usage guides; superseded by the feature folders listed in [xkey/docs/README.md](../README.md). Where they disagree, the feature folders win.
 
 This directory contains guides and tutorials for using go-xkms in your applications.
@@ -37,7 +37,7 @@ Key CLI topics (`xkmsctl`, documented in go-xkms):
 
 ### Basic Operations
 
-1. **Initialize a xkms** with your chosen backend
+1. **Initialize go-xkms** with your chosen backend
 2. **Generate or import keys** using the appropriate key type
 3. **Perform cryptographic operations** (sign, verify, encrypt, decrypt)
 4. **Manage certificates** for TLS and code signing
@@ -51,13 +51,18 @@ Key CLI topics (`xkmsctl`, documented in go-xkms):
 
 ## Examples
 
-See the `examples/` directory in the repository for complete working examples:
+The working examples are in go-xkms, not in this repository:
 
-- `examples/basic/` - Basic key generation and usage
-- `examples/certificates/` - Certificate management
-- `examples/signing/` - Digital signatures
-- `examples/symmetric-encryption/` - Symmetric encryption
-- `examples/tls/` - TLS client and server
+- `go-xkms/examples/basic/` - Basic key generation and usage
+- `go-xkms/examples/advanced/` - Advanced usage
+- `go-xkms/examples/attestation/` - Key attestation
+- `go-xkms/examples/certificates/` - Certificate management
+- `go-xkms/examples/quantum/` - Post-quantum algorithms
+- `go-xkms/examples/signing/` - Digital signatures
+- `go-xkms/examples/symmetric-encryption/` - Symmetric encryption
+- `go-xkms/examples/tls/` - TLS client and server
+- `go-xkms/examples/webauthn/` - WebAuthn relying party
+- `go-xkms/examples/config/` and `go-xkms/examples/config.example.yaml` - Configuration
 
 ## See Also
 
