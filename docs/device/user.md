@@ -16,8 +16,8 @@ xkey device pair
 xkey device pair --device "Pixel-8" --timeout 60s
 ```
 
-Requires a binary built with `-tags ble` (the release binaries are). The
-phone must be running the xkey-android app and advertising. Pairing performs
+Requires a binary built with `-tags ble` (`make build` and `make build-cli`
+are; the release binaries are not). The phone must be running the xkey-android app and advertising. Pairing performs
 a Noise XX handshake and, unless your policy says otherwise, refuses to
 complete if the phone's hardware attestation cannot be verified.
 
