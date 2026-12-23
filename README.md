@@ -145,16 +145,21 @@ xkey --help
 
 ### First task
 
-Store a one-time-code secret and read a code, with no server:
+Encrypt the local store, then store a one-time-code secret and read a code,
+with no server:
 
 ```sh
+read -rs XKEY_BARRIER_PASSWORD && export XKEY_BARRIER_PASSWORD
+xkey barrier init        # asks for the same password twice
 echo JBSWY3DPEHPK3PXP | xkey oath add --name GitHub --issuer GitHub --secret-stdin
 xkey oath generate GitHub
 ```
 
-The store is a plain file until `xkey barrier init` has run; run that before
-you add a real secret. After it, each command needs the barrier password: it
-asks for it in a terminal, or reads `XKEY_BARRIER_PASSWORD`.
+`JBSWY3DPEHPK3PXP` is a published example secret. After `xkey barrier init`,
+each command needs the barrier password: it reads `XKEY_BARRIER_PASSWORD`, or
+asks for it in a terminal. Without `xkey barrier init` the two `oath`
+commands work too, but the store is a plain file: do not add a real secret
+to it.
 
 ## Build
 
