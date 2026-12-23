@@ -1,6 +1,6 @@
 # Certificate Management
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Scope: the certificate functions of the `go-xkms/pkg/xkms` service and the hardware certificate storage in `go-xkms/pkg/storage/hardware`; for the CLI see [`xkmsctl cert`](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/cli.md).
 
 go-xkms stores each key's certificate and certificate chain next to the key.
@@ -25,9 +25,10 @@ Each function takes a `context.Context` first. It addresses the key either by
 | `TLSCertificate` | `TLSCertificateByID` | Get a `tls.Certificate`: the private key, leaf and chain |
 | `ListCertificates(ctx, backend...)` | — | List certificate IDs across all backends, or only those named |
 
-These functions are defined in `go-xkms/pkg/xkms/service.go:984-1074` and
-`go-xkms/pkg/xkms/service.go:1226-1272`, and the `ByID` chain, exists and TLS forms at
-`go-xkms/pkg/xkms/service.go:1779-1831`.
+These functions are defined in `go-xkms/pkg/xkms/service.go`: the attribute
+forms from line 1155 (`Certificate`) to 1245 (`TLSCertificate`), the
+`ByID` save, get and delete forms and `ListCertificates` from line 1397 to
+1443, and the `ByID` chain, exists and TLS forms from line 1950 to 2002.
 
 ### Example
 
@@ -45,7 +46,7 @@ import (
 ctx := context.Background()
 
 // A nil Datastore keeps everything in memory; pass the datastore's
-// storage.Backend for persistent storage (pkg/xkms/auto.go:23).
+// storage.Backend for persistent storage (go-xkms/pkg/xkms/auto.go:26).
 if err := xkms.AutoInitialize(&xkms.AutoConfig{}); err != nil {
     return err
 }
@@ -108,7 +109,7 @@ certStorage, err := p11Backend.CreateCertificateStorage(&pkcs11.CertStorageConfi
 })
 ```
 
-The validation rules (`cert_config.go:45`):
+The validation rules (`go-xkms/pkg/backend/pkcs11/cert_config.go:45`):
 
 - `external` and `hybrid` require `ExternalStorage`.
 - `hardware` and `hybrid` require `EnableHardwareStorage`.
@@ -118,7 +119,7 @@ The validation rules (`cert_config.go:45`):
 - A nil config means external mode (`DefaultCertStorageConfig`).
 
 On a YubiKey PIV token, deletes use the SO PIN, because libykcs11 refuses
-`C_DestroyObject` for the user role (`cert_config.go:122`).
+`C_DestroyObject` for the user role (`go-xkms/pkg/backend/pkcs11/cert_config.go:122`).
 
 ### TPM 2.0
 
@@ -135,7 +136,7 @@ transport and a `TPM2CertStorageConfig`:
 NV RAM is small, so keep only the few certificates that must be bound to the
 TPM there. To combine it with external storage, wrap it in
 `hardware.NewHybridCertStorageFromBackend(tpmStorage, externalBackend)`
-(`hybrid_cert_storage.go:344`).
+(`go-xkms/pkg/storage/hardware/hybrid_cert_storage.go:344`).
 
 ### Capacity
 
@@ -163,9 +164,9 @@ These sentinels are in `go-xkms/pkg/storage/hardware/errors.go`:
 | `ErrHardwareUnavailable` | The device cannot be reached |
 
 `hardware.IsCapacityError(err)` matches the first three
-(`errors.go:99`). `hardware.IsHardwareError(err)` matches
+(`go-xkms/pkg/storage/hardware/errors.go:99`). `hardware.IsHardwareError(err)` matches
 `ErrHardwareUnavailable`, `ErrNVIndexUnavailable` and `ErrNotSupported`
-(`errors.go:107`).
+(`go-xkms/pkg/storage/hardware/errors.go:107`).
 
 ## Troubleshooting
 
