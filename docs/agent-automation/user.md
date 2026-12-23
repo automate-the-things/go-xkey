@@ -15,11 +15,19 @@ claiming a human did something a human did not do.
 
 ## The flags
 
+A normal user cannot open `/dev/uhid`, so give your account access once, as
+root, before the first run:
+
+```
+sudo xkey uhid setup      # loads uhid, installs the udev rule, adds you to group input
+# log out and back in, then start xkey fido2 as yourself
+```
+
 Start the authenticator with automation on:
 
 ```
 xkey fido2 \
-    --storage file --storage-path "$XDG_DATA_HOME/xkey" \
+    --storage file \
     --backend tpm2 \
     --require-touch=false \
     --notify none
@@ -30,6 +38,8 @@ xkey fido2 \
 - **`--notify none`** — stops it prompting for someone who is not there.
 - **`--storage file`** — credentials survive a restart (`memory` is the default
   and does not). The file is not encrypted; `--storage barrier` encrypts it.
+  It lives in `~/.xkey/data/fido2` unless `--storage-path` names another
+  directory.
 - **`--backend tpm2`** — the credential is bound to this machine and cannot be
   copied off it. This is the part that makes automating its use reasonable.
 
@@ -96,8 +106,18 @@ vault entry — useful where the thing asking for a password is not a browser.
 ## A complete CI job
 
 ```
-xkey fido2 --storage file --storage-path "$XDG_DATA_HOME/xkey" \
-           --backend tpm2 --require-touch=false --notify none &
+# Once per host: sudo xkey uhid setup (see "The flags").
+# The first start on a new store sets the authenticator's PIN from stdin.
+printf '%s' "$XKEY_PIN" | xkey fido2 --storage file --backend tpm2 \
+    --set-pin-stdin --require-touch=false --notify none &
+
+# Wait for the daemon, but not forever.
+tries=0
+until xkey fido2 status >/dev/null 2>&1; do
+    tries=$((tries + 1))
+    [ "$tries" -ge 30 ] && { echo "xkey fido2 did not start" >&2; exit 1; }
+    sleep 1
+done
 
 # $PIN is the server's SPKI pin; $XKEY_PIN is the authenticator's CTAP2 PIN.
 printf '%s' "$XKEY_PIN" | xkey auth register --pin-stdin \
@@ -109,6 +129,12 @@ printf '%s' "$XKEY_PIN" | xkey auth login --pin-stdin \
 export XKEY_IPC_SOCKET="$XDG_RUNTIME_DIR/xkey/xkey.sock"
 xkmsctl --server "$XKMS" --token "$(xkey auth token --server "$XKMS")" key list
 ```
+
+`auth register` needs a PIN on the authenticator; a new store has none,
+which is why the first start passes `--set-pin-stdin`. That flag sets the
+first PIN only: on a store that already holds one, `xkey fido2` refuses to
+start, so a job that keeps its store between runs drops `--set-pin-stdin`
+after the first.
 
 `XKEY_IPC_SOCKET` is how the SDK finds the running xkey rather than wanting a
 key file.
