@@ -778,7 +778,7 @@ Usage: `xkey device listen [flags]`
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--allow-sync` | bool | false | Allow this session to export the password vault and OATH secrets to the phone via remote.sync* |
-| `--attestation-mode` | string | auto | Attestation mode: auto, tpm2, software |
+| `--attestation-mode` | string | auto | Attestation mode: auto, tpm2, software (software gives no device attestation) |
 | `--barrier-password-file` | string |  | Read barrier password from file (first line) |
 | `--barrier-password-stdin` | bool | false | Read the barrier password from standard input |
 | `--device` | string |  | Specific paired device to accept connections from |
@@ -813,7 +813,7 @@ Usage: `xkey device relay [flags]`
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--allow-sync` | bool | false | Allow this session to export the password vault and OATH secrets to the phone via remote.sync* |
-| `--attestation-mode` | string | auto | Attestation mode: auto, tpm2, software |
+| `--attestation-mode` | string | auto | Attestation mode: auto, tpm2, software (software gives no device attestation) |
 | `--barrier-password-file` | string |  | Read barrier password from file (first line) |
 | `--barrier-password-stdin` | bool | false | Read the barrier password from standard input |
 | `--device` | string |  | Specific paired device to accept connections from |
