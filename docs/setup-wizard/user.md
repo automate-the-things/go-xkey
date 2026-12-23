@@ -58,6 +58,22 @@ installation and chooses the SO PIN themselves. Each user is later onboarded by 
 administrator gives them, then choosing their own User PIN. The SO PIN is
 not stored on the user's device at any point.
 
+## When setup stops
+
+Setup prepares this computer's TPM before anything else. If the computer has
+a TPM and that step fails, setup stops and tells you which step failed.
+Nothing was saved: no PINs, no encrypted storage, no data directory and no
+configuration. You have two ways on:
+
+- Fix the TPM and run setup again with the same SO PIN. Keys the TPM already
+  made are kept and used again, so a different SO PIN would not match them.
+- Go back, choose manual setup and select **Passphrase** under **Data
+  Sealing**. Setup then goes on without the TPM and tells you the TPM is not
+  in use.
+
+A computer with no TPM at all does not stop here: setup goes on and warns
+that TPM provisioning was skipped, unless you asked for the TPM.
+
 ## Managing the PINs from the command line
 
 There is no `xkey setup` command: the wizard runs only in the desktop app,
