@@ -21,14 +21,23 @@ xkey fido2 --storage file --storage-path ~/.local/share/xkey --pin --require-tou
 
 | Flag | Default | Notes |
 |---|---|---|
-| `--storage` | `memory` | `memory`, `file`, `barrier` |
+| `--storage` | `memory` | `memory`, `file`, `barrier`; `barrier` needs `xkey barrier init` first and a barrier password |
 | `--storage-path` | `~/.xkey/data/fido2` | for `file`; resolved through the shared xkey data-directory chain (`XKEY_HOME`/`XKEY_DATA_DIR`), never the working directory |
 | `--barrier-password-stdin` | `false` | read the barrier password from standard input, for `barrier` |
-| `--barrier-password-file` | `""` | first line of a file |
+| `--barrier-password-file` | `""` | first line of a file; without either flag, `barrier` reads `XKEY_BARRIER_PASSWORD` |
 
 **The default is `memory`, and credentials do not survive a restart.** That is
-fine for a first look and wrong for daily use — pick `file` or `barrier` before
-you register anything you care about.
+fine for a first look and wrong for daily use.
+
+**Only two combinations keep passkeys usable after a restart:** `--storage
+barrier --backend software`, and `--backend phone` with `file` or `barrier`
+storage. `--storage file` keeps
+the PIN and the credential records, but the `software` backend holds its
+signing keys in memory, so they are lost when the daemon stops and a site no
+longer finds a usable credential. `--backend tpm2` keeps its key blobs in
+memory with every storage, so its credentials do not survive a restart
+either. Pick a working combination before you register anything you care
+about.
 
 **`file` is plaintext at rest; `barrier` is the only encrypted option.**
 go-qrdb's seal barrier is the one at-rest encryption xkey has — there is no
@@ -42,10 +51,10 @@ legitimate choice for a host that has no barrier password to manage.
 
 | Flag | Default | Notes |
 |---|---|---|
-| `--backend` | `software` | `software`, `tpm2`, `phone` |
+| `--backend` | `software` | `software`, `tpm2`, `phone`. `tpm2`: run `xkey tpm install` first. `phone`: run `xkey device pair` first |
 | `--tpm-device` | `/dev/tpmrm0` | for `tpm2` |
 | `--phone-device` | `""` | a specific paired phone; default is your default phone |
-| `--attestation` | `none` | `none`, `packed`, `tpm` |
+| `--attestation` | `none` in `--help`; `packed` in effect when nothing sets it | `none`, `packed`, `tpm`; `tpm` requires `--backend tpm2` |
 
 A relying party cannot tell these apart over CTAP2. If you tell someone your
 credentials are hardware-backed, `--backend` is the flag that makes that true.
@@ -185,8 +194,17 @@ xkey fido2 change-so-pin
 xkey fido2 provision-attestation
 ```
 
-Both write the persisted device state `fido2.storage` and `fido2.storage_path`
-name — the same state the daemon reads — so both refuse while the daemon is
+None of the three has a `--storage` flag: they open the store that
+`fido2.storage` and `fido2.storage_path` name, so set `XKEY_FIDO2_STORAGE=file`
+(or `barrier`, and `XKEY_FIDO2_STORAGE_PATH` if the daemon uses one) or the
+config keys, and run them as the same user as the daemon. Before
+`provision-attestation`, also run `init-token` once and have the xkmsd
+endpoint and credentials ready that the command submits its signing request
+to.
+
+`init-token`, `change-so-pin` and `provision-attestation` write the persisted
+device state `fido2.storage` and `fido2.storage_path` name — the same state
+the daemon reads — so all three refuse while the daemon is
 running (it owns that state and would overwrite the change) and on `memory`
 storage (nothing would survive the process). `--socket` names the socket used
 for the liveness check; there are no other flags, because the storage comes from
