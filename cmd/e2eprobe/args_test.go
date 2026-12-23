@@ -163,6 +163,30 @@ func TestParseProbeArgs_RejectsWrongTransportCombinations(t *testing.T) {
 	}
 }
 
+// Each occurrence of a flag is checked: a later valid value does not hide an
+// earlier invalid one.
+func TestParseProbeArgs_LaterFlagDoesNotHideAnInvalidOne(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"transport", []string{"-transport", "ble", "-transport", "tcp"},
+			`invalid value "ble" for flag -transport: not a transport: use tcp or usb`},
+		{"open timeout", []string{"-transport", "usb", "-usb-open-timeout", "0", "-usb-open-timeout", "1s"},
+			`invalid value "0" for flag -usb-open-timeout: must be above zero`},
+		{"enum timeout", []string{"-transport", "usb", "-usb-enum-timeout", "-1s", "-usb-enum-timeout", "1s"},
+			`invalid value "-1s" for flag -usb-enum-timeout: must be above zero`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseProbeArgs(tc.args, true)
+			require.EqualError(t, err, tc.want)
+			assert.Zero(t, got)
+		})
+	}
+}
+
 func TestProbeMain_ArgumentErrorExitsNonZero(t *testing.T) {
 	probeHomes(t, tcpOff, "")
 	var out bytes.Buffer

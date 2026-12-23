@@ -107,6 +107,9 @@ status 1; none is ignored:
 - `--enable-tcp` or an address with `-transport usb`;
 - a USB timeout that is zero or negative.
 
+A value is checked at each occurrence of its flag, so a later valid one does
+not hide an earlier invalid one.
+
 A USB run needs no TCP opt-in, so it resolves no xKey home and loads no
 configuration: `phone.tcp_transport_enabled` has no effect on it, and a
 locked home does not stop it. A TCP run, and a run whose arguments do not

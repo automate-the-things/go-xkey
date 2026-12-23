@@ -146,15 +146,15 @@ type probeArgs struct {
 // An argument of one transport given with the other is an error, never
 // ignored; the key is not an argument, and a USB run does not use it.
 func parseProbeArgs(args []string, keyEnabled bool) (probeArgs, error) {
-	var out probeArgs
+	out := probeArgs{transport: transportTCP, usbEnumTimeout: 10 * time.Second, usbOpenTimeout: 60 * time.Second}
 	fs := flag.NewFlagSet("e2eprobe", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	enableTCP := fs.Bool(tcpoptin.FlagName, false, "enable the TCP pairing transport (off by default; config key "+tcpoptin.ConfigKey+")")
-	fs.StringVar(&out.transport, transportFlag, transportTCP, "transport to the phone: tcp or usb")
+	fs.Var((*transportValue)(&out.transport), transportFlag, "transport to the phone: tcp or usb")
 	fs.StringVar(&out.usbSerial, usbSerialFlag, "", "with -transport usb: use only the device with this serial")
-	fs.DurationVar(&out.usbEnumTimeout, usbEnumTimeoutFlag, 10*time.Second,
+	fs.Var((*positiveDuration)(&out.usbEnumTimeout), usbEnumTimeoutFlag,
 		"with -transport usb: how long to wait for the phone to come back in accessory mode; must be above zero")
-	fs.DurationVar(&out.usbOpenTimeout, usbOpenTimeoutFlag, 60*time.Second,
+	fs.Var((*positiveDuration)(&out.usbOpenTimeout), usbOpenTimeoutFlag,
 		"with -transport usb: how long the first identity write may wait for the phone, which opens the "+
 			"accessory only after its user taps the prompt; must be above zero, and is separate from -usb-enum-timeout")
 	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
@@ -180,10 +180,47 @@ func parseProbeArgs(args []string, keyEnabled bool) (probeArgs, error) {
 	return out, nil
 }
 
-// checkTransportArgs refuses an unknown transport, an argument that belongs
-// to the transport not chosen, and a USB timeout that is not positive. A
-// flag counts as given whatever its value, so one set to its default is
-// refused too.
+// transportValue is the value of -transport. Set refuses an unknown
+// transport, so each occurrence of the flag is checked and a later one
+// cannot hide it.
+type transportValue string
+
+// String implements flag.Value.
+func (v *transportValue) String() string { return string(*v) }
+
+// Set implements flag.Value.
+func (v *transportValue) Set(s string) error {
+	if s != transportTCP && s != transportUSB {
+		return &MessageError{Msg: "not a transport: use " + transportTCP + " or " + transportUSB}
+	}
+	*v = transportValue(s)
+	return nil
+}
+
+// positiveDuration is the value of a timeout flag. Set refuses one that is
+// not above zero, at each occurrence of the flag.
+type positiveDuration time.Duration
+
+// String implements flag.Value.
+func (d *positiveDuration) String() string { return time.Duration(*d).String() }
+
+// Set implements flag.Value. A malformed duration reads as it does for the
+// flag package's own durations.
+func (d *positiveDuration) Set(s string) error {
+	v, err := time.ParseDuration(s)
+	if err != nil {
+		return &MessageError{Msg: "parse error"}
+	}
+	if v <= 0 {
+		return &MessageError{Msg: "must be above zero"}
+	}
+	*d = positiveDuration(v)
+	return nil
+}
+
+// checkTransportArgs refuses an argument that belongs to the transport not
+// chosen. A flag counts as given whatever its value, so one set to its
+// default is refused too.
 func checkTransportArgs(fs *flag.FlagSet, args *probeArgs) error {
 	var foreign []string
 	needs := transportTCP
@@ -205,19 +242,10 @@ func checkTransportArgs(fs *flag.FlagSet, args *probeArgs) error {
 		if fs.NArg() > 0 {
 			foreign = append(foreign, fmt.Sprintf("the address %q", fs.Arg(0)))
 		}
-	default:
-		return &MessageError{Msg: fmt.Sprintf("-%s %q is not a transport: use %s or %s",
-			transportFlag, args.transport, transportTCP, transportUSB)}
 	}
 	if len(foreign) > 0 {
 		return &MessageError{Msg: fmt.Sprintf("%s cannot be used with -%s %s: only with -%s %s",
 			strings.Join(foreign, " and "), transportFlag, args.transport, transportFlag, needs)}
-	}
-	if args.usbEnumTimeout <= 0 {
-		return &MessageError{Msg: fmt.Sprintf("-%s must be above zero, not %s", usbEnumTimeoutFlag, args.usbEnumTimeout)}
-	}
-	if args.usbOpenTimeout <= 0 {
-		return &MessageError{Msg: fmt.Sprintf("-%s must be above zero, not %s", usbOpenTimeoutFlag, args.usbOpenTimeout)}
 	}
 	return nil
 }
