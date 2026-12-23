@@ -18,6 +18,10 @@ secret store alongside xkey.
 
 ## Running the daemon
 
+Stop any other secret service first (GNOME Keyring, KWallet): the daemon
+does not replace one that is running, it reports that a service is already
+running and exits.
+
 ```
 xkey secret-service
 ```

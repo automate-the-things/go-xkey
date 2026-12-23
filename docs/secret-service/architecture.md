@@ -61,12 +61,10 @@ supply a GUI dialog instead; the daemon itself does not know or care which.
 
 ## Rejected alternative: auto-unlock
 
-The previous, incomplete revision of this package defaulted `AutoUnlock:
-true` in its config and never wired it to anything. Auto-unlocking a secret
+Auto-unlocking a secret
 store the moment a process asks for it defeats the purpose of a barrier —
-any session-bus client could read every secret, which is the vulnerability
-go-xkms#723 was filed to close (see the "Locking — the security-critical
-contract" section of engineering.md). There is no auto-unlock option in the shipped
+any session-bus client could read every secret (see the "Locking — the security-critical
+contract" section of engineering.md). There is no auto-unlock option in the
 configuration.
 
 ## Storage: what changed in `pkg/staticpw`
