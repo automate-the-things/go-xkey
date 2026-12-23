@@ -60,6 +60,17 @@ func runSuite(m *testing.M) (code int, err error) {
 		return 0, err
 	}
 
+	// xkmsd keeps sign-up closed by default: go-xkms pkg/config
+	// WebAuthnConfig.AllowPublicRegistration unset means false, so the server
+	// refuses to register an unknown email (403 registration_refused), and the
+	// config xkmsdtest writes does not set it. This suite signs up its own user with `xkey auth register`, so open
+	// registration for this test daemon only, through the XKMS_ override
+	// xkmsd's config loader reads from the environment it inherits from this
+	// process.
+	if err := os.Setenv("XKMS_WEBAUTHN_ALLOW_PUBLIC_REGISTRATION", "true"); err != nil {
+		return 0, err
+	}
+
 	server, err := xkmsdtest.Start(xkmsd, filepath.Join(work, "xkmsd"))
 	if err != nil {
 		if skipUpstreamUnseal(err) {
