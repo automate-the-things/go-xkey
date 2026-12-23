@@ -22,7 +22,8 @@ account key; never printed), `--trusted-root` (repeatable) and
 binding, `--eab-kid` with `--eab-hmac-key-file` (a file holding the
 base64url HMAC key). `enroll` and `endorse` share `--port` (default
 `8080`), `--listen-host`, `--common-name`, `--timeout` (default 30s),
-`--data-dir`, `--tpm-device` and `--tpm-simulator`. `account register`
+`--data-dir` and `--tpm-device` (a TPM device path; a software TPM
+(swtpm) is named by its socket path or by `tcp://host:port`). `account register`
 takes one `--contact`, `account update` a repeatable `--contact`.
 `account deactivate` is irreversible and needs `--yes`.
 
