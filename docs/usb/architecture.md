@@ -82,7 +82,7 @@ operations underneath.
 The virtual reader identifies itself with vendor/product IDs in the
 test/prototype range (`pkg/ccid/descriptor.go:20-37`): vendor
 `0xF1D0`, product `0x0004`, name "xKey CCID Smartcard Reader", serial
-`XKEYCCID001`, CCID spec version 1.10, max IFSD 254 bytes. The ATR
+`XKEYCCID001`, CCID spec version 1.1 (`bcdCCID` `0x0110`), max IFSD 254 bytes. The ATR
 identifies the emulated card as `xKey CCID v1.0`, using direct convention
 with the T=1 protocol; the reader advertises T=0 and T=1 (`CCIDProtocols`).
 
@@ -117,7 +117,7 @@ certificate/object retrieval and `GET DATA` to data object retrieval by tag.
 
 ### CCID message protocol
 
-The device implements the USB CCID 1.10 specification. Messages use a
+The device implements the USB CCID 1.1 specification. Messages use a
 10-byte header (`CCIDHeaderLength`):
 
 ```
@@ -153,8 +153,14 @@ since it can itself be the way an operator reaches the machine.
 
 ### Layout
 
-Images work with both physical USB flash drives and QEMU virtual machines,
-so xkey and all its encrypted data travel on a single USB device.
+An image is written to a physical USB flash drive (or used as a file), so
+xkey and all its encrypted data travel on a single USB device. The image
+does not boot: `populateFAT32` (`pkg/usb/image.go`) writes only the
+`.xkey-home` marker, `xkey.sh`, `README.txt` and the binaries to the first
+partition, with no bootloader, kernel or operating system. The partition's
+`EF00` type does not make it bootable. An image file can be attached as a
+raw disk to a virtual machine that runs its own operating system, where
+`xkey.sh` is run from the first partition as on a real drive.
 
 ```
 +---------------------------+-----------------------------------+

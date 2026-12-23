@@ -116,8 +116,8 @@ Everything else comes from `xkey agent start` flags or built-in defaults:
 The xkmsd certificate authority is reached through `--xkmsd-url` and the
 xkmsd settings described in the [CLI reference](cli.md).
 
-Client-side (`xkey device connect`) configuration is unchanged by this
-feature; see the device-enrollment documentation.
+Client-side (`xkey device connect`) configuration is described in the
+device-enrollment documentation.
 
 ## See also
 
