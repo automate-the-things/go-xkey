@@ -15,11 +15,14 @@ package cmd
 
 import (
 	"bytes"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/automate-the-things/go-xkey/pkg/ipc"
+	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
+	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/keybackend"
 )
 
 // The credential store a passkey lands in is invisible from the filesystem:
@@ -32,8 +35,9 @@ import (
 
 func TestDescribeStorageNamesTheBarrierStore(t *testing.T) {
 	d := &fido2Device{cfg: &FIDO2Config{
-		StorageType: FIDO2StorageTypeBarrier,
-		StoragePath: "/data/xkey",
+		StorageType:     FIDO2StorageTypeBarrier,
+		StoragePath:     "/not/the/barrier/store",
+		barrierStoreDir: "/data/xkey",
 	}}
 
 	got := d.describeStorage()
@@ -89,6 +93,94 @@ func TestHandleStatusReportsTheStore(t *testing.T) {
 	require.Equal(t, ipc.StatusOK, resp.Status)
 	require.NotNil(t, resp.Storage, "status must name the live store")
 	require.Equal(t, "file", resp.Storage.Type)
+}
+
+// TestFIDO2StatusNamesTheOpenedBarrierDirectory opens a real barrier store and
+// proves `xkey fido2 status` prints the directory that holds it. Barrier
+// storage ignores --storage-path, so the answer is the same with and without.
+func TestFIDO2StatusNamesTheOpenedBarrierDirectory(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		storagePath string
+	}{
+		{name: "without --storage-path"},
+		{name: "with --storage-path", storagePath: filepath.Join(t.TempDir(), "elsewhere")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			home := isolatedBackupHome(t)
+			dataDir := initTestOATHBarrier(t, home, fido2TestBarrierPassword)
+
+			cfg := &FIDO2Config{
+				StorageType:     FIDO2StorageTypeBarrier,
+				StoragePath:     tt.storagePath,
+				BarrierPassword: fido2TestBarrierPassword,
+			}
+			storage, err := createFIDO2Storage(cfg, discardLogger())
+			require.NoError(t, err)
+			require.NoError(t, storage.Store(&authenticator.StoredCredential{
+				CredentialID: []byte("status-cred"),
+				RPID:         "example.com",
+				Algorithm:    keybackend.COSEAlgES256,
+			}))
+			require.NoError(t, storage.Close())
+
+			resp, err := (&fido2Device{cfg: cfg}).HandleStatus()
+			require.NoError(t, err)
+			require.NotNil(t, resp.Storage)
+			require.Equal(t, dataDir, resp.Storage.Path)
+
+			backend, err := openBarrierBackend(fido2TestBarrierPassword, resp.Storage.Path, "")
+			require.NoError(t, err)
+			reopened, err := authenticator.NewBackendStorage(backend, resp.Storage.Prefix)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = reopened.Close() })
+			cred, err := reopened.Load([]byte("status-cred"))
+			require.NoError(t, err, "the reported directory must hold the stored credential")
+			require.Equal(t, "example.com", cred.RPID)
+
+			out, _, err := runFIDO2StatusAgainstDaemon(t, resp)
+			require.NoError(t, err)
+			require.Contains(t, out, "Store:        barrier\nStore path:   "+dataDir+"\n")
+			require.Equal(t, tt.storagePath, cfg.StoragePath,
+				"opening the barrier must not move the policy and profile stores")
+		})
+	}
+}
+
+// TestFIDO2StatusFileStorageOutput pins the whole store report for file
+// storage, with an explicit --storage-path and with the default directory.
+func TestFIDO2StatusFileStorageOutput(t *testing.T) {
+	home := isolatedBackupHome(t)
+	explicit := filepath.Join(t.TempDir(), "store")
+
+	for _, tt := range []struct {
+		name        string
+		storagePath string
+		want        string
+	}{
+		{name: "without --storage-path", want: filepath.Join(backupTestDataDir(home), "fido2")},
+		{name: "with --storage-path", storagePath: explicit, want: explicit},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := &FIDO2Config{StorageType: FIDO2StorageTypeFile, StoragePath: tt.storagePath}
+			storage, err := createFIDO2Storage(cfg, discardLogger())
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = storage.Close() })
+
+			resp, err := (&fido2Device{cfg: cfg}).HandleStatus()
+			require.NoError(t, err)
+
+			out, sockPath, err := runFIDO2StatusAgainstDaemon(t, resp)
+			require.NoError(t, err)
+			require.Equal(t, "FIDO2 daemon: running (daemon_ready)\n"+
+				"Socket:       "+sockPath+"\n"+
+				"Store:        file\n"+
+				"Store path:   "+tt.want+"\n"+
+				"Store prefix: xkey/\n"+
+				"At rest:      NOT encrypted — credential records, including passkey\n"+
+				"              private keys, are readable with your file permissions\n", out)
+		})
+	}
 }
 
 // --------------------------------------------------------------------------
