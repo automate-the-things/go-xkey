@@ -67,7 +67,7 @@ already a required dependency for enrollment.
 
 `EnrollmentService.RemoveAgent(id)` is the single place removal happens:
 
-1. look up the agent's record, which now carries `CertificateSerial` — the
+1. look up the agent's record, which carries `CertificateSerial` — the
    serial number of the certificate the CA issued during enrollment;
 2. call `CAService.RevokeCertificate(serial)` with a cessation-of-operation
    reason;
@@ -79,14 +79,11 @@ that combination is exactly what would let a removed agent keep connecting.
 Retrying `RemoveAgent` is safe and is the documented recovery path when the
 CA was briefly unreachable.
 
-`AgentInfo.CertificateSerial` is new. `EnrollWithCode` and `ApproveEnrollment`
-now parse the certificate the CA just issued (`certificateSerialHex`) and
-persist its serial number alongside the fingerprint that was already stored.
-A record enrolled before this change has no serial and cannot be revoked;
-`RemoveAgent` refuses to delete such a record (`ErrCertificateSerialMissing`)
-rather than silently leaving an unrevocable certificate unaccounted for. Per
-this project's pre-release policy there is no migration path for that case —
-re-enroll the agent.
+`EnrollWithCode` and `ApproveEnrollment` parse the issued certificate
+(`certificateSerialHex`) and store its serial in `AgentInfo.CertificateSerial`
+beside the fingerprint. `RemoveAgent` refuses a record with no serial
+(`ErrCertificateSerialMissing`) rather than leave an unrevocable certificate
+unaccounted for; re-enroll the agent.
 
 ## Shape chosen: one service layer, two callers
 
@@ -104,24 +101,15 @@ never reaches past a service layer into business logic directly.
 
 ## Shape chosen: codes and pending requests are persisted, not held in memory
 
-Before this change, `EnrollmentService` kept one-time codes and pending
-admin-approval requests in memory only. That was invisible from the GUI,
-which has always hosted its own agent server in the same process, but it
-meant the CLI's `agent start` — a separate, long-running process — could
-never see a code or pending request created by a later `xkey agent code` /
-`xkey agent pending` / `xkey agent approve` invocation. `xkey agent remove`
-never had this problem, because `AgentInfo` records were already persisted
-to the `FileStore`.
-
-`EnrollmentStore` now persists all three record types, each under its own
+`agent start` is a separate, long-running process, so it must see codes and
+requests that a later `xkey agent` command creates. `EnrollmentStore` persists all three record types, each under its own
 namespace so they can never be confused for one another (`FileStore`'s
 `agents/`, `codes/`, `pending/` subdirectories; `DAOStore`'s `agents`,
 `codes`, `pending` DAO namespaces):
 
 - **One-time codes** are stored by the hex-encoded SHA-256 hash of the code
-  value (`hashCode`), never the plaintext code — the same property the
-  in-memory map had by construction (nothing to leak by definition), now
-  preserved against a compromised store. `GenerateOneTimeCode` writes the
+  value (`hashCode`), never the plaintext code, so a compromised store
+  leaks no redeemable code. `GenerateOneTimeCode` writes the
   hash and expiry; the plaintext code is returned to the caller and
   discarded.
 - **Pending requests**, including their CSR, are stored by request ID and
@@ -159,10 +147,8 @@ a value an attacker with read access to the store could redeem directly.
 ## Shape chosen: the connected-agent table is keyed on identity and bounded
 
 `Server.ConnectedAgents` reports the agents currently talking to the master.
-The table behind it used to be keyed on the peer's `ip:port` and cleared only
-by `Stop`, so without mTLS any network peer could grow it without limit by
-reconnecting from fresh source ports. The table is now bounded three ways
-(`pkg/agent/server.go`):
+The table behind it is bounded three ways, so no network peer can grow it by
+reconnecting (`pkg/agent/server.go`):
 
 1. **Keyed on the authenticated agent ID.** `peerAgentID`
    derives the ID from the verified client certificate the same way
