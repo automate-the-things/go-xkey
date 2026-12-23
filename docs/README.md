@@ -29,33 +29,46 @@ running FIDO2 virtual authenticator. It needs `xkey` on `$PATH`, the `uhid`
 kernel module and `sudo` rights once, for the `/dev/uhid` setup.
 
 ```bash
+read -rs XKEY_BARRIER_PASSWORD && export XKEY_BARRIER_PASSWORD
 xkey barrier init
 echo JBSWY3DPEHPK3PXP | xkey oath add --name GitHub --issuer GitHub --secret-stdin
 xkey oath generate GitHub
 sudo xkey uhid setup          # then log out and back in
-xkey fido2 --storage file
+read -rs XKEY_PIN && printf '%s\n' "$XKEY_PIN" | xkey fido2 --storage barrier --set-pin-stdin; unset XKEY_PIN
 ```
 
 `JBSWY3DPEHPK3PXP` is a public example secret; use the one your service gives
 you.
 
-1. `xkey barrier init` encrypts xkey's data directory at rest. Run it once,
+1. The first line reads the barrier password without echo and exports it as
+   `XKEY_BARRIER_PASSWORD`. Every later command that opens the barrier reads
+   it from there; `oath add` cannot ask for it, because its stdin is the pipe
+   that carries the secret. The variable stays set for the rest of the shell
+   session; `unset XKEY_BARRIER_PASSWORD` when you are done.
+2. `xkey barrier init` encrypts xkey's data directory at rest. Run it once,
    before `xkey tpm`, `xkey pin` or any store on a fresh data directory. It
    picks TPM 2.0 when there is one, otherwise the password-based `software`
-   strategy; `--strategy` forces one. See [seal/user.md](seal/user.md).
-2. `xkey oath add` reads the secret from stdin (`--secret-stdin`) or
+   strategy, which asks for the password twice in the terminal (type the one
+   you exported); `--strategy` forces one. See [seal/user.md](seal/user.md).
+3. `xkey oath add` reads the secret from stdin (`--secret-stdin`) or
    `XKEY_OATH_SECRET`; there is no value flag, because a command-line value is
    visible to other processes. See [oath/user.md](oath/user.md).
-3. A normal user cannot open `/dev/uhid`. `sudo xkey uhid setup` loads the
+4. A normal user cannot open `/dev/uhid`. `sudo xkey uhid setup` loads the
    `uhid` module, installs the udev rule
    `/etc/udev/rules.d/99-xkey-uhid.rules` (read and write for group `input`)
    and adds the user who ran `sudo` to group `input`. Log out and back in so
-   the group applies.
-4. `xkey fido2` shows up in the browser as a USB security key while it runs.
-   `--storage` is `memory` (the default, lost on exit), `file` or `barrier`.
-   To set a PIN at startup, pass it on stdin without echo:
-   `read -rs XKEY_PIN && printf '%s\n' "$XKEY_PIN" | xkey fido2 --storage file --set-pin-stdin; unset XKEY_PIN`.
-   See [virtual-authenticator/user.md](virtual-authenticator/user.md).
+   the group applies, then export `XKEY_BARRIER_PASSWORD` again in the new
+   session.
+5. `xkey fido2` shows up in the browser as a USB security key while it runs.
+   `--storage barrier` keeps the PIN, the credential records and the signing
+   keys of the default `software` backend in the barrier, so passkeys still
+   work after a restart. `--storage memory` (the default) loses everything on
+   exit, and `--storage file` keeps the PIN and the records but not the
+   `software` backend's keys, so its passkeys stop working after a restart.
+   `--set-pin-stdin` sets the first PIN, read from stdin without echo, and is
+   for the first start only: once the store holds a PIN, `xkey fido2` refuses
+   it, so start it later with `xkey fido2 --storage barrier`. See
+   [virtual-authenticator/user.md](virtual-authenticator/user.md).
 
 To run certificate and secret commands against an xkmsd server, see
 [configuration/README.md](configuration/README.md#connecting-to-an-xkmsd-server).
@@ -114,7 +127,7 @@ and are missing from such a build.
 | `xkey pin` | `set-so`, `set-user`, `change-so`, `change-user`, `verify`, `status`, `reset-lockout` | [setup-wizard/user.md](setup-wizard/user.md) |
 | `xkey unlock`, `xkey touch` | unlock a running instance; approve a presence request or type a password | [agent-automation/cli.md](agent-automation/cli.md) |
 | `xkey fido2` | the daemon itself; `start` (an alias with the same flags), `status`, `init-token`, `change-so-pin`, `provision-attestation`, `policy`, `profile` | [virtual-authenticator/cli.md](virtual-authenticator/cli.md), [fido2/cli.md](fido2/cli.md) |
-| `xkey uhid` | `setup` (Linux, root, hidden from `--help`; see [Quick start](#quick-start)) | [fido2/cli.md](fido2/cli.md) |
+| `xkey uhid` | `setup` (Linux, root, hidden from `--help`; see [Quick start](#quick-start)) | [virtual-authenticator/cli.md](virtual-authenticator/cli.md) |
 | `xkey password` | `add`, `list`, `get`, `remove`, `type`, `unlock`, `lock`, `status`, `access-mode`, `vault` | [password/cli.md](password/cli.md) |
 | `xkey oath` | `add`, `list`, `generate`, `remove`, `scan`, `sync`, `push`, `pull` | [oath/cli.md](oath/cli.md) |
 | `xkey platform-store` | `put`, `get`, `delete`, `list`, `reseal`, `status` | [architecture/platform-store.md](architecture/platform-store.md) |
