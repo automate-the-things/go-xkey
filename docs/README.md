@@ -35,8 +35,16 @@ so a pasted line after it would be read as the password or the PIN.
 read -rs XKEY_BARRIER_PASSWORD && export XKEY_BARRIER_PASSWORD
 ```
 
+`xkey barrier init` asks for the password twice in the terminal, so it is a
+block of its own too: paste it and type the password you exported, twice.
+
 ```bash
 xkey barrier init --strategy software
+```
+
+Then store the secret, read a code and set up `/dev/uhid`:
+
+```bash
 echo JBSWY3DPEHPK3PXP | xkey oath add --name GitHub --issuer GitHub --secret-stdin
 xkey oath generate GitHub
 sudo xkey uhid setup          # then log out and back in
@@ -66,8 +74,10 @@ you.
    password, which fails unless a TPM auto-unseal policy is enrolled, so this
    quick start uses `software`. See [seal/user.md](seal/user.md).
    A reader who did the "First task" in the [project README](../README.md)
-   already has a barrier and skips `xkey barrier init`, which refuses a
-   second run on the same data directory.
+   already has a barrier and the `GitHub` credential, so they skip
+   `xkey barrier init`, which refuses a second run on the same data
+   directory, and `xkey oath add`, which refuses a second credential with
+   the same name as a duplicate.
 3. `xkey oath add` reads the secret from stdin (`--secret-stdin`) or
    `XKEY_OATH_SECRET`; there is no value flag, because a command-line value is
    visible to other processes. See [oath/user.md](oath/user.md).

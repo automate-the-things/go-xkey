@@ -119,10 +119,16 @@ line, `xkey password vault enroll --key-factor` and
 On the command line the key comes from xKey's local key store, which lives
 in the barrier, so the barrier must exist first. `--key-factor` also needs
 `--key-backend`, the xKey key backend holding the key; for `piv`, that
-backend must already hold a key in slot 9d:
+backend must already hold a key in slot 9d. `xkey barrier init` asks for
+the barrier password twice in the terminal, so run it on its own:
 
 ```bash
 xkey barrier init
+```
+
+Then enroll the key:
+
+```bash
 xkey password vault enroll --key-factor piv --key-backend software \
   --xkmsd-url https://xkms.example.com
 ```
