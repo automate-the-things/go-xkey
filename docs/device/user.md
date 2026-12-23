@@ -1,6 +1,6 @@
 # Device Pairing and Enrollment — User Guide
 
-> **Status: NORMATIVE** · Feature: `device` · Module: `go-xkey` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `device` · Module: `go-xkey` · Last verified: 2026-12-23
 
 This page covers the two things you bring a second machine into xkey's trust
 boundary for: using a phone as a hardware key backend, and letting a remote

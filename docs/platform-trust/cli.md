@@ -1,6 +1,6 @@
 # Platform Trust — CLI
 
-> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-12-23
 
 Binary: `xkey`, group `trust` (`cmd/xkey/cmd/trust.go`, plus `fetch` and
 `import-platform` in `cmd/xkey/cmd/trust_fetch.go`).
@@ -17,7 +17,7 @@ xkey trust bootstrap --method dane,spki --timeout 60s
 ```
 
 The methods are the same set as everywhere else in the stack, deliberately —
-see [`../../../docs/trust-bootstrap/cli.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/cli.md)
+see [`go-xkms/docs/trust-bootstrap/cli.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/cli.md)
 for what each one anchors on. `direct` trusts the public web PKI and verifies
 nothing else.
 
@@ -40,7 +40,7 @@ source; the local store is never written. The output is the same
 (re-exported as `xkms.TrustFetcherFetch` in `sdk/go/trust.go`), a single-method
 HTTPS client that only ever verifies by SPKI pin — it does not run the
 DANE/Noise/SPKI/Direct dispatch chain `trust bootstrap` does
-(`cmd/xkey/cmd/trust_fetch.go:191`, `executeTrustFetch`).
+(`cmd/xkey/cmd/trust_fetch.go:159`, `executeTrustFetch`).
 
 | Flag | Type | Default | Purpose |
 |---|---|---|---|
@@ -50,7 +50,7 @@ DANE/Noise/SPKI/Direct dispatch chain `trust bootstrap` does
 | `--install-system` | bool | `false` | After adding to the xKey trust store, install any self-signed root certificates in the bundle to the OS trust store |
 | `--timeout` | duration | `30s` (`xkms.TrustFetcherDefaultTimeout`) | HTTP transaction timeout |
 
-(`cmd/xkey/cmd/trust_fetch.go:115`, `registerTrustFetchFlags` — both `fetch`
+(`cmd/xkey/cmd/trust_fetch.go:116`, `registerTrustFetchFlags` — both `fetch`
 and `import-platform` share this exact flag set.)
 
 ```
@@ -81,6 +81,13 @@ The URL's path is whatever the operator supplies — `fetch` does not assume
 `/v1/ca/bootstrap`. That canonical bootstrap path is what `import-platform`
 below builds for you.
 
+**Against a server.** With an xkmsd endpoint configured, the bundle is still
+fetched and pin-checked by xkey, then imported into the server's trust-root
+store through `TrustRootImport` with the same purpose and source; the local
+store is never opened. The output is the same `Bundle fetched from` block.
+`--install-system` then installs each self-signed CA certificate in the bundle
+the way `trust install` does against a server (below).
+
 ## `xkey trust import-platform <host:port>`
 
 Fetches the platform's CA bundle over **SPKI-pinned TLS** and imports it. **No
@@ -88,7 +95,7 @@ trust on first use** — if the pin does not verify, nothing is stored.
 
 The convenience wrapper: builds `https://<host:port>/v1/ca/bootstrap` (the
 fetcher's `DefaultBundlePath`) and calls the exact same logic as `fetch`
-(`cmd/xkey/cmd/trust_fetch.go:145`, `runTrustImportPlatform`). Same flags
+(`cmd/xkey/cmd/trust_fetch.go:136`, `runTrustImportPlatform`). Same flags
 as `fetch`, above — `--spki-pin` is required here too.
 
 ```
@@ -161,6 +168,11 @@ configuration from, so adding a server's CA here is enough to let
 
 Everything after `add` is keyed by **fingerprint**, not by name.
 
+**Against a server.** With an xkmsd endpoint configured, `add`, `list`, `show`
+and `remove` work on the server's trust-root store (`TrustRootImport`,
+`TrustRootList`, `TrustRootGet`, `TrustRootRemove`) instead of the local one,
+with the same output.
+
 ## `xkey trust classify <fingerprint> --purpose <purpose>`
 
 `--purpose` is **required**. The set:
@@ -215,7 +227,9 @@ afterwards, not just xkey. `uninstall` reverses it, and removing xkey does not.
 certificate from the server's trust-root store (`TrustRootGet`), checks that
 its fingerprint is the one given, and installs it under the same
 `xkey-<first 16 hex digits>` label. An unknown fingerprint fails with
-`ErrTrustInstallFailed`, the error naming `TrustRootGet`. No installed flag is recorded,
+`ErrTrustInstallFailed`, the error naming `TrustRootGet`. Only a root whose
+purpose is `general`, `user-ca` or `bootstrap-ca` is installed; any other
+purpose is refused with `ErrTrustInstallFailed`. No installed flag is recorded,
 locally or on the server, and the local store is never opened. `uninstall`
 removes the OS trust store entry under that label and reads neither store, so
 it also cleans up a root the server no longer holds.
