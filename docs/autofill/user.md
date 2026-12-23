@@ -111,6 +111,44 @@ The extension talks to this the same way it talks to the desktop GUI — pair
 it the same way described above. `serve` refuses to start while local app
 access is off and tells you to run `xkey app-access enable`.
 
+As a systemd service, run `xkey app-access enable` as the service user first:
+
+```ini
+[Unit]
+Description=xkey extension server
+After=network.target
+
+[Service]
+Type=simple
+User=xkey
+ExecStart=/usr/local/bin/xkey extension serve \
+    --barrier-password-file /etc/xkey/barrier-pw \
+    --log-file /var/log/xkey/extension.log \
+    --auto-lock-minutes 0
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+```
+
+To use a remote instance, forward its socket to the path the local host
+resolves ([cli.md](cli.md#xkey-extension-serve) gives the default):
+
+```bash
+ssh -L "$XDG_RUNTIME_DIR/xkey/xkey.sock:/run/user/1000/xkey/xkey.sock" remote-host
+```
+
+## Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| The extension cannot connect | `xkey extension status`; the GUI or `xkey extension serve` is running; `xkey app-access status` is on; the socket exists |
+| Pairing is asked for again after an update | Reinstalling the extension or clearing its storage makes a new identity key. Pair again |
+| `extension serve: barrier password required` | Give `--barrier-password-stdin`, `--barrier-password-file` or `XKEY_BARRIER_PASSWORD`, or use a strategy that unseals headlessly |
+| `nativemsg: identity verification locked due to too many failures` | Wait 5 minutes, or 15 after three wrong pairing codes. Restarting the host does not clear it |
+| The host refuses the browser | On Linux it accepts only these parent binaries: `chrome`, `chromium`, `google-chrome`, `google-chrome-stable`, `chromium-browser`, `brave-browser`, `vivaldi-bin`, `opera`, `microsoft-edge`, `firefox`, `firefox-esr`, `firefox-bin` (`pkg/nativemsg/pairing.go`). Where `/proc` cannot be read the check is skipped |
+
 ## Uninstall
 
 ```bash

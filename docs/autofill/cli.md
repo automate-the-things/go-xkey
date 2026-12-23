@@ -12,8 +12,11 @@ and pairing concepts these verbs manage.
 ## `xkey extension install [chrome|firefox|all]`
 
 Installs the native messaging manifest so a browser can launch the host.
-For `chrome`, installs to every detected Chromium-based browser (Chrome,
-Brave, Chromium, Edge).
+`chrome` installs to every detected Chromium-based browser (Chrome,
+Brave, Chromium, Edge, Opera, Vivaldi), `firefox` to every detected
+Firefox-family browser (Firefox, LibreWolf, Waterfox); `all` is the default.
+With `--profile-dir`, two xKey instances run by the same OS user can each pair
+with their own Chrome profile.
 
 | Flag | Default | Description |
 |---|---|---|
@@ -111,11 +114,35 @@ unreadable settings file fails with `ErrAppAccessLoadFailed`. Unlike the GUI,
 | `--tpm-device` | `$TPM_DEVICE_PATH` or `/dev/tpmrm0` | TPM device for the `tpm2` barrier strategy |
 | `--tpm-simulator` | `false` | In-process TPM simulator (requires a simulator build) |
 
-A `pkcs11` or cloud-KMS barrier strategy unseals at startup with no
-password, using the settings and TPM-sealed PIN that `xkey barrier init`
-saved. A `shamir` strategy is refused with a typed error, because a headless
-process cannot collect an operator quorum. See
-[engineering.md](engineering.md)'s error table.
+The barrier password comes from, in order, `--barrier-password-stdin`,
+`--barrier-password-file`, `XKEY_BARRIER_PASSWORD`, and a no-echo prompt when
+stdin is a terminal (`cmd/xkey/cmd/extension_serve.go:729`). There is no
+`--barrier-password` value flag.
+
+The barrier strategy is read from the stored root key:
+
+- `software` (Argon2id passphrase) uses the barrier password. With no barrier
+  initialized yet, `serve` initializes one with this strategy.
+- `tpm2` tries the TPM auto-unseal policy first, then a direct TPM unseal.
+- `pkcs11` releases the token PIN that `xkey barrier init` sealed under the
+  TPM platform policy, so no one types it.
+- `aws_kms`, `gcp_kms`, `azure_kv` and `vault` rebuild the backend from the
+  settings `xkey barrier init` saved and use the provider's credentials; see
+  [../seal/cli.md](../seal/cli.md).
+- `shamir` is refused with `ErrServeShamirStrategyUnavailable`: a headless
+  process cannot collect an operator quorum. Unseal with `xkey barrier unseal`.
+  See [engineering.md](engineering.md)'s error table.
+
+With an empty `--pin-state` the PIN state lives in `<data dir>/pin`. In an
+enterprise deployment with a sealed config directory, the SO policy is honoured
+only after it verifies with the SO PIN (`--so-pin-stdin` or `XKEY_SO_PIN`);
+without it the command fails closed.
+
+The global `--socket` defaults to `$XKEY_HOME/run/xkey.sock` when `XKEY_HOME`
+is set, otherwise `$XDG_RUNTIME_DIR/xkey/xkey.sock`. Without
+`XDG_RUNTIME_DIR` it uses a per-user directory: `/run/user/$SUDO_UID` under
+sudo, `$TMPDIR` on macOS, `~/.xkey/run` elsewhere. It never falls back to a
+shared directory such as `/tmp` (`pkg/ipc/socket.go`).
 
 ```bash
 # Once: allow local apps to use your keys
@@ -147,7 +174,13 @@ with `--allowed-origin`); Firefox manifests use `allowed_extensions`
 (`xkey@automatethethings.com`). Manifest directories are created mode
 `0755`, files mode `0644`.
 
-| Browser | Linux path |
-|---|---|
-| Chrome (and Chromium derivatives) | `~/.config/google-chrome/NativeMessagingHosts/com.automatethethings.xkey.json` (per derivative) |
-| Firefox | `~/.mozilla/native-messaging-hosts/com.automatethethings.xkey.json` |
+The file is `com.automatethethings.xkey.json` in each browser's directory
+(`pkg/nativemsg/manifest.go:132`), for example:
+
+| Browser | Linux | macOS |
+|---|---|---|
+| Chrome | `~/.config/google-chrome/NativeMessagingHosts/` | `~/Library/Application Support/Google/Chrome/NativeMessagingHosts/` |
+| Firefox | `~/.mozilla/native-messaging-hosts/` | `~/Library/Application Support/Mozilla/NativeMessagingHosts/` |
+
+Each other Chromium or Firefox-family browser has its own directory beside
+these.
