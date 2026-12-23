@@ -29,28 +29,21 @@ a test double), `SetSealService`, `SetTPMPolicyService`,
 `SetAdminService`, `SetTPMStatusFunc`, `SetConfigFunc`, `SetConfigSaveFunc`,
 `SetEventEmitter`, `SetInitDataDirFunc`, `SetConfigDir`.
 
-### Required vs. optional collaborators (#313)
+### Required vs. optional collaborators
 
 `pinSvc` is the only constructor argument. It is the SO/User PIN credential
 gate that every wizard phase authorizes against: `ApplySetup` and
 `ApplySOProvisioning` configure the SO and User PINs, `ApplyUserOnboarding`
 and `FactoryReset` verify the SO PIN before a destructive operation proceeds.
-Earlier revisions accepted it through `SetPINService` and guarded each use
-with `if s.pinSvc != nil`, so a caller that forgot the setter got a wizard
-whose credential checks silently passed instead of refusing to run —
-observed for `FactoryReset`, a full device wipe. `NewSetupWizardService`
-refuses a nil `pinSvc` with `ErrSetupWizardPINServiceRequired`, so that
-construction is no longer possible through the public constructor.
+`NewSetupWizardService` refuses a nil `pinSvc` with
+`ErrSetupWizardPINServiceRequired`, so no wizard can run with its credential
+checks absent.
 
 Every other collaborator stays a setter because each may legitimately be
-absent on a given build or host — e.g. a device with no TPM (#510) — and the
+absent on a given build or host — e.g. a device with no TPM — and the
 step that needs it already degrades to a warning (`barrier service
 unavailable`, `barrier auto-unseal: ... (manual unlock on restart)`, ...) or a soft `SetupResult`
-failure rather than fabricating success. `SetPasswordProtectionService` and
-`SetPostApplyFunc` were removed as part of this audit: the former set a
-field (`ppSvc`) no code in the package ever read, and the latter wired a
-callback `app.go` never called; both were exercised only by coverage-only
-tests, not by anything reachable from the GUI.
+failure rather than fabricating success.
 
 ## Types that carry the credential contract
 
@@ -105,12 +98,11 @@ SOPINRecorded   bool   `json:"so_pin_recorded"`    // quick setup: operator reco
    is reported instead. Every other strategy, a barrier service that is not
    wired at all (test-only path), and a hardware/credential failure against
    an *available* tpm2 strategy (`CanSeal()` true but `Unseal` still fails)
-   are unaffected and still persist the requested strategy for retry
-   (go-xkms#510 item 1). This closes the setup-time half of #510; the
-   runtime re-unseal-in-place path is `BarrierService.Unseal`'s own guard via
-   `assembleStrategy`, already in place.
-8. **The wizard does not touch the app lock's unlock-attempt budget
-   (go-xkms#272).** That budget (`AppLockPINMaxAttempts`,
+   are unaffected and still persist the requested strategy for retry. At
+   runtime, re-unsealing in place is guarded by `BarrierService.Unseal`
+   through `assembleStrategy`.
+8. **The wizard does not touch the app lock's unlock-attempt budget.**
+   That budget (`AppLockPINMaxAttempts`,
    `pkg/gui/services/app_lock_attempts.go`) is a property of
    `AppLockService`, not of the PIN the wizard establishes, and starts at
    its full value for a fresh data directory with no wizard involvement
@@ -152,27 +144,21 @@ return an error.
 the user configuration directory (`~/.config/xkey/gui.json` on Linux). `false` shows
 the wizard; `true` bypasses it. Nothing about PINs is written there.
 
-## Shared governing PIN strategy (go-xkms#307)
+## Shared governing PIN strategy
 
 The wizard sets `SOPin`/`UserPin` through whichever `qrdbsdk.PINBackend`
 `App.initPINService` wired into the `PINService` setter before `ApplySetup`
 runs — software, or TPM2 when a Platform SRK is enrolled. That backend
 choice is what governs, and it must be the *same* choice `xkey pin` and the
 headless daemon see, or a PIN the wizard just set fails to verify through
-the other entry point. Before this fix the GUI alone persisted its choice,
-in its own `gui.json`; `xkey pin` and the
-daemon always hard-coded software, so a PIN enrolled through a TPM2 wizard
-run authenticated through the GUI but not through either of them.
+the other entry point.
 
-The choice now lives at `<dataDir>/pin/strategy`, beside the PIN state
+The choice is stored at `<dataDir>/pin/strategy`, beside the PIN state
 itself, written and read by `go-xkms/pkg/pinselect` (reached through `xkmssdk.ResolvePINBackend`) — a plain package with
 no cgo or Wails dependency, so the GUI, `xkey pin` and `xkey extension
 serve` all resolve it the same way (`pinselect.Resolve`,
 `services.ResolvePINBackend` on the GUI side, called by
-`App.initPINService`). The one-time migration of the old GUI-config field
-into that file was removed with the other on-disk migrations (#635): the
-GUI config no longer has a PIN strategy field, and an install that never
-ran a build with the migration resolves its strategy afresh.
+`App.initPINService`). The GUI config has no PIN strategy field.
 
 A consequence for this package: `ApplySetup`'s TPM2 path (`SetTPMService`,
 `ApplySOProvisioning`'s hierarchy-auth step) must run after
@@ -181,25 +167,6 @@ enroll a PIN against a backend that has not yet been recorded as
 governing. The existing step ordering (barrier, then data directory
 initialization, then PIN calls) already satisfies this — `initPINService`
 runs once per app startup, well before the wizard's PIN steps.
-
-### `require_platform_policy` removed (#313, BREAKING)
-
-The enterprise wizard no longer offers a "Require platform policy" choice.
-The field previously had two write paths and no reader: `SetupChoices`
-carried a `require_platform_policy` value the frontend checkbox set, which
-nothing ever consulted, while `ApplySOProvisioning` separately wrote
-`policy.RequirePlatformPolicy = true` into the persisted config
-unconditionally — regardless of what the checkbox held. Both write paths
-and the field itself (`PolicySection.RequirePlatformPolicy`,
-`pkg/config/policy.go`) are removed outright: a stale
-`require_platform_policy` key in an existing `config.yaml` is now ignored
-by the lenient YAML loader rather than round-tripped. Removing the field
-changes `PolicyCanonicalJSON`'s byte output, so a sealed enterprise policy
-must be re-sealed (`ComputePolicyHMAC`) after upgrading to a build with
-this change — an unsealed upgrade reads as tampered, which is the correct
-failure direction. Wiring an actual PCR-policy precondition remains
-tracked as #313 (A)/(B), along with the other 20 inert `PolicySection`
-fields the same audit found.
 
 ## Events
 
@@ -214,7 +181,7 @@ fields the same audit found.
 ## Tests
 
 Suite: `make test-gui` from the repository root (runs `./pkg/gui/...` with `-race`;
-allow several minutes). The #290 contract lives in
+allow several minutes). The SO PIN contract lives in
 `setup_wizard_so_pin_test.go`, built on a real in-memory
 `StaticPasswordService`, a software mock PIN backend and a real
 `BarrierService`, so `ApplySetup` reaches step 7 (password store) for real:
@@ -234,9 +201,9 @@ allow several minutes). The #290 contract lives in
 | `TestRefuseUnavailableStrategyPersist_*` (`setup_wizard_tpm2_guard_test.go`) | the guard function in isolation: no sealer, `CanSeal()` false, a working sealer, passphrase never blocked, no barrier service wired |
 | `TestNewSetupWizardService_NilPINService_ReturnsError` | the constructor refuses a nil `pinSvc` with `ErrSetupWizardPINServiceRequired` |
 | `TestNewSetupWizardService_WithPINService_Succeeds` | the constructor wires a non-nil `pinSvc` through |
-| `TestFactoryReset_RefusesWhenPINServiceUnwired` (`setup_wizard_factory_reset_test.go`) | `FactoryReset`'s own guard still fails closed on a struct-literal-constructed service (the only way to reach a nil `pinSvc` now), independent of the constructor check |
+| `TestFactoryReset_RefusesWhenPINServiceUnwired` (`setup_wizard_factory_reset_test.go`) | `FactoryReset`'s own guard still fails closed on a struct-literal-constructed service (the only way to reach a nil `pinSvc`), independent of the constructor check |
 
-Mutation checks recorded on go-xkms#290: reinstating the `SO PIN` store
+Mutation checks: reinstating the `SO PIN` store
 write fails the first two tests at the name, value and lookup assertions;
 deleting the gate fails the third.
 

@@ -27,7 +27,7 @@ wire an in-memory password store and a mock PIN backend around the real
 orchestration.
 
 The frontend (`frontend/src/views/SetupWizard.svelte`, state in
-`lib/stores/wizard.ts`) collects choices and calls the service over Wails
+`frontend/src/lib/stores/wizard.ts`) collects choices and calls the service over Wails
 bindings. It holds no business logic: validation that matters is repeated in
 Go, and the Go side is the one that refuses.
 
@@ -69,7 +69,7 @@ is sealed under the built-in `platform` policy. When the TPM owner hierarchy
 was given the SO PIN as its password, the SO PIN authorizes the policy's NV
 index. A failure is a warning: setup completes and the barrier needs its
 password on restart. See [../seal/](../seal/architecture.md) and
-[docs/tpm-policies](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm-policies/architecture.md).
+[go-xkms/docs/tpm-policies](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm-policies/architecture.md).
 
 ## Credential placement
 
@@ -105,15 +105,15 @@ path.
 
 | Alternative | Why not |
 |---|---|
-| Store the SO PIN in the device's own password store (the behaviour before #290) | Unreachable in every situation the SO role exists for: a forgotten User PIN after a lock or restart, a sealed barrier, a wiped or corrupt store. And readable by anything that can drive the IPC socket once the store is open, including the auto-unlock and open-access-mode paths. Unavailable when needed, or reachable by everything. |
+| Store the SO PIN in the device's own password store | Unreachable in every situation the SO role exists for: a forgotten User PIN after a lock or restart, a sealed barrier, a wiped or corrupt store. And readable by anything that can drive the IPC socket once the store is open, including the auto-unlock and open-access-mode paths. Unavailable when needed, or reachable by everything. |
 | Keep the store copy and document the loop | Implies a recovery story that does not exist. Strictly worse than not storing it. |
-| Escrow the SO PIN somewhere the User PIN does not gate (platform keychain, printed recovery sheet, separate sealed blob) | Not built. It is a design of its own and stays open as an owner decision on go-xkms#290. Nothing in this folder precludes it; a future escrow would be an explicit export at generation time, never silent on-device storage. |
+| Escrow the SO PIN somewhere the User PIN does not gate (platform keychain, printed recovery sheet, separate sealed blob) | Not built. |
 
 ## Boundaries
 
 - The wizard never talks to the FIDO2 authenticator's own SO PIN
   (`AuthenticatorState.SOPINManager`). That credential is established over
-  CTAP (go-xkms#233, #306) and is a different subject from the qrdb PIN
+  CTAP and is a different subject from the qrdb PIN
   service SO PIN this wizard configures.
 - The wizard does not implement PIN storage, sealing or policy. It calls the
   owners. A behaviour change in one of those belongs in that feature's

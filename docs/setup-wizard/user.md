@@ -6,6 +6,14 @@
 The wizard runs the first time you open xKey. It sets up two PINs and the
 encrypted storage behind them.
 
+The release binaries have no desktop app, so build it from source and start
+it with `--gui`:
+
+```
+make build               # release binaries have no desktop app
+build/bin/xkey --gui
+```
+
 ## Your two PINs
 
 | PIN | You use it for | Where it lives |
