@@ -171,7 +171,7 @@ Standard first-run wizard for standalone use. Configures storage, PINs, TPM, pas
 
 **Phase A: SO Provisioning (7 steps)**
 
-The SO configures barrier, data directory, SO PIN, TPM keys, platform key store, security policy, and policy HMAC. Setup is intentionally left incomplete (`setup_complete=false`).
+The SO sets the SO PIN, provisions TPM keys and the platform key store (when a TPM is present), initializes the barrier and the data directory, writes the security policy, and writes the policy HMAC, in that order. Setup is intentionally left incomplete (`setup_complete=false`).
 
 **Phase B: User Onboarding (4 steps)**
 
