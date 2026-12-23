@@ -20,8 +20,9 @@ nonce), `error`. See [architecture.md](architecture.md) for the full
 handshake/pairing sequence.
 
 The browser launches the host process via the installed native messaging
-manifest (`xkey extension host`, or the equivalent embedded in `xkey
-extension serve`'s process for the headless case) — see [cli.md](cli.md).
+manifest: it always starts `xkey extension host`, which connects to the app
+or to `xkey extension serve` over the IPC socket below. `serve` opens only
+that socket — see [cli.md](cli.md).
 
 ## IPC (host ↔ GUI or headless server)
 
