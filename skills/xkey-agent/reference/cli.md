@@ -208,9 +208,9 @@ Usage: `xkey agent start [flags]`
 | `--cert-profile` | string | client | xkmsd CA profile used to sign enrolling agent CSRs |
 | `--cert-validity-days` | int | 0 | validity period for issued agent certificates (0 uses the CA default) |
 | `--listen` | string |  | Listen address as host:port (default: agent.listen_address, :9443) |
-| `--tls-ca` | string |  | TLS CA certificate file used to verify connecting agents (the xkmsd trust bundle comes from XKMSD_TLS_CA) |
-| `--tls-cert` | string |  | TLS certificate file |
-| `--tls-key` | string |  | TLS private key file |
+| `--tls-ca` | string |  | TLS CA certificate file used to verify connecting agents (default: agent.tls_ca_file; the xkmsd trust bundle comes from XKMSD_TLS_CA) |
+| `--tls-cert` | string |  | TLS certificate file, required (default: agent.tls_cert_file) |
+| `--tls-key` | string |  | TLS private key file, required (default: agent.tls_key_file) |
 
 ## xkey agent status
 
