@@ -216,7 +216,7 @@ Add to **`auth.go`**:
 
 3. **`app_service.go`, `key_service.go`, `oidc_service.go`, `staticpw_service.go`, `trust_service.go`** (in `pkg/gui/services/`) — Use `FileDialogProvider` instead of direct `wailsruntime` calls (call sites in the inventory below)
 
-4. **TPM policy export/import** — needs the data-based alternatives below; `tpm_service.go` itself no longer opens a Wails dialog
+4. **TPM policy export/import** — needs the data-based alternatives below; `tpm_service.go` opens no Wails dialog
 
 5. Add data-based alternatives for browser mode:
    - `ExportPolicyData(name string) ([]byte, error)` — returns policy bytes (frontend triggers download via Blob)
@@ -257,7 +257,7 @@ Add to **`auth.go`**:
 | `staticpw_service.go:624` / `:638`, `:909` | `SaveFileDialog` / `OpenFileDialog` | `FileDialogProvider` |
 | `trust_service.go:376` | `OpenFileDialog` | `FileDialogProvider` |
 
-`tpm_service.go` no longer calls a Wails file dialog.
+`tpm_service.go` calls no Wails file dialog.
 
 ---
 
