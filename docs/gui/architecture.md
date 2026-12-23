@@ -144,11 +144,15 @@ with the extension "off".
 ## Systray
 
 `TrayManager` (`pkg/gui/systray.go`) is optional tray integration built
-on `fyne.io/systray`. Its menu is a live status/shortcut surface, not a
+on `fyne.io/systray`; the app starts it only when `auto_tray` is on
+(`App.startup`), so with `auto_tray` off there is no tray icon. Its menu is a live status/shortcut surface, not a
 duplicate of the window: status line, a Phone submenu (connection status,
-Connect/Disconnect, Attest Device), a managed-key counter, storage status, an
+Connect/Disconnect, Attest Device), a managed-key counter, storage status, a
 FIDO2 submenu (Start/Stop Bridge, Credentials), OATH/PIV/TPM entries,
-Settings, Audit Log, and Quit (`TrayManager.onReady`). Phone connection status
+Settings, Audit Log, and Quit (`TrayManager.onReady`). `TrayManager.handleClicks`
+handles only the Phone items, Start/Stop Bridge, Settings, Audit Log and Quit:
+Credentials and the OATH, PIV and TPM entries do nothing, and Settings and
+Audit Log only show the main window without switching view. Phone connection status
 reaches the tray through the same `PhoneStatusChangeFunc` hook `PhoneService`
 uses to notify the rest of the app (`PhoneService.SetStatusChangeFunc`).
 

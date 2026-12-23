@@ -27,11 +27,19 @@ From the CLI, create the container before running anything else. It needs root:
 sudo xkey luks2 seal --size 500M    # default size is 100M
 ```
 
-`luks2 seal` finds the xKey home from the environment it runs in (`XKEY_HOME`,
+Every `luks2` command (`seal`, `unseal`, `lock`, `import-data`, `migrate`,
+`wipe`) finds the xKey home from the environment it runs in (`XKEY_HOME`,
 else `$HOME`), not from the user who called `sudo`. Where `sudo` resets `HOME`
-to root's, pass your own: `sudo HOME="$HOME" xkey luks2 seal --size 500M`, or
-name the files with `--path` and `--mount-point`. The command prints the LUKS
-file and mount point it used.
+to root's, pass your own every time: `sudo HOME="$HOME" xkey luks2 seal
+--size 500M`, `sudo HOME="$HOME" xkey luks2 unseal`, and so on, or name the
+files with `--path` and `--mount-point`. The `sudo xkey luks2 ...` commands
+on this page assume one of these. `seal` prints the LUKS file and mount
+point it used.
+
+The container is `~/.xkey/xkey.luks` (or `$XKEY_HOME/xkey.luks`), and it is
+mounted on `~/.xkey`. The unlock gate described below looks only at this
+path: a container you create elsewhere with `--path` is not detected, and
+every later `luks2` command needs the same `--path`.
 
 During first-run setup (GUI wizard, or the command above), choose the
 encrypted-storage option and pick a size
@@ -57,7 +65,7 @@ you to unlock it:
 
 ```
 $ xkey oath generate myservice
-Encrypted storage detected at /home/you/.xkey.luks
+Encrypted storage detected at /home/you/.xkey/xkey.luks
 Run with sudo to unlock: sudo xkey luks2 unseal
 ```
 
@@ -123,12 +131,12 @@ at the container `seal` already created and the reported staging
 directory:
 
 ```bash
-sudo xkey luks2 import-data --source /tmp/xkey-migrate-1234567890 \
-  --path ~/.xkey.luks --cleanup
+sudo HOME="$HOME" xkey luks2 import-data --source /tmp/xkey-migrate-1234567890 \
+  --cleanup
 ```
 
-Use the same `--path` you gave `seal` (or omit it if you didn't pass one,
-since both commands default to the same location). Once the import
+If you gave `seal` a `--path`, add the same `--path` here; otherwise omit
+it, since both commands default to `~/.xkey/xkey.luks`. Once the import
 succeeds, `--cleanup` deletes the staging copy's contents and leaves the
 staging directory itself behind, empty; remove it with `rmdir` afterwards.
 

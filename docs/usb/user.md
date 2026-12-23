@@ -6,15 +6,24 @@
 ## Carrying xKey on a USB drive
 
 If you want xKey — the binaries and all your encrypted keys and data — on
-a single USB drive you can plug into different machines:
+a single USB drive you can plug into different machines. The drive's
+launcher, `xkey.sh`, starts only a file named `xkey-linux-amd64`,
+`xkey-linux-arm64` or `xkey-linux-arm`, so copy the program to that name
+first and pass it with `--binary` (without `--binary`, the program is
+copied as `xkey`, which the launcher does not start):
 
 ```bash
-sudo xkey usb create /tmp/xkey.img --size 4G
+cp "$(command -v xkey)" xkey-linux-amd64   # or -arm64 / -arm
+sudo xkey usb create /tmp/xkey.img --size 4G --binary ./xkey-linux-amd64
 ```
 
+`create` needs root and the host tools `sgdisk`, `partprobe`, `mkfs.vfat`
+and `mount`, plus kernel support for LUKS2 (dm-crypt). It refuses to
+overwrite an image file that already exists.
+
 This creates an image file with two parts: a small unencrypted partition
-with the xkey program itself (one copy for each `--binary` you give, or
-the program you are running if you give none) and a launcher script, and a
+with the xkey program itself (one copy for each `--binary` you give) and a
+launcher script, and a
 larger encrypted partition (LUKS2, the same encryption xKey's optional
 full-home encryption uses — see [`docs/luks/`](../luks/)) that holds everything
 else. You'll be asked to set a passphrase for the encrypted part; write it
@@ -30,7 +39,7 @@ Or skip the intermediate file and write directly to the device (the drive's
 full size is used, so `--size` doesn't apply):
 
 ```bash
-sudo xkey usb create /dev/sdb
+sudo xkey usb create /dev/sdb --binary ./xkey-linux-amd64
 ```
 
 Then, on the drive, run `xkey.sh` — it figures out which binary matches
@@ -71,11 +80,20 @@ first partition there, as you would on a real drive.
 
 If you want an application that expects a real smartcard reader (OpenSC,
 GnuPG, a browser's smartcard login, a VM you're passing a reader into) to
-see xKey as one, start the virtual CCID device:
+see xKey as one, start the virtual CCID device. It uses the keys of the
+open, unlocked xKey app, so turn on local app access first, open and
+unlock xKey, then start the device. Under `sudo`, pass your own `HOME`
+and `XDG_CONFIG_HOME` (and `XKEY_IPC_SOCKET`, if you set one) so the
+device finds your settings and your xKey's socket:
 
 ```bash
-sudo xkey usb device start
+xkey app-access enable
+sudo HOME="$HOME" XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}" \
+  XKEY_IPC_SOCKET="$XKEY_IPC_SOCKET" xkey usb device start
 ```
+
+With local app access off, which is the default, `start` fails with
+`xkey/pkcs11: xkms service not initialized`.
 
 Leave it running; it appears to the rest of the system as a smartcard
 reader with a card already inserted, presenting whichever PIV or OpenPGP
@@ -86,7 +104,8 @@ terminal:
 sudo kill -TERM $(pgrep -f "xkey usb device start")
 ```
 
-Check whether it's running and see basic device info:
+See basic device info and whether any program has `/dev/uhid` open (a
+hint that the device is running; it does not see gadget mode):
 
 ```bash
 xkey usb device status
@@ -98,7 +117,8 @@ via its OTG connector), you can present a genuine USB smartcard reader
 that any OS recognizes without a custom driver:
 
 ```bash
-sudo xkey usb device start --transport gadget
+sudo HOME="$HOME" XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}" \
+  XKEY_IPC_SOCKET="$XKEY_IPC_SOCKET" xkey usb device start --transport gadget
 ```
 
 This needs OTG-capable hardware; on an ordinary laptop or desktop, leave
