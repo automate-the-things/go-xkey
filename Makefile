@@ -795,6 +795,14 @@ integration-test-xkmsd-logins:
 integration-test-xkmsd-oidc-credentials:
 	@$(GO) test -v -count=1 -tags='integration codec_cbor codec_json codec_msgpack' -timeout=20m ./test/xkmsd/oidccredentials/...
 
+.PHONY: integration-test-xkmsd-live-pairing
+## integration-test-xkmsd-live-pairing: Log xkey in to an xkmsd the suite starts, restart xkmsd on the same data and address, and use it again (test/xkmsd/livepairing; needs XKMS_SRC and softhsm2-util)
+# The suite builds xkmsd and xkmsctl from XKMS_SRC and xkey from this
+# module, logs in with a PIV key on SoftHSM (no uhid), and restarts xkmsd
+# itself. It never skips: a missing prerequisite or a failed unseal fails it.
+integration-test-xkmsd-live-pairing:
+	@$(GO) test -v -count=1 -tags='integration' -timeout=20m ./test/xkmsd/livepairing/...
+
 .PHONY: integration-test-xkmsd-truststrap
 ## integration-test-xkmsd-truststrap: Run the xkey truststrap tests inside an xkmsd bootstrap stack (needs xkms-server)
 integration-test-xkmsd-truststrap:
