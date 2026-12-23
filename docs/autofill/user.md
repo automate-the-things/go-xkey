@@ -21,8 +21,14 @@
    xkey extension install chrome --profile-dir ~/agents/agent-a/chrome-profile
    ```
 
-2. Load the extension itself (from `extension/dist/` for a development
-   build, or your browser's extension store for a packaged release).
+2. Load the extension itself: your browser's extension store for a packaged
+   release, or, for a development build, build it from a source checkout
+   and load the unpacked folder:
+
+   ```bash
+   make extension-build           # Chrome → extension/dist/
+   make extension-build-firefox   # Firefox → extension/dist-firefox/ and extension/xkey-autofill.xpi
+   ```
 
 3. Turn on local app access, which is off by default: **Settings → Browser →
    Let other apps use my keys while xKey is open**, or:
@@ -31,10 +37,14 @@
    xkey app-access enable
    ```
 
-4. Run xKey and unlock it — either the desktop GUI, or headless:
+4. Run xKey and unlock it — either the desktop GUI, or headless. Headless
+   needs an initialized barrier; create it once with `xkey barrier init`
+   (`--strategy software` for the password-sealed barrier the command below
+   unlocks), then:
 
    ```bash
-   echo -n "my-secret" | xkey extension serve --barrier-password-stdin
+   read -rs XKEY_BARRIER_PW
+   printf '%s' "$XKEY_BARRIER_PW" | xkey extension serve --barrier-password-stdin
    ```
 
    The GUI listens for the extension only while it is unlocked. Locking it
@@ -90,7 +100,9 @@ use.
 ## Run headless (server, SSH session, no desktop)
 
 ```bash
-echo -n "my-secret" | xkey extension serve --barrier-password-stdin
+xkey barrier init --strategy software   # once, if the barrier does not exist yet
+read -rs XKEY_BARRIER_PW
+printf '%s' "$XKEY_BARRIER_PW" | xkey extension serve --barrier-password-stdin
 # or, with an already-provisioned TPM-sealed barrier:
 xkey extension serve --tpm-device /dev/tpmrm0
 ```
