@@ -1,8 +1,8 @@
 # PIV Certificate Management — CLI
 
-> **Status: NORMATIVE** · Feature: `piv` · Module: `go-xkey` · Last verified: 2026-09-28
+> **Status: NORMATIVE** · Feature: `piv` · Module: `go-xkey` · Last verified: 2026-12-23
 
-Binary: `xkey`. Parent command: `xkey piv` (`PIVCmd`, `cmd/xkey/cmd/piv.go:278`).
+Binary: `xkey`. Parent command: `xkey piv` (`PIVCmd`, `cmd/xkey/cmd/piv.go:281`).
 
 ## Global (persistent) flags
 
@@ -46,11 +46,11 @@ xkey piv --backend tpm2 --piv-storage file list
 file's `piv:` section or the matching `XKEY_PIV_*` environment variable
 (`XKEY_PIV_BACKEND`, `XKEY_PIV_STORAGE`, `XKEY_PIV_STORAGE_PATH`,
 `XKEY_PIV_TPM_DEVICE`, `XKEY_PIV_PKCS11_LIBRARY`, `XKEY_PIV_PKCS11_TOKEN`) —
-`xkeyconfig.PIVConfig`, `pkg/config/config.go:93-107`. A flag wins over the
+`xkeyconfig.PIVConfig`, `pkg/config/config.go:95-109`. A flag wins over the
 config/environment source, which wins over the backend-matched default;
-`buildPIVConfig`, `cmd/xkey/cmd/piv.go:603-639`, resolves all six the same
+`buildPIVConfig`, `cmd/xkey/cmd/piv.go:596-631`, resolves all six the same
 way `resolveXKMSdURL` resolves the xkmsd endpoint
-(`cmd/xkey/cmd/xkmsd_client.go:181-192`).
+(`cmd/xkey/cmd/xkmsd_client.go:325-336`).
 
 The PKCS#11 PIN and Security Officer PIN are **not** part of that config
 section and have no generic environment binding: there is no `--pkcs11-pin`
@@ -60,7 +60,7 @@ every other PIN in this CLI, go-xkms#272). They resolve only from
 `--pkcs11-pin-stdin`/`XKEY_PIV_PKCS11_PIN` and
 `--pkcs11-so-pin-stdin`/`XKEY_PIV_PKCS11_SO_PIN`, in that precedence order —
 the same stdin-then-dedicated-env-var convention `pin_input.go` established
-for the host PIN service's own PIN (`piv.go:57-69`). Commands outside the
+for the host PIN service's own PIN (`piv.go:58-69`). Commands outside the
 `piv` command tree that also build PIV storage (`cert request`/`show`/
 `export`, `device listen`, `provision`, `auth login --piv`) declare none of
 `piv`'s flags, so `--backend`/`--piv-storage`/etc. reach them only through
