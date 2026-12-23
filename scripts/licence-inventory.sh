@@ -23,8 +23,9 @@
 # - Their licences come from Trivy's license scanner over go.mod, which reads
 #   each module's licence file in the module cache; `go mod download` fetches
 #   every listed module's source first, and a failed download fails.
-# - The go-xkms SDK source the GUI vendors (the directory vite.config.ts
-#   aliases @go-xkms/sdk to) has a `vendored`
+# - The go-xkms SDK source the GUI vendors (the directory the production
+#   build resolved the @go-xkms/sdk aliases to, as vite.config.ts records
+#   them) has a `vendored`
 #   row: the release its README names, the licence its file headers state,
 #   and the GUI variants. No lockfile names it.
 # - Frontend packages come from package-lock.json's `license` fields.
@@ -54,9 +55,10 @@ GO=${GO:-go}
 ALLOWLIST=$ROOT/docs/licence-allowlist
 PACKAGE_LOCK=$ROOT/frontend/package-lock.json
 FRONTEND_NOTICES=$ROOT/frontend/dist/THIRD-PARTY-NOTICES.md
-VITE_CONFIG=$ROOT/frontend/vite.config.ts
 TRIVY_VERSION_FILE=$ROOT/.trivy-version
 STYLESHEETS=$ROOT/frontend/node_modules/.cache/xkey-licence/stylesheets.txt
+ALIASES=$ROOT/frontend/node_modules/.cache/xkey-licence/aliases.txt
+APP_CSS=$ROOT/frontend/src/app.css
 ARCHES="amd64 arm64"
 VARIANTS="standard fips cli cli-fips"
 
@@ -77,15 +79,11 @@ fi
 if [ -z "$TRIVY" ] || { [ ! -x "$TRIVY" ] && ! command -v "$TRIVY" >/dev/null 2>&1; }; then
 	die "trivy is required (make install-trivy)"
 fi
-# scripts/install-trivy.sh's rule: the file holds exactly one
-# whitespace-delimited token (a split `0.74 .0` or a second line is refused,
-# not joined), and that token is a bare semver.
-[ -r "$TRIVY_VERSION_FILE" ] || die "cannot read $TRIVY_VERSION_FILE"
-pins=()
-read -r -d '' -a pins <"$TRIVY_VERSION_FILE" || true
-[ "${#pins[@]}" -eq 1 ] || die "$TRIVY_VERSION_FILE must hold one version, it holds ${#pins[@]} words"
-pin=${pins[0]}
-[[ $pin =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]] || die "$TRIVY_VERSION_FILE: '$pin' is not a bare semver"
+# scripts/trivy-version.sh reads the pin, as scripts/install-trivy.sh does:
+# the whole file must hold exactly one whitespace-delimited token (a split
+# `0.74 .0`, a second line or a NUL byte is refused, not joined or cut
+# short), and that token a bare semver.
+pin=$("$ROOT/scripts/trivy-version.sh" "$TRIVY_VERSION_FILE") || die "$TRIVY_VERSION_FILE holds no valid trivy pin"
 have=$("$TRIVY" --version 2>/dev/null) || die "$TRIVY --version failed"
 have=${have#*Version: }
 have=${have%%[[:space:]]*}
@@ -248,10 +246,11 @@ done <"$FRONTEND_NOTICES"
 # installed there: its lockfile key, the path up to the package's name.
 [ -r "$STYLESHEETS" ] || die "cannot read $STYLESHEETS (make frontend-build writes it)"
 declare -A CSS_KEY=()
-n=0
+n=0 app_css=
 while IFS= read -r line || [ -n "$line" ]; do
 	[ -n "$line" ] || continue
 	n=$((n + 1))
+	[ "$line" != src/app.css ] || app_css=1
 	case "$line" in node_modules/* | */node_modules/*) ;; *) continue ;; esac
 	rest=${line##*node_modules/}
 	case "$rest" in
@@ -263,6 +262,24 @@ while IFS= read -r line || [ -n "$line" ]; do
 	CSS_KEY["${line%"$rest"}$name"]=1
 done <"$STYLESHEETS"
 [ "$n" -gt 0 ] || die "$STYLESHEETS names no stylesheet"
+# The record must hold what the app's stylesheet ships: src/app.css, which
+# main.ts imports, and a stylesheet of each package it @imports by name
+# (Tailwind's), installed in frontend/node_modules. A build that records
+# less (a hook that stopped seeing them) would mark Tailwind not shipped.
+[ -r "$APP_CSS" ] || die "cannot read $APP_CSS"
+[ -n "$app_css" ] || die "$STYLESHEETS does not hold src/app.css: the build recorded no stylesheet it ships"
+import_re='^[[:space:]]*@import[[:space:]]+["'"'"']([^"'"'"']+)["'"'"']'
+while IFS= read -r line || [ -n "$line" ]; do
+	[[ $line =~ $import_re ]] || continue
+	spec=${BASH_REMATCH[1]}
+	case "$spec" in . | ./* | ../* | /* | *://*) continue ;; esac
+	case "$spec" in
+	@*/*) name=${spec#*/} && name="${spec%%/*}/${name%%/*}" ;;
+	*) name=${spec%%/*} ;;
+	esac
+	[ -n "${CSS_KEY["node_modules/$name"]:-}" ] ||
+		die "$STYLESHEETS holds no stylesheet of $name, which src/app.css imports: the build did not record what it ships"
+done <"$APP_CSS"
 
 # headerlicence FILE prints the licence the leading // comment of FILE
 # states: its SPDX-License-Identifier, else the licences it names (go-xkms's
@@ -285,29 +302,35 @@ headerlicence() {
 	printf '%s\n' "${line//$'\n'/$sep}"
 }
 
-# The go-xkms SDK source the GUI vendors (vite.config.ts resolves
+# The go-xkms SDK source the GUI vendors (the build resolves
 # @go-xkms/sdk/ssh-console to it), which no lockfile names: the release its
 # README names, and the licence its sources' headers state, which every
 # source (tests aside) must share.
-# The directory is the one the build bundles from: the @go-xkms/sdk aliases
-# of VITE_CONFIG, path.resolve'd from the config's
-# directory (the Makefile runs vite there). A config with no such alias, or
-# aliases into two directories, fails: the SDK row would go missing.
+# The directory is the one the build bundles from: the production build
+# records the aliases it resolved in ALIASES, one `name<TAB>target` per line,
+# the target relative to frontend/. Every @go-xkms/sdk alias must point at
+# a file or directory that exists, and all of them into one directory: no
+# such alias, a missing target, or aliases into two directories fail, since
+# the SDK row would go missing or be read from the wrong source.
 VENDORED_SDK=
 {
-	[ -r "$VITE_CONFIG" ] || die "cannot read $VITE_CONFIG"
-	cfgdir=$(dirname "$VITE_CONFIG")
-	alias_re="^[[:space:]]*'@go-xkms/sdk[^']*':[[:space:]]*path[.]resolve[(]'([^']+)'[)]"
-	while IFS= read -r line || [ -n "$line" ]; do
-		[[ $line =~ $alias_re ]] || continue
-		dir=${BASH_REMATCH[1]%/*}
-		[ "$dir" != "${BASH_REMATCH[1]}" ] || dir=.
-		case "$dir" in /*) ;; *) dir="$cfgdir/${dir#./}" ;; esac
+	[ -r "$ALIASES" ] || die "cannot read $ALIASES (make frontend-build writes it)"
+	while IFS=$'\t' read -r find target || [ -n "$find" ]; do
+		case "$find" in @go-xkms/sdk | @go-xkms/sdk/*) ;; *) continue ;; esac
+		[ -n "$target" ] || die "$ALIASES: the alias $find has no target"
+		case "$target" in /*) ;; *) target="$ROOT/frontend/$target" ;; esac
+		if [ -d "$target" ]; then
+			dir=$target
+		elif [ -e "$target" ]; then
+			dir=${target%/*}
+		else
+			die "the build aliases $find to $target, which does not exist"
+		fi
 		[ -z "$VENDORED_SDK" ] || [ "$VENDORED_SDK" = "$dir" ] ||
-			die "$VITE_CONFIG aliases @go-xkms/sdk into $VENDORED_SDK and $dir"
+			die "the build aliases @go-xkms/sdk into $VENDORED_SDK and $dir"
 		VENDORED_SDK=$dir
-	done <"$VITE_CONFIG"
-	[ -n "$VENDORED_SDK" ] || die "$VITE_CONFIG has no @go-xkms/sdk alias to read the vendored SDK from"
+	done <"$ALIASES"
+	[ -n "$VENDORED_SDK" ] || die "$ALIASES has no @go-xkms/sdk alias to read the vendored SDK from"
 }
 [ -d "$VENDORED_SDK" ] || die "the vendored SDK directory $VENDORED_SDK does not exist"
 [ -r "$VENDORED_SDK/README.md" ] || die "cannot read $VENDORED_SDK/README.md"
@@ -372,12 +395,22 @@ sdk_row=
 			  else "" end),
 		   (if .value.dev == true then "dev" else "-" end), .key]
 		| join("\u001f")' "$PACKAGE_LOCK" >"$WORK/npm" || die "cannot read $PACKAGE_LOCK"
+	# One row per package identity (name, version, licence and dev mark):
+	# two installations of one package give one row, shipped when either
+	# installation ships.
+	declare -A NPM_USED=()
 	while IFS=$US read -r name ver lic dev key; do
-		used=not-shipped
-		[ -z "${BUNDLED["$name"$'\t'"$ver"]:-}" ] || used=standard,fips
-		[ -z "${CSS_KEY[$key]:-}" ] || used=standard,fips
-		printf 'npm\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$ver" "${lic:--}" "$used" "$dev" "$(status "$lic")"
+		id="$name$US$ver$US$lic$US$dev"
+		if [ -n "${BUNDLED["$name"$'\t'"$ver"]:-}" ] || [ -n "${CSS_KEY[$key]:-}" ]; then
+			NPM_USED[$id]=standard,fips
+		else
+			: "${NPM_USED[$id]:=not-shipped}"
+		fi
 	done <"$WORK/npm"
+	for id in "${!NPM_USED[@]}"; do
+		IFS=$US read -r name ver lic dev <<<"$id"
+		printf 'npm\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$ver" "${lic:--}" "${NPM_USED[$id]}" "$dev" "$(status "$lic")"
+	done
 	[ -z "$sdk_row" ] || printf '%s\n' "$sdk_row"
 } | LC_ALL=C sort -u >"$WORK/out"
 
