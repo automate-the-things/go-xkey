@@ -173,7 +173,8 @@ daemon that kept restarting on a wrong PIN would lock the TPM out. When the
 TPM rejects the PIN the daemon stops with exit status **78** (`EX_CONFIG`)
 and does not try again.
 
-The shipped unit, `deploy/systemd/xkey.service`, lists that status in
+The unit [deployment.md](../configuration/deployment.md#5-install-the-unit-and-the-drop-in)
+installs lists that status in
 `RestartPreventExitStatus=78`, so `Restart=on-failure` leaves the unit
 stopped. Correct the PIN file (it must be mode `0600` or stricter), then
 `systemctl start xkey`. Any other start failure keeps exit status 1 and the
