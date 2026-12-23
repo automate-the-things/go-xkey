@@ -63,6 +63,11 @@ describe('AAGUID table', () => {
     expect(vendorFromAAGUID(OWN_AAGUID)).toEqual({ name: 'xKey', aaguid: OWN_AAGUID });
   });
 
+  it('shows xKey through the resolver the GUI uses, over the metadata vendor', () => {
+    const factor = fido2Factor({ aaguid: OWN_AAGUID, vendor: 'Acme' });
+    expect(resolveVendorBadge(factor).name).toBe('xKey');
+  });
+
   it('falls back for an unknown AAGUID', () => {
     const unknown = '00000000-0000-0000-0000-000000000000';
     expect(vendorFromAAGUID(unknown)).toBeNull();

@@ -3,28 +3,34 @@
 # Licence inventory of what the xkey release ships (#54; SPEC row `sbom`,
 # handbook software/conventions/sbom-and-licences.md).
 #
-# Lists every Go module the released xkey binaries link and every package of
+# Lists every module of the resolved Go module graph and every package of
 # frontend/package-lock.json, with its licence, and marks each against
 # docs/licence-allowlist. One tab-separated line per dependency, sorted:
 #
-#   ecosystem  name  version  licence  variants  status
+#   ecosystem  name  version  licence  variants  npm-dev  status
 #
-# - Go modules come from `go list -deps ./cmd/xkey` with CGO_ENABLED=1 for
-#   each release variant (.github/workflows/release.yml) on each
-#   architecture, so test-only modules are left out:
+# - Go modules come from `go list -m all`, the whole resolved graph, so
+#   modules only tests or other build settings use are listed too. Where one
+#   ships comes from `go list -deps ./cmd/xkey` with CGO_ENABLED=1 for each
+#   release variant (.github/workflows/release.yml) on each architecture:
 #     standard  XKEY_RELEASE_TAGS
 #     fips      XKEY_RELEASE_TAGS,fips   GOFIPS140=latest
 #     cli       nogui,XKEY_RELEASE_TAGS
 #     cli-fips  nogui,XKEY_RELEASE_TAGS,fips   GOFIPS140=latest
 #   `variants` names the variants that link the module; `name/arch` when
-#   only some architectures do. A replaced module is shown `path => new`,
+#   only some architectures do; `not-shipped` when no variant links it. A replaced module is shown `path => new`,
 #   with the replacement's version and licence.
 # - Their licences come from Trivy's license scanner over go.mod, which reads
 #   each module's licence file in the module cache.
+# - The go-xkms SDK source the GUI vendors (VENDORED_SDK) has a `vendored`
+#   row: the release its README names, the licence its file headers state,
+#   and the GUI variants. No lockfile names it.
 # - Frontend packages come from package-lock.json's `license` fields.
-#   `variants` is `dev` for a package npm marks dev (which can still be
-#   bundled: the mark does not prove it is not shipped), otherwise
-#   `standard,fips`, the variants that embed the GUI.
+#   `variants` is `standard,fips`, the variants that embed the GUI, for a
+#   package the production bundle holds (a `## name - version (licence)`
+#   heading of FRONTEND_NOTICES, the notices `make frontend-build` writes),
+#   otherwise `not-shipped`. `npm-dev` is npm's `dev` mark, kept apart: a
+#   dev package can still be bundled (svelte is). Go modules read `-` there.
 #
 # status: `allowed` when every licence named is on the list, `off-list` when
 # one is not, `unknown` when none was detected. This is a report, not a gate:
@@ -32,14 +38,18 @@
 # input or an empty module list does.
 #
 # Environment: XKEY_RELEASE_TAGS (required; the Makefile passes
-# XKEY_BACKEND_TAGS), GO, TRIVY, LICENCE_ALLOWLIST, PACKAGE_LOCK,
-# LICENCE_ARCHES (default "amd64 arm64").
+# XKEY_BACKEND_TAGS), GO, TRIVY (default: GOPATH/bin/trivy, where
+# `make install-trivy` puts it, else the first on PATH; it must report the
+# version in .trivy-version), LICENCE_ALLOWLIST, PACKAGE_LOCK,
+# FRONTEND_NOTICES, VENDORED_SDK, LICENCE_ARCHES (default "amd64 arm64").
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 GO=${GO:-go}
 ALLOWLIST=${LICENCE_ALLOWLIST:-$ROOT/docs/licence-allowlist}
 PACKAGE_LOCK=${PACKAGE_LOCK:-$ROOT/frontend/package-lock.json}
+FRONTEND_NOTICES=${FRONTEND_NOTICES:-$ROOT/frontend/dist/THIRD-PARTY-NOTICES.md}
+VENDORED_SDK=${VENDORED_SDK:-$ROOT/frontend/src/lib/vendor/go-xkms-sdk}
 ARCHES=${LICENCE_ARCHES:-amd64 arm64}
 VARIANTS="standard fips cli cli-fips"
 
@@ -50,16 +60,25 @@ die() {
 
 [ -n "${XKEY_RELEASE_TAGS:-}" ] || die "XKEY_RELEASE_TAGS is not set (make licence-inventory sets it)"
 command -v jq >/dev/null 2>&1 || die "jq is required"
+# Trivy: TRIVY, else the one `make install-trivy` puts in GOPATH/bin, else
+# the first on PATH. Whichever it is must be the version in .trivy-version.
 if [ -z "${TRIVY:-}" ]; then
-	TRIVY=$(command -v trivy 2>/dev/null || true)
-	if [ -z "$TRIVY" ]; then
-		gopath=$("$GO" env GOPATH) || die "go env GOPATH failed"
-		TRIVY="${gopath%%:*}/bin/trivy"
-	fi
+	gopath=$("$GO" env GOPATH) || die "go env GOPATH failed"
+	TRIVY="${gopath%%:*}/bin/trivy"
+	[ -x "$TRIVY" ] || TRIVY=$(command -v trivy 2>/dev/null || true)
 fi
-[ -x "$TRIVY" ] || command -v "$TRIVY" >/dev/null 2>&1 || die "trivy is required (make install-trivy)"
+if [ -z "$TRIVY" ] || { [ ! -x "$TRIVY" ] && ! command -v "$TRIVY" >/dev/null 2>&1; }; then
+	die "trivy is required (make install-trivy)"
+fi
+pin=$(tr -d '[:space:]' <"$ROOT/.trivy-version") || die "cannot read $ROOT/.trivy-version"
+[ -n "$pin" ] || die "$ROOT/.trivy-version is empty"
+have=$("$TRIVY" --version 2>/dev/null) || die "$TRIVY --version failed"
+have=${have#*Version: }
+have=${have%%[[:space:]]*}
+[ "$have" = "$pin" ] || die "$TRIVY is trivy $have, .trivy-version pins $pin (make install-trivy)"
 [ -r "$ALLOWLIST" ] || die "cannot read the allowlist $ALLOWLIST"
 [ -r "$PACKAGE_LOCK" ] || die "cannot read $PACKAGE_LOCK"
+[ -r "$FRONTEND_NOTICES" ] || die "cannot read $FRONTEND_NOTICES (make frontend-build writes it)"
 
 # US separates the fields of the working files: a tab is IFS whitespace, so
 # read would merge an empty field into its neighbour.
@@ -94,7 +113,19 @@ status() {
 	if [ "$n" -eq 0 ]; then echo unknown; else echo allowed; fi
 }
 
-# 1. The modules each variant links, on each architecture.
+# 1. The whole resolved module graph (test-only modules and those only other
+# build settings use included), then the modules each variant links, on each
+# architecture, which say only where a module ships.
+(cd "$ROOT" && "$GO" list -m -f '{{if not .Main}}{{.Path}}{{"\t"}}{{.Version}}{{with .Replace}}{{"\t"}}{{.Path}}{{"\t"}}{{.Version}}{{end}}{{end}}' all) \
+	>"$WORK/list" || die "go list -m all failed"
+n=0
+while IFS=$'\t' read -r path ver rpath rver; do
+	[ -n "$path" ] || continue
+	n=$((n + 1))
+	printf '%s\x1f%s\x1f%s\x1f%s\n' "$path" "$ver" "${rpath:-}" "${rver:-}"
+done <"$WORK/list" >"$WORK/graph"
+[ "$n" -gt 0 ] || die "go list -m all named no module"
+
 tags=${XKEY_RELEASE_TAGS//[[:space:]]/,}
 fmt='{{with .Module}}{{if not .Main}}{{.Path}}{{"\t"}}{{.Version}}{{with .Replace}}{{"\t"}}{{.Path}}{{"\t"}}{{.Version}}{{end}}{{end}}{{end}}'
 : >"$WORK/mods"
@@ -132,8 +163,10 @@ cp "$ROOT/go.mod" "$WORK/scan/go.mod"
 [ ! -f "$ROOT/go.sum" ] || cp "$ROOT/go.sum" "$WORK/scan/go.sum"
 GOPATH="$WORK/gopath" "$TRIVY" fs --quiet --scanners license --format json "$WORK/scan" >"$WORK/trivy.json" ||
 	die "trivy failed"
-jq -e 'any(.Results[]?; .Class == "lang-pkgs" and .Target == "go.mod")' "$WORK/trivy.json" >/dev/null ||
-	die "trivy reported no Go modules for go.mod"
+# A go.mod result with no package means Trivy extracted nothing (no go.sum,
+# an unread module cache): every module would read unknown, so it fails.
+jq -e 'any(.Results[]?; .Class == "lang-pkgs" and .Target == "go.mod" and ((.Packages // []) | length > 0))' \
+	"$WORK/trivy.json" >/dev/null || die "trivy extracted no Go package from go.mod"
 jq -r '.Results[] | select(.Class == "lang-pkgs" and .Target == "go.mod") | .Packages[]
 	| [.Name, ((.Licenses // []) | join(","))] | join("\u001f")' "$WORK/trivy.json" >"$WORK/licences" ||
 	die "cannot read trivy's output"
@@ -142,19 +175,89 @@ while IFS=$US read -r name lic; do
 	[ -n "$name" ] && LICENCE[$name]=$lic
 done <"$WORK/licences"
 
-# 3. One line per module: the variants that link it, collapsed to the
-# variant name when every architecture does.
-declare -A SEEN=() MOD_LIC=()
-while IFS=$US read -r path ver rpath rver variant arch; do
-	if [ -n "$rpath" ]; then
-		key="$path => $rpath"$'\t'"${rver:-(local)}"
-		MOD_LIC[$key]=${LICENCE[$rpath]:-}
+# 3. One line per module of the graph (and of any variant's list): the
+# variants that link it, collapsed to the variant name when every
+# architecture does, or not-shipped when none does.
+declare -A SEEN=() MOD_LIC=() MOD_PATH=()
+# addmod PATH VERSION REPLACEMENT-PATH REPLACEMENT-VERSION sets key.
+addmod() {
+	if [ -n "$3" ]; then
+		key="$1 => $3"$'\t'"${4:-(local)}"
+		MOD_LIC[$key]=${LICENCE[$3]:-}
 	else
-		key="$path"$'\t'"$ver"
-		MOD_LIC[$key]=${LICENCE[$path]:-}
+		key="$1"$'\t'"$2"
+		MOD_LIC[$key]=${LICENCE[$1]:-}
 	fi
-	SEEN["$key"$'\t'"$variant/$arch"]=1
+	MOD_PATH[$key]=$1
+}
+while IFS=$US read -r path ver rpath rver; do
+	addmod "$path" "$ver" "$rpath" "$rver"
+done <"$WORK/graph"
+while IFS=$US read -r path ver rpath rver variant arch; do
+	addmod "$path" "$ver" "$rpath" "$rver"
+	SEEN["$path"$'\t'"$variant/$arch"]=1
 done <"$WORK/mods"
+
+# The packages the production bundle holds: the `## name - version
+# (licence)` headings of the notices vite's build.license writes.
+declare -A BUNDLED=()
+heading='^## (.+) - ([^ ]+) [(].*[)]$'
+while IFS= read -r line || [ -n "$line" ]; do
+	if [[ $line =~ $heading ]]; then
+		BUNDLED["${BASH_REMATCH[1]}"$'\t'"${BASH_REMATCH[2]}"]=1
+	fi
+done <"$FRONTEND_NOTICES"
+[ "${#BUNDLED[@]}" -gt 0 ] || die "$FRONTEND_NOTICES names no bundled package"
+
+# headerlicence FILE prints the licence the leading // comment of FILE
+# states: its SPDX-License-Identifier, else the licences it names (go-xkms's
+# header names AGPL-3.0 and a commercial licence), joined by OR when it says
+# dual-licensed.
+headerlicence() {
+	local line hdr='' ids=() sep=,
+	while IFS= read -r line; do
+		case "$line" in //*) hdr+="${line#//}"$'\n' ;; *) break ;; esac
+	done <"$1"
+	if [[ $hdr =~ SPDX-License-Identifier:[[:space:]]*([^$'\n']*[^[:space:]]) ]]; then
+		printf '%s\n' "${BASH_REMATCH[1]}"
+		return
+	fi
+	case "$hdr" in *"GNU Affero General Public License v3.0"*) ids+=(AGPL-3.0-only) ;; esac
+	case "$hdr" in *"Commercial License"*) ids+=(LicenseRef-go-xkms-Commercial) ;; esac
+	case "$hdr" in *dual-licensed*) sep=" OR " ;; esac
+	local IFS=$'\n'
+	line="${ids[*]}"
+	printf '%s\n' "${line//$'\n'/$sep}"
+}
+
+# The go-xkms SDK source the GUI vendors (vite.config.ts resolves
+# @go-xkms/sdk/ssh-console to it), which no lockfile names: the release its
+# README names, and the licence its sources' headers state, which every
+# source (tests aside) must share.
+sdk_row=
+if [ -d "$VENDORED_SDK" ]; then
+	release='go-xkms (v[0-9]+[.][0-9]+[.][0-9]+([-+][0-9A-Za-z.-]*[0-9A-Za-z])?)'
+	sdk_ver=
+	while IFS= read -r line || [ -n "$line" ]; do
+		if [[ $line =~ $release ]]; then
+			sdk_ver=${BASH_REMATCH[1]}
+			break
+		fi
+	done <"$VENDORED_SDK/README.md" || die "cannot read $VENDORED_SDK/README.md"
+	[ -n "$sdk_ver" ] || die "$VENDORED_SDK/README.md names no go-xkms release"
+	sdk_lic='' n=0
+	for file in "$VENDORED_SDK"/*.ts; do
+		case "$file" in *.test.ts) continue ;; esac
+		[ -f "$file" ] || continue
+		lic=$(headerlicence "$file")
+		if [ "$n" -gt 0 ] && [ "$lic" != "$sdk_lic" ]; then
+			die "$file states licence '${lic:--}', another vendored SDK file '${sdk_lic:--}'"
+		fi
+		sdk_lic=$lic n=$((n + 1))
+	done
+	[ "$n" -gt 0 ] || die "$VENDORED_SDK holds no source"
+	sdk_row="vendored"$'\t'"@go-xkms/sdk"$'\t'"$sdk_ver"$'\t'"${sdk_lic:--}"$'\t'"standard,fips"$'\t'"-"$'\t'"$(status "$sdk_lic")"
+fi
 
 {
 	for key in "${!MOD_LIC[@]}"; do
@@ -162,7 +265,7 @@ done <"$WORK/mods"
 		for variant in $VARIANTS; do
 			all=1 some=
 			for arch in $ARCHES; do
-				if [ -n "${SEEN["$key"$'\t'"$variant/$arch"]:-}" ]; then
+				if [ -n "${SEEN["${MOD_PATH[$key]}"$'\t'"$variant/$arch"]:-}" ]; then
 					some="${some:+$some,}$variant/$arch"
 				else
 					all=
@@ -175,7 +278,7 @@ done <"$WORK/mods"
 			fi
 		done
 		lic=${MOD_LIC[$key]}
-		printf 'go\t%s\t%s\t%s\t%s\n' "$key" "${lic:--}" "$used" "$(status "$lic")"
+		printf 'go\t%s\t%s\t%s\t%s\t%s\n' "$key" "${lic:--}" "${used:-not-shipped}" - "$(status "$lic")"
 	done
 
 	# 4. The frontend's packages, from package-lock.json.
@@ -187,16 +290,19 @@ done <"$WORK/mods"
 			  elif type == "object" then (.type // "")
 			  elif type == "array" then (map(if type == "string" then . else (.type // "") end) | join(","))
 			  else "" end),
-		   (if .value.dev == true then "dev" else "standard,fips" end)]
+		   (if .value.dev == true then "dev" else "-" end)]
 		| join("\u001f")' "$PACKAGE_LOCK" >"$WORK/npm" || die "cannot read $PACKAGE_LOCK"
-	while IFS=$US read -r name ver lic used; do
-		printf 'npm\t%s\t%s\t%s\t%s\t%s\n' "$name" "$ver" "${lic:--}" "$used" "$(status "$lic")"
+	while IFS=$US read -r name ver lic dev; do
+		used=not-shipped
+		[ -z "${BUNDLED["$name"$'\t'"$ver"]:-}" ] || used=standard,fips
+		printf 'npm\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$ver" "${lic:--}" "$used" "$dev" "$(status "$lic")"
 	done <"$WORK/npm"
+	[ -z "$sdk_row" ] || printf '%s\n' "$sdk_row"
 } | LC_ALL=C sort -u >"$WORK/out"
 
 cat "$WORK/out"
 allowed=0 offlist=0 unknown=0
-while IFS=$'\t' read -r _ _ _ _ _ st; do
+while IFS=$'\t' read -r _ _ _ _ _ _ st; do
 	case "$st" in
 	allowed) allowed=$((allowed + 1)) ;;
 	off-list) offlist=$((offlist + 1)) ;;

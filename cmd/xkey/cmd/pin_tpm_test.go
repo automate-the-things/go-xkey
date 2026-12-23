@@ -35,7 +35,7 @@ func TestOpenTPMModule_DeviceNotFound(t *testing.T) {
 	dataDir := t.TempDir()
 	missingDevice := filepath.Join(dataDir, "no-such-tpm-device")
 
-	tpm, closer, err := openTPMModule(logger, dataDir, missingDevice, false /* useSimulator */)
+	tpm, closer, err := openTPMModule(logger, dataDir, missingDevice)
 
 	require.Error(t, err)
 	assert.Nil(t, tpm)

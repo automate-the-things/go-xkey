@@ -39,7 +39,7 @@ stdout. No key material is ever written.`,
 			if ef.ip == "" {
 				return errors.New("acme: --ip is required for endorse-01")
 			}
-			tpm, release, err := openACMETPMModuleFunc(slog.Default(), ef.dataDir, ef.tpmDevice, ef.simulator)
+			tpm, release, err := openACMETPMModuleFunc(slog.Default(), ef.dataDir, ef.tpmDevice)
 			if err != nil {
 				return err
 			}
@@ -66,7 +66,6 @@ stdout. No key material is ever written.`,
 	fl.DurationVar(&ef.timeout, "timeout", 30*time.Second, "endorsement timeout")
 	fl.StringVar(&ef.dataDir, "data-dir", "", "xkey data directory (TPM key store)")
 	fl.StringVar(&ef.tpmDevice, "tpm-device", "", "TPM device path")
-	fl.BoolVar(&ef.simulator, "tpm-simulator", false, "use the TPM simulator")
 	fl.StringVar(&out, "out", "", "file for the EK certificate PEM (default stdout)")
 	return c
 }
