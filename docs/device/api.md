@@ -66,4 +66,4 @@ that omits it. The one-shot `local.attestDevice` exchange
 `math.MaxUint64`, which a router's counter never reaches, and refuses a
 response whose `id` or `generation` differs with a `ResponseMismatchError`
 wrapped in `ErrDeviceAttestFailed`. See
-[phone-hsm/engineering.md](../phone-hsm/engineering.md#request-generation-matching-128).
+[phone-hsm/engineering.md](../phone-hsm/engineering.md#request-generation-matching).
