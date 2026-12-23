@@ -9,8 +9,8 @@
 |---|---|
 | Local truststore | `go-xkms/pkg/attestation/truststore` |
 | OS / NSS integration | `pkg/nssdb` |
-| Bootstrap dispatch (consumed) | `go-xkms/pkg/trust/bootstrap`, re-exported as `xkms.TrustBootstrap*` in `sdk/go/trust.go` |
-| SPKI-pinned CA-bundle fetcher (consumed) | `go-xkms/pkg/trust/fetcher`, re-exported as `xkms.TrustFetcher*` in `sdk/go/trust.go` |
+| Bootstrap dispatch (consumed) | `go-xkms/pkg/trust/bootstrap`, re-exported as `xkms.TrustBootstrap*` in `go-xkms/sdk/go/trust.go` |
+| SPKI-pinned CA-bundle fetcher (consumed) | `go-xkms/pkg/trust/fetcher`, re-exported as `xkms.TrustFetcher*` in `go-xkms/sdk/go/trust.go` |
 | Attestation anchors (consumed) | `go-xkms/pkg/attestation/truststore` |
 | CLI | `cmd/xkey/cmd/trust.go` (`list`/`add`/`remove`/`show`/`bootstrap`/`classify`/`install`/`uninstall`), `cmd/xkey/cmd/trust_fetch.go` (`fetch`/`import-platform`) |
 
@@ -132,7 +132,7 @@ three cannot drift
 - **The trust store is the CA source `xkey auth` uses for TLS.** A certificate
   added here is trusted by `auth register` and `auth login`; see
   [`../headless-webauthn/engineering.md`](../headless-webauthn/engineering.md).
-  The store is read, not merely written — that was the defect in #250.
+  The store is read, not merely written.
 - **Concurrency.** Truststore operations serialise; `install`/`uninstall` touch
   shared system state and must not run concurrently with each other.
 

@@ -22,7 +22,7 @@ The one endpoint involved:
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded | Auth |
 |---|---|---|---|---|---|---|
-| Fetch CA bundle (bootstrap route) | `GET /v1/ca/bootstrap` | **MISSING — docs/13** | same as REST | **MISSING — docs/13** | `bootstrap.Fetch(ctx, cfg)` | **public** |
+| Fetch CA bundle (bootstrap route) | `GET /v1/ca/bootstrap` | — (HTTP only by design, see below) | same as REST | — (HTTP only by design, see below) | `bootstrap.Fetch(ctx, cfg)` | **public** |
 | Fetch CA bundle (authenticated) | `GET /api/v1/ca/bundle` | `GetCABundle` | same as REST | `xkms.ca.bundle` | `CAService.GetCABundle` | session |
 
 `xkey trust fetch <url>` hits whatever URL the operator supplies.

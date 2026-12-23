@@ -13,9 +13,12 @@ Binary: `xkey`, group `trust` (`cmd/xkey/cmd/trust.go`, plus `fetch` and
 | `--method` | string slice | — | methods to try: `dane`, `noise`, `spki`, `direct` |
 | `--timeout` | duration | `60s` | overall timeout, across fallbacks |
 
-```
-xkey trust bootstrap --method dane,spki --timeout 60s
-```
+The command reads each method's settings from `trust.bootstrap.*`
+(`cmd/xkey/cmd/trust.go`, `buildBootstrapConfig`), but xkey loads no
+configuration into that place: the config loader (`pkg/config`) has no
+`trust.bootstrap` section. Every method is therefore unconfigured, and the
+command fails with `ErrModeNotConfigured` (`trust bootstrap: mode not
+configured`). Use `trust import-platform` or `trust fetch` with a pin.
 
 The methods are the same set as everywhere else in the stack, deliberately —
 see [`go-xkms/docs/trust-bootstrap/cli.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/cli.md)
@@ -38,7 +41,7 @@ source; the local store is never written. The output is the same
 
 `xkey trust fetch` and `xkey trust import-platform` (below) go through a
 **different, lower-level path than `trust bootstrap`**: `go-xkms/pkg/trust/fetcher`
-(re-exported as `xkms.TrustFetcherFetch` in `sdk/go/trust.go`), a single-method
+(re-exported as `xkms.TrustFetcherFetch` in `go-xkms/sdk/go/trust.go`), a single-method
 HTTPS client that only ever verifies by SPKI pin — it does not run the
 DANE/Noise/SPKI/Direct dispatch chain `trust bootstrap` does
 (`cmd/xkey/cmd/trust_fetch.go:159`, `executeTrustFetch`).
@@ -138,8 +141,8 @@ Error: trust: import-platform failed: trust: platform CA bundle fetch failed: Ge
 
 ```
 xkey trust add platform-ca.pem --purpose bootstrap-ca --source file:platform-ca.pem
-xkey trust list -o json
-xkey trust show 3fa1…  -o json
+xkey trust list
+xkey trust show 3fa1…
 ```
 
 `add` reports both numbers -- `Certificates added: N` and, when the file held
@@ -216,9 +219,14 @@ another purpose, `xkey trust remove` it and `xkey trust add` it again with
 ## `xkey trust install` / `uninstall <fingerprint>`
 
 ```
-xkey trust install 3fa1…
-xkey trust uninstall 3fa1…
+sudo env XKEY_DATA_DIR="$HOME/.xkey/data" xkey trust install 3fa1…
+sudo xkey trust uninstall 3fa1…
 ```
+
+Both need root (the command's own help says `sudo`). `install` reads the
+local trust store, which xkey finds through its data directory; under `sudo`
+that would be root's, so pass yours (`~/.xkey/data` unless `XKEY_HOME` or
+`XKEY_DATA_DIR` is set).
 
 `install` writes into the **operating system and NSS trust stores**. Every
 application on the machine — browsers included — trusts the certificate
@@ -237,26 +245,21 @@ it also cleans up a root the server no longer holds.
 
 ## A first-run sequence
 
-```
-xkey trust bootstrap --method spki --timeout 60s
-xkey trust list -o json
-xkey trust install <fingerprint>
-```
-
-Or, given a pin obtained out-of-band instead of a truststrap configuration:
+Given a pin obtained out-of-band:
 
 ```
-xkey trust import-platform kms.example.com:8443 --spki-pin <hex> --install-system
-xkey trust list -o json
+xkey trust import-platform kms.example.com:8443 --spki-pin <hex>
+xkey trust list
+sudo env XKEY_DATA_DIR="$HOME/.xkey/data" xkey trust install <fingerprint>
 ```
 
-Both already file the bundle under `bootstrap-ca`; `trust classify` is only
+`import-platform` already files the bundle under `bootstrap-ca`; `trust classify` is only
 needed to give a certificate a different purpose.
 
-`import-platform --install-system` already installs any self-signed root in
-the bundle to the OS trust store as part of the fetch, so a first run through
-this path does not need a separate `trust install` step unless the bundle's
-root was not self-signed in the fetched chain.
+`import-platform --install-system` installs any self-signed root in the
+bundle to the OS trust store as part of the fetch. It needs root too, and run
+under `sudo` it stores the bundle in root's trust store, so the sequence above
+fetches as you and installs by fingerprint.
 
 ## Exit codes
 
@@ -274,7 +277,7 @@ direct`.
 The `go-xkms` parity runner covers `xkmsctl`. Bootstrap itself is covered by
 `go-xkms/pkg/trust/bootstrap/*_test.go` and
 `go-xkms/test/integration/bootstrap`; `fetch`/`import-platform` are covered by
-`pkg/trust/fetcher/*_test.go` (the HTTP/TLS/pin layer) and
+`go-xkms/pkg/trust/fetcher/*_test.go` (the HTTP/TLS/pin layer) and
 `cmd/xkey/cmd/trust_fetch_test.go` (the CLI flag and dispatch layer, over
 an `httptest.Server`); xkey's remaining own coverage is the truststore and NSS
 suites.
