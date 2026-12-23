@@ -81,6 +81,9 @@ type Daemon struct {
 	aliases map[string]string
 	aliasMu sync.Mutex
 
+	// itemMu makes the lookup and the write of CreateItem one step.
+	itemMu sync.Mutex
+
 	// running indicates whether the service is running.
 	running atomic.Bool
 

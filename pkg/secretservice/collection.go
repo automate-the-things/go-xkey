@@ -14,7 +14,9 @@
 package secretservice
 
 import (
+	"errors"
 	"log/slog"
+	"maps"
 
 	"github.com/godbus/dbus/v5"
 
@@ -225,7 +227,8 @@ func (c *collectionObject) SearchItems(attributes map[string]string) ([]dbus.Obj
 // CreateItem creates a new item in this collection from a session-encrypted
 // (or plain) secret and D-Bus item properties, matching the argument order
 // the freedesktop Secret Service API specifies:
-// CreateItem(properties, secret, replace) -> (item, prompt).
+// CreateItem(properties, secret, replace) -> (item, prompt). With replace, an
+// item with the same attributes is updated; see findItem and storeItem.
 func (c *collectionObject) CreateItem(properties map[string]dbus.Variant, secret SecretStruct, replace bool) (dbus.ObjectPath, dbus.ObjectPath, *dbus.Error) {
 	d := c.daemon
 	if d.barrier.IsSealed() {
@@ -257,33 +260,7 @@ func (c *collectionObject) CreateItem(properties map[string]dbus.Variant, secret
 		return "/", "/", dbus.MakeFailedError(ErrSecretValueEmpty)
 	}
 
-	id := xkms.GenerateStaticPasswordID(label, c.folder)
-	existing, getErr := d.store.Get(id)
-	exists := getErr == nil && existing != nil
-
-	pw := &xkms.StaticPassword{
-		ID:         id,
-		Name:       label,
-		FolderPath: c.folder,
-		Password:   string(value),
-		Attributes: attrs,
-	}
-	if v, ok := attrs["username"]; ok {
-		pw.Username = v
-	}
-	if v, ok := attrs["url"]; ok {
-		pw.URL = v
-	}
-
-	var storeErr error
-	switch {
-	case exists && replace:
-		storeErr = d.store.Update(pw)
-	case exists && !replace:
-		storeErr = ErrNameConflict
-	default:
-		storeErr = d.store.Add(pw)
-	}
+	id, replaced, storeErr := c.storeItem(label, attrs, string(value), replace)
 	if storeErr != nil {
 		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceItemCreated, false, storeErr, map[string]any{"folder": c.folder, "label": label}); auditErr != nil {
 			return "/", "/", dbus.MakeFailedError(auditErr)
@@ -291,7 +268,7 @@ func (c *collectionObject) CreateItem(properties map[string]dbus.Variant, secret
 		return "/", "/", dbus.MakeFailedError(storeErr)
 	}
 
-	itemPath, exportErr := d.exportItem(c.path, pw.ID)
+	itemPath, exportErr := d.exportItem(c.path, id)
 	if exportErr != nil {
 		return "/", "/", dbus.MakeFailedError(exportErr)
 	}
@@ -300,10 +277,89 @@ func (c *collectionObject) CreateItem(properties map[string]dbus.Variant, secret
 		d.logger.Warn("failed to emit CollectionChanged signal", slog.String("error", emitErr.Error()))
 	}
 
-	if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceItemCreated, true, nil, map[string]any{"folder": c.folder, "label": label, "replaced": exists}); auditErr != nil {
+	if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceItemCreated, true, nil, map[string]any{"folder": c.folder, "label": label, "replaced": replaced}); auditErr != nil {
 		return "/", "/", dbus.MakeFailedError(auditErr)
 	}
 	return itemPath, "/", nil
+}
+
+// storeItem writes the item CreateItem was asked for and returns its entry ID
+// and whether it replaced an existing item. A new item is stored under its
+// label; when the store already has an entry of that name, the name gets a
+// number (see storedItemName) and Title keeps the label.
+func (c *collectionObject) storeItem(label string, attrs map[string]string, value string, replace bool) (id string, replaced bool, err error) {
+	d := c.daemon
+	// The lookup and the write belong together: two clients storing the
+	// same item at once must not end up with two entries.
+	d.itemMu.Lock()
+	defer d.itemMu.Unlock()
+
+	existing, err := c.findItem(label, attrs)
+	if err != nil {
+		return "", false, err
+	}
+	pw := &xkms.StaticPassword{FolderPath: c.folder}
+	update := existing != nil && replace
+	switch {
+	case update:
+		// A copy, so a failed write leaves the store's own entry alone.
+		entry := *existing
+		pw = &entry
+	case existing != nil && existing.DisplayTitle() == label:
+		return "", false, ErrNameConflict
+	}
+
+	pw.Password = value
+	pw.Attributes = attrs
+	if v, ok := attrs["username"]; ok {
+		pw.Username = v
+	}
+	if v, ok := attrs["url"]; ok {
+		pw.URL = v
+	}
+	if update {
+		if pw.DisplayTitle() != label {
+			pw.Title = label
+		}
+		return pw.ID, true, d.store.Update(pw)
+	}
+
+	for n := 1; ; n++ {
+		pw.Name = storedItemName(label, n)
+		if n > 1 {
+			pw.Title = label
+		}
+		pw.ID = xkms.GenerateStaticPasswordID(pw.Name, c.folder)
+		if err := d.store.Add(pw); !errors.Is(err, xkms.ErrStaticPasswordExists) {
+			return pw.ID, false, err
+		}
+	}
+}
+
+// findItem returns the item of this collection whose stored attributes equal
+// attrs, or nil. Without attributes the label has to match as well, since an
+// empty set says nothing about which item is meant. When several items
+// match, one with the same label comes first, then the lowest ID.
+func (c *collectionObject) findItem(label string, attrs map[string]string) (*xkms.StaticPassword, error) {
+	passwords, err := c.daemon.store.ListByFolderDirect(c.folder)
+	if err != nil {
+		return nil, err
+	}
+	var found *xkms.StaticPassword
+	for _, pw := range passwords {
+		sameLabel := pw.DisplayTitle() == label
+		if !maps.Equal(pw.Attributes, attrs) || (len(attrs) == 0 && !sameLabel) {
+			continue
+		}
+		if found != nil {
+			foundLabel := found.DisplayTitle() == label
+			if (foundLabel && !sameLabel) || (foundLabel == sameLabel && found.ID < pw.ID) {
+				continue
+			}
+		}
+		found = pw
+	}
+	return found, nil
 }
 
 // parseItemProperties extracts the item Label and Attributes from the

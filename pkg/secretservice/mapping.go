@@ -15,6 +15,7 @@ package secretservice
 
 import (
 	"encoding/hex"
+	"strconv"
 	"strings"
 
 	"github.com/godbus/dbus/v5"
@@ -270,8 +271,8 @@ func (m *PathMapper) IsDefaultCollection(path dbus.ObjectPath) bool {
 // expects a later SearchItems from itself to match against.
 func ItemAttributesFromPassword(pw *xkms.StaticPassword) ItemAttributes {
 	attrs := make(ItemAttributes, len(pw.Attributes)+4)
-	if pw.Name != "" {
-		attrs["service"] = pw.Name
+	if name := itemServiceName(pw); name != "" {
+		attrs["service"] = name
 	}
 	if pw.Username != "" {
 		attrs["username"] = pw.Username
@@ -284,6 +285,27 @@ func ItemAttributesFromPassword(pw *xkms.StaticPassword) ItemAttributes {
 		attrs[k] = v
 	}
 	return attrs
+}
+
+// storedItemName returns the entry name CreateItem tries as its n-th choice
+// for an item: the label itself, then "label (2)", "label (3)" and so on.
+func storedItemName(label string, n int) string {
+	if n == 1 {
+		return label
+	}
+	return label + " (" + strconv.Itoa(n) + ")"
+}
+
+// itemServiceName returns the "service" attribute derived for pw: its name,
+// without the number storedItemName added to it.
+func itemServiceName(pw *xkms.StaticPassword) string {
+	if number, ok := strings.CutPrefix(pw.Name, pw.Title+" ("); ok && pw.Title != "" {
+		n, err := strconv.Atoi(strings.TrimSuffix(number, ")"))
+		if err == nil && n > 1 && pw.Name == storedItemName(pw.Title, n) {
+			return pw.Title
+		}
+	}
+	return pw.Name
 }
 
 // MatchAttributes returns true if the item attributes match the search criteria.
