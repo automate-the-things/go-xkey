@@ -7,7 +7,7 @@
 
 End-to-end credential and TOTP autofill for the xKey browser extension:
 domain matching, policy, rate limiting and CTAP2 assertion verification
-(`go-xkms/pkg/autofill`, root module, reached only through `sdk/go/autofill.go`:
+(`go-xkms/pkg/autofill`, root module, reached only through `go-xkms/sdk/go/autofill.go`:
 xkey imports the go-xkms SDK, never `go-xkms/pkg/autofill` directly), the native messaging host and its
 extension-pairing ceremony (`pkg/nativemsg`), the IPC protocol between
 the host and either server (`pkg/ipc`), the `AutoFillService`
@@ -83,9 +83,8 @@ AuditEnabled}` — validated by `Validate()`, domain-checked by
 everything not blocked). `RateLimiter` is a sliding-60-second-window
 counter (`atomic.Int64` limit, mutex-protected timestamp slice).
 
-**`RequireAuthentication` (bool) replaced the field-per-fill PIN check** an
-earlier design used; see engineering.md's note on the CTAP2 authentication
-this field now gates.
+**`RequireAuthentication` (bool) gates CTAP2 authentication per fill**; see
+engineering.md's note on it.
 
 ### CTAP2 assertion verification (`go-xkms/pkg/autofill/verifier.go`)
 
@@ -96,7 +95,7 @@ signature-counter replay protection, and an ECDSA P-256/SHA-256 signature
 over a COSE-decoded public key. `VerifierOptions.AllowMissingUV` exists for
 exactly one caller — this feature's own — because the in-process ceremony
 that produces the assertion cannot make a genuine UV claim; see the
-doc comment at `AutoFillVerifierOptions` (`sdk/go/autofill.go:28`) and
+doc comment at `AutoFillVerifierOptions` (`go-xkms/sdk/go/autofill.go:28`) and
 `newAutofillVerifier` (`autofill_service.go`) for the full reasoning. It is
 never appropriate for verifying an assertion from an authenticator outside
 this process.
