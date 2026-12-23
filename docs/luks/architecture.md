@@ -15,8 +15,10 @@
 LUKS2 is xKey's optional **base storage layer**: a dm-crypt encrypted
 container file that the whole xKey home directory (`~/.xkey/` by default,
 or `$XKEY_HOME`) is mounted onto when selected. It sits *underneath* the
-Barrier (`docs/seal/`), which is always active regardless of whether
-LUKS is in use:
+Barrier (`docs/seal/`), which is independent of LUKS and active only once
+`xkey barrier init` has run; before that the stores are plain `0600` files
+(see [virtual-authenticator/user.md](../virtual-authenticator/user.md#at-rest-encryption-of-the-passkey-store)).
+With an initialized Barrier:
 
 ```
 Without LUKS:  App --> Barrier (AES-256-GCM) --> filestorage --> ~/.xkey/data/
