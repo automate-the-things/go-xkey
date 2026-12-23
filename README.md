@@ -109,7 +109,7 @@ These SPEC features are not finished. Their status and requirements are in
 | Media signing | future | [roadmap/media.md](docs/roadmap/media.md) |
 | PIV-I | future | [roadmap/piv.md](docs/roadmap/piv.md) |
 | Browser mode | future | [roadmap/web.md](docs/roadmap/web.md) |
-| Documentation matches main | planned | SPEC row `docs-match-main` |
+| Documentation matches main | in progress | SPEC row `docs-match-main` |
 
 CI coverage (SPEC row `xkey-ci-coverage`) is shipped: CI fails when unit-test
 coverage falls below the Makefile's `COVERAGE_THRESHOLD`, and when a package
