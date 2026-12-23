@@ -128,11 +128,10 @@ minutes), `--cert-profile` (default `client`), `--cert-validity-days`
 
 Only the code's hash is persisted through the enrollment store — the same
 on-disk store `agent status` and `agent remove` already share with a
-running `agent start` process — so a code generated here is honored
-by any process that redeems it from that store. The code is single-use
-and expires after its validity period. See
-[architecture.md](architecture.md) for how single-use consumption stays
-atomic across processes.
+running `agent start` process — but no command or network call redeems one, so
+a code generated here cannot be used by a remote device. The code is single-use
+and expires after its validity period. See [architecture.md](architecture.md)
+for how single-use consumption stays atomic across processes.
 
 Human output:
 
@@ -153,7 +152,8 @@ Enrollment code generated
 Lists enrollment requests submitted for admin approval that have not yet
 been approved or rejected (records whose status is `pending`). Requests,
 including their CSR, are persisted through the enrollment store, so every
-process sharing the store sees the same list.
+process sharing the store sees the same list. No command or network call
+submits a request, so the list stays empty in normal use.
 
 ```
 xkey agent pending
@@ -219,8 +219,8 @@ slices, so JSON carries them base64-encoded.
 ## `xkey agent reject <request-id>`
 
 Rejects a pending enrollment request: deletes it from the enrollment store
-without signing its CSR. This is the same operation the GUI's "Reject"
-action performs, over the same shared service.
+without signing its CSR. The app has no view for pending requests; its service
+binding exposes the same operation.
 
 ```
 xkey agent reject 3f9c2a1b8e7d4f60

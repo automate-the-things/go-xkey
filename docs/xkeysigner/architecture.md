@@ -23,7 +23,7 @@ xKey GUI app's IPC server (pkg/gui/services.PKCS11IPCHandler)
       |
 PIV slot (9a / 9c / 9d / 9e) via the embedded PKCS#11 transport
       |
-Hardware or software backend (YubiKey, SoftHSM, TPM2, ...)
+Software backend (the request names no backend, and the app's default is `software`)
 ```
 
 ## The daemon on the other end is the GUI app, not `xkey fido2`

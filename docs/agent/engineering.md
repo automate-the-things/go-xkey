@@ -10,8 +10,8 @@ Package `pkg/agent`:
 - `Server` — the master-side mTLS/gRPC listener. `NewServer(cfg, enrollment, logger)`,
   `Start()`, `Stop()`, `ConnectedAgents()`, `IsRunning()`, `Addr()`. `Start`
   creates the gRPC server and its listener but registers no gRPC services.
-- `Client` / `SSHProxy` — agent-side connection and the local SSH agent
-  socket it backs.
+- `Client` / `SSHProxy` — agent-side connection, and a local SSH agent socket
+  type. Nothing outside the tests constructs an `SSHProxy`.
 - `EnrollmentService` — the business-logic layer for enrollment,
   revocation-gated connection verification, and removal.
   `NewEnrollmentService(cfg, ca, store, logger)`.
@@ -148,7 +148,8 @@ func (s *EnrollmentService) VerifyAgentCertificate(cert *x509.Certificate) error
 // left in place and the error is returned.
 func (s *EnrollmentService) RemoveAgent(id string) error
 
-// CleanExpiredCodes delegates to the store and can fail.
+// CleanExpiredCodes delegates to the store and can fail. No command and no
+// background task calls it.
 func (s *EnrollmentService) CleanExpiredCodes() (int, error)
 ```
 
@@ -243,7 +244,8 @@ func (s *AgentService) ApproveEnrollmentWithCertificate(requestID string) (*Enro
 `one_time_code_validity`, `max_recv_msg_size`, `max_send_msg_size`,
 `connection_timeout`, `max_concurrent_streams`. `DefaultConfig()` supplies
 every default; the enrollment methods are `EnrollOneTimeCode`,
-`EnrollAdminApproval`, `EnrollEnterpriseCA` and `EnrollNoiseDirect`.
+`EnrollAdminApproval`, `EnrollEnterpriseCA` and `EnrollNoiseDirect`. The last
+two are names only: no code implements them.
 
 The xkey configuration file reads `agent.listen_address`,
 `agent.tls_cert_file`, `agent.tls_key_file` and `agent.tls_ca_file`

@@ -149,7 +149,7 @@ section in `/etc/xkey/xkey.yaml`, which applies when the service user has no
 | `SupplementaryGroups=input` | the group the udev rule grants (`uhid_setup.go`) |
 | `XKEY_HOME` | the home override (`pkg/xhome/xhome.go`, `EnvHome`); the directory is created mode `0700` if missing |
 | `--config` | global flag (`root.go`) |
-| `fido2 --storage file` | persistent credentials; the default, `memory`, loses them on exit (`fido2.go`) |
+| `fido2 --storage file` | keeps the PIN and the credential records; the default, `memory`, loses them on exit. The signing keys of the `software` and `tpm2` backends are held in memory, so those credentials do not sign after a restart (`fido2.go`) |
 | `--notify none` | no desktop dialog, which a service has no session for (`fido2.go`) |
 
 For `--storage barrier`, `--backend tpm2` and the PIN flags, see
@@ -180,7 +180,7 @@ With `XKEY_HOME=/var/lib/xkms/xkey` (`pkg/xhome/xhome.go`):
 
 | Path | Content |
 |---|---|
-| `/var/lib/xkms/xkey/data/fido2` | credentials and authenticator profile (`--storage file`; `--storage-path` overrides) |
+| `/var/lib/xkms/xkey/data/fido2` | credential records and authenticator profile (`--storage file`; `--storage-path` overrides) |
 | `/var/lib/xkms/xkey/data` | other barrier-encrypted data |
 | `/var/lib/xkms/xkey/data/trust` | trust store |
 | `/var/lib/xkms/xkey/devices.yaml` | paired devices |

@@ -38,7 +38,7 @@ dismissed — the daemon still runs and still reports every collection
 | Interface | Object path shape | Backed by |
 |---|---|---|
 | `org.freedesktop.Secret.Service` | `/org/freedesktop/secrets` | `Daemon` itself |
-| `org.freedesktop.Secret.Collection` | `/org/freedesktop/secrets/collection/<folder>` | one per `pkg/staticpw` folder (`default` for `""`) |
+| `org.freedesktop.Secret.Collection` | `/org/freedesktop/secrets/collection/<folder>` | one per `pkg/staticpw` folder (`default` for `""`); `<folder>` is the URL-escaped name, which is a valid D-Bus path only when the folder name consists of ASCII letters, digits and `_`; with any other character, `/` included, the export fails |
 | `org.freedesktop.Secret.Item` | `<collection path>/<hex password ID>` | one `StaticPassword` |
 | `org.freedesktop.Secret.Session` | `/org/freedesktop/secrets/session/<n>` | `SessionInfo` |
 | `org.freedesktop.Secret.Prompt` | `/org/freedesktop/secrets/prompt/<n>` | `PromptInfo` |
@@ -47,7 +47,10 @@ Collection and item objects are exported lazily: `Start` always exports the
 default collection, and everything else (existing folders/items on an
 already-unsealed barrier, or newly created ones) via `exportCollection` /
 `exportItem`, which are idempotent (safe to call more than once for the same
-path — godbus replaces the handler rather than erroring).
+path — godbus replaces the handler rather than erroring). The export of
+existing folders and items stops at the first error, which is only logged;
+items come after all folders, so one folder that cannot be exported leaves
+every existing item without an object.
 
 **While sealed, nothing beyond the default collection can be exported**:
 `pkg/staticpw`'s `List`/`ListFolders` themselves fail against a sealed
@@ -191,9 +194,9 @@ it today.
   `./test/integration/` package that `make integration-test-cli` runs, but
   no Makefile target wraps it in `dbus-run-session`, so it fails there
   (`requireDBusSession`) unless the caller provides a session bus. The
-  devcontainer image installs neither `libsecret-tools` nor git's
-  libsecret credential helper (see `build/docker/devcontainer/Dockerfile`); the test
-  fails loudly with that explanation (`requireTool`) rather than skip.
+  devcontainer image installs `libsecret-tools` and builds git's libsecret
+  credential helper (see `build/docker/devcontainer/Dockerfile`); without
+  either tool the test fails (`requireTool`) rather than skip.
 
 Run the unit suite with `make test GO_TEST_PKGS=./pkg/secretservice/...`
 (the target composes `TEST_TAGS`); no special hardware or bus is required.

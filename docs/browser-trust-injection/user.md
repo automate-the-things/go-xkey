@@ -13,10 +13,11 @@ xkey browser launch https://internal.example.com
 ```
 
 `xkey` auto-detects the first available Chrome- or Firefox-family browser,
-syncs every certificate currently in your xkey trust store into that
-browser's certificate database, and opens the URL. The URL must be an
-`http` or `https` URL with a host, and the trust store must hold at least
-one certificate.
+syncs the certificates in your xkey trust store into that browser's certificate
+database, and opens the URL. A certificate that cannot be added is logged as a
+warning and the launch continues. Firefox with a shared profile gets no
+certificates. The URL must be an `http` or `https` URL with a host, and the
+trust store must hold at least one certificate.
 
 Auto-detection checks fixed paths in this order: on Linux
 `/usr/bin/firefox`, `/usr/bin/chromium`, `/usr/bin/chromium-browser`,

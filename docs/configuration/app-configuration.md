@@ -160,16 +160,17 @@ backends:
     - id: "software"
       category: "software"
       name: "Local software"
-      # tpm2: {device, simulator}, pkcs11: {library_path, slot_id}, seal_strategy
+      # tpm2: {device}, pkcs11: {library_path, slot_id}, seal_strategy
   remote: []                # id, name, address, protocol, tls_enabled, spki_pin, auto_connect
 ```
 
 Of a `local[]` entry with `category: tpm2`, `tpm2.device` names the TPM
-device and `tpm2.simulator: true` adds `use_simulator: true` to the `tpm2`
-backend configuration the desktop app and the `xkey password` commands start their
-local xkms key store with (`Config.KeyBackendConfigs`). No other setting or
-flag of xkey selects a TPM simulator; a software TPM (swtpm) is named by its
-device path in `tpm2.device`.
+device in the `tpm2` backend configuration the desktop app and the
+`xkey password` commands start their local xkms key store with
+(`Config.KeyBackendConfigs`). A software TPM (swtpm) is named by its device
+path in `tpm2.device`. An old simulator key (`backend.tpm2.simulator`,
+`backends.local[i].tpm2.simulator`, `tpm.simulator` or
+`XKEY_BACKEND_TPM2_SIMULATOR`) is ignored with a warning that names it.
 
 Of `remote[]`, the desktop app uses only `id`, `name`, `address` and
 `protocol`. `local[].seal_strategy` and `remote[].tls_enabled`, `spki_pin`

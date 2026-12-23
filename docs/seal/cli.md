@@ -122,8 +122,8 @@ mark on the server's policy instead, for the server's barrier.
 
 ## Other `xkey tpm` flags
 
-No feature page owns the `xkey tpm` group, so the flags no other page
-documents are listed here (generated help:
+[tpm.md](tpm.md) explains the group; the flags no other page documents are
+listed here (generated help:
 [skills/xkey-agent/reference/cli.md](../../skills/xkey-agent/reference/cli.md)).
 
 Persistent flags on the whole `tpm` group:
@@ -132,12 +132,12 @@ Persistent flags on the whole `tpm` group:
 |---|---|---|
 | `--hierarchy-auth string` | empty | Hierarchy authorization password. `tpm policy create` and `delete` use it as the TPM owner password for the policy's NV index; `tpm clear` falls back to it when `--lockout-auth` is unset; `ek restore`, `idevid`, `lak` and `provision`/`install` pass it to the TPM as well |
 | `--device string` | `/dev/tpmrm0` | TPM device path; a software TPM (swtpm) is named by its socket, for example `/run/swtpm/swtpm.sock` |
-| `--output`, `-o string` | `text` | Output format, `text` or `json`. `ek backup`, `ek export`, `iak export`/`csr` and `idevid export`/`csr`/`csr export` declare their own `--output` file or directory flag, which takes its place there |
+| `--output`, `-o string` | `text` | Output format, `text` or `json`. `ek backup`, `ek export`, `iak export`/`csr` and `idevid export`/`csr`/`csr export` and `quote` declare their own `--output` file or directory flag, which takes its place there |
 | `--verbose`, `-v` | `false` | Enable verbose output |
 
 | Command | Flag | Default | Meaning |
 |---|---|---|---|
-| `tpm clear` | `--hierarchy string` | `lockout` | Authorization hierarchy of a standard clear: `lockout`, `owner` or `platform` |
+| `tpm clear` | `--hierarchy string` | `lockout` | Accepted (`lockout`, `owner` or `platform`), but a standard clear does not use or check it: it authorizes with `--lockout-auth`, else `--hierarchy-auth` |
 | `tpm clear` | `--lockout-auth string` | empty | Lockout hierarchy password; empty falls back to `--hierarchy-auth`, and empty is valid on a TPM whose lockout hierarchy has none |
 | `tpm ek show`, `export`, `restore` | `--ec` | `false` | Use the EC EK certificate instead of the RSA one |
 | `tpm ek restore` | `--input string` | none (**required**) | PEM file holding the EK certificate to restore |

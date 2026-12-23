@@ -30,11 +30,11 @@ the presence handler an authenticator is constructed with.
 | `--backend` | `software` | key backend: `software`, `tpm2` or `phone` (`tpm2` binds credentials to the machine) |
 | `--tpm-device` | `/dev/tpmrm0` | TPM device for `--backend tpm2` |
 | `--pin-stdin` / `--pin-file` | `false` / `""` | Platform SRK user PIN for `--backend tpm2` (`resolveFIDO2PlatformSRKPIN`), then `XKEY_PIN`; `--pin-stdin` and `--set-pin-stdin` cannot both read stdin |
-| `--attestation` | `none` | attestation format: `none`, `packed` or `tpm` |
+| `--attestation` | `none` in `--help`; `packed` in effect when nothing sets it | attestation format: `none`, `packed` or `tpm` |
 | `--phone-device` | `""` | phone name or address for `--backend phone` (empty: the default paired phone) |
 | `--name` / `--serial` | `xKey (go-xkms)` / `""` | device name visible to the OS; serial (auto-generated when empty) |
 | `--password-store` | `""` | static password store path (empty: `~/.xkey/data/staticpw`, the store `xkey password` uses) |
-| `--unified-pin` | `true` | propagate the host PIN service's user PIN to the authenticator's CTAP2 PIN hash |
+| `--unified-pin` | `true` | no effect: the value is read into the daemon's configuration and nothing uses it |
 
 ### PIN input (`cmd/xkey/cmd/pin_input.go`)
 
@@ -60,9 +60,9 @@ with the ceremony as a browser would send it. It is unrelated to `auth register 
 which is the server's public-key pin and remains a value flag (it carries a
 fingerprint, never a credential). An authenticator with no PIN configured
 needs none. Both commands take `--server`, `--email` and `--tls-ca`;
-`auth register` adds `--setup-token` and `--display-name`; `auth login --piv`
-authenticates with a PIV slot certificate over mTLS instead (`--slot`,
-`--backend`).
+`auth register` adds `--setup-token` (no effect on the server) and
+`--display-name`; `auth login --piv` authenticates with a PIV slot certificate
+over mTLS instead (`--slot`, `--backend`).
 
 ### `xkey unlock` (`cmd/xkey/cmd/unlock.go`)
 
@@ -389,7 +389,9 @@ xkey fido2 \
     --socket "$XDG_RUNTIME_DIR/xkey/xkey.sock"
 ```
 
-- `--storage file` — credentials survive a restart (`memory` is the default).
+- `--storage file` — the PIN and the credential records survive a restart
+  (`memory` is the default); the signing keys of the `software` and `tpm2`
+  backends do not.
 - `--backend tpm2` — the credential is bound to the machine, which is the whole
   justification for automating its use.
 - `--require-touch=false` — no human to touch; the PIN on each ceremony is the
