@@ -12,10 +12,13 @@ data, sharing keys, re-attesting — see [phone-hsm/user.md](../phone-hsm/user.m
   app, not part of this build — see the app's own documentation for
   install steps).
 - This computer needs Bluetooth hardware and, on Linux, BlueZ (standard on
-  any recent distribution). A binary built without Bluetooth support
+  any recent distribution) with `bluetoothctl` on `PATH`. macOS and Windows
+  are unconfirmed. A binary built without Bluetooth support
   ([cli.md](cli.md#the-ble-build-tag-gate)) will tell you so
   clearly rather than fail silently.
 - Bring the two devices physically close; BLE range is short.
+- xkey must be built with the `ble` tag: `make build` includes it, or
+  `go build -tags ble ./cmd/xkey/` from the repository root.
 
 ## Pairing
 
@@ -44,6 +47,27 @@ a phone that can't prove attestation:
 ```bash
 echo -n "$SO_PIN" | xkey device pair --so-pin-stdin
 ```
+
+## Checking the verification code
+
+After the handshake the desktop prints a short verification code derived
+from it. The Android app does not yet display a matching code, so there is
+nothing to confirm against it today; treat the printed code as
+informational until it does. `xkey phone pair` is the same command through
+the `phone` alias ([phone-hsm/cli.md](../phone-hsm/cli.md)).
+
+## Using the phone as a FIDO2 key
+
+Start the virtual FIDO2 device with the phone backend:
+
+```bash
+xkey fido2 --backend phone
+xkey fido2 --backend phone --phone-device "John's Pixel"   # a specific paired phone, by name or address
+```
+
+Then use WebAuthn sites normally. When authentication is needed, the phone
+receives the signing request, you confirm on the phone, the signature is
+sent back to the desktop, and WebAuthn completes.
 
 ## Just looking for nearby devices
 

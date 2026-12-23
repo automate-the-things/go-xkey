@@ -27,7 +27,7 @@ Hardware or software backend (YubiKey, SoftHSM, TPM2, ...)
 
 ## The daemon on the other end is the GUI app, not `xkey fido2`
 
-This is the one fact the folder's [README](README.md) leaves
+This is the one fact easy to leave
 implicit and worth stating precisely, because it is easy to assume any
 running xkey process answers this socket:
 
@@ -113,3 +113,9 @@ the private key.
 - The private key itself never crosses the socket in either direction;
   only signatures (for `sign`) and the certificate (for
   `get_piv_certificate`) do.
+
+## See also
+
+- [PKCS#11 Module](https://github.com/automate-the-things/go-xkms/blob/main/docs/pkcs11-provider-module/user.md) -- PKCS#11 token integration
+- [TLS Configuration](../configuration/README.md) -- server TLS setup
+- [piv](../piv/architecture.md) -- PIV itself

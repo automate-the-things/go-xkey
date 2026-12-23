@@ -1,6 +1,6 @@
 # Agent Automation — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `agent-automation` · Module: `go-xkey` · Last verified: 2026-09-28
+> **Status: NORMATIVE** · Feature: `agent-automation` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## Exported surface
 
@@ -18,16 +18,28 @@ the presence handler an authenticator is constructed with.
 | `--timeout` | `30s` | how long a presence request waits |
 | `--notify` | `dialog` | `dialog`, `passive`, `log`, `none` |
 | `--notify-command` | `""` | custom notification command |
-| `--socket` | see resolution below | IPC socket path; the daemon listens where its clients resolve |
+| `--socket` | see resolution below | root persistent flag, not fido2's own; IPC socket path; the daemon listens where its clients resolve |
 | `--cdp` | `false` | Chrome DevTools virtual-authenticator bridge |
 | `--cdp-host` | `localhost` | DevTools host |
 | `--cdp-port` | `9222` | DevTools port |
 | `--default-password` | `""` | password typed on a bare touch |
+| `--storage` | `memory` | credential storage: `memory`, `file` (unencrypted) or `barrier` (encrypted) |
+| `--storage-path` | `""` | storage directory for `file` / `barrier` |
+| `--barrier-password-stdin` / `--barrier-password-file` | `false` / `""` | barrier password for `--storage barrier`, then `XKEY_BARRIER_PASSWORD`, then a terminal prompt |
+| `--backend` | `software` | key backend: `software`, `tpm2` or `phone` (`tpm2` binds credentials to the machine) |
+| `--tpm-device` | `/dev/tpmrm0` | TPM device for `--backend tpm2` |
+| `--pin-stdin` / `--pin-file` | `false` / `""` | Platform SRK user PIN for `--backend tpm2` (`resolveFIDO2PlatformSRKPIN`), then `XKEY_PIN`; `--pin-stdin` and `--set-pin-stdin` cannot both read stdin |
+| `--attestation` | `none` | attestation format: `none`, `packed` or `tpm` |
+| `--phone-device` | `""` | phone name or address for `--backend phone` (empty: the default paired phone) |
+| `--name` / `--serial` | `xKey (go-xkms)` / `""` | device name visible to the OS; serial (auto-generated when empty) |
+| `--password-store` | `""` | static password store path (empty: `~/.xkey/data/staticpw`, the store `xkey password` uses) |
+| `--unified-pin` | `true` | propagate the host PIN service's user PIN to the authenticator's CTAP2 PIN hash |
 
 ### PIN input (`cmd/xkey/cmd/pin_input.go`)
 
-`xkey auth register`, `xkey auth login` and `xkey unlock` share one resolver,
-in precedence order: `--pin-stdin`, then `XKEY_PIN`.
+`xkey auth register`, `xkey auth login`, `xkey unlock` and `xkey provision`
+share one resolver, in precedence order: `--pin-stdin`, then `XKEY_PIN`
+(`--so-pin-stdin`, then `XKEY_SO_PIN`, for the SO PIN).
 
 | Flag | Default | Notes |
 |---|---|---|
@@ -36,17 +48,24 @@ in precedence order: `--pin-stdin`, then `XKEY_PIN`.
 There is no `--pin` value flag (go-xkms#272): a value on the command line is
 visible to every other process on the host via `ps`. `addPINFlags`/`addSOPINFlags`
 declare only the `-stdin` bool flag; `resolve` falls through to `os.Getenv` when
-it is unset.
+it is unset. A source built with `withFile` also reads a file flag
+(`pinSource.fileFlag`) between the two: `srkUserPINSource` adds `--pin-file` to
+`xkey fido2` (Platform SRK auth for `--backend tpm2`) and `srkSOPINSource` adds
+`--so-pin-file` to `xkey tpm srk enroll`.
 
 For `auth register` / `auth login` this is the authenticator's CTAP2 PIN, sent
-with the ceremony as a browser would send it. It is unrelated to `--spki-pin`,
+with the ceremony as a browser would send it. It is unrelated to `auth register --spki-pin`,
 which is the server's public-key pin and remains a value flag (it carries a
 fingerprint, never a credential). An authenticator with no PIN configured
-needs none.
+needs none. Both commands take `--server`, `--email` and `--tls-ca`;
+`auth register` adds `--setup-token` and `--display-name`; `auth login --piv`
+authenticates with a PIV slot certificate over mTLS instead (`--slot`,
+`--backend`).
 
 ### `xkey unlock` (`cmd/xkey/cmd/unlock.go`)
 
-Takes the PIN flags above plus `--socket` (auto-detect). Errors:
+Takes the PIN flags above plus the root `--socket` flag (auto-detect; also
+set by `XKEY_IPC_SOCKET`). Errors:
 `ErrUnlockDaemonNotRunning`, `ErrUnlockMissingPIN`, `ErrUnlockFailed`,
 `ErrUnlockStillLocked`, `ErrUnlockIncomplete`. The last two are what a script
 gates on: the daemon granted the unlock but still reports itself locked, or
@@ -110,7 +129,7 @@ counter, so they reach the same persisted file directly through
 | Flag | Default | Notes |
 |---|---|---|
 | `--password` | `""` | name of the password to type |
-| `--socket` | auto-detect | IPC socket path |
+| `--socket` | auto-detect | root persistent flag; IPC socket path |
 
 Approves the daemon's pending presence request. With no request pending it is
 a no-op unless the daemon was started with `--default-password`, in which case
@@ -163,7 +182,7 @@ secrets. It is not a parallel implementation of any of those ceremonies.
 | `--force` | `false` | provision an already-initialized home |
 | `--pin-stdin` | `false` | user PIN, via `addPINFlags`/`resolvePINInput`, same as everywhere else in this feature |
 | `--so-pin-stdin` | `false` | SO PIN, via `addSOPINFlags`/`resolveSOPINInput`, same as `extension serve` |
-| `--barrier-password` / `--barrier-password-file` | `""` | barrier password, via `addBarrierPasswordFlags`/`resolveBarrierPassword`, same as `extension serve` and fido2's `--storage barrier` mode |
+| `--barrier-password-stdin` / `--barrier-password-file` | `false` / `""` | barrier password, then `XKEY_BARRIER_PASSWORD`, then a terminal prompt, via `addBarrierPasswordFlags`/`resolveBarrierPassword`, same as `extension serve` and fido2's `--storage barrier` mode |
 | `--chrome-profile-dir` | `""` | also calls `nativemsg.InstallProfileManifest` |
 | `--json` | `false` | machine-readable report |
 
@@ -332,7 +351,7 @@ state, the PIV slots set up, and the SSH key's public half and fingerprint.
 | unlock granted but the daemon is still locked | `ErrUnlockStillLocked`, non-zero; no success line is printed |
 | unlock released the app lock but not the barrier | `ErrUnlockIncomplete`, non-zero, naming what stayed locked |
 | unlock against a daemon with no app lock | success, plus an explicit note that the state could not be confirmed |
-| socket not found | `xkey fido2` is not running, or `--socket` disagrees |
+| `daemon is not running` | `xkey fido2` is not running, or `--socket` disagrees |
 | ceremony times out with `--require-touch` still on | a touch was required and nobody supplied it |
 | authenticator constructed without a handler | `ErrUserPresenceHandlerRequired` |
 | SDK cannot reach the socket | `ErrXKeyAuthFailed` |
@@ -437,52 +456,52 @@ in order:
 2. `<XKEY_HOME>/run/xkey.sock` when `XKEY_HOME` is set. If that path would exceed
    90 bytes (under the 104/108-byte `sun_path` limits), it uses a runtime-dir path
    keyed by a 12-hex SHA-256 of the absolute home.
-3. `<runtime dir>/xkey/xkey.sock`. `runtimeDirFor` (`socket.go:158`) picks
+3. `<runtime dir>/xkey/xkey.sock`. `runtimeDirFor` picks
    `$XDG_RUNTIME_DIR`; then, under `sudo` (root with `SUDO_UID`), the invoking
-   user's `/run/user/$SUDO_UID` (`socket.go:162-169`); on macOS `$TMPDIR`
+   user's `/run/user/$SUDO_UID`; on macOS `$TMPDIR`
    (launchd's per-user `0700` directory), then `~/Library/Caches`; elsewhere
    `~/.xkey/run`. sudo strips `XDG_RUNTIME_DIR`, but that user's clients in a
    desktop session still resolve `$XDG_RUNTIME_DIR/xkey/xkey.sock`, which is
    under `/run/user/$SUDO_UID`; the sudo branch makes `sudo xkey fido2` land on
    the same socket (#1138). It is taken only if it passes the socket-directory
-   checks for `SUDO_UID` alone (`validateSocketDirWith`, `socketdir.go:58`: not a
+   checks for `SUDO_UID` alone (`validateSocketDirWith`: not a
    symlink, a directory, owned by `SUDO_UID` — not root — mode `0700`);
    otherwise resolution falls through. On the home fallbacks the home under
-   `sudo` is the invoking user's (`effectiveHomeDir`, `socket.go:192`), so the
+   `sudo` is the invoking user's (`effectiveHomeDir`), so the
    server and that user's clients still agree when neither side has a runtime
    directory. `runtimeDirFor` is pure: the environment, home resolver, sudo uid
-   (`sudoUID`, `socket.go:133`) and `lstat` are injected by `runtimeDir`
-   (`socket.go:127`). With no home at all it returns
+   (`sudoUID`) and `lstat` are injected by `runtimeDir`.
+   With no home at all it returns
    `""`, which `NewServer` and `Dial` refuse with `ErrSocketPathUnresolved`. There
    is no `/tmp` fallback: a shared directory lets another local user create the
    directory first and receive the PIN (#1117).
 
 The socket directory is checked on both ends (`pkg/ipc/socketdir.go`):
 
-- `NewServer` (`server.go:495`) calls `ensureSocketDir` (`socketdir.go:100`),
+- `NewServer` calls `ensureSocketDir`,
   which creates each missing component with `Mkdir(0700)` and re-validates it
   immediately, so losing a creation race to another user is refused rather than
   trusted. An existing directory is validated, never chmoded or chowned. Only a
   component it created is handed to the `sudo` user.
-- `validateSocketDir` (`socketdir.go:51`) `Lstat`s the directory: not a symlink,
+- `validateSocketDir` `Lstat`s the directory: not a symlink,
   a directory, owned by a `trustedUIDs` member, `Perm() == 0700`. The checks
-  live in `validateSocketDirWith` (`socketdir.go:58`), which takes the `lstat`
+  live in `validateSocketDirWith`, which takes the `lstat`
   as a parameter so `runtimeDirFor` can reuse them without touching the disk.
-- A stale socket is unlinked only through `reclaimSocket` (`socketdir.go:147`):
+- A stale socket is unlinked only through `reclaimSocket`:
   directory valid, file is a socket, owned by a trusted uid. A regular file at the
-  socket path is never deleted. The GUI takes over a live socket
-  (`pkg/gui/app.go:3330-3337`) only on `ErrSocketInUse` and only through
+  socket path is never deleted. The GUI (`pkg/gui/app.go`) takes over a live socket
+  only on `ErrSocketInUse` and only through
   `ipc.ReclaimSocket`.
-- `ipc.Dial` (`client.go:273`) validates the directory, connects, then reads the
+- `ipc.Dial` validates the directory, connects, then reads the
   listener's uid with `peerUID` — `peercred_linux.go` (`SO_PEERCRED`),
   `peercred_xucred.go` (`LOCAL_PEERCRED`, macOS and FreeBSD), and
   `peercred_other.go`, which returns `ErrPeerCredentialsUnsupported` everywhere
-  else. The check itself is `verifyPeer` (`peercred.go:34`), which returns the
+  else. The check itself is `verifyPeer`, which returns the
   peer's uid alongside the verdict.
 - The server checks its clients the same way (#1137). Every accepted connection
-  goes through `admitPeer` (`server.go:726`, called at `server.go:665` before
+  goes through `admitPeer` (called on each accepted connection before
   anything is read) against `Server.trusted`, which `NewServer` fills from
-  `trustedUIDs` (`server.go:544`). An untrusted client is closed unanswered with
+  `trustedUIDs`. An untrusted client is closed unanswered with
   a `Warn` carrying `peer_uid`; one whose credentials cannot be read — including
   every connection on a platform without peer credentials — is closed with a
   `Warn` and no uid. The `0700` directory and `0600` socket remain a first gate,
@@ -491,9 +510,9 @@ The socket directory is checked on both ends (`pkg/ipc/socketdir.go`):
 Tests simulate "another user" without chown by passing a trusted-uid set that
 excludes the test's own uid (`socketdir_test.go` `foreignUIDs`, the
 `Client.trusted` and `Server.trusted` fields). The server-side tests run a real
-listener and a real client (`peercred_test.go:246-315`); the sudo resolution
+listener and a real client; the sudo resolution
 tests feed `runtimeDirFor` a fake `lstat` whose entries carry a
-`syscall.Stat_t` owner (`socket_test.go:246-304`). `t.TempDir()` is `0777 &^ umask`, so tests that bind a
+`syscall.Stat_t` owner. `t.TempDir()` is `0777 &^ umask`, so tests that bind a
 socket in it chmod it to `0700` first (`privateDir` / `privateTempDir`).
 
 `extension install chrome --profile-dir <dir>` writes the manifest into
