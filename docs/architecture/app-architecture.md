@@ -36,7 +36,7 @@ xKey is the desktop GUI and CLI application for go-xkms, built with Wails (Go ba
 +------------------------------------------------------+
 ```
 
-The GUI services layer is the boundary between the Wails frontend and the go-xkms library. Reusable logic belongs in `go-xkms/pkg/` or `go-xkms/sdk/go/`, never in `xkey/`. The xkey layer is strictly for GUI services, Wails bindings, and UI-specific glue.
+The GUI services layer is the boundary between the Wails frontend and the go-xkms library. Reusable logic belongs in `go-xkms/pkg/` or `go-xkms/sdk/go/`, never in go-xkey. The xkey layer is strictly for GUI services, Wails bindings, and UI-specific glue.
 
 Two small xkey packages serve both CLI and GUI:
 
