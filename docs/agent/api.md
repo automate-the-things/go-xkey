@@ -1,6 +1,7 @@
 # Network Agent — API
 
 > **Status: NORMATIVE** · Feature: `agent` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 No REST/gRPC/MCP transport surface of its own. This feature is reachable
 through two façades that both call the same service layer
