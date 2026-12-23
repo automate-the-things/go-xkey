@@ -14,13 +14,17 @@
 package services
 
 import (
+	"crypto/x509"
+	"encoding/json"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 )
 
 // These tests cover the phone bridge's TCG device enrollment wiring. The
@@ -41,6 +45,70 @@ func TestFIDO2Service_EnrollmentIsOffUntilConfigured(t *testing.T) {
 	assert.False(t, svc.tpmEnrollment, "enrollment must be opt-in")
 	assert.Nil(t, svc.tpmEnroller, "no TPM may be opened before enrollment is configured")
 	assert.True(t, svc.GetBridgeStatus().Running, "the bridge still serves everything else")
+
+	resp := attestViaPhoneBridge(t, svc)
+	require.NotNil(t, resp.Error)
+	assert.Equal(t, pairingproto.ErrorCodeAttestUnsupported, resp.Error.Code,
+		"without a TPM handle the bridge has no device attestation")
+}
+
+// attestViaPhoneBridge sends remote.attestDevice to the running bridge and
+// returns the answer as the phone receives it, after a JSON round trip.
+func attestViaPhoneBridge(t *testing.T, svc *FIDO2Service) *pairingproto.Response {
+	t.Helper()
+	require.NotNil(t, svc.bridge)
+	resp := svc.bridge.HandleRequest(t.Context(), &pairingproto.Request{
+		JSONRPC: pairingproto.JSONRPCVersion,
+		ID:      1,
+		Method:  pairingproto.MethodRemoteAttestDevice,
+		Params:  pairingproto.RemoteAttestDeviceParams{Nonce: make([]byte, 32)},
+	})
+	raw, err := json.Marshal(resp)
+	require.NoError(t, err)
+	if resp.Error != nil {
+		assert.NotContains(t, string(raw), `"result"`, "an error answer has no result")
+	} else {
+		assert.NotContains(t, string(raw), "bootStateVerified", "xkey cannot verify a boot state")
+	}
+	decoded, err := pairingproto.DecodeResponse(raw)
+	require.NoError(t, err)
+	return decoded
+}
+
+// quoteOnlyEnroller is a TPM that answers the attestation calls; any other
+// call panics on the nil embedded interface.
+type quoteOnlyEnroller struct {
+	pairing.TPMEnroller
+}
+
+func (quoteOnlyEnroller) Quote(_ []uint, nonce []byte) (xkms.Quote, error) {
+	return xkms.Quote{Quoted: []byte("quoted"), Signature: []byte("signature"), Nonce: nonce}, nil
+}
+func (quoteOnlyEnroller) EKCertificate() (*x509.Certificate, error)       { return nil, nil }
+func (quoteOnlyEnroller) FixedProperties() (*xkms.PropertiesFixed, error) { return nil, nil }
+func (quoteOnlyEnroller) Close() error                                    { return nil }
+
+func TestFIDO2Service_PhoneBridgeAttestsWithItsTPM(t *testing.T) {
+	orig := openPhoneBridgeTPM
+	openPhoneBridgeTPM = func(*pairing.TPMEnrollerConfig) (pairing.TPMEnrollerCloser, error) {
+		return quoteOnlyEnroller{}, nil
+	}
+	t.Cleanup(func() { openPhoneBridgeTPM = orig })
+
+	svc := NewFIDO2Service(nil)
+	svc.SetClientFunc(func() xkms.Client { return &mockCAClient{} })
+	svc.SetTPMEnrollment(true, "")
+	require.NoError(t, svc.StartPhoneBridge())
+	t.Cleanup(func() { _ = svc.StopPhoneBridge() })
+
+	resp := attestViaPhoneBridge(t, svc)
+	require.Nil(t, resp.Error)
+	result, err := pairingproto.DecodeResult[pairingproto.RemoteAttestDeviceResult](resp)
+	require.NoError(t, err)
+	assert.Equal(t, "tpm2", result.Format)
+	assert.Equal(t, make([]byte, 32), result.Nonce)
+	assert.Equal(t, []byte("quoted"), result.QuoteData)
+	assert.Equal(t, []byte("signature"), result.QuoteSignature)
 }
 
 // TestFIDO2Service_BridgeStartsWhenTheTPMIsUnreachable is the requirement that
@@ -48,20 +116,23 @@ func TestFIDO2Service_EnrollmentIsOffUntilConfigured(t *testing.T) {
 // cannot be opened must not stop the bridge from starting.
 func TestFIDO2Service_BridgeStartsWhenTheTPMIsUnreachable(t *testing.T) {
 	tests := []struct {
-		name   string
-		device func(t *testing.T) string
+		name     string
+		device   func(t *testing.T) string
+		wantCode int
 	}{
 		{
 			name: "host has no TPM",
 			device: func(t *testing.T) string {
 				return filepath.Join(t.TempDir(), "no-such-tpm")
 			},
+			wantCode: pairingproto.ErrorCodeAttestUnsupported,
 		},
 		{
 			name: "host has a TPM that will not open",
 			device: func(t *testing.T) string {
 				return t.TempDir()
 			},
+			wantCode: pairingproto.ErrorCodeAttestFailed,
 		},
 	}
 
@@ -76,6 +147,10 @@ func TestFIDO2Service_BridgeStartsWhenTheTPMIsUnreachable(t *testing.T) {
 
 			assert.Nil(t, svc.tpmEnroller, "an unusable TPM must leave the enroller nil")
 			assert.True(t, svc.GetBridgeStatus().Running)
+
+			resp := attestViaPhoneBridge(t, svc)
+			require.NotNil(t, resp.Error)
+			assert.Equal(t, tt.wantCode, resp.Error.Code)
 		})
 	}
 }

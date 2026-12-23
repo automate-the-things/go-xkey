@@ -111,38 +111,9 @@ func connectXKMSdBridge(backend *phone.PhoneKeyBackend, cmd *cobra.Command, devi
 		return nil, err
 	}
 
-	// Resolve the TPM the remote.* enrollment methods answer from. This is
-	// the same resolution device_listen uses; an open failure is not fatal to
-	// the bridge, it is carried through so the phone is told the difference
-	// between "no TPM here" and "a TPM I could not open".
-	enroller, enrollerCloser, enrollerErr := resolveListenEnroller(
-		cfg.TPMEnrollment, nil, cfg.TPMDevice, cfg.TPMPCRBank, logger)
-
-	// Build the Bridge configuration through the exact same collaborator
-	// wiring "xkey device listen" uses (buildListenBridgeConfig,
-	// device_listen_handler.go): the OATH store, PIV certificate storage, and
-	// sync service a phone reaches through this bridge are the same ones a
-	// paired laptop's "xkey device listen" serves, not a parallel
-	// implementation that only forwards ping/attestation/TPM enrollment
-	// (go-xkms#1041).
-	//
-	// syncApproval is nil: "xkey fido2" has no --allow-sync flag or
-	// equivalent operator opt-in, so remote.syncPasswords/syncOATH/syncAll
-	// are refused (ErrSyncApprovalRequired) through this bridge exactly as
-	// they are through "xkey device listen"/"relay" with no opt-in supplied
-	// (go-xkms#1306). This command's job is FIDO2 credential operations;
-	// exporting the password vault or OATH secrets to the phone from here
-	// would need the same explicit decision "device listen"/"relay" require,
-	// which nothing here collects.
-	bridgeCfg, collaborators := buildListenBridgeConfig(cmd, logger, cfg, device, enroller, enrollerErr, nil)
-
-	bridge, err := pairing.NewBridge(client, bridgeCfg)
+	bridge, collaborators, enrollerCloser, err := newPhoneBridge(client, cmd, device, cfg, logger)
 	if err != nil {
-		collaborators.Close()
-		if enrollerCloser != nil {
-			err = errors.Join(err, enrollerCloser.Close())
-		}
-		return nil, errors.Join(ErrXKMSdBridgeCreationFailed, err, client.Close())
+		return nil, err
 	}
 
 	// Enable bidirectional message routing on the phone backend.
@@ -176,4 +147,54 @@ func connectXKMSdBridge(backend *phone.PhoneKeyBackend, cmd *cobra.Command, devi
 		collaborators:   collaborators,
 		logger:          logger,
 	}, nil
+}
+
+// resolvePhoneBridgeEnroller resolves the TPM the "xkey fido2" bridge answers
+// remote.* enrollment and attestation from. Tests replace it.
+var resolvePhoneBridgeEnroller = resolveListenEnroller
+
+// newPhoneBridge builds the Bridge a phone reaches through "xkey fido2",
+// before any phone backend routes to it. On failure it closes what it opened
+// and the client, and the error matches ErrXKMSdBridgeCreationFailed.
+func newPhoneBridge(
+	client transport.Client,
+	cmd *cobra.Command,
+	device *PairedDevice,
+	cfg *XKMSdBridgeConfig,
+	logger *slog.Logger,
+) (*pairing.Bridge, *listenBridgeCollaborators, io.Closer, error) {
+	// Resolve the TPM the remote.* enrollment methods answer from. This is
+	// the same resolution device_listen uses; an open failure is not fatal to
+	// the bridge, it is carried through so the phone is told the difference
+	// between "no TPM here" and "a TPM I could not open".
+	enroller, enrollerCloser, enrollerErr := resolvePhoneBridgeEnroller(
+		cfg.TPMEnrollment, nil, cfg.TPMDevice, cfg.TPMPCRBank, logger)
+
+	// Build the Bridge configuration through the exact same collaborator
+	// wiring "xkey device listen" uses (buildListenBridgeConfig,
+	// device_listen_handler.go): the OATH store, PIV certificate storage, and
+	// sync service a phone reaches through this bridge are the same ones a
+	// paired laptop's "xkey device listen" serves, not a parallel
+	// implementation that only forwards ping/attestation/TPM enrollment
+	// (go-xkms#1041).
+	//
+	// syncApproval is nil: "xkey fido2" has no --allow-sync flag or
+	// equivalent operator opt-in, so remote.syncPasswords/syncOATH/syncAll
+	// are refused (ErrSyncApprovalRequired) through this bridge exactly as
+	// they are through "xkey device listen"/"relay" with no opt-in supplied
+	// (go-xkms#1306). This command's job is FIDO2 credential operations;
+	// exporting the password vault or OATH secrets to the phone from here
+	// would need the same explicit decision "device listen"/"relay" require,
+	// which nothing here collects.
+	bridgeCfg, collaborators := buildListenBridgeConfig(cmd, logger, cfg, device, enroller, enrollerErr, nil)
+
+	bridge, err := pairing.NewBridge(client, bridgeCfg)
+	if err != nil {
+		collaborators.Close()
+		if enrollerCloser != nil {
+			err = errors.Join(err, enrollerCloser.Close())
+		}
+		return nil, nil, nil, errors.Join(ErrXKMSdBridgeCreationFailed, err, client.Close())
+	}
+	return bridge, collaborators, enrollerCloser, nil
 }
