@@ -133,6 +133,8 @@ Before you start:
 1. Set `XKEY_FIDO2_STORAGE=file` (or `barrier`), and `XKEY_FIDO2_STORAGE_PATH`
    if the daemon uses one, or the `fido2.storage` config key: this command
    has no `--storage` flag, and it refuses the default `memory` storage.
+   With `barrier`, also export `XKEY_BARRIER_PASSWORD`: neither this command
+   nor `init-token` has a barrier password flag or prompts for one.
 2. Stop the daemon — it owns the device state while running, and
    `xkey fido2 status` tells you whether it is up.
 3. Set the authenticator's SO PIN once with `xkey fido2 init-token`; without

@@ -24,7 +24,12 @@ xkey fido2 --storage file --storage-path ~/.local/share/xkey --pin --require-tou
 | `--storage` | `memory` | `memory`, `file`, `barrier`; `barrier` needs `xkey barrier init` first and a barrier password |
 | `--storage-path` | `~/.xkey/data/fido2` | for `file`; resolved through the shared xkey data-directory chain (`XKEY_HOME`/`XKEY_DATA_DIR`), never the working directory |
 | `--barrier-password-stdin` | `false` | read the barrier password from standard input, for `barrier` |
-| `--barrier-password-file` | `""` | first line of a file; without either flag, `barrier` reads `XKEY_BARRIER_PASSWORD` |
+| `--barrier-password-file` | `""` | first line of a file; without `--barrier-password-stdin`, `barrier` reads `XKEY_BARRIER_PASSWORD`, which also wins over this flag when set |
+
+`xkey barrier init` honours `--data-dir`, `XKEY_DATA_DIR` and the `data_dir`
+config key, but `--storage barrier` does not: it opens the barrier in the data
+directory under `XKEY_HOME` (`~/.xkey/data` by default). Initialise the
+barrier there, or `xkey fido2` finds none.
 
 **The default is `memory`, and credentials do not survive a restart.** That is
 fine for a first look and wrong for daily use.
@@ -103,7 +108,7 @@ empty precisely so an unconfigured `xkey fido2` keeps behaving as this page's
 | `--pin-stdin` | `false` | read the user PIN, the Platform SRK auth for `--backend tpm2`, from standard input; else `--pin-file`, then `XKEY_PIN` |
 | `--pin-file` | `""` | read that PIN from a file's first line |
 | `--require-touch` | `true` | **require a touch even after a verified PIN** |
-| `--unified-pin` | `true` | propagate the host PIN service's user PIN to this authenticator's CTAP2 PIN hash — not a separate PKCS#11/file sync; see [the setup-wizard doc on the one governing PIN backend](../setup-wizard/engineering.md#shared-governing-pin-strategy) |
+| `--unified-pin` | `true` | accepted and stored, but not passed to the authenticator: it has no effect in this daemon, whose CTAP2 PIN is its own. For the GUI's shared PIN see [the setup-wizard doc on the one governing PIN backend](../setup-wizard/engineering.md#shared-governing-pin-strategy) |
 | `--timeout` | `30s` | how long to wait for presence |
 
 `--set-pin-stdin` is a first-PIN operation. It runs the authenticator's
@@ -207,15 +212,18 @@ None of the three has a `--storage` flag: they open the store that
 config keys, and run them as the same user as the daemon. Before
 `provision-attestation`, also run `init-token` once and have the xkmsd
 endpoint and credentials ready that the command submits its signing request
-to.
+to. With `barrier` storage, export `XKEY_BARRIER_PASSWORD` first: the three
+commands have no barrier password flag and do not prompt for it, and without
+it they cannot open the store.
 
 `init-token`, `change-so-pin` and `provision-attestation` write the persisted
 device state `fido2.storage` and `fido2.storage_path` name — the same state
 the daemon reads — so all three refuse while the daemon is
 running (it owns that state and would overwrite the change) and on `memory`
 storage (nothing would survive the process). `--socket` names the socket used
-for the liveness check; there are no other flags, because the storage comes from
-configuration, not from a flag the daemon would not see.
+for the liveness check; `init-token` and `change-so-pin` have no other flags,
+because the storage comes from configuration, not from a flag the daemon would
+not see. `provision-attestation` adds the CA request flags listed below.
 
 `init-token` establishes and never replaces: a device that already has an SO
 PIN is refused, before you are asked to choose one. After initialization the SO

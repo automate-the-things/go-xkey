@@ -135,9 +135,15 @@ non-exportable is refused over the socket as it is in-process.
 
 ## In-process: `xkms.PKCS11Transport`
 
-Anything already running inside the xkey binary (e.g. `xkey usb device
-start` with local app access off) constructs a `pkcs11.EmbeddedTransport` directly and calls its
-methods as plain Go — there is no serialization boundary. All 21
+Code running inside a process that has initialized the xkms service (the
+GUI, for example, which serves its socket through it) constructs a
+`pkcs11.EmbeddedTransport` with `pkcs11.NewEmbeddedTransport` and calls
+its methods as plain Go — there is no serialization boundary.
+`NewEmbeddedTransport` fails with `pkcs11.ErrServiceNotInitialized`
+(`xkey/pkcs11: xkms service not initialized`) in a process that has not.
+`xkey usb device start` with local app access off is such a process: it
+asks for the embedded transport, never initializes the service, and so
+fails instead of opening keys itself. All 21
 `xkms.PKCS11Transport` operations are available this way; see
 [engineering.md](engineering.md#exported-surface).
 

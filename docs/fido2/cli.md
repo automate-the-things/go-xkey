@@ -137,8 +137,10 @@ At rest:      NOT encrypted — credential records, including passkey
               private keys, are readable with your file permissions
 ```
 
-`Store`/`Store path`/`Store prefix` are omitted only if a daemon predating
-this report is running (`Store: unknown (daemon did not report it)`). Under
+`Store path` is printed only when the daemon has a storage path set and
+`Store prefix` only for `file` and `barrier` storage, so under
+`--storage memory` both are omitted. A daemon that does not report its store
+prints `Store: unknown (daemon did not report it)` instead of all three lines. Under
 `--storage barrier` the last line reads `At rest: encrypted by the barrier`;
 under `--storage memory` it reads `At rest: nothing stored — credentials are
 lost when the daemon exits`. Exits non-zero when no daemon is listening
@@ -160,7 +162,9 @@ Before you run it:
    `fido2.storage` and `fido2.storage_path`, so set `XKEY_FIDO2_STORAGE=file`
    (or `barrier`, and `XKEY_FIDO2_STORAGE_PATH` if the daemon uses one) or
    the config keys, and run it as the same user as the daemon. On the default
-   `memory` storage it refuses (`ErrAttestProvisionVolatileStorage`).
+   `memory` storage it refuses (`ErrAttestProvisionVolatileStorage`). With
+   `barrier` storage, export `XKEY_BARRIER_PASSWORD`: the command has no
+   barrier password flag and does not prompt for it.
 2. Stop the daemon.
 3. Set the SO PIN once with `xkey fido2 init-token`; on a device without one
    it refuses (`ErrAttestProvisionSOPINNotSet`).
@@ -195,9 +199,12 @@ actually presents the identity once installed (the daemon reads
 `/etc/xkey/xkey.yaml`, never from `--config` or the home's `config.yaml`) — the command names this when the current setting
 would leave it unused.
 
-An unreachable CA (`ErrAttestProvisionCAUnreachable`) or a refused request
-(`ErrAttestProvisionCARefused`) leaves the device exactly as it was: nothing
-is provisioned before the chain is verified and installed.
+An unreachable CA (`ErrAttestProvisionCAUnreachable`) leaves the device
+exactly as it was: the CA is reached before the device generates a key. A
+request the CA refuses (`ErrAttestProvisionCARefused`) does not: the device
+has already generated its new attestation key, which stays without a
+certificate, and with `--rotate` the certificate installed before is lost, so
+the device has no attestation certificate until a later run succeeds.
 
 The other failures it names: an identity already present without `--rotate`
 (`ErrAttestProvisionAlreadyProvisioned`), a device with no SO PIN
