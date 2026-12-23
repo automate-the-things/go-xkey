@@ -51,7 +51,7 @@ build").
 | `pairingproto.FragmentHeaderSize` / `MinMTU` | const | `7`, `23` |
 | `bootstrap.NoiseXXProtocolName` | const | `"Noise_XX_25519_ChaChaPoly_SHA256"` |
 | `bootstrap.NoiseSession` | type | the Noise XX session; static keys are `bootstrap.NoiseStaticKey` |
-| `pairing.NoiseKeyBarrier` | interface | how the local Noise static private key is sealed/unsealed (#42; full detail in [phone-hsm/engineering.md](../phone-hsm/engineering.md)) |
+| `pairing.NoiseKeyBarrier` | interface | how the local Noise static private key is sealed/unsealed (full detail in [phone-hsm/engineering.md](../phone-hsm/engineering.md)) |
 
 ## Errors
 
@@ -123,8 +123,8 @@ make test                            # every package, pkg/pairing included
 In a go-xkms checkout:
 
 ```bash
-go test ./pkg/pairingproto/ ./pkg/trust/bootstrap/
-go test ./pkg/trust/bootstrap/ -run TestNoiseSession_FullHandshake
+go test ./pkg/pairingproto/ ./pkg/trust/bootstrap/   # in a go-xkms checkout
+go test ./pkg/trust/bootstrap/ -run TestNoiseSession_FullHandshake   # in a go-xkms checkout
 ```
 
 | Area | Test files |

@@ -47,7 +47,7 @@ xkey device pair [flags]
 | `--timeout` | duration | `30s` | Scan timeout; when unset, the `device.scan_timeout` config key applies |
 | `--force` | bool | `false` | Force re-pairing even if already paired |
 | `--so-pin-stdin` | bool | `false` | Read the SO PIN from standard input (enterprise policy verification); `XKEY_SO_PIN` is the env alternative |
-| `--barrier-password-stdin` | bool | `false` | Read the barrier password, for sealing the new Noise static key (#42), from standard input; `XKEY_BARRIER_PASSWORD` is the env alternative |
+| `--barrier-password-stdin` | bool | `false` | Read the barrier password, for sealing the new Noise static key, from standard input; `XKEY_BARRIER_PASSWORD` is the env alternative |
 | `--barrier-password-file` | string | | Read the barrier password from the first line of this file |
 
 ```bash

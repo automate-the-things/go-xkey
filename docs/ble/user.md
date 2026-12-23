@@ -18,6 +18,10 @@ data, sharing keys, re-attesting — see [phone-hsm/user.md](../phone-hsm/user.m
   ([cli.md](cli.md#the-ble-build-tag-gate)) will tell you so
   clearly rather than fail silently.
 - Bring the two devices physically close; BLE range is short.
+- Pairing is refused until the phone app is allow-listed: create
+  `~/.xkey/devices.yaml` (or `$XKEY_HOME/devices.yaml`) with an
+  `attestation_policy.allowed_applications` entry first, as
+  [phone-hsm/user.md](../phone-hsm/user.md#pairing) shows.
 - xkey must be built with the `ble` tag: `make build` includes it, or
   `go build -tags ble ./cmd/xkey/` from the repository root.
 
