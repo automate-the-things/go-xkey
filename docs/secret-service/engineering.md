@@ -86,7 +86,7 @@ successful `Unseal` whose audit write then fails is unwound: the barrier is
 the package that goes beyond the "leave prior side effects in place on audit
 failure" convention used elsewhere (e.g. `Lock`, where sealing is already
 the fail-safe direction) — an unlock that could not be proven to have
-happened is exactly the class of bug this issue exists to close. See
+happened must not be reported as one. See
 `resolveUnlockPrompt`'s doc comment in `prompt.go`.
 
 Every audit write failure for a `SeveritySecurity` operation (create,
