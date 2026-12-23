@@ -1,6 +1,6 @@
 # OATH TOTP/HOTP — CLI
 
-> **Status: NORMATIVE** · Feature: `oath` · Module: `go-xkey` · Last verified: 2026-09-25
+> **Status: NORMATIVE** · Feature: `oath` · Module: `go-xkey` · Last verified: 2026-12-23
 
 Every flag below is read from `cmd/xkey/cmd/oath.go`'s `init()` and matches
 `xkey oath <verb> --help` built from this checkout.
@@ -64,6 +64,11 @@ xkey oath list --uri
 | `--all` | `false` | Generate codes for every credential |
 | `--barrier-password-stdin`, `--barrier-password-file` | | Same as `add` |
 
+With neither a name nor `--all` the verb fails (`ErrOATHMissingCredential`).
+A name that is not found is reported on standard error and skipped; the verb
+still exits 0. A TOTP code is printed with its remaining seconds; generating
+an HOTP code advances and saves its counter.
+
 ```bash
 xkey oath generate "GitHub"
 xkey oath generate --all
@@ -78,6 +83,10 @@ xkey oath generate "GitHub" "AWS"
 | `--force` | `false` | Skip the confirmation prompt |
 | `--barrier-password-stdin`, `--barrier-password-file` | | Same as `add` |
 
+With no name the verb fails (`ErrOATHMissingRemoveArg`). Without `--force`
+each removal asks `[y/N]`. A name that is not found is reported on standard
+error and skipped; the verb still exits 0.
+
 ```bash
 xkey oath remove "GitHub"
 xkey oath remove --force "GitHub"
@@ -87,6 +96,7 @@ xkey oath remove "GitHub" "AWS" "Slack"
 ## `xkey oath scan`
 
 Captures the desktop display(s) and decodes a QR code into a credential.
+The credential goes to the default backend; `scan` has no `--backend` flag.
 
 | Flag | Default | Description |
 |---|---|---|
@@ -95,7 +105,7 @@ Captures the desktop display(s) and decodes a QR code into a credential.
 | `--display` | `-1` | Display index to scan (`-1` = all) |
 | `--list-displays` | `false` | List available displays and exit |
 | `-y, --yes` | `false` | Skip the confirmation prompt |
-| `--index` | `-1` | Select a QR code by index when multiple are found |
+| `--index` | `-1` | Select a QR code by index when multiple are found (without it, several codes list and fail with `ErrOATHMultipleQRFound`) |
 | `--barrier-password-stdin`, `--barrier-password-file` | | Same as `add` |
 
 ```bash
