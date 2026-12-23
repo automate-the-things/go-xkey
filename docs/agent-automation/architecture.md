@@ -25,9 +25,8 @@ Two gestures matter, and they are treated differently:
   who they were. It is *performed or absent*, never configured on. The
   authenticator sets the UV flag when a PIN was verified in the ceremony or
   the key backend verified a human itself (a paired phone's biometric). There
-  is no flag that turns it on; the one that used to exist reported built-in
-  verification so a browser would skip its PIN dialog, and was removed because
-  the claim was false.
+  is no flag that turns it on: a flag reporting built-in verification so a
+  browser would skip its PIN dialog would make a false claim.
 
 Automation is configured where the authenticator runs, not where credentials
 are verified:
@@ -67,14 +66,14 @@ Rejected alternatives:
   xkey instances using FIDO2/PIV/mTLS rather than raw key files.
 - **A server-side "trusted client" exemption.** Rejected: it moves the decision
   to the wrong place and creates a second trust path.
-- **A daemon flag that asserts user verification.** Existed, and was removed.
-  It reported built-in verification whenever the daemon had its key material,
+- **A daemon flag that asserts user verification.** Rejected.
+  It would report built-in verification whenever the daemon had its key material,
   which is exactly what user verification is defined not to mean; downstream,
   administrator enrolment and `credProtect` level 3 gate on that flag being
-  true. Verification is now performed (a PIN, a biometric) or absent.
-- **Auto-granting presence when no handler is configured.** Existed, and was
-  removed. A caller that did not know the field existed got an authenticator
-  that approved every ceremony silently. `NewAuthenticator` now refuses a
+  true. Verification is performed (a PIN, a biometric) or absent.
+- **Auto-granting presence when no handler is configured.** Rejected: a
+  caller that did not know the field existed would get an authenticator
+  that approved every ceremony silently. `NewAuthenticator` refuses a
   missing handler; a device with no human names `NewAutoGrantHandler()` at its
   own construction site, so the decision is visible where it was made.
 - **Making `--require-touch=false` the default.** Rejected. The default has to
@@ -143,9 +142,8 @@ auto-grant at construction and drives ceremonies in-process.
   refuses a listener whose kernel-reported uid is not the user's, root's, or
   the `sudo` user's (`pkg/ipc/socketdir.go` `validateSocketDir`, `pkg/ipc/peercred.go`
   `verifyPeer`; #1117). There is no shared `/tmp` fallback path.
-- **There is no PIN value flag to put a PIN in the process list.** It existed
-  through v0.9.x and was removed (go-xkms#272): `--pin-stdin` and `XKEY_PIN` are the forms now,
-  plus `--pin-file` (a path) where a service manager starts the daemon.
+- **There is no PIN value flag to put a PIN in the process list** (go-xkms#272):
+  `--pin-stdin` and `XKEY_PIN` are the forms, plus `--pin-file` (a path) where a service manager starts the daemon.
 - **`xkey unlock` counts a wrong PIN against its own budget, independent of
   the socket's access control.** Filesystem permissions decide who can call
   `unlock` at all; the budget (`AppLockPINMaxAttempts`, 8) decides how many
