@@ -304,16 +304,26 @@ xkey fido2 profile show
 
 ## A working starting point
 
+Run `xkey barrier init` once first, then:
+
 ```
 xkey fido2 \
-    --storage file --storage-path "${XDG_DATA_HOME:-$HOME/.local/share}/xkey" \
-    --backend tpm2 --attestation tpm \
+    --storage barrier --barrier-password-file ~/.config/xkey/barrier-password \
+    --backend software --attestation packed \
     --pin --require-touch \
     --notify dialog
 ```
 
-Persistent storage, keys in the TPM, honest attestation, a PIN, a touch, and a
-prompt the human actually sees.
+Encrypted storage that keeps both the credential records and the `software`
+backend's signing keys across restarts, attestation, a PIN, a touch, and a
+prompt the human actually sees. Add `--set-pin-stdin` (with the PIN piped in)
+on the first start only; once the store holds a PIN the daemon refuses it.
+
+`--backend tpm2 --attestation tpm` keeps the keys in the TPM, but it needs
+`xkey tpm install` first, takes a Platform SRK PIN you enrolled with
+`xkey tpm srk enroll` from `--pin-stdin`, `--pin-file` or `XKEY_PIN` (use
+`--pin-file` or `XKEY_PIN` when standard input carries `--set-pin-stdin`),
+and does not keep its keys across a restart with any storage.
 
 For an agent or CI, the same but with `--require-touch=false` and
 `--notify none`, and the PIN sent with each ceremony — because there is nobody

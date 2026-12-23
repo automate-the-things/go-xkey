@@ -237,7 +237,7 @@ Defaults are the `defaultFIDO2*` constants in `cmd/xkey/cmd/fido2.go`.
 | `--timeout` | `30s` | operation timeout |
 | `--backend` | `software` | `software`, `tpm2`, or `phone` |
 | `--tpm-device` | `/dev/tpmrm0` | TPM device path |
-| `--attestation` | `none` | `none`, `packed`, or `tpm` |
+| `--attestation` | `none` in `--help`; `packed` in effect when nothing sets it (the `fido2.attestation` config default, `pkg/config/config.go`, which `buildFIDO2Config` installs as the viper default) | `none`, `packed`, or `tpm` |
 | `--phone-device` | `""` | specific paired phone; default is the default phone |
 | `--password-store` | `~/.xkey/data/staticpw` | static password store path — the same store `xkey password` uses (`passwordStoreFeature`, `password.go`); resolved through the shared xkey data-directory chain, never the working directory |
 | `--socket` | derived from `XKEY_HOME`, else `$XDG_RUNTIME_DIR/xkey/xkey.sock` | IPC socket; the root command's persistent flag (`root.go`), not a `fido2` flag |
@@ -250,8 +250,21 @@ Defaults are the `defaultFIDO2*` constants in `cmd/xkey/cmd/fido2.go`.
 | `--cdp-port` | `9222` | DevTools debugging port |
 
 **`--storage memory` is the default**, which means credentials do not survive a
-restart unless you choose `file` or `barrier`. That is a safe default for a
-first run and the wrong one for daily use.
+restart. That is a safe default for a first run and the wrong one for daily
+use. Choosing `file` is not enough on its own: the credential record is
+persisted, but signing goes only through the key backend's `LoadKey`, and the
+key backend's own key store decides what survives:
+
+| `--backend` | `--storage` | Key store (`fido2.go`) | After a restart |
+|---|---|---|---|
+| `software` | `memory` | `xkms.NewMemoryBackend()` | records and keys gone |
+| `software` | `file` | `xkms.NewMemoryBackend()` (`createFIDO2SoftwareKeyBackend`) | records kept, keys gone: a request with an allow list drops the record, a discoverable request fails at `LoadKey` |
+| `software` | `barrier` | the barrier store under `keys/` (`createFIDO2XKMSSoftwareKeyBackend`) | records and keys kept |
+| `tpm2` | any | key blobs in `xkms.NewMemoryBackend()` (`createFIDO2TPM2KeyBackend`) | keys gone |
+| `phone` | `file`, `barrier` | the paired phone | records and keys kept |
+
+No code re-imports a stored key into the backend; the adapter's
+`ImportPrivateKey` returns not supported.
 
 ## Invariants
 
