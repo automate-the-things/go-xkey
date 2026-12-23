@@ -13,7 +13,7 @@ turn. It links to the reference documents and does not repeat them:
 [`user.md`](user.md) (pairing, allow-list, troubleshooting),
 [`engineering.md`](engineering.md) (the attested-application check),
 [`../configuration/enterprise-mode.md`](../configuration/enterprise-mode.md)
-(the sealed policy) and [`../fido2/README.md`](../fido2/README.md) (the
+(the sealed policy) and [`../fido2/user.md`](../fido2/user.md) (the
 `xkey fido2` daemon).
 
 The examples use `https://xkms.example.com:8443` for xkmsd, `Pixel-8` for the
