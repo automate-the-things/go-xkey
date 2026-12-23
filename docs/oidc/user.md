@@ -301,10 +301,15 @@ For exchanging OIDC tokens from third-party IdPs (Okta, Google, etc.) for AWS cr
 }
 ```
 
-3. **Use with xkey:** `--exec` runs a script you write yourself; xkey and this
-   repository ship none. Here `./scripts/aws-oidc-login.sh` stands for your own
-   script that reads the token payload on stdin and calls
-   `AssumeRoleWithWebIdentity`.
+3. **Use with xkey:** `--exec` runs `scripts/aws-oidc-login.sh`, which is in
+   this repository but is not a release asset: run it from a checkout. It reads
+   `OIDC_ID_TOKEN` and `OIDC_EMAIL`, which xkey sets in its environment, and
+   `AWS_ROLE_ARN` (required), `AWS_REGION` (default `us-east-1`),
+   `AWS_PROFILE_NAME` (default `oidc`), `SESSION_DURATION` (default `3600`) and
+   `AWS_SHARED_CREDENTIALS_FILE`, which you set. It calls
+   `aws sts assume-role-with-web-identity` (it needs the `aws` CLI and `jq`)
+   and writes the credentials to the `[oidc]` profile of
+   `~/.aws/credentials`.
 
 ```bash
 export AWS_ROLE_ARN="arn:aws:iam::123456789012:role/OIDCRole"

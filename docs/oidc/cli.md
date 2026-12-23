@@ -551,8 +551,14 @@ OIDC Providers (3):
   Auto-Refresh: 2700 seconds
 ```
 
-`./scripts/aws-oidc-login.sh` here is the user's own script; xkey does not ship
-it.
+`./scripts/aws-oidc-login.sh` is in this repository (with its test,
+`scripts/test-aws-oidc-login.sh`); it is not a release asset, so run it from a
+checkout. It reads `OIDC_ID_TOKEN` and `OIDC_EMAIL` (the session name), which
+xkey sets, and `AWS_ROLE_ARN` (required), `AWS_REGION` (default `us-east-1`),
+`AWS_PROFILE_NAME` (default `oidc`), `SESSION_DURATION` (default `3600`) and
+`AWS_SHARED_CREDENTIALS_FILE` (default `~/.aws/credentials`), which you set. It
+calls `aws sts assume-role-with-web-identity` (it needs the `aws` CLI and `jq`)
+and writes the credentials to that profile of the credentials file.
 
 ---
 
@@ -816,8 +822,9 @@ xkey oidc login --provider google \
 xkey oidc login --provider google \
   --exec 'cat | jq .'
 
-# AWS STS exchange (for OIDC providers, not AWS native), through a script of
-# your own: xkey does not ship aws-oidc-login.sh
+# AWS STS exchange (for OIDC providers, not AWS native), through
+# scripts/aws-oidc-login.sh from a checkout of this repository (not a release
+# asset); it needs AWS_ROLE_ARN set
 xkey oidc login --provider okta \
   --exec './scripts/aws-oidc-login.sh'
 ```
