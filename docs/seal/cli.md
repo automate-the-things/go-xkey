@@ -403,9 +403,10 @@ PIN that `xkey barrier init` sealed to the TPM, logs in to the token named in
 the config file, and unseals, again with no password. `fido2` opens neither a
 cloud KMS nor a `pkcs11` barrier: it does not set up those strategies, so its
 unseal fails with "strategy unavailable". For `software` both need the
-barrier password, and `fido2` does not try the policy. `shamir` is refused with a typed error naming the
-interactive alternative, because no headless process can collect an operator
-quorum.
+barrier password; neither tries the policy. Both refuse `shamir`, because no
+headless process can collect an operator quorum: `extension serve` with a typed
+error naming the interactive alternative (`xkey barrier unseal`), `fido2` with
+"strategy unavailable: shamir".
 
 | Flag | Commands | Meaning |
 |---|---|---|
@@ -426,12 +427,15 @@ Shared by `barrier` and `extension serve` (`resolveTPMDevice`); `xkey tpm policy
 
 ## Data directory resolution
 
-Shared by every command that persists barrier, policy, or PIN state
-(`resolveDataDir`):
+Used by `barrier`, `pin`, `tpm` (including `tpm policy`), `oath`, `backup` and
+the other commands that keep state in the data directory (`resolveDataDir`):
 
 1. The command's own `--data-dir` flag
 2. `XKEY_DATA_DIR` environment variable
-3. `XKEY_HOME`-relative (or default `~/.xkey/`) `data/` subdirectory
+3. `data_dir` in the config file
+4. `XKEY_HOME`-relative (or default `~/.xkey/`) `data/` subdirectory
+
+`extension serve` and `fido2` (for the barrier) use only step 4.
 
 ## `barrier status` fields
 
@@ -439,7 +443,7 @@ Shared by every command that persists barrier, policy, or PIN state
 |---|---|
 | `initialized` | Whether the data directory's storage engine holds a sealed root key |
 | `sealed` | Whether the barrier is currently sealed |
-| `strategy` | Which sealing strategy protects the root key (`software`, `tpm2`, `pkcs11`, `aws_kms`, `gcp_kms`, `azure_kv`, `vault`) |
+| `strategy` | Which sealing strategy protects the root key, as its raw ID (`software`, `tpm2`, `pkcs11`, `awskms`, `gcpkms`, `azurekv`, `vault`): the cloud KMS IDs differ from the `--strategy` names `aws_kms`, `gcp_kms`, `azure_kv` |
 | `hardware_backed` | Whether the strategy uses dedicated cryptographic hardware |
 | `data_dir` | Path to the data directory (the go-qrdb file engine's root) |
 | `root_key_entry` | Engine entry holding the sealed root key blob (`barrier/root_key`); not a file below `data_dir` |
