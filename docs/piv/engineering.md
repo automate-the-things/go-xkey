@@ -164,10 +164,13 @@ and `pivStorageOverride` (`piv.go:531-588`) implement the precedence, mirroring
 
 The PKCS#11 PIN and Security Officer PIN deliberately have no config-file or
 generic-environment surface: they resolve exclusively through
-`resolvePIVPKCS11Secret` (`piv.go:557-574`), which is `pivPKCS11PINSource`/
-`pivPKCS11SOPINSource` (`piv.go:58-69`) resolved by `pinSource.resolve`
-(`pin_input.go`) when `cmd` declares `--pkcs11-pin-stdin`, or the bare
-environment variable otherwise. There is no `--pkcs11-pin` value flag, for
+`resolvePIVPKCS11Secret` (`piv.go:557-573`), given `pivPKCS11PINSource` or
+`pivPKCS11SOPINSource` (`piv.go:58-71`). It does not call
+`pinSource.resolve` (`pin_input.go`); it reads the source's stdin flag and
+environment variable itself, the same way: standard input, its trailing
+newline removed, when
+the command's `--pkcs11-pin-stdin` (or `--pkcs11-so-pin-stdin`) is set, the
+bare environment variable otherwise. There is no `--pkcs11-pin` value flag, for
 the same reason `pin_input.go` gives for having no `--pin` value flag:
 a value on the command line is visible to every other process
 on the host via `ps`. `PIVCmd` and its descendants (`list`, `show`, `store`,

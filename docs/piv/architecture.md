@@ -22,14 +22,15 @@ NV offsets, file layout, or PKCS#11 object attributes.
 `cmd/xkey/cmd/piv.go` defines a `PIVConfig` (backend, storage type, storage
 path, TPM device, PKCS#11 library/token/PIN/SO-PIN) that
 `createPIVStorage` turns into an `xkms.PIVCertificateStorage`
-(`go-xkms/sdk/go/pivcert.go`, re-exporting `go-xkms/pkg/pivcert`), which it then registers
-with the SDK's process-wide PIV manager (`xkms.InitializePIV`,
-`xkms.RegisterPIVStore`). Every `piv` subcommand — `store`, `show`, `list`,
-`export`, `delete`, `status`, `csr`, `generate`, `import` — operates through
-that manager and SDK types (`xkms.PIVSlot`, `xkms.PIVSlotName`,
-`xkms.PIVPrimarySlots`, `xkms.PIVCertFormat`, `xkms.ValidatePIVSlot`). xkey
-owns none of the slot or storage logic itself; it owns flag parsing and
-output formatting. The SDK also builds the CSRs and self-signed
+(`go-xkms/sdk/go/pivcert.go`, re-exporting `go-xkms/pkg/pivcert`). `store`,
+`show`, `list`, `export`, `delete`, `status` and `import` call that storage
+directly. Only `csr` and `generate` go through the SDK's process-wide PIV
+manager: they register the storage with it (`xkms.InitializePIV`,
+`xkms.RegisterPIVStore`; `ensurePIVInitialized` in `piv_generate.go`, also
+called from `piv_csr.go`). Every subcommand uses the SDK types
+(`xkms.PIVSlot`, `xkms.PIVSlotName`, `xkms.PIVPrimarySlots`,
+`xkms.PIVCertFormat`, `xkms.ValidatePIVSlot`). xkey owns none of the slot or
+storage logic itself; it owns flag parsing and output formatting. The SDK also builds the CSRs and self-signed
 certificates: `piv csr` calls `xkms.GeneratePIVCSR` (`piv_csr.go`) and
 `piv generate` calls `xkms.GeneratePIVKey` (`piv_generate.go`).
 
@@ -37,8 +38,9 @@ certificates: `piv csr` calls `xkms.GeneratePIVCSR` (`piv_csr.go`) and
 local set of constants** (`PIVSlotAuthentication = "9a"`, etc.,
 `CertFormatPEM`/`CertFormatDER`) used only for the CLI's own validation and
 output; the SDK's `xkms.PIVSlot`/`xkms.PIVCertFormat` are the types the
-storage layer actually operates on. `validatePIVSlot` converts between the
-two. Do not confuse the two `PIVSlot` types when reading the code.
+storage layer actually operates on. `validatePIVSlot` converts a plain
+string (lower-cased) to an `xkms.PIVSlot` and checks it with
+`xkms.ValidatePIVSlot`; it does not use the local `PIVSlot` type. Do not confuse the two `PIVSlot` types when reading the code.
 
 ## Build-tag-gated backends
 
