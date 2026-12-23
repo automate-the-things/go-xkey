@@ -912,6 +912,31 @@ static public key, so an unrelated initiator's handshake fails
 (`ErrStaticKeyMismatch`) before the connection reaches the live-attestation
 step at all.
 
+## This host's device attestation (`remote.attestDevice`)
+
+This section is about the attestation *this host* gives the phone, not the
+phone's own attestation above (that one does carry `BootStateVerified`).
+
+When the phone sends `remote.attestDevice`, `pairing.LaptopAttestor`
+(`pkg/pairing/attestation.go`) answers with a TPM2 quote or with an error;
+there is no other kind of device attestation. The quote result has `Format`
+`tpm2` and `SecurityLevel` `hardware`, and carries the quoted PCRs, the quote
+signature, the IAK and EK certificates the TPM has, and a boot hash over the
+PCRs. `bootStateVerified` is not set: xkey has no reference PCR values to
+compare the quote with, so it does not claim a verified boot state.
+
+| Attestor result | When | JSON-RPC answer |
+|---|---|---|
+| TPM2 quote | The TPM opened and the mode is not `software` | Result |
+| `ErrAttestationNoEvidence` / `pairingproto.ErrTPMNotConfigured` | Mode `software`, or no TPM device node on the host | -32010 |
+| `ErrTPM2Required` | Mode `tpm2` and no usable TPM | -32010 |
+| `pairingproto.ErrTPMUnavailable` | A TPM device node is present but the TPM would not open | -32009 |
+| `ErrAttestationGenerationFailed` | The TPM2 quote failed | -32009 |
+
+The mapping is `attestDeviceErrorToRPC`
+(`cmd/xkey/cmd/device_listen_handler.go`); its messages are fixed text, and
+the cause is logged on this host.
+
 ## On-demand user verification
 
 `local.verifyUser` is the desktop asking the phone to verify its user **now**
