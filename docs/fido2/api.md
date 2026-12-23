@@ -1,6 +1,7 @@
 # FIDO2 Daemon and GUI Device Host — API
 
 > **Status: NORMATIVE** · Feature: `fido2` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 No REST/gRPC/QUIC/MCP/embedded surface. `xkey` is a local agent, not a
 server; the six-transport rule governs go-xkms's own control surfaces, and

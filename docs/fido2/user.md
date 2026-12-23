@@ -1,6 +1,7 @@
 # FIDO2 Daemon and GUI Device Host — User Guide
 
 > **Status: NORMATIVE** · Feature: `fido2` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 This page covers running `xkey fido2` day to day: approving touches from a
 script, unlocking a locked instance, checking what it is doing, and turning

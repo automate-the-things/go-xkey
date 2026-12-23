@@ -1,6 +1,7 @@
 # BLE Transport — API
 
 > **Status: NORMATIVE** · Feature: `ble` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 No REST or gRPC surface: BLE is a local radio link between this host and a
 paired phone, reachable through the CLI ([cli.md](cli.md)) and the desktop GUI's

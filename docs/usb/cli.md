@@ -1,6 +1,7 @@
 # USB — CLI
 
 > **Status: NORMATIVE** · Feature: `usb` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 All USB commands live under `xkey usb` and are exempt from the LUKS unlock
 gate ([`docs/luks/cli.md`, "The unlock gate"](../luks/cli.md#the-unlock-gate-every-other-command);

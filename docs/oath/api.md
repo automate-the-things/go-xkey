@@ -1,6 +1,7 @@
 # OATH TOTP/HOTP — API
 
 > **Status: NORMATIVE** · Feature: `oath` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 No network transport serves OATH: codes are generated in-process. The API
 is the GUI's Wails binding `OATHService` and the Go package `pkg/oath`,

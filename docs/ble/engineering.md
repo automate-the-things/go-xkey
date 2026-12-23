@@ -1,6 +1,7 @@
 # BLE Transport — Engineering
 
 > **Status: NORMATIVE** · Feature: `ble` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
 

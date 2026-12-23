@@ -1,6 +1,7 @@
 # BLE Transport — CLI
 
 > **Status: NORMATIVE** · Feature: `ble` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 BLE is reached through `xkey device` (aliased `xkey phone`), the same
 command group [phone-hsm](../phone-hsm/) documents for every transport. This
