@@ -21,9 +21,11 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -38,6 +40,7 @@ import (
 
 	tpm2lib "github.com/google/go-tpm/tpm2"
 	tpmtransport "github.com/google/go-tpm/tpm2/transport"
+	tcptpm "github.com/google/go-tpm/tpm2/transport/tcp"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -2625,7 +2628,8 @@ func NewApp(cfg *GUIConfig) *App {
 }
 
 // getTPM returns the cached TPM instance or lazily initializes one.
-// Returns nil if the hardware TPM device is not available.
+// Returns nil if the TPM is not available: a device path that does not exist,
+// or a tcp://host:port address that does not answer in tpmAddressProbeTimeout.
 // The result is cached: once we determine the TPM is unavailable,
 // subsequent calls return nil immediately without re-logging.
 func (a *App) getTPM() xkmssdk.TrustedPlatformModule {
@@ -2657,11 +2661,28 @@ func (a *App) getTPM() xkmssdk.TrustedPlatformModule {
 		return nil
 	}
 	cfg := a.tpmCachedConfig
+	device := cfg.Device
+	SetTPMDevice(&cfg, device)
 
-	if _, err := os.Stat(cfg.Device); err != nil {
-		a.log.Debug("TPM device not found", "device", cfg.Device)
-		a.tpmUnavailable = true
-		return nil
+	// Detect whether the EK is RSA (0x81010001) or ECC (0x81010002).
+	// The DefaultConfig assumes RSA, but many modern TPMs only provision
+	// an ECC P-256 EK at the TCG-standard handle 0x81010002.
+	var ekHandle uint32
+	if cfg.CommandAddress != "" {
+		handle, err := probeTPMAddress(a.log, cfg.CommandAddress, tpmAddressProbeTimeout)
+		if err != nil {
+			a.log.Warn("TPM address not reachable", "device", device, "error", err)
+			a.tpmUnavailable = true
+			return nil
+		}
+		ekHandle = handle
+	} else {
+		if _, err := os.Stat(device); err != nil {
+			a.log.Debug("TPM device not found", "device", device)
+			a.tpmUnavailable = true
+			return nil
+		}
+		ekHandle = detectEKHandle(a.log, device)
 	}
 
 	// Use the initialized data directory for TPM storage.
@@ -2681,10 +2702,7 @@ func (a *App) getTPM() xkmssdk.TrustedPlatformModule {
 		a.log.Warn("failed to create TPM storage factory, continuing without persistent storage", "error", err)
 	}
 
-	// Detect whether the EK is RSA (0x81010001) or ECC (0x81010002).
-	// The DefaultConfig assumes RSA, but many modern TPMs only provision
-	// an ECC P-256 EK at the TCG-standard handle 0x81010002.
-	if ekHandle := detectEKHandle(a.log, cfg.Device); ekHandle != 0 {
+	if ekHandle != 0 {
 		cfg.EK.Handle = ekHandle
 		if ekHandle == 0x81010002 {
 			cfg.EK.KeyAlgorithm = "ECDSA"
@@ -2712,13 +2730,16 @@ func (a *App) getTPM() xkmssdk.TrustedPlatformModule {
 	}
 
 	tpm, err := a.newTPM(tpmParams)
+	if tpm != nil {
+		NameTPMAddress(&cfg)
+	}
 	if err != nil {
 		// ErrNotInitialized means the TPM is connected and communicating but
 		// has no persistent EK key yet (e.g. manufacturer EK cert in NV RAM
 		// only). The returned TPM object is still valid for status/info queries
 		// — cache it so the TPM view shows real hardware values.
 		if errors.Is(err, xkmssdk.ErrTPMNotInitialized) && tpm != nil {
-			a.log.Info("TPM device connected but not yet provisioned", "device", cfg.Device)
+			a.log.Info("TPM device connected but not yet provisioned", "device", device)
 			a.tpmInstance = tpm
 			a.tpmStorageFactory = factory
 			return a.tpmInstance
@@ -2764,7 +2785,7 @@ func (a *App) getTPM() xkmssdk.TrustedPlatformModule {
 
 	a.tpmInstance = tpm
 	a.tpmStorageFactory = factory
-	a.log.Info("TPM initialized", "device", cfg.Device)
+	a.log.Info("TPM initialized", "device", device)
 	return a.tpmInstance
 }
 
@@ -4135,8 +4156,77 @@ func detectEKHandle(log *slog.Logger, device string) uint32 {
 		}
 	}()
 
-	t := tpmtransport.FromReadWriter(f)
+	return readEKHandle(log, tpmtransport.FromReadWriter(f))
+}
 
+// tpmAddressProbeTimeout is how long getTPM waits for the TPM at a
+// tcp://host:port address: a network peer may accept nothing, or accept and
+// never answer.
+const tpmAddressProbeTimeout = 5 * time.Second
+
+// errTPMAddressTimeout reports a TPM address that did not answer in time.
+var errTPMAddressTimeout = errors.New("tpm: no answer from the TPM address in time")
+
+// probeTPMAddress connects to the TPM at address (its platform port is the
+// next one) and returns its EK handle as detectEKHandle does. It returns
+// within timeout, with an error when the address cannot be reached or does
+// not answer.
+func probeTPMAddress(log *slog.Logger, address string, timeout time.Duration) (uint32, error) {
+	host, portText, err := net.SplitHostPort(address)
+	if err != nil {
+		return 0, err
+	}
+	port, err := strconv.ParseUint(portText, 10, 16)
+	if err != nil {
+		return 0, err
+	}
+
+	type probeResult struct {
+		tpm *tcptpm.TPM
+		err error
+	}
+	deadline := time.Now().Add(timeout)
+	opened := make(chan probeResult, 1)
+	go func() {
+		tpm, openErr := tcptpm.Open(tcptpm.Config{
+			CommandAddress:  address,
+			PlatformAddress: net.JoinHostPort(host, strconv.FormatUint(port+1, 10)),
+		})
+		opened <- probeResult{tpm, openErr}
+	}()
+
+	closeTPM := func(tpm *tcptpm.TPM) {
+		if closeErr := tpm.Close(); closeErr != nil {
+			log.Debug("failed to close the TPM address after the probe", "address", address, "error", closeErr)
+		}
+	}
+	var result probeResult
+	select {
+	case result = <-opened:
+	case <-time.After(timeout):
+		go func() {
+			if late := <-opened; late.err == nil {
+				closeTPM(late.tpm)
+			}
+		}()
+		return 0, errTPMAddressTimeout
+	}
+	if result.err != nil {
+		return 0, result.err
+	}
+
+	// Closing the connection ends a read the TPM never answers.
+	expire := time.AfterFunc(time.Until(deadline), func() { closeTPM(result.tpm) })
+	handle := readEKHandle(log, result.tpm)
+	if !expire.Stop() {
+		return 0, errTPMAddressTimeout
+	}
+	closeTPM(result.tpm)
+	return handle, nil
+}
+
+// readEKHandle returns the first standard EK handle t holds a key at, or 0.
+func readEKHandle(log *slog.Logger, t tpmtransport.TPM) uint32 {
 	// TCG standard persistent EK handles.
 	handles := []uint32{0x81010001, 0x81010002}
 	for _, h := range handles {

@@ -16,6 +16,7 @@ package gui
 import (
 	"log/slog"
 	"os"
+	"strings"
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"gopkg.in/yaml.v3"
@@ -25,6 +26,40 @@ import (
 
 // The TPM configuration loaders carry no Wails dependency, so the CLI-only
 // (nogui) build, which leaves app.go out, links them too.
+
+// tcpTPMDevicePrefix marks a TPM device reached over TCP (a swtpm command port).
+const tcpTPMDevicePrefix = "tcp://"
+
+// TPMDeviceAddress returns the host:port of a TPM device written as
+// tcp://host:port, and whether device is one. Everything else is a path: a
+// device node, or a software TPM's Unix socket. A tcp:// without an address
+// is a path too, one that does not exist, so it never selects a default TPM.
+func TPMDeviceAddress(device string) (string, bool) {
+	address, overTCP := strings.CutPrefix(device, tcpTPMDevicePrefix)
+	if !overTCP || address == "" {
+		return "", false
+	}
+	return address, true
+}
+
+// SetTPMDevice makes cfg open device: a tcp://host:port address goes to
+// CommandAddress and a path to Device, and the other field is cleared.
+func SetTPMDevice(cfg *xkmssdk.TPMConfig, device string) {
+	cfg.Device, cfg.CommandAddress = device, ""
+	if address, overTCP := TPMDeviceAddress(device); overTCP {
+		cfg.Device, cfg.CommandAddress = "", address
+	}
+}
+
+// NameTPMAddress names the address in Device once the TPM of cfg is open.
+// NewTPM2 fills an empty Device with the default device path, and the open
+// TPM reports, and derives its host files from, that Device: without the
+// name a TPM at an address passes for the host's own.
+func NameTPMAddress(cfg *xkmssdk.TPMConfig) {
+	if cfg.CommandAddress != "" {
+		cfg.Device = tcpTPMDevicePrefix + cfg.CommandAddress
+	}
+}
 
 // loadTPMConfig loads TPM configuration from the xKey config file.
 // It reads the SAME unified config (config.ConfigPath() -> ~/.config/xkey/

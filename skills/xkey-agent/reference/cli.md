@@ -2588,7 +2588,7 @@ Inherited by subcommands:
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
-| `--device` | string | /dev/tpmrm0 | TPM device path |
+| `--device` | string | /dev/tpmrm0 | TPM device path, software TPM (swtpm) socket path (*.sock) or address (tcp://host:port) |
 | `--hierarchy-auth` | string |  | Hierarchy authorization password |
 | `--output`, `-o` | string | text | Output format (text, json) |
 | `--verbose`, `-v` | bool | false | Enable verbose output |

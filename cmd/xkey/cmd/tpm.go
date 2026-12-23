@@ -23,6 +23,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	guiapp "github.com/automate-the-things/go-xkey/pkg/gui"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
@@ -95,7 +96,7 @@ func init() {
 
 	// Add persistent flags for TPM commands
 	tpmCmd.PersistentFlags().StringVar(&tpmCfg.device, "device", "/dev/tpmrm0",
-		"TPM device path")
+		"TPM device path, software TPM (swtpm) socket path (*.sock) or address (tcp://host:port)")
 	tpmCmd.PersistentFlags().BoolVarP(&tpmCfg.verbose, "verbose", "v", false,
 		"Enable verbose output")
 	tpmCmd.PersistentFlags().StringVarP(&tpmCfg.outputFormat, "output", "o", "text",
@@ -201,16 +202,16 @@ func openProvisionedTPMForDevice(device string) (xkms.TrustedPlatformModule, err
 
 // newTPMConfig is the configuration every `tpm` command opens the TPM
 // with: the TCG RSA EK at 0x81010001, its certificate at ekCertHandle, and
-// the shared SRK, IAK, IDevID and LAK at xkey's handles.
+// the shared SRK, IAK, IDevID and LAK at xkey's handles. device is a path or
+// a tcp://host:port address.
 func newTPMConfig(device string, ekCertHandle uint32) (*xkms.TPMConfig, error) {
 	hierarchyAuth, err := xkms.NewLiteralSecretValue(context.Background(), []byte(tpmCfg.hierarchyAuth))
 	if err != nil {
 		return nil, err
 	}
 
-	return &xkms.TPMConfig{
-		Device: device,
-		Hash:   "SHA-256",
+	config := &xkms.TPMConfig{
+		Hash: "SHA-256",
 		EK: &xkms.EKConfig{
 			Handle:        0x81010001,
 			CertHandle:    ekCertHandle,
@@ -249,7 +250,9 @@ func newTPMConfig(device string, ekCertHandle uint32) (*xkms.TPMConfig, error) {
 		},
 		PlatformPCRs:    configuredPlatformPCRs(),
 		PlatformPCRBank: xkms.PCRBankSHA256,
-	}, nil
+	}
+	guiapp.SetTPMDevice(config, device)
+	return config, nil
 }
 
 // configuredPlatformPCRs is the sealing PCR set every `tpm` command opens the
@@ -281,6 +284,7 @@ func newConfiguredTPM2(config *xkms.TPMConfig) (xkms.TrustedPlatformModule, erro
 		}
 		return nil, err
 	}
+	guiapp.NameTPMAddress(config)
 	return tpm, err
 }
 
