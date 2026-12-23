@@ -157,8 +157,11 @@ func parseProbeArgs(args []string, keyEnabled bool) (probeArgs, error) {
 	fs.DurationVar(&out.usbOpenTimeout, usbOpenTimeoutFlag, 60*time.Second,
 		"with -transport usb: how long the first identity write may wait for the phone, which opens the "+
 			"accessory only after its user taps the prompt; must be above zero, and is separate from -usb-enum-timeout")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
 		return probeArgs{}, err
+	} else if err != nil {
+		// The flag package's syntax errors are untyped and wrap no cause.
+		return probeArgs{}, &MessageError{Msg: err.Error()}
 	}
 	if fs.NArg() > 1 {
 		return probeArgs{}, &MessageError{Msg: probeUsage}
