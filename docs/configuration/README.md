@@ -102,18 +102,23 @@ handshake verified by the same trust as the call. The server presents one
 certificate on REST, gRPC, QUIC and MCP, so a login made over `https://` serves
 `grpcs://`, `quic://` and `mcps://` to that server too, on any port. A
 different certificate is a different server, even on the same host, and never
-receives the login; after the server's key changes, log in again. A Unix socket
-carries no certificate: there `XKMSD_SERVER_NAME` (or `xkmsd.server_name`)
-names the server and the login whose host matches is used. A name that matches
+receives the login; after the server's key changes, log in again. The login
+lookup does not probe a `unix://` server (the CLI's Unix transport is gRPC
+over TLS, but the identity probe returns `serverid.ErrNoTLS` for `unix://`):
+there `XKMSD_SERVER_NAME` (or `xkmsd.server_name`) names the server and the
+login whose host matches is used. A name that matches
 logins to two different servers is refused. `xkey auth login --piv` needs no
 prior `xkey auth register`: the server is reached by its `--server` URL and
 verified by the xKey trust store, the system roots and `--tls-ca`.
 
 The commands that use server mode include `xkey ca`, `xkey password`,
 `xkey platform-store`, `xkey agent`, `xkey ssh`, `xkey tpm policy`,
-`xkey trust`, `xkey fido2 provision-attestation`, `xkey device share`,
-`xkey device listen`, `xkey device enroll`, `xkey device enroll-phone` and
-`xkey fido2` with the phone backend. `xkey agent start`
+`xkey tpm authority rotate`, `xkey trust`, `xkey fido2 provision-attestation`,
+`xkey device share`, `xkey device listen`, `xkey device enroll`,
+`xkey device enroll-phone`, `xkey fido2` with the phone backend,
+`xkey key ota-image` (server only: the OTA image keys live in the daemon)
+and `xkey oidc` (on the server's OIDC credentials unless `--local` is
+given). `xkey agent start`
 requires it: xkey never signs certificates locally. The global `--backend`
 picks the backend the server uses (`software`, `tpm2`, `pkcs11`). It is not
 the FIDO2 daemon's key backend: `xkey fido2 --backend` is a local flag that
@@ -132,8 +137,15 @@ no xkmsd-backed key mode ([virtual-authenticator/cli.md](../virtual-authenticato
 | `barrier` | Persistent and barrier-encrypted |
 
 ```bash
-sudo xkey fido2 --storage file
+sudo HOME="$HOME" xkey fido2 --storage file
 ```
+
+The default `--storage-path` is under the xKey data directory, which comes
+from `XKEY_DATA_DIR` or the `data_dir` config key, else the xKey home
+(`XKEY_HOME`, else `$HOME/.xkey`). Where `sudo` resets `HOME` to root's, a
+bare `sudo xkey fido2 --storage file` keeps the credentials under root's
+home (`/root/.xkey/fido2`), not yours: pass your own `HOME`, as above, or
+give `--storage-path`.
 
 The LUKS2 commands are registered under `xkey luks2`
 (`seal.go:89`, `unseal.go:66`, `lock.go:58`, `migrate.go:102`, `wipe.go:89`,
