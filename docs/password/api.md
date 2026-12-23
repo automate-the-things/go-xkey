@@ -33,9 +33,12 @@ daemon over a local Unix domain socket (mode `0600`), the same IPC server
 documented in [autofill/api.md](../autofill/api.md) (`touch`,
 `type_password` message types). `xkey password list --source
 daemon|auto` and `xkey password status --source daemon|auto` use the same
-socket to ask the daemon for its live view of the barrier-backed store
+socket to ask the daemon for its live view of its store
 (`ipc.Client.StatePasswordList`/`StatePasswordStore`) — read-only, no
-values.
+values. Only the app answers these queries, from its own store (the barrier
+store once a barrier exists). `xkey fido2` and `xkey extension serve` reply
+that they do not serve live state, and `--source auto` then reads the CLI's
+on-disk store.
 
 The browser extension's native host asks xKey to unlock the server vault with
 the IPC message `vault` (`pkg/ipc/vault_types.go`; flow in

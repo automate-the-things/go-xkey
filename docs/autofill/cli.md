@@ -109,7 +109,7 @@ unreadable settings file fails with `ErrAppAccessLoadFailed`. Unlike the GUI,
 | `--auto-lock-minutes` | `15` | Inactivity lock timeout (`0` disables) |
 | `--pin-state` | | PIN state directory path |
 | `--no-auth` | `false` | Disable CTAP2 authentication for autofill (credentials returned without PIN/touch) |
-| `--no-pairing` | `false` | Disable extension identity verification (testing only) |
+| `--no-pairing` | `false` | No effect on `serve`, which only logs it: the browser starts `xkey extension host`, which does the pairing check (`xkey extension host --no-pairing` turns it off) |
 | `--so-pin-stdin` | `false` | Read the SO PIN from stdin, to verify a sealed enterprise policy (no `--so-pin` value flag exists, deliberately — see `xkey pin --help`) |
 | `--tpm-device` | `$TPM_DEVICE_PATH` or `/dev/tpmrm0` | TPM device for the `tpm2` barrier strategy |
 | `--tpm-simulator` | `false` | In-process TPM simulator (requires a simulator build) |
@@ -135,14 +135,25 @@ The barrier strategy is read from the stored root key:
 
 With an empty `--pin-state` the PIN state lives in `<data dir>/pin`. In an
 enterprise deployment with a sealed config directory, the SO policy is honoured
-only after it verifies with the SO PIN (`--so-pin-stdin` or `XKEY_SO_PIN`);
-without it the command fails closed.
+only after it verifies with the SO PIN (`--so-pin-stdin` or `XKEY_SO_PIN`).
+With no SO PIN, `serve` starts with the built-in default policy and logs a
+warning; the sealed policy, including its domain lists, is not applied. A
+wrong SO PIN or an unverifiable policy stops the command
+(`ErrServePolicyRefused`).
 
 The global `--socket` defaults to `$XKEY_HOME/run/xkey.sock` when `XKEY_HOME`
 is set, otherwise `$XDG_RUNTIME_DIR/xkey/xkey.sock`. Without
 `XDG_RUNTIME_DIR` it uses a per-user directory: `/run/user/$SUDO_UID` under
 sudo, `$TMPDIR` on macOS, `~/.xkey/run` elsewhere. It never falls back to a
-shared directory such as `/tmp` (`pkg/ipc/socket.go`).
+shared directory such as `/tmp` (`pkg/ipc/socket.go`). The `XKEY_IPC_SOCKET`
+environment variable overrides all of these.
+
+The socket's directory must be owned by you and have mode `0700`; `serve`
+creates a missing one with that mode and refuses one that does not match, so
+a socket directly under `/tmp` is refused. The browser starts
+`xkey extension host` without `--socket`. If you use `--socket`, set
+`XKEY_IPC_SOCKET` to the same path in the browser's environment, or the
+extension will not connect.
 
 ```bash
 # Once: allow local apps to use your keys
@@ -155,15 +166,15 @@ XKEY_BARRIER_PASSWORD=secret xkey extension serve
 # Honor a sealed enterprise policy
 XKEY_SO_PIN=... xkey extension serve
 
-# Development: no barrier, no CTAP2 auth, no pairing verification
-xkey extension serve --no-barrier --no-auth --no-pairing
+# Development: no barrier, no CTAP2 auth
+xkey extension serve --no-barrier --no-auth
 
 # Unseal a tpm2-strategy barrier
 xkey extension serve --tpm-device /dev/tpm0
 xkey extension serve --tpm-simulator
 
 # Custom socket and log level
-xkey extension serve --socket /tmp/xkey.sock --log-level debug
+xkey extension serve --socket "$XDG_RUNTIME_DIR/xkey-dev/xkey.sock" --log-level debug
 ```
 
 ## Native messaging host manifest
@@ -172,7 +183,7 @@ Name: `com.automatethethings.xkey`. Chrome manifests use `allowed_origins`
 (default `chrome-extension://ogbhdplieldlomhnokdapcopejmkelkl/`, overridable
 with `--allowed-origin`); Firefox manifests use `allowed_extensions`
 (`xkey@automatethethings.com`). Manifest directories are created mode
-`0755`, files mode `0644`.
+`0750`, files mode `0644`.
 
 The file is `com.automatethethings.xkey.json` in each browser's directory
 (`pkg/nativemsg/manifest.go:132`), for example:

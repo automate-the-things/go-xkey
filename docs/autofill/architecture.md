@@ -29,7 +29,7 @@ Browser extension (content script + background worker)
     |  stdin/stdout, length-prefixed JSON
     |  X25519 ECDH session encryption (AES-256-GCM) + Ed25519 extension pairing
     v
-Native messaging host (xkey extension host / part of xkey extension serve)
+Native messaging host (xkey extension host)
     pkg/nativemsg: SessionCrypto (per-connection) + PairingVerifier (persistent identity)
     |  Unix domain socket, JSON (ipc.AutofillPayload / PairingPayload)
     v
@@ -161,8 +161,8 @@ Two independent layers, both required before autofill traffic flows:
    unreadable or corrupt file fails pairing closed. The pairing code is
    compared in constant time (`subtle.ConstantTimeCompare` in
    `CompletePairing`).
-   `--no-pairing` on `extension host`/`extension serve` skips identity
-   verification entirely (development only). `VerifyParentProcess` is an
+   `--no-pairing` on `extension host` skips identity verification entirely
+   (development only); `extension serve` accepts the flag but only logs it. `VerifyParentProcess` is an
    additional, non-authoritative check (reads `/proc/$PPID/exe` on Linux)
    that the process that launched the host is a known browser binary.
 
