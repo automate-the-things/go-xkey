@@ -53,24 +53,24 @@
 
   /** Labels for personal setup backend steps (must match setupTotalSteps in Go). */
   const setupStepLabels = [
-    'Creating encrypted storage',
-    'Initializing built-in encryption',
-    'Initializing data directory',
-    'Configuring PINs',
     'Provisioning TPM keys',
     'Initializing platform key store',
+    'Creating encrypted storage',
+    'Configuring PINs',
+    'Initializing built-in encryption',
+    'Initializing data directory',
     'Configuring password protection',
     'Configuring auto-unseal',
     'Saving configuration',
   ];
 
-  /** Labels for SO provisioning backend steps. */
+  /** Labels for SO provisioning backend steps (in the order of the Go steps). */
   const soProvisioningLabels = [
-    'Initializing built-in encryption',
-    'Initializing data directory',
-    'Configuring SO PIN',
     'Provisioning TPM keys',
     'Initializing platform key store',
+    'Configuring SO PIN',
+    'Initializing built-in encryption',
+    'Initializing data directory',
     'Writing security policy',
     'Computing policy integrity HMAC',
   ];
@@ -276,6 +276,11 @@
     // This ensures that if user clicked Quick Setup, went back, then clicked Next,
     // they get the full manual setup flow instead of the abbreviated quick setup flow.
     if (step === 1) {
+      // Leaving Quick Setup for manual setup: drop the sealer Quick Setup
+      // picked, so only a click on a Data Sealing card makes it explicit.
+      if (isQuickSetup) {
+        setChoice('sealer_backend', '');
+      }
       setQuickSetup(false);
     }
     navigateStep(step + 1);
@@ -381,6 +386,41 @@
     const sw = probe?.barrier_strategies?.find(s => s.available);
     if (sw) return sw.label;
     return 'AES-256-GCM';
+  }
+
+  /** A Data Sealing card. Its id is a barrier strategy, sent as sealer_backend. */
+  interface SealingCard {
+    id: 'tpm2' | 'passphrase';
+    label: string;
+    description: string;
+    hardware: boolean;
+  }
+
+  /** True when the probe found a TPM: one that opens, or a device node. */
+  $: tpmFound = !!probe && (probe.tpm_available || probe.tpm_device_exists);
+
+  /** With a TPM the Data Sealing cards are always TPM and Passphrase, by the
+   *  barrier's strategy IDs. No card is selected until the user clicks one:
+   *  an empty choice makes setup provision the TPM and stop if that fails. */
+  $: sealingCards = tpmFound ? buildSealingCards(probe?.barrier_strategies ?? []) : [];
+
+  function buildSealingCards(strategies: BarrierStrategyInfo[]): SealingCard[] {
+    const tpm = strategies.find(s => s.id === 'tpm2');
+    const pass = strategies.find(s => s.id === 'passphrase');
+    return [
+      {
+        id: 'tpm2',
+        label: tpm?.label || 'TPM 2.0 Hardware',
+        description: 'The TPM protects the encryption key. Setup stops if the TPM cannot be provisioned.',
+        hardware: true,
+      },
+      {
+        id: 'passphrase',
+        label: pass?.label || 'Passphrase (AES-256-GCM)',
+        description: 'A password protects the encryption key. Setup goes on if the TPM cannot be provisioned, without using it.',
+        hardware: false,
+      },
+    ];
   }
 
   async function applySetup(): Promise<void> {
@@ -1224,7 +1264,35 @@
           </div>
 
           <!-- Data Sealing Backend -->
-          {#if probe && probe.available_sealers && probe.available_sealers.filter(s => s.available).length > 0}
+          {#if tpmFound}
+            <div class="section-group" data-testid="sealing-cards">
+              <div class="section-header">
+                <Icon path={mdiShieldKey} size={20} />
+                <span class="text-title-medium">Data Sealing</span>
+              </div>
+              <span class="field-help text-body-small">
+                Choose how sensitive data (PINs, credentials, auto-unseal keys) is encrypted at rest.
+              </span>
+              <div class="mode-options">
+                {#each sealingCards as card}
+                  <label class="mode-card" class:selected={choices.sealer_backend === card.id}>
+                    <input type="radio" name="sealer-backend" value={card.id}
+                           checked={choices.sealer_backend === card.id}
+                           on:change={() => setChoice('sealer_backend', card.id)} />
+                    <div class="mode-info">
+                      <span class="text-title-medium">
+                        {card.label}
+                        {#if card.hardware}
+                          <span class="badge badge-success text-label-small">Hardware</span>
+                        {/if}
+                      </span>
+                      <span class="text-body-small">{card.description}</span>
+                    </div>
+                  </label>
+                {/each}
+              </div>
+            </div>
+          {:else if probe && probe.available_sealers && probe.available_sealers.filter(s => s.available).length > 0}
             {@const availableSealers = probe.available_sealers.filter(s => s.available)}
             <div class="section-group">
               <div class="section-header">
@@ -1355,7 +1423,7 @@
               <Icon path={mdiShieldLockOutline} size={20} />
               <span class="text-title-medium">Barrier Password</span>
             </div>
-            {#if probe?.barrier_strategies?.some(s => s.available && s.hardware_backed)}
+            {#if choices.sealer_backend !== 'passphrase' && probe?.barrier_strategies?.some(s => s.available && s.hardware_backed)}
               <div class="info-banner info">
                 <Icon path={mdiInformation} size={18} />
                 <span class="text-body-medium">TPM 2.0 hardware will be used to protect the barrier encryption key. No password required.</span>
@@ -1590,7 +1658,49 @@
           {/if}
 
           <!-- Data Sealing Backend (Enterprise) -->
-          {#if probe && probe.available_sealers && probe.available_sealers.filter(s => s.available).length > 0}
+          {#if tpmFound}
+            <div class="section-group" data-testid="sealing-cards-ent">
+              <div class="section-header">
+                <Icon path={mdiShieldKey} size={20} />
+                <span class="text-title-medium">Data Sealing</span>
+              </div>
+              <span class="field-help text-body-small">
+                Choose how sensitive data (PINs, credentials, auto-unseal keys) is encrypted at rest.
+              </span>
+              <div class="mode-options">
+                {#each sealingCards as card}
+                  <label class="mode-card" class:selected={choices.sealer_backend === card.id}>
+                    <input type="radio" name="sealer-backend-ent" value={card.id}
+                           checked={choices.sealer_backend === card.id}
+                           on:change={() => setChoice('sealer_backend', card.id)} />
+                    <div class="mode-info">
+                      <span class="text-title-medium">
+                        {card.label}
+                        {#if card.hardware}
+                          <span class="badge badge-success text-label-small">Hardware</span>
+                        {/if}
+                      </span>
+                      <span class="text-body-small">{card.description}</span>
+                    </div>
+                  </label>
+                {/each}
+              </div>
+              {#if choices.sealer_backend === 'passphrase' && probe?.barrier_strategies?.some(s => s.available && s.hardware_backed)}
+                <!-- The Barrier Password step hides these fields when a TPM is
+                     found; a passphrase barrier needs them. -->
+                <div class="storage-fields" data-testid="sealing-ent-barrier-password">
+                  <label class="field-label text-label-medium" for="wizard-ent-sealing-barrier-password">Encryption Password</label>
+                  <input id="wizard-ent-sealing-barrier-password" type="password" class="field-input" placeholder="Password for barrier encryption" value={choices.barrier_password} on:input={(e) => setChoice('barrier_password', e.currentTarget.value)} />
+                  <label class="field-label text-label-medium" for="wizard-ent-sealing-barrier-confirm">Confirm Password</label>
+                  <input id="wizard-ent-sealing-barrier-confirm" type="password" class="field-input" placeholder="Confirm password" bind:value={confirmBarrierPW} />
+                  {#if confirmBarrierPW && !barrierPWMatch}
+                    <span class="field-error text-body-small">Passwords do not match</span>
+                  {/if}
+                  <span class="field-help text-body-small">Required for the passphrase barrier.</span>
+                </div>
+              {/if}
+            </div>
+          {:else if probe && probe.available_sealers && probe.available_sealers.filter(s => s.available).length > 0}
             {@const availableSealersEnt = probe.available_sealers.filter(s => s.available)}
             <div class="section-group">
               <div class="section-header">

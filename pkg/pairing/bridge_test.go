@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/automate-the-things/go-xkey/internal/tpmpolicyfake"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
@@ -1476,63 +1477,26 @@ func TestBridge_AttestKey_ClientError(t *testing.T) {
 	assertErrorResponse(t, resp, req.ID, req.Generation, pairingproto.ErrorCodeInternalError)
 }
 
-func TestBridge_AttestDevice_SoftwareOnly(t *testing.T) {
-	client := &mockTransportClient{
-		listBackendsResp: &transport.ListBackendsResponse{
-			Backends: []transport.BackendInfo{
-				{ID: "software", Type: "software"},
-			},
-		},
+// Without a TPM handle the bridge has no evidence, so it answers -32010 and
+// no result, whatever the backend list says: a backend list is not evidence.
+func TestBridge_AttestDevice_NoTPMHandle(t *testing.T) {
+	for name, backends := range map[string][]transport.BackendInfo{
+		"software only":          {{ID: "software", Type: "software"}},
+		"backend list names TPM": {{ID: "software", Type: "software"}, {ID: "tpm2", Type: "tpm2", HardwareBacked: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := &mockTransportClient{listBackendsResp: &transport.ListBackendsResponse{Backends: backends}}
+			b, err := NewBridge(client, &BridgeConfig{Logger: testLogger()})
+			require.NoError(t, err)
+
+			req := newRemoteRequest(pairingproto.MethodRemoteAttestDevice, pairingproto.RemoteAttestDeviceParams{
+				Nonce: make([]byte, 32),
+			})
+			resp := b.HandleRequest(context.Background(), req)
+			assertErrorResponse(t, resp, req.ID, req.Generation, pairingproto.ErrorCodeAttestUnsupported)
+			assert.Nil(t, resp.Result)
+		})
 	}
-
-	b, err := NewBridge(client, &BridgeConfig{Logger: testLogger()})
-	require.NoError(t, err)
-
-	nonce := make([]byte, 32)
-	for i := range nonce {
-		nonce[i] = byte(i)
-	}
-
-	req := newRemoteRequest(pairingproto.MethodRemoteAttestDevice, pairingproto.RemoteAttestDeviceParams{
-		Nonce: nonce,
-	})
-	resp := b.HandleRequest(context.Background(), req)
-
-	result := decodeResult[pairingproto.RemoteAttestDeviceResult](t, resp)
-	assert.Equal(t, "software", result.Format)
-	assert.Equal(t, "software", result.SecurityLevel)
-	assert.Equal(t, nonce, result.Nonce)
-	assert.False(t, result.BootStateVerified)
-}
-
-func TestBridge_AttestDevice_WithTPM2(t *testing.T) {
-	client := &mockTransportClient{
-		listBackendsResp: &transport.ListBackendsResponse{
-			Backends: []transport.BackendInfo{
-				{ID: "software", Type: "software"},
-				{ID: "tpm2", Type: "tpm2", HardwareBacked: true},
-			},
-		},
-	}
-
-	b, err := NewBridge(client, &BridgeConfig{Logger: testLogger()})
-	require.NoError(t, err)
-
-	nonce := make([]byte, 32)
-	for i := range nonce {
-		nonce[i] = byte(i)
-	}
-
-	req := newRemoteRequest(pairingproto.MethodRemoteAttestDevice, pairingproto.RemoteAttestDeviceParams{
-		Nonce: nonce,
-	})
-	resp := b.HandleRequest(context.Background(), req)
-
-	result := decodeResult[pairingproto.RemoteAttestDeviceResult](t, resp)
-	assert.Equal(t, "tpm2", result.Format)
-	assert.Equal(t, "hardware", result.SecurityLevel)
-	assert.True(t, result.BootStateVerified)
-	assert.NotEmpty(t, result.BootHashHex)
 }
 
 func TestBridge_AttestDevice_InvalidNonce(t *testing.T) {
@@ -1556,23 +1520,6 @@ func TestBridge_AttestDevice_NilParams(t *testing.T) {
 	req := newRemoteRequest(pairingproto.MethodRemoteAttestDevice, nil)
 	resp := b.HandleRequest(context.Background(), req)
 	assertErrorResponse(t, resp, req.ID, req.Generation, pairingproto.ErrorCodeInvalidParams)
-}
-
-func TestBridge_AttestDevice_ListBackendsError(t *testing.T) {
-	clientErr := errors.New("connection refused")
-	client := &mockTransportClient{
-		listBackendsErr: clientErr,
-	}
-
-	b, err := NewBridge(client, &BridgeConfig{Logger: testLogger()})
-	require.NoError(t, err)
-
-	nonce := make([]byte, 32)
-	req := newRemoteRequest(pairingproto.MethodRemoteAttestDevice, pairingproto.RemoteAttestDeviceParams{
-		Nonce: nonce,
-	})
-	resp := b.HandleRequest(context.Background(), req)
-	assertErrorResponse(t, resp, req.ID, req.Generation, pairingproto.ErrorCodeInternalError)
 }
 
 // --- TCG-CSR-IDEVID Handler Tests ---
@@ -1808,44 +1755,6 @@ func TestDefaultBridgeConfig(t *testing.T) {
 	config := DefaultBridgeConfig()
 	assert.Equal(t, DefaultBridgeRequestTimeout, config.RequestTimeout)
 	assert.NotNil(t, config.Logger)
-}
-
-func TestBridge_ComputeDeviceFingerprint_Empty(t *testing.T) {
-	client := &mockTransportClient{}
-	b, err := NewBridge(client, &BridgeConfig{Logger: testLogger()})
-	require.NoError(t, err)
-
-	fp := b.computeDeviceFingerprint(nil, false)
-	assert.Empty(t, fp)
-}
-
-func TestBridge_ComputeDeviceFingerprint_WithBackends(t *testing.T) {
-	client := &mockTransportClient{}
-	b, err := NewBridge(client, &BridgeConfig{Logger: testLogger()})
-	require.NoError(t, err)
-
-	backends := []transport.BackendInfo{
-		{ID: "software", Type: "software"},
-		{ID: "tpm2", Type: "tpm2", HardwareBacked: true},
-	}
-
-	fp := b.computeDeviceFingerprint(backends, true)
-	assert.NotEmpty(t, fp)
-	assert.Len(t, fp, 64) // SHA-256 hex = 64 chars
-}
-
-func TestBridge_ComputeDeviceFingerprint_Deterministic(t *testing.T) {
-	client := &mockTransportClient{}
-	b, err := NewBridge(client, &BridgeConfig{Logger: testLogger()})
-	require.NoError(t, err)
-
-	backends := []transport.BackendInfo{
-		{ID: "software", Type: "software"},
-	}
-
-	fp1 := b.computeDeviceFingerprint(backends, false)
-	fp2 := b.computeDeviceFingerprint(backends, false)
-	assert.Equal(t, fp1, fp2)
 }
 
 // --- Barrier operations (mock only, not exercised by bridge) ---
@@ -2351,18 +2260,11 @@ func TestBridge_AttestKey_WithAuditLogger(t *testing.T) {
 }
 
 func TestBridge_AttestDevice_WithAuditLogger(t *testing.T) {
-	client := &mockTransportClient{
-		listBackendsResp: &transport.ListBackendsResponse{
-			Backends: []transport.BackendInfo{
-				{ID: "software", Type: "software"},
-			},
-		},
-	}
-
 	auditLog := &mockAuditLogger{}
-	b, err := NewBridge(client, &BridgeConfig{
+	b, err := NewBridge(&mockTransportClient{}, &BridgeConfig{
 		Logger:      testLogger(),
 		AuditLogger: auditLog,
+		TPM:         &mockTPMEnroller{quote: xkms.Quote{Quoted: []byte("q"), Signature: []byte("s")}},
 	})
 	require.NoError(t, err)
 
@@ -2372,8 +2274,7 @@ func TestBridge_AttestDevice_WithAuditLogger(t *testing.T) {
 	})
 	resp := b.HandleRequest(context.Background(), req)
 	require.Nil(t, resp.Error)
-	require.Len(t, auditLog.cryptoOps, 1)
-	assert.Equal(t, string(audit.OpDeviceAttested), auditLog.cryptoOps[0])
+	assert.Empty(t, auditLog.cryptoOps, "device attestation is a TPM operation in the audit log")
 }
 
 func TestBridge_CheckBackendAccess_WithAuditLogger(t *testing.T) {

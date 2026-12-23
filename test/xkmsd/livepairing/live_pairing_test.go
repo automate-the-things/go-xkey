@@ -35,10 +35,10 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// livePairingUser is the WebAuthn user the flow registers: auth register and
-// auth login take the canonical email login key (validateLoginKey refuses
-// anything else); example.com is reserved for tests (RFC 2606).
-const livePairingUser = "live-pairing@example.com"
+// livePairingEmail is the login key of the WebAuthn account the flow
+// registers: a plain email address under the reserved example.com domain,
+// as `xkey auth register --email` requires.
+const livePairingEmail = "live-pairing@example.com"
 
 // livePairingFlow pairs xkey with the phone d drives, registers the phone as
 // a security key with xkmsd and logs in, then restarts the desktop, the
@@ -82,7 +82,7 @@ func livePairingFlow(t *testing.T, d phoneDriver) {
 	f.startAuthenticator()
 	cert, err := srv.ServerCert()
 	require.NoError(t, err)
-	out, err = f.xkey("auth", "register", "--server", srv.URL, "--spki-pin", spkipin.ComputeSPKIPin(cert), "--email", livePairingUser)
+	out, err = f.xkey("auth", "register", "--server", srv.URL, "--spki-pin", spkipin.ComputeSPKIPin(cert), "--email", livePairingEmail)
 	require.NoError(t, err, "xkey auth register:\n%s", out)
 	f.login("after the pairing")
 
@@ -239,7 +239,7 @@ func (f *flow) login(when string) {
 	t := f.t
 	t.Helper()
 	srv := suite.server
-	out, err := f.xkey("auth", "login", "--server", srv.URL, "--email", livePairingUser)
+	out, err := f.xkey("auth", "login", "--server", srv.URL, "--email", livePairingEmail)
 	require.NoError(t, err, "xkey auth login %s:\n%s", when, out)
 	token, err := f.xkey("auth", "token", "--server", srv.URL)
 	require.NoError(t, err, "xkey auth token %s:\n%s", when, token)
