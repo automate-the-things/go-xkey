@@ -1,13 +1,13 @@
 # Browser Extension AutoFill — Architecture
 
-> **Status: NORMATIVE** · Feature: `autofill` · Module: `go-xkey` · Last verified: 2026-10-10
+> **Status: NORMATIVE** · Feature: `autofill` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## Scope
 
 End-to-end credential and TOTP autofill for the xKey browser extension:
 domain matching, policy, rate limiting and CTAP2 assertion verification
-(`go-xkms/pkg/autofill`, root module, reached only through `sdk/go/autofill.go`
-per the SDK boundary in `xkey/CLAUDE.md`), the native messaging host and its
+(`go-xkms/pkg/autofill`, root module, reached only through `sdk/go/autofill.go`:
+xkey imports the go-xkms SDK, never `go-xkms/pkg/autofill` directly), the native messaging host and its
 extension-pairing ceremony (`pkg/nativemsg`), the IPC protocol between
 the host and either server (`pkg/ipc`), the `AutoFillService`
 (`pkg/gui/services/autofill_service.go`) that implements it, and the two
@@ -57,8 +57,8 @@ unlocked, and closes it on lock, seal, disable, a disabling policy and
 shutdown (see
 [../gui/architecture.md](../gui/architecture.md)). `xkey extension serve`
 refuses to start while the setting is off. The same setting enables
-`AutoFillService`, replacing the former `BrowserExtensionEnabled` flag, which
-left the socket running even with the extension off.
+`AutoFillService` (`SetEnabled`); there is no separate browser-extension
+toggle that could leave the socket running with the extension off.
 
 ## Components
 
@@ -149,16 +149,19 @@ Two independent layers, both required before autofill traffic flows:
    `SHA-256(ephemeralPubKey || origin || "xkey-ext-v1")` with the identity
    key so the host can verify *this* session belongs to the paired
    extension, not just any process that knows the pairing code once did.
-   Repeated pairing-code or identity-signature failures lock out for 15 and
-   5 minutes respectively (`maxPairingFailures`/`maxVerifyFailures`). The
+   Three wrong pairing codes lock pairing out for 15 minutes, and five
+   failed identity signatures lock verification out for 5 minutes
+   (`maxPairingFailures`/`pairingLockoutDuration`,
+   `maxVerifyFailures`/`verifyLockoutDuration` in `pairing.go`). The
    failure counters and lockout deadlines are durable, kept in
    `<data dir>/extension/pairing-limits.json` (0600) beside the pairing
-   state (`pairing_limits.go:47,62`) and re-read on every check
-   (`pairing_limits.go:120`): the browser launches a fresh native host per
+   state (`pairingLimits`, `limitsPathFor`) and re-read on every check
+   (`updateLimits`): the browser launches a fresh native host per
    connection, so an in-memory counter would reset on every relaunch. They
    live in their own file so unpairing cannot clear a lockout, and an
    unreadable or corrupt file fails pairing closed. The pairing code is
-   compared in constant time (`pairing.go:261`).
+   compared in constant time (`subtle.ConstantTimeCompare` in
+   `CompletePairing`).
    `--no-pairing` on `extension host`/`extension serve` skips identity
    verification entirely (development only). `VerifyParentProcess` is an
    additional, non-authoritative check (reads `/proc/$PPID/exe` on Linux)
@@ -189,7 +192,8 @@ Manifest V3, Chrome and Firefox. Background service worker owns the native
 messaging connection and encryption; content script detects password/TOTP
 fields, injects a fill-icon overlay, and sets values through the native
 `HTMLInputElement` setter (to trigger framework change detection); popup
-offers manual search. Permissions: `nativeMessaging`, `activeTab`, `tabs`.
+offers manual search. Permissions: `nativeMessaging`, `activeTab`, `tabs`,
+`storage`.
 
 ## Data flow: credential fill with CTAP2 authentication required
 

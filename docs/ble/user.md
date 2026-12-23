@@ -1,10 +1,10 @@
 # BLE Transport — User Guide
 
-> **Status: NORMATIVE** · Feature: `ble` · Module: `go-xkey` · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `ble` · Module: `go-xkey` · Last verified: 2026-12-23
 
 This page covers pairing over Bluetooth specifically. For what pairing
 gives you once it's done — using the phone as a FIDO2 backend, syncing
-data, sharing keys, re-attesting — see `xkey/docs/phone-hsm/user.md`.
+data, sharing keys, re-attesting — see [phone-hsm/user.md](../phone-hsm/user.md).
 
 ## Before you start
 
@@ -13,7 +13,7 @@ data, sharing keys, re-attesting — see `xkey/docs/phone-hsm/user.md`.
   install steps).
 - This computer needs Bluetooth hardware and, on Linux, BlueZ (standard on
   any recent distribution). A binary built without Bluetooth support
-  (`xkey/docs/ble/cli.md` "The `ble` build-tag gate") will tell you so
+  ([cli.md](cli.md#the-ble-build-tag-gate)) will tell you so
   clearly rather than fail silently.
 - Bring the two devices physically close; BLE range is short.
 
@@ -81,7 +81,7 @@ xkey device listen --timeout 5m       # give up after 5 minutes instead of waiti
 - **Connects, then drops, then works on retry**: this usually resolves
   itself — xKey automatically works around a couple of known BlueZ
   quirks around Android's rotating Bluetooth address (see
-  `architecture.md` if you're curious about the mechanics). If it never
+  [architecture.md](architecture.md#bluez-integration-quirks) if you're curious about the mechanics). If it never
   recovers, `bluetoothctl remove <address>` (find the address with
   `xkey device scan` or `bluetoothctl devices`) clears a stuck cache entry.
 - **"BLE unavailable"**: either this build wasn't made with Bluetooth
