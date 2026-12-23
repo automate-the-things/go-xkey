@@ -90,7 +90,7 @@ func TestOpenBarrierBackend_TPM2WithoutDeviceIsTPMUnavailable(t *testing.T) {
 	plantTPM2RootKey(t, dir)
 
 	missing := filepath.Join(t.TempDir(), "tpmrm0")
-	backend, err := openBarrierBackend("", dir, missing, false)
+	backend, err := openBarrierBackend("", dir, missing)
 	require.ErrorIs(t, err, ErrBarrierStoreTPMUnavailable)
 	assert.Nil(t, backend)
 }

@@ -35,8 +35,8 @@ import (
 )
 
 func TestRunTPMInfo_Simulator_JSON(t *testing.T) {
+	useTPMSimulator(t)
 	withTPMCfg(t, func(c *tpmConfig) {
-		c.useSimulator = true
 		c.outputFormat = "json"
 	})
 
@@ -65,8 +65,8 @@ func TestRunTPMInfo_Simulator_JSON(t *testing.T) {
 }
 
 func TestRunTPMInfo_Simulator_Text(t *testing.T) {
+	useTPMSimulator(t)
 	withTPMCfg(t, func(c *tpmConfig) {
-		c.useSimulator = true
 		c.outputFormat = "text"
 	})
 
@@ -93,7 +93,6 @@ func TestRunTPMInfo_Simulator_Text(t *testing.T) {
 func TestRunTPMInfo_DeviceNotFound(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "no-such-tpm-device")
 	withTPMCfg(t, func(c *tpmConfig) {
-		c.useSimulator = false
 		c.device = missing
 	})
 

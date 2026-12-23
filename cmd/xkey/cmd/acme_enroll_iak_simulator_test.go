@@ -38,7 +38,7 @@ func guiTPMConfig() *xkms.TPMConfig {
 // cliEnrollTPMConfig is the configuration `xkey acme enroll` opens the TPM with.
 func cliEnrollTPMConfig(t *testing.T) *xkms.TPMConfig {
 	t.Helper()
-	cfg, err := acmeEnrollTPMConfig("", true)
+	cfg, err := acmeEnrollTPMConfig("")
 	require.NoError(t, err)
 	return cfg
 }

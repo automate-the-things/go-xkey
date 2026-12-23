@@ -162,12 +162,11 @@ INTEGRATION_TEST_FLAGS := -v -tags="integration linux tpm_simulator $(BUILD_TAGS
 # Export the production tag set for tests that build the CLI binary
 # themselves (test/integration buildBinary). Without it the test-built
 # binary lacks codec_json and the go-codec based DAOs fail at runtime.
-# tpm_simulator is appended (never added to BUILD_TAGS itself) so the
-# CLI-under-test can open the in-process TPM simulator, matching the test
-# binary's own INTEGRATION_TEST_FLAGS above. Without this, "xkey barrier
-# init --strategy tpm2 --tpm-simulator" would fail to link the simulator
-# and integration tests would silently fall through to the real host TPM.
-export XKEY_CLI_BUILD_TAGS := $(BUILD_TAGS) tpm_simulator
+# The CLI-under-test has exactly the released tag set, without
+# tpm_simulator: no xkey flag or setting selects the in-memory TPM
+# simulator, so the CLI tests reach a software TPM through swtpm, named by
+# its socket path or tcp:// address.
+export XKEY_CLI_BUILD_TAGS := $(BUILD_TAGS)
 
 # Color output (ANSI escape codes)
 RESET := \033[0m
