@@ -1,6 +1,6 @@
 # xkeysigner — Architecture
 
-> **Status: NORMATIVE** · Feature: `xkeysigner` · Module: `go-xkey` · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `xkeysigner` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## Scope
 
@@ -27,17 +27,22 @@ Hardware or software backend (YubiKey, SoftHSM, TPM2, ...)
 
 ## The daemon on the other end is the GUI app, not `xkey fido2`
 
-This is the one fact the superseded `xkey/docs/xkeysigner/README.md` left
+This is the one fact the folder's [README](README.md) leaves
 implicit and worth stating precisely, because it is easy to assume any
 running xkey process answers this socket:
 
 - `pkg/ipc.Handler` (the base interface every IPC server handler must
   satisfy) does **not** include the PKCS#11 methods. A separate,
-  optional interface, `ipc.PKCS11Handler`
-  (`HandlePKCS11Sign`, `HandlePKCS11GetPIVCertificate`,
-  `HandlePKCS11ListPIVSlots`, `HandlePKCS11BarrierStatus`), carries them,
-  and the server type-asserts for it per message
-  (`pkg/ipc/server.go:119-130`): `MessageTypePKCS11` fails with
+  optional interface, `ipc.PKCS11Handler`, carries them: key operations
+  (`HandlePKCS11GenerateKey`, `HandlePKCS11Sign`, `HandlePKCS11Verify`,
+  encrypt/decrypt, derive, wrap/unwrap, import/export), PIV slot and
+  certificate operations (`HandlePKCS11ListPIVSlots`,
+  `HandlePKCS11GetPIVCertificate`, `HandlePKCS11GeneratePIVKey`,
+  `HandlePKCS11GeneratePIVCSR` and the store/delete/import/export
+  certificate methods) and `HandlePKCS11BarrierStatus`. xkeysigner uses
+  only the sign and get-certificate actions. The server type-asserts for
+  the interface per message (the `MessageTypePKCS11` entry of the dispatch
+  table in `pkg/ipc/server.go`): a `pkcs11` message fails with
   `ErrHandlerFailed` ("handler does not implement PKCS11Handler") if the
   registered handler doesn't provide it.
 - **Only the GUI app registers a handler that implements it.**
@@ -48,7 +53,10 @@ running xkey process answers this socket:
   (`cmd/xkey/cmd/fido2.go`) starts its **own** IPC server on the same
   default socket path with a `fido2Device` handler that implements only
   the base `ipc.Handler` (touch/type-password/status) — sending it a
-  `pkcs11` message fails.
+  `pkcs11` message fails. The same holds for `xkey extension serve`
+  (`cmd/xkey/cmd/extension_serve.go`), whose `headlessHandler` implements
+  the base, autofill, pairing and unlock interfaces but not
+  `ipc.PKCS11Handler`.
 
 Practically: `xkeysigner.NewSigner` only succeeds while the **xKey GUI
 application is running** (desktop session, or a headless Wails/GUI process
@@ -59,8 +67,7 @@ xkeysigner requests.
 
 The alternative — importing an `pkg/*` PKCS#11 client type directly —
 would create a dependency from the root `go-xkms` module onto `xkey`,
-inverting the ownership boundary `xkey/CLAUDE.md`'s SDK-boundary rule
-protects (`xkey` consumes `go-xkms` via `sdk/go`; nothing in `go-xkms`
+inverting the SDK ownership boundary (`xkey` consumes `go-xkms` via `sdk/go`; nothing in `go-xkms`
 should need to import `xkey`). A small JSON-over-Unix-socket protocol
 avoids that entirely: `go-xkms/pkg/xkeysigner` depends on nothing from `xkey`, and
 the wire contract (`pkg/ipc`) is the only coupling.
@@ -69,7 +76,7 @@ the wire contract (`pkg/ipc`) is the only coupling.
 
 `sdk/go/xkey_auth.go`'s `xkeyAuthResolver` wraps `xkeysigner.TLSClientConfig`
 and `xkeysigner.NewSigner`, and is reached through the public SDK option
-`xkms.WithXKeyAuth(socketPath)` (`sdk/go/options.go:255-275`): a go-xkms
+`xkms.WithXKeyAuth(socketPath)` (`sdk/go/options.go`): a go-xkms
 SDK client can authenticate to `xkmsd` via mTLS using whatever PIV 9a
 certificate the local xKey GUI is presenting, with no certificate or key
 material handled by the calling process directly — every signing operation
@@ -87,19 +94,20 @@ the private key.
 
 `SignerConfig.Slot` accepts any of the four; `NewSigner` validates against
 `validPIVSlots` and returns `ErrInvalidSlot` for anything else
-(`go-xkms/pkg/xkeysigner/signer.go:38-44, 144-150`).
+(`go-xkms/pkg/xkeysigner/signer.go`).
 
 ## Trust and failure model
 
 - Each `Sign` call opens a **fresh** socket connection, sends one JSON
   request, reads one response, and closes — there is no persistent session
-  or connection pooling (`signer.go:280-306`).
+  or connection pooling (`Signer.sendIPC` in `signer.go`).
 - A 5-second IPC deadline (`ipcTimeout`) applies to the whole
   connect+send+receive round trip, so a hung or absent GUI process fails
   fast rather than blocking a caller indefinitely.
 - The barrier gates every operation on the GUI side: `PKCS11IPCHandler`
-  calls `checkBarrier()` before delegating to the embedded transport
-  (`pkg/gui/services/pkcs11_ipc_handler.go:56-59, 87-90`), so a sealed
+  runs each one through `invokePKCS11`, which calls `checkBarrier()` before
+  delegating to the embedded transport
+  (`pkg/gui/services/pkcs11_ipc_handler.go`), so a sealed
   barrier makes `xkeysigner` fail exactly as any other PKCS#11 consumer of
   a sealed key would — there is no separate bypass for this path.
 - The private key itself never crosses the socket in either direction;
