@@ -153,8 +153,14 @@ since it can itself be the way an operator reaches the machine.
 
 ### Layout
 
-Images work with both physical USB flash drives and QEMU virtual machines,
-so xkey and all its encrypted data travel on a single USB device.
+An image is written to a physical USB flash drive (or used as a file), so
+xkey and all its encrypted data travel on a single USB device. The image
+does not boot: `populateFAT32` (`pkg/usb/image.go`) writes only the
+`.xkey-home` marker, `xkey.sh`, `README.txt` and the binaries to the first
+partition, with no bootloader, kernel or operating system. The partition's
+`EF00` type does not make it bootable. An image file can be attached as a
+raw disk to a virtual machine that runs its own operating system, where
+`xkey.sh` is run from the first partition as on a real drive.
 
 ```
 +---------------------------+-----------------------------------+
