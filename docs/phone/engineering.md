@@ -79,6 +79,40 @@ structs, methods) but every method returns `ErrBLEUnavailable` /
 regardless of build (`ble_transport_stub.go`, `ble_peripheral_stub.go`,
 `go-xkms/pkg/pairingproto/usb_transport_stub.go`).
 
+### The conformance probe's transport — `cmd/e2eprobe`
+
+The probe runs over TCP unless `-transport usb` is given. **No build has USB
+support yet**, with or without the `usb` tag: a USB run stops with
+`FAIL setup: usb transport: built without USB support` and exit status 1,
+before the static key is loaded (`cmd/e2eprobe/usb_stub.go`).
+
+| Argument | Default | Valid with | Meaning |
+|---|---|---|---|
+| `-transport` | `tcp` | — | `tcp` or `usb` |
+| `--enable-tcp` | off | `tcp` | The TCP opt-in for this run |
+| `[address]` | `localhost:8444` | `tcp` | The phone's `host:port` |
+| `-usb-serial` | empty | `usb` | Use only the device with this serial |
+| `-usb-enum-timeout` | `10s` | `usb` | Bounds the wait for the phone to come back in accessory mode |
+| `-usb-open-timeout` | `60s` | `usb` | Bounds the first identity write: the phone opens the accessory only after its user taps the prompt |
+
+The two timeouts bound separate waits, so either may be the longer. The
+USB flags are parsed and checked today; the USB transport that applies them
+is not built yet.
+
+These are argument errors, reported as `FAIL setup: arguments: …` with exit
+status 1; none is ignored:
+
+- a `-transport` value other than `tcp` and `usb`;
+- a `-usb-*` flag without `-transport usb`, even one set to its default;
+- `--enable-tcp` or an address with `-transport usb`;
+- a USB timeout that is zero or negative.
+
+A USB run needs no TCP opt-in, so it resolves no xKey home and loads no
+configuration: `phone.tcp_transport_enabled` has no effect on it, and a
+locked home does not stop it. A TCP run, and a run whose arguments do not
+parse, check the home and load its configuration first, so an error there is
+reported before an argument error.
+
 ### Attestation continuity
 
 ```go
