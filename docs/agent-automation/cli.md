@@ -47,11 +47,11 @@ printf '%s' "$XKEY_PIN" | xkey auth login --pin-stdin \
     --server "$XKMS" --email agent-build@example.com
 ```
 
-Use `--pin-stdin`. There is no `--pin` value flag (go-xkms#272 removed it): a
+Use `--pin-stdin`. There is no `--pin` value flag: a
 value on the command line is visible to every other process on the host via
 `ps`, which is a wider audience than the IPC socket or the server connection
 the PIN is usually headed for. `--spki-pin` is the server's public-key pin, an
-unrelated, still-present value flag on `xkey auth register` — it never carries a credential, only a
+unrelated value flag on `xkey auth register` — it never carries a credential, only a
 fingerprint, and is recorded on the server entry for later runs.
 
 ## `xkey unlock`
@@ -75,7 +75,7 @@ printf '%s' "$XKEY_PIN" | xkey unlock --pin-stdin
 
 A wrong PIN over `unlock` is counted against its own budget of 8 attempts
 (`AppLockPINMaxAttempts`), independent of and in addition to whatever counter
-the PIN backend or hardware strategy keeps (go-xkms#272). It exists because
+the PIN backend or hardware strategy keeps. It exists because
 that other counter is not always reachable: the software PIN backend keeps
 none of its own, and a sealed barrier's counter lives behind the very barrier
 the PIN is trying to open. The budget is persisted outside the barrier, at
@@ -137,7 +137,7 @@ success it has not confirmed.
 
 `unlock`'s PIN goes to the same governing backend as `xkey pin verify --type
 user` and the GUI's own unlock — software, TPM2 or PKCS#11, resolved once
-per data directory and recorded at `<dataDir>/pin/strategy` (go-xkms#307).
+per data directory and recorded at `<dataDir>/pin/strategy`.
 A device provisioned through the desktop GUI's TPM2 wizard, then driven
 headlessly from a container or CI runner with no TPM reachable, has a
 governing strategy the automation host cannot serve. `xkey extension serve`
