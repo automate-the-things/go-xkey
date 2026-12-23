@@ -137,15 +137,13 @@ temporarily.
 `<xkey data dir>` is the shared `resolveDataDir("")` chain
 (`cmd/xkey/cmd/datadir.go`). The OIDC commands have no `--data-dir` flag and
 pass an empty flag value, so the chain is `XKEY_DATA_DIR`, then the
-`data_dir` config key, then `~/.xkey/data`. This is a deliberate change
-from the pre-#4 fixed `~/.xkey/tokens.json`: the token store now lives
-alongside every other barrier-aware CLI store instead of at its own special
-top-level path.
+`data_dir` config key, then `~/.xkey/data`, so the token store lives
+alongside every other barrier-aware CLI store rather than at its own
+top-level path (#4).
 
 The AWS DPoP session store (`oidc_aws.go`, `oidc_aws_session_store.go`) is a
 **separate** store holding the AWS-specific DPoP signing key and refresh
-token; it was out of scope for go-xkms#4 and unaffected by that change, but
-go-xkms#1325 closes the gap by moving it behind the identical decision:
+token. It sits behind the identical decision (go-xkms#1325):
 
 | Condition | Location |
 |---|---|
@@ -153,11 +151,11 @@ go-xkms#1325 closes the gap by moving it behind the identical decision:
 | No `--session-store` override, no barrier | `<xkey data dir>`, unencrypted go-qrdb file store, key `oidc/aws-session.json` |
 | `--session-store <dir>` explicitly set (directly on `xkey oidc aws`, or saved on an AWS provider via `xkey oidc providers add --session-store`) | `<dir>` exactly, unencrypted go-qrdb file store — bypasses barrier auto-detection entirely |
 
-`--session-store`'s flag default (`~/.xkey/aws-session`) is no longer
-where the session itself is written when left at that default; the flag's
-value is still used, always, to derive the default log-file and PID-file
+`--session-store`'s flag default (`~/.xkey/aws-session`) is not where the
+session itself is written when left at that default; the flag's value is
+used, always, to derive the default log-file and PID-file
 directories for `--background`/`--auto-refresh` (`getAWSDefaultLogFile`,
-`getAWSPIDFile`) — those are not secrets, so they keep the historical
+`getAWSPIDFile`) — those are not secrets, so they keep the
 `~/.xkey/logs`/`~/.xkey/pids` layout regardless of where the session data
 lives, exactly like `--token-store`'s default does for the RP token store's
 own log/PID paths (`getDefaultLogFile`, `getPIDDir`).
@@ -190,21 +188,17 @@ argument.
 ## Rejected alternatives
 
 - **A second, OIDC-specific encryption scheme** (e.g. an AES-GCM key fixed or
-  derived independently of the barrier). The GUI's own `go-xkms/pkg/oidc.FileTokenStore`
-  no-barrier fallback did exactly this through go-xkms#1203 — a key compiled
-  into the binary is not a secret, so it gave `tokens.json` no real
-  confidentiality — and was replaced by an in-memory-only store rather than
-  fixed by inventing a better independent key (see
-  [engineering.md](engineering.md#gui-token-store-go-xkms1203)); go-xkms#1325
-  later deleted `FileTokenStore` itself once nothing called it. The CLI's
-  other secret stores (`xkey oath`, `xkey fido2 --storage barrier`) never had
-  this second scheme; reusing `resolveSecretStoreBackend` here keeps exactly
+  derived independently of the barrier). A key compiled into the binary is not a secret and gives a token file no
+  real confidentiality, so the GUI's no-barrier path keeps tokens in memory
+  only rather than inventing an independent key (see
+  [engineering.md](engineering.md#gui-token-store-go-xkms1203)). The CLI's
+  other secret stores (`xkey oath`, `xkey fido2 --storage barrier`) have no
+  second scheme either; reusing `resolveSecretStoreBackend` here keeps exactly
   one CLI mechanism that decides "is the barrier initialized," rather than a
   second, independently-drifting one.
-- **Migrating the pre-#4 plaintext file automatically.** Rejected per the
-  stack's no-backward-compatibility policy during the pre-release alpha: an
-  automatic migration path is itself a legacy read path this stack does not
-  carry.
+- **Migrating a plaintext `~/.xkey/tokens.json` automatically.** Rejected per
+  the stack's no-backward-compatibility policy: an automatic migration path is
+  a second read path this stack does not carry.
 - **Per-issuer token storage** (reusing `go-xkms/pkg/oidc.DAOStore` directly).
   Rejected because the CLI's UX has never supported concurrent provider
   sessions; adopting it here would be a silent, unrequested product change
