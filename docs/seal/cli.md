@@ -389,16 +389,21 @@ barrier`) both accept the barrier flags below. For a `tpm2`-strategy
 barrier they try TPM-policy auto-unseal first, then a direct TPM unseal with
 an empty password. The direct unseal works only for a barrier created without a
 password, which `xkey barrier init` refuses to create, so a `tpm2` barrier made
-by the CLI needs an enrolled auto-unseal policy. For a
-cloud KMS strategy (`aws_kms`, `gcp_kms`, `azure_kv`, `vault`) they rebuild
-the backend from the connection settings in the config file the CLI loaded
-and unseal with it — no password. `xkey barrier init` saved those settings
-to `~/.config/xkey/xkey.yaml`, which the CLI does not read by default, so
-pass `--config ~/.config/xkey/xkey.yaml` or copy the settings into the
-CLI's file (see `xkey barrier init`). For `pkcs11` they release
-the token PIN that `xkey barrier init` sealed to the TPM, log in to the token
-named in the config file, and unseal, again with no password. For `software`
-they need a password. `shamir` is refused with a typed error naming the
+by the CLI needs an enrolled auto-unseal policy. `fido2` still refuses to start
+without a password flag or `XKEY_BARRIER_PASSWORD`, even with the policy
+enrolled; on a `tpm2` barrier it does not use the value, so any non-empty value
+satisfies the check. For a cloud KMS strategy (`aws_kms`, `gcp_kms`,
+`azure_kv`, `vault`) `extension serve` rebuilds the backend from the
+connection settings in the config file the CLI loaded and unseals with it — no
+password. `xkey barrier init` saved those settings to
+`~/.config/xkey/xkey.yaml`, which the CLI does not read by default, so pass
+`--config ~/.config/xkey/xkey.yaml` or copy the settings into the CLI's file
+(see `xkey barrier init`). For `pkcs11` `extension serve` releases the token
+PIN that `xkey barrier init` sealed to the TPM, logs in to the token named in
+the config file, and unseals, again with no password. `fido2` opens neither a
+cloud KMS nor a `pkcs11` barrier: it does not set up those strategies, so its
+unseal fails with "strategy unavailable". For `software` both need the
+barrier password, and `fido2` does not try the policy. `shamir` is refused with a typed error naming the
 interactive alternative, because no headless process can collect an operator
 quorum.
 
