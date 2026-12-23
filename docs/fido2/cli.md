@@ -7,8 +7,8 @@ Binary: `xkey`. This page covers the verbs this folder owns: `xkey touch`,
 `xkey unlock`, `xkey fido2 status` and `xkey fido2 provision-attestation`.
 
 `--socket` on every verb below is the root command's persistent flag
-(`socketFlagName`, `cmd/xkey/cmd/root.go`), also set by the config key
-`ipc.socket` or the environment variable `XKEY_IPC_SOCKET`. Left empty it is
+(`socketFlagName`, `cmd/xkey/cmd/root.go`), also set by the environment
+variable `XKEY_IPC_SOCKET`; no config file key sets it. Left empty it is
 derived from `XKEY_HOME`, else `$XDG_RUNTIME_DIR/xkey/xkey.sock`, else a
 per-user fallback (`$TMPDIR` or `~/Library/Caches` on macOS, `~/.xkey/run`
 elsewhere); the directory must be mode 0700 and owned by you.
@@ -173,9 +173,11 @@ daemon owns the device state while it runs, so `provision-attestation`
 refuses while `xkey fido2 status` reports one listening
 (`ErrFIDO2DaemonRunning`), and refuses on
 `--storage memory` (`ErrAttestProvisionVolatileStorage`), where a
-provisioned identity cannot survive the process exiting. Set
-`fido2.attestation` to `packed` so the running daemon actually presents the
-identity once installed — the command names this when the current setting
+provisioned identity cannot survive the process exiting. Start the daemon
+with `--attestation packed` or set `XKEY_FIDO2_ATTESTATION=packed` so it
+actually presents the identity once installed (the daemon reads
+`fido2.attestation` from `~/.config/xkey/xkey.yaml`, else
+`/etc/xkey/xkey.yaml`, never from `--config` or the home's `config.yaml`) — the command names this when the current setting
 would leave it unused.
 
 An unreachable CA (`ErrAttestProvisionCAUnreachable`) or a refused request

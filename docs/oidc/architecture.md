@@ -131,8 +131,8 @@ and logging in again costs the operator one browser round trip.
 
 `<xkey data dir>` is the shared `resolveDataDir("")` chain
 (`cmd/xkey/cmd/datadir.go`). The OIDC commands have no `--data-dir` flag and
-pass an empty flag value, so the chain is `XKEY_DATA_DIR`, then the
-`data_dir` config key, then `~/.xkey/data`. The token store lives beside every other
+pass an empty flag value, so the chain is `XKEY_DATA_DIR`, then
+`~/.xkey/data`. The token store lives beside every other
 barrier-aware CLI store.
 
 The AWS DPoP session store (`oidc_aws.go`, `oidc_aws_session_store.go`) is a
