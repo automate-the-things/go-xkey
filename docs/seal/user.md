@@ -1,6 +1,6 @@
 # Seal & Auto-Unseal — User Guide
 
-> **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkey` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## Set up the barrier
 
@@ -18,7 +18,18 @@ xkey barrier init --strategy gcp_kms --gcp-project-id my-project \
   --gcp-location us-east1 --gcp-key-ring xkey-barrier
 xkey barrier init --strategy azure_kv --azure-vault-url https://my-vault.vault.azure.net/
 xkey barrier init --strategy vault --vault-address https://vault.example.com:8200
+
+# Or seal under a key on a PKCS#11 HSM token (prompts for the token PIN,
+# then the barrier password):
+xkey barrier init --strategy pkcs11 \
+  --pkcs11-library /usr/lib/softhsm/libsofthsm2.so --pkcs11-token xkey-barrier
 ```
+
+The pkcs11 strategy saves the module and token label in the config file.
+Its token PIN is never a flag: it is prompted for (or read from the first
+line of piped stdin, before the barrier password) and sealed to this host's
+TPM under the platform PCR policy, so every later unseal logs in to the
+token unattended.
 
 Once initialized, every barrier-aware command (`xkey oath`, `xkey backup`,
 `xkey fido2 --storage barrier`, the OIDC token store, `xkey extension
@@ -98,9 +109,11 @@ and the TPM stops releasing the barrier password:
 ```bash
 xkey tpm policy verify boot-policy
 # Policy:    boot-policy
-# PCR state: PCRs changed: 7
-# Approval:  current
+# Branch <branch>:  PCRs changed: 7; approval current
 ```
+
+One line is printed per policy branch, and the command exits with an error
+when the policy is not satisfied.
 
 If the new boot state is trusted (you made the update deliberately), unseal
 once with the password and re-approve the policy — nothing is re-sealed:
