@@ -278,10 +278,21 @@ func probeMain(ctx context.Context, argv []string, out io.Writer, logger *slog.L
 		c.printf("FAIL setup: %v\n", err)
 		return 1
 	}
-	if !probe(ctx, tr, staticKey, logger, out) {
+	run := probe
+	if _, usb := usbRunArgs(argv); usb {
+		run = probeUSB
+	}
+	if !run(ctx, tr, staticKey, logger, out) {
 		return 1
 	}
 	return 0
+}
+
+// usbRunArgs parses argv and reports whether it is a valid command line for
+// a USB run. The TCP opt-in key only affects a TCP run, so it is not read.
+func usbRunArgs(argv []string) (probeArgs, bool) {
+	args, err := parseProbeArgs(argv, false)
+	return args, err == nil && args.transport == transportUSB
 }
 
 // setupProbe is the probe's entry up to a connected transport. A USB run
@@ -289,8 +300,7 @@ func probeMain(ctx context.Context, argv []string, out io.Writer, logger *slog.L
 // other run, one whose arguments do not parse included, reads the opt-in
 // first. On success the caller owns the transport and the key.
 func setupProbe(ctx context.Context, argv []string, out io.Writer) (pairingproto.Transport, *bootstrap.NoiseStaticKey, error) {
-	// The key only affects a TCP run, so false here decides nothing.
-	if args, err := parseProbeArgs(argv, false); err == nil && args.transport == transportUSB {
+	if args, usb := usbRunArgs(argv); usb {
 		return setupUSB(ctx, args, out)
 	}
 	keyEnabled, err := activeTCPOptIn()
@@ -371,11 +381,23 @@ func reportedStaticKey(out io.Writer) (*bootstrap.NoiseStaticKey, error) {
 	return staticKey, nil
 }
 
-// probe pairs with the phone over tr, runs the conformance families and
-// reports them to out. It takes ownership of tr and staticKey, and reports
-// whether every required step passed and teardown released the key.
+// probe is probeWith for a TCP run.
 func probe(ctx context.Context, tr pairingproto.Transport, staticKey *bootstrap.NoiseStaticKey,
-	logger *slog.Logger, out io.Writer) (passed bool) {
+	logger *slog.Logger, out io.Writer) bool {
+	return probeWith(ctx, tr, staticKey, logger, out, false)
+}
+
+// probeUSB is probeWith for a USB run.
+func probeUSB(ctx context.Context, tr pairingproto.Transport, staticKey *bootstrap.NoiseStaticKey,
+	logger *slog.Logger, out io.Writer) bool {
+	return probeWith(ctx, tr, staticKey, logger, out, true)
+}
+
+// probeWith pairs with the phone over tr, runs the conformance families,
+// then for a USB run the store status checks, and reports them to out. It takes ownership of tr and staticKey, and reports
+// whether every required step passed and teardown released the key.
+func probeWith(ctx context.Context, tr pairingproto.Transport, staticKey *bootstrap.NoiseStaticKey,
+	logger *slog.Logger, out io.Writer, usb bool) (passed bool) {
 	c := &console{w: out}
 	// Teardown is one ordered block rather than three defers, because defer
 	// LIFO gave Stop -> Close -> Destroy with no join in between: Stop does not
@@ -452,6 +474,9 @@ func probe(ctx context.Context, tr pairingproto.Transport, staticKey *bootstrap.
 
 	runID := fmt.Sprintf("%x", time.Now().UnixMilli())
 	conformance(p, runID, staticKey.PublicBytes())
+	if usb {
+		usbStoreFamily(p)
+	}
 	return report(c, p.steps)
 }
 

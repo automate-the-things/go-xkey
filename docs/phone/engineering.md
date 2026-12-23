@@ -116,6 +116,20 @@ locked home does not stop it. A TCP run, and a run whose arguments do not
 parse, check the home and load its configuration first, so an error there is
 reported before an argument error.
 
+A USB run also checks the phone's store status, after the checks every run
+makes and on the same session (`cmd/e2eprobe/usb_checks.go`). A TCP run sends
+neither request. Each is a required step:
+
+| Step and method | Fields that must be present |
+|---|---|
+| `PasswordStoreStatus` | `access_mode`, `is_locked`, `barrier_sealed`, `auto_unsealed`, `password_count` |
+| `SealStoreStatus` | `available`, `secret_count` (`sealer_id` and `secret_names` may be left out) |
+
+The checks are of the methods, not of the stores: a complete answer passes
+whatever state it reports, a locked password store or an unavailable seal
+store included. An RPC error, an unknown method, a required field that is
+missing or null, or a field of the wrong type fails the step.
+
 ### Attestation continuity
 
 ```go
