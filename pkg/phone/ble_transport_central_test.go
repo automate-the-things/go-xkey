@@ -259,7 +259,6 @@ func TestBLETransport_Connect_EstablishesSession(t *testing.T) {
 	}
 }
 
-
 // A device the transport trusted is untrusted again at Close unless the
 // caller kept the trust, so a refused pairing leaves no trusted device.
 func TestBLETransport_Close_RevokesTrustNobodyKept(t *testing.T) {

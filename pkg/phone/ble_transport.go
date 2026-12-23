@@ -1121,7 +1121,6 @@ func (t *BLETransport) CleanStaleBlueZEntry(address string) {
 	t.sleep(500 * time.Millisecond)
 }
 
-
 // blueZEntryUnpaired reports whether bluetoothctl info output states the
 // device is neither paired nor bonded. Output that lacks the Paired line,
 // or says yes to Paired or Bonded, is not unpaired.
@@ -1250,7 +1249,6 @@ func (t *BLETransport) trustBlueZDevice(address string) error {
 	}
 	return nil
 }
-
 
 // grantTrustLocked marks address trusted in BlueZ so the bond survives
 // reconnects. A device that was not trusted before is recorded in
