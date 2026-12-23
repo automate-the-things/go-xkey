@@ -1,6 +1,7 @@
 # Device Pairing and Enrollment — CLI
 
 > **Status: NORMATIVE** · Feature: `device` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 Binary: `xkey`. Parent command: `xkey device` (also reachable as `xkey
 phone`, its cobra alias — `cmd/xkey/cmd/device.go:Aliases`).
@@ -42,7 +43,7 @@ xkey device unpair "Pixel-8" --force
 
 ## `device relay`
 
-`device relay` (go-xkms#1306) is **not** a pairing mechanism — there is no
+`device relay` is **not** a pairing mechanism — there is no
 QR code, and no `--scan` counterpart on the desktop side. It serves an
 **already-paired** device's phone-initiated session over TCP, the exact
 counterpart to `device listen`'s BLE peripheral: pinned to that device's
