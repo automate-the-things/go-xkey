@@ -5470,7 +5470,8 @@ jobs:
                 ./pkg/serverregistry ./pkg/shellquote ./pkg/sshlocal ./pkg/sshstore ./pkg/sync \
                 ./pkg/tokenstore ./pkg/usb ./pkg/xhome
           # go test exits 0 when a test skips or -run matches nothing, so the
-          # leg reads the PASS lines of Socket and Address from the output.
+          # leg reads the PASS lines of Socket and Address from the output, and
+          # a PASS or SKIP line of DevicePath.
           - leg: tpm forms
             tier: full
             network: none
@@ -5488,6 +5489,9 @@ jobs:
               done
               if grep -q '^--- SKIP: TestTPMForms_DevicePath ' "$log"; then
                 echo "::notice::TestTPMForms_DevicePath was skipped (no usable /dev/vtpmx in this container): this leg does not prove the device path form"
+              elif ! grep -q '^--- PASS: TestTPMForms_DevicePath ' "$log"; then
+                echo "::error::TestTPMForms_DevicePath did not run: the output has no PASS and no SKIP line for it"
+                exit 1
               fi
           - leg: wailsjs
             tier: code
