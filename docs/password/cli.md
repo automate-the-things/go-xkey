@@ -27,7 +27,7 @@ the store's location and its session state have different authorities.
 | `--notes` | | Optional notes |
 | `--title` | | Display title for the credential |
 | `--username` | | Username or login |
-| `--url` | | Website URL, used by the browser extension for domain matching |
+| `--url` | | Website URL, used for autofill domain matching. Autofill reads the app's store; an entry added here is offered only by `xkey extension serve --no-barrier` |
 | `--store` | `~/.xkey/data/staticpw` (resolved via `featureDataDir`, `datadir.go`) | Path to the password store |
 
 There is no `--password` value flag: a value on the command line is visible
@@ -47,7 +47,7 @@ xkey password add --name "WiFi" --generate --length 64 --charset alphanumeric --
 | Flag | Default | Description |
 |---|---|---|
 | `--store` | `~/.xkey/data/staticpw` | Path to the password store |
-| `--show-passwords` | `false` | Reveal values; requires `--source disk` |
+| `--show-passwords` | `false` | Reveal values; requires `--source disk` while the app is running |
 | `--socket` | auto-detect | IPC socket of a running daemon (global flag) |
 | `--source` | `auto` | `auto`, `daemon`, or `disk` |
 

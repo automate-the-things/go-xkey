@@ -18,7 +18,7 @@ type StaticPassword = xkms.StaticPassword
 type Store = xkms.StaticPasswordStore
 type DAOStore = xkms.StaticPasswordDAOStore
 type ExpiryChecker = xkms.StaticPasswordExpiryChecker
-type TeamStore = xkms.StaticPasswordTeamStore       // multi-tenant, no xkey CLI/GUI surface
+type TeamStore = xkms.StaticPasswordTeamStore       // used by the GUI's team list; no CLI
 type TeamEntity = xkms.StaticPasswordTeamEntity
 type DAOTeamStore = xkms.StaticPasswordDAOTeamStore
 
@@ -215,10 +215,11 @@ type constants shared with the extension protocol.
   xkmsd`, always do (`cmd/xkey/cmd/password.go`, doc comment on
   `PasswordCmd`).
 - **Password values never cross the daemon IPC socket.**
-  `resolvePasswordList` returns `ErrPasswordValuesNotOverIPC` before ever
-  asking the daemon when `--show-passwords` is set
-  (`password.go`, `resolvePasswordList`); only the on-disk path
-  (`--source disk`) can reveal a value.
+  `resolvePasswordList` asks the daemon first and, when `--show-passwords`
+  is set and a daemon answered, returns `ErrPasswordValuesNotOverIPC`
+  instead of its list (`password.go`, `resolvePasswordList`). With no
+  daemon, or one that does not serve live state, `--source auto` reads the
+  values from disk; only the on-disk path can reveal a value.
 - **`pkg/staticpw` has no field-level encryption or store-level session
   type.** See architecture.md. Do not assume a
   field-level `ENC:` prefix appears in an `xkey`-written entry; a written
