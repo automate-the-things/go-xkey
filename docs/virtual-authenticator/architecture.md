@@ -12,7 +12,7 @@ one, you have to carry it, and an agent or a CI job cannot touch it.
 xkey's virtual authenticator **is** a FIDO2 authenticator — it presents itself
 to the operating system as a USB HID device, so browsers and every WebAuthn
 consumer treat it as real hardware. The credentials it holds live under xkey's
-own protection: a TPM, a PKCS#11 token, a paired phone, or software.
+own protection: a TPM, a paired phone, or software.
 
 This is the mirror image of [`go-xkms/pkg/fido2`](https://github.com/automate-the-things/go-xkms/blob/main/docs/fido2-ctap2/architecture.md),
 which *drives* an authenticator. Here xkey *is* one.
@@ -85,7 +85,7 @@ Linux UHID  ←→  go-xkms/pkg/fido2/uhid
 go-xkms/pkg/fido2/authenticator — CTAP2 commands, PIN protocol, extensions
    ├── user presence:  a handler named at construction (socket + xkey touch, terminal, auto-grant)
    ├── credentials:    credential storage backend
-   └── key material:   key_manager → keybackend → software | tpm2 | pkcs11 | phone
+   └── key material:   key_manager → keybackend → software | tpm2 | phone
 ```
 
 `--cdp` adds a second front end: the Chrome DevTools virtual-authenticator
