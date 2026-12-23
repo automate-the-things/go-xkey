@@ -132,16 +132,17 @@ credential with `ErrStoreNotFound` in the restore errors.
 
 `Scanner.ScanScreen`/`ScanAllScreens` capture the desktop display(s) and
 decode QR codes with `gozxing`. `xkey oath scan` builds a `NewScanner` with
-`AllowMultiple` set and calls `ScanScreen`, so it can list several codes and
-take `--index`; `ScanScreenForOTP` is a one-result convenience it does not use.
-Scanning is local desktop capture (`github.com/kbinani/screenshot`), not a
-camera or file-based QR reader.
+`AllowMultiple` set and calls `ScanScreen`. The decoder returns at most one
+code for each display, so several codes, and a use for `--index`, arise only
+with several displays; `ScanScreenForOTP` is a one-result convenience it does
+not use. Scanning is local desktop capture (`github.com/kbinani/screenshot`),
+not a camera or file-based QR reader.
 
 ## Data flow: `xkey oath scan`
 
 1. `Scanner.ScanScreen`/`ScanAllScreens` capture the requested display(s).
-2. Each detected QR payload is handed to `oath.ParseURI`, which validates and
-   builds a `Credential`.
+2. The QR payload found on each display (at most one) is handed to
+   `oath.ParseURI`, which validates and builds a `Credential`.
 3. The user confirms (or `--yes` skips confirmation).
 4. `openOATHStore` resolves the destination store (barrier-backed or plain
    file) and `Store.Add` persists the credential.
