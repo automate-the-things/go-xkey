@@ -1282,6 +1282,20 @@ assert-tests-in-ci-selftest:
 build-tags-selftest:
 	@./scripts/xkey-build-tags.test.sh
 
+# The licence inventory of the release (#54; SPEC row sbom): every module
+# the four release variants link on amd64 and arm64 (go list -deps under
+# XKEY_BACKEND_TAGS, the release's tag set) and every frontend package, with
+# its licence from the pinned Trivy, against docs/licence-allowlist. A
+# report, not a gate: off-list and unknown lines do not fail it.
+.PHONY: licence-inventory licence-inventory-selftest
+## licence-inventory: List the release's Go modules and frontend packages with their licences, marked allowed, off-list or unknown against docs/licence-allowlist (needs trivy: make install-trivy)
+licence-inventory:
+	@XKEY_RELEASE_TAGS="$(XKEY_BACKEND_TAGS)" GO="$(GO)" ./scripts/licence-inventory.sh
+
+## licence-inventory-selftest: Prove the licence inventory marks allowed, off-list, unknown and two-licence dependencies right and fails on a failed tool or an empty module list (fixtures, no network)
+licence-inventory-selftest:
+	@./scripts/licence-inventory.test.sh
+
 .PHONY: secure-analyzer-selftest
 ## secure-analyzer-selftest: Prove the secure-analyzer gate goes red on a planted violation and green on its clean counterpart
 secure-analyzer-selftest:
@@ -1291,8 +1305,8 @@ secure-analyzer-selftest:
 # job in the toolchain image with no network: none starts a container, calls
 # sudo or installs a tool.
 .PHONY: lint-gates
-## lint-gates: Run the gates beside lint (fmt-check, vet, check-skill-reference, secure-analyzer-selftest, secure-analyzer, build-tags-selftest, assert-tests-in-ci-selftest)
-lint-gates: fmt-check vet check-skill-reference secure-analyzer-selftest secure-analyzer build-tags-selftest assert-tests-in-ci-selftest
+## lint-gates: Run the gates beside lint (fmt-check, vet, check-skill-reference, secure-analyzer-selftest, secure-analyzer, build-tags-selftest, assert-tests-in-ci-selftest, licence-inventory-selftest)
+lint-gates: fmt-check vet check-skill-reference secure-analyzer-selftest secure-analyzer build-tags-selftest assert-tests-in-ci-selftest licence-inventory-selftest
 	@echo "$(GREEN)$(BOLD)✓ Lint gates passed$(RESET)"
 
 # gosec exclusions are go-xkms's (each documented there); go-xkms's gosec run
