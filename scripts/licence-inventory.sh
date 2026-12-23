@@ -40,7 +40,7 @@
 # Environment: XKEY_RELEASE_TAGS (required; the Makefile passes
 # XKEY_BACKEND_TAGS), GO, TRIVY (default: GOPATH/bin/trivy, where
 # `make install-trivy` puts it, else the first on PATH; it must report the
-# version in .trivy-version), LICENCE_ALLOWLIST, PACKAGE_LOCK,
+# version in TRIVY_VERSION_FILE, default .trivy-version), LICENCE_ALLOWLIST, PACKAGE_LOCK,
 # FRONTEND_NOTICES, VENDORED_SDK, LICENCE_ARCHES (default "amd64 arm64").
 set -euo pipefail
 
@@ -50,6 +50,7 @@ ALLOWLIST=${LICENCE_ALLOWLIST:-$ROOT/docs/licence-allowlist}
 PACKAGE_LOCK=${PACKAGE_LOCK:-$ROOT/frontend/package-lock.json}
 FRONTEND_NOTICES=${FRONTEND_NOTICES:-$ROOT/frontend/dist/THIRD-PARTY-NOTICES.md}
 VENDORED_SDK=${VENDORED_SDK:-$ROOT/frontend/src/lib/vendor/go-xkms-sdk}
+TRIVY_VERSION_FILE=${TRIVY_VERSION_FILE:-$ROOT/.trivy-version}
 ARCHES=${LICENCE_ARCHES:-amd64 arm64}
 VARIANTS="standard fips cli cli-fips"
 
@@ -70,12 +71,19 @@ fi
 if [ -z "$TRIVY" ] || { [ ! -x "$TRIVY" ] && ! command -v "$TRIVY" >/dev/null 2>&1; }; then
 	die "trivy is required (make install-trivy)"
 fi
-pin=$(tr -d '[:space:]' <"$ROOT/.trivy-version") || die "cannot read $ROOT/.trivy-version"
-[ -n "$pin" ] || die "$ROOT/.trivy-version is empty"
+# scripts/install-trivy.sh's rule: the file holds exactly one
+# whitespace-delimited token (a split `0.74 .0` or a second line is refused,
+# not joined), and that token is a bare semver.
+[ -r "$TRIVY_VERSION_FILE" ] || die "cannot read $TRIVY_VERSION_FILE"
+pins=()
+read -r -d '' -a pins <"$TRIVY_VERSION_FILE" || true
+[ "${#pins[@]}" -eq 1 ] || die "$TRIVY_VERSION_FILE must hold one version, it holds ${#pins[@]} words"
+pin=${pins[0]}
+[[ $pin =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]] || die "$TRIVY_VERSION_FILE: '$pin' is not a bare semver"
 have=$("$TRIVY" --version 2>/dev/null) || die "$TRIVY --version failed"
 have=${have#*Version: }
 have=${have%%[[:space:]]*}
-[ "$have" = "$pin" ] || die "$TRIVY is trivy $have, .trivy-version pins $pin (make install-trivy)"
+[ "$have" = "$pin" ] || die "$TRIVY is trivy $have, $TRIVY_VERSION_FILE pins $pin (make install-trivy)"
 [ -r "$ALLOWLIST" ] || die "cannot read the allowlist $ALLOWLIST"
 [ -r "$PACKAGE_LOCK" ] || die "cannot read $PACKAGE_LOCK"
 [ -r "$FRONTEND_NOTICES" ] || die "cannot read $FRONTEND_NOTICES (make frontend-build writes it)"

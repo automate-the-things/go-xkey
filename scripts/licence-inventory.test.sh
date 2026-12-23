@@ -243,6 +243,18 @@ run TRIVY= FAKE_TRIVY_VERSION=0.1.0
 eq "without TRIVY, the GOPATH/bin trivy is used, not the first on PATH" 0 "$RC"
 run TRIVY= FAKE_TRIVY_VERSION=0.1.0 FAKE_GOPATH="$WORK/nogopath"
 fails "without TRIVY or GOPATH/bin/trivy, a PATH trivy of another version fails"
+# scripts/install-trivy.sh takes .trivy-version only when it holds one
+# whitespace-delimited token: a split version must not join into the one
+# trivy reports.
+printf '0.74 .0\n' >"$WORK/trivy-version-split"
+run TRIVY_VERSION_FILE="$WORK/trivy-version-split" FAKE_TRIVY_VERSION=0.74.0
+fails "a split version in .trivy-version fails"
+printf '0.74.0\n0.75.0\n' >"$WORK/trivy-version-two"
+run TRIVY_VERSION_FILE="$WORK/trivy-version-two" FAKE_TRIVY_VERSION=0.74.0
+fails "two versions in .trivy-version fail"
+printf '  0.74.0  \n\n' >"$WORK/trivy-version-padded"
+run TRIVY_VERSION_FILE="$WORK/trivy-version-padded" FAKE_TRIVY_VERSION=0.74.0
+eq "a version padded with whitespace is that version" 0 "$RC"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
