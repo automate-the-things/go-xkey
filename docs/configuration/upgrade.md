@@ -39,6 +39,11 @@ Its limits:
 - When the OATH store is barrier-encrypted, give the barrier password with
   `--barrier-password-stdin`, `--barrier-password-file` or
   `XKEY_BARRIER_PASSWORD`.
+- Once `xkey barrier init` has run, `xkey backup create` (and `restore`)
+  fails with `ErrBackupBarrierEncrypted` unless both `--trust-store` and
+  `--password-store` are given: the trust and password stores have no
+  barrier-backed CLI path, so it refuses to back up stale plaintext copies of
+  them. An explicit path takes that store out of the barrier.
 - Backups in format version 1 or 2 are refused by this code and never
   migrated.
 

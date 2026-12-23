@@ -151,7 +151,7 @@ engineering.md.
 
 Both checks above are the laptop-as-INITIATOR direction. `BLEPeripheral` and
 `TCPPairingServer` (this package) are the opposite direction -- the phone
-dials in -- and each now carries its own `LiveAttest` field running the same
+dials in -- and each carries its own `LiveAttest` field running the same
 proof on a phone-initiated connection; see phone-hsm's
 engineering.md, "Live attestation on a phone-initiated connection".
 

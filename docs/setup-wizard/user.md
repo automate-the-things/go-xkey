@@ -58,6 +58,21 @@ themselves. Each user is later onboarded by entering the SO PIN the
 administrator gives them, then choosing their own User PIN. The SO PIN is
 not stored on the user's device at any point.
 
+## Managing the PINs from the command line
+
+There is no `xkey setup` command: the wizard runs only in the desktop app,
+because it has to show you the SO PIN once and take your acknowledgement.
+
+After setup, manage both PINs with `xkey pin`. It uses the same PIN backend
+the wizard chose (software or TPM2; `xkey pin status` shows which), and
+refuses rather than falling back to software when that backend cannot be
+reached. `xkey pin set-so` changes this SO PIN, not the FIDO2
+authenticator's SO PIN, which is a separate credential.
+
+The command line cannot show you the SO PIN either: `xkey password list` and
+`xkey password get` read the password store, and the wizard never puts the
+SO PIN there.
+
 ## Too many wrong User PINs
 
 Unlocking xKey from the command line (`xkey unlock`) is limited to 8 wrong

@@ -184,9 +184,9 @@ convention:
 | `ErrCertificateSerialMissing` | `RemoveAgent` refuses to proceed: the record has no serial to revoke. |
 | `ErrRevocationCheckFailed` | `VerifyAgentCertificate` could not determine revocation status (CA unreachable, etc.) — treated as a rejection. |
 | `ErrAgentRevocationFailed` | The CA refused or failed to revoke a certificate during `RemoveAgent`. |
-| `ErrAgentNotFound` | (pre-existing) also returned by `VerifyAgentCertificate` and `RemoveAgent` when the store has no matching record. |
+| `ErrAgentNotFound` | Returned by `VerifyAgentCertificate` and `RemoveAgent` when the store has no matching record. |
 | `ErrCertificateRevoked` | `VerifyAgentCertificate` when the CA reports the certificate revoked. |
-| `ErrCertificateInvalid` | (pre-existing) malformed certificate, or an empty verified chain reaching `Server.verifyConnection`. |
+| `ErrCertificateInvalid` | Malformed certificate, or an empty verified chain reaching `Server.verifyConnection`. |
 
 `pkg/agent/xkmsd_ca.go` adds `ErrCARevocationCheckFailed` for the
 `XKMSdCA.IsRevoked` transport call, wrapped in an `AgentError` like

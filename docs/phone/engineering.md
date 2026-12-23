@@ -202,7 +202,7 @@ behavior documented in phone-hsm's engineering.md: if a barrier is
 initialized on this host but not currently open, `Pair`/`Connect` refuse
 with `ErrPhoneBarrierRequired` rather than falling back to plaintext. A host
 with **no barrier at all** is not refused — the key is written unsealed with
-a logged warning, the same legacy-compat behavior the CLI path uses.
+a logged warning, as on the CLI path.
 
 ### `GetDeviceStatus` — current behavior, verified in code
 
