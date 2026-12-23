@@ -23,14 +23,16 @@
 # - Their licences come from Trivy's license scanner over go.mod, which reads
 #   each module's licence file in the module cache; `go mod download` fetches
 #   every listed module's source first, and a failed download fails.
-# - The go-xkms SDK source the GUI vendors (VENDORED_SDK) has a `vendored`
+# - The go-xkms SDK source the GUI vendors (the directory vite.config.ts
+#   aliases @go-xkms/sdk to) has a `vendored`
 #   row: the release its README names, the licence its file headers state,
 #   and the GUI variants. No lockfile names it.
 # - Frontend packages come from package-lock.json's `license` fields.
 #   `variants` is `standard,fips`, the variants that embed the GUI, for a
 #   package the production bundle holds (a `## name - version (licence)`
-#   heading of FRONTEND_NOTICES, the notices `make frontend-build` writes),
-#   or a top-level package a stylesheet of CSS_SOURCES (default frontend/src)
+#   heading of frontend/dist/THIRD-PARTY-NOTICES.md, the notices `make
+#   frontend-build` writes), or a top-level package a stylesheet of
+#   frontend/src
 #   imports by bare name, which PostCSS inlines and the notices may omit,
 #   otherwise `not-shipped`. `npm-dev` is npm's `dev` mark, kept apart: a
 #   dev package can still be bundled (svelte is). Go modules read `-` there.
@@ -43,22 +45,20 @@
 # Environment: XKEY_RELEASE_TAGS (required; the Makefile passes
 # XKEY_BACKEND_TAGS), GO, TRIVY (default: GOPATH/bin/trivy, where
 # `make install-trivy` puts it, else the first on PATH; it must report the
-# version in TRIVY_VERSION_FILE, default .trivy-version), LICENCE_ALLOWLIST, PACKAGE_LOCK,
-# FRONTEND_NOTICES, VENDORED_SDK (default: the directory VITE_CONFIG,
-# default frontend/vite.config.ts, aliases @go-xkms/sdk to),
-# LICENCE_ARCHES (default "amd64 arm64").
+# version in .trivy-version). Every input file, the pin among them, is read
+# at its path in this checkout and no setting names another, so one commit
+# gives one answer.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 GO=${GO:-go}
-ALLOWLIST=${LICENCE_ALLOWLIST:-$ROOT/docs/licence-allowlist}
-PACKAGE_LOCK=${PACKAGE_LOCK:-$ROOT/frontend/package-lock.json}
-FRONTEND_NOTICES=${FRONTEND_NOTICES:-$ROOT/frontend/dist/THIRD-PARTY-NOTICES.md}
-VITE_CONFIG=${VITE_CONFIG:-$ROOT/frontend/vite.config.ts}
-VENDORED_SDK=${VENDORED_SDK:-}
-TRIVY_VERSION_FILE=${TRIVY_VERSION_FILE:-$ROOT/.trivy-version}
-CSS_SOURCES=${CSS_SOURCES:-$ROOT/frontend/src}
-ARCHES=${LICENCE_ARCHES:-amd64 arm64}
+ALLOWLIST=$ROOT/docs/licence-allowlist
+PACKAGE_LOCK=$ROOT/frontend/package-lock.json
+FRONTEND_NOTICES=$ROOT/frontend/dist/THIRD-PARTY-NOTICES.md
+VITE_CONFIG=$ROOT/frontend/vite.config.ts
+TRIVY_VERSION_FILE=$ROOT/.trivy-version
+CSS_SOURCES=$ROOT/frontend/src
+ARCHES="amd64 arm64"
 VARIANTS="standard fips cli cli-fips"
 
 die() {
@@ -289,11 +289,12 @@ headerlicence() {
 # @go-xkms/sdk/ssh-console to it), which no lockfile names: the release its
 # README names, and the licence its sources' headers state, which every
 # source (tests aside) must share.
-# Without VENDORED_SDK, the directory is the one the build bundles from:
-# the @go-xkms/sdk aliases of VITE_CONFIG, path.resolve'd from the config's
+# The directory is the one the build bundles from: the @go-xkms/sdk aliases
+# of VITE_CONFIG, path.resolve'd from the config's
 # directory (the Makefile runs vite there). A config with no such alias, or
 # aliases into two directories, fails: the SDK row would go missing.
-if [ -z "$VENDORED_SDK" ]; then
+VENDORED_SDK=
+{
 	[ -r "$VITE_CONFIG" ] || die "cannot read $VITE_CONFIG"
 	cfgdir=$(dirname "$VITE_CONFIG")
 	alias_re="^[[:space:]]*'@go-xkms/sdk[^']*':[[:space:]]*path[.]resolve[(]'([^']+)'[)]"
@@ -306,8 +307,8 @@ if [ -z "$VENDORED_SDK" ]; then
 			die "$VITE_CONFIG aliases @go-xkms/sdk into $VENDORED_SDK and $dir"
 		VENDORED_SDK=$dir
 	done <"$VITE_CONFIG"
-	[ -n "$VENDORED_SDK" ] || die "$VITE_CONFIG has no @go-xkms/sdk alias to read the vendored SDK from (set VENDORED_SDK)"
-fi
+	[ -n "$VENDORED_SDK" ] || die "$VITE_CONFIG has no @go-xkms/sdk alias to read the vendored SDK from"
+}
 [ -d "$VENDORED_SDK" ] || die "the vendored SDK directory $VENDORED_SDK does not exist"
 [ -r "$VENDORED_SDK/README.md" ] || die "cannot read $VENDORED_SDK/README.md"
 sdk_row=

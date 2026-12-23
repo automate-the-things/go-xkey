@@ -192,31 +192,67 @@ echo 'Copied from go-xkms.' >"$WORK/sdk-nover/README.md"
 cp "$WORK/sdk/ssh-console.ts" "$WORK/sdk-nover/"
 # Vite configs: the SDK directory comes from the @go-xkms/sdk alias, which
 # path.resolve takes from the frontend directory (the config's).
-mkdir -p "$WORK/frontend/src/vendor"
-cp -r "$WORK/sdk" "$WORK/frontend/src/vendor/sdk"
-cat >"$WORK/frontend/vite.config.ts" <<'EOF'
+cat >"$WORK/vite.config.ts" <<'EOF'
 export default defineConfig({
   resolve: {
     alias: {
       '$lib': path.resolve('./src/lib'),
-      '@go-xkms/sdk/ssh-console': path.resolve('./src/vendor/sdk/ssh-console.ts'),
+      '@go-xkms/sdk/ssh-console': path.resolve('./src/lib/vendor/go-xkms-sdk/ssh-console.ts'),
     },
   },
 });
 EOF
+printf "      '@go-xkms/sdk/ssh-console': path.resolve('./src/vendor/sdk/ssh-console.ts'),\n" >"$WORK/vite-moved.config.ts"
 printf "export default defineConfig({});\n" >"$WORK/vite-noalias.config.ts"
-mkdir -p "$WORK/frontend-gone"
-printf "      '@go-xkms/sdk/ssh-console': path.resolve('./src/gone/ssh-console.ts'),\n" >"$WORK/frontend-gone/vite.config.ts"
+printf "      '@go-xkms/sdk/ssh-console': path.resolve('./src/gone/ssh-console.ts'),\n" >"$WORK/vite-gone.config.ts"
 
-# run [VAR=value...] runs the inventory on the fixtures; it leaves the
+# The checkout the inventory runs in: the script, and every input at the
+# path it reads, since it takes none of them from the environment.
+PINFILE=.trivy-version
+NOTICES=frontend/dist/THIRD-PARTY-NOTICES.md
+VITE=frontend/vite.config.ts
+SDK=frontend/src/lib/vendor/go-xkms-sdk
+BASE="$WORK/base"
+REPO="$WORK/repo"
+mkdir -p "$BASE/scripts" "$BASE/docs" "$BASE/frontend/dist" "$BASE/frontend/src/lib/vendor"
+cp "$SCRIPT" "$BASE/scripts/licence-inventory.sh"
+printf '%s\n' "$PIN" >"$BASE/$PINFILE"
+echo 'module example.com/fixture' >"$BASE/go.mod"
+cp "$WORK/allowlist" "$BASE/docs/licence-allowlist"
+cp "$WORK/package-lock.json" "$BASE/frontend/package-lock.json"
+cp "$WORK/notices.md" "$BASE/$NOTICES"
+cp "$WORK/vite.config.ts" "$BASE/$VITE"
+cp -R "$WORK/sdk" "$BASE/$SDK"
+cp -R "$WORK/css/." "$BASE/frontend/src/"
+
+# run [@PATH=SOURCE...] [VAR=value...] copies the checkout, puts SOURCE (a
+# file or a directory; an empty SOURCE removes PATH) at PATH in the copy,
+# and runs the inventory there with the VAR=value settings. It leaves the
 # output in $WORK/out and the exit code in RC.
 run() {
+	local a rel src envs=()
+	rm -rf "$REPO"
+	cp -R "$BASE" "$REPO"
+	for a in "$@"; do
+		case "$a" in
+		@*=*)
+			rel=${a%%=*}
+			rel=${rel#@}
+			src=${a#*=}
+			rm -rf "${REPO:?}/$rel"
+			if [ -n "$src" ]; then
+				mkdir -p "$(dirname "$REPO/$rel")"
+				cp -R "$src" "$REPO/$rel"
+			fi
+			;;
+		*) envs+=("$a") ;;
+		esac
+	done
 	env PATH="$WORK/bin:$PATH" GO="$WORK/bin/go" TRIVY="$WORK/bin/trivy" \
-		XKEY_RELEASE_TAGS=tpm2,pkcs11 LICENCE_ALLOWLIST="$WORK/allowlist" \
-		PACKAGE_LOCK="$WORK/package-lock.json" CSS_SOURCES="$WORK/css" FAKE_MODCACHE="$WORK/modcache" \
-		FAKE_GOPATH="$WORK/gopath" FAKE_TRIVY_PIN="$PIN" FRONTEND_NOTICES="$WORK/notices.md" VENDORED_SDK="$WORK/sdk" \
+		XKEY_RELEASE_TAGS=tpm2,pkcs11 FAKE_MODCACHE="$WORK/modcache" \
+		FAKE_GOPATH="$WORK/gopath" FAKE_TRIVY_PIN="$PIN" \
 		FAKE_GO_LIST="$WORK/golist" FAKE_GO_LIST_GUI="$WORK/golist-gui" FAKE_GO_MODS="$WORK/gomods" \
-		FAKE_TRIVY_JSON="$WORK/trivy.json" "$@" "$SCRIPT" >"$WORK/out" 2>"$WORK/err"
+		FAKE_TRIVY_JSON="$WORK/trivy.json" "${envs[@]}" "$REPO/scripts/licence-inventory.sh" >"$WORK/out" 2>"$WORK/err"
 	RC=$?
 }
 
@@ -260,8 +296,8 @@ eq "npm package with no licence is unknown" "4.0.0${T}-${T}not-shipped${T}dev${T
 eq "the output is sorted" "$(LC_ALL=C sort "$WORK/out")" "$(cat "$WORK/out")"
 
 section "the vendored SDK the build resolves"
-run VENDORED_SDK= VITE_CONFIG="$WORK/frontend/vite.config.ts"
-eq "without VENDORED_SDK, the directory of the Vite alias is read" 0 "$RC"
+run @$VITE="$WORK/vite-moved.config.ts" @frontend/src/vendor/sdk="$WORK/sdk" @$SDK=
+eq "the directory of the Vite alias is read" 0 "$RC"
 eq "the SDK row comes from the aliased directory" \
 	"v1.2.3-alpha${T}AGPL-3.0-only OR LicenseRef-go-xkms-Commercial${T}standard,fips${T}-${T}off-list" "$(line vendored @go-xkms/sdk)"
 
@@ -272,7 +308,7 @@ eq "every module of the graph is fetched, a replaced one as its replacement" \
 	"$(LC_ALL=C sort "$WORK/downloads" | paste -sd' ' -)"
 
 section "variants per architecture"
-run LICENCE_ARCHES="amd64 arm64" FAKE_GO_LIST_AMD64="$WORK/golist-amd64"
+run FAKE_GO_LIST_AMD64="$WORK/golist-amd64"
 eq "every architecture collapses to the variant" "v1.0.0${T}MIT${T}$ALL${T}-${T}allowed" "$(line go example.com/allowed)"
 eq "a module one architecture links names it" "v5.0.0${T}MIT${T}standard/amd64,fips/amd64,cli/amd64,cli-fips/amd64${T}-${T}allowed" "$(line go example.com/amd64only)"
 
@@ -291,25 +327,25 @@ run FAKE_GO_LIST="$WORK/empty" FAKE_GO_LIST_GUI=
 fails "an empty module list fails"
 run FAKE_GO_MODS="$WORK/empty"
 fails "an empty module graph fails"
-run FRONTEND_NOTICES="$WORK/no-such-notices.md"
+run @$NOTICES=
 fails "without the production build's notices it fails"
-run FRONTEND_NOTICES="$WORK/notices-none.md"
+run @$NOTICES="$WORK/notices-none.md"
 fails "notices that name no bundled package fail"
-run FRONTEND_NOTICES="$WORK/notices-unlocked.md"
+run @$NOTICES="$WORK/notices-unlocked.md"
 fails "a bundled package version with no lockfile row fails"
-run CSS_SOURCES="$WORK/css-unlocked"
+run @frontend/src/app.css="$WORK/css-unlocked/app.css"
 fails "a package a stylesheet imports with no lockfile row fails"
-run CSS_SOURCES="$WORK/no-such-css"
+run @frontend/src=
 fails "a missing stylesheet directory fails"
-run VENDORED_SDK="$WORK/sdk-mixed"
+run @$SDK="$WORK/sdk-mixed"
 fails "vendored SDK files with different licence headers fail"
-run VENDORED_SDK="$WORK/sdk-nover"
+run @$SDK="$WORK/sdk-nover"
 fails "a vendored SDK README that names no release fails"
-run VENDORED_SDK="$WORK/no-such-sdk"
+run @$SDK=
 fails "a vendored SDK directory that does not exist fails"
-run VENDORED_SDK= VITE_CONFIG="$WORK/vite-noalias.config.ts"
+run @$VITE="$WORK/vite-noalias.config.ts"
 fails "a Vite config with no @go-xkms/sdk alias fails"
-run VENDORED_SDK= VITE_CONFIG="$WORK/frontend-gone/vite.config.ts"
+run @$VITE="$WORK/vite-gone.config.ts"
 fails "a Vite alias to a directory that does not exist fails"
 run TRIVY="$WORK/bin/no-such-trivy"
 fails "a missing trivy fails"
@@ -325,14 +361,28 @@ fails "without TRIVY or GOPATH/bin/trivy, a PATH trivy of another version fails"
 # whitespace-delimited token: a split version must not join into the one
 # trivy reports.
 printf '0.74 .0\n' >"$WORK/trivy-version-split"
-run TRIVY_VERSION_FILE="$WORK/trivy-version-split" FAKE_TRIVY_VERSION=0.74.0
+run @$PINFILE="$WORK/trivy-version-split" FAKE_TRIVY_VERSION=0.74.0
 fails "a split version in .trivy-version fails"
 printf '0.74.0\n0.75.0\n' >"$WORK/trivy-version-two"
-run TRIVY_VERSION_FILE="$WORK/trivy-version-two" FAKE_TRIVY_VERSION=0.74.0
+run @$PINFILE="$WORK/trivy-version-two" FAKE_TRIVY_VERSION=0.74.0
 fails "two versions in .trivy-version fail"
 printf '  0.74.0  \n\n' >"$WORK/trivy-version-padded"
-run TRIVY_VERSION_FILE="$WORK/trivy-version-padded" FAKE_TRIVY_VERSION=0.74.0
+run @$PINFILE="$WORK/trivy-version-padded" FAKE_TRIVY_VERSION=0.74.0
 eq "a version padded with whitespace is that version" 0 "$RC"
+
+section "only the checkout's own pin and settings"
+# A setting naming another pin, config or input must not change the answer:
+# the inventory reads the files at their paths in the checkout.
+printf '0.1.0\n' >"$WORK/trivy-version-other"
+run TRIVY_VERSION_FILE="$WORK/trivy-version-other" FAKE_TRIVY_VERSION=0.1.0
+fails "TRIVY_VERSION_FILE does not replace .trivy-version"
+run VITE_CONFIG="$WORK/vite-noalias.config.ts" VENDORED_SDK="$WORK/sdk-nover"
+eq "VITE_CONFIG and VENDORED_SDK do not replace the Vite config and its alias" \
+	"v1.2.3-alpha${T}AGPL-3.0-only OR LicenseRef-go-xkms-Commercial${T}standard,fips${T}-${T}off-list" "$(line vendored @go-xkms/sdk)"
+run CSS_SOURCES="$WORK/css-unlocked" FRONTEND_NOTICES="$WORK/notices-unlocked.md" PACKAGE_LOCK="$WORK/no-such-lock.json" \
+	LICENCE_ALLOWLIST="$WORK/no-such-allowlist" LICENCE_ARCHES=amd64 FAKE_GO_LIST_AMD64="$WORK/golist-amd64"
+eq "settings naming other inputs are ignored" 0 "$RC"
+eq "LICENCE_ARCHES does not narrow the architectures" "v5.0.0${T}MIT${T}standard/amd64,fips/amd64,cli/amd64,cli-fips/amd64${T}-${T}allowed" "$(line go example.com/amd64only)"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
