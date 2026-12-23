@@ -265,6 +265,12 @@ type PhoneKeyBackend struct {
 	notifier    notify.Notifier
 	auditLogger audit.Logger
 
+	// routerHandler serves the phone's inbound requests. It is kept so that a
+	// reconnect can route to it again. routerCancel ends the transport read
+	// the router's receive loop is parked in. Both are set with router.
+	routerHandler pairing.RequestHandler
+	routerCancel  context.CancelFunc
+
 	connected atomic.Bool
 	closed    atomic.Bool
 }
@@ -519,6 +525,12 @@ func (b *PhoneKeyBackend) Connect(ctx context.Context) error {
 		return ErrNotConnected
 	}
 
+	// A router left over from a lost session must have stopped reading the
+	// transport, or it would take the handshake's messages.
+	if err := b.joinLostRouterLocked(); err != nil {
+		return err
+	}
+
 	// Check if the transport supports BLE-specific operations.
 	bleTransport, isBLE := b.transport.(BLECapableTransport)
 	if isBLE {
@@ -531,6 +543,7 @@ func (b *PhoneKeyBackend) Connect(ctx context.Context) error {
 		return err
 	}
 
+	b.resumeRoutingLocked()
 	b.connected.Store(true)
 	b.log.Info("connected to phone via transport")
 
@@ -639,6 +652,7 @@ func (b *PhoneKeyBackend) connectBLE(ctx context.Context, bleTransport BLECapabl
 				keeper.KeepTrust()
 			}
 		}
+		b.resumeRoutingLocked()
 		b.connected.Store(true)
 		b.log.Info("connected to phone", "address", address)
 
@@ -895,10 +909,68 @@ func (b *PhoneKeyBackend) EnableBidirectional(handler pairing.RequestHandler) er
 		return nil
 	}
 
-	b.router = pairing.NewMessageRouter(b.transport, b.session, handler, b.log)
-	b.router.Start()
+	b.startRouterLocked(handler)
 	b.log.Info("bidirectional message routing enabled")
 	return nil
+}
+
+// routedTransport is the transport as one MessageRouter sees it. The
+// router's receive loop reads with a background context; reading with ctx
+// instead lets a lost session end that read without closing the transport.
+type routedTransport struct {
+	pairingproto.Transport
+	ctx context.Context
+}
+
+// Receive waits for the next message until the router's session is lost.
+func (t *routedTransport) Receive(context.Context) ([]byte, error) {
+	return t.Transport.Receive(t.ctx)
+}
+
+// startRouterLocked starts a router for the current session. Must be called
+// with b.mu held.
+func (b *PhoneKeyBackend) startRouterLocked(handler pairing.RequestHandler) {
+	ctx, cancel := context.WithCancel(context.Background())
+	b.routerHandler = handler
+	b.routerCancel = cancel
+	b.router = pairing.NewMessageRouter(&routedTransport{Transport: b.transport, ctx: ctx}, b.session, handler, b.log)
+	b.router.Start()
+}
+
+// stopRouterLocked signals the router to stop and ends its transport read. It
+// does not wait. Must be called with b.mu held.
+func (b *PhoneKeyBackend) stopRouterLocked() {
+	if b.router == nil {
+		return
+	}
+	b.router.Stop()
+	b.routerCancel()
+}
+
+// joinLostRouterLocked waits for the router of a lost session to finish. The
+// stopped router stays in b.router until a new one replaces it, so Close still
+// accounts for it. Must be called with b.mu held.
+func (b *PhoneKeyBackend) joinLostRouterLocked() error {
+	if b.router == nil {
+		return nil
+	}
+	b.stopRouterLocked()
+	if !b.router.Join(routerShutdownTimeout) {
+		b.log.Error("cannot reconnect: the lost session's message router is still running")
+		return ErrConnectionFailed
+	}
+	return nil
+}
+
+// resumeRoutingLocked replaces a lost session's router with one for the new
+// session and the same handler. Without a router it does nothing. Must be
+// called with b.mu held, before the backend is marked connected.
+func (b *PhoneKeyBackend) resumeRoutingLocked() {
+	if b.router == nil {
+		return
+	}
+	b.startRouterLocked(b.routerHandler)
+	b.log.Info("bidirectional message routing resumed")
 }
 
 // SendRequest sends an encrypted request and receives the decrypted response.
@@ -923,7 +995,7 @@ func (b *PhoneKeyBackend) SendRequest(ctx context.Context, req *pairingproto.Req
 	router := b.router
 	b.mu.RUnlock()
 	if router != nil {
-		return router.SendRequest(ctx, req)
+		return b.sendRouted(ctx, router, transport, req)
 	}
 
 	b.directMu.Lock()
@@ -955,7 +1027,7 @@ func (b *PhoneKeyBackend) SendRequest(ctx context.Context, req *pairingproto.Req
 	responseCiphertext, err := transport.SendAndReceive(ctx, ciphertext)
 	if err != nil {
 		b.log.Error("SendAndReceive failed", "error", err)
-		b.sessionLost(transport, err)
+		b.sessionLost(nil, transport, err)
 		return nil, err
 	}
 	b.log.Debug("received response from phone", "ciphertext_len", len(responseCiphertext))
@@ -964,7 +1036,7 @@ func (b *PhoneKeyBackend) SendRequest(ctx context.Context, req *pairingproto.Req
 	responsePlaintext, err := session.Decrypt(responseCiphertext)
 	if err != nil {
 		b.log.Error("failed to decrypt response", "error", err)
-		b.sessionLost(transport, err)
+		b.sessionLost(nil, transport, err)
 		return nil, err
 	}
 	b.log.Debug("response decrypted", "plaintext_len", len(responsePlaintext))
@@ -984,22 +1056,58 @@ func (b *PhoneKeyBackend) SendRequest(ctx context.Context, req *pairingproto.Req
 	return resp, nil
 }
 
+// sendRouted sends req through the message router. An RPC error the phone
+// answered with arrives as a response, not as an error. A request that was
+// refused before it was sent, or that the caller cancelled, says nothing
+// about the link either. Any other failure, including a phone that did not
+// answer in time, means the session is lost.
+func (b *PhoneKeyBackend) sendRouted(ctx context.Context, router *pairing.MessageRouter, transport pairingproto.Transport, req *pairingproto.Request) (*pairingproto.Response, error) {
+	resp, err := router.SendRequest(ctx, req)
+	switch {
+	case err == nil:
+		return resp, nil
+	case errors.Is(err, pairingproto.ErrDuplicateRequestID),
+		errors.Is(err, ErrProtocolError),
+		errors.Is(err, context.Canceled):
+		return nil, err
+	}
+	b.log.Error("routed request failed", "method", req.Method, "error", err)
+	b.sessionLost(router, transport, err)
+	if errors.Is(err, ErrBackendClosed) && !b.closed.Load() {
+		// The router was stopped because another request lost the session;
+		// the backend itself is open and can reconnect.
+		return nil, ErrNotConnected
+	}
+	return nil, err
+}
 
 // sessionLost marks the Noise session unusable after a failed exchange or a
 // link that went down. The next operation then reconnects with the existing
-// pairing: the transport is disconnected so a BLE link reconnects and a
-// socket link redials, and Connect runs a fresh handshake.
+// pairing: the message router is stopped, the transport is disconnected so a
+// BLE link reconnects and a socket link redials, and Connect runs a fresh
+// handshake and routes to the same handler again.
+//
+// router is the router the failed exchange used, nil for the direct path. A
+// failure on a router that was already replaced belongs to an earlier session
+// and is ignored.
 //
 // The failed request itself is never sent again. The pairing protocol has
 // no request identifier the phone deduplicates on, and a sign request that
 // reached the phone may already have been approved by the user and produced
 // a signature; resending it would ask for a second approval and produce a
 // second signature. The caller gets the error and decides.
-func (b *PhoneKeyBackend) sessionLost(transport pairingproto.Transport, cause error) {
+func (b *PhoneKeyBackend) sessionLost(router *pairing.MessageRouter, transport pairingproto.Transport, cause error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if router != nil && router != b.router {
+		return
+	}
 	if !b.connected.CompareAndSwap(true, false) {
 		return
 	}
 	b.log.Warn("phone session lost, the next request reconnects with the existing pairing", "error", cause)
+	b.stopRouterLocked()
 	if link, ok := transport.(interface{ Disconnect() error }); ok {
 		if err := link.Disconnect(); err != nil {
 			b.log.Warn("failed to disconnect the lost phone link", "error", err)
@@ -1108,7 +1216,7 @@ func (b *PhoneKeyBackend) Sign(handle keybackend.KeyHandle, algorithm int, data 
 	// the socket closed) is lost before anything is sent, so reconnecting
 	// here cannot repeat a request.
 	if b.connected.Load() && !b.transportUp() {
-		b.sessionLost(b.currentTransport(), ErrNotConnected)
+		b.sessionLost(nil, b.currentTransport(), ErrNotConnected)
 	}
 	if !b.connected.Load() {
 		b.log.Debug("Sign: not connected, attempting to connect")
@@ -1363,11 +1471,9 @@ func (b *PhoneKeyBackend) close() error {
 	//
 	// Joining before the close meant an idle backend burned the full timeout,
 	// concluded the loop was still running, and kept the key forever.
+	b.stopRouterLocked()
 	router := b.router
 	b.router = nil
-	if router != nil {
-		router.Stop()
-	}
 
 	// Also unblocks any leaseholder's round trip rather than leaving it to
 	// wait out its own timeout.
