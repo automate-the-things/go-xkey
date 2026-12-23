@@ -200,7 +200,7 @@ func noiseOutsideFIPS(t *testing.T) bool {
 }
 
 // TestRunDeviceRelay_ServesUntilTimeoutInSoftwareMode pins the relay's whole
-// session: it binds the configured address, reports software attestation,
+// session: it binds the configured address, reports no device attestation,
 // a disabled bridge and refused sync, then stops cleanly at the timeout.
 func TestRunDeviceRelay_ServesUntilTimeoutInSoftwareMode(t *testing.T) {
 	cmd, out := pairedRelayCommand(t, "50ms")
@@ -215,17 +215,18 @@ func TestRunDeviceRelay_ServesUntilTimeoutInSoftwareMode(t *testing.T) {
 	got := out.String()
 	assert.Contains(t, got, "TCP pairing relay listening on 127.0.0.1:")
 	assert.Contains(t, got, `Serving paired device "Pixel"`)
-	assert.Contains(t, got, "Attestation mode: software")
+	assert.Contains(t, got, "Attestation mode: none (no TPM evidence")
+	assert.NotContains(t, got, "software attestation")
 	assert.Contains(t, got, "xkmsd bridge: disabled")
 	assert.Contains(t, got, "Phone sync: refused")
 	assert.Contains(t, got, "Relay timeout reached")
 	assert.Contains(t, got, "Stopping relay server...")
 }
 
-// TestRunDeviceRelay_AutoModeFallsBackToSoftwareWithoutATPM covers the auto
-// attestation mode: a TPM that cannot be opened is a warning, not a refusal,
-// and the session runs with software attestation.
-func TestRunDeviceRelay_AutoModeFallsBackToSoftwareWithoutATPM(t *testing.T) {
+// TestRunDeviceRelay_AutoModeWithoutATPMGivesNoAttestation covers the auto
+// attestation mode: a host without a TPM is a warning, not a refusal, and the
+// session runs without device attestation.
+func TestRunDeviceRelay_AutoModeWithoutATPMGivesNoAttestation(t *testing.T) {
 	cmd, out := pairedRelayCommand(t, "50ms")
 	require.NoError(t, setFlagForTest(t, cmd.Flags(), "attestation-mode", "auto"))
 	require.NoError(t, setFlagForTest(t, cmd.Flags(), "tpm-device", filepath.Join(t.TempDir(), "no-tpm")))
@@ -237,7 +238,7 @@ func TestRunDeviceRelay_AutoModeFallsBackToSoftwareWithoutATPM(t *testing.T) {
 	}
 	require.NoError(t, err)
 
-	assert.Contains(t, out.String(), "Attestation mode: software")
+	assert.Contains(t, out.String(), "Attestation mode: none (no TPM evidence)\n")
 	assert.Contains(t, out.String(), "Phone sync: allowed for this session")
 }
 

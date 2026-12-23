@@ -15,8 +15,6 @@ package pairing
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -893,80 +891,46 @@ func (b *Bridge) handleAttestKey(ctx context.Context, params json.RawMessage) (i
 	}, nil
 }
 
-// handleAttestDevice handles device-level attestation requests. This provides
-// the phone with information about the laptop/desktop's security posture,
-// including whether hardware security (TPM2) is available.
-func (b *Bridge) handleAttestDevice(ctx context.Context, params json.RawMessage) (interface{}, error) {
-	start := time.Now()
-
+// handleAttestDevice answers remote.attestDevice with a TPM2 quote from this
+// host's TPM, bound to the phone's nonce, or with an error: no TPM handle
+// (enrollment off, or no TPM) is ErrTPMNotConfigured, a TPM that would not
+// open is ErrTPMUnavailable, and a failed quote is ErrTPMOperationFailed.
+func (b *Bridge) handleAttestDevice(_ context.Context, params json.RawMessage) (interface{}, error) {
 	var p pairingproto.RemoteAttestDeviceParams
 	if err := unmarshalParams(params, &p); err != nil {
 		return nil, pairingproto.ErrBridgeInvalidParams
 	}
-
-	// Validate nonce length
-	if len(p.Nonce) != 32 {
+	if len(p.Nonce) != attestationNonceSize {
 		return nil, pairingproto.ErrBridgeInvalidParams
 	}
 
-	// Query available backends to determine platform capabilities
-	backendsResp, err := b.client.ListBackends(ctx)
+	// The answer is a TPM quote or an error: the backend list says what
+	// xkmsd serves, not what this host can prove, so it is not evidence.
+	if _, err := b.authorizeHostTPM(""); err != nil {
+		return nil, err
+	}
+	tpm, err := b.enroller()
 	if err != nil {
-		b.logger.Error("failed to list backends for device attestation", "error", err)
+		b.logger.Info("no device attestation: no usable TPM", "error", err)
+		b.auditAttestDeviceFailure(err)
 		return nil, err
 	}
 
-	// Determine security level based on available backends
-	securityLevel := "software"
-	format := "software"
-	hasTPM2 := false
-	var firmwareVersion string
-
-	for _, backend := range backendsResp.Backends {
-		if backend.Type == "tpm2" && backend.HardwareBacked {
-			hasTPM2 = true
-			securityLevel = "hardware"
-			format = "tpm2"
-			break
-		}
+	result, err := buildTPMAttestation(tpm, defaultAttestationPCRs, p.Nonce, b.logger)
+	if err != nil {
+		b.logger.Error("device attestation failed", "error", err)
+		b.auditAttestDeviceFailure(err)
+		return nil, tpmError(err)
 	}
 
-	// Generate a stable device identifier hash
-	// This uses backend information to create a reproducible fingerprint
-	bootHashHex := b.computeDeviceFingerprint(backendsResp.Backends, hasTPM2)
-
-	durationMs := time.Since(start).Milliseconds()
-
-	// Audit log the device attestation
-	if b.auditLogger != nil {
-		if auditErr := b.auditLogger.LogCryptoOperation(
-			audit.OpDeviceAttested,
-			"",
-			"",
-			b.config.DeviceID,
-			b.config.DeviceName,
-			true,
-			nil,
-			durationMs,
-		); auditErr != nil {
-			return nil, auditErr
-		}
+	if auditErr := b.logTPM(audit.OpDeviceAttested, pairingproto.MethodRemoteAttestDevice, true, nil); auditErr != nil {
+		return nil, auditErr
 	}
-
 	b.logger.Info("device attestation completed",
-		"format", format,
-		"securityLevel", securityLevel,
-		"hasTPM2", hasTPM2)
-
-	return &pairingproto.RemoteAttestDeviceResult{
-		Format:            format,
-		CertificateChain:  nil, // No cert chain for software attestation
-		SecurityLevel:     securityLevel,
-		Nonce:             p.Nonce,
-		BootHashHex:       bootHashHex,
-		BootStateVerified: hasTPM2, // Consider verified if TPM2 is present
-		FirmwareVersion:   firmwareVersion,
-	}, nil
+		"format", result.Format,
+		"certCount", len(result.CertificateChain),
+		"pcrCount", len(result.PlatformPCRs))
+	return result, nil
 }
 
 // handleGetTCGCSRIDevID handles requests to generate a TCG-CSR-IDEVID structure
@@ -993,31 +957,13 @@ func (b *Bridge) handleAttestDevice(ctx context.Context, params json.RawMessage)
 // binding between the IAK and EK.
 //
 
-// computeDeviceFingerprint generates a stable device identifier based on
-// available backends. For TPM2 systems, this could be enhanced to include
-// the EK certificate fingerprint for stronger binding.
-func (b *Bridge) computeDeviceFingerprint(backends []transport.BackendInfo, hasTPM2 bool) string {
-	// Build a canonical string from backend info
-	var fingerprint string
-	for _, backend := range backends {
-		fingerprint += backend.ID + ":" + backend.Type + ":"
-		if backend.HardwareBacked {
-			fingerprint += "hw:"
-		}
+// auditAttestDeviceFailure records a remote.attestDevice that gave no
+// attestation, with its cause. The request has already failed, so an audit
+// write that fails here is logged and the original error stands.
+func (b *Bridge) auditAttestDeviceFailure(cause error) {
+	if auditErr := b.logTPM(audit.OpDeviceAttested, pairingproto.MethodRemoteAttestDevice, false, cause); auditErr != nil {
+		b.logger.Error("failed to audit device attestation failure", "error", auditErr)
 	}
-
-	// If we have TPM2, include that indicator for a more stable fingerprint
-	if hasTPM2 {
-		fingerprint += "tpm2-present"
-	}
-
-	// Hash the fingerprint for consistent length
-	if fingerprint != "" {
-		h := sha256.Sum256([]byte(fingerprint))
-		return hex.EncodeToString(h[:])
-	}
-
-	return ""
 }
 
 // handleError maps Go errors to JSON-RPC error responses.
