@@ -153,11 +153,10 @@ block device with zero extra plumbing. Routing everything through one KV
 namespace would require rewriting ~10 already-correct call sites in
 `App.initializeDataDir` and the SSH/PIV/FIDO2 stores' existing
 prefix-vs-subdirectory conventions, for no additional protection —
-the actual gap was never "the physical bytes travel through the wrong
-object", it was "nothing stops the write from happening before the mount
-exists." A single gate at the top of `initializeDataDir` (and the CLI's
-existing `PersistentPreRunE`) closes that gap with a two-line change per
-front end instead of a per-store rewrite, and is easier to prove complete:
+the gap is not "the physical bytes travel through the wrong object", it is
+"nothing stops the write from happening before the mount exists." A single
+gate at the top of `initializeDataDir` (and the CLI's `PersistentPreRunE`)
+closes that gap with one check per front end instead of a per-store rewrite, and is easier to prove complete:
 every call site reachable from `initializeDataDir` is covered by
 construction, not by an audit of each one.
 
