@@ -15,7 +15,9 @@ package pairing
 
 import (
 	"crypto/x509"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -109,8 +111,53 @@ func TestLaptopAttestor_TPM2Attestation_FullResult(t *testing.T) {
 	assert.Equal(t, []byte("signature"), result.QuoteSignature)
 	assert.Equal(t, "7.85", result.FirmwareVersion)
 	assert.Equal(t, computeBootHash(wantPCRs), result.BootHashHex)
-	assert.True(t, result.BootStateVerified)
+	assert.False(t, result.BootStateVerified, "xkey has no reference values to verify a boot state")
+
+	wire, err := json.Marshal(result)
+	require.NoError(t, err)
+	assert.NotContains(t, string(wire), "bootStateVerified")
 }
+
+func TestLaptopAttestor_SoftwareModeWithTPMGivesNoEvidence(t *testing.T) {
+	tpm := &fakeAttestTPM{}
+	attestor, err := NewLaptopAttestor(&LaptopAttestorConfig{Mode: AttestationModeSoftware, TPM: tpm})
+	require.NoError(t, err)
+
+	result, err := attestor.GenerateAttestation(tpm2Nonce())
+	require.ErrorIs(t, err, ErrAttestationNoEvidence)
+	assert.Nil(t, result)
+	assert.Nil(t, tpm.quotePCRs, "software mode does not quote")
+}
+
+func TestBuildTPMAttestation_WithoutIAKCertificateSource(t *testing.T) {
+	// TPMEnroller does not carry IAKCertificate; the builder must work
+	// without it and still add the EK certificate.
+	tpm := &enrollerOnlyAttestTPM{ek: &x509.Certificate{Raw: []byte("ek-der")}}
+	result, err := buildTPMAttestation(tpm, defaultAttestationPCRs, tpm2Nonce(), slog.Default())
+	require.NoError(t, err)
+	assert.Equal(t, [][]byte{[]byte("ek-der")}, result.CertificateChain)
+	assert.Equal(t, "tpm2", result.Format)
+}
+
+func TestBuildTPMAttestation_QuoteFailsKeepsCause(t *testing.T) {
+	quoteErr := errors.New("quote refused")
+	_, err := buildTPMAttestation(&fakeAttestTPM{quoteErr: quoteErr}, defaultAttestationPCRs, tpm2Nonce(), slog.Default())
+	require.ErrorIs(t, err, ErrAttestationGenerationFailed)
+	require.ErrorIs(t, err, quoteErr)
+}
+
+// enrollerOnlyAttestTPM has the attestationTPM methods and no IAKCertificate.
+type enrollerOnlyAttestTPM struct {
+	ek *x509.Certificate
+}
+
+func (f *enrollerOnlyAttestTPM) Quote(_ []uint, nonce []byte) (xkms.Quote, error) {
+	return xkms.Quote{Quoted: []byte("q"), Nonce: nonce}, nil
+}
+
+func (f *enrollerOnlyAttestTPM) EKCertificate() (*x509.Certificate, error) { return f.ek, nil }
+
+func (f *enrollerOnlyAttestTPM) FixedProperties() (*xkms.PropertiesFixed, error) { return nil, nil }
 
 func TestLaptopAttestor_TPM2Attestation_FirstBankWithoutSHA256(t *testing.T) {
 	sha384Bank := xkms.PCRBank{Algorithm: "SHA384", PCRs: []xkms.PCR{{ID: 1, Value: []byte{0x11}}}}
