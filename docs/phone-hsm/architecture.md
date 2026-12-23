@@ -153,8 +153,8 @@ phone's attestation fingerprint into the Noise prologue.
   leave the phone" above: a copy of it lets a peer impersonate the host, the
   same way a copy of the phone's key would let a peer impersonate the phone.
   A host with **no barrier initialized at all** is not refused for that
-  reason — it pairs and connects exactly as xkey always did, with the key in
-  the legacy plaintext form and one warning logged per operation. A barrier
+  reason — it pairs and connects, with the key in the plaintext form and
+  one warning logged per operation. A barrier
   that **exists** but cannot currently be opened (sealed, or an unattended
   command given no password) is a different case and does refuse: choosing to
   protect this key is not undone by a locked barrier. See

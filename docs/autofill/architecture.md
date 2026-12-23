@@ -102,8 +102,7 @@ this process.
 
 ### `AutoFillService` (`pkg/gui/services/autofill_service.go`)
 
-The orchestrator. Beyond the search/get/TOTP flow the legacy documentation
-described, it also owns:
+The orchestrator. Beyond the search/get/TOTP flow, it also owns:
 
 - **CTAP2 challenge-response authentication** for `GetCredential`, gated by
   `AutoFillPolicy.RequireAuthentication` (or an enterprise policy forcing

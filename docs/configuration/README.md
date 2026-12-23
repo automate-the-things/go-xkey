@@ -49,6 +49,59 @@ Every command accepts these (`cmd/xkey/cmd/root.go:221-243`):
 | First-run setup | [setup-wizard](../setup-wizard/) |
 | Deployment | [deployment.md](deployment.md) |
 | Upgrades | [upgrade.md](upgrade.md) |
+| Backup and restore (`xkey backup`) | [backup.md](backup.md) |
+
+## Connecting to an xkmsd server
+
+The global `--xkmsd-url` flag sends certificate and secret operations to an
+xkmsd server instead of running them locally. There is no `xkmsd` backend
+value. Setting up the server is a go-xkms task:
+[xkmsd configuration](https://github.com/automate-the-things/go-xkms/blob/main/docs/xkmsd-configuration/user.md),
+[PIN management](https://github.com/automate-the-things/go-xkms/blob/main/docs/pin-management/user.md),
+[certificate authority](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/cli.md),
+[PIV](https://github.com/automate-the-things/go-xkms/blob/main/docs/piv-smartcard/cli.md) and
+[FIDO2](https://github.com/automate-the-things/go-xkms/blob/main/docs/fido2-ctap2/cli.md).
+
+```bash
+xkey ca info --xkmsd-url unix:///run/xkms/xkms.sock      # Unix socket
+xkey ca info --xkmsd-url grpc://localhost:9443           # gRPC
+xkey ca info --xkmsd-url grpcs://xkms.example.com:8443   # gRPC over TLS
+```
+
+The URL resolves in this order (`resolveXKMSdURL`,
+`cmd/xkey/cmd/xkmsd_client.go:325`):
+
+1. the `--xkmsd-url` flag
+2. `XKMSD_URL`, then `XKEY_XKMSD_URL`
+3. the `xkmsd_url` config key
+4. the `xkmsd.address` key of the unified xkey config
+
+The auth token is `XKMSD_TOKEN` when set; otherwise xkey presents the login
+`xkey auth login` stored for that server, and an expired login fails naming the
+`xkey auth refresh` command to run. The CA bundle comes from `--tls-ca`, then
+`XKMSD_TLS_CA`, then `xkmsd.tls_ca_file`.
+
+A stored login is bound to the server's identity, not to the URL: the SPKI
+SHA-256 thumbprint of the TLS certificate the server presents, read from a
+handshake verified by the same trust as the call. The server presents one
+certificate on REST, gRPC, QUIC and MCP, so a login made over `https://` serves
+`grpcs://`, `quic://` and `mcps://` to that server too, on any port. A
+different certificate is a different server, even on the same host, and never
+receives the login; after the server's key changes, log in again. A Unix socket
+carries no certificate: there `XKMSD_SERVER_NAME` (or `xkmsd.server_name`)
+names the server and the login whose host matches is used. A name that matches
+logins to two different servers is refused. `xkey auth login --piv` needs no
+prior `xkey auth register`: the server is reached by its `--server` URL and
+verified by the xKey trust store, the system roots and `--tls-ca`.
+
+The commands that use server mode are `xkey ca`, `xkey password`,
+`xkey platform-store`, `xkey agent`, `xkey ssh`, `xkey tpm policy`,
+`xkey trust` and `xkey fido2 provision-attestation`. `xkey agent start`
+requires it: xkey never signs certificates locally. The global `--backend`
+picks the backend the server uses (`software`, `tpm2`, `pkcs11`). It is not
+the FIDO2 daemon's key backend: `xkey fido2 --backend` is a local flag that
+shadows it and takes `software`, `tpm2` or `phone`; the FIDO2 authenticator has
+no xkmsd-backed key mode ([virtual-authenticator/cli.md](../virtual-authenticator/cli.md)).
 
 ## FIDO2 Credential Storage
 

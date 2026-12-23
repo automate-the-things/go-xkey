@@ -207,8 +207,7 @@ parameter) and is used for nothing else. `addBarrierPasswordFlags` and
 `resolveBarrierPassword` are the exact functions `barrier_store.go` and
 `extension_serve.go` already share with `extension serve` and fido2's
 `--storage barrier` mode — not a new flag pair invented for this command.
-Collapsing the SO PIN into the user PIN (this command's behavior before
-this fix) would erase the SO/user separation the host PIN service exists to
+Collapsing the SO PIN into the user PIN would erase the SO/user separation the host PIN service exists to
 enforce: the SO can reset or unblock the user, but the user cannot reset the
 SO. Because `--pin-stdin`, `--so-pin-stdin` and `resolveBarrierPassword`'s
 interactive fallback all read the *same* standard input stream, only one of

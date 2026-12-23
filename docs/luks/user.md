@@ -12,9 +12,12 @@ It protects data **at rest**: someone who steals the disk, or reads it
 through another OS, cannot read anything in it without the passphrase (or a
 TPM-sealed key, if you set up auto-unseal).
 
-It does **not** replace the Barrier (`xkey barrier init`), which encrypts
-each secret individually and is always active. Choosing LUKS gives you both
-layers; not choosing it still gives you the Barrier alone.
+It does **not** replace the Barrier, which encrypts each secret
+individually once you run `xkey barrier init`; until then the stores are
+plain files at `0600` (see
+[virtual-authenticator/user.md](../virtual-authenticator/user.md#at-rest-encryption-of-the-passkey-store)).
+The two are independent: LUKS with an initialized Barrier gives you both
+layers, and either one alone gives you only that layer.
 
 ## Setting it up
 

@@ -15,8 +15,10 @@
 LUKS2 is xKey's optional **base storage layer**: a dm-crypt encrypted
 container file that the whole xKey home directory (`~/.xkey/` by default,
 or `$XKEY_HOME`) is mounted onto when selected. It sits *underneath* the
-Barrier (`docs/seal/`), which is always active regardless of whether
-LUKS is in use:
+Barrier (`docs/seal/`), which is independent of LUKS and active only once
+`xkey barrier init` has run; before that the stores are plain `0600` files
+(see [virtual-authenticator/user.md](../virtual-authenticator/user.md#at-rest-encryption-of-the-passkey-store)).
+With an initialized Barrier:
 
 ```
 Without LUKS:  App --> Barrier (AES-256-GCM) --> filestorage --> ~/.xkey/data/
@@ -124,28 +126,26 @@ of guessing.
   `PostUnlockInitialize`, `PostBarrierUnseal` — without each one needing its
   own copy of the check.
 - **CLI** (`cmd/xkey/cmd/root.go`, `checkLUKSVolume` in `RootCmd`'s
-  `PersistentPreRunE`): unchanged in structure (it still gates every
-  non-exempt command before `RunE` runs), but the "not root, can't prompt"
-  branch now reports `xkms.ErrLUKSVolumeLocked` as the matchable sentinel,
-  with the existing `luks.ErrPermissionDenied` preserved as the wrapped
-  cause (`SentinelCauseError`). A caller anywhere in the stack can now
-  recognize a locked volume identically regardless of which front end hit
+  `PersistentPreRunE`): gates every non-exempt command before `RunE`
+  runs. The "not root, can't prompt" branch reports
+  `xkms.ErrLUKSVolumeLocked` as the matchable sentinel, with
+  `luks.ErrPermissionDenied` as the wrapped cause (`SentinelCauseError`).
+  A caller anywhere in the stack can recognize a locked volume identically regardless of which front end hit
   it: `errors.Is(err, xkms.ErrLUKSVolumeLocked)`.
 - **`StorageService.CreateVolume` / `UnlockVolume` / `LockVolume`** (the
   root-euid branches only — the elevated/pkexec branches shell out to
-  `xkey luks2 *` as a separate process) now call `Backend.Initialize` /
-  `Unlock` / `Lock` on the service's own `LUKSStorageBackend` instead of
-  calling `luks.Volume` methods directly, so the same instance
+  `xkey luks2 *` as a separate process) call `Backend.Initialize` /
+  `Unlock` / `Lock` on the service's own `LUKSStorageBackend`, not
+  `luks.Volume` methods directly, so the same instance
   `RequireUnlocked` consults is the one that actually performed the
   operation.
 
 ## Rejected alternative: per-store prefix backend
 
-An earlier design considered making `Backend` the actual storage backend for
-every xKey store — replacing each store's dedicated subdirectory-rooted
+Making `Backend` the storage backend for every xKey store — replacing each store's dedicated subdirectory-rooted
 engine (`a.openStore(filepath.Join(dir, "fido2"))`, etc.) with a namespaced
 view (`xkms.NewStoragePrefixBackend(luksBackend, "fido2/xkey/")`) over one
-shared `Backend`, mirroring how the Barrier is shared across stores today.
+shared `Backend`, the way the Barrier is shared across stores, is rejected.
 
 Rejected because the LUKS mount point is the xKey home directory itself: once
 mounted, every subdirectory-rooted engine already sits on the encrypted
