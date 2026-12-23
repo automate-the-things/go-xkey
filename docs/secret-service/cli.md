@@ -1,6 +1,7 @@
 # Secret Service — CLI
 
 > **Status: NORMATIVE** · Feature: `secret-service` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 Binary: `xkey`, verb `secret-service` (`cmd/xkey/cmd/secret_service.go`).
 Requires an already-initialized barrier — run `xkey barrier init` first (see

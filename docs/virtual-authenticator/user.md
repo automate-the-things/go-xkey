@@ -1,6 +1,7 @@
 # Virtual FIDO2 Authenticator — User Guide
 
 > **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## What this does
 
