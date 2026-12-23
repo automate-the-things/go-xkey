@@ -1,6 +1,7 @@
 # Static Passwords — API
 
 > **Status: NORMATIVE** · Feature: `password` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 Two separate transports, matching the "store location vs. session state"
 split in [architecture.md](architecture.md):
@@ -26,7 +27,7 @@ values.
 `xkey password unlock`/`lock`/`access-mode`, the `xkey password vault`
 verbs, and `xkey password status --source xkmsd` are the one part of this
 feature that crosses the network. They call go-xkms
-`sdk/go/transport.PasswordService` (`PasswordStoreUnlock`,
+`go-xkms/sdk/go/transport.PasswordService` (`PasswordStoreUnlock`,
 `PasswordStoreLock`, `PasswordStoreStatus`, `PasswordStoreSetAccessMode`,
 `PasswordVaultStatus`, `PasswordVaultEnroll`, `PasswordVaultRotate`,
 `PasswordVaultRemoveFactor`, `PasswordVaultRecover`) through the CLI's

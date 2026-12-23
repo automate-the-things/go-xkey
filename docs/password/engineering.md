@@ -1,15 +1,16 @@
 # Static Passwords — Engineering
 
 > **Status: NORMATIVE** · Feature: `password` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 See [architecture.md](architecture.md) for the store hierarchy and the
 "store location vs. session state" split before reading this document.
 
-## Exported surface: store (root module, reached via `sdk/go`/`pkg/staticpw`)
+## Exported surface: store (root module, reached via `go-xkms/sdk/go`/`pkg/staticpw`)
 
 `pkg/staticpw/lib.go` re-exports the go-xkms root module's `pkg/staticpw`
-through go-xkms `sdk/go/staticpw.go` under a flat `xkms.StaticPassword*`
-namespace (xkey imports go-xkms only through its `sdk/go` module):
+through `go-xkms/sdk/go/staticpw.go` under a flat `xkms.StaticPassword*`
+namespace (xkey imports go-xkms only through its `go-xkms/sdk/go` module):
 
 ```go
 // pkg/staticpw (all type aliases / re-exported vars)
@@ -53,7 +54,7 @@ every constructor above returns.
 
 Constants: `xkms.StaticPasswordCharsetAll`,
 `StaticPasswordCharsetAlphanumeric`, `StaticPasswordDefaultLength` (32),
-`StaticPasswordMinLength`/`MaxLength` (8/128) — go-xkms `sdk/go/staticpw.go`.
+`StaticPasswordMinLength`/`MaxLength` (8/128) — `go-xkms/sdk/go/staticpw.go`.
 
 ## Exported surface: CLI (`cmd/xkey/cmd/password.go`, `password_vault*.go`, `touch.go`)
 
@@ -81,7 +82,7 @@ type PasswordStoreError struct{ Operation, Message string; Err error }
 
 `transport.PasswordService`, `PasswordStoreUnlockRequest`,
 `PasswordStoreStatusResponse`, `PasswordStoreSetAccessModeRequest`
-(go-xkms `sdk/go/transport/client.go`, `sdk/go/transport/types.go`), with
+(`go-xkms/sdk/go/transport/client.go`, `go-xkms/sdk/go/transport/types.go`), with
 the `PasswordVault*` request and response types, are the wire types the
 CLI's session and vault verbs and `StaticPasswordService` both use
 to talk to an `xkmsd` server.
@@ -157,7 +158,7 @@ func (s *StaticPasswordService) ApproveBrowserVaultRequest(id string) error
 func (s *StaticPasswordService) DenyBrowserVaultRequest(id string) error
 ```
 
-### Encrypted backup format (go-xkms#1202)
+### Encrypted backup format
 
 `BackupPasswords(..., encrypt=true, ...)` writes a JSON envelope, not raw
 ciphertext (`pkg/gui/services/staticpw_backup.go`):
@@ -171,16 +172,15 @@ ciphertext (`pkg/gui/services/staticpw_backup.go`):
 
 - The key comes from `backup.NewPasswordKey` (`pkg/backup/key.go`), the
   one password KDF every xkey backup uses: the canonical
-  `xkms.NewFIPSAwareHasher` (go-xkms `sdk/go/kdf.go`, backed by the go-xkms
-  root module's `pkg/crypto/kdf/hasher.go`) — Argon2id t=3, m=64 MiB, p=4 over a
+  `xkms.NewFIPSAwareHasher` (`go-xkms/sdk/go/kdf.go`, backed by
+  `go-xkms/pkg/crypto/kdf/hasher.go`) — Argon2id t=3, m=64 MiB, p=4 over a
   fresh 32-byte random salt, or PBKDF2-SHA256 (600 000 iterations) when the
   Go FIPS 140 module is enabled. `aes-128`/`aes-192` use the leading 16/24
   bytes of the 32-byte output (`staticpw_backup.go`).
 - The header (magic, version, algorithm, KDF record) is the AES-GCM
   additional data (`staticpw_backup.go`), so any header edit fails
   authentication. A KDF record whose costs differ from the ones its version
-  pins is refused before derivation (go-xkms root module
-  `pkg/crypto/kdf/hasher.go`), so
+  pins is refused before derivation (`go-xkms/pkg/crypto/kdf/hasher.go`), so
   a tampered file can neither weaken the KDF nor demand unbounded memory.
 - `RestorePasswords` requires the selected algorithm to match the header
   (`staticpw_backup.go`).
@@ -188,8 +188,8 @@ ciphertext (`pkg/gui/services/staticpw_backup.go`):
   service copies it to a `[]byte` for the derivation and wipes that copy
   with `enclave.Wipe`, as it does the plaintext entry JSON
   (`staticpw_service.go`).
-- **No backward compatibility.** Encrypted backups written before
-  go-xkms#1202 (raw `nonce||ciphertext` under an unsalted SHA-256 of the
+- **No backward compatibility.** Encrypted backups in the older
+  unsalted format (raw `nonce||ciphertext` under an unsalted SHA-256 of the
   password) are refused with `ErrRestoreLegacyFormat`, never migrated.
   Re-export them from a store that holds the passwords.
 
@@ -220,8 +220,7 @@ type constants shared with the extension protocol.
   (`password.go`, `resolvePasswordList`); only the on-disk path
   (`--source disk`) can reveal a value.
 - **`pkg/staticpw` has no field-level encryption or store-level session
-  type.** `EncryptedStore`, `PINAccessStore`, and `SessionStore` were removed
-  from the root module (go-xkms#864) — see architecture.md. Do not assume a
+  type.** See architecture.md. Do not assume a
   field-level `ENC:` prefix appears in an `xkey`-written entry; a written
   entry's `Password` field is plaintext JSON unless the underlying
   `storage.Backend` itself encrypts (the barrier).
@@ -253,7 +252,7 @@ type constants shared with the extension protocol.
 | `ErrPasswordConnectFailed` | Could not connect to the `xkmsd` session server |
 | `ErrPasswordValuesNotOverIPC` | `--show-passwords` requested against the daemon; re-run with `--source disk` |
 
-`go-xkms/pkg/staticpw` (go-xkms `sdk/go/staticpw.go`, re-exported as
+`go-xkms/pkg/staticpw` (`go-xkms/sdk/go/staticpw.go`, re-exported as
 `xkms.StaticPassword*`): `ErrStaticPasswordEmpty`,
 `ErrStaticPasswordFolderEmpty`, `ErrStaticPasswordGenerateFailed`,
 `ErrStaticPasswordInvalidCharset`, `ErrStaticPasswordInvalidLength`,
@@ -275,7 +274,7 @@ type constants shared with the extension protocol.
 
 `pkg/gui/services/staticpw_backup.go` (encrypted backup):
 `ErrRestoreLegacyFormat` (not a salted `XKPW` envelope, including every
-pre-#1202 file), `ErrRestoreUnsupportedVersion`,
+file in the older unsalted format), `ErrRestoreUnsupportedVersion`,
 `ErrRestoreAlgorithmMismatch` (selected algorithm differs from the header),
 `ErrRestoreKeyDerivationFailed` (KDF record missing, invalid or altered;
 wraps `xkms.ErrPasswordHashParamsMismatch`). A wrong password or a
@@ -286,11 +285,11 @@ tampered header/ciphertext is `ErrRestoreDecryptFailed`
 
 | Setting | Resolution | Notes |
 |---|---|---|
-| Store path | `--store` flag (unset default resolves to `~/.xkey/data/staticpw` via `featureDataDir`, `datadir.go`, go-xkms#929) | Same flag name across `add`/`list`/`get`/`remove`/`status` |
+| Store path | `--store` flag (unset default resolves to `~/.xkey/data/staticpw` via `featureDataDir`, `datadir.go`) | Same flag name across `add`/`list`/`get`/`remove`/`status` |
 | `--source` (`list`) | `auto`→ daemon, then disk | `daemon`/`disk` force one |
 | `--source` (`status`) | `auto`→ daemon, then disk; `xkmsd` reads the session server | The only verb that accepts `xkmsd` |
 | `xkmsd` endpoint | `--xkmsd-url` / `XKMSD_URL` / config, resolved by `newXKMSdClient` (shared helper, `xkmsd_client.go`) | Required for `unlock`/`lock`/`access-mode`, and `status --source xkmsd` |
-| `fido2` daemon's password store | `--password-store` flag only (unset default resolves to the same `~/.xkey/data/staticpw`, go-xkms#929) | `xkey fido2` opens this store for `touch`/`password type` requests. `viper.BindPFlag("fido2.password_store", ...)` (`fido2.go`) is on the global Viper singleton, which is never wired to `AutomaticEnv`/`SetEnvPrefix`, so `XKEY_FIDO2_PASSWORD_STORE` does nothing today (go-xkms#871) |
+| `fido2` daemon's password store | `--password-store` flag only (unset default resolves to the same `~/.xkey/data/staticpw`) | `xkey fido2` opens this store for `touch`/`password type` requests. `viper.BindPFlag("fido2.password_store", ...)` (`fido2.go`) is on the global Viper singleton, which is never wired to `AutomaticEnv`/`SetEnvPrefix`, so `XKEY_FIDO2_PASSWORD_STORE` does nothing |
 
 ## Tests
 

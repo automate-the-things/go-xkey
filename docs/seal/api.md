@@ -1,0 +1,66 @@
+# Seal & Auto-Unseal — API
+
+> **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkey` · Last verified: 2026-12-23
+
+No network transport serves sealing from xkey. The API is the GUI's Wails
+bindings below; the sealers themselves (TPM 2.0 and the other providers)
+and the barrier come from the go-xkms SDK, and xkey has no `pkg/seal` of
+its own. The barrier's own binding, `BarrierService`, and
+`BarrierAutoUnsealService` are listed in [../gui/api.md](../gui/api.md).
+Design: [architecture.md](architecture.md). Exported surface, invariants
+and tests: [engineering.md](engineering.md).
+
+## GUI binding: `SealService` (`seal_service.go`) — the sealed-blob store
+
+| Capability | Method |
+|---|---|
+| Sealers available here | `AvailableSealers() []SealerInfo`, `BestSealer() *SealerInfo` |
+| Whether sealing works now | `CanSeal() (bool, error)` |
+| List sealed blobs | `ListBlobs() (entries []SealedBlobEntry, retErr error)` |
+| Seal data | `SealData(req *SealRequest) (entry *SealedBlobEntry, retErr error)` |
+| Unseal a blob | `UnsealData(id string, password string) (result string, retErr error)` |
+| Delete a blob | `DeleteBlob(id string) error` |
+| Default sealing backend | `DefaultBackend() string`, `SetDefaultBackend(backend string)` |
+| Blob directory | `StorageDir() string`, `SetStorageDir(newDir string) error` (an absolute path) |
+| Storage backend in use | `Backend() xkms.StorageBackend` |
+| Go-side (wiring) | `SetContext`, `SetLocalClient`, `SetClientFunc`, `SetTPMAccessor`, `SetTPMPolicyService`, `SetBackend`, `SetAuditLogger`, `SetPolicy`, `AutoSelectDefault()` |
+
+The Seal view calls `AvailableSealers`, `CanSeal`, `ListBlobs`,
+`SealData`, `UnsealData` and `DeleteBlob`. `AdminService`,
+`SetupWizardService`, `AutoUnsealService`, `PasswordProtectionService` and
+`App` call the default-backend, directory and `CanSeal` methods;
+`AutoSelectDefault` is called only by `App` and `SetupWizardService`.
+
+## Other seal bindings
+
+| Service | Methods |
+|---|---|
+| `SealProtectionService` (`seal_protection_service.go`) | `GetStatus() (*SealProtectionStatus, error)` — whether the UI may reach seal operations; wiring `SetContext`, `SetAuditLogger` |
+| `AutoUnsealService` (`auto_unseal_service.go`) | `GetStatus() *AutoUnsealStatus`, `Enable(passphrase, tpmPolicy, backend string) (*AutoUnsealResult, error)`, `Disable() error`, `TryAutoUnseal() *AutoUnsealResult`, `Reseal() error` — the encrypted volume's passphrase sealed to the TPM; wiring `SetContext`, `SetConfigFunc`, `SetConfigSaveFunc` |
+
+`SealStoreServiceGUI` (`seal_store_service.go`: `Put`, `Get`, `Delete`,
+`List`, `Reseal`, `ResealAll`, `GetStatus`) is defined but `App` never
+constructs it, so it is not bound.
+
+## Errors
+
+`SealService` sentinels: `ErrSealTPMNotAvailable`, `ErrSealNotSupported`,
+`ErrSealInvalidLabel`, `ErrSealInvalidData`, `ErrSealBlobNotFound`,
+`ErrSealStorageFailed`, `ErrSealDecodeFailed`, `ErrSealMarshalFailed`,
+`ErrSealUnmarshalFailed`, `ErrSealPasswordRequired`,
+`ErrSealPolicyMismatch`, `ErrSealStorageDirNotSet`,
+`ErrSealStorageDirRelative`, `ErrSealBackendNotFound`,
+`ErrSealPolicyRequiresTPM`, `ErrSealNoClient`,
+`ErrSealBlobBackendIDMissing`, `ErrSealInvalidBlobID`.
+
+`AutoUnsealService` sentinels: `ErrAutoUnsealTPMNotAvailable`,
+`ErrAutoUnsealNotConfigured`, `ErrAutoUnsealSealFailed`,
+`ErrAutoUnsealUnsealFailed`, `ErrAutoUnsealInvalidPassphrase`,
+`ErrAutoUnsealMountFailed`, `ErrAutoUnsealAlreadyMounted`,
+`ErrAutoUnsealConfigFuncNil`, `ErrAutoUnsealConfigSaveFuncNil`,
+`ErrAutoUnsealResealFailed`.
+
+## See also
+
+- [cli.md](cli.md) — every `xkey barrier` verb and flag
+- [user.md](user.md) — task-oriented usage

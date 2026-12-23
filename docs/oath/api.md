@@ -1,0 +1,61 @@
+# OATH TOTP/HOTP — API
+
+> **Status: NORMATIVE** · Feature: `oath` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
+
+No network transport serves OATH: codes are generated in-process. The API
+is the GUI's Wails binding `OATHService` and the Go package `pkg/oath`,
+which the CLI (`cmd/xkey/cmd/oath.go`), the GUI and the phone bridge
+(`pkg/pairing`) use. Design: [architecture.md](architecture.md). Exported
+surface, invariants and tests: [engineering.md](engineering.md).
+
+## GUI binding: `OATHService` (`oath_service.go`)
+
+| Capability | Method |
+|---|---|
+| List accounts | `ListAccounts() ([]OATHAccount, error)` |
+| Add from an `otpauth://` URI | `AddAccount(uri string) (*OATHAccount, error)`, `AddAccountFromURI(uri string) (*OATHAccount, error)` |
+| Add by hand | `AddAccountManual(accountName, issuer, secret string) (*OATHAccount, error)` |
+| Scan a QR code on a display | `ScanQR(displayIndex int) (*QRScanResult, error)` |
+| Delete an account | `DeleteAccount(id string) error` |
+| Generate a code | `GenerateTOTP(id string) (*TOTPCode, error)`, `GenerateHOTP(id string) (*HOTPCode, error)` |
+| Wiring (Go-side) | `SetContext`, `SetStore`, `SetAuditLogger` |
+
+`App` builds the store with `oath.OpenStores` (one partition per
+OATH-capable backend) and hands it to `SetStore`.
+
+## Package API: `pkg/oath`
+
+| Area | Exported names |
+|---|---|
+| Credential | `NewCredential(name, issuer, otpType string) (*Credential, error)`, `NewCredentialFromManualEntry(accountName, issuer, secret string) (*Credential, error)`, `ParseURI(uri string) (*Credential, error)`, `(*Credential).ToURI`, `Validate`, `SetSecret`, `Secret`, `HasSecret`, `GenerateSecret(length int) (string, error)`, `GenerateCredentialID(issuer, accountName string) string` |
+| Codes | `NewGenerator(cred *Credential) (*Generator, error)`; `(*Generator).Generate`, `GenerateAt`, `GenerateCounter`, `Validate`, `ValidateWithSkew`, `TimeRemaining`, `Counter`, `IncrementCounter` |
+| Stores | the `Store` interface (`Add`, `Get`, `List`, `Update`, `Delete`, `Close`), implemented by `NewFileStore(path string) (*FileStore, error)`, `NewMemoryStore() *MemoryStore`, `NewBackendStore(backend xkms.StorageBackend, prefix string) (*BackendStore, error)` and `NewCompositeStore(defaultStore string) *CompositeStore` (`Register`, `Unregister`, `SetDefault`) |
+| Partitions | `OpenStores(storage xkms.StorageBackend, path string, ids []string, defaultID string) (*CompositeStore, error)`, `FilePartitionPath(path, id string) (string, error)` |
+
+## Errors
+
+`pkg/oath` sentinels, for `errors.Is`:
+
+- Credential: `ErrInvalidCredential`, `ErrInvalidSecret`, `ErrInvalidType`,
+  `ErrInvalidAlgorithm`, `ErrAlgorithmNotFIPSApproved`,
+  `ErrSecretTooShortForFIPS`, `ErrInvalidDigits`, `ErrInvalidPeriod`,
+  `ErrInvalidURI`, `ErrCredentialExists`, `ErrCredentialNotFound`,
+  `ErrProtectedMemory`
+- Codes: `ErrInvalidCode`, `ErrCodeExpired`
+- Stores: `ErrStoreNotInitialized`, `ErrStoreClosed`, `ErrStoreNotFound`,
+  `ErrNilBackend`, `ErrBackendStoreClosed`, `ErrDuplicateCredential`
+
+The typed errors `DetailError`, `SentinelCauseError`, `WrappedError` and
+`BackendError` carry context and unwrap to their cause; `MessageError`
+carries a message only and does not unwrap.
+
+`OATHService` sentinels: `ErrOATHStoreNotSet`, `ErrOATHInvalidURI`,
+`ErrOATHInvalidID`, `ErrOATHAccountNotFound`, `ErrOATHGenerateFailed`,
+`ErrOATHQRNotFound`, `ErrOATHQRInvalidURI`, `ErrOATHQRScanFailed`,
+`ErrOATHMissingSecret`.
+
+## See also
+
+- [cli.md](cli.md) — every `xkey oath` verb and flag
+- [../gui/api.md](../gui/api.md) — every other bound GUI service

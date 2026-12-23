@@ -1,12 +1,13 @@
 # Static Passwords — Architecture
 
 > **Status: NORMATIVE** · Feature: `password` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## Scope
 
 YubiKey-style static password storage for `xkey`: the credential model and
 store (`go-xkms/pkg/staticpw` in the root module, reached by xkey only
-through `pkg/staticpw`'s re-export of go-xkms `sdk/go`), the CLI (`xkey password`, `xkey touch`), the virtual USB
+through `pkg/staticpw`'s re-export of `go-xkms/sdk/go`), the CLI (`xkey password`, `xkey touch`), the virtual USB
 keyboard that types passwords (`pkg/keyboard`), and the GUI's
 `StaticPasswordService` (`pkg/gui/services/staticpw_service.go`),
 including folder organization, KeePass/CSV/XML import, and backup/restore.
@@ -15,7 +16,7 @@ Out of scope: browser-extension autofill, which reads through this same
 store but adds its own domain-matching and CTAP2-authentication policy —
 see [autofill/](../autofill/). Tenant-scoped sharing (shared entries every
 tenant user sees, personal entries private to their owner) is a server-side
-feature of go-xkms's password vault; see go-xkms `docs/password-vault/`. The
+feature of go-xkms's password vault; see `go-xkms/docs/password-vault/`. The
 GUI's team list (`services.TeamService` over `staticpw.TeamStore`) records
 teams and members locally and shares no passwords.
 
@@ -39,16 +40,11 @@ key/value bag the Secret Service feature uses).
   storage backend): it persists each entry as a go-qrdb DAO record, with no
   encryption or access-control logic of its own. `NewStore`, `NewTenantStore`, `NewSharedTenantStore`,
   `NewPersonalTenantStore` all build one, scoped differently.
-- **There is no field-level encryption in `pkg/staticpw`.** A prior
-  `EncryptedStore` type that wrapped a `Store` and additionally encrypted the
-  `Password` field with a `types.SymmetricEncrypter` was removed
-  (go-xkms#864); it is not merely unreachable from `xkey`, it no longer
-  exists in the root module at all. `xkey`'s protection of the `Password`
+- **There is no field-level encryption in `pkg/staticpw`.** `xkey`'s protection of the `Password`
   field is whatever the underlying `storage.Backend` provides — the
   barrier's AES-256-GCM over the whole entry when that backend is the
   barrier, none when it is a plain file or memory backend.
-- **There is no `PINAccessStore` or `SessionStore` type.** Both were removed
-  alongside `EncryptedStore` (go-xkms#864). Session-based access control —
+- **There is no `PINAccessStore` or `SessionStore` type.** Session-based access control —
   the only mode `pkg/staticpw` implements (see "Access modes" below) — is
   `TenantPasswordStoreManager.UnlockUser`/`LockUser`
   (`tenant_store_manager.go`), a manager-level per-user session lock over
@@ -106,7 +102,7 @@ types).
 management (`ListFolders`, `CreateFolder`, `MovePassword`, `RenameFolder`,
 `DeleteFolder`), search, backup/restore to an encrypted file (a salted
 Argon2id `XKPW` envelope with an authenticated header, see
-[engineering.md](engineering.md#encrypted-backup-format-go-xkms1202)), and KeePass
+[engineering.md](engineering.md#encrypted-backup-format)), and KeePass
 KDBX / CSV / XML import (`pkg/pwimport`) — **GUI-only**, no CLI
 verb calls `pwimport`. It also drives the session verbs
 (`Unlock`/`Lock`/`GetStoreStatus`/`SetAccessMode`) through the same
@@ -131,7 +127,7 @@ opens only with the user's own factor.
 ## Vault key factors and the browser bridge
 
 The server-vault key factors (PIV slot 9d, certificate key, TPM key) are
-go-xkms `go-xkms/pkg/vaultkey` and `go-xkms/pkg/vaulttoken` over xKey's own key backends:
+`go-xkms/pkg/vaultkey` and `go-xkms/pkg/vaulttoken` over xKey's own key backends:
 `StaticPasswordService.EnrollKeyFactor` / `RecoverWithKeyFactor` /
 `UnlockWithKeyFactor` in the app, `--key-factor` / `--key` on the CLI (which
 opens the same barrier-protected local key store, built from the same
@@ -145,15 +141,13 @@ origin against the connected server's console domain (its WebAuthn relying
 party), checks the page's factors are in the vault xKey reads itself,
 raises `vault:browser_unlock_request` for the user's approval, and unlocks
 over xKey's own connection. The reply is `{unlocked: true}` and nothing
-else. See go-xkms `docs/password-vault/architecture.md` ("The browser
+else. See `go-xkms/docs/password-vault/architecture.md` ("The browser
 bridge").
 
 ## Rejected alternatives
 
 - **Having the CLI's session verbs (`unlock`/`lock`/`access-mode`) call a
-  store-level session type in-process**, the way removed `PINAccessStore`/
-  `SessionStore` types (go-xkms#864) and pre-removal revisions of this
-  document described. Access mode and lock state are properties of a running
+  store-level session type in-process** (a `PINAccessStore` or `SessionStore` type). Access mode and lock state are properties of a running
   `xkmsd` session server (`transport.PasswordService`) holding a
   `TenantPasswordStoreManager`, not of a one-shot CLI process with no session
   to hold open — an in-process unlock would unlock nothing anyone else could
