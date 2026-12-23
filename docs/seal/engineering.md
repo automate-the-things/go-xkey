@@ -1,6 +1,6 @@
 # Seal & Auto-Unseal — Engineering
 
-> **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkey` · Last verified: 2026-10-07
+> **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkey` · Last verified: 2026-12-23
 
 See [architecture.md](architecture.md) for the two-layer shape (Barrier vs.
 the legacy sealed-blob store) and the auto-unseal decision order before
@@ -10,8 +10,8 @@ reading this document.
 
 `xkms.Barrier` (`sdk/go`, wrapping `go-xkms/pkg/seal` in the root module) and
 `xkms.BarrierConfig{RootKeyPath, PreferenceOrder}` are the root-module
-primitives; xkey never imports `go-xkms/pkg` directly (per
-`xkey/CLAUDE.md`'s SDK-boundary rule).
+primitives; xkey never imports `go-xkms/pkg` directly (the SDK-boundary
+rule).
 
 `pkg/gui/services.BarrierService` (used directly by both the GUI and the
 CLI — see architecture.md's "Rejected alternatives") wraps it:
@@ -32,9 +32,10 @@ func (s *BarrierService) GetBarrier() *xkms.Barrier
 
 `SetTPMSealerFunc` must be called before `Initialize`/`Unseal` with
 `strategyID == "tpm2"` — `assembleStrategy` returns
-`ErrBarrierStrategyUnavailable` otherwise. Likewise `SetExternalStrategyFunc`
+an `*ErrBarrierStrategyUnavailable` otherwise. Likewise `SetExternalStrategyFunc`
 must be called before `Initialize`/`Unseal` with `strategyID` one of
-`"awskms"`/`"gcpkms"`/`"azurekv"`/`"vault"` (`sdk/go.StrategyAWSKMS` etc.);
+`"pkcs11"`/`"awskms"`/`"gcpkms"`/`"azurekv"`/`"vault"` (`sdk/go.StrategyPKCS11`,
+`sdk/go.StrategyAWSKMS` etc.);
 the injected function's own error return is propagated unchanged (e.g. a
 `*BarrierError` from `cmd/xkey/cmd/barrier_cloudkms_<provider>.go` naming
 what failed building the backend).
@@ -186,7 +187,7 @@ A future `*SecretValue` (or any other direct struct-pointer) field added to
 const BarrierAutoUnsealObject = "xkey-barrier-auto-unseal"
 
 func NewBarrierAutoUnsealService(opts ...BarrierAutoUnsealOption) *BarrierAutoUnsealService
-func WithBarrierAutoUnsealLocal(l *LocalTPMPolicies) BarrierAutoUnsealOption
+func WithBarrierAutoUnsealLocal(l *localtpm.Policies) BarrierAutoUnsealOption
 func WithBarrierAutoUnsealBarrier(b *BarrierService) BarrierAutoUnsealOption
 func WithBarrierAutoUnsealLogger(l *slog.Logger) BarrierAutoUnsealOption
 
@@ -209,7 +210,7 @@ The local TPM policy service it runs on is
 `sdk/go/localtpm`, shared with xkmsctl), opened with
 `localtpm.Open(localtpm.Params{TPM, Keys, DataDir, OpenStore, Lock,
 Logger})` -- the GUI passes its `TPMAccessor.Lock` -- or, by the CLI,
-`localtpm.OpenHost`, over `BuildTPMPolicyService`; see
+`localtpm.OpenHost`, both over go-xkms's `compose.BuildTPMPolicyService`; see
 [docs/tpm-policies/](https://github.com/automate-the-things/go-xkms/tree/main/docs/tpm-policies/) for the policy model and
 the GUI's `TPMPolicyService`.
 
@@ -218,7 +219,7 @@ imported by anything outside the CLI:
 
 ```go
 // barrier_auto_unseal.go
-func openLocalTPMPolicies(logger *slog.Logger, dataDir, device string, useSimulator bool) (*localTPMPolicies, error)
+func openLocalTPMPolicies(logger *slog.Logger, dataDir, device string, useSimulator bool) (*localtpm.Host, error)
 func tryBarrierPolicyAutoUnseal(ctx context.Context, logger *slog.Logger, barrierSvc *services.BarrierService, dataDir string, strategy xkms.StrategyID, tpmDevice string, tpmSimulator bool) (bool, io.Closer, error)
 
 // extension_serve.go
@@ -283,7 +284,7 @@ TPM it opened on success so the caller decides the connection's lifetime
 | `services.ErrBarrierAutoUnsealEmptyPolicyName`, `ErrBarrierAutoUnsealBuiltinPolicy`, `ErrBarrierAutoUnsealCredentialRequired` | `EnableAutoUnseal` validation: a named (not the built-in) policy and a non-empty password are required |
 | `cmd.ErrLocalTPMPoliciesOpenFailed` | The CLI could not open the local TPM policy service (no TPM, an unprovisioned one, or its registry) |
 | `cmd.ErrBarrierStoreTPMUnavailable` | `openBarrierBackend`'s direct-unseal fallback found no TPM |
-| `services.ErrBarrierStrategyUnavailable` | `SetTPMSealerFunc`/`SetExternalStrategyFunc` was not called (or, for TPM2, returned nil/`!CanSeal()`) before an `Unseal`/`Initialize` needing it |
+| `*services.ErrBarrierStrategyUnavailable` (error type, carries `Strategy`) | `SetTPMSealerFunc`/`SetExternalStrategyFunc` was not called (or, for TPM2, returned nil/`!CanSeal()`) before an `Unseal`/`Initialize` needing it |
 | `config.ErrBarrierCloudKMSConfigInvalid` | A cloud KMS barrier strategy's persisted config is missing a required field or pairs a credential field partially |
 | `cmd.ErrBarrierConfigNotLoaded` | `xkey barrier init --strategy aws_kms\|gcp_kms\|azure_kv\|vault` ran before the unified config was loaded (defensive; not reachable through normal CLI startup) |
 | `sdk/go.ErrUnresolvedSecretURI` | A cloud KMS strategy's explicit `*SecretValue` credential field names a reference xkey has no resolver for |
@@ -302,7 +303,7 @@ Sealed-blob store (`SealService`/`AutoUnsealService`, GUI-only):
 
 | Setting | Resolution | Notes |
 |---|---|---|
-| Data directory | `--data-dir` flag (where the command has one) → `XKEY_DATA_DIR` → `data_dir` config key → `~/.xkey/data` (`resolveDataDir`, `datadir.go`) | Roots the barrier, the TPM policy registry (`tpm-policies`, `tpm-keys`), the TPM key store (`tpm`), and PIN state |
+| Data directory | `--data-dir` flag (where the command has one) → `XKEY_DATA_DIR` → `data_dir` config key → `~/.xkey/data` (`resolveDataDir`, `datadir.go`) | Roots the barrier, the TPM policy registry and tenant object blobs (`tpm-policies`), the TPM key store (`tpm`), and PIN state |
 | TPM policy registry | `<data dir>/tpm-policies`, opened with `state.storage_engine` (default `file`) | Outside the barrier, so boot-time auto-unseal can read it; the GUI and CLI open the same stores |
 | TPM device | `--tpm-device`/`--tpm-simulator` flags → `TPM_DEVICE_PATH` env → `/dev/tpmrm0` (`resolveTPMDevice`, `extension_serve.go`) | `--tpm-simulator` requires a `-tags tpm_simulator` build; never for production data |
 | Barrier password | `--barrier-password-stdin` flag → `--barrier-password-file` → `XKEY_BARRIER_PASSWORD` env → interactive prompt (terminal only) (`resolveBarrierPassword`) | Not consulted when auto-unseal succeeds, or for a cloud-KMS-strategy barrier |
@@ -327,7 +328,7 @@ Sealed-blob store (`SealService`/`AutoUnsealService`, GUI-only):
 Run the auto-unseal-specific tests:
 
 ```
-cd xkey && GOWORK=off go test -tags 'codec_json tpm_simulator' \
+GOWORK=off go test -tags 'codec_json tpm_simulator' \
   -run 'TestBarrierAutoUnseal|TestTryBarrierPolicyAutoUnseal|TestTPMPolicyAutoUnseal' \
   ./pkg/gui/services/ ./cmd/xkey/cmd/
 ```
@@ -335,5 +336,5 @@ cd xkey && GOWORK=off go test -tags 'codec_json tpm_simulator' \
 Run the broader CLI suite (no simulator needed):
 
 ```
-cd xkey && GOWORK=off go test -tags 'ble codec_json' ./cmd/xkey/cmd/...
+GOWORK=off go test -tags 'ble codec_json' ./cmd/xkey/cmd/...
 ```
