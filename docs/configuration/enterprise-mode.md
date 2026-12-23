@@ -8,7 +8,7 @@ Enterprise mode adds an organization-managed security policy with tamper detecti
 ## Mode Detection
 
 Enterprise mode is detected by the existence of the HMAC file
-(`IsEnterpriseMode`, `xkey/pkg/config/policy_integrity.go:72`):
+(`IsEnterpriseMode`, `pkg/config/policy_integrity.go:72`):
 
 ```
 ~/.config/xkey/xkey_policy.hmac
@@ -24,15 +24,15 @@ No config flag is needed. The application infers the mode from filesystem state:
 ## Policy Section
 
 The `policy:` section of the unified config (`PolicySection`,
-`xkey/pkg/config/policy.go:26-124`) holds 42 SO-controlled fields. Every field
+`pkg/config/policy.go:26-124`) holds 42 SO-controlled fields. Every field
 is covered by the HMAC integrity tag. Defaults are `DefaultPolicy()`
 (`policy.go:128`).
 
 Where a field is gated in a GUI service, a denied call returns a typed
 `*PolicyDeniedError` and the precondition check returns
-`*PolicyPreconditionError` (`xkey/pkg/gui/enterprise_policy.go:155-189`).
+`*PolicyPreconditionError` (`pkg/gui/enterprise_policy.go:155-189`).
 Fields marked *provisioning only* are written by SO provisioning
-(`xkey/pkg/gui/services/setup_wizard_service.go:1344-1400`) and shown in the
+(`pkg/gui/services/setup_wizard_service.go:1344-1400`) and shown in the
 GUI, but no runtime enforcement point reads them.
 
 ### Security Requirements
@@ -43,7 +43,7 @@ policy (`checkStartupPreconditions`, `enterprise_policy.go:155`). If the host
 does not meet a requirement, the verified section is **not** applied: the
 `DefaultPolicy()` values already in effect stay in effect, and
 `LoginResult.Error` carries the unmet field list. The SO login itself still
-succeeds (`xkey/pkg/gui/services/auth_service.go:205-219`), since refusing it
+succeeds (`pkg/gui/services/auth_service.go:205-219`), since refusing it
 would lock out the one person who could fix the deployment.
 
 | Field | Type | Default | Description |
@@ -75,7 +75,7 @@ would lock out the one person who could fix the deployment.
 ### Auto-Unseal Policy
 
 Both fields gate `AppService.ToggleBarrierAutoUnseal`
-(`xkey/pkg/gui/services/app_service.go:616-621`):
+(`pkg/gui/services/app_service.go:616-621`):
 `user_can_configure_auto_unseal` false refuses any change, and
 `allow_auto_unseal` false refuses enabling it.
 
@@ -135,7 +135,7 @@ it is true the sealed policy does. All default to false, the safe value
 | `phone_sync_allow_secret_export` / `lock_phone_sync_policy` | May `xkey device listen`/`relay` export password-vault or OATH secrets to the phone? |
 
 The answers of these fields (not the locks) form one `DeviceSharePolicy`
-(`xkey/pkg/config/device_share_policy.go:29`), read only from a sealed,
+(`pkg/config/device_share_policy.go:29`), read only from a sealed,
 verified section. A host merges it with its backend's policy by taking the
 stricter answer: a permission holds only when both allow it.
 
@@ -211,7 +211,7 @@ Tamper detection in the GUI is deferred until SO login, because the SO PIN is re
 
 ### Verification on the CLI path
 
-A CLI command never reads the `policy:` section straight from the loaded config. It goes through `config.LoadVerifiedPolicy(cfg, configDir, soPIN)` (`xkey/pkg/config/policy_verified.go:76`), which returns the section together with its verification state and fails closed whenever the section is sealed but cannot be authenticated:
+A CLI command never reads the `policy:` section straight from the loaded config. It goes through `config.LoadVerifiedPolicy(cfg, configDir, soPIN)` (`pkg/config/policy_verified.go:76`), which returns the section together with its verification state and fails closed whenever the section is sealed but cannot be authenticated:
 
 | Config directory | SO PIN | Result |
 |---|---|---|
@@ -219,7 +219,7 @@ A CLI command never reads the `policy:` section straight from the loaded config.
 | HMAC file present, section verifies | supplied | `PolicySealedVerified`: authenticated enterprise policy, honoured in both directions |
 | HMAC file present, anything else | empty, wrong, file unreadable, HMAC mismatch | `ErrPolicyUnverifiable` joined with the cause; **no policy is returned** |
 
-The third case is an error rather than a state, so an unverified sealed section cannot be consumed by accident. Commands that consult the policy accept the SO PIN through `--so-pin-stdin` or `XKEY_SO_PIN` (`xkey/cmd/xkey/cmd/pin_input.go:72-73`), and never demand it:
+The third case is an error rather than a state, so an unverified sealed section cannot be consumed by accident. Commands that consult the policy accept the SO PIN through `--so-pin-stdin` or `XKEY_SO_PIN` (`cmd/xkey/cmd/pin_input.go:72-73`), and never demand it:
 
 | Command | No SO PIN supplied | SO PIN supplied, verifies | SO PIN supplied, does not verify |
 |---|---|---|---|
@@ -230,7 +230,7 @@ The application allow-list is resolved on unattended reconnects too, so there on
 
 The GUI follows the same rule. Before any SO login, an enterprise-mode GUI runs on `DefaultPolicy()`. When the SO logs in and the HMAC verifies, the verified section replaces those defaults for the rest of the session (`auth_service.go:205-206`). A section that fails verification leaves the defaults in place.
 
-The authenticator core enforces its own lock independently of the GUI: when the stored HMAC fails to verify, user-mode CTAP commands are refused with `CTAP2_ERR_INTEGRITY_FAILURE` while `getInfo` still answers (`pkg/fido2/authenticator/authenticator.go:207`). See [Tamper Lock](../fido2/engineering.md#tamper-lock).
+The authenticator core enforces its own lock independently of the GUI: when the stored HMAC fails to verify, user-mode CTAP commands are refused with `CTAP2_ERR_INTEGRITY_FAILURE` while `getInfo` still answers (`go-xkms/pkg/fido2/authenticator/authenticator.go:207`). See [Tamper Lock](../fido2/engineering.md#tamper-lock).
 
 ## Authentication Gate
 
@@ -277,7 +277,7 @@ type LoginResult struct {
 ## Admin vs User UI
 
 The SO's policy view is read-only: it loads the section through
-`SetupWizardService.GetPolicy` (`xkey/frontend/src/views/PolicyEditor.svelte:65`).
+`SetupWizardService.GetPolicy` (`frontend/src/views/PolicyEditor.svelte:65`).
 The policy and its HMAC are written by SO provisioning
 (`setup_wizard_service.go:1404`).
 

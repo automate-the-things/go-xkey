@@ -2,7 +2,7 @@
 
 > **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-09-29
 
-Binary: `xkey`, group `device` (`xkey/cmd/xkey/cmd/device*.go`).
+Binary: `xkey`, group `device` (`cmd/xkey/cmd/device*.go`).
 
 ## Pairing
 
@@ -171,10 +171,10 @@ xkey device sync-status --device "Pixel-8"
 
 ```
 xkey device listen
-xkey device relay
-xkey device relay --device "Pixel-8"
-xkey device relay --listen 192.0.2.10:8444
-xkey device relay --allow-sync
+xkey device relay --enable-tcp
+xkey device relay --enable-tcp --device "Pixel-8"
+xkey device relay --enable-tcp --listen 192.0.2.10:8444
+xkey device relay --enable-tcp --allow-sync
 ```
 
 (`device connect <address>` above is unrelated to phone pairing: it is the
@@ -234,6 +234,6 @@ the identity changed.
 ## Parity coverage
 
 The `go-xkms` parity runner covers `xkmsctl`, not `xkey`. Coverage here is
-`xkey/pkg/pairing` unit suites, the USB transport suite, the Android
+`pkg/pairing` unit suites, the USB transport suite, the Android
 compatibility suites, and the manual end-to-end procedure — a real phone is
 required for the last of these.

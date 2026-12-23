@@ -2,7 +2,7 @@
 
 > **Status: NORMATIVE** · Feature: `luks` · Module: `go-xkey` · Last verified: 2026-09-30
 
-> **go-xkms#917:** `xkey/pkg/luks.Volume`'s `Create`/`Unlock`/`Mount`/
+> **go-xkms#917:** `pkg/luks.Volume`'s `Create`/`Unlock`/`Mount`/
 > `Lock`/`Unmount` delegate to a package-level `volumeExecutor
 > sdkluks.Executor` (`sdkluks.NewLibExecutor()` by default), not to
 > `github.com/jeremyhahn/go-luks2` directly. `Volume.IsMounted`/`IsOpen` read
@@ -15,7 +15,7 @@
 
 ## Exported surface
 
-### go-xkms (`pkg/storage/luks`, re-exported via `sdk/go`)
+### go-xkms (`go-xkms/pkg/storage/luks`, re-exported via `sdk/go`)
 
 | Symbol | Kind | Notes |
 |---|---|---|
@@ -33,7 +33,7 @@
 
 | Symbol | Kind | Notes |
 |---|---|---|
-| `xkey/pkg/luks.Volume` | type | satisfies `xkms.LUKSVolumeOperator` structurally; `NewVolume()`, `NewVolumeFromHome(h)`, `NewVolumeWithPaths(luksPath, mountPoint)` |
+| `pkg/luks.Volume` | type | satisfies `xkms.LUKSVolumeOperator` structurally; `NewVolume()`, `NewVolumeFromHome(h)`, `NewVolumeWithPaths(luksPath, mountPoint)` |
 | `pkg/gui/services.StorageService` | type | GUI-facing; Wails-bound (see `api.md`) |
 | `(*StorageService).RequireUnlocked() error` | method | the gate; see below |
 | `cmd/xkey/cmd.checkLUKSVolume() error` | func (unexported) | the CLI's `PersistentPreRunE` gate |
@@ -154,7 +154,7 @@ by `sdk/go` — never re-declared locally in xkey:
 | `xkms.ErrLUKSVolumeLockFailed` | volume-level lock/unmount failed |
 
 The CLI's `checkLUKSVolume` wraps `xkms.ErrLUKSVolumeLocked` together with
-`xkey/pkg/luks.ErrPermissionDenied` via `&SentinelCauseError{Sentinel:
+`pkg/luks.ErrPermissionDenied` via `&SentinelCauseError{Sentinel:
 xkms.ErrLUKSVolumeLocked, Cause: luks.ErrPermissionDenied}` so both
 `errors.Is(err, xkms.ErrLUKSVolumeLocked)` and `errors.Is(err,
 luks.ErrPermissionDenied)` match.
@@ -172,7 +172,7 @@ existence. Container and mount point paths come from `xhome.Home`
 
 | Layer | File | What it proves |
 |---|---|---|
-| go-xkms `pkg/storage/luks` | `backend_test.go` | `Attach` succeeds against an already-mounted mock volume without calling `volume.Unlock`; fails with `ErrVolumeNotMounted`/`ErrVolumeNotInitialized`/`ErrVolumeAlreadyUnlocked` appropriately; full existing `Unlock`/`Lock`/`Initialize` suite unchanged |
+| go-xkms `go-xkms/pkg/storage/luks` | `backend_test.go` | `Attach` succeeds against an already-mounted mock volume without calling `volume.Unlock`; fails with `ErrVolumeNotMounted`/`ErrVolumeNotInitialized`/`ErrVolumeAlreadyUnlocked` appropriately; full existing `Unlock`/`Lock`/`Initialize` suite unchanged |
 | xkey `pkg/gui/services` | `storage_service_test.go` (`TestStorageService_RequireUnlocked_*`) | no-LUKS no-op; locked volume returns `ErrLUKSVolumeLocked`; idempotent across repeated calls |
 | xkey `pkg/gui` | `init_data_dir_test.go` (`TestInitializeDataDir_LUKSLocked_*`, `TestInitializeDataDir_StorageServiceWired_NoLUKS_Unchanged`) | `initializeDataDir` fails closed with the sentinel and **asserts on the filesystem** that no `data/` subdirectory is created beneath an unmounted mount point; wiring `storageService` does not change the no-LUKS path |
 | xkey `cmd/xkey/cmd` | `luks_cmds_test.go` (`TestCheckLUKSVolume_*`) | the CLI gate returns the same sentinel for a locked volume; no-op for no volume |
@@ -181,7 +181,7 @@ existence. Container and mount point paths come from `xhome.Home`
 
 A real cryptsetup/loop-device exercise (actually mounting, unlocking from a
 second process, confirming ciphertext on the backing file) needs root and
-belongs in the devcontainer integration target — see `xkey/test/integration/luks`
+belongs in the devcontainer integration target — see `test/integration/luks`
 and `make integration-test-luks`, not this unit suite.
 
 ## Non-goals

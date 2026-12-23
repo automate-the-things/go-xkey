@@ -1,10 +1,10 @@
 # CLI Key Command Reference
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: `xkmsctl key`, the go-xkms server CLI (`cmd/xkmsctl/key.go`, `cmd/xkmsctl/key_version.go`); the normative reference is [`docs/key-management/cli.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/cli.md).
+> Scope: `xkmsctl key`, the go-xkms server CLI (`go-xkms/cmd/xkmsctl/key.go`, `go-xkms/cmd/xkmsctl/key_version.go`); the normative reference is [`docs/key-management/cli.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/cli.md).
 
 > **Scope:** this page documents the go-xkms **server** CLI `xkmsctl key`
-> (source: `cmd/xkmsctl/`), **not** the `xkey` desktop CLI. It lives under
+> (source: `go-xkms/cmd/xkmsctl/`), **not** the `xkey` desktop CLI. It lives under
 > `xkey/docs/` for historical reasons.
 > There is no `xkey` equivalent. For the xkey command tree see
 > [the xkey CLI reference](README.md).
@@ -46,7 +46,7 @@ xkmsctl key
 
 ### key generate
 
-Flags are defined at `cmd/xkmsctl/key.go:1909` onward.
+Flags are defined at `go-xkms/cmd/xkmsctl/key.go:1909` onward.
 
 | Flag | Default | Description |
 |------|---------|-------------|
@@ -61,7 +61,7 @@ Flags are defined at `cmd/xkmsctl/key.go:1909` onward.
 
 A key is symmetric when `--key-type` is `symmetric` or `aes`, or when
 `--algorithm` names an AES-GCM cipher. Without `--algorithm` the server picks
-the cipher from `--key-size` (`cmd/xkmsctl/key.go:121`).
+the cipher from `--key-size` (`go-xkms/cmd/xkmsctl/key.go:121`).
 
 ```bash
 xkmsctl key generate web-tls                                   # RSA 2048, type tls
@@ -143,7 +143,7 @@ in base64, the algorithm, and the key version; `-o json` gives `ciphertext`,
 `nonce`, `tag`, `algorithm` and `key_version`. `--aad` adds associated data.
 
 `decrypt` takes base64 ciphertext and works for symmetric and asymmetric keys.
-It prints the plaintext base64-encoded (`cmd/xkmsctl/key.go:609`).
+It prints the plaintext base64-encoded (`go-xkms/cmd/xkmsctl/key.go:609`).
 
 | `decrypt` flag | Description |
 |----------------|-------------|
@@ -270,10 +270,10 @@ xkmsctl key unwrap-by-id restored-key --wrapped-file wrapped.bin --unwrapping-ke
 
 Copies an exportable key from `--backend` to `--dest-backend` (default
 `software`) by wrapping it on the server. The copy takes its algorithm, size,
-curve, hash and partition from the source (`cmd/xkmsctl/key.go:991`). The
+curve, hash and partition from the source (`go-xkms/cmd/xkmsctl/key.go:991`). The
 destination ID defaults to the source ID. `--algorithm` selects the wrapping
 algorithm (default `RSAES_OAEP_SHA_256`). `--dest-keydir` is declared
-(`cmd/xkmsctl/key.go:1965`) but not read.
+(`go-xkms/cmd/xkmsctl/key.go:1965`) but not read.
 
 ```bash
 xkmsctl --backend software key copy web-tls web-tls-hsm --dest-backend pkcs11

@@ -5,14 +5,14 @@
 See [architecture.md](architecture.md) for the store hierarchy and the
 "store location vs. session state" split before reading this document.
 
-## Exported surface: store (root module, reached via `sdk/go`/`xkey/pkg/staticpw`)
+## Exported surface: store (root module, reached via `sdk/go`/`pkg/staticpw`)
 
-`xkey/pkg/staticpw/lib.go` re-exports the root module's `pkg/staticpw`
+`pkg/staticpw/lib.go` re-exports the root module's `pkg/staticpw`
 through `sdk/go/staticpw.go` under a flat `xkms.StaticPassword*` namespace,
 per the SDK boundary in `xkey/CLAUDE.md`:
 
 ```go
-// xkey/pkg/staticpw (all type aliases / re-exported vars)
+// pkg/staticpw (all type aliases / re-exported vars)
 type StaticPassword = xkms.StaticPassword
 type Store = xkms.StaticPasswordStore
 type DAOStore = xkms.StaticPasswordDAOStore
@@ -111,7 +111,7 @@ func (s *StaticPasswordService) RestorePasswords(filePath string, encrypted bool
 func (s *StaticPasswordService) SaveBackupFileAs() (string, error)
 func (s *StaticPasswordService) OpenBackupFileDialog() (string, error)
 
-// Import (KeePass KDBX / CSV / XML, GUI-only; xkey/pkg/pwimport). The
+// Import (KeePass KDBX / CSV / XML, GUI-only; pkg/pwimport). The
 // package's Parser.Parse, Importer.Import, Importer.Preview and
 // ParsedEntry.ToStaticPassword take a context.Context as their first
 // argument, because each password is sealed into protected memory under it.
@@ -266,11 +266,11 @@ tampered header/ciphertext is `ErrRestoreDecryptFailed`
 | File | Tags | Covers |
 |---|---|---|
 | `go-xkms/pkg/staticpw/*_test.go` (root module) | (none) | `StaticPassword` validation, `DAOStore`/scoped/team/tenant behavior, `TenantPasswordStoreManager` session-lock state |
-| `xkey/cmd/xkey/cmd/password_test.go`, `password_ssh_cert_test.go` | `ble codec_json` | CLI verbs, `--source` resolution, IPC-vs-disk list/status behavior |
-| `xkey/cmd/xkey/cmd/touch_test.go` | `ble codec_json` | `xkey touch` IPC round-trip |
-| `xkey/pkg/gui/services/staticpw_service_test.go` | (none) | GUI CRUD, folders, backup/restore, import, session verbs |
-| `xkey/pkg/gui/services/staticpw_backup_test.go` | `ble codec_json tpm_simulator` | Encrypted backup: round trip per algorithm, salt and KDF parameters in the header, fresh salt/key/ciphertext per backup, wrong password, legacy unsalted file refused, header tampering (salt, costs, version, nonce, AAD) |
-| `xkey/pkg/pwimport/*_test.go` | (none) | KDBX/CSV/XML parsers |
+| `cmd/xkey/cmd/password_test.go`, `password_ssh_cert_test.go` | `ble codec_json` | CLI verbs, `--source` resolution, IPC-vs-disk list/status behavior |
+| `cmd/xkey/cmd/touch_test.go` | `ble codec_json` | `xkey touch` IPC round-trip |
+| `pkg/gui/services/staticpw_service_test.go` | (none) | GUI CRUD, folders, backup/restore, import, session verbs |
+| `pkg/gui/services/staticpw_backup_test.go` | `ble codec_json tpm_simulator` | Encrypted backup: round trip per algorithm, salt and KDF parameters in the header, fresh salt/key/ciphertext per backup, wrong password, legacy unsalted file refused, header tampering (salt, costs, version, nonce, AAD) |
+| `pkg/pwimport/*_test.go` | (none) | KDBX/CSV/XML parsers |
 
 Run the CLI tests:
 

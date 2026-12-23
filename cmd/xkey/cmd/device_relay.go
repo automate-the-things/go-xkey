@@ -56,17 +56,22 @@ attestation proof (the laptop challenges the phone with local.attestDevice)
 before serving anything. Pair the phone first with "xkey device pair" (BLE),
 then use "xkey device relay" for later sessions when BLE is not available.
 
+TCP is off by default: the relay refuses to start, binding nothing, unless
+the config key phone.tcp_transport_enabled or the flag --enable-tcp enables
+it.
+
 It binds to loopback (127.0.0.1) by default. Reachable from the network is
 an explicit choice: pass --listen with a non-loopback address (for example
 --listen 0.0.0.0:8444) only when you intend the relay to accept connections
 from other hosts.
 
-Examples:
-  xkey device relay                          Serve the default paired device on 127.0.0.1:8444
-  xkey device relay --device "John's Pixel"  Serve a specific paired device
-  xkey device relay --listen :9443           Serve on loopback, a custom port
-  xkey device relay --listen 0.0.0.0:8444    Accept connections from the network
-  xkey device relay --allow-sync             Also allow this session to export the password vault/OATH secrets`,
+Examples (each passes --enable-tcp; with phone.tcp_transport_enabled: true
+in the configuration it can be left out):
+  xkey device relay --enable-tcp                          Serve the default paired device on 127.0.0.1:8444
+  xkey device relay --enable-tcp --device "John's Pixel"  Serve a specific paired device
+  xkey device relay --enable-tcp --listen 127.0.0.1:9443  Serve on loopback, a custom port
+  xkey device relay --enable-tcp --listen 0.0.0.0:8444    Accept connections from the network
+  xkey device relay --enable-tcp --allow-sync             Also allow this session to export the password vault/OATH secrets`,
 	RunE: runDeviceRelay,
 }
 
@@ -74,12 +79,28 @@ func init() {
 	deviceCmd.AddCommand(deviceRelayCmd)
 	deviceRelayCmd.Flags().String("listen", "", "TCP listen address as host:port (default: phone.relay_listen_address, 127.0.0.1:8444)")
 	registerDeviceListenFlags(deviceRelayCmd)
+	// The relay is a TCP server, and TCP is opt-in (SPEC row
+	// phone-tcp-opt-in): --enable-tcp or phone.tcp_transport_enabled.
+	addEnableTCPFlag(deviceRelayCmd)
 }
+
+// startTCPPairingServer starts the relay's server, which is where it binds
+// its listener. A test replaces it to observe binds: a relay refused by the
+// opt-in check (SPEC row phone-tcp-opt-in) never reaches it.
+var startTCPPairingServer = (*phone.TCPPairingServer).Start
 
 // runDeviceRelay executes the device relay command.
 func runDeviceRelay(cmd *cobra.Command, args []string) (runErr error) {
 	out := cmd.OutOrStdout()
 	logger := slog.Default()
+
+	// TCP is opt-in (SPEC row phone-tcp-opt-in): checked first, before the
+	// SO PIN, the barrier, the devices file or the listener, so a refused
+	// relay reads nothing and binds nothing.
+	tcpEnabled := phoneTCPTransportEnabled(cmd)
+	if err := pairing.CheckTCPTransportEnabled(tcpEnabled); err != nil {
+		return err
+	}
 
 	// The listen address is configuration: --listen over
 	// phone.relay_listen_address over the built-in default (loopback).
@@ -166,7 +187,7 @@ func runDeviceRelay(cmd *cobra.Command, args []string) (runErr error) {
 	// Initialize TPM2 if mode is not software-only.
 	var tpmModule xkms.TrustedPlatformModule
 	if attestMode != pairing.AttestationModeSoftware {
-		tpmModule, err = initTPMForAttestation(tpmDevice, logger)
+		tpmModule, err = initTPMForAttestation(tpmDevice, tpmPCRBank, logger)
 		if err != nil {
 			if attestMode == pairing.AttestationModeTPM2 {
 				return &SentinelCauseError{Sentinel: ErrTPM2InitFailed, Cause: err}
@@ -234,6 +255,8 @@ func runDeviceRelay(cmd *cobra.Command, args []string) (runErr error) {
 		// request (go-xkms#1306). newLiveAttestor is the exact verifier
 		// PhoneKeyBackend.Connect uses on the initiator side.
 		LiveAttest: newLiveAttestor(targetDevice, logger),
+		// Resolved above (phoneTCPTransportEnabled).
+		TCPEnabled: tcpEnabled,
 	})
 	if err == nil {
 		transferred = true
@@ -243,7 +266,7 @@ func runDeviceRelay(cmd *cobra.Command, args []string) (runErr error) {
 		return &SentinelCauseError{Sentinel: ErrDeviceRelayStartFailed, Cause: err}
 	}
 
-	if err := server.Start(); err != nil {
+	if err := startTCPPairingServer(server); err != nil {
 		logger.Error("failed to start TCP pairing server", slog.String("error", err.Error()))
 		// The server took ownership of the key at construction, so a failed
 		// bind still has to go through Stop -- it is the only thing that

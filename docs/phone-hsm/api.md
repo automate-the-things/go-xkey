@@ -18,11 +18,11 @@ what its device protocol can and nothing else.
 | Payload | JSON-RPC over the encrypted session |
 | Streaming | none — the transport only implements `Connect`/`Close`/`Healthy`/`Request` |
 | Concurrency | serialised; one request at a time per session |
-| Implementation | `go-xkms/pkg/api/transport/usb`, `xkey/pkg/pairing` |
+| Implementation | `go-xkms/pkg/api/transport/usb`, `pkg/pairing` |
 
 ## What the channel carries
 
-The pairing protocol, split by concern in `xkey/pkg/pairing`:
+The pairing protocol, split by concern in `pkg/pairing`:
 
 | Domain | Protocol file |
 |---|---|

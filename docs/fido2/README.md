@@ -26,7 +26,7 @@ echo 123456 | sudo xkey fido2 --set-pin-stdin --interactive
 ```
 
 `--backend` accepts only `software`, `tpm2` and `phone`; anything else fails
-with `ErrFIDO2InvalidBackend` (`xkey/cmd/xkey/cmd/fido2.go:59`, `:277`).
+with `ErrFIDO2InvalidBackend` (`cmd/xkey/cmd/fido2.go:59`, `:277`).
 Credentials are kept in memory unless `--storage file` or `--storage barrier`
 is given (`fido2.go:377`). Every flag, its environment variable and its
 config-file key are in

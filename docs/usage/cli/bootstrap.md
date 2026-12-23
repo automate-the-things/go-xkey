@@ -4,7 +4,7 @@
 > Scope: `xkmsctl bootstrap`, the go-xkms server CLI (`cmd/xkmsctl/bootstrap*.go`); the normative reference is [`docs/trust-bootstrap/cli.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/cli.md).
 
 > **Scope:** this page documents the go-xkms **server** CLI `xkmsctl bootstrap`
-> (source: `cmd/xkmsctl/`), **not** the `xkey` desktop CLI. It lives under
+> (source: `go-xkms/cmd/xkmsctl/`), **not** the `xkey` desktop CLI. It lives under
 > `xkey/docs/` for historical reasons.
 > There is no `xkey` equivalent. For the xkey command tree see
 > [the xkey CLI reference](README.md).
@@ -48,7 +48,7 @@ plain HTTPS with the system trust store.
 xkmsctl bootstrap auto [flags]
 ```
 
-Flags are defined in `cmd/xkmsctl/bootstrap.go:326`:
+Flags are defined in `go-xkms/cmd/xkmsctl/bootstrap.go:326`:
 
 | Flag | Default | Description |
 |------|---------|-------------|
@@ -75,7 +75,7 @@ xkmsctl bootstrap auto \
 ## bootstrap direct
 
 Takes a CA bundle PEM file supplied out of band. The file must exist and must
-not be a directory (`cmd/xkmsctl/canonical.go:113`).
+not be a directory (`go-xkms/cmd/xkmsctl/canonical.go:113`).
 
 ```bash
 xkmsctl bootstrap direct --bundle /path/to/ca.pem
@@ -87,7 +87,7 @@ Asks the running server, over its admin API, for its bootstrap listener's
 Noise_NK and P-256 public keys. Needs the `bootstrap:read` permission. A suite
 the server does not offer is omitted. The raw public key is what a client pins:
 pass it to `bootstrap auto --noise-key` or `--p256-key`
-(`cmd/xkmsctl/bootstrap.go:111`).
+(`go-xkms/cmd/xkmsctl/bootstrap.go:111`).
 
 ```bash
 xkmsctl bootstrap show-keys
@@ -99,7 +99,7 @@ xkmsctl bootstrap show-keys --output json
 ## bootstrap dane generate-tlsa
 
 Generates TLSA records from a PEM certificate for a DNSSEC-signed zone
-(`cmd/xkmsctl/bootstrap_dane.go:233`).
+(`go-xkms/cmd/xkmsctl/bootstrap_dane.go:233`).
 
 | Flag | Default | Description |
 |------|---------|-------------|
@@ -124,7 +124,7 @@ _8443._tcp.kms.example.com. IN TLSA 2 1 1 a1b2c3...
 ```
 
 `--all` prints six records: `2 1 1`, `2 0 1`, `3 1 1`, `3 0 1`, `3 1 2` and
-`3 0 2` (`cmd/xkmsctl/bootstrap_dane.go:488`).
+`3 0 2` (`go-xkms/cmd/xkmsctl/bootstrap_dane.go:488`).
 
 ## bootstrap dane verify-tlsa
 
@@ -136,7 +136,7 @@ port.
 | `--cert-file` | | PEM certificate to verify |
 | `--hostname` | | Hostname to look up |
 | `--port` | `443` | Port of the record |
-| `--dns-server` | `8.8.8.8:53` when empty | DNS server for the lookup (`cmd/xkmsctl/bootstrap_dane.go:67`) |
+| `--dns-server` | `8.8.8.8:53` when empty | DNS server for the lookup (`go-xkms/cmd/xkmsctl/bootstrap_dane.go:67`) |
 
 ```bash
 xkmsctl bootstrap dane verify-tlsa \
@@ -162,7 +162,7 @@ xkmsctl bootstrap dane show-tlsa --hostname kms.example.com --port 8443
 Each writes a new private key, hex-encoded, to the file named by `-o`/`--output`
 (required). The file is created with mode 0600 and must not already exist; the
 private key is never printed. The public key is printed for distribution to
-clients (`cmd/xkmsctl/bootstrap.go:311`).
+clients (`go-xkms/cmd/xkmsctl/bootstrap.go:311`).
 
 `generate-p256-key` makes the key for the `TSBOOT1_P256_AESGCM_SHA256` suite,
 the only suite a FIPS build serves, because Noise_NK needs X25519, which a FIPS

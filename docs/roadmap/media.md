@@ -1,7 +1,7 @@
 # Media Signing for Deep Fake Prevention
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: an unbuilt plan. Every phase below is open: no `pkg/mediasign/`, `xkey/pkg/contactstore/`, `xkey media` or `xkey contact` command, or media/contact GUI service exists.
+> Scope: an unbuilt plan. Every phase below is open: no `pkg/mediasign/`, `pkg/contactstore/`, `xkey media` or `xkey contact` command, or media/contact GUI service exists.
 
 ## Context
 
@@ -141,18 +141,18 @@ pkg/mediasign/                # REUSABLE: Wire format, signing payload, verifica
   embed_png.go                # PNG xkSg chunk embed/extract/content-hash
   embed_mp4.go                # MP4 UUID box embed/extract/content-hash
 
-xkey/pkg/contactstore/       # XKEY-SPECIFIC: Contact/identity management
+pkg/contactstore/       # XKEY-SPECIFIC: Contact/identity management
   errors.go
   types.go                   # Contact type definition
   store.go                   # Store interface
   memory_store.go            # In-memory implementation
   backend_store.go           # Barrier-backed file persistence
 
-xkey/pkg/gui/services/       # XKEY-SPECIFIC: Wails GUI service wrappers
+pkg/gui/services/       # XKEY-SPECIFIC: Wails GUI service wrappers
   media_sign_service.go      # Wails-bound media signing service
   contact_service.go         # Wails-bound contact service
 
-xkey/cmd/xkey/cmd/           # CLI commands
+cmd/xkey/cmd/           # CLI commands
   media.go                   # `xkey media` parent command
   media_sign.go              # `xkey media sign <file>`
   media_verify.go            # `xkey media verify <file>`
@@ -162,7 +162,7 @@ xkey/cmd/xkey/cmd/           # CLI commands
   contact_list.go            # `xkey contact list`
   contact_remove.go          # `xkey contact remove <id>`
 
-xkey/frontend/src/views/     # Svelte frontend views
+frontend/src/views/     # Svelte frontend views
   MediaSign.svelte           # Main media signing view
   MediaViewer.svelte         # Photo viewer with region overlays + video player
   Contacts.svelte            # Contact store management
@@ -213,7 +213,7 @@ type Store interface {
 5. User optionally draws a rectangle region (photo) or selects time segment (video)
 6. User selects signing key (default: PIV 9C, or any signing key; `KeyService` has no `ListSigningKeys` yet)
 7. Backend constructs SigningPayload, serializes to deterministic CBOR, hashes with SHA-256
-8. Backend calls `KeyService.SignData(source, backend, keyID, algorithm, data)` (`xkey/pkg/gui/services/key_service.go:507`) to get signature
+8. Backend calls `KeyService.SignData(source, backend, keyID, algorithm, data)` (`pkg/gui/services/key_service.go:507`) to get signature
 9. Backend creates MediaSignature entry with public key, region/segment, and signature bytes
 10. Backend appends signature to bundle (or creates new bundle), embeds into media file
 
@@ -279,7 +279,7 @@ The original file is copied to `<name>.original.<ext>` before the first signing 
 
 ### Phase 2: Contact Store — Open
 
-**Location**: `xkey/pkg/contactstore/`
+**Location**: `pkg/contactstore/`
 
 1. Types, interface, typed errors
 2. Memory store and barrier-backed store (follows oath backend_store pattern)
@@ -288,7 +288,7 @@ The original file is copied to `<name>.original.<ext>` before the first signing 
 
 ### Phase 3: GUI Services — Open
 
-**Location**: `xkey/pkg/gui/services/`
+**Location**: `pkg/gui/services/`
 
 1. MediaSignService: HashMediaFile, SignMedia, VerifyMedia, ListSignatures, RemoveSignature, ListSigningKeys
 2. ContactService: ListContacts, AddContact, ImportContactPEM, DeleteContact, SetTrusted, LookupByFingerprint
@@ -297,7 +297,7 @@ The original file is copied to `<name>.original.<ext>` before the first signing 
 
 ### Phase 4: CLI Commands — Open
 
-**Location**: `xkey/cmd/xkey/cmd/`
+**Location**: `cmd/xkey/cmd/`
 
 1. `xkey media sign <file> [--key backend:keyID] [--region x,y,w,h] [--segment start,end]`
 2. `xkey media verify <file>`
@@ -339,16 +339,16 @@ The original file is copied to `<name>.original.<ext>` before the first signing 
 
 | File | Change |
 |------|--------|
-| `xkey/pkg/gui/app.go` | Add mediaSignService + contactService fields, construction, SetContext, bindings, store init |
-| `xkey/frontend/src/App.svelte` | Add nav items and view routing |
-| `xkey/frontend/src/lib/api/backend.ts` | TypeScript interfaces for new services |
-| `xkey/cmd/xkey/cmd/root.go` | Register media and contact parent commands |
+| `pkg/gui/app.go` | Add mediaSignService + contactService fields, construction, SetContext, bindings, store init |
+| `frontend/src/App.svelte` | Add nav items and view routing |
+| `frontend/src/lib/api/backend.ts` | TypeScript interfaces for new services |
+| `cmd/xkey/cmd/root.go` | Register media and contact parent commands |
 
 ## Key Reuse Points
 
-- `xkey/pkg/gui/services/key_service.go`: `SignData()` and `VerifySignature()` (`:507`, `:535`) for crypto operations
-- `xkey/pkg/oath/backend_store.go`: Pattern for barrier-backed ContactStore persistence
-- `xkey/pkg/gui/services/oath_service.go`: Pattern for store-backed Wails service
+- `pkg/gui/services/key_service.go`: `SignData()` and `VerifySignature()` (`:507`, `:535`) for crypto operations
+- `pkg/oath/backend_store.go`: Pattern for barrier-backed ContactStore persistence
+- `pkg/gui/services/oath_service.go`: Pattern for store-backed Wails service
 - `github.com/fxamacker/cbor/v2`: Already in go.mod, use for bundle encoding
 - `github.com/abema/go-mp4`: NEW dependency for MP4 box manipulation (not in any `go.mod` yet)
 - `crypto/ecdsa`, `crypto/ed25519`: Standard library for verification

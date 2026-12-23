@@ -1,7 +1,7 @@
 # FIDO2 CLI Commands
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: `xkmsctl fido2`, the go-xkms server CLI (`cmd/xkmsctl/fido2.go`); the normative reference is [`docs/fido2-ctap2/cli.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/fido2-ctap2/cli.md).
+> Scope: `xkmsctl fido2`, the go-xkms server CLI (`go-xkms/cmd/xkmsctl/fido2.go`); the normative reference is [`docs/fido2-ctap2/cli.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/fido2-ctap2/cli.md).
 
 > **This page documents `xkmsctl fido2`**, the go-xkms **server** CLI, which
 > drives *external* FIDO2 hardware security keys over CTAP2/HID. It is **not**
@@ -12,7 +12,7 @@
 The `fido2` commands talk to a security key attached to the machine running
 `xkmsctl`. They do not contact a server. The release binary always enumerates
 physical authenticators; no environment variable switches it to a software
-one (`cmd/xkmsctl/fido2.go:45`). `register` and `authenticate` together derive
+one (`go-xkms/cmd/xkmsctl/fido2.go:45`). `register` and `authenticate` together derive
 a secret from the key's hmac-secret extension, for use as an encryption key.
 
 ```
@@ -25,7 +25,7 @@ xkmsctl fido2
 ```
 
 On Linux a HID device counts as a FIDO2 key when its report descriptor
-declares the FIDO usage page `0xF1D0` (`pkg/fido2/hid_linux.go:261`); the
+declares the FIDO usage page `0xF1D0` (`go-xkms/pkg/fido2/hid_linux.go:261`); the
 vendor does not matter.
 
 All commands take the global `-o/--output` (`text`, `json` or `table`).
@@ -116,7 +116,7 @@ one that registered the credential, and `--rp-id` must match the registration.
 | `--hex` | `false` | Print the derived key in hex instead of base64 |
 
 `--credential-id` and `--salt` accept standard base64, URL-safe base64 or hex,
-tried in that order (`cmd/xkmsctl/fido2.go:514`).
+tried in that order (`go-xkms/cmd/xkmsctl/fido2.go:514`).
 
 Text output is `Authentication successful` followed by
 `Derived Key (<n> bytes): <key>`. With `-o json` it is an object with

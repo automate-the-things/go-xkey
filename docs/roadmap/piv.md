@@ -35,55 +35,55 @@ The hardware backends and their FIPS 140-2/3 validation levels:
 | Azure Key Vault (Managed HSM) | Level 3 | Keys in cloud HSM |
 | GCP KMS (Cloud HSM) | Level 3 | Keys in cloud HSM |
 
-Target: CA private keys, PIV slot keys, and content signing keys all reside in validated hardware. Today a software PIV key generator also exists (`NewSoftwarePIVKeyGenerator`, `pkg/xkms/piv_keygen_software.go`), so this holds only when a hardware backend is configured.
+Target: CA private keys, PIV slot keys, and content signing keys all reside in validated hardware. Today a software PIV key generator also exists (`NewSoftwarePIVKeyGenerator`, `go-xkms/pkg/xkms/piv_keygen_software.go`), so this holds only when a hardware backend is configured.
 
 ### What works today for federal logical access
 
 | Requirement | Capability | Status |
 |-------------|-----------|--------|
-| Phishing-resistant MFA (OMB M-22-09) | FIDO2/CTAP2 (`pkg/fido2/`) | Done |
-| mTLS client auth | PKCS#11 module + PIV certificates (`pkg/auth/pkcs11_tls.go:236`) | Done |
-| PIV certificate management | All slots, file/TPM2/PKCS#11 storage (`pkg/pivcert/`) | Done |
-| CA with PIV-I certificate profiles | `pkg/ca/` has no PIV profile or PIV OIDs | Open |
-| CRL generation | `pkg/ca/revocation.go` | Done |
-| OCSP responder | `OCSPResponder` (`pkg/ca/ocsp.go:107`) | Done |
-| Certificate chain verification | `pkg/ca/verification.go` | Done |
+| Phishing-resistant MFA (OMB M-22-09) | FIDO2/CTAP2 (`go-xkms/pkg/fido2/`) | Done |
+| mTLS client auth | PKCS#11 module + PIV certificates (`go-xkms/pkg/auth/pkcs11_tls.go:236`) | Done |
+| PIV certificate management | All slots, file/TPM2/PKCS#11 storage (`go-xkms/pkg/pivcert/`) | Done |
+| CA with PIV-I certificate profiles | `go-xkms/pkg/ca/` has no PIV profile or PIV OIDs | Open |
+| CRL generation | `go-xkms/pkg/ca/revocation.go` | Done |
+| OCSP responder | `OCSPResponder` (`go-xkms/pkg/ca/ocsp.go:107`) | Done |
+| Certificate chain verification | `go-xkms/pkg/ca/verification.go` | Done |
 
 ## Current State
 
 ### What's implemented
 
-**CA and Certificate Infrastructure** (`pkg/ca/`):
+**CA and Certificate Infrastructure** (`go-xkms/pkg/ca/`):
 - CA core (`ca.go`), issuance (`issuance.go`), CSR creation (`csr.go`), profiles (`profiles.go`)
 - CRL generation (`revocation.go`) and certificate verification (`verification.go`)
 - TLS helpers (`tls.go`)
 - OCSP responder: `NewOCSPResponder` / `OCSPResponder.HandleRequest` (`ocsp.go:141`)
 
-**PKCS#11 PIV Bridge** (`pkg/pkcs11/module/`):
+**PKCS#11 PIV Bridge** (`go-xkms/pkg/pkcs11/module/`):
 - The `PKCS11Transport` interface (`transport.go:47`) carries the PIV methods `ListPIVSlots`, `GetPIVCertificate`, `GeneratePIVKey`, `StorePIVCertificate`, `DeletePIVCertificate`, `ImportPIVCertificate`, `ExportPIVCertificate`, `GeneratePIVCSR`
 - `module_piv.go` creates PKCS#11 objects (CKO_CERTIFICATE, CKO_PUBLIC_KEY, CKO_PRIVATE_KEY) per slot (`LoadPIVObjects`)
 
-**mTLS via PKCS#11** (`pkg/auth/pkcs11_tls.go`):
+**mTLS via PKCS#11** (`go-xkms/pkg/auth/pkcs11_tls.go`):
 - `NewPKCS11TLSConfig()` (`pkcs11_tls.go:236`) creates a `tls.Config` for PKCS#11-backed client auth
 - The `libxkms_pkcs11.so` shared library is built by the root `Makefile`
 
-**PIV Certificate Storage** (`pkg/pivcert/`):
+**PIV Certificate Storage** (`go-xkms/pkg/pivcert/`):
 - Slots 9A, 9C, 9D, 9E, F9 and retired slots 82-95 (`pivcert.go`)
 - File, TPM2, and PKCS#11 storage backends (`pkg/pivcert/{file,tpm2,pkcs11}`)
 
 **xkey Desktop PIV CLI**: see the [piv feature folder](../piv/cli.md).
 
-**Virtual CCID with a partial APDU engine** (`xkey/pkg/ccid/`):
+**Virtual CCID with a partial APDU engine** (`pkg/ccid/`):
 - `PKCS11Bridge` (`bridge.go`) selects the PIV or OpenPGP AID and dispatches SELECT, VERIFY, PSO, READ BINARY, GENERATE ASYMMETRIC and GET DATA (`apduHandlers`, `bridge.go:162`) onto PKCS#11
 
 **xkey-android**: lives in a separate repository; its PIV state is not verified here.
 
 ### What's missing
 
-1. **PIV-I certificate profile compliance** — no PIV profile, PIV-I policy OIDs, UUID SAN encoding, FASC-N encoding, or EKU criticality handling in `pkg/ca/`
+1. **PIV-I certificate profile compliance** — no PIV profile, PIV-I policy OIDs, UUID SAN encoding, FASC-N encoding, or EKU criticality handling in `go-xkms/pkg/ca/`
 2. **PIV data objects** — no CHUID, CCC, Discovery Object, or Security Object construction
 3. **Content signing certificate** — no profile or workflow for signing PIV data objects
-4. **Key escrow for slot 9D** — `pkg/escrow/` exists but has no PIV slot 9D workflow
+4. **Key escrow for slot 9D** — `go-xkms/pkg/escrow/` exists but has no PIV slot 9D workflow
 5. **Full PIV APDU engine** — the CCID bridge has no GENERAL AUTHENTICATE or PUT DATA handler, and there is no `pkg/piv/`
 6. **Android HCE** — not in this repository
 
@@ -91,7 +91,7 @@ Target: CA private keys, PIV slot keys, and content signing keys all reside in v
 
 ### Policy OIDs
 
-These OIDs must be added to `pkg/ca/profiles.go`:
+These OIDs must be added to `go-xkms/pkg/ca/profiles.go`:
 
 ```go
 // PIV-I Policy OIDs (id-fpki-certpcy arc: 2.16.840.1.101.3.2.1.3)
@@ -306,7 +306,7 @@ F6-FE  Optional fields: empty
 |  +-----------------+      +--------------------+   |
 |  | Virtual CCID    |      | Android HCE        |   |
 |  | (USB/UHID)      |      | (NFC contactless)  |   |
-|  | xkey/pkg/ccid/  |      | HostApduService    |   |
+|  | pkg/ccid/  |      | HostApduService    |   |
 |  +-----------------+      +--------------------+   |
 |          |                         |               |
 |          v                         v               |
@@ -342,24 +342,24 @@ F6-FE  Optional fields: empty
 
 ### Phase 1: PIV-I Certificate Profile Compliance — Open
 
-Add PIV-I profiles to `pkg/ca/profiles.go`; `pkg/ca/` has no PIV profile or PIV OID today.
+Add PIV-I profiles to `go-xkms/pkg/ca/profiles.go`; `go-xkms/pkg/ca/` has no PIV profile or PIV OID today.
 
-**1a. Add PIV-I policy OIDs** (`pkg/ca/profiles.go`):
+**1a. Add PIV-I policy OIDs** (`go-xkms/pkg/ca/profiles.go`):
 - Add `OIDPIVIAuthentication`, `OIDPIVICardAuth`, `OIDPIVIContentSigning`
 - Add `OIDPIVContentSigningEKU`, `OIDPIVNACIIndicator`
 - Update each profile to assert correct policy OID in Certificate Policies extension
 
-**1b. UUID SAN encoding** (`pkg/ca/`):
+**1b. UUID SAN encoding** (`go-xkms/pkg/ca/`):
 - Add `WithUUID(uuid string)` profile option
 - Encode as `uniformResourceIdentifier = urn:uuid:<uuid>` in SAN
 - Ensure all 4 slot certs for same card share the same UUID
 
-**1c. EKU criticality** (`pkg/ca/profiles.go`):
+**1c. EKU criticality** (`go-xkms/pkg/ca/profiles.go`):
 - Slot 9E: EKU must be CRITICAL
 - Content Signing: EKU must be CRITICAL
 - Slots 9A, 9C, 9D: EKU NOT critical
 
-**1d. Content signing certificate profile** (`pkg/ca/profiles.go`):
+**1d. Content signing certificate profile** (`go-xkms/pkg/ca/profiles.go`):
 - New profile `piv-content-signing`
 - EKU: `id-PIV-content-signing` (2.16.840.1.101.3.6.7), CRITICAL
 - Policy: `id-fpki-certpcy-pivi-contentSigning` (2.16.840.1.101.3.2.1.3.20)
@@ -374,11 +374,11 @@ Add PIV-I profiles to `pkg/ca/profiles.go`; `pkg/ca/` has no PIV profile or PIV 
 
 **1f. AIA and CDP extensions**:
 - Ensure all PIV profiles include configurable AIA (caIssuers + OCSP) and CDP URLs
-- Today the URLs are CA-wide: `CAConfig.CRLDistributionPoints` and `CAConfig.OCSPServers` (`pkg/ca/types.go:69`, `:73`); there are no per-profile options
+- Today the URLs are CA-wide: `CAConfig.CRLDistributionPoints` and `CAConfig.OCSPServers` (`go-xkms/pkg/ca/types.go:69`, `:73`); there are no per-profile options
 
 ### Phase 2: OCSP Responder — Done (different layout)
 
-Built as `pkg/ca/ocsp.go`, not a `pkg/ca/ocsp/` package: `NewOCSPResponder` and `OCSPResponder.HandleRequest` (`pkg/ca/ocsp.go:141`) parse an RFC 6960 request and return a signed response, with a response cache (`getCachedResponse`, `cacheResponse`).
+Built as `go-xkms/pkg/ca/ocsp.go`, not a `pkg/ca/ocsp/` package: `NewOCSPResponder` and `OCSPResponder.HandleRequest` (`go-xkms/pkg/ca/ocsp.go:141`) parse an RFC 6960 request and return a signed response, with a response cache (`getCachedResponse`, `cacheResponse`).
 
 **Still open**: an 18-hour CRL publication schedule (FPKI requirement) tied to PIV-I issuance.
 
@@ -409,17 +409,17 @@ Implement `pkg/piv/` — data object builders for CHUID, CCC, Discovery Object, 
 
 ### Phase 4: Key Escrow for Slot 9D — Open
 
-Implement key archival and recovery for Key Management certificates (the only PIV slot where this is permitted). A general escrow layer exists (`pkg/escrow/`, KMIP and xkms federation backends) but nothing escrows PIV slot 9D keys.
+Implement key archival and recovery for Key Management certificates (the only PIV slot where this is permitted). A general escrow layer exists (`go-xkms/pkg/escrow/`, KMIP and xkms federation backends) but nothing escrows PIV slot 9D keys.
 
 **Requirements**:
 - Encrypt and archive 9D private key material
 - Recovery requires dual-person control or equivalent policy
 - Archived key protected at same FIPS 140 level as live key
-- Integration with existing `pkg/backend/` key storage
+- Integration with existing `go-xkms/pkg/backend/` key storage
 
-### Phase 5: PIV APDU Engine (`pkg/piv/`) — Open (partial engine in `xkey/pkg/ccid/`)
+### Phase 5: PIV APDU Engine (`pkg/piv/`) — Open (partial engine in `pkg/ccid/`)
 
-Core ISO 7816-4 / SP 800-73-4 command processor. There is no `pkg/piv/`. `xkey/pkg/ccid/bridge.go` has a PKCS#11-backed engine that selects the PIV AID (`AIDPIV`, `bridge.go:65`) and handles SELECT, VERIFY, PSO, READ BINARY, GENERATE ASYMMETRIC and GET DATA (`bridge.go:162`). GENERAL AUTHENTICATE, PUT DATA and GET RESPONSE are not handled, and the data objects of Phase 3 are not served.
+Core ISO 7816-4 / SP 800-73-4 command processor. There is no `pkg/piv/`. `pkg/ccid/bridge.go` has a PKCS#11-backed engine that selects the PIV AID (`AIDPIV`, `bridge.go:65`) and handles SELECT, VERIFY, PSO, READ BINARY, GENERATE ASYMMETRIC and GET DATA (`bridge.go:162`). GENERAL AUTHENTICATE, PUT DATA and GET RESPONSE are not handled, and the data objects of Phase 3 are not served.
 
 **Files**:
 - `pkg/piv/apdu.go` — APDU command/response types
@@ -454,13 +454,13 @@ type PIVKeyBackend interface {
 }
 ```
 
-### Phase 6: Virtual CCID Device (`xkey/pkg/ccid/`) — Done (different layout)
+### Phase 6: Virtual CCID Device (`pkg/ccid/`) — Done (different layout)
 
-xkey presents a USB smart card reader to the host OS. The CCID message layer is `xkey/pkg/ccid/ccid.go` (`PC_to_RDR_XfrBlock` → `handleXfrBlock` → `RDR_to_PC_DataBlock`, `ccid.go:317`, `:391`); descriptors are in `descriptor.go`; APDUs go to the `PKCS11Bridge` of Phase 5. The USB transports (UHID or USB gadget) live in `pkg/fido2/uhid/` and `xkey/pkg/gadget/`; see [usb/ccid.md](../usb/ccid.md). There are no `uhid.go` or `transport.go` files in `xkey/pkg/ccid/`.
+xkey presents a USB smart card reader to the host OS. The CCID message layer is `pkg/ccid/ccid.go` (`PC_to_RDR_XfrBlock` → `handleXfrBlock` → `RDR_to_PC_DataBlock`, `ccid.go:317`, `:391`); descriptors are in `descriptor.go`; APDUs go to the `PKCS11Bridge` of Phase 5. The USB transports (UHID or USB gadget) live in `go-xkms/pkg/fido2/uhid/` and `pkg/gadget/`; see [usb/ccid.md](../usb/ccid.md). There are no `uhid.go` or `transport.go` files in `pkg/ccid/`.
 
 ### Phase 7: Derived Credentials + Phone Provisioning — Open
 
-Depends on Phase 1 (no PIV-I Card Auth profile exists yet). The desktop side of the pairing protocol already carries PIV methods (generate key, import cert, list slots, sign, get cert; `pkg/pairingproto/protocol_piv.go`), but none issues a PIV-I certificate. The xkey-android app lives in a separate repository and is not verified here; the plan assumes it has Noise_XX pairing with device attestation. This phase adds PIV credential provisioning over the existing secure channel.
+Depends on Phase 1 (no PIV-I Card Auth profile exists yet). The desktop side of the pairing protocol already carries PIV methods (generate key, import cert, list slots, sign, get cert; `go-xkms/pkg/pairingproto/protocol_piv.go`), but none issues a PIV-I certificate. The xkey-android app lives in a separate repository and is not verified here; the plan assumes it has Noise_XX pairing with device attestation. This phase adds PIV credential provisioning over the existing secure channel.
 
 **Flow**:
 1. Phone is already paired via BLE Noise_XX (existing)
@@ -589,12 +589,12 @@ bench-piv:
 
 | Phase | Depends On |
 |-------|-----------|
-| Phase 1 (Profile Compliance) | None — extends `pkg/ca/profiles.go` |
-| Phase 2 (OCSP Responder) | Done (`pkg/ca/ocsp.go`) |
+| Phase 1 (Profile Compliance) | None — extends `go-xkms/pkg/ca/profiles.go` |
+| Phase 2 (OCSP Responder) | Done (`go-xkms/pkg/ca/ocsp.go`) |
 | Phase 3 (Data Objects) | Phase 1 (needs FASC-N, UUID, content signing cert) |
-| Phase 4 (Key Escrow) | None — builds on `pkg/escrow/` and `pkg/backend/` |
+| Phase 4 (Key Escrow) | None — builds on `go-xkms/pkg/escrow/` and `go-xkms/pkg/backend/` |
 | Phase 5 (APDU Engine) | Phase 3 (needs data objects to serve) |
-| Phase 6 (Virtual CCID) | Done (`xkey/pkg/ccid/`) |
+| Phase 6 (Virtual CCID) | Done (`pkg/ccid/`) |
 | Phase 7 (Phone Provisioning) | Phase 1 + existing Noise pairing |
 | Phase 8 (Android HCE) | Phase 5 + Phase 7 |
 | vpcd Testing | Phase 5 |

@@ -4,7 +4,7 @@
 
 No REST/gRPC/MCP transport surface of its own. This feature is reachable
 through two façades that both call the same service layer
-(`xkey/pkg/agent.EnrollmentService`, `xkey/pkg/agent.Server`), so there is
+(`pkg/agent.EnrollmentService`, `pkg/agent.Server`), so there is
 one capability list, not two:
 
 | Capability | GUI (`services.AgentService`, Wails binding) | CLI (`xkey agent ...`) |
@@ -49,7 +49,7 @@ exercises for the first time:
 ## Agent-side connection protocol
 
 Out of scope for this document: the mTLS handshake a remote agent performs
-to connect (`xkey/pkg/agent.Client`) is unchanged by this feature except
+to connect (`pkg/agent.Client`) is unchanged by this feature except
 that the master now enforces the two checks in
 [architecture.md](architecture.md) during that handshake's certificate
 verification. There is no new request/response shape on the wire; a

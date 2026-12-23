@@ -54,12 +54,15 @@ the same xkmsd bridge. Pair with `device pair` (BLE) first; use `device
 relay` afterwards when BLE is not available.
 
 ```
-xkey device relay                          # serve the default paired device on 127.0.0.1:8444
-xkey device relay --device "Pixel-8"       # serve a specific paired device
-xkey device relay --listen :9443           # override the listen address (still loopback)
-xkey device relay --listen 0.0.0.0:8444    # accept connections from the network (explicit opt-in)
-xkey device relay --allow-sync             # also allow this session to export the password vault/OATH secrets
+xkey device relay --enable-tcp                          # serve the default paired device on 127.0.0.1:8444
+xkey device relay --enable-tcp --device "Pixel-8"       # serve a specific paired device
+xkey device relay --enable-tcp --listen 127.0.0.1:9443  # override the listen address (still loopback)
+xkey device relay --enable-tcp --listen 0.0.0.0:8444    # accept connections from the network (explicit opt-in)
+xkey device relay --enable-tcp --allow-sync             # also allow this session to export the password vault/OATH secrets
 ```
+
+TCP is off by default: each example passes `--enable-tcp`, which can be left
+out when the config sets `phone.tcp_transport_enabled: true`.
 
 The built-in default binds loopback only, `127.0.0.1:8444`; a bare `:port`
 binds every interface, so reaching it from the network needs an explicit

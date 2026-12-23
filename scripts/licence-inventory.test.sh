@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+#
+# Self-test of scripts/licence-inventory.sh (#54). Runs it on small fixtures
+# with stand-ins for go and trivy, so it needs no network, no module cache
+# and no Trivy: it proves the status each kind of dependency gets, the
+# variants column, and that a failing tool or an empty module list fails it
+# while an off-list licence does not.
+set -uo pipefail
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+SCRIPT="$ROOT/scripts/licence-inventory.sh"
+set +e
+PASS=0
+FAIL=0
+ok() { PASS=$((PASS + 1)); printf '  ok   %s\n' "$1"; }
+no() { FAIL=$((FAIL + 1)); printf '  FAIL %s\n    want: %s\n    got:  %s\n' "$1" "$2" "$3" >&2; }
+eq() { if [ "$2" = "$3" ]; then ok "$1"; else no "$1" "$2" "$3"; fi; }
+# fails NAME: the last run exited non-zero.
+fails() { if [ "$RC" -ne 0 ]; then ok "$1 ($RC)"; else no "$1" "non-zero" "$RC"; fi; }
+section() { printf '\n%s\n' "$1"; }
+
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+mkdir -p "$WORK/bin" "$WORK/modcache"
+
+# The stand-in go: `go env GOMODCACHE|GOPATH` and `go list`. go list prints
+# FAKE_GO_LIST, plus FAKE_GO_LIST_AMD64 for GOARCH=amd64 and
+# FAKE_GO_LIST_GUI when the tags leave out nogui, and exits FAKE_GO_RC.
+cat >"$WORK/bin/go" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in
+env) echo "$FAKE_MODCACHE" ;;
+list)
+	tags=
+	while [ $# -gt 0 ]; do
+		[ "$1" = -tags ] && tags=$2
+		shift
+	done
+	cat "$FAKE_GO_LIST"
+	[ "$GOARCH" != amd64 ] || [ -z "${FAKE_GO_LIST_AMD64:-}" ] || cat "$FAKE_GO_LIST_AMD64"
+	case ",$tags," in *,nogui,*) ;; *) [ -z "${FAKE_GO_LIST_GUI:-}" ] || cat "$FAKE_GO_LIST_GUI" ;; esac
+	exit "${FAKE_GO_RC:-0}"
+	;;
+*) exit 2 ;;
+esac
+EOF
+# The stand-in trivy prints FAKE_TRIVY_JSON and exits FAKE_TRIVY_RC.
+cat >"$WORK/bin/trivy" <<'EOF'
+#!/usr/bin/env bash
+cat "$FAKE_TRIVY_JSON"
+exit "${FAKE_TRIVY_RC:-0}"
+EOF
+chmod +x "$WORK/bin/go" "$WORK/bin/trivy"
+
+printf '# test list\nMIT  # comment\nApache-2.0\nBSD-3-Clause\n' >"$WORK/allowlist"
+T=$'\t'
+{
+	echo "example.com/allowed${T}v1.0.0"
+	echo "example.com/offlist${T}v2.0.0"
+	echo "example.com/nolicence${T}v0.1.0"
+	echo "example.com/notscanned${T}v0.2.0"
+	echo "example.com/two-allowed${T}v1.1.0"
+	echo "example.com/two-mixed${T}v1.2.0"
+	echo "example.com/upstream${T}v1.0.0${T}example.com/fork${T}v1.0.1"
+	echo "example.com/allowed${T}v1.0.0"
+} >"$WORK/golist"
+echo "example.com/guionly${T}v3.0.0" >"$WORK/golist-gui"
+echo "example.com/amd64only${T}v5.0.0" >"$WORK/golist-amd64"
+: >"$WORK/empty"
+cat >"$WORK/trivy.json" <<'EOF'
+{"Results": [
+ {"Target": "go.mod", "Class": "lang-pkgs", "Packages": [
+  {"Name": "example.com/allowed", "Version": "v1.0.0", "Licenses": ["MIT"]},
+  {"Name": "example.com/offlist", "Version": "v2.0.0", "Licenses": ["AGPL-3.0-only"]},
+  {"Name": "example.com/nolicence", "Version": "v0.1.0"},
+  {"Name": "example.com/two-allowed", "Version": "v1.1.0", "Licenses": ["Apache-2.0", "BSD-3-Clause"]},
+  {"Name": "example.com/two-mixed", "Version": "v1.2.0", "Licenses": ["Apache-2.0", "TPM-2"]},
+  {"Name": "example.com/upstream", "Version": "v1.0.0", "Licenses": ["AGPL-3.0-only"]},
+  {"Name": "example.com/fork", "Version": "v1.0.1", "Licenses": ["Apache-2.0"]},
+  {"Name": "example.com/guionly", "Version": "v3.0.0", "Licenses": ["MIT"]},
+  {"Name": "example.com/amd64only", "Version": "v5.0.0", "Licenses": ["MIT"]}
+ ]}
+]}
+EOF
+echo '{"Results": []}' >"$WORK/trivy-none.json"
+cat >"$WORK/package-lock.json" <<'EOF'
+{"lockfileVersion": 3, "packages": {
+ "": {"name": "frontend", "license": "MIT"},
+ "node_modules/shipped": {"version": "1.0.0", "license": "MIT"},
+ "node_modules/devtool": {"version": "2.0.0", "license": "0BSD", "dev": true},
+ "node_modules/a/node_modules/either": {"version": "3.0.0", "license": "(MIT OR Apache-2.0)", "dev": true},
+ "node_modules/nolicence": {"version": "4.0.0", "dev": true}
+}}
+EOF
+
+# run [VAR=value...] runs the inventory on the fixtures; it leaves the
+# output in $WORK/out and the exit code in RC.
+run() {
+	env PATH="$WORK/bin:$PATH" GO="$WORK/bin/go" TRIVY="$WORK/bin/trivy" \
+		XKEY_RELEASE_TAGS=tpm2,pkcs11 LICENCE_ALLOWLIST="$WORK/allowlist" \
+		PACKAGE_LOCK="$WORK/package-lock.json" FAKE_MODCACHE="$WORK/modcache" \
+		FAKE_GO_LIST="$WORK/golist" FAKE_GO_LIST_GUI="$WORK/golist-gui" \
+		FAKE_TRIVY_JSON="$WORK/trivy.json" "$@" "$SCRIPT" >"$WORK/out" 2>"$WORK/err"
+	RC=$?
+}
+
+# line ECOSYSTEM NAME prints the inventory line of NAME without its
+# ecosystem and name.
+line() {
+	local e n rest
+	while IFS=$'\t' read -r e n rest; do
+		[ "$e" = "$1" ] && [ "$n" = "$2" ] && printf '%s\n' "$rest"
+	done <"$WORK/out"
+}
+
+ALL=standard,fips,cli,cli-fips
+section "statuses"
+run
+eq "an off-list licence does not fail the inventory" 0 "$RC"
+eq "allowed licence" "v1.0.0${T}MIT${T}$ALL${T}allowed" "$(line go example.com/allowed)"
+eq "off-list licence" "v2.0.0${T}AGPL-3.0-only${T}$ALL${T}off-list" "$(line go example.com/offlist)"
+eq "no licence detected is unknown" "v0.1.0${T}-${T}$ALL${T}unknown" "$(line go example.com/nolicence)"
+eq "a module Trivy did not report is unknown" "v0.2.0${T}-${T}$ALL${T}unknown" "$(line go example.com/notscanned)"
+eq "two allowed licences are allowed" "v1.1.0${T}Apache-2.0,BSD-3-Clause${T}$ALL${T}allowed" "$(line go example.com/two-allowed)"
+eq "an allowed and an off-list licence are off-list" "v1.2.0${T}Apache-2.0,TPM-2${T}$ALL${T}off-list" "$(line go example.com/two-mixed)"
+eq "a replaced module carries its replacement's licence" "v1.0.1${T}Apache-2.0${T}$ALL${T}allowed" "$(line go 'example.com/upstream => example.com/fork')"
+eq "a module only the GUI variants link" "v3.0.0${T}MIT${T}standard,fips${T}allowed" "$(line go example.com/guionly)"
+eq "a module listed twice is one line" 1 "$(line go example.com/allowed | wc -l | tr -d ' ')"
+eq "shipped npm package" "1.0.0${T}MIT${T}standard,fips${T}allowed" "$(line npm shipped)"
+eq "dev npm package, off-list" "2.0.0${T}0BSD${T}dev${T}off-list" "$(line npm devtool)"
+eq "nested npm package, allowed SPDX expression" "3.0.0${T}(MIT OR Apache-2.0)${T}dev${T}allowed" "$(line npm either)"
+eq "npm package with no licence is unknown" "4.0.0${T}-${T}dev${T}unknown" "$(line npm nolicence)"
+eq "the output is sorted" "$(LC_ALL=C sort "$WORK/out")" "$(cat "$WORK/out")"
+
+section "variants per architecture"
+run LICENCE_ARCHES="amd64 arm64" FAKE_GO_LIST_AMD64="$WORK/golist-amd64"
+eq "every architecture collapses to the variant" "v1.0.0${T}MIT${T}$ALL${T}allowed" "$(line go example.com/allowed)"
+eq "a module one architecture links names it" "v5.0.0${T}MIT${T}standard/amd64,fips/amd64,cli/amd64,cli-fips/amd64${T}allowed" "$(line go example.com/amd64only)"
+
+section "failures exit non-zero"
+run FAKE_GO_RC=1
+fails "a failing go list fails"
+run FAKE_TRIVY_RC=1
+fails "a failing trivy fails"
+run FAKE_TRIVY_JSON="$WORK/trivy-none.json"
+fails "trivy without go.mod's modules fails"
+run FAKE_GO_LIST="$WORK/empty" FAKE_GO_LIST_GUI=
+fails "an empty module list fails"
+run TRIVY="$WORK/bin/no-such-trivy"
+fails "a missing trivy fails"
+
+printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]
+exit $?

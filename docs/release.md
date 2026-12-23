@@ -1,0 +1,52 @@
+# Releases
+
+## Release on push
+
+Every green push to `main` is published as an `-alpha` release
+(`.github/workflows/release-on-push.yml`, #56). Each completed CI run for a
+push to `main` starts the workflow. It walks `main`'s first-parent history
+from the highest `v*` tag, oldest first, and gives every untagged commit whose
+CI push run succeeded the next `-alpha` version: the highest tag with its
+pre-release dropped and PATCH incremented (`v0.67.1-alpha` gives
+`v0.67.2-alpha`). A commit whose CI is still running stops the walk until its
+own CI run completes. A tag is never forced or moved: a tag that already
+exists fails the run.
+
+The workflow creates each tag through the REST API (an annotated tag, then
+its `refs/tags` ref). That tag push starts `.github/workflows/release.yml`,
+which builds the binaries and publishes the release. If no release run for
+the tag is listed within a minute, the workflow dispatches `release.yml` from
+`main` with the tag as its input. A tag left without a release and without a
+release run in flight is dispatched again by the next run.
+
+### The release App
+
+GitHub refuses a tag that points at a commit that adds or changes a file in
+`.github/workflows/` unless the token holds the **Workflows** permission. The
+job token (`GITHUB_TOKEN`) can never hold it, so the workflow tags with a
+GitHub App installation token, minted on each run by
+`actions/create-github-app-token`. Two repository settings give the App:
+
+| Setting | Kind | Value |
+|---------|------|-------|
+| `RELEASE_APP_ID` | Actions variable | The GitHub App's ID |
+| `RELEASE_APP_KEY` | Actions secret | A private key (PEM) of that App |
+
+The App is installed on this repository with these repository permissions:
+
+| Permission | Access | Used for |
+|------------|--------|----------|
+| Contents | Read and write | Creating the tag objects and their refs; reading releases |
+| Workflows | Read and write | Creating a tag on a commit that carries a workflow file |
+| Actions | Read and write | Reading CI and release runs; dispatching `release.yml` |
+| Metadata | Read | Required by GitHub for every App |
+
+The Tenant provisions the App and both settings; the agents do not.
+
+If either setting is unset, the run fails at its first step with one error
+naming `RELEASE_APP_ID` and `RELEASE_APP_KEY`, and nothing is tagged. If the
+tag API refuses a request, the run prints the HTTP status and GitHub's
+`X-Accepted-GitHub-Permissions` header, which names the permissions the App
+lacks. It never prints the token. Once both settings are present, the next
+green push to `main` tags every green commit since the highest tag, oldest
+first.

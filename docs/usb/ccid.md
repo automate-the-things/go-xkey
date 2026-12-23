@@ -1,7 +1,7 @@
 # Virtual USB CCID Device
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: background on the virtual CCID device (`xkey/pkg/ccid`); the usb feature folder ([architecture.md](architecture.md), [cli.md](cli.md)) is normative.
+> Scope: background on the virtual CCID device (`pkg/ccid`); the usb feature folder ([architecture.md](architecture.md), [cli.md](cli.md)) is normative.
 
 xkey can present itself as a virtual CCID (Chip Card Interface Device) smartcard reader with an inserted card. The operating system sees a standard smartcard reader, and ISO 7816 APDU commands are translated into PKCS#11 operations through the xkey backend. This enables VM passthrough, integration with smartcard-aware applications (OpenSC, GnuPG, ssh-agent), and PIV/OpenPGP applet emulation.
 
@@ -26,11 +26,11 @@ xkey can present itself as a virtual CCID (Chip Card Interface Device) smartcard
 
 The stack has three layers:
 
-1. **CCIDDevice** (`xkey/pkg/ccid/ccid.go`) -- Runs the event loop over a USB transport: a virtual HID device on `/dev/uhid` (`--transport uhid`, the default) or a real USB gadget through ConfigFS/FunctionFS (`--transport gadget`). `xkey/cmd/xkey/cmd/usb_device.go` opens the transport. Receives PC_to_RDR messages, extracts APDU payloads from XfrBlock messages, and sends RDR_to_PC responses back.
+1. **CCIDDevice** (`pkg/ccid/ccid.go`) -- Runs the event loop over a USB transport: a virtual HID device on `/dev/uhid` (`--transport uhid`, the default) or a real USB gadget through ConfigFS/FunctionFS (`--transport gadget`). `cmd/xkey/cmd/usb_device.go` opens the transport. Receives PC_to_RDR messages, extracts APDU payloads from XfrBlock messages, and sends RDR_to_PC responses back.
 
 2. **PKCS11Bridge** (`bridge.go`) -- Implements the `APDUHandler` interface. Routes ISO 7816 instructions (SELECT, VERIFY, PSO, GENERATE ASYMMETRIC, GET DATA, READ BINARY) to the corresponding PKCS#11 transport operations. Manages card sessions and applet selection state.
 
-3. **PKCS11Transport** (`xkey/pkg/ccid/bridge.go`) -- The backend abstraction. When local app access is off it is the in-process transport; when it is on, the running xKey's socket (`usbDevicePKCS11Transport`, `xkey/cmd/xkey/cmd/usb_device.go:256`). `--device-backend` selects `software`, `tpm2` or `pkcs11`.
+3. **PKCS11Transport** (`pkg/ccid/bridge.go`) -- The backend abstraction. When local app access is off it is the in-process transport; when it is on, the running xKey's socket (`usbDevicePKCS11Transport`, `cmd/xkey/cmd/usb_device.go:256`). `--device-backend` selects `software`, `tpm2` or `pkcs11`.
 
 ## APDU Command Handling
 

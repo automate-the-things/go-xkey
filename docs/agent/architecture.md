@@ -17,8 +17,8 @@ so. Two properties have to hold together for that to be true:
 - removing an agent has to mean the certificate stops working, not just that
   a row disappears from a list.
 
-An audit of the server (`xkey/pkg/agent/server.go`) and the GUI's removal
-path (`xkey/pkg/gui/services/agent_service.go`) found both properties
+An audit of the server (`pkg/agent/server.go`) and the GUI's removal
+path (`pkg/gui/services/agent_service.go`) found both properties
 violated: the server accepted any certificate that chained to the configured
 CA, with no check against the enrollment store or the CA's revocation state,
 and removing an agent deleted its store record without ever calling
@@ -86,7 +86,7 @@ re-enroll the agent.
 `RemoveAgent`, `GenerateOneTimeCode`, `ListPending`, `ApproveEnrollment`, and
 `RejectEnrollment` all live on `agent.EnrollmentService` — the
 business-logic layer this feature has always had.
-`xkey/pkg/gui/services.AgentService` is a thin Wails-facing wrapper around
+`pkg/gui/services.AgentService` is a thin Wails-facing wrapper around
 it; the CLI (`xkey agent code|pending|approve|reject|remove`) builds the
 identical `*services.AgentService`, wired to the same on-disk `FileStore`
 and the same `CAService` client `xkey agent start` uses, and calls the same
@@ -155,7 +155,7 @@ a value an attacker with read access to the store could redeem directly.
 The table behind it used to be keyed on the peer's `ip:port` and cleared only
 by `Stop`, so without mTLS any network peer could grow it without limit by
 reconnecting from fresh source ports. The table is now bounded three ways
-(`xkey/pkg/agent/server.go`):
+(`pkg/agent/server.go`):
 
 1. **Keyed on the authenticated agent ID.** `peerAgentID` (`server.go:248`)
    derives the ID from the verified client certificate the same way

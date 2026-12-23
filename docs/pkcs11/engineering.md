@@ -4,7 +4,7 @@
 
 ## Exported surface
 
-### Package `xkey/pkg/pkcs11`
+### Package `pkg/pkcs11`
 
 - `EmbeddedTransport` — in-process `xkms.PKCS11Transport` implementation.
   `NewEmbeddedTransport()` fails with `ErrServiceNotInitialized` unless
@@ -33,7 +33,7 @@
   sentinel) and `SentinelCauseError{Sentinel, Cause}` (`Unwrap() []error` —
   both match `errors.Is`).
 
-### Package `xkey/pkg/gui/services` (PKCS#11 surface)
+### Package `pkg/gui/services` (PKCS#11 surface)
 
 - `PKCS11Service` — Wails-bound module/slot/token manager
   (`pkcs11_service.go`). `NewPKCS11Service() *PKCS11Service` wraps a fresh
@@ -55,9 +55,9 @@
 ## Root types consumed, not redefined
 
 `xkms.PKCS11Manager` (`sdk/go/pkcs11_manager.go:30`) is a type alias for
-`pkcs11manager.Manager` (root `pkg/pkcs11/manager`), and
+`pkcs11manager.Manager` (root `go-xkms/pkg/pkcs11/manager`), and
 `xkms.PKCS11Transport` (`:85`) is a type alias for
-`pkcs11module.PKCS11Transport` (root `pkg/pkcs11/module`). Neither type is
+`pkcs11module.PKCS11Transport` (root `go-xkms/pkg/pkcs11/module`). Neither type is
 redeclared in xkey — `PKCS11Service.SetManager` /
 `.GetManager` and the two transports' compile-time assertions
 (`var _ xkms.PKCS11Transport = (*EmbeddedTransport)(nil)`, same for
@@ -88,9 +88,9 @@ redeclared in xkey — `PKCS11Service.SetManager` /
 - `EmbeddedTransport.WrapKeyByID`/`UnwrapKeyByID` (`service.go`) are the
   in-process routes for the PKCS#11 `C_WrapKey`/`C_UnwrapKey` primitives,
   through `XKMSService.WrapKeyByID`/`UnwrapKeyByID`
-  (`pkg/xkms/servicer_key.go`). That implementation encrypts the
+  (`go-xkms/pkg/xkms/servicer_key.go`). That implementation encrypts the
   target key material directly under the caller-designated wrapping key
-  (`wrapKeyMaterial`/`unwrapKeyMaterial`, `pkg/xkms/servicer_wrapkey.go`).
+  (`wrapKeyMaterial`/`unwrapKeyMaterial`, `go-xkms/pkg/xkms/servicer_wrapkey.go`).
   It is deliberately independent of the key-IMPORT ceremony
   (`xkms.ExportKey`/`WrapKey`/`GetImportParameters`), which serves an
   unrelated feature (bringing externally generated material into a
@@ -99,7 +99,7 @@ redeclared in xkey — `PKCS11Service.SetManager` /
   consume a `C_WrapKey`/`C_UnwrapKey` blob (go-xkms#1195).
 - `EmbeddedTransport.Sign`/`Verify` (`service.go`) carry no signing rules
   of their own: each is one call to the xkms service's `Sign`/`Verify`
-  (`pkg/xkms/servicer_crypto.go`), so a request means the same in-process,
+  (`go-xkms/pkg/xkms/servicer_crypto.go`), so a request means the same in-process,
   over IPC and over every server transport. `data_is_digest` signs the
   bytes as the digest `hash` names (wrong length refused); otherwise the
   data is hashed with `hash` (default SHA-256). `padding` selects RSA
@@ -133,7 +133,7 @@ redeclared in xkey — `PKCS11Service.SetManager` /
   abandons the connection; both fail with `ErrIPCRequestCanceled`, the
   context's error attached. The server runs each handler under a request
   context that ends when the client hangs up or the server stops
-  (`requestContext`, `xkey/pkg/ipc/server.go`), and `PKCS11IPCHandler`
+  (`requestContext`, `pkg/ipc/server.go`), and `PKCS11IPCHandler`
   passes it to `EmbeddedTransport`.
 - Every `IPCTransport` method rejects a nil request with `ErrNilRequest`
   before dialing, and wraps every failure in its operation's sentinel
@@ -174,7 +174,7 @@ redeclared in xkey — `PKCS11Service.SetManager` /
 | Environment | `XKEY_IPC_SOCKET` | `pkcs11.NewIPCTransport` — overrides the default socket path when the constructor argument is empty (`ipc_transport.go:54`) |
 | GUI settings | `local_app_access_enabled` (`$XDG_CONFIG_HOME/xkey/gui.json`, default off) | `xkey usb device start` — selects `IPCTransport` when on, `EmbeddedTransport` when off; the GUI opens its socket only when on |
 | Environment | `SOFTHSM2_CONF` | `PKCS11Service.ensureSoftHSM2Config` — if already set, xkey does not write a SoftHSM2 config of its own |
-| Config file | `backends.local[].category == "pkcs11"`, `backends.local[].pkcs11.library_path` | `PKCS11Service.persistModule` (write) / `App.restorePKCS11Modules` (read) — `xkey/pkg/config.LocalBackendConfig` / `PKCS11BackendConfig` |
+| Config file | `backends.local[].category == "pkcs11"`, `backends.local[].pkcs11.library_path` | `PKCS11Service.persistModule` (write) / `App.restorePKCS11Modules` (read) — `pkg/config.LocalBackendConfig` / `PKCS11BackendConfig` |
 | CLI flags | `--pkcs11-library`, `--pkcs11-token`, `--pkcs11-pin`, `--pkcs11-so-pin` (on `xkey piv`) | see [cli.md](cli.md) — bound to viper but not read from a config-file section of their own |
 
 No other environment variable or config-file key drives this feature's
@@ -188,7 +188,7 @@ None: every `PKCS11Transport` operation is complete on both transports.
 
 ## Tests
 
-- `xkey/pkg/pkcs11/ipc_transport_test.go` — socket-path resolution
+- `pkg/pkcs11/ipc_transport_test.go` — socket-path resolution
   (explicit, env var, default), `Connect` (found/not-found/success),
   `Sign`/`ListPIVSlots`/`GetPIVCertificate` wire shapes, PEM defaulting
   without mutating the caller's request, and for every operation: the
@@ -197,12 +197,12 @@ None: every `PKCS11Transport` operation is complete on both transports.
   against a slow server a signature timing out while a key generation
   completes under its longer timeout; a context canceled mid-request or
   expiring before the operation's timeout returning `ErrIPCRequestCanceled`.
-- `xkey/pkg/ipc/pkcs11_types_test.go`, `pkcs11_server_test.go` — every
+- `pkg/ipc/pkcs11_types_test.go`, `pkcs11_server_test.go` — every
   action's validation (missing request, missing required field), JSON
   round trip, dispatch to its handler method, and sanitized handler errors;
   the request context live while the client waits, and canceled when the
   client hangs up or the server shuts down.
-- `xkey/pkg/gui/services/pkcs11_ipc_roundtrip_test.go` — every operation
+- `pkg/gui/services/pkcs11_ipc_roundtrip_test.go` — every operation
   end to end through a real socket in a temporary directory against the
   real handler and `EmbeddedTransport`: generate/sign/verify, AES-256 keys
   generated with the module's `CKM_AES_KEY_GEN` request (a non-AES size and
@@ -215,12 +215,12 @@ None: every `PKCS11Transport` operation is complete on both transports.
   pair and a secret key, an unknown template and a corrupt import, PIV failures without a card, a canceled key generation
   never dispatched; and for every operation the sealed barrier, no GUI
   answering, a canceled context never dialing, and server-side validation.
-- `xkey/pkg/pkcs11/service_sign_test.go` — RSA PKCS#1 v1.5, RSA-PSS (auto
+- `pkg/pkcs11/service_sign_test.go` — RSA PKCS#1 v1.5, RSA-PSS (auto
   and hash-length salt) and ECDSA each signed as raw data and as a SHA-384
   digest, every signature checked with the standard library verifier and
   with `Verify`; Ed25519 raw signing, and its refusal of a digest on sign
   and verify; a wrong-length digest and PSS on an ECDSA key refused.
-- `xkey/pkg/pkcs11/service_test.go`,
+- `pkg/pkcs11/service_test.go`,
   `service_derivekey_test.go`, `service_exportkeymaterial_test.go` —
   `ErrNilRequest` from every delegated operation, `DeriveKey` (SP800-108 vs.
   HKDF dispatch, stored-key vs. raw-material base keys, non-exportable
@@ -228,7 +228,7 @@ None: every `PKCS11Transport` operation is complete on both transports.
   missing base key / nil request / uninitialized service), and
   `ExportKeyMaterial` (canonical algorithm-family reporting, unexportable
   key refusal, bad requests).
-- `xkey/pkg/pkcs11/service_embeddedtransport_test.go` — `GenerateKey`
+- `pkg/pkcs11/service_embeddedtransport_test.go` — `GenerateKey`
   for RSA, ECDSA, Ed25519 and an AES-256 key that then encrypts and
   decrypts, a non-AES size and an unknown algorithm refused with
   `ErrKeyGenerationFailed`, and a sensitive secret key refused by
@@ -239,12 +239,12 @@ None: every `PKCS11Transport` operation is complete on both transports.
   target, wrapping or unwrapping key as `ErrKeyNotFound`, an unsupported
   algorithm as `ErrWrappingFailed`, the service cause reachable through
   `errors.Is`/`errors.As`).
-- `xkey/pkg/gui/services/pkcs11_service_test.go`,
+- `pkg/gui/services/pkcs11_service_test.go`,
   `pkcs11_service_coverage_test.go`, `pkcs11_service_yubikey_test.go` —
   construction, validation errors, module/slot/token/connection CRUD
   (success and manager-error paths for each), the YubiKey SO-PIN
   requirement, and `TestConnection`'s tested-module cache reuse.
-- `xkey/pkg/gui/services/pkcs11_ipc_handler_test.go` — every handler
+- `pkg/gui/services/pkcs11_ipc_handler_test.go` — every handler
   method's barrier-sealed rejection, nil-transport and nil-request
   rejection, and wrapping of embedded failures, plus the
   `ipc.PKCS11Handler` interface-compliance check.

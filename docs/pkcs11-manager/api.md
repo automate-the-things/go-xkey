@@ -4,11 +4,11 @@
 
 ## Transport: Wails frontend bindings
 
-`PKCS11Service` (`xkey/pkg/gui/services/pkcs11_service.go`) is bound to the
+`PKCS11Service` (`pkg/gui/services/pkcs11_service.go`) is bound to the
 Wails runtime; every exported method is callable from the Svelte frontend as
 a JavaScript async function with the same name and argument order. There is
 no REST, gRPC, or other network transport for this feature -- it is local
-GUI-process state only, mirrored into `xkey/pkg/backendregistry` for the
+GUI-process state only, mirrored into `pkg/backendregistry` for the
 rest of the application (admin area, setup wizard, key operations) to read.
 
 ## Methods relevant to slot registry synchronization
@@ -24,7 +24,7 @@ rest of the application (admin area, setup wizard, key operations) to read.
 | `TestConnection`, `ProbeSlots` | Do **not** touch the registry -- both are explicit, transient probes that register and unregister the module internally without ever calling the synchronizing wrapper methods above |
 
 None of these calls return the registry entries themselves; read them back
-through `xkey/pkg/backendregistry.Registry` (`Get`, `List`,
+through `pkg/backendregistry.Registry` (`Get`, `List`,
 `ListByCategory(backendregistry.CategoryPKCS11)`), which the GUI's admin and
 setup-wizard views already consume for every backend category.
 

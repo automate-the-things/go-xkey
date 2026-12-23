@@ -1,9 +1,9 @@
 # xKey Unified Configuration
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> The `xkey.yaml` schema, defaults and loader, from `xkey/pkg/config`; cross-cutting, no feature folder.
+> The `xkey.yaml` schema, defaults and loader, from `pkg/config`; cross-cutting, no feature folder.
 
-xKey uses a single YAML configuration file that merges all subsystem settings (CLI, GUI, FIDO2, TPM, policy, etc.) into one location. The schema is the `Config` struct in `xkey/pkg/config/config.go:28-48`; defaults are `DefaultConfig()` (`config.go:399`).
+xKey uses a single YAML configuration file that merges all subsystem settings (CLI, GUI, FIDO2, TPM, policy, etc.) into one location. The schema is the `Config` struct in `pkg/config/config.go:28-48`; defaults are `DefaultConfig()` (`config.go:399`).
 
 ## File Locations
 
@@ -13,7 +13,7 @@ xKey uses a single YAML configuration file that merges all subsystem settings (C
 | 2 | `/etc/xkey/xkey.yaml` | System-wide fallback |
 | 3 | Built-in defaults | The base every load starts from |
 
-`Load()` (`xkey/pkg/config/load.go:84`) reads the user file, else the system
+`Load()` (`pkg/config/load.go:84`) reads the user file, else the system
 file. If neither file exists, the built-in defaults are loaded and the `XKEY_`
 environment overrides are still applied and validated on top of them, exactly
 as they would be over a file. This is a valid first-run state: the active
@@ -171,6 +171,7 @@ phone:
   server_address: ""
   server_protocol: ""
   relay_listen_address: "127.0.0.1:8444"  # xkey device relay binds this (host:port); --listen overrides
+  tcp_transport_enabled: false  # TCP pairing transport and xkey device relay; off by default, --enable-tcp also enables
   tpm_enrollment: false     # Offer TCG-CSR-IDEVID enrollment of this host's TPM over the phone bridge
   server_tls_enabled: false
   device_filter: ""
@@ -189,6 +190,13 @@ reach the published list; otherwise the list is fetched from
 (RFC 9111 §4.2). Revocation fails closed: an unreadable file, an unreachable
 URL or a stale list refuses the chain, and there is no setting that skips the
 check. `attestation_status_url` must be an absolute `http` or `https` URL.
+
+`tcp_transport_enabled` (env `XKEY_PHONE_TCP_TRANSPORT_ENABLED`) turns on the
+TCP pairing transport. While it is false, `xkey device relay` and
+`cmd/e2eprobe` refuse before binding or dialling unless `--enable-tcp` is
+given (see [phone/transport.md](../phone/architecture.md#tcp-is-off-by-default)). Both
+read the key from the active xKey home's `config.yaml` (`XKEY_HOME`), and the
+probe also refuses, flag or not, when that configuration cannot be loaded.
 
 ### xkmsd
 
@@ -345,7 +353,7 @@ barrier:
     token: ""
 ```
 
-Provider settings for barrier seal strategies (`xkey/pkg/config/barrier_cloud.go`,
+Provider settings for barrier seal strategies (`pkg/config/barrier_cloud.go`,
 `barrier_pkcs11.go`); see [seal](../seal/) for how the barrier uses them.
 
 ### device

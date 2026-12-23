@@ -39,9 +39,11 @@ func noiseOutsideFIPS(t *testing.T) bool {
 
 // TestNewTCPPairingServer_SurfacesTheX25519Refusal pins the generated-key
 // path: under fips140=only the stdlib's X25519 refusal must stay visible
-// behind ErrTCPServerStartFailed instead of being replaced by it.
+// behind ErrTCPServerStartFailed instead of being replaced by it. The config
+// opts in to TCP (SPEC row phone-tcp-opt-in), so the opt-in refusal cannot
+// mask the X25519 one: it is the only config field set.
 func TestNewTCPPairingServer_SurfacesTheX25519Refusal(t *testing.T) {
-	srv, err := NewTCPPairingServer(nil)
+	srv, err := NewTCPPairingServer(&TCPPairingConfig{TCPEnabled: true})
 	if err != nil {
 		require.ErrorIs(t, err, ErrTCPServerStartFailed)
 	}

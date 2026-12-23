@@ -817,6 +817,7 @@ Usage: `xkey device relay [flags]`
 | `--barrier-password-file` | string |  | Read barrier password from file (first line) |
 | `--barrier-password-stdin` | bool | false | Read the barrier password from standard input |
 | `--device` | string |  | Specific paired device to accept connections from |
+| `--enable-tcp` | bool | false | Enable the TCP pairing transport for this invocation (off by default; config key phone.tcp_transport_enabled) |
 | `--listen` | string |  | TCP listen address as host:port (default: phone.relay_listen_address, 127.0.0.1:8444) |
 | `--name` | string |  | Advertised device name (default: hostname) |
 | `--so-pin-stdin` | bool | false | Read the SO PIN from standard input |

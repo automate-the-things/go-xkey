@@ -76,9 +76,9 @@ builds a `PIVConfig` for `xkey auth login --piv` from that command's own
 Re-exported from `sdk/go` (`github.com/jeremyhahn/go-xkms/sdk/go`, package
 alias `xkms`): `PIVSlot`, `ValidatePIVSlot`, `PIVSlotName`,
 `PIVPrimarySlots`, `PIVCertFormat` (`PIVFormatPEM`, `PIVFormatDER`),
-`PIVCertificateStorage` (`sdk/go/pivcert.go`, aliasing `pkg/pivcert`),
+`PIVCertificateStorage` (`sdk/go/pivcert.go`, aliasing `go-xkms/pkg/pivcert`),
 `PIVFileStorageConfig`, `NewFileStorageBackend`, `NewPIVFileBackend`,
-`PIVManagerConfig` (`sdk/go/xkms_service.go`, aliasing `pkg/xkms`),
+`PIVManagerConfig` (`sdk/go/xkms_service.go`, aliasing `go-xkms/pkg/xkms`),
 `InitializePIV`, `RegisterPIVStore`. See
 [docs/piv-smartcard](https://github.com/automate-the-things/go-xkms/blob/main/docs/piv-smartcard/engineering.md) for these
 types' own contract; this page only records that xkey depends on them,
@@ -139,7 +139,7 @@ and `pivStorageOverride` (`piv.go:527-594`) implement the precedence, mirroring
 |---|---|---|
 | `--backend` | `software` | `piv.backend` / `XKEY_PIV_BACKEND` |
 | `--piv-storage` | (matches backend) | `piv.storage` / `XKEY_PIV_STORAGE` |
-| `--storage-path` | empty: resolved by `resolvePIVStoragePath` (`xkey/cmd/xkey/cmd/piv.go`) to `<xkey-home>/data/piv` | `piv.storage_path` / `XKEY_PIV_STORAGE_PATH` |
+| `--storage-path` | empty: resolved by `resolvePIVStoragePath` (`cmd/xkey/cmd/piv.go`) to `<xkey-home>/data/piv` | `piv.storage_path` / `XKEY_PIV_STORAGE_PATH` |
 | `--tpm-device` | `/dev/tpmrm0` | `piv.tpm_device` / `XKEY_PIV_TPM_DEVICE` |
 | `--pkcs11-library` | `/usr/lib/softhsm/libsofthsm2.so` | `piv.pkcs11_library` / `XKEY_PIV_PKCS11_LIBRARY` |
 | `--pkcs11-token` | (none) | `piv.pkcs11_token` / `XKEY_PIV_PKCS11_TOKEN` |

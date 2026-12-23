@@ -11,27 +11,27 @@ this folder; see the "Disagreements" note at the end.
 ## What it is
 
 The desktop GUI is a [Wails v2](https://wails.io) application: a Go backend
-(`xkey/pkg/gui`) driving native OS windowing, paired with a Svelte/TypeScript
+(`pkg/gui`) driving native OS windowing, paired with a Svelte/TypeScript
 frontend (`xkey/frontend`) rendered in a native WebView. `xkey/wails.json`
 configures the build (`build:dir: cmd/xkey`, frontend build via `npm run
 build`, tags `ble,production,codec_json`).
 
 ```
-Frontend (Svelte, xkey/frontend/src)
+Frontend (Svelte, frontend/src)
     views/*.svelte  --calls-->  wailsjs/go/services/<Service>  (generated)
                                         |
                                         v
-Go backend (xkey/pkg/gui)
-    App (app.go)  --binds-->  ~44 *Service structs (xkey/pkg/gui/services)
+Go backend (pkg/gui)
+    App (app.go)  --binds-->  ~44 *Service structs (pkg/gui/services)
                                         |
                                         v
-                    xkey/pkg/*  (phone, authenticator, ssh, pkcs11, ...)
+                    pkg/*  (phone, authenticator, ssh, pkcs11, ...)
                     go-xkms sdk/go  (xkmsd, backends)
 ```
 
 ## Entry point and the App type
 
-`App` (`xkey/pkg/gui/app.go`) is the central orchestrator: it owns every
+`App` (`pkg/gui/app.go`) is the central orchestrator: it owns every
 backend service as a struct field (`app.go:100-146`), wires cross-service
 dependencies during startup (for example
 `phoneService.SetBarrierService(barrierService)`, `app.go:755`), and starts
@@ -45,7 +45,7 @@ service types.
 
 ## The backend-service surface
 
-Every struct in `xkey/pkg/gui/services` that `Run()` binds becomes a
+Every struct in `pkg/gui/services` that `Run()` binds becomes a
 frontend-callable object at `wailsjs/go/services/<TypeName>`. The set is
 large — see [api.md](api.md) for the full inventory with citations — and
 groups naturally by domain:
@@ -84,7 +84,7 @@ The GUI is reachable two ways, and they are architecturally distinct:
    refuses to reuse if it is a symlink or another user's. A socket already
    held by a live listener is taken over only when `ipc.ReclaimSocket`
    confirms the directory and the socket are this user's
-   (`app.go:3433-3438`, `xkey/pkg/ipc/socketdir.go:135`); see
+   (`app.go:3433-3438`, `pkg/ipc/socketdir.go:135`); see
    [agent-automation/engineering.md](../agent-automation/engineering.md).
 
 ### The socket is opt-in and follows the lock
@@ -145,7 +145,7 @@ with the extension "off". The one setting now gates the socket itself.
 
 ## Systray
 
-`TrayManager` (`xkey/pkg/gui/systray.go`) is optional tray integration built
+`TrayManager` (`pkg/gui/systray.go`) is optional tray integration built
 on `fyne.io/systray`. Its menu is a live status/shortcut surface, not a
 duplicate of the window: status line, a Phone submenu (connection status,
 Connect/Disconnect, Attest Device), a managed-key counter, storage status, an
@@ -156,21 +156,21 @@ uses to notify the rest of the app (`app.go:2376-2383`).
 
 ## Events
 
-`xkey/pkg/gui/events` defines the typed event vocabulary the Go backend
+`pkg/gui/events` defines the typed event vocabulary the Go backend
 pushes to the frontend over the Wails runtime event system — phone
 (`phone:connected`, `phone:disconnected`, `phone:scan_result`,
 `phone:pairing_request`), key, OATH, FIDO2 (bridge lifecycle, touch
 required/resolved, credential created), attestation, and policy-violation
-events (`xkey/pkg/gui/events/events.go:24-58`). Each domain service emits
+events (`pkg/gui/events/events.go:24-58`). Each domain service emits
 its own subset; there is no central event bus beyond the shared `EventType`
 vocabulary and the Wails runtime's own dispatch.
 
 ## Configuration
 
-`xkey/pkg/gui/config.go` defines the GUI's local config (theme constants
+`pkg/gui/config.go` defines the GUI's local config (theme constants
 `ThemeLight`/`ThemeDark`/`ThemeSystem`, window geometry, start-minimized,
 etc.), loaded through the same `viper`-backed precedence (flags > env >
-config file) the CLI uses. `xkey/pkg/gui/enterprise_policy.go`'s
+config file) the CLI uses. `pkg/gui/enterprise_policy.go`'s
 `startupEnterprisePolicy` resolves an enterprise policy the GUI may need to
 apply before the Security Officer has logged in — see
 [setup-wizard](../setup-wizard/architecture.md) for what that policy governs.
@@ -183,7 +183,7 @@ PairingDetail, FIDO2, FIDO2Credential, OATH, PIV, PIVSlot, TPM, TPMInfo, SSH,
 Passwords, Certificates, Keys, IdentityKeys, PlatformKeys, Seal,
 SecurityFactors, OIDC, Browser, APIExplorer, TrustStore, AuditLog, Admin and
 its sub-views, Settings and its sub-views, SetupWizard, FactoryReset,
-PolicyEditor, UserPINManagement — `xkey/frontend/src/views/`), `src/lib/
+PolicyEditor, UserPINManagement — `frontend/src/views/`), `src/lib/
 stores` (Svelte stores per domain: `app`, `auth`, `auth-factors`, `backends`,
 `connection`, `events`, `fido2`, `keys`, `notifications`, `oath`, `oidc`,
 `pairing`, `ssh`, `theme`, `touch`, `wizard`), `src/lib/components`,
@@ -200,26 +200,3 @@ example `PhoneService`'s local Noise private key), it follows the same
 fail-closed rule documented in [../phone-hsm/engineering.md](../phone-hsm/engineering.md)
 (#42): sealed when a barrier is open, refused when one is initialized but
 not open, and unsealed-with-a-warning only when no barrier exists.
-
-## Disagreements with the superseded `gui/` files
-
-Verified against the code as of this revision:
-
-- **`gui/architecture.md`'s "Backend Services" section listed six services**
-  (`AppService`, `PhoneService`, `FIDO2Service`, `OATHService`,
-  `TPMService`, `AdminService`). The actual `Run()` binding list is
-  ~44 services (`app.go:2578-2650`) — see [api.md](api.md).
-- **Its "Directory Structure" showed `pkg/gui/bindings/bindings.go`.** No
-  such file or package exists; the `Bind` slice is built inline in
-  `App.Run()`.
-- **Its frontend view list included `Devices.svelte`.** The actual view is
-  `Pairing.svelte`/`PairingDetail.svelte`
-  (`xkey/frontend/src/views/Pairing.svelte`); there is no `Devices.svelte`.
-  Its view list is also missing the large majority of the ~30 views that
-  exist today (SSH, PIV, TPM detail, Seal, SecurityFactors, OIDC, Browser,
-  APIExplorer, TrustStore, Admin sub-views, Settings sub-views,
-  SetupWizard, and more).
-- **Its System Architecture diagram's Go-backend box names a "Crypto
-  Backend" service.** No service by that name exists; cryptographic backend
-  selection is a `go-xkms` SDK concept the individual credential services
-  (FIDO2, PIV, SSH, ...) each configure, not a single GUI service.

@@ -1,9 +1,9 @@
 # xkeysigner: crypto.Signer via IPC
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: the root module's `pkg/xkeysigner` package; for PIV itself the [piv feature folder](../piv/architecture.md) is normative.
+> Scope: the root module's `go-xkms/pkg/xkeysigner` package; for PIV itself the [piv feature folder](../piv/architecture.md) is normative.
 
-The `pkg/xkeysigner` package implements Go's `crypto.Signer` interface by delegating signing operations to the running xkey over its IPC Unix domain socket. This enables TLS client certificate authentication backed by hardware-protected PIV keys without importing xkey packages (no import cycle).
+The `go-xkms/pkg/xkeysigner` package implements Go's `crypto.Signer` interface by delegating signing operations to the running xkey over its IPC Unix domain socket. This enables TLS client certificate authentication backed by hardware-protected PIV keys without importing xkey packages (no import cycle).
 
 ## Architecture
 
@@ -40,7 +40,7 @@ The `pkg/xkeysigner` package implements Go's `crypto.Signer` interface by delega
 | `Certificate()` | Fetches the PIV slot certificate |
 | `Close()` | Marks signer as closed (idempotent) |
 
-Each `Sign` call opens a fresh Unix socket connection, sends the request, reads the response, and closes the connection. The 5-second IPC timeout (`ipcTimeout`, `pkg/xkeysigner/signer.go:38`) bounds both the dial and the exchange.
+Each `Sign` call opens a fresh Unix socket connection, sends the request, reads the response, and closes the connection. The 5-second IPC timeout (`ipcTimeout`, `go-xkms/pkg/xkeysigner/signer.go:38`) bounds both the dial and the exchange.
 
 ## TLS Helpers
 
@@ -98,7 +98,7 @@ type SignerConfig struct {
 | `ErrNilConfig` | Nil config provided |
 | `ErrTLSConfigFailed` | TLS config creation failed |
 
-All errors are declared in `pkg/xkeysigner/errors.go`.
+All errors are declared in `go-xkms/pkg/xkeysigner/errors.go`.
 
 ## Cross-References
 

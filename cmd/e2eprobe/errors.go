@@ -44,3 +44,21 @@ func (e *NoResponseError) Error() string {
 func (e *NoResponseError) Unwrap() error {
 	return e.Err
 }
+
+// SetupError reports the probe step, before the conformance run, that
+// failed: reading the configuration, the arguments, constructing the
+// transport (refused without the TCP opt-in), the static key or the dial.
+type SetupError struct {
+	Step string
+	Err  error
+}
+
+// Error implements the error interface.
+func (e *SetupError) Error() string {
+	return e.Step + ": " + e.Err.Error()
+}
+
+// Unwrap returns the step's cause.
+func (e *SetupError) Unwrap() error {
+	return e.Err
+}

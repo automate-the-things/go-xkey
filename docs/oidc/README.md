@@ -190,7 +190,7 @@ xkey oidc stop aws-us-east-1
 | `AWS_SECRET_ACCESS_KEY` | AWS secret access key |
 | `AWS_SESSION_TOKEN` | AWS session token |
 | `AWS_REGION`, `AWS_DEFAULT_REGION` | AWS region (set when known) |
-| `AWS_CREDENTIAL_EXPIRATION` | Credential expiration time, UTC (`xkey/pkg/oidc/handlers/exec.go:196`) |
+| `AWS_CREDENTIAL_EXPIRATION` | Credential expiration time, UTC (`pkg/oidc/handlers/exec.go:196`) |
 
 ### Session Storage
 
@@ -247,7 +247,7 @@ and a token endpoint out of band. Supply `--authorization-endpoint`,
 `--token-endpoint`, and `--jwks-uri` together (`--userinfo-endpoint` too, if
 the provider has one) and `xkey oidc login` / `xkey oidc providers add`
 never dial `.well-known` at all — the supplied endpoints are used directly.
-This mirrors `pkg/oidc.ProviderConfig.SkipDiscovery` in the Go SDK, which the
+This mirrors `go-xkms/pkg/oidc.ProviderConfig.SkipDiscovery` in the Go SDK, which the
 xkey GUI and CLI both build on.
 
 ```bash
@@ -291,7 +291,7 @@ xkey oidc providers add --name json-token-endpoint \
 
 An unrecognized value (anything other than `form` or `json`) is refused
 immediately. The encoding decision is made in one place,
-`pkg/oidc.EncodeTokenRequestBody`, used by both the CLI and the `pkg/oidc`
+`go-xkms/pkg/oidc.EncodeTokenRequestBody`, used by both the CLI and the `pkg/oidc`
 library the GUI is built on, so the two never diverge.
 
 ### Callback listener
@@ -547,7 +547,7 @@ xkey oidc logout [flags]
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--all` | `false` | Kept for compatibility; the CLI keeps one active session, so `--all` and the default form both remove it (`xkey/cmd/xkey/cmd/oidc.go:1005`) |
+| `--all` | `false` | Kept for compatibility; the CLI keeps one active session, so `--all` and the default form both remove it (`cmd/xkey/cmd/oidc.go:1005`) |
 
 ### oidc status
 
@@ -574,7 +574,7 @@ Background Refresh Processes (2):
 ```
 
 Log and PID files default to `logs/` and `pids/` beside the token store
-directory (`getDefaultLogFile`, `getPIDDir` in `xkey/cmd/xkey/cmd/oidc.go:1933`,
+directory (`getDefaultLogFile`, `getPIDDir` in `cmd/xkey/cmd/oidc.go:1933`,
 `:1943`). With a status file present the block also shows `Last Refresh`,
 `Next Refresh` and `Refreshes`.
 
@@ -807,7 +807,7 @@ run. Otherwise it is an unencrypted go-qrdb file store under the xkey data
 directory, or in exactly the `--token-store` directory when that flag is set.
 The fields are `provider`, `issuer`, `client_id`, `access_token`,
 `refresh_token`, `id_token`, `expires_at` and `scopes`
-(`xkey/cmd/xkey/cmd/oidc_token_store.go:199`). See
+(`cmd/xkey/cmd/oidc_token_store.go:199`). See
 [architecture.md](architecture.md#where-the-store-lives).
 
 ### Provider Configuration
@@ -962,7 +962,7 @@ The `pkg/oidc` package includes built-in provider templates that provide sensibl
 | `openai` | OpenAI ChatGPT login (the codex CLI's); device login or import | No | none |
 | `anthropic` | Claude Code long-lived token; imported, never refreshed | No | none |
 
-`BuiltinTemplates` in `pkg/oidc/templates.go:143` is the source of this table.
+`BuiltinTemplates` in `go-xkms/pkg/oidc/templates.go:143` is the source of this table.
 
 ### Using Templates in Go
 
@@ -1023,7 +1023,7 @@ type ProviderTemplate struct {
 }
 ```
 
-Field list from `pkg/oidc/templates.go:42`.
+Field list from `go-xkms/pkg/oidc/templates.go:42`.
 
 ### DPoP Key Management
 

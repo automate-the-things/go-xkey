@@ -22,6 +22,7 @@ import (
 	"io"
 	"log/slog"
 
+	"github.com/automate-the-things/go-xkey/internal/tpmparams"
 	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/oath"
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
@@ -187,22 +188,20 @@ func newSessionSyncApproval(deviceName string, allowed bool, logger *slog.Logger
 var newAttestationTPM = xkms.NewTPM2
 
 // initTPMForAttestation attempts to initialize a TPM2 connection for attestation.
-func initTPMForAttestation(devicePath string, logger *slog.Logger) (xkms.TrustedPlatformModule, error) {
+//
+// It is opened with the enrollment defaults and the configured platform PCR
+// bank, because resolveListenEnroller shares this handle with the bridge for
+// TCG device enrollment: a bare configuration leaves the PCR bank empty, every
+// EK read then fails before the EK certificate's NV index is looked up, and a
+// TPM with no EK certificate would reach the phone as -32009, not -32010.
+func initTPMForAttestation(devicePath, pcrBank string, logger *slog.Logger) (xkms.TrustedPlatformModule, error) {
 	if devicePath == "" {
 		devicePath = defaultTPMDevice
 	}
 
 	logger.Debug("initializing TPM2 for attestation", slog.String("device", devicePath))
 
-	tpmCfg := &xkms.TPMConfig{
-		Device: devicePath,
-		Hash:   "SHA-256",
-	}
-
-	tpmModule, err := newAttestationTPM(&xkms.TPMParams{
-		Config: tpmCfg,
-		Logger: logger,
-	})
+	tpmModule, err := newAttestationTPM(tpmparams.Host(devicePath, pairing.DefaultTPMEnrollerHash, pcrBank, logger))
 	if err != nil {
 		// Check if it's a "not initialized" error which means TPM is present but not provisioned
 		if errors.Is(err, xkms.ErrTPMNotInitialized) {

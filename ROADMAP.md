@@ -18,7 +18,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **autofill** — browser-extension credential and TOTP autofill — [v0.3.0-alpha](https://github.com/automate-the-things/go-xkms/releases/tag/v0.3.0-alpha) — done
 - **ble** — the BLE transport for the phone-as-HSM pairing protocol — [v0.3.0-alpha](https://github.com/automate-the-things/go-xkms/releases/tag/v0.3.0-alpha) — done
 - **browser-trust-injection** — trust-store CA injection into Chrome- and Firefox-family browsers — [v0.25.0-alpha](https://github.com/automate-the-things/go-xkms/releases/tag/v0.25.0-alpha) — done
-- **device** — client-side agent enrollment and QR-code pairing — [v0.3.0-alpha](https://github.com/automate-the-things/go-xkms/releases/tag/v0.3.0-alpha) — done
+- **device** — client-side agent enrollment, and pairing and management of paired devices — [v0.3.0-alpha](https://github.com/automate-the-things/go-xkms/releases/tag/v0.3.0-alpha) — done
 - **fido2** — the `xkey fido2` daemon, its IPC verbs and the GUI device host — [v0.3.0-alpha](https://github.com/automate-the-things/go-xkms/releases/tag/v0.3.0-alpha) — done
 - **gui** — the Wails desktop GUI — [v0.3.0-alpha](https://github.com/automate-the-things/go-xkms/releases/tag/v0.3.0-alpha) — done
 - **headless-webauthn** — programmatic WebAuthn ceremonies — [v0.9.0-alpha](https://github.com/automate-the-things/go-xkms/releases/tag/v0.9.0-alpha) — done
@@ -55,13 +55,22 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 
 ## Later
 
+- **live-pairing** — one runbook and one end-to-end test for daily use of xkmsd, the desktop and the phone together — [#70](https://github.com/automate-the-things/go-xkey/issues/70), [SPEC](docs/SPEC.md#features) — blocked: first release-signed xkey-android build (xkey-android #655), go-xkms row single-node-install
+- **sbom** — a signed SBOM for every released artifact and a dependency licence check on every pull request — [#54](https://github.com/automate-the-things/go-xkey/issues/54), [SPEC](docs/SPEC.md#features) — open
 - **tcg-enrollment-interop** — the desktop side of IAK and IDevID enrollment against the phone's wire format — [SPEC](docs/SPEC.md#features) — open; first (ruling 2039)
 - **phone-tcp-opt-in** — the TCP pairing transport and relay off by default — [go-xkms#2534](https://github.com/automate-the-things/go-xkms/issues/2534), [SPEC](docs/SPEC.md#features) — open
 - **signed-policy-file** — the SO-signed policy file the desktop and the phone both verify — [go-xkms#2572](https://github.com/automate-the-things/go-xkms/issues/2572), [SPEC](docs/SPEC.md#features) — open
 - **e2eprobe-usb** — `cmd/e2eprobe` over USB — [go-xkms#2560](https://github.com/automate-the-things/go-xkms/issues/2560), [SPEC](docs/SPEC.md#features) — blocked: the go-xkms `pairingproto-usb-export` release
+- **continual-attestation** — standing from go-xkms for this machine, paired phones and agent hosts — [#72](https://github.com/automate-the-things/go-xkey/issues/72), [SPEC](docs/SPEC.md#features) — blocked: go-xkms `attestation-keeper` and `attestation-verdict-api`
+- **tpm-auto-config** — go-xkms chooses the TPM's algorithms and handles — [#73](https://github.com/automate-the-things/go-xkey/issues/73), [SPEC](docs/SPEC.md#features) — blocked: go-xkms `tpm-auto-configuration`
+- **tpm-simulator-tests-only** — the in-memory simulator leaves the main path; a software TPM is swtpm — [#74](https://github.com/automate-the-things/go-xkey/issues/74), [SPEC](docs/SPEC.md#features) — open
+- **tls-no-fallback** — no plaintext agent connection, TLS 1.3 only, no early data — [#75](https://github.com/automate-the-things/go-xkey/issues/75), [SPEC](docs/SPEC.md#features) — open
+- **tpm-honest-results** — no unproven attestation answer to the phone, no ignored TPM provisioning failure — [#76](https://github.com/automate-the-things/go-xkey/issues/76), [SPEC](docs/SPEC.md#features) — open
+- **barrier-pin-binding** — a user PIN change stops when a PIN-bound barrier does not verify the current PIN — [#8](https://github.com/automate-the-things/go-xkey/issues/8), [SPEC](docs/SPEC.md#features) — blocked: go-xkms#2588
 - **usb-store-scheme** — the `usb://` server URL for the phone's stores — [SPEC](docs/SPEC.md#features) — blocked: after e2eprobe-usb
 - **oidc-dpop-hardware-key** — the AWS Console login's DPoP key on a TPM or the phone — [SPEC](docs/SPEC.md#features) — blocked: the go-xkms `dpop-signer` release
 - **ca** — a local `TrustedCA` in standalone xkey as well as a server's CA, in both modes (owner, ruling 2039) — [#2627](https://github.com/automate-the-things/go-xkms/issues/2627), [SPEC](docs/SPEC.md#features) — open
+- **docs-match-main** — every document describes what main does today (owner, ruling 2131) — [#67](https://github.com/automate-the-things/go-xkey/issues/67), [SPEC](docs/SPEC.md#features) — open
 
 ## Future
 

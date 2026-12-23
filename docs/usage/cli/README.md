@@ -1,7 +1,7 @@
 # xkey CLI
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: the xkey desktop CLI command index, derived from the cobra tree in `xkey/cmd/xkey/cmd/`.
+> Scope: the xkey desktop CLI command index, derived from the cobra tree in `cmd/xkey/cmd/`.
 
 `xkey` is the desktop CLI. The same binary serves the GUI and the CLI; it
 dispatches on whether a subcommand was given, so `xkey <command>` runs the CLI
@@ -10,7 +10,7 @@ build tag and a graphical session is present. See Building, below.
 
 This page indexes the command groups. Run `xkey <command> --help` for the
 authoritative flag list — the tree below is derived from the cobra
-registrations in `xkey/cmd/xkey/cmd/`.
+registrations in `cmd/xkey/cmd/`.
 
 > **Not to be confused with `xkmsctl`**, which is the *server* admin CLI for
 > `xkmsd` — key and certificate management, tenants, cluster, backends. Most
@@ -125,7 +125,7 @@ they are not available on `policy` or `profile`. `policy` takes
 [../../virtual-authenticator/cli.md](../../virtual-authenticator/cli.md).
 `xkey uhid setup` grants the `input` group access to `/dev/uhid` and loads the
 `uhid` module; the GUI normally runs it through privilege escalation
-(`xkey/cmd/xkey/cmd/uhid_setup.go:81`).
+(`cmd/xkey/cmd/uhid_setup.go:81`).
 (`fido2.md` in this directory describes a different thing — `xkmsctl fido2`,
 which drives *external* FIDO2 hardware keys.)
 
@@ -190,7 +190,7 @@ refused), and the PEM-format CSR export is a subcommand of `csr` --
 
 ```bash
 xkey device pair --device "John's Pixel"
-xkey device relay               # serve the paired phone on 127.0.0.1:8444
+xkey device relay --enable-tcp  # serve the paired phone on 127.0.0.1:8444 (TCP is opt-in)
 xkey device list
 ```
 

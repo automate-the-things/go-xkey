@@ -8,7 +8,7 @@ protocol for out-of-process callers. Neither is network-facing.
 
 ## GUI bindings: `PKCS11Service`
 
-Wails-bound methods on `xkey/pkg/gui/services.PKCS11Service`
+Wails-bound methods on `pkg/gui/services.PKCS11Service`
 (`pkcs11_service.go`):
 
 | Capability | Method |
@@ -40,15 +40,15 @@ Response types (`PKCS11ModuleInfo`, `PKCS11SlotInfo`, `PKCS11TokenInfo`,
 
 ## IPC wire protocol (Unix domain socket)
 
-Server: `xkey/pkg/ipc.Server` with a `PKCS11IPCHandler` registered
-(`xkey/pkg/gui/services/pkcs11_ipc_handler.go`). Client:
-`xkey/pkg/pkcs11.IPCTransport`. Transport: newline-free JSON, one request
+Server: `pkg/ipc.Server` with a `PKCS11IPCHandler` registered
+(`pkg/gui/services/pkcs11_ipc_handler.go`). Client:
+`pkg/pkcs11.IPCTransport`. Transport: newline-free JSON, one request
 per connection, over the socket resolved as described in
 [engineering.md](engineering.md#configuration). The GUI serves it only
 while local app access is on and xKey is unlocked; otherwise there is no
 socket and the client's `Connect` fails with `ErrIPCConnectionFailed`.
 
-Request envelope (`xkey/pkg/ipc.Message`):
+Request envelope (`pkg/ipc.Message`):
 
 ```json
 {"type": "pkcs11", "pkcs11": {"action": "<action>", "...": "..."}}
@@ -117,7 +117,7 @@ barrier; a sealed one fails with `barrier is sealed`. `IPCTransport` asks
 for PEM when a `get_piv_certificate` or `export_piv_certificate` request
 names no format.
 
-Response envelope (`xkey/pkg/ipc.Response`): `status` (`ok`/`error`),
+Response envelope (`pkg/ipc.Response`): `status` (`ok`/`error`),
 `error` (message, when `status == "error"`), and the action's result in
 `pkcs11`. Error text is sanitized: only the invalid-message, sealed-barrier
 and autofill-disabled messages reach the client; any other handler failure
