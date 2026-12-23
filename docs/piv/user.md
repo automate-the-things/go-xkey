@@ -23,11 +23,11 @@ certificates are stored with `--piv-storage`.
 
 The simplest path — a self-signed certificate you can start using
 immediately. The default software backend keeps its keys in the barrier,
-so initialize the barrier first, once. `xkey barrier init` asks for the
-password twice in the terminal, so run it on its own:
+so initialize the barrier first, once. `xkey barrier init --strategy
+software` asks for the password twice in the terminal, so run it on its own:
 
 ```
-xkey barrier init
+xkey barrier init --strategy software
 ```
 
 Then generate the key:

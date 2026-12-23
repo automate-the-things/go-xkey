@@ -98,11 +98,12 @@ barrier (`xkey barrier init`, or the desktop GUI's setup wizard), xkey seals
 this key under it the same way it protects everything else under `xkey
 barrier`, and never writes it to disk in the clear. If you have **not** set
 one up, xkey pairs anyway, exactly as it always has, and tells you about it.
-To protect it, run `xkey barrier init` on its own (it asks for the password
-twice in the terminal):
+To protect it, run `xkey barrier init --strategy software` on its own (it
+asks for the password twice in the terminal; pairing opens the barrier with
+the password and cannot use a `tpm2` barrier):
 
 ```
-xkey barrier init
+xkey barrier init --strategy software
 ```
 
 then pair:

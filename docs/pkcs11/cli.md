@@ -71,7 +71,7 @@ xkey auth login --server https://xkms.example.com:8443 --piv --slot 9c --backend
 ```
 
 A `--backend software` slot's private key persists in xKey's encrypted key
-store, which needs `xkey barrier init` first (otherwise the command fails
+store, which needs `xkey barrier init --strategy software` first (otherwise the command fails
 with `ErrPIVSoftwareKeyStoreRequiresBarrier`). `--backend pkcs11` keeps the
 key on the token.
 
