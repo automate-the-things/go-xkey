@@ -24,7 +24,11 @@ export interface AuthFactor {
 
 // AAGUID to authenticator model. Pairs, not object keys, so that a scanner
 // never reads a model name as the key of the next line's identifier.
-const KNOWN_AAGUIDS: Record<string, string> = Object.fromEntries<string>([
+// Lowercase, grouped by vendor; vendor-badge.test.ts checks the form and
+// that no AAGUID occurs twice.
+export const AAGUID_ENTRIES: ReadonlyArray<readonly [string, string]> = [
+  // xKey's own authenticator (authenticator.DefaultAAGUID).
+  ['5150e208-1ab8-5162-bc67-f5e4f24adefa', 'xKey'],
   ['2fc0579f-8113-47ea-b116-bb5a8db9202a', 'YubiKey 5 Series'],
   ['cb69481e-8ff7-4039-93ec-0a2729a154a8', 'YubiKey 5 NFC'],
   ['f8a011f3-8c0a-4d15-8006-17111f9edc7d', 'Security Key by Yubico'],
@@ -37,7 +41,9 @@ const KNOWN_AAGUIDS: Record<string, string> = Object.fromEntries<string>([
   ['08987058-cadc-4b81-b6e1-30de50dcbe96', 'Windows Hello'],
   ['9ddd1817-af5a-4672-a2b9-3e3dd95000a9', 'Windows Hello'],
   ['6028b017-b1d4-4c02-b4b3-afcdafc96bb2', 'Windows Hello'],
-]);
+];
+
+const KNOWN_AAGUIDS: Record<string, string> = Object.fromEntries<string>(AAGUID_ENTRIES);
 
 export function vendorFromAAGUID(aaguid: string): VendorBadge | null {
   const name = KNOWN_AAGUIDS[aaguid.toLowerCase()];

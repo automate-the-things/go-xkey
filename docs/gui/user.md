@@ -81,7 +81,9 @@ socket at once.
 | Symptom | Likely cause |
 |---|---|
 | `xkey` opens a terminal help screen instead of the window | No display detected (`$DISPLAY`/`$WAYLAND_DISPLAY` unset on Linux), or a subcommand was given. Use `xkey --gui` to force it. |
-| "this binary was built without GUI support" | Rebuild from the repository root with `make build-local`, or with `-tags 'ble production codec_json'` — see [cli.md](cli.md) |
+| "this binary was built without GUI support" | Rebuild from the repository root with `make build-local`, or with `-tags 'ble usb production codec_json'` (the build tags of
+`BUILD_TAGS` in `Makefile`, without the PKCS#11, WebKit and object-store
+tags it adds for the build host) — see [cli.md](cli.md) |
 | The Admin view is missing | xKey is in enterprise mode, where the Admin view is always hidden; it is shown only in personal mode |
 | The browser extension or PKCS#11 module cannot reach xKey | Local app access is off, or xKey is locked or closed. Turn the setting on and unlock xKey |
 | A view's action fails with a barrier-related error | A barrier is initialized on this host but not currently unsealed. Lock xKey and unlock it again with the password or PIN you unlock xKey with; unlocking also unseals the barrier. `xkey barrier unseal` runs in its own process and does not unseal the window's barrier |

@@ -94,8 +94,12 @@ to the desktop path `~/.config/xkey/xkey.yaml` of the user who runs it
 ```bash
 xkey config init
 sudo install -m 640 -o root -g xkms ~/.config/xkey/xkey.yaml /etc/xkms/xkey.yaml
-xkey --config /etc/xkms/xkey.yaml config show
+sudo xkey --config /etc/xkms/xkey.yaml config show
 ```
+
+The file is mode 0640 `root:xkms` in a directory of mode 0750, so an
+ordinary user cannot read it: show it with `sudo` (or as a member of the
+`xkms` group).
 
 Do not run `xkey --config /etc/xkms/xkey.yaml config init` to create the
 file: the missing file stops the command before it runs. The keys are in
