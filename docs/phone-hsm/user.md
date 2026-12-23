@@ -1,6 +1,7 @@
 # Phone as HSM — User Guide
 
 > **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## What this does
 
@@ -167,7 +168,7 @@ xkey device sync-status
 
 ## When the phone is not on the same bus
 
-`xkey device relay` (go-xkms#1306) is not a pairing mechanism -- it serves
+`xkey device relay` is not a pairing mechanism -- it serves
 an **already-paired** device's session over TCP, pinned to that device's
 Noise static key exactly the way `device listen` pins to it, and gated on
 the same live attestation proof. Pair with `device pair` (BLE) first.
