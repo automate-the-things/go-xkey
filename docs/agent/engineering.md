@@ -168,9 +168,7 @@ signing it marks the request `"approved"`, so a concurrent second approval
 of the same request fails. `ListPending` lists only requests whose status
 is `"pending"`.
 
-`RejectEnrollment(requestID, reason)` now deletes the pending record
-(previously it only mutated `Status` in an in-memory map that nothing ever
-purged). Approving or rejecting a request that was already rejected
+`RejectEnrollment(requestID, reason)` deletes the pending record. Approving or rejecting a request that was already rejected
 returns `ErrRequestNotFound`, not a distinct "already rejected" sentinel:
 once deleted, the two cases are indistinguishable.
 
@@ -325,10 +323,10 @@ Neither limit is configurable.
   goroutines racing to consume the same code; admin-approval submit,
   approve, and reject each work across instances.
 
-Every test that exercises `EnrollWithCode` or `ApproveEnrollment` now needs
+Every test that exercises `EnrollWithCode` or `ApproveEnrollment` needs
 a `CAService.SignCSR` stub that returns a real, parseable certificate
 embedding the CSR's own public key (`certificateSerialHex` parses it); a
-placeholder string like `"fake-cert"` no longer round-trips.
+placeholder string like `"fake-cert"` does not round-trip.
 
 ## See also
 

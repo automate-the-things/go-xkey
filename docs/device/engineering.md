@@ -6,8 +6,8 @@ For the phone-pairing verbs (`pair`, `scan`, `listen`, `relay`, `attest*`,
 `*-sync`, `share*`) see [phone-hsm/engineering.md](../phone-hsm/engineering.md);
 this page covers only the client-side agent-enrollment flow, the
 devices.yaml config surface, and the `pkg/qrgen`/`pkg/qrscan`
-library surface, which as of go-xkms#1306 has no CLI caller at all — see
-[architecture.md](architecture.md#qr-pairing-was-removed-from-device-relay-go-xkms1306).
+library surface, which has no CLI caller (go-xkms#1306) — see
+[architecture.md](architecture.md#device-relay-does-not-pair-go-xkms1306).
 
 ## Exported surface — `cmd/xkey/cmd` (device group)
 
@@ -93,9 +93,9 @@ bridge wiring.
 
 ## Exported surface — `pkg/qrgen`
 
-Unused by any CLI verb as of go-xkms#1306 (`device relay --qr` was removed
-— see [architecture.md](architecture.md#qr-pairing-was-removed-from-device-relay-go-xkms1306)).
-The package itself is unchanged and still a usable library.
+Unused by any CLI verb (`device relay` has no `--qr` flag
+— see [architecture.md](architecture.md#device-relay-does-not-pair-go-xkms1306)).
+The package is a usable library.
 
 - `PairingPayload` — `Version int` (must be `1`), `Type string` (must be
   `"xkey-pair"`), `NoisePub string` (base64url, 32 raw bytes), `Addr string`
@@ -188,18 +188,12 @@ under the xkey home directory (`pkg/xhome`); see
 (`DevicesConfig`), not settings.
 
 **`device listen` and `device sync`/`sync-push`/`sync-pull`/`sync-status`
-never bound their flags to viper at all**, despite appearing to
-(`device_listen.go`, `device_sync.go` pre-go-xkms#871): `runDeviceListen` and
-`runDeviceSyncMode`/`runDeviceSyncStatus` always read their flags directly
-via `cmd.Flags().GetString`/`GetBool`/`GetDuration`, so the
-`viper.BindPFlag("device.listen.*", ...)` and
-`viper.BindPFlag("device.sync*.*", ...)` calls that used to sit in each
-command's `init()` were dead code -- bound but never read back through
-`viper.Get*` anywhere -- and were deleted rather than wired up: `sync`'s
+do not bind their flags to viper**: `runDeviceListen` and
+`runDeviceSyncMode`/`runDeviceSyncStatus` read their flags directly via
+`cmd.Flags().GetString`/`GetBool`/`GetDuration`. `sync`'s
 `--trust-store`/`--oath`/`--passwords`/`--all`/`--dry-run` select what one
 invocation does and have no sensible config-file meaning, and `listen`'s
-settings had no config/environment claim to make true in the first place (its
-`--help` never mentioned one). Both remain CLI-flag-only, now honestly.
+settings have no config or environment form. Both are CLI-flag-only.
 
 ## Tests
 
