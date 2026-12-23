@@ -10,37 +10,41 @@ This document describes the backend execution flow of the setup wizard, the retu
 
 ## Setup Wizard Backend Execution (ApplySetup)
 
-The `SetupWizardService.ApplySetup()` method executes 9 sequential steps (`setupTotalSteps`, `pkg/gui/services/setup_wizard_service.go:465`). Each step delegates to a dedicated service. Failures in non-critical steps are recorded as warnings; critical failures abort the wizard.
+The `SetupWizardService.ApplySetup()` method executes 9 sequential steps (`setupTotalSteps`, `pkg/gui/services/setup_wizard_service.go`). Each step delegates to a dedicated service. Steps 1 and 2 provision the TPM before any xkey state is written: on a host with a TPM, a failure in either ends setup with `*SetupTPMProvisionError` and nothing saved, unless the user chose Passphrase under Data Sealing without `RequireTPM` (setup goes on with a warning). A host with no TPM skips both with a warning, unless the `tpm2` barrier or `RequireTPM` was asked for. Failures in the later non-critical steps are recorded as warnings.
 
 ```mermaid
 flowchart TD
     START([ApplySetup]) --> S1
 
-    subgraph S1["Step 1: Create Encrypted Storage"]
-        S1A{LUKS selected?}
-        S1A -->|Yes| S1B[StorageService.CreateVolume]
-        S1A -->|No| S1C[Skip]
+    subgraph S1["Step 1: Provision TPM Keys"]
+        S1A[TPMService.Install] --> S1B[Create EK + Shared SRK + IAK + IDevID]
+        S1B --> S1C{SetHierarchyAuth?}
+        S1C -->|Yes| S1D[Set owner/endorsement/lockout auth]
+        S1C -->|No| S1E[Skip hierarchy auth]
     end
 
-    subgraph S2["Step 2: Configure PINs"]
-        S2A[PINService.SetSOPIN] --> S2B[PINService.SetUserPIN]
-        S2B --> S2C{PINManager ready?}
-        S2C -->|Yes| S2D[Apply immediately]
-        S2C -->|No| S2E[Defer to Step 6]
+    subgraph S2["Step 2: Initialize Platform Key Store"]
+        S2A[TPMService.InitializePlatformKeyStore] --> S2B[Create Platform SRK with userPIN auth]
+        S2B --> S2C{SRK already exists?}
+        S2C -->|Yes| S2D[ensureSRKAuth: verify or evict+recreate]
+        S2C -->|No| S2E[CreateSRK + SetUserPIN]
     end
 
-    subgraph S3["Step 3: Provision TPM Keys"]
-        S3A[TPMService.Install] --> S3B[Create EK + Shared SRK + IAK + IDevID]
-        S3B --> S3C{SetHierarchyAuth?}
-        S3C -->|Yes| S3D[Set owner/endorsement/lockout auth]
-        S3C -->|No| S3E[Skip hierarchy auth]
+    PROV{Step 1 or 2 failed on a host with a TPM?}
+    PROV -->|Yes, and not an explicit Passphrase choice| STOP([Setup stops: SetupTPMProvisionError, nothing saved])
+    PROV -->|No, or Passphrase chosen: warning| S3
+
+    subgraph S3["Step 3: Create Encrypted Storage"]
+        S3A{LUKS selected?}
+        S3A -->|Yes| S3B[StorageService.CreateVolume]
+        S3A -->|No| S3C[Skip]
     end
 
-    subgraph S4["Step 4: Initialize Platform Key Store"]
-        S4A[TPMService.InitializePlatformKeyStore] --> S4B[Create Platform SRK with userPIN auth]
-        S4B --> S4C{SRK already exists?}
-        S4C -->|Yes| S4D[ensureSRKAuth: verify or evict+recreate]
-        S4C -->|No| S4E[CreateSRK + SetUserPIN]
+    subgraph S4["Step 4: Configure PINs"]
+        S4A[PINService.SetSOPIN] --> S4B[PINService.SetUserPIN]
+        S4B --> S4C{PINManager ready?}
+        S4C -->|Yes| S4D[Apply immediately]
+        S4C -->|No| S4E[Defer to Step 6]
     end
 
     subgraph S5["Step 5: Initialize Barrier"]
@@ -57,7 +61,7 @@ flowchart TD
         S6A["Create ~/.xkey/data/"] --> S6B[initPINService — ResolvePINBackend picks the PIN strategy]
         S6B --> S6C[initializeAuthenticator — PINVerifier wired, already populated]
         S6C --> S6G[postDataDirStartup]
-        S6G --> S6D{PIN deferred from Step 2?}
+        S6G --> S6D{PIN deferred from Step 4?}
         S6D -->|Yes| S6E[Retry SetSOPIN + SetUserPIN]
         S6D -->|No| S6F[Skip]
     end
@@ -78,11 +82,12 @@ flowchart TD
         S9A[SetupComplete = true]
     end
 
-    S1 --> S2 --> S3 --> S4 --> S5 --> S6 --> S7 --> S8 --> S9
+    S1 --> S2 --> PROV
+    S3 --> S4 --> S5 --> S6 --> S7 --> S8 --> S9
     S9 --> DONE([Setup Complete])
 ```
 
-### Step 4 Detail: Platform SRK Provisioning
+### Step 2 Detail: Platform SRK Provisioning
 
 The Platform SRK (at handle `0x81000002`) is the sole key used for PIN verification. The `PlatformKeyStore.ensureSRKAuth(soPIN, userPIN)` method (`go-xkms/pkg/tpm2/platform_keystore.go`) handles the case where the SRK already exists from a prior installation:
 
