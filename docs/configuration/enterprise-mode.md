@@ -29,7 +29,7 @@ is covered by the HMAC integrity tag. Defaults are `DefaultPolicy()`
 (`policy.go:166`).
 
 Where a field is gated in a GUI service, a denied call returns a typed
-`*PolicyDeniedError` (`pkg/gui/errors.go:665`) and the precondition check
+`*PolicyDeniedError` (`pkg/gui/services/errors.go:665`) and the precondition check
 returns `*PolicyPreconditionError` (`pkg/gui/enterprise_policy.go:143`).
 Fields marked *provisioning only* are written by SO provisioning
 (`pkg/gui/services/setup_wizard_service.go:1346-1400`) and shown in the
