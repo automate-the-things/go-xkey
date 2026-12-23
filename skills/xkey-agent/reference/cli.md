@@ -281,6 +281,7 @@ Usage: `xkey auth logout [flags]`
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--server` | string |  | Server URL (required) |
+| `--tls-ca` | string |  | PEM bundle of CA certificates to trust, in addition to the xKey trust store |
 
 ## xkey auth refresh
 
@@ -291,6 +292,7 @@ Usage: `xkey auth refresh [flags]`
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--server` | string |  | Server URL (required) |
+| `--tls-ca` | string |  | PEM bundle of CA certificates to trust, in addition to the xKey trust store |
 
 ## xkey auth register
 
