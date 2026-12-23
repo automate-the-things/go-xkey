@@ -57,7 +57,7 @@ func TestRunDeviceListen_SoftwareModeReachesThePeripheral(t *testing.T) {
 	requireBLEUnavailableOrFailed(t, err, ErrDeviceListenFailed)
 }
 
-func TestRunDeviceListen_AutoModeFallsBackWithoutATPM(t *testing.T) {
+func TestRunDeviceListen_AutoModeStartsWithoutATPM(t *testing.T) {
 	pairedListenDevice(t)
 	cmd := listenCommand(t)
 	require.NoError(t, setFlagForTest(t, cmd.Flags(), "attestation-mode", "auto"))
