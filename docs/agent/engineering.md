@@ -11,7 +11,7 @@ Package `pkg/agent`:
   `Start()`, `Stop()`, `ConnectedAgents()`, `IsRunning()`, `Addr()`. `Start`
   creates the gRPC server and its listener but registers no gRPC services.
 - `Client` / `SSHProxy` — agent-side connection and the local SSH agent
-  socket it backs. Unchanged by this feature.
+  socket it backs.
 - `EnrollmentService` — the business-logic layer for enrollment,
   revocation-gated connection verification, and removal.
   `NewEnrollmentService(cfg, ca, store, logger)`.
@@ -34,7 +34,7 @@ Package `pkg/agent`:
 - `AgentInfo` — the enrolled-agent domain type.
 - `Config` / `ClientConfig` — server- and client-side configuration.
 
-## `CAService` (added: `IsRevoked`)
+## `CAService`
 
 ```go
 type CAService interface {
@@ -55,7 +55,7 @@ accepts on `RevokeCertificate` / `IsRevoked`. Every implementation of
 `CAService` in this codebase or its tests must implement `IsRevoked`; there
 is no default or degraded mode.
 
-## `AgentInfo` (added: `CertificateSerial`)
+## `AgentInfo`
 
 ```go
 type AgentInfo struct {
@@ -63,7 +63,7 @@ type AgentInfo struct {
     Name                   string
     Address                string
     CertificateFingerprint string    // same value as ID, kept for the JSON shape
-    CertificateSerial      string    // NEW: serial of the issued certificate
+    CertificateSerial      string    // serial of the issued certificate
     EnrolledAt             time.Time
     LastSeen               time.Time
     Status                 string
@@ -77,7 +77,7 @@ with an empty `CertificateSerial` cannot be revoked and `RemoveAgent`
 refuses to delete it (see Errors below) rather than leaving an
 un-revocable certificate unaccounted for.
 
-## `EnrollmentStore` (added: code and pending-request persistence)
+## `EnrollmentStore`
 
 ```go
 type EnrollmentStore interface {
@@ -107,7 +107,7 @@ type EnrollmentStore interface {
 }
 ```
 
-Every existing and new `EnrollmentStore` implementation (`FileStore`,
+Every `EnrollmentStore` implementation (`FileStore`,
 `MemoryStore`, `DAOStore`, and any test double) must implement all eleven
 methods; there is no default or embeddable base. `EnrollmentService` itself
 holds no mutex and no in-memory state (its fields are the config, the CA,
@@ -133,7 +133,7 @@ record instead of marking it `"rejected"`, so there is no resting record
 left to carry a reason. The reason parameter is logged and emitted as an
 event at rejection time only.
 
-## `EnrollmentService` (added/changed methods)
+## `EnrollmentService`
 
 ```go
 // VerifyAgentCertificate is the connection-time gate. Two independent
@@ -175,9 +175,8 @@ once deleted, the two cases are indistinguishable.
 
 ## Errors
 
-New sentinels in `pkg/agent/errors.go`, all wrapped in `*AgentError`
-(`Operation`, `Err`, optional `Cause`) per this package's existing
-convention:
+Sentinels in `pkg/agent/errors.go`, all wrapped in `*AgentError`
+(`Operation`, `Err`, optional `Cause`) per this package's convention:
 
 | Sentinel | Meaning |
 |---|---|
@@ -188,14 +187,14 @@ convention:
 | `ErrCertificateRevoked` | `VerifyAgentCertificate` when the CA reports the certificate revoked. |
 | `ErrCertificateInvalid` | Malformed certificate, or an empty verified chain reaching `Server.verifyConnection`. |
 
-`pkg/agent/xkmsd_ca.go` adds `ErrCARevocationCheckFailed` for the
+`pkg/agent/xkmsd_ca.go` defines `ErrCARevocationCheckFailed` for the
 `XKMSdCA.IsRevoked` transport call, wrapped in an `AgentError` like
 `ErrCARevokeFailed`.
 
-`pkg/gui/services/agent_service.go` adds no new sentinels:
-`RemoveAgent` maps `agent.ErrAgentNotFound` to the existing
+`pkg/gui/services/agent_service.go` defines no sentinels of its own for
+removal: `RemoveAgent` maps `agent.ErrAgentNotFound` to the service's
 `ErrAgentNotFound` and any other failure (including a revocation failure)
-to the existing `ErrAgentEnrollmentFailed`.
+to `ErrAgentEnrollmentFailed`.
 
 There is no "rejected" sentinel: `RejectEnrollment` deletes the pending
 record instead of marking it `"rejected"`, so a subsequent
@@ -205,13 +204,13 @@ returns `ErrRequestNotFound`.
 ## Service layer: `services.AgentService`
 
 `RemoveAgent(agentID string) error` calls
-`EnrollmentService.RemoveAgent` instead of deleting the store record
-directly. It still requires both `SetEnrollmentService` and
+`EnrollmentService.RemoveAgent`, so the certificate is revoked before the
+store record is deleted. It requires both `SetEnrollmentService` and
 `SetEnrollmentStore` to have been called (`ErrAgentServiceNotReady` /
 `ErrAgentNilStore` otherwise), matching every other method on this type.
 
-Two additions support certificate delivery and configurable code validity,
-both used by the new CLI verbs and available to the GUI:
+Two methods support certificate delivery and configurable code validity,
+both used by the `xkey agent` verbs and available to the GUI:
 
 ```go
 // GenerateEnrollmentCodeWithValidity generates a one-time code valid for
@@ -230,7 +229,7 @@ type EnrollmentApprovalResult struct {
 
 // ApproveEnrollmentWithCertificate approves and returns the result;
 // ApproveEnrollment delegates to it and discards the certificate material,
-// preserving its existing signature for the GUI binding.
+// keeping the signature the GUI binding uses.
 func (s *AgentService) ApproveEnrollmentWithCertificate(requestID string) (*EnrollmentApprovalResult, error)
 ```
 
