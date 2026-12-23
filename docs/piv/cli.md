@@ -56,8 +56,7 @@ way `resolveXKMSdURL` resolves the xkmsd endpoint
 The PKCS#11 PIN and Security Officer PIN are **not** part of that config
 section and have no generic environment binding: there is no `--pkcs11-pin`
 value flag (a value on the command line is visible to every other process on
-the host via `ps`, the reason `--pin`/`--so-pin` value flags were removed for
-every other PIN in this CLI, go-xkms#272). They resolve only from
+the host via `ps`, as for every other PIN in this CLI). They resolve only from
 `--pkcs11-pin-stdin`/`XKEY_PIV_PKCS11_PIN` and
 `--pkcs11-so-pin-stdin`/`XKEY_PIV_PKCS11_SO_PIN`, in that precedence order —
 the same stdin-then-dedicated-env-var convention `pin_input.go` established

@@ -90,15 +90,15 @@ builds a `PIVConfig` for `xkey auth login --piv` from that command's own
 
 ## Exported surface — SDK types this feature consumes
 
-Re-exported from `sdk/go` (`github.com/jeremyhahn/go-xkms/sdk/go`, package
+Re-exported from `go-xkms/sdk/go` (`github.com/jeremyhahn/go-xkms/sdk/go`, package
 alias `xkms`): `PIVSlot`, `ValidatePIVSlot`, `PIVSlotName`,
 `PIVPrimarySlots`, `PIVCertFormat` (`PIVFormatPEM`, `PIVFormatDER`),
-`PIVCertificateStorage` (`sdk/go/pivcert.go`, aliasing `go-xkms/pkg/pivcert`),
+`PIVCertificateStorage` (`go-xkms/sdk/go/pivcert.go`, aliasing `go-xkms/pkg/pivcert`),
 `PIVFileStorageConfig`, `NewFileStorageBackend`, `NewBackendDAOFactory`,
 `NewPIVFileBackend`,
-`PIVManagerConfig` (`sdk/go/xkms_service.go`, aliasing `go-xkms/pkg/xkms`),
+`PIVManagerConfig` (`go-xkms/sdk/go/xkms_service.go`, aliasing `go-xkms/pkg/xkms`),
 `InitializePIV`, `RegisterPIVStore`. See
-[docs/piv-smartcard](https://github.com/automate-the-things/go-xkms/blob/main/docs/piv-smartcard/engineering.md) for these
+[go-xkms/docs/piv-smartcard](https://github.com/automate-the-things/go-xkms/blob/main/docs/piv-smartcard/engineering.md) for these
 types' own contract; this page only records that xkey depends on them,
 not their internals.
 
@@ -138,14 +138,7 @@ error)`.
 
 ## Configuration
 
-**Fixed in go-xkms#871.** Before it, `PIVCmd`'s persistent flags were bound
-with `viper.BindPFlag` only, and the package-level `viper` singleton they
-were bound on was never pointed at a config file and never had `AutomaticEnv`
-enabled anywhere in `cmd/xkey/cmd` -- so `buildPIVConfig`'s `viper.GetString`
-calls only ever returned the CLI flag's current value, despite `piv.backend`
-etc. looking like config keys.
-
-`buildPIVConfig` (`cmd/xkey/cmd/piv.go:596-631`) now resolves six of the
+`buildPIVConfig` (`cmd/xkey/cmd/piv.go:596-631`) resolves six of the
 eight settings through `xkeyconfig.PIVConfig` (`pkg/config/config.go:95-109`):
 an explicit flag wins, then the loaded config's `piv.<field>` value -- which
 itself already merges the matching `XKEY_PIV_*` environment variable and the
@@ -171,8 +164,8 @@ generic-environment surface: they resolve exclusively through
 `pivPKCS11SOPINSource` (`piv.go:58-69`) resolved by `pinSource.resolve`
 (`pin_input.go`) when `cmd` declares `--pkcs11-pin-stdin`, or the bare
 environment variable otherwise. There is no `--pkcs11-pin` value flag, for
-the same reason `pin_input.go` gives for having no `--pin` value flag
-(go-xkms#272): a value on the command line is visible to every other process
+the same reason `pin_input.go` gives for having no `--pin` value flag:
+a value on the command line is visible to every other process
 on the host via `ps`. `PIVCmd` and its descendants (`list`, `show`, `store`,
 `delete`, `export`, `status`, `import`, `generate`, `csr`) declare the stdin
 flags as persistent flags; `cert request`/`show`/`export`, `device listen`,
