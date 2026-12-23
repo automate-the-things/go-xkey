@@ -14,7 +14,10 @@ xkey relays the signature.
 
 Pairing itself — scanning, confirming, and the attestation check — is a
 `device` verb; see phone-hsm's [user guide](../phone-hsm/user.md) for the
-full walkthrough:
+full walkthrough. Pairing is refused until the phone app is allow-listed in
+`~/.xkey/devices.yaml`: do
+[Before you pair](../phone-hsm/user.md#before-you-pair-allow-list-the-phone-app)
+first.
 
 ```
 xkey device scan
