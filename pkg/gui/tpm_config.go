@@ -43,6 +43,10 @@ func loadTPMConfig(logger *slog.Logger) (xkmssdk.TPMConfig, error) {
 func loadTPMConfigFrom(logger *slog.Logger, configPath string, base xkmssdk.TPMConfig) (xkmssdk.TPMConfig, error) {
 	cfg := base
 
+	// No setting selects the in-memory simulator (SPEC
+	// tpm-simulator-tests-only): the loaded config always opens a device.
+	cfg.UseSimulator = false
+
 	if _, err := os.Stat(configPath); err != nil {
 		logger.Debug("no config file found, using TPM defaults", "path", configPath)
 		return cfg, nil
@@ -61,6 +65,15 @@ func loadTPMConfigFrom(logger *slog.Logger, configPath string, base xkmssdk.TPMC
 	}
 	if err := yaml.Unmarshal(data, &fileConfig); err != nil {
 		return cfg, &SentinelCauseError{Sentinel: ErrConfigLoad, Cause: err}
+	}
+
+	var rawTPM struct {
+		TPM map[string]interface{} `yaml:"tpm"`
+	}
+	if yaml.Unmarshal(data, &rawTPM) == nil {
+		if _, has := rawTPM.TPM["simulator"]; has {
+			logger.Warn("config key tpm.simulator is ignored: xKey never selects the TPM simulator", "key", "tpm.simulator", "path", configPath)
+		}
 	}
 
 	merged := mergeTPMConfig(cfg, fileConfig.TPM)
@@ -92,7 +105,6 @@ func mergeTPMConfig(defaults, file xkmssdk.TPMConfig) xkmssdk.TPMConfig {
 	if file.Hash != "" {
 		cfg.Hash = file.Hash
 	}
-	cfg.UseSimulator = file.UseSimulator
 	cfg.UseEntropy = file.UseEntropy
 
 	if file.PlatformPCRBank != "" {

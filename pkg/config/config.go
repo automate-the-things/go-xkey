@@ -65,9 +65,8 @@ type BackendConfig struct {
 
 // TPM2SubConfig holds TPM2-specific backend parameters.
 type TPM2SubConfig struct {
-	Device    string `yaml:"device" json:"device" mapstructure:"device"`
-	Simulator bool   `yaml:"simulator" json:"simulator" mapstructure:"simulator"`
-	Hash      string `yaml:"hash" json:"hash" mapstructure:"hash"`
+	Device string `yaml:"device" json:"device" mapstructure:"device"`
+	Hash   string `yaml:"hash" json:"hash" mapstructure:"hash"`
 }
 
 // FIDO2Config holds settings for the FIDO2/WebAuthn authenticator.
@@ -335,8 +334,7 @@ type RemoteBackendConfig struct {
 
 // TPM2BackendConfig holds TPM2-specific settings for a local backend.
 type TPM2BackendConfig struct {
-	Device    string `yaml:"device" json:"device" mapstructure:"device"`
-	Simulator bool   `yaml:"simulator" json:"simulator" mapstructure:"simulator"`
+	Device string `yaml:"device" json:"device" mapstructure:"device"`
 }
 
 // PKCS11BackendConfig holds PKCS#11-specific settings for a local backend.

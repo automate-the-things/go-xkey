@@ -280,7 +280,6 @@ device:
 	// Backend
 	assert.Equal(t, "tpm2", cfg.Backend.Default)
 	assert.Equal(t, "/dev/tpmrm0", cfg.Backend.TPM2.Device)
-	assert.True(t, cfg.Backend.TPM2.Simulator)
 	assert.Equal(t, "sha384", cfg.Backend.TPM2.Hash)
 
 	// FIDO2

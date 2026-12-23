@@ -111,6 +111,11 @@ func TestRunTPMStatus_Simulator_Text(t *testing.T) {
 			t.Errorf("output = %q, want it to mention %q", out, want)
 		}
 	}
+	// The whole line, spelled out: a missing line, a bare type or a type
+	// presented as verified all fail.
+	if wantType := "\nType:            Software (as the TPM reports itself, not verified)\n"; !strings.Contains(out, wantType) {
+		t.Errorf("output = %q, want the type line %q", out, wantType)
+	}
 }
 
 func TestRunTPMStatus_DeviceNotFound(t *testing.T) {

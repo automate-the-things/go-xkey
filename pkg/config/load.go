@@ -271,6 +271,7 @@ func unmarshalAndValidate(v *viper.Viper) (*Config, error) {
 	if err := checkTCPTransportEnabledType(v); err != nil {
 		return nil, err
 	}
+	warnIgnoredSimulatorKeys(v)
 	cfg := DefaultConfig()
 	allowList := readAllowList(v)
 	if err := v.Unmarshal(cfg, viper.DecodeHook(mapstructure.ComposeDecodeHookFunc(

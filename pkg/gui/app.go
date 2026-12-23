@@ -1710,8 +1710,17 @@ func (a *App) buildXKMSBackendConfigs() map[xkmssdk.ServiceBackendType]map[strin
 	for name, cfg := range ucfg.KeyBackendConfigs() {
 		configs[xkmssdk.ServiceBackendType(name)] = cfg
 	}
+	if xkmsBackendConfigsForTest != nil {
+		xkmsBackendConfigsForTest(configs)
+	}
 	return configs
 }
+
+// xkmsBackendConfigsForTest, when set, edits the backend configs
+// buildXKMSBackendConfigs returns. Only this package's tests set it, to bring
+// the xkms tpm2 backend up on the in-memory simulator: no setting selects the
+// simulator (SPEC tpm-simulator-tests-only).
+var xkmsBackendConfigsForTest func(map[xkmssdk.ServiceBackendType]map[string]interface{})
 
 // InitializeDataDir is the public Wails-bound method that triggers data
 // directory creation. It is called from the setup wizard callback or
