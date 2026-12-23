@@ -274,8 +274,8 @@ func TestClaimAgentServerState_WriteReadRelease(t *testing.T) {
 	if loaded.Executable != state.Executable {
 		t.Errorf("Executable = %q, want %q", loaded.Executable, state.Executable)
 	}
-	if !loaded.TLS {
-		t.Error("TLS = false, want true")
+	if !loaded.ClientCertsVerified {
+		t.Error("ClientCertsVerified = false, want true")
 	}
 
 	if err := releaseAgentServerState(state.PID); err != nil {
@@ -831,13 +831,13 @@ func TestRunAgentStatus_ReportsRunningServer(t *testing.T) {
 
 	executable := fakeAgentExecutable(t)
 	pid := startFakeAgentServer(t, executable, false)
-	for _, tls := range []bool{true, false} {
+	for _, verified := range []bool{true, false} {
 		state := &agentServerState{
-			PID:        pid,
-			ListenAddr: "127.0.0.1:19443",
-			Executable: executable,
-			TLS:        tls,
-			StartedAt:  time.Date(2026, 10, 17, 12, 0, 0, 0, time.UTC),
+			PID:                 pid,
+			ListenAddr:          "127.0.0.1:19443",
+			Executable:          executable,
+			ClientCertsVerified: verified,
+			StartedAt:           time.Date(2026, 10, 17, 12, 0, 0, 0, time.UTC),
 		}
 		if err := claimAgentServerState(state); err != nil {
 			t.Fatalf("claim agent server state: %v", err)
@@ -845,7 +845,7 @@ func TestRunAgentStatus_ReportsRunningServer(t *testing.T) {
 
 		out, err := runDetached(t, runAgentStatus)
 		if err != nil {
-			t.Fatalf("runAgentStatus (tls=%v): %v", tls, err)
+			t.Fatalf("runAgentStatus (verified=%v): %v", verified, err)
 		}
 		want := []string{
 			"Agent server: running",
@@ -853,14 +853,14 @@ func TestRunAgentStatus_ReportsRunningServer(t *testing.T) {
 			"Started: 2026-10-17T12:00:00Z",
 			"No enrolled agents",
 		}
-		if tls {
+		if verified {
 			want = append(want, "TLS:     enabled (mTLS)")
 		} else {
-			want = append(want, "TLS:     disabled (development mode)")
+			want = append(want, "TLS:     enabled (client certificates not checked)")
 		}
 		for _, line := range want {
 			if !strings.Contains(out, line) {
-				t.Errorf("output (tls=%v) = %q, want it to contain %q", tls, out, line)
+				t.Errorf("output (verified=%v) = %q, want it to contain %q", verified, out, line)
 			}
 		}
 		if err := removeAgentServerState(); err != nil {

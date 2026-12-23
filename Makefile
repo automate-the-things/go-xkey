@@ -794,6 +794,33 @@ integration-test-xkmsd-logins:
 integration-test-xkmsd-oidc-credentials:
 	@$(GO) test -v -count=1 -tags='integration codec_cbor codec_json codec_msgpack' -timeout=20m ./test/xkmsd/oidccredentials/...
 
+.PHONY: integration-test-xkmsd-live-pairing
+## integration-test-xkmsd-live-pairing: Pair xkey with the software phone, sign in to an xkmsd the suite starts, restart the desktop, the phone and xkmsd, and sign in again (test/xkmsd/livepairing; needs XKMS_SRC, softhsm2-util and uhid, runs under sudo)
+# The suite builds xkmsd and xkmsctl from XKMS_SRC and xkey from this
+# module (a pkcs11 build for the PIV login, a softphone build for the
+# phone), and restarts xkmsd itself. The phone flow offers the phone as a
+# security key over uhid, so the suite runs under sudo as
+# integration-test-xkmsd-logins does; without uhid it fails with the reason.
+# It never skips. Its pass is a software-phone pass only: the last line says
+# the real phone was not run.
+integration-test-xkmsd-live-pairing:
+	@sudo=; if [ "$$(id -u)" != 0 ] && sudo -n true 2>/dev/null; then sudo='sudo -E'; fi; \
+	rc=0; $$sudo $$(command -v $(GO)) test -v -count=1 -tags='integration' -timeout=30m ./test/xkmsd/livepairing/... || rc=$$?; \
+	echo "real phone: NOT RUN"; exit $$rc
+
+.PHONY: integration-test-xkmsd-live-pairing-real
+## integration-test-xkmsd-live-pairing-real: The live-pairing flow with the xkey app on a handset over adb and the release xkey (needs XKMS_SRC, uhid, adb and the XKEY_REAL_PHONE_* inputs)
+# Inputs, each required: XKEY_REAL_PHONE_SERIAL (adb serial),
+# XKEY_REAL_PHONE_NAME (the name the app advertises),
+# XKEY_REAL_PHONE_PACKAGE, XKEY_REAL_PHONE_APK and
+# XKEY_REAL_PHONE_SIGNING_DIGEST (the app and the hex SHA-256 of its signing
+# certificate), XKEY_REAL_PHONE_OTHER_SIGNER_APK (the app signed with another
+# certificate), XKEY_REAL_PHONE_ATTESTATION_ROOTS (comma-separated PEM files)
+# and XKEY_REAL_PHONE_XKEY (the release binary; a softphone build is refused).
+integration-test-xkmsd-live-pairing-real:
+	@sudo=; if [ "$$(id -u)" != 0 ] && sudo -n true 2>/dev/null; then sudo='sudo -E'; fi; \
+	$$sudo $$(command -v $(GO)) test -v -count=1 -tags='integration realphone' -run '^TestLivePairing_RealPhone$$' -timeout=30m ./test/xkmsd/livepairing/...
+
 .PHONY: integration-test-xkmsd-truststrap
 ## integration-test-xkmsd-truststrap: Run the xkey truststrap tests inside an xkmsd bootstrap stack (needs xkms-server)
 integration-test-xkmsd-truststrap:
@@ -1281,6 +1308,22 @@ assert-tests-in-ci-selftest:
 build-tags-selftest:
 	@./scripts/xkey-build-tags.test.sh
 
+# The licence inventory of the release (#54; SPEC row sbom): every module
+# the four release variants link on amd64 and arm64 (go list -deps under
+# XKEY_BACKEND_TAGS, the release's tag set) and every frontend package, with
+# its licence from the pinned Trivy, against docs/licence-allowlist. A
+# report, not a gate: off-list and unknown lines do not fail it.
+.PHONY: licence-inventory licence-inventory-selftest
+## licence-inventory: Build the frontend, then list the resolved Go module graph and the frontend packages with their licences and where each ships, marked allowed, off-list or unknown against docs/licence-allowlist (needs the pinned trivy: make install-trivy)
+# The frontend build's notices name what the production bundle holds; the
+# self-test below needs no build.
+licence-inventory: frontend-build
+	@XKEY_RELEASE_TAGS="$(XKEY_BACKEND_TAGS)" GO="$(GO)" ./scripts/licence-inventory.sh
+
+## licence-inventory-selftest: Prove the licence inventory marks allowed, off-list, unknown and two-licence dependencies right and fails on a failed tool or an empty module list (fixtures, no network)
+licence-inventory-selftest:
+	@./scripts/licence-inventory.test.sh
+
 .PHONY: secure-analyzer-selftest
 ## secure-analyzer-selftest: Prove the secure-analyzer gate goes red on a planted violation and green on its clean counterpart
 secure-analyzer-selftest:
@@ -1290,8 +1333,8 @@ secure-analyzer-selftest:
 # job in the toolchain image with no network: none starts a container, calls
 # sudo or installs a tool.
 .PHONY: lint-gates
-## lint-gates: Run the gates beside lint (fmt-check, vet, check-skill-reference, secure-analyzer-selftest, secure-analyzer, build-tags-selftest, assert-tests-in-ci-selftest)
-lint-gates: fmt-check vet check-skill-reference secure-analyzer-selftest secure-analyzer build-tags-selftest assert-tests-in-ci-selftest
+## lint-gates: Run the gates beside lint (fmt-check, vet, check-skill-reference, secure-analyzer-selftest, secure-analyzer, build-tags-selftest, assert-tests-in-ci-selftest, licence-inventory-selftest)
+lint-gates: fmt-check vet check-skill-reference secure-analyzer-selftest secure-analyzer build-tags-selftest assert-tests-in-ci-selftest licence-inventory-selftest
 	@echo "$(GREEN)$(BOLD)✓ Lint gates passed$(RESET)"
 
 # gosec exclusions are go-xkms's (each documented there); go-xkms's gosec run

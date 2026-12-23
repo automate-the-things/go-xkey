@@ -1,0 +1,32 @@
+# Licence allowlist for the dependencies xKey ships.
+#
+# One SPDX licence identifier per line; `#` starts a comment. The owner
+# allowed these licences (owner rulings 2121 and 2122; handbook
+# software/conventions/sbom-and-licences.md and the SPEC row `sbom`).
+# `make licence-inventory` lists every dependency of the released xkey
+# binaries and the frontend, and marks each `allowed`, `off-list` or
+# `unknown` against this list.
+#
+# MPL-2.0 is allowed file by file: a modified MPL-2.0 file stays under
+# MPL-2.0 and its source is offered, but linking it does not put the rest of
+# xKey under the MPL.
+#
+# Exceptions. A dependency whose licence is not on this list ships only
+# under an exception the owner has approved. Each exception is recorded
+# below, under "Exceptions", as a comment that names:
+#   - the dependency (module or package path and version),
+#   - its licence (SPDX identifier),
+#   - where it is linked (which release variants and architectures, or the
+#     frontend bundle),
+#   - the reason it is needed,
+#   - the owner's approval (the ruling or message that granted it).
+# No exception is approved today, so none is recorded.
+
+MIT
+BSD-2-Clause
+BSD-3-Clause
+Apache-2.0
+ISC
+MPL-2.0
+
+# Exceptions: none.
