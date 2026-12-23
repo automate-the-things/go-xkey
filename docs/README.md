@@ -38,6 +38,7 @@ any other path is in this one.
 | password | [password/](password/) | Static passwords, folders, autofill data, session access modes |
 | phone | [phone/](phone/) | The phone FIDO2 key backend and its BLE, USB and TCP transports |
 | phone-hsm | [phone-hsm/](phone-hsm/) | The phone as an HSM and its pairing protocol |
+| phone-hsm | [phone-hsm/live-pairing.md](phone-hsm/live-pairing.md) | Runbook: xkey, xkmsd and the phone app together, through restarts |
 | phone-verify-user | [phone-hsm/engineering.md](phone-hsm/engineering.md) | On-demand user verification on the phone |
 | piv | [piv/](piv/) | `xkey piv` in the CLI and the GUI |
 | pkcs11 | [pkcs11/](pkcs11/) | PKCS#11 modules, slots and tokens, transports, `--backend pkcs11` |
@@ -71,6 +72,7 @@ folder yet; their SPEC rows hold their detail.
 | [testing/](testing/) | Test suites that need a phone or a live xkmsd |
 | [usage/](usage/) | Task guides and the [CLI reference](usage/cli/) |
 | [roadmap/](roadmap/) | Designs for the future SPEC features |
+| [licence-allowlist](licence-allowlist) | The licences the owner allows in shipped dependencies; `make licence-inventory` checks against it |
 
 ## Tools
 

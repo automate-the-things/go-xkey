@@ -180,7 +180,7 @@ func TestP9_AgentService_StartServer_NilEnrollment(t *testing.T) {
 // ===========================================================================
 
 func TestP9_AgentService_StartServer_BadAddress(t *testing.T) {
-	svc := NewAgentService()
+	svc := NewAgentService(withTestAgentTLSFiles(t))
 
 	// Create a real EnrollmentService with AdminApproval only
 	// (no OneTimeCode) to satisfy the nil check.
