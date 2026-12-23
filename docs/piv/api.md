@@ -18,11 +18,11 @@ only maps the two xkey-side façades to each other.
 | Generate with full options (pin/touch policy, CA-signed, CSR-only, public-key-only) | `piv generate <slot> --pin-policy ... --output-format ...` | `GenerateKeyAdvanced(opts)` |
 | Generate a CSR for an existing key | `piv csr <slot>` | `GenerateCSR(slot, subject)` |
 | Export a certificate | `piv export <slot>` | `ExportCertificate(slot)` |
-| Export the public key | (via `piv generate --output-format public-key`) | `ExportPublicKey(slot)` |
+| Export the public key | none: `piv generate --output-format public-key` generates a new key in the slot and prints its public key; it does not export the existing one | `ExportPublicKey(slot)` |
 | Delete a certificate | `piv delete <slot>` | `DeleteCertificate(slot)` |
 | Import an external certificate with verification | `piv import <slot> <cert-file>` | `ImportCertificate(slot, certPEM)` (verification is a CLI-side option, not exposed as a GUI parameter) |
 | Self-sign an existing key without regenerating it | (no direct CLI equivalent) | `SelfSignExistingKey(slot, commonName, validityDays)` |
-| Report whether a CA is available | `piv generate --output-format ca-signed` fails if none is | `GetCAAvailability() map[string]bool`, keyed `local` (local storage enabled and a local CA set by `SetLocalCAAvailable`) and `remote` (a transport client is set) |
+| Report whether a CA is available | none: `piv generate --output-format ca-signed` always fails with `ErrPIVCASignFuncNotSet`, because xkey sets no CA signing function | `GetCAAvailability() map[string]bool`, keyed `local` (local storage enabled and a local CA set by `SetLocalCAAvailable`) and `remote` (a transport client is set) |
 | Choose the backend | `--backend` (persistent flag) | `SetBackend(backend)`, read back with `GetBackend()` |
 | Report whether PIV operations can run | `piv status` | `IsConnected()` (a transport client is set or local storage is enabled) |
 

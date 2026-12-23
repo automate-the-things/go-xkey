@@ -94,9 +94,16 @@ Wails tags `production`, `dev` or `bindings`; `make build` and
 `make build-local` build the frontend and the browser extension first and use
 the production tag set, which `make print-build-tags` prints
 (`make print-cli-tags` prints the CLI set). Build through these targets, not a
-bare `go build ./cmd/xkey`, which leaves out `codec_json`, the tag the go-qrdb
-JSON codec needs. The phone and BLE commands under `xkey device` need the `ble`
-tag; without it they are stubs that report the feature unavailable.
+bare `go build ./cmd/xkey`, which sets no tag and so leaves out the desktop GUI
+(`production`: `cmd/xkey/gui_disabled.go` is built instead of
+`gui_enabled.go`), the phone's BLE transport (`ble`) and USB (AOA) transport
+(`usb`), the PKCS#11 backend (`pkcs11`) and the object-storage backends
+(`awss3`, `gcpstorage`, `azureblob`, `glacier`, `azurearchive`). `codec_json`
+changes no file of that build: go-codec v1.5.1-alpha registers its JSON codec
+without a build tag. The phone and BLE commands under `xkey device` need the `ble`
+tag; without it they are stubs that report the feature unavailable, except
+`xkey device attest-device` and `xkey device enroll-phone`, which have no stub
+and are missing from such a build.
 
 ### Command groups
 

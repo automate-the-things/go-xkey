@@ -36,7 +36,9 @@ Available in personal mode. In enterprise mode the Admin view is hidden.
 
 ## Use the connected token
 
-Once connected, `pkcs11` becomes a usable `--backend` value on:
+Once connected, `pkcs11` becomes a usable `--backend` value on the
+commands below, in a binary built with `-tags pkcs11` (`make build`
+includes it unless you pass `WITH_PKCS11=0`):
 
 ```bash
 # PIV certificates and key generation
@@ -56,12 +58,18 @@ xkey ssh keys generate --name yubikey-ssh --type ecdsa-p256 --backend pkcs11
 xkey barrier init --strategy pkcs11 --pkcs11-library /usr/lib/libykcs11.so \
   --pkcs11-token "YubiKey PIV"
 
-# Virtual CCID smartcard device backed by the token
-xkey usb device start --device-backend pkcs11
+# Virtual CCID smartcard device backed by the token (needs the open,
+# unlocked xKey app and local app access on; root or /dev/uhid access)
+xkey app-access enable
+sudo HOME="$HOME" XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}" \
+  XKEY_IPC_SOCKET="$XKEY_IPC_SOCKET" xkey usb device start --device-backend pkcs11
 ```
 
-None of these needs the GUI running to reach the token, as long as the
-token itself is plugged in and the PIN is correct. `piv` takes the library
+Except for `usb device start`, none of these needs the GUI running to
+reach the token, as long as the token itself is plugged in and the PIN is
+correct. `usb device start` uses the keys of the open, unlocked xKey app
+over its socket, and fails with `xkey/pkcs11: xkms service not
+initialized` while local app access is off. `piv` takes the library
 path and token label as `--pkcs11-library` and `--pkcs11-token` (or the
 config keys `piv.pkcs11_library` and `piv.pkcs11_token`, which `auth login`
 also reads), and the PIN from `--pkcs11-pin-stdin` or the
@@ -91,9 +99,10 @@ scripted or headless PIV/SSH/barrier operations.
   Keys marked non-exportable stay non-exportable over the socket.
 - **The IPC socket is off by default.** Turn on **Settings → Browser → Let
   other apps use my keys while xKey is open** (or `xkey app-access enable`)
-  and unlock xKey before an external application can reach it. With the
-  setting on, `xkey usb device start` uses the open xKey's keys and fails if
-  no unlocked xKey is listening; with it off, it opens the keys itself.
+  and unlock xKey before an external application can reach it. `xkey usb
+  device start` also needs the setting on: it uses the open xKey's keys and
+  fails if no unlocked xKey is listening; with the setting off, it fails
+  with `xkey/pkcs11: xkms service not initialized`.
 - **Token initialization and slot browsing are GUI-only.** There is no
   `xkey pkcs11 init-token` or equivalent CLI verb.
 

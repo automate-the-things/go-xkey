@@ -7,22 +7,32 @@
 
 ```bash
 # Easiest: scan the QR code a service shows on screen
-xkey oath scan
+xkey oath scan --name "GitHub"
 
 # Or paste the secret directly (there is no --secret value flag; it is
 # read from standard input or XKEY_OATH_SECRET)
 echo JBSWY3DPEHPK3PXP | xkey oath add --name "GitHub" --secret-stdin --issuer "GitHub"
 
 # Or paste the otpauth:// URI from the QR code
-xkey oath add --uri "otpauth://totp/GitHub:user@example.com?secret=JBSWY3DPEHPK3PXP&issuer=GitHub"
+xkey oath add --uri "otpauth://totp/GitHub:user@example.com?secret=JBSWY3DPEHPK3PXP&issuer=GitHub" --name "GitHub"
 
 # Keep a credential with a configured backend (e.g. a PKCS#11 token "token1")
 echo JBSWY3DPEHPK3PXP | xkey oath add --name "VPN" --secret-stdin --backend token1
 ```
 
+Without `--name`, a credential from a QR code or URI is named after its
+issuer and account, here `GitHub (user@example.com)`. `generate` and
+`remove` need the credential's full name (any case) or its ID, so run
+`xkey oath list` to see the exact name.
+
 Without `--backend`, a credential goes to `backends.defaults.oath` in the
 config, else `software`. `list`, `generate` and `remove` work across every
 backend.
+
+Once a barrier exists, each command needs the barrier password (see
+[At-rest protection](#at-rest-protection)). The piped examples above cannot
+prompt for it, because standard input carries the secret: also pass
+`--barrier-password-file` or set `XKEY_BARRIER_PASSWORD`.
 
 ## Generate a code
 
@@ -54,10 +64,19 @@ xkey oath remove --force "GitHub" "AWS"
 
 ## At-rest protection
 
-Once you run `xkey barrier init`, every `xkey oath` command at the default
-store location encrypts credentials transparently — nothing else to do. See
-[seal/user.md](../seal/user.md) to set the barrier up (including
-TPM auto-unseal, so an agent never needs a password). Without a barrier,
+After `xkey barrier init`, `xkey oath` at the default store location keeps
+credentials in the barrier, and each command needs the barrier password: a
+terminal prompt, `--barrier-password-file`, `--barrier-password-stdin` or
+`XKEY_BARRIER_PASSWORD`. A TPM-sealed barrier unseals through the TPM and
+does not use the password, but the command still asks for one, so in
+scripts set `XKEY_BARRIER_PASSWORD` to any value. See
+[seal/user.md](../seal/user.md) to set the barrier up.
+
+Credentials already in `oath.json` are not moved into the barrier. Before
+`xkey barrier init`, export them with `xkey oath list --uri`; afterwards add
+each one again with `xkey oath add --uri`, then delete the old file.
+
+Without a barrier,
 credentials are stored as plain JSON at `~/.xkey/data/oath.json` for the
 `software` backend, with one `oath@<backend>.json` beside it for each other
 backend (or wherever `--store` points; an explicit `--store` never uses the

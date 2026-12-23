@@ -27,18 +27,26 @@ There is no `--secret` or `--barrier-password` value flag: a value on the
 command line is visible to every other process on the host via `ps`. The
 secret comes from `--secret-stdin` or `XKEY_OATH_SECRET`; the barrier
 password from `--barrier-password-stdin`, `--barrier-password-file`, or
+`XKEY_BARRIER_PASSWORD`. Once a barrier exists, every `oath` verb asks for
+the barrier password (`resolveSecretStoreBackend`, `barrier_store.go`). A
+piped secret occupies standard input, so with a password-sealed barrier the
+piped examples below also need `--barrier-password-file` or
 `XKEY_BARRIER_PASSWORD`.
 
 ```bash
 echo JBSWY3DPEHPK3PXP | xkey oath add --name "GitHub" --secret-stdin --issuer "GitHub"
 XKEY_OATH_SECRET=JBSWY3DPEHPK3PXP xkey oath add --name "AWS" --algorithm SHA256 --digits 8
 echo JBSWY3DPEHPK3PXP | xkey oath add --name "MyService" --secret-stdin --type hotp
-xkey oath add --uri "otpauth://totp/GitHub:user@example.com?secret=JBSWY3DPEHPK3PXP&issuer=GitHub"
+xkey oath add --uri "otpauth://totp/GitHub:user@example.com?secret=JBSWY3DPEHPK3PXP&issuer=GitHub" --name "GitHub"
 xkey oath add --uri "otpauth://totp/..." --name "My GitHub"
 echo JBSWY3DPEHPK3PXP | xkey oath add --name "VPN" --secret-stdin --backend token1
 ```
 
-A credential name or ID must be unique across every backend.
+A credential name or ID must be unique across every backend. Without
+`--name`, a URI credential is named `<issuer> (<account>)`, e.g.
+`GitHub (user@example.com)`; `generate` and `remove` match the full name
+(case-insensitive) or the ID only. Run `xkey oath list` to see the exact
+name.
 
 ## `xkey oath list` (alias `ls`)
 
@@ -117,6 +125,9 @@ xkey oath scan --yes
 xkey oath scan --list-displays
 xkey oath scan --index 1
 ```
+
+Without `--name`, the credential takes the QR code's `<issuer> (<account>)`
+name; run `xkey oath list` to see it before `generate` or `remove`.
 
 ## `otpauth://` URI format
 

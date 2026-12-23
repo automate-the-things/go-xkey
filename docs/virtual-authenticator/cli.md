@@ -170,6 +170,13 @@ Anything that can reach that debugging port can drive the authenticator.
 xkey fido2 status
 ```
 
+Asks the running daemon over IPC (`--socket`) whether it is up, and prints its
+socket, its credential store (type, path and prefix) and whether the stored
+credentials are encrypted at rest (`fido2_status.go`). It exits non-zero when
+no daemon is listening (`ErrFIDO2StatusDaemonNotRunning`) or the query fails
+(`ErrFIDO2StatusFailed`). The output and its variants are in
+[fido2/cli.md](../fido2/cli.md#xkey-fido2-status).
+
 ## The token lifecycle — `init-token`, `change-so-pin`, and `provision-attestation`
 
 The authenticator has two credentials with different jobs. The **user PIN**

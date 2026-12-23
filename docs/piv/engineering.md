@@ -48,7 +48,8 @@ when `Backend == PIVBackendPKCS11` and xKey's key store through
 `piv_csr.go`: `pivCSRCmd` (`csr <slot>`) — builds a CSR for a slot's
 existing key from `--cn` (required), `--organization`,
 `--organizational-unit`, `--country`, `--province`, `--locality`,
-`--san`/`--san-dns`/`--san-ip`/`--san-uri` (repeatable), `--output`/`-o`;
+`--san`/`--san-dns`/`--san-ip`/`--san-uri` (declared and accepted, but not
+added to the CSR in this release), `--output`/`-o`;
 errors `ErrPIVCSRCommonNameRequired`, `ErrPIVCSROutputFailed`.
 
 `piv_generate.go`: `pivGenerateCmd` (`generate <slot>`) — generates a new
@@ -64,7 +65,9 @@ default `never`), `--force`/`-f`, `--output-format` (`self-signed`,
 `ErrPIVInvalidTouchPolicy`, `ErrPIVPublicKeyEncodeFailed`.
 
 `piv_import.go`: `pivImportCmd` (`import <slot> <cert-file>`) — `--verify`
-(default `true`, checks the certificate's public key matches the slot's),
+(default `true`, compares the public key with that of the certificate
+already in the slot, so an empty slot fails with `ErrPIVSlotKeyNotFound`;
+`--force` or `xkey piv store` does no check),
 `--force`/`-f` (import even if verification fails); errors
 `ErrPIVCertImportFailed`, `ErrPIVCertReadFailed`, `ErrPIVCertParseFailed`,
 `ErrPIVCertKeyMismatch`, `ErrPIVNoCertificateInFile`,
@@ -133,8 +136,9 @@ error)`.
   store already registered under the same backend name rather than
   returning an error.
 - `piv import --verify` (default on) compares the imported certificate's
-  public key against the slot's existing key before accepting it;
-  `--force` is required to import a mismatched certificate anyway.
+  public key with that of the certificate already in the slot
+  (`verifyCertMatchesSlotKey`), not with the slot's key. An empty slot
+  fails; use `--force` or `xkey piv store`, which do no check.
 
 ## Configuration
 
@@ -172,7 +176,10 @@ flags as persistent flags; `cert request`/`show`/`export`, `device listen`,
 `provision` and `auth login --piv` are sibling command trees that call
 `buildPIVConfig`/`buildAuthPIVConfig` too but declare none of `piv`'s flags,
 so on those commands every setting resolves from the config/environment only,
-and the PKCS#11 PIN resolves from its environment variable only.
+and the PKCS#11 PIN resolves from its environment variable only. The one
+exception is the backend of `auth login --piv`: that command declares its
+own `--backend` flag (default `software`), which `buildAuthPIVConfig`
+always uses, so `XKEY_PIV_BACKEND` has no effect there.
 
 ## Tests
 

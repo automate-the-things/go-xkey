@@ -15,6 +15,11 @@ secret store alongside xkey.
 - A barrier already initialized: `xkey barrier init` (see
   [`../seal/user.md`](../seal/user.md)).
 - A D-Bus session bus — present on any normal desktop login session.
+- For git: git's libsecret credential helper, the program
+  `git-credential-libsecret`, on your `PATH`. Some distributions package it;
+  otherwise build it from git's `contrib/credential/libsecret`.
+- For the command-line examples: `secret-tool` (package `libsecret-tools` on
+  Debian and Ubuntu).
 
 ## Running the daemon
 
@@ -38,17 +43,23 @@ Enter barrier password to unlock the secret service:
 Without a terminal it reads the first line of its piped standard input
 instead.
 
-To avoid that prompt, supply the password up front:
+To avoid that prompt, supply the password up front. Nothing creates the
+password file for you: create it empty with restrictive permissions, then
+put the barrier password on its first line with an editor:
 
 ```
+install -m 600 /dev/null ~/.xkey/barrier-password
 xkey secret-service --barrier-password-file ~/.xkey/barrier-password
 ```
 
-The first line of the file is used. `--barrier-password-stdin` and the
-`XKEY_BARRIER_PASSWORD` environment variable work too (see [cli.md](cli.md)).
+The first line of the file is used. Keep the file at mode `0600` — anyone
+who can read it can unlock your secret store.
 
-Keep that file's permissions restrictive (`chmod 600`) — anyone who can read
-it can unlock your secret store.
+The `XKEY_BARRIER_PASSWORD` environment variable works the same way.
+`--barrier-password-stdin` works too (see [cli.md](cli.md)), but standard
+input is read once, at startup: after a client locks the store, it cannot
+be unlocked again without restarting the daemon. Use the file or the
+environment variable if clients may lock it.
 
 ## Locking and unlocking
 
@@ -87,14 +98,15 @@ secret-tool clear service myservice username me
 Every folder in xkey's password manager (see
 [`../password/user.md`](../password/user.md)) is a Secret Service
 "collection". The default collection (what most tools use when they do not
-ask for one by name) is the root folder. Passwords you already stored
-through the `xkey` password-manager CLI or GUI are visible to Secret
-Service clients too — this is the same store, viewed through a different
-protocol, not a separate copy.
+ask for one by name) is the root folder. Passwords the app saved in the barrier are
+visible to Secret Service clients: this is the same store, viewed through a
+different protocol, not a separate copy. Passwords added with
+`xkey password add`, or saved in the app before `xkey barrier init`, are in
+a separate store and are not visible here.
 
 ## FIPS mode
 
-Under `GODEBUG=fips140=only` (or a FIPS build), the daemon refuses the
+Under `GODEBUG=fips140=only` or `GODEBUG=fips140=on` (or a FIPS build), the daemon refuses the
 encrypted D-Bus session transport (`dh-ietf1024-sha256-aes128-cbc-pkcs7`)
 and accepts only the unencrypted `plain` transport; a client must open its
 session with `plain`. This is safe: that transport only ever crosses the local
