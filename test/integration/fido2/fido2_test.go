@@ -21,6 +21,8 @@ package fido2
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/hex"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -747,6 +749,56 @@ func TestCTAPHIDClient_Touch(t *testing.T) {
 	}}
 	_, err = client.readMessage(ctapHIDCBOR)
 	require.ErrorIs(t, err, os.ErrPermission)
+}
+
+// captureSender records the request it is given and answers none.
+type captureSender struct {
+	cmd  byte
+	data []byte
+}
+
+func (c *captureSender) SendCBOR(cmd byte, data []byte) ([]byte, error) {
+	c.cmd, c.data = cmd, data
+	return nil, io.EOF
+}
+
+// TestCeremonyRequests_CanonicalCBOR compares the requests of both ceremony
+// helpers with fixed CTAP2 canonical encodings.
+func TestCeremonyRequests_CanonicalCBOR(t *testing.T) {
+	fromHex := func(parts ...string) []byte {
+		b, err := hex.DecodeString(strings.Join(parts, ""))
+		require.NoError(t, err)
+		return b
+	}
+	credID := []byte{1, 2}
+
+	var sender captureSender
+	_, err := makeCredential(&sender, "a.example", "A", "u", "U", []byte{3, 4}, true)
+	require.ErrorIs(t, err, io.EOF)
+	require.Equal(t, byte(cmdMakeCredential), sender.cmd)
+	require.Greater(t, len(sender.data), 36)
+	// The helper picks a random client data hash, which is copied from the
+	// request; every other byte is fixed.
+	hash := hex.EncodeToString(sender.data[4:36])
+	require.Equal(t, fromHex(
+		"a5",
+		"015820", hash,
+		"02a2", "626964", "69612e6578616d706c65", "646e616d65", "6141",
+		"03a3", "626964", "420304", "646e616d65", "6175", "6b646973706c61794e616d65", "6155",
+		"0481a2", "63616c67", "26", "6474797065", "6a7075626c69632d6b6579",
+		"07a1", "62726b", "f5",
+	), sender.data)
+
+	clientDataHash := bytes.Repeat([]byte{0x5A}, 32)
+	_, err = getAssertion(&sender, "a.example", credID, clientDataHash)
+	require.ErrorIs(t, err, io.EOF)
+	require.Equal(t, byte(cmdGetAssertion), sender.cmd)
+	require.Equal(t, fromHex(
+		"a3",
+		"01", "69612e6578616d706c65",
+		"025820", strings.Repeat("5a", 32),
+		"0381a2", "626964", "420102", "6474797065", "6a7075626c69632d6b6579",
+	), sender.data)
 }
 
 // TestOpenHIDRaw_RefusesOtherNodes verifies that a node the kernel does not

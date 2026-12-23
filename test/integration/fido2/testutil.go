@@ -567,6 +567,16 @@ type cborSender interface {
 	SendCBOR(cmd byte, data []byte) ([]byte, error)
 }
 
+// marshalCTAP2 encodes a request as the CTAP2 canonical CBOR that the
+// specification requires of a client.
+func marshalCTAP2(v any) ([]byte, error) {
+	mode, err := cbor.CTAP2EncOptions().EncMode()
+	if err != nil {
+		return nil, err
+	}
+	return mode.Marshal(v)
+}
+
 // MakeCredential performs a CTAP2 MakeCredential operation.
 func (td *TestDevice) MakeCredential(rpID, rpName, userName, userDisplayName string, userID []byte, resident bool) (*MakeCredentialResult, error) {
 	return makeCredential(td, rpID, rpName, userName, userDisplayName, userID, resident)
@@ -598,7 +608,7 @@ func makeCredential(sender cborSender, rpID, rpName, userName, userDisplayName s
 		req[7] = map[string]interface{}{"rk": true}
 	}
 
-	data, err := cbor.Marshal(req)
+	data, err := marshalCTAP2(req)
 	if err != nil {
 		return nil, err
 	}
@@ -685,7 +695,7 @@ func getAssertion(sender cborSender, rpID string, credentialID []byte, clientDat
 		}
 	}
 
-	data, err := cbor.Marshal(req)
+	data, err := marshalCTAP2(req)
 	if err != nil {
 		return nil, err
 	}
