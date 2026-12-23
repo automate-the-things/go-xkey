@@ -22,13 +22,21 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/bin" "$WORK/modcache"
 
-# The stand-in go: `go env GOMODCACHE|GOPATH` and `go list`. go list prints
+# The stand-in go: `go env GOMODCACHE|GOPATH`, `go mod download` (which
+# writes its arguments to FAKE_GO_DOWNLOADS and exits FAKE_GO_DOWNLOAD_RC)
+# and `go list`. go list prints
 # FAKE_GO_LIST, plus FAKE_GO_LIST_AMD64 for GOARCH=amd64 and
 # FAKE_GO_LIST_GUI when the tags leave out nogui, and exits FAKE_GO_RC.
 cat >"$WORK/bin/go" <<'EOF'
 #!/usr/bin/env bash
 case "$1" in
 env) if [ "${2:-}" = GOPATH ]; then echo "$FAKE_GOPATH"; else echo "$FAKE_MODCACHE"; fi ;;
+mod)
+	[ "${2:-}" = download ] || exit 2
+	shift 2
+	[ -z "${FAKE_GO_DOWNLOADS:-}" ] || printf '%s\n' "$@" >"$FAKE_GO_DOWNLOADS"
+	exit "${FAKE_GO_DOWNLOAD_RC:-0}"
+	;;
 list)
 	tags=
 	for i in $(seq 1 $#); do
@@ -237,6 +245,12 @@ eq "without VENDORED_SDK, the directory of the Vite alias is read" 0 "$RC"
 eq "the SDK row comes from the aliased directory" \
 	"v1.2.3-alpha${T}AGPL-3.0-only OR LicenseRef-go-xkms-Commercial${T}standard,fips${T}-${T}off-list" "$(line vendored @go-xkms/sdk)"
 
+section "module sources"
+run FAKE_GO_DOWNLOADS="$WORK/downloads"
+eq "every module of the graph is fetched, a replaced one as its replacement" \
+	"example.com/allowed@v1.0.0 example.com/amd64only@v5.0.0 example.com/fork@v1.0.1 example.com/guionly@v3.0.0 example.com/nolicence@v0.1.0 example.com/notscanned@v0.2.0 example.com/offlist@v2.0.0 example.com/testonly@v0.3.0 example.com/two-allowed@v1.1.0 example.com/two-mixed@v1.2.0" \
+	"$(LC_ALL=C sort "$WORK/downloads" | paste -sd' ' -)"
+
 section "variants per architecture"
 run LICENCE_ARCHES="amd64 arm64" FAKE_GO_LIST_AMD64="$WORK/golist-amd64"
 eq "every architecture collapses to the variant" "v1.0.0${T}MIT${T}$ALL${T}-${T}allowed" "$(line go example.com/allowed)"
@@ -245,6 +259,8 @@ eq "a module one architecture links names it" "v5.0.0${T}MIT${T}standard/amd64,f
 section "failures exit non-zero"
 run FAKE_GO_RC=1
 fails "a failing go list fails"
+run FAKE_GO_DOWNLOAD_RC=1
+fails "a failing module download fails"
 run FAKE_TRIVY_RC=1
 fails "a failing trivy fails"
 run FAKE_TRIVY_JSON="$WORK/trivy-none.json"

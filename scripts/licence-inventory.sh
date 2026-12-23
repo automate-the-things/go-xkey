@@ -21,7 +21,8 @@
 #   only some architectures do; `not-shipped` when no variant links it. A replaced module is shown `path => new`,
 #   with the replacement's version and licence.
 # - Their licences come from Trivy's license scanner over go.mod, which reads
-#   each module's licence file in the module cache.
+#   each module's licence file in the module cache; `go mod download` fetches
+#   every listed module's source first, and a failed download fails.
 # - The go-xkms SDK source the GUI vendors (VENDORED_SDK) has a `vendored`
 #   row: the release its README names, the licence its file headers state,
 #   and the GUI variants. No lockfile names it.
@@ -136,6 +137,23 @@ while IFS=$'\t' read -r path ver rpath rver; do
 	printf '%s\x1f%s\x1f%s\x1f%s\n' "$path" "$ver" "${rpath:-}" "${rver:-}"
 done <"$WORK/list" >"$WORK/graph"
 [ "$n" -gt 0 ] || die "go list -m all named no module"
+
+# go list -m all resolves versions from go.mod files alone, and Trivy reads
+# each licence from the module's source in the cache, so fetch the source of
+# every listed module (a replaced one as its replacement; a local
+# replacement is already on disk) and fail when a download does: otherwise a
+# test-only module's licence would depend on what this machine's cache holds.
+fetch=()
+while IFS=$US read -r path ver rpath rver; do
+	if [ -n "$rpath" ]; then
+		[ -z "$rver" ] || fetch+=("$rpath@$rver")
+	else
+		fetch+=("$path@$ver")
+	fi
+done <"$WORK/graph"
+if [ "${#fetch[@]}" -gt 0 ]; then
+	(cd "$ROOT" && "$GO" mod download "${fetch[@]}") >&2 || die "go mod download failed"
+fi
 
 tags=${XKEY_RELEASE_TAGS//[[:space:]]/,}
 fmt='{{with .Module}}{{if not .Main}}{{.Path}}{{"\t"}}{{.Version}}{{with .Replace}}{{"\t"}}{{.Path}}{{"\t"}}{{.Version}}{{end}}{{end}}{{end}}'
