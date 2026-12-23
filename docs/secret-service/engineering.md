@@ -38,7 +38,7 @@ dismissed — the daemon still runs and still reports every collection
 | Interface | Object path shape | Backed by |
 |---|---|---|
 | `org.freedesktop.Secret.Service` | `/org/freedesktop/secrets` | `Daemon` itself |
-| `org.freedesktop.Secret.Collection` | `/org/freedesktop/secrets/collection/<folder>` | one per `pkg/staticpw` folder (`default` for `""`); `<folder>` is the URL-escaped name, which is not a valid D-Bus path when the escape leaves `%`, `-`, `.` or `~`, and the export then fails |
+| `org.freedesktop.Secret.Collection` | `/org/freedesktop/secrets/collection/<folder>` | one per `pkg/staticpw` folder (`default` for `""`); `<folder>` is the URL-escaped name, which is a valid D-Bus path only when the folder name consists of ASCII letters, digits and `_`; with any other character, `/` included, the export fails |
 | `org.freedesktop.Secret.Item` | `<collection path>/<hex password ID>` | one `StaticPassword` |
 | `org.freedesktop.Secret.Session` | `/org/freedesktop/secrets/session/<n>` | `SessionInfo` |
 | `org.freedesktop.Secret.Prompt` | `/org/freedesktop/secrets/prompt/<n>` | `PromptInfo` |

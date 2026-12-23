@@ -95,12 +95,14 @@ Once the budget reaches zero, `unlock` refuses outright — the PIN is not
 evaluated at all — until a Security Officer resets it:
 
 ```
-xkey pin reset-lockout          # or
-xkey pin set-user               # setting the user PIN also proves the SO PIN
+xkey pin reset-lockout
 ```
 
-Both run against the daemon's own data directory, not through the socket:
-the daemon and the CLI invocation are different processes, and the budget is
+`xkey pin set-user` does not clear it on a software PIN store: it refuses when a
+user PIN already exists.
+
+`reset-lockout` runs against the daemon's own data directory, not through the
+socket: the daemon and the CLI invocation are different processes, and the budget is
 a file both reach independently, not daemon state the CLI can only poke over
 IPC.
 

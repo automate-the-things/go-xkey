@@ -8,10 +8,10 @@
 The xKey network agent is the trust layer for letting a remote machine use a
 master machine's keys without ever holding key material itself. Only that layer
 exists: the gRPC server registers no services, so no PKCS#11, FIDO2, PIV, CCID,
-crypto or SSH operation is proxied. That guarantee only holds if the master's
-agent server can tell, on every connection, exactly which remote machines it
-has agreed to trust, and can stop trusting one the moment an administrator says
-so. Two properties have to hold together for that to be true:
+crypto or SSH operation is proxied. For that guarantee to hold, the master's
+agent server must be able to tell, on every connection, exactly which remote
+machines it has agreed to trust, and to stop trusting one the moment an
+administrator says so. Two properties have to hold together for that to be true:
 
 - a certificate that chains to the trusted CA is **necessary** to connect,
   but is not **sufficient** — it must also belong to an agent this master
