@@ -109,7 +109,8 @@ type pairingTransport interface {
 // abortPairing disconnects transport and returns baseErr joined with any
 // disconnect failure. Used on runDevicePair's many early-return failure
 // paths so a failed disconnect from an already-failed pairing attempt is
-// never silently dropped.
+// never silently dropped. The BlueZ trust the transport granted to connect
+// is not kept on these paths: the deferred transport.Close revokes it.
 func abortPairing(transport pairingTransport, baseErr error) error {
 	if cerr := transport.Disconnect(); cerr != nil {
 		return errors.Join(baseErr, cerr)
@@ -497,6 +498,11 @@ func runDevicePair(cmd *cobra.Command, args []string) (err error) {
 	// Save configuration
 	if err := pairSeams.saveDevices(cfg); err != nil {
 		return &SentinelCauseError{Sentinel: ErrDeviceConfigSaveFailed, Cause: err}
+	}
+	// The pairing is on record, so the BlueZ trust the transport granted to
+	// connect stays. On every earlier return the deferred Close revokes it.
+	if keeper, ok := transport.(interface{ KeepTrust() }); ok {
+		keeper.KeepTrust()
 	}
 
 	fmt.Println()

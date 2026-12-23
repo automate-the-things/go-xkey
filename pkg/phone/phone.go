@@ -630,7 +630,15 @@ func (b *PhoneKeyBackend) connectBLE(ctx context.Context, bleTransport BLECapabl
 			return err
 		}
 
-		// Success!
+		// Success! A phone that proved the paired static key keeps the
+		// BlueZ trust the transport granted to connect; without an
+		// expected key nothing was proved and the transport's Close
+		// revokes the grant.
+		if len(b.cfg.ExpectedRemoteStatic) > 0 {
+			if keeper, ok := bleTransport.(interface{ KeepTrust() }); ok {
+				keeper.KeepTrust()
+			}
+		}
 		b.connected.Store(true)
 		b.log.Info("connected to phone", "address", address)
 

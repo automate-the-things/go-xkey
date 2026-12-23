@@ -17,6 +17,7 @@ package phone
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os/exec"
@@ -246,6 +247,13 @@ type BLETransport struct {
 	connected        atomic.Bool
 	closed           atomic.Bool
 	connectedAddress atomic.Value // stores the actual connected address (string)
+
+	// grantedTrust holds the addresses this transport marked trusted in
+	// BlueZ that were not trusted before. Close restores them to untrusted
+	// unless KeepTrust was called: a connection is trusted before the app's
+	// identity is checked, and a device that then fails that check (or a
+	// pairing that is refused) must not stay trusted. Guarded by mu.
+	grantedTrust map[string]struct{}
 
 	// connEpoch is incremented on each new connection. Notification callbacks
 	// capture the epoch at registration time and discard notifications when the
@@ -506,7 +514,9 @@ func (t *BLETransport) ConnectWithBondedAddress(ctx context.Context, address, bo
 
 	// Trust the device BEFORE connecting to avoid pairing prompts.
 	// For BLE, the pairing happens at the application level (Noise handshake).
-	if err := t.trustBlueZDevice(address); err != nil {
+	// The grant is provisional: Close takes it back unless the caller keeps
+	// it with KeepTrust once the device proved who it is.
+	if err := t.grantTrustLocked(address); err != nil {
 		t.log.Warn("failed to trust BlueZ device", "address", address, "error", err)
 	}
 	t.sleep(100 * time.Millisecond)
@@ -566,7 +576,7 @@ func (t *BLETransport) ConnectWithBondedAddress(ctx context.Context, address, bo
 				t.log.Warn("failed to stop scan", "error", stopErr)
 			}
 			t.refreshBlueZDevice(address)
-			if err := t.trustBlueZDevice(address); err != nil {
+			if err := t.grantTrustLocked(address); err != nil {
 				t.log.Warn("failed to trust BlueZ device", "address", address, "error", err)
 			}
 			t.sleep(300 * time.Millisecond)
@@ -1096,12 +1106,30 @@ func (t *BLETransport) CleanStaleBlueZEntry(address string) {
 		return
 	}
 
+	// Removing an entry deletes its bond keys. Keep any entry BlueZ reports
+	// as paired or bonded, and any entry whose pairing state the output does
+	// not state: only an entry reported as neither paired nor bonded is stale.
+	if !blueZEntryUnpaired(outputStr) {
+		return
+	}
+
 	t.log.Info("removing stale classic Bluetooth cache entry before scan",
 		"address", address)
 	if err := t.removeBlueZDevice(address); err != nil {
 		t.log.Warn("failed to remove stale BlueZ device", "address", address, "error", err)
 	}
 	t.sleep(500 * time.Millisecond)
+}
+
+
+// blueZEntryUnpaired reports whether bluetoothctl info output states the
+// device is neither paired nor bonded. Output that lacks the Paired line,
+// or says yes to Paired or Bonded, is not unpaired.
+func blueZEntryUnpaired(info string) bool {
+	if contains(info, "Paired: yes") || contains(info, "Bonded: yes") {
+		return false
+	}
+	return contains(info, "Paired: no")
 }
 
 // Close closes the transport and releases resources.
@@ -1120,6 +1148,9 @@ func (t *BLETransport) Close() (err error) {
 
 	if disconnectErr := t.Disconnect(); disconnectErr != nil {
 		err = disconnectErr
+	}
+	if revokeErr := t.revokeGrantedTrust(); revokeErr != nil {
+		err = errors.Join(err, revokeErr)
 	}
 
 	return err
@@ -1218,6 +1249,59 @@ func (t *BLETransport) trustBlueZDevice(address string) error {
 		return &MessageError{Msg: fmt.Sprintf("bluetoothctl trust failed: %v, output: %s", err, output)}
 	}
 	return nil
+}
+
+
+// grantTrustLocked marks address trusted in BlueZ so the bond survives
+// reconnects. A device that was not trusted before is recorded in
+// grantedTrust: the grant stays provisional until KeepTrust, and Close
+// restores the device to untrusted otherwise. A device BlueZ already
+// reports as trusted is left alone and never untrusted by Close. Caller
+// holds t.mu.
+func (t *BLETransport) grantTrustLocked(address string) error {
+	if _, granted := t.grantedTrust[address]; !granted {
+		info, err := t.bluetoothctl("info", address)
+		if err == nil && contains(string(info), "Trusted: yes") {
+			return nil
+		}
+	}
+	if err := t.trustBlueZDevice(address); err != nil {
+		return err
+	}
+	if t.grantedTrust == nil {
+		t.grantedTrust = make(map[string]struct{})
+	}
+	t.grantedTrust[address] = struct{}{}
+	return nil
+}
+
+// KeepTrust makes the trust this transport granted permanent. Call it once
+// the device proved who it is (pairing saved, or a session handshake with
+// a paired device succeeded); without it Close untrusts every device this
+// transport trusted.
+func (t *BLETransport) KeepTrust() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.grantedTrust = nil
+}
+
+// revokeGrantedTrust untrusts every device whose trust this transport
+// granted and nobody kept. A device BlueZ no longer knows has no trust
+// flag left to clear.
+func (t *BLETransport) revokeGrantedTrust() error {
+	t.mu.Lock()
+	granted := t.grantedTrust
+	t.grantedTrust = nil
+	t.mu.Unlock()
+
+	var errs []error
+	for address := range granted {
+		output, err := t.bluetoothctl("untrust", address)
+		if err != nil && !contains(string(output), "not available") {
+			errs = append(errs, &MessageError{Msg: fmt.Sprintf("bluetoothctl untrust failed: %v, output: %s", err, output)})
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // contains checks if s contains substr (simple helper to avoid strings import).
