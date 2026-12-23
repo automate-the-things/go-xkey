@@ -19,7 +19,7 @@ build/bin/xkey --gui
 | PIN | You use it for | Where it lives |
 |---|---|---|
 | **User PIN** | unlocking the app, FIDO2, PKCS#11, the password store | in your head, and (quick setup) a copy in the `xKey` folder of your password store |
-| **SO PIN** | resetting a forgotten User PIN, unlocking after too many wrong attempts, factory reset | **only where you put it** |
+| **SO PIN** | unlocking after too many wrong attempts, factory reset | **only where you put it** |
 
 The SO PIN is your recovery credential. xKey shows it to you **once** and
 keeps no copy, because the password store is unlocked by the User PIN, and
@@ -89,6 +89,8 @@ The command line cannot show you the SO PIN either: `xkey password list` and
 `xkey password get` read the password store, and the wizard never puts the
 SO PIN there.
 
+Verbs, flags and input: [cli.md](cli.md).
+
 ## Too many wrong User PINs
 
 Unlocking xKey, in its window or with `xkey unlock` against a running
@@ -106,17 +108,18 @@ If you hit the limit, the SO PIN clears it:
 xkey pin reset-lockout
 ```
 
-Setting the User PIN again (`xkey pin set-user`) clears it too, since that
-already requires the SO PIN. Either way the count goes back to 8. There is
-no way to clear it without the SO PIN — which is the point: see "If you lose
-the SO PIN" below for what that means if you no longer have it.
+That puts the count back to 8. `xkey pin set-user` does not help here: on a
+software PIN store it refuses when a User PIN already exists. No `xkey pin`
+verb resets a forgotten User PIN with the SO PIN. There is no way to clear the
+limit without the SO PIN — which is the point: see "If you lose the SO PIN"
+below for what that means if you no longer have it.
 
 ## If you lose the SO PIN
 
 xKey cannot recover it, and nothing in the app will show it. As long as you
-still know the User PIN the device keeps working, but you cannot reset a
-forgotten User PIN, clear a lockout, or factory reset from the app. Treat
-that as the moment to move your credentials off the device while you still
+still know the User PIN the device keeps working, but you cannot clear a
+lockout or factory reset from the app. Treat that
+as the moment to move your credentials off the device while you still
 can. If both PINs are lost, the device has to be re-initialised by removing
 its data directory (`~/.xkey/data/`, or `data/` under `$XKEY_HOME` when that
 is set) and re-running the wizard (below), and everything stored on it is

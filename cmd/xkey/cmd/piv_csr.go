@@ -14,9 +14,14 @@
 package cmd
 
 import (
+	"context"
+	"crypto"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/mail"
+	"net/url"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
@@ -31,6 +36,10 @@ var (
 
 	// ErrPIVCSROutputFailed indicates the CSR could not be written to output.
 	ErrPIVCSROutputFailed = errors.New("piv: failed to write CSR to output")
+
+	// ErrPIVCSRInvalidSAN indicates a Subject Alternative Name flag holds a
+	// value that cannot be put in the CSR.
+	ErrPIVCSRInvalidSAN = errors.New("piv: invalid subject alternative name")
 )
 
 // pivCSRCmd generates a CSR for a PIV slot's key.
@@ -119,6 +128,12 @@ func runPivCSR(cmd *cobra.Command, args []string) error {
 	province, _ := cmd.Flags().GetString("province")
 	locality, _ := cmd.Flags().GetString("locality")
 
+	// Check the Subject Alternative Names before any key is reached.
+	sans, err := pivCSRSANs(cmd)
+	if err != nil {
+		return err
+	}
+
 	// Get configuration
 	cfg, err := buildPIVConfig(cmd)
 	if err != nil {
@@ -130,18 +145,14 @@ func runPivCSR(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	// Generate CSR via xkms package-level function.
-	ctx := cmd.Context()
-	resp, err := xkms.GeneratePIVCSR(ctx, &transport.GeneratePIVCSRRequest{
-		Backend:            string(cfg.Backend),
-		Slot:               string(slot),
-		Subject:            cn,
+	csrPEM, err := generatePIVSlotCSR(cmd.Context(), cfg.Backend, slot, xkms.TrustedCASubject{
+		CommonName:         cn,
 		Organization:       org,
 		OrganizationalUnit: ou,
 		Country:            country,
-		State:              province,
+		Province:           province,
 		Locality:           locality,
-	})
+	}, sans)
 	if err != nil {
 		return err
 	}
@@ -149,17 +160,151 @@ func runPivCSR(cmd *cobra.Command, args []string) error {
 	// Output CSR
 	outputPath, _ := cmd.Flags().GetString("output")
 	if outputPath != "" {
-		if err := fsutil.WriteFileAtomic(outputPath, resp.CSR, 0600); err != nil {
+		if err := fsutil.WriteFileAtomic(outputPath, csrPEM, 0600); err != nil {
 			return errors.Join(ErrPIVCSROutputFailed, err)
 		}
 		slotName := xkms.PIVSlotName(slot)
 		_, _ = fmt.Fprintf(out, "CSR generated for slot %s (%s) and written to %s\n", slot, slotName, outputPath)
 	} else {
 		// Write to the command's output (stdout unless redirected).
-		if _, err := out.Write(resp.CSR); err != nil {
+		if _, err := out.Write(csrPEM); err != nil {
 			return errors.Join(ErrPIVCSROutputFailed, err)
 		}
 	}
 
 	return nil
+}
+
+// generatePIVSlotCSR returns a PEM CSR signed by the slot's key. The SDK's
+// slot request (GeneratePIVCSR) has no field for Subject Alternative Names,
+// so a CSR with SANs goes through the SDK's CreateCSRWithKey, which takes
+// them together with the slot key's signer.
+func generatePIVSlotCSR(ctx context.Context, backend PIVBackendType, slot xkms.PIVSlot, subject xkms.TrustedCASubject, sans *xkms.TrustedCASubjectAlternativeNames) ([]byte, error) {
+	if sans != nil {
+		signer, err := pivSlotSigner(ctx, backend, slot)
+		if err != nil {
+			return nil, err
+		}
+		return xkms.CreateCSRWithKey(&xkms.TrustedCACertificateRequest{Subject: subject, SANS: sans}, signer)
+	}
+
+	resp, err := xkms.GeneratePIVCSR(ctx, &transport.GeneratePIVCSRRequest{
+		Backend:            string(backend),
+		Slot:               string(slot),
+		Subject:            subject.CommonName,
+		Organization:       subject.Organization,
+		OrganizationalUnit: subject.OrganizationalUnit,
+		Country:            subject.Country,
+		State:              subject.Province,
+		Locality:           subject.Locality,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return resp.CSR, nil
+}
+
+// pivCSRSANs reads the Subject Alternative Name flags. It returns nil when
+// none is given. A value the SDK would leave out of the CSR or fail to encode
+// is refused with an error that names its flag.
+func pivCSRSANs(cmd *cobra.Command) (*xkms.TrustedCASubjectAlternativeNames, error) {
+	sans := &xkms.TrustedCASubjectAlternativeNames{}
+	given := false
+	for _, f := range []struct {
+		name  string
+		kind  string
+		valid func(string) bool
+		dst   *[]string
+	}{
+		{"san", "an email address", isEmailSAN, &sans.Email},
+		{"san-dns", "a DNS name", isSANText, &sans.DNS},
+		{"san-ip", "an IP address", func(v string) bool { return net.ParseIP(v) != nil }, &sans.IPs},
+		{"san-uri", "an absolute URI", isURISAN, &sans.URIs},
+	} {
+		if !cmd.Flags().Changed(f.name) {
+			continue
+		}
+		values, err := cmd.Flags().GetStringSlice(f.name)
+		if err != nil {
+			return nil, err
+		}
+		if len(values) == 0 {
+			return nil, &DetailError{Err: ErrPIVCSRInvalidSAN, Detail: fmt.Sprintf(": --%s has no value", f.name)}
+		}
+		for _, v := range values {
+			if !f.valid(v) {
+				return nil, &DetailError{Err: ErrPIVCSRInvalidSAN, Detail: fmt.Sprintf(": --%s %q is not %s", f.name, v, f.kind)}
+			}
+		}
+		*f.dst = values
+		given = true
+	}
+	if !given {
+		return nil, nil
+	}
+	return sans, nil
+}
+
+// isSANText reports whether v is non-empty printable ASCII without spaces:
+// X.509 encodes email, DNS and URI names as IA5String.
+func isSANText(v string) bool {
+	for _, r := range v {
+		if r <= ' ' || r > '~' {
+			return false
+		}
+	}
+	return v != ""
+}
+
+// isEmailSAN reports whether v is a bare email address.
+func isEmailSAN(v string) bool {
+	addr, err := mail.ParseAddress(v)
+	return err == nil && addr.Address == v && isSANText(v)
+}
+
+// isURISAN reports whether v is a URI with a scheme.
+func isURISAN(v string) bool {
+	u, err := url.Parse(v)
+	return err == nil && u.Scheme != "" && isSANText(v)
+}
+
+// pivSlotSigner returns the signer of the key in a PIV slot, found as the
+// SDK's PIV manager finds it: by the slot's key name among the platform's own
+// keys and, on a PKCS#11 token, by the slot itself. The backend must be open
+// (ensurePIVInitialized or openPIVSlotSigner). ErrPIVSlotKeyNotFound means the
+// slot has no key this process can reach.
+func pivSlotSigner(ctx context.Context, backendType PIVBackendType, slot xkms.PIVSlot) (crypto.Signer, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// The TPM backend stores certificates only: no key backend is opened for it.
+	if backendType != PIVBackendSoftware && backendType != PIVBackendPKCS11 {
+		return nil, ErrPIVSlotKeyNotFound
+	}
+	backend, err := xkms.GetBackend(string(backendType))
+	if err != nil {
+		return nil, err
+	}
+
+	name := "piv-" + string(slot)
+	keys, err := backend.ListKeys(ctx)
+	if err != nil && backendType != PIVBackendPKCS11 {
+		return nil, err
+	}
+	for _, attrs := range keys {
+		if attrs != nil && attrs.CN == name && xkms.ScopeIsSystem(attrs.TenantID) {
+			return backend.Signer(ctx, attrs)
+		}
+	}
+	if backendType != PIVBackendPKCS11 {
+		return nil, ErrPIVSlotKeyNotFound
+	}
+
+	// A hardware token may not list a slot's key under the slot's key name.
+	return backend.Signer(ctx, &xkms.KeyAttributes{
+		CN:        name,
+		PIVSlot:   string(slot),
+		StoreType: backend.Type(),
+		KeyType:   xkms.KeyTypeSigning,
+	})
 }

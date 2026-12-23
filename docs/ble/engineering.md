@@ -18,7 +18,7 @@
 | `(*BLETransport).Connect(ctx, address)` / `ConnectWithBondedAddress(ctx, address, bondedAddress)` | methods | see architecture.md "BlueZ integration quirks" |
 | `(*BLETransport).Send/Receive/SendAndReceive(ctx, ...)` | methods | fragment, write with a 10s per-fragment timeout, reassemble |
 | `(*BLETransport).Disconnect()` / `DisconnectAndRemove()` | methods | the latter also removes the BlueZ device object to clear stale GATT handles |
-| `(*BLETransport).IsConnected/ConnectedAddress/StatusChannel/SetMTU/MTU/Close` | methods | — |
+| `(*BLETransport).IsConnected/ConnectedAddress/StatusChannel/SetMTU/MTU/Close` | methods | nothing outside the tests calls `StatusChannel` or `SetMTU` |
 | `(*BLETransport).CleanStaleBlueZEntry(address)` | method | removes a stale classic-BT cache entry before a scan |
 
 ### `pkg/phone` — peripheral (`ble_peripheral.go`, build tag `ble`)
@@ -180,6 +180,8 @@ A pairing key sealed under a barrier is unsealed only from
 `XKEY_BARRIER_PASSWORD` (`unsealDeviceLocalKey`,
 `cmd/xkey/cmd/device_session_shared.go`); `--preserve-env` keeps it through
 `sudo`. With no barrier initialized at pairing time, plain `sudo` is enough.
+
+The full procedure, with expected results and refusals, is [../testing/phone-handset.md](../testing/phone-handset.md).
 
 Debugging on Linux:
 

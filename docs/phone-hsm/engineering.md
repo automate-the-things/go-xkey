@@ -1285,8 +1285,7 @@ at pairing time, via `sealOrWarnLocalNoiseKey`.
   devices file is written; with the user plane opted in, the record is saved
   with the Noise identity and no attestation claim; a verified attestation
   is recorded with the phone's own fingerprint.
-- **End to end** — `docs/testing/phone-e2e.md` describes
-  the manual procedure, which needs real hardware.
+- **End to end** — [docs/testing/phone-handset.md](../testing/phone-handset.md) is the manual procedure on a real phone. [docs/testing/phone-e2e.md](../testing/phone-e2e.md) covers the TCP and emulator tests.
 
 ## Observability
 

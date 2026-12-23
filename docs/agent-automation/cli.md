@@ -95,12 +95,14 @@ Once the budget reaches zero, `unlock` refuses outright — the PIN is not
 evaluated at all — until a Security Officer resets it:
 
 ```
-xkey pin reset-lockout          # or
-xkey pin set-user               # setting the user PIN also proves the SO PIN
+xkey pin reset-lockout
 ```
 
-Both run against the daemon's own data directory, not through the socket:
-the daemon and the CLI invocation are different processes, and the budget is
+`xkey pin set-user` does not clear it on a software PIN store: it refuses when a
+user PIN already exists.
+
+`reset-lockout` runs against the daemon's own data directory, not through the
+socket: the daemon and the CLI invocation are different processes, and the budget is
 a file both reach independently, not daemon state the CLI can only poke over
 IPC.
 
@@ -260,7 +262,7 @@ xkey fido2 --storage file --storage-path "$XDG_DATA_HOME/xkey" \
 # 2. trust the server's CA once, then enrol and sign in, sending the PIN each time
 xkey trust add ca-chain.crt --purpose user-ca --source "file:ca-chain.crt"
 printf '%s' "$XKEY_PIN" | xkey auth register --pin-stdin --server "$XKMS" \
-                   --setup-token "$SETUP_TOKEN" --email agent-build@example.com
+                   --email agent-build@example.com
 printf '%s' "$XKEY_PIN" | xkey auth login --pin-stdin --server "$XKMS" \
                    --email agent-build@example.com
 

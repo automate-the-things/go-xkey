@@ -59,7 +59,9 @@ var pivImportCmd = &cobra.Command{
 	Short: "Import a certificate into a PIV slot",
 	Long: `Import a PEM-encoded certificate into the specified PIV slot.
 
-The certificate must match the key already in the slot.
+The certificate must match the key already in the slot. The software backend
+keeps that key in xKey's encrypted key store, so the check needs the barrier
+password.
 This command is typically used after receiving a signed certificate
 from a Certificate Authority.
 
@@ -131,15 +133,16 @@ func runPivImport(cmd *cobra.Command, args []string) (err error) {
 
 	// Verify certificate matches slot's public key if requested
 	if verify {
-		verifyErr := verifyCertMatchesSlotKey(storage, cert, slot)
-		if verifyErr != nil {
-			if force {
+		if force {
+			// --force imports whatever the outcome, so it never opens the
+			// key store (or asks for its password) only to log a warning.
+			if verifyErr := verifyCertMatchesSlotCert(storage, cert, slot); verifyErr != nil {
 				logger.Warn("certificate verification failed, proceeding with --force",
 					slog.String("error", verifyErr.Error()),
 				)
-			} else {
-				return verifyErr
 			}
+		} else if verifyErr := verifyCertMatchesSlotKey(cmd, cfg, storage, cert, slot, logger); verifyErr != nil {
+			return verifyErr
 		}
 	}
 
@@ -187,9 +190,54 @@ func loadCertificateFromFile(path string) (*x509.Certificate, error) {
 	return cert, nil
 }
 
-// verifyCertMatchesSlotKey verifies that the certificate's public key matches
-// the public key stored in the PIV slot.
-func verifyCertMatchesSlotKey(storage xkms.PIVCertificateStorage, cert *x509.Certificate, slot xkms.PIVSlot) error {
+// verifyCertMatchesSlotKey verifies that the certificate's public key is the
+// public key of the key in the PIV slot. When the slot has no key xKey can
+// reach (a certificate stored on its own, or the tpm2 backend, which stores
+// certificates only), the certificate already in the slot stands in for it.
+func verifyCertMatchesSlotKey(cmd *cobra.Command, cfg *PIVConfig, storage xkms.PIVCertificateStorage, cert *x509.Certificate, slot xkms.PIVSlot, logger *slog.Logger) error {
+	signer, err := openPIVSlotSigner(cmd, cfg, storage, slot, logger)
+	switch {
+	case err == nil:
+		if !publicKeysEqual(cert.PublicKey, signer.Public()) {
+			return ErrPIVCertKeyMismatch
+		}
+		return nil
+	case errors.Is(err, ErrPIVSlotKeyNotFound), errors.Is(err, ErrPIVSoftwareKeyStoreRequiresBarrier):
+		if certErr := verifyCertMatchesSlotCert(storage, cert, slot); certErr != nil {
+			return errors.Join(certErr, err)
+		}
+		return nil
+	default:
+		return errors.Join(ErrPIVVerificationFailed, err)
+	}
+}
+
+// openPIVSlotSigner opens the configured backend's key store and returns the
+// signer of the slot's key. The caller keeps ownership of storage.
+func openPIVSlotSigner(cmd *cobra.Command, cfg *PIVConfig, storage xkms.PIVCertificateStorage, slot xkms.PIVSlot, logger *slog.Logger) (crypto.Signer, error) {
+	// Opening a key store sets the PIV manager's key resolver, so the manager
+	// must exist. Every command that uses its stores registers its own.
+	if err := xkms.InitializePIV(&xkms.PIVManagerConfig{
+		Stores: map[string]xkms.PIVCertificateStorage{string(cfg.Backend): storage},
+	}); err != nil {
+		return nil, err
+	}
+	switch cfg.Backend {
+	case PIVBackendPKCS11:
+		if err := ensurePKCS11Backend(cfg, logger); err != nil {
+			return nil, err
+		}
+	case PIVBackendSoftware:
+		if err := ensureSoftwarePIVKeyStore(cmd, logger); err != nil {
+			return nil, err
+		}
+	}
+	return pivSlotSigner(cmd.Context(), cfg.Backend, slot)
+}
+
+// verifyCertMatchesSlotCert verifies that the certificate's public key matches
+// that of the certificate already in the PIV slot.
+func verifyCertMatchesSlotCert(storage xkms.PIVCertificateStorage, cert *x509.Certificate, slot xkms.PIVSlot) error {
 	// Retrieve existing certificate from slot to get its public key
 	existingCert, err := storage.Retrieve(slot)
 	if err != nil {

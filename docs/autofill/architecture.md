@@ -114,8 +114,10 @@ The orchestrator. Beyond the search/get/TOTP flow, it also owns:
   not verification, is the real signal — see the verifier note above) and
   checks it with an `AssertionVerifier`.
 - **`SaveCredential`/`IgnoreDomain`** — the extension can offer to save a
-  newly-typed credential; a per-instance in-memory ignore list
-  (`sync.Map`) suppresses repeated prompts for a domain.
+  newly-typed credential, but not a changed password: a stored entry with the
+  same domain and user name is reported as `Exists` and nothing is offered; a
+  per-instance in-memory ignore list (`sync.Map`) suppresses repeated prompts
+  for a domain.
 - **Enterprise policy overrides** (`EnterpriseExtensionPolicy`): an SO can
   force-enable/disable the extension, force `RequireAuthentication` or
   audit logging on, and set domain allow/block lists that layer on top of

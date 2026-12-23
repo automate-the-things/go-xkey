@@ -1,7 +1,7 @@
 # Phone/Device E2E Testing
 
 > **Status: REFERENCE** · Last verified: 2026-12-23
-> Scope: how to run the phone pairing E2E tests under `test/integration/phone`; the targets are in the root `Makefile`.
+> Scope: how to run the phone pairing E2E tests under `test/integration/phone`; the targets are in the root `Makefile`. For the manual procedure on a real phone, see [phone-handset.md](phone-handset.md).
 
 Two levels of E2E testing for the device pairing protocol.
 

@@ -47,8 +47,8 @@ phone and `alice@example.com` for the account. Use your own values.
 This step cannot be completed from this repository until that procedure is
 published. When it is, xkmsd must be reachable from the desktop at its
 WebAuthn URL, and you need either its SPKI pin (for `--spki-pin`) or a PEM
-bundle of the CA that issued its TLS certificate (for `--tls-ca`). If its
-enrolment needs a pre-authorized token, get one for `--setup-token`.
+bundle of the CA that issued its TLS certificate (for `--tls-ca`). It must also
+accept new accounts: `--setup-token` does not change that.
 
 ## 2. Set the allow-list
 
@@ -101,7 +101,8 @@ initialized on this host; run `xkey barrier init` to protect it` and
 continues. Do not use `--force` unless you mean to discard an existing
 pairing.
 
-Check the binding: `xkey device status --device "Pixel-8"`.
+See the stored pairing record: `xkey device status --device "Pixel-8"`. It does
+not contact the phone; step 4 is the first check of the connection.
 
 ## 4. Offer the phone as a security key
 
@@ -133,10 +134,9 @@ xkey auth login --server https://xkms.example.com:8443 --email alice@example.com
 xkey auth status --server https://xkms.example.com:8443
 ```
 
-Use `--tls-ca <pem-file>` instead of `--spki-pin` if you have xkmsd's CA,
-and add `--setup-token <token>` if xkmsd requires one. If the authenticator
-has a CTAP2 PIN, pass it with `--pin-stdin` or `--pin-file`, never on the
-command line.
+Use `--tls-ca <pem-file>` instead of `--spki-pin` if you have xkmsd's CA. If
+the authenticator has a CTAP2 PIN, pass it with `--pin-stdin` or `--pin-file`,
+never on the command line.
 
 Each ceremony asks for a touch on the desktop and a biometric on the phone:
 the phone signs with a key that its Keystore binds to biometric
