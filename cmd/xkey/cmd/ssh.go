@@ -633,14 +633,9 @@ func (b *sshBackend) Close() error {
 	return err
 }
 
-// sshBarrierPasswordKey is the context key of a command's barrier password.
+// sshBarrierPasswordKey is the context key of a command's barrier password, a
+// *secure.Secret that lives as long as the command.
 type sshBarrierPasswordKey struct{}
-
-// sshBarrierSecret holds the password as a struct, not a string, because a
-// context prints the string values it carries.
-type sshBarrierSecret struct {
-	password string
-}
 
 // sshBarrierPassword returns the barrier password of cmd from the sources
 // every barrier-backed command shares (resolveBarrierPassword). connect and
@@ -651,14 +646,23 @@ func sshBarrierPassword(cmd *cobra.Command) (string, error) {
 		return "", ErrServeBarrierPasswordRequired
 	}
 	ctx := commandContext(cmd)
-	if secret, ok := ctx.Value(sshBarrierPasswordKey{}).(*sshBarrierSecret); ok {
-		return secret.password, nil
+	if secret, ok := ctx.Value(sshBarrierPasswordKey{}).(*secure.Secret); ok {
+		var password string
+		err := secret.WithBytes(ctx, func(b []byte) error {
+			password = string(b) //secure:unwiped openBarrierBackend and BarrierService.Unseal take the password as a string
+			return nil
+		})
+		return password, err
 	}
 	password, err := resolveBarrierPassword(cmd)
 	if err != nil {
 		return "", err
 	}
-	cmd.SetContext(context.WithValue(ctx, sshBarrierPasswordKey{}, &sshBarrierSecret{password: password}))
+	secret, err := secure.NewSecret(ctx, []byte(password))
+	if err != nil {
+		return "", err
+	}
+	cmd.SetContext(context.WithValue(ctx, sshBarrierPasswordKey{}, secret))
 	return password, nil
 }
 

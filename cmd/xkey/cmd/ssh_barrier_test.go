@@ -462,13 +462,16 @@ func TestSSHProfileLookup_UnopenableStoreIsReported(t *testing.T) {
 func TestSSHConsole_AliasOnlyProfileUsesTheSSHConfiguration(t *testing.T) {
 	home := withEmbeddedSSHStore(t)
 	t.Setenv("SSH_AUTH_SOCK", "")
-	identity := writeTestIdentity(t)
-	data, err := os.ReadFile(identity)
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
-	signer, err := gossh.ParsePrivateKey(data)
+	clientKey, err := gossh.NewPublicKey(pub)
 	require.NoError(t, err)
+	block, err := gossh.MarshalPrivateKey(priv, "alias-test")
+	require.NoError(t, err)
+	identity := filepath.Join(t.TempDir(), "id_ed25519")
+	require.NoError(t, os.WriteFile(identity, pem.EncodeToMemory(block), 0o600))
 
-	server := startConsoleTestServerWith(t, signer.PublicKey(), true)
+	server := startConsoleTestServerWith(t, clientKey, true)
 	pinConsoleHost(t, "local", server.hostKey)
 	require.NoError(t, os.MkdirAll(filepath.Join(home, ".ssh"), 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(home, ".ssh", "config"), []byte(
