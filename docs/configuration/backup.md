@@ -159,6 +159,9 @@ password stores have no barrier-backed CLI path, so the commands refuse to
 read or write their default locations (`cmd/xkey/cmd/backup.go:639`). With
 both paths given, the commands use those two stores and the barrier-encrypted
 OATH store. `contents` and `list` open no store and do not run this check.
+A `tpm2` barrier made by `xkey barrier init` opens for these commands only
+through an enrolled TPM auto-unseal policy (`xkey tpm policy auto-unseal`); the
+barrier password does not open it.
 
 Keep the password file readable only by you (`chmod 600 backup-password.txt`).
 

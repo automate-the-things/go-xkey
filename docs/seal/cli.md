@@ -386,7 +386,10 @@ from the server is `ErrOTAImageSignFailed`.
 
 `xkey extension serve` and `xkey fido2`/`fido2 start` (with `--storage
 barrier`) both accept the barrier flags below. For a `tpm2`-strategy
-barrier they try TPM-policy auto-unseal first, then a direct TPM unseal. For a
+barrier they try TPM-policy auto-unseal first, then a direct TPM unseal with
+an empty password. The direct unseal works only for a barrier created without a
+password, which `xkey barrier init` refuses to create, so a `tpm2` barrier made
+by the CLI needs an enrolled auto-unseal policy. For a
 cloud KMS strategy (`aws_kms`, `gcp_kms`, `azure_kv`, `vault`) they rebuild
 the backend from the connection settings in the config file the CLI loaded
 and unseal with it — no password. `xkey barrier init` saved those settings
