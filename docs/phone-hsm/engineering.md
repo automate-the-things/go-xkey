@@ -125,7 +125,7 @@ family reporting itself unconfigured.
 `cmd/xkey/cmd/fido2_phone_bridge.go`'s `connectXKMSdBridge` — the bridge
 `xkey fido2` builds when it pairs the FIDO2 phone backend to xkmsd — calls
 this exact same `buildListenBridgeConfig`, passing the `fido2` command's own
-`--barrier-password`/`--barrier-password-file` flags through,
+`--barrier-password-stdin`/`--barrier-password-file` flags through,
 so a phone paired through `xkey fido2` reaches `remote.oath*`,
 `remote.pivListSlots`/`pivGetCert` and `remote.sync*` exactly as one paired
 through `xkey device listen` does. There is exactly one place either
@@ -137,7 +137,7 @@ and `connectXKMSdBridge`'s shutdown paths) that releases them.
 (`bridge_backup.go`). Both params carry a required `password`,
 and an empty one is refused with `-32602` `ErrorCodeInvalidParams` wrapping
 `ErrBackupPasswordRequired`. The key is derived exactly as `xkey backup
-create --password` and `xkey backup restore` derive it:
+create --password-stdin` and `xkey backup restore` derive it:
 `backup.NewPasswordKey` on create, and on restore the KDF record stored in the
 envelope (`EncryptedBackup.PasswordKey`, which calls
 `backup.DerivePasswordKey`). A backup made on either side therefore opens on
@@ -1235,7 +1235,7 @@ does.
 | Surface | Where | Barrier source | No barrier configured | Exists but sealed |
 |---|---|---|---|---|
 | GUI `Pair`/`Connect` | `pkg/gui/services/phone_service.go` | `PhoneService.SetBarrierService`, re-resolved on every use so an app lock/unlock is honoured | plaintext + one `slog.Warn` | refuses (`ErrPhoneBarrierRequired`) |
-| CLI `device pair`, `device listen`, `device relay`, `device attest-device` | `cmd/xkey/cmd/device_barrier_shared.go` (`openDeviceBarrier`) | `--barrier-password`/`--barrier-password-file` flags, then `XKEY_BARRIER_PASSWORD`; resolved before the devices file is even read | plaintext + one `slog.Warn` | refuses (`ErrDeviceBarrierUnsealFailed`) |
+| CLI `device pair`, `device listen`, `device relay`, `device attest-device` | `cmd/xkey/cmd/device_barrier_shared.go` (`openDeviceBarrier`) | `--barrier-password-stdin`/`--barrier-password-file` flags, then `XKEY_BARRIER_PASSWORD`; resolved before the devices file is even read | plaintext + one `slog.Warn` | refuses (`ErrDeviceBarrierUnsealFailed`) |
 | Every other device-backed command (OATH sync, backup, sharing, re-attest, phone enrollment, FIDO2 phone backend) | `cmd/xkey/cmd/device_session_shared.go` (`unsealDeviceLocalKey`, behind `openDeviceSession`/`newPairedDeviceBackendConfig`) | `XKEY_BARRIER_PASSWORD` only, opened and closed around the one unseal | unaffected — a plaintext record needs no barrier | refuses (only reached for an already-sealed record, which always needs a barrier) |
 
 **No migration.** A device's record stays in whichever form it was written

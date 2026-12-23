@@ -24,7 +24,7 @@ xkey device scan
 xkey device pair
 xkey device pair --device "Pixel-8" --timeout 60s
 echo -n "$SO_PIN" | xkey device pair --so-pin-stdin   # sealed enterprise policy, verified
-xkey device list -o json
+xkey device list
 xkey device status --device "Pixel-8"
 ```
 
