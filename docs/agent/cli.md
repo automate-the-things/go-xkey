@@ -1,6 +1,7 @@
 # Network Agent — CLI
 
 > **Status: NORMATIVE** · Feature: `agent` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 Binary: `xkey`. Parent command: `xkey agent` (server-side, master-only —
 enrolling and connecting from the agent side is `xkey device enroll` /
