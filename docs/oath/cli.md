@@ -1,6 +1,7 @@
 # OATH TOTP/HOTP — CLI
 
 > **Status: NORMATIVE** · Feature: `oath` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 Every flag below is read from `cmd/xkey/cmd/oath.go`'s `init()` and matches
 `xkey oath <verb> --help` built from this checkout.

@@ -1,6 +1,7 @@
 # xKey Desktop GUI — Architecture
 
 > **Status: NORMATIVE** · Feature: `gui` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 This file replaces the pre-convention `gui/architecture.md`. The visual
 design system (tokens, typography, components) is in
