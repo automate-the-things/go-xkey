@@ -46,8 +46,14 @@ records and the `software` backend's keys:
 
 ```
 xkey barrier init
-xkey fido2 --storage barrier --barrier-password-stdin   # type the barrier password
+read -rs -p 'Barrier password: ' XKEY_BARRIER_PASSWORD; echo; export XKEY_BARRIER_PASSWORD
+xkey fido2 --storage barrier
 ```
+
+`--barrier-password-stdin` reads standard input to its end, so typed at a
+terminal the password is shown and needs Ctrl-D to finish; use it for a pipe
+or a redirect, and otherwise the environment variable as above or
+`--barrier-password-file`.
 
 or use `--backend phone` with `--storage file` or `barrier`, whose keys stay on
 the paired phone.
@@ -75,6 +81,11 @@ echo "$PIN" | xkey fido2 \
 Use `--set-pin-stdin` on the first start only. Once the store holds a PIN, the
 daemon refuses it (`fido2: --set-pin-stdin refused: a PIN is already
 configured in this store`); drop the flag and the pipe afterwards.
+`--set-pin-stdin` cannot be combined with `--barrier-password-stdin`: both
+read standard input, the barrier password is read first and takes all of it,
+and the PIN then reads nothing, so the daemon logs the failure and starts
+without setting a PIN. Pass the barrier password through
+`XKEY_BARRIER_PASSWORD` or `--barrier-password-file` when you set the PIN.
 
 - **`--storage barrier`** — encrypts the credential records and, with the
   `software` backend, also keeps the signing keys, so passkeys keep working
