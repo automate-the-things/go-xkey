@@ -1,6 +1,7 @@
 # xKey Desktop GUI — Engineering Contract
 
 > **Status: NORMATIVE** · Feature: `gui` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface — `*App` itself
 
@@ -30,7 +31,7 @@ call — it blocks until the application exits.
 
 | Service | Struct field | Description (from its doc comment) |
 |---|---|---|
-| `AppService` | `appService` | Application-level state & config, `services/app_service.go` |
+| `AppService` | `appService` | Application-level state & config, `pkg/gui/services/app_service.go` |
 | `PhoneService` | `phoneService` | Phone backend operations — see [../phone/engineering.md](../phone/engineering.md) |
 | `FIDO2Service` | `fido2Service` | FIDO2/WebAuthn operations |
 | `FIDO2DeviceService` | `fido2DeviceService` | FIDO2 device/service host (concurrency-safe) |
@@ -38,10 +39,10 @@ call — it blocks until the application exits.
 | `StaticPasswordService` | `staticPWService` | Static password store, access modes, locking |
 | `PIVService` | `pivService` | PIV certificate/key operations; delegates to a remote transport client when one is set, else a local file-backed manager |
 | `TPMService` | `tpmService` | TPM2 device operations |
-| `ACMEService` | `acmeService` | Wails-bound ACME client: a thin caller of the sdk/go ACME client, sharing `NewACMEClient` with the `xkey acme` CLI |
+| `ACMEService` | `acmeService` | Wails-bound ACME client: a thin caller of the go-xkms/sdk/go ACME client, sharing `NewACMEClient` with the `xkey acme` CLI |
 | `TPMPolicyService` | `tpmPolicyService` | Named TPM policies: the connected server's, else in-process over xKey's own TPM (`LocalTPMPolicies`, opened by `ensureLocalTPMPolicies`); follows the server connection through `applyConnectionEvent` |
 | `AuditService` | `auditService` | Audit log operations |
-| `AdminService` | `adminService` | Server administration; hidden by default, privilege-gated |
+| `AdminService` | `adminService` | Server administration; its view is shown in personal mode and always hidden in enterprise mode (`frontend/src/App.svelte`) |
 | `ConnectionService` | `connectionService` | — |
 | `KeyService` | `keyService` | — |
 | `SSHService` | `sshService` | SSH key/backend operations across software/tpm2/pkcs11/cloud/remote backends |
@@ -129,7 +130,7 @@ beyond the type name.)
   `TestCloseIPCServer_WaitsForHandlerOfStoppedServer`,
   `TestShutdown_WaitsForSlowHandlerBeforeSealing` (`ipc_server_test.go`).
 - **A GUI settings save can never silently wipe a `GUIConfig` field the
-  frontend does not edit.** `services.GUIConfigData` (`services/app_service.go`)
+  frontend does not edit.** `services.GUIConfigData` (`pkg/gui/services/app_service.go`)
   is a DTO carrying only the GUI-editable subset of `GUIConfig`
   (`config.go`); `configToData` (`app.go`) builds it from the loaded
   config at startup, and the `AppService.ConfigUpdater` callback wired in
@@ -142,9 +143,8 @@ beyond the type name.)
   zeroed. `TestConfigDataRoundTrip` (`config_data_roundtrip_test.go`) walks
   every exported `GUIConfig` field via reflection and fails if a new field
   is added without either an entry in `configToData`/`applyDataToConfig` or
-  a documented reason in `unmappedGUIConfigDataFields`. This is the fix for
-  go-xkms#1122, where the predecessor `dataToConfig` rebuilt `GUIConfig`
-  from the DTO alone and silently zeroed both fields on every save.
+  a documented reason in `unmappedGUIConfigDataFields`. Rebuilding `GUIConfig` from the DTO alone would
+  silently zero both fields on every save.
 
 ## Errors — `pkg/gui/errors.go`
 

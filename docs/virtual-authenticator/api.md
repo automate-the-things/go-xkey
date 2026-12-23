@@ -1,6 +1,7 @@
 # Virtual FIDO2 Authenticator — API
 
 > **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-09-06
+> Conflicts with this document are defects. Fix them here first.
 
 ## The API is CTAP2 over USB HID
 

@@ -1,6 +1,7 @@
 # Virtual FIDO2 Authenticator — CLI
 
 > **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-09-29
+> Conflicts with this document are defects. Fix them here first.
 
 Binary: `xkey`. Groups: `fido2` (the daemon, token lifecycle, and per-RP
 policy) and `uhid` (device setup). Sources: `cmd/xkey/cmd/fido2.go`,

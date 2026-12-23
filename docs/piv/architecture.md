@@ -1,6 +1,7 @@
 # PIV Certificate Management — Architecture
 
 > **Status: NORMATIVE** · Feature: `piv` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## Scope: the xkey CLI/GUI surface, not the PIV storage implementation
 
@@ -11,7 +12,7 @@ PIV slot, across three key/storage backends.
 
 The slot semantics, the certificate storage backends themselves (file,
 TPM2 NV, PKCS#11), and their wire-level detail are owned by the go-xkms SDK
-and documented in the root module: **[docs/piv-smartcard](https://github.com/automate-the-things/go-xkms/tree/main/docs/piv-smartcard/)**
+and documented in the root module: **[go-xkms/docs/piv-smartcard](https://github.com/automate-the-things/go-xkms/tree/main/docs/piv-smartcard/)**
 is the normative feature folder for that layer, including the TPM2 NV and
 PKCS#11 storage detail. This folder links there rather than re-describing slot
 NV offsets, file layout, or PKCS#11 object attributes.
@@ -21,7 +22,7 @@ NV offsets, file layout, or PKCS#11 object attributes.
 `cmd/xkey/cmd/piv.go` defines a `PIVConfig` (backend, storage type, storage
 path, TPM device, PKCS#11 library/token/PIN/SO-PIN) that
 `createPIVStorage` turns into an `xkms.PIVCertificateStorage`
-(`sdk/go/pivcert.go`, re-exporting `go-xkms/pkg/pivcert`), which it then registers
+(`go-xkms/sdk/go/pivcert.go`, re-exporting `go-xkms/pkg/pivcert`), which it then registers
 with the SDK's process-wide PIV manager (`xkms.InitializePIV`,
 `xkms.RegisterPIVStore`). Every `piv` subcommand — `store`, `show`, `list`,
 `export`, `delete`, `status`, `csr`, `generate`, `import` — operates through
@@ -79,7 +80,7 @@ distinction `piv generate --output-format ca-signed` makes on the CLI.
 ## What this feature deliberately does not do
 
 - **It does not implement PIV slot or card semantics.** That is
-  [docs/piv-smartcard](https://github.com/automate-the-things/go-xkms/tree/main/docs/piv-smartcard/), consumed through the SDK.
+  [go-xkms/docs/piv-smartcard](https://github.com/automate-the-things/go-xkms/tree/main/docs/piv-smartcard/), consumed through the SDK.
 - **It does not maintain its own certificate store.** `createPIVStorage`
   only selects and configures one of the SDK's existing storage
   implementations; there is no xkey-specific persistence format.

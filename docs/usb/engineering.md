@@ -1,6 +1,7 @@
 # USB — Engineering
 
 > **Status: NORMATIVE** · Feature: `usb` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface — virtual CCID device
 
@@ -12,7 +13,7 @@
 | `ccid.CCIDDevice` | type | the event loop / CCID message framing |
 | `ccid.NewCCIDDevice(handler, transport gadget.Transport, logger)` | func | — |
 | `(*CCIDDevice).Start(ctx)` / `Stop()` / `IsRunning()` | methods | `Start` runs the event loop until `ctx` is cancelled or `Stop` is called |
-| `ccid.PKCS11Transport` | interface | `GenerateKey`/`Sign`/`Verify`/`Encrypt`/`Decrypt`, each `(ctx, *transport.<Op>Request) (*transport.<Op>Response, error)` (for example `Sign(ctx, *transport.SignRequest) (*transport.SignResponse, error)`) — the subset of `sdk/go/transport` the bridge needs |
+| `ccid.PKCS11Transport` | interface | `GenerateKey`/`Sign`/`Verify`/`Encrypt`/`Decrypt`, each `(ctx, *transport.<Op>Request) (*transport.<Op>Response, error)` (for example `Sign(ctx, *transport.SignRequest) (*transport.SignResponse, error)`) — the subset of `go-xkms/sdk/go/transport` the bridge needs |
 | `ccid.PKCS11Bridge` | type | implements `APDUHandler` |
 | `ccid.NewPKCS11Bridge(t PKCS11Transport, logger)` | func | — |
 | `(*PKCS11Bridge).SetDefaultBackend(backend)` / `SessionCount()` / `CloseAllSessions()` | methods | backend selection and card-session bookkeeping |
@@ -131,7 +132,7 @@ unit-test targets.
 
 ## Non-goals
 
-- No REST/gRPC/GUI IPC surface for either sub-feature — see `api.md`.
+- No REST/gRPC/GUI IPC surface for either sub-feature; the CLI ([cli.md](cli.md)) is the only entry point.
 - No support for USB gadget mode on non-Linux hosts (ConfigFS/FunctionFS
   are Linux kernel interfaces).
 - The FAT32 boot partition is deliberately unencrypted — only the LUKS2
