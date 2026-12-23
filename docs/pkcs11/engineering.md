@@ -1,6 +1,7 @@
 # PKCS#11 — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `pkcs11` · Module: `go-xkey` · Last verified: 2026-10-10
+> **Status: NORMATIVE** · Feature: `pkcs11` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
 
@@ -54,9 +55,9 @@
 
 ## Root types consumed, not redefined
 
-`xkms.PKCS11Manager` (`sdk/go/pkcs11_manager.go:30`) is a type alias for
+`xkms.PKCS11Manager` (`go-xkms/sdk/go/pkcs11_manager.go`) is a type alias for
 `pkcs11manager.Manager` (root `go-xkms/pkg/pkcs11/manager`), and
-`xkms.PKCS11Transport` (`:85`) is a type alias for
+`xkms.PKCS11Transport` (same file) is a type alias for
 `pkcs11module.PKCS11Transport` (root `go-xkms/pkg/pkcs11/module`). Neither type is
 redeclared in xkey — `PKCS11Service.SetManager` /
 `.GetManager` and the two transports' compile-time assertions
@@ -71,19 +72,17 @@ redeclared in xkey — `PKCS11Service.SetManager` /
   key operations (`GenerateKey` through `ImportKey`) is one `callService`
   call (`service.go`): refuse a nil request with `ErrNilRequest`, look up
   the singleton with `xkms.Get()`, and call the matching `XKMSService`
-  method (`pkg/xkms/servicer_*.go`) with the request unchanged. So a
+  method (`go-xkms/pkg/xkms/servicer_*.go`) with the request unchanged. So a
   request means the same in-process, over IPC and over every server
   transport. Failures map one way for all of them (`serviceError`): a
   missing key or backend is `ErrKeyNotFound` / `ErrBackendNotFound`; an
   uninitialized service is the operation's sentinel plus
   `ErrServiceNotInitialized`; anything else is the operation's sentinel
   (`ErrKeyGenerationFailed`, `ErrSigningFailed`, …). Every error carries
-  the service error. An earlier local key-generation switch knew only RSA,
-  ECDSA and Ed25519, so `C_GenerateKey` for an AES or generic secret key
-  failed. A local export path also released `CKA_SENSITIVE` keys. With
-  delegation, secret keys (`Algorithm: "Symmetric"`, AES-128/192/256)
-  generate, and the service's export refusal of sensitive and
-  non-exportable keys applies. The PIV operations call the `sdk/go` PIV
+  the service error. Because key generation goes to the service,
+  `C_GenerateKey` generates secret keys (`Algorithm: "Symmetric"`,
+  AES-128/192/256) as well as RSA, ECDSA and Ed25519 keys, and export goes
+  through the service's refusal of sensitive and non-exportable keys. The PIV operations call the `go-xkms/sdk/go` PIV
   functions directly.
 - `EmbeddedTransport.WrapKeyByID`/`UnwrapKeyByID` (`service.go`) are the
   in-process routes for the PKCS#11 `C_WrapKey`/`C_UnwrapKey` primitives,
@@ -96,7 +95,7 @@ redeclared in xkey — `PKCS11Service.SetManager` /
   unrelated feature (bringing externally generated material into a
   backend) and always wraps under a freshly generated ephemeral key pair
   — never the caller's own wrapping key — so it can never produce or
-  consume a `C_WrapKey`/`C_UnwrapKey` blob (go-xkms#1195).
+  consume a `C_WrapKey`/`C_UnwrapKey` blob.
 - `EmbeddedTransport.Sign`/`Verify` (`service.go`) carry no signing rules
   of their own: each is one call to the xkms service's `Sign`/`Verify`
   (`go-xkms/pkg/xkms/servicer_crypto.go`), so a request means the same in-process,
@@ -147,7 +146,9 @@ redeclared in xkey — `PKCS11Service.SetManager` /
   in-process call does.
 - The only xkey caller that picks a transport, `xkey usb device start`,
   picks it from the local app access setting and never falls back: off
-  means `EmbeddedTransport`, on means `IPCTransport` plus a `Connect`
+  means `NewEmbeddedTransport`, which fails with `ErrServiceNotInitialized`
+  because `start` never initializes the xkms service, so no keys are
+  opened in that process; on means `IPCTransport` plus a `Connect`
   probe, and a failed probe is `ErrUSBDeviceGUINotListening`
   (`usbDevicePKCS11Transport`, `cmd/xkey/cmd/usb_device.go`). The GUI's
   socket, and so the IPC transport, exists only while the setting is on
@@ -157,7 +158,7 @@ redeclared in xkey — `PKCS11Service.SetManager` /
   `HandlePKCS11BarrierStatus`; a sealed barrier fails the request with
   `ipc.ErrBarrierSealed` before the embedded transport is touched. Embedded
   failures return wrapped in `ipc.ErrPKCS11Operation` and are logged; the
-  socket peer sees only the sanitized `handler returned error`.
+  socket peer sees only the sanitized `ipc: handler returned error`.
 - `PKCS11Service.Connect` refuses a YubiKey library
   (`isYubiKeyLibraryPath`) with an empty `soPin`
   (`ErrPKCS11SOPINRequired`) — YubiKey PIV rejects certificate writes
@@ -171,16 +172,19 @@ redeclared in xkey — `PKCS11Service.SetManager` /
 
 | Source | Key / variable | Read by |
 |---|---|---|
-| Environment | `XKEY_IPC_SOCKET` | `pkcs11.NewIPCTransport` — overrides the default socket path when the constructor argument is empty (`ipc_transport.go:54`) |
-| GUI settings | `local_app_access_enabled` (`$XDG_CONFIG_HOME/xkey/gui.json`, default off) | `xkey usb device start` — selects `IPCTransport` when on, `EmbeddedTransport` when off; the GUI opens its socket only when on |
+| Environment | `XKEY_IPC_SOCKET` | `ipc.DefaultSocketPath` (`ipc.EnvSocketPath`), through `pkcs11.NewIPCTransport` — overrides the default socket path when the constructor argument is empty |
+| GUI settings | `local_app_access_enabled` (`$XDG_CONFIG_HOME/xkey/gui.json`, default off) | `xkey usb device start` — selects `IPCTransport` when on; when off it asks for `EmbeddedTransport`, which fails with `ErrServiceNotInitialized` because `start` never initializes the xkms service; the GUI opens its socket only when on |
 | Environment | `SOFTHSM2_CONF` | `PKCS11Service.ensureSoftHSM2Config` — if already set, xkey does not write a SoftHSM2 config of its own |
 | Config file | `backends.local[].category == "pkcs11"`, `backends.local[].pkcs11.library_path` | `PKCS11Service.persistModule` (write) / `App.restorePKCS11Modules` (read) — `pkg/config.LocalBackendConfig` / `PKCS11BackendConfig` |
-| CLI flags | `--pkcs11-library`, `--pkcs11-token`, `--pkcs11-pin`, `--pkcs11-so-pin` (on `xkey piv`) | see [cli.md](cli.md) — bound to viper but not read from a config-file section of their own |
+| CLI flags | `--pkcs11-library`, `--pkcs11-token`, `--pkcs11-pin-stdin`, `--pkcs11-so-pin-stdin` (on `xkey piv`) | `buildPIVConfig` (`cmd/xkey/cmd/piv.go`) — see [cli.md](cli.md) |
+| Config file | `piv.pkcs11_library`, `piv.pkcs11_token` | `buildPIVConfig` — the fallback when the matching `xkey piv` flag is not set; also read by `xkey auth login --piv --backend pkcs11` |
+| Environment | `XKEY_PIV_PKCS11_PIN`, `XKEY_PIV_PKCS11_SO_PIN` | `resolvePIVPKCS11Secret` (`cmd/xkey/cmd/piv.go`) — the token's user and SO PIN when the matching `-stdin` flag is not given |
+| Config file | `barrier.pkcs11.library`, `barrier.pkcs11.token` | `xkey barrier init --strategy pkcs11` (write, `initBarrierPKCS11`) and the `pkcs11` barrier strategy (read) — `pkg/config.BarrierPKCS11Config`; the token PIN is never stored here |
 
 No other environment variable or config-file key drives this feature's
-behavior; in particular there is no `pkcs11:` config-file section — the
-only persisted state is the `backends.local[]` module-registration entry
-above.
+behavior; in particular there is no top-level `pkcs11:` config-file
+section — the GUI's persisted state is the `backends.local[]`
+module-registration entry above.
 
 ## Known gaps
 

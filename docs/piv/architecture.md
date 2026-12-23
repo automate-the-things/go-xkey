@@ -1,6 +1,7 @@
 # PIV Certificate Management — Architecture
 
-> **Status: NORMATIVE** · Feature: `piv` · Module: `go-xkey` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `piv` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## Scope: the xkey CLI/GUI surface, not the PIV storage implementation
 
@@ -11,7 +12,7 @@ PIV slot, across three key/storage backends.
 
 The slot semantics, the certificate storage backends themselves (file,
 TPM2 NV, PKCS#11), and their wire-level detail are owned by the go-xkms SDK
-and documented in the root module: **[docs/piv-smartcard](https://github.com/automate-the-things/go-xkms/tree/main/docs/piv-smartcard/)**
+and documented in the root module: **[go-xkms/docs/piv-smartcard](https://github.com/automate-the-things/go-xkms/tree/main/docs/piv-smartcard/)**
 is the normative feature folder for that layer, including the TPM2 NV and
 PKCS#11 storage detail. This folder links there rather than re-describing slot
 NV offsets, file layout, or PKCS#11 object attributes.
@@ -21,22 +22,25 @@ NV offsets, file layout, or PKCS#11 object attributes.
 `cmd/xkey/cmd/piv.go` defines a `PIVConfig` (backend, storage type, storage
 path, TPM device, PKCS#11 library/token/PIN/SO-PIN) that
 `createPIVStorage` turns into an `xkms.PIVCertificateStorage`
-(`sdk/go/pivcert.go`, re-exporting `go-xkms/pkg/pivcert`), which it then registers
-with the SDK's process-wide PIV manager (`xkms.InitializePIV`,
-`xkms.RegisterPIVStore`). Every `piv` subcommand — `store`, `show`, `list`,
-`export`, `delete`, `status`, `csr`, `generate`, `import` — operates through
-that manager and SDK types (`xkms.PIVSlot`, `xkms.PIVSlotName`,
-`xkms.PIVPrimarySlots`, `xkms.PIVCertFormat`, `xkms.ValidatePIVSlot`). xkey
-owns none of the slot or storage logic itself; it owns flag parsing, output
-formatting, and CSR/self-signed-certificate construction
-(`piv_csr.go`, `piv_generate.go`).
+(`go-xkms/sdk/go/pivcert.go`, re-exporting `go-xkms/pkg/pivcert`). `store`,
+`show`, `list`, `export`, `delete`, `status` and `import` call that storage
+directly. Only `csr` and `generate` go through the SDK's process-wide PIV
+manager: they register the storage with it (`xkms.InitializePIV`,
+`xkms.RegisterPIVStore`; `ensurePIVInitialized` in `piv_generate.go`, also
+called from `piv_csr.go`). Every subcommand uses the SDK types
+(`xkms.PIVSlot`, `xkms.PIVSlotName`, `xkms.PIVPrimarySlots`,
+`xkms.PIVCertFormat`, `xkms.ValidatePIVSlot`). xkey owns none of the slot or
+storage logic itself; it owns flag parsing and output formatting. The SDK also builds the CSRs and self-signed
+certificates: `piv csr` calls `xkms.GeneratePIVCSR` (`piv_csr.go`) and
+`piv generate` calls `xkms.GeneratePIVKey` (`piv_generate.go`).
 
 **`cmd/xkey/cmd/piv.go`'s own `PIVSlot`/`CertFormat` types are a second,
 local set of constants** (`PIVSlotAuthentication = "9a"`, etc.,
 `CertFormatPEM`/`CertFormatDER`) used only for the CLI's own validation and
 output; the SDK's `xkms.PIVSlot`/`xkms.PIVCertFormat` are the types the
-storage layer actually operates on. `validatePIVSlot` converts between the
-two. Do not confuse the two `PIVSlot` types when reading the code.
+storage layer actually operates on. `validatePIVSlot` converts a plain
+string (lower-cased) to an `xkms.PIVSlot` and checks it with
+`xkms.ValidatePIVSlot`; it does not use the local `PIVSlot` type. Do not confuse the two `PIVSlot` types when reading the code.
 
 ## Build-tag-gated backends
 
@@ -69,20 +73,24 @@ counterpart to the CLI. It picks between two code paths per call:
   `getRemoteCertificate`, `generateRemoteKey`), used for backends the local
   process cannot reach directly (hardware HSMs behind xkmsd, for example).
 
-`GetCAAvailability()` reports, per registered backend, whether a CA is
-configured to sign PIV keys — the GUI surfaces this so `GenerateKeyAdvanced`
-can offer a CA-signed output format only where one exists, the same
-distinction `piv generate --output-format ca-signed` makes on the CLI.
+`GetCAAvailability()` reports, for each of the two paths (`local` and
+`remote`), whether a CA can sign PIV keys: `local` when local storage is
+enabled and `SetLocalCAAvailable(true)` was called, `remote` when a transport
+client is set — the GUI surfaces this so `GenerateKeyAdvanced`
+can offer a CA-signed output format only where one exists. The CLI makes
+no such distinction: its `piv generate --output-format ca-signed` fails with
+`ErrPIVCASignFuncNotSet`, because nothing in xkey sets the CA signing
+function (see [cli.md](cli.md) and [api.md](api.md)).
 
 ## What this feature deliberately does not do
 
 - **It does not implement PIV slot or card semantics.** That is
-  [docs/piv-smartcard](https://github.com/automate-the-things/go-xkms/tree/main/docs/piv-smartcard/), consumed through the SDK.
+  [go-xkms/docs/piv-smartcard](https://github.com/automate-the-things/go-xkms/tree/main/docs/piv-smartcard/), consumed through the SDK.
 - **It does not maintain its own certificate store.** `createPIVStorage`
   only selects and configures one of the SDK's existing storage
   implementations; there is no xkey-specific persistence format.
-- **Phone-held PIV slots are a different feature's verbs.** `device
-  phone-list`/`phone-generate`/`phone-push-cert`/`phone-pull-cert`/`piv-sync`
-  operate on a paired phone's PIV material over the pairing protocol; they
+- **Phone-held PIV slots are a different feature's verbs.** `piv
+  phone-list`/`phone-generate`/`phone-push-cert`/`phone-pull-cert`
+  (`device_piv_sync.go`, registered on `PIVCmd`) operate on a paired phone's PIV material over the pairing protocol; they
   are documented in [phone-hsm/cli.md](../phone-hsm/cli.md#piv-on-the-phone),
   not here.

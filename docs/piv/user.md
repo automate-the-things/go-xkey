@@ -1,6 +1,7 @@
 # PIV Certificate Management — User Guide
 
-> **Status: NORMATIVE** · Feature: `piv` · Module: `go-xkey` · Last verified: 2026-09-27
+> **Status: NORMATIVE** · Feature: `piv` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 `xkey piv` stores and manages X.509 certificates in NIST SP 800-73-4 PIV
 slots, across a software file store, TPM2 NV storage, or a PKCS#11 hardware
@@ -16,28 +17,41 @@ certificates are stored with `--piv-storage`.
 | `9d` | Key Management |
 | `9e` | Card Authentication |
 | `82`–`95` | Retired key-management slots (historical decryption keys) |
+| `f9` | Attestation (YubiKey-compatible attestation certificate) |
 
 ## Generate a new key and certificate
 
 The simplest path — a self-signed certificate you can start using
-immediately:
+immediately. The default software backend keeps its keys in the barrier,
+so initialize the barrier first, once. `xkey barrier init --strategy
+software` asks for the password twice in the terminal, so run it on its own:
 
 ```
-xkey piv generate 9a
+xkey barrier init --strategy software
 ```
 
-If your deployment has a certificate authority configured for the active
-backend, ask for a CA-signed certificate instead:
+Then generate the key:
 
 ```
-xkey piv generate 9a --output-format ca-signed --subject "CN=Alice"
+xkey piv generate 9a       # asks for the barrier password
 ```
 
-To get a CSR you will have an external CA sign yourself:
+In scripts, use `--barrier-password-file`, `--barrier-password-stdin` or
+`XKEY_BARRIER_PASSWORD`. `generate` replaces any key already in the slot.
+
+`ca-signed` is not available from the CLI. To get a CA-signed certificate,
+create a CSR, have your CA sign it, then import the certificate:
 
 ```
-xkey piv generate 9a --output-format csr -o alice.csr
+xkey piv generate 9a                              # key + self-signed certificate
+xkey piv csr 9a --cn alice@example.com -o alice.csr
+# have your CA sign alice.csr as alice.pem
+xkey piv import 9a alice.pem
 ```
+
+`import` checks the new certificate against the public key of the
+certificate already in the slot, which is why the self-signed certificate
+from `generate` comes first.
 
 ## Store a certificate you already have
 
@@ -55,7 +69,9 @@ xkey piv export 9a --format pem --output /backup/9a.pem
 xkey piv delete 9c
 ```
 
-## Move between backends
+## Copy a certificate to another store
+
+The certificate is copied; the private key stays in the original backend.
 
 ```
 xkey piv export 9a --format pem --output /tmp/9a.pem
@@ -63,21 +79,43 @@ xkey piv --backend tpm2 store 9a /tmp/9a.pem
 xkey piv --backend tpm2 status
 ```
 
-TPM2 and PKCS#11 support require a binary built with `-tags tpm2` or `-tags
-pkcs11` respectively; the release binaries carry both. Without the matching
-tag, `--backend tpm2` or `--piv-storage pkcs11` fails immediately with a
-build-tag error rather than a confusing runtime failure.
+TPM2 certificate storage, which `xkey piv --backend tpm2` selects unless
+`--piv-storage` says otherwise (or `--piv-storage tpm2` on any backend), needs
+a binary built with `-tags tpm2`; PKCS#11 storage (`--piv-storage pkcs11`, the
+default for `--backend pkcs11`) needs `-tags pkcs11`. The release binaries
+carry both; `make build` and `make build-cli` add `pkcs11` (unless
+`WITH_PKCS11=0`) but not `tpm2`, so a source build for TPM2 needs the tag
+added. No stock build has both `ble` and PIV on TPM2. Without the matching
+tag the command fails immediately with a build-tag error (`piv: TPM2 support
+requires the tpm2 build tag`) rather than a confusing runtime failure.
+
+PKCS#11 storage also needs the token's label, or every command that opens
+the store fails with `ErrPIVPKCS11TokenRequired`. `xkey piv status` is the
+exception: it prints the error as its `Storage Status` line and exits 0.
+
+```
+xkey piv --backend pkcs11 --pkcs11-token <label> list
+```
 
 ## Log in with a PIV certificate instead of WebAuthn
 
 ```
-xkey auth login --server https://kms.example.com --email you@example.com --piv --slot 9a
+xkey auth login --server https://kms.example.com --piv --slot 9a --backend software
 ```
+
+`--email` is not needed with `--piv`, and the server need not be
+registered. `--backend` (`software` or `pkcs11`, default `software`) on
+`auth login` always decides; `XKEY_PIV_BACKEND` has no effect there. The
+software backend reads the barrier password from `--barrier-password-stdin`,
+`--barrier-password-file` or `XKEY_BARRIER_PASSWORD`. The pkcs11 backend
+needs the token label, which `auth login` has no flag for: set
+`XKEY_PIV_PKCS11_TOKEN` or `piv.pkcs11_token` in the config file. Its PIN
+comes only from `XKEY_PIV_PKCS11_PIN`.
 
 ## PIV on a paired phone
 
 Certificates and keys can also live in a paired phone's hardware Keystore.
 See [phone-hsm/user.md](../phone-hsm/user.md) and
-[phone-hsm/cli.md](../phone-hsm/cli.md#piv-on-the-phone) for `device
-phone-list`, `phone-generate`, `phone-push-cert`, `phone-pull-cert` and
-`piv-sync`.
+[phone-hsm/cli.md](../phone-hsm/cli.md#piv-on-the-phone) for `piv
+phone-list`, `piv phone-generate`, `piv phone-push-cert` and `piv
+phone-pull-cert`.

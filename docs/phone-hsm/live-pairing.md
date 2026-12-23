@@ -13,7 +13,7 @@ turn. It links to the reference documents and does not repeat them:
 [`user.md`](user.md) (pairing, allow-list, troubleshooting),
 [`engineering.md`](engineering.md) (the attested-application check),
 [`../configuration/enterprise-mode.md`](../configuration/enterprise-mode.md)
-(the sealed policy) and [`../fido2/README.md`](../fido2/README.md) (the
+(the sealed policy) and [`../fido2/user.md`](../fido2/user.md) (the
 `xkey fido2` daemon).
 
 The examples use `https://xkms.example.com:8443` for xkmsd, `Pixel-8` for the
@@ -21,9 +21,11 @@ phone and `alice@example.com` for the account. Use your own values.
 
 ## What you need
 
-- A Linux desktop with an `xkey` binary built with the `ble` tag. The release
-  and `make build-cli` builds include it. Without the tag,
-  `--backend phone` fails with the BLE-unavailable error.
+- A Linux desktop with an `xkey` binary built with the `ble` tag. `make build`
+  and `make build-cli` include it; the release binaries published up to
+  23 December 2026 do not. `go version -m <binary>` prints the build's
+  `-tags` line, which must name `ble`. Without the tag, `--backend phone`
+  fails with the BLE-unavailable error.
 - BlueZ running on the desktop, and `sudo` rights for `xkey fido2` (it
   creates a UHID device).
 - The phone with xkey-android installed **from the release build**, Bluetooth

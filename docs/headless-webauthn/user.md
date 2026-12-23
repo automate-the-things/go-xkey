@@ -1,6 +1,7 @@
 # Headless WebAuthn — User Guide
 
-> **Status: NORMATIVE** · Feature: `headless-webauthn` · Module: `go-xkey` · Last verified: 2026-09-06
+> **Status: NORMATIVE** · Feature: `headless-webauthn` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## What this is for
 
@@ -22,7 +23,7 @@ a file.
 ```
 xkey auth register \
     --server https://kms.example.com:8443 \
-    --spki-pin "$PIN" \
+    --spki-pin "$SPKI_PIN" \
     --setup-token "$SETUP_TOKEN" \
     --email agent-build@example.com --display-name "Build agent"
 ```
@@ -49,8 +50,8 @@ printf '%s' "$CTAP_PIN" | xkey auth register --pin-stdin \
     --spki-pin "$SPKI_PIN" --email agent-build@example.com
 ```
 
-`XKEY_PIN` works too, and `--pin` exists for local development only — anyone on
-the machine can read it out of `ps`.
+`XKEY_PIN` works too. There is no `--pin` flag: a PIN on the command line can be
+read out of `ps` by anyone on the machine.
 
 If you leave the PIN out, the command tells you so by name rather than reporting
 a CTAP error. If you get it wrong, it tells you how many attempts remain. **Do
@@ -64,7 +65,7 @@ A key with no PIN configured needs none of this and works as before.
 ```
 printf '%s' "$CTAP_PIN" | xkey auth login --pin-stdin \
     --server https://kms.example.com:8443 --email agent-build@example.com
-xkey auth status -o json
+xkey auth status
 ```
 
 Drop the `--pin-stdin` pipe if your authenticator has no PIN.
@@ -76,7 +77,9 @@ export TOKEN=$(xkey auth token --server https://kms.example.com:8443)
 xkmsctl --server https://kms.example.com:8443 --token "$TOKEN" key list
 ```
 
-`xkey auth refresh` renews; `xkey auth logout` ends it.
+When the session expires, run `xkey auth login` again: a WebAuthn session has
+no refresh token, so `xkey auth refresh --server URL` works only for `--piv`
+sessions. `xkey auth logout --server URL` ends a session.
 
 ## The PIV alternative
 
@@ -91,19 +94,56 @@ outcome.
 
 ## A CI job, start to finish
 
-```
-xkey fido2 --storage file --storage-path "$XDG_DATA_HOME/xkey" \
-           --backend tpm2 --require-touch=false --notify none &
+A normal user cannot open `/dev/uhid`, so the daemon fails until the host is
+set up once, as root:
 
-# $PIN is the server's SPKI pin; $XKEY_PIN is the authenticator's CTAP2 PIN.
-printf '%s' "$XKEY_PIN" | xkey auth register --pin-stdin \
-                   --server "$XKMS" --spki-pin "$PIN" \
+```
+sudo xkey uhid setup      # loads uhid, installs the udev rule, adds you to group input
+# log out and back in (or start a new login session for the CI user)
+```
+
+Then, in the job:
+
+```
+# $SPKI_PIN is the server's SPKI pin; $CTAP_PIN is the authenticator's CTAP2 PIN.
+# First run on a new store: --set-pin-stdin gives it its first PIN.
+printf '%s' "$CTAP_PIN" | xkey fido2 --storage file --backend software \
+    --set-pin-stdin --require-touch=false --notify none &
+tries=0
+until xkey fido2 status >/dev/null 2>&1; do
+    tries=$((tries + 1)); [ "$tries" -ge 30 ] && exit 1
+    sleep 1
+done
+
+printf '%s' "$CTAP_PIN" | xkey auth register --pin-stdin \
+                   --server "$XKMS" --spki-pin "$SPKI_PIN" \
                    --setup-token "$SETUP_TOKEN" --email agent-build@example.com
-printf '%s' "$XKEY_PIN" | xkey auth login --pin-stdin \
+printf '%s' "$CTAP_PIN" | xkey auth login --pin-stdin \
                    --server "$XKMS" --email agent-build@example.com
 
 xkmsctl --server "$XKMS" --token "$(xkey auth token --server "$XKMS")" key list
 ```
+
+The store is `~/.xkey/data/fido2` unless `--storage-path` names another
+directory. A new store has no PIN, and `auth register --pin-stdin` against it
+fails with PIN-not-set, so the first daemon start seeds one with
+`--set-pin-stdin`. That flag sets the first PIN only: on a store that already
+holds a PIN the daemon refuses to start, so a job that reuses its store drops
+`--set-pin-stdin` from the second run on. The wait loop holds the job until the
+daemon answers, and gives up after 30 seconds.
+
+The job registers and logs in while one daemon runs. A job that reuses its
+store in a later run also needs the signing key: with `--storage file` the
+`software` backend keeps the PIN and the credential record but holds the key
+in memory, so after a restart the credential no longer signs. To reuse a
+credential across runs, run `xkey barrier init --strategy software` once for
+the CI user and start
+the daemon with `--storage barrier`, supplying the barrier password with
+`--barrier-password-file` or `XKEY_BARRIER_PASSWORD` (standard input already
+carries the CTAP2 PIN).
+
+Do not name the CTAP2 PIN variable `XKEY_PIN` in the job's environment: with
+`--backend tpm2`, the daemon reads `XKEY_PIN` as the Platform SRK PIN.
 
 The PIN sent with each ceremony is the user verification, and
 `--require-touch=false` tells the daemon not to ask for a touch on top of it.
@@ -112,20 +152,23 @@ right here and wrong on a laptop. There is no flag that reports a verification
 nobody performed: a ceremony that carries no PIN waits for `xkey touch`, and
 its credential is registered without user verification.
 
-`--backend tpm2` is what makes this credential better than a file: it cannot be
-copied off the machine.
+`--backend tpm2` would make the key impossible to copy off the machine, but it
+needs more setup and does not keep its keys across a daemon restart with any
+storage, so it suits only a job that registers and logs in within one daemon
+run. Before using it, run `xkey tpm install` and, if you want an SRK PIN,
+`xkey tpm srk enroll`; give the CI user access to `/dev/tpmrm0`; and pass the
+SRK PIN with `--pin-file`, because standard input carries the CTAP2 PIN.
 
 ## Troubleshooting
 
 | What you see | What it means | What to do |
 |---|---|---|
 | SPKI pin mismatch | the server did not verify | **stop.** Confirm the pin out of band |
-| "authenticator not found" | no `xkey fido2` daemon running | start it first |
-| enrolment created an account nobody asked for | the login key defaulted to the OS user, which the server looked up as an email and missed | pass `--email`; there is no default and no `--username` flag |
+| "no FIDO2 authenticator available" | no security key attached and no `xkey fido2` daemon running | start it first |
 | a bare 401 with no detail | intentional — the server does not say why | read the client's error, then the server log |
 | routes return 404 | the server has no token issuer configured | server-side |
 | it hangs at login | the authenticator is waiting for a touch: no PIN was sent, or `--require-touch` is still on | send the PIN with `--pin-stdin` and run the daemon with `--require-touch=false`; or answer with `xkey touch` |
-| the token works, then stops | the session expired | `xkey auth refresh` |
+| the token works, then stops | the session expired | `xkey auth login` again; `xkey auth refresh --server URL` renews only `--piv` sessions |
 | 429 | login rate limiter | back off |
 
 ## Where to go next
@@ -133,4 +176,4 @@ copied off the machine.
 - The authenticator holding the credential: [`../virtual-authenticator/user.md`](../virtual-authenticator/user.md)
 - Running unattended: [`../agent-automation/user.md`](../agent-automation/user.md)
 - Getting the SPKI pin and the CA bundle: [`../platform-trust/user.md`](../platform-trust/user.md)
-- The server side: [`../../../docs/webauthn/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/user.md)
+- The server side: [`go-xkms/docs/webauthn/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/user.md)

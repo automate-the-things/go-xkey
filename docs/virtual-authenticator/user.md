@@ -1,6 +1,7 @@
 # Virtual FIDO2 Authenticator — User Guide
 
-> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-09-27
+> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## What this does
 
@@ -15,8 +16,17 @@ TPM, or on a paired phone.
 
 - Linux (the UHID path is Linux-only; the Chrome DevTools bridge is the
   cross-platform route for browser testing).
-- Permission to create a UHID device. "Cannot create device" almost always means
-  `/dev/uhid` permissions — a udev rule, not a broken build.
+- Permission to create a UHID device. A normal user cannot open `/dev/uhid`
+  until it is set up once, as root:
+
+  ```
+  sudo xkey uhid setup      # loads uhid, installs the udev rule, adds you to group input
+  ```
+
+  `xkey uhid setup` refuses to run without root. Log out and back in
+  afterwards so the new group applies. `fido2: UHID open failed` or
+  `fido2: UHID create failed` almost always means this step is missing, not a
+  broken build.
 
 ## First run
 
@@ -27,22 +37,91 @@ xkey fido2
 That works, and it uses `--storage memory`, which means **your credentials
 disappear when you stop it**. Fine for a look; not what you want next.
 
+`--storage file` (in `~/.xkey/data/fido2` by default) keeps the PIN and the
+credential records, but the signing keys of the `software` backend are held
+in memory and are lost when the daemon stops: after a restart the site no
+longer finds a usable credential. To keep passkeys usable after a restart,
+run `xkey barrier init --strategy software` once and then use the barrier store, which holds the
+records and the `software` backend's keys:
+
+```
+xkey barrier init --strategy software
+```
+
+```
+read -rs -p 'Barrier password: ' XKEY_BARRIER_PASSWORD; echo; export XKEY_BARRIER_PASSWORD
+```
+
+```
+xkey fido2 --storage barrier
+```
+
+Or use `--backend phone` with `--storage file` or `barrier`, whose keys stay
+on the paired phone. `--backend tpm2` does not keep its keys across a restart
+with any storage.
+
+`--barrier-password-stdin` reads standard input to its end, so typed at a
+terminal the password is shown and needs Ctrl-D to finish; use it for a pipe
+or a redirect, and otherwise the environment variable as above or
+`--barrier-password-file`.
+
 ## The configuration to actually use
+
+Once, before the first start, initialize the barrier:
+
+```
+xkey barrier init --strategy software
+```
+
+Then type the barrier password. Each `read -rs` line is a block of its own:
+it waits for typed input, so a pasted line after it would be read as the
+password or the PIN.
+
+```
+read -rs -p 'Barrier password: ' XKEY_BARRIER_PASSWORD; echo; export XKEY_BARRIER_PASSWORD
+```
+
+Type the new FIDO2 PIN:
+
+```
+read -rs -p 'New FIDO2 PIN: ' PIN; echo
+```
+
+Start the daemon:
 
 ```
 echo "$PIN" | xkey fido2 \
-    --storage file --storage-path "$XDG_DATA_HOME/xkey" \
-    --backend tpm2 --attestation tpm \
+    --storage barrier --backend software --attestation packed \
     --pin --set-pin-stdin --require-touch \
     --notify dialog
 ```
 
-- **`--storage file`** — credentials survive restarts. `--storage barrier`
-  encrypts them.
-- **`--backend tpm2`** — the keys live in the machine's TPM rather than in a
-  file. `--backend phone` puts them in a paired phone's secure element.
-- **`--attestation tpm`** — the authenticator tells relying parties honestly
-  what it is. `none` says nothing.
+Use `--set-pin-stdin` on the first start only. Once the store holds a PIN, the
+daemon refuses it (`fido2: --set-pin-stdin refused: a PIN is already
+configured in this store`); drop the flag and the pipe afterwards.
+`--set-pin-stdin` cannot be combined with `--barrier-password-stdin`: both
+read standard input, the barrier password is read first and takes all of it,
+and the PIN then reads nothing, so the daemon logs the failure and starts
+without setting a PIN. Pass the barrier password through
+`XKEY_BARRIER_PASSWORD` or `--barrier-password-file` when you set the PIN.
+
+- **`--storage barrier`** — encrypts the credential records and, with the
+  `software` backend, also keeps the signing keys, so passkeys keep working
+  after a restart. It needs `xkey barrier init --strategy software` first and
+  the barrier password
+  from `--barrier-password-stdin`, `--barrier-password-file` or
+  `XKEY_BARRIER_PASSWORD`. `--storage file` keeps the records and the PIN
+  but not the `software` backend's keys.
+- **`--backend software`** — the keys live in xkey's own store.
+  `--backend phone` puts them in a paired phone's secure element; run
+  `xkey device pair` first. `--backend tpm2` creates the keys in the machine's
+  TPM; run `xkey tpm install` first, and if you enrolled a Platform SRK PIN
+  (`xkey tpm srk enroll`), pass it with `--pin-file` or `XKEY_PIN`, because
+  standard input already carries the CTAP2 PIN. The `tpm2` backend does not
+  keep its keys across a restart with any storage.
+- **`--attestation packed`** — the authenticator tells relying parties
+  what it is. `none` says nothing. `tpm` attests with the TPM and requires
+  `--backend tpm2`.
 - **`--pin` / `--require-touch`** — a PIN and a deliberate act, the way a real
   key works. Both are already the defaults.
 
@@ -65,8 +144,6 @@ the verification; the authenticator reports it because it checked it. A
 ceremony that carries no PIN still waits for a touch, which a script can supply
 with `xkey touch`.
 
-Same for `--require-touch=false`, more narrowly.
-
 ## At-rest encryption of the passkey store
 
 `--storage barrier` and the GUI (once you run `xkey barrier init`) encrypt
@@ -85,7 +162,7 @@ path=... remedy="run 'xkey barrier init' to encrypt the passkey store"
 
 `--storage memory` never touches disk, so it never carries this warning.
 `xkey fido2 status` also reports which store is live and whether it is
-encrypted — see [`cli.md`](cli.md#xkey-fido2-start--status).
+encrypted — see [`cli.md`](cli.md#xkey-fido2-status).
 
 ## Choosing where the keys live
 
@@ -101,7 +178,6 @@ credentials are hardware-backed, `--backend` is the thing that makes it true.
 ## Per-site policy
 
 ```
-xkey uhid setup
 xkey fido2 policy list
 xkey fido2 policy set …
 xkey fido2 profile show
@@ -128,15 +204,15 @@ xkey at all can use Chrome's virtual authenticator on its own instead — see
 
 | What you see | What it means | What to do |
 |---|---|---|
-| "cannot create device" | no permission for `/dev/uhid` | add a udev rule |
-| credentials gone after a restart | `--storage memory`, the default | use `--storage file` or `barrier` |
+| `fido2: UHID open failed` or `fido2: UHID create failed` | no permission for `/dev/uhid` | `sudo xkey uhid setup`, then log out and back in |
+| credentials gone after a restart | `--storage memory`, the default; or `--storage file` with the `software` backend, or `--backend tpm2` with any storage, which keep the records but lose the signing keys | use `--storage barrier --backend software`, or `--backend phone` with `file` or `barrier` storage |
 | the browser hangs at "touch your key" | you were never prompted | `--notify none` with `--require-touch` — set `--notify dialog` |
 | the site does not offer the key | the daemon is not running, or the device was not created | `xkey fido2 status` |
 | "no credentials" on a site you registered with | credentials are per relying party, and were lost or are in another store | check `--storage` and `--storage-path` |
 | PIN blocked | too many wrong attempts | the authenticator's PIN retry policy, same as real hardware |
 | a `tpm2` backend refuses to start | the TPM is unreachable | it will not fall back to software — fix the TPM |
 | it works for you but not for an agent | the agent cannot touch anything | send the PIN with the ceremony and run with `--require-touch=false`, or have the agent call `xkey touch` |
-| "this device has no Security Officer PIN" | the token was never initialized, so administrative operations are refused | `xkey fido2 init-token` — see [`cli.md`](cli.md#the-token-lifecycle--init-token-and-change-so-pin) |
+| "this device has no Security Officer PIN" | the token was never initialized, so administrative operations are refused | `xkey fido2 init-token` — see [`cli.md`](cli.md#the-token-lifecycle--init-token-change-so-pin-and-provision-attestation) |
 | "the FIDO2 daemon is running and owns the device state" | `init-token`, `change-so-pin` and `provision-attestation` write persisted state the running daemon would overwrite | stop the daemon, run the command, start it again |
 
 ## Where to go next
@@ -144,4 +220,4 @@ xkey at all can use Chrome's virtual authenticator on its own instead — see
 - Logging in headlessly: [`../headless-webauthn/user.md`](../headless-webauthn/user.md)
 - Automating presence for agents and CI: [`../agent-automation/user.md`](../agent-automation/user.md)
 - Using a phone as the secure element: [`../phone-hsm/user.md`](../phone-hsm/user.md)
-- The server side that verifies all this: [`../../../docs/webauthn/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/user.md)
+- The server side that verifies all this: [`go-xkms/docs/webauthn/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/user.md)

@@ -1,6 +1,7 @@
 # Device Pairing and Enrollment — User Guide
 
-> **Status: NORMATIVE** · Feature: `device` · Module: `go-xkey` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `device` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 This page covers the two things you bring a second machine into xkey's trust
 boundary for: using a phone as a hardware key backend, and letting a remote
@@ -10,16 +11,37 @@ see [phone-hsm/user.md](../phone-hsm/user.md).
 
 ## Pair a phone over Bluetooth
 
+Requires a binary built with the `ble` tag. The release binaries published up
+to 23 December 2026 are built without it. `go version -m <binary>` prints the
+build's `-tags` line, which must name `ble`; otherwise build from source with
+`make build`, or `make build-cli` for the CLI only (both include `ble`).
+
+### Allow the phone app first
+
+Pairing is refused until the phone app is on an allow-list. Before pairing,
+create `~/.xkey/devices.yaml` (or `$XKEY_HOME/devices.yaml`):
+
+```yaml
+attestation_policy:
+  allowed_applications:
+    - package_name: com.automatethethings.xkey
+      signing_digests:
+        - <hex SHA-256 of the app's signing certificate>
+```
+
+No page yet gives the signing digest of the released app.
+
+### Scan and pair
+
 ```
 xkey device scan
 xkey device pair
 xkey device pair --device "Pixel-8" --timeout 60s
 ```
 
-Requires a binary built with `-tags ble` (the release binaries are). The
-phone must be running the xkey-android app and advertising. Pairing performs
-a Noise XX handshake and, unless your policy says otherwise, refuses to
-complete if the phone's hardware attestation cannot be verified.
+The phone must be running the xkey-android app and advertising. Pairing
+performs a Noise XX handshake and, unless your policy says otherwise, refuses
+to complete if the phone's hardware attestation cannot be verified.
 
 ## After pairing, reach the phone over the network instead of BLE
 
@@ -64,13 +86,17 @@ If enrollment fails with "the master did not accept the issued agent
 certificate," check that the master's `agent start --tls-ca` trusts the same
 xkmsd certificate authority this device enrolled against.
 
-## Check status, and unpair
+## List pairings, and unpair
 
 ```
 xkey device list
 xkey device status
 xkey device unpair "Pixel-8"
 ```
+
+`device status` prints the stored pairing record (name, address, pairing
+time). It does not contact the phone: its Status line always reads
+"Paired (connection check requires BLE)".
 
 A handshake or attestation-fingerprint mismatch on a previously paired
 device is a security event, not routine connectivity noise — find out why

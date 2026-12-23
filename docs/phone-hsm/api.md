@@ -1,9 +1,10 @@
 # Phone as HSM — API
 
-> **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-09-25
+> **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 Transport shapes:
-[`../../../docs/key-management/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/api.md).
+[`go-xkms/docs/key-management/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/api.md).
 
 ## The seventh transport
 
@@ -16,13 +17,13 @@ what its device protocol can and nothing else.
 | Channel | USB AOA, TCP relay, or BLE |
 | Session | Noise XX — `Noise_XX_25519_ChaChaPoly_SHA256` |
 | Payload | JSON-RPC over the encrypted session |
-| Streaming | none — the transport only implements `Connect`/`Close`/`Healthy`/`Request` |
+| Streaming | none — every operation is a unary `Request`; `ErrStreamNotSupported` is re-exported for callers that classify errors by it |
 | Concurrency | serialised; one request at a time per session |
-| Implementation | `go-xkms/pkg/api/transport/usb`, `pkg/pairing` |
+| Implementation | `go-xkms/pkg/api/transport/usb`, `go-xkms/pkg/pairingproto`, `pkg/pairing` |
 
 ## What the channel carries
 
-The pairing protocol, split by concern in `pkg/pairing`:
+The pairing protocol, split by concern in `go-xkms/pkg/pairingproto`:
 
 | Domain | Protocol file |
 |---|---|
@@ -37,31 +38,40 @@ The pairing protocol, split by concern in `pkg/pairing`:
 | IDevID | `protocol_idevid.go` |
 | local / remote mode | `protocol_local.go`, `protocol_remote.go` |
 
-Each has a bridge on the desktop side (`bridge*.go`). `fragmentation.go` splits
-messages the transport cannot carry whole.
+The desktop side answers the phone's `remote.*` requests through the bridge in
+this repository's `pkg/pairing` (`bridge.go` and `bridge_*.go`).
+`go-xkms/pkg/pairingproto/fragmentation.go` splits messages the transport
+cannot carry whole.
 
-## What it explicitly does not carry
+## What it carries of the server API, and what it does not
 
-`go-xkms/pkg/api/transport/usb/transport.go` implements the full method sets of
-`PasswordService`, `SealStoreService` and `PolicyService` and returns
-`ErrNotSupported` — *"operation not supported by this protocol"* — for **every
-one**. The general server API does not travel over the phone channel; only the
-pairing protocol does.
+`go-xkms/pkg/api/transport/usb/transport.go` carries the password store
+(`PasswordAdd`, `PasswordGet`, `PasswordList`, `PasswordUpdate`,
+`PasswordDelete`, `PasswordGenerate`, `PasswordStoreStatus`,
+`PasswordStoreUnlock` and `PasswordStoreLock`) and
+the seal store (`SealStorePut`, `SealStoreGet`, `SealStoreList`,
+`SealStoreDelete`, `SealStoreReseal`, `SealStoreStatus`) to the phone as
+JSON-RPC requests over the Noise session.
 
-That is a design statement rather than a gap, which is why it is implemented as
-an explicit error rather than a missing method.
+Every other server method it implements (`PasswordStoreSetAccessMode`, and the TPM policy, trust root, OIDC
+credential, attestation endorsement and reference value, signing key binding
+and tenant TPM methods) returns `ErrNotSupported`, *"operation not supported by
+this protocol"*. That is a design statement rather than a gap, which is why it
+is implemented as an explicit error rather than a missing method.
 
 ## Connect is a security operation
 
-`Connect` (`transport.go:145`):
+`Connect` (`transport.go`):
 
-1. Fails immediately with `ErrNoiseNotConfigured` if no pairing keys are set —
+1. Fails with `ErrDirtyState` if the transport still holds a session or key
+   from an earlier connection; it never reconnects in place.
+2. Fails immediately with `ErrNoiseNotConfigured` if no pairing keys are set —
    **before touching the bus**.
-2. Opens the AOA channel.
-3. Runs the **identity exchange on every connection** — the phone's stream
+3. Opens the AOA channel.
+4. Runs the **identity exchange on every connection** — the phone's stream
    responder always expects it — binding the phone's attestation fingerprint
    into the Noise prologue.
-4. Completes the Noise XX handshake against `ExpectedRemoteStatic` and
+5. Completes the Noise XX handshake against `ExpectedRemoteStatic` and
    `ExpectedDeviceFingerprint`.
 
 Failure at any step closes the transport. There is no partially established
@@ -69,8 +79,8 @@ session.
 
 **Where the local static key comes from is invisible on the wire, and that is
 deliberate.** This host's Noise static private key is sealed at rest under
-the barrier when one exists, or kept in the legacy plaintext form with a
-warning logged when it does not (#42, see `engineering.md`'s
+the barrier when one exists, or kept in plaintext form with a
+warning logged when it does not (see `engineering.md`'s
 *`LocalNoisePrivateKey` custody* section); by the time `Connect` runs, the
 caller has already resolved it into protected memory either way, and the
 protocol above never carries or references which. `ErrNoiseNotConfigured`
@@ -94,12 +104,15 @@ the session.
 | Condition | Error |
 |---|---|
 | no pairing keys | `ErrNoiseNotConfigured` |
+| connect over residual session state | `ErrDirtyState` |
 | not connected | `ErrNotConnected` |
+| AOA channel could not be opened | `transport.ErrConnectionFailed` |
 | handshake or fingerprint mismatch | `transport.ErrConnectionFailed` (detail: `noise handshake: …`) |
 | send failed | `transport.ErrConnectionFailed`; **transport marked disconnected** |
-| decrypt failed | `transport.ErrInvalidResponse` |
+| encrypt failed | `transport.ErrInvalidRequest` |
+| decrypt or decode failed | `transport.ErrInvalidResponse` |
 | phone returned a JSON-RPC error | `ErrRequestFailed` with `[code] message` |
-| any service method | `ErrNotSupported` |
+| a server method not carried over USB | `ErrNotSupported` |
 
 A failed send disconnects rather than retrying: a Noise session cannot be
 resumed mid-nonce-sequence.
@@ -130,7 +143,7 @@ in the same change.** The canonical contract lives in the company documentation.
 
 ## Versioning
 
-`NoiseProtocolName` is a constant and there is **no suite negotiation**. Both
+`NoiseXXProtocolName` (`go-xkms/pkg/trust/bootstrap`) is a constant and there is **no suite negotiation**. Both
 sides must agree exactly, which is why changing it is a coordinated release
 rather than a version bump — and why the non-FIPS-approved ChaChaPoly suite is a
 cross-repo problem rather than a local one

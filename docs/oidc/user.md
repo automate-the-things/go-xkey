@@ -1,9 +1,14 @@
 # OIDC — User Guide
 
-> **Status: NORMATIVE** · Last verified: 2026-10-13
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Log in to a standard OIDC provider
+
+Register `http://localhost:8085/callback` as a redirect URI with the
+provider first. The port is the `oidc.callback_port` config key; give a
+different URI with `--redirect-url`. Some providers also require a client
+secret (`--client-secret`).
 
 ```bash
 xkey oidc login --issuer https://accounts.google.com --client-id YOUR_CLIENT_ID
@@ -22,10 +27,15 @@ xkey oidc login --provider google
 
 ## Protect the session with a barrier
 
-If you've run `xkey barrier init`, your OIDC session (access token, refresh
-token, ID token) is automatically encrypted at rest the same way your OATH
-codes and FIDO2 credentials already are — nothing extra to do at login time
-beyond supplying the barrier password when the command needs it:
+If you've run `xkey barrier init --strategy software`, your OIDC session
+(access token, refresh token, ID token) is automatically encrypted at rest the
+same way your OATH codes and FIDO2 credentials already are — nothing extra to
+do at login time beyond supplying the barrier password when the command needs
+it. A `tpm2` barrier made by `xkey barrier init` opens for `xkey oidc` only through an enrolled TPM
+auto-unseal policy (`xkey tpm policy auto-unseal`, see
+[seal/cli.md](../seal/cli.md#xkey-tpm-policy-auto-unseal)); the barrier
+password does not open it. With the policy enrolled the command still asks for
+a password, and any value will do:
 
 ```bash
 xkey oidc login --issuer https://accounts.google.com --client-id YOUR_CLIENT_ID \
@@ -33,13 +43,9 @@ xkey oidc login --issuer https://accounts.google.com --client-id YOUR_CLIENT_ID 
 ```
 
 Without a barrier, xkey warns once ("store is unencrypted at rest; run
-`xkey barrier init` to encrypt it") and stores the session as it always did
+`xkey barrier init` to encrypt it") and stores the session in a plain file
 — login still works, nothing is blocked, but the file is readable by
 anything with your file-system permissions.
-
-**Upgrading**: if you had a session stored before this change, it is not
-carried forward — the CLI does not read the old file format under any
-circumstances. Run `xkey oidc login` again.
 
 ## Check and refresh your session
 
@@ -140,3 +146,253 @@ imported and never refreshed, so they expire on their own date.
 
 The same credentials are reachable from the CLI with `xkey oidc` while an
 xkmsd is configured — see [cli.md](cli.md#server-mode-an-xkmsd-configured).
+
+## Overview
+
+xkey includes comprehensive support for OpenID Connect (OIDC) authentication with two distinct approaches:
+
+1. **Standard OIDC** - Compatible with any OIDC-compliant identity provider (Google, Microsoft, Okta, Auth0, Keycloak)
+2. **AWS Console Native Login** - Direct AWS authentication using DPoP (Demonstration of Proof-of-Possession)
+
+All authorization flows use PKCE (Proof Key for Code Exchange) for secure public client authentication.
+
+## Quick Start
+
+### Standard OIDC (Any Provider)
+
+```bash
+# Add a provider (saves configuration for reuse)
+xkey oidc providers add --name google \
+  --issuer https://accounts.google.com \
+  --client-id YOUR_CLIENT_ID
+
+# Login using saved provider (simplest!)
+xkey oidc login --provider google
+
+# Or login with explicit flags
+xkey oidc login --issuer https://accounts.google.com --client-id YOUR_CLIENT_ID
+
+# View current token
+xkey oidc token
+
+# Refresh when expired
+xkey oidc refresh
+
+# Logout
+xkey oidc logout
+```
+
+### AWS Console Native Login (DPoP)
+
+```bash
+# Direct AWS authentication (writes to ~/.aws/credentials)
+xkey oidc aws --region us-east-1
+
+# With specific profile
+xkey oidc aws --region us-east-1 --profile production
+
+# With auto-refresh in background
+xkey oidc aws --region us-east-1 --auto-refresh 840 --background
+
+# Or save as a provider for easy reuse
+xkey oidc providers add --name aws-prod \
+  --type aws \
+  --region us-east-1 \
+  --profile production \
+  --auto-refresh 840 \
+  --background
+
+# Then simply:
+xkey oidc login --provider aws-prod
+```
+
+---
+
+## Standard OIDC Providers
+
+### Testing with Mock Server
+
+The easiest way to test OIDC is with [navikt/mock-oauth2-server](https://github.com/navikt/mock-oauth2-server):
+
+```bash
+# Start the mock OIDC server
+docker run -p 8080:8080 ghcr.io/navikt/mock-oauth2-server:latest
+
+# Verify it's running
+curl http://localhost:8080/default/.well-known/openid-configuration
+
+# Test xkey
+xkey oidc login \
+  --issuer http://localhost:8080/default \
+  --client-id test-client
+```
+
+### Google
+
+1. Go to [Google Cloud Console](https://console.cloud.google.com/apis/credentials)
+2. Create OAuth client ID (Desktop app)
+3. Add `http://localhost:8085/callback` to redirect URIs
+
+```bash
+xkey oidc providers add --name google \
+  --issuer https://accounts.google.com \
+  --client-id YOUR_CLIENT_ID.apps.googleusercontent.com
+
+xkey oidc login --provider google
+```
+
+### Okta
+
+1. Sign up at [developer.okta.com](https://developer.okta.com)
+2. Create Native Application
+3. Set redirect URI: `http://localhost:8085/callback`
+4. Enable Refresh Token grant
+
+```bash
+xkey oidc providers add --name okta \
+  --issuer https://dev-XXXXXX.okta.com \
+  --client-id YOUR_CLIENT_ID \
+  --scopes "openid,profile,email,offline_access"
+
+xkey oidc login --provider okta
+```
+
+### Auth0
+
+1. Sign up at [auth0.com](https://auth0.com)
+2. Create Native application
+3. Add `http://localhost:8085/callback` to Allowed Callback URLs
+
+```bash
+xkey oidc providers add --name auth0 \
+  --issuer https://YOUR_TENANT.auth0.com \
+  --client-id YOUR_CLIENT_ID \
+  --scopes "openid,profile,email,offline_access"
+
+xkey oidc login --provider auth0
+```
+
+---
+
+## OIDC + AWS STS Integration
+
+For exchanging OIDC tokens from third-party IdPs (Okta, Google, etc.) for AWS credentials via STS `AssumeRoleWithWebIdentity`:
+
+### Setup
+
+1. **Configure IdP as AWS OIDC Provider:**
+   - AWS Console → IAM → Identity providers → Add provider
+   - Provider type: OpenID Connect
+   - Provider URL: Your IdP issuer
+   - Audience: Your OAuth client ID
+
+2. **Create IAM Role:**
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Principal": {
+      "Federated": "arn:aws:iam::ACCOUNT:oidc-provider/dev-XXX.okta.com"
+    },
+    "Action": "sts:AssumeRoleWithWebIdentity",
+    "Condition": {
+      "StringEquals": {
+        "dev-XXX.okta.com:aud": "YOUR_CLIENT_ID"
+      }
+    }
+  }]
+}
+```
+
+3. **Use with xkey:** `--exec` runs `scripts/aws-oidc-login.sh`, which is in
+   this repository but is not a release asset: run it from a checkout. It reads
+   `OIDC_ID_TOKEN` and `OIDC_EMAIL`, which xkey sets in its environment, and
+   `AWS_ROLE_ARN` (required), `AWS_REGION` (default `us-east-1`),
+   `AWS_PROFILE_NAME` (default `oidc`), `SESSION_DURATION` (default `3600`) and
+   `AWS_SHARED_CREDENTIALS_FILE`, which you set. It calls
+   `aws sts assume-role-with-web-identity` (it needs the `aws` CLI and `jq`)
+   and writes the credentials to the `[oidc]` profile of
+   `~/.aws/credentials`.
+
+```bash
+export AWS_ROLE_ARN="arn:aws:iam::123456789012:role/OIDCRole"
+
+xkey oidc login --provider okta \
+  --exec ./scripts/aws-oidc-login.sh \
+  --auto-refresh 2700
+```
+
+**Note:** For direct AWS Console authentication without STS, use `xkey oidc aws` instead.
+
+---
+
+## Quick Reference
+
+### Direct AWS Login
+
+```bash
+# Basic
+xkey oidc aws --region us-east-1
+
+# With profile
+xkey oidc aws --region us-east-1 --profile prod
+
+# With background auto-refresh
+xkey oidc aws --region us-east-1 --auto-refresh 840 --background
+
+# Save as provider for reuse
+xkey oidc providers add --name aws-prod --type aws --region us-east-1 --auto-refresh 840 --background
+xkey oidc login --provider aws-prod
+```
+
+### Standard OIDC Login
+
+```bash
+# Using provider
+xkey oidc login --provider google
+
+# Explicit flags
+xkey oidc login --issuer https://accounts.google.com --client-id ID
+
+# With auto-refresh
+xkey oidc login --provider okta --auto-refresh 1800 --background
+```
+
+### Provider Management
+
+```bash
+# Add standard OIDC
+xkey oidc providers add --name google --issuer URL --client-id ID
+
+# Add AWS
+xkey oidc providers add --name aws-prod --type aws --region us-east-1
+
+# List
+xkey oidc providers list
+
+# Remove
+xkey oidc providers remove google
+```
+
+### Background Refresh
+
+```bash
+# Start
+xkey oidc login --provider NAME --auto-refresh 1800 --background
+
+# Status
+xkey oidc status
+
+# Stop specific
+xkey oidc stop NAME
+
+# Stop all
+xkey oidc stop --all
+
+# View logs
+tail -f ~/.xkey/logs/NAME.log
+```
+
+---

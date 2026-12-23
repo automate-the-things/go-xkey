@@ -1,6 +1,7 @@
 # OATH TOTP/HOTP — Engineering
 
-> **Status: NORMATIVE** · Feature: `oath` · Module: `go-xkey` · Last verified: 2026-10-01
+> **Status: NORMATIVE** · Feature: `oath` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 See [architecture.md](architecture.md) for the component map before reading
 this document.
@@ -22,6 +23,7 @@ func NewCredential(name, issuer, otpType string) (*Credential, error)
 func NewCredentialFromManualEntry(accountName, issuer, secret string) (*Credential, error)
 func ParseURI(uri string) (*Credential, error)
 func GenerateSecret(length int) (string, error)
+func GenerateCredentialID(issuer, accountName string) string
 func (c *Credential) SetSecret(secret []byte) error // copies; the caller wipes secret
 func (c *Credential) Secret() ([]byte, error)       // caller-owned copy, nil when unset
 func (c *Credential) HasSecret() bool
@@ -72,8 +74,10 @@ const DefaultBackendID = "software"
 func OpenStores(storage xkms.StorageBackend, path string, ids []string, defaultID string) (*CompositeStore, error)
 func FilePartitionPath(path, id string) (string, error)
 
-// errors.go
+// errors.go -- typed wrappers; all but MessageError (which wraps nothing)
+// unwrap to the error they wrap
 type BackendError struct{ Err error; BackendID string }
+type DetailError, MessageError, SentinelCauseError, WrappedError
 ```
 
 The backend IDs come from `backendregistry.ConfiguredFor(cfg, CapOATH)`
@@ -105,12 +109,17 @@ calls for browser-extension TOTP autofill (`autofill/engineering.md`).
 ## Exported surface: `pkg/qrscan`
 
 ```go
+type Scanner struct {
+	AllowMultiple bool     // false: several codes return ErrMultipleQRCodesFound
+	Mode          ScanMode // ScanModeOTP (default), ScanModePairing, ScanModeAny
+}
 func NewScanner() *Scanner
 func NumDisplays() int
 func (s *Scanner) ScanScreen(displayIndex int) ([]*ScanResult, error)
 func (s *Scanner) ScanAllScreens() ([]*ScanResult, error)
 func (s *Scanner) ScanImage(img image.Image) ([]*ScanResult, error)
 func ScanScreenForOTP() (string, error)
+func ScanScreenForPairing() (string, error)
 ```
 
 ## Invariants
@@ -118,7 +127,7 @@ func ScanScreenForOTP() (string, error)
 - **The shared secret is never a plain Go string in `Credential`.** It lives
   in an unexported `*secure.Buffer` (mlocked, guard-paged memory);
   `SetSecret`/`Secret` are the only crossing points, and JSON
-  marshaling round-trips through the same protection (go-xkms#210).
+  marshaling round-trips through the same protection.
 - **`crypto/hmac`'s internal ipad/opad copy during HMAC computation is the
   one accepted residue outside protected memory** — `crypto/hmac` exposes no
   way to wipe it, and hand-rolling HMAC to avoid that would forfeit FIPS
@@ -127,9 +136,9 @@ func ScanScreenForOTP() (string, error)
   (`pkg/oath/generator.go:73`).
 - **Under `GODEBUG=fips140=only`, SHA-1 and secrets shorter than 112 bits
   (14 bytes) are refused with a typed error, not a stdlib panic.**
-  `fipsMode` (`pkg/oath/fips.go:22`) is `crypto/fips140.Enforced`, the
+  `fipsMode` (`pkg/oath/fips.go:23`) is `crypto/fips140.Enforced`, the
   flag `crypto/hmac` itself checks, so the package refuses exactly what the
-  stdlib refuses (owner ruling 116). Under `fips140=on` the stdlib still
+  stdlib refuses. Under `fips140=on` the stdlib still
   computes both, so they are accepted there. See `ErrAlgorithmNotFIPSApproved` and
   `ErrSecretTooShortForFIPS` below. SHA-1 stays the non-FIPS default: RFC
   6238 and every mainstream authenticator (Google Authenticator, Authy,
@@ -137,16 +146,16 @@ func ScanScreenForOTP() (string, error)
 - **A credential ID or name is unique across every backend.**
   `CompositeStore.Get`/`Delete` search all partitions, so `Add` refuses a
   duplicate held by any backend with `ErrCredentialExists`
-  (`pkg/oath/composite_store.go:227`). `Add` holds the write lock
+  (`checkDuplicate`, `pkg/oath/composite_store.go:228`). `Add` holds the write lock
   across that check and the insertion, so concurrent adds of one name to
-  two backends cannot both succeed (`composite_store.go:70`).
+  two backends cannot both succeed (`composite_store.go:71`).
 - **A partition file is named after its store file** (`<stem>@<id><ext>`,
-  `pkg/oath/backends.go:75`), and a store path containing `@` in its
+  `pkg/oath/backends.go:76`), and a store path containing `@` in its
   file name is refused (`ErrInvalidStorePath`), so two stores never share or
   alias a partition.
-- **The `software` partition is the historical location** (`oath/` keys,
-  `oath.json`), so credentials with no `BackendID` stay reachable
-  (`pkg/oath/backends.go:28`).
+- **The `software` partition holds credentials with no `BackendID`**
+  (`oath/` keys, `oath.json`), so they stay reachable
+  (`DefaultBackendID`, `pkg/oath/backends.go:29`).
 
 ## Errors
 
@@ -177,23 +186,29 @@ func ScanScreenForOTP() (string, error)
 `ErrOATHStoreOpenFailed`, `ErrOATHInvalidURI`, `ErrOATHInvalidCredential`,
 `ErrOATHAddFailed`, `ErrOATHListFailed`, `ErrOATHGenerateFailed`,
 `ErrOATHDeleteFailed`, `ErrOATHCredentialNotFound`, `ErrOATHScanFailed`,
-`ErrOATHNoQRFound`, `ErrOATHMultipleQRFound`.
+`ErrOATHNoQRFound`, `ErrOATHMultipleQRFound`, `ErrOATHSecretStdinEmpty`,
+`ErrOATHSecretStdinRead`.
+
+`pkg/qrscan` (`errors.go`): `ErrNoQRCodeFound`, `ErrInvalidQRContent`,
+`ErrScreenCaptureUnavailable`, `ErrNoDisplaysFound`,
+`ErrMultipleQRCodesFound`, `ErrScanCancelled`, `ErrDisplayIndexOutOfRange`,
+`ErrScreenCaptureFailed`, `ErrBitmapCreationFailed`.
 
 ## Configuration
 
 | Setting | Resolution | Notes |
 |---|---|---|
-| Store location | `--store` flag (unset default resolves to `~/.xkey/data/oath.json` via `resolveDataDir`, `datadir.go`, go-xkms#929) → barrier-or-file decision via `resolveSecretStoreBackend` when `--store` is left at default | See architecture.md's "At-rest encryption" |
+| Store location | `--store` flag (unset default resolves to `~/.xkey/data/oath.json` via `resolveDataDir`, `datadir.go`) → barrier-or-file decision via `resolveSecretStoreBackend` when `--store` is left at default | See architecture.md's "At-rest encryption" |
 | OATH backends | `backends.local` entries whose category offers `oath` (`software`, `pkcs11`), plus `software` | `backendregistry.ConfiguredFor` |
 | Default OATH backend | `xkey oath add --backend` → `backends.defaults.oath` → `software` | An unknown `--backend` is refused with `*oath.BackendError` |
-| Barrier password | `--barrier-password` → `--barrier-password-file` → `XKEY_BARRIER_PASSWORD` → interactive prompt | Only consulted when the default store resolves to the barrier |
+| Barrier password | `--barrier-password-stdin` → `--barrier-password-file` (first line) → `XKEY_BARRIER_PASSWORD` → interactive prompt on a terminal (`resolveBarrierPassword`) | Only consulted when the default store resolves to the barrier |
 
 ## Tests
 
 | File | Tags | Covers |
 |---|---|---|
-| `pkg/oath/credential_test.go` | (none) | `Credential` construction, validation, URI round-trip, secret protection |
-| `pkg/oath/secret_protected_test.go`, `secret_first_assignment_test.go`, `secret_helper_test.go` | (none) | mlocked-buffer invariants (go-xkms#210) |
+| `pkg/oath/credential_test.go`, `errors_test.go` | (none) | `Credential` construction, validation, URI round-trip, secret protection |
+| `pkg/oath/secret_protected_test.go`, `secret_first_assignment_test.go`, `secret_helper_test.go`, `secret_bytes_wire_test.go` | (none) | mlocked-buffer invariants |
 | `pkg/oath/generator_test.go` | (none) | RFC 4226/6238 vectors, skew validation |
 | `pkg/oath/fips_gate_test.go` | (none) | FIPS-mode algorithm/secret-length refusal |
 | `pkg/oath/store_test.go` | (none) | `FileStore`/`MemoryStore` CRUD |
@@ -201,18 +216,18 @@ func ScanScreenForOTP() (string, error)
 | `pkg/oath/composite_store_test.go` | (none) | `CompositeStore` routing/merge, unregistered-backend error |
 | `pkg/oath/backends_test.go` | (none) | partition prefixes/files, legacy credentials on `software`, invalid IDs, cross-backend duplicates (concurrent, under `-race`), partition files named after the store file, two stores in one directory isolated |
 | `pkg/backendregistry/capabilities_test.go` | (none) | `ConfiguredFor` backend selection and default |
-| `cmd/xkey/cmd/oath_test.go`, `oath_barrier_test.go`, `oath_run_test.go`, `oath_secret_helper_test.go` | `ble codec_json` | CLI verbs, barrier-vs-file store resolution, generate/list/remove flows |
-| `test/integration/oath/oath_test.go` | `integration` | the `xkey` binary end to end; `TestOATHCLI_MultiBackend` drives `--backend` across two backends via `--config` |
-| `cmd/xkey/cmd/oath_multibackend_864_test.go` | `ble codec_json` | `--backend` add/list/generate/remove over two backends (file and barrier), unknown-backend refusal, existing default-backend credentials, a `token1` credential through `xkey backup` create/restore and listed by the extension server |
+| `cmd/xkey/cmd/oath_test.go`, `oath_barrier_test.go`, `oath_run_test.go`, `oath_cov_test.go`, `oath_secret_helper_test.go` | (none) | CLI verbs, barrier-vs-file store resolution, generate/list/remove flows |
+| `test/integration/oath/oath_test.go`, `testutil.go` | `integration` | the `xkey` binary end to end; `TestOATHCLI_MultiBackend` drives `--backend` across two backends via `--config` |
+| `cmd/xkey/cmd/oath_multibackend_864_test.go` | (none) | `--backend` add/list/generate/remove over two backends (file and barrier), unknown-backend refusal, existing default-backend credentials, a `token1` credential through `xkey backup` create/restore and listed by the extension server |
 
-Run the package tests:
+`device_oath_sync_*_test.go` (phone sync) build only with the `ble` tag, and
+`device_oath_sync_stub_test.go` only without it.
 
-```
-cd xkey && GOWORK=off go test -tags 'ble codec_json' ./pkg/oath/...
-```
-
-Run the CLI tests:
+Run the package tests, the integration tests, and the whole unit suite
+(which includes `cmd/xkey/cmd`), from the repository root:
 
 ```
-cd xkey && GOWORK=off go test -tags 'ble codec_json' -run TestOATH ./cmd/xkey/cmd/...
+make test-oath
+make integration-test-oath
+make test
 ```

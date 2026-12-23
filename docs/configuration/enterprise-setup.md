@@ -1,6 +1,6 @@
 # Enterprise Setup Architecture
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > How personal and enterprise deployments differ; the wizard flows are normative in [setup-wizard](../setup-wizard/architecture.md), the policy fields and HMAC in [enterprise-mode.md](enterprise-mode.md).
 
 ## Deployment Modes
@@ -12,23 +12,30 @@
 
 Enterprise mode is detected by the existence of the HMAC file
 `~/.config/xkey/xkey_policy.hmac`, not by a config flag
-(`IsEnterpriseMode`, `pkg/config/policy_integrity.go:72`). A CLI command
+(`IsEnterpriseMode`, `pkg/config/policy_integrity.go:73`). A CLI command
 that acts on the policy consults it only through `config.LoadVerifiedPolicy`,
 which fails closed in enterprise mode until the SO PIN is supplied (see
 [enterprise-mode.md](enterprise-mode.md#verification-on-the-cli-path)).
 
 ## Unified Config
 
-All settings live in one YAML file. `Load` reads the first one found; the
-system file is a fallback, not a merge (`pkg/config/load.go:82-95`):
+All settings live in one YAML file. Each reader takes the first file found;
+the system file is a fallback, not a merge. The CLI and the desktop app look
+in different places:
 
-| Path | Role |
-|------|------|
-| `~/.config/xkey/xkey.yaml` | Per-user config, read first |
-| `/etc/xkey/xkey.yaml` | Read only when there is no user config (`load.go:34`, `:77`) |
+| Used by | Path | Role |
+|---------|------|------|
+| CLI | `--config <file>` | When given, the only file read; it must exist |
+| CLI | `$XKEY_HOME/config.yaml`, or `~/.xkey/config.yaml` | The home's config, read first (`LoadFromHome`, `pkg/config/load.go:129-165`) |
+| Desktop app | `~/.config/xkey/xkey.yaml` | Per-user config, read first (`Load`, `load.go:88-110`) |
+| Both | `/etc/xkey/xkey.yaml` | Read only when there is no per-user or home config (`SystemConfigPath`) |
+
+`xkey fido2` and `xkey extension serve` read their `fido2.*` keys in the
+desktop app's order (see
+[app-configuration.md](app-configuration.md#file-locations)).
 
 `XKEY_`-prefixed environment variables override the file (`XKEY_LOG_LEVEL=debug`).
-The top-level sections are those of `Config` (`pkg/config/config.go:28-48`):
+The top-level sections are those of `Config` (`pkg/config/config.go:29-49`):
 `policy`, `backend`, `backends`, `fido2`, `piv`, `oath`, `phone`, `xkmsd`,
 `oidc`, `agent`, `tpm`, `password_protection`, `trust`, `attestation`, `log`,
 `gui`, `state`, `barrier` and `device`. Their keys are in
@@ -41,11 +48,11 @@ freely by the user.
 
 | Scenario | Result |
 |----------|--------|
-| Policy section modified | HMAC mismatch at SO login; the SO is logged in with `tamper_detected` set and `DefaultPolicy()` stays in effect (`pkg/gui/services/auth_service.go:184-201`) |
+| Policy section modified | HMAC mismatch at SO login; the SO is logged in with `tamper_detected` set and `DefaultPolicy()` stays in effect (`pkg/gui/services/auth_service.go:185-202`) |
 | HMAC file deleted | Enterprise mode is no longer detected; the device runs in personal mode |
 | Both intact | Policy verified at SO login and applied for the session |
 
-The HMAC file has a `tpm_nv_index` field (`policy_integrity.go:65`), but
+The HMAC file has a `tpm_nv_index` field (`policy_integrity.go:66`), but
 nothing reads or writes it, so verification always needs the SO PIN.
 
 ## Setup Flows
@@ -60,7 +67,7 @@ described step by step in
 
 In enterprise mode the login gate (`AuthLoginGate.svelte`) takes the SO PIN
 or the User PIN. The SO lands in the admin shell (`AdminApp.svelte`), which
-can switch to the user app or log out (`AdminApp.svelte:21`); a user lands in
+can switch to the user app or log out (`AdminApp.svelte:22`); a user lands in
 the user app. In personal mode the gate is skipped. The `locked`, `user` and
 `so_admin` modes are in [enterprise-mode.md](enterprise-mode.md#authmode-states).
 
@@ -73,26 +80,26 @@ typed `*PolicyDeniedError`:
 | Field | Controls |
 |-------|----------|
 | `user_can_configure_auto_unseal` | `AppService.ToggleBarrierAutoUnseal` (also requires `allow_auto_unseal`) |
-| `user_can_configure_theme` | `AppService.SetTheme` (`app_service.go:593`) |
+| `user_can_configure_theme` | `AppService.SetTheme` (`app_service.go:594`) |
 | `user_can_manage_trust_store` | Mutating `TrustService` calls |
-| `user_can_view_audit_log` | `AuditService.GetEntries` / `ExportEntries` (`audit_service.go:120`, `:169`) |
-| `user_can_manage_sealed_data` | `SealService.SealData` / `DeleteBlob` (`seal_service.go:739`, `:993`) |
-| `user_can_change_own_pin` | `PINService.ChangeUserPIN` (`pin_service.go:351`) |
-| `user_can_toggle_dev_tools` | `AppService.SetDeveloperTools` (`app_service.go:643`; also requires `developer_tools_enabled`) |
-| `user_can_configure_extension` | `AutoFillService.SetEnabled` / `SetPolicy` / `SetRequireAuthentication` (`autofill_service.go:173`, `:245`, `:280`) |
+| `user_can_view_audit_log` | `AuditService.GetEntries` / `ExportEntries` (`audit_service.go:155`, `:210`) |
+| `user_can_manage_sealed_data` | `SealService.SealData` / `DeleteBlob` (`seal_service.go:740`, `:994`) |
+| `user_can_change_own_pin` | `PINService.ChangeUserPIN` (`pin_service.go:359`) |
+| `user_can_toggle_dev_tools` | `AppService.SetDeveloperTools` (`app_service.go:644`; also requires `developer_tools_enabled`) |
+| `user_can_configure_extension` | `AutoFillService.SetEnabled` / `SetPolicy` / `SetRequireAuthentication` (`autofill_service.go:174`, `:246`, `:281`) |
 
 The full field list, defaults and the requirement checks are in
 [enterprise-mode.md](enterprise-mode.md#policy-section).
 
 ## Factory Reset
 
-The confirmation screen (`frontend/src/views/FactoryReset.svelte:10`)
+The confirmation screen (`frontend/src/views/FactoryReset.svelte:11`)
 asks for the phrase `FACTORY RESET` and the SO PIN.
 `SetupWizardService.FactoryReset`
-(`pkg/gui/services/setup_wizard_service.go:1630`) refuses without a
+(`pkg/gui/services/setup_wizard_service.go:1631`) refuses without a
 verified SO PIN, then:
 
-1. Resets the TPM (`TPMService.FactoryReset`, `tpm_service.go:1398`)
+1. Resets the TPM (`TPMService.FactoryReset`, `tpm_service.go:1401`)
 2. Removes the policy HMAC file, leaving enterprise mode
 3. Removes the unified config file
 4. Resets the GUI config, so setup runs on next launch

@@ -1,15 +1,23 @@
 # Phone as HSM — CLI
 
-> **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 Binary: `xkey`, group `device` (`cmd/xkey/cmd/device*.go`).
 
+Every `device` verb takes the group's `--trust-new-devices` flag (allow a
+connection to an unpaired device, with an empty prologue; default from the
+config key `device.trust_new_devices`, `false`).
+
 ## Pairing
+
+`device pair` is refused until the phone app is allow-listed in
+`devices.yaml`: see [Before you pair](user.md#before-you-pair-allow-list-the-phone-app).
 
 | Verb | Flags |
 |---|---|
-| `device scan` | — |
-| `device pair` | `--device` (name or address), `--timeout` (scan timeout), `--force` (re-pair even if already paired), `--so-pin-stdin` / `--so-pin` / `XKEY_SO_PIN` (verify a sealed enterprise policy so it is honoured in both directions; see below), `--barrier-password` / `--barrier-password-file` / `XKEY_BARRIER_PASSWORD` (seal the new pairing's key, if a barrier exists; see *The barrier, when one exists* below) |
+| `device scan` | `--timeout` (scan timeout; default from `device.scan_timeout`, `30s`) |
+| `device pair` | `--device` (name or address), `--timeout` (scan timeout; default from `device.scan_timeout`, `30s`), `--force` (re-pair even if already paired), `--so-pin-stdin` / `XKEY_SO_PIN` (verify a sealed enterprise policy so it is honoured in both directions; see below), `--barrier-password-stdin` / `--barrier-password-file` / `XKEY_BARRIER_PASSWORD` (seal the new pairing's key, if a barrier exists; see *The barrier, when one exists* below) |
 | `device list` | — |
 | `device status` | `--device` (check a specific device) |
 | `device unpair <device-name>` | `--force` (skip confirmation) |
@@ -19,24 +27,25 @@ xkey device scan
 xkey device pair
 xkey device pair --device "Pixel-8" --timeout 60s
 echo -n "$SO_PIN" | xkey device pair --so-pin-stdin   # sealed enterprise policy, verified
-xkey device list -o json
+xkey device list
 xkey device status --device "Pixel-8"
 ```
 
 Pairing is the moment of trust: both ends exchange and verify static public
-keys, and the phone's attestation fingerprint is bound into the session. Use
+keys, and the phone's attestation fingerprint is bound into the session.
+
 In an enterprise deployment the config directory is sealed (`xkey_policy.hmac`
 is present) and the SO-controlled pairing policy is consulted only after it has
 been verified with the Security Officer PIN. Supply it with `--so-pin-stdin`
-(preferred), `XKEY_SO_PIN` or `--so-pin`; a sealed policy that does not verify
+(preferred) or `XKEY_SO_PIN`; a sealed policy that does not verify
 refuses the pairing (`ErrPairingPolicyRefused`). Without an SO PIN the sealed
 policy is not consulted and an unattestable device is refused whatever
-`devices.yaml` says (#118).
+`devices.yaml` says.
 
 `--force` only when you mean to replace an existing pairing — it discards the
 old binding.
 
-## The barrier, when one exists (#42)
+## The barrier, when one exists
 
 `device pair`, `device listen` and `device attest-device` open this host's
 barrier, if one has been initialized, **before** doing anything else with a
@@ -44,7 +53,7 @@ paired device's Noise static private key — pairing to seal the new key into
 it, the other two to unseal an existing one.
 
 **A host that has never run `xkey barrier init` is not refused.** Pairing
-writes the key in the same legacy plaintext form xkey has always used, and
+writes the key in plaintext form (raw base64, no prefix) and
 logs one warning naming the fix:
 
 ```
@@ -64,8 +73,18 @@ into protecting this key. Supply the password with `--barrier-password-stdin`, a
 file via `--barrier-password-file`, or `XKEY_BARRIER_PASSWORD` for unattended
 use (e.g. `device listen` run from a service unit):
 
+`xkey barrier init --strategy software` asks for the password twice in the
+terminal, so run it on its own, once, to start protecting this key. `xkey
+device pair` opens the barrier with the password and cannot use a `tpm2`
+barrier:
+
 ```
-xkey barrier init                                          # once, to start protecting this key
+xkey barrier init --strategy software
+```
+
+Then pair and listen:
+
+```
 xkey device pair --barrier-password-file /run/secrets/xkey-barrier
 XKEY_BARRIER_PASSWORD="$(cat /run/secrets/xkey-barrier)" xkey device listen
 ```
@@ -73,11 +92,11 @@ XKEY_BARRIER_PASSWORD="$(cat /run/secrets/xkey-barrier)" xkey device listen
 **There is no migration between the two forms.** Which form a reader expects
 is decided by this host's barrier state at read time, not by inspecting the
 stored record: with a barrier open, only the sealed form is accepted; with
-none open, only the legacy plaintext form is. A device paired before a
+none open, only the plaintext form is. A device paired before a
 barrier existed keeps connecting as long as that stays true — but running
-`xkey barrier init` on a host with existing legacy-plaintext pairings does
+`xkey barrier init` on a host with existing plaintext pairings does
 **not** upgrade them: the next `device listen` or `device attest-device`
-against one now refuses with a re-pair message (`pairing:` `... re-pair this
+against one refuses with a re-pair message (`pairing:` `... re-pair this
 device`) instead of connecting. Re-pair the device (`xkey device pair`) to
 write a fresh sealed record. Every other device-backed verb below
 (`oath sync`, `share`, `import`, `sync-*`, `enroll-phone`, `fido2 --backend
@@ -101,7 +120,7 @@ the verbs below are the phone-specific ones this folder owns.
 | Verb | Flags |
 |---|---|
 | `device attest <key-id>` | `--device` (specific paired device), `--no-verify` (skip certificate chain verification), `--timeout` (default `1m0s`, includes biometric wait) |
-| `device attest-device` | `--device` (defaults to the default device), `--force` (ignore the grace period and re-attest anyway), `--set-grace-period` (duration, e.g. `5m`, `30m`; default `0s`), `--barrier-password` / `--barrier-password-file` (opens a barrier if one exists — #42, see above) |
+| `device attest-device` | `--device` (defaults to the default device), `--force` (ignore the grace period and re-attest anyway), `--set-grace-period` (duration, e.g. `5m`, `30m`; default `0s`), `--barrier-password-stdin` / `--barrier-password-file` (opens a barrier if one exists, see above) |
 | `device device-info [device-name]` | — |
 | `device enroll-phone` | `--device` (defaults to the default device), `--ca` (`local` or `xkms`, default `local`), `--subject` (subject DN to request), `--validity` (credential lifetime and re-attestation cadence; duration, default `0s` meaning 90 days), `--min-security-level` (`software`, `trusted_environment`, or `strongbox`; default `trusted_environment`), `--require-verified-boot` (default `true`), `--allow-package` (Android package name, repeatable), `--allow-signer` (hex SHA-256 signing digest, repeatable), `--allow-unpinned` (permit an allow-listed package with no signing digest; development only, default `false`) |
 
@@ -138,7 +157,7 @@ documented once, here.
 
 | Verb | Flags |
 |---|---|
-| `oath sync` | `--device`, `--store` (default `~/.xkey/data/oath.json`), `--barrier-password` / `--barrier-password-file`, `--timeout` (default `1m0s`) |
+| `oath sync` | `--device`, `--store` (default `~/.xkey/data/oath.json`), `--barrier-password-stdin` / `--barrier-password-file`, `--timeout` (default `1m0s`) |
 | `oath push <name-or-id>` | Same flags as `oath sync` |
 | `oath pull` | Same flags as `oath sync` |
 | `device share <backend> <key-id>` | `--device`, `--label` (label for the shared key on the phone), `--timeout` (default `1m0s`) |
@@ -146,10 +165,10 @@ documented once, here.
 | `device share-policy list` | — |
 | `device share-policy remove <backend> <key-id>` | — |
 | `device share-policy set <backend> <key-id>` | `--allow` (default `false`), `--devices` (comma-separated fingerprints), `--share-public` (default `true`), `--share-private` (software keys only, default `false`), `--share-symmetric` (default `false`) |
-| `device sync` | `--all` (default `true`), `--oath`, `--passwords`, `--trust-store` (select specific stores instead of all), `--dry-run`, `--device`, `--barrier-password` / `--barrier-password-file`, `--timeout` (default `1m0s`) |
+| `device sync` | `--all` (default `true`), `--oath`, `--passwords`, `--trust-store` (select specific stores instead of all), `--dry-run`, `--device`, `--barrier-password-stdin` / `--barrier-password-file`, `--timeout` (default `1m0s`) |
 | `device sync-pull` | Same flags as `device sync`, pull direction only |
 | `device sync-push` | Same flags as `device sync`, push direction only |
-| `device sync-status` | `--device`, `--barrier-password` / `--barrier-password-file`, `--timeout` (default `1m0s`) |
+| `device sync-status` | `--device`, `--barrier-password-stdin` / `--barrier-password-file`, `--timeout` (default `1m0s`) |
 
 ```
 xkey oath sync --device "Pixel-8"
@@ -166,7 +185,7 @@ xkey device sync-status --device "Pixel-8"
 | Verb | Purpose |
 |---|---|
 | `device connect <address>` | Connect to a specific address |
-| `device listen` | Wait for an inbound connection (opens a barrier if one exists — #42, see above) |
+| `device listen` | Wait for an inbound connection (opens a barrier if one exists, see above); `--device`, `--name` (advertised name, default the hostname), `--timeout` (`0` waits indefinitely), `--attestation-mode` (`auto`, `tpm2` or `software`; default `auto`), `--tpm-device` (default `/dev/tpmrm0`), `--tpm-enrollment`, `--tpm-pcr-bank`, `--allow-sync`, `--so-pin-stdin`, `--barrier-password-stdin` / `--barrier-password-file` |
 | `device relay` | Run the TCP relay path |
 
 ```
@@ -181,7 +200,7 @@ xkey device relay --enable-tcp --allow-sync
 agent-enrollment verb that reaches a previously enrolled master xkmsd using
 the certificate obtained during enrollment -- see `device enroll`.)
 
-`device relay` (go-xkms#1306) is the TCP counterpart to `device listen`'s
+`device relay` is the TCP counterpart to `device listen`'s
 BLE peripheral, not a pairing mechanism: it serves an **already-paired**
 device's phone-initiated session, pinned to that device's Noise static key
 exactly the way `device listen` pins to it, and gated on the same live
@@ -193,7 +212,25 @@ It shares every flag `device listen` registers -- `--device` (selects which
 paired device to serve; falls back to the devices file's default device,
 then the sole paired device), `--name`, `--timeout`, `--attestation-mode`,
 `--tpm-device`, `--tpm-enrollment`, `--tpm-pcr-bank`, `--allow-sync`, the SO
-PIN and barrier-password flags -- plus its own `--listen`.
+PIN and barrier-password flags -- plus its own `--listen` and `--enable-tcp`.
+
+On both `device listen` and `device relay`, the phone's
+`remote.attestDevice` is answered with a TPM2 quote or with an error
+(`attestDeviceErrorToRPC`, `cmd/xkey/cmd/device_listen_handler.go`):
+
+| Code | Message | When |
+|---|---|---|
+| -32010 | `this host gives no device attestation: no TPM evidence` | No TPM evidence: the host has no TPM device node, or `--attestation-mode software` |
+| -32010 | `TPM2 required but not available` | `--attestation-mode tpm2` and no usable TPM |
+| -32009 | `this host has a TPM but xkey cannot reach it` | A TPM is present but would not open |
+| -32009 | `TPM attestation failed` | The TPM2 quote failed |
+
+The messages are fixed text; the cause is written to the log. xkey never
+sends `bootStateVerified` in its answer.
+
+`--enable-tcp` turns on the TCP pairing transport for one run; it is off by
+default, and the config key `phone.tcp_transport_enabled` turns it on for
+every run. Without one of them the relay refuses before it binds anything.
 
 `--listen` binds `phone.relay_listen_address` from the xkey config
 (`XKEY_PHONE_RELAY_LISTEN_ADDRESS`; default `127.0.0.1:8444`, loopback

@@ -1,6 +1,7 @@
 # Browser Extension AutoFill — User Guide
 
-> **Status: NORMATIVE** · Feature: `autofill` · Module: `go-xkey` · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Feature: `autofill` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## Install the browser extension
 
@@ -12,8 +13,22 @@
    xkey extension install firefox
    ```
 
-2. Load the extension itself (from `extension/dist/` for a development
-   build, or your browser's extension store for a packaged release).
+   To pair one Chrome profile with this xKey instance only (for example,
+   two xKey instances run as the same OS user, each with its own profile),
+   name the profile's user-data directory:
+
+   ```bash
+   xkey extension install chrome --profile-dir ~/agents/agent-a/chrome-profile
+   ```
+
+2. Load the extension itself: your browser's extension store for a packaged
+   release, or, for a development build, build it from a source checkout
+   and load the unpacked folder:
+
+   ```bash
+   make extension-build           # Chrome → extension/dist/
+   make extension-build-firefox   # Firefox → extension/dist-firefox/ and extension/xkey-autofill.xpi
+   ```
 
 3. Turn on local app access, which is off by default: **Settings → Browser →
    Let other apps use my keys while xKey is open**, or:
@@ -22,10 +37,27 @@
    xkey app-access enable
    ```
 
-4. Run xKey and unlock it — either the desktop GUI, or headless:
+   The command only writes the settings file. An xKey app that is already
+   open reads it at startup, so restart the app after the command; the
+   Settings toggle applies at once.
+
+4. Run xKey and unlock it — either the desktop GUI, or headless. For
+   headless, create the barrier once with `xkey barrier init --strategy
+   software` (the password-sealed barrier the command below unlocks), or
+   let `serve` create it: if no barrier exists, the password you give
+   becomes the barrier password, so check it for typos. Then:
+
+   Type the barrier password; the `read -rs` line waits for typed input, so
+   paste it on its own:
 
    ```bash
-   echo -n "my-secret" | xkey extension serve --barrier-password-stdin
+   read -rs XKEY_BARRIER_PW
+   ```
+
+   Then start the server:
+
+   ```bash
+   printf '%s' "$XKEY_BARRIER_PW" | xkey extension serve --barrier-password-stdin
    ```
 
    The GUI listens for the extension only while it is unlocked. Locking it
@@ -34,8 +66,8 @@
 ## Pair the extension (first connection only)
 
 The first time the extension connects, xKey shows a 6-digit code (in the
-GUI's pairing dialog, or via the headless server's IPC notification to
-whatever is watching it). Enter that code in the extension's prompt. After
+GUI's pairing dialog, or in the terminal running `xkey extension serve`; under
+systemd it is in the journal, not in `--log-file`). Enter that code in the extension's prompt. After
 that, the extension's identity is remembered — no code is needed again
 unless you unpair it.
 
@@ -70,10 +102,12 @@ in-memory ignore list for the current session.
 
 ## Configure policy
 
-Policy (fill mode, TOTP handling, domain allow/block lists, rate limit,
-whether authentication is required, audit logging) is set through the GUI's
-extension settings panel, or by an enterprise SO's policy configuration,
-which always takes precedence over your own settings. There is no CLI verb
+The app's Settings page sets only whether authentication is required. The
+other policy fields (fill mode, TOTP handling, domain allow/block lists,
+rate limit, audit logging) come from the app's saved `autofill_policy`; an
+enterprise SO's policy always takes precedence over your own settings.
+`xkey extension serve` does not read your saved policy and runs with the
+defaults. There is no CLI verb
 for editing the policy directly; `xkey extension serve`'s `--no-auth` flag
 is the one CLI-level override, and it is meant for development, not daily
 use.
@@ -81,14 +115,91 @@ use.
 ## Run headless (server, SSH session, no desktop)
 
 ```bash
-echo -n "my-secret" | xkey extension serve --barrier-password-stdin
-# or, with an already-provisioned TPM-sealed barrier:
+xkey barrier init --strategy software   # once, if the barrier does not exist yet
+```
+
+Type the barrier password; the `read -rs` line waits for typed input, so
+paste it on its own:
+
+```bash
+read -rs XKEY_BARRIER_PW
+```
+
+Then start the server:
+
+```bash
+printf '%s' "$XKEY_BARRIER_PW" | xkey extension serve --barrier-password-stdin
+# or, with a TPM-sealed barrier that has an enrolled auto-unseal policy:
 xkey extension serve --tpm-device /dev/tpmrm0
 ```
+
+If you have set a user PIN, `serve` starts locked (unless the barrier uses
+the `tpm2` strategy) and locks again after 15 minutes without use. Unlock it
+first: enter the PIN in the extension popup, or run
+`printf '%s' "$PIN" | xkey unlock --pin-stdin` in another terminal.
+`--auto-lock-minutes 0` turns off the inactivity lock.
 
 The extension talks to this the same way it talks to the desktop GUI — pair
 it the same way described above. `serve` refuses to start while local app
 access is off and tells you to run `xkey app-access enable`.
+
+As a systemd service, run it as a user unit of the user whose browser uses
+it: a system unit with `User=` gets a socket under that user's home that
+another user's browser cannot reach. As that user, first run
+`xkey app-access enable`, then create the password file (mode `0600`, the
+barrier password on its first line) and the log directory; `serve` does not
+start if it cannot open its log file:
+
+```bash
+install -m 600 /dev/null ~/.xkey/barrier-password   # then add the password with an editor
+mkdir -p ~/.local/state/xkey
+```
+
+Save the unit as `~/.config/systemd/user/xkey-extension.service`:
+
+```ini
+[Unit]
+Description=xkey extension server
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/xkey extension serve \
+    --barrier-password-file %h/.xkey/barrier-password \
+    --log-file %h/.local/state/xkey/extension.log \
+    --auto-lock-minutes 0
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+```
+
+Then start it with `systemctl --user daemon-reload` and
+`systemctl --user enable --now xkey-extension.service`. The pairing code
+appears in `journalctl --user -u xkey-extension`.
+
+To use a remote instance, forward its socket to the path the local host
+resolves ([cli.md](cli.md#xkey-extension-serve) gives the default):
+
+```bash
+install -d -m 700 "$XDG_RUNTIME_DIR/xkey"
+ssh -L "$XDG_RUNTIME_DIR/xkey/xkey.sock:/run/user/1000/xkey/xkey.sock" remote-host
+```
+
+The remote path assumes `serve` runs with `XDG_RUNTIME_DIR` set; replace
+1000 with the remote user's uid. The local socket directory must exist with
+mode `0700` before `ssh` creates the socket in it. Do not run xKey locally
+at the same time: both would use the same local socket path.
+
+## Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| The extension cannot connect | `xkey extension status`; the GUI or `xkey extension serve` is running; `xkey app-access status` is on; the socket exists |
+| Pairing is asked for again after an update | Reinstalling the extension or clearing its storage makes a new identity key. Pair again |
+| `extension serve: barrier password required` | Give `--barrier-password-stdin`, `--barrier-password-file` or `XKEY_BARRIER_PASSWORD`, or use a strategy that unseals headlessly |
+| `nativemsg: identity verification locked due to too many failures` | Wait 5 minutes, or 15 after three wrong pairing codes. Restarting the host does not clear it |
+| The host refuses the browser | On Linux it accepts only these parent binaries: `chrome`, `chromium`, `google-chrome`, `google-chrome-stable`, `chromium-browser`, `brave-browser`, `vivaldi-bin`, `opera`, `microsoft-edge`, `firefox`, `firefox-esr`, `firefox-bin` (`pkg/nativemsg/pairing.go`). Where `/proc` cannot be read the check is skipped |
 
 ## Uninstall
 

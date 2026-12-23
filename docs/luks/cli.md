@@ -1,24 +1,48 @@
 # LUKS2 Encrypted Storage — CLI
 
-> **Status: NORMATIVE** · Feature: `luks` · Module: `go-xkey` · Last verified: 2026-09-30
+> **Status: NORMATIVE** · Feature: `luks` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 All LUKS commands live under `xkey luks2` and require root (directly, or via
 `sudo`). They are exempt from the ordinary unlock gate described below —
 they *are* the commands that manage the volume the gate checks.
 
+The default container is `<home>/xkey.luks`, that is `~/.xkey/xkey.luks`
+(or `$XKEY_HOME/xkey.luks`), and the default mount point is the home
+itself, `~/.xkey` (`pkg/xhome/xhome.go`). Every `luks2` command resolves
+the home from the environment it runs in: under `sudo`, `HOME` is usually
+root's, so the defaults become `/root/.xkey/...`. Pass your own home
+(`sudo XKEY_HOME="$HOME/.xkey" xkey luks2 ...`), or give
+`--path` and `--mount-point` explicitly. The exception is `migrate`: it has
+no `--mount-point`, its `--path` names the new container and `--source-path`
+the existing one, and its mount point always comes from the home, so under
+`sudo` it always needs `HOME` or `XKEY_HOME` (`cmd/xkey/cmd/migrate.go`).
+The examples below assume one of these.
+
+The unlock gate sees only the default path. A container made with `--path`
+elsewhere is not detected by the gate, and every later `luks2` command
+needs the same `--path` (for `migrate`, the same `--source-path`).
+
 ## The unlock gate (every other command)
 
-Every `xkey` command **other than** `luks2 *`, `barrier *`, `pin *`, and `usb
-*` (see `luksExemptGroups`, `cmd/xkey/cmd/root.go`) passes through
-`checkLUKSVolume()` before it runs:
+Every `xkey` command **other than** `luks2 *`, `barrier *`, `pin *`, `usb *`,
+`provision *` (the groups in `luksExemptGroups`) and the Chrome
+native-messaging host `extension host` (see `isLUKSExempt`,
+`cmd/xkey/cmd/root.go`) passes through `checkLUKSVolume()` before it runs.
+Exemption is decided by command group, walking up the parent chain, so a
+leaf that merely shares a name with an exempt command (`piv status`,
+`extension status`) is still gated:
 
-- No container configured (`~/.xkey.luks` does not exist): no-op, the
+- No container at the default path (`~/.xkey/xkey.luks` does not exist): no-op, the
   command runs against the plain data directory exactly as it always has.
 - Container exists and is already mounted: no-op, the command runs.
+- Container exists but its mount state cannot be determined: the command
+  fails (`ConfigError`, operation `check_mounted`) rather than treating the
+  volume as unmounted.
 - Container exists, is not mounted, and the process is not root:
 
   ```
-  Encrypted storage detected at /home/you/.xkey.luks
+  Encrypted storage detected at /home/you/.xkey/xkey.luks
   Run with sudo to unlock: sudo xkey luks2 unseal
   ```
 
@@ -26,8 +50,11 @@ Every `xkey` command **other than** `luks2 *`, `barrier *`, `pin *`, and `usb
   `errors.Is(err, xkms.ErrLUKSVolumeLocked)` — the same sentinel the GUI
   reports for the identical condition. `errors.Is(err,
   luks.ErrPermissionDenied)` also matches, for the more specific cause.
-- Container exists, is not mounted, process is root: prompts for the
-  passphrase on stderr, unlocks and mounts, then the command runs.
+- Container exists, is not mounted, process is root: prompts
+  `Encrypted storage detected. Enter passphrase to unlock:` on stderr,
+  unlocks and mounts, then the command runs. A failed read or unlock
+  returns a `ConfigError` wrapping `ErrLUKSPassphraseRead` or
+  `ErrLUKSUnlockFailed`.
 
 ## seal — create an encrypted container
 
@@ -38,7 +65,7 @@ sudo xkey luks2 seal [flags]
 | Flag | Description | Default |
 |------|-------------|---------|
 | `--size` | Container size (e.g. `100M`, `1G`, `500M`) | `100M` |
-| `--path` | Custom LUKS file path | `~/.xkey.luks` |
+| `--path` | Custom LUKS file path | `~/.xkey/xkey.luks` |
 | `--mount-point` | Custom mount point | `~/.xkey` |
 | `--unseal` | Unlock immediately after creating | `false` |
 | `--skip-migrate` | Do not migrate existing plaintext data into the new container | `false` |
@@ -64,7 +91,7 @@ sudo xkey luks2 unseal [flags]
 
 | Flag | Description | Default |
 |------|-------------|---------|
-| `--path` | Custom LUKS file path | `~/.xkey.luks` |
+| `--path` | Custom LUKS file path | `~/.xkey/xkey.luks` |
 | `--mount-point` | Custom mount point | `~/.xkey` |
 
 ```bash
@@ -81,7 +108,7 @@ sudo xkey luks2 lock [flags]
 
 | Flag | Description | Default |
 |------|-------------|---------|
-| `--path` | Custom LUKS file path | `~/.xkey.luks` |
+| `--path` | Custom LUKS file path | `~/.xkey/xkey.luks` |
 | `--mount-point` | Custom mount point | `~/.xkey` |
 
 ```bash
@@ -97,16 +124,23 @@ sudo xkey luks2 import-data [flags]
 | Flag | Description | Default |
 |------|-------------|---------|
 | `--source` | Source directory to import from | `~/.xkey` |
-| `--path` | LUKS file path | `~/.xkey.luks` |
+| `--path` | LUKS file path | `~/.xkey/xkey.luks` |
 | `--cleanup` | Remove the original plaintext data after a successful import | `false` |
-| `--backup` | With `--cleanup`, rename the source directory to `<source>-backup` instead of deleting it | `false` |
+| `--backup` | With `--cleanup`, rename the source directory to `<source>-backup` (replacing any earlier `<source>-backup`) instead of deleting it | `false` |
 | `--unseal` | Unlock the volume at `--mount-point` after import/cleanup, in the same elevated command | `false` |
 | `--mount-point` | Final mount point used with `--unseal` | `~/.xkey` |
 
+The source must not contain the container. `import-data` copies every
+file and directory under `--source` into the volume, with no exclusion, so
+a container inside the source is copied into itself. The defaults overlap:
+the default source `~/.xkey` holds the default container
+`~/.xkey/xkey.luks`. Pass a `--source` that does not hold the `--path`
+file, as in these examples, where the data to import is in `~/xkey-import`:
+
 ```bash
-sudo xkey luks2 import-data --source ~/.xkey --path ~/.xkey.luks --cleanup
-sudo xkey luks2 import-data --source ~/.xkey --path ~/.xkey.luks --cleanup --backup
-sudo xkey luks2 import-data --source ~/.xkey --path ~/.xkey.luks --cleanup --unseal --mount-point ~/.xkey
+sudo xkey luks2 import-data --source ~/xkey-import --path ~/.xkey/xkey.luks --cleanup
+sudo xkey luks2 import-data --source ~/xkey-import --path ~/.xkey/xkey.luks --cleanup --backup
+sudo xkey luks2 import-data --source ~/xkey-import --path ~/.xkey/xkey.luks --cleanup --unseal --mount-point ~/.xkey
 ```
 
 Unlike `seal`, which migrates data into a container it just created,
@@ -115,7 +149,9 @@ volume at a temporary mount point (not `--mount-point`), copies `--source`
 into it with `Volume.CopyDataToVolume`, and locks it again before any
 `--cleanup`/`--unseal` step runs — this ordering closes the window in which
 a still-running application could recreate plaintext data in `--source`
-between cleanup and the final mount. Fails with `ImportDataError` if
+between cleanup and the final mount. `--cleanup` recreates `--source` as
+an empty directory afterwards, so the volume can be mounted on it. Fails
+with `ImportDataError` if
 `--source` does not exist or is empty, or if the LUKS volume at `--path`
 does not exist yet (create it first with `luks2 seal`). Requires root.
 
@@ -129,7 +165,7 @@ sudo xkey luks2 migrate [flags]
 |------|-------------|---------|
 | `--size` | New container size | 2x current |
 | `--path` | New container path | same as current |
-| `--source-path` | Source container path | `~/.xkey.luks` |
+| `--source-path` | Source container path | `~/.xkey/xkey.luks` |
 | `--keep-old` | Keep old container as `.old` backup | `false` |
 | `--wipe` | Securely wipe the old container after migration | `false` |
 | `--wipe-standard` | `nist` \| `dod3` \| `dod7` | `dod3` |
@@ -152,7 +188,7 @@ sudo xkey luks2 wipe [flags]
 |------|-------------|---------|
 | `--standard` | `nist` \| `dod3` \| `dod7` | `dod3` |
 | `--force` | Skip the "type DESTROY to confirm" prompt | `false` |
-| `--path` | Custom LUKS file path | `~/.xkey.luks` |
+| `--path` | Custom LUKS file path | `~/.xkey/xkey.luks` |
 | `--mount-point` | Custom mount point | `~/.xkey` |
 
 ```bash
@@ -170,13 +206,14 @@ most thorough).
 ## Automation
 
 ```bash
-# systemd unit to auto-unlock on boot (stdin-fed passphrase)
+# systemd unit to auto-unlock on boot (prompts for the passphrase on the console)
 [Unit]
 Description=xkey LUKS Unlock
 After=local-fs.target
 
 [Service]
 Type=oneshot
+Environment=XKEY_HOME=/home/you/.xkey
 ExecStart=/usr/local/bin/xkey luks2 unseal
 StandardInput=tty-force
 
@@ -184,8 +221,12 @@ StandardInput=tty-force
 WantedBy=multi-user.target
 ```
 
+The unit runs as root, so without `XKEY_HOME` it would look for
+`/root/.xkey/xkey.luks`. `StandardInput=tty-force` makes `unseal` prompt on
+the console at boot; it does not read a stored passphrase.
+
 For an unattended, hardware-backed alternative see the GUI's TPM
-auto-unseal (`xkey/docs/seal/`, `AutoUnsealService`) — it does not use this
+auto-unseal (`docs/seal/`, `AutoUnsealService`) — it does not use this
 systemd unit.
 
 ## Troubleshooting
@@ -194,16 +235,25 @@ systemd unit.
   when a non-root invocation hits a locked, configured volume; run the
   suggested `sudo xkey luks2 unseal`, or re-run your original command as
   root.
-- **"No encrypted volume found"** — no container at the expected path;
-  check `ls -la ~/.xkey.luks` or pass `--path`.
+- **"luks: volume not found"** (`luks.ErrVolumeNotFound`) — no container at
+  the expected path;
+  check `ls -la ~/.xkey/xkey.luks` or pass `--path`.
+- **"Volume already unlocked and mounted at …"** from `unseal` — not an
+  error: the volume is already open and `unseal` succeeds without doing
+  anything.
 - **"Device or resource busy"** — the container is already open/mounted
-  (possibly by another process); run `xkey luks2 lock` first, or — if a
+  (possibly by another process); run `sudo xkey luks2 lock` first, or — if a
   second process legitimately needs to use an already-mounted volume —
   that is exactly what `Backend.Attach` (architecture.md) is for; no
   command-line action needed.
-- **"Wrong passphrase"** — self-explanatory; retry.
-- **"kernel keyring preflight failed"** — every operation that creates or
-  unlocks a volume needs `add_key`/`keyctl`/`request_key`, which a
+- **Wrong passphrase** — the unlock fails; retry.
+- **"luks: encrypted container already exists"** from `seal` — a container
+  is already at `--path`; use `luks2 import-data` to put data into it, or
+  `luks2 wipe` first to destroy it.
+- **Kernel keyring preflight failure** (`luks.KeyringError`, matching
+  `luks.ErrKeyringUnavailable`; `migrate` reports it as operation
+  `keyring_preflight`) — every operation that creates or unlocks a volume
+  needs `add_key`/`keyctl`/`request_key`, which a
   container's default seccomp profile (Docker) blocks even with
   `--cap-add SYS_ADMIN`; allow those three syscalls in a custom profile or
   run on the host.

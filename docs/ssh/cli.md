@@ -1,6 +1,7 @@
 # SSH — CLI
 
-> **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkey` · Last verified: 2026-09-27
+> **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 Binary: `xkey`. Parent command: `xkey ssh` (`SSHCmd`, `cmd/xkey/cmd/ssh.go`).
 
@@ -12,9 +13,13 @@ Persistent flags on `xkey ssh` (inherited by every subcommand):
 | `--tls-ca` | *(empty)* | TLS CA certificate file used to verify the server |
 | `--local` | `false` | Use the local SSH store even when an xkmsd is configured |
 
+`connect` and `console` define their own `--local`, which shadows this
+one: on those verbs it selects the operator's local ssh-agent/`~/.ssh`
+identities (see below).
+
 SSH switches between server and local the way `xkey oidc` does. Without
 `--server`, a configured xkmsd (`--xkmsd-url`, `XKMSD_URL`,
-`XKEY_XKMSD_URL`, `xkmsd_url`, or `xkmsd.address`; any scheme) makes every
+`XKEY_XKMSD_URL`, or `xkmsd.address` in the config file; any scheme) makes every
 command server-backed, unless `--local` is given; with no xkmsd configured
 the command uses the local embedded store (see
 [engineering.md](engineering.md#configuration)). A server call presents
@@ -29,6 +34,16 @@ xkmsd, the SSH key view lists, generates and deletes keys on the server
 refused, and a server whose SSH API cannot be reached fails closed); when
 the connection goes, it returns to the local store.
 
+Once `xkey barrier init` has run, every command that uses the local store
+fails with `ErrSSHStoreBarrierEncrypted`, even while the app is unlocked
+(`xkeySSHBackend`, `ssh.go`). Manage SSH in the app. `--server` helps only
+`keys`, `host-keys`, `authorized-keys` and a `connect` without an xkey key
+(plain passthrough). A `connect` with an xkey key and every `console`, with
+or without `--server`, still open the local pin store and fail
+(`sshClientWithHostKeys`, `ssh.go`; `ssh_console_cmd.go`). `profile` and
+`sessions` always use the local store. Saved profiles live in that store, so
+`connect` and `console` then treat a profile name as a plain hostname.
+
 ## `xkey ssh keys`
 
 | Command | Purpose |
@@ -41,25 +56,33 @@ the connection goes, it returns to the local store.
 | `export` | Print the `authorized_keys`-format public half |
 
 Shared flags (`generate`, `import`, `list`, `get`, `delete`, `export`):
-`--scope` (default `user`), `--owner` (default `$USER`/`$LOGNAME`).
+`--scope` (default `user`), `--owner` (default `$USER`, then `$LOGNAME`,
+then `default`). `list` has no default for either: it lists every scope
+and owner unless you set them. `connect` and `console` look a key up under
+owner `local` on the local store, so give `--owner local` to a key you
+mean to use with them.
 
 | Flag | Applies to | Default | Description |
 |---|---|---|---|
 | `--name` | `generate`, `get`, `delete`, `export` | *(required)* | Key name |
-| `--name` | `import` | *(basename of the imported file)* | Key name |
+| `--name` | `import` | *(file name without its extension)* | Key name |
 | `--type` | `generate` | `ed25519` | `ed25519`, `rsa`, `ecdsa-p256`, `ecdsa-p384`, `ecdsa-p521` |
 | `--bits` | `generate` | `0` (server default; `4096` for `rsa`) | RSA key size |
 | `--comment` | `generate`, `import` | *(empty)* | Free-form key comment |
-| `--backend` | `generate` | *(empty — server/embedded default)* | Crypto backend: `software`, `tpm2`, `pkcs11`, cloud |
+| `--backend` | `generate` | *(empty — server/embedded default)* | Crypto backend: `software`, `tpm2`, `pkcs11`, cloud. Works only against an xkmsd (`--server` or a configured one): the local store has no backend provider and rejects any value with `BackendUnavailableError` |
 
 ```bash
-xkey ssh keys generate --name laptop --type ecdsa-p256 --backend tpm2
-xkey ssh keys import ~/.ssh/id_ed25519 --name imported
+xkey ssh keys generate --name laptop --type ed25519 --owner local
+xkey ssh keys generate --name hw --type ecdsa-p256 --backend tpm2 --server grpcs://kms.example.com:9443
+xkey ssh keys import ~/.ssh/id_ed25519 --name imported --owner local
 xkey ssh keys list
-xkey ssh keys get --name laptop
-xkey ssh keys export --name laptop >> ~/.ssh/authorized_keys
-xkey ssh keys delete --name laptop
+xkey ssh keys get --name laptop --owner local
+xkey ssh keys export --name laptop --owner local | ssh deploy@web1 'cat >> ~/.ssh/authorized_keys'
+xkey ssh keys delete --name laptop --owner local
 ```
+
+For a local hardware key, generate it in the app. `tpm2` has no ed25519,
+so pair `--backend tpm2` with `--type ecdsa-p256`.
 
 `import` reads an encrypted PEM's passphrase without echo from a TTY, or
 from stdin otherwise (see `sshPassphraseProvider`, `ssh.go`).
@@ -72,7 +95,13 @@ from stdin otherwise (see `sshPassphraseProvider`, `ssh.go`).
 | `list` (`ls`) | List pinned host keys |
 | `remove` (`rm`, `delete`) | Remove a pin |
 
-Shared flags: `--scope` (default `user`), `--owner` (default `$USER`).
+Shared flags: `--scope` (default `user`), `--owner` (default `$USER`, then
+`$LOGNAME`, then `default`). `list` has no default for either: it lists
+every scope and owner unless you set them. `connect` and `console` read
+pins under owner `local`, so pass `--owner local` to `add` and `remove`.
+They also always read this machine's pin store, while `add` and `remove`,
+like every `host-keys` verb, act on the xkmsd when one is configured: pass
+`--local` to change the pins that `connect` and `console` use.
 
 | Flag | Applies to | Default | Description |
 |---|---|---|---|
@@ -82,14 +111,16 @@ Shared flags: `--scope` (default `user`), `--owner` (default `$USER`).
 | `--source` | `add` | *(empty)* | Provenance tag (e.g. `manual`, `cert`) |
 
 ```bash
-xkey ssh host-keys add --host bastion.example.com --key "ssh-ed25519 AAAA..."
-xkey ssh host-keys add --host bastion.example.com --file bastion_host_key.pub
+xkey ssh host-keys add --host bastion.example.com --key "ssh-ed25519 AAAA..." --owner local
+xkey ssh host-keys add --host bastion.example.com --file bastion_host_key.pub --owner local
 xkey ssh host-keys list
-xkey ssh host-keys remove --host bastion.example.com
+xkey ssh host-keys remove --host bastion.example.com --owner local
+xkey ssh host-keys add --host bastion.example.com --file bastion_host_key.pub --owner local --local  # with an xkmsd configured
 ```
 
-**Exactly one of `--key`/`--file` is required** — `add` refuses to pin
-from a fingerprint alone (`ErrSSHMissingHostKey`).
+**One of `--key`/`--file` is required** (`--key` wins when both are
+given) — `add` refuses to pin from a fingerprint alone
+(`ErrSSHMissingHostKey`).
 
 ## `xkey ssh authorized-keys` (alias `authorized`)
 
@@ -99,8 +130,10 @@ from a fingerprint alone (`ErrSSHMissingHostKey`).
 | `list` (`ls`) | List entries |
 | `remove` (`rm`, `delete`) | Remove an entry by `--name` |
 
-Shared flags: `--scope` (default `user`), `--owner` (default `$USER`).
-`--name` is required on `add` and `remove`.
+Shared flags: `--scope` (default `user`), `--owner` (default `$USER`, then
+`$LOGNAME`, then `default`). `list` has no default for either: it lists
+every scope and owner unless you set them. `--name` is required on `add`
+and `remove`.
 
 ```bash
 xkey ssh authorized-keys add "ssh-ed25519 AAAA... ci-runner" --name ci-runner
@@ -117,6 +150,8 @@ xkey ssh authorized-keys remove --name ci-runner
 | `get [name]` | Show a profile |
 | `remove [name]` (`rm`, `delete`) | Delete a profile |
 | `mv [name]` | Move a profile to a different folder |
+
+Flags of `add`:
 
 | Flag | Default | Description |
 |---|---|---|
@@ -159,7 +194,7 @@ binary.
 | `--key-owner` | *(empty — none sent to an xkmsd server, which resolves it to the caller, also for a profile saved with owner `local` but no `--key-source local` (pass `--key-owner local` per call to reach that owner); `local` for the local store (no server configured), `--local`, `--identity` or `--ssh-config-alias`)* | Key owner |
 | `--port` | `0` (→ `22`) | Target port |
 | `--user` | *(empty)* | Remote user (for `user@host` targets without an inline user) |
-| `--known-hosts-policy` | `barrier` | Where to record new pins: `barrier`\|`system`\|`both` |
+| `--known-hosts-policy` | `barrier` | Where a managed-key `connect` records new pins: `barrier` (xkey's store), `system` (only `~/.ssh/known_hosts`), `both` |
 | `--local` | `false` | Authenticate via the operator's own ssh-agent/`~/.ssh` identities — plain passthrough `ssh` |
 | `--ssh-config-alias` | *(empty)* | `ssh_config(5)` `Host` alias (implies `--local`) |
 | `--identity` | *(empty)* | Identity file path or `agent:<SHA256-fingerprint>` (implies `--local`) |
@@ -199,6 +234,17 @@ works against OpenSSH 8.8 and later and FIPS targets that refuse `ssh-rsa`
 | `--user` | *(empty)* | Remote user |
 | `--local` | `false` | Authenticate via the operator's own ssh-agent/`~/.ssh` identities |
 | `--identity` | *(empty)* | Identity file path or `agent:<SHA256-fingerprint>` (implies `--local`) |
+
+The console sends no host-key policy, so an unpinned host fails the
+handshake with no prompt. Connect once with `xkey ssh connect --key
+<name>`, or pin the host with `xkey ssh host-keys add --owner local` (and
+`--local` when an xkmsd is configured), first. Only a `connect` with an
+xkey key records a pin: with no key, `--local`, `--identity` or
+`--ssh-config-alias` it runs plain `ssh`, and `--known-hosts-policy system`
+skips xkey's store. The `--local` and `--identity` examples below therefore
+need a `host-keys add` first. A profile saved
+with `--ssh-config-alias` works with `connect` only: `console` ignores the
+alias.
 
 ```bash
 xkey ssh console prod-web

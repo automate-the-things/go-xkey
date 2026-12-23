@@ -1,13 +1,13 @@
 # xhome - Unified Path Resolution
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The `xhome` package's home and data-directory resolution, cited from `pkg/xhome/xhome.go`; cross-cutting, no feature folder.
 
 The `xhome` package (`pkg/xhome`) provides unified path resolution for xKey. Every component -- CLI, GUI, LUKS, barrier, config loader -- resolves paths through a single `Home` value so that the data directory is never hard-coded in multiple places.
 
 ## Resolution Order
 
-`Resolve()` probes four strategies in order and returns the first valid candidate (`resolve`, `pkg/xhome/xhome.go:135`):
+`Resolve()` probes four strategies in order and returns the first valid candidate (`resolve`, `pkg/xhome/xhome.go:160`):
 
 | Priority | Strategy | Path | Notes |
 |----------|----------|------|-------|
@@ -20,17 +20,21 @@ If none of the strategies succeed, `Resolve()` returns `ErrHomeNotResolved`.
 
 ## Directory Layout
 
-Once a root is resolved, `Home` exposes well-known paths beneath it:
+Once a root is resolved, the CLI keeps its files in these places beneath it:
 
 ```
 <root>/
-  config.yaml     # ConfigPath()   - application configuration
+  config.yaml      # ConfigPath()   - application configuration
   xkey.luks        # LUKSPath()     - LUKS2 encrypted container
+  devices.yaml     # paired device configs (getDevicesConfigPath, cmd/xkey/cmd/device.go)
+  backups/         # default `xkey backup` directory (see the API Reference below)
   data/            # DataDir()      - barrier-encrypted data
-  trust/           # TrustDir()     - public CA certificates
-  ca/              # CADir()        - local User CA
-  devices/         # DevicesDir()   - paired device configs
+    trust/         # public CA certificates (`xkey trust`, the same <data>/trust the GUI opens)
 ```
+
+`Home` also has `TrustDir()`, `CADir()` and `DevicesDir()` (`<root>/trust`,
+`<root>/ca`, `<root>/devices`, below), but no code outside `pkg/xhome` calls
+them, so none of those directories is used.
 
 ## API Reference
 
@@ -64,6 +68,26 @@ func ResolveExisting() (*Home, error)
 
 Probes the same strategies in the same order but never creates a directory:
 a candidate wins only if it already exists. Read-only commands use it.
+
+### ResolvePlanned
+
+```go
+func ResolvePlanned() (*Home, error)
+```
+
+Returns the home `Resolve` would return, but creates nothing: a missing
+`XKEY_HOME`, or a missing `~/.xkey/` that `Resolve` could create, is returned
+as it would be once created. Unlike `ResolveExisting`, a missing `~/.xkey/`
+does not yield to `/etc/xkey/`. A command that only inspects the active
+home's configuration uses it.
+
+### Constants
+
+| Constant | Value |
+|----------|-------|
+| `EnvHome` | `"XKEY_HOME"` |
+| `MarkerFile` | `".xkey-home"` |
+| `AuthDirName` | `"auth"` (the segment `AuthDir()` appends to the data directory) |
 
 ### Home
 
@@ -118,10 +142,9 @@ persists state resolves the data directory through one chain in
 
 | Priority | Source | Notes |
 |----------|--------|-------|
-| 1 | The group's `--data-dir` flag | Only `pin`, `barrier` and `secret-service` expose one (`pin.go:139`, `barrier.go:109`, `secret_service.go:97`). |
+| 1 | The group's `--data-dir` flag | Only `pin`, `barrier`, `secret-service`, `acme enroll` and `acme endorse` expose one (`pin.go:140`, `barrier.go:110`, `secret_service.go:98`, `acme_enroll.go:296`, `acme_endorse.go:67`). |
 | 2 | `XKEY_DATA_DIR` env var | Used as given (cleaned), whether or not it exists. |
-| 3 | Config key `data_dir` | Same handling as the env var. |
-| 4 | `Home.DataDir()` | `<root>/data` under the home resolved by the order above. |
+| 3 | `Home.DataDir()` | `<root>/data` under the home resolved by the order above. |
 
 The chain has a creating variant (`resolveDataDir`, used by commands that
 initialise state) and a non-creating variant (`resolveDataDirExisting`,
@@ -134,23 +157,30 @@ empty data directory). Feature groups obtain `<dataDir>/<feature>` from
 | `pin` | `<dataDir>/pin` | creating for `set-*`, existing for reads |
 | `barrier` | `<dataDir>` | creating |
 | `extension` | `<dataDir>/extension/pairing.json` | creating for `host`, existing for `unpair` / `pair-status` |
-| `trust` (and `browser launch`) | `trust.store_path` if set, else `<dataDir>/trust` | creating (the store creates itself on open) |
+| `trust` (and `browser launch`) | `<dataDir>/trust` (`trustStoreDir` also checks the global viper's `trust.store_path`, which no flag sets and a config file does not reach) | creating (the store creates itself on open) |
 | `auth` | `<dataDir>/auth` | creating (the storage backend creates itself on open) |
 | `agent` / `device enroll` | `<dataDir>/agent` | creating |
 | `backup` / `device sync` | `<dataDir>` | creating |
+| `password` (and the FIDO2 password store) | `<dataDir>/staticpw` | creating |
+| `fido2` | `<dataDir>/fido2` | creating |
+| `piv` | `<dataDir>/piv` | creating |
+| `tpm` | `<dataDir>/tpm` | creating |
+| `oath`, the OIDC token and AWS session stores | the secret-store backend opened over `<dataDir>` (`resolveSecretStoreBackend`) | creating |
 
 Because they share the chain, all of these groups honour `XKEY_HOME`, the
-portable `.xkey-home` marker, `XKEY_DATA_DIR` and `data_dir` identically.
-A test in the CLI package (`TestNoAdHocDataDirLiterals`, `cmd/xkey/cmd/datadir_adoption_test.go:723`) fails the build
+portable `.xkey-home` marker, and `XKEY_DATA_DIR` identically. No config key moves
+the data directory: the config file has no `data_dir` key, and only
+`--data-dir`, `XKEY_DATA_DIR`, `XKEY_HOME` and the `.xkey-home` marker do.
+A test in the CLI package (`TestNoAdHocDataDirLiterals`, `cmd/xkey/cmd/datadir_adoption_test.go:724`) fails the build
 if any command source outside `datadir.go` spells the data directory by
 hand.
 
 The home **root** is addressed the same way. `backup` keeps its default
 directory at `<root>/backups` and `device` keeps the shared `devices.yaml`
 at `<root>/devices.yaml`, both under `Resolve()` (or `ResolveForUser` under
-`sudo`), never under `$HOME/.xkey` directly (#442). A companion gate
+`sudo`), never under `$HOME/.xkey` directly. A companion gate
 (`TestNoAdHocHomeRootLiterals`) fails the build on a quoted `".xkey"` path
-segment in any command source (`datadir_adoption_test.go:732`).
+segment in any command source (`datadir_adoption_test.go:733`).
 
 ## Binary Directory Marker
 
@@ -161,8 +191,9 @@ For portable or USB deployments, place an empty `.xkey-home` file next to the xk
   xkey              # binary
   .xkey-home        # marker file (can be empty)
   config.yaml
+  devices.yaml
   data/
-  trust/
+    trust/
 ```
 
 When the binary detects this marker in its own directory, it uses that directory as the xKey home without requiring environment variables or a user home directory.

@@ -1,6 +1,7 @@
 # Secret Service — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `secret-service` · Module: `go-xkey` · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `secret-service` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
 
@@ -55,13 +56,13 @@ folder name to build a path from. `Collections()` (the Service property) and
 every `Collection`/`Item` property getter special-case the sealed state
 instead of calling the store at all — see "Fail-closed reads" below.
 
-## Locking — the security-critical contract (go-xkms#723)
+## Locking — the security-critical contract
 
-The issue this package was filed to fix: **`Lock` and `Unlock` were no-ops**
-(any session-bus client could read every secret). The fix:
+`Lock` and `Unlock` must act on the barrier: if they did nothing, any
+session-bus client could read every secret. They work as follows:
 
-- **`Lock(objects)`** calls `barrier.Seal()` (idempotent, never errors) and
-  reports every named object as now locked. It always locks the whole
+- **`Lock(objects)`** calls `barrier.Seal()` (idempotent; an error from it
+  fails the call) and reports every named object as now locked. It always locks the whole
   barrier regardless of which objects were named — see architecture.md.
 - **`Unlock(objects)`**: if the barrier is already unsealed, returns the
   objects immediately (no prompt). If sealed, creates a `Prompt` and returns
@@ -72,7 +73,8 @@ The issue this package was filed to fix: **`Lock` and `Unlock` were no-ops**
   first** and fails with `org.freedesktop.Secret.Error.IsLocked`
   (`dbusIsLockedError`) before touching the store: `GetSecrets`,
   `SearchItems` (both Service- and Collection-scoped), `CreateCollection`,
-  `SetAlias`, `Collection.Delete`/`CreateItem`, `Item.Delete`/`SetSecret`.
+  `SetAlias`, `Collection.Delete`/`CreateItem`, `Item.Delete`/`SetSecret`,
+  and the `Item` property `Set`.
   None of them return a secret, or even attempt to read one, while sealed.
 
 ### Prompt resolution and the audit-failure invariant
@@ -84,12 +86,12 @@ successful `Unseal` whose audit write then fails is unwound: the barrier is
 the package that goes beyond the "leave prior side effects in place on audit
 failure" convention used elsewhere (e.g. `Lock`, where sealing is already
 the fail-safe direction) — an unlock that could not be proven to have
-happened is exactly the class of bug this issue exists to close. See
+happened must not be reported as one. See
 `resolveUnlockPrompt`'s doc comment in `prompt.go`.
 
 Every audit write failure for a `SeveritySecurity` operation (create,
 delete, unlock, lock, secret read — see `pkg/audit/severity.go`) fails
-the D-Bus call, per go-xkms#688/#765: `logSecretServiceEvent`'s return value
+the D-Bus call: `logSecretServiceEvent`'s return value
 is always propagated as the call's own error. A real `audit.Logger`
 implementation applies the informational/security distinction internally
 (`audit.handleWriteFailure`); this package trusts whatever it returns.
@@ -151,7 +153,10 @@ specific names to decide whether to retry after a prompt:
 | Sentinel(s) | D-Bus error name |
 |---|---|
 | `ErrCollectionLocked` | `org.freedesktop.Secret.Error.IsLocked` |
-| `ErrItemNotFound`, `ErrCollectionNotFound`, `ErrSessionNotFound`, `ErrPromptNotFound` | `org.freedesktop.Secret.Error.NoSuchObject` |
+| `ErrItemNotFound`, `ErrSessionNotFound`, `ErrPromptNotFound`, and a failed store lookup of an item's entry (`Item` property `Get`/`GetAll`/`Set`, `SetSecret`) | `org.freedesktop.Secret.Error.NoSuchObject` |
+
+`ErrCollectionNotFound` is declared in `errors.go` but no code path returns
+it today.
 
 ## Known limitations
 
@@ -177,18 +182,18 @@ specific names to decide whether to retry after a prompt:
   (`newTestBarrier`) for every locked/unlocked-path test, and a
   `failingAuditLogger` double (`audit_failure_test.go`) that exercises the
   audit-failure-fails-the-call and re-seal-on-unauditable-unlock paths.
-- `cmd/xkey/cmd/secret_service_test.go` — password resolution
+- `cmd/xkey/cmd/secret_service_test.go` and
+  `cmd/xkey/cmd/secret_service_password_test.go` — password resolution
   precedence and command registration.
 - `test/integration/secretservice_test.go` — `secret-tool`
   store/lookup/clear and `git-credential-libsecret` store/get/erase against
-  a live daemon under `dbus-run-session`; run via `make
-  integration-test-secretservice` in the devcontainer. As of this writing
-  the devcontainer image installs neither `libsecret-tools` nor git's
+  a live daemon under `dbus-run-session`. The file is in the
+  `./test/integration/` package that `make integration-test-cli` runs, but
+  no Makefile target wraps it in `dbus-run-session`, so it fails there
+  (`requireDBusSession`) unless the caller provides a session bus. The
+  devcontainer image installs neither `libsecret-tools` nor git's
   libsecret credential helper (see `build/docker/devcontainer/Dockerfile`); the test
-  fails loudly with that explanation (`requireTool`) rather than skip —
-  installing those packages is a separate, owner-approved devcontainer
-  change this issue's investigation flagged but did not make.
+  fails loudly with that explanation (`requireTool`) rather than skip.
 
-Run `go test ./pkg/secretservice/...` from `xkey/` with `-tags 'ble
-codec_json'` (see the repository's `go.mod`/root `AGENTS.md` for the tag
-set); no special hardware or bus is required for the unit suite.
+Run the unit suite with `make test GO_TEST_PKGS=./pkg/secretservice/...`
+(the target composes `TEST_TAGS`); no special hardware or bus is required.

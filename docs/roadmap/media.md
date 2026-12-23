@@ -1,6 +1,6 @@
 # Media Signing for Deep Fake Prevention
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Scope: an unbuilt plan. Every phase below is open: no `pkg/mediasign/`, `pkg/contactstore/`, `xkey media` or `xkey contact` command, or media/contact GUI service exists.
 
 ## Context
@@ -127,7 +127,7 @@ Format detection by magic bytes: JPEG (`FF D8`), PNG (`89 50 4E 47`), MP4 (`ftyp
 
 ## Package Structure
 
-Reusable logic (wire formats, crypto, signing) goes in `go-xkms/pkg/`. xkey-specific glue (GUI services, local stores) stays in `xkey/`.
+Reusable logic (wire formats, crypto, signing) goes in `go-xkms/pkg/`. xkey-specific glue (GUI services, local stores) stays in this repository (`go-xkey`).
 
 ```
 pkg/mediasign/                # REUSABLE: Wire format, signing payload, verification, embedding
@@ -329,7 +329,7 @@ The original file is copied to `<name>.original.<ext>` before the first signing 
 
 ### Phase 8: Documentation — Open
 
-**Location**: `xkey/docs/mediasign/`
+**Location**: `docs/mediasign/` (not yet created)
 
 1. Feature overview and user guide
 2. Embedded data format specification

@@ -7,19 +7,25 @@
 [![Go](https://img.shields.io/github/go-mod/go-version/automate-the-things/go-xkey)](go.mod)
 [![License: AGPL-3.0 or commercial](https://img.shields.io/badge/license-AGPL--3.0%20%7C%20commercial-blue)](#license)
 
-xKey is a security key on your computer. One `xkey` binary is a desktop app
-and a command-line tool. It holds FIDO2 passkeys, PIV certificates, SSH keys,
-one-time codes and passwords, and can keep their keys in software, a TPM, a
-PKCS#11 token, a cloud KMS or your phone.
+xKey is a security key on your computer. Built from source, one `xkey`
+binary is a desktop app and a command-line tool; the release binaries are the
+command-line tool only. It holds FIDO2 passkeys, PIV certificates, SSH keys,
+one-time codes and passwords. Depending on the feature, keys can live in
+software, a TPM, a PKCS#11 token, a cloud KMS or your phone.
 
-xKey works on its own, against its local encrypted store. It can also work
+xKey works on its own, against its local store, which `xkey barrier init`
+encrypts. It can also work
 against a [go-xkms](https://github.com/automate-the-things/go-xkms) server,
 go-quicbaas or go-trusted-platform. It never needs a server. It reaches
 go-xkms only through its Go SDK, `github.com/jeremyhahn/go-xkms/sdk/go`.
 
 - Every feature and its status: [docs/SPEC.md](docs/SPEC.md)
 - Documentation index: [docs/README.md](docs/README.md)
-- CLI reference: [docs/usage/cli/](docs/usage/cli/)
+- First task: [below](#first-task)
+- First run: [docs/README.md](docs/README.md#quick-start)
+- Connect xKey to an xkms server: [docs/configuration/README.md](docs/configuration/README.md#connecting-to-an-xkmsd-server)
+- CLI reference: [docs/README.md](docs/README.md#the-cli)
+- Releases: [docs/release.md](docs/release.md)
 - The plan: [ROADMAP.md](ROADMAP.md)
 
 ## Components
@@ -28,10 +34,10 @@ go-xkms only through its Go SDK, `github.com/jeremyhahn/go-xkms/sdk/go`.
 
 | Component | What it does | Docs |
 |---|---|---|
-| Desktop app | The Wails desktop app with a Svelte frontend. `xkey` with no arguments opens it in a graphical session. | [gui/](docs/gui/) |
-| CLI | Every feature from the shell. `xkey --no-gui` or any subcommand. | [usage/cli/](docs/usage/cli/) |
+| Desktop app | The Wails desktop app with a Svelte frontend. In a desktop build (`make build`), `xkey` with no arguments opens it in a graphical session; `xkey --gui` asks for it. No release binary contains it. | [gui/](docs/gui/) |
+| CLI | Every feature from the shell. `xkey --no-gui` or any subcommand. | [The CLI](docs/README.md#the-cli) |
 | Setup wizard | First-run personal or enterprise setup and the Security Officer PIN. | [setup-wizard/](docs/setup-wizard/) |
-| Configuration | `xkey.yaml`, enterprise mode and the SO-sealed policy. | [configuration/](docs/configuration/) |
+| Configuration | The config files, enterprise mode and the SO-sealed policy. The CLI reads `~/.xkey/config.yaml` (or `$XKEY_HOME/config.yaml`), the desktop app `~/.config/xkey/xkey.yaml`; both fall back to `/etc/xkey/xkey.yaml`. | [configuration/](docs/configuration/) |
 
 ### Authenticators
 
@@ -41,7 +47,7 @@ go-xkms only through its Go SDK, `github.com/jeremyhahn/go-xkms/sdk/go`.
 | Virtual authenticator | A FIDO2/CTAP2 authenticator over Linux UHID. | [virtual-authenticator/](docs/virtual-authenticator/) |
 | Headless WebAuthn | WebAuthn ceremonies with no browser and no person, for tests and automation. | [headless-webauthn/](docs/headless-webauthn/) |
 | Agent automation | PIN and touch automation for headless agents and CI. | [agent-automation/](docs/agent-automation/) |
-| OATH | TOTP and HOTP codes, QR import, stored under the barrier. | [oath/](docs/oath/) |
+| OATH | TOTP and HOTP codes and QR import, stored under the barrier once `xkey barrier init` has run. | [oath/](docs/oath/) |
 
 ### Keys and certificates
 
@@ -80,13 +86,14 @@ go-xkms only through its Go SDK, `github.com/jeremyhahn/go-xkms/sdk/go`.
 | Phone as HSM | The phone as a hardware security module, its pairing protocol and on-demand user verification. | [phone-hsm/](docs/phone-hsm/) |
 | BLE | The Bluetooth Low Energy path to the phone. | [ble/](docs/ble/) |
 | USB | A virtual USB CCID smartcard and portable USB disk images. | [usb/](docs/usb/) |
-| Device | `xkey device`: agent enrolment and QR pairing. | [device/](docs/device/) |
-| Network agent | Agent enrolment, revocation checks at connect time, and removal. | [agent/](docs/agent/) |
+| Device | `xkey device`: phone pairing over Bluetooth, paired-device commands and agent certificates. | [device/](docs/device/) |
+| Network agent | The network agent server. In progress: a device cannot enrol yet. | [agent/](docs/agent/) |
 
 ### In progress and planned
 
-These SPEC features are not finished. Their status and requirements are in
-[docs/SPEC.md](docs/SPEC.md).
+The table below gives some of the SPEC features that are not finished.
+[docs/SPEC.md](docs/SPEC.md) lists every feature with its status and
+requirements.
 
 | Feature | Status | Docs |
 |---|---|---|
@@ -94,8 +101,8 @@ These SPEC features are not finished. Their status and requirements are in
 | Device policy from go-xkms | in progress | [enterprise mode](docs/configuration/enterprise-mode.md) |
 | SDK-only access to go-xkms | in progress | SPEC row `xkey-sdk-only` |
 | Audit reads through go-qrdb RBAC | in progress | SPEC row `authz-xkey-uid0` |
-| TCG enrolment interop test | planned | [phone-hsm/](docs/phone-hsm/) |
-| TCP pairing off by default | planned | [phone/](docs/phone/) |
+| Network agent enrolment | in progress | [agent/](docs/agent/) |
+| TCP pairing off by default | in progress | [phone/](docs/phone/) |
 | Signed policy file | planned | [enterprise mode](docs/configuration/enterprise-mode.md) |
 | USB in `cmd/e2eprobe` | planned | [phone/](docs/phone/) |
 | `usb://` store URLs | planned | [password/](docs/password/) |
@@ -103,6 +110,7 @@ These SPEC features are not finished. Their status and requirements are in
 | Media signing | future | [roadmap/media.md](docs/roadmap/media.md) |
 | PIV-I | future | [roadmap/piv.md](docs/roadmap/piv.md) |
 | Browser mode | future | [roadmap/web.md](docs/roadmap/web.md) |
+| Documentation matches main | in progress | SPEC row `docs-match-main` |
 
 CI coverage (SPEC row `xkey-ci-coverage`) is shipped: CI fails when unit-test
 coverage falls below the Makefile's `COVERAGE_THRESHOLD`, and when a package
@@ -113,20 +121,64 @@ in [docs/testing/](docs/testing/).
 ## Install
 
 Every push to `main` whose CI passes is tagged with the next `-alpha` version
-(the highest `v*` tag with its PATCH incremented, for example `v0.67.1-alpha`)
-and published as a pre-release. Each release on the
+(the highest `v*` tag with its pre-release dropped and PATCH incremented:
+`v0.67.1-alpha` gives `v0.67.2-alpha`) and published as a pre-release
+([docs/release.md](docs/release.md)). Each release on the
 [releases page](https://github.com/automate-the-things/go-xkey/releases)
-carries the `xkey` CLI for Linux amd64 and arm64, `xkey-<version>-linux-amd64`
-and `xkey-<version>-linux-arm64`, each with a `.sha256` file. These binaries
-are built without the desktop tags, so they are CLI-only: for the desktop app,
-build from source with `make build` (see [Build](#build)). FIPS builds are
-coming with [#59](https://github.com/automate-the-things/go-xkey/issues/59).
+carries `xkey` for Linux amd64 and arm64 (`.github/workflows/release.yml`) in
+four variants, each binary with a `.sha256` file:
+
+| Asset | What it is |
+|---|---|
+| `xkey-<version>-linux-<arch>` | standard: the command-line tool, without the desktop app |
+| `xkey-<version>-linux-<arch>-fips` | FIPS 140-3 capable (`GOFIPS140=latest`, `fips` tag; set `GODEBUG=fips140=only` for strict mode) |
+| `xkey-cli-<version>-linux-<arch>` | command-line tool built with the `nogui` tag |
+| `xkey-cli-<version>-linux-<arch>-fips` | command-line tool built with the `nogui` tag, FIPS 140-3 capable |
+
+None is built with the desktop tags (`production`, `webkit2_41`), and the
+releases published up to 23 December 2026 are built without `ble`.
+`go version -m <binary>` prints a binary's `-tags` line. For the desktop app,
+or to use a phone over Bluetooth with a binary whose tags lack `ble`, build
+from source with `make build` (or `make build-cli` for the CLI only; both
+include `ble`, see [Build](#build)).
 
 ```sh
 sha256sum -c xkey-<version>-linux-amd64.sha256
-install -m 0755 xkey-<version>-linux-amd64 ~/.local/bin/xkey
+sudo install -m 0755 xkey-<version>-linux-amd64 /usr/local/bin/xkey
 xkey --help
 ```
+
+### First task
+
+Encrypt the local store, then store a one-time-code secret and read a code,
+with no server:
+
+The `read -rs` line waits for typed input, so it is a block of its own: paste
+it, type the password and press Enter, then paste the next block.
+
+```sh
+read -rs XKEY_BARRIER_PASSWORD && export XKEY_BARRIER_PASSWORD
+```
+
+`xkey barrier init` asks for the password twice in the terminal, so it is a
+block of its own as well: paste it and type the password you exported, twice.
+
+```sh
+xkey barrier init --strategy software
+```
+
+Then store the secret and read a code:
+
+```sh
+echo JBSWY3DPEHPK3PXP | xkey oath add --name GitHub --issuer GitHub --secret-stdin
+xkey oath generate GitHub
+```
+
+`JBSWY3DPEHPK3PXP` is a published example secret. After `xkey barrier init`,
+each command needs the barrier password: it reads `XKEY_BARRIER_PASSWORD`, or
+asks for it in a terminal. Without `xkey barrier init` the two `oath`
+commands work too, but the store is a plain file: do not add a real secret
+to it.
 
 ## Build
 
@@ -136,14 +188,22 @@ The desktop build needs CGO and the WebKitGTK, libusb and BlueZ headers.
 ```sh
 make build           # desktop app and CLI, built in Docker -> build/bin/xkey
 make build-local     # the same on the host (needs the dev packages)
-make build-minimal   # every optional feature off (WITH_*=0)
-make build-full      # every optional feature on
+make build-minimal   # on the host, every optional feature off (WITH_*=0); run make frontend-build first
+make build-full      # on the host, every optional feature on; run make frontend-build first
+make build-cli       # CLI only, no desktop GUI -> build/bin/xkey-cli
+make build-cli-fips  # CLI only, FIPS 140-3 capable -> build/bin/xkey-cli-fips
 ```
+
+With `XKEY_NATIVE_BUILD=1`, as in the toolchain image CI uses, `make build`
+compiles on the host instead of in Docker.
 
 Optional features are build toggles: `WITH_PKCS11`, `WITH_AWS_S3`,
 `WITH_MINIO`, `WITH_GCP_STORAGE`, `WITH_AZURE_BLOB`, `WITH_GLACIER` and
-`WITH_AZURE_ARCHIVE`, each on by default. `make print-build-tags` shows the
-tags a build uses. `make help` lists every target.
+`WITH_AZURE_ARCHIVE`, each on by default. `WITH_AWS`, `WITH_GCP` and
+`WITH_AZURE`, unset by default, set a provider's whole object-storage family
+at once. `make print-build-tags` shows the tags a build uses,
+`make print-cli-tags` those of `make build-cli`. `make help` lists every
+target.
 
 ## License
 

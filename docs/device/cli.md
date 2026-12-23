@@ -1,6 +1,7 @@
 # Device Pairing and Enrollment — CLI
 
-> **Status: NORMATIVE** · Feature: `device` · Module: `go-xkey` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `device` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 Binary: `xkey`. Parent command: `xkey device` (also reachable as `xkey
 phone`, its cobra alias — `cmd/xkey/cmd/device.go:Aliases`).
@@ -8,9 +9,10 @@ phone`, its cobra alias — `cmd/xkey/cmd/device.go:Aliases`).
 This page documents the verbs this feature owns: the base management verbs,
 agent enrollment, and the TCP relay path for an already-paired device. The
 full phone-pairing verb catalog (`pair`, `scan`, `listen`, `attest`,
-`attest-device`, `device-info`, `oath-sync`, `piv-sync`, `share*`, `sync*`,
-and the `ble`-tagged barrier/SO-PIN flags shared across them) is documented
-once, in [phone-hsm/cli.md](../phone-hsm/cli.md) — it is not repeated here.
+`attest-device`, `device-info`, `enroll-phone`, `share`, `share-policy`,
+`import`, `sync*`, the phone verbs under `xkey oath` and `xkey piv`, and the
+barrier/SO-PIN flags shared across them) is documented once, in
+[phone-hsm/cli.md](../phone-hsm/cli.md) — it is not repeated here.
 
 ## Always compiled (no `ble` tag required)
 
@@ -18,15 +20,17 @@ once, in [phone-hsm/cli.md](../phone-hsm/cli.md) — it is not repeated here.
 |---|---|
 | `device list` | — |
 | `device unpair <device-name>` | `--force` (skip confirmation) |
-| `device status` | `--device` (name filter) |
-| `device relay` | `--listen` (host:port; default `phone.relay_listen_address`, `127.0.0.1:8444`), `--device` (which paired device to serve), `--name`, `--timeout`, `--attestation-mode`, `--tpm-device`, `--tpm-enrollment`, `--tpm-pcr-bank`, `--allow-sync`, SO-PIN and barrier-password flags — the same set `device listen` registers |
-| `device enroll` | `--server` (required, `host:port`), `--code` (rejected — see below), `--name` (default: hostname), `--cert-profile`, `--validity-days` |
+| `device status` | `--device` (name filter); prints the stored pairing record and does not contact the phone |
+| `device relay` | `--listen` (host:port; default `phone.relay_listen_address`, `127.0.0.1:8444`), `--device` (which paired device to serve), `--name` (accepted, but `relay` never reads it: no effect), `--timeout`, `--attestation-mode`, `--tpm-device`, `--tpm-enrollment`, `--tpm-pcr-bank`, `--allow-sync`, SO-PIN and barrier-password flags — the same set `device listen` registers — plus `--enable-tcp` (turn TCP on for this run; see below) |
+| `device enroll` | `--server` (required, `host:port`), `--code` (rejected — see below), `--name` (default: hostname), `--cert-profile` (default `client`), `--validity-days` (default `0`, the CA's default) |
 | `device connect <address>` | `--tls-cert`, `--tls-key`, `--tls-ca` |
 
 Persistent flag on the whole group: `--trust-new-devices` (allow connecting
 to a device with an empty Noise prologue). Resolution order: the flag when
 given, else `device.trust_new_devices` in the unified config (env
-`XKEY_DEVICE_TRUST_NEW_DEVICES`, then `~/.config/xkey/xkey.yaml`), else
+`XKEY_DEVICE_TRUST_NEW_DEVICES`, then the CLI's config file: `--config`,
+else `$XKEY_HOME/config.yaml` or `~/.xkey/config.yaml`, else
+`/etc/xkey/xkey.yaml`), else
 `false` (`GetTrustNewDevices`, `cmd/xkey/cmd/device.go`; see
 [engineering.md](engineering.md#configuration)). `device status --device`
 has no config-file source; it is read directly off the flag for that one
@@ -34,15 +38,14 @@ invocation.
 
 ```
 xkey device list
-xkey device list -o json
-xkey device status --device "Pixel-8"
+xkey device status --device "Pixel-8"     # stored record only; no BLE contact
 xkey device unpair "Pixel-8"
 xkey device unpair "Pixel-8" --force
 ```
 
 ## `device relay`
 
-`device relay` (go-xkms#1306) is **not** a pairing mechanism — there is no
+`device relay` is **not** a pairing mechanism — there is no
 QR code, and no `--scan` counterpart on the desktop side. It serves an
 **already-paired** device's phone-initiated session over TCP, the exact
 counterpart to `device listen`'s BLE peripheral: pinned to that device's
@@ -52,6 +55,14 @@ same live-attestation proof `device listen` requires
 phone and requires a verified answer before serving anything), and serving
 the same xkmsd bridge. Pair with `device pair` (BLE) first; use `device
 relay` afterwards when BLE is not available.
+
+`--attestation-mode` sets how the relay answers the phone's
+`remote.attestDevice`, as on `device listen`: `auto` answers with a TPM2
+quote when the host TPM opens, `tpm2` starts only with a working TPM, and
+with `software` the TPM is not used and `remote.attestDevice` answers
+-32010 (`this host gives no device attestation: no TPM evidence`). The
+start-up banner prints the mode line (see
+[the BLE CLI page](../ble/cli.md)).
 
 ```
 xkey device relay --enable-tcp                          # serve the default paired device on 127.0.0.1:8444
@@ -78,6 +89,9 @@ xkey device enroll --server master.example.com:9443 --xkmsd-url grpcs://xkms.exa
 xkey device enroll --server master.example.com:9443 --cert-profile client --validity-days 365
 xkey device connect master.example.com:9443
 ```
+
+`--xkmsd-url` is the root command's persistent flag, not a `device enroll`
+flag.
 
 `enroll` generates an ECDSA P-256 agent key pair, has the xkmsd certificate
 authority named by `--xkmsd-url`/`XKMSD_URL` sign the resulting CSR, writes
@@ -112,12 +126,14 @@ refusing the newly issued agent certificate
 
 ## Build-tag note
 
-`--help` output for `pair`, `scan`, `listen`, `attest`, `attest-device`,
-`device-info`, `share*`, `sync*`, `xkey oath sync`/`push`/`pull`, and `xkey
+`--help` output for `pair`, `scan`, `listen`, `attest`, `device-info`,
+`share`, `import`, `sync*`, `xkey oath sync`/`push`/`pull`, and `xkey
 piv phone-list`/`phone-push-cert`/`phone-pull-cert`/`phone-generate` looks
 the same whether or not the binary was built with `-tags ble` — the flags
 are registered either way (the latter two groups live under `oath`/`piv`,
 not `device`, but share this same build-tag gate). Running one of them
 without the tag returns `ErrDeviceBLEUnavailable` ("device: bluetooth
-unavailable"); the `--help` text itself says so. See
+unavailable"); the `--help` text itself says so. `attest-device` and
+`enroll-phone` have no stub: a binary built without `-tags ble` has neither
+verb. `share-policy` carries no build tag and runs in either build. See
 [architecture.md](architecture.md#build-tag-boundary).
