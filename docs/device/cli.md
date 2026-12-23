@@ -56,6 +56,14 @@ phone and requires a verified answer before serving anything), and serving
 the same xkmsd bridge. Pair with `device pair` (BLE) first; use `device
 relay` afterwards when BLE is not available.
 
+`--attestation-mode` sets how the relay answers the phone's
+`remote.attestDevice`, as on `device listen`: `auto` answers with a TPM2
+quote when the host TPM opens, `tpm2` starts only with a working TPM, and
+with `software` the TPM is not used and `remote.attestDevice` answers
+-32010 (`this host gives no device attestation: no TPM evidence`). The
+start-up banner prints the mode line (see
+[the BLE CLI page](../ble/cli.md)).
+
 ```
 xkey device relay --enable-tcp                          # serve the default paired device on 127.0.0.1:8444
 xkey device relay --enable-tcp --device "Pixel-8"       # serve a specific paired device
