@@ -255,7 +255,11 @@ file (`config.SaveToPath(cfg, home.ConfigPath())`, i.e.
 `config.Save` (which targets the operator's shared
 `~/.config/xkey/xkey.yaml`): saving to the shared XDG path would leak one
 agent's display name into every other agent's config on a host running one
-xkey instance per agent.
+xkey instance per agent. `xkey fido2` does not read that file: it takes
+`fido2.device_name` only from `~/.config/xkey/xkey.yaml`, else
+`/etc/xkey/xkey.yaml`, and `XKEY_FIDO2_DEVICE_NAME` (`buildFIDO2Config`,
+`cmd/xkey/cmd/fido2.go`). An agent's daemon presents the persisted name only
+when it is started with `--name` or `XKEY_FIDO2_DEVICE_NAME`.
 
 `AgentProvisionResult` (JSON and human-readable) never carries a secret: it
 names the `XKEY_HOME` export line, the resolved socket path, the barrier
