@@ -148,7 +148,7 @@ func (s *EnrollmentService) VerifyAgentCertificate(cert *x509.Certificate) error
 // left in place and the error is returned.
 func (s *EnrollmentService) RemoveAgent(id string) error
 
-// CleanExpiredCodes now delegates to the store and can fail.
+// CleanExpiredCodes delegates to the store and can fail.
 func (s *EnrollmentService) CleanExpiredCodes() (int, error)
 ```
 
@@ -169,9 +169,7 @@ signing it marks the request `"approved"`, so a concurrent second approval
 of the same request fails. `ListPending` lists only requests whose status
 is `"pending"`.
 
-`RejectEnrollment(requestID, reason)` now deletes the pending record
-(previously it only mutated `Status` in an in-memory map that nothing ever
-purged). Approving or rejecting a request that was already rejected
+`RejectEnrollment(requestID, reason)` deletes the pending record. Approving or rejecting a request that was already rejected
 returns `ErrRequestNotFound`, not a distinct "already rejected" sentinel:
 once deleted, the two cases are indistinguishable.
 
@@ -187,7 +185,7 @@ convention:
 | `ErrRevocationCheckFailed` | `VerifyAgentCertificate` could not determine revocation status (CA unreachable, etc.) — treated as a rejection. |
 | `ErrAgentRevocationFailed` | The CA refused or failed to revoke a certificate during `RemoveAgent`. |
 | `ErrAgentNotFound` | (pre-existing) also returned by `VerifyAgentCertificate` and `RemoveAgent` when the store has no matching record. |
-| `ErrCertificateRevoked` | (pre-existing, now actually reachable) `VerifyAgentCertificate` when the CA reports the certificate revoked. |
+| `ErrCertificateRevoked` | `VerifyAgentCertificate` when the CA reports the certificate revoked. |
 | `ErrCertificateInvalid` | (pre-existing) malformed certificate, or an empty verified chain reaching `Server.verifyConnection`. |
 
 `pkg/agent/xkmsd_ca.go` adds `ErrCARevocationCheckFailed` for the
@@ -206,7 +204,7 @@ returns `ErrRequestNotFound`.
 
 ## Service layer: `services.AgentService`
 
-`RemoveAgent(agentID string) error` now calls
+`RemoveAgent(agentID string) error` calls
 `EnrollmentService.RemoveAgent` instead of deleting the store record
 directly. It still requires both `SetEnrollmentService` and
 `SetEnrollmentStore` to have been called (`ErrAgentServiceNotReady` /
@@ -326,10 +324,10 @@ Neither limit is configurable.
   goroutines racing to consume the same code; admin-approval submit,
   approve, and reject each work across instances.
 
-Every test that exercises `EnrollWithCode` or `ApproveEnrollment` now needs
+Every test that exercises `EnrollWithCode` or `ApproveEnrollment` needs
 a `CAService.SignCSR` stub that returns a real, parseable certificate
 embedding the CSR's own public key (`certificateSerialHex` parses it); a
-placeholder string like `"fake-cert"` no longer round-trips.
+placeholder string like `"fake-cert"` fails.
 
 ## See also
 
