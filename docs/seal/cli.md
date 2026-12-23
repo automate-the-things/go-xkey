@@ -383,8 +383,11 @@ from the server is `ErrOTAImageSignFailed`.
 barrier`) both accept the barrier flags below. For a `tpm2`-strategy
 barrier they try TPM-policy auto-unseal first, then a direct TPM unseal. For a
 cloud KMS strategy (`aws_kms`, `gcp_kms`, `azure_kv`, `vault`) they rebuild
-the backend from the connection settings `xkey barrier init` persisted to
-the config file the CLI reads (see `xkey barrier init`) and unseal with it — no password. For `pkcs11` they release
+the backend from the connection settings in the config file the CLI loaded
+and unseal with it — no password. `xkey barrier init` saved those settings
+to `~/.config/xkey/xkey.yaml`, which the CLI does not read by default, so
+pass `--config ~/.config/xkey/xkey.yaml` or copy the settings into the
+CLI's file (see `xkey barrier init`). For `pkcs11` they release
 the token PIN that `xkey barrier init` sealed to the TPM, log in to the token
 named in the config file, and unseal, again with no password. For `software`
 they need a password. `shamir` is refused with a typed error naming the

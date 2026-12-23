@@ -156,6 +156,11 @@ backends:
   remote: []                # id, name, address, protocol, tls_enabled, spki_pin, auto_connect
 ```
 
+Of `remote[]`, the desktop app uses only `id`, `name`, `address` and
+`protocol`. `local[].seal_strategy` and `remote[].tls_enabled`, `spki_pin`
+and `auto_connect` are loaded, but no code reads them: setting them does not
+turn on TLS, pin a key or connect on start.
+
 ### fido2
 
 ```yaml

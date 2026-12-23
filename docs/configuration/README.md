@@ -106,9 +106,11 @@ logins to two different servers is refused. `xkey auth login --piv` needs no
 prior `xkey auth register`: the server is reached by its `--server` URL and
 verified by the xKey trust store, the system roots and `--tls-ca`.
 
-The commands that use server mode are `xkey ca`, `xkey password`,
+The commands that use server mode include `xkey ca`, `xkey password`,
 `xkey platform-store`, `xkey agent`, `xkey ssh`, `xkey tpm policy`,
-`xkey trust` and `xkey fido2 provision-attestation`. `xkey agent start`
+`xkey trust`, `xkey fido2 provision-attestation`, `xkey device share`,
+`xkey device listen`, `xkey device enroll`, `xkey device enroll-phone` and
+`xkey fido2` with the phone backend. `xkey agent start`
 requires it: xkey never signs certificates locally. The global `--backend`
 picks the backend the server uses (`software`, `tpm2`, `pkcs11`). It is not
 the FIDO2 daemon's key backend: `xkey fido2 --backend` is a local flag that
