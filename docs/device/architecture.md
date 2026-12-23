@@ -41,14 +41,13 @@ interface never touches `pkg/pairing` at all.
 **This folder owns**: the `device enroll` / `device connect` client-side
 agent-enrollment flow (the counterpart to [agent](../agent/)'s server side)
 and the devices.yaml multi-record config format as a CLI artifact.
-`pkg/qrgen`/`pkg/qrscan` are covered under "QR pairing was removed
-from `device relay`" below — no CLI verb constructs a `qrgen.PairingPayload`
-any more.
+`pkg/qrgen`/`pkg/qrscan` are libraries; no CLI verb constructs a
+`qrgen.PairingPayload`.
 
 **[phone-hsm](../phone-hsm/) owns**: everything about *why* phone pairing is
 shaped the way it is — the Noise XX protocol choice, the attestation model,
-the barrier custody of the local Noise private key (#42), the SO-PIN-gated
-enterprise pairing policy (#118), and the full verb-by-verb operational
+the barrier custody of the local Noise private key, the SO-PIN-gated
+enterprise pairing policy, and the full verb-by-verb operational
 reference for `pair`, `scan`, `listen`, `attest*`, `*-sync`, `share*`. Those
 verbs are documented once, in [phone-hsm/cli.md](../phone-hsm/cli.md) and
 [phone-hsm/architecture.md](../phone-hsm/architecture.md); this folder does
@@ -61,50 +60,25 @@ device that runs `enroll` to obtain a certificate and `connect` to use it.
 
 ## Rejected: a unified device-type record
 
-An earlier design sketch, visible only as unused exports until #130 deleted
-them, tried to unify all of this under one model: `pairing.DeviceType`
-(phone / agent / desktop / usb), a `pairing.EnrollmentMethod`, and a separate
-`pairing.AttestationPolicy` (`RequireTPM`, `RequireSecureBoot`, …) sitting
-beside `pairing.PairedDevice`. None of the four were ever constructed or
-enforced by any command. They were removed as dead exports rather than kept
-as an aspirational API. The legacy `device/README.md` this folder supersedes
-still carried a "Supported Device Types" table listing `desktop` and `usb` as
-pairable types with their own transports — that table described the deleted
-sketch, not the code; there is no desktop or USB device type today, and the
-correct read of `usb` in this feature is a *transport* for phone pairing
-(USB AOA), not a device kind. See [engineering.md](engineering.md) for the
-real `PairedDevice` shape.
+One record type for phones, agents, desktops and USB devices is rejected:
+agents and phones enrol by different protocols and share no fields. `usb` is
+a transport for phone pairing (USB AOA), not a device kind. See
+[engineering.md](engineering.md) for `PairedDevice`.
 
-## QR pairing was removed from `device relay` (go-xkms#1306)
+## `device relay` serves a paired device only
 
-`xkey device relay` used to accept a `--qr` flag that rendered a
-`qrgen.PairingPayload` (`pkg/qrgen/payload.go`) — protocol version, a
-freshly generated Noise public key, TCP address, transport tag, host name
-— as a terminal QR code and an `xkey-pair://` URI, framed as an alternative
-way to carry the Noise XX bootstrap material to a phone when BLE was not
-available. An audit found it did not work as an alternative pairing path at
-all: the relay never read the payload's `Code` field, wired no `pairing
-confirm` handler and no `RequestHandler` at all (`ErrTCPServerNotRunning`
-aside, every request got "method not found"), and generated a throwaway key
-every invocation that nothing could ever be pinned to. There was never a
-working QR-based pairing flow to carry forward, and `xkey device pair`
-(BLE) has no TCP counterpart today.
-
-`device relay` was redesigned around what it can actually be: the TCP
-counterpart to `device listen`'s BLE peripheral, serving an **already
-paired** device's session (pinned to that device's stored Noise static key,
-gated on live attestation), never a first-pairing mechanism. `--qr` is gone.
-See [phone-hsm/cli.md](../phone-hsm/cli.md#connectivity) and
+`xkey device relay` is the TCP counterpart of `device listen`. It serves an
+already paired device's session, pinned to that device's stored Noise static
+key and gated on live attestation. It is not a pairing mechanism: `xkey device
+pair` (BLE) has no TCP counterpart. See
+[phone-hsm/cli.md](../phone-hsm/cli.md#connectivity) and
 [phone-hsm/user.md](../phone-hsm/user.md#when-the-phone-is-not-on-the-same-bus)
-for the current command.
+for the command.
 
-`pkg/qrgen` and `pkg/qrscan` are unchanged and still exist, but as
-of this change no `xkey device` (or any other) CLI verb constructs a
-`qrgen.PairingPayload` or drives `qrscan.ScanModePairing` — both packages
-are reachable only as libraries, with no current caller. Reviving a
-QR-based pairing flow would need a real protocol addition (a one-time code
-verified by both sides, at minimum) coordinated with xkey-android, not a
-restoration of the flag removed here.
+No CLI verb constructs a `qrgen.PairingPayload` or drives
+`qrscan.ScanModePairing`. A QR-based pairing flow would need a protocol
+addition (a one-time code verified by both sides, at minimum) coordinated
+with xkey-android.
 
 ## Build-tag boundary
 

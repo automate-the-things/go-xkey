@@ -43,7 +43,7 @@ xkey device unpair "Pixel-8" --force
 
 ## `device relay`
 
-`device relay` (go-xkms#1306) is **not** a pairing mechanism — there is no
+`device relay` is **not** a pairing mechanism — there is no
 QR code, and no `--scan` counterpart on the desktop side. It serves an
 **already-paired** device's phone-initiated session over TCP, the exact
 counterpart to `device listen`'s BLE peripheral: pinned to that device's

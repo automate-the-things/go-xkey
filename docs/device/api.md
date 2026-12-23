@@ -56,7 +56,7 @@ surface (`local.*`/`remote.*` JSON-RPC over the paired Noise session) that
 bootstrap that gets a device into that state.
 
 Every request and response on that session carries a top-level `generation`
-beside `id` (#128). The requester assigns it from a per-connection counter
+beside `id`. The requester assigns it from a per-connection counter
 starting at 1, and the responder echoes it verbatim, including on errors. A
 response is delivered only when both `id` and `generation` match; a missing
 (`0`) or stale value is dropped. There is no compatibility path for a peer
