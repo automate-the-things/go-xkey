@@ -62,6 +62,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **usb-store-scheme** — the `usb://` server URL for the phone's stores — [SPEC](docs/SPEC.md#features) — blocked: after e2eprobe-usb
 - **oidc-dpop-hardware-key** — the AWS Console login's DPoP key on a TPM or the phone — [SPEC](docs/SPEC.md#features) — blocked: the go-xkms `dpop-signer` release
 - **ca** — a local `TrustedCA` in standalone xkey as well as a server's CA, in both modes (owner, ruling 2039) — [#2627](https://github.com/automate-the-things/go-xkms/issues/2627), [SPEC](docs/SPEC.md#features) — open
+- **docs-match-main** — every document describes what main does today (owner, ruling 2131) — [#67](https://github.com/automate-the-things/go-xkey/issues/67), [SPEC](docs/SPEC.md#features) — open
 
 ## Future
 
