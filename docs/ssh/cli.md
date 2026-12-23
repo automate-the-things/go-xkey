@@ -1,6 +1,6 @@
 # SSH — CLI
 
-> **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkey` · Last verified: 2026-09-27
+> **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkey` · Last verified: 2026-12-23
 
 Binary: `xkey`. Parent command: `xkey ssh` (`SSHCmd`, `cmd/xkey/cmd/ssh.go`).
 
@@ -11,6 +11,10 @@ Persistent flags on `xkey ssh` (inherited by every subcommand):
 | `--server` | *(empty)* | Remote xkmsd URL, e.g. `grpcs://host:9443`, `quic://host:8444`, `unix:///path/xkms.sock` |
 | `--tls-ca` | *(empty)* | TLS CA certificate file used to verify the server |
 | `--local` | `false` | Use the local SSH store even when an xkmsd is configured |
+
+`connect` and `console` define their own `--local`, which shadows this
+one: on those verbs it selects the operator's local ssh-agent/`~/.ssh`
+identities (see below).
 
 SSH switches between server and local the way `xkey oidc` does. Without
 `--server`, a configured xkmsd (`--xkmsd-url`, `XKMSD_URL`,
@@ -41,7 +45,8 @@ the connection goes, it returns to the local store.
 | `export` | Print the `authorized_keys`-format public half |
 
 Shared flags (`generate`, `import`, `list`, `get`, `delete`, `export`):
-`--scope` (default `user`), `--owner` (default `$USER`/`$LOGNAME`).
+`--scope` (default `user`), `--owner` (default `$USER`, then `$LOGNAME`,
+then `default`).
 
 | Flag | Applies to | Default | Description |
 |---|---|---|---|
@@ -72,7 +77,8 @@ from stdin otherwise (see `sshPassphraseProvider`, `ssh.go`).
 | `list` (`ls`) | List pinned host keys |
 | `remove` (`rm`, `delete`) | Remove a pin |
 
-Shared flags: `--scope` (default `user`), `--owner` (default `$USER`).
+Shared flags: `--scope` (default `user`), `--owner` (default `$USER`, then
+`$LOGNAME`, then `default`).
 
 | Flag | Applies to | Default | Description |
 |---|---|---|---|
@@ -88,8 +94,9 @@ xkey ssh host-keys list
 xkey ssh host-keys remove --host bastion.example.com
 ```
 
-**Exactly one of `--key`/`--file` is required** — `add` refuses to pin
-from a fingerprint alone (`ErrSSHMissingHostKey`).
+**One of `--key`/`--file` is required** (`--key` wins when both are
+given) — `add` refuses to pin from a fingerprint alone
+(`ErrSSHMissingHostKey`).
 
 ## `xkey ssh authorized-keys` (alias `authorized`)
 
@@ -99,8 +106,8 @@ from a fingerprint alone (`ErrSSHMissingHostKey`).
 | `list` (`ls`) | List entries |
 | `remove` (`rm`, `delete`) | Remove an entry by `--name` |
 
-Shared flags: `--scope` (default `user`), `--owner` (default `$USER`).
-`--name` is required on `add` and `remove`.
+Shared flags: `--scope` (default `user`), `--owner` (default `$USER`, then
+`$LOGNAME`, then `default`). `--name` is required on `add` and `remove`.
 
 ```bash
 xkey ssh authorized-keys add "ssh-ed25519 AAAA... ci-runner" --name ci-runner
@@ -117,6 +124,8 @@ xkey ssh authorized-keys remove --name ci-runner
 | `get [name]` | Show a profile |
 | `remove [name]` (`rm`, `delete`) | Delete a profile |
 | `mv [name]` | Move a profile to a different folder |
+
+Flags of `add`:
 
 | Flag | Default | Description |
 |---|---|---|
