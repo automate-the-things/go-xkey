@@ -35,17 +35,17 @@ returns the public key cached by `NewSigner`, closed or not.
 and then `Certificate()` again, so building a TLS certificate costs two
 IPC exchanges.
 
-### `sdk/go` — the xkey wiring
+### `go-xkms/sdk/go` — the xkey wiring
 
 | Symbol | Kind | Notes |
 |---|---|---|
-| `xkms.WithXKeyAuth(socketPath string) Option` | func | `sdk/go/options.go`; empty `socketPath` falls back to `$XKEY_IPC_SOCKET`, then to the platform default inside `NewSigner` |
+| `xkms.WithXKeyAuth(socketPath string) Option` | func | `go-xkms/sdk/go/options.go`; empty `socketPath` falls back to `$XKEY_IPC_SOCKET`, then to the platform default inside `NewSigner` |
 | `xkms.ErrXKeyAuthFailed` | var | returned by `WithXKeyAuth` when `xkeyAuthResolver.ResolveTLSConfig` fails |
-| `xkeyAuthResolver` (unexported) | type | `sdk/go/xkey_auth.go`; `ResolveTLSConfig() (*tls.Config, error)`, `HasCertificate() bool` — both always request PIV slot `9a` |
+| `xkeyAuthResolver` (unexported) | type | `go-xkms/sdk/go/xkey_auth.go`; `ResolveTLSConfig() (*tls.Config, error)`, `HasCertificate() bool` — both always request PIV slot `9a` |
 
 `WithXKeyAuth` sets `opts.tlsConfig` and `opts.tlsEnabled = true` on the
 client options; it is one functional option among the others in
-`sdk/go/options.go` (`WithJWTToken`, `WithHeaders`, ...) and composes with
+`go-xkms/sdk/go/options.go` (`WithJWTToken`, `WithHeaders`, ...) and composes with
 `NewWithOptions` the same way.
 
 ## Wire format
@@ -143,4 +143,4 @@ listening on and fails with `ErrSocketNotFound` unless `SocketPath` or
 |---|---|---|
 | `go-xkms/pkg/xkeysigner` | `signer_test.go` | valid/nil/default config resolution, all four valid slots, invalid slot, connection failure, `signParams` digest/PSS/no-hash/unsupported-hash encoding and the `data_is_digest` flag on the wire, `Public`/`Sign`/`Certificate` success, closed signer, IPC error, missing PKCS#11 result, invalid base64 signature, certificate not found / invalid PEM / empty, `Close` idempotency, `validPIVSlots`, `hashNames`, `defaultSocketPath`, `itoa` |
 | `go-xkms/pkg/xkeysigner` | `tls_test.go` | `TLSCertificate`/`TLSClientConfig` success, nil config, nil `SignerConfig`, no certificate available, invalid slot, CA cert / server name wiring, invalid/empty CA PEM |
-| `sdk/go` | `xkey_auth_test.go` | `WithXKeyAuth` success/empty-path/no-server, `xkeyAuthResolver.ResolveTLSConfig`/`HasCertificate` true and false paths |
+| `go-xkms/sdk/go` | `xkey_auth_test.go` | `WithXKeyAuth` success/empty-path/no-server, `xkeyAuthResolver.ResolveTLSConfig`/`HasCertificate` true and false paths |
