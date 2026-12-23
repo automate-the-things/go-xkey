@@ -41,6 +41,22 @@ var ErrSessionRPC = errors.New("device: the phone refused the request")
 // was written out three times before this, and each copy is a place where a
 // step can be dropped: forgetting to check resp.Error, say, reads a nil result
 // as success.
+// phoneLinkOpeners is the one seam through which pairing, device sessions and
+// the FIDO2 phone backend open their link to a phone. A release build wires
+// Bluetooth (phone_link.go); a `softphone` test build wires a software phone
+// on loopback TCP (phone_link_softphone.go). It replaces the link only: every
+// identity check and the live attestation run above it unchanged.
+type phoneLinkOpeners struct {
+	transport func(cfg *phone.BLETransportConfig) (pairingTransport, error)
+	backend   func(cfg *phone.PhoneKeyBackendConfig) (*phone.PhoneKeyBackend, error)
+}
+
+// phoneLink is the production wiring. Tests swap it and restore it.
+var phoneLink = phoneLinkOpeners{
+	transport: openPhoneTransport,
+	backend:   openPhoneKeyBackend,
+}
+
 type deviceSession struct {
 	transport pairingproto.Transport
 	session   *bootstrap.NoiseSession
@@ -75,7 +91,7 @@ func openDeviceSession(
 		return nil, nil, fmt.Errorf("%w: remote key: %v", ErrSessionKeyDecode, err)
 	}
 
-	transport, err := phone.NewBLETransport(&phone.BLETransportConfig{
+	transport, err := phoneLink.transport(&phone.BLETransportConfig{
 		ScanTimeout: defaultDeviceScanTimeout,
 		Logger:      logger,
 	})
