@@ -1,6 +1,6 @@
 # Phone as HSM — User Guide
 
-> **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## What this does
 
@@ -69,7 +69,7 @@ administrator which builds the fleet allows.
 On a sealed (enterprise) machine, pairing and re-attestation refuse outright
 — never falling back to your own `attestation_policy` — until that section
 has actually been verified: on the CLI that means an operator with the SO PIN
-has set `XKEY_SO_PIN` for the command; on the desktop GUI it means an SO has
+has supplied it with `--so-pin-stdin` or `XKEY_SO_PIN`; on the desktop GUI it means an SO has
 logged in since the app started. This is deliberate: your machine being
 sealed at all could mean the fleet locked this exact list, and using your own
 `devices.yaml` before that is confirmed would be exactly the loophole locking
@@ -111,11 +111,11 @@ you have chosen to protect this key, a locked barrier is not treated as
 permission to fall back to writing it unencrypted — see the troubleshooting
 table below.
 
-A device you paired before setting up a barrier, or on a host that still has
-none, keeps working: the first successful `device attest-device` or `device
-listen` against it **after** a barrier exists quietly upgrades its stored
-key to the protected form, after which the file never holds it in the clear
-again.
+A device you paired before setting up a barrier keeps working for as long as
+this host has none. Its stored key is **not** upgraded when you later run
+`xkey barrier init`: there is no migration between the two forms, so the next
+`device attest-device` or `device listen` against it refuses and asks you to
+re-pair. Re-pair it with `xkey device pair` to write a fresh, protected record.
 
 **Under a sealed enterprise policy.** If your Security Officer sealed the
 device's policy, `xkey device pair` refuses a phone whose attestation cannot be
@@ -254,11 +254,11 @@ to change in the same release, so it is coordinated work rather than a setting.
 | "not connected" after an error | the session ended | reconnect; a Noise session cannot resume mid-stream |
 | commands are slow in parallel | the channel is serialised | run them in sequence |
 | attestation rejected | the Android hardware root is missing or misclassified | add it with purpose `android-hardware` |
-| `password` commands fail over the phone | the channel does not carry the vault | expected — use the desktop store |
+| `password` commands fail over the phone | no xkey command reaches the phone's vault | expected — use the desktop store |
 | the phone app disconnects when it sleeps | power management | keep it awake for long operations |
 | **stored device fingerprint is not valid hex** | the saved pairing record is corrupt or truncated | re-pair the device; the connection is refused until you do |
 | **pairing key stored unencrypted: no barrier is initialized...** (a warning, not an error) | no barrier exists on this host, so this desktop's own pairing key was written/read in the legacy plaintext form | informational; run `xkey barrier init` if you want it protected |
-| **barrier password required** / **failed to unseal barrier** | a barrier exists but no password (or the wrong one) was supplied; the operation is refused, since a barrier you set up does not fall back to plaintext | `--barrier-password`, `--barrier-password-file`, or `XKEY_BARRIER_PASSWORD` |
+| **barrier password required** / **failed to unseal barrier** | a barrier exists but no password (or the wrong one) was supplied; the operation is refused, since a barrier you set up does not fall back to plaintext | `--barrier-password-stdin`, `--barrier-password-file`, or `XKEY_BARRIER_PASSWORD` |
 
 Those two rows are security events rather than nuisances, and the key mismatch
 is the more serious of the two: it means the other end could not prove it holds
@@ -321,4 +321,4 @@ which stored record is at fault without opening the file.
 
 - The authenticator that uses the phone: [`../virtual-authenticator/user.md`](../virtual-authenticator/user.md)
 - Trusting Android attestation roots: [`../platform-trust/user.md`](../platform-trust/user.md)
-- Hardware-backed keys generally: [`../../../docs/crypto-backends/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/user.md)
+- Hardware-backed keys generally: [`go-xkms/docs/crypto-backends/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/user.md)
