@@ -10,23 +10,19 @@ about what each certificate is trusted *for*.
 
 ## Getting the bundle
 
-```
-xkey trust bootstrap --method dane,spki --timeout 60s
-```
-
-Each method anchors on something you already have: DANE on DNSSEC, `spki` on a
-pin someone gave you out of band, `noise` on a public key given the same way.
-`direct` trusts the public web PKI and checks nothing else — it is the
-last-resort option.
-
-Against a platform instance where you already have a SPKI pin — obtained
-out-of-band, never from the connection you are about to make — the one-liner:
+With a SPKI pin for the platform instance — obtained out-of-band, never from
+the connection you are about to make:
 
 ```
 xkey trust import-platform kms.example.com:8443 \
-  --spki-pin 3a7be5f1c0baf12c3d9e6a1b8f4c2d0e5a9b7c3f1e8d6a4b2c0f9e7d5c3b1a9f \
-  --install-system
+  --spki-pin 3a7be5f1c0baf12c3d9e6a1b8f4c2d0e5a9b7c3f1e8d6a4b2c0f9e7d5c3b1a9f
 ```
+
+`xkey trust bootstrap` (DANE, Noise, SPKI or direct) reads its methods from a
+`trust.bootstrap` configuration that xkey does not load, so every method is
+unconfigured and the command fails with `ErrModeNotConfigured`
+(`trust bootstrap: mode not configured`). Use `import-platform`, `fetch` or
+`add` instead.
 
 `--spki-pin` is **required** — there is no shorter form that skips it. That
 fetches the bundle over pinned TLS. **It does not trust on first use** — if
@@ -65,14 +61,13 @@ read from the site itself. Acceptable sources:
 A hash copied from an HTTP page, a chat message, or any other unauthenticated
 source defeats the entire point of pinning — an attacker in front of you can
 hand you *their* pin just as easily as the real one. If you cannot get the
-hash this way, use `xkey trust bootstrap` (DNSSEC/DANE, or a pre-shared
-truststrap manifest) or `xkey trust add` (manual PEM import after a secure
-file transfer) instead.
+hash this way, use `xkey trust add` (manual PEM import after a secure file
+transfer) instead.
 
 ## Say what each certificate is for
 
 ```
-xkey trust list -o json
+xkey trust list
 xkey trust classify <fingerprint> --purpose bootstrap-ca
 ```
 
@@ -115,24 +110,27 @@ certificate classified `general`, `user-ca` or `bootstrap-ca`.
 ## Making the system trust it too
 
 ```
-xkey trust install <fingerprint>
-xkey trust uninstall <fingerprint>
+sudo env XKEY_DATA_DIR="$HOME/.xkey/data" xkey trust install <fingerprint>
+sudo xkey trust uninstall <fingerprint>
 ```
 
-`install` writes into your **operating system and browser (NSS) trust stores**.
+Both need root. Under `sudo`, xkey would look for its trust store in root's
+home, so `install` is given your data directory (`~/.xkey/data` unless you set
+`XKEY_HOME` or `XKEY_DATA_DIR`). `install` writes into your **operating system and browser (NSS) trust stores**.
 After it, every application on the machine trusts that certificate — not just
 xkey. That is usually what you want, and it is worth knowing you did it:
 removing xkey later does not undo it. `uninstall` does.
 
 `xkey trust import-platform --install-system` runs the fetch and this install
-step together, for any self-signed root certificate the bundle contains — see
-"Getting the bundle", above.
+step together, for any self-signed root certificate the bundle contains. It
+also needs root, and under `sudo` the bundle is stored in root's trust store,
+not yours: fetch as yourself, then install by fingerprint.
 
 ## Adding one by hand
 
 ```
 xkey trust add platform-ca.pem --purpose bootstrap-ca --source file:platform-ca.pem
-xkey trust show <fingerprint> -o json
+xkey trust show <fingerprint>
 xkey trust remove <fingerprint>
 ```
 
@@ -144,21 +142,16 @@ by whoever issued the certificate; fingerprints cannot.
 
 ## A first run
 
-```
-xkey trust bootstrap --method spki --timeout 60s
-xkey trust list -o json
-xkey trust install <fingerprint>
-```
-
-Or, given a pin instead of a truststrap configuration:
+Given a pin obtained out-of-band:
 
 ```
-xkey trust import-platform kms.example.com:8443 --spki-pin <hex> --install-system
-xkey trust list -o json
+xkey trust import-platform kms.example.com:8443 --spki-pin <hex>
+xkey trust list
+sudo env XKEY_DATA_DIR="$HOME/.xkey/data" xkey trust install <fingerprint>
 ```
 
-A fetched bundle — from either command, or from the GUI's trust-strap import —
-is already filed as `bootstrap-ca`. Classify only to give it another purpose.
+A fetched bundle — from `import-platform`, `fetch` or the GUI's trust-strap
+import — is already filed as `bootstrap-ca`. Classify only to give it another purpose.
 
 ## Troubleshooting
 
@@ -167,11 +160,10 @@ is already filed as `bootstrap-ca`. Classify only to give it another purpose.
 | SPKI pin mismatch | the server did not verify | **stop.** Confirm the pin out of band; do not switch to `--method direct` |
 | `fetch`/`import-platform` refuses to run at all | `--spki-pin` was omitted or blank | pass it — there is no unpinned mode |
 | `import-platform` error starts with `trust: import-platform failed:` | the underlying `fetch` failed | read past the prefix — the wrapped cause (bad pin, unreachable host, HTTP error) is the fix |
-| DANE fails but the record looks right | no DNSSEC validation on your resolver | use a validating resolver |
-| bootstrap "did nothing" | none of the methods you asked for is configured | an unconfigured method is skipped silently; configure it, or pick one that is. A misspelt `--method` name is an error (`trust: invalid bootstrap method`), not a skip |
+| `trust bootstrap` fails with `mode not configured` | xkey loads no `trust.bootstrap` configuration, so no method is configured | use `import-platform` with a pin, or `trust add`. A misspelt `--method` name is a different error (`trust: invalid bootstrap method`) |
 | a TPM attestation is rejected | the manufacturer anchor is missing or misclassified | add the right anchor; do not reclassify an unrelated one |
-| the browser still does not trust it | classified but not installed | `xkey trust install <fingerprint>` |
-| a certificate is still trusted after removing xkey | `install` wrote to the system store | `xkey trust uninstall` before removing |
+| the browser still does not trust it | classified but not installed | `sudo env XKEY_DATA_DIR="$HOME/.xkey/data" xkey trust install <fingerprint>` |
+| a certificate is still trusted after removing xkey | `install` wrote to the system store | `sudo xkey trust uninstall <fingerprint>` before removing |
 | `classify` refuses to run | `--purpose` is required | pass it deliberately |
 
 ## Where to go next
