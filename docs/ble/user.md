@@ -21,7 +21,7 @@ data, sharing keys, re-attesting — see [phone-hsm/user.md](../phone-hsm/user.m
 - Pairing is refused until the phone app is allow-listed: create
   `~/.xkey/devices.yaml` (or `$XKEY_HOME/devices.yaml`) with an
   `attestation_policy.allowed_applications` entry first, as
-  [phone-hsm/user.md](../phone-hsm/user.md#pairing) shows.
+  [Before you pair](../phone-hsm/user.md#before-you-pair-allow-list-the-phone-app) shows.
 - xkey must be built with the `ble` tag: `make build` includes it, or
   `go build -tags ble ./cmd/xkey/` from the repository root.
 
