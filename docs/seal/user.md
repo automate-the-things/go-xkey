@@ -154,10 +154,25 @@ are safe to run unattended and which are human-only — see the
 
 ## Unseal manually
 
+Each command below goes on its own, because the first one prompts and would
+read the next pasted line as the password.
+
+Interactive: prompts for the password in the terminal.
+
 ```bash
-xkey barrier unseal                              # interactive password prompt
-echo "$BARRIER_PASSWORD" | xkey barrier unseal   # piped, for scripts
-xkey barrier unseal --auto                       # TPM policy only, no password ever
+xkey barrier unseal
+```
+
+Piped, for scripts: reads the password from standard input.
+
+```bash
+echo "$BARRIER_PASSWORD" | xkey barrier unseal
+```
+
+TPM policy only: never prompts for or reads a password.
+
+```bash
+xkey barrier unseal --auto
 ```
 
 A cloud KMS barrier does not use the password. `xkey extension serve` asks
