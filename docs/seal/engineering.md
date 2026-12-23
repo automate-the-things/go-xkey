@@ -303,7 +303,7 @@ Sealed-blob store (`SealService`/`AutoUnsealService`, GUI-only):
 
 | Setting | Resolution | Notes |
 |---|---|---|
-| Data directory | `--data-dir` flag (where the command has one) → `XKEY_DATA_DIR` → `data_dir` config key → `~/.xkey/data` (`resolveDataDir`, `datadir.go`) | Roots the barrier, the TPM policy registry and tenant object blobs (`tpm-policies`), the TPM key store (`tpm`), and PIN state |
+| Data directory | `--data-dir` flag (where the command has one) → `XKEY_DATA_DIR` → `~/.xkey/data` (`resolveDataDir`, `datadir.go`) | Roots the barrier, the TPM policy registry and tenant object blobs (`tpm-policies`), the TPM key store (`tpm`), and PIN state |
 | TPM policy registry | `<data dir>/tpm-policies`, opened with `state.storage_engine` (default `file`) | Outside the barrier, so boot-time auto-unseal can read it; the GUI and CLI open the same stores |
 | TPM device | `--tpm-device`/`--tpm-simulator` flags → `TPM_DEVICE_PATH` env → `/dev/tpmrm0` (`resolveTPMDevice`, `extension_serve.go`) | `--tpm-simulator` requires a `-tags tpm_simulator` build; never for production data |
 | Barrier password | `--barrier-password-stdin` flag → `--barrier-password-file` → `XKEY_BARRIER_PASSWORD` env → interactive prompt (terminal only) (`resolveBarrierPassword`) | Not consulted when auto-unseal succeeds, or for a cloud-KMS-strategy barrier |
