@@ -25,7 +25,7 @@ other `GOOS`.
 ```
 xkey                 # GUI if a display is available, else CLI
 xkey --gui           # force GUI
-xkey --no-gui        # force CLI (equivalent to omitting all xkey subcommands)
+xkey --no-gui        # force the CLI, even when a display is available
 xkey oath list        # CLI — a subcommand always means CLI intent
 ```
 
