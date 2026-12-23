@@ -21,7 +21,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
@@ -49,7 +48,7 @@ func openACMETPMModule(logger *slog.Logger, dataDir, device string) (sdkacme.ACM
 		return nil, nil, err
 	}
 	device = resolveTPMDevice(device)
-	if _, overTCP := strings.CutPrefix(device, tcpTPMDevicePrefix); !overTCP {
+	if _, overTCP := guiapp.TPMDeviceAddress(device); !overTCP {
 		if _, statErr := os.Stat(device); statErr != nil {
 			return nil, nil, fmt.Errorf("acme: open tpm: tpm device %s not found: %w", device, statErr)
 		}
@@ -88,6 +87,7 @@ func newACMETPM(params *xkms.TPMParams) (xkms.TrustedPlatformModule, error) {
 		}
 		return nil, err
 	}
+	guiapp.NameTPMAddress(config)
 	// A TPM the GUI provisioned holds its IAK under the GUI's handle.
 	if _, err := xkms.ResolveIAKHandle(tpm, config); err != nil {
 		return nil, errors.Join(err, tpm.Close())
@@ -109,9 +109,6 @@ func loadACMEEKAttributes(tpm xkms.TrustedPlatformModule) error {
 	return fmt.Errorf("acme: open tpm: EK attributes: %w", err)
 }
 
-// tcpTPMDevicePrefix marks a TPM device reached over TCP (a swtpm command port).
-const tcpTPMDevicePrefix = "tcp://"
-
 // acmeEnrollTPMConfig is the enrollment TPM configuration, with the handles `xkey tpm provision` uses.
 func acmeEnrollTPMConfig(device string) (*xkms.TPMConfig, error) {
 	base, err := newTPMConfig(device, ekCertHandleRSA)
@@ -132,15 +129,10 @@ func acmeEnrollTPMConfig(device string) (*xkms.TPMConfig, error) {
 		return nil, fmt.Errorf("acme: load TPM config: %w", err)
 	}
 	config := merged
-	config.Device = device
+	guiapp.SetTPMDevice(&config, device)
 	// An old config file may still set tpm.simulator; no setting selects
 	// the in-memory simulator, so the merge never turns it on.
 	config.UseSimulator = false
-	config.CommandAddress = ""
-	if address, overTCP := strings.CutPrefix(device, tcpTPMDevicePrefix); overTCP {
-		config.Device = ""
-		config.CommandAddress = address
-	}
 	if tpmCfg.hierarchyAuth != "" && config.EK != nil {
 		ek := *config.EK
 		ek.HierarchyAuth = base.EK.HierarchyAuth

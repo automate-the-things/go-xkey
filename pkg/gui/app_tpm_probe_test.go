@@ -1,10 +1,18 @@
 package gui
 
 import (
+	"encoding/binary"
+	"io"
+	"net"
+	"path/filepath"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
@@ -43,4 +51,200 @@ func TestApp_GetTPM_DeviceUnopenable_ReturnsNilAndRetries(t *testing.T) {
 func TestDetectEKHandle_DeviceNeverAnswers(t *testing.T) {
 	// /dev/null accepts every command and returns EOF to every read.
 	assert.Zero(t, detectEKHandle(lifecycleTestLogger(), "/dev/null"))
+}
+
+// listenAdjacentLoopbackPorts listens on a free loopback port and the one
+// above it, the command and platform ports of a TPM address, until cleanup.
+func listenAdjacentLoopbackPorts(t *testing.T) (command, platform net.Listener) {
+	t.Helper()
+	for range 64 {
+		first, err := net.Listen("tcp4", "127.0.0.1:0")
+		require.NoError(t, err)
+		port := first.Addr().(*net.TCPAddr).Port
+		second, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port+1)))
+		if err != nil {
+			require.NoError(t, first.Close())
+			continue
+		}
+		t.Cleanup(func() {
+			assert.NoError(t, first.Close())
+			assert.NoError(t, second.Close())
+		})
+		return first, second
+	}
+	t.Fatal("no two adjacent free loopback ports")
+	return nil, nil
+}
+
+// serveKeylessTPM answers every TPM command on l with TPM_RC_HANDLE, as a
+// TPM without a key at the handle answers ReadPublic.
+func serveKeylessTPM(l net.Listener) {
+	for {
+		conn, err := l.Accept()
+		if err != nil {
+			return
+		}
+		go func() {
+			defer func() { _ = conn.Close() }()
+			for {
+				// uint32 command, uint8 locality, uint32 length, then the TPM command.
+				var header [9]byte
+				if _, err := io.ReadFull(conn, header[:]); err != nil {
+					return
+				}
+				if _, err := io.CopyN(io.Discard, conn, int64(binary.BigEndian.Uint32(header[5:]))); err != nil {
+					return
+				}
+				if _, err := conn.Write([]byte{
+					0, 0, 0, 10, // response length
+					0x80, 0x01, 0, 0, 0, 10, 0, 0, 0x01, 0x8b, // TPM_RC_HANDLE
+					0, 0, 0, 0, // transport result
+				}); err != nil {
+					return
+				}
+			}
+		}()
+	}
+}
+
+// newAddressTPMApp is an App configured with device whose TPM constructor
+// records the config it gets and returns tpm.
+func newAddressTPMApp(t *testing.T, device string, tpm xkmssdk.TrustedPlatformModule) (*App, *[]xkmssdk.TPMConfig) {
+	t.Helper()
+	var opened []xkmssdk.TPMConfig
+	app := &App{
+		log:     lifecycleTestLogger(),
+		config:  DefaultGUIConfig(),
+		dataDir: t.TempDir(),
+		newTPM: func(params *xkmssdk.TPMParams) (xkmssdk.TrustedPlatformModule, error) {
+			opened = append(opened, *params.Config)
+			return tpm, nil
+		},
+	}
+	presetTPMConfig(app, xkmssdk.TPMConfig{Device: device})
+	t.Cleanup(func() {
+		if app.tpmStorageFactory != nil {
+			assert.NoError(t, app.tpmStorageFactory.Close())
+		}
+	})
+	return app, &opened
+}
+
+// TestApp_GetTPM_AddressReachesConstructor verifies that a TPM at a
+// tcp://host:port address skips the device file check and is opened by its
+// address, never through the simulator or a device path.
+func TestApp_GetTPM_AddressReachesConstructor(t *testing.T) {
+	command, _ := listenAdjacentLoopbackPorts(t)
+	go serveKeylessTPM(command)
+	address := command.Addr().String()
+	tpm := &closingTPM{}
+	app, opened := newAddressTPMApp(t, "tcp://"+address, tpm)
+
+	assert.Same(t, tpm, app.getTPM())
+	require.Len(t, *opened, 1)
+	assert.Equal(t, address, (*opened)[0].CommandAddress)
+	assert.Empty(t, (*opened)[0].Device)
+	assert.False(t, (*opened)[0].UseSimulator)
+	assert.False(t, app.tpmUnavailable)
+}
+
+// TestApp_GetTPM_NoTPM verifies that an address nobody listens on, a
+// malformed address, an address without tcp:// and a missing path all give
+// no TPM: no panic, and the constructor is never reached.
+func TestApp_GetTPM_NoTPM(t *testing.T) {
+	for name, device := range map[string]string{
+		"unreachable address":  "tcp://" + closedLoopbackAddress(t),
+		"address without port": "tcp://127.0.0.1",
+		"port out of range":    "tcp://127.0.0.1:65536",
+		"scheme only":          "tcp://",
+		"no scheme":            "127.0.0.1:2321",
+		"missing path":         filepath.Join(t.TempDir(), "tpmrm0"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			app, opened := newAddressTPMApp(t, device, &closingTPM{})
+
+			assert.NotPanics(t, func() { assert.Nil(t, app.getTPM()) })
+			assert.Empty(t, *opened)
+			assert.True(t, app.tpmUnavailable)
+			assert.Nil(t, app.tpmStorageFactory)
+		})
+	}
+}
+
+// closedLoopbackAddress returns a loopback address that was just closed.
+func closedLoopbackAddress(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	require.NoError(t, err)
+	require.NoError(t, l.Close())
+	return l.Addr().String()
+}
+
+// TestProbeTPMAddress_SilentPeerTimesOut verifies that a peer that accepts
+// the connection and never answers ends the probe at its time limit.
+func TestProbeTPMAddress_SilentPeerTimesOut(t *testing.T) {
+	command, _ := listenAdjacentLoopbackPorts(t) // the backlog accepts, nobody answers
+
+	start := time.Now()
+	_, err := probeTPMAddress(lifecycleTestLogger(), command.Addr().String(), 200*time.Millisecond)
+
+	assert.ErrorIs(t, err, errTPMAddressTimeout)
+	assert.Less(t, time.Since(start), tpmAddressProbeTimeout)
+}
+
+// TestSetupWizardProbe_TPMAddress verifies that the setup wizard's
+// environment probe reports the TPM at a reachable address, which has no
+// device file, and none at an unreachable one.
+// addressTPM is an open TPM that names its device and answers nothing else.
+type addressTPM struct {
+	closingTPM
+	device string
+}
+
+func (a *addressTPM) Device() string { return a.device }
+
+func (a *addressTPM) FixedProperties() (*xkmssdk.PropertiesFixed, error) {
+	return nil, xkmssdk.ErrTPMNotInitialized
+}
+
+func TestSetupWizardProbe_TPMAddress(t *testing.T) {
+	command, _ := listenAdjacentLoopbackPorts(t)
+	go serveKeylessTPM(command)
+
+	for device, want := range map[string]bool{
+		"tcp://" + command.Addr().String():  true,
+		"tcp://" + closedLoopbackAddress(t): false,
+	} {
+		app, _ := newAddressTPMApp(t, device, &addressTPM{device: device})
+		tpmSvc := services.NewTPMService()
+		tpmSvc.SetDevicePath(device)
+		tpmSvc.SetTPMAccessor(services.NewTPMAccessor(app.getTPM))
+		wizard, err := services.NewSetupWizardService(&services.PINService{})
+		require.NoError(t, err)
+		wizard.SetTPMService(tpmSvc)
+
+		probe, err := wizard.ProbeEnvironment()
+		require.NoError(t, err)
+		assert.Equal(t, want, probe.TPMAvailable, device)
+		assert.Equal(t, want, probe.TPMDeviceExists, device)
+	}
+}
+
+// TestSetTPMDevice verifies which field a device goes to, that the other one
+// is cleared, and that an open TPM at an address is named by that address.
+func TestSetTPMDevice(t *testing.T) {
+	for device, want := range map[string]xkmssdk.TPMConfig{
+		"/dev/tpmrm0":          {Device: "/dev/tpmrm0"},
+		"/run/swtpm.sock":      {Device: "/run/swtpm.sock"},
+		"127.0.0.1:2321":       {Device: "127.0.0.1:2321"},
+		"tcp://":               {Device: "tcp://"},
+		"tcp://127.0.0.1:2321": {CommandAddress: "127.0.0.1:2321"},
+	} {
+		cfg := xkmssdk.TPMConfig{Device: "/dev/old", CommandAddress: "old:1"}
+		SetTPMDevice(&cfg, device)
+		assert.Equal(t, want, cfg, device)
+
+		NameTPMAddress(&cfg)
+		assert.Equal(t, device, cfg.Device)
+	}
 }
