@@ -73,6 +73,10 @@ The socket path is resolved in order:
 3. `$XDG_RUNTIME_DIR/xkey/xkey.sock`
 4. `/tmp/xkey-$UID/xkey.sock`
 
+Steps 3 and 4 do not follow xkey's own default socket path in every case
+(for example with `$XKEY_HOME` set, or without `$XDG_RUNTIME_DIR`); there,
+set `SocketPath` or `$XKEY_IPC_SOCKET`. See [engineering.md](engineering.md#socket-path-resolution).
+
 ## Configuration
 
 ```go
