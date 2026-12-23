@@ -428,14 +428,17 @@ Shared by `barrier` and `extension serve` (`resolveTPMDevice`); `xkey tpm policy
 ## Data directory resolution
 
 Used by `barrier`, `pin`, `tpm` (including `tpm policy`), `oath`, `backup` and
-the other commands that keep state in the data directory (`resolveDataDir`):
+most other commands that keep state in the data directory (`resolveDataDir`):
 
 1. The command's own `--data-dir` flag
 2. `XKEY_DATA_DIR` environment variable
 3. `data_dir` in the config file
 4. `XKEY_HOME`-relative (or default `~/.xkey/`) `data/` subdirectory
 
-`extension serve` and `fido2` (for the barrier) use only step 4.
+`extension serve` uses only step 4, and so do `fido2`, `xkey device` pairing,
+software PIV keys and password vault key factors when they open the barrier.
+`ssh` keeps its store in the step 4 directory, or in `~/.xkey-store` when no
+xKey home was resolved.
 
 ## `barrier status` fields
 
@@ -443,7 +446,7 @@ the other commands that keep state in the data directory (`resolveDataDir`):
 |---|---|
 | `initialized` | Whether the data directory's storage engine holds a sealed root key |
 | `sealed` | Whether the barrier is currently sealed |
-| `strategy` | Which sealing strategy protects the root key, as its raw ID (`software`, `tpm2`, `pkcs11`, `awskms`, `gcpkms`, `azurekv`, `vault`): the cloud KMS IDs differ from the `--strategy` names `aws_kms`, `gcp_kms`, `azure_kv` |
+| `strategy` | Which sealing strategy protects the root key: `software` for a passphrase barrier, otherwise the raw ID (`tpm2`, `pkcs11`, `awskms`, `gcpkms`, `azurekv`, `vault`); the cloud KMS IDs differ from the `--strategy` names `aws_kms`, `gcp_kms`, `azure_kv` |
 | `hardware_backed` | Whether the strategy uses dedicated cryptographic hardware |
 | `data_dir` | Path to the data directory (the go-qrdb file engine's root) |
 | `root_key_entry` | Engine entry holding the sealed root key blob (`barrier/root_key`); not a file below `data_dir` |
