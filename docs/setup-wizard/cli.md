@@ -1,6 +1,7 @@
 # Setup Wizard — CLI
 
 > **Status: NORMATIVE** · Feature: `setup-wizard` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 No CLI surface: the wizard is reachable only through the desktop GUI's Wails
 bindings (see [api.md](api.md)). There is deliberately no `xkey setup` verb,
