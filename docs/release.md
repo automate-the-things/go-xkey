@@ -1,10 +1,12 @@
 # Releases
+
 > **Status: REFERENCE** · Last verified: 2026-12-23
+> How `main` is released: `.github/workflows/release-on-push.yml` tags every green push as an `-alpha`, and `.github/workflows/release.yml` builds and publishes it. Cross-cutting, no SPEC feature.
 
 ## Release on push
 
 Every green push to `main` is published as an `-alpha` release
-(`.github/workflows/release-on-push.yml`, #56). Each completed CI run for a
+(`.github/workflows/release-on-push.yml`). Each completed CI run for a
 push to `main` starts the workflow. It walks `main`'s first-parent history
 from the highest `v*` tag, oldest first, and gives every untagged commit whose
 CI push run succeeded the next `-alpha` version: the highest tag with its
@@ -43,7 +45,7 @@ The App is installed on this repository with these repository permissions:
 | Actions | Read and write | Reading CI and release runs; dispatching `release.yml` |
 | Metadata | Read | Required by GitHub for every App |
 
-The Tenant provisions the App and both settings; the agents do not.
+The repository owner provisions the App and both settings; no workflow creates them.
 
 If either setting is unset, the run fails at its first step with one error
 naming `RELEASE_APP_ID` and `RELEASE_APP_KEY`, and nothing is tagged. If the
