@@ -1,6 +1,6 @@
 # Virtual FIDO2 Authenticator — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-09-28
+> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## Exported surface
 
@@ -23,10 +23,13 @@ The CTAP2 implementation. One file per command:
 | `authenticatorCredentialManagement` | `cmd_credmgmt.go` |
 | `authenticatorConfig` | `cmd_config.go` |
 | `authenticatorReset` | `cmd_reset.go` |
+| `authenticatorLargeBlobs` | `cmd_largeblobs.go` |
 
 Supporting: `authenticator.go`, `authdata.go`, `crypto.go`, `config.go`,
-`errors.go`, `hid_adapter.go`, `pin_protocol.go`,
-`pin_protocol_v1.go`, `migration.go`.
+`types.go`, `errors.go`, `hid_adapter.go`, `pin_protocol.go`,
+`pin_protocol_v1.go`, `pin_protocol_v2.go`, `pin_verifier.go`,
+`pin_mismatch.go`, `policy.go`, `token.go`, `so_pin.go`, `attestation.go`,
+`user_presence.go`, `user_presence_auto.go`, `user_presence_interactive.go`.
 
 Extensions: `ext_hmac_secret.go`, `ext_deviceconfig.go`.
 
@@ -45,12 +48,12 @@ GUI and the daemon.
 Key material: `key_manager.go`, `key_wrapper.go`, `keybackend/`.
 
 PIN state lives on the authenticator as `state.PINHash` with a fixed
-`PINHashSize` (`cmd_config.go:474`), and `key_manager.go:253` carries a
+`PINHashSize` (`cmd_clientpin.go:89`), and `key_manager.go:467` carries a
 `PINSyncPending` path that re-initializes the user PIN when a sync was deferred.
 
 ### `go-xkms/pkg/fido2/authenticator` — exported Go surface
 
-Constructor: `authenticator.go:256` `NewAuthenticator(config *Config) (*Authenticator, error)`.
+Constructor: `authenticator.go:264` `NewAuthenticator(config *Config) (*Authenticator, error)`.
 Returns `ErrUserPresenceHandlerRequired` (`user_presence.go:28`) when
 `config.UserPresenceHandler` is nil.
 
@@ -93,22 +96,22 @@ Returns `ErrUserPresenceHandlerRequired` (`user_presence.go:28`) when
 
 | Method | Location | Purpose |
 |---|---|---|
-| `Close` | `authenticator.go:630` | releases authenticator resources |
-| `ProcessCBOR` | `authenticator.go:497` | dispatches one raw CTAP2 CBOR command |
-| `ProcessCBORWithContext` | `authenticator.go:524` | same, with cancellation/deadline; holds `cmdMu` for the whole call |
-| `MakeCredential` | `cmd_makecredential.go:1475` | in-process `authenticatorMakeCredential` |
-| `GetAssertion` | `cmd_getassertion.go:1539` | in-process `authenticatorGetAssertion` |
-| `ClearAssertionState` | `cmd_getassertion.go:1376` | drops `getNextAssertion` enumeration state |
-| `SetPINVerifier` | `authenticator.go:378` | installs a `PINVerifier` |
-| `SetFIDO2PINHash` | `authenticator.go:387` | sets the CTAP2 PIN hash directly (unified-PIN path) |
-| `SyncPINHash` | `authenticator.go:413` | re-syncs the PIN hash after a deferred change |
-| `SetInitialPIN` | `cmd_clientpin.go:475` | in-process counterpart of `setPIN`; refuses with `ErrPINAlreadySet` if one exists |
-| `IsPINSet` | `authenticator.go:845` | reports whether a user PIN is configured |
-| `PINRetries` | `authenticator.go:880` | remaining PIN attempts |
-| `GetPinUvAuthToken` | `cmd_clientpin.go:1329` | returns the current `pinUvAuthToken` |
-| `VerifyPinUvAuthToken` | `cmd_clientpin.go:1421` | verifies a token's HMAC over `clientDataHash` |
-| `AuthorizePinUvAuthToken` | `cmd_clientpin.go:1447` | checks and consumes a token for a permission/RP |
-| `CanAuthorizePinUvAuthToken` | `cmd_clientpin.go:1480` | checks without consuming |
+| `Close` | `authenticator.go:698` | releases authenticator resources |
+| `ProcessCBOR` | `authenticator.go:527` | dispatches one raw CTAP2 CBOR command |
+| `ProcessCBORWithContext` | `authenticator.go:554` | same, with cancellation/deadline; holds `cmdMu` for the whole call |
+| `MakeCredential` | `cmd_makecredential.go:1488` | in-process `authenticatorMakeCredential` |
+| `GetAssertion` | `cmd_getassertion.go:1472` | in-process `authenticatorGetAssertion` |
+| `ClearAssertionState` | `cmd_getassertion.go:1309` | drops `getNextAssertion` enumeration state |
+| `SetPINVerifier` | `authenticator.go:386` | installs a `PINVerifier` |
+| `SetFIDO2PINHash` | `authenticator.go:417` | sets the CTAP2 PIN hash directly (unified-PIN path) |
+| `SyncPINHash` | `authenticator.go:443` | re-syncs the PIN hash after a deferred change |
+| `SetInitialPIN` | `cmd_clientpin.go:521` | in-process counterpart of `setPIN`; refuses with `ErrPINAlreadySet` if one exists |
+| `IsPINSet` | `authenticator.go:914` | reports whether a user PIN is configured |
+| `PINRetries` | `authenticator.go:949` | remaining PIN attempts |
+| `GetPinUvAuthToken` | `cmd_clientpin.go:1651` | returns the current `pinUvAuthToken` |
+| `VerifyPinUvAuthToken` | `cmd_clientpin.go:1748` | verifies a token's HMAC over `clientDataHash` |
+| `AuthorizePinUvAuthToken` | `cmd_clientpin.go:1774` | checks and consumes a token for a permission/RP |
+| `CanAuthorizePinUvAuthToken` | `cmd_clientpin.go:1807` | checks without consuming |
 | `IsTokenInitialized` | `token.go:111` | reports whether the SO PIN has been established |
 | `TokenFlags` | `token.go:119` | PKCS#11-style `CKF_TOKEN_INITIALIZED` / `CKF_SO_PIN_*` view |
 | `InitializeToken` | `token.go:176` | establishes the SO PIN (`xkey fido2 init-token`) |
@@ -116,22 +119,22 @@ Returns `ErrUserPresenceHandlerRequired` (`user_presence.go:28`) when
 | `UnlockSO` | `token.go:254` | authenticates the Security Officer for the current process |
 | `AttestationCSR` | `attestation.go:172` | generates the attestation key and its CSR (`xkey fido2 provision-attestation`) |
 | `InstallAttestationCertificate` | `attestation.go:212` | installs the CA-issued chain onto the device |
-| `GetKeyManager` | `authenticator.go:432` | returns the `KeyManager` |
-| `PolicyManager` | `authenticator.go:438` | returns the `PolicyManager` |
-| `RPPolicyStore` | `authenticator.go:444` | returns the configured `RPPolicyStore` |
-| `Storage` | `authenticator.go:886` | returns the configured `CredentialStorage` |
-| `Config` | `authenticator.go:674` | returns the effective `*Config` |
-| `GetState` / `State` | `authenticator.go:405`, `authenticator.go:831` | returns the live `*AuthenticatorState` |
-| `AAGUID` | `authenticator.go:838` | returns the configured AAGUID |
-| `SetOnCredentialCreated` | `authenticator.go:657` | installs the credential-created callback |
-| `SetOnAssertionCompleted` | `authenticator.go:667` | installs the assertion-completed callback |
-| `SetEnableUserIntentCheck` | `authenticator.go:682` | toggles `EnableUserIntentCheck` at runtime |
-| `SetRequireUserPresence` | `authenticator.go:689` | toggles `RequireUserPresence` at runtime |
-| `SetAlwaysUV` | `authenticator.go:696` | toggles `AlwaysUV` at runtime |
-| `SetUserPresenceHandler` | `authenticator.go:708` | swaps the presence handler, returns the previous one |
-| `UserPresenceHandler` | `authenticator.go:717` | returns the current presence handler |
-| `HasMatchingCredentials` | `authenticator.go:760` | inspects a raw command for matching credentials without executing it |
-| `NeedsPINBeforeTouch` | `authenticator.go:804` | reports whether a command needs the PIN before requesting presence |
+| `GetKeyManager` | `authenticator.go:462` | returns the `KeyManager` |
+| `PolicyManager` | `authenticator.go:468` | returns the `PolicyManager` |
+| `RPPolicyStore` | `authenticator.go:474` | returns the configured `RPPolicyStore` |
+| `Storage` | `authenticator.go:955` | returns the configured `CredentialStorage` |
+| `Config` | `authenticator.go:743` | returns the effective `*Config` |
+| `GetState` / `State` | `authenticator.go:435`, `authenticator.go:900` | returns the live `*AuthenticatorState` |
+| `AAGUID` | `authenticator.go:907` | returns the configured AAGUID |
+| `SetOnCredentialCreated` | `authenticator.go:726` | installs the credential-created callback |
+| `SetOnAssertionCompleted` | `authenticator.go:736` | installs the assertion-completed callback |
+| `SetEnableUserIntentCheck` | `authenticator.go:751` | toggles `EnableUserIntentCheck` at runtime |
+| `SetRequireUserPresence` | `authenticator.go:758` | toggles `RequireUserPresence` at runtime |
+| `SetAlwaysUV` | `authenticator.go:765` | toggles `AlwaysUV` at runtime |
+| `SetUserPresenceHandler` | `authenticator.go:777` | swaps the presence handler, returns the previous one |
+| `UserPresenceHandler` | `authenticator.go:786` | returns the current presence handler |
+| `HasMatchingCredentials` | `authenticator.go:829` | inspects a raw command for matching credentials without executing it |
+| `NeedsPINBeforeTouch` | `authenticator.go:873` | reports whether a command needs the PIN before requesting presence |
 
 #### Storage and key-backend interfaces
 
@@ -143,9 +146,9 @@ Returns `ErrUserPresenceHandlerRequired` (`user_presence.go:28`) when
 | `ListableStorage` | `cmd_reset.go:212` | optional `ListAll() ([][]byte, error)` |
 | `ClearableStorage` | `cmd_reset.go:204` | optional `Clear() error` |
 | `RPPolicyStore` | `rp_policy.go:54` | `SetPolicy`/`UpdatePolicy`/`GetPolicy`/`DeletePolicy`/`ListPolicies` |
-| `KeyHandle` | `keybackend/keybackend.go:54` | opaque key reference: `CredentialID`/`Algorithm`/`BackendID` |
-| `FIDO2KeyBackend` | `keybackend/keybackend.go:99` | `Type`/`Capabilities`/`GenerateCredentialKey`/`Sign`/`LoadKey`/`DeleteKey`/`ExportPrivateKey`/`ImportPrivateKey`/`Close` |
-| `FIDO2AttestingKeyBackend` | `keybackend/keybackend.go:135` | `FIDO2KeyBackend` plus `GenerateAttestationKey`/`GetAttestationStatement`/`AttestationCertificateChain` |
+| `KeyHandle` | `keybackend/keybackend.go:71` | opaque key reference: `CredentialID`/`Algorithm`/`BackendID` |
+| `FIDO2KeyBackend` | `keybackend/keybackend.go:116` | `Type`/`Capabilities`/`GenerateCredentialKey`/`Sign`/`LoadKey`/`DeleteKey`/`ExportPrivateKey`/`ImportPrivateKey`/`Close` |
+| `FIDO2AttestingKeyBackend` | `keybackend/keybackend.go:167` | `FIDO2KeyBackend` plus `GenerateAttestationKey`/`GetAttestationStatement`/`AttestationCertificateChain` |
 
 Concrete implementations: `BackendStorage` (`storage_backend.go`, over any
 `xkms.StorageBackend`), `MemoryStorage` (`storage_memory.go`),
@@ -160,7 +163,7 @@ sentinel to CTAP2 status byte for every one of them.
 
 | File | Count | Representative sentinels |
 |---|---|---|
-| `errors.go` | 29 | `ErrInvalidCommand`, `ErrInvalidParameter`, `ErrCredentialNotFound`, `ErrOperationDenied`, `ErrPINRequired`, `ErrPINInvalid`, `ErrPINBlocked`, `ErrUserPresenceRequired`, `ErrUserVerificationRequired`, `ErrCredentialExcluded` |
+| `errors.go` | 33 | `ErrInvalidCommand`, `ErrInvalidParameter`, `ErrCredentialNotFound`, `ErrOperationDenied`, `ErrPINRequired`, `ErrPINInvalid`, `ErrPINBlocked`, `ErrUserPresenceRequired`, `ErrUserVerificationRequired`, `ErrCredentialExcluded` |
 | `storage.go` | 7 | `ErrStorageClosed`, `ErrCredentialExists`, `ErrStateNotFound`, `ErrInvalidCredentialID`, `ErrInvalidRPIDEmpty` |
 | `rp_policy.go` | 5 | `ErrRPPolicyNotFound`, `ErrRPPolicyInvalidRPID`, `ErrRPPolicyNil`, `ErrRPPolicyStoreClosed`, `ErrRPBlocked` |
 | `so_pin.go` | 7 | `ErrSOPINRequired`, `ErrSOPINInvalid`, `ErrSOPINBlocked`, `ErrSOPINAuthBlocked`, `ErrSOPINNotSet`, `ErrSOPINPolicyViolation`, `ErrSOPINAlreadySet` |
@@ -175,17 +178,20 @@ sentinel to CTAP2 status byte for every one of them.
 | `cmd_largeblobs.go` | 10 | `ErrLargeBlobs*` family |
 | `ext_hmac_secret.go` | 4 | `ErrHMACSecretUserPresenceRequired`, `ErrHMACSecretInvalidInput`, `ErrHMACSecretSaltAuthMismatch`, `ErrHMACSecretInvalidSalt` |
 | `ext_deviceconfig.go` | 3 | `deviceConfig` extension errors |
-| `pin_protocol.go` / `pin_protocol_v1.go` | 8 | PIN protocol negotiation errors |
+| `pin_protocol.go` / `pin_protocol_v1.go` | 9 | PIN protocol negotiation errors |
 | `key_wrapper.go` | 7 | key-wrap/unwrap errors |
 | `hid_adapter.go` | 6 | CTAPHID transport errors |
 | `attestation.go` | 2 | `ErrAttestationOverrideUnsupported`, `ErrAttestationUnavailable` |
 | `authenticator.go` | 5 | top-level construction/processing errors |
-| `authdata.go`, `crypto.go`, `config.go`, `rp_policy_update.go` | 1–2 each | authenticator-data, crypto, config-validation, policy-update errors |
+| `authdata.go` | 9 | authenticator-data errors |
+| `crypto.go` | 10 | crypto errors |
+| `config.go` | 10 | config-validation errors |
+| `rp_policy_update.go` | 2 | policy-update errors |
 
 #### CTAP2 status mapping
 
-`errorToStatus` (`authenticator.go:910`, called from `errorResponseFromError`,
-`authenticator.go:904`) maps every sentinel above to one of the exported
+`errorToStatus` (`authenticator.go:979`, called from `errorResponseFromError`,
+`authenticator.go:973`) maps every sentinel above to one of the exported
 `Status*` byte constants (`authenticator.go:47` onward) via `errors.Is`, with
 `StatusOtherError` (`0x7F`) as the default for anything unmapped. Groups:
 
@@ -214,7 +220,7 @@ sentinel to CTAP2 status byte for every one of them.
 
 ## Configuration — `xkey fido2` flags
 
-Defaults are constants at `cmd/xkey/cmd/fido2.go:164-170`.
+Defaults are the `defaultFIDO2*` constants in `cmd/xkey/cmd/fido2.go`.
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -226,6 +232,8 @@ Defaults are constants at `cmd/xkey/cmd/fido2.go:164-170`.
 | `--serial` | `""` | device serial; generated when empty |
 | `--pin` | `true` | require a PIN |
 | `--set-pin-stdin` | `false` | read the initial PIN to establish from standard input (needs `--pin`; refused if a PIN is already set) |
+| `--pin-stdin` | `false` | read the user PIN, the Platform SRK auth for `--backend tpm2`, from standard input (`srkUserPINSource`, `pin_input.go`; else `--pin-file`, then `XKEY_PIN`) |
+| `--pin-file` | `""` | read that PIN from a file's first line |
 | `--interactive` | `false` | interactive setup |
 | `--require-touch` | `true` | require user presence |
 | `--timeout` | `30s` | operation timeout |
@@ -234,7 +242,7 @@ Defaults are constants at `cmd/xkey/cmd/fido2.go:164-170`.
 | `--attestation` | `none` | `none`, `packed`, or `tpm` |
 | `--phone-device` | `""` | specific paired phone; default is the default phone |
 | `--password-store` | `~/.xkey/data/staticpw` | static password store path — the same store `xkey password` uses (`passwordStoreFeature`, `password.go`); resolved through the shared xkey data-directory chain, never the working directory (go-xkms#929) |
-| `--socket` | `$XDG_RUNTIME_DIR/xkey/xkey.sock` | IPC socket |
+| `--socket` | derived from `XKEY_HOME`, else `$XDG_RUNTIME_DIR/xkey/xkey.sock` | IPC socket; the root command's persistent flag (`root.go`), not a `fido2` flag |
 | `--default-password` | `""` | password name typed on a bare touch |
 | `--notify-command` | `""` | custom notification command |
 | `--notify` | `dialog` | `dialog`, `passive`, `log`, or `none` |
@@ -389,11 +397,6 @@ backend that cannot reach its TPM does not silently become `software`.
 Credential records go through `storage_backend.go`'s `BackendStorage`; key
 material through `keybackend` to software, TPM or phone. RP policies are
 `dao_rp_policy_store.go`.
-
-`migration.go` handles moving between earlier PIN-state layouts —
-`pkg/gui/migration.go` documents the historical paths
-(`<dataDir>/pin-state.json` for the CLI path, `<dataDir>/tpm/pin_state.json`
-for the GUI/TPM path) and the deprecated `FilePINManager` they came from.
 
 ## Test strategy
 

@@ -1,6 +1,6 @@
 # Platform Trust — User Guide
 
-> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## What this is for
 
@@ -104,6 +104,13 @@ manufacturer anchor — not to reclassify something you already have as
 `tpm-manufacturer` so it passes. Doing that removes the exact guarantee
 attestation was providing.
 
+**Working against a server.** When xkey is pointed at an xkmsd endpoint, the
+`trust` commands read and write the server's trust store, never your local
+one. There, `classify` can only quarantine a certificate (`--purpose synced`);
+to give a server certificate another purpose, `xkey trust remove` it and
+`xkey trust add` it again with `--purpose`. `install` only accepts a
+certificate classified `general`, `user-ca` or `bootstrap-ca`.
+
 ## Making the system trust it too
 
 ```
@@ -160,7 +167,7 @@ is already filed as `bootstrap-ca`. Classify only to give it another purpose.
 | `fetch`/`import-platform` refuses to run at all | `--spki-pin` was omitted or blank | pass it — there is no unpinned mode |
 | `import-platform` error starts with `trust: import-platform failed:` | the underlying `fetch` failed | read past the prefix — the wrapped cause (bad pin, unreachable host, HTTP error) is the fix |
 | DANE fails but the record looks right | no DNSSEC validation on your resolver | use a validating resolver |
-| bootstrap "did nothing" | no method was configured | a typo in `--method` silently skips |
+| bootstrap "did nothing" | none of the methods you asked for is configured | an unconfigured method is skipped silently; configure it, or pick one that is. A misspelt `--method` name is an error (`trust: invalid bootstrap method`), not a skip |
 | a TPM attestation is rejected | the manufacturer anchor is missing or misclassified | add the right anchor; do not reclassify an unrelated one |
 | the browser still does not trust it | classified but not installed | `xkey trust install <fingerprint>` |
 | a certificate is still trusted after removing xkey | `install` wrote to the system store | `xkey trust uninstall` before removing |
@@ -168,9 +175,9 @@ is already filed as `bootstrap-ca`. Classify only to give it another purpose.
 
 ## Where to go next
 
-- What each bootstrap method anchors on: [`../../../docs/trust-bootstrap/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/user.md)
-- The CA serving the bundle: [`../../../docs/certificate-authority/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/user.md)
-- What TPM anchors are used for: [`../../../docs/tpm2/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm2/user.md)
+- What each bootstrap method anchors on: [`go-xkms/docs/trust-bootstrap/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/user.md)
+- The CA serving the bundle: [`go-xkms/docs/certificate-authority/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/user.md)
+- What TPM anchors are used for: [`go-xkms/docs/tpm2/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm2/user.md)
 - Launching a browser that already trusts what you just imported:
   [`../browser-trust-injection/user.md`](../browser-trust-injection/user.md)
 - Logging in once the browser (or the CLI itself) trusts the server:
