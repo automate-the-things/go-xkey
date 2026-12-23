@@ -101,7 +101,8 @@ initialized on this host; run `xkey barrier init` to protect it` and
 continues. Do not use `--force` unless you mean to discard an existing
 pairing.
 
-Check the binding: `xkey device status --device "Pixel-8"`.
+See the stored pairing record: `xkey device status --device "Pixel-8"`. It does
+not contact the phone; step 4 is the first check of the connection.
 
 ## 4. Offer the phone as a security key
 
