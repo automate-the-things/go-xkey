@@ -22,6 +22,7 @@ import (
 	"net"
 	"net/mail"
 	"net/url"
+	"strings"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
@@ -37,9 +38,13 @@ var (
 	// ErrPIVCSROutputFailed indicates the CSR could not be written to output.
 	ErrPIVCSROutputFailed = errors.New("piv: failed to write CSR to output")
 
-	// ErrPIVCSRInvalidSAN indicates a Subject Alternative Name flag holds a
+	// errPIVCSRInvalidSAN indicates a Subject Alternative Name flag holds a
 	// value that cannot be put in the CSR.
-	ErrPIVCSRInvalidSAN = errors.New("piv: invalid subject alternative name")
+	errPIVCSRInvalidSAN = errors.New("piv: invalid subject alternative name")
+
+	// errPIVSlotKeyAmbiguous indicates a token answered the lookup of a slot
+	// with a key that belongs to another slot, or may belong to one.
+	errPIVSlotKeyAmbiguous = errors.New("piv: the token returned the key of another slot")
 )
 
 // pivCSRCmd generates a CSR for a PIV slot's key.
@@ -217,7 +222,7 @@ func pivCSRSANs(cmd *cobra.Command) (*xkms.TrustedCASubjectAlternativeNames, err
 		dst   *[]string
 	}{
 		{"san", "an email address", isEmailSAN, &sans.Email},
-		{"san-dns", "a DNS name", isSANText, &sans.DNS},
+		{"san-dns", "a DNS name", isDNSSAN, &sans.DNS},
 		{"san-ip", "an IP address", func(v string) bool { return net.ParseIP(v) != nil }, &sans.IPs},
 		{"san-uri", "an absolute URI", isURISAN, &sans.URIs},
 	} {
@@ -229,11 +234,11 @@ func pivCSRSANs(cmd *cobra.Command) (*xkms.TrustedCASubjectAlternativeNames, err
 			return nil, err
 		}
 		if len(values) == 0 {
-			return nil, &DetailError{Err: ErrPIVCSRInvalidSAN, Detail: fmt.Sprintf(": --%s has no value", f.name)}
+			return nil, &DetailError{Err: errPIVCSRInvalidSAN, Detail: fmt.Sprintf(": --%s has no value", f.name)}
 		}
 		for _, v := range values {
 			if !f.valid(v) {
-				return nil, &DetailError{Err: ErrPIVCSRInvalidSAN, Detail: fmt.Sprintf(": --%s %q is not %s", f.name, v, f.kind)}
+				return nil, &DetailError{Err: errPIVCSRInvalidSAN, Detail: fmt.Sprintf(": --%s %q is not %s", f.name, v, f.kind)}
 			}
 		}
 		*f.dst = values
@@ -245,8 +250,44 @@ func pivCSRSANs(cmd *cobra.Command) (*xkms.TrustedCASubjectAlternativeNames, err
 	return sans, nil
 }
 
+// Length limits of a DNS name in text form (RFC 1035, section 2.3.4).
+const (
+	maxDNSNameLen  = 253
+	maxDNSLabelLen = 63
+)
+
+// isDNSSAN reports whether v is a DNS name for a certificate: labels of
+// letters, digits and inner hyphens, after at most one leading "*." label.
+func isDNSSAN(v string) bool {
+	if len(v) > maxDNSNameLen {
+		return false
+	}
+	for _, label := range strings.Split(strings.TrimPrefix(v, "*."), ".") {
+		if !isDNSLabel(label) {
+			return false
+		}
+	}
+	return true
+}
+
+// isDNSLabel reports whether label is 1 to 63 ASCII letters, digits and
+// hyphens that neither starts nor ends with a hyphen.
+func isDNSLabel(label string) bool {
+	if label == "" || len(label) > maxDNSLabelLen || label[0] == '-' || label[len(label)-1] == '-' {
+		return false
+	}
+	for _, r := range label {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // isSANText reports whether v is non-empty printable ASCII without spaces:
-// X.509 encodes email, DNS and URI names as IA5String.
+// X.509 encodes email and URI names as IA5String.
 func isSANText(v string) bool {
 	for _, r := range v {
 		if r <= ' ' || r > '~' {
@@ -268,11 +309,12 @@ func isURISAN(v string) bool {
 	return err == nil && u.Scheme != "" && isSANText(v)
 }
 
-// pivSlotSigner returns the signer of the key in a PIV slot, found as the
-// SDK's PIV manager finds it: by the slot's key name among the platform's own
-// keys and, on a PKCS#11 token, by the slot itself. The backend must be open
-// (ensurePIVInitialized or openPIVSlotSigner). ErrPIVSlotKeyNotFound means the
-// slot has no key this process can reach.
+// pivSlotSigner returns the signer of the key in a PIV slot. Among the
+// platform's own keys the slot a key is in decides; the slot's key name counts
+// only for a key that states no slot. A PKCS#11 token is then asked for the
+// slot itself. The backend must be open (ensurePIVInitialized or
+// openPIVSlotSigner). ErrPIVSlotKeyNotFound means the slot has no key this
+// process can reach.
 func pivSlotSigner(ctx context.Context, backendType PIVBackendType, slot xkms.PIVSlot) (crypto.Signer, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -285,26 +327,52 @@ func pivSlotSigner(ctx context.Context, backendType PIVBackendType, slot xkms.PI
 	if err != nil {
 		return nil, err
 	}
-
-	name := "piv-" + string(slot)
 	keys, err := backend.ListKeys(ctx)
-	if err != nil && backendType != PIVBackendPKCS11 {
+	if err != nil {
 		return nil, err
 	}
+
+	name := "piv-" + string(slot)
+	var named *xkms.KeyAttributes
+	var misnamed []*xkms.KeyAttributes // the slot's key name, in another slot
 	for _, attrs := range keys {
-		if attrs != nil && attrs.CN == name && xkms.ScopeIsSystem(attrs.TenantID) {
+		switch {
+		case attrs == nil || !xkms.ScopeIsSystem(attrs.TenantID):
+		case attrs.PIVSlot == string(slot):
 			return backend.Signer(ctx, attrs)
+		case attrs.CN != name:
+		case attrs.PIVSlot != "":
+			misnamed = append(misnamed, attrs)
+		case named == nil:
+			named = attrs
 		}
+	}
+	if named != nil {
+		return backend.Signer(ctx, named)
 	}
 	if backendType != PIVBackendPKCS11 {
 		return nil, ErrPIVSlotKeyNotFound
 	}
 
-	// A hardware token may not list a slot's key under the slot's key name.
-	return backend.Signer(ctx, &xkms.KeyAttributes{
+	// A hardware token may not list the key of a slot.
+	signer, err := backend.Signer(ctx, &xkms.KeyAttributes{
 		CN:        name,
 		PIVSlot:   string(slot),
 		StoreType: backend.Type(),
 		KeyType:   xkms.KeyTypeSigning,
 	})
+	if err != nil {
+		return nil, err
+	}
+	// A token without PIV slots answers by the name alone.
+	for _, attrs := range misnamed {
+		other, err := backend.Signer(ctx, attrs)
+		if err != nil {
+			return nil, errors.Join(errPIVSlotKeyAmbiguous, err)
+		}
+		if publicKeysEqual(signer.Public(), other.Public()) {
+			return nil, errPIVSlotKeyAmbiguous
+		}
+	}
+	return signer, nil
 }

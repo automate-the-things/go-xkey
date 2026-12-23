@@ -109,3 +109,24 @@ func TestSoftwarePIV_WrongBarrierPasswordRefused(t *testing.T) {
 	err := ensureSoftwarePIVKeyStore(newPIVGenerateCmd(t), slog.Default())
 	assert.ErrorIs(t, err, ErrBarrierStoreOpenFailed)
 }
+
+// TestProbeBarrierRootKey tells an absent barrier from an unreadable one.
+func TestProbeBarrierRootKey(t *testing.T) {
+	home := withSoftwarePIVKeyStore(t)
+	dataDir := backupTestDataDir(home)
+
+	exists, err := probeBarrierRootKey(dataDir)
+	require.NoError(t, err)
+	assert.True(t, exists)
+
+	for _, absent := range []string{t.TempDir(), filepath.Join(t.TempDir(), "missing")} {
+		exists, err = probeBarrierRootKey(absent)
+		require.NoError(t, err)
+		assert.False(t, exists)
+	}
+
+	breakKeyStoreForTest(t, home)
+	_, err = probeBarrierRootKey(dataDir)
+	require.Error(t, err)
+	assert.False(t, barrierRootKeyExists(dataDir))
+}
