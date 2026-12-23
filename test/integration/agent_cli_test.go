@@ -142,12 +142,48 @@ type agentServerProcess struct {
 	doneReading chan struct{}
 }
 
+// agentServerTLSArgs writes a self-signed loopback server certificate and
+// key under dir and returns the "agent start" flags that name them, with
+// the certificate also as the CA of client certificates.
+func agentServerTLSArgs(t *testing.T, dir string) []string {
+	t.Helper()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "localhost"},
+		DNSNames:     []string{"localhost"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	require.NoError(t, err)
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	require.NoError(t, err)
+
+	certFile := filepath.Join(dir, "agent-server.pem")
+	keyFile := filepath.Join(dir, "agent-server-key.pem")
+	require.NoError(t, os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600))
+	require.NoError(t, os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600))
+	return []string{"--tls-cert", certFile, "--tls-key", keyFile, "--tls-ca", certFile}
+}
+
+// agentStartArgs is "agent start" on an ephemeral loopback port with the
+// TLS files of agentServerTLSArgs.
+func agentStartArgs(t *testing.T, dir string) []string {
+	t.Helper()
+	return append([]string{"agent", "start", "--listen", "127.0.0.1:0"}, agentServerTLSArgs(t, dir)...)
+}
+
 // startAgentServer launches "xkey agent start" bound to an ephemeral
 // loopback port and blocks until it reports that it is listening.
 func startAgentServer(t *testing.T, binary, home string) *agentServerProcess {
 	t.Helper()
 
-	cmd := exec.Command(binary, "agent", "start", "--listen", "127.0.0.1:0")
+	cmd := exec.Command(binary, agentStartArgs(t, t.TempDir())...)
 	cmd.Env = os.Environ()
 
 	stdoutPipe, err := cmd.StdoutPipe()
@@ -287,7 +323,7 @@ func TestAgentCLI_Start_WithoutCertificateAuthority(t *testing.T) {
 	t.Setenv("HOME", xkeyHome)
 	t.Setenv("XKMSD_URL", "")
 
-	errOutput := RunXKeyExpectFailure(t, binary, "", "agent", "start", "--listen", "127.0.0.1:0")
+	errOutput := RunXKeyExpectFailure(t, binary, "", agentStartArgs(t, t.TempDir())...)
 
 	assert.Contains(t, errOutput, "agent: enrollment requires a reachable xkmsd certificate authority")
 	assert.NoFileExists(t, agentStateFile(xkeyHome),
@@ -304,9 +340,24 @@ func TestAgentCLI_Start_UnreachableCertificateAuthority(t *testing.T) {
 	// Port 9 (discard) refuses connections.
 	t.Setenv("XKMSD_URL", "http://127.0.0.1:9")
 
-	errOutput := RunXKeyExpectFailure(t, binary, "", "agent", "start", "--listen", "127.0.0.1:0")
+	errOutput := RunXKeyExpectFailure(t, binary, "", agentStartArgs(t, t.TempDir())...)
 
 	assert.Contains(t, errOutput, "agent: enrollment requires a reachable xkmsd certificate authority")
+	assert.NoFileExists(t, agentStateFile(xkeyHome))
+}
+
+// TestAgentCLI_Start_RequiresCertificateAndKey verifies that "xkey agent
+// start" without a TLS certificate and key fails, names the flags, and
+// leaves no run-state file.
+func TestAgentCLI_Start_RequiresCertificateAndKey(t *testing.T) {
+	binary := getOrBuildBinary(t)
+	xkeyHome := setupAgentEnv(t)
+
+	errOutput := RunXKeyExpectFailure(t, binary, "", "agent", "start", "--listen", "127.0.0.1:0")
+
+	assert.Contains(t, errOutput, "agent: a TLS certificate and key are required")
+	assert.Contains(t, errOutput, "--tls-cert")
+	assert.Contains(t, errOutput, "--tls-key")
 	assert.NoFileExists(t, agentStateFile(xkeyHome))
 }
 
@@ -383,7 +434,7 @@ func TestAgentCLI_Start_RejectsSecondInstance(t *testing.T) {
 	server := startAgentServer(t, binary, xkeyHome)
 	waitForAgentStatus(t, binary, "Agent server: running", 30*time.Second)
 
-	errOutput := RunXKeyExpectFailure(t, binary, "", "agent", "start", "--listen", "127.0.0.1:0")
+	errOutput := RunXKeyExpectFailure(t, binary, "", agentStartArgs(t, t.TempDir())...)
 	assert.Contains(t, errOutput, "agent: agent server is already running")
 	assert.Contains(t, errOutput, strconv.Itoa(server.pid))
 

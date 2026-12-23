@@ -98,10 +98,10 @@ func generateTestCerts(t *testing.T) *testCertBundle {
 		// server.Addr() returns an IP address, which a client dials and
 		// verifies, so the certificate names the loopback addresses too.
 		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback},
-		NotBefore:    time.Now().Add(-1 * time.Hour),
-		NotAfter:     time.Now().Add(24 * time.Hour),
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		NotBefore:   time.Now().Add(-1 * time.Hour),
+		NotAfter:    time.Now().Add(24 * time.Hour),
+		KeyUsage:    x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
 
 	serverCertDER, err := x509.CreateCertificate(rand.Reader, serverTemplate, caCert, &serverKey.PublicKey, caKey)
@@ -165,7 +165,6 @@ func writeECKey(t *testing.T, path string, key *ecdsa.PrivateKey) {
 	}
 	writePEM(t, path, "EC PRIVATE KEY", keyDER)
 }
-
 
 // testTLSServerConfig returns a server Config on an ephemeral loopback
 // port with the bundle's server certificate and key, and no CA file, so
@@ -440,7 +439,6 @@ func TestServer_StartWithMTLS(t *testing.T) {
 	}
 }
 
-
 // startMTLSTestServer starts a server with the bundle's server certificate,
 // key and CA, and enrolls the bundle's client certificate as an agent.
 func startMTLSTestServer(t *testing.T, certs *testCertBundle) *Server {
@@ -550,7 +548,6 @@ func TestServer_MTLS_ClientWithoutTLSGetsNoAnswer(t *testing.T) {
 		t.Fatalf("expected no answer for a client without TLS, got %v", err)
 	}
 }
-
 
 // freeLoopbackAddr returns a loopback address with a port nothing listens on.
 func freeLoopbackAddr(t *testing.T) string {
