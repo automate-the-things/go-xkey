@@ -456,50 +456,135 @@ func (s *StaticPasswordService) MovePassword(id string, folderPath string) error
 	return s.store.MoveToFolder(id, folderPath)
 }
 
-// RenameFolder renames a folder by updating all entries with the old folder
-// path prefix to the new path.
+// inFolder reports whether path is folder or lies beneath it.
+func inFolder(path, folder string) bool {
+	return path == folder || strings.HasPrefix(path, folder+"/")
+}
+
+// entriesInFolder returns the entries of all that are in folder or one of its
+// subfolders. It returns ErrStaticPWReadOnly when any of them is read-only, so
+// a caller that changes the whole folder can refuse before its first write.
+func entriesInFolder(all []*staticpw.StaticPassword, folder string) ([]*staticpw.StaticPassword, error) {
+	var found []*staticpw.StaticPassword
+	for _, pw := range all {
+		if !inFolder(pw.FolderPath, folder) {
+			continue
+		}
+		if pw.ReadOnly {
+			return nil, ErrStaticPWReadOnly
+		}
+		found = append(found, pw)
+	}
+	return found, nil
+}
+
+// RenameFolder renames a folder, moving every entry and subfolder beneath it
+// to the new path. It changes nothing when the folder holds a read-only entry
+// (ErrStaticPWReadOnly), when an entry already has the name and folder one of
+// the moved entries would get (staticpw.ErrPasswordExists), or when either
+// path is empty (ErrStaticPWInvalidFolderPath).
+//
+// Entries move one at a time. When a move fails the rename stops, with every
+// entry under either the old or the new path.
 func (s *StaticPasswordService) RenameFolder(oldPath string, newPath string) error {
 	if s.store == nil {
 		return ErrStaticPWStoreNotSet
 	}
-	if oldPath == "" {
+	if oldPath == "" || newPath == "" {
 		return ErrStaticPWInvalidFolderPath
+	}
+	if oldPath == newPath {
+		return nil
 	}
 
 	all, err := s.store.List()
 	if err != nil {
 		return err
 	}
+	moving, err := entriesInFolder(all, oldPath)
+	if err != nil {
+		return err
+	}
 
+	// Entry IDs ignore case, so an entry keeps its own ID when only the case
+	// of the folder changes; any other holder of the new ID is a conflict.
+	taken := make(map[string]struct{}, len(all))
 	for _, pw := range all {
-		if pw.FolderPath == oldPath || strings.HasPrefix(pw.FolderPath, oldPath+"/") {
-			newFolder := newPath + pw.FolderPath[len(oldPath):]
-
-			// Delete old entry.
-			if delErr := s.store.Delete(pw.ID); delErr != nil {
-				return delErr
-			}
-
-			// Re-add with new folder path.
-			pw.FolderPath = newFolder
-			pw.ID = ""
-			if addErr := s.store.Add(pw); addErr != nil {
-				return addErr
-			}
+		taken[staticpw.GenerateID(pw.Name, pw.FolderPath)] = struct{}{}
+	}
+	for _, pw := range moving {
+		newID := staticpw.GenerateID(pw.Name, newPath+pw.FolderPath[len(oldPath):])
+		if newID == staticpw.GenerateID(pw.Name, pw.FolderPath) {
+			continue
+		}
+		if _, exists := taken[newID]; exists {
+			return staticpw.ErrPasswordExists
 		}
 	}
 
-	// Move persisted folder marker from old path to new path. Both steps are
-	// attempted regardless of the first's outcome, and any failure is
-	// reported rather than dropped -- the entries above have already moved,
-	// so a marker failure here leaves state worth surfacing, not undoing.
-	removeErr := s.store.RemoveFolder(oldPath)
-	createErr := s.store.CreateFolder(newPath)
+	// Read the folders before the first move: a folder without a marker is
+	// listed only while an entry is in it.
+	folders, err := s.store.ListFolders()
+	if err != nil {
+		return err
+	}
 
-	return errors.Join(removeErr, createErr)
+	for _, pw := range moving {
+		if err := s.moveEntry(pw, newPath+pw.FolderPath[len(oldPath):]); err != nil {
+			return err
+		}
+	}
+
+	return s.moveFolderMarkers(folders, oldPath, newPath)
 }
 
-// DeleteFolder deletes all entries in the given folder and its subfolders.
+// moveEntry moves pw to folder in one store operation. The store's
+// MoveToFolder reports a conflict when the entry's ID stays the same, which
+// happens when only the case of the folder changes; Update replaces the entry
+// in place then.
+func (s *StaticPasswordService) moveEntry(pw *staticpw.StaticPassword, folder string) error {
+	if staticpw.GenerateID(pw.Name, folder) != staticpw.GenerateID(pw.Name, pw.FolderPath) {
+		return s.store.MoveToFolder(pw.ID, folder)
+	}
+	moved := *pw
+	moved.FolderPath = folder
+	return s.store.Update(&moved)
+}
+
+// moveFolderMarkers moves the persisted markers of oldPath and of the folders
+// beneath it to newPath. The old markers are removed only once every
+// new one is stored, so a failure never loses an empty folder.
+func (s *StaticPasswordService) moveFolderMarkers(folders []string, oldPath, newPath string) error {
+	oldMarkers := []string{oldPath}
+	for _, folder := range folders {
+		if folder != oldPath && inFolder(folder, oldPath) {
+			oldMarkers = append(oldMarkers, folder)
+		}
+	}
+
+	created := make(map[string]struct{}, len(oldMarkers))
+	for _, folder := range oldMarkers {
+		renamed := newPath + folder[len(oldPath):]
+		if err := s.store.CreateFolder(renamed); err != nil {
+			return err
+		}
+		created[renamed] = struct{}{}
+	}
+
+	var errs []error
+	for _, folder := range oldMarkers {
+		// A rename into the folder's own subfolder can reuse an old path.
+		if _, inUse := created[folder]; inUse {
+			continue
+		}
+		errs = append(errs, s.store.RemoveFolder(folder))
+	}
+	return errors.Join(errs...)
+}
+
+// DeleteFolder deletes all entries in the given folder and its subfolders. It
+// returns ErrStaticPWReadOnly, and deletes nothing, when any of them is
+// read-only.
 func (s *StaticPasswordService) DeleteFolder(folderPath string) error {
 	if s.store == nil {
 		return ErrStaticPWStoreNotSet
@@ -512,12 +597,14 @@ func (s *StaticPasswordService) DeleteFolder(folderPath string) error {
 	if err != nil {
 		return err
 	}
+	deleting, err := entriesInFolder(all, folderPath)
+	if err != nil {
+		return err
+	}
 
-	for _, pw := range all {
-		if pw.FolderPath == folderPath || strings.HasPrefix(pw.FolderPath, folderPath+"/") {
-			if delErr := s.store.Delete(pw.ID); delErr != nil {
-				return delErr
-			}
+	for _, pw := range deleting {
+		if err := s.store.Delete(pw.ID); err != nil {
+			return err
 		}
 	}
 
