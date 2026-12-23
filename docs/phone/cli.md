@@ -3,7 +3,8 @@
 > **Status: NORMATIVE** · Feature: `phone` · Module: `go-xkey` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
-There is no `xkey phone` command group. Pairing, scanning, listening, the TCP
+`xkey phone` is only an alias of `xkey device`; this package adds no command
+group of its own. Pairing, scanning, listening, the TCP
 relay, and attestation-by-hand are all under `xkey device *`, documented in
 phone-hsm's [cli.md](../phone-hsm/cli.md). This page documents the one verb
 this package (`pkg/phone`) actually adds: selecting the phone as the
