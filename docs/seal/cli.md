@@ -441,10 +441,14 @@ On a fresh data directory run `xkey barrier init` before `xkey tpm` or
 
 ## Examples
 
-```bash
-# First-time setup with TPM hardware sealing
-xkey barrier init --strategy tpm2
+First-time setup with TPM hardware sealing. `xkey barrier init` asks for the
+barrier password twice in the terminal, so run it on its own:
 
+```bash
+xkey barrier init --strategy tpm2
+```
+
+```bash
 # A human captures the current boot state as a named TPM policy and seals
 # the barrier password under it
 xkey tpm policy create boot-policy --pcrs 0,2,4,7 --bank sha256

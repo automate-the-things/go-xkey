@@ -59,12 +59,19 @@ xkey auth login --server https://xkms.example.com:8443 --piv --slot 9c --backend
 # SSH keys (only against an xkmsd: --server or a configured server)
 xkey ssh keys generate --server https://xkms.example.com:8443 \
   --name yubikey-ssh --type ecdsa-p256 --backend pkcs11
+```
 
-# Barrier sealing (saves the module and token to ~/.config/xkey/xkey.yaml;
-# the CLI reads ~/.xkey/config.yaml, see the note below)
+Barrier sealing saves the module and token to `~/.config/xkey/xkey.yaml`
+(the CLI reads `~/.xkey/config.yaml`, see the note below). It asks for the
+token PIN, then the barrier password twice, in the terminal, so run it on
+its own:
+
+```bash
 xkey barrier init --strategy pkcs11 --pkcs11-library /usr/lib/libykcs11.so \
   --pkcs11-token "YubiKey PIV"
+```
 
+```bash
 # Virtual CCID smartcard device backed by the token (needs the open,
 # unlocked xKey app and local app access on; root or /dev/uhid access;
 # restart an xKey app that is already open after app-access enable)
