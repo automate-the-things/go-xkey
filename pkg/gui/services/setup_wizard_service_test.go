@@ -442,11 +442,9 @@ func TestApplySOProvisioning_ExtensionFieldsDefaults(t *testing.T) {
 func TestApplySetup_NoHierarchyAuth_SRKGetsUserPINAuth(t *testing.T) {
 	tw := newTestSetupWizard(&GUIConfigData{})
 
-	// Create a TPMService with no TPM accessor — calls will fail but we can
-	// verify the correct path is taken by checking the warning message.
-	tpmSvc := NewTPMService()
-	tpmSvc.SetContext(context.Background())
-	tw.svc.SetTPMService(tpmSvc)
+	// A fake TPM records the arguments of both provisioning calls.
+	tpm, pks := newProvisioningTPM()
+	tw.svc.SetTPMService(newProvisioningTPMService(t, tpm, true))
 
 	result, err := tw.svc.ApplySetup(&SetupChoices{
 		Mode:             "standalone",
@@ -459,20 +457,10 @@ func TestApplySetup_NoHierarchyAuth_SRKGetsUserPINAuth(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, result)
 
-	// The Platform key store init warning should appear (no real TPM),
-	// proving that InitializePlatformKeyStore was called (not WithDefaults).
-	// Both paths produce a "Platform key store init" warning when no TPM
-	// is present, so this mainly acts as a smoke test. The real assertion
-	// is in the code: the conditional now branches on UserPin != "" instead
-	// of SetHierarchyAuth.
-	hasWarning := false
-	for _, w := range result.Warnings {
-		if len(w) > 0 {
-			hasWarning = true
-			break
-		}
-	}
-	assert.True(t, hasWarning, "expected warnings from TPM operations without real TPM")
+	// Without hierarchy auth the TPM gets no SO PIN, and the Platform SRK
+	// still gets the User PIN as its auth value.
+	assert.Equal(t, []string{""}, tpm.installCalls)
+	assert.Equal(t, [][2]string{{"", testUserPin}}, pks.initCalls)
 }
 
 // TestApplySetup_NoUserPin_ReturnsError verifies that when no UserPin is
@@ -501,9 +489,8 @@ func TestApplySetup_NoUserPin_ReturnsError(t *testing.T) {
 func TestApplySetup_HierarchyAuthTrue_PassesSoPIN(t *testing.T) {
 	tw := newTestSetupWizard(&GUIConfigData{})
 
-	tpmSvc := NewTPMService()
-	tpmSvc.SetContext(context.Background())
-	tw.svc.SetTPMService(tpmSvc)
+	tpm, pks := newProvisioningTPM()
+	tw.svc.SetTPMService(newProvisioningTPMService(t, tpm, true))
 
 	result, err := tw.svc.ApplySetup(&SetupChoices{
 		Mode:             "standalone",
@@ -516,15 +503,9 @@ func TestApplySetup_HierarchyAuthTrue_PassesSoPIN(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, result)
 
-	// Should produce warnings (no real TPM) from Install + InitializePlatformKeyStore.
-	hasWarning := false
-	for _, w := range result.Warnings {
-		if len(w) > 0 {
-			hasWarning = true
-			break
-		}
-	}
-	assert.True(t, hasWarning, "expected warnings from TPM operations without real TPM")
+	// With hierarchy auth the SO PIN goes to Install and to the key store.
+	assert.Equal(t, []string{testSOPin}, tpm.installCalls)
+	assert.Equal(t, [][2]string{{testSOPin, testUserPin}}, pks.initCalls)
 }
 
 // ---------------------------------------------------------------------------

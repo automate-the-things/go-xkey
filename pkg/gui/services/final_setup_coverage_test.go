@@ -319,10 +319,8 @@ func TestFSC_ApplySetup_BarrierAlreadyInit_UnsealSucceeds(t *testing.T) {
 func TestFSC_ApplySetup_TPMProvisioningWithHierarchyAuth(t *testing.T) {
 	tw := newTestSetupWizard(&GUIConfigData{})
 
-	// Create TPMService with no TPM accessor (getTPM returns error).
-	tpmSvc := NewTPMService()
-	tpmSvc.SetContext(context.Background())
-	tw.svc.SetTPMService(tpmSvc)
+	// A TPMService on a host without a TPM: no device node, no accessor.
+	tw.svc.SetTPMService(newProvisioningTPMService(t, nil, false))
 
 	result, err := tw.svc.ApplySetup(&SetupChoices{
 		Mode:             "standalone",
@@ -332,30 +330,28 @@ func TestFSC_ApplySetup_TPMProvisioningWithHierarchyAuth(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NotNil(t, result)
-	// TPM operations fail with warnings since no TPM accessor is set.
-	assert.True(t, containsSubstring(result.Warnings, "TPM provisioning"))
-	assert.True(t, containsSubstring(result.Warnings, "Platform key store init"))
+	// No TPM is not a provisioning failure: setup goes on with one warning.
+	assert.True(t, containsSubstring(result.Warnings, "no TPM found"), "warnings: %v", result.Warnings)
+	assert.False(t, containsSubstring(result.Warnings, "TPM not in use"))
 }
 
 func TestFSC_ApplySetup_TPMProvisioningWithDefaults(t *testing.T) {
 	tw := newTestSetupWizard(&GUIConfigData{})
 
-	// Create TPMService with no TPM accessor.
-	tpmSvc := NewTPMService()
-	tpmSvc.SetContext(context.Background())
-	tw.svc.SetTPMService(tpmSvc)
+	// A TPMService on a host without a TPM: no device node, no accessor.
+	tw.svc.SetTPMService(newProvisioningTPMService(t, nil, false))
 
 	result, err := tw.svc.ApplySetup(&SetupChoices{
 		Mode:             "standalone",
 		SOPin:            testSOPin,
 		UserPin:          testUserPin,
-		SetHierarchyAuth: false, // L440: goes to InitializePlatformKeyStoreWithDefaults
+		SetHierarchyAuth: false, // no hierarchy auth
 	})
 	require.NoError(t, err)
 	require.NotNil(t, result)
-	// Both Install and InitializePlatformKeyStoreWithDefaults fail with warnings.
-	assert.True(t, containsSubstring(result.Warnings, "TPM provisioning"))
-	assert.True(t, containsSubstring(result.Warnings, "Platform key store init"))
+	// No TPM is not a provisioning failure: setup goes on with one warning.
+	assert.True(t, containsSubstring(result.Warnings, "no TPM found"), "warnings: %v", result.Warnings)
+	assert.False(t, containsSubstring(result.Warnings, "TPM not in use"))
 }
 
 // ---------------------------------------------------------------------------
