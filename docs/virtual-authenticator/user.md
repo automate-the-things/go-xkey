@@ -1,6 +1,6 @@
 # Virtual FIDO2 Authenticator — User Guide
 
-> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-09-27
+> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## What this does
 
@@ -64,8 +64,6 @@ There is no flag that satisfies user verification without a human. The PIN is
 the verification; the authenticator reports it because it checked it. A
 ceremony that carries no PIN still waits for a touch, which a script can supply
 with `xkey touch`.
-
-Same for `--require-touch=false`, more narrowly.
 
 ## At-rest encryption of the passkey store
 
@@ -136,7 +134,7 @@ xkey at all can use Chrome's virtual authenticator on its own instead — see
 | PIN blocked | too many wrong attempts | the authenticator's PIN retry policy, same as real hardware |
 | a `tpm2` backend refuses to start | the TPM is unreachable | it will not fall back to software — fix the TPM |
 | it works for you but not for an agent | the agent cannot touch anything | send the PIN with the ceremony and run with `--require-touch=false`, or have the agent call `xkey touch` |
-| "this device has no Security Officer PIN" | the token was never initialized, so administrative operations are refused | `xkey fido2 init-token` — see [`cli.md`](cli.md#the-token-lifecycle--init-token-and-change-so-pin) |
+| "this device has no Security Officer PIN" | the token was never initialized, so administrative operations are refused | `xkey fido2 init-token` — see [`cli.md`](cli.md#the-token-lifecycle--init-token-change-so-pin-and-provision-attestation) |
 | "the FIDO2 daemon is running and owns the device state" | `init-token`, `change-so-pin` and `provision-attestation` write persisted state the running daemon would overwrite | stop the daemon, run the command, start it again |
 
 ## Where to go next
@@ -144,4 +142,4 @@ xkey at all can use Chrome's virtual authenticator on its own instead — see
 - Logging in headlessly: [`../headless-webauthn/user.md`](../headless-webauthn/user.md)
 - Automating presence for agents and CI: [`../agent-automation/user.md`](../agent-automation/user.md)
 - Using a phone as the secure element: [`../phone-hsm/user.md`](../phone-hsm/user.md)
-- The server side that verifies all this: [`../../../docs/webauthn/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/user.md)
+- The server side that verifies all this: [`go-xkms/docs/webauthn/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/user.md)
