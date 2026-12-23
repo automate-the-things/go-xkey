@@ -132,9 +132,7 @@ Session verbs: `xkey auth status [--server <url>]`, `xkey auth token --server <u
   `defaultAuthClientFactory` (`cmd/xkey/cmd/auth.go`) builds the client's
   `*tls.Config` from the system roots, the trust store `xkey trust add`
   populates, and `--tls-ca`. A CA the operator has added is therefore sufficient
-  on its own; pinning is not the only route. It previously read none of them,
-  so a correctly-added CA still failed with "certificate signed by unknown
-  authority" (#250).
+  on its own; pinning is not the only route (#250).
 - **A bare `--spki-pin` remains trust-on-first-use.** With no `--tls-ca` on the
   same command line the pin is the trust anchor and no chain is built, so an
   unrelated certificate in the trust store cannot break a working pinned

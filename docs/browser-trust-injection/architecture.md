@@ -40,9 +40,9 @@ gate:
   for the password/signature metadata, and NSS's own
   `sftkdb_HMACSDB`-compatible HMAC construction for trust-object signatures
   (`nssdb.go:611-705`, citing `lib/softoken/sftkdb.c` by name).
-- **Firefox family** (Firefox, LibreWolf, Waterfox) is documented in the
-  deleted legacy README as reading a `policies.json` file via `MOZ_POLICIES_FILE`.
-  **That mechanism does not work and the code no longer relies on it**: "Firefox
+- **Firefox family** (Firefox, LibreWolf, Waterfox): trust is **not** set
+  through a `policies.json` file via `MOZ_POLICIES_FILE`, because that
+  mechanism does not work: "Firefox
   enterprise policies (policies.json) are NOT used because Mozilla only loads
   policies.json from system-protected paths (`/etc/firefox/policies/`,
   `<install>/distribution/`) — there is no env var or per-user override that
@@ -50,7 +50,7 @@ gate:
   established the same way Chrome's is: `pkg/nssdb.Writer` populates the
   isolated Firefox profile's own `cert9.db` directly
   (`injectFirefoxNSSDB`, `secure_browser_service.go:469-503`). `policies.json`
-  and per-certificate PEM exports are still written alongside it, but only as
+  and per-certificate PEM exports are written alongside it, but only as
   an operator-inspection aid and a manual fallback for a system administrator
   who wants to deploy the supported system-wide policies path — not as the
   mechanism the launched browser itself reads.

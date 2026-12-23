@@ -39,7 +39,7 @@ xkey auth register \
 
 The trust store is read on every `auth` connection, so a CA added with
 `xkey trust add ca-chain.crt --purpose user-ca` is enough on its own — pinning
-is no longer the only route to a server whose CA you already trust.
+is not the only route to a server whose CA you already trust.
 
 A bare `--spki-pin` with no `--tls-ca` stays trust-on-first-use: the pin *is*
 the trust anchor and no chain is built, so an unrelated CA sitting in the trust

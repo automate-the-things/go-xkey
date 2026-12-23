@@ -103,7 +103,7 @@ path.
 
 | Alternative | Why not |
 |---|---|
-| Store the SO PIN in the device's own password store (the behaviour before #290) | Unreachable in every situation the SO role exists for: a forgotten User PIN after a lock or restart, a sealed barrier, a wiped or corrupt store. And readable by anything that can drive the IPC socket once the store is open, including the auto-unlock and open-access-mode paths. Unavailable when needed, or reachable by everything. |
+| Store the SO PIN in the device's own password store (#290) | Unreachable in every situation the SO role exists for: a forgotten User PIN after a lock or restart, a sealed barrier, a wiped or corrupt store. And readable by anything that can drive the IPC socket once the store is open, including the auto-unlock and open-access-mode paths. Unavailable when needed, or reachable by everything. |
 | Keep the store copy and document the loop | Implies a recovery story that does not exist. Strictly worse than not storing it. |
 | Escrow the SO PIN somewhere the User PIN does not gate (platform keychain, printed recovery sheet, separate sealed blob) | Not built. It is a design of its own and stays open as an owner decision on go-xkms#290. Nothing in this folder precludes it; a future escrow would be an explicit export at generation time, never silent on-device storage. |
 

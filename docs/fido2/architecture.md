@@ -17,10 +17,8 @@ oversight:
   (`pkg/gui/services`) — and the **protocol-level depth** beneath the
   authenticator's CLI surface: the PIN protocol wire format, the hmac-secret
   extension protocol, credential-management enforcement, and the Security
-  Officer / tamper-lock security analysis. That depth used to live in this
-  same folder under `authenticator-security.md`, `authenticator-architecture.md`
-  and `authenticator-overview.md`; those files are gone, and what was still
-  true is now in [`engineering.md`](engineering.md).
+  Officer / tamper-lock security analysis, which is in
+  [`engineering.md`](engineering.md).
 
 Neither folder repeats the other's tables. Where you land first, look for a
 link before assuming the fact is missing.

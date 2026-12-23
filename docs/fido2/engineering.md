@@ -200,9 +200,9 @@ token's `userVerified` flag.
 
 `getPinUvAuthTokenUsingUvWithPermissions` (subcommand `0x06`) is refused with
 `CTAP2_ERR_INVALID_SUBCOMMAND` for every backend (`cmd_clientpin.go`). It
-used to treat a backend's `HandlesUserVerification` capability as an implicit
-successful verification. The phone backend reports that capability
-(`pkg/phone/phone.go`), so any local HID client could mint a `cm`, `acfg`
+must not treat a backend's `HandlesUserVerification` capability as an implicit
+successful verification: the phone backend reports that capability
+(`pkg/phone/phone.go`), so any local HID client could then mint a `cm`, `acfg`
 or `lbw` token without anyone being verified, then enumerate or delete
 resident credentials or change configuration. The capability means the backend
 verifies the user *inside its own key operation*: the phone's biometric gates
