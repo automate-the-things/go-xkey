@@ -6,7 +6,7 @@
 This document covers the CLI's token-store surface
 (`cmd/xkey/cmd/oidc_token_store.go`, `cmd/xkey/cmd/oidc.go`), the GUI's token
 store security decision (`pkg/gui/services/oidc_service.go`,
-[below](#gui-token-store-go-xkms1203)), and the AWS credentials-file writer
+[below](#gui-token-store)), and the AWS credentials-file writer
 (`pkg/oidc/handlers/aws_credentials.go`). For the OIDC protocol client,
 discovery, and DPoP, see `pkg/oidc`'s own doc comments.
 
@@ -86,7 +86,7 @@ func (s *oidcCLITokenStore) Clear() (existed bool, err error)
   takes the plain-file path, and only after logging the standard warning.
 - **`Load` on a value that does not parse as `OIDCStoredToken`, or whose
   `Issuer` is empty, returns `ErrOIDCNoTokensFound`**, not a parse error —
-  this is what makes "no migration" safe: a leftover pre-#4 file (or an
+  this is what makes "no migration" safe: a leftover file in an older format (or an
   empty `{}`) reads as "log in again," never a crash.
 
 - **A callback page never renders request input as markup.** Every page a
@@ -132,7 +132,7 @@ func (s *oidcCLITokenStore) Clear() (existed bool, err error)
     `error` when there is no description);
   - the ID-token `sub`, `email` and `name` claims that `xkey oidc login`
     and `xkey oidc token` print (`writeOIDCIdentity`), and the access key
-    ID that `xkey oidc aws login` prints (`writeAWSLoginSummary`).
+    ID that `xkey oidc aws` prints (`writeAWSLoginSummary`).
 
   Values handed to an `--exec` script or written to a credentials file are
   data, not display, so they are not sanitised.
@@ -183,7 +183,7 @@ such as `credential_process`, which AWS tooling executes. So:
   a leading `~/` expanded against `$HOME`; `AWS_SHARED_CREDENTIALS_FILE` is
   not consulted.
 
-## GUI token store (go-xkms#1203)
+## GUI token store
 
 `OIDCService.SetDataDir` (`pkg/gui/services/oidc_service.go`) and
 `OIDCService.SetBackend` are the GUI's two token-store paths,
@@ -198,38 +198,22 @@ DAO factory for every database (`xkms.NewStoreDAOFactory`) and opens
   go-qrdb node of its own, so this is how it reaches go-qrdb's DAO layer)
   and builds the token store over it. Tokens
   persist as go-qrdb DAO entities (`OIDCTokenEntity`, keyed by normalized
-  issuer), encrypted by the same barrier backend as before the move off a
-  raw `Put`/`Get` pair (`oidc.BackendTokenStore`, deleted; see
-  [`../../../docs/datastore/architecture.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/datastore/architecture.md)'s
+  issuer), encrypted by the barrier backend (see
+  [`go-xkms/docs/datastore/architecture.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/datastore/architecture.md)'s
   "Feature-owned databases").
 - **Without a barrier**: `SetDataDir` builds the token store over
   `qrdbsdk.NewMemoryKVStore()` and logs one `slog.Warn` — "no barrier available:
   OIDC tokens are kept in memory only and will not survive a restart" —
   naming the remedy (`xkey barrier init`), the same log-once pattern
-  `initializeDataDir`'s FIDO2 passkey-store fallback already uses (#181).
+  `initializeDataDir`'s FIDO2 passkey-store fallback already uses.
   Tokens are held for the life of the process and are gone on the next
   restart; nothing named `tokens.json` or otherwise is ever written for
   them. Provider *configuration* (issuer, client ID, scopes — not secret)
   still round-trips through `oidc-providers.json` in the same data
-  directory either way; only the token content moved to memory-only.
+  directory either way; only the token content is memory-only.
 
-Before go-xkms#1203, `SetDataDir` opened `oidc.NewFileTokenStore` with a
-constant key (`oidcTokenEncKey = "xkey-oidc-token-store-encryption"`)
-compiled into the binary — readable out of any xkey build, so `tokens.json`
-carried no real confidentiality — and, on any store-open error, silently
-reopened the same path with a `nil` key, writing tokens in the clear. Both
-were deleted outright, not deprecated, by #1203; go-xkms#1325 finished the
-job by deleting `oidc.FileTokenStore` itself (`go-xkms/pkg/oidc/store.go`) along with
-its `ErrEncryptionFailed`/`ErrDecryptionFailed`/`ErrInvalidEncryptionKey`
-sentinels, once a `go-xkms` audit confirmed no production caller had used it
-since #1203 replaced its only caller with an in-memory store — there is now
-no fixed-key file store left in this package for a future caller to reach
-for by mistake. `DAOStore` (go-qrdb DAO/entity-backed, barrier-encrypted
-when the factory's store is adapted from a barrier backend) is the only
-`TokenStore` implementation. `MemoryTokenStore` was deleted once the
-no-barrier path moved onto a DAO factory over a memory store, and
-`BackendTokenStore`, `DAOStore`'s raw-`Put`/`Get` predecessor, was deleted
-outright once `DAOStore` replaced its only caller.
+`DAOStore` (go-qrdb DAO, barrier-encrypted when the factory's store is adapted
+from a barrier backend) is the only `TokenStore` implementation.
 
 ## Errors
 
@@ -275,7 +259,7 @@ order and the same function every other barrier-aware CLI command uses.
 
 ## Tests
 
-There is no separate `oidc_token_store_test.go`; `OIDCStoredToken`'s
+`OIDCStoredToken`'s
 protected-field accessors and `oidcCLITokenStore` are exercised directly by
 the files below.
 
@@ -289,15 +273,15 @@ the files below.
 | `go-xkms/pkg/oidc/callback_test.go` (`TestSanitizeProviderText*`, `FuzzSanitizeProviderText`) | OSC 52, OSC 8, CSI, DCS/APC/PM/SOS, nF and Fs escapes, 8-bit C1 sequences (raw and UTF-8), NUL and other C0, line breaks, bidi overrides, invalid UTF-8, length bounding on a rune boundary; the fuzz target checks for any input that the output is inert, bounded and idempotent |
 | `*TerminalInert*`, `TestTokenRequestError_RendersProviderTextInert`, `TestClient_Exchange_TokenEndpointErrorIsInert` | An OSC 52 + `ESC[2J` + 8-bit CSI + NUL payload sent through every call path listed under Invariants (CLI, GUI and AWS callback errors, the GUI log line, the OIDC and AWS token-endpoint errors, the GUI refresh error, printed claims and the AWS access key ID) comes out as plain text |
 | `oidc_barrier_test.go` | The barrier decision itself: no-barrier warning + plain-file fallback, barrier-encrypted round-trip across two independent `openOIDCTokenStore` calls (proving a fresh process can unseal and read), wrong-password and no-password typed refusals, `--token-store` bypassing barrier auto-detection, and `TestRunAutoRefresh_ReusesTheSameOpenBarrier_NotReopenedPerTick` — which invalidates the barrier password on the test's `cobra.Command` immediately after the store is opened, then proves three successful refresh ticks still complete, so any hypothetical re-resolution inside the loop would have failed |
-| `oidc_aws_barrier_test.go` | The identical barrier decision for the AWS DPoP session store (go-xkms#1325): no-barrier warning + plain-file fallback under `<xkey data dir>/oidc/aws-session.json`, barrier-encrypted round-trip across two independent `openAWSSessionStore` calls proving neither the refresh token nor the DPoP private key PEM appears in the on-disk ciphertext, wrong-password and no-password typed refusals, and an explicit `--session-store` bypassing barrier auto-detection |
+| `oidc_aws_barrier_test.go` | The identical barrier decision for the AWS DPoP session store: no-barrier warning + plain-file fallback under `<xkey data dir>/oidc/aws-session.json`, barrier-encrypted round-trip across two independent `openAWSSessionStore` calls proving neither the refresh token nor the DPoP private key PEM appears in the on-disk ciphertext, wrong-password and no-password typed refusals, and an explicit `--session-store` bypassing barrier auto-detection |
 
-The GUI token store's barrier-first decision (go-xkms#1203) is covered by:
+The GUI token store's barrier-first decision is covered by:
 
 | File | Covers |
 |---|---|
-| `go-xkms/pkg/oidc/store_test.go` | `normalizeIssuer` — `oidc.FileTokenStore` and its dedicated tests were deleted outright by go-xkms#1325 once confirmed unused in production since #1203 |
+| `go-xkms/pkg/oidc/store_test.go` | `normalizeIssuer` |
 | `go-xkms/pkg/oidc/dao_store_test.go` | `DAOStore`'s CRUD, closed-store, duplicate-issuer (upsert), concurrency, and pagination behavior on a real in-process DAO factory; tokens persisting through the factory into the `oidc` database; a nil factory and an unserved `oidc` database refused with `ErrDAOCreation` |
-| `sdk/go/oidc/oidc_test.go` | `NewDAOStore`/`DatabaseName` through the `sdk/go/oidc` re-export, with the nil-factory error reaching `go-xkms/pkg/oidc.ErrDAOCreation` across the alias |
+| `go-xkms/sdk/go/oidc/oidc_test.go` | `NewDAOStore`/`DatabaseName` through the `go-xkms/sdk/go/oidc` re-export, with the nil-factory error reaching `go-xkms/pkg/oidc.ErrDAOCreation` across the alias |
 | `pkg/gui/services/oidc_token_store_security_test.go` | No barrier: no file named `tokens*` is ever written to the data directory, `svc.tokenStore` is an `*oidc.DAOStore`, a token round-trips within the session, and the warning logs exactly once naming the exposure; with a barrier: `SetBackend` still round-trips through the storage backend under the `oidc/tokens/` key prefix |
 | `pkg/gui/oidc_token_store_warning_test.go` | The same behavior end to end through `App.initializeDataDir()`, mirroring `fido2_passkey_store_warning_test.go`'s pattern for the FIDO2 passkey store: the warning fires without a barrier and does not fire with one, and the `oidc/` data directory carries no token file |
 
