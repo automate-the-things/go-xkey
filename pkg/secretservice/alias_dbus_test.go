@@ -311,7 +311,7 @@ func TestAliasObject_GoneWithItsCollection(t *testing.T) {
 }
 
 // TestAliasObject_RestoredAfterRestart starts a second daemon on the store
-// of the first: the aliases it can look up by name are served again.
+// of the first: the aliases are served again.
 func TestAliasObject_RestoredAfterRestart(t *testing.T) {
 	store := newAliasStore(t)
 	first := newBusClient(t, store)
@@ -325,8 +325,6 @@ func TestAliasObject_RestoredAfterRestart(t *testing.T) {
 	assert.Equal(t, "custom", second.label(t, AliasPathPrefix+"custom"))
 }
 
-// TestExportExistingCollections_SkipsWhatFails lets the export of one folder
-// and of one item fail, and finds the items of the other folders on the bus.
 // TestCollectionPaths_AnswerForTheirOwnFolder serves folders whose names look
 // like the encoded or the configured name of another folder: each path, and
 // each item below it, answers for its own folder.
@@ -349,6 +347,8 @@ func TestCollectionPaths_AnswerForTheirOwnFolder(t *testing.T) {
 	}
 }
 
+// TestExportExistingCollections_SkipsWhatFails lets the export of one folder
+// and of one item fail, and finds the items of the other folders on the bus.
 func TestExportExistingCollections_SkipsWhatFails(t *testing.T) {
 	origCollection, origItem := exportStoredCollection, exportStoredItem
 	t.Cleanup(func() { exportStoredCollection, exportStoredItem = origCollection, origItem })
