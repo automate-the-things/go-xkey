@@ -55,6 +55,8 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 
 ## Later
 
+- **live-pairing** — one runbook and one end-to-end test for daily use of xkmsd, the desktop and the phone together — [#70](https://github.com/automate-the-things/go-xkey/issues/70), [SPEC](docs/SPEC.md#features) — blocked: first release-signed xkey-android build (xkey-android #655), go-xkms row single-node-install
+- **sbom** — a signed SBOM for every released artifact and a dependency licence check on every pull request — [#54](https://github.com/automate-the-things/go-xkey/issues/54), [SPEC](docs/SPEC.md#features) — open
 - **tcg-enrollment-interop** — the desktop side of IAK and IDevID enrollment against the phone's wire format — [SPEC](docs/SPEC.md#features) — open; first (ruling 2039)
 - **phone-tcp-opt-in** — the TCP pairing transport and relay off by default — [go-xkms#2534](https://github.com/automate-the-things/go-xkms/issues/2534), [SPEC](docs/SPEC.md#features) — open
 - **signed-policy-file** — the SO-signed policy file the desktop and the phone both verify — [go-xkms#2572](https://github.com/automate-the-things/go-xkms/issues/2572), [SPEC](docs/SPEC.md#features) — open
