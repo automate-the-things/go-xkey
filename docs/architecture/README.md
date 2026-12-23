@@ -18,5 +18,4 @@ the CTAP2 authenticator, its key manager, storage and key backends) are
 go-xkms code in `go-xkms/pkg/fido2/`. They are documented in go-xkms's
 [FIDO2/CTAP2 docs](https://github.com/automate-the-things/go-xkms/tree/main/docs/fido2-ctap2/),
 and xKey's use of them in the [virtual-authenticator](../virtual-authenticator/)
-and [fido2](../fido2/) feature folders. This index replaced a copy of that
-overview: `git show ea23c1bd:docs/architecture/README.md`.
+and [fido2](../fido2/) feature folders.

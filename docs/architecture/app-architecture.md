@@ -22,7 +22,7 @@ xKey is the desktop GUI and CLI application for go-xkms, built with Wails (Go ba
                         |
 +------------------------------------------------------+
 |              Config / Policy Layer                    |
-|  Unified Config | Policy Integrity | Migration        |
+|  Unified Config | Policy Integrity                    |
 +------------------------------------------------------+
                         |
 +------------------------------------------------------+
@@ -206,7 +206,7 @@ type StartupState struct {
 
 | Package | Path | Responsibility |
 |---------|------|---------------|
-| `config` | `pkg/config/` | Unified config, policy, HMAC, migration |
+| `config` | `pkg/config/` | Unified config, policy, HMAC |
 | `services` | `pkg/gui/services/` | GUI service layer (auth, setup, PIN, TPM, etc.) |
 | `events` | `pkg/gui/events/` | Frontend event system |
 | `authenticator` | `go-xkms/pkg/fido2/authenticator/` | CTAP2 authenticator implementation |
