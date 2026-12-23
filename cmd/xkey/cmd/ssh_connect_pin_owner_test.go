@@ -69,7 +69,7 @@ func withServerBackedConnect(t *testing.T) *[]string {
 	owners := &[]string{}
 	saved := sshConnectClient
 	sshConnectClient = func(*cobra.Command) (sshsdk.Client, sshsdk.HostKeyStore, sshConnectRelease, error) {
-		hostKeys, closeHostKeys, err := xkeyHostKeyStore()
+		hostKeys, closeHostKeys, err := xkeyHostKeyStore(nil)
 		if err != nil {
 			return nil, nil, sshConnectRelease{}, err
 		}
@@ -113,7 +113,7 @@ func connectServerBacked(t *testing.T, target, keyOwner string) error {
 // user/owner.
 func listPins(t *testing.T, owner string) string {
 	t.Helper()
-	hostKeys, closeHostKeys, err := xkeyHostKeyStore()
+	hostKeys, closeHostKeys, err := xkeyHostKeyStore(nil)
 	require.NoError(t, err)
 	defer closeHostKeys()
 	pins, err := hostKeys.List(context.Background(), "user", owner)

@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/spf13/cobra"
 	gossh "golang.org/x/crypto/ssh"
@@ -76,13 +77,43 @@ var (
 	// failure.
 	ErrSSHClientConstruct = errors.New("ssh: failed to construct client")
 
-	// ErrSSHStoreBarrierEncrypted indicates the local SSH store is protected
-	// by an initialized xkey barrier. The CLI has no barrier-unlock flow of
-	// its own today (that lives in the GUI's TPM/PCR-policy auto-unseal
-	// path) — barrier-encrypted SSH data must be managed through the xkey
-	// app until the CLI gains its own unlock flow.
-	ErrSSHStoreBarrierEncrypted = errors.New("ssh: local store is barrier-encrypted; unlock via the xkey app")
+	// ErrSSHKeyBackendRequiresBarrier is returned when a key is asked for
+	// on a local key backend while no barrier is initialized: xKey keeps
+	// the backends' key store encrypted under the barrier and has nowhere
+	// else to keep it.
+	ErrSSHKeyBackendRequiresBarrier = errors.New("ssh: the local key backends need an initialized barrier; run \"xkey barrier init\"")
+
+	// ErrSSHKeyStoreOpenFailed is returned when the local key backends
+	// could not be started.
+	ErrSSHKeyStoreOpenFailed = errors.New("ssh: failed to open the local key backends")
 )
+
+// SSHKeyBackendError reports a --backend this machine does not have: an
+// unknown ID, or a backend that did not start here (no device, no token).
+type SSHKeyBackendError struct {
+	Backend string
+	Err     error
+}
+
+// Error implements the error interface.
+func (e *SSHKeyBackendError) Error() string {
+	return fmt.Sprintf("ssh: key backend %q is not available on this machine: %v", e.Backend, e.Err)
+}
+
+// Unwrap returns the wrapped error.
+func (e *SSHKeyBackendError) Unwrap() error { return e.Err }
+
+// SSHStdinConflictError reports that --barrier-password-stdin was combined
+// with something else that reads standard input. Reader names it.
+type SSHStdinConflictError struct {
+	Reader string
+}
+
+// Error implements the error interface.
+func (e *SSHStdinConflictError) Error() string {
+	return "ssh: --" + barrierPasswordSource.stdinFlag + " cannot be combined with " + e.Reader +
+		": both read standard input; use --barrier-password-file or " + barrierPasswordSource.envVar
+}
 
 // SSHConfigError wraps a configuration-resolution failure. The Op
 // field names the operation (resolve_home / open_store / etc.) that
@@ -115,6 +146,11 @@ Transport selection:
 
 Both transports expose the same operations, so scripts written
 against one work unchanged against the other.
+
+When the xkey barrier is initialized the local store is encrypted. Every
+command that needs it opens it with the barrier password, taken from
+--barrier-password-stdin, --barrier-password-file, XKEY_BARRIER_PASSWORD or a
+prompt on the terminal, in that order.
 
 Examples:
   # Generate an ed25519 key (embedded transport)
@@ -259,7 +295,7 @@ func sshClient(cmd *cobra.Command) (sshsdk.Client, func(), error) {
 	if remote {
 		return sshClientForEndpoint(endpoint)
 	}
-	client, _, closer, err := openLocalSSHClient()
+	client, _, closer, err := openLocalSSHClient(cmd)
 	return client, closer, err
 }
 
@@ -276,7 +312,7 @@ func sshClientWithHostKeys(cmd *cobra.Command) (sshsdk.Client, sshsdk.HostKeySto
 	if !remote {
 		// The embedded client and the pin store share one backend: the
 		// client release frees both.
-		client, stores, closer, err := openLocalSSHClient()
+		client, stores, closer, err := openLocalSSHClient(cmd)
 		if err != nil {
 			return nil, nil, sshConnectRelease{}, err
 		}
@@ -287,7 +323,7 @@ func sshClientWithHostKeys(cmd *cobra.Command) (sshsdk.Client, sshsdk.HostKeySto
 	if err != nil {
 		return nil, nil, sshConnectRelease{}, err
 	}
-	hostKeys, closeHostKeys, err := xkeyHostKeyStore()
+	hostKeys, closeHostKeys, err := xkeyHostKeyStore(cmd)
 	if err != nil {
 		closeClient()
 		return nil, nil, sshConnectRelease{}, err
@@ -352,8 +388,8 @@ func sshServerEndpoint(cmd *cobra.Command) (XKMSdEndpoint, bool, error) {
 // store. It also returns the stores the client runs on, so a caller that
 // needs one of them directly shares the client's backend instead of opening
 // a second one.
-func openLocalSSHClient() (sshsdk.Client, *sshsdk.Stores, func(), error) {
-	daos, backend, err := xkeySSHDAOs()
+func openLocalSSHClient(cmd *cobra.Command) (sshsdk.Client, *sshsdk.Stores, func(), error) {
+	daos, backend, err := xkeySSHDAOs(cmd)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -361,13 +397,97 @@ func openLocalSSHClient() (sshsdk.Client, *sshsdk.Stores, func(), error) {
 	if err != nil {
 		return nil, nil, nil, errors.Join(&SentinelCauseError{Sentinel: ErrSSHClientConstruct, Cause: err}, backend.Close())
 	}
-	client, err := sshsdk.NewEmbedded(sshsdk.EmbeddedOptions{Stores: stores})
+	keyBackends := &sshKeyBackends{cmd: cmd, barrier: backend.barrier}
+	provider, err := sshsdk.NewBackendProvider(keyBackends.keyProvider)
+	if err != nil {
+		return nil, nil, nil, errors.Join(&SentinelCauseError{Sentinel: ErrSSHClientConstruct, Cause: err}, backend.Close())
+	}
+	client, err := sshsdk.NewEmbedded(sshsdk.EmbeddedOptions{Stores: stores, BackendProvider: provider})
 	if err != nil {
 		return nil, nil, nil, errors.Join(&SentinelCauseError{Sentinel: ErrSSHClientConstruct, Cause: err}, backend.Close())
 	}
 	// The embedded client treats its stores as caller-owned, so its Close
-	// leaves the backend open: close the backend after it.
-	return client, stores, closeSSHQuiet(client, backend), nil
+	// leaves the backend open: close the backend after it, and after the
+	// key backends that keep their keys in the same barrier.
+	return client, stores, closeSSHQuiet(client, keyBackends, backend), nil
+}
+
+// sshKeyBackends gives the embedded SSH client xKey's local key backends
+// (software, tpm2, pkcs11, ...): the ones the configuration names, over the
+// barrier's "keys/" namespace, as openLocalKeyBackends opens them for the
+// other commands. It runs over the barrier the SSH store already opened, so
+// a command unseals the barrier once. The backends start at the first key
+// that names one: a command that uses none touches no device.
+type sshKeyBackends struct {
+	cmd     *cobra.Command
+	barrier xkmssdk.StorageBackend
+
+	mu     sync.Mutex
+	opened bool
+}
+
+// keyProvider returns the key provider of the backend named id.
+func (b *sshKeyBackends) keyProvider(_ context.Context, id string) (xkmssdk.KeyProvider, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.opened {
+		if err := b.open(); err != nil {
+			return nil, err
+		}
+		b.opened = true
+	}
+	backend, err := xkmssdk.GetBackend(id)
+	if err != nil {
+		return nil, &SSHKeyBackendError{Backend: id, Err: err}
+	}
+	return backend.KeyProvider(), nil
+}
+
+// open starts the key backends. Without a barrier there is no place to keep
+// their keys past this process, so it refuses.
+func (b *sshKeyBackends) open() error {
+	if b.barrier == nil {
+		return ErrSSHKeyBackendRequiresBarrier
+	}
+	datastore, err := xkmssdk.NewStoragePrefixBackend(b.barrier, "keys/")
+	if err != nil {
+		return &SentinelCauseError{Sentinel: ErrSSHKeyStoreOpenFailed, Cause: err}
+	}
+	configs := map[xkmssdk.ServiceBackendType]map[string]interface{}{}
+	if cfg := GetConfig(); cfg != nil {
+		for name, c := range cfg.KeyBackendConfigs() {
+			configs[xkmssdk.ServiceBackendType(name)] = c
+		}
+	}
+	token, err := vaultPKCS11Token(b.cmd)
+	if err != nil {
+		return err
+	}
+	if token != nil {
+		configs[xkmssdk.BackendPKCS11] = token
+	}
+	xkmssdk.Reset()
+	if err := xkmssdk.AutoInitialize(&xkmssdk.AutoConfig{Datastore: datastore, DefaultBackend: "software", BackendConfigs: configs}); err != nil {
+		return &SentinelCauseError{Sentinel: ErrSSHKeyStoreOpenFailed, Cause: err}
+	}
+	if token != nil {
+		if err := loginPKCS11Backend(); err != nil {
+			xkmssdk.Reset()
+			return &SentinelCauseError{Sentinel: ErrSSHKeyStoreOpenFailed, Cause: err}
+		}
+	}
+	return nil
+}
+
+// Close stops the key backends if they were started.
+func (b *sshKeyBackends) Close() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.opened {
+		xkmssdk.Reset()
+		b.opened = false
+	}
+	return nil
 }
 
 // sshUseServer reports whether an SSH command acts on the server's SSH
@@ -462,33 +582,114 @@ func xkeySSHStorageEngineKind() xkmssdk.StorageEngineKind {
 // xkeySSHBackend resolves the shared SSH storage backend for the CLI (see
 // xkey/pkg/sshstore, the single construction point shared with the GUI).
 //
-// The CLI has no barrier-unlock flow of its own: when the barrier has been
-// initialized, this returns ErrSSHStoreBarrierEncrypted rather than guessing
-// at a passphrase prompt or duplicating the GUI's TPM/PCR-policy auto-unseal
-// machinery. When the barrier has never been initialized, this opens the
-// plain (unencrypted) engine store — the same behavior the CLI has always
-// had.
-func xkeySSHBackend() (xkmssdk.StorageBackend, error) {
+// When the barrier has been initialized the store is opened inside it with
+// the operator's barrier password (see sshBarrierPassword), so the CLI reads
+// the entries the xkey app wrote; a missing or wrong password is
+// ErrBarrierStoreOpenFailed, never a plain store. When the barrier has never
+// been initialized, this opens the plain (unencrypted) engine store and asks
+// for no password.
+func xkeySSHBackend(cmd *cobra.Command) (*sshBackend, error) {
 	dataDir, err := resolveXKeySSHDataDir()
 	if err != nil {
 		return nil, err
 	}
-	if barrierRootKeyExists(dataDir) {
-		return nil, ErrSSHStoreBarrierEncrypted
+	if !barrierRootKeyExists(dataDir) {
+		backend, err := sshstore.ResolveBackend(dataDir, xkeySSHStorageEngineKind(), nil)
+		if err != nil {
+			return nil, err
+		}
+		return &sshBackend{StorageBackend: backend}, nil
 	}
-	return sshstore.ResolveBackend(dataDir, xkeySSHStorageEngineKind(), nil)
+
+	password, err := sshBarrierPassword(cmd)
+	if err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrBarrierStoreOpenFailed, Cause: err}
+	}
+	barrier, err := openBarrierBackend(password, dataDir, "")
+	if err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrBarrierStoreOpenFailed, Cause: err}
+	}
+	backend, err := sshstore.ResolveBackend(dataDir, xkeySSHStorageEngineKind(), barrier)
+	if err != nil {
+		return nil, errors.Join(err, barrier.Close())
+	}
+	return &sshBackend{StorageBackend: backend, barrier: barrier}, nil
+}
+
+// sshBackend is the CLI's open SSH storage backend. barrier is the unsealed
+// barrier it is a view of, nil for a plain store.
+type sshBackend struct {
+	xkmssdk.StorageBackend
+	barrier xkmssdk.StorageBackend
+}
+
+// Close closes the backend and the barrier under it: closing the view alone
+// leaves the barrier open.
+func (b *sshBackend) Close() error {
+	err := b.StorageBackend.Close()
+	if b.barrier != nil {
+		err = errors.Join(err, b.barrier.Close())
+	}
+	return err
+}
+
+// sshBarrierPasswordKey is the context key of a command's barrier password.
+type sshBarrierPasswordKey struct{}
+
+// sshBarrierSecret holds the password as a struct, not a string, because a
+// context prints the string values it carries.
+type sshBarrierSecret struct {
+	password string
+}
+
+// sshBarrierPassword returns the barrier password of cmd from the sources
+// every barrier-backed command shares (resolveBarrierPassword). connect and
+// console open the store more than once, so the password is kept in the
+// command's context: it is read, or the operator is asked for it, once.
+func sshBarrierPassword(cmd *cobra.Command) (string, error) {
+	if cmd == nil {
+		return "", ErrServeBarrierPasswordRequired
+	}
+	ctx := commandContext(cmd)
+	if secret, ok := ctx.Value(sshBarrierPasswordKey{}).(*sshBarrierSecret); ok {
+		return secret.password, nil
+	}
+	password, err := resolveBarrierPassword(cmd)
+	if err != nil {
+		return "", err
+	}
+	cmd.SetContext(context.WithValue(ctx, sshBarrierPasswordKey{}, &sshBarrierSecret{password: password}))
+	return password, nil
+}
+
+// refuseSSHStdinConflict refuses --barrier-password-stdin in a command where
+// reader also takes standard input: the password would swallow its input.
+// Without a barrier no password is read, so there is nothing to refuse.
+func refuseSSHStdinConflict(cmd *cobra.Command, reader string) error {
+	fromStdin, err := commandFlagBool(cmd, barrierPasswordSource.stdinFlag)
+	if err != nil || !fromStdin {
+		return err
+	}
+	dataDir, err := resolveXKeySSHDataDir()
+	if err != nil {
+		return err
+	}
+	if !barrierRootKeyExists(dataDir) {
+		return nil
+	}
+	return &SSHStdinConflictError{Reader: reader}
 }
 
 // xkeySSHDAOs returns the DAO factory the CLI's SSH stores persist through,
 // together with the backend xkeySSHBackend resolves under it. Nothing built
 // on the factory owns the backend: the caller closes it once done, so that a
 // second command in the same process can open it again.
-func xkeySSHDAOs() (*qrdbsdk.DAOFactory, xkmssdk.StorageBackend, error) {
-	backend, err := xkeySSHBackend()
+func xkeySSHDAOs(cmd *cobra.Command) (*qrdbsdk.DAOFactory, *sshBackend, error) {
+	backend, err := xkeySSHBackend(cmd)
 	if err != nil {
 		return nil, nil, err
 	}
-	kv, err := xkmssdk.NewKVStoreAdapter(backend)
+	kv, err := xkmssdk.NewKVStoreAdapter(backend.StorageBackend)
 	if err != nil {
 		return nil, nil, errors.Join(err, backend.Close())
 	}
@@ -497,9 +698,9 @@ func xkeySSHDAOs() (*qrdbsdk.DAOFactory, xkmssdk.StorageBackend, error) {
 
 // openSSHStore builds one SSH store over the CLI's shared backend and returns
 // it with the closer that releases the backend.
-func openSSHStore[S any](build func(*qrdbsdk.DAOFactory) (S, error)) (S, func(), error) {
+func openSSHStore[S any](cmd *cobra.Command, build func(*qrdbsdk.DAOFactory) (S, error)) (S, func(), error) {
 	var none S
-	daos, backend, err := xkeySSHDAOs()
+	daos, backend, err := xkeySSHDAOs(cmd)
 	if err != nil {
 		return none, nil, err
 	}
@@ -602,6 +803,13 @@ func runSSHKeysImport(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return &SSHConfigError{Op: "read_pem", Err: err}
 	}
+	// Off a terminal the passphrase of an encrypted key is read from
+	// standard input. A server import opens no local store.
+	if sshKeyNeedsPassphrase(pemBytes) && !isStdinTTY() && !sshTargetsServer(cmd) {
+		if err := refuseSSHStdinConflict(cmd, "a key passphrase from standard input"); err != nil {
+			return err
+		}
+	}
 
 	client, closer, err := sshClient(cmd)
 	if err != nil {
@@ -623,6 +831,14 @@ func runSSHKeysImport(cmd *cobra.Command, args []string) error {
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Imported SSH key: %s/%s/%s\n", out.Scope, out.Owner, out.Name)
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Fingerprint: %s\n", out.Fingerprint)
 	return nil
+}
+
+// sshKeyNeedsPassphrase reports whether pemBytes is a passphrase-encrypted
+// private key.
+func sshKeyNeedsPassphrase(pemBytes []byte) bool {
+	_, err := gossh.ParseRawPrivateKey(pemBytes)
+	var missing *gossh.PassphraseMissingError
+	return errors.As(err, &missing)
 }
 
 func runSSHKeysList(cmd *cobra.Command, _ []string) error {
@@ -980,6 +1196,7 @@ func init() {
 	SSHCmd.PersistentFlags().String("server", "", "Remote xkmsd URL (e.g. grpcs://host:9443, quic://host:8444, unix:///path/xkms.sock)")
 	SSHCmd.PersistentFlags().String("tls-ca", "", "TLS CA certificate file used to verify the server")
 	SSHCmd.PersistentFlags().Bool("local", false, "use the local SSH store even when an xkmsd server is configured")
+	addBarrierPasswordPersistentFlags(SSHCmd)
 
 	SSHCmd.AddCommand(sshKeysCmd)
 	sshKeysCmd.AddCommand(sshKeysGenerateCmd)
@@ -1011,7 +1228,7 @@ func init() {
 	sshKeysGenerateCmd.Flags().String("type", "ed25519", "Key algorithm (ed25519, rsa, ecdsa-p256, ecdsa-p384, ecdsa-p521)")
 	sshKeysGenerateCmd.Flags().Int("bits", 0, "RSA key size (default 4096 for rsa)")
 	sshKeysGenerateCmd.Flags().String("comment", "", "Free-form key comment")
-	sshKeysGenerateCmd.Flags().String("backend", "", "Crypto backend to generate the key on (software, tpm2, pkcs11, cloud); empty uses the server/embedded default")
+	sshKeysGenerateCmd.Flags().String("backend", "", "Crypto backend to generate the key on (software, tpm2, pkcs11, cloud); empty uses the server/embedded default. Without a server it names a local xKey key backend, which needs an initialized barrier")
 
 	sshKeysImportCmd.Flags().String("name", "", "Key name (defaults to the imported file's basename)")
 	sshKeysImportCmd.Flags().String("comment", "", "Free-form key comment")
