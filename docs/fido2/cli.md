@@ -1,11 +1,19 @@
 # FIDO2 Daemon and GUI Device Host — CLI
 
-> **Status: NORMATIVE** · Feature: `fido2` · Module: `go-xkey` · Last verified: 2026-09-28
+> **Status: NORMATIVE** · Feature: `fido2` · Module: `go-xkey` · Last verified: 2026-12-23
 
 Binary: `xkey`. This page covers the verbs this folder owns: `xkey touch`,
 `xkey unlock`, `xkey fido2 status` and `xkey fido2 provision-attestation`.
 
-The full `xkey fido2` flag reference (`--storage`, `--backend`,
+`--socket` on every verb below is the root command's persistent flag
+(`socketFlagName`, `cmd/xkey/cmd/root.go`), also set by the config key
+`ipc.socket` or the environment variable `XKEY_IPC_SOCKET`. Left empty it is
+derived from `XKEY_HOME`, else `$XDG_RUNTIME_DIR/xkey/xkey.sock`, else a
+per-user fallback (`$TMPDIR` or `~/Library/Caches` on macOS, `~/.xkey/run`
+elsewhere); the directory must be mode 0700 and owned by you.
+
+The daemon itself (`xkey fido2`, or its explicit alias `xkey fido2 start`,
+which accepts the same flags), the full `xkey fido2` flag reference (`--storage`, `--backend`,
 `--require-touch`, `--pin`, `--notify`, `--cdp`, …), `xkey fido2 policy` /
 `profile` / `init-token` / `change-so-pin`, and `xkey uhid` are documented in
 [`virtual-authenticator/cli.md`](../virtual-authenticator/cli.md). `xkey auth
@@ -24,7 +32,8 @@ password via the virtual keyboard (`touch.go`).
 Behavior: with no pending WebAuthn request and no `--password`, it types the
 daemon's `--default-password` if one is configured, otherwise reports "No
 pending request". A daemon that is not running fails with
-`ErrTouchDaemonNotRunning` rather than a generic connection error.
+`ErrTouchDaemonNotRunning` rather than a generic connection error; any other
+IPC failure is `ErrTouchFailed`.
 
 ```bash
 xkey touch
@@ -41,7 +50,7 @@ ceremony is denied by a daemon that is otherwise running.
 
 The PIN is supplied the same two ways as every PIN-accepting command in
 xkey, resolved by `resolvePINInput`
-(`cmd/xkey/cmd/pin_input.go:159-161,181`), in precedence order — there
+(`cmd/xkey/cmd/pin_input.go`), in precedence order — there
 is no `--pin` value flag, because a value on the command line is visible to
 every other process on the host via `ps` (go-xkms#272):
 
@@ -64,6 +73,8 @@ On success the command names the subsystems it released — for example
 daemon's own status query rather than trusting the unlock response alone.
 It exits non-zero when:
 
+- no PIN was supplied (`ErrUnlockMissingPIN`);
+- no daemon is listening (`ErrUnlockDaemonNotRunning`);
 - the daemon rejects the PIN (`ErrUnlockFailed`);
 - the unlock opened some subsystems but left others locked
   (`ErrUnlockIncomplete`, naming both sets);
@@ -101,15 +112,17 @@ this report is running (`Store: unknown (daemon did not report it)`). Under
 `--storage barrier` the last line reads `At rest: encrypted by the barrier`;
 under `--storage memory` it reads `At rest: nothing stored — credentials are
 lost when the daemon exits`. Exits non-zero when no daemon is listening
-(`ErrFIDO2StatusDaemonNotRunning`).
+(`ErrFIDO2StatusDaemonNotRunning`) or the status query fails
+(`ErrFIDO2StatusFailed`).
 
 ## `xkey fido2 provision-attestation`
 
 Provisions the device's attestation identity so registrations stop reporting
 `fmt: none` and start carrying a WebAuthn Level 2 packed statement with an
 x5c chain. This is a Security Officer operation: the SO PIN gates
-provisioning the identity, not using it, and the command prompts for it
-interactively.
+provisioning the identity, not using it, and the command prompts for it on
+the terminal (`Enter SO PIN: `). It has no `--so-pin-stdin` flag and does not
+read `XKEY_SO_PIN`.
 
 | Flag | Default | Notes |
 |---|---|---|
@@ -129,7 +142,8 @@ The device generates its attestation key and a PKCS#10 request on-device;
 only the request is sent to the xkms enterprise CA, and the issued chain is
 installed back onto the device — the private key never leaves it. The
 daemon owns the device state while it runs, so `provision-attestation`
-refuses while `xkey fido2 status` reports one listening, and refuses on
+refuses while `xkey fido2 status` reports one listening
+(`ErrFIDO2DaemonRunning`), and refuses on
 `--storage memory` (`ErrAttestProvisionVolatileStorage`), where a
 provisioned identity cannot survive the process exiting. Set
 `fido2.attestation` to `packed` so the running daemon actually presents the
@@ -139,6 +153,16 @@ would leave it unused.
 An unreachable CA (`ErrAttestProvisionCAUnreachable`) or a refused request
 (`ErrAttestProvisionCARefused`) leaves the device exactly as it was: nothing
 is provisioned before the chain is verified and installed.
+
+The other failures it names: an identity already present without `--rotate`
+(`ErrAttestProvisionAlreadyProvisioned`), a device with no SO PIN
+(`ErrAttestProvisionSOPINNotSet`), a wrong SO PIN
+(`ErrAttestProvisionSOAuthFailed`), device state that cannot be opened or
+read (`ErrAttestProvisionDeviceOpenFailed`,
+`ErrAttestProvisionStateReadFailed`), and failures of the on-device steps
+(`ErrAttestProvisionKeyFailed`, `ErrAttestProvisionCSRMissing`,
+`ErrAttestProvisionInstallFailed`, `ErrAttestProvisionVerifyFailed`,
+`ErrAttestProvisionResponseInvalid`).
 
 ## Exit codes
 
