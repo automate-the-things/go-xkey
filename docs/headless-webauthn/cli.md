@@ -6,6 +6,21 @@
 Binary: `xkey`, group `auth` (`cmd/xkey/cmd/auth.go`). Needs a running
 `xkey fido2` daemon to hold the credential — see
 [`../virtual-authenticator/cli.md`](../virtual-authenticator/cli.md).
+Server entries and tokens are stored under `auth/` in the xKey data directory,
+encrypted at rest when a barrier is active (`cmd/xkey/cmd/auth.go:324`).
+
+| Verb | Does |
+|---|---|
+| `register` | register with a new xkms server |
+| `login` | authenticate to a registered server |
+| `logout` | revoke and remove a stored session |
+| `refresh` | rotate a PIV session's token pair |
+| `status` | show the authentication status of every server |
+| `token` | print the current token for a server |
+
+`register` and `login` run the WebAuthn ceremony against a local CTAP2
+authenticator, a real security key or `xkey fido2`. With none to open they
+fail; no credential is ever made up locally.
 
 ## `xkey auth register`
 
@@ -37,6 +52,14 @@ xkey auth register \
 | the CA is in a PEM file | `--tls-ca ca-chain.crt` | the chain, against that file plus the trust store and system roots |
 | you have no CA, only a pin | `--spki-pin <hex>` | the server's public key, which is the trust anchor |
 | you have both a CA file and a pin | `--tls-ca` and `--spki-pin` | the chain **and** the pin, on top of each other |
+
+The trust store anchors only the certificates whose purpose is `user-ca`,
+`bootstrap-ca` or `general` (`cmd/xkey/cmd/trust.go:939`). The attestation
+purposes (`tpm-manufacturer`, `android-hardware`, `idevid-issuer`) anchor
+device attestation chains, not a session to a server, and `synced`
+certificates, received from a paired device, anchor nothing. Each CA source
+adds to verification; none bypasses it. The pin is recorded on the server
+entry, so it is passed once: later `register` and `login` runs reuse it.
 
 The trust store is read on every `auth` connection, so a CA added with
 `xkey trust add ca-chain.crt --purpose user-ca` is enough on its own — pinning
@@ -110,7 +133,7 @@ zero is locked out.
 | Flag | Type | Default | Purpose |
 |---|---|---|---|
 | `--server` | string | — | **required** |
-| `--email` | string | — | **required**, the canonical login key |
+| `--email` | string | — | **required** for WebAuthn, the canonical login key; not used with `--piv` |
 | `--piv` | bool | `false` | authenticate with a PIV slot certificate over mTLS instead of WebAuthn |
 | `--tls-ca` | string | `""` | extra PEM CA bundle, on top of the xKey trust store |
 | `--slot` | string | `9a` | PIV slot, with `--piv` |
@@ -136,7 +159,8 @@ pin is verified against the trust store rather than the system store alone.
 
 `--piv` is a different route, not a fallback: mTLS with a slot certificate
 rather than a WebAuthn assertion. Useful where the relying party already trusts
-a certificate.
+a certificate. A PIV login stores a refresh token with the access token; a
+WebAuthn login does not.
 
 ## Session management
 
@@ -154,7 +178,33 @@ xkmsctl --server https://kms.example.com:8443 --token "$TOKEN" key list
 ```
 
 `auth token` is the bridge to everything else: it prints a session token that
-`xkmsctl` and any SDK consumer can use.
+`xkmsctl` and any SDK consumer can use, or that xKey itself reads as
+`XKMSD_TOKEN`. It exits non-zero when there is no token or it has expired.
+
+`auth logout` on a PIV session revokes the refresh token on the server first
+and deletes the local entry only once that succeeds; a WebAuthn session has
+nothing to revoke, so only its local entry goes. `auth refresh` on a WebAuthn
+session fails with `ErrAuthRefreshTokenMissing`. The server detects reuse of a
+rotated refresh token and revokes the whole token family; log in again after
+that.
+
+`auth status` prints one block per server:
+
+```
+Registered Servers (2):
+
+  Server:         https://kms.example.com:8443
+  Protocol:       rest
+  Registered:     2025-06-15T10:30:00Z
+  Last Connected: 2025-06-15T14:22:00Z
+  Token:          valid (webauthn, expires in 23h45m)
+
+  Server:         grpc://kms-dev.example.com:9090
+  Protocol:       grpc
+  Registered:     2025-06-10T08:00:00Z
+  Last Connected: never
+  Token:          none
+```
 
 ## A CI enrolment, end to end
 
