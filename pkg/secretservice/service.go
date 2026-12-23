@@ -852,7 +852,7 @@ func (d *Daemon) serveAlias(name, folder string) error {
 
 // serveAliasLocked is serveAlias for callers that hold aliasMu.
 func (d *Daemon) serveAliasLocked(name, folder string) error {
-	if path, ok := d.mapper.AliasPath(name); ok {
+	if path, ok := d.mapper.aliasPath(name); ok {
 		if err := d.exportCollectionAt(folder, path); err != nil {
 			return err
 		}
@@ -876,7 +876,7 @@ func (d *Daemon) exportDefaultAlias() error {
 // caller holds aliasMu.
 func (d *Daemon) withdrawAliasLocked(name string) {
 	delete(d.aliases, name)
-	if path, ok := d.mapper.AliasPath(name); ok {
+	if path, ok := d.mapper.aliasPath(name); ok {
 		d.unexportCollection(path, nil)
 	}
 }

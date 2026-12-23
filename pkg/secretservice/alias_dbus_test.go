@@ -107,12 +107,18 @@ type busClient struct {
 // objects Start exports.
 func newBusClient(t *testing.T, store xkms.StaticPasswordStore) *busClient {
 	t.Helper()
-	d, err := NewDaemon(store, newTestBarrier(t), DefaultConfig(), slog.New(slog.DiscardHandler))
+	return newBusClientWithConfig(t, store, DefaultConfig())
+}
+
+// newBusClientWithConfig is newBusClient for a configuration of its own.
+func newBusClientWithConfig(t *testing.T, store xkms.StaticPasswordStore, config *ServiceConfig) *busClient {
+	t.Helper()
+	d, err := NewDaemon(store, newTestBarrier(t), config, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
 	server, client := newPeerBus(t)
 	d.conn = server
 	require.NoError(t, d.exportObjects())
-	_, err = d.exportCollection("")
+	_, err = d.exportCollection(config.DefaultCollectionFolder)
 	require.NoError(t, err)
 	require.NoError(t, d.exportExistingCollections())
 	return &busClient{Daemon: d, client: client}
@@ -321,6 +327,28 @@ func TestAliasObject_RestoredAfterRestart(t *testing.T) {
 
 // TestExportExistingCollections_SkipsWhatFails lets the export of one folder
 // and of one item fail, and finds the items of the other folders on the bus.
+// TestCollectionPaths_AnswerForTheirOwnFolder serves folders whose names look
+// like the encoded or the configured name of another folder: each path, and
+// each item below it, answers for its own folder.
+func TestCollectionPaths_AnswerForTheirOwnFolder(t *testing.T) {
+	config := DefaultConfig()
+	config.CollectionFolderMap["_2d"] = "Work"
+	store := newAliasStore(t)
+	folders := []string{"-", "_2d", "Work", "A B", "A_20B", "_", "login"}
+	for _, folder := range folders {
+		require.NoError(t, store.Add(&xkms.StaticPassword{Name: "Token", FolderPath: folder, Password: "secret of " + folder}))
+	}
+
+	c := newBusClientWithConfig(t, store, config)
+	for _, folder := range folders {
+		collection := c.mapper.CollectionPathFromFolder(folder)
+		assert.Equal(t, folder, c.label(t, collection))
+		items := c.search(t, collection, nil)
+		require.Len(t, items, 1, folder)
+		assert.Equal(t, "secret of "+folder, c.secret(t, items[0]))
+	}
+}
+
 func TestExportExistingCollections_SkipsWhatFails(t *testing.T) {
 	origCollection, origItem := exportStoredCollection, exportStoredItem
 	t.Cleanup(func() { exportStoredCollection, exportStoredItem = origCollection, origItem })
