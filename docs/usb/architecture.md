@@ -213,8 +213,10 @@ script written onto the FAT32 partition that detects host architecture
 
 ## Rejected/out-of-scope for this folder
 
-- Neither sub-feature has a network (xkmsd) or GUI (Wails) surface — see
-  `api.md`.
+- Neither sub-feature has a network (xkmsd) or GUI (Wails) surface: no
+  `pkg/gui/services` file imports `pkg/usb`, `pkg/ccid` or `pkg/gadget`, so
+  this folder has no `api.md`. What a running virtual CCID device presents
+  to other software is the standard PC/SC and ISO 7816 surface.
 - The physical/ConfigFS gadget path additionally needs `go-xkms/pkg/fido2/uhid`
   (`uhid_linux.go` / `uhid_stub.go`, split on the `linux` build constraint,
   not a custom tag) only for the UHID transport; the ConfigFS/FunctionFS

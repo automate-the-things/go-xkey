@@ -130,7 +130,7 @@ IPC channel between them) — it only prints the same instructions below.
 Stop the running `xkey usb device start` directly:
 
 ```bash
-kill -TERM $(pgrep -f "xkey usb device start")
+sudo kill -TERM $(pgrep -f "xkey usb device start")
 ```
 
 ## Troubleshooting
