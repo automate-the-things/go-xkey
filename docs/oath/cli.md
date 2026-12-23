@@ -1,6 +1,7 @@
 # OATH TOTP/HOTP — CLI
 
 > **Status: NORMATIVE** · Feature: `oath` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 Every flag below is read from `cmd/xkey/cmd/oath.go`'s `init()` and matches
 `xkey oath <verb> --help` built from this checkout.
@@ -17,7 +18,7 @@ Every flag below is read from `cmd/xkey/cmd/oath.go`'s `init()` and matches
 | `--algorithm` | `SHA1` | `SHA1`, `SHA256`, `SHA512` |
 | `--digits` | `6` | `6`, `7`, or `8` |
 | `--period` | `30` | TOTP time step, seconds |
-| `--store` | `~/.xkey/data/oath.json` (resolved via `resolveDataDir`, go-xkms#929) | Store path. An explicit value always selects a plain file, bypassing the barrier — see [architecture.md](architecture.md) |
+| `--store` | `~/.xkey/data/oath.json` (resolved via `resolveDataDir`) | Store path. An explicit value always selects a plain file, bypassing the barrier — see [architecture.md](architecture.md) |
 | `--backend` | `backends.defaults.oath`, else `software` | Backend to store the credential in; any OATH-capable backend in the unified config (`software`, or a `backends.local` entry of category `software` or `pkcs11`). An unknown name is refused with an error naming it |
 | `--barrier-password-stdin` | `false` | Read the barrier password from standard input, when the default store resolves to the barrier |
 | `--barrier-password-file` | | Read the barrier password from a file (first line) |

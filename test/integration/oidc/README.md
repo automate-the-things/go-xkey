@@ -4,15 +4,15 @@ This directory contains integration tests for the Xkey OIDC functionality using 
 
 ## Overview
 
-The OIDC integration tests validate the full OIDC functionality of the `pkg/oidc` package against a real OpenID Connect provider (ORY Hydra). These tests ensure compatibility with the OIDC specification and proper integration with real-world OIDC providers.
+The OIDC integration tests drive the `xkey oidc` command against a real OpenID Connect provider (ORY Hydra). These tests ensure compatibility with the OIDC specification and proper integration with real-world OIDC providers.
 
 ## Architecture
 
 ```
 Docker Compose
 ├── hydra (ORY Hydra v2.2.0)
-│   ├── Public API: port 4444
-│   └── Admin API: port 4445
+│   ├── Public API: port 4444 (in the container; random port on the host)
+│   └── Admin API: port 4445 (in the container; random port on the host)
 └── test-runner
     ├── setup-hydra.sh (creates OAuth2 clients)
     └── go test (runs integration tests)
@@ -20,44 +20,14 @@ Docker Compose
 
 ## Test Coverage
 
-### TestOIDC_ProviderDiscovery
-- OIDC discovery endpoint (/.well-known/openid-configuration)
-- Provider initialization
-- Authorization/token endpoint discovery
-- JWKS URI discovery
-- Scope support detection
-- PKCE support detection
-
-### TestOIDC_ClientAuthCodeURL
-- Authorization URL generation
-- PKCE parameter inclusion
-- Nonce parameter for ID tokens
-- State parameter for CSRF protection
-
-### TestOIDC_PKCEGeneration
-- Code verifier generation (RFC 7636)
-- Code challenge generation (S256)
-- State generation
-- Nonce generation
-- Parameter uniqueness
-
-### TestOIDC_TokenStore
-- Memory token store operations
-- File token store with encryption
-- Token persistence across restarts
-- CRUD operations (Save, Load, Delete, List)
-
-### TestOIDC_TokenResponse
-- Token validity checks
-- Token expiration handling
-
-### TestOIDC_ProviderConfig
-- Configuration validation
-- Scope handling
-- Effective scopes (always includes openid)
-
-### TestOIDC_LogoutURL
-- End session URL generation
+The tests run the `xkey oidc` command: `TestOIDC_HelpOutput`,
+`TestOIDC_ProvidersHelp`, `TestOIDC_ProvidersAdd` (and its variants),
+`TestOIDC_ProvidersList`, `TestOIDC_ProvidersListEmpty`,
+`TestOIDC_ProvidersRemove`, `TestOIDC_ProvidersRemove_NotFound`,
+`TestOIDC_InvalidArgs`, `TestOIDC_Status_NoTokens`, `TestOIDC_Login_NoBrowser`,
+`TestOIDC_Token_NoTokens`, `TestOIDC_Refresh_NoTokens`,
+`TestOIDC_Logout_NoTokens`, `TestOIDC_Logout_All`, `TestOIDC_MultipleProviders`
+and `TestOIDC_FullWorkflow`.
 
 ## Running Tests
 
@@ -76,7 +46,7 @@ This runs `docker compose -f test/integration/oidc/docker-compose.yml up --build
 
 The containers are not removed; run `docker compose -f test/integration/oidc/docker-compose.yml down` afterwards.
 
-The test-runner build context is the directory above the checkout, and the Dockerfile path is `xkey/test/integration/oidc/Dockerfile`, so the checkout must be in a directory named `xkey`.
+The test-runner build context is the directory above the checkout, and the Dockerfile path is `xkey/test/integration/oidc/Dockerfile`, so the checkout must be in a directory named `xkey`. The build also needs go-qrdb, go-quicraft, go-truststrap, go-codec, go-frost and go-objstore in the directory two levels above the checkout.
 
 ### Manually with Docker Compose
 
@@ -88,7 +58,8 @@ docker compose up --build --abort-on-container-exit --exit-code-from test-runner
 ### Running Specific Tests
 
 ```bash
-# Inside the test container or with Hydra running.
+# Inside the test container, or on the host with XKEY_TEST_HYDRA_PUBLIC_URL set to
+# http:// plus the output of `docker compose port hydra 4444`.
 # XKEY_BINARY names a pre-built xkey binary; without it the tests build one.
 go test -v -tags integration ./test/integration/oidc/... -run TestOIDC_FullWorkflow
 ```
@@ -108,7 +79,6 @@ The `setup-hydra.sh` script creates three OAuth2 clients:
 | Variable | Default | Description |
 |----------|---------|-------------|
 | XKEY_TEST_HYDRA_PUBLIC_URL | http://127.0.0.1:4444 | Hydra public API URL |
-| XKEY_TEST_HYDRA_ADMIN_URL | http://127.0.0.1:4445 | Hydra admin API URL |
 | XKEY_TEST_OIDC_CLIENT_ID | (from setup) | OIDC test client ID |
 | XKEY_TEST_OIDC_CLIENT_SECRET | xkey-test-oidc-secret | OIDC test client secret |
 
@@ -121,7 +91,7 @@ The `setup-hydra.sh` script creates three OAuth2 clients:
 ## Troubleshooting
 
 ### Hydra Fails to Start
-- Check if ports 4444/4445 are available
+- Find the host ports with `docker compose port hydra 4444` and `docker compose port hydra 4445`
 - Verify Docker is running
 - Check `docker compose logs hydra`
 
