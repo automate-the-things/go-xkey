@@ -1,33 +1,32 @@
 # xKey Desktop GUI — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `gui` · Module: `go-xkey` · Last verified: 2026-10-10
+> **Status: NORMATIVE** · Feature: `gui` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## Exported surface — `*App` itself
 
-`App` is bound alongside its services (`pkg/gui/app.go:2579`), so these
+`App` is the first entry of `Run()`'s `bindings` slice (`pkg/gui/app.go`), so these
 top-level methods are also frontend-callable:
 
 | Method | Purpose |
 |---|---|
-| `InitializeDataDir() error` | `app.go:1607` |
-| `PostUnlockInitialize() error` | Runs after the app-lock / barrier unlocks (`app.go:1620`) |
-| `PostBarrierUnseal() error` | `app.go:1636` |
-| `ToggleFIDO2Authenticator(enabled bool) error` | `app.go:3133` |
-| `EmitEvent(event events.Event)` | `app.go:3498` |
-| `GetStatus() *services.AppStatus` | `app.go:3507` |
-| `GetConfig() *services.GUIConfigData` / `UpdateConfig(cfg) error` | `app.go:3512-3521` |
-| `GetTheme() string` / `SetTheme(theme string) error` | `app.go:3522-3541` |
-| `Quit()` / `ShowWindow()` / `HideWindow()` | `app.go:3542, 3588, 3607` |
-| `BackendRegistry() backendregistry.Registry` | `app.go:339` |
+| `InitializeDataDir() error` | Initializes the data directory |
+| `PostUnlockInitialize() error` | Runs after the app-lock / barrier unlocks |
+| `PostBarrierUnseal() error` | Runs after the barrier unseals |
+| `ToggleFIDO2Authenticator(enabled bool) error` | Starts or stops the FIDO2 authenticator |
+| `EmitEvent(event events.Event)` | Pushes an event to the frontend |
+| `GetStatus() *services.AppStatus` | Application status |
+| `GetConfig() *services.GUIConfigData` / `UpdateConfig(cfg) error` | GUI settings |
+| `GetTheme() string` / `SetTheme(theme string) error` | Theme |
+| `Quit()` / `ShowWindow()` / `HideWindow()` | Window and process control |
+| `BackendRegistry() backendregistry.Registry` | The backend registry |
 
-`Run() error` (`app.go:2573`) is the process entry point, not a frontend
+All are in `app.go`. `Run() error` is the process entry point, not a frontend
 call — it blocks until the application exits.
 
 ## Exported surface — backend services
 
-~44 `*services.XxxService` types, each a struct field on `App`
-(`app.go:100-146`) and bound in `Run()`'s `bindings` slice
-(`app.go:2578-2660`). The service inventory with one-line descriptions:
+46 `*services.XxxService` types, each a struct field on `App` and bound in
+`Run()`'s `bindings` slice (`app.go`). The service inventory with one-line descriptions:
 
 | Service | Struct field | Description (from its doc comment) |
 |---|---|---|
@@ -39,6 +38,7 @@ call — it blocks until the application exits.
 | `StaticPasswordService` | `staticPWService` | Static password store, access modes, locking |
 | `PIVService` | `pivService` | PIV certificate/key operations; delegates to a remote transport client when one is set, else a local file-backed manager |
 | `TPMService` | `tpmService` | TPM2 device operations |
+| `ACMEService` | `acmeService` | Wails-bound ACME client: a thin caller of the sdk/go ACME client, sharing `NewACMEClient` with the `xkey acme` CLI |
 | `TPMPolicyService` | `tpmPolicyService` | Named TPM policies: the connected server's, else in-process over xKey's own TPM (`LocalTPMPolicies`, opened by `ensureLocalTPMPolicies`); follows the server connection through `applyConnectionEvent` |
 | `AuditService` | `auditService` | Audit log operations |
 | `AdminService` | `adminService` | Server administration; hidden by default, privilege-gated |
@@ -66,8 +66,6 @@ call — it blocks until the application exits.
 | `BrowserService` | `browserService` | Optional; appended only if non-nil |
 | `SecureBrowserService` | `secureBrowserService` | Optional; browser profile configuration |
 | `APIExplorerService` | `apiExplorerService` | Optional; authenticated HTTP client via ServerRegistry/TrustStore |
-| `ShareService` | `shareService` | Shamir share import/export/submission |
-| `CustodianService` | `custodianService` | Frontend-safe custodian types + events |
 | `TenantService` | `tenantService` | Tenant operations + events |
 | `AgentService` | `agentService` | Concurrent-safe agent operations |
 | `AutoFillService` | `autofillService` | AutoFill extension policy |
@@ -88,7 +86,7 @@ beyond the type name.)
 - **Every service in the `Bind` slice must be non-nil**, or Wails panics at
   startup — which is why `browserService`, `secureBrowserService`, and
   `apiExplorerService` are only appended when non-nil rather than always
-  included (`app.go:2650-2660`): those three can fail to initialize on some
+  included (`Run()` in `app.go`): those three can fail to initialize on some
   platforms.
 - **Local and server OIDC never mix.** `OIDCService` keeps xKey's local
   providers exactly as without a server; `OIDCServerService` reaches only the
@@ -109,17 +107,17 @@ beyond the type name.)
   (`ipc_state.go`) are deliberately read-only and return no secret material,
   because that socket's only access control is filesystem permission (see
   [architecture.md](architecture.md)).
-- **The IPC socket exists only while `ipcServerWanted` holds** (`app.go:3461`):
+- **The IPC socket exists only while `ipcServerWanted` holds** (`app.go`):
   local app access in effect, data directory open, app unlocked, barrier
   unsealed. "In effect" is `AutoFillService.IsEnabled`, the one source of
   truth: the setting as `SetEnabled` accepted it, and off whenever the
   verified enterprise policy disables the extension. Every input change,
   including `applyVerifiedEnterprisePolicy`, calls `syncIPCServer`
-  (`app.go:3479`), which is idempotent and serialized by `ipcMu`. Lock, seal
-  and disable use `stopIPCServer` (`app.go:3495`), which removes the socket at
+  (`app.go`), which is idempotent and serialized by `ipcMu`. Lock, seal
+  and disable use `stopIPCServer` (`app.go`), which removes the socket at
   once and drains the stopped server on a goroutine counted by `ipcDrains`,
   because a lock transition can run underneath an in-flight handler. Only
-  shutdown uses `closeIPCServer` (`app.go:3524`), before the barrier seals: it
+  shutdown uses `closeIPCServer` (`app.go`), before the barrier seals: it
   sets `ipcShutdown` so no later event restarts the server, cancels the
   handlers' context, then waits on `ipcDrains` for every stopped server's
   handlers. Shutdown runs it outside the per-step timeouts: a handler that
@@ -131,12 +129,12 @@ beyond the type name.)
   `TestCloseIPCServer_WaitsForHandlerOfStoppedServer`,
   `TestShutdown_WaitsForSlowHandlerBeforeSealing` (`ipc_server_test.go`).
 - **A GUI settings save can never silently wipe a `GUIConfig` field the
-  frontend does not edit.** `services.GUIConfigData` (`services/app_service.go:81`)
+  frontend does not edit.** `services.GUIConfigData` (`services/app_service.go`)
   is a DTO carrying only the GUI-editable subset of `GUIConfig`
-  (`config.go:52`); `configToData` (`app.go:235`) builds it from the loaded
+  (`config.go`); `configToData` (`app.go`) builds it from the loaded
   config at startup, and the `AppService.ConfigUpdater` callback wired in
-  `NewApp` (`app.go:2401`) persists edits by calling `applyDataToConfig`
-  (`app.go:281`), which merges the DTO onto a **copy of the existing**
+  `NewApp` (`appSvc.SetConfigUpdater` in `app.go`) persists edits by calling
+  `applyDataToConfig` (`app.go`), which merges the DTO onto a **copy of the existing**
   `GUIConfig` rather than rebuilding one from scratch. Any `GUIConfig` field
   the DTO does not carry — currently `ServerSPKIPin` and
   `FIDO2FirmwareVersion`, neither of which has a Settings UI control — is
@@ -153,7 +151,9 @@ beyond the type name.)
 GUI-lifecycle sentinels: `ErrWindowCreate`, `ErrWindowShow`, `ErrWindowHide`,
 `ErrConfigLoad`, `ErrConfigSave`, `ErrServiceStart`, `ErrServiceStop`,
 `ErrTraySetup`, `ErrTrayIconLoad`, `ErrEventEmit`, `ErrNotInitialized`,
-`ErrInvalidTheme`, `ErrAlreadyRunning` (`errors.go`). Each backend service
+`ErrInvalidTheme`, `ErrAlreadyRunning`, `ErrShutdown`, `ErrInvalidProtocol`,
+`ErrFIDO2StorageUnavailable`, `ErrDataDirInit`, `ErrDataDirAlreadyInit`,
+`ErrAuditSinkUnavailable`, `ErrBarrierStillSealed` (`errors.go`). Each backend service
 additionally defines its own error sentinels in its own file (for example
 `PhoneService`'s, documented in [../phone/engineering.md](../phone/engineering.md));
 there is no shared error type across services beyond Go's `error` interface.
@@ -161,15 +161,19 @@ there is no shared error type across services beyond Go's `error` interface.
 ## Configuration
 
 `pkg/gui/config.go` — theme (`ThemeLight`/`ThemeDark`/`ThemeSystem`),
-window geometry, start-minimized, and other GUI-local settings, loaded
-through the same config precedence the CLI uses (flags > env > config file).
+window geometry, start-minimized, and other GUI-local settings.
+`LoadGUIConfig` starts from `DefaultGUIConfig`, reads the settings file, then
+overlays each `gui.*` viper key that is set (flags and environment override
+the file).
 `pkg/gui/enterprise_policy.go`'s `startupEnterprisePolicy` resolves an
 enterprise policy that can apply before the Security Officer has logged in —
 see [../setup-wizard/](../setup-wizard/engineering.md).
 
-The settings file is `$XDG_CONFIG_HOME/xkey/gui.json` (`os.UserConfigDir()`).
+The settings file is `gui.json` in `os.UserConfigDir()`'s `xkey` directory
+(`$XDG_CONFIG_HOME/xkey/gui.json` on Linux; `~/.config/xkey` if
+`os.UserConfigDir()` fails).
 Its `local_app_access_enabled` key (`GUIConfig.LocalAppAccessEnabled`,
-`config.go:166`, default `false`; an enterprise policy with
+`config.go`, default `false`; an enterprise policy with
 `extension_enabled` false overrides it) gates the IPC socket, `xkey extension
 serve`, and the PKCS#11 transport `xkey usb device start` picks. The GUI
 writes it from Settings → Browser and the CLI from `xkey app-access`, both
@@ -191,7 +195,7 @@ factory reset, PKCS#11 slot registries, and more). Run a single package's
 tests rather than the whole module during development:
 
 ```
-cd xkey && GOWORK=off go test -tags 'ble codec_json' ./pkg/gui/services/... -run TestPhoneService
+make test-gui TEST_FLAGS="-race -run TestPhoneService"
 ```
 
 The socket lifecycle is covered by `ipc_server_test.go`
@@ -202,5 +206,5 @@ directory through `XKEY_IPC_SOCKET`, and isolate the settings file with
 `XDG_CONFIG_HOME`:
 
 ```
-make -C xkey test-gui TEST_FLAGS="-race -run 'TestLocalAppAccess'"
+make test-gui TEST_FLAGS="-race -run 'TestLocalAppAccess'"
 ```
