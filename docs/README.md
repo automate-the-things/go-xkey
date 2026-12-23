@@ -104,7 +104,7 @@ tag; without it they are stubs that report the feature unavailable.
 |---|---|---|
 | `xkey auth` | `register`, `login`, `logout`, `refresh`, `status`, `token` | [headless-webauthn/cli.md](headless-webauthn/cli.md) |
 | `xkey oidc` | `login`, `token`, `refresh`, `logout`, `status`, `stop`, `providers` (`list`, `add`, `remove`), `import`, `aws` | [oidc/cli.md](oidc/cli.md) |
-| `xkey pin` | `set-so`, `set-user`, `change-so`, `change-user`, `verify`, `status`, `reset-lockout` | [setup-wizard/cli.md](setup-wizard/cli.md) |
+| `xkey pin` | `set-so`, `set-user`, `change-so`, `change-user`, `verify`, `status`, `reset-lockout` | [setup-wizard/user.md](setup-wizard/user.md) |
 | `xkey unlock`, `xkey touch` | unlock a running instance; approve a presence request or type a password | [agent-automation/cli.md](agent-automation/cli.md) |
 | `xkey fido2` | the daemon itself; `start` (an alias with the same flags), `status`, `init-token`, `change-so-pin`, `provision-attestation`, `policy`, `profile` | [virtual-authenticator/cli.md](virtual-authenticator/cli.md), [fido2/cli.md](fido2/cli.md) |
 | `xkey uhid` | `setup` (Linux, root, hidden from `--help`; see [Quick start](#quick-start)) | [fido2/cli.md](fido2/cli.md) |
@@ -171,7 +171,7 @@ beside the bare `csr`, which emits TCG-CSR-IDEVID; `lak` takes `show`,
 | oath | [oath/](oath/) | TOTP and HOTP credentials, QR scanning, storage under the barrier |
 | oidc | [oidc/](oidc/) | OIDC login and the CLI's session token store |
 | password | [password/](password/) | Static passwords, folders, autofill data, session access modes |
-| phone | [phone/](phone/) | The phone FIDO2 key backend and its BLE, USB and TCP transports |
+| phone | [phone/](phone/) | The phone FIDO2 key backend and its BLE and TCP transports |
 | phone-hsm | [phone-hsm/](phone-hsm/) | The phone as an HSM and its pairing protocol |
 | phone-verify-user | [phone-hsm/engineering.md](phone-hsm/engineering.md) | On-demand user verification on the phone |
 | piv | [piv/](piv/) | `xkey piv` in the CLI and the GUI |
@@ -194,8 +194,9 @@ beside the bare `csr`, which emits TCG-CSR-IDEVID; `lak` takes `show`,
 | piv-i | [roadmap/piv.md](roadmap/piv.md) | Future: PIV-I profiles |
 | browser-mode | [roadmap/web.md](roadmap/web.md) | Future: the GUI as a browser web app |
 
-`ca`, `xkey-sdk-only`, `xkey-ci-coverage` and `authz-xkey-uid0` have no
-folder yet; their SPEC rows hold their detail. `docs-match-main` is this
+`ca`, `xkey-sdk-only` and `authz-xkey-uid0` have no folder yet; their SPEC
+rows hold their detail. `xkey-ci-coverage` has its detail in
+[testing/coverage.md](testing/coverage.md). `docs-match-main` is this
 index's own row: the documentation describes what `main` does today.
 
 ## Cross-cutting
@@ -203,8 +204,8 @@ index's own row: the documentation describes what `main` does today.
 | Folder | What it covers |
 |---|---|
 | [architecture/](architecture/) | How the app is put together: backend selection, stores, setup and unlock |
-| [configuration/](configuration/) | The CLI's and the desktop app's config files, enterprise mode and enterprise setup, the xkmsd connection, backup and restore |
-| [testing/](testing/) | Test suites that need a phone or a live xkmsd |
+| [configuration/](configuration/) | The CLI's and the desktop app's config files, enterprise mode and enterprise setup, the xkmsd connection, [backup and restore](configuration/backup.md) |
+| [testing/](testing/) | The coverage gate ([coverage.md](testing/coverage.md)) and the suites that need a phone ([phone-e2e.md](testing/phone-e2e.md)) or a live xkmsd ([xkmsd-suites.md](testing/xkmsd-suites.md)) |
 | [roadmap/](roadmap/) | Designs for the future SPEC features |
 | [reference/](reference/) | The standards the code implements |
 | [release.md](release.md) | The `-alpha` release on every green push to `main`, the release App, the binaries |
