@@ -794,6 +794,33 @@ integration-test-xkmsd-logins:
 integration-test-xkmsd-oidc-credentials:
 	@$(GO) test -v -count=1 -tags='integration codec_cbor codec_json codec_msgpack' -timeout=20m ./test/xkmsd/oidccredentials/...
 
+.PHONY: integration-test-xkmsd-live-pairing
+## integration-test-xkmsd-live-pairing: Pair xkey with the software phone, sign in to an xkmsd the suite starts, restart the desktop, the phone and xkmsd, and sign in again (test/xkmsd/livepairing; needs XKMS_SRC, softhsm2-util and uhid, runs under sudo)
+# The suite builds xkmsd and xkmsctl from XKMS_SRC and xkey from this
+# module (a pkcs11 build for the PIV login, a softphone build for the
+# phone), and restarts xkmsd itself. The phone flow offers the phone as a
+# security key over uhid, so the suite runs under sudo as
+# integration-test-xkmsd-logins does; without uhid it fails with the reason.
+# It never skips. Its pass is a software-phone pass only: the last line says
+# the real phone was not run.
+integration-test-xkmsd-live-pairing:
+	@sudo=; if [ "$$(id -u)" != 0 ] && sudo -n true 2>/dev/null; then sudo='sudo -E'; fi; \
+	rc=0; $$sudo $$(command -v $(GO)) test -v -count=1 -tags='integration' -timeout=30m ./test/xkmsd/livepairing/... || rc=$$?; \
+	echo "real phone: NOT RUN"; exit $$rc
+
+.PHONY: integration-test-xkmsd-live-pairing-real
+## integration-test-xkmsd-live-pairing-real: The live-pairing flow with the xkey app on a handset over adb and the release xkey (needs XKMS_SRC, uhid, adb and the XKEY_REAL_PHONE_* inputs)
+# Inputs, each required: XKEY_REAL_PHONE_SERIAL (adb serial),
+# XKEY_REAL_PHONE_NAME (the name the app advertises),
+# XKEY_REAL_PHONE_PACKAGE, XKEY_REAL_PHONE_APK and
+# XKEY_REAL_PHONE_SIGNING_DIGEST (the app and the hex SHA-256 of its signing
+# certificate), XKEY_REAL_PHONE_OTHER_SIGNER_APK (the app signed with another
+# certificate), XKEY_REAL_PHONE_ATTESTATION_ROOTS (comma-separated PEM files)
+# and XKEY_REAL_PHONE_XKEY (the release binary; a softphone build is refused).
+integration-test-xkmsd-live-pairing-real:
+	@sudo=; if [ "$$(id -u)" != 0 ] && sudo -n true 2>/dev/null; then sudo='sudo -E'; fi; \
+	$$sudo $$(command -v $(GO)) test -v -count=1 -tags='integration realphone' -run '^TestLivePairing_RealPhone$$' -timeout=30m ./test/xkmsd/livepairing/...
+
 .PHONY: integration-test-xkmsd-truststrap
 ## integration-test-xkmsd-truststrap: Run the xkey truststrap tests inside an xkmsd bootstrap stack (needs xkms-server)
 integration-test-xkmsd-truststrap:
