@@ -1,7 +1,7 @@
 # xkey backup
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: `xkey backup` (`xkey/cmd/xkey/cmd/backup.go`, `backup_device.go`) and the envelope format (`xkey/pkg/backup/`).
+> Scope: `xkey backup` (`cmd/xkey/cmd/backup.go`, `backup_device.go`) and the envelope format (`pkg/backup/`).
 
 Encrypted backup and restore of xkey data: trust store certificates, OATH
 credentials, and static passwords.
@@ -18,7 +18,7 @@ credentials, and static passwords.
 | `xkey backup from-device` | Restore a backup from a paired phone (`ble` builds) |
 
 `create` writes to `--output`/`-o`, by default
-`<xkey home>/backups/backup-{timestamp}.xkb` (`xkey/cmd/xkey/cmd/backup.go:1395`).
+`<xkey home>/backups/backup-{timestamp}.xkb` (`cmd/xkey/cmd/backup.go:1395`).
 `to-device` and `from-device` take `--device` and `--timeout` (default `1m0s`)
 as well as the store and credential flags below.
 
@@ -28,7 +28,7 @@ The backup password is read from standard input (`--password-stdin`) or the
 `XKEY_BACKUP_PASSWORD` environment variable, in that order. There is no
 `--password` value flag: a value on the command line is visible to every
 process on the host through `ps` (the same rule as `--pin`,
-`xkey/cmd/xkey/cmd/backup.go:1403`). The password bytes are wiped once the
+`cmd/xkey/cmd/backup.go:1403`). The password bytes are wiped once the
 key is derived.
 
 When `create` gets no password a random 256-bit key is generated and printed
@@ -47,7 +47,7 @@ There is no `--key` value flag either.
 A password is stretched with Argon2id (t=3, m=64 MiB, p=4) under a fresh
 32-byte random salt, or PBKDF2-SHA256 when the Go FIPS 140 module is
 enabled — the canonical go-xkms password hasher, reached through
-`backup.NewPasswordKey` (`xkey/pkg/backup/key.go:63`). The salt and parameters
+`backup.NewPasswordKey` (`pkg/backup/key.go:63`). The salt and parameters
 are stored in the file (see [File format](#file-format)), so the same
 password gives a different key for every backup.
 
@@ -62,7 +62,7 @@ the xkey GUI uses when the barrier is not active. The OATH store is
 barrier-aware: when a barrier is initialized, `create`, `restore` and the
 device verbs open the barrier-encrypted OATH store, unsealed with
 `--barrier-password-stdin`, `--barrier-password-file` or
-`XKEY_BARRIER_PASSWORD` (`xkey/cmd/xkey/cmd/backup.go:618`):
+`XKEY_BARRIER_PASSWORD` (`cmd/xkey/cmd/backup.go:618`):
 
 | Category | Default location | Override |
 |----------|------------------|----------|
@@ -72,7 +72,7 @@ device verbs open the barrier-encrypted OATH store, unsealed with
 
 Each default resolves through the same feature-directory constant the owning
 command uses (`trustDataSubdir`, `oathStoreFilename`,
-`passwordStoreFeature` in `xkey/cmd/xkey/cmd`), so backup and the command
+`passwordStoreFeature` in `cmd/xkey/cmd`), so backup and the command
 that actually reads or writes the store can never drift apart.
 
 Note that `xkey oath` and `xkey password` default their own `--store` flag to
@@ -95,7 +95,7 @@ destination store that does not exist yet is created normally.
 | Situation | Behavior |
 |-----------|----------|
 | Every store empty | Fails with `backup: no data available to back up`; no file is written |
-| Barrier initialized and no explicit `--trust-store` or `--password-store` | Fails with `backup: xkey data directory is barrier-encrypted`: those two stores have no barrier-backed CLI path yet. Pass explicit paths for both (`xkey/cmd/xkey/cmd/backup.go:636`) |
+| Barrier initialized and no explicit `--trust-store` or `--password-store` | Fails with `backup: xkey data directory is barrier-encrypted`: those two stores have no barrier-backed CLI path yet. Pass explicit paths for both (`cmd/xkey/cmd/backup.go:636`) |
 | Default source never written to (`create`/`to-device`) | Not an error: the category is listed under `Not included:` and left out, instead of being auto-created empty |
 | `--trust-store`/`--oath-store`/`--password-store` names a path that does not exist (`create`/`to-device`) | Fails with `backup: source does not exist`, naming the category and path |
 | Store cannot be opened | Fails with `backup: data store unavailable`, naming the category and path |
@@ -138,7 +138,7 @@ ciphertext is the archive — manifest, certificates, credentials, and
 passwords — serialized to JSON and sealed with AES-256-GCM under the
 password-derived or supplied key, with a fresh random 96-bit nonce per backup
 (`cipher.NewGCMWithRandomNonce`, NIST SP 800-38D §8.2.2;
-`xkey/pkg/backup/service.go:1151`), so the format is FIPS 140-3 approved. The
+`pkg/backup/service.go:1151`), so the format is FIPS 140-3 approved. The
 header (`magic`, `version`, `kdf`) is the AEAD additional data, so editing
 any of it makes decryption fail. A `kdf` record whose costs differ from the
 ones its version pins is refused before derivation, so a crafted file cannot
@@ -147,9 +147,9 @@ checksum of its own payload, verified on decrypt. Only the header and nonce
 are readable without the key.
 
 Version 1 files, keyed with an unsalted SHA-256 of the password, are refused
-(`xkey/pkg/backup/service.go:1196`). Version 2 files, sealed with
+(`pkg/backup/service.go:1196`). Version 2 files, sealed with
 XChaCha20-Poly1305, are refused with `backup.ErrVersionMismatch`
-(`xkey/pkg/backup/service.go:1199`); neither is migrated.
+(`pkg/backup/service.go:1199`); neither is migrated.
 
 ## Example
 

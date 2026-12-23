@@ -7,8 +7,8 @@ xkey takes its settings from three places, highest precedence first:
 
 1. **Command-line flags.** Flags bound to a config key override it, such as
    `--log-level` → `log.level` and `--log-file` → `log.file`
-   (`xkey/cmd/xkey/cmd/root.go:247-248`), or `xkey fido2 --storage` →
-   `fido2.storage` (`xkey/cmd/xkey/cmd/fido2.go:439`).
+   (`cmd/xkey/cmd/root.go:247-248`), or `xkey fido2 --storage` →
+   `fido2.storage` (`cmd/xkey/cmd/fido2.go:439`).
 2. **`XKEY_` environment variables**, one per config key.
 3. **The `xkey.yaml` file**, merged key by key over the built-in defaults.
    `--config` names a different file (`root.go:220`).
@@ -18,7 +18,7 @@ The file schema, defaults, environment mapping and validation rules are in
 
 ## Global Flags
 
-Every command accepts these (`xkey/cmd/xkey/cmd/root.go:220-242`):
+Every command accepts these (`cmd/xkey/cmd/root.go:220-242`):
 
 | Flag | Default | Description |
 |------|---------|-------------|
@@ -47,7 +47,7 @@ Every command accepts these (`xkey/cmd/xkey/cmd/root.go:220-242`):
 ## FIDO2 Credential Storage
 
 `xkey fido2 --storage` selects where credentials live
-(`xkey/cmd/xkey/cmd/fido2.go:377-380`):
+(`cmd/xkey/cmd/fido2.go:377-380`):
 
 | Value | Description |
 |-------|-------------|

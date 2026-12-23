@@ -20,7 +20,7 @@ xkey CLI / GUI
  PlatformStore  -->  SealedPlatformStore  -->  storage.Backend (sealed)
 ```
 
-`SealedPlatformStore` (`pkg/seal/platform_store.go:92`) is built by
+`SealedPlatformStore` (`go-xkms/pkg/seal/platform_store.go:92`) is built by
 `NewPlatformStore(backend storage.Backend, logger)` (`platform_store.go:100`);
 the backend supplies the encryption.
 
@@ -30,7 +30,7 @@ All commands require a running xkmsd server.
 
 ### Server selection
 
-The endpoint is resolved once, in `xkey/cmd/xkey/cmd/xkmsd_client.go:179-182`, and shared by
+The endpoint is resolved once, in `cmd/xkey/cmd/xkmsd_client.go:179-182`, and shared by
 every command group that talks to xkmsd (`platform-store`, `ca`):
 
 1. `--xkmsd-url`
@@ -142,7 +142,7 @@ Output includes:
 - **Sealer** -- Active sealing strategy ID
 - **Secret Count** -- Number of stored secrets
 
-The commands are defined in `xkey/cmd/xkey/cmd/seal_store.go:102-289`. There
+The commands are defined in `cmd/xkey/cmd/seal_store.go:102-289`. There
 is no GUI binding for the platform store.
 
 ## Well-Known Secret Names
@@ -157,7 +157,7 @@ The following secret names are reserved for platform automation.
 | `platform/tpm2-auth` | TPM 2.0 authorization value |
 | `platform/vault-token` | HashiCorp Vault token |
 
-These names are defined as constants in `pkg/seal/platform_store.go:31-44`:
+These names are defined as constants in `go-xkms/pkg/seal/platform_store.go:31-44`:
 
 ```go
 const (
@@ -172,17 +172,17 @@ const (
 ## Sealing Strategy Selection
 
 There is no implicit preference order. `PlatformSealer.BestStrategy()`
-(`pkg/seal/platform_sealer.go:157`) returns `ErrNoStrategySpecified` unless the
+(`go-xkms/pkg/seal/platform_sealer.go:157`) returns `ErrNoStrategySpecified` unless the
 config sets an explicit `PreferenceOrder`. Strategy IDs are `tpm2`, `pkcs11`,
-`awskms`, `gcpkms`, `azurekv` and `vault` (`pkg/seal/strategy.go:109-124`),
+`awskms`, `gcpkms`, `azurekv` and `vault` (`go-xkms/pkg/seal/strategy.go:109-124`),
 plus `none`, `passphrase` and `shamir` re-exported from go-qrdb.
 
 ## Related Packages
 
-- `pkg/seal/platform_store.go` -- SealedPlatformStore implementation
-- `pkg/seal/platform_sealer.go` -- Multi-strategy PlatformSealer
-- `pkg/seal/strategy.go` -- SealingStrategy interface and strategy IDs
-- `xkey/cmd/xkey/cmd/seal_store.go` -- CLI commands
+- `go-xkms/pkg/seal/platform_store.go` -- SealedPlatformStore implementation
+- `go-xkms/pkg/seal/platform_sealer.go` -- Multi-strategy PlatformSealer
+- `go-xkms/pkg/seal/strategy.go` -- SealingStrategy interface and strategy IDs
+- `cmd/xkey/cmd/seal_store.go` -- CLI commands
 
 ## See Also
 

@@ -89,7 +89,7 @@ feature today:
 ## Component map
 
 ```
-xkey/pkg/secretservice/
+pkg/secretservice/
   service.go       Daemon + org.freedesktop.Secret.Service methods
   collection.go    Collection object (Delete/SearchItems/CreateItem + properties)
   item.go          Item object (Delete/GetSecret/SetSecret + properties)
@@ -100,7 +100,7 @@ xkey/pkg/secretservice/
   fips.go          FIPS 140 algorithm gate (see engineering.md)
   errors.go        Typed sentinel errors + Secret.Error D-Bus name mapping
 
-xkey/cmd/xkey/cmd/secret_service.go   `xkey secret-service` daemon verb
+cmd/xkey/cmd/secret_service.go   `xkey secret-service` daemon verb
 ```
 
 Wiring direction: the CLI verb constructs a `*xkms.Barrier` and a
@@ -109,7 +109,7 @@ Wiring direction: the CLI verb constructs a `*xkms.Barrier` and a
 already uses — and hands both to `secretservice.NewDaemon`. The package
 itself never imports `os/exec`, terminal I/O, or GUI code: it stays testable
 in-process (see the loopback-bus test harness in
-`xkey/pkg/secretservice/service_dbus_test.go`) and reusable from a future GUI
+`pkg/secretservice/service_dbus_test.go`) and reusable from a future GUI
 toggle without change.
 
 ## Related documentation

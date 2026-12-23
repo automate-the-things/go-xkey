@@ -4,11 +4,11 @@
 
 ## Scope
 
-`pkg/xkeysigner` implements Go's `crypto.Signer` by delegating to the
+`go-xkms/pkg/xkeysigner` implements Go's `crypto.Signer` by delegating to the
 **xKey GUI application** over a Unix domain socket, so a go-xkms process
 can authenticate with an mTLS client certificate backed by a PIV key the
-GUI holds — without importing any `xkey/pkg/*` package (no import cycle:
-`pkg/xkeysigner` lives in the **root `go-xkms` module**, not the `xkey`
+GUI holds — without importing any `pkg/*` package (no import cycle:
+`go-xkms/pkg/xkeysigner` lives in the **root `go-xkms` module**, not the `xkey`
 submodule, and only talks to xkey over IPC bytes).
 
 ```
@@ -31,13 +31,13 @@ This is the one fact the superseded `xkey/docs/xkeysigner/README.md` left
 implicit and worth stating precisely, because it is easy to assume any
 running xkey process answers this socket:
 
-- `xkey/pkg/ipc.Handler` (the base interface every IPC server handler must
+- `pkg/ipc.Handler` (the base interface every IPC server handler must
   satisfy) does **not** include the PKCS#11 methods. A separate,
   optional interface, `ipc.PKCS11Handler`
   (`HandlePKCS11Sign`, `HandlePKCS11GetPIVCertificate`,
   `HandlePKCS11ListPIVSlots`, `HandlePKCS11BarrierStatus`), carries them,
   and the server type-asserts for it per message
-  (`xkey/pkg/ipc/server.go:119-130`): `MessageTypePKCS11` fails with
+  (`pkg/ipc/server.go:119-130`): `MessageTypePKCS11` fails with
   `ErrHandlerFailed` ("handler does not implement PKCS11Handler") if the
   registered handler doesn't provide it.
 - **Only the GUI app registers a handler that implements it.**
@@ -57,13 +57,13 @@ xkeysigner requests.
 
 ## Why IPC instead of a Go import
 
-The alternative — importing an `xkey/pkg/*` PKCS#11 client type directly —
+The alternative — importing an `pkg/*` PKCS#11 client type directly —
 would create a dependency from the root `go-xkms` module onto `xkey`,
 inverting the ownership boundary `xkey/CLAUDE.md`'s SDK-boundary rule
 protects (`xkey` consumes `go-xkms` via `sdk/go`; nothing in `go-xkms`
 should need to import `xkey`). A small JSON-over-Unix-socket protocol
-avoids that entirely: `pkg/xkeysigner` depends on nothing from `xkey`, and
-the wire contract (`xkey/pkg/ipc`) is the only coupling.
+avoids that entirely: `go-xkms/pkg/xkeysigner` depends on nothing from `xkey`, and
+the wire contract (`pkg/ipc`) is the only coupling.
 
 ## Where it's consumed
 
@@ -87,7 +87,7 @@ the private key.
 
 `SignerConfig.Slot` accepts any of the four; `NewSigner` validates against
 `validPIVSlots` and returns `ErrInvalidSlot` for anything else
-(`pkg/xkeysigner/signer.go:38-44, 144-150`).
+(`go-xkms/pkg/xkeysigner/signer.go:38-44, 144-150`).
 
 ## Trust and failure model
 

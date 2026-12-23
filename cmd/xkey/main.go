@@ -16,21 +16,14 @@ package main
 import (
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"os"
 	"runtime"
 	"strings"
 
 	"github.com/automate-the-things/go-xkey/cmd/xkey/cmd"
-	"github.com/automate-the-things/go-xkey/frontend"
-	"github.com/automate-the-things/go-xkey/pkg/gui"
 	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
-
-// guiRun starts the Wails GUI. It is a variable so tests can exercise the
-// GUI dispatch branch of run() without opening a window.
-var guiRun = gui.Run
 
 // cliExecute runs the cobra command tree. It is a variable for the same
 // reason as guiRun.
@@ -86,19 +79,7 @@ func run(argv []string, stderr io.Writer) int {
 			return 1
 		}
 
-		subFS, err := fs.Sub(frontend.Assets, "dist")
-		if err != nil {
-			_, _ = fmt.Fprintf(stderr, "failed to load frontend assets: %v\n", err)
-			return 1
-		}
-		gui.Assets = subFS
-		gui.FirmwareVersion = gui.ParseFirmwareVersion(cmd.Version)
-
-		if err := guiRun(); err != nil {
-			_, _ = fmt.Fprintf(stderr, "GUI error: %v\n", err)
-			return 1
-		}
-		return 0
+		return startGUI(stderr)
 	}
 
 	// Strip --no-gui and --gui flags before cobra processes args.

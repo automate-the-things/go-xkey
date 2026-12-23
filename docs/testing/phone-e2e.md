@@ -1,7 +1,7 @@
 # Phone/Device E2E Testing
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: how to run the phone pairing E2E tests under `xkey/test/integration/phone`; the targets are in `xkey/Makefile`.
+> Scope: how to run the phone pairing E2E tests under `test/integration/phone`; the targets are in `xkey/Makefile`.
 
 Two levels of E2E testing for the device pairing protocol.
 
@@ -9,7 +9,7 @@ Two levels of E2E testing for the device pairing protocol.
 
 Tests the full TCP wire protocol: real TCP, Noise XX handshake, encrypted JSON-RPC.
 
-- **Location:** `xkey/test/integration/phone/tcp_e2e_test.go`
+- **Location:** `test/integration/phone/tcp_e2e_test.go`
 - **Build tag:** `integration`
 - **Server:** `TCPPhoneServer` wraps `phone.TCPPairingServer` with `MockPhoneRequestHandler`
 - **Client:** `tcpE2EClient` performs Noise XX as initiator over real TCP
@@ -31,10 +31,10 @@ plus the Makefile's `BUILD_TAGS` (`xkey/Makefile:155`).
 
 Tests real Go desktop to real Android app using a Docker emulator.
 
-- **Location:** `xkey/test/integration/phone/android_e2e_test.go`
+- **Location:** `test/integration/phone/android_e2e_test.go`
 - **Build constraint:** `integration && androidemu`
 - **Docker:** `budtmo/docker-android:emulator_14.0` with KVM acceleration
-- **Infrastructure:** `xkey/test/integration/phone/docker-compose.yml`
+- **Infrastructure:** `test/integration/phone/docker-compose.yml`
 
 ### Services
 
@@ -59,5 +59,5 @@ Full Android E2E tests require the xkey-android app to have a TCP pairing client
 
 In-process tests using `MockTransport` (bypasses TCP).
 
-- **Location:** `xkey/test/integration/phone/phone_integration_test.go`
+- **Location:** `test/integration/phone/phone_integration_test.go`
 - Tests the JSON-RPC protocol and fragmentation without network

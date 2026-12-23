@@ -2,7 +2,7 @@
 
 > **Status: NORMATIVE** · Feature: `pkcs11-manager` · Module: `go-xkey` · Last verified: 2026-09-23
 
-## Exported surface — `xkey/pkg/gui/services`
+## Exported surface — `pkg/gui/services`
 
 ```go
 type PKCS11Service struct { /* unexported fields */ }
@@ -42,7 +42,7 @@ for `go-xkms/pkg/pkcs11/manager.Manager`). It never imports `go-xkms/pkg/*`.
 ## Slot backend synchronization (this feature's subject)
 
 Three unexported helpers, all in `pkcs11_service.go`, keep
-`xkey/pkg/backendregistry` in sync with the manager's slot table:
+`pkg/backendregistry` in sync with the manager's slot table:
 
 ```go
 func slotBackendID(moduleID string, slotID uint) string
@@ -153,7 +153,7 @@ already has its own success/failure result to report to its caller.
   implementation under `pkcs11`, a stub returning `ErrPKCS11Disabled`
   otherwise).
 - Tests exercising the real manager against SoftHSM2 use `//go:build
-  pkcs11`, matching the convention `pkg/pkcs11/manager`'s own SoftHSM tests
+  pkcs11`, matching the convention `go-xkms/pkg/pkcs11/manager`'s own SoftHSM tests
   use in the root module. Tests using the mock manager
   (`pkcs11MockManager`) carry no build tag and always run.
 
@@ -175,7 +175,7 @@ process home rather than touching the developer's real
 
 ## Wiring
 
-`App.NewApp` (`xkey/pkg/gui/app.go`) calls `a.pkcs11Service.SetRegistry(a.backendRegistry)`
+`App.NewApp` (`pkg/gui/app.go`) calls `a.pkcs11Service.SetRegistry(a.backendRegistry)`
 immediately after constructing the service -- before `a.populateBackendRegistry()`
 and `a.restorePKCS11Modules()` run -- so modules restored from the unified
 config at startup get their slot backends registered on the same pass,

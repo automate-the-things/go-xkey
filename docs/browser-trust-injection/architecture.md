@@ -9,15 +9,15 @@ certificates to open TLS connections without warnings. `SSL_CERT_FILE` does
 not solve this: it reaches OpenSSL-based child processes, but Chrome reads
 its trust roots from an NSS `cert9.db`/`key4.db` pair and Firefox reads its
 own profile's `cert9.db` — neither consults the OpenSSL environment at all
-(`xkey/pkg/gui/services/browser_service.go:33-40`). Setting the variable and
+(`pkg/gui/services/browser_service.go:33-40`). Setting the variable and
 calling the problem solved produced exactly the failure it was meant to
 prevent: a TLS interstitial in a browser the user had just been told to
 trust.
 
 ## Where this lives
 
-The whole feature is xkey-side, under `xkey/pkg/gui/services/` and
-`xkey/pkg/nssdb/`, with a CLI entry point at `xkey/cmd/xkey/cmd/browser.go`.
+The whole feature is xkey-side, under `pkg/gui/services/` and
+`pkg/nssdb/`, with a CLI entry point at `cmd/xkey/cmd/browser.go`.
 Nothing in go-xkms's root module (`pkg/*`) is involved — this is a xkey
 product surface over the go-xkms trust store, not shared library code, so it
 belongs under `xkey/docs/` per that tree's own convention
@@ -33,7 +33,7 @@ gate:
 - **Chrome family** (Chrome, Chromium, Brave, Edge, Opera, Vivaldi — matched
   by binary-name substring in `classifyBrowser`,
   `secure_browser_service.go:811-831`) reads NSS `cert9.db`/`key4.db`.
-  `xkey/pkg/nssdb.Writer` (`nssdb.go:151-421`) is a from-scratch, pure-Go
+  `pkg/nssdb.Writer` (`nssdb.go:151-421`) is a from-scratch, pure-Go
   writer for that format — no `certutil` dependency — built directly on
   `database/sql` against `modernc.org/sqlite` (a pure-Go SQLite driver), with
   hand-rolled PKCS#11-attribute-shaped rows, PBES2/PBMAC1 ASN.1 structures
@@ -47,7 +47,7 @@ gate:
   policies.json from system-protected paths (`/etc/firefox/policies/`,
   `<install>/distribution/`) — there is no env var or per-user override that
   Firefox honors" (`secure_browser_service.go:408-420`). Firefox trust is
-  established the same way Chrome's is: `xkey/pkg/nssdb.Writer` populates the
+  established the same way Chrome's is: `pkg/nssdb.Writer` populates the
   isolated Firefox profile's own `cert9.db` directly
   (`injectFirefoxNSSDB`, `secure_browser_service.go:469-503`). `policies.json`
   and per-certificate PEM exports are still written alongside it, but only as
@@ -68,7 +68,7 @@ gate:
   hash was recorded still gets resynced rather than silently skipped.
 - **Automatic rebuild on trust-store mutation**: the GUI wires
   `trustSvc.SetOnMutate(func() { secureBrowserSvc.Rebuild() })`
-  (`xkey/pkg/gui/app.go:1831-1835`), so adding, removing, or updating a CA
+  (`pkg/gui/app.go:1831-1835`), so adding, removing, or updating a CA
   certificate in the xkey trust store triggers `Rebuild()`
   (`secure_browser_service.go:289-317`), which resyncs both families
   unconditionally rather than waiting for the hash check on next launch.

@@ -2,7 +2,7 @@
 
 > **Status: NORMATIVE** · Feature: `secret-service` · Module: `go-xkey` · Last verified: 2026-09-24
 
-Binary: `xkey`, verb `secret-service` (`xkey/cmd/xkey/cmd/secret_service.go`).
+Binary: `xkey`, verb `secret-service` (`cmd/xkey/cmd/secret_service.go`).
 Requires an already-initialized barrier — run `xkey barrier init` first (see
 [`../seal/cli.md`](../seal/cli.md)); this command never initializes one.
 

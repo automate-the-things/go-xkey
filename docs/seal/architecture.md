@@ -105,10 +105,10 @@ This auto-unseal is distinct from — and does not touch — the
 
 ## Cloud KMS strategies: one composition path, two entry points
 
-`xkmsd` (`pkg/embeddednode/node_seal_cloud.go`, for its node seal) and xkey
+`xkmsd` (`go-xkms/pkg/embeddednode/node_seal_cloud.go`, for its node seal) and xkey
 both build a cloud KMS
 seal strategy (`aws_kms`/`gcp_kms`/`azure_kv`/`vault`) through the same
-function, `pkg/seal.BuildCloudKMSStrategy` (re-exported as
+function, `go-xkms/pkg/seal.BuildCloudKMSStrategy` (re-exported as
 `sdk/go.BuildCloudKMSStrategy`): given an already-constructed backend
 (`AWSKMSBackend`, `GCPKMSBackend`, `AzureKVBackend`, or `VaultBackend`, all
 implementing `types.KeyProvider`), it provisions the symmetric wrapping key
@@ -125,7 +125,7 @@ store; xkey builds it from its own barrier config:
 - `cmd/xkey/cmd/barrier_cloudkms_<provider>.go` (one file per provider,
   gated by that provider's Go build tag — `awskms`, `gcpkms`, `azurekv`,
   `vault`, matching `pkg/backend/<provider>`'s own gating) constructs the
-  backend from `xkey/pkg/config.BarrierCloudKMSConfig` (persisted by `xkey
+  backend from `pkg/config.BarrierCloudKMSConfig` (persisted by `xkey
   barrier init --strategy <id> --<provider>-...`, see cli.md) and registers
   itself into a small dispatch map (`cloudKMSStrategyBuilders`,
   `barrier_cloudkms.go`) keyed by `sdk/go.StrategyID`. A binary built
@@ -153,7 +153,7 @@ is a `*xkms.SecretValue` config field (`BarrierAWSKMSConfig.SecretAccessKey`,
 `BarrierAzureKVConfig.ClientSecret`, `BarrierVaultConfig.Token`), resolved
 through `sdk/go.NewSecretConfigProcessor`/`NewSecretResolverRegistry` — the
 same go-qrdb secret-reference contract `xkmsd` resolves its own backend
-credentials through (`pkg/server/secret_wiring.go`) — never a plain string.
+credentials through (`go-xkms/pkg/server/secret_wiring.go`) — never a plain string.
 xkey registers no resolvers of its own (it has no credential store), so a
 field left `nil` is skipped (ambient credentials — the AWS SDK default
 chain, GCP Application Default Credentials, Azure `DefaultAzureCredential`,
@@ -165,10 +165,10 @@ serve is registered.
 ## Named TPM policies: one service, shared by the GUI and every CLI command
 
 xKey does not keep a policy store of its own. Locally it runs the shared
-TPM policy service (`pkg/tpm2/policy`, reached through `sdk/go`
+TPM policy service (`go-xkms/pkg/tpm2/policy`, reached through `sdk/go`
 `BuildTPMPolicyService`) in-process over its own TPM, in the system scope,
 exactly as `xkmsd` does over its TPM — `localtpm.Open` (go-xkms
-`pkg/localtpm`, the same implementation xkmsctl runs for its TPM vault keys). Its registry lives in
+`go-xkms/pkg/localtpm`, the same implementation xkmsctl runs for its TPM vault keys). Its registry lives in
 **`<data dir>/tpm-policies`** and tenant object blobs in
 `<data dir>/tpm-keys`, opened with the storage engine the unified config
 selects; the system scope's own objects (its policy authority, its sealed
@@ -196,7 +196,7 @@ The barrier PCR-policy auto-unseal above answers "can the barrier itself
 unlock without a human." A broader question — "can *any* named secret
 (a LUKS passphrase, a user PIN, an HSM PIN) be retrieved without a human at
 boot" — is answered per sealing backend by the PlatformStore/PlatformSealer
-machinery (`pkg/seal` in the root module; `xkey/pkg/gui/services.SealService`
+machinery (`go-xkms/pkg/seal` in the root module; `pkg/gui/services.SealService`
 for the GUI's local sealed-blob flavor of it, see below). Capability varies
 by backend:
 
@@ -211,7 +211,7 @@ The static password store additionally defines two `AccessMode` values, but
 only one is a reachable code path: **session** (`session_based` —
 `TenantPasswordStoreManager.UnlockTenant` is called once, on a remote
 `xkmsd` server, and subsequent operations for that tenant succeed until
-`LockTenant`; go-xkms `pkg/staticpw/access.go`, `tenant_store_manager.go`).
+`LockTenant`; go-xkms `go-xkms/pkg/staticpw/access.go`, `tenant_store_manager.go`).
 **per-operation** (`pin_per_operation`) is a defined constant with no store
 implementation behind it (go-xkms#864) and is not reachable through `xkey`
 or `xkmsd` today.
@@ -277,7 +277,7 @@ together; see [setup-wizard/](../setup-wizard/).
   long-running daemon (`xkey extension serve`) does thread it, to an
   explicit shutdown defer.
 - **Moving `BarrierAutoUnsealService`/`TPMAccessor`/`BarrierService` out of
-  `xkey/pkg/gui/services`.** That package already compiled into, and was
+  `pkg/gui/services`.** That package already compiled into, and was
   already imported directly by, the plain CLI binary before headless
   auto-unseal existed (no Wails build tag gates the package as a whole) —
   it was already the de facto shared, non-GUI-coupled layer despite its

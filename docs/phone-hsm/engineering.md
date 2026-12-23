@@ -2,14 +2,14 @@
 
 > **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-10-23
 
-## Exported surface — `xkey/pkg/pairing`
+## Exported surface — `pkg/pairing`
 
 ### Noise session
 
 The pairing package defines no Noise session of its own. It takes
 `*bootstrap.NoiseSession` from `go-xkms/sdk/go/bootstrap`
 (sdk/go/bootstrap/bootstrap.go:196), a type alias of the one interactive
-Noise XX session in go-xkms `pkg/trust/bootstrap/noise_session.go:51`
+Noise XX session in go-xkms `go-xkms/pkg/trust/bootstrap/noise_session.go:51`
 (`Noise_XX_25519_ChaChaPoly_SHA256`, `NoiseXXProtocolName` at line 28).
 `InlineExchange`, `NewMessageRouter` and `ShortAuthString` all take that
 session (go-xkms#1548).
@@ -40,10 +40,10 @@ enrollment:
 
 | Method family | `BridgeConfig` field | Delegates to |
 |---|---|---|
-| `remote.oath*` | `OATHStore oath.Store` | `xkey/pkg/oath` (`Store.Add`/`Get`, `Generator`) |
+| `remote.oath*` | `OATHStore oath.Store` | `pkg/oath` (`Store.Add`/`Get`, `Generator`) |
 | `remote.pivListSlots`, `remote.pivGetCert` | `PIVStorage PIVStorageProvider` | `xkms.PIVCertificateStorage` for the named backend |
 | `remote.pivSign` | *(none — see below)* | `Client.Sign`, the same generic key-signing path `remote.sign` uses |
-| `remote.sync*` | `SyncService *sync.Service` | `xkey/pkg/sync` (`ApplyXDelta`/`ComputeLocalXDelta`) |
+| `remote.sync*` | `SyncService *sync.Service` | `pkg/sync` (`ApplyXDelta`/`ComputeLocalXDelta`) |
 
 `remote.pivSign` needs no PIV-specific collaborator: a PIV slot's private key
 is stored under `KeyID == slot` in the same key backend every other key
@@ -96,7 +96,7 @@ stores every certificate the phone sends under `truststore.PurposeSynced`,
 which anchors neither TLS nor attestation; the phone cannot plant a trust
 anchor. Each `remote.syncTrustStore`/`syncOATH`/`syncPasswords` write is
 recorded as `audit.OpSyncApplied` against `BridgeConfig.DeviceID`/`DeviceName`
-(`Bridge.auditSyncApplied`, `xkey/pkg/pairing/bridge_sync.go`), success or
+(`Bridge.auditSyncApplied`, `pkg/pairing/bridge_sync.go`), success or
 failure, with the item counts; a failed audit write fails the call as
 `ErrSyncFailed`. A refused `SyncApproval` decision for `syncOATH`/
 `syncPasswords`/`syncAll` (see "Sync approval is a required collaborator"
@@ -260,10 +260,10 @@ pairing keys are configured (`ErrNoiseNotConfigured`).
 
 ## The cipher suite is fixed, and not FIPS-approved
 
-`NoiseXXProtocolName` (go-xkms `pkg/trust/bootstrap/noise_session.go:28`) is a
+`NoiseXXProtocolName` (go-xkms `go-xkms/pkg/trust/bootstrap/noise_session.go:28`) is a
 constant: `Noise_XX_25519_ChaChaPoly_SHA256`. ChaChaPoly is not FIPS-approved,
 there is **no AES-GCM alternative**, and no `fips` reference anywhere under
-`xkey/pkg/pairing/`. The suite
+`pkg/pairing/`. The suite
 is also fixed in the Android compatibility tests, and the separate `Noise_NK`
 bootstrap path delegates to `go-truststrap/pkg/noiseproto`.
 
@@ -272,7 +272,7 @@ cross-repo work. It is recorded here rather than glossed.
 
 ## Error semantics
 
-`pkg/pairingproto/errors.go`; transport-side, `ErrNoiseNotConfigured`,
+`go-xkms/pkg/pairingproto/errors.go`; transport-side, `ErrNoiseNotConfigured`,
 `ErrNotConnected`, `ErrNotSupported`, `ErrRequestFailed`,
 wrapped in `errs.Detail` with `transport.ErrConnectionFailed`,
 `ErrInvalidRequest` or `ErrInvalidResponse`.
@@ -455,11 +455,11 @@ defect and the shape of the fix is what the current design is for.
    `android.RequireAttestedBootState` enforces the missing half, and refuses
    unless the extension carries a `RootOfTrust`, the bootloader is **locked**,
    and the state is **verified**. It is a separate function in
-   `pkg/attestation/android/device.go`, not part of `VerifyKeyAttestation`,
+   `go-xkms/pkg/attestation/android/device.go`, not part of `VerifyKeyAttestation`,
    because absence-versus-refusal is a device-key policy: the "verify what is
    claimed" contract of `VerifyKeyAttestation` is deliberate and other callers
    depend on it. `attestation.VerifyAndroidDeviceKey`
-   (`pkg/attestation/android_device.go`, SDK `xkms.VerifyAndroidDeviceKey`)
+   (`go-xkms/pkg/attestation/android_device.go`, SDK `xkms.VerifyAndroidDeviceKey`)
    applies it with the rest of the hardware bar (#1548). `device attest-device` inherits
    the SDK's looser reading and is **not** changed here — pairing being the
    stricter of the two is the safe direction, since anything that pairs also
@@ -474,13 +474,13 @@ defect and the shape of the fix is what the current design is for.
    signature still verifies. Only the TEE-enforced `Origin` claim inside the
    attestation extension rules that out.
 
-   `android.RequireAttestedKeyOrigin` (`pkg/attestation/android/device.go`) refuses
+   `android.RequireAttestedKeyOrigin` (`go-xkms/pkg/attestation/android/device.go`) refuses
    unless the leaf's `TeeEnforced` authorization list claims `Origin ==
    GENERATED` **and** its `Purpose` set includes `SIGN` — the one operation
    this protocol performs with the key. It reads `TeeEnforced` exclusively,
    never `SoftwareEnforced`: a software-enforced claim is the calling
    application's word, the same reason `RequireAttestedBootState` above does
-   not trust a software-enforced boot claim either. `pkg/attestation/android`
+   not trust a software-enforced boot claim either. `go-xkms/pkg/attestation/android`
    parses both fields out of the extension's ASN.1 (`Origin` tag 702,
    `Purpose` tag 1) and defaults an **unclaimed** origin to `OriginUnknown`
    rather than the bare zero value — zero is also `OriginGenerated`'s value,
@@ -499,9 +499,9 @@ defect and the shape of the fix is what the current design is for.
    Keystore daemon, not by the calling app, and carries the package name and
    the SHA-256 digest of each signing certificate.
 
-   `android.RequireAttestedApplication` (`pkg/attestation/android/device.go`)
+   `android.RequireAttestedApplication` (`go-xkms/pkg/attestation/android/device.go`)
    matches it through the `android.ApplicationMatcher` interface, which
-   `pairing.ApplicationPolicy.Match` (`xkey/pkg/pairing/application_policy.go`)
+   `pairing.ApplicationPolicy.Match` (`pkg/pairing/application_policy.go`)
    implements
    — the one implementation, also used by `EnrollmentPolicy.Evaluate` for LDevID
    enrollment. A package matches only by exact name **and** one of the
@@ -567,7 +567,7 @@ defect and the shape of the fix is what the current design is for.
            - <hex SHA-256 of the release signing certificate>
    ```
 
-   `attestation.ResolveApplicationPolicy` (`xkey/pkg/attestation/policy.go`) is
+   `attestation.ResolveApplicationPolicy` (`pkg/attestation/policy.go`) is
    the one function both `loadPairingAttestationTrust` (CLI) and
    `PhoneService.loadAttestationTrust` (GUI) call to combine the two planes,
    but it is deliberately a PURE function: it takes an already-resolved
@@ -646,7 +646,7 @@ defect and the shape of the fix is what the current design is for.
      outright, not merely left ungated.
 
    **Two pairing surfaces, one gate (#115, #131).** The desktop GUI pairs
-   phones too, through `PhoneService.Pair` in `xkey/pkg/gui/services`, and
+   phones too, through `PhoneService.Pair` in `pkg/gui/services`, and
    until #115 that path ran the handshake, sent `pairing.confirm` and wrote
    the record without requesting an attestation at all. It was not the
    pre-#95 defect repeated — it wrote no unverified claim, because it obtained
@@ -685,7 +685,7 @@ defect and the shape of the fix is what the current design is for.
 
 ## Request generation matching (#128)
 
-`Request` and `Response` (`pkg/pairingproto/protocol.go` in the root module,
+`Request` and `Response` (`go-xkms/pkg/pairingproto/protocol.go` in the root module,
 re-exported to xkey by `sdk/go/pairingproto`) each carry a
 top-level `Generation uint64` field, JSON tag `generation`, beside `id`:
 
@@ -728,7 +728,7 @@ device listen`'s `listenRequestHandler`
 (`test/integration/phone`, `pkg/attestation/attesttest`,
 `pkg/phone/phone_happy_path_test.go`'s `mockPhoneResponder`).
 
-`attestation.AttestOverSession` (`xkey/pkg/attestation/device.go`) is the one
+`attestation.AttestOverSession` (`pkg/attestation/device.go`) is the one
 exchange that runs outside the `MessageRouter`: it sends `local.attestDevice`
 and reads the answer directly, before any router starts on the connection.
 No router assigns its generation, so it stamps the fixed
@@ -972,8 +972,8 @@ step at all.
 and prove it did, so the FIDO2 authenticator can mint a `pinUvAuthToken`
 (CTAP 2.1 §6.5.5.7, `getPinUvAuthTokenUsingUvWithPermissions`). It is a
 desktop-to-phone request on an established Noise session. The wire definition
-is `pkg/pairingproto/verify_user.go`; the byte-exact values are pinned by
-`pkg/pairingproto/attest_vectors_test.go`.
+is `go-xkms/pkg/pairingproto/verify_user.go`; the byte-exact values are pinned by
+`go-xkms/pkg/pairingproto/attest_vectors_test.go`.
 
 **The user-verification key (UVK).** The proof is a signature by a dedicated
 key, never the DAK: the DAK signs without a prompt, which reconnect liveness
@@ -1006,7 +1006,7 @@ are not RP-scoped carries no `rpId`; the desktop then names itself, `xkey`
 length WebAuthn L2 §5.4.1 lets an authenticator truncate an RP name to; the
 control-character rule keeps the name one line, so it cannot forge more of the
 prompt. A name that breaks either rule is refused on both sides with
-`ErrVerifyUserRPName` (`pkg/pairingproto/verify_user.go:91`), an RPC error on
+`ErrVerifyUserRPName` (`go-xkms/pkg/pairingproto/verify_user.go:91`), an RPC error on
 the phone.
 
 It carries no purpose and no channel binding, for the reason given for
@@ -1058,9 +1058,9 @@ maps to a typed error and `PhoneKeyBackend.VerifyUser` returns:
 
 **Desktop verification.** The desktop mints nothing unless every check passes,
 in this order. Steps 2 to 7 are the library decision `userverify.Verify`
-(`pkg/attestation/userverify/userverify.go:120`, re-exported by
+(`go-xkms/pkg/attestation/userverify/userverify.go:120`, re-exported by
 `sdk/go/userverify`); step 1 is the exchange, `attestation.NewUserVerifier`
-(`xkey/pkg/attestation/verify_user.go:45`).
+(`pkg/attestation/verify_user.go:45`).
 
 1. The response echoes the request's `id` and `generation`, and carries no
    RPC error.
@@ -1071,15 +1071,15 @@ in this order. Steps 2 to 7 are the library decision `userverify.Verify`
    certificate of the presented and the verified chain, the anchor included,
    is checked against Google's attestation certificate revocation status list
    (`docs/references/android-key-attestation.md` §Certificate revocation status
-   list; `CheckRevocation`, `pkg/attestation/android/revocation.go:303`). A
+   list; `CheckRevocation`, `go-xkms/pkg/attestation/android/revocation.go:303`). A
    `REVOKED` or `SUSPENDED` entry is `ErrAndroidCertificateRevoked`. The list
    comes from `phone.attestation_status_file` when set, else is fetched from
    `phone.attestation_status_url` (default Google's
    `https://android.googleapis.com/attestation/status`) and cached for the
    freshness the response allows (RFC 9111 §4.2); `attestation.RevocationSource`
-   (`xkey/pkg/attestation/revocation.go:34`) resolves it. The check fails
+   (`pkg/attestation/revocation.go:34`) resolves it. The check fails
    closed: no source is `ErrNoAndroidRevocationSource`
-   (`pkg/attestation/android_device.go:82`), and a list that cannot be read or
+   (`go-xkms/pkg/attestation/android_device.go:82`), and a list that cannot be read or
    fetched fresh is `ErrAndroidStatusListUnavailable`; there is no fail-open
    setting (ruling 180).
 4. The leaf's attestation challenge begins with `xkey-user-verification-v1`
@@ -1089,7 +1089,7 @@ in this order. Steps 2 to 7 are the library decision `userverify.Verify`
    use: `userAuthType` (tag 504) is `1` (device credential), `2` (biometric)
    or `3` (either), and `0` or any other bit is
    `ErrAndroidKeyUserAuthTypeNotUserVerification`
-   (`pkg/attestation/android/device.go:165`, ruling 180); `authTimeout`
+   (`go-xkms/pkg/attestation/android/device.go:165`, ruling 180); `authTimeout`
    (tag 505) and `allowWhileOnBody` (tag 506) are absent, and `noAuthRequired`
    (tag 503) is absent from both lists.
 6. The transcript is rebuilt (`BuildVerifyUserTranscript`) from the nonce and
@@ -1109,27 +1109,27 @@ version, with the same only-moves-up rule.
 **Minting the token.** `PhoneKeyBackend` implements
 `keybackend.UserVerifier`: its `VerifyUser` runs `local.verifyUser` over the
 connected session through `PhoneKeyBackendConfig.VerifyUser`, which
-`newPairedDeviceBackendConfig` (`xkey/cmd/xkey/cmd/device_session.go`) sets to
+`newPairedDeviceBackendConfig` (`cmd/xkey/cmd/device_session.go`) sets to
 `attestation.NewUserVerifier` over the pairing attestation trust. A backend
 without that function refuses with `ErrUserVerifierUnavailable`. When the key
 backend is a `UserVerifier`, `getInfo` reports `uv` and `pinUvAuthToken`, and
 clientPIN subcommand `0x06` calls `VerifyUser` with the request's `rpId`
-before it mints the token (`pkg/fido2/authenticator/cmd_clientpin.go:877`). A refusal spends one `uvRetries`
+before it mints the token (`go-xkms/pkg/fido2/authenticator/cmd_clientpin.go:877`). A refusal spends one `uvRetries`
 and answers `CTAP2_ERR_UV_INVALID`, or `CTAP2_ERR_UV_BLOCKED` once the retries
 are spent; a cancelled request spends none.
 
 **Trust and revocation.** The chain is built from the presented certificates
 with only the embedded Google Hardware Attestation roots as anchors
-(`pkg/attestation/android/extension.go:775`,
-`pkg/attestation/truststore/classify.go:46`); no intermediate is pinned. Every
+(`go-xkms/pkg/attestation/android/extension.go:775`,
+`go-xkms/pkg/attestation/truststore/classify.go:46`); no intermediate is pinned. Every
 chain certificate is then checked against the revocation status list, as step
 3 describes.
 
-Status: shipped on the desktop. The wire definition (`pkg/pairingproto/verify_user.go:106`),
-the verifier (`pkg/attestation/userverify/userverify.go:120`, through
-`sdk/go/userverify`), its exchange (`xkey/pkg/attestation/verify_user.go:45`), the phone backend
-(`xkey/pkg/phone/phone.go:789`) and the authenticator path
-(`pkg/fido2/authenticator/cmd_clientpin.go:877`) are in place, tested end
+Status: shipped on the desktop. The wire definition (`go-xkms/pkg/pairingproto/verify_user.go:106`),
+the verifier (`go-xkms/pkg/attestation/userverify/userverify.go:120`, through
+`sdk/go/userverify`), its exchange (`pkg/attestation/verify_user.go:45`), the phone backend
+(`pkg/phone/phone.go:789`) and the authenticator path
+(`go-xkms/pkg/fido2/authenticator/cmd_clientpin.go:877`) are in place, tested end
 to end against the `attesttest` phone (`device_session_verify_user_test.go`);
 the authenticator no longer refuses UV tokens when its key backend is a
 `UserVerifier` (#1145). Ruling 180 settled two of ruling 167's open choices:
@@ -1159,7 +1159,7 @@ disconnect.
 
 ### The paired-device record — one owned type (#130)
 
-`pairing.PairedDevice` (`xkey/pkg/pairing/device.go`) is the **one** record
+`pairing.PairedDevice` (`pkg/pairing/device.go`) is the **one** record
 type for a paired device, and it is what the CLI's `devices.yaml` and the
 GUI's mirror of that same file both read and write. Before #130 the CLI
 (`cmd/xkey/cmd/device.go`), the GUI's file mirror
@@ -1204,7 +1204,7 @@ mechanism #130 asked for, not a pin on today's field list.
 
 `attestation.DeviceBindingFor(d pairing.PairedDevice) DeviceBinding` and
 `attestation.ApplyVerifiedAttestation(d *pairing.PairedDevice, result
-*Result)` (`xkey/pkg/attestation/device.go`) are the two functions that used
+*Result)` (`pkg/attestation/device.go`) are the two functions that used
 to be duplicated per surface as `attestationBinding()` and
 `recordVerifiedAttestation`/`recordDeviceAttestation`. They live in
 `pkg/attestation` rather than as methods on `pairing.PairedDevice` because
@@ -1218,7 +1218,7 @@ from the public identity fields only.
 The field holds one of two forms, told apart by a prefix and nothing else:
 
 ```go
-const NoiseKeySealedPrefix = "xkey-noise-sealed-v1:"  // xkey/pkg/pairing/noise_key_seal.go
+const NoiseKeySealedPrefix = "xkey-noise-sealed-v1:"  // pkg/pairing/noise_key_seal.go
 
 func IsSealedNoiseKey(stored string) bool
 func SealLocalNoiseKey(barrier NoiseKeyBarrier, priv []byte) (string, error)
@@ -1318,11 +1318,11 @@ at pairing time, via `sealOrWarnLocalNoiseKey`.
 
 ## Test strategy
 
-- **Unit** — `xkey/pkg/pairing` per-protocol suites.
+- **Unit** — `pkg/pairing` per-protocol suites.
 - **Transport** — `go-xkms/pkg/api/transport/usb/transport_test.go`.
 - **Android compatibility** — the compat suites that fix the cipher suite; these
   are what make a unilateral protocol change fail loudly.
-- **Command flow** — `xkey/cmd/xkey/cmd/device_pair_flow_test.go` (build tag
+- **Command flow** — `cmd/xkey/cmd/device_pair_flow_test.go` (build tag
   `ble`) drives `runDevicePair` itself against an `attesttest.Phone` on a
   memory transport, through the command's seams (`pairingSeams`: transport,
   devices file, attestation trust). It proves the wiring the helper tests

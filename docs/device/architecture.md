@@ -23,7 +23,7 @@ unrelated and are owned by different documents.
 | | Phone pairing | Agent enrollment |
 |---|---|---|
 | Verbs | `pair`, `scan`, `list`, `unpair`, `status`, `listen`, `relay`, `attest`, `attest-device`, `device-info`, `oath-sync`, `piv-sync`, `share*`, `sync*` | `enroll`, `connect` |
-| Trust primitive | Noise XX mutual handshake (`xkey/pkg/pairing`) | X.509 client certificate signed by the xkmsd CA |
+| Trust primitive | Noise XX mutual handshake (`pkg/pairing`) | X.509 client certificate signed by the xkmsd CA |
 | Where the record lives | `devices.yaml` (`pairing.PairedDevice`) | PEM files under the agent certificate directory (`agent-key.pem`, `agent-cert.pem`, `ca-cert.pem`) |
 | Build gate | `ble` build tag (`cmd/xkey/cmd/device_pair.go:14` `//go:build ble`) | none — always compiled |
 | Owning feature folder | [phone-hsm](../phone-hsm/) | [agent](../agent/) (server side); this folder (client side) |
@@ -31,16 +31,16 @@ unrelated and are owned by different documents.
 They share a command tree for discoverability — a user reaching for "how do I
 connect another machine to xkey" should find every answer under `xkey
 device` — but they share no code path below the CLI layer. `pairing.PairedDevice`
-(`xkey/pkg/pairing/device.go`) is phone-only; the agent flow never
+(`pkg/pairing/device.go`) is phone-only; the agent flow never
 constructs one, and `cmd/xkey/cmd/device_enroll.go`'s `deviceEnrollCA`
-interface never touches `xkey/pkg/pairing` at all.
+interface never touches `pkg/pairing` at all.
 
 ## What this folder owns vs. what it links to
 
 **This folder owns**: the `device enroll` / `device connect` client-side
 agent-enrollment flow (the counterpart to [agent](../agent/)'s server side)
 and the devices.yaml multi-record config format as a CLI artifact.
-`xkey/pkg/qrgen`/`xkey/pkg/qrscan` are covered under "QR pairing was removed
+`pkg/qrgen`/`pkg/qrscan` are covered under "QR pairing was removed
 from `device relay`" below — no CLI verb constructs a `qrgen.PairingPayload`
 any more.
 
@@ -77,7 +77,7 @@ real `PairedDevice` shape.
 ## QR pairing was removed from `device relay` (go-xkms#1306)
 
 `xkey device relay` used to accept a `--qr` flag that rendered a
-`pairing.PairingPayload` (`xkey/pkg/qrgen/payload.go`) — protocol version, a
+`pairing.PairingPayload` (`pkg/qrgen/payload.go`) — protocol version, a
 freshly generated Noise public key, TCP address, transport tag, host name
 — as a terminal QR code and an `xkey-pair://` URI, framed as an alternative
 way to carry the Noise XX bootstrap material to a phone when BLE was not
@@ -97,7 +97,7 @@ See [phone-hsm/cli.md](../phone-hsm/cli.md#connectivity) and
 [phone-hsm/user.md](../phone-hsm/user.md#when-the-phone-is-not-on-the-same-bus)
 for the current command.
 
-`xkey/pkg/qrgen` and `xkey/pkg/qrscan` are unchanged and still exist, but as
+`pkg/qrgen` and `pkg/qrscan` are unchanged and still exist, but as
 of this change no `xkey device` (or any other) CLI verb constructs a
 `qrgen.PairingPayload` or drives `qrscan.ScanModePairing` — both packages
 are reachable only as libraries, with no current caller. Reviving a

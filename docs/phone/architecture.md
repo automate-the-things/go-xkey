@@ -6,17 +6,17 @@
 
 Two folders cover the phone integration and they split at a specific seam:
 
-- **[phone-hsm](../phone-hsm/)** documents `xkey/pkg/pairing` — the Noise XX
+- **[phone-hsm](../phone-hsm/)** documents `pkg/pairing` — the Noise XX
   session, the JSON-RPC protocol and its desktop-side bridges
   (`protocol*.go`/`bridge*.go`), and the `xkey device *` CLI group (`scan`,
   `pair`, `list`, `status`, `unpair`, `listen`, `relay`, `attest-device`, and
   more).
-- **This folder** documents `xkey/pkg/phone` — the package that turns a
+- **This folder** documents `pkg/phone` — the package that turns a
   paired phone into a `keybackend.FIDO2KeyBackend` (`PhoneKeyBackend`,
-  `xkey/pkg/phone/phone.go`), the transports that package owns (BLE central
+  `pkg/phone/phone.go`), the transports that package owns (BLE central
   and peripheral roles, USB AOA, a TCP relay responder), device-fingerprint
   continuity checking, and the GUI's `PhoneService`
-  (`xkey/pkg/gui/services/phone_service.go`) that drives pairing and
+  (`pkg/gui/services/phone_service.go`) that drives pairing and
   attestation from the desktop UI.
 
 Where the two overlap — the Noise session, the wire protocol, the `device`
@@ -24,26 +24,26 @@ CLI verbs — this folder links to phone-hsm rather than restating it. BLE GATT
 characteristics and the Android app are covered by
 [../ble/](../ble/architecture.md); this folder links there too.
 
-## The problem `xkey/pkg/phone` solves
+## The problem `pkg/phone` solves
 
 `xkey fido2` needs a `keybackend.FIDO2KeyBackend` to generate and use
 credential keys. Three backends exist: software, TPM 2.0, and phone
-(`xkey/cmd/xkey/cmd/fido2.go:265` validates exactly those three names).
-`xkey/pkg/phone.PhoneKeyBackend` is the phone one: it holds a
+(`cmd/xkey/cmd/fido2.go:265` validates exactly those three names).
+`pkg/phone.PhoneKeyBackend` is the phone one: it holds a
 `pairingproto.Transport` and a `bootstrap.NoiseSession` and turns
 `GenerateCredentialKey`/`Sign`/`LoadKey`/`DeleteKey` into encrypted JSON-RPC
 round trips against the connected phone
-(`xkey/pkg/phone/phone.go:192-245`, `:866-1123`).
+(`pkg/phone/phone.go:192-245`, `:866-1123`).
 
 Private key material never crosses the wire in either direction: keys are
 generated inside the phone's TEE/StrongBox and the backend's
 `Capabilities()` reports `SupportsExport: false`, `SupportsImport: false`
-(`xkey/pkg/phone/phone.go:452-469`).
+(`pkg/phone/phone.go:452-469`).
 
 ## Package shape
 
 ```
-xkey/pkg/phone/
+pkg/phone/
     phone.go              PhoneKeyBackend: keybackend.FIDO2KeyBackend impl
     transport.go           BLECapableTransport (extends pairingproto.Transport)
     ble_transport.go        BLE central role (build tag: ble)
@@ -57,31 +57,31 @@ xkey/pkg/phone/
 
 The USB Accessory Mode (AOA) client — `usb_transport.go` (build tag `usb`),
 its `usb_transport_stub.go` and the `aoa.go` constants — lives in
-`pkg/pairingproto` beside the wire protocol, because root's
-`pkg/api/transport/usb` wraps it too.
+`go-xkms/pkg/pairingproto` beside the wire protocol, because root's
+`go-xkms/pkg/api/transport/usb` wraps it too.
 
 `ble_notify.go` carries desktop-notification wiring for pending biometric
 approvals. Everything under `pairingproto.Transport` is one of four concrete
 transports; `PhoneKeyBackend` is transport-agnostic and is constructed either
 with a BLE transport it manages itself (`NewPhoneKeyBackend`,
-`xkey/pkg/phone/phone.go:247-282`) or with any pre-connected
+`pkg/phone/phone.go:247-282`) or with any pre-connected
 `pairingproto.Transport` (`NewPhoneKeyBackendWithTransport`,
-`xkey/pkg/phone/phone.go:284-304`) — which is how USB and TCP get used.
+`pkg/phone/phone.go:284-304`) — which is how USB and TCP get used.
 
 ## Two build tags gate two hardware dependencies
 
 | Tag | Enables | Why gated |
 |---|---|---|
 | `ble` | `BLETransport` (central), `BLEPeripheral` (peripheral) | `tinygo.org/x/bluetooth` and BlueZ D-Bus are Linux/BlueZ-specific |
-| `usb` | `pairingproto.USBTransport`, AOA constants (`pkg/pairingproto/aoa.go`) | `google/gousb`'s libusb cgo dependency has no static/`CGO_ENABLED=0` build, so static release and FIPS-lane binaries exclude it (`pkg/pairingproto/usb_transport_stub.go:24-29`) |
+| `usb` | `pairingproto.USBTransport`, AOA constants (`go-xkms/pkg/pairingproto/aoa.go`) | `google/gousb`'s libusb cgo dependency has no static/`CGO_ENABLED=0` build, so static release and FIPS-lane binaries exclude it (`go-xkms/pkg/pairingproto/usb_transport_stub.go:24-29`) |
 
 Without a tag, the corresponding type still compiles (stub files mirror the
 real exported surface field-for-field) but every method returns
 `ErrBLEUnavailable` or `pairingproto.ErrUSBUnavailable`
-(`xkey/pkg/phone/ble_transport_stub.go`, `pkg/pairingproto/usb_transport_stub.go`).
+(`pkg/phone/ble_transport_stub.go`, `go-xkms/pkg/pairingproto/usb_transport_stub.go`).
 This is why `xkey fido2 --backend phone` on a build without `ble` fails with
 `ErrFIDO2BLENotAvailable` rather than a panic
-(`xkey/cmd/xkey/cmd/fido2_phone_stub.go:24-30`).
+(`cmd/xkey/cmd/fido2_phone_stub.go:24-30`).
 
 ## Bidirectional roles, not a fixed client/server split
 
@@ -89,14 +89,14 @@ Nothing here is a fixed "phone is always the server" design:
 
 - **Desktop as BLE central, phone as GATT peripheral** — the ordinary case.
   `BLETransport` scans, connects, and drives the Noise XX handshake as
-  initiator (`xkey/pkg/phone/phone.go:476-634`).
+  initiator (`pkg/phone/phone.go:476-634`).
 - **Desktop as BLE peripheral, phone as GATT central** — `BLEPeripheral`
   advertises and accepts a connection, driving the handshake as responder.
-  Wired into `xkey device listen` (`xkey/cmd/xkey/cmd/device_listen.go:248`);
+  Wired into `xkey device listen` (`cmd/xkey/cmd/device_listen.go:248`);
   see phone-hsm's [cli.md](../phone-hsm/cli.md) for the verb.
 - **TCP relay** — `TCPPairingServer` is this host's Noise responder over a
   plain TCP listener (default loopback-only, `127.0.0.1:8444`,
-  `xkey/pkg/phone/tcp_server.go:55`), for networks where BLE does not reach.
+  `pkg/phone/tcp_server.go:55`), for networks where BLE does not reach.
   Wired into `xkey device relay` (go-xkms#1306): pinned to a specific paired
   device's Noise static key (`TCPPairingConfig.ExpectedRemoteStatic`) and
   gated on the same live attestation proof `xkey device listen` requires
@@ -106,7 +106,7 @@ Nothing here is a fixed "phone is always the server" design:
   cli.md.
 - **USB AOA** — `USBTransport` is the desktop acting as USB host while the
   phone switches into Android Open Accessory mode
-  (`pkg/pairingproto/usb_transport.go`, `aoa.go`). The same low-level
+  (`go-xkms/pkg/pairingproto/usb_transport.go`, `aoa.go`). The same low-level
   transport is wrapped by the SDK-facing `go-xkms/pkg/api/transport/usb`
   package that xkmsd uses to reach a phone directly (see phone-hsm's
   api.md, "The seventh transport").
@@ -120,30 +120,30 @@ it (phone-hsm's [architecture.md](../phone-hsm/architecture.md)).
 Two distinct checks bind a connection to the phone it was paired with, and
 this package owns only the first:
 
-1. **Fingerprint continuity** (`xkey/pkg/phone/fingerprint.go`) —
+1. **Fingerprint continuity** (`pkg/phone/fingerprint.go`) —
    `DecodeDeviceFingerprint` decodes the SHA-256 of the paired device's
    attestation leaf SubjectPublicKeyInfo, stored from pairing time, into the
    bytes the pre-handshake identity exchange compares against what the peer
    presents. It fails closed: a non-empty value that does not decode to
    exactly `DeviceFingerprintSize` (32) bytes returns
    `*InvalidDeviceFingerprintError`, never a silent "no fingerprint
-   configured" (`xkey/pkg/phone/fingerprint.go:129-196`). This is a
+   configured" (`pkg/phone/fingerprint.go:129-196`). This is a
    continuity check, not a live proof — the value is a public key hash and
    the connection has no verified chain at the moment it is compared.
 2. **Live attestation** (`PhoneKeyBackendConfig.RequireLiveAttestation`
-   and `.LiveAttest`, `xkey/pkg/phone/phone.go:138-159`) — the #129
+   and `.LiveAttest`, `pkg/phone/phone.go:138-159`) — the #129
    challenge-response proof that the peer currently holds the attested key,
    run once per connection via `proveLiveness`
-   (`xkey/pkg/phone/phone.go:708-746`) immediately after the Noise
+   (`pkg/phone/phone.go:708-746`) immediately after the Noise
    handshake and before the backend serves any request. A device whose
    pairing record requires this and supplies no verifier gets
    `ErrLiveAttestationUnavailable` rather than a silently skipped check
-   (`xkey/pkg/phone/errors.go:35-44`) — a deliberate fail-closed choice: the
+   (`pkg/phone/errors.go:35-44`) — a deliberate fail-closed choice: the
    whole point of `RequireLiveAttestation` is that a missing verifier must
    never look like "no live-attestation policy".
 
 The attestation protocol itself (`local.attestKey`, `remote.attestDevice`,
-the certificate-chain verification) is `xkey/pkg/pairing`'s
+the certificate-chain verification) is `pkg/pairing`'s
 `protocol_attestation.go`/`bridge_attestation.go`, documented in phone-hsm's
 engineering.md.
 
@@ -159,12 +159,12 @@ engineering.md, "Live attestation on a phone-initiated connection".
 host's own xkmsd, so the phone can also act as a client against this
 machine's key backends:
 
-1. `createFIDO2PhoneKeyBackend` (`xkey/cmd/xkey/cmd/fido2_device.go`)
+1. `createFIDO2PhoneKeyBackend` (`cmd/xkey/cmd/fido2_device.go`)
    resolves the paired device from `devices.yaml`, builds a
    `PhoneKeyBackendConfig` (with the stored fingerprint and
    `RequireLiveAttestation` wired in via `newPairedDeviceBackendConfig`),
    connects, then calls `connectXKMSdBridge`.
-2. `connectXKMSdBridge` (`xkey/cmd/xkey/cmd/fido2_phone_bridge.go:177-224`)
+2. `connectXKMSdBridge` (`cmd/xkey/cmd/fido2_phone_bridge.go:177-224`)
    is a no-op unless `xkmsd.enabled` is set in config. When enabled it
    dials xkmsd with the SDK client, builds a `pairing.Bridge`
    (`pairing.NewBridge`), and calls
@@ -175,43 +175,58 @@ machine's key backends:
 3. The returned backend is `phoneBackendWithBridge`, which embeds
    `*phone.PhoneKeyBackend` and additionally closes the xkmsd SDK client and
    any TPM handle opened for device-enrollment support on `Close()`
-   (`xkey/cmd/xkey/cmd/fido2_phone_bridge.go:139-165`).
+   (`cmd/xkey/cmd/fido2_phone_bridge.go:139-165`).
 
 See [engineering.md](engineering.md) for the full `xkmsd.*` configuration
 key list this depends on; there are no CLI flags for it.
 
 ## GUI layer: PhoneService
 
-`xkey/pkg/gui/services/phone_service.go` is the Wails-bound service behind
+`pkg/gui/services/phone_service.go` is the Wails-bound service behind
 the desktop GUI's **Pairing** view
-(`xkey/frontend/src/views/Pairing.svelte`, `PairingDetail.svelte`,
-`xkey/frontend/src/lib/components/PairBLEDialog.svelte`). It composes:
+(`frontend/src/views/Pairing.svelte`, `PairingDetail.svelte`,
+`frontend/src/lib/components/PairBLEDialog.svelte`). It composes:
 
 - `phone.BLETransport` for scan/connect (GUI pairing is BLE-only; USB AOA
   and TCP relay are CLI-only paths today — verified by the absence of any
   `USBTransport`/`TCPPairingServer` construction in
-  `xkey/pkg/gui/services/phone_service.go`).
-- `xkey/pkg/pairing` for the Noise session and attestation policy types.
-- `xkey/pkg/attestation` (imported as `xkeyAttestation`) for attestation
+  `pkg/gui/services/phone_service.go`).
+- `pkg/pairing` for the Noise session and attestation policy types.
+- `pkg/attestation` (imported as `xkeyAttestation`) for attestation
   verification.
 - The GUI's `BarrierService`, through `pairing.NoiseKeyBarrier`, to seal the
   local Noise static private key at rest rather than write it in plaintext
   (`SetBarrierService`, `resolveNoiseKeyBarrier`,
-  `xkey/pkg/gui/services/phone_service.go:364-461`) — the same #42 barrier
+  `pkg/gui/services/phone_service.go:364-461`) — the same #42 barrier
   rule phone-hsm's engineering.md documents for the CLI path.
-- `xkey/pkg/gui/events` to push connection/pairing/attestation events to the
+- `pkg/gui/events` to push connection/pairing/attestation events to the
   Svelte frontend, and a `PhoneStatusChangeFunc` hook the systray uses to
-  reflect connection state (`xkey/pkg/gui/app.go:2376-2383`).
+  reflect connection state (`pkg/gui/app.go:2376-2383`).
 
 See [engineering.md](engineering.md) for the exported method groups and
 [api.md](api.md) for the Wails-facing surface.
+
+## TCP is off by default
+
+The TCP transport is off by default. `pairing.NewTCPTransport` and
+`phone.NewTCPPairingServer` refuse with `*pairing.TCPTransportDisabledError`
+(`errors.Is(err, pairing.ErrTCPTransportDisabled)`) before any dial or bind
+unless their config sets `TCPEnabled` (`pkg/pairing/tcp_transport.go`). A nil
+config is refused too. `xkey device relay` and `cmd/e2eprobe` set it only when
+one of these is given:
+
+- the config key `phone.tcp_transport_enabled: true`, or
+- the flag `--enable-tcp`.
+
+The refusal names both. `xkey device relay` checks the opt-in before it reads
+the SO PIN, the barrier or the devices file, so a refused relay binds nothing.
 
 ## What is out of scope here
 
 - `go-xkms/pkg/backend/phone` — the xkmsd-side `types.KeyProvider`
   implementation that lets an xkmsd server offer phone-backed keys through
   the general Backend API, proxying to the phone over `local.*` JSON-RPC
-  (`pkg/backend/phone/backend.go:53-62`). It is a `go-xkms` root capability,
+  (`go-xkms/pkg/backend/phone/backend.go:53-62`). It is a `go-xkms` root capability,
   listed as the `phone` row of the capability matrix in
   [`../../../docs/crypto-backends/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/engineering.md);
   phone-hsm's architecture.md also places it in its component table. This

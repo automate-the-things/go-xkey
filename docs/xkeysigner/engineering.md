@@ -2,7 +2,7 @@
 
 > **Status: NORMATIVE** · Feature: `xkeysigner` · Module: `go-xkey` · Last verified: 2026-10-09
 
-`pkg/xkeysigner` lives in the **root `go-xkms` module**
+`go-xkms/pkg/xkeysigner` lives in the **root `go-xkms` module**
 (`github.com/jeremyhahn/go-xkms/pkg/xkeysigner`), not `xkey`; it is
 documented in this folder because its only reason to exist is xkey's
 GUI-side IPC daemon (`architecture.md`), and `xkey/docs/README.md` tracks
@@ -10,7 +10,7 @@ it as one of the product's feature folders.
 
 ## Exported surface
 
-### `pkg/xkeysigner` (`signer.go`, `tls.go`)
+### `go-xkms/pkg/xkeysigner` (`signer.go`, `tls.go`)
 
 | Symbol | Kind | Notes |
 |---|---|---|
@@ -83,14 +83,14 @@ is; `*rsa.PSSOptions` adds `padding: "pss"` and the salt length. A hash
 outside the three above fails with `ErrUnsupportedHash` before anything is
 sent (`signParams`, `signer.go`).
 
-This is a client-side mirror of two actions of `xkey/pkg/ipc`'s
+This is a client-side mirror of two actions of `pkg/ipc`'s
 `MessageTypePKCS11` protocol, whose payloads are the SDK transport types
 `SignRequest`/`SignResponse` and
 `GetPIVCertificateRequest`/`GetPIVCertificateResponse`
-(`xkey/pkg/ipc/pkcs11_types.go`); the server side that answers it is
+(`pkg/ipc/pkcs11_types.go`); the server side that answers it is
 `services.PKCS11IPCHandler` (`architecture.md`).
 
-## Errors (`pkg/xkeysigner/errors.go`)
+## Errors (`go-xkms/pkg/xkeysigner/errors.go`)
 
 | Sentinel | Condition |
 |---|---|
@@ -116,7 +116,7 @@ In order (`signer.go:136-142, 308-318`):
 4. `/tmp/xkey-$UID/xkey.sock`
 
 The fallback is a deliberately independent re-implementation of the same
-logic in `xkey/pkg/ipc/socket.go`'s `DefaultSocketPath()` — comment at
+logic in `pkg/ipc/socket.go`'s `DefaultSocketPath()` — comment at
 `signer.go:308-311` states why: avoiding a circular import from the root
 module back into `xkey`.
 
@@ -124,6 +124,6 @@ module back into `xkey`.
 
 | Layer | File | What it proves |
 |---|---|---|
-| `pkg/xkeysigner` | `signer_test.go` | valid/nil/default config resolution, all four valid slots, invalid slot, connection failure, `signParams` digest/PSS/no-hash/unsupported-hash encoding and the `data_is_digest` flag on the wire, `Public`/`Sign`/`Certificate` success and every error path above, `Close` idempotency, `itoa` |
-| `pkg/xkeysigner` | `tls_test.go` | `TLSCertificate`/`TLSClientConfig` success, nil config, no certificate available, invalid slot, CA cert / server name wiring, invalid/empty CA PEM |
+| `go-xkms/pkg/xkeysigner` | `signer_test.go` | valid/nil/default config resolution, all four valid slots, invalid slot, connection failure, `signParams` digest/PSS/no-hash/unsupported-hash encoding and the `data_is_digest` flag on the wire, `Public`/`Sign`/`Certificate` success and every error path above, `Close` idempotency, `itoa` |
+| `go-xkms/pkg/xkeysigner` | `tls_test.go` | `TLSCertificate`/`TLSClientConfig` success, nil config, no certificate available, invalid slot, CA cert / server name wiring, invalid/empty CA PEM |
 | `sdk/go` | `xkey_auth_test.go` | `WithXKeyAuth` success/empty-path/no-server, `xkeyAuthResolver.ResolveTLSConfig`/`HasCertificate` true and false paths |

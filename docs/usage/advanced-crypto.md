@@ -1,7 +1,7 @@
 # Advanced Cryptography Guide
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: the ECIES and ECDH helper packages `pkg/crypto/ecies` and `pkg/crypto/ecdh`, which are Go library APIs with no server or CLI surface of their own.
+> Scope: the ECIES and ECDH helper packages `go-xkms/pkg/crypto/ecies` and `go-xkms/pkg/crypto/ecdh`, which are Go library APIs with no server or CLI surface of their own.
 
 This guide covers public-key encryption with ECIES, key agreement with ECDH,
 and HKDF key derivation. For ECDH with a key held in a backend, use the server
@@ -10,8 +10,8 @@ operation `POST /api/v1/keys/derive-ecdh` or `xkmsctl key derive-ecdh` (see
 
 ## ECIES
 
-`pkg/crypto/ecies` encrypts a message to the holder of an ECDSA key on P-256,
-P-384 or P-521. `Encrypt` (`pkg/crypto/ecies/ecies.go:111`):
+`go-xkms/pkg/crypto/ecies` encrypts a message to the holder of an ECDSA key on P-256,
+P-384 or P-521. `Encrypt` (`go-xkms/pkg/crypto/ecies/ecies.go:111`):
 
 1. Generates an ephemeral key pair on the recipient's curve.
 2. Runs ECDH between the ephemeral private key and the recipient's public key.
@@ -127,7 +127,7 @@ wrappedKey, err := ecies.Encrypt(rand.Reader, recipientPub, dataKey, nil)
 ### Performance
 
 The package has benchmarks for each curve, with and without AAD
-(`pkg/crypto/ecies/ecies_test.go:1004`):
+(`go-xkms/pkg/crypto/ecies/ecies_test.go:1004`):
 
 ```bash
 go test -run '^$' -bench . ./pkg/crypto/ecies
@@ -135,10 +135,10 @@ go test -run '^$' -bench . ./pkg/crypto/ecies
 
 ## ECDH
 
-`pkg/crypto/ecdh` wraps the Go standard library's `crypto/ecdh` for ECDSA keys:
+`go-xkms/pkg/crypto/ecdh` wraps the Go standard library's `crypto/ecdh` for ECDSA keys:
 
 - `DeriveSharedSecret(priv *ecdsa.PrivateKey, pub *ecdsa.PublicKey)`
-  (`pkg/crypto/ecdh/ecdh.go:56`) returns the raw shared secret. Both keys must
+  (`go-xkms/pkg/crypto/ecdh/ecdh.go:56`) returns the raw shared secret. Both keys must
   be on the same curve: P-256, P-384 or P-521.
 - `DeriveKey(sharedSecret, salt, info []byte, keyLength int)` (`ecdh.go:105`)
   runs HKDF-SHA256 on the secret. The salt may be nil.

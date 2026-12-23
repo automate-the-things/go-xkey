@@ -1,11 +1,11 @@
 # xkey auth -- Server Authentication
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: the `xkey auth` command group (`xkey/cmd/xkey/cmd/auth.go`, `auth_session.go`).
+> Scope: the `xkey auth` command group (`cmd/xkey/cmd/auth.go`, `auth_session.go`).
 
 Manage authentication with xkms servers. Server entries and tokens are stored
 under `data/auth/` in the xkey home (`~/.xkey` by default, or `$XKEY_HOME`),
-encrypted at rest when a barrier is active (`xkey/cmd/xkey/cmd/auth.go:323`).
+encrypted at rest when a barrier is active (`cmd/xkey/cmd/auth.go:323`).
 
 ## Command Tree
 

@@ -5,11 +5,11 @@
 
 Unified JWT token storage for xkey. All tokens obtained from OIDC, FIDO2, PIV and bootstrap logins are persisted through a single interface, keyed by normalized server URL.
 
-**Package:** `xkey/pkg/tokenstore/`
+**Package:** `pkg/tokenstore/`
 
 ## Overview
 
-The token store decouples token acquisition (OIDC, FIDO2, bootstrap) from token consumption (API Explorer, CLI commands). Tokens are stored as JSON entries keyed by normalized server URL (lowercase, trailing slash stripped), so `https://KMS.Example.Com/` and `https://kms.example.com` resolve to the same entry (`xkey/pkg/tokenstore/dao_store.go:26`).
+The token store decouples token acquisition (OIDC, FIDO2, bootstrap) from token consumption (API Explorer, CLI commands). Tokens are stored as JSON entries keyed by normalized server URL (lowercase, trailing slash stripped), so `https://KMS.Example.Com/` and `https://kms.example.com` resolve to the same entry (`pkg/tokenstore/dao_store.go:26`).
 
 ## API
 
@@ -86,10 +86,10 @@ This ensures consistent key derivation regardless of how the URL is provided.
 | `ErrInvalidDir` | Empty directory passed to `Open` |
 | `ErrDAOCreation` | `NewDAOStore` could not build the DAO |
 
-Errors are declared in `xkey/pkg/tokenstore/errors.go:22-87`.
+Errors are declared in `pkg/tokenstore/errors.go:22-87`.
 
 ## Cross-References
 
 - [Barrier Architecture](../seal/architecture.md) - Encryption at rest
 - [Server Registry](server-registry.md) - Maps server URLs to CA fingerprints
-- [API Explorer](../gui/api-explorer.md) - Reads tokens from the store (`xkey/pkg/gui/services/api_explorer_service.go:133`)
+- API Explorer ([gui/](../gui/architecture.md)) - Reads tokens from the store (`pkg/gui/services/api_explorer_service.go:133`)

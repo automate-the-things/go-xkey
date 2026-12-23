@@ -27,8 +27,8 @@ it is talking to the paired phone, and the phone needs to know it is talking to
 the paired desktop.
 
 Above the session sits a JSON-RPC protocol split by concern. The wire types
-are in `pkg/pairingproto/`; xkey's bridges that serve them are in
-`xkey/pkg/pairing/`:
+are in `go-xkms/pkg/pairingproto/`; xkey's bridges that serve them are in
+`pkg/pairing/`:
 
 | Concern | Protocol file | Bridge |
 |---|---|---|
@@ -44,7 +44,7 @@ are in `pkg/pairingproto/`; xkey's bridges that serve them are in
 | local / remote modes | `protocol_local.go`, `protocol_remote.go` | — |
 
 The PIV, OATH, and sync bridges delegate to real xkey services
-(`xkey/pkg/oath`, `xkey/pkg/sync`, and PIV certificate storage) that the CLI
+(`pkg/oath`, `pkg/sync`, and PIV certificate storage) that the CLI
 wires into `BridgeConfig` per host; the backup bridge does not yet, pending
 an open key-sourcing and persistence decision. See
 [`engineering.md`](engineering.md) §"Bridge collaborators are optional, and
@@ -52,7 +52,7 @@ say so honestly" for the wiring contract and what each unconfigured method
 reports.
 
 Transports: USB AOA (`go-xkms/pkg/api/transport/usb`), TCP relay
-(`xkey/pkg/pairing/tcp_transport.go`), and BLE. `pkg/pairingproto/fragmentation.go`
+(`pkg/pairing/tcp_transport.go`), and BLE. `go-xkms/pkg/pairingproto/fragmentation.go`
 exists because none of these carry arbitrarily large frames.
 
 Rejected alternatives:
@@ -71,7 +71,7 @@ Rejected alternatives:
 |---|---|---|
 | Pairing wire protocol | `go-xkms/pkg/pairingproto` | go-xkms |
 | Noise XX session | `go-xkms/pkg/trust/bootstrap` | go-xkms |
-| Bridges, pairing record, TCP relay | `xkey/pkg/pairing` | go-xkms |
+| Bridges, pairing record, TCP relay | `pkg/pairing` | go-xkms |
 | Phone key backend | `go-xkms/pkg/backend/phone` | go-xkms |
 | USB AOA transport | `go-xkms/pkg/api/transport/usb` | go-xkms |
 | Android attestation verification | `go-xkms/pkg/attestation/android` | go-xkms |
@@ -81,7 +81,7 @@ Capability rows: **"Phone-as-HSM pairing (wire contract)"** in the ownership
 register, and **"Phone pairing (xkey-android)"** under the xkey product surface.
 
 **The persisted pairing record also has one owner.** `pairing.PairedDevice`
-(`xkey/pkg/pairing/device.go`) is the single type for the record `devices.yaml`
+(`pkg/pairing/device.go`) is the single type for the record `devices.yaml`
 holds; the CLI (`cmd/xkey/cmd`) and the GUI (`pkg/gui/services`) both read and
 write it directly rather than each keeping their own mirror of the file, and
 the GUI's Wails-facing view model is a projection of it, never a second
@@ -162,7 +162,7 @@ phone's attestation fingerprint into the Noise prologue.
 
 ## Known constraint: the cipher suite is fixed and not FIPS-approved
 
-`NoiseXXProtocolName` (go-xkms `pkg/trust/bootstrap`, reached through
+`NoiseXXProtocolName` (go-xkms `go-xkms/pkg/trust/bootstrap`, reached through
 `sdk/go/bootstrap`) is a constant. ChaChaPoly is not a FIPS-approved cipher,
 there is no AES-GCM alternative, and the suite is also fixed in
 the Android compatibility tests. Under the portfolio's FIPS mandate that is a

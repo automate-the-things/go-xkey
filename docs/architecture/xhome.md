@@ -1,13 +1,13 @@
 # xhome - Unified Path Resolution
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> The `xhome` package's home and data-directory resolution, cited from `xkey/pkg/xhome/xhome.go`; cross-cutting, no feature folder.
+> The `xhome` package's home and data-directory resolution, cited from `pkg/xhome/xhome.go`; cross-cutting, no feature folder.
 
-The `xhome` package (`xkey/pkg/xhome`) provides unified path resolution for xKey. Every component -- CLI, GUI, LUKS, barrier, config loader -- resolves paths through a single `Home` value so that the data directory is never hard-coded in multiple places.
+The `xhome` package (`pkg/xhome`) provides unified path resolution for xKey. Every component -- CLI, GUI, LUKS, barrier, config loader -- resolves paths through a single `Home` value so that the data directory is never hard-coded in multiple places.
 
 ## Resolution Order
 
-`Resolve()` probes four strategies in order and returns the first valid candidate (`resolve`, `xkey/pkg/xhome/xhome.go:135`):
+`Resolve()` probes four strategies in order and returns the first valid candidate (`resolve`, `pkg/xhome/xhome.go:135`):
 
 | Priority | Strategy | Path | Notes |
 |----------|----------|------|-------|
@@ -114,7 +114,7 @@ func ResetRoot()           // Clear the override
 
 The `xkey` CLI never hard-codes `~/.xkey/data`. Every command group that
 persists state resolves the data directory through one chain in
-`xkey/cmd/xkey/cmd/datadir.go`, then appends its own feature segment:
+`cmd/xkey/cmd/datadir.go`, then appends its own feature segment:
 
 | Priority | Source | Notes |
 |----------|--------|-------|
@@ -141,7 +141,7 @@ empty data directory). Feature groups obtain `<dataDir>/<feature>` from
 
 Because they share the chain, all of these groups honour `XKEY_HOME`, the
 portable `.xkey-home` marker, `XKEY_DATA_DIR` and `data_dir` identically.
-A test in the CLI package (`TestNoAdHocDataDirLiterals`, `xkey/cmd/xkey/cmd/datadir_adoption_test.go:723`) fails the build
+A test in the CLI package (`TestNoAdHocDataDirLiterals`, `cmd/xkey/cmd/datadir_adoption_test.go:723`) fails the build
 if any command source outside `datadir.go` spells the data directory by
 hand.
 

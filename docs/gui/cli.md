@@ -5,7 +5,7 @@
 The GUI has no launch subcommand of its own (`xkey app-access`, below, only
 changes one of its settings) — `xkey` is one binary that launches
 either the GUI or the Cobra CLI tree depending on how it is invoked. This page
-documents that dispatch, implemented in `xkey/cmd/xkey/main.go:41-94`.
+documents that dispatch, implemented in `cmd/xkey/main.go:41-94`.
 
 ## Dispatch rules
 

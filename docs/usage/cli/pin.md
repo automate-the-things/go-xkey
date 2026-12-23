@@ -1,10 +1,10 @@
 # CLI Reference: PIN Commands
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: `xkmsctl pin`, the go-xkms server CLI (`cmd/xkmsctl/pin.go`); the normative reference is [`docs/pin-management/cli.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/pin-management/cli.md).
+> Scope: `xkmsctl pin`, the go-xkms server CLI (`go-xkms/cmd/xkmsctl/pin.go`); the normative reference is [`docs/pin-management/cli.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/pin-management/cli.md).
 
 > **Scope:** this page documents the go-xkms **server** CLI `xkmsctl pin`
-> (source: `cmd/xkmsctl/`), **not** the `xkey` desktop CLI. It lives under
+> (source: `go-xkms/cmd/xkmsctl/`), **not** the `xkey` desktop CLI. It lives under
 > `xkey/docs/` for historical reasons. For the xkey command tree
 > see [the xkey CLI reference](README.md).
 
@@ -12,7 +12,7 @@ The `pin` command group manages the Security Officer (SO) PIN and the user PIN
 on an xkmsd server. The SO PIN authorizes privileged operations: setting the
 user PIN and resetting the lockout counter. The user PIN authorizes day-to-day
 operations. Every subcommand connects to the server named by the global
-`--server` flag (`cmd/xkmsctl/pin.go:298`).
+`--server` flag (`go-xkms/cmd/xkmsctl/pin.go:298`).
 
 ```
 xkmsctl pin
@@ -28,7 +28,7 @@ xkmsctl pin
 
 ## Supplying PINs
 
-Every PIN flag resolves the same way (`cmd/xkmsctl/prompt.go:57`):
+Every PIN flag resolves the same way (`go-xkms/cmd/xkmsctl/prompt.go:57`):
 
 1. A value other than `-` is used as given. It is then visible in the process
    list.
@@ -36,8 +36,8 @@ Every PIN flag resolves the same way (`cmd/xkmsctl/prompt.go:57`):
 3. An omitted flag prompts on stderr without echo when stdin is a terminal,
    and otherwise reads one line from stdin.
 
-An empty PIN is refused (`cmd/xkmsctl/prompt.go:93`). Flags are defined at
-`cmd/xkmsctl/pin.go:500` onward.
+An empty PIN is refused (`go-xkms/cmd/xkmsctl/prompt.go:93`). Flags are defined at
+`go-xkms/cmd/xkmsctl/pin.go:500` onward.
 
 ## Commands
 
@@ -94,7 +94,7 @@ xkmsctl pin user-set
 
 Shows the failed attempts, the maximum attempts and whether the PIN is locked,
 plus the lock expiry and the seconds until recovery when they apply
-(`cmd/xkmsctl/pin.go:439`). Takes the global `-o json`.
+(`go-xkms/cmd/xkmsctl/pin.go:439`). Takes the global `-o json`.
 
 ```bash
 xkmsctl pin lockout

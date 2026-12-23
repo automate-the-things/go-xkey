@@ -8,13 +8,13 @@ End-to-end credential and TOTP autofill for the xKey browser extension:
 domain matching, policy, rate limiting and CTAP2 assertion verification
 (`go-xkms/pkg/autofill`, root module, reached only through `sdk/go/autofill.go`
 per the SDK boundary in `xkey/CLAUDE.md`), the native messaging host and its
-extension-pairing ceremony (`xkey/pkg/nativemsg`), the IPC protocol between
-the host and either server (`xkey/pkg/ipc`), the `AutoFillService`
-(`xkey/pkg/gui/services/autofill_service.go`) that implements it, and the two
+extension-pairing ceremony (`pkg/nativemsg`), the IPC protocol between
+the host and either server (`pkg/ipc`), the `AutoFillService`
+(`pkg/gui/services/autofill_service.go`) that implements it, and the two
 processes that can host that service: the desktop GUI
 (`pkg/gui/app.go`) and the headless daemon (`xkey extension serve`,
 `cmd/xkey/cmd/extension_serve.go`). The browser extension itself
-(`xkey/extension/`, TypeScript/Manifest V3) is covered at the level the Go
+(`extension/`, TypeScript/Manifest V3) is covered at the level the Go
 side needs to reason about the protocol, not exhaustively.
 
 Out of scope: the credential stores autofill reads from
@@ -129,7 +129,7 @@ described, it also owns:
   issuers rarely spell a domain exactly (e.g., issuer "GitHub" for
   `github.com`).
 
-### Native messaging (`xkey/pkg/nativemsg`)
+### Native messaging (`pkg/nativemsg`)
 
 Two independent layers, both required before autofill traffic flows:
 
@@ -171,7 +171,7 @@ the relay loop starts. `relayLoop` also re-checks pairing on every message
 (`PairingVerifier.Reload` + `IsPairedForOrigin`) so a GUI-side "Unpair" click
 disconnects an active session on its next message, without polling.
 
-### IPC protocol (`xkey/pkg/ipc`)
+### IPC protocol (`pkg/ipc`)
 
 Unix domain socket (mode `0600`, directory mode `0700`; ownership transferred
 to `SUDO_UID`/`SUDO_GID` when launched under `sudo`), JSON message framing,
@@ -183,7 +183,7 @@ the two-method interface (`HandlePairingNotifyCode`,
 `HandlePairingCompleted`) the native host uses to tell whichever server is
 running about a pairing ceremony in progress.
 
-### Browser extension (`xkey/extension/`)
+### Browser extension (`extension/`)
 
 Manifest V3, Chrome and Firefox. Background service worker owns the native
 messaging connection and encryption; content script detects password/TOTP
