@@ -84,7 +84,9 @@ func TestRunTPMInfo_Simulator_Text(t *testing.T) {
 	if !strings.Contains(out, "TPM Information") {
 		t.Errorf("output = %q, want a %q heading", out, "TPM Information")
 	}
-	if wantType := fmt.Sprintf("  Type:             %s\n", tpmTypeText(tpmTypeSoftware)); !strings.Contains(out, wantType) {
+	// The whole line, spelled out rather than built with tpmTypeText, so a
+	// bare type or a type presented as verified fails.
+	if wantType := "\n  Type:             Software (as the TPM reports itself, not verified)\n"; !strings.Contains(out, wantType) {
 		t.Errorf("output = %q, want the type line %q", out, wantType)
 	}
 	if wantProvisioned := fmt.Sprintf("  Provisioned:      %t\n", false); !strings.Contains(out, wantProvisioned) {
