@@ -27,6 +27,7 @@ Once a root is resolved, the CLI keeps its files in these places beneath it:
   config.yaml      # ConfigPath()   - application configuration
   xkey.luks        # LUKSPath()     - LUKS2 encrypted container
   devices.yaml     # paired device configs (getDevicesConfigPath, cmd/xkey/cmd/device.go)
+  backups/         # default `xkey backup` directory (see the API Reference below)
   data/            # DataDir()      - barrier-encrypted data
     trust/         # public CA certificates (`xkey trust`, the same <data>/trust the GUI opens)
 ```
