@@ -27,8 +27,8 @@ These suites live under `test/xkmsd/`, outside `./test/integration/...`, which r
 
 At go-xkms v0.67.0-alpha the server's sealed window reports barrier status without `initialized_at`, so `xkmsdtest.Start` fails with `xkmsdtest.ErrBarrierUninitialized`. Each suite's `TestMain` then prints `SKIP` and passes; any other failure still fails. Set `XKMSDTEST_REQUIRE_UNSEAL=1` to make the skip fail. It lifts when `go.mod` moves to a go-xkms whose sealed window reports `initialized_at` (bump `XKMS_REF` in CI with it).
 
-At go-xkms v0.70.4-alpha (`XKMS_REF` in CI) the API suite's xkmsd starts unsealed with `XKMSDTEST_REQUIRE_UNSEAL=1` set, so the skip no longer fires there.
+At go-xkms v0.70.6-alpha (`XKMS_REF` in CI) the API suite's xkmsd starts unsealed with `XKMSDTEST_REQUIRE_UNSEAL=1` set, so the skip no longer fires there.
 
 ## Known failure
 
-At go-xkms v0.70.4-alpha, `TestXkeySSHConsoleNoKeyOwner/mcp` and `TestXkeySSHMultiProtocol/mcp` fail with `tool 'xkms_ssh_keys_generate' not found`. The server serves the SSH tools under their `xkms_v1_KeystoreService_SSH*` names, while the SDK's MCP client (sdk/go `client/ssh/mcp.go`, through go-xkms `pkg/mcptool.ToolName`) still calls `ssh.keys.generate` and the other old names. The fix belongs in go-xkms; go-xkey does not adapt the names and does not skip the tests.
+At go-xkms v0.70.6-alpha, `TestXkeySSHConsoleNoKeyOwner/mcp` and `TestXkeySSHMultiProtocol/mcp` fail with `tool 'xkms_ssh_keys_generate' not found`. The server serves the SSH tools under their `xkms_v1_KeystoreService_SSH*` names, while the SDK's MCP client (sdk/go `client/ssh/mcp.go`, through go-xkms `pkg/mcptool.ToolName`) still calls `ssh.keys.generate` and the other old names. The fix belongs in go-xkms; go-xkey does not adapt the names and does not skip the tests.
