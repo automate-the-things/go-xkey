@@ -1,6 +1,7 @@
 # go-xkey specification
 
 > **Status: NORMATIVE** · Last verified: 2026-12-23
+> Conflicts with this document are defects.
 > What go-xkey is, and every feature it has, with requirements and status. The plan by issue is [ROADMAP.md](../ROADMAP.md).
 
 **Rule 1.** This file lists what the project is and every feature, with requirements and status. A feature listed here, in any status, is never deleted: not its docs, its code or its issues. Removing or re-scoping a feature needs the owner's change to this file.
