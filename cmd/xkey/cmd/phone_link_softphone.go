@@ -30,9 +30,11 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"sync"
 
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	"github.com/automate-the-things/go-xkey/pkg/phone"
+	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 )
 
 const (
@@ -137,34 +139,99 @@ func openPhoneTransport(cfg *phone.BLETransportConfig) (pairingTransport, error)
 	return &softphoneTransport{TCPTransport: tcp, address: tcpCfg.Address, logger: logger}, nil
 }
 
-// openPhoneKeyBackend dials the software phone and hands the connected link
-// to phone.NewPhoneKeyBackendWithTransport, whose non-BLE Connect expects the
-// transport already connected. cfg.OwnsStaticKey keeps its meaning: a failure
-// before the hand-over releases an owned key here, as NewPhoneKeyBackend does
-// for a Bluetooth failure, and from the hand-over on the backend's own rules
-// decide.
+// openPhoneKeyBackend builds the phone key backend over a software-phone link
+// that is opened -- address checked, banner printed, socket dialled -- on the
+// backend's first send, which is its Connect handshake: as with Bluetooth, a
+// phone that cannot be reached fails at Connect, not at construction. The
+// config, and with it cfg.OwnsStaticKey, goes to
+// phone.NewPhoneKeyBackendWithTransport unchanged, so its rules alone decide
+// who releases the key.
 func openPhoneKeyBackend(cfg *phone.PhoneKeyBackendConfig) (*phone.PhoneKeyBackend, error) {
 	if cfg == nil {
 		cfg = phone.DefaultPhoneKeyBackendConfig()
 	}
-	release := func() {
-		if cfg.OwnsStaticKey && cfg.LocalStaticKey != nil {
-			cfg.LocalStaticKey.Destroy()
-			cfg.LocalStaticKey = nil
-		}
-	}
-	tcp, err := newSoftphoneTCP(&pairing.TCPTransportConfig{
+	return phone.NewPhoneKeyBackendWithTransport(cfg, &softphoneBackendLink{cfg: pairing.TCPTransportConfig{
 		ConnectTimeout:   cfg.ConnectTimeout,
 		OperationTimeout: cfg.OperationTimeout,
 		Logger:           cfg.Logger,
-	})
+	}})
+}
+
+// softphoneBackendLink is the backend's link: a TCP transport dialled on the
+// first send and kept until Close. A dropped socket is not redialled; the
+// backend sees the send or receive error.
+type softphoneBackendLink struct {
+	cfg    pairing.TCPTransportConfig
+	mu     sync.Mutex
+	tcp    *pairing.TCPTransport
+	closed bool
+}
+
+var _ pairingproto.Transport = (*softphoneBackendLink)(nil)
+
+func (l *softphoneBackendLink) open(ctx context.Context) (*pairing.TCPTransport, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed {
+		return nil, pairingproto.ErrBackendClosed
+	}
+	if l.tcp != nil {
+		return l.tcp, nil
+	}
+	cfg := l.cfg
+	tcp, err := newSoftphoneTCP(&cfg)
 	if err != nil {
-		release()
 		return nil, err
 	}
-	if err := tcp.Connect(context.Background()); err != nil {
-		release()
+	if err := tcp.Connect(ctx); err != nil {
 		return nil, errors.Join(err, tcp.Close())
 	}
-	return phone.NewPhoneKeyBackendWithTransport(cfg, tcp)
+	l.tcp = tcp
+	return tcp, nil
+}
+
+func (l *softphoneBackendLink) current() *pairing.TCPTransport {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.tcp
+}
+
+func (l *softphoneBackendLink) Send(ctx context.Context, message []byte) error {
+	tcp, err := l.open(ctx)
+	if err != nil {
+		return err
+	}
+	return tcp.Send(ctx, message)
+}
+
+func (l *softphoneBackendLink) Receive(ctx context.Context) ([]byte, error) {
+	tcp := l.current()
+	if tcp == nil {
+		return nil, pairingproto.ErrNotConnected
+	}
+	return tcp.Receive(ctx)
+}
+
+func (l *softphoneBackendLink) SendAndReceive(ctx context.Context, message []byte) ([]byte, error) {
+	tcp, err := l.open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return tcp.SendAndReceive(ctx, message)
+}
+
+func (l *softphoneBackendLink) IsConnected() bool {
+	tcp := l.current()
+	return tcp != nil && tcp.IsConnected()
+}
+
+func (l *softphoneBackendLink) Close() error {
+	l.mu.Lock()
+	l.closed = true
+	tcp := l.tcp
+	l.mu.Unlock()
+	if tcp == nil {
+		return nil
+	}
+	return tcp.Close()
 }

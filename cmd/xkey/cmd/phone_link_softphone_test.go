@@ -75,8 +75,9 @@ func TestSoftphoneAddress_AcceptsOnlyALoopbackIP(t *testing.T) {
 	}
 }
 
-// TestSoftphoneLink_RefusesABadAddressBeforeOpening: no banner, no link, and
-// an owned key is released when the address is refused.
+// TestSoftphoneLink_RefusesABadAddressBeforeOpening: no banner and no link
+// for a refused address. The backend is built, as over Bluetooth, and its
+// Connect is what fails; Close then releases the key it owns.
 func TestSoftphoneLink_RefusesABadAddressBeforeOpening(t *testing.T) {
 	banner := captureBanner(t)
 	t.Setenv(softphoneAddrEnv, "192.0.2.1:8444")
@@ -84,31 +85,47 @@ func TestSoftphoneLink_RefusesABadAddressBeforeOpening(t *testing.T) {
 	_, err := openPhoneTransport(&phone.BLETransportConfig{Logger: discardLogger()})
 	require.ErrorIs(t, err, ErrSoftphoneAddress)
 
-	key, err := bootstrap.GenerateNoiseStaticKey()
-	require.NoError(t, err)
-	cfg := &phone.PhoneKeyBackendConfig{LocalStaticKey: key, OwnsStaticKey: true, Logger: discardLogger()}
-	_, err = openPhoneKeyBackend(cfg)
-	require.ErrorIs(t, err, ErrSoftphoneAddress)
-	assert.Nil(t, cfg.LocalStaticKey, "an owned key must be released when the link is refused")
+	backend := softphoneTestBackend(t)
+	// The backend's handshake reports its cause as text, not as a chain.
+	err = backend.Connect(context.Background())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), ErrSoftphoneAddress.Error())
+	require.NoError(t, backend.Close())
 	assert.Empty(t, banner.String())
 }
 
-// TestSoftphoneLink_ReleasesAnOwnedKeyWhenTheDialFails: nothing listens, so
-// the dial fails before the hand-over and the owned key is released here.
-func TestSoftphoneLink_ReleasesAnOwnedKeyWhenTheDialFails(t *testing.T) {
-	captureBanner(t)
+// TestSoftphoneLink_ConnectFailsWhenNothingListens: the dial fails at the
+// backend's Connect, and the backend still closes cleanly.
+func TestSoftphoneLink_ConnectFailsWhenNothingListens(t *testing.T) {
+	banner := captureBanner(t)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	addr := listener.Addr().String()
 	require.NoError(t, listener.Close())
 	t.Setenv(softphoneAddrEnv, addr)
 
+	backend := softphoneTestBackend(t)
+	require.Error(t, backend.Connect(context.Background()))
+	require.NoError(t, backend.Close())
+	assert.Contains(t, banner.String(), softphoneBanner)
+}
+
+// softphoneTestBackend builds a backend that owns its key, through the
+// softphone build's opener.
+func softphoneTestBackend(t *testing.T) *phone.PhoneKeyBackend {
+	t.Helper()
 	key, err := bootstrap.GenerateNoiseStaticKey()
 	require.NoError(t, err)
-	cfg := &phone.PhoneKeyBackendConfig{LocalStaticKey: key, OwnsStaticKey: true, ConnectTimeout: time.Second, Logger: discardLogger()}
-	_, err = openPhoneKeyBackend(cfg)
-	require.Error(t, err)
-	assert.Nil(t, cfg.LocalStaticKey)
+	backend, err := openPhoneKeyBackend(&phone.PhoneKeyBackendConfig{
+		LocalStaticKey:       key,
+		OwnsStaticKey:        true,
+		ExpectedRemoteStatic: bytes.Repeat([]byte{7}, 32),
+		ConnectTimeout:       time.Second,
+		OperationTimeout:     2 * time.Second,
+		Logger:               discardLogger(),
+	})
+	require.NoError(t, err)
+	return backend
 }
 
 // softphoneServer accepts connections on a loopback port and, for each one,
