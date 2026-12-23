@@ -2,21 +2,16 @@
 
 > **Status: NORMATIVE** · Feature: `luks` · Module: `go-xkey` · Last verified: 2026-12-23
 
-> **go-xkms#917 (2026-09-30):** `pkg/luks` no longer drives
-> `github.com/jeremyhahn/go-luks2` directly. `luks.Volume`'s lifecycle
-> methods (`Create`/`Unlock`/`Lock`; mounting and unmounting happen inside
-> `Unlock`/`Lock`, `Volume` has no `Mount` method of its own) now
-> delegate to `sdk/go/luks`'s `Executor` (`sdkluks.NewLibExecutor()`), the
-> one production LUKS implementation in the stack, which lives in the root
-> module's `pkg/luks` and is documented in
-> [`../../../docs/luks/`](https://github.com/automate-the-things/go-xkms/tree/main/docs/luks/). This document and the rest
-> of this folder are unaffected in substance: `Volume`'s method set, the
-> `VolumeOperator` interface this doc describes, and the storage gate below
-> are all unchanged — only the code `Volume` calls into changed. What
-> remains genuinely local to `pkg/luks` after #917 is the
-> privilege-drop chown (`resolveCallingUser`/`chownTreeToCallingUser`) and
-> the secure wipe (`Wipe`); see
-> [`engineering.md`](engineering.md) for the current exported surface.
+> `pkg/luks` does not drive `github.com/jeremyhahn/go-luks2` directly
+> (go-xkms#917). `luks.Volume`'s lifecycle methods (`Create`/`Unlock`/`Lock`;
+> mounting and unmounting happen inside `Unlock`/`Lock`, `Volume` has no
+> `Mount` method of its own) delegate to `sdk/go/luks`'s `Executor`
+> (`sdkluks.NewLibExecutor()`), the one production LUKS implementation in the
+> stack, which lives in the root module's `pkg/luks` and is documented in
+> [`../../../docs/luks/`](https://github.com/automate-the-things/go-xkms/tree/main/docs/luks/).
+> What is local to `pkg/luks` is the privilege-drop chown
+> (`resolveCallingUser`/`chownTreeToCallingUser`) and the secure wipe
+> (`Wipe`); see [`engineering.md`](engineering.md) for the exported surface.
 
 ## Scope
 

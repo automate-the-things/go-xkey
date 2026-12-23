@@ -26,9 +26,7 @@ unlocks it again without (or with) a human. Two independent layers make up
    ([setup-wizard/](../setup-wizard/)) for LUKS-storage installs; it is not the
    mechanism the CLI or headless daemons use.
 
-This document also covers **barrier auto-unseal** — the mechanism this
-feature folder was created to document (go-xkms headless-agent work,
-2026-09-23): unsealing the Barrier itself without a password, driven by a
+This document also covers **barrier auto-unseal**: unsealing the Barrier itself without a password, driven by a
 named TPM policy the TPM itself enforces, from both the GUI at startup and
 every headless CLI command that needs the barrier unsealed. The named
 policies themselves are the shared TPM policy service, normative in
@@ -138,8 +136,7 @@ store; xkey builds it from its own barrier config:
   `func(strategyID string) (xkms.SealingStrategy, error)` the same way
   `SetTPMSealerFunc` injects a TPM2 sealer; `extension serve` builds the
   strategy via the dispatch map above and injects it before calling
-  `Unseal`. This replaces the flat refusal `extension serve` used to return
-  for every cloud KMS strategy (go-xkms#699). `pkcs11` is injected the
+  `Unseal`, so a cloud KMS strategy is not refused (go-xkms#699). `pkcs11` is injected the
   same way (go-xkms#677). Its token PIN is the pre-barrier secret that
   `xkey barrier init` sealed into the preseal store (`<data-dir>/preseal`)
   under the Platform SRK and the platform PCR policy, and
@@ -250,15 +247,14 @@ together; see [setup-wizard/](../setup-wizard/).
 
 ## Rejected alternatives
 
-- **Comparing PCRs in software before unsealing.** The previous barrier
-  auto-unseal read the PCRs, compared them with a stored snapshot, and then
-  unsealed with an empty password — the TPM never enforced the policy, and
-  a fallback "direct TPM unseal" skipped the check entirely. Auto-unseal now
-  has the TPM release the password through the policy's own session.
-- **A separate xKey policy store.** xKey used to keep its own PCR policy
-  DAO (`pkg/pcr_policy`) and a single unnamed "platform policy" file;
-  neither was enforced by the TPM, and both duplicated the shared TPM policy
-  model. Both were removed in favour of the shared service.
+- **Comparing PCRs in software before unsealing.** Reading the PCRs,
+  comparing them with a stored snapshot and then unsealing with an empty
+  password leaves the policy unenforced by the TPM, and a "direct TPM
+  unseal" fallback would skip the check entirely. Auto-unseal has the TPM
+  release the password through the policy's own session.
+- **A separate xKey policy store** (a PCR policy DAO or an unnamed
+  "platform policy" file). Rejected: the TPM would not enforce it, and it
+  would duplicate the shared TPM policy model. xKey uses the shared service.
 
 - **Auto-provisioning an unprovisioned TPM's SRK as a side effect of an
   unseal attempt.** The in-process TPM simulator used in tests starts every
