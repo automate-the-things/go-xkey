@@ -28,9 +28,10 @@ with the SDK's process-wide PIV manager (`xkms.InitializePIV`,
 `export`, `delete`, `status`, `csr`, `generate`, `import` — operates through
 that manager and SDK types (`xkms.PIVSlot`, `xkms.PIVSlotName`,
 `xkms.PIVPrimarySlots`, `xkms.PIVCertFormat`, `xkms.ValidatePIVSlot`). xkey
-owns none of the slot or storage logic itself; it owns flag parsing, output
-formatting, and CSR/self-signed-certificate construction
-(`piv_csr.go`, `piv_generate.go`).
+owns none of the slot or storage logic itself; it owns flag parsing and
+output formatting. The SDK also builds the CSRs and self-signed
+certificates: `piv csr` calls `xkms.GeneratePIVCSR` (`piv_csr.go`) and
+`piv generate` calls `xkms.GeneratePIVKey` (`piv_generate.go`).
 
 **`cmd/xkey/cmd/piv.go`'s own `PIVSlot`/`CertFormat` types are a second,
 local set of constants** (`PIVSlotAuthentication = "9a"`, etc.,
@@ -74,8 +75,10 @@ counterpart to the CLI. It picks between two code paths per call:
 `remote`), whether a CA can sign PIV keys: `local` when local storage is
 enabled and `SetLocalCAAvailable(true)` was called, `remote` when a transport
 client is set — the GUI surfaces this so `GenerateKeyAdvanced`
-can offer a CA-signed output format only where one exists, the same
-distinction `piv generate --output-format ca-signed` makes on the CLI.
+can offer a CA-signed output format only where one exists. The CLI makes
+no such distinction: its `piv generate --output-format ca-signed` fails with
+`ErrPIVCASignFuncNotSet`, because nothing in xkey sets the CA signing
+function (see [cli.md](cli.md) and [api.md](api.md)).
 
 ## What this feature deliberately does not do
 

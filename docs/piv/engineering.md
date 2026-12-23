@@ -174,10 +174,14 @@ on the host via `ps`. `PIVCmd` and its descendants (`list`, `show`, `store`,
 `delete`, `export`, `status`, `import`, `generate`, `csr`) declare the stdin
 flags as persistent flags; `cert request`/`show`/`export`, `device listen`,
 `provision` and `auth login --piv` are sibling command trees that call
-`buildPIVConfig`/`buildAuthPIVConfig` too but declare none of `piv`'s flags,
-so on those commands every setting resolves from the config/environment only,
-and the PKCS#11 PIN resolves from its environment variable only. The one
-exception is the backend of `auth login --piv`: that command declares its
+`buildPIVConfig`/`buildAuthPIVConfig` too but do not inherit `piv`'s
+persistent flags, so on those commands the settings resolve from the
+config/environment, and the PKCS#11 PIN resolves from its environment
+variable only. `pivConfigString` reads any changed flag of the setting's name
+on the command (`commandFlagChanged`), so the root's persistent `--backend`
+(`root.go`) still sets the PIV backend on the `cert` verbs, `device listen`
+and `provision`, and `device listen`'s own `--tpm-device`
+(`device_listen_flags.go`) sets the PIV TPM device. Another exception is the backend of `auth login --piv`: that command declares its
 own `--backend` flag (default `software`), which `buildAuthPIVConfig`
 always uses, so `XKEY_PIV_BACKEND` has no effect there.
 
