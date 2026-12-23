@@ -1,6 +1,6 @@
 # PIV Certificate Management — User Guide
 
-> **Status: NORMATIVE** · Feature: `piv` · Module: `go-xkey` · Last verified: 2026-09-27
+> **Status: NORMATIVE** · Feature: `piv` · Module: `go-xkey` · Last verified: 2026-12-23
 
 `xkey piv` stores and manages X.509 certificates in NIST SP 800-73-4 PIV
 slots, across a software file store, TPM2 NV storage, or a PKCS#11 hardware
@@ -16,6 +16,7 @@ certificates are stored with `--piv-storage`.
 | `9d` | Key Management |
 | `9e` | Card Authentication |
 | `82`–`95` | Retired key-management slots (historical decryption keys) |
+| `f9` | Attestation (YubiKey-compatible attestation certificate) |
 
 ## Generate a new key and certificate
 
@@ -30,7 +31,7 @@ If your deployment has a certificate authority configured for the active
 backend, ask for a CA-signed certificate instead:
 
 ```
-xkey piv generate 9a --output-format ca-signed --subject "CN=Alice"
+xkey piv generate 9a --output-format ca-signed --subject Alice
 ```
 
 To get a CSR you will have an external CA sign yourself:
@@ -78,6 +79,6 @@ xkey auth login --server https://kms.example.com --email you@example.com --piv -
 
 Certificates and keys can also live in a paired phone's hardware Keystore.
 See [phone-hsm/user.md](../phone-hsm/user.md) and
-[phone-hsm/cli.md](../phone-hsm/cli.md#piv-on-the-phone) for `device
-phone-list`, `phone-generate`, `phone-push-cert`, `phone-pull-cert` and
-`piv-sync`.
+[phone-hsm/cli.md](../phone-hsm/cli.md#piv-on-the-phone) for `piv
+phone-list`, `piv phone-generate`, `piv phone-push-cert` and `piv
+phone-pull-cert`.
