@@ -64,27 +64,33 @@ Docker Compose
 ### Via Make (Recommended)
 
 ```bash
-make integration-test-xkey-oidc
+make integration-test-oidc
 ```
 
-This will:
-1. Start ORY Hydra in dev mode
-2. Create test OAuth2 clients
-3. Run all OIDC integration tests
-4. Clean up containers
+This runs `docker compose -f test/integration/oidc/docker-compose.yml up --build --abort-on-container-exit --exit-code-from test-runner`, which:
+1. Starts ORY Hydra in dev mode
+2. Builds the `xkey` binary in the test-runner image
+3. Creates the test OAuth2 clients
+4. Runs all OIDC integration tests
+5. Stops the containers when the test runner exits, with its exit code
+
+The containers are not removed; run `docker compose -f test/integration/oidc/docker-compose.yml down` afterwards.
+
+The test-runner build context is the directory above the checkout, and the Dockerfile path is `xkey/test/integration/oidc/Dockerfile`, so the checkout must be in a directory named `xkey`.
 
 ### Manually with Docker Compose
 
 ```bash
-cd test/integration/xkey/oidc
-docker compose up --build
+cd test/integration/oidc
+docker compose up --build --abort-on-container-exit --exit-code-from test-runner
 ```
 
 ### Running Specific Tests
 
 ```bash
-# Inside the test container or with Hydra running
-go test -v -tags integration ./test/integration/xkey/oidc/... -run TestOIDC_ProviderDiscovery
+# Inside the test container or with Hydra running.
+# XKEY_BINARY names a pre-built xkey binary; without it the tests build one.
+go test -v -tags integration ./test/integration/oidc/... -run TestOIDC_FullWorkflow
 ```
 
 ## Test Clients
