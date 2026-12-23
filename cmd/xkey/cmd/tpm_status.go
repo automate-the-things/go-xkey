@@ -65,10 +65,12 @@ type PCRValueStatus struct {
 
 // TPMStatusOutput holds the complete TPM status
 type TPMStatusOutput struct {
-	Device          string               `json:"device"`
-	Manufacturer    string               `json:"manufacturer"`
-	VendorID        string               `json:"vendor_id"`
-	Firmware        string               `json:"firmware"`
+	Device       string `json:"device"`
+	Manufacturer string `json:"manufacturer"`
+	VendorID     string `json:"vendor_id"`
+	Firmware     string `json:"firmware"`
+	// Type is classifyTPMType of the TPM's reported properties: its claim,
+	// not a verified fact.
 	Type            string               `json:"type"`
 	Provisioned     bool                 `json:"provisioned"`
 	Keys            []KeyStatus          `json:"keys"`
@@ -143,7 +145,7 @@ func buildTPMStatus(tpm xkms.TrustedPlatformModule, props *xkms.PropertiesFixed)
 		Manufacturer: props.Manufacturer,
 		VendorID:     strings.TrimSpace(props.VendorID),
 		Firmware:     fmt.Sprintf("%d.%d", props.FwMajor, props.FwMinor),
-		Type:         "Hardware",
+		Type:         classifyTPMType(props),
 	}
 
 	// Build key status
@@ -391,7 +393,7 @@ func outputStatusText(out io.Writer, status *TPMStatusOutput) error {
 		_, _ = fmt.Fprintf(out, "Vendor ID:       %s\n", status.VendorID)
 	}
 	_, _ = fmt.Fprintf(out, "Firmware:        %s\n", status.Firmware)
-	_, _ = fmt.Fprintf(out, "Type:            %s\n", status.Type)
+	_, _ = fmt.Fprintf(out, "Type:            %s\n", tpmTypeText(status.Type))
 	_, _ = fmt.Fprintf(out, "Provisioned:     %s\n", formatBoolStatus(status.Provisioned))
 	_, _ = fmt.Fprintln(out)
 
