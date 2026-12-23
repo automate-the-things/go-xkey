@@ -25,12 +25,46 @@ import (
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
 )
 
-// pendingPresenceRequest wraps a user presence request with a buffered result
-// channel. The channel capacity of 1 prevents goroutine leaks when a timeout
-// fires before Approve or Deny is called.
-type pendingPresenceRequest struct {
-	request  *authenticator.UserPresenceRequest
-	resultCh chan *authenticator.UserPresenceResult
+// outcome is how a user presence request was settled.
+type outcome int32
+
+const (
+	outcomeWaiting outcome = iota
+	outcomeApproved
+	outcomeDenied
+	outcomeExpired // timed out, or its context was cancelled
+)
+
+// PendingRequest is one user presence request waiting for an answer. It is
+// settled exactly once: an approval, a denial and an expiry all go through
+// settle, and only the first of them takes effect.
+type PendingRequest struct {
+	handler *SocketHandler
+	state   atomic.Int32  // holds an outcome
+	settled chan struct{} // closed once state is final
+}
+
+// Approve approves this request, and never any other. It returns true only if
+// this call settled the request, in which case the waiter gets the approval.
+func (p *PendingRequest) Approve() bool {
+	return p.settle(outcomeApproved)
+}
+
+// settle records result as the request's outcome unless it already has one,
+// and reports whether it did.
+func (p *PendingRequest) settle(result outcome) bool {
+	if !p.state.CompareAndSwap(int32(outcomeWaiting), int32(result)) {
+		return false
+	}
+	// A newer request may have taken the slot: leave that one alone.
+	p.handler.pendingReq.CompareAndSwap(p, nil)
+	close(p.settled)
+	return true
+}
+
+// outcome returns the request's current outcome.
+func (p *PendingRequest) outcome() outcome {
+	return outcome(p.state.Load())
 }
 
 // SocketHandler implements authenticator.UserPresenceHandler for daemon mode. Instead of
@@ -40,7 +74,7 @@ type pendingPresenceRequest struct {
 // The handler uses lock-free atomic operations for pending request management.
 // All methods are safe for concurrent use.
 type SocketHandler struct {
-	pendingReq atomic.Pointer[pendingPresenceRequest]
+	pendingReq atomic.Pointer[PendingRequest]
 	notifier   notify.Notifier
 	logger     *slog.Logger
 	auditLog   atomic.Pointer[audit.Logger]
@@ -103,9 +137,9 @@ func (h *SocketHandler) RequestUserPresence(ctx context.Context, req *authentica
 		return nil, auditErr
 	}
 
-	pending := &pendingPresenceRequest{
-		request:  req,
-		resultCh: make(chan *authenticator.UserPresenceResult, 1),
+	pending := &PendingRequest{
+		handler: h,
+		settled: make(chan struct{}),
 	}
 	h.pendingReq.Store(pending)
 
@@ -125,44 +159,37 @@ func (h *SocketHandler) RequestUserPresence(ctx context.Context, req *authentica
 	}
 
 	select {
-	case result := <-pending.resultCh:
-		// Approved or denied by external caller. Clear pending if it is
-		// still ours (Approve/Deny already swapped it in the fast path).
-		h.pendingReq.CompareAndSwap(pending, nil)
-		if result == nil || !result.Approved {
-			if h.onResolved != nil {
-				h.onResolved(false)
-			}
-			if auditErr := h.logUserPresence(audit.OpUserPresenceCancelled, "fido2", false, map[string]any{
-				"operation": req.Operation,
-				"rpid":      req.RPID,
-			}); auditErr != nil {
-				return nil, auditErr
-			}
-			return nil, authenticator.ErrUserPresenceDenied
-		}
-		if h.onResolved != nil {
-			h.onResolved(true)
-		}
-		if auditErr := h.logUserPresence(audit.OpUserPresenceConfirmed, "fido2", true, map[string]any{
-			"operation": req.Operation,
-			"rpid":      req.RPID,
-		}); auditErr != nil {
+	case <-pending.settled:
+	case <-timeoutCtx.Done():
+		// Has no effect when an answer settled the request first: that
+		// answer was reported to its caller, so it stands here too.
+		pending.settle(outcomeExpired)
+	}
+
+	result := pending.outcome()
+	if h.onResolved != nil {
+		h.onResolved(result == outcomeApproved)
+	}
+
+	details := map[string]any{
+		"operation": req.Operation,
+		"rpid":      req.RPID,
+	}
+	switch result {
+	case outcomeApproved:
+		if auditErr := h.logUserPresence(audit.OpUserPresenceConfirmed, "fido2", true, details); auditErr != nil {
 			return nil, auditErr
 		}
-		return result, nil
+		return &authenticator.UserPresenceResult{Approved: true}, nil
 
-	case <-timeoutCtx.Done():
-		// Clear pending so a late Approve harmlessly writes into the
-		// buffered channel of an orphaned request.
-		h.pendingReq.CompareAndSwap(pending, nil)
-		if h.onResolved != nil {
-			h.onResolved(false)
+	case outcomeDenied:
+		if auditErr := h.logUserPresence(audit.OpUserPresenceCancelled, "fido2", false, details); auditErr != nil {
+			return nil, auditErr
 		}
-		if auditErr := h.logUserPresence(audit.OpUserPresenceTimedOut, "fido2", false, map[string]any{
-			"operation": req.Operation,
-			"rpid":      req.RPID,
-		}); auditErr != nil {
+		return nil, authenticator.ErrUserPresenceDenied
+
+	default:
+		if auditErr := h.logUserPresence(audit.OpUserPresenceTimedOut, "fido2", false, details); auditErr != nil {
 			return nil, auditErr
 		}
 		if ctx.Err() != nil {
@@ -179,40 +206,37 @@ func (h *SocketHandler) RequestUserVerification(ctx context.Context, req *authen
 	return nil, authenticator.ErrTerminalUnavailable
 }
 
+// Pending returns the user presence request currently awaiting an answer, or
+// nil if there is none. A caller that looks before it answers must answer the
+// returned request: the handler may hold a different one by then.
+func (h *SocketHandler) Pending() *PendingRequest {
+	pending := h.pendingReq.Load()
+	if pending == nil || pending.outcome() != outcomeWaiting {
+		return nil
+	}
+	return pending
+}
+
 // HasPending reports whether a user presence request is currently awaiting
 // approval or denial.
 func (h *SocketHandler) HasPending() bool {
-	return h.pendingReq.Load() != nil
+	return h.Pending() != nil
 }
 
 // Approve fulfills the pending user presence request with an approval. It
 // returns true if a pending request was successfully claimed and approved,
 // or false if there was no pending request.
 func (h *SocketHandler) Approve() bool {
-	pending := h.pendingReq.Load()
-	if pending == nil {
-		return false
-	}
-	if !h.pendingReq.CompareAndSwap(pending, nil) {
-		return false
-	}
-	pending.resultCh <- &authenticator.UserPresenceResult{Approved: true}
-	return true
+	pending := h.Pending()
+	return pending != nil && pending.settle(outcomeApproved)
 }
 
 // Deny fulfills the pending user presence request with a denial. It returns
 // true if a pending request was successfully claimed and denied, or false
 // if there was no pending request.
 func (h *SocketHandler) Deny() bool {
-	pending := h.pendingReq.Load()
-	if pending == nil {
-		return false
-	}
-	if !h.pendingReq.CompareAndSwap(pending, nil) {
-		return false
-	}
-	close(pending.resultCh)
-	return true
+	pending := h.Pending()
+	return pending != nil && pending.settle(outcomeDenied)
 }
 
 // Ensure SocketHandler implements authenticator.UserPresenceHandler at compile time.

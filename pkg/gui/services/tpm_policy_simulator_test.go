@@ -604,3 +604,138 @@ func TestSealService_UnrecordableBlobIsNotKept(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, blobs)
 }
+
+// simSealClient is a local seal client that seals a real object on the
+// simulator under the name it is asked for, and reports that name in sealed.
+// The simulator refuses an object with neither a policy nor a password, so
+// one asked for without a policy is sealed under the platform policy.
+func simSealClient(local *localtpm.Policies, sealed *string) *sealMockClient {
+	mc := defaultSealMockClient()
+	mc.sealFn = func(ctx context.Context, req *transport.SealRequest) (*transport.SealResponse, error) {
+		policy := req.TPMPolicy
+		if policy == "" {
+			policy = xkms.TPMPolicyPlatform
+		}
+		if err := local.SealObject(ctx, req.KeyID, policy, req.Data); err != nil {
+			return nil, err
+		}
+		*sealed = req.KeyID
+		return &transport.SealResponse{Backend: req.Backend, KeyID: req.KeyID}, nil
+	}
+	return mc
+}
+
+// assertNoSimObject asserts that the sealed object name and its assignment
+// are gone.
+func assertNoSimObject(t *testing.T, local *localtpm.Policies, name string) {
+	t.Helper()
+	ctx := context.Background()
+	_, err := local.UnsealObject(ctx, name)
+	assert.Error(t, err, "the object is gone")
+	_, err = local.TPMObjectPolicy(ctx, &transport.TPMObjectPolicyRequest{KeyID: name, Kind: xkms.TPMObjectKindSealed})
+	assert.ErrorIs(t, err, xkms.ErrTPMPolicyNotAssigned)
+}
+
+func TestSealService_UnsavedBlobLeavesNoObject(t *testing.T) {
+	for name, policy := range map[string]string{"named policy": "boot", "no policy": ""} {
+		t.Run(name, func(t *testing.T) {
+			_, local, policies := openSimLocal(t)
+			_, err := policies.CreatePolicy("boot", "", pcrBranches(simPCR), false, "")
+			require.NoError(t, err)
+
+			var object string
+			seal, backend := newFaultySealService(t)
+			seal.SetLocalClient(simSealClient(local, &object))
+			seal.SetTPMPolicyService(policies)
+			req := validSealRequest()
+			req.TPMPolicy = policy
+
+			// The object can be unsealed while its record is stored.
+			_, err = seal.SealData(req)
+			require.NoError(t, err)
+			_, err = local.UnsealObject(context.Background(), object)
+			require.NoError(t, err)
+			require.NoError(t, seal.DeleteBlob(object[len(sealedObjectPrefix):]))
+			assertNoSimObject(t, local, object)
+
+			previous := object
+			backend.putErr = errSealTestStorage
+			entry, err := seal.SealData(req)
+			assert.ErrorIs(t, err, ErrSealStorageFailed)
+			assert.Nil(t, entry)
+			require.NotEqual(t, previous, object, "the object was sealed")
+			assertNoSimObject(t, local, object)
+			assert.NoError(t, policies.DeletePolicy("boot", ""))
+		})
+	}
+}
+
+// shutdownBackend shuts the TPM accessor down when a record is stored, and
+// fails to store it.
+type shutdownBackend struct {
+	xkms.StorageBackend
+	accessor *TPMAccessor
+}
+
+func (b *shutdownBackend) Put(context.Context, string, []byte) error {
+	b.accessor.Shutdown()
+	return errSealTestStorage
+}
+
+func TestSealService_UnsavedBlobReportsAFailedCleanUp(t *testing.T) {
+	sim := openSimTPM(t)
+	accessor := NewTPMAccessor(func() xkms.TrustedPlatformModule { return sim.tpm })
+	local, err := localtpm.Open(localtpm.Params{
+		TPM:       sim.tpm,
+		Keys:      sim.keys,
+		DataDir:   t.TempDir(),
+		OpenStore: func(string) (xkms.StorageBackend, error) { return xkms.NewStorageMemory(), nil },
+		Lock:      accessor.Lock,
+		Logger:    simQuietLogger,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, local.Close()) })
+	policies := NewTPMPolicyService()
+	policies.SetLocal(local)
+
+	seal := NewSealService(t.TempDir())
+	seal.SetContext(context.Background())
+	seal.SetBackend(&shutdownBackend{StorageBackend: xkms.NewStorageMemory(), accessor: accessor}, "sealed/")
+	seal.SetLocalClient(echoSealClient())
+	seal.SetTPMPolicyService(policies)
+
+	_, err = seal.SealData(validSealRequest())
+	assert.ErrorIs(t, err, ErrSealStorageFailed)
+	assert.ErrorIs(t, err, ErrTPMShuttingDown)
+}
+
+func TestSealService_UndecodableRecordIsDeletedWithItsObject(t *testing.T) {
+	_, local, policies := openSimLocal(t)
+	_, err := policies.CreatePolicy("boot", "", pcrBranches(simPCR), false, "")
+	require.NoError(t, err)
+
+	var object string
+	seal, backend := newFaultySealService(t)
+	seal.SetLocalClient(simSealClient(local, &object))
+	seal.SetTPMPolicyService(policies)
+	req := validSealRequest()
+	req.TPMPolicy = "boot"
+	entry, err := seal.SealData(req)
+	require.NoError(t, err)
+	key := "sealed/" + entry.ID
+
+	// While the record cannot be read, the object stays with it.
+	backend.getErr[key] = errSealTestStorage
+	assert.ErrorIs(t, seal.DeleteBlob(entry.ID), errSealTestStorage)
+	_, err = local.UnsealObject(context.Background(), object)
+	require.NoError(t, err)
+	delete(backend.getErr, key)
+
+	require.NoError(t, backend.Put(context.Background(), key, []byte("not json")))
+	require.NoError(t, seal.DeleteBlob(entry.ID))
+	exists, err := backend.Exists(context.Background(), key)
+	require.NoError(t, err)
+	assert.False(t, exists)
+	assertNoSimObject(t, local, object)
+	assert.NoError(t, policies.DeletePolicy("boot", ""))
+}

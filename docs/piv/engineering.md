@@ -48,8 +48,8 @@ when `Backend == PIVBackendPKCS11` and xKey's key store through
 `piv_csr.go`: `pivCSRCmd` (`csr <slot>`) — builds a CSR for a slot's
 existing key from `--cn` (required), `--organization`,
 `--organizational-unit`, `--country`, `--province`, `--locality`,
-`--san`/`--san-dns`/`--san-ip`/`--san-uri` (declared and accepted, but not
-added to the CSR in this release), `--output`/`-o`;
+`--san`/`--san-dns`/`--san-ip`/`--san-uri` (put in the CSR; `pivCSRSANs`
+refuses an invalid value before a key store is opened), `--output`/`-o`;
 errors `ErrPIVCSRCommonNameRequired`, `ErrPIVCSROutputFailed`.
 
 `piv_generate.go`: `pivGenerateCmd` (`generate <slot>`) — generates a new
@@ -65,9 +65,9 @@ default `never`), `--force`/`-f`, `--output-format` (`self-signed`,
 `ErrPIVInvalidTouchPolicy`, `ErrPIVPublicKeyEncodeFailed`.
 
 `piv_import.go`: `pivImportCmd` (`import <slot> <cert-file>`) — `--verify`
-(default `true`, compares the public key with that of the certificate
-already in the slot, so an empty slot fails with `ErrPIVSlotKeyNotFound`;
-`--force` or `xkey piv store` does no check),
+(default `true`, compares the public key with that of the slot's key, or of
+the certificate in the slot when xKey can reach no key there; a slot with
+neither fails with `ErrPIVSlotKeyNotFound`),
 `--force`/`-f` (import even if verification fails); errors
 `ErrPIVCertImportFailed`, `ErrPIVCertReadFailed`, `ErrPIVCertParseFailed`,
 `ErrPIVCertKeyMismatch`, `ErrPIVNoCertificateInFile`,
@@ -78,8 +78,8 @@ already in the slot, so an empty slot fails with `ErrPIVSlotKeyNotFound`;
 `ensurePKCS11BackendResolver`, `pivPINSecret` (`piv_pkcs11.go` only).
 
 `piv_software.go` (no build tag): `ensureSoftwarePIVKeyStore(cmd, logger)`
-opens xKey's barrier-protected key store through `localKeyBackends` and
-hands it to the PIV manager with `InitPIVBackendResolver`.
+opens xKey's barrier-protected key store through `openKeyDatastore` and
+`startLocalKeyStore`, without the PKCS#11 token of the piv settings, and hands it to the PIV manager with `InitPIVBackendResolver`.
 
 `piv_tpm2.go` (build tag `tpm2`) / `piv_tpm2_stub.go` (`!tpm2`):
 `createTPM2PIVStorage`.
@@ -136,9 +136,14 @@ error)`.
   store already registered under the same backend name rather than
   returning an error.
 - `piv import --verify` (default on) compares the imported certificate's
-  public key with that of the certificate already in the slot
-  (`verifyCertMatchesSlotKey`), not with the slot's key. An empty slot
-  fails; use `--force` or `xkey piv store`, which do no check.
+  public key with that of the slot's key (`verifyCertMatchesSlotKey`). The
+  certificate in the slot stands in only when the slot is known to have no
+  key xKey can reach (`ErrPIVSlotKeyNotFound` from `openPIVSlotSigner`).
+  Any other lookup or read failure refuses the import with
+  `ErrPIVVerificationFailed` and its cause.
+- `pivSlotSigner` picks the key by its `PIVSlot`, then by the name
+  `piv-<slot>` if the key states no slot, then (PKCS#11) by asking the token
+  for the slot. It never uses a key that states another slot.
 
 ## Configuration
 

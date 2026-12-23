@@ -14,6 +14,14 @@
 //
 // TCP is off by default: --enable-tcp, or phone.tcp_transport_enabled: true
 // in the active xKey home's config.yaml, is required.
+//
+// Over USB (Android Open Accessory), without the TCP opt-in or an address:
+//
+//	go run -tags usb ./cmd/e2eprobe -transport usb [-usb-serial SERIAL]
+//	    [-usb-enum-timeout 10s] [-usb-open-timeout 60s]
+//
+// No build has USB support yet: with or without the tag, a USB run is
+// refused with "built without USB support".
 package main
 
 import (
@@ -43,6 +51,7 @@ import (
 	"log/slog"
 	"math/big"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/automate-the-things/go-xkey/internal/tcpoptin"
@@ -96,26 +105,71 @@ const probeShutdownTimeout = 5 * time.Second
 // not going to.
 const probeCallTimeout = 30 * time.Second
 
-// probeArgs is the probe's parsed command line: [--enable-tcp] [address].
+// The values of -transport.
+const (
+	transportTCP = "tcp"
+	transportUSB = "usb"
+)
+
+// The probe's transport flags, without their dashes.
+const (
+	transportFlag      = "transport"
+	usbSerialFlag      = "usb-serial"
+	usbOpenTimeoutFlag = "usb-open-timeout"
+	usbEnumTimeoutFlag = "usb-enum-timeout"
+)
+
+// probeUsage is the command line of each transport.
+const probeUsage = "usage: e2eprobe [" + tcpoptin.Flag + "] [address], or e2eprobe -transport usb " +
+	"[-usb-serial serial] [-usb-enum-timeout duration] [-usb-open-timeout duration]"
+
+// probeArgs is the probe's parsed command line. addr and tcpEnabled are set
+// for a TCP run only; usbSerial, when not empty, names the one device a USB
+// run may use.
 type probeArgs struct {
+	transport  string
 	addr       string
 	tcpEnabled bool
+
+	usbSerial string
+	// usbEnumTimeout bounds the wait for the phone to come back in accessory
+	// mode. usbOpenTimeout bounds the first identity write, which waits for
+	// the phone's user: the phone opens the accessory only after the prompt
+	// is tapped. They bound separate waits, so either may be the longer.
+	usbEnumTimeout time.Duration
+	usbOpenTimeout time.Duration
 }
 
 // parseProbeArgs parses args (os.Args[1:]). keyEnabled is the config key
 // phone.tcp_transport_enabled; --enable-tcp enables TCP for this run too.
 // Neither leaves tcpEnabled false, and the transport constructor refuses.
+// An argument of one transport given with the other is an error, never
+// ignored; the key is not an argument, and a USB run does not use it.
 func parseProbeArgs(args []string, keyEnabled bool) (probeArgs, error) {
+	var out probeArgs
 	fs := flag.NewFlagSet("e2eprobe", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	enableTCP := fs.Bool(tcpoptin.FlagName, false, "enable the TCP pairing transport (off by default; config key "+tcpoptin.ConfigKey+")")
+	fs.StringVar(&out.transport, transportFlag, transportTCP, "transport to the phone: tcp or usb")
+	fs.StringVar(&out.usbSerial, usbSerialFlag, "", "with -transport usb: use only the device with this serial")
+	fs.DurationVar(&out.usbEnumTimeout, usbEnumTimeoutFlag, 10*time.Second,
+		"with -transport usb: how long to wait for the phone to come back in accessory mode; must be above zero")
+	fs.DurationVar(&out.usbOpenTimeout, usbOpenTimeoutFlag, 60*time.Second,
+		"with -transport usb: how long the first identity write may wait for the phone, which opens the "+
+			"accessory only after its user taps the prompt; must be above zero, and is separate from -usb-enum-timeout")
 	if err := fs.Parse(args); err != nil {
 		return probeArgs{}, err
 	}
 	if fs.NArg() > 1 {
-		return probeArgs{}, &MessageError{Msg: "usage: e2eprobe [--enable-tcp] [address]"}
+		return probeArgs{}, &MessageError{Msg: probeUsage}
 	}
-	out := probeArgs{addr: "localhost:8444"}
+	if err := checkTransportArgs(fs, &out); err != nil {
+		return probeArgs{}, err
+	}
+	if out.transport == transportUSB {
+		return out, nil
+	}
+	out.addr = "localhost:8444"
 	if fs.NArg() == 1 {
 		out.addr = fs.Arg(0)
 	}
@@ -123,9 +177,47 @@ func parseProbeArgs(args []string, keyEnabled bool) (probeArgs, error) {
 	return out, nil
 }
 
-// probeExit carries a non-zero status out of the teardown defer. Registered
-// first below so it runs LAST, after teardown has had its say.
-var probeExit int
+// checkTransportArgs refuses an unknown transport, an argument that belongs
+// to the transport not chosen, and a USB timeout that is not positive. A
+// flag counts as given whatever its value, so one set to its default is
+// refused too.
+func checkTransportArgs(fs *flag.FlagSet, args *probeArgs) error {
+	var foreign []string
+	needs := transportTCP
+	switch args.transport {
+	case transportTCP:
+		needs = transportUSB
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case usbSerialFlag, usbOpenTimeoutFlag, usbEnumTimeoutFlag:
+				foreign = append(foreign, "-"+f.Name)
+			}
+		})
+	case transportUSB:
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == tcpoptin.FlagName {
+				foreign = append(foreign, tcpoptin.Flag)
+			}
+		})
+		if fs.NArg() > 0 {
+			foreign = append(foreign, fmt.Sprintf("the address %q", fs.Arg(0)))
+		}
+	default:
+		return &MessageError{Msg: fmt.Sprintf("-%s %q is not a transport: use %s or %s",
+			transportFlag, args.transport, transportTCP, transportUSB)}
+	}
+	if len(foreign) > 0 {
+		return &MessageError{Msg: fmt.Sprintf("%s cannot be used with -%s %s: only with -%s %s",
+			strings.Join(foreign, " and "), transportFlag, args.transport, transportFlag, needs)}
+	}
+	if args.usbEnumTimeout <= 0 {
+		return &MessageError{Msg: fmt.Sprintf("-%s must be above zero, not %s", usbEnumTimeoutFlag, args.usbEnumTimeout)}
+	}
+	if args.usbOpenTimeout <= 0 {
+		return &MessageError{Msg: fmt.Sprintf("-%s must be above zero, not %s", usbOpenTimeoutFlag, args.usbOpenTimeout)}
+	}
+	return nil
+}
 
 func main() {
 	// Before anything constructs protected memory: a debugger or a same-user
@@ -134,33 +226,42 @@ func main() {
 	_, err := secure.HardenProcess(nil)
 	fatalIf(err, "process hardening")
 
-	// Registered before anything else, so it is the final defer to run and
-	// can act on whatever teardown recorded.
-	defer func() {
-		if probeExit != 0 {
-			os.Exit(probeExit)
-		}
-	}()
-
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
-	defer cancel()
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 
-	tr, staticKey, err := setupProbe(ctx, os.Args[1:], os.Stdout)
-	fatalIf(err, "setup")
-
-	if !probe(ctx, tr, staticKey, logger, os.Stdout) {
-		probeExit = 1
+	// os.Exit runs no defers, so it comes last: probeMain has finished its
+	// teardown by the time it returns.
+	code := probeMain(ctx, os.Args[1:], os.Stdout, logger)
+	cancel()
+	if code != 0 {
+		os.Exit(code)
 	}
 }
 
-// setupProbe is the probe's entry up to a connected transport. TCP is opt-in
-// (SPEC row phone-tcp-opt-in): the config key phone.tcp_transport_enabled or
-// --enable-tcp. The transport is constructed, and so refused without the
-// opt-in, before the Noise static key is loaded, so a key problem cannot
-// hide the refusal and its instructions. On success the caller owns the
-// transport and the key.
-func setupProbe(ctx context.Context, argv []string, out io.Writer) (*pairing.TCPTransport, *bootstrap.NoiseStaticKey, error) {
+// probeMain sets up the transport argv names, runs the probe over it and
+// returns the process exit status: 0 only when every required step passed.
+func probeMain(ctx context.Context, argv []string, out io.Writer, logger *slog.Logger) int {
+	tr, staticKey, err := setupProbe(ctx, argv, out)
+	if err != nil {
+		c := &console{w: out}
+		c.printf("FAIL setup: %v\n", err)
+		return 1
+	}
+	if !probe(ctx, tr, staticKey, logger, out) {
+		return 1
+	}
+	return 0
+}
+
+// setupProbe is the probe's entry up to a connected transport. A USB run
+// uses no TCP opt-in, so it resolves no xKey home and loads no config. Every
+// other run, one whose arguments do not parse included, reads the opt-in
+// first. On success the caller owns the transport and the key.
+func setupProbe(ctx context.Context, argv []string, out io.Writer) (pairingproto.Transport, *bootstrap.NoiseStaticKey, error) {
+	// The key only affects a TCP run, so false here decides nothing.
+	if args, err := parseProbeArgs(argv, false); err == nil && args.transport == transportUSB {
+		return setupUSB(ctx, args, out)
+	}
 	keyEnabled, err := activeTCPOptIn()
 	if err != nil {
 		return nil, nil, err
@@ -169,7 +270,33 @@ func setupProbe(ctx context.Context, argv []string, out io.Writer) (*pairing.TCP
 	if err != nil {
 		return nil, nil, &SetupError{Step: "arguments", Err: err}
 	}
+	return setupTCP(ctx, args, out)
+}
 
+// setupUSB opens the USB transport. A build without USB support refuses
+// before the Noise static key is loaded, so a key problem cannot hide it.
+func setupUSB(ctx context.Context, args probeArgs, out io.Writer) (pairingproto.Transport, *bootstrap.NoiseStaticKey, error) {
+	if err := usbSupport(); err != nil {
+		return nil, nil, &SetupError{Step: "usb transport", Err: err}
+	}
+	staticKey, err := reportedStaticKey(out)
+	if err != nil {
+		return nil, nil, err
+	}
+	tr, err := openUSBTransport(ctx, args)
+	if err != nil {
+		staticKey.Destroy()
+		return nil, nil, &SetupError{Step: "usb transport", Err: err}
+	}
+	return tr, staticKey, nil
+}
+
+// setupTCP connects the TCP transport. TCP is opt-in (SPEC row
+// phone-tcp-opt-in): the config key phone.tcp_transport_enabled or
+// --enable-tcp. The transport is constructed, and so refused without the
+// opt-in, before the Noise static key is loaded, so a key problem cannot
+// hide the refusal and its instructions.
+func setupTCP(ctx context.Context, args probeArgs, out io.Writer) (pairingproto.Transport, *bootstrap.NoiseStaticKey, error) {
 	tr, err := pairing.NewTCPTransport(&pairing.TCPTransportConfig{
 		Address: args.addr, ConnectTimeout: 10 * time.Second, OperationTimeout: 30 * time.Second,
 		TCPEnabled: args.tcpEnabled,
@@ -177,22 +304,10 @@ func setupProbe(ctx context.Context, argv []string, out io.Writer) (*pairing.TCP
 	if err != nil {
 		return nil, nil, &SetupError{Step: "create transport", Err: err}
 	}
-
-	// A fixed key can be supplied so the phone already knows this peer and
-	// auto-confirms pairing. Approving a new peer is a human decision by
-	// design, so an unattended run pre-establishes the trust relationship
-	// instead of trying to automate the tap.
-	//
-	//   XKEY_PROBE_STATIC_KEY=<base64 32-byte private key>
-	staticKey, err := probeStaticKey()
+	staticKey, err := reportedStaticKey(out)
 	if err != nil {
-		return nil, nil, &SetupError{Step: "load static key", Err: errors.Join(err, tr.Close())}
+		return nil, nil, errors.Join(err, tr.Close())
 	}
-	if _, err := fmt.Fprintln(out, "OK   static public key:", base64.StdEncoding.EncodeToString(staticKey.PublicBytes())); err != nil {
-		staticKey.Destroy()
-		return nil, nil, &SetupError{Step: "report", Err: errors.Join(err, tr.Close())}
-	}
-
 	if err := tr.Connect(ctx); err != nil {
 		staticKey.Destroy()
 		return nil, nil, &SetupError{Step: "tcp connect to " + args.addr, Err: errors.Join(err, tr.Close())}
@@ -202,6 +317,27 @@ func setupProbe(ctx context.Context, argv []string, out io.Writer) (*pairing.TCP
 		return nil, nil, &SetupError{Step: "report", Err: errors.Join(err, tr.Close())}
 	}
 	return tr, staticKey, nil
+}
+
+// reportedStaticKey loads the probe's Noise static key and reports its
+// public half to out. The caller owns the key.
+//
+// A fixed key can be supplied so the phone already knows this peer and
+// auto-confirms pairing. Approving a new peer is a human decision by design,
+// so an unattended run pre-establishes the trust relationship instead of
+// trying to automate the tap.
+//
+//	XKEY_PROBE_STATIC_KEY=<base64 32-byte private key>
+func reportedStaticKey(out io.Writer) (*bootstrap.NoiseStaticKey, error) {
+	staticKey, err := probeStaticKey()
+	if err != nil {
+		return nil, &SetupError{Step: "load static key", Err: err}
+	}
+	if _, err := fmt.Fprintln(out, "OK   static public key:", base64.StdEncoding.EncodeToString(staticKey.PublicBytes())); err != nil {
+		staticKey.Destroy()
+		return nil, &SetupError{Step: "report", Err: err}
+	}
+	return staticKey, nil
 }
 
 // probe pairs with the phone over tr, runs the conformance families and

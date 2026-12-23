@@ -54,6 +54,28 @@ type authTLSFixture struct {
 // test can decide whether the client should be able to reach the server.
 func newAuthTLSFixture(t *testing.T) *authTLSFixture {
 	t.Helper()
+	return newAuthTLSFixtureServing(t, func(w http.ResponseWriter, r *http.Request) {
+		var body string
+		switch r.URL.Path {
+		case "/health":
+			body = `{"status":"ok"}`
+		case "/api/v1/auth/refresh":
+			body = `{"access_token":"a","refresh_token":"r","token_type":"Bearer","expires_in":900}`
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(body))
+	})
+}
+
+// newAuthTLSFixtureServing is newAuthTLSFixture with the given handler. The
+// server asks for a client certificate and does not require one, so a handler
+// can serve the PIV login.
+func newAuthTLSFixtureServing(t *testing.T, handler http.HandlerFunc) *authTLSFixture {
+	t.Helper()
 
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
@@ -88,23 +110,10 @@ func newAuthTLSFixture(t *testing.T) *authTLSFixture {
 	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, caCert, &leafKey.PublicKey, caKey)
 	require.NoError(t, err)
 
-	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body string
-		switch r.URL.Path {
-		case "/health":
-			body = `{"status":"ok"}`
-		case "/api/v1/auth/refresh":
-			body = `{"access_token":"a","refresh_token":"r","token_type":"Bearer","expires_in":900}`
-		default:
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(body))
-	}))
+	srv := httptest.NewUnstartedServer(handler)
 	srv.TLS = &tls.Config{
 		MinVersion:   tls.VersionTLS13,
+		ClientAuth:   tls.RequestClientCert,
 		Certificates: []tls.Certificate{{Certificate: [][]byte{leafDER}, PrivateKey: leafKey}},
 	}
 	srv.StartTLS()
@@ -115,6 +124,14 @@ func newAuthTLSFixture(t *testing.T) *authTLSFixture {
 		caPEM:  pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}),
 		caCert: caCert,
 	}
+}
+
+// writeCAFile writes the fixture's CA to a PEM file, for --tls-ca.
+func (f *authTLSFixture) writeCAFile(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "ca.pem")
+	require.NoError(t, os.WriteFile(path, f.caPEM, 0o600))
+	return path
 }
 
 // seedAuthTrustStore points the trust store at a temporary directory and adds
@@ -367,7 +384,7 @@ func TestSessionLoginClient_UsesTrustStoreWhenUnpinned(t *testing.T) {
 	client, err := newSessionLoginClient(&serverregistry.ServerEntry{
 		URL:  fixture.server.URL,
 		Name: fixture.server.URL,
-	})
+	}, "")
 	require.NoError(t, err)
 	require.NotNil(t, client)
 
@@ -392,7 +409,7 @@ func TestSessionLoginClient_UnpinnedWithoutTheCARejects(t *testing.T) {
 	client, err := newSessionLoginClient(&serverregistry.ServerEntry{
 		URL:  fixture.server.URL,
 		Name: fixture.server.URL,
-	})
+	}, "")
 	require.NoError(t, err)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -421,7 +438,7 @@ func TestSessionLoginClient_PinnedEntryStaysPinned(t *testing.T) {
 		URL:           fixture.server.URL,
 		Name:          fixture.server.URL,
 		CAFingerprint: pin,
-	})
+	}, "")
 	require.NoError(t, err)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -444,7 +461,7 @@ func TestSessionLoginClient_WrongPinRejects(t *testing.T) {
 		URL:           fixture.server.URL,
 		Name:          fixture.server.URL,
 		CAFingerprint: "0000000000000000000000000000000000000000000000000000000000000000",
-	})
+	}, "")
 	require.NoError(t, err)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/automate-the-things/go-xkey/pkg/ipc"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/keybackend"
 )
@@ -95,6 +96,16 @@ func TestHandleStatusReportsTheStore(t *testing.T) {
 	require.Equal(t, "file", resp.Storage.Type)
 }
 
+// isolatedStatusHome returns a fresh home whose .xkey directory is the only
+// place a store can be opened in, whatever the caller's environment names.
+func isolatedStatusHome(t *testing.T) string {
+	t.Helper()
+	home := isolatedBackupHome(t)
+	isolateDataDirSources(t)
+	t.Setenv(xhome.EnvHome, filepath.Join(home, ".xkey"))
+	return home
+}
+
 // TestFIDO2StatusNamesTheOpenedBarrierDirectory opens a real barrier store and
 // proves `xkey fido2 status` prints the directory that holds it. Barrier
 // storage ignores --storage-path, so the answer is the same with and without.
@@ -107,7 +118,7 @@ func TestFIDO2StatusNamesTheOpenedBarrierDirectory(t *testing.T) {
 		{name: "with --storage-path", storagePath: filepath.Join(t.TempDir(), "elsewhere")},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			home := isolatedBackupHome(t)
+			home := isolatedStatusHome(t)
 			dataDir := initTestOATHBarrier(t, home, fido2TestBarrierPassword)
 
 			cfg := &FIDO2Config{
@@ -150,7 +161,7 @@ func TestFIDO2StatusNamesTheOpenedBarrierDirectory(t *testing.T) {
 // TestFIDO2StatusFileStorageOutput pins the whole store report for file
 // storage, with an explicit --storage-path and with the default directory.
 func TestFIDO2StatusFileStorageOutput(t *testing.T) {
-	home := isolatedBackupHome(t)
+	home := isolatedStatusHome(t)
 	explicit := filepath.Join(t.TempDir(), "store")
 
 	for _, tt := range []struct {

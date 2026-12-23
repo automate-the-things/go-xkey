@@ -648,6 +648,10 @@ func resolvePIVStoragePath(cfg *PIVConfig) (string, error) {
 	return dir, nil
 }
 
+// newPKCS11PIVStorage opens the certificate storage on a PKCS#11 token. It is
+// a package-level variable so tests can run without a token.
+var newPKCS11PIVStorage = createPKCS11PIVStorage
+
 // createPIVStorage creates the appropriate certificate storage backend.
 func createPIVStorage(cfg *PIVConfig, logger *slog.Logger) (xkms.PIVCertificateStorage, error) {
 	// Resolve the file-storage default before validating: an unset
@@ -690,7 +694,7 @@ func createPIVStorage(cfg *PIVConfig, logger *slog.Logger) (xkms.PIVCertificateS
 		return createTPM2PIVStorage(cfg, logger)
 
 	case PIVStorageTypePKCS11:
-		return createPKCS11PIVStorage(cfg, logger)
+		return newPKCS11PIVStorage(cfg, logger)
 
 	default:
 		return nil, ErrPIVInvalidStorageType
