@@ -9,12 +9,19 @@ xkey takes its settings from three places, highest precedence first:
    as `--log-level` → `log.level` and `--log-file` → `log.file`
    (`initLogging`, `cmd/xkey/cmd/root.go:297-320`), or `xkey fido2 --storage`
    → `fido2.storage` (`cmd/xkey/cmd/fido2.go:457`).
-2. **`XKEY_` environment variables**, one per config key.
+2. **`XKEY_` environment variables**, one per config key. A variable has an
+   effect only when some code reads its key; app-configuration.md names the
+   keys that no code reads.
 3. **The config file**, merged key by key over the built-in defaults. The
    CLI reads `$XKEY_HOME/config.yaml` (or `~/.xkey/config.yaml`), the desktop
    app `~/.config/xkey/xkey.yaml`; both fall back to `/etc/xkey/xkey.yaml`.
-   `--config` names a different file (`root.go:221`). `xkey config init`,
-   `show` and `path` work on the desktop app's file; see
+   `--config` names a different file (`root.go:221`). The exception is
+   `fido2.*` for `xkey fido2` and `xkey extension serve`: they read it from
+   the desktop app's file (else `/etc/xkey/xkey.yaml`) and `XKEY_FIDO2_*`,
+   never from `--config` or the home's `config.yaml`. `xkey config init` and
+   `path` work on the desktop app's file; `xkey config show` prints the values
+   the CLI loaded, and only its header names the desktop app's file when no
+   `--config` is given; see
    [app-configuration.md](app-configuration.md#file-locations).
 
 The file schema, defaults, environment mapping and validation rules are in
