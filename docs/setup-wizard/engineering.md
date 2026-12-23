@@ -132,11 +132,13 @@ All declared in `errors.go`, all typed values, all prefixed `setup_wizard:`.
 | `ErrSetupNotSOProvisioned` | user onboarding before SO provisioning |
 | `ErrSetupPasswordFailed` | declared, but no code path returns it |
 | `ErrSetupSealStrategyUnavailable` | a failed barrier attempt requested `tpm2` and no usable TPM sealer is wired in on this build/host; the config write for `barrier_strategy` is skipped |
+| `ErrSetupTPMProvisioningFailed` / `*SetupTPMProvisionError` | `ApplySetup` or `ApplySOProvisioning` on a host with a TPM, and `TPMService.Install` (step `TPM key provisioning`) or `InitializePlatformKeyStore` (step `platform key store initialization`) failed; also no TPM on the host when `tpm2` or `RequireTPM` was asked for (cause `ErrTPMNotAvailable`). Returned as `(nil, err)` before any xkey state is written, except after an explicit Passphrase choice without `RequireTPM`, which goes on with a warning |
 
-Step failures inside `ApplySetup` are soft: they land in
-`SetupResult.Warnings` or `SetupResult.Errors` with `Success` false, and
-the method still returns the result. Only the pre-flight checks above
-return an error.
+Step failures inside `ApplySetup` after TPM provisioning are soft: they land
+in `SetupResult.Warnings` or `SetupResult.Errors` with `Success` false, and
+the method still returns the result. The pre-flight checks above and a TPM
+provisioning failure (`*SetupTPMProvisionError`, steps 1 and 2) return an
+error.
 
 ## Configuration
 
@@ -169,7 +171,7 @@ enroll a PIN against a backend that has not yet been recorded as
 governing. On a first run, `initPINService` runs inside
 `App.initializeDataDir`, which `ApplySetup` reaches at step 6 (data
 directory); a returning user's startup calls it earlier
-(`startupReturningUser`). The PIN calls of step 2 therefore run before the
+(`startupReturningUser`). The PIN calls of step 4 therefore run before the
 PIN manager exists on a first run and fail; `ApplySetup` retries them after
 step 6, against the PIN manager `initializeDataDir` has just created and
 the strategy it has resolved (see item 6 above).
@@ -208,6 +210,11 @@ allow several minutes). The SO PIN contract lives in
 | `TestNewSetupWizardService_NilPINService_ReturnsError` | the constructor refuses a nil `pinSvc` with `ErrSetupWizardPINServiceRequired` |
 | `TestNewSetupWizardService_WithPINService_Succeeds` | the constructor wires a non-nil `pinSvc` through |
 | `TestFactoryReset_RefusesWhenPINServiceUnwired` (`setup_wizard_factory_reset_test.go`) | `FactoryReset`'s own guard still fails closed on a struct-literal-constructed service (the only way to reach a nil `pinSvc`), independent of the constructor check |
+| `TestSetupTPMProvisioning_FailureStopsSetup` (`setup_wizard_tpm_provisioning_test.go`) | a TPM that is present and fails to provision, in both flows: setup stops with the typed error, writes nothing, and completes once the TPM is repaired |
+| `TestSetupTPMProvisioning_NoTPM` | a host without a TPM: setup goes on with one warning, unless `tpm2` or `RequireTPM` was asked for |
+| `TestSetupTPMProvisioning_ExplicitPassphrase` | a failing TPM after the user chose the passphrase barrier: setup completes with one warning; an empty choice, or `RequireTPM`, still stops |
+| `TestSetupTPMProvisioning_Success` | the arguments each flow passes, and that provisioning runs before the PINs and the barrier |
+| `TestBarrierStrategyForSealer` | the seal feature's `software` sealer maps to the barrier's `passphrase` strategy; every other ID is unchanged |
 
 Mutation checks: reinstating the `SO PIN` store
 write fails the first two tests at the name, value and lookup assertions;
