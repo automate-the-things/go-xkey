@@ -1,6 +1,7 @@
 # Phone Backend — Architecture
 
 > **Status: NORMATIVE** · Feature: `phone` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## Scope: this folder vs. [phone-hsm](../phone-hsm/)
 
@@ -98,7 +99,7 @@ Nothing here is a fixed "phone is always the server" design:
 - **TCP relay** — `TCPPairingServer` is this host's Noise responder over a
   plain TCP listener (default loopback-only, `127.0.0.1:8444`,
   `DefaultTCPListenAddr`, `pkg/phone/tcp_server.go:72`), for networks where BLE does not reach.
-  Wired into `xkey device relay` (go-xkms#1306): pinned to a specific paired
+  Wired into `xkey device relay`: pinned to a specific paired
   device's Noise static key (`TCPPairingConfig.ExpectedRemoteStatic`) and
   gated on the same live attestation proof `xkey device listen` requires
   (`TCPPairingConfig.LiveAttest`) before it serves any request. It is not a
@@ -132,7 +133,7 @@ this package owns only the first:
    continuity check, not a live proof — the value is a public key hash and
    the connection has no verified chain at the moment it is compared.
 2. **Live attestation** (`PhoneKeyBackendConfig.RequireLiveAttestation`
-   and `.LiveAttest`, `pkg/phone/phone.go:155-176`) — the #129
+   and `.LiveAttest`, `pkg/phone/phone.go:155-176`) — the
    challenge-response proof that the peer currently holds the attested key,
    run once per connection via `proveLiveness`
    (`pkg/phone/phone.go:733-771`) immediately after the Noise
@@ -151,7 +152,7 @@ engineering.md.
 Both checks above are the laptop-as-INITIATOR direction. `BLEPeripheral` and
 `TCPPairingServer` (this package) are the opposite direction -- the phone
 dials in -- and each now carries its own `LiveAttest` field running the same
-#129 proof on a phone-initiated connection (go-xkms#1306); see phone-hsm's
+proof on a phone-initiated connection; see phone-hsm's
 engineering.md, "Live attestation on a phone-initiated connection".
 
 ## Bidirectional key sharing at the FIDO2-daemon layer
@@ -199,7 +200,7 @@ the desktop GUI's **Pairing** view
 - The GUI's `BarrierService`, through `pairing.NoiseKeyBarrier`, to seal the
   local Noise static private key at rest rather than write it in plaintext
   (`SetBarrierService`, `resolveNoiseKeyBarrier`,
-  `pkg/gui/services/phone_service.go:453-549`) — the same #42 barrier
+  `pkg/gui/services/phone_service.go:453-549`) — the same barrier
   rule phone-hsm's engineering.md documents for the CLI path.
 - `pkg/gui/events` to push connection/pairing/attestation events to the
   Svelte frontend, and a `PhoneStatusChangeFunc` hook the systray uses to
@@ -231,7 +232,7 @@ the SO PIN, the barrier or the devices file, so a refused relay binds nothing.
   the general Backend API, proxying to the phone over `local.*` JSON-RPC
   (`go-xkms/pkg/backend/phone/backend.go`). It is a `go-xkms` root capability,
   listed as the `phone` row of the capability matrix in
-  [`../../../docs/crypto-backends/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/engineering.md);
+  [`go-xkms/docs/crypto-backends/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/engineering.md);
   phone-hsm's architecture.md also places it in its component table. This
   folder only names it as the destination on the other end of the
   bidirectional bridge above.

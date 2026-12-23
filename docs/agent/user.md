@@ -1,6 +1,7 @@
 # Network Agent — User Guide
 
 > **Status: NORMATIVE** · Feature: `agent` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## What this is
 
@@ -11,6 +12,12 @@ an mTLS connection back to the master, which is the only place private keys
 live.
 
 ## Enroll and start the server
+
+Before you start, you need a server certificate, its key and the CA that
+verifies connecting agents (`server.pem`, `server-key.pem` and `ca.pem`
+below). The xkmsd certificate authority issues them; how to request them is
+described in go-xkms, not here. xkey never signs certificates locally, so
+the agent also needs a reachable xkmsd (`--xkmsd-url` or `XKMSD_URL`).
 
 ```
 xkey agent start --xkmsd-url grpcs://kms.example.com:8443 \
@@ -27,9 +34,15 @@ honored by whichever process the enrolling agent reaches:
 xkey agent code --validity 30m
 ```
 
-Give the printed code to the remote device, which runs `xkey device enroll`
-(documented separately) with it. On approval, the remote device receives a
-signed certificate and can now `xkey device connect` to the master.
+The code is redeemed by the master's own enrollment service, which has no
+remote API: `xkey device enroll` on a remote device refuses `--code`. A
+remote device enrolls against the xkmsd certificate authority instead, then
+connects to the master:
+
+```
+xkey device enroll --server master.example.com:9443 --xkmsd-url grpcs://kms.example.com:8443
+xkey device connect master.example.com:9443
+```
 
 If the remote device instead submits a request for manual approval, list
 and approve it from the master:
