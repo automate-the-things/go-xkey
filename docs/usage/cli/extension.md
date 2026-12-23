@@ -285,6 +285,6 @@ clear the lockout.
 ## See Also
 
 - [Autofill feature folder](../../autofill/user.md)
-- [FIDO2 CLI Commands](./fido2.md)
+- [xkey FIDO2 daemon](../../virtual-authenticator/cli.md)
 - [WebAuthn Documentation](../webauthn.md)
 - [Chrome Native Messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging)

@@ -1,6 +1,6 @@
 # OIDC — Architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-10-13
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Two backends
@@ -12,13 +12,13 @@ the same `xkey oidc` commands then act on the server's OIDC credentials,
 which xkmsd holds and refreshes ([docs/oidc-credentials](https://github.com/automate-the-things/go-xkms/tree/main/docs/oidc-credentials/)).
 `providers list` shows both; `--local` keeps a command on the local backend.
 Without an xkmsd the local backend is exactly what it always was. Both run
-on the one OIDC core, the root module's `pkg/oidc`
+on the one OIDC core, `go-xkms/pkg/oidc` from the pinned go-xkms module
 (`cmd/xkey/cmd/oidc_server.go` holds the server-mode dispatch).
 
 ## Scope
 
-The root module's `pkg/oidc` package (moved there from xkey so xkmsd shares
-it) is an OpenID Connect relying party: PKCE
+The `go-xkms/pkg/oidc` package (moved there from xkey so xkmsd shares
+it; this repository keeps only `pkg/oidc/aws` and `pkg/oidc/handlers`) is an OpenID Connect relying party: PKCE
 authorization-code login against any OIDC-compliant provider, an AWS Console
 native DPoP login, provider configuration management, and an access/refresh
 token lifecycle including a background auto-refresh worker. This document
@@ -112,10 +112,11 @@ key with no real meaning.
 
 ## No migration, by design
 
-go-xkms#4 deletes the CLI's ad hoc plaintext format outright:
-`storeToken`/`loadToken`/`saveTokenStore` over `os.WriteFile`/`os.ReadFile`
-and the `OIDCTokenStore{Tokens []OIDCStoredToken}` envelope are gone, not
-deprecated. `oidcCLITokenStore.Load` treats a value that fails to unmarshal
+go-xkms#4 deletes the CLI's ad hoc plaintext format outright: the
+`os.WriteFile`/`os.ReadFile` bodies of `storeToken`/`loadToken`,
+`saveTokenStore` and the `OIDCTokenStore{Tokens []OIDCStoredToken}` envelope
+are gone, not deprecated. `storeToken`/`loadToken` survive only as thin
+`openOIDCTokenStore` + `Save`/`Load` wrappers. `oidcCLITokenStore.Load` treats a value that fails to unmarshal
 as the current format — including a file left over in the old shape, if one
 happens to still exist at the (different) default location — the same as
 "nothing stored": `ErrOIDCNoTokensFound`, prompting the operator to run
@@ -134,8 +135,9 @@ temporarily.
 | `--token-store <dir>` explicitly set | `<dir>` exactly, unencrypted go-qrdb file store — bypasses barrier auto-detection entirely, matching `xkey oath --store` |
 
 `<xkey data dir>` is the shared `resolveDataDir("")` chain
-(`cmd/xkey/cmd/datadir.go`): `--data-dir` flag, then `XKEY_DATA_DIR`, then
-the `data_dir` config key, then `~/.xkey/data`. This is a deliberate change
+(`cmd/xkey/cmd/datadir.go`). The OIDC commands have no `--data-dir` flag and
+pass an empty flag value, so the chain is `XKEY_DATA_DIR`, then the
+`data_dir` config key, then `~/.xkey/data`. This is a deliberate change
 from the pre-#4 fixed `~/.xkey/tokens.json`: the token store now lives
 alongside every other barrier-aware CLI store instead of at its own special
 top-level path.
@@ -158,7 +160,7 @@ directories for `--background`/`--auto-refresh` (`getAWSDefaultLogFile`,
 `getAWSPIDFile`) — those are not secrets, so they keep the historical
 `~/.xkey/logs`/`~/.xkey/pids` layout regardless of where the session data
 lives, exactly like `--token-store`'s default does for the RP token store's
-own log/PID paths above.
+own log/PID paths (`getDefaultLogFile`, `getPIDDir`).
 
 ## The auto-refresh loop and the background worker
 
