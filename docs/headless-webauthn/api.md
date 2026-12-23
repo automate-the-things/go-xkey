@@ -1,6 +1,6 @@
 # Headless WebAuthn — API
 
-> **Status: NORMATIVE** · Feature: `headless-webauthn` · Module: `go-xkey` · Last verified: 2026-09-04
+> **Status: NORMATIVE** · Feature: `headless-webauthn` · Module: `go-xkey` · Last verified: 2026-12-23
 
 Transport shapes:
 [`../../../docs/key-management/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/api.md).
@@ -41,13 +41,19 @@ rather than an authentication error.
 
 Full detail: [`../../../docs/webauthn/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/api.md).
 
-## Local IPC
+## Local authenticator and IPC
 
-`xkey auth` reaches the running authenticator over xkey's Unix IPC socket
-(`$XDG_RUNTIME_DIR/xkey/xkey.sock`), not over the network. `go-xkms/sdk/go`
-reads the same path from `XKEY_IPC_SOCKET` (`sdk/go/options.go`) for its
-xkey-auth option — that is how an SDK consumer authenticates through a running
-xkey rather than through a key file.
+`xkey auth register` and `xkey auth login` reach the authenticator as a FIDO2
+HID device: `webauthnEnumeratorFactory` (`cmd/xkey/cmd/webauthn_ceremony.go`)
+enumerates attached CTAP2 devices, and the `xkey fido2` virtual authenticator
+is one of them through its uhid device. They do not use xkey's IPC socket.
+
+xkey's Unix IPC socket (`pkg/ipc`, default `$XDG_RUNTIME_DIR/xkey/xkey.sock`,
+or `<XKEY_HOME>/run/xkey.sock` when `XKEY_HOME` is set, overridden by
+`XKEY_IPC_SOCKET`) is a different route: `go-xkms/sdk/go`'s
+`WithXKeyAuth` option (`sdk/go/options.go`) connects to it, falling back to
+`XKEY_IPC_SOCKET` or the platform default, so an SDK consumer can authenticate
+through a running xkey rather than through a key file.
 
 ## Token shape
 
