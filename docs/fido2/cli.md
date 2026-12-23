@@ -82,7 +82,7 @@ The PIN is supplied the same two ways as every PIN-accepting command in
 xkey, resolved by `resolvePINInput`
 (`cmd/xkey/cmd/pin_input.go`), in precedence order — there
 is no `--pin` value flag, because a value on the command line is visible to
-every other process on the host via `ps` (go-xkms#272):
+every other process on the host via `ps`:
 
 | Source | Notes |
 |---|---|

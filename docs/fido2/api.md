@@ -27,14 +27,27 @@ authentication on top. Message types relevant here (`pkg/ipc/protocol.go`):
 `autofill`, `pkcs11`, `pairing`, `state` and `vault` share the same socket
 and server but belong to other features: `autofill` and `vault` to the
 password vault, `pkcs11` to
-[`pkcs11/architecture.md`](../pkcs11/architecture.md), `pairing` to device pairing, `state` to
+[`pkcs11/api.md`](../pkcs11/api.md), `pairing` to browser-extension pairing ([`autofill/api.md`](../autofill/api.md)), `state` to
 whichever subsystem a query names.
+
+`state` carries `StatePayload{action}`; actions `pin`, `barrier`,
+`password_store`, `password_list`. The answer is
+`StateResult{pin, barrier, password_store, password_list}`. `pin`:
+`initialized`, `so_pin_set`, `user_pin_set`, `strategy`, `so_pin_supported`,
+`failed_attempts`, `max_attempts`, `is_locked`, `recovery_seconds`.
+`password_store`: `available`, `locked`, `backend`, `access_mode`, `count`.
+`password_list`: `entries[]` of `name`, `title`, `username`, `url`,
+`folder_path`, `created_at`, `updated_at`. No secret value is returned.
+
+A `status` answer carries the credential store as
+`StorageResult{type, path, prefix, encrypted_at_rest}`; `type` is `memory`,
+`file` or `barrier`.
 
 ## Outbound: the attestation CA
 
 `xkey fido2 provision-attestation` is a client of an existing go-xkms
 capability, not a new one: it calls `SignCSR` on the xkms enterprise CA
-through `sdk/go/transport` (the same transport the rest of `xkey`'s
+through `go-xkms/sdk/go/transport` (the same transport the rest of `xkey`'s
 `--xkmsd-url`-driven commands use). The CA's own transport surface is
 documented under the CA and trust-bootstrap feature docs in the root
 `docs/` tree, not here.
