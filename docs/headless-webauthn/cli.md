@@ -238,7 +238,7 @@ The job registers and logs in while one daemon runs. `--storage file` keeps
 the PIN and the credential record, but the `software` backend holds the
 signing key in memory, so a later run that reuses the store cannot sign with
 the old credential; reuse needs `--storage barrier` (after `xkey barrier
-init`, with the password from `--barrier-password-file` or
+init --strategy software`, with the password from `--barrier-password-file` or
 `XKEY_BARRIER_PASSWORD`). `--backend tpm2` also loses its keys at a restart,
 and needs `xkey tpm install` first, `xkey tpm srk enroll` if you want an SRK
 PIN, access to `/dev/tpmrm0` for the CI user, and the SRK PIN from

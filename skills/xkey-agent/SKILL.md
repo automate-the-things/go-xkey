@@ -25,7 +25,16 @@ resolve relative to it.
 
 ```bash
 export XKEY_HOME=~/agents/agent-a/.xkey
+```
+
+`barrier init` asks for the password in the terminal, so it runs in a block
+of its own:
+
+```bash
 xkey barrier init --strategy tpm2
+```
+
+```bash
 xkey fido2 start --storage barrier --barrier-password-file <file> &
 ```
 
@@ -115,8 +124,18 @@ that were set up, and the SSH public key and fingerprint — never a secret.
 ```bash
 xkey version; xkey config init      # default config file (--force overwrites)
 xkey config show                    # effective config as YAML; config path lists search order
-xkey barrier init --strategy tpm2   # first time only: software|tpm2|pkcs11 (default auto-detect)
-# pkcs11: add --pkcs11-library <module> --pkcs11-token <label>; the token PIN is the first stdin line, sealed to the TPM
+```
+
+First time only, in a block of its own, since it asks for the password in the
+terminal (strategies `software`, `tpm2`, `pkcs11`; the default auto-detects;
+for `pkcs11` add `--pkcs11-library <module> --pkcs11-token <label>`, and the
+token PIN is the first stdin line, sealed to the TPM):
+
+```bash
+xkey barrier init --strategy tpm2
+```
+
+```bash
 xkey barrier status --json          # sealed? which strategy?
 xkey barrier unseal --auto          # TPM-policy auto-unseal, reads no secret
 xkey barrier unseal < "$BARRIER_PASSWORD_FILE"   # otherwise, password on stdin

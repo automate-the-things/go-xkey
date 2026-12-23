@@ -26,7 +26,8 @@ The `software` backend keeps its keys in xKey's key store, the barrier's
 `keys/` namespace, encrypted at rest. This is the same store the GUI and the
 password vault's key factors use. A key one `xkey piv generate` makes is
 therefore the key a later `xkey piv csr`, `xkey cert request` or `xkey auth
-login --piv` signs with. Run `xkey barrier init` first: without a barrier
+login --piv` signs with. Run `xkey barrier init --strategy software` first:
+without a barrier
 there is no encrypted store, and the software backend refuses
 (`ErrPIVSoftwareKeyStoreRequiresBarrier`) rather than make a key the next
 command could not find. Generating into a slot replaces the slot's previous

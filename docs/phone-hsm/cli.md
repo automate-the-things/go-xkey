@@ -73,11 +73,13 @@ into protecting this key. Supply the password with `--barrier-password-stdin`, a
 file via `--barrier-password-file`, or `XKEY_BARRIER_PASSWORD` for unattended
 use (e.g. `device listen` run from a service unit):
 
-`xkey barrier init` asks for the password twice in the terminal, so run it
-on its own, once, to start protecting this key:
+`xkey barrier init --strategy software` asks for the password twice in the
+terminal, so run it on its own, once, to start protecting this key. `xkey
+device pair` opens the barrier with the password and cannot use a `tpm2`
+barrier:
 
 ```
-xkey barrier init
+xkey barrier init --strategy software
 ```
 
 Then pair and listen:

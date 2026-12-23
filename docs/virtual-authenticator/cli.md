@@ -24,7 +24,7 @@ the barrier password (see below).
 
 | Flag | Default | Notes |
 |---|---|---|
-| `--storage` | `memory` | `memory`, `file`, `barrier`; `barrier` needs `xkey barrier init` first and a barrier password |
+| `--storage` | `memory` | `memory`, `file`, `barrier`; `barrier` needs `xkey barrier init --strategy software` first and a barrier password |
 | `--storage-path` | `~/.xkey/data/fido2` | for `file`; resolved through the shared xkey data-directory chain (`XKEY_HOME`/`XKEY_DATA_DIR`), never the working directory |
 | `--barrier-password-stdin` | `false` | read the barrier password from standard input, for `barrier` |
 | `--barrier-password-file` | `""` | first line of a file; without `--barrier-password-stdin`, `barrier` reads `XKEY_BARRIER_PASSWORD`, which also wins over this flag when set |

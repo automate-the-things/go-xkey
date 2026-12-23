@@ -41,7 +41,7 @@ disappear when you stop it**. Fine for a look; not what you want next.
 credential records, but the signing keys of the `software` backend are held
 in memory and are lost when the daemon stops: after a restart the site no
 longer finds a usable credential. To keep passkeys usable after a restart,
-run `xkey barrier init` once and then use the barrier store, which holds the
+run `xkey barrier init --strategy software` once and then use the barrier store, which holds the
 records and the `software` backend's keys:
 
 ```
@@ -107,7 +107,8 @@ without setting a PIN. Pass the barrier password through
 
 - **`--storage barrier`** — encrypts the credential records and, with the
   `software` backend, also keeps the signing keys, so passkeys keep working
-  after a restart. It needs `xkey barrier init` first and the barrier password
+  after a restart. It needs `xkey barrier init --strategy software` first and
+  the barrier password
   from `--barrier-password-stdin`, `--barrier-password-file` or
   `XKEY_BARRIER_PASSWORD`. `--storage file` keeps the records and the PIN
   but not the `software` backend's keys.
