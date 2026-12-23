@@ -31,12 +31,14 @@ data, sharing keys, re-attesting — see [phone-hsm/user.md](../phone-hsm/user.m
 xkey device pair
 ```
 
-Open the app on your phone, then run the command above on the desktop. It
-scans for a few seconds, lists what it found, and lets you pick one if
-more than one xKey-capable device is nearby:
+Open the app on your phone, then run the command above on the desktop.
+Without `--device` it pairs with the first xKey phone it finds. If more
+than one is nearby, run `xkey device scan` and pass `--device <name or
+address>`:
 
 ```bash
-xkey device pair --device "John's Pixel"     # skip the picker
+xkey device scan
+xkey device pair --device "John's Pixel"     # pair this phone, by name or address
 xkey device pair --timeout 60s               # scan longer, e.g. in a noisy RF environment
 xkey device pair --force                     # re-pair a device you already paired
 ```
@@ -45,6 +47,13 @@ Pairing does a few things you don't have to do by hand: it establishes an
 encrypted channel to the phone, checks the phone's hardware attestation
 (that it really is what it claims to be), and saves the pairing so future
 commands don't need to repeat any of this.
+
+If a barrier is initialized on this host (`xkey barrier init`), pairing
+seals the new pairing key under it and needs the barrier password before it
+scans. Pass `--barrier-password-file <path>` or `--barrier-password-stdin`,
+or set `XKEY_BARRIER_PASSWORD`; without one, pairing stops with "barrier
+password required". `xkey barrier unseal` does not leave the barrier open
+for this command.
 
 If your organization requires a Security Officer PIN to allow pairing with
 a phone that can't prove attestation:
@@ -63,11 +72,20 @@ the `phone` alias ([phone-hsm/cli.md](../phone-hsm/cli.md)).
 
 ## Using the phone as a FIDO2 key
 
-Start the virtual FIDO2 device with the phone backend:
+Start the virtual FIDO2 device with the phone backend. It needs root or
+access to `/dev/uhid`:
 
 ```bash
-xkey fido2 --backend phone
-xkey fido2 --backend phone --phone-device "John's Pixel"   # a specific paired phone, by name or address
+sudo xkey fido2 --backend phone
+sudo xkey fido2 --backend phone --phone-device "John's Pixel"   # a specific paired phone, by name or address
+```
+
+If a barrier was initialized when you paired, the stored pairing key is
+sealed, and this command unseals it only from `XKEY_BARRIER_PASSWORD`. Set
+the password in the environment and keep it through `sudo`:
+
+```bash
+sudo --preserve-env=XKEY_BARRIER_PASSWORD xkey fido2 --backend phone
 ```
 
 Then use WebAuthn sites normally. When authentication is needed, the phone

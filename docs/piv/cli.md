@@ -64,15 +64,20 @@ for the host PIN service's own PIN (`piv.go:58-69`). Commands outside the
 `piv` command tree that also build PIV storage (`cert request`/`show`/
 `export`, `device listen`, `provision`, `auth login --piv`) declare none of
 `piv`'s flags, so `--backend`/`--piv-storage`/etc. reach them only through
-the config file or environment on those commands, and the PKCS#11 PIN only
+the config file or environment on those commands — except `auth login
+--piv`, whose own `--backend` flag (default `software`) always decides;
+`XKEY_PIV_BACKEND` has no effect there — and the PKCS#11 PIN only
 through its environment variable — never `--pkcs11-pin-stdin`, which they do
 not declare.
+
+PKCS#11 storage requires a token label (`--pkcs11-token`); without one
+every command fails with `ErrPIVPKCS11TokenRequired`.
 
 ```bash
 export XKEY_PIV_BACKEND=pkcs11
 export XKEY_PIV_PKCS11_PIN=1234
-xkey piv list                       # env-sourced backend and PIN
-printf '1234' | xkey piv --backend pkcs11 --pkcs11-pin-stdin list   # stdin PIN
+xkey piv --pkcs11-token <label> list   # env-sourced backend and PIN
+printf '1234' | xkey piv --backend pkcs11 --pkcs11-token <label> --pkcs11-pin-stdin list   # stdin PIN
 ```
 
 ## `xkey piv store <slot> <cert-file>`
@@ -123,6 +128,9 @@ xkey piv delete --force 9c
 
 ## `xkey piv status`
 
+Shows the four primary slots (`9a`, `9c`, `9d`, `9e`) only; use `list` for
+every occupied slot.
+
 ```
 xkey piv status
 xkey piv --backend tpm2 status
@@ -136,11 +144,11 @@ Generates a CSR for a slot's existing key.
 |---|---|
 | `--cn` | Common Name (required) |
 | `--organization`, `--organizational-unit`, `--country`, `--province`, `--locality` | Subject fields |
-| `--san`, `--san-dns`, `--san-ip`, `--san-uri` | Repeatable SAN entries |
+| `--san`, `--san-dns`, `--san-ip`, `--san-uri` | Accepted but not added to the CSR in this release |
 | `--output`/`-o` | Output file (default: stdout) |
 
 ```
-xkey piv csr 9a --cn "alice@example.com" --san-dns alice.example.com -o auth.csr
+xkey piv csr 9a --cn "alice@example.com" -o auth.csr
 ```
 
 ## `xkey piv generate <slot>`
@@ -162,21 +170,26 @@ Generates a new key pair in a slot.
 ```
 xkey piv generate 9a -a ECCP256 --output-format self-signed
 xkey piv generate 9c --pin-policy always --touch-policy cached --output-format csr -o 9c.csr
-xkey piv generate 9d --output-format ca-signed --subject Alice
 ```
 
-`--output-format ca-signed` only produces a certificate where a certificate
-authority is configured for the active backend — the GUI's
-`PIVService.GetCAAvailability()` reports the same thing for its `local` and
-`remote` paths; see
-[architecture.md](architecture.md#gui-a-localremote-split-mirroring-the-clis-backendstorage-split).
+`--output-format ca-signed` is not available from the CLI: nothing in xkey
+sets the CA signing function, so it fails with `ErrPIVCASignFuncNotSet`
+after the slot's key has already been replaced. Create a CSR with `xkey
+piv csr`, have your CA sign it, then load the certificate with `xkey piv
+import`. `--output-format public-key` also generates a new key in the
+slot; it does not export the existing one.
 
 ## `xkey piv import <slot> <cert-file>`
 
 | Flag | Default | Description |
 |---|---|---|
-| `--verify` | `true` | Verify the certificate matches the slot's public key |
+| `--verify` | `true` | Compare the certificate's public key with that of the certificate already in the slot |
 | `--force`/`-f` | `false` | Import even if verification fails |
+
+The check compares against the certificate already in the slot, not the
+key: an empty slot fails with `ErrPIVSlotKeyNotFound`, and an older
+certificate for another key fails with `ErrPIVCertKeyMismatch`. Use
+`--force`, or `xkey piv store`, which does no check.
 
 ```
 xkey piv import 9a new-cert.pem
@@ -217,9 +230,11 @@ device name) and `--timeout` (default `1m0s`); `phone-generate` also takes
 
 ## mTLS login with a PIV certificate
 
-`xkey auth login --piv --slot <slot> --backend software|pkcs11 [PIN flags]`
-authenticates to a registered server over mTLS using a slot's certificate
-instead of WebAuthn. See `cmd/xkey/cmd/auth.go` and `auth_piv.go`; this is a
+`xkey auth login --server <url> --piv --slot <slot> --backend software|pkcs11`
+authenticates over mTLS using a slot's certificate instead of WebAuthn; the
+server need not be registered. The PKCS#11 PIN comes only from
+`XKEY_PIV_PKCS11_PIN`; the software backend takes
+`--barrier-password-stdin` or `--barrier-password-file`. See `cmd/xkey/cmd/auth.go` and `auth_piv.go`; this is a
 sibling command tree to `piv` and does not share its persistent flags — set
 `--backend`/`--slot` again on `auth login` itself.
 
@@ -238,7 +253,7 @@ xkey piv show 9a
 xkey piv export 9a --format pem --output /backup/9a.pem
 xkey piv store 9a new-cert.pem
 
-# Migrate storage backends
+# Copy a certificate to another store (the private key stays in the original backend)
 xkey piv export 9a --format pem --output /tmp/9a.pem
 xkey piv --backend tpm2 store 9a /tmp/9a.pem
 xkey piv --backend tpm2 status

@@ -33,6 +33,16 @@ Or, from the desktop GUI, use the **Pairing** view.
 sudo xkey fido2 --backend phone
 ```
 
+This needs root or access to `/dev/uhid`. If a barrier was initialized
+when you paired the phone, the stored pairing key is sealed, and this
+command unseals it only from the `XKEY_BARRIER_PASSWORD` environment
+variable (its `--barrier-password-*` flags are not used for this). Set the
+password in the environment and keep it through `sudo`:
+
+```
+sudo --preserve-env=XKEY_BARRIER_PASSWORD xkey fido2 --backend phone
+```
+
 Or target a specific paired phone if you have more than one:
 
 ```
@@ -80,7 +90,7 @@ every flag, including `--device` and `--allow-sync`; the config key
 |---|---|
 | `xkey fido2 --backend phone` fails immediately with a BLE-support error | Built without `-tags ble` |
 | "device not found in paired devices" | `--phone-device` does not match any name or address in your paired devices; run `xkey device list` |
-| Pairing refuses with a barrier error | A barrier is initialized on this host but not currently open — unseal it first (`xkey barrier unseal`), then pair or connect |
+| Pairing refuses with "barrier password required" | A barrier is initialized on this host and no password was given. Pass `--barrier-password-stdin` or `--barrier-password-file` to `xkey device pair`, or set `XKEY_BARRIER_PASSWORD`. In the GUI, unlock the barrier first. `xkey barrier unseal` only checks the password; it does not leave the barrier open for later commands |
 | Connection drops when the phone's Bluetooth address changes | Expected on Android — it rotates its BLE address periodically; xkey rescans and updates the saved address automatically |
 
 ## See also

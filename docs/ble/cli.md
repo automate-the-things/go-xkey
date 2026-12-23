@@ -54,15 +54,25 @@ see [Before you pair](../phone-hsm/user.md#before-you-pair-allow-list-the-phone-
 | `--barrier-password-file` | string | | Read the barrier password from the first line of this file |
 
 ```bash
-xkey device pair                                 # scan and interactively select
+xkey device pair                                 # pair with the first xKey phone found
 xkey device pair --device "John's Pixel"
 xkey device pair --timeout 60s
 xkey device pair --device "John's Pixel" --force
 echo -n "$SO_PIN" | xkey device pair --so-pin-stdin
+xkey device pair --barrier-password-file pw.txt  # a barrier is initialized on this host
 ```
 
-Steps (`cmd/xkey/cmd/device_pair.go`, `runDevicePair`): enable the adapter →
-scan for the xKey GATT service → let the user pick a result → BLE-connect
+Without `--device`, the scan (`transport.Scan`) stops at the first xKey
+phone it finds, and that phone is paired; a selection prompt appears only
+if a second result arrives before the scan stops. With more than one phone
+nearby, run `xkey device scan` and pass `--device <name or address>`.
+When a barrier is initialized on this host, a barrier password
+(`--barrier-password-stdin`, `--barrier-password-file` or
+`XKEY_BARRIER_PASSWORD`) is required, and the check runs before the scan.
+
+Steps (`cmd/xkey/cmd/device_pair.go`, `runDevicePair`): open the barrier if
+one is initialized → enable the adapter → scan for the xKey GATT service
+(first result, or the `--device` match) → BLE-connect
 → Noise XX handshake → verify hardware attestation → save the pairing
 record. `pairingTransport` is an injection seam
 (`newBLEPairingTransport` wires the real `phone.NewBLETransport` in
@@ -112,7 +122,8 @@ xkey device listen --allow-sync
 ```
 
 `xkey device relay` registers the same flags (`registerDeviceListenFlags`,
-`device_listen_flags.go`).
+`device_listen_flags.go`), but it does not read `--name`: on `relay` that
+flag has no effect.
 
 Starts the desktop as a `BLEPeripheral`, advertising the xKey service.
 Once the paired phone connects and completes the Noise handshake, this
@@ -129,7 +140,7 @@ serves everything else, reporting enrollment as unavailable.
   be enabled, or the binary was built without `-tags ble`. `--help` on any
   gated verb states which case applies.
 - **Repeated scan failures against a previously-paired phone** — often BLE
-  RPA rotation or a stale BlueZ D-Bus object; `device pair`/`connect`
+  RPA rotation or a stale BlueZ D-Bus object; `device pair`
   retries through this automatically
   ([architecture.md](architecture.md#bluez-integration-quirks)). `bluetoothctl remove <address>` clears a stuck cache entry
   manually.

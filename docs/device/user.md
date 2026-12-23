@@ -84,13 +84,17 @@ If enrollment fails with "the master did not accept the issued agent
 certificate," check that the master's `agent start --tls-ca` trusts the same
 xkmsd certificate authority this device enrolled against.
 
-## Check status, and unpair
+## List pairings, and unpair
 
 ```
 xkey device list
 xkey device status
 xkey device unpair "Pixel-8"
 ```
+
+`device status` prints the stored pairing record (name, address, pairing
+time). It does not contact the phone: its Status line always reads
+"Paired (connection check requires BLE)".
 
 A handshake or attestation-fingerprint mismatch on a previously paired
 device is a security event, not routine connectivity noise — find out why
