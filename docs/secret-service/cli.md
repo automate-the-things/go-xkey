@@ -19,9 +19,9 @@ process needs to inspect, the same shape as `xkey extension serve`.
 | `--bus` | string | `session` | D-Bus bus to own `org.freedesktop.secrets` on: `session` or `system` |
 | `--data-dir` | string | `~/.xkey/data` | Barrier storage directory (same resolution as `xkey barrier`) |
 | `--strategy` | string | the strategy the barrier was initialized with | Barrier seal strategy override: `software`, `tpm2`, `pkcs11`, `aws_kms`, `gcp_kms`, `azure_kv`, `vault` |
-| `--tpm-device` | string | `$TPM_DEVICE_PATH` or `/dev/tpmrm0` | TPM device path, with `--strategy tpm2` |
+| `--tpm-device` | string | `$TPM_DEVICE_PATH` or `/dev/tpmrm0` | TPM device path, with `--strategy tpm2` or when the barrier was initialized with `tpm2` |
 | `--tpm-simulator` | bool | `false` | Use the in-process TPM simulator (simulator builds only) |
-| `--barrier-password-stdin` | bool | `false` | Read the barrier password from standard input; used both at startup and to resolve every later `Unlock` prompt |
+| `--barrier-password-stdin` | bool | `false` | Read the barrier password from standard input, once, at startup. After a client locks the store, it cannot be unlocked again without a restart; use `--barrier-password-file` with a regular file or `XKEY_BARRIER_PASSWORD` for that |
 | `--barrier-password-file` | string | — | Path to a file containing the barrier password |
 
 Password resolution order (identical to `xkey barrier unseal`):
@@ -40,8 +40,10 @@ Under FIPS 140 enforcement (`GODEBUG=fips140=only` or a `GOFIPS140` build),
 # Run on the session bus, unsealing interactively on first client Unlock
 xkey secret-service
 
-# Run with the barrier already unsealed at startup (piped password;
-# XKEY_BARRIER_PASSWORD works the same way)
+# Run with the barrier already unsealed at startup (piped password).
+# /dev/stdin is read once: after a client locks the store, the daemon
+# cannot unlock it again without a restart. A regular file or
+# XKEY_BARRIER_PASSWORD keeps working for later unlocks.
 xkey secret-service --barrier-password-file /dev/stdin <<< "mypassword"
 
 # Run on the system bus (requires a matching D-Bus policy file installed
