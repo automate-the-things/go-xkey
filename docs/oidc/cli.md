@@ -551,6 +551,9 @@ OIDC Providers (3):
   Auto-Refresh: 2700 seconds
 ```
 
+`./scripts/aws-oidc-login.sh` here is the user's own script; xkey does not ship
+it.
+
 ---
 
 ## Command Reference
@@ -813,7 +816,8 @@ xkey oidc login --provider google \
 xkey oidc login --provider google \
   --exec 'cat | jq .'
 
-# AWS STS exchange (for OIDC providers, not AWS native)
+# AWS STS exchange (for OIDC providers, not AWS native), through a script of
+# your own: xkey does not ship aws-oidc-login.sh
 xkey oidc login --provider okta \
   --exec './scripts/aws-oidc-login.sh'
 ```

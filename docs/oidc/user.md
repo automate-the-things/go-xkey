@@ -301,7 +301,10 @@ For exchanging OIDC tokens from third-party IdPs (Okta, Google, etc.) for AWS cr
 }
 ```
 
-3. **Use with xkey:**
+3. **Use with xkey:** `--exec` runs a script you write yourself; xkey and this
+   repository ship none. Here `./scripts/aws-oidc-login.sh` stands for your own
+   script that reads the token payload on stdin and calls
+   `AssumeRoleWithWebIdentity`.
 
 ```bash
 export AWS_ROLE_ARN="arn:aws:iam::123456789012:role/OIDCRole"
