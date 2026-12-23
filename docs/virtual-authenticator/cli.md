@@ -59,7 +59,11 @@ line, because only these four are declared on `xkeyconfig.FIDO2Config`
 `--pin`, `--interactive`, `--notify*`, `--cdp*`, the phone and password
 settings, …) is CLI-only. `buildFIDO2Config`
 (`cmd/xkey/cmd/fido2.go`) resolves the four in flag-beats-
-environment-beats-config-file order:
+environment-beats-config-file order. The config file here is the desktop
+app's, `~/.config/xkey/xkey.yaml`, else `/etc/xkey/xkey.yaml`, which
+`buildFIDO2Config` reads through `xkeyconfig.Load()`; it is not the file the
+rest of the CLI reads, so `--config`, `$XKEY_HOME/config.yaml` and
+`~/.xkey/config.yaml` do not set these four:
 
 | Flag | Config key | Environment variable |
 |---|---|---|
@@ -220,7 +224,10 @@ xkey fido2 provision-attestation --profile attestation --validity-days 730
 xkey fido2 provision-attestation --rotate
 ```
 
-Set `fido2.attestation` to `packed` so the daemon presents the installed
+Leave `fido2.attestation` at `packed`, its default (start the daemon with
+`--attestation packed`, set `XKEY_FIDO2_ATTESTATION=packed`, or set it in
+`~/.config/xkey/xkey.yaml`, else `/etc/xkey/xkey.yaml`; `--config` and the
+home's `config.yaml` do not set it) so the daemon presents the installed
 identity once provisioning finishes; the command reports when that setting
 would leave it unused.
 
