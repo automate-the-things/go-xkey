@@ -82,6 +82,7 @@ cat >"$WORK/trivy.json" <<'EOF'
 ]}
 EOF
 echo '{"Results": []}' >"$WORK/trivy-none.json"
+echo '{"Results": [{"Target": "go.mod", "Class": "lang-pkgs", "Packages": []}]}' >"$WORK/trivy-nopkgs.json"
 cat >"$WORK/package-lock.json" <<'EOF'
 {"lockfileVersion": 3, "packages": {
  "": {"name": "frontend", "license": "MIT"},
@@ -143,6 +144,8 @@ run FAKE_TRIVY_RC=1
 fails "a failing trivy fails"
 run FAKE_TRIVY_JSON="$WORK/trivy-none.json"
 fails "trivy without go.mod's modules fails"
+run FAKE_TRIVY_JSON="$WORK/trivy-nopkgs.json"
+fails "trivy with go.mod but no Go package fails"
 run FAKE_GO_LIST="$WORK/empty" FAKE_GO_LIST_GUI=
 fails "an empty module list fails"
 run TRIVY="$WORK/bin/no-such-trivy"

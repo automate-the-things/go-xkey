@@ -132,8 +132,10 @@ cp "$ROOT/go.mod" "$WORK/scan/go.mod"
 [ ! -f "$ROOT/go.sum" ] || cp "$ROOT/go.sum" "$WORK/scan/go.sum"
 GOPATH="$WORK/gopath" "$TRIVY" fs --quiet --scanners license --format json "$WORK/scan" >"$WORK/trivy.json" ||
 	die "trivy failed"
-jq -e 'any(.Results[]?; .Class == "lang-pkgs" and .Target == "go.mod")' "$WORK/trivy.json" >/dev/null ||
-	die "trivy reported no Go modules for go.mod"
+# A go.mod result with no package means Trivy extracted nothing (no go.sum,
+# an unread module cache): every module would read unknown, so it fails.
+jq -e 'any(.Results[]?; .Class == "lang-pkgs" and .Target == "go.mod" and ((.Packages // []) | length > 0))' \
+	"$WORK/trivy.json" >/dev/null || die "trivy extracted no Go package from go.mod"
 jq -r '.Results[] | select(.Class == "lang-pkgs" and .Target == "go.mod") | .Packages[]
 	| [.Name, ((.Licenses // []) | join(","))] | join("\u001f")' "$WORK/trivy.json" >"$WORK/licences" ||
 	die "cannot read trivy's output"
