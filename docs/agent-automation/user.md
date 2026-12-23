@@ -1,6 +1,6 @@
 # Agent Automation — User Guide
 
-> **Status: NORMATIVE** · Feature: `agent-automation` · Module: `go-xkey` · Last verified: 2026-09-27
+> **Status: NORMATIVE** · Feature: `agent-automation` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## The problem this solves
 
@@ -28,7 +28,7 @@ xkey fido2 \
   The PIN is the deliberate act, and the job can send it.
 - **`--notify none`** — stops it prompting for someone who is not there.
 - **`--storage file`** — credentials survive a restart (`memory` is the default
-  and does not).
+  and does not). The file is not encrypted; `--storage barrier` encrypts it.
 - **`--backend tpm2`** — the credential is bound to this machine and cannot be
   copied off it. This is the part that makes automating its use reasonable.
 
@@ -310,8 +310,9 @@ for it elsewhere — never one standing in for another:
 - **SO PIN** (`--so-pin-stdin`/`XKEY_SO_PIN`) becomes both the host PIN
   service's SO PIN and the FIDO2 authenticator's own, separate Security
   Officer PIN.
-- **Barrier password** (`--barrier-password`/`--barrier-password-file`/
-  `XKEY_BARRIER_PASSWORD`) initializes the barrier.
+- **Barrier password** (`--barrier-password-stdin`/`--barrier-password-file`/
+  `XKEY_BARRIER_PASSWORD`, or a prompt when run at a terminal) initializes
+  the barrier.
 
 Making the SO PIN equal the user PIN would erase the separation the host PIN
 service exists to enforce — the SO can reset or unblock the user, but the
@@ -347,10 +348,10 @@ up, and the SSH public key and fingerprint. It never prints a secret.
 | the ceremony hangs, then times out | a touch was required and nobody supplied it: no PIN on the ceremony, or `--require-touch` still on | send the PIN with `--pin-stdin` and run with `--require-touch=false`; or answer with `xkey touch` |
 | the relying party refuses the credential for lacking user verification | the ceremony carried no PIN, so no verification happened | set a PIN on the authenticator and send it with the ceremony |
 | a dialog nobody sees | `--notify dialog` in an unattended context | `--notify none`, or `--notify log` to keep a record |
-| "socket not found" | the daemon is not running, or `--socket` disagrees | start `xkey fido2`; check the path |
+| `daemon is not running` | the daemon is not running, or `--socket` disagrees | start `xkey fido2`; check the path |
 | the SDK will not authenticate | `XKEY_IPC_SOCKET` unset or wrong | export it |
 | credentials gone after the job restarts | `--storage memory` | use `--storage file` |
-| the PIN turned up in a CI log | a leftover `--pin <value>` from before go-xkms#272 | switch to `--pin-stdin` — `--pin` no longer parses at all |
+| the PIN turned up in a CI log | a leftover `--pin <value>` from before go-xkms#272 | switch to `--pin-stdin` — `auth`, `unlock` and `provision` have no `--pin` flag at all (on `xkey fido2`, `--pin` is only the on/off switch for PIN support) |
 | `unlock` refuses every PIN, even one you know is right | the unlock-attempt budget hit zero | `xkey pin reset-lockout` against the daemon's data directory |
 | it works locally, not in the container | `$XDG_RUNTIME_DIR` differs, or no TPM | set `--socket` explicitly; check the backend |
 

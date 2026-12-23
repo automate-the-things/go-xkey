@@ -1,10 +1,11 @@
 # Browser Extension AutoFill — CLI
 
-> **Status: NORMATIVE** · Feature: `autofill` · Module: `go-xkey` · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Feature: `autofill` · Module: `go-xkey` · Last verified: 2026-12-23
 
 Every flag below is read from `cmd/xkey/cmd/extension.go`/`extension_serve.go`'s
 `init()` and matches `xkey extension <verb> --help` built from this
-checkout. See [architecture.md](architecture.md) for the native-messaging
+checkout. `--socket` is the root command's persistent flag, so every
+`xkey extension` verb accepts it; it matters to `host` and `serve`. See [architecture.md](architecture.md) for the native-messaging
 and pairing concepts these verbs manage.
 
 ## `xkey extension install [chrome|firefox|all]`
@@ -16,21 +17,28 @@ Brave, Chromium, Edge).
 | Flag | Default | Description |
 |---|---|---|
 | `--allowed-origin` | | Override the Chrome extension origin (e.g. for an unpacked dev build's generated ID) |
+| `--profile-dir` | | Pair one Chrome profile's user-data directory with this xKey instance: the manifest goes into that profile and launches a generated script, under this instance's home, that pins the host to this instance's socket and data. Requires the `chrome` argument (`ErrExtensionProfileDirChromeOnly` otherwise) |
 
 ```bash
 xkey extension install
 xkey extension install chrome
 xkey extension install firefox
 xkey extension install chrome --allowed-origin "chrome-extension://your_extension_id/"
+xkey extension install chrome --profile-dir ~/agents/agent-a/chrome-profile
 ```
 
 ## `xkey extension uninstall [chrome|firefox|all]`
 
 Removes the manifest(s). A missing manifest is reported, not an error.
 
+| Flag | Default | Description |
+|---|---|---|
+| `--profile-dir` | | Remove the manifest written by `install --profile-dir` for that profile. Requires the `chrome` argument |
+
 ```bash
 xkey extension uninstall
 xkey extension uninstall chrome
+xkey extension uninstall chrome --profile-dir ~/agents/agent-a/chrome-profile
 ```
 
 ## `xkey extension status`
@@ -52,7 +60,7 @@ Not intended to be run manually.
 
 | Flag | Default | Description |
 |---|---|---|
-| `--socket` | auto-detect | IPC socket path |
+| `--socket` (global) | auto-detect | IPC socket path |
 | `--no-pairing` | `false` | Skip extension identity verification (development only) |
 
 ## `xkey extension unpair`
@@ -82,13 +90,13 @@ sessions with no desktop environment.
 It requires local app access, the same setting the GUI's socket follows (see
 [../gui/cli.md](../gui/cli.md)). When the setting is off, `serve` checks it
 before anything else and exits with `ErrServeLocalAppAccessDisabled`
-(`extension_serve.go:151-156`): it opens no socket and creates nothing. An
+(the first step of `runExtensionServe`): it opens no socket and creates nothing. An
 unreadable settings file fails with `ErrAppAccessLoadFailed`. Unlike the GUI,
 `serve` keeps its socket for as long as it runs.
 
 | Flag | Default | Description |
 |---|---|---|
-| `--socket` | auto-detect | IPC Unix socket path |
+| `--socket` (global) | auto-detect | IPC Unix socket path |
 | `--log-level` | `info` | `debug`, `info`, `warn`, `error` |
 | `--log-file` | stderr | Log file path |
 | `--barrier-password-stdin` | `false` | Read the barrier password from standard input |
