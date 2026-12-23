@@ -62,16 +62,23 @@ the host via `ps`, as for every other PIN in this CLI). They resolve only from
 the same stdin-then-dedicated-env-var convention `pin_input.go` established
 for the host PIN service's own PIN (`piv.go:58-69`). Commands outside the
 `piv` command tree that also build PIV storage (`cert request`/`show`/
-`export`, `device listen`, `provision`, `auth login --piv`) declare none of
-`piv`'s flags, so `--backend`/`--piv-storage`/etc. reach them only through
-the config file or environment on those commands — except `auth login
---piv`, whose own `--backend` flag (default `software`) always decides;
-`XKEY_PIV_BACKEND` has no effect there — and the PKCS#11 PIN only
-through its environment variable — never `--pkcs11-pin-stdin`, which they do
-not declare.
+`export`, `device listen`, `provision`, `auth login --piv`) do not inherit
+`piv`'s persistent flags, so `--piv-storage`, `--storage-path`,
+`--pkcs11-*` and the rest reach them only through the config file or
+environment. Two flags of the same name still reach their PIV settings,
+because the lookup reads any changed flag of that name on the command
+(`commandFlagChanged`, `xkmsd_client.go`): the root's persistent `--backend`
+(`root.go`) sets the PIV backend on the `cert` verbs, `device listen` and
+`provision`, and `device listen`'s own `--tpm-device` sets the PIV TPM
+device. `auth login --piv` has its own `--backend` flag (default
+`software`) that always decides; `XKEY_PIV_BACKEND` has no effect there.
+The PKCS#11 PIN reaches all of them only through its environment variable,
+never `--pkcs11-pin-stdin`, which they do not declare.
 
 PKCS#11 storage requires a token label (`--pkcs11-token`); without one
-every command fails with `ErrPIVPKCS11TokenRequired`.
+every command that opens the store fails with `ErrPIVPKCS11TokenRequired`,
+except `piv status`, which prints the error as its `Storage Status` line
+and exits 0.
 
 ```bash
 export XKEY_PIV_BACKEND=pkcs11
@@ -204,7 +211,8 @@ Serial Number, Not Before and Not After (RFC 3339), Key Algorithm and
 Signature; DNS Names, Email, Key Usage and Ext Key Usage when present;
 Is CA; and a Status line, `VALID (<n> days remaining)` or
 `EXPIRED (expired <duration> ago)`. Like the other `cert` verbs it takes
-its PIV settings from the config file or `XKEY_PIV_*` only.
+its PIV settings from the config file or `XKEY_PIV_*`, plus the root's
+`--backend`.
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -232,9 +240,12 @@ device name) and `--timeout` (default `1m0s`); `phone-generate` also takes
 
 `xkey auth login --server <url> --piv --slot <slot> --backend software|pkcs11`
 authenticates over mTLS using a slot's certificate instead of WebAuthn; the
-server need not be registered. The PKCS#11 PIN comes only from
+server need not be registered. The pkcs11 backend also needs the token
+label from `XKEY_PIV_PKCS11_TOKEN` or `piv.pkcs11_token` in the config
+file (`auth login` has no `--pkcs11-token`), and its PIN comes only from
 `XKEY_PIV_PKCS11_PIN`; the software backend takes
-`--barrier-password-stdin` or `--barrier-password-file`. See `cmd/xkey/cmd/auth.go` and `auth_piv.go`; this is a
+`--barrier-password-stdin`, `--barrier-password-file` or
+`XKEY_BARRIER_PASSWORD`. See `cmd/xkey/cmd/auth.go` and `auth_piv.go`; this is a
 sibling command tree to `piv` and does not share its persistent flags — set
 `--backend`/`--slot` again on `auth login` itself.
 
