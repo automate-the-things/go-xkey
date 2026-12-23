@@ -1,6 +1,6 @@
 # xkey Phone Backend via BLE
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Quick-start overview of the BLE phone backend; the [ble](architecture.md) feature folder is normative.
 
 Use an Android phone as a FIDO2 key backend over Bluetooth Low Energy. Key storage, biometric prompts and the GATT server live in the separate **xkey-android** app; this repository holds the desktop side (`pkg/phone`) and the wire contract the app must match (see [Architecture](architecture.md#the-android-app-is-out-of-scope-for-this-repository)).
@@ -28,9 +28,9 @@ The phone backend enables xkey to use an Android phone as a remote signing devic
 
 ## Key Features
 
-- **Application-layer encryption**: every exchange runs inside a Noise XX session (`Noise_XX_25519_ChaChaPoly_SHA256`, `go-xkms/pkg/trust/bootstrap/noise_session.go:29`). The desktop does not perform OS-level BLE pairing or require an encrypted link; Noise is the only confidentiality layer it relies on (`pkg/phone/ble_transport.go:506-507`).
+- **Application-layer encryption**: every exchange runs inside a Noise XX session (`Noise_XX_25519_ChaChaPoly_SHA256`, `NoiseXXProtocolName` in `go-xkms/pkg/trust/bootstrap`). The desktop does not perform OS-level BLE pairing or require an encrypted link; Noise is the only confidentiality layer it relies on (`pkg/phone/ble_transport.go:507-508`).
 - **No network required**: direct BLE connection, works offline.
-- **Linux (BlueZ)**: the central's recovery paths shell out to `bluetoothctl` (`ble_transport.go:1161-1214`), so macOS and Windows support is unconfirmed.
+- **Linux (BlueZ)**: the central's recovery paths shell out to `bluetoothctl` (`trustBlueZDevice`, `removeBlueZDevice` and their siblings in `pkg/phone/ble_transport.go`), so macOS and Windows support is unconfirmed.
 
 ## Quick Start
 
@@ -39,15 +39,15 @@ The phone backend enables xkey to use an Android phone as a remote signing devic
 **Desktop (xkey):**
 - Linux with BlueZ and `bluetoothctl` on `PATH`
 - Bluetooth adapter with BLE support
-- xkey built with the `ble` tag: `make build` includes it (`xkey/Makefile:90`), or `go build -tags ble ./cmd/xkey/` from `xkey/`
+- xkey built with the `ble` tag: `make build` includes it (`BUILD_TAGS`, `Makefile:100`), or `go build -tags ble ./cmd/xkey/` from the repository root
 
 **Phone:**
 - The xkey-android app installed
 
 ### Pairing
 
-There is no `xkey phone pair` command; pairing is `xkey device pair`
-(phone-hsm's [cli.md](../phone-hsm/cli.md) and [user.md](../phone-hsm/user.md)).
+Pairing is `xkey device pair` (`xkey phone pair` through the `phone` alias;
+phone-hsm's [cli.md](../phone-hsm/cli.md) and [user.md](../phone-hsm/user.md)).
 
 1. Open xkey app on your phone and start advertising
 2. On desktop, run:
@@ -55,20 +55,20 @@ There is no `xkey phone pair` command; pairing is `xkey device pair`
    xkey device pair
    ```
 3. The desktop prints a short verification code derived from the Noise
-   handshake (`cmd/xkey/cmd/device_pair.go:363`). The Android app does
+   handshake (`cmd/xkey/cmd/device_pair.go:386`). The Android app does
    not yet display a matching code, so there is nothing to confirm against
    it today; treat the printed code as informational until it does.
 4. Keys are exchanged for secure communication
 
 ### Usage
 
-Start the virtual FIDO2 device with phone backend (`cmd/xkey/cmd/fido2.go:405`):
+Start the virtual FIDO2 device with phone backend (`cmd/xkey/cmd/fido2.go:423`):
 
 ```bash
 xkey fido2 --backend phone
 ```
 
-`--phone-device <name-or-address>` selects a specific paired phone (`fido2.go:411`).
+`--phone-device <name-or-address>` selects a specific paired phone (`fido2.go:429`).
 
 Then use WebAuthn sites normally. When authentication is needed:
 1. Phone receives signing request
@@ -88,7 +88,7 @@ Then use WebAuthn sites normally. When authentication is needed:
 | Threat | Mitigation |
 |--------|------------|
 | BLE eavesdropping | Noise XX session encryption |
-| BLE MITM | Noise XX against the phone's pinned static key (`ExpectedRemoteStatic`, required unless `TrustNewDevices`, `pkg/phone/phone.go:375`) |
+| BLE MITM | Noise XX against the phone's pinned static key (`ExpectedRemoteStatic`, required unless `TrustNewDevices`, `pkg/phone/phone.go:400`) |
 | Compromised BLE stack | Noise layer still protects |
 | Stolen laptop | No keys stored, just pairing info |
 | Replay attacks | Noise transport nonces |
@@ -102,7 +102,7 @@ Build with BLE support:
 go build -tags ble ./cmd/xkey/
 ```
 
-Without the `ble` tag, the BLE transport is a stub (`pkg/phone/ble_transport_stub.go:13`) and phone operations return `ErrBLEUnavailable` (`pkg/phone/errors.go:122`).
+Without the `ble` tag, the BLE transport is a stub (`pkg/phone/ble_transport_stub.go:14`) and phone operations return `ErrBLEUnavailable` (`pkg/phone/errors.go:131`).
 
 ### Linux
 
