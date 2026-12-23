@@ -123,6 +123,12 @@ signature.
 - `ChangeSOPIN(currentSMK []byte, newPIN string) error` - Re-wrap AK with the new SMK
 - `ResetUserPIN(newPINHash []byte) error` - SO re-wraps CMK under a new UMK
 - `Lock()` - Destroy all cached key material
+- `WrapAttestationKey(attestKeyPKCS8 *secure.Buffer) error` - Wrap a supplied attestation key under AK
+- `GetCMK() ([]byte, error)` - Copy of the unwrapped CMK
+- `SetUMKSalt(salt []byte)` / `GetUMKSalt() []byte` - The UMK derivation salt
+- `IsSOPINConfigured()`, `IsUnlocked()`, `IsSOUnlocked()`, `IsUserUnlocked()` - State queries
+
+`NewKeyManager(state *AuthenticatorState, config *Config)` constructs it.
 
 ### Key Derivation Parameters
 
@@ -142,7 +148,7 @@ PIN manager:
 
 ### fido2Device
 
-**Location**: `cmd/xkey/cmd/fido2.go:747`
+**Location**: `cmd/xkey/cmd/fido2.go:805`
 
 The top-level component behind `xkey fido2` that manages the virtual FIDO2 device lifecycle.
 
@@ -155,12 +161,13 @@ The top-level component behind `xkey fido2` that manages the virtual FIDO2 devic
 It holds the UHID device, the `*authenticator.Authenticator`, the
 `*authenticator.CTAPHIDHandler`, the `StatefulCredentialStorage`, and the
 `keybackend.FIDO2KeyBackend`, plus the keyboard, IPC server, password store,
-notifier, and CDP bridge.
+presence socket handler, notifier, and CDP bridge.
 
 **Key Methods**:
-- `newFIDO2Device(ctx, cfg, logger)` - Creates the device from a `*FIDO2Config` (`fido2.go:766`)
+- `newFIDO2Device(ctx, cfg, logger)` - Creates the device from a `*FIDO2Config` (`fido2.go:823`)
 - `Run(ctx)` - Starts the event loop (blocking)
 - `Close()` - Stops device and releases resources
+- `HandleTouch()`, `HandleTypePassword(name)`, `HandleStatus()` - IPC handlers for `xkey` client commands
 
 ### CTAPHIDHandler
 

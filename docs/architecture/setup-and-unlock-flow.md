@@ -3,14 +3,14 @@
 
 # Setup Wizard and Unlock Flow
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Backend sequence of setup, startup unlock and app lock; the [setup-wizard](../setup-wizard/) feature folder is normative for setup.
 
 This document describes the backend execution flow of the setup wizard, the returning user startup/unlock process, and the component architecture that ties them together.
 
 ## Setup Wizard Backend Execution (ApplySetup)
 
-The `SetupWizardService.ApplySetup()` method executes 9 sequential steps (`setupTotalSteps`, `pkg/gui/services/setup_wizard_service.go:464`). Each step delegates to a dedicated service. Failures in non-critical steps are recorded as warnings; critical failures abort the wizard.
+The `SetupWizardService.ApplySetup()` method executes 9 sequential steps (`setupTotalSteps`, `pkg/gui/services/setup_wizard_service.go:465`). Each step delegates to a dedicated service. Failures in non-critical steps are recorded as warnings; critical failures abort the wizard.
 
 ```mermaid
 flowchart TD
@@ -84,7 +84,7 @@ flowchart TD
 
 ### Step 4 Detail: Platform SRK Provisioning
 
-The Platform SRK (at handle `0x81000002`) is the sole key used for PIN verification. The `ensureSRKAuth` method (`go-xkms/pkg/tpm2/platform_keystore.go:345`) handles the case where the SRK already exists from a prior installation:
+The Platform SRK (at handle `0x81000002`) is the sole key used for PIN verification. The `PlatformKeyStore.ensureSRKAuth(soPIN, userPIN)` method (`go-xkms/pkg/tpm2/platform_keystore.go`) handles the case where the SRK already exists from a prior installation:
 
 ```mermaid
 flowchart TD
@@ -93,15 +93,17 @@ flowchart TD
     V -->|Yes| REG[SetUserPIN — register PIN in backend]
     REG --> OK([Success])
 
-    V -->|No — auth mismatch| EVICT[DeleteKey: evict old SRK via EvictControl]
+    V -->|No — auth mismatch| HA[setSRKHierarchyAuth: present the SO PIN]
+    HA --> EVICT[DeleteKey: evict old SRK via EvictControl]
     EVICT -->|Success| CREATE[CreateSRK with userPIN as auth]
     CREATE --> REG2[SetUserPIN]
     REG2 --> OK
 
-    EVICT -->|TPM_RC_BAD_AUTH| FAIL([ErrPlatformKeyStoreEvictSRK])
+    EVICT -->|TPM auth error| FAIL([ErrPlatformSRKHierarchyAuth])
+    EVICT -->|other failure| FAIL2([ErrPlatformKeyStoreEvictSRK])
 ```
 
-If eviction fails because the TPM owner hierarchy has auth from a prior installation, `Initialize` returns `ErrPlatformKeyStoreEvictSRK` (`platform_keystore.go:77`) with a message directing the user to clear the TPM or provide the correct SO PIN. There is no fallback to the Shared SRK — the Platform SRK is the only key used for PIN management.
+If eviction fails because the TPM owner hierarchy has auth from a prior installation (a TPM auth error), `Initialize` returns `ErrPlatformSRKHierarchyAuth`; any other eviction failure returns `ErrPlatformKeyStoreEvictSRK`. Both are declared in `go-xkms/pkg/tpm2`, and the log hint directs the user to clear the TPM or provide the correct SO PIN. There is no fallback to the Shared SRK — the Platform SRK is the only key used for PIN management.
 
 ## Returning User Startup Flow
 
@@ -190,7 +192,7 @@ flowchart TD
     E --> F[PlatformKeyStore.VerifyAuth]
     F --> G["tpm.VerifyAuth(srkHandle, pin)\nTPM2_Create as parent auth check"]
     G -->|Success| OK([Verified])
-    G -->|Fail| FAIL([ErrAuthFailed])
+    G -->|Fail| FAIL([tpm2.ErrAuthFailed])
 
     D -->|Software| H[go-qrdb software PIN backend]
     H --> I[Argon2id hash comparison]
