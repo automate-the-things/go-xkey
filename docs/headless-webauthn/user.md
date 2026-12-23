@@ -136,7 +136,8 @@ The job registers and logs in while one daemon runs. A job that reuses its
 store in a later run also needs the signing key: with `--storage file` the
 `software` backend keeps the PIN and the credential record but holds the key
 in memory, so after a restart the credential no longer signs. To reuse a
-credential across runs, run `xkey barrier init` once for the CI user and start
+credential across runs, run `xkey barrier init --strategy software` once for
+the CI user and start
 the daemon with `--storage barrier`, supplying the barrier password with
 `--barrier-password-file` or `XKEY_BARRIER_PASSWORD` (standard input already
 carries the CTAP2 PIN).
