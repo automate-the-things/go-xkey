@@ -1,18 +1,26 @@
 # BLE Phone Backend Testing
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > How the phone/BLE code is tested in this repository; the [ble](engineering.md) feature folder's test section is normative.
 
 ## Unit Tests
 
-The phone backend is `pkg/phone`; the wire protocol, fragmentation and
-Noise session it uses are `pkg/pairing`.
+The phone backend is `pkg/phone`; `pkg/pairing` holds the pairing
+records and the Noise key barrier. The wire protocol, fragmentation and
+Noise session are in go-xkms (`go-xkms/pkg/pairingproto`,
+`go-xkms/pkg/trust/bootstrap`), and their tests run in that repository.
 
 ```bash
-cd xkey
-make test-phone                      # go test ./pkg/phone/... (Makefile:449)
-go test ./pkg/pairing/
-cd ..
+make test-phone                      # ./pkg/phone/... with TEST_TAGS (Makefile:550)
+make test                            # every package, pkg/pairing included
+```
+
+`TEST_TAGS` leaves out `ble`, so these runs link the `!ble` stubs
+([architecture.md](architecture.md#where-ble-sits-in-the-build)).
+
+In a go-xkms checkout:
+
+```bash
 go test ./pkg/pairingproto/ ./pkg/trust/bootstrap/
 go test ./pkg/trust/bootstrap/ -run TestNoiseSession_FullHandshake
 ```
@@ -29,19 +37,19 @@ go test ./pkg/trust/bootstrap/ -run TestNoiseSession_FullHandshake
 ### Benchmarks
 
 ```bash
-go test -bench=. ./pkg/phone/                                # in xkey/
-go test -bench=. ./pkg/pairingproto/ ./pkg/trust/bootstrap/  # in the repo root
+go test -bench=. ./pkg/phone/                                # this repository
+go test -bench=. ./pkg/pairingproto/ ./pkg/trust/bootstrap/  # a go-xkms checkout
 ```
 
-- `BenchmarkNoiseHandshake`, `BenchmarkNoiseEncrypt` (`go-xkms/pkg/trust/bootstrap/noise_session_test.go:483`, `:894`)
-- `BenchmarkFragment`, `BenchmarkReassemble` (`go-xkms/pkg/pairingproto/fragmentation_test.go:311`, `:322`)
-- `BenchmarkHexEncodeCredentialID` (`pkg/phone/phone_test.go:325`)
+- `BenchmarkNoiseHandshake`, `BenchmarkNoiseEncrypt` (`go-xkms/pkg/trust/bootstrap/noise_session_test.go`)
+- `BenchmarkFragment`, `BenchmarkReassemble` (`go-xkms/pkg/pairingproto/fragmentation_test.go`)
+- `BenchmarkPhoneKeyHandle_CredentialID`, `BenchmarkHexEncodeCredentialID` (`pkg/phone/phone_test.go:330`, `:342`)
 
 ## Phone Integration Tests
 
-`make integration-test-phone` (`Makefile:544`) runs
-`./test/integration/phone/...` under the `integration` tag. No BLE hardware
-is involved:
+`make integration-test-phone` (`Makefile:638`) runs
+`./test/integration/phone/...` with `INTEGRATION_TEST_FLAGS` (the
+`integration` tag plus `BUILD_TAGS`). No BLE hardware is involved:
 
 | File | What it covers |
 |------|----------------|
@@ -54,9 +62,9 @@ in-process.
 
 ## BLE Integration Tests
 
-`make integration-test-ble` (`Makefile:664`) runs
-`test/integration/ble/ble_integration_test.go` in a privileged container
-against virtual HCI controllers — a real BlueZ stack, no physical hardware:
+`make integration-test-ble` (`Makefile:758`) runs
+`test/integration/ble/ble_integration_test.go` in a privileged Docker
+Compose stack (`test/integration/ble/docker-compose.yml`) against virtual HCI controllers — a real BlueZ stack, no physical hardware:
 
 - `TestVirtualHCIHarness`
 - `TestBLEPeripheral_VirtualHCIRoundTrip`
