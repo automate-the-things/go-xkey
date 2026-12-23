@@ -185,6 +185,15 @@ const (
 	// fido2FileKeyPrefix namespaces credentials inside a plain file backend
 	// already rooted at the fido2 directory.
 	fido2FileKeyPrefix = "xkey/"
+
+	// fido2BarrierSoftwareKeyPrefix namespaces the xkms key store inside the
+	// barrier backend: the location the GUI's initLocalKeyStore uses.
+	fido2BarrierSoftwareKeyPrefix = "keys/"
+
+	// fido2BarrierTPMKeyPrefix namespaces the tpm2 backend's key blobs inside
+	// the barrier backend. Nothing else writes there: the GUI keeps its own
+	// tpm2 keys under "keys/tpm2/".
+	fido2BarrierTPMKeyPrefix = "fido2/tpm2-keys/"
 )
 
 // Default FIDO2 configuration values.
@@ -956,6 +965,8 @@ func newFIDO2Device(ctx context.Context, cfg *FIDO2Config, logger *slog.Logger) 
 		}
 		logger.Info("initial PIN configured")
 	}
+
+	warnFIDO2SessionOnlyPasskeys(cfg, logger)
 
 	// Create CTAP-HID handler
 	hidHandler := authenticator.NewCTAPHIDHandler(auth)
@@ -1966,6 +1977,39 @@ func createFIDO2SoftwareKeyBackend(cfg *FIDO2Config, logger *slog.Logger) (keyba
 // FIDO2 credential store's barrier path) and every other barrier-aware CLI
 // command (oath, backup, device oath-sync) share.
 func createFIDO2XKMSSoftwareKeyBackend(cfg *FIDO2Config, logger *slog.Logger) (keybackend.FIDO2KeyBackend, error) {
+	keyStorage, err := openFIDO2BarrierKeyStorage(cfg, fido2BarrierSoftwareKeyPrefix)
+	if err != nil {
+		return nil, err
+	}
+
+	xkms.Reset()
+	if err := xkms.AutoInitialize(&xkms.AutoConfig{
+		Datastore:      keyStorage,
+		DefaultBackend: "software",
+	}); err != nil {
+		return nil, errors.Join(ErrFIDO2BackendCreationFailed, err)
+	}
+
+	swBackend, err := xkms.GetBackend("software")
+	if err != nil {
+		return nil, errors.Join(ErrFIDO2BackendCreationFailed, err)
+	}
+
+	adapter := keybackend.NewBackendAdapter(swBackend.KeyProvider(), xkms.BackendTypeSoftware)
+	adapter.SetLogger(logger)
+
+	logger.Info("xkms software key backend initialized over the barrier-backed datastore")
+
+	return adapter, nil
+}
+
+// openFIDO2BarrierKeyStorage unseals the barrier in the xkey data directory
+// and returns it namespaced by prefix. Both key backends that keep keys
+// behind the barrier open it here, so they fail with the same errors:
+// ErrFIDO2BarrierPasswordRequired when the password file cannot be read,
+// ErrFIDO2BarrierUnsealFailed when the barrier does not open. The caller
+// must refuse to start on an error, never fall back to memory.
+func openFIDO2BarrierKeyStorage(cfg *FIDO2Config, prefix string) (xkms.StorageBackend, error) {
 	home, err := xhome.Resolve()
 	if err != nil {
 		return nil, errors.Join(ErrFIDO2BackendCreationFailed, err)
@@ -1990,30 +2034,57 @@ func createFIDO2XKMSSoftwareKeyBackend(cfg *FIDO2Config, logger *slog.Logger) (k
 		return nil, &SentinelCauseError{Sentinel: ErrFIDO2BarrierUnsealFailed, Cause: err}
 	}
 
-	keyStorage, err := xkms.NewStoragePrefixBackend(barrierBackend, "keys/")
+	keyStorage, err := xkms.NewStoragePrefixBackend(barrierBackend, prefix)
 	if err != nil {
 		return nil, errors.Join(ErrFIDO2BackendCreationFailed, err)
 	}
+	return keyStorage, nil
+}
 
-	xkms.Reset()
-	if err := xkms.AutoInitialize(&xkms.AutoConfig{
-		Datastore:      keyStorage,
-		DefaultBackend: "software",
-	}); err != nil {
-		return nil, errors.Join(ErrFIDO2BackendCreationFailed, err)
+// openFIDO2TPMKeyStorage returns the storage the tpm2 backend keeps its key
+// blobs in: the barrier with barrier storage, so the keys outlast the
+// process, and memory with every other storage type.
+func openFIDO2TPMKeyStorage(cfg *FIDO2Config) (xkms.StorageBackend, error) {
+	if cfg.StorageType == FIDO2StorageTypeBarrier {
+		return openFIDO2BarrierKeyStorage(cfg, fido2BarrierTPMKeyPrefix)
 	}
-
-	swBackend, err := xkms.GetBackend("software")
+	memStorage, err := xkms.NewMemoryBackend()
 	if err != nil {
-		return nil, errors.Join(ErrFIDO2BackendCreationFailed, err)
+		return nil, errors.Join(ErrFIDO2TPMBackendCreationFailed, err)
 	}
+	return memStorage, nil
+}
 
-	adapter := keybackend.NewBackendAdapter(swBackend.KeyProvider(), xkms.BackendTypeSoftware)
-	adapter.SetLogger(logger)
+// fido2PasskeysOutlastProcess reports whether passkeys made with this key
+// backend and storage type can still sign after the daemon stops. A passkey
+// lasts only when both its record and its private key last. The record lasts
+// with file and barrier storage. A software or tpm2 key lasts only with
+// barrier storage; a phone key stays on the phone.
+func fido2PasskeysOutlastProcess(backend string, storage FIDO2StorageType) bool {
+	switch storage {
+	case FIDO2StorageTypeBarrier:
+		return true
+	case FIDO2StorageTypeFile:
+		return backend == "phone"
+	default:
+		return false
+	}
+}
 
-	logger.Info("xkms software key backend initialized over the barrier-backed datastore")
-
-	return adapter, nil
+// warnFIDO2SessionOnlyPasskeys logs one warning when passkeys made with cfg
+// are lost when the daemon stops, naming the option that keeps them.
+func warnFIDO2SessionOnlyPasskeys(cfg *FIDO2Config, logger *slog.Logger) {
+	if fido2PasskeysOutlastProcess(cfg.Backend, cfg.StorageType) {
+		return
+	}
+	remedy := "use --storage barrier to keep them (needs 'xkey barrier init')"
+	if cfg.Backend == "phone" {
+		remedy = "use --storage barrier (needs 'xkey barrier init') or --storage file to keep them"
+	}
+	logger.Warn("passkeys last for this session only: they stop working when this process stops",
+		slog.String("backend", cfg.Backend),
+		slog.String("storage", string(cfg.StorageType)),
+		slog.String("remedy", remedy))
 }
 
 // newFIDO2TPM2Backend builds the go-xkms TPM2 backend over the opened TPM; a
@@ -2022,13 +2093,22 @@ func createFIDO2XKMSSoftwareKeyBackend(cfg *FIDO2Config, logger *slog.Logger) (k
 var newFIDO2TPM2Backend = xkms.NewTPM2BackendWithTPM
 
 // createFIDO2TPM2KeyBackend creates a TPM2-backed FIDO2 key backend by wrapping
-// the go-xkms TPM2 backend with BackendAdapter.
+// the go-xkms TPM2 backend with BackendAdapter. With barrier storage the key
+// blobs live in the barrier, under fido2BarrierTPMKeyPrefix, and a barrier
+// that does not open is an error; with any other storage they are in memory.
 func createFIDO2TPM2KeyBackend(cfg *FIDO2Config, logger *slog.Logger) (keybackend.FIDO2KeyBackend, error) {
 	// A named PIN source that failed stops here, before any TPM open or
 	// auth: falling back to an empty auth would fail later as an unrelated
 	// TPM auth error.
 	if cfg.PlatformSRKPINErr != nil {
 		return nil, cfg.PlatformSRKPINErr
+	}
+
+	// Opened before the TPM, so a barrier that does not open leaves no TPM
+	// to close.
+	keyStorage, err := openFIDO2TPMKeyStorage(cfg)
+	if err != nil {
+		return nil, err
 	}
 
 	logger.Info("opening TPM device", slog.String("device", cfg.TPMDevice))
@@ -2040,11 +2120,7 @@ func createFIDO2TPM2KeyBackend(cfg *FIDO2Config, logger *slog.Logger) (keybacken
 		return nil, errors.Join(ErrFIDO2TPMOpenFailed, err)
 	}
 
-	memStorage, err := xkms.NewMemoryBackend()
-	if err != nil {
-		return nil, errors.Join(ErrFIDO2TPMBackendCreationFailed, err, tpm.Close())
-	}
-	keyBackend, err := xkms.NewTPMBackendBlobStore(logger, memStorage)
+	keyBackend, err := xkms.NewTPMBackendBlobStore(logger, keyStorage)
 	if err != nil {
 		return nil, errors.Join(ErrFIDO2TPMBackendCreationFailed, err, tpm.Close())
 	}
