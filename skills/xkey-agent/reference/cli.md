@@ -879,13 +879,13 @@ Usage: `xkey device share-policy set <backend> <key-id> [flags]`
 
 ## xkey device status
 
-Show device connection status
+Show the stored pairing record of paired devices
 
 Usage: `xkey device status [flags]`
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
-| `--device` | string |  | Specific device to check |
+| `--device` | string |  | Show only the paired device with this name |
 
 ## xkey device sync
 

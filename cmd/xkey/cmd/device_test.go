@@ -344,7 +344,7 @@ func TestPhoneStatusCmd_WithDevices(t *testing.T) {
 	out := buf.String()
 	assert.Contains(t, out, "Office Phone (default)")
 	assert.Contains(t, out, "Home Phone")
-	assert.Contains(t, out, "Paired (connection check requires BLE)")
+	assert.Contains(t, out, "Paired (stored pairing record; connection not checked)")
 }
 
 func TestPhoneStatusCmd_FiltersByDeviceFlag(t *testing.T) {
@@ -373,6 +373,65 @@ func TestPhoneStatusCmd_FiltersByDeviceFlag(t *testing.T) {
 	out := buf.String()
 	assert.Contains(t, out, "Home Phone")
 	assert.NotContains(t, out, "Office Phone")
+}
+
+// TestPhoneStatusCmd_UnknownDeviceFlag checks that a --device name that no
+// paired device has is an error, and that nothing is printed.
+func TestPhoneStatusCmd_UnknownDeviceFlag(t *testing.T) {
+	tempDir := t.TempDir()
+	t.Setenv("HOME", tempDir)
+
+	require.NoError(t, os.MkdirAll(filepath.Join(tempDir, ".xkey"), 0700))
+	cfg := &DevicesConfig{
+		Devices: []PairedDevice{
+			{Name: "Office Phone", Address: "AA:BB:CC:DD:EE:FF"},
+			{Name: "Home Phone", Address: "11:22:33:44:55:66"},
+		},
+	}
+	require.NoError(t, saveDevicesConfig(cfg))
+
+	require.NoError(t, setFlagForTest(t, deviceStatusCmd.Flags(), "device", "NonExistent"))
+	t.Cleanup(func() { _ = setFlagForTest(t, deviceStatusCmd.Flags(), "device", "") })
+
+	var buf bytes.Buffer
+	deviceStatusCmd.SetOut(&buf)
+	t.Cleanup(func() { deviceStatusCmd.SetOut(nil) })
+
+	err := runDeviceStatus(deviceStatusCmd, nil)
+	require.ErrorIs(t, err, ErrDeviceNotFound)
+	assert.ErrorContains(t, err, "NonExistent")
+	assert.Empty(t, buf.String(), "an unknown name must print no header")
+}
+
+// TestPhoneStatusCmd_SaysStoredRecordOnly checks that the help and the output
+// say that the command shows the stored pairing record and does not check the
+// connection.
+func TestPhoneStatusCmd_SaysStoredRecordOnly(t *testing.T) {
+	tempDir := t.TempDir()
+	t.Setenv("HOME", tempDir)
+
+	require.NoError(t, os.MkdirAll(filepath.Join(tempDir, ".xkey"), 0700))
+	require.NoError(t, saveDevicesConfig(&DevicesConfig{
+		Devices: []PairedDevice{{Name: "Office Phone", Address: "AA:BB:CC:DD:EE:FF"}},
+	}))
+
+	var buf bytes.Buffer
+	deviceStatusCmd.SetOut(&buf)
+	t.Cleanup(func() { deviceStatusCmd.SetOut(nil) })
+	require.NoError(t, runDeviceStatus(deviceStatusCmd, nil))
+	assert.Contains(t, buf.String(), "stored pairing record")
+	assert.Contains(t, buf.String(), "connection not checked")
+
+	assert.Contains(t, deviceStatusCmd.Short, "stored pairing record")
+	assert.Contains(t, deviceStatusCmd.Long, "stored pairing record")
+	assert.Contains(t, deviceStatusCmd.Long, "does not check the connection")
+	assert.Contains(t, deviceCmd.Long, "Show the stored pairing record (does not check the connection)")
+
+	for _, help := range []string{deviceStatusCmd.Short, deviceStatusCmd.Long, deviceCmd.Long} {
+		assert.NotContains(t, help, "connection status")
+		assert.NotContains(t, help, "signal strength")
+		assert.NotContains(t, help, "currently connected")
+	}
 }
 
 func TestPhoneUnpairCmd_ForceRemovesDevice(t *testing.T) {
@@ -408,7 +467,7 @@ func TestPhoneUnpairCmd_ForceRemovesDevice(t *testing.T) {
 
 func TestCheckDeviceStatus_ReportsPairedWithoutBLE(t *testing.T) {
 	status := checkDeviceStatus(PairedDevice{Name: "Office Phone"}, nil)
-	assert.Equal(t, "Paired (connection check requires BLE)", status)
+	assert.Equal(t, "Paired (stored pairing record; connection not checked)", status)
 }
 
 func TestPhoneErrors(t *testing.T) {
