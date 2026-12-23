@@ -25,10 +25,17 @@ Prompts for a LUKS passphrase with confirmation. When stdin is not a
 terminal it reads two lines from stdin instead (passphrase, then
 confirmation); an empty or mismatched passphrase is refused. Requires root.
 
+Each binary is copied under its own file name, and the `xkey.sh` launcher
+runs only `xkey-linux-amd64`, `xkey-linux-arm64` or `xkey-linux-arm`
+(`pkg/usb/launcher.go`). Copy a release asset, `xkey-<version>-linux-<arch>`,
+to that name first:
+
 ```bash
+cp xkey-<version>-linux-amd64 xkey-linux-amd64
+cp xkey-<version>-linux-arm64 xkey-linux-arm64
 sudo xkey usb create /tmp/xkey.img --size 4G
 sudo xkey usb create /tmp/xkey.img --size 4G \
-  --binary ./build/xkey-linux-amd64 --binary ./build/xkey-linux-arm64
+  --binary ./xkey-linux-amd64 --binary ./xkey-linux-arm64
 sudo xkey usb create /dev/sdb                 # writes the whole device; --size ignored
 ```
 
@@ -61,7 +68,7 @@ Replaces binaries on the FAT32 partition and regenerates the launcher
 script. Requires root.
 
 ```bash
-sudo xkey usb update /tmp/xkey.img --binary ./build/xkey-linux-amd64
+sudo xkey usb update /tmp/xkey.img --binary ./xkey-linux-amd64
 ```
 
 ### Flashing an image
