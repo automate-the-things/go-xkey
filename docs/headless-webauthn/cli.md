@@ -155,6 +155,9 @@ anchor, and reads the same CA sources `register` does — so a server registered
 by pin can later be reached by CA trust, and the reverse. The same applies to
 `login --piv`, `auth refresh` and `auth logout`: a server registered without a
 pin is verified against the trust store rather than the system store alone.
+`login --piv` also accepts a server that was never registered; `auth refresh`
+and `auth logout` do not, and fail with `ErrAuthServerLookupFailed`. Those two
+have no `--tls-ca` flag.
 
 `--piv` is a different route, not a fallback: mTLS with a slot certificate
 rather than a WebAuthn assertion. Useful where the relying party already trusts
