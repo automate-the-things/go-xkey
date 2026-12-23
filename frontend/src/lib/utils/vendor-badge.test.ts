@@ -25,7 +25,7 @@ function tableProblems(pairs: ReadonlyArray<Pair>): string[] {
   return problems;
 }
 
-const XKEY_AAGUID = '5150e208-1ab8-5162-bc67-f5e4f24adefa';
+const OWN_AAGUID = '5150e208-1ab8-5162-bc67-f5e4f24adefa';
 
 function fido2Factor(metadata: Record<string, string>): AuthFactor {
   return {
@@ -60,7 +60,7 @@ describe('AAGUID table', () => {
   });
 
   it("names xKey's own authenticator", () => {
-    expect(vendorFromAAGUID(XKEY_AAGUID)).toEqual({ name: 'xKey', aaguid: XKEY_AAGUID });
+    expect(vendorFromAAGUID(OWN_AAGUID)).toEqual({ name: 'xKey', aaguid: OWN_AAGUID });
   });
 
   it('falls back for an unknown AAGUID', () => {
