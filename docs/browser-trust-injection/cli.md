@@ -1,6 +1,6 @@
 # Browser Trust Injection — CLI
 
-> **Status: NORMATIVE** · Feature: `browser-trust-injection` · Repo: `go-xkms` (`xkey/`) · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `browser-trust-injection` · Module: `go-xkey` · Last verified: 2026-12-23
 
 Binary: `xkey`. Group: `browser`. Source: `cmd/xkey/cmd/browser.go`.
 
@@ -12,7 +12,7 @@ xkey browser launch [url] [flags]
 
 Detects or resolves the target browser, synchronizes CA certificates from the
 xkey trust store into that browser's certificate store, and launches it.
-Defaults `url` to `about:blank` when omitted (`browser.go:93-97`).
+Defaults `url` to `about:blank` when omitted (`browser.go:108-111`).
 
 | Flag | Type | Default | Notes |
 |---|---|---|---|
@@ -21,7 +21,7 @@ Defaults `url` to `about:blank` when omitted (`browser.go:93-97`).
 | `--extension` | string (repeatable) | none | restrict `--include-extensions` to specific extension IDs; default is all |
 | `--source-profile` | string | `""` | source Chrome profile directory to import extensions from; default `~/.config/google-chrome/Default` |
 
-(`browser.go:79-88`.)
+(`browser.go:78-89`.)
 
 ```bash
 # Auto-detect and launch with trust store certificates injected
@@ -36,10 +36,16 @@ xkey browser launch --include-extensions https://app.local
 xkey browser launch --include-extensions --extension <extension-id> https://app.local
 ```
 
+When `--browser` is empty, the command first prints the detected browser,
+`Auto-detected: <name> (<path>)`; if none is found it fails with
+`browser: no Chrome or Firefox browsers detected` (`ErrBrowserNoBrowsers`).
+Any other failure is wrapped in `browser: launch failed`
+(`ErrBrowserLaunchFailed`) (`browser.go:31-32`, `:155-164`).
+
 Output reports the resolved family, profile mode, and certificate/extension
 counts, e.g. `Launched chrome (isolated mode, 4 certificates)` or, when
 extensions were imported, `Launched chrome (isolated mode, 4 certificates, 2
-extensions)` (`browser.go:159-169`).
+extensions)` (`browser.go:178-186`).
 
 ## What this command does not expose
 
