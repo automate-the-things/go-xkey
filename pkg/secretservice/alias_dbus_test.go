@@ -347,6 +347,39 @@ func TestCollectionPaths_AnswerForTheirOwnFolder(t *testing.T) {
 	}
 }
 
+// TestCollections_NameEachFolderOnce has a default folder that is stored as
+// well: Collections names every folder once, the root folder among them, and
+// each path it names is served.
+func TestCollections_NameEachFolderOnce(t *testing.T) {
+	config := DefaultConfig()
+	config.DefaultCollectionFolder = "Vault"
+	store := newAliasStore(t)
+	for _, folder := range []string{"", "Vault", "Work"} {
+		require.NoError(t, store.Add(&xkms.StaticPassword{Name: "Token", FolderPath: folder, Password: "secret of " + folder}))
+	}
+
+	c := newBusClientWithConfig(t, store, config)
+	collections, dbusErr := c.Collections()
+	require.Nil(t, dbusErr)
+	var want []dbus.ObjectPath
+	for _, folder := range []string{"Vault", "", "Work"} {
+		path := c.mapper.CollectionPathFromFolder(folder)
+		require.True(t, path.IsValid(), path)
+		want = append(want, path)
+		items := c.search(t, path, nil)
+		require.Len(t, items, 1, folder)
+		assert.Equal(t, "secret of "+folder, c.secret(t, items[0]))
+	}
+	assert.ElementsMatch(t, want, collections)
+
+	// The root folder is a target for an alias, apart from the default one.
+	c.setAlias(t, "mine", c.mapper.CollectionPathFromFolder(""))
+	restarted := newBusClientWithConfig(t, store, config)
+	read, dbusErr := restarted.ReadAlias("mine")
+	require.Nil(t, dbusErr)
+	assert.Equal(t, c.mapper.CollectionPathFromFolder(""), read)
+}
+
 // TestExportExistingCollections_SkipsWhatFails lets the export of one folder
 // and of one item fail, and finds the items of the other folders on the bus.
 func TestExportExistingCollections_SkipsWhatFails(t *testing.T) {

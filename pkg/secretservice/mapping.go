@@ -15,6 +15,7 @@ package secretservice
 
 import (
 	"encoding/hex"
+	"maps"
 	"strconv"
 	"strings"
 
@@ -283,9 +284,20 @@ func ItemAttributesFromPassword(pw *xkms.StaticPassword) ItemAttributes {
 		attrs["url"] = pw.URL
 	}
 	attrs["xdg:schema"] = "org.freedesktop.Secret.Generic"
-	for k, v := range pw.Attributes {
-		attrs[k] = v
-	}
+	maps.Copy(attrs, explicitAttributes(pw))
+	return attrs
+}
+
+// serviceNameKey is the key in a stored entry's Attributes that holds the
+// name itemServiceName returns, for an entry whose Name and Title no longer
+// give it. D-Bus strings hold no NUL, so no client can set or see the key.
+const serviceNameKey = "\x00service"
+
+// explicitAttributes returns a copy of the attributes a client gave the
+// entry, without the one the daemon keeps for itself.
+func explicitAttributes(pw *xkms.StaticPassword) map[string]string {
+	attrs := maps.Clone(pw.Attributes)
+	delete(attrs, serviceNameKey)
 	return attrs
 }
 
@@ -301,6 +313,9 @@ func storedItemName(label string, n int) string {
 // itemServiceName returns the "service" attribute derived for pw: its name,
 // without the number storedItemName added to it.
 func itemServiceName(pw *xkms.StaticPassword) string {
+	if name, ok := pw.Attributes[serviceNameKey]; ok {
+		return name
+	}
 	if number, ok := strings.CutPrefix(pw.Name, pw.Title+" ("); ok && pw.Title != "" {
 		n, err := strconv.Atoi(strings.TrimSuffix(number, ")"))
 		if err == nil && n > 1 && pw.Name == storedItemName(pw.Title, n) {
