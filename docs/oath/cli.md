@@ -39,8 +39,10 @@ read second finds standard input empty and fails. The `remove` and `scan`
 confirmations read the same standard input, so with
 `--barrier-password-stdin` pass `remove --force` or `scan --yes`; otherwise
 `remove` finds no answer and skips each credential, and `scan`'s prompt,
-which comes before the store opens, consumes standard input so that the
-password read after it fails as empty. `--barrier-password-file` and
+which comes before the store opens, takes the first line of standard input
+(the password) as its answer: anything but empty, `y` or `yes` prints
+`Cancelled.` and exits 0 with nothing added, and a password without a
+trailing newline fails with `failed to read input`. `--barrier-password-file` and
 `XKEY_BARRIER_PASSWORD` leave standard input free.
 
 ```bash
