@@ -121,6 +121,18 @@ xkey device listen --tpm-enrollment
 xkey device listen --allow-sync
 ```
 
+`--attestation-mode` sets what the phone's `remote.attestDevice` is answered
+with:
+
+| Mode | Answer | Banner line |
+|---|---|---|
+| `auto` | A TPM2 quote when the host TPM opens; otherwise no device attestation | `Attestation mode: TPM2 (hardware)`, or `Attestation mode: none (no TPM evidence)` when the host has no TPM, or `Attestation mode: none (no TPM evidence; this host has a TPM that xkey cannot open)` |
+| `tpm2` | A TPM2 quote; the command starts only with a working TPM and otherwise exits with `device: TPM2 initialization failed` | `Attestation mode: TPM2 (hardware)` |
+| `software` | No device attestation; the TPM is not opened | `Attestation mode: none (no TPM evidence; --attestation-mode software does not use the TPM)` |
+
+The banner line is printed by `attestationModeLine`
+(`cmd/xkey/cmd/device_attestation_tpm.go`) when the command starts.
+
 `xkey device relay` registers the same flags (`registerDeviceListenFlags`,
 `device_listen_flags.go`), but it does not read `--name`: on `relay` that
 flag has no effect.
