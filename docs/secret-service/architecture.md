@@ -67,11 +67,11 @@ any session-bus client could read every secret (see the "Locking — the securit
 contract" section of engineering.md). There is no auto-unlock option in the
 configuration.
 
-## Storage: what changed in `pkg/staticpw`
+## Storage: what this feature uses from `pkg/staticpw`
 
-Two small, additive changes to the shared password store (go-xkms's
-`pkg/staticpw`, re-exported by this module's `pkg/staticpw`), used only by
-this feature today:
+This feature uses two parts of the shared password store (go-xkms's
+`pkg/staticpw`, re-exported by this module's `pkg/staticpw`) that no other
+feature uses:
 
 - `StaticPassword.Attributes map[string]string` — a generic attribute bag.
   Secret Service items carry arbitrary caller-defined attributes (`protocol`,
