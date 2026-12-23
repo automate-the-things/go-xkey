@@ -5,6 +5,11 @@
 
 ## Log in to a standard OIDC provider
 
+Register `http://localhost:8085/callback` as a redirect URI with the
+provider first. The port is the `oidc.callback_port` config key; give a
+different URI with `--redirect-url`. Some providers also require a client
+secret (`--client-secret`).
+
 ```bash
 xkey oidc login --issuer https://accounts.google.com --client-id YOUR_CLIENT_ID
 ```
@@ -33,13 +38,9 @@ xkey oidc login --issuer https://accounts.google.com --client-id YOUR_CLIENT_ID 
 ```
 
 Without a barrier, xkey warns once ("store is unencrypted at rest; run
-`xkey barrier init` to encrypt it") and stores the session as it always did
+`xkey barrier init` to encrypt it") and stores the session in a plain file
 — login still works, nothing is blocked, but the file is readable by
 anything with your file-system permissions.
-
-**Upgrading**: if you had a session stored before this change, it is not
-carried forward — the CLI does not read the old file format under any
-circumstances. Run `xkey oidc login` again.
 
 ## Check and refresh your session
 
