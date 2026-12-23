@@ -162,7 +162,7 @@ Generates a new key pair in a slot.
 ```
 xkey piv generate 9a -a ECCP256 --output-format self-signed
 xkey piv generate 9c --pin-policy always --touch-policy cached --output-format csr -o 9c.csr
-xkey piv generate 9d --output-format ca-signed --subject "CN=Alice"
+xkey piv generate 9d --output-format ca-signed --subject Alice
 ```
 
 `--output-format ca-signed` only produces a certificate where a certificate
