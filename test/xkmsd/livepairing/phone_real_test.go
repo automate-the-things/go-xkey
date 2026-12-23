@@ -59,9 +59,10 @@ type realPhone struct {
 	other   string
 	release sync.Once
 
-	// approvals counts the pairings approved on the handset: the app
-	// confirms a pairing only after one, so a pairing nobody approved
-	// cannot complete.
+	// approvals counts the accepted pairings approved on the handset: the
+	// app confirms a pairing only after one, so a pairing nobody approved
+	// cannot complete. A pairing with the app signed otherwise is refused
+	// by the allow-list and is not counted (otherSignedRealPhone).
 	approvals int
 }
 
@@ -194,6 +195,13 @@ func (p *otherSignedRealPhone) Start(t *testing.T) {
 	t.Helper()
 	p.install(t, p.other)
 	p.launch(t)
+}
+
+// ApprovePairing asks for the approval as for the right build, but does not
+// count it: xkey refuses a pairing with this build, so the phone confirms
+// none, and Pairings stays the number of accepted pairings.
+func (p *otherSignedRealPhone) ApprovePairing(_ context.Context, t *testing.T) {
+	t.Logf("APPROVE the pairing request on the handset %s within %s (xkey must refuse it)", p.serial, realApprovalTimeout)
 }
 
 // TestLivePairing_RealPhone runs the live-pairing flow with the xkey app on

@@ -14,6 +14,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/sha256"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -425,4 +426,36 @@ func TestFrameConn_UsesTheDesktopFraming(t *testing.T) {
 	require.Equal(t, []byte{0x00, 0x03, 0xAA, 0xBB, 0xCC}, buf)
 
 	require.ErrorContains(t, c.Send(context.Background(), make([]byte, pairing.MaxTCPMessageSize+1)), "exceeds")
+}
+
+func TestFrameConn_ReadsReplyAndReportsBrokenFrames(t *testing.T) {
+	a, b := net.Pipe()
+	c := &frameConn{conn: a}
+	require.True(t, c.IsConnected())
+
+	// The desktop answers one frame with one frame.
+	go func() {
+		buf := make([]byte, 3)
+		_, _ = io.ReadFull(b, buf)
+		_, _ = b.Write([]byte{0x00, 0x02, 0x10, 0x20})
+	}()
+	reply, err := c.SendAndReceive(context.Background(), []byte{0x01})
+	require.NoError(t, err)
+	require.Equal(t, []byte{0x10, 0x20}, reply)
+
+	// A frame cut short after its header is an error, not a short payload.
+	go func() {
+		_, _ = b.Write([]byte{0x00, 0x05, 0xAA})
+		_ = b.Close()
+	}()
+	_, err = c.Receive(context.Background())
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+
+	// Once closed, nothing goes out and nothing comes in.
+	require.NoError(t, c.Close())
+	require.Error(t, c.Send(context.Background(), []byte{0x01}))
+	_, err = c.Receive(context.Background())
+	require.Error(t, err)
+	_, err = c.SendAndReceive(context.Background(), []byte{0x01})
+	require.Error(t, err)
 }
