@@ -33,6 +33,16 @@ piped secret occupies standard input, so with a password-sealed barrier the
 piped examples below also need `--barrier-password-file` or
 `XKEY_BARRIER_PASSWORD`.
 
+`--barrier-password-stdin` reads all of standard input (`stdinReader`,
+`pin_input.go`), and so does `--secret-stdin`: given together, whichever is
+read second finds standard input empty and fails. The `remove` and `scan`
+confirmations read the same standard input, so with
+`--barrier-password-stdin` pass `remove --force` or `scan --yes`; otherwise
+`remove` finds no answer and skips each credential, and `scan`'s prompt,
+which comes before the store opens, consumes standard input so that the
+password read after it fails as empty. `--barrier-password-file` and
+`XKEY_BARRIER_PASSWORD` leave standard input free.
+
 ```bash
 echo JBSWY3DPEHPK3PXP | xkey oath add --name "GitHub" --secret-stdin --issuer "GitHub"
 XKEY_OATH_SECRET=JBSWY3DPEHPK3PXP xkey oath add --name "AWS" --algorithm SHA256 --digits 8
@@ -46,7 +56,11 @@ A credential name or ID must be unique across every backend. Without
 `--name`, a URI credential is named `<issuer> (<account>)`, e.g.
 `GitHub (user@example.com)`; `generate` and `remove` match the full name
 (case-insensitive) or the ID only. Run `xkey oath list` to see the exact
-name.
+name. `list` does not print the ID: it is the name in lower case for a
+credential added with `--name` and a secret, and `issuer:account` in lower
+case (or just the issuer or account when the other is empty) for one added
+from a URI or QR code, even with `--name` (`generateCredentialID`,
+`pkg/oath/credential.go`).
 
 ## `xkey oath list` (alias `ls`)
 
