@@ -1,24 +1,24 @@
 # xkey Configuration Guide
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Index of where xkey is configured; per-feature flags live in the normative feature folders linked below.
 
 xkey takes its settings from three places, highest precedence first:
 
-1. **Command-line flags.** Flags bound to a config key override it, such as
-   `--log-level` → `log.level` and `--log-file` → `log.file`
-   (`cmd/xkey/cmd/root.go:247-248`), or `xkey fido2 --storage` →
-   `fido2.storage` (`cmd/xkey/cmd/fido2.go:439`).
+1. **Command-line flags.** A flag that names a config key overrides it, such
+   as `--log-level` → `log.level` and `--log-file` → `log.file`
+   (`initLogging`, `cmd/xkey/cmd/root.go:297-320`), or `xkey fido2 --storage`
+   → `fido2.storage` (`cmd/xkey/cmd/fido2.go:457`).
 2. **`XKEY_` environment variables**, one per config key.
 3. **The `xkey.yaml` file**, merged key by key over the built-in defaults.
-   `--config` names a different file (`root.go:220`).
+   `--config` names a different file (`root.go:221`).
 
 The file schema, defaults, environment mapping and validation rules are in
 [app-configuration.md](app-configuration.md).
 
 ## Global Flags
 
-Every command accepts these (`cmd/xkey/cmd/root.go:220-242`):
+Every command accepts these (`cmd/xkey/cmd/root.go:221-243`):
 
 | Flag | Default | Description |
 |------|---------|-------------|
@@ -47,11 +47,11 @@ Every command accepts these (`cmd/xkey/cmd/root.go:220-242`):
 ## FIDO2 Credential Storage
 
 `xkey fido2 --storage` selects where credentials live
-(`cmd/xkey/cmd/fido2.go:377-380`):
+(`cmd/xkey/cmd/fido2.go:392-395`):
 
 | Value | Description |
 |-------|-------------|
-| `memory` | Default (`fido2.go:194`); credentials are lost on exit |
+| `memory` | Default (`fido2.go:197`); credentials are lost on exit |
 | `file` | Persistent; `--storage-path` overrides the directory (default `<data dir>/fido2`) |
 | `barrier` | Persistent and barrier-encrypted |
 
@@ -60,6 +60,6 @@ sudo xkey fido2 --storage file
 ```
 
 The LUKS2 commands are registered under `xkey luks2`
-(`seal.go:88`, `unseal.go:65`, `lock.go:58`, `migrate.go:101`, `wipe.go:88`,
-`import_data.go:82`); their flags and defaults are in
+(`seal.go:89`, `unseal.go:66`, `lock.go:58`, `migrate.go:102`, `wipe.go:89`,
+`import_data.go:83`); their flags and defaults are in
 [luks/cli.md](../luks/cli.md).
