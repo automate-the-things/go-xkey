@@ -1,6 +1,6 @@
 # Key Import and Export
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Scope: the import, export and copy functions of the `go-xkms/pkg/xkms` service and the wrapping algorithms each backend accepts; for the CLI see [`xkmsctl key`](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/cli.md).
 
 go-xkms moves keys between systems as wrapped key material. The key is
