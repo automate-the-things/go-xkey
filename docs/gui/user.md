@@ -11,6 +11,14 @@ xkey --gui      # force the GUI
 xkey --no-gui   # force the CLI, even with a display available
 ```
 
+Release binaries have no desktop app. Build it from a checkout of this
+repository and start it from there:
+
+```
+make build               # release binaries have no desktop app
+build/bin/xkey --gui
+```
+
 Running any subcommand (`xkey oath list`, `xkey fido2`, ...) always uses the
 CLI, regardless of display. See [cli.md](cli.md) for the full dispatch rule
 and what happens on a binary built without GUI support.
@@ -27,8 +35,10 @@ The GUI is organized as a set of views, one per capability area: Dashboard,
 Pairing (phone), FIDO2, OATH, PIV, TPM, SSH, Passwords, Certificates, Keys,
 Seal (barrier), Security Factors, OIDC, ACME, Browser, API Explorer, Trust Store,
 Audit Log, Admin, and Settings. Which of these are visible depends on what
-you have set up and, for Admin, whether your account has server-admin
-privileges (`AdminService` — see [engineering.md](engineering.md)).
+you have set up and on the mode: Admin is available in personal mode; in
+enterprise mode the Admin view is hidden, and the enterprise policy can hide
+others such as Audit Log. OIDC and API Explorer appear only when developer
+tools are turned on.
 
 ## System tray
 
@@ -70,7 +80,7 @@ socket at once.
 |---|---|
 | `xkey` opens a terminal help screen instead of the window | No display detected (`$DISPLAY`/`$WAYLAND_DISPLAY` unset on Linux), or a subcommand was given. Use `xkey --gui` to force it. |
 | "this binary was built without GUI support" | Rebuild from the repository root with `make build-local`, or with `-tags 'ble production codec_json'` — see [cli.md](cli.md) |
-| The Admin view is missing | Your account does not have server-admin privileges, or the GUI has no active server connection |
+| The Admin view is missing | xKey is in enterprise mode, where the Admin view is always hidden; it is shown only in personal mode |
 | The browser extension or PKCS#11 module cannot reach xKey | Local app access is off, or xKey is locked or closed. Turn the setting on and unlock xKey |
 | A view's action fails with a barrier-related error | A barrier is initialized on this host but not currently unsealed — unseal it first (Seal view or `xkey barrier unseal`) |
 
