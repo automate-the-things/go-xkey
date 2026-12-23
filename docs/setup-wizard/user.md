@@ -1,6 +1,6 @@
 # Setup Wizard — User Guide
 
-> **Status: NORMATIVE** · Feature: `setup-wizard` · Module: `go-xkey` · Last verified: 2026-09-21
+> **Status: NORMATIVE** · Feature: `setup-wizard` · Module: `go-xkey` · Last verified: 2026-12-23
 
 The wizard runs the first time you open xKey. It sets up two PINs and the
 encrypted storage behind them.
@@ -76,10 +76,14 @@ still know the User PIN the device keeps working, but you cannot reset a
 forgotten User PIN, clear a lockout, or factory reset from the app. Treat
 that as the moment to move your credentials off the device while you still
 can. If both PINs are lost, the device has to be re-initialised by removing
-its data directory (`~/.xkey/`), and everything stored on it is lost.
+its data directory (`~/.xkey/data/`, or `data/` under `$XKEY_HOME` when that
+is set) and re-running the wizard (below), and everything stored on it is
+lost.
 
 ## Re-running the wizard
 
-Set `"setup_complete": false` in `~/.xkey/gui.json` and restart xKey.
+Set `"setup_complete": false` in `gui.json` in the `xkey` folder of your
+user configuration directory (`~/.config/xkey/gui.json` on Linux) and
+restart xKey.
 Existing data is not touched; the wizard offers to override the choices it
 knows about.

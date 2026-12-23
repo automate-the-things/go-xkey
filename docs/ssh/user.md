@@ -1,6 +1,6 @@
 # SSH — User Guide
 
-> **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkey` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## Generate a key and use it
 
@@ -105,8 +105,11 @@ accepts `--server`:
 xkey ssh keys list --server grpcs://kms.example.com:9443 --tls-ca ca.crt
 ```
 
-Without `--server`, setting `XKMSD_URL` (or the `xkmsd_url` config key)
-has the same effect; otherwise commands use your local store.
+Without `--server`, a configured xkmsd (`--xkmsd-url`, `XKMSD_URL`, or the
+`xkmsd_url` config key; any scheme) has the same effect unless you pass
+`--local`; with no xkmsd configured, commands use your local store. On
+`connect` and `console`, `--local` instead means "authenticate with my own
+agent/`~/.ssh` keys" (see above).
 
 ## If SSH commands fail with "local store is barrier-encrypted"
 
