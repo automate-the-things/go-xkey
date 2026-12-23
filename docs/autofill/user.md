@@ -37,6 +37,10 @@
    xkey app-access enable
    ```
 
+   The command only writes the settings file. An xKey app that is already
+   open reads it at startup, so restart the app after the command; the
+   Settings toggle applies at once.
+
 4. Run xKey and unlock it — either the desktop GUI, or headless. For
    headless, create the barrier once with `xkey barrier init --strategy
    software` (the password-sealed barrier the command below unlocks), or
