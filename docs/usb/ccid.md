@@ -1,6 +1,6 @@
 # Virtual USB CCID Device
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Scope: background on the virtual CCID device (`pkg/ccid`); the usb feature folder ([architecture.md](architecture.md), [cli.md](cli.md)) is normative.
 
 xkey can present itself as a virtual CCID (Chip Card Interface Device) smartcard reader with an inserted card. The operating system sees a standard smartcard reader, and ISO 7816 APDU commands are translated into PKCS#11 operations through the xkey backend. This enables VM passthrough, integration with smartcard-aware applications (OpenSC, GnuPG, ssh-agent), and PIV/OpenPGP applet emulation.
@@ -8,9 +8,9 @@ xkey can present itself as a virtual CCID (Chip Card Interface Device) smartcard
 ## Architecture
 
 ```
-+-------------------+     UHID      +------------------+     APDU      +----------------+
++-------------------+   Transport   +------------------+     APDU      +----------------+
 | Smartcard Client  | <-----------> | CCIDDevice       | <-----------> | PKCS11Bridge   |
-| (OpenSC, GPG,     |   /dev/uhid   | (ccid.go)        |  HandleAPDU   | (bridge.go)    |
+| (OpenSC, GPG,     | uhid / gadget | (ccid.go)        |  HandleAPDU   | (bridge.go)    |
 |  pcscd, browser)  |               | Event loop,      |               | APDU dispatch, |
 +-------------------+               | CCID framing     |               | session mgmt   |
                                     +------------------+               +-------+--------+

@@ -267,15 +267,15 @@ away and will not answer the question.
 
 ### A corrupt stored fingerprint refuses the connection
 
-A stored fingerprint that is not valid hex, or is not the right length, now
+A stored fingerprint that is not valid hex, or is not the right length,
 **refuses the connection** rather than continuing with the check disabled.
 
-The refusal is deliberate and is not recoverable by retrying. A malformed value
-used to be treated the same as no fingerprint at all — the check was silently
-skipped rather than failed, so anyone able to edit the pairing file could
-switch it off by flipping a single character, and nothing would say so.
+The refusal is deliberate and is not recoverable by retrying. If a malformed
+value were treated the same as no fingerprint at all, the check would be
+silently skipped rather than failed, so anyone able to edit the pairing file
+could switch it off by flipping a single character, and nothing would say so.
 
-To be clear about what that did and did not open up: your phone is also
+To be clear about what that would and would not open up: your phone is also
 authenticated by its **paired key**, and that check is separate and always
 applies. Losing the fingerprint check does not let just any phone connect. It
 drops one of two checks, leaving the paired key on its own. Turning off a check
@@ -294,7 +294,7 @@ you asked for, without telling you, is reason enough to refuse.
 > will not do, and neither will a copy of the phone's certificates — those are
 > public.
 >
-> So a successful connection now says three things: the key really is inside a
+> So a successful connection says three things: the key really is inside a
 > genuine, locked, verified-boot handset (the manufacturer's certificate chain
 > says so); it is the same key you paired with; and whoever is on the other end
 > holds it right now.
