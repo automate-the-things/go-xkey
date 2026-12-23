@@ -29,7 +29,7 @@ fail; no credential is ever made up locally.
 | `--server` | string | — | **yes** |
 | `--spki-pin` | string | `""` | when the CA is not yet trusted |
 | `--tls-ca` | string | `""` | when the CA is in neither the trust store nor the system store |
-| `--setup-token` | string | `""` | when the server requires pre-authorization |
+| `--setup-token` | string | `""` | not needed: the server's registration endpoints do not read it |
 | `--email` | string | — | **yes** |
 | `--display-name` | string | the login key | no |
 | `--pin-stdin` | bool | `false` | when the authenticator has a CTAP2 PIN set |
@@ -38,7 +38,6 @@ fail; no credential is ever made up locally.
 xkey auth register \
     --server https://kms.example.com:8443 \
     --spki-pin 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 \
-    --setup-token "$SETUP_TOKEN" \
     --email agent-build@example.com --display-name "Build agent"
 ```
 
@@ -222,7 +221,7 @@ done
 # $SPKI_PIN is the server's SPKI pin; $CTAP_PIN is the authenticator's PIN.
 printf '%s' "$CTAP_PIN" | xkey auth register --pin-stdin \
                    --server "$XKMS" --spki-pin "$SPKI_PIN" \
-                   --setup-token "$SETUP_TOKEN" --email agent-build@example.com
+                   --email agent-build@example.com
 printf '%s' "$CTAP_PIN" | xkey auth login --pin-stdin \
                    --server "$XKMS" --email agent-build@example.com
 xkmsctl --server "$XKMS" --token "$(xkey auth token --server "$XKMS")" key list
@@ -248,8 +247,8 @@ PIN as `XKEY_PIN`, which the `tpm2` backend reads as the SRK PIN).
 ## Exit codes
 
 `0` on success. Non-zero for an SPKI mismatch, an unreachable server, a missing
-authenticator daemon, an invalid setup token, a missing or wrong CTAP2 PIN, or a
-failed ceremony.
+authenticator daemon, a server that does not accept new accounts, a missing or
+wrong CTAP2 PIN, or a failed ceremony.
 
 An SPKI mismatch is the one to stop on rather than retry.
 

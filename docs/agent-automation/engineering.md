@@ -60,9 +60,9 @@ with the ceremony as a browser would send it. It is unrelated to `auth register 
 which is the server's public-key pin and remains a value flag (it carries a
 fingerprint, never a credential). An authenticator with no PIN configured
 needs none. Both commands take `--server`, `--email` and `--tls-ca`;
-`auth register` adds `--setup-token` and `--display-name`; `auth login --piv`
-authenticates with a PIV slot certificate over mTLS instead (`--slot`,
-`--backend`).
+`auth register` adds `--setup-token` (no effect on the server) and
+`--display-name`; `auth login --piv` authenticates with a PIV slot certificate
+over mTLS instead (`--slot`, `--backend`).
 
 ### `xkey unlock` (`cmd/xkey/cmd/unlock.go`)
 

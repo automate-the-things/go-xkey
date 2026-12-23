@@ -127,7 +127,7 @@ done
 # $PIN is the server's SPKI pin; $XKEY_PIN is the authenticator's CTAP2 PIN.
 printf '%s' "$XKEY_PIN" | xkey auth register --pin-stdin \
                    --server "$XKMS" --spki-pin "$PIN" \
-                   --setup-token "$SETUP_TOKEN" --email agent-build@example.com
+                   --email agent-build@example.com
 printf '%s' "$XKEY_PIN" | xkey auth login --pin-stdin \
                    --server "$XKMS" --email agent-build@example.com
 

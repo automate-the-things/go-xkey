@@ -14,7 +14,7 @@ a file.
 - A running `xkey fido2` daemon — it holds the credential. See
   [`../virtual-authenticator/user.md`](../virtual-authenticator/user.md).
 - The server's URL and its **SPKI pin**.
-- A setup token, if the server requires pre-authorization to enrol.
+- A server that accepts new accounts. `--setup-token` does not change that.
 - The authenticator's **CTAP2 PIN**, if it has one. The quick-setup wizard sets
   one, so on a default install you need it.
 
@@ -24,7 +24,6 @@ a file.
 xkey auth register \
     --server https://kms.example.com:8443 \
     --spki-pin "$SPKI_PIN" \
-    --setup-token "$SETUP_TOKEN" \
     --email agent-build@example.com --display-name "Build agent"
 ```
 
@@ -117,7 +116,7 @@ done
 
 printf '%s' "$CTAP_PIN" | xkey auth register --pin-stdin \
                    --server "$XKMS" --spki-pin "$SPKI_PIN" \
-                   --setup-token "$SETUP_TOKEN" --email agent-build@example.com
+                   --email agent-build@example.com
 printf '%s' "$CTAP_PIN" | xkey auth login --pin-stdin \
                    --server "$XKMS" --email agent-build@example.com
 
