@@ -91,8 +91,9 @@ go-xkms only through its Go SDK, `github.com/jeremyhahn/go-xkms/sdk/go`.
 
 ### In progress and planned
 
-These SPEC features are not finished. Their status and requirements are in
-[docs/SPEC.md](docs/SPEC.md).
+The table below gives some of the SPEC features that are not finished.
+[docs/SPEC.md](docs/SPEC.md) lists every feature with its status and
+requirements.
 
 | Feature | Status | Docs |
 |---|---|---|

@@ -28,7 +28,9 @@ barrier/SO-PIN flags shared across them) is documented once, in
 Persistent flag on the whole group: `--trust-new-devices` (allow connecting
 to a device with an empty Noise prologue). Resolution order: the flag when
 given, else `device.trust_new_devices` in the unified config (env
-`XKEY_DEVICE_TRUST_NEW_DEVICES`, then `~/.config/xkey/xkey.yaml`), else
+`XKEY_DEVICE_TRUST_NEW_DEVICES`, then the CLI's config file: `--config`,
+else `$XKEY_HOME/config.yaml` or `~/.xkey/config.yaml`, else
+`/etc/xkey/xkey.yaml`), else
 `false` (`GetTrustNewDevices`, `cmd/xkey/cmd/device.go`; see
 [engineering.md](engineering.md#configuration)). `device status --device`
 has no config-file source; it is read directly off the flag for that one
