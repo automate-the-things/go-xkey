@@ -289,7 +289,7 @@ Phases 1, 2, 3, and 7 can be developed in parallel.
 
 1. **Desktop mode regression**: After Phase 1, run existing Wails dev mode — all views load, events fire, services respond identically
 2. **HTTP server unit tests**: Phase 2 tests verify JSON-RPC dispatch with mock services, correct error handling, param coercion
-3. **WebSocket event tests**: Phase 3 tests verify event broadcast to connected clients
+3. **WebSocket event tests**: Phase 2's `events_test.go` verifies event broadcast to connected clients
 4. **End-to-end browser test**: After Phase 5, run `make dev-web` + `cd frontend && npm run dev`, open `http://localhost:5173` — Dashboard loads with real data
 5. **WebAuthn auth test**: Phase 6 — unauthenticated requests return 401, register xkey FIDO2 authenticator via WebAuthn, login returns JWT, subsequent API requests succeed with Bearer token
 6. **File operations**: Phase 7 — TPM policy export downloads in browser, cert import via file picker works
