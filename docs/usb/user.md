@@ -76,7 +76,7 @@ certificates your xkey backend has. Stop it with `Ctrl+C`, or from another
 terminal:
 
 ```bash
-kill -TERM $(pgrep -f "xkey usb device start")
+sudo kill -TERM $(pgrep -f "xkey usb device start")
 ```
 
 Check whether it's running and see basic device info:
