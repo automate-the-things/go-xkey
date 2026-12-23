@@ -540,11 +540,12 @@ func (s *FIDO2DeviceService) ApproveTouchRequest() bool {
 		return false
 	}
 
-	hasPending := handler.HasPending()
+	// Approve the request seen here, not whichever one is pending later.
+	pending := handler.Pending()
 	s.log.Debug("ApproveTouchRequest: attempting approval",
-		slog.Bool("has_pending", hasPending))
+		slog.Bool("has_pending", pending != nil))
 
-	approved := handler.Approve()
+	approved := pending != nil && pending.Approve()
 	s.log.Debug("ApproveTouchRequest: result",
 		slog.Bool("approved", approved))
 

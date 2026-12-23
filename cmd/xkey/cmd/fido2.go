@@ -1170,12 +1170,20 @@ func (d *fido2Device) initSupplementarySubsystems(ctx context.Context) {
 // password is configured, it types the default password via the virtual
 // keyboard.
 func (d *fido2Device) HandleTouch() (*ipc.Response, error) {
-	// Check if a WebAuthn UP request is pending
-	if d.socketHandler != nil && d.socketHandler.HasPending() {
-		if !d.socketHandler.Approve() {
-			// The request timed out or was answered between the check and
-			// the approval, so this touch approved nothing. It was meant
-			// for that request: do not type the default password instead.
+	if d.socketHandler == nil {
+		return d.answerTouch(nil)
+	}
+	return d.answerTouch(d.socketHandler.Pending())
+}
+
+// answerTouch answers a touch that saw the given pending request, or nil if
+// nothing was waiting. Only that request can be approved by the touch.
+func (d *fido2Device) answerTouch(pending *presence.PendingRequest) (*ipc.Response, error) {
+	if pending != nil {
+		if !pending.Approve() {
+			// The request timed out or was answered first, so this touch
+			// approved nothing. It was meant for that request: do not type
+			// the default password instead.
 			return ipc.OKResponse(ipc.ActionNoPending), nil
 		}
 		return ipc.OKResponse(ipc.ActionApprovedUP), nil

@@ -21,8 +21,10 @@ import (
 	"log/slog"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
+	"github.com/automate-the-things/go-xkey/pkg/notify"
 	"github.com/automate-the-things/go-xkey/pkg/presence"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/virtualdevice"
@@ -462,6 +464,86 @@ func TestFIDO2DeviceService_ApproveTouchRequest_EmitsEvent(t *testing.T) {
 	assert.False(t, result)
 	assert.Empty(t, emittedType)
 	assert.Nil(t, emittedData)
+}
+
+// approvalLogHook runs hook when ApproveTouchRequest logs its attempt, which
+// is after it looked for a pending request and before it approves one.
+type approvalLogHook struct {
+	slog.Handler
+	hook func()
+}
+
+func (h *approvalLogHook) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *approvalLogHook) Handle(_ context.Context, record slog.Record) error {
+	if record.Message == "ApproveTouchRequest: attempting approval" {
+		h.hook()
+	}
+	return nil
+}
+
+// promptSignal signals each touch prompt, raised once a request is pending.
+type promptSignal chan struct{}
+
+func (p promptSignal) NotifyTouchRequired(*notify.TouchRequest) error {
+	p <- struct{}{}
+	return nil
+}
+
+func (p promptSignal) Close() error { return nil }
+
+// TestFIDO2DeviceService_ApproveTouchRequest_OnlyTheRequestSeen approves a
+// waiting request, and does not approve one published after the request it saw
+// was answered.
+func TestFIDO2DeviceService_ApproveTouchRequest_OnlyTheRequestSeen(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		replaced bool
+	}{
+		{name: "still waiting"},
+		{name: "replaced by another request", replaced: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			prompts := make(promptSignal, 1)
+			handler := presence.NewSocketHandler(prompts, slog.Default())
+			request := func() <-chan error {
+				done := make(chan error, 1)
+				go func() {
+					_, err := handler.RequestUserPresence(context.Background(), &authenticator.UserPresenceRequest{
+						Operation: "register",
+						RPID:      "example.com",
+						Timeout:   time.Hour,
+					})
+					done <- err
+				}()
+				<-prompts
+				return done
+			}
+
+			first := request()
+			var second <-chan error
+			hooked := false
+			svc := NewFIDO2DeviceService(slog.New(&approvalLogHook{hook: func() {
+				hooked = true
+				if tt.replaced {
+					assert.True(t, handler.Deny())
+					second = request()
+				}
+			}}))
+			svc.socketHandler.Store(handler)
+
+			assert.Equal(t, !tt.replaced, svc.ApproveTouchRequest())
+			require.True(t, hooked, "the approval attempt was not logged")
+			if !tt.replaced {
+				require.NoError(t, <-first)
+				return
+			}
+			require.ErrorIs(t, <-first, authenticator.ErrUserPresenceDenied)
+			require.True(t, svc.HasPendingTouch(), "the later request must still wait")
+			require.True(t, svc.DenyTouchRequest())
+			require.ErrorIs(t, <-second, authenticator.ErrUserPresenceDenied)
+		})
+	}
 }
 
 // ---------------------------------------------------------------------------
