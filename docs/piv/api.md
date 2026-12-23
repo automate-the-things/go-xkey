@@ -1,6 +1,6 @@
 # PIV Certificate Management — API
 
-> **Status: NORMATIVE** · Feature: `piv` · Module: `go-xkey` · Last verified: 2026-09-27
+> **Status: NORMATIVE** · Feature: `piv` · Module: `go-xkey` · Last verified: 2026-12-23
 
 No REST/gRPC/MCP transport surface of its own — the CLI and the GUI both
 call into the same go-xkms SDK types and, for remote backends, the same
@@ -21,7 +21,9 @@ only maps the two xkey-side façades to each other.
 | Delete a certificate | `piv delete <slot>` | `DeleteCertificate(slot)` |
 | Import an external certificate with verification | `piv import <slot> <cert-file>` | `ImportCertificate(slot, certPEM)` (verification is a CLI-side option, not exposed as a GUI parameter) |
 | Self-sign an existing key without regenerating it | (no direct CLI equivalent) | `SelfSignExistingKey(slot, commonName, validityDays)` |
-| Report whether a CA is available for a backend | `piv generate --output-format ca-signed` fails if none is | `GetCAAvailability() map[string]bool` |
+| Report whether a CA is available | `piv generate --output-format ca-signed` fails if none is | `GetCAAvailability() map[string]bool`, keyed `local` (local storage enabled and a local CA set by `SetLocalCAAvailable`) and `remote` (a transport client is set) |
+| Choose the backend | `--backend` (persistent flag) | `SetBackend(backend)`, read back with `GetBackend()` |
+| Report whether PIV operations can run | `piv status` | `IsConnected()` (a transport client is set or local storage is enabled) |
 
 Both façades call through the same `xkms.PIVCertificateStorage` (local) or
 `transport.Client` (remote, xkmsd-backed) paths — see

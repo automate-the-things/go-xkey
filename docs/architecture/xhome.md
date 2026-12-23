@@ -1,13 +1,13 @@
 # xhome - Unified Path Resolution
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The `xhome` package's home and data-directory resolution, cited from `pkg/xhome/xhome.go`; cross-cutting, no feature folder.
 
 The `xhome` package (`pkg/xhome`) provides unified path resolution for xKey. Every component -- CLI, GUI, LUKS, barrier, config loader -- resolves paths through a single `Home` value so that the data directory is never hard-coded in multiple places.
 
 ## Resolution Order
 
-`Resolve()` probes four strategies in order and returns the first valid candidate (`resolve`, `pkg/xhome/xhome.go:135`):
+`Resolve()` probes four strategies in order and returns the first valid candidate (`resolve`, `pkg/xhome/xhome.go:160`):
 
 | Priority | Strategy | Path | Notes |
 |----------|----------|------|-------|
@@ -65,6 +65,26 @@ func ResolveExisting() (*Home, error)
 Probes the same strategies in the same order but never creates a directory:
 a candidate wins only if it already exists. Read-only commands use it.
 
+### ResolvePlanned
+
+```go
+func ResolvePlanned() (*Home, error)
+```
+
+Returns the home `Resolve` would return, but creates nothing: a missing
+`XKEY_HOME`, or a missing `~/.xkey/` that `Resolve` could create, is returned
+as it would be once created. Unlike `ResolveExisting`, a missing `~/.xkey/`
+does not yield to `/etc/xkey/`. A command that only inspects the active
+home's configuration uses it.
+
+### Constants
+
+| Constant | Value |
+|----------|-------|
+| `EnvHome` | `"XKEY_HOME"` |
+| `MarkerFile` | `".xkey-home"` |
+| `AuthDirName` | `"auth"` (the segment `AuthDir()` appends to the data directory) |
+
 ### Home
 
 ```go
@@ -118,7 +138,7 @@ persists state resolves the data directory through one chain in
 
 | Priority | Source | Notes |
 |----------|--------|-------|
-| 1 | The group's `--data-dir` flag | Only `pin`, `barrier` and `secret-service` expose one (`pin.go:139`, `barrier.go:109`, `secret_service.go:97`). |
+| 1 | The group's `--data-dir` flag | Only `pin`, `barrier`, `secret-service`, `acme enroll` and `acme endorse` expose one (`pin.go:140`, `barrier.go:110`, `secret_service.go:98`, `acme_enroll.go:296`, `acme_endorse.go:67`). |
 | 2 | `XKEY_DATA_DIR` env var | Used as given (cleaned), whether or not it exists. |
 | 3 | Config key `data_dir` | Same handling as the env var. |
 | 4 | `Home.DataDir()` | `<root>/data` under the home resolved by the order above. |
@@ -138,10 +158,15 @@ empty data directory). Feature groups obtain `<dataDir>/<feature>` from
 | `auth` | `<dataDir>/auth` | creating (the storage backend creates itself on open) |
 | `agent` / `device enroll` | `<dataDir>/agent` | creating |
 | `backup` / `device sync` | `<dataDir>` | creating |
+| `password` (and the FIDO2 password store) | `<dataDir>/staticpw` | creating |
+| `fido2` | `<dataDir>/fido2` | creating |
+| `piv` | `<dataDir>/piv` | creating |
+| `tpm` | `<dataDir>/tpm` | creating |
+| `oath`, the OIDC token and AWS session stores | the secret-store backend opened over `<dataDir>` (`resolveSecretStoreBackend`) | creating |
 
 Because they share the chain, all of these groups honour `XKEY_HOME`, the
 portable `.xkey-home` marker, `XKEY_DATA_DIR` and `data_dir` identically.
-A test in the CLI package (`TestNoAdHocDataDirLiterals`, `cmd/xkey/cmd/datadir_adoption_test.go:723`) fails the build
+A test in the CLI package (`TestNoAdHocDataDirLiterals`, `cmd/xkey/cmd/datadir_adoption_test.go:724`) fails the build
 if any command source outside `datadir.go` spells the data directory by
 hand.
 
@@ -150,7 +175,7 @@ directory at `<root>/backups` and `device` keeps the shared `devices.yaml`
 at `<root>/devices.yaml`, both under `Resolve()` (or `ResolveForUser` under
 `sudo`), never under `$HOME/.xkey` directly (#442). A companion gate
 (`TestNoAdHocHomeRootLiterals`) fails the build on a quoted `".xkey"` path
-segment in any command source (`datadir_adoption_test.go:732`).
+segment in any command source (`datadir_adoption_test.go:733`).
 
 ## Binary Directory Marker
 

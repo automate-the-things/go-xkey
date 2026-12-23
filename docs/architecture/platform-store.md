@@ -1,6 +1,6 @@
 # xkey Platform Store
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The `xkey platform-store` CLI over xkmsd's named-secret store; the [seal](../seal/) feature folder is normative for sealing.
 
 The Platform Store provides a named-secret API for storing and retrieving sealed credentials on the local machine. Secrets are encrypted at rest by the storage backend the store is built on, typically a sealed backend using the configured sealing strategy (TPM2, PKCS#11, cloud KMS, or passphrase).
@@ -30,15 +30,16 @@ All commands require a running xkmsd server.
 
 ### Server selection
 
-The endpoint is resolved once, in `cmd/xkey/cmd/xkmsd_client.go:179-182`, and shared by
-every command group that talks to xkmsd (`platform-store`, `ca`):
+The endpoint is resolved once, by `resolveXKMSdEndpoint` (`cmd/xkey/cmd/xkmsd_client.go:178-190`), and shared by
+every command group that talks to xkmsd (`platform-store`, `password`, `ssh`,
+`ca`, `trust` and others):
 
 1. `--xkmsd-url`
 2. `XKMSD_URL`, then `XKEY_XKMSD_URL`
 3. the `xkmsd_url` config key
 4. `xkmsd.address` in the xkey config
 
-The URL scheme selects the SDK transport (`xkmsd_client.go:140-147`):
+The URL scheme selects the SDK transport (`xkmsd_client.go:142-149`):
 
 | Scheme | Transport |
 |--------|-----------|
@@ -48,10 +49,13 @@ The URL scheme selects the SDK transport (`xkmsd_client.go:140-147`):
 | `quic://` | HTTP/3 |
 | `mcp://`, `mcps://` | JSON-RPC |
 
-`XKMSD_TOKEN` supplies a bearer token. `--tls-ca`, `XKMSD_TLS_CA`, or
+The bearer token is `XKMSD_TOKEN` when set, otherwise the `xkey auth login`
+stored for that server (`resolveXKMSdToken`, `xkmsd_client.go:239`); a login
+is selected by the server's TLS identity, or on a transport without TLS by
+`XKMSD_SERVER_NAME` / `xkmsd.server_name`. `--tls-ca`, `XKMSD_TLS_CA`, or
 `xkmsd.tls_ca_file` supplies the CA bundle used to verify the TLS-bearing
-transports (`https`, `grpcs`, `quic`, `mcps`); without one the system trust
-store is used.
+transports (`unix`, `https`, `grpcs`, `quic`, `mcps`); without one the system
+trust store is used.
 
 ### `xkey platform-store put <name>`
 
@@ -142,7 +146,7 @@ Output includes:
 - **Sealer** -- Active sealing strategy ID
 - **Secret Count** -- Number of stored secrets
 
-The commands are defined in `cmd/xkey/cmd/seal_store.go:102-289`. There
+The commands are defined in `cmd/xkey/cmd/seal_store.go:103-291`. There
 is no GUI binding for the platform store.
 
 ## Well-Known Secret Names
@@ -175,7 +179,8 @@ There is no implicit preference order. `PlatformSealer.BestStrategy()`
 (`go-xkms/pkg/seal/platform_sealer.go:157`) returns `ErrNoStrategySpecified` unless the
 config sets an explicit `PreferenceOrder`. Strategy IDs are `tpm2`, `pkcs11`,
 `awskms`, `gcpkms`, `azurekv` and `vault` (`go-xkms/pkg/seal/strategy.go:109-124`),
-plus `none`, `passphrase` and `shamir` re-exported from go-qrdb.
+plus `none` and `passphrase` (owned by go-quicraft) and `shamir` (owned by
+go-qrdb), aliased into the same `StrategyID` type.
 
 ## Related Packages
 
