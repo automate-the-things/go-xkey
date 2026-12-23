@@ -18,7 +18,7 @@ no client logic of its own.
 xkey acme (CLI and GUI) -> go-xkms/sdk/go -> go-xkms/pkg/acme/client
 ```
 
-xkey reaches the client only through `sdk/go`, as every xkey feature does.
+xkey reaches the client only through `go-xkms/sdk/go`, as every xkey feature does.
 The dedicated `go-xkms/cmd/acme-client` binary is the other front end over the same
 library, for installers, the initrd and hosts without xkey.
 
