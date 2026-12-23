@@ -92,6 +92,18 @@ one consumer's GUI-facing registry type would invert the dependency the SDK
 boundary exists to enforce. `PKCS11Service` sits on the xkey side of that
 boundary already, so the synchronization logic belongs there.
 
+## No CLI surface
+
+`PKCS11Service` and the per-slot backend-registry synchronization it
+performs are reachable only through the xkey GUI (`pkg/gui`), which binds
+`PKCS11Service`'s methods to the Wails frontend; see [api.md](api.md) for
+that surface. The feature has no `xkey` verb.
+
+`cmd/xkey/cmd/piv_pkcs11.go` (`-tags pkcs11`) is a separate, unrelated CLI
+concern -- PIV certificate storage backed by a PKCS#11 token for the `xkey
+piv` command group -- and does not go through `PKCS11Service` or the
+registry synchronization this feature adds.
+
 ## Cross-references
 
 - [PKCS#11 module/token manager](https://github.com/automate-the-things/go-xkms/blob/main/docs/pkcs11-provider-module/engineering.md#pkgpkcs11manager) -- the
