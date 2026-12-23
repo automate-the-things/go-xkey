@@ -1,10 +1,11 @@
 # LUKS2 Encrypted Storage — Architecture
 
-> **Status: NORMATIVE** · Feature: `luks` · Module: `go-xkey` · Last verified: 2026-09-30
+> **Status: NORMATIVE** · Feature: `luks` · Module: `go-xkey` · Last verified: 2026-12-23
 
 > **go-xkms#917 (2026-09-30):** `pkg/luks` no longer drives
 > `github.com/jeremyhahn/go-luks2` directly. `luks.Volume`'s lifecycle
-> methods (`Create`/`Unlock`/`Lock`/`Mount` internally via `Unlock`) now
+> methods (`Create`/`Unlock`/`Lock`; mounting and unmounting happen inside
+> `Unlock`/`Lock`, `Volume` has no `Mount` method of its own) now
 > delegate to `sdk/go/luks`'s `Executor` (`sdkluks.NewLibExecutor()`), the
 > one production LUKS implementation in the stack, which lives in the root
 > module's `pkg/luks` and is documented in
@@ -69,12 +70,14 @@ module.
 ## The gate: `go-xkms/pkg/storage/luks.Backend`
 
 `Backend` (re-exported as `xkms.LUKSStorageBackend`) is a `storage.Backend`
-that wraps a `VolumeOperator` (`Exists`/`IsMounted`/`Create`/`Unlock`/`Lock`;
+that wraps a `VolumeOperator` (`Exists`/`IsLUKS`/`IsMounted`/`IsOpen`/
+`GetMountPoint`/`Create`/`Unlock`/`Lock`;
 xKey's own `luks.Volume` satisfies it structurally — no import from
 go-xkms back into xkey). It holds an atomic locked/unlocked state:
 
-- **Locked** (the zero value): every `Get`/`Put`/`Delete`/`List`/`Scan`/
-  `Exists` call returns `ErrVolumeLocked` (`xkms.ErrLUKSVolumeLocked`).
+- **Locked** (the zero value): every `Get`/`Put`/`PutIfAbsent`/
+  `PutIfAllAbsent`/`Delete`/`CompareAndDelete`/`List`/`Scan`/`Exists` call
+  returns `ErrVolumeLocked` (`xkms.ErrLUKSVolumeLocked`).
 - **`Initialize(sizeBytes, passphrase)`**: creates the container, then
   unlocks it.
 - **`Unlock(passphrase)`**: opens and mounts the container, then builds a
@@ -110,18 +113,21 @@ already happened in whichever process actually unlocked the container.
 uses this to reconcile GUI-process state against reality on every call: if
 its own `LUKSStorageBackend` hasn't been unlocked in-process but the volume
 *is* mounted, it calls `Attach` rather than reporting a false locked state.
+If the mount state cannot be determined at all, it returns an error instead
+of guessing.
 
 ## Where the gate is wired
 
-- **GUI** (`pkg/gui/app.go`, `App.initializeDataDir`): the first statement
-  is `a.storageService.RequireUnlocked()`. A non-nil error — always
+- **GUI** (`pkg/gui/app.go`, `App.initializeDataDir`): right after the
+  already-initialized guard (`ErrDataDirAlreadyInit`), and whenever a
+  `storageService` is wired, it calls `a.storageService.RequireUnlocked()`. A non-nil error — always
   `xkms.ErrLUKSVolumeLocked` when LUKS is the reason — aborts before any
   store is opened. `dataDirInit` stays `false`, so nothing downstream (the
   Barrier, FIDO2/OATH/PIV/SSH stores, the embedded key store, the extension
   pairing verifier) constructs anything. This is a defense-in-depth
   backstop: `App.startupReturningUser` already keeps `initializeDataDir`
   from being called at all while locked, by checking
-  `StorageService.GetStatus().IsMounted` and emitting
+  `StorageService.GetStatus()` (`IsLUKS && !IsMounted`) and emitting
   `events.EventStorageLUKSLocked` for the frontend's unlock dialog instead.
   The gate inside `initializeDataDir` itself covers every caller of that
   function, present and future — the setup wizard's completion callback,
@@ -168,9 +174,10 @@ construction, not by an audit of each one.
 ## Migration and wipe are LUKS-exempt
 
 `StorageService.MigrateToEncrypted` / `WipeVolume`, and the CLI's `luks2
-migrate` / `luks2 wipe` / `luks2 seal` / `luks2 unseal` / `luks2 lock`
-commands, manage the container's existence and mount state themselves —
+migrate` / `luks2 wipe` / `luks2 seal` / `luks2 unseal` / `luks2 lock` /
+`luks2 import-data` commands, manage the container's existence and mount state themselves —
 they are exactly the code that must be able to run *before* a mount exists.
 They are excluded from `checkLUKSVolume`'s gate via `luksExemptGroups`
-(`cmd/xkey/cmd/root.go`) and were not changed by go-xkms#722; see
+(`cmd/xkey/cmd/root.go`, which also exempts the `barrier`, `pin`, `usb` and
+`provision` groups; `isLUKSExempt` additionally exempts `extension host`) and were not changed by go-xkms#722; see
 `cli.md` for their full reference.
