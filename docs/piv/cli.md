@@ -60,7 +60,7 @@ the host via `ps`, as for every other PIN in this CLI). They resolve only from
 `--pkcs11-pin-stdin`/`XKEY_PIV_PKCS11_PIN` and
 `--pkcs11-so-pin-stdin`/`XKEY_PIV_PKCS11_SO_PIN`, in that precedence order —
 the same stdin-then-dedicated-env-var convention `pin_input.go` established
-for the host PIN service's own PIN (`piv.go:58-69`). Commands outside the
+for the host PIN service's own PIN (`piv.go:58-71`). Commands outside the
 `piv` command tree that also build PIV storage (`cert request`/`show`/
 `export`, `device listen`, `provision`, `auth login --piv`) do not inherit
 `piv`'s persistent flags, so `--piv-storage`, `--storage-path`,

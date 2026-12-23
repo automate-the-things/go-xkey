@@ -4,7 +4,8 @@
 > Conflicts with this document are defects. Fix them here first.
 
 No REST/gRPC/MCP transport surface of its own — the CLI and the GUI both
-call into the same go-xkms SDK types and, for remote backends, the same
+call into the same go-xkms SDK types. The `piv` CLI works on local storage
+only and has no xkmsd path; only the GUI has a remote path, through the
 xkmsd transport documented in
 [go-xkms/docs/piv-smartcard/api.md](https://github.com/automate-the-things/go-xkms/blob/main/docs/piv-smartcard/api.md). This page
 only maps the two xkey-side façades to each other.
@@ -26,8 +27,9 @@ only maps the two xkey-side façades to each other.
 | Choose the backend | `--backend` (persistent flag) | `SetBackend(backend)`, read back with `GetBackend()` |
 | Report whether PIV operations can run | `piv status` | `IsConnected()` (a transport client is set or local storage is enabled) |
 
-Both façades call through the same `xkms.PIVCertificateStorage` (local) or
-`transport.Client` (remote, xkmsd-backed) paths — see
+Both façades call through the same `xkms.PIVCertificateStorage` for local
+storage; the GUI alone also has a `transport.Client` (remote, xkmsd-backed)
+path — see
 [architecture.md](architecture.md#gui-a-localremote-split-mirroring-the-clis-backendstorage-split).
 There is one capability list, not two independently maintained ones; the
 table above exists to translate between the CLI verb and the GUI method a
