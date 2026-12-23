@@ -14,10 +14,12 @@
 package services
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
@@ -1285,7 +1287,8 @@ func TestSealService_Coverage_ListBlobs_ViaBackend_ListError(t *testing.T) {
 	svc.SetBackend(&errorBackend{}, "sealed/")
 
 	entries, err := svc.ListBlobs()
-	require.NoError(t, err) // ListBlobs swallows backend errors
+	assert.ErrorIs(t, err, ErrSealStorageFailed)
+	assert.ErrorContains(t, err, "list error")
 	assert.Empty(t, entries)
 }
 
@@ -1393,4 +1396,257 @@ func TestSealService_Coverage_AvailableSealers_NilResponse(t *testing.T) {
 
 	sealers := svc.AvailableSealers()
 	assert.Empty(t, sealers)
+}
+
+// ---------------------------------------------------------------------------
+// Storage errors are kept apart from missing records
+// ---------------------------------------------------------------------------
+
+// errSealTestStorage is the cause faultyBackend's tests look for.
+var errSealTestStorage = errors.New("test storage fault")
+
+// faultyBackend is a working storage backend whose operations fail with the
+// errors that are set.
+type faultyBackend struct {
+	xkms.StorageBackend
+	putErr, listErr, deleteErr error
+	getErr                     map[string]error // by key
+}
+
+func (b *faultyBackend) Put(ctx context.Context, key string, value []byte) error {
+	if b.putErr != nil {
+		return b.putErr
+	}
+	return b.StorageBackend.Put(ctx, key, value)
+}
+
+func (b *faultyBackend) Get(ctx context.Context, key string) ([]byte, error) {
+	if err := b.getErr[key]; err != nil {
+		return nil, err
+	}
+	return b.StorageBackend.Get(ctx, key)
+}
+
+func (b *faultyBackend) List(ctx context.Context, prefix string) ([]string, error) {
+	if b.listErr != nil {
+		return nil, b.listErr
+	}
+	return b.StorageBackend.List(ctx, prefix)
+}
+
+func (b *faultyBackend) Delete(ctx context.Context, key string) error {
+	if b.deleteErr != nil {
+		return b.deleteErr
+	}
+	return b.StorageBackend.Delete(ctx, key)
+}
+
+// newFaultySealService returns a SealService over an in-memory backend that
+// holds one record, "kept", and whose faults the caller sets.
+func newFaultySealService(t *testing.T) (*SealService, *faultyBackend) {
+	t.Helper()
+	backend := &faultyBackend{StorageBackend: xkms.NewStorageMemory(), getErr: map[string]error{}}
+	svc := NewSealService(t.TempDir())
+	svc.SetContext(context.Background())
+	svc.SetBackend(backend, "sealed/")
+	require.NoError(t, svc.saveBlob(storedTestBlob("kept")))
+	return svc, backend
+}
+
+func storedTestBlob(id string) *sealedBlobStorage {
+	return &sealedBlobStorage{
+		BackendID:  "software",
+		ID:         id,
+		Label:      "label-" + id,
+		SealedData: &xkms.SealedData{Backend: xkms.BackendTypeSoftware},
+		CreatedAt:  time.Now(),
+	}
+}
+
+func TestSealService_DeleteBlob_UnreadableRecordIsKept_ViaBackend(t *testing.T) {
+	svc, backend := newFaultySealService(t)
+	logger := &sealCoverageAuditLogger{}
+	svc.SetAuditLogger(logger)
+	backend.getErr["sealed/kept"] = errSealTestStorage
+
+	err := svc.DeleteBlob("kept")
+	assert.ErrorIs(t, err, ErrSealStorageFailed)
+	assert.ErrorIs(t, err, errSealTestStorage)
+	assert.NotErrorIs(t, err, ErrSealBlobNotFound)
+	require.Len(t, logger.entries, 1)
+	assert.Equal(t, audit.OpSealBlobDeleted, logger.entries[0].Operation)
+	assert.False(t, logger.entries[0].Success)
+
+	exists, err := backend.Exists(context.Background(), "sealed/kept")
+	require.NoError(t, err)
+	assert.True(t, exists)
+}
+
+func TestSealService_DeleteBlob_UnreadableRecordIsKept_Direct(t *testing.T) {
+	svc := NewSealService(t.TempDir())
+	svc.SetContext(context.Background())
+	require.NoError(t, svc.saveBlob(storedTestBlob("kept")))
+	path := svc.blobPath("kept")
+	require.NoError(t, os.Chmod(path, 0o000))
+
+	err := svc.DeleteBlob("kept")
+	assert.ErrorIs(t, err, ErrSealStorageFailed)
+	assert.ErrorIs(t, err, os.ErrPermission)
+	assert.NotErrorIs(t, err, ErrSealBlobNotFound)
+
+	require.NoError(t, os.Chmod(path, 0o600))
+	blob, err := svc.loadBlobByID("kept")
+	require.NoError(t, err)
+	assert.Equal(t, "kept", blob.ID)
+}
+
+func TestSealService_DeleteBlob_BackendDeleteError(t *testing.T) {
+	svc, backend := newFaultySealService(t)
+	backend.deleteErr = errSealTestStorage
+
+	err := svc.DeleteBlob("kept")
+	assert.ErrorIs(t, err, ErrSealStorageFailed)
+	assert.ErrorIs(t, err, errSealTestStorage)
+	assert.NotErrorIs(t, err, ErrSealBlobNotFound)
+}
+
+func TestSealService_DeleteBlob_UndecodableRecordIsDeleted(t *testing.T) {
+	t.Run("backend", func(t *testing.T) {
+		svc, backend := newFaultySealService(t)
+		require.NoError(t, backend.Put(context.Background(), "sealed/kept", []byte("not json")))
+		require.NoError(t, svc.DeleteBlob("kept"))
+		_, err := svc.loadBlobByID("kept")
+		assert.ErrorIs(t, err, ErrSealBlobNotFound)
+	})
+	t.Run("directory", func(t *testing.T) {
+		svc := NewSealService(t.TempDir())
+		require.NoError(t, os.WriteFile(svc.blobPath("bad"), []byte("not json"), 0o600))
+		require.NoError(t, svc.DeleteBlob("bad"))
+		assert.NoFileExists(t, svc.blobPath("bad"))
+	})
+}
+
+func TestSealService_MissingRecordIsNotFound(t *testing.T) {
+	viaBackend, _ := newFaultySealService(t)
+	for name, svc := range map[string]*SealService{
+		"backend":   viaBackend,
+		"directory": NewSealService(t.TempDir()),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := svc.UnsealData("missing", "")
+			assert.ErrorIs(t, err, ErrSealBlobNotFound)
+			err = svc.DeleteBlob("missing")
+			assert.ErrorIs(t, err, ErrSealBlobNotFound)
+			assert.NotErrorIs(t, err, ErrSealStorageFailed)
+		})
+	}
+}
+
+// The GUI stores its records through the barrier, so its "missing" and its
+// "locked" have to be told apart too.
+func TestSealService_BarrierBackend_MissingAndLocked(t *testing.T) {
+	barrier := newUnsealedTestBarrierService(t)
+	svc := NewSealService(t.TempDir())
+	svc.SetContext(context.Background())
+	svc.SetBackend(barrier.GetBackend(), "sealed/")
+
+	entries, err := svc.ListBlobs()
+	require.NoError(t, err)
+	assert.Empty(t, entries)
+	assert.ErrorIs(t, svc.DeleteBlob("missing"), ErrSealBlobNotFound)
+
+	require.NoError(t, svc.saveBlob(storedTestBlob("kept")))
+	require.NoError(t, barrier.Seal())
+	_, err = svc.ListBlobs()
+	assert.ErrorIs(t, err, ErrSealStorageFailed)
+	err = svc.DeleteBlob("kept")
+	assert.ErrorIs(t, err, ErrSealStorageFailed)
+	assert.NotErrorIs(t, err, ErrSealBlobNotFound)
+
+	require.NoError(t, barrier.Unseal(testBarrierPassword, "passphrase"))
+	svc.SetBackend(barrier.GetBackend(), "sealed/")
+	entries, err = svc.ListBlobs()
+	require.NoError(t, err)
+	assert.Len(t, entries, 1)
+}
+
+func TestSealService_ListBlobs_MissingDirIsEmptyAndNotCreated(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "sealed")
+	entries, err := NewSealService(dir).ListBlobs()
+	require.NoError(t, err)
+	assert.NotNil(t, entries)
+	assert.Empty(t, entries)
+	assert.NoDirExists(t, dir)
+}
+
+func TestSealService_ListBlobs_StorageErrors(t *testing.T) {
+	t.Run("backend list fails", func(t *testing.T) {
+		svc, backend := newFaultySealService(t)
+		backend.listErr = errSealTestStorage
+		_, err := svc.ListBlobs()
+		assert.ErrorIs(t, err, ErrSealStorageFailed)
+		assert.ErrorIs(t, err, errSealTestStorage)
+	})
+	t.Run("directory is a file", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "sealed")
+		require.NoError(t, os.WriteFile(path, nil, 0o600))
+		_, err := NewSealService(path).ListBlobs()
+		assert.ErrorIs(t, err, ErrSealStorageFailed)
+		var pathErr *os.PathError
+		assert.ErrorAs(t, err, &pathErr)
+	})
+	t.Run("directory is relative", func(t *testing.T) {
+		_, err := NewSealService("relative/path").ListBlobs()
+		assert.ErrorIs(t, err, ErrSealStorageFailed)
+		assert.ErrorIs(t, err, ErrSealStorageDirRelative)
+	})
+}
+
+func TestSealService_ListBlobs_LogsEachRecordItLeavesOut(t *testing.T) {
+	const content = "made-up record content"
+	tests := map[string]func(t *testing.T) *SealService{
+		"backend": func(t *testing.T) *SealService {
+			svc, backend := newFaultySealService(t)
+			ctx := context.Background()
+			require.NoError(t, backend.Put(ctx, "sealed/undecodable", []byte(content)))
+			require.NoError(t, backend.Put(ctx, "sealed/unreadable", []byte(content)))
+			backend.getErr["sealed/unreadable"] = errSealTestStorage
+			return svc
+		},
+		"directory": func(t *testing.T) *SealService {
+			svc := NewSealService(t.TempDir())
+			require.NoError(t, svc.saveBlob(storedTestBlob("kept")))
+			require.NoError(t, os.WriteFile(svc.blobPath("undecodable"), []byte(content), 0o600))
+			require.NoError(t, os.WriteFile(svc.blobPath("unreadable"), []byte(content), 0o000))
+			return svc
+		},
+	}
+	for name, setup := range tests {
+		t.Run(name, func(t *testing.T) {
+			svc := setup(t)
+			var logs bytes.Buffer
+			svc.log = slog.New(slog.NewTextHandler(&logs, nil))
+
+			entries, err := svc.ListBlobs()
+			require.NoError(t, err)
+			require.Len(t, entries, 1)
+			assert.Equal(t, "kept", entries[0].ID)
+
+			lines := bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n"))
+			require.Len(t, lines, 2)
+			assert.Contains(t, string(lines[0]), "undecodable")
+			assert.Contains(t, string(lines[1]), "unreadable")
+			assert.NotContains(t, logs.String(), content)
+		})
+	}
+}
+
+func TestSealService_SealData_SaveFailureWithoutPolicyService(t *testing.T) {
+	svc, backend := newFaultySealService(t)
+	svc.SetLocalClient(defaultSealMockClient())
+	backend.putErr = errSealTestStorage
+
+	entry, err := svc.SealData(validSealRequest())
+	assert.ErrorIs(t, err, ErrSealStorageFailed)
+	assert.Nil(t, entry)
 }
