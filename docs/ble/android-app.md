@@ -1,6 +1,6 @@
 # xkey Android App
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Pointer to the phone-side app; its build, structure and UI are not in this repository. The [ble](architecture.md) feature folder is normative.
 
 ## Overview
@@ -14,7 +14,7 @@ cannot be verified from this repository and are documented there, not here.
 ## What this repository defines for the app
 
 The app is a BLE peripheral (GATT server) that the desktop central finds by
-the xkey service UUID (`XKeyServiceUUID`, `pkg/phone/ble_transport.go:33`).
+the xkey service UUID (`XKeyServiceUUID`, `pkg/phone/ble_transport.go:34`).
 The wire contract it must match — GATT UUIDs, fragment header, Noise XX
 session, JSON-RPC methods — is specified in [protocol.md](protocol.md) and
 [engineering.md](engineering.md). A change to any of it is a coordinated,
@@ -23,12 +23,13 @@ wire-compatible change on both sides.
 ## Pairing with Desktop
 
 1. Start advertising in the app.
-2. On the desktop, run `xkey device pair` (there is no `xkey phone pair`;
-   see phone-hsm's [cli.md](../phone-hsm/cli.md)).
+2. On the desktop, run `xkey device pair` (`xkey phone pair` is the same
+   command through the `phone` alias; see phone-hsm's
+   [cli.md](../phone-hsm/cli.md)).
 3. The desktop prints a verification code derived from the Noise handshake
-   (`cmd/xkey/cmd/device_pair.go:363`); the app does not yet display a
+   (`cmd/xkey/cmd/device_pair.go:386`); the app does not yet display a
    matching code.
 
 The desktop does not perform OS-level BLE pairing or bonding; it trusts the
 device in BlueZ and relies on the Noise handshake alone
-(`ble_transport.go:506-507`).
+(`pkg/phone/ble_transport.go:507-508`).
