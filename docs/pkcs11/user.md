@@ -1,6 +1,6 @@
 # PKCS#11 — User Guide
 
-> **Status: NORMATIVE** · Feature: `pkcs11` · Module: `go-xkey` · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Feature: `pkcs11` · Module: `go-xkey` · Last verified: 2026-12-23
 
 ## What this is
 
@@ -13,19 +13,23 @@ you register and connect to a token through the desktop app, then select
 
 ## Register and connect a token (GUI)
 
-1. Open the xkey desktop app's PKCS#11 setup flow (Settings → Backends, or
-   the setup wizard on first run).
-2. Point it at a library path — `Detect YubiKey` finds `libykcs11.so` on
-   common install paths automatically; a SoftHSM2 library
-   (`libsofthsm2.so`) gets its token directory auto-configured if
-   `SOFTHSM2_CONF` is not already set.
-3. `Test Connection` validates the library and PIN against a chosen slot
-   before you commit to it.
-4. Registering the module persists it to the xkey config file, so it is
-   available again after a restart without re-entering the library path.
-5. `Connect` opens an authenticated session against the slot. A YubiKey
-   requires its management key as the SO PIN for this step — key
-   generation and certificate writes fail under the user PIN alone.
+1. In the xkey desktop app, open **Admin** and click **Add Backend**.
+2. Choose **YubiKey** or **PKCS#11 / HSM**. Choosing **YubiKey** looks for
+   `libykcs11.so` on common install paths automatically and probes its
+   slots; for **PKCS#11 / HSM** you enter the library path and its slots
+   are probed. A SoftHSM2 library (`libsofthsm2.so`) gets its token
+   directory auto-configured if `SOFTHSM2_CONF` is not already set.
+3. **Test Connection** validates the library and PIN against the chosen
+   slot before you commit to it. A **PKCS#11 / HSM** slot can instead be
+   initialized here (**Initialize token**, with an SO PIN and a user PIN).
+4. **Add Backend** registers the module and connects an authenticated
+   session to the slot. Registering persists the module to the xkey config
+   file, so it is available again after a restart without re-entering the
+   library path. A YubiKey requires its PIV management key as the SO PIN
+   (the dialog's **Management Key** field) — key generation and
+   certificate writes fail under the user PIN alone.
+5. The backend's **Connect** and **Disconnect** buttons in the Admin view
+   reopen or close that session later.
 
 ## Use the connected token
 
@@ -34,7 +38,7 @@ Once connected, `pkcs11` becomes a usable `--backend` value on:
 ```bash
 # PIV certificates and key generation
 xkey piv --backend pkcs11 --pkcs11-library /usr/lib/libykcs11.so \
-  --pkcs11-token "YubiKey PIV" --pkcs11-pin 123456 status
+  --pkcs11-token "YubiKey PIV" --pkcs11-pin-stdin status <<< "123456"
 
 # PIV-over-mTLS login
 xkey auth login --server https://xkms.example.com:8443 --piv --slot 9c --backend pkcs11
@@ -43,15 +47,21 @@ xkey auth login --server https://xkms.example.com:8443 --piv --slot 9c --backend
 xkey ssh keys generate --name yubikey-ssh --type ecdsa-p256 --backend pkcs11
 
 # Barrier sealing
-xkey barrier init --strategy pkcs11
+xkey barrier init --strategy pkcs11 --pkcs11-library /usr/lib/libykcs11.so \
+  --pkcs11-token "YubiKey PIV"
 
 # Virtual CCID smartcard device backed by the token
 xkey usb device start --device-backend pkcs11
 ```
 
-Each of these takes the library path, token label, and PIN directly as
-flags — you do not need the GUI running for the CLI to reach the token,
-as long as the token itself is plugged in and the PIN is correct.
+None of these needs the GUI running to reach the token, as long as the
+token itself is plugged in and the PIN is correct. `piv` takes the library
+path and token label as `--pkcs11-library` and `--pkcs11-token` (or the
+config keys `piv.pkcs11_library` and `piv.pkcs11_token`, which `auth login`
+also reads), and the PIN from `--pkcs11-pin-stdin` or the
+`XKEY_PIV_PKCS11_PIN` environment variable — never as a flag value. `barrier
+init` prompts for the token PIN once and seals it to this host's TPM. See
+[CLI](cli.md) for every flag.
 
 ## When to use the GUI vs. the CLI
 
