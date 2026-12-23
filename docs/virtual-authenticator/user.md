@@ -73,11 +73,23 @@ Once, before the first start, initialize the barrier:
 xkey barrier init --strategy software
 ```
 
-Then:
+Then type the barrier password. Each `read -rs` line is a block of its own:
+it waits for typed input, so a pasted line after it would be read as the
+password or the PIN.
 
 ```
 read -rs -p 'Barrier password: ' XKEY_BARRIER_PASSWORD; echo; export XKEY_BARRIER_PASSWORD
+```
+
+Type the new FIDO2 PIN:
+
+```
 read -rs -p 'New FIDO2 PIN: ' PIN; echo
+```
+
+Start the daemon:
+
+```
 echo "$PIN" | xkey fido2 \
     --storage barrier --backend software --attestation packed \
     --pin --set-pin-stdin --require-touch \

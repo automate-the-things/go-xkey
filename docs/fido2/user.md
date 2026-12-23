@@ -30,15 +30,25 @@ sudo xkey fido2 --backend tpm2
 
 # Keys on a paired phone: run `xkey device pair` first
 sudo xkey fido2 --backend phone
+```
 
-# Once: establish the PIN in a persistent store, then stop with Ctrl-C.
-# --storage file keeps the PIN and the credential records, not the software
-# backend's keys: its passkeys stop working after a restart.
+Once, establish the PIN in a persistent store, then stop with Ctrl-C.
+`--storage file` keeps the PIN and the credential records, not the software
+backend's keys: its passkeys stop working after a restart. Type the PIN; the
+`read -rs` line waits for typed input, so paste it on its own:
+
+```bash
 read -rs PIN
+```
+
+```bash
 printf '%s' "$PIN" | sudo xkey fido2 --storage file --set-pin-stdin
 unset PIN
+```
 
-# Afterwards: prompt in the terminal for presence
+Afterwards, prompt in the terminal for presence:
+
+```bash
 sudo xkey fido2 --storage file --interactive
 ```
 
