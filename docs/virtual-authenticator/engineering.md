@@ -272,7 +272,7 @@ first run and the wrong one for daily use.
   authenticator did not do. A backend that verifies inside its own key
   operation never mints a `pinUvAuthToken`: subcommand `0x06` is refused
   (see
-  [`fido2/engineering.md`](../fido2/engineering.md#minting-a-pinuvauthtoken-pin-only-go-xkms1145)).
+  [`fido2/engineering.md`](../fido2/engineering.md#minting-a-pinuvauthtoken-pin-only)).
 - **The relying party cannot distinguish backends.** `software`, `tpm2` and
   `phone` present identically over CTAP2, so the strength claim is the
   operator's to make honestly.

@@ -70,7 +70,7 @@ stored its own).
 
 | Method | Signature | Notes |
 |---|---|---|
-| `Prompt` | `(s window_id)` | Resolves the pending operation (today: always an `Unlock`); `window_id` is accepted but unused (no GUI wiring ships with this issue) |
+| `Prompt` | `(s window_id)` | Resolves the pending operation (always an `Unlock`); `window_id` is accepted but unused (no GUI dialog is wired) |
 | `Dismiss` | `()` | Cancels without attempting the operation |
 
 Signal: `Completed(b dismissed, v result)` — `result` is `ao` (the objects

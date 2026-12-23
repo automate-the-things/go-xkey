@@ -35,7 +35,8 @@ Requirements, verified in code:
 - Built with `-tags ble` — without it, selecting `--backend phone` fails
   immediately with `ErrFIDO2BLENotAvailable`
   (`cmd/xkey/cmd/fido2_phone_stub.go`).
-- A device already present in `devices.yaml` (paired via `xkey device pair`)
+- A device already present in `devices.yaml` (paired via `xkey device pair`,
+  after [allow-listing the phone app](../phone-hsm/user.md#before-you-pair-allow-list-the-phone-app))
   — otherwise `ErrFIDO2DeviceConfigRequired`
   (`cmd/xkey/cmd/fido2_device.go:34-37, 66-72`).
 - If `--phone-device` is given and matches no paired device's name or

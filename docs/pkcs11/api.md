@@ -23,7 +23,7 @@ Wails-bound methods on `pkg/gui/services.PKCS11Service`
 | Session lifecycle | `Connect(moduleID string, slotID uint, userPin, soPin string) error`, `Disconnect(moduleID string, slotID uint) error`, `GetConnection(moduleID string, slotID uint) (*PKCS11ConnectionInfo, error)`, `ListConnections() []PKCS11ConnectionInfo` |
 | Connectivity testing | `TestConnection(libraryPath string, slotID uint, userPIN string) error` |
 | PIV slot occupancy | `GetSlotOccupancy(moduleID string, slotID uint) ([]SlotOccupancyInfo, error)`, `HasSlotModel(moduleID string, slotID uint) bool` |
-| Wiring (not Wails-bound) | `SetContext`, `SetConnectHook`, `SetDisconnectHook`, `SetManager`, `GetManager`, `SetRegistry` |
+| Go-side, not called by the frontend (Wails binds them too) | `SetContext`, `SetConnectHook`, `SetDisconnectHook`, `SetManager`, `GetManager`, `SetRegistry` |
 
 `Connect` refuses a YubiKey library with an empty `soPin`
 (`ErrPKCS11SOPINRequired`) before it reaches the manager — see

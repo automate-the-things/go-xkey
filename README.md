@@ -22,8 +22,9 @@ go-xkms only through its Go SDK, `github.com/jeremyhahn/go-xkms/sdk/go`.
 - Every feature and its status: [docs/SPEC.md](docs/SPEC.md)
 - Documentation index: [docs/README.md](docs/README.md)
 - First task: [below](#first-task)
-- Set up an xkms server to use with xKey: [docs/usage/quickstart.md](docs/usage/quickstart.md)
-- CLI reference: [docs/usage/cli/](docs/usage/cli/)
+- First run: [docs/README.md](docs/README.md#quick-start)
+- Connect xKey to an xkms server: [docs/configuration/README.md](docs/configuration/README.md#connecting-to-an-xkmsd-server)
+- CLI reference: [docs/README.md](docs/README.md#the-cli)
 - Releases: [docs/release.md](docs/release.md)
 - The plan: [ROADMAP.md](ROADMAP.md)
 
@@ -34,7 +35,7 @@ go-xkms only through its Go SDK, `github.com/jeremyhahn/go-xkms/sdk/go`.
 | Component | What it does | Docs |
 |---|---|---|
 | Desktop app | The Wails desktop app with a Svelte frontend. In a desktop build (`make build`), `xkey` with no arguments opens it in a graphical session; `xkey --gui` asks for it. No release binary contains it. | [gui/](docs/gui/) |
-| CLI | Every feature from the shell. `xkey --no-gui` or any subcommand. | [usage/cli/](docs/usage/cli/) |
+| CLI | Every feature from the shell. `xkey --no-gui` or any subcommand. | [The CLI](docs/README.md#the-cli) |
 | Setup wizard | First-run personal or enterprise setup and the Security Officer PIN. | [setup-wizard/](docs/setup-wizard/) |
 | Configuration | The config files, enterprise mode and the SO-sealed policy. The CLI reads `~/.xkey/config.yaml` (or `$XKEY_HOME/config.yaml`), the desktop app `~/.config/xkey/xkey.yaml`; both fall back to `/etc/xkey/xkey.yaml`. | [configuration/](docs/configuration/) |
 

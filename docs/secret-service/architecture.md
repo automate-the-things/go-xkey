@@ -26,7 +26,7 @@ onto `pkg/staticpw`:
 |---|---|
 | `Collection` | A static-password **folder** (`StaticPassword.FolderPath`); `""` is the default/login collection |
 | `Item` | A `StaticPassword` entry within a folder |
-| Item attributes | `StaticPassword.Attributes` (generic `map[string]string`, added by this feature — see engineering.md), overlaid on legacy `service`/`username`/`url` derived from the existing fields |
+| Item attributes | `StaticPassword.Attributes` (generic `map[string]string` — see engineering.md), overlaid on the `service`/`username`/`url` attributes derived from the entry's `Name`, `Username` and `URL` |
 | Locked state | `barrier.IsSealed()` — **one barrier, one lock**, for every collection and item at once |
 
 There is exactly one lock because there is exactly one barrier per daemon
@@ -56,8 +56,8 @@ verb resolves a password exactly the way `xkey barrier unseal` does
 (`--barrier-password-stdin`, `--barrier-password-file`, `XKEY_BARRIER_PASSWORD`,
 then an interactive terminal prompt, or a line of piped standard input when
 there is no terminal), so this feature does not introduce a
-second unseal code path. A GUI wiring (not shipped by this issue) would
-supply a GUI dialog instead; the daemon itself does not know or care which.
+second unseal code path. No GUI dialog is wired to it; the daemon itself
+does not know or care which source supplies the unlock.
 
 ## Rejected alternative: auto-unlock
 

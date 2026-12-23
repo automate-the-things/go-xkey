@@ -65,13 +65,15 @@ xkey piv --backend tpm2 store 9a /tmp/9a.pem
 xkey piv --backend tpm2 status
 ```
 
-TPM2 and PKCS#11 support require a binary built with `-tags tpm2` or `-tags
-pkcs11` respectively. The release binaries carry both; `make build` and
-`make build-cli` add `pkcs11` (unless `WITH_PKCS11=0`) but not `tpm2`, so a
-source build for TPM2 needs the tag added. No stock build has both `ble` and
-PIV on TPM2. Without the matching
-tag, `--backend tpm2` or `--piv-storage pkcs11` fails immediately with a
-build-tag error rather than a confusing runtime failure.
+TPM2 certificate storage, which `xkey piv --backend tpm2` selects unless
+`--piv-storage` says otherwise (or `--piv-storage tpm2` on any backend), needs
+a binary built with `-tags tpm2`; PKCS#11 storage (`--piv-storage pkcs11`, the
+default for `--backend pkcs11`) needs `-tags pkcs11`. The release binaries
+carry both; `make build` and `make build-cli` add `pkcs11` (unless
+`WITH_PKCS11=0`) but not `tpm2`, so a source build for TPM2 needs the tag
+added. No stock build has both `ble` and PIV on TPM2. Without the matching
+tag the command fails immediately with a build-tag error (`piv: TPM2 support
+requires the tpm2 build tag`) rather than a confusing runtime failure.
 
 ## Log in with a PIV certificate instead of WebAuthn
 

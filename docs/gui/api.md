@@ -1,6 +1,7 @@
 # xKey Desktop GUI — API
 
 > **Status: NORMATIVE** · Feature: `gui` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 The GUI's API is the set of Go types Wails binds to the frontend — there is
 no separate network protocol for it (the Unix-socket IPC server is a
@@ -48,7 +49,7 @@ full method-by-method detail instead of repeating it.
 |---|---|---|
 | `AppService` | Status/config/theme (`GetStatus`, `GetConfig`, `UpdateConfig`, `GetTheme`, `SetTheme`; `GUIConfigData.local_app_access_enabled` is the local app access setting, and saving it opens or closes the IPC socket at once); identity (`GetIdentity`, `UpdateIdentity`); window and toggles (`MinimizeToTray`, `ToggleFIDO2Authenticator`, `ToggleBarrierAutoUnseal`); developer tools (`GetDeveloperTools`, `SetDeveloperTools`); file save (`SaveTextFile`, `SavePEMFile`); 15 `SetXxxFunc` wiring hooks other services report status through | `app_service.go` |
 | `TPMService` | Device/EK/IAK/IDevID/SRK info and cert import/export; PCR read/quote/event-log; key provisioning, listing, certify; NV index define/read/write/extend/delete; lockout; factory/force clear — the largest single service — [methods](#tpmservice) | `tpm_service.go` |
-| `TPMPolicyService` | Named TPM policies ([docs/tpm-policies](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm-policies/api.md)): `GetStatus`, `CreatePolicy`, `ListPolicies` (with object counts, built-in `platform` first), `GetPolicy`, `UpdatePolicy`, `SetDescription`, `UpdateBranch`, `RevokePolicy`, `VerifyPolicy`, `DeletePolicy` (refused while objects are bound), `PolicyObjects`, `KeyPolicy`, `SetAutoUnseal`, `RotateAuthority`, `Local` — on the connected server, else on xKey's own TPM | `tpm_policy_service.go` |
+| `TPMPolicyService` | Named TPM policies ([go-xkms/docs/tpm-policies](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm-policies/api.md)): `GetStatus`, `CreatePolicy`, `ListPolicies` (with object counts, built-in `platform` first), `GetPolicy`, `UpdatePolicy`, `SetDescription`, `UpdateBranch`, `RevokePolicy`, `VerifyPolicy`, `DeletePolicy` (refused while objects are bound), `PolicyObjects`, `KeyPolicy`, `SetAutoUnseal`, `RotateAuthority`, `Local` — on the connected server, else on xKey's own TPM | `tpm_policy_service.go` |
 | `AuditService` | `GetEntries`, `ExportEntries` | `audit_service.go` |
 | `AdminService` | Server status; backend list/rename/info/default/configure/test-connection; audit-log export — [methods](#adminservice) | `admin_service.go` |
 | `ConnectionService` | `GetConnectionInfo`, `IsConnected`, `GetClient`, `SSHClient`, `Connect`, `Disconnect`, `HealthCheck` | `connection_service.go` |

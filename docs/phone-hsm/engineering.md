@@ -638,8 +638,9 @@ the SHA-256 of the device's persistent **attested key**'s
    extension of the **verified** leaf, never from the RPC result's sibling
    JSON fields, which nothing binds to the certificates — a device must not
    be recorded as having a verified boot state on its own say-so. A verified
-   chain carrying no `RootOfTrust` records no boot claim rather than a
-   favourable default.
+   chain carrying no `RootOfTrust` is refused by `RequireAttestedBootState`
+   (above) and writes nothing, on re-attestation as on pairing; the record
+   is never written with an empty or favourable boot claim.
 
    The `Nonce` echoed in the RPC result is deliberately **not** checked: it is
    an unsigned field the peer controls, so matching it would prove only that
@@ -1121,10 +1122,8 @@ attestation result, kept for auto-refresh and "pin as policy" without a fresh
 BLE round trip) and `PairedDeviceAttestationPolicy` (`AttestationPolicy`, a
 per-device baseline the GUI pins later attestations against) — and `IsBackend`
 marks a device usable as a key backend. The CLI does not set any of the
-three; it round-trips them unchanged, which is the point: before the
-unification these three fields existed on the GUI's mirror alone, and a
-CLI-driven save (pairing, re-attestation) had no way to preserve them because
-it did not know they existed.
+three; it round-trips them unchanged, so a CLI-driven save (pairing,
+re-attestation) preserves what the GUI set.
 
 The GUI's Wails-facing view model (`services.PairedDevice`, JSON only — never
 the persisted YAML shape) is a pure projection, `services.deviceView(d
@@ -1137,9 +1136,8 @@ mechanism, not a pin on today's field list.
 
 `attestation.DeviceBindingFor(d pairing.PairedDevice) DeviceBinding` and
 `attestation.ApplyVerifiedAttestation(d *pairing.PairedDevice, result
-*Result)` (`pkg/attestation/device.go`) are the two functions that used
-to be duplicated per surface as `attestationBinding()` and
-`recordVerifiedAttestation`/`recordDeviceAttestation`. They live in
+*Result)` (`pkg/attestation/device.go`) build a device's `DeviceBinding`
+and record a verified attestation result on it. They live in
 `pkg/attestation` rather than as methods on `pairing.PairedDevice` because
 `pkg/attestation` already imports `pkg/pairing` to build `DeviceBinding`'s
 contents; the reverse import would cycle. Neither function reads
@@ -1163,7 +1161,7 @@ type NoiseKeyBarrier interface {
 }
 ```
 
-- **Sealed** (current): `NoiseKeySealedPrefix` + base64 of the private scalar
+- **Sealed** (a barrier on this host): `NoiseKeySealedPrefix` + base64 of the private scalar
   encrypted under the barrier's master key. `*xkms.Barrier` (`go-xkms/sdk/go`; go-qrdb's
   `StorageBarrier`) satisfies `NoiseKeyBarrier` directly — the same two
   methods its own `Put`/`Get` call to encrypt a KV entry at rest, so a key
@@ -1171,8 +1169,8 @@ type NoiseKeyBarrier interface {
   keeps under the barrier, without going through the KV-store surface (the
   private scalar stays embedded in the `devices.yaml` record rather than
   becoming its own storage entry).
-- **Legacy** (no barrier on this host): raw base64 of the private scalar, no
-  prefix.
+- **No barrier** (no barrier on this host): raw base64 of the private
+  scalar, no prefix.
 
 `UnsealLocalNoiseKey` picks which form it expects from barrier presence
 alone, not from the stored value: a non-nil barrier means the record must be

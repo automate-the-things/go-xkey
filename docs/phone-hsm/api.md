@@ -79,7 +79,7 @@ session.
 
 **Where the local static key comes from is invisible on the wire, and that is
 deliberate.** This host's Noise static private key is sealed at rest under
-the barrier when one exists, or kept in the legacy plaintext form with a
+the barrier when one exists, or kept in plaintext form with a
 warning logged when it does not (see `engineering.md`'s
 *`LocalNoisePrivateKey` custody* section); by the time `Connect` runs, the
 caller has already resolved it into protected memory either way, and the
