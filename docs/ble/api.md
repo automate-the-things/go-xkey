@@ -54,11 +54,9 @@ type DiscoveredDevice struct {
 | pairing-time attestation could not be verified | `ErrPhonePairAttestationRefused` |
 | the name is already used by a different paired device | `ErrPhoneDeviceNameCollision` (in a `DetailError`) |
 
-Every other `PhoneService` method (`Connect`, `Attest`, `Sync*`, `Share*`,
-`Unpair`, ...) operates once a session exists and is not BLE-specific; it
-belongs to [phone-hsm](../phone-hsm/), which does not yet document the GUI IPC
-layer — only the go-xkms SDK transport contract. That gap is out of this
-folder's scope.
+The other `PhoneService` methods (`Connect`, `Disconnect`, `AttestDevice`,
+`Unpair`, ...) work once a session exists and are not BLE-specific; they are
+documented in [phone/api.md](../phone/api.md).
 
 ## Frontend
 
