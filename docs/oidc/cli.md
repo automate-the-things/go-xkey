@@ -263,3 +263,560 @@ xkey oidc login --provider okta --token-store /tmp/scratch-tokens
 # Clear the session
 xkey oidc logout
 ```
+
+## AWS console login: command, output and sessions
+
+### Command: `xkey oidc aws`
+
+Direct AWS Console authentication with DPoP.
+
+```
+xkey oidc aws [flags]
+```
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--region`, `-r` | (required) | AWS region (e.g., us-east-1, eu-west-1) |
+| `--profile` | `default` | AWS profile name to write credentials to |
+| `--cross-device` | `false` | Enable cross-device authentication flow |
+| `--no-browser` | `false` | Print URL instead of opening browser |
+| `--output`, `-o` | `aws-credentials` | Output mode: aws-credentials, json, exec, none |
+| `--credentials-file` | `~/.aws/credentials` | Path to AWS credentials file |
+| `--exec` | | Execute script after login |
+| `--auto-refresh` | `0` | Auto-refresh interval in seconds |
+| `--session-store` | `~/.xkey/aws-session` | Directory of an unencrypted AWS session store (bypasses the barrier when set) |
+| `--background` | `false` | Run auto-refresh in background |
+| `--log-file` | `~/.xkey/logs/aws-<region>.log` | Log file for background refresh |
+| `--barrier-password-stdin` | `false` | Read the barrier password from standard input |
+| `--barrier-password-file` | | Read the barrier password from the first line of this file |
+| `--callback-host` | `oidc.callback_host` (`localhost`) | Host the local callback listener binds; AWS redirects to `127.0.0.1`, so only `localhost`, `127.0.0.1` or `""` can serve it |
+| `--callback-port` | `oidc.callback_port` (`8085`) | Port of the `http://127.0.0.1:<port>/oauth/callback` redirect URL (1-65535) |
+
+### Examples
+
+```bash
+# Basic login (writes to ~/.aws/credentials default profile)
+xkey oidc aws --region us-east-1
+
+# Login to specific profile
+xkey oidc aws --region us-east-1 --profile my-profile
+
+# Cross-device login (shows URL for another device)
+xkey oidc aws --region us-east-1 --cross-device
+
+# Output credentials as JSON (for scripting)
+xkey oidc aws --region us-east-1 --output json
+
+# Auto-refresh credentials every 14 minutes (runs in foreground)
+xkey oidc aws --region us-east-1 --auto-refresh 840
+
+# Auto-refresh in background (doesn't block terminal)
+xkey oidc aws --region us-east-1 --auto-refresh 840 --background
+
+# Check background refresh status
+xkey oidc status
+
+# Stop background refresh
+xkey oidc stop aws-us-east-1
+```
+
+### Output Modes
+
+| Mode | Description |
+|------|-------------|
+| `aws-credentials` | Write to `~/.aws/credentials` file (default) |
+| `json` | Output credentials as JSON to stdout |
+| `exec` | Pass credentials to script via environment variables |
+| `none` | Authenticate but don't output credentials |
+
+**JSON Output Format** (the AWS CLI `credential_process` shape; `Expiration`
+is left out when unknown):
+
+```json
+{
+  "Version": 1,
+  "AccessKeyId": "ASIAXXX...",
+  "SecretAccessKey": "xxx...",
+  "SessionToken": "xxx...",
+  "Expiration": "2025-02-01T18:00:00Z"
+}
+```
+
+**Environment Variables (for --exec):**
+
+| Variable | Description |
+|----------|-------------|
+| `AWS_ACCESS_KEY_ID` | AWS access key ID |
+| `AWS_SECRET_ACCESS_KEY` | AWS secret access key |
+| `AWS_SESSION_TOKEN` | AWS session token |
+| `AWS_REGION`, `AWS_DEFAULT_REGION` | AWS region (set when known) |
+| `AWS_CREDENTIAL_EXPIRATION` | Credential expiration time, UTC (`pkg/oidc/handlers/exec.go`) |
+| `OIDC_ACCESS_TOKEN`, `OIDC_REFRESH_TOKEN`, `OIDC_ID_TOKEN`, `OIDC_TOKEN_TYPE`, `OIDC_EXPIRES_IN`, `OIDC_EXPIRY`, `OIDC_SCOPE` | The underlying token values, each set only when present |
+
+### Session Storage
+
+AWS sessions are stored for refresh token management:
+
+```json
+{
+  "region": "us-east-1",
+  "profile": "default",
+  "access_key_id": "ASIAXXX...",
+  "expiration": "2025-02-01T18:00:00Z",
+  "refresh_token": "xxx...",
+  "dpop_key_pem": "<PEM-encoded EC private key>"
+}
+```
+
+The DPoP key is stored with the session because refresh requests must be signed with the same key that was used for the initial token request.
+
+---
+
+## Provider Types
+
+xkey supports two types of OIDC providers:
+
+### Standard OIDC (`--type oidc`)
+
+Any OpenID Connect-compliant identity provider, with or without a
+`.well-known/openid-configuration` discovery document (see
+[Manual Endpoints](#manual-endpoints-skipping-discovery)).
+
+**Required fields:**
+- `--issuer` - Provider issuer URL. Used for discovery unless manual
+  endpoints are supplied, and always checked against the ID token's `iss`
+  claim.
+- `--client-id` - OAuth2 client ID
+
+**Optional fields:**
+- `--client-secret` - For confidential clients
+- `--redirect-url` - Callback URL (default: `http://localhost:<oidc.callback_port>/callback`)
+- `--callback-host` - Host the local callback listener binds (default: `oidc.callback_host`, `localhost`: both loopback families)
+- `--callback-port` - Port of the default redirect URL (default: `oidc.callback_port`, `8085`)
+- `--scopes` - Scopes to request (default: `openid,profile,email`)
+- `--authorization-endpoint`, `--token-endpoint`, `--jwks-uri`,
+  `--userinfo-endpoint` - Manual endpoints; see
+  [Manual Endpoints](#manual-endpoints-skipping-discovery)
+- `--token-encoding` - Token request body encoding, `form` (default) or
+  `json`; see [Token Encoding](#token-encoding)
+
+### Manual Endpoints (skipping discovery)
+
+Some providers publish no `.well-known/openid-configuration` document — for
+example a CLI-only OAuth2 client that only ever hands out an authorization
+and a token endpoint out of band. Supply `--authorization-endpoint`,
+`--token-endpoint`, and `--jwks-uri` together (`--userinfo-endpoint` too, if
+the provider has one) and `xkey oidc login` / `xkey oidc providers add`
+never dial `.well-known` at all — the supplied endpoints are used directly.
+This mirrors `go-xkms/pkg/oidc.ProviderConfig.SkipDiscovery` in the Go SDK, which the
+xkey GUI and CLI both build on.
+
+```bash
+xkey oidc providers add --name no-discovery \
+  --issuer https://auth.example.com \
+  --client-id YOUR_CLIENT_ID \
+  --authorization-endpoint https://auth.example.com/authorize \
+  --token-endpoint https://auth.example.com/token \
+  --jwks-uri https://auth.example.com/jwks
+
+xkey oidc login --provider no-discovery
+```
+
+Supplying only some of the three required endpoints is refused before any
+network request is made, naming exactly which flags are still missing:
+
+```
+$ xkey oidc providers add --name partial --issuer https://i --client-id c \
+    --authorization-endpoint https://i/authorize
+Error: oidc: incomplete manual endpoint configuration: --token-endpoint, --jwks-uri
+```
+
+A provider's manual endpoints are saved with it, so `xkey oidc refresh
+--provider no-discovery` also skips discovery; refreshing without
+`--provider` still falls back to the issuer's `.well-known` document.
+
+### Token Encoding
+
+Token requests (authorization-code exchange and refresh) are form-encoded
+(`application/x-www-form-urlencoded`, RFC 6749) by default. A provider whose
+token endpoint expects `application/json` instead sets
+`--token-encoding json` on `xkey oidc providers add` (or `xkey oidc login`
+for a one-off, unsaved provider):
+
+```bash
+xkey oidc providers add --name json-token-endpoint \
+  --issuer https://auth.example.com \
+  --client-id YOUR_CLIENT_ID \
+  --token-encoding json
+```
+
+An unrecognized value (anything other than `form` or `json`) is refused
+immediately. The encoding decision is made in one place,
+`go-xkms/pkg/oidc.EncodeTokenRequestBody`, used by both the CLI and the `pkg/oidc`
+library the GUI is built on, so the two never diverge.
+
+### Callback listener
+
+Both flows receive the authorization code on a local HTTP listener. Where it
+binds is configuration, never a literal: the `oidc` section of the xkey config
+(`oidc.callback_host`, `oidc.callback_port`; environment
+`XKEY_OIDC_CALLBACK_HOST`, `XKEY_OIDC_CALLBACK_PORT`), overridden per command
+by `--callback-host` and `--callback-port`. The listener binds the callback
+host on the port of the redirect URL the browser is sent to, so an explicit
+`--redirect-url` (or a saved provider's) decides the port and the callback
+port only shapes the default redirect URL. The default host, `localhost`,
+binds both loopback families (`127.0.0.1` and `::1` where present), because
+the browser resolves the redirect host `localhost` to either; an address
+binds that address; an empty string binds every interface. The default
+redirect URL follows the host: `http://localhost:<port>/callback` for
+`localhost` and the empty host, `http://<callback_host>:<port>/callback`
+otherwise, so the browser is always sent where the listener is. An explicit
+`--redirect-url` (or a saved provider's) must be plain `http`, because the
+listener does not serve TLS, and the callback host must be able to serve its
+host: a `localhost` redirect needs `localhost`, a loopback address or the
+empty host; an IP redirect needs that address or the empty host; any other
+name needs an explicit address or the empty host, never loopback. A
+combination that cannot serve the redirect is refused before the browser
+opens, as is a `--callback-port` outside 1-65535. The listener answers on the
+redirect URL's path, whatever path the provider was registered with. The desktop GUI's OIDC
+login uses the same `oidc` section and the same rules; it has no flags, so
+the section is its only path. AWS always sends
+the browser to `127.0.0.1`, so `xkey oidc aws` serves `127.0.0.1` for
+`localhost`, `127.0.0.1` and the empty host, and refuses any other callback
+host before opening the browser.
+
+### AWS Provider (`--type aws`)
+
+Direct AWS Console authentication using DPoP.
+
+**Required fields:**
+- `--region` - AWS region
+
+**Optional fields:**
+- `--profile` - AWS profile name (default: `default`)
+- `--credentials-file` - AWS credentials file (default: `~/.aws/credentials`)
+- `--output` - Output mode (default: `aws-credentials`)
+- `--cross-device` - Enable cross-device authentication
+- `--session-store` - Session store directory
+
+### Adding Providers
+
+```bash
+# Standard OIDC provider
+xkey oidc providers add --name google \
+  --type oidc \
+  --issuer https://accounts.google.com \
+  --client-id YOUR_CLIENT_ID
+
+# AWS provider with all settings
+xkey oidc providers add --name aws-prod \
+  --type aws \
+  --region us-east-1 \
+  --profile production \
+  --auto-refresh 840 \
+  --background \
+  --log-file ~/.xkey/logs/aws-prod.log
+
+# Login using saved provider
+xkey oidc login --provider aws-prod
+```
+
+### Provider List Output
+
+```
+OIDC Providers (3):
+
+  Name:         google
+  Type:         oidc
+  Issuer:       https://accounts.google.com
+  Client ID:    123456.apps.googleusercontent.com
+  Redirect URL: http://localhost:8085/callback
+  Scopes:       openid, profile, email
+
+  Name:         aws-prod
+  Type:         aws
+  Region:       us-east-1
+  Profile:      production
+  Credentials:  ~/.aws/credentials
+  Output:       aws-credentials
+  Auto-Refresh: 840 seconds
+  Background:   yes
+  Log File:     /home/user/.xkey/logs/aws-prod.log
+
+  Name:         okta-aws
+  Type:         oidc
+  Issuer:       https://dev-123.okta.com
+  Client ID:    0oa1234567
+  Scopes:       openid, profile, email, offline_access
+  Exec:         ./scripts/aws-oidc-login.sh
+  Auto-Refresh: 2700 seconds
+```
+
+---
+
+## Command Reference
+
+### oidc login
+
+Perform interactive browser-based OIDC login.
+
+```
+xkey oidc login [flags]
+```
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--provider` | | Use saved provider configuration by name |
+| `--issuer` | | OIDC provider issuer URL |
+| `--client-id` | | OAuth2 client ID |
+| `--client-secret` | | OAuth2 client secret (optional) |
+| `--redirect-url` | `http://localhost:<oidc.callback_port>/callback` | Local callback URL; an explicit value keeps its own port |
+| `--callback-host` | `oidc.callback_host` (`localhost`) | Host the local callback listener binds; `localhost` is both loopback families |
+| `--callback-port` | `oidc.callback_port` (`8085`) | Port of the default redirect URL |
+| `--scopes` | `openid,profile,email` | Scopes to request |
+| `--token-store` | `~/.xkey/tokens` | Directory of an unencrypted token store (bypasses the barrier when set) |
+| `--no-browser` | `false` | Print URL instead of opening browser |
+| `--exec` | | Execute script after login |
+| `--auto-refresh` | `0` | Auto-refresh interval in seconds |
+| `--background` | `false` | Run auto-refresh in background |
+| `--log-file` | (auto-generated) | Log file for background refresh |
+| `--authorization-endpoint` | | Manual authorization endpoint; skips discovery (requires `--token-endpoint` and `--jwks-uri`) |
+| `--token-endpoint` | | Manual token endpoint; skips discovery (requires `--authorization-endpoint` and `--jwks-uri`) |
+| `--jwks-uri` | | Manual JWKS URI; skips discovery (requires `--authorization-endpoint` and `--token-endpoint`) |
+| `--userinfo-endpoint` | | Manual userinfo endpoint (optional, used only with manual endpoints) |
+| `--token-encoding` | `form` | Token request body encoding: `form` or `json` |
+
+**When `--provider` specifies an AWS provider, all AWS-specific settings are loaded and the AWS login flow is used automatically.**
+
+**Providers with no `.well-known/openid-configuration` document:** supply
+`--authorization-endpoint`, `--token-endpoint`, and `--jwks-uri` together (add
+`--userinfo-endpoint` if the provider has one) and discovery is skipped
+entirely — no request to `.well-known` is made. Supplying only some of the
+three required endpoints is refused with an error naming exactly which flags
+are still missing. See [Manual Endpoints](#manual-endpoints-skipping-discovery)
+below.
+
+### oidc aws
+
+Direct AWS Console authentication with DPoP. See [AWS Console Native Login](architecture.md#aws-console-native-login) and [below](#aws-console-login-command-output-and-sessions) section.
+
+### oidc token
+
+Display current token information.
+
+```
+xkey oidc token [flags]
+```
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--token-store` | `~/.xkey/tokens` | Directory of an unencrypted token store (bypasses the barrier when set) |
+| `--show-full` | `false` | Show full token values |
+
+### oidc refresh
+
+Refresh the access token using the stored refresh token.
+
+```
+xkey oidc refresh [flags]
+```
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--token-store` | `~/.xkey/tokens` | Directory of an unencrypted token store (bypasses the barrier when set) |
+| `--provider` | | Use a saved provider's manual endpoints and token encoding; required to refresh a provider added with manual endpoints |
+
+Without `--provider`, refresh re-discovers the issuer's endpoints from its
+`.well-known` document and posts a form-encoded request, exactly as before.
+With `--provider`, it uses that provider's saved manual endpoints (skipping
+discovery, same as login) and token encoding, so a provider configured
+without discovery keeps working after the initial login.
+
+### oidc logout
+
+Clear stored tokens (local only - does not revoke at provider).
+
+```
+xkey oidc logout [flags]
+```
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--all` | `false` | Kept for compatibility; the CLI keeps one active session, so `--all` and the default form both remove it (`runOIDCLogout` in `cmd/xkey/cmd/oidc.go`) |
+
+### oidc status
+
+Show running background refresh processes.
+
+```
+xkey oidc status [flags]
+```
+
+**Output:**
+
+```
+Background Refresh Processes (2):
+
+  Provider:     aws-us-east-1
+  PID:          12345
+  Started:      2025-02-01 17:30:00 (45 minutes ago)
+  Log file:     ~/.xkey/logs/aws-us-east-1.log
+
+  Provider:     okta-aws
+  PID:          12346
+  Started:      2025-02-01 17:00:00 (1 hours 15 minutes ago)
+  Log file:     ~/.xkey/logs/okta-aws.log
+```
+
+Log and PID files default to `logs/` and `pids/` beside the token store
+directory (`getDefaultLogFile`, `getPIDDir` in `cmd/xkey/cmd/oidc.go`). With a status file present the block also shows `Last Refresh`,
+`Next Refresh` and `Refreshes`.
+
+### oidc stop
+
+Stop a running background refresh process.
+
+```
+xkey oidc stop [provider] [flags]
+```
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--all` | `false` | Stop all background refresh processes |
+| `--token-store` | `~/.xkey/tokens` | Its parent directory holds `pids/` |
+
+`status` takes the same `--token-store` flag.
+
+### oidc providers list
+
+List all configured providers.
+
+```
+xkey oidc providers list [flags]
+```
+
+Aliases: `ls`
+
+`list`, `add` and `remove` take `--token-store` (default `~/.xkey/tokens`);
+the providers file is `oidc-providers.json` in its parent directory.
+
+### oidc providers add
+
+Add a new provider configuration.
+
+```
+xkey oidc providers add [flags]
+```
+
+**Common flags:**
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--name` | (required) | Provider name |
+| `--type` | `oidc` | Provider type: `oidc` or `aws` |
+| `--exec` | | Script to execute after login |
+| `--auto-refresh` | `0` | Auto-refresh interval in seconds |
+| `--background` | `false` | Run auto-refresh in background |
+| `--log-file` | | Log file for background refresh |
+
+**Standard OIDC flags (`--type oidc`):**
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--issuer` | (required) | OIDC provider issuer URL |
+| `--client-id` | (required) | OAuth2 client ID |
+| `--client-secret` | | OAuth2 client secret |
+| `--redirect-url` | `http://localhost:<oidc.callback_port>/callback` | Callback URL saved with the provider |
+| `--callback-host` | `oidc.callback_host` (`localhost`) | Host the local callback listener binds; `localhost` is both loopback families |
+| `--callback-port` | `oidc.callback_port` (`8085`) | Port of the default redirect URL |
+| `--scopes` | | Scopes to request |
+| `--authorization-endpoint` | | Manual authorization endpoint; skips discovery (requires `--token-endpoint` and `--jwks-uri`) |
+| `--token-endpoint` | | Manual token endpoint; skips discovery (requires `--authorization-endpoint` and `--jwks-uri`) |
+| `--jwks-uri` | | Manual JWKS URI; skips discovery (requires `--authorization-endpoint` and `--token-endpoint`) |
+| `--userinfo-endpoint` | | Manual userinfo endpoint (optional, used only with manual endpoints) |
+| `--token-encoding` | `form` | Token request body encoding: `form` or `json` |
+
+**AWS flags (`--type aws`):**
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--region`, `-r` | (required) | AWS region |
+| `--profile` | `default` | AWS profile name |
+| `--credentials-file` | `~/.aws/credentials` | AWS credentials file path |
+| `--output`, `-o` | `aws-credentials` | Output mode |
+| `--cross-device` | `false` | Enable cross-device authentication |
+| `--session-store` | `~/.xkey/aws-session` | Session store directory |
+
+### oidc providers remove
+
+Remove a provider (automatically stops any running background refresh).
+
+```
+xkey oidc providers remove [name] [flags]
+```
+
+Aliases: `rm`, `delete`
+
+---
+
+## Custom Script Execution (--exec)
+
+The `--exec` flag runs a custom script after login, useful for:
+
+- Exchanging OIDC tokens for cloud credentials
+- Updating configuration files
+- Triggering downstream automation
+
+### Environment Variables
+
+| Variable | Description |
+|----------|-------------|
+| `OIDC_PROVIDER` | Provider issuer URL |
+| `OIDC_ISSUER` | Issuer URL |
+| `OIDC_CLIENT_ID` | OAuth2 client ID |
+| `OIDC_ACCESS_TOKEN` | Access token |
+| `OIDC_REFRESH_TOKEN` | Refresh token |
+| `OIDC_ID_TOKEN` | ID token (JWT) |
+| `OIDC_EXPIRES_AT` | Expiration (RFC3339) |
+| `OIDC_EXPIRES_IN` | Seconds until expiration |
+| `OIDC_SCOPES` | Granted scopes |
+| `OIDC_SUBJECT` | User subject claim |
+| `OIDC_EMAIL` | User email |
+| `OIDC_NAME` | User name |
+
+### JSON Payload (stdin)
+
+```json
+{
+  "provider": "https://accounts.google.com",
+  "issuer": "https://accounts.google.com",
+  "client_id": "YOUR_CLIENT_ID",
+  "access_token": "ya29...",
+  "refresh_token": "1//...",
+  "id_token": "eyJhbG...",
+  "expires_at": "2025-02-01T17:00:00Z",
+  "expires_in": 3600,
+  "scopes": ["openid", "profile", "email"],
+  "subject": "1234567890",
+  "email": "user@example.com",
+  "name": "John Doe"
+}
+```
+
+### Examples
+
+```bash
+# Extract access token
+xkey oidc login --provider google \
+  --exec 'cat | jq -r .access_token > /tmp/token.txt'
+
+# Debug - print full payload
+xkey oidc login --provider google \
+  --exec 'cat | jq .'
+
+# AWS STS exchange (for OIDC providers, not AWS native)
+xkey oidc login --provider okta \
+  --exec './scripts/aws-oidc-login.sh'
+```
+
+---
