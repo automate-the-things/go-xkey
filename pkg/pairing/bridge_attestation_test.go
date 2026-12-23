@@ -1097,7 +1097,6 @@ func TestLogTPM_PropagatesAuditWriteFailure(t *testing.T) {
 	assert.Error(t, err)
 }
 
-
 // --- handleAttestDevice ---
 
 // recordingTPMAuditLogger records every TPM audit entry, so a test can check

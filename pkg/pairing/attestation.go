@@ -76,8 +76,8 @@ type LaptopAttestor interface {
 
 // LaptopAttestorConfig configures the laptop attestor.
 type LaptopAttestorConfig struct {
-	Mode   AttestationMode
-	TPM    xkms.TrustedPlatformModule // nil if TPM2 not available
+	Mode AttestationMode
+	TPM  xkms.TrustedPlatformModule // nil if TPM2 not available
 	// TPMOpenErr is why TPM is nil, when the TPM was tried and did not open
 	// (for example pairingproto.ErrTPMNotConfigured or ErrTPMUnavailable).
 	// The auto mode answers with it, so the phone learns why there is no quote.

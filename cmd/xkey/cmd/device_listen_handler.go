@@ -631,7 +631,6 @@ func (h *listenRequestHandler) handleRemoteAttestDevice(_ context.Context, req *
 	return pairingproto.EncodeResponse(req.ID, req.Generation, result)
 }
 
-
 // attestDeviceErrorToRPC maps an attestor error to the JSON-RPC error the
 // phone receives: -32010 when this host has no evidence to attest with, and
 // -32009 when it has a TPM that would not open or a quote that failed.
