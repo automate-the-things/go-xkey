@@ -5,7 +5,8 @@
 
 > **Before you start:** once `xkey barrier init` has run, the CLI cannot
 > use the local SSH store, even while the app is unlocked. Manage SSH in
-> the app, or use an xkmsd with `--server`. See
+> the app. An xkmsd with `--server` covers `keys`, `host-keys`,
+> `authorized-keys` and a `connect` without an xkey key only. See
 > [If SSH commands fail with "local store is barrier-encrypted"](#if-ssh-commands-fail-with-local-store-is-barrier-encrypted).
 
 ## Generate a key and use it
@@ -57,8 +58,14 @@ xkey ssh console prod-web
 
 Runs the same session in-process rather than spawning `ssh` — no
 subprocess, same key, same host-key pins. The console never asks about an
-unknown host: it fails instead. Connect once with `xkey ssh connect`, or
-pin the host with `xkey ssh host-keys add --owner local`, first. In the desktop app this is the
+unknown host: it fails instead. Connect once with `xkey ssh connect --key
+<name>`, or pin the host with `xkey ssh host-keys add --owner local`, first.
+Only a `connect` with an xkey key records a pin: `connect` with no key,
+`--local`, `--identity` or `--ssh-config-alias` runs plain `ssh`, and
+`--known-hosts-policy system` skips xkey's store. So before `console --local`
+or `console --identity`, pin the host with `host-keys add`. With an xkmsd
+configured, `host-keys add` writes to the server while `console` reads this
+machine's pins, so add `--local` too. In the desktop app this is the
 **embedded console** tab in the SSH application; check **Persistent
 session** (or add `--persist-session` to a profile) to have the tab
 survive a reload or app restart — it comes back disconnected, with
@@ -106,11 +113,15 @@ xkey ssh host-keys remove --host bastion.example.com --owner local
 
 `connect` and `console` read pins under owner `local`, while `host-keys add`
 and `remove` default `--owner` to `$USER`, so pass `--owner local`.
+`connect` and `console` always read the pins on this machine, but with an
+xkmsd configured `host-keys add` and `remove` act on the server: pass
+`--local` as well to change the pins that `connect` and `console` use.
 
 A pin must be created from the **full public key** (`--key` or `--file`)
 — a fingerprint alone is not accepted. Choose `--known-hosts-policy` on
-`connect` (`barrier`, `system`, or `both`) to control whether new pins
-also land in `~/.ssh/known_hosts`.
+`connect` to control where a managed-key `connect` records a new pin:
+`barrier` records it in xkey's store, `system` only in
+`~/.ssh/known_hosts`, and `both` in both.
 
 ## Manage authorized_keys entries
 
@@ -122,13 +133,15 @@ xkey ssh authorized-keys list
 ## Work against a remote xkmsd instead of your local store
 
 Every `keys`/`host-keys`/`authorized-keys`/`connect`/`console` command
-accepts `--server`:
+accepts `--server`. A managed-key `connect` and `console` still read host-key
+pins from this machine's store:
 
 ```bash
 xkey ssh keys list --server grpcs://kms.example.com:9443 --tls-ca ca.crt
 ```
 
-Without `--server`, a configured xkmsd (`--xkmsd-url`, `XKMSD_URL`, or
+Without `--server`, a configured xkmsd (`--xkmsd-url`, `XKMSD_URL`,
+`XKEY_XKMSD_URL`, or
 `xkmsd.address` in your config file; any scheme) has the same effect unless you pass
 `--local`; with no xkmsd configured, commands use your local store. On
 `connect` and `console`, `--local` instead means "authenticate with my own
@@ -138,9 +151,13 @@ agent/`~/.ssh` keys" (see above).
 
 Once `xkey barrier init` has run, the CLI cannot use the local SSH store,
 even while the app is unlocked: it refuses whenever the barrier's root key
-exists, so retrying does not help. Manage SSH in the app, or use an xkmsd
-with `--server`. Saved profiles live in the same store, so `connect` and
-`console` then treat a profile name as a plain hostname. See
+exists, so retrying does not help. Manage SSH in the app. An xkmsd with
+`--server` helps only `keys`, `host-keys`, `authorized-keys` and a `connect`
+without an xkey key (plain `ssh`). A `connect` with `--key` and every
+`console`, with or without `--server`, still open the local pin store and
+fail with this error. `profile` and `sessions` always use the local store.
+Saved profiles live in the same store, so `connect` and `console` then treat
+a profile name as a plain hostname. See
 [`../seal/user.md`](../seal/user.md).
 
 ## See also
