@@ -1,6 +1,6 @@
 # Advanced Cryptography Guide
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Scope: the ECIES and ECDH helper packages `go-xkms/pkg/crypto/ecies` and `go-xkms/pkg/crypto/ecdh`, which are Go library APIs with no server or CLI surface of their own.
 
 This guide covers public-key encryption with ECIES, key agreement with ECDH,
@@ -130,7 +130,7 @@ The package has benchmarks for each curve, with and without AAD
 (`go-xkms/pkg/crypto/ecies/ecies_test.go:1004`):
 
 ```bash
-go test -run '^$' -bench . ./pkg/crypto/ecies
+go test -run '^$' -bench . ./pkg/crypto/ecies   # in a go-xkms checkout
 ```
 
 ## ECDH

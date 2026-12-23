@@ -1,6 +1,7 @@
 # Virtual FIDO2 Authenticator — Architecture
 
 > **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-09-21
+> Conflicts with this document are defects. Fix them here first.
 
 ## The problem
 
