@@ -14,8 +14,11 @@ Starting it creates a UHID device that the OS presents as a USB security key.
 Browsers and every other WebAuthn consumer then see it as hardware.
 
 ```
-xkey fido2 --storage file --storage-path ~/.local/share/xkey --pin --require-touch
+xkey fido2 --storage barrier --pin --require-touch
 ```
+
+`--storage barrier` needs `xkey barrier init` first and the barrier password
+(see below).
 
 ### Storage
 
@@ -26,8 +29,7 @@ xkey fido2 --storage file --storage-path ~/.local/share/xkey --pin --require-tou
 | `--barrier-password-stdin` | `false` | read the barrier password from standard input, for `barrier` |
 | `--barrier-password-file` | `""` | first line of a file; without `--barrier-password-stdin`, `barrier` reads `XKEY_BARRIER_PASSWORD`, which also wins over this flag when set |
 
-`xkey barrier init` honours `--data-dir`, `XKEY_DATA_DIR` and the `data_dir`
-config key, but `--storage barrier` does not: it opens the barrier in the data
+`xkey barrier init` honours `--data-dir` and `XKEY_DATA_DIR`, but `--storage barrier` does not: it opens the barrier in the data
 directory under `XKEY_HOME` (`~/.xkey/data` by default). Initialise the
 barrier there, or `xkey fido2` finds none.
 

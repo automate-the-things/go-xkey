@@ -152,7 +152,7 @@ with no server:
 
 ```sh
 read -rs XKEY_BARRIER_PASSWORD && export XKEY_BARRIER_PASSWORD
-xkey barrier init        # asks for the same password twice
+xkey barrier init --strategy software   # asks for the same password twice
 echo JBSWY3DPEHPK3PXP | xkey oath add --name GitHub --issuer GitHub --secret-stdin
 xkey oath generate GitHub
 ```
