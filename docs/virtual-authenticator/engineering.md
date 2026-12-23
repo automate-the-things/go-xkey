@@ -303,18 +303,18 @@ first run and the wrong one for daily use.
   status`'s `EncryptedAtRest` field (`fido2_status.go`) reports this
   per-store: `true` for `barrier`, `false` for `file` and `memory`.
 - **CTAP2 is one command at a time per channel, and the authenticator itself
-  now enforces it, not just the transport.** `Authenticator.cmdMu`
+  enforces it, not just the transport.** `Authenticator.cmdMu`
   (`authenticator.go`) is held for the whole of `ProcessCBORWithContext` —
   including any user-presence wait the command performs — so a second command
   cannot begin until the first has fully returned. This closes a TOCTOU gap
   (#323): `AuthorizePinUvAuthToken`'s check (`checkPinUvAuthTokenLocked`) and
   its spend (`consumePinUvAuthToken`, `cmd_clientpin.go`) are two separate
-  acquisitions of `mu` with a possible user-presence prompt in between, so two
-  concurrent commands presenting the same `pinUvAuthToken` could previously
-  both pass authorization before either consumed it — a race the detector
-  cannot see, because every individual access to the token state is correctly
-  synchronized under `mu`; the flaw was that the check and the use were two
-  critical sections instead of one. `cmdMu` closes the window by construction
+  acquisitions of `mu` with a possible user-presence prompt in between, so without it two
+  concurrent commands presenting the same `pinUvAuthToken` could both pass
+  authorization before either consumed it — a race the detector cannot see,
+  because every individual access to the token state is correctly
+  synchronized under `mu`; the check and the use are two critical sections,
+  not one. `cmdMu` closes the window by construction
   instead of narrowing it, which also makes the `cmdCtx.Store`/`defer
   Store(nil)` single-command assumption true. The accepted trade: a command
   blocked on user presence blocks every other queued command for the whole

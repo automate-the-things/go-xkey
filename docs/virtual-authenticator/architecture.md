@@ -103,8 +103,8 @@ bridge, for driving browser tests without a real device on the bus.
   in the code that made it, never a default.
 - **User verification is never asserted, only performed.** The UV flag is set
   when a PIN was verified in the ceremony or the key backend verified a human
-  itself (a paired phone's biometric). The flag that once reported built-in
-  verification so a browser would skip its PIN dialog was removed: it turned
+  itself (a paired phone's biometric). No flag reports built-in
+  verification so a browser would skip its PIN dialog: such a flag would turn
   "a person verified themselves" into "this machine had its key material".
 - **`--require-touch` defaults to true.** Turning it off skips the touch only
   after a verified PIN; a ceremony with no PIN still asks for presence.

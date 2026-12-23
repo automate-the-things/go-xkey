@@ -146,8 +146,7 @@ either.
 `registerSlotBackends` / `unregisterSlotBackends` are logged
 (`Warn` / `Debug` respectively) and otherwise ignored: one slot's registry
 failure must not abort registration of the module's other slots, or fail
-the `RegisterModule` call that triggered the sync. This matches the
-pre-existing behavior of the now-deleted `pkcs11mgr` package.
+the `RegisterModule` call that triggered the sync.
 
 `syncSlotBackends` logs and returns early if `s.manager.GetModule` fails
 (module vanished between the triggering call and the sync, or was never

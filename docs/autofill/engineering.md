@@ -251,8 +251,7 @@ Emits Wails events `extension:pairing_request` and `extension:paired`/
   verified** (`SessionCrypto.Decrypt`, `pkg/nativemsg/crypto.go`). A forged frame with a
   high counter but an invalid tag is rejected by `gcm.Open` before the
   replay window is touched, so it cannot desynchronize the receiver and
-  DoS every later legitimate frame — the ordering the 2026-09-28 crypto
-  audit's low findings fixed (go-xkms#1205).
+  DoS every later legitimate frame (go-xkms#1205).
 
 ## Errors
 
