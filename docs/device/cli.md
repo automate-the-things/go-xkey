@@ -1,6 +1,6 @@
 # Device Pairing and Enrollment — CLI
 
-> **Status: NORMATIVE** · Feature: `device` · Module: `go-xkey` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `device` · Module: `go-xkey` · Last verified: 2026-12-23
 
 Binary: `xkey`. Parent command: `xkey device` (also reachable as `xkey
 phone`, its cobra alias — `cmd/xkey/cmd/device.go:Aliases`).
@@ -8,9 +8,10 @@ phone`, its cobra alias — `cmd/xkey/cmd/device.go:Aliases`).
 This page documents the verbs this feature owns: the base management verbs,
 agent enrollment, and the TCP relay path for an already-paired device. The
 full phone-pairing verb catalog (`pair`, `scan`, `listen`, `attest`,
-`attest-device`, `device-info`, `oath-sync`, `piv-sync`, `share*`, `sync*`,
-and the `ble`-tagged barrier/SO-PIN flags shared across them) is documented
-once, in [phone-hsm/cli.md](../phone-hsm/cli.md) — it is not repeated here.
+`attest-device`, `device-info`, `enroll-phone`, `share`, `share-policy`,
+`import`, `sync*`, the phone verbs under `xkey oath` and `xkey piv`, and the
+barrier/SO-PIN flags shared across them) is documented once, in
+[phone-hsm/cli.md](../phone-hsm/cli.md) — it is not repeated here.
 
 ## Always compiled (no `ble` tag required)
 
@@ -19,8 +20,8 @@ once, in [phone-hsm/cli.md](../phone-hsm/cli.md) — it is not repeated here.
 | `device list` | — |
 | `device unpair <device-name>` | `--force` (skip confirmation) |
 | `device status` | `--device` (name filter) |
-| `device relay` | `--listen` (host:port; default `phone.relay_listen_address`, `127.0.0.1:8444`), `--device` (which paired device to serve), `--name`, `--timeout`, `--attestation-mode`, `--tpm-device`, `--tpm-enrollment`, `--tpm-pcr-bank`, `--allow-sync`, SO-PIN and barrier-password flags — the same set `device listen` registers |
-| `device enroll` | `--server` (required, `host:port`), `--code` (rejected — see below), `--name` (default: hostname), `--cert-profile`, `--validity-days` |
+| `device relay` | `--listen` (host:port; default `phone.relay_listen_address`, `127.0.0.1:8444`), `--device` (which paired device to serve), `--name`, `--timeout`, `--attestation-mode`, `--tpm-device`, `--tpm-enrollment`, `--tpm-pcr-bank`, `--allow-sync`, SO-PIN and barrier-password flags — the same set `device listen` registers — plus `--enable-tcp` (turn TCP on for this run; see below) |
+| `device enroll` | `--server` (required, `host:port`), `--code` (rejected — see below), `--name` (default: hostname), `--cert-profile` (default `client`), `--validity-days` (default `0`, the CA's default) |
 | `device connect <address>` | `--tls-cert`, `--tls-key`, `--tls-ca` |
 
 Persistent flag on the whole group: `--trust-new-devices` (allow connecting
@@ -34,7 +35,6 @@ invocation.
 
 ```
 xkey device list
-xkey device list -o json
 xkey device status --device "Pixel-8"
 xkey device unpair "Pixel-8"
 xkey device unpair "Pixel-8" --force
@@ -79,6 +79,9 @@ xkey device enroll --server master.example.com:9443 --cert-profile client --vali
 xkey device connect master.example.com:9443
 ```
 
+`--xkmsd-url` is the root command's persistent flag, not a `device enroll`
+flag.
+
 `enroll` generates an ECDSA P-256 agent key pair, has the xkmsd certificate
 authority named by `--xkmsd-url`/`XKMSD_URL` sign the resulting CSR, writes
 the key, CSR, certificate and CA trust anchor under the agent certificate
@@ -112,12 +115,14 @@ refusing the newly issued agent certificate
 
 ## Build-tag note
 
-`--help` output for `pair`, `scan`, `listen`, `attest`, `attest-device`,
-`device-info`, `share*`, `sync*`, `xkey oath sync`/`push`/`pull`, and `xkey
+`--help` output for `pair`, `scan`, `listen`, `attest`, `device-info`,
+`share`, `import`, `sync*`, `xkey oath sync`/`push`/`pull`, and `xkey
 piv phone-list`/`phone-push-cert`/`phone-pull-cert`/`phone-generate` looks
 the same whether or not the binary was built with `-tags ble` — the flags
 are registered either way (the latter two groups live under `oath`/`piv`,
 not `device`, but share this same build-tag gate). Running one of them
 without the tag returns `ErrDeviceBLEUnavailable` ("device: bluetooth
-unavailable"); the `--help` text itself says so. See
+unavailable"); the `--help` text itself says so. `attest-device` and
+`enroll-phone` have no stub: a binary built without `-tags ble` has neither
+verb. `share-policy` carries no build tag and runs in either build. See
 [architecture.md](architecture.md#build-tag-boundary).
