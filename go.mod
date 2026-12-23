@@ -14,7 +14,7 @@ require (
 	github.com/flynn/noise v1.1.0
 	github.com/fxamacker/cbor/v2 v2.10.0
 	github.com/go-jose/go-jose/v4 v4.1.9
-	github.com/go-viper/mapstructure/v2 v2.5.0
+	github.com/go-viper/mapstructure/v2 v2.6.0
 	github.com/godbus/dbus/v5 v5.2.4
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/google/go-tpm v0.9.8
@@ -24,8 +24,8 @@ require (
 	github.com/jeremyhahn/go-luks2 v1.0.3-rc.1
 	github.com/jeremyhahn/go-qrdb/sdk/go v0.59.1-alpha
 	github.com/jeremyhahn/go-truststrap v0.7.1-alpha
-	github.com/jeremyhahn/go-xkms v0.70.4-alpha
-	github.com/jeremyhahn/go-xkms/sdk/go v0.70.4-alpha
+	github.com/jeremyhahn/go-xkms v0.70.6-alpha
+	github.com/jeremyhahn/go-xkms/sdk/go v0.70.6-alpha
 	github.com/kbinani/screenshot v0.0.0-20250624051815-089614a94018
 	github.com/makiuchi-d/gozxing v0.1.1
 	github.com/mdp/qrterminal/v3 v3.2.1
@@ -36,8 +36,8 @@ require (
 	github.com/spf13/pflag v1.1.0
 	github.com/spf13/viper v1.21.0
 	github.com/stretchr/testify v1.12.1
-	github.com/tobischo/gokeepasslib/v3 v3.7.1
-	github.com/wailsapp/wails/v2 v2.17.3
+	github.com/tobischo/gokeepasslib/v3 v3.7.2
+	github.com/wailsapp/wails/v2 v2.17.4
 	golang.org/x/crypto v0.62.0
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.49.0
