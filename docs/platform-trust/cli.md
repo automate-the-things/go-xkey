@@ -278,8 +278,8 @@ direct`.
 the CA built into xkmsd. Every `xkey ca` verb is remote only: it has no
 local backend, and with no server configured it fails with
 `ErrXKMSdURLRequired`, wrapped in the verb's own error. The server is the first of
-`--xkmsd-url`, `XKMSD_URL`, the `xkmsd_url` config key and the
-`xkmsd.address` key of the xkey config. The URL scheme picks the transport
+`--xkmsd-url`, `XKMSD_URL`, `XKEY_XKMSD_URL` and the `xkmsd.address` key
+of the xkey config. The URL scheme picks the transport
 (`unix://`, `http://`, `https://`, `grpc://`, `grpcs://`, `quic://`,
 `mcp://`, `mcps://`), and `XKMSD_TOKEN` supplies a bearer token. A server
 that cannot be reached fails the same way with `ErrXKMSdConnectFailed`.
