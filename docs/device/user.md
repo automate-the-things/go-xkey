@@ -11,16 +11,35 @@ see [phone-hsm/user.md](../phone-hsm/user.md).
 
 ## Pair a phone over Bluetooth
 
+Requires a binary built with the `ble` tag. The release binaries are not:
+build from source with `make build`, or `make build-cli` for the CLI only.
+
+### Allow the phone app first
+
+Pairing is refused until the phone app is on an allow-list. Before pairing,
+create `~/.xkey/devices.yaml` (or `$XKEY_HOME/devices.yaml`):
+
+```yaml
+attestation_policy:
+  allowed_applications:
+    - package_name: com.automatethethings.xkey
+      signing_digests:
+        - <hex SHA-256 of the app's signing certificate>
+```
+
+No page yet gives the signing digest of the released app.
+
+### Scan and pair
+
 ```
 xkey device scan
 xkey device pair
 xkey device pair --device "Pixel-8" --timeout 60s
 ```
 
-Requires a binary built with `-tags ble` (`make build` and `make build-cli`
-are; the release binaries are not). The phone must be running the xkey-android app and advertising. Pairing performs
-a Noise XX handshake and, unless your policy says otherwise, refuses to
-complete if the phone's hardware attestation cannot be verified.
+The phone must be running the xkey-android app and advertising. Pairing
+performs a Noise XX handshake and, unless your policy says otherwise, refuses
+to complete if the phone's hardware attestation cannot be verified.
 
 ## After pairing, reach the phone over the network instead of BLE
 
