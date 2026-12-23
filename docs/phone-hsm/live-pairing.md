@@ -21,9 +21,11 @@ phone and `alice@example.com` for the account. Use your own values.
 
 ## What you need
 
-- A Linux desktop with an `xkey` binary built with the `ble` tag. The release
-  and `make build-cli` builds include it. Without the tag,
-  `--backend phone` fails with the BLE-unavailable error.
+- A Linux desktop with an `xkey` binary built with the `ble` tag. `make build`
+  and `make build-cli` include it; the release binaries published up to
+  23 December 2026 do not. `go version -m <binary>` prints the build's
+  `-tags` line, which must name `ble`. Without the tag, `--backend phone`
+  fails with the BLE-unavailable error.
 - BlueZ running on the desktop, and `sudo` rights for `xkey fido2` (it
   creates a UHID device).
 - The phone with xkey-android installed **from the release build**, Bluetooth
