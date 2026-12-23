@@ -32,6 +32,7 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	"github.com/automate-the-things/go-xkey/pkg/phone"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
+	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 )
 
 // captureBanner redirects the software-phone banner for the test.
@@ -108,6 +109,68 @@ func TestSoftphoneLink_ConnectFailsWhenNothingListens(t *testing.T) {
 	require.Error(t, backend.Connect(context.Background()))
 	require.NoError(t, backend.Close())
 	assert.Contains(t, banner.String(), softphoneBanner)
+}
+
+// TestSoftphoneLink_RedialsAfterAFailedReplacementHandshake restarts the
+// software phone twice. The first replacement hangs up in the middle of the
+// handshake; the next Connect must reach the second one on a new socket.
+func TestSoftphoneLink_RedialsAfterAFailedReplacementHandshake(t *testing.T) {
+	captureBanner(t)
+	device := attesttest.NewPhone(t, nil)
+	first := device.Listen(context.Background(), t)
+	addr := first.Addr()
+	t.Setenv(softphoneAddrEnv, addr)
+	backend, err := openPhoneKeyBackend(&phone.PhoneKeyBackendConfig{
+		ExpectedRemoteStatic: device.StaticPublicKey(),
+		ConnectTimeout:       2 * time.Second,
+		OperationTimeout:     5 * time.Second,
+		Logger:               discardLogger(),
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = backend.Close() })
+	require.NoError(t, backend.Connect(context.Background()))
+	first.Stop()
+	_, err = backend.GetDeviceInfo(context.Background())
+	require.Error(t, err, "the socket of the stopped phone is dead")
+
+	broken, err := net.Listen("tcp", addr)
+	require.NoError(t, err)
+	hungUp := make(chan struct{})
+	go func() {
+		defer close(hungUp)
+		conn, err := broken.Accept()
+		if err != nil {
+			t.Errorf("accept: %v", err)
+			return
+		}
+		_, _ = io.ReadFull(conn, make([]byte, 2)) // the handshake has begun
+		_ = conn.Close()
+	}()
+	require.Error(t, backend.Connect(context.Background()))
+	<-hungUp
+	require.NoError(t, broken.Close())
+
+	device.ListenOn(context.Background(), t, addr)
+	require.NoError(t, backend.Connect(context.Background()))
+	assert.True(t, backend.IsConnected())
+}
+
+// TestSoftphoneBackendLink_SendNeverDials proves a message of a session whose
+// socket is gone is refused rather than sent on a new connection.
+func TestSoftphoneBackendLink_SendNeverDials(t *testing.T) {
+	banner := captureBanner(t)
+	device := attesttest.NewPhone(t, nil)
+	t.Setenv(softphoneAddrEnv, device.Listen(context.Background(), t).Addr())
+	link := &softphoneBackendLink{cfg: pairing.TCPTransportConfig{
+		ConnectTimeout: time.Second, OperationTimeout: time.Second, Logger: discardLogger(),
+	}}
+	t.Cleanup(func() { _ = link.Close() })
+
+	require.ErrorIs(t, link.Send(context.Background(), []byte("x")), pairingproto.ErrNotConnected)
+	_, err := link.SendAndReceive(context.Background(), []byte("x"))
+	require.ErrorIs(t, err, pairingproto.ErrNotConnected)
+	assert.Empty(t, banner.String())
+	assert.False(t, link.IsConnected())
 }
 
 // softphoneTestBackend builds a backend that owns its key, through the

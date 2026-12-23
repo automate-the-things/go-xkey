@@ -269,7 +269,9 @@ func TestPhoneKeyBackend_LocalStaticPublicKey_NilSession(t *testing.T) {
 	}
 	// Create backend with nil session (before connection)
 	backend := &PhoneKeyBackend{
-		session: nil,
+		directSlot: make(chan struct{}, 1),
+		live:       newLiveSession(),
+		session:    nil,
 	}
 
 	result := backend.LocalStaticPublicKey()
@@ -282,7 +284,9 @@ func TestPhoneKeyBackend_RemoteStaticPublicKey_NilSession(t *testing.T) {
 	}
 	// Create backend with nil session (before connection)
 	backend := &PhoneKeyBackend{
-		session: nil,
+		directSlot: make(chan struct{}, 1),
+		live:       newLiveSession(),
+		session:    nil,
 	}
 
 	result := backend.RemoteStaticPublicKey()
@@ -294,7 +298,9 @@ func TestPhoneKeyBackend_Notifier_Nil(t *testing.T) {
 		return
 	}
 	backend := &PhoneKeyBackend{
-		notifier: nil,
+		directSlot: make(chan struct{}, 1),
+		live:       newLiveSession(),
+		notifier:   nil,
 	}
 
 	result := backend.Notifier()
@@ -308,7 +314,9 @@ func TestPhoneKeyBackend_Notifier_Set(t *testing.T) {
 	// Create a mock notifier for testing
 	mockNotifier := &mockNotifierImpl{}
 	backend := &PhoneKeyBackend{
-		notifier: mockNotifier,
+		directSlot: make(chan struct{}, 1),
+		live:       newLiveSession(),
+		notifier:   mockNotifier,
 	}
 
 	result := backend.Notifier()
