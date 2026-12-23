@@ -234,8 +234,8 @@ func (p *Provider) handleToken(w http.ResponseWriter, r *http.Request) {
 		body = tokenResponse{
 			AccessToken: accessToken{
 				AccessKeyID:     record.AccessKeyID,
-				SecretAccessKey: "awstest-secret",
-				SessionToken:    "awstest-session",
+				SecretAccessKey: "awstestSecret",
+				SessionToken:    "awstestSession",
 				Expiration:      time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
 			},
 			TokenType:    "DPoP",
