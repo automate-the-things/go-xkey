@@ -160,6 +160,23 @@ cp "$WORK/sdk/README.md" "$WORK/sdk/ssh-console.ts" "$WORK/sdk-mixed/"
 printf '// Copyright (c) 2025 Example\n// SPDX-License-Identifier: MIT\nexport const y = 2;\n' >"$WORK/sdk-mixed/protocol.ts"
 echo 'Copied from go-xkms.' >"$WORK/sdk-nover/README.md"
 cp "$WORK/sdk/ssh-console.ts" "$WORK/sdk-nover/"
+# Vite configs: the SDK directory comes from the @go-xkms/sdk alias, which
+# path.resolve takes from the frontend directory (the config's).
+mkdir -p "$WORK/frontend/src/vendor"
+cp -r "$WORK/sdk" "$WORK/frontend/src/vendor/sdk"
+cat >"$WORK/frontend/vite.config.ts" <<'EOF'
+export default defineConfig({
+  resolve: {
+    alias: {
+      '$lib': path.resolve('./src/lib'),
+      '@go-xkms/sdk/ssh-console': path.resolve('./src/vendor/sdk/ssh-console.ts'),
+    },
+  },
+});
+EOF
+printf "export default defineConfig({});\n" >"$WORK/vite-noalias.config.ts"
+mkdir -p "$WORK/frontend-gone"
+printf "      '@go-xkms/sdk/ssh-console': path.resolve('./src/gone/ssh-console.ts'),\n" >"$WORK/frontend-gone/vite.config.ts"
 
 # run [VAR=value...] runs the inventory on the fixtures; it leaves the
 # output in $WORK/out and the exit code in RC.
@@ -207,6 +224,12 @@ eq "nested npm package, allowed SPDX expression" "3.0.0${T}(MIT OR Apache-2.0)${
 eq "npm package with no licence is unknown" "4.0.0${T}-${T}not-shipped${T}dev${T}unknown" "$(line npm nolicence)"
 eq "the output is sorted" "$(LC_ALL=C sort "$WORK/out")" "$(cat "$WORK/out")"
 
+section "the vendored SDK the build resolves"
+run VENDORED_SDK= VITE_CONFIG="$WORK/frontend/vite.config.ts"
+eq "without VENDORED_SDK, the directory of the Vite alias is read" 0 "$RC"
+eq "the SDK row comes from the aliased directory" \
+	"v1.2.3-alpha${T}AGPL-3.0-only OR LicenseRef-go-xkms-Commercial${T}standard,fips${T}-${T}off-list" "$(line vendored @go-xkms/sdk)"
+
 section "variants per architecture"
 run LICENCE_ARCHES="amd64 arm64" FAKE_GO_LIST_AMD64="$WORK/golist-amd64"
 eq "every architecture collapses to the variant" "v1.0.0${T}MIT${T}$ALL${T}-${T}allowed" "$(line go example.com/allowed)"
@@ -233,6 +256,12 @@ run VENDORED_SDK="$WORK/sdk-mixed"
 fails "vendored SDK files with different licence headers fail"
 run VENDORED_SDK="$WORK/sdk-nover"
 fails "a vendored SDK README that names no release fails"
+run VENDORED_SDK="$WORK/no-such-sdk"
+fails "a vendored SDK directory that does not exist fails"
+run VENDORED_SDK= VITE_CONFIG="$WORK/vite-noalias.config.ts"
+fails "a Vite config with no @go-xkms/sdk alias fails"
+run VENDORED_SDK= VITE_CONFIG="$WORK/frontend-gone/vite.config.ts"
+fails "a Vite alias to a directory that does not exist fails"
 run TRIVY="$WORK/bin/no-such-trivy"
 fails "a missing trivy fails"
 

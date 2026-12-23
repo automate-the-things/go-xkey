@@ -41,7 +41,9 @@
 # XKEY_BACKEND_TAGS), GO, TRIVY (default: GOPATH/bin/trivy, where
 # `make install-trivy` puts it, else the first on PATH; it must report the
 # version in TRIVY_VERSION_FILE, default .trivy-version), LICENCE_ALLOWLIST, PACKAGE_LOCK,
-# FRONTEND_NOTICES, VENDORED_SDK, LICENCE_ARCHES (default "amd64 arm64").
+# FRONTEND_NOTICES, VENDORED_SDK (default: the directory VITE_CONFIG,
+# default frontend/vite.config.ts, aliases @go-xkms/sdk to),
+# LICENCE_ARCHES (default "amd64 arm64").
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -49,7 +51,8 @@ GO=${GO:-go}
 ALLOWLIST=${LICENCE_ALLOWLIST:-$ROOT/docs/licence-allowlist}
 PACKAGE_LOCK=${PACKAGE_LOCK:-$ROOT/frontend/package-lock.json}
 FRONTEND_NOTICES=${FRONTEND_NOTICES:-$ROOT/frontend/dist/THIRD-PARTY-NOTICES.md}
-VENDORED_SDK=${VENDORED_SDK:-$ROOT/frontend/src/lib/vendor/go-xkms-sdk}
+VITE_CONFIG=${VITE_CONFIG:-$ROOT/frontend/vite.config.ts}
+VENDORED_SDK=${VENDORED_SDK:-}
 TRIVY_VERSION_FILE=${TRIVY_VERSION_FILE:-$ROOT/.trivy-version}
 ARCHES=${LICENCE_ARCHES:-amd64 arm64}
 VARIANTS="standard fips cli cli-fips"
@@ -242,8 +245,29 @@ headerlicence() {
 # @go-xkms/sdk/ssh-console to it), which no lockfile names: the release its
 # README names, and the licence its sources' headers state, which every
 # source (tests aside) must share.
+# Without VENDORED_SDK, the directory is the one the build bundles from:
+# the @go-xkms/sdk aliases of VITE_CONFIG, path.resolve'd from the config's
+# directory (the Makefile runs vite there). A config with no such alias, or
+# aliases into two directories, fails: the SDK row would go missing.
+if [ -z "$VENDORED_SDK" ]; then
+	[ -r "$VITE_CONFIG" ] || die "cannot read $VITE_CONFIG"
+	cfgdir=$(dirname "$VITE_CONFIG")
+	alias_re="^[[:space:]]*'@go-xkms/sdk[^']*':[[:space:]]*path[.]resolve[(]'([^']+)'[)]"
+	while IFS= read -r line || [ -n "$line" ]; do
+		[[ $line =~ $alias_re ]] || continue
+		dir=${BASH_REMATCH[1]%/*}
+		[ "$dir" != "${BASH_REMATCH[1]}" ] || dir=.
+		case "$dir" in /*) ;; *) dir="$cfgdir/${dir#./}" ;; esac
+		[ -z "$VENDORED_SDK" ] || [ "$VENDORED_SDK" = "$dir" ] ||
+			die "$VITE_CONFIG aliases @go-xkms/sdk into $VENDORED_SDK and $dir"
+		VENDORED_SDK=$dir
+	done <"$VITE_CONFIG"
+	[ -n "$VENDORED_SDK" ] || die "$VITE_CONFIG has no @go-xkms/sdk alias to read the vendored SDK from (set VENDORED_SDK)"
+fi
+[ -d "$VENDORED_SDK" ] || die "the vendored SDK directory $VENDORED_SDK does not exist"
+[ -r "$VENDORED_SDK/README.md" ] || die "cannot read $VENDORED_SDK/README.md"
 sdk_row=
-if [ -d "$VENDORED_SDK" ]; then
+{
 	release='go-xkms (v[0-9]+[.][0-9]+[.][0-9]+([-+][0-9A-Za-z.-]*[0-9A-Za-z])?)'
 	sdk_ver=
 	while IFS= read -r line || [ -n "$line" ]; do
@@ -265,7 +289,7 @@ if [ -d "$VENDORED_SDK" ]; then
 	done
 	[ "$n" -gt 0 ] || die "$VENDORED_SDK holds no source"
 	sdk_row="vendored"$'\t'"@go-xkms/sdk"$'\t'"$sdk_ver"$'\t'"${sdk_lic:--}"$'\t'"standard,fips"$'\t'"-"$'\t'"$(status "$sdk_lic")"
-fi
+}
 
 {
 	for key in "${!MOD_LIC[@]}"; do
