@@ -560,8 +560,21 @@ func (td *TestDevice) collectResponse(timeout time.Duration) ([]byte, error) {
 	return nil, errors.New("timeout waiting for response")
 }
 
+// cborSender sends one CTAP2 command and returns the response, status byte
+// first. TestDevice sends to an authenticator in this process, ctapHIDClient
+// to a device of the operating system.
+type cborSender interface {
+	SendCBOR(cmd byte, data []byte) ([]byte, error)
+}
+
 // MakeCredential performs a CTAP2 MakeCredential operation.
 func (td *TestDevice) MakeCredential(rpID, rpName, userName, userDisplayName string, userID []byte, resident bool) (*MakeCredentialResult, error) {
+	return makeCredential(td, rpID, rpName, userName, userDisplayName, userID, resident)
+}
+
+// makeCredential sends authenticatorMakeCredential through sender and parses
+// the credential ID and public key out of the response.
+func makeCredential(sender cborSender, rpID, rpName, userName, userDisplayName string, userID []byte, resident bool) (*MakeCredentialResult, error) {
 	clientDataHash := make([]byte, 32)
 	_, err := rand.Read(clientDataHash)
 	if err != nil {
@@ -590,7 +603,7 @@ func (td *TestDevice) MakeCredential(rpID, rpName, userName, userDisplayName str
 		return nil, err
 	}
 
-	resp, err := td.SendCBOR(cmdMakeCredential, data)
+	resp, err := sender.SendCBOR(cmdMakeCredential, data)
 	if err != nil {
 		return nil, err
 	}
@@ -624,6 +637,9 @@ func (td *TestDevice) MakeCredential(rpID, rpName, userName, userDisplayName str
 	offset += 16 // aaguid
 	credIDLen := int(authData[offset])<<8 | int(authData[offset+1])
 	offset += 2
+	if len(authData) < offset+credIDLen {
+		return nil, errors.New("authData too short for its credential ID")
+	}
 	credentialID := make([]byte, credIDLen)
 	copy(credentialID, authData[offset:offset+credIDLen])
 	offset += credIDLen
@@ -640,6 +656,13 @@ func (td *TestDevice) MakeCredential(rpID, rpName, userName, userDisplayName str
 
 // GetAssertion performs a CTAP2 GetAssertion operation.
 func (td *TestDevice) GetAssertion(rpID string, credentialID []byte, clientDataHash []byte) (*GetAssertionResult, error) {
+	return getAssertion(td, rpID, credentialID, clientDataHash)
+}
+
+// getAssertion sends authenticatorGetAssertion through sender. A nil
+// credentialID sends no allow list, which asks for a discoverable credential;
+// a nil clientDataHash is replaced with a random one.
+func getAssertion(sender cborSender, rpID string, credentialID []byte, clientDataHash []byte) (*GetAssertionResult, error) {
 	if clientDataHash == nil {
 		clientDataHash = make([]byte, 32)
 		_, err := rand.Read(clientDataHash)
@@ -667,7 +690,7 @@ func (td *TestDevice) GetAssertion(rpID string, credentialID []byte, clientDataH
 		return nil, err
 	}
 
-	resp, err := td.SendCBOR(cmdGetAssertion, data)
+	resp, err := sender.SendCBOR(cmdGetAssertion, data)
 	if err != nil {
 		return nil, err
 	}
