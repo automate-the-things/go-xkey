@@ -5612,7 +5612,7 @@ jobs:
       CI_IMAGE_NAMESPACE: ${{ vars.CI_IMAGE_NAMESPACE }}
       # The go-xkms the suites build xkmsd and xkmsctl from; the skips the
       # doc records are this version's.
-      XKMS_REF: v0.67.0-alpha
+      XKMS_REF: v0.70.4-alpha
       # The job runs on the full tier only, as xkey-legs' full legs do.
       LEG_ON: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
     permissions:
