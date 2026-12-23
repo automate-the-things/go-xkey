@@ -126,6 +126,10 @@ Examples:
 // endpoint through aws.LoginOptions.TokenEndpointOverride.
 var awsLogin = aws.Login
 
+// awsNewClient makes the client that refreshes AWS credentials. Only tests
+// replace it, to point the client at a local token endpoint.
+var awsNewClient = aws.NewClient
+
 func runOIDCAWS(cmd *cobra.Command, args []string) error {
 	// Check if running as background worker (internal use)
 	backgroundWorker, _ := cmd.Flags().GetBool("background-worker")
@@ -301,7 +305,7 @@ func runAWSLogin(cmd *cobra.Command, out io.Writer, region, profile string, cros
 		_, _ = fmt.Fprintln(out, "Press Ctrl+C to stop...")
 		_, _ = fmt.Fprintln(out)
 
-		client, err := aws.NewClient(&aws.ClientConfig{
+		client, err := awsNewClient(&aws.ClientConfig{
 			Region:      region,
 			CrossDevice: crossDevice,
 			RedirectURL: callback.AWSRedirectURL(),
@@ -631,7 +635,7 @@ func runAWSBackgroundWorker(cmd *cobra.Command, args []string) (err error) {
 		RedirectURL: callback.AWSRedirectURL(),
 	}
 
-	client, err := aws.NewClient(clientConfig, dpopKey)
+	client, err := awsNewClient(clientConfig, dpopKey)
 	if err != nil {
 		return &WrappedError{Msg: "failed to create AWS client", Err: err}
 	}
