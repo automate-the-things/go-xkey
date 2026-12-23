@@ -588,6 +588,11 @@ func (b *PhoneKeyBackend) connectBLE(ctx context.Context, bleTransport BLECapabl
 		}
 
 		address, err := b.scanForDevice(ctx, bleTransport)
+		// The scan does not report an ended context, and nothing after it
+		// could still succeed.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return errors.Join(ctxErr, lastErr, err)
+		}
 		if err != nil {
 			lastErr = err
 			continue
@@ -599,6 +604,9 @@ func (b *PhoneKeyBackend) connectBLE(ctx context.Context, bleTransport BLECapabl
 		if err := bleTransport.ConnectWithBondedAddress(ctx, address, b.cfg.DeviceAddress); err != nil {
 			b.log.Warn("connection failed", "address", address, "error", err, "attempt", attempt)
 			lastErr = err
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return b.abandonConnect(bleTransport, err)
+			}
 
 			// ErrDBusStaleObject means the device was removed from BlueZ.
 			// A fresh scan should find the device at a new address.
@@ -625,6 +633,9 @@ func (b *PhoneKeyBackend) connectBLE(ctx context.Context, bleTransport BLECapabl
 		// Perform Noise handshake (this verifies the phone's static key if ExpectedRemoteStatic is set)
 		if err := b.performHandshake(ctx); err != nil {
 			b.log.Warn("handshake failed", "address", address, "error", err, "attempt", attempt)
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return b.abandonConnect(bleTransport, err)
+			}
 
 			// Use DisconnectAndRemove to force-remove the device from BlueZ.
 			// This is critical: a timed-out BLE write goroutine can leave a pending
@@ -678,6 +689,16 @@ func (b *PhoneKeyBackend) connectBLE(ctx context.Context, bleTransport BLECapabl
 		return lastErr
 	}
 	return ErrConnectionFailed
+}
+
+// abandonConnect ends a connect the caller cancelled. A cancel says nothing
+// about the BlueZ entry, so the link is only disconnected: removing the
+// device would delete its bond.
+func (b *PhoneKeyBackend) abandonConnect(bleTransport BLECapableTransport, cause error) error {
+	if err := bleTransport.Disconnect(); err != nil {
+		b.log.Warn("failed to disconnect after a cancelled connect", "error", err)
+	}
+	return errors.Join(context.Canceled, cause)
 }
 
 // scanForDevice scans for a xKey device and returns its current BLE address.
@@ -803,9 +824,13 @@ func (b *PhoneKeyBackend) proveLiveness(ctx context.Context) error {
 // with no RP — a permission that is not RP-scoped, such as credential
 // management — names the authenticator itself, VerifyUserAuthenticatorName.
 //
+// Without a session, or with one whose link is down, it first connects with
+// the existing pairing, as Sign does: a login asks for the user before it
+// signs. A request that was sent is never sent again.
+//
 // A call that reached no decision about the user wraps
 // keybackend.ErrUserVerificationUnavailable, so the authenticator spends no
-// uvRetries on it (CTAP 2.1 §6.5.5.7.3): no verifier, no session, an
+// uvRetries on it (CTAP 2.1 §6.5.5.7.3): no verifier, a failed connect, an
 // exchange the phone never answered — a lost connection or a timeout — a
 // trust that could not be loaded, so no prompt was sent, or a revocation
 // status list that could not be read, so the answer was never judged. A
@@ -817,8 +842,9 @@ func (b *PhoneKeyBackend) VerifyUser(ctx context.Context, rpName string) error {
 		b.log.Error("user verification was requested but no verifier was supplied")
 		return userVerificationUnavailable(ErrUserVerifierUnavailable)
 	}
-	if !b.connected.Load() {
-		return userVerificationUnavailable(ErrNotConnected)
+	// Connect before the lease: the binding below must be the new session's.
+	if err := b.connectToVerifyUser(ctx); err != nil {
+		return err
 	}
 
 	// The lease keeps the session alive while its channel binding is read;
@@ -1115,6 +1141,59 @@ func (b *PhoneKeyBackend) sessionLost(router *pairing.MessageRouter, transport p
 	}
 }
 
+// ensureConnected connects with the existing pairing when no session is up.
+// A session whose link is down (the phone restarted, the socket closed) is
+// lost first. It runs before an operation sends anything, so reconnecting
+// here cannot repeat a request.
+func (b *PhoneKeyBackend) ensureConnected(ctx context.Context) error {
+	if b.connected.Load() && !b.transportUp() {
+		b.sessionLost(nil, b.currentTransport(), ErrNotConnected)
+	}
+	if b.connected.Load() {
+		return nil
+	}
+	b.log.Debug("not connected, connecting with the existing pairing")
+	return b.Connect(ctx)
+}
+
+// connectToVerifyUser is ensureConnected for VerifyUser. The caller's cancel
+// ends it at once, also while a Bluetooth call that takes no context is still
+// running; that connect then stops by itself at its next step. A host cancel
+// is kept over the error it caused, as in verifyUserExchange. Any other
+// failure is marked unavailable: the user was never asked.
+func (b *PhoneKeyBackend) connectToVerifyUser(ctx context.Context) error {
+	if b.connected.Load() && b.transportUp() {
+		return nil
+	}
+	connectCtx, cancel := context.WithTimeout(ctx, b.cfg.OperationTimeout)
+	done := make(chan error, 1)
+	go func() {
+		defer cancel()
+		done <- b.ensureConnected(connectCtx)
+	}()
+
+	var err error
+	select {
+	case err = <-done:
+	case <-connectCtx.Done():
+		// The goroutine cancels connectCtx when it finishes, so prefer its
+		// result if there is one.
+		select {
+		case err = <-done:
+		default:
+			err = connectCtx.Err()
+		}
+	}
+	if err == nil {
+		return nil
+	}
+	b.log.Error("VerifyUser: connection failed", "error", err)
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return errors.Join(context.Canceled, err)
+	}
+	return userVerificationUnavailable(err)
+}
+
 // transportUp reports whether the transport says its link is up. A
 // transport that cannot tell is taken as up.
 func (b *PhoneKeyBackend) transportUp() bool {
@@ -1146,11 +1225,8 @@ func (b *PhoneKeyBackend) GenerateCredentialKey(algorithm int, credentialID []by
 	ctx, cancel := context.WithTimeout(context.Background(), b.cfg.OperationTimeout)
 	defer cancel()
 
-	// Ensure connected
-	if !b.connected.Load() {
-		if err := b.Connect(ctx); err != nil {
-			return nil, nil, err
-		}
+	if err := b.ensureConnected(ctx); err != nil {
+		return nil, nil, err
 	}
 
 	// Send generate request
@@ -1212,18 +1288,9 @@ func (b *PhoneKeyBackend) Sign(handle keybackend.KeyHandle, algorithm int, data 
 	ctx, cancel := context.WithTimeout(context.Background(), b.cfg.OperationTimeout)
 	defer cancel()
 
-	// Ensure connected. A session whose link is down (the phone restarted,
-	// the socket closed) is lost before anything is sent, so reconnecting
-	// here cannot repeat a request.
-	if b.connected.Load() && !b.transportUp() {
-		b.sessionLost(nil, b.currentTransport(), ErrNotConnected)
-	}
-	if !b.connected.Load() {
-		b.log.Debug("Sign: not connected, attempting to connect")
-		if err := b.Connect(ctx); err != nil {
-			b.log.Error("Sign: connection failed", "error", err)
-			return nil, err
-		}
+	if err := b.ensureConnected(ctx); err != nil {
+		b.log.Error("Sign: connection failed", "error", err)
+		return nil, err
 	}
 
 	// Send sign request
@@ -1294,13 +1361,9 @@ func (b *PhoneKeyBackend) LoadKey(credentialID []byte, algorithm int) (keybacken
 	ctx, cancel := context.WithTimeout(context.Background(), b.cfg.OperationTimeout)
 	defer cancel()
 
-	// Ensure connected
-	if !b.connected.Load() {
-		b.log.Debug("LoadKey: not connected, attempting to connect")
-		if err := b.Connect(ctx); err != nil {
-			b.log.Error("LoadKey: connection failed", "error", err)
-			return nil, err
-		}
+	if err := b.ensureConnected(ctx); err != nil {
+		b.log.Error("LoadKey: connection failed", "error", err)
+		return nil, err
 	}
 
 	// Send load request to verify key exists
@@ -1365,11 +1428,8 @@ func (b *PhoneKeyBackend) DeleteKey(handle keybackend.KeyHandle) error {
 	ctx, cancel := context.WithTimeout(context.Background(), b.cfg.OperationTimeout)
 	defer cancel()
 
-	// Ensure connected
-	if !b.connected.Load() {
-		if err := b.Connect(ctx); err != nil {
-			return err
-		}
+	if err := b.ensureConnected(ctx); err != nil {
+		return err
 	}
 
 	// Send delete request
@@ -1624,10 +1684,8 @@ func (b *PhoneKeyBackend) GetDeviceInfo(ctx context.Context) (*pairingproto.GetI
 		return nil, ErrBackendClosed
 	}
 
-	if !b.connected.Load() {
-		if err := b.Connect(ctx); err != nil {
-			return nil, err
-		}
+	if err := b.ensureConnected(ctx); err != nil {
+		return nil, err
 	}
 
 	req := pairingproto.NewRequest(pairingproto.MethodGetInfo, nil)
@@ -1767,10 +1825,8 @@ func (b *PhoneKeyBackend) ListFido2Credentials(ctx context.Context, rpID string)
 		return nil, ErrInvalidRpID
 	}
 
-	if !b.connected.Load() {
-		if err := b.Connect(ctx); err != nil {
-			return nil, err
-		}
+	if err := b.ensureConnected(ctx); err != nil {
+		return nil, err
 	}
 
 	req := pairingproto.NewRequest(pairingproto.MethodLocalListFido2Credentials, &pairingproto.LocalListFido2CredentialsParams{
@@ -1824,10 +1880,8 @@ func (b *PhoneKeyBackend) SignFido2Assertion(ctx context.Context, params *pairin
 		return nil, ErrInvalidRpID
 	}
 
-	if !b.connected.Load() {
-		if err := b.Connect(ctx); err != nil {
-			return nil, err
-		}
+	if err := b.ensureConnected(ctx); err != nil {
+		return nil, err
 	}
 
 	credIDHex := hex.EncodeToString(params.CredentialID)
