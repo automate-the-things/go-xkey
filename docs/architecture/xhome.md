@@ -164,8 +164,9 @@ empty data directory). Feature groups obtain `<dataDir>/<feature>` from
 | `oath`, the OIDC token and AWS session stores | the secret-store backend opened over `<dataDir>` (`resolveSecretStoreBackend`) | creating |
 
 Because they share the chain, all of these groups honour `XKEY_HOME`, the
-portable `.xkey-home` marker, and `XKEY_DATA_DIR` identically. The config file has no
-`data_dir` key: only `--data-dir` and `XKEY_DATA_DIR` move the data directory.
+portable `.xkey-home` marker, and `XKEY_DATA_DIR` identically. No config key moves
+the data directory: the config file has no `data_dir` key, and only
+`--data-dir`, `XKEY_DATA_DIR`, `XKEY_HOME` and the `.xkey-home` marker do.
 A test in the CLI package (`TestNoAdHocDataDirLiterals`, `cmd/xkey/cmd/datadir_adoption_test.go:724`) fails the build
 if any command source outside `datadir.go` spells the data directory by
 hand.
