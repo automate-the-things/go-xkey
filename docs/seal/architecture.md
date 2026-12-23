@@ -274,7 +274,11 @@ this feature folder does.
   state ever being proved to the TPM. Auto-unseal instead seals the barrier
   credential under the policy and has the TPM release it through a policy
   session, so the TPM checks the PCRs and the policy's approval and refuses
-  when they do not hold; there is no unseal path that bypasses it.
+  when they do not hold, so the sealed credential is never released
+  without it. A refused session does not stop a `tpm2` barrier from
+  unsealing: the refusal is logged as a `Warn` and the CLI then tries a
+  direct TPM unseal (step 2 above), which opens a barrier created without a
+  password.
 - **A separate xKey policy store.** The TPM would not enforce it, and it would duplicate the shared TPM policy model.
 
 - **Auto-provisioning an unprovisioned TPM's SRK as a side effect of an

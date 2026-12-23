@@ -203,11 +203,16 @@ already share the name "SO PIN" without sharing a store (see `pin_set.go`
 and `fido2_init_token.go`), so reusing one input for both is not the bug the
 user/SO PIN collapse would be. The barrier password comes from
 `resolveBarrierPassword` alone (`provisionBarrier`'s `barrierPassword`
-parameter) and is used for nothing else. `addBarrierPasswordFlags` and
-`resolveBarrierPassword` are the exact functions `barrier_store.go` and
-`extension_serve.go` share with `extension serve` and fido2's
-`--storage barrier` mode, so every barrier-backed command takes the barrier
-password through the same flags.
+parameter) and is used for nothing else. `addBarrierPasswordFlags`
+(`barrier_store.go`) and `resolveBarrierPassword` (`extension_serve.go`) are
+the same functions `extension serve` and `resolveSecretStoreBackend` (behind
+`xkey oath`, `xkey backup` and `xkey device oath-sync`) use, so those commands
+take the barrier password through the same flags. `xkey fido2`'s
+`--storage barrier` mode registers the same flag names itself
+(`barrierPasswordSource.addFlags` and its own `--barrier-password-file`) and
+resolves the password with `resolveFIDO2BarrierPassword`, which reads
+`--barrier-password-stdin` or `XKEY_BARRIER_PASSWORD` and passes the file path
+on as `BarrierPasswordFile`.
 Collapsing the SO PIN into the user PIN would erase the SO/user separation the host PIN service exists to
 enforce: the SO can reset or unblock the user, but the user cannot reset the
 SO. Because `--pin-stdin`, `--so-pin-stdin` and `resolveBarrierPassword`'s

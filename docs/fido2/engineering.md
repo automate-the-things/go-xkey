@@ -253,7 +253,7 @@ capabilities, and no go-xkms provider claims either
 (`go-xkms/pkg/fido2/authenticator/keybackend/adapter.go`).
 
 On a composite, `Capabilities().HandlesUserPresence` and
-`HandlesUserVerification` are now the AND across its members, and false when
+`HandlesUserVerification` are the AND across its members, and false when
 it has none (`go-xkms/pkg/fido2/authenticator/keybackend/composite.go`). This is a lower
 bound that holds for every credential, so it is used only where the owning
 backend is not known yet:
