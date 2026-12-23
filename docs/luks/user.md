@@ -21,13 +21,18 @@ layers, and either one alone gives you only that layer.
 
 ## Setting it up
 
-\1
-
 From the CLI, create the container before running anything else. It needs root:
 
 ```
 sudo HOME="$HOME" xkey luks2 seal --size 500M    # default size is 100M
 ```
+
+Every `luks2` command (`seal`, `unseal`, `lock`, `import-data`, `migrate`,
+`wipe`) finds the xKey home from the environment it runs in (`XKEY_HOME`,
+else `$HOME`), not from the user who called `sudo`. Where `sudo` resets `HOME`
+to root's, pass your own every time, as the commands on this page do with
+`sudo HOME="$HOME" xkey luks2 ...`, or name the files with `--path` and
+`--mount-point`. `seal` prints the LUKS file and mount point it used.
 
 The container is `~/.xkey/xkey.luks` (or `$XKEY_HOME/xkey.luks`), and it is
 mounted on `~/.xkey`. The unlock gate described below looks only at this
@@ -62,7 +67,7 @@ Encrypted storage detected at /home/you/.xkey/xkey.luks
 Run with sudo to unlock: sudo xkey luks2 unseal
 ```
 
-Run `sudo xkey luks2 unseal`, enter your passphrase, then re-run your
+Run `sudo HOME="$HOME" xkey luks2 unseal`, enter your passphrase, then re-run your
 original command. If you're already root, xKey prompts for the passphrase
 directly, inline, and continues.
 
@@ -74,7 +79,7 @@ pin *`, `xkey usb *`, `xkey provision *`, and `xkey extension host`.
 ## Locking it again
 
 ```bash
-sudo xkey luks2 lock       # CLI
+sudo HOME="$HOME" xkey luks2 lock       # CLI
 ```
 
 or the "Lock" action in the GUI's storage settings. Locking closes the
@@ -91,8 +96,8 @@ passphrase unless you kept a manual copy.
 ## Migrating and resizing
 
 ```bash
-sudo xkey luks2 migrate --size 500M          # grow, keep same passphrase
-sudo xkey luks2 migrate --wipe --wipe-standard dod7   # grow and securely erase the old container
+sudo HOME="$HOME" xkey luks2 migrate --size 500M          # grow, keep same passphrase
+sudo HOME="$HOME" xkey luks2 migrate --wipe --wipe-standard dod7   # grow and securely erase the old container
 ```
 
 ## If `seal` or `import-data` is interrupted partway through
@@ -175,28 +180,26 @@ temporary mount point still mounted, deleting it would destroy the data
 just copied into it, so `import-data` reports it instead:
 
 ```
-Warning: /tmp/xkey-import-1234567890 is still mounted; leaving it in
-place. Run 'xkey luks2 lock' against it, then remove it manually once
-its contents are no longer at risk.
+Warning: /tmp/xkey-import-1234567890 is still mounted; leaving it in place. Run 'xkey luks2 lock' against it, then remove it manually once its contents are no longer at risk.
 ```
 
 In that case, confirm its contents look right, then lock it by mount point
 and remove the now-empty directory:
 
 ```bash
-sudo xkey luks2 lock --mount-point <path>
+sudo HOME="$HOME" xkey luks2 lock --mount-point <path>
 sudo rmdir <path>
 ```
 
 If `import-data --unseal` fails at the very last step, after reporting
 success and copying your data in, your data is already safe inside the
-locked container; you just need `sudo xkey luks2 unseal` to open it — no
+locked container; you just need `sudo HOME="$HOME" xkey luks2 unseal` to open it — no
 temporary mount point is involved at that point.
 
 ## Destroying an encrypted volume for good
 
 ```bash
-sudo xkey luks2 wipe --standard dod7
+sudo HOME="$HOME" xkey luks2 wipe --standard dod7
 ```
 
 This overwrites the container file with the selected pattern before

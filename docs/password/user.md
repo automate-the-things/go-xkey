@@ -61,8 +61,7 @@ xkey touch --password "DatabaseProd"
 virtual keyboard is unavailable, typing will not work.
 
 `xkey fido2` types from the password store in its own data directory
-(`XKEY_DATA_DIR` or the `data_dir` config key, else the xKey home from
-`XKEY_HOME` or `$HOME`). Where `sudo` resets `HOME` to root's, `sudo xkey
+(`XKEY_DATA_DIR`, else the xKey home from `XKEY_HOME` or `$HOME`). Where `sudo` resets `HOME` to root's, `sudo xkey
 fido2` reads root's store, not the one you filled with `xkey password add`:
 run it as `sudo HOME="$HOME" xkey fido2`.
 
