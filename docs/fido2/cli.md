@@ -49,8 +49,6 @@ PINs are managed by `xkey pin`: `set-so`, `set-user` (`pin_set.go:32`, `:61`),
 
 ## `xkey touch`
 
-## `xkey touch`
-
 Approves a pending user-presence request over IPC, or types a stored
 password via the virtual keyboard (`touch.go`).
 
