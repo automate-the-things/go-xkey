@@ -1,0 +1,27 @@
+# ACME Client Namespace — CLI
+
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
+> Design: [architecture.md](architecture.md). Code and tests: [engineering.md](engineering.md).
+
+## Verbs
+
+| Verb | Purpose | State |
+|---|---|---|
+| `account register\|update\|deactivate` | Create and manage the ACME account | Implemented (CLI, GUI) |
+| `enroll` | Enroll the local TPM through `--challenge` `enroll-01`, `endorse-01` or `device-attest-01` (`--ip` required unless `device-attest-01`); writes PEM to `--out-dir` or stdout: the issued certificate to the file of its role (`idevid.pem`, `ek.pem` or `attested.pem`), then `iak.pem` and `chain.pem`, written only when present (only `enroll-01` returns them) | Implemented (CLI, GUI) |
+| `endorse` | Obtain an EK certificate for the local TPM through `endorse-01` (`--ip` required); writes the PEM certificate only, to `--out` or stdout | Implemented (CLI, GUI) |
+| `renew` | Renew an issued certificate (`--cert`, `--domain`, `--challenge`, `--csr`, all required: the ACME client has no default challenge and cannot derive a CSR from the old certificate; `--authz-type` defaults to `dns`, `--http-addr` to `:80`, `--timeout` to 2m); writes the PEM certificate only, to `--out` or stdout | Implemented (CLI, GUI) |
+| `revoke` | Revoke an issued certificate (`--cert`, `--reason` RFC 5280 name or number, default `unspecified`) | Implemented (CLI, GUI) |
+
+## Flags
+
+Shared flags: `--directory` (ACME directory URL), `--account-key` (PEM
+account key; never printed), `--trusted-root` (repeatable) and
+`--system-roots`, and for a server that requires external account
+binding, `--eab-kid` with `--eab-hmac-key-file` (a file holding the
+base64url HMAC key). `enroll` and `endorse` share `--port` (default
+`8080`), `--listen-host`, `--common-name`, `--timeout` (default 30s),
+`--data-dir`, `--tpm-device` and `--tpm-simulator`. `account register`
+takes one `--contact`, `account update` a repeatable `--contact`.
+`account deactivate` is irreversible and needs `--yes`.
