@@ -49,6 +49,7 @@ Every command accepts these (`cmd/xkey/cmd/root.go:221-243`):
 | First-run setup | [setup-wizard](../setup-wizard/) |
 | Deployment | [deployment.md](deployment.md) |
 | Upgrades | [upgrade.md](upgrade.md) |
+| Backup and restore (`xkey backup`) | [backup.md](backup.md) |
 
 ## Connecting to an xkmsd server
 

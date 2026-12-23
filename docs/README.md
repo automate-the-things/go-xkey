@@ -119,7 +119,7 @@ tag; without it they are stubs that report the feature unavailable.
 | `xkey ssh` | `keys`, `host-keys`, `authorized-keys`, `connect`, `console`, `profile`, `local`, `sessions` | [ssh/cli.md](ssh/cli.md) |
 | `xkey luks2` | `seal`, `unseal`, `lock`, `wipe`, `migrate`, `import-data` | [luks/cli.md](luks/cli.md) |
 | `xkey barrier` | `init`, `seal`, `unseal`, `status` | [seal/cli.md](seal/cli.md) |
-| `xkey backup` | `create`, `restore`, `list`, `contents`, `to-device`, `from-device` | [seal/user.md](seal/user.md) |
+| `xkey backup` | `create`, `restore`, `list`, `contents`, `to-device`, `from-device` | [configuration/backup.md](configuration/backup.md) |
 | `xkey extension` | `install`, `uninstall`, `status`, `serve`, `unpair`, `pair-status` | [autofill/cli.md](autofill/cli.md) |
 | `xkey browser` | `launch` | [browser-trust-injection/cli.md](browser-trust-injection/cli.md) |
 | `xkey agent` | `start`, `stop`, `status`, `code`, `pending`, `approve`, `reject`, `remove` | [agent/cli.md](agent/cli.md) |
@@ -199,7 +199,7 @@ index's own row: the documentation describes what `main` does today.
 | Folder | What it covers |
 |---|---|
 | [architecture/](architecture/) | How the app is put together: backend selection, stores, setup and unlock |
-| [configuration/](configuration/) | The CLI's and the desktop app's config files, enterprise mode and enterprise setup |
+| [configuration/](configuration/) | The CLI's and the desktop app's config files, enterprise mode and enterprise setup, the xkmsd connection, backup and restore |
 | [testing/](testing/) | Test suites that need a phone or a live xkmsd |
 | [roadmap/](roadmap/) | Designs for the future SPEC features |
 | [reference/](reference/) | The standards the code implements |
