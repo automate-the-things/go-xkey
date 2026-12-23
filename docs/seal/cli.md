@@ -1,6 +1,7 @@
 # Seal & Auto-Unseal — CLI
 
-> **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkey` · Last verified: 2026-10-07
+> **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 Every flag below is verified against `xkey <group> <verb> --help` built from
 this checkout. See [architecture.md](architecture.md) for the auto-unseal
@@ -22,7 +23,7 @@ First-time setup: generates a root key and seals it.
 | `--strategy string` | auto-detect (tpm2 if available, else software) | `software`, `tpm2`, `pkcs11`, `aws_kms`, `gcp_kms`, `azure_kv`, or `vault` |
 | `--aws-region string` | none | AWS region for `--strategy aws_kms` |
 | `--aws-endpoint string` | AWS default | Custom AWS KMS endpoint (testing only) |
-| `--aws-key-id string` | none | Existing AWS KMS key ID, ARN, alias, or alias ARN to seal under instead of provisioning a CMK (go-xkms#842) |
+| `--aws-key-id string` | none | Existing AWS KMS key ID, ARN, alias, or alias ARN to seal under instead of provisioning a CMK |
 | `--gcp-project-id string` | none | GCP project ID for `--strategy gcp_kms` |
 | `--gcp-location string` | none | GCP KMS location (e.g. `us-east1`) |
 | `--gcp-key-ring string` | none | GCP KMS key ring ID |
@@ -34,9 +35,10 @@ First-time setup: generates a root key and seals it.
 | `--pkcs11-library string` | none | PKCS#11 module path for `--strategy pkcs11` |
 | `--pkcs11-token string` | none | PKCS#11 token label for `--strategy pkcs11` |
 
-`--strategy pkcs11` saves the module and token label to the config file
-(`barrier.pkcs11`), then reads the token user PIN and seals it under
-this host's Platform SRK and the platform PCR policy (go-xkms#677). The PIN
+`--strategy pkcs11` saves the module and token label to
+`~/.config/xkey/xkey.yaml` (`barrier.pkcs11`; see below for the file the
+CLI reads), then reads the token user PIN and seals it under
+this host's Platform SRK and the platform PCR policy. The PIN
 is prompted for on a terminal, or read from the first line of piped
 standard input, before the barrier password. It is never a flag and never
 written to the config. Every later unseal releases the PIN from the TPM and
@@ -47,9 +49,8 @@ released, and `barrier init` has to be run again on a fresh data directory.
 The four cloud KMS strategies need no PIN or HSM slot, and no pre-provisioned
 key identifier is required: left unset, the seal key is resolved (or created
 on first use) automatically under a fixed name, the same one `xkmsd` uses,
-through the ONE composition path both share (`sdk/go.BuildCloudKMSStrategy`,
-go-xkms#757). `aws_kms` is the one strategy that also accepts an
-operator-supplied identifier (`--aws-key-id`, go-xkms#842): set it to seal
+through the ONE composition path both share (`go-xkms/sdk/go.BuildCloudKMSStrategy`). `aws_kms` is the one strategy that also accepts an
+operator-supplied identifier (`--aws-key-id`): set it to seal
 under an existing CMK instead. A malformed value is rejected with a typed
 error when the strategy is built; a well-formed one that names no key AWS
 KMS actually has fails the same way, rather than silently provisioning an
@@ -59,10 +60,14 @@ credential fields unset for ambient credentials —
 the AWS SDK default chain, GCP Application Default Credentials, Azure
 `DefaultAzureCredential`, or Vault's `VAULT_TOKEN` environment variable,
 depending on the strategy — or set an explicit `*SecretValue` reference by
-hand in the config file (`~/.config/xkey/xkey.yaml`, under
-`barrier.cloud_kms.<provider>`). `xkey barrier init` persists the
-non-secret connection settings there too, so a later `xkey barrier unseal`
-or `xkey extension serve` needs no flags to rebuild the same strategy. A
+hand in the config file, under `barrier.cloud_kms.<provider>`.
+`xkey barrier init` saves the non-secret connection settings to
+`~/.config/xkey/xkey.yaml`, the desktop app's file. The CLI reads
+`$XKEY_HOME/config.yaml` (or `~/.xkey/config.yaml`), then
+`/etc/xkey/xkey.yaml`, so a later `xkey barrier unseal` or
+`xkey extension serve` finds them only when given
+`--config ~/.config/xkey/xkey.yaml` or after they are copied into the
+CLI's file (see [configuration](../configuration/app-configuration.md)). A
 binary built without the matching Go build tag (`awskms`, `gcpkms`,
 `azurekv`, `vault`) reports a typed error naming the tag rather than
 silently falling back to another strategy.
@@ -73,7 +78,8 @@ Decrypts the root key and derives the DEK. Accepts a piped password on
 stdin — it is not an interactive-only command:
 
 ```bash
-echo "$BARRIER_PASSWORD" | xkey barrier unseal
+read -rs BARRIER_PASSWORD
+printf '%s\n' "$BARRIER_PASSWORD" | xkey barrier unseal
 ```
 
 | Flag | Default | Meaning |
@@ -95,7 +101,7 @@ Zeroes the DEK. Idempotent.
 ## `xkey tpm policy auto-unseal`
 
 The named TPM policies themselves are managed with `xkey tpm policy`,
-documented in [docs/tpm-policies/cli.md](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm-policies/cli.md).
+documented in [go-xkms/docs/tpm-policies/cli.md](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm-policies/cli.md).
 The verb that belongs to this feature is `auto-unseal`:
 
 | Usage | Notes |
@@ -114,7 +120,7 @@ barrier`) both accept the barrier flags below. For a `tpm2`-strategy
 barrier they try TPM-policy auto-unseal first, then a direct TPM unseal. For a
 cloud KMS strategy (`aws_kms`, `gcp_kms`, `azure_kv`, `vault`) they rebuild
 the backend from the connection settings `xkey barrier init` persisted to
-the config file and unseal with it — no password. For `pkcs11` they release
+the config file the CLI reads (see `xkey barrier init`) and unseal with it — no password. For `pkcs11` they release
 the token PIN that `xkey barrier init` sealed to the TPM, log in to the token
 named in the config file, and unseal, again with no password. For `software`
 they need a password. `shamir` is refused with a typed error naming the
@@ -171,7 +177,8 @@ xkey barrier init --strategy tpm2
 # A human captures the current boot state as a named TPM policy and seals
 # the barrier password under it
 xkey tpm policy create boot-policy --pcrs 0,2,4,7 --bank sha256
-echo "$BARRIER_PASSWORD" | xkey tpm policy auto-unseal boot-policy
+read -rs BARRIER_PASSWORD
+printf '%s\n' "$BARRIER_PASSWORD" | xkey tpm policy auto-unseal boot-policy
 
 # From then on, an agent's unseal needs no password
 xkey barrier unseal --auto
@@ -180,6 +187,7 @@ xkey barrier unseal --auto
 xkey extension serve --socket /run/xkey/xkey.sock
 
 # A PKCS#11 token seals the root key; its PIN (first line) is sealed to the TPM
+read -rs TOKEN_PIN
 printf '%s\n%s\n%s\n' "$TOKEN_PIN" "$BARRIER_PASSWORD" "$BARRIER_PASSWORD" |
   xkey barrier init --strategy pkcs11 \
     --pkcs11-library /usr/lib/softhsm/libsofthsm2.so --pkcs11-token xkey-barrier
