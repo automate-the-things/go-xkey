@@ -389,7 +389,9 @@ xkey fido2 \
     --socket "$XDG_RUNTIME_DIR/xkey/xkey.sock"
 ```
 
-- `--storage file` — credentials survive a restart (`memory` is the default).
+- `--storage file` — the PIN and the credential records survive a restart
+  (`memory` is the default); the signing keys of the `software` and `tpm2`
+  backends do not.
 - `--backend tpm2` — the credential is bound to the machine, which is the whole
   justification for automating its use.
 - `--require-touch=false` — no human to touch; the PIN on each ceremony is the

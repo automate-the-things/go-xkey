@@ -36,12 +36,17 @@ xkey fido2 \
 - **`--require-touch=false`** — after a verified PIN, do not ask for a touch.
   The PIN is the deliberate act, and the job can send it.
 - **`--notify none`** — stops it prompting for someone who is not there.
-- **`--storage file`** — credentials survive a restart (`memory` is the default
-  and does not). The file is not encrypted; `--storage barrier` encrypts it.
-  It lives in `~/.xkey/data/fido2` unless `--storage-path` names another
+- **`--storage file`** — the PIN and the credential records survive a restart
+  (with `memory`, the default, nothing does). The signing keys do not: the
+  `software` and `tpm2` backends hold them in memory, so after a restart a
+  credential registered earlier no longer signs. To keep credentials between
+  runs, use `--storage barrier --backend software` after `xkey barrier init
+  --strategy software`. The file is not encrypted; `--storage barrier` encrypts
+  it. It lives in `~/.xkey/data/fido2` unless `--storage-path` names another
   directory.
 - **`--backend tpm2`** — the credential is bound to this machine and cannot be
-  copied off it. This is the part that makes automating its use reasonable.
+  copied off it. It lasts only as long as the daemon that created it, with
+  every `--storage`. This is the part that makes automating its use reasonable.
 
 There is no flag that satisfies user verification without a human. The PIN
 you send with each ceremony is the verification; the authenticator reports it
@@ -133,8 +138,9 @@ xkmsctl --server "$XKMS" --token "$(xkey auth token --server "$XKMS")" key list
 `auth register` needs a PIN on the authenticator; a new store has none,
 which is why the first start passes `--set-pin-stdin`. That flag sets the
 first PIN only: on a store that already holds one, `xkey fido2` refuses to
-start, so a job that keeps its store between runs drops `--set-pin-stdin`
-after the first.
+start, so a job that keeps its store between runs drops `--set-pin-stdin` after
+the first. With `--storage file` and `--backend tpm2`, as here, a kept store
+holds the PIN but no usable signing key, so each run registers again.
 
 `XKEY_IPC_SOCKET` is how the SDK finds the running xkey rather than wanting a
 key file.
@@ -373,7 +379,7 @@ up, and the SSH public key and fingerprint. It never prints a secret.
 | a dialog nobody sees | `--notify dialog` in an unattended context | `--notify none`, or `--notify log` to keep a record |
 | `daemon is not running` | the daemon is not running, or `--socket` disagrees | start `xkey fido2`; check the path |
 | the SDK will not authenticate | `XKEY_IPC_SOCKET` unset or wrong | export it |
-| credentials gone after the job restarts | `--storage memory` | use `--storage file` |
+| credentials gone after the job restarts | `--storage memory`, `--storage file` with the `software` backend, or `--backend tpm2` with any storage | use `--storage barrier --backend software` |
 | the PIN turned up in a CI log | a leftover `--pin <value>` in a script | switch to `--pin-stdin` — `auth`, `unlock` and `provision` have no `--pin` flag at all (on `xkey fido2`, `--pin` is only the on/off switch for PIN support) |
 | `unlock` refuses every PIN, even one you know is right | the unlock-attempt budget hit zero | `xkey pin reset-lockout` against the daemon's data directory |
 | it works locally, not in the container | `$XDG_RUNTIME_DIR` differs, or no TPM | set `--socket` explicitly; check the backend |
