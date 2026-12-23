@@ -17,8 +17,10 @@ JSON-RPC-over-Noise protocol documented in phone-hsm's
 (`go-xkms/pkg/pairingproto/protocol.go`, re-exported to go-xkey through
 `go-xkms/sdk/go/pairingproto`), the `local.*` methods behind
 `ListFido2Credentials`, `SignFido2Assertion` and `VerifyUser`, and the
-`local.*`/`remote.*` bridge methods used once `EnableBidirectional` is active. This document does not
-restate that catalog.
+`local.*`/`remote.*` bridge methods used once `EnableBidirectional` is active.
+No command and no app view calls `GetDeviceInfo`, `SendPairingConfirm`,
+`ListFido2Credentials`, `SignFido2Assertion` or `Ping`: they are Go API only.
+This document does not restate that catalog.
 
 ## GUI: `PhoneService` (Wails-bound)
 
@@ -34,11 +36,11 @@ view (`frontend/src/views/Pairing.svelte`, `PairingDetail.svelte`,
 | `IsConnected` | `() bool` | `phone_service.go:551` |
 | `ConnectedDeviceName` | `() string` | `phone_service.go:557` |
 | `ListDevices` | `() ([]PairedDevice, error)` | `phone_service.go:565` |
-| `GetDeviceStatus` | `(name string) (*DeviceStatus, error)` | `phone_service.go:587` |
+| `GetDeviceStatus` | `(name string) (*DeviceStatus, error)`; always returns an error | `phone_service.go:587` |
 | `Scan` | `(timeoutSeconds int) ([]DiscoveredDevice, error)` | `phone_service.go:595` |
 | `Pair` | `(address string) (*PairedDevice, error)` | `phone_service.go:666` |
 | `Unpair` | `(name string) error` | `phone_service.go:1008` |
-| `SetDeviceAsBackend` | `(name string, enabled bool) error` | `phone_service.go:1113` |
+| `SetDeviceAsBackend` | `(name string, enabled bool) error`; no view calls it | `phone_service.go:1113` |
 | `GetBackendDevices` | `() ([]PairedDevice, error)` | `phone_service.go:1140` |
 | `Connect` | `(name string) error` | `phone_service.go:1165` |
 | `Disconnect` | `(name string) error` | `phone_service.go:1381` |

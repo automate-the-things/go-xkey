@@ -98,12 +98,12 @@ Both roles use the same 7-byte wire header from
 `go-xkms/pkg/pairingproto/fragmentation.go` (`FragmentHeaderSize`): `[1 byte flags][2 bytes sequence][2 bytes
 total][2 bytes length]`, flags `0x01` first / `0x02` last / `0x03` single /
 `0x00` middle. `MinMTU = 23` (`pairingproto`) and the central's
-`DefaultMTU = 247` (`pkg/phone/phone.go:83`) come straight from BLE 4.0's floor and
-the ATT default negotiated MTU. The peripheral cannot read back the ATT
-MTU the central actually negotiated — `tinygo.org/x/bluetooth`'s
-`DeviceCharacteristic.GetMTU` exists only on the central side — so it
-reserves 7 bytes of headroom per notification rather than the strict
-3-byte `ATT_HANDLE_VALUE_NTF` header cost, documented in
+`DefaultMTU = 247` (`pkg/phone/phone.go:83`) are fixed values: neither role
+adapts its fragment size to the MTU the link negotiated. The peripheral cannot
+read back the ATT MTU the central actually negotiated —
+`tinygo.org/x/bluetooth`'s `DeviceCharacteristic.GetMTU` exists only on the
+central side — so it reserves 7 bytes of headroom per notification rather than
+the strict 3-byte `ATT_HANDLE_VALUE_NTF` header cost, documented in
 `pkg/phone/ble_notify.go:30-41`.
 
 ## Security model — what the code actually establishes
