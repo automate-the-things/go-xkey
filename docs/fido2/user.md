@@ -17,7 +17,7 @@ user cannot open; that is why the lines below use `sudo`. To run it without
 
 ```bash
 sudo xkey uhid setup      # loads uhid, installs the udev rule, adds you to group input
-# log out and back in, then (after xkey barrier init, with XKEY_BARRIER_PASSWORD set):
+# log out and back in, then (after xkey barrier init --strategy software, with XKEY_BARRIER_PASSWORD set):
 xkey fido2 --storage barrier
 ```
 
@@ -66,8 +66,8 @@ root's home, without it yours, so `sudo xkey fido2 --storage file` and
 
 `--backend` accepts only `software`, `tpm2` and `phone`. Credentials are kept
 in memory unless `--storage file` or `--storage barrier` is given.
-`--storage barrier` needs `xkey barrier init` first and the barrier password
-from `--barrier-password-stdin`, `--barrier-password-file` or
+`--storage barrier` needs `xkey barrier init --strategy software` first and
+the barrier password from `--barrier-password-stdin`, `--barrier-password-file` or
 `XKEY_BARRIER_PASSWORD`. Passkeys stay usable after a restart only with
 `--storage barrier --backend software`, or with `--backend phone` and `file`
 or `barrier` storage: `--storage file` keeps the PIN and the credential

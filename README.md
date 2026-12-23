@@ -157,8 +157,16 @@ it, type the password and press Enter, then paste the next block.
 read -rs XKEY_BARRIER_PASSWORD && export XKEY_BARRIER_PASSWORD
 ```
 
+`xkey barrier init` asks for the password twice in the terminal, so it is a
+block of its own as well: paste it and type the password you exported, twice.
+
 ```sh
-xkey barrier init --strategy software   # asks for the same password twice
+xkey barrier init --strategy software
+```
+
+Then store the secret and read a code:
+
+```sh
 echo JBSWY3DPEHPK3PXP | xkey oath add --name GitHub --issuer GitHub --secret-stdin
 xkey oath generate GitHub
 ```

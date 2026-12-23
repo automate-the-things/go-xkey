@@ -5,23 +5,51 @@
 
 ## Set up the barrier
 
-```bash
-xkey barrier init                    # auto-detects TPM 2.0, else asks for a password
-xkey barrier init --strategy tpm2    # force TPM hardware sealing
-xkey barrier init --strategy software
+`xkey barrier init` picks TPM 2.0 when the host has one, else software, and
+always asks for the barrier password, twice, in the terminal. `--strategy`
+forces a strategy. Run one of these commands, on its own:
 
-# Or seal to a cloud KMS instead of local hardware:
+```bash
+xkey barrier init                    # TPM 2.0 when present, else software
+```
+
+```bash
+xkey barrier init --strategy tpm2    # force TPM hardware sealing
+```
+
+```bash
+xkey barrier init --strategy software
+```
+
+Or seal to a cloud KMS instead of local hardware, with one of:
+
+```bash
 xkey barrier init --strategy aws_kms --aws-region us-east-1
-# ...or seal under a CMK you already manage, instead of a new one xkey creates:
+```
+
+```bash
+# Seal under a CMK you already manage, instead of a new one xkey creates
 xkey barrier init --strategy aws_kms --aws-region us-east-1 \
   --aws-key-id arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab
+```
+
+```bash
 xkey barrier init --strategy gcp_kms --gcp-project-id my-project \
   --gcp-location us-east1 --gcp-key-ring xkey-barrier
-xkey barrier init --strategy azure_kv --azure-vault-url https://my-vault.vault.azure.net/
-xkey barrier init --strategy vault --vault-address https://vault.example.com:8200
+```
 
-# Or seal under a key on a PKCS#11 HSM token (prompts for the token PIN,
-# then the barrier password):
+```bash
+xkey barrier init --strategy azure_kv --azure-vault-url https://my-vault.vault.azure.net/
+```
+
+```bash
+xkey barrier init --strategy vault --vault-address https://vault.example.com:8200
+```
+
+Or seal under a key on a PKCS#11 HSM token (it asks for the token PIN, then
+the barrier password):
+
+```bash
 xkey barrier init --strategy pkcs11 \
   --pkcs11-library /usr/lib/softhsm/libsofthsm2.so --pkcs11-token xkey-barrier
 ```

@@ -17,8 +17,8 @@ Browsers and every other WebAuthn consumer then see it as hardware.
 xkey fido2 --storage barrier --pin --require-touch
 ```
 
-`--storage barrier` needs `xkey barrier init` first and the barrier password
-(see below).
+`--storage barrier` needs `xkey barrier init --strategy software` first and
+the barrier password (see below).
 
 ### Storage
 
@@ -321,7 +321,8 @@ xkey fido2 profile show
 
 ## A working starting point
 
-Run `xkey barrier init` once first, then:
+Run `xkey barrier init --strategy software` once first, on its own (it asks
+for the password twice in the terminal), then:
 
 ```
 xkey fido2 \

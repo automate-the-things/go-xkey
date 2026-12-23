@@ -97,10 +97,17 @@ credential that lets the phone trust your desktop back. If you have set up a
 barrier (`xkey barrier init`, or the desktop GUI's setup wizard), xkey seals
 this key under it the same way it protects everything else under `xkey
 barrier`, and never writes it to disk in the clear. If you have **not** set
-one up, xkey pairs anyway, exactly as it always has, and tells you about it:
+one up, xkey pairs anyway, exactly as it always has, and tells you about it.
+To protect it, run `xkey barrier init` on its own (it asks for the password
+twice in the terminal):
 
 ```
-xkey barrier init                                            # optional, protects this key
+xkey barrier init
+```
+
+then pair:
+
+```
 xkey device pair --barrier-password-file /run/secrets/xkey-barrier
 ```
 
