@@ -95,9 +95,8 @@ separate "resync now" verb.
   no certificate injection at all. If you recently flipped a family between
   isolated and shared mode, launch once more: the store for the newly
   selected mode may not have been synced yet.
-- **Firefox specifically.** If you were relying on the legacy
-  `~/.xkey/browsers/firefox/policies.json` file being read by a system-wide
-  Firefox policy deployment, note that the *launched* isolated-profile
+- **Firefox specifically.** If a system-wide Firefox policy
+  deployment reads `~/.xkey/browsers/firefox/policies.json`, note that the *launched* isolated-profile
   Firefox does not depend on that file at all — it reads its own profile's
   certificate database directly. The `policies.json` file is written for
   operators who want to deploy the trust bundle through Firefox's supported

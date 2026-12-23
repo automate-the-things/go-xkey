@@ -357,8 +357,8 @@ OATH, passwords). It is orthogonal to `storage_type`, which chooses plain-disk
 vs LUKS at-rest encryption for the data directory (`config.go:345-350`).
 
 - `file` (default) — one flat file per key under the data directory
-  (`<dir>/<key>`). This is xkey's historical on-disk layout, so switching to it
-  (or staying on it) requires **no data migration**.
+  (`<dir>/<key>`). It is the default on-disk layout, so using it needs **no
+  data migration**.
 - `pebble` — an embedded PebbleDB (LSM-tree) database directory.
 - `memory` — ephemeral, non-durable; for testing only.
 

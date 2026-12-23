@@ -116,8 +116,8 @@ store lives" table). In order:
 
 `--session-store`'s flag value is, in every case, also used to derive the
 default log-file and PID-file directories for `--background`/
-`--auto-refresh` — those are never secret, so they keep the historical
-`~/.xkey/logs`/`~/.xkey/pids` layout regardless of where the session data
+`--auto-refresh` — those are never secret, so they stay in
+`~/.xkey/logs`/`~/.xkey/pids` regardless of where the session data
 itself lands.
 
 ```
@@ -215,8 +215,7 @@ xkey oidc stop [provider] [flags]
 
 Manage saved provider configurations (`oidc-providers.json` in the parent
 directory of `--token-store`, `~/.xkey/oidc-providers.json` by default
-— unaffected by the barrier decision; provider configuration is out of
-scope for go-xkms#4, which covers the token store only).
+— not kept under the barrier, which covers the token store only).
 
 ```
 xkey oidc providers list [--token-store <dir>]
@@ -627,7 +626,7 @@ xkey oidc refresh [flags]
 | `--provider` | | Use a saved provider's manual endpoints and token encoding; required to refresh a provider added with manual endpoints |
 
 Without `--provider`, refresh re-discovers the issuer's endpoints from its
-`.well-known` document and posts a form-encoded request, exactly as before.
+`.well-known` document and posts a form-encoded request.
 With `--provider`, it uses that provider's saved manual endpoints (skipping
 discovery, same as login) and token encoding, so a provider configured
 without discovery keeps working after the initial login.
