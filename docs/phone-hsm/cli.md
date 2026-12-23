@@ -11,6 +11,9 @@ config key `device.trust_new_devices`, `false`).
 
 ## Pairing
 
+`device pair` is refused until the phone app is allow-listed in
+`devices.yaml`: see [Before you pair](user.md#before-you-pair-allow-list-the-phone-app).
+
 | Verb | Flags |
 |---|---|
 | `device scan` | `--timeout` (scan timeout; default from `device.scan_timeout`, `30s`) |
