@@ -146,7 +146,9 @@ redeclared in xkey — `PKCS11Service.SetManager` /
   in-process call does.
 - The only xkey caller that picks a transport, `xkey usb device start`,
   picks it from the local app access setting and never falls back: off
-  means `EmbeddedTransport`, on means `IPCTransport` plus a `Connect`
+  means `NewEmbeddedTransport`, which fails with `ErrServiceNotInitialized`
+  because `start` never initializes the xkms service, so no keys are
+  opened in that process; on means `IPCTransport` plus a `Connect`
   probe, and a failed probe is `ErrUSBDeviceGUINotListening`
   (`usbDevicePKCS11Transport`, `cmd/xkey/cmd/usb_device.go`). The GUI's
   socket, and so the IPC transport, exists only while the setting is on
@@ -171,7 +173,7 @@ redeclared in xkey — `PKCS11Service.SetManager` /
 | Source | Key / variable | Read by |
 |---|---|---|
 | Environment | `XKEY_IPC_SOCKET` | `ipc.DefaultSocketPath` (`ipc.EnvSocketPath`), through `pkcs11.NewIPCTransport` — overrides the default socket path when the constructor argument is empty |
-| GUI settings | `local_app_access_enabled` (`$XDG_CONFIG_HOME/xkey/gui.json`, default off) | `xkey usb device start` — selects `IPCTransport` when on, `EmbeddedTransport` when off; the GUI opens its socket only when on |
+| GUI settings | `local_app_access_enabled` (`$XDG_CONFIG_HOME/xkey/gui.json`, default off) | `xkey usb device start` — selects `IPCTransport` when on; when off it asks for `EmbeddedTransport`, which fails with `ErrServiceNotInitialized` because `start` never initializes the xkms service; the GUI opens its socket only when on |
 | Environment | `SOFTHSM2_CONF` | `PKCS11Service.ensureSoftHSM2Config` — if already set, xkey does not write a SoftHSM2 config of its own |
 | Config file | `backends.local[].category == "pkcs11"`, `backends.local[].pkcs11.library_path` | `PKCS11Service.persistModule` (write) / `App.restorePKCS11Modules` (read) — `pkg/config.LocalBackendConfig` / `PKCS11BackendConfig` |
 | CLI flags | `--pkcs11-library`, `--pkcs11-token`, `--pkcs11-pin-stdin`, `--pkcs11-so-pin-stdin` (on `xkey piv`) | `buildPIVConfig` (`cmd/xkey/cmd/piv.go`) — see [cli.md](cli.md) |
