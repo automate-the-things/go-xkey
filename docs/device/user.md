@@ -11,8 +11,10 @@ see [phone-hsm/user.md](../phone-hsm/user.md).
 
 ## Pair a phone over Bluetooth
 
-Requires a binary built with the `ble` tag. The release binaries are not:
-build from source with `make build`, or `make build-cli` for the CLI only.
+Requires a binary built with the `ble` tag. The release binaries published up
+to 23 December 2026 are built without it. `go version -m <binary>` prints the
+build's `-tags` line, which must name `ble`; otherwise build from source with
+`make build`, or `make build-cli` for the CLI only (both include `ble`).
 
 ### Allow the phone app first
 

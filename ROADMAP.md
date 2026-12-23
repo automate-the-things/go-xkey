@@ -39,7 +39,8 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **acme** — the `xkey acme` namespace (account, enroll, endorse, renew, revoke) over `go-xkms/pkg/acme/client` through `sdk/go` — [#2085](https://github.com/automate-the-things/go-xkms/issues/2085), [SPEC](docs/SPEC.md#features) — done
 - **phone-verify-user** — on-demand user verification from the paired phone — [#1764](https://github.com/automate-the-things/go-xkms/issues/1764), [SPEC](docs/SPEC.md#features) — done
 - **xkey-ci-coverage** — the unit suite with `-race` and coverage in shards, held to `COVERAGE_THRESHOLD` 90 by `image-coverage` — [#2629](https://github.com/automate-the-things/go-xkms/issues/2629), [#2906](https://github.com/automate-the-things/go-xkms/issues/2906), [SPEC](docs/SPEC.md#features) — done
-- **tcg-enrollment-interop** — the desktop side of IAK and IDevID enrollment against the phone's wire format — [#38](https://github.com/automate-the-things/go-xkey/issues/38), [SPEC](docs/SPEC.md#features) — done
+- **tls-no-fallback** — no plaintext agent connection, TLS 1.3 only, no early data — [#75](https://github.com/automate-the-things/go-xkey/issues/75), [SPEC](docs/SPEC.md#features) — done
+- **tpm-honest-results** — no unproven attestation answer to the phone, no ignored TPM provisioning failure — [#76](https://github.com/automate-the-things/go-xkey/issues/76), [SPEC](docs/SPEC.md#features) — done
 
 ## Now
 
@@ -51,6 +52,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **xkey-sdk-only** — xkey on `sdk/go` only, every feature kept in both modes; the embedded client and five test files remain — [#2084](https://github.com/automate-the-things/go-xkms/issues/2084), [SPEC](docs/SPEC.md#features) — open
 - **phone-tcp-opt-in** — the TCP pairing transport and relay off by default; the policy fields and audit event remain — [#39](https://github.com/automate-the-things/go-xkey/issues/39), [go-xkms#2534](https://github.com/automate-the-things/go-xkms/issues/2534), [SPEC](docs/SPEC.md#features) — open
 - **docs-match-main** — every document describes what main does today — [#67](https://github.com/automate-the-things/go-xkey/issues/67), [SPEC](docs/SPEC.md#features) — open
+- **tcg-enrollment-interop** — the desktop side of IAK and IDevID enrollment against the phone's wire format — [#38](https://github.com/automate-the-things/go-xkey/issues/38), [SPEC](docs/SPEC.md#features) — open; the desktop departs from xkey-android's pinned no-EK-certificate fixture until that fixture changes
 
 ## Next
 
@@ -65,8 +67,6 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **continual-attestation** — standing from go-xkms for this machine, paired phones and agent hosts — [#72](https://github.com/automate-the-things/go-xkey/issues/72), [SPEC](docs/SPEC.md#features) — blocked: go-xkms `attestation-keeper` and `attestation-verdict-api`
 - **tpm-auto-config** — go-xkms chooses the TPM's algorithms and handles — [#73](https://github.com/automate-the-things/go-xkey/issues/73), [SPEC](docs/SPEC.md#features) — blocked: go-xkms `tpm-auto-configuration`
 - **tpm-simulator-tests-only** — the in-memory simulator leaves the main path; a software TPM is swtpm — [#74](https://github.com/automate-the-things/go-xkey/issues/74), [SPEC](docs/SPEC.md#features) — open
-- **tls-no-fallback** — no plaintext agent connection, TLS 1.3 only, no early data — [#75](https://github.com/automate-the-things/go-xkey/issues/75), [SPEC](docs/SPEC.md#features) — open
-- **tpm-honest-results** — no unproven attestation answer to the phone, no ignored TPM provisioning failure — [#76](https://github.com/automate-the-things/go-xkey/issues/76), [SPEC](docs/SPEC.md#features) — open
 - **barrier-pin-binding** — a user PIN change stops when a PIN-bound barrier does not verify the current PIN — [#8](https://github.com/automate-the-things/go-xkey/issues/8), [SPEC](docs/SPEC.md#features) — blocked: go-xkms#2588
 - **usb-store-scheme** — the `usb://` server URL for the phone's stores — [go-xkms#1775](https://github.com/automate-the-things/go-xkms/issues/1775), [SPEC](docs/SPEC.md#features) — blocked: after e2eprobe-usb
 - **oidc-dpop-hardware-key** — the AWS Console login's DPoP key on a TPM or the phone — [SPEC](docs/SPEC.md#features) — blocked: the go-xkms `dpop-signer` release

@@ -36,13 +36,16 @@ leading `v`):
 | `xkey-cli-<version>-linux-<arch>` | CLI only: `make build-cli`, the `nogui` tag, links no Wails or WebKit |
 | `xkey-cli-<version>-linux-<arch>-fips` | CLI only, FIPS 140-3 capable |
 
-All four are built with `XKEY_RELEASE_TAGS`
-(`pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault,frost`), which has neither
-`production` nor `ble`. No release asset opens the desktop GUI: without a
+All four are built with `XKEY_RELEASE_TAGS` in `.github/workflows/release.yml`,
+which has no `production` tag. For the releases published up to
+23 December 2026 it was `pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault,frost`,
+without `ble`. No release asset opens the desktop GUI: without a
 Wails tag `cmd/xkey/gui_disabled.go` is built in and a bare `xkey` prints build
-instructions. No release asset has BLE: the phone and BLE commands under
-`xkey device` are stubs, and `attest-device` and `enroll-phone` are missing
-(they have no stub). Both need a source build (`make build` or
+instructions. No release asset published up to 23 December 2026 has BLE: the
+phone and BLE commands under `xkey device` are stubs, and `attest-device` and
+`enroll-phone` are missing (they have no stub). `go version -m <binary>` prints
+the `-tags` a binary was built with. The desktop GUI, and BLE in those
+releases, need a source build (`make build` or
 `make build-local`, see [README.md](README.md#building)). Downloading and
 verifying a release is in
 [configuration/upgrade.md](configuration/upgrade.md#2-download-and-verify-the-release).

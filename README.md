@@ -135,9 +135,12 @@ four variants, each binary with a `.sha256` file:
 | `xkey-cli-<version>-linux-<arch>` | command-line tool built with the `nogui` tag |
 | `xkey-cli-<version>-linux-<arch>-fips` | command-line tool built with the `nogui` tag, FIPS 140-3 capable |
 
-None is built with the desktop tags (`production`, `webkit2_41`) or with
-`ble`: for the desktop app, or to use a phone over Bluetooth, build from
-source with `make build` (see [Build](#build)).
+None is built with the desktop tags (`production`, `webkit2_41`), and the
+releases published up to 23 December 2026 are built without `ble`.
+`go version -m <binary>` prints a binary's `-tags` line. For the desktop app,
+or to use a phone over Bluetooth with a binary whose tags lack `ble`, build
+from source with `make build` (or `make build-cli` for the CLI only; both
+include `ble`, see [Build](#build)).
 
 ```sh
 sha256sum -c xkey-<version>-linux-amd64.sha256
