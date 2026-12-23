@@ -173,7 +173,7 @@ hand.
 The home **root** is addressed the same way. `backup` keeps its default
 directory at `<root>/backups` and `device` keeps the shared `devices.yaml`
 at `<root>/devices.yaml`, both under `Resolve()` (or `ResolveForUser` under
-`sudo`), never under `$HOME/.xkey` directly (#442). A companion gate
+`sudo`), never under `$HOME/.xkey` directly. A companion gate
 (`TestNoAdHocHomeRootLiterals`) fails the build on a quoted `".xkey"` path
 segment in any command source (`datadir_adoption_test.go:733`).
 

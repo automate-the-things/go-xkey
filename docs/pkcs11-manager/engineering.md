@@ -1,6 +1,7 @@
 # PKCS#11 Module/Token Manager — Engineering Contract
 
 > **Status: NORMATIVE** · Feature: `pkcs11-manager` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface — `pkg/gui/services`
 
@@ -39,7 +40,7 @@ func (s *PKCS11Service) HasSlotModel(moduleID string, slotID uint) bool
 func (s *PKCS11Service) DetectYubiKey() YubiKeyDetectionResult
 ```
 
-`PKCS11Service` is built entirely on `xkms.PKCS11Manager` (`sdk/go`, an alias
+`PKCS11Service` is built entirely on `xkms.PKCS11Manager` (`go-xkms/sdk/go`, an alias
 for `go-xkms/pkg/pkcs11/manager.Manager`). It never imports `go-xkms/pkg/*`.
 
 ## Slot backend synchronization (this feature's subject)

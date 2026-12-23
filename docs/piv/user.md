@@ -1,6 +1,7 @@
 # PIV Certificate Management — User Guide
 
 > **Status: NORMATIVE** · Feature: `piv` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 `xkey piv` stores and manages X.509 certificates in NIST SP 800-73-4 PIV
 slots, across a software file store, TPM2 NV storage, or a PKCS#11 hardware
@@ -65,7 +66,10 @@ xkey piv --backend tpm2 status
 ```
 
 TPM2 and PKCS#11 support require a binary built with `-tags tpm2` or `-tags
-pkcs11` respectively; the release binaries carry both. Without the matching
+pkcs11` respectively. The release binaries carry both; `make build` and
+`make build-cli` add `pkcs11` (unless `WITH_PKCS11=0`) but not `tpm2`, so a
+source build for TPM2 needs the tag added. No stock build has both `ble` and
+PIV on TPM2. Without the matching
 tag, `--backend tpm2` or `--piv-storage pkcs11` fails immediately with a
 build-tag error rather than a confusing runtime failure.
 

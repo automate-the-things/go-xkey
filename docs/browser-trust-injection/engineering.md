@@ -1,6 +1,7 @@
 # Browser Trust Injection — Engineering Contract
 
 > **Status: NORMATIVE** · Feature: `browser-trust-injection` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface — `pkg/gui/services`
 
@@ -78,9 +79,8 @@ certificate whose current trust object is valid (`nssdb.go:283-403`).
   deliberately left unsigned to match what `certutil` itself writes.
 - **The HMAC input has no length prefixes** — `objectID (uint32 BE) ||
   attrType (uint32 BE) || attrValue`, matching NSS's `sftkdb_HMACSDB`
-  exactly (`encodeSignatureData`, `nssdb.go:766-776`); an earlier version
-  that substituted `0` for `objectID` and length-prefixed each value
-  produced signatures NSS silently rejected as untrusted.
+  exactly (`encodeSignatureData`, `nssdb.go:766-776`). NSS silently rejects any
+  other encoding as untrusted.
 - **Shared-mode Chrome's `~/.pki/nssdb` is only ever probed for existence,
   never written to as xkey bookkeeping** (`browserStorePresent`,
   `secure_browser_service.go:733-742`) — the trust-hash file itself always
@@ -167,9 +167,8 @@ contains (`classifyBrowser`, `secure_browser_service.go:811`): `chrome`,
 
 ## What is absent, half-built, or misdescribed
 
-- **Firefox trust is not established via `policies.json`/`MOZ_POLICIES_FILE`**
-  (the claim of the legacy `docs/browser/README.md`, absorbed and deleted,
-  go-xkms#1433); the actual mechanism is direct NSS `cert9.db` injection
+- **Firefox trust is not established via `policies.json`/`MOZ_POLICIES_FILE`**;
+  the mechanism is direct NSS `cert9.db` injection
   into the isolated profile — see [`architecture.md`](architecture.md).
   `policies.json` is still written, but only as an operator-facing artifact.
 - **No REST/gRPC/network transport surface** — this feature is reachable

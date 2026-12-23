@@ -1,20 +1,20 @@
 # API Parity Status
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Scope: how the `Backend` interface (`go-xkms/pkg/xkms/keystore.go`) and the `XKMSService` (`go-xkms/pkg/xkms/service.go`) reach each client transport of xkmsd.
 
 go-xkms reaches its key store through five client transports:
 
 - **REST**: the routes in `go-xkms/pkg/api/rest/routes.go`, under `/api/v1`.
 - **gRPC**: `KeystoreService` in `go-xkms/pkg/api/grpc/proto/xkmsv1/xkms.proto`.
-- **MCP**: the JSON-RPC dispatch table `rpcMethodHandlers` (`go-xkms/pkg/api/mcp/server.go:247`).
+- **MCP**: the JSON-RPC dispatch table `rpcMethods` (`go-xkms/pkg/api/mcp/server.go:250`).
 - **QUIC**: HTTP/3 on the REST port, advertised through Alt-Svc
-  (`go-xkms/pkg/server/server.go:2422`). The QUIC client
+  (`go-xkms/pkg/server/server.go:2725`). The QUIC client
   (`go-xkms/pkg/api/transport/quic/transport.go`) calls the same `/api/v1` paths as
   REST, so every REST row below holds for QUIC too.
 - **CLI**: `xkmsctl`, which drives any of these transports. Its `--transport`
   flag takes `rest`, `grpc`, `quic`, `mcp`, `unix` or `embedded`, and the
-  default is `unix` (`go-xkms/cmd/xkmsctl/root.go:29`, `go-xkms/cmd/xkmsctl/config.go:29`).
+  default is `unix` (`go-xkms/cmd/xkmsctl/root.go:128`, `go-xkms/cmd/xkmsctl/config.go:30`).
 
 ## The Backend interface
 
@@ -32,11 +32,11 @@ go-xkms reaches its key store through five client transports:
 | In-process only | `Type`, `KeyProvider`, `CertStorage`, `SignerStore`, `Close` |
 
 Symmetric keys use the separate `types.SymmetricKeyProvider` interface
-(`go-xkms/pkg/types/types.go:2112`): `GenerateSymmetricKey`, `GetSymmetricKey` and
+(`go-xkms/pkg/types/types.go:2178`): `GenerateSymmetricKey`, `GetSymmetricKey` and
 `SymmetricEncrypter`. No transport has its own symmetric operations. A
 symmetric key is generated through the generic generate-key operation, which
 switches to the backend's `SymmetricKeyProvider` when the request names a
-symmetric algorithm (`go-xkms/pkg/xkms/servicer_key.go:119`). It is then used through
+symmetric algorithm (`go-xkms/pkg/xkms/servicer_key.go:130`). It is then used through
 encrypt and decrypt.
 
 ## Transport matrix
@@ -68,9 +68,9 @@ methods are what the transports actually call.
 
 Citations:
 
-- REST: `routes.go:157-212`.
-- gRPC: `xkms.proto:30-263`.
-- MCP: `server.go:255-308`.
+- REST: `routes.go`, from line 188 (the `perm(...)` registrations).
+- gRPC: `xkms.proto:20-457`.
+- MCP: `rpcMethods`, `server.go:250` onwards.
 
 `Type`, `KeyProvider`, `CertStorage`, `SignerStore` and `Close` stay in-process
 and have no transport operation.
@@ -94,23 +94,49 @@ and have no transport operation.
 | Key derivation (HKDF, PBKDF2 and others) | not served | `DeriveKey` | `xkms.deriveKey` | — |
 | Attestation | `POST /attest` | `AttestKey` | `xkms.attestKey` | `key attest` |
 
+These operations are also served (REST paths from `routes.go`; gRPC and MCP
+serve them too, under the names in `xkms.proto` and `rpcMethods`):
+
+| Operation | REST |
+|-----------|------|
+| Algorithms | `GET /backend/algorithms` |
+| Backend status and test | `GET /backend/status`, `POST /backend/test` |
+| Key versions | `GET /keys/{id}/versions`, `POST /keys/{id}/versions/enable-all`, `/disable-all`, `/{version}/enable`, `/{version}/disable`, `/{version}/retire` |
+| Rewrap | `POST /keys/rewrap` |
+| Batch encrypt / decrypt | `POST /keys/{id}/encrypt-batch`, `/decrypt-batch` |
+| Data keys | `POST /keys/{id}/data-key`, `/wrapped-data-key` |
+| HMAC | `POST /keys/{id}/hmac`, `/hmac/verify` |
+| Public key | `GET /keys/{id}/public-key` |
+| Revoke, status | `POST /keys/{id}/revoke`, `/status` |
+| Scheduled deletion | `POST`/`DELETE /keys/{id}/deletion` |
+| Metadata | `GET`/`PUT /keys/{id}/metadata` |
+| Policy, rotation policy | `GET`/`PUT`/`DELETE /keys/{id}/policy`, `/rotation-policy` |
+| Safety | `PUT`/`DELETE /keys/{id}/safety` |
+| OTA image keys | `POST /ota-image-keys/{board}`, `/rotate`, `/sign`; `GET /ota-image-keys/{board}/public-key` |
+
 Both HTTP clients call `POST /api/v1/keys/derive` for key derivation
-(`go-xkms/pkg/api/transport/rest/transport.go:839`, `go-xkms/pkg/api/transport/quic/transport.go:1050`),
+(`go-xkms/pkg/api/transport/rest/transport.go:845`, `go-xkms/pkg/api/transport/quic/transport.go:1138`),
 but `routes.go` registers no such route. Generic key derivation is reachable
-only over gRPC (`xkms.proto:123`) and MCP (`server.go:290`).
+only over gRPC (`xkms.proto:317`) and MCP (`server.go:348`).
 
 Key versions (`/keys/{id}/versions` and `key version …`), `POST /keys/rotate-all`
 and the gRPC hardware-resident ECDH RPCs (`DeriveKeyECDHSecure`,
-`UseResidentKey`, `GenerateEphemeralECDH`; `xkms.proto:137-147`) are also
-outside the Backend interface. The PIV, CA, PIN, tenant, user, TPM-policy,
-OIDC and SSH families are documented in their feature folders.
+`UseResidentKey`, `DestroyResidentKey`, `GenerateEphemeralECDH`;
+`xkms.proto:331-342`) are also
+outside the Backend interface. So are FROST (`/frost/...`), passwords and the
+password vault (`/passwords/`, `/password-vault`), PKCS#11 state
+(`/pkcs11state/...`), trust roots (`/trust-roots`), attestation signing keys
+and endorsements (`/attestation/...`), peer attestation
+(`/peer-attestation/...`) and invites (`/invites/...`). The PIV, CA, PIN,
+tenant, user, TPM-policy, OIDC and SSH families are documented in their
+feature folders.
 
 `go-xkms/pkg/api/keyops_parity_test/parity_test.go` checks that key operations give
 the same results over REST and gRPC.
 
 ## XKMSService
 
-`XKMSService` (`go-xkms/pkg/xkms/service.go:68`) puts the configured backends behind
+`XKMSService` (`go-xkms/pkg/xkms/service.go:81`) puts the configured backends behind
 one API. Most of it is package-level functions that act on a process-wide
 singleton:
 
@@ -124,14 +150,14 @@ err := xkms.Initialize(&xkms.ServiceConfig{
 })
 ```
 
-- `ServiceConfig` (`service.go:216`) holds `Backends` (full-service backends),
+- `ServiceConfig` (`service.go:257`) holds `Backends` (full-service backends),
   `KeyProviders` (partial providers composed into backends) and
   `DefaultBackend`.
-- `Initialize` (`service.go:507`) runs once. Later calls do nothing.
-- `Get` (`service.go:233`) returns the singleton.
-- `NewService` (`service.go:525`) builds a separate instance that is not the
+- `Initialize` (`service.go:663`) runs once. Later calls do nothing.
+- `Get` (`service.go:279`) returns the singleton.
+- `NewService` (`service.go:681`) builds a separate instance that is not the
   singleton.
-- `Reset` (`service.go:584`) clears the singleton.
+- `Reset` (`service.go:755`) clears the singleton.
 
 Key IDs use the format `backend:type:algo:keyname`. Every segment except
 `keyname` is optional, so `my-key` and `pkcs11:::my-key` are both valid
@@ -147,4 +173,5 @@ Key IDs use the format `backend:type:algo:keyname`. Every segment except
 | Import and export | `GetImportParameters`, `WrapKey`, `UnwrapKey`, `WrapKeyByID`, `UnwrapKeyByID`, `ImportKey`, `ExportKey`, `CopyKey` |
 | Symmetric | `GenerateSymmetricKey`, `GetSymmetricKey` |
 | Sealing | `Seal`, `SealWithBackend`, `Unseal`, `UnsealWithBackend`, `CanSeal` |
-| Lifecycle | `Initialize`, `NewService`, `Get`, `IsInitialized`, `Close`, `Reset` |
+| Lifecycle | `Initialize`, `NewService`, `Get`, `IsInitialized`, `Close`, `Release`, `Reset` |
+| Helpers | `ScopeBackendToTenant`, `ResolveHash`, `ResolveOAEPHash`, `ParseSymmetricAlgorithm`, `ApplyImportExportability`, `NewFIDO2Servicer`, `NewAndroidEnrollmentPolicy`, `OIDCCredentialToTransport`, `IsPKCS11StateRequestError` |

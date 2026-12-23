@@ -1,6 +1,7 @@
 # xkeysigner — Architecture
 
 > **Status: NORMATIVE** · Feature: `xkeysigner` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## Scope
 
@@ -67,16 +68,16 @@ xkeysigner requests.
 
 The alternative — importing an `pkg/*` PKCS#11 client type directly —
 would create a dependency from the root `go-xkms` module onto `xkey`,
-inverting the SDK ownership boundary (`xkey` consumes `go-xkms` via `sdk/go`; nothing in `go-xkms`
+inverting the SDK ownership boundary (`xkey` consumes `go-xkms` via `go-xkms/sdk/go`; nothing in `go-xkms`
 should need to import `xkey`). A small JSON-over-Unix-socket protocol
 avoids that entirely: `go-xkms/pkg/xkeysigner` depends on nothing from `xkey`, and
 the wire contract (`pkg/ipc`) is the only coupling.
 
 ## Where it's consumed
 
-`sdk/go/xkey_auth.go`'s `xkeyAuthResolver` wraps `xkeysigner.TLSClientConfig`
+`go-xkms/sdk/go/xkey_auth.go`'s `xkeyAuthResolver` wraps `xkeysigner.TLSClientConfig`
 and `xkeysigner.NewSigner`, and is reached through the public SDK option
-`xkms.WithXKeyAuth(socketPath)` (`sdk/go/options.go`): a go-xkms
+`xkms.WithXKeyAuth(socketPath)` (`go-xkms/sdk/go/options.go`): a go-xkms
 SDK client can authenticate to `xkmsd` via mTLS using whatever PIV 9a
 certificate the local xKey GUI is presenting, with no certificate or key
 material handled by the calling process directly — every signing operation

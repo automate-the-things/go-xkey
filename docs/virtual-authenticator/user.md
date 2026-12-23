@@ -1,6 +1,7 @@
 # Virtual FIDO2 Authenticator — User Guide
 
 > **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## What this does
 
@@ -15,8 +16,16 @@ TPM, or on a paired phone.
 
 - Linux (the UHID path is Linux-only; the Chrome DevTools bridge is the
   cross-platform route for browser testing).
-- Permission to create a UHID device. "Cannot create device" almost always means
-  `/dev/uhid` permissions — a udev rule, not a broken build.
+- Permission to create a UHID device. A normal user cannot open `/dev/uhid`
+  until it is set up once, as root:
+
+  ```
+  sudo xkey uhid setup      # loads uhid, installs the udev rule, adds you to group input
+  ```
+
+  `xkey uhid setup` refuses to run without root. Log out and back in
+  afterwards so the new group applies. "Cannot create device" almost always
+  means this step is missing, not a broken build.
 
 ## First run
 
@@ -25,13 +34,19 @@ xkey fido2
 ```
 
 That works, and it uses `--storage memory`, which means **your credentials
-disappear when you stop it**. Fine for a look; not what you want next.
+disappear when you stop it**. Fine for a look; not what you want next. To
+keep them, in `~/.xkey/data/fido2` by default:
+
+```
+xkey fido2 --storage file
+```
 
 ## The configuration to actually use
 
 ```
+read -rs -p 'PIN: ' PIN; echo
 echo "$PIN" | xkey fido2 \
-    --storage file --storage-path "$XDG_DATA_HOME/xkey" \
+    --storage file --storage-path "${XDG_DATA_HOME:-$HOME/.local/share}/xkey" \
     --backend tpm2 --attestation tpm \
     --pin --set-pin-stdin --require-touch \
     --notify dialog
@@ -99,7 +114,6 @@ credentials are hardware-backed, `--backend` is the thing that makes it true.
 ## Per-site policy
 
 ```
-xkey uhid setup
 xkey fido2 policy list
 xkey fido2 policy set …
 xkey fido2 profile show
@@ -126,7 +140,7 @@ xkey at all can use Chrome's virtual authenticator on its own instead — see
 
 | What you see | What it means | What to do |
 |---|---|---|
-| "cannot create device" | no permission for `/dev/uhid` | add a udev rule |
+| "cannot create device" | no permission for `/dev/uhid` | `sudo xkey uhid setup`, then log out and back in |
 | credentials gone after a restart | `--storage memory`, the default | use `--storage file` or `barrier` |
 | the browser hangs at "touch your key" | you were never prompted | `--notify none` with `--require-touch` — set `--notify dialog` |
 | the site does not offer the key | the daemon is not running, or the device was not created | `xkey fido2 status` |

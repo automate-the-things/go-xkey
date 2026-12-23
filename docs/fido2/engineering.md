@@ -1,6 +1,7 @@
 # FIDO2 Daemon and GUI Device Host — Engineering Contract
 
 > **Status: NORMATIVE** · Feature: `fido2` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 This file has two halves. The first documents the exported surface this
 folder actually owns: the daemon and GUI process composition. The second is a
@@ -57,7 +58,7 @@ The daemon's Unix socket protocol (`socket.go`, `protocol.go`, `server.go`,
 `MessageTypeAutofill`, `MessageTypePKCS11`, `MessageTypePairing`,
 `MessageTypeState` and `MessageTypeVault` share the same socket and server
 but belong to other features — autofill and vault to the password vault, `pkcs11` to
-[`pkcs11/architecture.md`](../pkcs11/architecture.md), `pairing` to device pairing, `state` to
+[`pkcs11/api.md`](../pkcs11/api.md), `pairing` to browser-extension pairing ([`autofill/api.md`](../autofill/api.md)), `state` to
 whichever subsystem the query names (`Client.StatePIN`, `StateBarrier`,
 `StatePasswordStore`, `StatePasswordList`).
 
@@ -191,7 +192,7 @@ the platform must obtain a fresh token for the next one. A silent assertion
 (`up=false`) spends nothing, which is what lets conditional UI keep
 discovering credentials on one token.
 
-### Minting a pinUvAuthToken: PIN only (go-xkms#1145)
+### Minting a pinUvAuthToken: PIN only
 
 A token comes from exactly one place, `getPinUvAuthTokenUsingPinWithPermissions`
 (subcommand `0x09`, `cmd_clientpin.go`), and every mint goes through
@@ -207,7 +208,7 @@ or `lbw` token without anyone being verified, then enumerate or delete
 resident credentials or change configuration. The capability means the backend
 verifies the user *inside its own key operation*: the phone's biometric gates
 `Sign` and `GenerateCredentialKey`. It is not a verification that can be run
-on demand (`keybackend/keybackend.go`), and the pairing protocol has no
+on demand (`go-xkms/pkg/fido2/authenticator/keybackend/keybackend.go`), and the pairing protocol has no
 biometric-gated "verify user" call whose result the authenticator could check.
 Until one exists, the capability sets the UV flag on the `makeCredential` or
 `getAssertion` whose signature the phone produced and nothing else; see the
@@ -223,14 +224,14 @@ on (`go-xkms/pkg/fido2/authenticator/config.go`), so the phone daemon reports `u
 `pinUvAuthToken=true`: the browser collects the PIN, and the phone still asks
 for the biometric on every signature.
 
-### Backend UP and UV are per credential (go-xkms#1162)
+### Backend UP and UV are per credential
 
 A key backend can collect user presence (UP) and verify the user (UV) inside
 its own key operation, as the phone's biometric prompt does. The authenticator
 relies on that only for the backend that owns the credential key, never for
 the key backend as a whole. It asks
 `FIDO2KeyBackend.HandlesUserPresenceFor(backendID)` and
-`HandlesUserVerificationFor(backendID)` (`keybackend/keybackend.go`) with the credential's `BackendID`, through
+`HandlesUserVerificationFor(backendID)` (`go-xkms/pkg/fido2/authenticator/keybackend/keybackend.go`) with the credential's `BackendID`, through
 `backendHandlesUserPresenceFor` and `backendHandlesUserVerificationFor`
 (`cmd_getinfo.go`).
 
@@ -245,17 +246,15 @@ the key backend as a whole. It asks
 
 `CompositeBackend` routes both questions to the member registered under
 `backendID`, the same routing `Sign` uses. An empty or unregistered ID answers
-false (`keybackend/composite.go`), so the local presence check runs
+false (`go-xkms/pkg/fido2/authenticator/keybackend/composite.go`), so the local presence check runs
 and no UV is claimed. The phone answers true only for its own backend type
 (`pkg/phone/phone.go`). `BackendAdapter` answers from its
 capabilities, and no go-xkms provider claims either
-(`keybackend/adapter.go`). Previously the composite OR-merged both
-capabilities, so registering a phone skipped the local presence check and set
-UP and UV on every software- and TPM-held credential as well.
+(`go-xkms/pkg/fido2/authenticator/keybackend/adapter.go`).
 
 On a composite, `Capabilities().HandlesUserPresence` and
 `HandlesUserVerification` are now the AND across its members, and false when
-it has none (`keybackend/composite.go`). This is a lower
+it has none (`go-xkms/pkg/fido2/authenticator/keybackend/composite.go`). This is a lower
 bound that holds for every credential, so it is used only where the owning
 backend is not known yet:
 
@@ -280,7 +279,7 @@ These tests in `cmd_composite_gesture_test.go` cover this over CTAP:
 `TestCompositeUP_LocalCheckUnlessOwnerCollectsPresence` and
 `TestCompositeUP_UnknownOwnerRunsLocalCheck`.
 
-### Brute-force PIN retry ordering (go-xkms#686)
+### Brute-force PIN retry ordering
 
 `changePIN`, `getPinToken` and `getPinUvAuthTokenUsingPinWithPermissions` all
 funnel through `verifyPinHashAndConsumeRetryLocked`
@@ -441,12 +440,11 @@ in go-enclave-backed protected memory (`secure.Buffer`): mlocked, canary-guarded
 and deterministically wiped on release. `KeyWrapper.UnwrapInto` decrypts into
 a caller-supplied destination sized before any borrow, and `WrapFrom(src
 *secure.Buffer)` reads from a borrow the caller owns — neither method can
-express a plaintext slice the caller does not control (go-xkms#291,
-go-xkms#387). Because protected-buffer borrows must not nest, wrapping one
+express a plaintext slice the caller does not control. Because protected-buffer borrows must not nest, wrapping one
 protected key under another goes through `wrapFromProtected`, which releases
 the wrapping-key borrow before the plaintext borrow is taken.
 
-### WebAuthn Level 2 §8.3 "tpm" attestation attests with the LAK, not the IAK (go-xkms#715)
+### WebAuthn Level 2 §8.3 "tpm" attestation attests with the LAK, not the IAK
 
 `keybackend.TPM2AttestingBackend` (`go-xkms/pkg/fido2/authenticator/keybackend/tpm_attestation.go`)
 produces the "tpm" attestation statement for a TPM2-backed credential by

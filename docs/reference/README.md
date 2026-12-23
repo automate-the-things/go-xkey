@@ -1,6 +1,7 @@
 # Standards reference
 
 > **Status: NORMATIVE** · Scope: go-xkey · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 > The standards the code implements. A conflict between the code and a standard listed here is a defect.
 
 The code implements each standard below as published and designs nothing in its place. This directory holds no copy of a standard: each one is copyrighted by its publisher, so the entry links to the publisher's own page.

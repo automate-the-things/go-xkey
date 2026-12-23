@@ -1,6 +1,7 @@
 # FIDO2 Daemon and GUI Device Host — User Guide
 
 > **Status: NORMATIVE** · Feature: `fido2` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 This page covers running `xkey fido2` day to day: approving touches from a
 script, unlocking a locked instance, checking what it is doing, and turning
@@ -9,6 +10,16 @@ storage, backend, PIN, flags — see
 [`virtual-authenticator/user.md`](../virtual-authenticator/user.md).
 
 ## Quick start
+
+`xkey fido2` creates its security key through `/dev/uhid`, which a normal
+user cannot open; that is why the lines below use `sudo`. To run it without
+`sudo`, set the device up once:
+
+```bash
+sudo xkey uhid setup      # loads uhid, installs the udev rule, adds you to group input
+# log out and back in, then:
+xkey fido2 --storage file
+```
 
 ```bash
 # Software backend (the default)
@@ -20,9 +31,18 @@ sudo xkey fido2 --backend tpm2
 # Keys on a paired phone
 sudo xkey fido2 --backend phone
 
-# Establish the initial PIN from stdin and prompt in the terminal for presence
-echo 123456 | sudo xkey fido2 --set-pin-stdin --interactive
+# Once: establish the PIN in a persistent store, then stop with Ctrl-C
+read -rs PIN
+printf '%s' "$PIN" | sudo xkey fido2 --storage file --set-pin-stdin
+unset PIN
+
+# Afterwards: prompt in the terminal for presence
+sudo xkey fido2 --storage file --interactive
 ```
+
+`--interactive` reads presence from the terminal, so it cannot share stdin
+with `--set-pin-stdin`; and the default `memory` storage would lose the PIN
+when the daemon exits.
 
 `--backend` accepts only `software`, `tpm2` and `phone`. Credentials are kept
 in memory unless `--storage file` or `--storage barrier` is given. Every
@@ -94,8 +114,8 @@ against the exit code: non-zero means no daemon is listening.
 
 ## Turning on real attestation
 
-A freshly set-up device reports `fmt: none` on every registration — it
-works, but tells a relying party nothing about what created the credential.
+A freshly set-up device has no attestation certificate: its registrations
+work, but tell a relying party nothing about what created the credential.
 If your organization runs its own CA and you want a WebAuthn Level 2 packed
 attestation with a chain to that CA:
 

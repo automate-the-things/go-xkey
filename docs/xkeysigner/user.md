@@ -1,6 +1,7 @@
 # xkeysigner — User Guide
 
 > **Status: NORMATIVE** · Feature: `xkeysigner` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 xkeysigner isn't something you run directly — it's the piece that lets a
 go-xkms client (the `xkmsd` server itself, another service, a CLI tool
@@ -17,6 +18,10 @@ not to the headless `xkey fido2` or `xkey extension serve` commands. If
 you normally only run one of those (for example, on a server), this path
 isn't available there —
 xkeysigner is a desktop-with-a-PIV-key feature.
+
+Local app access is off by default. Turn it on with `xkey app-access enable`
+(or **Settings → Browser → Let other apps use my keys while xKey is open**),
+then open and unlock xKey.
 
 You'll also want a certificate loaded into PIV slot `9a` (authentication)
 — that's the slot everything built on this always requests. If the app has
@@ -47,8 +52,9 @@ PIV/PKCS#11 operation through the app would — unseal it first.
 
 ## If it isn't working
 
-- **"socket not found"** — the xKey app isn't running, or isn't the
-  version/build that starts its IPC listener. Start it. If the app is
+- **"socket not found"** — the xKey app isn't running, local app access
+  is off, or the build does not start its IPC listener. Run
+  `xkey app-access enable`, then open and unlock xKey. If the app is
   running and you still see this, the tool may be looking for the socket
   in a different place than the app opened it (this happens when
   `XKEY_HOME` is set, or `XDG_RUNTIME_DIR` is not): point the tool at the

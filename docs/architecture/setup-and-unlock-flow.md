@@ -137,7 +137,7 @@ flowchart TD
 `initializeAuthenticator` — the authenticator publishes the `PINService` as
 its `PINVerifier` the moment it is constructed, so the PIN backend must
 already be populated by then, or a correct PIN presented to the FIDO2
-authenticator during that window would be rejected (go-xkms#640).
+authenticator during that window would be rejected.
 
 The right-hand branch — barrier already unsealed, so verify through
 `PINService` — is reached only by an installation that has no barrier at all.

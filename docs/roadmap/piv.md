@@ -69,7 +69,7 @@ Target: CA private keys, PIV slot keys, and content signing keys all reside in v
 
 **PIV Certificate Storage** (`go-xkms/pkg/pivcert/`):
 - Slots 9A, 9C, 9D, 9E, F9 and retired slots 82-95 (`pivcert.go`)
-- File, TPM2, and PKCS#11 storage backends (`pkg/pivcert/{file,tpm2,pkcs11}`)
+- File, TPM2, and PKCS#11 storage backends (`go-xkms/pkg/pivcert/{file,tpm2,pkcs11}`)
 
 **xkey Desktop PIV CLI**: see the [piv feature folder](../piv/cli.md).
 
@@ -332,7 +332,7 @@ F6-FE  Optional fields: empty
 |          v                                         |
 |  +---------------------------------------------+  |
 |  |         CA Infrastructure                    |  |
-|  |  pkg/ca/ — Certificate issuance, CRL, OCSP  |  |
+|  |  go-xkms/pkg/ca/ — issuance, CRL, OCSP      |  |
 |  |  PIV-I profiles, content signing, key escrow |  |
 |  +---------------------------------------------+  |
 +---------------------------------------------------+
@@ -378,7 +378,7 @@ Add PIV-I profiles to `go-xkms/pkg/ca/profiles.go`; `go-xkms/pkg/ca/` has no PIV
 
 ### Phase 2: OCSP Responder — Done (different layout)
 
-Built as `go-xkms/pkg/ca/ocsp.go`, not a `pkg/ca/ocsp/` package: `NewOCSPResponder` and `OCSPResponder.HandleRequest` (`go-xkms/pkg/ca/ocsp.go:141`) parse an RFC 6960 request and return a signed response, with a response cache (`getCachedResponse`, `cacheResponse`).
+Built as `go-xkms/pkg/ca/ocsp.go`, not a `go-xkms/pkg/ca/ocsp/` package: `NewOCSPResponder` and `OCSPResponder.HandleRequest` (`go-xkms/pkg/ca/ocsp.go:141`) parse an RFC 6960 request and return a signed response, with a response cache (`getCachedResponse`, `cacheResponse`).
 
 **Still open**: an 18-hour CRL publication schedule (FPKI requirement) tied to PIV-I issuance.
 
@@ -492,7 +492,7 @@ Planned, not yet present: `pkg/piv/` and PIV profile tests do not exist. The pla
 ```bash
 # planned
 go test ./pkg/piv/... -v -count=1
-go test ./pkg/ca/ -run TestPIV -v -count=1
+go test ./pkg/ca/ -run TestPIV -v -count=1  # in a go-xkms checkout
 ```
 
 ### Certificate Profile Validation
@@ -572,7 +572,7 @@ test-piv:
 	go test ./pkg/piv/... -v -count=1
 
 test-piv-profiles:
-	go test ./pkg/ca/ -run TestPIV -v -count=1
+	go test ./pkg/ca/ -run TestPIV -v -count=1  # in a go-xkms checkout
 
 integration-test-piv:
 	docker compose -f test/docker/docker-compose.piv.yml up --build --abort-on-container-exit

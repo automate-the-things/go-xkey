@@ -1,6 +1,7 @@
 # Seal & Auto-Unseal — API
 
 > **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 No network transport serves sealing from xkey. The API is the GUI's Wails
 bindings below; the sealers themselves (TPM 2.0 and the other providers)
