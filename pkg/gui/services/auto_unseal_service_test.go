@@ -16,10 +16,13 @@ package services
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
+	"syscall"
 	"testing"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -276,6 +279,7 @@ func TestAutoUnsealService_Enable_ConfigSaveFails(t *testing.T) {
 	// The blob was sealed on the TPM of a server, which may keep the object.
 	assert.ErrorIs(t, err, ErrSealObjectLeft)
 	assert.ErrorIs(t, err, errSealServerObject)
+	assert.NotErrorIs(t, err, ErrAutoUnsealConfigUncertain)
 
 	// Verify the sealed blob was cleaned up (deleted).
 	blobs, listErr := sealSvc.ListBlobs()
@@ -293,6 +297,16 @@ func newAutoUnsealAppSvc(sealSvc *SealService, cfg *GUIConfigData, onSave func()
 	autoSvc.SetConfigFunc(appSvc.GetConfig)
 	autoSvc.SetConfigSaveFunc(appSvc.UpdateConfig)
 	return autoSvc, appSvc
+}
+
+// passphraseSealMockClient returns a client that unseals every blob to a
+// passphrase, also a stored test blob, which has no ciphertext.
+func passphraseSealMockClient() *sealMockClient {
+	mc := defaultSealMockClient()
+	mc.unsealFn = func(context.Context, *transport.UnsealRequest) (*transport.UnsealResponse, error) {
+		return &transport.UnsealResponse{Plaintext: []byte("strongpassphrase")}, nil
+	}
+	return mc
 }
 
 // The saved configuration names the blob, so the blob stays when only the
@@ -1014,6 +1028,137 @@ func TestAutoUnsealService_Reseal_KeepsTheBlobOfASavedConfig(t *testing.T) {
 	assert.NoError(t, err)
 	_, err = sealSvc.loadBlobByID(oldID)
 	assert.ErrorIs(t, err, ErrSealBlobNotFound)
+}
+
+// A failed save that may have installed the new configuration keeps the blob
+// of the old and of the new one; a failure that came before removes the new
+// blob.
+func TestAutoUnsealService_ConfigOfUnknownOutcomeKeepsBothBlobs(t *testing.T) {
+	writeErr := func(cause error) error { return errors.Join(fsutil.ErrWriteFile, cause) }
+	tests := map[string]struct {
+		saveErr error
+		install bool
+		kept    bool
+	}{
+		"installed, then an error": {saveErr: errors.New("test config fault"), install: true, kept: true},
+		"directory not flushed": {
+			saveErr: writeErr(&fs.PathError{Op: "sync", Path: "dir", Err: syscall.EIO}), kept: true,
+		},
+		"rename failed":              {saveErr: writeErr(&os.LinkError{Op: "rename", Err: syscall.EIO}), kept: true},
+		"disk full":                  {saveErr: writeErr(&fs.PathError{Op: "write", Path: "tmp", Err: syscall.ENOSPC})},
+		"mode not changed":           {saveErr: writeErr(&fs.PathError{Op: "chmod", Path: "tmp", Err: syscall.EPERM})},
+		"refused before any writing": {saveErr: fsutil.ErrSymlinkTarget},
+	}
+	operations := map[string]func(svc *AutoUnsealService) error{
+		"enable": func(svc *AutoUnsealService) error {
+			result, err := svc.Enable("strongpassphrase", "", string(xkms.BackendTypeSoftware))
+			assert.Nil(t, result)
+			return err
+		},
+		"reseal": func(svc *AutoUnsealService) error { return svc.Reseal() },
+	}
+	for name, tt := range tests {
+		for operation, run := range operations {
+			t.Run(name+", "+operation, func(t *testing.T) {
+				sealSvc, backend := newFaultySealService(t)
+				mc := passphraseSealMockClient()
+				sealSvc.SetClientFunc(func() xkms.Client { return mc })
+				cfg := testConfigDataWithAutoUnseal("kept")
+				cfg.AutoUnsealTPMPolicy = ""
+				cfg.AutoUnsealBackend = string(xkms.BackendTypeSoftware)
+				var newID string
+				backend.onPut = func(key string) { newID = key[len("sealed/"):] }
+				autoSvc := NewAutoUnsealService(sealSvc, NewStorageService())
+				autoSvc.SetConfigFunc(func() *GUIConfigData { return cfg })
+				autoSvc.SetConfigSaveFunc(func(c *GUIConfigData) error {
+					if tt.install {
+						cfg = c
+					}
+					return tt.saveErr
+				})
+
+				err := run(autoSvc)
+				assert.ErrorIs(t, err, tt.saveErr)
+				require.NotEmpty(t, newID)
+				_, loadErr := sealSvc.loadBlobByID("kept")
+				assert.NoError(t, loadErr, "the old blob stays")
+				_, loadErr = sealSvc.loadBlobByID(newID)
+				if !tt.kept {
+					assert.Equal(t, tt.saveErr, err, "a clean roll-back adds nothing")
+					assert.ErrorIs(t, loadErr, ErrSealBlobNotFound)
+					return
+				}
+				assert.NoError(t, loadErr, "the new blob stays")
+				assert.ErrorIs(t, err, ErrAutoUnsealConfigUncertain)
+				assert.ErrorContains(t, err, "new blob "+newID)
+				assert.ErrorContains(t, err, "old blob kept")
+			})
+		}
+	}
+}
+
+// The first enrollment has no old blob to name.
+func TestAutoUnsealService_Enable_UnknownOutcomeWithoutAnOldBlob(t *testing.T) {
+	autoSvc, sealSvc, _ := newAutoUnsealTestSvc(t, defaultSealMock())
+	autoSvc.SetConfigFunc(testConfigData)
+	autoSvc.SetConfigSaveFunc(func(*GUIConfigData) error { return fsutil.ErrWriteFile })
+
+	_, err := autoSvc.Enable("strongpassphrase", "", "")
+	assert.ErrorIs(t, err, ErrAutoUnsealConfigUncertain)
+	blobs, listErr := sealSvc.ListBlobs()
+	require.NoError(t, listErr)
+	require.Len(t, blobs, 1)
+	assert.ErrorContains(t, err, blobs[0].ID)
+	assert.NotContains(t, err.Error(), "old blob")
+}
+
+func TestAutoUnsealService_Reseal_ReportsAnOldBlobThatIsLeft(t *testing.T) {
+	errAudit := errors.New("test audit fault")
+	for name, auditErr := range map[string]error{"saved": nil, "saved without its event": errAudit} {
+		t.Run(name, func(t *testing.T) {
+			sealSvc, backend := newFaultySealService(t)
+			mc := passphraseSealMockClient()
+			sealSvc.SetClientFunc(func() xkms.Client { return mc })
+			backend.deleteErr = errSealTestStorage
+			cfg := testConfigDataWithAutoUnseal("kept")
+			cfg.AutoUnsealTPMPolicy = ""
+			cfg.AutoUnsealBackend = string(xkms.BackendTypeSoftware)
+			autoSvc, appSvc := newAutoUnsealAppSvc(sealSvc, cfg, func() error { return nil })
+			appSvc.SetAuditLogger(&failingSealAuditLogger{err: auditErr})
+
+			err := autoSvc.Reseal()
+			assert.ErrorIs(t, err, ErrAutoUnsealOldBlobCleanup)
+			assert.ErrorIs(t, err, errSealTestStorage)
+			assert.ErrorContains(t, err, ErrAutoUnsealOldBlobCleanup.Error()+": kept: ")
+			if auditErr != nil {
+				assert.ErrorIs(t, err, ErrAppConfigEventFailed)
+				assert.ErrorIs(t, err, errAudit)
+			}
+			newID := appSvc.GetConfig().AutoUnsealBlobID
+			assert.NotEqual(t, "kept", newID)
+			_, err = sealSvc.loadBlobByID(newID)
+			assert.NoError(t, err)
+			_, err = sealSvc.loadBlobByID("kept")
+			assert.NoError(t, err)
+		})
+	}
+}
+
+// An old blob that something else removed in the meantime leaves nothing to
+// report.
+func TestAutoUnsealService_Reseal_OldBlobAlreadyGone(t *testing.T) {
+	sealSvc, backend := newFaultySealService(t)
+	mc := passphraseSealMockClient()
+	sealSvc.SetClientFunc(func() xkms.Client { return mc })
+	cfg := testConfigDataWithAutoUnseal("kept")
+	cfg.AutoUnsealTPMPolicy = ""
+	cfg.AutoUnsealBackend = string(xkms.BackendTypeSoftware)
+	autoSvc, appSvc := newAutoUnsealAppSvc(sealSvc, cfg, func() error {
+		return backend.StorageBackend.Delete(context.Background(), "sealed/kept")
+	})
+
+	assert.NoError(t, autoSvc.Reseal())
+	assert.NotEqual(t, "kept", appSvc.GetConfig().AutoUnsealBlobID)
 }
 
 func TestAutoUnsealService_Enable_WithExplicitBackend(t *testing.T) {
