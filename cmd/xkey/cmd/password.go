@@ -767,8 +767,9 @@ func runPasswordRemove(cmd *cobra.Command, args []string) (err error) {
 
 	reader := bufio.NewReader(os.Stdin)
 
-	// A name that fails does not stop the others; every failure is reported
-	// in the returned error, so the exit status shows that an entry was kept.
+	// A name that fails does not stop the others. Each failure is printed here,
+	// once; the returned error only counts them, so the exit status shows that
+	// an entry was kept.
 	var failures []error
 
 	for _, name := range args {
@@ -781,16 +782,15 @@ func runPasswordRemove(cmd *cobra.Command, args []string) (err error) {
 
 		if !force {
 			_, _ = fmt.Fprintf(out, "Remove password '%s'? [y/N]: ", pw.Name)
-			confirm, readErr := reader.ReadString('\n')
+			confirmed, readErr := readRemoveAnswer(reader)
 			if readErr != nil {
-				fmt.Fprintf(os.Stderr, "  %s: failed to read input\n", name)
+				fmt.Fprintf(os.Stderr, "  %s: failed to read input: %v\n", name, readErr)
 				failures = append(failures, &PasswordStoreError{
 					Operation: "remove", Message: name + ": failed to read input", Err: readErr,
 				})
 				continue
 			}
-			confirm = strings.TrimSpace(strings.ToLower(confirm))
-			if confirm != "y" && confirm != "yes" {
+			if !confirmed {
 				_, _ = fmt.Fprintf(out, "Skipped %s\n", pw.Name)
 				continue
 			}
@@ -806,9 +806,22 @@ func runPasswordRemove(cmd *cobra.Command, args []string) (err error) {
 	}
 
 	if len(failures) > 0 {
-		return &SentinelCauseError{Sentinel: ErrPasswordDeleteFailed, Cause: errors.Join(failures...)}
+		return &passwordRemoveError{failures: failures}
 	}
 	return nil
+}
+
+// readRemoveAnswer reads one answer to the confirmation prompt of password
+// remove and reports whether it is a yes. The last answer may end at the end
+// of the input instead of a newline; the end of the input without any text is
+// not an answer and returns io.EOF.
+func readRemoveAnswer(reader *bufio.Reader) (bool, error) {
+	answer, err := reader.ReadString('\n')
+	if err != nil && (!errors.Is(err, io.EOF) || answer == "") {
+		return false, err
+	}
+	answer = strings.TrimSpace(strings.ToLower(answer))
+	return answer == "y" || answer == "yes", nil
 }
 
 // runPasswordType executes the password type command. It connects to the
@@ -1115,6 +1128,24 @@ func (e *PasswordStoreError) Error() string {
 // Unwrap returns the underlying error.
 func (e *PasswordStoreError) Unwrap() error {
 	return e.Err
+}
+
+// passwordRemoveError reports how many entries password remove kept although
+// they were to be removed. The command prints the name and the cause of each
+// failure as it happens, so the message holds only their number; errors.Is and
+// errors.As still reach ErrPasswordDeleteFailed and every cause.
+type passwordRemoveError struct {
+	failures []error
+}
+
+// Error returns the number of entries that were not removed.
+func (e *passwordRemoveError) Error() string {
+	return fmt.Sprintf("%v: entries not removed: %d", ErrPasswordDeleteFailed, len(e.failures))
+}
+
+// Unwrap returns ErrPasswordDeleteFailed and the cause of each failure.
+func (e *passwordRemoveError) Unwrap() []error {
+	return append([]error{ErrPasswordDeleteFailed}, e.failures...)
 }
 
 func init() {
