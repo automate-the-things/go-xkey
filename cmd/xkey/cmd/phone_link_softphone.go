@@ -225,6 +225,20 @@ func (l *softphoneBackendLink) IsConnected() bool {
 	return tcp != nil && tcp.IsConnected()
 }
 
+// Disconnect drops the current socket and leaves the link open: the next
+// send dials again. The phone backend calls it when a session is lost, so a
+// restarted softphone is reached on a fresh connection.
+func (l *softphoneBackendLink) Disconnect() error {
+	l.mu.Lock()
+	tcp := l.tcp
+	l.tcp = nil
+	l.mu.Unlock()
+	if tcp == nil {
+		return nil
+	}
+	return tcp.Close()
+}
+
 func (l *softphoneBackendLink) Close() error {
 	l.mu.Lock()
 	l.closed = true

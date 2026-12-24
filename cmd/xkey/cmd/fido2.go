@@ -185,6 +185,15 @@ const (
 	// fido2FileKeyPrefix namespaces credentials inside a plain file backend
 	// already rooted at the fido2 directory.
 	fido2FileKeyPrefix = "xkey/"
+
+	// fido2BarrierSoftwareKeyPrefix namespaces the xkms key store inside the
+	// barrier backend: the location the GUI's initLocalKeyStore uses.
+	fido2BarrierSoftwareKeyPrefix = "keys/"
+
+	// fido2BarrierTPMKeyPrefix namespaces the tpm2 backend's key blobs inside
+	// the barrier backend. Nothing else writes there: the GUI keeps its own
+	// tpm2 keys under "keys/tpm2/".
+	fido2BarrierTPMKeyPrefix = "fido2/tpm2-keys/"
 )
 
 // Default FIDO2 configuration values.
@@ -204,6 +213,10 @@ type FIDO2Config struct {
 	StoragePath         string
 	BarrierPassword     string
 	BarrierPasswordFile string
+	// barrierStoreDir is the directory createBarrierStorage opened the
+	// barrier store in. It is always the xkey data directory: StoragePath
+	// does not apply to barrier storage. Empty until the store is open.
+	barrierStoreDir string
 
 	// Device configuration
 	DeviceName   string
@@ -423,7 +436,7 @@ func init() {
 	fido2Cmd.Flags().String("backend", defaultFIDO2Backend,
 		"Key backend: software, tpm2, or phone")
 	fido2Cmd.Flags().String("tpm-device", defaultFIDO2TPMDevice,
-		"TPM device path")
+		"TPM device path, swtpm socket path (*.sock) or tcp://host:port address")
 	fido2Cmd.Flags().String("attestation", defaultFIDO2Attestation,
 		"Attestation format: none, packed, or tpm")
 	fido2Cmd.Flags().String("phone-device", "",
@@ -953,6 +966,8 @@ func newFIDO2Device(ctx context.Context, cfg *FIDO2Config, logger *slog.Logger) 
 		logger.Info("initial PIN configured")
 	}
 
+	warnFIDO2SessionOnlyPasskeys(cfg, logger)
+
 	// Create CTAP-HID handler
 	hidHandler := authenticator.NewCTAPHIDHandler(auth)
 
@@ -1166,9 +1181,26 @@ func (d *fido2Device) initSupplementarySubsystems(ctx context.Context) {
 // password is configured, it types the default password via the virtual
 // keyboard.
 func (d *fido2Device) HandleTouch() (*ipc.Response, error) {
-	// Check if a WebAuthn UP request is pending
-	if d.socketHandler != nil && d.socketHandler.HasPending() {
-		d.socketHandler.Approve()
+	if d.socketHandler == nil {
+		return d.answerTouch("")
+	}
+	return d.answerTouch(d.socketHandler.PendingRequest())
+}
+
+// answerTouch answers a touch that saw the named request, or "" if nothing was
+// waiting. Only that request can be approved by the touch.
+func (d *fido2Device) answerTouch(request string) (*ipc.Response, error) {
+	if request != "" {
+		approved, err := d.socketHandler.ApproveRequest(request)
+		if err != nil {
+			return nil, err
+		}
+		if !approved {
+			// The request timed out or was answered first, so this touch
+			// approved nothing. It was meant for that request: do not type
+			// the default password instead.
+			return ipc.OKResponse(ipc.ActionNoPending), nil
+		}
 		return ipc.OKResponse(ipc.ActionApprovedUP), nil
 	}
 
@@ -1226,7 +1258,7 @@ func (d *fido2Device) describeStorage() *ipc.StorageResult {
 	case FIDO2StorageTypeBarrier:
 		return &ipc.StorageResult{
 			Type:            string(FIDO2StorageTypeBarrier),
-			Path:            d.cfg.StoragePath,
+			Path:            d.cfg.barrierStoreDir,
 			Prefix:          fido2BarrierKeyPrefix,
 			EncryptedAtRest: true,
 		}
@@ -1714,7 +1746,8 @@ func createFIDO2Storage(cfg *FIDO2Config, logger *slog.Logger) (authenticator.St
 // same low-level unseal the oath/backup/device-sync commands use: a
 // tpm2-strategy barrier tries PCR-policy auto-unseal first (see `xkey
 // policy set-auto-unseal`), then a direct TPM unseal using cfg.TPMDevice;
-// every other strategy uses the password resolved below.
+// every other strategy uses the password resolved below. The directory it
+// opened is recorded in cfg.barrierStoreDir, which describeStorage reports.
 func createBarrierStorage(cfg *FIDO2Config) (authenticator.StatefulCredentialStorage, error) {
 	// Resolve xkey home and data directory.
 	home, err := xhome.Resolve()
@@ -1748,6 +1781,7 @@ func createBarrierStorage(cfg *FIDO2Config) (authenticator.StatefulCredentialSto
 		return nil, err
 	}
 
+	cfg.barrierStoreDir = dataDir
 	return storage, nil
 }
 
@@ -1768,11 +1802,15 @@ func createFIDO2UserPresenceHandler(cfg *FIDO2Config, logger *slog.Logger) (auth
 
 	// Default: socket-based handler for daemon mode
 	logger.Info("using socket-based user presence handler")
-	notifier, err := createNotifier(cfg, logger)
+	socketHandler := presence.NewSocketHandler(nil, logger)
+	// Same logger as the authenticator's own security events: this daemon has
+	// no audit store, so the records go to its structured log.
+	socketHandler.SetAuditLogger(audit.NewSlogLogger(logger))
+	notifier, err := createNotifier(cfg, logger, socketHandler)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	socketHandler := presence.NewSocketHandler(notifier, logger)
+	socketHandler.SetNotifier(notifier)
 	return socketHandler, socketHandler, notifier, nil
 }
 
@@ -1786,7 +1824,10 @@ func createFIDO2UserPresenceHandler(cfg *FIDO2Config, logger *slog.Logger) (auth
 //
 // When running as root via sudo, notifications are sent as the original user.
 // The --notify-command flag overrides all built-in notification types.
-func createNotifier(cfg *FIDO2Config, logger *slog.Logger) (notify.Notifier, error) {
+//
+// handler is the presence handler the notifier will serve; the sudo dialog
+// answers its requests.
+func createNotifier(cfg *FIDO2Config, logger *slog.Logger, handler *presence.SocketHandler) (notify.Notifier, error) {
 	var notifiers []notify.Notifier
 
 	// Handle "none" - no notifications at all
@@ -1820,29 +1861,17 @@ func createNotifier(cfg *FIDO2Config, logger *slog.Logger) (notify.Notifier, err
 	sudoUser := os.Getenv("SUDO_USER")
 	sudoUID := os.Getenv("SUDO_UID")
 
-	// Socket path for dialog mode. cfg.SocketPath is always resolved by
-	// resolvedSocketPath, which under sudo already derives the invoking
-	// user's per-user socket (see ipc.DefaultSocketPath).
-	socketPath := cfg.SocketPath
-
-	// Get the current executable path for self-invocation
-	execPath, err := os.Executable()
-	if err != nil {
-		execPath = "xkey" // Fallback to PATH lookup
-	}
-
 	switch cfg.NotifyType {
 	case "dialog":
 		if isRootViaSudo {
-			// Interactive zenity dialog that runs the xkey touch command on
-			// approval. Both steps run directly via runuser -- neither is
-			// ever handed to a shell, so nothing in the request (operation,
-			// RP ID, user name) can be interpreted as shell syntax. See
-			// sudoDialogNotifier and buildSudoDialogArgv.
+			// Interactive zenity dialog whose approval answers the request
+			// it was shown for. zenity runs directly via runuser and is
+			// never handed to a shell, so nothing in the request
+			// (operation, RP ID, user name) can be interpreted as shell
+			// syntax. See sudoDialogNotifier and buildSudoDialogArgv.
 			logger.Info("using zenity dialog notifications (root via sudo)",
-				slog.String("sudo_user", sudoUser),
-				slog.String("socket_path", socketPath))
-			notifiers = append(notifiers, newSudoDialogNotifier(sudoUser, execPath, socketPath, defaultFIDO2Timeout, logger))
+				slog.String("sudo_user", sudoUser))
+			notifiers = append(notifiers, newSudoDialogNotifier(sudoUser, handler, defaultFIDO2Timeout, logger))
 		} else {
 			// Non-root: try D-Bus, fall back to zenity
 			dbusNotifier, err := notify.NewDBusNotifier(logger)
@@ -1947,6 +1976,39 @@ func createFIDO2SoftwareKeyBackend(cfg *FIDO2Config, logger *slog.Logger) (keyba
 // FIDO2 credential store's barrier path) and every other barrier-aware CLI
 // command (oath, backup, device oath-sync) share.
 func createFIDO2XKMSSoftwareKeyBackend(cfg *FIDO2Config, logger *slog.Logger) (keybackend.FIDO2KeyBackend, error) {
+	keyStorage, err := openFIDO2BarrierKeyStorage(cfg, fido2BarrierSoftwareKeyPrefix)
+	if err != nil {
+		return nil, err
+	}
+
+	xkms.Reset()
+	if err := xkms.AutoInitialize(&xkms.AutoConfig{
+		Datastore:      keyStorage,
+		DefaultBackend: "software",
+	}); err != nil {
+		return nil, errors.Join(ErrFIDO2BackendCreationFailed, err)
+	}
+
+	swBackend, err := xkms.GetBackend("software")
+	if err != nil {
+		return nil, errors.Join(ErrFIDO2BackendCreationFailed, err)
+	}
+
+	adapter := keybackend.NewBackendAdapter(swBackend.KeyProvider(), xkms.BackendTypeSoftware)
+	adapter.SetLogger(logger)
+
+	logger.Info("xkms software key backend initialized over the barrier-backed datastore")
+
+	return adapter, nil
+}
+
+// openFIDO2BarrierKeyStorage unseals the barrier in the xkey data directory
+// and returns it namespaced by prefix. Both key backends that keep keys
+// behind the barrier open it here, so they fail with the same errors:
+// ErrFIDO2BarrierPasswordRequired when the password file cannot be read,
+// ErrFIDO2BarrierUnsealFailed when the barrier does not open. The caller
+// must refuse to start on an error, never fall back to memory.
+func openFIDO2BarrierKeyStorage(cfg *FIDO2Config, prefix string) (xkms.StorageBackend, error) {
 	home, err := xhome.Resolve()
 	if err != nil {
 		return nil, errors.Join(ErrFIDO2BackendCreationFailed, err)
@@ -1971,30 +2033,57 @@ func createFIDO2XKMSSoftwareKeyBackend(cfg *FIDO2Config, logger *slog.Logger) (k
 		return nil, &SentinelCauseError{Sentinel: ErrFIDO2BarrierUnsealFailed, Cause: err}
 	}
 
-	keyStorage, err := xkms.NewStoragePrefixBackend(barrierBackend, "keys/")
+	keyStorage, err := xkms.NewStoragePrefixBackend(barrierBackend, prefix)
 	if err != nil {
 		return nil, errors.Join(ErrFIDO2BackendCreationFailed, err)
 	}
+	return keyStorage, nil
+}
 
-	xkms.Reset()
-	if err := xkms.AutoInitialize(&xkms.AutoConfig{
-		Datastore:      keyStorage,
-		DefaultBackend: "software",
-	}); err != nil {
-		return nil, errors.Join(ErrFIDO2BackendCreationFailed, err)
+// openFIDO2TPMKeyStorage returns the storage the tpm2 backend keeps its key
+// blobs in: the barrier with barrier storage, so the keys outlast the
+// process, and memory with every other storage type.
+func openFIDO2TPMKeyStorage(cfg *FIDO2Config) (xkms.StorageBackend, error) {
+	if cfg.StorageType == FIDO2StorageTypeBarrier {
+		return openFIDO2BarrierKeyStorage(cfg, fido2BarrierTPMKeyPrefix)
 	}
-
-	swBackend, err := xkms.GetBackend("software")
+	memStorage, err := xkms.NewMemoryBackend()
 	if err != nil {
-		return nil, errors.Join(ErrFIDO2BackendCreationFailed, err)
+		return nil, errors.Join(ErrFIDO2TPMBackendCreationFailed, err)
 	}
+	return memStorage, nil
+}
 
-	adapter := keybackend.NewBackendAdapter(swBackend.KeyProvider(), xkms.BackendTypeSoftware)
-	adapter.SetLogger(logger)
+// fido2PasskeysOutlastProcess reports whether passkeys made with this key
+// backend and storage type can still sign after the daemon stops. A passkey
+// lasts only when both its record and its private key last. The record lasts
+// with file and barrier storage. A software or tpm2 key lasts only with
+// barrier storage; a phone key stays on the phone.
+func fido2PasskeysOutlastProcess(backend string, storage FIDO2StorageType) bool {
+	switch storage {
+	case FIDO2StorageTypeBarrier:
+		return true
+	case FIDO2StorageTypeFile:
+		return backend == "phone"
+	default:
+		return false
+	}
+}
 
-	logger.Info("xkms software key backend initialized over the barrier-backed datastore")
-
-	return adapter, nil
+// warnFIDO2SessionOnlyPasskeys logs one warning when passkeys made with cfg
+// are lost when the daemon stops, naming the option that keeps them.
+func warnFIDO2SessionOnlyPasskeys(cfg *FIDO2Config, logger *slog.Logger) {
+	if fido2PasskeysOutlastProcess(cfg.Backend, cfg.StorageType) {
+		return
+	}
+	remedy := "use --storage barrier to keep them (needs 'xkey barrier init')"
+	if cfg.Backend == "phone" {
+		remedy = "use --storage barrier (needs 'xkey barrier init') or --storage file to keep them"
+	}
+	logger.Warn("passkeys last for this session only: they stop working when this process stops",
+		slog.String("backend", cfg.Backend),
+		slog.String("storage", string(cfg.StorageType)),
+		slog.String("remedy", remedy))
 }
 
 // newFIDO2TPM2Backend builds the go-xkms TPM2 backend over the opened TPM; a
@@ -2003,13 +2092,22 @@ func createFIDO2XKMSSoftwareKeyBackend(cfg *FIDO2Config, logger *slog.Logger) (k
 var newFIDO2TPM2Backend = xkms.NewTPM2BackendWithTPM
 
 // createFIDO2TPM2KeyBackend creates a TPM2-backed FIDO2 key backend by wrapping
-// the go-xkms TPM2 backend with BackendAdapter.
+// the go-xkms TPM2 backend with BackendAdapter. With barrier storage the key
+// blobs live in the barrier, under fido2BarrierTPMKeyPrefix, and a barrier
+// that does not open is an error; with any other storage they are in memory.
 func createFIDO2TPM2KeyBackend(cfg *FIDO2Config, logger *slog.Logger) (keybackend.FIDO2KeyBackend, error) {
 	// A named PIN source that failed stops here, before any TPM open or
 	// auth: falling back to an empty auth would fail later as an unrelated
 	// TPM auth error.
 	if cfg.PlatformSRKPINErr != nil {
 		return nil, cfg.PlatformSRKPINErr
+	}
+
+	// Opened before the TPM, so a barrier that does not open leaves no TPM
+	// to close.
+	keyStorage, err := openFIDO2TPMKeyStorage(cfg)
+	if err != nil {
+		return nil, err
 	}
 
 	logger.Info("opening TPM device", slog.String("device", cfg.TPMDevice))
@@ -2021,11 +2119,7 @@ func createFIDO2TPM2KeyBackend(cfg *FIDO2Config, logger *slog.Logger) (keybacken
 		return nil, errors.Join(ErrFIDO2TPMOpenFailed, err)
 	}
 
-	memStorage, err := xkms.NewMemoryBackend()
-	if err != nil {
-		return nil, errors.Join(ErrFIDO2TPMBackendCreationFailed, err, tpm.Close())
-	}
-	keyBackend, err := xkms.NewTPMBackendBlobStore(logger, memStorage)
+	keyBackend, err := xkms.NewTPMBackendBlobStore(logger, keyStorage)
 	if err != nil {
 		return nil, errors.Join(ErrFIDO2TPMBackendCreationFailed, err, tpm.Close())
 	}

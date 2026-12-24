@@ -1,6 +1,7 @@
 # Virtual FIDO2 Authenticator — Architecture
 
-> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-09-21
+> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## The problem
 
@@ -11,7 +12,7 @@ one, you have to carry it, and an agent or a CI job cannot touch it.
 xkey's virtual authenticator **is** a FIDO2 authenticator — it presents itself
 to the operating system as a USB HID device, so browsers and every WebAuthn
 consumer treat it as real hardware. The credentials it holds live under xkey's
-own protection: a TPM, a PKCS#11 token, a paired phone, or software.
+own protection: a TPM, a paired phone, or software.
 
 This is the mirror image of [`go-xkms/pkg/fido2`](https://github.com/automate-the-things/go-xkms/blob/main/docs/fido2-ctap2/architecture.md),
 which *drives* an authenticator. Here xkey *is* one.
@@ -27,15 +28,18 @@ implements the CTAP2 side of that wire:
 | `authenticatorMakeCredential` | `cmd_makecredential.go` |
 | `authenticatorGetAssertion` | `cmd_getassertion.go` |
 | `authenticatorGetInfo` | `cmd_getinfo.go` |
-| `authenticatorClientPIN` | `cmd_clientpin.go`, `pin_protocol.go`, `pin_protocol_v1.go` |
+| `authenticatorClientPIN` | `cmd_clientpin.go`, `pin_protocol.go`, `pin_protocol_v1.go`, `pin_protocol_v2.go` |
 | `authenticatorCredentialManagement` | `cmd_credmgmt.go` |
 | `authenticatorConfig` | `cmd_config.go` |
 | `authenticatorReset` | `cmd_reset.go` |
+| `authenticatorGetNextAssertion` | `cmd_getassertion.go` |
+| `authenticatorSelection` | `authenticator.go` |
+| `authenticatorLargeBlobs` | `cmd_largeblobs.go` |
 
 Extensions: `ext_hmac_secret.go` (the derived-key extension) and
 `ext_deviceconfig.go`.
 
-Credential storage is behind a DAO seam — `dao_credential_store.go`,
+Credential storage is behind a storage seam — `storage_backend.go`,
 `dao_rp_policy_store.go` — and key material behind
 `key_manager.go`, `key_wrapper.go`, `keybackend/`. So *what the authenticator
 is* (CTAP2 over UHID) is separate from *where its secrets live*, which is the
@@ -58,7 +62,7 @@ Rejected alternatives:
 | CTAP2 authenticator | `go-xkms/pkg/fido2/authenticator` |
 | HID framing adapter | `go-xkms/pkg/fido2/authenticator/hid_adapter.go` |
 | Key material backends | `go-xkms/pkg/fido2/authenticator/keybackend`, `key_manager.go`, `key_wrapper.go` |
-| Credential and RP-policy stores | `dao_credential_store.go`, `dao_rp_policy_store.go` |
+| Credential and RP-policy stores | `storage_backend.go`, `dao_rp_policy_store.go` |
 | Chrome DevTools bridge | `pkg/cdp` |
 | Notification / user presence | `pkg/notify` |
 | Reusable crypto and vault primitives | `go-xkms/pkg/*`, consumed via `go-xkms/sdk/go` |
@@ -76,12 +80,12 @@ shell around the stack, never a second implementation of it.
 browser / ssh / sudo / any WebAuthn consumer
    │  (sees an ordinary USB HID authenticator)
    ▼
-Linux UHID  ←→  pkg/fido2/uhid
+Linux UHID  ←→  go-xkms/pkg/fido2/uhid
    ▼
-pkg/fido2/authenticator — CTAP2 commands, PIN protocol, extensions
+go-xkms/pkg/fido2/authenticator — CTAP2 commands, PIN protocol, extensions
    ├── user presence:  a handler named at construction (socket + xkey touch, terminal, auto-grant)
-   ├── credentials:    DAO credential store
-   └── key material:   key_manager → keybackend → software | tpm2 | pkcs11 | phone
+   ├── credentials:    credential storage backend
+   └── key material:   key_manager → keybackend → software | tpm2 | phone
 ```
 
 `--cdp` adds a second front end: the Chrome DevTools virtual-authenticator
@@ -103,19 +107,16 @@ bridge, for driving browser tests without a real device on the bus.
   in the code that made it, never a default.
 - **User verification is never asserted, only performed.** The UV flag is set
   when a PIN was verified in the ceremony or the key backend verified a human
-  itself (a paired phone's biometric). The flag that once reported built-in
-  verification so a browser would skip its PIN dialog was removed: it turned
-  "a person verified themselves" into "this machine had its key material".
+  itself (a paired phone's biometric). No flag asserts it: holding key material is not a
+  person verifying themselves.
 - **`--require-touch` defaults to true.** Turning it off skips the touch only
   after a verified PIN; a ceremony with no PIN still asks for presence.
 - **`--attestation` decides what the authenticator says about itself.** It does
   not claim to be someone else's hardware.
-- **The PIN protects the authenticator, not the machine.** `--unified-pin`
-  (default true) propagates the host PIN service's user PIN to this
-  authenticator's own CTAP2 PIN hash (it does not synchronize a separate
-  PKCS#11 or file PIN store — go-xkms has exactly one governing PIN backend
-  per device, see go-xkms#307), which is a usability decision with a
-  blast-radius consequence: the one PIN a person types opens both.
+- **The PIN protects the authenticator, not the machine.** The daemon's
+  CTAP2 PIN is its own. `--unified-pin` (default true) is accepted but has no
+  effect in this daemon: it is not passed to the authenticator, so the host
+  PIN service's user PIN is not propagated to this authenticator's PIN hash.
 - **`--cdp` opens a bridge to a Chrome debugging port** (default `9222`).
   Anything that can reach that port can drive the authenticator.
 

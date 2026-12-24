@@ -1,20 +1,35 @@
 # SSH — User Guide
 
-> **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkey` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
+
+> **Before you start:** once `xkey barrier init` has run, the local SSH
+> store is in the barrier, and the CLI needs the barrier password to use it,
+> even while the app is unlocked. See
+> [If SSH commands ask for the barrier password](#if-ssh-commands-ask-for-the-barrier-password).
 
 ## Generate a key and use it
 
 ```bash
-xkey ssh keys generate --name laptop --type ed25519
+xkey ssh keys generate --name laptop --type ed25519 --owner local
 xkey ssh keys list
-xkey ssh keys export --name laptop >> ~/.ssh/authorized_keys
+xkey ssh keys export --name laptop --owner local | ssh deploy@web1 'cat >> ~/.ssh/authorized_keys'
 ```
 
-Use `--backend tpm2` or `--backend pkcs11` to generate on hardware
-instead of the software store — the private key then never leaves the
-device; see [`../pkcs11/user.md`](../pkcs11/user.md) for the PKCS#11
-case. Keys generated from the CLI and the GUI share one store, so a key
-made in either front end shows up in the other immediately.
+`connect` and `console` look a key up under owner `local` when you work
+against the local store, while the `keys` verbs default `--owner` to
+`$USER`. Pass `--owner local` to `generate`, `import`, `get`, `export` and
+`delete` so that `connect --key laptop` finds the key.
+
+`--backend` picks a backend of the xkmsd (`--server` or a configured one),
+or, without an xkmsd, a key backend of this machine. The local ones need an
+initialized barrier (`xkey barrier init`). `tpm2` has no ed25519, so add
+`--type ecdsa-p256` with `--backend tpm2`. See
+[`../pkcs11/user.md`](../pkcs11/user.md) for the PKCS#11 case.
+
+The CLI and the app share one store, but the app reads only scope `user`,
+owner `local`. Keys made in the app show in `xkey ssh keys list`. A CLI key
+shows in the app only if you made it with `--owner local`.
 
 ## Save a profile and connect
 
@@ -41,7 +56,15 @@ xkey ssh console prod-web
 ```
 
 Runs the same session in-process rather than spawning `ssh` — no
-subprocess, same key, same host-key pins. In the desktop app this is the
+subprocess, same key, same host-key pins. The console never asks about an
+unknown host: it fails instead. Connect once with `xkey ssh connect --key
+<name>`, or pin the host with `xkey ssh host-keys add --owner local`, first.
+Only a `connect` with an xkey key records a pin: `connect` with no key,
+`--local`, `--identity` or `--ssh-config-alias` runs plain `ssh`, and
+`--known-hosts-policy system` skips xkey's store. So before `console --local`
+or `console --identity`, pin the host with `host-keys add`. With an xkmsd
+configured, `host-keys add` writes to the server while `console` reads this
+machine's pins, so add `--local` too. In the desktop app this is the
 **embedded console** tab in the SSH application; check **Persistent
 session** (or add `--persist-session` to a profile) to have the tab
 survive a reload or app restart — it comes back disconnected, with
@@ -69,8 +92,11 @@ xkey ssh connect deploy@web1 --identity agent:SHA256:pNYoqv...
 A profile can be pinned to this mode permanently:
 
 ```bash
-xkey ssh profile add --name bastion --ssh-config-alias prod-bastion
+xkey ssh profile add --name bastion --host bastion.example.com --ssh-config-alias prod-bastion
 ```
+
+With such a profile, `xkey ssh connect` uses the alias. `xkey ssh console`
+connects to the profile's `--host` and does not use the alias.
 
 Connecting with **no key at all** (`xkey ssh connect deploy@web1`) also
 falls back to this plain passthrough — the system agent or a password
@@ -79,15 +105,22 @@ prompt authenticates, exactly like typing `ssh` yourself.
 ## Manage host-key pins
 
 ```bash
-xkey ssh host-keys add --host bastion.example.com --key "ssh-ed25519 AAAA..."
+xkey ssh host-keys add --host bastion.example.com --key "ssh-ed25519 AAAA..." --owner local
 xkey ssh host-keys list
-xkey ssh host-keys remove --host bastion.example.com
+xkey ssh host-keys remove --host bastion.example.com --owner local
 ```
+
+`connect` and `console` read pins under owner `local`, while `host-keys add`
+and `remove` default `--owner` to `$USER`, so pass `--owner local`.
+`connect` and `console` always read the pins on this machine, but with an
+xkmsd configured `host-keys add` and `remove` act on the server: pass
+`--local` as well to change the pins that `connect` and `console` use.
 
 A pin must be created from the **full public key** (`--key` or `--file`)
 — a fingerprint alone is not accepted. Choose `--known-hosts-policy` on
-`connect` (`barrier`, `system`, or `both`) to control whether new pins
-also land in `~/.ssh/known_hosts`.
+`connect` to control where a managed-key `connect` records a new pin:
+`barrier` records it in xkey's store, `system` only in
+`~/.ssh/known_hosts`, and `both` in both.
 
 ## Manage authorized_keys entries
 
@@ -99,21 +132,37 @@ xkey ssh authorized-keys list
 ## Work against a remote xkmsd instead of your local store
 
 Every `keys`/`host-keys`/`authorized-keys`/`connect`/`console` command
-accepts `--server`:
+accepts `--server`. A managed-key `connect` and `console` still read host-key
+pins from this machine's store:
 
 ```bash
 xkey ssh keys list --server grpcs://kms.example.com:9443 --tls-ca ca.crt
 ```
 
-Without `--server`, setting `XKMSD_URL` (or the `xkmsd_url` config key)
-has the same effect; otherwise commands use your local store.
+Without `--server`, a configured xkmsd (`--xkmsd-url`, `XKMSD_URL`,
+`XKEY_XKMSD_URL`, or
+`xkmsd.address` in your config file; any scheme) has the same effect unless you pass
+`--local`; with no xkmsd configured, commands use your local store. On
+`connect` and `console`, `--local` instead means "authenticate with my own
+agent/`~/.ssh` keys" (see above).
 
-## If SSH commands fail with "local store is barrier-encrypted"
+## If SSH commands ask for the barrier password
 
-The CLI cannot unlock a barrier-encrypted SSH store on its own. Unlock the
-barrier through the xkey desktop app (TPM/PCR-policy auto-unseal, or a
-manual unlock), then retry the CLI command. See
-[`../seal/user.md`](../seal/user.md).
+Once `xkey barrier init` has run, your keys, pins and profiles are in the
+barrier, and the CLI opens it with the barrier password, even while the app
+is unlocked. On a terminal it asks. In a script, set
+`XKEY_BARRIER_PASSWORD` or use one of the two flags:
+
+```bash
+xkey ssh keys list --barrier-password-file ~/barrier-password
+xkey ssh keys list --barrier-password-stdin < ~/barrier-password
+```
+
+`connect` with a target and `console` read standard input for the session,
+so they refuse `--barrier-password-stdin`; use the file or the variable. They
+need the password with `--server` too, because saved profiles and host-key
+pins are local. With a server, `keys`, `host-keys` and `authorized-keys` do
+not need it. See [`../seal/user.md`](../seal/user.md).
 
 ## See also
 
@@ -122,6 +171,6 @@ manual unlock), then retry the CLI command. See
   local passthrough) work the way they do
 - Root SSH docs (backend-native key generation, the console protocol,
   agent-only signing sessions for `git commit -S`):
-  [`../../../docs/ssh-keys/`](https://github.com/automate-the-things/go-xkms/tree/main/docs/ssh-keys/),
-  [`../../../docs/ssh-sessions/`](https://github.com/automate-the-things/go-xkms/tree/main/docs/ssh-sessions/),
-  [`../../../docs/ssh-agent-sessions/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/ssh-agent-sessions/user.md)
+  [`go-xkms/docs/ssh-keys/`](https://github.com/automate-the-things/go-xkms/tree/main/docs/ssh-keys/),
+  [`go-xkms/docs/ssh-sessions/`](https://github.com/automate-the-things/go-xkms/tree/main/docs/ssh-sessions/),
+  [`go-xkms/docs/ssh-agent-sessions/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/ssh-agent-sessions/user.md)

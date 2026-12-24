@@ -9,7 +9,7 @@ xKey is a hardware-backed identity and credential vault. It is a virtual FIDO2 s
 
 Mechanics that apply everywhere:
 
-- Home is `~/.xkey`. `XKEY_HOME` overrides it, and is what makes an xKey instance yours: every path — data, config, barrier, and the IPC socket a bare command connects to — resolves relative to it. Data lives in `<home>/data`, which `XKEY_DATA_DIR` overrides (as does `--data-dir` on `barrier` and `pin`). The config file is `~/.config/xkey/xkey.yaml` unless you pass `--config`. You can set any config key as an `XKEY_`-prefixed environment variable.
+- Home is `~/.xkey`. `XKEY_HOME` overrides it, and is what makes an xKey instance yours: every path — data, config, barrier, and the IPC socket a bare command connects to — resolves relative to it. Data lives in `<home>/data`, which `XKEY_DATA_DIR` overrides (as does `--data-dir` on `barrier`, `pin`, `secret-service`, `acme enroll` and `acme endorse`). The config file is the one you pass with `--config`, else `<home>/config.yaml` (`$XKEY_HOME/config.yaml` or `~/.xkey/config.yaml`), else `/etc/xkey/xkey.yaml`. You can set any scalar or list-of-scalars config key as an `XKEY_`-prefixed environment variable (`tpm.platform-pcrs` is `XKEY_TPM_PLATFORM_PCRS`); a variable for `backends.local`, `backends.remote`, `backends.defaults` or `fido2.extensions` fails the load, and a variable has an effect only if some code reads its key (docs/configuration/app-configuration.md names the keys no code reads). The exception is `fido2.*`: `xkey fido2` and `xkey extension serve` read those keys from `~/.config/xkey/xkey.yaml`, else `/etc/xkey/xkey.yaml`, and from `XKEY_FIDO2_*` variables, never from `--config` or `<home>/config.yaml`.
 - Every command accepts these global flags: `--xkmsd-url` (unix://, grpc://, grpcs://, https://, quic://, or `XKMSD_URL`), `--backend software|tpm2|pkcs11`, `--log-level`, `--log-file`, and `--socket` (or `XKEY_IPC_SOCKET`) to name the IPC socket explicitly instead of deriving it from `XKEY_HOME`. `XKMSD_TOKEN` supplies a bearer token and `XKMSD_TLS_CA` the CA bundle for TLS transports.
 - `ps` shows argv to every process on the host, so no `xkey` command accepts a secret as a flag value: no `--password`, `--pin`, `--secret`, `--value`, `--key` or `--barrier-password`. Every secret-bearing flag instead has a `-stdin` boolean form that reads the value from standard input (e.g. `--pin-stdin`/`XKEY_PIN`, `--so-pin-stdin`/`XKEY_SO_PIN`, `--password-stdin`/`XKEY_STATIC_PASSWORD`, `--secret-stdin`/`XKEY_OATH_SECRET`, `--value-stdin`/`XKEY_PLATFORM_STORE_VALUE`, `--key-stdin`/`XKEY_BACKUP_KEY`, `--barrier-password-stdin`/`XKEY_BARRIER_PASSWORD`), plus a `--barrier-password-file` where a file path applies. Standard input is one stream, so only one secret per invocation may come from it — supply any others via environment variable or file.
 - Daemons (`fido2`, `extension serve`, `agent start`, `device listen`, `usb device start`) run in the foreground. Start them in the background and check them with their `status` verb.
@@ -25,7 +25,16 @@ resolve relative to it.
 
 ```bash
 export XKEY_HOME=~/agents/agent-a/.xkey
-xkey barrier init --strategy tpm2
+```
+
+`barrier init` asks for the password in the terminal, so it runs in a block
+of its own:
+
+```bash
+xkey barrier init --strategy software
+```
+
+```bash
 xkey fido2 start --storage barrier --barrier-password-file <file> &
 ```
 
@@ -115,10 +124,39 @@ that were set up, and the SSH public key and fingerprint — never a secret.
 ```bash
 xkey version; xkey config init      # default config file (--force overwrites)
 xkey config show                    # effective config as YAML; config path lists search order
-xkey barrier init --strategy tpm2   # first time only: software|tpm2|pkcs11 (default auto-detect)
-# pkcs11: add --pkcs11-library <module> --pkcs11-token <label>; the token PIN is the first stdin line, sealed to the TPM
+```
+
+First time only, in a block of its own, since it asks for the password in the
+terminal (strategies `software`, `tpm2`, `pkcs11`; the default auto-detects;
+for `pkcs11` add `--pkcs11-library <module> --pkcs11-token <label>`, and the
+token PIN is the first stdin line, sealed to the TPM):
+
+```bash
+xkey barrier init --strategy tpm2
+```
+
+A `tpm2` barrier made this way opens for other commands (`fido2 start
+--storage barrier`, `oath`, `oidc`, `backup`) and for `barrier unseal --auto`
+only through an enrolled TPM auto-unseal policy; the barrier password does not
+open it for them, and BLE pairing and `device pair` cannot use a `tpm2`
+barrier at all. Enrol the policy between init and use:
+
+```bash
+xkey tpm policy create boot-policy --pcrs 0,7 --bank sha256
+```
+
+`auto-unseal` asks for the barrier password in the terminal, so it runs in a
+block of its own:
+
+```bash
+xkey tpm policy auto-unseal boot-policy
+```
+
+Without a TPM, or without a policy, init with `--strategy software` instead.
+
+```bash
 xkey barrier status --json          # sealed? which strategy?
-xkey barrier unseal --auto          # TPM-policy auto-unseal, reads no secret
+xkey barrier unseal --auto          # TPM-policy auto-unseal, reads no secret; needs an enrolled policy
 xkey barrier unseal < "$BARRIER_PASSWORD_FILE"   # otherwise, password on stdin
 printf '%s' "$PIN" | xkey unlock --pin-stdin      # unlock a running daemon (app lock + barrier)
 xkey barrier seal                   # lock the barrier again

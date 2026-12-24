@@ -17,13 +17,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
+	"github.com/automate-the-things/go-xkey/internal/tpmparams"
 	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
 	guiapp "github.com/automate-the-things/go-xkey/pkg/gui"
 	"github.com/automate-the-things/go-xkey/pkg/gui/services"
@@ -49,7 +48,7 @@ func openACMETPMModule(logger *slog.Logger, dataDir, device string) (sdkacme.ACM
 		return nil, nil, err
 	}
 	device = resolveTPMDevice(device)
-	if _, overTCP := strings.CutPrefix(device, tcpTPMDevicePrefix); !overTCP {
+	if _, overTCP := guiapp.TPMDeviceAddress(device); !overTCP {
 		if _, statErr := os.Stat(device); statErr != nil {
 			return nil, nil, fmt.Errorf("acme: open tpm: tpm device %s not found: %w", device, statErr)
 		}
@@ -88,6 +87,7 @@ func newACMETPM(params *xkms.TPMParams) (xkms.TrustedPlatformModule, error) {
 		}
 		return nil, err
 	}
+	guiapp.NameTPMAddress(config)
 	// A TPM the GUI provisioned holds its IAK under the GUI's handle.
 	if _, err := xkms.ResolveIAKHandle(tpm, config); err != nil {
 		return nil, errors.Join(err, tpm.Close())
@@ -109,44 +109,30 @@ func loadACMEEKAttributes(tpm xkms.TrustedPlatformModule) error {
 	return fmt.Errorf("acme: open tpm: EK attributes: %w", err)
 }
 
-// tcpTPMDevicePrefix marks a TPM device reached over TCP (a swtpm command port).
-const tcpTPMDevicePrefix = "tcp://"
-
 // acmeEnrollTPMConfig is the enrollment TPM configuration, with the handles `xkey tpm provision` uses.
 func acmeEnrollTPMConfig(device string) (*xkms.TPMConfig, error) {
-	base, err := newTPMConfig(device, ekCertHandleRSA)
+	in, err := cliTPMInputs(ekCertHandleRSA)
 	if err != nil {
 		return nil, err
 	}
 	// The blob certificate store keys certificates by CN, so the identity
 	// default is the GUI's, as for a device the GUI enrolled.
-	if def := xkms.DefaultTPMConfig.IDevID; def != nil && base.IDevID != nil {
-		base.IDevID.Model, base.IDevID.Serial = def.Model, def.Serial
-	}
+	in.IDevIDIdentityFromSDK = true
 	// The device's provisioning settings (EK algorithm, IAK and IDevID
 	// handles, certificate indexes, passwords, identity) come from the
 	// config file the root command selected, over the CLI's provisioning
 	// defaults; the CLI's explicit choices are applied last.
-	merged, err := guiapp.LoadTPMConfigFrom(slog.New(slog.NewTextHandler(io.Discard, nil)), acmeConfigPath(), *base)
+	in.ConfigPath = acmeConfigPath()
+	config, err := tpmparams.Build(in)
 	if err != nil {
-		return nil, fmt.Errorf("acme: load TPM config: %w", err)
+		return nil, fmt.Errorf("acme: load TPM config: %w",
+			&guiapp.SentinelCauseError{Sentinel: guiapp.ErrConfigLoad, Cause: err})
 	}
-	config := merged
-	config.Device = device
-	// An old config file may still set tpm.simulator; no setting selects
-	// the in-memory simulator, so the merge never turns it on.
-	config.UseSimulator = false
-	config.CommandAddress = ""
-	if address, overTCP := strings.CutPrefix(device, tcpTPMDevicePrefix); overTCP {
-		config.Device = ""
-		config.CommandAddress = address
-	}
+	guiapp.SetTPMDevice(config, device)
 	if tpmCfg.hierarchyAuth != "" && config.EK != nil {
-		ek := *config.EK
-		ek.HierarchyAuth = base.EK.HierarchyAuth
-		config.EK = &ek
+		config.EK.HierarchyAuth = in.HierarchyAuth
 	}
-	return &config, nil
+	return config, nil
 }
 
 // acmeConfigPath is the config file the root command loaded: --config,
@@ -295,7 +281,7 @@ ever written.`,
 	fl.StringVar(&ef.commonName, "common-name", "", "common name of the device certificate")
 	fl.DurationVar(&ef.timeout, "timeout", 30*time.Second, "enrollment timeout")
 	fl.StringVar(&ef.dataDir, "data-dir", "", "xkey data directory (TPM key store)")
-	fl.StringVar(&ef.tpmDevice, "tpm-device", "", "TPM device path")
+	fl.StringVar(&ef.tpmDevice, "tpm-device", "", "TPM device path, swtpm socket path (*.sock) or tcp://host:port address")
 	fl.StringVar(&ef.outDir, "out-dir", "", "directory for the issued certificate (idevid.pem, ek.pem or attested.pem), iak.pem and chain.pem (default stdout)")
 	return c
 }

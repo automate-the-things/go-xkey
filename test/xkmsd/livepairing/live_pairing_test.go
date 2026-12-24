@@ -91,9 +91,19 @@ func livePairingFlow(t *testing.T, d phoneDriver) {
 		restart func()
 	}{
 		{"the desktop", func() { f.stopAuthenticator(); f.startAuthenticator() }},
-		// The softphone link of the FIDO2 backend does not redial a dropped
-		// socket, so the desktop's authenticator starts again too.
-		{"the phone", func() { d.Restart(t); f.stopAuthenticator(); f.startAuthenticator() }},
+		// The desktop's authenticator keeps running across the phone
+		// restart. Its session ended with the old phone process, so the
+		// first sign on it may fail; that request is not sent again, since
+		// it may have reached the phone. The login after it reconnects with
+		// the same pairing and signs.
+		{"the phone", func() {
+			auth := f.auth
+			d.Restart(t)
+			if out, err := f.xkey("auth", "login", "--server", srv.URL, "--email", livePairingEmail); err != nil {
+				t.Logf("first login after restarting the phone failed on the lost session:\n%s", out)
+			}
+			require.Same(t, auth, f.auth, "the desktop's authenticator was not restarted")
+		}},
 		{"xkmsd", func() { require.NoError(t, srv.Restart(), "restart xkmsd") }},
 	}
 	for _, step := range steps {
@@ -137,11 +147,25 @@ func (f *flow) env() []string {
 // xkey runs the flow's xkey in its home.
 func (f *flow) xkey(args ...string) (string, error) {
 	f.t.Helper()
+	return f.run(f.env(), args...)
+}
+
+// xkeyLocal runs the flow's xkey with no xkmsd endpoint, so commands that
+// follow XKMSD_URL act on the local stores. The empty values come last and
+// win over any set before them.
+func (f *flow) xkeyLocal(args ...string) (string, error) {
+	f.t.Helper()
+	return f.run(append(f.env(), "XKMSD_URL=", "XKEY_XKMSD_URL="), args...)
+}
+
+// run runs the flow's xkey in its home with env added to the process's.
+func (f *flow) run(env []string, args ...string) (string, error) {
+	f.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, f.bin, args...)
 	cmd.Dir = f.home
-	cmd.Env = append(os.Environ(), f.env()...)
+	cmd.Env = append(os.Environ(), env...)
 	cmd.Stdin = strings.NewReader("")
 	out, err := cmd.CombinedOutput()
 	return string(out), err
@@ -153,7 +177,9 @@ func (f *flow) configure() {
 	t := f.t
 	t.Helper()
 	for _, root := range f.d.TrustRoots(t) {
-		out, err := f.xkey("trust", "add", root, "--purpose", "android-hardware")
+		// The roots go to the local trust store `device pair` reads, so no
+		// xkmsd endpoint may route the import to the server.
+		out, err := f.xkeyLocal("trust", "add", root, "--purpose", "android-hardware")
 		require.NoError(t, err, "xkey trust add %s:\n%s", root, out)
 	}
 	status := filepath.Join(f.home, "attestation-status.json")

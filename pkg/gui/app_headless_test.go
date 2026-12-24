@@ -325,7 +325,7 @@ backends:
 	require.True(t, ok, "an explicit tpm2 backend entry must produce a TPM2 config")
 	assert.Equal(t, "/dev/tpmrm0", tpmCfg["device"],
 		"the explicit backend entry's device must win over the shared TPM config fallback")
-	assert.Equal(t, true, tpmCfg["use_simulator"])
+	assert.NotContains(t, tpmCfg, "use_simulator", "no setting selects the simulator")
 
 	pkcs11Cfg, ok := configs[xkmssdk.BackendPKCS11]
 	require.True(t, ok)

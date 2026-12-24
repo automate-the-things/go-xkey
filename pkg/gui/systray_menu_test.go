@@ -131,6 +131,57 @@ func TestTrayManager_HandleClicks_SettingsAndAuditLogShowWindow(t *testing.T) {
 	quitTray(t, tray, codes)
 }
 
+func TestTrayManager_HandleClicks_PageEntriesNavigate(t *testing.T) {
+	tests := []struct {
+		entry string
+		item  func(*TrayManager) *systray.MenuItem
+		view  string
+	}{
+		{"Credentials", func(m *TrayManager) *systray.MenuItem { return m.mCredentials }, "fido2"},
+		{"Accounts", func(m *TrayManager) *systray.MenuItem { return m.mAccounts }, "oath"},
+		{"PIV", func(m *TrayManager) *systray.MenuItem { return m.mPIV }, "piv"},
+		{"TPM", func(m *TrayManager) *systray.MenuItem { return m.mTPM }, "tpm"},
+		{"Settings", func(m *TrayManager) *systray.MenuItem { return m.mSettings }, "settings"},
+		{"Audit Log", func(m *TrayManager) *systray.MenuItem { return m.mAuditLog }, "audit-log"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.entry, func(t *testing.T) {
+			app, window, codes := windowedApp(t)
+			tray := readyTray(t, app)
+			item := tt.item(tray)
+			titleOf(t, item, tt.entry)
+
+			click(item)
+			click(tray.mPhoneAttest) // handled after the entry's click returns
+
+			emitted := window.Emissions()
+			require.Len(t, emitted, 1, "one click emits one event")
+			assert.Equal(t, "tray:navigate", emitted[0].name)
+			assert.Equal(t, []any{map[string]string{"view": tt.view}}, emitted[0].data)
+			assert.Contains(t, emitted[0].callsBefore, "show", "the window is shown before the event")
+
+			quitTray(t, tray, codes)
+		})
+	}
+}
+
+func TestTrayManager_HandleClicks_PageEntryBeforeWindowExists(t *testing.T) {
+	app, window, codes := windowedApp(t)
+	ctx := app.ctx
+	app.ctx = nil
+	tray := readyTray(t, app)
+
+	click(tray.mCredentials)
+	click(tray.mPhoneAttest) // handled after the credentials click returns
+
+	assert.Empty(t, window.Emissions(), "there is no frontend to navigate yet")
+	assert.Empty(t, window.Calls())
+
+	// Quit does nothing without a context, so the tray gets it back.
+	app.ctx = ctx
+	quitTray(t, tray, codes)
+}
+
 func TestTrayManager_HandleClicks_QuitExitsTheApp(t *testing.T) {
 	app, window, codes := windowedApp(t)
 	tray := readyTray(t, app)

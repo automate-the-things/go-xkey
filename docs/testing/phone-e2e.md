@@ -1,7 +1,7 @@
 # Phone/Device E2E Testing
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: how to run the phone pairing E2E tests under `test/integration/phone`; the targets are in `xkey/Makefile`.
+> **Status: REFERENCE** · Last verified: 2026-12-23
+> Scope: how to run the phone pairing E2E tests under `test/integration/phone`; the targets are in the root `Makefile`. For the manual procedure on a real phone, see [phone-handset.md](phone-handset.md).
 
 Two levels of E2E testing for the device pairing protocol.
 
@@ -19,12 +19,12 @@ Tests: Handshake, Ping, GetInfo, GenerateKey, Sign, DeleteKey, LoadKey, SignKeyN
 ### Run
 
 ```bash
-cd xkey && make integration-test-phone-tcp
+make integration-test-phone-tcp
 ```
 
 The target runs `go test -run TestTCPE2E ./test/integration/phone/...` with
 `INTEGRATION_TEST_FLAGS`, whose tags are `integration linux tpm_simulator`
-plus the Makefile's `BUILD_TAGS` (`xkey/Makefile:155`).
+plus the Makefile's `BUILD_TAGS`.
 `make integration-test-phone` runs every test in the package.
 
 ## Android Emulator E2E Tests
@@ -47,17 +47,21 @@ Tests real Go desktop to real Android app using a Docker emulator.
 ### Run
 
 ```bash
-cd xkey && make integration-test-phone-android
+make integration-test-phone-android
 # Requires /dev/kvm for hardware virtualization
 ```
 
-The target runs `docker compose -f test/integration/phone/docker-compose.yml up --build --abort-on-container-exit --exit-code-from test-runner`.
+The target sources `scripts/tool-pins.sh` for `GO_IMAGE`, then runs `docker compose -f test/integration/phone/docker-compose.yml up --build --abort-on-container-exit --exit-code-from test-runner`.
 
 Full Android E2E tests require the xkey-android app to have a TCP pairing client (`TcpPairingClient.kt`). `TestAndroidE2E_EmulatorBoot` verifies the emulator boots. `TestAndroidE2E_TCPPairing` launches the pairing activity but does not yet verify the result (`android_e2e_test.go:58`).
 
-## Existing Mock Transport Tests
-
-In-process tests using `MockTransport` (bypasses TCP).
+## Device CLI Tests
 
 - **Location:** `test/integration/phone/phone_integration_test.go`
-- Tests the JSON-RPC protocol and fragmentation without network
+- **Build tag:** `integration`
+- Run the real `xkey` binary's `device` commands: help for each subcommand, `list`, `status` and `unpair` with no paired device, invalid arguments, the `phone` alias, and the relay starting, stopping and refusing to start without opt-in (`TestDevice_*`).
+
+`make integration-test-phone` runs them with the TCP E2E tests.
+`test/integration/phone/mock_transport.go` defines `MockTransport`, an
+in-process BLE transport over a mock phone, but no test in the package
+uses it.

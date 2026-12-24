@@ -1,6 +1,7 @@
 # Platform Trust — CLI
 
-> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 Binary: `xkey`, group `trust` (`cmd/xkey/cmd/trust.go`, plus `fetch` and
 `import-platform` in `cmd/xkey/cmd/trust_fetch.go`).
@@ -12,12 +13,15 @@ Binary: `xkey`, group `trust` (`cmd/xkey/cmd/trust.go`, plus `fetch` and
 | `--method` | string slice | — | methods to try: `dane`, `noise`, `spki`, `direct` |
 | `--timeout` | duration | `60s` | overall timeout, across fallbacks |
 
-```
-xkey trust bootstrap --method dane,spki --timeout 60s
-```
+The command reads each method's settings from `trust.bootstrap.*`
+(`cmd/xkey/cmd/trust.go`, `buildBootstrapConfig`), but xkey loads no
+configuration into that place: the config loader (`pkg/config`) has no
+`trust.bootstrap` section. Every method is therefore unconfigured, and the
+command fails with `ErrModeNotConfigured` (`trust bootstrap: mode not
+configured`). Use `trust import-platform` or `trust fetch` with a pin.
 
 The methods are the same set as everywhere else in the stack, deliberately —
-see [`../../../docs/trust-bootstrap/cli.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/cli.md)
+see [`go-xkms/docs/trust-bootstrap/cli.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/cli.md)
 for what each one anchors on. `direct` trusts the public web PKI and verifies
 nothing else.
 
@@ -37,10 +41,10 @@ source; the local store is never written. The output is the same
 
 `xkey trust fetch` and `xkey trust import-platform` (below) go through a
 **different, lower-level path than `trust bootstrap`**: `go-xkms/pkg/trust/fetcher`
-(re-exported as `xkms.TrustFetcherFetch` in `sdk/go/trust.go`), a single-method
+(re-exported as `xkms.TrustFetcherFetch` in `go-xkms/sdk/go/trust.go`), a single-method
 HTTPS client that only ever verifies by SPKI pin — it does not run the
 DANE/Noise/SPKI/Direct dispatch chain `trust bootstrap` does
-(`cmd/xkey/cmd/trust_fetch.go:191`, `executeTrustFetch`).
+(`cmd/xkey/cmd/trust_fetch.go:159`, `executeTrustFetch`).
 
 | Flag | Type | Default | Purpose |
 |---|---|---|---|
@@ -50,7 +54,7 @@ DANE/Noise/SPKI/Direct dispatch chain `trust bootstrap` does
 | `--install-system` | bool | `false` | After adding to the xKey trust store, install any self-signed root certificates in the bundle to the OS trust store |
 | `--timeout` | duration | `30s` (`xkms.TrustFetcherDefaultTimeout`) | HTTP transaction timeout |
 
-(`cmd/xkey/cmd/trust_fetch.go:115`, `registerTrustFetchFlags` — both `fetch`
+(`cmd/xkey/cmd/trust_fetch.go:116`, `registerTrustFetchFlags` — both `fetch`
 and `import-platform` share this exact flag set.)
 
 ```
@@ -81,6 +85,13 @@ The URL's path is whatever the operator supplies — `fetch` does not assume
 `/v1/ca/bootstrap`. That canonical bootstrap path is what `import-platform`
 below builds for you.
 
+**Against a server.** With an xkmsd endpoint configured, the bundle is still
+fetched and pin-checked by xkey, then imported into the server's trust-root
+store through `TrustRootImport` with the same purpose and source; the local
+store is never opened. The output is the same `Bundle fetched from` block.
+`--install-system` then installs each self-signed CA certificate in the bundle
+the way `trust install` does against a server (below).
+
 ## `xkey trust import-platform <host:port>`
 
 Fetches the platform's CA bundle over **SPKI-pinned TLS** and imports it. **No
@@ -88,7 +99,7 @@ trust on first use** — if the pin does not verify, nothing is stored.
 
 The convenience wrapper: builds `https://<host:port>/v1/ca/bootstrap` (the
 fetcher's `DefaultBundlePath`) and calls the exact same logic as `fetch`
-(`cmd/xkey/cmd/trust_fetch.go:145`, `runTrustImportPlatform`). Same flags
+(`cmd/xkey/cmd/trust_fetch.go:136`, `runTrustImportPlatform`). Same flags
 as `fetch`, above — `--spki-pin` is required here too.
 
 ```
@@ -130,8 +141,8 @@ Error: trust: import-platform failed: trust: platform CA bundle fetch failed: Ge
 
 ```
 xkey trust add platform-ca.pem --purpose bootstrap-ca --source file:platform-ca.pem
-xkey trust list -o json
-xkey trust show 3fa1…  -o json
+xkey trust list
+xkey trust show 3fa1…
 ```
 
 `add` reports both numbers -- `Certificates added: N` and, when the file held
@@ -160,6 +171,11 @@ configuration from, so adding a server's CA here is enough to let
 [`../headless-webauthn/cli.md`](../headless-webauthn/cli.md).
 
 Everything after `add` is keyed by **fingerprint**, not by name.
+
+**Against a server.** With an xkmsd endpoint configured, `add`, `list`, `show`
+and `remove` work on the server's trust-root store (`TrustRootImport`,
+`TrustRootList`, `TrustRootGet`, `TrustRootRemove`) instead of the local one,
+with the same output.
 
 ## `xkey trust classify <fingerprint> --purpose <purpose>`
 
@@ -203,9 +219,14 @@ another purpose, `xkey trust remove` it and `xkey trust add` it again with
 ## `xkey trust install` / `uninstall <fingerprint>`
 
 ```
-xkey trust install 3fa1…
-xkey trust uninstall 3fa1…
+sudo env XKEY_DATA_DIR="$HOME/.xkey/data" xkey trust install 3fa1…
+sudo xkey trust uninstall 3fa1…
 ```
+
+Both need root (the command's own help says `sudo`). `install` reads the
+local trust store, which xkey finds through its data directory; under `sudo`
+that would be root's, so pass yours (`~/.xkey/data` unless `XKEY_HOME` or
+`XKEY_DATA_DIR` is set).
 
 `install` writes into the **operating system and NSS trust stores**. Every
 application on the machine — browsers included — trusts the certificate
@@ -215,33 +236,30 @@ afterwards, not just xkey. `uninstall` reverses it, and removing xkey does not.
 certificate from the server's trust-root store (`TrustRootGet`), checks that
 its fingerprint is the one given, and installs it under the same
 `xkey-<first 16 hex digits>` label. An unknown fingerprint fails with
-`ErrTrustInstallFailed`, the error naming `TrustRootGet`. No installed flag is recorded,
+`ErrTrustInstallFailed`, the error naming `TrustRootGet`. Only a root whose
+purpose is `general`, `user-ca` or `bootstrap-ca` is installed; any other
+purpose is refused with `ErrTrustInstallFailed`. No installed flag is recorded,
 locally or on the server, and the local store is never opened. `uninstall`
 removes the OS trust store entry under that label and reads neither store, so
 it also cleans up a root the server no longer holds.
 
 ## A first-run sequence
 
-```
-xkey trust bootstrap --method spki --timeout 60s
-xkey trust list -o json
-xkey trust install <fingerprint>
-```
-
-Or, given a pin obtained out-of-band instead of a truststrap configuration:
+Given a pin obtained out-of-band:
 
 ```
-xkey trust import-platform kms.example.com:8443 --spki-pin <hex> --install-system
-xkey trust list -o json
+xkey trust import-platform kms.example.com:8443 --spki-pin <hex>
+xkey trust list
+sudo env XKEY_DATA_DIR="$HOME/.xkey/data" xkey trust install <fingerprint>
 ```
 
-Both already file the bundle under `bootstrap-ca`; `trust classify` is only
+`import-platform` already files the bundle under `bootstrap-ca`; `trust classify` is only
 needed to give a certificate a different purpose.
 
-`import-platform --install-system` already installs any self-signed root in
-the bundle to the OS trust store as part of the fetch, so a first run through
-this path does not need a separate `trust install` step unless the bundle's
-root was not self-signed in the fetched chain.
+`import-platform --install-system` installs any self-signed root in the
+bundle to the OS trust store as part of the fetch. It needs root too, and run
+under `sudo` it stores the bundle in root's trust store, so the sequence above
+fetches as you and installs by fingerprint.
 
 ## Exit codes
 
@@ -254,12 +272,152 @@ empty host:port argument.
 A pin or DANE mismatch is the one to stop on rather than retry with `--method
 direct`.
 
+## `xkey ca`
+
+`xkey ca` (`cmd/xkey/cmd/ca.go`) runs Certificate Authority operations on
+the CA built into xkmsd. Every `xkey ca` verb is remote only: it has no
+local backend, and with no server configured it fails with
+`ErrXKMSdURLRequired`, wrapped in the verb's own error. The server is the first of
+`--xkmsd-url`, `XKMSD_URL`, `XKEY_XKMSD_URL` and the `xkmsd.address` key
+of the xkey config. The URL scheme picks the transport
+(`unix://`, `http://`, `https://`, `grpc://`, `grpcs://`, `quic://`,
+`mcp://`, `mcps://`), and `XKMSD_TOKEN` supplies a bearer token. A server
+that cannot be reached fails the same way with `ErrXKMSdConnectFailed`.
+
+Persistent flag on the whole group:
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--tls-ca string` | empty (`XKMSD_TLS_CA`) | TLS CA certificate file used to verify the xkmsd server on a TLS transport |
+
+`issue`, `sign-csr`, `crl` and `bundle` write their PEM output to standard
+output, or with `--output` to that file (mode `0600`, written atomically,
+then `Written to <path>` on standard error). A file that cannot be written
+fails with `ErrCAOutputWriteFailed`.
+
+### `xkey ca info`
+
+Prints the CA certificate's subject, issuer, serial number, validity
+period and whether it is a CA. It takes no arguments or flags. A failure
+is `ErrCAInfoFailed`.
+
+```bash
+xkey ca info
+```
+
+### `xkey ca issue`
+
+Has the CA generate a key pair and issue a certificate for it. The output
+is the certificate, then the chain, then the private key when the server
+returns one, all PEM; the serial goes to standard error as
+`Certificate issued: serial=<serial>`.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--profile string` | none (**required**) | Certificate profile: `server` (ServerAuth) or `client` (ClientAuth) |
+| `--cn string` | none (**required**) | Common name of the subject |
+| `--organization string` | empty | Organization of the subject |
+| `--san string` | empty | Subject alternative names, comma-separated `TYPE:VALUE` pairs; `TYPE` is `DNS`, `IP` or `Email` (case-insensitive) |
+| `--validity-days int` | `0` | Validity in days; `0` takes the CA's default |
+| `--algorithm string` | empty: the CA's default | Key algorithm, passed to the server as given; the help names `ecdsa-p256`, `ecdsa-p384`, `ecdsa-p521`, `rsa2048`, `rsa4096` and `ed25519` |
+| `--output string` | standard output | Output file |
+
+```bash
+xkey ca issue --profile server --cn example.com \
+  --san "DNS:*.example.com,IP:10.0.0.1" --validity-days 365 --output server.pem
+```
+
+Errors: no `--profile` is `ErrCAProfileRequired`, no `--cn` is
+`ErrCACommonNameRequired`. A SAN entry without a `TYPE:` prefix, with an
+empty value, with an unknown type or with an `IP:` value that is not an IP
+address is `ErrCASANParseFailed`, inside `ErrCAIssueFailed`; so is a
+refusal from the server.
+
+### `xkey ca sign-csr`
+
+Signs a PEM-encoded PKCS#10 CSR. The output is the certificate, then the
+chain; the serial goes to standard error as `CSR signed: serial=<serial>`.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--csr string` | none (**required**) | PEM-encoded CSR file |
+| `--profile string` | empty | Certificate profile (`server`, `client`) applied to the certificate |
+| `--validity-days int` | `0` | Validity in days; `0` takes the CA's default |
+| `--output string` | standard output | Output file |
+
+```bash
+xkey ca sign-csr --csr request.csr --profile server --output cert.pem
+```
+
+Errors: no `--csr` is `ErrCACSRRequired`; a CSR file that cannot be read
+is `ErrCACSRReadFailed`; a refusal from the server is `ErrCASignCSRFailed`.
+
+### `xkey ca revoke <serial>`
+
+Revokes the certificate with that serial number. It takes exactly one
+argument. On success it prints `Certificate <serial> revoked successfully`;
+when the server reports no success it prints the server's message instead.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--reason string` | `unspecified` | Revocation reason (case-insensitive): `unspecified` (0), `key-compromise` (1), `ca-compromise` (2), `affiliation-changed` (3), `superseded` (4), `cessation-of-operation` (5) |
+
+```bash
+xkey ca revoke ABC123 --reason key-compromise
+```
+
+Errors: any other reason is `ErrCAInvalidReasonCode`, inside
+`ErrCARevokeFailed`, before the server is contacted; a refusal from the
+server is `ErrCARevokeFailed`.
+
+### `xkey ca crl` (alias `gen-crl`)
+
+Writes the CA's PEM-encoded Certificate Revocation List.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--output string` | standard output | Output file |
+
+```bash
+xkey ca crl --output crl.pem
+```
+
+A failure is `ErrCACRLFailed`.
+
+### `xkey ca check-revocation <serial>`
+
+Asks the CA whether the certificate with that serial number is revoked. It
+takes exactly one argument and no flags. It prints
+`Certificate <serial>: REVOKED (reason: <name>, code: <n>)` or
+`Certificate <serial>: VALID (not revoked)`; both exit `0`.
+
+```bash
+xkey ca check-revocation ABC123
+```
+
+A failure is `ErrCACheckRevocationFailed`.
+
+### `xkey ca bundle`
+
+Writes the CA's PEM-encoded certificate chain, the trust bundle for
+clients of services whose certificates this CA issues.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--output string` | standard output | Output file |
+
+```bash
+xkey ca bundle --output bundle.pem
+```
+
+A failure is `ErrCABundleFailed`.
+
 ## Parity coverage
 
 The `go-xkms` parity runner covers `xkmsctl`. Bootstrap itself is covered by
 `go-xkms/pkg/trust/bootstrap/*_test.go` and
 `go-xkms/test/integration/bootstrap`; `fetch`/`import-platform` are covered by
-`pkg/trust/fetcher/*_test.go` (the HTTP/TLS/pin layer) and
+`go-xkms/pkg/trust/fetcher/*_test.go` (the HTTP/TLS/pin layer) and
 `cmd/xkey/cmd/trust_fetch_test.go` (the CLI flag and dispatch layer, over
 an `httptest.Server`); xkey's remaining own coverage is the truststore and NSS
 suites.

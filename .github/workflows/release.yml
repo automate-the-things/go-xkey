@@ -14,13 +14,14 @@
 # CLI-only builds are `make build-cli` (the nogui tag): no desktop GUI, so no
 # Wails, WebKit or embedded frontend.
 #
-# Two triggers, one behaviour. A pushed `v*` tag runs it, and so does a
-# dispatch from main naming the tag (`gh workflow run release.yml --ref main
+# Two triggers, one behaviour. A `v*` tag pushed by hand runs it, and so does a
+# dispatch naming the tag (`gh workflow run release.yml --ref <tag>
 # -f tag=<tag>`), which is how release-on-push.yml publishes the -alpha it
-# tags on every green push to main (a tag pushed with GITHUB_TOKEN starts no
-# workflow). The dispatch runs main's release.yml, never the tag's: a tag cut
-# on a commit older than this workflow's workflow_dispatch trigger cannot be
-# dispatched on its own ref (HTTP 422). Either way the release tag is
+# tags on main's head after each green CI run (a tag pushed with GITHUB_TOKEN
+# starts no workflow). A dispatch runs the release.yml of its --ref: on the
+# tag, the tagged commit's own; a tag cut on a commit older than this
+# workflow's workflow_dispatch trigger cannot be dispatched on its own ref
+# (HTTP 422) and needs `--ref main`. Either way the release tag is
 # RELEASE_TAG (the `tag` input, else the pushed tag), every job checks out
 # refs/tags/<tag>, so the binaries are built from the tagged commit's source,
 # and every variant is built and uploaded on both triggers. A dispatch's tag

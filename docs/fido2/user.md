@@ -1,12 +1,98 @@
 # FIDO2 Daemon and GUI Device Host — User Guide
 
-> **Status: NORMATIVE** · Feature: `fido2` · Module: `go-xkey` · Last verified: 2026-09-27
+> **Status: NORMATIVE** · Feature: `fido2` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 This page covers running `xkey fido2` day to day: approving touches from a
-script, unlocking a locked instance, checking what it is doing, and turning
+script, checking what it is doing, and turning
 on real attestation. For setting the device up in the first place —
 storage, backend, PIN, flags — see
 [`virtual-authenticator/user.md`](../virtual-authenticator/user.md).
+
+## Quick start
+
+`xkey fido2` creates its security key through `/dev/uhid`, which a normal
+user cannot open; that is why the lines below use `sudo`. To run it without
+`sudo`, set the device up once:
+
+```bash
+sudo xkey uhid setup      # loads uhid, installs the udev rule, adds you to group input
+# log out and back in, then (after xkey barrier init --strategy software, with XKEY_BARRIER_PASSWORD set):
+xkey fido2 --storage barrier
+```
+
+```bash
+# Software backend (the default)
+sudo xkey fido2
+
+# TPM-backed keys: run `xkey tpm install` first
+sudo xkey fido2 --backend tpm2
+
+# Keys on a paired phone: run `xkey device pair` first
+sudo xkey fido2 --backend phone
+```
+
+Once, establish the PIN in a persistent store, then stop with Ctrl-C.
+`--storage file` keeps the PIN and the credential records, not the software
+backend's keys: its passkeys stop working after a restart. Type the PIN; the
+`read -rs` line waits for typed input, so paste it on its own:
+
+```bash
+read -rs PIN
+```
+
+```bash
+printf '%s' "$PIN" | sudo xkey fido2 --storage file --set-pin-stdin
+unset PIN
+```
+
+Afterwards, prompt in the terminal for presence:
+
+```bash
+sudo xkey fido2 --storage file --interactive
+```
+
+`--interactive` reads presence from the terminal, so it cannot share stdin
+with `--set-pin-stdin`; and the default `memory` storage would lose the PIN
+when the daemon exits. With the default `software` backend, `--storage file`
+keeps the PIN and the credential records but not the passkeys' signing keys;
+for daily use, start with `--storage barrier` instead (below).
+
+Pick one form and stay with it. Without `--storage-path`, the store lives in
+the data directory of the user who runs the daemon: under `sudo` that is
+root's home, without it yours, so `sudo xkey fido2 --storage file` and
+`xkey fido2 --storage file` open two different stores. Or pass the same
+`--storage-path` to both.
+
+`--backend` accepts only `software`, `tpm2` and `phone`. Credentials are kept
+in memory unless `--storage file` or `--storage barrier` is given.
+`--storage barrier` needs `xkey barrier init --strategy software` first and
+the barrier password from `--barrier-password-stdin`, `--barrier-password-file` or
+`XKEY_BARRIER_PASSWORD`. Passkeys stay usable after a restart only with
+`--storage barrier --backend software`, or with `--backend phone` and `file`
+or `barrier` storage: `--storage file` keeps the PIN and the credential
+records but not the `software` backend's signing keys, and `--backend tpm2`
+keeps no keys across a restart with any storage (see
+[virtual-authenticator/user.md](../virtual-authenticator/user.md#first-run)). Every
+flag, its environment variable and its config-file key are in
+[virtual-authenticator/cli.md](../virtual-authenticator/cli.md#xkey-fido2--run-the-authenticator).
+
+`--require-touch` defaults to `true`, so every ceremony waits for presence.
+Presence is answered in the terminal with `--interactive`, or through a
+desktop notification (`--notify`, default `dialog`) followed by `xkey touch`.
+A script can approve with `xkey touch` against the daemon's IPC socket
+([below](#approving-a-touch-without-touching-anything)).
+
+## Two SO PINs
+
+`xkey fido2` has no SO PIN flags. The host PIN service's SO and User PINs
+are managed by `xkey pin` (`set-so`, `set-user`, `change-so`, `change-user`,
+`verify`, `status`, `reset-lockout`). The authenticator's own CTAP2 SO PIN
+is a separate credential, set with `xkey fido2 init-token` and changed with
+`change-so-pin`; over CTAP it is reached through the `authenticatorConfig`
+vendor subcommand ([engineering.md](engineering.md#so-pin-and-the-token-lifecycle-security-reference)).
+See
+[virtual-authenticator/cli.md](../virtual-authenticator/cli.md#the-token-lifecycle--init-token-change-so-pin-and-provision-attestation).
 
 ## Approving a touch without touching anything
 
@@ -24,24 +110,15 @@ for the touch entirely — see
 [`virtual-authenticator/user.md`](../virtual-authenticator/user.md#the-flag-that-changes-the-security-story).
 
 `xkey touch --password NAME` types a stored password through the virtual
-keyboard instead, which is what a bare touch does by default if
-`--default-password` is configured.
+keyboard instead. A bare `xkey touch` does the same with the
+`--default-password` name, but only when no ceremony is waiting for
+presence; a pending ceremony is approved first.
 
-## Unlocking a locked instance
+## `xkey unlock` is not for this daemon
 
-If an enrollment or a ceremony is refused with "operation denied" and you
-did not expect that, the daemon is probably locked:
-
-```bash
-printf '%s' "$PIN" | xkey unlock --pin-stdin
-```
-
-The command tells you which subsystems it released — for example `Unlocked:
-app lock, barrier` — and confirms the daemon actually reports itself
-unlocked afterward, rather than trusting its own success message. Too many
-wrong PINs here lock the verb out entirely (independent of the PIN
-backend's own lockout); a Security Officer clears it with `xkey pin
-reset-lockout`.
+`xkey unlock` unlocks a running `xkey extension serve`. The `xkey fido2`
+daemon has no app lock and rejects the request ("handler does not implement
+UnlockHandler"). Unlock the desktop app in its own window.
 
 ## Checking what is running
 
@@ -56,8 +133,8 @@ against the exit code: non-zero means no daemon is listening.
 
 ## Turning on real attestation
 
-A freshly set-up device reports `fmt: none` on every registration — it
-works, but tells a relying party nothing about what created the credential.
+A freshly set-up device has no attestation certificate: its registrations
+work, but tell a relying party nothing about what created the credential.
 If your organization runs its own CA and you want a WebAuthn Level 2 packed
 attestation with a chain to that CA:
 
@@ -65,15 +142,36 @@ attestation with a chain to that CA:
 xkey fido2 provision-attestation
 ```
 
+Before you start:
+
+1. Set `XKEY_FIDO2_STORAGE=file` (or `barrier`), and `XKEY_FIDO2_STORAGE_PATH`
+   if the daemon uses one, or the `fido2.storage` config key: this command
+   has no `--storage` flag, and it refuses the default `memory` storage.
+   With `barrier`, also export `XKEY_BARRIER_PASSWORD`: neither this command
+   nor `init-token` has a barrier password flag or prompts for one.
+2. Stop the daemon — it owns the device state while running, and
+   `xkey fido2 status` tells you whether it is up.
+3. Set the authenticator's SO PIN once with `xkey fido2 init-token`; without
+   it the command refuses, because provisioning is SO-gated.
+4. Have the xkmsd endpoint and credentials ready that xkey uses to reach the
+   CA.
+
+Run it as the same user as the daemon, so it opens the same store:
+
+```bash
+export XKEY_FIDO2_STORAGE=file
+xkey fido2 init-token            # once
+xkey fido2 provision-attestation
+```
+
 This is Security Officer work — it prompts for the SO PIN, because turning
 on attestation is provisioning a new trust claim, not an everyday
 operation. The private key is generated on the device and never leaves it;
-only a certificate signing request travels to the CA. Stop the daemon
-first — it owns the device state while running, and `xkey fido2 status`
-tells you whether it is up.
+only a certificate signing request travels to the CA.
 
-After provisioning, make sure the daemon is actually configured to present
-what you just installed:
+After provisioning, make sure the daemon presents what you just installed.
+`packed` is in effect when nothing sets `fido2.attestation` or
+`--attestation`; it is the value to pass explicitly if you set either:
 
 ```bash
 xkey fido2 --attestation packed ...
@@ -95,13 +193,11 @@ is the one a browser actually uses.
 
 | What you see | What it means | What to do |
 |---|---|---|
-| "operation denied" on an otherwise-working daemon | the instance is locked | `xkey unlock --pin-stdin` |
 | `xkey touch` says "No pending request" | nothing is waiting for presence right now | trigger the ceremony first, or check `--notify` reached you |
-| `xkey unlock` reports "still locked" after a correct PIN | the PIN opened the app lock but a governed subsystem (e.g. the barrier) stayed sealed | the message names which one; address that subsystem directly |
 | `xkey fido2 status` exits non-zero | no daemon is listening | start it with `xkey fido2` |
-| `provision-attestation` refuses with a storage error | `--storage memory` was configured | switch to `file` or `barrier` before provisioning |
+| `provision-attestation` refuses with a storage error | `fido2.storage` is `memory`, the default | set `XKEY_FIDO2_STORAGE=file` (or `barrier`) for the command; it has no `--storage` flag |
 | `provision-attestation` says the daemon is running | the daemon owns the device state while it runs | stop it, run the command, start it again |
-| registrations still show `fmt: none` after provisioning | `fido2.attestation` was not set to `packed` | restart the daemon with `--attestation packed` |
+| registrations still show `fmt: none` after provisioning | `fido2.attestation` or `--attestation` is set to `none` | restart the daemon with `--attestation packed` |
 | the GUI and `xkey fido2` disagree about credentials | both are running against the same or different data directories | run only one against a given store at a time |
 | `xkey fido2 --backend tpm2` exits with status 78 | the TPM rejected the Platform SRK PIN from `--pin-file`, `--pin-stdin` or `XKEY_PIN` | fix the PIN source, then start the daemon again (see below) |
 | `--pin-file` is refused as accessible to group or other users | the PIN file's mode allows more than its owner | `chmod 600` the file |
@@ -115,7 +211,8 @@ daemon that kept restarting on a wrong PIN would lock the TPM out. When the
 TPM rejects the PIN the daemon stops with exit status **78** (`EX_CONFIG`)
 and does not try again.
 
-The shipped unit, `deploy/systemd/xkey.service`, lists that status in
+The unit [deployment.md](../configuration/deployment.md#5-install-the-unit-and-the-drop-in)
+installs lists that status in
 `RestartPreventExitStatus=78`, so `Restart=on-failure` leaves the unit
 stopped. Correct the PIN file (it must be mode `0600` or stricter), then
 `systemctl start xkey`. Any other start failure keeps exit status 1 and the

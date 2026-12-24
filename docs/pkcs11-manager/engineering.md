@@ -1,6 +1,7 @@
 # PKCS#11 Module/Token Manager — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `pkcs11-manager` · Module: `go-xkey` · Last verified: 2026-09-23
+> **Status: NORMATIVE** · Feature: `pkcs11-manager` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface — `pkg/gui/services`
 
@@ -34,14 +35,17 @@ func (s *PKCS11Service) Connect(moduleID string, slotID uint, userPin, soPin str
 func (s *PKCS11Service) Disconnect(moduleID string, slotID uint) error
 func (s *PKCS11Service) GetConnection(moduleID string, slotID uint) (*PKCS11ConnectionInfo, error)
 func (s *PKCS11Service) ListConnections() []PKCS11ConnectionInfo
+func (s *PKCS11Service) GetSlotOccupancy(moduleID string, slotID uint) ([]SlotOccupancyInfo, error)
+func (s *PKCS11Service) HasSlotModel(moduleID string, slotID uint) bool
+func (s *PKCS11Service) DetectYubiKey() YubiKeyDetectionResult
 ```
 
-`PKCS11Service` is built entirely on `xkms.PKCS11Manager` (`sdk/go`, an alias
+`PKCS11Service` is built entirely on `xkms.PKCS11Manager` (`go-xkms/sdk/go`, an alias
 for `go-xkms/pkg/pkcs11/manager.Manager`). It never imports `go-xkms/pkg/*`.
 
 ## Slot backend synchronization (this feature's subject)
 
-Three unexported helpers, all in `pkcs11_service.go`, keep
+Four unexported helpers, all in `pkcs11_service.go`, keep
 `pkg/backendregistry` in sync with the manager's slot table:
 
 ```go
@@ -68,19 +72,23 @@ It is called from every operation that can change slot state:
 | `RegisterModuleFromConfig` | same, on startup restore |
 | `RefreshSlots` | explicit hot-plug re-enumeration |
 | `InitializeToken` | label, serial, and initialized state just changed |
+| `Connect` (through its `RefreshSlots` call before opening the session) | a module restored at startup may hold stale slot info |
 | `UnregisterModule` (via `unregisterSlotBackends` directly -- there is no module left to re-register slots for) | module is gone, so are its slots |
 | `Close` (via `unregisterSlotBackends` for every module, before closing the manager) | same, for every module at shutdown |
 
 `syncSlotBackends` and `unregisterSlotBackends` are no-ops when
-`s.registry == nil`: a `PKCS11Service` with no registry wired in behaves
-exactly as it did before this feature.
+`s.registry == nil`: a `PKCS11Service` with no registry wired in manages its
+modules and slots and registers no slot backend anywhere.
 
 `TestConnection` and `ProbeSlots` call `s.manager.RegisterModule` /
 `s.manager.UnregisterModule` directly rather than through the
-`PKCS11Service` wrapper methods, so they never trigger a sync -- both are
-explicitly transient probes (register, test, immediately unregister) and
-must not leave registry state behind, matching that they also skip
-persisting to the unified config.
+`PKCS11Service` wrapper methods, so they never trigger a sync and never
+persist to the unified config. `ProbeSlots` unregisters the module as soon
+as it has read the slots. `TestConnection` unregisters it only when the
+login fails; on success it keeps the manager registration in
+`testedModules` (keyed by library path), and the next `RegisterModule` for
+that library reuses it -- persisting it and running the sync then -- instead
+of loading the library a second time.
 
 ## Registry entry shape
 
@@ -122,8 +130,11 @@ Connection state is tracked separately, on the module-level entry, by
 `slot_id` in `Metadata` doubles as the marker that distinguishes a
 per-slot entry from a module-level one during `unregisterSlotBackends`'s
 scan of the registry (`Category == CategoryPKCS11 && Metadata["module_id"]
-== moduleID && Metadata["slot_id"] present`); a module-level entry has
-neither key set, so it is left untouched.
+== moduleID && Metadata["slot_id"] present`). A module-level entry is left
+untouched because it has no `module_id` key: `populateBackendRegistry`
+sets neither key, and `AdminService.ConfigureBackend` copies its request
+params (other than `id` and `name`) into `Metadata`, so its entry can carry
+`slot_id` but not `module_id`, unless the caller passes one.
 
 **CapFIDO2 is never set.** A YubiKey's FIDO2 applet is a separate HID USB
 interface that browsers talk to directly; the PIV applet (`libykcs11`)
@@ -136,8 +147,7 @@ either.
 `registerSlotBackends` / `unregisterSlotBackends` are logged
 (`Warn` / `Debug` respectively) and otherwise ignored: one slot's registry
 failure must not abort registration of the module's other slots, or fail
-the `RegisterModule` call that triggered the sync. This matches the
-pre-existing behavior of the now-deleted `pkcs11mgr` package.
+the `RegisterModule` call that triggered the sync.
 
 `syncSlotBackends` logs and returns early if `s.manager.GetModule` fails
 (module vanished between the triggering call and the sync, or was never
@@ -164,9 +174,9 @@ already has its own success/failure result to report to its caller.
 | `pkg/gui/services/pkcs11_service_slotregistry_test.go` | none | Slot sync logic against a mock manager: registers only present slots, one slot's registry failure does not block the others or fail `RegisterModule`, `UnregisterModule` removes the module's slot backends, a `nil` registry is a no-op |
 | `pkg/gui/services/pkcs11_service_softhsm_test.go` | `pkcs11` | The same behaviors against a real SoftHSM2 token in an isolated `t.TempDir()`-backed token store: registration carries real token metadata, `InitializeToken` updates it in place, `UnregisterModule` removes it, an invalid library path leaves the registry untouched, no registry configured is a no-op |
 
-Run the SoftHSM-backed suite with `go test -tags 'pkcs11 ble codec_json'
-./pkg/gui/services/...` (add `CGO_ENABLED=1`; the `pkcs11` tag pulls in
-`miekg/pkcs11`, which is cgo). Every test in this package runs under the
+Run both suites with `make test-gui`: its `TEST_TAGS` include `pkcs11`
+unless `WITH_PKCS11=0`, and the tag pulls in `miekg/pkcs11`, which needs
+cgo and the PKCS#11 headers. Every test in this package runs under the
 package-wide `TestMain` home-directory isolation
 (`pkg/gui/services/home_isolation_test.go`): config writes triggered by
 `RegisterModule`'s `persistModule` call fail harmlessly against a read-only
@@ -175,7 +185,7 @@ process home rather than touching the developer's real
 
 ## Wiring
 
-`App.NewApp` (`pkg/gui/app.go`) calls `a.pkcs11Service.SetRegistry(a.backendRegistry)`
+`NewApp` (`pkg/gui/app.go`) calls `a.pkcs11Service.SetRegistry(a.backendRegistry)`
 immediately after constructing the service -- before `a.populateBackendRegistry()`
 and `a.restorePKCS11Modules()` run -- so modules restored from the unified
 config at startup get their slot backends registered on the same pass,

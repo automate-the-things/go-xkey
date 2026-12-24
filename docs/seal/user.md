@@ -1,37 +1,97 @@
 # Seal & Auto-Unseal — User Guide
 
-> **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkey` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## Set up the barrier
 
-```bash
-xkey barrier init                    # auto-detects TPM 2.0, else asks for a password
-xkey barrier init --strategy tpm2    # force TPM hardware sealing
-xkey barrier init --strategy software
+`xkey barrier init` picks TPM 2.0 when the host has one, else software, and
+always asks for the barrier password, twice, in the terminal. `--strategy`
+forces a strategy. Run one of these commands, on its own:
 
-# Or seal to a cloud KMS instead of local hardware:
+```bash
+xkey barrier init                    # TPM 2.0 when present, else software
+```
+
+```bash
+xkey barrier init --strategy tpm2    # force TPM hardware sealing
+```
+
+```bash
+xkey barrier init --strategy software
+```
+
+Or seal to a cloud KMS instead of local hardware, with one of:
+
+```bash
 xkey barrier init --strategy aws_kms --aws-region us-east-1
-# ...or seal under a CMK you already manage, instead of a new one xkey creates:
+```
+
+```bash
+# Seal under a CMK you already manage, instead of a new one xkey creates
 xkey barrier init --strategy aws_kms --aws-region us-east-1 \
   --aws-key-id arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab
+```
+
+```bash
 xkey barrier init --strategy gcp_kms --gcp-project-id my-project \
   --gcp-location us-east1 --gcp-key-ring xkey-barrier
+```
+
+```bash
 xkey barrier init --strategy azure_kv --azure-vault-url https://my-vault.vault.azure.net/
+```
+
+```bash
 xkey barrier init --strategy vault --vault-address https://vault.example.com:8200
 ```
 
+Or seal under a key on a PKCS#11 HSM token (it asks for the token PIN, then
+the barrier password):
+
+```bash
+xkey barrier init --strategy pkcs11 \
+  --pkcs11-library /usr/lib/softhsm/libsofthsm2.so --pkcs11-token xkey-barrier
+```
+
+The cloud strategies are in the release binaries; a source build needs the
+matching tag (`awskms`, `gcpkms`, `azurekv`, `vault`).
+
+The cloud and pkcs11 strategies save their settings to
+`~/.config/xkey/xkey.yaml`, the desktop app's file. The CLI reads
+`~/.xkey/config.yaml` (or `$XKEY_HOME/config.yaml`), so give a later
+`xkey barrier unseal` `--config ~/.config/xkey/xkey.yaml`, or copy the
+settings into the CLI's file (see
+[configuration](../configuration/app-configuration.md)).
+
+The pkcs11 strategy saves the module and token label in that file.
+Its token PIN is never a flag: it is prompted for (or read from the first
+line of piped stdin, before the barrier password) and sealed to this host's
+TPM under the platform PCR policy, so every later unseal logs in to the
+token unattended.
+
 Once initialized, every barrier-aware command (`xkey oath`, `xkey backup`,
 `xkey fido2 --storage barrier`, the OIDC token store, `xkey extension
-serve`) encrypts its data at rest automatically.
+serve`) encrypts its data at rest automatically. Of those, only `xkey
+extension serve` opens a cloud KMS or `pkcs11` barrier: the others do not set
+up those strategies, so their unseal fails with "strategy unavailable". A
+`tpm2` barrier (the default on a host with a TPM) made by `xkey barrier init`
+opens for those commands only through an enrolled TPM auto-unseal policy (see
+[below](#let-an-agent-or-a-headless-daemon-unseal-without-a-password)); the
+barrier password does not open it for them, and BLE pairing and `xkey device
+pair` cannot use a `tpm2` barrier at all. Without a policy, use
+`--strategy software`.
 
 A cloud KMS strategy authenticates with the provider's own ambient
 credentials by default (the AWS SDK's default credential chain, GCP
 Application Default Credentials, Azure `DefaultAzureCredential`, or Vault's
 `VAULT_TOKEN` environment variable) — nothing further to set up if the
-machine already has those. `xkey barrier init` remembers the strategy's
-connection settings (region, project, vault URL, etc.) in the config file,
-so `xkey barrier unseal` and `xkey extension serve` need no flags to find
-the same key again. This binary must have been built with the matching Go
+machine already has those. `xkey barrier init` saves the strategy's
+connection settings (region, project, vault URL, etc.) to
+`~/.config/xkey/xkey.yaml`, the desktop app's file, not to the file the CLI
+reads, so a later `xkey barrier unseal` or `xkey extension serve` finds the
+same key again only when given `--config ~/.config/xkey/xkey.yaml`, or after
+the settings are copied into the CLI's file (see above). This binary must have been built with the matching Go
 build tag (`awskms`, `gcpkms`, `azurekv`, or `vault`) for the strategy to be
 available at all; a build without it reports which tag is missing rather
 than silently falling back to another strategy.
@@ -60,18 +120,33 @@ From then on:
 # An agent runs this instead of ever touching a password:
 xkey barrier unseal --auto
 
-# Headless daemons try the same thing automatically before falling back:
+# On a `tpm2` barrier, this headless daemon tries the same thing automatically:
 xkey extension serve --socket /run/xkey/xkey.sock
-xkey fido2 --storage barrier
 ```
+
+`xkey fido2 --storage barrier` also tries the policy on a `tpm2` barrier, but
+it refuses to start without `XKEY_BARRIER_PASSWORD`,
+`--barrier-password-stdin` or `--barrier-password-file`, even with the policy
+enrolled. On a `tpm2` barrier it does not use the value, so any non-empty
+value will do; it is not the barrier password:
+
+```bash
+XKEY_BARRIER_PASSWORD=unused xkey fido2 --storage barrier
+```
+
+On a `software` barrier `fido2` never tries the policy and needs the real
+barrier password.
 
 If the platform's measured boot state ever changes (a firmware or kernel
 update), the TPM refuses the policy and auto-unseal stops working — see
-"Recover after a platform change" below. It fails loudly (a logged warning
-naming the refusal, then the command's normal fallback — a password) rather
-than silently degrading, so this is something an operator will notice, not
-something that quietly stops protecting the barrier. The check is the TPM's:
-xKey never compares PCRs itself.
+"Recover after a platform change" below. It fails loudly rather than silently
+degrading: on a `tpm2` barrier, `xkey extension serve` and `xkey fido2` log a
+warning naming the refusal, then retry a direct TPM unseal with an empty
+password, which a barrier made by `xkey barrier init` refuses, so the command
+stops with an error. They do not fall back to the barrier password; only
+`xkey barrier unseal` accepts it. This is something an operator will notice,
+not something that quietly stops protecting the barrier. The check is the
+TPM's: xKey never compares PCRs itself.
 
 For the agent-facing version of this guidance — including which commands
 are safe to run unattended and which are human-only — see the
@@ -79,16 +154,39 @@ are safe to run unattended and which are human-only — see the
 
 ## Unseal manually
 
+Each command below goes on its own, because the first one prompts and would
+read the next pasted line as the password.
+
+Interactive: prompts for the password in the terminal.
+
 ```bash
-xkey barrier unseal                              # interactive password prompt
-echo "$BARRIER_PASSWORD" | xkey barrier unseal   # piped, for scripts
-xkey barrier unseal --auto                       # TPM policy only, no password ever
+xkey barrier unseal
 ```
 
-A barrier sealed with a cloud KMS strategy needs no password at all —
-`xkey barrier unseal` (and `xkey extension serve`) rebuild the strategy from
-the connection settings `xkey barrier init` persisted and authenticate with
-the same ambient (or configured) credentials.
+Piped, for scripts: reads the password from standard input.
+
+```bash
+echo "$BARRIER_PASSWORD" | xkey barrier unseal
+```
+
+TPM policy only: never prompts for or reads a password.
+
+```bash
+xkey barrier unseal --auto
+```
+
+A cloud KMS barrier does not use the password. `xkey extension serve` asks
+for none; `xkey barrier unseal` still asks, and any non-empty value will do.
+Both rebuild the strategy from
+the connection settings in the config file the CLI loads and authenticate
+with the same ambient (or configured) credentials. `xkey barrier init` saved
+those settings to `~/.config/xkey/xkey.yaml`, so pass
+`--config ~/.config/xkey/xkey.yaml`, or copy the settings into the CLI's
+file first:
+
+```bash
+xkey barrier unseal --config ~/.config/xkey/xkey.yaml   # prompts; type any non-empty value
+```
 
 ## Recover after a platform change
 
@@ -98,9 +196,11 @@ and the TPM stops releasing the barrier password:
 ```bash
 xkey tpm policy verify boot-policy
 # Policy:    boot-policy
-# PCR state: PCRs changed: 7
-# Approval:  current
+# Branch <branch>:  PCRs changed: 7; approval current
 ```
+
+One line is printed per policy branch, and the command exits with an error
+when the policy is not satisfied.
 
 If the new boot state is trusted (you made the update deliberately), unseal
 once with the password and re-approve the policy — nothing is re-sealed:
@@ -131,7 +231,7 @@ xkey tpm policy delete old-policy     # refused, listing the objects, while anyt
 ```
 
 Everything else about named TPM policies is in
-[docs/tpm-policies/user.md](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm-policies/user.md).
+[go-xkms/docs/tpm-policies/user.md](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm-policies/user.md).
 
 ## GUI: TPM-sealed LUKS volume auto-unseal
 
@@ -139,7 +239,7 @@ The desktop GUI has a separate auto-unseal path for a LUKS-encrypted
 storage volume (as opposed to the barrier above): the first-run setup
 wizard (or Settings → Storage) seals the LUKS passphrase in the TPM under
 the built-in platform policy, so the volume unlocks automatically at GUI
-startup. This is configured entirely through the setup wizard, not
+startup. This is configured in the GUI (the setup wizard or Settings), not
 the CLI — see [setup-wizard/](../setup-wizard/) for that flow. It is
 unrelated to the barrier auto-unseal above: a LUKS volume (if you chose
 LUKS storage) is unlocked first, and the barrier that lives on top of it is

@@ -1,6 +1,7 @@
 # Secret Service — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `secret-service` · Module: `go-xkey` · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `secret-service` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
 
@@ -37,7 +38,8 @@ dismissed — the daemon still runs and still reports every collection
 | Interface | Object path shape | Backed by |
 |---|---|---|
 | `org.freedesktop.Secret.Service` | `/org/freedesktop/secrets` | `Daemon` itself |
-| `org.freedesktop.Secret.Collection` | `/org/freedesktop/secrets/collection/<folder>` | one per `pkg/staticpw` folder (`default` for `""`) |
+| `org.freedesktop.Secret.Collection` | `/org/freedesktop/secrets/collection/<folder>` | one per `pkg/staticpw` folder: `default` for `""`, the `CollectionFolderMap` name for a mapped folder (`ssh`, `wifi`), else the folder name with every byte that is not an ASCII letter or digit (`_` and `/` included) written as `_` and two lower-case hex digits (`my-keys` is `my_2dkeys`); a folder whose name is one of the fixed names, such as `login`, has its first characters written that way too |
+| `org.freedesktop.Secret.Collection` | `/org/freedesktop/secrets/aliases/<alias>` | the collection the alias points at, with the item paths of its own path; only for an alias of ASCII letters, digits and `_` |
 | `org.freedesktop.Secret.Item` | `<collection path>/<hex password ID>` | one `StaticPassword` |
 | `org.freedesktop.Secret.Session` | `/org/freedesktop/secrets/session/<n>` | `SessionInfo` |
 | `org.freedesktop.Secret.Prompt` | `/org/freedesktop/secrets/prompt/<n>` | `PromptInfo` |
@@ -46,7 +48,9 @@ Collection and item objects are exported lazily: `Start` always exports the
 default collection, and everything else (existing folders/items on an
 already-unsealed barrier, or newly created ones) via `exportCollection` /
 `exportItem`, which are idempotent (safe to call more than once for the same
-path — godbus replaces the handler rather than erroring).
+path — godbus replaces the handler rather than erroring). An existing folder
+or item that cannot be exported is logged and skipped; the others are still
+exported.
 
 **While sealed, nothing beyond the default collection can be exported**:
 `pkg/staticpw`'s `List`/`ListFolders` themselves fail against a sealed
@@ -55,13 +59,13 @@ folder name to build a path from. `Collections()` (the Service property) and
 every `Collection`/`Item` property getter special-case the sealed state
 instead of calling the store at all — see "Fail-closed reads" below.
 
-## Locking — the security-critical contract (go-xkms#723)
+## Locking — the security-critical contract
 
-The issue this package was filed to fix: **`Lock` and `Unlock` were no-ops**
-(any session-bus client could read every secret). The fix:
+`Lock` and `Unlock` must act on the barrier: if they did nothing, any
+session-bus client could read every secret. They work as follows:
 
-- **`Lock(objects)`** calls `barrier.Seal()` (idempotent, never errors) and
-  reports every named object as now locked. It always locks the whole
+- **`Lock(objects)`** calls `barrier.Seal()` (idempotent; an error from it
+  fails the call) and reports every named object as now locked. It always locks the whole
   barrier regardless of which objects were named — see architecture.md.
 - **`Unlock(objects)`**: if the barrier is already unsealed, returns the
   objects immediately (no prompt). If sealed, creates a `Prompt` and returns
@@ -72,7 +76,8 @@ The issue this package was filed to fix: **`Lock` and `Unlock` were no-ops**
   first** and fails with `org.freedesktop.Secret.Error.IsLocked`
   (`dbusIsLockedError`) before touching the store: `GetSecrets`,
   `SearchItems` (both Service- and Collection-scoped), `CreateCollection`,
-  `SetAlias`, `Collection.Delete`/`CreateItem`, `Item.Delete`/`SetSecret`.
+  `SetAlias`, `Collection.Delete`/`CreateItem`, `Item.Delete`/`SetSecret`,
+  and the `Item` property `Set`.
   None of them return a secret, or even attempt to read one, while sealed.
 
 ### Prompt resolution and the audit-failure invariant
@@ -84,12 +89,12 @@ successful `Unseal` whose audit write then fails is unwound: the barrier is
 the package that goes beyond the "leave prior side effects in place on audit
 failure" convention used elsewhere (e.g. `Lock`, where sealing is already
 the fail-safe direction) — an unlock that could not be proven to have
-happened is exactly the class of bug this issue exists to close. See
+happened must not be reported as one. See
 `resolveUnlockPrompt`'s doc comment in `prompt.go`.
 
 Every audit write failure for a `SeveritySecurity` operation (create,
 delete, unlock, lock, secret read — see `pkg/audit/severity.go`) fails
-the D-Bus call, per go-xkms#688/#765: `logSecretServiceEvent`'s return value
+the D-Bus call: `logSecretServiceEvent`'s return value
 is always propagated as the call's own error. A real `audit.Logger`
 implementation applies the informational/security distinction internally
 (`audit.handleWriteFailure`); this package trusts whatever it returns.
@@ -130,14 +135,16 @@ client that wrote `protocol`/`host`/`username` via `CreateItem` (as
 
 `aliasStore` (`service.go`) is a local, unexported interface —
 `SetAlias(name, folder string) error` / `GetAlias(name string) (string,
-bool, error)` — that `Daemon.ReadAlias`/`SetAlias` probe for via a type
-assertion on the `xkms.StaticPasswordStore` they were constructed with.
+bool, error)` — that `Daemon` probes for via a type assertion on the
+`xkms.StaticPasswordStore` it was constructed with.
 Implemented by `staticpw.DAOStore` (the canonical store, which xkey always
 opens over its barrier backend); a `Store` implementation that lacks it
 (in-memory test doubles, or the scoped store) simply cannot
 persist an alias — `SetAlias` still succeeds (it is not an error to lack
-optional persistence) but the mapping does not survive a restart, and
-`ReadAlias` falls back to `PathMapper.FolderFromAlias`'s built-in
+optional persistence) and the alias holds until the daemon stops. The same
+goes for an alias of the root folder, which `DAOStore` cannot store: an empty
+folder means "remove the alias" there. For a name with no alias, `ReadAlias`
+falls back to `PathMapper.FolderFromAlias`'s built-in
 default/login/`CollectionFolderMap` heuristics.
 
 ## Errors
@@ -151,7 +158,7 @@ specific names to decide whether to retry after a prompt:
 | Sentinel(s) | D-Bus error name |
 |---|---|
 | `ErrCollectionLocked` | `org.freedesktop.Secret.Error.IsLocked` |
-| `ErrItemNotFound`, `ErrCollectionNotFound`, `ErrSessionNotFound`, `ErrPromptNotFound` | `org.freedesktop.Secret.Error.NoSuchObject` |
+| `ErrItemNotFound`, `ErrSessionNotFound`, `ErrPromptNotFound`, `ErrCollectionNotFound` (`SetAlias` with a path that is neither a collection nor an alias path), and a failed store lookup of an item's entry (`Item` property `Get`/`GetAll`/`Set`, `SetSecret`) | `org.freedesktop.Secret.Error.NoSuchObject` |
 
 ## Known limitations
 
@@ -167,6 +174,11 @@ specific names to decide whether to retry after a prompt:
   of its items' own `CreatedAt`/`UpdatedAt` (0 for an empty folder).
   `pkg/staticpw`'s folder marker carries no timestamp of its own.
 - **No per-collection lock** — see architecture.md.
+- **Not every alias has an object after a restart.** The store cannot list its
+  aliases, so the daemon looks up only `default`, `login`, the
+  `CollectionFolderMap` names and the names of the folders. Any other stored
+  alias has no `/org/freedesktop/secrets/aliases/<alias>` object until it is
+  set again; `ReadAlias` still answers for it.
 
 ## Tests
 
@@ -177,18 +189,18 @@ specific names to decide whether to retry after a prompt:
   (`newTestBarrier`) for every locked/unlocked-path test, and a
   `failingAuditLogger` double (`audit_failure_test.go`) that exercises the
   audit-failure-fails-the-call and re-seal-on-unauditable-unlock paths.
-- `cmd/xkey/cmd/secret_service_test.go` — password resolution
+- `cmd/xkey/cmd/secret_service_test.go` and
+  `cmd/xkey/cmd/secret_service_password_test.go` — password resolution
   precedence and command registration.
 - `test/integration/secretservice_test.go` — `secret-tool`
   store/lookup/clear and `git-credential-libsecret` store/get/erase against
-  a live daemon under `dbus-run-session`; run via `make
-  integration-test-secretservice` in the devcontainer. As of this writing
-  the devcontainer image installs neither `libsecret-tools` nor git's
-  libsecret credential helper (see `build/docker/devcontainer/Dockerfile`); the test
-  fails loudly with that explanation (`requireTool`) rather than skip —
-  installing those packages is a separate, owner-approved devcontainer
-  change this issue's investigation flagged but did not make.
+  a live daemon under `dbus-run-session`. The file is in the
+  `./test/integration/` package that `make integration-test-cli` runs, but
+  no Makefile target wraps it in `dbus-run-session`, so it fails there
+  (`requireDBusSession`) unless the caller provides a session bus. The
+  devcontainer image installs `libsecret-tools` and builds git's libsecret
+  credential helper (see `build/docker/devcontainer/Dockerfile`); without
+  either tool the test fails (`requireTool`) rather than skip.
 
-Run `go test ./pkg/secretservice/...` from `xkey/` with `-tags 'ble
-codec_json'` (see the repository's `go.mod`/root `AGENTS.md` for the tag
-set); no special hardware or bus is required for the unit suite.
+Run the unit suite with `make test GO_TEST_PKGS=./pkg/secretservice/...`
+(the target composes `TEST_TAGS`); no special hardware or bus is required.
