@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -74,6 +75,96 @@ func (s *holdingPWStore) Add(pw *xkmssdk.StaticPassword) error {
 	close(s.saved)
 	<-s.release
 	return err
+}
+
+// heldLookupPWStore looks an entry up, reports it on held, and answers when
+// release is closed. An import looks an entry up before it writes it.
+type heldLookupPWStore struct {
+	staticpw.Store
+	held    chan struct{}
+	release chan struct{}
+}
+
+func (s *heldLookupPWStore) Get(idOrName string) (*xkmssdk.StaticPassword, error) {
+	entry, err := s.Store.Get(idOrName)
+	close(s.held)
+	<-s.release
+	return entry, err
+}
+
+// unmountElevator stands in for the elevated lock command.
+type unmountElevator struct{ unmount func() error }
+
+func (e unmountElevator) IsAvailable() bool { return true }
+
+func (e unmountElevator) Run([]string, []byte) ([]byte, error) { return nil, e.unmount() }
+
+// TestApp_LockByHandEndsARunningImport locks the volume from Settings while an
+// import is about to write. The import goes on after the unmount, and nothing
+// may appear in the data directory.
+func TestApp_LockByHandEndsARunningImport(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root locks the volume without the elevator this test replaces")
+	}
+	app := newWiredApp(t)
+	dir := filepath.Join(t.TempDir(), "data")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	app.dataDir = dir
+	require.NoError(t, app.initializeDataDir())
+	t.Cleanup(xkmssdk.Reset)
+	held := &heldLookupPWStore{Store: newStatePWStore(t), held: make(chan struct{}), release: make(chan struct{})}
+	app.staticPWService.SetStore(held)
+	app.storageService.SetElevator(unmountElevator{func() error {
+		return errors.Join(os.Rename(dir, dir+"-volume"), os.Mkdir(dir, 0o700))
+	}})
+
+	params := oneAccountImport(t)
+	var result *services.ImportResult
+	var importErr error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		result, importErr = app.staticPWService.ImportPasswords(params)
+	}()
+	<-held.held
+	lockErr := app.storageService.LockVolume()
+	close(held.release)
+	<-done
+
+	require.NoError(t, lockErr)
+	require.NoError(t, importErr)
+	files, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	assert.Empty(t, files, "the import wrote outside the volume")
+	assert.Equal(t, []services.ImportError{{EntryName: "Mail", Error: pwimport.ErrImportStopped.Error()}}, result.Errors)
+}
+
+// TestApp_ShutdownStopsImportsBeforeItWaits holds the shutdown at its first wait
+// without a limit, the one for the requests of local apps.
+func TestApp_ShutdownStopsImportsBeforeItWaits(t *testing.T) {
+	app := newWiredApp(t)
+	app.staticPWService.SetStore(newStatePWStore(t))
+	app.ipcDrains.Add(1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		app.shutdown(context.Background())
+	}()
+	params := oneAccountImport(t)
+	params.SkipDuplicates = true
+
+	stopped := assert.Eventually(t, func() bool {
+		_, err := app.staticPWService.ImportPasswords(params)
+		return errors.Is(err, services.ErrStaticPWImportsShutDown)
+	}, 10*time.Second, 10*time.Millisecond)
+	select {
+	case <-done:
+		t.Error("the shutdown did not wait for the request")
+	default:
+	}
+	app.ipcDrains.Done()
+	<-done
+	assert.True(t, stopped, "an import can start while the shutdown waits")
 }
 
 // closeHookStore runs beforeClose when the shutdown closes the store, which is
