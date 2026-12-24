@@ -233,12 +233,14 @@ const DetailRequestID = "request_id"
 //
 // The refusal of a touch corrects a confirmation that may already be in the log,
 // so a refusal that could not be written is kept, and is written before the next
-// user presence record. It is kept in memory only: a refusal that is outstanding
-// when the process ends is lost, and the log still ends with the confirmation.
+// record of any kind. Each SlogLogger keeps its own refusals, so all producers of
+// records for one log must share one SlogLogger. A refusal is kept in memory only:
+// one that is outstanding when the process ends is lost, and the log still ends
+// with the confirmation.
 type SlogLogger struct {
 	logger *slog.Logger
 
-	mu       sync.Mutex // orders the user presence records and guards refusals
+	mu       sync.Mutex // orders the records and guards refusals
 	refusals []Entry    // could not be written, oldest first
 }
 
@@ -276,14 +278,13 @@ type AcknowledgingHandler interface {
 // acknowledges its writes (see AcknowledgingHandler), and is then written
 // whatever the level of that handler is. If the handler is of another kind, or
 // could not write the entry, Log returns *ErrAuditWriteFailed. Every other entry
-// is an ordinary log line: it follows the level, and Log returns nil for it.
+// is an ordinary log line: it follows the level, and its own write is not checked.
+//
+// While a refusal that an earlier call could not write is still outstanding, no
+// entry is written: Log returns *ErrAuditWriteFailed for a SeveritySecurity
+// operation, and counts the failure of a SeverityInformational one.
 func (l *SlogLogger) Log(e Entry) error {
-	if userPresenceOps[e.Operation] {
-		return handleWriteFailure(l.logger, e.Operation, l.logPresence(e))
-	}
-	level, attrs := slogRecord(e)
-	l.logger.Log(context.Background(), level, "audit", attrs...)
-	return nil
+	return handleWriteFailure(l.logger, e.Operation, l.write(e))
 }
 
 // slogRecord returns the level and the attributes of the log line for e.
@@ -321,13 +322,14 @@ func slogRecord(e Entry) (slog.Level, []any) {
 	return slog.LevelInfo, attrs
 }
 
-// logPresence writes the user presence entry e, after the refusals that earlier
-// calls could not write. If it returns an error, e is not known to be written.
-func (l *SlogLogger) logPresence(e Entry) error {
-	// The logger checks the level and discards the handler's error, so the
-	// record goes to the handler directly.
+// write writes e after the refusals that earlier calls could not write. If it
+// returns an error, e is not known to be written.
+func (l *SlogLogger) write(e Entry) error {
+	// The logger checks the level and discards the handler's error, so a user
+	// presence record goes to the handler directly.
 	handler := l.logger.Handler()
-	if !acknowledgesWrites(handler) {
+	isPresence := userPresenceOps[e.Operation]
+	if isPresence && !acknowledgesWrites(handler) {
 		return errWriteNotAcknowledged
 	}
 	l.mu.Lock()
@@ -344,6 +346,11 @@ func (l *SlogLogger) logPresence(e Entry) error {
 		// e is a repeat of a refusal that the loop has just written.
 		return nil
 	}
+	if !isPresence {
+		level, attrs := slogRecord(e)
+		l.logger.Log(context.Background(), level, "audit", attrs...)
+		return nil
+	}
 	err := writePresence(handler, e)
 	if err != nil {
 		l.keepRefusal(e, kept)
@@ -351,7 +358,7 @@ func (l *SlogLogger) logPresence(e Entry) error {
 	return err
 }
 
-// keepRefusal keeps e for the next call of logPresence if it is the refusal of a
+// keepRefusal keeps e for the next call of write if it is the refusal of a
 // touch and not kept yet. Callers hold l.mu.
 func (l *SlogLogger) keepRefusal(e Entry, kept bool) {
 	if kept || e.Operation != OpUserPresenceCancelled {

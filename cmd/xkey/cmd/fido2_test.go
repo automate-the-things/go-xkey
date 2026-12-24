@@ -26,6 +26,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/ipc"
 	"github.com/automate-the-things/go-xkey/pkg/notify"
 	"github.com/automate-the-things/go-xkey/pkg/presence"
@@ -584,7 +585,7 @@ func TestCreateFIDO2UserPresenceHandler_Interactive(t *testing.T) {
 		AttestationFormat: "none",
 	}
 
-	handler, socketHandler, notifier, err := createFIDO2UserPresenceHandler(cfg, logger)
+	handler, socketHandler, notifier, err := createFIDO2UserPresenceHandler(cfg, logger, audit.NewSlogLogger(logger))
 	if err != nil {
 		t.Fatalf("createFIDO2UserPresenceHandler returned error: %v", err)
 	}
@@ -630,7 +631,7 @@ func TestCreateFIDO2UserPresenceHandler_InteractiveNoTerminal(t *testing.T) {
 		AttestationFormat: "none",
 	}
 
-	handler, socketHandler, notifier, err := createFIDO2UserPresenceHandler(cfg, logger)
+	handler, socketHandler, notifier, err := createFIDO2UserPresenceHandler(cfg, logger, audit.NewSlogLogger(logger))
 	if !errors.Is(err, authenticator.ErrTerminalUnavailable) {
 		t.Fatalf("error = %v, want ErrTerminalUnavailable", err)
 	}
@@ -648,7 +649,7 @@ func TestCreateFIDO2UserPresenceHandler_NonInteractive(t *testing.T) {
 		AttestationFormat: "none",
 	}
 
-	handler, socketHandler, notifier, err := createFIDO2UserPresenceHandler(cfg, logger)
+	handler, socketHandler, notifier, err := createFIDO2UserPresenceHandler(cfg, logger, audit.NewSlogLogger(logger))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

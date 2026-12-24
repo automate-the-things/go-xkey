@@ -1034,6 +1034,42 @@ func TestSlogLogger_KeptRefusals(t *testing.T) {
 	}
 }
 
+// TestSlogLogger_RefusalBeforeARecordOfAnotherKind: the authenticator and the
+// touch log through two loggers over one SlogLogger. While a refusal is
+// outstanding, the authenticator's records are refused according to their
+// severity, and after the recovery the refusal comes before the next one.
+func TestSlogLogger_RefusalBeforeARecordOfAnotherKind(t *testing.T) {
+	errDisk := errors.New("disk full")
+	w := &faultyWriter{}
+	auditLogger := NewSlogLogger(slog.New(slog.NewJSONHandler(w, nil)))
+	authenticator := NewFIDO2Logger(auditLogger)
+	if err := logTouch(auditLogger, OpUserPresenceConfirmed, "a"); err != nil {
+		t.Fatal(err)
+	}
+
+	w.err = errDisk
+	if err := logTouch(auditLogger, OpUserPresenceCancelled, "a"); !errors.Is(err, errDisk) {
+		t.Fatalf("refusal: error = %v, want the write error", err)
+	}
+	err := authenticator.LogCredentialCreated("b")
+	var writeFailed *ErrAuditWriteFailed
+	if !errors.As(err, &writeFailed) || writeFailed.Operation != OpFIDO2CredentialCreated || !errors.Is(err, errDisk) {
+		t.Fatalf("credential before the recovery: error = %v, want *ErrAuditWriteFailed", err)
+	}
+	if err := auditLogger.LogServiceEvent(OpServiceStarted, nil); err != nil {
+		t.Fatalf("informational event before the recovery: error = %v, want nil", err)
+	}
+
+	w.err = nil
+	if err := authenticator.LogCredentialCreated("b"); err != nil {
+		t.Fatalf("after the recovery: %v", err)
+	}
+	want := []string{"user_presence_confirmed a", "user_presence_cancelled a", "fido2_credential_created "}
+	if got := logLines(w.String()); !slices.Equal(got, want) {
+		t.Errorf("the log holds %q, want %q", got, want)
+	}
+}
+
 // TestLineWriter_KeepsLinesApart: after a write that stopped in the middle, every
 // write fails until the cut line could be ended, and the next line stands alone.
 func TestLineWriter_KeepsLinesApart(t *testing.T) {

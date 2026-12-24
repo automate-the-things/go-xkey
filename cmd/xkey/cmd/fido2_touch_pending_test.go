@@ -267,7 +267,8 @@ func TestFido2Device_TouchReportsFailedAuditWrite(t *testing.T) {
 // the daemon builds for itself and reads the record in the daemon's log.
 func TestFido2Device_TouchIsAudited(t *testing.T) {
 	var log bytes.Buffer
-	_, handler, _, err := createFIDO2UserPresenceHandler(&FIDO2Config{NotifyType: "none"}, bufferLogger(&log))
+	logger := bufferLogger(&log)
+	_, handler, _, err := createFIDO2UserPresenceHandler(&FIDO2Config{NotifyType: "none"}, logger, audit.NewSlogLogger(logger))
 	require.NoError(t, err)
 	device := &fido2Device{logger: discardLogger(), socketHandler: handler}
 
@@ -294,7 +295,7 @@ func TestFido2Device_TouchIsAudited(t *testing.T) {
 // notifier cannot be made.
 func TestCreateFIDO2UserPresenceHandler_NotifierError(t *testing.T) {
 	handler, socketHandler, notifier, err := createFIDO2UserPresenceHandler(
-		&FIDO2Config{NotifyType: "dialog", NotifyCommand: "   "}, discardLogger())
+		&FIDO2Config{NotifyType: "dialog", NotifyCommand: "   "}, discardLogger(), audit.NewSlogLogger(discardLogger()))
 	require.ErrorIs(t, err, ErrFIDO2InvalidNotifyCommand)
 	require.Nil(t, handler)
 	require.Nil(t, socketHandler)
@@ -305,7 +306,7 @@ func daemonWithLog(t *testing.T, w io.Writer) (*fido2Device, *promptNotifier) {
 	t.Helper()
 	logger := slog.New(slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	notifier := &promptNotifier{prompts: make(chan struct{}, 1)}
-	handler, err := newDaemonPresenceHandler(logger, func(*presence.SocketHandler) (notify.Notifier, error) {
+	handler, err := newDaemonPresenceHandler(logger, audit.NewSlogLogger(logger), func(*presence.SocketHandler) (notify.Notifier, error) {
 		return notifier, nil
 	})
 	require.NoError(t, err)

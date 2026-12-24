@@ -890,8 +890,13 @@ func newFIDO2Device(ctx context.Context, cfg *FIDO2Config, logger *slog.Logger) 
 		return nil, errors.Join(ErrFIDO2StorageCreationFailed, err)
 	}
 
+	// One audit logger for the presence handler and the authenticator: a refused
+	// touch that the log could not take is then written before the next record
+	// of either of them.
+	auditLog := audit.NewSlogLogger(logger)
+
 	// Create user presence handler (may return a SocketHandler for daemon mode)
-	upHandler, socketHandler, notifier, err := createFIDO2UserPresenceHandler(cfg, logger)
+	upHandler, socketHandler, notifier, err := createFIDO2UserPresenceHandler(cfg, logger, auditLog)
 	if err != nil {
 		return nil, errors.Join(ErrFIDO2AuthenticatorCreationFailed, err, storage.Close())
 	}
@@ -950,9 +955,10 @@ func newFIDO2Device(ctx context.Context, cfg *FIDO2Config, logger *slog.Logger) 
 	// slog-backed audit.Logger the headless `xkey extension serve` daemon
 	// uses for its own security events (#688): SeveritySecurity events
 	// (OpPINSeeded, OpFIDO2CredentialCreated) are recorded in the structured
-	// log stream this daemon already writes. SlogLogger reports a failed
-	// write for user presence records only, so these never refuse an operation.
-	auth.SetAuditLogger(audit.NewFIDO2Logger(audit.NewSlogLogger(logger)))
+	// log stream this daemon already writes. SlogLogger does not check the
+	// write of such a record, so it refuses the operation only while the
+	// refusal of an earlier touch is still to be written.
+	auth.SetAuditLogger(audit.NewFIDO2Logger(auditLog))
 
 	// Establish the initial PIN if configured. --set-pin-stdin is the operator
 	// seeding a first PIN, so it goes through the authenticator's
@@ -1806,7 +1812,8 @@ func createBarrierStorage(cfg *FIDO2Config) (authenticator.StatefulCredentialSto
 // In non-interactive mode, it creates a SocketHandler backed by a notifier for
 // IPC-based approval via the touch command. The auto-grant handler remains
 // available for testing scenarios where PIN is pre-configured.
-func createFIDO2UserPresenceHandler(cfg *FIDO2Config, logger *slog.Logger) (authenticator.UserPresenceHandler, *presence.SocketHandler, notify.Notifier, error) {
+// The socket-based handler writes its records to auditLog.
+func createFIDO2UserPresenceHandler(cfg *FIDO2Config, logger *slog.Logger, auditLog audit.Logger) (authenticator.UserPresenceHandler, *presence.SocketHandler, notify.Notifier, error) {
 	if cfg.Interactive {
 		logger.Info("using interactive user presence handler")
 		handler, err := authenticator.NewInteractiveHandler()
@@ -1819,7 +1826,7 @@ func createFIDO2UserPresenceHandler(cfg *FIDO2Config, logger *slog.Logger) (auth
 	// Default: socket-based handler for daemon mode
 	logger.Info("using socket-based user presence handler")
 	var notifier notify.Notifier
-	socketHandler, err := newDaemonPresenceHandler(logger, func(h *presence.SocketHandler) (notify.Notifier, error) {
+	socketHandler, err := newDaemonPresenceHandler(logger, auditLog, func(h *presence.SocketHandler) (notify.Notifier, error) {
 		var err error
 		notifier, err = createNotifier(cfg, logger, h)
 		return notifier, err
@@ -1831,16 +1838,16 @@ func createFIDO2UserPresenceHandler(cfg *FIDO2Config, logger *slog.Logger) (auth
 }
 
 // newDaemonPresenceHandler returns the daemon's socket-based presence handler,
-// audited, with the notifier that makeNotifier makes for it.
-func newDaemonPresenceHandler(logger *slog.Logger, makeNotifier func(*presence.SocketHandler) (notify.Notifier, error)) (*presence.SocketHandler, error) {
+// audited through auditLog, with the notifier that makeNotifier makes for it.
+func newDaemonPresenceHandler(logger *slog.Logger, auditLog audit.Logger, makeNotifier func(*presence.SocketHandler) (notify.Notifier, error)) (*presence.SocketHandler, error) {
 	handler, err := presence.NewSocketHandlerWith(makeNotifier, logger)
 	if err != nil {
 		return nil, err
 	}
-	// Same logger as the authenticator's own security events: this daemon has
-	// no audit store, so the records go to its structured log, whatever the
-	// log level is. A record the log could not take refuses the touch.
-	handler.SetAuditLogger(audit.NewSlogLogger(logger))
+	// This daemon has no audit store, so the records go to its structured log,
+	// whatever the log level is. A record the log could not take refuses the
+	// touch.
+	handler.SetAuditLogger(auditLog)
 	return handler, nil
 }
 
