@@ -104,7 +104,7 @@ requirements.
 | Network agent enrolment | in progress | [agent/](docs/agent/) |
 | TCP pairing off by default | in progress | [phone/](docs/phone/) |
 | Signed policy file | planned | [enterprise mode](docs/configuration/enterprise-mode.md) |
-| USB in `cmd/e2eprobe` | planned | [phone/](docs/phone/) |
+| USB in `cmd/e2eprobe` | in progress | [phone/](docs/phone/) |
 | `usb://` store URLs | planned | [password/](docs/password/) |
 | Hardware DPoP key for OIDC | planned | [oidc/](docs/oidc/) |
 | Media signing | future | [roadmap/media.md](docs/roadmap/media.md) |

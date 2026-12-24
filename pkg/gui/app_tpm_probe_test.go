@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -44,6 +45,87 @@ func TestApp_GetTPM_DeviceUnopenable_ReturnsNilAndRetries(t *testing.T) {
 
 		assert.Nil(t, app.getTPM(), "the retry fails the same way")
 	}
+}
+
+// copyOf returns a pointer to a copy of *p, or nil when p is nil.
+func copyOf[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+// copyTPMKeyBlocks returns cfg with key blocks, algorithm parameters and
+// lists of its own, so that a later write through one of cfg's pointers or
+// slices does not reach the copy. A secret is sealed in memory of its own and
+// has no copy, so cfg must hold none.
+func copyTPMKeyBlocks(t *testing.T, cfg xkmssdk.TPMConfig) xkmssdk.TPMConfig {
+	t.Helper()
+	require.NotNil(t, cfg.EK)
+	require.NotNil(t, cfg.SSRK)
+	require.NotNil(t, cfg.PlatformSRK)
+	require.NotNil(t, cfg.IAK)
+	require.NotNil(t, cfg.IDevID)
+	require.NotNil(t, cfg.LAK)
+	for _, secret := range []*xkmssdk.SecretValue{
+		cfg.LockoutAuth, cfg.EK.HierarchyAuth, cfg.EK.Password, cfg.SSRK.HierarchyAuth,
+		cfg.SSRK.Password, cfg.IAK.Password, cfg.IDevID.Password, cfg.LAK.Password,
+	} {
+		require.Nil(t, secret)
+	}
+	require.Nil(t, cfg.Tracker)
+
+	cfg.EK, cfg.SSRK, cfg.PlatformSRK = copyOf(cfg.EK), copyOf(cfg.SSRK), copyOf(cfg.PlatformSRK)
+	cfg.IAK, cfg.IDevID, cfg.LAK = copyOf(cfg.IAK), copyOf(cfg.IDevID), copyOf(cfg.LAK)
+	cfg.EK.RSAConfig, cfg.EK.ECCConfig = copyOf(cfg.EK.RSAConfig), copyOf(cfg.EK.ECCConfig)
+	cfg.SSRK.RSAConfig, cfg.SSRK.ECCConfig = copyOf(cfg.SSRK.RSAConfig), copyOf(cfg.SSRK.ECCConfig)
+	cfg.IAK.RSAConfig, cfg.IAK.ECCConfig = copyOf(cfg.IAK.RSAConfig), copyOf(cfg.IAK.ECCConfig)
+	cfg.IDevID.RSAConfig, cfg.IDevID.ECCConfig = copyOf(cfg.IDevID.RSAConfig), copyOf(cfg.IDevID.ECCConfig)
+	cfg.LAK.RSAConfig, cfg.LAK.ECCConfig = copyOf(cfg.LAK.RSAConfig), copyOf(cfg.LAK.ECCConfig)
+	cfg.PlatformPCRs = slices.Clone(cfg.PlatformPCRs)
+	cfg.GoldenPCRs = slices.Clone(cfg.GoldenPCRs)
+	cfg.FileIntegrity = slices.Clone(cfg.FileIntegrity)
+	return cfg
+}
+
+// TestApp_GetTPM_PinsOpenedConfiguration verifies that, on a device where the
+// probe finds no EK, getTPM opens the TPM with the configuration it cached:
+// go-xkms's defaults when there is no config file.
+func TestApp_GetTPM_PinsOpenedConfiguration(t *testing.T) {
+	loaded, err := loadTPMConfigFrom(lifecycleTestLogger(), filepath.Join(t.TempDir(), "xkey.yaml"), xkmssdk.DefaultTPMConfig)
+	require.NoError(t, err)
+	cfg := copyTPMKeyBlocks(t, loaded)
+	cfg.Device = "/dev/null" // opens, and answers no ReadPublic
+	want := copyTPMKeyBlocks(t, cfg)
+
+	var opened []xkmssdk.TPMConfig
+	tpm := &closingTPM{}
+	app := &App{
+		log:    lifecycleTestLogger(),
+		config: DefaultGUIConfig(),
+		newTPM: func(params *xkmssdk.TPMParams) (xkmssdk.TrustedPlatformModule, error) {
+			opened = append(opened, copyTPMKeyBlocks(t, *params.Config))
+			// An unprovisioned TPM: getTPM returns it and asks it nothing.
+			return tpm, xkmssdk.ErrTPMNotInitialized
+		},
+	}
+	presetTPMConfig(app, cfg)
+	t.Cleanup(func() {
+		if app.tpmStorageFactory != nil {
+			assert.NoError(t, app.tpmStorageFactory.Close())
+		}
+	})
+
+	assert.Same(t, tpm, app.getTPM())
+	require.Len(t, opened, 1)
+	assert.Equal(t, want, opened[0])
+
+	assert.Equal(t, uint32(0x81010001), opened[0].EK.Handle)
+	assert.Equal(t, "RSA", opened[0].EK.KeyAlgorithm)
+	assert.Equal(t, uint32(0x81020001), opened[0].IAK.Handle)
+	assert.Equal(t, uint32(0x81020002), opened[0].LAK.Handle)
+	assert.Equal(t, "ECDSA", opened[0].LAK.KeyAlgorithm)
 }
 
 // TestDetectEKHandle_DeviceNeverAnswers verifies that a device which opens
