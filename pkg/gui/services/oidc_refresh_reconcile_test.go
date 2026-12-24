@@ -1327,3 +1327,403 @@ func TestOIDCStartAutoRefresh_AWS(t *testing.T) {
 	require.NoError(t, svc.startAWSAutoRefresh("aws", entry, awsSession(t, svc), client, "refresh-token"))
 	require.ErrorIs(t, svc.StartAutoRefresh("aws"), ErrOIDCRefreshAlreadyRunning)
 }
+
+// slowOutput is an output that does not end with its context: it writes its name
+// to log only when the context has ended, and some time has passed.
+type slowOutput struct {
+	name    string
+	entered chan struct{}
+	log     *outputLog
+}
+
+func (o *slowOutput) Name() string { return o.name }
+
+func (o *slowOutput) Handle(ctx context.Context, _ *handlers.TokenData) error {
+	close(o.entered)
+	select {
+	case <-ctx.Done():
+	case <-time.After(10 * time.Second):
+	}
+	time.Sleep(50 * time.Millisecond)
+	o.log.write(o.name)
+	return nil
+}
+
+// outputLog holds what outputs have written, in order.
+type outputLog struct {
+	mu      sync.Mutex
+	written []string
+}
+
+func (l *outputLog) write(name string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.written = append(l.written, name)
+}
+
+func (l *outputLog) names() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]string{}, l.written...)
+}
+
+// writtenOutput is an output that writes its name to log at once, and then calls
+// after, when it is set.
+type writtenOutput struct {
+	name  string
+	log   *outputLog
+	after func()
+}
+
+func (o *writtenOutput) Name() string { return o.name }
+
+func (o *writtenOutput) Handle(context.Context, *handlers.TokenData) error {
+	o.log.write(o.name)
+	if o.after != nil {
+		o.after()
+	}
+	return nil
+}
+
+// newAWSSession returns a service with the AWS provider "aws", its entry with an
+// auto-refresh, and the refresh of its session, which is registered but runs no
+// loop.
+func newAWSSession(t *testing.T) (*OIDCService, *OIDCProviderEntry, context.Context, *refreshProcess) {
+	t.Helper()
+	svc := NewOIDCService(nil)
+	svc.SetTokenStore(newTestOIDCTokenStore(t))
+	listAWSProvider(t, svc)
+	entry, err := svc.GetProvider("aws")
+	require.NoError(t, err)
+	entry.AutoRefresh = 3600
+	require.NoError(t, svc.showSummary(context.Background(), "aws", awsSession(t, svc), &OIDCTokenInfo{Provider: "aws"}))
+
+	ctx, proc := newRefreshProcess("aws", awsSession(t, svc))
+	proc.stop = proc.cancel
+	t.Cleanup(proc.cancel)
+	svc.refreshMu.Lock()
+	svc.refreshProcs["aws"] = proc
+	svc.refreshMu.Unlock()
+	return svc, entry, ctx, proc
+}
+
+// TestOIDCSessionAWS_SecondLogin covers a second AWS sign-in while the refresh
+// of the first writes its credentials: that write ends before the one of the
+// login, the refresh ends, and the one of the login starts.
+func TestOIDCSessionAWS_SecondLogin(t *testing.T) {
+	svc, entry, ctx, proc := newAWSSession(t)
+	log := &outputLog{}
+	slow := &slowOutput{name: "first refresh", entered: make(chan struct{}), log: log}
+	ended := make(chan error, 1)
+	go func() { ended <- svc.writeOutput(ctx, "aws", proc.session, slow, &handlers.TokenData{}) }()
+	<-slow.entered
+
+	session, err := svc.handleAWSLogin(context.Background(), "aws", entry, proc.session.generation,
+		&writtenOutput{name: "second login", log: log}, &handlers.TokenData{}, &OIDCTokenInfo{Provider: "aws", HasRefresh: true})
+	require.NoError(t, err)
+	require.NoError(t, <-ended)
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	require.NoError(t, svc.startAWSAutoRefresh("aws", entry, session, newFakeAWSTokenClient(t, "second-refresh"), "second-refresh"))
+	t.Cleanup(func() { _ = svc.StopAllRefresh() })
+	require.NotSame(t, proc, reconcileProcs(svc)["aws"])
+
+	// Nothing of the first session is written or shown any more, also where its
+	// context were still open.
+	late := &writtenOutput{name: "late", log: log}
+	require.ErrorIs(t, svc.writeOutput(context.Background(), "aws", proc.session, late, &handlers.TokenData{}), errOIDCSessionEnded)
+	require.ErrorIs(t, svc.showSummary(context.Background(), "aws", proc.session, &OIDCTokenInfo{}), errOIDCSessionEnded)
+	require.Equal(t, []string{"first refresh", "second login"}, log.names())
+	tokens := svc.GetAllTokens()
+	require.Len(t, tokens, 1)
+	require.True(t, tokens[0].HasRefresh)
+}
+
+// awsSessionEnds are the changes that end what runs for an AWS session, and
+// whether the session itself ends.
+var awsSessionEnds = []struct {
+	name   string
+	change func(svc *OIDCService, entry *OIDCProviderEntry) error
+	ends   bool
+}{
+	{name: "delete", change: func(svc *OIDCService, _ *OIDCProviderEntry) error { return svc.DeleteProvider("aws") }, ends: true},
+	{
+		name: "edit",
+		change: func(svc *OIDCService, entry *OIDCProviderEntry) error {
+			edited := *entry
+			edited.AWSProfile = "other"
+			return svc.UpdateProvider("aws", &edited)
+		},
+		ends: true,
+	},
+	{name: "logout", change: func(svc *OIDCService, _ *OIDCProviderEntry) error { return svc.Logout("aws") }, ends: true},
+	{name: "stop", change: func(svc *OIDCService, _ *OIDCProviderEntry) error { return svc.StopAutoRefresh("aws") }},
+}
+
+// TestOIDCSessionAWS_Write covers a change while the credentials of a refresh are
+// written, by an output that goes on for a while: when the change returns, the
+// write has ended. A write that does not end is an error of the change.
+func TestOIDCSessionAWS_Write(t *testing.T) {
+	for _, tt := range awsSessionEnds {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, entry, ctx, proc := newAWSSession(t)
+			log := &outputLog{}
+			slow := &slowOutput{name: "refresh", entered: make(chan struct{}), log: log}
+			ended := make(chan error, 1)
+			go func() { ended <- svc.writeOutput(ctx, "aws", proc.session, slow, &handlers.TokenData{}) }()
+			<-slow.entered
+
+			require.NoError(t, tt.change(svc, entry))
+			require.Equal(t, []string{"refresh"}, log.names(), "written after the return")
+			require.NoError(t, <-ended)
+			require.Error(t, svc.writeOutput(ctx, "aws", proc.session, &writtenOutput{name: "late", log: log}, &handlers.TokenData{}))
+			require.Equal(t, []string{"refresh"}, log.names())
+		})
+		t.Run(tt.name+" without an end", func(t *testing.T) {
+			svc, entry, ctx, proc := newAWSSession(t)
+			svc.outputWait = 20 * time.Millisecond
+			blocked := &blockedOutput{entered: make(chan struct{}), release: make(chan struct{})}
+			ended := make(chan error, 1)
+			go func() { ended <- svc.writeOutput(ctx, "aws", proc.session, blocked, &handlers.TokenData{}) }()
+			<-blocked.entered
+
+			require.ErrorIs(t, tt.change(svc, entry), errOIDCOutputBusy)
+			close(blocked.release)
+			require.NoError(t, <-ended)
+		})
+	}
+}
+
+// TestOIDCSessionAWS_WriteWaits covers a change while the credentials of a
+// refresh wait for another output of the provider: they are not written.
+func TestOIDCSessionAWS_WriteWaits(t *testing.T) {
+	for _, tt := range awsSessionEnds {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, entry, ctx, proc := newAWSSession(t)
+			unlock, err := svc.lockOutput(context.Background(), "aws")
+			require.NoError(t, err)
+			log := &outputLog{}
+			ended := make(chan error, 1)
+			go func() {
+				ended <- svc.writeOutput(ctx, "aws", proc.session, &writtenOutput{name: "refresh", log: log}, &handlers.TokenData{})
+			}()
+			require.NoError(t, tt.change(svc, entry))
+			unlock()
+			require.Error(t, <-ended)
+			require.Empty(t, log.names())
+		})
+	}
+}
+
+// TestOIDCSessionAWS_LoginEnds covers a session that ends while its login writes
+// the credentials: the login fails, and is not shown.
+func TestOIDCSessionAWS_LoginEnds(t *testing.T) {
+	svc, entry, _, proc := newAWSSession(t)
+	output := &writtenOutput{name: "login", log: &outputLog{}, after: func() {
+		svc.refreshMu.Lock()
+		defer svc.refreshMu.Unlock()
+		svc.endSession(sessionKey("aws", entry))
+	}}
+	_, err := svc.handleAWSLogin(context.Background(), "aws", entry, proc.session.generation, output, &handlers.TokenData{}, &OIDCTokenInfo{})
+	require.ErrorIs(t, err, errOIDCSessionEnded)
+	require.Empty(t, svc.GetAllTokens())
+}
+
+// TestOIDCSessionAWS_Shutdown covers the end of the app while a login writes its
+// credentials: the shutdown waits, but not for long.
+func TestOIDCSessionAWS_Shutdown(t *testing.T) {
+	svc, _, _, proc := newAWSSession(t)
+	svc.shutdownWait = 20 * time.Millisecond
+	log := &outputLog{}
+	slow := &slowOutput{name: "login", entered: make(chan struct{}), log: log}
+	ended := make(chan error, 1)
+	go func() {
+		ended <- svc.writeOutput(context.Background(), "aws", proc.session, slow, &handlers.TokenData{})
+	}()
+	<-slow.entered
+	require.NoError(t, svc.StopAllRefresh())
+	select {
+	case err := <-ended:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the output was not cancelled")
+	}
+}
+
+// TestOIDCSession_ScriptTokens covers the time between a refresh and its script:
+// the script gets the tokens of the refresh, whatever is stored by then, and
+// does not start after another login or a logout.
+func TestOIDCSession_ScriptTokens(t *testing.T) {
+	tests := []struct {
+		name    string
+		change  func(t *testing.T, svc *OIDCService, issuer string)
+		wantErr error
+	}{
+		{name: "stored token changed", change: func(t *testing.T, svc *OIDCService, issuer string) {
+			require.NoError(t, svc.tokenStore.Save(issuer, &oidc.TokenResponse{AccessToken: "other-access"}))
+		}},
+		{name: "signed in again", change: func(t *testing.T, svc *OIDCService, _ string) {
+			result, err := svc.Login("alpha")
+			require.NoError(t, err)
+			require.True(t, result.Success, "login error: %s", result.Error)
+		}, wantErr: errOIDCSessionEnded},
+		{name: "logout", change: func(t *testing.T, svc *OIDCService, _ string) {
+			require.NoError(t, svc.Logout("alpha"))
+		}, wantErr: errOIDCSessionEnded},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			provider := newHeldProvider(t)
+			provider.letGo()
+			port := freePort(t)
+			svc, _ := newHeldService(t, provider, func(entry *OIDCProviderEntry) {
+				entry.RedirectURL = fmt.Sprintf("http://127.0.0.1:%d/oauth/callback", port)
+				entry.AutoRefresh = 0
+			})
+			svc.SetCallback("127.0.0.1", port)
+			svc.SetBrowserOpen(answerSignIn(port))
+
+			_, generation, err := svc.providerGeneration("alpha")
+			require.NoError(t, err)
+			tokens, err := svc.refreshToken(context.Background(), "alpha", generation)
+			require.NoError(t, err)
+			marker := filepath.Join(t.TempDir(), "marker")
+			tokens.entry.Exec = "printf %s \"$OIDC_ACCESS_TOKEN\" > '" + marker + "'"
+			tt.change(t, svc, provider.url)
+
+			err = svc.runTokenScript(context.Background(), context.Background(), "alpha", tokens)
+			tokens.entry.AutoRefresh = 3600
+			startErr := svc.startAutoRefreshAfterLogin("alpha", tokens.session)
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+				require.NoFileExists(t, marker)
+				require.ErrorIs(t, startErr, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			data, err := os.ReadFile(marker)
+			require.NoError(t, err)
+			require.Equal(t, "answered-access", string(data))
+			require.ErrorIs(t, startErr, ErrOIDCAutoRefreshDisabled)
+		})
+	}
+}
+
+// failingLoadStore fails every Load with err, when it is set.
+type failingLoadStore struct {
+	oidc.TokenStore
+	err error
+}
+
+func (s *failingLoadStore) Load(issuer string) (*oidc.TokenResponse, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	return s.TokenStore.Load(issuer)
+}
+
+// shownTokens returns the names GetAllTokens lists.
+func shownTokens(svc *OIDCService) []string {
+	names := []string{}
+	for _, info := range svc.GetAllTokens() {
+		names = append(names, info.Provider)
+	}
+	return names
+}
+
+// TestOIDCGetAllTokens_AWS covers the summary of an AWS login: it is listed until
+// its own session ends, whatever happens to another provider.
+func TestOIDCGetAllTokens_AWS(t *testing.T) {
+	for _, tt := range awsSessionEnds {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, entry, _, _ := newAWSSession(t)
+			require.NoError(t, svc.AddProvider(reconcileEntry("alpha")))
+			require.Equal(t, []string{"aws"}, shownTokens(svc))
+			edited := reconcileEntry("alpha")
+			edited.ClientID = "other-client"
+			require.NoError(t, svc.UpdateProvider("alpha", edited))
+			require.NoError(t, svc.Logout("alpha"))
+			require.NoError(t, svc.DeleteProvider("alpha"))
+			require.Equal(t, []string{"aws"}, shownTokens(svc))
+
+			require.NoError(t, tt.change(svc, entry))
+			if tt.ends {
+				require.Equal(t, []OIDCTokenInfo{}, svc.GetAllTokens())
+			} else {
+				require.Equal(t, []string{"aws"}, shownTokens(svc))
+			}
+		})
+	}
+}
+
+// TestOIDCGetAllTokens_AWSRefreshed covers a refresh of an AWS session: the
+// summary is the one of the new credentials.
+func TestOIDCGetAllTokens_AWSRefreshed(t *testing.T) {
+	svc, entry, ctx, proc := newAWSSession(t)
+	entry.AWSRegion = "us-east-1"
+	entry.AWSOutput = handlers.ModeNone
+	next := svc.refreshAWS(ctx, proc, entry, newFakeAWSTokenClient(t, "refresh-token"), "refresh-token")
+	require.NotEqual(t, "refresh-token", next)
+	require.Equal(t, "success", proc.status.Load().LastStatus)
+	tokens := svc.GetAllTokens()
+	require.Len(t, tokens, 1)
+	require.True(t, tokens[0].HasRefresh)
+	require.Positive(t, tokens[0].ExpiresIn)
+}
+
+// TestOIDCGetAllTokens_AWSExpiry covers the time that is left of an AWS login,
+// which is the one at the call.
+func TestOIDCGetAllTokens_AWSExpiry(t *testing.T) {
+	svc, _, _, proc := newAWSSession(t)
+	require.NoError(t, svc.showSummary(context.Background(), "aws", proc.session, &OIDCTokenInfo{
+		Provider: "aws", ExpiresIn: 900, ExpiresAt: time.Now().Add(-time.Minute).Format(time.RFC3339),
+	}))
+	tokens := svc.GetAllTokens()
+	require.Len(t, tokens, 1)
+	require.True(t, tokens[0].IsExpired)
+	require.Negative(t, tokens[0].ExpiresIn)
+}
+
+// TestOIDCGetAllTokens_ReadFailure covers a token store that cannot be read:
+// what was shown last stays, and the result is nil only when nothing is known.
+func TestOIDCGetAllTokens_ReadFailure(t *testing.T) {
+	svc := NewOIDCService(nil)
+	svc.dataDir = t.TempDir()
+	store := &failingLoadStore{TokenStore: newTestOIDCTokenStore(t)}
+	svc.SetTokenStore(store)
+	for _, name := range []string{"alpha", "beta"} {
+		entry := reconcileEntry(name)
+		entry.Issuer = "https://" + name + ".example.com"
+		require.NoError(t, svc.AddProvider(entry))
+	}
+	require.Equal(t, []OIDCTokenInfo{}, svc.GetAllTokens())
+
+	store.err = errProviderUndoSave
+	require.Nil(t, svc.GetAllTokens())
+
+	store.err = nil
+	require.NoError(t, store.Save("https://alpha.example.com", &oidc.TokenResponse{AccessToken: "access"}))
+	require.Equal(t, []string{"alpha"}, shownTokens(svc))
+	store.err = errProviderUndoSave
+	require.Equal(t, []string{"alpha"}, shownTokens(svc))
+
+	// The logout is not forgotten while the store cannot be read, and a token
+	// that is gone is not shown.
+	require.NoError(t, svc.Logout("alpha"))
+	require.Nil(t, svc.GetAllTokens())
+	store.err = nil
+	require.Equal(t, []OIDCTokenInfo{}, svc.GetAllTokens())
+}
+
+// TestOIDCSession_OtherStore covers what began before the service got another
+// store: the refreshes end, and a login stores nothing in the new one.
+func TestOIDCSession_OtherStore(t *testing.T) {
+	svc, _ := newReconcileService(t)
+	session := sessionOf(t, svc, "alpha")
+	before := reconcileProcs(svc)
+	backend := newMockStorageBackend()
+	require.NoError(t, svc.SetBackend(backend, "other/"))
+	requireReconciled(t, svc, before)
+
+	err := svc.whileCurrent(context.Background(), "alpha", session, func(*OIDCProviderEntry) { t.Error("still current") })
+	require.ErrorIs(t, err, errOIDCProviderReplaced)
+}
