@@ -1849,6 +1849,8 @@ func TestStaticPasswordService_RenameFolder_LateUndoKeepsUserFolders(t *testing.
 		{"parent deleted, created again", "A/B", []string{"A/B/E1"}, []string{"A/B/E1", "A/E2"}},
 		{"created over the new marker", "", []string{"A/B/E1"}, []string{"A/B/E1", "A/E2"}},
 		{"deleted", "A/B/E1", nil, []string{"A/E2"}},
+		{"parent created", "", []string{"A"}, []string{"A", "A/E1", "A/E2"}},
+		{"parent created with a similar name", "", []string{"A/B/E"}, []string{"A/B/E", "A/E1", "A/E2"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1880,6 +1882,78 @@ func TestStaticPasswordService_RenameFolder_LateUndoKeepsUserFolders(t *testing.
 			require.Equal(t, tt.want, folders)
 		})
 	}
+}
+
+// TestStaticPasswordService_DeleteFolder_FailureKeepsUndoSteps lets the deletion
+// of a folder fail while a failed rename waits to be taken back: only a marker
+// that was removed is not brought back.
+func TestStaticPasswordService_DeleteFolder_FailureKeepsUndoSteps(t *testing.T) {
+	tests := []struct {
+		name string
+		fail func(backend *failingBackend, folders *failingRemoveFolderStore)
+		want []string
+	}{
+		{
+			name: "first removal",
+			fail: func(backend *failingBackend, _ *failingRemoveFolderStore) { backend.failOn(opDelete, 1, 1) },
+			want: []string{"A", "A/B", "A/E1", "A/E2"},
+		},
+		{
+			name: "later removal",
+			fail: func(_ *failingBackend, folders *failingRemoveFolderStore) { folders.folder = "A/B/E2" },
+			want: []string{"A/E2"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			backend, store := newFailingBackendStore(t)
+			require.NoError(t, store.CreateFolder("A/E1"))
+			require.NoError(t, store.CreateFolder("A/E2"))
+			failing := &failingRemoveFolderStore{Store: store, folder: "A/E2", err: errTestStorage}
+			svc := NewStaticPasswordService(failing)
+			// The third create is the first step of the undo.
+			backend.failOn(opCreate, 3, 1000)
+			require.ErrorIs(t, svc.RenameFolder("A", "A/B"), errTestStorage)
+			backend.failOn("", 0, 0)
+			failing.folder = ""
+			addTestEntries(t, store, map[string]string{"A/B/x": "secret-x"})
+
+			tt.fail(backend, failing)
+			require.ErrorIs(t, svc.DeleteFolder("A/B"), errTestStorage)
+			backend.failOn("", 0, 0)
+			failing.folder = ""
+
+			// Any rename takes the failed one back first.
+			require.NoError(t, svc.RenameFolder("None", "Other"))
+			folders, err := store.ListFolders()
+			require.NoError(t, err)
+			require.Equal(t, tt.want, folders)
+		})
+	}
+}
+
+// TestStaticPasswordService_DeleteFolder_StopsUndoBelowIt deletes the folder in
+// which a failed rename has removed the marker E1: the undo, which waits to
+// store that marker again, must not bring the folder back.
+func TestStaticPasswordService_DeleteFolder_StopsUndoBelowIt(t *testing.T) {
+	backend, store := newFailingBackendStore(t)
+	require.NoError(t, store.CreateFolder("A/B/E1"))
+	require.NoError(t, store.CreateFolder("A/B/E2"))
+	failing := &failingRemoveFolderStore{Store: store, folder: "A/B/E2", err: errTestStorage}
+	svc := NewStaticPasswordService(failing)
+	// The third create is the first step of the undo.
+	backend.failOn(opCreate, 3, 1000)
+	require.ErrorIs(t, svc.RenameFolder("A/B", "A"), errTestStorage)
+	backend.failOn("", 0, 0)
+	failing.folder = ""
+
+	require.NoError(t, svc.DeleteFolder("A/B"))
+
+	// Any rename takes the failed one back first.
+	require.NoError(t, svc.RenameFolder("None", "Other"))
+	folders, err := store.ListFolders()
+	require.NoError(t, err)
+	require.Equal(t, []string{"A/E1", "A/E2"}, folders)
 }
 
 // TestStaticPasswordService_CreateFolder_ReturnsStoreError also requires that a

@@ -521,7 +521,7 @@ func (s *StaticPasswordService) CreateFolder(path string) error {
 	if err := s.store.CreateFolder(path); err != nil {
 		return err
 	}
-	s.keepMarkers(path)
+	s.keepMarkers(func(marker string) bool { return marker == path })
 	return nil
 }
 
@@ -641,12 +641,12 @@ func (s *StaticPasswordService) undoRename() error {
 }
 
 // keepMarkers drops the pending undo steps of every folder marker whose old or
-// new path is folder or lies beneath it. The user has created or deleted folder
-// since the rename, and an undo must not reverse that. Both steps of a marker
-// go together, so that dropping one never loses an empty folder.
-func (s *StaticPasswordService) keepMarkers(folder string) {
+// new path matches changed. The user has created or deleted that folder since
+// the rename, and an undo must not reverse that. Both steps of a marker go
+// together, so that dropping one never loses an empty folder.
+func (s *StaticPasswordService) keepMarkers(changed func(path string) bool) {
 	s.renameUndo = slices.DeleteFunc(s.renameUndo, func(step renameStep) bool {
-		return slices.ContainsFunc(step.marker, func(path string) bool { return inFolder(path, folder) })
+		return slices.ContainsFunc(step.marker, changed)
 	})
 }
 
@@ -928,8 +928,9 @@ func emptyFolders(folders []string, entries []*staticpw.StaticPassword, root str
 // moveFolderMarkers moves the persisted folder markers in oldPath to newPath,
 // once the entries have moved. markers are the ones known from before the
 // move, and listedBefore are all folders listed then; the folders that are
-// still listed in oldPath without an entry are the other markers. The old markers are removed only once every new one is stored, so a
-// failure never loses an empty folder.
+// still listed in oldPath without an entry are the other markers. The old
+// markers are removed only once every new one is stored, so a failure never
+// loses an empty folder.
 //
 // The store cannot say whether a folder with entries has a marker. That
 // matters only when one path is inside the other: the marker of a folder that
@@ -1012,7 +1013,6 @@ func (s *StaticPasswordService) DeleteFolder(folderPath string) error {
 		return err
 	}
 
-	s.keepMarkers(folderPath)
 	for _, pw := range deleting {
 		if err := s.store.Delete(pw.ID); err != nil {
 			return err
@@ -1028,7 +1028,14 @@ func (s *StaticPasswordService) DeleteFolder(folderPath string) error {
 		}
 		if err := s.store.RemoveFolder(folder); err != nil {
 			errs = append(errs, err)
+			continue
 		}
+		s.keepMarkers(func(marker string) bool { return marker == folder })
+	}
+	if len(errs) == 0 {
+		// Also the markers that a failed rename has removed already: an undo
+		// must not bring back a folder below the deleted one.
+		s.keepMarkers(func(marker string) bool { return inFolder(marker, folderPath) })
 	}
 	return errors.Join(errs...)
 }
