@@ -388,7 +388,7 @@ func newPIVIPCFixture(t *testing.T) *pivIPCFixture {
 	f.piv.SetContext(context.Background())
 	embedded, err := pkcs11svc.NewEmbeddedTransport()
 	require.NoError(t, err)
-	f.handler = NewPKCS11IPCHandlerWithPIV(embedded, testLogger(), f.sealed.Load, f.piv)
+	f.handler = NewPKCS11IPCHandler(embedded, testLogger(), f.sealed.Load, f.piv)
 	return f
 }
 
@@ -864,7 +864,7 @@ func TestPKCS11IPCHandler_PIVWithoutBackend_WithoutPIVService(t *testing.T) {
 	f := newPIVIPCFixture(t)
 	inDefault := f.software.fillSlot(t, "9a", "piv-9a", "")
 	f.piv.SetBackend(secondPIVBackend)
-	f.handler = NewPKCS11IPCHandlerWithPIV(f.handler.transport, testLogger(), f.sealed.Load, nil)
+	f.handler = NewPKCS11IPCHandler(f.handler.transport, testLogger(), f.sealed.Load, nil)
 
 	data := []byte("signed over ipc")
 	signature, err := f.signature(t, "", "piv-9a", data)

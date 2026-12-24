@@ -3812,7 +3812,7 @@ func (a *App) newPKCS11IPCHandler() *services.PKCS11IPCHandler {
 	if err != nil {
 		a.log.Warn("PKCS#11 over IPC unavailable", "error", err)
 	}
-	return services.NewPKCS11IPCHandlerWithPIV(transport, a.log, func() bool {
+	return services.NewPKCS11IPCHandler(transport, a.log, func() bool {
 		return a.barrierService != nil && a.barrierService.IsSealed()
 	}, a.pivService)
 }

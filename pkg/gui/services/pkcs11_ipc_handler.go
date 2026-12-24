@@ -55,18 +55,25 @@ var _ ipc.PKCS11Handler = (*PKCS11IPCHandler)(nil)
 
 // NewPKCS11IPCHandler creates a new PKCS#11 IPC handler. The isSealed
 // callback returns true when the barrier is sealed, preventing access
-// to protected keys.
+// to protected keys. With piv, the PIV requests that name no backend are
+// resolved on the backend chosen there; without it, or with nil, they go to
+// the transport unchanged.
 func NewPKCS11IPCHandler(
 	transport *pkcs11svc.EmbeddedTransport,
 	logger *slog.Logger,
 	isSealed func() bool,
+	piv ...*PIVService,
 ) *PKCS11IPCHandler {
-	return &PKCS11IPCHandler{
+	h := &PKCS11IPCHandler{
 		transport: transport,
 		logger:    logger,
 		isSealed:  isSealed,
 		certKeys:  map[string]crypto.PublicKey{},
 	}
+	if len(piv) > 0 {
+		h.piv = piv[0]
+	}
+	return h
 }
 
 // recordCertificateKey records pub as the key of the certificate slot gave out.
@@ -85,20 +92,6 @@ func (h *PKCS11IPCHandler) checkCertificateKey(slot string, pub crypto.PublicKey
 		return &WrappedError{Msg: "piv_service: key of slot " + slot, Err: ipc.ErrPIVKeyChanged}
 	}
 	return nil
-}
-
-// NewPKCS11IPCHandlerWithPIV creates a PKCS#11 IPC handler that resolves the
-// PIV requests that name no backend on the backend chosen in piv. A nil piv
-// gives the handler of NewPKCS11IPCHandler.
-func NewPKCS11IPCHandlerWithPIV(
-	transport *pkcs11svc.EmbeddedTransport,
-	logger *slog.Logger,
-	isSealed func() bool,
-	piv *PIVService,
-) *PKCS11IPCHandler {
-	h := NewPKCS11IPCHandler(transport, logger, isSealed)
-	h.piv = piv
-	return h
 }
 
 // embeddedCall is an EmbeddedTransport operation as a method expression,
