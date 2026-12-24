@@ -302,6 +302,64 @@ func TestSigner_UnknownBackend(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestKeyToDelete(t *testing.T) {
+	inSlot := newKey(t, "auth", "9a", "")
+	noSlot := newKey(t, "piv-9a", "", "")
+	misnamed := newKey(t, "piv-9a", "9c", "")
+	foreign := newKey(t, "other", "9a", otherTenant)
+
+	for name, tc := range map[string]struct {
+		kind    xkms.StoreType
+		listed  []testKey
+		listErr error
+		want    string
+		wantErr error
+	}{
+		"slot before name":              {listed: []testKey{noSlot, inSlot}, want: "auth"},
+		"slot in upper case":            {listed: []testKey{{name: "auth", slot: "9A"}}, want: "auth"},
+		"slot beside a misnamed key":    {listed: []testKey{misnamed, inSlot}, want: "auth"},
+		"name of a key without a slot":  {listed: []testKey{noSlot}, want: "piv-9a"},
+		"name of a key in another slot": {listed: []testKey{misnamed}, wantErr: ErrKeyNotFound},
+		"empty":                         {wantErr: ErrKeyNotFound},
+		"two keys state the slot": {
+			listed: []testKey{inSlot, newKey(t, "second", "9a", "")}, wantErr: ErrKeyAmbiguous},
+		"two keys with the slot's key name": {listed: []testKey{noSlot, noSlot}, wantErr: ErrKeyAmbiguous},
+		"slot key shares its label": {
+			listed: []testKey{newKey(t, "auth", "9c", ""), inSlot}, wantErr: ErrKeyAmbiguous},
+		"key of another tenant on a token": {listed: []testKey{foreign, noSlot}, wantErr: ErrKeyAmbiguous},
+		"key of another tenant elsewhere": {
+			kind: xkms.StoreSoftware, listed: []testKey{foreign}, wantErr: ErrKeyNotFound},
+		"keys cannot be listed": {listed: []testKey{inSlot}, listErr: errToken, wantErr: errToken},
+	} {
+		t.Run(name, func(t *testing.T) {
+			use(t, &fakeBackend{kind: tc.kind, listed: tc.listed, listErr: tc.listErr})
+			key, err := KeyToDelete(t.Context(), testBackend, testSlot)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				require.Nil(t, key)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, key.CN)
+			require.Equal(t, testBackend, key.Backend)
+		})
+	}
+}
+
+func TestKeyToDelete_NilContext(t *testing.T) {
+	use(t, &fakeBackend{listed: []testKey{newKey(t, "auth", "9a", "")}})
+	var ctx context.Context
+	key, err := KeyToDelete(ctx, testBackend, testSlot)
+	require.NoError(t, err)
+	require.Equal(t, "auth", key.CN)
+}
+
+func TestKeyToDelete_UnknownBackend(t *testing.T) {
+	use(t, &fakeBackend{})
+	_, err := KeyToDelete(t.Context(), "absent", testSlot)
+	require.Error(t, err)
+}
+
 func TestCreateCSR(t *testing.T) {
 	key := newKey(t, "auth", "9a", "").signer
 	subject := xkms.TrustedCASubject{

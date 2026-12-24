@@ -71,22 +71,47 @@ func Signer(ctx context.Context, backendName string, slot xkms.PIVSlot) (crypto.
 	token := backend.Type() == xkms.StorePKCS11
 	name := "piv-" + string(slot)
 	keys := sortKeys(listed, token, slot, name)
+	key, err := keys.single(name)
 	switch {
-	case keys.foreign, len(keys.inSlot) > 1:
-		return nil, ErrKeyAmbiguous
-	case len(keys.inSlot) == 1:
-		if keys.labels[keys.inSlot[0].CN] > 1 {
-			return nil, ErrKeyAmbiguous
-		}
-		return backend.Signer(ctx, keys.inSlot[0])
-	case keys.labels[name] > 1:
-		return nil, ErrKeyAmbiguous
-	case token:
+	case err != nil:
+		return nil, err
+	case token && len(keys.inSlot) == 0:
 		return tokenSigner(ctx, backend, slot, name, keys)
-	case keys.named == nil:
+	case key == nil:
 		return nil, ErrKeyNotFound
 	}
-	return backend.Signer(ctx, keys.named)
+	return backend.Signer(ctx, key)
+}
+
+// KeyToDelete returns the listed key that is to be deleted when a PIV slot of
+// the open key backend registered as backendName is emptied. It is the key
+// that states the slot, or, when no listed key does, the key that states no
+// slot and has the slot's key name. It fails with ErrKeyNotFound when no key
+// fits, and with ErrKeyAmbiguous when the slot does not single out one key.
+// Unlike Signer it does not ask a token for a key that is not listed.
+func KeyToDelete(ctx context.Context, backendName string, slot xkms.PIVSlot) (*xkms.KeyAttributes, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	backend, err := xkms.GetBackend(backendName)
+	if err != nil {
+		return nil, err
+	}
+	// Unlike the backend's own list, this one names the backend in each key,
+	// so that xkms.DeleteKey deletes the key there.
+	listed, err := xkms.ListKeys(ctx, backendName)
+	if err != nil {
+		return nil, err
+	}
+	name := "piv-" + string(slot)
+	key, err := sortKeys(listed, backend.Type() == xkms.StorePKCS11, slot, name).single(name)
+	if err != nil {
+		return nil, err
+	}
+	if key == nil {
+		return nil, ErrKeyNotFound
+	}
+	return key, nil
 }
 
 // tokenSigner asks a token for the key of a slot that no listed key states: a
@@ -182,6 +207,25 @@ func sortKeys(listed []*xkms.KeyAttributes, token bool, slot xkms.PIVSlot, name 
 		}
 	}
 	return keys
+}
+
+// single returns the one listed key that fits the slot whose key is named
+// name, or nil when none does. The slot a key states decides; the name counts
+// only when no key states the slot. Several keys that fit, or that share the
+// label of the one that does, are ErrKeyAmbiguous.
+func (k slotKeys) single(name string) (*xkms.KeyAttributes, error) {
+	switch {
+	case k.foreign, len(k.inSlot) > 1:
+		return nil, ErrKeyAmbiguous
+	case len(k.inSlot) == 1:
+		if k.labels[k.inSlot[0].CN] > 1 {
+			return nil, ErrKeyAmbiguous
+		}
+		return k.inSlot[0], nil
+	case k.labels[name] > 1:
+		return nil, ErrKeyAmbiguous
+	}
+	return k.named, nil
 }
 
 // CreateCSR returns a PEM certificate request signed by signer. Without
