@@ -1099,13 +1099,6 @@ func (a *App) initializeDataDir() error {
 		return &SentinelCauseError{Sentinel: ErrAuditSinkUnavailable, Cause: err}
 	}
 
-	// The phone service seals the Noise static private key on Pair and
-	// unseals it on Connect (#42); it re-fetches the barrier on every use
-	// rather than being handed a snapshot, so wiring the service, not a
-	// value, is enough even though the barrier is not active here on every
-	// call to initializeDataDir (e.g. before the very first unseal).
-	a.phoneService.SetBarrierService(a.barrierService)
-
 	// OATH store — one partition per OATH-capable backend
 	// (backendregistry.ConfiguredFor),
 	// encrypted via barrier or plain file fallback; the same construction
@@ -2323,6 +2316,12 @@ func NewApp(cfg *GUIConfig) *App {
 	// re-attestation can run, so a sealed deployment refuses until the SO
 	// verifies it via applyVerifiedEnterprisePolicy (enterprise_policy.go).
 	phoneSvc.SetEnterpriseSealed(config.IsEnterpriseMode(cfgDir))
+
+	// The phone service seals the Noise static private key on Pair and unseals
+	// it on Connect (#42). It asks for the barrier on every use, so it is wired
+	// here, also for a start that stops before the data directory: a pairing is
+	// refused then, not stored in plain text.
+	phoneSvc.SetBarrierService(barrierSvc)
 
 	// Apply the enterprise policy sections the GUI may honour before the SO
 	// has logged in; see startupEnterprisePolicy. The verified sections
@@ -3699,7 +3698,9 @@ func (a *App) startDataDirServices() bool {
 			a.setStartupError("audit store unavailable: " + err.Error())
 			return false
 		}
-		if errors.Is(err, ErrDataDirInit) {
+		// Only a directory that is open already does not stop the start: with
+		// any other error, a volume locked again among them, no store is open.
+		if !errors.Is(err, ErrDataDirAlreadyInit) {
 			a.reportDataDirError(err)
 			return false
 		}
