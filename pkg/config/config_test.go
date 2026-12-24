@@ -391,6 +391,49 @@ func TestLoadFromPath_TrustUnparsableTimeout(t *testing.T) {
 	assert.Equal(t, "soon", cfg.Trust.Bootstrap.PerMethodTimeout)
 }
 
+// TestLoadFromPath_TrustBootstrapWrongType: a value of the wrong type in
+// trust.bootstrap does not fail the load. The section reports it, the rest of
+// the file is loaded, and saving the configuration keeps it.
+func TestLoadFromPath_TrustBootstrapWrongType(t *testing.T) {
+	for _, tt := range []struct{ name, section, key string }{
+		{"list for a text", "{per_method_timeout: [7s, secret-value]}", "trust.bootstrap.per_method_timeout"},
+		{"map for a text", "{server_url: {host: secret-value}}", "trust.bootstrap.server_url"},
+		{"map for a list", "{method_order: {first: secret-value}}", "trust.bootstrap.method_order"},
+		{"list in a method", "{noise: {server_addr: [secret-value, b]}}", "trust.bootstrap.noise.server_addr"},
+		{"text for a method", "{direct: secret-value}", "trust.bootstrap.direct"},
+		{"text for the section", "secret-value", "trust.bootstrap"},
+		{"list for the section", "[secret-value]", "trust.bootstrap"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := loadConfigText(t, "log:\n  level: warn\ntrust:\n  store_path: /srv/xkey/trust\n  bootstrap: "+tt.section+"\n")
+			assert.Equal(t, "warn", cfg.Log.Level)
+			assert.Equal(t, "/srv/xkey/trust", cfg.Trust.StorePath)
+			require.ErrorContains(t, cfg.Trust.Bootstrap.DecodeError(), tt.key)
+			assert.NotContains(t, cfg.Trust.Bootstrap.DecodeError().Error(), "secret-value")
+
+			data, err := yaml.Marshal(cfg)
+			require.NoError(t, err)
+			assert.Contains(t, string(data), "secret-value")
+			require.ErrorContains(t, loadConfigText(t, string(data)).Trust.Bootstrap.DecodeError(), tt.key)
+		})
+	}
+	assert.NoError(t, loadConfigText(t, trustConfigYAML).Trust.Bootstrap.DecodeError())
+}
+
+// TestLoadFromPath_WrongTypeElsewhere: a wrong type outside trust.bootstrap
+// still fails the load.
+func TestLoadFromPath_WrongTypeElsewhere(t *testing.T) {
+	for _, text := range []string{
+		"trust:\n  store_path: [a, b]\n",
+		"log:\n  level: [a, b]\n",
+	} {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
+		_, err := LoadFromPath(path)
+		require.ErrorIs(t, err, ErrConfigLoadFailed, text)
+	}
+}
+
 func TestTrustConfigYAMLRoundtrip(t *testing.T) {
 	original := DefaultConfig()
 	original.Trust = trustConfigValue()

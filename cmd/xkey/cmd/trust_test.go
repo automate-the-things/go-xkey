@@ -1824,6 +1824,7 @@ func TestTrustErrorSentinels(t *testing.T) {
 		ErrTrustInvalidPerMethodTimeout,
 		ErrTrustServerURLConflict,
 		ErrTrustServerURLNotHTTPS,
+		ErrTrustInvalidBootstrapSettings,
 		ErrTrustClassifyFailed,
 	}
 

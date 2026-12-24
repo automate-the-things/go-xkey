@@ -17,9 +17,11 @@ package config
 import (
 	"fmt"
 	"net"
+	"reflect"
 	"strconv"
 	"time"
 
+	"github.com/go-viper/mapstructure/v2"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
@@ -277,6 +279,64 @@ type TrustBootstrapConfig struct {
 	Noise  TrustBootstrapNoiseConfig  `yaml:"noise,omitempty" json:"noise" mapstructure:"noise"`
 	SPKI   TrustBootstrapSPKIConfig   `yaml:"spki,omitempty" json:"spki" mapstructure:"spki"`
 	Direct TrustBootstrapDirectConfig `yaml:"direct,omitempty" json:"direct" mapstructure:"direct"`
+
+	// decodeIssue is set by the load when a value of the section has the
+	// wrong type.
+	decodeIssue *trustBootstrapIssue
+}
+
+// trustBootstrapIssue is a trust.bootstrap fault found at load: the error, and
+// the section as it was read.
+type trustBootstrapIssue struct {
+	err error
+	raw any
+}
+
+// trustBootstrapFields is TrustBootstrapConfig without its methods, so that
+// they can use the default encoding.
+type trustBootstrapFields TrustBootstrapConfig
+
+// UnmarshalMapstructure decodes the section by the rules of the load. A value
+// of the wrong type does not fail the load, because most commands never read
+// this section; DecodeError returns it.
+func (c *TrustBootstrapConfig) UnmarshalMapstructure(input any) error {
+	decoder, err := mapstructure.NewDecoder(&mapstructure.DecoderConfig{
+		DecodeHook:       stringToWeakSliceHookFunc(","),
+		WeaklyTypedInput: true,
+		RootName:         "trust.bootstrap",
+		Result:           (*trustBootstrapFields)(c),
+	})
+	if err == nil {
+		err = decoder.Decode(input)
+	}
+	if err != nil {
+		c.decodeIssue = &trustBootstrapIssue{err: err, raw: input}
+	}
+	return nil
+}
+
+// DecodeError returns why the section could not be read, or nil. The error
+// names the setting and its type, and not its value.
+func (c TrustBootstrapConfig) DecodeError() error {
+	if c.decodeIssue == nil {
+		return nil
+	}
+	return c.decodeIssue.err
+}
+
+// MarshalYAML writes a section that could not be read as it was, so that
+// saving the configuration does not drop the setting that is wrong.
+func (c TrustBootstrapConfig) MarshalYAML() (any, error) {
+	if c.decodeIssue != nil {
+		return c.decodeIssue.raw, nil
+	}
+	return trustBootstrapFields(c), nil
+}
+
+// IsZero reports whether the section is empty. A section that could not be
+// read is not, even if none of its values were.
+func (c TrustBootstrapConfig) IsZero() bool {
+	return reflect.ValueOf(c).IsZero()
 }
 
 // TrustBootstrapDANEConfig holds the settings of the DANE/TLSA method.
