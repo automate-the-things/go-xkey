@@ -445,7 +445,7 @@ func TestSetupProbe_USBNeedsNoTCPOptIn(t *testing.T) {
 	requireUSBRunStopped(t, out, err)
 }
 
-// A USB run looks at no xKey home and loads no configuration, so a locked
+// A USB run resolves no xKey home, looks at none and loads no configuration, so a locked
 // home does not stop it. A TCP run, and a run whose arguments do not parse,
 // check the home first.
 func TestSetupProbe_USBAndTheHomeChecks(t *testing.T) {
@@ -454,6 +454,13 @@ func TestSetupProbe_USBAndTheHomeChecks(t *testing.T) {
 	withLUKSVolume(t)
 	stubVolumeMounted(t, false, nil)
 	loads := recordConfigLoads(t, "")
+	resolutions := 0
+	resolve := resolveProbeHome
+	t.Cleanup(func() { resolveProbeHome = resolve })
+	resolveProbeHome = func() (*xhome.Home, error) {
+		resolutions++
+		return resolve()
+	}
 	lookups := 0
 	lookup := probeVolumeLookup
 	t.Cleanup(func() { probeVolumeLookup = lookup })
@@ -464,6 +471,7 @@ func TestSetupProbe_USBAndTheHomeChecks(t *testing.T) {
 
 	out, err := setupForTest(t, "-transport", "usb")
 	requireUSBRunStopped(t, out, err)
+	assert.Zero(t, resolutions, "a USB run must not resolve the home")
 	assert.Zero(t, lookups, "a USB run must not look at the home")
 	assert.Empty(t, *loads, "a USB run must not load configuration")
 
@@ -475,6 +483,7 @@ func TestSetupProbe_USBAndTheHomeChecks(t *testing.T) {
 	} {
 		_, err := setupForTest(t, argv...)
 		require.ErrorIs(t, err, xkmssdk.ErrLUKSVolumeLocked, "argv %v", argv)
+		assert.Equal(t, i+1, resolutions, "argv %v", argv)
 		assert.Equal(t, i+1, lookups, "argv %v", argv)
 		assert.Empty(t, *loads)
 	}
