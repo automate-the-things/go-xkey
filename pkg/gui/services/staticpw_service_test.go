@@ -1273,7 +1273,7 @@ func TestStaticPasswordService_RenameFolder_IntoOwnSubfolderWithMarker(t *testin
 	require.NoError(t, store.Delete(staticpw.GenerateID("x", "A/B")))
 	folders, err := store.ListFolders()
 	require.NoError(t, err)
-	require.Len(t, folders, 1)
+	require.Equal(t, []string{"A"}, folders)
 }
 
 func TestStaticPasswordService_RenameFolder_FailedMarkerKeepsEmptyFolder(t *testing.T) {
