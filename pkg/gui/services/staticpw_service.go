@@ -164,7 +164,16 @@ type StaticPasswordService struct {
 
 	// renameUndo holds the steps that take back the current rename, or a
 	// failed one that could not be taken back yet (see RenameFolder).
-	renameUndo []func() error
+	renameUndo []renameStep
+}
+
+// renameStep takes back one finished step of a rename.
+type renameStep struct {
+	undo func() error
+
+	// marker holds the old and the new path of the folder marker the step is
+	// about. It is empty for the step of an entry.
+	marker []string
 }
 
 // NewStaticPasswordService creates a new StaticPasswordService. If store is nil,
@@ -465,7 +474,11 @@ func (s *StaticPasswordService) CreateFolder(path string) error {
 	if path == "" {
 		return ErrStaticPWInvalidFolderPath
 	}
-	return s.store.CreateFolder(path)
+	if err := s.store.CreateFolder(path); err != nil {
+		return err
+	}
+	s.keepMarkers(path)
+	return nil
 }
 
 // ListPasswordsByFolder returns all entries in the given folder.
@@ -562,12 +575,22 @@ func (s *StaticPasswordService) RenameFolder(oldPath string, newPath string) err
 func (s *StaticPasswordService) undoRename() error {
 	for len(s.renameUndo) > 0 {
 		last := len(s.renameUndo) - 1
-		if err := s.renameUndo[last](); err != nil {
+		if err := s.renameUndo[last].undo(); err != nil {
 			return err
 		}
 		s.renameUndo = s.renameUndo[:last]
 	}
 	return nil
+}
+
+// keepMarkers drops the pending undo steps of every folder marker whose old or
+// new path is folder or lies beneath it. The user has created or deleted folder
+// since the rename, and an undo must not reverse that. Both steps of a marker
+// go together, so that dropping one never loses an empty folder.
+func (s *StaticPasswordService) keepMarkers(folder string) {
+	s.renameUndo = slices.DeleteFunc(s.renameUndo, func(step renameStep) bool {
+		return slices.ContainsFunc(step.marker, func(path string) bool { return inFolder(path, folder) })
+	})
 }
 
 // renameFolder does the work of RenameFolder and records in renameUndo how to
@@ -657,7 +680,10 @@ func (s *StaticPasswordService) moveToFolder(pw *staticpw.StaticPassword, folder
 	err := s.store.MoveToFolder(pw.ID, folder)
 	if errors.Is(err, staticpw.ErrPasswordExists) {
 		holder, getErr := s.entryByID(staticpw.GenerateID(pw.Name, folder))
-		if getErr == nil && isCopy(holder, pw) {
+		if getErr != nil {
+			return getErr // what holds the place is not known
+		}
+		if isCopy(holder, pw) {
 			return s.store.Delete(pw.ID)
 		}
 	}
@@ -682,14 +708,17 @@ func (s *StaticPasswordService) moveEntry(pw *staticpw.StaticPassword, folder st
 		return s.store.Update(fresh)
 	}
 
-	// Recorded before the move, because a failed move can leave a copy.
-	s.renameUndo = append(s.renameUndo, func() error {
+	// Recorded before the move, because a failed move can leave a copy. The
+	// step can wait long, so it keeps these two values and not pw, which holds
+	// the secret.
+	createdAt, oldFolder := pw.CreatedAt, pw.FolderPath
+	s.renameUndo = append(s.renameUndo, renameStep{undo: func() error {
 		moved, err := s.entryByID(newID)
 		if err == nil {
-			if !moved.CreatedAt.Equal(pw.CreatedAt) {
+			if !moved.CreatedAt.Equal(createdAt) {
 				return nil // another entry has replaced it since
 			}
-			err = s.moveToFolder(moved, pw.FolderPath)
+			err = s.moveToFolder(moved, oldFolder)
 		}
 		if errors.Is(err, staticpw.ErrPasswordNotFound) ||
 			errors.Is(err, staticpw.ErrPasswordExists) ||
@@ -698,7 +727,7 @@ func (s *StaticPasswordService) moveEntry(pw *staticpw.StaticPassword, folder st
 			return nil
 		}
 		return err
-	})
+	}})
 	return s.moveToFolder(pw, folder)
 }
 
@@ -749,7 +778,10 @@ func (s *StaticPasswordService) moveFolderMarkers(markers, listedBefore []string
 		created[renamed] = struct{}{}
 		// A folder that was not listed at one of the two moments had no marker.
 		if !slices.Contains(listedBefore, renamed) || !slices.Contains(folders, renamed) {
-			s.renameUndo = append(s.renameUndo, func() error { return s.store.RemoveFolder(renamed) })
+			s.renameUndo = append(s.renameUndo, renameStep{
+				undo:   func() error { return s.store.RemoveFolder(renamed) },
+				marker: []string{folder, renamed},
+			})
 		}
 	}
 
@@ -763,7 +795,10 @@ func (s *StaticPasswordService) moveFolderMarkers(markers, listedBefore []string
 			errs = append(errs, err)
 			continue
 		}
-		s.renameUndo = append(s.renameUndo, func() error { return s.store.CreateFolder(folder) })
+		s.renameUndo = append(s.renameUndo, renameStep{
+			undo:   func() error { return s.store.CreateFolder(folder) },
+			marker: []string{folder, newPath + folder[len(oldPath):]},
+		})
 	}
 	return errors.Join(errs...)
 }
@@ -797,6 +832,7 @@ func (s *StaticPasswordService) DeleteFolder(folderPath string) error {
 		return err
 	}
 
+	s.keepMarkers(folderPath)
 	for _, pw := range deleting {
 		if err := s.store.Delete(pw.ID); err != nil {
 			return err

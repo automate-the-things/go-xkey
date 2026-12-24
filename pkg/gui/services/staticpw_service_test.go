@@ -1572,6 +1572,100 @@ func TestStaticPasswordService_RenameFolder_EditedCopyIsKept(t *testing.T) {
 	require.Equal(t, map[string]string{"Old/a": "secret-new", "New/a": "secret-a"}, storedSecrets(t, store))
 }
 
+// failingGetStore is a real store whose Get fails once for one ID.
+type failingGetStore struct {
+	staticpw.Store
+	id string
+}
+
+func (s *failingGetStore) Get(idOrName string) (*staticpw.StaticPassword, error) {
+	if idOrName == s.id {
+		s.id = ""
+		return nil, errTestStorage
+	}
+	return s.Store.Get(idOrName)
+}
+
+// TestStaticPasswordService_RenameFolder_UndoKeepsStepAfterFailedLookup leaves
+// an entry at both paths and lets the undo fail to read the one at the old path.
+func TestStaticPasswordService_RenameFolder_UndoKeepsStepAfterFailedLookup(t *testing.T) {
+	backend, store := newFailingBackendStore(t)
+	failing := &failingGetStore{Store: store}
+	svc := NewStaticPasswordService(failing)
+	addTestEntries(t, store, map[string]string{"A/x": "secret-x"})
+	backend.failOn(opDelete, 1, 1000)
+	require.ErrorIs(t, svc.RenameFolder("A", "A/B"), errTestStorage)
+	backend.failOn("", 0, 0)
+	both := map[string]string{"A/x": "secret-x", "A/B/x": "secret-x"}
+	require.Equal(t, both, storedSecrets(t, store))
+
+	failing.id = staticpw.GenerateID("x", "A")
+	require.ErrorIs(t, svc.RenameFolder("None", "Other"), errTestStorage)
+	require.Equal(t, both, storedSecrets(t, store))
+
+	require.NoError(t, svc.RenameFolder("None", "Other"))
+	require.Equal(t, map[string]string{"A/x": "secret-x"}, storedSecrets(t, store))
+}
+
+// TestStaticPasswordService_RenameFolder_LateUndoKeepsUserFolders creates and
+// deletes empty folders while a failed rename waits to be taken back. The
+// rename has stored both new markers and removed the old one of E1 only.
+func TestStaticPasswordService_RenameFolder_LateUndoKeepsUserFolders(t *testing.T) {
+	tests := []struct {
+		name    string
+		deleted string
+		created []string
+		want    []string
+	}{
+		{"no change", "", nil, []string{"A/E1", "A/E2"}},
+		{"created again", "A/B/E1", []string{"A/B/E1"}, []string{"A/B/E1", "A/E2"}},
+		{"parent deleted, created again", "A/B", []string{"A/B/E1"}, []string{"A/B/E1", "A/E2"}},
+		{"created over the new marker", "", []string{"A/B/E1"}, []string{"A/B/E1", "A/E2"}},
+		{"deleted", "A/B/E1", nil, []string{"A/E2"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			backend, store := newFailingBackendStore(t)
+			require.NoError(t, store.CreateFolder("A/E1"))
+			require.NoError(t, store.CreateFolder("A/E2"))
+			svc := NewStaticPasswordService(&failingRemoveFolderStore{
+				Store: store, folder: "A/E2", err: errTestStorage,
+			})
+			// The third create is the first step of the undo.
+			backend.failOn(opCreate, 3, 1000)
+			require.ErrorIs(t, svc.RenameFolder("A", "A/B"), errTestStorage)
+			backend.failOn("", 0, 0)
+			folders, err := store.ListFolders()
+			require.NoError(t, err)
+			require.Equal(t, []string{"A/B/E1", "A/B/E2", "A/E2"}, folders)
+
+			if tt.deleted != "" {
+				require.NoError(t, svc.DeleteFolder(tt.deleted))
+			}
+			for _, folder := range tt.created {
+				require.NoError(t, svc.CreateFolder(folder))
+			}
+
+			// Any rename takes the failed one back first.
+			require.NoError(t, svc.RenameFolder("None", "Other"))
+			folders, err = store.ListFolders()
+			require.NoError(t, err)
+			require.Equal(t, tt.want, folders)
+		})
+	}
+}
+
+// TestStaticPasswordService_CreateFolder_ReturnsStoreError also requires that a
+// folder that was not created keeps the pending undo of a rename.
+func TestStaticPasswordService_CreateFolder_ReturnsStoreError(t *testing.T) {
+	store := newTestPasswordStore(t, xkms.NewStorageMemory())
+	svc := NewStaticPasswordService(&failingCreateFolderStore{Store: store, err: errTestStorage})
+	svc.renameUndo = []renameStep{{marker: []string{"A", "A/B"}}}
+
+	require.ErrorIs(t, svc.CreateFolder("A"), errTestStorage)
+	require.Len(t, svc.renameUndo, 1)
+}
+
 func TestStaticPasswordService_AddEntry_NilStore(t *testing.T) {
 	err := NewStaticPasswordService(nil).addEntry(&staticpw.StaticPassword{Name: "a", Password: "secret"})
 	require.ErrorIs(t, err, ErrStaticPWStoreNotSet)
