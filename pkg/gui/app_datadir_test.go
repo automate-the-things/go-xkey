@@ -355,6 +355,49 @@ func TestApp_StartDataDirServices_RefusesDirectoryOutsideTheVolume(t *testing.T)
 	}
 }
 
+// A volume that is locked again before the services start stops them: no store
+// is open.
+func TestApp_StartDataDirServices_StopsOnALockedVolume(t *testing.T) {
+	app, window, _ := windowedApp(t)
+	home := os.Getenv("XKEY_HOME")
+	require.NoError(t, os.MkdirAll(home, 0700))
+	writeLUKSHeader(t, filepath.Join(home, "xkey.luks"))
+
+	assert.False(t, app.startDataDirServices())
+	assert.False(t, app.dataReady.Load())
+	assert.Contains(t, window.Events(), string(events.EventError))
+	assert.NoDirExists(t, filepath.Join(home, "data"))
+}
+
+// While the state of the barrier is unknown a pairing is refused before the
+// radio is used: its private key could only be kept in plain text.
+func TestApp_Startup_NoPairingWhileTheBarrierIsUnknown(t *testing.T) {
+	for name, locked := range map[string]bool{"directory outside the volume": false, "locked volume": true} {
+		t.Run(name, func(t *testing.T) {
+			moved := filepath.Join(t.TempDir(), "data")
+			app, _ := windowedAppWith(t, func(cfg *GUIConfig) {
+				if locked {
+					home := os.Getenv("XKEY_HOME")
+					require.NoError(t, os.MkdirAll(home, 0700))
+					writeLUKSHeader(t, filepath.Join(home, "xkey.luks"))
+				} else {
+					t.Setenv("XKEY_DATA_DIR", moved)
+					fakeMountedHome(t, true, nil)
+				}
+				cfg.SetupComplete = true
+				cfg.StorageType = "luks"
+				cfg.AppLockOnScreenLock = false
+			})
+			app.startup(app.ctx)
+			t.Cleanup(func() { app.shutdown(context.Background()) })
+			require.False(t, app.dataReady.Load())
+
+			_, err := app.phoneService.Pair("00:00:00:00:00:00")
+			assert.ErrorIs(t, err, services.ErrPhoneBarrierRequired)
+		})
+	}
+}
+
 // A directory that exists and cannot be written is refused before a service
 // starts, and works once it is writable. The check itself writes nothing.
 func TestApp_Startup_DataDirectoryWithoutWritePermission(t *testing.T) {
