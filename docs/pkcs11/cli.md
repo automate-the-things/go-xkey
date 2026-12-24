@@ -106,17 +106,20 @@ settings across.
 
 | Flag | Default | Description |
 |---|---|---|
-| `--backend` | *(server default)* | Crypto backend to generate the key on: `software`, `tpm2`, `pkcs11`, cloud. Works only against an xkmsd (`--server` or a configured one) |
+| `--backend` | *(server default)* | Crypto backend to generate the key on, e.g. `software`, `tpm2`, `pkcs11`: a backend of the xkmsd (`--server` or a configured one), or, without one, a key backend of this machine, which needs an initialized barrier |
 
 ```bash
 xkey ssh keys generate --server https://xkms.example.com:8443 \
   --name yubikey-ssh --type ecdsa-p256 --backend pkcs11
 ```
 
-Without a server, the command uses the local SSH store, which has no
-backend provider and rejects any `--backend` value with
-`BackendUnavailableError`; with an initialized barrier, the local SSH store
-is refused altogether (`ErrSSHStoreBarrierEncrypted`).
+Without a server, the key is generated on this machine's own token and
+recorded in the local SSH store. That needs an initialized barrier
+(`ErrSSHKeyBackendRequiresBarrier`) and the barrier password. `xkey ssh` has
+no `--pkcs11-*` flags: the token label and module come from
+`piv.pkcs11_token` and `piv.pkcs11_library` in the config file, the user PIN
+from `XKEY_PIV_PKCS11_PIN`. A backend that did not start fails with
+`SSHKeyBackendError`.
 
 See [`../ssh/cli.md`](../ssh/cli.md) for the rest of `xkey ssh keys`.
 
