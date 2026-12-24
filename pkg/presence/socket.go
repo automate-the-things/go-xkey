@@ -71,7 +71,7 @@ type pendingRequest struct {
 //
 // The outcome's audit record is written before anyone learns the outcome. If
 // that fails, the request fails, and settle, the waiter and the onResolved
-// callback all see it.
+// callback all see it, also when the outcome is the expiry a late answer found.
 func (p *pendingRequest) settle(result outcome) (bool, error) {
 	if !p.state.CompareAndSwap(int32(outcomeWaiting), int32(outcomeSettling)) {
 		return false, nil
@@ -83,8 +83,8 @@ func (p *pendingRequest) settle(result outcome) (bool, error) {
 
 	record := auditRecords[settled]
 	err := p.handler.logUserPresence(record.op, "fido2", record.success, map[string]any{
-		"operation": p.prompt.Operation,
-		"rpid":      p.prompt.RPID,
+		"ceremony": p.prompt.Operation,
+		"rpid":     p.prompt.RPID,
 	})
 	if err != nil {
 		p.err = err
@@ -96,10 +96,7 @@ func (p *pendingRequest) settle(result outcome) (bool, error) {
 	p.handler.pendingReq.CompareAndSwap(p, nil)
 	close(p.settled)
 
-	if settled != result {
-		return false, nil
-	}
-	return err == nil, err
+	return err == nil && settled == result, err
 }
 
 // expired reports whether the request's context was cancelled or its deadline
@@ -187,7 +184,7 @@ func (h *SocketHandler) RequestUserPresence(ctx context.Context, req *authentica
 	// Log the request before publishing it: a request whose audit record
 	// cannot be written fails closed and leaves nothing for Approve to resolve.
 	if auditErr := h.logUserPresence(audit.OpUserPresenceRequested, "fido2", true, map[string]any{
-		"operation": req.Operation,
+		"ceremony":  req.Operation,
 		"rpid":      req.RPID,
 		"rp_name":   req.RPName,
 		"user_name": req.UserName,
@@ -287,8 +284,9 @@ func (h *SocketHandler) HasPending() bool {
 // ApproveRequest approves the named request, and never any other. It returns
 // true only if this call settled the request and the approval was recorded, in
 // which case the waiter gets the approval. It returns false for a request that
-// was answered, expired or replaced, and an error if the audit record of the
-// approval could not be written, in which case the request fails.
+// was answered, expired or replaced, and an error if the audit record it had
+// to write, of the approval or of an expiry it found, could not be written, in
+// which case the request fails.
 func (h *SocketHandler) ApproveRequest(name string) (bool, error) {
 	return h.answer(name, outcomeApproved)
 }
