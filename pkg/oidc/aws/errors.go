@@ -24,6 +24,8 @@ var (
 	ErrMissingClientID = errors.New("aws: client ID is required")
 
 	// ErrMissingDPoPKey is returned when DPoP key is required but not provided.
+	// That includes a KeyHolder of a hardware kind that gives a software key,
+	// or a key without the reference that finds it again.
 	ErrMissingDPoPKey = errors.New("aws: DPoP key is required for token requests")
 
 	// ErrTokenRequestFailed is returned when the token request fails.
@@ -87,14 +89,6 @@ var (
 	// a proof whose header holds anything but its type, its algorithm and
 	// exactly such a key. Such a proof is never sent.
 	ErrInvalidDPoPPublicKey = errors.New("aws: DPoP public key is not a valid P-256 key")
-
-	// ErrSoftwareDPoPKey is returned when a KeyHolder of a hardware kind
-	// gives a software key.
-	ErrSoftwareDPoPKey = errors.New("aws: key holder of a hardware kind gave a software DPoP key")
-
-	// ErrMissingDPoPKeyRef is returned when a KeyHolder of a hardware kind
-	// gives a key without the reference that finds it again.
-	ErrMissingDPoPKeyRef = errors.New("aws: key holder gave no reference to its DPoP key")
 
 	// ErrDPoPKeyMismatch is returned when a DPoP key does not sign for the
 	// public key its KeyHolder names.

@@ -91,7 +91,9 @@ Exported surface, invariants and tests: [engineering.md](engineering.md).
 `ErrOIDCScriptDirUnavailable`.
 
 `pkg/oidc/aws` sentinels: `ErrMissingRegion`, `ErrMissingClientID`,
-`ErrMissingDPoPKey`, `ErrTokenRequestFailed`, `ErrAuthorizationFailed`,
+`ErrMissingDPoPKey` (no key; also a `tpm` or `phone` holder that gave an
+`*oidc.DPoPKey`, the only type found to be a software key, or a key with an empty
+reference), `ErrTokenRequestFailed`, `ErrAuthorizationFailed`,
 `ErrInvalidResponse`, `ErrMissingCredentials`, `ErrDPoPNonceRequired`,
 `ErrCredentialsExpired`, `ErrNonceRetryExhausted`, `ErrLoginFailed`,
 `ErrCallbackFailed`, `ErrLoginTimeout`, `ErrStateMismatch`,
@@ -101,11 +103,7 @@ only claims `tpm` or `phone`), `ErrDPoPKeyUnavailable`, `ErrInvalidDPoPPublicKey
 (a public key that is not on P-256, or a proof whose header is not that of an
 ES256 DPoP proof with such a key: another or a repeated member name, or a
 coordinate that is not exactly 32 bytes in unpadded base64url),
-`ErrSoftwareDPoPKey` (this package's `tpm` or `phone` holder gave an
-`*oidc.DPoPKey`; only that concrete type is found, not a software key behind
-another type),
-`ErrMissingDPoPKeyRef` (a `tpm` or `phone` holder gave a key with an empty
-reference), `ErrDPoPKeyMismatch` (a key does not sign for the public key it is
+`ErrDPoPKeyMismatch` (a key does not sign for the public key it is
 known by: before the browser step for a `software` holder, and before the token
 request of a login for a proof that names another key).
 `KeyUnavailableError` (`Kind`, `Cause`) matches `ErrDPoPKeyUnavailable`.

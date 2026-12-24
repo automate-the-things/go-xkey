@@ -399,11 +399,14 @@ func newLoginKey(ctx context.Context, holder KeyHolder) (*loginKey, error) {
 		return &loginKey{key: held.Key, software: software, kind: kind, ref: ref, thumbprint: thumbprint}, nil
 	}
 	if isSoftware {
-		return nil, ErrSoftwareDPoPKey
+		return nil, &DetailError{Err: ErrMissingDPoPKey, Detail: ": the " + string(kind) + " key holder gave a software key"}
 	}
 	// Only the reference finds a key in hardware again for a refresh.
 	if ref == "" {
-		return nil, ErrMissingDPoPKeyRef
+		return nil, &DetailError{
+			Err:    ErrMissingDPoPKey,
+			Detail: ": the " + string(kind) + " key holder gave no reference to its key",
+		}
 	}
 	return &loginKey{key: held.Key, kind: kind, ref: ref, thumbprint: thumbprint}, nil
 }

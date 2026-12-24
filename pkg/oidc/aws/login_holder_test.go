@@ -127,6 +127,7 @@ func TestLogin_KeyHolderFailsBeforeTheBrowserStep(t *testing.T) {
 	for name, tc := range map[string]struct {
 		holder *fakeHolder
 		want   []error
+		detail string // in the text of the error
 	}{
 		"hardware is missing": {
 			holder: &fakeHolder{kind: KeyKindTPM, err: &KeyUnavailableError{Kind: KeyKindTPM, Cause: noDevice}},
@@ -154,19 +155,23 @@ func TestLogin_KeyHolderFailsBeforeTheBrowserStep(t *testing.T) {
 		},
 		"tpm kind with a software key": {
 			holder: &fakeHolder{kind: KeyKindTPM, ref: "key-1", key: &HeldKey{Key: software, PublicKey: public}},
-			want:   []error{ErrSoftwareDPoPKey},
+			want:   []error{ErrMissingDPoPKey},
+			detail: "the tpm key holder gave a software key",
 		},
 		"phone kind with a software key": {
 			holder: &fakeHolder{kind: KeyKindPhone, ref: "key-1", key: &HeldKey{Key: software, PublicKey: public}},
-			want:   []error{ErrSoftwareDPoPKey},
+			want:   []error{ErrMissingDPoPKey},
+			detail: "the phone key holder gave a software key",
 		},
 		"tpm kind without a reference": {
 			holder: &fakeHolder{kind: KeyKindTPM, key: &HeldKey{Key: opaqueKey{software}, PublicKey: public}},
-			want:   []error{ErrMissingDPoPKeyRef},
+			want:   []error{ErrMissingDPoPKey},
+			detail: "the tpm key holder gave no reference to its key",
 		},
 		"phone kind without a reference": {
 			holder: &fakeHolder{kind: KeyKindPhone, key: &HeldKey{Key: opaqueKey{software}, PublicKey: public}},
-			want:   []error{ErrMissingDPoPKeyRef},
+			want:   []error{ErrMissingDPoPKey},
+			detail: "the phone key holder gave no reference to its key",
 		},
 		"no public key": {
 			holder: &fakeHolder{kind: KeyKindPhone, key: &HeldKey{Key: opaqueKey{software}}},
@@ -215,6 +220,7 @@ func TestLogin_KeyHolderFailsBeforeTheBrowserStep(t *testing.T) {
 			for _, want := range tc.want {
 				require.ErrorIs(t, err, want)
 			}
+			assert.ErrorContains(t, err, tc.detail)
 			if tc.holder.err != nil {
 				var unavailable *KeyUnavailableError
 				require.ErrorAs(t, err, &unavailable)
