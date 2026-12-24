@@ -33,7 +33,18 @@ func sshConsoleTestCmd() *cobra.Command {
 	cmd.Flags().String("user", "", "")
 	cmd.Flags().Bool("local", false, "")
 	cmd.Flags().String("identity", "", "")
+	addBarrierPasswordFlags(cmd)
 	return cmd
+}
+
+// mustResolveSSHConsole resolves target for a console that must resolve.
+func mustResolveSSHConsole(t *testing.T, cmd *cobra.Command, target string) sshConsoleResolved {
+	t.Helper()
+	r, err := resolveSSHConsole(cmd, target)
+	if err != nil {
+		t.Fatalf("resolveSSHConsole(%q): %v", target, err)
+	}
+	return r
 }
 
 func TestRunSSHConsole_EmptyTarget(t *testing.T) {
