@@ -61,6 +61,7 @@ const (
 	RefusedMalformed     Refusal = "proof is not a compact JWS"
 	RefusedType          Refusal = "typ is not dpop+jwt"
 	RefusedAlgorithm     Refusal = "alg is not ES256"
+	RefusedCritical      Refusal = "crit names a parameter that is not supported"
 	RefusedKey           Refusal = "jwk is not a public P-256 key"
 	RefusedSignature     Refusal = "signature does not verify as r and s"
 	RefusedHTM           Refusal = "htm is not the request method"
@@ -292,15 +293,18 @@ func (p *Provider) checkGrant(r *http.Request, holder string) Refusal {
 type proofHeader struct {
 	Type      string
 	Algorithm string
-	Key       proofKey
+	// Critical is the raw crit member, empty when the header has none.
+	Critical json.RawMessage
+	Key      proofKey
 }
 
 // UnmarshalJSON decodes the header by the exact names of its members.
 func (h *proofHeader) UnmarshalJSON(data []byte) error {
 	return decodeMembers(data, map[string]any{
-		"typ": &h.Type,
-		"alg": &h.Algorithm,
-		"jwk": &h.Key,
+		"typ":  &h.Type,
+		"alg":  &h.Algorithm,
+		"crit": &h.Critical,
+		"jwk":  &h.Key,
 	})
 }
 
@@ -391,6 +395,10 @@ func (p *Provider) checkProof(r *http.Request) (string, Refusal) {
 	}
 	if header.Algorithm != "ES256" {
 		return "", RefusedAlgorithm
+	}
+	// No extension is supported, so whatever crit holds is refused.
+	if len(header.Critical) != 0 {
+		return "", RefusedCritical
 	}
 	key, ok := header.Key.publicKey()
 	if !ok {
