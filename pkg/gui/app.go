@@ -1482,12 +1482,7 @@ func (a *App) initLocalKeyStore(barrierBackend xkmssdk.StorageBackend) {
 		a.log.Warn("failed to initialize local key store", "error", err)
 		return
 	}
-	// A configured token can be registered here, before any token connects.
-	if _, err := xkmssdk.GetBackend("pkcs11"); err == nil {
-		library, _ := backendConfigs[xkmssdk.BackendPKCS11]["library"].(string)
-		slot, _ := backendConfigs[xkmssdk.BackendPKCS11]["slot"].(int)
-		a.registeredToken.Store(&services.PKCS11Token{LibraryPath: library, SlotID: uint(slot)}) // #nosec G115 -- a configured slot ID is not negative
-	}
+	a.recordConfiguredToken(backendConfigs[xkmssdk.BackendPKCS11])
 
 	svc, err := xkmssdk.Get()
 	if err != nil {
@@ -1581,6 +1576,17 @@ func (a *App) initLocalKeyStore(barrierBackend xkmssdk.StorageBackend) {
 	}
 
 	a.log.Info("local key store initialized", "barrier_active", barrierBackend != nil)
+}
+
+// recordConfiguredToken records the token of cfg when the start of the local
+// key store registered it, which happens before any token connects.
+func (a *App) recordConfiguredToken(cfg map[string]interface{}) {
+	if _, err := xkmssdk.GetBackend("pkcs11"); err != nil {
+		return
+	}
+	library, _ := cfg["library"].(string)
+	slot, _ := cfg["slot"].(int)
+	a.registeredToken.Store(&services.PKCS11Token{LibraryPath: library, SlotID: uint(slot)}) // #nosec G115 -- a configured slot ID is not negative
 }
 
 // pkcs11BackendFactory looks up the PKCS#11 KeyProvider factory, which the
