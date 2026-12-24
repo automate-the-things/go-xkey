@@ -211,6 +211,8 @@ func TestOIDCRefreshReconcile_LockOrder(t *testing.T) {
 
 // TestOIDCRefreshReconcile_SameNameAgain covers a provider that is added and
 // started, under the name of a deleted one, while the delete is still running.
+// Without one lock order it fails only now and then, as the timing decides;
+// TestOIDCRefreshReconcile_LockOrder fails every time.
 func TestOIDCRefreshReconcile_SameNameAgain(t *testing.T) {
 	svc, backend := newReconcileService(t)
 	before := reconcileProcs(svc)
