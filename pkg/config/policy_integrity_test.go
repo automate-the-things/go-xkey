@@ -18,6 +18,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -76,6 +77,47 @@ func TestIsEnterpriseMode_WithEmptyHMACFile(t *testing.T) {
 }
 
 // --- PolicyHMACPath ---
+
+// --- PolicySealExists ---
+
+func TestPolicySealExists_WithHMACFile(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(PolicyHMACPath(dir), nil, 0600))
+
+	sealed, err := PolicySealExists(dir)
+	require.NoError(t, err)
+	assert.True(t, sealed)
+}
+
+func TestPolicySealExists_MissingIsNotAnError(t *testing.T) {
+	dir := t.TempDir()
+
+	for name, configDir := range map[string]string{
+		"file missing":   dir,
+		"parent missing": filepath.Join(dir, "absent", "xkey"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			sealed, err := PolicySealExists(configDir)
+			require.NoError(t, err)
+			assert.False(t, sealed)
+		})
+	}
+}
+
+func TestPolicySealExists_LookupErrorIsReturned(t *testing.T) {
+	sealed, err := PolicySealExists(sealLoopDir(t))
+	require.ErrorIs(t, err, syscall.ELOOP)
+	assert.False(t, sealed)
+}
+
+// sealLoopDir returns a config directory whose seal path is a symbolic link
+// to itself, so that looking it up fails for every user, root included.
+func sealLoopDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	require.NoError(t, os.Symlink(hmacFileName, PolicyHMACPath(dir)))
+	return dir
+}
 
 func TestPolicyHMACPath(t *testing.T) {
 	dir := "/some/config/dir"

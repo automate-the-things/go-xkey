@@ -75,6 +75,22 @@ func IsEnterpriseMode(configDir string) bool {
 	return err == nil
 }
 
+// PolicySealExists looks for the HMAC file in the config directory. It
+// returns (false, nil) only when the file is confirmed missing, which
+// includes a parent directory that does not exist. Any other lookup error is
+// returned: the directory may be sealed, and a caller that decides on trust
+// must not take it for personal mode.
+func PolicySealExists(configDir string) (bool, error) {
+	_, err := os.Stat(PolicyHMACPath(configDir))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // PolicyHMACPath returns the path to the HMAC file in the given config directory.
 func PolicyHMACPath(configDir string) string {
 	return filepath.Join(configDir, hmacFileName)

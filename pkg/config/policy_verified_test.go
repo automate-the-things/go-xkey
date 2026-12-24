@@ -15,6 +15,7 @@ package config
 
 import (
 	"os"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -131,6 +132,22 @@ func TestLoadVerifiedPolicy_SealedWithCorruptHMACFileIsRefused(t *testing.T) {
 	assert.Nil(t, vp)
 	assert.ErrorIs(t, err, ErrPolicyUnverifiable)
 	assert.ErrorIs(t, err, ErrPolicyHMACLoadFailed)
+}
+
+// TestLoadVerifiedPolicy_SealLookupErrorIsRefused covers a seal that can be
+// neither found nor confirmed missing: the section is not returned as the
+// user's own, whether or not an SO PIN was supplied.
+func TestLoadVerifiedPolicy_SealLookupErrorIsRefused(t *testing.T) {
+	for name, soPIN := range map[string]string{"without PIN": "", "with PIN": testSOPIN} {
+		t.Run(name, func(t *testing.T) {
+			vp, err := LoadVerifiedPolicy(permissiveEnterpriseConfig(), sealLoopDir(t), soPIN)
+
+			require.ErrorIs(t, err, ErrPolicyUnverifiable)
+			assert.ErrorIs(t, err, syscall.ELOOP)
+			assert.NotErrorIs(t, err, ErrPolicySOPINRequired)
+			assert.Nil(t, vp)
+		})
+	}
 }
 
 func TestLoadVerifiedPolicy_NilConfigIsRefused(t *testing.T) {
