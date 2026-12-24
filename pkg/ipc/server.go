@@ -957,6 +957,8 @@ var publicErrors = []error{
 	ErrPIVNoBackend,
 	ErrPIVKeyNotListed,
 	ErrPIVTokenNotChosen,
+	ErrPIVSelectionOnServer,
+	ErrPIVKeyChanged,
 }
 
 // clientErrorMessage returns the text sent to a client for a handler error.

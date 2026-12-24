@@ -98,9 +98,11 @@ func requestIPC(t *testing.T, socketPath string, payload *ipc.PKCS11Payload) *ip
 // reason, with no detail of the backend.
 func TestPKCS11IPC_PIVRefusals_ReachTheClient(t *testing.T) {
 	for name, tc := range map[string]struct {
-		prepare  func(*testing.T, *pivIPCFixture)
-		wantCert error // nil if the certificate is given out
-		wantSign error
+		prepare func(*testing.T, *pivIPCFixture)
+		// beforeSign runs between the two requests if it is not nil.
+		beforeSign func(*pivIPCFixture)
+		wantCert   error // nil if the certificate is given out
+		wantSign   error
 	}{
 		"no backend chosen": {
 			prepare:  func(_ *testing.T, f *pivIPCFixture) { f.piv.SetBackend("") },
@@ -123,6 +125,15 @@ func TestPKCS11IPC_PIVRefusals_ReachTheClient(t *testing.T) {
 			},
 			wantCert: ipc.ErrPIVTokenNotChosen, wantSign: ipc.ErrPIVTokenNotChosen,
 		},
+		"app connected to a server": {
+			prepare:  func(_ *testing.T, f *pivIPCFixture) { f.piv.SetClient(&mockPIVClient{}) },
+			wantCert: ipc.ErrPIVSelectionOnServer, wantSign: ipc.ErrPIVSelectionOnServer,
+		},
+		"key changed after the certificate": {
+			prepare:    func(t *testing.T, f *pivIPCFixture) { f.second.fillSlot(t, "9a", "piv-9a", "") },
+			beforeSign: func(f *pivIPCFixture) { f.piv.SetBackend(secondPIVBackend) },
+			wantSign:   ipc.ErrPIVKeyChanged,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newPIVIPCFixture(t)
@@ -137,6 +148,9 @@ func TestPKCS11IPC_PIVRefusals_ReachTheClient(t *testing.T) {
 				{&ipc.PKCS11Payload{Action: ipc.ActionGetPIVCertificate, GetPIVCertificate: &transport.GetPIVCertificateRequest{Slot: "9a", Format: "pem"}}, tc.wantCert},
 				{&ipc.PKCS11Payload{Action: ipc.ActionSign, Sign: &transport.SignRequest{KeyID: "piv-9a", Data: []byte("d"), Hash: "SHA-256"}}, tc.wantSign},
 			} {
+				if request.payload.Action == ipc.ActionSign && tc.beforeSign != nil {
+					tc.beforeSign(f)
+				}
 				resp := requestIPC(t, socketPath, request.payload)
 				if request.want == nil {
 					assert.Empty(t, resp.Error, request.payload.Action)

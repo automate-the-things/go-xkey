@@ -1096,6 +1096,8 @@ func TestClientErrorMessage_NeverEchoesDetail(t *testing.T) {
 		{"no PIV backend", &SentinelCauseError{Sentinel: ErrPKCS11Operation, Cause: &DetailError{Err: ErrPIVNoBackend, Detail: ": slot 9a"}}, ErrPIVNoBackend.Error()},
 		{"PIV key not listed", &SentinelCauseError{Sentinel: ErrPKCS11Operation, Cause: &DetailError{Err: ErrPIVKeyNotListed, Detail: ": token A"}}, ErrPIVKeyNotListed.Error()},
 		{"PIV token not chosen", &SentinelCauseError{Sentinel: ErrPKCS11Operation, Cause: &DetailError{Err: ErrPIVTokenNotChosen, Detail: ": token A"}}, ErrPIVTokenNotChosen.Error()},
+		{"PIV choice on a server", &SentinelCauseError{Sentinel: ErrPKCS11Operation, Cause: &DetailError{Err: ErrPIVSelectionOnServer, Detail: ": server.example"}}, ErrPIVSelectionOnServer.Error()},
+		{"PIV key changed", &SentinelCauseError{Sentinel: ErrPKCS11Operation, Cause: &DetailError{Err: ErrPIVKeyChanged, Detail: ": key login"}}, ErrPIVKeyChanged.Error()},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
