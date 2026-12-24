@@ -16,8 +16,11 @@ package services
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1243,6 +1246,143 @@ func TestStaticPasswordService_RenameFolder_FailedMarkerKeepsEmptyFolder(t *test
 	requireStoreUnchanged(t, store, func() {
 		require.ErrorIs(t, failing.RenameFolder("Old", "New"), markerErr)
 	})
+}
+
+// TestStaticPasswordService_ChangesWaitForRename starts each change while a
+// rename is reading the entries: it may not finish before the rename does.
+func TestStaticPasswordService_ChangesWaitForRename(t *testing.T) {
+	id := staticpw.GenerateID("other", "")
+	dir := t.TempDir()
+	csvFile := filepath.Join(dir, "import.csv")
+	require.NoError(t, os.WriteFile(csvFile,
+		[]byte("\"Title\",\"Username\",\"Password\"\n\"new\",\"user\",\"secret\"\n"), 0o600))
+	backupFile := filepath.Join(dir, "backup.json")
+	require.NoError(t, os.WriteFile(backupFile, []byte(`[{"name":"new","password":"secret"}]`), 0o600))
+
+	changes := map[string]func(svc *StaticPasswordService) error{
+		"AddPassword": func(svc *StaticPasswordService) error {
+			_, err := svc.AddPassword(AddPasswordParams{Name: "new", Password: "secret"})
+			return err
+		},
+		"UpdatePassword": func(svc *StaticPasswordService) error {
+			return svc.UpdatePassword(UpdatePasswordParams{ID: id, Name: "other", Password: "secret-new"})
+		},
+		"DeletePassword":      func(svc *StaticPasswordService) error { return svc.DeletePassword(id) },
+		"DeletePasswordForce": func(svc *StaticPasswordService) error { return svc.DeletePasswordForce(id) },
+		"MovePassword":        func(svc *StaticPasswordService) error { return svc.MovePassword(id, "Moved") },
+		"CreateFolder":        func(svc *StaticPasswordService) error { return svc.CreateFolder("Created") },
+		"DeleteFolder":        func(svc *StaticPasswordService) error { return svc.DeleteFolder("Gone") },
+		"RestorePasswords": func(svc *StaticPasswordService) error {
+			_, err := svc.RestorePasswords(backupFile, false, "", "")
+			return err
+		},
+		"ImportPasswords": func(svc *StaticPasswordService) error {
+			_, err := svc.ImportPasswords(ImportParams{FilePath: csvFile})
+			return err
+		},
+	}
+	for name, change := range changes {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			svc, store := newTestStaticPWService(t)
+			addTestEntries(t, store, map[string]string{"other": "secret-other", "Old/a": "secret-a"})
+			done := make(chan error, 1)
+			overlapped := false
+			svc.SetStore(&changeAfterListStore{Store: store, change: func() {
+				go func() { done <- change(svc) }()
+				select {
+				case err := <-done:
+					overlapped = true
+					done <- err
+				case <-time.After(200 * time.Millisecond):
+				}
+			}})
+
+			require.NoError(t, svc.RenameFolder("Old", "New"))
+			require.NoError(t, <-done)
+			require.False(t, overlapped, "the change ran during the rename")
+			require.Equal(t, "secret-a", storedSecrets(t, store)["New/a"])
+		})
+	}
+}
+
+// changeBeforeUpdateStore is a real store that runs change once, right before
+// the first Update writes.
+type changeBeforeUpdateStore struct {
+	staticpw.Store
+	change func()
+}
+
+func (s *changeBeforeUpdateStore) Update(pw *staticpw.StaticPassword) error {
+	if change := s.change; change != nil {
+		s.change = nil
+		change()
+	}
+	return s.Store.Update(pw)
+}
+
+// TestStaticPasswordService_RenameFolder_KeepsEditMadeMeanwhile edits an entry
+// after a case-only rename has read it and before it writes it back.
+func TestStaticPasswordService_RenameFolder_KeepsEditMadeMeanwhile(t *testing.T) {
+	svc, store := newTestStaticPWService(t)
+	addTestEntries(t, store, map[string]string{"work/a": "secret-a"})
+	done := make(chan error, 1)
+	svc.SetStore(&changeBeforeUpdateStore{Store: store, change: func() {
+		finished := make(chan struct{})
+		go func() {
+			defer close(finished)
+			done <- svc.UpdatePassword(UpdatePasswordParams{
+				ID: staticpw.GenerateID("a", "work"), Name: "a", Password: "secret-new", FolderPath: "Work",
+			})
+		}()
+		select {
+		case <-finished:
+		case <-time.After(200 * time.Millisecond):
+		}
+	}})
+
+	require.NoError(t, svc.RenameFolder("work", "Work"))
+	require.NoError(t, <-done)
+	require.Equal(t, map[string]string{"Work/a": "secret-new"}, storedSecrets(t, store))
+}
+
+// TestStaticPasswordService_ConcurrentRenamesAndEdits renames a folder again
+// and again while its entries are edited.
+func TestStaticPasswordService_ConcurrentRenamesAndEdits(t *testing.T) {
+	const editors, rounds = 4, 30
+	svc, store := newTestStaticPWService(t)
+	names := make([]string, editors)
+	for i := range names {
+		names[i] = fmt.Sprintf("entry-%d", i)
+		addTestEntries(t, store, map[string]string{"work/" + names[i]: "start"})
+	}
+
+	var wg sync.WaitGroup
+	for _, name := range names {
+		wg.Go(func() {
+			for round := range rounds {
+				assert.NoError(t, svc.UpdatePassword(UpdatePasswordParams{
+					ID: name, Name: name, FolderPath: "work", Password: fmt.Sprintf("%s-%d", name, round),
+				}))
+			}
+		})
+	}
+	wg.Go(func() {
+		for range rounds {
+			for _, paths := range [][2]string{{"work", "Work"}, {"Work", "Home"}, {"Home", "work"}} {
+				assert.NoError(t, svc.RenameFolder(paths[0], paths[1]))
+			}
+		}
+	})
+	wg.Wait()
+
+	all, err := store.List()
+	require.NoError(t, err)
+	require.Len(t, all, editors)
+	for i, pw := range all { // sorted by name
+		require.Equal(t, names[i], pw.Name)
+		require.Equal(t, fmt.Sprintf("%s-%d", names[i], rounds-1), pw.Password)
+	}
 }
 
 // --- SearchPasswords ---

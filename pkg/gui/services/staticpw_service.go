@@ -156,8 +156,10 @@ type StaticPasswordService struct {
 	// user's approval (staticpw_vault_bridge.go).
 	browser browserVaultBridge
 
-	// renameMu serialises RenameFolder and guards renameUndo.
-	renameMu sync.Mutex
+	// changeMu serialises the changes of entries and folders, so that none
+	// overlaps with RenameFolder, and guards renameUndo. Every exported method
+	// that changes the store holds it; such a method never calls another one.
+	changeMu sync.Mutex
 
 	// renameUndo holds the steps that take back the current rename, or a
 	// failed one that could not be taken back yet (see RenameFolder).
@@ -205,8 +207,8 @@ func (s *StaticPasswordService) logPasswordEvent(op audit.OperationType, idOrNam
 // SetStore replaces the static password store. This is used for deferred
 // initialization when the data directory is created after construction.
 func (s *StaticPasswordService) SetStore(store staticpw.Store) {
-	s.renameMu.Lock()
-	defer s.renameMu.Unlock()
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
 	s.store = store
 	s.renameUndo = nil // its steps are for the old store
 }
@@ -288,6 +290,8 @@ func (s *StaticPasswordService) GetPassword(idOrName string) (*StaticPasswordEnt
 
 // AddPassword creates a new static password entry with all supported fields.
 func (s *StaticPasswordService) AddPassword(params AddPasswordParams) (*StaticPasswordEntry, error) {
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
 	if s.store == nil {
 		return nil, ErrStaticPWStoreNotSet
 	}
@@ -330,6 +334,8 @@ func (s *StaticPasswordService) AddPassword(params AddPasswordParams) (*StaticPa
 // UpdatePassword modifies an existing static password entry with all
 // supported fields.
 func (s *StaticPasswordService) UpdatePassword(params UpdatePasswordParams) error {
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
 	if s.store == nil {
 		return ErrStaticPWStoreNotSet
 	}
@@ -375,6 +381,8 @@ func (s *StaticPasswordService) UpdatePassword(params UpdatePasswordParams) erro
 // DeletePassword removes a static password by ID or name. Returns
 // ErrStaticPWReadOnly if the entry is read-only.
 func (s *StaticPasswordService) DeletePassword(idOrName string) error {
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
 	if s.store == nil {
 		return ErrStaticPWStoreNotSet
 	}
@@ -401,6 +409,8 @@ func (s *StaticPasswordService) DeletePassword(idOrName string) error {
 // the read-only check. This is used internally for cascade operations
 // (e.g. policy deletion cleaning up auto-generated password entries).
 func (s *StaticPasswordService) DeletePasswordForce(idOrName string) error {
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
 	if s.store == nil {
 		return ErrStaticPWStoreNotSet
 	}
@@ -430,6 +440,8 @@ func (s *StaticPasswordService) ListFolders() ([]string, error) {
 
 // CreateFolder persists an empty folder so it survives across app restarts.
 func (s *StaticPasswordService) CreateFolder(path string) error {
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
 	if s.store == nil {
 		return ErrStaticPWStoreNotSet
 	}
@@ -459,6 +471,8 @@ func (s *StaticPasswordService) ListPasswordsByFolder(folderPath string) ([]Stat
 
 // MovePassword moves a password entry to a new folder.
 func (s *StaticPasswordService) MovePassword(id string, folderPath string) error {
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
 	if s.store == nil {
 		return ErrStaticPWStoreNotSet
 	}
@@ -502,6 +516,8 @@ func entriesInFolder(all []*staticpw.StaticPassword, folder string) ([]*staticpw
 // moved entries from the others, so the finished steps are taken back; steps
 // that cannot be taken back yet are retried before the next rename.
 func (s *StaticPasswordService) RenameFolder(oldPath string, newPath string) error {
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
 	if s.store == nil {
 		return ErrStaticPWStoreNotSet
 	}
@@ -512,8 +528,6 @@ func (s *StaticPasswordService) RenameFolder(oldPath string, newPath string) err
 		return nil
 	}
 
-	s.renameMu.Lock()
-	defer s.renameMu.Unlock()
 	if err := s.undoRename(); err != nil {
 		return err
 	}
@@ -687,6 +701,8 @@ func (s *StaticPasswordService) moveFolderMarkers(markers []string, oldPath, new
 // ErrStaticPWReadOnly, and deletes nothing, when any entry is read-only. A
 // folder that cannot be removed does not keep the others from being removed.
 func (s *StaticPasswordService) DeleteFolder(folderPath string) error {
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
 	if s.store == nil {
 		return ErrStaticPWStoreNotSet
 	}
@@ -854,6 +870,8 @@ func (s *StaticPasswordService) OpenBackupFileDialog() (string, error) {
 // with the same name are skipped (no overwrite). Returns the number of
 // passwords imported.
 func (s *StaticPasswordService) RestorePasswords(filePath string, encrypted bool, algorithm string, password string) (int, error) {
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
 	if filePath == "" {
 		return 0, ErrRestoreInvalidPath
 	}
@@ -1160,6 +1178,8 @@ func (s *StaticPasswordService) PreviewImport(params ImportParams) (*ImportPrevi
 // ImportPasswords imports passwords from an external password manager file.
 // Supports CSV, KeePass XML, and KDBX formats.
 func (s *StaticPasswordService) ImportPasswords(params ImportParams) (*ImportResult, error) {
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
 	if params.FilePath == "" {
 		return nil, ErrRestoreInvalidPath
 	}
