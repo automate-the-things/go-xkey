@@ -78,7 +78,8 @@ type HeldKey struct {
 // KeyHolder makes DPoP keys and finds them again. A holder that cannot reach
 // its hardware returns a *KeyUnavailableError and never a key of another kind.
 type KeyHolder interface {
-	// Kind says what holds the keys.
+	// Kind says what holds the keys. Login refuses a hardware kind from any
+	// holder that this package did not make.
 	Kind() KeyKind
 
 	// LoginKey returns the key for a new login, and the reference RefreshKey
@@ -90,6 +91,47 @@ type KeyHolder interface {
 	// RefreshKey returns the key LoginKey returned with ref, possibly in
 	// another process.
 	RefreshKey(ctx context.Context, ref string) (*HeldKey, error)
+}
+
+// hardwareKeys are the two methods of a KeyHolder that reach a device.
+type hardwareKeys interface {
+	LoginKey(ctx context.Context) (*HeldKey, string, error)
+	RefreshKey(ctx context.Context, ref string) (*HeldKey, error)
+}
+
+// hardwareHolder is the only KeyHolder whose hardware kind a login accepts.
+// Only the code of this package that opens the device makes one, and that code
+// sets the kind: neither the device nor its keys are asked what they are.
+type hardwareHolder struct {
+	hardwareKeys
+	kind KeyKind
+}
+
+// newHardwareHolder returns the holder of the keys in a device of the given
+// kind. The caller answers for keys being in such a device.
+func newHardwareHolder(kind KeyKind, keys hardwareKeys) *hardwareHolder {
+	return &hardwareHolder{hardwareKeys: keys, kind: kind}
+}
+
+// Kind returns the kind the holder was made with.
+func (h *hardwareHolder) Kind() KeyKind { return h.kind }
+
+// holderKind returns the established kind of holder. A hardware kind is
+// established by a hardwareHolder; from any other holder it is only a claim,
+// and refused. The software kind needs no such proof, because a login then
+// accepts only a key that is in this process's memory.
+func holderKind(holder KeyHolder) (KeyKind, error) {
+	kind, err := ParseKeyKind(string(holder.Kind()))
+	if err != nil {
+		return "", err
+	}
+	if _, established := holder.(*hardwareHolder); kind != KeyKindSoftware && !established {
+		return "", &DetailError{
+			Err:    ErrUnknownDPoPKeyKind,
+			Detail: ": the key holder only claims to be of kind " + strconv.Quote(string(kind)),
+		}
+	}
+	return kind, nil
 }
 
 // curvePoint has the fields of an ecdsa.PublicKey, whose own coordinates are
@@ -326,7 +368,7 @@ func newLoginKey(ctx context.Context, holder KeyHolder) (*loginKey, error) {
 		return nil, &DetailError{Err: ErrMissingDPoPKey, Detail: ": the key holder is nil"}
 	}
 
-	kind, err := ParseKeyKind(string(holder.Kind()))
+	kind, err := holderKind(holder)
 	if err != nil {
 		return nil, err
 	}

@@ -41,10 +41,11 @@ Exported surface, invariants and tests: [engineering.md](engineering.md).
   `ParseKeyKind(s string) (KeyKind, error)`, where an empty string is `software`
 - The `KeyHolder` interface (`Kind`, `LoginKey`, `RefreshKey`), which gives out
   a `HeldKey` (`Key`, `PublicKey`). No holder for `tpm` or `phone` exists yet.
-  Each holder answers for where its private key lives. A `KeyKind` is what the
-  holder says, not something the package proves: it promises that the key came
-  from a holder of that kind and that no key of another kind took its place, but
-  not that the private key is in hardware or cannot be copied
+  `software` means a `*oidc.DPoPKey` in this process's memory, which `Login`
+  checks. `tpm` and `phone` are set by this package where it opens the device, and
+  never taken from what a holder or a signer says: `Login` refuses any other
+  holder that claims them (`ErrUnknownDPoPKeyKind`) before it asks for a key. A
+  `KeyKind` does not prove that the private key cannot be copied
 - Every proof is read before the token request. One whose header does not hold
   exactly one public P-256 key is not sent (`ErrInvalidDPoPPublicKey`), and for a
   `Login` neither is one that names another key than the holder's `PublicKey`
@@ -93,12 +94,14 @@ Exported surface, invariants and tests: [engineering.md](engineering.md).
 `ErrCredentialsExpired`, `ErrNonceRetryExhausted`, `ErrLoginFailed`,
 `ErrCallbackFailed`, `ErrLoginTimeout`, `ErrStateMismatch`,
 `ErrNoAuthorizationCode`, `ErrTokenExchangeFailed`, `ErrRefreshFailed`,
-`ErrUnknownDPoPKeyKind`, `ErrDPoPKeyUnavailable`, `ErrInvalidDPoPPublicKey`
+`ErrUnknownDPoPKeyKind` (a kind that is not one of the three, or a holder that
+only claims `tpm` or `phone`), `ErrDPoPKeyUnavailable`, `ErrInvalidDPoPPublicKey`
 (a public key that is not on P-256, or a proof whose `jwk` is not such a key,
 holds a private member, a coordinate that is not 32 bytes, or a member name that
 occurs twice or in another case),
-`ErrSoftwareDPoPKey` (a `tpm` or `phone` holder gave an `*oidc.DPoPKey`; only
-that concrete type is found, not a software key behind another type),
+`ErrSoftwareDPoPKey` (this package's `tpm` or `phone` holder gave an
+`*oidc.DPoPKey`; only that concrete type is found, not a software key behind
+another type),
 `ErrMissingDPoPKeyRef` (a `tpm` or `phone` holder gave a key with an empty
 reference), `ErrDPoPKeyMismatch` (a key does not sign for the public key it is
 known by: before the browser step for a `software` holder, and before the token

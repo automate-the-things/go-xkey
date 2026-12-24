@@ -70,17 +70,30 @@ func (h mapHolder) RefreshKey(_ context.Context, ref string) (*HeldKey, error) {
 	return &HeldKey{Key: key, PublicKey: &key.PrivateKey.PublicKey}, nil
 }
 
-// fakeHolder is a KeyHolder that gives out one key, or fails with err.
+// fakeHolder is a KeyHolder that gives out one key, or fails with err. It
+// stands for the device of a kind once made is called; before that, its kind is
+// only what it says.
 type fakeHolder struct {
-	kind KeyKind
-	key  *HeldKey
-	ref  string
-	err  error
+	kind  KeyKind
+	key   *HeldKey
+	ref   string
+	err   error
+	asked int // calls of LoginKey
+}
+
+// made returns the holder as this package makes it for a device: with a
+// hardware kind set from outside. Any other holder is returned as it is.
+func (h *fakeHolder) made() KeyHolder {
+	if h.kind == KeyKindTPM || h.kind == KeyKindPhone {
+		return newHardwareHolder(h.kind, h)
+	}
+	return h
 }
 
 func (h *fakeHolder) Kind() KeyKind { return h.kind }
 
 func (h *fakeHolder) LoginKey(context.Context) (*HeldKey, string, error) {
+	h.asked++
 	if h.err != nil {
 		return nil, "", h.err
 	}
@@ -195,7 +208,7 @@ func TestLogin_KeyHolderFailsBeforeTheBrowserStep(t *testing.T) {
 				Callback:              oidc.Callback{Host: "127.0.0.1", Port: freeLoopbackPort(t)},
 				TokenEndpointOverride: provider.TokenEndpoint(),
 				Timeout:               time.Second,
-				KeyHolder:             tc.holder,
+				KeyHolder:             tc.holder.made(),
 			}, func(string) { browserSteps++ })
 
 			require.ErrorIs(t, err, ErrLoginFailed)
@@ -211,6 +224,51 @@ func TestLogin_KeyHolderFailsBeforeTheBrowserStep(t *testing.T) {
 			assert.Zero(t, browserSteps)
 			assert.Empty(t, provider.Requests())
 		})
+	}
+}
+
+// wrappedHolder is a holder of another type around one of this package. It could
+// give out any key.
+type wrappedHolder struct {
+	*hardwareHolder
+}
+
+// TestLogin_ClaimedHardwareKindIsRefused proves that a holder this package did
+// not make cannot pass a signer off as a key in hardware: the login ends before
+// a key is asked for, with no browser step and no token request.
+func TestLogin_ClaimedHardwareKindIsRefused(t *testing.T) {
+	software, err := oidc.GenerateDPoPKey()
+	require.NoError(t, err)
+
+	for _, kind := range []KeyKind{KeyKindTPM, KeyKindPhone} {
+		for name, claim := range map[string]func(*fakeHolder) KeyHolder{
+			"by a holder of its own type":       func(h *fakeHolder) KeyHolder { return h },
+			"by a type around a trusted holder": func(h *fakeHolder) KeyHolder { return wrappedHolder{newHardwareHolder(kind, h)} },
+		} {
+			t.Run(string(kind)+" "+name, func(t *testing.T) {
+				provider := awstest.NewProvider(t)
+				holder := &fakeHolder{kind: kind, ref: "key-1", key: &HeldKey{
+					Key: opaqueKey{software}, PublicKey: &software.PrivateKey.PublicKey,
+				}}
+				browserSteps := 0
+
+				result, err := Login(t.Context(), LoginOptions{
+					Region:                "us-east-1",
+					Callback:              oidc.Callback{Host: "127.0.0.1", Port: freeLoopbackPort(t)},
+					TokenEndpointOverride: provider.TokenEndpoint(),
+					Timeout:               time.Second,
+					KeyHolder:             claim(holder),
+				}, func(string) { browserSteps++ })
+
+				require.ErrorIs(t, err, ErrLoginFailed)
+				require.ErrorIs(t, err, ErrUnknownDPoPKeyKind)
+				assert.ErrorContains(t, err, "only claims")
+				assert.Nil(t, result)
+				assert.Zero(t, holder.asked)
+				assert.Zero(t, browserSteps)
+				assert.Empty(t, provider.Requests())
+			})
+		}
 	}
 }
 
@@ -286,7 +344,7 @@ func TestLogin_HolderKeyAndReferenceReachTheResult(t *testing.T) {
 				Callback:              callback,
 				TokenEndpointOverride: provider.TokenEndpoint(),
 				Timeout:               10 * time.Second,
-				KeyHolder:             tc.holder,
+				KeyHolder:             tc.holder.made(),
 			}, func(authURL string) {
 				deliverCallback(t, callback, authURL, "test-code", "")
 			})
@@ -297,7 +355,7 @@ func TestLogin_HolderKeyAndReferenceReachTheResult(t *testing.T) {
 			assert.Equal(t, tc.holder.key.Key, result.Key)
 			assert.Same(t, tc.dpopKey, result.DPoPKey)
 
-			held, err := tc.holder.RefreshKey(t.Context(), result.KeyRef)
+			held, err := tc.holder.made().RefreshKey(t.Context(), result.KeyRef)
 			require.NoError(t, err)
 			client, err := NewClientWithProofKey(&ClientConfig{
 				Region:                "us-east-1",

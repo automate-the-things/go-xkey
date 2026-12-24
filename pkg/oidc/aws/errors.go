@@ -75,7 +75,8 @@ var (
 	ErrRefreshFailed = errors.New("aws: credential refresh failed")
 
 	// ErrUnknownDPoPKeyKind is returned for a DPoP key kind that is not one
-	// of the KeyKind constants.
+	// of the KeyKind constants, and for a KeyHolder that claims a hardware
+	// kind but was not made by this package.
 	ErrUnknownDPoPKeyKind = errors.New("aws: unknown DPoP key kind")
 
 	// ErrDPoPKeyUnavailable is matched by every KeyUnavailableError.

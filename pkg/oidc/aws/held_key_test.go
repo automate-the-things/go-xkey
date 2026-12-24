@@ -81,9 +81,9 @@ func TestLogin_SignerOfAnotherKeySendsNoTokenRequest(t *testing.T) {
 		Callback:              callback,
 		TokenEndpointOverride: provider.TokenEndpoint(),
 		Timeout:               10 * time.Second,
-		KeyHolder: &fakeHolder{kind: KeyKindTPM, ref: "key-1", key: &HeldKey{
+		KeyHolder: newHardwareHolder(KeyKindTPM, &fakeHolder{kind: KeyKindTPM, ref: "key-1", key: &HeldKey{
 			Key: opaqueKey{signer}, PublicKey: &other.PrivateKey.PublicKey,
-		}},
+		}}),
 	}, func(authURL string) {
 		deliverCallback(t, callback, authURL, "test-code", "")
 	})
@@ -226,9 +226,9 @@ func TestDeviceFailsWhileItSigns(t *testing.T) {
 			Callback:              callback,
 			TokenEndpointOverride: provider.TokenEndpoint(),
 			Timeout:               10 * time.Second,
-			KeyHolder: &fakeHolder{kind: KeyKindPhone, ref: "key-1", key: &HeldKey{
+			KeyHolder: newHardwareHolder(KeyKindPhone, &fakeHolder{kind: KeyKindPhone, ref: "key-1", key: &HeldKey{
 				Key: key, PublicKey: &software.PrivateKey.PublicKey,
-			}},
+			}}),
 		}, func(authURL string) {
 			deliverCallback(t, callback, authURL, "test-code", "")
 		})
