@@ -149,28 +149,36 @@ fails "another version fails" "$RC"
 has "it names both versions" "reports '0.0.1', not the pinned libfido2 $VERSION"
 
 section "test: what go gets through sudo"
-# go writes its environment and the log of three passed tests.
+# go writes its environment and the log of three passed tests. As the tests
+# do (buildCliBinary), `go test` starts the `go build` of the daemon with the
+# environment it has; that one writes its own to build-env.
 { result PASS "$R"; result PASS "$M"; result PASS "$G"; echo PASS; } >"${LOG:?}"
-stub go "env >'$WORK/env'
+stub go "if [ \"\$1\" = build ]; then env >'$WORK/build-env'; exit; fi
+env >'$WORK/env'
+go build -o xkey ./cmd/xkey
 cat '$LOG'"
 # runtests [NAME=VALUE...] runs the script's test on the stubs.
 runtests() {
 	: >"${WORK:?}/env"
+	: >"${WORK:?}/build-env"
 	OUT=$(env -u GOTOOLCHAIN "$@" TMPDIR="$WORK" PATH="$STUBS:$PATH" "$SCRIPT" test 2>&1)
 	RC=$?
 }
-# var NAME prints the line of NAME in the environment go got.
-var() { grep "^$1=" "$WORK/env" || echo "no $1"; }
-runtests GOTOOLCHAIN=local GOCACHE=/user/cache GOMODCACHE=/user/mod GOPATH=/user/go EXAMPLE_TOKEN=x
+# var NAME [FILE] prints the line of NAME in the environment go got.
+var() { grep "^$1=" "$WORK/${2:-env}" || echo "no $1"; }
+runtests GOTOOLCHAIN=local GOPROXY=https://proxy.example,direct GOCACHE=/user/cache GOMODCACHE=/user/mod GOPATH=/user/go EXAMPLE_TOKEN=x
 eq "three passed tests pass" 0 "$RC"
 eq "PATH reaches go" "PATH=$STUBS:$PATH" "$(var PATH)"
 eq "GOFLAGS reaches go" "GOFLAGS=-buildvcs=false -tags=codec_json" "$(var GOFLAGS)"
 eq "GOTOOLCHAIN of the job reaches go" "GOTOOLCHAIN=local" "$(var GOTOOLCHAIN)"
+eq "go test fetches from the proxy only, not the caller's" "GOPROXY=https://proxy.golang.org" "$(var GOPROXY)"
+eq "the build of the daemon does too" "GOPROXY=https://proxy.golang.org" "$(var GOPROXY build-env)"
 eq "HOME is root's" "HOME=/root" "$(var HOME)"
 for t in GOCACHE GOMODCACHE GOPATH EXAMPLE_TOKEN; do eq "$t of the user does not reach go" "no $t" "$(var "$t")"; done
 runtests
 eq "without GOTOOLCHAIN the tests pass too" 0 "$RC"
 eq "an unset GOTOOLCHAIN stays unset" "no GOTOOLCHAIN" "$(var GOTOOLCHAIN)"
+eq "without GOPROXY go test fetches from the proxy only" "GOPROXY=https://proxy.golang.org" "$(var GOPROXY)"
 
 section "test: go exits 0 and one test was skipped"
 { result PASS "$R"; result SKIP "$M"; result PASS "$G"; echo PASS; } >"${LOG:?}"
