@@ -242,6 +242,37 @@ func TestStaticPasswordService_ImportPasswords_ReportsFailedAccountRecord(t *tes
 	assert.Equal(t, pwimport.ErrAccountNotRecorded.Error(), result.Errors[0].Error)
 }
 
+// TestStaticPasswordService_ImportPasswords_LoggerEndsWithAContext proves that
+// an error of the audit log says nothing about the account.
+func TestStaticPasswordService_ImportPasswords_LoggerEndsWithAContext(t *testing.T) {
+	logErr := fmt.Errorf("audit backend: %w", context.Canceled)
+	t.Run("saved account", func(t *testing.T) {
+		svc, _ := newTestStaticPWService(t)
+		svc.SetAuditLogger(&spwRecordingAuditLogger{logErr: logErr})
+		accounts := oath.NewMemoryStore()
+		SetImportAccountStore(svc, accounts)
+
+		result, err := svc.ImportPasswords(ImportParams{FilePath: writeAccountImportFile(t), ImportTOTP: true})
+
+		require.NoError(t, err)
+		requireAccountCount(t, accounts, 1)
+		assert.Equal(t, 1, result.TOTPImported)
+		assert.Equal(t, []ImportError{{EntryName: "Mail", Error: pwimport.ErrAccountNotRecorded.Error()}}, result.Errors)
+	})
+	t.Run("existing account", func(t *testing.T) {
+		svc, _ := newTestStaticPWService(t)
+		svc.SetAuditLogger(&spwRecordingAuditLogger{logErr: logErr})
+		SetImportAccountStore(svc, &refusingAccountStore{err: oath.ErrCredentialExists})
+
+		result, err := svc.ImportPasswords(ImportParams{FilePath: writeAccountImportFile(t), ImportTOTP: true})
+
+		require.NoError(t, err)
+		assert.Zero(t, result.TOTPImported)
+		require.Len(t, result.Errors, 1)
+		assert.Contains(t, result.Errors[0].Error, oath.ErrCredentialExists.Error())
+	})
+}
+
 // refusingAccountStore refuses each account with err and keeps the last one it
 // refused.
 type refusingAccountStore struct {

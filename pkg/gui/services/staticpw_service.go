@@ -1462,7 +1462,7 @@ type gatedAccountStore struct {
 // audit log can be on the volume that is locked by then.
 func (s *gatedAccountStore) Add(cred *oath.Credential) error {
 	err := s.run.write(func(ctx context.Context) error { return s.accounts.AddContext(ctx, cred) })
-	if errors.Is(err, pwimport.ErrImportStopped) || errors.Is(err, context.Canceled) {
+	if errors.Is(err, pwimport.ErrImportStopped) {
 		return oath.ErrStoreClosed
 	}
 	return err
@@ -1488,6 +1488,11 @@ func (s *auditedAccountStore) AddContext(ctx context.Context, cred *oath.Credent
 		err = store.AddContext(ctx, cred)
 	} else {
 		err = s.accounts.Add(cred)
+	}
+	if errors.Is(err, context.Canceled) {
+		// Only the store's own error says that it kept nothing; one of the
+		// audit log can wrap the same cause.
+		err = oath.ErrStoreClosed
 	}
 	p := s.auditLog.Load()
 	if p == nil || ctx.Err() != nil {
