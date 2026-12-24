@@ -1161,12 +1161,14 @@ $(PKCS11_TEST_GUARDS): require-pkcs11-for-%:
 
 # $(call go_test_some,<-run pattern>,<package>) runs the integration tests that
 # match the pattern, and fails when there is none: `go test` alone passes then.
-# A test that skips counts as run. -json=false overrides a -json in GOFLAGS,
-# whose output has no line that starts with `=== RUN`. The subshell keeps its trap from replacing
-# the caller's, and the file carries the status of `go test` past the pipe.
+# A test that skips counts as run. Only the output of -v has lines that start
+# with `=== RUN`: -v comes after the flags, which a caller may override, and
+# -json=false overrides a -json in GOFLAGS. The subshell keeps its trap from
+# replacing the caller's, and the file carries the status of `go test` past the
+# pipe.
 define go_test_some
 ( out=$$(mktemp -d) && trap 'rm -rf "$$out"' EXIT && \
-	{ $(GO) test $(INTEGRATION_TEST_FLAGS) -json=false -count=1 -timeout=10m -run '$(1)' $(2); echo $$? > "$$out/status"; } | tee "$$out/log" && \
+	{ $(GO) test $(INTEGRATION_TEST_FLAGS) -v -json=false -count=1 -timeout=10m -run '$(1)' $(2); echo $$? > "$$out/status"; } | tee "$$out/log" && \
 	read -r status < "$$out/status" && \
 	{ [ "$$status" -eq 0 ] || exit "$$status"; } && \
 	{ grep -q '^=== RUN' "$$out/log" || { echo "$(RED)$@: no test in $(2) matches $(1)$(RESET)" >&2; exit 1; }; } )

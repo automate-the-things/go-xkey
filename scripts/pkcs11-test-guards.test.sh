@@ -195,6 +195,13 @@ run GO=real-go integration-test-pkcs11
 passes "integration-test-pkcs11 with GOFLAGS=-json"
 eq "the real go ran the three packages" "$FIDO2_PKG $CERT_PKG $KEY_PKG" "$(tested)"
 
+section "flags of the caller without -v do not make a good run look empty (real go)"
+for flags in "" "-v=false "; do
+	run GO=real-go INTEGRATION_TEST_FLAGS="$flags-tags='integration linux pkcs11'" integration-test-pkcs11
+	passes "integration-test-pkcs11 with the flags '$flags-tags=...'"
+	eq "'$flags-tags=...' runs the three packages" "$FIDO2_PKG $CERT_PKG $KEY_PKG" "$(tested)"
+done
+
 section "without the pkcs11 tag no package has a test (real go)"
 run GO=real-go PKCS11_TAG= integration-test-pkcs11
 fails_with "integration-test-pkcs11 without the tag" "integration-test-fido2-adapter: no test in $FIDO2_PKG matches"
