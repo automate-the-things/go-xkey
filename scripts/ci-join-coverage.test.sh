@@ -136,6 +136,13 @@ for pair in "1 2" "9 10"; do
 		"$(echo 'mode: atomic'; line 1 "$new" 1; line 1 "$new" 2; line 2 "$old" 1; line 2 "$old" 2)" "$(joined)"
 done
 
+fresh "a directory with another suffix beside attempt 10 of shard 1"
+profile 1 10
+profile 1 extra-11
+join 1
+eq "exits 0" 0 "$RC"
+eq "takes attempt 10" "$(echo 'mode: atomic'; line 1 10 1; line 1 10 2)" "$(joined)"
+
 fresh "a newest attempt without a profile"
 profile 1 9
 artifact 1 10 >/dev/null
@@ -166,6 +173,28 @@ for scoped in 1 2 3; do
 	eq "writes no output" "" "$(output)"
 	eq "writes no joined profile" "" "$(joined)"
 done
+
+# The other shard is of one kind or the other, so neither can decide for the
+# shard with both files.
+for other in marker profile; do
+	fresh "shard 2 with both a marker and a profile, shard 1 with a $other"
+	"$other" 1 1
+	marker 2 1
+	profile 2 1
+	join 2
+	eq "exits 1" 1 "$RC"
+	has "names the shard" "::error::both a scoped marker and a coverage profile from unit-test shard 2/2"
+	eq "writes no output" "" "$(output)"
+	eq "writes no joined profile" "" "$(joined)"
+done
+
+fresh "both files in an older attempt only"
+marker 1 1
+profile 1 1
+profile 1 2
+join 1
+eq "exits 0" 0 "$RC"
+eq "takes attempt 2" "$(echo 'mode: atomic'; line 1 2 1; line 1 2 2)" "$(joined)"
 
 for shards in "" 0 four; do
 	fresh "CI_TEST_SHARDS='$shards'"
