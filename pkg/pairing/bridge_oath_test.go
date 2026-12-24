@@ -15,6 +15,7 @@ package pairing
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -378,4 +379,75 @@ func TestBridge_NilParams_OATHHandlers(t *testing.T) {
 			assertErrorResponse(t, resp, req.ID, req.Generation, pairingproto.ErrorCodeInvalidParams)
 		})
 	}
+}
+
+// uncountedOATHStore is a store that cannot save a used counter.
+type uncountedOATHStore struct{ oath.Store }
+
+var errCounterNotSaved = errors.New("disk full")
+
+func (uncountedOATHStore) UseCounter(*oath.Credential) error { return errCounterNotSaved }
+
+// newHOTPStore returns a store with one HOTP account and the ID of that
+// account.
+func newHOTPStore(t *testing.T) (oath.Store, string) {
+	t.Helper()
+	store := oath.NewMemoryStore()
+	t.Cleanup(func() { require.NoError(t, store.Close()) })
+	cred, err := oath.NewCredentialFromManualEntry("alice@example.com", "GitHub", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")
+	require.NoError(t, err)
+	t.Cleanup(cred.Destroy)
+	cred.Type = oath.TypeHOTP
+	cred.Algorithm = oath.AlgorithmSHA256
+	require.NoError(t, store.Add(cred))
+	return store, cred.ID
+}
+
+// TestBridge_HandleOATHGenerate_HOTPCodesDiffer sends several requests in a
+// row: each gets the code of the next counter.
+func TestBridge_HandleOATHGenerate_HOTPCodesDiffer(t *testing.T) {
+	store, id := newHOTPStore(t)
+	b, err := NewBridge(&mockTransportClient{}, &BridgeConfig{Logger: testLogger(), OATHStore: store})
+	require.NoError(t, err)
+	cred, err := store.Get(id)
+	require.NoError(t, err)
+	t.Cleanup(cred.Destroy)
+	gen, err := oath.NewGenerator(cred)
+	require.NoError(t, err)
+
+	for counter := range uint64(3) {
+		cred.Counter = counter
+		want, err := gen.Generate()
+		require.NoError(t, err)
+
+		resp := b.HandleRequest(context.Background(), newRemoteRequest(
+			pairingproto.MethodRemoteOATHGenerate, pairingproto.RemoteOATHGenerateParams{CredentialID: id}))
+
+		result := decodeResult[pairingproto.RemoteOATHGenerateResult](t, resp)
+		assert.Equal(t, want, result.Code, "code of counter %d", counter)
+		assert.Zero(t, result.ExpiresIn)
+		stored, err := store.Get(id)
+		require.NoError(t, err)
+		assert.Equal(t, counter+1, stored.Counter)
+		stored.Destroy()
+	}
+}
+
+// TestBridge_HandleOATHGenerate_CounterNotSaved checks that the phone gets no
+// code when the counter of the code cannot be saved.
+func TestBridge_HandleOATHGenerate_CounterNotSaved(t *testing.T) {
+	store, id := newHOTPStore(t)
+	b, err := NewBridge(&mockTransportClient{}, &BridgeConfig{Logger: testLogger(), OATHStore: uncountedOATHStore{store}})
+	require.NoError(t, err)
+	req := newRemoteRequest(pairingproto.MethodRemoteOATHGenerate, pairingproto.RemoteOATHGenerateParams{CredentialID: id})
+
+	resp := b.HandleRequest(context.Background(), req)
+
+	assertErrorResponse(t, resp, req.ID, req.Generation, pairingproto.ErrorCodeOATHStore)
+	assert.Empty(t, resp.Result)
+	params, err := json.Marshal(req.Params)
+	require.NoError(t, err)
+	_, err = b.handleOATHGenerate(context.Background(), params)
+	require.ErrorIs(t, err, pairingproto.ErrOATHStoreFailed)
+	require.ErrorIs(t, err, errCounterNotSaved)
 }
