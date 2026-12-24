@@ -265,6 +265,8 @@ TCP pairing transport. While it is false, `xkey device relay` and
 given (see [phone/architecture.md](../phone/architecture.md#tcp-is-off-by-default)). Both
 read the key from the active xKey home's `config.yaml` (`XKEY_HOME`), and the
 probe also refuses, flag or not, when that configuration cannot be loaded.
+A sealed enterprise policy can refuse TCP despite the key and the flag (see
+[enterprise-mode.md](enterprise-mode.md#phone-pairing-and-sync)).
 
 ### xkmsd
 
