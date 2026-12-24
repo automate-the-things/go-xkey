@@ -14,12 +14,23 @@
 package secretservice
 
 import (
+	"errors"
 	"log/slog"
+	"maps"
 
 	"github.com/godbus/dbus/v5"
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+)
+
+// exportStoredCollection and exportStoredItem are the export steps
+// exportExistingCollections runs per folder and per entry. They are seams,
+// the same pattern as dialBus (service.go): every path PathMapper builds is
+// valid, so a test has no other way to make a single export fail.
+var (
+	exportStoredCollection = (*Daemon).exportCollection
+	exportStoredItem       = (*Daemon).exportItem
 )
 
 // collectionObject implements org.freedesktop.Secret.Collection and
@@ -38,20 +49,37 @@ type collectionObject struct {
 // returns its object path. Safe to call more than once for the same folder
 // (e.g. on every Start, and again from CreateCollection): godbus's Export
 // replaces the handler at (path, interface) rather than erroring on the
-// second registration.
+// second registration. The default collection is also served on
+// aliases/default, unless that alias points at another collection.
 func (d *Daemon) exportCollection(folder string) (dbus.ObjectPath, error) {
 	path := d.mapper.CollectionPathFromFolder(folder)
-	if d.conn == nil {
-		return path, nil
+	if err := d.exportCollectionAt(folder, path); err != nil {
+		return "", err
 	}
-	obj := &collectionObject{daemon: d, path: path, folder: folder}
-	if err := d.conn.Export(obj, path, CollectionInterface); err != nil {
-		return "", &WrappedError{Msg: "failed to export Collection", Err: err}
-	}
-	if err := d.conn.Export(obj, path, DBusPropertiesInterface); err != nil {
-		return "", &WrappedError{Msg: "failed to export Collection properties", Err: err}
+	if folder == d.config.DefaultCollectionFolder {
+		if err := d.exportDefaultAlias(); err != nil {
+			return "", err
+		}
 	}
 	return path, nil
+}
+
+// exportCollectionAt exports the collection object for folder at busPath,
+// which is the collection's own path or one of its alias paths. The object
+// itself always carries the collection's own path, so the item paths and
+// signals it hands out are the same whichever path it was called on.
+func (d *Daemon) exportCollectionAt(folder string, busPath dbus.ObjectPath) error {
+	if d.conn == nil {
+		return nil
+	}
+	obj := &collectionObject{daemon: d, path: d.mapper.CollectionPathFromFolder(folder), folder: folder}
+	if err := d.conn.Export(obj, busPath, CollectionInterface); err != nil {
+		return &WrappedError{Msg: "failed to export Collection", Err: err}
+	}
+	if err := d.conn.Export(obj, busPath, DBusPropertiesInterface); err != nil {
+		return &WrappedError{Msg: "failed to export Collection properties", Err: err}
+	}
+	return nil
 }
 
 // unexportCollection removes the collection object (and its item children)
@@ -79,26 +107,32 @@ func (d *Daemon) unexportCollection(path dbus.ObjectPath, itemPaths []dbus.Objec
 // staticpw.Store cannot enumerate anything (folders and passwords are
 // indistinguishable encrypted blobs to it), so there is nothing to export
 // yet beyond the always-present default collection Start already exports
-// unconditionally.
+// unconditionally. A folder or item that cannot be exported is logged and
+// skipped, so it never hides the others.
 func (d *Daemon) exportExistingCollections() error {
 	folders, err := d.store.ListFolders()
 	if err != nil {
 		return &WrappedError{Msg: "failed to list folders", Err: err}
 	}
 	for _, folder := range folders {
-		if _, err := d.exportCollection(folder); err != nil {
-			return err
+		if _, err := exportStoredCollection(d, folder); err != nil {
+			d.logger.Warn("failed to export collection, skipping it",
+				slog.String("folder", folder), slog.String("error", err.Error()))
 		}
 	}
+	d.restoreAliases(folders)
 
 	passwords, err := d.store.List()
 	if err != nil {
 		return &WrappedError{Msg: "failed to list passwords", Err: err}
 	}
-	for _, pw := range passwords {
+	for idx, pw := range passwords {
 		collectionPath := d.mapper.CollectionPathFromFolder(pw.FolderPath)
-		if _, err := d.exportItem(collectionPath, pw.ID); err != nil {
-			return err
+		if _, err := exportStoredItem(d, collectionPath, pw.ID); err != nil {
+			// The error text carries the item path, which reveals the
+			// entry's label, so only the position is logged.
+			d.logger.Warn("failed to export item, skipping it",
+				slog.String("folder", pw.FolderPath), slog.Int("item", idx))
 		}
 	}
 	return nil
@@ -145,6 +179,7 @@ func (c *collectionObject) Delete() (dbus.ObjectPath, *dbus.Error) {
 		}
 	}
 
+	d.dropAliasesOf(c.folder)
 	d.unexportCollection(c.path, itemPaths)
 
 	if emitErr := d.conn.Emit(ServicePath, ServiceInterface+".CollectionDeleted", c.path); emitErr != nil {
@@ -192,7 +227,8 @@ func (c *collectionObject) SearchItems(attributes map[string]string) ([]dbus.Obj
 // CreateItem creates a new item in this collection from a session-encrypted
 // (or plain) secret and D-Bus item properties, matching the argument order
 // the freedesktop Secret Service API specifies:
-// CreateItem(properties, secret, replace) -> (item, prompt).
+// CreateItem(properties, secret, replace) -> (item, prompt). With replace, an
+// item with the same attributes is updated; see findItem and storeItem.
 func (c *collectionObject) CreateItem(properties map[string]dbus.Variant, secret SecretStruct, replace bool) (dbus.ObjectPath, dbus.ObjectPath, *dbus.Error) {
 	d := c.daemon
 	if d.barrier.IsSealed() {
@@ -224,33 +260,7 @@ func (c *collectionObject) CreateItem(properties map[string]dbus.Variant, secret
 		return "/", "/", dbus.MakeFailedError(ErrSecretValueEmpty)
 	}
 
-	id := xkms.GenerateStaticPasswordID(label, c.folder)
-	existing, getErr := d.store.Get(id)
-	exists := getErr == nil && existing != nil
-
-	pw := &xkms.StaticPassword{
-		ID:         id,
-		Name:       label,
-		FolderPath: c.folder,
-		Password:   string(value),
-		Attributes: attrs,
-	}
-	if v, ok := attrs["username"]; ok {
-		pw.Username = v
-	}
-	if v, ok := attrs["url"]; ok {
-		pw.URL = v
-	}
-
-	var storeErr error
-	switch {
-	case exists && replace:
-		storeErr = d.store.Update(pw)
-	case exists && !replace:
-		storeErr = ErrNameConflict
-	default:
-		storeErr = d.store.Add(pw)
-	}
+	id, replaced, storeErr := c.storeItem(label, attrs, string(value), replace)
 	if storeErr != nil {
 		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceItemCreated, false, storeErr, map[string]any{"folder": c.folder, "label": label}); auditErr != nil {
 			return "/", "/", dbus.MakeFailedError(auditErr)
@@ -258,7 +268,7 @@ func (c *collectionObject) CreateItem(properties map[string]dbus.Variant, secret
 		return "/", "/", dbus.MakeFailedError(storeErr)
 	}
 
-	itemPath, exportErr := d.exportItem(c.path, pw.ID)
+	itemPath, exportErr := d.exportItem(c.path, id)
 	if exportErr != nil {
 		return "/", "/", dbus.MakeFailedError(exportErr)
 	}
@@ -267,10 +277,89 @@ func (c *collectionObject) CreateItem(properties map[string]dbus.Variant, secret
 		d.logger.Warn("failed to emit CollectionChanged signal", slog.String("error", emitErr.Error()))
 	}
 
-	if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceItemCreated, true, nil, map[string]any{"folder": c.folder, "label": label, "replaced": exists}); auditErr != nil {
+	if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceItemCreated, true, nil, map[string]any{"folder": c.folder, "label": label, "replaced": replaced}); auditErr != nil {
 		return "/", "/", dbus.MakeFailedError(auditErr)
 	}
 	return itemPath, "/", nil
+}
+
+// storeItem writes the item CreateItem was asked for and returns its entry ID
+// and whether it replaced an existing item. A new item is stored under its
+// label; when the store already has an entry of that name, the name gets a
+// number (see storedItemName) and Title keeps the label.
+func (c *collectionObject) storeItem(label string, attrs map[string]string, value string, replace bool) (id string, replaced bool, err error) {
+	d := c.daemon
+	// The lookup and the write belong together: two clients storing the
+	// same item at once must not end up with two entries.
+	d.itemMu.Lock()
+	defer d.itemMu.Unlock()
+
+	existing, err := c.findItem(label, attrs)
+	if err != nil {
+		return "", false, err
+	}
+	pw := &xkms.StaticPassword{FolderPath: c.folder}
+	update := existing != nil && replace
+	switch {
+	case update:
+		// A copy, so a failed write leaves the store's own entry alone.
+		entry := *existing
+		pw = &entry
+	case existing != nil && existing.DisplayTitle() == label:
+		return "", false, ErrNameConflict
+	}
+
+	pw.Password = value
+	pw.Attributes = attrs
+	if v, ok := attrs["username"]; ok {
+		pw.Username = v
+	}
+	if v, ok := attrs["url"]; ok {
+		pw.URL = v
+	}
+	if update {
+		if pw.DisplayTitle() != label {
+			pw.Title = label
+		}
+		return pw.ID, true, d.store.Update(pw)
+	}
+
+	for n := 1; ; n++ {
+		pw.Name = storedItemName(label, n)
+		if n > 1 {
+			pw.Title = label
+		}
+		pw.ID = xkms.GenerateStaticPasswordID(pw.Name, c.folder)
+		if err := d.store.Add(pw); !errors.Is(err, xkms.ErrStaticPasswordExists) {
+			return pw.ID, false, err
+		}
+	}
+}
+
+// findItem returns the item of this collection whose stored attributes equal
+// attrs, or nil. Without attributes the label has to match as well, since an
+// empty set says nothing about which item is meant. When several items
+// match, one with the same label comes first, then the lowest ID.
+func (c *collectionObject) findItem(label string, attrs map[string]string) (*xkms.StaticPassword, error) {
+	passwords, err := c.daemon.store.ListByFolderDirect(c.folder)
+	if err != nil {
+		return nil, err
+	}
+	var found *xkms.StaticPassword
+	for _, pw := range passwords {
+		sameLabel := pw.DisplayTitle() == label
+		if !maps.Equal(pw.Attributes, attrs) || (len(attrs) == 0 && !sameLabel) {
+			continue
+		}
+		if found != nil {
+			foundLabel := found.DisplayTitle() == label
+			if (foundLabel && !sameLabel) || (foundLabel == sameLabel && found.ID < pw.ID) {
+				continue
+			}
+		}
+		found = pw
+	}
+	return found, nil
 }
 
 // parseItemProperties extracts the item Label and Attributes from the

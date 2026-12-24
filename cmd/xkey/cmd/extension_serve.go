@@ -468,6 +468,7 @@ func runExtensionServe(cmd *cobra.Command, _ []string) error {
 			AllowedDomains:        pol.ExtensionAllowedDomains,
 			BlockedDomains:        pol.ExtensionBlockedDomains,
 			MaxFillsPerMinute:     pol.ExtensionMaxFillsPerMinute,
+			UserCanConfigure:      pol.UserCanConfigureExtension,
 		})
 	}
 

@@ -593,7 +593,9 @@ type blobWithTime struct {
 
 // ListBlobs returns all sealed blob entries sorted by creation time (newest first).
 // When a storage backend is configured, blobs are read from the backend.
-// Otherwise, blobs are read directly from the storage directory.
+// Otherwise, blobs are read directly from the storage directory. No stored
+// blobs is an empty list; storage that cannot be listed is an error matching
+// ErrSealStorageFailed and its cause.
 func (s *SealService) ListBlobs() (entries []SealedBlobEntry, retErr error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -618,25 +620,26 @@ func (s *SealService) ListBlobs() (entries []SealedBlobEntry, retErr error) {
 	return s.listBlobsDirect()
 }
 
-// listBlobsViaBackend lists blobs through the configured storage backend.
+// listBlobsViaBackend lists blobs through the configured storage backend. A
+// record that cannot be loaded is logged and left out; a failure to list the
+// records at all is returned.
 func (s *SealService) listBlobsViaBackend(ctx context.Context) ([]SealedBlobEntry, error) {
 	keys, err := s.backend.List(ctx, s.blobPrefix)
-	if err != nil {
-		s.log.Warn("backend list failed", "error", err)
+	if errors.Is(err, xkms.ErrStorageNotFound) {
 		return []SealedBlobEntry{}, nil
+	}
+	if err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrSealStorageFailed, Cause: err}
 	}
 
 	var items []blobWithTime
 	for _, key := range keys {
-		data, readErr := s.backend.Get(ctx, key)
-		if readErr != nil {
+		blob, loadErr := s.loadBlobByKey(ctx, key)
+		if loadErr != nil {
+			s.log.Warn("failed to load sealed blob", "key", key, "error", loadErr)
 			continue
 		}
-		var blob sealedBlobStorage
-		if unmarshalErr := json.Unmarshal(data, &blob); unmarshalErr != nil {
-			continue
-		}
-		entry, entryErr := blobToEntry(&blob)
+		entry, entryErr := blobToEntry(blob)
 		if entryErr != nil {
 			s.log.Warn("skipping sealed blob record", "key", key, "error", entryErr)
 			continue
@@ -650,16 +653,24 @@ func (s *SealService) listBlobsViaBackend(ctx context.Context) ([]SealedBlobEntr
 	return sortAndCollectEntries(items), nil
 }
 
-// listBlobsDirect lists blobs by reading the storage directory directly.
+// listBlobsDirect lists blobs by reading the storage directory directly. A
+// directory that is not configured or does not exist holds no blobs, and is
+// not created here. A record that cannot be loaded is logged and left out;
+// any other failure is returned.
 func (s *SealService) listBlobsDirect() ([]SealedBlobEntry, error) {
-	if err := s.ensureStorageDir(); err != nil {
-		s.log.Warn("seal storage directory unavailable", "error", err)
+	if s.storageDir == "" {
 		return []SealedBlobEntry{}, nil
+	}
+	if !filepath.IsAbs(s.storageDir) {
+		return nil, &SentinelCauseError{Sentinel: ErrSealStorageFailed, Cause: ErrSealStorageDirRelative}
 	}
 
 	dirEntries, err := os.ReadDir(s.storageDir)
-	if err != nil {
+	if errors.Is(err, os.ErrNotExist) {
 		return []SealedBlobEntry{}, nil
+	}
+	if err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrSealStorageFailed, Cause: err}
 	}
 
 	var items []blobWithTime
@@ -876,6 +887,12 @@ func (s *SealService) SealData(req *SealRequest) (entry *SealedBlobEntry, retErr
 	defer s.mu.Unlock()
 
 	if err := s.saveBlob(blob); err != nil {
+		if local && isTPM && s.tpmPolicies != nil {
+			// Nothing would ever refer to the object again, and its
+			// assignment would keep its policy from being deleted. A
+			// canceled save must not cancel the clean-up as well.
+			err = errors.Join(err, s.tpmPolicies.deleteLocalObject(context.WithoutCancel(ctx), objectName))
+		}
 		return nil, err
 	}
 
@@ -990,7 +1007,10 @@ func (s *SealService) UnsealData(id string, password string) (result string, ret
 	return base64.StdEncoding.EncodeToString(resp.Plaintext), nil
 }
 
-// DeleteBlob removes a sealed blob from storage.
+// DeleteBlob removes a sealed blob from storage, with its TPM object if it
+// was sealed on xKey's own TPM. A record that exists but cannot be read is
+// kept, with its object, because it may name one; a record that can be read
+// but not decoded is deleted.
 func (s *SealService) DeleteBlob(id string) error {
 	if err := s.requireManageSealedData("delete_blob"); err != nil {
 		return err
@@ -1022,7 +1042,10 @@ func (s *SealService) DeleteBlob(id string) error {
 			if auditErr := s.logSealEvent(audit.OpSealBlobDeleted, false, err, map[string]any{"blob_id": id}); auditErr != nil {
 				return auditErr
 			}
-			return ErrSealBlobNotFound
+			if errors.Is(err, xkms.ErrStorageNotFound) {
+				return ErrSealBlobNotFound
+			}
+			return &SentinelCauseError{Sentinel: ErrSealStorageFailed, Cause: err}
 		}
 		return s.logSealEvent(audit.OpSealBlobDeleted, true, nil, map[string]any{"blob_id": id})
 	}
@@ -1048,16 +1071,25 @@ func (s *SealService) DeleteBlob(id string) error {
 // deleteLocalObject removes the TPM sealed object, and its policy
 // assignment, of a blob sealed on xKey's own TPM. Other blobs have no local
 // object, and a blob that does not exist is left to the caller's own
-// not-found handling. The caller holds s.mu.
+// not-found handling. A record that cannot be decoded does not say whether it
+// had an object, so the object it would have had is removed; that is not an
+// error if there is none. A record that cannot be read is an error. The
+// caller holds s.mu.
 func (s *SealService) deleteLocalObject(ctx context.Context, id string) error {
 	blob, err := s.loadBlobByID(id)
-	if err != nil {
+	switch {
+	case errors.Is(err, ErrSealBlobNotFound):
+		return nil
+	case errors.Is(err, ErrSealUnmarshalFailed):
+	case err != nil:
+		return err
+	case !blob.Local || blob.BackendID != string(xkms.BackendTypeTPM2):
 		return nil
 	}
-	if !blob.Local || blob.BackendID != string(xkms.BackendTypeTPM2) || s.tpmPolicies == nil {
+	if s.tpmPolicies == nil {
 		return nil
 	}
-	return s.tpmPolicies.deleteLocalObject(ctx, sealedObjectPrefix+blob.ID)
+	return s.tpmPolicies.deleteLocalObject(ctx, sealedObjectPrefix+id)
 }
 
 // ensureStorageDir creates the storage directory if it doesn't exist.
@@ -1111,41 +1143,58 @@ func (s *SealService) saveBlob(blob *sealedBlobStorage) error {
 	return nil
 }
 
-// loadBlob reads a sealed blob from a file path.
+// loadBlob reads a sealed blob from a file path. A file that does not exist
+// is ErrSealBlobNotFound; any other read error matches ErrSealStorageFailed
+// and its cause.
 func (s *SealService) loadBlob(path string) (*sealedBlobStorage, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, ErrSealBlobNotFound
+		return nil, blobReadError(err, os.ErrNotExist)
 	}
-
-	var blob sealedBlobStorage
-	if err := json.Unmarshal(data, &blob); err != nil {
-		return nil, ErrSealUnmarshalFailed
-	}
-
-	return &blob, nil
+	return decodeBlob(data)
 }
 
-// loadBlobByID finds and loads a sealed blob by its ID.
+// loadBlobByKey reads a sealed blob from the storage backend, with the
+// errors of loadBlob.
+func (s *SealService) loadBlobByKey(ctx context.Context, key string) (*sealedBlobStorage, error) {
+	data, err := s.backend.Get(ctx, key)
+	if err != nil {
+		return nil, blobReadError(err, xkms.ErrStorageNotFound)
+	}
+	return decodeBlob(data)
+}
+
+// loadBlobByID finds and loads a sealed blob by its ID, with the errors of
+// loadBlob.
 func (s *SealService) loadBlobByID(id string) (*sealedBlobStorage, error) {
 	if s.backend != nil {
 		ctx := s.ctx
 		if ctx == nil {
 			ctx = context.Background()
 		}
-		data, err := s.backend.Get(ctx, s.blobPrefix+id)
-		if err != nil {
-			return nil, ErrSealBlobNotFound
-		}
-		var blob sealedBlobStorage
-		if unmarshalErr := json.Unmarshal(data, &blob); unmarshalErr != nil {
-			return nil, ErrSealUnmarshalFailed
-		}
-		return &blob, nil
+		return s.loadBlobByKey(ctx, s.blobPrefix+id)
 	}
+	return s.loadBlob(s.blobPath(id))
+}
 
-	path := s.blobPath(id)
-	return s.loadBlob(path)
+// blobReadError maps the error of reading a blob record: missing, the
+// storage's own "does not exist" error, becomes ErrSealBlobNotFound, and
+// anything else ErrSealStorageFailed with err as its cause.
+func blobReadError(err, missing error) error {
+	if errors.Is(err, missing) {
+		return ErrSealBlobNotFound
+	}
+	return &SentinelCauseError{Sentinel: ErrSealStorageFailed, Cause: err}
+}
+
+// decodeBlob decodes a blob record. The decoder's own error can quote the
+// record, so it is not kept.
+func decodeBlob(data []byte) (*sealedBlobStorage, error) {
+	var blob sealedBlobStorage
+	if err := json.Unmarshal(data, &blob); err != nil {
+		return nil, ErrSealUnmarshalFailed
+	}
+	return &blob, nil
 }
 
 // ---------------------------------------------------------------------------
