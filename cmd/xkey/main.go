@@ -84,9 +84,10 @@ func run(argv []string, stderr io.Writer) int {
 
 	// Strip --no-gui and --gui flags before cobra processes args.
 	os.Args = stripFlags(os.Args, "--no-gui", "--gui")
-	// The fido2 command starts this protection. It has to cover the line below
-	// too: with a closed standard error, that write would end the process before
-	// it can return its exit code.
+	// For the fido2 command, this has to cover all of the dispatch and the error
+	// line below: with a closed standard error, a write would end the process
+	// before it can return its exit code.
+	cmd.StartFIDO2PipeProtection(os.Args[1:])
 	defer cmd.StopFIDO2PipeProtection()
 	if err := cliExecute(); err != nil {
 		_, _ = fmt.Fprintf(stderr, "Error: %v\n", err)

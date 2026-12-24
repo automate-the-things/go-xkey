@@ -91,7 +91,7 @@ func TestFido2Device_ClosedStderrRefusesTheTouch(t *testing.T) {
 // touchWithClosedStderr is the subprocess: it waits for its parent before the
 // touch and again after it.
 func touchWithClosedStderr(t *testing.T) {
-	startFIDO2PipeProtection()
+	StartFIDO2PipeProtection([]string{"fido2"})
 	defer StopFIDO2PipeProtection()
 	device, notifier := daemonWithLog(t, os.Stderr)
 	parent := bufio.NewScanner(os.Stdin)

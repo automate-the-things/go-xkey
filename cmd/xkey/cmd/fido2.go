@@ -487,7 +487,6 @@ func init() {
 
 // runFIDO2 executes the FIDO2 virtual device command.
 func runFIDO2(cmd *cobra.Command, args []string) error {
-	startFIDO2PipeProtection()
 	logger := slog.Default()
 
 	// Build configuration from Viper (merges flags, env vars, config file)
@@ -746,18 +745,23 @@ func fido2PINSecret(s string) *secure.Secret {
 // inherit an ignored signal.
 var fido2PipeCh = make(chan os.Signal, 1)
 
-// startFIDO2PipeProtection makes a write to a standard output or standard error
+// StartFIDO2PipeProtection makes a write to a standard output or standard error
 // whose reader is gone return an error instead of ending the process with
-// SIGPIPE. The daemon logs its audit records there, and a record that cannot be
-// written must refuse the touch. A failed start must also end with its own exit
-// status (see ExitCode), so the protection lasts until StopFIDO2PipeProtection.
-func startFIDO2PipeProtection() {
-	signal.Notify(fido2PipeCh, syscall.SIGPIPE)
+// SIGPIPE, if args (without the program name) select the fido2 command. For any
+// other command it does nothing. The daemon logs its audit records there, and a
+// record that cannot be written must refuse the touch. A failed start must also
+// end with its own exit status (see ExitCode), also if it fails before the
+// command itself runs, so main calls this before Execute, and the protection
+// lasts until StopFIDO2PipeProtection.
+func StartFIDO2PipeProtection(args []string) {
+	if selected, _, err := RootCmd.Find(args); err == nil && selected == fido2Cmd {
+		signal.Notify(fido2PipeCh, syscall.SIGPIPE)
+	}
 }
 
-// StopFIDO2PipeProtection ends the protection against SIGPIPE that the fido2
-// command starts. main calls it after it has printed the command's error. It
-// has no effect after any other command.
+// StopFIDO2PipeProtection ends the protection of StartFIDO2PipeProtection. main
+// calls it after it has printed the command's error. It has no effect after any
+// other command.
 func StopFIDO2PipeProtection() {
 	signal.Stop(fido2PipeCh)
 }

@@ -67,6 +67,9 @@ func rejectedSRKPINWithClosedStderr(t *testing.T) int {
 	require.NoError(t, w.Close())
 	require.NoError(t, r.Close())
 
+	// Not stopped: main exits next, but here the test framework still writes to
+	// the closed standard error.
+	StartFIDO2PipeProtection([]string{"fido2"})
 	err = runFIDO2(fido2Cmd, nil)
 	require.ErrorIs(t, err, ErrFIDO2TPMPlatformSRKAuthRejected)
 	_, printErr := fmt.Fprintf(os.Stderr, "Error: %v\n", err)

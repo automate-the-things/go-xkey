@@ -23,6 +23,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -106,7 +107,7 @@ func TestRun_PlatformSRKAuthRejectedExitCode(t *testing.T) {
 	}
 }
 
-// closedStderrChildEnv marks the subprocess of the test below.
+// closedStderrChildEnv marks the subprocess of the tests below.
 const closedStderrChildEnv = "XKEY_TEST_CLOSED_STDERR_CHILD"
 
 // TestRun_ClosedStderrKeepsTheExitCode runs the real fido2 command in a
@@ -122,7 +123,25 @@ func TestRun_ClosedStderrKeepsTheExitCode(t *testing.T) {
 		os.Exit(run([]string{"xkey", "fido2", "--storage", "floppy"}, os.Stderr))
 	}
 	headless(t)
+	assertExitWithClosedStderr(t, cmd.ExitCodePlatformSRKAuthRejected)
+}
 
+// TestRun_ClosedStderrKeepsTheExitCodeOfAnEarlyFailure is the same for a fault
+// that ends the dispatch before the fido2 command itself runs: a log file that
+// cannot be opened.
+func TestRun_ClosedStderrKeepsTheExitCodeOfAnEarlyFailure(t *testing.T) {
+	if os.Getenv(closedStderrChildEnv) != "" {
+		logFile := filepath.Join(os.Getenv("HOME"), "missing", "xkey.log")
+		os.Exit(run([]string{"xkey", "--log-file", logFile, "fido2"}, os.Stderr))
+	}
+	headless(t)
+	assertExitWithClosedStderr(t, 1)
+}
+
+// assertExitWithClosedStderr runs the calling test again in a subprocess whose
+// standard error nobody reads, and checks the exit status of that process.
+func assertExitWithClosedStderr(t *testing.T, want int) {
+	t.Helper()
 	logReader, logWriter, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -135,13 +154,13 @@ func TestRun_ClosedStderrKeepsTheExitCode(t *testing.T) {
 	defer cancel()
 	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+t.Name()+"$", "-test.count=1")
 	home := t.TempDir()
-	child.Env = append(os.Environ(), closedStderrChildEnv+"=1",
+	child.Env = append(os.Environ(), closedStderrChildEnv+"=1", "XKEY_HOME=",
 		"HOME="+home, "XDG_CONFIG_HOME="+home, "XDG_DATA_HOME="+home, "XKEY_DATA_DIR="+home)
 	child.Stderr = logWriter
 	out, err := child.Output()
 	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != cmd.ExitCodePlatformSRKAuthRejected {
-		t.Fatalf("the process ended with %v, want exit status %d\n%s", err, cmd.ExitCodePlatformSRKAuthRejected, out)
+	if !errors.As(err, &exit) || exit.ExitCode() != want {
+		t.Fatalf("the process ended with %v, want exit status %d\n%s", err, want, out)
 	}
 }
 
