@@ -49,27 +49,37 @@ func enableTCPCommand(t *testing.T, flag string) *cobra.Command {
 	return cmd
 }
 
-func TestPhoneTCPTransportEnabled(t *testing.T) {
+func TestPhoneTCPTransportOptIn(t *testing.T) {
+	requireOptIn := func(t *testing.T, cmd *cobra.Command, wantKey, wantFlag bool) {
+		t.Helper()
+		key, flag := phoneTCPTransportOptIn(cmd)
+		assert.Equal(t, wantKey, key, "key")
+		assert.Equal(t, wantFlag, flag, "flag")
+	}
 	t.Run("off with no loaded config", func(t *testing.T) {
 		withNoLoadedConfig(t)
-		assert.False(t, phoneTCPTransportEnabled(enableTCPCommand(t, "")))
+		requireOptIn(t, enableTCPCommand(t, ""), false, false)
 	})
 	t.Run("off by default", func(t *testing.T) {
 		withTCPTransportKey(t, false)
-		assert.False(t, phoneTCPTransportEnabled(enableTCPCommand(t, "")))
-		assert.False(t, phoneTCPTransportEnabled(enableTCPCommand(t, "false")))
+		requireOptIn(t, enableTCPCommand(t, ""), false, false)
+		requireOptIn(t, enableTCPCommand(t, "false"), false, false)
 	})
 	t.Run("off on a command without the flag", func(t *testing.T) {
 		withTCPTransportKey(t, false)
-		assert.False(t, phoneTCPTransportEnabled(&cobra.Command{Use: "bare"}))
+		requireOptIn(t, &cobra.Command{Use: "bare"}, false, false)
 	})
-	t.Run("enabled by the key", func(t *testing.T) {
+	t.Run("the key", func(t *testing.T) {
 		withTCPTransportKey(t, true)
-		assert.True(t, phoneTCPTransportEnabled(enableTCPCommand(t, "")))
+		requireOptIn(t, enableTCPCommand(t, ""), true, false)
 	})
-	t.Run("enabled by the flag", func(t *testing.T) {
+	t.Run("the flag", func(t *testing.T) {
 		withTCPTransportKey(t, false)
-		assert.True(t, phoneTCPTransportEnabled(enableTCPCommand(t, "true")))
+		requireOptIn(t, enableTCPCommand(t, "true"), false, true)
+	})
+	t.Run("both", func(t *testing.T) {
+		withTCPTransportKey(t, true)
+		requireOptIn(t, enableTCPCommand(t, "true"), true, true)
 	})
 }
 
