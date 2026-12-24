@@ -249,19 +249,38 @@ eq "the masks come directly after the checkout" \
 eq "the LAN mask is the script's" 1 "$(job | grep -cxF '        run: scripts/ci-mask-lan.sh')"
 
 # calls prints each step of the job that calls the script, on one line,
-# without its name and comments: any other key of the step shows.
+# without its name, comments and the values that loose accepts: any other key
+# of the step shows.
 calls() {
 	job | awk '
 		/^ *(#|$)/ { next }
+		/^        (continue-on-error: false|shell: (bash|sh)) *( #.*)?$/ { next }
 		/^      - / { if (s) print s; s = $0; next }
 		/^ {0,5}[^ ]/ { if (s) print s; s = ""; next }
 		s { s = s "|" $0 }
 		END { if (s) print s }
 	' | grep -F run-fido2-uhid.sh | sed -E 's/^ *- (name: [^|]*\|)? */- /; s/\| +/|/g'
 }
-# loose prints what lets a failed step pass from outside the step: the job's
-# continue-on-error, or a default shell without -e.
-loose() { { job; grep '^defaults:' "$CI"; } | grep -E '^ *(- )?(continue-on-error|defaults):'; }
+# loose prints each value in the job, or in the defaults of the workflow, that
+# lets a failed step pass or that this cannot judge, such as an expression.
+# continue-on-error may be false. defaults may hold only run.shell, with bash
+# or sh: GitHub starts both with -e, but a command line of one's own as given.
+loose() {
+	{ job; awk '/^[^ #]/ { on = /^.?defaults/ } on' "$CI"; } | awk '
+		{ sub(/(^| )#.*$/, "") }
+		/^ *$/ { next }
+		/continue-on-error/ && !/^ *(- )?continue-on-error: false *$/ { print }
+		{ match($0, /^ */); depth = RLENGTH }
+		!on || depth <= top { on = depth <= 4 && /^ *.?defaults/; top = depth }
+		on {
+			n = split($0, part, /[{},]/)
+			for (i = 1; i <= n; i++) {
+				gsub(/^ +| +$/, "", part[i])
+				if (part[i] !~ /^((defaults|run):|shell: ("bash"|bash|sh))?$/) print
+			}
+		}
+	'
+}
 CALLS="- run: scripts/ci/run-fido2-uhid.sh load
 - run: scripts/ci/run-fido2-uhid.sh install
 - run: scripts/ci/run-fido2-uhid.sh test"
@@ -269,14 +288,18 @@ eq "it calls load, install and test, in this order and with no other key" "$CALL
 eq "a failure of a step fails the job" "" "$(loose)"
 
 section "ci.yml: a job that does not run the tests, or passes when they fail"
-# fault NAME SED: one of the checks above refuses a copy of ci.yml with this edit.
-fault() {
-	local CI=$CI
-	sed -E "$2" "$CI" >"${WORK:?}/ci.yml"
-	if cmp -s "$CI" "$WORK/ci.yml"; then no "$1" "a changed copy" "the same file"; return; fi
+# judge WANT NAME SED: the checks above give a copy of ci.yml with this edit
+# the verdict WANT.
+judge() {
+	local CI=$CI got=refused
+	sed -E "$3" "$CI" >"${WORK:?}/ci.yml"
+	if cmp -s "$CI" "$WORK/ci.yml"; then no "$2" "a changed copy" "the same file"; return; fi
 	CI="$WORK/ci.yml"
-	if [ "$(calls)" = "$CALLS" ] && [ -z "$(loose)" ] && [ "$(forge)" = yes ]; then no "$1" "refused" "accepted"; else ok "$1"; fi
+	if [ "$(calls)" = "$CALLS" ] && [ -z "$(loose)" ] && [ "$(forge)" = yes ]; then got=accepted; fi
+	eq "$2" "$1" "$got"
 }
+fault() { judge refused "$@"; }
+harmless() { judge accepted "$@"; }
 CALL='^        run: scripts\/ci\/run-fido2-uhid\.sh'
 fault "no call of test" "/$CALL test\$/d"
 fault "the call of test is a comment" "s/$CALL test\$/        run: true # scripts\/ci\/run-fido2-uhid.sh test/"
@@ -289,9 +312,26 @@ fault "a condition on the step" "s/$CALL test\$/        if: false\n&/"
 fault "continue-on-error on the job" 's/^  fido2-uhid:$/&\n    continue-on-error: true/'
 fault "a default shell for the job" 's/^  fido2-uhid:$/&\n    defaults: { run: { shell: "bash {0}" } }/'
 fault "a default shell for the workflow" 's/^env:$/defaults: { run: { shell: "bash {0}" } }\n&/'
+fault "an expression in continue-on-error of the step" "s/$CALL test\$/&\n        continue-on-error: \\$\{\{ github.ref != 'x' \}\}/"
+# shellcheck disable=SC2016 # an expression of the workflow
+fault "an expression in continue-on-error of the job" 's/^  fido2-uhid:$/&\n    continue-on-error: ${{ true }}/'
+# shellcheck disable=SC2016 # an expression of the workflow
+fault "an expression in the default shell" 's/^  fido2-uhid:$/&\n    defaults:\n      run:\n        shell: ${{ vars.X }}/'
+fault "a block with a default shell of its own" 's/^  fido2-uhid:$/&\n    defaults:\n      run:\n        shell: bash {0}/'
+fault "a workflow block with a default shell of its own" 's/^env:$/defaults:\n  run:\n    shell: bash {0}\n&/'
+fault "a shell of its own on the step" "s/$CALL test\$/&\n        shell: bash {0}/"
 FORGE="github\.server_url == 'https:\/\/github\.com'"
 fault "no forge condition" "/^  fido2-uhid:\$/,/^    steps:/s/ && $FORGE//"
 fault "a way round the forge condition" "/^  fido2-uhid:\$/,/^    steps:/s/ && $FORGE/ || $FORGE/"
+
+section "ci.yml: values that hide no failure"
+harmless "continue-on-error: false on the step" "s/$CALL test\$/&\n        continue-on-error: false   # note/"
+harmless "continue-on-error: false on the job" 's/^  fido2-uhid:$/&\n    continue-on-error: false/'
+harmless "shell: bash on the step" "s/$CALL test\$/&\n        shell: bash/"
+harmless "shell: bash as the default of the job" 's/^  fido2-uhid:$/&\n    defaults:\n      run:\n        shell: bash   # note/'
+harmless "shell: bash as the default of the workflow" 's/^env:$/defaults:\n  run:\n    shell: bash\n&/'
+harmless "shell: bash in braces" 's/^  fido2-uhid:$/&\n    defaults: { run: { shell: "bash" } }/'
+harmless "shell: sh as the default of the job" 's/^  fido2-uhid:$/&\n    defaults: { run: { shell: sh } }/'
 
 section "CI Gate on the result of the job"
 gate success
