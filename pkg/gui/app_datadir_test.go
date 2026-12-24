@@ -19,6 +19,7 @@ import (
 	"crypto/x509"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -190,6 +191,53 @@ func TestApp_StartDataDirServices_RefusesDirectoryOutsideTheVolume(t *testing.T)
 			assert.Contains(t, window.Events(), string(events.EventError))
 			assert.Nil(t, app.staticpwStore)
 			assert.NoDirExists(t, moved)
+		})
+	}
+}
+
+// A variable that names a file stops the start with an error in the window.
+// The barrier does not fall back to its default directory, the settings of a
+// returning user stay, and the barrier works once the directory is usable.
+func TestApp_Startup_UnusableDataDirectory(t *testing.T) {
+	const password = "test-password"
+	for name, tc := range map[string]struct {
+		returning bool
+		storage   string
+	}{
+		"first run":                {},
+		"returning user, barrier":  {returning: true, storage: "barrier"},
+		"returning user, software": {returning: true, storage: "software"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "data")
+			require.NoError(t, os.WriteFile(file, []byte("x"), 0600))
+			app, window := windowedAppWith(t, func(cfg *GUIConfig) {
+				t.Setenv("XKEY_DATA_DIR", file)
+				cfg.SetupComplete = tc.returning
+				cfg.StorageType = tc.storage
+				cfg.BarrierInitialized = true
+				cfg.BarrierStrategy = string(xkmssdk.StrategyPassphrase)
+				cfg.AppLockOnScreenLock = false
+			})
+			logs := captureLog(app)
+
+			app.startup(app.ctx)
+
+			assert.Contains(t, window.Events(), string(events.EventError))
+			assert.True(t, logs.Contains("data directory unavailable"))
+			assert.Equal(t, tc.storage == "barrier", slices.Contains(window.Events(), string(events.EventBarrierLocked)))
+			assert.True(t, app.config.BarrierInitialized, "the settings are not repaired from a directory that was not read")
+			assert.False(t, app.dataReady.Load())
+			var pathErr *os.PathError
+			assert.ErrorAs(t, app.barrierService.Unseal(password, "passphrase"), &pathErr)
+			assert.ErrorAs(t, app.barrierService.Initialize(password, "passphrase"), &pathErr)
+			assert.False(t, app.barrierService.IsUnsealed())
+
+			require.NoError(t, os.Remove(file))
+			require.NoError(t, app.barrierService.Initialize(password, "passphrase"))
+			t.Cleanup(func() { app.shutdown(context.Background()) })
+			assert.Equal(t, file, app.barrierService.GetSealInfo().DataDir)
+			assert.Equal(t, tc.returning, app.dataDirInit, "the unlock starts the services of a returning user")
 		})
 	}
 }

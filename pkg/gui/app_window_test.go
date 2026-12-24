@@ -121,7 +121,22 @@ func exitRecorder() (func(int), <-chan int) {
 // windowedApp is a fully wired App started on a recording window.
 func windowedApp(t *testing.T) (*App, *recordingWindow, <-chan int) {
 	t.Helper()
-	app := newWiredApp(t)
+	return onRecordingWindow(t, newWiredApp(t))
+}
+
+// windowedAppWith is windowedApp with mutate run before the app is built, for
+// its settings and for environment variables the build must see.
+func windowedAppWith(t *testing.T, mutate func(cfg *GUIConfig)) (*App, *recordingWindow) {
+	t.Helper()
+	app, window, _ := onRecordingWindow(t, newReturningUserApp(t, func(cfg *GUIConfig) {
+		cfg.LocalAppAccessEnabled = false
+		mutate(cfg)
+	}))
+	return app, window
+}
+
+func onRecordingWindow(t *testing.T, app *App) (*App, *recordingWindow, <-chan int) {
+	t.Helper()
 	window := &recordingWindow{}
 	exit, codes := exitRecorder()
 	app.ui = window
