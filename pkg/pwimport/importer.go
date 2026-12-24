@@ -99,7 +99,9 @@ func (i *Importer) DetectFormat(filePath string) string {
 
 // Import performs the import operation with the given options, holding the
 // parsed passwords in protected memory under ctx. When ctx ends, the import
-// stops: the entry it is at and each later one fails with ErrImportStopped.
+// stops: the entry it is at and each later one fails with ErrImportStopped. An
+// entry whose password was saved by then counts as imported, and its account is
+// reported as not created.
 func (i *Importer) Import(ctx context.Context, opts *ImportOptions) (*ImportResult, error) {
 	startTime := time.Now()
 
@@ -155,6 +157,10 @@ func (i *Importer) Import(ctx context.Context, opts *ImportOptions) (*ImportResu
 		// backend error) must not be silently treated the same way, since
 		// that could import a duplicate the store simply failed to report.
 		existing, err := i.store.Get(sp.ID)
+		if ctx.Err() != nil {
+			result.addStopped(entries[n:])
+			break
+		}
 		if err != nil && !errors.Is(err, xkms.ErrStaticPasswordNotFound) {
 			result.Failed++
 			result.Errors = append(result.Errors, ImportError{
@@ -194,7 +200,7 @@ func (i *Importer) Import(ctx context.Context, opts *ImportOptions) (*ImportResu
 		result.Imported++
 
 		if entry.HasTOTP && opts.ImportTOTP {
-			err := i.createAccount(entry.TOTPURL)
+			err := i.createAccount(ctx, entry.TOTPURL)
 			if err != nil {
 				result.Errors = append(result.Errors, ImportError{
 					EntryName: sp.Name,
@@ -242,11 +248,15 @@ func (i *Importer) save(sp, existing *xkms.StaticPassword) error {
 }
 
 // createAccount creates the OATH account that uri describes. The account exists
-// when the error is nil or ErrAccountNotRecorded. The returned error never holds
-// uri or its secret.
-func (i *Importer) createAccount(uri string) error {
+// when the error is nil or ErrAccountNotRecorded. Once ctx has ended, none is
+// made and the store counts as closed. The returned error never holds uri or its
+// secret.
+func (i *Importer) createAccount(ctx context.Context, uri string) error {
 	if i.accounts == nil {
 		return ErrNoAccountStore
+	}
+	if ctx.Err() != nil {
+		return accountError(oath.ErrStoreClosed)
 	}
 	cred, err := oath.ParseURI(uri)
 	if err != nil {

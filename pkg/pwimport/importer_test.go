@@ -926,6 +926,77 @@ func TestImporter_Import_StopsWhenTheStoreStopsIt(t *testing.T) {
 	}
 }
 
+// getHookStore runs afterGet after each lookup.
+type getHookStore struct {
+	xkms.StaticPasswordStore
+	afterGet func()
+}
+
+func (s *getHookStore) Get(idOrName string) (*xkms.StaticPassword, error) {
+	entry, err := s.StaticPasswordStore.Get(idOrName)
+	s.afterGet()
+	return entry, err
+}
+
+func TestImporter_Import_StoppedDuringTheLookup(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	store := newTestPasswordStore(t, xkms.NewStorageMemory())
+	imp := NewImporter(&getHookStore{StaticPasswordStore: store, afterGet: cancel})
+
+	result, err := imp.Import(ctx, &ImportOptions{FilePath: writeStopImportFile(t)})
+	if err != nil {
+		t.Fatalf("Import() error = %v", err)
+	}
+
+	if result.Imported != 0 || result.Failed != 3 || len(result.Errors) != 3 {
+		t.Fatalf("Imported, Failed, error lines = %d, %d, %d, want 0, 3, 3",
+			result.Imported, result.Failed, len(result.Errors))
+	}
+	if want := (ImportError{EntryName: "A", Error: ErrImportStopped.Error()}); result.Errors[0] != want {
+		t.Errorf("Errors[0] = %v, want %v", result.Errors[0], want)
+	}
+	if entries, err := store.List(); err != nil || len(entries) != 0 {
+		t.Errorf("List() = %d entries, error %v, want none", len(entries), err)
+	}
+}
+
+func TestImporter_Import_StoppedBeforeTheAccount(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.csv")
+	content := "\"Title\",\"Username\",\"Password\",\"TOTP\"\n" +
+		"\"A\",\"u\",\"p\",\"otpauth://totp/A?secret=" + helloBase32 + "\"\n\"B\",\"u\",\"p\",\"\"\n"
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatalf("Failed to write test file: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	imp := NewImporter(&addHookStore{
+		StaticPasswordStore: newTestPasswordStore(t, xkms.NewStorageMemory()), afterAdd: cancel,
+	})
+	accounts := &recordingAccountStore{}
+	imp.SetAccountStore(accounts)
+
+	result, err := imp.Import(ctx, &ImportOptions{FilePath: path, ImportTOTP: true})
+	if err != nil {
+		t.Fatalf("Import() error = %v", err)
+	}
+
+	if accounts.calls != 0 || result.TOTPImported != 0 {
+		t.Errorf("accounts added, counted = %d, %d, want 0, 0", accounts.calls, result.TOTPImported)
+	}
+	if result.Imported != 1 || result.Failed != 1 || len(result.Errors) != 2 {
+		t.Fatalf("Imported, Failed, error lines = %d, %d, %d, want 1, 1, 2",
+			result.Imported, result.Failed, len(result.Errors))
+	}
+	want := ImportError{EntryName: "A", Error: ErrAccountNotCreated.Error() + ": " + oath.ErrStoreClosed.Error()}
+	if result.Errors[0] != want {
+		t.Errorf("Errors[0] = %v, want %v", result.Errors[0], want)
+	}
+	if want := (ImportError{EntryName: "B", Error: ErrImportStopped.Error()}); result.Errors[1] != want {
+		t.Errorf("Errors[1] = %v, want %v", result.Errors[1], want)
+	}
+}
+
 func TestImporter_Import_StoppedWhileParsing(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
