@@ -81,9 +81,10 @@ var (
 	// is joined into a filesystem path by blobPath.
 	ErrSealInvalidBlobID = errors.New("seal_service: invalid blob ID")
 
-	// ErrSealObjectLeft is returned, with the object's name, when a sealed
-	// object stays on the TPM after a failed seal.
-	ErrSealObjectLeft = errors.New("seal_service: sealed object left on the TPM")
+	// errSealObjectLeft is returned, with the object's name, when a sealed
+	// object stays on the TPM after a failed seal or after its record was
+	// deleted.
+	errSealObjectLeft = errors.New("seal_service: sealed object left on the TPM")
 )
 
 // maxBlobIDLength bounds the length of a blob ID. SealData generates IDs by
@@ -957,7 +958,7 @@ func (s *SealService) localTPMPolicies() *localtpm.Policies {
 // because of cause.
 func objectLeftError(name string, cause error) error {
 	return &SentinelCauseError{
-		Sentinel: ErrSealObjectLeft,
+		Sentinel: errSealObjectLeft,
 		Cause:    &WrappedError{Msg: name, Err: cause},
 	}
 }
