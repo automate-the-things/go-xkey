@@ -33,6 +33,8 @@ REAL_GO=$(command -v go) || { echo "go is not on PATH" >&2; exit 1; }
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/pkcs11 guards.XXXXXX") ||
 	{ echo "mktemp -d failed: no temporary directory" >&2; exit 1; }
 trap 'rm -rf "${WORK:?}"' EXIT
+# A colon ends an entry of PATH: the cases would not find the stubs.
+[[ "$WORK" != *:* ]] || die "the temporary directory has a colon in its name: $WORK"
 mkdir "$WORK/tmp" || die "no directory for the recipes"
 probe_ends directory
 export TMPDIR="$WORK/tmp"
@@ -101,12 +103,18 @@ cat >"${WORK:?}/no-chmod/chmod" <<'EOF' || die "no stub chmod"
 exit "${CHMOD_RC:?}"
 EOF
 
+# stub_path DIR prints the PATH of a case whose stubs are in DIR.
+stub_path() { printf '%s' "$1:$PATH"; }
+
 # A stub that cannot be executed, as in a TMPDIR mounted noexec, must end the
 # run here: PATH would give the cases the real command in its place.
 STUBS=("$WORK"/bin/{go,softhsm2-util,real-go} "$WORK"/no-tmp/{mktemp,mkdir} "$WORK/no-chmod/chmod")
 chmod +x "${STUBS[@]}" || die "chmod failed on the stubs"
 for stub in "${STUBS[@]}"; do
 	[ -x "$stub" ] || die "$stub cannot be executed"
+	# The recipes run in ROOT, where a relative path has another meaning.
+	found=$(cd "$ROOT" && PATH=$(stub_path "${stub%/*}") && type -P "${stub##*/}")
+	[ "$found" = "$stub" ] || die "PATH finds '$found' and not the stub $stub"
 done
 probe_ends stubs
 
@@ -136,7 +144,7 @@ test_package "$KEY_PKG" piv_pkcs11_commands_test.go TestPKCS11PIV_KeyOutlivesThe
 # streams) and the calls file.
 run() {
 	: >"${CALLS:?}"
-	OUT=$(PATH="$WORK/bin:$PATH" LC_ALL=C make --no-print-directory -C "$ROOT" GO=go "$@" 2>&1)
+	OUT=$(PATH=$(stub_path "$WORK/bin") LC_ALL=C make --no-print-directory -C "$ROOT" GO=go "$@" 2>&1)
 	RC=$?
 }
 
@@ -166,10 +174,12 @@ tested() {
 
 section "the self-test stops when it gets no temporary directory"
 # probe STEP STUBS runs this script again, at most to the end of STEP, with the
-# commands of the directory STUBS first on PATH. It sets RC, OUT and the calls.
+# commands of the directory STUBS first on PATH. That run starts in the
+# temporary directory, not in the repository. It sets RC, OUT and the calls.
 probe() {
 	: >"${CALLS:?}"
-	OUT=$(SELFTEST_PROBE="$1" PATH="$WORK/$2:$PATH" "$BASH" "${BASH_SOURCE[0]}" 2>&1)
+	OUT=$(cd "$WORK/tmp" && SELFTEST_PROBE="$1" PATH=$(stub_path "$WORK/$2") \
+		"$BASH" "$ROOT/scripts/${BASH_SOURCE[0]##*/}" 2>&1)
 	RC=$?
 }
 probe directory no-tmp
@@ -185,6 +195,18 @@ fails_with "a stub that is not executable is an error" "/bin/go cannot be execut
 CHMOD_RC=1
 probe stubs no-chmod
 fails_with "a failing chmod is an error" "chmod failed on the stubs"
+
+section "the self-test stops when PATH does not find a stub"
+# Without its check, each run ends at its step, before any make; the stubs of
+# this run are on its PATH as well.
+mkdir "$WORK/tmp/a:b" || die "no directory with a colon"
+TMPDIR="$WORK/tmp/a:b" probe directory bin
+fails_with "a colon in the temporary directory is an error" "the temporary directory has a colon in its name"
+eq "a colon stops the run before any call" "" "$(<"$CALLS")"
+# A relative TMPDIR gives stubs that a recipe, which runs in ROOT, cannot find.
+TMPDIR=. probe stubs bin
+fails_with "a stub that PATH does not find is an error" "PATH finds '$WORK/bin/go' and not the stub ./"
+eq "a stub that PATH does not find stops the run before any call" "" "$(<"$CALLS")"
 
 section "a run that a case starts ends at its step"
 for step in directory stubs; do
