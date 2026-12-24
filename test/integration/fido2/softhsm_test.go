@@ -16,11 +16,15 @@
 package fido2
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -33,27 +37,35 @@ const softHSMConfEnv = "SOFTHSM2_CONF"
 // initialised until the process ends, so a directory that lasts for only one
 // test would disappear while the module still uses it.
 func TestMain(m *testing.M) {
-	os.Exit(runWithSoftHSM(m.Run))
+	os.Exit(runWithSoftHSM(m.Run, os.RemoveAll))
 }
 
-// runWithSoftHSM prepares the SoftHSM store, calls run and removes the store.
-// It returns the exit code of the process.
-func runWithSoftHSM(run func() int) int {
+// runWithSoftHSM prepares the SoftHSM store, calls run and removes the store
+// with remove. It returns the exit code of the process, which is not zero when
+// the store could not be removed.
+func runWithSoftHSM(run func() int, remove func(path string) error) (code int) {
 	root, err := setUpSoftHSM()
+	defer func() {
+		if err := remove(root); err != nil {
+			fmt.Fprintf(os.Stderr, "SoftHSM clean-up: failed to remove %s: %v\n", root, err)
+			if code == 0 {
+				code = 1
+			}
+		}
+	}()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "SoftHSM set-up:", err)
 		return 1
 	}
-	// RemoveAll does nothing for the empty path of a store the caller owns.
-	defer func() { _ = os.RemoveAll(root) }()
 	return run()
 }
 
 // setUpSoftHSM points SOFTHSM2_CONF to a new config with an empty token
-// directory and returns the directory that holds both. If the caller already
-// set SOFTHSM2_CONF to a readable config, it changes nothing and returns "".
+// directory and returns the directory that holds both, which the caller must
+// remove, also after an error. If SOFTHSM2_CONF already names a usable config,
+// it changes nothing and returns "", for which os.RemoveAll does nothing.
 func setUpSoftHSM() (string, error) {
-	if _, err := os.ReadFile(os.Getenv(softHSMConfEnv)); err == nil {
+	if isReadableFile(os.Getenv(softHSMConfEnv)) {
 		return "", nil
 	}
 
@@ -66,10 +78,24 @@ func setUpSoftHSM() (string, error) {
 		err = os.Setenv(softHSMConfEnv, conf)
 	}
 	if err != nil {
-		_ = os.RemoveAll(root)
-		return "", &WrappedError{Msg: "failed to configure SoftHSM", Err: err}
+		return root, &WrappedError{Msg: "failed to configure SoftHSM", Err: err}
 	}
 	return root, nil
+}
+
+// isReadableFile reports whether path is a regular file that this process can
+// open. It looks at the type first, because opening a FIFO would block, and it
+// does not read the file.
+func isReadableFile(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	return file.Close() == nil
 }
 
 // writeSoftHSMConfig creates a token directory and a SoftHSM config in root,
@@ -87,11 +113,16 @@ func writeSoftHSMConfig(root string) (string, error) {
 }
 
 // TestSoftHSM_PackageHasConfig checks that the tests of this package run with a
-// readable SoftHSM config, whatever the set-up of the machine.
+// readable SoftHSM config, whatever the set-up of the machine. The contents of
+// a config that the caller owns are not checked.
 func TestSoftHSM_PackageHasConfig(t *testing.T) {
-	contents, err := os.ReadFile(os.Getenv(softHSMConfEnv))
+	conf := os.Getenv(softHSMConfEnv)
+	info, err := os.Stat(conf)
 	require.NoError(t, err)
-	assert.Contains(t, string(contents), "directories.tokendir")
+	require.True(t, info.Mode().IsRegular(), "%s must be a regular file", conf)
+	file, err := os.Open(conf)
+	require.NoError(t, err)
+	assert.NoError(t, file.Close())
 }
 
 // TestSoftHSM_CreatesPrivateStore covers a caller with no usable config.
@@ -119,7 +150,7 @@ func TestSoftHSM_CreatesPrivateStore(t *testing.T) {
 				assert.NoError(t, err)
 				assert.Empty(t, tokens)
 				return 7
-			})
+			}, os.RemoveAll)
 
 			assert.Equal(t, 7, code, "the exit code of the tests must be kept")
 			assertEmptyDir(t, tmp)
@@ -140,7 +171,7 @@ func TestSoftHSM_KeepsCallerConfig(t *testing.T) {
 		assert.Equal(t, conf, os.Getenv(softHSMConfEnv))
 		assertEmptyDir(t, tmp)
 		return 0
-	})
+	}, os.RemoveAll)
 
 	assert.Zero(t, code)
 	assert.FileExists(t, conf)
@@ -156,25 +187,131 @@ func TestSoftHSM_SetUpFailureStopsRun(t *testing.T) {
 	code := runWithSoftHSM(func() int {
 		t.Error("the tests must not run")
 		return 0
-	})
+	}, os.RemoveAll)
 	assert.Equal(t, 1, code)
 
 	_, err := writeSoftHSMConfig(missing)
 	assert.ErrorIs(t, err, os.ErrNotExist)
 }
 
-// TestSoftHSM_ProcessLeavesNothing runs this test binary again and checks that
-// its TestMain made a store and removed it.
-func TestSoftHSM_ProcessLeavesNothing(t *testing.T) {
+// TestSoftHSM_UnreadableConfigIsNotUsable covers a config that exists but that
+// this process may not open.
+func TestSoftHSM_UnreadableConfigIsNotUsable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can open a file of any mode")
+	}
+	conf := filepath.Join(t.TempDir(), "softhsm2.conf")
+	require.NoError(t, os.WriteFile(conf, nil, 0o600))
+	assert.True(t, isReadableFile(conf))
+	require.NoError(t, os.Chmod(conf, 0))
+	assert.False(t, isReadableFile(conf))
+}
+
+// TestSoftHSM_KeepsCallerConfigWithoutTokenDir checks that the contents of the
+// config of the caller do not matter: SoftHSM has a default token directory.
+func TestSoftHSM_KeepsCallerConfigWithoutTokenDir(t *testing.T) {
+	const contents = "log.level = ERROR\n"
+	conf := filepath.Join(t.TempDir(), "softhsm2.conf")
+	require.NoError(t, os.WriteFile(conf, []byte(contents), 0o600))
 	tmp := t.TempDir()
-	cmd := exec.Command(os.Args[0], "-test.v", "-test.run=^TestSoftHSM_PackageHasConfig$")
-	cmd.Env = append(os.Environ(), "TMPDIR="+tmp, softHSMConfEnv+"=")
+	t.Setenv("TMPDIR", tmp)
+	t.Setenv(softHSMConfEnv, conf)
+
+	code := runWithSoftHSM(func() int {
+		assert.Equal(t, conf, os.Getenv(softHSMConfEnv))
+		assertEmptyDir(t, tmp)
+		return 0
+	}, os.RemoveAll)
+	assert.Zero(t, code)
+
+	out := runTestProcess(t, tmp, conf, "^TestSoftHSM_PackageHasConfig$")
+	assert.Contains(t, out, "--- PASS: TestSoftHSM_PackageHasConfig")
+	assertEmptyDir(t, tmp)
+	kept, err := os.ReadFile(conf)
+	assert.NoError(t, err)
+	assert.Equal(t, contents, string(kept))
+}
+
+// TestSoftHSM_FIFOConfigDoesNotBlock gives the process a FIFO without a writer
+// as its config. Opening it would block for ever, so the process must replace
+// it with a private store, which TestSoftHSM_PackageHasConfig then sees.
+func TestSoftHSM_FIFOConfigDoesNotBlock(t *testing.T) {
+	fifo := filepath.Join(t.TempDir(), "softhsm2.conf")
+	require.NoError(t, syscall.Mkfifo(fifo, 0o600))
+	tmp := t.TempDir()
+
+	out := runTestProcess(t, tmp, fifo, "^TestSoftHSM_PackageHasConfig$")
+
+	assert.Contains(t, out, "--- PASS: TestSoftHSM_PackageHasConfig")
+	assertEmptyDir(t, tmp)
+}
+
+// TestSoftHSM_ReportsFailedCleanUp makes the removal of the store fail. The
+// removal is replaced, because root can remove a directory of any mode.
+func TestSoftHSM_ReportsFailedCleanUp(t *testing.T) {
+	for name, tc := range map[string]struct{ code, want int }{
+		"tests passed": {code: 0, want: 1},
+		"tests failed": {code: 7, want: 7},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("TMPDIR", t.TempDir())
+			t.Setenv(softHSMConfEnv, "")
+			stderr, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+			require.NoError(t, err)
+			defer func() { _ = stderr.Close() }()
+			original := os.Stderr
+			defer func() { os.Stderr = original }()
+			os.Stderr = stderr
+
+			var root string
+			code := runWithSoftHSM(func() int {
+				root = filepath.Dir(os.Getenv(softHSMConfEnv))
+				return tc.code
+			}, func(path string) error {
+				assert.Equal(t, root, path)
+				return errors.New("removal refused")
+			})
+
+			assert.Equal(t, tc.want, code)
+			message, err := os.ReadFile(stderr.Name())
+			require.NoError(t, err)
+			assert.Contains(t, string(message), root+": removal refused\n")
+		})
+	}
+}
+
+// TestSoftHSM_ProcessLeavesNothing runs this test binary again without a
+// config of the caller. It checks that a PKCS#11 test used the store that
+// TestMain made, and then that TestMain removed it.
+func TestSoftHSM_ProcessLeavesNothing(t *testing.T) {
+	if _, err := os.Stat(pkcs11Library()); err != nil {
+		t.Skipf("the SoftHSM library is not installed: %v", err)
+	}
+	tmp := t.TempDir()
+
+	out := runTestProcess(t, tmp, "",
+		"^(TestSoftHSM_PackageHasConfig|TestWebAuthnFlow_AllBackends_ES256)$/^PKCS11$")
+
+	require.Contains(t, out, "--- PASS: TestSoftHSM_PackageHasConfig")
+	require.Contains(t, out, "--- PASS: TestWebAuthnFlow_AllBackends_ES256/PKCS11")
+	assertEmptyDir(t, tmp)
+}
+
+// runTestProcess runs the tests that match pattern in a new process of this
+// test binary, with tmp as its temporary directory and conf as its SoftHSM
+// config. The process must pass within the time limit. It returns the output.
+func runTestProcess(t *testing.T, tmp, conf, pattern string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.v", "-test.run="+pattern)
+	cmd.Env = append(os.Environ(), "TMPDIR="+tmp, softHSMConfEnv+"="+conf)
 
 	out, err := cmd.CombinedOutput()
 
+	require.NoError(t, ctx.Err(), "the process did not end in time")
 	require.NoError(t, err, string(out))
-	assert.Contains(t, string(out), "--- PASS: TestSoftHSM_PackageHasConfig")
-	assertEmptyDir(t, tmp)
+	return string(out)
 }
 
 // assertEmptyDir checks that dir exists and holds nothing.
