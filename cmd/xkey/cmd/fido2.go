@@ -14,6 +14,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -834,6 +835,10 @@ type fido2Device struct {
 	notifier        notify.Notifier
 	defaultPassword string
 	cdpBridge       *cdp.Bridge
+
+	// captureMu serializes persistCapturedCredential: the event loop of the CDP
+	// client and the shutdown sweep can both report the same credential.
+	captureMu sync.Mutex
 }
 
 // newFIDO2Device creates a new virtual FIDO2 device with the given configuration.
@@ -1084,7 +1089,7 @@ func (d *fido2Device) Run(ctx context.Context) error {
 
 // cdpLoop runs the CDP bridge mode until the context is cancelled. There is no
 // UHID device to poll; the Chrome virtual authenticator drives all ceremonies
-// and credential capture happens asynchronously via credentialAdded events.
+// and credential capture happens asynchronously via credential events.
 func (d *fido2Device) cdpLoop(ctx context.Context) error {
 	d.logger.Info("starting CDP bridge loop")
 	<-ctx.Done()
@@ -1433,7 +1438,8 @@ func (d *fido2Device) Close() error {
 // persistCapturedCredential is the cdp.CredentialSink. It maps a credential
 // created inside the Chrome virtual authenticator into xkey's StoredCredential
 // model and persists it to the configured --storage backend so the key
-// survives the CDP session and is re-synced into Chrome on the next start.
+// survives the CDP session and is re-synced into Chrome on the next start. For
+// a credential already stored it saves the signature counter, never a lower one.
 func (d *fido2Device) persistCapturedCredential(cred cdp.StoredCredential) error {
 	if d.storage == nil {
 		return ErrFIDO2CDPCaptureNoStorage
@@ -1485,16 +1491,54 @@ func (d *fido2Device) persistCapturedCredential(cred cdp.StoredCredential) error
 		return errors.Join(ErrFIDO2CDPCaptureDecodeFailed, err)
 	}
 
-	if err := d.storage.Store(stored); err != nil {
-		// A credential created in a prior session is re-reported on re-sync;
-		// treat an existing-credential collision as a successful no-op.
-		if errors.Is(err, authenticator.ErrCredentialExists) {
+	d.captureMu.Lock()
+	defer d.captureMu.Unlock()
+
+	existing, err := d.loadCapturedCredential(credID)
+	if err != nil {
+		return errors.Join(ErrFIDO2CDPCapturePersistFailed, err)
+	}
+	if existing != nil {
+		// Chrome reports a credential again after each sign-in and at the
+		// shutdown sweep. Only the counter can have changed, and it only rises:
+		// a relying party refuses a passkey whose counter went back.
+		if int64(cred.SignCount) <= int64(existing.SignCount) {
 			return nil
 		}
+		existing.SignCount = uint32(cred.SignCount)
+		stored = existing
+	}
+
+	if err := d.storage.Store(stored); err != nil {
 		return errors.Join(ErrFIDO2CDPCapturePersistFailed, err)
 	}
 
 	return nil
+}
+
+// loadCapturedCredential returns the stored record of a credential, or nil if
+// there is none. A record that is listed but does not load is an error, so that
+// it is not overwritten.
+func (d *fido2Device) loadCapturedCredential(credID []byte) (*authenticator.StoredCredential, error) {
+	existing, loadErr := d.storage.Load(credID)
+	if loadErr == nil {
+		return existing, nil
+	}
+
+	listable, ok := d.storage.(authenticator.ListableStorage)
+	if !ok {
+		return nil, loadErr
+	}
+	credIDs, err := listable.ListAll()
+	if err != nil {
+		return nil, errors.Join(loadErr, err)
+	}
+	for _, id := range credIDs {
+		if bytes.Equal(id, credID) {
+			return nil, loadErr
+		}
+	}
+	return nil, nil
 }
 
 // decodeCDPField decodes a binary field as carried on the Chrome DevTools

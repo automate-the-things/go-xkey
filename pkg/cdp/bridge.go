@@ -165,7 +165,9 @@ func (c *StoredCredential) UnmarshalJSON(data []byte) error {
 // CredentialSink persists a credential captured from the Chrome virtual
 // authenticator into xkey's storage backend. It is invoked from the CDP read
 // loop the instant Chrome reports a new credential (WebAuthn.credentialAdded),
-// guaranteeing the private key is durable before the process can be killed.
+// guaranteeing the private key is durable before the process can be killed, and
+// again after each sign-in (WebAuthn.credentialAsserted) with the advanced
+// signature counter. The same credential can therefore arrive many times.
 // Implementations must be safe for concurrent invocation and must not block.
 type CredentialSink func(cred StoredCredential) error
 
@@ -199,8 +201,16 @@ func (b *Bridge) SetCredentialSink(sink CredentialSink) {
 	b.sink = sink
 }
 
-// credentialAddedEvent is the params payload of the WebAuthn.credentialAdded
-// CDP event.
+// The CDP events the bridge captures. Both carry the whole credential: the
+// first when it is registered, the second after each sign-in, with the
+// advanced signature counter.
+const (
+	eventCredentialAdded    = "WebAuthn.credentialAdded"
+	eventCredentialAsserted = "WebAuthn.credentialAsserted"
+)
+
+// credentialAddedEvent is the params payload of the credentialAdded and
+// credentialAsserted CDP events.
 type credentialAddedEvent struct {
 	AuthenticatorID string     `json:"authenticatorId"`
 	Credential      Credential `json:"credential"`
@@ -208,14 +218,15 @@ type credentialAddedEvent struct {
 
 // handleEvent dispatches CDP events relevant to credential capture.
 func (b *Bridge) handleEvent(method string, params json.RawMessage) {
-	if method != "WebAuthn.credentialAdded" {
+	if method != eventCredentialAdded && method != eventCredentialAsserted {
 		return
 	}
 
 	var ev credentialAddedEvent
 	defer ev.Credential.Wipe()
 	if err := json.Unmarshal(params, &ev); err != nil {
-		b.logger.Warn("CDP credentialAdded parse failed",
+		b.logger.Warn("CDP credential event parse failed",
+			slog.String("event", method),
 			slog.String("error", err.Error()))
 		return
 	}
@@ -257,7 +268,7 @@ func (b *Bridge) persistCaptured(cred Credential) {
 	}
 
 	if err := b.sink(sc); err != nil {
-		b.logger.Warn("CDP credential capture persist failed",
+		b.logger.Error("CDP credential capture persist failed",
 			slog.String("credentialId", cred.CredentialID),
 			slog.String("rpId", cred.RpID),
 			slog.String("error", err.Error()))
@@ -388,7 +399,7 @@ func (b *Bridge) AuthenticatorID() string {
 // CaptureAll performs a one-shot sweep of every credential currently held by
 // the Chrome virtual authenticator and forwards each to the configured sink.
 // It complements (but never replaces) event-driven capture: it guards against
-// the unlikely loss of a credentialAdded event. Persistence on the event path
+// the unlikely loss of a credential event. Persistence on the event path
 // is what protects against process kill — this sweep only runs at shutdown.
 func (b *Bridge) CaptureAll(ctx context.Context) error {
 	if !b.started.Load() {
@@ -428,7 +439,7 @@ func (b *Bridge) Close() error {
 
 	// Complementary shutdown sweep: persist anything the event path may have
 	// missed before the authenticator is torn down. The primary durability
-	// guarantee is the credentialAdded event handler, not this sweep.
+	// guarantee is the credential event handler, not this sweep.
 	if b.sink != nil {
 		if err := b.CaptureAll(ctx); err != nil {
 			b.logger.Warn("CDP shutdown credential sweep failed",

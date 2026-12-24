@@ -20,12 +20,22 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/automate-the-things/go-xkey/pkg/cdp"
+	"github.com/gorilla/websocket"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/keybackend"
 	"github.com/stretchr/testify/assert"
@@ -151,6 +161,254 @@ func TestPersistCapturedCredential_ExistingIsNoop(t *testing.T) {
 	require.NoError(t, captured.SetPrivateKey([]byte(base64.StdEncoding.EncodeToString(newTestPKCS8EC(t)))))
 	require.NoError(t, d.persistCapturedCredential(captured))
 	require.NoError(t, d.persistCapturedCredential(captured), "duplicate capture must be a no-op")
+}
+
+// capturedCredential is a credential as Chrome reports it, with its key and
+// signature counter.
+func capturedCredential(t *testing.T, id string, pkcs8 []byte, signCount int) cdp.StoredCredential {
+	t.Helper()
+	cred := cdp.StoredCredential{
+		CredentialID:         base64.StdEncoding.EncodeToString([]byte(id)),
+		IsResidentCredential: true,
+		RpID:                 "example.com",
+		UserHandle:           base64.StdEncoding.EncodeToString([]byte("user-1")),
+		SignCount:            signCount,
+	}
+	require.NoError(t, cred.SetPrivateKey([]byte(base64.StdEncoding.EncodeToString(pkcs8))))
+	return cred
+}
+
+// TestPersistCapturedCredential_CounterOnlyRises asserts that a credential
+// reported again saves a higher signature counter, never a lower one, and
+// changes nothing else of the record.
+func TestPersistCapturedCredential_CounterOnlyRises(t *testing.T) {
+	storage := authenticator.NewMemoryStorage()
+	d := testCDPDevice(storage)
+	pkcs8 := newTestPKCS8EC(t)
+	require.NoError(t, d.persistCapturedCredential(capturedCredential(t, "counted", pkcs8, 2)))
+
+	for _, step := range []struct{ reported, want int }{{5, 5}, {3, 5}, {5, 5}, {-1, 5}, {6, 6}} {
+		again := capturedCredential(t, "counted", newTestPKCS8EC(t), step.reported)
+		again.RpID = "other.example"
+		require.NoError(t, d.persistCapturedCredential(again))
+
+		stored, err := storage.Load([]byte("counted"))
+		require.NoError(t, err)
+		assert.Equal(t, uint32(step.want), stored.SignCount, "after a report of %d", step.reported)
+		assert.Equal(t, "example.com", stored.RPID)
+		assert.Equal(t, pkcs8, stored.PrivateKeyBytes())
+	}
+}
+
+// brokenStorage fails chosen operations of a memory store.
+type brokenStorage struct {
+	*authenticator.MemoryStorage
+	loadErr, listErr, storeErr error
+	stores                     int
+}
+
+func (s *brokenStorage) Load(id []byte) (*authenticator.StoredCredential, error) {
+	if s.loadErr != nil {
+		return nil, s.loadErr
+	}
+	return s.MemoryStorage.Load(id)
+}
+
+func (s *brokenStorage) ListAll() ([][]byte, error) {
+	if s.listErr != nil {
+		return nil, s.listErr
+	}
+	return s.MemoryStorage.ListAll()
+}
+
+func (s *brokenStorage) Store(cred *authenticator.StoredCredential) error {
+	s.stores++
+	if s.storeErr != nil {
+		return s.storeErr
+	}
+	return s.MemoryStorage.Store(cred)
+}
+
+// unlistableStorage is a store that cannot list its credentials.
+type unlistableStorage struct {
+	authenticator.StatefulCredentialStorage
+}
+
+// TestPersistCapturedCredential_StoreFails asserts that a store that cannot be
+// read or written yields the typed error, and that a record that exists but
+// does not load is not overwritten.
+func TestPersistCapturedCredential_StoreFails(t *testing.T) {
+	broken := errors.New("broken store")
+	tests := []struct {
+		name       string
+		storage    *brokenStorage
+		unlistable bool
+	}{
+		{name: "record does not load", storage: &brokenStorage{loadErr: broken}},
+		{name: "store does not list", storage: &brokenStorage{loadErr: broken, listErr: broken}},
+		{name: "store cannot list", storage: &brokenStorage{loadErr: broken}, unlistable: true},
+		{name: "record is not written", storage: &brokenStorage{storeErr: broken}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.storage.MemoryStorage = authenticator.NewMemoryStorage()
+			d := testCDPDevice(tt.storage.MemoryStorage)
+			pkcs8 := newTestPKCS8EC(t)
+			require.NoError(t, d.persistCapturedCredential(capturedCredential(t, "kept", pkcs8, 1)))
+			d.storage = tt.storage
+			if tt.unlistable {
+				d.storage = unlistableStorage{tt.storage}
+			}
+
+			err := d.persistCapturedCredential(capturedCredential(t, "kept", pkcs8, 2))
+
+			require.ErrorIs(t, err, ErrFIDO2CDPCapturePersistFailed)
+			require.ErrorIs(t, err, broken)
+			if tt.storage.storeErr == nil {
+				assert.Zero(t, tt.storage.stores, "a record that does not load must not be overwritten")
+			}
+			kept, err := tt.storage.MemoryStorage.Load([]byte("kept"))
+			require.NoError(t, err)
+			assert.Equal(t, uint32(1), kept.SignCount)
+		})
+	}
+}
+
+// fakeChrome answers the DevTools requests of the CDP bridge, reports
+// credential events, and records the credentials the daemon adds.
+type fakeChrome struct {
+	srv   *httptest.Server
+	mu    sync.Mutex
+	conn  *websocket.Conn
+	added []cdp.Credential
+}
+
+func newFakeChrome(t *testing.T) *fakeChrome {
+	t.Helper()
+	c := &fakeChrome{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/json", func(w http.ResponseWriter, _ *http.Request) {
+		assert.NoError(t, json.NewEncoder(w).Encode([]map[string]string{{
+			"type":                 "page",
+			"webSocketDebuggerUrl": "ws" + strings.TrimPrefix(c.srv.URL, "http") + "/page",
+		}}))
+	})
+	mux.HandleFunc("/page", c.servePage)
+	c.srv = httptest.NewServer(mux)
+	t.Cleanup(c.srv.Close)
+	return c
+}
+
+func (c *fakeChrome) servePage(w http.ResponseWriter, r *http.Request) {
+	upgrader := websocket.Upgrader{}
+	conn, err := upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer func() { _ = conn.Close() }()
+	for {
+		var req struct {
+			ID     int64  `json:"id"`
+			Method string `json:"method"`
+			Params struct {
+				Credential cdp.Credential `json:"credential"`
+			} `json:"params"`
+		}
+		if err := conn.ReadJSON(&req); err != nil {
+			return
+		}
+		c.mu.Lock()
+		c.conn = conn
+		if req.Method == "WebAuthn.addCredential" {
+			c.added = append(c.added, req.Params.Credential)
+		}
+		err := conn.WriteJSON(map[string]any{
+			"id": req.ID, "result": map[string]string{"authenticatorId": "chrome-1"},
+		})
+		c.mu.Unlock()
+		if err != nil {
+			return
+		}
+	}
+}
+
+// report sends a credential event to the daemon.
+func (c *fakeChrome) report(t *testing.T, method string, cred cdp.Credential) {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	require.NotNil(t, c.conn)
+	require.NoError(t, c.conn.WriteJSON(map[string]any{
+		"method": method,
+		"params": map[string]any{"authenticatorId": "chrome-1", "credential": cred},
+	}))
+}
+
+// credentials returns the credentials the daemon added so far.
+func (c *fakeChrome) credentials() []cdp.Credential {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]cdp.Credential(nil), c.added...)
+}
+
+// startCDPDaemon runs a --cdp daemon over the file store in dir. The returned
+// function ends it as a kill does: nothing is closed and nothing is swept.
+func startCDPDaemon(t *testing.T, chrome *fakeChrome, dir string) (*fido2Device, func()) {
+	t.Helper()
+	storage, err := createFIDO2Storage(&FIDO2Config{StorageType: FIDO2StorageTypeFile, StoragePath: dir}, discardLogger())
+	require.NoError(t, err)
+	d := testCDPDevice(storage)
+	d.cfg.SocketPath = filepath.Join(privateTempDir(t), "xkey-test.sock")
+	addr, err := net.ResolveTCPAddr("tcp", chrome.srv.Listener.Addr().String())
+	require.NoError(t, err)
+	d.cfg.CDPHost, d.cfg.CDPPort = addr.IP.String(), addr.Port
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- d.Run(ctx) }()
+	return d, func() {
+		cancel()
+		assert.ErrorIs(t, <-done, context.Canceled)
+	}
+}
+
+// TestCDPDaemon_CounterSurvivesKill registers a passkey in Chrome, signs in
+// with it, ends the daemon without its shutdown sweep, and starts another one
+// over the same file store: Chrome gets the counter of the last sign-in.
+func TestCDPDaemon_CounterSurvivesKill(t *testing.T) {
+	isolatedBackupHome(t)
+	dir := privateTempDir(t)
+	id := []byte("signed-in")
+	cred := cdp.Credential{
+		CredentialID:         base64.StdEncoding.EncodeToString(id),
+		IsResidentCredential: true,
+		RpID:                 "example.com",
+		PrivateKey:           xkms.SecretBytes(base64.StdEncoding.EncodeToString(newTestPKCS8EC(t))),
+	}
+
+	chrome := newFakeChrome(t)
+	first, kill := startCDPDaemon(t, chrome, dir)
+	require.Eventually(t, func() bool {
+		chrome.mu.Lock()
+		defer chrome.mu.Unlock()
+		return chrome.conn != nil
+	}, 10*time.Second, 10*time.Millisecond)
+	chrome.report(t, "WebAuthn.credentialAdded", cred)
+	cred.SignCount = 7
+	chrome.report(t, "WebAuthn.credentialAsserted", cred)
+	assert.Eventually(t, func() bool {
+		stored, err := first.storage.Load(id)
+		return err == nil && stored.SignCount == 7
+	}, 10*time.Second, 10*time.Millisecond, "the sign-in must be saved when it happens")
+	kill()
+
+	chrome = newFakeChrome(t)
+	_, kill = startCDPDaemon(t, chrome, dir)
+	defer kill()
+	require.Eventually(t, func() bool { return len(chrome.credentials()) == 1 }, 10*time.Second, 10*time.Millisecond)
+	restored := chrome.credentials()[0]
+	assert.Equal(t, cred.CredentialID, restored.CredentialID)
+	assert.Equal(t, 7, restored.SignCount)
 }
 
 // TestDeriveCOSEFromPKCS8_ES256 asserts COSE derivation for a P-256 key.
