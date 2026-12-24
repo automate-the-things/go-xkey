@@ -177,6 +177,10 @@ func TestLogin_KeyHolderFailsBeforeTheBrowserStep(t *testing.T) {
 			holder: &fakeHolder{kind: KeyKindSoftware, key: &HeldKey{Key: other, PublicKey: public}},
 			want:   []error{ErrDPoPKeyMismatch},
 		},
+		"software key whose proofs name another public key": {
+			holder: &fakeHolder{kind: KeyKindSoftware, key: &HeldKey{Key: &mixed, PublicKey: &other.PrivateKey.PublicKey}},
+			want:   []error{ErrDPoPKeyMismatch},
+		},
 		"software key that stores the public key of another": {
 			holder: &fakeHolder{kind: KeyKindSoftware, key: &HeldKey{Key: &mixed, PublicKey: public}},
 			want:   []error{ErrDPoPKeyMismatch},
