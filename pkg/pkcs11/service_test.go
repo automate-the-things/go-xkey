@@ -34,9 +34,10 @@ import (
 )
 
 // TestEmbeddedTransport_EveryServiceOperation_NilRequest covers the guard
-// callService puts in front of every delegated operation: a nil request is
-// refused with ErrNilRequest before the xkms service is looked up, so the
-// refusal does not depend on the service being initialized.
+// callService puts in front of every delegated operation, and the one of
+// GeneratePIVCSR: a nil request is refused with ErrNilRequest before the xkms
+// service is looked up, so the refusal does not depend on the service being
+// initialized.
 func TestEmbeddedTransport_EveryServiceOperation_NilRequest(t *testing.T) {
 	var tr EmbeddedTransport
 	ctx := context.Background()
@@ -55,6 +56,7 @@ func TestEmbeddedTransport_EveryServiceOperation_NilRequest(t *testing.T) {
 		"ExportKeyMaterial":   func() error { _, err := tr.ExportKeyMaterial(ctx, nil); return err },
 		"GetImportParameters": func() error { _, err := tr.GetImportParameters(ctx, nil); return err },
 		"ImportKey":           func() error { _, err := tr.ImportKey(ctx, nil); return err },
+		"GeneratePIVCSR":      func() error { _, err := tr.GeneratePIVCSR(ctx, nil); return err },
 	}
 	for name, op := range ops {
 		if err := op(); !errors.Is(err, ErrNilRequest) {
