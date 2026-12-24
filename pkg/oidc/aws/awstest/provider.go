@@ -28,6 +28,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"net/http"
@@ -179,6 +180,10 @@ func (p *Provider) Thumbprints() []string {
 func Thumbprint(key *ecdsa.PublicKey) (string, error) {
 	if key.Curve != elliptic.P256() {
 		return "", fmt.Errorf("awstest: key is on %s, not P-256", key.Params().Name)
+	}
+	// Bytes panics on a key that was never given a point.
+	if *key == (ecdsa.PublicKey{Curve: key.Curve}) {
+		return "", errors.New("awstest: key has no point")
 	}
 	point, err := key.Bytes()
 	if err != nil {
