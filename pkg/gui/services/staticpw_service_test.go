@@ -792,6 +792,29 @@ type failingCreateFolderStore struct {
 
 func (s *failingCreateFolderStore) CreateFolder(string) error { return s.err }
 
+// failingRemoveFolderStore is a real store whose RemoveFolder fails for one
+// folder.
+type failingRemoveFolderStore struct {
+	staticpw.Store
+	folder string
+	err    error
+}
+
+func (s *failingRemoveFolderStore) RemoveFolder(path string) error {
+	if path == s.folder {
+		return s.err
+	}
+	return s.Store.RemoveFolder(path)
+}
+
+// failingListFoldersStore is a real store whose ListFolders fails.
+type failingListFoldersStore struct {
+	staticpw.Store
+	err error
+}
+
+func (s *failingListFoldersStore) ListFolders() ([]string, error) { return nil, s.err }
+
 // addTestEntries adds one entry per "folder/name" key, with the value as its
 // secret.
 func addTestEntries(t *testing.T, store staticpw.Store, secrets map[string]string) {
@@ -1001,6 +1024,69 @@ func TestStaticPasswordService_FolderWithReadOnlyEntryIsRefused(t *testing.T) {
 	requireStoreUnchanged(t, store, func() {
 		require.ErrorIs(t, svc.DeleteFolder("Old"), ErrStaticPWReadOnly)
 	})
+}
+
+func TestStaticPasswordService_DeleteFolder_RemovesEmptySubfolders(t *testing.T) {
+	svc, store := newTestStaticPWService(t)
+	addTestEntries(t, store, map[string]string{"Work/a": "secret-a"})
+	for _, folder := range []string{"Work", "Work/Empty", "Work/Empty/Deep"} {
+		require.NoError(t, store.CreateFolder(folder))
+	}
+
+	require.NoError(t, svc.DeleteFolder("Work"))
+
+	require.Empty(t, storedSecrets(t, store))
+	folders, err := svc.ListFolders()
+	require.NoError(t, err)
+	require.Empty(t, folders)
+}
+
+func TestStaticPasswordService_DeleteFolder_KeepsFolderWithSamePrefix(t *testing.T) {
+	svc, store := newTestStaticPWService(t)
+	addTestEntries(t, store, map[string]string{"Work/a": "secret-a", "Workshop/b": "secret-b"})
+	for _, folder := range []string{"Work/Empty", "Workshop", "Workshop/Empty"} {
+		require.NoError(t, store.CreateFolder(folder))
+	}
+
+	require.NoError(t, svc.DeleteFolder("Work"))
+
+	require.Equal(t, map[string]string{"Workshop/b": "secret-b"}, storedSecrets(t, store))
+	// Without its entry, Workshop is listed only when it still has its marker.
+	require.NoError(t, store.Delete(staticpw.GenerateID("b", "Workshop")))
+	folders, err := svc.ListFolders()
+	require.NoError(t, err)
+	require.Equal(t, []string{"Workshop", "Workshop/Empty"}, folders)
+}
+
+func TestStaticPasswordService_DeleteFolder_FailedMarkerDoesNotStopTheOthers(t *testing.T) {
+	store := newTestPasswordStore(t, xkms.NewStorageMemory())
+	addTestEntries(t, store, map[string]string{"Work/a": "secret-a"})
+	for _, folder := range []string{"Work", "Work/A", "Work/B", "Work/C"} {
+		require.NoError(t, store.CreateFolder(folder))
+	}
+	svc := NewStaticPasswordService(&failingRemoveFolderStore{
+		Store: store, folder: "Work/B", err: errTestStorage,
+	})
+
+	require.ErrorIs(t, svc.DeleteFolder("Work"), errTestStorage)
+
+	folders, err := store.ListFolders()
+	require.NoError(t, err)
+	require.Equal(t, []string{"Work/B"}, folders)
+
+	// Repeating the delete removes the marker that is left.
+	require.NoError(t, NewStaticPasswordService(store).DeleteFolder("Work"))
+	folders, err = store.ListFolders()
+	require.NoError(t, err)
+	require.Empty(t, folders)
+}
+
+func TestStaticPasswordService_DeleteFolder_ReturnsListFoldersError(t *testing.T) {
+	store := newTestPasswordStore(t, xkms.NewStorageMemory())
+	require.NoError(t, store.CreateFolder("Work"))
+	svc := NewStaticPasswordService(&failingListFoldersStore{Store: store, err: errTestStorage})
+
+	require.ErrorIs(t, svc.DeleteFolder("Work"), errTestStorage)
 }
 
 func TestStaticPasswordService_RenameFolder_RefusedBeforeAnyChange(t *testing.T) {
