@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -264,4 +265,145 @@ func TestOpenOATHStore_ErrorWhenHomeUnresolvable(t *testing.T) {
 	_, err := openOATHStore(cmd, "")
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrOATHStoreOpenFailed)
+}
+
+// openTestOATHBarrier unseals the barrier once more, as another command run
+// does, and opens the OATH store the way the oath and backup commands do.
+func openTestOATHBarrier(t *testing.T, dataDir, password string) oath.Store {
+	t.Helper()
+	backend, err := openBarrierBackend(password, dataDir, "")
+	require.NoError(t, err)
+	store, err := openOATHStores(backend, filepath.Join(dataDir, oathStoreFilename))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+	return store
+}
+
+// addTestHOTPAccount stores a HOTP account at counter 0 and returns its ID.
+func addTestHOTPAccount(t *testing.T, store oath.Store) string {
+	t.Helper()
+	cred, err := oath.NewCredentialFromManualEntry("alice@example.com", "GitHub", rfc4226Secret())
+	require.NoError(t, err)
+	defer cred.Destroy()
+	cred.Type = oath.TypeHOTP
+	cred.Algorithm = oath.AlgorithmSHA256
+	require.NoError(t, store.Add(cred))
+	return cred.ID
+}
+
+// TestOATHBarrier_TwoClients_CounterUsedOnce opens one barrier twice. A code
+// that one client made is refused to the other.
+func TestOATHBarrier_TwoClients_CounterUsedOnce(t *testing.T) {
+	home := isolatedBackupHome(t)
+	const password = "correct-horse-battery-staple"
+	dataDir := initTestOATHBarrier(t, home, password)
+	one := openTestOATHBarrier(t, dataDir, password)
+	id := addTestHOTPAccount(t, one)
+	two := openTestOATHBarrier(t, dataDir, password)
+	get := func(store oath.Store) *oath.Credential {
+		cred, err := store.Get(id)
+		require.NoError(t, err)
+		t.Cleanup(cred.Destroy)
+		return cred
+	}
+	first, second := get(one), get(two)
+
+	require.NoError(t, one.UseCounter(first))
+	require.ErrorIs(t, two.UseCounter(second), oath.ErrCounterChanged)
+
+	assert.Zero(t, second.Counter)
+	require.NoError(t, two.UseCounter(get(two)))
+	assert.Equal(t, uint64(2), get(two).Counter)
+}
+
+// TestOATHBarrier_TwoClients_AtTheSameTime lets several clients of one barrier
+// make a code from the same counter at the same moment. One of them gets it.
+//
+// The first client adds a new account for each round, because each opened
+// barrier writes with its own key and a client cannot read what a client that
+// was opened later wrote. That error releases no code either.
+func TestOATHBarrier_TwoClients_AtTheSameTime(t *testing.T) {
+	const clients, rounds = 3, 15
+	home := isolatedBackupHome(t)
+	const password = "correct-horse-battery-staple"
+	dataDir := initTestOATHBarrier(t, home, password)
+	stores := make([]oath.Store, clients)
+	for i := range stores {
+		stores[i] = openTestOATHBarrier(t, dataDir, password)
+	}
+
+	for round := range rounds {
+		id := addTestHOTPAccount(t, stores[0])
+		errs := make([]error, clients)
+		start := make(chan struct{})
+		var ready, done sync.WaitGroup
+		for i, store := range stores {
+			cred, err := store.Get(id)
+			require.NoError(t, err)
+			ready.Add(1)
+			done.Go(func() {
+				defer cred.Destroy()
+				ready.Done()
+				<-start
+				errs[i] = store.UseCounter(cred)
+			})
+		}
+		ready.Wait()
+		close(start)
+		done.Wait()
+
+		released := 0
+		for _, err := range errs {
+			if err == nil {
+				released++
+			}
+		}
+		require.Equal(t, 1, released, "round %d: codes of one counter, errors %v", round, errs)
+		cred, err := stores[clients-1].Get(id)
+		require.NoError(t, err)
+		assert.Equal(t, uint64(1), cred.Counter)
+		cred.Destroy()
+		require.NoError(t, stores[0].Delete(id))
+	}
+}
+
+// TestResolveOATHBackupStore_TakesTheLock checks that a restore into a barrier
+// waits for the same lock file as the oath commands, and that it does not set
+// a used counter back.
+func TestResolveOATHBackupStore_TakesTheLock(t *testing.T) {
+	home := isolatedBackupHome(t)
+	const password = "correct-horse-battery-staple"
+	dataDir := initTestOATHBarrier(t, home, password)
+	store := openTestOATHBarrier(t, dataDir, password)
+	id := addTestHOTPAccount(t, store)
+	cmd := &cobra.Command{}
+	addBarrierPasswordFlags(cmd)
+	t.Setenv("XKEY_BARRIER_PASSWORD", password)
+
+	opened, _, missing, err := resolveOATHBackupStore(cmd, dataDir, "", false)
+	require.NoError(t, err)
+	require.False(t, missing)
+	restore := &oathStoreAdapter{store: opened}
+	t.Cleanup(func() { _ = restore.Close() })
+	saved, err := restore.Get(id)
+	require.NoError(t, err)
+	t.Cleanup(saved.Destroy)
+	cred, err := store.Get(id)
+	require.NoError(t, err)
+	t.Cleanup(cred.Destroy)
+	require.NoError(t, store.UseCounter(cred))
+
+	require.NoError(t, restore.Update(saved))
+
+	after, err := restore.Get(id)
+	require.NoError(t, err)
+	t.Cleanup(after.Destroy)
+	assert.EqualValues(t, 1, after.Counter)
+
+	lock := filepath.Join(dataDir, oathStoreFilename) + ".lock"
+	require.NoError(t, os.Remove(lock))
+	require.NoError(t, os.Mkdir(lock, 0o700))
+	var pathErr *os.PathError
+	require.ErrorAs(t, restore.Update(saved), &pathErr)
+	assert.Equal(t, lock, pathErr.Path)
 }

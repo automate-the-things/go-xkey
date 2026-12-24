@@ -914,7 +914,7 @@ func resolveOATHBackupStore(cmd *cobra.Command, dataDir, oathPath string, strict
 		return nil, defaultPath, false, backupStoreError(backup.ItemOATH, defaultPath, err)
 	}
 	if opened {
-		store, err := openOATHStores(backend, "")
+		store, err := openOATHStores(backend, defaultPath)
 		if err != nil {
 			return nil, "barrier:oath/", false, backupStoreError(backup.ItemOATH, "barrier:oath/", err)
 		}
