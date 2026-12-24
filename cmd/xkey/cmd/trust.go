@@ -32,6 +32,7 @@ import (
 	"time"
 
 	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/jeremyhahn/go-truststrap/pkg/truststrap"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	sdkembedded "github.com/jeremyhahn/go-xkms/sdk/go/transport/embedded"
@@ -1200,7 +1201,7 @@ func runTrustBootstrap(cmd *cobra.Command, args []string) (err error) {
 
 	fmt.Fprintf(os.Stderr, "Bootstrapping trust store...\n")
 
-	resp, err := bootstrap.Fetch(ctx, *autoCfg)
+	resp, server, err := fetchBootstrapBundle(ctx, autoCfg)
 	if err != nil {
 		return &SentinelCauseError{Sentinel: ErrTrustBootstrapFailed, Cause: err}
 	}
@@ -1211,7 +1212,7 @@ func runTrustBootstrap(cmd *cobra.Command, args []string) (err error) {
 	}
 
 	if resolveXKMSdURL() != "" {
-		return runTrustBootstrapXKMSd(ctx, cmd, resp.PEM, bootstrapServer(autoCfg))
+		return runTrustBootstrapXKMSd(ctx, cmd, resp.PEM, server)
 	}
 
 	store, err := openTrustStore()
@@ -1231,7 +1232,7 @@ func runTrustBootstrap(cmd *cobra.Command, args []string) (err error) {
 	// Report skips for the same reason `trust add` does: re-running a
 	// bootstrap against an already-trusted CA is the common case, and
 	// "imported: 0" on its own reads as a failure.
-	result, err := store.ImportPEM(resp.PEM, truststore.BootstrapImportOptions(bootstrapServer(autoCfg)))
+	result, err := store.ImportPEM(resp.PEM, truststore.BootstrapImportOptions(server))
 	if err != nil {
 		return &SentinelCauseError{Sentinel: ErrTrustAddFailed, Cause: err}
 	}
@@ -1276,11 +1277,52 @@ func runTrustBootstrapXKMSd(ctx context.Context, cmd *cobra.Command, pemData []b
 	return nil
 }
 
-// bootstrapServer names the server a bootstrap fetch reached, for the source
-// recorded on the imported certificates. Only the Noise mode can succeed
-// without a ServerURL, dialing its configured address instead.
-func bootstrapServer(cfg *bootstrap.Config) string {
-	if cfg.ServerURL == "" && cfg.Noise != nil {
+// defaultBootstrapOrder is the order of the methods when none is set. It is
+// the order bootstrap.ModeAuto uses.
+var defaultBootstrapOrder = []bootstrap.Mode{
+	bootstrap.ModeDANE, bootstrap.ModeNoise, bootstrap.ModeSPKI, bootstrap.ModeDirect,
+}
+
+// fetchBootstrapBundle tries the configured methods in order and returns the
+// first bundle and the server it came from. bootstrap.ModeAuto does not report
+// which method succeeded, so it runs here once for each method. The errors are
+// those of one run over all methods.
+func fetchBootstrapBundle(ctx context.Context, cfg *bootstrap.Config) (*bootstrap.CABundle, string, error) {
+	order := cfg.MethodOrder
+	if len(order) == 0 {
+		order = defaultBootstrapOrder
+	}
+	var attempts []truststrap.AttemptError
+	for _, mode := range order {
+		single := *cfg
+		single.MethodOrder = []bootstrap.Mode{mode}
+		bundle, err := bootstrap.Fetch(ctx, single)
+		if err == nil {
+			return bundle, bootstrapServer(cfg, mode), nil
+		}
+		if errors.Is(err, bootstrap.ErrModeNotConfigured) {
+			continue
+		}
+		var failed *truststrap.AggregateError
+		if !errors.As(err, &failed) {
+			return nil, "", err // ctx has ended
+		}
+		attempts = append(attempts, failed.Attempts...)
+	}
+	if len(attempts) == 0 {
+		return nil, "", bootstrap.ErrModeNotConfigured
+	}
+	return nil, "", &bootstrap.FetchError{
+		Mode:  bootstrap.ModeAuto,
+		Cause: &truststrap.AggregateError{Attempts: attempts},
+	}
+}
+
+// bootstrapServer names the server mode connects to, for the source recorded
+// on the imported certificates. Noise dials its own address; every other mode
+// uses the shared server URL.
+func bootstrapServer(cfg *bootstrap.Config, mode bootstrap.Mode) string {
+	if mode == bootstrap.ModeNoise && cfg.Noise != nil {
 		return cfg.Noise.ServerAddr
 	}
 	return cfg.ServerURL
