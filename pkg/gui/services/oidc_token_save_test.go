@@ -298,12 +298,18 @@ func TestOIDCService_Login_StoreChangedDuringLogin(t *testing.T) {
 		// duringSave holds the save open for the change, not the browser.
 		duringSave bool
 		// replace puts another store in place; otherwise there is none left.
-		replace   bool
-		wantError string
+		replace bool
+		// refuse makes the save fail once the store has changed.
+		refuse bool
+		// wantErrors are the parts of the error next to the store change.
+		wantErrors []string
+		// wantStored reports whether the previous store has the tokens.
+		wantStored bool
 	}{
-		{name: "removed during the save", duringSave: true, wantError: "may still be in the previous store"},
-		{name: "replaced during the save", duringSave: true, replace: true, wantError: "may still be in the previous store"},
-		{name: "replaced while the browser is open", replace: true, wantError: "were not stored"},
+		{name: "removed during the save", duringSave: true, wantErrors: []string{"may still be in the previous store"}, wantStored: true},
+		{name: "replaced during the save", duringSave: true, replace: true, wantErrors: []string{"may still be in the previous store"}, wantStored: true},
+		{name: "removed during a save that fails", duringSave: true, refuse: true, wantErrors: []string{oidcTokenSaveContext, errTokenStoreRefused.Error()}},
+		{name: "replaced while the browser is open", replace: true, wantErrors: []string{"were not stored"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -317,8 +323,11 @@ func TestOIDCService_Login_StoreChangedDuringLogin(t *testing.T) {
 			}
 			store := before
 			browserOpen := answerCallback
+			if tt.refuse {
+				store = refusingTokenStore{before}
+			}
 			if tt.duringSave {
-				store = saveHookStore{TokenStore: before, onSave: hold}
+				store = saveHookStore{TokenStore: store, onSave: hold}
 			} else {
 				browserOpen = func(authURL string) error {
 					hold()
@@ -342,12 +351,14 @@ func TestOIDCService_Login_StoreChangedDuringLogin(t *testing.T) {
 			assert.Nil(t, result.Token)
 			assert.Contains(t, result.Error, ErrOIDCTokenStoreUnavailable.Error())
 			assert.Contains(t, result.Error, "removed or replaced during the sign-in")
-			assert.Contains(t, result.Error, tt.wantError)
+			for _, want := range tt.wantErrors {
+				assert.Contains(t, result.Error, want)
+			}
 
 			_, err := after.Load(issuer.URL)
 			assert.ErrorIs(t, err, oidc.ErrTokenNotFound, "the new store received the tokens")
 			_, err = before.Load(issuer.URL)
-			if tt.duringSave {
+			if tt.wantStored {
 				assert.NoError(t, err, "the error says the previous store has the tokens")
 			} else {
 				assert.ErrorIs(t, err, oidc.ErrTokenNotFound, "the previous store received the tokens")
@@ -431,31 +442,62 @@ func (s loadHookStore) Load(issuer string) (*oidc.TokenResponse, error) {
 }
 
 // TestOIDCService_RefreshToken_StoreRemovedDuringRefresh proves a refresh
-// saves to the store it loaded from when that store is removed meanwhile.
+// whose store is removed or replaced after the load saves to the store it
+// loaded from, and fails: the active store does not hold the new tokens. When
+// the save fails too, the error has both causes.
 func TestOIDCService_RefreshToken_StoreRemovedDuringRefresh(t *testing.T) {
-	store := newTestOIDCTokenStore(t)
-	issuer := tokenIssuer(t).URL
-	require.NoError(t, store.Save(issuer, &oidc.TokenResponse{AccessToken: "at", RefreshToken: "rt"}))
-	svc := NewOIDCService(nil)
-	svc.SetTokenStore(loadHookStore{TokenStore: store, onLoad: func() { svc.SetTokenStore(nil) }})
-	require.NoError(t, svc.AddProvider(&OIDCProviderEntry{Name: "p", Issuer: issuer, ClientID: "cid"}))
+	tests := []struct {
+		name    string
+		replace bool
+		refuse  bool
+	}{
+		{name: "removed"},
+		{name: "replaced", replace: true},
+		{name: "removed and the save fails", refuse: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			before, after := newTestOIDCTokenStore(t), newTestOIDCTokenStore(t)
+			issuer := tokenIssuer(t).URL
+			require.NoError(t, before.Save(issuer, &oidc.TokenResponse{AccessToken: "at", RefreshToken: "rt"}))
+			store, wantRefresh := before, "new-refresh"
+			if tt.refuse {
+				store, wantRefresh = refusingTokenStore{before}, "rt"
+			}
+			svc := NewOIDCService(nil)
+			svc.SetTokenStore(loadHookStore{TokenStore: store, onLoad: func() {
+				if tt.replace {
+					svc.SetTokenStore(after)
+				} else {
+					svc.SetTokenStore(nil)
+				}
+			}})
+			require.NoError(t, svc.AddProvider(&OIDCProviderEntry{Name: "p", Issuer: issuer, ClientID: "cid"}))
 
-	_, err := svc.RefreshToken("p")
-	require.NoError(t, err)
-	saved, err := store.Load(issuer)
-	require.NoError(t, err)
-	assert.Equal(t, "new-refresh", saved.RefreshToken)
+			info, err := svc.RefreshToken("p")
+			assert.Nil(t, info)
+			assert.ErrorIs(t, err, ErrOIDCTokenStoreUnavailable)
+			assert.ErrorContains(t, err, "removed or replaced during the refresh")
+			if tt.refuse {
+				assert.ErrorIs(t, err, errTokenStoreRefused)
+			} else {
+				assert.ErrorContains(t, err, "may still be in the previous store")
+			}
+			saved, loadErr := before.Load(issuer)
+			require.NoError(t, loadErr)
+			assert.Equal(t, wantRefresh, saved.RefreshToken)
+			_, loadErr = after.Load(issuer)
+			assert.ErrorIs(t, loadErr, oidc.ErrTokenNotFound, "the new store received the tokens")
+		})
+	}
 }
 
-// TestOIDCService_refreshLoop_SaveRefused proves the auto-refresh records a
-// failed save as the error of its round and does not run the script. The loop
-// runs the script before it publishes the round's status, so once the count
-// has moved the script has either run or been passed over.
-func TestOIDCService_refreshLoop_SaveRefused(t *testing.T) {
-	script, scriptRan := markerScript(t)
-	entry := &OIDCProviderEntry{Exec: script, AutoRefresh: 1}
-	svc := refusedRefreshService(t, entry)
-
+// refreshRound runs the refresh loop of provider "p" until a round has ended,
+// stops it, and returns the status. The loop runs the script before it
+// publishes the round's status, so by then the script has either run or been
+// passed over.
+func refreshRound(t *testing.T, svc *OIDCService, entry *OIDCProviderEntry) *OIDCRefreshStatus {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	proc := &refreshProcess{provider: "p", cancel: cancel}
@@ -474,10 +516,126 @@ func TestOIDCService_refreshLoop_SaveRefused(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the loop did not exit")
 	}
+	return proc.status.Load()
+}
 
-	status := proc.status.Load()
+// TestOIDCService_refreshLoop_SaveRefused proves the auto-refresh records a
+// failed save as the error of its round and does not run the script.
+func TestOIDCService_refreshLoop_SaveRefused(t *testing.T) {
+	script, scriptRan := markerScript(t)
+	entry := &OIDCProviderEntry{Exec: script, AutoRefresh: 1}
+	svc := refusedRefreshService(t, entry)
+
+	status := refreshRound(t, svc, entry)
 	assert.Equal(t, "error", status.LastStatus)
 	assert.Contains(t, status.LastError, oidcTokenSaveContext)
 	assert.Contains(t, status.LastError, errTokenStoreRefused.Error())
 	assert.False(t, scriptRan(), "the script ran for a round whose tokens were not stored")
+}
+
+// TestOIDCService_refreshLoop_StoreReplaced proves the auto-refresh records a
+// store replaced after the load as the error of its round and does not run the
+// script. The store is replaced after every load, so each round ends the same.
+func TestOIDCService_refreshLoop_StoreReplaced(t *testing.T) {
+	script, scriptRan := markerScript(t)
+	entry := &OIDCProviderEntry{Name: "p", Issuer: tokenIssuer(t).URL, ClientID: "cid", Exec: script, AutoRefresh: 1}
+	store := newTestOIDCTokenStore(t)
+	require.NoError(t, store.Save(entry.Issuer, &oidc.TokenResponse{AccessToken: "at", RefreshToken: "rt"}))
+	svc := NewOIDCService(nil)
+	var replace func()
+	replace = func() { svc.SetTokenStore(loadHookStore{TokenStore: store, onLoad: replace}) }
+	replace()
+	require.NoError(t, svc.AddProvider(entry))
+
+	status := refreshRound(t, svc, entry)
+	assert.Equal(t, "error", status.LastStatus)
+	assert.Contains(t, status.LastError, ErrOIDCTokenStoreUnavailable.Error())
+	assert.False(t, scriptRan(), "the script ran after the store was replaced")
+}
+
+// failingReadStore refuses every load that follows a save.
+type failingReadStore struct {
+	oidc.TokenStore
+	saved *atomic.Bool
+}
+
+func (s failingReadStore) Save(issuer string, tokens *oidc.TokenResponse) error {
+	defer s.saved.Store(true)
+	return s.TokenStore.Save(issuer, tokens)
+}
+
+func (s failingReadStore) Load(issuer string) (*oidc.TokenResponse, error) {
+	if s.saved.Load() {
+		return nil, errTokenStoreRefused
+	}
+	return s.TokenStore.Load(issuer)
+}
+
+// tokenScript returns a script that writes the access token it was given to a
+// file, and a function that returns what is in the file.
+func tokenScript(t *testing.T) (script string, token func() string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "token")
+	return "printf %s \"$OIDC_ACCESS_TOKEN\" > '" + path + "'", func() string {
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return err.Error()
+		}
+		return string(content)
+	}
+}
+
+// TestOIDCService_Login_ScriptGetsLoginTokens proves the script after a login
+// gets the tokens of that login without another read of the store.
+func TestOIDCService_Login_ScriptGetsLoginTokens(t *testing.T) {
+	script, token := tokenScript(t)
+	svc := loginService(t, failingReadStore{TokenStore: newTestOIDCTokenStore(t), saved: new(atomic.Bool)},
+		answerCallback, &OIDCProviderEntry{Issuer: tokenIssuer(t).URL, Exec: script})
+
+	result := loginResult(t, svc, "p")
+	require.True(t, result.Success, result.Error)
+	assert.Eventually(t, func() bool { return token() == "new-access" },
+		10*time.Second, 20*time.Millisecond, "the script did not get the login's token")
+}
+
+// TestOIDCService_refreshLoop_ScriptGetsRefreshedTokens proves the script
+// after a refresh gets the refreshed tokens without another read of the store.
+func TestOIDCService_refreshLoop_ScriptGetsRefreshedTokens(t *testing.T) {
+	script, token := tokenScript(t)
+	entry := &OIDCProviderEntry{Name: "p", Issuer: tokenIssuer(t).URL, ClientID: "cid", Exec: script, AutoRefresh: 1}
+	store := newTestOIDCTokenStore(t)
+	require.NoError(t, store.Save(entry.Issuer, &oidc.TokenResponse{AccessToken: "at", RefreshToken: "rt"}))
+	svc := NewOIDCService(nil)
+	svc.SetTokenStore(failingReadStore{TokenStore: store, saved: new(atomic.Bool)})
+	require.NoError(t, svc.AddProvider(entry))
+
+	refreshRound(t, svc, entry)
+	assert.Equal(t, "new-access", token())
+}
+
+// TestOIDCService_WorkAfterLogin_StoreChanged proves the work that follows a
+// login does not start when the store changed after the login's last check:
+// neither the script runs nor the refresh loop is registered.
+func TestOIDCService_WorkAfterLogin_StoreChanged(t *testing.T) {
+	script, scriptRan := markerScript(t)
+	entry := &OIDCProviderEntry{Name: "p", Issuer: "https://issuer.example.com", ClientID: "cid", AutoRefresh: 3600}
+	svc := NewOIDCService(nil)
+	svc.SetTokenStore(newTestOIDCTokenStore(t))
+	require.NoError(t, svc.AddProvider(entry))
+	t.Cleanup(func() { _ = svc.StopAutoRefresh("p") })
+	_, changes := svc.tokenStoreAndChanges()
+	stored := &storedTokens{provider: "p", entry: entry, tokens: &oidc.TokenResponse{AccessToken: "at"}, changes: changes}
+
+	svc.SetTokenStore(newTestOIDCTokenStore(t))
+	svc.runTokenScript(stored, script)
+	assert.False(t, scriptRan(), "the script ran")
+	svc.startLoginRefresh("p", changes)
+	assert.False(t, refreshRuns(svc), "the refresh loop was registered")
+
+	// With the current store the same calls do both.
+	_, stored.changes = svc.tokenStoreAndChanges()
+	svc.runTokenScript(stored, script)
+	assert.True(t, scriptRan(), "the script did not run")
+	svc.startLoginRefresh("p", stored.changes)
+	assert.True(t, refreshRuns(svc), "the refresh loop was not registered")
 }
