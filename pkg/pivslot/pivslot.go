@@ -26,6 +26,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"strings"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -54,9 +55,15 @@ type slotModelProvider interface {
 // has the slot's key name comes last, and on a token only when the token says
 // that the slot is empty or that it has no slots. A key is used only when its
 // label is the only one of its kind, because a token may find it by that label.
+// A key the token does not list is used only when the token says that the slot
+// holds a private key. A slot that is empty or unknown is refused.
 func Signer(ctx context.Context, backendName string, slot xkms.PIVSlot) (crypto.Signer, error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	// Without a valid slot, every key that states no slot would match.
+	if err := xkms.ValidatePIVSlot(slot); err != nil {
+		return nil, fmt.Errorf("%w: %q", err, string(slot))
 	}
 	backend, err := xkms.GetBackend(backendName)
 	if err != nil {
