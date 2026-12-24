@@ -143,6 +143,10 @@ type StaticPasswordService struct {
 	client   atomic.Pointer[transport.Client]
 	auditLog atomic.Pointer[audit.Logger]
 
+	// importAccounts receives the OATH accounts of a password import. Nil
+	// means there is no OATH store (see SetImportAccountStore).
+	importAccounts atomic.Pointer[pwimport.AccountStore]
+
 	// vaultAuthenticatorOpener opens the FIDO2 authenticator a vault
 	// passkey runs on. Nil opens the attached security key over HID (see
 	// openVaultAuthenticator); tests set a simulated authenticator.
@@ -1185,9 +1189,22 @@ func (s *StaticPasswordService) GetSupportedImportFormats() []string {
 	return []string{"csv", "xml", "kdbx"}
 }
 
-// newImporter creates a new pwimport.Importer with the current store.
+// SetImportAccountStore sets the store that receives the OATH accounts of the
+// password imports svc starts from now on. Nil removes it: an import then
+// reports each entry with an otpauth URL. It is a function, not a method, so
+// that the window does not bind it.
+func SetImportAccountStore(svc *StaticPasswordService, accounts pwimport.AccountStore) {
+	svc.importAccounts.Store(&accounts)
+}
+
+// newImporter creates a new pwimport.Importer with the current password store
+// and, when there is one, the current OATH account store.
 func (s *StaticPasswordService) newImporter() *pwimport.Importer {
-	return pwimport.NewImporter(s.store)
+	importer := pwimport.NewImporter(s.store)
+	if accounts := s.importAccounts.Load(); accounts != nil {
+		importer.SetAccountStore(*accounts)
+	}
+	return importer
 }
 
 // paramsToImportOptions converts ImportParams to pwimport.ImportOptions.
