@@ -87,6 +87,7 @@ func TestPasswordTypeCmd_Help(t *testing.T) {
 	resetCommandFlagsForTest(t, RootCmd)
 	resetTouchFlags()
 	resetPasswordFlags()
+	withTempXKEYHome(t)
 
 	buf := new(bytes.Buffer)
 	RootCmd.SetOut(buf)
@@ -129,6 +130,7 @@ func TestPasswordTypeCmd_MissingArg(t *testing.T) {
 	resetCommandFlagsForTest(t, RootCmd)
 	resetTouchFlags()
 	resetPasswordFlags()
+	withTempXKEYHome(t)
 
 	buf := new(bytes.Buffer)
 	RootCmd.SetOut(buf)
