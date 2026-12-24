@@ -71,7 +71,7 @@ func TestRunOATHGenerate_SaveFails_NoCode(t *testing.T) {
 	stdout, stderr := runOATHGenerateCaptured(t, readOnlyOATHStore(t), false, "Bank")
 
 	assert.Empty(t, stdout, "no code may be printed when the counter is not saved")
-	assert.Contains(t, stderr, "Bank: "+ErrOATHCounterNotSaved.Error())
+	assert.Contains(t, stderr, "Bank: "+errOATHCounterNotSaved.Error())
 }
 
 func TestRunOATHGenerate_SaveFails_ByIDAndName(t *testing.T) {
@@ -81,7 +81,7 @@ func TestRunOATHGenerate_SaveFails_ByIDAndName(t *testing.T) {
 	require.Len(t, lines, 1, "only the TOTP account may print a code")
 	assert.Regexp(t, sixDigits, lines[0])
 	assert.Contains(t, lines[0], "expires in")
-	assert.Equal(t, 2, strings.Count(stderr, ErrOATHCounterNotSaved.Error()))
+	assert.Equal(t, 2, strings.Count(stderr, errOATHCounterNotSaved.Error()))
 }
 
 func TestRunOATHGenerate_SaveFails_All(t *testing.T) {
@@ -90,5 +90,5 @@ func TestRunOATHGenerate_SaveFails_All(t *testing.T) {
 	assert.NotContains(t, stdout, "Bank", "no code may be printed when the counter is not saved")
 	assert.Contains(t, stdout, "GitHub", "the other accounts still get a code")
 	assert.Contains(t, stderr, "Bank")
-	assert.Contains(t, stderr, ErrOATHCounterNotSaved.Error())
+	assert.Contains(t, stderr, errOATHCounterNotSaved.Error())
 }

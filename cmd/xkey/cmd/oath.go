@@ -50,7 +50,7 @@ var (
 	ErrOATHAddFailed          = errors.New("oath: failed to add credential")
 	ErrOATHListFailed         = errors.New("oath: failed to list credentials")
 	ErrOATHGenerateFailed     = errors.New("oath: failed to generate code")
-	ErrOATHCounterNotSaved    = errors.New("oath: failed to save the HOTP counter, no code is shown")
+	errOATHCounterNotSaved    = errors.New("oath: failed to save the HOTP counter, no code is shown")
 	ErrOATHDeleteFailed       = errors.New("oath: failed to delete credential")
 	ErrOATHCredentialNotFound = errors.New("oath: credential not found")
 	ErrOATHScanFailed         = errors.New("oath: failed to scan screen for QR code")
@@ -331,6 +331,7 @@ func runOATHAdd(cmd *cobra.Command, args []string) (err error) {
 	}()
 
 	var cred *oath.Credential
+	defer func() { cred.Destroy() }()
 
 	if uri != "" {
 		// Parse from URI
@@ -412,6 +413,7 @@ func runOATHList(cmd *cobra.Command, args []string) (err error) {
 	if err != nil {
 		return &SentinelCauseError{Sentinel: ErrOATHListFailed, Cause: err}
 	}
+	defer destroyOATHCredentials(creds)
 
 	if len(creds) == 0 {
 		_, _ = fmt.Fprintln(out, "No OATH credentials found.")
@@ -477,6 +479,7 @@ func runOATHGenerate(cmd *cobra.Command, args []string) (err error) {
 		if err != nil {
 			return &SentinelCauseError{Sentinel: ErrOATHListFailed, Cause: err}
 		}
+		defer destroyOATHCredentials(creds)
 
 		if len(creds) == 0 {
 			_, _ = fmt.Fprintln(out, "No OATH credentials found.")
@@ -529,11 +532,13 @@ func runOATHGenerate(cmd *cobra.Command, args []string) (err error) {
 
 		gen, err := oath.NewGenerator(cred)
 		if err != nil {
+			cred.Destroy()
 			fmt.Fprintf(os.Stderr, "  %s: %v\n", name, err)
 			continue
 		}
 
 		code, err := nextOATHCode(store, cred, gen)
+		cred.Destroy()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "  %s: %v\n", name, err)
 			continue
@@ -560,9 +565,17 @@ func nextOATHCode(store oath.Store, cred *oath.Credential, gen *oath.Generator) 
 	}
 	gen.IncrementCounter()
 	if err := store.Update(cred); err != nil {
-		return "", &SentinelCauseError{Sentinel: ErrOATHCounterNotSaved, Cause: err}
+		return "", &SentinelCauseError{Sentinel: errOATHCounterNotSaved, Cause: err}
 	}
 	return code, nil
+}
+
+// destroyOATHCredentials releases the secrets of the credentials a store
+// listed.
+func destroyOATHCredentials(creds []*oath.Credential) {
+	for _, cred := range creds {
+		cred.Destroy()
+	}
 }
 
 // runOATHRemove executes the oath remove command.
@@ -593,6 +606,8 @@ func runOATHRemove(cmd *cobra.Command, args []string) (err error) {
 			fmt.Fprintf(os.Stderr, "  %s: %v\n", name, err)
 			continue
 		}
+		// Only the name and the ID are used from here on.
+		cred.Destroy()
 
 		if !force {
 			_, _ = fmt.Fprintf(out, "Remove credential '%s'? [y/N]: ", cred.Name)
@@ -711,6 +726,7 @@ func runOATHScan(cmd *cobra.Command, args []string) (err error) {
 				_, _ = fmt.Fprintf(out, "  [%d] (parse error: %v)\n", i, parseErr)
 				continue
 			}
+			cred.Destroy()
 			_, _ = fmt.Fprintf(out, "  [%d] %s", i, cred.Name)
 			if cred.Issuer != "" {
 				_, _ = fmt.Fprintf(out, " (%s)", cred.Issuer)
@@ -729,6 +745,7 @@ func runOATHScan(cmd *cobra.Command, args []string) (err error) {
 	if err != nil {
 		return &SentinelCauseError{Sentinel: ErrOATHInvalidURI, Cause: err}
 	}
+	defer cred.Destroy()
 
 	// Apply name override if specified
 	if nameOverride != "" {
