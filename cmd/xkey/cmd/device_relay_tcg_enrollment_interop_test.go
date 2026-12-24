@@ -80,7 +80,7 @@ func TestListenRequestHandler_TCGEnrollmentInterop_DispatchesToBridge(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			bridge, err := pairing.NewBridge(&baseSDKClient{}, tc.cfg)
 			require.NoError(t, err)
-			handler, err := newListenRequestHandler(logger, nil, pairing.AttestationModeSoftware, bridge)
+			handler, err := newListenRequestHandler(logger, nil, nil, pairing.AttestationModeSoftware, bridge)
 			require.NoError(t, err)
 
 			for i, method := range methods {
@@ -239,7 +239,7 @@ func TestListenRequestHandler_TCGEnrollmentInterop_RoutesEachMethod(t *testing.T
 	tpm := &recordingTCGEnroller{secret: []byte("activate-credential-secret")}
 	bridge, err := pairing.NewBridge(&baseSDKClient{}, &pairing.BridgeConfig{Logger: logger, TPM: tpm})
 	require.NoError(t, err)
-	handler, err := newListenRequestHandler(logger, nil, pairing.AttestationModeSoftware, bridge)
+	handler, err := newListenRequestHandler(logger, nil, nil, pairing.AttestationModeSoftware, bridge)
 	require.NoError(t, err)
 
 	// The fixture's certificate bytes are placeholders that do not parse;
@@ -361,7 +361,7 @@ func TestListenRequestHandler_TCGEnrollmentInterop_MissingEKCertRefused(t *testi
 	tpm := noEKCertEnroller{&recordingTCGEnroller{}}
 	bridge, err := pairing.NewBridge(&baseSDKClient{}, &pairing.BridgeConfig{Logger: logger, TPM: tpm})
 	require.NoError(t, err)
-	handler, err := newListenRequestHandler(logger, nil, pairing.AttestationModeSoftware, bridge)
+	handler, err := newListenRequestHandler(logger, nil, nil, pairing.AttestationModeSoftware, bridge)
 	require.NoError(t, err)
 
 	request, err := json.Marshal(&tcgwiretest.Request{

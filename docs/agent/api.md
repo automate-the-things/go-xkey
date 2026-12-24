@@ -1,6 +1,7 @@
 # Network Agent — API
 
-> **Status: NORMATIVE** · Feature: `agent` · Module: `go-xkey` · Last verified: 2026-09-23
+> **Status: NORMATIVE** · Feature: `agent` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 No REST/gRPC/MCP transport surface of its own. This feature is reachable
 through two façades that both call the same service layer
@@ -9,7 +10,7 @@ one capability list, not two:
 
 | Capability | GUI (`services.AgentService`, Wails binding) | CLI (`xkey agent ...`) |
 |---|---|---|
-| Start / stop the agent server | `StartServer(address)` / `StopServer()` | `agent start` / `agent stop` |
+| Start / stop the agent server | `StartServer(listenAddress)` / `StopServer()` | `agent start` / `agent stop` |
 | Server status | `GetServerStatus()` | `agent status` |
 | Generate a one-time enrollment code | `GenerateEnrollmentCode()` / `GenerateEnrollmentCodeWithValidity(d)` | `agent code` |
 | List pending enrollment requests | `ListPendingEnrollments()` | `agent pending` |
@@ -17,6 +18,16 @@ one capability list, not two:
 | Reject a pending request | `RejectEnrollment(id, reason)` | `agent reject <id>` |
 | List enrolled agents | `ListAgents()` | `agent status` |
 | Remove an agent (revokes, then deletes) | `RemoveAgent(id)` | `agent remove <id>` |
+| Bind the xkmsd CA client | `SetClient(client)` | per command, from `--xkmsd-url` and the xkmsd settings |
+
+`SetContext`, `SetEventEmitter`, `SetEnrollmentService` and
+`SetEnrollmentStore` wire the GUI service before use; a method called
+before the service and store are set returns `ErrAgentServiceNotReady` or
+`ErrAgentNilStore`. The GUI binds the server's transport client with
+`SetClient` on `EventServerConnected`; a nil client stops the agent server.
+`EnrollmentApprovalResult` (`request_id`, `certificate_pem`,
+`ca_certificate_pem`) holds the PEM as bytes, so its JSON form carries
+them base64-encoded.
 
 The GUI calls these methods in the same process that hosts the agent
 server it is managing. The CLI's `agent start` runs as its own long-lived
@@ -35,22 +46,22 @@ stays atomic across processes sharing the store.
 `EnrollmentService` and the connection-time verifier reach the certificate
 authority through `agent.CAService`, implemented by
 `pkg/agent.XKMSdCA` over the go-xkms SDK transport
-(`sdk/go/transport.Client`). The two calls this feature added or now
-exercises for the first time:
+(`go-xkms/sdk/go/transport.Client`). The two calls this feature uses:
 
-- `RevokeCertificate(serialNumber)` — now actually called, by
-  `EnrollmentService.RemoveAgent`. Previously implemented but unreferenced.
-- `IsRevoked(serialNumber)` — new. Wraps the transport's existing
-  `CAService.IsRevoked`, which reaches xkmsd's `GET /api/v1/ca/revoked/{serial}`
+- `RevokeCertificate(serialNumber)` — called by
+  `EnrollmentService.RemoveAgent`.
+- `IsRevoked(serialNumber)` — wraps the transport client's
+  `IsRevoked`, which reaches xkmsd's `GET /api/v1/ca/revoked/{serial}`
   (or the equivalent verb on gRPC/QUIC/Unix/embedded transports). See the
-  xkms CA feature docs for the wire contract; this feature adds no new
-  wire format.
+  xkms CA feature docs for the wire contract; this feature defines no
+  wire format of its own.
 
 ## Agent-side connection protocol
 
-Out of scope for this document: the mTLS handshake a remote agent performs
-to connect (`pkg/agent.Client`) is unchanged by this feature except
-that the master now enforces the two checks in
-[architecture.md](architecture.md) during that handshake's certificate
-verification. There is no new request/response shape on the wire; a
+Out of scope for this document: a remote agent (`pkg/agent.Client`) connects
+over TLS 1.3, presenting its certificate; without both its certificate and
+key files it does not connect (`ErrTLSCertificateRequired`). The master enforces the two
+checks in [architecture.md](architecture.md) during the TLS handshake's
+certificate verification, and only when its own `tls_ca_file` is set. There is no request/response shape
+of its own on the wire; a
 rejected agent sees a standard TLS handshake failure.

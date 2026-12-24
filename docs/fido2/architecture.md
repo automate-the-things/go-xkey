@@ -1,6 +1,17 @@
 # FIDO2 Daemon and GUI Device Host — Architecture
 
-> **Status: NORMATIVE** · Feature: `fido2` · Module: `go-xkey` · Last verified: 2026-09-27
+> **Status: NORMATIVE** · Feature: `fido2` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
+
+## Overview
+
+`xkey fido2` runs a FIDO2/WebAuthn authenticator that appears to the browser
+as a USB HID security key through Linux UHID. Keys are held by the software
+backend, a TPM 2.0, or a paired phone. `getInfo` advertises
+`pinUvAuthProtocols: [2, 1]`, and the client picks the protocol per request
+(see [engineering.md](engineering.md#pin-protocol-v1-and-v2)). The CTAP2
+engine and its storage are the
+[virtual-authenticator](../virtual-authenticator/architecture.md) feature.
 
 ## Boundary with `virtual-authenticator`
 
@@ -17,10 +28,8 @@ oversight:
   (`pkg/gui/services`) — and the **protocol-level depth** beneath the
   authenticator's CLI surface: the PIN protocol wire format, the hmac-secret
   extension protocol, credential-management enforcement, and the Security
-  Officer / tamper-lock security analysis. That depth used to live in this
-  same folder under `authenticator-security.md`, `authenticator-architecture.md`
-  and `authenticator-overview.md`; those files are gone, and what was still
-  true is now in [`engineering.md`](engineering.md).
+  Officer / tamper-lock security analysis. That depth is in
+  [`engineering.md`](engineering.md).
 
 Neither folder repeats the other's tables. Where you land first, look for a
 link before assuming the fact is missing.
@@ -42,7 +51,7 @@ is constructed once and driven by whichever process is running it:
 
 | Host | Where | Front end |
 |---|---|---|
-| CLI daemon | `fido2Device` in `cmd/xkey/cmd/fido2.go:634` | `go-xkms/pkg/fido2/uhid.Device` + `authenticator.CTAPHIDHandler`, or the CDP bridge under `--cdp` |
+| CLI daemon | `fido2Device` in `cmd/xkey/cmd/fido2.go` | `go-xkms/pkg/fido2/uhid.Device` + `authenticator.CTAPHIDHandler`, or the CDP bridge under `--cdp` |
 | GUI | `pkg/gui/services.FIDO2DeviceService` | `go-xkms/pkg/fido2/virtualdevice.NativeVirtualDevice`, which wraps the same UHID + CTAPHID pieces for the Wails app |
 
 Both hosts hold the same kind of moving parts — a UHID device, a presence
@@ -69,13 +78,13 @@ simpler than inventing a third process to own it.
 | Piece | Package | Role |
 |---|---|---|
 | CLI daemon composition | `cmd/xkey/cmd/fido2.go` (`fido2Device`) | Owns the UHID device, IPC server, keyboard, password store, notifier and CDP bridge for one foreground process |
-| IPC transport | `pkg/ipc` | Unix socket serving `touch`, `unlock`, `status`, `autofill`, `pkcs11`, `pairing`, `state` messages; this folder covers the FIDO2-relevant subset |
+| IPC transport | `pkg/ipc` | Unix socket serving `touch`, `type_password`, `unlock`, `status`, `autofill`, `pkcs11`, `pairing`, `state`, `vault` messages; this folder covers the FIDO2-relevant subset |
 | Notifications | `pkg/notify` | Tells a human a touch is pending: D-Bus, a custom command, a log line, or the GUI's own event bus |
 | Virtual keyboard | `pkg/keyboard` | Types a stored password into whatever has focus, on `xkey touch --password` |
 | GUI device host | `pkg/gui/services` (`FIDO2DeviceService`, `FIDO2Service`) | Runs the authenticator inside the Wails app; manages credentials and RP policy for the GUI |
 | GUI UHID bridge | `go-xkms/pkg/fido2/virtualdevice` | `NativeVirtualDevice`: the GUI's equivalent of the daemon's `uhidDevice` + `hidHandler` pair |
 | CTAP2 authenticator | `go-xkms/pkg/fido2/authenticator`, `go-xkms/pkg/fido2/uhid` | Owned by [`virtual-authenticator`](../virtual-authenticator/architecture.md) |
-| Attestation identity provisioning | `cmd/xkey/cmd/fido2_provision_attestation.go` | CLI verb that turns on real attestation; talks to the xkms enterprise CA over `sdk/go/transport` |
+| Attestation identity provisioning | `cmd/xkey/cmd/fido2_provision_attestation.go` | CLI verb that turns on real attestation; talks to the xkms enterprise CA over `go-xkms/sdk/go/transport` |
 
 ## Data flow
 
@@ -88,7 +97,7 @@ sudo xkey fido2 --backend tpm2 --notify dialog
    ├── auth (authenticator.Authenticator) ──► CTAP2, per virtual-authenticator
    ├── ipcServer ──► $XDG_RUNTIME_DIR/xkey/xkey.sock
    │      ▲
-   │      │  xkey touch / xkey unlock / xkey fido2 status / browser extension
+   │      │  xkey touch / xkey fido2 status / browser extension
    ├── socketHandler ──► turns an "xkey touch" into a CTAP2 presence answer
    ├── notifier ──► tells a human a touch is pending
    └── keyboard + pwStore ──► "xkey touch --password NAME" types a password
@@ -106,8 +115,10 @@ Wails app starts
    │      └── ApproveTouchRequest / DenyTouchRequest answer it from the UI
    └── FIDO2Service
           ├── ListCredentials / GetCredential / DeleteCredential
+          ├── GetRelyingParties
           ├── ListRPPolicies / GetRPPolicy / SetRPPolicy / DeleteRPPolicy
-          └── ListKeyBackends / SetDefaultBackend (keybackend.CompositeBackend)
+          ├── ListKeyBackends / SetDefaultBackend (keybackend.CompositeBackend)
+          └── StartPhoneBridge / StopPhoneBridge / GetBridgeStatus
 ```
 
 `FIDO2DeviceService.Stop` restores `priorUPHandler`, so stopping the UHID
@@ -119,8 +130,9 @@ ceremony) — see the presence-handler invariant in
 ## Trust boundaries
 
 - **The IPC socket is a local Unix socket, not a network API.** Its access
-  control is filesystem permissions on
-  `$XDG_RUNTIME_DIR/xkey/xkey.sock`. Anything that can open the socket file
+  control is filesystem permissions on the socket
+  (`$XDG_RUNTIME_DIR/xkey/xkey.sock` by default, or wherever `--socket`
+  points; its directory must be mode 0700 and owned by the user). Anything that can open the socket file
   can call `touch` and `unlock`.
 - **`xkey unlock` spends a retry budget independent of the PIN backend's
   own counter.** A wrong PIN over this verb is counted against 8 attempts;

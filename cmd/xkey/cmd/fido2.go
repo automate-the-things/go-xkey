@@ -204,6 +204,10 @@ type FIDO2Config struct {
 	StoragePath         string
 	BarrierPassword     string
 	BarrierPasswordFile string
+	// barrierStoreDir is the directory createBarrierStorage opened the
+	// barrier store in. It is always the xkey data directory: StoragePath
+	// does not apply to barrier storage. Empty until the store is open.
+	barrierStoreDir string
 
 	// Device configuration
 	DeviceName   string
@@ -423,7 +427,7 @@ func init() {
 	fido2Cmd.Flags().String("backend", defaultFIDO2Backend,
 		"Key backend: software, tpm2, or phone")
 	fido2Cmd.Flags().String("tpm-device", defaultFIDO2TPMDevice,
-		"TPM device path")
+		"TPM device path, swtpm socket path (*.sock) or tcp://host:port address")
 	fido2Cmd.Flags().String("attestation", defaultFIDO2Attestation,
 		"Attestation format: none, packed, or tpm")
 	fido2Cmd.Flags().String("phone-device", "",
@@ -1166,9 +1170,26 @@ func (d *fido2Device) initSupplementarySubsystems(ctx context.Context) {
 // password is configured, it types the default password via the virtual
 // keyboard.
 func (d *fido2Device) HandleTouch() (*ipc.Response, error) {
-	// Check if a WebAuthn UP request is pending
-	if d.socketHandler != nil && d.socketHandler.HasPending() {
-		d.socketHandler.Approve()
+	if d.socketHandler == nil {
+		return d.answerTouch("")
+	}
+	return d.answerTouch(d.socketHandler.PendingRequest())
+}
+
+// answerTouch answers a touch that saw the named request, or "" if nothing was
+// waiting. Only that request can be approved by the touch.
+func (d *fido2Device) answerTouch(request string) (*ipc.Response, error) {
+	if request != "" {
+		approved, err := d.socketHandler.ApproveRequest(request)
+		if err != nil {
+			return nil, err
+		}
+		if !approved {
+			// The request timed out or was answered first, so this touch
+			// approved nothing. It was meant for that request: do not type
+			// the default password instead.
+			return ipc.OKResponse(ipc.ActionNoPending), nil
+		}
 		return ipc.OKResponse(ipc.ActionApprovedUP), nil
 	}
 
@@ -1226,7 +1247,7 @@ func (d *fido2Device) describeStorage() *ipc.StorageResult {
 	case FIDO2StorageTypeBarrier:
 		return &ipc.StorageResult{
 			Type:            string(FIDO2StorageTypeBarrier),
-			Path:            d.cfg.StoragePath,
+			Path:            d.cfg.barrierStoreDir,
 			Prefix:          fido2BarrierKeyPrefix,
 			EncryptedAtRest: true,
 		}
@@ -1714,7 +1735,8 @@ func createFIDO2Storage(cfg *FIDO2Config, logger *slog.Logger) (authenticator.St
 // same low-level unseal the oath/backup/device-sync commands use: a
 // tpm2-strategy barrier tries PCR-policy auto-unseal first (see `xkey
 // policy set-auto-unseal`), then a direct TPM unseal using cfg.TPMDevice;
-// every other strategy uses the password resolved below.
+// every other strategy uses the password resolved below. The directory it
+// opened is recorded in cfg.barrierStoreDir, which describeStorage reports.
 func createBarrierStorage(cfg *FIDO2Config) (authenticator.StatefulCredentialStorage, error) {
 	// Resolve xkey home and data directory.
 	home, err := xhome.Resolve()
@@ -1736,7 +1758,7 @@ func createBarrierStorage(cfg *FIDO2Config) (authenticator.StatefulCredentialSto
 		password = strings.TrimSpace(strings.SplitN(string(raw), "\n", 2)[0])
 	}
 
-	barrierBackend, err := openBarrierBackend(password, dataDir, cfg.TPMDevice, false)
+	barrierBackend, err := openBarrierBackend(password, dataDir, cfg.TPMDevice)
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrFIDO2BarrierUnsealFailed, Cause: err}
 	}
@@ -1748,6 +1770,7 @@ func createBarrierStorage(cfg *FIDO2Config) (authenticator.StatefulCredentialSto
 		return nil, err
 	}
 
+	cfg.barrierStoreDir = dataDir
 	return storage, nil
 }
 
@@ -1768,11 +1791,15 @@ func createFIDO2UserPresenceHandler(cfg *FIDO2Config, logger *slog.Logger) (auth
 
 	// Default: socket-based handler for daemon mode
 	logger.Info("using socket-based user presence handler")
-	notifier, err := createNotifier(cfg, logger)
+	socketHandler := presence.NewSocketHandler(nil, logger)
+	// Same logger as the authenticator's own security events: this daemon has
+	// no audit store, so the records go to its structured log.
+	socketHandler.SetAuditLogger(audit.NewSlogLogger(logger))
+	notifier, err := createNotifier(cfg, logger, socketHandler)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	socketHandler := presence.NewSocketHandler(notifier, logger)
+	socketHandler.SetNotifier(notifier)
 	return socketHandler, socketHandler, notifier, nil
 }
 
@@ -1786,7 +1813,10 @@ func createFIDO2UserPresenceHandler(cfg *FIDO2Config, logger *slog.Logger) (auth
 //
 // When running as root via sudo, notifications are sent as the original user.
 // The --notify-command flag overrides all built-in notification types.
-func createNotifier(cfg *FIDO2Config, logger *slog.Logger) (notify.Notifier, error) {
+//
+// handler is the presence handler the notifier will serve; the sudo dialog
+// answers its requests.
+func createNotifier(cfg *FIDO2Config, logger *slog.Logger, handler *presence.SocketHandler) (notify.Notifier, error) {
 	var notifiers []notify.Notifier
 
 	// Handle "none" - no notifications at all
@@ -1820,29 +1850,17 @@ func createNotifier(cfg *FIDO2Config, logger *slog.Logger) (notify.Notifier, err
 	sudoUser := os.Getenv("SUDO_USER")
 	sudoUID := os.Getenv("SUDO_UID")
 
-	// Socket path for dialog mode. cfg.SocketPath is always resolved by
-	// resolvedSocketPath, which under sudo already derives the invoking
-	// user's per-user socket (see ipc.DefaultSocketPath).
-	socketPath := cfg.SocketPath
-
-	// Get the current executable path for self-invocation
-	execPath, err := os.Executable()
-	if err != nil {
-		execPath = "xkey" // Fallback to PATH lookup
-	}
-
 	switch cfg.NotifyType {
 	case "dialog":
 		if isRootViaSudo {
-			// Interactive zenity dialog that runs the xkey touch command on
-			// approval. Both steps run directly via runuser -- neither is
-			// ever handed to a shell, so nothing in the request (operation,
-			// RP ID, user name) can be interpreted as shell syntax. See
-			// sudoDialogNotifier and buildSudoDialogArgv.
+			// Interactive zenity dialog whose approval answers the request
+			// it was shown for. zenity runs directly via runuser and is
+			// never handed to a shell, so nothing in the request
+			// (operation, RP ID, user name) can be interpreted as shell
+			// syntax. See sudoDialogNotifier and buildSudoDialogArgv.
 			logger.Info("using zenity dialog notifications (root via sudo)",
-				slog.String("sudo_user", sudoUser),
-				slog.String("socket_path", socketPath))
-			notifiers = append(notifiers, newSudoDialogNotifier(sudoUser, execPath, socketPath, defaultFIDO2Timeout, logger))
+				slog.String("sudo_user", sudoUser))
+			notifiers = append(notifiers, newSudoDialogNotifier(sudoUser, handler, defaultFIDO2Timeout, logger))
 		} else {
 			// Non-root: try D-Bus, fall back to zenity
 			dbusNotifier, err := notify.NewDBusNotifier(logger)
@@ -1966,7 +1984,7 @@ func createFIDO2XKMSSoftwareKeyBackend(cfg *FIDO2Config, logger *slog.Logger) (k
 		password = strings.TrimSpace(strings.SplitN(string(raw), "\n", 2)[0])
 	}
 
-	barrierBackend, err := openBarrierBackend(password, dataDir, cfg.TPMDevice, false)
+	barrierBackend, err := openBarrierBackend(password, dataDir, cfg.TPMDevice)
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrFIDO2BarrierUnsealFailed, Cause: err}
 	}

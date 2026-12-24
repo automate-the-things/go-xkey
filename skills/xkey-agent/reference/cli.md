@@ -82,7 +82,6 @@ Usage: `xkey acme endorse [flags]`
 | `--port` | string | 8080 | port of the challenge listener |
 | `--timeout` | duration | 30s | endorsement timeout |
 | `--tpm-device` | string |  | TPM device path |
-| `--tpm-simulator` | bool | false | use the TPM simulator |
 
 ## xkey acme enroll
 
@@ -100,8 +99,7 @@ Usage: `xkey acme enroll [flags]`
 | `--out-dir` | string |  | directory for the issued certificate (idevid.pem, ek.pem or attested.pem), iak.pem and chain.pem (default stdout) |
 | `--port` | string | 8080 | port of the challenge listener |
 | `--timeout` | duration | 30s | enrollment timeout |
-| `--tpm-device` | string |  | TPM device path |
-| `--tpm-simulator` | bool | false | use the TPM simulator |
+| `--tpm-device` | string |  | TPM device path, swtpm socket path (*.sock) or tcp://host:port address |
 
 ## xkey acme renew
 
@@ -210,9 +208,9 @@ Usage: `xkey agent start [flags]`
 | `--cert-profile` | string | client | xkmsd CA profile used to sign enrolling agent CSRs |
 | `--cert-validity-days` | int | 0 | validity period for issued agent certificates (0 uses the CA default) |
 | `--listen` | string |  | Listen address as host:port (default: agent.listen_address, :9443) |
-| `--tls-ca` | string |  | TLS CA certificate file used to verify connecting agents (the xkmsd trust bundle comes from XKMSD_TLS_CA) |
-| `--tls-cert` | string |  | TLS certificate file |
-| `--tls-key` | string |  | TLS private key file |
+| `--tls-ca` | string |  | TLS CA certificate file used to verify connecting agents (default: agent.tls_ca_file; the xkmsd trust bundle comes from XKMSD_TLS_CA) |
+| `--tls-cert` | string |  | TLS certificate file, required (default: agent.tls_cert_file) |
+| `--tls-key` | string |  | TLS private key file, required (default: agent.tls_key_file) |
 
 ## xkey agent status
 
@@ -283,6 +281,7 @@ Usage: `xkey auth logout [flags]`
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--server` | string |  | Server URL (required) |
+| `--tls-ca` | string |  | PEM bundle of CA certificates to trust, in addition to the xKey trust store |
 
 ## xkey auth refresh
 
@@ -293,6 +292,7 @@ Usage: `xkey auth refresh [flags]`
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--server` | string |  | Server URL (required) |
+| `--tls-ca` | string |  | PEM bundle of CA certificates to trust, in addition to the xKey trust store |
 
 ## xkey auth register
 
@@ -432,7 +432,6 @@ Inherited by subcommands:
 |---|---|---|---|
 | `--data-dir` | string |  | data directory for barrier storage (default: ~/.xkey/data) |
 | `--tpm-device` | string |  | TPM device path for the tpm2 strategy (default: $TPM_DEVICE_PATH or /dev/tpmrm0) |
-| `--tpm-simulator` | bool | false | Use the in-process TPM simulator instead of a hardware device (requires a simulator build) |
 
 ## xkey barrier init
 
@@ -778,7 +777,7 @@ Usage: `xkey device listen [flags]`
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--allow-sync` | bool | false | Allow this session to export the password vault and OATH secrets to the phone via remote.sync* |
-| `--attestation-mode` | string | auto | Attestation mode: auto, tpm2, software |
+| `--attestation-mode` | string | auto | Attestation mode: auto, tpm2, software (software gives no device attestation) |
 | `--barrier-password-file` | string |  | Read barrier password from file (first line) |
 | `--barrier-password-stdin` | bool | false | Read the barrier password from standard input |
 | `--device` | string |  | Specific paired device to accept connections from |
@@ -813,7 +812,7 @@ Usage: `xkey device relay [flags]`
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--allow-sync` | bool | false | Allow this session to export the password vault and OATH secrets to the phone via remote.sync* |
-| `--attestation-mode` | string | auto | Attestation mode: auto, tpm2, software |
+| `--attestation-mode` | string | auto | Attestation mode: auto, tpm2, software (software gives no device attestation) |
 | `--barrier-password-file` | string |  | Read barrier password from file (first line) |
 | `--barrier-password-stdin` | bool | false | Read the barrier password from standard input |
 | `--device` | string |  | Specific paired device to accept connections from |
@@ -882,13 +881,13 @@ Usage: `xkey device share-policy set <backend> <key-id> [flags]`
 
 ## xkey device status
 
-Show device connection status
+Show the stored pairing record of paired devices
 
 Usage: `xkey device status [flags]`
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
-| `--device` | string |  | Specific device to check |
+| `--device` | string |  | Show only the paired device with this name |
 
 ## xkey device sync
 
@@ -1008,8 +1007,7 @@ Usage: `xkey extension serve [flags]`
 | `--no-pairing` | bool | false | Disable extension identity verification (testing only) |
 | `--pin-state` | string |  | PIN state directory path |
 | `--so-pin-stdin` | bool | false | Read the SO PIN from standard input |
-| `--tpm-device` | string |  | TPM device path for the tpm2 barrier strategy (default: $TPM_DEVICE_PATH or /dev/tpmrm0) |
-| `--tpm-simulator` | bool | false | Use the in-process TPM simulator instead of a hardware device (requires a simulator build) |
+| `--tpm-device` | string |  | TPM device path, swtpm socket path (*.sock) or tcp://host:port address for the tpm2 barrier strategy (default: $TPM_DEVICE_PATH or /dev/tpmrm0) |
 
 ## xkey extension status
 
@@ -1066,7 +1064,7 @@ Aliases: fido
 | `--storage` | string | memory | Storage type: memory, file, or barrier |
 | `--storage-path` | string |  | Path for file storage and the authenticator profile (default: ~/.xkey/data/fido2, see --data-dir/XKEY_DATA_DIR) |
 | `--timeout` | duration | 30s | Timeout for user presence requests |
-| `--tpm-device` | string | /dev/tpmrm0 | TPM device path |
+| `--tpm-device` | string | /dev/tpmrm0 | TPM device path, swtpm socket path (*.sock) or tcp://host:port address |
 | `--unified-pin` | bool | true | Propagate the host PIN service's user PIN to the virtual FIDO2 authenticator's CTAP2 PIN hash on every set/change/verify (it does not sync a separate PKCS#11 or file PIN store: there is exactly one governing PIN backend, see 'xkey pin status') |
 
 ## xkey fido2 change-so-pin
@@ -1197,7 +1195,7 @@ Usage: `xkey fido2 start [flags]`
 | `--storage` | string | memory | Storage type: memory, file, or barrier |
 | `--storage-path` | string |  | Path for file storage and the authenticator profile (default: ~/.xkey/data/fido2, see --data-dir/XKEY_DATA_DIR) |
 | `--timeout` | duration | 30s | Timeout for user presence requests |
-| `--tpm-device` | string | /dev/tpmrm0 | TPM device path |
+| `--tpm-device` | string | /dev/tpmrm0 | TPM device path, swtpm socket path (*.sock) or tcp://host:port address |
 | `--unified-pin` | bool | true | Propagate the host PIN service's user PIN to the virtual FIDO2 authenticator's CTAP2 PIN hash on every set/change/verify (it does not sync a separate PKCS#11 or file PIN store: there is exactly one governing PIN backend, see 'xkey pin status') |
 
 ## xkey fido2 status
@@ -1461,6 +1459,7 @@ Usage: `xkey oath scan [flags]`
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
+| `--backend` | string |  | Backend to store the credential in (default: backends.defaults.oath, else software) |
 | `--barrier-password-file` | string |  | Read barrier password from file (first line) |
 | `--barrier-password-stdin` | bool | false | Read the barrier password from standard input |
 | `--display` | int | -1 | Display index to scan (-1 for all displays) |
@@ -1917,7 +1916,6 @@ Inherited by subcommands:
 |---|---|---|---|
 | `--data-dir` | string |  | data directory for PIN state (default: ~/.xkey/data) |
 | `--tpm-device` | string |  | TPM device path probed when the governing PIN strategy is tpm2 (default: $TPM_DEVICE_PATH or /dev/tpmrm0) |
-| `--tpm-simulator` | bool | false | use the in-process TPM simulator instead of a hardware device (requires a simulator build) |
 
 ## xkey pin change-so
 
@@ -2232,8 +2230,7 @@ Usage: `xkey secret-service [flags]`
 | `--bus` | string | session | D-Bus bus to own org.freedesktop.secrets on (session or system) |
 | `--data-dir` | string |  | data directory for barrier storage (default: ~/.xkey/data) |
 | `--strategy` | string |  | barrier seal strategy override (default: the strategy the barrier was initialized with) |
-| `--tpm-device` | string |  | TPM device path for the tpm2 strategy (default: $TPM_DEVICE_PATH or /dev/tpmrm0) |
-| `--tpm-simulator` | bool | false | use the in-process TPM simulator instead of a hardware device (requires a simulator build) |
+| `--tpm-device` | string |  | TPM device path, swtpm socket path (*.sock) or tcp://host:port address for the tpm2 strategy (default: $TPM_DEVICE_PATH or /dev/tpmrm0) |
 
 ## xkey ssh
 
@@ -2245,6 +2242,8 @@ Inherited by subcommands:
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
+| `--barrier-password-file` | string |  | Read barrier password from file (first line) |
+| `--barrier-password-stdin` | bool | false | Read the barrier password from standard input |
 | `--local` | bool | false | use the local SSH store even when an xkmsd server is configured |
 | `--server` | string |  | Remote xkmsd URL (e.g. grpcs://host:9443, quic://host:8444, unix:///path/xkms.sock) |
 | `--tls-ca` | string |  | TLS CA certificate file used to verify the server |
@@ -2420,7 +2419,7 @@ Usage: `xkey ssh keys generate [flags]`
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
-| `--backend` | string |  | Crypto backend to generate the key on (software, tpm2, pkcs11, cloud); empty uses the server/embedded default |
+| `--backend` | string |  | Crypto backend to generate the key on (software, tpm2, pkcs11, cloud); empty uses the server/embedded default. Without a server it names a local xKey key backend, which needs an initialized barrier |
 | `--bits` | int | 0 | RSA key size (default 4096 for rsa) |
 | `--comment` | string |  | Free-form key comment |
 | `--name` | string |  | Key name (required) |
@@ -2594,10 +2593,9 @@ Inherited by subcommands:
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
-| `--device` | string | /dev/tpmrm0 | TPM device path |
+| `--device` | string | /dev/tpmrm0 | TPM device path, software TPM (swtpm) socket path (*.sock) or address (tcp://host:port) |
 | `--hierarchy-auth` | string |  | Hierarchy authorization password |
 | `--output`, `-o` | string | text | Output format (text, json) |
-| `--simulator` | bool | false | Use TPM simulator instead of hardware TPM |
 | `--verbose`, `-v` | bool | false | Enable verbose output |
 
 ## xkey tpm authority

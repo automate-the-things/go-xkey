@@ -65,6 +65,12 @@ var (
 	// HMAC error) is reachable with errors.Is.
 	ErrServePolicyRefused = errors.New("extension serve: sealed enterprise policy could not be verified")
 
+	// ErrServeNoAuthRefused indicates --no-auth was given and the enterprise
+	// policy in force does not let the command turn autofill authentication
+	// off. The refusal is reachable with errors.As
+	// (*services.PolicyDeniedError).
+	ErrServeNoAuthRefused = errors.New("extension serve: the enterprise policy refuses --no-auth; start without --no-auth")
+
 	// ErrServeShamirStrategyUnavailable indicates the barrier's root key was
 	// sealed with the shamir strategy, which reassembles the root key from
 	// an M-of-N quorum of operator-held shares. A headless process has no
@@ -118,11 +124,11 @@ Examples:
   # Disable extension pairing verification (testing only)
   xkey extension serve --no-barrier --no-pairing
 
-  # Unseal a tpm2-strategy barrier against a specific device or the
-  # in-process simulator (device selection follows the same
-  # --tpm-device/--tpm-simulator/TPM_DEVICE_PATH priority as "xkey barrier")
+  # Unseal a tpm2-strategy barrier against a specific device or a software
+  # TPM (swtpm) (device selection follows the same
+  # --tpm-device/TPM_DEVICE_PATH priority as "xkey barrier")
   xkey extension serve --tpm-device /dev/tpm0
-  xkey extension serve --tpm-simulator`,
+  xkey extension serve --tpm-device /run/swtpm/swtpm.sock`,
 	RunE: runExtensionServe,
 }
 
@@ -139,9 +145,7 @@ func init() {
 	extensionServeCmd.Flags().Bool("no-pairing", false, "Disable extension identity verification (testing only)")
 	addSOPINFlags(extensionServeCmd)
 	extensionServeCmd.Flags().String("tpm-device", "",
-		"TPM device path for the tpm2 barrier strategy (default: $TPM_DEVICE_PATH or /dev/tpmrm0)")
-	extensionServeCmd.Flags().Bool("tpm-simulator", false,
-		"Use the in-process TPM simulator instead of a hardware device (requires a simulator build)")
+		"TPM device path, swtpm socket path (*.sock) or tcp://host:port address for the tpm2 barrier strategy (default: $TPM_DEVICE_PATH or /dev/tpmrm0)")
 }
 
 // runExtensionServe is the entry point for the headless IPC server command.
@@ -263,9 +267,8 @@ func runExtensionServe(cmd *cobra.Command, _ []string) error {
 				// TPM unseal (passwordless tpm2 barriers only) when no
 				// auto-unseal policy is configured or the TPM refuses it.
 				tpmDevice, _ := cmd.Flags().GetString("tpm-device")
-				tpmSimulator, _ := cmd.Flags().GetBool("tpm-simulator")
 
-				unsealed, autoCloser, autoErr := tryBarrierPolicyAutoUnseal(context.Background(), logger, barrierSvc, dataDir, strategy, tpmDevice, tpmSimulator)
+				unsealed, autoCloser, autoErr := tryBarrierPolicyAutoUnseal(context.Background(), logger, barrierSvc, dataDir, strategy, tpmDevice)
 				switch {
 				case autoErr != nil:
 					logger.Warn("barrier TPM-policy auto-unseal failed, falling back to direct TPM unseal", "error", autoErr)
@@ -276,7 +279,7 @@ func runExtensionServe(cmd *cobra.Command, _ []string) error {
 				if unsealed {
 					tpmCloser = autoCloser
 				} else {
-					sealer, closer := probeTPMSealer(logger, dataDir, tpmDevice, tpmSimulator)
+					sealer, closer := probeTPMSealer(logger, dataDir, tpmDevice)
 					if sealer == nil {
 						return &DetailError{Err: ErrServeTPMOpenFailed, Detail: ": TPM device required for tpm2 barrier strategy"}
 					}
@@ -298,9 +301,8 @@ func runExtensionServe(cmd *cobra.Command, _ []string) error {
 				// store `xkey barrier init --strategy pkcs11` sealed it into,
 				// under the TPM's platform PCR policy, so no human types it.
 				tpmDevice, _ := cmd.Flags().GetString("tpm-device")
-				tpmSimulator, _ := cmd.Flags().GetBool("tpm-simulator")
 				closer, err := unsealWithExternalStrategy(barrierSvc, strategy, func() (xkms.SealingStrategy, io.Closer, error) {
-					return pkcs11BarrierStrategy(context.Background(), dataDir, tpmDevice, tpmSimulator)
+					return pkcs11BarrierStrategy(context.Background(), dataDir, tpmDevice)
 				})
 				if err != nil {
 					return err
@@ -366,7 +368,6 @@ func runExtensionServe(cmd *cobra.Command, _ []string) error {
 	}
 
 	pinTPMDevice, _ := cmd.Flags().GetString("tpm-device")
-	pinTPMSimulator, _ := cmd.Flags().GetBool("tpm-simulator")
 
 	persistedStrategy, loadErr := xkms.LoadPINStrategy(pinDir)
 	persistedTPM2 := loadErr == nil && persistedStrategy == qrdbsdk.PINStrategyTPM2
@@ -376,7 +377,7 @@ func runExtensionServe(cmd *cobra.Command, _ []string) error {
 	// subsequent PIN verification, not just the one Resolve performs here.
 	var pinTPMCloser io.Closer
 	pinTPMProvider := xkms.NewPINTPMProvider(func() (xkms.PINPlatformKeyStoreProvider, error) {
-		tpm, closer, err := openTPMModule(logger, dataDir, pinTPMDevice, pinTPMSimulator)
+		tpm, closer, err := openTPMModule(logger, dataDir, pinTPMDevice)
 		if err != nil {
 			return nil, err
 		}
@@ -467,14 +468,17 @@ func runExtensionServe(cmd *cobra.Command, _ []string) error {
 			AllowedDomains:        pol.ExtensionAllowedDomains,
 			BlockedDomains:        pol.ExtensionBlockedDomains,
 			MaxFillsPerMinute:     pol.ExtensionMaxFillsPerMinute,
+			UserCanConfigure:      pol.UserCanConfigureExtension,
 		})
 	}
 
 	if noAuth {
-		logger.Warn("CTAP2 authentication DISABLED for autofill (--no-auth)")
+		// A refusal stops the start: authentication would stay required with
+		// no authenticator set, and every fill would fail.
 		if err := autofillSvc.SetRequireAuthentication(false); err != nil {
-			logger.Warn("failed to disable autofill authentication", "error", err)
+			return &SentinelCauseError{Sentinel: ErrServeNoAuthRefused, Cause: err}
 		}
+		logger.Warn("CTAP2 authentication DISABLED for autofill (--no-auth)")
 	} else {
 		// Determine FIDO2 storage backend: barrier-backed or plain file.
 		// When the barrier is active, use the barrier backend so headless mode
@@ -669,8 +673,9 @@ func parseSlogLevel(s string) slog.Level {
 // PIN supplied it returns config.DefaultPolicy — the secure configuration —
 // and says so, because a daemon started by a user session has no SO at the
 // keyboard and the sealed file is a value any local user could have written
-// (#118). With an SO PIN supplied and a section that does not verify it
-// returns ErrServePolicyRefused, and the server does not start.
+// (#118). With an SO PIN supplied and a section that does not verify, or
+// whose seal is gone by the time it is loaded, it returns
+// ErrServePolicyRefused, and the server does not start.
 func serveEnterprisePolicy(cmd *cobra.Command, unified *config.Config, configDir string, logger *slog.Logger) (*config.PolicySection, error) {
 	if !config.IsEnterpriseMode(configDir) {
 		return nil, nil
@@ -690,6 +695,11 @@ func serveEnterprisePolicy(cmd *cobra.Command, unified *config.Config, configDir
 	policy, err := config.LoadVerifiedPolicy(unified, configDir, soPIN)
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrServePolicyRefused, Cause: err}
+	}
+	// The loader looks for the seal again. A seal seen above and gone since
+	// leaves the section unverified, not in personal mode.
+	if policy.State != config.PolicySealedVerified {
+		return nil, &SentinelCauseError{Sentinel: ErrServePolicyRefused, Cause: config.ErrPolicyUnverifiable}
 	}
 	logger.Info("enterprise policy verified", "state", policy.State.String())
 	return &policy.Policy, nil
@@ -952,21 +962,6 @@ func resolveTPMDevice(device string) string {
 	return defaultBarrierTPMDevice
 }
 
-// probeTPMModule attempts to open the TPM -- the hardware device at the
-// resolved path, or the in-process simulator when useSimulator is true --
-// for barrier unsealing. Returns (tpm, closer) if the TPM is available, or
-// (nil, nil) if not. The caller must close the returned io.Closer when the
-// TPM is no longer needed.
-//
-// It delegates to openTPMModule, the same TPM-opening primitive
-// newPINTPMProvider uses for PIN backend resolution, so the barrier and
-// PIN code paths never drift into different TPM configurations. It is the
-// one place that tolerates "no TPM" as a non-error, nil result rather than
-// propagating openTPMModule's error: probeTPMSealer (the barrier strategy
-// view) and tryBarrierPolicyAutoUnseal (the PCR-policy auto-unseal view,
-// barrier_auto_unseal.go) both need the full xkms.TrustedPlatformModule,
-// not just the narrower Sealer method set, so they share this rather than
-// each probing the TPM independently.
 // unsealWithExternalStrategy builds the strategy that sealed the barrier's
 // root key -- one the barrier service cannot assemble itself (pkcs11 or a
 // cloud KMS) -- injects it and unseals with it. The returned closer releases
@@ -988,8 +983,22 @@ func unsealWithExternalStrategy(barrierSvc *services.BarrierService, id xkms.Str
 	return closer, nil
 }
 
-func probeTPMModule(logger *slog.Logger, dataDir, device string, useSimulator bool) (xkms.TrustedPlatformModule, io.Closer) {
-	tpm, closer, err := openTPMModule(logger, dataDir, device, useSimulator)
+// probeTPMModule attempts to open the TPM -- the device at the resolved
+// path -- for barrier unsealing. Returns (tpm, closer) if the TPM is
+// available, or (nil, nil) if not. The caller must close the returned io.Closer when the
+// TPM is no longer needed.
+//
+// It delegates to openTPMModule, the same TPM-opening primitive
+// newPINTPMProvider uses for PIN backend resolution, so the barrier and
+// PIN code paths never drift into different TPM configurations. It is the
+// one place that tolerates "no TPM" as a non-error, nil result rather than
+// propagating openTPMModule's error: probeTPMSealer (the barrier strategy
+// view) and tryBarrierPolicyAutoUnseal (the PCR-policy auto-unseal view,
+// barrier_auto_unseal.go) both need the full xkms.TrustedPlatformModule,
+// not just the narrower Sealer method set, so they share this rather than
+// each probing the TPM independently.
+func probeTPMModule(logger *slog.Logger, dataDir, device string) (xkms.TrustedPlatformModule, io.Closer) {
+	tpm, closer, err := openTPMModule(logger, dataDir, device)
 	if err != nil {
 		logger.Debug("TPM unavailable, barrier TPM2 strategy unavailable", "error", err)
 		return nil, nil
@@ -1000,8 +1009,8 @@ func probeTPMModule(logger *slog.Logger, dataDir, device string, useSimulator bo
 // probeTPMSealer narrows probeTPMModule's result to the Sealer interface
 // the barrier strategy needs; see probeTPMModule for the shared
 // TPM-opening behaviour.
-func probeTPMSealer(logger *slog.Logger, dataDir, device string, useSimulator bool) (xkms.Sealer, io.Closer) {
-	return probeTPMModule(logger, dataDir, device, useSimulator)
+func probeTPMSealer(logger *slog.Logger, dataDir, device string) (xkms.Sealer, io.Closer) {
+	return probeTPMModule(logger, dataDir, device)
 }
 
 // pkcs11BarrierStrategy and cloudKMSBarrierStrategy build the external

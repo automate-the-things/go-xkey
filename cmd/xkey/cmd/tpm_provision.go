@@ -78,8 +78,8 @@ Examples:
   # Install with hierarchy authorization password
   xkey tpm install --auth mypassword
 
-  # Install using TPM simulator
-  xkey tpm install --simulator
+  # Install on a software TPM (swtpm) on its socket
+  xkey tpm install --device /run/swtpm/swtpm.sock
 
   # Install with custom PCR configuration
   xkey tpm install --pcr-bank sha256 --golden-pcrs 0,1,2,7 --platform-pcrs 7,11`,

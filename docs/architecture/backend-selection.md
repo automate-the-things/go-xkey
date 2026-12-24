@@ -1,6 +1,6 @@
 # Backend Selection Architecture
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > How xkey picks a default backend and routes GUI views to backends; cross-cutting, no feature folder.
 
 ## Overview
@@ -27,11 +27,11 @@ Setup Wizard → GUIConfig.SealerBackend → AdminService.SetDefaultBackend()
 
 | Component | Role |
 |-----------|------|
-| `SetupWizardService.ApplySetup()` | Auto-fills `SealerBackend` from `SealService.BestSealer()` if not explicitly chosen, else `"passphrase"` (`pkg/gui/services/setup_wizard_service.go:656-663`) |
-| `AdminService.SetDefaultBackend()` | Validates backend, updates registry defaults for all supported capabilities, syncs SealService, persists to config (`admin_service.go:836`) |
-| `AdminService.GetSystemDefaultBackend()` | Returns current default: SealService default, else the registry's `signing` default, else `"software"` (`admin_service.go:892`, `:823`) |
-| `SealService` | Manages sealers; `BestSealer()` picks the highest `SecurityLevel`, ties broken by ID (`seal_service.go:458`) |
-| `GUIConfig.SealerBackend` | Persistent storage in `gui.json` (`pkg/gui/config.go:153`) |
+| `SetupWizardService.ApplySetup()` | Auto-fills `SealerBackend` from `SealService.BestSealer()` if not explicitly chosen, else `"passphrase"` (`pkg/gui/services/setup_wizard_service.go:657-665`) |
+| `AdminService.SetDefaultBackend()` | Validates backend, updates registry defaults for all supported capabilities, syncs SealService, persists to config (`admin_service.go:892`) |
+| `AdminService.GetSystemDefaultBackend()` | Returns current default: SealService default, else the registry's `signing` default, else `"software"` (`admin_service.go:948`; the fallback is `GetDefaultBackend()` at `:879`) |
+| `SealService` | Manages sealers; `BestSealer()` picks the highest `SecurityLevel`, ties broken by ID (`seal_service.go:459`) |
+| `GUIConfig.SealerBackend` | Persistent storage in `gui.json` (`pkg/gui/config.go:154`, JSON key `sealer_backend`) |
 
 ### Auto-Selection Priority
 
@@ -45,15 +45,19 @@ Setup Wizard → GUIConfig.SealerBackend → AdminService.SetDefaultBackend()
 
 ```
 Keys.svelte (filter chips + dialog selector)
-  → KeyService.ListBackends('local') + KeyService.ListAllKeys('local')
+  → KeyService.ListBackends('local') + KeyService.ListRegisteredBackends()
+    + KeyService.ListAllKeys('local')
     → SDK transport client
       → go-xkms server backend routing
 ```
 
 `Keys.svelte` loads every key and filters client-side; per-key operations
 pass the key's backend (`KeyService.DeleteKey('local', backend, keyId)`).
-`KeyService.ListKeys(source, backend)` (`pkg/gui/services/key_service.go:349`)
-queries a single backend. The `source` parameter selects local vs remote
+`KeyService.ListKeys(source, backend)` (`pkg/gui/services/key_service.go:350`)
+queries a single backend.
+`KeyService.ListRegisteredBackends()` (`key_service.go:201`) lists the
+registered backends that can sign or encrypt, leaving out offline and failed
+ones. The `source` parameter selects local vs remote
 client; the `backend` parameter routes to a specific backend within the server.
 
 ### Views Using BackendSelector
@@ -92,7 +96,7 @@ The `BackendSelector` component filters backends by capability:
 <BackendSelector capability="fido2" bind:selected={selectedBackend} />
 ```
 
-Capabilities are defined in `pkg/backendregistry/types.go:113-121`:
+Capabilities are defined in `pkg/backendregistry/types.go:114-122`:
 
 | Capability | Description |
 |------------|-------------|

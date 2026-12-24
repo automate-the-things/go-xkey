@@ -1,11 +1,12 @@
 # SSH — API
 
-> **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkey` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 No REST/gRPC/QUIC/MCP transport surface belongs to xkey itself — the
 network transports for keys/host-keys/authorized-keys/`Session.Dial` are
 served by xkmsd and documented at
-[`../../../docs/ssh-keys/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/ssh-keys/api.md). This
+[`go-xkms/docs/ssh-keys/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/ssh-keys/api.md). This
 document covers what is reachable only through xkey: the GUI's Wails
 bindings, and the loopback WebSocket bridge the embedded console uses.
 
@@ -26,11 +27,17 @@ source file for exact field lists.
 | List SSH-capable backends | `ListBackends() ([]SSHBackendInfo, error)` |
 | Get/set the default backend | `GetDefaultBackend() string` / `SetDefaultBackend(backendID string) error` |
 | Algorithms a backend supports | `SupportedAlgorithms(backendID string) []string` |
-| Wiring (not Wails-bound) | `SetContext`, `SetEmbeddedClient`, `SetRemoteClientFunc`, `SetRegistry`, `SetAuditLogger`, `SetLogger` |
+| Whether keys live on a connected server | `Connected() bool` |
+| Go-side, not called by the frontend (Wails binds them too) | `SetContext`, `SetEmbeddedClient`, `SetServerClient`, `SetServerUnavailable`, `SetRegistry`, `SetAuditLogger`, `SetLogger` |
 
 Keys are always scoped `user`/`local` from the GUI (`sshDefaultScope`,
 `sshDefaultOwner`) — the CLI exposes the full scope/owner surface for
 multi-tenant use; the GUI operates a single local custodian.
+While a server is connected (`SetServerClient` with a non-nil client),
+every key operation runs on that xkmsd; `SetServerClient(nil)` returns the
+service to the local store. `SetServerUnavailable` records a connected
+server whose SSH API could not be dialed, and key operations then fail
+closed rather than fall back to the local store.
 `SupportedAlgorithms` derives its answer from the backend's registered
 category (software/tpm2/pkcs11/phone) via the SDK's
 `sshclient.SupportedAlgorithms` — the same mapping the CLI's `--type`
@@ -88,7 +95,7 @@ connection are resolved *before* the endpoint is returned
 (`open`/`resolveLocalParams`), so a bad key reference surfaces as a GUI
 dialog error rather than a WebSocket handshake failure. An issued-but-
 never-connected ticket is purged after 2 minutes
-(`consoleTicketTTL`). See [`../../../docs/ssh-sessions/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/ssh-sessions/engineering.md#websocket-wire-protocol) for the WebSocket wire protocol
+(`consoleTicketTTL`). See [`go-xkms/docs/ssh-sessions/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/ssh-sessions/engineering.md#websocket-wire-protocol) for the WebSocket wire protocol
 (binary terminal frames, JSON control frames, host-key confirmation
 round trip).
 
@@ -100,7 +107,7 @@ round trip).
 | List local agent/`~/.ssh` keys | `ListLocalKeys() ([]SSHLocalKeyInfo, error)` |
 
 A thin pass-through to `pkg/sshlocal` — see
-[engineering.md](engineering.md#package-xkeypkgsshlocal).
+[engineering.md](engineering.md#package-pkgsshlocal).
 
 ## `pkg/sshstore` and `pkg/sshlocal`
 
@@ -116,5 +123,5 @@ functions; there is no separate "API" for them beyond that Go surface.
 - [Engineering](engineering.md) — exported surface, invariants, tests
 - [CLI](cli.md) — the CLI's equivalent surface
 - Root SSH transports (REST/gRPC/QUIC/MCP/unix, `Session.Dial`, the
-  console wire protocol): [`../../../docs/ssh-keys/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/ssh-keys/api.md),
-  [`../../../docs/ssh-sessions/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/ssh-sessions/api.md)
+  console wire protocol): [`go-xkms/docs/ssh-keys/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/ssh-keys/api.md),
+  [`go-xkms/docs/ssh-sessions/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/ssh-sessions/api.md)

@@ -97,8 +97,7 @@ func init() {
 	secretServiceCmd.Flags().StringVar(&secretServiceBus, "bus", "session", "D-Bus bus to own org.freedesktop.secrets on (session or system)")
 	secretServiceCmd.Flags().StringVar(&barrierDataDir, "data-dir", "", "data directory for barrier storage (default: ~/.xkey/data)")
 	secretServiceCmd.Flags().StringVar(&barrierStrategy, "strategy", "", "barrier seal strategy override (default: the strategy the barrier was initialized with)")
-	secretServiceCmd.Flags().StringVar(&barrierTPMDevice, "tpm-device", "", "TPM device path for the tpm2 strategy (default: $TPM_DEVICE_PATH or /dev/tpmrm0)")
-	secretServiceCmd.Flags().BoolVar(&barrierTPMSimulator, "tpm-simulator", false, "use the in-process TPM simulator instead of a hardware device (requires a simulator build)")
+	secretServiceCmd.Flags().StringVar(&barrierTPMDevice, "tpm-device", "", "TPM device path, swtpm socket path (*.sock) or tcp://host:port address for the tpm2 strategy (default: $TPM_DEVICE_PATH or /dev/tpmrm0)")
 	addBarrierPasswordFlags(secretServiceCmd)
 }
 

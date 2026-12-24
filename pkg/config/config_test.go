@@ -329,8 +329,7 @@ func TestConfigYAMLRoundtrip(t *testing.T) {
 				Category: "tpm2",
 				Name:     "TPM Backend",
 				TPM2: &TPM2BackendConfig{
-					Device:    "/dev/tpmrm0",
-					Simulator: false,
+					Device: "/dev/tpmrm0",
 				},
 			},
 		},
@@ -400,7 +399,6 @@ func TestConfigYAMLRoundtrip(t *testing.T) {
 	assert.Equal(t, "tpm2", restored.Backends.Local[1].Category)
 	require.NotNil(t, restored.Backends.Local[1].TPM2)
 	assert.Equal(t, "/dev/tpmrm0", restored.Backends.Local[1].TPM2.Device)
-	assert.False(t, restored.Backends.Local[1].TPM2.Simulator)
 
 	require.Len(t, restored.Backends.Remote, 1)
 	assert.Equal(t, "xkms-1", restored.Backends.Remote[0].ID)

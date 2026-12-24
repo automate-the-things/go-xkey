@@ -37,7 +37,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/serverid"
 	"github.com/automate-the-things/go-xkey/pkg/serverregistry"
+	"github.com/automate-the-things/go-xkey/pkg/tokenstore"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
 )
@@ -53,6 +55,28 @@ type authTLSFixture struct {
 // a leaf certificate issued by a freshly generated CA. The CA is returned so a
 // test can decide whether the client should be able to reach the server.
 func newAuthTLSFixture(t *testing.T) *authTLSFixture {
+	t.Helper()
+	return newAuthTLSFixtureServing(t, func(w http.ResponseWriter, r *http.Request) {
+		var body string
+		switch r.URL.Path {
+		case "/health":
+			body = `{"status":"ok"}`
+		case "/api/v1/auth/refresh":
+			body = `{"access_token":"a","refresh_token":"r","token_type":"Bearer","expires_in":900}`
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(body))
+	})
+}
+
+// newAuthTLSFixtureServing is newAuthTLSFixture with the given handler. The
+// server asks for a client certificate and does not require one, so a handler
+// can serve the PIV login.
+func newAuthTLSFixtureServing(t *testing.T, handler http.HandlerFunc) *authTLSFixture {
 	t.Helper()
 
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -88,23 +112,10 @@ func newAuthTLSFixture(t *testing.T) *authTLSFixture {
 	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, caCert, &leafKey.PublicKey, caKey)
 	require.NoError(t, err)
 
-	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body string
-		switch r.URL.Path {
-		case "/health":
-			body = `{"status":"ok"}`
-		case "/api/v1/auth/refresh":
-			body = `{"access_token":"a","refresh_token":"r","token_type":"Bearer","expires_in":900}`
-		default:
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(body))
-	}))
+	srv := httptest.NewUnstartedServer(handler)
 	srv.TLS = &tls.Config{
 		MinVersion:   tls.VersionTLS13,
+		ClientAuth:   tls.RequestClientCert,
 		Certificates: []tls.Certificate{{Certificate: [][]byte{leafDER}, PrivateKey: leafKey}},
 	}
 	srv.StartTLS()
@@ -115,6 +126,14 @@ func newAuthTLSFixture(t *testing.T) *authTLSFixture {
 		caPEM:  pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}),
 		caCert: caCert,
 	}
+}
+
+// writeCAFile writes the fixture's CA to a PEM file, for --tls-ca.
+func (f *authTLSFixture) writeCAFile(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "ca.pem")
+	require.NoError(t, os.WriteFile(path, f.caPEM, 0o600))
+	return path
 }
 
 // seedAuthTrustStore points the trust store at a temporary directory and adds
@@ -364,15 +383,15 @@ func TestSessionLoginClient_UsesTrustStoreWhenUnpinned(t *testing.T) {
 	fixture := newAuthTLSFixture(t)
 	seedAuthTrustStore(t, fixture.caCert)
 
-	client, err := newSessionLoginClient(&serverregistry.ServerEntry{
-		URL:  fixture.server.URL,
-		Name: fixture.server.URL,
-	})
-	require.NoError(t, err)
-	require.NotNil(t, client)
-
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+
+	client, _, err := connectSession(ctx, &tokenstore.TokenEntry{ServerID: serverid.Of(fixture.server.Certificate())}, &serverregistry.ServerEntry{
+		URL:  fixture.server.URL,
+		Name: fixture.server.URL,
+	}, fixture.server.URL, "")
+	require.NoError(t, err)
+	require.NotNil(t, client)
 
 	pair, err := client.Refresh(ctx, "a-refresh-token")
 	require.NoError(t, err,
@@ -389,17 +408,14 @@ func TestSessionLoginClient_UnpinnedWithoutTheCARejects(t *testing.T) {
 	unrelated := newAuthTLSFixture(t)
 	seedAuthTrustStore(t, unrelated.caCert)
 
-	client, err := newSessionLoginClient(&serverregistry.ServerEntry{
-		URL:  fixture.server.URL,
-		Name: fixture.server.URL,
-	})
-	require.NoError(t, err)
-
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	_, err = client.Refresh(ctx, "a-refresh-token")
-	assert.Error(t, err,
+	_, _, err := connectSession(ctx, &tokenstore.TokenEntry{ServerID: serverid.Of(fixture.server.Certificate())}, &serverregistry.ServerEntry{
+		URL:  fixture.server.URL,
+		Name: fixture.server.URL,
+	}, fixture.server.URL, "")
+	assert.ErrorIs(t, err, ErrAuthConnectFailed,
 		"a store that does not contain the issuing CA must not verify the server")
 }
 
@@ -417,15 +433,15 @@ func TestSessionLoginClient_PinnedEntryStaysPinned(t *testing.T) {
 	pin, err := xkms.ComputeSPKIPin(fixture.server.Certificate())
 	require.NoError(t, err)
 
-	client, err := newSessionLoginClient(&serverregistry.ServerEntry{
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	client, _, err := connectSession(ctx, &tokenstore.TokenEntry{ServerID: serverid.Of(fixture.server.Certificate())}, &serverregistry.ServerEntry{
 		URL:           fixture.server.URL,
 		Name:          fixture.server.URL,
 		CAFingerprint: pin,
-	})
+	}, fixture.server.URL, "")
 	require.NoError(t, err)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 
 	pair, err := client.Refresh(ctx, "a-refresh-token")
 	require.NoError(t, err,
@@ -440,18 +456,15 @@ func TestSessionLoginClient_WrongPinRejects(t *testing.T) {
 	fixture := newAuthTLSFixture(t)
 	seedAuthTrustStore(t, fixture.caCert)
 
-	client, err := newSessionLoginClient(&serverregistry.ServerEntry{
-		URL:           fixture.server.URL,
-		Name:          fixture.server.URL,
-		CAFingerprint: "0000000000000000000000000000000000000000000000000000000000000000",
-	})
-	require.NoError(t, err)
-
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	_, err = client.Refresh(ctx, "a-refresh-token")
-	assert.Error(t, err,
+	_, _, err := connectSession(ctx, &tokenstore.TokenEntry{ServerID: serverid.Of(fixture.server.Certificate())}, &serverregistry.ServerEntry{
+		URL:           fixture.server.URL,
+		Name:          fixture.server.URL,
+		CAFingerprint: "0000000000000000000000000000000000000000000000000000000000000000",
+	}, fixture.server.URL, "")
+	assert.ErrorIs(t, err, ErrAuthConnectFailed,
 		"a wrong pin must be refused even though the CA is in the trust store")
 }
 

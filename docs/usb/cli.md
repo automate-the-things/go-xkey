@@ -1,9 +1,11 @@
 # USB — CLI
 
-> **Status: NORMATIVE** · Feature: `usb` · Module: `go-xkey` · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Feature: `usb` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 All USB commands live under `xkey usb` and are exempt from the LUKS unlock
-gate (`xkey/docs/luks/cli.md` "The unlock gate") — they must be reachable
+gate ([`docs/luks/cli.md`, "The unlock gate"](../luks/cli.md#the-unlock-gate-every-other-command);
+the group is in `luksExemptGroups`, `cmd/xkey/cmd/root.go`) — they must be reachable
 before (or regardless of) an encrypted home directory being unlocked.
 
 ## Portable disk images
@@ -19,23 +21,49 @@ sudo xkey usb create <device-or-image> [flags]
 | `--size` | string | `4G` | Total image size (e.g. `1G`, `4G`, `8G`). Ignored for block devices — the full device size is used |
 | `--binary` | stringArray | `[]` | Path to an xkey binary to include (repeatable). Defaults to the current binary |
 
-Prompts for a LUKS passphrase with confirmation. Requires root.
+Prompts for a LUKS passphrase with confirmation. When stdin is not a
+terminal it reads two lines from stdin instead (passphrase, then
+confirmation) with `fmt.Scanln` (`cmd/xkey/cmd/usb.go`), so a piped
+passphrase that contains a space is refused, as is an empty or mismatched
+one. Requires root.
+
+The host needs `sgdisk`, `partprobe` (or `partx`), `mkfs.vfat`, `mount` and
+`umount` on `PATH` (`pkg/usb/image.go`), loop devices for an image file, and
+kernel device-mapper (dm-crypt) support to format and open the LUKS2
+partition.
+
+The target must not exist yet: for an image file that already exists,
+`create` fails with `ErrImageExists`.
+
+Each binary is copied under its own file name, and the `xkey.sh` launcher
+runs only `xkey-linux-amd64`, `xkey-linux-arm64` or `xkey-linux-arm`
+(`pkg/usb/launcher.go`). Without `--binary`, the running program is copied
+under its own name, usually `xkey`, which the launcher does not run. Always
+pass `--binary` with a file of one of those names: copy a release asset,
+`xkey-<version>-linux-<arch>`, or your installed `xkey` to that name first:
 
 ```bash
-sudo xkey usb create /tmp/xkey.img --size 4G
+cp xkey-<version>-linux-amd64 xkey-linux-amd64
+cp xkey-<version>-linux-arm64 xkey-linux-arm64
 sudo xkey usb create /tmp/xkey.img --size 4G \
-  --binary ./build/xkey-linux-amd64 --binary ./build/xkey-linux-arm64
-sudo xkey usb create /dev/sdb                 # writes the whole device; --size ignored
+  --binary ./xkey-linux-amd64 --binary ./xkey-linux-arm64
+sudo xkey usb create /dev/sdb --binary ./xkey-linux-amd64   # writes the whole device; --size ignored
 ```
 
 ### `xkey usb status` — show image or device status
 
 ```bash
-xkey usb status [device-or-image]
+xkey usb status <device-or-image>
 ```
 
-Displays partition sizes, LUKS mount status, and binaries detected on the
-FAT32 partition. Does not require root.
+The argument is required (the help's `Use` line shows it in brackets, but
+the command takes exactly one argument). Prints the type (image file or
+block device), the total size, the FAT32 and LUKS2 sizes (computed from the
+fixed 512 MB layout, not read from the partition table), the LUKS status
+(`Unlocked` when the `xkey-usb-data` mapper is open, else `Locked`), and
+the binaries found on the FAT32 partition. Binaries are only found for a
+block device whose first partition is already mounted; for an image file
+the line reads `(not detected)`. Does not require root.
 
 ### `xkey usb update` — refresh binaries and launcher
 
@@ -51,15 +79,20 @@ Replaces binaries on the FAT32 partition and regenerates the launcher
 script. Requires root.
 
 ```bash
-sudo xkey usb update /tmp/xkey.img --binary ./build/xkey-linux-amd64
+sudo xkey usb update /tmp/xkey.img --binary ./xkey-linux-amd64
 ```
 
-### Flashing and testing an image
+### Flashing an image
 
 ```bash
 sudo dd if=/tmp/xkey.img of=/dev/sdX bs=4M status=progress
-qemu-system-x86_64 -drive file=/tmp/xkey.img,format=raw
 ```
+
+The image does not boot: it holds no bootloader, kernel or operating
+system, only the FAT32 partition (marker, `xkey.sh`, `README.txt`,
+binaries) and the LUKS2 data partition. To test it without a drive,
+attach the image file as a raw disk to a virtual machine that runs its
+own operating system and run `xkey.sh` from the first partition.
 
 ## Virtual CCID device
 
@@ -75,25 +108,38 @@ sudo xkey usb device start [flags]
 | `--transport` | string | `uhid` | USB transport: `uhid` (software HID emulation, any Linux) or `gadget` (real USB device, requires OTG hardware) |
 | `--udc` | string | (auto-detect) | UDC controller name for gadget mode |
 
+The three flags are bound to the keys `usb.device.backend`,
+`usb.device.transport` and `usb.device.udc` of the CLI's global viper. Only
+the flags set them: a config file or `XKEY_*` variable with these keys has
+no effect.
+
 Runs in the foreground until `Ctrl+C` or `SIGTERM`. Requires root or access
 to `/dev/uhid`.
 
-The keys come from the local app access setting
-(`usbDevicePKCS11Transport`, `cmd/xkey/cmd/usb_device.go`). Off (the
-default): the device opens the keys in this process. On: it uses the keys of
-the open, unlocked xKey over its socket, and fails with
-`ErrUSBDeviceGUINotListening` if none answers. It never falls back. Under
-`sudo`, both the settings file (`$XDG_CONFIG_HOME/xkey/gui.json`) and the
-socket path come from the environment `sudo` passes on, which is usually
-root's. Set `XKEY_IPC_SOCKET` to reach your own GUI's socket. See
+Local app access must be on (`usbDevicePKCS11Transport`,
+`cmd/xkey/cmd/usb_device.go`). The device then uses the keys of the open,
+unlocked xKey over its socket, and fails with `ErrUSBDeviceGUINotListening`
+if none answers. With it off, which is the default, `start` fails with
+`xkey/pkcs11: xkms service not initialized`: the command does not open the
+keys itself. Under `sudo`, both the settings file
+(`$XDG_CONFIG_HOME/xkey/gui.json`) and the socket path come from the
+environment `sudo` passes on, which is usually root's, so pass your own
+`HOME`, `XDG_CONFIG_HOME` and `XKEY_IPC_SOCKET`. See
 [../pkcs11/cli.md](../pkcs11/cli.md).
 
 ```bash
-sudo xkey usb device start                                   # UHID, software backend
-sudo xkey usb device start --device-backend tpm2
-sudo xkey usb device start --transport gadget
-sudo xkey usb device start --transport gadget --udc dummy_udc.0
+xkey app-access enable          # once; then open (or restart) and unlock xKey
+me=(HOME="$HOME" XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+    XKEY_IPC_SOCKET="$XKEY_IPC_SOCKET")
+sudo "${me[@]}" xkey usb device start                        # UHID, software backend
+sudo "${me[@]}" xkey usb device start --device-backend tpm2
+sudo "${me[@]}" xkey usb device start --transport gadget
+sudo "${me[@]}" xkey usb device start --transport gadget --udc dummy_udc.0
 ```
+
+`xkey app-access enable` only writes the settings file; an xKey app that
+is already open reads it at startup, so restart it after the command (the
+Settings toggle in the app applies at once).
 
 ### `xkey usb device status` — show virtual device status
 
@@ -101,8 +147,11 @@ sudo xkey usb device start --transport gadget --udc dummy_udc.0
 xkey usb device status
 ```
 
-Checks UHID availability, device identification, and whether a CCID
-device process is currently running.
+Prints UHID availability (`/dev/uhid`), USB gadget availability
+(`/sys/kernel/config/usb_gadget`), the first UDC controller in
+`/sys/class/udc` if there is one, whether any process has `/dev/uhid`
+open (a heuristic: it does not see a device in gadget mode, and it counts
+any other program that uses UHID), and the device name, serial, vendor ID and product ID.
 
 ### `xkey usb device stop` — stop the running device
 
@@ -115,7 +164,7 @@ IPC channel between them) — it only prints the same instructions below.
 Stop the running `xkey usb device start` directly:
 
 ```bash
-kill -TERM $(pgrep -f "xkey usb device start")
+sudo kill -TERM $(pgrep -f "xkey usb device start")
 ```
 
 ## Troubleshooting
@@ -123,10 +172,14 @@ kill -TERM $(pgrep -f "xkey usb device start")
 - **"device not available" / UHID errors** — confirm `/dev/uhid` exists
   and is accessible (root, or membership in whatever group your
   distribution grants `/dev/uhid` access to).
-- **"no unlocked xKey is listening"** — local app access is on, so the
-  device wants the open xKey's keys. Open and unlock xKey, or run `xkey
-  app-access disable` to use in-process keys.
-- **`--transport gadget` fails to bind** — needs real OTG hardware with a
+- **"no unlocked xKey is listening"** — the device needs the open xKey's
+  keys. Open and unlock xKey; under `sudo`, check that `XKEY_IPC_SOCKET`
+  names your GUI's socket.
+- **`xkey/pkcs11: xkms service not initialized`** — local app access is
+  off. Run `xkey app-access enable`, open and unlock xKey, then start the
+  device again.
+- **`--transport gadget` fails to bind** (`gadget: configfs not available`,
+  `gadget: UDC not found`) — needs ConfigFS and real OTG hardware with a
   UDC; `--udc` lets you pick one explicitly when auto-detection picks the
   wrong controller or more than one is present.
 - **`usb create`/`usb update` fail on a real device** — `ValidateBlockDevice`

@@ -109,7 +109,8 @@ type pairingTransport interface {
 // abortPairing disconnects transport and returns baseErr joined with any
 // disconnect failure. Used on runDevicePair's many early-return failure
 // paths so a failed disconnect from an already-failed pairing attempt is
-// never silently dropped.
+// never silently dropped. The BlueZ trust the transport granted to connect
+// is not kept on these paths: the deferred transport.Close revokes it.
 func abortPairing(transport pairingTransport, baseErr error) error {
 	if cerr := transport.Disconnect(); cerr != nil {
 		return errors.Join(baseErr, cerr)
@@ -131,20 +132,17 @@ type pairingSeams struct {
 	openBarrier  func(cmd *cobra.Command) (pairing.NoiseKeyBarrier, func(), error)
 }
 
-// newBLEPairingTransport opens the real BLE transport. It returns an
-// untyped nil on failure so the interface value is nil, not a typed nil.
-func newBLEPairingTransport(cfg *phone.BLETransportConfig) (pairingTransport, error) {
-	transport, err := phone.NewBLETransport(cfg)
-	if err != nil {
-		return nil, err
-	}
-	return transport, nil
+// openPairingPhoneLink opens pairing's link through the one phone-link seam
+// (phoneLink, device_session.go): Bluetooth in a release build, the loopback
+// software phone in a `softphone` build.
+func openPairingPhoneLink(cfg *phone.BLETransportConfig) (pairingTransport, error) {
+	return phoneLink.transport(cfg)
 }
 
 // pairSeams is the production wiring. Tests swap it for the duration of a
 // test and restore it.
 var pairSeams = pairingSeams{
-	newTransport: newBLEPairingTransport,
+	newTransport: openPairingPhoneLink,
 	loadDevices:  loadDevicesConfig,
 	saveDevices:  saveDevicesConfig,
 	loadTrust:    loadPairingAttestationTrust,
@@ -500,6 +498,11 @@ func runDevicePair(cmd *cobra.Command, args []string) (err error) {
 	// Save configuration
 	if err := pairSeams.saveDevices(cfg); err != nil {
 		return &SentinelCauseError{Sentinel: ErrDeviceConfigSaveFailed, Cause: err}
+	}
+	// The pairing is on record, so the BlueZ trust the transport granted to
+	// connect stays. On every earlier return the deferred Close revokes it.
+	if keeper, ok := transport.(interface{ KeepTrust() }); ok {
+		keeper.KeepTrust()
 	}
 
 	fmt.Println()

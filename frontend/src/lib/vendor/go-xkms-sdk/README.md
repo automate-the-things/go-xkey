@@ -6,7 +6,7 @@ The one change: each test file starts with `// @vitest-environment node`,
 the environment go-xkms runs them in (this app's default is jsdom, whose
 `ArrayBuffer` is not the one `TextEncoder` returns).
 go-xkms's TypeScript SDK (`@go-xkms/sdk`) is not published to a registry, and
-this repository no longer sits inside the go-xkms tree, so the frontend
+this repository is separate from the go-xkms tree, so the frontend
 cannot alias the SDK source through `../../sdk/ts`.
 
 `SSHConsole.svelte` still imports `@go-xkms/sdk/ssh-console`; `tsconfig.json`

@@ -1,9 +1,10 @@
 # Agent Automation — API
 
-> **Status: NORMATIVE** · Feature: `agent-automation` · Module: `go-xkey` · Last verified: 2026-09-28
+> **Status: NORMATIVE** · Feature: `agent-automation` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 Transport shapes:
-[`../../../docs/key-management/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/api.md).
+[`go-xkms/docs/key-management/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/api.md).
 
 ## There is no network API, and that is the design
 
@@ -19,9 +20,9 @@ the PIN was verified, and a ceremony with no PIN carries no UV.
 
 | Property | Value |
 |---|---|
-| Path | `--socket` / `XKEY_IPC_SOCKET` if set; else `<XKEY_HOME>/run/xkey.sock` when `XKEY_HOME` is set (a hashed runtime-dir path if that would exceed the `sun_path` limit); else `<runtime dir>/xkey/xkey.sock`, where the runtime dir is `$XDG_RUNTIME_DIR`, or on macOS `$TMPDIR` then `~/Library/Caches`, or elsewhere `~/.xkey/run` (`pkg/ipc/socket.go:72` `DefaultSocketPath`, `:136` `runtimeDirFor`). Never a shared directory such as `/tmp` |
+| Path | `--socket` / `XKEY_IPC_SOCKET` if set; else `<XKEY_HOME>/run/xkey.sock` when `XKEY_HOME` is set (a hashed runtime-dir path if that would exceed the `sun_path` limit); else `<runtime dir>/xkey/xkey.sock`, where the runtime dir is `$XDG_RUNTIME_DIR`, or under `sudo` `/run/user/$SUDO_UID` when that directory is the invoking user's own and mode `0700`, or on macOS `$TMPDIR` then `~/Library/Caches`, or elsewhere `~/.xkey/run` (`pkg/ipc/socket.go` `DefaultSocketPath`, `runtimeDirFor`). Never a shared directory such as `/tmp` |
 | Transport | Unix domain socket |
-| Access control | filesystem permissions, enforced on both ends: the socket directory must be yours, not a symlink, mode exactly `0700` (`pkg/ipc/socketdir.go:51`); the client also checks the listener's kernel-reported uid (`pkg/ipc/peercred.go:26`) |
+| Access control | filesystem permissions, enforced on both ends: the socket directory must be yours, not a symlink, mode exactly `0700` (`pkg/ipc/socketdir.go` `validateSocketDir`); the client also checks the listener's kernel-reported uid (`pkg/ipc/peercred.go` `verifyPeer`) |
 | Clients | `xkey unlock`, `xkey touch`, `xkey fido2 status`, `xkey auth`, the browser extension's native-messaging host, `go-xkms/sdk/go` |
 | Implementation | `pkg/ipc` |
 
@@ -32,7 +33,7 @@ and it is why the socket lives in a per-user runtime directory.
 Because `xkey unlock` sends the user PIN over this socket, a client must never
 talk to a listener another user planted. Every xkey IPC client — `ipc.Client`,
 the PKCS#11 module transport, the native-messaging host — connects through
-`ipc.Dial` (`pkg/ipc/client.go:273`), which refuses:
+`ipc.Dial` (`pkg/ipc/client.go`), which refuses:
 
 | Refusal | Error | When |
 |---|---|---|
@@ -43,13 +44,13 @@ the PKCS#11 module transport, the native-messaging host — connects through
 
 Root is trusted because it can already read anything the socket protects; the
 `sudo` user is trusted because `sudo xkey fido2` serves the invoking user, whose
-clients then see a listener running as uid 0 (`pkg/ipc/socketdir.go:36`
+clients then see a listener running as uid 0 (`pkg/ipc/socketdir.go`
 `trustedUIDs`).
 
 Handler failures reach the client as fixed text: `ipc: handler returned error`,
 or the bare sentinel for the few user-actionable classes (invalid message,
 barrier sealed, browser extension disabled). The detail is logged by the
-server, never echoed (`pkg/ipc/server.go:710-728` `clientErrorMessage`).
+server, never echoed (`pkg/ipc/server.go` `clientErrorMessage`).
 
 Several instances can run side by side under one UID, one per `XKEY_HOME`. Each
 derives its own socket, and every command resolves the socket the same way, so
@@ -57,10 +58,11 @@ an agent whose environment names instance A never reaches instance B.
 
 ## The presence handler seam
 
-The one Go API this feature owns is the handler an authenticator is built with:
+The Go seam this feature rests on is the handler an authenticator is built
+with. The authenticator lives in go-xkms; the socket handler lives here:
 
 ```go
-// pkg/fido2/authenticator
+// go-xkms/pkg/fido2/authenticator
 type Config struct {
     // ...
     UserPresenceHandler UserPresenceHandler // required; nil is ErrUserPresenceHandlerRequired
@@ -109,7 +111,7 @@ to loopback and leave it off outside test runs.
 
 The ordinary WebAuthn ceremonies —
 [`../headless-webauthn/api.md`](../headless-webauthn/api.md) and
-[`../../../docs/webauthn/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/api.md). No additional
+[`go-xkms/docs/webauthn/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/api.md). No additional
 field, header or claim marks a login as automated. The UP and UV flags are the
 ordinary ones, and true.
 

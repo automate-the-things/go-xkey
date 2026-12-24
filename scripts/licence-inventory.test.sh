@@ -22,19 +22,32 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/bin" "$WORK/modcache"
 
-# The stand-in go: `go env GOMODCACHE|GOPATH` and `go list`. go list prints
+# The stand-in go: `go env GOMODCACHE|GOPATH`, `go mod download` (which
+# writes its arguments to FAKE_GO_DOWNLOADS and exits FAKE_GO_DOWNLOAD_RC)
+# and `go list`. go list prints
 # FAKE_GO_LIST, plus FAKE_GO_LIST_AMD64 for GOARCH=amd64 and
 # FAKE_GO_LIST_GUI when the tags leave out nogui, and exits FAKE_GO_RC.
 cat >"$WORK/bin/go" <<'EOF'
 #!/usr/bin/env bash
 case "$1" in
-env) echo "$FAKE_MODCACHE" ;;
+env) if [ "${2:-}" = GOPATH ]; then echo "$FAKE_GOPATH"; else echo "$FAKE_MODCACHE"; fi ;;
+mod)
+	[ "${2:-}" = download ] || exit 2
+	shift 2
+	[ -z "${FAKE_GO_DOWNLOADS:-}" ] || printf '%s\n' "$@" >"$FAKE_GO_DOWNLOADS"
+	exit "${FAKE_GO_DOWNLOAD_RC:-0}"
+	;;
 list)
 	tags=
-	while [ $# -gt 0 ]; do
-		[ "$1" = -tags ] && tags=$2
-		shift
+	for i in $(seq 1 $#); do
+		[ "${!i}" != -tags ] || { j=$((i + 1)); tags=${!j}; }
 	done
+	mods=
+	for a in "$@"; do [ "$a" != -m ] || mods=1; done
+	if [ -n "$mods" ]; then
+		cat "$FAKE_GO_MODS"
+		exit "${FAKE_GO_RC:-0}"
+	fi
 	cat "$FAKE_GO_LIST"
 	[ "$GOARCH" != amd64 ] || [ -z "${FAKE_GO_LIST_AMD64:-}" ] || cat "$FAKE_GO_LIST_AMD64"
 	case ",$tags," in *,nogui,*) ;; *) [ -z "${FAKE_GO_LIST_GUI:-}" ] || cat "$FAKE_GO_LIST_GUI" ;; esac
@@ -43,13 +56,23 @@ list)
 *) exit 2 ;;
 esac
 EOF
-# The stand-in trivy prints FAKE_TRIVY_JSON and exits FAKE_TRIVY_RC.
+# The stand-in trivy prints FAKE_TRIVY_JSON and exits FAKE_TRIVY_RC; asked
+# its version, it reports FAKE_TRIVY_VERSION, by default the pin.
+PIN=$(tr -d '[:space:]' <"$ROOT/.trivy-version")
 cat >"$WORK/bin/trivy" <<'EOF'
 #!/usr/bin/env bash
+if [ "${1:-}" = --version ]; then
+	echo "Version: ${FAKE_TRIVY_VERSION:-$FAKE_TRIVY_PIN}"
+	exit 0
+fi
 cat "$FAKE_TRIVY_JSON"
 exit "${FAKE_TRIVY_RC:-0}"
 EOF
-chmod +x "$WORK/bin/go" "$WORK/bin/trivy"
+# The trivy `make install-trivy` puts in GOPATH/bin always reports the pin.
+mkdir -p "$WORK/gopath/bin" "$WORK/nogopath"
+printf '#!/usr/bin/env bash
+FAKE_TRIVY_VERSION= exec %q "$@"\n' "$WORK/bin/trivy" >"$WORK/gopath/bin/trivy"
+chmod +x "$WORK/bin/go" "$WORK/bin/trivy" "$WORK/gopath/bin/trivy"
 
 printf '# test list\nMIT  # comment\nApache-2.0\nBSD-3-Clause\n' >"$WORK/allowlist"
 T=$'\t'
@@ -65,6 +88,12 @@ T=$'\t'
 } >"$WORK/golist"
 echo "example.com/guionly${T}v3.0.0" >"$WORK/golist-gui"
 echo "example.com/amd64only${T}v5.0.0" >"$WORK/golist-amd64"
+# The resolved module graph (go list -m all) holds what the variants link
+# and a module only the tests use.
+{
+	LC_ALL=C sort -u "$WORK/golist" "$WORK/golist-gui" "$WORK/golist-amd64"
+	echo "example.com/testonly${T}v0.3.0"
+} >"$WORK/gomods"
 : >"$WORK/empty"
 cat >"$WORK/trivy.json" <<'EOF'
 {"Results": [
@@ -77,29 +106,158 @@ cat >"$WORK/trivy.json" <<'EOF'
   {"Name": "example.com/upstream", "Version": "v1.0.0", "Licenses": ["AGPL-3.0-only"]},
   {"Name": "example.com/fork", "Version": "v1.0.1", "Licenses": ["Apache-2.0"]},
   {"Name": "example.com/guionly", "Version": "v3.0.0", "Licenses": ["MIT"]},
-  {"Name": "example.com/amd64only", "Version": "v5.0.0", "Licenses": ["MIT"]}
+  {"Name": "example.com/amd64only", "Version": "v5.0.0", "Licenses": ["MIT"]},
+  {"Name": "example.com/testonly", "Version": "v0.3.0", "Licenses": ["MIT"]}
  ]}
 ]}
 EOF
 echo '{"Results": []}' >"$WORK/trivy-none.json"
+echo '{"Results": [{"Target": "go.mod", "Class": "lang-pkgs", "Packages": []}]}' >"$WORK/trivy-nopkgs.json"
 cat >"$WORK/package-lock.json" <<'EOF'
 {"lockfileVersion": 3, "packages": {
  "": {"name": "frontend", "license": "MIT"},
  "node_modules/shipped": {"version": "1.0.0", "license": "MIT"},
  "node_modules/devtool": {"version": "2.0.0", "license": "0BSD", "dev": true},
  "node_modules/a/node_modules/either": {"version": "3.0.0", "license": "(MIT OR Apache-2.0)", "dev": true},
- "node_modules/nolicence": {"version": "4.0.0", "dev": true}
+ "node_modules/nolicence": {"version": "4.0.0", "dev": true},
+ "node_modules/bundleddev": {"version": "5.0.0", "license": "MIT", "dev": true},
+ "node_modules/unbundled": {"version": "6.0.0", "license": "MIT"},
+ "node_modules/otherversion": {"version": "7.0.0", "license": "MIT"},
+ "node_modules/shipped/node_modules/otherversion": {"version": "7.0.1", "license": "MIT"},
+ "node_modules/cssonly": {"version": "8.0.0", "license": "MIT", "dev": true},
+ "node_modules/shipped/node_modules/cssonly": {"version": "8.1.0", "license": "MIT", "dev": true},
+ "node_modules/@scope/cssplugin": {"version": "9.0.0", "license": "MIT", "dev": true},
+ "node_modules/cssprocessor": {"version": "10.0.0", "license": "MIT", "dev": true},
+ "node_modules/aliased": {"name": "realpkg", "version": "11.0.0", "license": "MIT"},
+ "node_modules/cssalias": {"name": "@real/stylepkg", "version": "12.0.0", "license": "MIT", "dev": true}
 }}
 EOF
+# The stylesheets the production build resolved, as its record lists them
+# (relative to frontend/): app.css imports cssonly, whose stylesheet imports
+# @scope/cssplugin's. An unused stylesheet imports cssprocessor, which the
+# build never reads, so the record leaves it out. The record names the npm
+# alias cssalias by its installation directory, as the build resolved it.
+printf '%s\n' src/app.css node_modules/cssonly/index.css node_modules/@scope/cssplugin/css/base.css \
+	node_modules/cssalias/dist/theme.css src/views/local.css >"$WORK/stylesheets.txt"
+printf '@import "cssprocessor";\n' >"$WORK/unused.css"
+printf '%s\n' src/app.css node_modules/notlocked/index.css >"$WORK/stylesheets-unlocked.txt"
+: >"$WORK/stylesheets-empty.txt"
+# The production build's notices (vite build.license): one `## name -
+# version (licence)` heading per bundled package, then other sections.
+cat >"$WORK/notices.md" <<'EOF'
+# Licenses
 
-# run [VAR=value...] runs the inventory on the fixtures; it leaves the
+The app bundles dependencies which contain the following licenses:
+
+## shipped - 1.0.0 (MIT)
+
+MIT License
+
+## bundleddev - 5.0.0 (MIT)
+
+## otherversion - 7.0.1 (MIT)
+
+## realpkg - 11.0.0 (MIT)
+
+## Source file copyright headers
+
+### unbundled - 6.0.0
+EOF
+printf '# Licenses\n\n## Source file copyright headers\n' >"$WORK/notices-none.md"
+# Notices naming a version the lockfile does not hold.
+{
+	cat "$WORK/notices.md"
+	printf '\n## shipped - 1.0.9 (MIT)\n'
+} >"$WORK/notices-unlocked.md"
+# The vendored go-xkms SDK: a README naming the release, sources with a
+# licence header, and a test file without one.
+mkdir -p "$WORK/sdk"
+echo 'Copied from sdk/ts/src/ in go-xkms v1.2.3-alpha, the release go.mod requires.' >"$WORK/sdk/README.md"
+cat >"$WORK/sdk/ssh-console.ts" <<'EOF'
+// Copyright (c) 2025 Example
+//
+// go-xkms is dual-licensed:
+//
+//  1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//
+//  2. Commercial License
+//     Contact licensing@example.com.
+
+export const x = 1;
+EOF
+cp "$WORK/sdk/ssh-console.ts" "$WORK/sdk/protocol.ts"
+echo 'import { x } from "./ssh-console";' >"$WORK/sdk/ssh-console.test.ts"
+mkdir -p "$WORK/sdk-mixed" "$WORK/sdk-nover"
+cp "$WORK/sdk/README.md" "$WORK/sdk/ssh-console.ts" "$WORK/sdk-mixed/"
+printf '// Copyright (c) 2025 Example\n// SPDX-License-Identifier: MIT\nexport const y = 2;\n' >"$WORK/sdk-mixed/protocol.ts"
+echo 'Copied from go-xkms.' >"$WORK/sdk-nover/README.md"
+cp "$WORK/sdk/ssh-console.ts" "$WORK/sdk-nover/"
+# Vite configs: the SDK directory comes from the @go-xkms/sdk alias, which
+# path.resolve takes from the frontend directory (the config's).
+cat >"$WORK/vite.config.ts" <<'EOF'
+export default defineConfig({
+  resolve: {
+    alias: {
+      '$lib': path.resolve('./src/lib'),
+      '@go-xkms/sdk/ssh-console': path.resolve('./src/lib/vendor/go-xkms-sdk/ssh-console.ts'),
+    },
+  },
+});
+EOF
+printf "      '@go-xkms/sdk/ssh-console': path.resolve('./src/vendor/sdk/ssh-console.ts'),\n" >"$WORK/vite-moved.config.ts"
+printf "export default defineConfig({});\n" >"$WORK/vite-noalias.config.ts"
+printf "      '@go-xkms/sdk/ssh-console': path.resolve('./src/gone/ssh-console.ts'),\n" >"$WORK/vite-gone.config.ts"
+
+# The checkout the inventory runs in: the script, and every input at the
+# path it reads, since it takes none of them from the environment.
+PINFILE=.trivy-version
+NOTICES=frontend/dist/THIRD-PARTY-NOTICES.md
+VITE=frontend/vite.config.ts
+SDK=frontend/src/lib/vendor/go-xkms-sdk
+SHEETS=frontend/node_modules/.cache/xkey-licence/stylesheets.txt
+BASE="$WORK/base"
+REPO="$WORK/repo"
+mkdir -p "$BASE/scripts" "$BASE/docs" "$BASE/frontend/dist" "$BASE/frontend/src/lib/vendor"
+cp "$SCRIPT" "$BASE/scripts/licence-inventory.sh"
+printf '%s\n' "$PIN" >"$BASE/$PINFILE"
+echo 'module example.com/fixture' >"$BASE/go.mod"
+cp "$WORK/allowlist" "$BASE/docs/licence-allowlist"
+cp "$WORK/package-lock.json" "$BASE/frontend/package-lock.json"
+cp "$WORK/notices.md" "$BASE/$NOTICES"
+cp "$WORK/vite.config.ts" "$BASE/$VITE"
+cp -R "$WORK/sdk" "$BASE/$SDK"
+mkdir -p "$BASE/$(dirname "$SHEETS")"
+cp "$WORK/stylesheets.txt" "$BASE/$SHEETS"
+cp "$WORK/unused.css" "$BASE/frontend/src/unused.css"
+
+# run [@PATH=SOURCE...] [VAR=value...] copies the checkout, puts SOURCE (a
+# file or a directory; an empty SOURCE removes PATH) at PATH in the copy,
+# and runs the inventory there with the VAR=value settings. It leaves the
 # output in $WORK/out and the exit code in RC.
 run() {
+	local a rel src envs=()
+	rm -rf "$REPO"
+	cp -R "$BASE" "$REPO"
+	for a in "$@"; do
+		case "$a" in
+		@*=*)
+			rel=${a%%=*}
+			rel=${rel#@}
+			src=${a#*=}
+			rm -rf "${REPO:?}/$rel"
+			if [ -n "$src" ]; then
+				mkdir -p "$(dirname "$REPO/$rel")"
+				cp -R "$src" "$REPO/$rel"
+			fi
+			;;
+		*) envs+=("$a") ;;
+		esac
+	done
 	env PATH="$WORK/bin:$PATH" GO="$WORK/bin/go" TRIVY="$WORK/bin/trivy" \
-		XKEY_RELEASE_TAGS=tpm2,pkcs11 LICENCE_ALLOWLIST="$WORK/allowlist" \
-		PACKAGE_LOCK="$WORK/package-lock.json" FAKE_MODCACHE="$WORK/modcache" \
-		FAKE_GO_LIST="$WORK/golist" FAKE_GO_LIST_GUI="$WORK/golist-gui" \
-		FAKE_TRIVY_JSON="$WORK/trivy.json" "$@" "$SCRIPT" >"$WORK/out" 2>"$WORK/err"
+		XKEY_RELEASE_TAGS=tpm2,pkcs11 FAKE_MODCACHE="$WORK/modcache" \
+		FAKE_GOPATH="$WORK/gopath" FAKE_TRIVY_PIN="$PIN" \
+		FAKE_GO_LIST="$WORK/golist" FAKE_GO_LIST_GUI="$WORK/golist-gui" FAKE_GO_MODS="$WORK/gomods" \
+		FAKE_TRIVY_JSON="$WORK/trivy.json" "${envs[@]}" "$REPO/scripts/licence-inventory.sh" >"$WORK/out" 2>"$WORK/err"
 	RC=$?
 }
 
@@ -116,37 +274,125 @@ ALL=standard,fips,cli,cli-fips
 section "statuses"
 run
 eq "an off-list licence does not fail the inventory" 0 "$RC"
-eq "allowed licence" "v1.0.0${T}MIT${T}$ALL${T}allowed" "$(line go example.com/allowed)"
-eq "off-list licence" "v2.0.0${T}AGPL-3.0-only${T}$ALL${T}off-list" "$(line go example.com/offlist)"
-eq "no licence detected is unknown" "v0.1.0${T}-${T}$ALL${T}unknown" "$(line go example.com/nolicence)"
-eq "a module Trivy did not report is unknown" "v0.2.0${T}-${T}$ALL${T}unknown" "$(line go example.com/notscanned)"
-eq "two allowed licences are allowed" "v1.1.0${T}Apache-2.0,BSD-3-Clause${T}$ALL${T}allowed" "$(line go example.com/two-allowed)"
-eq "an allowed and an off-list licence are off-list" "v1.2.0${T}Apache-2.0,TPM-2${T}$ALL${T}off-list" "$(line go example.com/two-mixed)"
-eq "a replaced module carries its replacement's licence" "v1.0.1${T}Apache-2.0${T}$ALL${T}allowed" "$(line go 'example.com/upstream => example.com/fork')"
-eq "a module only the GUI variants link" "v3.0.0${T}MIT${T}standard,fips${T}allowed" "$(line go example.com/guionly)"
+eq "allowed licence" "v1.0.0${T}MIT${T}$ALL${T}-${T}allowed" "$(line go example.com/allowed)"
+eq "off-list licence" "v2.0.0${T}AGPL-3.0-only${T}$ALL${T}-${T}off-list" "$(line go example.com/offlist)"
+eq "no licence detected is unknown" "v0.1.0${T}-${T}$ALL${T}-${T}unknown" "$(line go example.com/nolicence)"
+eq "a module Trivy did not report is unknown" "v0.2.0${T}-${T}$ALL${T}-${T}unknown" "$(line go example.com/notscanned)"
+eq "two allowed licences are allowed" "v1.1.0${T}Apache-2.0,BSD-3-Clause${T}$ALL${T}-${T}allowed" "$(line go example.com/two-allowed)"
+eq "an allowed and an off-list licence are off-list" "v1.2.0${T}Apache-2.0,TPM-2${T}$ALL${T}-${T}off-list" "$(line go example.com/two-mixed)"
+eq "a replaced module carries its replacement's licence" "v1.0.1${T}Apache-2.0${T}$ALL${T}-${T}allowed" "$(line go 'example.com/upstream => example.com/fork')"
+eq "a module only the GUI variants link" "v3.0.0${T}MIT${T}standard,fips${T}-${T}allowed" "$(line go example.com/guionly)"
+eq "a module in the graph that no variant links is not shipped" "v0.3.0${T}MIT${T}not-shipped${T}-${T}allowed" "$(line go example.com/testonly)"
 eq "a module listed twice is one line" 1 "$(line go example.com/allowed | wc -l | tr -d ' ')"
-eq "shipped npm package" "1.0.0${T}MIT${T}standard,fips${T}allowed" "$(line npm shipped)"
-eq "dev npm package, off-list" "2.0.0${T}0BSD${T}dev${T}off-list" "$(line npm devtool)"
-eq "nested npm package, allowed SPDX expression" "3.0.0${T}(MIT OR Apache-2.0)${T}dev${T}allowed" "$(line npm either)"
-eq "npm package with no licence is unknown" "4.0.0${T}-${T}dev${T}unknown" "$(line npm nolicence)"
+eq "an npm package the production bundle holds ships in the GUI variants" "1.0.0${T}MIT${T}standard,fips${T}-${T}allowed" "$(line npm shipped)"
+eq "a dev npm package the bundle holds ships, and keeps its dev mark" "5.0.0${T}MIT${T}standard,fips${T}dev${T}allowed" "$(line npm bundleddev)"
+eq "a non-dev npm package the bundle does not hold is not shipped" "6.0.0${T}MIT${T}not-shipped${T}-${T}allowed" "$(line npm unbundled)"
+eq "a bundled name at another version does not ship this one" "7.0.0${T}MIT${T}not-shipped${T}-${T}allowed" "$(line npm otherversion | head -n 1)"
+eq "the bundled version of that name ships" "7.0.1${T}MIT${T}standard,fips${T}-${T}allowed" "$(line npm otherversion | tail -n 1)"
+eq "the vendored go-xkms SDK has a row with its release, its header's licence and the GUI variants" \
+	"v1.2.3-alpha${T}AGPL-3.0-only OR LicenseRef-go-xkms-Commercial${T}standard,fips${T}-${T}off-list" "$(line vendored @go-xkms/sdk)"
+eq "a package the build's stylesheets read ships, though the notices omit it" "8.0.0${T}MIT${T}standard,fips${T}dev${T}allowed" "$(line npm cssonly | head -n 1)"
+eq "a nested copy of that package does not" "8.1.0${T}MIT${T}not-shipped${T}dev${T}allowed" "$(line npm cssonly | tail -n 1)"
+eq "a package only another package's stylesheet imports ships" "9.0.0${T}MIT${T}standard,fips${T}dev${T}allowed" "$(line npm @scope/cssplugin)"
+eq "a package only an unused stylesheet imports does not ship" "10.0.0${T}MIT${T}not-shipped${T}dev${T}allowed" "$(line npm cssprocessor)"
+eq "an npm alias has the row of the package it installs, which the notices name" "11.0.0${T}MIT${T}standard,fips${T}-${T}allowed" "$(line npm realpkg)"
+eq "an npm alias has no row of its own" "" "$(line npm aliased)"
+eq "an npm alias whose stylesheet the build read ships under the package's name" "12.0.0${T}MIT${T}standard,fips${T}dev${T}allowed" "$(line npm @real/stylepkg)"
+eq "dev npm package, off-list" "2.0.0${T}0BSD${T}not-shipped${T}dev${T}off-list" "$(line npm devtool)"
+eq "nested npm package, allowed SPDX expression" "3.0.0${T}(MIT OR Apache-2.0)${T}not-shipped${T}dev${T}allowed" "$(line npm either)"
+eq "npm package with no licence is unknown" "4.0.0${T}-${T}not-shipped${T}dev${T}unknown" "$(line npm nolicence)"
 eq "the output is sorted" "$(LC_ALL=C sort "$WORK/out")" "$(cat "$WORK/out")"
 
+section "the vendored SDK the build resolves"
+run @$VITE="$WORK/vite-moved.config.ts" @frontend/src/vendor/sdk="$WORK/sdk" @$SDK=
+eq "the directory of the Vite alias is read" 0 "$RC"
+eq "the SDK row comes from the aliased directory" \
+	"v1.2.3-alpha${T}AGPL-3.0-only OR LicenseRef-go-xkms-Commercial${T}standard,fips${T}-${T}off-list" "$(line vendored @go-xkms/sdk)"
+
+section "module sources"
+run FAKE_GO_DOWNLOADS="$WORK/downloads"
+eq "every module of the graph is fetched, a replaced one as its replacement" \
+	"example.com/allowed@v1.0.0 example.com/amd64only@v5.0.0 example.com/fork@v1.0.1 example.com/guionly@v3.0.0 example.com/nolicence@v0.1.0 example.com/notscanned@v0.2.0 example.com/offlist@v2.0.0 example.com/testonly@v0.3.0 example.com/two-allowed@v1.1.0 example.com/two-mixed@v1.2.0" \
+	"$(LC_ALL=C sort "$WORK/downloads" | paste -sd' ' -)"
+
 section "variants per architecture"
-run LICENCE_ARCHES="amd64 arm64" FAKE_GO_LIST_AMD64="$WORK/golist-amd64"
-eq "every architecture collapses to the variant" "v1.0.0${T}MIT${T}$ALL${T}allowed" "$(line go example.com/allowed)"
-eq "a module one architecture links names it" "v5.0.0${T}MIT${T}standard/amd64,fips/amd64,cli/amd64,cli-fips/amd64${T}allowed" "$(line go example.com/amd64only)"
+run FAKE_GO_LIST_AMD64="$WORK/golist-amd64"
+eq "every architecture collapses to the variant" "v1.0.0${T}MIT${T}$ALL${T}-${T}allowed" "$(line go example.com/allowed)"
+eq "a module one architecture links names it" "v5.0.0${T}MIT${T}standard/amd64,fips/amd64,cli/amd64,cli-fips/amd64${T}-${T}allowed" "$(line go example.com/amd64only)"
 
 section "failures exit non-zero"
 run FAKE_GO_RC=1
 fails "a failing go list fails"
+run FAKE_GO_DOWNLOAD_RC=1
+fails "a failing module download fails"
 run FAKE_TRIVY_RC=1
 fails "a failing trivy fails"
 run FAKE_TRIVY_JSON="$WORK/trivy-none.json"
 fails "trivy without go.mod's modules fails"
+run FAKE_TRIVY_JSON="$WORK/trivy-nopkgs.json"
+fails "trivy with go.mod but no Go package fails"
 run FAKE_GO_LIST="$WORK/empty" FAKE_GO_LIST_GUI=
 fails "an empty module list fails"
+run FAKE_GO_MODS="$WORK/empty"
+fails "an empty module graph fails"
+run @$NOTICES=
+fails "without the production build's notices it fails"
+run @$NOTICES="$WORK/notices-none.md"
+fails "notices that name no bundled package fail"
+run @$NOTICES="$WORK/notices-unlocked.md"
+fails "a bundled package version with no lockfile row fails"
+run @$SHEETS="$WORK/stylesheets-unlocked.txt"
+fails "a package the build's stylesheets read with no lockfile row fails"
+run @$SHEETS=
+fails "without the build's stylesheet record it fails"
+run @$SHEETS="$WORK/stylesheets-empty.txt"
+fails "an empty stylesheet record fails"
+run @$SDK="$WORK/sdk-mixed"
+fails "vendored SDK files with different licence headers fail"
+run @$SDK="$WORK/sdk-nover"
+fails "a vendored SDK README that names no release fails"
+run @$SDK=
+fails "a vendored SDK directory that does not exist fails"
+run @$VITE="$WORK/vite-noalias.config.ts"
+fails "a Vite config with no @go-xkms/sdk alias fails"
+run @$VITE="$WORK/vite-gone.config.ts"
+fails "a Vite alias to a directory that does not exist fails"
 run TRIVY="$WORK/bin/no-such-trivy"
 fails "a missing trivy fails"
+
+section "the pinned trivy"
+run FAKE_TRIVY_VERSION=0.1.0
+fails "a trivy of another version than .trivy-version fails"
+run TRIVY= FAKE_TRIVY_VERSION=0.1.0
+eq "without TRIVY, the GOPATH/bin trivy is used, not the first on PATH" 0 "$RC"
+run TRIVY= FAKE_TRIVY_VERSION=0.1.0 FAKE_GOPATH="$WORK/nogopath"
+fails "without TRIVY or GOPATH/bin/trivy, a PATH trivy of another version fails"
+# scripts/install-trivy.sh takes .trivy-version only when it holds one
+# whitespace-delimited token: a split version must not join into the one
+# trivy reports.
+printf '0.74 .0\n' >"$WORK/trivy-version-split"
+run @$PINFILE="$WORK/trivy-version-split" FAKE_TRIVY_VERSION=0.74.0
+fails "a split version in .trivy-version fails"
+printf '0.74.0\n0.75.0\n' >"$WORK/trivy-version-two"
+run @$PINFILE="$WORK/trivy-version-two" FAKE_TRIVY_VERSION=0.74.0
+fails "two versions in .trivy-version fail"
+printf '  0.74.0  \n\n' >"$WORK/trivy-version-padded"
+run @$PINFILE="$WORK/trivy-version-padded" FAKE_TRIVY_VERSION=0.74.0
+eq "a version padded with whitespace is that version" 0 "$RC"
+
+section "only the checkout's own pin and settings"
+# A setting naming another pin, config or input must not change the answer:
+# the inventory reads the files at their paths in the checkout.
+printf '0.1.0\n' >"$WORK/trivy-version-other"
+run TRIVY_VERSION_FILE="$WORK/trivy-version-other" FAKE_TRIVY_VERSION=0.1.0
+fails "TRIVY_VERSION_FILE does not replace .trivy-version"
+run VITE_CONFIG="$WORK/vite-noalias.config.ts" VENDORED_SDK="$WORK/sdk-nover"
+eq "VITE_CONFIG and VENDORED_SDK do not replace the Vite config and its alias" \
+	"v1.2.3-alpha${T}AGPL-3.0-only OR LicenseRef-go-xkms-Commercial${T}standard,fips${T}-${T}off-list" "$(line vendored @go-xkms/sdk)"
+run CSS_SOURCES="$WORK" FRONTEND_NOTICES="$WORK/notices-unlocked.md" PACKAGE_LOCK="$WORK/no-such-lock.json" \
+	LICENCE_ALLOWLIST="$WORK/no-such-allowlist" LICENCE_ARCHES=amd64 FAKE_GO_LIST_AMD64="$WORK/golist-amd64"
+eq "settings naming other inputs are ignored" 0 "$RC"
+eq "LICENCE_ARCHES does not narrow the architectures" "v5.0.0${T}MIT${T}standard/amd64,fips/amd64,cli/amd64,cli-fips/amd64${T}-${T}allowed" "$(line go example.com/amd64only)"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

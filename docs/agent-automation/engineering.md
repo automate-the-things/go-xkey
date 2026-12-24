@@ -1,6 +1,7 @@
 # Agent Automation — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `agent-automation` · Module: `go-xkey` · Last verified: 2026-09-28
+> **Status: NORMATIVE** · Feature: `agent-automation` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
 
@@ -18,43 +19,62 @@ the presence handler an authenticator is constructed with.
 | `--timeout` | `30s` | how long a presence request waits |
 | `--notify` | `dialog` | `dialog`, `passive`, `log`, `none` |
 | `--notify-command` | `""` | custom notification command |
-| `--socket` | see resolution below | IPC socket path; the daemon listens where its clients resolve |
+| `--socket` | see resolution below | root persistent flag, not fido2's own; IPC socket path; the daemon listens where its clients resolve |
 | `--cdp` | `false` | Chrome DevTools virtual-authenticator bridge |
 | `--cdp-host` | `localhost` | DevTools host |
 | `--cdp-port` | `9222` | DevTools port |
 | `--default-password` | `""` | password typed on a bare touch |
+| `--storage` | `memory` | credential storage: `memory`, `file` (unencrypted) or `barrier` (encrypted) |
+| `--storage-path` | `""` | storage directory for `file` / `barrier` |
+| `--barrier-password-stdin` / `--barrier-password-file` | `false` / `""` | barrier password for `--storage barrier`, then `XKEY_BARRIER_PASSWORD`, then a terminal prompt |
+| `--backend` | `software` | key backend: `software`, `tpm2` or `phone` (`tpm2` binds credentials to the machine) |
+| `--tpm-device` | `/dev/tpmrm0` | TPM device for `--backend tpm2` |
+| `--pin-stdin` / `--pin-file` | `false` / `""` | Platform SRK user PIN for `--backend tpm2` (`resolveFIDO2PlatformSRKPIN`), then `XKEY_PIN`; `--pin-stdin` and `--set-pin-stdin` cannot both read stdin |
+| `--attestation` | `none` in `--help`; `packed` in effect when nothing sets it | attestation format: `none`, `packed` or `tpm` |
+| `--phone-device` | `""` | phone name or address for `--backend phone` (empty: the default paired phone) |
+| `--name` / `--serial` | `xKey (go-xkms)` / `""` | device name visible to the OS; serial (auto-generated when empty) |
+| `--password-store` | `""` | static password store path (empty: `~/.xkey/data/staticpw`, the store `xkey password` uses) |
+| `--unified-pin` | `true` | no effect: the value is read into the daemon's configuration and nothing uses it |
 
 ### PIN input (`cmd/xkey/cmd/pin_input.go`)
 
-`xkey auth register`, `xkey auth login` and `xkey unlock` share one resolver,
-in precedence order: `--pin-stdin`, then `XKEY_PIN`.
+`xkey auth register`, `xkey auth login`, `xkey unlock` and `xkey provision`
+share one resolver, in precedence order: `--pin-stdin`, then `XKEY_PIN`
+(`--so-pin-stdin`, then `XKEY_SO_PIN`, for the SO PIN).
 
 | Flag | Default | Notes |
 |---|---|---|
 | `--pin-stdin` | `false` | read the PIN from standard input |
 
-There is no `--pin` value flag (go-xkms#272 removed it, breaking any script
-that passed `--pin <value>`): a value on the command line is visible to every
-other process on the host via `ps`. `addPINFlags`/`addSOPINFlags` now declare
+There is no `--pin` value flag: a value on the command line is visible to every
+other process on the host via `ps`. `addPINFlags`/`addSOPINFlags` declare
 only the `-stdin` bool flag; `resolve` falls through to `os.Getenv` when it is
-unset. `pinSource.valueFlag` no longer exists as a field.
+unset. A source built
+with `withFile` also reads a file flag (`pinSource.fileFlag`) between the two:
+`srkUserPINSource` adds `--pin-file` to `xkey fido2` (Platform SRK auth for
+`--backend tpm2`) and `srkSOPINSource` adds `--so-pin-file` to
+`xkey tpm srk enroll`.
 
 For `auth register` / `auth login` this is the authenticator's CTAP2 PIN, sent
-with the ceremony as a browser would send it. It is unrelated to `--spki-pin`,
+with the ceremony as a browser would send it. It is unrelated to `auth register --spki-pin`,
 which is the server's public-key pin and remains a value flag (it carries a
 fingerprint, never a credential). An authenticator with no PIN configured
-needs none.
+needs none. Both commands take `--server`, `--email` and `--tls-ca`;
+`auth register` adds `--setup-token` (no effect on the server) and
+`--display-name`; `auth login --piv` authenticates with a PIV slot certificate
+over mTLS instead (`--slot`, `--backend`).
 
 ### `xkey unlock` (`cmd/xkey/cmd/unlock.go`)
 
-Takes the PIN flags above plus `--socket` (auto-detect). Errors:
+Takes the PIN flags above plus the root `--socket` flag (auto-detect; also
+set by `XKEY_IPC_SOCKET`). Errors:
 `ErrUnlockDaemonNotRunning`, `ErrUnlockMissingPIN`, `ErrUnlockFailed`,
 `ErrUnlockStillLocked`, `ErrUnlockIncomplete`. The last two are what a script
 gates on: the daemon granted the unlock but still reports itself locked, or
 released some subsystems and left others (the barrier) locked.
 
-The PIN `unlock` verifies against is resolved by `go-xkms/pkg/pinselect` (reached through `xkmssdk.ResolvePINBackend`)
-(go-xkms#307): the persisted strategy at `<dataDir>/pin/strategy`, read by
+The PIN `unlock` verifies against is resolved by `go-xkms/pkg/pinselect` (reached through `xkmssdk.ResolvePINBackend`):
+the persisted strategy at `<dataDir>/pin/strategy`, read by
 the GUI, `xkey extension serve` and `xkey pin` alike, so the same value
 authenticates everywhere. `xkey extension serve` resolves it once at
 startup; when the persisted strategy needs a provider unavailable on that
@@ -67,7 +87,7 @@ a host then fails closed as `ErrUnlockDaemonNotRunning`, not
 driving a device it did not provision itself should check `xkey pin
 status` for the governing strategy before relying on `unlock` there.
 
-#### The unlock-attempt budget (go-xkms#272)
+#### The unlock-attempt budget
 
 `AppLockService` (`pkg/gui/services/app_lock_service.go`) enforces its
 own budget of `AppLockPINMaxAttempts` (8) unlock attempts, independent of
@@ -85,7 +105,7 @@ Every credential check `Unlock` performs — `PINService.VerifyUserPIN` or
 `BarrierService.Unseal` — routes through `AppLockService.evaluateCredential`,
 which checks the budget before evaluating anything and classifies the
 result afterward: `ErrAppLockUnsealUnavailable`, `ErrAppLockStorageCorrupt`
-and `qrdbsdk.ErrPINNotSet` (the #510 fault classifications) never spend an
+and `qrdbsdk.ErrPINNotSet` (fault classifications) never spend an
 attempt, because the credential itself was never evaluated; anything else
 does. Once the budget reaches zero, `Unlock` returns the typed
 `ErrAppLockPINBlocked` without calling either verifier again. Every
@@ -111,7 +131,7 @@ counter, so they reach the same persisted file directly through
 | Flag | Default | Notes |
 |---|---|---|
 | `--password` | `""` | name of the password to type |
-| `--socket` | auto-detect | IPC socket path |
+| `--socket` | auto-detect | root persistent flag; IPC socket path |
 
 Approves the daemon's pending presence request. With no request pending it is
 a no-op unless the daemon was started with `--default-password`, in which case
@@ -145,12 +165,12 @@ daemon a browser or `xkey auth` talks to.
 
 ### SDK integration
 
-`go-xkms/sdk/go` reads `XKEY_IPC_SOCKET` (`sdk/go/options.go`,
+`go-xkms/sdk/go` reads `XKEY_IPC_SOCKET` (`go-xkms/sdk/go/options.go`,
 `defaultXKeySocketEnvVar`) for its xkey-auth option; failures surface as
 `ErrXKeyAuthFailed`. That is how an SDK consumer authenticates through a running
 xkey instead of a key file.
 
-### `xkey provision` (`cmd/xkey/cmd/provision.go`, #1033)
+### `xkey provision` (`cmd/xkey/cmd/provision.go`)
 
 Sequences the same service-layer functions "barrier init", "pin
 set-so"/"set-user", "fido2 init-token", "piv generate" and "ssh keys
@@ -164,7 +184,7 @@ secrets. It is not a parallel implementation of any of those ceremonies.
 | `--force` | `false` | provision an already-initialized home |
 | `--pin-stdin` | `false` | user PIN, via `addPINFlags`/`resolvePINInput`, same as everywhere else in this feature |
 | `--so-pin-stdin` | `false` | SO PIN, via `addSOPINFlags`/`resolveSOPINInput`, same as `extension serve` |
-| `--barrier-password` / `--barrier-password-file` | `""` | barrier password, via `addBarrierPasswordFlags`/`resolveBarrierPassword`, same as `extension serve` and fido2's `--storage barrier` mode |
+| `--barrier-password-stdin` / `--barrier-password-file` | `false` / `""` | barrier password, then `XKEY_BARRIER_PASSWORD`, then a terminal prompt, via `addBarrierPasswordFlags`/`resolveBarrierPassword`, same as `extension serve` and fido2's `--storage barrier` mode |
 | `--chrome-profile-dir` | `""` | also calls `nativemsg.InstallProfileManifest` |
 | `--json` | `false` | machine-readable report |
 
@@ -183,12 +203,17 @@ already share the name "SO PIN" without sharing a store (see `pin_set.go`
 and `fido2_init_token.go`), so reusing one input for both is not the bug the
 user/SO PIN collapse would be. The barrier password comes from
 `resolveBarrierPassword` alone (`provisionBarrier`'s `barrierPassword`
-parameter) and is used for nothing else. `addBarrierPasswordFlags` and
-`resolveBarrierPassword` are the exact functions `barrier_store.go` and
-`extension_serve.go` already share with `extension serve` and fido2's
-`--storage barrier` mode — not a new flag pair invented for this command.
-Collapsing the SO PIN into the user PIN (this command's behavior before
-this fix) would erase the SO/user separation the host PIN service exists to
+parameter) and is used for nothing else. `addBarrierPasswordFlags`
+(`barrier_store.go`) and `resolveBarrierPassword` (`extension_serve.go`) are
+the same functions `extension serve` and `resolveSecretStoreBackend` (behind
+`xkey oath`, `xkey backup` and `xkey oath sync`) use, so those commands
+take the barrier password through the same flags. `xkey fido2`'s
+`--storage barrier` mode registers the same flag names itself
+(`barrierPasswordSource.addFlags` and its own `--barrier-password-file`) and
+resolves the password with `resolveFIDO2BarrierPassword`, which reads
+`--barrier-password-stdin` or `XKEY_BARRIER_PASSWORD` and passes the file path
+on as `BarrierPasswordFile`.
+Collapsing the SO PIN into the user PIN would erase the SO/user separation the host PIN service exists to
 enforce: the SO can reset or unblock the user, but the user cannot reset the
 SO. Because `--pin-stdin`, `--so-pin-stdin` and `resolveBarrierPassword`'s
 interactive fallback all read the *same* standard input stream, only one of
@@ -235,7 +260,11 @@ file (`config.SaveToPath(cfg, home.ConfigPath())`, i.e.
 `config.Save` (which targets the operator's shared
 `~/.config/xkey/xkey.yaml`): saving to the shared XDG path would leak one
 agent's display name into every other agent's config on a host running one
-xkey instance per agent.
+xkey instance per agent. `xkey fido2` does not read that file: it takes
+`fido2.device_name` only from `~/.config/xkey/xkey.yaml`, else
+`/etc/xkey/xkey.yaml`, and `XKEY_FIDO2_DEVICE_NAME` (`buildFIDO2Config`,
+`cmd/xkey/cmd/fido2.go`). An agent's daemon presents the persisted name only
+when it is started with `--name` or `XKEY_FIDO2_DEVICE_NAME`.
 
 `AgentProvisionResult` (JSON and human-readable) never carries a secret: it
 names the `XKEY_HOME` export line, the resolved socket path, the barrier
@@ -264,9 +293,8 @@ state, the PIV slots set up, and the SSH key's public half and fingerprint.
   ceremony it sees is ordinary, and what it says about UP and UV is true.
 - **There is no `--pin` / `--so-pin` value flag anywhere in this feature.**
   Only `--pin-stdin` / `--so-pin-stdin` and the `XKEY_PIN` / `XKEY_SO_PIN`
-  environment variables (go-xkms#272). Do not reintroduce a value flag to
-  "make scripting easier" — that is the exact capability that was removed,
-  and for the reason stated in its own former help text.
+  environment variables. Do not add a value flag: a value on the command line
+  is visible to every process on the host.
 - **The app lock's own unlock-attempt budget is independent of the PIN
   backend's counter, and both apply.** A build against a backend that keeps
   its own lockout (TPM2 DA, a future hardware strategy) still enforces
@@ -278,8 +306,7 @@ state, the PIV slots set up, and the SSH key's public half and fingerprint.
   credential does.** `evaluateCredential`'s `isFault` classifier is the one
   place that decides which is which. Adding a new fault classification to
   `unsealBarrier` or `verifyUserPIN` means adding it there too, or the fault
-  silently starts spending the budget it was carved out of (#510's own
-  lesson, reapplied).
+  silently starts spending the budget it was carved out of.
 - **`unlock` reports only a state it has confirmed.** Success is taken from
   `ipc.UnlockResult.Success`, never from the transport status, and is then
   checked against the daemon's own `HandleStatus`. A daemon that reports
@@ -334,7 +361,7 @@ state, the PIV slots set up, and the SSH key's public half and fingerprint.
 | unlock granted but the daemon is still locked | `ErrUnlockStillLocked`, non-zero; no success line is printed |
 | unlock released the app lock but not the barrier | `ErrUnlockIncomplete`, non-zero, naming what stayed locked |
 | unlock against a daemon with no app lock | success, plus an explicit note that the state could not be confirmed |
-| socket not found | `xkey fido2` is not running, or `--socket` disagrees |
+| `daemon is not running` | `xkey fido2` is not running, or `--socket` disagrees |
 | ceremony times out with `--require-touch` still on | a touch was required and nobody supplied it |
 | authenticator constructed without a handler | `ErrUserPresenceHandlerRequired` |
 | SDK cannot reach the socket | `ErrXKeyAuthFailed` |
@@ -362,7 +389,9 @@ xkey fido2 \
     --socket "$XDG_RUNTIME_DIR/xkey/xkey.sock"
 ```
 
-- `--storage file` — credentials survive a restart (`memory` is the default).
+- `--storage file` — the PIN and the credential records survive a restart
+  (`memory` is the default); the signing keys of the `software` and `tpm2`
+  backends do not.
 - `--backend tpm2` — the credential is bound to the machine, which is the whole
   justification for automating its use.
 - `--require-touch=false` — no human to touch; the PIN on each ceremony is the
@@ -399,8 +428,8 @@ Nothing new. Credentials are the authenticator's; sessions are
   `ResetLockout` / `SetUserPIN` reach a wired `AppLockService`.
   `cmd/xkey/cmd/pin_test.go` proves `reset-lockout` / `set-user` reach
   the persisted file from a separate process; `unlock_test.go` proves the
-  CLI surfaces the remaining-attempts count and that `--pin` no longer
-  parses.
+  CLI surfaces the remaining-attempts count and that `--pin` does not
+  parse.
 - **`xkey provision`** — `cmd/xkey/cmd/provision_test.go`, driven
   through `RootCmd.Execute()` end to end with three *distinct* secrets (a
   test that collapsed them back to one value would pass by coincidence, so
@@ -427,7 +456,7 @@ login is not distinguishable there, and deliberately so. If you need to tell
 agent logins apart, do it by account, not by hoping the ceremony looks
 different.
 
-## Socket resolution and instances (#1033)
+## Socket resolution and instances
 
 `--socket` is one persistent root flag, bound to `XKEY_IPC_SOCKET` through viper
 (`cmd/xkey/cmd/root.go`). Every command resolves it through
@@ -439,63 +468,63 @@ in order:
 2. `<XKEY_HOME>/run/xkey.sock` when `XKEY_HOME` is set. If that path would exceed
    90 bytes (under the 104/108-byte `sun_path` limits), it uses a runtime-dir path
    keyed by a 12-hex SHA-256 of the absolute home.
-3. `<runtime dir>/xkey/xkey.sock`. `runtimeDirFor` (`socket.go:158`) picks
+3. `<runtime dir>/xkey/xkey.sock`. `runtimeDirFor` picks
    `$XDG_RUNTIME_DIR`; then, under `sudo` (root with `SUDO_UID`), the invoking
-   user's `/run/user/$SUDO_UID` (`socket.go:162-169`); on macOS `$TMPDIR`
+   user's `/run/user/$SUDO_UID`; on macOS `$TMPDIR`
    (launchd's per-user `0700` directory), then `~/Library/Caches`; elsewhere
    `~/.xkey/run`. sudo strips `XDG_RUNTIME_DIR`, but that user's clients in a
    desktop session still resolve `$XDG_RUNTIME_DIR/xkey/xkey.sock`, which is
    under `/run/user/$SUDO_UID`; the sudo branch makes `sudo xkey fido2` land on
-   the same socket (#1138). It is taken only if it passes the socket-directory
-   checks for `SUDO_UID` alone (`validateSocketDirWith`, `socketdir.go:58`: not a
+   the same socket. It is taken only if it passes the socket-directory
+   checks for `SUDO_UID` alone (`validateSocketDirWith`: not a
    symlink, a directory, owned by `SUDO_UID` — not root — mode `0700`);
    otherwise resolution falls through. On the home fallbacks the home under
-   `sudo` is the invoking user's (`effectiveHomeDir`, `socket.go:192`), so the
+   `sudo` is the invoking user's (`effectiveHomeDir`), so the
    server and that user's clients still agree when neither side has a runtime
    directory. `runtimeDirFor` is pure: the environment, home resolver, sudo uid
-   (`sudoUID`, `socket.go:133`) and `lstat` are injected by `runtimeDir`
-   (`socket.go:127`). With no home at all it returns
+   (`sudoUID`) and `lstat` are injected by `runtimeDir`.
+   With no home at all it returns
    `""`, which `NewServer` and `Dial` refuse with `ErrSocketPathUnresolved`. There
    is no `/tmp` fallback: a shared directory lets another local user create the
-   directory first and receive the PIN (#1117).
+   directory first and receive the PIN.
 
 The socket directory is checked on both ends (`pkg/ipc/socketdir.go`):
 
-- `NewServer` (`server.go:495`) calls `ensureSocketDir` (`socketdir.go:100`),
+- `NewServer` calls `ensureSocketDir`,
   which creates each missing component with `Mkdir(0700)` and re-validates it
   immediately, so losing a creation race to another user is refused rather than
   trusted. An existing directory is validated, never chmoded or chowned. Only a
   component it created is handed to the `sudo` user.
-- `validateSocketDir` (`socketdir.go:51`) `Lstat`s the directory: not a symlink,
+- `validateSocketDir` `Lstat`s the directory: not a symlink,
   a directory, owned by a `trustedUIDs` member, `Perm() == 0700`. The checks
-  live in `validateSocketDirWith` (`socketdir.go:58`), which takes the `lstat`
+  live in `validateSocketDirWith`, which takes the `lstat`
   as a parameter so `runtimeDirFor` can reuse them without touching the disk.
-- A stale socket is unlinked only through `reclaimSocket` (`socketdir.go:147`):
+- A stale socket is unlinked only through `reclaimSocket`:
   directory valid, file is a socket, owned by a trusted uid. A regular file at the
-  socket path is never deleted. The GUI takes over a live socket
-  (`pkg/gui/app.go:3330-3337`) only on `ErrSocketInUse` and only through
+  socket path is never deleted. The GUI (`pkg/gui/app.go`) takes over a live socket
+  only on `ErrSocketInUse` and only through
   `ipc.ReclaimSocket`.
-- `ipc.Dial` (`client.go:273`) validates the directory, connects, then reads the
+- `ipc.Dial` validates the directory, connects, then reads the
   listener's uid with `peerUID` — `peercred_linux.go` (`SO_PEERCRED`),
   `peercred_xucred.go` (`LOCAL_PEERCRED`, macOS and FreeBSD), and
   `peercred_other.go`, which returns `ErrPeerCredentialsUnsupported` everywhere
-  else. The check itself is `verifyPeer` (`peercred.go:34`), which returns the
+  else. The check itself is `verifyPeer`, which returns the
   peer's uid alongside the verdict.
-- The server checks its clients the same way (#1137). Every accepted connection
-  goes through `admitPeer` (`server.go:726`, called at `server.go:665` before
+- The server checks its clients the same way. Every accepted connection
+  goes through `admitPeer` (called on each accepted connection before
   anything is read) against `Server.trusted`, which `NewServer` fills from
-  `trustedUIDs` (`server.go:544`). An untrusted client is closed unanswered with
+  `trustedUIDs`. An untrusted client is closed unanswered with
   a `Warn` carrying `peer_uid`; one whose credentials cannot be read — including
   every connection on a platform without peer credentials — is closed with a
   `Warn` and no uid. The `0700` directory and `0600` socket remain a first gate,
-  but access control no longer depends on nothing loosening them.
+  but access control does not depend on them alone.
 
 Tests simulate "another user" without chown by passing a trusted-uid set that
 excludes the test's own uid (`socketdir_test.go` `foreignUIDs`, the
 `Client.trusted` and `Server.trusted` fields). The server-side tests run a real
-listener and a real client (`peercred_test.go:246-315`); the sudo resolution
+listener and a real client; the sudo resolution
 tests feed `runtimeDirFor` a fake `lstat` whose entries carry a
-`syscall.Stat_t` owner (`socket_test.go:246-304`). `t.TempDir()` is `0777 &^ umask`, so tests that bind a
+`syscall.Stat_t` owner. `t.TempDir()` is `0777 &^ umask`, so tests that bind a
 socket in it chmod it to `0700` first (`privateDir` / `privateTempDir`).
 
 `extension install chrome --profile-dir <dir>` writes the manifest into
@@ -512,5 +541,5 @@ UID, where a client naming B never sees A's credential),
 `extension_profile_dir_test.go` and `pkg/nativemsg/profile_manifest_test.go`.
 
 `pkg/pkcs11/ipc_transport.go`'s `NewIPCTransport` resolves its default
-socket through `ipc.DefaultSocketPath()` as well (#1038), so the module and
+socket through `ipc.DefaultSocketPath()` as well, so the module and
 the CLI always agree on which instance an unqualified caller talks to.

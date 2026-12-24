@@ -1,11 +1,12 @@
 # xKey Desktop GUI — CLI
 
-> **Status: NORMATIVE** · Feature: `gui` · Module: `go-xkey` · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Feature: `gui` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 The GUI has no launch subcommand of its own (`xkey app-access`, below, only
 changes one of its settings) — `xkey` is one binary that launches
 either the GUI or the Cobra CLI tree depending on how it is invoked. This page
-documents that dispatch, implemented in `cmd/xkey/main.go:41-94`.
+documents that dispatch, implemented by `run` in `cmd/xkey/main.go`.
 
 ## Dispatch rules
 
@@ -13,18 +14,18 @@ documents that dispatch, implemented in `cmd/xkey/main.go:41-94`.
 |---|---|
 | `--gui` passed | Launch GUI (unless `--help`/`-h` also passed) |
 | `--no-gui`, `--help`, or `-h` passed | Launch CLI |
-| A subcommand is present (e.g. `xkey oath list`) and `--gui` was not passed | Launch CLI — subcommand intent overrides environment detection (`main.go:59-61`) |
+| A subcommand is present (e.g. `xkey oath list`) and `--gui` was not passed | Launch CLI — subcommand intent overrides environment detection (`hasSubcommand`) |
 | None of the above, and a GUI environment is detected | Launch GUI |
 | None of the above, and no GUI environment is detected | Launch CLI |
 
-`hasGUIEnvironment()` (`main.go:287-302`): always true on macOS and Windows;
+`hasGUIEnvironment()` (through `guiEnvironmentFor`): always true on macOS and Windows;
 on Linux, true only if `$DISPLAY` or `$WAYLAND_DISPLAY` is set; false on any
 other `GOOS`.
 
 ```
 xkey                 # GUI if a display is available, else CLI
 xkey --gui           # force GUI
-xkey --no-gui        # force CLI (equivalent to omitting all xkey subcommands)
+xkey --no-gui        # force the CLI, even when a display is available
 xkey oath list        # CLI — a subcommand always means CLI intent
 ```
 
@@ -33,7 +34,7 @@ xkey oath list        # CLI — a subcommand always means CLI intent
 A binary built without one of Wails' required tags (`production`, `dev`, or
 `bindings`) cannot start the GUI. Attempting to (via `--gui` or GUI-environment
 auto-detection) prints build guidance and exits with status 2 rather than
-Wails' own opaque build-tag error (`printGUIBuildHelp`, `main.go:104-118`):
+Wails' own opaque build-tag error (`printGUIBuildHelp`):
 
 ```
 xkey: this binary was built without GUI support.
@@ -41,19 +42,27 @@ xkey: this binary was built without GUI support.
 The Wails GUI requires one of the build tags 'production', 'dev', or 'bindings'.
 
 Rebuild with:
-  make -C xkey build-local
-  make -C xkey build
+  make -C xkey build-local           # recommended; installs frontend + GUI
+  make -C xkey build                 # builds inside the Docker builder image
 Or pass tags directly:
   cd xkey && go build -tags 'ble production codec_json' -o xkey ./cmd/xkey
 Or run the CLI explicitly with --no-gui.
 ```
 
+The message still names an `xkey` subdirectory; in this repository the
+Makefile is at the root, so the targets are `make build-local` and
+`make build`, and the direct build is
+`go build -tags 'ble usb production codec_json' -o xkey ./cmd/xkey`
+(the tags of `BUILD_TAGS` in `Makefile`, without the PKCS#11, WebKit and
+object-store tags it adds for the build host).
+
 ## GUI-mode logging flags
 
 When the GUI launches, `--log-level` and `--log-file` are parsed from the
 CLI args *before* Wails starts, so they configure the global `slog` logger
-for the whole GUI process (`initGUILogging`, referenced at `main.go:68-70`)
-— the same flags the CLI subcommands use.
+for the whole GUI process (`initGUILogging`, called from `run`)
+— the same flags the CLI subcommands use. A logging setup error prints
+`logging setup error: <cause>` and exits with status 1 before the GUI starts.
 
 ## `xkey app-access status|enable|disable`
 
@@ -77,8 +86,10 @@ failed write fails with `ErrAppAccessSaveFailed`.
 
 ## Browser native messaging
 
-`xkey` invoked the way Chrome launches a native-messaging host
-(`xkey chrome-extension://<id>/`) is rewritten to `xkey extension host`
-before dispatch (`main.go:46-51`); this is unrelated to GUI/CLI selection
+`xkey` invoked the way a browser launches a native-messaging host (Chrome:
+`xkey chrome-extension://<id>/`; Firefox: an argument containing the host
+name `com.automatethethings.xkey`, the manifest path) is rewritten to
+`xkey extension host`
+before dispatch (`isNativeMessagingInvocation`); this is unrelated to GUI/CLI selection
 and always resolves to the CLI's `extension host` command. See
 [../autofill/cli.md](../autofill/cli.md).

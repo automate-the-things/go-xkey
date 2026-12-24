@@ -1,24 +1,52 @@
 # xKey Unified Configuration
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The `xkey.yaml` schema, defaults and loader, from `pkg/config`; cross-cutting, no feature folder.
 
-xKey uses a single YAML configuration file that merges all subsystem settings (CLI, GUI, FIDO2, TPM, policy, etc.) into one location. The schema is the `Config` struct in `pkg/config/config.go:28-48`; defaults are `DefaultConfig()` (`config.go:399`).
+xKey uses a single YAML configuration file that merges all subsystem settings (CLI, GUI, FIDO2, TPM, policy, etc.) into one location. The schema is the `Config` struct in `pkg/config/config.go:29-49`; defaults are `DefaultConfig()` (`config.go:421`).
 
 ## File Locations
 
-| Priority | Path | Description |
-|----------|------|-------------|
-| 1 | `~/.config/xkey/xkey.yaml` | User config (XDG standard) |
-| 2 | `/etc/xkey/xkey.yaml` | System-wide fallback |
-| 3 | Built-in defaults | The base every load starts from |
+The CLI and the desktop app read different files:
 
-`Load()` (`pkg/config/load.go:84`) reads the user file, else the system
-file. If neither file exists, the built-in defaults are loaded and the `XKEY_`
-environment overrides are still applied and validated on top of them, exactly
-as they would be over a file. This is a valid first-run state: the active
-configuration is defaults plus environment, never a file-less `DefaultConfig()`
-that ignores the environment.
+| Used by | Order |
+|---|---|
+| CLI | `--config <file>`; `$XKEY_HOME/config.yaml` or `~/.xkey/config.yaml`; `/etc/xkey/xkey.yaml`; built-in defaults |
+| Desktop app | `~/.config/xkey/xkey.yaml`; `/etc/xkey/xkey.yaml`; built-in defaults |
+
+One exception: `xkey fido2` and `xkey extension serve` read their `fido2.*`
+keys with `Load()`, the desktop app's order (`cmd/xkey/cmd/fido2.go:579`,
+`extension_serve.go:600`). They take `fido2.*` from
+`~/.config/xkey/xkey.yaml`, else `/etc/xkey/xkey.yaml`, and from the
+`XKEY_FIDO2_*` variables; a `fido2:` section in the `--config` file or in the
+home's `config.yaml` has no effect on them.
+
+The CLI loads its file with `LoadFromHome` (`pkg/config/load.go`), the desktop
+app with `Load()`. If no file exists, the built-in defaults are loaded and the
+`XKEY_` environment overrides are still applied and validated on top of them,
+exactly as they would be over a file. This is a valid first-run state: the
+active configuration is defaults plus environment, never a file-less
+`DefaultConfig()` that ignores the environment. A `--config` file that does not
+exist is an error before the command runs.
+
+`xkey config init` writes a default file to the `--config` path or, without
+it, to the desktop app's path, `~/.config/xkey/xkey.yaml`. `xkey barrier
+init`, when it saves cloud KMS or PKCS#11 settings, always writes to
+`~/.config/xkey/xkey.yaml` and ignores `--config` (`config.Save`,
+`pkg/config/save.go`). `xkey config show`
+prints the values the CLI loaded, in the CLI's order above; only its header
+names a path, the `--config` file or else `~/.config/xkey/xkey.yaml`, which
+need not be the file the values came from (`cmd/xkey/cmd/config.go`,
+`runConfigShow`). `xkey config path` lists `~/.config/xkey/xkey.yaml` and
+`/etc/xkey/xkey.yaml`, and the `--config` file when one is given. To create a
+file the CLI reads:
+
+```bash
+xkey config init
+mkdir -p -m 700 ~/.xkey
+install -m 600 ~/.config/xkey/xkey.yaml ~/.xkey/config.yaml
+xkey --config ~/.xkey/config.yaml config show
+```
 
 ## Partial Sections Merge Over Defaults
 
@@ -51,28 +79,38 @@ Three consequences worth knowing:
 ## Environment Variable Overrides
 
 Every scalar key, and every list of scalars, can be set by an environment
-variable with the `XKEY_` prefix: the key path in upper case with `_` for `.`.
+variable with the `XKEY_` prefix: the key path in upper case with `_` for
+`.` and for `-` (so `tpm.platform-pcrs` is `XKEY_TPM_PLATFORM_PCRS`).
 The environment wins over the file, and the file wins over the default. An
 empty variable is the same as an absent one. Lists split on commas.
 
 ```bash
 XKEY_LOG_LEVEL=debug
-XKEY_BACKEND_DEFAULT=tpm2
-XKEY_BACKEND_TPM2_DEVICE=/dev/tpmrm0
-XKEY_GUI_THEME=dark
-XKEY_GUI_SERVER_ADDRESS=xkmsd.example.com:8443
+XKEY_PIV_BACKEND=tpm2
 XKEY_TPM_DEVICE=/dev/tpmrm0
-XKEY_FIDO2_ALWAYS_UV=true
-XKEY_TRUST_ROOTS=/etc/xkey/root-a.pem,/etc/xkey/root-b.pem
-XKEY_POLICY_ALLOWED_BACKENDS=software,tpm2
+XKEY_DEVICE_SCAN_TIMEOUT=60s
+XKEY_FIDO2_STORAGE=file
+XKEY_TPM_PLATFORM_PCRS=0,2,4,7
 ```
+
+A variable has an effect only when some code reads its key: the variable for
+a key that the sections below name as read by no code (such as
+`XKEY_BACKEND_DEFAULT`, `XKEY_GUI_THEME` or `XKEY_TRUST_ROOTS`) is loaded,
+checked against any rule under [Validation Rules](#validation-rules), and
+changes nothing. Nothing enforces `policy.allowed_backends`
+either: `Validate()` has no rule for it and no code restricts backends by it;
+the desktop app only displays it. It is part of the sealed policy, though
+(`PolicyCanonicalJSON`, `pkg/config/policy.go`), so on a sealed install
+setting `XKEY_POLICY_ALLOWED_BACKENDS` to a value other than the sealed one
+makes the policy seal check fail.
 
 A value from the environment is validated exactly like one from the file.
 
 Four keys cannot be set from the environment, because one variable cannot
 express a map or a list of objects: `backends.local`, `backends.remote`,
 `backends.defaults`, and `fido2.extensions`. A variable set for one of them
-fails the load rather than being ignored (`load.go:178-181`).
+fails the load with `ErrConfigLoadFailed` rather than being ignored
+(`load.go:198-201`).
 
 ## Config Sections
 
@@ -86,7 +124,7 @@ oath:                    # OATH TOTP/HOTP module
 phone:                   # Phone-as-a-token backend
 xkmsd:                   # xkmsd server connection
 oidc:                    # Local OAuth2 callback listener for OIDC and AWS login
-agent:                   # Agent server bind address
+agent:                   # Agent server bind address and TLS files
 tpm:                     # Direct TPM access parameters
 password_protection:     # Password-store protection settings
 trust:                   # Root certificates and system trust
@@ -105,9 +143,13 @@ backend:
   default: "software"       # software | tpm2 | pkcs11 | phone
   tpm2:
     device: ""
-    simulator: false
     hash: ""
 ```
+
+Loaded, but no code reads it: `backend.default` and `backend.tpm2.*`.
+`Validate()` checks only that `backend.default` is one of `software`,
+`tpm2`, `pkcs11` or `phone`.
+The CLI's `--backend` flag is a separate setting, not this key.
 
 ### backends
 
@@ -118,9 +160,22 @@ backends:
     - id: "software"
       category: "software"
       name: "Local software"
-      # tpm2: {device, simulator}, pkcs11: {library_path, slot_id}, seal_strategy
+      # tpm2: {device}, pkcs11: {library_path, slot_id}, seal_strategy
   remote: []                # id, name, address, protocol, tls_enabled, spki_pin, auto_connect
 ```
+
+Of a `local[]` entry with `category: tpm2`, `tpm2.device` names the TPM
+device in the `tpm2` backend configuration the desktop app and the
+`xkey password` commands start their local xkms key store with
+(`Config.KeyBackendConfigs`). A software TPM (swtpm) is named by its device
+path in `tpm2.device`. An old simulator key (`backend.tpm2.simulator`,
+`backends.local[i].tpm2.simulator`, `tpm.simulator` or
+`XKEY_BACKEND_TPM2_SIMULATOR`) is ignored with a warning that names it.
+
+Of `remote[]`, the desktop app uses only `id`, `name`, `address` and
+`protocol`. `local[].seal_strategy` and `remote[].tls_enabled`, `spki_pin`
+and `auto_connect` are loaded, but no code reads them: setting them does not
+turn on TLS, pin a key or connect on start.
 
 ### fido2
 
@@ -138,7 +193,12 @@ fido2:
 ```
 
 `attestation` is the only FIDO2 key with a built-in default
-(`config.go:424`).
+(`config.go:446`). `xkey fido2` reads `storage`, `storage_path`,
+`device_name` and `attestation`, and `xkey extension serve` reads
+`attestation`, from the desktop app's file (see [File Locations](#file-locations)).
+
+Loaded, but no code reads it: `rpid_hash`, `always_uv`, `resident_key`,
+`conformance_mode` and `extensions`.
 
 ### piv
 
@@ -163,6 +223,8 @@ oath:
   period: 0                 # TOTP period in seconds
 ```
 
+Loaded, but no code reads it: every `oath.*` key.
+
 ### phone
 
 ```yaml
@@ -180,21 +242,27 @@ phone:
   attestation_status_file: ""  # Local copy of the status list; when set it is used instead of the URL
 ```
 
+`tcp_transport_enabled` must be a boolean; a string is accepted only when it
+parses as one, and any other value fails the load (`pkg/config/tcp_transport.go`).
+
 Every Android attestation chain xkey verifies (pairing, reconnect,
-`device verify-user`, `device attest`, phone enrollment) is checked against the
-attestation certificate revocation status list (ruling 180,
-`docs/references/android-key-attestation.md` §Certificate revocation status
-list). `attestation_status_file` names a local copy, for a host that cannot
+on-demand user verification, `device attest`, phone enrollment) is checked against the
+attestation certificate revocation status list (`RevocationSource`,
+`pkg/attestation/revocation.go:34`). `attestation_status_file` names a local copy, for a host that cannot
 reach the published list; otherwise the list is fetched from
 `attestation_status_url` and cached for the freshness the response allows
 (RFC 9111 §4.2). Revocation fails closed: an unreadable file, an unreachable
 URL or a stale list refuses the chain, and there is no setting that skips the
 check. `attestation_status_url` must be an absolute `http` or `https` URL.
 
+Loaded, but no code reads it: `phone.backend`, `phone.server_address`,
+`phone.server_protocol`, `phone.server_tls_enabled`, `phone.device_filter` and
+`phone.attestation_policy`.
+
 `tcp_transport_enabled` (env `XKEY_PHONE_TCP_TRANSPORT_ENABLED`) turns on the
 TCP pairing transport. While it is false, `xkey device relay` and
 `cmd/e2eprobe` refuse before binding or dialling unless `--enable-tcp` is
-given (see [phone/transport.md](../phone/architecture.md#tcp-is-off-by-default)). Both
+given (see [phone/architecture.md](../phone/architecture.md#tcp-is-off-by-default)). Both
 read the key from the active xKey home's `config.yaml` (`XKEY_HOME`), and the
 probe also refuses, flag or not, when that configuration cannot be loaded.
 
@@ -211,6 +279,12 @@ xkmsd:
   tls_key_file: ""
   server_name: ""           # Names the server on a transport without TLS (Unix socket)
 ```
+
+Loaded, but no code reads it: `xkmsd.protocol`, `xkmsd.tls_enabled`,
+`xkmsd.tls_skip_verify`, `xkmsd.tls_cert_file` and `xkmsd.tls_key_file`. The
+phone bridge looks up `xkmsd.protocol`, `xkmsd.tls_cert_file` and
+`xkmsd.tls_key_file` in the CLI's global viper (`cmd/xkey/cmd/dial_xkmsd.go:88`),
+which a config file does not fill.
 
 ### oidc
 
@@ -237,9 +311,18 @@ flags) and binds the same way.
 ```yaml
 agent:
   listen_address: ":9443"   # xkey agent start binds this (host:port; ":port" = every interface)
+  tls_cert_file: ""         # server certificate (PEM); required to start
+  tls_key_file: ""          # server private key (PEM); required to start
+  tls_ca_file: ""           # CA that agent client certificates must chain to; unset = none requested
 ```
 
-`--listen` on `xkey agent start` overrides the section for one run.
+Each key is also read from `XKEY_AGENT_LISTEN_ADDRESS`,
+`XKEY_AGENT_TLS_CERT_FILE`, `XKEY_AGENT_TLS_KEY_FILE` and
+`XKEY_AGENT_TLS_CA_FILE`. `--listen`, `--tls-cert`, `--tls-key` and
+`--tls-ca` on `xkey agent start` override the section for one run. Without
+a certificate and key the agent server does not start; without a CA it
+serves TLS 1.3 without checking client certificates. See
+[agent/user.md](../agent/user.md#server-configuration).
 
 ### tpm
 
@@ -248,7 +331,16 @@ tpm:
   device: "/dev/tpmrm0"
   srk_handle: 0
   ek_handle: 0
+  # platform-pcrs: [...]     # optional PCR index list; unset = xkms.DefaultPlatformPCRs
 ```
+
+`platform-pcrs` (env `XKEY_TPM_PLATFORM_PCRS`, a comma list) is the board's
+sealing PCR set, which the go-xkms SDK reads from the same key
+(`config.go:229-233`). Leave it unset for the
+go-xkms default. `Validate()` refuses a resettable PCR (16 or 23), an index
+outside 0-23, a duplicate, and an explicit empty list.
+
+Loaded, but no code reads it: `tpm.srk_handle` and `tpm.ek_handle`.
 
 ### password_protection
 
@@ -258,6 +350,8 @@ password_protection:
   mode: ""
 ```
 
+Loaded, but no code reads it: every `password_protection.*` key.
+
 ### trust
 
 ```yaml
@@ -265,6 +359,8 @@ trust:
   roots: []                 # Additional root certificate paths
   system_trust: false       # Include system trust store
 ```
+
+Loaded, but no code reads it: `trust.roots` and `trust.system_trust`.
 
 ### attestation
 
@@ -275,11 +371,13 @@ attestation:
   ca_key: ""                # CA private key path
 ```
 
+Loaded, but no code reads it: every `attestation.*` key.
+
 ### log
 
 ```yaml
 log:
-  level: "info"             # trace | debug | info | warn | error
+  level: "info"             # debug | info | warn | error
   file: ""                  # Log file path (empty = stderr)
 ```
 
@@ -313,6 +411,12 @@ gui:
     backend: ""
 ```
 
+Loaded, but no code reads it: every `gui.*` key in this file. `Validate()`
+range-checks `clipboard_timeout`, `window_width` and `window_height` (see
+[Validation Rules](#validation-rules)). The desktop app keeps
+its settings in `gui.json` in its config directory, `~/.config/xkey/` on Linux
+(`pkg/gui/config.go:283`).
+
 ### state
 
 ```yaml
@@ -325,14 +429,22 @@ state:
   mode: ""                  # personal | enterprise
 ```
 
-`storage_engine` selects the go-qrdb storage engine backing **all** local
-persistence (barrier-sealed component stores, trust store, PIN, PIV, FIDO2,
-OATH, passwords). It is orthogonal to `storage_type`, which chooses plain-disk
-vs LUKS at-rest encryption for the data directory (`config.go:322-328`).
+`storage_engine` selects the go-qrdb storage engine of the desktop app's
+local stores (`pkg/gui/app.go:749`). The CLI reads it only for the TPM policy
+registry (`cmd/xkey/cmd/barrier_auto_unseal.go:50`) and the SSH store
+(`ssh.go:456`); it opens its other stores (barrier, FIDO2, auth, OIDC tokens)
+with the file engine whatever the key says (`barrier.go:240`, `fido2.go:1684`,
+`auth.go:1142`, `oidc_token_store.go:352`).
+
+Loaded, but no code reads it: `state.storage_type` and `state.mode`.
+`Validate()` checks only that `state.mode` is `personal` or `enterprise`.
+`state.setup_complete` and `state.barrier_initialized` are only written, by the
+desktop app's setup wizard (`pkg/gui/services/setup_wizard_service.go:1571`);
+no code reads them back.
 
 - `file` (default) — one flat file per key under the data directory
-  (`<dir>/<key>`). This is xkey's historical on-disk layout, so switching to it
-  (or staying on it) requires **no data migration**.
+  (`<dir>/<key>`). It is the default on-disk layout, so using it needs **no
+  data migration**.
 - `pebble` — an embedded PebbleDB (LSM-tree) database directory.
 - `memory` — ephemeral, non-durable; for testing only.
 
@@ -345,9 +457,9 @@ top of whichever engine is selected.
 barrier:
   cloud_kms:
     aws_kms:  {region, access_key_id, secret_access_key, session_token, endpoint, key_id}
-    gcp_kms:  {project_id, location_id, key_ring_id, credentials_file, ...}
-    azure_kv: {vault_url, tenant_id, client_id, client_secret, ...}
-    vault:    {address, token, namespace, mount_path, ...}
+    gcp_kms:  {project_id, location_id, key_ring_id, credentials_file}
+    azure_kv: {vault_url, tenant_id, client_id, client_secret, allow_local_vault_url}
+    vault:    {address, token, namespace, mount_path}
   pkcs11:
     library: ""
     token: ""
@@ -366,9 +478,10 @@ device:
 
 ## Validation Rules
 
-`Config.Validate()` (`config.go:507`) enforces:
+`Config.Validate()` (`config.go:530`) enforces:
 
-- `log.level` must be one of: trace, debug, info, warn, error
+- `log.level` must be one of: trace, debug, info, warn, error (`trace` logs
+  as `info`, `cmd/xkey/cmd/root.go:347`)
 - `gui.clipboard_timeout` must be >= 0
 - `gui.window_width` and `gui.window_height` must be > 0
 - `oidc.callback_port` must be 1-65535
@@ -377,23 +490,34 @@ device:
 - `backend.default` must be one of: software, tpm2, pkcs11, phone
 - `piv.backend` must be one of: software, tpm2, pkcs11; `piv.storage` one of: file, tpm2, pkcs11
 - `policy.api_explorer_sandbox_policy` must be an allowed value
-- `backends.local` / `backends.remote` entries are validated when present
+- `tpm.platform-pcrs`, when set, must be a valid PCR set (see [tpm](#tpm))
+- every `backends.local` and `backends.remote` entry needs an `id`, unique
+  across both lists
+- a `backends.local` `category` must be one of: software, tpm2, pkcs11, xkms,
+  phone; a `pkcs11` entry with a `pkcs11` block needs a `library_path`
+- a `backends.remote` entry needs an `address`; its `protocol`, when set, must
+  be one of: rest, grpc, quic, unix, mcp
+- every `backends.defaults` value must name a configured backend `id`
 - `state.mode` must be one of: personal, enterprise
 - `state.storage_engine` must be one of: file, pebble, memory
 
 Each enum rule applies only when the key is set. Validation runs on load
-(`unmarshalAndValidate`, `load.go:250`) and on save (`save.go:38`).
+(`unmarshalAndValidate`, `load.go:270`) and on save (`save.go:39`).
 
 ## Atomic Writes
 
 Both `Save()` and `WritePolicyHMAC()` write through `fsutil.WriteFileAtomic`
-(`sdk/go/fsutil/fsutil.go:65`):
+(`go-xkms/sdk/go/fsutil/fsutil.go`):
 
-1. Write to a temporary file in the same directory
-2. `fsync` the temporary file
-3. `chmod 0600` the temporary file
-4. `rename` (atomic on POSIX) to the target path
-5. `fsync` the directory
+1. Refuse a target that is a symlink or not a regular file
+2. Write to a temporary file in the same directory
+3. `fsync` the temporary file
+4. `chmod 0600` the temporary file
+5. `rename` (atomic on POSIX) to the target path
+6. `fsync` the directory
+
+`Save()` creates the directory with mode 0700 first. On failure the
+temporary file is removed.
 
 This prevents partial writes from corrupting the config on crash or power loss.
 
@@ -405,8 +529,13 @@ import "github.com/automate-the-things/go-xkey/pkg/config"
 // Load from default paths with env overlay
 cfg, err := config.Load()
 
-// Load from a specific path
+// Load from a specific path (ErrConfigNotFound when the file is missing)
 cfg, err := config.LoadFromPath("/path/to/xkey.yaml")
+
+// Load the config.yaml of an xKey home, else the system file, else defaults.
+// LoadFromHomeGuarded calls its hook before falling back to the system file.
+cfg, err := config.LoadFromHome(home)
+cfg, err := config.LoadFromHomeGuarded(home, stillMounted)
 
 // Save to default path
 err := config.Save(cfg)

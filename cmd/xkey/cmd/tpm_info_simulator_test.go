@@ -35,8 +35,8 @@ import (
 )
 
 func TestRunTPMInfo_Simulator_JSON(t *testing.T) {
+	useTPMSimulator(t)
 	withTPMCfg(t, func(c *tpmConfig) {
-		c.useSimulator = true
 		c.outputFormat = "json"
 	})
 
@@ -52,8 +52,10 @@ func TestRunTPMInfo_Simulator_JSON(t *testing.T) {
 	if err := json.Unmarshal(buf.Bytes(), &info); err != nil {
 		t.Fatalf("json.Unmarshal(%q) error = %v", buf.String(), err)
 	}
-	if info.Type != "Simulator" {
-		t.Errorf("info.Type = %q, want %q", info.Type, "Simulator")
+	// The simulator reports the reference implementation's vendor string, so
+	// it reads as software: never hardware.
+	if info.Type != tpmTypeSoftware {
+		t.Errorf("info.Type = %q, want %q", info.Type, tpmTypeSoftware)
 	}
 	// A freshly opened simulator has no EK/SRK/IAK/IDevID persisted yet.
 	if info.Provisioned {
@@ -65,8 +67,8 @@ func TestRunTPMInfo_Simulator_JSON(t *testing.T) {
 }
 
 func TestRunTPMInfo_Simulator_Text(t *testing.T) {
+	useTPMSimulator(t)
 	withTPMCfg(t, func(c *tpmConfig) {
-		c.useSimulator = true
 		c.outputFormat = "text"
 	})
 
@@ -82,8 +84,8 @@ func TestRunTPMInfo_Simulator_Text(t *testing.T) {
 	if !strings.Contains(out, "TPM Information") {
 		t.Errorf("output = %q, want a %q heading", out, "TPM Information")
 	}
-	if wantType := fmt.Sprintf("  Type:             %s\n", "Simulator"); !strings.Contains(out, wantType) {
-		t.Errorf("output = %q, want the simulator type line %q", out, wantType)
+	if wantType := fmt.Sprintf("  Type:             %s\n", tpmTypeText(tpmTypeSoftware)); !strings.Contains(out, wantType) {
+		t.Errorf("output = %q, want the type line %q", out, wantType)
 	}
 	if wantProvisioned := fmt.Sprintf("  Provisioned:      %t\n", false); !strings.Contains(out, wantProvisioned) {
 		t.Errorf("output = %q, want Provisioned: false on a fresh simulator", out)
@@ -93,7 +95,6 @@ func TestRunTPMInfo_Simulator_Text(t *testing.T) {
 func TestRunTPMInfo_DeviceNotFound(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "no-such-tpm-device")
 	withTPMCfg(t, func(c *tpmConfig) {
-		c.useSimulator = false
 		c.device = missing
 	})
 

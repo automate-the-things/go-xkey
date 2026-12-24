@@ -1,6 +1,7 @@
 # xkeysigner — API
 
-> **Status: NORMATIVE** · Feature: `xkeysigner` · Module: `go-xkey` · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `xkeysigner` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 Two APIs, at two different layers.
 
@@ -41,4 +42,4 @@ xKey GUI's `PKCS11IPCHandler` is **not** a network API — no REST or gRPC
 endpoint, no listener reachable off the local host. It is fully specified
 in `engineering.md` ("Wire format") and is not meant to be called by
 anything other than this package; the socket path and message shapes are
-xkey/go-xkms internal contract, not a published integration surface.
+xkey-to-go-xkms internal contract, not a published integration surface.

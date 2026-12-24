@@ -1,0 +1,25 @@
+# Access to a phone in Android Open Accessory (AOA) mode, for xkey over USB.
+#
+# Install: copy this file to /etc/udev/rules.d/ and reload the rules; see
+# docs/phone/engineering.md, "USB device access".
+#
+# The uaccess tag gives the user of the active local seat access to the
+# device. systemd applies the tag in 73-seat-late.rules, so this file must
+# sort before it.
+
+# 18d1:2d00 to 18d1:2d05: the IDs every phone has in accessory mode.
+SUBSYSTEM=="usb", ATTR{idVendor}=="18d1", ATTR{idProduct}=="2d0[0-5]", TAG+="uaccess"
+
+# Template: the phone's normal ID, which it has before it enters accessory
+# mode. Not needed where the distribution's Android device rules cover the
+# phone. Take both IDs from lsusb, put them in place of the two names, and
+# remove the leading #.
+#SUBSYSTEM=="usb", ATTR{idVendor}=="<vendor>", ATTR{idProduct}=="<product>", TAG+="uaccess"
+
+# Variant for a host without a seat (a server, or a login over SSH only),
+# where uaccess grants nothing: members of one group get access. The host opens
+# the phone under its normal ID to switch it to accessory mode, so enable both
+# lines. Put a system group in place of <group> and the phone's IDs from lsusb
+# in place of the two names, and remove the leading # of each line.
+#SUBSYSTEM=="usb", ATTR{idVendor}=="18d1", ATTR{idProduct}=="2d0[0-5]", GROUP="<group>", MODE="0660"
+#SUBSYSTEM=="usb", ATTR{idVendor}=="<vendor>", ATTR{idProduct}=="<product>", GROUP="<group>", MODE="0660"

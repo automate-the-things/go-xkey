@@ -13,6 +13,15 @@
 
 package config
 
+import (
+	"fmt"
+	"log/slog"
+	"os"
+	"strings"
+
+	"github.com/spf13/viper"
+)
+
 // KeyBackendConfigs returns the per-backend configuration xKey's local key
 // store starts its xkms backends with (xkms AutoConfig.BackendConfigs, keyed
 // by backend type): each configured local TPM 2.0 and PKCS#11 backend, and
@@ -28,9 +37,6 @@ func (c *Config) KeyBackendConfigs() map[string]map[string]interface{} {
 				cfg := make(map[string]interface{})
 				if lb.TPM2.Device != "" {
 					cfg["device"] = lb.TPM2.Device
-				}
-				if lb.TPM2.Simulator {
-					cfg["use_simulator"] = true
 				}
 				configs["tpm2"] = cfg
 			}
@@ -51,4 +57,55 @@ func (c *Config) KeyBackendConfigs() map[string]map[string]interface{} {
 		configs["tpm2"] = map[string]interface{}{"device": c.TPM.Device}
 	}
 	return configs
+}
+
+// ignoredSimulatorEnv is the variable that used to reach backend.tpm2.simulator.
+const ignoredSimulatorEnv = envPrefix + "_BACKEND_TPM2_SIMULATOR"
+
+// warnIgnoredSimulatorKeys logs one warning for each TPM simulator setting
+// the loaded file (or the environment) still carries. No setting selects the
+// in-memory TPM simulator (SPEC tpm-simulator-tests-only): the keys
+// backend.tpm2.simulator and backends.local[i].tpm2.simulator are no longer
+// fields, so the file loads as before and the key has no effect.
+func warnIgnoredSimulatorKeys(v *viper.Viper) {
+	warn := func(key string) {
+		slog.Warn(fmt.Sprintf("config key %s is ignored: xKey never selects the TPM simulator", key), "key", key)
+	}
+	if v.InConfig("backend.tpm2.simulator") {
+		warn("backend.tpm2.simulator")
+	}
+	if _, ok := os.LookupEnv(ignoredSimulatorEnv); ok {
+		warn(ignoredSimulatorEnv)
+	}
+	if !v.InConfig("backends.local") {
+		return
+	}
+	locals, _ := v.Get("backends.local").([]interface{})
+	for i, entry := range locals {
+		if tpm2, ok := mapValue(entry, "tpm2"); ok {
+			if _, has := mapValue(tpm2, "simulator"); has {
+				warn(fmt.Sprintf("backends.local[%d].tpm2.simulator", i))
+			}
+		}
+	}
+}
+
+// mapValue returns the value of key in m, a decoded YAML map, matching the
+// key without regard to case.
+func mapValue(m interface{}, key string) (interface{}, bool) {
+	switch typed := m.(type) {
+	case map[string]interface{}:
+		for k, val := range typed {
+			if strings.EqualFold(k, key) {
+				return val, true
+			}
+		}
+	case map[interface{}]interface{}:
+		for k, val := range typed {
+			if ks, ok := k.(string); ok && strings.EqualFold(ks, key) {
+				return val, true
+			}
+		}
+	}
+	return nil, false
 }

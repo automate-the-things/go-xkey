@@ -65,9 +65,8 @@ type BackendConfig struct {
 
 // TPM2SubConfig holds TPM2-specific backend parameters.
 type TPM2SubConfig struct {
-	Device    string `yaml:"device" json:"device" mapstructure:"device"`
-	Simulator bool   `yaml:"simulator" json:"simulator" mapstructure:"simulator"`
-	Hash      string `yaml:"hash" json:"hash" mapstructure:"hash"`
+	Device string `yaml:"device" json:"device" mapstructure:"device"`
+	Hash   string `yaml:"hash" json:"hash" mapstructure:"hash"`
 }
 
 // FIDO2Config holds settings for the FIDO2/WebAuthn authenticator.
@@ -213,11 +212,18 @@ type OIDCConfig struct {
 	CallbackPort int    `yaml:"callback_port" json:"callback_port" mapstructure:"callback_port"`
 }
 
-// AgentConfig holds the address `xkey agent start` serves enrolled agents
-// on: host:port, where a bare ":port" binds every interface. It is the
-// defaults-layer value `--listen` overrides.
+// AgentConfig holds the settings of the agent server `xkey agent start`
+// and the GUI run. ListenAddress is host:port, where a bare ":port" binds
+// every interface; it is the defaults-layer value `--listen` overrides.
+// TLSCertFile and TLSKeyFile are the server's certificate and key, which
+// the agent server needs to start; TLSCAFile is the CA whose certificates
+// it requires from agents. All three are empty by default, and the
+// --tls-cert, --tls-key and --tls-ca flags override them.
 type AgentConfig struct {
 	ListenAddress string `yaml:"listen_address" json:"listen_address" mapstructure:"listen_address"`
+	TLSCertFile   string `yaml:"tls_cert_file" json:"tls_cert_file" mapstructure:"tls_cert_file"`
+	TLSKeyFile    string `yaml:"tls_key_file" json:"tls_key_file" mapstructure:"tls_key_file"`
+	TLSCAFile     string `yaml:"tls_ca_file" json:"tls_ca_file" mapstructure:"tls_ca_file"`
 }
 
 // TPMConfig holds direct TPM access parameters.
@@ -328,8 +334,7 @@ type RemoteBackendConfig struct {
 
 // TPM2BackendConfig holds TPM2-specific settings for a local backend.
 type TPM2BackendConfig struct {
-	Device    string `yaml:"device" json:"device" mapstructure:"device"`
-	Simulator bool   `yaml:"simulator" json:"simulator" mapstructure:"simulator"`
+	Device string `yaml:"device" json:"device" mapstructure:"device"`
 }
 
 // PKCS11BackendConfig holds PKCS#11-specific settings for a local backend.

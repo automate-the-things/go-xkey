@@ -162,12 +162,11 @@ INTEGRATION_TEST_FLAGS := -v -tags="integration linux tpm_simulator $(BUILD_TAGS
 # Export the production tag set for tests that build the CLI binary
 # themselves (test/integration buildBinary). Without it the test-built
 # binary lacks codec_json and the go-codec based DAOs fail at runtime.
-# tpm_simulator is appended (never added to BUILD_TAGS itself) so the
-# CLI-under-test can open the in-process TPM simulator, matching the test
-# binary's own INTEGRATION_TEST_FLAGS above. Without this, "xkey barrier
-# init --strategy tpm2 --tpm-simulator" would fail to link the simulator
-# and integration tests would silently fall through to the real host TPM.
-export XKEY_CLI_BUILD_TAGS := $(BUILD_TAGS) tpm_simulator
+# The CLI-under-test has exactly the released tag set, without
+# tpm_simulator: no xkey flag or setting selects the in-memory TPM
+# simulator, so the CLI tests reach a software TPM through swtpm, named by
+# its socket path or tcp:// address.
+export XKEY_CLI_BUILD_TAGS := $(BUILD_TAGS)
 
 # Color output (ANSI escape codes)
 RESET := \033[0m
@@ -391,20 +390,22 @@ dev-browser-e2e-clean:
 
 .PHONY: frontend-install
 ## frontend-install: Install frontend npm dependencies
+# The frontend recipes write their progress to stderr, so a target that
+# depends on them keeps stdout for its own output (make licence-inventory).
 frontend-install:
-	@echo "$(CYAN)Installing frontend dependencies...$(RESET)"
-	@cd $(FRONTEND_DIR) && npm ci
-	@echo "$(GREEN)Frontend dependencies installed$(RESET)"
+	@echo "$(CYAN)Installing frontend dependencies...$(RESET)" >&2
+	@cd $(FRONTEND_DIR) && npm ci >&2
+	@echo "$(GREEN)Frontend dependencies installed$(RESET)" >&2
 
 .PHONY: frontend-build
 ## frontend-build: Build frontend for production (installs deps if needed)
 # vite empties frontend/dist before it writes; the tracked placeholder
 # //go:embed all:dist needs on a clean clone is put back after it.
 frontend-build: frontend-install
-	@echo "$(CYAN)Building frontend...$(RESET)"
-	@cd $(FRONTEND_DIR) && $(VITE) build
+	@echo "$(CYAN)Building frontend...$(RESET)" >&2
+	@cd $(FRONTEND_DIR) && $(VITE) build >&2
 	@touch $(FRONTEND_DIR)/dist/.gitkeep
-	@echo "$(GREEN)Frontend built$(RESET)"
+	@echo "$(GREEN)Frontend built$(RESET)" >&2
 
 .PHONY: check-frontend-dist
 ## check-frontend-dist: Build the frontend (npm ci, vite build) and fail unless frontend/dist holds index.html
@@ -483,7 +484,7 @@ extension-build-firefox:
 # why: make assert-tests-in-ci (go-xkey #36) fails on a tested package in
 # neither. ./frontend is in it: its test reads frontend/dist, which CI's
 # image-tests jobs build first (make frontend-build).
-UNIT_TEST_PKGS := ./cmd/... ./pkg/... ./internal/... ./test/... ./tools/... ./scripts/... ./frontend
+UNIT_TEST_PKGS := ./cmd/... ./pkg/... ./internal/... ./test/... ./tools/... ./scripts/... ./deploy/... ./frontend
 # GO_TEST_PKGS: the packages `make test` and `make coverage` run; CI's
 # affected-package selection (scripts/ci-affected.py) and unit-test shards
 # narrow it, so only targets that support a partial run read it. A local
@@ -619,11 +620,6 @@ integration-test-cli:
 integration-test-fido2:
 	@echo "$(CYAN)$(BOLD)Running FIDO2 integration tests...$(RESET)"
 	@$(GO) test $(INTEGRATION_TEST_FLAGS) -timeout=10m ./test/integration/fido2/...
-	@# FIDO2 key-backend adapter matrix (software + cloud KMS via mocks; the
-	@# TPM2 host entry is opt-in via XKEY_ALLOW_HOST_TPM and skips here). Runs in
-	@# the devcontainer with INTEGRATION_TEST_FLAGS (includes tpm_simulator), so
-	@# no host hardware is touched by default.
-	@cd .. && $(GO) test $(INTEGRATION_TEST_FLAGS) -timeout=10m ./pkg/fido2/authenticator/keybackend/...
 	@echo "$(GREEN)FIDO2 integration tests passed$(RESET)"
 
 .PHONY: integration-test-uhid
@@ -794,6 +790,33 @@ integration-test-xkmsd-logins:
 # from this module, starts xkmsd on every transport, and needs softhsm2-util.
 integration-test-xkmsd-oidc-credentials:
 	@$(GO) test -v -count=1 -tags='integration codec_cbor codec_json codec_msgpack' -timeout=20m ./test/xkmsd/oidccredentials/...
+
+.PHONY: integration-test-xkmsd-live-pairing
+## integration-test-xkmsd-live-pairing: Pair xkey with the software phone, sign in to an xkmsd the suite starts, restart the desktop, the phone and xkmsd, and sign in again (test/xkmsd/livepairing; needs XKMS_SRC, softhsm2-util and uhid, runs under sudo)
+# The suite builds xkmsd and xkmsctl from XKMS_SRC and xkey from this
+# module (a pkcs11 build for the PIV login, a softphone build for the
+# phone), and restarts xkmsd itself. The phone flow offers the phone as a
+# security key over uhid, so the suite runs under sudo as
+# integration-test-xkmsd-logins does; without uhid it fails with the reason.
+# It never skips. Its pass is a software-phone pass only: the last line says
+# the real phone was not run.
+integration-test-xkmsd-live-pairing:
+	@sudo=; if [ "$$(id -u)" != 0 ] && sudo -n true 2>/dev/null; then sudo='sudo -E'; fi; \
+	rc=0; $$sudo $$(command -v $(GO)) test -v -count=1 -tags='integration' -timeout=30m ./test/xkmsd/livepairing/... || rc=$$?; \
+	echo "real phone: NOT RUN"; exit $$rc
+
+.PHONY: integration-test-xkmsd-live-pairing-real
+## integration-test-xkmsd-live-pairing-real: The live-pairing flow with the xkey app on a handset over adb and the release xkey (needs XKMS_SRC, uhid, adb and the XKEY_REAL_PHONE_* inputs)
+# Inputs, each required: XKEY_REAL_PHONE_SERIAL (adb serial),
+# XKEY_REAL_PHONE_NAME (the name the app advertises),
+# XKEY_REAL_PHONE_PACKAGE, XKEY_REAL_PHONE_APK and
+# XKEY_REAL_PHONE_SIGNING_DIGEST (the app and the hex SHA-256 of its signing
+# certificate), XKEY_REAL_PHONE_OTHER_SIGNER_APK (the app signed with another
+# certificate), XKEY_REAL_PHONE_ATTESTATION_ROOTS (comma-separated PEM files)
+# and XKEY_REAL_PHONE_XKEY (the release binary; a softphone build is refused).
+integration-test-xkmsd-live-pairing-real:
+	@sudo=; if [ "$$(id -u)" != 0 ] && sudo -n true 2>/dev/null; then sudo='sudo -E'; fi; \
+	$$sudo $$(command -v $(GO)) test -v -count=1 -tags='integration realphone' -run '^TestLivePairing_RealPhone$$' -timeout=30m ./test/xkmsd/livepairing/...
 
 .PHONY: integration-test-xkmsd-truststrap
 ## integration-test-xkmsd-truststrap: Run the xkey truststrap tests inside an xkmsd bootstrap stack (needs xkms-server)
@@ -1120,29 +1143,27 @@ playwright-test-piv:
 	@cd $(FRONTEND_DIR) && npx playwright test piv-integration
 	@echo "$(GREEN)Playwright PIV tests passed$(RESET)"
 
-.PHONY: test-fido2-pkcs11
-## test-fido2-pkcs11: FIDO2 PKCS#11 composite key backend unit tests
-test-fido2-pkcs11:
-	@echo "$(CYAN)$(BOLD)Running FIDO2 PKCS#11 composite backend tests...$(RESET)"
-	@cd .. && go test -v -tags "pkcs11,fido2,webauthn" -count=1 -timeout 60s -run 'TestComposite.*PKCS11' ./pkg/fido2/authenticator/keybackend/...
-	@echo "$(GREEN)FIDO2 PKCS#11 composite backend tests passed$(RESET)"
-
 .PHONY: integration-test-fido2-adapter
 ## integration-test-fido2-adapter: FIDO2 adapter integration tests with ALL backends (software + TPM2 + PKCS#11)
 integration-test-fido2-adapter:
-	@echo "$(CYAN)$(BOLD)Setting up SoftHSM PIV test certificates...$(RESET)"
-	@bash test/e2e/setup-softhsm-piv.sh
 	@echo "$(CYAN)$(BOLD)Running FIDO2 adapter integration tests (software + TPM2 + PKCS#11)...$(RESET)"
-	@cd .. && go test -v -tags "pkcs11,fido2,webauthn,integration" -count=1 -timeout 120s -run 'TestAllBackends' ./pkg/fido2/authenticator/keybackend/...
+	@# A SoftHSM token of its own, in a temporary store: the tests never touch the
+	@# user's tokens. PKCS11_MODULE names the library when it is not at the
+	@# default path of test/integration/fido2/backend_test.go.
+	@store=$$(mktemp -d) && trap 'rm -rf "$$store"' EXIT && \
+		mkdir "$$store/tokens" && \
+		echo "directories.tokendir = $$store/tokens" > "$$store/softhsm2.conf" && \
+		export SOFTHSM2_CONF="$$store/softhsm2.conf" && \
+		softhsm2-util --init-token --free --label xkey-fido2-adapter --so-pin 12345678 --pin 123456 && \
+		PKCS11_TOKEN_LABEL=xkey-fido2-adapter PKCS11_PIN=123456 PKCS11_SO_PIN=12345678 \
+		$(GO) test $(INTEGRATION_TEST_FLAGS) -count=1 -timeout=10m -run '^TestWebAuthnFlow_AllBackends_' ./test/integration/fido2/
 	@echo "$(GREEN)FIDO2 adapter integration tests passed (all backends)$(RESET)"
 
 .PHONY: integration-test-piv-pkcs11
-## integration-test-piv-pkcs11: PIV PKCS#11 certificate loading integration tests (requires SoftHSM)
+## integration-test-piv-pkcs11: PIV PKCS#11 certificate storage integration tests (requires SoftHSM)
 integration-test-piv-pkcs11:
-	@echo "$(CYAN)$(BOLD)Setting up SoftHSM PIV test certificates...$(RESET)"
-	@bash test/e2e/setup-softhsm-piv.sh
 	@echo "$(CYAN)$(BOLD)Running PKCS#11 PIV integration tests with SoftHSM...$(RESET)"
-	@cd .. && go test -v -tags "pkcs11,integration" -count=1 -timeout 120s -run 'TestSoftHSM' ./pkg/pivcert/pkcs11/...
+	@$(GO) test $(INTEGRATION_TEST_FLAGS) -count=1 -timeout=10m -run '^TestPKCS11CertStorage_' ./test/integration/piv/
 	@echo "$(GREEN)PKCS#11 PIV integration tests passed$(RESET)"
 
 .PHONY: integration-test-pkcs11
@@ -1284,13 +1305,20 @@ build-tags-selftest:
 
 # The licence inventory of the release (#54; SPEC row sbom): every module
 # the four release variants link on amd64 and arm64 (go list -deps under
-# XKEY_BACKEND_TAGS, the release's tag set) and every frontend package, with
+# XKEY_INVENTORY_TAGS, release.yml's XKEY_RELEASE_TAGS: every key backend
+# and ble) and every frontend package, with
 # its licence from the pinned Trivy, against docs/licence-allowlist. A
 # report, not a gate: off-list and unknown lines do not fail it.
 .PHONY: licence-inventory licence-inventory-selftest
-## licence-inventory: List the release's Go modules and frontend packages with their licences, marked allowed, off-list or unknown against docs/licence-allowlist (needs trivy: make install-trivy)
-licence-inventory:
-	@XKEY_RELEASE_TAGS="$(XKEY_BACKEND_TAGS)" GO="$(GO)" ./scripts/licence-inventory.sh
+XKEY_INVENTORY_TAGS := $(XKEY_BACKEND_TAGS),ble
+## licence-inventory: Build the frontend, then list the resolved Go module graph and the frontend packages with their licences and where each ships, marked allowed, off-list or unknown against docs/licence-allowlist (needs the pinned trivy: make install-trivy)
+# The frontend build's notices name what the production bundle holds; the
+# self-test below needs no build. frontend-build stays a prerequisite, so
+# beside another target that needs it (make -j licence-inventory
+# check-frontend-dist) Make builds once; its recipes write to stderr, so
+# stdout holds only the rows (make licence-inventory > inventory.tsv).
+licence-inventory: frontend-build
+	@XKEY_RELEASE_TAGS="$(XKEY_INVENTORY_TAGS)" GO="$(GO)" ./scripts/licence-inventory.sh
 
 ## licence-inventory-selftest: Prove the licence inventory marks allowed, off-list, unknown and two-licence dependencies right and fails on a failed tool or an empty module list (fixtures, no network)
 licence-inventory-selftest:

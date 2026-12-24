@@ -1,40 +1,58 @@
 # PKCS#11 — CLI
 
-> **Status: NORMATIVE** · Feature: `pkcs11` · Module: `go-xkey` · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Feature: `pkcs11` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 Binary: `xkey`. **There is no `xkey pkcs11` command.** PKCS#11 is a backend
 choice accepted by several otherwise-unrelated commands. Every flag below
 is copied verbatim from its `cobra.Command` definition.
 
+`--backend pkcs11` needs a binary built with `-tags pkcs11`. `make build`
+includes that tag unless you pass `WITH_PKCS11=0`.
+
 ## `xkey piv` — PKCS#11-backed PIV certificate storage and key generation
 
 `xkey piv`'s persistent flags (inherited by every `piv` subcommand:
-`list`, `show`, `store`, `delete`, `export`, `status`):
+`list`, `show`, `store`, `delete`, `export`, `status`, `generate`, `csr`,
+`import`, and the phone subcommands):
 
 | Flag | Default | Description |
 |---|---|---|
 | `--backend` | `software` | Key backend: `software`, `tpm2`, or `pkcs11` |
-| `--piv-storage` | *(empty)* | Certificate storage type override: `file`, `tpm2`, or `pkcs11` (default: matches `--backend`) |
-| `--storage-path` | *(default file path)* | Path for file storage |
-| `--tpm-device` | *(default TPM device path)* | TPM device path for `tpm2` backend/storage |
-| `--pkcs11-library` | *(default PKCS#11 library path)* | PKCS#11 library path |
+| `--piv-storage` | *(empty)* | Certificate storage type override: `file`, `tpm2`, or `pkcs11` (default: matches backend) |
+| `--storage-path` | *(empty)* | Path for file storage (default: `~/.xkey/data/piv`, see `XKEY_DATA_DIR`) |
+| `--tpm-device` | `/dev/tpmrm0` | TPM device path for `tpm2` backend/storage |
+| `--pkcs11-library` | `/usr/lib/softhsm/libsofthsm2.so` | PKCS#11 library path |
 | `--pkcs11-token` | *(empty)* | PKCS#11 token label |
-| `--pkcs11-pin` | *(empty)* | PKCS#11 user PIN |
-| `--pkcs11-so-pin` | *(empty)* | PKCS#11 Security Officer PIN (required for key generation) |
+| `--pkcs11-pin-stdin` | `false` | Read the PKCS#11 PIN from standard input |
+| `--pkcs11-so-pin-stdin` | `false` | Read the PKCS#11 Security Officer PIN from standard input |
+| `--barrier-password-stdin` | `false` | Read the barrier password from standard input (the `software` backend's keys live in the barrier-protected key store) |
+| `--barrier-password-file` | *(empty)* | Read barrier password from file (first line) |
+
+There is no `--pkcs11-pin` or `--pkcs11-so-pin` value flag: a PIN on the
+command line is visible to every other process through `ps`. Each PIN
+comes from standard input when its `-stdin` flag is given, otherwise from
+its environment variable: `XKEY_PIV_PKCS11_PIN` for the user PIN,
+`XKEY_PIV_PKCS11_SO_PIN` for the Security Officer PIN (needed for key
+generation).
 
 ```bash
 xkey piv --backend pkcs11 --pkcs11-library /usr/lib/libykcs11.so \
-  --pkcs11-token "YubiKey PIV" --pkcs11-pin 123456 --pkcs11-so-pin 010203040506070801020304050607080102030405060708 \
-  status
+  --pkcs11-token "YubiKey PIV" --pkcs11-pin-stdin status <<< "123456"
 
-xkey piv --backend pkcs11 --pkcs11-library /usr/lib/libykcs11.so csr 9a --cn "user@example.com"
+xkey piv --backend pkcs11 --pkcs11-library /usr/lib/libykcs11.so \
+  --pkcs11-token "YubiKey PIV" --pkcs11-pin-stdin csr 9a --cn "user@example.com" <<< "123456"
 ```
 
-All eight flags are bound to viper (`piv.backend`, `piv.storage`,
-`piv.storage_path`, `piv.tpm_device`, `piv.pkcs11_library`,
-`piv.pkcs11_token`, `piv.pkcs11_pin`, `piv.pkcs11_so_pin`), so they may
-also be set through the xkey config file under those keys, not only as
-flags.
+With `--backend pkcs11`, every `piv` subcommand needs both
+`--pkcs11-library` and `--pkcs11-token` (or their config keys); without a
+token label it fails with `ErrPIVPKCS11TokenRequired`.
+
+An explicit flag beats the xkey config file, which beats the default:
+`--backend`, `--piv-storage`, `--storage-path`, `--tpm-device`,
+`--pkcs11-library` and `--pkcs11-token` fall back to the config keys
+`piv.backend`, `piv.storage`, `piv.storage_path`, `piv.tpm_device`,
+`piv.pkcs11_library` and `piv.pkcs11_token`. The PINs have no config key.
 
 ## `xkey auth login` — PIV-over-mTLS with a PKCS#11 slot
 
@@ -44,40 +62,61 @@ flags.
 | `--slot` | `9a` | PIV slot to authenticate with (used with `--piv`) |
 | `--backend` | `software` | PIV key backend: `software` or `pkcs11` (used with `--piv`) |
 
+`auth login` has no `--pkcs11-*` flags: with `--backend pkcs11` it reads
+the library and token from the config keys `piv.pkcs11_library` and
+`piv.pkcs11_token`, and the token PIN from `XKEY_PIV_PKCS11_PIN`.
+
 ```bash
 xkey auth login --server https://xkms.example.com:8443 --piv --slot 9c --backend pkcs11
 ```
 
-A `--backend software` slot's private key exists only for the process
-that generated it; `--backend pkcs11` reaches a real, persistent hardware
-token, so it is the only PIV backend usable for a login from a later
-process invocation.
+A `--backend software` slot's private key persists in xKey's encrypted key
+store, which needs `xkey barrier init --strategy software` first (otherwise the command fails
+with `ErrPIVSoftwareKeyStoreRequiresBarrier`). `--backend pkcs11` keeps the
+key on the token.
 
 ## `xkey barrier init` — PKCS#11 HSM token as a sealing strategy
 
 | Flag | Default | Description |
 |---|---|---|
-| `--strategy` | *(auto-detect)* | Sealing strategy: `software`, `tpm2`, `pkcs11` |
+| `--strategy` | *(auto-detect)* | Sealing strategy: `software`, `tpm2`, `pkcs11`, `aws_kms`, `gcp_kms`, `azure_kv`, `vault` |
+| `--pkcs11-library` | *(empty)* | PKCS#11 module path for the `pkcs11` strategy |
+| `--pkcs11-token` | *(empty)* | PKCS#11 token label for the `pkcs11` strategy |
 
 ```bash
-xkey barrier init --strategy pkcs11
+xkey barrier init --strategy pkcs11 --pkcs11-library /usr/lib/softhsm/libsofthsm2.so \
+  --pkcs11-token xkey-barrier
 ```
 
 This uses PKCS#11 to seal the barrier's root key, not to store xkms keys —
-see [`../seal/`](../seal/) for the barrier itself. `xkey barrier` has no
-`--pkcs11-library`/`--pkcs11-token`/`--pkcs11-pin` flags of its own; the
-CLI barrier path resolves an HSM module from the platform configuration,
-not from `barrier init` flags.
+see [`../seal/`](../seal/) for the barrier itself. With `--strategy
+pkcs11`, `barrier init` saves the library and token to the config keys
+`barrier.pkcs11.library` and `barrier.pkcs11.token`, then reads the token
+PIN (prompted for, or the first line of piped standard input) and seals it
+to this host's TPM, so every later unseal logs in to the token without
+asking again. The PIN is never a flag and never written to the config
+file. The barrier password prompt comes after the PIN.
+
+`barrier init` saves those keys to `~/.config/xkey/xkey.yaml`, the desktop
+app's file, while the CLI reads `~/.xkey/config.yaml`: give `xkey barrier
+unseal` `--config ~/.config/xkey/xkey.yaml`, or copy the `barrier.pkcs11`
+settings across.
 
 ## `xkey ssh keys generate` — SSH keys on a PKCS#11 token
 
 | Flag | Default | Description |
 |---|---|---|
-| `--backend` | *(server/embedded default)* | Crypto backend to generate the key on: `software`, `tpm2`, `pkcs11`, cloud |
+| `--backend` | *(server default)* | Crypto backend to generate the key on: `software`, `tpm2`, `pkcs11`, cloud. Works only against an xkmsd (`--server` or a configured one) |
 
 ```bash
-xkey ssh keys generate --name yubikey-ssh --type ecdsa-p256 --backend pkcs11
+xkey ssh keys generate --server https://xkms.example.com:8443 \
+  --name yubikey-ssh --type ecdsa-p256 --backend pkcs11
 ```
+
+Without a server, the command uses the local SSH store, which has no
+backend provider and rejects any `--backend` value with
+`BackendUnavailableError`; with an initialized barrier, the local SSH store
+is refused altogether (`ErrSSHStoreBarrierEncrypted`).
 
 See [`../ssh/cli.md`](../ssh/cli.md) for the rest of `xkey ssh keys`.
 
@@ -85,15 +124,18 @@ See [`../ssh/cli.md`](../ssh/cli.md) for the rest of `xkey ssh keys`.
 
 | Flag | Default | Description |
 |---|---|---|
-| `--device-backend` | *(default USB device backend)* | PKCS#11 backend: `software`, `tpm2`, or `pkcs11` |
-| `--transport` | *(default transport)* | USB transport: `uhid` or `gadget` |
+| `--device-backend` | `software` | PKCS#11 backend: `software`, `tpm2`, or `pkcs11` |
+| `--transport` | `uhid` | USB transport: `uhid` or `gadget` |
 | `--udc` | *(empty)* | UDC controller name for gadget mode (auto-detect if empty) |
 
 ```bash
-xkey usb device start --device-backend pkcs11
+xkey app-access enable          # once; then open (or restart) and unlock xKey
+sudo HOME="$HOME" XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}" \
+  XKEY_IPC_SOCKET="$XKEY_IPC_SOCKET" xkey usb device start --device-backend pkcs11
 ```
 
-`start` picks the PKCS#11 transport from the local app access setting
+`start` needs root or access to `/dev/uhid`. It picks the PKCS#11
+transport from the local app access setting
 (`usbDevicePKCS11Transport`, `cmd/xkey/cmd/usb_device.go`) and hands it to
 `ccid.NewPKCS11Bridge`, which translates smartcard APDUs presented over
 the virtual USB device into PKCS#11 operations — see
@@ -101,13 +143,16 @@ the virtual USB device into PKCS#11 operations — see
 
 | Local app access | Transport | No GUI listening |
 |---|---|---|
-| off (default) | `pkcs11.EmbeddedTransport`: keys opened in this process | — |
+| off (default) | `pkcs11.EmbeddedTransport`, which needs the xkms service initialized; `start` never initializes it, so it fails with `xkey/pkcs11: xkms service not initialized` | — |
 | on | `pkcs11.IPCTransport`: the unlocked GUI's keys, over its socket | Fails with `ErrUSBDeviceGUINotListening` (wrapping `ErrIPCConnectionFailed`) |
 
-It never falls back from one transport to the other. With the setting on,
-open and unlock xKey first, or turn the setting off with `xkey app-access
-disable`. Both transports carry every PKCS#11 transport operation, so the
-same APDUs work either way; over IPC a sealed barrier fails each one.
+It never falls back from one transport to the other, so local app access
+must be on: run `xkey app-access enable`, open and unlock xKey, then start
+the device. `app-access enable` only writes the settings file, and an xKey
+app that is already open reads it at startup: restart it after the command,
+or turn the setting on in the app's Settings, which applies at once. Under `sudo`, pass your own `HOME`, `XDG_CONFIG_HOME` and
+`XKEY_IPC_SOCKET` so the process reads your settings file and finds your
+xKey's socket. Over IPC a sealed barrier fails each PKCS#11 operation.
 
 ## GUI-only: no CLI equivalent
 
@@ -115,9 +160,10 @@ Registering a PKCS#11 library, enumerating its slots, initializing a
 token, and opening an authenticated session (`PKCS11Service` — see
 [api.md](api.md)) are GUI-only operations reachable through the xkey
 desktop app's PKCS#11 setup flow. There is no CLI verb for any of them;
-the CLI paths above (`piv`, `auth login`, `ssh keys generate`, `usb
-device start`) all take an already-known library path, token label, and
-PIN as flags instead of walking an interactive registration flow.
+the CLI paths above (`piv`, `auth login`, `barrier init`) take an
+already-known library path and token label from flags or the config file,
+and the PIN from standard input or an environment variable, instead of
+walking an interactive registration flow.
 
 ## See also
 
