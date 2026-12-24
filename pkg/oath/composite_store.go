@@ -129,6 +129,7 @@ func (c *CompositeStore) List() ([]*Credential, error) {
 	for backendID, store := range c.stores {
 		creds, err := store.List()
 		if err != nil {
+			destroyAll(all)
 			return nil, err
 		}
 		for _, cred := range creds {
@@ -212,8 +213,9 @@ func (c *CompositeStore) Close() error {
 // the backendID that owns it. Must be called with at least a read lock held.
 func (c *CompositeStore) findOwner(idOrName string) (string, error) {
 	for backendID, store := range c.stores {
-		_, err := store.Get(idOrName)
+		cred, err := store.Get(idOrName)
 		if err == nil {
+			cred.Destroy()
 			return backendID, nil
 		}
 		if !errors.Is(err, ErrCredentialNotFound) {

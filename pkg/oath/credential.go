@@ -19,12 +19,12 @@ package oath
 import (
 	"bytes"
 	"crypto/rand"
-	"crypto/subtle"
 	"encoding/base32"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -229,38 +229,54 @@ func (c *Credential) HasSecret() bool {
 	return c != nil && c.secret != nil
 }
 
-// clone returns a copy of c whose secret is in a buffer that c does not use.
-// When reuse holds the same secret, the copy takes the buffer of reuse;
-// otherwise it gets a new one. reuse may be nil.
-func (c *Credential) clone(reuse *Credential) (*Credential, error) {
-	out := *c
-	out.secret = nil
+// Destroy releases the protected memory of the secret. A caller that is done
+// with a credential it got from a Store, or that it made itself, calls it. The
+// secret cannot be read afterwards; the other fields can. Destroy may be
+// called more than once, and on nil.
+func (c *Credential) Destroy() {
+	if c != nil {
+		c.secret.Destroy()
+	}
+}
+
+// clone returns a copy of c with its own secret buffer.
+func (c *Credential) clone() (*Credential, error) {
 	secret, err := c.Secret()
 	if err != nil {
 		return nil, err
 	}
-	defer secure.Wipe(secret)
-	if len(secret) == 0 {
-		return &out, nil
-	}
-	if reuse.holdsSecret(secret) {
-		out.secret = reuse.secret
-		return &out, nil
-	}
+	out := *c
+	out.secret = nil
+	// setSecretBytes wipes secret.
 	if err := out.setSecretBytes(secret); err != nil {
 		return nil, err
 	}
 	return &out, nil
 }
 
-// holdsSecret reports whether the secret of c is the given one.
-func (c *Credential) holdsSecret(secret []byte) bool {
-	own, err := c.secretCopy()
-	if err != nil {
-		return false
+// cloneSorted returns a copy of each credential, sorted by name. When one copy
+// cannot be made, the others are released.
+func cloneSorted(creds map[string]*Credential) ([]*Credential, error) {
+	out := make([]*Credential, 0, len(creds))
+	for _, cred := range creds {
+		dup, err := cred.clone()
+		if err != nil {
+			destroyAll(out)
+			return nil, err
+		}
+		out = append(out, dup)
 	}
-	defer secure.Wipe(own)
-	return subtle.ConstantTimeCompare(own, secret) == 1
+	sort.Slice(out, func(i, j int) bool {
+		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
+	})
+	return out, nil
+}
+
+// destroyAll releases the secret of each credential.
+func destroyAll(creds []*Credential) {
+	for _, cred := range creds {
+		cred.Destroy()
+	}
 }
 
 // credentialJSON is the persisted JSON form of Credential. It exists so the

@@ -32,17 +32,22 @@ var (
 )
 
 // Store defines the interface for OATH credential persistence.
+//
+// A store and its callers share no credential: Add and Update store a copy,
+// and Get and List return copies. A change to a credential reaches the store
+// only through Update. The caller releases each copy, and each credential it
+// passed in, with Credential.Destroy.
 type Store interface {
-	// Add adds a new credential to the store.
+	// Add adds a copy of a new credential to the store.
 	Add(cred *Credential) error
 
-	// Get retrieves a credential by ID or name.
+	// Get retrieves a copy of a credential by ID or name.
 	Get(idOrName string) (*Credential, error)
 
-	// List returns all credentials in the store.
+	// List returns a copy of every credential in the store.
 	List() ([]*Credential, error)
 
-	// Update updates an existing credential.
+	// Update replaces an existing credential with a copy of cred.
 	Update(cred *Credential) error
 
 	// Delete removes a credential by ID or name.
@@ -56,15 +61,11 @@ type Store interface {
 type FileStore struct {
 	mu     sync.RWMutex
 	path   string
-	creds  map[string]*Credential
 	closed bool
 
-	// saved holds the values of each credential as they are in the file.
-	// Get and List hand out the pointers in creds, so a caller can change a
-	// credential before it calls Update; saved is what a failed Update goes
-	// back to. Each record has its own secret buffer, which the store never
-	// hands out, so nothing a caller does can destroy it.
-	saved map[string]*Credential
+	// creds holds the credentials as they are in the file, by ID. The store
+	// never hands them out.
+	creds map[string]*Credential
 
 	// write replaces the file. Tests set it to act while a save runs.
 	write func(path string, data []byte, perm os.FileMode) error
@@ -125,9 +126,15 @@ func (s *FileStore) Add(cred *Credential) error {
 		}
 	}
 
-	s.creds[cred.ID] = cred
+	added, err := cred.clone()
+	if err != nil {
+		return err
+	}
+
+	s.creds[added.ID] = added
 	if err := s.save(); err != nil {
-		delete(s.creds, cred.ID)
+		delete(s.creds, added.ID)
+		added.Destroy()
 		return err
 	}
 	return nil
@@ -144,7 +151,7 @@ func (s *FileStore) Get(idOrName string) (*Credential, error) {
 
 	// Try exact ID match first
 	if cred, exists := s.creds[idOrName]; exists {
-		return cred, nil
+		return cred.clone()
 	}
 
 	// Try case-insensitive name match
@@ -156,7 +163,7 @@ func (s *FileStore) Get(idOrName string) (*Credential, error) {
 		// "\u0130"/"i" matches under ToLower but not EqualFold). Swapping it would silently change
 		// which values compare equal, so the existing equivalence is kept deliberately.
 		if strings.ToLower(cred.ID) == lower || strings.ToLower(cred.Name) == lower {
-			return cred, nil
+			return cred.clone()
 		}
 	}
 
@@ -172,22 +179,11 @@ func (s *FileStore) List() ([]*Credential, error) {
 		return nil, ErrStoreClosed
 	}
 
-	creds := make([]*Credential, 0, len(s.creds))
-	for _, cred := range s.creds {
-		creds = append(creds, cred)
-	}
-
-	// Sort by name
-	sort.Slice(creds, func(i, j int) bool {
-		return strings.ToLower(creds[i].Name) < strings.ToLower(creds[j].Name)
-	})
-
-	return creds, nil
+	return cloneSorted(s.creds)
 }
 
-// Update updates an existing credential. When the change cannot be saved, the
-// store goes back to the saved values in a new Credential, so a pointer the
-// caller got from the store before is no longer the one the store holds.
+// Update replaces an existing credential. When the change cannot be saved, the
+// store keeps the credential it had.
 func (s *FileStore) Update(cred *Credential) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -200,23 +196,23 @@ func (s *FileStore) Update(cred *Credential) error {
 		return err
 	}
 
-	if _, exists := s.creds[cred.ID]; !exists {
+	old, exists := s.creds[cred.ID]
+	if !exists {
 		return ErrCredentialNotFound
 	}
 
-	// The copy to go back to is made first: once the save has failed, there
-	// may be no protected memory left for it.
-	undo, err := s.saved[cred.ID].clone(nil)
+	updated, err := cred.clone()
 	if err != nil {
 		return err
 	}
 
-	s.creds[cred.ID] = cred
+	s.creds[updated.ID] = updated
 	if err := s.save(); err != nil {
-		s.creds[cred.ID] = undo
+		s.creds[old.ID] = old
+		updated.Destroy()
 		return err
 	}
-	undo.secret.Destroy()
+	old.Destroy()
 	return nil
 }
 
@@ -260,34 +256,8 @@ func (s *FileStore) deleteAndSave(id string) error {
 		s.creds[id] = cred
 		return err
 	}
+	cred.Destroy()
 	return nil
-}
-
-// snapshot copies the current values of every credential. A record takes the
-// secret buffer of the saved record when the secret did not change, so a save
-// needs new protected memory only for a new secret.
-func (s *FileStore) snapshot() (map[string]*Credential, error) {
-	records := make(map[string]*Credential, len(s.creds))
-	for id, cred := range s.creds {
-		record, err := cred.clone(s.saved[id])
-		if err != nil {
-			destroySecrets(records, s.saved)
-			return nil, err
-		}
-		records[id] = record
-	}
-	return records, nil
-}
-
-// destroySecrets destroys the secret of each record, except the buffers that
-// the record with the same ID in keep uses.
-func destroySecrets(records, keep map[string]*Credential) {
-	for id, record := range records {
-		if kept, ok := keep[id]; ok && kept.secret == record.secret {
-			continue
-		}
-		record.secret.Destroy()
-	}
 }
 
 // Close closes the store.
@@ -300,9 +270,10 @@ func (s *FileStore) Close() error {
 	}
 
 	s.closed = true
-	// The credentials in creds are not destroyed: a caller may hold them.
-	destroySecrets(s.saved, nil)
-	s.saved = nil
+	for _, cred := range s.creds {
+		cred.Destroy()
+	}
+	s.creds = nil
 	return nil
 }
 
@@ -313,12 +284,13 @@ func (s *FileStore) load() error {
 		return err
 	}
 
-	s.creds = make(map[string]*Credential)
+	s.creds = make(map[string]*Credential, len(creds))
 	for _, cred := range creds {
+		// Of two entries with the same ID, the last one counts.
+		s.creds[cred.ID].Destroy()
 		s.creds[cred.ID] = cred
 	}
-	s.saved, err = s.snapshot()
-	return err
+	return nil
 }
 
 // read returns the credentials that are in the file.
@@ -330,24 +302,19 @@ func (s *FileStore) read() ([]*Credential, error) {
 
 	var sd storeData
 	if err := json.Unmarshal(data, &sd); err != nil {
+		// The entries before the one that failed have their secret already.
+		destroyAll(sd.Credentials)
 		return nil, err
 	}
 
 	return sd.Credentials, nil
 }
 
-// save writes the credentials to the file. It takes their values once: the
-// values it writes are the ones it keeps as saved, also when a caller changes
-// a credential while the save runs.
+// save writes the credentials to the file.
 func (s *FileStore) save() error {
-	records, err := s.snapshot()
-	if err != nil {
-		return err
-	}
-
-	creds := make([]*Credential, 0, len(records))
-	for _, record := range records {
-		creds = append(creds, record)
+	creds := make([]*Credential, 0, len(s.creds))
+	for _, cred := range s.creds {
+		creds = append(creds, cred)
 	}
 
 	// Sort for consistent output
@@ -355,19 +322,11 @@ func (s *FileStore) save() error {
 		return creds[i].ID < creds[j].ID
 	})
 
-	sd := storeData{Credentials: creds}
-	data, err := json.MarshalIndent(sd, "", "  ")
-	if err == nil {
-		err = s.write(s.path, data, 0600)
-	}
+	data, err := json.MarshalIndent(storeData{Credentials: creds}, "", "  ")
 	if err != nil {
-		destroySecrets(records, s.saved)
 		return err
 	}
-
-	destroySecrets(s.saved, records)
-	s.saved = records
-	return nil
+	return s.write(s.path, data, 0600)
 }
 
 // MemoryStore implements Store using in-memory storage (no persistence).
@@ -401,7 +360,11 @@ func (s *MemoryStore) Add(cred *Credential) error {
 		return ErrCredentialExists
 	}
 
-	s.creds[cred.ID] = cred
+	added, err := cred.clone()
+	if err != nil {
+		return err
+	}
+	s.creds[added.ID] = added
 	return nil
 }
 
@@ -415,7 +378,7 @@ func (s *MemoryStore) Get(idOrName string) (*Credential, error) {
 	}
 
 	if cred, exists := s.creds[idOrName]; exists {
-		return cred, nil
+		return cred.clone()
 	}
 
 	lower := strings.ToLower(idOrName)
@@ -426,7 +389,7 @@ func (s *MemoryStore) Get(idOrName string) (*Credential, error) {
 		// "\u0130"/"i" matches under ToLower but not EqualFold). Swapping it would silently change
 		// which values compare equal, so the existing equivalence is kept deliberately.
 		if strings.ToLower(cred.ID) == lower || strings.ToLower(cred.Name) == lower {
-			return cred, nil
+			return cred.clone()
 		}
 	}
 
@@ -442,16 +405,7 @@ func (s *MemoryStore) List() ([]*Credential, error) {
 		return nil, ErrStoreClosed
 	}
 
-	creds := make([]*Credential, 0, len(s.creds))
-	for _, cred := range s.creds {
-		creds = append(creds, cred)
-	}
-
-	sort.Slice(creds, func(i, j int) bool {
-		return strings.ToLower(creds[i].Name) < strings.ToLower(creds[j].Name)
-	})
-
-	return creds, nil
+	return cloneSorted(s.creds)
 }
 
 // Update updates an existing credential.
@@ -472,11 +426,17 @@ func (s *MemoryStore) Update(cred *Credential) error {
 		return err
 	}
 
-	if _, exists := s.creds[cred.ID]; !exists {
+	old, exists := s.creds[cred.ID]
+	if !exists {
 		return ErrCredentialNotFound
 	}
 
-	s.creds[cred.ID] = cred
+	updated, err := cred.clone()
+	if err != nil {
+		return err
+	}
+	s.creds[updated.ID] = updated
+	old.Destroy()
 	return nil
 }
 
@@ -489,8 +449,9 @@ func (s *MemoryStore) Delete(idOrName string) error {
 		return ErrStoreClosed
 	}
 
-	if _, exists := s.creds[idOrName]; exists {
+	if cred, exists := s.creds[idOrName]; exists {
 		delete(s.creds, idOrName)
+		cred.Destroy()
 		return nil
 	}
 
@@ -503,6 +464,7 @@ func (s *MemoryStore) Delete(idOrName string) error {
 		// which values compare equal, so the existing equivalence is kept deliberately.
 		if strings.ToLower(cred.ID) == lower || strings.ToLower(cred.Name) == lower {
 			delete(s.creds, id)
+			cred.Destroy()
 			return nil
 		}
 	}
@@ -515,5 +477,9 @@ func (s *MemoryStore) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.closed = true
+	for _, cred := range s.creds {
+		cred.Destroy()
+	}
+	s.creds = nil
 	return nil
 }

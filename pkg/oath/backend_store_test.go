@@ -677,6 +677,7 @@ func TestBackendStore_ImplementsStoreInterface(t *testing.T) {
 // Concurrency test
 
 func TestBackendStore_Concurrency(t *testing.T) {
+	releaseSecretBuffers(t)
 	store := newTestBackendStore(t)
 	defer store.Close()
 
