@@ -456,6 +456,8 @@ var errSoftHSMNotInstalled = errors.New("the SoftHSM library is not installed")
 // path, and never errSoftHSMNotInstalled. A relative SOFTHSM2_LIB starts at the
 // working directory. The result is absolute, because the loader looks for a bare
 // file name in its library path and could load another file than the one checked.
+// The path is not cleaned, as filepath.Abs and filepath.Join do: without its ".."
+// elements it can name another file than the one the system resolves it to.
 func resolveSoftHSM(paths []string) (string, error) {
 	selected := os.Getenv(softHSMLibraryEnv)
 	if selected == "" {
@@ -465,9 +467,13 @@ func resolveSoftHSM(paths []string) (string, error) {
 		}
 		return found, err
 	}
-	library, err := filepath.Abs(selected)
-	if err != nil {
-		return "", &WrappedError{Msg: "failed to make " + softHSMLibraryEnv + "=" + selected + " absolute", Err: err}
+	library := selected
+	if !filepath.IsAbs(library) {
+		dir, err := os.Getwd()
+		if err != nil {
+			return "", &WrappedError{Msg: "failed to make " + softHSMLibraryEnv + "=" + selected + " absolute", Err: err}
+		}
+		library = dir + string(filepath.Separator) + selected
 	}
 	info, err := os.Stat(library)
 	if err == nil && !info.Mode().IsRegular() {
@@ -536,6 +542,40 @@ func TestSoftHSM_ResolveLibrary(t *testing.T) {
 		assert.ErrorIs(t, err, os.ErrNotExist)
 		assert.ErrorContains(t, err, missing)
 		assert.NotErrorIs(t, err, errSoftHSMNotInstalled)
+	})
+
+	t.Run("missing directory before dot-dot", func(t *testing.T) {
+		t.Chdir(dir)
+		relative := "missing/../" + filepath.Base(selected)
+		for _, path := range []string{relative, dir + "/" + relative} {
+			t.Setenv(softHSMLibraryEnv, path)
+			_, err := resolveSoftHSM([]string{known})
+			assert.ErrorIs(t, err, os.ErrNotExist, path)
+			assert.ErrorContains(t, err, dir+"/"+relative)
+			assert.NotErrorIs(t, err, errSoftHSMNotInstalled)
+		}
+	})
+
+	t.Run("dot-dot after a symbolic link", func(t *testing.T) {
+		t.Chdir(dir)
+		other := t.TempDir()
+		target := filepath.Join(other, filepath.Base(selected))
+		require.NoError(t, os.WriteFile(target, nil, 0o600))
+		require.NoError(t, os.Mkdir(filepath.Join(other, "sub"), 0o700))
+		require.NoError(t, os.Symlink(filepath.Join(other, "sub"), filepath.Join(dir, "link")))
+		want, err := os.Stat(target)
+		require.NoError(t, err)
+
+		relative := "link/../" + filepath.Base(selected)
+		for _, path := range []string{relative, dir + "/" + relative} {
+			t.Setenv(softHSMLibraryEnv, path)
+			library, err := resolveSoftHSM([]string{known})
+			require.NoError(t, err, path)
+			assert.Equal(t, dir+"/"+relative, library)
+			got, err := os.Stat(library)
+			require.NoError(t, err)
+			assert.True(t, os.SameFile(want, got), "%s names another file", library)
+		}
 	})
 
 	t.Run("bare name without a working directory", func(t *testing.T) {
