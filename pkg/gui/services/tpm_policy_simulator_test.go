@@ -22,9 +22,12 @@ package services
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"errors"
 	"io"
 	"log/slog"
@@ -33,6 +36,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/localtpm"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
@@ -82,13 +87,21 @@ func openSimTPM(t *testing.T) *simTPM {
 // its registry in memory, and a TPMPolicyService in local mode over it.
 func openSimLocal(t *testing.T) (*simTPM, *localtpm.Policies, *TPMPolicyService) {
 	t.Helper()
+	return openSimLocalTrusting(t, nil)
+}
+
+// openSimLocalTrusting is openSimLocal with a service that updates a branch
+// from a CoRIM which verifies under reference.
+func openSimLocalTrusting(t *testing.T, reference *refvalue.VerifyOptions) (*simTPM, *localtpm.Policies, *TPMPolicyService) {
+	t.Helper()
 	sim := openSimTPM(t)
 	local, err := localtpm.Open(localtpm.Params{
-		TPM:       sim.tpm,
-		Keys:      sim.keys,
-		DataDir:   t.TempDir(),
-		OpenStore: func(string) (xkms.StorageBackend, error) { return xkms.NewStorageMemory(), nil },
-		Logger:    simQuietLogger,
+		TPM:             sim.tpm,
+		Keys:            sim.keys,
+		DataDir:         t.TempDir(),
+		OpenStore:       func(string) (xkms.StorageBackend, error) { return xkms.NewStorageMemory(), nil },
+		Logger:          simQuietLogger,
+		ReferenceSigner: reference,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, local.Close()) })
@@ -146,8 +159,6 @@ func signWith(backend *xkms.TPM2Backend, attrs *xkms.KeyAttributes) error {
 	return err
 }
 
-// driftPCR extends simPCR, so it no longer holds the value a policy
-// captured.
 // assertCoRIMRequired asserts err is UpdatePolicy's typed refusal of the PCR
 // policy name: it matches ErrTPMPolicyCoRIMRequired and go-xkms's
 // xkms.ErrTPMPolicyBranchUpdate, and says a signed CoRIM re-approves it.
@@ -161,13 +172,32 @@ func assertCoRIMRequired(t *testing.T, err error, name string) {
 	assert.Contains(t, err.Error(), "signed CoRIM")
 }
 
+// signedPCRValues returns a CoRIM, signed by signer, whose reference values
+// are the ones simPCR holds now.
+func signedPCRValues(t *testing.T, svc *TPMPolicyService, signer crypto.Signer) []byte {
+	t.Helper()
+	const probe = "probe"
+	captured, err := svc.CreatePolicy(probe, "", pcrBranches(simPCR), false, "")
+	require.NoError(t, err)
+	require.NoError(t, svc.DeletePolicy(probe, ""))
+	value, err := hex.DecodeString(captured.Branches[0].Conditions[0].PCRValues[simPCR])
+	require.NoError(t, err)
+	corim, err := appraisaltest.SignCoRIM(map[uint32][]byte{simPCR: value}, signer, nil)
+	require.NoError(t, err)
+	return corim
+}
+
+// driftPCR extends simPCR, so it no longer holds the value a policy
+// captured.
 func driftPCR(t *testing.T, sim *simTPM) {
 	t.Helper()
 	require.NoError(t, sim.tpm.ExtendPCR(simPCR, "sha256", []byte("platform change")))
 }
 
 func TestLocalTPMPolicies_PolicyLifecycleWithKeys(t *testing.T) {
-	sim, _, svc := openSimLocal(t)
+	signer, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	sim, _, svc := openSimLocalTrusting(t, &refvalue.VerifyOptions{PublicKey: signer.Public()})
 	assert.Equal(t, TPMPolicyModeLocal, svc.GetStatus().Mode)
 	assert.Equal(t, "system", svc.GetStatus().Scope)
 
@@ -228,10 +258,23 @@ func TestLocalTPMPolicies_PolicyLifecycleWithKeys(t *testing.T) {
 	assert.True(t, v.Approved)
 	assert.Error(t, signWith(backend, k1))
 
-	// Revoke withdraws the approval: the TPM refuses the key.
+	// A signed CoRIM for the named branch re-approves the policy: the key
+	// signs again, with no re-key.
+	_, err = svc.UpdateBranch("boot", created.Branches[0].Name, signedPCRValues(t, svc, signer))
+	require.NoError(t, err)
+	v, err = svc.VerifyPolicy("boot")
+	require.NoError(t, err)
+	assert.True(t, v.Match)
+	require.NoError(t, signWith(backend, k1))
+
+	// Revoke withdraws the approval: the TPM refuses the key, although the
+	// PCR still holds the value the policy names.
 	revoked, err := svc.RevokePolicy("boot")
 	require.NoError(t, err)
 	assert.False(t, revoked.Approved)
+	v, err = svc.VerifyPolicy("boot")
+	require.NoError(t, err)
+	assert.Empty(t, v.Branches[0].Mismatched)
 	assert.Error(t, signWith(backend, k1))
 
 	// With its keys gone, the policy can be deleted.
