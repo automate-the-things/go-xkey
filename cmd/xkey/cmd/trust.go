@@ -1291,14 +1291,12 @@ func buildBootstrapConfig(cmd *cobra.Command) (*bootstrap.Config, error) {
 			return nil, parseErr
 		}
 		cfg.MethodOrder = order
-	} else {
-		if len(settings.MethodOrder) > 0 {
-			order, parseErr := parseMethodOrder(settings.MethodOrder)
-			if parseErr != nil {
-				return nil, parseErr
-			}
-			cfg.MethodOrder = order
+	} else if len(settings.MethodOrder) > 0 {
+		order, parseErr := parseMethodOrder(settings.MethodOrder)
+		if parseErr != nil {
+			return nil, parseErr
 		}
+		cfg.MethodOrder = order
 	}
 
 	// Per-method timeout.
