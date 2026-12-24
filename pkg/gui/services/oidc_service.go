@@ -53,6 +53,10 @@ const (
 	// oidcProvidersBackendKey is the storage key used for provider
 	// configuration when persisting through a storage.Backend.
 	oidcProvidersBackendKey = "providers.json"
+
+	// oidcTokenSaveContext is the message put before the store's own error
+	// when the token store refuses the tokens the provider issued.
+	oidcTokenSaveContext = "oidc_service: the tokens could not be stored"
 )
 
 // OIDCProviderType distinguishes standard OIDC from AWS.
@@ -803,7 +807,7 @@ func (s *OIDCService) Login(providerName string) (*OIDCLoginResult, error) {
 	if s.tokenStore != nil {
 		if storeErr := s.tokenStore.Save(entry.Issuer, tokenResp); storeErr != nil {
 			s.log.Warn("login failed: token store", "provider", providerName, "error", storeErr)
-			saveErr := &SentinelCauseError{Sentinel: ErrOIDCTokenSaveFailed, Cause: storeErr}
+			saveErr := &WrappedError{Msg: oidcTokenSaveContext, Err: storeErr}
 			return &OIDCLoginResult{Success: false, Error: saveErr.Error()}, nil
 		}
 	}
@@ -1198,7 +1202,7 @@ func (s *OIDCService) RefreshToken(providerName string) (*OIDCTokenInfo, error) 
 
 	if storeErr := s.tokenStore.Save(entry.Issuer, newTokens); storeErr != nil {
 		s.log.Warn("failed to store refreshed tokens", "provider", providerName, "error", storeErr)
-		return nil, &SentinelCauseError{Sentinel: ErrOIDCTokenSaveFailed, Cause: storeErr}
+		return nil, &WrappedError{Msg: oidcTokenSaveContext, Err: storeErr}
 	}
 
 	return s.tokenResponseToInfo(providerName, entry, newTokens), nil
