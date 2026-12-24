@@ -19,7 +19,6 @@ import (
 	"log/slog"
 
 	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
-	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/sdk/go/vaulttoken"
@@ -83,11 +82,8 @@ xKey's key store is opened with the barrier password
 var localKeyBackends = openLocalKeyBackends
 
 func openLocalKeyBackends(cmd *cobra.Command) (vaulttoken.Lookup, error) {
-	home, err := xhome.Resolve()
-	if err != nil {
-		return nil, &SentinelCauseError{Sentinel: ErrPasswordKeyStoreUnavailable, Cause: err}
-	}
-	dataDir, err := home.EnsureDataDir()
+	// The data directory of the piv commands, so a PIV key made there is found.
+	dataDir, err := resolveDataDir("")
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrPasswordKeyStoreUnavailable, Cause: err}
 	}

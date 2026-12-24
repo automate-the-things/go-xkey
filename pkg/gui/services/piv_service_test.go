@@ -15,6 +15,7 @@ package services
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -31,6 +32,9 @@ import (
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/automate-the-things/go-xkey/pkg/backendregistry"
+	"github.com/automate-the-things/go-xkey/pkg/pivslot"
+	"github.com/jeremyhahn/go-xkms/sdk/go/backend/software"
+	pkgstorage "github.com/jeremyhahn/go-xkms/sdk/go/storage"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1360,29 +1364,121 @@ func TestPIVService_LocalDeleteCertificate_NoCert(t *testing.T) {
 	assert.True(t, errors.Is(err, ErrPIVNoCertificate))
 }
 
+// useSoftwareKeyStoreForTest opens an xkms service whose only backend is a
+// software one in memory, and routes PIV keys to it, as the app does.
+func useSoftwareKeyStoreForTest(t *testing.T) xkms.ServiceBackend {
+	t.Helper()
+	provider, err := software.NewBackend(&software.Config{KeyStorage: pkgstorage.New()})
+	require.NoError(t, err)
+	backend, err := xkms.NewServiceBackend(&xkms.ServiceBackendConfig{Backend: provider, CertStorage: pkgstorage.New()})
+	require.NoError(t, err)
+	xkms.Reset()
+	t.Cleanup(xkms.Reset)
+	require.NoError(t, xkms.ServiceInitialize(&xkms.ServiceConfig{
+		Backends:       map[string]xkms.ServiceBackend{"software": backend},
+		DefaultBackend: "software",
+	}))
+	service, err := xkms.Get()
+	require.NoError(t, err)
+	require.NoError(t, service.InitPIVBackendResolver())
+	return backend
+}
+
 func TestPIVService_LocalGenerateCSR(t *testing.T) {
 	initTestPIVManager(t)
+	useSoftwareKeyStoreForTest(t)
 
 	svc := NewPIVService(nil, "software")
 	svc.SetLocalEnabled(true)
+	svc.SetLocalBackend("software")
 	svc.SetContext(context.Background())
 
 	// Generate a key first so a signer exists for CSR generation.
-	// Set a persistent resolver so the same generator (and its signer map)
-	// is used for both GenerateKey and GenerateCSR.
-	gen := xkms.NewSoftwarePIVKeyGenerator()
-	err := xkms.SetPIVBackendResolver(func(_ string) (xkms.PIVKeyGenerator, error) {
-		return gen, nil
+	_, err := svc.GenerateKey("9a", "ECCP256")
+	require.NoError(t, err)
+
+	data, err := svc.GenerateCSR("9a", &CSRSubject{
+		CommonName: "test.local", Organization: "ACME", OrganizationalUnit: "IT",
+		Country: "US", State: "Ohio", Locality: "Dayton",
 	})
 	require.NoError(t, err)
-
-	_, err = svc.GenerateKey("9a", "ECCP256")
+	block, _ := pem.Decode([]byte(data))
+	require.NotNil(t, block)
+	assert.Equal(t, "CERTIFICATE REQUEST", block.Type)
+	csr, err := x509.ParseCertificateRequest(block.Bytes)
 	require.NoError(t, err)
+	require.NoError(t, csr.CheckSignature())
+	assert.Equal(t, "test.local", csr.Subject.CommonName)
+	assert.Equal(t, []string{"ACME"}, csr.Subject.Organization)
+	assert.Equal(t, []string{"IT"}, csr.Subject.OrganizationalUnit)
+	assert.Equal(t, []string{"US"}, csr.Subject.Country)
+	assert.Equal(t, []string{"Ohio"}, csr.Subject.Province)
+	assert.Equal(t, []string{"Dayton"}, csr.Subject.Locality)
+}
 
-	data, err := svc.GenerateCSR("9a", &CSRSubject{CommonName: "test.local"})
+// fakeSlotToken is a PKCS#11 key backend with two keys: auth states slot 9a,
+// and piv-9a only has the slot's key name.
+type fakeSlotToken struct {
+	xkms.ServiceBackend
+	inSlot, named crypto.Signer
+}
+
+func (*fakeSlotToken) Type() xkms.StoreType { return xkms.StorePKCS11 }
+func (*fakeSlotToken) Close() error         { return nil }
+
+func (*fakeSlotToken) ListKeys(context.Context) ([]*xkms.KeyAttributes, error) {
+	return []*xkms.KeyAttributes{{CN: "piv-9a"}, {CN: "auth", PIVSlot: "9a"}}, nil
+}
+
+func (f *fakeSlotToken) Signer(_ context.Context, attrs *xkms.KeyAttributes) (crypto.Signer, error) {
+	if attrs.PIVSlot == "9a" {
+		return f.inSlot, nil
+	}
+	return f.named, nil
+}
+
+func TestPIVService_LocalGenerateCSR_SlotKeySignsNotTheNamedKey(t *testing.T) {
+	initTestPIVManager(t)
+	useSoftwareKeyStoreForTest(t)
+	inSlot, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	assert.NotEmpty(t, data)
-	assert.Contains(t, string(data), "BEGIN CERTIFICATE REQUEST")
+	named, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	token := &fakeSlotToken{inSlot: inSlot, named: named}
+	require.NoError(t, xkms.RegisterServiceBackend("pkcs11", token))
+	daos, err := xkms.NewBackendDAOFactory(xkms.NewStorageMemory())
+	require.NoError(t, err)
+	certs, err := xkms.NewPIVFileBackend(&xkms.PIVFileStorageConfig{DAOs: daos})
+	require.NoError(t, err)
+	require.NoError(t, xkms.RegisterPIVStore("pkcs11", certs))
+
+	svc := NewPIVService(nil, "")
+	svc.SetLocalEnabled(true)
+	svc.SetLocalBackend("pkcs11")
+	svc.SetContext(context.Background())
+
+	data, err := svc.GenerateCSR("9A", &CSRSubject{CommonName: "test.local"})
+	require.NoError(t, err)
+	block, _ := pem.Decode([]byte(data))
+	require.NotNil(t, block)
+	csr, err := x509.ParseCertificateRequest(block.Bytes)
+	require.NoError(t, err)
+	assert.True(t, inSlot.PublicKey.Equal(csr.PublicKey))
+}
+
+func TestPIVService_LocalGenerateCSR_Refusals(t *testing.T) {
+	initTestPIVManager(t)
+	useSoftwareKeyStoreForTest(t)
+
+	svc := NewPIVService(nil, "software")
+	svc.SetLocalEnabled(true)
+	svc.SetLocalBackend("software")
+	svc.SetContext(context.Background())
+
+	_, err := svc.GenerateCSR("zz", &CSRSubject{CommonName: "test.local"})
+	require.ErrorIs(t, err, ErrPIVInvalidSlot)
+	_, err = svc.GenerateCSR("9a", &CSRSubject{CommonName: "test.local"})
+	require.ErrorIs(t, err, pivslot.ErrKeyNotFound)
 }
 
 func TestPIVService_SelfSignExistingKey_EmptySlot(t *testing.T) {

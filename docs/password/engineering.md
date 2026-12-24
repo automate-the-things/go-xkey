@@ -112,7 +112,16 @@ func (s *StaticPasswordService) ListFolders() ([]string, error)
 func (s *StaticPasswordService) CreateFolder(path string) error
 func (s *StaticPasswordService) ListPasswordsByFolder(folderPath string) ([]StaticPasswordEntry, error)
 func (s *StaticPasswordService) MovePassword(id, folderPath string) error
+// RenameFolder moves every entry and subfolder, empty ones included. It changes
+// nothing when an entry in the folder or a subfolder is read-only
+// (ErrStaticPWReadOnly), when a moved entry would get the name and folder of
+// another entry, upper and lower case being equal
+// (staticpw.ErrPasswordExists), or when a path is empty
+// (ErrStaticPWInvalidFolderPath). Entries move one at a time; it stops at the
+// first move that fails, and the entries moved before it stay moved.
 func (s *StaticPasswordService) RenameFolder(oldPath, newPath string) error
+// DeleteFolder deletes the entries of the folder and its subfolders. It deletes
+// nothing when one of them is read-only (ErrStaticPWReadOnly).
 func (s *StaticPasswordService) DeleteFolder(folderPath string) error
 
 // Backup / restore (encrypted file, GUI-only)
@@ -127,6 +136,11 @@ func (s *StaticPasswordService) OpenBackupFileDialog() (string, error)
 // argument, because each password is sealed into protected memory under it.
 func (s *StaticPasswordService) OpenImportFileDialog() (string, error)
 func (s *StaticPasswordService) PreviewImport(params ImportParams) (*ImportPreviewResult, error)
+// ImportPasswords with OverwriteDuplicates replaces an existing entry in place;
+// when the write fails, the old entry stays. A read-only entry is deleted and
+// the new one added; when the add fails, the old entry is put back, and when
+// that fails too, the error of that entry says it is missing.
+// SkipDuplicates comes before OverwriteDuplicates.
 func (s *StaticPasswordService) ImportPasswords(params ImportParams) (*ImportResult, error)
 func (s *StaticPasswordService) GetSupportedImportFormats() []string
 

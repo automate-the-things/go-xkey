@@ -15,7 +15,9 @@ package cmd
 
 import (
 	"context"
-	"crypto/x509"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -60,7 +62,43 @@ var (
 	// ErrAuthLogoutDeleteFailed indicates the local token entry could not
 	// be removed after a successful (or unnecessary) server-side revoke.
 	ErrAuthLogoutDeleteFailed = errors.New("auth: failed to delete the local session")
+
+	// errAuthServerIDFormat indicates a server identity that is not a
+	// base64url SHA-256 hash, so no pin can be made from it.
+	errAuthServerIDFormat = errors.New("auth: the server identity is not a SHA-256 thumbprint")
 )
+
+// AuthServerChangedError is returned when the server at URL is not the one the
+// stored session was issued by. No token was sent to it.
+type AuthServerChangedError struct {
+	URL string
+}
+
+// Error implements the error interface.
+func (e *AuthServerChangedError) Error() string {
+	return fmt.Sprintf("auth: the server at %s has a different key from the one the stored session was issued by; "+
+		"no token was sent: check why the key changed, then %s", e.URL, pivLoginAgain(e.URL))
+}
+
+// AuthServerUnknownError is returned when nothing records which server the
+// stored session for URL was issued by: neither the session nor a pin in the
+// server registry. No token was sent.
+type AuthServerUnknownError struct {
+	URL string
+}
+
+// Error implements the error interface.
+func (e *AuthServerUnknownError) Error() string {
+	return fmt.Sprintf("auth: the stored session for %s does not record the key of the server that issued it; "+
+		"no token was sent: check whether the server's key changed and why, then %s", e.URL, pivLoginAgain(e.URL))
+}
+
+// pivLoginAgain tells how to replace a stored session that has a refresh
+// token. Only a PIV login stores one.
+func pivLoginAgain(serverURL string) string {
+	return fmt.Sprintf("log in again with \"xkey auth login --piv --server %s\" "+
+		"and the options of the first login (--slot, --backend, --tls-ca)", serverURL)
+}
 
 // authRefreshCmd rotates a stored access/refresh token pair.
 var authRefreshCmd = &cobra.Command{
@@ -129,35 +167,94 @@ func init() {
 	authLogoutCmd.Flags().String("tls-ca", "", "PEM bundle of CA certificates to trust, in addition to the xKey trust store")
 }
 
-// newSessionLoginClient builds a session login-plane client for entry,
-// reusing the server's TOFU-pinned CA fingerprint when the registry recorded
-// one — the same trust path "auth login" and "auth login --piv" use. Without a
-// pin the roots come from the xKey trust store, the system pool and tlsCAFile
-// (--tls-ca, may be empty), so a CA added with "xkey trust add" reaches these
-// verbs too (#250). A pinned client does not read tlsCAFile; the callers check
-// it with identifyLoginServer before they send a token.
-func newSessionLoginClient(entry *serverregistry.ServerEntry, tlsCAFile string) (*xkms.LoginClient, error) {
-	var roots *x509.CertPool
-	if entry.CAFingerprint == "" {
-		// LoginClientConfig ignores RootCAs when SPKIPin is set, so only build
-		// the pool when there is no pin to be the trust anchor.
-		pool, err := authRootPool(tlsCAFile)
-		if err != nil {
-			return nil, err
-		}
-		roots = pool
+// connectSession identifies the server that session's tokens are about to go
+// to, and returns a login-plane client bound to that server's key. The server
+// is verified the way the logins verify it: by the pin the registry recorded,
+// or else by the xKey trust store, the system pool and tlsCAFile (--tls-ca,
+// may be empty); a tlsCAFile given for a pinned server is checked as well. It
+// must also be the server that issued the session: a different one gives an
+// *AuthServerChangedError. For a session stored without a server identity the
+// recorded pin names the server; without a pin too, the issuer is unknown and
+// the session is refused with an *AuthServerUnknownError before any connection.
+// No token is sent here.
+func connectSession(ctx context.Context, session *tokenstore.TokenEntry, entry *serverregistry.ServerEntry, serverURL, tlsCAFile string) (*xkms.LoginClient, loginServer, error) {
+	if session.ServerID == "" && entry.CAFingerprint == "" {
+		return nil, loginServer{}, &AuthServerUnknownError{URL: serverURL}
 	}
+	server, err := identifyLoginServer(ctx, authClientConfig{
+		ServerURL: serverURL,
+		SPKIPin:   entry.CAFingerprint,
+		TLSCAFile: tlsCAFile,
+	})
+	if err != nil {
+		return nil, loginServer{}, err
+	}
+	if session.ServerID != "" && session.ServerID != server.Ref.ID {
+		return nil, loginServer{}, &AuthServerChangedError{URL: serverURL}
+	}
+	pin, err := serverIDPin(server.Ref.ID)
+	if err != nil {
+		return nil, loginServer{}, errors.Join(ErrAuthSessionClientCreationFailed, err)
+	}
+	client, err := newSessionLoginClient(entry.URL, pin)
+	if err != nil {
+		return nil, loginServer{}, err
+	}
+	return client, server, nil
+}
 
+// serverIDPin converts a server identity to the SPKI pin of the same key. Both
+// are the SHA-256 hash of the leaf's SubjectPublicKeyInfo: the identity in
+// base64url, the pin in hex.
+func serverIDPin(id string) (string, error) {
+	sum, err := base64.RawURLEncoding.DecodeString(id)
+	if err != nil {
+		return "", errors.Join(errAuthServerIDFormat, err)
+	}
+	if len(sum) != sha256.Size {
+		return "", errAuthServerIDFormat
+	}
+	return hex.EncodeToString(sum), nil
+}
+
+// newSessionLoginClient builds a session login-plane client that talks only to
+// a server holding the key pin names. The pin is the client's one check
+// (LoginClientConfig ignores RootCAs when SPKIPin is set), so connectSession
+// verifies the server before it takes the pin from it.
+func newSessionLoginClient(serverURL, pin string) (*xkms.LoginClient, error) {
 	client, err := xkms.NewLoginClient(xkms.LoginClientConfig{
-		BaseURL: entry.URL,
-		SPKIPin: entry.CAFingerprint,
-		RootCAs: roots,
+		BaseURL: serverURL,
+		SPKIPin: pin,
 		Timeout: defaultAuthTimeout,
 	})
 	if err != nil {
 		return nil, errors.Join(ErrAuthSessionClientCreationFailed, err)
 	}
 	return client, nil
+}
+
+// sessionRefresher rotates a token pair; *xkms.LoginClient is the real one.
+type sessionRefresher interface {
+	Refresh(ctx context.Context, refreshToken string) (*xkms.TokenPair, error)
+}
+
+// sessionSaver stores a token pair; storeAuthTokenPair is the real one.
+type sessionSaver func(ctx context.Context, logger *slog.Logger, server loginServer, source string, pair *xkms.TokenPair) error
+
+// rotateSession exchanges session's refresh token for a new pair and stores
+// it with save.
+func rotateSession(ctx context.Context, logger *slog.Logger, client sessionRefresher, save sessionSaver, server loginServer, session *tokenstore.TokenEntry) error {
+	pair, err := client.Refresh(ctx, session.RefreshToken)
+	if err != nil {
+		return errors.Join(ErrAuthRefreshFailed, err)
+	}
+
+	// The network deadline does not apply to the save: a slow answer must not
+	// cost the new pair.
+	if err := save(context.WithoutCancel(ctx), logger, server, session.Source, pair); err != nil {
+		return errors.Join(ErrAuthRefreshSaveFailed, err)
+	}
+	return nil
 }
 
 // storeAuthTokenPair persists a session login-plane token pair (access +
@@ -229,33 +326,16 @@ func runAuthRefresh(cmd *cobra.Command, args []string) error {
 		return errors.Join(ErrAuthServerLookupFailed, err)
 	}
 
-	tlsCAFile := cmdFlagString(cmd, "tls-ca")
-	client, err := newSessionLoginClient(serverEntry, tlsCAFile)
-	if err != nil {
-		return err
-	}
-
 	// Identify the server before the refresh: the refresh uses up the stored
 	// token, so nothing that can fail on the network may come between the
 	// server's answer and the store.
-	server, err := identifyLoginServer(ctx, authClientConfig{
-		ServerURL: serverURL,
-		SPKIPin:   serverEntry.CAFingerprint,
-		TLSCAFile: tlsCAFile,
-	})
+	client, server, err := connectSession(ctx, entry, serverEntry, serverURL, cmdFlagString(cmd, "tls-ca"))
 	if err != nil {
 		return err
 	}
 
-	pair, err := client.Refresh(ctx, entry.RefreshToken)
-	if err != nil {
-		return errors.Join(ErrAuthRefreshFailed, err)
-	}
-
-	// The network deadline does not apply to the save: a slow answer must not
-	// cost the new pair.
-	if err := storeAuthTokenPair(context.WithoutCancel(ctx), logger, server, entry.Source, pair); err != nil {
-		return errors.Join(ErrAuthRefreshSaveFailed, err)
+	if err := rotateSession(ctx, logger, client, storeAuthTokenPair, server, entry); err != nil {
+		return err
 	}
 
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Session refreshed for %s.\n", serverURL)
@@ -298,22 +378,9 @@ func runAuthLogout(cmd *cobra.Command, args []string) error {
 			return errors.Join(ErrAuthServerLookupFailed, err)
 		}
 
-		tlsCAFile := cmdFlagString(cmd, "tls-ca")
-		client, err := newSessionLoginClient(serverEntry, tlsCAFile)
+		client, _, err := connectSession(ctx, entry, serverEntry, serverURL, cmdFlagString(cmd, "tls-ca"))
 		if err != nil {
-			return err
-		}
-
-		// The client of a pinned server trusts the pin alone, so a CA given
-		// on the command line is checked here, before a token is sent.
-		if tlsCAFile != "" {
-			if _, err := identifyLoginServer(ctx, authClientConfig{
-				ServerURL: serverURL,
-				SPKIPin:   serverEntry.CAFingerprint,
-				TLSCAFile: tlsCAFile,
-			}); err != nil {
-				return err
-			}
+			return errors.Join(ErrAuthLogoutFailed, err)
 		}
 
 		if err := client.Logout(ctx, entry.Token, entry.RefreshToken); err != nil {

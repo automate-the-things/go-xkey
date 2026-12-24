@@ -21,10 +21,15 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	guiapp "github.com/automate-the-things/go-xkey/pkg/gui"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	sdkacme "github.com/jeremyhahn/go-xkms/sdk/go/acme"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // stubACMETPM satisfies sdkacme.ACMETPMModule; the fake client never calls it.
@@ -147,6 +152,42 @@ func TestACMEEnrollErrors(t *testing.T) {
 			if env.fake.enrollConfig != nil || tpm.opened {
 				t.Fatal("client or TPM reached on a failed check")
 			}
+		})
+	}
+}
+
+// TestOpenACMETPMModule_RefusedConfigFile checks that a config file that
+// cannot be reached, or holds a refused setting, stops the enrollment before
+// the TPM is opened, with the config load error and its cause.
+func TestOpenACMETPMModule_RefusedConfigFile(t *testing.T) {
+	loop := filepath.Join(t.TempDir(), "xkey.yaml")
+	require.NoError(t, os.Symlink(loop, loop))
+	refused := filepath.Join(t.TempDir(), "xkey.yaml")
+	require.NoError(t, os.WriteFile(refused, []byte("tpm:\n  platform-pcrs: [7, 16]\n"), 0o600))
+
+	savedFile, savedOpen := cfgFile, newTPM2
+	t.Cleanup(func() { cfgFile, newTPM2 = savedFile, savedOpen })
+	newTPM2 = func(*xkms.TPMParams) (xkms.TrustedPlatformModule, error) {
+		t.Error("the TPM must not be opened")
+		return nil, xkms.ErrTPMNotInitialized
+	}
+
+	for name, tt := range map[string]struct {
+		path  string
+		cause error
+	}{
+		"loop of symbolic links": {path: loop, cause: syscall.ELOOP},
+		"refused PCR set":        {path: refused, cause: xkms.ErrTPMPlatformPCRResettable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfgFile = tt.path
+
+			// The device only has to exist: it is never opened.
+			module, release, err := openACMETPMModule(slog.New(slog.DiscardHandler), t.TempDir(), t.TempDir())
+			assert.ErrorIs(t, err, guiapp.ErrConfigLoad)
+			assert.ErrorIs(t, err, tt.cause)
+			assert.Nil(t, module)
+			assert.Nil(t, release)
 		})
 	}
 }

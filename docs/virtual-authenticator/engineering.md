@@ -236,7 +236,7 @@ Defaults are the `defaultFIDO2*` constants in `cmd/xkey/cmd/fido2.go`.
 | `--require-touch` | `true` | require user presence |
 | `--timeout` | `30s` | operation timeout |
 | `--backend` | `software` | `software`, `tpm2`, or `phone` |
-| `--tpm-device` | `/dev/tpmrm0` | TPM device path |
+| `--tpm-device` | `/dev/tpmrm0` | TPM device path, or a software TPM (swtpm) by its socket path (`*.sock`) or its address `tcp://host:port` |
 | `--attestation` | `none` in `--help`; `packed` in effect when nothing sets it (the `fido2.attestation` config default, `pkg/config/config.go`, which `buildFIDO2Config` installs as the viper default) | `none`, `packed`, or `tpm` |
 | `--phone-device` | `""` | specific paired phone; default is the default phone |
 | `--password-store` | `~/.xkey/data/staticpw` | static password store path — the same store `xkey password` uses (`passwordStoreFeature`, `password.go`); resolved through the shared xkey data-directory chain, never the working directory |
@@ -422,6 +422,10 @@ material through `keybackend` to software, TPM or phone. RP policies are
   `go-xkms/test/integration/webauthn-browser`.
 - **Cross-module** — `go-xkms/test/integration/logins` drives xkey against a
   real relying party.
+- **Daemon end to end** — `test/integration/fido2` starts `xkey fido2` and
+  registers and signs through its virtual device (needs `/dev/uhid` and
+  `fido2-token`). Its `TestCTAPHIDClient_*` tests check the test client itself
+  and need no device.
 
 ## Observability
 

@@ -261,6 +261,56 @@ func TestRunPivImport_WithoutBarrierComparesWithTheSlotCertificate(t *testing.T)
 	require.NoError(t, importForTest(t, pivCertForKeyOf(t, current)))
 }
 
+// deleteBarrierRootForTest removes the barrier's root key and its metadata
+// from the store under dataDir and leaves the other records.
+func deleteBarrierRootForTest(t *testing.T, dataDir string) {
+	t.Helper()
+	store, err := xkms.NewFileStorageBackend(dataDir)
+	require.NoError(t, err)
+	records, err := store.List(t.Context(), "barrier/")
+	require.NoError(t, err)
+	require.Contains(t, records, defaultBarrierRootKeyPath)
+	for _, record := range records {
+		require.NoError(t, store.Delete(t.Context(), record))
+	}
+	require.NoError(t, store.Close())
+}
+
+// Keys without the root key that opens them are not an empty store.
+func TestRunPivImport_KeysWithoutTheRootKeyAreRefused(t *testing.T) {
+	withFilePIVStorage(t)
+	home := os.Getenv("HOME")
+	generatePIVSlotForTest(t, "csr")
+	old := pivTestCert(t, "old-key")
+	storeSlotCertForTest(t, old)
+	newPIVProcess()
+	deleteBarrierRootForTest(t, backupTestDataDir(home))
+
+	err := importForTest(t, pivCertForKeyOf(t, old))
+	require.ErrorIs(t, err, ErrPIVVerificationFailed)
+	require.ErrorIs(t, err, errPIVKeyStoreRootMissing)
+	require.NotErrorIs(t, err, ErrPIVSlotKeyNotFound)
+
+	got, err := slotCertForTest(t)
+	require.NoError(t, err)
+	assert.Equal(t, old.Raw, got.Raw, "the stored certificate is unchanged")
+}
+
+// Records of other features may be in the data directory without a barrier.
+func TestRunPivImport_OtherRecordsAreNotKeys(t *testing.T) {
+	withFilePIVStorage(t)
+	dataDir := backupTestDataDir(isolatedBackupHome(t))
+	require.NoError(t, os.MkdirAll(dataDir, 0700))
+	store, err := xkms.NewFileStorageBackend(dataDir)
+	require.NoError(t, err)
+	require.NoError(t, store.Put(t.Context(), "oidc/token", []byte("x")))
+	require.NoError(t, store.Close())
+
+	current := pivTestCert(t, "current")
+	storeSlotCertForTest(t, current)
+	require.NoError(t, importForTest(t, pivCertForKeyOf(t, current)))
+}
+
 // stubPKCS11OpenForTest replaces the opening of the token's key backend.
 func stubPKCS11OpenForTest(t *testing.T, open func() error) {
 	t.Helper()
@@ -278,6 +328,8 @@ func TestRunPivImport_PKCS11SlotDecidesOverTheKeyName(t *testing.T) {
 	for name, token := range map[string]*fakePIVToken{
 		"both keys listed":         {listed: []tokenKey{misnamed, inSlot}, hasSlots: true},
 		"only misnamed key listed": {listed: []tokenKey{misnamed}, unlisted: []tokenKey{inSlot}, hasSlots: true},
+		"listed key states no slot": {
+			listed: []tokenKey{{name: "piv-9a", signer: misnamed.signer}}, unlisted: []tokenKey{inSlot}, hasSlots: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			loadedConfig.PIV.StoragePath = t.TempDir()
@@ -297,6 +349,24 @@ func TestRunPivImport_PKCS11SlotDecidesOverTheKeyName(t *testing.T) {
 			assert.Equal(t, own.Raw, got.Raw)
 		})
 	}
+}
+
+func TestRunPivImport_PKCS11SharedLabelIsRefused(t *testing.T) {
+	withFilePIVStorage(t)
+	loadedConfig.PIV.Backend = string(PIVBackendPKCS11)
+	first, second := newTokenKeyForTest(t, "piv-9a", ""), newTokenKeyForTest(t, "piv-9a", "")
+	stubPKCS11OpenForTest(t, func() error {
+		useTokenForTest(t, &fakePIVToken{listed: []tokenKey{first, second}})
+		return nil
+	})
+
+	for _, key := range []tokenKey{first, second} {
+		err := importForTest(t, key.certificate(t))
+		require.ErrorIs(t, err, ErrPIVVerificationFailed)
+		require.ErrorIs(t, err, errPIVSlotKeyAmbiguous)
+	}
+	_, err := slotCertForTest(t)
+	require.ErrorIs(t, err, xkms.ErrPIVCertificateNotFound)
 }
 
 func TestRunPivImport_PKCS11OpenFailureIsRefused(t *testing.T) {
