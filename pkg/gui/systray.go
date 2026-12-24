@@ -23,12 +23,27 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/gui/icon"
 )
 
+// eventTrayNavigate asks the frontend to open the page whose view id is in
+// the payload's "view" key.
+const eventTrayNavigate = "tray:navigate"
+
+// The view ids of the pages the tray opens, as frontend/src/App.svelte
+// names them.
+const (
+	viewCredentials = "fido2"
+	viewAccounts    = "oath"
+	viewPIV         = "piv"
+	viewTPM         = "tpm"
+	viewSettings    = "settings"
+	viewAuditLog    = "audit-log"
+)
+
 // TrayManager manages the system tray icon, tooltip, and context menu.
 type TrayManager struct {
 	app *App
 	log *slog.Logger
 
-	// Menu items kept for dynamic updates.
+	// Menu items kept for dynamic updates and click handling.
 	mStatus        *systray.MenuItem
 	mPhoneStatus   *systray.MenuItem
 	mPhoneConn     *systray.MenuItem
@@ -38,6 +53,10 @@ type TrayManager struct {
 	mBridgeStop    *systray.MenuItem
 	mKeyCount      *systray.MenuItem
 	mStorageStatus *systray.MenuItem
+	mCredentials   *systray.MenuItem
+	mAccounts      *systray.MenuItem
+	mPIV           *systray.MenuItem
+	mTPM           *systray.MenuItem
 	mSettings      *systray.MenuItem
 	mAuditLog      *systray.MenuItem
 	mQuit          *systray.MenuItem
@@ -97,17 +116,17 @@ func (t *TrayManager) onReady() {
 	t.mBridgeStart = mFIDO2.AddSubMenuItem("Start Bridge", "Start the FIDO2 phone bridge")
 	t.mBridgeStop = mFIDO2.AddSubMenuItem("Stop Bridge", "Stop the FIDO2 phone bridge")
 	t.mBridgeStop.Disable()
-	mFIDO2.AddSubMenuItem("Credentials", "View stored credentials")
+	t.mCredentials = mFIDO2.AddSubMenuItem("Credentials", "View stored credentials")
 
 	// OATH submenu.
 	mOATH := systray.AddMenuItem("OATH", "TOTP/HOTP codes")
-	mOATH.AddSubMenuItem("Accounts", "View OATH accounts")
+	t.mAccounts = mOATH.AddSubMenuItem("Accounts", "View OATH accounts")
 
 	// PIV.
-	systray.AddMenuItem("PIV", "PIV certificate management")
+	t.mPIV = systray.AddMenuItem("PIV", "PIV certificate management")
 
 	// TPM.
-	systray.AddMenuItem("TPM", "TPM2 operations")
+	t.mTPM = systray.AddMenuItem("TPM", "TPM2 operations")
 
 	systray.AddSeparator()
 
@@ -152,12 +171,18 @@ func (t *TrayManager) handleClicks() {
 				t.mBridgeStop.Disable()
 				t.mBridgeStart.Enable()
 			}
+		case <-t.mCredentials.ClickedCh:
+			t.openView(viewCredentials)
+		case <-t.mAccounts.ClickedCh:
+			t.openView(viewAccounts)
+		case <-t.mPIV.ClickedCh:
+			t.openView(viewPIV)
+		case <-t.mTPM.ClickedCh:
+			t.openView(viewTPM)
 		case <-t.mSettings.ClickedCh:
-			t.log.Info("tray: settings requested")
-			t.app.ShowWindow()
+			t.openView(viewSettings)
 		case <-t.mAuditLog.ClickedCh:
-			t.log.Info("tray: audit log requested")
-			t.app.ShowWindow()
+			t.openView(viewAuditLog)
 		case <-t.mQuit.ClickedCh:
 			t.log.Info("tray: quit requested")
 			// Signal the Wails event loop to exit first. This sets
@@ -170,6 +195,17 @@ func (t *TrayManager) handleClicks() {
 			return
 		}
 	}
+}
+
+// openView shows the main window and asks the frontend to open view. It does
+// nothing before the window exists.
+func (t *TrayManager) openView(view string) {
+	t.log.Info("tray: view requested", "view", view)
+	if t.app.ctx == nil {
+		return
+	}
+	t.app.ShowWindow()
+	t.app.ui.EventsEmit(t.app.ctx, eventTrayNavigate, map[string]string{"view": view})
 }
 
 // handlePhoneConnect attempts to connect to the default paired phone device.
