@@ -529,6 +529,36 @@ func bridgeTCP(ctx context.Context, conn net.Conn, end *pipe) {
 
 // argvSwapper replaces the contents of argv with other at the first write,
 // which setup makes once it has chosen its transport.
+// servePhone runs run, the probe's side, and plays the phone behind phoneEnd
+// until run ends or ctx does. The phone's handlers run on the caller's
+// goroutine, the test's: one that fails the test ends it at once. run has
+// ended when servePhone returns or a handler has failed the test.
+func servePhone(ctx context.Context, phoneEnd *pipe, answer answerFunc, run func(ctx context.Context)) error {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		// A run that stops before it uses its transport never hangs up.
+		defer func() { _ = phoneEnd.Close() }()
+		run(ctx)
+	}()
+	defer func() {
+		cancel()
+		_ = phoneEnd.Close()
+		<-done
+	}()
+	if err := serve(ctx, phoneEnd, answer); err != nil {
+		return err
+	}
+	// The probe hung up: let it finish its report before ctx is cancelled.
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 type argvSwapper struct {
 	bytes.Buffer
 	argv, other []string
@@ -592,15 +622,16 @@ func TestProbeMain_ChecksFollowTheOpenedTransport(t *testing.T) {
 			argv, other := tc.open(t, ctx, probeEnd)
 			require.Len(t, other, len(argv))
 			ph := withStoreStatus(conformantPhone(t))
-			served := make(chan error, 1)
-			go func() { served <- serve(ctx, phoneEnd, answerAs(ph)) }()
 			out := &argvSwapper{argv: argv, other: other}
+			var code int
 
-			code := probeMain(ctx, argv, out, slog.New(slog.DiscardHandler))
+			err := servePhone(ctx, phoneEnd, answerAs(ph), func(ctx context.Context) {
+				code = probeMain(ctx, argv, out, slog.New(slog.DiscardHandler))
+			})
 
-			// A setup that failed never hung up on the phone.
+			// A setup that failed ends the phone's side with an error too.
 			require.NotContains(t, out.String(), "FAIL setup")
-			require.NoError(t, <-served)
+			require.NoError(t, err)
 			assert.Zero(t, code, out.String())
 			assert.Equal(t, other, argv, "the command line was not replaced")
 			for _, method := range []string{"PasswordStoreStatus", "SealStoreStatus"} {
