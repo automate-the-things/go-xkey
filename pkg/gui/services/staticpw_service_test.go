@@ -1256,6 +1256,26 @@ func TestStaticPasswordService_RenameFolder_IntoOwnSubfolder(t *testing.T) {
 	require.Equal(t, []string{"A", "A/B", "A/B/B"}, folders)
 }
 
+// TestStaticPasswordService_RenameFolder_IntoOwnSubfolderWithMarker is a guard:
+// it passes also without the changes made to RenameFolder together with it. The
+// marker of A itself stays at A. This is a known limit of the store's folder
+// listing, which does not tell a marker from a folder that is listed because of
+// an entry in or beneath it. Neither the entry nor the marker may be lost.
+func TestStaticPasswordService_RenameFolder_IntoOwnSubfolderWithMarker(t *testing.T) {
+	svc, store := newTestStaticPWService(t)
+	addTestEntries(t, store, map[string]string{"A/x": "secret-x"})
+	require.NoError(t, store.CreateFolder("A"))
+
+	require.NoError(t, svc.RenameFolder("A", "A/B"))
+
+	require.Equal(t, map[string]string{"A/B/x": "secret-x"}, storedSecrets(t, store))
+	// Without the entry, only a folder with a marker is still listed.
+	require.NoError(t, store.Delete(staticpw.GenerateID("x", "A/B")))
+	folders, err := store.ListFolders()
+	require.NoError(t, err)
+	require.Len(t, folders, 1)
+}
+
 func TestStaticPasswordService_RenameFolder_FailedMarkerKeepsEmptyFolder(t *testing.T) {
 	_, store := newTestStaticPWService(t)
 	require.NoError(t, store.CreateFolder("Old/Empty"))
