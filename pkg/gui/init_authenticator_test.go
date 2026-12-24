@@ -150,8 +150,8 @@ func TestApp_SoftwarePasskeySurvivesRestartWithBarrier(t *testing.T) {
 	requireAppPasskeySigns(t, second.authenticatorInstance, passkey)
 }
 
-// The FIDO2 device status says that passkeys end with the session while no
-// barrier backs the key store, and stops saying it once one does.
+// The app log says that passkeys end with the session while no barrier backs
+// the key store, and does not say it once one does.
 func TestApp_InitLocalKeyStore_PasskeyNoticeFollowsTheBarrier(t *testing.T) {
 	isolateUnifiedConfig(t)
 	resetPIVManager(t)
@@ -161,16 +161,42 @@ func TestApp_InitLocalKeyStore_PasskeyNoticeFollowsTheBarrier(t *testing.T) {
 
 	app.initLocalKeyStore(nil)
 
-	status := app.fido2DeviceService.GetStatus()
-	require.False(t, status.Running)
-	assert.Equal(t, sessionOnlyPasskeyNotice, status.PasskeyNotice)
 	assert.True(t, logs.Contains(sessionOnlyPasskeyNotice), "the app log carries the statement")
+	assert.False(t, logs.Contains(memoryEnginePasskeyNotice))
 
 	logs = captureLog(app)
 	app.initLocalKeyStore(xkms.NewStorageMemory())
 
-	assert.Empty(t, app.fido2DeviceService.GetStatus().PasskeyNotice)
 	assert.False(t, logs.Contains(sessionOnlyPasskeyNotice))
+	assert.False(t, logs.Contains(memoryEnginePasskeyNotice))
+}
+
+// With state.storage_engine set to memory the barrier's data is in memory
+// too, so the app log says that passkeys end with the session whether the
+// barrier is unsealed or not.
+func TestApp_InitLocalKeyStore_PasskeyNoticeWithMemoryEngine(t *testing.T) {
+	isolateUnifiedConfig(t)
+	resetPIVManager(t)
+	cfg, err := config.Load()
+	require.NoError(t, err)
+	cfg.State.StorageEngine = string(memoryStorageEngine)
+	require.NoError(t, config.Save(cfg))
+	t.Cleanup(xkms.Reset)
+
+	base, err := newLifecycleApp(t).openStore(t.TempDir())
+	require.NoError(t, err)
+	for name, store := range map[string]xkms.StorageBackend{"unsealed": base, "sealed": nil} {
+		t.Run(name, func(t *testing.T) {
+			app := newLifecycleApp(t)
+			logs := captureLog(app)
+
+			app.initLocalKeyStore(store)
+
+			assert.True(t, logs.Contains(memoryEnginePasskeyNotice))
+			assert.False(t, logs.Contains(sessionOnlyPasskeyNotice),
+				"the barrier alone does not keep these passkeys")
+		})
+	}
 }
 
 func TestApp_InitializeAuthenticator_NoStorageBuildsNothing(t *testing.T) {
