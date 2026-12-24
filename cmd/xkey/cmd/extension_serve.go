@@ -59,10 +59,11 @@ var (
 	ErrServeRootKeyMissingStrategy  = errors.New("extension serve: root key missing strategy field")
 
 	// ErrServePolicyRefused indicates the config directory is sealed, an SO
-	// PIN was supplied, and the policy section did not verify under it. The
-	// server refuses to start rather than serve under a policy that may have
-	// been edited; the cause (config.ErrPolicyUnverifiable joined with the
-	// HMAC error) is reachable with errors.Is.
+	// PIN was supplied, and the policy section did not verify under it, or
+	// that looking for the seal failed. The server refuses to start rather
+	// than serve under a policy that may have been edited; the cause
+	// (config.ErrPolicyUnverifiable joined with the HMAC error, or the lookup
+	// error) is reachable with errors.Is.
 	ErrServePolicyRefused = errors.New("extension serve: sealed enterprise policy could not be verified")
 
 	// ErrServeNoAuthRefused indicates --no-auth was given and the enterprise
@@ -675,9 +676,15 @@ func parseSlogLevel(s string) slog.Level {
 // keyboard and the sealed file is a value any local user could have written
 // (#118). With an SO PIN supplied and a section that does not verify, or
 // whose seal is gone by the time it is loaded, it returns
-// ErrServePolicyRefused, and the server does not start.
+// ErrServePolicyRefused, and the server does not start. The same holds, with
+// or without an SO PIN, when looking for the seal fails: only a seal that is
+// confirmed missing means personal mode.
 func serveEnterprisePolicy(cmd *cobra.Command, unified *config.Config, configDir string, logger *slog.Logger) (*config.PolicySection, error) {
-	if !config.IsEnterpriseMode(configDir) {
+	sealed, err := config.PolicySealExists(configDir)
+	if err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrServePolicyRefused, Cause: err}
+	}
+	if !sealed {
 		return nil, nil
 	}
 

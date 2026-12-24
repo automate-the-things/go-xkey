@@ -15,6 +15,7 @@ package cmd
 
 import (
 	"os"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -141,6 +142,25 @@ func TestServeEnterprisePolicy_SealRemovedBeforeVerificationRefusesToStart(t *te
 	require.ErrorIs(t, err, ErrServePolicyRefused)
 	require.ErrorIs(t, err, config.ErrPolicyUnverifiable)
 	require.Nil(t, pol)
+}
+
+// TestServeEnterprisePolicy_SealLookupErrorRefusesToStart makes the seal path
+// a symbolic link to itself, so that looking it up fails for every user, root
+// included. Only a seal that is confirmed missing means personal mode.
+func TestServeEnterprisePolicy_SealLookupErrorRefusesToStart(t *testing.T) {
+	for name, soPIN := range map[string]string{"without PIN": "", "with PIN": testSOPIN} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(soPINEnvVar, soPIN)
+			configDir := t.TempDir()
+			sealPath := config.PolicyHMACPath(configDir)
+			require.NoError(t, os.Symlink(sealPath, sealPath))
+
+			pol, err := serveEnterprisePolicy(newTestServeCmd(), relaxedExtensionConfig(), configDir, discardLogger())
+			require.ErrorIs(t, err, ErrServePolicyRefused)
+			require.ErrorIs(t, err, syscall.ELOOP)
+			require.Nil(t, pol)
+		})
+	}
 }
 
 func TestServeEnterprisePolicy_EmptyStdinIsReported(t *testing.T) {
