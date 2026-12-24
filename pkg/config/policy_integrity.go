@@ -76,22 +76,37 @@ func IsEnterpriseMode(configDir string) bool {
 }
 
 // PolicySealExists looks for the HMAC file in the config directory. It
-// returns (false, nil) only when the file is confirmed missing: neither the
-// file nor a link has its name, and the nearest entry above it that exists
-// can be resolved. A parent directory that was never created counts as
+// returns (false, nil) only when the file is confirmed missing: the nearest
+// directory above it that can be opened has no entry, link or not, for the
+// next step of the path. A parent directory that was never created counts as
 // missing. Any other lookup error is returned, that of a link with a missing
 // target anywhere on the path included: the directory may be sealed, and a
 // caller that decides on trust must not take it for personal mode.
 func PolicySealExists(configDir string) (bool, error) {
-	return policySealExists(configDir, os.Stat, os.Lstat)
+	return policySealExists(configDir, os.Stat, openDirectory)
 }
 
-// lookupFunc looks up a path, as os.Stat and os.Lstat do.
-type lookupFunc func(path string) (os.FileInfo, error)
+// statFunc looks up a path and follows links, as os.Stat does.
+type statFunc func(path string) (os.FileInfo, error)
 
-// policySealExists is PolicySealExists with its lookups as parameters: stat
-// follows links and lstat does not.
-func policySealExists(configDir string, stat, lstat lookupFunc) (bool, error) {
+// directory is an open directory. Its lookups stay in that directory when
+// the path it was opened by comes to name another one.
+type directory interface {
+	// Lstat looks up an entry without following it when it is a link.
+	Lstat(name string) (os.FileInfo, error)
+	Close() error
+}
+
+// openDirFunc opens the directory a path names, following links.
+type openDirFunc func(path string) (directory, error)
+
+// openDirectory is the openDirFunc of the file system.
+func openDirectory(path string) (directory, error) {
+	return os.OpenRoot(path)
+}
+
+// policySealExists is PolicySealExists with its lookups as parameters.
+func policySealExists(configDir string, stat statFunc, openDir openDirFunc) (bool, error) {
 	sealPath := PolicyHMACPath(configDir)
 	_, err := stat(sealPath)
 	if err == nil {
@@ -102,40 +117,52 @@ func policySealExists(configDir string, stat, lstat lookupFunc) (bool, error) {
 	}
 
 	// stat follows links, so its "not exist" may be about a link's target.
-	// The nearest existing entry tells the two apart: it resolves unless it
-	// is such a link.
-	entry, err := nearestEntry(sealPath, lstat)
-	if err != nil {
+	missing, err := confirmMissing(sealPath, openDir)
+	if err != nil || missing {
 		return false, err
 	}
-	if _, err := stat(entry); err != nil {
+	// The seal has an entry: a link without a target, or a file created
+	// since the first look.
+	if _, err := stat(sealPath); err != nil {
 		return false, err
 	}
-	// The seal itself resolves only when it was created since the first look.
-	return entry == sealPath, nil
+	return true, nil
 }
 
-// nearestEntry walks back from path to the first entry that exists, without
-// following that entry when it is a link. With no such entry it returns the
-// top of the path.
-func nearestEntry(path string, lstat lookupFunc) (string, error) {
-	for {
-		exists, err := entryExists(path, lstat)
-		if err != nil {
-			return "", err
+// confirmMissing reports whether path has no entry. It walks back to the
+// nearest directory that can be opened and looks for the next step of the
+// path in that open directory, so that a link whose target appears meanwhile
+// cannot make two lookups disagree unnoticed. A step above path that could
+// not be opened but has an entry is an error: what lies below it is unknown.
+func confirmMissing(path string, openDir openDirFunc) (bool, error) {
+	var openErr error
+	for entry := path; ; entry = filepath.Dir(entry) {
+		parent := filepath.Dir(entry)
+		dir, err := openDir(parent)
+		if err == nil {
+			exists, err := entryExists(dir, filepath.Base(entry))
+			if err != nil {
+				return false, err
+			}
+			// openErr is nil when the entry is path itself.
+			if exists {
+				return false, openErr
+			}
+			return true, nil
 		}
-		parent := filepath.Dir(path)
-		if exists || parent == path {
-			return path, nil
+		if !errors.Is(err, os.ErrNotExist) || filepath.Dir(parent) == parent {
+			return false, err
 		}
-		path = parent
+		openErr = err
 	}
 }
 
-// entryExists reports whether path names an entry, without following it when
-// it is a link. Any lookup error other than "not exist" is returned.
-func entryExists(path string, lstat lookupFunc) (bool, error) {
-	_, err := lstat(path)
+// entryExists reports whether dir has an entry called name, without following
+// it when it is a link, and closes dir. Any lookup error other than "not
+// exist" is returned.
+func entryExists(dir directory, name string) (exists bool, err error) {
+	defer func() { err = errors.Join(err, dir.Close()) }()
+	_, err = dir.Lstat(name)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}

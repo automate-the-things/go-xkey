@@ -155,23 +155,41 @@ func TestPolicySealExists_MissingParent(t *testing.T) {
 	}
 }
 
+// hookedDir is an open directory whose lookups go through lstat.
+type hookedDir struct {
+	directory
+	lstat func(name string) (os.FileInfo, error)
+}
+
+func (d hookedDir) Lstat(name string) (os.FileInfo, error) { return d.lstat(name) }
+
 // TestPolicySealExists_EntryLookupErrorIsReturned injects the lookups, so
 // that the second one fails in the same way for every user, root included.
 func TestPolicySealExists_EntryLookupErrorIsReturned(t *testing.T) {
-	configDir := t.TempDir()
+	configDir := filepath.Join(t.TempDir(), "xkey")
 	sealPath := PolicyHMACPath(configDir)
 
 	for _, wantErr := range []error{syscall.EACCES, syscall.EIO} {
 		for name, failing := range map[string]string{"seal": sealPath, "config directory": configDir} {
 			t.Run(name+", "+wantErr.Error(), func(t *testing.T) {
-				lstat := func(path string) (os.FileInfo, error) {
-					if path == failing {
-						return nil, &os.PathError{Op: "lstat", Path: path, Err: wantErr}
+				if failing == sealPath {
+					require.NoError(t, os.Mkdir(configDir, 0700))
+					defer func() { require.NoError(t, os.Remove(configDir)) }()
+				}
+				openDir := func(path string) (directory, error) {
+					dir, err := openDirectory(path)
+					if err != nil {
+						return nil, err
 					}
-					return os.Lstat(path)
+					return hookedDir{dir, func(name string) (os.FileInfo, error) {
+						if filepath.Join(path, name) == failing {
+							return nil, &os.PathError{Op: "lstat", Path: name, Err: wantErr}
+						}
+						return dir.Lstat(name)
+					}}, nil
 				}
 
-				sealed, err := policySealExists(configDir, os.Stat, lstat)
+				sealed, err := policySealExists(configDir, os.Stat, openDir)
 				require.ErrorIs(t, err, wantErr)
 				assert.NotErrorIs(t, err, os.ErrNotExist)
 				assert.False(t, sealed)
@@ -180,14 +198,37 @@ func TestPolicySealExists_EntryLookupErrorIsReturned(t *testing.T) {
 	}
 }
 
+// TestPolicySealExists_OpenErrorIsReturned covers a directory that is there
+// but cannot be opened: the walk does not go on above it.
+func TestPolicySealExists_OpenErrorIsReturned(t *testing.T) {
+	for _, wantErr := range []error{syscall.EACCES, syscall.EIO} {
+		t.Run(wantErr.Error(), func(t *testing.T) {
+			configDir := t.TempDir()
+			openDir := func(path string) (directory, error) {
+				if path == configDir {
+					return nil, &os.PathError{Op: "open", Path: path, Err: wantErr}
+				}
+				return openDirectory(path)
+			}
+
+			sealed, err := policySealExists(configDir, os.Stat, openDir)
+			require.ErrorIs(t, err, wantErr)
+			assert.NotErrorIs(t, err, os.ErrNotExist)
+			assert.False(t, sealed)
+		})
+	}
+}
+
 // TestPolicySealExists_NoEntryAtAllIsReturned covers a path of which not even
 // the top can be found, such as a volume that is not there.
 func TestPolicySealExists_NoEntryAtAllIsReturned(t *testing.T) {
-	missing := func(path string) (os.FileInfo, error) {
-		return nil, &os.PathError{Op: "stat", Path: path, Err: syscall.ENOENT}
+	missing := func(path string) error {
+		return &os.PathError{Op: "stat", Path: path, Err: syscall.ENOENT}
 	}
 
-	sealed, err := policySealExists(t.TempDir(), missing, missing)
+	sealed, err := policySealExists(t.TempDir(),
+		func(path string) (os.FileInfo, error) { return nil, missing(path) },
+		func(path string) (directory, error) { return nil, missing(path) })
 	require.ErrorIs(t, err, os.ErrNotExist)
 	assert.False(t, sealed)
 }
@@ -196,16 +237,68 @@ func TestPolicySealExists_NoEntryAtAllIsReturned(t *testing.T) {
 // first lookup missed it: the later lookups find it, so it is reported.
 func TestPolicySealExists_SealCreatedBetweenLookups(t *testing.T) {
 	configDir := t.TempDir()
-	lstat := func(path string) (os.FileInfo, error) {
+	openDir := func(path string) (directory, error) {
 		if err := os.WriteFile(PolicyHMACPath(configDir), nil, 0600); err != nil {
 			return nil, err
 		}
-		return os.Lstat(path)
+		return openDirectory(path)
 	}
 
-	sealed, err := policySealExists(configDir, os.Stat, lstat)
+	sealed, err := policySealExists(configDir, os.Stat, openDir)
 	require.NoError(t, err)
 	assert.True(t, sealed)
+}
+
+// TestPolicySealExists_LinkTargetAppearsBetweenLookups makes a sealed
+// directory reachable through a dangling link after each number of lookups.
+// Whenever that happens before the last one, the answer is the seal or an
+// error, never a missing seal.
+func TestPolicySealExists_LinkTargetAppearsBetweenLookups(t *testing.T) {
+	for name, below := range map[string]string{
+		"config directory is the link":  "",
+		"config directory is below it":  "xkey",
+		"two levels are below the link": filepath.Join("new", "xkey"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			for appearsAt := 1; ; appearsAt++ {
+				base := t.TempDir()
+				hidden := filepath.Join(base, "hidden")
+				require.NoError(t, os.MkdirAll(filepath.Join(hidden, below), 0700))
+				require.NoError(t, os.WriteFile(PolicyHMACPath(filepath.Join(hidden, below)), nil, 0600))
+				require.NoError(t, os.Symlink("target", filepath.Join(base, "link")))
+
+				lookups := 0
+				step := func() {
+					if lookups++; lookups == appearsAt {
+						require.NoError(t, os.Rename(hidden, filepath.Join(base, "target")))
+					}
+				}
+				stat := func(path string) (os.FileInfo, error) {
+					step()
+					return os.Stat(path)
+				}
+				openDir := func(path string) (directory, error) {
+					step()
+					dir, err := openDirectory(path)
+					if err != nil {
+						return nil, err
+					}
+					return hookedDir{dir, func(name string) (os.FileInfo, error) {
+						step()
+						return dir.Lstat(name)
+					}}, nil
+				}
+
+				sealed, err := policySealExists(filepath.Join(base, "link", below), stat, openDir)
+				assert.True(t, sealed || err != nil, "no seal reported when the target appears at lookup %d", appearsAt)
+				if lookups < appearsAt {
+					// The target never appeared: every step was covered.
+					require.Greater(t, appearsAt, 3)
+					return
+				}
+			}
+		})
+	}
 }
 
 // danglingSealDir returns a config directory whose seal path is a symbolic
