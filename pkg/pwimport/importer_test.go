@@ -510,7 +510,7 @@ func (s *readOnlyAfterGetStore) Get(idOrName string) (*xkms.StaticPassword, erro
 	}
 	locked := *found
 	locked.ReadOnly = true
-	return found, s.StaticPasswordStore.Update(&locked)
+	return found, s.Update(&locked)
 }
 
 func TestImporter_Import_EntryBecomesReadOnlyAfterLookup(t *testing.T) {
