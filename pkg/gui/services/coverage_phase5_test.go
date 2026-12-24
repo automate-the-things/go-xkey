@@ -327,16 +327,20 @@ func TestP5B_OIDCService_Login_InvalidRedirectURL(t *testing.T) {
 }
 
 // TestP5B_OIDCService_Login_RedirectURLDefaultPort verifies that when the
-// redirect URL has no explicit port, the callback listener is to use the
-// default port of http, and that a login with such a URL succeeds.
+// redirect URL has no explicit port, the login asks to bind the default port
+// of http, and that a login with such a URL succeeds. The request is recorded
+// and answered with a listener on a free port, so no fixed port is bound.
 func TestP5B_OIDCService_Login_RedirectURLDefaultPort(t *testing.T) {
-	const redirectURL = "http://localhost/callback"
-	listener := callbackListener(t)
-
 	svc := NewOIDCService(nil)
 	svc.SetContext(context.Background())
 	svc.SetTokenStore(newTestOIDCTokenStore(t))
-	svc.callbackListeners = []net.Listener{listener}
+	var requested []string
+	var listener net.Listener
+	svc.bindCallback = func(addrs []string) ([]net.Listener, error) {
+		requested = addrs
+		listener = callbackListener(t)
+		return []net.Listener{listener}, nil
+	}
 	svc.SetBrowserOpen(func(authURL string) error {
 		_, err := callbackPage(authURL, "auth-code", listener.Addr().String())
 		return err
@@ -345,24 +349,19 @@ func TestP5B_OIDCService_Login_RedirectURLDefaultPort(t *testing.T) {
 		Name:        "test",
 		Issuer:      tokenIssuer(t).URL,
 		ClientID:    "cid",
-		RedirectURL: redirectURL,
+		RedirectURL: "http://localhost/callback",
 		Scopes:      []string{"openid"},
 	}
 
-	target, err := svc.Callback().ListenAddrs(redirectURL)
-	require.NoError(t, err)
-	require.NotEmpty(t, target.Addrs)
-	for _, addr := range target.Addrs {
-		_, port, splitErr := net.SplitHostPort(addr.Addr)
-		require.NoError(t, splitErr)
-		assert.Equal(t, "80", port)
-	}
-
-	// The login serves the listener of this test in place of that port, so
-	// the test binds no fixed port.
 	result := loginResult(t, svc, "test")
 	require.True(t, result.Success, result.Error)
 	require.NotNil(t, result.Token)
+	require.NotEmpty(t, requested, "the login asked to bind nothing")
+	for _, addr := range requested {
+		_, port, err := net.SplitHostPort(addr)
+		require.NoError(t, err)
+		assert.Equal(t, "80", port)
+	}
 }
 
 // TestP5B_OIDCService_RefreshToken_NilTokenStore verifies RefreshToken with
@@ -785,7 +784,7 @@ func TestP5B_OIDCService_Login_StoreTokenSaveError(t *testing.T) {
 
 	// The login serves its callback on this listener, already bound here.
 	listener := callbackListener(t)
-	svc.callbackListeners = []net.Listener{listener}
+	svc.bindCallback = serveOn(listener)
 	redirectURL := "http://" + listener.Addr().String() + "/callback"
 	svc.providers["test"] = &OIDCProviderEntry{
 		Name:        "test",

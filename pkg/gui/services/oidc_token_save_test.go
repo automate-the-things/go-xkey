@@ -147,6 +147,13 @@ func callbackListener(t *testing.T) net.Listener {
 	return listener
 }
 
+// serveOn is a bindCallback that opens nothing: the login serves listener.
+func serveOn(listener net.Listener) func([]string) ([]net.Listener, error) {
+	return func([]string) ([]net.Listener, error) {
+		return []net.Listener{listener}, nil
+	}
+}
+
 // loginService returns a service with provider "p", completed from entry, whose
 // login serves its callback on a listener the test binds here and never lets
 // go of, so no other process can take the port before the login.
@@ -156,7 +163,7 @@ func loginService(t *testing.T, store oidc.TokenStore, browserOpen BrowserOpenFu
 
 	svc := NewOIDCService(nil)
 	t.Cleanup(func() { assert.NoError(t, svc.StopAllRefresh()) })
-	svc.callbackListeners = []net.Listener{listener}
+	svc.bindCallback = serveOn(listener)
 	svc.SetCallback("127.0.0.1", 0)
 	svc.SetBrowserOpen(browserOpen)
 	svc.SetTokenStore(store)

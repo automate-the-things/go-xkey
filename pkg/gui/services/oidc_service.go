@@ -233,10 +233,10 @@ type OIDCService struct {
 	awsAuthorizeEndpoint string
 	awsTokenEndpoint     string
 
-	// callbackListeners are open listeners the callback server of a login
-	// serves instead of binding the redirect URL's port. Set only by tests;
-	// nil means the login binds the port itself.
-	callbackListeners []net.Listener
+	// bindCallback opens the listeners of a login's callback server in place
+	// of oidc.BindCallback, for the addresses the login would bind. Set only
+	// by tests; nil in production.
+	bindCallback func(addrs []string) ([]net.Listener, error)
 }
 
 // NewOIDCService creates a new OIDCService.
@@ -797,13 +797,19 @@ func (s *OIDCService) Login(providerName string) (*OIDCLoginResult, error) {
 		codeChan <- code
 	}))
 
-	listeners := s.callbackListeners
-	if listeners == nil {
-		listeners, err = oidc.BindCallback(ctx, &net.ListenConfig{Control: setReuseAddr}, listener.Addrs)
-		if err != nil {
-			s.log.Warn("login failed: callback server", "provider", providerName, "error", err)
-			return &OIDCLoginResult{Success: false, Error: "failed to start callback server: " + err.Error()}, nil
+	var listeners []net.Listener
+	if s.bindCallback != nil {
+		addrs := make([]string, 0, len(listener.Addrs))
+		for _, addr := range listener.Addrs {
+			addrs = append(addrs, addr.Addr)
 		}
+		listeners, err = s.bindCallback(addrs)
+	} else {
+		listeners, err = oidc.BindCallback(ctx, &net.ListenConfig{Control: setReuseAddr}, listener.Addrs)
+	}
+	if err != nil {
+		s.log.Warn("login failed: callback server", "provider", providerName, "error", err)
+		return &OIDCLoginResult{Success: false, Error: "failed to start callback server: " + err.Error()}, nil
 	}
 
 	server := &http.Server{Handler: mux}
