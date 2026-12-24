@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -29,7 +30,6 @@ import (
 
 	"github.com/automate-the-things/go-xkey/pkg/oidc/aws"
 	"github.com/automate-the-things/go-xkey/pkg/oidc/handlers"
-	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
 	"github.com/jeremyhahn/go-xkms/sdk/go/oidc"
 	"github.com/spf13/cobra"
@@ -367,28 +367,25 @@ func runAWSAutoRefreshWithWriter(client *aws.Client, refreshToken, region, profi
 // the session in store, where stored is the token the session holds now.
 //
 // The store holds one session, which a new login overwrites and which can be
-// removed while the refresh runs. A session that no longer holds the token this
+// removed while the refresh runs. A session that no longer holds a token this
 // refresh put there is therefore left as it is.
+//
+// After a failed save the function can be called again, with the same token or
+// a newer one. A write that reported an error may still have reached the store,
+// so the tokens of the failed saves are also taken for this refresh's own.
 func awsRefreshTokenSaver(store *awsCLISessionStore, stored string) func(refreshToken string) error {
+	own := []string{stored}
 	return func(refreshToken string) error {
-		if refreshToken == stored {
+		if len(own) == 1 && own[0] == refreshToken {
 			return nil
 		}
-		session, err := store.Load()
-		if errors.Is(err, xkms.ErrStorageNotFound) {
-			return nil
-		}
-		if err != nil {
+		if err := store.ReplaceRefreshToken(own, refreshToken); err != nil {
+			if !slices.Contains(own, refreshToken) {
+				own = append(own, refreshToken)
+			}
 			return err
 		}
-		if session.RefreshToken != stored {
-			return nil
-		}
-		session.RefreshToken = refreshToken
-		if err := store.Save(*session); err != nil {
-			return err
-		}
-		stored = refreshToken
+		own = []string{refreshToken}
 		return nil
 	}
 }
@@ -414,8 +411,24 @@ func runAWSAutoRefreshSaving(client *aws.Client, refreshToken, region, profile, 
 	refreshCount := 0
 	intervalSecs := int(interval.Seconds())
 
-	// Helper to save status
-	updateStatus := func(lastStatus, lastError string) {
+	// saveErr is why the session is not saved after the current round. The
+	// token presented in the round may be spent, so a store that still holds
+	// it is an error of the round, also when its credentials were delivered.
+	var saveErr error
+
+	// Helper to save status. An empty roundError means the credentials were
+	// delivered.
+	updateStatus := func(roundError string) {
+		lastStatus, lastError := "success", roundError
+		if saveErr != nil {
+			if lastError != "" {
+				lastError += "; "
+			}
+			lastError += fmt.Sprintf("failed to save the refreshed session: %v", saveErr)
+		}
+		if lastError != "" {
+			lastStatus = "error"
+		}
 		status := &OIDCRefreshStatus{
 			LastRefresh:  time.Now(),
 			NextRefresh:  time.Now().Add(interval),
@@ -450,43 +463,46 @@ func runAWSAutoRefreshSaving(client *aws.Client, refreshToken, region, profile, 
 
 			// Refresh credentials through the shared refresh step.
 			tokenResp, nextRefreshToken, err := aws.RefreshCredentials(context.Background(), client, refreshToken)
-			if err != nil {
-				log("  Error refreshing: %v\n", err)
-				updateStatus("error", fmt.Sprintf("refresh failed: %v", err))
-				continue
+			if err == nil {
+				refreshToken = nextRefreshToken
 			}
-			refreshToken = nextRefreshToken
 			// The token just presented may be spent, so its replacement is
 			// saved before anything below can fail. A failed save does not
-			// cost this refresh its credentials.
+			// cost this refresh its credentials. A round whose refresh failed
+			// has no new token, but may still have to save an earlier one.
 			if saveRefreshToken != nil {
-				if err := saveRefreshToken(refreshToken); err != nil {
-					log("  Warning: failed to save the refreshed session: %v\n", err)
+				if saveErr = saveRefreshToken(refreshToken); saveErr != nil {
+					log("  Warning: failed to save the refreshed session: %v\n", saveErr)
 				}
+			}
+			if err != nil {
+				log("  Error refreshing: %v\n", err)
+				updateStatus(fmt.Sprintf("refresh failed: %v", err))
+				continue
 			}
 
 			// Convert and output
 			tokenData, err := tokenResp.ToTokenData(region)
 			if err != nil {
 				log("  Error converting: %v\n", err)
-				updateStatus("error", fmt.Sprintf("conversion failed: %v", err))
+				updateStatus(fmt.Sprintf("conversion failed: %v", err))
 				continue
 			}
 
 			if err := handleAWSOutput(output, tokenData, profile, credentialsFile, execCmd); err != nil {
 				log("  Error outputting: %v\n", err)
-				updateStatus("error", fmt.Sprintf("output failed: %v", err))
+				updateStatus(fmt.Sprintf("output failed: %v", err))
 				continue
 			}
 
 			expiration, err := tokenResp.GetExpirationTime()
 			if err != nil {
 				log("  Error determining expiration: %v\n", err)
-				updateStatus("error", fmt.Sprintf("expiration parse failed: %v", err))
+				updateStatus(fmt.Sprintf("expiration parse failed: %v", err))
 				continue
 			}
 			log("  Credentials refreshed. Expires: %s\n", expiration.Format(time.RFC3339))
-			updateStatus("success", "")
+			updateStatus("")
 		}
 	}
 }
