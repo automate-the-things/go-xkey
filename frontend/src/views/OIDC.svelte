@@ -56,6 +56,8 @@
   let execProvider: OIDCProviderEntry | null = null;
   let execRunning = false;
   let execResult: OIDCExecResult | null = null;
+  let providersError = '';
+  let tokensError = '';
 
   $: state = $oidcState;
   $: providers = $oidcProviders;
@@ -81,17 +83,24 @@
 
   async function loadProviders(): Promise<void> {
     setOIDCLoading(true);
-    const result = await callBackend<OIDCProviderEntry[]>('OIDCService', 'GetProviders');
-    if (result) {
-      setProviders(result);
+    const { result, error } = await callBackendWithError<OIDCProviderEntry[] | null>('OIDCService', 'GetProviders');
+    if (error !== undefined) {
+      providersError = `Failed to load providers: ${error}`;
+    } else {
+      providersError = '';
+      setProviders(result ?? []);
     }
     setOIDCLoading(false);
   }
 
   async function loadAllTokens(): Promise<void> {
-    const tokens = await callBackend<OIDCTokenInfo[]>('OIDCService', 'GetAllTokens');
-    if (tokens) {
-      setAllTokens(tokens);
+    const { result, error } = await callBackendWithError<OIDCTokenInfo[] | null>('OIDCService', 'GetAllTokens');
+    if (error !== undefined) {
+      tokensError = `Failed to load tokens: ${error}`;
+    } else {
+      // Go returns null, not an empty list, when there is no token.
+      tokensError = '';
+      setAllTokens(result ?? []);
     }
   }
 
@@ -110,6 +119,8 @@
         addProvider(entry);
         addNotification('success', `Provider "${entry.name}" added`);
         showProviderDialog = false;
+        // The error hides the list: load it again to show the new provider.
+        if (providersError) await loadProviders();
       } else {
         addNotification('error', 'Failed to add provider');
       }
@@ -167,6 +178,8 @@
     if (result?.success && result.token) {
       setToken(name, result.token);
       addNotification('success', `Logged in to "${name}"`);
+      // The error hides the list: load it again to show the new token.
+      if (tokensError) await loadAllTokens();
     } else {
       addNotification('error', result?.error ?? error ?? `Login failed for "${name}"`);
     }
@@ -277,7 +290,9 @@
     {:else if activeTab === 'providers'}
       <!-- Rendered only while an xkmsd is connected: its server-side credentials. -->
       <OIDCServerCredentials />
-      {#if providers.length === 0}
+      {#if providersError}
+        <p class="text-body-medium error-text" role="alert">{providersError}</p>
+      {:else if providers.length === 0}
         <EmptyState
           icon={mdiOpenInApp}
           title="No OIDC Providers"
@@ -309,7 +324,9 @@
       {/if}
 
     {:else if activeTab === 'tokens'}
-      {#if tokenList.length === 0}
+      {#if tokensError}
+        <p class="text-body-medium error-text" role="alert">{tokensError}</p>
+      {:else if tokenList.length === 0}
         <EmptyState
           icon={mdiOpenInApp}
           title="No Active Tokens"
@@ -518,6 +535,12 @@
     align-items: center;
     justify-content: center;
     padding: 48px;
+  }
+
+  .error-text {
+    margin: 0;
+    padding: 16px 24px 24px;
+    color: var(--color-error);
   }
 
   .provider-grid {
