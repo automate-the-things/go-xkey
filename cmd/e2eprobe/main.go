@@ -479,7 +479,11 @@ func probeWith(ctx context.Context, tr pairingproto.Transport, staticKey *bootst
 			return nil, &MessageError{Msg: fmt.Sprintf("rpc error %d: %s", resp.Error.Code, resp.Error.Message)}
 		}
 		result := map[string]json.RawMessage{}
-		if err := json.Unmarshal(resp.Result, &result); err != nil {
+		err = checkRawResult(method, resp.Result)
+		if err == nil {
+			err = json.Unmarshal(resp.Result, &result)
+		}
+		if err != nil {
 			// A malformed result must fail the step, not be silently
 			// treated as an empty (all fields missing) response: this
 			// probe exists to catch exactly this kind of wire deviation
