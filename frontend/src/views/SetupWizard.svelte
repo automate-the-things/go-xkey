@@ -482,6 +482,11 @@
     dispatch('complete');
   }
 
+  /** Go back from a failed run to the step that applies it, with every choice kept. */
+  function retry(): void {
+    wizardState.update((s) => ({ ...s, applying: false, progress: null, result: null, error: null }));
+  }
+
   /** Clear any PINs remaining on the clipboard and stop visual timers. */
   function clearWizardClipboard(): void {
     if (soPinTimerInterval) { clearInterval(soPinTimerInterval); soPinTimerInterval = null; }
@@ -530,11 +535,11 @@
           </div>
           <h2 class="text-headline-medium">
             {#if flow === 'user_onboarding'}
-              {result.success ? 'Onboarding Complete!' : 'Onboarding Completed with Issues'}
+              {result.success ? 'Onboarding Complete!' : 'Onboarding Not Complete'}
             {:else if choices.deployment_mode === 'enterprise'}
-              {result.success ? 'Provisioning Complete!' : 'Provisioning Completed with Issues'}
+              {result.success ? 'Provisioning Complete!' : 'Provisioning Not Complete'}
             {:else}
-              {result.success ? 'Setup Complete!' : 'Setup Completed with Issues'}
+              {result.success ? 'Setup Complete!' : 'Setup Not Complete'}
             {/if}
           </h2>
           {#if result.errors.length > 0}
@@ -553,10 +558,14 @@
               {/each}
             </div>
           {/if}
-          <button class="btn btn-primary" on:click={finish}>
-            <Icon path={mdiRocketLaunchOutline} size={18} />
-            Get Started
-          </button>
+          {#if result.success}
+            <button class="btn btn-primary" on:click={finish}>
+              <Icon path={mdiRocketLaunchOutline} size={18} />
+              Get Started
+            </button>
+          {:else}
+            <button class="btn btn-primary" on:click={retry}>Retry</button>
+          {/if}
         </div>
 
       <!-- ========== USER ONBOARDING FLOW ========== -->
