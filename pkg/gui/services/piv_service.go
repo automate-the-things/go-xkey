@@ -1055,11 +1055,8 @@ func (s *PIVService) localSlotBackend(slot string) (slotBackend, error) {
 		return slotBackend{}, &WrappedError{Msg: "piv_service: slot " + slot, Err: ipc.ErrPIVSelectionOnServer}
 	}
 	backend := slotBackend{id: chosen, name: s.resolveXKMSBackendName(chosen), device: device}
-	var err error
-	switch {
-	case backend.name == "":
-		err = ipc.ErrPIVNoBackend
-	default:
+	err := ipc.ErrPIVNoBackend
+	if backend.name != "" {
 		err = s.checkDevice(backend)
 	}
 	if err != nil {
