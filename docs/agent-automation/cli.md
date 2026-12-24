@@ -240,12 +240,10 @@ two via file or environment variable.
 
 `--force` provisions an already-initialized home instead of refusing. It
 completes every step that still can run (PIN, FIDO2, PIV) and reports SSH key
-generation as skipped rather than failing the whole command: the local SSH
-store refuses every operation once a barrier root key exists
-(`ErrSSHStoreBarrierEncrypted`, see
-[`../ssh/engineering.md`](../ssh/engineering.md)), and the CLI has no
-barrier-unlock flow of its own, so an SSH key can only be generated on a
-fresh home, before its own barrier step runs.
+generation as skipped rather than failing the whole command: this command
+generates an SSH key only on a fresh home, before its own barrier step runs.
+On an initialized home, generate one with `xkey ssh keys generate` and the
+barrier password (see [`../ssh/cli.md`](../ssh/cli.md)).
 
 The report (human-readable, or `--json`) names the `XKEY_HOME` export line,
 the resolved IPC socket path, the FIDO2 AAGUID and token state, the PIV slots

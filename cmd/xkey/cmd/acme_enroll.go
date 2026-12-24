@@ -125,7 +125,8 @@ func acmeEnrollTPMConfig(device string) (*xkms.TPMConfig, error) {
 	in.ConfigPath = acmeConfigPath()
 	config, err := tpmparams.Build(in)
 	if err != nil {
-		return nil, fmt.Errorf("acme: load TPM config: %w", err)
+		return nil, fmt.Errorf("acme: load TPM config: %w",
+			&guiapp.SentinelCauseError{Sentinel: guiapp.ErrConfigLoad, Cause: err})
 	}
 	guiapp.SetTPMDevice(config, device)
 	if tpmCfg.hierarchyAuth != "" && config.EK != nil {

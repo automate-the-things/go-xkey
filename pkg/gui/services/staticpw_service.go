@@ -682,9 +682,10 @@ func (s *StaticPasswordService) moveFolderMarkers(markers []string, oldPath, new
 	return errors.Join(errs...)
 }
 
-// DeleteFolder deletes all entries in the given folder and its subfolders. It
-// returns ErrStaticPWReadOnly, and deletes nothing, when any of them is
-// read-only.
+// DeleteFolder deletes all entries in the given folder and its subfolders, and
+// then the folders themselves, empty ones included. It returns
+// ErrStaticPWReadOnly, and deletes nothing, when any entry is read-only. A
+// folder that cannot be removed does not keep the others from being removed.
 func (s *StaticPasswordService) DeleteFolder(folderPath string) error {
 	if s.store == nil {
 		return ErrStaticPWStoreNotSet
@@ -708,8 +709,21 @@ func (s *StaticPasswordService) DeleteFolder(folderPath string) error {
 		}
 	}
 
-	// Remove the persisted folder marker (if any).
-	return s.store.RemoveFolder(folderPath)
+	// With the entries gone, a folder is still listed because of its marker.
+	folders, err := s.store.ListFolders()
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, folder := range folders {
+		if !inFolder(folder, folderPath) {
+			continue
+		}
+		if err := s.store.RemoveFolder(folder); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // SearchPasswords searches across title, username, URL, notes, and name

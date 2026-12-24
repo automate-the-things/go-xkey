@@ -19,7 +19,7 @@ process needs to inspect, the same shape as `xkey extension serve`.
 | `--bus` | string | `session` | D-Bus bus to own `org.freedesktop.secrets` on: `session` or `system` |
 | `--data-dir` | string | `~/.xkey/data` | Barrier storage directory (same resolution as `xkey barrier`) |
 | `--strategy` | string | the strategy the barrier was initialized with | Barrier seal strategy override: `software`, `tpm2`, `pkcs11`, `aws_kms`, `gcp_kms`, `azure_kv`, `vault` |
-| `--tpm-device` | string | `$TPM_DEVICE_PATH` or `/dev/tpmrm0` | TPM device path, with `--strategy tpm2` or when the barrier was initialized with `tpm2`; a software TPM (swtpm) is named by its socket path |
+| `--tpm-device` | string | `$TPM_DEVICE_PATH` or `/dev/tpmrm0` | TPM device path, with `--strategy tpm2` or when the barrier was initialized with `tpm2`; a software TPM (swtpm) is named by its socket path (`*.sock`), its address `tcp://host:port`, or its device path |
 | `--barrier-password-stdin` | bool | `false` | Read the barrier password from standard input, once, at startup. After a client locks the store, it cannot be unlocked again without a restart; use `--barrier-password-file` with a regular file or `XKEY_BARRIER_PASSWORD` for that |
 | `--barrier-password-file` | string | — | Path to a file containing the barrier password |
 
