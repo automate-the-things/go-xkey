@@ -492,13 +492,12 @@ func TestBackendStore_UseCounter_NoSharedLock(t *testing.T) {
 func TestOpenStores_BarrierTakesTheLockFile(t *testing.T) {
 	releaseSecretBuffers(t)
 	path := filepath.Join(t.TempDir(), "oath.json")
-	ids := []string{DefaultBackendID, "token1"}
 	memory := xkms.NewStorageMemory()
-	stores, err := OpenStores(memory, path, ids, DefaultBackendID)
-	if err != nil {
-		t.Fatalf("OpenStores: %v", err)
-	}
-	for _, id := range ids {
+	for _, id := range []string{DefaultBackendID, "token1"} {
+		stores, err := OpenStores(memory, path, []string{id}, id)
+		if err != nil {
+			t.Fatalf("OpenStores: %v", err)
+		}
 		cred := hotpCredential()
 		cred.BackendID = id
 		partition, err := FilePartitionPath(path, id)
@@ -530,9 +529,6 @@ func TestOpenStores_BarrierTakesTheLockFile(t *testing.T) {
 		requireStored(t, store, "Alpha", 0, rfcTestSecret)
 		if err := store.Delete("a"); err != nil {
 			t.Fatalf("Delete without a lock file: %v", err)
-		}
-		if err := os.Remove(partition + ".lock"); err != nil {
-			t.Fatalf("Remove: %v", err)
 		}
 	}
 }
