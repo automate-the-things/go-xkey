@@ -13,9 +13,11 @@
 # Writes build/coverage/coverage.out, unless the shards were scoped.
 #
 # A re-run takes each shard's newest attempt, the one with the highest
-# number. A shard with neither a profile nor a marker fails the join, and so
-# do shards of both kinds: the threshold never reads part of the suite, and
-# one marker never skips it for the shards that ran in full.
+# number; a directory with anything but a number after the shard is no
+# attempt. A shard with neither a profile nor a marker fails the join, and so
+# do a shard with both and shards of both kinds: the threshold never reads
+# part of the suite, and one marker never skips it for the shards that ran in
+# full.
 set -euo pipefail
 
 case $CI_TEST_SHARDS in "" | 0 | *[!0-9]*) echo "::error::CI_TEST_SHARDS must be a positive integer: $CI_TEST_SHARDS"; exit 1 ;; esac
@@ -29,7 +31,7 @@ newest_attempt() {
   local dir n newest='' max=-1
   for dir in "$d/coverage-shard-$1-"*/; do
     dir=${dir%/}
-    n=${dir##*-}
+    n=${dir#"$d/coverage-shard-$1-"}
     case $n in "" | *[!0-9]*) continue ;; esac
     if [ "$n" -gt "$max" ]; then
       max=$n
@@ -45,7 +47,10 @@ scoped=''
 full=''
 for i in $(seq 1 "$CI_TEST_SHARDS"); do
   a=$(newest_attempt "$i")
-  if [ -n "$a" ] && [ -f "$a/shard-$i.scoped" ]; then
+  if [ -n "$a" ] && [ -f "$a/shard-$i.scoped" ] && [ -f "$a/shard-$i.out" ]; then
+    echo "::error::both a scoped marker and a coverage profile from unit-test shard $i/$CI_TEST_SHARDS"
+    exit 1
+  elif [ -n "$a" ] && [ -f "$a/shard-$i.scoped" ]; then
     scoped="$scoped $i"
   elif [ -n "$a" ] && [ -f "$a/shard-$i.out" ] && head -n 1 "$a/shard-$i.out" | grep -qx 'mode: atomic'; then
     tail -n +2 "$a/shard-$i.out" >> "$body"
