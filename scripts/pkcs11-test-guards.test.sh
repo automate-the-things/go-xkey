@@ -8,6 +8,7 @@
 # Two sections run the real go command on a small module in the temporary
 # directory. No network, no container and no SoftHSM.
 set -uo pipefail
+unset CDPATH # cd prints the directory that it finds there
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 PASS=0
 FAIL=0
@@ -28,10 +29,14 @@ probe_ends() {
 unset MAKEFLAGS MFLAGS GNUMAKEFLAGS MAKELEVEL MAKEFILES WITH_PKCS11 GOFLAGS LC_ALL
 
 REAL_GO=$(command -v go) || { echo "go is not on PATH" >&2; exit 1; }
+# A relative entry of PATH gives a relative path, and real-go does a cd.
+[[ "$REAL_GO" == /* ]] || REAL_GO=$PWD/$REAL_GO
 # The directory has a space in its name, and the recipes make their temporary
 # directories in it, so every case also shows that such a TMPDIR works.
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/pkcs11 guards.XXXXXX") ||
+MADE=$(mktemp -d "${TMPDIR:-/tmp}/pkcs11 guards.XXXXXX") ||
 	{ echo "mktemp -d failed: no temporary directory" >&2; exit 1; }
+# A relative TMPDIR gives a relative path, which is lost after a cd.
+WORK=$(cd "${MADE:?}" && pwd) || die "no absolute path of the temporary directory $MADE"
 trap 'rm -rf "${WORK:?}"' EXIT
 # A colon ends an entry of PATH: the cases would not find the stubs.
 [[ "$WORK" != *:* ]] || die "the temporary directory has a colon in its name: $WORK"
@@ -43,7 +48,7 @@ FIDO2_PKG=./test/integration/fido2/
 CERT_PKG=./test/integration/piv/
 KEY_PKG=./cmd/xkey/cmd/
 
-mkdir "$WORK/bin" "$WORK/no-tmp" "$WORK/no-chmod" || die "no directory for the stubs"
+mkdir "$WORK/bin" "$WORK/no-tmp" "$WORK/no-dir" "$WORK/no-chmod" || die "no directory for the stubs"
 export CALLS="$WORK/calls"
 
 # The stub go prints what `go test -v` prints for one passing test. The package
@@ -97,6 +102,11 @@ cat >"${WORK:?}/no-tmp/mkdir" <<'EOF' || die "no stub mkdir"
 echo "mkdir $*" >>"${CALLS:?}"
 kill -KILL "$PPID"
 EOF
+# no-dir has a mktemp that names a directory which does not exist.
+cat >"${WORK:?}/no-dir/mktemp" <<'EOF' || die "no stub mktemp"
+#!/bin/sh
+echo "${TMPDIR:?}/gone"
+EOF
 # no-chmod has a chmod that changes nothing and exits with CHMOD_RC.
 cat >"${WORK:?}/no-chmod/chmod" <<'EOF' || die "no stub chmod"
 #!/bin/sh
@@ -108,7 +118,7 @@ stub_path() { printf '%s' "$1:$PATH"; }
 
 # A stub that cannot be executed, as in a TMPDIR mounted noexec, must end the
 # run here: PATH would give the cases the real command in its place.
-STUBS=("$WORK"/bin/{go,softhsm2-util,real-go} "$WORK"/no-tmp/{mktemp,mkdir} "$WORK/no-chmod/chmod")
+STUBS=("$WORK"/bin/{go,softhsm2-util,real-go} "$WORK"/no-tmp/{mktemp,mkdir} "$WORK/no-dir/mktemp" "$WORK/no-chmod/chmod")
 chmod +x "${STUBS[@]}" || die "chmod failed on the stubs"
 for stub in "${STUBS[@]}"; do
 	[ -x "$stub" ] || die "$stub cannot be executed"
@@ -186,6 +196,17 @@ probe directory no-tmp
 fails_with "a failing mktemp is an error" "mktemp -d failed"
 eq "nothing is built from the empty path" "" "$(<"$CALLS")"
 eq "the run ends at the failing mktemp" "mktemp -d failed: no temporary directory" "$OUT"
+probe directory no-dir
+fails_with "a temporary directory without an absolute path is an error" "no absolute path of the temporary directory"
+
+section "a relative TMPDIR and a relative go become absolute"
+TMPDIR=. probe stubs bin
+eq "with TMPDIR=. PATH finds the stubs" "1 the self-test cannot run: the probe went past the step: stubs" "$RC $OUT"
+if [[ "$REAL_GO" == /* && "$WORK" == /* ]]; then
+	ok "the paths of this run are absolute"
+else
+	no "the paths of this run are absolute" "two absolute paths" "$REAL_GO $WORK"
+fi
 
 section "the self-test stops when a stub cannot be executed"
 export CHMOD_RC
@@ -203,9 +224,14 @@ mkdir "$WORK/tmp/a:b" || die "no directory with a colon"
 TMPDIR="$WORK/tmp/a:b" probe directory bin
 fails_with "a colon in the temporary directory is an error" "the temporary directory has a colon in its name"
 eq "a colon stops the run before any call" "" "$(<"$CALLS")"
-# A relative TMPDIR gives stubs that a recipe, which runs in ROOT, cannot find.
-TMPDIR=. probe stubs bin
-fails_with "a stub that PATH does not find is an error" "PATH finds '$WORK/bin/go' and not the stub ./"
+# A function in the place of `type` tells that run of another command.
+export OTHER_BIN="$WORK/bin"
+# shellcheck disable=SC2329 # the started run calls it
+type() { echo "$OTHER_BIN/$2"; }
+export -f type
+probe stubs bin
+unset -f type
+fails_with "a stub that PATH does not find is an error" "PATH finds '$WORK/bin/go' and not the stub $WORK/tmp/"
 eq "a stub that PATH does not find stops the run before any call" "" "$(<"$CALLS")"
 
 section "a run that a case starts ends at its step"
