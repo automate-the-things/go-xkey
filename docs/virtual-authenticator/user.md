@@ -1,6 +1,6 @@
 # Virtual FIDO2 Authenticator — User Guide
 
-> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-12-24
 > Conflicts with this document are defects. Fix them here first.
 
 ## What this does
@@ -38,11 +38,12 @@ That works, and it uses `--storage memory`, which means **your credentials
 disappear when you stop it**. Fine for a look; not what you want next.
 
 `--storage file` (in `~/.xkey/data/fido2` by default) keeps the PIN and the
-credential records, but the signing keys of the `software` backend are held
-in memory and are lost when the daemon stops: after a restart the site no
-longer finds a usable credential. To keep passkeys usable after a restart,
-run `xkey barrier init --strategy software` once and then use the barrier store, which holds the
-records and the `software` backend's keys:
+credential records, but the signing keys of the `software` and `tpm2` backends
+are held in memory and are lost when the daemon stops: after a restart the
+site no longer finds a usable credential. The daemon logs `passkeys last for
+this session only` at start when that is the case. To keep passkeys usable
+after a restart, run `xkey barrier init --strategy software` once and then use
+the barrier store, which keeps the records and the backend's keys:
 
 ```
 xkey barrier init --strategy software
@@ -57,8 +58,12 @@ xkey fido2 --storage barrier
 ```
 
 Or use `--backend phone` with `--storage file` or `barrier`, whose keys stay
-on the paired phone. `--backend tpm2` does not keep its keys across a restart
-with any storage.
+on the paired phone. `--backend tpm2` keeps its passkeys across a restart only
+with `--storage barrier`, and only on the same TPM.
+
+The desktop app logs a similar warning when its passkeys end with the session:
+while the barrier is not unsealed, and always when `state.storage_engine` is
+set to `memory`.
 
 `--barrier-password-stdin` reads standard input to its end, so typed at a
 terminal the password is shown and needs Ctrl-D to finish; use it for a pipe
@@ -106,19 +111,19 @@ without setting a PIN. Pass the barrier password through
 `XKEY_BARRIER_PASSWORD` or `--barrier-password-file` when you set the PIN.
 
 - **`--storage barrier`** — encrypts the credential records and, with the
-  `software` backend, also keeps the signing keys, so passkeys keep working
-  after a restart. It needs `xkey barrier init --strategy software` first and
+  `software` and `tpm2` backends, also keeps what they need to sign, so
+  passkeys keep working after a restart. It needs `xkey barrier init --strategy software` first and
   the barrier password
   from `--barrier-password-stdin`, `--barrier-password-file` or
   `XKEY_BARRIER_PASSWORD`. `--storage file` keeps the records and the PIN
-  but not the `software` backend's keys.
+  but not the keys of the `software` and `tpm2` backends.
 - **`--backend software`** — the keys live in xkey's own store.
   `--backend phone` puts them in a paired phone's secure element; run
   `xkey device pair` first. `--backend tpm2` creates the keys in the machine's
   TPM; run `xkey tpm install` first, and if you enrolled a Platform SRK PIN
   (`xkey tpm srk enroll`), pass it with `--pin-file` or `XKEY_PIN`, because
-  standard input already carries the CTAP2 PIN. The `tpm2` backend does not
-  keep its keys across a restart with any storage.
+  standard input already carries the CTAP2 PIN. The `tpm2` backend keeps its
+  keys across a restart only with `--storage barrier`.
 - **`--attestation packed`** — the authenticator tells relying parties
   what it is. `none` says nothing. `tpm` attests with the TPM and requires
   `--backend tpm2`.
@@ -205,7 +210,7 @@ xkey at all can use Chrome's virtual authenticator on its own instead — see
 | What you see | What it means | What to do |
 |---|---|---|
 | `fido2: UHID open failed` or `fido2: UHID create failed` | no permission for `/dev/uhid` | `sudo xkey uhid setup`, then log out and back in |
-| credentials gone after a restart | `--storage memory`, the default; or `--storage file` with the `software` backend, or `--backend tpm2` with any storage, which keep the records but lose the signing keys | use `--storage barrier --backend software`, or `--backend phone` with `file` or `barrier` storage |
+| credentials gone after a restart | `--storage memory`, the default; or `--storage file` with the `software` or `tpm2` backend, which keeps the records but loses the signing keys | use `--storage barrier`, or `--backend phone` with `file` or `barrier` storage |
 | the browser hangs at "touch your key" | you were never prompted | `--notify none` with `--require-touch` — set `--notify dialog` |
 | the site does not offer the key | the daemon is not running, or the device was not created | `xkey fido2 status` |
 | "no credentials" on a site you registered with | credentials are per relying party, and were lost or are in another store | check `--storage` and `--storage-path` |
