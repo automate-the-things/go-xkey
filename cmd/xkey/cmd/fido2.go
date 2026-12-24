@@ -29,7 +29,6 @@ import (
 	"math"
 	"os"
 	"os/signal"
-	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -42,6 +41,7 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/keyboard"
 	"github.com/automate-the-things/go-xkey/pkg/notify"
 	"github.com/automate-the-things/go-xkey/pkg/presence"
+	"github.com/automate-the-things/go-xkey/pkg/shellquote"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	"github.com/jeremyhahn/go-enclave"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -1843,7 +1843,8 @@ func createFIDO2Storage(cfg *FIDO2Config, logger *slog.Logger) (authenticator.St
 		// refusing or silently falling back.
 		logger.Warn("passkey store is unencrypted at rest: private keys are stored in plaintext",
 			slog.String("path", cfg.StoragePath),
-			slog.String("remedy", "run 'xkey barrier init"+fido2BarrierInitDataDir()+"' to encrypt the passkey store"))
+			slog.String("setup", fido2BarrierSetup()),
+			slog.String("remedy", "run the command in setup to encrypt the passkey store"))
 
 		return storage, nil
 
@@ -2189,37 +2190,30 @@ func fido2PasskeysOutlastProcess(cfg *FIDO2Config) bool {
 	}
 }
 
-// fido2BarrierRemedy is the setup that keeps passkeys with every key backend.
-// It names the software strategy because the daemon opens the barrier with a
-// password, and a TPM barrier does not open with one.
-func fido2BarrierRemedy() string {
-	return "to keep them, run 'xkey barrier init --strategy software" + fido2BarrierInitDataDir() +
-		"' once, then use --storage barrier with --barrier-password-file"
-}
+// fido2BarrierRemedy says how to use the barrier that the command in
+// fido2BarrierSetup makes. That barrier keeps passkeys with every key backend.
+const fido2BarrierRemedy = "run the command in setup once, then start with --storage barrier " +
+	"--barrier-password-file FILE and the other options as they are"
 
-// fido2BarrierInitDataDir returns the --data-dir option, with a leading space,
-// that makes `xkey barrier init` create the barrier openFIDO2Barrier opens.
-// The daemon looks in the data directory under the xkey home and nowhere
-// else, while barrier init follows XKEY_DATA_DIR and the data_dir setting
-// first. It is empty when no xkey home can be found; neither command can use
-// the home then.
-func fido2BarrierInitDataDir() string {
+// fido2BarrierSetup returns the command that makes the barrier openFIDO2Barrier
+// opens. It names the software strategy because the daemon opens the barrier
+// with a password, and a TPM barrier does not open with one. It names the
+// directory because the daemon looks in the data directory under the xkey home
+// and nowhere else, while barrier init follows XKEY_DATA_DIR and the data_dir
+// setting first. Without an xkey home it names no directory; neither command
+// can use the home then.
+//
+// The command is a log field of its own, and the path is in single quotes: a
+// log handler escapes double quotes and backslashes, so only this form can be
+// copied from the log line as it stands. A path that has a single quote, a
+// double quote or a backslash still needs the decoded value of the field.
+func fido2BarrierSetup() string {
+	const command = "xkey barrier init --strategy software"
 	home, err := xhome.Resolve()
 	if err != nil {
-		return ""
+		return command
 	}
-	return " --data-dir " + shellWord(home.DataDir())
-}
-
-// shellPlainWord matches text a shell reads as one word, unchanged.
-var shellPlainWord = regexp.MustCompile(`^[A-Za-z0-9/._+:@%,=-]+$`)
-
-// shellWord returns word as an operator can paste it into a shell command.
-func shellWord(word string) string {
-	if shellPlainWord.MatchString(word) {
-		return word
-	}
-	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "$", `\$`, "`", "\\`").Replace(word) + `"`
+	return command + " --data-dir " + shellquote.SingleQuote(home.DataDir())
 }
 
 // warnFIDO2SessionOnlyPasskeys logs one warning when passkeys made with cfg
@@ -2228,13 +2222,14 @@ func warnFIDO2SessionOnlyPasskeys(cfg *FIDO2Config, logger *slog.Logger) {
 	if fido2PasskeysOutlastProcess(cfg) {
 		return
 	}
-	remedy := fido2BarrierRemedy()
+	remedy := "to keep them, " + fido2BarrierRemedy
 	if cfg.Backend == "phone" {
 		remedy += ", or use --storage file"
 	}
 	logger.Warn("passkeys last for this session only: they stop working when this process stops",
 		slog.String("backend", cfg.Backend),
 		slog.String("storage", string(cfg.StorageType)),
+		slog.String("setup", fido2BarrierSetup()),
 		slog.String("remedy", remedy))
 }
 

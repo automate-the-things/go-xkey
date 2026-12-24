@@ -24,6 +24,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -84,15 +85,76 @@ func TestCreateFIDO2Storage_FileWarningNamesTheDaemonsDirectory(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { assert.NoError(t, storage.Close()) }()
 
-	assert.Contains(t, buf.String(), "xkey barrier init --data-dir "+backupTestDataDir(home)+"'")
+	assert.Contains(t, buf.String(), "xkey barrier init --strategy software --data-dir '"+backupTestDataDir(home)+"'")
 }
 
-// Without a home to find, the text names no directory.
-func TestFIDO2BarrierRemedy_NoHome(t *testing.T) {
+// Without a home to find, the command names no directory.
+func TestFIDO2BarrierSetup_NoHome(t *testing.T) {
 	isolatedBackupHome(t)
 	t.Setenv("XKEY_HOME", "")
 	t.Setenv("HOME", "")
-	assert.Contains(t, fido2BarrierRemedy(), "'xkey barrier init --strategy software' once")
+	assert.Equal(t, "xkey barrier init --strategy software", fido2BarrierSetup())
+}
+
+// xkeyArguments runs command in a shell, as an operator does who pastes it,
+// and returns the arguments xkey gets. No xkey program runs.
+func xkeyArguments(t *testing.T, command string) []string {
+	t.Helper()
+	out, err := exec.CommandContext(t.Context(), "sh", "-c", `xkey() { printf '%s\n' "$@"; }; `+command).Output()
+	require.NoError(t, err, command)
+	return strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+}
+
+// The setup command can be copied from the log line as it stands, in both
+// formats of the log, also when the path has a space.
+func TestFIDO2BarrierSetup_CopiedFromTheLogLine(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "my $HOME `xkey`")
+	t.Setenv("XKEY_HOME", home)
+	want := []string{"barrier", "init", "--strategy", "software", "--data-dir", filepath.Join(home, "data")}
+
+	formats := map[string]struct {
+		handler func(io.Writer) slog.Handler
+		before  string
+	}{
+		"json": {func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) }, `"setup":"`},
+		"text": {func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) }, `setup="`},
+	}
+	warnings := map[string]func(*testing.T, *slog.Logger){
+		"session only": func(_ *testing.T, logger *slog.Logger) {
+			warnFIDO2SessionOnlyPasskeys(&FIDO2Config{Backend: "software", StorageType: FIDO2StorageTypeMemory}, logger)
+		},
+		"unencrypted": func(t *testing.T, logger *slog.Logger) {
+			storage, err := createFIDO2Storage(&FIDO2Config{StorageType: FIDO2StorageTypeFile, StoragePath: t.TempDir()}, logger)
+			require.NoError(t, err)
+			require.NoError(t, storage.Close())
+		},
+	}
+	for format, f := range formats {
+		for name, warn := range warnings {
+			t.Run(format+"/"+name, func(t *testing.T) {
+				var buf bytes.Buffer
+				warn(t, slog.New(f.handler(&buf)))
+
+				_, rest, found := strings.Cut(buf.String(), f.before)
+				require.True(t, found, buf.String())
+				command, _, found := strings.Cut(rest, `"`)
+				require.True(t, found, buf.String())
+				assert.Equal(t, want, xkeyArguments(t, command))
+			})
+		}
+	}
+}
+
+// Any path is one word for the shell, once the log's own escapes are undone.
+func TestFIDO2BarrierSetup_AnyPath(t *testing.T) {
+	for _, name := range []string{"plain", "Jo's xkey", `a "b" c`, `back\slash`, "$(touch x);&|*"} {
+		t.Run(name, func(t *testing.T) {
+			home := filepath.Join(t.TempDir(), name)
+			t.Setenv("XKEY_HOME", home)
+			args := xkeyArguments(t, fido2BarrierSetup())
+			assert.Equal(t, filepath.Join(home, "data"), args[len(args)-1])
+		})
+	}
 }
 
 // TestNewFIDO2Device_FileStorageWarnsUnencrypted proves the warning reaches
@@ -238,6 +300,9 @@ func TestWarnFIDO2SessionOnlyPasskeys_SuggestedSetupWorks(t *testing.T) {
 		{name: "home a shell would split", setup: func(t *testing.T, _ string) {
 			t.Setenv("XKEY_HOME", filepath.Join(t.TempDir(), "my $HOME \"xkey\""))
 		}},
+		{name: "home with a single quote", setup: func(t *testing.T, _ string) {
+			t.Setenv("XKEY_HOME", filepath.Join(t.TempDir(), "Jo's xkey"))
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -266,33 +331,30 @@ func requireSuggestedSetupWorks(t *testing.T, setup func()) {
 	warnFIDO2SessionOnlyPasskeys(&FIDO2Config{Backend: "software", StorageType: FIDO2StorageTypeMemory},
 		slog.New(slog.NewJSONHandler(&buf, nil)))
 	var entry struct {
+		Setup  string `json:"setup"`
 		Remedy string `json:"remedy"`
 	}
 	require.NoError(t, json.Unmarshal(buf.Bytes(), &entry))
-	before, rest, found := strings.Cut(entry.Remedy, "'xkey barrier init")
-	require.True(t, found, entry.Remedy)
-	initArgs, after, found := strings.Cut(rest, "'")
-	require.True(t, found, entry.Remedy)
 
-	// A shell splits the options, as it does for the operator.
-	words, err := exec.CommandContext(t.Context(), "sh", "-c", `printf '%s\n' `+initArgs).Output()
-	require.NoError(t, err)
-	fields := strings.Split(strings.TrimSpace(string(words)), "\n")
+	fields := xkeyArguments(t, entry.Setup)
+	require.Greater(t, len(fields), 2, entry.Setup)
+	require.Equal(t, []string{"barrier", "init"}, fields[:2])
+	fields = fields[2:]
 	require.Zero(t, len(fields)%2, "each option of barrier init has a value")
 	for i := 0; i < len(fields); i += 2 {
 		flag := barrierInitCmd.Flag(strings.TrimPrefix(fields[i], "--"))
 		require.NotNil(t, flag, "barrier init has no option %s", fields[i])
 		require.NoError(t, flag.Value.Set(fields[i+1]))
 	}
-	for _, word := range strings.Fields(before + after) {
+	for _, word := range strings.Fields(entry.Remedy) {
 		if name, isFlag := strings.CutPrefix(word, "--"); isFlag {
 			assert.NotNil(t, fido2Cmd.Flags().Lookup(name), "the daemon has no option %s", word)
 		}
 	}
-	require.Contains(t, after, "--barrier-password-file", "the text says how the daemon gets the password")
+	require.Contains(t, entry.Remedy, "--barrier-password-file", "the text says how the daemon gets the password")
 
 	pipeBarrier(t, fido2TestBarrierPassword, fido2TestBarrierPassword)
-	_, err = runBarrierCmd(t, runBarrierInit)
+	_, err := runBarrierCmd(t, runBarrierInit)
 	require.NoError(t, err)
 
 	passwordFile := filepath.Join(t.TempDir(), "barrier-password")
