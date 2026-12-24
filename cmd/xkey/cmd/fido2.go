@@ -487,6 +487,7 @@ func init() {
 
 // runFIDO2 executes the FIDO2 virtual device command.
 func runFIDO2(cmd *cobra.Command, args []string) error {
+	startFIDO2PipeProtection()
 	logger := slog.Default()
 
 	// Build configuration from Viper (merges flags, env vars, config file)
@@ -739,20 +740,31 @@ func fido2PINSecret(s string) *secure.Secret {
 	return secret
 }
 
+// fido2PipeCh receives SIGPIPE while the fido2 command runs. Nothing reads it:
+// that SIGPIPE has a channel is what makes a write to a pipe without a reader
+// return its error. signal.Ignore would do that too, but child processes
+// inherit an ignored signal.
+var fido2PipeCh = make(chan os.Signal, 1)
+
+// startFIDO2PipeProtection makes a write to a standard output or standard error
+// whose reader is gone return an error instead of ending the process with
+// SIGPIPE. The daemon logs its audit records there, and a record that cannot be
+// written must refuse the touch. A failed start must also end with its own exit
+// status (see ExitCode), so the protection lasts until StopFIDO2PipeProtection.
+func startFIDO2PipeProtection() {
+	signal.Notify(fido2PipeCh, syscall.SIGPIPE)
+}
+
+// StopFIDO2PipeProtection ends the protection against SIGPIPE that the fido2
+// command starts. main calls it after it has printed the command's error. It
+// has no effect after any other command.
+func StopFIDO2PipeProtection() {
+	signal.Stop(fido2PipeCh)
+}
+
 // setupFIDO2SignalHandler creates a context that is cancelled on SIGTERM/SIGINT.
-//
-// Until the returned function is called, a write to a standard output or
-// standard error whose reader is gone returns an error instead of ending the
-// process with SIGPIPE: the daemon logs its audit records there, and a record
-// that cannot be written must refuse the touch.
 func setupFIDO2SignalHandler(logger *slog.Logger) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(context.Background())
-
-	// Nothing reads the channel: that SIGPIPE has one is what makes the write
-	// return its error. signal.Ignore would do that too, but child processes
-	// inherit an ignored signal.
-	pipeCh := make(chan os.Signal, 1)
-	signal.Notify(pipeCh, syscall.SIGPIPE)
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
@@ -768,10 +780,7 @@ func setupFIDO2SignalHandler(logger *slog.Logger) (context.Context, context.Canc
 		}
 	}()
 
-	return ctx, func() {
-		cancel()
-		signal.Stop(pipeCh)
-	}
+	return ctx, cancel
 }
 
 // generateFIDO2SerialNumber creates a random 16-character hexadecimal serial number.

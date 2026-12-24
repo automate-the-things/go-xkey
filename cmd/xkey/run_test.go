@@ -17,13 +17,16 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/automate-the-things/go-xkey/cmd/xkey/cmd"
 	"github.com/automate-the-things/go-xkey/pkg/gui"
@@ -100,6 +103,45 @@ func TestRun_PlatformSRKAuthRejectedExitCode(t *testing.T) {
 	var stderr bytes.Buffer
 	if code := run([]string{"xkey", "fido2"}, &stderr); code != cmd.ExitCodePlatformSRKAuthRejected {
 		t.Fatalf("exit code = %d, want %d", code, cmd.ExitCodePlatformSRKAuthRejected)
+	}
+}
+
+// closedStderrChildEnv marks the subprocess of the test below.
+const closedStderrChildEnv = "XKEY_TEST_CLOSED_STDERR_CHILD"
+
+// TestRun_ClosedStderrKeepsTheExitCode runs the real fido2 command in a
+// subprocess whose standard error nobody reads. The command fails, and printing
+// its error must not end the process with SIGPIPE before it returns its exit
+// code. The error is made the one of a rejected Platform SRK PIN, which needs a
+// TPM to occur by itself.
+func TestRun_ClosedStderrKeepsTheExitCode(t *testing.T) {
+	if os.Getenv(closedStderrChildEnv) != "" {
+		cliExecute = func() error {
+			return errors.Join(cmd.Execute(), cmd.ErrFIDO2TPMPlatformSRKAuthRejected)
+		}
+		os.Exit(run([]string{"xkey", "fido2", "--storage", "floppy"}, os.Stderr))
+	}
+	headless(t)
+
+	logReader, logWriter, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = logWriter.Close() }()
+	if err := logReader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+t.Name()+"$", "-test.count=1")
+	home := t.TempDir()
+	child.Env = append(os.Environ(), closedStderrChildEnv+"=1",
+		"HOME="+home, "XDG_CONFIG_HOME="+home, "XDG_DATA_HOME="+home, "XKEY_DATA_DIR="+home)
+	child.Stderr = logWriter
+	out, err := child.Output()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != cmd.ExitCodePlatformSRKAuthRejected {
+		t.Fatalf("the process ended with %v, want exit status %d\n%s", err, cmd.ExitCodePlatformSRKAuthRejected, out)
 	}
 }
 
