@@ -267,6 +267,10 @@ type SealedBlobEntry struct {
 	Category    string `json:"category"`
 	BackendID   string `json:"backend_id"`   // which backend sealed this blob
 	StorageType string `json:"storage_type"` // "disk" or "nvram"
+
+	// local reports whether the blob was sealed by xKey's own backends, and
+	// not by those of a server. The frontend does not get it.
+	local bool
 }
 
 // SealRequest holds the parameters for a seal operation.
@@ -736,6 +740,7 @@ func blobToEntry(blob *sealedBlobStorage) (SealedBlobEntry, error) {
 		Category:          category,
 		BackendID:         blob.BackendID,
 		StorageType:       storageType,
+		local:             blob.Local,
 	}, nil
 }
 
@@ -1130,12 +1135,19 @@ func (s *SealService) DeleteBlob(id string) error {
 }
 
 // rollBackBlob deletes a blob that SealData returned and that nothing refers
-// to yet. If a tpm2 blob cannot be deleted, the error names its object.
+// to yet. If a tpm2 blob cannot be deleted, the error names its object. A blob
+// sealed on the TPM of a server always gives that error, because nothing says
+// whether the server keeps the object.
 func (s *SealService) rollBackBlob(entry *SealedBlobEntry) error {
 	gone, err, auditErr := s.deleteBlob(entry.ID)
-	if err != nil && entry.BackendID == string(xkms.BackendTypeTPM2) && !errors.Is(err, ErrSealObjectLeft) {
-		object := sealedObject{name: sealedObjectPrefix + entry.ID, uncertain: gone}
-		err = object.leftError(err)
+	if entry.BackendID == string(xkms.BackendTypeTPM2) && !errors.Is(err, ErrSealObjectLeft) {
+		object := sealedObject{name: sealedObjectPrefix + entry.ID, uncertain: gone || !entry.local}
+		switch {
+		case !entry.local:
+			err = object.leftError(errors.Join(errSealServerObject, err))
+		case err != nil:
+			err = object.leftError(err)
+		}
 	}
 	return errors.Join(err, auditErr)
 }
@@ -1169,9 +1181,10 @@ func (s *SealService) deleteBlob(id string) (gone bool, err, auditErr error) {
 
 // deleteRecordAndObject removes the record of a sealed blob, and then the TPM
 // object localObject reads from it. gone reports that storage has no record
-// under id, whether or not there was one. It is false for a file that was
-// already missing if its directory cannot be flushed, so that the caller tries
-// again. The caller holds s.mu.
+// under id, whether or not there was one, and that none can come back. It is
+// false while the storage reports an error for the deletion, for example that
+// the directory of the file cannot be flushed, so that the caller tries again.
+// The caller holds s.mu.
 func (s *SealService) deleteRecordAndObject(ctx context.Context, id string) (gone bool, err error) {
 	object, err := s.localObject(ctx, id)
 	if s.backend == nil && errors.Is(err, ErrSealBlobNotFound) {
@@ -1192,14 +1205,13 @@ func (s *SealService) deleteRecordAndObject(ctx context.Context, id string) (gon
 		if readErr == nil {
 			return false, err
 		}
-		gone = errors.Is(readErr, ErrSealBlobNotFound)
-		if !gone {
+		if !errors.Is(readErr, ErrSealBlobNotFound) {
 			err = errors.Join(err, readErr)
 		}
 		if object.name != "" {
 			err = object.leftError(err)
 		}
-		return gone, err
+		return false, err
 	}
 
 	if object.name == "" {

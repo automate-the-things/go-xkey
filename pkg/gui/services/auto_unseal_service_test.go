@@ -272,7 +272,10 @@ func TestAutoUnsealService_Enable_ConfigSaveFails(t *testing.T) {
 	autoSvc.SetConfigSaveFunc(func(c *GUIConfigData) error { return saveErr })
 
 	_, err := autoSvc.Enable("strongpassphrase", "", "")
-	assert.Equal(t, saveErr, err)
+	assert.ErrorIs(t, err, saveErr)
+	// The blob was sealed on the TPM of a server, which may keep the object.
+	assert.ErrorIs(t, err, ErrSealObjectLeft)
+	assert.ErrorIs(t, err, errSealServerObject)
 
 	// Verify the sealed blob was cleaned up (deleted).
 	blobs, listErr := sealSvc.ListBlobs()
@@ -322,10 +325,19 @@ func TestAutoUnsealService_Enable_RollsBackAnUnsavedConfig(t *testing.T) {
 		named    bool
 		causes   []error
 	}{
-		// This case guards old behaviour and passes with or without the
-		// change of the roll-back.
-		"cleaned up":                   {server: true},
-		"its audit event fails, too":   {server: true, auditErr: errAudit, causes: []error{errAudit}},
+		// Nothing says whether a server keeps the object of a blob, so the
+		// error names it although the record is removed.
+		"cleaned up": {server: true, named: true, causes: []error{errSealServerObject}},
+		"its audit event fails, too": {
+			server: true, auditErr: errAudit, named: true, causes: []error{errAudit, errSealServerObject},
+		},
+		"the record of a server's object cannot be removed": {
+			server: true,
+			kept:   true,
+			named:  true,
+			fault:  func(_ *SealService, b *faultyBackend) { b.deleteErr = errSealTestStorage },
+			causes: []error{errSealTestStorage, errSealServerObject},
+		},
 		"the object cannot be removed": {named: true, causes: []error{ErrTPMPolicyUnavailable}},
 		"the record cannot be removed": {
 			kept:   true,
@@ -335,10 +347,11 @@ func TestAutoUnsealService_Enable_RollsBackAnUnsavedConfig(t *testing.T) {
 		},
 		"the event of the clean-up fails": {
 			server: true,
+			named:  true,
 			fault: func(svc *SealService, _ *faultyBackend) {
 				svc.SetAuditLogger(&failingSealAuditLogger{err: errAudit})
 			},
-			causes: []error{errAudit},
+			causes: []error{errAudit, errSealServerObject},
 		},
 	}
 	for name, tt := range tests {
@@ -524,7 +537,6 @@ func TestAutoUnsealService_Disable_ClearsTheConfigOfABlobThatIsGone(t *testing.T
 	errSave := errors.New("test config fault")
 	tests := map[string]struct {
 		id       string
-		fault    func(b *faultyBackend)
 		auditErr error
 		saveErr  error
 		causes   []error
@@ -535,11 +547,6 @@ func TestAutoUnsealService_Disable_ClearsTheConfigOfABlobThatIsGone(t *testing.T
 		"deleted, audit and config save fail": {
 			id: "kept", auditErr: errAudit, saveErr: errSave, causes: []error{errAudit, errSave},
 		},
-		"deleted, storage reports an error": {
-			id:     "kept",
-			fault:  func(b *faultyBackend) { b.onDeleted = func() error { return errSealTestStorage } },
-			causes: []error{ErrSealStorageFailed, errSealTestStorage},
-		},
 		"deleted, its object is left": {
 			id:     "local",
 			causes: []error{ErrSealObjectLeft, ErrTPMPolicyUnavailable},
@@ -548,12 +555,9 @@ func TestAutoUnsealService_Disable_ClearsTheConfigOfABlobThatIsGone(t *testing.T
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			sealSvc, backend := newFaultySealService(t)
+			sealSvc, _ := newFaultySealService(t)
 			require.NoError(t, sealSvc.saveBlob(localTestBlob("local")))
 			sealSvc.SetAuditLogger(&failingSealAuditLogger{err: tt.auditErr})
-			if tt.fault != nil {
-				tt.fault(backend)
-			}
 			autoSvc := NewAutoUnsealService(sealSvc, NewStorageService())
 			var saved *GUIConfigData
 			autoSvc.SetConfigFunc(func() *GUIConfigData { return testConfigDataWithAutoUnseal(tt.id) })
@@ -600,6 +604,50 @@ func TestAutoUnsealService_Disable_KeepsTheConfigUntilTheDirectoryIsFlushed(t *t
 	assert.NoError(t, autoSvc.Disable())
 	assert.Empty(t, cfg.AutoUnsealBlobID)
 	assert.False(t, cfg.AutoUnsealEnabled)
+}
+
+// The same holds for a blob that this Disable removes: until the storage
+// reports no error for its removal, the record can come back.
+func TestAutoUnsealService_Disable_KeepsTheConfigOfARemovalThatCanBeUndone(t *testing.T) {
+	tests := map[string]func(t *testing.T) (svc *SealService, repair func()){
+		"the directory is not flushed": func(t *testing.T) (*SealService, func()) {
+			svc := NewSealService(t.TempDir())
+			svc.SetContext(context.Background())
+			require.NoError(t, svc.saveBlob(storedTestBlob("kept")))
+			svc.syncDir = func(string) error { return errSealTestStorage }
+			return svc, func() { svc.syncDir = syncDirectory }
+		},
+		"the storage reports an error": func(t *testing.T) (*SealService, func()) {
+			svc, backend := newFaultySealService(t)
+			backend.onDeleted = func() error { return errSealTestStorage }
+			return svc, func() { backend.onDeleted = nil }
+		},
+	}
+	for name, setup := range tests {
+		t.Run(name, func(t *testing.T) {
+			sealSvc, repair := setup(t)
+			autoSvc := NewAutoUnsealService(sealSvc, NewStorageService())
+			cfg := testConfigDataWithAutoUnseal("kept")
+			autoSvc.SetConfigFunc(func() *GUIConfigData { return cfg })
+			autoSvc.SetConfigSaveFunc(func(c *GUIConfigData) error {
+				cfg = c
+				return nil
+			})
+
+			err := autoSvc.Disable()
+			assert.ErrorIs(t, err, ErrSealStorageFailed)
+			assert.ErrorIs(t, err, errSealTestStorage)
+			_, err = sealSvc.loadBlobByID("kept")
+			assert.ErrorIs(t, err, ErrSealBlobNotFound, "the fault came after the removal")
+			assert.Equal(t, "kept", cfg.AutoUnsealBlobID)
+			assert.True(t, cfg.AutoUnsealEnabled)
+
+			repair()
+			assert.NoError(t, autoSvc.Disable())
+			assert.Empty(t, cfg.AutoUnsealBlobID)
+			assert.False(t, cfg.AutoUnsealEnabled)
+		})
+	}
 }
 
 // ---------------------------------------------------------------------------
