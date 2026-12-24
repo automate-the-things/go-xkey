@@ -1555,7 +1555,12 @@ func TestStaticPasswordService_RenameFolder_RepeatAfterFailedDeletes(t *testing.
 				backend.failOn("", 0, 0)
 
 				if restart {
-					svc = NewStaticPasswordService(store)
+					// Nothing proves to a new service that one is a copy.
+					requireStoreUnchanged(t, store, func() {
+						err := NewStaticPasswordService(store).RenameFolder(tt.oldPath, tt.newPath)
+						require.ErrorIs(t, err, ErrStaticPWRenameInterrupted)
+					})
+					return
 				}
 				require.NoError(t, svc.RenameFolder(tt.oldPath, tt.newPath))
 				require.Equal(t, tt.after, storedSecrets(t, store))
@@ -1613,12 +1618,11 @@ func TestStaticPasswordService_RenameFolder_InterruptedRenameIsRefused(t *testin
 
 			requireStoreUnchanged(t, store, func() {
 				err := NewStaticPasswordService(store).RenameFolder(tt.oldPath, tt.newPath)
-				var interrupted *RenameInterruptedError
-				require.ErrorAs(t, err, &interrupted)
-				require.Equal(t, RenameInterruptedError{
-					Entry: "y", OldFolder: tt.oldPath, NewFolder: tt.newPath,
-				}, *interrupted)
-				require.ErrorContains(t, err, `interrupted: entry "y" exists twice`)
+				require.ErrorIs(t, err, ErrStaticPWRenameInterrupted)
+				require.ErrorIs(t, err, staticpw.ErrPasswordExists)
+				require.ErrorContains(t, err, fmt.Sprintf(
+					"an earlier rename of folder %q to %q was interrupted: entry \"y\" exists twice, as %q and as %q",
+					tt.oldPath, tt.newPath, tt.oldPath+"/y", tt.newPath+"/y"))
 			})
 
 			// The first service still has its undo steps and can finish.
@@ -1628,30 +1632,150 @@ func TestStaticPasswordService_RenameFolder_InterruptedRenameIsRefused(t *testin
 	}
 }
 
-// TestStaticPasswordService_RenameFolder_ArrivedCopyNeedsNoPlace repeats an
-// interrupted rename of A to A/B with x at A and, as its finished copy, at A/B,
-// and with another entry x at A/B/B. The copy stays, so it does not matter that
-// the other x is at the place the copy would move to.
-//
-// The repeat is not refused as ambiguous: the other x has not moved yet. It
-// could only have come from A/B/x, and then the interrupted rename would have
-// found the new place of A/x taken and moved nothing.
-func TestStaticPasswordService_RenameFolder_ArrivedCopyNeedsNoPlace(t *testing.T) {
+// sameTimeStore is a real store that reports the same times for every entry.
+type sameTimeStore struct {
+	staticpw.Store
+}
+
+func (s *sameTimeStore) List() ([]*staticpw.StaticPassword, error) {
+	all, err := s.Store.List()
+	for _, pw := range all {
+		pw.CreatedAt, pw.UpdatedAt = time.Unix(1, 0), time.Unix(1, 0)
+	}
+	return all, err
+}
+
+func (s *sameTimeStore) Get(idOrName string) (*staticpw.StaticPassword, error) {
+	pw, err := s.Store.Get(idOrName)
+	if err == nil {
+		pw.CreatedAt, pw.UpdatedAt = time.Unix(1, 0), time.Unix(1, 0)
+	}
+	return pw, err
+}
+
+// TestStaticPasswordService_RenameFolder_EqualEntriesStay has two entries that
+// were added independently and differ only in the folder: that they are equal
+// does not make one of them a copy that a rename may delete.
+func TestStaticPasswordService_RenameFolder_EqualEntriesStay(t *testing.T) {
+	for _, newPath := range []string{"New", "Old/New"} {
+		t.Run(newPath, func(t *testing.T) {
+			_, store := newTestStaticPWService(t)
+			addTestEntries(t, store, map[string]string{"Old/a": "secret", newPath + "/a": "secret"})
+			svc := NewStaticPasswordService(&sameTimeStore{Store: store})
+
+			requireStoreUnchanged(t, store, func() {
+				err := svc.RenameFolder("Old", newPath)
+				require.ErrorIs(t, err, ErrStaticPWRenameInterrupted)
+				require.ErrorContains(t, err, fmt.Sprintf("as %q and as %q", "Old/a", newPath+"/a"))
+			})
+		})
+	}
+}
+
+// TestStaticPasswordService_RenameFolder_CopyThatMovesItself leaves x at A/C
+// and, as a copy, at A/B/C. A rename of A to A/B would then have to move the
+// copy too, so it is refused; repeating the first rename finishes it.
+func TestStaticPasswordService_RenameFolder_CopyThatMovesItself(t *testing.T) {
 	backend, store := newFailingBackendStore(t)
+	svc := NewStaticPasswordService(store)
+	addTestEntries(t, store, map[string]string{"A/C/x": "secret-x"})
+	backend.failOn(opDelete, 1, 1000)
+	require.ErrorIs(t, svc.RenameFolder("A/C", "A/B/C"), errTestStorage)
+	backend.failOn("", 0, 0)
+
+	requireStoreUnchanged(t, store, func() {
+		require.ErrorIs(t, svc.RenameFolder("A", "A/B"), ErrStaticPWRenameInterrupted)
+	})
+	require.NoError(t, svc.RenameFolder("A/C", "A/B/C"))
+	require.Equal(t, map[string]string{"A/B/C/x": "secret-x"}, storedSecrets(t, store))
+}
+
+// TestStaticPasswordService_SetStore_ForgetsFailedRename changes to another
+// store after a failed rename: what is known of the old one says nothing there.
+func TestStaticPasswordService_SetStore_ForgetsFailedRename(t *testing.T) {
+	backend, store := newFailingBackendStore(t)
+	svc := NewStaticPasswordService(store)
 	addTestEntries(t, store, map[string]string{"A/x": "secret-x"})
 	backend.failOn(opDelete, 1, 1000)
-	require.ErrorIs(t, NewStaticPasswordService(store).RenameFolder("A", "A/B"), errTestStorage)
-	backend.failOn("", 0, 0)
-	addTestEntries(t, store, map[string]string{"A/B/B/x": "secret-other"})
-	require.Equal(t, map[string]string{
-		"A/x": "secret-x", "A/B/x": "secret-x", "A/B/B/x": "secret-other",
-	}, storedSecrets(t, store))
+	require.ErrorIs(t, svc.RenameFolder("A", "A/B"), errTestStorage)
+	require.NotEmpty(t, svc.renameUndo)
+	require.NotEmpty(t, svc.movedEntries)
+	require.NotEmpty(t, svc.ownCopies)
 
-	require.NoError(t, NewStaticPasswordService(store).RenameFolder("A", "A/B"))
+	svc.SetStore(newTestPasswordStore(t, xkms.NewStorageMemory()))
+	require.Empty(t, svc.renameUndo)
+	require.Empty(t, svc.movedEntries)
+	require.Empty(t, svc.ownCopies)
+}
 
-	require.Equal(t, map[string]string{
-		"A/B/x": "secret-x", "A/B/B/B/x": "secret-other",
-	}, storedSecrets(t, store))
+// TestStaticPasswordService_RenameFolder_RetryMovesNothingTwice changes the
+// entry that a failed rename of A to A/B has moved, and then repeats the rename.
+func TestStaticPasswordService_RenameFolder_RetryMovesNothingTwice(t *testing.T) {
+	movedID := staticpw.GenerateID("x", "A/B")
+	tests := []struct {
+		name    string
+		change  func(t *testing.T, svc *StaticPasswordService, store staticpw.Store)
+		want    map[string]string
+		wantErr string
+	}{
+		{
+			name: "renamed",
+			change: func(t *testing.T, svc *StaticPasswordService, _ staticpw.Store) {
+				require.NoError(t, svc.UpdatePassword(UpdatePasswordParams{
+					ID: movedID, Name: "z", Password: "secret-x", FolderPath: "A/B",
+				}))
+			},
+			want: map[string]string{"A/B/z": "secret-x", "A/B/B/y": "secret-y"},
+		},
+		{
+			name: "moved to a subfolder",
+			change: func(t *testing.T, svc *StaticPasswordService, _ staticpw.Store) {
+				require.NoError(t, svc.MovePassword(movedID, "A/B/C"))
+			},
+			want: map[string]string{"A/B/C/x": "secret-x", "A/B/B/y": "secret-y"},
+		},
+		{
+			name: "moved to a subfolder that is renamed",
+			change: func(t *testing.T, svc *StaticPasswordService, _ staticpw.Store) {
+				require.NoError(t, svc.MovePassword(movedID, "A/B/C"))
+				require.NoError(t, svc.RenameFolder("A/B/C", "A/B/D"))
+			},
+			want: map[string]string{"A/B/D/x": "secret-x", "A/B/B/y": "secret-y"},
+		},
+		{
+			name: "renamed by another process",
+			change: func(t *testing.T, _ *StaticPasswordService, store staticpw.Store) {
+				pw, err := store.Get(movedID)
+				require.NoError(t, err)
+				pw.Name = "z"
+				require.NoError(t, store.Update(pw))
+			},
+			want:    map[string]string{"A/B/z": "secret-x", "A/B/y": "secret-y"},
+			wantErr: `entry "A/B/z" may have been moved already`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			backend, store := newFailingBackendStore(t)
+			svc := NewStaticPasswordService(store)
+			addTestEntries(t, store, map[string]string{"A/x": "secret-x", "A/B/y": "secret-y"})
+			backend.failOn(opCreate, 2, 1000)
+			require.ErrorIs(t, svc.RenameFolder("A", "A/B"), errTestStorage)
+			require.Equal(t, map[string]string{"A/B/x": "secret-x", "A/B/y": "secret-y"}, storedSecrets(t, store))
+			backend.failOn("", 0, 0)
+			tt.change(t, svc, store)
+
+			err := svc.RenameFolder("A", "A/B")
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				require.Empty(t, svc.movedEntries)
+			} else {
+				require.ErrorIs(t, err, ErrStaticPWRenameInterrupted)
+				require.ErrorContains(t, err, tt.wantErr)
+			}
+			require.Equal(t, tt.want, storedSecrets(t, store))
+		})
+	}
 }
 
 // failingGetStore is a real store whose Get fails once for one ID.
@@ -1669,24 +1793,45 @@ func (s *failingGetStore) Get(idOrName string) (*staticpw.StaticPassword, error)
 }
 
 // TestStaticPasswordService_RenameFolder_UndoKeepsStepAfterFailedLookup leaves
-// an entry at both paths and lets the undo fail to read the one at the old path.
+// an entry at both paths and lets the undo fail to read one of the two.
 func TestStaticPasswordService_RenameFolder_UndoKeepsStepAfterFailedLookup(t *testing.T) {
+	for _, folder := range []string{"A", "A/B"} {
+		t.Run(folder, func(t *testing.T) {
+			backend, store := newFailingBackendStore(t)
+			failing := &failingGetStore{Store: store}
+			svc := NewStaticPasswordService(failing)
+			addTestEntries(t, store, map[string]string{"A/x": "secret-x"})
+			backend.failOn(opDelete, 1, 1000)
+			require.ErrorIs(t, svc.RenameFolder("A", "A/B"), errTestStorage)
+			backend.failOn("", 0, 0)
+			both := map[string]string{"A/x": "secret-x", "A/B/x": "secret-x"}
+			require.Equal(t, both, storedSecrets(t, store))
+
+			failing.id = staticpw.GenerateID("x", folder)
+			require.ErrorIs(t, svc.RenameFolder("None", "Other"), errTestStorage)
+			require.Equal(t, both, storedSecrets(t, store))
+
+			require.NoError(t, svc.RenameFolder("None", "Other"))
+			require.Equal(t, map[string]string{"A/x": "secret-x"}, storedSecrets(t, store))
+		})
+	}
+}
+
+// TestStaticPasswordService_RenameFolder_UndoOfFailedMoveAfterFailedLookup lets
+// the undo of a move that never happened fail to read the entry. The step has to
+// stay, or a repeat would take the entry for one that has moved.
+func TestStaticPasswordService_RenameFolder_UndoOfFailedMoveAfterFailedLookup(t *testing.T) {
 	backend, store := newFailingBackendStore(t)
-	failing := &failingGetStore{Store: store}
+	failing := &failingGetStore{Store: store, id: staticpw.GenerateID("y", "A/B")}
 	svc := NewStaticPasswordService(failing)
-	addTestEntries(t, store, map[string]string{"A/x": "secret-x"})
-	backend.failOn(opDelete, 1, 1000)
+	addTestEntries(t, store, map[string]string{"A/B/y": "secret-y"})
+	backend.failOn(opCreate, 1, 1)
 	require.ErrorIs(t, svc.RenameFolder("A", "A/B"), errTestStorage)
-	backend.failOn("", 0, 0)
-	both := map[string]string{"A/x": "secret-x", "A/B/x": "secret-x"}
-	require.Equal(t, both, storedSecrets(t, store))
+	require.Empty(t, failing.id, "the undo has read the entry")
+	require.Len(t, svc.renameUndo, 1)
 
-	failing.id = staticpw.GenerateID("x", "A")
-	require.ErrorIs(t, svc.RenameFolder("None", "Other"), errTestStorage)
-	require.Equal(t, both, storedSecrets(t, store))
-
-	require.NoError(t, svc.RenameFolder("None", "Other"))
-	require.Equal(t, map[string]string{"A/x": "secret-x"}, storedSecrets(t, store))
+	require.NoError(t, svc.RenameFolder("A", "A/B"))
+	require.Equal(t, map[string]string{"A/B/B/y": "secret-y"}, storedSecrets(t, store))
 }
 
 // TestStaticPasswordService_RenameFolder_LateUndoKeepsUserFolders creates and

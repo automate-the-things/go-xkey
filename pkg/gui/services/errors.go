@@ -16,6 +16,8 @@ package services
 import (
 	"errors"
 	"fmt"
+
+	"github.com/automate-the-things/go-xkey/pkg/staticpw"
 )
 
 // SSHService errors.
@@ -35,19 +37,36 @@ func (e *SSHHostKeyMissingHostError) Error() string {
 	return "ssh_hostkey_service: host is required"
 }
 
-// RenameInterruptedError refuses the rename of a password folder into its own
-// subfolder or parent, because an earlier rename stopped halfway and it is not
-// known which entries that one has moved.
-type RenameInterruptedError struct {
-	// Entry is the name of the entry that is in both folders.
-	Entry                string
-	OldFolder, NewFolder string
+// renameInterruptedError refuses the rename of a password folder, because an
+// earlier rename may have stopped halfway and this process has no record of what
+// that one has moved. It matches ErrStaticPWRenameInterrupted.
+type renameInterruptedError struct {
+	entry, folder string
+
+	// otherFolder is the second folder that holds the entry. It is empty when
+	// the entry is only in folder but may have moved there.
+	otherFolder string
+
+	oldPath, newPath string
 }
 
-func (e *RenameInterruptedError) Error() string {
-	return fmt.Sprintf("staticpw_service: an earlier rename of folder %q to %q was interrupted: "+
-		"entry %q exists twice; delete one copy and move the entries that are left by hand",
-		e.OldFolder, e.NewFolder, e.Entry)
+func (e *renameInterruptedError) Error() string {
+	found := fmt.Sprintf("entry %q may have been moved already; move the entries that are left by hand", e.folder+"/"+e.entry)
+	if e.otherFolder != "" {
+		found = fmt.Sprintf("entry %q exists twice, as %q and as %q; delete one copy and move the entries that are left by hand",
+			e.entry, e.folder+"/"+e.entry, e.otherFolder+"/"+e.entry)
+	}
+	return fmt.Sprintf("staticpw_service: an earlier rename of folder %q to %q was interrupted: %s",
+		e.oldPath, e.newPath, found)
+}
+
+// Unwrap returns the sentinel errors that the refusal matches: an entry that
+// exists twice is also one whose new place is taken.
+func (e *renameInterruptedError) Unwrap() []error {
+	if e.otherFolder == "" {
+		return []error{ErrStaticPWRenameInterrupted}
+	}
+	return []error{ErrStaticPWRenameInterrupted, staticpw.ErrPasswordExists}
 }
 
 // SSHRemoteUnavailableError indicates a remote xkms backend was selected for
