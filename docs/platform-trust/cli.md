@@ -38,21 +38,33 @@ trust:
 | `spki.server_url`, `spki.pin_sha256` | settings of `spki`; the pin is the hex SHA-256 of the server's SPKI |
 | `direct.server_url` | setting of `direct` |
 
-- Every server URL must be `https`. Any other scheme is refused with
-  `ErrTrustServerURLNotHTTPS` before a connection is made.
+- Every server URL that is set must start with `https://` and have a host name.
+  Any other URL is refused with `ErrTrustServerURLNotHTTPS` before a connection
+  is made. A server that redirects to an `http` address ends the command with
+  `ErrTrustUnencryptedRedirect`. xkey sends no request to that address.
+- A server that does not prove the identity in the settings ends the command
+  with `ErrTrustServerIdentity`: a wrong SPKI pin, TLSA record or Noise key. No
+  other method is tried and the store does not change. A malformed pin or key
+  has the same result. Noise has no message for a wrong key, so each Noise
+  handshake that fails after the connection is made counts as one.
+- When a server cannot be reached or does not answer in time, the next method
+  is tried.
 - A method is on when its own `server_url` is set, or `server_addr` for
   `noise`. A method that is not on is skipped. When no method is on, the
   command fails with `ErrModeNotConfigured` (`trust bootstrap: mode not
   configured`).
 - The `server_url` of a method must be the same as the shared `server_url`.
   A different one is refused with `ErrTrustServerURLConflict`.
-- Put quotes around keys and pins. Without them, YAML can read a value that
-  has only digits as a number.
+- Put quotes around keys, pins and times. Without them, YAML can read a value
+  that has only digits as a number, and a number is not converted to a text.
 - A value of the wrong type is refused with `ErrTrustInvalidBootstrapSettings`.
   It stops only `trust bootstrap`; other commands still run.
 
 The certificates go to the local trust store. That is the directory in
 `trust.store_path`, or `trust` in the data directory when the key is not set.
+A relative `trust.store_path` in the configuration file starts at the directory
+of that file. In the environment (`XKEY_TRUST_STORE_PATH`) the path must be
+absolute; a relative one is refused with `ErrTrustStorePathRelative`.
 Every `trust` command, `xkey backup` and `xkey device sync` use the same store.
 
 The methods are the same set as everywhere else in the stack, deliberately —
@@ -305,8 +317,8 @@ validate, a Noise key mismatch, an unknown fingerprint, or a missing
 missing `--spki-pin`, an invalid `--purpose`, and (`import-platform` only) an
 empty host:port argument.
 
-A pin or DANE mismatch is the one to stop on rather than retry with `--method
-direct`.
+`trust bootstrap` stops at a pin, DANE or Noise key mismatch and does not try
+the next method. Do not retry with `--method direct`.
 
 ## `xkey ca`
 

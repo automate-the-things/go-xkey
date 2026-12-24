@@ -131,8 +131,8 @@ between xkey and any server it bootstraps trust from, in either direction.
 
 ```
 xkey trust bootstrap --method dane,noise,spki --timeout 60s
-   → settings from trust.bootstrap in the configuration file; server URLs must be https
-   → go-xkms/pkg/trust/bootstrap.Fetch, once for each method  (first configured method that verifies)
+   → settings from trust.bootstrap in the configuration file; server URLs must be https with a host name
+   → go-xkms/pkg/trust/bootstrap.Fetch, once for each method  (first configured method that verifies; stops at an identity mismatch)
    ← CA bundle
    → go-xkms/pkg/attestation/truststore (or xkmsd's TrustRootImport): stored under bootstrap-ca, source platform:<host>
 
@@ -157,7 +157,9 @@ it also reaches a non-canonical bundle endpoint an operator has configured.
   `noise` need a value handed to you through a channel you already trust;
   `direct` trusts the public web PKI and nothing more. For that reason every
   server URL of `trust bootstrap` must be `https`; any other scheme is refused
-  before a connection is made.
+  before a connection is made, and a redirect to `http` ends the command.
+- **A mismatch is final.** A server that contradicts the pin, the TLSA record or
+  the Noise key ends `trust bootstrap`. A weaker method must not vouch for it.
 - **Purpose is enforcement, not a label.** A `general` certificate is not an
   attestation anchor. Classifying broadly to make something work is how
   attestation stops meaning anything.
