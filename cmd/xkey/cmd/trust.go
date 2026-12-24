@@ -1382,9 +1382,11 @@ func identityNotProven(attempt truststrap.AttemptError) bool {
 			return true
 		}
 	}
-	var timeout net.Error
-	return errors.Is(attempt.Err, noisebootstrap.ErrHandshakeFailed) &&
-		!(errors.As(attempt.Err, &timeout) && timeout.Timeout())
+	if !errors.Is(attempt.Err, noisebootstrap.ErrHandshakeFailed) {
+		return false
+	}
+	var netErr net.Error
+	return !errors.As(attempt.Err, &netErr) || !netErr.Timeout()
 }
 
 // refuseUnencryptedHTTP returns a context whose HTTP requests send nothing
