@@ -269,11 +269,16 @@ func TestFido2Device_TouchIsAudited(t *testing.T) {
 	var log bytes.Buffer
 	_, handler, _, err := createFIDO2UserPresenceHandler(&FIDO2Config{NotifyType: "none"}, bufferLogger(&log))
 	require.NoError(t, err)
-	notifier := &promptNotifier{prompts: make(chan struct{}, 1)}
-	handler.SetNotifier(notifier)
 	device := &fido2Device{logger: discardLogger(), socketHandler: handler}
 
-	done := requestPresence(t, device, notifier)
+	done := make(chan error, 1)
+	go func() {
+		_, err := handler.RequestUserPresence(context.Background(), &authenticator.UserPresenceRequest{
+			Operation: "register", RPID: "example.com", Timeout: time.Hour,
+		})
+		done <- err
+	}()
+	require.Eventually(t, handler.HasPending, touchTestLimit, time.Millisecond)
 	resp, err := device.HandleTouch()
 	require.NoError(t, err)
 	require.Equal(t, ipc.ActionApprovedUP, resp.Action)
@@ -285,13 +290,25 @@ func TestFido2Device_TouchIsAudited(t *testing.T) {
 
 // daemonWithLog returns a daemon device with the presence handler the daemon
 // builds for itself, logging to w at level warn.
+// TestCreateFIDO2UserPresenceHandler_NotifierError gives no handler when its
+// notifier cannot be made.
+func TestCreateFIDO2UserPresenceHandler_NotifierError(t *testing.T) {
+	handler, socketHandler, notifier, err := createFIDO2UserPresenceHandler(
+		&FIDO2Config{NotifyType: "dialog", NotifyCommand: "   "}, discardLogger())
+	require.ErrorIs(t, err, ErrFIDO2InvalidNotifyCommand)
+	require.Nil(t, handler)
+	require.Nil(t, socketHandler)
+	require.Nil(t, notifier)
+}
+
 func daemonWithLog(t *testing.T, w io.Writer) (*fido2Device, *promptNotifier) {
 	t.Helper()
 	logger := slog.New(slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	_, handler, _, err := createFIDO2UserPresenceHandler(&FIDO2Config{NotifyType: "none"}, logger)
-	require.NoError(t, err)
 	notifier := &promptNotifier{prompts: make(chan struct{}, 1)}
-	handler.SetNotifier(notifier)
+	handler, err := newDaemonPresenceHandler(logger, func(*presence.SocketHandler) (notify.Notifier, error) {
+		return notifier, nil
+	})
+	require.NoError(t, err)
 	return &fido2Device{logger: discardLogger(), socketHandler: handler}, notifier
 }
 
