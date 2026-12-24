@@ -306,6 +306,50 @@ func TestProvider_RefusesAProof(t *testing.T) {
 
 // TestProvider_RefusesAProofThatIsNoJWS covers the DPoP headers no signed
 // proof can produce.
+// TestProvider_RefusesAMiscapitalizedMember sends signed proofs in which one
+// required member has the right value under a name in the wrong case. JOSE and
+// JWT names are case-sensitive, so each is refused as if it were missing.
+func TestProvider_RefusesAMiscapitalizedMember(t *testing.T) {
+	c := newClient(t, awstest.NewProvider(t))
+	inHeader := func(header, _ object) object { return header }
+	inKey := func(header, _ object) object { return header["jwk"].(object) }
+	inClaims := func(_, claims object) object { return claims }
+
+	tests := []struct {
+		member string
+		in     func(header, claims object) object
+		want   awstest.Refusal
+		code   string // empty is invalid_dpop_proof
+	}{
+		{member: "typ", in: inHeader, want: awstest.RefusedType},
+		{member: "alg", in: inHeader, want: awstest.RefusedAlgorithm},
+		{member: "jwk", in: inHeader, want: awstest.RefusedKey},
+		{member: "kty", in: inKey, want: awstest.RefusedKey},
+		{member: "crv", in: inKey, want: awstest.RefusedKey},
+		{member: "x", in: inKey, want: awstest.RefusedKey},
+		{member: "y", in: inKey, want: awstest.RefusedKey},
+		{member: "htm", in: inClaims, want: awstest.RefusedHTM},
+		{member: "htu", in: inClaims, want: awstest.RefusedHTU},
+		{member: "iat", in: inClaims, want: awstest.RefusedIssuedAt},
+		{member: "jti", in: inClaims, want: awstest.RefusedNoIdentifier},
+		{member: "nonce", in: inClaims, want: awstest.RefusedNonce, code: "use_dpop_nonce"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.member, func(t *testing.T) {
+			code := tt.code
+			if code == "" {
+				code = "invalid_dpop_proof"
+			}
+			proof := c.proof(t, func(header, claims object) {
+				members := tt.in(header, claims)
+				members[strings.ToUpper(tt.member)] = members[tt.member]
+				delete(members, tt.member)
+			})
+			c.requireRefused(t, c.post(t, codeGrant(), proof), tt.want, code)
+		})
+	}
+}
+
 func TestProvider_RefusesAProofThatIsNoJWS(t *testing.T) {
 	c := newClient(t, awstest.NewProvider(t))
 	good := c.proof(t, nil)
