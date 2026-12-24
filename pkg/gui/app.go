@@ -25,7 +25,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -513,13 +512,28 @@ func (a *App) warnDataLeftInHome(dir string) {
 		return
 	}
 	home, err := xhome.ResolvePlanned()
-	if err != nil {
+	if err != nil || dir == home.DataDir() {
 		return
 	}
 	a.homeDataChecked = true
-	for _, sub := range []string{"", xhome.AuthDirName} {
-		used, old := filepath.Join(dir, sub), filepath.Join(home.DataDir(), sub)
-		if hasFiles(old) && !hasFiles(used) {
+	for _, check := range []struct {
+		sub   string
+		holds func(dir string) (bool, error)
+	}{{"", hasFiles}, {xhome.AuthDirName, holdsLogin}} {
+		used, old := filepath.Join(dir, check.sub), filepath.Join(home.DataDir(), check.sub)
+		path := old
+		left, err := check.holds(old)
+		if left {
+			var present bool
+			path = used
+			present, err = check.holds(used)
+			left = !present
+		}
+		if err != nil {
+			a.log.Error("cannot tell whether the xKey home holds data that is not in use", "path", path, "error", err)
+			continue
+		}
+		if left {
 			a.log.Warn("data directory is empty, but the one in the xKey home holds data; nothing is copied",
 				"data_dir", used, "home_data_dir", old)
 			return
@@ -529,15 +543,41 @@ func (a *App) warnDataLeftInHome(dir string) {
 
 // hasFiles reports whether dir holds a file at any depth. Directories and the
 // marker files of a file store do not count: opening the login store creates
-// them before anything is saved.
-func hasFiles(dir string) bool {
-	entries, _ := os.ReadDir(dir) // a directory that cannot be read holds no usable data
-	return slices.ContainsFunc(entries, func(e fs.DirEntry) bool {
+// them before anything is saved. Only a missing directory is empty: one that
+// cannot be read is an error, unless a file is found next to it.
+func hasFiles(dir string) (bool, error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	for _, e := range entries {
+		found := !e.IsDir() && !strings.HasPrefix(e.Name(), ".qrdb-file-")
 		if e.IsDir() {
-			return hasFiles(filepath.Join(dir, e.Name()))
+			var subErr error
+			found, subErr = hasFiles(filepath.Join(dir, e.Name()))
+			err = errors.Join(err, subErr)
 		}
-		return !strings.HasPrefix(e.Name(), ".qrdb-file-")
-	})
+		if found {
+			return true, nil
+		}
+	}
+	return false, err
+}
+
+// holdsLogin reports whether the login store in dir holds a login token; the
+// directory also holds server registrations. It makes no store in an empty
+// directory.
+func holdsLogin(dir string) (found bool, err error) {
+	if found, err := hasFiles(dir); err != nil || !found {
+		return false, err
+	}
+	store, err := tokenstore.Open(dir)
+	if err != nil {
+		return false, err
+	}
+	defer func() { err = errors.Join(err, store.Close()) }()
+	entries, err := store.List(context.Background())
+	return len(entries) > 0, err
 }
 
 // openLoginTokenStore opens the login token store in the data directory, the
