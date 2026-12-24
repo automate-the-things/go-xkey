@@ -369,6 +369,33 @@ func TestApp_StartDataDirServices_StopsOnALockedVolume(t *testing.T) {
 	assert.NoDirExists(t, filepath.Join(home, "data"))
 }
 
+// A start that stopped at the data directory shows and deletes no sealed data,
+// also not what lies in the config directory.
+func TestApp_Startup_NoSealedDataWithoutTheDataDirectory(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "data")
+	require.NoError(t, os.WriteFile(file, []byte("x"), 0600))
+	app, _ := windowedAppWith(t, func(cfg *GUIConfig) {
+		t.Setenv("XKEY_DATA_DIR", file)
+		cfg.SetupComplete = true
+		cfg.StorageType = "software"
+		cfg.AppLockOnScreenLock = false
+	})
+	app.startup(app.ctx)
+	t.Cleanup(func() { app.shutdown(context.Background()) })
+	record := filepath.Join(app.sealService.StorageDir(), "kept.sealed.json")
+	require.NoError(t, os.WriteFile(record, []byte("{}"), 0600))
+
+	_, err := app.sealService.ListBlobs()
+	assert.ErrorIs(t, err, services.ErrSealStorageNotReady)
+	assert.ErrorIs(t, app.sealService.DeleteBlob("kept"), services.ErrSealStorageNotReady)
+	assert.FileExists(t, record)
+
+	require.NoError(t, os.Remove(file))
+	require.True(t, app.startDataDirServices())
+	_, err = app.sealService.ListBlobs()
+	assert.NoError(t, err)
+}
+
 // While the state of the barrier is unknown a pairing is refused before the
 // radio is used: its private key could only be kept in plain text.
 func TestApp_Startup_NoPairingWhileTheBarrierIsUnknown(t *testing.T) {

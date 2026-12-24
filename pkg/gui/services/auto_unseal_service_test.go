@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -113,6 +114,52 @@ func TestAutoUnsealService_SetConfigSaveFunc(t *testing.T) {
 
 	svc.SetConfigSaveFunc(func(cfg *GUIConfigData) error { return nil })
 	assert.NotNil(t, svc.configSave)
+}
+
+// Before the data directory is open the auto-unseal alone can use the sealed
+// blobs, and only its own.
+func TestAutoUnsealService_BeforeTheDataDirectoryIsOpen(t *testing.T) {
+	autoSvc, _, _ := newAutoUnsealTestSvc(t, defaultSealMock())
+	sealSvc := NewSealService(t.TempDir(), WithDataDirPending())
+	wireSealMockClient(sealSvc, defaultSealMock())
+	autoSvc.sealSvc = sealSvc
+	cfg := testConfigData()
+	autoSvc.SetConfigFunc(func() *GUIConfigData { return cfg })
+	saveErr := errors.New("not saved")
+	autoSvc.SetConfigSaveFunc(func(c *GUIConfigData) error { return saveErr })
+
+	_, err := autoSvc.Enable("strongpassphrase", "", "")
+	require.ErrorIs(t, err, saveErr)
+	left, err := os.ReadDir(sealSvc.StorageDir())
+	require.NoError(t, err)
+	assert.Empty(t, left, "a blob that no config names is removed")
+
+	autoSvc.SetConfigSaveFunc(func(c *GUIConfigData) error { cfg = c; return nil })
+	_, err = autoSvc.Enable("strongpassphrase", "", "")
+	require.NoError(t, err)
+	first := cfg.AutoUnsealBlobID
+	require.NoError(t, autoSvc.Reseal())
+	assert.NotEqual(t, first, cfg.AutoUnsealBlobID)
+	assert.Equal(t, ErrAutoUnsealMountFailed.Error(), autoSvc.TryAutoUnseal().Message, "the passphrase is unsealed")
+
+	_, err = sealSvc.ListBlobs()
+	assert.ErrorIs(t, err, ErrSealStorageNotReady)
+	_, err = sealSvc.UnsealData(cfg.AutoUnsealBlobID, "")
+	assert.ErrorIs(t, err, ErrSealStorageNotReady)
+	_, err = sealSvc.SealData(&SealRequest{Label: "x", Data: "eA=="})
+	assert.ErrorIs(t, err, ErrSealStorageNotReady)
+	assert.ErrorIs(t, sealSvc.DeleteBlob(cfg.AutoUnsealBlobID), ErrSealStorageNotReady)
+	assert.ErrorIs(t, autoSvc.Disable(), ErrSealStorageNotReady)
+	assert.True(t, cfg.AutoUnsealEnabled)
+
+	file := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(file, nil, 0600))
+	require.Error(t, sealSvc.SetStorageDir(filepath.Join(file, "sealed")))
+	_, err = sealSvc.ListBlobs()
+	assert.ErrorIs(t, err, ErrSealStorageNotReady, "a directory that cannot be made is not open")
+	require.NoError(t, sealSvc.SetStorageDir(t.TempDir()))
+	_, err = sealSvc.ListBlobs()
+	assert.NoError(t, err)
 }
 
 // ---------------------------------------------------------------------------

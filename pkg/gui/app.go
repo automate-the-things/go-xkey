@@ -2132,11 +2132,9 @@ func NewApp(cfg *GUIConfig) *App {
 	// Stores are wired after LUKS mount decision via initializeDataDir().
 	staticPWSvc := services.NewStaticPasswordService(nil)
 
-	// Create sealed data storage in the data directory (~/.xkey/data/sealed/).
-	// Sealed blobs are TPM-encrypted and do not need barrier protection,
-	// so they are always accessible. The initial path uses the config
-	// directory as a fallback until initializeDataDir() relocates to
-	// the data directory and migrates any legacy blobs.
+	// Sealed blobs live in the data directory (~/.xkey/data/sealed/), which
+	// initializeDataDir() opens. Before that only the auto-unseal of the LUKS
+	// volume reads and writes its blob, in the config directory.
 	sealStorageDir := ""
 	if cfgDir != "" {
 		sealStorageDir = filepath.Join(cfgDir, "sealed")
@@ -2144,7 +2142,7 @@ func NewApp(cfg *GUIConfig) *App {
 			log.Warn("failed to create seal storage directory", "dir", sealStorageDir, "error", err)
 		}
 	}
-	sealSvc := services.NewSealService(sealStorageDir)
+	sealSvc := services.NewSealService(sealStorageDir, services.WithDataDirPending())
 
 	// Password protection service starts without a config path.
 	// The config path is set by initializeDataDir() after data dir creation.
@@ -4245,7 +4243,7 @@ func (a *App) shutdown(ctx context.Context) {
 		shutdownStep(a.log, "luks-lock", 3*time.Second, func() error {
 			status, sErr := a.storageService.GetStatus()
 			if sErr != nil || !status.IsMounted {
-				return nil
+				return sErr
 			}
 			a.log.Info("locking LUKS encrypted volume")
 			return a.storageService.LockVolume()
