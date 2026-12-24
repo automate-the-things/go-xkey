@@ -205,10 +205,8 @@ func TestPolicySealExists_OpenErrorIsReturned(t *testing.T) {
 		t.Run(wantErr.Error(), func(t *testing.T) {
 			configDir := t.TempDir()
 			openDir := func(path string) (directory, error) {
-				if path == configDir {
-					return nil, &os.PathError{Op: "open", Path: path, Err: wantErr}
-				}
-				return openDirectory(path)
+				assert.Equal(t, configDir, path, "no directory above it is opened")
+				return nil, &os.PathError{Op: "open", Path: path, Err: wantErr}
 			}
 
 			sealed, err := policySealExists(configDir, os.Stat, openDir)
