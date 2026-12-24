@@ -412,6 +412,66 @@ func TestAutoUnsealService_Disable_ConfigSaveFails(t *testing.T) {
 	assert.Equal(t, saveErr, err)
 }
 
+// The configuration follows the blob: once the blob is gone it is cleared,
+// and what failed besides is still returned.
+func TestAutoUnsealService_Disable_ClearsTheConfigOfABlobThatIsGone(t *testing.T) {
+	errAudit := errors.New("test audit fault")
+	errSave := errors.New("test config fault")
+	tests := map[string]struct {
+		id       string
+		fault    func(b *faultyBackend)
+		auditErr error
+		saveErr  error
+		causes   []error
+		text     string
+	}{
+		"missing before, audit fails": {id: "missing", auditErr: errAudit, causes: []error{errAudit}},
+		"deleted, audit fails":        {id: "kept", auditErr: errAudit, causes: []error{errAudit}},
+		"deleted, audit and config save fail": {
+			id: "kept", auditErr: errAudit, saveErr: errSave, causes: []error{errAudit, errSave},
+		},
+		"deleted, storage reports an error": {
+			id:     "kept",
+			fault:  func(b *faultyBackend) { b.onDeleted = func() error { return errSealTestStorage } },
+			causes: []error{ErrSealStorageFailed, errSealTestStorage},
+		},
+		"deleted, its object is left": {
+			id:     "local",
+			causes: []error{errSealObjectLeft, ErrTPMPolicyUnavailable},
+			text:   sealedObjectPrefix + "local",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			sealSvc, backend := newFaultySealService(t)
+			require.NoError(t, sealSvc.saveBlob(localTestBlob("local")))
+			sealSvc.SetAuditLogger(&failingSealAuditLogger{err: tt.auditErr})
+			if tt.fault != nil {
+				tt.fault(backend)
+			}
+			autoSvc := NewAutoUnsealService(sealSvc, NewStorageService())
+			var saved *GUIConfigData
+			autoSvc.SetConfigFunc(func() *GUIConfigData { return testConfigDataWithAutoUnseal(tt.id) })
+			autoSvc.SetConfigSaveFunc(func(c *GUIConfigData) error {
+				saved = c
+				return tt.saveErr
+			})
+
+			err := autoSvc.Disable()
+			for _, cause := range tt.causes {
+				assert.ErrorIs(t, err, cause)
+			}
+			assert.ErrorContains(t, err, tt.text)
+			assert.NotErrorIs(t, err, ErrSealBlobNotFound)
+			require.NotNil(t, saved, "the configuration is saved")
+			assert.Empty(t, saved.AutoUnsealBlobID)
+			assert.False(t, saved.AutoUnsealEnabled)
+			_, err = sealSvc.loadBlobByID(tt.id)
+			assert.ErrorIs(t, err, ErrSealBlobNotFound)
+		})
+	}
+}
+
 // ---------------------------------------------------------------------------
 // TryAutoUnseal
 // ---------------------------------------------------------------------------
