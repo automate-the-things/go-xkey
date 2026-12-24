@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 
 	"github.com/automate-the-things/go-xkey/internal/tpmparams"
 	"github.com/automate-the-things/go-xkey/pkg/audit"
@@ -384,6 +386,59 @@ func buildListenBridgeConfig(
 	enrollerErr error,
 	syncApproval pairing.SyncApprovalFunc,
 ) (*pairing.BridgeConfig, *listenBridgeCollaborators) {
+	return buildBridgeConfigOverBarrier(cmd, logger, xkmsdCfg, device, enroller, enrollerErr, syncApproval, nil)
+}
+
+// openedBarrier is a barrier the calling command has already unsealed, with
+// the data directory it is in. The command owns it.
+type openedBarrier struct {
+	backend xkms.StorageBackend
+	dir     string
+}
+
+// openBridgeOATHStore opens the OATH store a bridge serves. When the OATH
+// data directory is the one open is in, the store is built over that barrier:
+// opening it again would read the barrier password a second time, and a
+// password from a pipe or standard input can be read only once. In every other
+// case the store opens as "xkey oath" opens it.
+func openBridgeOATHStore(cmd *cobra.Command, open *openedBarrier) (oath.Store, error) {
+	if open == nil {
+		return openOATHStore(cmd, "")
+	}
+	dataDir, err := resolveDataDir("")
+	if err != nil || !sameDirectory(dataDir, open.dir) {
+		return openOATHStore(cmd, "")
+	}
+	store, err := openOATHStores(open.backend, filepath.Join(dataDir, oathStoreFilename))
+	if err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrOATHStoreOpenFailed, Cause: err}
+	}
+	return store, nil
+}
+
+// sameDirectory reports whether a and b name one existing directory, through
+// symbolic links and relative paths too.
+func sameDirectory(a, b string) bool {
+	infoA, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	infoB, err := os.Stat(b)
+	return err == nil && os.SameFile(infoA, infoB)
+}
+
+// buildBridgeConfigOverBarrier is buildListenBridgeConfig for a caller that
+// may already hold an unsealed barrier. barrier is nil when it does not.
+func buildBridgeConfigOverBarrier(
+	cmd *cobra.Command,
+	logger *slog.Logger,
+	xkmsdCfg *XKMSdBridgeConfig,
+	device *PairedDevice,
+	enroller pairing.TPMEnroller,
+	enrollerErr error,
+	syncApproval pairing.SyncApprovalFunc,
+	barrier *openedBarrier,
+) (*pairing.BridgeConfig, *listenBridgeCollaborators) {
 	collaborators := &listenBridgeCollaborators{}
 
 	syncService, syncSources, syncErr := openSyncService(cmd)
@@ -402,7 +457,7 @@ func buildListenBridgeConfig(
 	var oathStore oath.Store
 	if syncSources != nil && syncSources.oath != nil {
 		oathStore = syncSources.oath.store
-	} else if opened, oathErr := openOATHStore(cmd, ""); oathErr != nil {
+	} else if opened, oathErr := openBridgeOATHStore(cmd, barrier); oathErr != nil {
 		logger.Warn("OATH store unavailable; remote.oath* will report unconfigured",
 			slog.String("error", oathErr.Error()))
 	} else {

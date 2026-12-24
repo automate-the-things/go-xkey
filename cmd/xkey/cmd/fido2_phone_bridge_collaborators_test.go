@@ -33,15 +33,143 @@ package cmd
 
 import (
 	"context"
+	"log/slog"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
+	"github.com/automate-the-things/go-xkey/pkg/phone"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
+	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
+
+// addOATHThroughBridge stores one credential through the bridge's
+// remote.oathAdd and returns its ID.
+func addOATHThroughBridge(t *testing.T, bridge *pairing.Bridge) string {
+	t.Helper()
+	resp := bridge.HandleRequest(t.Context(), pairingproto.NewRequest(
+		pairingproto.MethodRemoteOATHAdd, pairingproto.RemoteOATHAddParams{
+			Credential: pairingproto.OATHCredentialInfo{
+				Name:      "GitHub",
+				Issuer:    "GitHub",
+				Secret:    mustSecretText("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"),
+				Type:      "totp",
+				Algorithm: "SHA256",
+			},
+		}))
+	require.Nil(t, resp.Error, "remote.oathAdd: %v", resp.Error)
+	result, err := pairingproto.DecodeResult[pairingproto.RemoteOATHAddResult](resp)
+	require.NoError(t, err)
+	return result.CredentialID
+}
+
+// The daemon starts with the phone backend and the bridge to xkmsd on, and
+// serves the phone's OATH requests from the barrier, with a password file
+// that can be read only once.
+func TestNewFIDO2Device_PhoneBridgeSharesTheOpenBarrier(t *testing.T) {
+	_, phoneDevice, record := pairedSignerPhone(t)
+	dataDir := initTestOATHBarrier(t, os.Getenv("HOME"), fido2TestBarrierPassword)
+	resetViperForTest(t)
+	viper.Set("xkmsd.enabled", true)
+	t.Setenv("XKEY_BARRIER_PASSWORD", "")
+	xkms.Reset()
+	t.Cleanup(xkms.Reset)
+
+	initiator, served := serveReconnect(t, phoneDevice)
+	withPhoneLink(t, phoneLinkOpeners{
+		backend: func(cfg *phone.PhoneKeyBackendConfig) (*phone.PhoneKeyBackend, error) {
+			return phone.NewPhoneKeyBackendWithTransport(cfg, initiator)
+		},
+	})
+	savedDial := dialPhoneBridgeXKMSd
+	t.Cleanup(func() { dialPhoneBridgeXKMSd = savedDial })
+	dialPhoneBridgeXKMSd = func(*XKMSdBridgeConfig, *slog.Logger) (transport.Client, error) {
+		return &mockSDKClient{}, nil
+	}
+
+	unseals := countFIDO2BarrierUnseals(t)
+	passwordFile := readOncePasswordFile(t, fido2TestBarrierPassword)
+	cfg := barrierDeviceConfig(t, "phone")
+	cfg.PhoneDevice = record.Name
+	cfg.BarrierPassword = ""
+	cfg.BarrierPasswordFile = passwordFile
+	cfg.Cmd = &cobra.Command{}
+	addBarrierPasswordFlags(cfg.Cmd)
+	require.NoError(t, cfg.Cmd.Flags().Set("barrier-password-file", passwordFile))
+
+	device, err := newFIDO2Device(t.Context(), cfg, discardLogger())
+	require.NoError(t, err)
+	require.NoError(t, <-served, "phone responder failed")
+	assert.Equal(t, 1, *unseals)
+	bridged, ok := device.keyBackend.(*phoneBackendWithBridge)
+	require.True(t, ok, "the bridge to xkmsd must be on")
+	id := addOATHThroughBridge(t, bridged.bridge)
+	require.NoError(t, device.Close())
+
+	backend, err := openBarrierBackend(fido2TestBarrierPassword, dataDir, "")
+	require.NoError(t, err)
+	store, err := openOATHStores(backend, filepath.Join(dataDir, oathStoreFilename))
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, store.Close()) }()
+	cred, err := store.Get(id)
+	require.NoError(t, err)
+	assert.Equal(t, "GitHub", cred.Name)
+	assert.NoFileExists(t, filepath.Join(dataDir, oathStoreFilename))
+}
+
+// The bridge shares the daemon's barrier only when the OATH store is in the
+// same directory: XKEY_DATA_DIR can lead elsewhere.
+func TestNewPhoneBridge_SharesOnlyTheBarrierOfItsOwnDirectory(t *testing.T) {
+	tests := []struct {
+		name   string
+		oathAt func(t *testing.T, dataDir string) string
+		shared bool
+	}{
+		{name: "same directory", oathAt: func(_ *testing.T, dataDir string) string { return dataDir }, shared: true},
+		{
+			name: "a link to the same directory",
+			oathAt: func(t *testing.T, dataDir string) string {
+				link := filepath.Join(t.TempDir(), "data")
+				require.NoError(t, os.Symlink(dataDir, link))
+				return link
+			},
+			shared: true,
+		},
+		{name: "another directory", oathAt: func(t *testing.T, _ string) string { return t.TempDir() }},
+		{name: "a directory that is missing", oathAt: func(t *testing.T, _ string) string { return filepath.Join(t.TempDir(), "new") }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home := isolatedListenHome(t)
+			dataDir := initTestOATHBarrier(t, home, fido2TestBarrierPassword)
+			t.Setenv("XKEY_DATA_DIR", tt.oathAt(t, dataDir))
+			backend, err := openBarrierBackend(fido2TestBarrierPassword, dataDir, "")
+			require.NoError(t, err)
+
+			bridge, collaborators, _, err := newPhoneBridge(&mockSDKClient{}, &cobra.Command{}, testListenDevice,
+				&XKMSdBridgeConfig{Enabled: true}, &openedBarrier{backend: backend, dir: dataDir}, discardLogger())
+			require.NoError(t, err)
+			defer collaborators.Close()
+			id := addOATHThroughBridge(t, bridge)
+
+			daemonStore, err := openOATHStores(backend, filepath.Join(dataDir, oathStoreFilename))
+			require.NoError(t, err)
+			_, err = daemonStore.Get(id)
+			if tt.shared {
+				assert.NoError(t, err)
+				return
+			}
+			assert.Error(t, err, "the credential belongs in the other directory")
+		})
+	}
+}
 
 // TestConnectXKMSdBridge_ConfigCarriesCollaborators proves the BridgeConfig
 // connectXKMSdBridge builds -- via the exact buildListenBridgeConfig call it

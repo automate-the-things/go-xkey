@@ -144,7 +144,11 @@ func createFIDO2PhoneKeyBackend(cfg *FIDO2Config, logger *slog.Logger) (keybacke
 	// through to buildListenBridgeConfig so the bridge's OATH/PIV/sync
 	// collaborators open the same stores "xkey device listen" does
 	// (go-xkms#1041).
-	bridged, err := connectXKMSdBridge(backend, cfg.Cmd, device, logger)
+	var barrier *openedBarrier
+	if cfg.barrier != nil {
+		barrier = &openedBarrier{backend: cfg.barrier, dir: cfg.barrierStoreDir}
+	}
+	bridged, err := connectXKMSdBridge(backend, cfg.Cmd, device, barrier, logger)
 	if err != nil {
 		return nil, errors.Join(ErrFIDO2DeviceBackendCreationFailed, err, backend.Close())
 	}

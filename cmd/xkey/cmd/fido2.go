@@ -219,8 +219,9 @@ type FIDO2Config struct {
 	// apply to barrier storage. Empty until the store is open.
 	barrierStoreDir string
 	// barrier is the unsealed barrier while newFIDO2Device builds a device,
-	// so the credential records and the key store share it: the password
-	// source may be readable only once. Nil at any other time.
+	// so the credential records, the key store and the phone bridge's OATH
+	// store share it: the password source may be readable only once. Nil at
+	// any other time.
 	barrier xkms.StorageBackend
 
 	// Device configuration
