@@ -5825,6 +5825,11 @@ jobs:
       # build fails or leaves frontend/dist without index.html.
       - name: make check-frontend-dist
         run: make check-frontend-dist
+
+      # The browser extension's unit tests need no npm install.
+      - name: Browser extension unit tests
+        working-directory: extension
+        run: node --test src/*.test.ts
   # <<< CUSTOMIZE
 
   # v1.78 (DS-11247, Tenant Agent order 2026-12-03 04:47Z): the template's
