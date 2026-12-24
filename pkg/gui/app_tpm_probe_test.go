@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -46,8 +47,19 @@ func TestApp_GetTPM_DeviceUnopenable_ReturnsNilAndRetries(t *testing.T) {
 	}
 }
 
-// copyTPMKeyBlocks returns cfg with key blocks of its own, so that a later
-// write through one of cfg's pointers does not reach the copy.
+// copyOf returns a pointer to a copy of *p, or nil when p is nil.
+func copyOf[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+// copyTPMKeyBlocks returns cfg with key blocks, algorithm parameters and
+// lists of its own, so that a later write through one of cfg's pointers or
+// slices does not reach the copy. A secret is sealed in memory of its own and
+// has no copy, so cfg must hold none.
 func copyTPMKeyBlocks(t *testing.T, cfg xkmssdk.TPMConfig) xkmssdk.TPMConfig {
 	t.Helper()
 	require.NotNil(t, cfg.EK)
@@ -56,10 +68,24 @@ func copyTPMKeyBlocks(t *testing.T, cfg xkmssdk.TPMConfig) xkmssdk.TPMConfig {
 	require.NotNil(t, cfg.IAK)
 	require.NotNil(t, cfg.IDevID)
 	require.NotNil(t, cfg.LAK)
-	ek, ssrk, platformSRK := *cfg.EK, *cfg.SSRK, *cfg.PlatformSRK
-	iak, idevid, lak := *cfg.IAK, *cfg.IDevID, *cfg.LAK
-	cfg.EK, cfg.SSRK, cfg.PlatformSRK = &ek, &ssrk, &platformSRK
-	cfg.IAK, cfg.IDevID, cfg.LAK = &iak, &idevid, &lak
+	for _, secret := range []*xkmssdk.SecretValue{
+		cfg.LockoutAuth, cfg.EK.HierarchyAuth, cfg.EK.Password, cfg.SSRK.HierarchyAuth,
+		cfg.SSRK.Password, cfg.IAK.Password, cfg.IDevID.Password, cfg.LAK.Password,
+	} {
+		require.Nil(t, secret)
+	}
+	require.Nil(t, cfg.Tracker)
+
+	cfg.EK, cfg.SSRK, cfg.PlatformSRK = copyOf(cfg.EK), copyOf(cfg.SSRK), copyOf(cfg.PlatformSRK)
+	cfg.IAK, cfg.IDevID, cfg.LAK = copyOf(cfg.IAK), copyOf(cfg.IDevID), copyOf(cfg.LAK)
+	cfg.EK.RSAConfig, cfg.EK.ECCConfig = copyOf(cfg.EK.RSAConfig), copyOf(cfg.EK.ECCConfig)
+	cfg.SSRK.RSAConfig, cfg.SSRK.ECCConfig = copyOf(cfg.SSRK.RSAConfig), copyOf(cfg.SSRK.ECCConfig)
+	cfg.IAK.RSAConfig, cfg.IAK.ECCConfig = copyOf(cfg.IAK.RSAConfig), copyOf(cfg.IAK.ECCConfig)
+	cfg.IDevID.RSAConfig, cfg.IDevID.ECCConfig = copyOf(cfg.IDevID.RSAConfig), copyOf(cfg.IDevID.ECCConfig)
+	cfg.LAK.RSAConfig, cfg.LAK.ECCConfig = copyOf(cfg.LAK.RSAConfig), copyOf(cfg.LAK.ECCConfig)
+	cfg.PlatformPCRs = slices.Clone(cfg.PlatformPCRs)
+	cfg.GoldenPCRs = slices.Clone(cfg.GoldenPCRs)
+	cfg.FileIntegrity = slices.Clone(cfg.FileIntegrity)
 	return cfg
 }
 
