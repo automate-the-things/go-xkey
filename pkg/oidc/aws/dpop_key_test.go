@@ -86,7 +86,7 @@ func TestThumbprint_RefusesAnInvalidKey(t *testing.T) {
 		"no curve":         {},
 		"P-384":            &p384.PublicKey,
 		"without a point":  {Curve: elliptic.P256()},
-		"not on the curve": {Curve: elliptic.P256(), X: big.NewInt(1), Y: big.NewInt(1)}, //nolint:staticcheck // a point off the curve is the input under test, and a validating constructor would refuse to build it.
+		"not on the curve": {Curve: elliptic.P256(), X: big.NewInt(1), Y: big.NewInt(1)}, // a validating constructor would refuse to build it
 	} {
 		t.Run(name, func(t *testing.T) {
 			thumbprint, err := Thumbprint(key)
