@@ -33,6 +33,7 @@ package cmd
 
 import (
 	"context"
+	"encoding/base64"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -43,6 +44,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/attestation/attesttest"
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	"github.com/automate-the-things/go-xkey/pkg/phone"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -122,6 +124,52 @@ func TestNewFIDO2Device_PhoneBridgeSharesTheOpenBarrier(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "GitHub", cred.Name)
 	assert.NoFileExists(t, filepath.Join(dataDir, oathStoreFilename))
+}
+
+// The daemon starts with a pairing key sealed under its barrier and only a
+// password file that can be read once: with no password in the environment, a
+// second open of the barrier could not succeed.
+func TestNewFIDO2Device_SealedPairingUsesTheOpenBarrier(t *testing.T) {
+	_, phoneDevice, record := pairedSignerPhone(t)
+	dataDir := initTestOATHBarrier(t, os.Getenv("HOME"), fido2TestBarrierPassword)
+	resetViperForTest(t)
+	t.Setenv("XKEY_BARRIER_PASSWORD", "")
+	t.Setenv("SUDO_USER", "")
+	xkms.Reset()
+	t.Cleanup(xkms.Reset)
+
+	priv, err := base64.StdEncoding.DecodeString(record.LocalNoisePrivateKey)
+	require.NoError(t, err)
+	backend, err := openBarrierBackend(fido2TestBarrierPassword, dataDir, "")
+	require.NoError(t, err)
+	sealer, ok := backend.(pairing.NoiseKeyBarrier)
+	require.True(t, ok)
+	record.LocalNoisePrivateKey, err = pairing.SealLocalNoiseKey(sealer, priv)
+	require.NoError(t, err)
+	require.NoError(t, saveDevicesConfig(&DevicesConfig{
+		Devices:           []PairedDevice{record},
+		DefaultDevice:     record.Name,
+		AttestationPolicy: &AttestationPolicy{ApplicationPolicy: attesttest.Applications()},
+	}))
+
+	initiator, served := serveReconnect(t, phoneDevice)
+	withPhoneLink(t, phoneLinkOpeners{
+		backend: func(cfg *phone.PhoneKeyBackendConfig) (*phone.PhoneKeyBackend, error) {
+			return phone.NewPhoneKeyBackendWithTransport(cfg, initiator)
+		},
+	})
+	unseals := countFIDO2BarrierUnseals(t)
+	cfg := barrierDeviceConfig(t, "phone")
+	cfg.PhoneDevice = record.Name
+	cfg.BarrierPassword = ""
+	cfg.BarrierPasswordFile = readOncePasswordFile(t, fido2TestBarrierPassword)
+
+	device, err := newFIDO2Device(t.Context(), cfg, discardLogger())
+
+	require.NoError(t, err)
+	require.NoError(t, <-served, "phone responder failed")
+	assert.Equal(t, 1, *unseals)
+	require.NoError(t, device.Close())
 }
 
 func TestSameDirectory_MissingDirectoryIsNotTheSame(t *testing.T) {

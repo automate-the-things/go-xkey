@@ -82,7 +82,14 @@ func createFIDO2PhoneKeyBackend(cfg *FIDO2Config, logger *slog.Logger) (keybacke
 	// the #129 liveness requirement. Building the configuration here instead
 	// is how four other commands ended up without the fingerprint and, later,
 	// without the liveness proof (Codex, #124).
-	backendCfg, err := newPairedDeviceBackendConfig(device, 60*time.Second, logger)
+	//
+	// The barrier the daemon opened goes along: a password from a pipe can be
+	// read only once.
+	var barrier *openedBarrier
+	if cfg.barrier != nil {
+		barrier = &openedBarrier{backend: cfg.barrier, dir: cfg.barrierStoreDir}
+	}
+	backendCfg, err := newPairedDeviceBackendConfigOverBarrier(device, barrier, 60*time.Second, logger)
 	if err != nil {
 		return nil, errors.Join(ErrFIDO2DeviceBackendCreationFailed, err)
 	}
@@ -144,10 +151,6 @@ func createFIDO2PhoneKeyBackend(cfg *FIDO2Config, logger *slog.Logger) (keybacke
 	// through to buildListenBridgeConfig so the bridge's OATH/PIV/sync
 	// collaborators open the same stores "xkey device listen" does
 	// (go-xkms#1041).
-	var barrier *openedBarrier
-	if cfg.barrier != nil {
-		barrier = &openedBarrier{backend: cfg.barrier, dir: cfg.barrierStoreDir}
-	}
 	bridged, err := connectXKMSdBridge(backend, cfg.Cmd, device, barrier, logger)
 	if err != nil {
 		return nil, errors.Join(ErrFIDO2DeviceBackendCreationFailed, err, backend.Close())
