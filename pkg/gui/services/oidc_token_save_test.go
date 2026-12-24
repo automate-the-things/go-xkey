@@ -187,14 +187,14 @@ func refusedRefreshService(t *testing.T, entry *OIDCProviderEntry) *OIDCService 
 }
 
 // TestOIDCService_RefreshToken_SaveRefused proves a refresh whose tokens were
-// not stored returns no token information and an error that matches both the
-// sentinel and the store's own error.
+// not stored returns no token information and an error that says so
+// and matches the store's own error.
 func TestOIDCService_RefreshToken_SaveRefused(t *testing.T) {
 	svc := refusedRefreshService(t, &OIDCProviderEntry{})
 
 	info, err := svc.RefreshToken("p")
 	assert.Nil(t, info)
-	require.ErrorIs(t, err, ErrOIDCTokenSaveFailed)
+	require.ErrorContains(t, err, oidcTokenSaveContext)
 	assert.ErrorIs(t, err, errTokenStoreRefused)
 }
 
@@ -228,7 +228,7 @@ func TestOIDCService_refreshLoop_SaveRefused(t *testing.T) {
 
 	status := proc.status.Load()
 	assert.Equal(t, "error", status.LastStatus)
-	assert.Contains(t, status.LastError, ErrOIDCTokenSaveFailed.Error())
+	assert.Contains(t, status.LastError, oidcTokenSaveContext)
 	assert.Contains(t, status.LastError, errTokenStoreRefused.Error())
 	assert.False(t, scriptRan(), "the script ran for a round whose tokens were not stored")
 }

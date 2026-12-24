@@ -271,10 +271,6 @@ var (
 	// ErrOIDCRefreshFailed indicates the token refresh operation failed.
 	ErrOIDCRefreshFailed = errors.New("oidc_service: token refresh failed")
 
-	// ErrOIDCTokenSaveFailed indicates the token store refused the tokens the
-	// provider issued.
-	ErrOIDCTokenSaveFailed = errors.New("oidc_service: the tokens could not be stored")
-
 	// ErrOIDCLogoutFailed indicates the logout operation failed.
 	ErrOIDCLogoutFailed = errors.New("oidc_service: logout failed")
 
