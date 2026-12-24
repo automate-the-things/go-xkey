@@ -65,6 +65,12 @@ var (
 	// HMAC error) is reachable with errors.Is.
 	ErrServePolicyRefused = errors.New("extension serve: sealed enterprise policy could not be verified")
 
+	// ErrServeNoAuthRefused indicates --no-auth was given and the enterprise
+	// policy in force does not let the command turn autofill authentication
+	// off. The refusal is reachable with errors.As
+	// (*services.PolicyDeniedError).
+	ErrServeNoAuthRefused = errors.New("extension serve: the enterprise policy refuses --no-auth; start without --no-auth")
+
 	// ErrServeShamirStrategyUnavailable indicates the barrier's root key was
 	// sealed with the shamir strategy, which reassembles the root key from
 	// an M-of-N quorum of operator-held shares. A headless process has no
@@ -139,7 +145,7 @@ func init() {
 	extensionServeCmd.Flags().Bool("no-pairing", false, "Disable extension identity verification (testing only)")
 	addSOPINFlags(extensionServeCmd)
 	extensionServeCmd.Flags().String("tpm-device", "",
-		"TPM device path for the tpm2 barrier strategy (default: $TPM_DEVICE_PATH or /dev/tpmrm0)")
+		"TPM device path, swtpm socket path (*.sock) or tcp://host:port address for the tpm2 barrier strategy (default: $TPM_DEVICE_PATH or /dev/tpmrm0)")
 }
 
 // runExtensionServe is the entry point for the headless IPC server command.
@@ -462,14 +468,17 @@ func runExtensionServe(cmd *cobra.Command, _ []string) error {
 			AllowedDomains:        pol.ExtensionAllowedDomains,
 			BlockedDomains:        pol.ExtensionBlockedDomains,
 			MaxFillsPerMinute:     pol.ExtensionMaxFillsPerMinute,
+			UserCanConfigure:      pol.UserCanConfigureExtension,
 		})
 	}
 
 	if noAuth {
-		logger.Warn("CTAP2 authentication DISABLED for autofill (--no-auth)")
+		// A refusal stops the start: authentication would stay required with
+		// no authenticator set, and every fill would fail.
 		if err := autofillSvc.SetRequireAuthentication(false); err != nil {
-			logger.Warn("failed to disable autofill authentication", "error", err)
+			return &SentinelCauseError{Sentinel: ErrServeNoAuthRefused, Cause: err}
 		}
+		logger.Warn("CTAP2 authentication DISABLED for autofill (--no-auth)")
 	} else {
 		// Determine FIDO2 storage backend: barrier-backed or plain file.
 		// When the barrier is active, use the barrier backend so headless mode

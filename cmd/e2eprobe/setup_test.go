@@ -424,3 +424,67 @@ func TestSetupProbe_HomeConfigReappearingDuringLoadIsRefused(t *testing.T) {
 	assert.Equal(t, []string{home.Root}, *loads)
 	assert.Empty(t, out)
 }
+
+// requireUSBRunStopped requires that a USB run got past the TCP opt-in and
+// stopped before it could open a device: at the missing USB support or, in
+// a build that has it, at the malformed static key the caller set.
+func requireUSBRunStopped(t *testing.T, out string, err error) {
+	t.Helper()
+	require.NotErrorIs(t, err, pairing.ErrTCPTransportDisabled)
+	var setup *SetupError
+	require.ErrorAs(t, err, &setup)
+	assert.Contains(t, []string{"usb transport", "load static key"}, setup.Step)
+	assert.NotContains(t, out, "tcp connected")
+}
+
+// The TCP opt-in is not asked of a USB run.
+func TestSetupProbe_USBNeedsNoTCPOptIn(t *testing.T) {
+	probeHomes(t, tcpOff, tcpOff)
+	t.Setenv("XKEY_PROBE_STATIC_KEY", "not base64 !!")
+	out, err := setupForTest(t, "-transport", "usb")
+	requireUSBRunStopped(t, out, err)
+}
+
+// A USB run resolves no xKey home, looks at none and loads no configuration, so a locked
+// home does not stop it. A TCP run, and a run whose arguments do not parse,
+// check the home first.
+func TestSetupProbe_USBAndTheHomeChecks(t *testing.T) {
+	probeHomes(t, "", "")
+	t.Setenv("XKEY_PROBE_STATIC_KEY", "not base64 !!")
+	withLUKSVolume(t)
+	stubVolumeMounted(t, false, nil)
+	loads := recordConfigLoads(t, "")
+	resolutions := 0
+	resolve := resolveProbeHome
+	t.Cleanup(func() { resolveProbeHome = resolve })
+	resolveProbeHome = func() (*xhome.Home, error) {
+		resolutions++
+		return resolve()
+	}
+	lookups := 0
+	lookup := probeVolumeLookup
+	t.Cleanup(func() { probeVolumeLookup = lookup })
+	probeVolumeLookup = func(v *luks.Volume) (bool, error) {
+		lookups++
+		return lookup(v)
+	}
+
+	out, err := setupForTest(t, "-transport", "usb")
+	requireUSBRunStopped(t, out, err)
+	assert.Zero(t, resolutions, "a USB run must not resolve the home")
+	assert.Zero(t, lookups, "a USB run must not look at the home")
+	assert.Empty(t, *loads, "a USB run must not load configuration")
+
+	for i, argv := range [][]string{
+		{"-transport", "tcp", tcpoptin.Flag},
+		{"-transport", "usb", tcpoptin.Flag},
+		{"-transport", "usb", "-usb-open-timeout", "0"},
+		{"-transport", "ble"},
+	} {
+		_, err := setupForTest(t, argv...)
+		require.ErrorIs(t, err, xkmssdk.ErrLUKSVolumeLocked, "argv %v", argv)
+		assert.Equal(t, i+1, resolutions, "argv %v", argv)
+		assert.Equal(t, i+1, lookups, "argv %v", argv)
+		assert.Empty(t, *loads)
+	}
+}

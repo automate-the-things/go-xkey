@@ -14,6 +14,7 @@
 package pwimport
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -238,6 +239,207 @@ func TestImporter_Import_OverwriteDuplicates(t *testing.T) {
 	}
 	if result2.Skipped != 0 {
 		t.Errorf("Skipped = %d, want 0", result2.Skipped)
+	}
+}
+
+// failingWriteStore decorates a real xkms.StaticPasswordStore: its first
+// addFailures calls of Add fail, and so does every Update when failUpdate is
+// set.
+type failingWriteStore struct {
+	xkms.StaticPasswordStore
+	addFailures int
+	failUpdate  bool
+}
+
+var errTestWrite = errors.New("write failed")
+
+func (s *failingWriteStore) Add(pw *xkms.StaticPassword) error {
+	if s.addFailures > 0 {
+		s.addFailures--
+		return errTestWrite
+	}
+	return s.StaticPasswordStore.Add(pw)
+}
+
+func (s *failingWriteStore) Update(pw *xkms.StaticPassword) error {
+	if s.failUpdate {
+		return errTestWrite
+	}
+	return s.StaticPasswordStore.Update(pw)
+}
+
+func TestImporter_Import_OverwriteKeepsOldEntryOnFailure(t *testing.T) {
+	const oldSecret, newSecret = "old-secret", "new-secret"
+	tests := []struct {
+		name         string
+		readOnly     bool
+		addFailures  int
+		failUpdate   bool
+		wantSecret   string
+		wantReadOnly bool
+		wantError    string // empty: the import succeeds
+	}{
+		{name: "working store", wantSecret: newSecret},
+		{name: "every write fails", addFailures: 10, failUpdate: true,
+			wantSecret: oldSecret, wantError: errTestWrite.Error()},
+		{name: "read-only, working store", readOnly: true,
+			wantSecret: oldSecret, wantReadOnly: true, wantError: ErrReadOnlyEntry.Error()},
+		{name: "read-only, every write fails", readOnly: true, addFailures: 10, failUpdate: true,
+			wantSecret: oldSecret, wantReadOnly: true, wantError: ErrReadOnlyEntry.Error()},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			filePath := filepath.Join(t.TempDir(), "test.csv")
+			content := "\"Title\",\"Username\",\"Password\"\n\"Entry1\",\"user1\",\"" + newSecret + "\"\n"
+			if err := os.WriteFile(filePath, []byte(content), 0600); err != nil {
+				t.Fatalf("Failed to write test file: %v", err)
+			}
+			store := newTestPasswordStore(t, xkms.NewStorageMemory())
+			if err := store.Add(&xkms.StaticPassword{
+				Name: "Entry1", Password: oldSecret, ReadOnly: tt.readOnly,
+			}); err != nil {
+				t.Fatalf("Add() error = %v", err)
+			}
+
+			imp := NewImporter(&failingWriteStore{
+				StaticPasswordStore: store, addFailures: tt.addFailures, failUpdate: tt.failUpdate,
+			})
+			result, err := imp.Import(t.Context(), &ImportOptions{
+				FilePath: filePath, OverwriteDuplicates: true,
+			})
+			if err != nil {
+				t.Fatalf("Import() error = %v", err)
+			}
+
+			if tt.wantError == "" {
+				if result.Imported != 1 || result.Failed != 0 || len(result.Errors) != 0 {
+					t.Errorf("result = %+v, want one imported entry", result)
+				}
+			} else {
+				if result.Imported != 0 || result.Failed != 1 || len(result.Errors) != 1 {
+					t.Fatalf("result = %+v, want one failed entry with one error", result)
+				}
+				if got := result.Errors[0].Error; !strings.Contains(got, tt.wantError) {
+					t.Errorf("error = %q, want it to contain %q", got, tt.wantError)
+				}
+			}
+
+			all, err := store.List()
+			if err != nil {
+				t.Fatalf("List() error = %v", err)
+			}
+			if len(all) != 1 {
+				t.Fatalf("store holds %d entries, want 1", len(all))
+			}
+			if all[0].Password != tt.wantSecret || all[0].ReadOnly != tt.wantReadOnly {
+				t.Errorf("entry has secret %q, read-only %v; want %q, %v",
+					all[0].Password, all[0].ReadOnly, tt.wantSecret, tt.wantReadOnly)
+			}
+		})
+	}
+}
+
+// failingSwapBackend is a storage backend that counts every write and fails
+// each CompareAndSwap while failSwap is set.
+type failingSwapBackend struct {
+	xkms.StorageBackend
+	failSwap bool
+	writes   int
+}
+
+func (b *failingSwapBackend) Put(ctx context.Context, key string, value []byte) error {
+	b.writes++
+	return b.StorageBackend.Put(ctx, key, value)
+}
+
+func (b *failingSwapBackend) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	b.writes++
+	return b.StorageBackend.PutIfAbsent(ctx, key, value)
+}
+
+func (b *failingSwapBackend) Delete(ctx context.Context, key string) error {
+	b.writes++
+	return b.StorageBackend.Delete(ctx, key)
+}
+
+func (b *failingSwapBackend) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, []byte, error) {
+	b.writes++
+	if b.failSwap {
+		return false, nil, errTestWrite
+	}
+	return b.StorageBackend.(interface {
+		CompareAndSwap(context.Context, string, []byte, []byte) (bool, []byte, error)
+	}).CompareAndSwap(ctx, key, expected, next)
+}
+
+func (b *failingSwapBackend) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	b.writes++
+	return b.StorageBackend.(interface {
+		CompareAndDelete(context.Context, string, []byte) (bool, error)
+	}).CompareAndDelete(ctx, key, expected)
+}
+
+// TestImporter_Import_OverwriteWritesOnce checks the writes that reach the
+// storage: none for a read-only entry, and a single swap for an ordinary one,
+// so there is no moment at which the entry is not stored.
+func TestImporter_Import_OverwriteWritesOnce(t *testing.T) {
+	tests := []struct {
+		name       string
+		readOnly   bool
+		failSwap   bool
+		wantSecret string
+		wantWrites int
+		wantError  error
+	}{
+		{name: "ordinary entry", wantSecret: "new-secret", wantWrites: 1},
+		{name: "ordinary entry, failed write", failSwap: true,
+			wantSecret: "old-secret", wantWrites: 1, wantError: errTestWrite},
+		{name: "read-only entry", readOnly: true,
+			wantSecret: "old-secret", wantError: ErrReadOnlyEntry},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			filePath := filepath.Join(t.TempDir(), "test.csv")
+			content := "\"Title\",\"Username\",\"Password\"\n\"Entry1\",\"user1\",\"new-secret\"\n"
+			if err := os.WriteFile(filePath, []byte(content), 0600); err != nil {
+				t.Fatalf("Failed to write test file: %v", err)
+			}
+			backend := &failingSwapBackend{StorageBackend: xkms.NewStorageMemory()}
+			store := newTestPasswordStore(t, backend)
+			if err := store.Add(&xkms.StaticPassword{
+				Name: "Entry1", Password: "old-secret", ReadOnly: tt.readOnly,
+			}); err != nil {
+				t.Fatalf("Add() error = %v", err)
+			}
+			backend.writes, backend.failSwap = 0, tt.failSwap
+
+			result, err := NewImporter(store).Import(t.Context(), &ImportOptions{
+				FilePath: filePath, OverwriteDuplicates: true,
+			})
+			if err != nil {
+				t.Fatalf("Import() error = %v", err)
+			}
+			if backend.writes != tt.wantWrites {
+				t.Errorf("import made %d storage writes, want %d", backend.writes, tt.wantWrites)
+			}
+			if tt.wantError == nil {
+				if result.Imported != 1 || len(result.Errors) != 0 {
+					t.Errorf("result = %+v, want one imported entry", result)
+				}
+			} else if result.Failed != 1 || len(result.Errors) != 1 ||
+				!strings.Contains(result.Errors[0].Error, tt.wantError.Error()) {
+				t.Errorf("result = %+v, want one failure with %q", result, tt.wantError)
+			}
+
+			all, err := store.List()
+			if err != nil {
+				t.Fatalf("List() error = %v", err)
+			}
+			if len(all) != 1 || all[0].Password != tt.wantSecret || all[0].ReadOnly != tt.readOnly {
+				t.Errorf("store holds %+v, want one entry with secret %q, read-only %v",
+					all, tt.wantSecret, tt.readOnly)
+			}
+		})
 	}
 }
 

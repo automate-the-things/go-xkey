@@ -54,6 +54,7 @@ type scMockStaticPWStore struct {
 	listByFolderFn func(string) ([]*staticpw.StaticPassword, error)
 	deleteErr      error
 	addErr         error
+	moveErr        error
 }
 
 func (m *scMockStaticPWStore) Add(pw *staticpw.StaticPassword) error {
@@ -82,7 +83,7 @@ func (m *scMockStaticPWStore) ListByFolderDirect(_ string) ([]*staticpw.StaticPa
 	return nil, nil
 }
 func (m *scMockStaticPWStore) MoveToFolder(_ string, _ string) error {
-	return nil
+	return m.moveErr
 }
 func (m *scMockStaticPWStore) Close() error                { return nil }
 func (m *scMockStaticPWStore) CreateFolder(_ string) error { return nil }
@@ -695,21 +696,23 @@ func TestSC_StaticPW_RenameFolder_ListError(t *testing.T) {
 	assert.Error(t, svc.RenameFolder("old", "new"))
 }
 
-// TestSC_StaticPW_RenameFolder_DeleteError covers L407-409.
+// TestSC_StaticPW_RenameFolder_DeleteError covers a store that fails to move
+// an entry out of the old folder.
 func TestSC_StaticPW_RenameFolder_DeleteError(t *testing.T) {
 	store := &scMockStaticPWStore{
 		listResult: []*staticpw.StaticPassword{{Name: "pw1", FolderPath: "old", ID: "id1"}},
-		deleteErr:  errors.New("err"),
+		moveErr:    errors.New("err"),
 	}
 	svc := NewStaticPasswordService(store)
 	assert.Error(t, svc.RenameFolder("old", "new"))
 }
 
-// TestSC_StaticPW_RenameFolder_AddError covers L414-416.
+// TestSC_StaticPW_RenameFolder_AddError covers a store that fails to move an
+// entry into the new folder.
 func TestSC_StaticPW_RenameFolder_AddError(t *testing.T) {
 	store := &scMockStaticPWStore{
 		listResult: []*staticpw.StaticPassword{{Name: "pw1", FolderPath: "old", ID: "id1"}},
-		addErr:     errors.New("err"),
+		moveErr:    errors.New("err"),
 	}
 	svc := NewStaticPasswordService(store)
 	assert.Error(t, svc.RenameFolder("old", "new"))
