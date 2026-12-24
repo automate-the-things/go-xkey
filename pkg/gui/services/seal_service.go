@@ -325,6 +325,9 @@ type SealService struct {
 	blobPrefix     string              // key prefix for backend storage (e.g. "sealed/")
 	auditLog       atomic.Pointer[audit.Logger]
 
+	// syncDir makes the removal of a file from a directory durable.
+	syncDir func(dir string) error
+
 	// policy is the enterprise policy section whose UserCanManageSealedData
 	// field gates SealData and DeleteBlob. nil in personal mode. See
 	// SetPolicy.
@@ -337,6 +340,7 @@ func NewSealService(storageDir string) *SealService {
 		log:            slog.Default().With("component", "seal_service"),
 		storageDir:     storageDir,
 		defaultBackend: string(xkms.BackendTypeTPM2),
+		syncDir:        syncDirectory,
 	}
 }
 
@@ -1061,19 +1065,36 @@ func (s *SealService) UnsealData(id string, password string) (result string, ret
 	return base64.StdEncoding.EncodeToString(resp.Plaintext), nil
 }
 
-// DeleteBlob removes a sealed blob from storage, with its TPM object if it
-// was sealed on xKey's own TPM. A record that exists but cannot be read is
+// DeleteBlob removes a sealed blob from storage, and then its TPM object if
+// it was sealed on xKey's own TPM. If the record cannot be removed, the object
+// stays with it and the blob can still be unsealed. If only the object cannot
+// be removed, the error names it. A record that exists but cannot be read is
 // kept, with its object, because it may name one; a record that can be read
 // but not decoded is deleted.
 func (s *SealService) DeleteBlob(id string) error {
-	if err := s.requireManageSealedData("delete_blob"); err != nil {
+	_, err, auditErr := s.deleteBlob(id)
+	if err != nil && auditErr != nil {
+		return errors.Join(err, auditErr)
+	}
+	if err != nil {
 		return err
+	}
+	return auditErr
+}
+
+// deleteBlob is DeleteBlob with the state of the blob and the outcome of the
+// audit kept apart: gone reports that storage has no record under id, whether
+// or not there was one, err is the error of the deletion, and auditErr that of
+// its audit event.
+func (s *SealService) deleteBlob(id string) (gone bool, err, auditErr error) {
+	if err := s.requireManageSealedData("delete_blob"); err != nil {
+		return false, err, nil
 	}
 	if id == "" {
-		return ErrSealBlobNotFound
+		return true, ErrSealBlobNotFound, nil
 	}
 	if err := validateBlobID(id); err != nil {
-		return err
+		return true, err, nil
 	}
 
 	s.mu.Lock()
@@ -1084,22 +1105,46 @@ func (s *SealService) DeleteBlob(id string) error {
 		ctx = context.Background()
 	}
 
-	err := s.deleteLocalObject(ctx, id)
-	if err == nil {
-		err = s.deleteRecord(ctx, id)
-	}
-	auditErr := s.logSealEvent(audit.OpSealBlobDeleted, err == nil, err, map[string]any{"blob_id": id})
-	if err != nil && auditErr != nil {
-		return errors.Join(err, auditErr)
-	}
+	gone, err = s.deleteRecordAndObject(ctx, id)
+	auditErr = s.logSealEvent(audit.OpSealBlobDeleted, err == nil, err, map[string]any{"blob_id": id})
+	return gone, err, auditErr
+}
+
+// deleteRecordAndObject removes the record of a sealed blob, and then the TPM
+// object localObject reads from it. gone reports that storage has no record
+// under id. The caller holds s.mu.
+func (s *SealService) deleteRecordAndObject(ctx context.Context, id string) (gone bool, err error) {
+	object, err := s.localObject(ctx, id)
 	if err != nil {
-		return err
+		return errors.Is(err, ErrSealBlobNotFound), err
 	}
-	return auditErr
+
+	err = s.deleteRecord(ctx, id)
+	if err != nil && !errors.Is(err, ErrSealBlobNotFound) {
+		// The storage can report an error for a record it did remove. That
+		// record can come back after a crash, so its object is kept, but
+		// until then only this error refers to the object. A canceled
+		// deletion must not cancel this check as well.
+		_, readErr := s.readBlob(context.WithoutCancel(ctx), id)
+		if !errors.Is(readErr, ErrSealBlobNotFound) {
+			return false, err
+		}
+		if object != "" {
+			err = objectLeftError(object, err)
+		}
+		return true, err
+	}
+
+	if object == "" {
+		return true, nil
+	}
+	// Nothing refers to the object now, so a cancel comes too late.
+	return true, s.deleteObject(context.WithoutCancel(ctx), object)
 }
 
 // deleteRecord removes the record of a sealed blob from storage, with the
-// errors of loadBlob. The caller holds s.mu.
+// errors of loadBlob. A file whose removal cannot be made durable is an error
+// too. The caller holds s.mu.
 func (s *SealService) deleteRecord(ctx context.Context, id string) error {
 	if s.backend != nil {
 		if err := s.backend.Delete(ctx, s.blobPrefix+id); err != nil {
@@ -1107,34 +1152,45 @@ func (s *SealService) deleteRecord(ctx context.Context, id string) error {
 		}
 		return nil
 	}
-	if err := os.Remove(s.blobPath(id)); err != nil {
+	path := s.blobPath(id)
+	if err := os.Remove(path); err != nil {
 		return blobReadError(err, os.ErrNotExist)
+	}
+	if err := s.syncDir(filepath.Dir(path)); err != nil {
+		return &SentinelCauseError{Sentinel: ErrSealStorageFailed, Cause: err}
 	}
 	return nil
 }
 
-// deleteLocalObject removes the TPM sealed object, and its policy
-// assignment, of a blob sealed on xKey's own TPM. Other blobs have no local
-// object, and a blob that does not exist is left to the caller's own
-// not-found handling. A record that cannot be decoded does not say whether it
-// had an object, so the object it would have had is removed; that is not an
-// error if there is none. A record that cannot be read is an error. The
-// caller holds s.mu.
-func (s *SealService) deleteLocalObject(ctx context.Context, id string) error {
-	blob, err := s.loadBlobByID(id)
-	switch {
-	case errors.Is(err, ErrSealBlobNotFound):
-		return nil
-	case errors.Is(err, ErrSealUnmarshalFailed):
-	case err != nil:
+// syncDirectory flushes dir to disk, so that a file removed from it does not
+// come back after a crash.
+func syncDirectory(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
 		return err
+	}
+	return errors.Join(d.Sync(), d.Close())
+}
+
+// localObject returns the name of the TPM sealed object of a blob sealed on
+// xKey's own TPM, or "" for any other blob. A record that cannot be decoded
+// does not say whether it has an object, so the name is that of the object it
+// would have; without a TPM policy service to remove one with, it is "". A
+// record that does not exist or cannot be read is an error. The caller holds
+// s.mu.
+func (s *SealService) localObject(ctx context.Context, id string) (string, error) {
+	blob, err := s.readBlob(ctx, id)
+	switch {
+	case errors.Is(err, ErrSealUnmarshalFailed):
+		if s.localTPMPolicies() == nil {
+			return "", nil
+		}
+	case err != nil:
+		return "", err
 	case !blob.Local || blob.BackendID != string(xkms.BackendTypeTPM2):
-		return nil
+		return "", nil
 	}
-	if s.tpmPolicies == nil {
-		return nil
-	}
-	return s.tpmPolicies.deleteLocalObject(ctx, sealedObjectPrefix+id)
+	return sealedObjectPrefix + id, nil
 }
 
 // ensureStorageDir creates the storage directory if it doesn't exist.
