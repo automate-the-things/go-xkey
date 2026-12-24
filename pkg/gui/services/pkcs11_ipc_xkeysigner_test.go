@@ -142,6 +142,14 @@ func TestPKCS11IPC_PIVRefusals_ReachTheClient(t *testing.T) {
 			},
 			wantCert: ipc.ErrPIVTokenNotChosen, wantSign: ipc.ErrPIVTokenNotChosen,
 		},
+		"another TPM in use": {
+			prepare: func(t *testing.T, f *pivIPCFixture) {
+				f.listTPMs(t, map[string]map[string]string{"tpm-b": {"device": "/fake/tpm-b"}})
+				f.useTPM(t, "/fake/tpm-a").fillSlot(t, "9a", "piv-9a", "")
+				f.piv.SetBackend("tpm-b")
+			},
+			wantCert: ipc.ErrPIVTPMNotChosen, wantSign: ipc.ErrPIVTPMNotChosen,
+		},
 		"app connected to a server": {
 			prepare:  func(_ *testing.T, f *pivIPCFixture) { f.piv.SetClient(&mockPIVClient{}) },
 			wantCert: ipc.ErrPIVSelectionOnServer, wantSign: ipc.ErrPIVSelectionOnServer,

@@ -36,6 +36,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/automate-the-things/go-xkey/pkg/backendregistry"
+	"github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/automate-the-things/go-xkey/pkg/ipc"
 	"github.com/automate-the-things/go-xkey/pkg/pivslot"
 	pkcs11svc "github.com/automate-the-things/go-xkey/pkg/pkcs11"
@@ -215,6 +216,7 @@ type slotKeyStore struct {
 	certs   xkms.PIVCertificateStorage
 	slots   map[string]string
 	isToken bool
+	isTPM   bool
 	// provider replaces the key provider if it is not nil.
 	provider xkms.KeyProvider
 
@@ -258,6 +260,9 @@ func configure[T any](token *slotKeyStore, config T) {
 func (s *slotKeyStore) Type() xkms.StoreType {
 	if s.isToken {
 		return xkms.StorePKCS11
+	}
+	if s.isTPM {
+		return xkms.StoreTPM2
 	}
 	return s.ServiceBackend.Type()
 }
@@ -1003,6 +1008,125 @@ func TestPKCS11IPCHandler_PIVWithoutBackend_TokenDisconnected(t *testing.T) {
 		assert.Equal(t, ipc.ErrPIVTokenNotChosen.Error(), resp.Error, payload.Action)
 		assert.Nil(t, resp.PKCS11, payload.Action)
 	}
+}
+
+// fakeTPM is a TPM of which only the path is known. It opens no device.
+type fakeTPM struct {
+	xkms.TrustedPlatformModule
+	device string
+}
+
+func (f fakeTPM) Device() string { return f.device }
+
+// tpmProvider is the key provider of a TPM backend that uses tpm.
+type tpmProvider struct {
+	xkms.KeyProvider
+	tpm xkms.TrustedPlatformModule
+}
+
+func (p tpmProvider) TPM() xkms.TrustedPlatformModule { return p.tpm }
+
+// useTPM registers a software key store as the TPM backend on device.
+func (f *pivIPCFixture) useTPM(t *testing.T, device string) *slotKeyStore {
+	t.Helper()
+	store := newSlotKeyStore(t)
+	store.isTPM = true
+	store.provider = tpmProvider{KeyProvider: store.ServiceBackend.KeyProvider(), tpm: fakeTPM{device: device}}
+	require.NoError(t, xkms.RegisterServiceBackend("tpm2", store))
+	require.NoError(t, xkms.RegisterPIVStore("tpm2", store.certs))
+	return store
+}
+
+// listTPMs puts a registry entry in place for each ID. An entry with nil
+// metadata is as one that is read from the configuration file.
+func (f *pivIPCFixture) listTPMs(t *testing.T, metadata map[string]map[string]string) {
+	t.Helper()
+	registry := backendregistry.NewMemoryRegistry()
+	for id, values := range metadata {
+		require.NoError(t, registry.Register(&backendregistry.RegisteredBackend{
+			ID: id, Location: backendregistry.LocationLocal, Category: backendregistry.CategoryTPM2,
+			DisplayName: id, Metadata: values,
+		}))
+	}
+	f.piv.SetRegistry(registry)
+}
+
+func TestPKCS11IPCHandler_PIVWithoutBackend_TwoTPMs(t *testing.T) {
+	f := newPIVIPCFixture(t)
+	f.listTPMs(t, map[string]map[string]string{"tpm-a": {"device": "/fake/tpm-a"}, "tpm-b": {"device": "/fake/tpm-b"}})
+	inA := f.useTPM(t, "/fake/tpm-a").fillSlot(t, "9a", "piv-9a", "")
+
+	f.piv.SetBackend("tpm-b")
+	f.requireRefused(t, ipc.ErrPIVTPMNotChosen)
+	f.piv.SetBackend("tpm-a")
+	f.requireSlot(t, "", "9a", inA)
+
+	inB := f.useTPM(t, "/fake/tpm-b").fillSlot(t, "9a", "piv-9a", "")
+	f.requireRefused(t, ipc.ErrPIVTPMNotChosen)
+	f.piv.SetBackend("tpm-b")
+	f.requireSlot(t, "", "9a", inB)
+}
+
+func TestPKCS11IPCHandler_PIVWithoutBackend_DeviceOfTheTPM(t *testing.T) {
+	noDevice := map[string]map[string]string{"tpm-a": nil}
+	for name, tc := range map[string]struct {
+		listed  map[string]map[string]string
+		saved   string // the device in the configuration file
+		inUse   string
+		chosen  string
+		change  func(*slotKeyStore)
+		allowed bool
+	}{
+		"found by the app":         {inUse: "/fake/tpm-a", chosen: "tpm2", allowed: true},
+		"found by the app, others": {listed: noDevice, inUse: "/fake/tpm-a", chosen: "tpm2", allowed: true},
+		"default device":           {listed: map[string]map[string]string{"tpm-a": {"device": ""}}, inUse: defaultTPMDevice, chosen: "tpm-a", allowed: true},
+		"device is saved":          {listed: noDevice, saved: "/fake/tpm-a", inUse: "/fake/tpm-a", chosen: "tpm-a", allowed: true},
+		"other device is saved":    {listed: noDevice, saved: "/fake/tpm-b", inUse: "/fake/tpm-a", chosen: "tpm-a"},
+		"device not known":         {listed: noDevice, inUse: "/fake/tpm-a", chosen: "tpm-a"},
+		"name of the backend with another device": {
+			listed: map[string]map[string]string{"tpm2": {"device": "/fake/tpm-b"}}, inUse: "/fake/tpm-a", chosen: "tpm2",
+		},
+		"ID without an entry": {inUse: "/fake/tpm-a", chosen: "tpm-a"},
+		"TPM not open": {
+			listed: map[string]map[string]string{"tpm-a": {"device": "/fake/tpm-a"}}, inUse: "/fake/tpm-a", chosen: "tpm-a",
+			change: func(s *slotKeyStore) { s.provider = tpmProvider{KeyProvider: s.ServiceBackend.KeyProvider()} },
+		},
+		"provider without a TPM": {
+			listed: map[string]map[string]string{"tpm-a": {"device": "/fake/tpm-a"}}, inUse: "/fake/tpm-a", chosen: "tpm-a",
+			change: func(s *slotKeyStore) { s.provider = nil },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			isolateHome(t)
+			if tc.saved != "" {
+				cfg := config.DefaultConfig()
+				cfg.Backends.Local = []config.LocalBackendConfig{{
+					ID: "tpm-a", Category: "tpm2", Name: "tpm-a", TPM2: &config.TPM2BackendConfig{Device: tc.saved},
+				}}
+				require.NoError(t, config.Save(cfg))
+			}
+			f := newPIVIPCFixture(t)
+			f.listTPMs(t, tc.listed)
+			f.piv.SetBackendTypeFn(func(string) string { return "tpm2" })
+			store := f.useTPM(t, tc.inUse)
+			inSlot := store.fillSlot(t, "9a", "piv-9a", "")
+			if tc.change != nil {
+				tc.change(store)
+			}
+			f.piv.SetBackend(tc.chosen)
+			if tc.allowed {
+				f.requireSlot(t, "", "9a", inSlot)
+				return
+			}
+			f.requireRefused(t, ipc.ErrPIVTPMNotChosen)
+		})
+	}
+}
+
+func TestPKCS11IPCHandler_PIVWithoutBackend_NoTPMInUse(t *testing.T) {
+	f := newPIVIPCFixture(t)
+	f.piv.SetBackend("tpm2")
+	f.requireRefused(t, ipc.ErrPIVTPMNotChosen)
 }
 
 func TestPKCS11IPCHandler_PIVWithoutBackend_CertificateStoreOfAnotherToken(t *testing.T) {

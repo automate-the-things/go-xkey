@@ -165,7 +165,7 @@ func (h *PKCS11IPCHandler) sign(t *pkcs11svc.EmbeddedTransport, ctx context.Cont
 		return nil, err
 	}
 	// Another token can have taken the name while this one signed.
-	if err := h.piv.checkToken(key.backend); err != nil {
+	if err := h.piv.checkDevice(key.backend); err != nil {
 		return nil, &WrappedError{Msg: "piv_service: signature of slot " + slot, Err: err}
 	}
 	return resp, nil
@@ -263,7 +263,7 @@ func (h *PKCS11IPCHandler) getPIVCertificate(t *pkcs11svc.EmbeddedTransport, ctx
 	var pub crypto.PublicKey
 	if err == nil {
 		if pub, err = certificateKey(resp.Certificate); err == nil {
-			err = h.piv.checkTokenCertificate(ctx, backend, req.Slot, pub)
+			err = h.piv.checkDeviceCertificate(ctx, backend, req.Slot, pub)
 		}
 	}
 	if err != nil {
