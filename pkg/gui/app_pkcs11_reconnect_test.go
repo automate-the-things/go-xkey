@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
@@ -75,10 +76,13 @@ func TestApp_RegisterPKCS11XKMSBackend_YubiKeyWithoutSOPinKeepsBackend(t *testin
 	require.NoError(t, err)
 	stale := &staleBackend{ServiceBackend: software}
 	require.NoError(t, xkmssdk.RegisterServiceBackend("pkcs11", stale))
+	token := &services.PKCS11Token{LibraryPath: "/opt/test/liba.so", SlotID: 3}
+	app.registeredToken.Store(token)
 
 	app.registerPKCS11XKMSBackend("/usr/lib/libykcs11.so", 0, "123456", "", "YubiKey PIV")
 
 	assert.False(t, stale.closed, "a refused registration must leave the existing backend open")
 	_, err = xkmssdk.GetBackend("pkcs11")
 	assert.NoError(t, err)
+	assert.Same(t, token, app.registeredToken.Load(), "the backend that stays keeps its token")
 }
