@@ -156,6 +156,12 @@ func TestDataDir_EncryptedHome(t *testing.T) {
 	}
 }
 
+// writeLUKSHeader makes a container file that is recognised as a LUKS volume.
+func writeLUKSHeader(t *testing.T, path string) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(path, append([]byte("LUKS\xba\xbe\x00\x02"), make([]byte, 4096)...), 0600))
+}
+
 // fakeMountedHome stands in for an open encrypted volume whose mount check
 // gives the results passed.
 func fakeMountedHome(t *testing.T, mounted bool, err error) {
@@ -342,7 +348,8 @@ func TestApp_ManualUnlock_WarnsOfDataLeftInTheHome(t *testing.T) {
 		return strings.Count(logs.buf.String(), message)
 	}
 	container := filepath.Join(home, "xkey.luks")
-	require.NoError(t, os.WriteFile(container, append([]byte("LUKS\xba\xbe\x00\x02"), make([]byte, 4096)...), 0600))
+	require.NoError(t, os.MkdirAll(home, 0700))
+	writeLUKSHeader(t, container)
 
 	app.startup(app.ctx)
 	t.Cleanup(func() { app.shutdown(context.Background()) })
@@ -373,8 +380,6 @@ func TestApp_VaultKeyFactor_OpensFromTheKeyStoreOfTheCLI(t *testing.T) {
 	const password = "test-password"
 	home, moved := t.TempDir(), t.TempDir()
 	t.Setenv("XKMS_DENY_HARDWARE_TPM", "1")
-	// The barrier is older than this run: a new one needs a directory without
-	// the login store that NewApp opens in it.
 	earlier := services.NewBarrierService(t.TempDir(), lifecycleTestLogger())
 	earlier.SetDataDir(moved)
 	require.NoError(t, earlier.Initialize(password, string(xkmssdk.StrategyPassphrase)))

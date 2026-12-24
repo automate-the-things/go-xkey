@@ -15,15 +15,20 @@ package gui
 
 import (
 	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/gui/events"
 	"github.com/automate-the-things/go-xkey/pkg/serverregistry"
 	"github.com/automate-the-things/go-xkey/pkg/tokenstore"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -37,16 +42,18 @@ func saveLoginIn(t *testing.T, dataDir, token string) {
 	store, err := tokenstore.Open(filepath.Join(dataDir, "auth"))
 	require.NoError(t, err)
 	require.NoError(t, store.Save(context.Background(), &tokenstore.TokenEntry{
-		ServerURL: loginStoreServer,
-		Token:     token,
-		TokenType: tokenstore.TypeBearer,
-		Source:    tokenstore.SourceFIDO2,
-		ExpiresAt: time.Now().Add(time.Hour),
+		ServerURL:  loginStoreServer,
+		ServerID:   "test",
+		ServerName: "named",
+		Token:      token,
+		TokenType:  tokenstore.TypeBearer,
+		Source:     tokenstore.SourceFIDO2,
+		ExpiresAt:  time.Now().Add(time.Hour),
 	}))
 	require.NoError(t, store.Close())
 }
 
-func TestOpenLoginTokenStore_FollowsTheDataDirectory(t *testing.T) {
+func TestLoginStore_FollowsTheDataDirectory(t *testing.T) {
 	for name, tc := range map[string]struct {
 		variable, oldLogin, newLogin bool
 		want                         string // empty: no login is found
@@ -72,8 +79,7 @@ func TestOpenLoginTokenStore_FollowsTheDataDirectory(t *testing.T) {
 				saveLoginIn(t, moved, "new")
 			}
 
-			store, err := openLoginTokenStore()
-			require.NoError(t, err)
+			store := &loginStore{resolve: dataDir, log: lifecycleTestLogger()}
 			defer func() { assert.NoError(t, store.Close()) }()
 
 			entries, err := store.List(context.Background())
@@ -86,6 +92,134 @@ func TestOpenLoginTokenStore_FollowsTheDataDirectory(t *testing.T) {
 			assert.Equal(t, tc.want, entries[0].Token)
 		})
 	}
+}
+
+// requireLogin checks that a connection and the API explorer of app present
+// the login stored as token, or none when token is empty.
+func requireLogin(t *testing.T, app *App, token string) {
+	t.Helper()
+	var mu sync.Mutex
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if header := r.Header.Get("Authorization"); header != "" {
+			seen = append(seen, header)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok","version":"v"}`))
+	}))
+	defer srv.Close()
+	app.connectionService.SetServerName("named")
+	_, err := app.connectionService.Connect("rest", srv.Listener.Addr().String(), false, "", "")
+	require.NoError(t, err)
+	_, err = app.connectionService.GetClient().Health(context.Background())
+	require.NoError(t, err)
+	require.NoError(t, app.connectionService.Disconnect())
+	offered := app.apiExplorerService.ListAvailableTokens()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if token == "" {
+		require.Empty(t, seen)
+		require.Empty(t, offered)
+		return
+	}
+	require.Contains(t, seen, "Bearer "+token)
+	require.Len(t, offered, 1)
+	require.Contains(t, offered[0].Label, loginStoreServer)
+}
+
+// A first run leaves an empty directory to the barrier, which takes no
+// directory that holds other files. The first login finds its store.
+func TestApp_FirstRun_BarrierTakesTheEmptyDataDirectory(t *testing.T) {
+	moved := filepath.Join(t.TempDir(), "data")
+	app, _ := windowedAppWith(t, func(cfg *GUIConfig) {
+		t.Setenv("XKEY_DATA_DIR", moved)
+		cfg.SetupComplete = false
+		cfg.AppLockOnScreenLock = false
+	})
+	assert.NoDirExists(t, filepath.Join(moved, "auth"))
+
+	app.startup(app.ctx)
+	t.Cleanup(func() { app.shutdown(context.Background()) })
+	requireLogin(t, app, "")
+	assert.NoDirExists(t, filepath.Join(moved, "auth"), "reading makes no store")
+	require.NoError(t, app.barrierService.Initialize("test-password", "passphrase"))
+
+	saveLoginIn(t, moved, "first")
+	requireLogin(t, app, "first")
+}
+
+// While the volume is locked nothing is read or made below its mount point:
+// the login on the volume is found after the unlock.
+func TestApp_LockedVolume_LoginStoreOpensAfterTheUnlock(t *testing.T) {
+	var home string
+	app, window := windowedAppWith(t, func(cfg *GUIConfig) {
+		home = os.Getenv("XKEY_HOME")
+		require.NoError(t, os.MkdirAll(home, 0700))
+		writeLUKSHeader(t, filepath.Join(home, "xkey.luks"))
+		cfg.SetupComplete = true
+		cfg.StorageType = "luks"
+		cfg.AppLockOnScreenLock = false
+	})
+	app.startup(app.ctx)
+	t.Cleanup(func() { app.shutdown(context.Background()) })
+	require.Contains(t, window.Events(), string(events.EventStorageLUKSLocked))
+	assert.NotContains(t, window.Events(), string(events.EventError), "a locked volume is no fault")
+	requireLogin(t, app, "")
+	assert.False(t, app.barrierService.IsInitialized())
+	assert.Error(t, app.barrierService.Initialize("test-password", "passphrase"))
+	assert.NoDirExists(t, filepath.Join(home, "data"), "nothing is made below the mount point")
+
+	// The mounted volume hides the container and shows the data on it.
+	require.NoError(t, os.Remove(filepath.Join(home, "xkey.luks")))
+	saveLoginIn(t, filepath.Join(home, "data"), "on-volume")
+	fakeMountedHome(t, true, nil)
+	require.NoError(t, app.PostUnlockInitialize())
+	requireLogin(t, app, "on-volume")
+}
+
+// A login saved in a directory that could not be used at the start is found
+// once the directory is repaired, without a restart.
+func TestApp_RepairedDataDirectory_FindsTheLogin(t *testing.T) {
+	moved := filepath.Join(t.TempDir(), "data")
+	require.NoError(t, os.WriteFile(moved, []byte("x"), 0600))
+	app, _ := windowedAppWith(t, func(cfg *GUIConfig) {
+		t.Setenv("XKEY_DATA_DIR", moved)
+		cfg.SetupComplete = false
+		cfg.AppLockOnScreenLock = false
+	})
+	app.startup(app.ctx)
+	t.Cleanup(func() { app.shutdown(context.Background()) })
+	requireLogin(t, app, "")
+
+	require.NoError(t, os.Remove(moved))
+	saveLoginIn(t, moved, "repaired")
+	requireLogin(t, app, "repaired")
+}
+
+// The store reports a directory that cannot be used to a writer, makes itself
+// for the first login, and stays closed.
+func TestLoginStore_Writes(t *testing.T) {
+	dir, unusable := t.TempDir(), errors.New("unusable")
+	resolveErr := unusable
+	store := &loginStore{log: lifecycleTestLogger(), resolve: func() (string, error) { return dir, resolveErr }}
+	entry := &tokenstore.TokenEntry{ServerURL: loginStoreServer, Token: "saved", ExpiresAt: time.Now().Add(time.Hour)}
+	assert.ErrorIs(t, store.Save(t.Context(), entry), unusable)
+	assert.ErrorIs(t, store.Delete(t.Context(), loginStoreServer), unusable)
+
+	resolveErr = nil
+	assert.ErrorIs(t, store.Delete(t.Context(), loginStoreServer), tokenstore.ErrTokenNotFound)
+	assert.NoDirExists(t, filepath.Join(dir, "auth"))
+	require.NoError(t, store.Save(t.Context(), entry))
+	loaded, err := store.Load(t.Context(), loginStoreServer)
+	require.NoError(t, err)
+	assert.Equal(t, "saved", loaded.Token)
+	require.NoError(t, store.Delete(t.Context(), loginStoreServer))
+
+	require.NoError(t, store.Close())
+	assert.ErrorIs(t, store.Save(t.Context(), entry), tokenstore.ErrStoreClosed)
 }
 
 // registerServerIn registers a server under dataDir as `xkey auth register`
@@ -103,9 +237,8 @@ func registerServerIn(t *testing.T, dataDir string) {
 	require.NoError(t, backend.Close())
 }
 
-// NewApp opens the login store, which creates its directory and marker files,
-// before start-up looks for data left in the home. An opened store without a
-// login is not data.
+// The login store in use can exist before start-up looks for data left in the
+// home. An opened store without a login is not data.
 func TestApp_Startup_WarnsOfLoginsLeftInTheHome(t *testing.T) {
 	for name, tc := range map[string]struct {
 		oldLogin, newLogin, newData bool

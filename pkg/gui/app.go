@@ -157,7 +157,7 @@ type App struct {
 	browserService           *services.BrowserService
 	secureBrowserService     *services.SecureBrowserService
 	apiExplorerService       *services.APIExplorerService
-	loginTokens              *tokenstore.FileStore // nil when the store could not be opened
+	loginTokens              *loginStore
 	tenantService            *services.TenantService
 	agentService             *services.AgentService
 	autofillService          *services.AutoFillService
@@ -408,29 +408,63 @@ func applyDataToConfig(base *GUIConfig, d *services.GUIConfigData) *GUIConfig {
 	return &cfg
 }
 
-// dataDir returns the path to the xKey data directory: XKEY_DATA_DIR when it
-// is set, as for the CLI, and else the one in the xKey home. The path is
-// absolute. The directory is created with 0700 permissions if it does not
-// exist.
-func dataDir() (string, error) {
+// plannedDataDir returns the path to the xKey data directory: XKEY_DATA_DIR
+// when it is set, as for the CLI, and else the one in the xKey home. The path
+// is absolute. It creates nothing.
+func plannedDataDir() (string, error) {
 	if env := os.Getenv("XKEY_DATA_DIR"); env != "" {
-		dir, err := filepath.Abs(env)
-		if err != nil {
-			return "", err
-		}
-		if err := requireDataDirOnVolume(dir); err != nil {
-			return "", err
-		}
-		if err := os.MkdirAll(dir, 0700); err != nil {
-			return "", err
-		}
-		return dir, nil
+		return filepath.Abs(env)
 	}
-	h, err := xhome.Resolve()
+	h, err := xhome.ResolvePlanned()
 	if err != nil {
 		return "", err
 	}
-	return h.EnsureDataDir()
+	return h.DataDir(), nil
+}
+
+// dataDir returns the path of plannedDataDir. The directory is created with
+// 0700 permissions if it does not exist, but not outside the encrypted volume.
+func dataDir() (string, error) {
+	dir, err := plannedDataDir()
+	if err == nil {
+		err = makeDataDir(dir)
+	}
+	if err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+// makeDataDir creates dir if it does not exist, and returns an error when it
+// cannot be the data directory.
+func makeDataDir(dir string) error {
+	if err := requireDataDirOnVolume(dir); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return &xhome.ResolveError{Strategy: "ensure_data", Path: dir, Err: err}
+	}
+	return nil
+}
+
+// unlockedDataDir returns the data directory once the encrypted volume, if
+// there is one, is unlocked. While it is locked nothing is created below its
+// mount point: the volume would hide it. A directory outside the volume is
+// refused in both states.
+func unlockedDataDir(storage *services.StorageService) (string, error) {
+	dir, err := plannedDataDir()
+	if err != nil {
+		return "", err
+	}
+	if err := requireDataDirOnVolume(dir); err != nil {
+		return "", err
+	}
+	if storage != nil {
+		if err := storage.RequireUnlocked(); err != nil {
+			return "", err
+		}
+	}
+	return dataDir()
 }
 
 // errDataDirOffVolume refuses a data directory outside the encrypted volume:
@@ -456,8 +490,11 @@ func requireDataDirOnVolume(dir string) error {
 		return err
 	}
 	encrypted, err := homeEncrypted(home)
-	if err != nil || !encrypted {
-		return err
+	if err != nil {
+		return &xhome.ResolveError{Strategy: "volume", Path: home.MountPoint(), Err: err}
+	}
+	if !encrypted {
+		return nil
 	}
 	root, err := resolvePlannedPath(home.MountPoint())
 	if err != nil {
@@ -578,16 +615,6 @@ func holdsLogin(dir string) (found bool, err error) {
 	defer func() { err = errors.Join(err, store.Close()) }()
 	entries, err := store.List(context.Background())
 	return len(entries) > 0, err
-}
-
-// openLoginTokenStore opens the login token store in the data directory, the
-// same store `xkey auth login` writes.
-func openLoginTokenStore() (*tokenstore.FileStore, error) {
-	dir, err := dataDir()
-	if err != nil {
-		return nil, err
-	}
-	return tokenstore.Open(filepath.Join(dir, xhome.AuthDirName))
 }
 
 // BackendRegistry returns the application's backend registry. It is safe
@@ -979,12 +1006,12 @@ func (a *App) initializeDataDir() error {
 	dir := a.dataDir
 	var err error
 	if dir == "" {
-		dir, err = dataDir()
+		dir, err = plannedDataDir()
 	}
 	if err == nil {
 		// Also for a directory resolved earlier: the volume can be newer, and
 		// only the unlocked volume shows the symlinks on it.
-		err = requireDataDirOnVolume(dir)
+		err = makeDataDir(dir)
 	}
 	if err != nil {
 		return &SentinelCauseError{Sentinel: ErrDataDirInit, Cause: err}
@@ -2017,6 +2044,7 @@ func NewApp(cfg *GUIConfig) *App {
 	}
 
 	storageSvc := services.NewStorageService()
+	resolveDataDir := func() (string, error) { return unlockedDataDir(storageSvc) }
 	notifySvc := services.NewNotificationService()
 
 	// Wire privilege elevator for storage and TPM operations.
@@ -2187,24 +2215,16 @@ func NewApp(cfg *GUIConfig) *App {
 
 	// The login token store `xkey auth login` writes: every server call the
 	// GUI makes (a connection, the API explorer) presents the login stored
-	// for its server. Without it neither presents a stored login.
-	loginTokens, loginErr := openLoginTokenStore()
-	if loginErr != nil {
-		log.Error("login token store unavailable; server calls present no stored login", "error", loginErr)
-	} else {
-		connSvc.SetTokenStore(loginTokens)
-	}
+	// for its server.
+	loginTokens := &loginStore{resolve: resolveDataDir, log: log}
+	connSvc.SetTokenStore(loginTokens)
 	if ucfg, ucfgErr := config.Load(); ucfgErr == nil {
 		connSvc.SetServerName(ucfg.XKMSD.ServerName)
 	}
 
-	var explorerTokens tokenstore.TokenStore
-	if loginTokens != nil {
-		explorerTokens = loginTokens
-	}
 	apiExplorerSvc, err := services.NewAPIExplorerService(&services.ExplorerConfig{
 		Logger:       log,
-		TokenStore:   explorerTokens,
+		TokenStore:   loginTokens,
 		Registry:     serverregistry.NewMemoryServerRegistry(),
 		TrustStore:   xkmssdk.NewStorageMemory(),
 		HistoryStore: xkmssdk.NewStorageMemory(),
@@ -3018,7 +3038,7 @@ func (a *App) ensureLocalTPMPolicies() {
 		return
 	}
 	if a.dataDir == "" {
-		dir, err := dataDir()
+		dir, err := unlockedDataDir(a.storageService)
 		if err != nil {
 			a.log.Warn("TPM policies: data directory unavailable", "error", err)
 			return
@@ -3311,7 +3331,9 @@ func (a *App) startup(ctx context.Context) {
 	// lives in the data directory, not the config directory.
 	// The barrier resolves it on each use: a directory that cannot be used
 	// never sends it to another one.
-	services.SetBarrierDataDirFunc(a.barrierService, dataDir)
+	services.SetBarrierDataDirFunc(a.barrierService, func() (string, error) {
+		return unlockedDataDir(a.storageService)
+	})
 
 	// Route the barrier's base storage backend through the configured go-qrdb
 	// storage engine so the engine switch (file/pebble/memory) applies to the
@@ -3382,8 +3404,7 @@ func (a *App) startupReturningUser(ctx context.Context) {
 	dataDirUsable := a.checkDataDir()
 
 	// Check if LUKS exists but is NOT mounted (manual unlock required).
-	status, err := a.storageService.GetStatus()
-	if err == nil && status != nil && status.IsLUKS && !status.IsMounted {
+	if a.volumeLocked() {
 		// LUKS volume exists but is locked. Emit event for frontend to show
 		// unlock dialog. PostUnlockInitialize() will be called after unlock.
 		a.log.Info("LUKS volume locked, waiting for manual unlock")
@@ -3518,7 +3539,7 @@ func (a *App) startupReturningUser(ctx context.Context) {
 		// its dedicated pin/ subtree. This does NOT initialize any
 		// barrier-dependent stores.
 		if a.dataDir == "" {
-			if dir, err := dataDir(); err == nil {
+			if dir, err := unlockedDataDir(a.storageService); err == nil {
 				a.dataDir = dir
 				if a.appLockService != nil {
 					a.appLockService.SetDataDir(dir)
@@ -3562,10 +3583,20 @@ func (a *App) startupReturningUser(ctx context.Context) {
 // start; startDataDirServices has logged the cause.
 var errDataDirStartFailed = errors.New("gui: data directory services did not start")
 
+// volumeLocked reports whether the xKey home is an encrypted volume that is
+// not mounted.
+func (a *App) volumeLocked() bool {
+	status, err := a.storageService.GetStatus()
+	return err == nil && status != nil && status.IsLUKS && !status.IsMounted
+}
+
 // checkDataDir reports whether the data directory can be used, and tells the
 // user when it cannot. It warns of data left in the xKey home.
 func (a *App) checkDataDir() bool {
-	dir, err := dataDir()
+	dir, err := unlockedDataDir(a.storageService)
+	if errors.Is(err, xkmssdk.ErrLUKSVolumeLocked) && a.volumeLocked() {
+		return false // the window asks for the unlock
+	}
 	if err != nil {
 		a.reportDataDirError(&SentinelCauseError{Sentinel: ErrDataDirInit, Cause: err})
 		return false
