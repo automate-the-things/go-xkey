@@ -32,7 +32,7 @@ func TestOpenSSHConsole_RemoteConsoleReleasesThePinStore(t *testing.T) {
 	cmd := sshConsoleTestCmd()
 	require.NoError(t, cmd.Flags().Set("key", "bob-key"))
 	require.NoError(t, cmd.Flags().Set("port", strconv.Itoa(h.port)))
-	r := resolveSSHConsole(cmd, "u@127.0.0.1")
+	r := mustResolveSSHConsole(t, cmd, "u@127.0.0.1")
 	cons, err := openSSHConsole(cmd, r, sshsdk.ConsoleConfig{Term: "xterm", Rows: 24, Cols: 80})
 	require.NoError(t, err)
 	defer func() { _ = cons.Close() }()
@@ -41,7 +41,7 @@ func TestOpenSSHConsole_RemoteConsoleReleasesThePinStore(t *testing.T) {
 	// while the console above is still open.
 	reopened := make(chan error, 1)
 	go func() {
-		_, closeHostKeys, err := xkeyHostKeyStore()
+		_, closeHostKeys, err := xkeyHostKeyStore(nil)
 		if err == nil {
 			closeHostKeys()
 		}

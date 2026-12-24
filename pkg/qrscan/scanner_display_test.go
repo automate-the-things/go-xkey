@@ -17,6 +17,7 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"image/draw"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -340,4 +341,117 @@ func TestScanImage_SmallImageSkipsTheSubregionFallback(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Nil(t, results, "a <=400px image must skip subregion scanning and report nothing found")
+}
+
+// --- several codes on one display (AllowMultiple) ---
+
+const (
+	multiURI1 = "otpauth://totp/One:user@example.com?secret=JBSWY3DPEHPK3PXP"
+	multiURI2 = "otpauth://totp/Two:user@example.com?secret=JBSWY3DPEHPK3PXP"
+)
+
+// placedQR is a QR code of the given size with its top-left corner at at.
+type placedQR struct {
+	content string
+	size    int
+	at      image.Point
+}
+
+// screenWithCodes draws the codes on a white picture.
+func screenWithCodes(t *testing.T, w, h int, codes ...placedQR) *image.RGBA {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	draw.Draw(img, img.Bounds(), image.White, image.Point{}, draw.Src)
+	for _, c := range codes {
+		qr := generateQRImage(t, c.content, c.size)
+		draw.Draw(img, qr.Bounds().Add(c.at), qr, qr.Bounds().Min, draw.Src)
+	}
+	return img
+}
+
+func resultURIs(results []*ScanResult) []string {
+	uris := make([]string, 0, len(results))
+	for _, r := range results {
+		uris = append(uris, r.URI)
+	}
+	return uris
+}
+
+func TestScanScreen_AllowMultipleFindsEveryCodeOfOneDisplay(t *testing.T) {
+	tests := []struct {
+		name  string
+		w, h  int
+		codes []placedQR
+	}{
+		{
+			name: "same size", w: 1200, h: 800,
+			codes: []placedQR{
+				{multiURI1, 200, image.Pt(100, 100)},
+				{multiURI2, 200, image.Pt(850, 500)},
+			},
+		},
+		{
+			name: "clearly different sizes", w: 1920, h: 1080,
+			codes: []placedQR{
+				{multiURI1, 600, image.Pt(100, 200)},
+				{multiURI2, 100, image.Pt(1600, 850)},
+			},
+		},
+		{
+			name: "picture too small for subregions", w: 700, h: 300,
+			codes: []placedQR{
+				{multiURI1, 200, image.Pt(50, 50)},
+				{multiURI2, 200, image.Pt(450, 50)},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			withFakeDisplays(t, screenWithCodes(t, tt.w, tt.h, tt.codes...))
+			scanner := NewScanner()
+			scanner.AllowMultiple = true
+
+			first, err := scanner.ScanScreen(0)
+			require.NoError(t, err)
+			assert.ElementsMatch(t, []string{multiURI1, multiURI2}, resultURIs(first))
+
+			second, err := scanner.ScanScreen(0)
+			require.NoError(t, err)
+			assert.Equal(t, resultURIs(first), resultURIs(second), "--index needs the same order on every scan")
+		})
+	}
+}
+
+// TestScanScreen_AllowMultipleCountsAnOverlapOnce puts the code in the middle
+// of the picture, which the full image and all five subregions contain.
+func TestScanScreen_AllowMultipleCountsAnOverlapOnce(t *testing.T) {
+	const w, h, size = 1500, 1500, 200
+	at := image.Pt((w-size)/2, (h-size)/2)
+	code := image.Rectangle{Min: at, Max: at.Add(image.Pt(size, size))}
+	for _, r := range subregions(image.Rect(0, 0, w, h)) {
+		require.True(t, code.In(r), "the code must be inside subregion %v", r)
+	}
+	withFakeDisplays(t, screenWithCodes(t, w, h, placedQR{multiURI1, size, at}))
+
+	scanner := NewScanner()
+	scanner.AllowMultiple = true
+	results, err := scanner.ScanScreen(0)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{multiURI1}, resultURIs(results))
+}
+
+// TestScanScreen_TwoCodesOnOneDisplayWithoutAllowMultiple pins that a caller
+// that can offer no choice gets the first code and no refusal.
+func TestScanScreen_TwoCodesOnOneDisplayWithoutAllowMultiple(t *testing.T) {
+	withFakeDisplays(t, screenWithCodes(t, 1200, 800,
+		placedQR{multiURI1, 200, image.Pt(100, 100)},
+		placedQR{multiURI2, 200, image.Pt(850, 500)},
+	))
+
+	results, err := NewScanner().ScanScreen(0)
+
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	assert.Contains(t, []string{multiURI1, multiURI2}, results[0].URI)
 }

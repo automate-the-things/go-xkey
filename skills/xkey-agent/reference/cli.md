@@ -281,6 +281,7 @@ Usage: `xkey auth logout [flags]`
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--server` | string |  | Server URL (required) |
+| `--tls-ca` | string |  | PEM bundle of CA certificates to trust, in addition to the xKey trust store |
 
 ## xkey auth refresh
 
@@ -291,6 +292,7 @@ Usage: `xkey auth refresh [flags]`
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--server` | string |  | Server URL (required) |
+| `--tls-ca` | string |  | PEM bundle of CA certificates to trust, in addition to the xKey trust store |
 
 ## xkey auth register
 
@@ -1457,6 +1459,7 @@ Usage: `xkey oath scan [flags]`
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
+| `--backend` | string |  | Backend to store the credential in (default: backends.defaults.oath, else software) |
 | `--barrier-password-file` | string |  | Read barrier password from file (first line) |
 | `--barrier-password-stdin` | bool | false | Read the barrier password from standard input |
 | `--display` | int | -1 | Display index to scan (-1 for all displays) |
@@ -2239,6 +2242,8 @@ Inherited by subcommands:
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
+| `--barrier-password-file` | string |  | Read barrier password from file (first line) |
+| `--barrier-password-stdin` | bool | false | Read the barrier password from standard input |
 | `--local` | bool | false | use the local SSH store even when an xkmsd server is configured |
 | `--server` | string |  | Remote xkmsd URL (e.g. grpcs://host:9443, quic://host:8444, unix:///path/xkms.sock) |
 | `--tls-ca` | string |  | TLS CA certificate file used to verify the server |
@@ -2414,7 +2419,7 @@ Usage: `xkey ssh keys generate [flags]`
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
-| `--backend` | string |  | Crypto backend to generate the key on (software, tpm2, pkcs11, cloud); empty uses the server/embedded default |
+| `--backend` | string |  | Crypto backend to generate the key on (software, tpm2, pkcs11, cloud); empty uses the server/embedded default. Without a server it names a local xKey key backend, which needs an initialized barrier |
 | `--bits` | int | 0 | RSA key size (default 4096 for rsa) |
 | `--comment` | string |  | Free-form key comment |
 | `--name` | string |  | Key name (required) |
