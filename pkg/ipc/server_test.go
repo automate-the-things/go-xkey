@@ -1093,6 +1093,8 @@ func TestClientErrorMessage_NeverEchoesDetail(t *testing.T) {
 		{"barrier sealed", &DetailError{Err: ErrBarrierSealed, Detail: ": seal key id 42"}, ErrBarrierSealed.Error()},
 		{"autofill disabled", &SentinelCauseError{Sentinel: ErrAutofillDisabled, Cause: errors.New("config /home/a/x")}, ErrAutofillDisabled.Error()},
 		{"invalid message", &DetailError{Err: ErrInvalidMessage, Detail: ": unknown pkcs11 action \"x\""}, ErrInvalidMessage.Error()},
+		{"no PIV backend", &SentinelCauseError{Sentinel: ErrPKCS11Operation, Cause: &DetailError{Err: ErrPIVNoBackend, Detail: ": slot 9a"}}, ErrPIVNoBackend.Error()},
+		{"PIV key not listed", &SentinelCauseError{Sentinel: ErrPKCS11Operation, Cause: &DetailError{Err: ErrPIVKeyNotListed, Detail: ": token A"}}, ErrPIVKeyNotListed.Error()},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -15,6 +15,7 @@ package services
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -203,12 +204,41 @@ const secondPIVBackend = "second"
 
 // slotKeyStore is an in-memory software key store that states the slot of the
 // keys in slots, as a token does, and counts how often its keys are listed.
+// As a token, it knows the key named in bySlot by a lookup of the slot only,
+// and it does not list the key named hidden.
 type slotKeyStore struct {
 	xkms.ServiceBackend
 	certs   xkms.PIVCertificateStorage
 	slots   map[string]string
+	isToken bool
+	bySlot  map[string]string
+	hidden  string
 	listErr error
 	listed  atomic.Int32
+}
+
+func (s *slotKeyStore) Type() xkms.StoreType {
+	if s.isToken {
+		return xkms.StorePKCS11
+	}
+	return s.ServiceBackend.Type()
+}
+
+func (s *slotKeyStore) Signer(ctx context.Context, attrs *xkms.KeyAttributes) (crypto.Signer, error) {
+	name := s.bySlot[attrs.PIVSlot]
+	if !s.isToken || name == "" {
+		return s.ServiceBackend.Signer(ctx, attrs)
+	}
+	keys, err := s.ServiceBackend.ListKeys(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, key := range keys {
+		if key.CN == name {
+			return s.ServiceBackend.Signer(ctx, key)
+		}
+	}
+	return nil, xkms.ErrBackendKeyNotFound
 }
 
 func (s *slotKeyStore) ListKeys(ctx context.Context) ([]*xkms.KeyAttributes, error) {
@@ -222,6 +252,9 @@ func (s *slotKeyStore) ListKeys(ctx context.Context) ([]*xkms.KeyAttributes, err
 	}
 	stated := make([]*xkms.KeyAttributes, 0, len(keys))
 	for _, key := range keys {
+		if s.hidden != "" && key.CN == s.hidden {
+			continue
+		}
 		attrs := *key
 		attrs.PIVSlot = s.slots[key.CN]
 		stated = append(stated, &attrs)
@@ -239,7 +272,7 @@ func newSlotKeyStore(t *testing.T) *slotKeyStore {
 	require.NoError(t, err)
 	certs, err := xkms.NewPIVFileBackend(&xkms.PIVFileStorageConfig{DAOs: daos})
 	require.NoError(t, err)
-	return &slotKeyStore{ServiceBackend: backend, certs: certs, slots: map[string]string{}}
+	return &slotKeyStore{ServiceBackend: backend, certs: certs, slots: map[string]string{}, bySlot: map[string]string{}}
 }
 
 // addKey creates a key named keyID that states slot, or no slot if it is
@@ -247,7 +280,7 @@ func newSlotKeyStore(t *testing.T) *slotKeyStore {
 func (s *slotKeyStore) addKey(t *testing.T, keyID, slot string) *x509.Certificate {
 	t.Helper()
 	attrs := &xkms.KeyAttributes{
-		CN: keyID, KeyType: xkms.KeyTypeSigning, StoreType: s.Type(),
+		CN: keyID, KeyType: xkms.KeyTypeSigning, StoreType: s.ServiceBackend.Type(),
 		KeyAlgorithm: x509.ECDSA, ECCAttributes: &xkms.ECCAttributes{Curve: elliptic.P256()},
 	}
 	_, err := s.GenerateECDSA(context.Background(), attrs)
@@ -313,6 +346,17 @@ func newPIVIPCFixture(t *testing.T) *pivIPCFixture {
 	require.NoError(t, err)
 	f.handler = NewPKCS11IPCHandlerWithPIV(embedded, testLogger(), f.sealed.Load, f.piv)
 	return f
+}
+
+// connectToken registers a new token under name, in place of the one that had
+// the name before.
+func (f *pivIPCFixture) connectToken(t *testing.T, name string) *slotKeyStore {
+	t.Helper()
+	token := newSlotKeyStore(t)
+	token.isToken = true
+	require.NoError(t, xkms.RegisterServiceBackend(name, token))
+	require.NoError(t, xkms.RegisterPIVStore(name, token.certs))
+	return token
 }
 
 // certificate requests the certificate of slot, and checks that the caller's
@@ -449,7 +493,7 @@ func TestPKCS11IPCHandler_PIVWithoutBackend_FailsInsteadOfTheDefaultBackend(t *t
 		},
 		"no backend chosen": {
 			prepare:  func(f *pivIPCFixture) { f.piv.SetBackend("") },
-			wantSign: ErrPIVNoBackend, wantCert: ErrPIVNoBackend,
+			wantSign: ipc.ErrPIVNoBackend, wantCert: ipc.ErrPIVNoBackend,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -482,7 +526,7 @@ func TestPKCS11IPCHandler_PIVWithoutBackend_KeyNotListedByToken(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "auth", keyID)
 	_, err = listedSlotKeyID(context.Background(), "token", "9c", inSlot.Public())
-	require.ErrorIs(t, err, ErrPIVKeyNotListed)
+	require.ErrorIs(t, err, ipc.ErrPIVKeyNotListed)
 }
 
 func TestPKCS11IPCHandler_PIVWithoutBackend_BarrierSealed(t *testing.T) {

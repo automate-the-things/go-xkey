@@ -21,6 +21,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"math/big"
 	"net"
@@ -34,6 +35,7 @@ import (
 
 	"github.com/automate-the-things/go-xkey/pkg/ipc"
 	"github.com/jeremyhahn/go-xkms/pkg/xkeysigner"
+	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
 const tlsTestServer = "server.test"
@@ -75,6 +77,68 @@ func (f *pivIPCFixture) serveIPC(t *testing.T) string {
 	})
 	go srv.Serve(ctx)
 	return socketPath
+}
+
+// requestIPC sends payload to the IPC server at socketPath and returns the
+// response as it comes over the socket.
+func requestIPC(t *testing.T, socketPath string, payload *ipc.PKCS11Payload) *ipc.Response {
+	t.Helper()
+	conn, err := net.Dial("unix", socketPath)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	require.NoError(t, conn.SetDeadline(time.Now().Add(30*time.Second)))
+	require.NoError(t, json.NewEncoder(conn).Encode(&ipc.Message{Type: ipc.MessageTypePKCS11, PKCS11: payload}))
+	var resp ipc.Response
+	require.NoError(t, json.NewDecoder(conn).Decode(&resp))
+	return &resp
+}
+
+// TestPKCS11IPC_PIVRefusals_ReachTheClient checks the message a client reads
+// when a PIV request without a backend is refused: one fixed text for each
+// reason, with no detail of the backend.
+func TestPKCS11IPC_PIVRefusals_ReachTheClient(t *testing.T) {
+	for name, tc := range map[string]struct {
+		prepare  func(*testing.T, *pivIPCFixture)
+		wantCert error // nil if the certificate is given out
+		wantSign error
+	}{
+		"no backend chosen": {
+			prepare:  func(_ *testing.T, f *pivIPCFixture) { f.piv.SetBackend("") },
+			wantCert: ipc.ErrPIVNoBackend, wantSign: ipc.ErrPIVNoBackend,
+		},
+		"slot key not listed": {
+			prepare: func(t *testing.T, f *pivIPCFixture) {
+				token := f.connectToken(t, "token")
+				token.fillSlot(t, "9a", "login", "")
+				token.bySlot["9a"], token.hidden = "login", "login"
+				f.piv.SetBackend("token")
+			},
+			wantSign: ipc.ErrPIVKeyNotListed,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newPIVIPCFixture(t)
+			f.software.fillSlot(t, "9a", "piv-9a", "")
+			tc.prepare(t, f)
+			socketPath := f.serveIPC(t)
+
+			for _, request := range []struct {
+				payload *ipc.PKCS11Payload
+				want    error
+			}{
+				{&ipc.PKCS11Payload{Action: ipc.ActionGetPIVCertificate, GetPIVCertificate: &transport.GetPIVCertificateRequest{Slot: "9a", Format: "pem"}}, tc.wantCert},
+				{&ipc.PKCS11Payload{Action: ipc.ActionSign, Sign: &transport.SignRequest{KeyID: "piv-9a", Data: []byte("d"), Hash: "SHA-256"}}, tc.wantSign},
+			} {
+				resp := requestIPC(t, socketPath, request.payload)
+				if request.want == nil {
+					assert.Empty(t, resp.Error, request.payload.Action)
+					continue
+				}
+				assert.Equal(t, request.want.Error(), resp.Error, request.payload.Action)
+				assert.Nil(t, resp.PKCS11, request.payload.Action)
+			}
+		})
+	}
 }
 
 // TestPKCS11IPC_XkeysignerTLSHandshake authenticates a TLS 1.3 client with the

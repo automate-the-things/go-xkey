@@ -924,6 +924,16 @@ func (s *Server) admitPeer(conn net.Conn) bool {
 	return false
 }
 
+// Reasons a PKCS#11 handler refuses a PIV request that names no backend.
+var (
+	// ErrPIVNoBackend indicates that no backend is chosen for PIV.
+	ErrPIVNoBackend = errors.New("ipc: no backend is chosen for PIV")
+
+	// ErrPIVKeyNotListed indicates a slot whose key the backend can use but
+	// does not list, so the key has no ID a request can name.
+	ErrPIVKeyNotListed = errors.New("ipc: the backend chosen for PIV does not list the key of the slot")
+)
+
 // publicErrors are the handler error classes whose fixed sentinel text is
 // safe and useful to show a client: they describe the request or a state the
 // user can act on, never internal detail.
@@ -931,6 +941,8 @@ var publicErrors = []error{
 	ErrInvalidMessage,
 	ErrBarrierSealed,
 	ErrAutofillDisabled,
+	ErrPIVNoBackend,
+	ErrPIVKeyNotListed,
 }
 
 // clientErrorMessage returns the text sent to a client for a handler error.
