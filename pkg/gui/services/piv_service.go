@@ -1068,12 +1068,16 @@ func (s *PIVService) localSlotKey(ctx context.Context, slot string) (slotKey, er
 // token is another one. xkms knows every token by one name, which belongs to
 // the token connected last.
 func (s *PIVService) checkToken(backend slotBackend) error {
-	if backend.name != string(backendregistry.CategoryPKCS11) {
-		return nil
-	}
 	registered, err := xkms.GetBackend(backend.name)
 	if err != nil {
-		return &SentinelCauseError{Sentinel: ipc.ErrPIVTokenNotChosen, Cause: err}
+		if backend.name == string(backendregistry.CategoryPKCS11) {
+			// The app registers this name when it connects a token.
+			return &SentinelCauseError{Sentinel: ipc.ErrPIVTokenNotChosen, Cause: err}
+		}
+		return err
+	}
+	if registered.Type() != xkms.StorePKCS11 {
+		return nil
 	}
 	if token, ok := connectedTokenOf(registered); !ok || !s.isChosenToken(backend.id, token) {
 		return ipc.ErrPIVTokenNotChosen
@@ -1086,8 +1090,9 @@ func (s *PIVService) checkToken(backend slotBackend) error {
 // certificate store of a token is registered apart from its keys, so it can
 // be the store of another token.
 func (s *PIVService) checkTokenCertificate(ctx context.Context, backend slotBackend, slot string, pub crypto.PublicKey) error {
-	if backend.name != string(backendregistry.CategoryPKCS11) {
-		return nil
+	registered, err := xkms.GetBackend(backend.name)
+	if err != nil || registered.Type() != xkms.StorePKCS11 {
+		return err
 	}
 	signer, err := pivslot.Signer(ctx, backend.name, xkms.PIVSlot(strings.ToLower(slot)))
 	if err != nil {

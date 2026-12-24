@@ -110,10 +110,11 @@ func TestPKCS11IPC_PIVRefusals_ReachTheClient(t *testing.T) {
 		},
 		"slot key not listed": {
 			prepare: func(t *testing.T, f *pivIPCFixture) {
-				token := f.connectToken(t, "token")
+				f.listModuleTokensAs(t, "token", "token a")
+				token := f.connectModuleTokenAs(t, "token", 0, "token a")
 				token.fillSlot(t, "9a", "login", "")
 				token.bySlot["9a"], token.hidden = "login", "login"
-				f.piv.SetBackend("token")
+				f.piv.SetBackend("module-slot-0")
 			},
 			wantSign: ipc.ErrPIVKeyNotListed,
 		},

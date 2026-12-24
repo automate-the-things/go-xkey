@@ -725,16 +725,20 @@ func TestPKCS11IPCHandler_PIVWithoutBackend_KeyListedUnderItsOwnName(t *testing.
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newPIVIPCFixture(t)
-			token := f.connectToken(t, "token")
+			f.listModuleTokensAs(t, "token", "token a", "token b")
+			token := f.connectModuleTokenAs(t, "token", 0, "token a")
 			token.addKey(t, "other", "")
 			inSlot := token.fillSlot(t, "9a", "login", "")
 			token.bySlot["9a"] = "login"
 			token.storedAs = map[string]string{"login": "login", "copy": "login", "broken": "missing"}
 			tc.prepare(token)
-			f.piv.SetBackend("token")
+			f.piv.SetBackend("module-slot-0")
 
 			if !tc.refused {
 				f.requireSlot(t, "", "9a", inSlot)
+				// The name does not say that this is a token, its type does.
+				f.connectModuleTokenAs(t, "token", 1, "token b").fillSlot(t, "9a", "piv-9a", "9a")
+				f.requireRefused(t, ipc.ErrPIVTokenNotChosen)
 				return
 			}
 			_, err := f.signature(t, "", "piv-9a", []byte("d"))
@@ -746,7 +750,14 @@ func TestPKCS11IPCHandler_PIVWithoutBackend_KeyListedUnderItsOwnName(t *testing.
 // connectModuleToken connects a new token in slot of the module "module".
 func (f *pivIPCFixture) connectModuleToken(t *testing.T, slot int, label string) *slotKeyStore {
 	t.Helper()
-	token := f.connectToken(t, "pkcs11")
+	return f.connectModuleTokenAs(t, "pkcs11", slot, label)
+}
+
+// connectModuleTokenAs is connectModuleToken for a token that xkms knows as
+// name.
+func (f *pivIPCFixture) connectModuleTokenAs(t *testing.T, name string, slot int, label string) *slotKeyStore {
+	t.Helper()
+	token := f.connectToken(t, name)
 	configure(token, &slotTokenConfig{Library: "/lib/module.so", Slot: &slot, TokenLabel: label})
 	return token
 }
@@ -755,6 +766,29 @@ func (f *pivIPCFixture) connectModuleToken(t *testing.T, slot int, label string)
 // place: a slot for each label. A slot with an empty label has no token that
 // can be used.
 func (f *pivIPCFixture) listModuleTokens(t *testing.T, labels ...string) *backendregistry.MemoryRegistry {
+	t.Helper()
+	return f.listModuleTokensAs(t, "pkcs11", labels...)
+}
+
+// tokenRegistry gives name as the category of every entry it finds. The PIV
+// service takes the category for the name of the backend.
+type tokenRegistry struct {
+	backendregistry.Registry
+	name string
+}
+
+func (r tokenRegistry) Get(id string) (*backendregistry.RegisteredBackend, error) {
+	entry, err := r.Registry.Get(id)
+	if err != nil {
+		return nil, err
+	}
+	return &backendregistry.RegisteredBackend{
+		ID: entry.ID, Location: entry.Location, Category: backendregistry.BackendCategory(r.name), Metadata: entry.Metadata,
+	}, nil
+}
+
+// listModuleTokensAs is listModuleTokens for tokens that xkms knows as name.
+func (f *pivIPCFixture) listModuleTokensAs(t *testing.T, name string, labels ...string) *backendregistry.MemoryRegistry {
 	t.Helper()
 	registry := backendregistry.NewMemoryRegistry()
 	ids := map[string]map[string]string{"module": {}, "custom": {}}
@@ -770,7 +804,7 @@ func (f *pivIPCFixture) listModuleTokens(t *testing.T, labels ...string) *backen
 			DisplayName: id, Metadata: metadata,
 		}))
 	}
-	f.piv.SetRegistry(registry)
+	f.piv.SetRegistry(tokenRegistry{Registry: registry, name: name})
 	return registry
 }
 
