@@ -120,7 +120,7 @@ func TestApp_StartupReturningUser_UnreadableRootKeyLeavesTheConfig(t *testing.T)
 			})
 			require.NoError(t, SaveGUIConfig(app.config))
 			sealBarrierOnDisk(t, app)
-			app.barrierService = services.NewBarrierService(app.configDirPath, app.log)
+			app.barrierService = services.NewBarrierService(app.configDirPath, app.log, app.loginTokens.resolve)
 			fault := errors.New("storage fault")
 			app.barrierService.SetBaseBackendFactory(func(string) (xkmssdk.StorageBackend, error) { return nil, fault })
 

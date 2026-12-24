@@ -325,6 +325,52 @@ func TestApp_StartDataDirServices_RefusesDirectoryOutsideTheVolume(t *testing.T)
 	}
 }
 
+// A directory that exists and cannot be written is refused before a service
+// starts, and works once it is writable. The check itself writes nothing.
+func TestApp_Startup_DataDirectoryWithoutWritePermission(t *testing.T) {
+	const password = "test-password"
+	dir := t.TempDir()
+	app, window := windowedAppWith(t, func(cfg *GUIConfig) {
+		t.Setenv("XKEY_DATA_DIR", dir)
+		cfg.SetupComplete = true
+		cfg.StorageType = "barrier"
+		cfg.BarrierInitialized = true
+		cfg.BarrierStrategy = string(xkmssdk.StrategyPassphrase)
+		cfg.AppLockOnScreenLock = false
+	})
+	writable := dirWritable
+	t.Cleanup(func() { dirWritable = writable })
+	dirWritable = func(path string) error {
+		assert.Equal(t, dir, path)
+		return os.ErrPermission
+	}
+
+	app.startup(app.ctx)
+
+	assert.Contains(t, window.Events(), string(events.EventError))
+	assert.False(t, app.dataReady.Load())
+	assert.True(t, app.config.BarrierInitialized)
+	assert.ErrorIs(t, app.barrierService.Initialize(password, "passphrase"), os.ErrPermission)
+	assert.ErrorIs(t, app.initializeDataDir(), ErrDataDirInit)
+	left, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	assert.Empty(t, left)
+
+	dirWritable = writable
+	require.NoError(t, app.barrierService.Initialize(password, "passphrase"))
+	t.Cleanup(func() { app.shutdown(context.Background()) })
+	assert.True(t, app.dataDirInit)
+}
+
+func TestRequireWritable(t *testing.T) {
+	dir := t.TempDir()
+	assert.NoError(t, requireWritable(dir))
+	left, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	assert.Empty(t, left)
+	assert.ErrorIs(t, requireWritable(filepath.Join(dir, "missing")), os.ErrNotExist)
+}
+
 // A variable that names a file stops the start with an error in the window.
 // The barrier does not fall back to its default directory, the settings of a
 // returning user stay, and the barrier works once the directory is usable.

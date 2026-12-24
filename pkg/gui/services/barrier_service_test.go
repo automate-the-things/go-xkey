@@ -571,8 +571,7 @@ func TestBarrierService_DataDirFunc_UnusableDirectory(t *testing.T) {
 	require.NoError(t, NewBarrierService(configDir, slog.Default()).Initialize("default-dir-pw", "passphrase"))
 	unusable := errors.New("data directory unusable")
 	resolveErr := unusable
-	svc := NewBarrierService(configDir, slog.Default())
-	SetBarrierDataDirFunc(svc, func() (string, error) {
+	svc := NewBarrierService(configDir, slog.Default(), func() (string, error) {
 		if resolveErr != nil {
 			return "", resolveErr
 		}
@@ -595,8 +594,13 @@ func TestBarrierService_DataDirFunc_UnusableDirectory(t *testing.T) {
 	assert.True(t, svc.IsInitialized())
 	assert.Equal(t, dataDir, svc.GetSealInfo().DataDir)
 
-	svc.SetDataDir(configDir)
-	assert.False(t, svc.IsInitialized(), "a directory set later replaces the function")
+	svc.SetDataDir(filepath.Join(configDir, barrierSubdir))
+	assert.Equal(t, dataDir, svc.GetSealInfo().DataDir, "the frontend cannot replace the function")
+	resolveErr = unusable
+	assert.ErrorIs(t, svc.GetSealInfo().ProbeErr, unusable)
+	assert.True(t, svc.IsInitialized(), "the barrier is open")
+	require.NoError(t, svc.Seal())
+	assert.False(t, svc.IsInitialized())
 }
 
 // ---------------------------------------------------------------------------
@@ -683,7 +687,13 @@ func TestBarrierService_RootKeyStateUnknown(t *testing.T) {
 
 			svc.SetBaseBackendFactory(nil)
 			assert.NoError(t, svc.GetSealInfo().ProbeErr)
-			assert.NoError(t, svc.Unseal(password, "passphrase"), "the root key is as it was")
+			require.NoError(t, svc.Unseal(password, "passphrase"), "the root key is as it was")
+
+			svc.SetBaseBackendFactory(factory)
+			assert.True(t, svc.IsInitialized(), "an open barrier has a root key")
+			lock := NewAppLockService(nil, svc)
+			require.NoError(t, lock.Lock())
+			assert.False(t, svc.IsUnsealed(), "the app lock seals the barrier")
 		})
 	}
 }

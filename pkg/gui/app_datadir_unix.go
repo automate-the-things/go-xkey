@@ -21,6 +21,15 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// requireWritable returns an error when the user cannot list dir and make files
+// in it. It writes nothing: the barrier takes only an empty directory.
+func requireWritable(dir string) error {
+	if err := unix.Access(dir, unix.R_OK|unix.W_OK|unix.X_OK); err != nil {
+		return &os.PathError{Op: "access", Path: dir, Err: err}
+	}
+	return nil
+}
+
 // fileDevice returns the number of the file system that path is on.
 func fileDevice(path string) (uint64, error) {
 	var stat unix.Stat_t
