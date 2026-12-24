@@ -80,14 +80,14 @@ func (e *AuthServerChangedError) Error() string {
 		"no token was sent: check why the key changed, then %s", e.URL, pivLoginAgain(e.URL))
 }
 
-// authServerUnknownError is returned when the stored session for URL does not
+// AuthServerUnknownError is returned when the stored session for URL does not
 // record which server issued it. No token was sent.
-type authServerUnknownError struct {
+type AuthServerUnknownError struct {
 	URL string
 }
 
 // Error implements the error interface.
-func (e *authServerUnknownError) Error() string {
+func (e *AuthServerUnknownError) Error() string {
 	return fmt.Sprintf("auth: the stored session for %s does not record the key of the server that issued it; "+
 		"no token was sent: check whether the server's key changed and why, then %s", e.URL, pivLoginAgain(e.URL))
 }
@@ -173,12 +173,12 @@ func init() {
 // may be empty); a tlsCAFile given for a pinned server is checked as well. It
 // must also be the server that issued the session: a different one gives an
 // *AuthServerChangedError. A session stored without a server identity is refused
-// with an *authServerUnknownError before any connection, also when the registry
+// with an *AuthServerUnknownError before any connection, also when the registry
 // holds a pin: the pin can be younger than the session, so it does not tell who
 // issued it. No token is sent here.
 func connectSession(ctx context.Context, session *tokenstore.TokenEntry, entry *serverregistry.ServerEntry, serverURL, tlsCAFile string) (*xkms.LoginClient, loginServer, error) {
 	if session.ServerID == "" {
-		return nil, loginServer{}, &authServerUnknownError{URL: serverURL}
+		return nil, loginServer{}, &AuthServerUnknownError{URL: serverURL}
 	}
 	server, err := identifyLoginServer(ctx, authClientConfig{
 		ServerURL: serverURL,
