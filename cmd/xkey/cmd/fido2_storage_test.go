@@ -20,7 +20,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
-	"math/big"
 	"os"
 	"path/filepath"
 	"testing"
@@ -203,13 +202,12 @@ func registerTestPasskey(t *testing.T, auth *authenticator.Authenticator) testPa
 	require.NoError(t, err)
 	require.Len(t, key.X, 32)
 	require.Len(t, key.Y, 32)
+	point := append(append([]byte{0x04}, key.X...), key.Y...)
+	publicKey, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), point)
+	require.NoError(t, err)
 	return testPasskey{
-		id: append([]byte(nil), data[idLenAt+2:idEnd]...),
-		publicKey: &ecdsa.PublicKey{
-			Curve: elliptic.P256(),
-			X:     new(big.Int).SetBytes(key.X),
-			Y:     new(big.Int).SetBytes(key.Y),
-		},
+		id:        append([]byte(nil), data[idLenAt+2:idEnd]...),
+		publicKey: publicKey,
 	}
 }
 

@@ -96,13 +96,15 @@ func registerAppPasskey(t *testing.T, auth *authenticator.Authenticator) appPass
 	}
 	_, err = cbor.UnmarshalFirst(data[idEnd:], &key)
 	require.NoError(t, err)
+	point := make([]byte, 1+32+32)
+	point[0] = 0x04
+	new(big.Int).SetBytes(key.X).FillBytes(point[1:33])
+	new(big.Int).SetBytes(key.Y).FillBytes(point[33:])
+	publicKey, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), point)
+	require.NoError(t, err)
 	return appPasskey{
-		id: append([]byte(nil), data[idLenAt+2:idEnd]...),
-		publicKey: &ecdsa.PublicKey{
-			Curve: elliptic.P256(),
-			X:     new(big.Int).SetBytes(key.X),
-			Y:     new(big.Int).SetBytes(key.Y),
-		},
+		id:        append([]byte(nil), data[idLenAt+2:idEnd]...),
+		publicKey: publicKey,
 	}
 }
 
