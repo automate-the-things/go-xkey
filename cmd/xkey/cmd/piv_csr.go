@@ -22,10 +22,11 @@ import (
 	"net"
 	"net/mail"
 	"net/url"
+	"strings"
 
+	"github.com/automate-the-things/go-xkey/pkg/pivslot"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
-	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	"github.com/spf13/cobra"
 )
 
@@ -40,6 +41,10 @@ var (
 	// ErrPIVCSRInvalidSAN indicates a Subject Alternative Name flag holds a
 	// value that cannot be put in the CSR.
 	ErrPIVCSRInvalidSAN = errors.New("piv: invalid subject alternative name")
+
+	// errPIVSlotKeyAmbiguous indicates the lookup of a slot does not single
+	// out its key.
+	errPIVSlotKeyAmbiguous = pivslot.ErrKeyAmbiguous
 )
 
 // pivCSRCmd generates a CSR for a PIV slot's key.
@@ -175,33 +180,14 @@ func runPivCSR(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// generatePIVSlotCSR returns a PEM CSR signed by the slot's key. The SDK's
-// slot request (GeneratePIVCSR) has no field for Subject Alternative Names,
-// so a CSR with SANs goes through the SDK's CreateCSRWithKey, which takes
-// them together with the slot key's signer.
+// generatePIVSlotCSR returns a PEM CSR signed by the slot's key, which
+// pivSlotSigner finds with and without Subject Alternative Names.
 func generatePIVSlotCSR(ctx context.Context, backend PIVBackendType, slot xkms.PIVSlot, subject xkms.TrustedCASubject, sans *xkms.TrustedCASubjectAlternativeNames) ([]byte, error) {
-	if sans != nil {
-		signer, err := pivSlotSigner(ctx, backend, slot)
-		if err != nil {
-			return nil, err
-		}
-		return xkms.CreateCSRWithKey(&xkms.TrustedCACertificateRequest{Subject: subject, SANS: sans}, signer)
-	}
-
-	resp, err := xkms.GeneratePIVCSR(ctx, &transport.GeneratePIVCSRRequest{
-		Backend:            string(backend),
-		Slot:               string(slot),
-		Subject:            subject.CommonName,
-		Organization:       subject.Organization,
-		OrganizationalUnit: subject.OrganizationalUnit,
-		Country:            subject.Country,
-		State:              subject.Province,
-		Locality:           subject.Locality,
-	})
+	signer, err := pivSlotSigner(ctx, backend, slot)
 	if err != nil {
 		return nil, err
 	}
-	return resp.CSR, nil
+	return pivslot.CreateCSR(signer, subject, sans)
 }
 
 // pivCSRSANs reads the Subject Alternative Name flags. It returns nil when
@@ -217,7 +203,7 @@ func pivCSRSANs(cmd *cobra.Command) (*xkms.TrustedCASubjectAlternativeNames, err
 		dst   *[]string
 	}{
 		{"san", "an email address", isEmailSAN, &sans.Email},
-		{"san-dns", "a DNS name", isSANText, &sans.DNS},
+		{"san-dns", "a DNS name", isDNSSAN, &sans.DNS},
 		{"san-ip", "an IP address", func(v string) bool { return net.ParseIP(v) != nil }, &sans.IPs},
 		{"san-uri", "an absolute URI", isURISAN, &sans.URIs},
 	} {
@@ -245,8 +231,45 @@ func pivCSRSANs(cmd *cobra.Command) (*xkms.TrustedCASubjectAlternativeNames, err
 	return sans, nil
 }
 
+// Length limits of a DNS name in text form (RFC 1035, section 2.3.4).
+const (
+	maxDNSNameLen  = 253
+	maxDNSLabelLen = 63
+)
+
+// isDNSSAN reports whether v is a DNS name for a certificate: labels of
+// letters, digits and inner hyphens, after at most one leading "*." label. An
+// IP address is not a DNS name, though the labels of an IPv4 one are valid.
+func isDNSSAN(v string) bool {
+	if len(v) > maxDNSNameLen || net.ParseIP(v) != nil {
+		return false
+	}
+	for _, label := range strings.Split(strings.TrimPrefix(v, "*."), ".") {
+		if !isDNSLabel(label) {
+			return false
+		}
+	}
+	return true
+}
+
+// isDNSLabel reports whether label is 1 to 63 ASCII letters, digits and
+// hyphens that neither starts nor ends with a hyphen.
+func isDNSLabel(label string) bool {
+	if label == "" || len(label) > maxDNSLabelLen || label[0] == '-' || label[len(label)-1] == '-' {
+		return false
+	}
+	for _, r := range label {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // isSANText reports whether v is non-empty printable ASCII without spaces:
-// X.509 encodes email, DNS and URI names as IA5String.
+// X.509 encodes email and URI names as IA5String.
 func isSANText(v string) bool {
 	for _, r := range v {
 		if r <= ' ' || r > '~' {
@@ -268,43 +291,18 @@ func isURISAN(v string) bool {
 	return err == nil && u.Scheme != "" && isSANText(v)
 }
 
-// pivSlotSigner returns the signer of the key in a PIV slot, found as the
-// SDK's PIV manager finds it: by the slot's key name among the platform's own
-// keys and, on a PKCS#11 token, by the slot itself. The backend must be open
-// (ensurePIVInitialized or openPIVSlotSigner). ErrPIVSlotKeyNotFound means the
-// slot has no key this process can reach.
+// pivSlotSigner returns the signer of the key in a PIV slot, which
+// pivslot.Signer finds. The backend must be open (ensurePIVInitialized or
+// openPIVSlotSigner). ErrPIVSlotKeyNotFound means the slot has no key this
+// process can reach.
 func pivSlotSigner(ctx context.Context, backendType PIVBackendType, slot xkms.PIVSlot) (crypto.Signer, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	// The TPM backend stores certificates only: no key backend is opened for it.
 	if backendType != PIVBackendSoftware && backendType != PIVBackendPKCS11 {
 		return nil, ErrPIVSlotKeyNotFound
 	}
-	backend, err := xkms.GetBackend(string(backendType))
-	if err != nil {
-		return nil, err
-	}
-
-	name := "piv-" + string(slot)
-	keys, err := backend.ListKeys(ctx)
-	if err != nil && backendType != PIVBackendPKCS11 {
-		return nil, err
-	}
-	for _, attrs := range keys {
-		if attrs != nil && attrs.CN == name && xkms.ScopeIsSystem(attrs.TenantID) {
-			return backend.Signer(ctx, attrs)
-		}
-	}
-	if backendType != PIVBackendPKCS11 {
+	signer, err := pivslot.Signer(ctx, string(backendType), slot)
+	if errors.Is(err, pivslot.ErrKeyNotFound) {
 		return nil, ErrPIVSlotKeyNotFound
 	}
-
-	// A hardware token may not list a slot's key under the slot's key name.
-	return backend.Signer(ctx, &xkms.KeyAttributes{
-		CN:        name,
-		PIVSlot:   string(slot),
-		StoreType: backend.Type(),
-		KeyType:   xkms.KeyTypeSigning,
-	})
+	return signer, err
 }

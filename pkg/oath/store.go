@@ -58,6 +58,13 @@ type FileStore struct {
 	path   string
 	creds  map[string]*Credential
 	closed bool
+
+	// saved holds the values of each credential as they are in the file.
+	// Get and List hand out the pointers in creds, so a caller can change a
+	// credential before it calls Update; saved is what a failed Update goes
+	// back to. The secret is shared with creds, not copied: it is in locked
+	// memory, which is limited.
+	saved map[string]Credential
 }
 
 // storeData is the JSON structure for the credential file.
@@ -115,7 +122,11 @@ func (s *FileStore) Add(cred *Credential) error {
 	}
 
 	s.creds[cred.ID] = cred
-	return s.save()
+	if err := s.save(); err != nil {
+		delete(s.creds, cred.ID)
+		return err
+	}
+	return nil
 }
 
 // Get retrieves a credential by ID or name (case-insensitive).
@@ -170,7 +181,9 @@ func (s *FileStore) List() ([]*Credential, error) {
 	return creds, nil
 }
 
-// Update updates an existing credential.
+// Update updates an existing credential. When the change cannot be saved, the
+// store goes back to the saved values in a new Credential, so a pointer the
+// caller got from the store before is no longer the one the store holds.
 func (s *FileStore) Update(cred *Credential) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -188,7 +201,11 @@ func (s *FileStore) Update(cred *Credential) error {
 	}
 
 	s.creds[cred.ID] = cred
-	return s.save()
+	if err := s.save(); err != nil {
+		s.restoreSaved(cred.ID)
+		return err
+	}
+	return nil
 }
 
 // Delete removes a credential by ID or name.
@@ -202,8 +219,7 @@ func (s *FileStore) Delete(idOrName string) error {
 
 	// Try exact ID match first
 	if _, exists := s.creds[idOrName]; exists {
-		delete(s.creds, idOrName)
-		return s.save()
+		return s.deleteAndSave(idOrName)
 	}
 
 	// Try case-insensitive name match
@@ -215,12 +231,53 @@ func (s *FileStore) Delete(idOrName string) error {
 		// "\u0130"/"i" matches under ToLower but not EqualFold). Swapping it would silently change
 		// which values compare equal, so the existing equivalence is kept deliberately.
 		if strings.ToLower(cred.ID) == lower || strings.ToLower(cred.Name) == lower {
-			delete(s.creds, id)
-			return s.save()
+			return s.deleteAndSave(id)
 		}
 	}
 
 	return ErrCredentialNotFound
+}
+
+// deleteAndSave removes the credential with the given map key and saves. When
+// the save fails, the credential is put back. Must be called with the write
+// lock held.
+func (s *FileStore) deleteAndSave(id string) error {
+	cred := s.creds[id]
+	delete(s.creds, id)
+	if err := s.save(); err != nil {
+		s.creds[id] = cred
+		return err
+	}
+	return nil
+}
+
+// restoreSaved puts the last saved values of a credential back in the store,
+// in a new Credential: the caller may still hold, and have changed, the one
+// that was there. Must be called with the write lock held.
+func (s *FileStore) restoreSaved(id string) {
+	old := s.saved[id]
+	if !old.secret.IsAlive() {
+		// The caller replaced the secret through the store's own pointer,
+		// which destroyed the saved one. The file still has it.
+		if creds, err := s.read(); err == nil {
+			for _, cred := range creds {
+				if cred.ID == id {
+					old = *cred
+				} else {
+					cred.secret.Destroy()
+				}
+			}
+		}
+	}
+	s.creds[id] = &old
+}
+
+// markSaved records the current credentials as the ones in the file.
+func (s *FileStore) markSaved() {
+	s.saved = make(map[string]Credential, len(s.creds))
+	for id, cred := range s.creds {
+		s.saved[id] = *cred
+	}
 }
 
 // Close closes the store.
@@ -238,22 +295,33 @@ func (s *FileStore) Close() error {
 
 // load reads credentials from the file.
 func (s *FileStore) load() error {
-	data, err := os.ReadFile(s.path)
+	creds, err := s.read()
 	if err != nil {
 		return err
 	}
 
-	var sd storeData
-	if err := json.Unmarshal(data, &sd); err != nil {
-		return err
-	}
-
 	s.creds = make(map[string]*Credential)
-	for _, cred := range sd.Credentials {
+	for _, cred := range creds {
 		s.creds[cred.ID] = cred
 	}
+	s.markSaved()
 
 	return nil
+}
+
+// read returns the credentials that are in the file.
+func (s *FileStore) read() ([]*Credential, error) {
+	data, err := os.ReadFile(s.path)
+	if err != nil {
+		return nil, err
+	}
+
+	var sd storeData
+	if err := json.Unmarshal(data, &sd); err != nil {
+		return nil, err
+	}
+
+	return sd.Credentials, nil
 }
 
 // save writes credentials to the file.
@@ -274,7 +342,11 @@ func (s *FileStore) save() error {
 		return err
 	}
 
-	return fsutil.WriteFileAtomic(s.path, data, 0600)
+	if err := fsutil.WriteFileAtomic(s.path, data, 0600); err != nil {
+		return err
+	}
+	s.markSaved()
+	return nil
 }
 
 // MemoryStore implements Store using in-memory storage (no persistence).

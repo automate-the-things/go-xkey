@@ -246,9 +246,9 @@ beside the bare `csr`, which emits TCG-CSR-IDEVID; `lak` takes `show`,
 | browser-mode | [roadmap/web.md](roadmap/web.md) | Future: the GUI as a browser web app |
 | continual-attestation | [phone-hsm/](phone-hsm/), [agent/](agent/) | Planned: go-xkms's keeper for this machine, the phone and agent hosts; requirements in its SPEC row |
 | tpm-auto-config | [setup-wizard/](setup-wizard/) | Planned: one TPM configuration from go-xkms with `auto: true`; requirements in its SPEC row |
-| tpm-simulator-tests-only | [configuration/](configuration/) | Planned: the TPM simulator for tests only, swtpm on hosts; requirements in its SPEC row |
-| tls-no-fallback | [agent/](agent/) | Planned: no plaintext, TLS 1.3 only, no early data on the agent connection; requirements in its SPEC row |
-| tpm-honest-results | [phone-hsm/](phone-hsm/), [setup-wizard/](setup-wizard/) | Planned: no fixed boot state or unproven `software` answer, the wizard stops on TPM failure; requirements in its SPEC row |
+| tpm-simulator-tests-only | [configuration/](configuration/) | The TPM simulator is for tests only; a software TPM (swtpm) is named by socket path, address or device path; status in its SPEC row |
+| tls-no-fallback | [agent/](agent/) | The agent connection: neither side starts without its certificate, TLS 1.3 only, no early data |
+| tpm-honest-results | [phone-hsm/](phone-hsm/), [setup-wizard/](setup-wizard/) | The attestation answer to the phone, which claims no verified boot state, and what the wizard does when TPM provisioning fails |
 | barrier-pin-binding | [seal/](seal/) | Planned: the record of whether the barrier is bound to the user PIN; requirements in its SPEC row |
 | xkey-ci-coverage | [testing/](testing/) | The CI coverage gate, in [testing/coverage.md](testing/coverage.md) |
 | ca, xkey-sdk-only, authz-xkey-uid0 | none | No folder: each one's SPEC row holds its detail |

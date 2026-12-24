@@ -128,6 +128,12 @@ func (s *FIDO2DeviceService) ApproveTouchRequest() bool {
 	return false
 }
 
+// ApprovePendingTouch reports that no request is waiting: there is no touch
+// prompt on non-Linux platforms.
+func ApprovePendingTouch(_ *FIDO2DeviceService) (bool, error) {
+	return false, nil
+}
+
 // DenyTouchRequest returns false on non-Linux platforms.
 func (s *FIDO2DeviceService) DenyTouchRequest() bool {
 	return false
