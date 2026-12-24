@@ -279,10 +279,8 @@ func (c *Client) doTokenRequest(ctx context.Context, data url.Values) (*TokenRes
 		if err != nil {
 			return nil, &SentinelCauseError{Sentinel: ErrTokenRequestFailed, Cause: err}
 		}
-		if c.config.KeyThumbprint != "" {
-			if err := checkProofKey(dpopProof, c.config.KeyThumbprint); err != nil {
-				return nil, &SentinelCauseError{Sentinel: ErrTokenRequestFailed, Cause: err}
-			}
+		if err := checkProofKey(dpopProof, c.config.KeyThumbprint); err != nil {
+			return nil, &SentinelCauseError{Sentinel: ErrTokenRequestFailed, Cause: err}
 		}
 
 		// Create request

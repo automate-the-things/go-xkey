@@ -15,7 +15,9 @@ package aws
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/http"
 	"sync/atomic"
 	"testing"
@@ -104,6 +106,36 @@ func TestLogin_SignerOfAnotherKeySendsNoTokenRequest(t *testing.T) {
 	require.ErrorIs(t, err, ErrDPoPKeyMismatch)
 	assert.Nil(t, result)
 	assert.Empty(t, provider.Requests())
+}
+
+// TestClient_ProofWithAPrivateMemberIsNotSent proves that a proof whose key
+// holds more than its public half reaches no server, for a client that expects
+// no particular key, and that the error does not repeat the member's value.
+func TestClient_ProofWithAPrivateMemberIsNotSent(t *testing.T) {
+	software, err := oidc.GenerateDPoPKey()
+	require.NoError(t, err)
+	jwk := software.PublicJWK()
+
+	for _, member := range []string{"d", "p", "q", "dp", "dq", "qi", "oth", "k", "D", "\\u0064"} {
+		header := fmt.Sprintf(`{"typ":"dpop+jwt","alg":"ES256","jwk":{"kty":"EC","crv":"P-256","x":%q,"y":%q,"%s":"c2VjcmV0"}}`,
+			jwk.X, jwk.Y, member)
+		proof := base64.RawURLEncoding.EncodeToString([]byte(header)) + ".e30.c2ln"
+		for name, call := range tokenCalls {
+			t.Run(member+" "+name, func(t *testing.T) {
+				provider := awstest.NewProvider(t)
+				client, err := NewClientWithProofKey(&ClientConfig{
+					Region:                "us-east-1",
+					TokenEndpointOverride: provider.TokenEndpoint(),
+				}, funcKey(func(*oidc.DPoPProofOptions) (string, error) { return proof, nil }))
+				require.NoError(t, err)
+
+				err = call(t.Context(), client)
+				require.ErrorIs(t, err, ErrInvalidDPoPPublicKey)
+				assert.NotContains(t, err.Error(), "c2VjcmV0")
+				assert.Empty(t, provider.Requests())
+			})
+		}
+	}
 }
 
 // TestRefresh_ChecksTheExpectedThumbprint proves that a refresh signs only

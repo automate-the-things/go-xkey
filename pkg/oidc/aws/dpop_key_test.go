@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"math/big"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/oidc"
@@ -141,7 +142,8 @@ func TestClient_NilKeyOfAnotherSignerTypeIsMissing(t *testing.T) {
 }
 
 // TestCheckProofKey_RefusesAProofWithoutAUsableKey proves that a proof whose
-// key cannot be read never passes for a proof of the expected key.
+// key cannot be read, or can be read in two ways, never passes for a proof of
+// any key, with and without an expected one.
 func TestCheckProofKey_RefusesAProofWithoutAUsableKey(t *testing.T) {
 	key, err := oidc.GenerateDPoPKey()
 	require.NoError(t, err)
@@ -149,30 +151,63 @@ func TestCheckProofKey_RefusesAProofWithoutAUsableKey(t *testing.T) {
 	require.NoError(t, err)
 	proof, err := key.GenerateProof(&oidc.DPoPProofOptions{HTTPMethod: "POST", HTTPUri: "https://example.com/token"})
 	require.NoError(t, err)
-	require.NoError(t, checkProofKey(proof, thumbprint))
 
 	jwk := key.PublicJWK()
+	point, err := key.PrivateKey.PublicKey.Bytes()
+	require.NoError(t, err)
+	encode := base64.RawURLEncoding.EncodeToString
 	header := func(kty, crv, x, y string) string {
 		return fmt.Sprintf(`{"jwk":{"kty":%q,"crv":%q,"x":%q,"y":%q}}`, kty, crv, x, y)
 	}
-	for name, tc := range map[string]string{
-		"empty":            "",
-		"not JSON":         "header",
-		"no key":           `{"alg":"ES256"}`,
-		"another key type": header("OKP", "P-256", jwk.X, jwk.Y),
-		"another curve":    header("EC", "P-384", jwk.X, jwk.Y),
-		"X is not base64":  header("EC", "P-256", "*", jwk.Y),
-		"Y is not base64":  header("EC", "P-256", jwk.X, "*"),
-		"not on the curve": header("EC", "P-256", jwk.X, jwk.X),
+	// with adds members to the front of a header and of its good key.
+	with := func(inHeader, inKey string) string {
+		return fmt.Sprintf(`{%s"jwk":{%s"kty":"EC","crv":"P-256","x":%q,"y":%q}}`, inHeader, inKey, jwk.X, jwk.Y)
+	}
+	proofWith := func(header string) string { return encode([]byte(header)) + ".e30.c2ln" }
+
+	for name, good := range map[string]string{
+		"a real proof":                 proof,
+		"only the key":                 proofWith(header("EC", "P-256", jwk.X, jwk.Y)),
+		"unknown members of both":      proofWith(with(`"kid":"1",`, `"use":"sig",`)),
+		"names written with an escape": proofWith(strings.Replace(with("", ""), `"kty"`, `"\u006bty"`, 1)),
 	} {
 		t.Run(name, func(t *testing.T) {
-			spoiled := base64.RawURLEncoding.EncodeToString([]byte(tc)) + ".e30.c2ln"
-			require.ErrorIs(t, checkProofKey(spoiled, thumbprint), ErrDPoPKeyMismatch)
+			require.NoError(t, checkProofKey(good, thumbprint))
+			require.NoError(t, checkProofKey(good, ""))
 		})
 	}
-	t.Run("header is not base64", func(t *testing.T) {
-		require.ErrorIs(t, checkProofKey("*."+proof, thumbprint), ErrDPoPKeyMismatch)
-	})
+
+	for name, bad := range map[string]string{
+		"empty":                       proofWith(""),
+		"not JSON":                    proofWith("header"),
+		"not an object":               proofWith("null"),
+		"text after the object":       proofWith(with("", "") + "{}"),
+		"no key":                      proofWith(`{"alg":"ES256"}`),
+		"key is not an object":        proofWith(`{"jwk":"key"}`),
+		"another key type":            proofWith(header("OKP", "P-256", jwk.X, jwk.Y)),
+		"another curve":               proofWith(header("EC", "P-384", jwk.X, jwk.Y)),
+		"X is not base64":             proofWith(header("EC", "P-256", "*", jwk.Y)),
+		"Y is not base64":             proofWith(header("EC", "P-256", jwk.X, "*")),
+		"X is not a string":           proofWith(`{"jwk":{"kty":"EC","crv":"P-256","x":1,"y":"` + jwk.Y + `"}}`),
+		"not on the curve":            proofWith(header("EC", "P-256", jwk.X, jwk.X)),
+		"X of 31 and Y of 33 bytes":   proofWith(header("EC", "P-256", encode(point[1:32]), encode(point[32:]))),
+		"X of 33 and Y of 31 bytes":   proofWith(header("EC", "P-256", encode(point[1:34]), encode(point[34:]))),
+		"key twice":                   proofWith(with(`"jwk":{},`, "")),
+		"unknown header name twice":   proofWith(with(`"a":1,"a":2,`, "")),
+		"X twice":                     proofWith(with("", `"x":"AA",`)),
+		"X twice, once in an escape":  proofWith(with("", `"\u0078":"AA",`)),
+		"key in capitals too":         proofWith(with(`"JWK":{},`, "")),
+		"key only in capitals":        proofWith(strings.Replace(with("", ""), `"jwk"`, `"JWK"`, 1)),
+		"X in capitals too":           proofWith(with("", `"X":"AA",`)),
+		"X only in capitals":          proofWith(strings.Replace(with("", ""), `"x"`, `"X"`, 1)),
+		"key type with a Kelvin sign": proofWith(with("", "\"\u212aty\":\"EC\",")),
+		"header is not base64":        "*." + proof,
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.ErrorIs(t, checkProofKey(bad, thumbprint), ErrInvalidDPoPPublicKey)
+			require.ErrorIs(t, checkProofKey(bad, ""), ErrInvalidDPoPPublicKey)
+		})
+	}
 }
 
 // mapKey, sliceKey and chanKey are signers of the other kinds that can be nil.
