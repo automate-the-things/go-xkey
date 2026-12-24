@@ -197,6 +197,10 @@ xkey fido2 --cdp --cdp-port 9222
 This exposes the authenticator over Chrome's DevTools protocol. Anything that
 can reach that port can use it — keep it on loopback and off shared machines.
 
+Passkeys made this way come back at the next start with `--storage file` or
+`--storage barrier`, whichever `--backend` you use. With `--storage memory`
+they do not.
+
 This drives xkey's own authenticator — real backend, real PIN, real `getInfo`
 — through Chrome's virtual-authenticator slot instead of a physical device;
 it does not change what UV means or how it is reported, so a native PIN
