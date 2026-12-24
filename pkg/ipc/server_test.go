@@ -1092,6 +1092,9 @@ func TestClientErrorMessage_NeverEchoesDetail(t *testing.T) {
 		{"plain error", errors.New("backend at 10.0.0.1 unreachable"), ErrHandlerFailed.Error()},
 		{"barrier sealed", &DetailError{Err: ErrBarrierSealed, Detail: ": seal key id 42"}, ErrBarrierSealed.Error()},
 		{"autofill disabled", &SentinelCauseError{Sentinel: ErrAutofillDisabled, Cause: errors.New("config /home/a/x")}, ErrAutofillDisabled.Error()},
+		{"autofill rate limited", &SentinelCauseError{Sentinel: ErrAutofillRateLimited, Cause: errors.New("limit 10")}, ErrAutofillRateLimited.Error()},
+		{"autofill denied", &SentinelCauseError{Sentinel: ErrAutofillDenied, Cause: errors.New("rp xkey-autofill")}, ErrAutofillDenied.Error()},
+		{"autofill timed out", &SentinelCauseError{Sentinel: ErrAutofillTimedOut, Cause: errors.New("after 30s")}, ErrAutofillTimedOut.Error()},
 		{"invalid message", &DetailError{Err: ErrInvalidMessage, Detail: ": unknown pkcs11 action \"x\""}, ErrInvalidMessage.Error()},
 	}
 	for _, tt := range tests {

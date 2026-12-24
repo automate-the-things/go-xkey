@@ -16,11 +16,13 @@ package services
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -71,6 +73,7 @@ const (
 	opAutoFillTOTPAccess       audit.OperationType = "autofill_totp_access"
 	opAutoFillAuthentication   audit.OperationType = "autofill_authentication"
 	opAutoFillSave             audit.OperationType = "autofill_save"
+	opAutoFillUpdate           audit.OperationType = "autofill_update"
 	opAutoFillIgnoreDomain     audit.OperationType = "autofill_ignore_domain"
 )
 
@@ -127,7 +130,8 @@ type AutoFillService struct {
 	registrationMu   sync.Mutex
 	persistPolicy    PolicyPersistFunc
 	enterprisePolicy atomic.Pointer[EnterpriseExtensionPolicy]
-	ignoredDomains   sync.Map // map[string]bool -- domains the user chose to never save
+	ignoredDomains   sync.Map   // map[string]bool -- domains the user chose to never save
+	writeMu          sync.Mutex // serializes SaveCredential and UpdateCredential
 }
 
 // NewAutoFillService creates a new AutoFillService with secure defaults.
@@ -459,41 +463,19 @@ func (s *AutoFillService) GetCredential(id, challenge string) (*ipc.AutofillFill
 // It checks preconditions, validates inputs, deduplicates against existing
 // entries by domain + username, and creates the entry via the password store.
 func (s *AutoFillService) SaveCredential(domain, username, password, title string) (*ipc.AutofillResult, error) {
-	if err := s.checkPreconditions(); err != nil {
-		if auditErr := s.auditPreconditionFailure(opAutoFillSave, domain, err); auditErr != nil {
-			return nil, auditErr
-		}
+	if err := s.checkCredentialWrite(opAutoFillSave, domain, username, password); err != nil {
 		return nil, err
 	}
 
-	if domain == "" || username == "" || password == "" {
-		return nil, ErrAutoFillSaveInvalidInput
-	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 
-	if s.passwordSvc == nil {
-		return nil, ErrAutoFillStoreNotConfigured
-	}
-
-	// Check if the domain is on the ignored list.
-	if s.IsIgnoredDomain(domain) {
-		return nil, ErrAutoFillDomainIgnored
-	}
-
-	// Check for existing credential with same domain + username.
 	entries, err := s.passwordSvc.ListPasswords()
 	if err != nil {
 		return nil, err
 	}
-
-	url := "https://" + domain
-	for _, entry := range entries {
-		if entry.URL == "" {
-			continue
-		}
-		if xkms.AutoFillMatchesEntry(domain, entry.URL, entry.MatchPatterns) &&
-			strings.EqualFold(entry.Username, username) {
-			return &ipc.AutofillResult{Exists: true}, nil
-		}
+	if existing := existingCredentialResult(entries, domain, username, password); existing != nil {
+		return existing, nil
 	}
 
 	// Determine the title: use provided title, fall back to domain.
@@ -502,31 +484,18 @@ func (s *AutoFillService) SaveCredential(domain, username, password, title strin
 		entryTitle = domain
 	}
 
-	// Create the credential via the password service.
-	pw := &staticpw.StaticPassword{
-		Name:     entryTitle,
+	if err := s.addCredential(staticpw.StaticPassword{
+		Name:     domain + " (" + username + ")",
 		Title:    entryTitle,
 		Username: username,
 		Password: password,
-		URL:      url,
-	}
-	if addErr := s.passwordSvc.store.Add(pw); addErr != nil {
-		return nil, addErr
+		URL:      "https://" + domain,
+	}, len(entries)); err != nil {
+		return nil, err
 	}
 
-	// Audit log the save operation.
-	policy := s.policy.Load()
-	auditEnabled := policy.AuditEnabled
-	if ep := s.enterprisePolicy.Load(); ep != nil && ep.ForceAudit {
-		auditEnabled = true
-	}
-	if s.auditStore != nil && auditEnabled {
-		if auditErr := s.auditStore.LogServiceEvent(opAutoFillSave, map[string]any{
-			"domain":   domain,
-			"username": username,
-		}); auditErr != nil {
-			return nil, auditErr
-		}
+	if err := s.auditCredentialWrite(opAutoFillSave, domain, username); err != nil {
+		return nil, err
 	}
 
 	s.log.Info("credential saved from browser extension",
@@ -534,6 +503,154 @@ func (s *AutoFillService) SaveCredential(domain, username, password, title strin
 		"username", username)
 
 	return &ipc.AutofillResult{Saved: true}, nil
+}
+
+// UpdateCredential changes the password of the stored credential id, which has
+// to belong to domain and username. Every other field stays as it is. It is
+// the only autofill request that changes a stored password: SaveCredential
+// reports an existing credential and leaves it alone.
+func (s *AutoFillService) UpdateCredential(id, domain, username, password string) (*ipc.AutofillResult, error) {
+	if err := s.checkCredentialWrite(opAutoFillUpdate, domain, username, password); err != nil {
+		return nil, err
+	}
+	if id == "" {
+		return nil, ErrAutoFillInvalidID
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	entries, err := s.passwordSvc.ListPasswords()
+	if err != nil {
+		return nil, err
+	}
+	belongs := false
+	for i := range entries {
+		if entries[i].ID == id {
+			belongs = credentialMatches(&entries[i], domain, username)
+			break
+		}
+	}
+	if !belongs {
+		return nil, ErrAutoFillNotFound
+	}
+
+	pw, err := s.passwordSvc.store.Get(id)
+	if err != nil {
+		return nil, err
+	}
+	// Get also accepts a name, so make sure this is the entry checked above.
+	if pw.ID != id {
+		return nil, ErrAutoFillNotFound
+	}
+	if pw.ReadOnly {
+		return nil, ErrStaticPWReadOnly
+	}
+	pw.Password = password
+	if err := s.passwordSvc.store.Update(pw); err != nil {
+		return nil, err
+	}
+
+	if err := s.auditCredentialWrite(opAutoFillUpdate, domain, username); err != nil {
+		return nil, err
+	}
+
+	s.log.Info("credential password updated from browser extension",
+		"domain", domain,
+		"username", username)
+
+	return &ipc.AutofillResult{Updated: true}, nil
+}
+
+// checkCredentialWrite runs the checks that a save and an update share: the
+// service is enabled and unlocked, the input is complete, the store is there,
+// the rate limit is not used up and the domain is not ignored.
+func (s *AutoFillService) checkCredentialWrite(op audit.OperationType, domain, username, password string) error {
+	if err := s.checkPreconditions(); err != nil {
+		if auditErr := s.auditPreconditionFailure(op, domain, err); auditErr != nil {
+			return auditErr
+		}
+		return err
+	}
+	if domain == "" || username == "" || password == "" {
+		return ErrAutoFillSaveInvalidInput
+	}
+	if s.passwordSvc == nil {
+		return ErrAutoFillStoreNotConfigured
+	}
+	if !s.rateLimiter.Allow() {
+		return ErrAutoFillRateLimit
+	}
+	if s.IsIgnoredDomain(domain) {
+		return ErrAutoFillDomainIgnored
+	}
+	return nil
+}
+
+// auditCredentialWrite records a completed save or update.
+func (s *AutoFillService) auditCredentialWrite(op audit.OperationType, domain, username string) error {
+	auditEnabled := s.policy.Load().AuditEnabled
+	if ep := s.enterprisePolicy.Load(); ep != nil && ep.ForceAudit {
+		auditEnabled = true
+	}
+	if s.auditStore == nil || !auditEnabled {
+		return nil
+	}
+	return s.auditStore.LogServiceEvent(op, map[string]any{
+		"domain":   domain,
+		"username": username,
+	})
+}
+
+// addCredential stores pw under its name. The store derives an entry's ID from
+// the name, so when an unrelated entry already has it, a number is appended.
+// With stored entries in the store, at most that many names can be taken.
+func (s *AutoFillService) addCredential(pw staticpw.StaticPassword, stored int) error {
+	name := pw.Name
+	for n := 1; ; n++ {
+		if n > 1 {
+			pw.Name = fmt.Sprintf("%s %d", name, n)
+		}
+		candidate := pw
+		err := s.passwordSvc.store.Add(&candidate)
+		if !errors.Is(err, staticpw.ErrPasswordExists) || n > stored {
+			return err
+		}
+	}
+}
+
+// credentialMatches reports whether entry is a login of username on domain.
+func credentialMatches(entry *StaticPasswordEntry, domain, username string) bool {
+	return entry.URL != "" &&
+		xkms.AutoFillMatchesEntry(domain, entry.URL, entry.MatchPatterns) &&
+		strings.EqualFold(entry.Username, username)
+}
+
+// existingCredentialResult returns the save result for a login that is already
+// stored, or nil when there is none. It tells whether the stored password is
+// the submitted one and never contains it. When several entries match and none
+// has the submitted password, the one for exactly this host is named.
+func existingCredentialResult(entries []StaticPasswordEntry, domain, username, password string) *ipc.AutofillResult {
+	var existing *StaticPasswordEntry
+	exact := false
+	for i := range entries {
+		entry := &entries[i]
+		if !credentialMatches(entry, domain, username) {
+			continue
+		}
+		if subtle.ConstantTimeCompare([]byte(entry.Password), []byte(password)) == 1 {
+			return &ipc.AutofillResult{Exists: true}
+		}
+		u, err := url.Parse(entry.URL)
+		entryExact := err == nil && strings.EqualFold(u.Hostname(), domain)
+		if existing == nil || (entryExact && !exact) {
+			existing, exact = entry, entryExact
+		}
+	}
+	if existing == nil {
+		return nil
+	}
+	return &ipc.AutofillResult{Exists: true, PasswordDiffers: true, ExistingID: existing.ID}
 }
 
 // IgnoreDomain adds a domain to the ignored list so the extension will not
@@ -668,7 +785,7 @@ func (s *AutoFillService) HandleAutofillSearch(domain string) (*ipc.AutofillResu
 func (s *AutoFillService) HandleAutofillGet(id, challenge string) (*ipc.AutofillResult, error) {
 	fill, err := s.GetCredential(id, challenge)
 	if err != nil {
-		return nil, err
+		return nil, autofillRefusal(err)
 	}
 	return &ipc.AutofillResult{Fill: fill}, nil
 }
@@ -705,7 +822,47 @@ func (s *AutoFillService) HandleAutofillPolicy() (*ipc.AutofillResult, error) {
 
 // HandleAutofillSave implements ipc.AutofillHandler.
 func (s *AutoFillService) HandleAutofillSave(domain, username, password, title string) (*ipc.AutofillResult, error) {
-	return s.SaveCredential(domain, username, password, title)
+	result, err := s.SaveCredential(domain, username, password, title)
+	if err != nil {
+		return nil, autofillRefusal(err)
+	}
+	return result, nil
+}
+
+// HandleAutofillUpdate implements ipc.AutofillHandler.
+func (s *AutoFillService) HandleAutofillUpdate(id, domain, username, password string) (*ipc.AutofillResult, error) {
+	result, err := s.UpdateCredential(id, domain, username, password)
+	if err != nil {
+		return nil, autofillRefusal(err)
+	}
+	return result, nil
+}
+
+// autofillRefusals maps the errors a user can act on to the fixed ipc errors
+// whose text reaches the browser extension. The first match counts. An error
+// that is not listed reaches the extension as a general failure.
+var autofillRefusals = []struct{ err, public error }{
+	{ErrAutoFillDisabled, ipc.ErrAutofillDisabled},
+	{ErrAutoFillAppLocked, ipc.ErrAutofillLocked},
+	{ErrStaticPWBarrierSealed, ipc.ErrBarrierSealed},
+	{ErrAutoFillRateLimit, ipc.ErrAutofillRateLimited},
+	{ErrAutoFillDomainIgnored, ipc.ErrAutofillDomainIgnored},
+	{ErrAutoFillNotFound, ipc.ErrAutofillNotFound},
+	{ErrStaticPWReadOnly, ipc.ErrAutofillReadOnly},
+	{authenticator.ErrUserPresenceDenied, ipc.ErrAutofillDenied},
+	{authenticator.ErrUserPresenceTimeout, ipc.ErrAutofillTimedOut},
+	{context.DeadlineExceeded, ipc.ErrAutofillTimedOut},
+}
+
+// autofillRefusal wraps err in the ipc error that tells the browser extension
+// why its request was refused. The result still matches err.
+func autofillRefusal(err error) error {
+	for _, refusal := range autofillRefusals {
+		if errors.Is(err, refusal.err) {
+			return &SentinelCauseError{Sentinel: refusal.public, Cause: err}
+		}
+	}
+	return err
 }
 
 // HandleAutofillIgnoreDomain implements ipc.AutofillHandler.

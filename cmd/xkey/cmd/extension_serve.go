@@ -867,6 +867,11 @@ func (h *headlessHandler) HandleAutofillSave(domain, username, password, title s
 	return h.autofillSvc.HandleAutofillSave(domain, username, password, title)
 }
 
+// HandleAutofillUpdate implements ipc.AutofillHandler by delegating to AutoFillService.
+func (h *headlessHandler) HandleAutofillUpdate(id, domain, username, password string) (*ipc.AutofillResult, error) {
+	return h.autofillSvc.HandleAutofillUpdate(id, domain, username, password)
+}
+
 // HandleAutofillIgnoreDomain implements ipc.AutofillHandler by delegating to AutoFillService.
 func (h *headlessHandler) HandleAutofillIgnoreDomain(domain string) (*ipc.AutofillResult, error) {
 	return h.autofillSvc.HandleAutofillIgnoreDomain(domain)
