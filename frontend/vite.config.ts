@@ -58,21 +58,24 @@ export function stylesheetPaths(root: string, ids: Iterable<string>, p: path.Pla
 
 /**
  * Returns the files the stylesheets among moduleIds read: each stylesheet
- * and what PostCSS inlined into it, from read (stylesheet file to the files
- * it read). moduleIds are the ids of the modules the emitted chunks hold,
- * so a stylesheet whose importing module the build dropped (an unused
- * `?inline` import) is not among them, and neither is what it imports.
+ * and what PostCSS inlined into it, from read (the module id PostCSS
+ * processed to the files it read). moduleIds are the ids of the modules the
+ * emitted chunks hold, so a stylesheet whose importing module the build
+ * dropped (an unused `?inline` import) is not among them, and neither is
+ * what it imports. The ids are matched whole, query included: Vite processes
+ * each variant of a stylesheet as a module of its own, and a `?raw` one,
+ * which holds the source text, is not processed at all.
  */
 export function shippedStylesheets(
   read: Map<string, Iterable<string>>,
   moduleIds: Iterable<string>,
   p: path.PlatformPath = path,
 ): string[] {
-  const byFile = new Map<string, Iterable<string>>();
-  for (const [file, deps] of read) byFile.set(p.normalize(file), deps);
+  const byId = new Map<string, Iterable<string>>();
+  for (const [id, deps] of read) byId.set(p.normalize(id), deps);
   const shipped = new Set<string>();
   for (const id of moduleIds) {
-    const deps = byFile.get(p.normalize(id.split('?')[0]));
+    const deps = byId.get(p.normalize(id));
     if (deps) for (const dep of deps) shipped.add(dep);
   }
   return [...shipped];
@@ -113,7 +116,7 @@ export function aliasLines(
  * resolved aliases beside it (the inventory finds the vendored go-xkms SDK
  * through them).
  */
-function stylesheetRecord(): { postcss: PostcssPlugin; vite: Plugin } {
+export function stylesheetRecord(): { postcss: PostcssPlugin; vite: Plugin } {
   const read = new Map<string, Set<string>>();
   let shipped: string[] = [];
   let aliases: string[] = [];
@@ -122,13 +125,14 @@ function stylesheetRecord(): { postcss: PostcssPlugin; vite: Plugin } {
     postcss: {
       postcssPlugin: 'xkey-stylesheet-record',
       OnceExit(css, { result }) {
-        const file = css.source?.input.file;
-        if (!file) return;
-        const deps = read.get(file) ?? new Set<string>([file]);
+        // Vite names the module id here, its query included.
+        const id = css.source?.input.file;
+        if (!id) return;
+        const deps = read.get(id) ?? new Set<string>([id.split('?')[0]]);
         for (const message of result.messages) {
           if (message.type === 'dependency' && typeof message.file === 'string') deps.add(message.file);
         }
-        read.set(file, deps);
+        read.set(id, deps);
       },
     },
     vite: {

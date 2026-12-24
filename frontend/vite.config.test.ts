@@ -1,7 +1,10 @@
 // @vitest-environment node
 import { describe, it, expect } from 'vitest';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
 import path from 'path';
-import { aliasLines, dependencyFile, shippedStylesheets, stylesheetPaths } from './vite.config';
+import { build } from 'vite';
+import { aliasLines, dependencyFile, shippedStylesheets, stylesheetPaths, stylesheetRecord } from './vite.config';
 
 /**
  * Vite reports module IDs with forward slashes on every platform. The
@@ -68,7 +71,8 @@ describe('stylesheetPaths', () => {
 describe('shippedStylesheets', () => {
   const read = new Map<string, string[]>([
     ['/f/src/app.css', ['/f/src/app.css', '/f/node_modules/tailwindcss/index.css']],
-    ['/f/src/unused.css', ['/f/src/unused.css', '/f/node_modules/unused-pkg/x.css']],
+    // Vite hands PostCSS the module's whole id, its query included.
+    ['/f/src/unused.css?inline', ['/f/src/unused.css', '/f/node_modules/unused-pkg/x.css']],
   ]);
 
   it('keeps what a stylesheet an emitted chunk holds read', () => {
@@ -91,12 +95,79 @@ describe('shippedStylesheets', () => {
     ]);
   });
 
+  it('drops the ?inline reads of a stylesheet a chunk holds only as ?raw or ?url', () => {
+    for (const query of ['?raw', '?url', '?inline&raw', '']) {
+      expect(shippedStylesheets(read, [`/f/src/unused.css${query}`], path.posix)).toEqual([]);
+    }
+    expect(shippedStylesheets(read, ['/f/src/app.css?raw'], path.posix)).toEqual([]);
+  });
+
   it('matches a slash-separated Vite id to the native PostCSS path on Windows', () => {
     const win = new Map([['C:\\f\\src\\app.css', ['C:\\f\\node_modules\\tailwindcss\\index.css']]]);
     expect(shippedStylesheets(win, ['C:/f/src/app.css'], path.win32)).toEqual([
       'C:\\f\\node_modules\\tailwindcss\\index.css',
     ]);
   });
+});
+
+/**
+ * What the tests above take for granted (the ids PostCSS and the chunks
+ * name, and the modules the bundler drops), checked on a real production
+ * build of a small app: it writes the record the licence inventory reads.
+ */
+describe('stylesheetRecord', () => {
+  it('records the stylesheets a production build ships, and no dropped or raw one', async () => {
+    const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'xkey-stylesheet-record-')));
+    const write = (file: string, text: string) => {
+      mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+      writeFileSync(path.join(root, file), text);
+    };
+    try {
+      for (const name of ['app-pkg', 'kept-pkg', 'dropped-pkg', 'raw-pkg', 'url-pkg']) {
+        write(`node_modules/${name}/package.json`, JSON.stringify({ name, version: '1.0.0' }));
+        write(`node_modules/${name}/index.css`, `.${name} { color: red; }\n`);
+      }
+      write('index.html', '<script type="module" src="/src/main.js"></script>\n');
+      write('src/app.css', '@import "app-pkg/index.css";\n.app { color: blue; }\n');
+      write('src/kept.css', '@import "kept-pkg/index.css";\n.kept { color: blue; }\n');
+      write('src/dropped.css', '@import "dropped-pkg/index.css";\n.dropped { color: blue; }\n');
+      write('src/mixed.css', '@import "raw-pkg/index.css";\n.mixed { color: blue; }\n');
+      write('src/linked.css', '@import "url-pkg/index.css";\n.linked { color: blue; }\n');
+      write('src/main.js', [
+        "import './app.css';",
+        "import kept from './kept.css?inline';",
+        "import dropped from './dropped.css?inline';",
+        "import raw from './mixed.css?raw';",
+        "import mixed from './mixed.css?inline';",
+        "import linked from './linked.css?url';",
+        'console.log(kept, raw, linked);',
+        '',
+      ].join('\n'));
+
+      const record = stylesheetRecord();
+      await build({
+        root,
+        configFile: false,
+        logLevel: 'silent',
+        plugins: [record.vite],
+        css: { postcss: { plugins: [record.postcss] } },
+      });
+
+      expect(readFileSync(path.join(root, 'node_modules/.cache/xkey-licence/stylesheets.txt'), 'utf8')).toBe(
+        [
+          'node_modules/app-pkg/index.css',
+          'node_modules/kept-pkg/index.css',
+          'node_modules/url-pkg/index.css',
+          'src/app.css',
+          'src/kept.css',
+          'src/linked.css',
+          '',
+        ].join('\n'),
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
 
 /**
