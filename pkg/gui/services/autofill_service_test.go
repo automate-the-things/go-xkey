@@ -228,6 +228,98 @@ func TestAutoFillService_SetPolicy_DeniedByEnterprisePolicy(t *testing.T) {
 	assert.Equal(t, "user_can_configure_extension", denied.Field)
 }
 
+func TestAutoFillService_SetPolicy_SaveFails(t *testing.T) {
+	svc := NewAutoFillService(nil, nil, nil, nil, nil)
+	before := xkms.DefaultAutoFillPolicy()
+	before.MaxFillsPerMinute = 1
+	require.NoError(t, svc.SetPolicy(before))
+	saveErr := errors.New("disk full")
+	svc.SetPolicyPersistFunc(func(*xkms.AutoFillPolicy) error { return saveErr })
+
+	changed := xkms.DefaultAutoFillPolicy()
+	changed.FillMode = xkms.FillModeAutoFill
+	changed.MaxFillsPerMinute = 100
+	require.ErrorIs(t, svc.SetPolicy(changed), saveErr)
+
+	assert.Same(t, before, svc.GetPolicy())
+	assert.True(t, svc.rateLimiter.Allow())
+	assert.False(t, svc.rateLimiter.Allow(), "the old limit of one fill must stay in effect")
+}
+
+func TestApplyAutoFillPolicy_DoesNotSave(t *testing.T) {
+	svc := NewAutoFillService(nil, nil, nil, nil, nil)
+	saves := 0
+	svc.SetPolicyPersistFunc(func(*xkms.AutoFillPolicy) error { saves++; return nil })
+	policy := xkms.DefaultAutoFillPolicy()
+
+	require.NoError(t, ApplyAutoFillPolicy(svc, policy))
+	assert.Same(t, policy, svc.GetPolicy())
+	assert.Zero(t, saves)
+
+	require.NoError(t, svc.SetPolicy(policy))
+	assert.Equal(t, 1, saves)
+}
+
+func TestAutoFillService_SetPolicy_EnterpriseFieldsCannotBeWeakened(t *testing.T) {
+	enterprise := &EnterpriseExtensionPolicy{
+		Enabled:               true,
+		UserCanConfigure:      true,
+		RequireAuthentication: true,
+		ForceAudit:            true,
+		AllowedDomains:        []string{"one.example", "two.example"},
+		BlockedDomains:        []string{"two.example"},
+		MaxFillsPerMinute:     5,
+	}
+	tests := []struct {
+		name    string
+		change  func(p *xkms.AutoFillPolicy)
+		wantErr error
+	}{
+		{"as strict", func(*xkms.AutoFillPolicy) {}, nil},
+		{"stricter", func(p *xkms.AutoFillPolicy) {
+			p.MaxFillsPerMinute = 2
+			p.AllowedDomains = []string{"one.example"}
+			p.BlockedDomains = []string{"three.example"}
+		}, nil},
+		{"no authentication", func(p *xkms.AutoFillPolicy) { p.RequireAuthentication = false }, ErrAutoFillPolicyEnforced},
+		{"no audit", func(p *xkms.AutoFillPolicy) { p.AuditEnabled = false }, ErrAutoFillPolicyEnforced},
+		{"higher limit", func(p *xkms.AutoFillPolicy) { p.MaxFillsPerMinute = 6 }, ErrAutoFillPolicyEnforced},
+		{"no limit", func(p *xkms.AutoFillPolicy) { p.MaxFillsPerMinute = 0 }, ErrAutoFillPolicyEnforced},
+		{"allows a blocked site", func(p *xkms.AutoFillPolicy) {
+			p.AllowedDomains = []string{"two.example"}
+		}, ErrAutoFillPolicyEnforced},
+		{"allows a site that is not permitted", func(p *xkms.AutoFillPolicy) {
+			p.AllowedDomains = []string{"one.example", "three.example"}
+		}, ErrAutoFillPolicyEnforced},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc := NewAutoFillService(nil, nil, nil, nil, nil)
+			svc.SetEnterprisePolicy(enterprise)
+			saved := false
+			svc.SetPolicyPersistFunc(func(*xkms.AutoFillPolicy) error { saved = true; return nil })
+			before := svc.GetPolicy()
+			policy := xkms.DefaultAutoFillPolicy()
+			policy.RequireAuthentication = true
+			policy.AuditEnabled = true
+			policy.MaxFillsPerMinute = 5
+			tt.change(policy)
+
+			err := svc.SetPolicy(policy)
+
+			if tt.wantErr == nil {
+				require.NoError(t, err)
+				assert.Same(t, policy, svc.GetPolicy())
+				assert.True(t, saved)
+				return
+			}
+			require.ErrorIs(t, err, tt.wantErr)
+			assert.Same(t, before, svc.GetPolicy())
+			assert.False(t, saved, "a refused policy must not be saved")
+		})
+	}
+}
+
 func TestAutoFillService_GetAutoFillPolicy(t *testing.T) {
 	svc := NewAutoFillService(nil, nil, nil, nil, nil)
 	result := svc.GetAutoFillPolicy()
