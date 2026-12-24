@@ -35,6 +35,21 @@ func (e *SSHHostKeyMissingHostError) Error() string {
 	return "ssh_hostkey_service: host is required"
 }
 
+// RenameInterruptedError refuses the rename of a password folder into its own
+// subfolder or parent, because an earlier rename stopped halfway and it is not
+// known which entries that one has moved.
+type RenameInterruptedError struct {
+	// Entry is the name of the entry that is in both folders.
+	Entry                string
+	OldFolder, NewFolder string
+}
+
+func (e *RenameInterruptedError) Error() string {
+	return fmt.Sprintf("staticpw_service: an earlier rename of folder %q to %q was interrupted: "+
+		"entry %q exists twice; delete one copy and move the entries that are left by hand",
+		e.OldFolder, e.NewFolder, e.Entry)
+}
+
 // SSHRemoteUnavailableError indicates a remote xkms backend was selected for
 // SSH but no remote connection is available.
 type SSHRemoteUnavailableError struct {

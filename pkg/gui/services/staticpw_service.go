@@ -537,8 +537,10 @@ func entriesInFolder(all []*staticpw.StaticPassword, folder string) ([]*staticpw
 // RenameFolder renames a folder, moving every entry and subfolder beneath it
 // to the new path. It changes nothing when the folder holds a read-only entry
 // (ErrStaticPWReadOnly), when an entry already has the name and folder one of
-// the moved entries would get (staticpw.ErrPasswordExists), or when either
-// path is empty (ErrStaticPWInvalidFolderPath).
+// the moved entries would get (staticpw.ErrPasswordExists), when it cannot tell
+// which entries an interrupted rename has moved already
+// (*RenameInterruptedError), or when either path is empty
+// (ErrStaticPWInvalidFolderPath).
 //
 // Entries move one at a time. When a step fails the rename stops, with every
 // entry under either the old or the new path, and repeating it moves the rest.
@@ -613,16 +615,12 @@ func (s *StaticPasswordService) renameFolder(oldPath, newPath string) error {
 		taken[staticpw.GenerateID(pw.Name, pw.FolderPath)] = pw
 	}
 	arrived := make(map[*staticpw.StaticPassword]struct{})
+	var interrupted *staticpw.StaticPassword // the last entry with such a copy
 	for _, pw := range moving {
-		newID := staticpw.GenerateID(pw.Name, newPath+pw.FolderPath[len(oldPath):])
-		if newID == staticpw.GenerateID(pw.Name, pw.FolderPath) {
-			continue
-		}
-		if holder, exists := taken[newID]; exists {
-			if !isCopy(holder, pw) {
-				return staticpw.ErrPasswordExists
-			}
+		holder, exists := taken[staticpw.GenerateID(pw.Name, newPath+pw.FolderPath[len(oldPath):])]
+		if exists && holder != pw && isCopy(holder, pw) {
 			arrived[holder] = struct{}{}
+			interrupted = pw
 		}
 	}
 	// Such a copy is at its new path already, which can be in oldPath too.
@@ -630,6 +628,15 @@ func (s *StaticPasswordService) renameFolder(oldPath, newPath string) error {
 		_, there := arrived[pw]
 		return there
 	})
+	for _, pw := range moving {
+		if interrupted != nil && pw != interrupted && mayHaveMoved(pw, interrupted, taken, oldPath, newPath) {
+			return &RenameInterruptedError{Entry: interrupted.Name, OldFolder: oldPath, NewFolder: newPath}
+		}
+		holder, exists := taken[staticpw.GenerateID(pw.Name, newPath+pw.FolderPath[len(oldPath):])]
+		if exists && holder != pw && !isCopy(holder, pw) {
+			return staticpw.ErrPasswordExists
+		}
+	}
 
 	folders, err := s.store.ListFolders()
 	if err != nil {
@@ -644,6 +651,23 @@ func (s *StaticPasswordService) renameFolder(oldPath, newPath string) error {
 	}
 
 	return s.moveFolderMarkers(markers, folders, oldPath, newPath)
+}
+
+// mayHaveMoved reports whether pw, which is in oldPath, can be there because an
+// interrupted rename of oldPath to newPath has moved it already. That is only
+// possible when one path is inside the other. interrupted is the entry at which
+// that rename stopped, and taken holds the entries by their ID.
+//
+// Entries move in the order of the store's list, by name, so an entry with a
+// later name has not moved. Neither has an entry whose old place is taken: a
+// rename that finds its new places taken moves nothing.
+func mayHaveMoved(pw, interrupted *staticpw.StaticPassword, taken map[string]*staticpw.StaticPassword, oldPath, newPath string) bool {
+	if !inFolder(pw.FolderPath, newPath) ||
+		strings.ToLower(pw.Name) > strings.ToLower(interrupted.Name) {
+		return false
+	}
+	_, exists := taken[staticpw.GenerateID(pw.Name, oldPath+pw.FolderPath[len(newPath):])]
+	return !exists
 }
 
 // isCopy reports whether a and b are the same entry at two paths. The store
