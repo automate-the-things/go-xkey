@@ -28,6 +28,7 @@ import (
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
+	guiapp "github.com/automate-the-things/go-xkey/pkg/gui"
 	"github.com/automate-the-things/go-xkey/pkg/luks"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
@@ -281,7 +282,7 @@ func initConfig() error {
 		cfg, err = xkeyconfig.Load()
 	}
 	if err != nil {
-		return &ConfigError{Operation: "load_config", Err: err}
+		return &ConfigError{Operation: opLoadConfig, Err: err}
 	}
 
 	loadedConfig = cfg
@@ -359,6 +360,9 @@ func parseLogLevel(level string) slog.Level {
 	}
 }
 
+// opLoadConfig is the ConfigError operation of loading the config file.
+const opLoadConfig = "load_config"
+
 // ConfigError represents a configuration-related error.
 type ConfigError struct {
 	Operation string
@@ -374,8 +378,13 @@ func (e *ConfigError) Error() string {
 	return fmt.Sprintf("config %s failed: %v", e.Operation, e.Err)
 }
 
-// Unwrap returns the underlying error.
+// Unwrap returns the underlying error. A config file that cannot be loaded
+// also matches guiapp.ErrConfigLoad, as it does where a command reads its TPM
+// settings from the same file.
 func (e *ConfigError) Unwrap() error {
+	if e.Operation == opLoadConfig {
+		return &guiapp.SentinelCauseError{Sentinel: guiapp.ErrConfigLoad, Cause: e.Err}
+	}
 	return e.Err
 }
 

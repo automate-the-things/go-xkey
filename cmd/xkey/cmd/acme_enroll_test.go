@@ -191,3 +191,56 @@ func TestOpenACMETPMModule_RefusedConfigFile(t *testing.T) {
 		})
 	}
 }
+
+// TestACMEEnroll_RefusedConfigFile runs the real command: the root command
+// loads the config file before the enrollment does, and its error matches the
+// same config load error and cause, with the message it always had.
+func TestACMEEnroll_RefusedConfigFile(t *testing.T) {
+	loop := filepath.Join(t.TempDir(), "xkey.yaml")
+	require.NoError(t, os.Symlink(loop, loop))
+	refused := filepath.Join(t.TempDir(), "xkey.yaml")
+	require.NoError(t, os.WriteFile(refused, []byte("tpm:\n  platform-pcrs: [7, 16]\n"), 0o600))
+
+	env := newACMETestEnv(t)
+	tpm := stubACMETPMModule(t)
+
+	for name, tt := range map[string]struct {
+		path  string
+		cause error
+	}{
+		"loop of symbolic links": {path: loop, cause: syscall.ELOOP},
+		"refused PCR set":        {path: refused, cause: xkms.ErrTPMPlatformPCRResettable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			isolateProvisionEnv(t)
+			isolateConfigFlags(t)
+			resetCommandFlagsForTest(t, RootCmd)
+			savedHome, savedExplicit := resolvedHome, logLevelExplicit
+			t.Cleanup(func() {
+				resolvedHome, logLevelExplicit = savedHome, savedExplicit
+				RootCmd.SetArgs(nil)
+			})
+
+			RootCmd.SetArgs(append([]string{"acme", "enroll", "--config", tt.path,
+				"--challenge", sdkacme.ACMEChallengeTypeEnroll01, "--ip", "192.0.2.7",
+				"--data-dir", t.TempDir()}, env.common()...))
+			err := RootCmd.Execute()
+
+			var configErr *ConfigError
+			require.ErrorAs(t, err, &configErr)
+			assert.ErrorIs(t, err, guiapp.ErrConfigLoad)
+			assert.ErrorIs(t, err, tt.cause)
+			assert.Equal(t, "config load_config failed: "+configErr.Err.Error(), err.Error())
+			assert.False(t, tpm.opened, "the TPM must not be opened")
+			assert.Nil(t, env.fake.enrollConfig, "the ACME client must not be reached")
+		})
+	}
+}
+
+// TestConfigError_OnlyLoadMatchesErrConfigLoad guards old behaviour: the other
+// operations of ConfigError match their cause alone, as before.
+func TestConfigError_OnlyLoadMatchesErrConfigLoad(t *testing.T) {
+	err := &ConfigError{Operation: "open_log_file", Path: "/tmp/x.log", Err: os.ErrPermission}
+	assert.ErrorIs(t, err, os.ErrPermission)
+	assert.NotErrorIs(t, err, guiapp.ErrConfigLoad)
+}
