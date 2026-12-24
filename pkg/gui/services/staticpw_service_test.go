@@ -1949,22 +1949,18 @@ func TestStaticPasswordService_DeleteEntryNamedLikeAnID(t *testing.T) {
 	require.Empty(t, storedSecrets(t, store))
 }
 
-// TestStaticPasswordService_UpdatePassword_KeepsRenamedFolderCase saves an edit
-// dialog that was opened before a rename that changes only letter case.
-func TestStaticPasswordService_UpdatePassword_KeepsRenamedFolderCase(t *testing.T) {
+// TestStaticPasswordService_UpdatePassword_StoresSubmittedFolder saves an edit
+// that changes only the letter case of the folder, which keeps the ID, and one
+// that changes the folder.
+func TestStaticPasswordService_UpdatePassword_StoresSubmittedFolder(t *testing.T) {
 	svc, store := newTestStaticPWService(t)
 	addTestEntries(t, store, map[string]string{"work/sub/a": "secret-a"})
-	loaded, err := svc.GetPassword(staticpw.GenerateID("a", "work/sub"))
-	require.NoError(t, err)
-
-	require.NoError(t, svc.RenameFolder("work", "Work"))
 	save := UpdatePasswordParams{
-		ID: loaded.ID, Name: loaded.Name, Password: "secret-new", FolderPath: loaded.FolderPath,
+		ID: staticpw.GenerateID("a", "work/sub"), Name: "a", Password: "secret-new", FolderPath: "Work/sub",
 	}
 	require.NoError(t, svc.UpdatePassword(save))
 	require.Equal(t, map[string]string{"Work/sub/a": "secret-new"}, storedSecrets(t, store))
 
-	// Another folder is still written.
 	save.FolderPath = "Home"
 	require.NoError(t, svc.UpdatePassword(save))
 	require.Equal(t, map[string]string{"Home/a": "secret-new"}, storedSecrets(t, store))

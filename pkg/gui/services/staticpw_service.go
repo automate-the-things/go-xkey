@@ -420,11 +420,7 @@ func (s *StaticPasswordService) UpdatePassword(params UpdatePasswordParams) erro
 	existing.URL = params.URL
 	existing.MatchPatterns = params.MatchPatterns
 	existing.Notes = params.Notes
-	// A folder that differs only in letter case is what the caller loaded before
-	// a rename of the folder; only RenameFolder changes the case.
-	if !strings.EqualFold(existing.FolderPath, params.FolderPath) {
-		existing.FolderPath = params.FolderPath
-	}
+	existing.FolderPath = params.FolderPath
 
 	if params.ExpiresAt != "" {
 		expiresAt, err := time.Parse(time.RFC3339, params.ExpiresAt)
