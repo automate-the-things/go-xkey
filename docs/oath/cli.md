@@ -121,7 +121,7 @@ xkey oath remove "GitHub" "AWS" "Slack"
 ## `xkey oath scan`
 
 Captures the desktop display(s) and decodes a QR code into a credential.
-The credential goes to the default backend; `scan` has no `--backend` flag.
+The credential goes to the default backend, or to the one `--backend` names.
 
 | Flag | Default | Description |
 |---|---|---|
@@ -130,7 +130,8 @@ The credential goes to the default backend; `scan` has no `--backend` flag.
 | `--display` | `-1` | Display index to scan (`-1` = all) |
 | `--list-displays` | `false` | List available displays and exit |
 | `-y, --yes` | `false` | Skip the confirmation prompt |
-| `--index` | `-1` | Select a QR code by index when multiple are found, which needs several displays: one code at most is read from each (without it, several codes list and fail with `ErrOATHMultipleQRFound`) |
+| `--index` | (unset) | QR code to add, from 0 to the number of codes minus 1 (without the flag, a single code is taken and several codes are listed and fail with `ErrOATHMultipleQRFound`) |
+| `--backend` | `backends.defaults.oath`, else `software` | Backend to store the credential in |
 | `--barrier-password-stdin`, `--barrier-password-file` | | Same as `add` |
 
 ```bash
