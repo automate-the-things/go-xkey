@@ -8,8 +8,12 @@ const sources = import.meta.glob<string>(['/src/**/*.{ts,svelte}', '!/src/**/*.t
   query: '?raw', import: 'default', eager: true,
 });
 
-/** The one call without a bound method that the tree may hold. */
-const EXCEPTION = { file: '/src/lib/components/PairAgentDialog.svelte', service: 'AgentService', method: 'Pair' };
+/** The calls without a bound method that the tree may hold, each exactly once. */
+const EXCEPTIONS = [
+  { file: '/src/lib/components/PairAgentDialog.svelte', service: 'AgentService', method: 'Pair' },
+  // The method is not bound. Issue #117 waits for a decision whether to bind, rework or remove the field.
+  { file: '/src/views/Settings.svelte', service: 'PINService', method: 'SetPINMaxAttempts' },
+];
 
 /**
  * The calls that take the method from a parameter or a reactive value, so the
@@ -28,13 +32,20 @@ const UNNAMED = [
 const bound = boundMethods(declarations);
 const calls = Object.entries(sources).flatMap(([file, source]) => backendCalls(file, source));
 
-const isException = (call: (typeof calls)[number]) =>
-  call.file === EXCEPTION.file && call.services.includes(EXCEPTION.service) && call.methods.includes(EXCEPTION.method);
+type Call = (typeof calls)[number];
+type Exception = (typeof EXCEPTIONS)[number];
+
+const matches = (call: Call, { file, service, method }: Exception) =>
+  call.file === file && call.services.includes(service) && call.methods.includes(method);
+const isException = (call: Call) => EXCEPTIONS.some((exception) => matches(call, exception));
+const occurrences = ({ file, service, method }: Exception, count: number) =>
+  `${file}: ${service}.${method} occurs ${count} time(s)`;
 
 describe('calls to bound Go methods', () => {
   it('name a bound method and pass its number of arguments', () => {
     expect(bound.size).toBeGreaterThan(0);
-    expect(calls.filter(isException)).toHaveLength(1);
+    expect(EXCEPTIONS.map((exception) => occurrences(exception, calls.filter((call) => matches(call, exception)).length)))
+      .toEqual(EXCEPTIONS.map((exception) => occurrences(exception, 1)));
     const checked = calls.filter((call) => isNamed(call) && !isException(call));
     expect(checked.length).toBeGreaterThan(0);
     expect(checked.flatMap((call) => callProblems(call, bound))).toEqual([]);
