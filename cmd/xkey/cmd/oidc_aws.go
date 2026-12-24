@@ -29,6 +29,7 @@ import (
 
 	"github.com/automate-the-things/go-xkey/pkg/oidc/aws"
 	"github.com/automate-the-things/go-xkey/pkg/oidc/handlers"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
 	"github.com/jeremyhahn/go-xkms/sdk/go/oidc"
 	"github.com/spf13/cobra"
@@ -344,6 +345,44 @@ func runAWSAutoRefresh(client *aws.Client, refreshToken, region, profile, creden
 // exists so a test can end the loop deterministically instead of sending the
 // process a real signal, as with runAutoRefresh.
 func runAWSAutoRefreshWithWriter(client *aws.Client, refreshToken, region, profile, credentialsFile, output, execCmd, sessionStore, providerName string, interval time.Duration, logWriter io.Writer, stop <-chan struct{}) error {
+	return runAWSAutoRefreshSaving(client, refreshToken, region, profile,
+		credentialsFile, output, execCmd, sessionStore, providerName, interval, logWriter, stop, nil)
+}
+
+// awsRefreshTokenSaver returns a function that replaces the refresh token of
+// the session in store, where stored is the token the session holds now.
+//
+// The store holds one session, which a new login overwrites and which can be
+// removed while the worker runs. A session that no longer holds the token this
+// worker put there is therefore left as it is.
+func awsRefreshTokenSaver(store *awsCLISessionStore, stored string) func(refreshToken string) error {
+	return func(refreshToken string) error {
+		if refreshToken == stored {
+			return nil
+		}
+		session, err := store.Load()
+		if errors.Is(err, xkms.ErrStorageNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if session.RefreshToken != stored {
+			return nil
+		}
+		session.RefreshToken = refreshToken
+		if err := store.Save(*session); err != nil {
+			return err
+		}
+		stored = refreshToken
+		return nil
+	}
+}
+
+// runAWSAutoRefreshSaving is runAWSAutoRefreshWithWriter with a function that
+// saves the refresh token of each successful refresh. A nil saveRefreshToken
+// saves nothing.
+func runAWSAutoRefreshSaving(client *aws.Client, refreshToken, region, profile, credentialsFile, output, execCmd, sessionStore, providerName string, interval time.Duration, logWriter io.Writer, stop <-chan struct{}, saveRefreshToken func(refreshToken string) error) error {
 	if logWriter == nil {
 		logWriter = os.Stdout
 	}
@@ -403,6 +442,14 @@ func runAWSAutoRefreshWithWriter(client *aws.Client, refreshToken, region, profi
 				continue
 			}
 			refreshToken = nextRefreshToken
+			// The token just presented may be spent, so its replacement is
+			// saved before anything below can fail. A failed save does not
+			// cost this refresh its credentials.
+			if saveRefreshToken != nil {
+				if err := saveRefreshToken(refreshToken); err != nil {
+					log("  Warning: failed to save the refreshed session: %v\n", err)
+				}
+			}
 
 			// Convert and output
 			tokenData, err := tokenResp.ToTokenData(region)
@@ -610,7 +657,11 @@ func runAWSBackgroundWorker(cmd *cobra.Command, args []string) (err error) {
 	}
 
 	// Load stored session
-	session, err := loadAWSSession(cmd, sessionStoreOverride)
+	store, err := openAWSSessionStore(cmd, sessionStoreOverride)
+	if err != nil {
+		return &SentinelCauseError{Sentinel: ErrAWSSessionLoadFailed, Cause: err}
+	}
+	session, err := store.Load()
 	if err != nil {
 		return &SentinelCauseError{Sentinel: ErrAWSSessionLoadFailed, Cause: err}
 	}
@@ -670,7 +721,7 @@ func runAWSBackgroundWorker(cmd *cobra.Command, args []string) (err error) {
 	}
 	_, _ = fmt.Fprintf(logWriter, "\n")
 
-	return runAWSAutoRefreshWithWriter(client, session.RefreshToken, region, profile, credentialsFile, output, execCmd, sessionStore, providerName, time.Duration(autoRefresh)*time.Second, logWriter, refreshLoopStop)
+	return runAWSAutoRefreshSaving(client, session.RefreshToken, region, profile, credentialsFile, output, execCmd, sessionStore, providerName, time.Duration(autoRefresh)*time.Second, logWriter, refreshLoopStop, awsRefreshTokenSaver(store, session.RefreshToken))
 }
 
 // isAWSProcessRunning checks if an AWS background process is running.
