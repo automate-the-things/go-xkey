@@ -75,14 +75,10 @@ import (
 // file or environment-variable form.
 //
 // Ordering is deliberate, not the order the steps are listed in the issue.
-// SSH key generation runs BEFORE the barrier is initialized: once a barrier
-// root key exists, xkeySSHBackend (ssh.go) refuses with
-// ErrSSHStoreBarrierEncrypted, because the CLI has no barrier-unlock flow of
-// its own. Running SSH key generation first is not a workaround that skips a
-// check — it is the only order in which every step this command performs can
-// actually complete non-interactively today, and both the barrier and the
-// SSH store hold the same plaintext-then-encrypted semantics they would in
-// either order for what is a brand-new home.
+// SSH key generation runs BEFORE the barrier is initialized, so on a new home
+// that step opens the SSH store without unsealing anything. Once a barrier
+// root key exists, xkeySSHBackend (ssh.go) opens the store inside the barrier,
+// with the barrier password or, for a tpm2 barrier, with the TPM.
 //
 // FIDO2 token initialization normally waits on an interactive user-presence
 // prompt (see pkg/authenticator/token.go, requestUserPresence). It uses
@@ -360,19 +356,15 @@ func runProvision(cmd *cobra.Command, _ []string) error {
 		SocketPath: resolvedSocketPath(cmd),
 	}
 
-	// The SSH store refuses every operation, including reads, once a
-	// barrier root key exists (xkeySSHBackend, ssh.go): the CLI has no
-	// barrier-unlock flow of its own. On a fresh home that has not happened
-	// yet, so the key is generated first, before the barrier step below
-	// creates it. On a --force re-provision of an already-initialized home,
-	// generating (or even inspecting) an SSH key through this command is
-	// simply not possible today; that is reported as a skipped step rather
-	// than failing the whole run, so PIN/display-name/FIDO2/PIV still
-	// complete.
+	// On a fresh home the SSH key is generated first, before the barrier step
+	// below creates the root key. A --force re-provision of an
+	// already-initialized home makes no SSH key: that is reported as a skipped
+	// step, with the command that makes one in the barrier-encrypted store,
+	// and PIN/display-name/FIDO2/PIV still complete.
 	if alreadyInitialized {
 		result.BarrierStrategy = "already initialized (--force)"
-		result.SSHNote = "skipped: the local SSH store is barrier-encrypted once the barrier exists, and the CLI has no unlock flow of its own; " +
-			"generate one through the xkey app, or provision a fresh home"
+		result.SSHNote = "skipped: --force makes no SSH key on a home that already has a barrier; " +
+			"to make one, run \"xkey ssh keys generate\" with the barrier password (a tpm2 barrier needs none)"
 	} else {
 		sshKey, err := provisionSSHKey(cmd, agent)
 		if err != nil {
