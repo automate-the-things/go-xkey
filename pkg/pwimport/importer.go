@@ -24,6 +24,10 @@ import (
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
+// ErrReadOnlyEntry reports that an import would replace a read-only entry. The
+// entry is left as it is.
+var ErrReadOnlyEntry = errors.New("pwimport: existing entry is read-only")
+
 // Importer handles importing passwords from various formats.
 type Importer struct {
 	parsers map[string]Parser
@@ -131,19 +135,9 @@ func (i *Importer) Import(ctx context.Context, opts *ImportOptions) (*ImportResu
 				})
 				continue
 			}
-			// Overwrite: delete existing first, then update.
-			if err := i.store.ForceDelete(sp.ID); err != nil {
-				result.Failed++
-				result.Errors = append(result.Errors, ImportError{
-					EntryName: sp.Name,
-					Error:     fmt.Sprintf("failed to delete existing: %v", err),
-				})
-				continue
-			}
 		}
 
-		// Add the new entry.
-		if err := i.store.Add(sp); err != nil {
+		if err := i.save(sp, existing); err != nil {
 			result.Failed++
 			result.Errors = append(result.Errors, ImportError{
 				EntryName: sp.Name,
@@ -163,6 +157,24 @@ func (i *Importer) Import(ctx context.Context, opts *ImportOptions) (*ImportResu
 	result.Duration = time.Since(startTime)
 
 	return result, nil
+}
+
+// save stores sp, replacing existing when it is not nil. The store replaces an
+// entry in one guarded write, so a failed write keeps the existing entry. A
+// read-only entry is refused with ErrReadOnlyEntry.
+func (i *Importer) save(sp, existing *xkms.StaticPassword) error {
+	if existing == nil {
+		return i.store.Add(sp)
+	}
+	if existing.ReadOnly {
+		return ErrReadOnlyEntry
+	}
+	err := i.store.Update(sp)
+	if errors.Is(err, xkms.ErrStaticPasswordReadOnly) {
+		// The entry became read-only after it was read.
+		return ErrReadOnlyEntry
+	}
+	return err
 }
 
 // Preview parses the file and returns the entries without storing them.
