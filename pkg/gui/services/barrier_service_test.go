@@ -14,6 +14,7 @@
 package services
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -664,6 +665,73 @@ func TestBarrierService_Unseal_EmptyPassword_RejectedNotWrongPassword(t *testing
 	err := svc2.Unseal("", "passphrase")
 	require.Error(t, err, "empty password must not unseal a passphrase-protected barrier")
 	assert.False(t, svc2.IsUnsealed())
+}
+
+// passwordSealer is a mockSealer that enforces the authorization value a
+// blob was sealed with, as the TPM does.
+type passwordSealer struct {
+	mockSealer
+	auth []byte
+}
+
+func (p *passwordSealer) Seal(ctx context.Context, data []byte, opts *xkms.SealOptions) (*xkms.SealedData, error) {
+	p.auth = nil
+	if opts != nil && opts.Password != nil {
+		p.auth = opts.Password.Bytes()
+	}
+	return p.mockSealer.Seal(ctx, data, opts)
+}
+
+func (p *passwordSealer) Unseal(ctx context.Context, sealed *xkms.SealedData, opts *xkms.UnsealOptions) ([]byte, error) {
+	var auth []byte
+	if opts != nil && opts.Password != nil {
+		auth = opts.Password.Bytes()
+	}
+	if !bytes.Equal(auth, p.auth) {
+		return nil, errors.New("authorization value mismatch")
+	}
+	return p.mockSealer.Unseal(ctx, sealed, opts)
+}
+
+// The unseal dialog's automatic path calls Unseal with an empty password and
+// the strategy ID. It offers that path for the strategies listed here.
+func TestBarrierService_Unseal_EmptyPassword_AutomaticStrategies(t *testing.T) {
+	for _, strategyID := range []string{string(xkms.StrategyTPM2)} {
+		t.Run(strategyID, func(t *testing.T) {
+			restarted := func(svc *BarrierService, sealer xkms.Sealer) *BarrierService {
+				next := NewBarrierService(svc.configDir, slog.Default())
+				next.SetTPMSealerFunc(func() xkms.Sealer { return sealer })
+				return next
+			}
+
+			t.Run("sealed without a password", func(t *testing.T) {
+				sealer := &passwordSealer{mockSealer: mockSealer{canSeal: true}}
+				svc := restarted(newTestBarrierService(t), sealer)
+				require.NoError(t, svc.Initialize("", strategyID))
+				require.NoError(t, svc.Seal())
+				require.NoError(t, svc.Unseal("", strategyID), "unseal in place")
+				assert.True(t, svc.IsUnsealed())
+				require.NoError(t, svc.Seal())
+
+				svc = restarted(svc, sealer)
+				require.NoError(t, svc.Unseal("", strategyID), "unseal after a restart")
+				assert.True(t, svc.IsUnsealed())
+			})
+
+			t.Run("sealed with a password", func(t *testing.T) {
+				sealer := &passwordSealer{mockSealer: mockSealer{canSeal: true}}
+				svc := restarted(newTestBarrierService(t), sealer)
+				require.NoError(t, svc.Initialize("barrier-password", strategyID))
+				require.NoError(t, svc.Seal())
+
+				svc = restarted(svc, sealer)
+				require.Error(t, svc.Unseal("", strategyID))
+				assert.False(t, svc.IsUnsealed())
+				require.NoError(t, svc.Unseal("barrier-password", strategyID), "the password path stays usable")
+				assert.True(t, svc.IsUnsealed())
+			})
+		})
+	}
 }
 
 func TestBarrierService_ChangePassword_NotInitialized(t *testing.T) {
