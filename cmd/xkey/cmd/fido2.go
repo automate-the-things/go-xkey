@@ -213,10 +213,14 @@ type FIDO2Config struct {
 	StoragePath         string
 	BarrierPassword     string
 	BarrierPasswordFile string
-	// barrierStoreDir is the directory createBarrierStorage opened the
-	// barrier store in. It is always the xkey data directory: StoragePath
-	// does not apply to barrier storage. Empty until the store is open.
+	// barrierStoreDir is the directory openFIDO2Barrier opened the barrier
+	// store in. It is always the xkey data directory: StoragePath does not
+	// apply to barrier storage. Empty until the store is open.
 	barrierStoreDir string
+	// barrier is the unsealed barrier while newFIDO2Device builds a device,
+	// so the credential records and the key store share it: the password
+	// source may be readable only once. Nil at any other time.
+	barrier xkms.StorageBackend
 
 	// Device configuration
 	DeviceName   string
@@ -864,6 +868,16 @@ func newFIDO2Device(ctx context.Context, cfg *FIDO2Config, logger *slog.Logger) 
 	// Validate configuration
 	if err := cfg.Validate(); err != nil {
 		return nil, err
+	}
+
+	// Open the barrier once for the credential records and the key store.
+	if cfg.StorageType == FIDO2StorageTypeBarrier {
+		barrier, err := openFIDO2Barrier(cfg)
+		if err != nil {
+			return nil, errors.Join(ErrFIDO2StorageCreationFailed, err)
+		}
+		cfg.barrier = barrier
+		defer func() { cfg.barrier = nil }()
 	}
 
 	// Create the appropriate storage backend
@@ -1737,15 +1751,40 @@ func createFIDO2Storage(cfg *FIDO2Config, logger *slog.Logger) (authenticator.St
 }
 
 // createBarrierStorage creates barrier-encrypted storage that reads the same
-// FIDO2 credentials as the GUI. It resolves the xkey home directory and
-// unseals the barrier through openBarrierBackend (barrier_store.go), the
-// same low-level unseal the oath/backup/device-sync commands use: a
-// tpm2-strategy barrier tries PCR-policy auto-unseal first (see `xkey
-// policy set-auto-unseal`), then a direct TPM unseal using cfg.TPMDevice;
-// every other strategy uses the password resolved below. The directory it
-// opened is recorded in cfg.barrierStoreDir, which describeStorage reports.
+// FIDO2 credentials as the GUI, over the barrier openFIDO2Barrier returns.
 func createBarrierStorage(cfg *FIDO2Config) (authenticator.StatefulCredentialStorage, error) {
-	// Resolve xkey home and data directory.
+	barrierBackend, err := openFIDO2Barrier(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	// Create FIDO2 credential storage using the barrier backend.
+	// Prefix "fido2/xkey/" matches the GUI's storage namespace.
+	return authenticator.NewBackendStorage(barrierBackend, fido2BarrierKeyPrefix)
+}
+
+// openFIDO2BarrierBackend unseals the barrier; a variable so tests can count
+// how often one daemon start does it.
+var openFIDO2BarrierBackend = openBarrierBackend
+
+// openFIDO2Barrier returns the unsealed barrier in the xkey data directory:
+// the one newFIDO2Device already opened, or else a newly opened one. It
+// unseals through openBarrierBackend (barrier_store.go), the same low-level
+// unseal the oath/backup/device-sync commands use: a tpm2-strategy barrier
+// tries the TPM auto-unseal policy first (see `xkey tpm policy
+// auto-unseal`), then a direct TPM unseal using cfg.TPMDevice; every other
+// strategy uses the password resolved below. The directory it opened is
+// recorded in cfg.barrierStoreDir, which describeStorage reports.
+//
+// It fails with ErrFIDO2BarrierPasswordRequired when the password file
+// cannot be read, and with ErrFIDO2BarrierUnsealFailed when the barrier does
+// not open. The caller must refuse to start on an error, never fall back to
+// memory.
+func openFIDO2Barrier(cfg *FIDO2Config) (xkms.StorageBackend, error) {
+	if cfg.barrier != nil {
+		return cfg.barrier, nil
+	}
+
 	home, err := xhome.Resolve()
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrFIDO2BarrierUnsealFailed, Cause: err}
@@ -1755,7 +1794,6 @@ func createBarrierStorage(cfg *FIDO2Config) (authenticator.StatefulCredentialSto
 		return nil, &SentinelCauseError{Sentinel: ErrFIDO2BarrierUnsealFailed, Cause: err}
 	}
 
-	// Resolve barrier password.
 	password := cfg.BarrierPassword
 	if password == "" && cfg.BarrierPasswordFile != "" {
 		raw, readErr := os.ReadFile(cfg.BarrierPasswordFile)
@@ -1765,20 +1803,12 @@ func createBarrierStorage(cfg *FIDO2Config) (authenticator.StatefulCredentialSto
 		password = strings.TrimSpace(strings.SplitN(string(raw), "\n", 2)[0])
 	}
 
-	barrierBackend, err := openBarrierBackend(password, dataDir, cfg.TPMDevice)
+	barrierBackend, err := openFIDO2BarrierBackend(password, dataDir, cfg.TPMDevice)
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrFIDO2BarrierUnsealFailed, Cause: err}
 	}
-
-	// Create FIDO2 credential storage using the barrier backend.
-	// Prefix "fido2/xkey/" matches the GUI's storage namespace.
-	storage, err := authenticator.NewBackendStorage(barrierBackend, fido2BarrierKeyPrefix)
-	if err != nil {
-		return nil, err
-	}
-
 	cfg.barrierStoreDir = dataDir
-	return storage, nil
+	return barrierBackend, nil
 }
 
 // createFIDO2UserPresenceHandler creates the appropriate user presence handler.
@@ -2003,37 +2033,14 @@ func createFIDO2XKMSSoftwareKeyBackend(cfg *FIDO2Config, logger *slog.Logger) (k
 	return adapter, nil
 }
 
-// openFIDO2BarrierKeyStorage unseals the barrier in the xkey data directory
-// and returns it namespaced by prefix. Both key backends that keep keys
-// behind the barrier open it here, so they fail with the same errors:
-// ErrFIDO2BarrierPasswordRequired when the password file cannot be read,
-// ErrFIDO2BarrierUnsealFailed when the barrier does not open. The caller
-// must refuse to start on an error, never fall back to memory.
+// openFIDO2BarrierKeyStorage returns the barrier openFIDO2Barrier opens,
+// namespaced by prefix. Both key backends that keep keys behind the barrier
+// use it, so they fail with the same errors.
 func openFIDO2BarrierKeyStorage(cfg *FIDO2Config, prefix string) (xkms.StorageBackend, error) {
-	home, err := xhome.Resolve()
+	barrierBackend, err := openFIDO2Barrier(cfg)
 	if err != nil {
-		return nil, errors.Join(ErrFIDO2BackendCreationFailed, err)
+		return nil, err
 	}
-	dataDir, err := home.EnsureDataDir()
-	if err != nil {
-		return nil, errors.Join(ErrFIDO2BackendCreationFailed, err)
-	}
-
-	// Resolve barrier password exactly as createBarrierStorage does.
-	password := cfg.BarrierPassword
-	if password == "" && cfg.BarrierPasswordFile != "" {
-		raw, readErr := os.ReadFile(cfg.BarrierPasswordFile)
-		if readErr != nil {
-			return nil, &SentinelCauseError{Sentinel: ErrFIDO2BarrierPasswordRequired, Cause: readErr}
-		}
-		password = strings.TrimSpace(strings.SplitN(string(raw), "\n", 2)[0])
-	}
-
-	barrierBackend, err := openBarrierBackend(password, dataDir, cfg.TPMDevice)
-	if err != nil {
-		return nil, &SentinelCauseError{Sentinel: ErrFIDO2BarrierUnsealFailed, Cause: err}
-	}
-
 	keyStorage, err := xkms.NewStoragePrefixBackend(barrierBackend, prefix)
 	if err != nil {
 		return nil, errors.Join(ErrFIDO2BackendCreationFailed, err)
