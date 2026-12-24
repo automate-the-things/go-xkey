@@ -301,8 +301,11 @@ func runOATHPush(cmd *cobra.Command, args []string) (err error) {
 	}()
 
 	cred, err := store.Get(nameOrID)
-	if err != nil {
+	if errors.Is(err, oath.ErrCredentialNotFound) {
 		return &SentinelCauseError{Sentinel: ErrOATHCredentialNotFound, Cause: err}
+	}
+	if err != nil {
+		return &SentinelCauseError{Sentinel: ErrOATHPushFailed, Cause: err}
 	}
 	defer cred.Destroy()
 

@@ -17,6 +17,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"path/filepath"
@@ -105,6 +106,30 @@ func TestRunOATHPush_CredentialNotFound(t *testing.T) {
 	cmd := oathSyncTestCmd(t, storePath)
 	err := runOATHPush(cmd, []string{"does-not-exist"})
 	require.ErrorIs(t, err, ErrOATHCredentialNotFound)
+	require.NotErrorIs(t, err, ErrOATHPushFailed)
+}
+
+// Only a credential that is not there is reported as not found. One that
+// cannot be read is a failed push.
+func TestRunOATHPush_CredentialCannotBeRead(t *testing.T) {
+	home := isolatedBackupHome(t)
+	const password = "correct-horse-battery-staple"
+	dataDir := initTestOATHBarrier(t, home, password)
+	t.Setenv("XKEY_BARRIER_PASSWORD", password)
+	pairTestDevice(t, "Test Phone")
+	backend, err := openBarrierBackend(password, dataDir, "")
+	require.NoError(t, err)
+	require.NoError(t, backend.Put(context.Background(), "oath/broken.json", []byte("{")))
+
+	cmd := oathSyncTestCmd(t, "")
+	addBarrierPasswordFlags(cmd)
+
+	err = runOATHPush(cmd, []string{"broken"})
+
+	var syntaxErr *json.SyntaxError
+	require.ErrorAs(t, err, &syntaxErr)
+	require.ErrorIs(t, err, ErrOATHPushFailed)
+	require.NotErrorIs(t, err, ErrOATHCredentialNotFound)
 }
 
 func TestRunOATHPush_ConnectFailure(t *testing.T) {
