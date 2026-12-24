@@ -288,11 +288,11 @@ func TestSetupCompletion_Onboarding_ResetSaveFails(t *testing.T) {
 // last one: when it starts, the unified config already records completion.
 func TestSetupCompletion_Onboarding_GUIConfigWrittenLast(t *testing.T) {
 	h := newOnboardingHarness(t)
-	unifiedComplete := false
+	var unifiedComplete []bool // as each GUI config save finds it
 	h.svc.SetConfigSaveFunc(func(c *GUIConfigData) error {
 		unified, err := config.Load()
 		require.NoError(t, err)
-		unifiedComplete = unified.State.SetupComplete
+		unifiedComplete = append(unifiedComplete, unified.State.SetupComplete)
 		h.cfg = c
 		return nil
 	})
@@ -300,7 +300,7 @@ func TestSetupCompletion_Onboarding_GUIConfigWrittenLast(t *testing.T) {
 	res, err := h.svc.ApplyUserOnboarding(onboardingChoices())
 	require.NoError(t, err)
 	assert.True(t, res.SetupComplete, "errors: %v", res.Errors)
-	assert.True(t, unifiedComplete, "the unified config must be saved before the GUI config")
+	assert.Equal(t, []bool{true}, unifiedComplete, "the unified config must be saved before the GUI config")
 }
 
 // A save that stored the config and failed only to audit it is a stored save.
