@@ -60,9 +60,9 @@ type slotModelProvider interface {
 // label is the only one of its kind, because a token may find it by that label.
 // The token's own answer is used only when the token says that the slot holds a
 // private key, or when it is known to be that named key and the token says that
-// the slot is empty or that it has no slots. No key is used when
-// the token states another algorithm for the slot. A slot that is empty or
-// unknown is refused.
+// the slot is empty or that it has no slots, or fails when it is asked. No key
+// is used when the token states another algorithm for the slot. A slot that is
+// empty or unknown is refused.
 func Signer(ctx context.Context, backendName string, slot xkms.PIVSlot) (crypto.Signer, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -128,21 +128,22 @@ func tokenSigner(ctx context.Context, backend xkms.ServiceBackend, slot xkms.PIV
 		return nil, err
 	}
 	// A token without PIV slots answers by the name alone, so the answer counts
-	// only with the token's word: the slot holds a key that this one does not
-	// contradict, or no slot can hold another key than the named one.
+	// only with the token's word that the slot holds a key, which this one does
+	// not contradict. Without that word it must be the named key, and the token
+	// must say that the slot is empty or that it has no slots, or fail to say.
 	info, noSlots, err := occupancy(backend, slot)
 	switch {
 	case info != nil && info.Occupied:
 		if otherAlgorithm(info.KeyAlgorithm, signer.Public()) {
 			return nil, ErrKeyAmbiguous
 		}
-	case noSlots || info != nil:
-		named, err := isKey(ctx, backend, keys.named, signer.Public())
+	case noSlots, info != nil, err != nil:
+		named, keyErr := isKey(ctx, backend, keys.named, signer.Public())
 		if !named {
-			return nil, errors.Join(ErrKeyAmbiguous, err)
+			return nil, errors.Join(ErrKeyAmbiguous, err, keyErr)
 		}
 	default:
-		return nil, errors.Join(ErrKeyAmbiguous, err)
+		return nil, ErrKeyAmbiguous
 	}
 	if keys.misnamed != nil {
 		other, err := backend.Signer(ctx, keys.misnamed)

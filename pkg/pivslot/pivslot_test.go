@@ -340,8 +340,9 @@ func TestSigner_UnlistedKey(t *testing.T) {
 }
 
 // The token's answer with the listed key that has the slot's key name does not
-// tell where the key is. The token must say that the slot holds a key, and not
-// one of another algorithm, or that no slot can hold another key.
+// tell where the key is. It is refused when the token states another algorithm
+// for the slot or says nothing about it. A token that fails when it is asked
+// does not contradict the match of the two keys.
 func TestSigner_NamedKey(t *testing.T) {
 	named := newKey(t, "piv-9a", "", "")
 	rsaSlot := func(occupied bool, infoErr, refreshErr error) xkms.KeyProvider {
@@ -359,14 +360,43 @@ func TestSigner_NamedKey(t *testing.T) {
 		"unknown algorithm":          {holds("Unknown"), nil},
 		"slot is empty":              {rsaSlot(false, nil, nil), nil},
 		"token without slots":        {slotProvider{}, nil},
-		"slots cannot be refreshed":  {rsaSlot(false, nil, errToken), []error{ErrKeyAmbiguous, errToken}},
-		"slot cannot be read":        {rsaSlot(false, errToken, nil), []error{ErrKeyAmbiguous, errToken}},
+		"slots cannot be refreshed":  {rsaSlot(false, nil, errToken), nil},
+		"slot cannot be read":        {rsaSlot(false, errToken, nil), nil},
 		"no answer for the slot":     {slotProvider{model: &fakeSlots{}}, []error{ErrKeyAmbiguous}},
 		"provider knows no slots":    {plainProvider{}, []error{ErrKeyAmbiguous}},
 		"backend without a provider": {nil, []error{ErrKeyAmbiguous}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			requireSigner(t, &fakeBackend{listed: []testKey{named}, provider: tc.provider}, named, tc.wantErrs...)
+		})
+	}
+}
+
+// The key that the token finds by the slot is not the one it finds by the name.
+// Without the token's word that the slot holds a key, neither is used, and the
+// refusal carries every failure.
+func TestSigner_NamedKeyIsAnotherKey(t *testing.T) {
+	named := newKey(t, "piv-9a", "", "")
+	inSlot := newKey(t, "auth", "9a", "")
+	errName := errors.New("name failure")
+	empty := &xkms.PIVSlotOccupancyInfo{Slot: testSlot}
+
+	for name, tc := range map[string]struct {
+		model    *fakeSlots
+		nameErr  error
+		wantErrs []error
+	}{
+		"slot is empty":             {&fakeSlots{info: empty}, nil, []error{ErrKeyAmbiguous}},
+		"slots cannot be refreshed": {&fakeSlots{info: empty, refreshErr: errToken}, nil, []error{ErrKeyAmbiguous, errToken}},
+		"slot cannot be read":       {&fakeSlots{info: empty, infoErr: errToken}, nil, []error{ErrKeyAmbiguous, errToken}},
+		"neither slots nor named key can be read": {
+			&fakeSlots{info: empty, refreshErr: errToken}, errName, []error{ErrKeyAmbiguous, errToken, errName}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			requireSigner(t, &fakeBackend{
+				listed: []testKey{named}, unlisted: []testKey{inSlot}, bySlot: true,
+				nameErr: tc.nameErr, provider: slotProvider{model: tc.model},
+			}, testKey{}, tc.wantErrs...)
 		})
 	}
 }
