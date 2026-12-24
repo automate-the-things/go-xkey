@@ -1049,11 +1049,12 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 	barrierAttempted := s.barrierSvc != nil
 	switch {
 	case barrierInitialized:
-		updated.SetupComplete = true
+		// An earlier step may have failed: record completion only when
+		// nothing has.
+		updated.SetupComplete = result.Success
 		updated.BarrierInitialized = true
 		updated.BarrierStrategy = barrierStrategy
 		updated.BarrierAutoUnsealEnabled = barrierAutoUnsealEnabled || barrierStrategy == "tpm2"
-		result.SetupComplete = true
 	case barrierAttempted:
 		// Barrier init was attempted with a real service and failed.
 		// Persist the intended strategy so the user can retry, but do
@@ -1072,29 +1073,34 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 		} else {
 			updated.BarrierStrategy = choices.SealerBackend
 		}
-		result.SetupComplete = false
 		result.Success = false
 		result.Errors = append(result.Errors,
 			fmt.Sprintf("barrier %s initialization failed — setup cannot complete; please re-run the wizard with a different sealer backend or resolve the underlying error",
 				choices.SealerBackend))
 	default:
-		// No barrier service wired (test path). Preserve legacy behavior.
-		updated.SetupComplete = true
+		// No barrier service wired (test path).
+		updated.SetupComplete = result.Success
 		updated.BarrierStrategy = choices.SealerBackend
-		result.SetupComplete = true
 	}
 	if err := s.configSave(&updated); err != nil {
 		result.Errors = append(result.Errors, fmt.Sprintf("config save failed: %v", err))
 		result.Success = false
 	}
 
+	result.SetupComplete = result.Success
+	if !result.Success {
+		result.Errors = append(result.Errors,
+			"setup not marked complete: resolve the errors above and run the setup wizard again")
+		return result, nil
+	}
+
 	// Emit setup completed event.
 	if s.eventEmitter != nil {
 		s.eventEmitter(events.NewEvent(events.EventSetupCompleted, events.SetupCompletedPayload{
 			Mode:               choices.Mode,
-			StorageCreated:     choices.EnableStorage && result.Success,
-			MasterPWSet:        choices.EnableMasterPW && choices.MasterPassword != "" && result.Success,
-			TPMSealedPasswords: tpmSealedPasswords && result.Success,
+			StorageCreated:     choices.EnableStorage,
+			MasterPWSet:        choices.EnableMasterPW && choices.MasterPassword != "",
+			TPMSealedPasswords: tpmSealedPasswords,
 			UserPINSet:         userPINSet,
 			SOPINSet:           soPINSet,
 			BarrierInitialized: barrierInitialized,
@@ -1471,8 +1477,9 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 	// Do NOT set SetupComplete = true; user onboarding is still required.
 	result.SetupComplete = false
 
-	// Emit SO provisioning completed event.
-	if s.eventEmitter != nil {
+	// Emit the completed event only for a run that completed: the frontend
+	// reports provisioning as finished when it arrives.
+	if result.Success && s.eventEmitter != nil {
 		s.eventEmitter(events.NewEvent(events.EventSOProvisioningCompleted,
 			events.SOProvisioningCompletedPayload{
 				OrganizationName: policy.OrganizationName,
@@ -1600,15 +1607,17 @@ func (s *SetupWizardService) ApplyUserOnboarding(choices *UserOnboardingChoices)
 		return result, nil
 	}
 
-	// Step 4: Mark setup as complete and save configuration.
+	// Step 4: Save configuration. Each save records completion only while
+	// nothing has failed; the barrier fields record what really happened.
 	s.emitUserOnboardingProgress(4, "Saving configuration")
 
 	// Update the GUI config bridge.
+	var savedGUI *GUIConfigData
 	if s.configFunc != nil && s.configSave != nil {
 		cfg := s.configFunc()
 		if cfg != nil {
 			updated := *cfg
-			updated.SetupComplete = true
+			updated.SetupComplete = result.Success
 			if barrierInitialized {
 				updated.BarrierInitialized = true
 				updated.BarrierStrategy = barrierStrategy
@@ -1618,6 +1627,8 @@ func (s *SetupWizardService) ApplyUserOnboarding(choices *UserOnboardingChoices)
 				result.Errors = append(result.Errors,
 					fmt.Sprintf("GUI config save failed: %v", err))
 				result.Success = false
+			} else {
+				savedGUI = &updated
 			}
 		}
 	}
@@ -1628,7 +1639,7 @@ func (s *SetupWizardService) ApplyUserOnboarding(choices *UserOnboardingChoices)
 		result.Warnings = append(result.Warnings,
 			fmt.Sprintf("unified config load failed: %v", loadErr))
 	} else {
-		cfg.State.SetupComplete = true
+		cfg.State.SetupComplete = result.Success
 		if barrierInitialized {
 			cfg.State.BarrierInitialized = true
 			cfg.State.BarrierStrategy = barrierStrategy
@@ -1637,10 +1648,26 @@ func (s *SetupWizardService) ApplyUserOnboarding(choices *UserOnboardingChoices)
 			result.Errors = append(result.Errors,
 				fmt.Sprintf("unified config save failed: %v", saveErr))
 			result.Success = false
+
+			// The GUI config already records a completed setup. Take that
+			// back, or the next launch skips the wizard.
+			if savedGUI != nil && savedGUI.SetupComplete {
+				reverted := *savedGUI
+				reverted.SetupComplete = false
+				if err := s.configSave(&reverted); err != nil {
+					result.Errors = append(result.Errors,
+						fmt.Sprintf("GUI config could not be reset to setup not complete: %v", err))
+				}
+			}
 		}
 	}
 
-	result.SetupComplete = true
+	result.SetupComplete = result.Success
+	if !result.Success {
+		result.Errors = append(result.Errors,
+			"setup not marked complete: resolve the errors above and run onboarding again")
+		return result, nil
+	}
 
 	// Emit user onboarded event.
 	if s.eventEmitter != nil {

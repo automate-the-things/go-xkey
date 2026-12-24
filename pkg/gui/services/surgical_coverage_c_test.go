@@ -436,7 +436,7 @@ func TestSC_UserOnboarding_ConfigLoadFails(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	// Config load failure is a warning, not a fatal error.
-	assert.True(t, result.SetupComplete)
+	assert.True(t, result.SetupComplete, "errors: %v", result.Errors)
 	assert.True(t, len(result.Warnings) > 0, "expected config load warning")
 }
 

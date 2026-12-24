@@ -1,0 +1,244 @@
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package services
+
+// setup_wizard_completion_test.go checks that the three setup flows report
+// completion (the event, result.SetupComplete and the saved SetupComplete)
+// only when every step succeeded (#53).
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/gui/events"
+)
+
+var errFakeDiskFull = errors.New("disk full")
+
+// eventCount returns how many events of the type were sent.
+func (h *provisioningHarness) eventCount(typ events.EventType) int {
+	n := 0
+	for _, e := range h.events {
+		if e.Type == typ {
+			n++
+		}
+	}
+	return n
+}
+
+// recordSaves replaces the GUI config save. Every config offered is
+// recorded; the save fails when fail returns true for its 1-based number.
+func (h *provisioningHarness) recordSaves(fail func(n int) bool) *[]GUIConfigData {
+	var offered []GUIConfigData
+	h.svc.SetConfigSaveFunc(func(c *GUIConfigData) error {
+		offered = append(offered, *c)
+		if fail(len(offered)) {
+			return errFakeDiskFull
+		}
+		h.cfg = c
+		return nil
+	})
+	return &offered
+}
+
+func neverFail(int) bool  { return false }
+func alwaysFail(int) bool { return true }
+
+// newOnboardingHarness returns a harness on which SO provisioning is done.
+func newOnboardingHarness(t *testing.T) *provisioningHarness {
+	t.Helper()
+	h := newProvisioningHarness(t, nil)
+	h.pin.soPIN = testSOPin
+	h.pin.soPINSet = true
+	require.NoError(t, config.Save(config.DefaultConfig()))
+	require.NoError(t, config.WritePolicyHMAC(
+		config.DefaultPolicy(), testSOPin, config.PolicyHMACPath(h.configDir)))
+	return h
+}
+
+// breakUnifiedSave points the unified config at a directory that is a
+// dangling symlink: the config loads as defaults and cannot be saved, for
+// every user including root.
+func breakUnifiedSave(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	link := filepath.Join(dir, "xkey")
+	require.NoError(t, os.Symlink(filepath.Join(dir, "missing", "target"), link))
+	config.SetConfigDir(link) // isolateHome's cleanup restores it
+
+	cfg, err := config.Load()
+	require.NoError(t, err, "the unified config must still load")
+	require.Error(t, config.Save(cfg), "the unified config must not be saveable")
+}
+
+func onboardingChoices() *UserOnboardingChoices {
+	return &UserOnboardingChoices{SOPIN: testSOPin, UserPIN: testUserPin}
+}
+
+func assertOnboardingNotComplete(t *testing.T, h *provisioningHarness, res *SetupResult) {
+	t.Helper()
+	assert.False(t, res.Success)
+	assert.False(t, res.SetupComplete)
+	assert.Zero(t, h.eventCount(events.EventUserOnboarded))
+	assert.True(t, containsSubstring(res.Errors, "setup not marked complete"), "errors: %v", res.Errors)
+	assert.True(t, containsSubstring(res.Errors, "run onboarding again"), "errors: %v", res.Errors)
+}
+
+func TestSetupCompletion_SOProvisioning_Success(t *testing.T) {
+	h := newProvisioningHarness(t, nil)
+
+	res, err := h.svc.ApplySOProvisioning(provisioningChoices("passphrase"))
+	require.NoError(t, err)
+	assert.True(t, res.Success, "errors: %v", res.Errors)
+	assert.False(t, res.SetupComplete, "user onboarding is still required")
+	assert.Equal(t, 1, h.eventCount(events.EventSOProvisioningCompleted))
+}
+
+func TestSetupCompletion_SOProvisioning_ConfigSaveFails(t *testing.T) {
+	h := newProvisioningHarness(t, nil)
+	breakUnifiedSave(t)
+
+	res, err := h.svc.ApplySOProvisioning(provisioningChoices("passphrase"))
+	require.NoError(t, err)
+	assert.False(t, res.Success)
+	assert.False(t, res.SetupComplete)
+	assert.True(t, containsSubstring(res.Errors, "config save failed"), "errors: %v", res.Errors)
+	assert.Zero(t, h.eventCount(events.EventSOProvisioningCompleted))
+}
+
+func TestSetupCompletion_Onboarding_Success(t *testing.T) {
+	h := newOnboardingHarness(t)
+	saves := h.recordSaves(neverFail)
+
+	res, err := h.svc.ApplyUserOnboarding(onboardingChoices())
+	require.NoError(t, err)
+	assert.True(t, res.Success, "errors: %v", res.Errors)
+	assert.True(t, res.SetupComplete)
+	assert.Empty(t, res.Errors)
+	assert.Equal(t, 1, h.eventCount(events.EventUserOnboarded))
+	require.Len(t, *saves, 1)
+	assert.True(t, h.cfg.SetupComplete)
+
+	unified, err := config.Load()
+	require.NoError(t, err)
+	assert.True(t, unified.State.SetupComplete)
+}
+
+func TestSetupCompletion_Onboarding_GUIConfigSaveFails(t *testing.T) {
+	h := newOnboardingHarness(t)
+	saves := h.recordSaves(alwaysFail)
+
+	res, err := h.svc.ApplyUserOnboarding(onboardingChoices())
+	require.NoError(t, err)
+	assertOnboardingNotComplete(t, h, res)
+	assert.True(t, containsSubstring(res.Errors, "GUI config save failed"), "errors: %v", res.Errors)
+	assert.Len(t, *saves, 1)
+
+	unified, err := config.Load()
+	require.NoError(t, err)
+	assert.False(t, unified.State.SetupComplete, "the second save must not record completion")
+	assert.True(t, unified.State.BarrierInitialized, "the barrier was initialized")
+}
+
+func TestSetupCompletion_Onboarding_UnifiedConfigSaveFails(t *testing.T) {
+	h := newOnboardingHarness(t)
+	saves := h.recordSaves(neverFail)
+	breakUnifiedSave(t)
+
+	res, err := h.svc.ApplyUserOnboarding(onboardingChoices())
+	require.NoError(t, err)
+	assertOnboardingNotComplete(t, h, res)
+	assert.True(t, containsSubstring(res.Errors, "unified config save failed"), "errors: %v", res.Errors)
+
+	require.Len(t, *saves, 2)
+	last := (*saves)[1]
+	assert.False(t, last.SetupComplete, "the GUI config saved last must not record completion")
+	assert.True(t, last.BarrierInitialized, "the barrier was initialized")
+	assert.Equal(t, "passphrase", last.BarrierStrategy)
+}
+
+func TestSetupCompletion_Onboarding_ResetSaveFails(t *testing.T) {
+	h := newOnboardingHarness(t)
+	saves := h.recordSaves(func(n int) bool { return n == 2 })
+	breakUnifiedSave(t)
+
+	res, err := h.svc.ApplyUserOnboarding(onboardingChoices())
+	require.NoError(t, err)
+	assertOnboardingNotComplete(t, h, res)
+	assert.Len(t, *saves, 2)
+	assert.True(t, containsSubstring(res.Errors, "GUI config could not be reset"), "errors: %v", res.Errors)
+}
+
+// A step before the saves failed: neither save may record completion.
+func TestSetupCompletion_Onboarding_UserPINFails(t *testing.T) {
+	h := newOnboardingHarness(t)
+	h.svc.SetPINService(newTestPINService(&mockPINBackend{
+		setUserPINErr: errors.New("pin validation failed"),
+	}))
+	saves := h.recordSaves(neverFail)
+
+	res, err := h.svc.ApplyUserOnboarding(onboardingChoices())
+	require.NoError(t, err)
+	assertOnboardingNotComplete(t, h, res)
+	assert.True(t, containsSubstring(res.Errors, "User PIN setup failed"), "errors: %v", res.Errors)
+	require.Len(t, *saves, 1)
+	assert.False(t, h.cfg.SetupComplete)
+
+	unified, err := config.Load()
+	require.NoError(t, err)
+	assert.False(t, unified.State.SetupComplete)
+}
+
+func TestSetupCompletion_ApplySetup_Success(t *testing.T) {
+	h := newProvisioningHarness(t, nil)
+
+	res, err := h.svc.ApplySetup(provisioningChoices("passphrase"))
+	require.NoError(t, err)
+	assert.True(t, res.SetupComplete, "errors: %v", res.Errors)
+	assert.Empty(t, res.Errors)
+	assert.True(t, h.cfg.SetupComplete)
+	assert.Equal(t, 1, h.eventCount(events.EventSetupCompleted))
+}
+
+func TestSetupCompletion_ApplySetup_ConfigSaveFails(t *testing.T) {
+	h := newProvisioningHarness(t, nil)
+	h.recordSaves(alwaysFail)
+
+	res, err := h.svc.ApplySetup(provisioningChoices("passphrase"))
+	require.NoError(t, err)
+	assert.False(t, res.Success)
+	assert.False(t, res.SetupComplete)
+	assert.True(t, containsSubstring(res.Errors, "setup not marked complete"), "errors: %v", res.Errors)
+	assert.Zero(t, h.eventCount(events.EventSetupCompleted))
+}
+
+// A step before the save failed: the save records what the barrier did and
+// no completed setup.
+func TestSetupCompletion_ApplySetup_DataDirFails(t *testing.T) {
+	h := newProvisioningHarness(t, nil)
+	h.svc.SetInitDataDirFunc(func() error { return errFakeDiskFull })
+
+	res, err := h.svc.ApplySetup(provisioningChoices("passphrase"))
+	require.NoError(t, err)
+	assert.False(t, res.Success)
+	assert.False(t, res.SetupComplete)
+	assert.Zero(t, h.eventCount(events.EventSetupCompleted))
+	assert.False(t, h.cfg.SetupComplete)
+	assert.True(t, h.cfg.BarrierInitialized, "the barrier was initialized")
+}

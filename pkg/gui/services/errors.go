@@ -359,9 +359,6 @@ var (
 	// ErrSetupStorageFailed indicates encrypted storage creation failed.
 	ErrSetupStorageFailed = errors.New("setup_wizard: storage creation failed")
 
-	// ErrSetupPasswordFailed indicates master password setup failed.
-	ErrSetupPasswordFailed = errors.New("setup_wizard: master password setup failed")
-
 	// ErrSetupUserPINRequired indicates that a user PIN is required for setup.
 	ErrSetupUserPINRequired = errors.New("setup_wizard: user PIN is required")
 
