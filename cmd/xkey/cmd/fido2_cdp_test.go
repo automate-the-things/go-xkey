@@ -22,8 +22,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -206,7 +208,7 @@ func TestPersistCapturedCredential_CounterOnlyRises(t *testing.T) {
 	pkcs8 := newTestPKCS8EC(t)
 	require.NoError(t, d.persistCapturedCredential(capturedCredential(t, "counted", pkcs8, 2)))
 
-	for _, step := range []struct{ reported, want int }{{5, 5}, {3, 5}, {5, 5}, {-1, 5}, {6, 6}} {
+	for _, step := range []struct{ reported, want int }{{5, 5}, {3, 5}, {5, 5}, {0, 5}, {6, 6}} {
 		again := capturedCredential(t, "counted", newTestPKCS8EC(t), step.reported)
 		again.RpID = "other.example"
 		require.NoError(t, d.persistCapturedCredential(again))
@@ -216,6 +218,42 @@ func TestPersistCapturedCredential_CounterOnlyRises(t *testing.T) {
 		assert.Equal(t, uint32(step.want), stored.SignCount, "after a report of %d", step.reported)
 		assert.Equal(t, "example.com", stored.RPID)
 		assert.Equal(t, pkcs8, stored.PrivateKeyBytes())
+	}
+}
+
+// TestPersistCapturedCredential_CounterRange asserts that a new and a stored
+// credential take every counter of 32 bits and refuse the numbers next to it.
+func TestPersistCapturedCredential_CounterRange(t *testing.T) {
+	for _, tt := range []struct {
+		reported int
+		ok       bool
+	}{{-1, false}, {0, true}, {math.MaxUint32, true}, {math.MaxUint32 + 1, false}} {
+		t.Run(fmt.Sprint(tt.reported), func(t *testing.T) {
+			storage := authenticator.NewMemoryStorage()
+			d := testCDPDevice(storage)
+			pkcs8 := newTestPKCS8EC(t)
+
+			insertErr := d.persistCapturedCredential(capturedCredential(t, "new", pkcs8, tt.reported))
+			inserted, err := storage.ListAll()
+			require.NoError(t, err)
+
+			require.NoError(t, d.persistCapturedCredential(capturedCredential(t, "stored", pkcs8, 3)))
+			updateErr := d.persistCapturedCredential(capturedCredential(t, "stored", pkcs8, tt.reported))
+			stored, err := storage.Load([]byte("stored"))
+			require.NoError(t, err)
+
+			if tt.ok {
+				require.NoError(t, insertErr)
+				require.Len(t, inserted, 1)
+				require.NoError(t, updateErr)
+				assert.Equal(t, uint32(max(tt.reported, 3)), stored.SignCount)
+				return
+			}
+			require.ErrorIs(t, insertErr, ErrFIDO2CDPCaptureCounterRange)
+			assert.Empty(t, inserted, "nothing must be saved")
+			require.ErrorIs(t, updateErr, ErrFIDO2CDPCaptureCounterRange)
+			assert.Equal(t, uint32(3), stored.SignCount, "the stored counter must stay")
+		})
 	}
 }
 

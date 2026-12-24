@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"os/signal"
 	"regexp"
@@ -157,6 +158,11 @@ var (
 	// ErrFIDO2CDPCapturePersistFailed indicates the captured credential could
 	// not be written to the storage backend.
 	ErrFIDO2CDPCapturePersistFailed = errors.New("fido2: cdp credential persist failed")
+
+	// ErrFIDO2CDPCaptureCounterRange indicates a captured credential whose
+	// signature counter is not an unsigned 32-bit number (WebAuthn section
+	// 6.1). Nothing of it is saved.
+	ErrFIDO2CDPCaptureCounterRange = errors.New("fido2: cdp credential signature counter out of range")
 )
 
 // FIDO2StorageType represents the credential storage backend type.
@@ -1446,6 +1452,10 @@ func (d *fido2Device) persistCapturedCredential(cred cdp.StoredCredential) error
 	if d.storage == nil {
 		return ErrFIDO2CDPCaptureNoStorage
 	}
+	if cred.SignCount < 0 || int64(cred.SignCount) > math.MaxUint32 {
+		return &DetailError{Err: ErrFIDO2CDPCaptureCounterRange, Detail: fmt.Sprintf(": %d", cred.SignCount)}
+	}
+	signCount := uint32(cred.SignCount)
 
 	// CDP encodes WebAuthn.Credential binary fields (credentialId, privateKey,
 	// userHandle) as standard base64 (RFC 4648 section 4, with padding), NOT
@@ -1486,7 +1496,7 @@ func (d *fido2Device) persistCapturedCredential(cred cdp.StoredCredential) error
 		UserID:        userID,
 		PublicKeyCOSE: publicKeyCOSE,
 		Algorithm:     algorithm,
-		SignCount:     uint32(cred.SignCount),
+		SignCount:     signCount,
 		Discoverable:  cred.IsResidentCredential,
 	}
 	if err := stored.SetPrivateKey(pkcs8Key); err != nil {
@@ -1506,10 +1516,10 @@ func (d *fido2Device) persistCapturedCredential(cred cdp.StoredCredential) error
 		// Chrome reports a credential again after each sign-in and at the
 		// shutdown sweep. Only the counter can have changed, and it only rises:
 		// a relying party refuses a passkey whose counter went back.
-		if int64(cred.SignCount) <= int64(existing.SignCount) {
+		if signCount <= existing.SignCount {
 			return nil
 		}
-		existing.SignCount = uint32(cred.SignCount)
+		existing.SignCount = signCount
 		stored = existing
 	}
 
