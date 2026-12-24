@@ -55,7 +55,7 @@ var (
 	ErrOATHScanFailed         = errors.New("oath: failed to scan screen for QR code")
 	ErrOATHNoQRFound          = errors.New("oath: no QR code found on screen")
 	ErrOATHMultipleQRFound    = errors.New("oath: multiple QR codes found, use --index to select one")
-	ErrOATHIndexOutOfRange    = errors.New("oath: --index is out of range")
+	errOATHIndexOutOfRange    = errors.New("oath: --index is out of range")
 
 	// ErrOATHSecretStdinEmpty indicates --secret-stdin was given but standard
 	// input carried no secret.
@@ -638,12 +638,12 @@ type oathIndexError struct {
 // Error implements the error interface.
 func (e *oathIndexError) Error() string {
 	return fmt.Sprintf("%v: index %d, but the scan found %d QR code(s), numbered from 0",
-		ErrOATHIndexOutOfRange, e.Index, e.Found)
+		errOATHIndexOutOfRange, e.Index, e.Found)
 }
 
 // Unwrap returns the sentinel for errors.Is.
 func (e *oathIndexError) Unwrap() error {
-	return ErrOATHIndexOutOfRange
+	return errOATHIndexOutOfRange
 }
 
 // runOATHScan executes the oath scan command.
@@ -831,7 +831,7 @@ func init() {
 	oathScanCmd.Flags().Int("display", -1, "Display index to scan (-1 for all displays)")
 	oathScanCmd.Flags().Bool("list-displays", false, "List available displays and exit")
 	oathScanCmd.Flags().BoolP("yes", "y", false, "Don't prompt for confirmation")
-	oathScanCmd.Flags().Int("index", -1, "Select QR code by index when multiple are found")
+	oathScanCmd.Flags().Int("index", -1, "QR code to add, from 0 to the number of codes minus 1 (without the flag, a single code is taken and several codes are an error)")
 	oathScanCmd.Flags().String("backend", "", "Backend to store the credential in (default: backends.defaults.oath, else software)")
 	addBarrierPasswordFlags(oathScanCmd)
 }
