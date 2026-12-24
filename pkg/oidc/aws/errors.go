@@ -73,7 +73,47 @@ var (
 
 	// ErrRefreshFailed is returned when refreshing AWS credentials fails.
 	ErrRefreshFailed = errors.New("aws: credential refresh failed")
+
+	// ErrUnknownDPoPKeyKind is returned for a DPoP key kind that is not one
+	// of the KeyKind constants.
+	ErrUnknownDPoPKeyKind = errors.New("aws: unknown DPoP key kind")
+
+	// ErrDPoPKeyUnavailable is matched by every KeyUnavailableError.
+	ErrDPoPKeyUnavailable = errors.New("aws: DPoP key is unavailable")
+
+	// ErrInvalidDPoPPublicKey is returned for a public key that is not a
+	// point on P-256, the only curve a DPoP proof is signed on here.
+	ErrInvalidDPoPPublicKey = errors.New("aws: DPoP public key is not a valid P-256 key")
 )
+
+// KeyUnavailableError reports that the hardware that holds, or was to hold, a
+// DPoP key could not provide it. It matches ErrDPoPKeyUnavailable.
+type KeyUnavailableError struct {
+	// Kind is the kind of key that was asked for.
+	Kind KeyKind
+
+	// Cause is why the key is unavailable. It may be nil.
+	Cause error
+}
+
+// Error implements the error interface.
+func (e *KeyUnavailableError) Error() string {
+	msg := ErrDPoPKeyUnavailable.Error() + " (" + string(e.Kind) + ")"
+	if e.Cause != nil {
+		msg += ": " + e.Cause.Error()
+	}
+	return msg
+}
+
+// Is reports whether target is ErrDPoPKeyUnavailable.
+func (e *KeyUnavailableError) Is(target error) bool {
+	return target == ErrDPoPKeyUnavailable
+}
+
+// Unwrap returns the cause.
+func (e *KeyUnavailableError) Unwrap() error {
+	return e.Cause
+}
 
 // DetailError appends detail text directly after a wrapped error while
 // preserving errors.Is / errors.As matching of the wrapped error through

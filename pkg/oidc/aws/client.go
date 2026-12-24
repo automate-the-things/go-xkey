@@ -108,13 +108,20 @@ func (c *ClientConfig) EffectiveScopes() []string {
 // Client is an AWS-specific OIDC client that uses DPoP for authentication.
 type Client struct {
 	config     *ClientConfig
-	dpopKey    *oidc.DPoPKey
+	dpopKey    ProofKey // an untyped nil when there is no key
 	dpopNonce  string
 	httpClient *http.Client
 }
 
-// NewClient creates a new AWS OIDC client.
+// NewClient creates a new AWS OIDC client that signs with a software key.
 func NewClient(config *ClientConfig, dpopKey *oidc.DPoPKey) (*Client, error) {
+	return NewClientWithProofKey(config, dpopKey)
+}
+
+// NewClientWithProofKey creates a new AWS OIDC client that signs with key,
+// wherever its private half is held. With a nil key, every token request
+// returns ErrMissingDPoPKey.
+func NewClientWithProofKey(config *ClientConfig, key ProofKey) (*Client, error) {
 	if err := config.Validate(); err != nil {
 		return nil, err
 	}
@@ -128,7 +135,7 @@ func NewClient(config *ClientConfig, dpopKey *oidc.DPoPKey) (*Client, error) {
 
 	return &Client{
 		config:     config,
-		dpopKey:    dpopKey,
+		dpopKey:    presentKey(key),
 		httpClient: httpClient,
 	}, nil
 }
@@ -327,12 +334,14 @@ func (c *Client) doTokenRequest(ctx context.Context, data url.Values) (*TokenRes
 
 // SetDPoPKey sets the DPoP key for this client.
 func (c *Client) SetDPoPKey(key *oidc.DPoPKey) {
-	c.dpopKey = key
+	c.dpopKey = presentKey(key)
 }
 
-// GetDPoPKey returns the DPoP key for this client.
+// GetDPoPKey returns the software DPoP key for this client. It returns nil
+// when the client has no key or signs with a key of another kind.
 func (c *Client) GetDPoPKey() *oidc.DPoPKey {
-	return c.dpopKey
+	key, _ := c.dpopKey.(*oidc.DPoPKey)
+	return key
 }
 
 // GetDPoPNonce returns the current DPoP nonce.
