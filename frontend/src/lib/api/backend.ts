@@ -18,6 +18,7 @@ declare global {
   interface Window {
     go: {
       services: Record<string, Record<string, (...args: unknown[]) => Promise<unknown>>>;
+      gui?: Record<string, Record<string, (...args: unknown[]) => Promise<unknown>>>;
     };
   }
 }
@@ -1519,6 +1520,20 @@ export const TeamService = {
 
 export function isWailsAvailable(): boolean {
   return typeof window !== 'undefined' && window.go !== undefined;
+}
+
+/**
+ * getStartupError returns what stopped the services of the data directory from
+ * starting, or an empty string. The backend can fail before the window listens
+ * for events, so the window asks once when it mounts.
+ */
+export async function getStartupError(): Promise<string> {
+  try {
+    return ((await window.go?.gui?.App?.GetStartupError?.()) as string | undefined) ?? '';
+  } catch (err) {
+    console.error('Backend call App.GetStartupError failed:', err);
+    return '';
+  }
 }
 
 /**

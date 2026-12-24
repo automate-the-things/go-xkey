@@ -239,6 +239,11 @@ type App struct {
 	// handlers serve from are open.
 	dataReady atomic.Bool
 
+	// startupError is what stopped the last start of the data directory
+	// services, "" when they run. It can occur before the window listens for
+	// events, so the window reads it too (GetStartupError).
+	startupError atomic.Value
+
 	tray    *TrayManager
 	running atomic.Bool
 
@@ -3671,7 +3676,14 @@ func (a *App) checkDataDir() bool {
 // reportDataDirError logs err and shows it in the window.
 func (a *App) reportDataDirError(err error) {
 	a.log.Error("data directory unavailable: startup stopped", "error", err)
-	a.EmitEvent(events.NewEvent(events.EventError, map[string]string{"error": err.Error()}))
+	a.setStartupError(err.Error())
+}
+
+// setStartupError keeps message for GetStartupError and sends it to the
+// window. An empty message says that the fault is gone.
+func (a *App) setStartupError(message string) {
+	a.startupError.Store(message)
+	a.EmitEvent(events.NewEvent(events.EventError, map[string]string{"error": message}))
 }
 
 // startDataDirServices is the returning user's data-dir start: it
@@ -3684,9 +3696,7 @@ func (a *App) startDataDirServices() bool {
 	if err := a.initializeDataDir(); err != nil {
 		if errors.Is(err, ErrAuditSinkUnavailable) {
 			a.log.Error("audit store unavailable: startup stopped", "error", err)
-			a.EmitEvent(events.NewEvent(events.EventError, map[string]string{
-				"error": "audit store unavailable: " + err.Error(),
-			}))
+			a.setStartupError("audit store unavailable: " + err.Error())
 			return false
 		}
 		if errors.Is(err, ErrDataDirInit) {
@@ -3747,6 +3757,9 @@ func (a *App) postDataDirStartup() {
 	// The stores are open: start the IPC server for the native messaging
 	// host and PKCS#11 module if local app access is on.
 	a.dataReady.Store(true)
+	if a.GetStartupError() != "" {
+		a.setStartupError("")
+	}
 	a.syncIPCServer()
 }
 
@@ -4338,6 +4351,13 @@ func (a *App) EmitEvent(event events.Event) {
 // GetStatus returns the current application status.
 func (a *App) GetStatus() *services.AppStatus {
 	return a.appService.GetStatus()
+}
+
+// GetStartupError returns what stopped the services of the data directory from
+// starting, or an empty string.
+func (a *App) GetStartupError() string {
+	message, _ := a.startupError.Load().(string)
+	return message
 }
 
 // GetConfig returns the current GUI configuration data.
