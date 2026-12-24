@@ -545,6 +545,66 @@ func TestPKCS11IPCHandler_PIVWithoutBackend_FailsInsteadOfTheDefaultBackend(t *t
 	}
 }
 
+func TestPKCS11IPCHandler_PIVWithoutBackend_AppConnectedToServer(t *testing.T) {
+	f := newPIVIPCFixture(t)
+	inSlot := f.software.fillSlot(t, "9a", "piv-9a", "")
+
+	f.piv.SetClient(&mockPIVClient{})
+	f.requireRefused(t, ipc.ErrPIVSelectionOnServer)
+	f.requireSlot(t, "software", "9a", inSlot) // a named backend is unchanged
+	f.piv.SetBackend("")                       // reported before the missing choice
+	f.requireRefused(t, ipc.ErrPIVSelectionOnServer)
+
+	f.piv.SetBackend("software")
+	f.piv.SetClient(nil)
+	f.requireSlot(t, "", "9a", inSlot)
+}
+
+func TestPKCS11IPCHandler_PIVWithoutBackend_ChosenBackendOnServer(t *testing.T) {
+	f := newPIVIPCFixture(t)
+	inSlot := f.software.fillSlot(t, "9a", "piv-9a", "")
+	registry := backendregistry.NewMemoryRegistry()
+	for id, location := range map[string]backendregistry.BackendLocation{
+		"on-server": backendregistry.LocationRemote,
+		"local":     backendregistry.LocationLocal,
+	} {
+		require.NoError(t, registry.Register(&backendregistry.RegisteredBackend{
+			ID: id, Location: location, Category: backendregistry.CategorySoftware, DisplayName: id,
+		}))
+	}
+	f.piv.SetRegistry(registry)
+
+	f.piv.SetBackend("on-server")
+	f.requireRefused(t, ipc.ErrPIVSelectionOnServer)
+	f.piv.SetBackend("local")
+	f.requireSlot(t, "", "9a", inSlot)
+}
+
+// TestPKCS11IPCHandler_PIVWithoutBackend_ConnectionChangesWhileRequestsRun is
+// for the race detector.
+func TestPKCS11IPCHandler_PIVWithoutBackend_ConnectionChangesWhileRequestsRun(t *testing.T) {
+	f := newPIVIPCFixture(t)
+	f.software.fillSlot(t, "9a", "piv-9a", "")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 50 {
+			if _, err := f.certificate(t, "", "9a"); err != nil {
+				assert.ErrorIs(t, err, ipc.ErrPIVSelectionOnServer)
+			}
+		}
+	}()
+	for {
+		f.piv.SetClient(&mockPIVClient{})
+		f.piv.SetClient(nil)
+		select {
+		case <-done:
+			return
+		default:
+		}
+	}
+}
+
 func TestPKCS11IPCHandler_PIVWithoutBackend_KeyNotListedByToken(t *testing.T) {
 	inSlot, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)

@@ -936,6 +936,10 @@ var (
 	// ErrPIVTokenNotChosen indicates that the connected token is not the one
 	// chosen for PIV, or cannot be shown to be it.
 	ErrPIVTokenNotChosen = errors.New("ipc: the connected token is not the one chosen for PIV")
+
+	// ErrPIVSelectionOnServer indicates that the backend chosen for PIV is on
+	// a server. Only the slots of this computer are used.
+	ErrPIVSelectionOnServer = errors.New("ipc: the backend chosen for PIV is on a server")
 )
 
 // publicErrors are the handler error classes whose fixed sentinel text is

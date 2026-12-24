@@ -176,12 +176,13 @@ type CCIDBackendNotifier func(backend string)
 // server. Otherwise, operations fall back to the local PIV manager backed
 // by file-based certificate storage.
 type PIVService struct {
-	ctx    context.Context
-	client transport.Client
+	ctx context.Context
 
-	// mu guards backend and localBackend: the page can choose another backend
-	// while the IPC server reads the chosen one.
+	// mu guards client, backend and localBackend: the app can connect to a
+	// server, and the page can choose another backend, while the IPC server
+	// reads them.
 	mu           sync.RWMutex
+	client       transport.Client
 	backend      string
 	localBackend string
 
@@ -211,6 +212,8 @@ func (s *PIVService) SetContext(ctx context.Context) {
 
 // SetClient sets the transport client for remote PIV operations.
 func (s *PIVService) SetClient(client transport.Client) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.client = client
 }
 
@@ -992,6 +995,16 @@ func (s *PIVService) resolveXKMSBackendName(registryID string) string {
 	return registryID
 }
 
+// isRemoteBackend reports whether the registry lists the backend ID as one on a
+// server.
+func (s *PIVService) isRemoteBackend(registryID string) bool {
+	if s.registry == nil {
+		return false
+	}
+	entry, err := s.registry.Get(registryID)
+	return err == nil && entry.Location == backendregistry.LocationRemote
+}
+
 // slotBackend is the backend of this computer that is chosen for PIV: its ID,
 // and the name under which the xkms library knows it.
 type slotBackend struct {
@@ -1005,13 +1018,21 @@ type slotKey struct {
 }
 
 // localSlotBackend returns the backend of this computer that is chosen for
-// PIV, for a request about slot that names no backend. Without a choice it
-// fails, because xkms would use its default backend.
+// PIV, for a request about slot that names no backend. It fails if the choice
+// is one on a server, and without a choice, because xkms would use its default
+// backend.
 func (s *PIVService) localSlotBackend(slot string) (slotBackend, error) {
-	chosen := s.getLocalBackend()
+	s.mu.RLock()
+	connected, chosen := s.client != nil, s.localBackend
+	s.mu.RUnlock()
 	backend := slotBackend{id: chosen, name: s.resolveXKMSBackendName(chosen)}
-	err := ipc.ErrPIVNoBackend
-	if backend.name != "" {
+	var err error
+	switch {
+	case connected || s.isRemoteBackend(chosen):
+		err = ipc.ErrPIVSelectionOnServer
+	case backend.name == "":
+		err = ipc.ErrPIVNoBackend
+	default:
 		err = s.checkToken(backend)
 	}
 	if err != nil {
