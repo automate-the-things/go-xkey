@@ -1287,3 +1287,22 @@ func TestOIDCRefreshAWS_LoginDiscardsStopped(t *testing.T) {
 	require.Equal(t, 2, output.freed)
 	require.ErrorIs(t, ctx.Err(), context.Canceled)
 }
+
+// TestOIDCStartAutoRefresh_AWS covers a start by hand for an AWS provider: only
+// a sign-in starts that refresh.
+func TestOIDCStartAutoRefresh_AWS(t *testing.T) {
+	svc := NewOIDCService(nil)
+	svc.dataDir = t.TempDir()
+	t.Cleanup(func() { _ = svc.StopAllRefresh() })
+	entry := reconcileEntry("aws")
+	entry.Type = OIDCProviderTypeAWS
+	entry.AWSOutput = handlers.ModeNone
+	require.NoError(t, svc.AddProvider(entry))
+
+	require.ErrorIs(t, svc.StartAutoRefresh("aws"), ErrOIDCAWSSignInRequired)
+	require.Empty(t, svc.GetAllRefreshStatus())
+
+	client := newFakeAWSTokenClient(t, "refresh-token")
+	require.NoError(t, svc.startAWSAutoRefresh("aws", entry, awsGeneration(t, svc), client, "refresh-token"))
+	require.ErrorIs(t, svc.StartAutoRefresh("aws"), ErrOIDCRefreshAlreadyRunning)
+}
