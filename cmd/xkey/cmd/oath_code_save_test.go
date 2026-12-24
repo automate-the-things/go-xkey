@@ -80,7 +80,7 @@ func TestRunOATHGenerate_SaveFails_NoCode(t *testing.T) {
 func TestRunOATHGenerate_SaveFails_ByIDAndName(t *testing.T) {
 	stdout, stderr, err := runOATHGenerateCaptured(t, readOnlyOATHStore(t), false, "bank-id", "Bank", "GitHub")
 
-	assert.ErrorIs(t, err, ErrOATHCounterNotSaved)
+	require.ErrorIs(t, err, ErrOATHCounterNotSaved)
 	assert.ErrorContains(t, err, "bank-id: ")
 	assert.ErrorContains(t, err, "Bank: ")
 	assert.NotContains(t, err.Error(), "GitHub")
@@ -95,7 +95,7 @@ func TestRunOATHGenerate_SaveFails_ByIDAndName(t *testing.T) {
 func TestRunOATHGenerate_SaveFails_All(t *testing.T) {
 	stdout, stderr, err := runOATHGenerateCaptured(t, readOnlyOATHStore(t), true)
 
-	assert.ErrorIs(t, err, ErrOATHGenerateFailed)
+	require.ErrorIs(t, err, ErrOATHGenerateFailed)
 	assert.ErrorIs(t, err, ErrOATHCounterNotSaved)
 	assert.ErrorContains(t, err, "Bank: ")
 	assert.NotContains(t, err.Error(), "GitHub", "only the account without a code is named")
