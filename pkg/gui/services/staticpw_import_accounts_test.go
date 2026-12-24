@@ -14,6 +14,7 @@
 package services
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -21,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/oath"
 	"github.com/automate-the-things/go-xkey/pkg/pwimport"
 )
@@ -155,4 +157,89 @@ func TestSetImportAccountStore_ReplacesClosedStore(t *testing.T) {
 	assert.Equal(t, 1, result.TOTPImported)
 	assert.Empty(t, result.Errors)
 	requireAccountCount(t, present, 1)
+}
+
+// writeTwoAccountImportFile writes a CSV export with two entries that each
+// have an otpauth URL.
+func writeTwoAccountImportFile(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "export.csv")
+	content := `"Title","Username","Password","TOTP"
+"Mail","alice","pass-1","otpauth://totp/Example:alice@example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA256&issuer=Example"
+"Forum","bob","pass-2","otpauth://totp/Forum:bob@example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA256&issuer=Forum"
+`
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	return path
+}
+
+func TestStaticPasswordService_ImportPasswords_RecordsEachAccount(t *testing.T) {
+	svc, _ := newTestStaticPWService(t)
+	rec := &spwRecordingAuditLogger{}
+	svc.SetAuditLogger(rec)
+	SetImportAccountStore(svc, oath.NewMemoryStore())
+
+	result, err := svc.ImportPasswords(ImportParams{FilePath: writeTwoAccountImportFile(t), ImportTOTP: true})
+
+	require.NoError(t, err)
+	require.Equal(t, 2, result.TOTPImported)
+	require.Len(t, rec.entries, 2)
+	want := []map[string]any{
+		{"issuer": "Example", "account": "alice@example.com"},
+		{"issuer": "Forum", "account": "bob@example.com"},
+	}
+	for i, entry := range rec.entries {
+		assert.Equal(t, audit.OpOATHCredentialCreated, entry.Operation)
+		assert.True(t, entry.Success)
+		assert.Empty(t, entry.Error)
+		assert.False(t, entry.Timestamp.IsZero())
+		assert.Equal(t, want[i], entry.Details)
+	}
+}
+
+func TestStaticPasswordService_ImportPasswords_RecordsRefusedAccount(t *testing.T) {
+	svc, _ := newTestStaticPWService(t)
+	rec := &spwRecordingAuditLogger{}
+	svc.SetAuditLogger(rec)
+	SetImportAccountStore(svc, oath.NewMemoryStore())
+	params := ImportParams{FilePath: writeAccountImportFile(t), ImportTOTP: true, OverwriteDuplicates: true}
+	_, err := svc.ImportPasswords(params)
+	require.NoError(t, err)
+
+	result, err := svc.ImportPasswords(params)
+
+	require.NoError(t, err)
+	assert.Zero(t, result.TOTPImported)
+	require.Len(t, result.Errors, 1)
+	assert.Contains(t, result.Errors[0].Error, oath.ErrCredentialExists.Error())
+	require.Len(t, rec.entries, 2)
+	assert.Equal(t, audit.OpOATHCredentialCreated, rec.last().Operation)
+	assert.False(t, rec.last().Success)
+	assert.Contains(t, rec.last().Error, oath.ErrCredentialExists.Error())
+	assert.Equal(t, map[string]any{"issuer": "Example", "account": "alice@example.com"}, rec.last().Details)
+}
+
+func TestStaticPasswordService_ImportPasswords_ReportsFailedAccountRecord(t *testing.T) {
+	svc, _ := newTestStaticPWService(t)
+	svc.SetAuditLogger(&spwRecordingAuditLogger{logErr: errors.New("audit backend unavailable")})
+	SetImportAccountStore(svc, oath.NewMemoryStore())
+
+	result, err := svc.ImportPasswords(ImportParams{FilePath: writeAccountImportFile(t), ImportTOTP: true})
+
+	require.NoError(t, err)
+	assert.Zero(t, result.TOTPImported)
+	require.Len(t, result.Errors, 1)
+	assert.Equal(t, "Mail", result.Errors[0].EntryName)
+	assert.Equal(t, pwimport.ErrAccountNotCreated.Error(), result.Errors[0].Error)
+}
+
+func TestAuditedAccountStore_AddReturnsTheLoggersError(t *testing.T) {
+	svc, _ := newTestStaticPWService(t)
+	logErr := errors.New("audit backend unavailable")
+	svc.SetAuditLogger(&spwRecordingAuditLogger{logErr: logErr})
+	store := &auditedAccountStore{accounts: oath.NewMemoryStore(), auditLog: &svc.auditLog}
+	cred, err := oath.ParseURI("otpauth://totp/Example:alice@example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA256&issuer=Example")
+	require.NoError(t, err)
+
+	require.ErrorIs(t, store.Add(cred), logErr, "added account")
+	require.ErrorIs(t, store.Add(cred), logErr, "refused account")
 }

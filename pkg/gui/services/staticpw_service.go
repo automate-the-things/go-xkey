@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-enclave"
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
+	"github.com/automate-the-things/go-xkey/pkg/oath"
 	"github.com/automate-the-things/go-xkey/pkg/pwimport"
 	"github.com/automate-the-things/go-xkey/pkg/staticpw"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
@@ -1191,10 +1192,44 @@ func (s *StaticPasswordService) GetSupportedImportFormats() []string {
 
 // SetImportAccountStore sets the store that receives the OATH accounts of the
 // password imports svc starts from now on. Nil removes it: an import then
-// reports each entry with an otpauth URL. It is a function, not a method, so
-// that the window does not bind it.
+// reports each entry with an otpauth URL. Each account is recorded in the audit
+// log of svc. It is a function, not a method, so that the window does not bind
+// it.
 func SetImportAccountStore(svc *StaticPasswordService, accounts pwimport.AccountStore) {
+	if accounts != nil {
+		accounts = &auditedAccountStore{accounts: accounts, auditLog: &svc.auditLog}
+	}
 	svc.importAccounts.Store(&accounts)
+}
+
+// auditedAccountStore records each account added to accounts in the audit log,
+// as OATHService.AddAccount does.
+type auditedAccountStore struct {
+	accounts pwimport.AccountStore
+	auditLog *atomic.Pointer[audit.Logger]
+}
+
+// Add adds cred and records the outcome. It returns the audit log's error when
+// the record cannot be written, and otherwise the store's.
+func (s *auditedAccountStore) Add(cred *oath.Credential) error {
+	err := s.accounts.Add(cred)
+	p := s.auditLog.Load()
+	if p == nil {
+		return err
+	}
+	entry := audit.Entry{
+		Timestamp: time.Now(),
+		Operation: audit.OpOATHCredentialCreated,
+		Success:   err == nil,
+		Details:   map[string]any{"issuer": cred.Issuer, "account": cred.AccountName},
+	}
+	if err != nil {
+		entry.Error = err.Error()
+	}
+	if auditErr := (*p).Log(entry); auditErr != nil {
+		return auditErr
+	}
+	return err
 }
 
 // newImporter creates a new pwimport.Importer with the current password store
