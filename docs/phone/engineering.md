@@ -150,16 +150,20 @@ Then unplug the phone and plug it in again. Keep the file's number below 73:
 systemd applies the tag in `73-seat-late.rules`, and a rule that sorts after
 that file grants nothing.
 
-The file also holds two rules as comments, to edit in the installed copy:
+The file also holds rules as comments, to edit in the installed copy:
 
 - **The phone's normal ID.** Before accessory mode a phone has its maker's
   IDs, which the rule does not match. Most distributions ship Android device
   rules that cover it. Where they do not, put the phone's IDs from `lsusb`
   in the template line and remove its leading `#`.
 - **A host without a seat**, such as a server or a login over SSH only.
-  `uaccess` grants nothing there. The variant gives one group access with
-  `GROUP` and `MODE="0660"`. Create a system group, put its name in the line,
-  remove the leading `#`, and add the users who need the phone:
+  `uaccess` grants nothing there, in this file or in a distribution's rules.
+  The variant gives one group access with `GROUP` and
+  `MODE="0660"`, in two lines: one for the accessory IDs, and one for the
+  phone's normal ID, because xkey must open the phone under that ID to switch
+  it to accessory mode. Enable both. Create a system group, put its name in
+  both lines and the phone's exact vendor and product IDs from `lsusb` in the
+  second, remove each leading `#`, and add the users who need the phone:
 
   ```bash
   sudo groupadd --system <group>
