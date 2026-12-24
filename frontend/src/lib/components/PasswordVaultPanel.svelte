@@ -192,8 +192,9 @@
     if (useKey) {
       error = keyFactorError();
       if (error) return;
+      const [factor, backend, key, policy] = keyArgs();
       await finishWithResult(
-        callBackendWithError<PasswordVaultEnrollResult>(SERVICE, 'EnrollKeyFactor', ...keyArgs(), label),
+        callBackendWithError<PasswordVaultEnrollResult>(SERVICE, 'EnrollKeyFactor', factor, backend, key, policy, label),
         'Key enrolled',
       );
       return;
@@ -232,8 +233,18 @@
     if (useKey) {
       error = keyFactorError();
       if (error) return;
+      const [factor, backend, key, policy] = keyArgs();
       await finishWithResult(
-        callBackendWithError<PasswordVaultEnrollResult>(SERVICE, 'RecoverWithKeyFactor', recoveryCodeInput, ...keyArgs(), label),
+        callBackendWithError<PasswordVaultEnrollResult>(
+          SERVICE,
+          'RecoverWithKeyFactor',
+          recoveryCodeInput,
+          factor,
+          backend,
+          key,
+          policy,
+          label,
+        ),
         'Vault recovered',
       );
       return;
