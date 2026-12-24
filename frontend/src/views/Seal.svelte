@@ -202,17 +202,26 @@
       storage_type: sealStorageType,
     };
 
-    const result = await callBackend<SealedBlobEntry>('SealService', 'SealData', req);
-    sealing = false;
+    const { result, error } = await callBackendWithError<SealedBlobEntry>('SealService', 'SealData', req);
 
     if (result) {
+      sealing = false;
       blobs = [result, ...blobs];
       addNotification('success', `Data sealed as "${sealLabel}"`);
       resetSealForm();
       showSealDialog = false;
-    } else {
-      addNotification('error', 'Failed to seal data');
+      return;
     }
+
+    addNotification('error', error ? `Failed to seal data: ${error}` : 'Failed to seal data', 0);
+    // Sealed data can exist in spite of the error, so the list is read again.
+    const { result: list, error: listError } = await callBackendWithError<SealedBlobEntry[]>('SealService', 'ListBlobs');
+    if (listError !== undefined) {
+      addNotification('error', `Failed to read the sealed data again: ${listError}`, 0);
+    } else if (isWailsAvailable()) {
+      blobs = list ?? [];
+    }
+    sealing = false;
   }
 
   function askUnsealPassword(blob: SealedBlobEntry, reason: string): void {

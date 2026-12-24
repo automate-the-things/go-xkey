@@ -1,6 +1,8 @@
 import '@testing-library/jest-dom/vitest';
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, fireEvent, waitFor, cleanup, within } from '@testing-library/svelte';
+import { get } from 'svelte/store';
+import { clearAllNotifications, notifications } from '$lib/stores/notifications';
 import Seal from './Seal.svelte';
 
 /**
@@ -80,5 +82,46 @@ describe('Seal view', () => {
     await fireEvent.input(password, { target: { value: 'fallback' } });
     await fireEvent.click(within(dialog).getByText('Unseal'));
     await waitFor(() => expect(seal.UnsealData).toHaveBeenCalledWith('b1', 'fallback'));
+  });
+
+  async function submitSeal(view: ReturnType<typeof render>): Promise<void> {
+    await waitFor(() => expect(view.getByText('Seal New Data')).not.toBeDisabled());
+    await fireEvent.click(view.getByText('Seal New Data'));
+    const dialog = view.getByRole('dialog');
+    await fireEvent.input(dialog.querySelectorAll('input')[0], { target: { value: 'db-password' } });
+    await fireEvent.input(dialog.querySelector('textarea') as HTMLTextAreaElement, { target: { value: 'hunter2' } });
+    await fireEvent.click(within(dialog).getByText('Seal'));
+  }
+
+  it('shows why sealing failed and reads the list again', async () => {
+    clearAllNotifications();
+    const seal = installMock();
+    seal.SealData.mockRejectedValue(new Error('object may remain on the TPM: xkey-seal-b3'));
+    const view = render(Seal);
+    await waitFor(() => expect(view.getByText('api-token')).toBeInTheDocument());
+    seal.ListBlobs.mockResolvedValue([blob, { ...blob, id: 'b3', label: 'stored-anyway' }]);
+    await submitSeal(view);
+
+    await waitFor(() => expect(view.getByText('stored-anyway')).toBeInTheDocument());
+    expect(get(notifications).map((n) => n.message)).toContain(
+      'Failed to seal data: object may remain on the TPM: xkey-seal-b3',
+    );
+    expect(view.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('keeps the list when it cannot be read again after a failed seal', async () => {
+    clearAllNotifications();
+    const seal = installMock();
+    seal.SealData.mockRejectedValue(new Error('seal fault'));
+    const view = render(Seal);
+    await waitFor(() => expect(view.getByText('api-token')).toBeInTheDocument());
+    seal.ListBlobs.mockRejectedValue(new Error('list fault'));
+    await submitSeal(view);
+
+    await waitFor(() => expect(get(notifications).map((n) => n.message)).toEqual([
+      'Failed to seal data: seal fault',
+      'Failed to read the sealed data again: list fault',
+    ]));
+    expect(view.getByText('api-token')).toBeInTheDocument();
   });
 });
