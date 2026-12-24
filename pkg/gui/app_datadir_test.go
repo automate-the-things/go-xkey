@@ -290,6 +290,36 @@ func TestApp_EncryptedStorage_RefusedForDataOutsideTheHome(t *testing.T) {
 	assert.NoError(t, requireMigratableDataDir(), "data below the home moves with it")
 }
 
+// The wizard stops at the refusal: it makes no barrier in the directory
+// outside the home and does not count as done.
+func TestApp_SetupWizard_StopsWhenTheVolumeIsRefused(t *testing.T) {
+	isolateAppEnv(t)
+	root := t.TempDir()
+	home, other := filepath.Join(root, "home"), filepath.Join(root, "other")
+	t.Setenv("XKEY_HOME", home)
+	t.Setenv("XKEY_DATA_DIR", other)
+	app := NewApp(nil)
+	elevator := &countingElevator{}
+	app.storageService.SetElevator(elevator)
+
+	result, err := app.setupWizardService.ApplySetup(&services.SetupChoices{
+		Mode:          "standalone",
+		SOPin:         "87654321",
+		UserPin:       "12345678",
+		StorageType:   "luks",
+		EnableStorage: true,
+		StorageSizeGB: 1,
+		StoragePass:   "a long enough passphrase",
+		SealerBackend: "passphrase",
+	})
+	assert.ErrorIs(t, err, errDataDirOffVolume)
+	assert.Nil(t, result)
+	assert.False(t, app.config.SetupComplete)
+	assert.NoDirExists(t, other)
+	assert.False(t, app.barrierService.IsInitialized())
+	assert.Zero(t, elevator.calls)
+}
+
 // countingElevator counts the commands it is asked to run and runs none.
 type countingElevator struct{ calls int }
 
