@@ -33,6 +33,9 @@ interface NativeRequest {
     domain?: string;
     id?: string;
     challenge?: string;
+    username?: string;
+    password?: string;
+    title?: string;
   };
 }
 
@@ -40,6 +43,11 @@ interface NativeResponse {
   status: string;
   error?: string;
   autofill?: {
+    saved?: boolean;
+    updated?: boolean;
+    exists?: boolean;
+    password_differs?: boolean;
+    existing_id?: string;
     credentials?: Array<{
       id: string;
       title: string;
@@ -155,6 +163,9 @@ let pairingPeerPubKey: string | null = null;
 // that gets invoked when the next native message arrives.
 let pendingResolve: ((msg: unknown) => void) | null = null;
 let pendingReject: ((err: Error) => void) | null = null;
+
+/** Settles when the last queued request is done; see sendRequest. */
+let lastRequest: Promise<unknown> = Promise.resolve();
 
 // ---------------------------------------------------------------------------
 // Tab domain history for SSO/redirect handling
@@ -464,10 +475,21 @@ function generateChallenge(): string {
 }
 
 /**
- * Send an encrypted request to the native host and wait for the
- * encrypted response.
+ * Send a request to the native host and wait for its response.
+ *
+ * The protocol answers one request at a time and in order, so a request
+ * waits for the one before it.
  */
-async function sendRequest(request: NativeRequest): Promise<NativeResponse> {
+function sendRequest(request: NativeRequest): Promise<NativeResponse> {
+  const response = lastRequest.then(() => exchange(request));
+  lastRequest = response.catch(() => undefined);
+  return response;
+}
+
+/**
+ * Send one encrypted request and wait for the encrypted response.
+ */
+async function exchange(request: NativeRequest): Promise<NativeResponse> {
   if (!connected || !port || !sessionCrypto?.ready) {
     throw new Error('Not connected to xKey');
   }
@@ -501,8 +523,11 @@ async function sendRequest(request: NativeRequest): Promise<NativeResponse> {
 
     // Timeout for response.
     const timeout = setTimeout(() => {
-      pendingResolve = null;
-      pendingReject = null;
+      // A disconnect may have ended this request and let the next one start.
+      if (pendingResolve === resolve) {
+        pendingResolve = null;
+        pendingReject = null;
+      }
       reject(new Error('Native host response timeout'));
     }, timeoutMs);
 
@@ -637,13 +662,25 @@ interface TOTPByIDMessage { type: 'totp_by_id'; id: string }
 interface StatusMessage { type: 'status' }
 interface PairingSubmitMessage { type: 'pairing_submit'; code: string }
 interface PairingCancelMessage { type: 'pairing_cancel' }
-interface CheckCredentialMessage { type: 'check_credential'; domain: string; username: string }
+interface CheckCredentialMessage {
+  type: 'check_credential';
+  domain: string;
+  username: string;
+  password: string;
+}
 interface SaveCredentialMessage {
   type: 'save_credential';
   domain: string;
   username: string;
   password: string;
   title: string;
+}
+interface UpdateCredentialMessage {
+  type: 'update_credential';
+  id: string;
+  domain: string;
+  username: string;
+  password: string;
 }
 interface IgnoreDomainMessage { type: 'ignore_domain'; domain: string }
 interface UnlockMessage { type: 'unlock'; pin: string }
@@ -660,6 +697,7 @@ type IncomingMessage =
   | PairingCancelMessage
   | CheckCredentialMessage
   | SaveCredentialMessage
+  | UpdateCredentialMessage
   | IgnoreDomainMessage
   | UnlockMessage
   | ReconnectMessage
@@ -769,7 +807,7 @@ async function handleMessage(
         if (resp.autofill?.fill) {
           await focusSenderWindow(_sender);
         }
-        return { type: 'fill_result', data: resp.autofill?.fill };
+        return { type: 'fill_result', data: resp.autofill?.fill, message: resp.error };
       }
 
       case 'totp': {
@@ -805,7 +843,8 @@ async function handleMessage(
       case 'check_credential': {
         // Search for any credential matching this domain + username.
         // Returns exists:true when at least one match is found so the
-        // content script knows not to offer a duplicate save prompt.
+        // content script knows not to offer a duplicate save prompt, and
+        // password_differs when it has another password than the submitted one.
         const resp = await sendRequest({
           type: 'autofill',
           autofill: { action: 'search', domain: message.domain },
@@ -814,15 +853,30 @@ async function handleMessage(
         const exists = creds.some(
           (c) => c.username === message.username,
         );
-        return { type: 'check_result', exists };
+        if (!exists) {
+          return { type: 'check_result', exists };
+        }
+        // Only xKey can compare the passwords. A save never changes a stored
+        // login: for one that exists it only reports whether they differ.
+        const probe = await sendRequest({
+          type: 'autofill',
+          autofill: {
+            action: 'save',
+            domain: message.domain,
+            username: message.username,
+            password: message.password,
+          },
+        });
+        return {
+          type: 'check_result',
+          exists,
+          password_differs: probe.autofill?.password_differs === true,
+          existing_id: probe.autofill?.existing_id,
+        };
       }
 
       case 'save_credential': {
-        // Forward the save request to the native host.
-        // Extra fields (username, password, title) are sent as top-level
-        // properties on the autofill envelope; the native host reads them
-        // alongside the standard action/domain fields.
-        const saveReq = {
+        const resp = await sendRequest({
           type: 'autofill',
           autofill: {
             action: 'save',
@@ -831,10 +885,33 @@ async function handleMessage(
             password: message.password,
             title: message.title,
           },
-        } as unknown as NativeRequest;
-        const resp = await sendRequest(saveReq);
-        const success = resp.status === 'ok';
-        return { type: 'save_result', success };
+        });
+        return {
+          type: 'save_result',
+          success: resp.autofill?.saved === true,
+          exists: resp.autofill?.exists === true,
+          password_differs: resp.autofill?.password_differs === true,
+          existing_id: resp.autofill?.existing_id,
+          message: resp.error,
+        };
+      }
+
+      case 'update_credential': {
+        const resp = await sendRequest({
+          type: 'autofill',
+          autofill: {
+            action: 'update',
+            id: message.id,
+            domain: message.domain,
+            username: message.username,
+            password: message.password,
+          },
+        });
+        return {
+          type: 'save_result',
+          success: resp.autofill?.updated === true,
+          message: resp.error,
+        };
       }
 
       case 'ignore_domain': {
