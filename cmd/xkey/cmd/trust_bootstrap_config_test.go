@@ -241,8 +241,8 @@ func TestTrustBootstrap_RefusesServerURLNotHTTPS(t *testing.T) {
 
 	sections := map[string]string{
 		"dane":   "dane: {server_url: %q, hostname: kms.example.invalid, dns_server: \"127.0.0.1:1\"}",
-		"noise":  "noise: {server_addr: %q, server_key: " + hex.EncodeToString(bytes.Repeat([]byte{9}, 32)) + "}",
-		"spki":   "spki: {server_url: %q, pin_sha256: " + hex.EncodeToString(make([]byte, 32)) + "}",
+		"noise":  "noise: {server_addr: %q, server_key: \"" + hex.EncodeToString(bytes.Repeat([]byte{9}, 32)) + "\"}",
+		"spki":   "spki: {server_url: %q, pin_sha256: \"" + hex.EncodeToString(make([]byte, 32)) + "\"}",
 		"direct": "direct: {server_url: %q}",
 	}
 	refused := func(t *testing.T, key, text string, args ...string) {
@@ -327,6 +327,52 @@ func TestBuildBootstrapConfig_ServerURLScheme(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+}
+
+// TestBuildBootstrapConfig_WhiteSpace: a value of only white space is not set,
+// and the white space around a value reaches no method.
+func TestBuildBootstrapConfig_WhiteSpace(t *testing.T) {
+	build := func(t *testing.T, values map[string]string) *bootstrap.Config {
+		t.Helper()
+		resetViperForTest(t)
+		for key, value := range values {
+			setTrustConfig(t, "trust.bootstrap."+key, value)
+		}
+		cfg, err := buildBootstrapConfig(&cobra.Command{})
+		require.NoError(t, err)
+		return cfg
+	}
+
+	t.Run("only white space", func(t *testing.T) {
+		assert.Equal(t, &bootstrap.Config{Mode: bootstrap.ModeAuto}, build(t, map[string]string{
+			"server_url":        " \t",
+			"dane.server_url":   " ",
+			"noise.server_addr": "\t ",
+			"spki.server_url":   " \n",
+			"direct.server_url": "  ",
+		}))
+	})
+	t.Run("around the values", func(t *testing.T) {
+		const serverURL = "https://kms.example.invalid"
+		assert.Equal(t, &bootstrap.Config{
+			Mode:      bootstrap.ModeAuto,
+			ServerURL: serverURL,
+			DANE:      &bootstrap.DANEConfig{Hostname: "kms.example.invalid", DNSServer: "192.0.2.1:53"},
+			Noise:     &bootstrap.NoiseConfig{ServerAddr: "kms.example.invalid:8445", ServerStaticKey: "server-key"},
+			SPKI:      &bootstrap.SPKIConfig{Pin: "server-pin"},
+			Direct:    &bootstrap.DirectConfig{},
+		}, build(t, map[string]string{
+			"server_url":        " " + serverURL + "\n",
+			"dane.server_url":   serverURL + " ",
+			"dane.hostname":     " kms.example.invalid",
+			"dane.dns_server":   "192.0.2.1:53 ",
+			"noise.server_addr": "\tkms.example.invalid:8445",
+			"noise.server_key":  "server-key ",
+			"spki.server_url":   "\t" + serverURL,
+			"spki.pin_sha256":   " server-pin ",
+			"direct.server_url": serverURL + "\t",
+		}))
+	})
 }
 
 // TestTrustBootstrap_ConfigFileSPKI: the server's certificate is accepted

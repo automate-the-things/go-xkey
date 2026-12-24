@@ -1282,10 +1282,26 @@ func bootstrapServer(cfg *bootstrap.Config) string {
 	return cfg.ServerURL
 }
 
+// trimmedBootstrapSettings returns settings without the white space around
+// the values a method connects with. The bootstrap reads only this copy, so
+// one value enables a method, is checked, and is connected to.
+func trimmedBootstrapSettings(settings xkeyconfig.TrustBootstrapConfig) xkeyconfig.TrustBootstrapConfig {
+	for _, value := range []*string{
+		&settings.ServerURL,
+		&settings.DANE.ServerURL, &settings.DANE.Hostname, &settings.DANE.DNSServer,
+		&settings.Noise.ServerAddr, &settings.Noise.ServerKey,
+		&settings.SPKI.ServerURL, &settings.SPKI.PinSHA256,
+		&settings.Direct.ServerURL,
+	} {
+		*value = strings.TrimSpace(*value)
+	}
+	return settings
+}
+
 // buildBootstrapConfig constructs a bootstrap.Config from the trust.bootstrap
 // section of the loaded configuration and command-line flags.
 func buildBootstrapConfig(cmd *cobra.Command) (*bootstrap.Config, error) {
-	settings := trustSettings().Bootstrap
+	settings := trimmedBootstrapSettings(trustSettings().Bootstrap)
 	cfg := &bootstrap.Config{Mode: bootstrap.ModeAuto}
 
 	// Determine method order from flag or config.
@@ -1370,11 +1386,10 @@ func checkServerURLSchemes(settings *xkeyconfig.TrustBootstrapConfig) error {
 		{"trust.bootstrap.spki.server_url", settings.SPKI.ServerURL},
 		{"trust.bootstrap.direct.server_url", settings.Direct.ServerURL},
 	} {
-		value := strings.TrimSpace(setting.url)
-		if value == "" {
+		if setting.url == "" {
 			continue
 		}
-		parsed, err := url.Parse(value)
+		parsed, err := url.Parse(setting.url)
 		if err != nil || !strings.EqualFold(parsed.Scheme, "https") {
 			return &DetailError{Err: ErrTrustServerURLNotHTTPS, Detail: ": " + setting.key}
 		}
@@ -1384,12 +1399,10 @@ func checkServerURLSchemes(settings *xkeyconfig.TrustBootstrapConfig) error {
 
 // checkMethodServerURLs refuses a method's server_url that differs from the
 // shared one, because the bootstrap would ignore it. The URLs are compared as
-// strings, without surrounding white space. When shared is empty there is
-// nothing to compare with, and bootstrap.Fetch reports the missing URL. The
+// strings. When shared is empty there is nothing to compare with, and bootstrap.Fetch reports the missing URL. The
 // error names the setting and leaves out the URLs, which can hold credentials.
 func checkMethodServerURLs(settings *xkeyconfig.TrustBootstrapConfig) error {
-	shared := strings.TrimSpace(settings.ServerURL)
-	if shared == "" {
+	if settings.ServerURL == "" {
 		return nil
 	}
 	for _, method := range []struct{ key, url string }{
@@ -1397,8 +1410,7 @@ func checkMethodServerURLs(settings *xkeyconfig.TrustBootstrapConfig) error {
 		{"trust.bootstrap.spki.server_url", settings.SPKI.ServerURL},
 		{"trust.bootstrap.direct.server_url", settings.Direct.ServerURL},
 	} {
-		methodURL := strings.TrimSpace(method.url)
-		if methodURL != "" && methodURL != shared {
+		if method.url != "" && method.url != settings.ServerURL {
 			return &DetailError{Err: ErrTrustServerURLConflict, Detail: ": " + method.key}
 		}
 	}
