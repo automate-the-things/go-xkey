@@ -11,9 +11,10 @@ decision order these commands drive.
 
 Persistent flags on the whole group: `--data-dir string` (default
 `~/.xkey/data`), `--tpm-device string` (default `$TPM_DEVICE_PATH` or
-`/dev/tpmrm0`). No flag selects a TPM simulator: a software TPM (swtpm)
-is reached by its device path, for example
-`--tpm-device /run/swtpm/swtpm.sock`.
+`/dev/tpmrm0`). No flag selects a TPM simulator. A software TPM (swtpm)
+is named by its socket path, which must end in `.sock`, for example
+`--tpm-device /run/swtpm/swtpm.sock`, by its address, for example
+`--tpm-device tcp://127.0.0.1:2321`, or by its device path.
 
 ### `xkey barrier init [flags]`
 
@@ -131,7 +132,7 @@ Persistent flags on the whole `tpm` group:
 | Flag | Default | Meaning |
 |---|---|---|
 | `--hierarchy-auth string` | empty | Hierarchy authorization password. `tpm policy create` and `delete` use it as the TPM owner password for the policy's NV index; `tpm clear` falls back to it when `--lockout-auth` is unset; `ek restore`, `idevid`, `lak` and `provision`/`install` pass it to the TPM as well |
-| `--device string` | `/dev/tpmrm0` | TPM device path; a software TPM (swtpm) is named by its socket, for example `/run/swtpm/swtpm.sock` |
+| `--device string` | `/dev/tpmrm0` | TPM device path; a software TPM (swtpm) is named by its socket path (`*.sock`), for example `/run/swtpm/swtpm.sock`, its address `tcp://host:port`, or its device path |
 | `--output`, `-o string` | `text` | Output format, `text` or `json`. `ek backup`, `ek export`, `iak export`/`csr` and `idevid export`/`csr`/`csr export` and `quote` declare their own `--output` file or directory flag, which takes its place there |
 | `--verbose`, `-v` | `false` | Enable verbose output |
 
@@ -421,7 +422,7 @@ error naming the interactive alternative (`xkey barrier unseal`), `fido2` with
 
 Shared by `barrier` and `extension serve` (`resolveTPMDevice`); `xkey tpm policy` uses the `tpm` group's `--device`:
 
-1. `--tpm-device` flag (a device path, or a software TPM's socket path)
+1. `--tpm-device` flag (a device path, or a software TPM's socket path or `tcp://host:port` address)
 2. `TPM_DEVICE_PATH` environment variable
 3. `/dev/tpmrm0` (default)
 

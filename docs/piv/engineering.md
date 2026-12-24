@@ -48,8 +48,8 @@ when `Backend == PIVBackendPKCS11` and xKey's key store through
 `piv_csr.go`: `pivCSRCmd` (`csr <slot>`) — builds a CSR for a slot's
 existing key from `--cn` (required), `--organization`,
 `--organizational-unit`, `--country`, `--province`, `--locality`,
-`--san`/`--san-dns`/`--san-ip`/`--san-uri` (declared and accepted, but not
-added to the CSR in this release), `--output`/`-o`;
+`--san`/`--san-dns`/`--san-ip`/`--san-uri` (put in the CSR; `pivCSRSANs`
+refuses an invalid value before a key store is opened), `--output`/`-o`;
 errors `ErrPIVCSRCommonNameRequired`, `ErrPIVCSROutputFailed`.
 
 `piv_generate.go`: `pivGenerateCmd` (`generate <slot>`) — generates a new
@@ -65,9 +65,9 @@ default `never`), `--force`/`-f`, `--output-format` (`self-signed`,
 `ErrPIVInvalidTouchPolicy`, `ErrPIVPublicKeyEncodeFailed`.
 
 `piv_import.go`: `pivImportCmd` (`import <slot> <cert-file>`) — `--verify`
-(default `true`, compares the public key with that of the certificate
-already in the slot, so an empty slot fails with `ErrPIVSlotKeyNotFound`;
-`--force` or `xkey piv store` does no check),
+(default `true`, compares the public key with that of the slot's key, or of
+the certificate in the slot when xKey can reach no key there; a slot with
+neither fails with `ErrPIVSlotKeyNotFound`),
 `--force`/`-f` (import even if verification fails); errors
 `ErrPIVCertImportFailed`, `ErrPIVCertReadFailed`, `ErrPIVCertParseFailed`,
 `ErrPIVCertKeyMismatch`, `ErrPIVNoCertificateInFile`,
@@ -78,8 +78,11 @@ already in the slot, so an empty slot fails with `ErrPIVSlotKeyNotFound`;
 `ensurePKCS11BackendResolver`, `pivPINSecret` (`piv_pkcs11.go` only).
 
 `piv_software.go` (no build tag): `ensureSoftwarePIVKeyStore(cmd, logger)`
-opens xKey's barrier-protected key store through `localKeyBackends` and
-hands it to the PIV manager with `InitPIVBackendResolver`.
+opens xKey's barrier-protected key store under `resolveDataDir` through
+`openKeyDatastore`, starts the software backend alone on it
+(`startSoftwareKeyBackend`; no TPM, no token), and hands it to the PIV manager
+with `InitPIVBackendResolver`. `probeSoftwarePIVKeyStore` tells an absent store
+from one that holds keys and has no root key, which is an error.
 
 `piv_tpm2.go` (build tag `tpm2`) / `piv_tpm2_stub.go` (`!tpm2`):
 `createTPM2PIVStorage`.
@@ -136,9 +139,31 @@ error)`.
   store already registered under the same backend name rather than
   returning an error.
 - `piv import --verify` (default on) compares the imported certificate's
-  public key with that of the certificate already in the slot
-  (`verifyCertMatchesSlotKey`), not with the slot's key. An empty slot
-  fails; use `--force` or `xkey piv store`, which do no check.
+  public key with that of the slot's key (`verifyCertMatchesSlotKey`). The
+  certificate in the slot stands in only when the slot is known to have no
+  key xKey can reach (`ErrPIVSlotKeyNotFound` from `openPIVSlotSigner`).
+  Any other lookup or read failure refuses the import with
+  `ErrPIVVerificationFailed` and its cause.
+- `pivslot.Signer` (`pkg/pivslot`) is the one slot lookup of `piv import`,
+  `piv csr`, `cert request` and the desktop app's local request
+  (`PIVService.GenerateCSR`). The CLI calls it through `pivSlotSigner`, and
+  `pivslot.CreateCSR` builds the request. The SDK's `xkms.GeneratePIVCSR` is
+  not used there, because it looks the key up by its name first. The lookup
+  - picks the listed key whose `PIVSlot` is the slot, then asks a PKCS#11
+    token for the slot, then takes a key named `piv-<slot>` that states no
+    slot; it never uses a key that states another slot;
+  - takes that named key on a token only after a "key not found" for the slot
+    and a positive statement of the token's slot model (`SlotModel`): it has
+    no slots, or, after a refresh, the slot holds no private key. "Key not
+    found" alone stays an error, because the SDK reports other failures that
+    way too;
+  - refuses with `pivslot.ErrKeyAmbiguous` when the label of the key is not
+    unique, when two keys state the slot, or when a key of another tenant on
+    the token states it. In the last case the token is not asked for the slot,
+    because it could answer with that key.
+- The software PIV key store and the vault's key factors
+  (`openLocalKeyBackends`) take their data directory from `resolveDataDir`, so
+  `XKEY_DATA_DIR` moves both.
 
 ## Configuration
 
