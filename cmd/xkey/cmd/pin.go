@@ -137,7 +137,7 @@ func init() {
 	pinCmd.PersistentFlags().StringVar(&pinDataDir, "data-dir", "",
 		"data directory for PIN state (default: ~/.xkey/data)")
 	pinCmd.PersistentFlags().StringVar(&pinTPMDevice, "tpm-device", "",
-		"TPM device path probed when the governing PIN strategy is tpm2 (default: $TPM_DEVICE_PATH or /dev/tpmrm0)")
+		"TPM device path, swtpm socket path (*.sock) or tcp://host:port address probed when the governing PIN strategy is tpm2 (default: $TPM_DEVICE_PATH or /dev/tpmrm0)")
 }
 
 // getPINStdinReader returns the shared buffered reader for piped stdin.

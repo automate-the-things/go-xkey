@@ -201,7 +201,7 @@ blocks for roughly 25 seconds on a machine with no BLE hardware, so `make
 test` builds against the `!ble` stub instead and gets fast, hardware-free
 runs (`Makefile:100-115`). Virtual-HCI coverage runs separately under
 `make integration-test-ble`, which starts a privileged Docker Compose stack
-(`Makefile:757-760`, `test/integration/ble/docker-compose.yml`).
+(`Makefile:757-762`, `test/integration/ble/docker-compose.yml`).
 
 ## Naming collision to avoid
 
