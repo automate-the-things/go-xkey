@@ -3592,6 +3592,10 @@ func (h *guiIPCHandler) HandleAutofillSave(domain, username, password, title str
 	return h.app.autofillService.HandleAutofillSave(domain, username, password, title)
 }
 
+func (h *guiIPCHandler) HandleAutofillUpdate(id, domain, username, password string) (*ipc.AutofillResult, error) {
+	return h.app.autofillService.HandleAutofillUpdate(id, domain, username, password)
+}
+
 func (h *guiIPCHandler) HandleAutofillIgnoreDomain(domain string) (*ipc.AutofillResult, error) {
 	return h.app.autofillService.HandleAutofillIgnoreDomain(domain)
 }

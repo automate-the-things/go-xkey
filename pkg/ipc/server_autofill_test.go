@@ -127,6 +127,10 @@ func (h *fullHandler) HandleAutofillSave(domain, username, password, title strin
 	return h.autofill(ActionAutofillSave, domain, username, password, title)
 }
 
+func (h *fullHandler) HandleAutofillUpdate(id, domain, username, password string) (*AutofillResult, error) {
+	return h.autofill(ActionAutofillUpdate, id, domain, username, password)
+}
+
 func (h *fullHandler) HandleAutofillIgnoreDomain(domain string) (*AutofillResult, error) {
 	return h.autofill(ActionAutofillIgnoreDomain, domain)
 }
@@ -284,6 +288,42 @@ func TestServer_AutofillSaveAndIgnoreAndFocus(t *testing.T) {
 		{ActionAutofillIgnoreDomain, []string{"ignored.example"}},
 		{ActionAutofillFocus, nil},
 	}, handler.recorded())
+}
+
+// TestServer_AutofillUpdate sends an update through the server and checks that
+// every field reaches the handler, and that a payload without one of them does
+// not.
+func TestServer_AutofillUpdate(t *testing.T) {
+	handler := &fullHandler{}
+	_, socketPath := startFullTestServer(t, handler)
+
+	complete := AutofillPayload{
+		Action:   ActionAutofillUpdate,
+		ID:       "cred-1",
+		Domain:   "example.com",
+		Username: "alice",
+		Password: "n3w",
+	}
+	resp := roundTrip(t, socketPath, &Message{Type: MessageTypeAutofill, Autofill: &complete})
+	require.Equal(t, StatusOK, resp.Status, resp.Error)
+	want := []autofillCall{{ActionAutofillUpdate, []string{"cred-1", "example.com", "alice", "n3w"}}}
+	assert.Equal(t, want, handler.recorded())
+
+	for field, remove := range map[string]func(*AutofillPayload){
+		"id":       func(p *AutofillPayload) { p.ID = "" },
+		"domain":   func(p *AutofillPayload) { p.Domain = "" },
+		"username": func(p *AutofillPayload) { p.Username = "" },
+		"password": func(p *AutofillPayload) { p.Password = "" },
+	} {
+		t.Run("without "+field, func(t *testing.T) {
+			payload := complete
+			remove(&payload)
+			resp := roundTrip(t, socketPath, &Message{Type: MessageTypeAutofill, Autofill: &payload})
+			assert.Equal(t, StatusError, resp.Status)
+			assert.Contains(t, resp.Error, field+" is required for update action")
+			assert.Equal(t, want, handler.recorded(), "the handler must not see the payload")
+		})
+	}
 }
 
 func TestServer_AutofillHandlerFailure(t *testing.T) {
@@ -719,6 +759,7 @@ func TestServer_HandlerErrorsPropagatePerAction(t *testing.T) {
 		{Action: ActionAutofillStatus},
 		{Action: ActionAutofillPolicy},
 		{Action: ActionAutofillSave, Domain: "example.com", Username: "alice", Password: "s3cret"},
+		{Action: ActionAutofillUpdate, ID: "cred-1", Domain: "example.com", Username: "alice", Password: "s3cret"},
 		{Action: ActionAutofillIgnoreDomain, Domain: "example.com"},
 		{Action: ActionAutofillFocus},
 	}

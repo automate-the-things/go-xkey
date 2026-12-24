@@ -15,9 +15,12 @@ package services
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"testing"
+	"time"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 
@@ -1044,6 +1047,278 @@ func TestAutoFillService_SaveCredential_NilPasswordService(t *testing.T) {
 
 	_, err := svc.SaveCredential("example.com", "user", "pass", "title")
 	assert.ErrorIs(t, err, ErrAutoFillStoreNotConfigured)
+}
+
+// entriesOf returns the stored entries with the given username.
+func entriesOf(t *testing.T, svc *AutoFillService, username string) []StaticPasswordEntry {
+	t.Helper()
+	entries, err := svc.passwordSvc.ListPasswords()
+	require.NoError(t, err)
+	var found []StaticPasswordEntry
+	for _, e := range entries {
+		if e.Username == username {
+			found = append(found, e)
+		}
+	}
+	return found
+}
+
+func TestAutoFillService_SaveCredential_TwoUsernamesOnOneDomain(t *testing.T) {
+	svc, _ := newTestAutoFillService(t)
+
+	for _, username := range []string{"alice", "bob"} {
+		result, err := svc.SaveCredential("shop.example", username, "pw-"+username, "Sign in")
+		require.NoError(t, err)
+		assert.True(t, result.Saved)
+	}
+
+	for _, username := range []string{"alice", "bob"} {
+		found := entriesOf(t, svc, username)
+		require.Len(t, found, 1)
+		assert.Equal(t, "pw-"+username, found[0].Password)
+		assert.Equal(t, "shop.example ("+username+")", found[0].Name)
+		assert.Equal(t, "Sign in", found[0].Title)
+	}
+}
+
+func TestAutoFillService_SaveCredential_TwoDomainsWithOneTitle(t *testing.T) {
+	svc, _ := newTestAutoFillService(t)
+
+	for _, domain := range []string{"one.example", "two.test"} {
+		result, err := svc.SaveCredential(domain, "alice", "pw-"+domain, "Sign in")
+		require.NoError(t, err)
+		assert.True(t, result.Saved)
+	}
+
+	found := entriesOf(t, svc, "alice")
+	require.Len(t, found, 2)
+	assert.ElementsMatch(t, []string{"https://one.example", "https://two.test"}, []string{found[0].URL, found[1].URL})
+	assert.Equal(t, "Sign in", found[0].Title)
+	assert.Equal(t, "Sign in", found[1].Title)
+}
+
+func TestAutoFillService_SaveCredential_NameTakenByUnrelatedEntry(t *testing.T) {
+	svc, _ := newTestAutoFillService(t)
+	for _, name := range []string{"Shop.example (alice)", "shop.example (alice) 2"} {
+		require.NoError(t, svc.passwordSvc.store.Add(&staticpw.StaticPassword{Name: name, Password: "unrelated"}))
+	}
+
+	result, err := svc.SaveCredential("shop.example", "alice", "pw", "Shop")
+	require.NoError(t, err)
+	assert.True(t, result.Saved)
+
+	found := entriesOf(t, svc, "alice")
+	require.Len(t, found, 1)
+	assert.Equal(t, "shop.example (alice) 3", found[0].Name)
+}
+
+func TestAutoFillService_SaveCredential_ExistingLoginIsReportedAndKept(t *testing.T) {
+	svc, _ := newTestAutoFillService(t)
+	before := entriesOf(t, svc, "octocat")
+	require.Len(t, before, 1)
+
+	same, err := svc.SaveCredential("github.com", "octocat", "gh-secret-123", "GitHub")
+	require.NoError(t, err)
+	assert.Equal(t, &ipc.AutofillResult{Exists: true}, same)
+
+	different, err := svc.SaveCredential("github.com", "octocat", "changed", "GitHub")
+	require.NoError(t, err)
+	assert.Equal(t, &ipc.AutofillResult{Exists: true, PasswordDiffers: true, ExistingID: before[0].ID}, different)
+
+	wire, err := json.Marshal(different)
+	require.NoError(t, err)
+	assert.NotContains(t, string(wire), "gh-secret-123")
+	assert.Equal(t, before, entriesOf(t, svc, "octocat"), "a plain save must not change the entry")
+}
+
+func TestAutoFillService_SaveCredential_SeveralMatches(t *testing.T) {
+	svc, _ := newTestAutoFillService(t)
+	parent := &staticpw.StaticPassword{Name: "Parent", Username: "alice", Password: "parent", URL: "https://shop.example"}
+	host := &staticpw.StaticPassword{Name: "Host", Username: "alice", Password: "host", URL: "https://login.shop.example"}
+	require.NoError(t, svc.passwordSvc.store.Add(parent))
+	require.NoError(t, svc.passwordSvc.store.Add(host))
+
+	result, err := svc.SaveCredential("login.shop.example", "alice", "changed", "")
+	require.NoError(t, err)
+	assert.True(t, result.PasswordDiffers)
+	assert.Equal(t, host.ID, result.ExistingID, "the entry of the same host is the one to update")
+
+	result, err = svc.SaveCredential("login.shop.example", "alice", "parent", "")
+	require.NoError(t, err)
+	assert.True(t, result.Exists)
+	assert.False(t, result.PasswordDiffers)
+}
+
+func TestAutoFillService_SaveCredential_RateLimited(t *testing.T) {
+	svc, _ := newTestAutoFillService(t)
+	svc.rateLimiter = xkms.NewAutoFillRateLimiter(1)
+
+	_, err := svc.SaveCredential("one.example", "alice", "pw", "")
+	require.NoError(t, err)
+	_, err = svc.SaveCredential("two.test", "alice", "pw", "")
+	assert.ErrorIs(t, err, ErrAutoFillRateLimit)
+	assert.Len(t, entriesOf(t, svc, "alice"), 1)
+}
+
+// ---------------------------------------------------------------------------
+// UpdateCredential tests
+// ---------------------------------------------------------------------------
+
+func TestAutoFillService_UpdateCredential_ChangesOnlyThePassword(t *testing.T) {
+	svc, auditStore := newTestAutoFillService(t)
+	expires := time.Now().Add(90 * 24 * time.Hour).UTC().Truncate(time.Second)
+	require.NoError(t, svc.passwordSvc.store.Add(&staticpw.StaticPassword{
+		Name:          "Work login",
+		Title:         "Work",
+		Username:      "alice",
+		Password:      "old",
+		URL:           "https://work.example/login",
+		MatchPatterns: []string{"*.work.example"},
+		Notes:         "keep me",
+		FolderPath:    "Office",
+		ExpiresAt:     expires,
+	}))
+	before := entriesOf(t, svc, "alice")
+	require.Len(t, before, 1)
+	stored, err := svc.passwordSvc.store.Get(before[0].ID)
+	require.NoError(t, err)
+	want := *stored
+	countBefore := mustCount(t, auditStore)
+
+	result, err := svc.UpdateCredential(want.ID, "work.example", "alice", "new")
+	require.NoError(t, err)
+	assert.Equal(t, &ipc.AutofillResult{Updated: true}, result)
+
+	require.Len(t, entriesOf(t, svc, "alice"), 1)
+	got, err := svc.passwordSvc.store.Get(want.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "new", got.Password)
+	want.Password, want.UpdatedAt = got.Password, got.UpdatedAt
+	assert.Equal(t, want, *got)
+	assert.Equal(t, countBefore+1, mustCount(t, auditStore), "the update must be audited")
+}
+
+func TestAutoFillService_UpdateCredential_Refused(t *testing.T) {
+	tests := []struct {
+		name     string
+		prepare  func(t *testing.T, svc *AutoFillService)
+		id       string // the stored entry's ID when empty
+		domain   string
+		username string
+		password string
+		want     error
+		public   error
+	}{
+		{name: "other domain", domain: "gitlab.com", username: "octocat", password: "new",
+			want: ErrAutoFillNotFound, public: ipc.ErrAutofillNotFound},
+		{name: "other username", domain: "github.com", username: "gluser", password: "new",
+			want: ErrAutoFillNotFound, public: ipc.ErrAutofillNotFound},
+		{name: "unknown id", id: "unknown", domain: "github.com", username: "octocat", password: "new",
+			want: ErrAutoFillNotFound, public: ipc.ErrAutofillNotFound},
+		{name: "name instead of id", id: "GitHub", domain: "github.com", username: "octocat", password: "new",
+			want: ErrAutoFillNotFound, public: ipc.ErrAutofillNotFound},
+		{name: "no password", domain: "github.com", username: "octocat",
+			want: ErrAutoFillSaveInvalidInput},
+		{name: "ignored domain", domain: "github.com", username: "octocat", password: "new",
+			prepare: func(t *testing.T, svc *AutoFillService) {
+				_, err := svc.IgnoreDomain("github.com")
+				require.NoError(t, err)
+			},
+			want: ErrAutoFillDomainIgnored, public: ipc.ErrAutofillDomainIgnored},
+		{name: "rate limit", domain: "github.com", username: "octocat", password: "new",
+			prepare: func(_ *testing.T, svc *AutoFillService) {
+				svc.rateLimiter = xkms.NewAutoFillRateLimiter(1)
+				svc.rateLimiter.Allow()
+			},
+			want: ErrAutoFillRateLimit, public: ipc.ErrAutofillRateLimited},
+		{name: "app locked", domain: "github.com", username: "octocat", password: "new",
+			prepare: func(t *testing.T, svc *AutoFillService) { svc.appLockSvc.LockForStartup() },
+			want:    ErrAutoFillAppLocked, public: ipc.ErrAutofillLocked},
+		{name: "disabled", domain: "github.com", username: "octocat", password: "new",
+			prepare: func(t *testing.T, svc *AutoFillService) { require.NoError(t, svc.SetEnabled(false)) },
+			want:    ErrAutoFillDisabled, public: ipc.ErrAutofillDisabled},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, _ := newTestAutoFillService(t)
+			before := entriesOf(t, svc, "octocat")
+			require.Len(t, before, 1)
+			if tt.prepare != nil {
+				tt.prepare(t, svc)
+			}
+			id := tt.id
+			if id == "" {
+				id = before[0].ID
+			}
+
+			_, err := svc.HandleAutofillUpdate(id, tt.domain, tt.username, tt.password)
+			assert.ErrorIs(t, err, tt.want)
+			if tt.public != nil {
+				assert.ErrorIs(t, err, tt.public)
+			}
+			assert.Equal(t, before, entriesOf(t, svc, "octocat"))
+		})
+	}
+}
+
+func TestAutoFillService_UpdateCredential_ReadOnly(t *testing.T) {
+	svc, _ := newTestAutoFillService(t)
+	entry := &staticpw.StaticPassword{Name: "Managed", Username: "alice", Password: "old", URL: "https://work.example", ReadOnly: true}
+	require.NoError(t, svc.passwordSvc.store.Add(entry))
+
+	_, err := svc.HandleAutofillUpdate(entry.ID, "work.example", "alice", "new")
+	assert.ErrorIs(t, err, ipc.ErrAutofillReadOnly)
+	assert.Equal(t, "old", entriesOf(t, svc, "alice")[0].Password)
+}
+
+// answeringPresenceHandler answers every user presence request with err.
+type answeringPresenceHandler struct{ err error }
+
+func (h answeringPresenceHandler) RequestUserPresence(
+	context.Context, *authenticator.UserPresenceRequest,
+) (*authenticator.UserPresenceResult, error) {
+	return &authenticator.UserPresenceResult{Approved: h.err == nil}, h.err
+}
+
+func (h answeringPresenceHandler) RequestUserVerification(
+	context.Context, *authenticator.UserVerificationRequest,
+) (*authenticator.UserVerificationResult, error) {
+	return &authenticator.UserVerificationResult{}, h.err
+}
+
+// TestAutoFillService_HandleAutofillGet_RefusalReason checks that a refused
+// fill carries the ipc error whose text the browser extension shows.
+func TestAutoFillService_HandleAutofillGet_RefusalReason(t *testing.T) {
+	challenge := base64.StdEncoding.EncodeToString(make([]byte, 32))
+	for name, tt := range map[string]struct{ answer, want error }{
+		"denied":    {authenticator.ErrUserPresenceDenied, ipc.ErrAutofillDenied},
+		"timed out": {authenticator.ErrUserPresenceTimeout, ipc.ErrAutofillTimedOut},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, _ := newTestAutoFillService(t)
+			auth := createTestAuthenticatorForAutofill(t)
+			svc.SetAuthenticator(auth)
+			require.NoError(t, svc.SetRequireAuthentication(true))
+			id := entriesOf(t, svc, "octocat")[0].ID
+			_, err := svc.HandleAutofillGet(id, challenge)
+			require.NoError(t, err)
+
+			auth.SetUserPresenceHandler(answeringPresenceHandler{err: tt.answer})
+			_, err = svc.HandleAutofillGet(id, challenge)
+			assert.ErrorIs(t, err, tt.want)
+			assert.ErrorIs(t, err, ErrAutoFillAuthFailed)
+		})
+	}
+
+	t.Run("rate limited", func(t *testing.T) {
+		svc, _ := newTestAutoFillService(t)
+		id := entriesOf(t, svc, "octocat")[0].ID
+		svc.rateLimiter = xkms.NewAutoFillRateLimiter(1)
+		_, err := svc.HandleAutofillGet(id, "")
+		require.NoError(t, err)
+		_, err = svc.HandleAutofillGet(id, "")
+		assert.ErrorIs(t, err, ipc.ErrAutofillRateLimited)
+	})
 }
 
 // ---------------------------------------------------------------------------

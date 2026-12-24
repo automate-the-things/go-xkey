@@ -90,6 +90,7 @@ type AutofillHandler interface {
 	HandleAutofillStatus() (*AutofillResult, error)
 	HandleAutofillPolicy() (*AutofillResult, error)
 	HandleAutofillSave(domain, username, password, title string) (*AutofillResult, error)
+	HandleAutofillUpdate(id, domain, username, password string) (*AutofillResult, error)
 	HandleAutofillIgnoreDomain(domain string) (*AutofillResult, error)
 	HandleAutofillFocus() (*AutofillResult, error)
 }
@@ -494,6 +495,13 @@ var autofillHandlers = map[string]autofillDispatchFunc{
 	},
 	ActionAutofillSave: func(h AutofillHandler, p *AutofillPayload) (*Response, error) {
 		result, err := h.HandleAutofillSave(p.Domain, p.Username, p.Password, p.Title)
+		if err != nil {
+			return nil, err
+		}
+		return autofillOKResponse(result), nil
+	},
+	ActionAutofillUpdate: func(h AutofillHandler, p *AutofillPayload) (*Response, error) {
+		result, err := h.HandleAutofillUpdate(p.ID, p.Domain, p.Username, p.Password)
 		if err != nil {
 			return nil, err
 		}
@@ -931,6 +939,13 @@ var publicErrors = []error{
 	ErrInvalidMessage,
 	ErrBarrierSealed,
 	ErrAutofillDisabled,
+	ErrAutofillLocked,
+	ErrAutofillRateLimited,
+	ErrAutofillDenied,
+	ErrAutofillTimedOut,
+	ErrAutofillDomainIgnored,
+	ErrAutofillNotFound,
+	ErrAutofillReadOnly,
 }
 
 // clientErrorMessage returns the text sent to a client for a handler error.
