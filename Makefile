@@ -1306,6 +1306,11 @@ ci-test-shard-selftest:
 ci-join-coverage-selftest:
 	@./scripts/ci-join-coverage.test.sh
 
+.PHONY: fido2-uhid-check-selftest
+## fido2-uhid-check-selftest: Prove scripts/ci/run-fido2-uhid.sh refuses a log with a skipped, missing or failed FIDO2 daemon test, and a libfido2 that is not the pinned one (fixtures, no uhid device, no network)
+fido2-uhid-check-selftest:
+	@./scripts/ci/run-fido2-uhid.test.sh
+
 .PHONY: build-tags-selftest
 ## build-tags-selftest: Prove the WITH_* toggles select the same tags on the command line and as assignments, and the opt-outs drop theirs
 # go-xkms test/scripts/xkey-build-tags.test.sh, ported (go-xkms #2982).
@@ -1342,8 +1347,8 @@ secure-analyzer-selftest:
 # job in the toolchain image with no network: none starts a container, calls
 # sudo or installs a tool.
 .PHONY: lint-gates
-## lint-gates: Run the gates beside lint (fmt-check, vet, check-skill-reference, secure-analyzer-selftest, secure-analyzer, build-tags-selftest, assert-tests-in-ci-selftest, ci-test-shard-selftest, ci-join-coverage-selftest, licence-inventory-selftest)
-lint-gates: fmt-check vet check-skill-reference secure-analyzer-selftest secure-analyzer build-tags-selftest assert-tests-in-ci-selftest ci-test-shard-selftest ci-join-coverage-selftest licence-inventory-selftest
+## lint-gates: Run the gates beside lint (fmt-check, vet, check-skill-reference, secure-analyzer-selftest, secure-analyzer, build-tags-selftest, assert-tests-in-ci-selftest, ci-test-shard-selftest, ci-join-coverage-selftest, fido2-uhid-check-selftest, licence-inventory-selftest)
+lint-gates: fmt-check vet check-skill-reference secure-analyzer-selftest secure-analyzer build-tags-selftest assert-tests-in-ci-selftest ci-test-shard-selftest ci-join-coverage-selftest fido2-uhid-check-selftest licence-inventory-selftest
 	@echo "$(GREEN)$(BOLD)✓ Lint gates passed$(RESET)"
 
 # gosec exclusions are go-xkms's (each documented there); go-xkms's gosec run
