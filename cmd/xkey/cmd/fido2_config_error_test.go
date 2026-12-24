@@ -54,12 +54,34 @@ func executeRoot(t *testing.T, args ...string) error {
 	defer cancel()
 	cmd, _, err := RootCmd.Find(args)
 	require.NoError(t, err)
-	// Cobra keeps the first context a command ran with.
+	// Cobra keeps the context a command ran with, and a subcommand without one
+	// takes that of the root: put both back, or later tests run cancelled.
+	rootCtx, cmdCtx := RootCmd.Context(), cmd.Context()
+	t.Cleanup(func() {
+		RootCmd.SetContext(rootCtx)
+		cmd.SetContext(cmdCtx)
+	})
 	cmd.SetContext(ctx)
-	t.Cleanup(func() { cmd.SetContext(context.Background()) })
 
 	RootCmd.SetArgs(args)
 	return RootCmd.ExecuteContext(ctx)
+}
+
+// TestExecuteRoot_RestoresTheContexts checks that a run leaves no cancelled
+// context on the shared commands: a later test would run with it.
+func TestExecuteRoot_RestoresTheContexts(t *testing.T) {
+	cmd, _, err := RootCmd.Find([]string{"fido2", "profile", "show"})
+	require.NoError(t, err)
+	rootBefore, cmdBefore := RootCmd.Context(), cmd.Context()
+
+	t.Run("run", func(t *testing.T) {
+		danglingXDGConfig(t)
+		require.Error(t, executeRoot(t, "fido2", "profile", "show"))
+		require.Error(t, RootCmd.Context().Err(), "precondition: the run cancels its context")
+	})
+
+	assert.Equal(t, rootBefore, RootCmd.Context())
+	assert.Equal(t, cmdBefore, cmd.Context())
 }
 
 // assertConfigLoadError checks that err is the load error and names link.
