@@ -514,7 +514,7 @@ func (s *BarrierService) Unseal(password, strategyID string) (err error) {
 	storageDir, err := s.findRootKey()
 	if err != nil {
 		s.mu.Unlock()
-		s.log.Error("barrier: data directory unavailable", "error", err)
+		s.log.Error("barrier: root key state unknown", "error", err)
 		return err
 	}
 	if storageDir == "" {
@@ -850,10 +850,21 @@ func (s *BarrierService) barrierDir() (string, error) {
 // or the error of a directory that cannot be used.
 func (s *BarrierService) findRootKey() (string, error) {
 	dir, err := s.barrierDir()
-	if err != nil || !s.probeRootKey(dir) {
+	if err != nil {
+		return "", err
+	}
+	found, err := s.probeRootKey(dir)
+	if err != nil || !found {
 		return "", err
 	}
 	return dir, nil
+}
+
+// rootKeyAbsent reports whether it is certain that no root key exists. While
+// the directory or its storage cannot be read, that is not known.
+func (s *BarrierService) rootKeyAbsent() bool {
+	dir, err := s.findRootKey()
+	return err == nil && dir == ""
 }
 
 // checkInitialized returns the directory where the root key was found, or an
@@ -862,22 +873,23 @@ func (s *BarrierService) findRootKey() (string, error) {
 func (s *BarrierService) checkInitialized() string {
 	dir, err := s.findRootKey()
 	if err != nil {
-		s.log.Debug("barrier: data directory unavailable", "error", err)
+		s.log.Warn("barrier: root key state unknown", "error", err)
 	}
 	return dir
 }
 
 // probeRootKey checks whether the barrier root key exists in the given
 // directory by creating a temporary storage backend and querying for the
-// key. Returns false if the directory does not exist, the backend cannot
-// be created, or the key is not found.
-func (s *BarrierService) probeRootKey(dir string) bool {
+// key. It returns false when the directory does not exist or the key is not
+// found, and the error of a backend that cannot be opened or asked: the key
+// can exist then.
+func (s *BarrierService) probeRootKey(dir string) (bool, error) {
 	if _, err := os.Stat(dir); os.IsNotExist(err) {
-		return false
+		return false, nil
 	}
 	base, err := s.createBaseBackend(dir)
 	if err != nil {
-		return false
+		return false, err
 	}
 	defer func() {
 		if closeErr := base.Close(); closeErr != nil {
@@ -885,11 +897,7 @@ func (s *BarrierService) probeRootKey(dir string) bool {
 		}
 	}()
 
-	exists, err := base.Exists(context.Background(), barrierRootKeyPath)
-	if err != nil {
-		return false
-	}
-	return exists
+	return base.Exists(context.Background(), barrierRootKeyPath)
 }
 
 // assembleStrategy builds the single sealing strategy matching strategyID.
@@ -947,6 +955,10 @@ type BarrierSealInfo struct {
 	// RootKeyEntry is the engine entry that holds the sealed root key; it is
 	// not a file below DataDir.
 	RootKeyEntry string `json:"root_key_entry"`
+	// ProbeErr is the error that kept the root key from being looked up. When
+	// it is set, Initialized is false but the key can exist. It stays in the
+	// process.
+	ProbeErr error `json:"-"`
 }
 
 // GetSealInfo returns a snapshot of the barrier's seal state for display
@@ -957,15 +969,20 @@ func (s *BarrierService) GetSealInfo() *BarrierSealInfo {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	var found bool
 	dir, err := s.barrierDir()
+	if err == nil {
+		found, err = s.probeRootKey(dir)
+	}
 	if err != nil {
-		s.log.Warn("barrier: data directory unavailable", "error", err)
+		s.log.Warn("barrier: root key state unknown", "error", err)
 	}
 
 	info := &BarrierSealInfo{
-		Initialized:  err == nil && s.probeRootKey(dir),
+		Initialized:  found,
 		DataDir:      dir,
 		RootKeyEntry: barrierRootKeyPath,
+		ProbeErr:     err,
 	}
 
 	// If the barrier object is live, pull strategy details from it.

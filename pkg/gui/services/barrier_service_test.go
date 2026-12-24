@@ -606,7 +606,8 @@ func TestBarrierService_DataDirFunc_UnusableDirectory(t *testing.T) {
 func TestBarrierService_ProbeRootKey_NonexistentDir(t *testing.T) {
 	svc := NewBarrierService(t.TempDir(), slog.Default())
 
-	found := svc.probeRootKey("/nonexistent/path/that/does/not/exist")
+	found, err := svc.probeRootKey("/nonexistent/path/that/does/not/exist")
+	require.NoError(t, err)
 	assert.False(t, found, "probeRootKey should return false for nonexistent directory")
 }
 
@@ -614,7 +615,8 @@ func TestBarrierService_ProbeRootKey_EmptyDir(t *testing.T) {
 	svc := NewBarrierService(t.TempDir(), slog.Default())
 	emptyDir := t.TempDir()
 
-	found := svc.probeRootKey(emptyDir)
+	found, err := svc.probeRootKey(emptyDir)
+	require.NoError(t, err)
 	assert.False(t, found, "probeRootKey should return false for empty directory")
 }
 
@@ -628,13 +630,63 @@ func TestBarrierService_ProbeRootKey_WithRootKey(t *testing.T) {
 
 	// Probe the configDir/barrier/ path.
 	probe := NewBarrierService(configDir, slog.Default())
-	found := probe.probeRootKey(filepath.Join(configDir, barrierSubdir))
+	found, err := probe.probeRootKey(filepath.Join(configDir, barrierSubdir))
+	require.NoError(t, err)
 	assert.True(t, found, "probeRootKey should return true when root key exists")
 }
 
 // ---------------------------------------------------------------------------
 // GetSealInfo
 // ---------------------------------------------------------------------------
+
+// unaskableBackend is a storage that opens and cannot be asked for a key.
+type unaskableBackend struct {
+	xkms.StorageBackend
+	err error
+}
+
+func (u unaskableBackend) Exists(context.Context, string) (bool, error) { return false, u.err }
+
+func (u unaskableBackend) Close() error { return nil }
+
+// A storage that cannot be opened or asked is no proof that there is no root
+// key: the error is returned, no new barrier is made, and a pairing key is not
+// written in plain text.
+func TestBarrierService_RootKeyStateUnknown(t *testing.T) {
+	const password = "unknown-state-pw"
+	fault := errors.New("storage fault")
+	for name, factory := range map[string]BaseBackendFactory{
+		"not opened": func(string) (xkms.StorageBackend, error) { return nil, fault },
+		"not asked":  func(string) (xkms.StorageBackend, error) { return unaskableBackend{err: fault}, nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			made := NewBarrierService(dir, slog.Default())
+			require.NoError(t, made.Initialize(password, "passphrase"))
+			svc := NewBarrierService(dir, slog.Default())
+			svc.SetBaseBackendFactory(factory)
+
+			found, err := svc.findRootKey()
+			assert.ErrorIs(t, err, fault)
+			assert.Empty(t, found)
+			assert.False(t, svc.IsInitialized())
+			info := svc.GetSealInfo()
+			assert.ErrorIs(t, info.ProbeErr, fault)
+			assert.False(t, info.Initialized)
+			assert.ErrorIs(t, svc.Unseal(password, "passphrase"), fault)
+
+			phone := NewPhoneService()
+			phone.SetBarrierService(svc)
+			key, err := phone.sealOrWarnLocalNoiseKey("phone", []byte("key"))
+			assert.ErrorIs(t, err, ErrPhoneBarrierRequired)
+			assert.Empty(t, key)
+
+			svc.SetBaseBackendFactory(nil)
+			assert.NoError(t, svc.GetSealInfo().ProbeErr)
+			assert.NoError(t, svc.Unseal(password, "passphrase"), "the root key is as it was")
+		})
+	}
+}
 
 func TestBarrierService_GetSealInfo_NotInitializedWithDataDir(t *testing.T) {
 	// No root key anywhere. dataDir is set but empty.

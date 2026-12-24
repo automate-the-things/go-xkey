@@ -2,10 +2,15 @@ package gui
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/automate-the-things/go-xkey/pkg/gui/events"
+	"github.com/automate-the-things/go-xkey/pkg/gui/services"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
 // newReturningUserApp builds a headless App for a returning user whose
@@ -100,6 +105,43 @@ func TestApp_StartupReturningUser_NoStorageTypeWithRootKeyEnablesBarrier(t *test
 	saved := persistedConfig(t)
 	assert.Equal(t, "barrier", saved.StorageType)
 	assert.True(t, saved.BarrierInitialized)
+}
+
+// A root key that cannot be looked up can exist: start-up reports the error,
+// changes no setting, and the barrier opens once its storage is readable.
+func TestApp_StartupReturningUser_UnreadableRootKeyLeavesTheConfig(t *testing.T) {
+	for name, storage := range map[string]string{"barrier": "barrier", "no storage type": ""} {
+		t.Run(name, func(t *testing.T) {
+			app, window := windowedAppWith(t, func(cfg *GUIConfig) {
+				cfg.StorageType = storage
+				cfg.BarrierInitialized = true
+				cfg.BarrierStrategy = "passphrase"
+				cfg.SealerBackend = "tpm2"
+			})
+			require.NoError(t, SaveGUIConfig(app.config))
+			sealBarrierOnDisk(t, app)
+			app.barrierService = services.NewBarrierService(app.configDirPath, app.log)
+			fault := errors.New("storage fault")
+			app.barrierService.SetBaseBackendFactory(func(string) (xkmssdk.StorageBackend, error) { return nil, fault })
+
+			app.startupReturningUser(context.Background())
+			t.Cleanup(func() { app.shutdown(context.Background()) })
+
+			assert.True(t, app.config.BarrierInitialized)
+			assert.Equal(t, "passphrase", app.config.BarrierStrategy)
+			saved := persistedConfig(t)
+			assert.True(t, saved.BarrierInitialized)
+			assert.Equal(t, storage, saved.StorageType)
+			assert.Contains(t, window.Events(), string(events.EventError))
+			assert.Contains(t, window.Events(), string(events.EventBarrierLocked))
+			assert.False(t, app.dataReady.Load(), "no service starts next to a barrier that is not open")
+			assert.ErrorIs(t, app.barrierService.Unseal("test-password", "passphrase"), fault)
+
+			app.barrierService.SetBaseBackendFactory(app.openStore)
+			require.NoError(t, app.barrierService.Unseal("test-password", "passphrase"))
+			assert.True(t, app.dataDirInit, "the unlock starts the services")
+		})
+	}
 }
 
 func TestApp_StartupReturningUser_NoStorageTypeDefaultsToSealerBackend(t *testing.T) {

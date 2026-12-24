@@ -3470,13 +3470,25 @@ func (a *App) startupReturningUser(ctx context.Context) {
 		return
 	}
 
+	// While the root key cannot be looked up it can exist, so the config is
+	// not repaired: the barrier counts as locked, and an unlock returns the
+	// error or opens it.
+	info := a.barrierService.GetSealInfo()
+	if info.ProbeErr != nil && (a.config.StorageType == "barrier" || a.config.StorageType == "") {
+		a.reportDataDirError(&SentinelCauseError{Sentinel: ErrDataDirInit, Cause: info.ProbeErr})
+		a.barrierService.SetPostUnsealHook(a.PostBarrierUnseal)
+		a.config.StorageType = "barrier" // this session only
+		a.initLockedPINService()
+		a.EmitEvent(events.NewEvent(events.EventBarrierLocked, nil))
+		return
+	}
+
 	// Detect and repair inconsistent config: storage_type says "barrier" but
 	// the barrier root key doesn't actually exist on disk. This can happen
 	// when a prior buggy startup set BarrierInitialized=true without creating
 	// the root key, or when the wizard failed mid-initialization.
 	if a.config.StorageType == "barrier" {
-		info := a.barrierService.GetSealInfo()
-		if info != nil && info.Initialized {
+		if info.Initialized {
 			// Root key exists on disk — ensure config reflects that.
 			if !a.config.BarrierInitialized || a.config.BarrierStrategy == "" {
 				a.log.Warn("repairing barrier config from disk state")
@@ -3513,8 +3525,7 @@ func (a *App) startupReturningUser(ctx context.Context) {
 	// disk for a barrier root key. If found, enable barrier mode. If not,
 	// default to barrier to ensure data is always encrypted.
 	if a.config.StorageType == "" {
-		info := a.barrierService.GetSealInfo()
-		if info != nil && info.Initialized {
+		if info.Initialized {
 			a.log.Warn("found barrier root key on disk, enabling barrier mode")
 			a.config.StorageType = "barrier"
 			a.config.BarrierInitialized = true
@@ -3582,20 +3593,7 @@ func (a *App) startupReturningUser(ctx context.Context) {
 		} else {
 			a.log.Info("barrier sealed, deferring data directory init until unseal")
 		}
-		// Resolve the data directory path so the PIN service can find
-		// its dedicated pin/ subtree. This does NOT initialize any
-		// barrier-dependent stores.
-		if a.dataDir == "" {
-			if dir, err := unlockedDataDir(a.storageService); err == nil {
-				a.dataDir = dir
-				if a.appLockService != nil {
-					a.appLockService.SetDataDir(dir)
-				}
-			} else {
-				a.log.Warn("failed to resolve data dir for pre-unseal PIN service", "error", err)
-			}
-		}
-		a.initPINService()
+		a.initLockedPINService()
 		// Emit locked event so the frontend shows the unlock/password dialog.
 		a.EmitEvent(events.NewEvent(events.EventBarrierLocked, nil))
 		return
@@ -3623,6 +3621,23 @@ func (a *App) startupReturningUser(ctx context.Context) {
 	}
 	a.EmitEvent(events.NewEvent(events.EventBarrierUnlocked, nil))
 	a.appLockService.AutoUnlock()
+}
+
+// initLockedPINService starts the PIN service before the barrier is unsealed.
+// It resolves the data directory path, so that the service finds its dedicated
+// pin/ subtree, and initializes no barrier-dependent store.
+func (a *App) initLockedPINService() {
+	if a.dataDir == "" {
+		if dir, err := unlockedDataDir(a.storageService); err == nil {
+			a.dataDir = dir
+			if a.appLockService != nil {
+				a.appLockService.SetDataDir(dir)
+			}
+		} else {
+			a.log.Warn("failed to resolve data dir for pre-unseal PIN service", "error", err)
+		}
+	}
+	a.initPINService()
 }
 
 // errDataDirStartFailed is the binding-pass error for an auto-unsealed
