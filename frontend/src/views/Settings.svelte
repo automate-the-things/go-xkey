@@ -539,6 +539,8 @@
     && autoUnsealPassphrase === autoUnsealConfirmPassphrase;
 
   async function handleEnableAutoUnseal(): Promise<void> {
+    // The disabled button stops a click of the user, but not every event.
+    if (autoUnsealEnabling) return;
     if (!autoUnsealPassphraseIsValid) {
       addNotification('error', 'Passphrases must match and be at least 8 characters');
       return;
@@ -572,6 +574,7 @@
   }
 
   async function handleDisableAutoUnseal(): Promise<void> {
+    if (autoUnsealDisabling) return;
     autoUnsealDisabling = true;
     const { ok, error } = await callBackendVoidWithError('AutoUnsealService', 'Disable');
     showAutoUnsealDisableConfirm = false;

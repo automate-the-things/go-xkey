@@ -148,6 +148,24 @@ describe('Settings auto-unseal', () => {
     expect(screen.getByText('blob-1')).toBeInTheDocument();
   });
 
+  it('disables only once while a disable is running', async () => {
+    const autoUnseal = installMock();
+    autoUnseal.GetStatus.mockResolvedValueOnce(configured).mockResolvedValue(notConfigured);
+    let finish: () => void = () => {};
+    autoUnseal.Disable.mockImplementation(() => new Promise<void>((resolve) => { finish = () => resolve(); }));
+    const section = await openAutoUnseal();
+    await fireEvent.click(await within(section).findByRole('button', { name: 'Disable' }));
+    const confirm = screen.getByRole('button', { name: 'Disable Auto-Unseal' });
+    await fireEvent.click(confirm);
+    expect(confirm).toBeDisabled();
+    await fireEvent.click(confirm);
+    expect(autoUnseal.Disable).toHaveBeenCalledTimes(1);
+
+    finish();
+    expect(await within(section).findByRole('button', { name: 'Enable' })).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
   it('shows an unknown status with the error and a retry after a failed load', async () => {
     const autoUnseal = installMock();
     autoUnseal.GetStatus
