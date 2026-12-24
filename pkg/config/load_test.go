@@ -718,6 +718,110 @@ func TestLoadFromHomeGuarded_GuardPrecedesSystemFallback(t *testing.T) {
 	})
 }
 
+// danglingConfigLink creates a symbolic link at path whose target is missing.
+func danglingConfigLink(t *testing.T, path string) {
+	t.Helper()
+	require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "missing.yaml"), path))
+}
+
+// useSystemConfig redirects the system config path of the loaders to a
+// temporary path, which it returns.
+func useSystemConfig(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "xkey.yaml")
+	previous := systemConfigPath
+	systemConfigPath = func() string { return path }
+	t.Cleanup(func() { systemConfigPath = previous })
+	return path
+}
+
+// requireDanglingRefused checks that a load was refused because of the
+// dangling link at path.
+func requireDanglingRefused(t *testing.T, cfg *Config, err error, path string) {
+	t.Helper()
+	require.ErrorIs(t, err, ErrConfigLoadFailed)
+	assert.ErrorContains(t, err, path, "the error names the link")
+	assert.Nil(t, cfg)
+}
+
+// TestLoad_DanglingLinkIsAnError proves that Load reports a config file that
+// is a symbolic link to a missing file, and never falls back past it.
+func TestLoad_DanglingLinkIsAnError(t *testing.T) {
+	t.Run("user config", func(t *testing.T) {
+		SetConfigDir(t.TempDir())
+		t.Cleanup(ResetConfigDir)
+		require.NoError(t, os.WriteFile(useSystemConfig(t), []byte("log:\n  level: warn\n"), 0o600))
+		danglingConfigLink(t, ConfigPath())
+
+		cfg, err := Load()
+		requireDanglingRefused(t, cfg, err, ConfigPath())
+	})
+
+	t.Run("system config", func(t *testing.T) {
+		SetConfigDir(t.TempDir())
+		t.Cleanup(ResetConfigDir)
+		system := useSystemConfig(t)
+		danglingConfigLink(t, system)
+
+		cfg, err := Load()
+		requireDanglingRefused(t, cfg, err, system)
+	})
+}
+
+// TestLoadFromHomeGuarded_DanglingLinkIsAnError proves the same for the home
+// loaders, and that a dangling home config is refused before the guard runs.
+func TestLoadFromHomeGuarded_DanglingLinkIsAnError(t *testing.T) {
+	t.Run("home config", func(t *testing.T) {
+		home := &xhome.Home{Root: t.TempDir()}
+		require.NoError(t, os.WriteFile(useSystemConfig(t), []byte("log:\n  level: warn\n"), 0o600))
+		danglingConfigLink(t, home.ConfigPath())
+
+		calls := 0
+		cfg, err := LoadFromHomeGuarded(home, func() error { calls++; return nil })
+		requireDanglingRefused(t, cfg, err, home.ConfigPath())
+		assert.Zero(t, calls, "the guard is for an absent file only")
+
+		cfg, err = LoadFromHome(home)
+		requireDanglingRefused(t, cfg, err, home.ConfigPath())
+	})
+
+	t.Run("system config", func(t *testing.T) {
+		home := &xhome.Home{Root: t.TempDir()}
+		system := useSystemConfig(t)
+		danglingConfigLink(t, system)
+
+		cfg, err := LoadFromHome(home)
+		requireDanglingRefused(t, cfg, err, system)
+	})
+}
+
+// TestLoad_AbsentFilesFallBack guards old behaviour: it passes with and
+// without the check for a dangling link. An absent file yields the system
+// config, and with no file at all the defaults.
+func TestLoad_AbsentFilesFallBack(t *testing.T) {
+	SetConfigDir(t.TempDir())
+	t.Cleanup(ResetConfigDir)
+	home := &xhome.Home{Root: t.TempDir()}
+	system := useSystemConfig(t)
+
+	for name, load := range map[string]func() (*Config, error){
+		"Load":         Load,
+		"LoadFromHome": func() (*Config, error) { return LoadFromHome(home) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := load()
+			require.NoError(t, err)
+			assert.Equal(t, DefaultConfig(), cfg)
+
+			require.NoError(t, os.WriteFile(system, []byte("log:\n  level: warn\n"), 0o600))
+			t.Cleanup(func() { require.NoError(t, os.Remove(system)) })
+			cfg, err = load()
+			require.NoError(t, err)
+			assert.Equal(t, "warn", cfg.Log.Level)
+		})
+	}
+}
+
 // TestLoad_UserConfigExists verifies that Load() reads the user config file
 // from ConfigPath() when it exists.
 func TestLoad_UserConfigExists(t *testing.T) {

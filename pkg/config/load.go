@@ -90,13 +90,13 @@ func Load() (*Config, error) {
 
 	v.SetConfigFile(ConfigPath())
 	if readErr := v.ReadInConfig(); readErr != nil {
-		if !isConfigNotFoundError(readErr) {
+		if !isConfigFileAbsent(ConfigPath(), readErr) {
 			return nil, errors.Join(ErrConfigLoadFailed, readErr)
 		}
 		// User config not found; try system config.
-		v.SetConfigFile(SystemConfigPath())
+		v.SetConfigFile(systemConfigPath())
 		if sysErr := v.ReadInConfig(); sysErr != nil {
-			if !isConfigNotFoundError(sysErr) {
+			if !isConfigFileAbsent(systemConfigPath(), sysErr) {
 				return nil, errors.Join(ErrConfigLoadFailed, sysErr)
 			}
 			// Neither file found: the valid first-run state. The defaults
@@ -142,7 +142,7 @@ func LoadFromHomeGuarded(h *xhome.Home, beforeSystemFallback func() error) (*Con
 
 	v.SetConfigFile(h.ConfigPath())
 	if readErr := v.ReadInConfig(); readErr != nil {
-		if !isConfigNotFoundError(readErr) {
+		if !isConfigFileAbsent(h.ConfigPath(), readErr) {
 			return nil, errors.Join(ErrConfigLoadFailed, readErr)
 		}
 		if beforeSystemFallback != nil {
@@ -151,9 +151,9 @@ func LoadFromHomeGuarded(h *xhome.Home, beforeSystemFallback func() error) (*Con
 			}
 		}
 		// Home config not found; try system config.
-		v.SetConfigFile(SystemConfigPath())
+		v.SetConfigFile(systemConfigPath())
 		if sysErr := v.ReadInConfig(); sysErr != nil {
-			if !isConfigNotFoundError(sysErr) {
+			if !isConfigFileAbsent(systemConfigPath(), sysErr) {
 				return nil, errors.Join(ErrConfigLoadFailed, sysErr)
 			}
 			// Neither file found: defaults and environment through viper.
@@ -542,3 +542,19 @@ func isConfigNotFoundError(err error) bool {
 	}
 	return os.IsNotExist(err) || errors.Is(err, os.ErrNotExist)
 }
+
+// isConfigFileAbsent reports whether err, the error of reading the config
+// file at path, means that there is no such file. A symbolic link whose
+// target is missing gives the same read error, but an entry is there: the
+// loaders report it instead of falling back to other settings.
+func isConfigFileAbsent(path string, err error) bool {
+	if !isConfigNotFoundError(err) {
+		return false
+	}
+	_, statErr := os.Lstat(path)
+	return errors.Is(statErr, os.ErrNotExist)
+}
+
+// systemConfigPath is the system-wide config path the loaders read. Tests
+// replace it, so that they never depend on /etc/xkey.
+var systemConfigPath = SystemConfigPath
