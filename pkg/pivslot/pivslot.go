@@ -21,7 +21,9 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/ecdsa"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -113,7 +115,11 @@ func tokenSigner(ctx context.Context, backend xkms.ServiceBackend, slot xkms.PIV
 		}
 		return nil, err
 	}
-	// A token without PIV slots answers by the name alone.
+	// A token without PIV slots answers by the name alone, so a key it does not
+	// list needs its word that the slot holds one.
+	if keys.named == nil && keys.misnamed == nil && !statesKey(backend, slot, signer.Public()) {
+		return nil, ErrKeyAmbiguous
+	}
 	if keys.misnamed != nil {
 		other, err := backend.Signer(ctx, keys.misnamed)
 		if err != nil {
@@ -129,19 +135,53 @@ func tokenSigner(ctx context.Context, backend xkms.ServiceBackend, slot xkms.PIV
 // statesNoKey reports whether the token positively says that it has no slots
 // or that the slot holds no private key. Any doubt is false.
 func statesNoKey(backend xkms.ServiceBackend, slot xkms.PIVSlot) bool {
+	info, noSlots := occupancy(backend, slot)
+	return noSlots || info != nil && !info.Occupied
+}
+
+// statesKey reports whether the token positively says that the slot holds a
+// private key and names no other algorithm than that of public. Any doubt is
+// false. The token's statement does not include the public key of the slot.
+func statesKey(backend xkms.ServiceBackend, slot xkms.PIVSlot, public crypto.PublicKey) bool {
+	info, _ := occupancy(backend, slot)
+	return info != nil && info.Occupied && !otherAlgorithm(info.KeyAlgorithm, public)
+}
+
+// occupancy returns what the token now says about the slot, or nil when it
+// cannot say. noSlots means that the token says it has no slots.
+func occupancy(backend xkms.ServiceBackend, slot xkms.PIVSlot) (info *xkms.PIVSlotOccupancyInfo, noSlots bool) {
 	provider, ok := backend.KeyProvider().(slotModelProvider)
 	if !ok {
-		return false
+		return nil, false
 	}
 	model := provider.SlotModel()
 	if model == nil {
-		return true
+		return nil, true
 	}
 	if err := model.Refresh(); err != nil {
-		return false
+		return nil, false
 	}
 	info, err := model.SlotOccupancy(slot)
-	return err == nil && info != nil && !info.Occupied
+	if err != nil {
+		return nil, false
+	}
+	return info, false
+}
+
+// otherAlgorithm reports whether stated, a token's description of a key such
+// as "ECDSA P-256", names another family of algorithms than that of public. A
+// description that names no known family contradicts nothing.
+func otherAlgorithm(stated string, public crypto.PublicKey) bool {
+	stated = strings.ToUpper(stated)
+	switch {
+	case strings.HasPrefix(stated, "RSA"):
+		_, ok := public.(*rsa.PublicKey)
+		return !ok
+	case strings.HasPrefix(stated, "EC"):
+		_, ok := public.(*ecdsa.PublicKey)
+		return !ok
+	}
+	return false
 }
 
 // differentKeys reports whether a and b are known to be different keys.
