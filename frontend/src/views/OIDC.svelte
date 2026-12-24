@@ -79,6 +79,8 @@
     }
   }
 
+  // Also called after a failed change: the service then lists what is stored,
+  // which may include the change, or nothing at all.
   async function loadProviders(): Promise<void> {
     setOIDCLoading(true);
     const result = await callBackend<OIDCProviderEntry[]>('OIDCService', 'GetProviders');
@@ -112,6 +114,7 @@
         showProviderDialog = false;
       } else {
         addNotification('error', 'Failed to add provider');
+        await loadProviders();
       }
     } else {
       const ok = await callBackendVoid('OIDCService', 'UpdateProvider', entry.name, entry);
@@ -121,6 +124,7 @@
         showProviderDialog = false;
       } else {
         addNotification('error', 'Failed to update provider');
+        await loadProviders();
       }
     }
     savingProvider = false;
@@ -157,6 +161,7 @@
       showDeleteConfirm = false;
     } else {
       addNotification('error', 'Failed to delete provider');
+      await loadProviders();
     }
   }
 
