@@ -85,7 +85,8 @@ type FIDO2DeviceService struct {
 	uhidDev       *uhid.Device
 	socketHandler atomic.Pointer[presence.SocketHandler]
 	emitFunc      func(eventType string, data any)
-	auditLogger   audit.Logger
+	auditMu       sync.Mutex   // guards auditLogger and the creation of socketHandler
+	auditLogger   audit.Logger // guarded by auditMu
 	externalAuth  *authenticator.Authenticator
 	elevator      Elevator
 
@@ -136,10 +137,24 @@ func (s *FIDO2DeviceService) SetLastError(reason string) {
 // SetAuditLogger sets the audit logger for device lifecycle events and for the
 // touch prompt, also if the prompt exists already.
 func (s *FIDO2DeviceService) SetAuditLogger(l audit.Logger) {
+	s.auditMu.Lock()
+	defer s.auditMu.Unlock()
 	s.auditLogger = l
 	if handler := s.presenceHandler(); handler != nil {
 		handler.SetAuditLogger(l)
 	}
+}
+
+// logServiceEvent records a lifecycle event of the device, if an audit logger
+// is set.
+func (s *FIDO2DeviceService) logServiceEvent(op audit.OperationType, details map[string]any) error {
+	s.auditMu.Lock()
+	logger := s.auditLogger
+	s.auditMu.Unlock()
+	if logger == nil {
+		return nil
+	}
+	return logger.LogServiceEvent(op, details)
 }
 
 // SetAuthenticator sets an external authenticator instance to be used by the
@@ -229,6 +244,14 @@ func (s *FIDO2DeviceService) ensurePresenceHandler(notifier notify.Notifier) *pr
 		return handler
 	}
 
+	// Under the lock SetAuditLogger takes, so a logger set meanwhile reaches
+	// either the field read here or the stored handler.
+	s.auditMu.Lock()
+	defer s.auditMu.Unlock()
+	if handler := s.socketHandler.Load(); handler != nil {
+		return handler
+	}
+
 	candidate := presence.NewSocketHandler(nil, s.log)
 	candidate.SetNotifier(&touchNameNotifier{next: notifier, handler: candidate, emit: s.emit})
 	candidate.SetAuditLogger(s.auditLogger)
@@ -243,9 +266,7 @@ func (s *FIDO2DeviceService) ensurePresenceHandler(notifier notify.Notifier) *pr
 		// will regain focus naturally once the FIDO2 ceremony completes.
 	})
 
-	if !s.socketHandler.CompareAndSwap(nil, candidate) {
-		return s.socketHandler.Load()
-	}
+	s.socketHandler.Store(candidate)
 	return candidate
 }
 
@@ -406,13 +427,11 @@ func (s *FIDO2DeviceService) Start(storage authenticator.StatefulCredentialStora
 		slog.String("device", uhid.AuthenticatorDeviceName),
 		slog.String("serial", "XKEY001"))
 
-	if s.auditLogger != nil {
-		if err := s.auditLogger.LogServiceEvent(audit.OpServiceStarted, map[string]any{
-			"service": "fido2_virtual_device",
-			"device":  uhid.AuthenticatorDeviceName,
-		}); err != nil {
-			return err
-		}
+	if err := s.logServiceEvent(audit.OpServiceStarted, map[string]any{
+		"service": "fido2_virtual_device",
+		"device":  uhid.AuthenticatorDeviceName,
+	}); err != nil {
+		return err
 	}
 
 	return nil
@@ -476,12 +495,10 @@ func (s *FIDO2DeviceService) Stop() error {
 
 	s.log.Info("FIDO2 virtual device stopped")
 
-	if s.auditLogger != nil {
-		if err := s.auditLogger.LogServiceEvent(audit.OpServiceStopped, map[string]any{
-			"service": "fido2_virtual_device",
-		}); err != nil {
-			return errors.Join(deviceCloseErr, err)
-		}
+	if err := s.logServiceEvent(audit.OpServiceStopped, map[string]any{
+		"service": "fido2_virtual_device",
+	}); err != nil {
+		return errors.Join(deviceCloseErr, err)
 	}
 
 	return deviceCloseErr
