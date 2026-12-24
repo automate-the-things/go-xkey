@@ -20,7 +20,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"math/big"
 	"net/http"
 	"net/url"
 	"strings"
@@ -500,7 +499,8 @@ func TestThumbprint_MatchesRFC9449(t *testing.T) {
 }
 
 // TestThumbprint_RefusesAKeyTheProviderCannotVerify covers another curve and
-// a point that is not on P-256; no refresh token is issued for either.
+// a P-256 key that has no point; no refresh token is issued for either. A point
+// off the curve can only come in a proof: see TestProvider_RefusesAProof.
 func TestThumbprint_RefusesAKeyTheProviderCannotVerify(t *testing.T) {
 	provider := awstest.NewProvider(t)
 	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
@@ -511,7 +511,7 @@ func TestThumbprint_RefusesAKeyTheProviderCannotVerify(t *testing.T) {
 		key  *ecdsa.PublicKey
 	}{
 		{name: "P-384", key: &p384.PublicKey},
-		{name: "off the curve", key: &ecdsa.PublicKey{Curve: elliptic.P256(), X: big.NewInt(1), Y: big.NewInt(1)}},
+		{name: "P-256 without a point", key: &ecdsa.PublicKey{Curve: elliptic.P256()}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
