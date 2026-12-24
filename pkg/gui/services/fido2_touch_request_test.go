@@ -112,22 +112,22 @@ func TestFIDO2DeviceService_AnswerByName_OnlyItsOwnRequest(t *testing.T) {
 	promptB, doneB := h.request(t)
 	require.NotEqual(t, promptA.request, promptB.request)
 	for _, stale := range []string{promptA.request, ""} {
-		approved, err := h.svc.ApproveTouchRequestByName(stale)
+		approved, err := h.svc.approveTouchRequestByName(stale)
 		require.NoError(t, err)
 		require.False(t, approved, "the answer to A approved B")
-		denied, err := h.svc.DenyTouchRequestByName(stale)
+		denied, err := h.svc.denyTouchRequestByName(stale)
 		require.NoError(t, err)
 		require.False(t, denied, "the answer to A denied B")
 	}
 	require.True(t, h.svc.HasPendingTouch())
 
-	approved, err := h.svc.ApproveTouchRequestByName(promptB.request)
+	approved, err := h.svc.approveTouchRequestByName(promptB.request)
 	require.NoError(t, err)
 	require.True(t, approved)
 	require.NoError(t, awaitTouch(t, doneB))
 
 	promptC, doneC := h.request(t)
-	denied, err := h.svc.DenyTouchRequestByName(promptC.request)
+	denied, err := h.svc.denyTouchRequestByName(promptC.request)
 	require.NoError(t, err)
 	require.True(t, denied)
 	require.ErrorIs(t, awaitTouch(t, doneC), authenticator.ErrUserPresenceDenied)
@@ -137,7 +137,7 @@ func TestFIDO2DeviceService_AnswerByName_OnlyItsOwnRequest(t *testing.T) {
 // exists.
 func TestFIDO2DeviceService_AnswerByName_NoHandler(t *testing.T) {
 	svc := NewFIDO2DeviceService(slog.New(slog.DiscardHandler))
-	for _, answer := range []func(string) (bool, error){svc.ApproveTouchRequestByName, svc.DenyTouchRequestByName} {
+	for _, answer := range []func(string) (bool, error){svc.approveTouchRequestByName, svc.denyTouchRequestByName} {
 		answered, err := answer("any")
 		require.NoError(t, err)
 		require.False(t, answered)
@@ -198,7 +198,7 @@ func TestFIDO2DeviceService_FailedAuditWriteIsNoApproval(t *testing.T) {
 		want   error
 	}{
 		{name: "by name", want: errWrite, answer: func(s *FIDO2DeviceService, p touchPrompt) (bool, error) {
-			return s.ApproveTouchRequestByName(p.request)
+			return s.approveTouchRequestByName(p.request)
 		}},
 		{name: "whichever is pending", answer: func(s *FIDO2DeviceService, _ touchPrompt) (bool, error) {
 			return s.ApproveTouchRequest(), nil

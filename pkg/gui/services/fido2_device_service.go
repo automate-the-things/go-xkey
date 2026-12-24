@@ -566,10 +566,10 @@ func (s *FIDO2DeviceService) FixUHIDPermissions() error {
 // onResolved callback on the SocketHandler emits fido2:touch_resolved and
 // hides the window --- no manual emit here.
 //
-// A caller that answers a prompt should use ApproveTouchRequestByName instead,
+// A caller that answers a prompt should use approveTouchRequestByName instead,
 // so that a prompt left open cannot approve a later request.
 func (s *FIDO2DeviceService) ApproveTouchRequest() bool {
-	approved, err := s.ApprovePendingTouch()
+	approved, err := ApprovePendingTouch(s)
 	if err != nil {
 		s.log.Error("touch approval failed", slog.String("error", err.Error()))
 	}
@@ -577,22 +577,24 @@ func (s *FIDO2DeviceService) ApproveTouchRequest() bool {
 }
 
 // ApprovePendingTouch is ApproveTouchRequest for callers that report why an
-// approval failed: the error is set when it could not be recorded.
-func (s *FIDO2DeviceService) ApprovePendingTouch() (bool, error) {
+// approval failed: the error is set when it could not be recorded. It is a
+// function because Wails binds every exported method of the service.
+func ApprovePendingTouch(s *FIDO2DeviceService) (bool, error) {
 	handler := s.presenceHandler()
 	if handler == nil {
 		s.log.Debug("ApproveTouchRequest: no presence handler attached")
 		return false, nil
 	}
 	// Approve the request seen here, not whichever one is pending later.
-	return s.ApproveTouchRequestByName(handler.PendingRequest())
+	return s.approveTouchRequestByName(handler.PendingRequest())
 }
 
-// ApproveTouchRequestByName approves the request with the name that
+// approveTouchRequestByName approves the request with the name that
 // fido2:touch_request carried, and no other. Returns false if that request was
 // answered, expired or replaced, and an error if the approval could not be
-// recorded, in which case the request fails.
-func (s *FIDO2DeviceService) ApproveTouchRequestByName(request string) (bool, error) {
+// recorded, in which case the request fails. It stays unexported, and so out of
+// the GUI bindings, until the dialog calls it.
+func (s *FIDO2DeviceService) approveTouchRequestByName(request string) (bool, error) {
 	handler := s.presenceHandler()
 	if handler == nil {
 		return false, nil
@@ -617,9 +619,10 @@ func (s *FIDO2DeviceService) DenyTouchRequest() bool {
 	return handler.Deny()
 }
 
-// DenyTouchRequestByName denies the named request, with the same rules as
-// ApproveTouchRequestByName.
-func (s *FIDO2DeviceService) DenyTouchRequestByName(request string) (bool, error) {
+// denyTouchRequestByName denies the named request, with the same rules as
+// approveTouchRequestByName. It stays unexported, and so out of the GUI
+// bindings, until the dialog calls it.
+func (s *FIDO2DeviceService) denyTouchRequestByName(request string) (bool, error) {
 	handler := s.presenceHandler()
 	if handler == nil {
 		return false, nil

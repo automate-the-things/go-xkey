@@ -3547,12 +3547,7 @@ func (h *guiIPCHandler) HandleTouch() (*ipc.Response, error) {
 	if svc == nil {
 		return ipc.OKResponse(ipc.ActionNoPending), nil
 	}
-	// The service has a touch prompt on Linux only.
-	touch, ok := any(svc).(interface{ ApprovePendingTouch() (bool, error) })
-	if !ok {
-		return ipc.OKResponse(ipc.ActionNoPending), nil
-	}
-	approved, err := touch.ApprovePendingTouch()
+	approved, err := services.ApprovePendingTouch(svc)
 	if err != nil {
 		return nil, err
 	}
