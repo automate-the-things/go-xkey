@@ -137,8 +137,9 @@ func tokenSigner(ctx context.Context, backend xkms.ServiceBackend, slot xkms.PIV
 			return nil, ErrKeyAmbiguous
 		}
 	case noSlots || info != nil:
-		if !isKey(ctx, backend, keys.named, signer.Public()) {
-			return nil, ErrKeyAmbiguous
+		named, err := isKey(ctx, backend, keys.named, signer.Public())
+		if !named {
+			return nil, errors.Join(ErrKeyAmbiguous, err)
 		}
 	default:
 		return nil, errors.Join(ErrKeyAmbiguous, err)
@@ -211,17 +212,18 @@ func otherAlgorithm(stated string, public crypto.PublicKey) bool {
 }
 
 // isKey reports whether public is known to be the public key of the listed key
-// attrs. No listed key, or one that cannot be read or compared, is false.
-func isKey(ctx context.Context, backend xkms.ServiceBackend, attrs *xkms.KeyAttributes, public crypto.PublicKey) bool {
+// attrs. No listed key, or one that cannot be compared, is false; one that
+// cannot be read is false with the failure.
+func isKey(ctx context.Context, backend xkms.ServiceBackend, attrs *xkms.KeyAttributes, public crypto.PublicKey) (bool, error) {
 	if attrs == nil {
-		return false
+		return false, nil
 	}
 	signer, err := backend.Signer(ctx, attrs)
 	if err != nil {
-		return false
+		return false, err
 	}
 	same, known := compareKeys(public, signer.Public())
-	return same && known
+	return same && known, nil
 }
 
 // compareKeys reports whether a and b are the same key. known is false when

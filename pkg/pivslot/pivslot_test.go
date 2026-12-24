@@ -371,6 +371,13 @@ func TestSigner_NamedKey(t *testing.T) {
 	}
 }
 
+// The failure to read the named key is not lost in the refusal.
+func TestSigner_NamedKeyCannotBeRead(t *testing.T) {
+	named := newKey(t, "piv-9a", "", "")
+	requireSigner(t, &fakeBackend{listed: []testKey{named}, nameErr: errToken, provider: slotProvider{}},
+		testKey{}, ErrKeyAmbiguous, errToken)
+}
+
 // A listed key that states the slot needs no confirmation, but the token must
 // not state another algorithm for the slot.
 func TestSigner_ListedKeyOfTheSlot(t *testing.T) {
