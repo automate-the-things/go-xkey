@@ -53,7 +53,6 @@ type Importer struct {
 	parsers  map[string]Parser
 	store    xkms.StaticPasswordStore
 	accounts AccountStore
-	stopped  func() bool
 }
 
 // NewImporter creates a new importer with the given password store.
@@ -76,12 +75,6 @@ func NewImporter(store xkms.StaticPasswordStore) *Importer {
 // otpauth URL is reported with ErrNoAccountStore. Call it before Import.
 func (i *Importer) SetAccountStore(accounts AccountStore) {
 	i.accounts = accounts
-}
-
-// SetStopped sets the function an import asks before each entry whether to
-// stop. Call it before Import.
-func (i *Importer) SetStopped(stopped func() bool) {
-	i.stopped = stopped
 }
 
 // RegisterParser registers a parser for a specific format.
@@ -139,10 +132,6 @@ func (i *Importer) Import(ctx context.Context, opts *ImportOptions) (*ImportResu
 
 	// Import each entry.
 	for n, entry := range entries {
-		if i.stopped != nil && i.stopped() {
-			result.addStopped(entries[n:])
-			break
-		}
 		var sp *xkms.StaticPassword
 		err := ctx.Err()
 		if err == nil {

@@ -29,6 +29,7 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/oath"
 	"github.com/automate-the-things/go-xkey/pkg/pwimport"
+	"github.com/automate-the-things/go-xkey/pkg/staticpw"
 )
 
 // writeAccountImportFile writes a CSV export with one entry that has an
@@ -54,6 +55,7 @@ func requireAccountCount(t *testing.T, store oath.Store, want int) {
 
 func TestStaticPasswordService_ImportPasswords_CreatesOATHAccount(t *testing.T) {
 	svc, passwords := newTestStaticPWService(t)
+	svc.SetAuditLogger(&spwRecordingAuditLogger{})
 	accounts := oath.NewMemoryStore()
 	SetImportAccountStore(svc, accounts)
 
@@ -98,6 +100,7 @@ func TestStaticPasswordService_ImportPasswords_TwiceKeepsOneAccount(t *testing.T
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			svc, _ := newTestStaticPWService(t)
+			svc.SetAuditLogger(&spwRecordingAuditLogger{})
 			accounts := oath.NewMemoryStore()
 			SetImportAccountStore(svc, accounts)
 			params := tt.params
@@ -149,6 +152,7 @@ func TestStaticPasswordService_ImportPasswords_NoAccountStore(t *testing.T) {
 
 func TestSetImportAccountStore_ReplacesClosedStore(t *testing.T) {
 	svc, _ := newTestStaticPWService(t)
+	svc.SetAuditLogger(&spwRecordingAuditLogger{})
 	closed := oath.NewMemoryStore()
 	SetImportAccountStore(svc, closed)
 	require.NoError(t, closed.Close())
@@ -304,13 +308,42 @@ func TestAuditedAccountStore_AddReturnsTheLoggersError(t *testing.T) {
 	cred, err := oath.ParseURI("otpauth://totp/Example:alice@example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA256&issuer=Example")
 	require.NoError(t, err)
 
-	added := store.Add(cred)
+	added := store.AddContext(t.Context(), cred)
 	require.ErrorIs(t, added, logErr, "added account")
 	require.ErrorIs(t, added, pwimport.ErrAccountNotRecorded, "added account")
-	refused := store.Add(cred)
+	refused := store.AddContext(t.Context(), cred)
 	require.ErrorIs(t, refused, logErr, "refused account")
 	require.ErrorIs(t, refused, oath.ErrCredentialExists, "refused account")
 	require.NotErrorIs(t, refused, pwimport.ErrAccountNotRecorded, "refused account")
+}
+
+func TestStaticPasswordService_ImportPasswords_NoAuditLog(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		setup    func(*StaticPasswordService)
+		accounts pwimport.AccountStore
+		created  int
+		want     string
+	}{
+		{"never set", func(*StaticPasswordService) {}, oath.NewMemoryStore(), 1, pwimport.ErrAccountNotRecorded.Error()},
+		{"set to nil", func(svc *StaticPasswordService) { svc.SetAuditLogger(nil) },
+			oath.NewMemoryStore(), 1, pwimport.ErrAccountNotRecorded.Error()},
+		{"refused account", func(*StaticPasswordService) {}, &refusingAccountStore{err: oath.ErrCredentialExists}, 0,
+			pwimport.ErrAccountNotCreated.Error() + ": " + oath.ErrCredentialExists.Error()},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, _ := newTestStaticPWService(t)
+			tt.setup(svc)
+			SetImportAccountStore(svc, tt.accounts)
+
+			result, err := svc.ImportPasswords(ImportParams{FilePath: writeAccountImportFile(t), ImportTOTP: true})
+
+			require.NoError(t, err)
+			assert.Equal(t, 2, result.Imported)
+			assert.Equal(t, tt.created, result.TOTPImported)
+			assert.Equal(t, []ImportError{{EntryName: "Mail", Error: tt.want}}, result.Errors)
+		})
+	}
 }
 
 // holdingAccountStore reports each Add on adding and passes it on only when
@@ -332,6 +365,7 @@ func (s *holdingAccountStore) Add(cred *oath.Credential) error {
 // on and gives its result.
 func startHeldImport(t *testing.T, svc *StaticPasswordService) (oath.Store, func() *ImportResult) {
 	t.Helper()
+	svc.SetAuditLogger(&spwRecordingAuditLogger{})
 	accounts := &holdingAccountStore{
 		Store: oath.NewMemoryStore(), adding: make(chan struct{}, 2), release: make(chan struct{}),
 	}
@@ -368,7 +402,11 @@ func TestShutdownPasswordImports_StopsBetweenEntries(t *testing.T) {
 	accounts, finish := startHeldImport(t, svc)
 	shut := make(chan error, 1)
 	go func() { shut <- ShutdownPasswordImports(svc, time.Minute) }()
-	require.Eventually(t, svc.imports.isStopped, 10*time.Second, time.Millisecond)
+	require.Eventually(t, func() bool {
+		svc.imports.mu.Lock()
+		defer svc.imports.mu.Unlock()
+		return svc.imports.shutDown
+	}, 10*time.Second, time.Millisecond)
 
 	result := finish()
 
@@ -377,23 +415,155 @@ func TestShutdownPasswordImports_StopsBetweenEntries(t *testing.T) {
 	requireAccountCount(t, accounts, 1)
 }
 
-func TestShutdownPasswordImports_WaitsForAnAddPastItsLimit(t *testing.T) {
+func TestShutdownPasswordImports_DoesNotWaitPastItsLimit(t *testing.T) {
 	svc, _ := newTestStaticPWService(t)
 	accounts, finish := startHeldImport(t, svc)
 	shut := make(chan error, 1)
 	go func() { shut <- ShutdownPasswordImports(svc, time.Millisecond) }()
 	select {
-	case <-shut:
-		t.Error("the shutdown returned during an account write")
-		shut <- nil
-	case <-time.After(200 * time.Millisecond):
+	case err := <-shut:
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	case <-time.After(10 * time.Second):
+		t.Error("the shutdown waits for an account write without a limit")
 	}
 
 	result := finish()
 
-	require.ErrorIs(t, <-shut, context.DeadlineExceeded)
-	requireStoppedAfterFirst(t, result)
+	// The store had the account already, so it is reported; its record would
+	// be written after the volume is locked.
 	requireAccountCount(t, accounts, 1)
+	assert.Equal(t, 1, result.TOTPImported)
+	assert.Equal(t, []ImportError{
+		{EntryName: "Mail", Error: pwimport.ErrAccountNotRecorded.Error()},
+		{EntryName: "Forum", Error: pwimport.ErrImportStopped.Error()},
+	}, result.Errors)
+}
+
+// lateFileStore holds an account that has passed the gate before it goes to the
+// file store.
+type lateFileStore struct {
+	*oath.FileStore
+	adding  chan struct{}
+	release chan struct{}
+}
+
+func (s *lateFileStore) AddContext(ctx context.Context, cred *oath.Credential) error {
+	close(s.adding)
+	<-s.release
+	return s.FileStore.AddContext(ctx, cred)
+}
+
+func TestShutdownPasswordImports_LateAccountBeginsNoFile(t *testing.T) {
+	svc, _ := newTestStaticPWService(t)
+	rec := &spwRecordingAuditLogger{}
+	svc.SetAuditLogger(rec)
+	path := filepath.Join(t.TempDir(), "oath.json")
+	files, err := oath.NewFileStore(path)
+	require.NoError(t, err)
+	accounts := &lateFileStore{FileStore: files, adding: make(chan struct{}), release: make(chan struct{})}
+	SetImportAccountStore(svc, accounts)
+	finish := startImport(t, svc, ImportParams{FilePath: writeAccountImportFile(t), ImportTOTP: true})
+	<-accounts.adding
+	require.ErrorIs(t, ShutdownPasswordImports(svc, time.Millisecond), context.DeadlineExceeded)
+
+	close(accounts.release)
+	result := finish()
+
+	assert.NoFileExists(t, path)
+	assert.Zero(t, result.TOTPImported)
+	require.NotEmpty(t, result.Errors)
+	assert.Equal(t, ImportError{
+		EntryName: "Mail", Error: pwimport.ErrAccountNotCreated.Error() + ": " + oath.ErrStoreClosed.Error(),
+	}, result.Errors[0])
+	assert.Empty(t, rec.entries)
+}
+
+// startImport starts an import. The returned function waits for its result.
+func startImport(t *testing.T, svc *StaticPasswordService, params ImportParams) func() *ImportResult {
+	t.Helper()
+	var result *ImportResult
+	var err error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		result, err = svc.ImportPasswords(params)
+	}()
+	return func() *ImportResult {
+		<-done
+		require.NoError(t, err)
+		return result
+	}
+}
+
+// holdingLookupStore holds an import after the lookup of its entry number holdAt
+// and before that entry is written.
+type holdingLookupStore struct {
+	staticpw.Store
+	holdAt  int
+	lookups int
+	held    chan struct{}
+	release chan struct{}
+}
+
+func newHoldingLookupStore(store staticpw.Store, holdAt int) *holdingLookupStore {
+	return &holdingLookupStore{
+		Store: store, holdAt: holdAt, held: make(chan struct{}), release: make(chan struct{}),
+	}
+}
+
+func (s *holdingLookupStore) Get(idOrName string) (*staticpw.StaticPassword, error) {
+	entry, err := s.Store.Get(idOrName)
+	s.lookups++
+	if s.lookups == s.holdAt {
+		close(s.held)
+		<-s.release
+	}
+	return entry, err
+}
+
+func TestShutdownPasswordImports_RefusesALatePassword(t *testing.T) {
+	t.Run("new entry", func(t *testing.T) {
+		svc, passwords := newTestStaticPWService(t)
+		held := newHoldingLookupStore(passwords, 1)
+		svc.SetStore(held)
+		finish := startImport(t, svc, ImportParams{FilePath: writeAccountImportFile(t)})
+		<-held.held
+		require.NoError(t, ShutdownPasswordImports(svc, time.Millisecond))
+
+		close(held.release)
+		result := finish()
+
+		assert.Zero(t, result.Imported)
+		assert.Equal(t, []ImportError{
+			{EntryName: "Mail", Error: pwimport.ErrImportStopped.Error()},
+			{EntryName: "Forum", Error: pwimport.ErrImportStopped.Error()},
+		}, result.Errors)
+		entries, err := passwords.List()
+		require.NoError(t, err)
+		assert.Empty(t, entries)
+	})
+	t.Run("overwritten entry", func(t *testing.T) {
+		svc, passwords := newTestStaticPWService(t)
+		params := ImportParams{FilePath: writeAccountImportFile(t), OverwriteDuplicates: true}
+		_, err := svc.ImportPasswords(params)
+		require.NoError(t, err)
+		before, err := passwords.Get("Mail")
+		require.NoError(t, err)
+		held := newHoldingLookupStore(passwords, 1)
+		svc.SetStore(held)
+		finish := startImport(t, svc, params)
+		<-held.held
+		require.NoError(t, ShutdownPasswordImports(svc, time.Millisecond))
+
+		close(held.release)
+		result := finish()
+
+		assert.Zero(t, result.Imported)
+		assert.Equal(t, 2, result.Failed)
+		after, err := passwords.Get("Mail")
+		require.NoError(t, err)
+		assert.Equal(t, before.UpdatedAt, after.UpdatedAt, "the entry was written")
+	})
 }
 
 func TestShutdownPasswordImports_RefusesNewImports(t *testing.T) {

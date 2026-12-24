@@ -72,6 +72,10 @@ var (
 	// more password imports.
 	ErrStaticPWImportsShutDown = errors.New("staticpw_service: import refused, the app is closing")
 
+	// ErrStaticPWImportsLocked indicates that the encrypted volume is locked, or
+	// is being locked, and no password import can run.
+	ErrStaticPWImportsLocked = errors.New("staticpw_service: import refused, the encrypted volume is locked")
+
 	// ErrStaticPWBarrierSealed indicates the barrier is sealed and passwords cannot be accessed.
 	ErrStaticPWBarrierSealed = errors.New("staticpw_service: barrier is sealed, unlock required")
 )
@@ -153,8 +157,8 @@ type StaticPasswordService struct {
 	// means there is no OATH store (see SetImportAccountStore).
 	importAccounts atomic.Pointer[pwimport.AccountStore]
 
-	// imports ends the password imports at shutdown (see
-	// ShutdownPasswordImports).
+	// imports ends the password imports before the volume is locked, by hand
+	// (see EndImportsOnLock) or at shutdown (see ShutdownPasswordImports).
 	imports importGate
 
 	// vaultAuthenticatorOpener opens the FIDO2 authenticator a vault
@@ -192,8 +196,13 @@ func (s *StaticPasswordService) SetContext(ctx context.Context) {
 	s.ctx = ctx
 }
 
-// SetAuditLogger sets the audit logger for security event logging.
+// SetAuditLogger sets the audit logger for security event logging. Nil removes
+// it.
 func (s *StaticPasswordService) SetAuditLogger(l audit.Logger) {
+	if l == nil {
+		s.auditLog.Store(nil)
+		return
+	}
 	s.auditLog.Store(&l)
 }
 
@@ -1177,18 +1186,25 @@ func (s *StaticPasswordService) ImportPasswords(params ImportParams) (*ImportRes
 	if params.FilePath == "" {
 		return nil, ErrRestoreInvalidPath
 	}
-	if !s.imports.begin() {
-		return nil, ErrStaticPWImportsShutDown
+	run, err := s.imports.begin(s.getContext())
+	if err != nil {
+		return nil, err
 	}
-	defer s.imports.running.Done()
+	defer run.end()
 	if s.store == nil {
 		return nil, ErrStaticPWStoreNotSet
 	}
 
-	importer := s.newImporter()
+	importer := pwimport.NewImporter(&gatedPasswordStore{Store: s.store, run: run})
+	if accounts := s.importAccounts.Load(); accounts != nil && *accounts != nil {
+		importer.SetAccountStore(&gatedAccountStore{
+			accounts: &auditedAccountStore{accounts: *accounts, auditLog: &s.auditLog},
+			run:      run,
+		})
+	}
 	opts := s.paramsToImportOptions(params)
 
-	result, err := importer.Import(s.getContext(), opts)
+	result, err := importer.Import(run.ctx, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -1223,97 +1239,233 @@ func (s *StaticPasswordService) GetSupportedImportFormats() []string {
 // log of svc. It is a function, not a method, so that the window does not bind
 // it.
 func SetImportAccountStore(svc *StaticPasswordService, accounts pwimport.AccountStore) {
-	if accounts != nil {
-		accounts = &gatedAccountStore{
-			accounts: &auditedAccountStore{accounts: accounts, auditLog: &svc.auditLog},
-			gate:     &svc.imports,
-		}
-	}
 	svc.importAccounts.Store(&accounts)
 }
 
-// ShutdownPasswordImports makes svc refuse each new password import, stops the
-// running ones before their next entry and waits for them, at most timeout;
-// past it, it returns an error wrapping context.DeadlineExceeded. In both cases
-// no import adds an OATH account after it returned: it waits for an add that is
-// in progress, without a limit, and each later one is refused. The GUI calls it
-// before the barrier is sealed and the volume is locked. It is a function, not
-// a method, so that the window does not bind it.
+// StopPasswordImports makes svc refuse each new password import and each write
+// of the running ones, for good. It takes effect at once and waits for nothing;
+// a write in progress goes on (see ShutdownPasswordImports). It is a function,
+// not a method, so that the window does not bind it.
+func StopPasswordImports(svc *StaticPasswordService) {
+	svc.imports.shutdown()
+}
+
+// ShutdownPasswordImports does what StopPasswordImports does and then waits for
+// a write in progress, at most timeout; past it, it returns an error wrapping
+// context.DeadlineExceeded, and that write is told not to begin a file any more.
+// The GUI calls it before the barrier is sealed and the volume is locked. It is
+// a function, not a method, so that the window does not bind it.
 func ShutdownPasswordImports(svc *StaticPasswordService, timeout time.Duration) error {
-	return svc.imports.shutdown(timeout)
-}
-
-// importGate tracks the running password imports and ends them at shutdown.
-type importGate struct {
-	mu      sync.Mutex // guards stopped, and running.Add against running.Wait
-	stopped bool
-	running sync.WaitGroup
-
-	addMu      sync.Mutex // held during each account add; guards addsClosed
-	addsClosed bool
-}
-
-// begin counts a new import and reports whether it may run. The caller calls
-// running.Done when an import that may run has ended.
-func (g *importGate) begin() bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.stopped {
-		return false
+	svc.imports.shutdown()
+	if svc.imports.wait(timeout) {
+		return nil
 	}
-	g.running.Add(1)
-	return true
+	svc.imports.giveUpWrites()
+	return fmt.Errorf("staticpw_service: password import still writing after %s: %w", timeout, context.DeadlineExceeded)
 }
 
-// isStopped reports whether the running imports must stop.
-func (g *importGate) isStopped() bool {
+// importGate stands between the password imports and their stores. It is closed
+// while the volume those stores are on is locked, and for good at shutdown.
+// Closing it stops the running imports: they write nothing more, not even when
+// it opens again.
+type importGate struct {
+	mu       sync.Mutex
+	closed   bool // the volume is locked or is being locked
+	shutDown bool
+	locks    int // locks in progress; none may open the gate for another
+	runs     map[*importRun]struct{}
+	writes   int           // writes in progress
+	idle     chan struct{} // closed when writes becomes 0; nil when nobody waits
+
+	// writeCtx ends when shutdown no longer waits for the writes in progress.
+	writeCtx context.Context
+	giveUp   context.CancelFunc
+}
+
+// importRun is one running import. Its ctx ends when the gate closes.
+type importRun struct {
+	gate *importGate
+	ctx  context.Context
+	stop context.CancelFunc
+}
+
+// begin returns a new import under parent, or the reason why none may run. The
+// caller calls end when the import has ended.
+func (g *importGate) begin(parent context.Context) (*importRun, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.stopped
+	if g.shutDown {
+		return nil, ErrStaticPWImportsShutDown
+	}
+	if g.closed {
+		return nil, ErrStaticPWImportsLocked
+	}
+	if g.runs == nil {
+		g.runs = make(map[*importRun]struct{})
+		g.writeCtx, g.giveUp = context.WithCancel(context.Background())
+	}
+	run := &importRun{gate: g}
+	run.ctx, run.stop = context.WithCancel(parent)
+	g.runs[run] = struct{}{}
+	return run, nil
 }
 
-// shutdown is ShutdownPasswordImports.
-func (g *importGate) shutdown(timeout time.Duration) error {
+// end removes the import from its gate.
+func (r *importRun) end() {
+	r.gate.mu.Lock()
+	defer r.gate.mu.Unlock()
+	r.stop()
+	delete(r.gate.runs, r)
+}
+
+// write runs fn as one write of the import, or returns
+// pwimport.ErrImportStopped without running it when the import has stopped. fn
+// must not begin a file once its context has ended.
+func (r *importRun) write(fn func(ctx context.Context) error) error {
+	g := r.gate
 	g.mu.Lock()
-	g.stopped = true
+	if r.ctx.Err() != nil {
+		g.mu.Unlock()
+		return pwimport.ErrImportStopped
+	}
+	g.writes++
 	g.mu.Unlock()
 
-	drained := make(chan struct{})
-	go func() {
-		g.running.Wait()
-		close(drained)
+	defer func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.writes--
+		if g.writes == 0 && g.idle != nil {
+			close(g.idle)
+			g.idle = nil
+		}
 	}()
+	return fn(g.writeCtx)
+}
+
+// stopRuns stops each running import. The caller holds mu.
+func (g *importGate) stopRuns() {
+	for run := range g.runs {
+		run.stop()
+	}
+}
+
+// shutdown closes the gate for good.
+func (g *importGate) shutdown() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.shutDown = true
+	g.stopRuns()
+}
+
+// wait waits for the writes in progress, at most timeout, and reports whether
+// they have ended.
+func (g *importGate) wait(timeout time.Duration) bool {
+	g.mu.Lock()
+	if g.writes == 0 {
+		g.mu.Unlock()
+		return true
+	}
+	if g.idle == nil {
+		g.idle = make(chan struct{})
+	}
+	idle := g.idle
+	g.mu.Unlock()
+
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
-	var err error
 	select {
-	case <-drained:
+	case <-idle:
+		return true
 	case <-timer.C:
-		err = fmt.Errorf("staticpw_service: password import still running after %s: %w", timeout, context.DeadlineExceeded)
+		return false
 	}
-
-	g.addMu.Lock()
-	g.addsClosed = true
-	g.addMu.Unlock()
-	return err
 }
 
-// gatedAccountStore refuses each account once gate is shut down.
+// giveUpWrites ends the context of the writes in progress.
+func (g *importGate) giveUpWrites() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.giveUp != nil {
+		g.giveUp()
+	}
+}
+
+// beginLock closes the gate for a lock of the volume and waits for the writes
+// in progress, at most timeout; past it, it returns ErrStorageImportWriting.
+// After a shutdown it returns nil at once: the shutdown has waited, and the
+// volume is then locked in every case. Each call needs one endLock.
+func (g *importGate) beginLock(timeout time.Duration) error {
+	g.mu.Lock()
+	g.locks++
+	g.closed = true
+	g.stopRuns()
+	shutDown := g.shutDown
+	g.mu.Unlock()
+
+	if shutDown || g.wait(timeout) {
+		return nil
+	}
+	return ErrStorageImportWriting
+}
+
+// endLock ends a lock. One that failed opens the gate again when usable reports
+// that the stores can still be used.
+func (g *importGate) endLock(failed bool, usable func() bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.locks--
+	if failed {
+		g.open(usable)
+	}
+}
+
+// unlocked opens the gate when mounted reports that the volume is mounted.
+func (g *importGate) unlocked(mounted func() bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.open(mounted)
+}
+
+// open opens a closed gate when ready reports true and no lock is in progress.
+// The caller holds mu, so no lock begins while ready is asked.
+func (g *importGate) open(ready func() bool) {
+	if g.closed && g.locks == 0 && ready() {
+		g.closed = false
+	}
+}
+
+// gatedPasswordStore passes the writes of an import through its gate.
+type gatedPasswordStore struct {
+	staticpw.Store
+	run *importRun
+}
+
+// Add adds pw, or returns pwimport.ErrImportStopped.
+func (s *gatedPasswordStore) Add(pw *staticpw.StaticPassword) error {
+	return s.run.write(func(context.Context) error { return s.Store.Add(pw) })
+}
+
+// Update updates pw, or returns pwimport.ErrImportStopped.
+func (s *gatedPasswordStore) Update(pw *staticpw.StaticPassword) error {
+	return s.run.write(func(context.Context) error { return s.Store.Update(pw) })
+}
+
+// gatedAccountStore passes the accounts of an import through its gate.
 type gatedAccountStore struct {
-	accounts pwimport.AccountStore
-	gate     *importGate
+	accounts *auditedAccountStore
+	run      *importRun
 }
 
-// Add adds cred, or returns oath.ErrStoreClosed after the shutdown. The lock
-// covers the audit record too, and a refusal after the shutdown writes none:
-// the audit log can be on the volume that is locked by then.
+// Add adds cred, or returns oath.ErrStoreClosed when the import has stopped. The
+// write covers the audit record too, and a refusal by the gate writes none: the
+// audit log can be on the volume that is locked by then.
 func (s *gatedAccountStore) Add(cred *oath.Credential) error {
-	s.gate.addMu.Lock()
-	defer s.gate.addMu.Unlock()
-	if s.gate.addsClosed {
+	err := s.run.write(func(ctx context.Context) error { return s.accounts.AddContext(ctx, cred) })
+	if errors.Is(err, pwimport.ErrImportStopped) || errors.Is(err, context.Canceled) {
 		return oath.ErrStoreClosed
 	}
-	return s.accounts.Add(cred)
+	return err
 }
 
 // auditedAccountStore records each account added to accounts in the audit log,
@@ -1323,13 +1475,25 @@ type auditedAccountStore struct {
 	auditLog *atomic.Pointer[audit.Logger]
 }
 
-// Add adds cred and records the outcome. When the record cannot be written, the
-// error wraps the audit log's error and either pwimport.ErrAccountNotRecorded,
-// for an account the store keeps, or the store's error.
-func (s *auditedAccountStore) Add(cred *oath.Credential) error {
-	err := s.accounts.Add(cred)
+// AddContext adds cred and records the outcome. When the record cannot be
+// written, the error is or wraps pwimport.ErrAccountNotRecorded, for an account
+// the store keeps, or the store's error. Once ctx has ended it begins no file,
+// neither for the account, when the store has an AddContext too, nor for the
+// record.
+func (s *auditedAccountStore) AddContext(ctx context.Context, cred *oath.Credential) error {
+	var err error
+	if store, ok := s.accounts.(interface {
+		AddContext(ctx context.Context, cred *oath.Credential) error
+	}); ok {
+		err = store.AddContext(ctx, cred)
+	} else {
+		err = s.accounts.Add(cred)
+	}
 	p := s.auditLog.Load()
-	if p == nil {
+	if p == nil || ctx.Err() != nil {
+		if err == nil {
+			return pwimport.ErrAccountNotRecorded
+		}
 		return err
 	}
 	entry := audit.Entry{
@@ -1358,15 +1522,10 @@ func (s *auditedAccountStore) Add(cred *oath.Credential) error {
 	}
 }
 
-// newImporter creates a new pwimport.Importer with the current password store
-// and, when there is one, the current OATH account store.
+// newImporter creates a pwimport.Importer that reads files; ImportPasswords
+// makes its own one, whose writes go through the gate.
 func (s *StaticPasswordService) newImporter() *pwimport.Importer {
-	importer := pwimport.NewImporter(s.store)
-	importer.SetStopped(s.imports.isStopped)
-	if accounts := s.importAccounts.Load(); accounts != nil {
-		importer.SetAccountStore(*accounts)
-	}
-	return importer
+	return pwimport.NewImporter(s.store)
 }
 
 // paramsToImportOptions converts ImportParams to pwimport.ImportOptions.

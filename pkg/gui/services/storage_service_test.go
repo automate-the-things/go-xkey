@@ -17,7 +17,10 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -25,6 +28,8 @@ import (
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/automate-the-things/go-xkey/pkg/luks"
+	"github.com/automate-the-things/go-xkey/pkg/oath"
+	"github.com/automate-the-things/go-xkey/pkg/staticpw"
 )
 
 func TestNewStorageService(t *testing.T) {
@@ -326,6 +331,226 @@ func TestStorageService_LockVolume_WithElevator(t *testing.T) {
 	// Verify explicit paths are passed to prevent sudo home dir issues.
 	assert.Contains(t, mock.lastArgs, "--path")
 	assert.Contains(t, mock.lastArgs, "--mount-point")
+}
+
+// --- Password imports and the lock of the volume ---
+
+// importVolume is a storage service whose volume is a directory: a lock moves
+// its files away and leaves the empty mount point, and an unlock moves them back.
+// The account store of svc is a file in it; its password store is in memory, so
+// that an import which goes on after a lock gets as far as its account.
+type importVolume struct {
+	storage   *StorageService
+	svc       *StaticPasswordService
+	passwords staticpw.Store
+	dir       string
+	mounted   atomic.Bool
+	lockErr   error
+	runs      [][]string
+}
+
+func newImportVolume(t *testing.T) *importVolume {
+	t.Helper()
+	asUnprivileged(t)
+	isolateHome(t)
+	vol, err := luks.NewVolume()
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(vol.LUKSPath, []byte("fake luks container"), 0600))
+
+	v := &importVolume{dir: filepath.Join(t.TempDir(), "volume")}
+	require.NoError(t, os.Mkdir(v.dir, 0700))
+	v.svc, v.passwords = newTestStaticPWService(t)
+	accounts, err := oath.OpenStores(nil, filepath.Join(v.dir, "oath.json"), []string{"software"}, "software")
+	require.NoError(t, err)
+
+	v.svc.SetAuditLogger(&spwRecordingAuditLogger{})
+	SetImportAccountStore(v.svc, accounts)
+	v.storage = NewStorageService()
+	v.storage.SetElevator(v)
+	EndImportsOnLock(v.storage, v.svc)
+	v.storage.mounted = func() (bool, error) { return v.mounted.Load(), nil }
+	v.mounted.Store(true)
+	return v
+}
+
+func (v *importVolume) IsAvailable() bool { return true }
+
+func (v *importVolume) Run(args []string, _ []byte) ([]byte, error) {
+	v.runs = append(v.runs, args)
+	if args[1] == "unseal" {
+		err := errors.Join(os.Remove(v.dir), os.Rename(v.dir+".volume", v.dir))
+		v.mounted.Store(err == nil)
+		return nil, err
+	}
+	if v.lockErr != nil {
+		return nil, v.lockErr
+	}
+	v.mounted.Store(false)
+	return nil, errors.Join(os.Rename(v.dir, v.dir+".volume"), os.Mkdir(v.dir, 0700))
+}
+
+// requireImport checks that a new import gives want.
+func (v *importVolume) requireImport(t *testing.T, want error) {
+	t.Helper()
+	_, err := v.svc.ImportPasswords(ImportParams{FilePath: writeAccountImportFile(t), SkipDuplicates: true})
+	require.ErrorIs(t, err, want)
+}
+
+// TestStorageService_LockVolume_EndsARunningImport locks the volume while an
+// import is between two entries. It goes on after the unmount, and nothing may
+// appear at the mount point.
+func TestStorageService_LockVolume_EndsARunningImport(t *testing.T) {
+	v := newImportVolume(t)
+	held := newHoldingLookupStore(v.passwords, 2)
+	v.svc.SetStore(held)
+	finish := startImport(t, v.svc, ImportParams{FilePath: writeTwoAccountImportFile(t), ImportTOTP: true})
+	<-held.held
+
+	require.NoError(t, v.storage.LockVolume())
+	close(held.release)
+	result := finish()
+
+	files, err := os.ReadDir(v.dir)
+	require.NoError(t, err)
+	assert.Empty(t, files, "the import wrote outside the volume")
+	requireStoppedAfterFirst(t, result)
+	v.requireImport(t, ErrStaticPWImportsLocked)
+
+	require.NoError(t, v.storage.UnlockVolume("correct horse battery"))
+	v.requireImport(t, nil)
+}
+
+// TestStorageService_LockVolume_StoppedImportStaysStopped unlocks the volume
+// before the import that the lock ended goes on.
+func TestStorageService_LockVolume_StoppedImportStaysStopped(t *testing.T) {
+	v := newImportVolume(t)
+	held := newHoldingLookupStore(v.passwords, 2)
+	v.svc.SetStore(held)
+	finish := startImport(t, v.svc, ImportParams{FilePath: writeTwoAccountImportFile(t), ImportTOTP: true})
+	<-held.held
+
+	require.NoError(t, v.storage.LockVolume())
+	require.NoError(t, v.storage.UnlockVolume("correct horse battery"))
+	close(held.release)
+
+	requireStoppedAfterFirst(t, finish())
+}
+
+func TestStorageService_LockVolume_WriteInProgressKeepsTheVolume(t *testing.T) {
+	v := newImportVolume(t)
+	v.storage.importWait = time.Millisecond
+	_, finish := startHeldImport(t, v.svc)
+
+	require.ErrorIs(t, v.storage.LockVolume(), ErrStorageImportWriting)
+
+	assert.Empty(t, v.runs, "the volume was unmounted")
+	v.requireImport(t, nil)
+	requireStoppedAfterFirst(t, finish())
+	require.NoError(t, v.storage.LockVolume())
+}
+
+func TestStorageService_LockVolume_AfterShutdownDoesNotWait(t *testing.T) {
+	v := newImportVolume(t)
+	v.storage.importWait = time.Hour
+	_, finish := startHeldImport(t, v.svc)
+	require.ErrorIs(t, ShutdownPasswordImports(v.svc, time.Millisecond), context.DeadlineExceeded)
+
+	locked := make(chan error, 1)
+	go func() { locked <- v.storage.LockVolume() }()
+	select {
+	case err := <-locked:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Error("the lock waits for the import after the shutdown")
+	}
+	assert.Len(t, v.runs, 1)
+	finish()
+
+	require.NoError(t, v.storage.UnlockVolume("correct horse battery"))
+	v.requireImport(t, ErrStaticPWImportsShutDown)
+}
+
+func TestStorageService_LockVolume_FailedLock(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		setup func(*testing.T, *importVolume)
+		want  error
+	}{
+		{"still mounted", func(*testing.T, *importVolume) {}, nil},
+		{"not mounted", func(_ *testing.T, v *importVolume) { v.mounted.Store(false) }, ErrStaticPWImportsLocked},
+		{"mount state unknown", func(_ *testing.T, v *importVolume) {
+			v.storage.mounted = func() (bool, error) { return true, errors.New("no mount table") }
+		}, ErrStaticPWImportsLocked},
+		{"no volume", func(t *testing.T, v *importVolume) {
+			vol, err := luks.NewVolume()
+			require.NoError(t, err)
+			require.NoError(t, os.Remove(vol.LUKSPath))
+			v.storage.mounted = nil
+		}, nil},
+		{"no home", func(t *testing.T, v *importVolume) {
+			t.Setenv("HOME", "")
+			v.storage.mounted = nil
+		}, ErrStaticPWImportsLocked},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			v := newImportVolume(t)
+			v.lockErr = errors.New("target is busy")
+			tt.setup(t, v)
+
+			require.ErrorIs(t, v.storage.LockVolume(), v.lockErr)
+
+			v.requireImport(t, tt.want)
+		})
+	}
+}
+
+func TestStorageService_UnlockVolume_FailedUnlockKeepsImportsOut(t *testing.T) {
+	v := newImportVolume(t)
+	require.NoError(t, v.storage.LockVolume())
+
+	require.ErrorIs(t, v.storage.UnlockVolume("short"), ErrStorageWeakPassphrase)
+
+	v.requireImport(t, ErrStaticPWImportsLocked)
+}
+
+func TestStorageService_UnlockVolume_NoHomeKeepsImportsOut(t *testing.T) {
+	v := newImportVolume(t)
+	require.NoError(t, v.storage.LockVolume())
+	v.storage.mounted = nil
+	t.Setenv("HOME", "")
+
+	require.ErrorIs(t, v.storage.UnlockVolume("short"), ErrStorageWeakPassphrase)
+
+	v.requireImport(t, ErrStaticPWImportsLocked)
+}
+
+func TestStorageService_WipeVolume_EndsImports(t *testing.T) {
+	v := newImportVolume(t)
+
+	require.NoError(t, v.storage.WipeVolume("nist"))
+
+	v.requireImport(t, ErrStaticPWImportsLocked)
+}
+
+// TestImportGate_FailedLockWaitsForTheOther checks that a lock that failed does
+// not open the gate while another lock is about to unmount the volume.
+func TestImportGate_FailedLockWaitsForTheOther(t *testing.T) {
+	var gate importGate
+	usable := func() bool { return true }
+	require.NoError(t, gate.beginLock(0))
+	require.NoError(t, gate.beginLock(0))
+
+	gate.endLock(true, usable)
+	_, err := gate.begin(t.Context())
+	require.ErrorIs(t, err, ErrStaticPWImportsLocked)
+	gate.unlocked(usable)
+	_, err = gate.begin(t.Context())
+	require.ErrorIs(t, err, ErrStaticPWImportsLocked)
+
+	gate.endLock(true, usable)
+	run, err := gate.begin(t.Context())
+	require.NoError(t, err)
+	run.end()
 }
 
 // --- WipeVolume validation tests ---
