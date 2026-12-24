@@ -16,6 +16,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
@@ -41,14 +42,17 @@ func usbStoreFamily(p *prober) {
 	decodeResult(p, methodSealStoreStatus, methodSealStoreStatus, nil, &storeStatus{
 		response: &transport.SealStoreStatusResponse{},
 		required: []string{"available", "secret_count"}, // sealer_id and secret_names may be left out
+		lists:    []string{"secret_names"},
 	})
 }
 
 // storeStatus decodes a status answer into response, and refuses one that
-// lacks a required field, which would otherwise decode as its zero value.
+// lacks a required field or has a null element in one of lists: each would
+// otherwise decode as its zero value. A list itself may be left out.
 type storeStatus struct {
 	response interface{}
 	required []string
+	lists    []string
 }
 
 // UnmarshalJSON implements json.Unmarshaler.
@@ -65,6 +69,13 @@ func (s *storeStatus) UnmarshalJSON(data []byte) error {
 	}
 	if len(missing) > 0 {
 		return &MessageError{Msg: fmt.Sprintf("missing %s in the response", strings.Join(missing, ", "))}
+	}
+	for _, name := range s.lists {
+		// A value that is not a list is left for response's own type to refuse.
+		var elements []interface{}
+		if json.Unmarshal(fields[name], &elements) == nil && slices.Contains(elements, nil) {
+			return &MessageError{Msg: fmt.Sprintf("null element in %s in the response", name)}
+		}
 	}
 	return json.Unmarshal(data, s.response)
 }
