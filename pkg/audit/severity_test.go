@@ -89,6 +89,10 @@ func TestOperationType_Severity(t *testing.T) {
 	}{
 		{OpConnectionEstablished, SeverityInformational},
 		{OpAutofillRequested, SeverityInformational},
+		{OpUserPresenceRequested, SeveritySecurity},
+		{OpUserPresenceConfirmed, SeveritySecurity},
+		{OpUserPresenceTimedOut, SeveritySecurity},
+		{OpUserPresenceCancelled, SeveritySecurity},
 		{OpKeyCreated, SeveritySecurity},
 		{OpSignRequest, SeveritySecurity},
 		{OperationType("not_a_registered_operation"), SeveritySecurity},

@@ -15,6 +15,7 @@
 package audit
 
 import (
+	"context"
 	"log/slog"
 	"time"
 )
@@ -231,9 +232,19 @@ func NewSlogLogger(logger *slog.Logger) *SlogLogger {
 	}
 }
 
-// Log writes an audit entry. SlogLogger has no persistent backing store to
-// fail, so Log always returns nil; it satisfies the Logger contract so
-// SlogLogger is interchangeable with QRDBStore.
+// userPresenceOps are the operations of a user presence request. SlogLogger
+// writes them whatever its level is and reports a failed write.
+var userPresenceOps = map[OperationType]bool{
+	OpUserPresenceRequested: true,
+	OpUserPresenceConfirmed: true,
+	OpUserPresenceTimedOut:  true,
+	OpUserPresenceCancelled: true,
+}
+
+// Log writes an audit entry. A user presence entry is written whatever the
+// level of the logger is, and an entry its handler could not write is returned
+// as *ErrAuditWriteFailed. Every other entry is an ordinary log line: it
+// follows the level, and Log returns nil for it.
 func (l *SlogLogger) Log(e Entry) error {
 	attrs := []any{
 		"operation", string(e.Operation),
@@ -262,12 +273,20 @@ func (l *SlogLogger) Log(e Entry) error {
 		attrs = append(attrs, k, v)
 	}
 
-	if e.Success {
-		l.logger.Info("audit", attrs...)
-	} else {
-		l.logger.Warn("audit", attrs...)
+	level := slog.LevelInfo
+	if !e.Success {
+		level = slog.LevelWarn
 	}
-	return nil
+	ctx := context.Background()
+	if !userPresenceOps[e.Operation] {
+		l.logger.Log(ctx, level, "audit", attrs...)
+		return nil
+	}
+	// The logger checks the level and discards the handler's error; the
+	// handler itself does neither.
+	record := slog.NewRecord(time.Now(), level, "audit", 0)
+	record.Add(attrs...)
+	return handleWriteFailure(l.logger, e.Operation, l.logger.Handler().Handle(ctx, record))
 }
 
 // LogKeyOperation logs a key-related operation.
