@@ -28,11 +28,14 @@ import (
 	"errors"
 	"math/big"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1352,9 +1355,102 @@ func TestBuildBootstrapConfig_InvalidPerMethodTimeout(t *testing.T) {
 	cmd.Flags().StringSlice("method", nil, "bootstrap methods")
 
 	cfg, err := buildBootstrapConfig(cmd)
+	require.ErrorIs(t, err, ErrTrustInvalidPerMethodTimeout)
+	assert.Contains(t, err.Error(), "trust.bootstrap.per_method_timeout")
+	assert.Nil(t, cfg)
+
+	viper.Set("trust.bootstrap.per_method_timeout", "")
+	cfg, err = buildBootstrapConfig(cmd)
 	require.NoError(t, err)
-	// Invalid duration should be silently ignored.
 	assert.Equal(t, time.Duration(0), cfg.PerMethodTimeout)
+}
+
+func TestBuildBootstrapConfig_MethodServerURLConflict(t *testing.T) {
+	const shared = "https://kms.example.com"
+
+	for _, method := range []string{"dane", "spki", "direct"} {
+		key := "trust.bootstrap." + method + ".server_url"
+		tests := []struct {
+			name      string
+			sharedURL string
+			methodURL string
+			wantErr   bool
+		}{
+			{"a different URL", shared, "https://other.example.com", true},
+			{"a trailing slash is a difference", shared, shared + "/", true},
+			{"the same URL", shared, shared, false},
+			{"the same URL with white space", shared, " " + shared + "\n", false},
+			{"no shared URL", "", "https://other.example.com", false},
+			{"no method URL", shared, "", false},
+		}
+		for _, tt := range tests {
+			t.Run(method+"/"+tt.name, func(t *testing.T) {
+				resetViperForTest(t)
+				viper.Set("trust.bootstrap.server_url", tt.sharedURL)
+				viper.Set(key, tt.methodURL)
+
+				cmd := &cobra.Command{}
+				cmd.Flags().StringSlice("method", nil, "bootstrap methods")
+
+				cfg, err := buildBootstrapConfig(cmd)
+				if tt.wantErr {
+					require.ErrorIs(t, err, ErrTrustServerURLConflict)
+					assert.Contains(t, err.Error(), key)
+					assert.Nil(t, cfg)
+					return
+				}
+				require.NoError(t, err)
+				assert.Equal(t, tt.sharedURL, cfg.ServerURL)
+			})
+		}
+	}
+}
+
+// TestRunTrustBootstrap_RefusesUnusableSettings checks that a setting the
+// bootstrap cannot use stops it before it connects or creates the trust store.
+func TestRunTrustBootstrap_RefusesUnusableSettings(t *testing.T) {
+	tests := []struct {
+		name  string
+		key   string
+		value string
+		want  error
+	}{
+		{"per-method timeout", "trust.bootstrap.per_method_timeout", "not-a-duration", ErrTrustInvalidPerMethodTimeout},
+		{"method server URL", "trust.bootstrap.spki.server_url", "https://other.example.invalid", ErrTrustServerURLConflict},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resetViperForTest(t)
+
+			var connections atomic.Int32
+			srv := httptest.NewUnstartedServer(http.NotFoundHandler())
+			srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+				if state == http.StateNew {
+					connections.Add(1)
+				}
+			}
+			srv.StartTLS()
+			t.Cleanup(srv.Close)
+
+			storeDir := filepath.Join(t.TempDir(), "trust")
+			viper.Set("trust.store_path", storeDir)
+			viper.Set("trust.bootstrap.server_url", srv.URL)
+			viper.Set("trust.bootstrap.direct.server_url", srv.URL)
+			viper.Set(tt.key, tt.value)
+
+			cmd := &cobra.Command{}
+			cmd.Flags().StringSlice("method", nil, "bootstrap methods")
+			cmd.Flags().Duration("timeout", 2*time.Second, "timeout")
+			require.NoError(t, setFlagForTest(t, cmd.Flags(), "method", "direct"))
+
+			err := runTrustBootstrap(cmd, nil)
+			require.ErrorIs(t, err, ErrTrustBootstrapFailed)
+			require.ErrorIs(t, err, tt.want)
+			assert.Contains(t, err.Error(), tt.key)
+			assert.NoDirExists(t, storeDir)
+			assert.Zero(t, connections.Load(), "the bootstrap connected to the server")
+		})
+	}
 }
 
 func TestBuildBootstrapConfig_DANEConfig(t *testing.T) {
@@ -1479,9 +1575,9 @@ func TestBuildBootstrapConfig_AllSections(t *testing.T) {
 	viper.Set("trust.bootstrap.dane.dns_server", "1.1.1.1:53")
 	viper.Set("trust.bootstrap.noise.server_addr", "noise.example.com:9090")
 	viper.Set("trust.bootstrap.noise.server_key", "noisekey")
-	viper.Set("trust.bootstrap.spki.server_url", "https://spki.example.com")
+	viper.Set("trust.bootstrap.spki.server_url", "https://dane.example.com")
 	viper.Set("trust.bootstrap.spki.pin_sha256", "spkipin")
-	viper.Set("trust.bootstrap.direct.server_url", "https://direct.example.com")
+	viper.Set("trust.bootstrap.direct.server_url", "https://dane.example.com")
 
 	cmd := &cobra.Command{}
 	cmd.Flags().StringSlice("method", nil, "bootstrap methods")
@@ -1667,6 +1763,8 @@ func TestTrustErrorSentinels(t *testing.T) {
 		ErrTrustCertificateNotFound,
 		ErrTrustListFailed,
 		ErrTrustInvalidMethod,
+		ErrTrustInvalidPerMethodTimeout,
+		ErrTrustServerURLConflict,
 		ErrTrustClassifyFailed,
 	}
 

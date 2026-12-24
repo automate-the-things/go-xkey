@@ -47,6 +47,14 @@ var (
 	// into mlocked protected memory. The password is never kept on the
 	// ordinary heap as a fallback.
 	ErrProtectedMemory = errors.New("pwimport: protected memory allocation failed")
+
+	// ErrNoAccountStore reports that an entry has an otpauth URL and the
+	// importer has no store for its OATH account.
+	ErrNoAccountStore = errors.New("pwimport: no OATH account store is set")
+
+	// ErrAccountNotCreated reports that the password of an entry was imported
+	// and its OATH account was not created.
+	ErrAccountNotCreated = errors.New("pwimport: OATH account not created")
 )
 
 // ImportOptions configures the import behavior.
@@ -70,7 +78,8 @@ type ImportOptions struct {
 	// OverwriteDuplicates overwrites existing entries instead of skipping.
 	OverwriteDuplicates bool `json:"overwrite_duplicates"`
 
-	// ImportTOTP controls whether TOTP/OTP data is imported as OATH accounts.
+	// ImportTOTP controls whether an entry's otpauth URL is imported as an OATH
+	// account, into the store given to Importer.SetAccountStore.
 	ImportTOTP bool `json:"import_totp"`
 }
 
@@ -85,10 +94,11 @@ type ImportResult struct {
 	// Failed is the number of entries that failed to import.
 	Failed int `json:"failed"`
 
-	// Errors contains details about failed entries.
+	// Errors contains details about failed entries, and about imported entries
+	// whose OATH account was not created.
 	Errors []ImportError `json:"errors,omitempty"`
 
-	// TOTPImported is the number of TOTP accounts imported.
+	// TOTPImported is the number of OATH accounts created.
 	TOTPImported int `json:"totp_imported,omitempty"`
 
 	// Duration is how long the import took.
