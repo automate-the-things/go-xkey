@@ -15,12 +15,15 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/binary"
+	"encoding/json"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -38,6 +41,27 @@ func storedPasswords(t *testing.T, storePath string) []*xkms.StaticPassword {
 	entries, err := store.List()
 	require.NoError(t, err)
 	return entries
+}
+
+// removalErrors runs the password remove command on DatabaseProd and returns
+// what it wrote to standard error. The value the command returns has its own
+// tests and is not checked here.
+func removalErrors(t *testing.T, cmd *cobra.Command) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "stderr")
+	file, err := os.Create(path)
+	require.NoError(t, err)
+	func() {
+		original := os.Stderr
+		os.Stderr = file
+		defer func() { os.Stderr = original }()
+		_ = runPasswordRemove(cmd, []string{"DatabaseProd"})
+	}()
+	require.NoError(t, file.Close())
+	written, err := os.ReadFile(path)
+	require.NoError(t, err)
+	return string(written)
 }
 
 // onDiskPasswordCommands are the password commands that open the store on
@@ -67,6 +91,7 @@ func TestPasswordAdd_RefusedEntryIsNotStored(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			withTempXKEYHome(t)
 			t.Setenv(passwordValueSource.envVar, "")
 			store := t.TempDir()
 			stubStdin(t, []byte(tt.stdin), nil)
@@ -84,6 +109,7 @@ func TestPasswordAdd_DuplicateKeepsFirstEntry(t *testing.T) {
 	// Names are case-insensitive, so both spellings name the first entry.
 	for _, name := range []string{"DatabaseProd", "databaseprod"} {
 		t.Run(name, func(t *testing.T) {
+			withTempXKEYHome(t)
 			t.Setenv(passwordValueSource.envVar, "")
 			store := t.TempDir()
 			addTestPassword(t, store, samplePassword("DatabaseProd"))
@@ -103,8 +129,8 @@ func TestPasswordAdd_DuplicateKeepsFirstEntry(t *testing.T) {
 	}
 }
 
-// The result of the command is not checked here: only what it leaves in the
-// store and what it tells the user.
+// This checks what the command leaves in the store and what it tells the user.
+// The value it returns is checked by the tests of the change to that value.
 func TestRunPasswordRemove_UnansweredQuestionKeepsEntry(t *testing.T) {
 	// "y" without a newline is input that ended before the answer did.
 	for name, stdin := range map[string]string{"no input": "", "unfinished answer": "y"} {
@@ -113,7 +139,8 @@ func TestRunPasswordRemove_UnansweredQuestionKeepsEntry(t *testing.T) {
 			addTestPassword(t, store, samplePassword("DatabaseProd"))
 			pipeStdin(t, stdin)
 
-			_ = runPasswordRemove(cmd, []string{"DatabaseProd"})
+			stderr := removalErrors(t, cmd)
+			assert.Contains(t, stderr, "DatabaseProd: failed to read input")
 			assert.Contains(t, buf.String(), "Remove password 'DatabaseProd'? [y/N]: ")
 			assert.NotContains(t, buf.String(), "Removed")
 
@@ -124,7 +151,8 @@ func TestRunPasswordRemove_UnansweredQuestionKeepsEntry(t *testing.T) {
 	}
 }
 
-// As above, the result of the command is not checked.
+// As above, the value the command returns is checked by the tests of the
+// change to that value.
 func TestRunPasswordRemove_ReadOnlyEntryIsKept(t *testing.T) {
 	cmd, buf, store := passwordTestCmd(t)
 	readOnly := samplePassword("DatabaseProd")
@@ -132,7 +160,9 @@ func TestRunPasswordRemove_ReadOnlyEntryIsKept(t *testing.T) {
 	addTestPassword(t, store, readOnly)
 	require.NoError(t, setFlagForTest(t, cmd.Flags(), "force", "true"))
 
-	_ = runPasswordRemove(cmd, []string{"DatabaseProd"})
+	stderr := removalErrors(t, cmd)
+	assert.Contains(t, stderr, "DatabaseProd: ")
+	assert.Contains(t, stderr, xkms.ErrStaticPasswordReadOnly.Error())
 	assert.NotContains(t, buf.String(), "Removed")
 
 	entries := storedPasswords(t, store)
@@ -144,6 +174,8 @@ func TestRunPasswordRemove_ReadOnlyEntryIsKept(t *testing.T) {
 func TestPasswordCommands_StorePathIsARegularFile(t *testing.T) {
 	for name, args := range onDiskPasswordCommands() {
 		t.Run(name, func(t *testing.T) {
+			withTempXKEYHome(t)
+			t.Setenv(passwordValueSource.envVar, "")
 			notADir := filepath.Join(t.TempDir(), "store")
 			require.NoError(t, os.WriteFile(notADir, []byte("keep me"), 0o600))
 
@@ -187,15 +219,40 @@ func TestPasswordCommands_HomeCannotBeResolved(t *testing.T) {
 	}
 }
 
+// withMalformedBody returns the stored entry with the body of its envelope
+// replaced by one that is not a password, and everything else as it was.
+func withMalformedBody(t *testing.T, entry []byte) []byte {
+	t.Helper()
+
+	// The file holds the length of the key, the key, then the envelope.
+	const lengthSize = 4
+	require.Greater(t, len(entry), lengthSize)
+	start := lengthSize + int(binary.BigEndian.Uint32(entry))
+	require.Greater(t, len(entry), start)
+	header := entry[:start:start]
+
+	var envelope map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(entry[start:], &envelope))
+	var body []byte
+	require.NoError(t, json.Unmarshal(envelope["body"], &body))
+	require.True(t, json.Valid(body), "the envelope holds the entry in its body")
+
+	malformed, err := json.Marshal([]byte("not a password"))
+	require.NoError(t, err)
+	envelope["body"] = malformed
+	value, err := json.Marshal(envelope)
+	require.NoError(t, err)
+	return append(header, value...)
+}
+
 func TestPasswordList_DamagedEntryIsAnError(t *testing.T) {
-	for name, damage := range map[string]func([]byte) []byte{
-		"overwritten": func([]byte) []byte { return []byte("damaged") },
-		"value damaged": func(entry []byte) []byte {
-			return bytes.Replace(entry, []byte(`"body":"eyJp`), []byte(`"body":"AAAA`), 1)
-		},
-		"emptied": func([]byte) []byte { return nil },
+	for name, damage := range map[string]func(*testing.T, []byte) []byte{
+		"overwritten":   func(*testing.T, []byte) []byte { return []byte("damaged") },
+		"value damaged": withMalformedBody,
+		"emptied":       func(*testing.T, []byte) []byte { return nil },
 	} {
 		t.Run(name, func(t *testing.T) {
+			withTempXKEYHome(t)
 			store := t.TempDir()
 			addTestPassword(t, store, samplePassword("DatabaseProd"))
 			damaged := 0
@@ -209,7 +266,12 @@ func TestPasswordList_DamagedEntryIsAnError(t *testing.T) {
 					return err
 				}
 				damaged++
-				return os.WriteFile(path, damage(entry), 0o600)
+				if err := os.WriteFile(path, damage(t, entry), 0o600); err != nil {
+					return err
+				}
+				onDisk, err := os.ReadFile(path)
+				assert.NotEqual(t, entry, onDisk, "the entry on disk is damaged")
+				return err
 			}))
 			require.Equal(t, 1, damaged, "the store keeps its one entry in one file")
 
@@ -224,6 +286,7 @@ func TestPasswordList_DamagedEntryIsAnError(t *testing.T) {
 func TestPasswordCommands_SourceDaemonWithoutDaemon(t *testing.T) {
 	for _, name := range []string{"list", "status"} {
 		t.Run(name, func(t *testing.T) {
+			withTempXKEYHome(t)
 			store := t.TempDir()
 			addTestPassword(t, store, samplePassword("DatabaseProd"))
 
@@ -256,6 +319,7 @@ func TestPasswordCommands_ServerCannotBeReached(t *testing.T) {
 			require.ErrorIs(t, err, ErrPasswordConnectFailed)
 			require.ErrorIs(t, err, errVaultServer)
 			assert.Zero(t, mock.unlockCalls+mock.lockCalls+mock.statusCalls+mock.setModeCalls)
+			assert.Zero(t, mock.vaultStatusCalls)
 			assert.Nil(t, mock.lastEnrollReq)
 		})
 	}

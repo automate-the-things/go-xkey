@@ -128,6 +128,17 @@ func resetPasswordFlags() {
 	}
 }
 
+// withTempXKEYHome gives a test that runs RootCmd a new, empty home, so the
+// command reads neither the home, the configuration nor the volume of whoever
+// runs the tests. What RootCmd resolved from that home is dropped at the end.
+func withTempXKEYHome(t *testing.T) {
+	t.Helper()
+	isolateDataDirSources(t)
+	t.Setenv(xhome.EnvHome, t.TempDir())
+	previousHome, previousConfig := resolvedHome, loadedConfig
+	t.Cleanup(func() { resolvedHome, loadedConfig = previousHome, previousConfig })
+}
+
 // mockPasswordStoreClient implements PasswordStoreClientService for testing.
 type mockPasswordStoreClient struct {
 	mu            sync.Mutex
@@ -146,6 +157,8 @@ type mockPasswordStoreClient struct {
 	lockCalls    int
 	statusCalls  int
 	setModeCalls int
+	// vaultStatusCalls counts the requests for the status of the vault.
+	vaultStatusCalls int
 
 	// Track the last credential passed to unlock.
 	lastUnlockReq *transport.PasswordStoreUnlockRequest
@@ -235,6 +248,7 @@ func (m *mockPasswordStoreClient) PasswordStoreSetAccessMode(_ context.Context, 
 func (m *mockPasswordStoreClient) PasswordVaultStatus(_ context.Context) (*transport.PasswordVaultStatusResponse, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.vaultStatusCalls++
 	return m.vaultStatusResp, m.vaultStatusErr
 }
 
@@ -267,9 +281,11 @@ func (m *mockPasswordStoreClient) PasswordVaultRecover(_ context.Context, req *t
 }
 
 // withMockPasswordClient injects a mock password client factory for the duration
-// of a test and restores the original factory on cleanup.
+// of a test and restores the original factory on cleanup. The test
+// also gets a temporary home.
 func withMockPasswordClient(t *testing.T, mock *mockPasswordStoreClient) {
 	t.Helper()
+	withTempXKEYHome(t)
 	original := passwordClientFactory
 	passwordClientFactory = func() (PasswordStoreClientService, error) {
 		return mock, nil
@@ -279,9 +295,11 @@ func withMockPasswordClient(t *testing.T, mock *mockPasswordStoreClient) {
 	})
 }
 
-// withFailingPasswordClientFactory injects a factory that returns an error.
+// withFailingPasswordClientFactory injects a factory that returns an error. The
+// test also gets a temporary home.
 func withFailingPasswordClientFactory(t *testing.T, err error) {
 	t.Helper()
+	withTempXKEYHome(t)
 	original := passwordClientFactory
 	passwordClientFactory = func() (PasswordStoreClientService, error) {
 		return nil, err
@@ -296,6 +314,7 @@ func withFailingPasswordClientFactory(t *testing.T, err error) {
 func TestPasswordCmd_Help(t *testing.T) {
 	resetCommandFlagsForTest(t, RootCmd)
 	resetPasswordFlags()
+	withTempXKEYHome(t)
 
 	buf := new(bytes.Buffer)
 	RootCmd.SetOut(buf)
@@ -357,6 +376,7 @@ func TestPasswordCmd_SubcommandRegistration(t *testing.T) {
 func TestPasswordCmd_AddMissingName(t *testing.T) {
 	resetCommandFlagsForTest(t, RootCmd)
 	resetPasswordFlags()
+	withTempXKEYHome(t)
 
 	storePath, err := os.MkdirTemp("", "pw-test-add-missing-name-*")
 	if err != nil {
@@ -380,6 +400,8 @@ func TestPasswordCmd_AddMissingName(t *testing.T) {
 func TestPasswordCmd_AddMissingSource(t *testing.T) {
 	resetCommandFlagsForTest(t, RootCmd)
 	resetPasswordFlags()
+	withTempXKEYHome(t)
+	t.Setenv(passwordValueSource.envVar, "")
 
 	storePath, err := os.MkdirTemp("", "pw-test-add-missing-source-*")
 	if err != nil {
@@ -404,6 +426,8 @@ func TestPasswordCmd_AddMissingSource(t *testing.T) {
 func TestPasswordCmd_AddFromStdin(t *testing.T) {
 	resetCommandFlagsForTest(t, RootCmd)
 	resetPasswordFlags()
+	withTempXKEYHome(t)
+	t.Setenv(passwordValueSource.envVar, "")
 
 	storePath, err := os.MkdirTemp("", "pw-test-add-stdin-*")
 	if err != nil {
@@ -458,6 +482,7 @@ func TestPasswordAddCmd_NoPasswordValueFlag(t *testing.T) {
 func TestPasswordCmd_AddMutuallyExclusive(t *testing.T) {
 	resetCommandFlagsForTest(t, RootCmd)
 	resetPasswordFlags()
+	withTempXKEYHome(t)
 
 	storePath, err := os.MkdirTemp("", "pw-test-add-mutex-*")
 	if err != nil {
@@ -486,6 +511,7 @@ func TestPasswordCmd_AddMutuallyExclusive(t *testing.T) {
 func TestPasswordCmd_GetMissingArg(t *testing.T) {
 	resetCommandFlagsForTest(t, RootCmd)
 	resetPasswordFlags()
+	withTempXKEYHome(t)
 
 	storePath, err := os.MkdirTemp("", "pw-test-get-missing-*")
 	if err != nil {
@@ -507,6 +533,7 @@ func TestPasswordCmd_GetMissingArg(t *testing.T) {
 func TestPasswordCmd_RemoveMissingArg(t *testing.T) {
 	resetCommandFlagsForTest(t, RootCmd)
 	resetPasswordFlags()
+	withTempXKEYHome(t)
 
 	storePath, err := os.MkdirTemp("", "pw-test-remove-missing-*")
 	if err != nil {
@@ -570,6 +597,7 @@ func TestPasswordErrors(t *testing.T) {
 func TestPasswordCmd_AddAndList(t *testing.T) {
 	resetCommandFlagsForTest(t, RootCmd)
 	resetPasswordFlags()
+	withTempXKEYHome(t)
 
 	storePath, err := os.MkdirTemp("", "pw-test-add-list-*")
 	if err != nil {
@@ -630,6 +658,8 @@ func TestPasswordCmd_AddAndList(t *testing.T) {
 func TestPasswordCmd_AddGenerated(t *testing.T) {
 	resetCommandFlagsForTest(t, RootCmd)
 	resetPasswordFlags()
+	withTempXKEYHome(t)
+	t.Setenv(passwordValueSource.envVar, "")
 
 	storePath, err := os.MkdirTemp("", "pw-test-add-gen-*")
 	if err != nil {
@@ -693,6 +723,7 @@ func TestPasswordCmd_AddGenerated(t *testing.T) {
 func TestPasswordCmd_AddWithMetadata(t *testing.T) {
 	resetCommandFlagsForTest(t, RootCmd)
 	resetPasswordFlags()
+	withTempXKEYHome(t)
 
 	storePath, err := os.MkdirTemp("", "pw-test-add-meta-*")
 	if err != nil {
@@ -756,6 +787,7 @@ func TestPasswordCmd_AddWithMetadata(t *testing.T) {
 func TestPasswordCmd_AddWithoutMetadata(t *testing.T) {
 	resetCommandFlagsForTest(t, RootCmd)
 	resetPasswordFlags()
+	withTempXKEYHome(t)
 
 	storePath, err := os.MkdirTemp("", "pw-test-add-nometa-*")
 	if err != nil {
