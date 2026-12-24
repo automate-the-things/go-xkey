@@ -14,10 +14,12 @@
 package gui
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -281,4 +283,101 @@ backends:
 	require.NoError(t, os.WriteFile(filepath.Join(cfgDir, "xkey.yaml"), []byte(yaml), 0600))
 
 	assert.NotPanics(t, func() { app.restorePKCS11Modules() })
+}
+
+// TestApp_RemovedPKCS11Module_StaysRemovedAfterRestart removes a module that
+// was configured under an ID of its own, then restores the state of a new App
+// from the same configuration, as a restart does.
+// restoreManager is a PKCS#11 manager that loads any library as the module
+// "vendor" with a token in slot 2, and records what it was asked to load.
+type restoreManager struct {
+	hookManager
+	registered []string
+}
+
+var errRestoreManagerUnknown = errors.New("module not found")
+
+func (m *restoreManager) RegisterModule(libraryPath, _ string) (string, error) {
+	m.registered = append(m.registered, libraryPath)
+	return "vendor", nil
+}
+
+func (m *restoreManager) UnregisterModule(moduleID string) error {
+	if _, err := m.GetModule(moduleID); err != nil {
+		return err
+	}
+	m.registered = nil
+	return nil
+}
+
+func (m *restoreManager) GetModule(moduleID string) (*xkmssdk.PKCS11ModuleInfo, error) {
+	for _, mod := range m.ListModules() {
+		if mod.ID == moduleID {
+			return &mod, nil
+		}
+	}
+	return nil, errRestoreManagerUnknown
+}
+
+func (m *restoreManager) ListModules() []xkmssdk.PKCS11ModuleInfo {
+	if len(m.registered) == 0 {
+		return nil
+	}
+	return []xkmssdk.PKCS11ModuleInfo{{
+		ID:          "vendor",
+		LibraryPath: m.registered[0],
+		Slots:       []xkmssdk.PKCS11SlotInfo{{SlotID: 2, Label: "vendor-token", TokenPresent: true, Initialized: true}},
+	}}
+}
+
+func TestApp_RemovedPKCS11Module_StaysRemovedAfterRestart(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cfgDir := t.TempDir()
+	config.SetConfigDir(cfgDir)
+	t.Cleanup(config.ResetConfigDir)
+
+	yaml := `
+backends:
+  defaults:
+    signing: my-token
+  local:
+    - id: software
+      category: software
+      name: "Local Software"
+    - id: my-token
+      category: pkcs11
+      name: "My Token"
+      pkcs11:
+        library_path: /mock/libpkcs11-vendor.so
+`
+	require.NoError(t, os.WriteFile(filepath.Join(cfgDir, "xkey.yaml"), []byte(yaml), 0600))
+
+	start := func() (*App, *restoreManager) {
+		manager := &restoreManager{}
+		app := newMinimalApp(t)
+		app.pkcs11Service = services.NewPKCS11Service()
+		app.pkcs11Service.SetManager(manager)
+		app.pkcs11Service.SetRegistry(app.backendRegistry)
+		app.populateBackendRegistry()
+		app.restorePKCS11Modules()
+		return app, manager
+	}
+
+	app, manager := start()
+	require.Equal(t, []string{"/mock/libpkcs11-vendor.so"}, manager.registered)
+	_, err := app.backendRegistry.Get("my-token")
+	require.NoError(t, err)
+	_, err = app.backendRegistry.Get("vendor-slot-2")
+	require.NoError(t, err)
+
+	require.NoError(t, app.pkcs11Service.UnregisterModule("vendor"))
+
+	app, manager = start()
+	assert.Empty(t, manager.registered, "a removed module must not be restored")
+	for _, rb := range app.backendRegistry.List() {
+		assert.NotEqual(t, backendregistry.CategoryPKCS11, rb.Category, rb.ID)
+	}
+	ucfg, err := config.Load()
+	require.NoError(t, err)
+	assert.NotContains(t, ucfg.Backends.Defaults, "signing")
 }
