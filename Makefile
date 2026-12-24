@@ -1145,20 +1145,28 @@ playwright-test-piv:
 
 # The PKCS#11 test targets need the pkcs11 build tag: without it their test
 # files are not compiled, and `go test` passes without running a test. Each
-# target has its guard as first prerequisite.
+# target has its guard as first prerequisite. Only WITH_PKCS11=1, the default,
+# passes it: `false` or an empty value reads as an opt-out, and is refused even
+# though the tag selection above drops the tag for 0 alone.
+ifeq ($(WITH_PKCS11),1)
+  PKCS11_TEST_GUARD := :
+else
+  PKCS11_TEST_GUARD = echo "$(RED)$* needs WITH_PKCS11=1$(RESET)" >&2; exit 1
+endif
 PKCS11_TEST_GUARDS := $(addprefix require-pkcs11-for-,integration-test-fido2-adapter \
 	integration-test-piv-pkcs11 integration-test-pkcs11)
 .PHONY: $(PKCS11_TEST_GUARDS)
 $(PKCS11_TEST_GUARDS): require-pkcs11-for-%:
-	@$(if $(PKCS11_TAG),:,echo "$(RED)$* needs WITH_PKCS11=1$(RESET)" >&2; exit 1)
+	@$(PKCS11_TEST_GUARD)
 
 # $(call go_test_some,<-run pattern>,<package>) runs the integration tests that
 # match the pattern, and fails when there is none: `go test` alone passes then.
-# A test that skips counts as run. The subshell keeps its trap from replacing
+# A test that skips counts as run. -json=false overrides a -json in GOFLAGS,
+# whose output has no line that starts with `=== RUN`. The subshell keeps its trap from replacing
 # the caller's, and the file carries the status of `go test` past the pipe.
 define go_test_some
 ( out=$$(mktemp -d) && trap 'rm -rf "$$out"' EXIT && \
-	{ $(GO) test $(INTEGRATION_TEST_FLAGS) -count=1 -timeout=10m -run '$(1)' $(2); echo $$? > "$$out/status"; } | tee "$$out/log" && \
+	{ $(GO) test $(INTEGRATION_TEST_FLAGS) -json=false -count=1 -timeout=10m -run '$(1)' $(2); echo $$? > "$$out/status"; } | tee "$$out/log" && \
 	read -r status < "$$out/status" && \
 	{ [ "$$status" -eq 0 ] || exit "$$status"; } && \
 	{ grep -q '^=== RUN' "$$out/log" || { echo "$(RED)$@: no test in $(2) matches $(1)$(RESET)" >&2; exit 1; }; } )
@@ -1325,6 +1333,11 @@ assert-tests-in-ci-selftest:
 build-tags-selftest:
 	@./scripts/xkey-build-tags.test.sh
 
+.PHONY: pkcs11-test-guards-selftest
+## pkcs11-test-guards-selftest: Prove the PKCS#11 test targets stop without WITH_PKCS11=1 and fail when no test ran (stub go and SoftHSM, no network)
+pkcs11-test-guards-selftest:
+	@./scripts/pkcs11-test-guards.test.sh
+
 # The licence inventory of the release (#54; SPEC row sbom): every module
 # the four release variants link on amd64 and arm64 (go list -deps under
 # XKEY_INVENTORY_TAGS, release.yml's XKEY_RELEASE_TAGS: every key backend
@@ -1355,8 +1368,8 @@ secure-analyzer-selftest:
 # job in the toolchain image with no network: none starts a container, calls
 # sudo or installs a tool.
 .PHONY: lint-gates
-## lint-gates: Run the gates beside lint (fmt-check, vet, check-skill-reference, secure-analyzer-selftest, secure-analyzer, build-tags-selftest, assert-tests-in-ci-selftest, licence-inventory-selftest)
-lint-gates: fmt-check vet check-skill-reference secure-analyzer-selftest secure-analyzer build-tags-selftest assert-tests-in-ci-selftest licence-inventory-selftest
+## lint-gates: Run the gates beside lint (fmt-check, vet, check-skill-reference, secure-analyzer-selftest, secure-analyzer, build-tags-selftest, pkcs11-test-guards-selftest, assert-tests-in-ci-selftest, licence-inventory-selftest)
+lint-gates: fmt-check vet check-skill-reference secure-analyzer-selftest secure-analyzer build-tags-selftest pkcs11-test-guards-selftest assert-tests-in-ci-selftest licence-inventory-selftest
 	@echo "$(GREEN)$(BOLD)✓ Lint gates passed$(RESET)"
 
 # gosec exclusions are go-xkms's (each documented there); go-xkms's gosec run
