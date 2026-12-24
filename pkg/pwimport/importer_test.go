@@ -843,6 +843,39 @@ func TestImporter_Import_CountsAccountWithoutRecord(t *testing.T) {
 	}
 }
 
+func TestImporter_Import_StopsBeforeTheNextEntry(t *testing.T) {
+	imp := newTestImporter(t)
+	asked := 0
+	imp.SetStopped(func() bool {
+		asked++
+		return asked > 1
+	})
+	path := filepath.Join(t.TempDir(), "test.csv")
+	content := "\"Title\",\"Username\",\"Password\"\n\"A\",\"u\",\"p\"\n\"B\",\"u\",\"p\"\n\"C\",\"u\",\"p\"\n"
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatalf("Failed to write test file: %v", err)
+	}
+
+	result, err := imp.Import(t.Context(), &ImportOptions{FilePath: path})
+	if err != nil {
+		t.Fatalf("Import() error = %v", err)
+	}
+
+	if result.Imported != 1 || result.Failed != 2 || len(result.Errors) != 2 {
+		t.Fatalf("Imported, Failed, error lines = %d, %d, %d, want 1, 2, 2",
+			result.Imported, result.Failed, len(result.Errors))
+	}
+	for i, name := range []string{"B", "C"} {
+		want := ImportError{EntryName: name, Error: ErrImportStopped.Error()}
+		if result.Errors[i] != want {
+			t.Errorf("Errors[%d] = %v, want %v", i, result.Errors[i], want)
+		}
+		if _, err := imp.store.Get(name); !errors.Is(err, xkms.ErrStaticPasswordNotFound) {
+			t.Errorf("Get(%q) error = %v, want not found", name, err)
+		}
+	}
+}
+
 func TestImporter_Import_NoAccountStore(t *testing.T) {
 	imp := NewImporter(newTestPasswordStore(t, xkms.NewStorageMemory()))
 

@@ -34,6 +34,10 @@ var ErrReadOnlyEntry = errors.New("pwimport: existing entry is read-only")
 // and its audit record was not written.
 var ErrAccountNotRecorded = errors.New("pwimport: OATH account created, but its audit record was not written")
 
+// ErrImportStopped reports that an import was stopped before the entry, which
+// was not imported (see Importer.SetStopped).
+var ErrImportStopped = errors.New("pwimport: import stopped before this entry")
+
 // AccountStore receives the OATH accounts an import creates. Add must refuse an
 // account that exists already with oath.ErrCredentialExists, and may return
 // ErrAccountNotRecorded only for an account it keeps. Every oath.Store is an
@@ -47,6 +51,7 @@ type Importer struct {
 	parsers  map[string]Parser
 	store    xkms.StaticPasswordStore
 	accounts AccountStore
+	stopped  func() bool
 }
 
 // NewImporter creates a new importer with the given password store.
@@ -69,6 +74,13 @@ func NewImporter(store xkms.StaticPasswordStore) *Importer {
 // otpauth URL is reported with ErrNoAccountStore. Call it before Import.
 func (i *Importer) SetAccountStore(accounts AccountStore) {
 	i.accounts = accounts
+}
+
+// SetStopped sets the function an import asks before each entry whether to
+// stop. Once it answers true, that entry and each later one fails with
+// ErrImportStopped. Call it before Import.
+func (i *Importer) SetStopped(stopped func() bool) {
+	i.stopped = stopped
 }
 
 // RegisterParser registers a parser for a specific format.
@@ -121,6 +133,15 @@ func (i *Importer) Import(ctx context.Context, opts *ImportOptions) (*ImportResu
 
 	// Import each entry.
 	for _, entry := range entries {
+		if i.stopped != nil && i.stopped() {
+			result.Failed++
+			result.Errors = append(result.Errors, ImportError{
+				EntryName: entry.Title,
+				Error:     ErrImportStopped.Error(),
+			})
+			continue
+		}
+
 		sp, err := entry.ToStaticPassword(ctx)
 		if err != nil {
 			result.Failed++

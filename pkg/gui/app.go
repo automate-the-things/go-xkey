@@ -3860,6 +3860,13 @@ func (a *App) shutdown(ctx context.Context) {
 		// its stores down under it is worse than a slow exit.
 		a.closeIPCServer()
 
+		// Password imports end before the barrier is sealed and the volume is
+		// locked. This is no shutdownStep: past its time limit it still waits
+		// for an account write in progress.
+		if err := services.ShutdownPasswordImports(a.staticPWService, importShutdownTimeout); err != nil {
+			a.log.Warn("password import did not end", "error", err)
+		}
+
 		// Each later step has its own timeout to prevent any single
 		// operation from blocking the entire shutdown sequence.
 
@@ -3960,7 +3967,6 @@ func (a *App) shutdown(ctx context.Context) {
 		// Close storage backends.
 		shutdownStep(a.log, "oath-store-close", 1*time.Second, func() error {
 			if a.oathStore != nil {
-				services.SetImportAccountStore(a.staticPWService, nil)
 				return a.oathStore.Close()
 			}
 			return nil
@@ -4031,6 +4037,10 @@ func (a *App) shutdown(ctx context.Context) {
 // acmeShutdownTimeout caps how long shutdown waits for cancelled ACME
 // operations to return before the TPM closes.
 const acmeShutdownTimeout = 5 * time.Second
+
+// importShutdownTimeout caps how long shutdown waits for a running password
+// import to stop.
+const importShutdownTimeout = 3 * time.Second
 
 // shutdownStep runs fn in a goroutine with a per-step timeout. If the step
 // takes longer than the timeout, it logs a warning and continues.

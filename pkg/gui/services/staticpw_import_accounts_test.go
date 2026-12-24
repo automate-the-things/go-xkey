@@ -14,11 +14,13 @@
 package services
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -307,4 +309,99 @@ func TestAuditedAccountStore_AddReturnsTheLoggersError(t *testing.T) {
 	require.ErrorIs(t, refused, logErr, "refused account")
 	require.ErrorIs(t, refused, oath.ErrCredentialExists, "refused account")
 	require.NotErrorIs(t, refused, pwimport.ErrAccountNotRecorded, "refused account")
+}
+
+// holdingAccountStore reports each Add on adding and passes it on only when
+// release is closed.
+type holdingAccountStore struct {
+	oath.Store
+	adding  chan struct{}
+	release chan struct{}
+}
+
+func (s *holdingAccountStore) Add(cred *oath.Credential) error {
+	s.adding <- struct{}{}
+	<-s.release
+	return s.Store.Add(cred)
+}
+
+// startHeldImport starts an import of two entries with an otpauth URL each and
+// returns when it is adding the first account. The returned function lets it go
+// on and gives its result.
+func startHeldImport(t *testing.T, svc *StaticPasswordService) (oath.Store, func() *ImportResult) {
+	t.Helper()
+	accounts := &holdingAccountStore{
+		Store: oath.NewMemoryStore(), adding: make(chan struct{}, 2), release: make(chan struct{}),
+	}
+	SetImportAccountStore(svc, accounts)
+	params := ImportParams{FilePath: writeTwoAccountImportFile(t), ImportTOTP: true}
+	var result *ImportResult
+	var err error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		result, err = svc.ImportPasswords(params)
+	}()
+	<-accounts.adding
+	return accounts.Store, func() *ImportResult {
+		close(accounts.release)
+		<-done
+		require.NoError(t, err)
+		return result
+	}
+}
+
+// requireStoppedAfterFirst checks the result of an import of two entries that
+// was stopped after the first.
+func requireStoppedAfterFirst(t *testing.T, result *ImportResult) {
+	t.Helper()
+	assert.Equal(t, 1, result.Imported)
+	assert.Equal(t, 1, result.TOTPImported)
+	assert.Equal(t, 1, result.Failed)
+	assert.Equal(t, []ImportError{{EntryName: "Forum", Error: pwimport.ErrImportStopped.Error()}}, result.Errors)
+}
+
+func TestShutdownPasswordImports_StopsBetweenEntries(t *testing.T) {
+	svc, _ := newTestStaticPWService(t)
+	accounts, finish := startHeldImport(t, svc)
+	shut := make(chan error, 1)
+	go func() { shut <- ShutdownPasswordImports(svc, time.Minute) }()
+	require.Eventually(t, svc.imports.isStopped, 10*time.Second, time.Millisecond)
+
+	result := finish()
+
+	require.NoError(t, <-shut)
+	requireStoppedAfterFirst(t, result)
+	requireAccountCount(t, accounts, 1)
+}
+
+func TestShutdownPasswordImports_WaitsForAnAddPastItsLimit(t *testing.T) {
+	svc, _ := newTestStaticPWService(t)
+	accounts, finish := startHeldImport(t, svc)
+	shut := make(chan error, 1)
+	go func() { shut <- ShutdownPasswordImports(svc, time.Millisecond) }()
+	select {
+	case <-shut:
+		t.Error("the shutdown returned during an account write")
+		shut <- nil
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	result := finish()
+
+	require.ErrorIs(t, <-shut, context.DeadlineExceeded)
+	requireStoppedAfterFirst(t, result)
+	requireAccountCount(t, accounts, 1)
+}
+
+func TestShutdownPasswordImports_RefusesNewImports(t *testing.T) {
+	svc, passwords := newTestStaticPWService(t)
+	require.NoError(t, ShutdownPasswordImports(svc, time.Minute))
+
+	_, err := svc.ImportPasswords(ImportParams{FilePath: writeAccountImportFile(t)})
+
+	require.ErrorIs(t, err, ErrStaticPWImportsShutDown)
+	entries, err := passwords.List()
+	require.NoError(t, err)
+	assert.Empty(t, entries)
 }

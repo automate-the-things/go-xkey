@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"slices"
@@ -66,6 +67,10 @@ var (
 
 	// ErrStaticPWInvalidGenerateLength indicates a non-positive generate length.
 	ErrStaticPWInvalidGenerateLength = errors.New("staticpw_service: generate length must be positive")
+
+	// ErrStaticPWImportsShutDown indicates that the app is closing and takes no
+	// more password imports.
+	ErrStaticPWImportsShutDown = errors.New("staticpw_service: import refused, the app is closing")
 
 	// ErrStaticPWBarrierSealed indicates the barrier is sealed and passwords cannot be accessed.
 	ErrStaticPWBarrierSealed = errors.New("staticpw_service: barrier is sealed, unlock required")
@@ -147,6 +152,10 @@ type StaticPasswordService struct {
 	// importAccounts receives the OATH accounts of a password import. Nil
 	// means there is no OATH store (see SetImportAccountStore).
 	importAccounts atomic.Pointer[pwimport.AccountStore]
+
+	// imports ends the password imports at shutdown (see
+	// ShutdownPasswordImports).
+	imports importGate
 
 	// vaultAuthenticatorOpener opens the FIDO2 authenticator a vault
 	// passkey runs on. Nil opens the attached security key over HID (see
@@ -1168,6 +1177,10 @@ func (s *StaticPasswordService) ImportPasswords(params ImportParams) (*ImportRes
 	if params.FilePath == "" {
 		return nil, ErrRestoreInvalidPath
 	}
+	if !s.imports.begin() {
+		return nil, ErrStaticPWImportsShutDown
+	}
+	defer s.imports.running.Done()
 	if s.store == nil {
 		return nil, ErrStaticPWStoreNotSet
 	}
@@ -1211,9 +1224,96 @@ func (s *StaticPasswordService) GetSupportedImportFormats() []string {
 // it.
 func SetImportAccountStore(svc *StaticPasswordService, accounts pwimport.AccountStore) {
 	if accounts != nil {
-		accounts = &auditedAccountStore{accounts: accounts, auditLog: &svc.auditLog}
+		accounts = &gatedAccountStore{
+			accounts: &auditedAccountStore{accounts: accounts, auditLog: &svc.auditLog},
+			gate:     &svc.imports,
+		}
 	}
 	svc.importAccounts.Store(&accounts)
+}
+
+// ShutdownPasswordImports makes svc refuse each new password import, stops the
+// running ones before their next entry and waits for them, at most timeout;
+// past it, it returns an error wrapping context.DeadlineExceeded. In both cases
+// no import adds an OATH account after it returned: it waits for an add that is
+// in progress, without a limit, and each later one is refused. The GUI calls it
+// before the barrier is sealed and the volume is locked. It is a function, not
+// a method, so that the window does not bind it.
+func ShutdownPasswordImports(svc *StaticPasswordService, timeout time.Duration) error {
+	return svc.imports.shutdown(timeout)
+}
+
+// importGate tracks the running password imports and ends them at shutdown.
+type importGate struct {
+	mu      sync.Mutex // guards stopped, and running.Add against running.Wait
+	stopped bool
+	running sync.WaitGroup
+
+	addMu      sync.Mutex // held during each account add; guards addsClosed
+	addsClosed bool
+}
+
+// begin counts a new import and reports whether it may run. The caller calls
+// running.Done when an import that may run has ended.
+func (g *importGate) begin() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.stopped {
+		return false
+	}
+	g.running.Add(1)
+	return true
+}
+
+// isStopped reports whether the running imports must stop.
+func (g *importGate) isStopped() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.stopped
+}
+
+// shutdown is ShutdownPasswordImports.
+func (g *importGate) shutdown(timeout time.Duration) error {
+	g.mu.Lock()
+	g.stopped = true
+	g.mu.Unlock()
+
+	drained := make(chan struct{})
+	go func() {
+		g.running.Wait()
+		close(drained)
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	var err error
+	select {
+	case <-drained:
+	case <-timer.C:
+		err = fmt.Errorf("staticpw_service: password import still running after %s: %w", timeout, context.DeadlineExceeded)
+	}
+
+	g.addMu.Lock()
+	g.addsClosed = true
+	g.addMu.Unlock()
+	return err
+}
+
+// gatedAccountStore refuses each account once gate is shut down.
+type gatedAccountStore struct {
+	accounts pwimport.AccountStore
+	gate     *importGate
+}
+
+// Add adds cred, or returns oath.ErrStoreClosed after the shutdown. The lock
+// covers the audit record too, and a refusal after the shutdown writes none:
+// the audit log can be on the volume that is locked by then.
+func (s *gatedAccountStore) Add(cred *oath.Credential) error {
+	s.gate.addMu.Lock()
+	defer s.gate.addMu.Unlock()
+	if s.gate.addsClosed {
+		return oath.ErrStoreClosed
+	}
+	return s.accounts.Add(cred)
 }
 
 // auditedAccountStore records each account added to accounts in the audit log,
@@ -1262,6 +1362,7 @@ func (s *auditedAccountStore) Add(cred *oath.Credential) error {
 // and, when there is one, the current OATH account store.
 func (s *StaticPasswordService) newImporter() *pwimport.Importer {
 	importer := pwimport.NewImporter(s.store)
+	importer.SetStopped(s.imports.isStopped)
 	if accounts := s.importAccounts.Load(); accounts != nil {
 		importer.SetAccountStore(*accounts)
 	}
