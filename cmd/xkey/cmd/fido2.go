@@ -923,8 +923,8 @@ func newFIDO2Device(ctx context.Context, cfg *FIDO2Config, logger *slog.Logger) 
 	// slog-backed audit.Logger the headless `xkey extension serve` daemon
 	// uses for its own security events (#688): SeveritySecurity events
 	// (OpPINSeeded, OpFIDO2CredentialCreated) are recorded in the structured
-	// log stream this daemon already writes, and SlogLogger has no
-	// persistent store to fail, so it never refuses an operation.
+	// log stream this daemon already writes. SlogLogger reports a failed
+	// write for user presence records only, so these never refuse an operation.
 	auth.SetAuditLogger(audit.NewFIDO2Logger(audit.NewSlogLogger(logger)))
 
 	// Establish the initial PIN if configured. --set-pin-stdin is the operator
@@ -1793,7 +1793,8 @@ func createFIDO2UserPresenceHandler(cfg *FIDO2Config, logger *slog.Logger) (auth
 	logger.Info("using socket-based user presence handler")
 	socketHandler := presence.NewSocketHandler(nil, logger)
 	// Same logger as the authenticator's own security events: this daemon has
-	// no audit store, so the records go to its structured log.
+	// no audit store, so the records go to its structured log, whatever the
+	// log level is. A record the log could not take refuses the touch.
 	socketHandler.SetAuditLogger(audit.NewSlogLogger(logger))
 	notifier, err := createNotifier(cfg, logger, socketHandler)
 	if err != nil {
