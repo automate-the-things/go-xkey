@@ -12,17 +12,22 @@ set -euo pipefail
 
 tests=(TestFIDO2_RegisterAndSign TestFIDO2_MakeCredential TestFIDO2_GetAssertion)
 
+# as_root COMMAND...: sudo gives the command none of the caller's environment
+# (the sudo of the hosted runner ignores -E), so a caller passes each variable
+# by name: as_root env NAME=value COMMAND.
 as_root() {
-  if [ "$(id -u)" = 0 ]; then "$@"; else sudo -E "$@"; fi
+  if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi
 }
+
+apt_get() { as_root env DEBIAN_FRONTEND=noninteractive apt-get "$@"; }
 
 load() {
   # A static /dev/uhid can exist without the module, so always modprobe.
   # The cloud kernels ship uhid in linux-modules-extra.
   if ! as_root modprobe uhid; then
     echo "uhid is not in the installed modules; installing linux-modules-extra-$(uname -r)"
-    as_root apt-get update || true
-    as_root apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)" || true
+    apt_get update || true
+    apt_get install -y --no-install-recommends "linux-modules-extra-$(uname -r)" || true
     as_root modprobe uhid || true
   fi
   if [ ! -c /dev/uhid ]; then
@@ -46,7 +51,10 @@ show_token() {
     echo "::error::fido2-token is not in PATH"
     return 1
   fi
-  got=$("$@" "$path" -V 2>&1) || true
+  # The tool prints its version on standard error. Join the streams inside
+  # COMMAND, so that a line sudo prints there is not taken for the version.
+  # shellcheck disable=SC2016 # expanded by the inner sh
+  got=$("$@" sh -c '"$1" -V 2>&1' sh "$path") || true
   echo "fido2-token ${got} at ${path}"
   if [ "$got" != "$want" ]; then
     echo "::error::${path} reports '${got}', not the pinned libfido2 ${want}"
@@ -63,8 +71,8 @@ install_libfido2() {
   pins=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/tool-pins.sh
   # shellcheck source=scripts/tool-pins.sh
   . "$pins"
-  as_root apt-get update
-  as_root apt-get install -y --no-install-recommends build-essential cmake \
+  apt_get update
+  apt_get install -y --no-install-recommends build-essential cmake \
     curl pkg-config libcbor-dev libpcsclite-dev libssl-dev libudev-dev zlib1g-dev
   work=$(mktemp -d)
   name="libfido2-${LIBFIDO2_VERSION}"
@@ -113,8 +121,11 @@ run_tests() {
   # Root opens /dev/uhid and the hidraw node. sudo resets PATH, which must
   # find go. GOFLAGS reaches the `go build` of xkey inside the tests: its
   # stores need codec_json. The -tags of the command line win over GOFLAGS
-  # for the tests themselves.
-  as_root env "PATH=$PATH" GOFLAGS='-buildvcs=false -tags=codec_json' \
+  # for the tests themselves. setup-go sets GOTOOLCHAIN. HOME and the Go
+  # caches are left out: go then uses root's own, and puts no file of root in
+  # those of the user.
+  as_root env "PATH=$PATH" ${GOTOOLCHAIN:+"GOTOOLCHAIN=$GOTOOLCHAIN"} \
+    GOFLAGS='-buildvcs=false -tags=codec_json' \
     go test -v -count=1 -tags=integration -timeout=10m \
     -run "$pattern" ./test/integration/fido2/ 2>&1 | tee "$log" || rc=$?
   check "$log" || rc=1
