@@ -14,11 +14,11 @@
   import { mdiFilter } from '$lib/utils/icons';
   import {
     mdiPlus, mdiLockOutline, mdiDelete,
-    mdiShieldCheckOutline, mdiContentCopy, mdiShieldOutline
+    mdiShieldCheckOutline, mdiContentCopy, mdiShieldOutline, mdiAlert
   } from '$lib/utils/icons';
   import { addNotification } from '$lib/stores/notifications';
   import { appLocked } from '$lib/stores/events';
-  import { isWailsAvailable, callBackend, callBackendVoid } from '$lib/api/backend';
+  import { isWailsAvailable, callBackend, callBackendVoid, callBackendWithError } from '$lib/api/backend';
   import type { SealedBlobEntry, SealRequest } from '$lib/api/backend';
   import type { SealerInfo } from '$lib/types/setup';
 
@@ -27,6 +27,14 @@
   let loading = true;
   let selectedBackend: string = 'all';
   let availableSealers: SealerInfo[] = [];
+
+  // Why each part of the last load failed; null when it did not.
+  let listError: string | null = null;
+  let canSealError: string | null = null;
+  let sealersError: string | null = null;
+
+  // Number of the newest load; an older one that ends later is discarded.
+  let loadSeq = 0;
 
   // Seal dialog
   let showSealDialog = false;
@@ -74,7 +82,13 @@
   // Selection state for table
   let selectedBlobIds: Set<string> = new Set();
 
+  /**
+   * Loads the sealed data and the sealing backends. Each failure is kept
+   * apart, so that a list that cannot be read is not shown as an empty one,
+   * and a failed backend check does not hide the list.
+   */
   async function loadData(): Promise<void> {
+    const seq = ++loadSeq;
     if (!isWailsAvailable()) {
       loading = false;
       return;
@@ -84,14 +98,24 @@
 
     const [configResult, blobResult, canSealResult, sealersResult] = await Promise.all([
       callBackend<{ clipboard_timeout: number }>('AppService', 'GetConfig'),
-      callBackend<SealedBlobEntry[]>('SealService', 'ListBlobs'),
-      callBackend<boolean>('SealService', 'CanSeal'),
-      callBackend<SealerInfo[]>('SealService', 'AvailableSealers'),
+      callBackendWithError<SealedBlobEntry[] | null>('SealService', 'ListBlobs'),
+      callBackendWithError<boolean>('SealService', 'CanSeal'),
+      callBackendWithError<SealerInfo[] | null>('SealService', 'AvailableSealers'),
     ]);
 
-    blobs = blobResult ?? [];
-    canSeal = canSealResult ?? false;
-    availableSealers = sealersResult ?? [];
+    if (seq !== loadSeq) return;
+
+    listError = blobResult.error ?? null;
+    canSealError = canSealResult.error ?? null;
+    sealersError = sealersResult.error ?? null;
+
+    blobs = blobResult.result ?? [];
+    canSeal = canSealResult.result ?? false;
+    availableSealers = sealersResult.result ?? [];
+    if (listError !== null) {
+      // The rows are no longer on the screen: do not leave them selected.
+      selectedBlobIds = new Set();
+    }
 
     if (configResult?.clipboard_timeout && configResult.clipboard_timeout > 0) {
       clipboardTimeout = configResult.clipboard_timeout;
@@ -360,7 +384,14 @@
   </ViewToolbar>
 
   <div class="content">
-    {#if !canSeal && !loading}
+    {#if canSealError !== null && !loading}
+      <Card variant="outlined">
+        <div class="error-row" role="alert">
+          <Icon path={mdiAlert} size={18} color="var(--color-error)" />
+          <span class="text-body-medium error-message">Failed to check whether sealing is available: {canSealError}</span>
+        </div>
+      </Card>
+    {:else if !canSeal && !loading}
       <Card variant="outlined">
         <div class="tpm-warning">
           <Icon path={mdiShieldOutline} size={24} />
@@ -372,7 +403,24 @@
       </Card>
     {/if}
 
-    {#if blobs.length === 0 && !loading}
+    {#if sealersError !== null && !loading}
+      <Card variant="outlined">
+        <div class="error-row" role="alert">
+          <Icon path={mdiAlert} size={18} color="var(--color-error)" />
+          <span class="text-body-medium error-message">Failed to load the sealing backends: {sealersError}</span>
+        </div>
+      </Card>
+    {/if}
+
+    {#if listError !== null && !loading}
+      <Card variant="outlined">
+        <div class="error-row" role="alert">
+          <Icon path={mdiAlert} size={18} color="var(--color-error)" />
+          <span class="text-body-medium error-message">Failed to load sealed data: {listError}</span>
+          <Button variant="text" on:click={loadData}>Try again</Button>
+        </div>
+      </Card>
+    {:else if blobs.length === 0 && !loading}
       <EmptyState
         icon={mdiLockOutline}
         title="No sealed data"
@@ -631,6 +679,19 @@
 
   .tpm-warning p:first-child {
     color: var(--color-on-surface);
+  }
+
+  .error-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .error-message {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    color: var(--color-error);
   }
 
   .label-cell {
