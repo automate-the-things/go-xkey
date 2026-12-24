@@ -824,3 +824,42 @@ func TestSlogLogger_PresenceReturnsTheWriteError(t *testing.T) {
 		t.Errorf("LogServiceEvent() error = %v, want nil", err)
 	}
 }
+
+// TestSlogLogger_PresenceThroughAComposedHandler logs a confirmation through a
+// handler that passes records on. Children that all drop the level give an
+// error. One child that accepts it is enough; that case guards old behaviour
+// and passes with or without the check of the level.
+func TestSlogLogger_PresenceThroughAComposedHandler(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		levels  []slog.Level
+		written bool
+	}{
+		{name: "every child drops the level", levels: []slog.Level{slog.LevelWarn, slog.LevelError}},
+		{name: "one child accepts the level", levels: []slog.Level{slog.LevelError, slog.LevelInfo}, written: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			var children []slog.Handler
+			for _, level := range tt.levels {
+				children = append(children, slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: level}))
+			}
+			auditLogger := NewSlogLogger(slog.New(slog.NewMultiHandler(children...)))
+
+			err := auditLogger.LogUserPresenceEvent(OpUserPresenceConfirmed, "fido2", true, nil)
+			if copies := strings.Count(buf.String(), string(OpUserPresenceConfirmed)); (copies == 1) != tt.written {
+				t.Errorf("the log has %d copies of the record, want written = %v", copies, tt.written)
+			}
+			if tt.written {
+				if err != nil {
+					t.Errorf("error = %v, want nil", err)
+				}
+				return
+			}
+			var writeFailed *ErrAuditWriteFailed
+			if !errors.As(err, &writeFailed) || writeFailed.Operation != OpUserPresenceConfirmed {
+				t.Errorf("error = %v, want *ErrAuditWriteFailed", err)
+			}
+		})
+	}
+}

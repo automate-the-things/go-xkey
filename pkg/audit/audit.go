@@ -16,6 +16,7 @@ package audit
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 )
@@ -233,7 +234,7 @@ func NewSlogLogger(logger *slog.Logger) *SlogLogger {
 }
 
 // userPresenceOps are the operations of a user presence request. SlogLogger
-// writes them whatever its level is and reports a failed write.
+// writes them or returns an error; it never drops one silently.
 var userPresenceOps = map[OperationType]bool{
 	OpUserPresenceRequested: true,
 	OpUserPresenceConfirmed: true,
@@ -242,8 +243,9 @@ var userPresenceOps = map[OperationType]bool{
 }
 
 // Log writes an audit entry. A user presence entry is written whatever the
-// level of the logger is, and an entry its handler could not write is returned
-// as *ErrAuditWriteFailed. Every other entry is an ordinary log line: it
+// level of a JSON or text handler is, and an entry that the handler could not
+// write, or that a handler of another type does not accept at its level, is
+// returned as *ErrAuditWriteFailed. Every other entry is an ordinary log line: it
 // follows the level, and Log returns nil for it.
 func (l *SlogLogger) Log(e Entry) error {
 	attrs := []any{
@@ -282,11 +284,32 @@ func (l *SlogLogger) Log(e Entry) error {
 		l.logger.Log(ctx, level, "audit", attrs...)
 		return nil
 	}
-	// The logger checks the level and discards the handler's error; the
-	// handler itself does neither.
+	// The logger checks the level and discards the handler's error, so the
+	// record goes to the handler directly.
+	handler := l.logger.Handler()
+	if !writesLevel(ctx, handler, level) {
+		return handleWriteFailure(l.logger, e.Operation, errRecordFiltered)
+	}
 	record := slog.NewRecord(time.Now(), level, "audit", 0)
 	record.Add(attrs...)
-	return handleWriteFailure(l.logger, e.Operation, l.logger.Handler().Handle(ctx, record))
+	return handleWriteFailure(l.logger, e.Operation, handler.Handle(ctx, record))
+}
+
+// errRecordFiltered is the cause of an *ErrAuditWriteFailed for a record that
+// no writer of the log handler accepts.
+var errRecordFiltered = errors.New("audit: the log handler drops records of this level")
+
+// writesLevel reports whether h writes a record of the given level that is
+// passed to its Handle method. The JSON and text handlers of slog write every
+// such record. Any other handler may pass it on to handlers that drop it
+// without an error, so it must say that the level is enabled.
+func writesLevel(ctx context.Context, h slog.Handler, level slog.Level) bool {
+	switch h.(type) {
+	case *slog.JSONHandler, *slog.TextHandler:
+		return true
+	default:
+		return h.Enabled(ctx, level)
+	}
 }
 
 // LogKeyOperation logs a key-related operation.
