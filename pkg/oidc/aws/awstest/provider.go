@@ -290,26 +290,80 @@ func (p *Provider) checkGrant(r *http.Request, holder string) Refusal {
 
 // proofHeader is the JOSE header of a DPoP proof.
 type proofHeader struct {
-	Type      string   `json:"typ"`
-	Algorithm string   `json:"alg"`
-	Key       proofKey `json:"jwk"`
+	Type      string
+	Algorithm string
+	Key       proofKey
 }
 
+// UnmarshalJSON decodes the header by the exact names of its members.
+func (h *proofHeader) UnmarshalJSON(data []byte) error {
+	return decodeMembers(data, map[string]any{
+		"typ": &h.Type,
+		"alg": &h.Algorithm,
+		"jwk": &h.Key,
+	})
+}
+
+// proofKey is the JWK of a DPoP proof. D is the private key, which a proof
+// must not hold.
 type proofKey struct {
-	KeyType string `json:"kty"`
-	Curve   string `json:"crv"`
-	X       string `json:"x"`
-	Y       string `json:"y"`
-	D       string `json:"d"`
+	KeyType string
+	Curve   string
+	X       string
+	Y       string
+	D       string
+}
+
+// UnmarshalJSON decodes the key by the exact names of its members.
+func (k *proofKey) UnmarshalJSON(data []byte) error {
+	return decodeMembers(data, map[string]any{
+		"kty": &k.KeyType,
+		"crv": &k.Curve,
+		"x":   &k.X,
+		"y":   &k.Y,
+		"d":   &k.D,
+	})
 }
 
 // proofClaims is the payload of a DPoP proof.
 type proofClaims struct {
-	ID       string `json:"jti"`
-	Method   string `json:"htm"`
-	URI      string `json:"htu"`
-	IssuedAt int64  `json:"iat"`
-	Nonce    string `json:"nonce"`
+	ID       string
+	Method   string
+	URI      string
+	IssuedAt int64
+	Nonce    string
+}
+
+// UnmarshalJSON decodes the claims by the exact names of their members.
+func (c *proofClaims) UnmarshalJSON(data []byte) error {
+	return decodeMembers(data, map[string]any{
+		"jti":   &c.ID,
+		"htm":   &c.Method,
+		"htu":   &c.URI,
+		"iat":   &c.IssuedAt,
+		"nonce": &c.Nonce,
+	})
+}
+
+// decodeMembers decodes the members of a JSON object into the values given
+// under their names; a member that is absent leaves its value alone. Names are
+// compared exactly, as JOSE and JWT require: encoding/json would let "HTM"
+// fill a field named "htm".
+func decodeMembers(data []byte, values map[string]any) error {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil {
+		return err
+	}
+	for name, value := range values {
+		member, ok := members[name]
+		if !ok {
+			continue
+		}
+		if err := json.Unmarshal(member, value); err != nil {
+			return fmt.Errorf("member %q: %w", name, err)
+		}
+	}
+	return nil
 }
 
 // checkProof verifies the DPoP proof of r and returns the thumbprint of the
