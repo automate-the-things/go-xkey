@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/tokenstore"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
@@ -100,6 +101,10 @@ func TestNewApp_UnopenableLoginStoreLeavesNoLogin(t *testing.T) {
 
 	app := NewApp(nil)
 
-	assert.Nil(t, app.loginTokens, "an unopenable login store leaves no token store")
+	_, err := app.loginTokens.Load(t.Context(), "https://xkms.example.test")
+	assert.ErrorIs(t, err, tokenstore.ErrTokenNotFound, "an unopenable login store holds no login")
 	assert.True(t, logs.Contains("login token store unavailable"))
+	entries, err := app.loginTokens.List(t.Context())
+	assert.NoError(t, err)
+	assert.Empty(t, entries)
 }
