@@ -55,6 +55,8 @@ type BarrierSink struct {
 	// persist; the next Emit seals it before appending, so the checkpoint
 	// is never more than one record behind the chain.
 	cpPending bool
+	// cpEv is the event of that last record while cpPending is set.
+	cpEv xkms.QRDBNodeAuditEvent
 	// pendingRaw holds the bytes of a record whose Put returned an error;
 	// no append runs until record seq+1 is reconciled against it.
 	pendingRaw []byte
@@ -242,12 +244,13 @@ func (s *BarrierSink) Emit(ctx context.Context, ev xkms.QRDBNodeAuditEvent) erro
 		return ErrBarrierSinkClosed
 	}
 	kept := s.keptRefusal(ev) >= 0
+	stored := s.cpPending && sameRefusalEvent(s.cpEv, ev)
 	err := s.settle(ctx)
-	if err == nil && kept {
-		// ev is a repeat of a refusal that settle has just stored.
+	if err == nil && (kept || stored) {
+		// ev is a repeat of a refusal whose record or checkpoint failed
+		// before; settle has just completed it.
 		return nil
 	}
-	stored := false
 	if err == nil {
 		stored, err = s.appendRecord(ctx, ev)
 	}
@@ -272,7 +275,7 @@ func (s *BarrierSink) settle(ctx context.Context) error {
 		if err := s.writeCheckpoint(ctx); err != nil {
 			return fmt.Errorf("audit: append refused until the outstanding checkpoint persists: %w", err)
 		}
-		s.cpPending = false
+		s.cpPending, s.cpEv = false, xkms.QRDBNodeAuditEvent{}
 	}
 	for len(s.refusals) > 0 {
 		stored, err := s.appendRecord(ctx, s.refusals[0])
@@ -303,7 +306,7 @@ func (s *BarrierSink) appendRecord(ctx context.Context, ev xkms.QRDBNodeAuditEve
 	s.seq++
 	s.head = digest(raw)
 	if err := s.writeCheckpoint(ctx); err != nil {
-		s.cpPending = true
+		s.cpPending, s.cpEv = true, ev
 		// The record is durable, so it stays queryable while the checkpoint is outstanding.
 		return true, errors.Join(err, s.ring.Emit(ctx, ev))
 	}
@@ -312,13 +315,25 @@ func (s *BarrierSink) appendRecord(ctx context.Context, ev xkms.QRDBNodeAuditEve
 
 // keptRefusal returns the index of ev in s.refusals, or -1. Callers hold s.mu.
 func (s *BarrierSink) keptRefusal(ev xkms.QRDBNodeAuditEvent) int {
-	if len(s.refusals) == 0 {
-		return -1
-	}
-	fp := eventFingerprint(ev)
 	return slices.IndexFunc(s.refusals, func(r xkms.QRDBNodeAuditEvent) bool {
-		return eventFingerprint(r) == fp
+		return sameRefusalEvent(r, ev)
 	})
+}
+
+// sameRefusalEvent reports whether a and b are the refusal of the same user
+// presence request. The request id decides, because a repeat may carry another
+// time and another cause. Without an id the whole content has to be equal.
+func sameRefusalEvent(a, b xkms.QRDBNodeAuditEvent) bool {
+	if a.Action != string(OpUserPresenceCancelled) || b.Action != a.Action {
+		return false
+	}
+	detailsA, _ := a.Attributes[attrDetails].(map[string]any)
+	detailsB, _ := b.Attributes[attrDetails].(map[string]any)
+	idA, idB := requestID(detailsA), requestID(detailsB)
+	if idA == "" && idB == "" {
+		return eventFingerprint(a) == eventFingerprint(b)
+	}
+	return idA == idB
 }
 
 // keepRefusal keeps ev for the next Emit if it is the refusal of a touch. An
@@ -358,7 +373,7 @@ func (s *BarrierSink) reconcilePending(ctx context.Context) error {
 	s.seq++
 	s.head = digest(raw)
 	// The adopted record has no checkpoint yet; the caller seals it before appending.
-	s.cpPending = true
+	s.cpPending, s.cpEv = true, ev
 	if err := s.ring.Emit(ctx, ev); err != nil {
 		return fmt.Errorf("audit: load adopted record %s: %w", key, err)
 	}

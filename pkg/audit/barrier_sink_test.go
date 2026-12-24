@@ -367,6 +367,58 @@ func TestBarrierSink_RefusalStoredByAFailedWrite(t *testing.T) {
 	assertChain(t, s, OpUserPresenceCancelled, OpUserPresenceRequested)
 }
 
+// TestBarrierSink_RefusalRetriedWithoutATime: the caller repeats a failed refusal
+// and leaves the time to the sink, so each try gets another one. The chain holds
+// the refusal once, whether the record or only its checkpoint had failed.
+func TestBarrierSink_RefusalRetriedWithoutATime(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		first OperationType // emitted while the checkpoint fails
+		want  []OperationType
+	}{
+		{name: "the record failed", first: OpUserPresenceConfirmed,
+			want: []OperationType{OpUserPresenceConfirmed, OpUserPresenceCancelled, OpUserPresenceCancelled}},
+		{name: "the checkpoint failed", first: OpUserPresenceCancelled,
+			want: []OperationType{OpUserPresenceCancelled, OpUserPresenceCancelled}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := t.Context()
+			fb := &checkpointFaultBackend{StorageBackend: newSinkBackend(t)}
+			s, err := OpenBarrierSink(ctx, fb, 100)
+			require.NoError(t, err)
+			defer func() { _ = s.Close() }()
+			emit := func(op OperationType, request string) error {
+				ev := touchEvent(op, request)
+				ev.Timestamp = time.Time{}
+				return s.Emit(ctx, ev)
+			}
+
+			fb.armed = true
+			require.ErrorIs(t, emit(tt.first, "a"), errInjected)
+			require.ErrorIs(t, emit(OpUserPresenceCancelled, "a"), errInjected)
+			fb.armed = false
+			require.NoError(t, emit(OpUserPresenceCancelled, "a"))
+			require.NoError(t, emit(OpUserPresenceCancelled, "b"), "the refusal of another request")
+			assertChain(t, s, tt.want...)
+		})
+	}
+}
+
+// TestSameRefusalEvent: the request id decides, and the content if there is none.
+func TestSameRefusalEvent(t *testing.T) {
+	refusal := touchEvent(OpUserPresenceCancelled, "a")
+	bare := refusal
+	bare.Attributes = nil
+	otherBare := bare
+	otherBare.Outcome = "failure:other"
+	assert.True(t, sameRefusalEvent(refusal, touchEvent(OpUserPresenceCancelled, "a")))
+	assert.False(t, sameRefusalEvent(refusal, touchEvent(OpUserPresenceCancelled, "b")))
+	assert.False(t, sameRefusalEvent(refusal, touchEvent(OpUserPresenceConfirmed, "a")))
+	assert.False(t, sameRefusalEvent(refusal, bare))
+	assert.True(t, sameRefusalEvent(bare, bare))
+	assert.False(t, sameRefusalEvent(bare, otherBare))
+}
+
 // TestBarrierSink_RefusalThatDoesNotEncodeIsNotKept: such a refusal can never be
 // stored, so it must not hold up the records after it.
 func TestBarrierSink_RefusalThatDoesNotEncodeIsNotKept(t *testing.T) {
