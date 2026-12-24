@@ -5766,17 +5766,15 @@ jobs:
   # container does not have, so the job runs on the hosted runner itself and
   # loads the module there. It fails when the device is missing and when one
   # of the tests did not pass, a skip included. The tests and xkey need no
-  # system library under these tags, only fido2-token. Full tier, as
-  # xkmsd-suites is. Not in MQ_PROOF_JOBS, for the reason xkey-legs gives.
+  # system library under these tags, only fido2-token. Full tier: the
+  # `if:` ends with CI_FULL_TIER's expression, so a fast-tier pull request
+  # takes no runner, and CI Gate checks the job as `full`. Not in MQ_PROOF_JOBS, for the reason xkey-legs gives.
   fido2-uhid:
     name: FIDO2 daemon tests [uhid]
     runs-on: ubuntu-latest
     needs: [preflight]
-    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' }}
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
     timeout-minutes: 30
-    env:
-      # The job runs on the full tier only, as xkmsd-suites does.
-      LEG_ON: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
     permissions:
       contents: read
     steps:
@@ -5784,12 +5782,29 @@ jobs:
         with:
           persist-credentials: false
 
+      # As in every job that builds: the forge credentials, then the LAN
+      # addresses, are masked before the first build step. On a hosted
+      # runner both find nothing to mask.
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      - name: Mask the LAN addresses
+        env:
+          # As in the other jobs (v1.53): the guarded secret, empty on a
+          # GitHub-hosted runner, so a pool host masks the registry name.
+          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
+        run: scripts/ci-mask-lan.sh
+
       - name: Load uhid on the runner
-        if: ${{ env.LEG_ON == 'true' }}
         run: scripts/ci/run-fido2-uhid.sh load
 
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
-        if: ${{ env.LEG_ON == 'true' }}
         with:
           go-version-file: go.mod
           cache: false   # the tests run as root, outside the runner user's cache
@@ -5797,16 +5812,10 @@ jobs:
       # The pinned libfido2 (scripts/tool-pins.sh), not the runner's package:
       # the tests find the daemon by a device name an older one does not list.
       - name: Install fido2-token
-        if: ${{ env.LEG_ON == 'true' }}
         run: scripts/ci/run-fido2-uhid.sh install
 
       - name: FIDO2 daemon tests
-        if: ${{ env.LEG_ON == 'true' }}
         run: scripts/ci/run-fido2-uhid.sh test
-
-      - name: Not on this tier
-        if: ${{ env.LEG_ON != 'true' }}
-        run: echo "the FIDO2 daemon tests run on the full tier (ci:full, the merge queue, main, the nightly)"
 
   # The xKey GUI frontend (Svelte, npm): go-xkms `make test-web`'s xKey leg,
   # which its CI ran on every pull request (npm ci, svelte-check with
@@ -6212,7 +6221,7 @@ jobs:
           check lint-gates  "${{ needs.lint-gates.result }}" scoped
           check xkey-legs   "${{ needs.xkey-legs.result }}" code   # CUSTOMIZE (go-xkey): its full-tier legs gate themselves inside the job
           check xkmsd-suites "${{ needs.xkmsd-suites.result }}" code   # CUSTOMIZE (go-xkey): full tier, gated inside the job as xkey-legs is
-          check fido2-uhid  "${{ needs.fido2-uhid.result }}" code   # CUSTOMIZE (go-xkey, #98): full tier, gated inside the job as xkmsd-suites is
+          check fido2-uhid  "${{ needs.fido2-uhid.result }}" full   # CUSTOMIZE (go-xkey, #98): full tier, gated by the job's if:
           check frontend    "${{ needs.frontend.result }}" code   # CUSTOMIZE (go-xkey)
           check template-harness "${{ needs.template-harness.result }}" code   # v1.78
           check gitleaks    "${{ needs.gitleaks.result }}" diff   # v1.80
