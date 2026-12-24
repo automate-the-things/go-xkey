@@ -48,6 +48,7 @@ func TestResolveBrowsersDir_NoHomeDirectory(t *testing.T) {
 func TestDataDir_Success(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("XKEY_HOME", home)
+	t.Setenv("XKEY_DATA_DIR", "")
 
 	dir, err := dataDir()
 	require.NoError(t, err)
@@ -61,6 +62,7 @@ func TestDataDir_Success(t *testing.T) {
 func TestDataDir_PropagatesEnsureDataDirError(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("XKEY_HOME", home)
+	t.Setenv("XKEY_DATA_DIR", "")
 	require.NoError(t, os.WriteFile(filepath.Join(home, "data"), []byte("x"), 0600))
 
 	_, err := dataDir()

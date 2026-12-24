@@ -61,6 +61,7 @@ func isolateAppEnv(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("XKEY_HOME", filepath.Join(home, ".xkey"))
+	t.Setenv("XKEY_DATA_DIR", "") // a test that wants it sets it before NewApp
 
 	cfgDir := t.TempDir()
 	config.SetConfigDir(cfgDir)
