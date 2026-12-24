@@ -35,11 +35,13 @@ var ErrReadOnlyEntry = errors.New("pwimport: existing entry is read-only")
 var ErrAccountNotRecorded = errors.New("pwimport: OATH account created, but its audit record was not written")
 
 // ErrImportStopped reports that an import was stopped before the entry, which
-// was not imported (see Importer.SetStopped).
+// was not imported (see Importer.Import). A store may return it to stop the
+// import at the entry it refuses.
 var ErrImportStopped = errors.New("pwimport: import stopped before this entry")
 
 // AccountStore receives the OATH accounts an import creates. Add must refuse an
-// account that exists already with oath.ErrCredentialExists, and may return
+// account that exists already with oath.ErrCredentialExists or
+// oath.ErrDuplicateCredential, and may return
 // ErrAccountNotRecorded only for an account it keeps. Every oath.Store is an
 // AccountStore.
 type AccountStore interface {
@@ -77,8 +79,7 @@ func (i *Importer) SetAccountStore(accounts AccountStore) {
 }
 
 // SetStopped sets the function an import asks before each entry whether to
-// stop. Once it answers true, that entry and each later one fails with
-// ErrImportStopped. Call it before Import.
+// stop. Call it before Import.
 func (i *Importer) SetStopped(stopped func() bool) {
 	i.stopped = stopped
 }
@@ -104,7 +105,8 @@ func (i *Importer) DetectFormat(filePath string) string {
 }
 
 // Import performs the import operation with the given options, holding the
-// parsed passwords in protected memory under ctx.
+// parsed passwords in protected memory under ctx. When ctx ends, the import
+// stops: the entry it is at and each later one fails with ErrImportStopped.
 func (i *Importer) Import(ctx context.Context, opts *ImportOptions) (*ImportResult, error) {
 	startTime := time.Now()
 
@@ -128,25 +130,32 @@ func (i *Importer) Import(ctx context.Context, opts *ImportOptions) (*ImportResu
 	// Parse the file.
 	entries, err := parser.Parse(ctx, opts.FilePath, opts)
 	if err != nil {
+		if ctx.Err() != nil {
+			// The parser could not seal a password once ctx ended.
+			return nil, &SentinelCauseError{Sentinel: ErrImportStopped, Cause: ctx.Err()}
+		}
 		return nil, err
 	}
 
 	// Import each entry.
-	for _, entry := range entries {
+	for n, entry := range entries {
 		if i.stopped != nil && i.stopped() {
-			result.Failed++
-			result.Errors = append(result.Errors, ImportError{
-				EntryName: entry.Title,
-				Error:     ErrImportStopped.Error(),
-			})
-			continue
+			result.addStopped(entries[n:])
+			break
 		}
-
-		sp, err := entry.ToStaticPassword(ctx)
+		var sp *xkms.StaticPassword
+		err := ctx.Err()
+		if err == nil {
+			sp, err = entry.ToStaticPassword(ctx)
+		}
+		if ctx.Err() != nil {
+			result.addStopped(entries[n:])
+			break
+		}
 		if err != nil {
 			result.Failed++
 			result.Errors = append(result.Errors, ImportError{
-				EntryName: entry.Title,
+				EntryName: entry.name(),
 				Error:     err.Error(),
 			})
 			continue
@@ -181,6 +190,10 @@ func (i *Importer) Import(ctx context.Context, opts *ImportOptions) (*ImportResu
 		}
 
 		if err := i.save(sp, existing); err != nil {
+			if errors.Is(err, ErrImportStopped) {
+				result.addStopped(entries[n:])
+				break
+			}
 			result.Failed++
 			result.Errors = append(result.Errors, ImportError{
 				EntryName: sp.Name,
@@ -208,6 +221,17 @@ func (i *Importer) Import(ctx context.Context, opts *ImportOptions) (*ImportResu
 	result.Duration = time.Since(startTime)
 
 	return result, nil
+}
+
+// addStopped reports each of entries as not imported because the import stopped.
+func (r *ImportResult) addStopped(entries []*ParsedEntry) {
+	for _, entry := range entries {
+		r.Failed++
+		r.Errors = append(r.Errors, ImportError{
+			EntryName: entry.name(),
+			Error:     ErrImportStopped.Error(),
+		})
+	}
 }
 
 // save stores sp, replacing existing when it is not nil. The store replaces an
@@ -245,7 +269,7 @@ func (i *Importer) createAccount(uri string) error {
 		}
 		// Only this error proves that the store did not keep cred, so only
 		// here may its protected secret be released.
-		if errors.Is(err, oath.ErrCredentialExists) {
+		if errors.Is(AccountErrorCause(err), oath.ErrCredentialExists) {
 			if clearErr := cred.SetSecret(nil); clearErr != nil {
 				return accountError(clearErr)
 			}
@@ -272,13 +296,15 @@ var accountErrors = []error{
 	oath.ErrStoreClosed,
 	oath.ErrStoreNotFound,
 	oath.ErrBackendStoreClosed,
-	oath.ErrDuplicateCredential,
 }
 
 // AccountErrorCause returns the known error of pkg/oath that err wraps, or nil.
 // The text of that error is fixed, whereas err could quote the URL or the
-// secret.
+// secret. An account that exists already is always oath.ErrCredentialExists.
 func AccountErrorCause(err error) error {
+	if errors.Is(err, oath.ErrDuplicateCredential) {
+		return oath.ErrCredentialExists
+	}
 	for _, known := range accountErrors {
 		if errors.Is(err, known) {
 			return known

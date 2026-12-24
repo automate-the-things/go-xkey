@@ -171,6 +171,18 @@ func (p *ParsedEntry) passwordString(ctx context.Context) (string, error) {
 	return string(plain), nil
 }
 
+// name returns the name the entry is stored and reported under: its title, or
+// its user name when it has no title.
+func (p *ParsedEntry) name() string {
+	if p.Title != "" {
+		return p.Title
+	}
+	if p.Username != "" {
+		return p.Username
+	}
+	return "Unnamed Entry"
+}
+
 // ToStaticPassword converts a ParsedEntry to a StaticPassword. Returns
 // ErrProtectedMemory (wrapped) if the protected password cannot be opened.
 func (p *ParsedEntry) ToStaticPassword(ctx context.Context) (*xkms.StaticPassword, error) {
@@ -186,21 +198,13 @@ func (p *ParsedEntry) ToStaticPassword(ctx context.Context) (*xkms.StaticPasswor
 		updatedAt = now
 	}
 
-	name := p.Title
-	if name == "" {
-		name = p.Username
-	}
-	if name == "" {
-		name = "Unnamed Entry"
-	}
-
 	password, err := p.passwordString(ctx)
 	if err != nil {
 		return nil, err
 	}
 
 	sp := &xkms.StaticPassword{
-		Name:       name,
+		Name:       p.name(),
 		Title:      p.Title,
 		Username:   p.Username,
 		Password:   password,
