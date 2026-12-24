@@ -123,13 +123,14 @@ const (
 const probeUsage = "usage: e2eprobe [" + tcpoptin.Flag + "] [address], or e2eprobe -transport usb " +
 	"[-usb-serial serial] [-usb-enum-timeout duration] [-usb-open-timeout duration]"
 
-// probeArgs is the probe's parsed command line. addr and tcpEnabled are set
+// probeArgs is the probe's parsed command line. addr and enableTCP are set
 // for a TCP run only; usbSerial, when not empty, names the one device a USB
 // run may use.
 type probeArgs struct {
-	transport  string
-	addr       string
-	tcpEnabled bool
+	transport string
+	addr      string
+	// enableTCP is --enable-tcp, one input of tcpTransportEnabled.
+	enableTCP bool
 
 	usbSerial string
 	// usbEnumTimeout bounds the wait for the phone to come back in accessory
@@ -140,12 +141,9 @@ type probeArgs struct {
 	usbOpenTimeout time.Duration
 }
 
-// parseProbeArgs parses args (os.Args[1:]). keyEnabled is the config key
-// phone.tcp_transport_enabled; --enable-tcp enables TCP for this run too.
-// Neither leaves tcpEnabled false, and the transport constructor refuses.
-// An argument of one transport given with the other is an error, never
-// ignored; the key is not an argument, and a USB run does not use it.
-func parseProbeArgs(args []string, keyEnabled bool) (probeArgs, error) {
+// parseProbeArgs parses args (os.Args[1:]). An argument of one transport
+// given with the other is an error, never ignored.
+func parseProbeArgs(args []string) (probeArgs, error) {
 	var out probeArgs
 	fs := flag.NewFlagSet("e2eprobe", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -173,7 +171,7 @@ func parseProbeArgs(args []string, keyEnabled bool) (probeArgs, error) {
 	if fs.NArg() == 1 {
 		out.addr = fs.Arg(0)
 	}
-	out.tcpEnabled = *enableTCP || keyEnabled
+	out.enableTCP = *enableTCP
 	return out, nil
 }
 
@@ -241,7 +239,7 @@ func main() {
 // probeMain sets up the transport argv names, runs the probe over it and
 // returns the process exit status: 0 only when every required step passed.
 func probeMain(ctx context.Context, argv []string, out io.Writer, logger *slog.Logger) int {
-	tr, staticKey, err := setupProbe(ctx, argv, out)
+	tr, staticKey, err := setupProbe(ctx, argv, out, logger)
 	if err != nil {
 		c := &console{w: out}
 		c.printf("FAIL setup: %v\n", err)
@@ -257,20 +255,23 @@ func probeMain(ctx context.Context, argv []string, out io.Writer, logger *slog.L
 // uses no TCP opt-in, so it resolves no xKey home and loads no config. Every
 // other run, one whose arguments do not parse included, reads the opt-in
 // first. On success the caller owns the transport and the key.
-func setupProbe(ctx context.Context, argv []string, out io.Writer) (pairingproto.Transport, *bootstrap.NoiseStaticKey, error) {
-	// The key only affects a TCP run, so false here decides nothing.
-	if args, err := parseProbeArgs(argv, false); err == nil && args.transport == transportUSB {
+func setupProbe(ctx context.Context, argv []string, out io.Writer, logger *slog.Logger) (pairingproto.Transport, *bootstrap.NoiseStaticKey, error) {
+	args, argsErr := parseProbeArgs(argv)
+	if argsErr == nil && args.transport == transportUSB {
 		return setupUSB(ctx, args, out)
 	}
-	keyEnabled, err := activeTCPOptIn()
+	cfg, err := activeConfig()
 	if err != nil {
 		return nil, nil, err
 	}
-	args, err := parseProbeArgs(argv, keyEnabled)
-	if err != nil {
-		return nil, nil, &SetupError{Step: "arguments", Err: err}
+	if argsErr != nil {
+		return nil, nil, &SetupError{Step: "arguments", Err: argsErr}
 	}
-	return setupTCP(ctx, args, out)
+	tcpEnabled, err := tcpTransportEnabled(cfg, args.enableTCP, logger)
+	if err != nil {
+		return nil, nil, err
+	}
+	return setupTCP(ctx, args, tcpEnabled, out)
 }
 
 // setupUSB opens the USB transport. A build without USB support refuses
@@ -292,14 +293,13 @@ func setupUSB(ctx context.Context, args probeArgs, out io.Writer) (pairingproto.
 }
 
 // setupTCP connects the TCP transport. TCP is opt-in (SPEC row
-// phone-tcp-opt-in): the config key phone.tcp_transport_enabled or
-// --enable-tcp. The transport is constructed, and so refused without the
+// phone-tcp-opt-in); tcpEnabled is tcpTransportEnabled's answer. The transport is constructed, and so refused without the
 // opt-in, before the Noise static key is loaded, so a key problem cannot
 // hide the refusal and its instructions.
-func setupTCP(ctx context.Context, args probeArgs, out io.Writer) (pairingproto.Transport, *bootstrap.NoiseStaticKey, error) {
+func setupTCP(ctx context.Context, args probeArgs, tcpEnabled bool, out io.Writer) (pairingproto.Transport, *bootstrap.NoiseStaticKey, error) {
 	tr, err := pairing.NewTCPTransport(&pairing.TCPTransportConfig{
 		Address: args.addr, ConnectTimeout: 10 * time.Second, OperationTimeout: 30 * time.Second,
-		TCPEnabled: args.tcpEnabled,
+		TCPEnabled: tcpEnabled,
 	})
 	if err != nil {
 		return nil, nil, &SetupError{Step: "create transport", Err: err}

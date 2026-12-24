@@ -16,6 +16,7 @@ package main
 import (
 	"errors"
 	"io/fs"
+	"log/slog"
 	"os"
 
 	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
@@ -91,21 +92,58 @@ func homeUnchangedBeforeFallback(home *xhome.Home) func() error {
 	}
 }
 
-// activeTCPOptIn reads phone.tcp_transport_enabled from the active xKey
-// home's configuration, as the relay does. Any failure is returned: the
-// probe cannot tell whether TCP is permitted, and --enable-tcp does not
-// override that.
-func activeTCPOptIn() (bool, error) {
+// activeConfig loads the active xKey home's configuration, as the relay does:
+// it holds the TCP opt-in key and the enterprise policy. Any failure is
+// returned: the probe cannot tell whether TCP is permitted, and --enable-tcp
+// does not override that.
+func activeConfig() (*xkeyconfig.Config, error) {
 	home, err := probeHome()
 	if err != nil {
-		return false, &SetupError{Step: "resolve xkey home", Err: err}
+		return nil, &SetupError{Step: "resolve xkey home", Err: err}
 	}
 	if err := requireHomeUnlocked(home); err != nil {
-		return false, &SetupError{Step: "check xkey home", Err: err}
+		return nil, &SetupError{Step: "check xkey home", Err: err}
 	}
 	cfg, err := loadProbeConfig(home, homeUnchangedBeforeFallback(home))
 	if err != nil {
-		return false, &SetupError{Step: "load xkey config", Err: err}
+		return nil, &SetupError{Step: "load xkey config", Err: err}
 	}
-	return cfg.Phone.TCPTransportEnabled, nil
+	return cfg, nil
+}
+
+// soPINEnvVar carries the SO PIN that verifies a sealed enterprise policy,
+// the variable the xkey commands read.
+const soPINEnvVar = "XKEY_SO_PIN"
+
+// activePolicy returns cfg's enterprise policy under the rules of the relay's
+// resolvePairingPolicy: a sealed section without an SO PIN is not consulted
+// (nil, with no error), and one that was checked and failed is an error.
+func activePolicy(cfg *xkeyconfig.Config, logger *slog.Logger) (*xkeyconfig.VerifiedPolicy, error) {
+	configDir := xkeyconfig.ConfigDir()
+	soPIN := os.Getenv(soPINEnvVar)
+	if soPIN == "" && xkeyconfig.IsEnterpriseMode(configDir) {
+		logger.Info("sealed enterprise policy not consulted: no SO PIN supplied", "config_dir", configDir)
+		return nil, nil
+	}
+	return xkeyconfig.LoadVerifiedPolicy(cfg, configDir, soPIN)
+}
+
+// tcpTransportEnabled decides whether this run may use TCP, by the same rule
+// as the relay (xkeyconfig.ResolveTCPTransport). A run that nobody opted in to
+// reads no policy: a policy can only refuse an opt-in, and the transport
+// constructor refuses that run with the two ways to opt in.
+func tcpTransportEnabled(cfg *xkeyconfig.Config, flagEnabled bool, logger *slog.Logger) (bool, error) {
+	keyEnabled := cfg.Phone.TCPTransportEnabled
+	if !keyEnabled && !flagEnabled {
+		return false, nil
+	}
+	policy, err := activePolicy(cfg, logger)
+	if err != nil {
+		return false, &SetupError{Step: "verify enterprise policy", Err: err}
+	}
+	source, err := xkeyconfig.ResolveTCPTransport(keyEnabled, flagEnabled, policy, logger)
+	if err != nil {
+		return false, &SetupError{Step: "enterprise policy", Err: err}
+	}
+	return source.Enabled(), nil
 }

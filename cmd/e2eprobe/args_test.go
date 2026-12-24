@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/automate-the-things/go-xkey/internal/tcpoptin"
+	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
 )
 
@@ -45,13 +46,19 @@ func TestParseProbeArgs_TCPOptIn(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := parseProbeArgs(tc.args, tc.keyEnabled)
+			probeHomes(t, "", "")
+			got, err := parseProbeArgs(tc.args)
 			require.NoError(t, err)
 			assert.Equal(t, tc.addr, got.addr)
-			assert.Equal(t, tc.enabled, got.tcpEnabled)
+
+			cfg := xkeyconfig.DefaultConfig()
+			cfg.Phone.TCPTransportEnabled = tc.keyEnabled
+			enabled, err := tcpTransportEnabled(cfg, got.enableTCP, slog.New(slog.DiscardHandler))
+			require.NoError(t, err)
+			assert.Equal(t, tc.enabled, enabled)
 
 			// What the probe hands the constructor: refused unless opted in.
-			tr, err := pairing.NewTCPTransport(&pairing.TCPTransportConfig{Address: got.addr, TCPEnabled: got.tcpEnabled})
+			tr, err := pairing.NewTCPTransport(&pairing.TCPTransportConfig{Address: got.addr, TCPEnabled: enabled})
 			if tc.enabled {
 				require.NoError(t, err)
 				require.NoError(t, tr.Close())
@@ -63,9 +70,9 @@ func TestParseProbeArgs_TCPOptIn(t *testing.T) {
 }
 
 func TestParseProbeArgs_RejectsBadArguments(t *testing.T) {
-	_, err := parseProbeArgs([]string{"--no-such-flag"}, false)
+	_, err := parseProbeArgs([]string{"--no-such-flag"})
 	require.Error(t, err)
-	_, err = parseProbeArgs([]string{"a:1", "b:2"}, false)
+	_, err = parseProbeArgs([]string{"a:1", "b:2"})
 	require.Error(t, err)
 }
 
@@ -75,7 +82,7 @@ func TestParseProbeArgs_TransportDefaultsToTCP(t *testing.T) {
 		usbEnumTimeout: 10 * time.Second, usbOpenTimeout: 60 * time.Second,
 	}
 	for _, argv := range [][]string{nil, {"-transport", "tcp"}} {
-		got, err := parseProbeArgs(argv, false)
+		got, err := parseProbeArgs(argv)
 		require.NoError(t, err)
 		assert.Equal(t, want, got, "argv %v", argv)
 	}
@@ -83,11 +90,10 @@ func TestParseProbeArgs_TransportDefaultsToTCP(t *testing.T) {
 
 func TestParseProbeArgs_USBFlags(t *testing.T) {
 	for _, dash := range []string{"-", "--"} {
-		// The config key does not enable TCP for a USB run.
 		got, err := parseProbeArgs([]string{
 			dash + "transport", "usb", dash + "usb-serial", "R5CT1234",
 			dash + "usb-open-timeout", "90s", dash + "usb-enum-timeout=5s",
-		}, true)
+		})
 		require.NoError(t, err)
 		assert.Equal(t, probeArgs{
 			transport: "usb", usbSerial: "R5CT1234",
@@ -96,7 +102,7 @@ func TestParseProbeArgs_USBFlags(t *testing.T) {
 	}
 
 	// The timeouts bound separate waits: neither limits the other.
-	got, err := parseProbeArgs([]string{"-transport", "usb", "-usb-enum-timeout", "2m", "-usb-open-timeout", "1s"}, false)
+	got, err := parseProbeArgs([]string{"-transport", "usb", "-usb-enum-timeout", "2m", "-usb-open-timeout", "1s"})
 	require.NoError(t, err)
 	assert.Equal(t, 2*time.Minute, got.usbEnumTimeout)
 	assert.Equal(t, time.Second, got.usbOpenTimeout)
@@ -126,7 +132,7 @@ func TestParseProbeArgs_RejectsWrongTransportCombinations(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := parseProbeArgs(tc.args, true)
+			got, err := parseProbeArgs(tc.args)
 			var msg *MessageError
 			require.ErrorAs(t, err, &msg)
 			assert.Zero(t, got)
