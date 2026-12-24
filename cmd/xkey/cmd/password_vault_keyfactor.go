@@ -91,22 +91,11 @@ func openLocalKeyBackends(cmd *cobra.Command) (vaulttoken.Lookup, error) {
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrPasswordKeyStoreUnavailable, Cause: err}
 	}
-	barrier, _, err := resolveSecretStoreBackend(cmd, dataDir, "key store", slog.Default())
+	datastore, err := openKeyDatastore(cmd, dataDir)
 	if err != nil {
 		return nil, err
 	}
-	var datastore xkms.StorageBackend
-	if barrier != nil {
-		if datastore, err = xkms.NewStoragePrefixBackend(barrier, "keys/"); err != nil {
-			return nil, &SentinelCauseError{Sentinel: ErrPasswordKeyStoreUnavailable, Cause: err}
-		}
-	}
-	configs := map[xkms.ServiceBackendType]map[string]interface{}{}
-	if cfg := GetConfig(); cfg != nil {
-		for name, c := range cfg.KeyBackendConfigs() {
-			configs[xkms.ServiceBackendType(name)] = c
-		}
-	}
+	configs := localKeyBackendConfigs()
 	token, err := vaultPKCS11Token(cmd)
 	if err != nil {
 		return nil, err
@@ -114,9 +103,8 @@ func openLocalKeyBackends(cmd *cobra.Command) (vaulttoken.Lookup, error) {
 	if token != nil {
 		configs[xkms.BackendPKCS11] = token
 	}
-	xkms.Reset()
-	if err := xkms.AutoInitialize(&xkms.AutoConfig{Datastore: datastore, DefaultBackend: "software", BackendConfigs: configs}); err != nil {
-		return nil, &SentinelCauseError{Sentinel: ErrPasswordKeyStoreUnavailable, Cause: err}
+	if err := startLocalKeyStore(datastore, configs); err != nil {
+		return nil, err
 	}
 	if token != nil {
 		if err := loginPKCS11Backend(); err != nil {
@@ -124,6 +112,41 @@ func openLocalKeyBackends(cmd *cobra.Command) (vaulttoken.Lookup, error) {
 		}
 	}
 	return xkms.GetBackend, nil
+}
+
+// openKeyDatastore opens the "keys/" namespace of the barrier under dataDir,
+// or returns nil when there is no barrier.
+func openKeyDatastore(cmd *cobra.Command, dataDir string) (xkms.StorageBackend, error) {
+	barrier, _, err := resolveSecretStoreBackend(cmd, dataDir, "key store", slog.Default())
+	if err != nil || barrier == nil {
+		return nil, err
+	}
+	datastore, err := xkms.NewStoragePrefixBackend(barrier, "keys/")
+	if err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrPasswordKeyStoreUnavailable, Cause: err}
+	}
+	return datastore, nil
+}
+
+// localKeyBackendConfigs returns the key backends the configuration names.
+func localKeyBackendConfigs() map[xkms.ServiceBackendType]map[string]interface{} {
+	configs := map[xkms.ServiceBackendType]map[string]interface{}{}
+	if cfg := GetConfig(); cfg != nil {
+		for name, c := range cfg.KeyBackendConfigs() {
+			configs[xkms.ServiceBackendType(name)] = c
+		}
+	}
+	return configs
+}
+
+// startLocalKeyStore replaces the xkms service with one whose keys are in
+// datastore, with the software backend as its default.
+func startLocalKeyStore(datastore xkms.StorageBackend, configs map[xkms.ServiceBackendType]map[string]interface{}) error {
+	xkms.Reset()
+	if err := xkms.AutoInitialize(&xkms.AutoConfig{Datastore: datastore, DefaultBackend: "software", BackendConfigs: configs}); err != nil {
+		return &SentinelCauseError{Sentinel: ErrPasswordKeyStoreUnavailable, Cause: err}
+	}
+	return nil
 }
 
 // vaultPKCS11Token returns the PKCS#11 backend configuration of the token
