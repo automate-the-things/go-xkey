@@ -75,6 +75,16 @@ var (
 	// ErrTrustInvalidMethod indicates an invalid bootstrap method was specified.
 	ErrTrustInvalidMethod = errors.New("trust: invalid bootstrap method")
 
+	// ErrTrustInvalidPerMethodTimeout indicates that
+	// trust.bootstrap.per_method_timeout is set to a value that is not a
+	// duration.
+	ErrTrustInvalidPerMethodTimeout = errors.New("trust: invalid bootstrap per-method timeout")
+
+	// ErrTrustServerURLConflict indicates that a bootstrap method has a
+	// server_url that differs from the shared trust.bootstrap.server_url, which
+	// is the only one a bootstrap uses.
+	ErrTrustServerURLConflict = errors.New("trust: bootstrap method server URL differs from trust.bootstrap.server_url")
+
 	// ErrTrustClassifyFailed indicates a certificate reclassification failed.
 	ErrTrustClassifyFailed = errors.New("trust: classify failed")
 
@@ -1286,9 +1296,13 @@ func buildBootstrapConfig(cmd *cobra.Command) (*bootstrap.Config, error) {
 	perMethodStr := viper.GetString("trust.bootstrap.per_method_timeout")
 	if perMethodStr != "" {
 		d, parseErr := time.ParseDuration(perMethodStr)
-		if parseErr == nil {
-			cfg.PerMethodTimeout = d
+		if parseErr != nil {
+			return nil, &SentinelCauseError{
+				Sentinel: ErrTrustInvalidPerMethodTimeout,
+				Cause:    &WrappedError{Msg: "trust.bootstrap.per_method_timeout", Err: parseErr},
+			}
 		}
+		cfg.PerMethodTimeout = d
 	}
 
 	// DANE configuration.
@@ -1328,8 +1342,34 @@ func buildBootstrapConfig(cmd *cobra.Command) (*bootstrap.Config, error) {
 	// trust.bootstrap.server_url; bootstrap.Fetch returns
 	// bootstrap.ErrServerURLRequired if it is empty.
 	cfg.ServerURL = viper.GetString("trust.bootstrap.server_url")
+	if err := checkMethodServerURLs(cfg.ServerURL); err != nil {
+		return nil, err
+	}
 
 	return cfg, nil
+}
+
+// checkMethodServerURLs refuses a method's server_url that differs from the
+// shared one, because the bootstrap would ignore it. The URLs are compared as
+// strings, without surrounding white space. When shared is empty there is
+// nothing to compare with, and bootstrap.Fetch reports the missing URL. The
+// error names the setting and leaves out the URLs, which can hold credentials.
+func checkMethodServerURLs(shared string) error {
+	shared = strings.TrimSpace(shared)
+	if shared == "" {
+		return nil
+	}
+	for _, key := range []string{
+		"trust.bootstrap.dane.server_url",
+		"trust.bootstrap.spki.server_url",
+		"trust.bootstrap.direct.server_url",
+	} {
+		methodURL := strings.TrimSpace(viper.GetString(key))
+		if methodURL != "" && methodURL != shared {
+			return &DetailError{Err: ErrTrustServerURLConflict, Detail: ": " + key}
+		}
+	}
+	return nil
 }
 
 // parseMethodOrder converts a slice of method name strings to bootstrap.Mode

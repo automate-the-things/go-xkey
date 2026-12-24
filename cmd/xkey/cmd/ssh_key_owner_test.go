@@ -45,14 +45,14 @@ func TestSSHKeyOwner_NoServerDefaultsLocal(t *testing.T) {
 	if err := console.Flags().Set("key", "laptop"); err != nil {
 		t.Fatal(err)
 	}
-	if c := resolveSSHConsole(console, "host.example.com"); c.keyOwner != "local" {
+	if c := mustResolveSSHConsole(t, console, "host.example.com"); c.keyOwner != "local" {
 		t.Fatalf("console keyOwner = %q, want local", c.keyOwner)
 	}
 }
 
 func addTestSSHProfile(t *testing.T, p *sshsdk.Profile) {
 	t.Helper()
-	store, closeStore, err := xkeyProfileStore()
+	store, closeStore, err := xkeyProfileStore(nil)
 	if err != nil {
 		t.Fatalf("xkeyProfileStore: %v", err)
 	}
@@ -144,7 +144,7 @@ func TestResolveSSHConsole_KeyOwnerDefault(t *testing.T) {
 					t.Fatalf("set %s: %v", k, err)
 				}
 			}
-			r := resolveSSHConsole(cmd, "host.example.com")
+			r := mustResolveSSHConsole(t, cmd, "host.example.com")
 			if r.keyOwner != tc.want {
 				t.Fatalf("keyOwner = %q, want %q", r.keyOwner, tc.want)
 			}
@@ -165,7 +165,7 @@ func TestResolveSSHConsole_ProfileKeyOwner(t *testing.T) {
 	})
 
 	for target, want := range map[string]string{"owned": "bob", "unowned": ""} {
-		r := resolveSSHConsole(sshConsoleTestCmd(), target)
+		r := mustResolveSSHConsole(t, sshConsoleTestCmd(), target)
 		if r.keyOwner != want {
 			t.Fatalf("%s: keyOwner = %q, want %q", target, r.keyOwner, want)
 		}
@@ -196,7 +196,7 @@ func TestResolveSSH_OldSavedLocalOwner(t *testing.T) {
 		if r.KeyOwner != want {
 			t.Fatalf("connect %s: KeyOwner = %q, want %q", target, r.KeyOwner, want)
 		}
-		if c := resolveSSHConsole(sshConsoleTestCmd(), target); c.keyOwner != want {
+		if c := mustResolveSSHConsole(t, sshConsoleTestCmd(), target); c.keyOwner != want {
 			t.Fatalf("console %s: keyOwner = %q, want %q", target, c.keyOwner, want)
 		}
 	}
@@ -218,7 +218,7 @@ func TestResolveSSH_OldSavedLocalOwnerNoServer(t *testing.T) {
 	if r.KeyOwner != "local" {
 		t.Fatalf("connect KeyOwner = %q, want local", r.KeyOwner)
 	}
-	if c := resolveSSHConsole(sshConsoleTestCmd(), "old"); c.keyOwner != "local" {
+	if c := mustResolveSSHConsole(t, sshConsoleTestCmd(), "old"); c.keyOwner != "local" {
 		t.Fatalf("console keyOwner = %q, want local", c.keyOwner)
 	}
 }
@@ -295,8 +295,8 @@ func TestRunSSHProfileAdd_KeyOwnerDefault(t *testing.T) {
 			if err := runSSHProfileAdd(cmd, nil); err != nil {
 				t.Fatalf("runSSHProfileAdd: %v", err)
 			}
-			p, ok := lookupSSHProfile("p")
-			if !ok {
+			p, ok, err := lookupSSHProfile(nil, "p")
+			if err != nil || !ok {
 				t.Fatal("profile not saved")
 			}
 			if p.KeyOwner != tc.want {
@@ -332,7 +332,7 @@ func TestResolveSSH_KeyOwnerFlagOverridesProfile(t *testing.T) {
 	if err := console.Flags().Set("key-owner", "alice"); err != nil {
 		t.Fatal(err)
 	}
-	if c := resolveSSHConsole(console, "owned-local"); c.keyOwner != "alice" {
+	if c := mustResolveSSHConsole(t, console, "owned-local"); c.keyOwner != "alice" {
 		t.Fatalf("console keyOwner = %q, want alice", c.keyOwner)
 	}
 }
@@ -363,7 +363,7 @@ func TestResolveSSH_KeyFlagKeepsProfileOwner(t *testing.T) {
 	if err := console.Flags().Set("key", "other"); err != nil {
 		t.Fatal(err)
 	}
-	if c := resolveSSHConsole(console, "owned-bob"); c.keyName != "other" || c.keyOwner != "bob" {
+	if c := mustResolveSSHConsole(t, console, "owned-bob"); c.keyName != "other" || c.keyOwner != "bob" {
 		t.Fatalf("console key = %q owner = %q, want other/bob", c.keyName, c.keyOwner)
 	}
 

@@ -15,6 +15,7 @@ package pwimport
 
 import (
 	"context"
+	"encoding/base32"
 	"errors"
 	"os"
 	"path/filepath"
@@ -655,7 +656,9 @@ func TestImporter_Import_TOTPTracking(t *testing.T) {
 	assertAccount(t, accounts, "test", "ABC")
 }
 
-const testTOTPSecret = "JBSWY3DPEHPK3PXP"
+// helloBase32 is the base32 form of a public sample text of otpauth URL
+// documentation. It protects nothing.
+var helloBase32 = base32.StdEncoding.EncodeToString([]byte("Hello!\xde\xad\xbe\xef"))
 
 // recordingAccountStore counts the Add calls and answers each with err.
 type recordingAccountStore struct {
@@ -731,7 +734,7 @@ func assertAccountNotCreated(t *testing.T, imp *Importer, result *ImportResult, 
 	if line.EntryName != "Mail" {
 		t.Errorf("EntryName = %q, want %q", line.EntryName, "Mail")
 	}
-	if strings.Contains(line.Error, testTOTPSecret) || strings.Contains(line.Error, "otpauth://") {
+	if strings.Contains(line.Error, helloBase32) || strings.Contains(line.Error, "otpauth://") {
 		t.Error("the error line holds the URL or the secret")
 	}
 	if line.Error != want {
@@ -745,14 +748,14 @@ func TestImporter_Import_CreatesAccount(t *testing.T) {
 	imp.SetAccountStore(accounts)
 
 	result := importTOTPEntry(t, imp,
-		"otpauth://totp/Example:alice?secret="+testTOTPSecret+"&issuer=Example&digits=8&period=60&algorithm=SHA256",
+		"otpauth://totp/Example:alice?secret="+helloBase32+"&issuer=Example&digits=8&period=60&algorithm=SHA256",
 		ImportOptions{ImportTOTP: true})
 
 	if result.Imported != 1 || result.TOTPImported != 1 || len(result.Errors) != 0 {
 		t.Errorf("Imported, TOTPImported, error lines = %d, %d, %d, want 1, 1, 0",
 			result.Imported, result.TOTPImported, len(result.Errors))
 	}
-	cred := assertAccount(t, accounts, "alice", testTOTPSecret)
+	cred := assertAccount(t, accounts, "alice", helloBase32)
 	if cred.Type != oath.TypeTOTP || cred.Issuer != "Example" || cred.Digits != 8 ||
 		cred.Period != 60 || cred.Algorithm != oath.AlgorithmSHA256 {
 		t.Errorf("account = %s %q %d digits, period %d, %s, want totp \"Example\" 8 digits, period 60, SHA256",
@@ -766,9 +769,9 @@ func TestImporter_Import_InvalidAccountURL(t *testing.T) {
 		url   string
 		cause error
 	}{
-		{"malformed", "otpauth://totp/%zz?secret=" + testTOTPSecret, oath.ErrInvalidURI},
-		{"bad secret", "otpauth://totp/alice?secret=" + testTOTPSecret + "!", oath.ErrInvalidSecret},
-		{"bad digits", "otpauth://totp/alice?digits=5&secret=" + testTOTPSecret, oath.ErrInvalidDigits},
+		{"malformed", "otpauth://totp/%zz?secret=" + helloBase32, oath.ErrInvalidURI},
+		{"bad secret", "otpauth://totp/alice?secret=" + helloBase32 + "!", oath.ErrInvalidSecret},
+		{"bad digits", "otpauth://totp/alice?digits=5&secret=" + helloBase32, oath.ErrInvalidDigits},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -787,8 +790,9 @@ func TestImporter_Import_InvalidAccountURL(t *testing.T) {
 }
 
 func TestImporter_Import_ExistingAccountIsKept(t *testing.T) {
-	const oldSecret = "GEZDGNBVGY3TQOJQ"
-	existing, err := oath.ParseURI("otpauth://totp/Example:alice?secret=" + oldSecret)
+	// The digits start the public test vector of RFC 4226.
+	rfc4226Base32 := base32.StdEncoding.EncodeToString([]byte("1234567890"))
+	existing, err := oath.ParseURI("otpauth://totp/Example:alice?secret=" + rfc4226Base32)
 	if err != nil {
 		t.Fatalf("ParseURI() error = %v", err)
 	}
@@ -799,16 +803,16 @@ func TestImporter_Import_ExistingAccountIsKept(t *testing.T) {
 	imp := newTestImporter(t)
 	imp.SetAccountStore(accounts)
 
-	result := importTOTPEntry(t, imp, "otpauth://totp/Example:alice?secret="+testTOTPSecret,
+	result := importTOTPEntry(t, imp, "otpauth://totp/Example:alice?secret="+helloBase32,
 		ImportOptions{ImportTOTP: true})
 
 	assertAccountNotCreated(t, imp, result,
 		ErrAccountNotCreated.Error()+": "+oath.ErrCredentialExists.Error())
-	assertAccount(t, accounts, "alice", oldSecret)
+	assertAccount(t, accounts, "alice", rfc4226Base32)
 }
 
 func TestImporter_Import_AccountStoreErrorIsNotQuoted(t *testing.T) {
-	const totpURL = "otpauth://totp/alice?secret=" + testTOTPSecret
+	totpURL := "otpauth://totp/alice?secret=" + helloBase32
 	imp := newTestImporter(t)
 	accounts := &recordingAccountStore{err: errors.New("cannot store " + totpURL)}
 	imp.SetAccountStore(accounts)
@@ -824,14 +828,14 @@ func TestImporter_Import_AccountStoreErrorIsNotQuoted(t *testing.T) {
 func TestImporter_Import_NoAccountStore(t *testing.T) {
 	imp := NewImporter(newTestPasswordStore(t, xkms.NewStorageMemory()))
 
-	result := importTOTPEntry(t, imp, "otpauth://totp/alice?secret="+testTOTPSecret,
+	result := importTOTPEntry(t, imp, "otpauth://totp/alice?secret="+helloBase32,
 		ImportOptions{ImportTOTP: true})
 
 	assertAccountNotCreated(t, imp, result, ErrNoAccountStore.Error())
 }
 
 func TestImporter_Import_AccountStoreNotCalled(t *testing.T) {
-	const totpURL = "otpauth://totp/alice?secret=" + testTOTPSecret
+	totpURL := "otpauth://totp/alice?secret=" + helloBase32
 	tests := []struct {
 		name     string
 		existing bool
