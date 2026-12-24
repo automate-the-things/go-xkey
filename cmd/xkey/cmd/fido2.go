@@ -832,6 +832,40 @@ type fido2Device struct {
 	cdpBridge       *cdp.Bridge
 }
 
+// newFIDO2AuthenticatorConfig returns the authenticator configuration for the
+// command's configuration and the parts newFIDO2Device has already created. It
+// opens nothing and does not apply the persisted authenticator profile.
+//
+// RequireUserPresence defaults to true to match hardware authenticator behavior
+// (YubiKey requires touch even after PIN verification). This ensures the
+// SocketHandler is invoked for every operation, triggering D-Bus notifications
+// and allowing approval via `xkey touch`. Can be disabled with --require-touch=false.
+func newFIDO2AuthenticatorConfig(
+	cfg *FIDO2Config,
+	storage authenticator.StatefulCredentialStorage,
+	upHandler authenticator.UserPresenceHandler,
+	keyBackend keybackend.FIDO2KeyBackend,
+	logger *slog.Logger,
+) *authenticator.Config {
+	return &authenticator.Config{
+		// One product, one AAGUID: authenticator.DefaultAAGUID is the single
+		// definition every xkey entry point reports.
+		AAGUID:                     authenticator.DefaultAAGUID,
+		EnablePIN:                  cfg.EnablePIN,
+		EnableResidentKey:          true,
+		EnableCredentialManagement: true,
+		EnableHMACSecret:           true,
+		EnableUserIntentCheck:      false,
+		Storage:                    storage,
+		UserPresenceHandler:        upHandler,
+		UserPresenceTimeout:        cfg.UserPresenceTimeout,
+		RequireUserPresence:        cfg.RequireTouch,
+		KeyBackend:                 keyBackend,
+		AttestationFormat:          cfg.AttestationFormat,
+		Logger:                     logger,
+	}
+}
+
 // newFIDO2Device creates a new virtual FIDO2 device with the given configuration.
 func newFIDO2Device(ctx context.Context, cfg *FIDO2Config, logger *slog.Logger) (*fido2Device, error) {
 	if cfg == nil {
@@ -884,28 +918,7 @@ func newFIDO2Device(ctx context.Context, cfg *FIDO2Config, logger *slog.Logger) 
 		return nil, errors.Join(ErrFIDO2AuthenticatorCreationFailed, err, storage.Close())
 	}
 
-	// Create authenticator configuration
-	// RequireUserPresence defaults to true to match hardware authenticator behavior
-	// (YubiKey requires touch even after PIN verification). This ensures the
-	// SocketHandler is invoked for every operation, triggering D-Bus notifications
-	// and allowing approval via `xkey touch`. Can be disabled with --require-touch=false.
-	authConfig := &authenticator.Config{
-		// One product, one AAGUID: authenticator.DefaultAAGUID is the single
-		// definition every xkey entry point reports.
-		AAGUID:                     authenticator.DefaultAAGUID,
-		EnablePIN:                  cfg.EnablePIN,
-		EnableResidentKey:          true,
-		EnableCredentialManagement: true,
-		EnableHMACSecret:           true,
-		EnableUserIntentCheck:      false,
-		Storage:                    storage,
-		UserPresenceHandler:        upHandler,
-		UserPresenceTimeout:        cfg.UserPresenceTimeout,
-		RequireUserPresence:        cfg.RequireTouch,
-		KeyBackend:                 keyBackend,
-		AttestationFormat:          cfg.AttestationFormat,
-		Logger:                     logger,
-	}
+	authConfig := newFIDO2AuthenticatorConfig(cfg, storage, upHandler, keyBackend, logger)
 
 	// Apply the persisted authenticator profile (`xkey fido2 profile set`).
 	// Without this the saved settings would never reach GetInfo, which is
