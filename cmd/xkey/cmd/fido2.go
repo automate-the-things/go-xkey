@@ -515,6 +515,10 @@ func runFIDO2(cmd *cobra.Command, args []string) error {
 		cfg.SerialNumber = generateFIDO2SerialNumber()
 	}
 
+	// Setup signal handler for graceful shutdown, before the first log line
+	ctx, cancel := setupFIDO2SignalHandler(logger)
+	defer cancel()
+
 	// Log startup information
 	logger.Info("starting FIDO2 authenticator",
 		slog.String("name", cfg.DeviceName),
@@ -526,10 +530,6 @@ func runFIDO2(cmd *cobra.Command, args []string) error {
 		slog.String("backend", cfg.Backend),
 		slog.String("attestation", cfg.AttestationFormat),
 	)
-
-	// Setup signal handler for graceful shutdown
-	ctx, cancel := setupFIDO2SignalHandler(logger)
-	defer cancel()
 
 	// Create and run the virtual FIDO2 device
 	device, err := newFIDO2Device(ctx, cfg, logger)
@@ -740,8 +740,19 @@ func fido2PINSecret(s string) *secure.Secret {
 }
 
 // setupFIDO2SignalHandler creates a context that is cancelled on SIGTERM/SIGINT.
+//
+// Until the returned function is called, a write to a standard output or
+// standard error whose reader is gone returns an error instead of ending the
+// process with SIGPIPE: the daemon logs its audit records there, and a record
+// that cannot be written must refuse the touch.
 func setupFIDO2SignalHandler(logger *slog.Logger) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(context.Background())
+
+	// Nothing reads the channel: that SIGPIPE has one is what makes the write
+	// return its error. signal.Ignore would do that too, but child processes
+	// inherit an ignored signal.
+	pipeCh := make(chan os.Signal, 1)
+	signal.Notify(pipeCh, syscall.SIGPIPE)
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
@@ -757,7 +768,10 @@ func setupFIDO2SignalHandler(logger *slog.Logger) (context.Context, context.Canc
 		}
 	}()
 
-	return ctx, cancel
+	return ctx, func() {
+		cancel()
+		signal.Stop(pipeCh)
+	}
 }
 
 // generateFIDO2SerialNumber creates a random 16-character hexadecimal serial number.
@@ -1791,17 +1805,30 @@ func createFIDO2UserPresenceHandler(cfg *FIDO2Config, logger *slog.Logger) (auth
 
 	// Default: socket-based handler for daemon mode
 	logger.Info("using socket-based user presence handler")
-	socketHandler := presence.NewSocketHandler(nil, logger)
-	// Same logger as the authenticator's own security events: this daemon has
-	// no audit store, so the records go to its structured log, whatever the
-	// log level is. A record the log could not take refuses the touch.
-	socketHandler.SetAuditLogger(audit.NewSlogLogger(logger))
-	notifier, err := createNotifier(cfg, logger, socketHandler)
+	var notifier notify.Notifier
+	socketHandler, err := newDaemonPresenceHandler(logger, func(h *presence.SocketHandler) (notify.Notifier, error) {
+		var err error
+		notifier, err = createNotifier(cfg, logger, h)
+		return notifier, err
+	})
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	socketHandler.SetNotifier(notifier)
 	return socketHandler, socketHandler, notifier, nil
+}
+
+// newDaemonPresenceHandler returns the daemon's socket-based presence handler,
+// audited, with the notifier that makeNotifier makes for it.
+func newDaemonPresenceHandler(logger *slog.Logger, makeNotifier func(*presence.SocketHandler) (notify.Notifier, error)) (*presence.SocketHandler, error) {
+	handler, err := presence.NewSocketHandlerWith(makeNotifier, logger)
+	if err != nil {
+		return nil, err
+	}
+	// Same logger as the authenticator's own security events: this daemon has
+	// no audit store, so the records go to its structured log, whatever the
+	// log level is. A record the log could not take refuses the touch.
+	handler.SetAuditLogger(audit.NewSlogLogger(logger))
+	return handler, nil
 }
 
 // createNotifier builds a notifier based on the configured notification type.

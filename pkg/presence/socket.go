@@ -18,6 +18,7 @@ package presence
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"log/slog"
 	"sync/atomic"
 	"time"
@@ -72,6 +73,7 @@ type pendingRequest struct {
 // The outcome's audit record is written before anyone learns the outcome. If
 // that fails, the request fails, and settle, the waiter and the onResolved
 // callback all see it, also when the outcome is the expiry a late answer found.
+// A failed approval gets a further record that says it did not count.
 func (p *pendingRequest) settle(result outcome) (bool, error) {
 	if !p.state.CompareAndSwap(int32(outcomeWaiting), int32(outcomeSettling)) {
 		return false, nil
@@ -87,6 +89,9 @@ func (p *pendingRequest) settle(result outcome) (bool, error) {
 		"rpid":     p.prompt.RPID,
 	})
 	if err != nil {
+		if settled == outcomeApproved {
+			err = p.recordRefusal(err)
+		}
 		p.err = err
 		p.state.Store(int32(outcomeFailed))
 	} else {
@@ -97,6 +102,23 @@ func (p *pendingRequest) settle(result outcome) (bool, error) {
 	close(p.settled)
 
 	return err == nil && settled == result, err
+}
+
+// recordRefusal records that an approval did not count because the write of
+// its own record returned cause. That record may be stored all the same, and
+// the audit history is append-only, so a later record has to correct it. It
+// returns cause, joined with the error of the further record if that failed too.
+func (p *pendingRequest) recordRefusal(cause error) error {
+	err := p.handler.logUserPresence(audit.OpUserPresenceCancelled, "fido2", false, map[string]any{
+		"ceremony": p.prompt.Operation,
+		"rpid":     p.prompt.RPID,
+		"reason":   "the touch was refused: the record of its confirmation failed",
+		"cause":    cause.Error(),
+	})
+	if err != nil {
+		return errors.Join(cause, err)
+	}
+	return cause
 }
 
 // expired reports whether the request's context was cancelled or its deadline
@@ -138,10 +160,19 @@ func NewSocketHandler(notifier notify.Notifier, logger *slog.Logger) *SocketHand
 	}
 }
 
-// SetNotifier replaces the notifier, for a notifier that needs the handler to
-// exist first. Call it before the first request.
-func (h *SocketHandler) SetNotifier(notifier notify.Notifier) {
+// NewSocketHandlerWith creates a SocketHandler whose notifier needs the handler
+// itself, for example to answer the request it prompts for. makeNotifier gets
+// the handler while it is still being made: it must only keep it, and not use
+// it before NewSocketHandlerWith returns. An error of makeNotifier is returned
+// as it is, with no handler.
+func NewSocketHandlerWith(makeNotifier func(*SocketHandler) (notify.Notifier, error), logger *slog.Logger) (*SocketHandler, error) {
+	h := NewSocketHandler(nil, logger)
+	notifier, err := makeNotifier(h)
+	if err != nil {
+		return nil, err
+	}
 	h.notifier = notifier
+	return h, nil
 }
 
 // SetAuditLogger sets the audit logger for security event logging. A nil

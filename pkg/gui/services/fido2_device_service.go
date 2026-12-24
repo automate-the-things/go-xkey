@@ -252,8 +252,10 @@ func (s *FIDO2DeviceService) ensurePresenceHandler(notifier notify.Notifier) *pr
 		return handler
 	}
 
-	candidate := presence.NewSocketHandler(nil, s.log)
-	candidate.SetNotifier(&touchNameNotifier{next: notifier, handler: candidate, emit: s.emit})
+	// The only error is the function's own, and this one returns none.
+	candidate, _ := presence.NewSocketHandlerWith(func(h *presence.SocketHandler) (notify.Notifier, error) {
+		return &touchNameNotifier{next: notifier, handler: h, emit: s.emit}, nil
+	}, s.log)
 	candidate.SetAuditLogger(s.auditLogger)
 
 	// Emit fido2:touch_resolved on every resolution (approve, deny, timeout)
