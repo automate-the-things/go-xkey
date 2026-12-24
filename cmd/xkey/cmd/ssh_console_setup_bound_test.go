@@ -90,7 +90,7 @@ func TestOpenSSHConsole_StalledSSHTargetEndsAtTheBound(t *testing.T) {
 	require.NoError(t, err)
 	saved := sshConnectClient
 	sshConnectClient = func(*cobra.Command) (sshsdk.Client, sshsdk.HostKeyStore, sshConnectRelease, error) {
-		hostKeys, closeHostKeys, err := xkeyHostKeyStore()
+		hostKeys, closeHostKeys, err := xkeyHostKeyStore(nil)
 		if err != nil {
 			return nil, nil, sshConnectRelease{}, err
 		}
@@ -100,7 +100,7 @@ func TestOpenSSHConsole_StalledSSHTargetEndsAtTheBound(t *testing.T) {
 	t.Cleanup(func() { sshConnectClient = saved })
 
 	host, port, hostPub, sessionSeen := stalledSSHServer(t)
-	hostKeys, closeHostKeys, err := xkeyHostKeyStore()
+	hostKeys, closeHostKeys, err := xkeyHostKeyStore(nil)
 	require.NoError(t, err)
 	require.NoError(t, hostKeys.Add(context.Background(), xkmssdk.SSHPinFromPublicKey(host, xkmssdk.SSHScopeUser, "local", hostPub, "test")))
 	closeHostKeys()

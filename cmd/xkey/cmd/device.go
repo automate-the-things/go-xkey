@@ -381,14 +381,21 @@ func runDeviceStatus(cmd *cobra.Command, args []string) error {
 	out := cmd.OutOrStdout()
 	logger := slog.Default()
 	deviceFilter, _ := cmd.Flags().GetString("device")
+	// An explicit empty --device= is a lookup for an empty name, not "no filter".
+	filtered := cmd.Flags().Changed("device")
 
 	cfg, err := loadDevicesConfig()
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			_, _ = fmt.Fprintln(out, "No paired devices.")
-			return nil
-		}
+	if errors.Is(err, os.ErrNotExist) {
+		// No devices file is the same as a file with no devices.
+		cfg = &DevicesConfig{}
+	} else if err != nil {
 		return &SentinelCauseError{Sentinel: ErrDeviceConfigLoadFailed, Cause: err}
+	}
+
+	if filtered && !slices.ContainsFunc(cfg.Devices, func(d PairedDevice) bool {
+		return d.Name == deviceFilter
+	}) {
+		return &DetailError{Err: ErrDeviceNotFound, Detail: fmt.Sprintf(": %s", deviceFilter)}
 	}
 
 	if len(cfg.Devices) == 0 {
@@ -396,18 +403,12 @@ func runDeviceStatus(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	if deviceFilter != "" && !slices.ContainsFunc(cfg.Devices, func(d PairedDevice) bool {
-		return d.Name == deviceFilter
-	}) {
-		return &DetailError{Err: ErrDeviceNotFound, Detail: fmt.Sprintf(": %s", deviceFilter)}
-	}
-
 	_, _ = fmt.Fprintln(out, "Device Status:")
 	_, _ = fmt.Fprintln(out)
 
 	for _, device := range cfg.Devices {
 		// Filter by device name if specified
-		if deviceFilter != "" && device.Name != deviceFilter {
+		if filtered && device.Name != deviceFilter {
 			continue
 		}
 
