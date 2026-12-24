@@ -76,6 +76,12 @@ type ClientConfig struct {
 
 	// TokenEndpointOverride overrides the token endpoint (for testing).
 	TokenEndpointOverride string
+
+	// KeyThumbprint is the RFC 7638 thumbprint of the DPoP key the client is
+	// expected to sign with, as LoginResult.KeyThumbprint reports it. When it
+	// is set, a proof that names another key is ErrDPoPKeyMismatch and is not
+	// sent.
+	KeyThumbprint string
 }
 
 // Validate validates the client configuration.
@@ -265,13 +271,18 @@ func (c *Client) doTokenRequest(ctx context.Context, data url.Values) (*TokenRes
 
 	for attempt := 0; attempt < MaxNonceRetries; attempt++ {
 		// Generate DPoP proof
-		dpopProof, err := c.dpopKey.GenerateProof(&oidc.DPoPProofOptions{
+		dpopProof, err := signProof(ctx, c.dpopKey, &oidc.DPoPProofOptions{
 			HTTPMethod: http.MethodPost,
 			HTTPUri:    tokenEndpoint,
 			Nonce:      c.dpopNonce,
 		})
 		if err != nil {
 			return nil, &SentinelCauseError{Sentinel: ErrTokenRequestFailed, Cause: err}
+		}
+		if c.config.KeyThumbprint != "" {
+			if err := checkProofKey(dpopProof, c.config.KeyThumbprint); err != nil {
+				return nil, &SentinelCauseError{Sentinel: ErrTokenRequestFailed, Cause: err}
+			}
 		}
 
 		// Create request

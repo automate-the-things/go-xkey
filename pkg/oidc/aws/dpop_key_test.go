@@ -19,6 +19,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"math/big"
 	"slices"
 	"testing"
@@ -137,6 +138,41 @@ func TestClient_NilKeyOfAnotherSignerTypeIsMissing(t *testing.T) {
 		_, err = client.Refresh(t.Context(), "refresh")
 	})
 	require.ErrorIs(t, err, ErrMissingDPoPKey)
+}
+
+// TestCheckProofKey_RefusesAProofWithoutAUsableKey proves that a proof whose
+// key cannot be read never passes for a proof of the expected key.
+func TestCheckProofKey_RefusesAProofWithoutAUsableKey(t *testing.T) {
+	key, err := oidc.GenerateDPoPKey()
+	require.NoError(t, err)
+	thumbprint, err := Thumbprint(&key.PrivateKey.PublicKey)
+	require.NoError(t, err)
+	proof, err := key.GenerateProof(&oidc.DPoPProofOptions{HTTPMethod: "POST", HTTPUri: "https://example.com/token"})
+	require.NoError(t, err)
+	require.NoError(t, checkProofKey(proof, thumbprint))
+
+	jwk := key.PublicJWK()
+	header := func(kty, crv, x, y string) string {
+		return fmt.Sprintf(`{"jwk":{"kty":%q,"crv":%q,"x":%q,"y":%q}}`, kty, crv, x, y)
+	}
+	for name, tc := range map[string]string{
+		"empty":            "",
+		"not JSON":         "header",
+		"no key":           `{"alg":"ES256"}`,
+		"another key type": header("OKP", "P-256", jwk.X, jwk.Y),
+		"another curve":    header("EC", "P-384", jwk.X, jwk.Y),
+		"X is not base64":  header("EC", "P-256", "*", jwk.Y),
+		"Y is not base64":  header("EC", "P-256", jwk.X, "*"),
+		"not on the curve": header("EC", "P-256", jwk.X, jwk.X),
+	} {
+		t.Run(name, func(t *testing.T) {
+			spoiled := base64.RawURLEncoding.EncodeToString([]byte(tc)) + ".e30.c2ln"
+			require.ErrorIs(t, checkProofKey(spoiled, thumbprint), ErrDPoPKeyMismatch)
+		})
+	}
+	t.Run("header is not base64", func(t *testing.T) {
+		require.ErrorIs(t, checkProofKey("*."+proof, thumbprint), ErrDPoPKeyMismatch)
+	})
 }
 
 // mapKey, sliceKey and chanKey are signers of the other kinds that can be nil.

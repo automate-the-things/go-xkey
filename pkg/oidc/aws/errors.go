@@ -92,6 +92,11 @@ var (
 	// ErrMissingDPoPKeyRef is returned when a KeyHolder of a hardware kind
 	// gives a key without the reference that finds it again.
 	ErrMissingDPoPKeyRef = errors.New("aws: key holder gave no reference to its DPoP key")
+
+	// ErrDPoPKeyMismatch is returned when a DPoP key does not sign for the
+	// public key it is known by: the one its KeyHolder names, or the one of
+	// ClientConfig.KeyThumbprint.
+	ErrDPoPKeyMismatch = errors.New("aws: DPoP key does not match the public key it is known by")
 )
 
 // KeyUnavailableError reports that the hardware that holds, or was to hold, a

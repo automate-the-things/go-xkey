@@ -20,17 +20,16 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"math/big"
 	"reflect"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/oidc"
 )
-
-// ErrDPoPKeyMismatch is returned when a KeyHolder gives a software key that
-// does not sign for the public key the holder names.
-var ErrDPoPKeyMismatch = errors.New("aws: software DPoP key does not match the public key its holder names")
 
 // KeyKind says what holds the private half of a DPoP key.
 type KeyKind string
@@ -65,6 +64,16 @@ func ParseKeyKind(s string) (KeyKind, error) {
 type ProofKey interface {
 	// GenerateProof returns a DPoP proof JWT for the described request.
 	GenerateProof(opts *oidc.DPoPProofOptions) (string, error)
+}
+
+// ContextProofKey is a ProofKey that can stop while it signs. A key that waits
+// for a device or a person should be one; a Client then never calls its
+// GenerateProof.
+type ContextProofKey interface {
+	ProofKey
+
+	// GenerateProofContext is GenerateProof, and returns soon after ctx ends.
+	GenerateProofContext(ctx context.Context, opts *oidc.DPoPProofOptions) (string, error)
 }
 
 // HeldKey is a key a KeyHolder gives out.
@@ -153,6 +162,96 @@ func presentKey(key ProofKey) ProofKey {
 		return nil
 	}
 	return key
+}
+
+// signProof returns a proof key signs, or the error of ctx once that has ended.
+//
+// Only a key in memory signs on the calling goroutine. Any other key may wait
+// for a device, so it signs on a goroutine of its own. When ctx ends first,
+// signProof returns and that goroutine goes on until the key returns: at once
+// for a ContextProofKey, and for another key when its device answers or gives
+// up. The late proof or error is dropped. A caller that tries again before then
+// has two calls on the same key.
+func signProof(ctx context.Context, key ProofKey, opts *oidc.DPoPProofOptions) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if software, ok := key.(*oidc.DPoPKey); ok {
+		return software.GenerateProof(opts)
+	}
+
+	generate := func() (string, error) { return key.GenerateProof(opts) }
+	if stoppable, ok := key.(ContextProofKey); ok {
+		generate = func() (string, error) { return stoppable.GenerateProofContext(ctx, opts) }
+	}
+	type outcome struct {
+		proof string
+		err   error
+	}
+	// The buffer lets a late key hand over its outcome with nobody waiting.
+	signed := make(chan outcome, 1)
+	go func() {
+		proof, err := generate()
+		signed <- outcome{proof: proof, err: err}
+	}()
+
+	var result outcome
+	select {
+	case result = <-signed:
+	case <-ctx.Done():
+	}
+	// Both may have been ready.
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return result.proof, result.err
+}
+
+// proofThumbprint returns the thumbprint of the public key in the header of
+// proof, which is the key a server binds a refresh token to.
+func proofThumbprint(proof string) (string, error) {
+	encoded, _, _ := strings.Cut(proof, ".")
+	decoded, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		return "", err
+	}
+	var header struct {
+		JWK struct {
+			KeyType string `json:"kty"`
+			Curve   string `json:"crv"`
+			X       string `json:"x"`
+			Y       string `json:"y"`
+		} `json:"jwk"`
+	}
+	if err := json.Unmarshal(decoded, &header); err != nil {
+		return "", err
+	}
+	if header.JWK.KeyType != "EC" || header.JWK.Curve != "P-256" {
+		return "", ErrInvalidDPoPPublicKey
+	}
+	x, errX := base64.RawURLEncoding.DecodeString(header.JWK.X)
+	y, errY := base64.RawURLEncoding.DecodeString(header.JWK.Y)
+	if err := errors.Join(errX, errY); err != nil {
+		return "", err
+	}
+	public, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), slices.Concat([]byte{4}, x, y))
+	if err != nil {
+		return "", err
+	}
+	return Thumbprint(public)
+}
+
+// checkProofKey returns ErrDPoPKeyMismatch unless proof names the public key
+// with the given thumbprint.
+func checkProofKey(proof, thumbprint string) error {
+	named, err := proofThumbprint(proof)
+	if err != nil {
+		return &SentinelCauseError{Sentinel: ErrDPoPKeyMismatch, Cause: err}
+	}
+	if named != thumbprint {
+		return ErrDPoPKeyMismatch
+	}
+	return nil
 }
 
 // loginKey is the key of one login, in the form LoginResult reports it.
