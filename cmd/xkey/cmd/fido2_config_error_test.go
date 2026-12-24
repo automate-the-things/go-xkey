@@ -1,0 +1,117 @@
+package cmd
+
+import (
+	"context"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
+	guiapp "github.com/automate-the-things/go-xkey/pkg/gui"
+	"github.com/automate-the-things/go-xkey/pkg/gui/services"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+)
+
+// danglingXDGConfig gives the test a home without a config file and a separate
+// XDG directory whose xkey.yaml is a symbolic link to a missing file. It
+// returns the link.
+func danglingXDGConfig(t *testing.T) string {
+	t.Helper()
+	home := isolateProvisionEnv(t)
+	t.Setenv(xhome.EnvHome, home)
+	isolateFIDO2ConfigDir(t)
+	xkeyconfig.ResetConfigDir()
+	enableLocalAppAccessForTest(t)
+
+	link := xkeyconfig.ConfigPath()
+	require.False(t, strings.HasPrefix(link, home), "precondition: home and XDG directory differ")
+	require.NoError(t, os.MkdirAll(filepath.Dir(link), 0o700))
+	require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "missing.yaml"), link))
+	return link
+}
+
+// executeRoot runs the real command line and restores what it changes. A
+// command that starts serving is stopped after a few seconds.
+func executeRoot(t *testing.T, args ...string) error {
+	t.Helper()
+	isolateConfigFlags(t)
+	resetCommandFlagsForTest(t, RootCmd)
+	savedHome, savedExplicit := resolvedHome, logLevelExplicit
+	t.Cleanup(func() {
+		resolvedHome, logLevelExplicit = savedHome, savedExplicit
+		RootCmd.SetArgs(nil)
+	})
+	pipeStdin(t, "")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd, _, err := RootCmd.Find(args)
+	require.NoError(t, err)
+	// Cobra keeps the first context a command ran with.
+	cmd.SetContext(ctx)
+	t.Cleanup(func() { cmd.SetContext(context.Background()) })
+
+	RootCmd.SetArgs(args)
+	return RootCmd.ExecuteContext(ctx)
+}
+
+// assertConfigLoadError checks that err is the load error and names link.
+func assertConfigLoadError(t *testing.T, err error, link string) {
+	t.Helper()
+	require.ErrorIs(t, err, xkeyconfig.ErrConfigLoadFailed)
+	assert.ErrorIs(t, err, guiapp.ErrConfigLoad)
+	assert.ErrorContains(t, err, link, "the error names the link")
+}
+
+// TestFIDO2Commands_DanglingXDGConfigIsRefused runs every fido2 command on a
+// home that loads and an XDG config that does not: each one returns the load
+// error instead of running on the default storage. The storage type given to
+// the daemon is invalid, so a run that got past the load could not start a
+// device either.
+func TestFIDO2Commands_DanglingXDGConfigIsRefused(t *testing.T) {
+	for _, args := range [][]string{
+		{"fido2", "--storage", "invalid"},
+		{"fido2", "policy", "list"},
+		{"fido2", "policy", "set", "--rpid", "example.com"},
+		{"fido2", "policy", "get", "--rpid", "example.com"},
+		{"fido2", "policy", "delete", "--rpid", "example.com"},
+		{"fido2", "profile", "set", "--transports", "usb"},
+		{"fido2", "profile", "show"},
+		{"fido2", "init-token"},
+		{"fido2", "change-so-pin"},
+		{"fido2", "provision-attestation"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			link := danglingXDGConfig(t)
+			assertConfigLoadError(t, executeRoot(t, args...), link)
+		})
+	}
+}
+
+// TestExtensionServe_DanglingXDGConfigIsRefused checks that the headless
+// server does not start when the config that holds the attestation format
+// cannot be loaded.
+func TestExtensionServe_DanglingXDGConfigIsRefused(t *testing.T) {
+	link := danglingXDGConfig(t)
+	socket := filepath.Join(t.TempDir(), "x.sock")
+	assertConfigLoadError(t, executeRoot(t, "extension", "serve", "--no-barrier", "--socket", socket), link)
+	assert.NoFileExists(t, socket)
+}
+
+func TestInitHeadlessAuthenticator_ConfigLoadError(t *testing.T) {
+	link := danglingXDGConfig(t)
+	backend, err := xkms.NewFileStorageBackend(t.TempDir())
+	require.NoError(t, err)
+
+	auth, err := initHeadlessAuthenticator(backend, services.NewPINService(), slog.New(slog.DiscardHandler))
+
+	assertConfigLoadError(t, err, link)
+	assert.Nil(t, auth)
+}

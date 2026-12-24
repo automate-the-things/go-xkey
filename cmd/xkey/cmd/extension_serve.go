@@ -505,6 +505,10 @@ func runExtensionServe(cmd *cobra.Command, _ []string) error {
 
 		if fido2Backend != nil {
 			auth, authErr := initHeadlessAuthenticator(fido2Backend, pinSvc, logger)
+			var cfgErr *ConfigError
+			if errors.As(authErr, &cfgErr) {
+				return authErr
+			}
 			if authErr != nil {
 				logger.Warn("failed to initialize authenticator, autofill will operate without CTAP2 auth",
 					"error", authErr)
@@ -600,8 +604,14 @@ func initHeadlessAuthenticator(backend xkms.StorageBackend, pinSvc *services.PIN
 
 	// The attestation format lives in the unified xkey config
 	// (`fido2.attestation`), the same place the GUI and the CLI read it from.
+	// A config that cannot be loaded is an error: the default would replace
+	// the stored format.
+	ucfg, err := config.Load()
+	if err != nil {
+		return nil, &ConfigError{Operation: opLoadConfig, Err: err}
+	}
 	attestationFormat := authenticator.AttestationFormatNone
-	if ucfg, cfgErr := config.Load(); cfgErr == nil && ucfg.FIDO2.Attestation != "" {
+	if ucfg.FIDO2.Attestation != "" {
 		attestationFormat = ucfg.FIDO2.Attestation
 	}
 

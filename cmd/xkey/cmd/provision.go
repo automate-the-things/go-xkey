@@ -598,7 +598,10 @@ func provisionFIDO2(cmd *cobra.Command, soPIN string) (result *AgentProvisionFID
 		}
 	}()
 
-	cfg := buildFIDO2Config()
+	cfg, err := loadFIDO2Config()
+	if err != nil {
+		return nil, err
+	}
 	storagePath, err := resolveFIDO2StoragePath(cfg)
 	if err != nil {
 		return nil, err

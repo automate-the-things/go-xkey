@@ -248,6 +248,11 @@ type FIDO2Config struct {
 	PlatformSRKPINErr error
 	AttestationFormat string
 
+	// ConfigErr is set when the unified xkey config file could not be
+	// loaded. No other field is filled then: a default would stand in for
+	// the stored choice. Commands get it from loadFIDO2Config.
+	ConfigErr error
+
 	// Phone backend configuration
 	PhoneDevice string // Specific phone name or address to use
 
@@ -499,7 +504,10 @@ func runFIDO2(cmd *cobra.Command, args []string) error {
 	logger := slog.Default()
 
 	// Build configuration from Viper (merges flags, env vars, config file)
-	cfg := buildFIDO2Config()
+	cfg, err := loadFIDO2Config()
+	if err != nil {
+		return err
+	}
 	// Only the phone backend reads this (createFIDO2PhoneKeyBackend), to wire
 	// the xkmsd bridge's OATH/PIV/sync collaborators from this command's own
 	// barrier flags (go-xkms#1041); every other backend ignores it.
@@ -588,20 +596,25 @@ func runFIDO2(cmd *cobra.Command, args []string) error {
 // gives the config/environment source its intended precedence: an explicit
 // flag still wins, because viper only falls back to a default for a flag the
 // user did not set (go-xkms#871).
+//
+// A config file that cannot be loaded gives a FIDO2Config with only ConfigErr
+// set. Commands call loadFIDO2Config, which returns it as an error.
 func buildFIDO2Config() *FIDO2Config {
-	if xcfg, err := xkeyconfig.Load(); err == nil {
-		if xcfg.FIDO2.Storage != "" {
-			viper.SetDefault("fido2.storage", xcfg.FIDO2.Storage)
-		}
-		if xcfg.FIDO2.StoragePath != "" {
-			viper.SetDefault("fido2.storage_path", xcfg.FIDO2.StoragePath)
-		}
-		if xcfg.FIDO2.DeviceName != "" {
-			viper.SetDefault("fido2.name", xcfg.FIDO2.DeviceName)
-		}
-		if xcfg.FIDO2.Attestation != "" {
-			viper.SetDefault("fido2.attestation", xcfg.FIDO2.Attestation)
-		}
+	xcfg, err := xkeyconfig.Load()
+	if err != nil {
+		return &FIDO2Config{ConfigErr: &ConfigError{Operation: opLoadConfig, Err: err}}
+	}
+	if xcfg.FIDO2.Storage != "" {
+		viper.SetDefault("fido2.storage", xcfg.FIDO2.Storage)
+	}
+	if xcfg.FIDO2.StoragePath != "" {
+		viper.SetDefault("fido2.storage_path", xcfg.FIDO2.StoragePath)
+	}
+	if xcfg.FIDO2.DeviceName != "" {
+		viper.SetDefault("fido2.name", xcfg.FIDO2.DeviceName)
+	}
+	if xcfg.FIDO2.Attestation != "" {
+		viper.SetDefault("fido2.attestation", xcfg.FIDO2.Attestation)
 	}
 
 	cfg := &FIDO2Config{
@@ -639,6 +652,16 @@ func buildFIDO2Config() *FIDO2Config {
 	cfg.PlatformSRKPIN, cfg.PlatformSRKPINErr = resolveFIDO2PlatformSRKPIN()
 
 	return cfg
+}
+
+// loadFIDO2Config is buildFIDO2Config for a command: it returns the config
+// load error, so the command stops before it opens a store on defaults.
+func loadFIDO2Config() (*FIDO2Config, error) {
+	cfg := buildFIDO2Config()
+	if cfg.ConfigErr != nil {
+		return nil, cfg.ConfigErr
+	}
+	return cfg, nil
 }
 
 // fido2SetPINSource is the one way the initial FIDO2 PIN to establish enters

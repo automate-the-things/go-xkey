@@ -210,7 +210,10 @@ func runFIDO2ProvisionAttestation(cmd *cobra.Command, _ []string) (err error) {
 	}
 	socketPath := resolvedSocketPath(cmd)
 
-	cfg := buildFIDO2Config()
+	cfg, err := loadFIDO2Config()
+	if err != nil {
+		return err
+	}
 
 	// A memory-backed authenticator discards its state with the process, so a
 	// key generated here would be gone before the daemon ever read it — the
