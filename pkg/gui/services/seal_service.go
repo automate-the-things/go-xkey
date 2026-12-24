@@ -976,7 +976,7 @@ type sealedObject struct {
 // leftError reports that the object was left on the TPM because of cause, or
 // may have been if it is uncertain. The error matches ErrSealObjectLeft.
 func (o sealedObject) leftError(cause error) error {
-	var sentinel error = ErrSealObjectLeft
+	sentinel := ErrSealObjectLeft
 	if o.uncertain {
 		sentinel = objectMayRemainError{}
 	}
