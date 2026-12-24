@@ -14,10 +14,6 @@ export function GetConfig() {
   return window['go']['gui']['App']['GetConfig']();
 }
 
-export function GetStartupError() {
-  return window['go']['gui']['App']['GetStartupError']();
-}
-
 export function GetStatus() {
   return window['go']['gui']['App']['GetStatus']();
 }

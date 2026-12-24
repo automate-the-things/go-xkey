@@ -306,6 +306,7 @@ func TestInitializeDataDir_AuditSinkFailureFailsInit(t *testing.T) {
 // dataReady stays false and no store serves operations without auditing.
 func TestStartDataDirServices_AuditSinkFailureStopsStartup(t *testing.T) {
 	app := newMinimalApp(t)
+	app.appService = services.NewAppService(nil)
 	require.NoError(t, app.barrierService.Initialize("test-password", "passphrase"))
 	require.NoError(t, app.barrierService.GetBackend().Put(context.Background(), auditBarrierPrefix+"not-a-record", []byte("x")))
 
@@ -313,7 +314,7 @@ func TestStartDataDirServices_AuditSinkFailureStopsStartup(t *testing.T) {
 	assert.False(t, app.dataReady.Load(), "post-data-dir startup must not run")
 	assert.False(t, app.dataDirInit)
 	assert.Nil(t, app.staticpwStore)
-	assert.Contains(t, app.GetStartupError(), "audit store unavailable")
+	assert.Contains(t, app.GetStatus().StartupError, "audit store unavailable")
 }
 
 // A second xkey on the same data dir cannot open the same audit chain: the

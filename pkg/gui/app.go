@@ -246,7 +246,7 @@ type App struct {
 
 	// startupError is what stopped the last start of the data directory
 	// services, "" when they run. It can occur before the window listens for
-	// events, so the window reads it too (GetStartupError).
+	// events, so GetStatus carries it too.
 	startupError atomic.Value
 
 	tray    *TrayManager
@@ -3702,7 +3702,7 @@ func (a *App) reportDataDirError(err error) {
 	a.setStartupError(err.Error())
 }
 
-// setStartupError keeps message for GetStartupError and sends it to the
+// setStartupError keeps message for GetStatus and sends it to the
 // window. An empty message says that the fault is gone.
 func (a *App) setStartupError(message string) {
 	a.startupError.Store(message)
@@ -3782,7 +3782,7 @@ func (a *App) postDataDirStartup() {
 	// The stores are open: start the IPC server for the native messaging
 	// host and PKCS#11 module if local app access is on.
 	a.dataReady.Store(true)
-	if a.GetStartupError() != "" {
+	if a.startupErrorText() != "" {
 		a.setStartupError("")
 	}
 	go a.autoConnect(*a.config)
@@ -4376,12 +4376,14 @@ func (a *App) EmitEvent(event events.Event) {
 
 // GetStatus returns the current application status.
 func (a *App) GetStatus() *services.AppStatus {
-	return a.appService.GetStatus()
+	status := a.appService.GetStatus()
+	status.StartupError = a.startupErrorText()
+	return status
 }
 
-// GetStartupError returns what stopped the services of the data directory from
-// starting, or an empty string.
-func (a *App) GetStartupError() string {
+// startupErrorText returns what stopped the services of the data directory
+// from starting, or an empty string.
+func (a *App) startupErrorText() string {
 	message, _ := a.startupError.Load().(string)
 	return message
 }

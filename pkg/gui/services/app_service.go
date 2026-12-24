@@ -61,6 +61,9 @@ type AppStatus struct {
 	PINStrategy      string `json:"pin_strategy"`
 	SealStrategy     string `json:"seal_strategy"`
 	HardwareBacked   bool   `json:"hardware_backed"`
+	// StartupError is what stopped the services of the data directory from
+	// starting. Only the status of the app itself (App.GetStatus) carries it.
+	StartupError string `json:"startup_error,omitempty"`
 }
 
 // IdentityConfig stores default X.509 subject fields used as defaults

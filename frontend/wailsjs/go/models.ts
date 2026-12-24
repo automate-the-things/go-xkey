@@ -1193,6 +1193,7 @@ export namespace services {
 	    pin_strategy: string;
 	    seal_strategy: string;
 	    hardware_backed: boolean;
+	    startup_error?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new AppStatus(source);
@@ -1226,6 +1227,7 @@ export namespace services {
 	        this.pin_strategy = source["pin_strategy"];
 	        this.seal_strategy = source["seal_strategy"];
 	        this.hardware_backed = source["hardware_backed"];
+	        this.startup_error = source["startup_error"];
 	    }
 	}
 	export class AttestCertInfo {
