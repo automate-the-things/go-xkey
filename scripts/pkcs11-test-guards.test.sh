@@ -76,14 +76,16 @@ chmod +x "$WORK/bin/go" "$WORK/bin/softhsm2-util" "$WORK/bin/real-go"
 
 # test_package DIR FILE TEST writes a package with one passing test to the
 # module. The test has the build constraint of FILE, the repository's test file
-# in DIR. The package also has a file without a constraint: go test passes on
-# it when the tags leave the test out, as it does in the repository.
+# in DIR. The package also has a test without a constraint, which no selector of
+# the recipes matches: go test passes when the tags leave the first test out, as
+# it does in the repository, and runs the second when a recipe has no -run.
 test_package() {
 	local constraint
 	constraint=$(grep -m 1 '^//go:build ' "$ROOT/$1$2") ||
 		{ echo "$1$2 has no build constraint" >&2; exit 1; }
 	mkdir -p "$WORK/module/$1"
-	printf 'package stub\n' >"$WORK/module/$1/stub.go"
+	printf 'package stub\n\nimport "testing"\n\nfunc TestNotSelected(t *testing.T) {}\n' \
+		>"${WORK:?}/module/$1/other_test.go"
 	printf '%s\n\npackage stub\n\nimport "testing"\n\nfunc %s(t *testing.T) {}\n' \
 		"$constraint" "$3" >"$WORK/module/$1/stub_test.go"
 }
@@ -214,6 +216,11 @@ for pkg in "$FIDO2_PKG" "$CERT_PKG" "$KEY_PKG"; do
 		no "$pkg has no test without the tag" "no test in $pkg matches" "$OUT"
 	fi
 done
+if [[ "$OUT" != *TestNotSelected* ]]; then
+	ok "no recipe runs a test that its selector leaves out"
+else
+	no "no recipe runs a test that its selector leaves out" "no TestNotSelected" "$OUT"
+fi
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
