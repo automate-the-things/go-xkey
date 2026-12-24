@@ -495,7 +495,7 @@ func TestSoftHSM_ProcessLeavesNothing(t *testing.T) {
 		"^(TestSoftHSM_PackageHasConfig|TestWebAuthnFlow_AllBackends_ES256)$/^PKCS11$",
 		needTokenEnv+"=1",
 		pkcs11ModuleEnv+"="+library,
-		pkcs11LabelEnv+"=xkey-clean-up-test",
+		pkcs11LabelEnv+"=clean-up-test",
 		pkcs11PINEnv+"=246813",
 		pkcs11SOPINEnv+"=13572468")
 
