@@ -339,6 +339,80 @@ func TestTrustBootstrap_ConfigFileRefusals(t *testing.T) {
 	}
 }
 
+// loadedBootstrapConfig loads text as the configuration file and returns the
+// bootstrap.Config built from it. The command that loads the file stops at its
+// unknown method, before it opens a connection.
+func loadedBootstrapConfig(t *testing.T, text string) *bootstrap.Config {
+	t.Helper()
+	_, err := executeTrustBootstrap(t, text, "--method", "carrier-pigeon")
+	require.ErrorIs(t, err, ErrTrustInvalidMethod)
+	cfg, err := buildBootstrapConfig(&cobra.Command{})
+	require.NoError(t, err)
+	return cfg
+}
+
+// enabledMethods lists the methods that have a section in cfg.
+func enabledMethods(cfg *bootstrap.Config) []string {
+	var methods []string
+	if cfg.DANE != nil {
+		methods = append(methods, "dane")
+	}
+	if cfg.Noise != nil {
+		methods = append(methods, "noise")
+	}
+	if cfg.SPKI != nil {
+		methods = append(methods, "spki")
+	}
+	if cfg.Direct != nil {
+		methods = append(methods, "direct")
+	}
+	return methods
+}
+
+// TestTrustBootstrap_ConfigFileAddressWhiteSpace: an address of only white
+// space is a missing one and does not enable its method. White space around an
+// address is dropped.
+func TestTrustBootstrap_ConfigFileAddressWhiteSpace(t *testing.T) {
+	const (
+		serverURL = "https://kms.example.invalid"
+		noiseAddr = "kms.example.invalid:8445"
+		blank     = " \t\n "
+	)
+	// file returns a configuration with one method section.
+	file := func(shared, method, key, address string) string {
+		return fmt.Sprintf("trust:\n  bootstrap:\n    server_url: %q\n    %s: {%s: %q}\n",
+			shared, method, key, address)
+	}
+
+	for _, tt := range []struct{ method, key, address string }{
+		{"dane", "server_url", serverURL},
+		{"noise", "server_addr", noiseAddr},
+		{"spki", "server_url", serverURL},
+		{"direct", "server_url", serverURL},
+	} {
+		t.Run(tt.method+" blank", func(t *testing.T) {
+			cfg := loadedBootstrapConfig(t, file(serverURL, tt.method, tt.key, blank))
+			assert.Empty(t, enabledMethods(cfg))
+			assert.Equal(t, serverURL, cfg.ServerURL)
+		})
+		t.Run(tt.method+" padded", func(t *testing.T) {
+			cfg := loadedBootstrapConfig(t,
+				file(blank+serverURL+blank, tt.method, tt.key, blank+tt.address+blank))
+			assert.Equal(t, []string{tt.method}, enabledMethods(cfg))
+			assert.Equal(t, serverURL, cfg.ServerURL)
+			if cfg.Noise != nil {
+				assert.Equal(t, noiseAddr, cfg.Noise.ServerAddr)
+			}
+		})
+	}
+
+	t.Run("shared blank", func(t *testing.T) {
+		cfg := loadedBootstrapConfig(t, file(blank, "noise", "server_addr", noiseAddr))
+		assert.Empty(t, cfg.ServerURL)
+		assert.Equal(t, noiseAddr, bootstrapServer(cfg))
+	})
+}
+
 // TestTrustBootstrap_ConfigFileWithoutSection: without the section the
 // bootstrap has no method to use, and the store stays under the data
 // directory.
