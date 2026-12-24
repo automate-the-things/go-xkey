@@ -84,7 +84,13 @@ describe('Seal view', () => {
     await waitFor(() => expect(seal.UnsealData).toHaveBeenCalledWith('b1', 'fallback'));
   });
 
-  async function submitSeal(view: ReturnType<typeof render>): Promise<void> {
+  /** The queries of a rendered view that submitSeal needs. */
+  interface SealFormQueries {
+    getByText(text: string): HTMLElement;
+    getByRole(role: string): HTMLElement;
+  }
+
+  async function submitSeal(view: SealFormQueries): Promise<void> {
     await waitFor(() => expect(view.getByText('Seal New Data')).not.toBeDisabled());
     await fireEvent.click(view.getByText('Seal New Data'));
     const dialog = view.getByRole('dialog');
