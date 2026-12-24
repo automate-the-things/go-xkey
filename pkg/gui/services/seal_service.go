@@ -842,7 +842,7 @@ func (s *SealService) SealData(req *SealRequest) (entry *SealedBlobEntry, retErr
 		if err := s.tpmPolicies.assignLocal(ctx, xkms.TPMObjectKindSealed, objectName, req.TPMPolicy); err != nil {
 			// An object the registry does not know would keep its policy
 			// from ever being deleted safely, so it does not survive.
-			return nil, errors.Join(err, s.deleteUnsavedObject(context.WithoutCancel(ctx), objectName))
+			return nil, errors.Join(err, s.deleteObject(context.WithoutCancel(ctx), objectName))
 		}
 	}
 
@@ -916,12 +916,10 @@ func (s *SealService) SealData(req *SealRequest) (entry *SealedBlobEntry, retErr
 // failed. The storage can report an error for a record it did store, so the
 // record is removed before the TPM object. The object stays, and the error
 // names it, when the record cannot be read or removed: a record is never
-// left without its object. The caller holds s.mu.
+// left without its object. The record is removed also if there is no TPM
+// policy service to remove the object with. The caller holds s.mu.
 func (s *SealService) discardUnsaved(ctx context.Context, id string) error {
 	name := sealedObjectPrefix + id
-	if s.localTPMPolicies() == nil {
-		return objectLeftError(name, ErrTPMPolicyUnavailable)
-	}
 	_, err := s.readBlob(ctx, id)
 	if err == nil || errors.Is(err, ErrSealUnmarshalFailed) {
 		err = s.deleteRecord(ctx, id)
@@ -929,17 +927,16 @@ func (s *SealService) discardUnsaved(ctx context.Context, id string) error {
 	if err != nil && !errors.Is(err, ErrSealBlobNotFound) {
 		return objectLeftError(name, err)
 	}
-	return s.deleteUnsavedObject(ctx, name)
+	return s.deleteObject(ctx, name)
 }
 
-// deleteUnsavedObject removes a TPM object that no record refers to, with an
-// error that names the object if it stays.
-func (s *SealService) deleteUnsavedObject(ctx context.Context, name string) error {
-	policies := s.localTPMPolicies()
-	if policies == nil {
+// deleteObject removes a TPM object that no record refers to, with its policy
+// assignment. If the object stays, the error names it.
+func (s *SealService) deleteObject(ctx context.Context, name string) error {
+	if s.localTPMPolicies() == nil {
 		return objectLeftError(name, ErrTPMPolicyUnavailable)
 	}
-	if err := policies.DeleteObject(ctx, name); err != nil {
+	if err := s.tpmPolicies.deleteLocalObject(ctx, name); err != nil {
 		return objectLeftError(name, err)
 	}
 	return nil
