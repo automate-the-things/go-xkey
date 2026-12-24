@@ -15,6 +15,7 @@ package services
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -23,6 +24,8 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
+	"io"
 	"math/big"
 	"net"
 	"os"
@@ -34,7 +37,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/automate-the-things/go-xkey/pkg/ipc"
-	"github.com/jeremyhahn/go-xkms/pkg/xkeysigner"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
@@ -188,9 +190,91 @@ func TestPKCS11IPC_PIVRefusals_ReachTheClient(t *testing.T) {
 	}
 }
 
-// TestPKCS11IPC_XkeysignerTLSHandshake authenticates a TLS 1.3 client with the
-// key and certificate in slot 9a. xkeysigner names the slot and no backend.
-func TestPKCS11IPC_XkeysignerTLSHandshake(t *testing.T) {
+// pivSocketSigner is a crypto.Signer over the IPC socket for the ECDSA key in
+// a PIV slot. It names the slot and no backend, as the xkey signer of go-xkms
+// does. The JSON names are written out here and not taken from the types of
+// the server, so a changed name on the server makes the handshake fail.
+type pivSocketSigner struct {
+	socketPath string
+	slot       string
+	cert       *x509.Certificate
+}
+
+// newPIVSocketSigner returns a signer for the certificate in slot.
+func newPIVSocketSigner(socketPath, slot string) (*pivSocketSigner, error) {
+	s := &pivSocketSigner{socketPath: socketPath, slot: slot}
+	var result struct {
+		PIVCert struct {
+			Certificate []byte `json:"certificate"`
+		} `json:"get_piv_certificate"`
+	}
+	err := s.request(map[string]any{
+		"action":              "get_piv_certificate",
+		"get_piv_certificate": map[string]any{"backend": "", "slot": slot, "format": "pem"},
+	}, &result)
+	if err != nil {
+		return nil, err
+	}
+	block, _ := pem.Decode(result.PIVCert.Certificate)
+	if block == nil {
+		return nil, errors.New("the certificate is not PEM")
+	}
+	s.cert, err = x509.ParseCertificate(block.Bytes)
+	return s, err
+}
+
+// Public returns the public key of the certificate in the slot.
+func (s *pivSocketSigner) Public() crypto.PublicKey { return s.cert.PublicKey }
+
+// Sign asks the server to sign digest with the key in the slot.
+func (s *pivSocketSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	var result struct {
+		Sign struct {
+			Signature []byte `json:"signature"`
+		} `json:"sign"`
+	}
+	err := s.request(map[string]any{
+		"action": "sign",
+		"sign": map[string]any{
+			"backend": "", "key_id": "piv-" + s.slot, "data": digest,
+			"hash": opts.HashFunc().String(), "data_is_digest": true,
+		},
+	}, &result)
+	return result.Sign.Signature, err
+}
+
+// request sends payload over a new connection and decodes the PKCS#11 part of
+// the response into result. It runs in the goroutine of the TLS client, so it
+// returns its errors and does not stop the test.
+func (s *pivSocketSigner) request(payload map[string]any, result any) error {
+	conn, err := net.Dial("unix", s.socketPath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	if err := conn.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		return err
+	}
+	if err := json.NewEncoder(conn).Encode(map[string]any{"type": "pkcs11", "pkcs11": payload}); err != nil {
+		return err
+	}
+	var resp struct {
+		Status string          `json:"status"`
+		Error  string          `json:"error"`
+		PKCS11 json.RawMessage `json:"pkcs11"`
+	}
+	if err := json.NewDecoder(conn).Decode(&resp); err != nil {
+		return err
+	}
+	if resp.Status != "ok" {
+		return errors.New("refused by the IPC server: " + resp.Error)
+	}
+	return json.Unmarshal(resp.PKCS11, result)
+}
+
+// TestPKCS11IPC_PIVSlotTLSHandshake authenticates a TLS 1.3 client with the
+// key and certificate in slot 9a, through the socket and without a backend.
+func TestPKCS11IPC_PIVSlotTLSHandshake(t *testing.T) {
 	for _, tc := range []struct{ backend, keyID, statedSlot string }{
 		{backend: "software", keyID: "piv-9a"},
 		{backend: secondPIVBackend, keyID: "login", statedSlot: "9a"},
@@ -209,12 +293,18 @@ func TestPKCS11IPC_XkeysignerTLSHandshake(t *testing.T) {
 			f.piv.SetBackend(tc.backend)
 
 			serverCert, serverPEM := newTLSTestServerCert(t)
-			clientConfig, err := xkeysigner.TLSClientConfig(&xkeysigner.TLSConfig{
-				SignerConfig: &xkeysigner.SignerConfig{SocketPath: f.serveIPC(t), Slot: "9a"},
-				CACertPEM:    serverPEM,
-				ServerName:   tlsTestServer,
-			})
+			serverCAs := x509.NewCertPool()
+			require.True(t, serverCAs.AppendCertsFromPEM(serverPEM))
+			signer, err := newPIVSocketSigner(f.serveIPC(t), "9a")
 			require.NoError(t, err)
+			clientConfig := &tls.Config{
+				Certificates: []tls.Certificate{{
+					Certificate: [][]byte{signer.cert.Raw}, PrivateKey: signer, Leaf: signer.cert,
+				}},
+				RootCAs:    serverCAs,
+				ServerName: tlsTestServer,
+				MinVersion: tls.VersionTLS13,
+			}
 			clientCAs := x509.NewCertPool()
 			clientCAs.AddCert(clientCert)
 
