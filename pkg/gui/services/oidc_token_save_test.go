@@ -796,7 +796,7 @@ func TestOIDCService_Login_EndedDuringLogin(t *testing.T) {
 				go func() { ended <- tt.end(svc) }()
 				select {
 				case <-live.Done():
-				case <-time.After(10 * time.Second):
+				case <-time.After(5 * time.Second): // Less than loginResult waits.
 					t.Error("the logins of the provider were not ended")
 				}
 			}
@@ -925,15 +925,14 @@ func TestOIDCService_Login_AWSProviderDeleted(t *testing.T) {
 			removed := make(chan struct{})
 			go func() {
 				defer close(removed)
-				if commandRuns && assert.Eventually(t, hasStarted, 20*time.Second, 20*time.Millisecond) {
+				if commandRuns && assert.Eventually(t, hasStarted, 5*time.Second, 20*time.Millisecond) {
 					remove()
 				}
 			}()
-			begin := time.Now()
+			// loginResult fails the test if the command is not ended.
 			result := loginResult(t, svc, "p")
 			<-removed
 			assert.False(t, result.Success)
-			assert.Less(t, time.Since(begin), 50*time.Second, "the command was not ended")
 			assert.Equal(t, commandRuns, hasStarted(), "command")
 			assert.False(t, refreshRuns(svc), "the auto-refresh started")
 		})
