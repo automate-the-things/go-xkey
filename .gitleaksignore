@@ -1,5 +1,11 @@
 # gitleaks false positives, one fingerprint per line (commit:file:rule:line).
 #
+# generic-api-key in the FIDO2 integration tests (PR #203): the value of the
+# constant pkcs11TokenLabelEnv is the name of an environment variable,
+# PKCS11_TOKEN_LABEL. No secret. The constant is now pkcs11LabelEnv; the commit
+# cannot be rewritten.
+49b61af2b66188cc9d576c2c1dff13959e3e7674:test/integration/fido2/backend_test.go:generic-api-key:324
+#
 # generic-api-key in the oidccredentials suite's xkmsd environment: the match
 # is environment variable names joined to test-harness fields, no secret value.
 # The finding is in a commit of PR #14 that cannot be rewritten. The same

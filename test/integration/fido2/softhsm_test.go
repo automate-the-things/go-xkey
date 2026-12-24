@@ -486,7 +486,7 @@ func TestSoftHSM_ProcessLeavesNothing(t *testing.T) {
 	}
 	require.NoError(t, err)
 	t.Setenv(pkcs11ModuleEnv, filepath.Join(t.TempDir(), "other-module.so"))
-	t.Setenv(pkcs11TokenLabelEnv, "caller-token")
+	t.Setenv(pkcs11LabelEnv, "caller-token")
 	t.Setenv(pkcs11PINEnv, "0")
 	t.Setenv(pkcs11SOPINEnv, "0")
 	tmp := t.TempDir()
@@ -495,7 +495,7 @@ func TestSoftHSM_ProcessLeavesNothing(t *testing.T) {
 		"^(TestSoftHSM_PackageHasConfig|TestWebAuthnFlow_AllBackends_ES256)$/^PKCS11$",
 		needTokenEnv+"=1",
 		pkcs11ModuleEnv+"="+library,
-		pkcs11TokenLabelEnv+"=xkey-clean-up-test",
+		pkcs11LabelEnv+"=xkey-clean-up-test",
 		pkcs11PINEnv+"=246813",
 		pkcs11SOPINEnv+"=13572468")
 
@@ -518,7 +518,7 @@ func withoutPKCS11(env []string) []string {
 func TestSoftHSM_ProcessEnvironment(t *testing.T) {
 	env := []string{
 		"HOME=/home/PKCS11",
-		pkcs11ModuleEnv + "=a", pkcs11TokenLabelEnv + "=b", pkcs11PINEnv + "=c", pkcs11SOPINEnv + "=d",
+		pkcs11ModuleEnv + "=a", pkcs11LabelEnv + "=b", pkcs11PINEnv + "=c", pkcs11SOPINEnv + "=d",
 		"PKCS11_MODULE_PATH=e", "XKEY_PIV_PKCS11_PIN=f", softHSMConfEnv + "=g",
 		"PATH=/usr/bin",
 	}

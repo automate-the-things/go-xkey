@@ -320,10 +320,10 @@ func initTPM2BackendAdapter() (keybackend.FIDO2KeyBackend, error) {
 
 // The variables that select the PKCS#11 module and token of the tests.
 const (
-	pkcs11ModuleEnv     = "PKCS11_MODULE"
-	pkcs11TokenLabelEnv = "PKCS11_TOKEN_LABEL"
-	pkcs11PINEnv        = "PKCS11_PIN"
-	pkcs11SOPINEnv      = "PKCS11_SO_PIN"
+	pkcs11ModuleEnv = "PKCS11_MODULE"
+	pkcs11LabelEnv  = "PKCS11_TOKEN_LABEL"
+	pkcs11PINEnv    = "PKCS11_PIN"
+	pkcs11SOPINEnv  = "PKCS11_SO_PIN"
 )
 
 // defaultSoftHSMLibrary is the module that the tests load by default.
@@ -334,7 +334,7 @@ const defaultSoftHSMLibrary = "/usr/lib/softhsm/libsofthsm2.so"
 // SoftHSM config and token directory, so the machine needs only the library.
 func newPKCS11BackendAdapter() (keybackend.FIDO2KeyBackend, error) {
 	library := pkcs11Library()
-	tokenLabel := envOrDefault(pkcs11TokenLabelEnv, "test-token")
+	tokenLabel := envOrDefault(pkcs11LabelEnv, "test-token")
 	pin := envOrDefault(pkcs11PINEnv, "1234")
 	soPin := envOrDefault(pkcs11SOPINEnv, "1234")
 
