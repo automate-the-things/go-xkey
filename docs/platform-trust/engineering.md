@@ -1,6 +1,6 @@
 # Platform Trust — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-12-24
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -84,7 +84,8 @@ three cannot drift
 - **A fetched bundle is filed under `bootstrap-ca`.** `trust bootstrap`,
   `trust fetch`/`import-platform` and the GUI's `ImportFromTrustStrap` all file
   through `truststore.BootstrapImportOptions(server)` — purpose `bootstrap-ca`,
-  source `platform:<host>` — never auto-classified
+  source `platform:<host>` — never auto-classified. For `trust bootstrap` the
+  host is the one of the method that succeeded
   (`TestRunTrustBootstrap_FilesBundleUnderBootstrapCA`,
   `TestTrustFetch_PinnedHappyPath`,
   `TestImportFromTrustStrap_FilesUnderBootstrapCA`).
@@ -155,6 +156,11 @@ what tells them apart.
 **Fail closed:** an SPKI mismatch, a DANE record that does not validate, a Noise
 key mismatch, or an unverifiable bundle all refuse to store anything.
 
+Settings that `trust bootstrap` refuses fail before any connection, and the
+store does not change: `ErrTrustServerURLNotHTTPS`, `ErrTrustServerURLConflict`,
+`ErrTrustInvalidBootstrapSettings` and `ErrTrustInvalidPerMethodTimeout`
+(`cmd/xkey/cmd/trust.go`).
+
 `fetch`/`import-platform` errors are all typed sentinels declared in
 `cmd/xkey/cmd/trust_fetch.go:30-43`:
 
@@ -181,8 +187,14 @@ success output instead
 
 ## Configuration
 
-`--method` selects and orders the bootstrap modes; `--timeout` (default `60s`)
-bounds the whole operation. `--source` on `trust add` records provenance —
+`trust bootstrap` reads the `trust.bootstrap` section of the configuration file
+(`TrustBootstrapConfig`, `pkg/config/config.go`); [`cli.md`](cli.md) has an
+example and the keys. Every server URL must be `https`. `--method` selects and
+orders the bootstrap modes and wins over `method_order`; `--timeout` (default
+`60s`) bounds the whole operation. A value of the wrong type in this section
+does not fail the load: only `trust bootstrap` reports it and refuses.
+
+`--source` on `trust add` records provenance —
 `manual`, `url:…`, `file:…` — which is the only record of where an anchor came
 from once it is in the store.
 
@@ -202,7 +214,8 @@ remove what `trust install` put into the system store.
 
 `fetch`/`import-platform` persist through the same `go-xkms/pkg/attestation/truststore`
 `FileStore` every other `trust` verb uses (`openTrustStore`,
-`cmd/xkey/cmd/trust.go:399`) — there is no separate store for
+`cmd/xkey/cmd/trust.go`): the directory in `trust.store_path`, or `trust` in the
+data directory when the key is not set. There is no separate store for
 platform-fetched certificates.
 
 With an xkmsd endpoint configured, no local store is opened: every `trust`
