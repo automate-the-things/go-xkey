@@ -409,14 +409,19 @@ var trustSettings = func() xkeyconfig.TrustConfig {
 }
 
 // trustStoreDir resolves the trust store directory. An explicit
-// trust.store_path config value wins; otherwise the store lives at
+// trust.store_path config value wins, where a relative path in the
+// configuration file starts from the directory of that file; otherwise the store lives at
 // <dataDir>/trust with the data directory resolved through the CLI's
 // single chain (featureDataDir), so XKEY_HOME, portable mode,
 // XKEY_DATA_DIR and `data_dir` all apply. Every opener of the store —
 // openTrustStore and the browser launcher — resolves through here so the
 // path is spelled exactly once.
 func trustStoreDir() (string, error) {
-	if storePath := trustSettings().StorePath; storePath != "" {
+	storePath, err := trustSettings().ResolveStorePath()
+	if err != nil {
+		return "", err
+	}
+	if storePath != "" {
 		return storePath, nil
 	}
 	return featureDataDir(trustDataSubdir)

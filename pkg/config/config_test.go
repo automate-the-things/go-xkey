@@ -384,6 +384,50 @@ func TestLoadFromPath_TrustEnvironment(t *testing.T) {
 	assert.Equal(t, "https://kms.example.invalid", trust.Bootstrap.ServerURL)
 }
 
+// TestTrustConfig_ResolveStorePath: a relative path in the file starts from
+// the directory of the file. One from the environment, or in a configuration
+// that no file was read for, is an error of the path and not of the load.
+func TestTrustConfig_ResolveStorePath(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	load := func(t *testing.T, name, storePath string) TrustConfig {
+		t.Helper()
+		require.NoError(t, os.MkdirAll(filepath.Dir(name), 0o700))
+		require.NoError(t, os.WriteFile(name, []byte("trust:\n  store_path: "+storePath+"\n"), 0o600))
+		cfg, err := LoadFromPath(name)
+		require.NoError(t, err)
+		return cfg.Trust
+	}
+	for _, tt := range []struct{ name, file, storePath, want string }{
+		{"not set", filepath.Join(dir, "a", "xkey.yaml"), `""`, ""},
+		{"absolute", filepath.Join(dir, "b", "xkey.yaml"), "/srv/trust", "/srv/trust"},
+		{"relative", filepath.Join(dir, "c", "xkey.yaml"), "stores/trust", filepath.Join(dir, "c", "stores", "trust")},
+		{"parent", filepath.Join(dir, "d", "xkey.yaml"), "../trust", filepath.Join(dir, "trust")},
+		{"relative file name", filepath.Join("e", "xkey.yaml"), "trust", filepath.Join(dir, "e", "trust")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := load(t, tt.file, tt.storePath).ResolveStorePath()
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+	t.Run("relative from the environment", func(t *testing.T) {
+		t.Setenv("XKEY_TRUST_STORE_PATH", "env/trust")
+		_, err := load(t, filepath.Join(dir, "f", "xkey.yaml"), "file/trust").ResolveStorePath()
+		require.ErrorIs(t, err, ErrTrustStorePathRelative)
+	})
+	t.Run("absolute from the environment", func(t *testing.T) {
+		t.Setenv("XKEY_TRUST_STORE_PATH", "/env/trust")
+		got, err := load(t, filepath.Join(dir, "g", "xkey.yaml"), "file/trust").ResolveStorePath()
+		require.NoError(t, err)
+		assert.Equal(t, "/env/trust", got)
+	})
+	t.Run("no file", func(t *testing.T) {
+		_, err := TrustConfig{StorePath: "trust"}.ResolveStorePath()
+		require.ErrorIs(t, err, ErrTrustStorePathRelative)
+	})
+}
+
 // TestLoadFromPath_TrustUnparsableTimeout: the bootstrap refuses a timeout it
 // cannot parse; loading the file for any other command does not.
 func TestLoadFromPath_TrustUnparsableTimeout(t *testing.T) {

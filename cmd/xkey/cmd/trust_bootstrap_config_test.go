@@ -56,14 +56,20 @@ func executeTrustBootstrap(t *testing.T, text string, args ...string) (string, e
 // `xkey --config <file>` with args, as executeTrustBootstrap does.
 func executeWithConfigFile(t *testing.T, text string, args ...string) (string, error) {
 	t.Helper()
+	path := filepath.Join(t.TempDir(), "xkey.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
+	return executeWithConfigPath(t, path, args...)
+}
+
+// executeWithConfigPath runs `xkey --config <path>` with args, as
+// executeTrustBootstrap does.
+func executeWithConfigPath(t *testing.T, path string, args ...string) (string, error) {
+	t.Helper()
 	resetCommandFlagsForTest(t, RootCmd)
 	isolateXKMSdEndpoint(t)
 	t.Setenv("XKEY_HOME", t.TempDir())
 	previousHome := resolvedHome
 	t.Cleanup(func() { resolvedHome = previousHome })
-
-	path := filepath.Join(t.TempDir(), "xkey.yaml")
-	require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
 
 	var out bytes.Buffer
 	RootCmd.SetOut(&out)
@@ -697,6 +703,46 @@ func TestTrustList_BootstrapSettingOfWrongType(t *testing.T) {
 `, storeDir), "trust", "list")
 	require.NoError(t, err)
 	assert.Contains(t, out, "Listed CA")
+}
+
+// TestTrustStorePath_RelativeInConfigFile: runs from two working directories
+// open the same store, the one next to the configuration file, however
+// --config names the file.
+func TestTrustStorePath_RelativeInConfigFile(t *testing.T) {
+	root := t.TempDir()
+	configDir, first, second := filepath.Join(root, "config"), filepath.Join(root, "first"), filepath.Join(root, "second")
+	for _, dir := range []string{configDir, first, second} {
+		require.NoError(t, os.Mkdir(dir, 0o700))
+	}
+	path := filepath.Join(configDir, "xkey.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("trust:\n  store_path: stores/trust\n"), 0o600))
+	certPath := filepath.Join(root, "ca.pem")
+	require.NoError(t, os.WriteFile(certPath, newTestCertificatePEM(t, "Relative Store CA"), 0o600))
+
+	t.Chdir(first)
+	_, err := executeWithConfigPath(t, path, "trust", "add", certPath)
+	require.NoError(t, err)
+
+	t.Chdir(second)
+	out, err := executeWithConfigPath(t, filepath.Join("..", "config", "xkey.yaml"), "trust", "list")
+	require.NoError(t, err)
+	assert.Contains(t, out, "Relative Store CA")
+
+	requireStoredCertificates(t, filepath.Join(configDir, "stores", "trust"), 1)
+	assert.NoDirExists(t, filepath.Join(first, "stores"))
+	assert.NoDirExists(t, filepath.Join(second, "stores"))
+}
+
+// TestTrustStorePath_RelativeInEnvironment: a relative path from the
+// environment opens no store.
+func TestTrustStorePath_RelativeInEnvironment(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("XKEY_TRUST_STORE_PATH", "stores/trust")
+	_, err := executeWithConfigFile(t, "log:\n  level: warn\n", "trust", "list")
+	require.ErrorIs(t, err, ErrTrustStoreOpen)
+	require.ErrorIs(t, err, xkeyconfig.ErrTrustStorePathRelative)
+	assert.NoDirExists(t, filepath.Join(dir, "stores"))
 }
 
 // TestTrustBootstrap_ConfigFileWithoutSection: without the section the
