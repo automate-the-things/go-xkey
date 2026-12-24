@@ -556,15 +556,14 @@ func runOATHGenerate(cmd *cobra.Command, args []string) (err error) {
 }
 
 // nextOATHCode returns the next code of cred. An HOTP code is returned only
-// after the raised counter is saved: a code that was shown but not counted
-// would be given out a second time.
+// after the store has saved that its counter is used: a code that was shown but
+// not counted, or made from a counter already used, would be given out twice.
 func nextOATHCode(store oath.Store, cred *oath.Credential, gen *oath.Generator) (string, error) {
 	code, err := gen.Generate()
 	if err != nil || cred.Type != oath.TypeHOTP {
 		return code, err
 	}
-	gen.IncrementCounter()
-	if err := store.Update(cred); err != nil {
+	if err := store.UseCounter(cred); err != nil {
 		return "", &SentinelCauseError{Sentinel: errOATHCounterNotSaved, Cause: err}
 	}
 	return code, nil

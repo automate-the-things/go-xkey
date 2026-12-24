@@ -154,12 +154,34 @@ func (c *CompositeStore) Update(cred *Credential) error {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
+	store, err := c.route(cred)
+	if err != nil {
+		return err
+	}
+	return store.Update(cred)
+}
+
+// UseCounter routes the credential to its store as Update does.
+func (c *CompositeStore) UseCounter(cred *Credential) error {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	store, err := c.route(cred)
+	if err != nil {
+		return err
+	}
+	return store.UseCounter(cred)
+}
+
+// route returns the store that owns cred, and sets cred.BackendID when it is
+// empty. Must be called with at least a read lock held.
+func (c *CompositeStore) route(cred *Credential) (Store, error) {
 	backendID := cred.BackendID
 	if backendID == "" {
 		// Find which store owns this credential.
 		found, err := c.findOwner(cred.ID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		backendID = found
 		cred.BackendID = backendID
@@ -167,10 +189,9 @@ func (c *CompositeStore) Update(cred *Credential) error {
 
 	store, ok := c.stores[backendID]
 	if !ok {
-		return &BackendError{Err: ErrStoreNotFound, BackendID: backendID}
+		return nil, &BackendError{Err: ErrStoreNotFound, BackendID: backendID}
 	}
-
-	return store.Update(cred)
+	return store, nil
 }
 
 // Delete searches all registered stores and deletes the first credential

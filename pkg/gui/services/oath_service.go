@@ -276,10 +276,8 @@ func (s *OATHService) GenerateHOTP(id string) (*HOTPCode, error) {
 		return nil, err
 	}
 
-	// Increment counter and persist.
-	gen.IncrementCounter()
-	if updateErr := s.store.Update(cred); updateErr != nil {
-		return nil, updateErr
+	if useErr := s.store.UseCounter(cred); useErr != nil {
+		return nil, useErr
 	}
 
 	if auditErr := s.logOATHEvent(audit.OpOATHCodeGenerated, true, nil, map[string]any{"account_id": id, "type": "hotp"}); auditErr != nil {

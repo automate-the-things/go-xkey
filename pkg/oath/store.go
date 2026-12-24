@@ -16,6 +16,7 @@ package oath
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -29,14 +30,41 @@ import (
 var (
 	ErrStoreNotInitialized = errors.New("oath: store not initialized")
 	ErrStoreClosed         = errors.New("oath: store is closed")
+	ErrCounterChanged      = errors.New("oath: the counter changed since the code was made")
 )
+
+// CounterError reports a counter that UseCounter did not find in the store:
+// another code was made in the meantime. It unwraps to ErrCounterChanged.
+type CounterError struct {
+	ID     string // credential ID
+	Used   uint64 // counter the code was made from
+	Stored uint64 // counter the store holds
+}
+
+func (e *CounterError) Error() string {
+	return fmt.Sprintf("%v: used %d, stored %d", ErrCounterChanged, e.Used, e.Stored)
+}
+
+func (e *CounterError) Unwrap() error {
+	return ErrCounterChanged
+}
+
+// useCounter raises the counter of stored when it is still the one used was
+// read with.
+func useCounter(stored, used *Credential) error {
+	if stored.Counter != used.Counter {
+		return &CounterError{ID: stored.ID, Used: used.Counter, Stored: stored.Counter}
+	}
+	stored.Counter++
+	return nil
+}
 
 // Store defines the interface for OATH credential persistence.
 //
 // A store and its callers share no credential: Add and Update store a copy,
 // and Get and List return copies. A change to a credential reaches the store
-// only through Update. The caller releases each copy, and each credential it
-// passed in, with Credential.Destroy.
+// only through Update and UseCounter. The caller releases each copy, and each
+// credential it passed in, with Credential.Destroy.
 type Store interface {
 	// Add adds a copy of a new credential to the store.
 	Add(cred *Credential) error
@@ -49,6 +77,12 @@ type Store interface {
 
 	// Update replaces an existing credential with a copy of cred.
 	Update(cred *Credential) error
+
+	// UseCounter saves that a code was made from cred.Counter. When the store
+	// still holds that counter, it stores the next one and sets it in cred.
+	// Otherwise it changes nothing in cred and returns a *CounterError. Show
+	// the code only when UseCounter succeeds.
+	UseCounter(cred *Credential) error
 
 	// Delete removes a credential by ID or name.
 	Delete(idOrName string) error
@@ -213,6 +247,52 @@ func (s *FileStore) Update(cred *Credential) error {
 		return err
 	}
 	old.Destroy()
+	return nil
+}
+
+// UseCounter saves that a code was made from cred.Counter. It reads the file
+// again, compares and saves under a lock that every FileStore.UseCounter on
+// this path takes, in this process or another. Add, Update and Delete do not
+// take that lock. The store keeps what it read, so after a *CounterError the
+// next Get returns the counter that is in the file.
+func (s *FileStore) UseCounter(cred *Credential) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.closed {
+		return ErrStoreClosed
+	}
+
+	if err := cred.Validate(); err != nil {
+		return err
+	}
+
+	unlock, err := lockFile(s.path + ".lock")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	old := s.creds
+	if err := s.load(); err != nil {
+		return err
+	}
+	for _, c := range old {
+		c.Destroy()
+	}
+
+	stored, exists := s.creds[cred.ID]
+	if !exists {
+		return ErrCredentialNotFound
+	}
+	if err := useCounter(stored, cred); err != nil {
+		return err
+	}
+	if err := s.save(); err != nil {
+		stored.Counter = cred.Counter
+		return err
+	}
+	cred.Counter = stored.Counter
 	return nil
 }
 
@@ -437,6 +517,30 @@ func (s *MemoryStore) Update(cred *Credential) error {
 	}
 	s.creds[updated.ID] = updated
 	old.Destroy()
+	return nil
+}
+
+// UseCounter saves that a code was made from cred.Counter.
+func (s *MemoryStore) UseCounter(cred *Credential) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.closed {
+		return ErrStoreClosed
+	}
+
+	if err := cred.Validate(); err != nil {
+		return err
+	}
+
+	stored, exists := s.creds[cred.ID]
+	if !exists {
+		return ErrCredentialNotFound
+	}
+	if err := useCounter(stored, cred); err != nil {
+		return err
+	}
+	cred.Counter = stored.Counter
 	return nil
 }
 

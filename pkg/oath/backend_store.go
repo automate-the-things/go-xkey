@@ -22,6 +22,7 @@ import (
 	"sync"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/storage"
 )
 
 // BackendStore errors.
@@ -189,6 +190,85 @@ func (s *BackendStore) Update(cred *Credential) error {
 	}
 
 	return s.backend.Put(context.Background(), s.credKey(cred.ID), data)
+}
+
+// UseCounter saves that a code was made from cred.Counter. It reads the stored
+// credential again right before the write, and uses the conditional write of
+// the backend when there is one. That write is only as strong as the backend
+// makes it: the file engine compares and writes in one step for the users of
+// one opened engine, not for another process that opened the same directory.
+// Such a change between the read and the write is not seen, nor is any change
+// there when the backend has no conditional write.
+func (s *BackendStore) UseCounter(cred *Credential) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.closed {
+		return ErrBackendStoreClosed
+	}
+
+	if err := cred.Validate(); err != nil {
+		return err
+	}
+
+	ctx := context.Background()
+	key := s.credKey(cred.ID)
+	current, err := s.backend.Get(ctx, key)
+	if errors.Is(err, xkms.ErrStorageNotFound) {
+		return ErrCredentialNotFound
+	}
+	if err != nil {
+		return err
+	}
+
+	swapper, ok := s.backend.(storage.CompareAndSwapper)
+	if !ok {
+		next, err := usedCounterEntry(current, cred)
+		if err != nil {
+			return err
+		}
+		if err := s.backend.Put(ctx, key, next); err != nil {
+			return err
+		}
+		cred.Counter++
+		return nil
+	}
+
+	for {
+		next, err := usedCounterEntry(current, cred)
+		if err != nil {
+			return err
+		}
+		swapped, found, err := swapper.CompareAndSwap(ctx, key, current, next)
+		if err != nil {
+			return err
+		}
+		if swapped {
+			cred.Counter++
+			return nil
+		}
+		if found == nil {
+			return ErrCredentialNotFound
+		}
+		// Another store wrote first. Its value decides whether the counter
+		// is still unused.
+		current = found
+	}
+}
+
+// usedCounterEntry returns the entry that replaces the stored one when a code
+// was made from cred.Counter.
+func usedCounterEntry(entry []byte, cred *Credential) ([]byte, error) {
+	var stored Credential
+	if err := json.Unmarshal(entry, &stored); err != nil {
+		return nil, err
+	}
+	defer stored.Destroy()
+
+	if err := useCounter(&stored, cred); err != nil {
+		return nil, err
+	}
+	return json.Marshal(&stored)
 }
 
 // Delete removes a credential by ID or name.

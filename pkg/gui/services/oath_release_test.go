@@ -14,6 +14,7 @@
 package services
 
 import (
+	"path/filepath"
 	"sync"
 	"testing"
 
@@ -80,6 +81,54 @@ func TestOATHService_ReleasesItsCredentials(t *testing.T) {
 			assert.ErrorIs(t, err, oath.ErrInvalidSecret, "%s: the secret is not released", step.name)
 		}
 	}
+}
+
+// staleOATHStore lets another program use the counter right after Get.
+type staleOATHStore struct {
+	oath.Store
+	afterGet func()
+}
+
+func (s *staleOATHStore) Get(idOrName string) (*oath.Credential, error) {
+	cred, err := s.Store.Get(idOrName)
+	if after := s.afterGet; after != nil {
+		s.afterGet = nil
+		after()
+	}
+	return cred, err
+}
+
+func TestOATHService_GenerateHOTP_CounterUsedByAnotherStore(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "oath.json")
+	file, err := oath.NewFileStore(path)
+	require.NoError(t, err)
+	store := &staleOATHStore{Store: file}
+	defer func() { require.NoError(t, store.Close()) }()
+	svc := NewOATHService(store)
+	acct, err := svc.AddAccount(releaseHOTPURI)
+	require.NoError(t, err)
+
+	otherFile, err := oath.NewFileStore(path)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, otherFile.Close()) }()
+	other := NewOATHService(otherFile)
+	var shown *HOTPCode
+	store.afterGet = func() {
+		var otherErr error
+		shown, otherErr = other.GenerateHOTP(acct.ID)
+		require.NoError(t, otherErr)
+	}
+
+	code, err := svc.GenerateHOTP(acct.ID)
+	require.ErrorIs(t, err, oath.ErrCounterChanged)
+	assert.Nil(t, code, "the code of a used counter may not be shown")
+	require.NotNil(t, shown)
+	assert.Equal(t, uint64(1), shown.Counter)
+
+	code, err = svc.GenerateHOTP(acct.ID)
+	require.NoError(t, err, "the next request uses the counter of the file")
+	assert.Equal(t, uint64(2), code.Counter)
+	assert.NotEqual(t, shown.Code, code.Code)
 }
 
 func TestOATHService_GenerateHOTP_AtTheSameTime(t *testing.T) {

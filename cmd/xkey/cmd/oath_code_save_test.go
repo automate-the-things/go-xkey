@@ -74,6 +74,42 @@ func TestRunOATHGenerate_SaveFails_NoCode(t *testing.T) {
 	assert.Contains(t, stderr, "Bank: "+errOATHCounterNotSaved.Error())
 }
 
+// Two commands that read the same counter show one code between them.
+func TestNextOATHCode_CounterUsedByAnotherStore(t *testing.T) {
+	path := oathStorePath(t)
+	hotp := totpCredential("Bank")
+	hotp.ID = "bank-id"
+	hotp.Type = oath.TypeHOTP
+	hotp.Period = 0
+	addTestCredential(t, path, hotp)
+
+	var stores [2]oath.Store
+	var creds [2]*oath.Credential
+	for i := range stores {
+		store, err := oath.NewFileStore(path)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, store.Close()) }()
+		cred, err := store.Get("Bank")
+		require.NoError(t, err)
+		defer cred.Destroy()
+		stores[i], creds[i] = store, cred
+	}
+	next := func(i int) (string, error) {
+		gen, err := oath.NewGenerator(creds[i])
+		require.NoError(t, err)
+		return nextOATHCode(stores[i], creds[i], gen)
+	}
+
+	code, err := next(0)
+	require.NoError(t, err)
+	assert.Regexp(t, sixDigits, code)
+
+	code, err = next(1)
+	require.ErrorIs(t, err, errOATHCounterNotSaved)
+	require.ErrorIs(t, err, oath.ErrCounterChanged)
+	assert.Empty(t, code, "the code of a used counter may not be returned")
+}
+
 func TestRunOATHGenerate_SaveFails_ByIDAndName(t *testing.T) {
 	stdout, stderr := runOATHGenerateCaptured(t, readOnlyOATHStore(t), false, "bank-id", "Bank", "GitHub")
 
