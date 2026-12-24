@@ -132,7 +132,9 @@ func (s *AutoUnsealService) GetStatus() *AutoUnsealStatus {
 // Enable seals the passphrase with the specified backend, bound to
 // tpmPolicy on the tpm2 backend ("platform" or a named policy; the sealed
 // passphrase carries no password, so the tpm2 backend refuses an empty
-// policy), and stores the configuration for automatic unseal on startup.
+// policy), and stores the configuration for automatic unseal on startup. An
+// error that matches ErrAppConfigEventFailed means that auto-unseal is enabled
+// and that only the audit event of the configuration was not written.
 func (s *AutoUnsealService) Enable(passphrase, tpmPolicy, backend string) (*AutoUnsealResult, error) {
 	// Validate passphrase.
 	if len(passphrase) < autoUnsealMinPassphraseLength {
@@ -183,13 +185,11 @@ func (s *AutoUnsealService) Enable(passphrase, tpmPolicy, backend string) (*Auto
 	updated.AutoUnsealBackend = backend
 
 	if err := s.configSave(&updated); err != nil {
-		// Attempt cleanup: delete the sealed blob since config save failed.
-		deleteErr := s.sealSvc.DeleteBlob(entry.ID)
-		if deleteErr != nil {
-			s.log.Error("failed to clean up sealed blob after config save error",
-				"blob_id", entry.ID, "error", deleteErr)
+		if errors.Is(err, ErrAppConfigEventFailed) {
+			// The saved configuration names the blob, so it stays.
+			return nil, err
 		}
-		return nil, err
+		return nil, s.rollBackUnsaved(entry, err)
 	}
 
 	s.log.Info("auto-unseal enabled", "blob_id", entry.ID)
@@ -372,16 +372,13 @@ func (s *AutoUnsealService) Reseal() error {
 	// Update config to point to the new blob.
 	updated := *cfg
 	updated.AutoUnsealBlobID = entry.ID
-	if err := s.configSave(&updated); err != nil {
-		// Config save failed; delete the new blob to avoid orphans.
-		if deleteErr := s.sealSvc.DeleteBlob(entry.ID); deleteErr != nil {
-			s.log.Error("reseal: failed to clean up new blob after config save error",
-				"blob_id", entry.ID, "error", deleteErr)
-		}
-		return err
+	saveErr := s.configSave(&updated)
+	if saveErr != nil && !errors.Is(saveErr, ErrAppConfigEventFailed) {
+		return s.rollBackUnsaved(entry, saveErr)
 	}
 
-	// Config saved successfully; now safe to delete the old blob.
+	// The saved configuration names the new blob, also if only its audit
+	// event failed; now it is safe to delete the old one.
 	if err := s.sealSvc.DeleteBlob(oldBlobID); err != nil {
 		s.log.Warn("reseal: failed to delete old blob (orphaned)",
 			"blob_id", oldBlobID, "error", err)
@@ -389,5 +386,17 @@ func (s *AutoUnsealService) Reseal() error {
 
 	s.log.Info("reseal: auto-unseal blob refreshed",
 		"old_id", oldBlobID, "new_id", entry.ID)
-	return nil
+	return saveErr
+}
+
+// rollBackUnsaved deletes the new blob entry after the configuration that
+// names it was not saved because of saveErr. It returns saveErr, joined with
+// the error of the deletion if that fails.
+func (s *AutoUnsealService) rollBackUnsaved(entry *SealedBlobEntry, saveErr error) error {
+	if err := s.sealSvc.rollBackBlob(entry); err != nil {
+		s.log.Error("failed to clean up sealed blob after config save error",
+			"blob_id", entry.ID, "error", err)
+		return errors.Join(saveErr, err)
+	}
+	return saveErr
 }

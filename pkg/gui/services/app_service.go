@@ -491,7 +491,9 @@ func (s *AppService) GetConfig() *GUIConfigData {
 }
 
 // UpdateConfig replaces the GUI configuration and persists it via
-// the registered ConfigUpdater callback.
+// the registered ConfigUpdater callback. An error that matches
+// ErrAppConfigEventFailed means that cfg is in use and saved, and that only
+// its audit event was not written; after any other error it is not in use.
 func (s *AppService) UpdateConfig(cfg *GUIConfigData) error {
 	if cfg == nil {
 		return ErrAppConfigNil
@@ -499,16 +501,19 @@ func (s *AppService) UpdateConfig(cfg *GUIConfigData) error {
 	if s.configUpdater != nil {
 		if err := s.configUpdater(cfg); err != nil {
 			if auditErr := s.logConfigEvent(audit.OpConfigUpdated, false, err, nil); auditErr != nil {
-				return auditErr
+				return errors.Join(err, auditErr)
 			}
 			return err
 		}
 	}
 	old := s.config.Load()
 	s.config.Store(cfg)
-	return s.logConfigEvent(audit.OpConfigUpdated, true, nil, map[string]any{
+	if auditErr := s.logConfigEvent(audit.OpConfigUpdated, true, nil, map[string]any{
 		"changed_fields": configChangedFields(old, cfg),
-	})
+	}); auditErr != nil {
+		return &SentinelCauseError{Sentinel: ErrAppConfigEventFailed, Cause: auditErr}
+	}
+	return nil
 }
 
 // configChangedFields compares two config snapshots and returns a list of

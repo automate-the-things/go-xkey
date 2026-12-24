@@ -116,6 +116,31 @@ func TestAppService_UpdateConfig_UpdaterError(t *testing.T) {
 	assert.Equal(t, errSave, err)
 }
 
+// A caller can tell a configuration that was not saved from a saved one whose
+// audit event was not written.
+func TestAppService_UpdateConfig_AuditError(t *testing.T) {
+	errAudit := errors.New("test audit fault")
+	errSave := errors.New("test config fault")
+	for name, saveErr := range map[string]error{"saved": nil, "not saved": errSave} {
+		t.Run(name, func(t *testing.T) {
+			svc := NewAppService(&GUIConfigData{Theme: "light"})
+			svc.SetAuditLogger(&failingSealAuditLogger{err: errAudit})
+			svc.SetConfigUpdater(func(*GUIConfigData) error { return saveErr })
+
+			err := svc.UpdateConfig(&GUIConfigData{Theme: "dark"})
+			assert.ErrorIs(t, err, errAudit)
+			if saveErr == nil {
+				assert.ErrorIs(t, err, ErrAppConfigEventFailed)
+				assert.Equal(t, "dark", svc.GetConfig().Theme)
+				return
+			}
+			assert.ErrorIs(t, err, errSave)
+			assert.NotErrorIs(t, err, ErrAppConfigEventFailed)
+			assert.Equal(t, "light", svc.GetConfig().Theme)
+		})
+	}
+}
+
 func TestAppService_GetTheme(t *testing.T) {
 	svc := NewAppService(defaultTestConfig())
 	assert.Equal(t, "system", svc.GetTheme())

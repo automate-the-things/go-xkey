@@ -280,6 +280,111 @@ func TestAutoUnsealService_Enable_ConfigSaveFails(t *testing.T) {
 	assert.Empty(t, blobs)
 }
 
+// newAutoUnsealAppSvc connects an AutoUnsealService to the UpdateConfig of an
+// AppService that holds cfg, as the application does. onSave stands for the
+// write of the configuration file.
+func newAutoUnsealAppSvc(sealSvc *SealService, cfg *GUIConfigData, onSave func() error) (*AutoUnsealService, *AppService) {
+	appSvc := NewAppService(cfg)
+	appSvc.SetConfigUpdater(func(*GUIConfigData) error { return onSave() })
+	autoSvc := NewAutoUnsealService(sealSvc, NewStorageService())
+	autoSvc.SetConfigFunc(appSvc.GetConfig)
+	autoSvc.SetConfigSaveFunc(appSvc.UpdateConfig)
+	return autoSvc, appSvc
+}
+
+// The saved configuration names the blob, so the blob stays when only the
+// audit event of the save fails.
+func TestAutoUnsealService_Enable_KeepsTheBlobOfASavedConfig(t *testing.T) {
+	errAudit := errors.New("test audit fault")
+	sealSvc, _ := newFaultySealService(t)
+	sealSvc.SetLocalClient(defaultSealMockClient())
+	autoSvc, appSvc := newAutoUnsealAppSvc(sealSvc, testConfigData(), func() error { return nil })
+	appSvc.SetAuditLogger(&failingSealAuditLogger{err: errAudit})
+
+	result, err := autoSvc.Enable("strongpassphrase", "", "")
+	assert.Nil(t, result)
+	assert.ErrorIs(t, err, ErrAppConfigEventFailed)
+	assert.ErrorIs(t, err, errAudit)
+	cfg := appSvc.GetConfig()
+	assert.True(t, cfg.AutoUnsealEnabled)
+	_, err = sealSvc.loadBlobByID(cfg.AutoUnsealBlobID)
+	assert.NoError(t, err)
+}
+
+func TestAutoUnsealService_Enable_RollsBackAnUnsavedConfig(t *testing.T) {
+	errSave := errors.New("test config fault")
+	errAudit := errors.New("test audit fault")
+	tests := map[string]struct {
+		server   bool
+		auditErr error
+		fault    func(svc *SealService, b *faultyBackend)
+		kept     bool
+		named    bool
+		causes   []error
+	}{
+		// This case guards old behaviour and passes with or without the
+		// change of the roll-back.
+		"cleaned up":                   {server: true},
+		"its audit event fails, too":   {server: true, auditErr: errAudit, causes: []error{errAudit}},
+		"the object cannot be removed": {named: true, causes: []error{ErrTPMPolicyUnavailable}},
+		"the record cannot be removed": {
+			kept:   true,
+			named:  true,
+			fault:  func(_ *SealService, b *faultyBackend) { b.deleteErr = errSealTestStorage },
+			causes: []error{errSealTestStorage},
+		},
+		"the event of the clean-up fails": {
+			server: true,
+			fault: func(svc *SealService, _ *faultyBackend) {
+				svc.SetAuditLogger(&failingSealAuditLogger{err: errAudit})
+			},
+			causes: []error{errAudit},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			sealSvc, backend := newFaultySealService(t)
+			mc := defaultSealMockClient()
+			if tt.server {
+				sealSvc.SetClientFunc(func() xkms.Client { return mc })
+			} else {
+				sealSvc.SetLocalClient(mc)
+			}
+			var id string
+			backend.onPut = func(key string) { id = key[len("sealed/"):] }
+			autoSvc, appSvc := newAutoUnsealAppSvc(sealSvc, testConfigData(), func() error {
+				if tt.fault != nil {
+					tt.fault(sealSvc, backend)
+				}
+				return errSave
+			})
+			appSvc.SetAuditLogger(&failingSealAuditLogger{err: tt.auditErr})
+
+			result, err := autoSvc.Enable("strongpassphrase", "", "")
+			assert.Nil(t, result)
+			assert.ErrorIs(t, err, errSave)
+			assert.NotErrorIs(t, err, ErrAppConfigEventFailed)
+			for _, cause := range tt.causes {
+				assert.ErrorIs(t, err, cause)
+			}
+			require.NotEmpty(t, id)
+			if tt.named {
+				assert.ErrorIs(t, err, ErrSealObjectLeft)
+				assert.ErrorContains(t, err, sealedObjectPrefix+id)
+			} else {
+				assert.NotErrorIs(t, err, ErrSealObjectLeft)
+			}
+			assert.False(t, appSvc.GetConfig().AutoUnsealEnabled)
+			_, err = sealSvc.loadBlobByID(id)
+			if tt.kept {
+				assert.NoError(t, err)
+			} else {
+				assert.ErrorIs(t, err, ErrSealBlobNotFound)
+			}
+		})
+	}
+}
+
 func TestAutoUnsealService_Enable_NilConfigFunc(t *testing.T) {
 	mock := defaultSealMock()
 	autoSvc, _, _ := newAutoUnsealTestSvc(t, mock)
@@ -470,6 +575,31 @@ func TestAutoUnsealService_Disable_ClearsTheConfigOfABlobThatIsGone(t *testing.T
 			assert.ErrorIs(t, err, ErrSealBlobNotFound)
 		})
 	}
+}
+
+// The file of a blob that was deleted before can come back after a crash until
+// its directory is flushed, so the configuration keeps the blob's ID.
+func TestAutoUnsealService_Disable_KeepsTheConfigUntilTheDirectoryIsFlushed(t *testing.T) {
+	sealSvc := NewSealService(t.TempDir())
+	sealSvc.SetContext(context.Background())
+	syncErr := errSealTestStorage
+	sealSvc.syncDir = func(string) error { return syncErr }
+	autoSvc := NewAutoUnsealService(sealSvc, NewStorageService())
+	cfg := testConfigDataWithAutoUnseal("deleted")
+	autoSvc.SetConfigFunc(func() *GUIConfigData { return cfg })
+	autoSvc.SetConfigSaveFunc(func(c *GUIConfigData) error {
+		cfg = c
+		return nil
+	})
+
+	assert.ErrorIs(t, autoSvc.Disable(), errSealTestStorage)
+	assert.Equal(t, "deleted", cfg.AutoUnsealBlobID)
+	assert.True(t, cfg.AutoUnsealEnabled)
+
+	syncErr = nil
+	assert.NoError(t, autoSvc.Disable())
+	assert.Empty(t, cfg.AutoUnsealBlobID)
+	assert.False(t, cfg.AutoUnsealEnabled)
 }
 
 // ---------------------------------------------------------------------------
@@ -814,6 +944,28 @@ func TestAutoUnsealService_Reseal_ConfigSaveFails(t *testing.T) {
 	// Only the original blob should remain.
 	assert.Len(t, blobs, 1)
 	assert.Equal(t, oldBlobID, blobs[0].ID)
+}
+
+func TestAutoUnsealService_Reseal_KeepsTheBlobOfASavedConfig(t *testing.T) {
+	errAudit := errors.New("test audit fault")
+	sealSvc, _ := newFaultySealService(t)
+	mc := defaultSealMockClient()
+	sealSvc.SetClientFunc(func() xkms.Client { return mc })
+	autoSvc, appSvc := newAutoUnsealAppSvc(sealSvc, testConfigData(), func() error { return nil })
+	_, err := autoSvc.Enable("strongpassphrase", "", "")
+	require.NoError(t, err)
+	oldID := appSvc.GetConfig().AutoUnsealBlobID
+	appSvc.SetAuditLogger(&failingSealAuditLogger{err: errAudit})
+
+	err = autoSvc.Reseal()
+	assert.ErrorIs(t, err, ErrAppConfigEventFailed)
+	assert.ErrorIs(t, err, errAudit)
+	newID := appSvc.GetConfig().AutoUnsealBlobID
+	assert.NotEqual(t, oldID, newID)
+	_, err = sealSvc.loadBlobByID(newID)
+	assert.NoError(t, err)
+	_, err = sealSvc.loadBlobByID(oldID)
+	assert.ErrorIs(t, err, ErrSealBlobNotFound)
 }
 
 func TestAutoUnsealService_Enable_WithExplicitBackend(t *testing.T) {

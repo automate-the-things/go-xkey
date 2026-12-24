@@ -84,6 +84,11 @@ var (
 	// object stays, or may stay, on the TPM after a failed seal or after its
 	// record was deleted.
 	ErrSealObjectLeft = errors.New("seal_service: sealed object left on the TPM")
+
+	// errSealServerObject is the cause of an ErrSealObjectLeft for an object
+	// on the TPM of a server: the server's API does not say whether it keeps
+	// the object, and has no call that removes one.
+	errSealServerObject = errors.New("seal_service: the removal of a sealed object on a server cannot be confirmed")
 )
 
 // maxBlobIDLength bounds the length of a blob ID. SealData generates IDs by
@@ -905,6 +910,10 @@ func (s *SealService) SealData(req *SealRequest) (entry *SealedBlobEntry, retErr
 			cleanErr = s.discardUnsaved(cleanCtx, id)
 		} else {
 			cleanErr = s.discardUnsavedRecord(cleanCtx, id)
+			if isTPM {
+				object := sealedObject{name: objectName, uncertain: true}
+				cleanErr = object.leftError(errors.Join(errSealServerObject, cleanErr))
+			}
 		}
 		if cleanErr != nil {
 			return nil, errors.Join(err, cleanErr)
@@ -966,8 +975,9 @@ func (s *SealService) deleteObject(ctx context.Context, object sealedObject) err
 	return nil
 }
 
-// sealedObject is a sealed object on xKey's own TPM. uncertain marks one that
-// may never have existed, because the record of its blob cannot be decoded.
+// sealedObject is a sealed object on a TPM. uncertain marks one that may not
+// exist: the record of its blob cannot be decoded or is gone, or the object is
+// on a server.
 type sealedObject struct {
 	name      string
 	uncertain bool
@@ -1119,10 +1129,20 @@ func (s *SealService) DeleteBlob(id string) error {
 	return auditErr
 }
 
+// rollBackBlob deletes a blob that SealData returned and that nothing refers
+// to yet. If a tpm2 blob cannot be deleted, the error names its object.
+func (s *SealService) rollBackBlob(entry *SealedBlobEntry) error {
+	gone, err, auditErr := s.deleteBlob(entry.ID)
+	if err != nil && entry.BackendID == string(xkms.BackendTypeTPM2) && !errors.Is(err, ErrSealObjectLeft) {
+		object := sealedObject{name: sealedObjectPrefix + entry.ID, uncertain: gone}
+		err = object.leftError(err)
+	}
+	return errors.Join(err, auditErr)
+}
+
 // deleteBlob is DeleteBlob with the state of the blob and the outcome of the
-// audit kept apart: gone reports that storage has no record under id, whether
-// or not there was one, err is the error of the deletion, and auditErr that of
-// its audit event.
+// audit kept apart: gone is that of deleteRecordAndObject, err is the error of
+// the deletion, and auditErr that of its audit event.
 func (s *SealService) deleteBlob(id string) (gone bool, err, auditErr error) {
 	if err := s.requireManageSealedData("delete_blob"); err != nil {
 		return false, err, nil
@@ -1149,9 +1169,15 @@ func (s *SealService) deleteBlob(id string) (gone bool, err, auditErr error) {
 
 // deleteRecordAndObject removes the record of a sealed blob, and then the TPM
 // object localObject reads from it. gone reports that storage has no record
-// under id. The caller holds s.mu.
+// under id, whether or not there was one. It is false for a file that was
+// already missing if its directory cannot be flushed, so that the caller tries
+// again. The caller holds s.mu.
 func (s *SealService) deleteRecordAndObject(ctx context.Context, id string) (gone bool, err error) {
 	object, err := s.localObject(ctx, id)
+	if s.backend == nil && errors.Is(err, ErrSealBlobNotFound) {
+		// The deletion that removed the file may not have made that durable.
+		err = s.flushMissingRecord(id)
+	}
 	if err != nil {
 		return errors.Is(err, ErrSealBlobNotFound), err
 	}
@@ -1194,21 +1220,29 @@ func (s *SealService) deleteRecord(ctx context.Context, id string) error {
 		return nil
 	}
 	path := s.blobPath(id)
-	removeErr := os.Remove(path)
-	gone := errors.Is(removeErr, os.ErrNotExist)
-	if removeErr != nil && !gone {
-		return blobReadError(removeErr, os.ErrNotExist)
+	err := os.Remove(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return s.flushMissingRecord(id)
 	}
-	// Whoever removed a file that is already gone may not have flushed its
-	// directory. A directory that does not exist has no file to bring back.
-	err := s.syncDir(filepath.Dir(path))
-	if err != nil && (!gone || !errors.Is(err, os.ErrNotExist)) {
+	if err != nil {
+		return blobReadError(err, os.ErrNotExist)
+	}
+	if err := s.syncDir(filepath.Dir(path)); err != nil {
 		return &SentinelCauseError{Sentinel: ErrSealStorageFailed, Cause: err}
 	}
-	if gone {
-		return ErrSealBlobNotFound
-	}
 	return nil
+}
+
+// flushMissingRecord makes the removal of a record file that is already gone
+// durable: whoever removed it may not have flushed its directory, and until
+// then a crash can bring it back. It returns ErrSealBlobNotFound, or the error
+// of the flush. A directory that does not exist has no file to bring back.
+func (s *SealService) flushMissingRecord(id string) error {
+	err := s.syncDir(filepath.Dir(s.blobPath(id)))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return &SentinelCauseError{Sentinel: ErrSealStorageFailed, Cause: err}
+	}
+	return ErrSealBlobNotFound
 }
 
 // syncDirectory flushes dir to disk, so that a file removed from it does not

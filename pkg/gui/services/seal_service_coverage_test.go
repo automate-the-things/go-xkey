@@ -1741,11 +1741,12 @@ func TestSealService_SealData_FailedSaveWithoutALocalObject(t *testing.T) {
 	software := validSealRequest()
 	software.Backend = string(xkms.BackendTypeSoftware)
 	clients := map[string]struct {
-		req *SealRequest
-		set func(svc *SealService, mc *sealMockClient)
+		req    *SealRequest
+		set    func(svc *SealService, mc *sealMockClient)
+		server bool
 	}{
-		"software": {software, func(svc *SealService, mc *sealMockClient) { svc.SetLocalClient(mc) }},
-		"TPM of a server": {validSealRequest(), func(svc *SealService, mc *sealMockClient) {
+		"software": {req: software, set: func(svc *SealService, mc *sealMockClient) { svc.SetLocalClient(mc) }},
+		"TPM of a server": {req: validSealRequest(), server: true, set: func(svc *SealService, mc *sealMockClient) {
 			svc.SetClientFunc(func() xkms.Client { return mc })
 		}},
 	}
@@ -1772,13 +1773,27 @@ func TestSealService_SealData_FailedSaveWithoutALocalObject(t *testing.T) {
 				defer cancel()
 				svc, backend := newFaultySealService(t)
 				svc.SetContext(ctx)
-				client.set(svc, defaultSealMockClient())
+				mc := defaultSealMockClient()
+				var keyID string
+				seal := mc.sealFn
+				mc.sealFn = func(ctx context.Context, req *transport.SealRequest) (*transport.SealResponse, error) {
+					keyID = req.KeyID
+					return seal(ctx, req)
+				}
+				client.set(svc, mc)
 				tt.fault(backend, cancel)
 
 				entry, err := svc.SealData(client.req)
 				assert.Nil(t, entry)
 				assert.ErrorIs(t, err, ErrSealStorageFailed)
-				assert.NotErrorIs(t, err, ErrSealObjectLeft)
+				if client.server {
+					// The removal of a server's object cannot be confirmed.
+					assert.ErrorIs(t, err, ErrSealObjectLeft)
+					require.NotEmpty(t, keyID)
+					assert.ErrorContains(t, err, "may remain on the TPM: "+keyID)
+				} else {
+					assert.NotErrorIs(t, err, ErrSealObjectLeft)
+				}
 				keys, listErr := backend.List(context.Background(), "sealed/")
 				require.NoError(t, listErr)
 				if !tt.kept {
@@ -1913,6 +1928,34 @@ func TestSealService_DeleteBlob_ReportsAFailedDirectorySync(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A deletion that is tried again finds no file, but still flushes the
+// directory.
+func TestSealService_DeleteBlob_FlushesTheDirectoryOfAMissingFile(t *testing.T) {
+	dir := t.TempDir()
+	svc := NewSealService(dir)
+	svc.SetContext(context.Background())
+	require.NoError(t, svc.saveBlob(storedTestBlob("other")))
+	synced := 0
+	syncErr := errSealTestStorage
+	svc.syncDir = func(d string) error {
+		assert.Equal(t, dir, d)
+		synced++
+		return syncErr
+	}
+
+	for attempt := 1; attempt <= 2; attempt++ {
+		err := svc.DeleteBlob("other")
+		assert.ErrorIs(t, err, ErrSealStorageFailed)
+		assert.ErrorIs(t, err, errSealTestStorage)
+		assert.NotErrorIs(t, err, ErrSealBlobNotFound)
+		assert.Equal(t, attempt, synced)
+	}
+
+	syncErr = nil
+	assert.ErrorIs(t, svc.DeleteBlob("other"), ErrSealBlobNotFound)
+	assert.Equal(t, 3, synced)
 }
 
 // A file that is already gone can come back too, until its directory is
