@@ -265,6 +265,16 @@ func TestRunProvision_ForceSkipsSSHOnAlreadyInitializedHome(t *testing.T) {
 	assert.Contains(t, out, "Host PIN:         already set")
 	assert.Contains(t, out, "FIDO2 token:      already initialized")
 	assert.Contains(t, out, "SSH key:          skipped:")
+
+	out, err = runProvisionCmd(t, happyPathSecrets(),
+		"--home", home, "--agent", "test-agent", "--force", "--json")
+	require.NoError(t, err, "output: %s", out)
+	var result AgentProvisionResult
+	require.NoError(t, json.Unmarshal([]byte(out), &result))
+	assert.Nil(t, result.SSH)
+	assert.True(t, strings.HasPrefix(result.SSHNote, "skipped:"), "got: %s", result.SSHNote)
+	assert.Contains(t, result.SSHNote, "xkey ssh keys generate")
+	assert.Contains(t, result.SSHNote, "barrier password")
 }
 
 // TestRunProvision_BadUserPINInput proves a user PIN source that carries
