@@ -559,27 +559,43 @@ func (s *OIDCService) UpdateProvider(name string, entry *OIDCProviderEntry) erro
 	return s.saveProvidersOrRestore(previous)
 }
 
-// DeleteProvider removes a provider and stops any running refresh for it.
+// DeleteProvider removes a provider and stops any running refresh for it. When
+// the deletion is not stored, the provider and its refresh stay.
 func (s *OIDCService) DeleteProvider(name string) error {
 	if name == "" {
 		return ErrOIDCProviderNameRequired
 	}
 
-	// Stop refresh first (outside provider lock to avoid deadlock).
-	if err := s.StopAutoRefresh(name); err != nil {
-		s.log.Warn("failed to stop auto-refresh before deleting provider", "provider", name, "error", err)
+	listed, err := s.removeProvider(name)
+	if listed {
+		return err
 	}
 
+	// Stop the refresh last, so that one that started meanwhile stops too, and
+	// outside the provider lock: StartAutoRefresh takes that lock while it
+	// holds the refresh lock.
+	if stopErr := s.StopAutoRefresh(name); stopErr != nil {
+		s.log.Warn("failed to stop auto-refresh of a deleted provider", "provider", name, "error", stopErr)
+	}
+	return err
+}
+
+// removeProvider removes a provider from the stored list. It reports whether
+// the provider is still listed afterwards, which a failed save alone does not
+// tell: the list may have been stored all the same.
+func (s *OIDCService) removeProvider(name string) (listed bool, err error) {
 	s.providersMu.Lock()
 	defer s.providersMu.Unlock()
 
 	if _, exists := s.providers[name]; !exists {
-		return ErrOIDCProviderNotFound
+		return false, ErrOIDCProviderNotFound
 	}
 
 	previous := maps.Clone(s.providers)
 	delete(s.providers, name)
-	return s.saveProvidersOrRestore(previous)
+	err = s.saveProvidersOrRestore(previous)
+	_, listed = s.providers[name]
+	return listed, err
 }
 
 // DiscoverProvider discovers OIDC endpoints from an issuer URL.
@@ -1255,6 +1271,12 @@ func (s *OIDCService) GetAllTokens() []OIDCTokenInfo {
 
 // StartAutoRefresh starts a goroutine-based refresh loop for the named provider.
 func (s *OIDCService) StartAutoRefresh(providerName string) error {
+	// The provider is looked up under the refresh lock: DeleteProvider removes
+	// it first and stops its refresh after that, so a refresh that still finds
+	// the provider here is registered before that stop.
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+
 	entry, err := s.GetProvider(providerName)
 	if err != nil {
 		return err
@@ -1263,9 +1285,6 @@ func (s *OIDCService) StartAutoRefresh(providerName string) error {
 	if entry.AutoRefresh <= 0 {
 		return ErrOIDCAutoRefreshDisabled
 	}
-
-	s.refreshMu.Lock()
-	defer s.refreshMu.Unlock()
 
 	if _, exists := s.refreshProcs[providerName]; exists {
 		return ErrOIDCRefreshAlreadyRunning
@@ -1830,66 +1849,88 @@ func (s *OIDCService) buildExecPayload(providerName string, entry *OIDCProviderE
 
 // loadProviders loads the provider configuration. When a storage.Backend
 // is configured (barrier mode), providers are read from the backend.
-// Otherwise, they are read from the filesystem data directory.
+// Otherwise, they are read from the filesystem data directory. The list in
+// memory stays as it is when none has been stored yet.
 func (s *OIDCService) loadProviders() error {
 	if s.backend != nil {
 		return s.loadProvidersFromBackend()
 	}
-	return s.loadProvidersFromFile()
+	if s.dataDir == "" {
+		return nil
+	}
+	return s.showProviders(s.readProvidersFromFile())
 }
 
 // loadProvidersFromBackend loads providers from the storage.Backend.
 func (s *OIDCService) loadProvidersFromBackend() error {
-	key := s.backendPrefix + oidcProvidersBackendKey
-	data, err := s.backend.Get(context.Background(), key)
+	return s.showProviders(s.readProvidersFromBackend())
+}
+
+// showProviders takes the result of a read of the stored list and makes that
+// list the one in memory. It changes nothing when the read failed, and a list
+// that has not been stored yet is no error.
+func (s *OIDCService) showProviders(stored map[string]*OIDCProviderEntry, err error) error {
 	if err != nil {
-		if errors.Is(err, xkms.ErrStorageNotFound) {
+		if providersNotStored(err) {
 			return nil
 		}
 		return err
 	}
-
-	var config oidcProvidersConfig
-	if err := json.Unmarshal(data, &config); err != nil {
-		return err
-	}
-
-	s.providers = make(map[string]*OIDCProviderEntry, len(config.Providers))
-	for i := range config.Providers {
-		p := config.Providers[i]
-		s.providers[p.Name] = &p
-	}
-
+	s.providers = stored
 	return nil
 }
 
-// loadProvidersFromFile loads providers from the filesystem data directory.
-func (s *OIDCService) loadProvidersFromFile() error {
-	if s.dataDir == "" {
-		return nil
+// readProviders returns the stored provider list, and changes nothing in
+// memory.
+func (s *OIDCService) readProviders() (map[string]*OIDCProviderEntry, error) {
+	if s.backend != nil {
+		return s.readProvidersFromBackend()
 	}
+	return s.readProvidersFromFile()
+}
 
-	path := filepath.Join(s.dataDir, oidcProvidersFile)
-	data, err := os.ReadFile(path)
+// providersNotStored reports whether err, from readProviders, says that no
+// provider list has been stored yet.
+func providersNotStored(err error) bool {
+	return errors.Is(err, xkms.ErrStorageNotFound) || errors.Is(err, os.ErrNotExist)
+}
+
+// readProvidersFromBackend reads the stored provider list from the
+// storage.Backend. The error is xkms.ErrStorageNotFound when no list has been
+// stored yet.
+func (s *OIDCService) readProvidersFromBackend() (map[string]*OIDCProviderEntry, error) {
+	key := s.backendPrefix + oidcProvidersBackendKey
+	data, err := s.backend.Get(context.Background(), key)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
+		return nil, err
 	}
+	return decodeProviders(data)
+}
 
+// readProvidersFromFile reads the stored provider list from the filesystem
+// data directory. The error is os.ErrNotExist when no list has been stored
+// yet.
+func (s *OIDCService) readProvidersFromFile() (map[string]*OIDCProviderEntry, error) {
+	data, err := os.ReadFile(filepath.Join(s.dataDir, oidcProvidersFile))
+	if err != nil {
+		return nil, err
+	}
+	return decodeProviders(data)
+}
+
+// decodeProviders decodes a stored provider list, keyed by provider name.
+func decodeProviders(data []byte) (map[string]*OIDCProviderEntry, error) {
 	var config oidcProvidersConfig
 	if err := json.Unmarshal(data, &config); err != nil {
-		return err
+		return nil, err
 	}
 
-	s.providers = make(map[string]*OIDCProviderEntry, len(config.Providers))
+	providers := make(map[string]*OIDCProviderEntry, len(config.Providers))
 	for i := range config.Providers {
 		p := config.Providers[i]
-		s.providers[p.Name] = &p
+		providers[p.Name] = &p
 	}
-
-	return nil
+	return providers, nil
 }
 
 // saveProviders persists the provider configuration. When a storage.Backend
@@ -1903,16 +1944,28 @@ func (s *OIDCService) saveProviders() error {
 	return s.saveProvidersToFile()
 }
 
-// saveProvidersOrRestore persists the changed provider list. When the save
-// fails, it puts previous back, so that the list shows what the next start
-// loads, and returns the error of the save.
+// saveProvidersOrRestore persists the changed provider list and returns the
+// error of the save. A failed save may still have stored the list, so the
+// stored list is read again and shown: that is what the next start loads. When
+// it cannot be read, previous is put back.
 // Caller must hold s.providersMu for writing.
 func (s *OIDCService) saveProvidersOrRestore(previous map[string]*OIDCProviderEntry) error {
-	if err := s.saveProviders(); err != nil {
-		s.providers = previous
-		return err
+	saveErr := s.saveProviders()
+	if saveErr == nil {
+		return nil
 	}
-	return nil
+
+	stored, err := s.readProviders()
+	switch {
+	case err == nil:
+		s.providers = stored
+	case providersNotStored(err):
+		s.providers = make(map[string]*OIDCProviderEntry)
+	default:
+		s.log.Warn("failed to read OIDC providers after a failed save", "error", err)
+		s.providers = previous
+	}
+	return saveErr
 }
 
 // saveProvidersToBackend persists providers to the storage.Backend.
