@@ -210,14 +210,18 @@ type OIDCService struct {
 	dataDir       string
 	backend       xkms.StorageBackend
 	backendPrefix string
-	tokenStore    oidc.TokenStore
-	providers     map[string]*OIDCProviderEntry
-	providersMu   sync.RWMutex
-	refreshProcs  map[string]*refreshProcess
-	refreshMu     sync.Mutex
-	browserOpen   BrowserOpenFunc
-	callback      oidc.Callback
-	callbackErr   error
+	// tokenStoreMu guards tokenStore. It is a leaf lock, held only for the
+	// read or the replacement of the field: never during a store call, and
+	// no other lock is taken under it.
+	tokenStoreMu sync.Mutex
+	tokenStore   oidc.TokenStore
+	providers    map[string]*OIDCProviderEntry
+	providersMu  sync.RWMutex
+	refreshProcs map[string]*refreshProcess
+	refreshMu    sync.Mutex
+	browserOpen  BrowserOpenFunc
+	callback     oidc.Callback
+	callbackErr  error
 
 	// awsAuthorizeEndpoint and awsTokenEndpoint override the AWS sign-in
 	// endpoints Login uses for OIDCProviderTypeAWS providers; empty means
@@ -225,6 +229,11 @@ type OIDCService struct {
 	// SetAWSEndpointOverrides.
 	awsAuthorizeEndpoint string
 	awsTokenEndpoint     string
+
+	// callbackListeners are open listeners the callback server of a login
+	// serves instead of binding the redirect URL's port. Set only by tests;
+	// nil means the login binds the port itself.
+	callbackListeners []net.Listener
 }
 
 // NewOIDCService creates a new OIDCService.
@@ -294,7 +303,7 @@ func (s *OIDCService) SetDataDir(dir string) {
 	if err != nil {
 		s.log.Error("OIDC token store unavailable", "error", err)
 	}
-	s.tokenStore = tokenStore
+	s.SetTokenStore(tokenStore)
 	s.log.Warn("no barrier available: OIDC tokens are kept in memory only and will not survive a restart",
 		"remedy", "run 'xkey barrier init' to persist OIDC tokens encrypted at rest")
 
@@ -333,7 +342,7 @@ func (s *OIDCService) SetBackend(backend xkms.StorageBackend, prefix string) err
 	if err != nil {
 		return err
 	}
-	s.tokenStore = tokenStore
+	s.SetTokenStore(tokenStore)
 
 	// Load providers from the backend.
 	if loadErr := s.loadProviders(); loadErr != nil {
@@ -353,9 +362,21 @@ func newOIDCTokenStore(kv qrdbsdk.KVStore) (oidc.TokenStore, error) {
 	return store, nil
 }
 
-// SetTokenStore sets the token store (used for testing).
+// SetTokenStore replaces the token store; nil removes it. An operation that
+// already took the store finishes on the one it took.
 func (s *OIDCService) SetTokenStore(store oidc.TokenStore) {
+	s.tokenStoreMu.Lock()
+	defer s.tokenStoreMu.Unlock()
 	s.tokenStore = store
+}
+
+// currentTokenStore returns the token store, nil when there is none. A caller
+// takes it once, checks that value and uses that same value, because the
+// field can be replaced at any time.
+func (s *OIDCService) currentTokenStore() oidc.TokenStore {
+	s.tokenStoreMu.Lock()
+	defer s.tokenStoreMu.Unlock()
+	return s.tokenStore
 }
 
 // SetContext is called by the Wails startup lifecycle hook.
@@ -381,8 +402,8 @@ func (s *OIDCService) Close() error {
 	if err := s.StopAllRefresh(); err != nil {
 		s.log.Warn("failed to stop all refresh processes", "error", err)
 	}
-	if s.tokenStore != nil {
-		return s.tokenStore.Close()
+	if store := s.currentTokenStore(); store != nil {
+		return store.Close()
 	}
 	return nil
 }
@@ -629,7 +650,7 @@ func (s *OIDCService) Login(providerName string) (*OIDCLoginResult, error) {
 
 	// The script and the auto-refresh read the tokens from the store, so a
 	// login without one cannot succeed: it is refused before the browser opens.
-	if s.tokenStore == nil {
+	if s.currentTokenStore() == nil {
 		s.log.Warn("login refused: token store unavailable", "provider", providerName)
 		return &OIDCLoginResult{Success: false, Error: ErrOIDCTokenStoreUnavailable.Error()}, nil
 	}
@@ -744,10 +765,13 @@ func (s *OIDCService) Login(providerName string) (*OIDCLoginResult, error) {
 		codeChan <- code
 	}))
 
-	listeners, err := oidc.BindCallback(ctx, &net.ListenConfig{Control: setReuseAddr}, listener.Addrs)
-	if err != nil {
-		s.log.Warn("login failed: callback server", "provider", providerName, "error", err)
-		return &OIDCLoginResult{Success: false, Error: "failed to start callback server: " + err.Error()}, nil
+	listeners := s.callbackListeners
+	if listeners == nil {
+		listeners, err = oidc.BindCallback(ctx, &net.ListenConfig{Control: setReuseAddr}, listener.Addrs)
+		if err != nil {
+			s.log.Warn("login failed: callback server", "provider", providerName, "error", err)
+			return &OIDCLoginResult{Success: false, Error: "failed to start callback server: " + err.Error()}, nil
+		}
 	}
 
 	server := &http.Server{Handler: mux}
@@ -810,8 +834,14 @@ func (s *OIDCService) Login(providerName string) (*OIDCLoginResult, error) {
 	)
 
 	// Store tokens. The script and the auto-refresh below both read them from
-	// the store, so a login whose tokens were not stored has failed.
-	if storeErr := s.tokenStore.Save(entry.Issuer, tokenResp); storeErr != nil {
+	// the store, so a login whose tokens were not stored has failed. The store
+	// is taken again: it can have been removed or replaced during the sign-in.
+	store := s.currentTokenStore()
+	if store == nil {
+		s.log.Warn("login failed: token store removed during the sign-in", "provider", providerName)
+		return &OIDCLoginResult{Success: false, Error: ErrOIDCTokenStoreUnavailable.Error()}, nil
+	}
+	if storeErr := store.Save(entry.Issuer, tokenResp); storeErr != nil {
 		s.log.Warn("login failed: token store", "provider", providerName, "error", storeErr)
 		saveErr := &WrappedError{Msg: oidcTokenSaveContext, Err: storeErr}
 		return &OIDCLoginResult{Success: false, Error: saveErr.Error()}, nil
@@ -1056,11 +1086,12 @@ func (s *OIDCService) GetTokenInfo(providerName string) (*OIDCTokenInfo, error) 
 		return nil, err
 	}
 
-	if s.tokenStore == nil {
+	store := s.currentTokenStore()
+	if store == nil {
 		return nil, ErrOIDCTokenStoreUnavailable
 	}
 
-	tokenResp, err := s.tokenStore.Load(entry.Issuer)
+	tokenResp, err := store.Load(entry.Issuer)
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrOIDCTokenNotFound, Cause: err}
 	}
@@ -1077,11 +1108,12 @@ func (s *OIDCService) GetRawTokenResponse(providerName string) (string, error) {
 		return "", err
 	}
 
-	if s.tokenStore == nil {
+	store := s.currentTokenStore()
+	if store == nil {
 		return "", ErrOIDCTokenStoreUnavailable
 	}
 
-	tokenResp, err := s.tokenStore.Load(entry.Issuer)
+	tokenResp, err := store.Load(entry.Issuer)
 	if err != nil {
 		return "", &SentinelCauseError{Sentinel: ErrOIDCTokenNotFound, Cause: err}
 	}
@@ -1103,11 +1135,12 @@ func (s *OIDCService) GetAccessToken(providerName string) (string, error) {
 		return "", err
 	}
 
-	if s.tokenStore == nil {
+	store := s.currentTokenStore()
+	if store == nil {
 		return "", ErrOIDCTokenStoreUnavailable
 	}
 
-	tokenResp, err := s.tokenStore.Load(entry.Issuer)
+	tokenResp, err := store.Load(entry.Issuer)
 	if err != nil {
 		return "", &SentinelCauseError{Sentinel: ErrOIDCTokenNotFound, Cause: err}
 	}
@@ -1138,11 +1171,12 @@ func (s *OIDCService) RefreshToken(providerName string) (*OIDCTokenInfo, error) 
 		return nil, err
 	}
 
-	if s.tokenStore == nil {
+	store := s.currentTokenStore()
+	if store == nil {
 		return nil, ErrOIDCTokenStoreUnavailable
 	}
 
-	tokenResp, err := s.tokenStore.Load(entry.Issuer)
+	tokenResp, err := store.Load(entry.Issuer)
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrOIDCTokenNotFound, Cause: err}
 	}
@@ -1205,7 +1239,7 @@ func (s *OIDCService) RefreshToken(providerName string) (*OIDCTokenInfo, error) 
 		newTokens.DPoPKeyPEM = tokenResp.DPoPKeyPEM
 	}
 
-	if storeErr := s.tokenStore.Save(entry.Issuer, newTokens); storeErr != nil {
+	if storeErr := store.Save(entry.Issuer, newTokens); storeErr != nil {
 		s.log.Warn("failed to store refreshed tokens", "provider", providerName, "error", storeErr)
 		return nil, &WrappedError{Msg: oidcTokenSaveContext, Err: storeErr}
 	}
@@ -1224,11 +1258,12 @@ func (s *OIDCService) Logout(providerName string) error {
 		s.log.Warn("failed to stop auto-refresh during logout", "provider", providerName, "error", err)
 	}
 
-	if s.tokenStore == nil {
+	store := s.currentTokenStore()
+	if store == nil {
 		return ErrOIDCTokenStoreUnavailable
 	}
 
-	if err := s.tokenStore.Delete(entry.Issuer); err != nil {
+	if err := store.Delete(entry.Issuer); err != nil {
 		// Treat "not found" as success.
 		if errors.Is(err, oidc.ErrTokenNotFound) {
 			return nil
@@ -1244,12 +1279,13 @@ func (s *OIDCService) GetAllTokens() []OIDCTokenInfo {
 	defer s.providersMu.RUnlock()
 
 	var infos []OIDCTokenInfo
-	if s.tokenStore == nil {
+	store := s.currentTokenStore()
+	if store == nil {
 		return infos
 	}
 
 	for name, entry := range s.providers {
-		tokenResp, err := s.tokenStore.Load(entry.Issuer)
+		tokenResp, err := store.Load(entry.Issuer)
 		if err != nil {
 			continue
 		}
@@ -1378,9 +1414,9 @@ func (s *OIDCService) ExecuteScript(providerName string, script string) (*OIDCEx
 	}
 
 	var tokenResp *oidc.TokenResponse
-	if s.tokenStore != nil {
+	if store := s.currentTokenStore(); store != nil {
 		var loadErr error
-		tokenResp, loadErr = s.tokenStore.Load(entry.Issuer)
+		tokenResp, loadErr = store.Load(entry.Issuer)
 		if loadErr != nil {
 			s.log.Debug("no stored token available for script execution", "provider", providerName, "error", loadErr)
 		}
@@ -1453,9 +1489,9 @@ func (s *OIDCService) ExecuteProgram(providerName string, programPath string) (*
 	}
 
 	var tokenResp *oidc.TokenResponse
-	if s.tokenStore != nil {
+	if store := s.currentTokenStore(); store != nil {
 		var loadErr error
-		tokenResp, loadErr = s.tokenStore.Load(entry.Issuer)
+		tokenResp, loadErr = store.Load(entry.Issuer)
 		if loadErr != nil {
 			s.log.Debug("no stored token available for program execution", "provider", providerName, "error", loadErr)
 		}
