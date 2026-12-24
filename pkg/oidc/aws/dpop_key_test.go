@@ -139,6 +139,17 @@ func TestClient_NilKeyOfAnotherSignerTypeIsMissing(t *testing.T) {
 	require.ErrorIs(t, err, ErrMissingDPoPKey)
 }
 
+// mapKey, sliceKey and chanKey are signers of the other kinds that can be nil.
+type (
+	mapKey   map[string]ProofKey
+	sliceKey []ProofKey
+	chanKey  chan ProofKey
+)
+
+func (mapKey) GenerateProof(*oidc.DPoPProofOptions) (string, error)   { return "", nil }
+func (sliceKey) GenerateProof(*oidc.DPoPProofOptions) (string, error) { return "", nil }
+func (chanKey) GenerateProof(*oidc.DPoPProofOptions) (string, error)  { return "", nil }
+
 func TestPresentKey(t *testing.T) {
 	software, err := oidc.GenerateDPoPKey()
 	require.NoError(t, err)
@@ -152,11 +163,19 @@ func TestPresentKey(t *testing.T) {
 			assert.Equal(t, key, presentKey(key))
 		})
 	}
+	t.Run("function signer", func(t *testing.T) {
+		// Functions do not compare equal.
+		assert.True(t, presentKey(funcKey(software.GenerateProof)) != nil)
+	})
 
 	for name, key := range map[string]ProofKey{
 		"untyped nil":             nil,
 		"nil software key":        (*oidc.DPoPKey)(nil),
 		"nil of a pointer signer": (*pointerKey)(nil),
+		"nil function":            funcKey(nil),
+		"nil map":                 mapKey(nil),
+		"nil slice":               sliceKey(nil),
+		"nil channel":             chanKey(nil),
 	} {
 		t.Run(name, func(t *testing.T) {
 			// Compared with ==: assert.Nil also accepts a typed nil.

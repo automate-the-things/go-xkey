@@ -17,14 +17,20 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"math/big"
 	"reflect"
 	"strconv"
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/oidc"
 )
+
+// ErrDPoPKeyMismatch is returned when a KeyHolder gives a software key that
+// does not sign for the public key the holder names.
+var ErrDPoPKeyMismatch = errors.New("aws: software DPoP key does not match the public key its holder names")
 
 // KeyKind says what holds the private half of a DPoP key.
 type KeyKind string
@@ -94,6 +100,13 @@ type curvePoint struct {
 	X, Y *big.Int
 }
 
+// privateScalar has the fields of an ecdsa.PrivateKey, whose own scalar is
+// deprecated. It serves only to see whether that is set.
+type privateScalar struct {
+	ecdsa.PublicKey
+	D *big.Int
+}
+
 // Thumbprint returns the RFC 7638 SHA-256 thumbprint of a P-256 public key,
 // base64url-encoded without padding. Any other key is ErrInvalidDPoPPublicKey.
 func Thumbprint(key *ecdsa.PublicKey) (string, error) {
@@ -123,10 +136,20 @@ func Thumbprint(key *ecdsa.PublicKey) (string, error) {
 	return enc.EncodeToString(sum[:]), nil
 }
 
-// presentKey returns key, or an untyped nil when key is a nil pointer of any
+// isNil reports whether v holds a nil value of a kind that can be nil.
+func isNil(v any) bool {
+	switch value := reflect.ValueOf(v); value.Kind() {
+	case reflect.Pointer, reflect.Func, reflect.Map, reflect.Slice, reflect.Chan, reflect.Interface:
+		return value.IsNil()
+	default:
+		return false
+	}
+}
+
+// presentKey returns key, or an untyped nil when key holds a nil value of any
 // type, so that a missing key compares equal to nil.
 func presentKey(key ProofKey) ProofKey {
-	if v := reflect.ValueOf(key); v.Kind() == reflect.Pointer && v.IsNil() {
+	if isNil(key) {
 		return nil
 	}
 	return key
@@ -139,6 +162,25 @@ type loginKey struct {
 	kind       KeyKind
 	ref        string
 	thumbprint string
+}
+
+// checkSoftwareKey returns an error unless key can sign proofs that verify
+// with public, whose thumbprint is given.
+func checkSoftwareKey(key *oidc.DPoPKey, public *ecdsa.PublicKey, thumbprint string) error {
+	if key.PrivateKey == nil || (*privateScalar)(key.PrivateKey).D == nil {
+		return ErrMissingDPoPKey
+	}
+	// A proof names the public key stored with the private key.
+	if own, err := Thumbprint(&key.PrivateKey.PublicKey); err != nil || own != thumbprint {
+		return ErrDPoPKeyMismatch
+	}
+	// That public key may still belong to another private key.
+	digest := sha256.Sum256(nil)
+	signature, err := ecdsa.SignASN1(rand.Reader, key.PrivateKey, digest[:])
+	if err != nil || !ecdsa.VerifyASN1(public, digest[:], signature) {
+		return ErrDPoPKeyMismatch
+	}
+	return nil
 }
 
 // newLoginKey returns the key holder gives for a new login, or a new software
@@ -155,6 +197,11 @@ func newLoginKey(ctx context.Context, holder KeyHolder) (*loginKey, error) {
 			return nil, err
 		}
 		return &loginKey{key: key, software: key, kind: KeyKindSoftware, thumbprint: thumbprint}, nil
+	}
+	// A holder that is set but nil is a fault of the caller, who did not ask
+	// for a software key.
+	if isNil(holder) {
+		return nil, &DetailError{Err: ErrMissingDPoPKey, Detail: ": the key holder is nil"}
 	}
 
 	kind, err := ParseKeyKind(string(holder.Kind()))
@@ -178,6 +225,9 @@ func newLoginKey(ctx context.Context, holder KeyHolder) (*loginKey, error) {
 		// of that kind must give one.
 		if !isSoftware {
 			return nil, ErrMissingDPoPKey
+		}
+		if err := checkSoftwareKey(software, held.PublicKey, thumbprint); err != nil {
+			return nil, err
 		}
 		return &loginKey{key: held.Key, software: software, kind: kind, ref: ref, thumbprint: thumbprint}, nil
 	}

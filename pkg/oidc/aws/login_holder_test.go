@@ -15,6 +15,7 @@ package aws
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"errors"
 	"testing"
 	"time"
@@ -40,6 +41,33 @@ type pointerKey struct {
 
 func (k *pointerKey) GenerateProof(opts *oidc.DPoPProofOptions) (string, error) {
 	return k.key.GenerateProof(opts)
+}
+
+// funcKey is a signer that is a function. A nil funcKey panics when it signs.
+type funcKey func(opts *oidc.DPoPProofOptions) (string, error)
+
+func (k funcKey) GenerateProof(opts *oidc.DPoPProofOptions) (string, error) { return k(opts) }
+
+// mapHolder is a KeyHolder whose methods work on its nil value too: it finds
+// no key in the map and makes a software key.
+type mapHolder map[string]*oidc.DPoPKey
+
+func (h mapHolder) Kind() KeyKind { return KeyKindSoftware }
+
+func (h mapHolder) LoginKey(ctx context.Context) (*HeldKey, string, error) {
+	held, err := h.RefreshKey(ctx, "")
+	return held, "", err
+}
+
+func (h mapHolder) RefreshKey(_ context.Context, ref string) (*HeldKey, error) {
+	key := h[ref]
+	if key == nil {
+		var err error
+		if key, err = oidc.GenerateDPoPKey(); err != nil {
+			return nil, err
+		}
+	}
+	return &HeldKey{Key: key, PublicKey: &key.PrivateKey.PublicKey}, nil
 }
 
 // fakeHolder is a KeyHolder that gives out one key, or fails with err.
@@ -76,6 +104,11 @@ func TestLogin_KeyHolderFailsBeforeTheBrowserStep(t *testing.T) {
 	software, err := oidc.GenerateDPoPKey()
 	require.NoError(t, err)
 	public := &software.PrivateKey.PublicKey
+	other, err := oidc.GenerateDPoPKey()
+	require.NoError(t, err)
+	mixedKey := *other.PrivateKey
+	mixedKey.PublicKey = *public
+	mixed := oidc.DPoPKey{PrivateKey: &mixedKey}
 	noDevice := errors.New("no device")
 
 	for name, tc := range map[string]struct {
@@ -102,6 +135,10 @@ func TestLogin_KeyHolderFailsBeforeTheBrowserStep(t *testing.T) {
 			holder: &fakeHolder{kind: KeyKindTPM, ref: "key-1", key: &HeldKey{Key: (*pointerKey)(nil), PublicKey: public}},
 			want:   []error{ErrMissingDPoPKey},
 		},
+		"nil function as the key": {
+			holder: &fakeHolder{kind: KeyKindTPM, ref: "key-1", key: &HeldKey{Key: funcKey(nil), PublicKey: public}},
+			want:   []error{ErrMissingDPoPKey},
+		},
 		"tpm kind with a software key": {
 			holder: &fakeHolder{kind: KeyKindTPM, ref: "key-1", key: &HeldKey{Key: software, PublicKey: public}},
 			want:   []error{ErrSoftwareDPoPKey},
@@ -126,6 +163,24 @@ func TestLogin_KeyHolderFailsBeforeTheBrowserStep(t *testing.T) {
 			holder: &fakeHolder{kind: KeyKindSoftware, key: &HeldKey{Key: opaqueKey{software}, PublicKey: public}},
 			want:   []error{ErrMissingDPoPKey},
 		},
+		"software key without its private key": {
+			holder: &fakeHolder{kind: KeyKindSoftware, key: &HeldKey{Key: &oidc.DPoPKey{}, PublicKey: public}},
+			want:   []error{ErrMissingDPoPKey},
+		},
+		"software key with only its public half": {
+			holder: &fakeHolder{kind: KeyKindSoftware, key: &HeldKey{
+				Key: &oidc.DPoPKey{PrivateKey: &ecdsa.PrivateKey{PublicKey: *public}}, PublicKey: public,
+			}},
+			want: []error{ErrMissingDPoPKey},
+		},
+		"software key and the public key of another": {
+			holder: &fakeHolder{kind: KeyKindSoftware, key: &HeldKey{Key: other, PublicKey: public}},
+			want:   []error{ErrDPoPKeyMismatch},
+		},
+		"software key that stores the public key of another": {
+			holder: &fakeHolder{kind: KeyKindSoftware, key: &HeldKey{Key: &mixed, PublicKey: public}},
+			want:   []error{ErrDPoPKeyMismatch},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			provider := awstest.NewProvider(t)
@@ -148,6 +203,40 @@ func TestLogin_KeyHolderFailsBeforeTheBrowserStep(t *testing.T) {
 				require.ErrorAs(t, err, &unavailable)
 				assert.Equal(t, tc.holder.kind, unavailable.Kind)
 			}
+			assert.Nil(t, result)
+			assert.Zero(t, browserSteps)
+			assert.Empty(t, provider.Requests())
+		})
+	}
+}
+
+// TestLogin_NilHolderValueIsASetupError proves that a holder that is set but
+// nil ends the login before the browser step, with no method of it called and
+// no software key in its place.
+func TestLogin_NilHolderValueIsASetupError(t *testing.T) {
+	for name, holder := range map[string]KeyHolder{
+		"nil pointer":                    (*fakeHolder)(nil),
+		"nil map whose methods all work": mapHolder(nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			provider := awstest.NewProvider(t)
+			browserSteps := 0
+			var result *LoginResult
+			var err error
+
+			require.NotPanics(t, func() {
+				result, err = Login(t.Context(), LoginOptions{
+					Region:                "us-east-1",
+					Callback:              oidc.Callback{Host: "127.0.0.1", Port: freeLoopbackPort(t)},
+					TokenEndpointOverride: provider.TokenEndpoint(),
+					Timeout:               time.Second,
+					KeyHolder:             holder,
+				}, func(string) { browserSteps++ })
+			})
+
+			require.ErrorIs(t, err, ErrLoginFailed)
+			require.ErrorIs(t, err, ErrMissingDPoPKey)
+			assert.ErrorContains(t, err, "the key holder is nil")
 			assert.Nil(t, result)
 			assert.Zero(t, browserSteps)
 			assert.Empty(t, provider.Requests())
