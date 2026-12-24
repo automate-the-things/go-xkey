@@ -20,6 +20,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -257,6 +258,63 @@ func TestNewFIDO2Device_SoftwarePasskeySurvivesRestartWithBarrier(t *testing.T) 
 	require.NoError(t, err)
 	defer func() { assert.NoError(t, second.Close()) }()
 	requireTestPasskeySigns(t, second.auth, passkey)
+}
+
+// countFIDO2BarrierUnseals counts how often the daemon unseals the barrier.
+func countFIDO2BarrierUnseals(t *testing.T) *int {
+	t.Helper()
+	count := 0
+	saved := openFIDO2BarrierBackend
+	t.Cleanup(func() { openFIDO2BarrierBackend = saved })
+	openFIDO2BarrierBackend = func(password, dataDir, tpmDevice string) (xkms.StorageBackend, error) {
+		count++
+		return saved(password, dataDir, tpmDevice)
+	}
+	return &count
+}
+
+// readOncePasswordFile returns the path of a pipe that holds password, as a
+// shell's <(...) gives: a second read finds it empty.
+func readOncePasswordFile(t *testing.T, password string) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, r.Close()) })
+	_, err = w.WriteString(password + "\n")
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+	return fmt.Sprintf("/dev/fd/%d", r.Fd())
+}
+
+// The daemon starts, and its passkeys work, with a password file that can be
+// read only once: the records and the key store share one open barrier.
+func TestNewFIDO2Device_BarrierPasswordFileReadOnce(t *testing.T) {
+	initFIDO2TestBarrier(t)
+	t.Cleanup(xkms.Reset)
+	unseals := countFIDO2BarrierUnseals(t)
+	cfg := barrierDeviceConfig(t, "software")
+	cfg.BarrierPassword = ""
+	cfg.BarrierPasswordFile = readOncePasswordFile(t, fido2TestBarrierPassword)
+
+	device, err := newFIDO2Device(t.Context(), cfg, discardLogger())
+	require.NoError(t, err)
+	assert.Equal(t, 1, *unseals)
+	assert.Nil(t, cfg.barrier, "the configuration must not keep the open barrier")
+	requireTestPasskeySigns(t, device.auth, registerTestPasskey(t, device.auth))
+	require.NoError(t, device.Close())
+}
+
+// A daemon whose barrier does not open refuses to start.
+func TestNewFIDO2Device_BarrierThatDoesNotOpen(t *testing.T) {
+	initFIDO2TestBarrier(t)
+	cfg := barrierDeviceConfig(t, "software")
+	cfg.BarrierPassword = "wrong-password"
+
+	device, err := newFIDO2Device(t.Context(), cfg, discardLogger())
+
+	require.ErrorIs(t, err, ErrFIDO2StorageCreationFailed)
+	require.ErrorIs(t, err, ErrFIDO2BarrierUnsealFailed)
+	assert.Nil(t, device)
 }
 
 // The software key backend's keys are exportable, so a credential stored
