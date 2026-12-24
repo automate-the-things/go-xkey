@@ -632,6 +632,14 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 		return nil, ErrSetupSOPINNotRecorded
 	}
 
+	// A refused volume stops the setup before anything is made: the data would
+	// be stored outside it, on what then counts as plain storage.
+	if choices.StorageType == "luks" && choices.EnableStorage && s.storageSvc != nil {
+		if err := s.storageSvc.runChecks(); err != nil {
+			return nil, err
+		}
+	}
+
 	result := &SetupResult{
 		Success:  true,
 		Errors:   make([]string, 0),
