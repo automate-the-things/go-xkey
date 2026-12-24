@@ -333,6 +333,37 @@ func TestSigner_UnlistedKey(t *testing.T) {
 	}
 }
 
+// The listed key with the slot's key name needs no confirmation when the token
+// answers with it, but the token must not state another algorithm.
+func TestSigner_NamedKey(t *testing.T) {
+	named := newKey(t, "piv-9a", "", "")
+	rsaSlot := func(occupied bool, infoErr, refreshErr error) xkms.KeyProvider {
+		return slotProvider{model: &fakeSlots{infoErr: infoErr, refreshErr: refreshErr, info: &xkms.PIVSlotOccupancyInfo{
+			Slot: testSlot, Occupied: occupied, KeyAlgorithm: "RSA 2048"}}}
+	}
+
+	for name, tc := range map[string]struct {
+		provider xkms.KeyProvider
+		wantErr  error
+	}{
+		"other algorithm":            {rsaSlot(true, nil, nil), ErrKeyAmbiguous},
+		"same algorithm":             {holds("ECDSA P-256"), nil},
+		"algorithm not stated":       {holds(""), nil},
+		"unknown algorithm":          {holds("Unknown"), nil},
+		"slot is empty":              {rsaSlot(false, nil, nil), nil},
+		"token without slots":        {slotProvider{}, nil},
+		"slots cannot be refreshed":  {rsaSlot(true, nil, errToken), nil},
+		"slot cannot be read":        {rsaSlot(true, errToken, nil), nil},
+		"no answer for the slot":     {slotProvider{model: &fakeSlots{}}, nil},
+		"provider knows no slots":    {plainProvider{}, nil},
+		"backend without a provider": {nil, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			requireSigner(t, &fakeBackend{listed: []testKey{named}, provider: tc.provider}, named, tc.wantErr)
+		})
+	}
+}
+
 // The token could answer for the slot with the key of another tenant, so the
 // slot is not looked up on it.
 func TestSigner_KeyOfAnotherTenantInTheSlot(t *testing.T) {

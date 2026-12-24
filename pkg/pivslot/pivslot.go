@@ -59,8 +59,9 @@ type slotModelProvider interface {
 // that the slot is empty or that it has no slots. A key is used only when its
 // label is the only one of its kind, because a token may find it by that label.
 // The token's own answer is used only when it is known to be that named key, or
-// when the token says that the slot holds a private key and states no other
-// algorithm. A slot that is empty or unknown is refused.
+// when the token says that the slot holds a private key, and never when the
+// token states another algorithm for the slot. A slot that is empty or unknown
+// is refused.
 func Signer(ctx context.Context, backendName string, slot xkms.PIVSlot) (crypto.Signer, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -119,8 +120,10 @@ func tokenSigner(ctx context.Context, backend xkms.ServiceBackend, slot xkms.PIV
 		return nil, err
 	}
 	// A token without PIV slots answers by the name alone, so any key but the
-	// named one needs its word that the slot holds a key.
-	if !isKey(ctx, backend, keys.named, signer.Public()) && !statesKey(backend, slot, signer.Public()) {
+	// named one needs its word that the slot holds a key. No key may contradict
+	// what the token states.
+	holds, other := statesKey(backend, slot, signer.Public())
+	if other || !holds && !isKey(ctx, backend, keys.named, signer.Public()) {
 		return nil, ErrKeyAmbiguous
 	}
 	if keys.misnamed != nil {
@@ -143,11 +146,15 @@ func statesNoKey(backend xkms.ServiceBackend, slot xkms.PIVSlot) bool {
 }
 
 // statesKey reports whether the token positively says that the slot holds a
-// private key and names no other algorithm than that of public. Any doubt is
-// false. The token's statement does not include the public key of the slot.
-func statesKey(backend xkms.ServiceBackend, slot xkms.PIVSlot, public crypto.PublicKey) bool {
+// private key, and whether it names another algorithm for it than that of
+// public. Any doubt is false for both. The token's statement does not include
+// the public key of the slot.
+func statesKey(backend xkms.ServiceBackend, slot xkms.PIVSlot, public crypto.PublicKey) (holds, other bool) {
 	info, _ := occupancy(backend, slot)
-	return info != nil && info.Occupied && !otherAlgorithm(info.KeyAlgorithm, public)
+	if info == nil || !info.Occupied {
+		return false, false
+	}
+	return true, otherAlgorithm(info.KeyAlgorithm, public)
 }
 
 // occupancy returns what the token now says about the slot, or nil when it
