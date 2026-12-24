@@ -31,6 +31,7 @@ import (
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/automate-the-things/go-xkey/pkg/backendregistry"
+	"github.com/automate-the-things/go-xkey/pkg/ipc"
 	"github.com/automate-the-things/go-xkey/pkg/pivslot"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
@@ -44,13 +45,6 @@ var (
 	ErrPIVInvalidSubject   = errors.New("piv_service: invalid CSR subject")
 	ErrPIVClientNotSet     = errors.New("piv_service: server connection required for PIV operations")
 	ErrPIVLocalUnavailable = errors.New("piv_service: local PIV storage not initialized")
-
-	// ErrPIVNoBackend indicates that no backend is chosen for PIV.
-	ErrPIVNoBackend = errors.New("piv_service: no backend is chosen for PIV")
-
-	// ErrPIVKeyNotListed indicates a slot whose key the backend can use but
-	// does not list, so the key has no ID a request can name.
-	ErrPIVKeyNotListed = errors.New("piv_service: the backend does not list the key of the slot")
 )
 
 // PIVSlot describes a PIV slot and any certificate it holds.
@@ -1002,7 +996,7 @@ func (s *PIVService) resolveXKMSBackendName(registryID string) string {
 func (s *PIVService) localSlotBackend(slot string) (string, error) {
 	backend := s.localXKMSBackend()
 	if backend == "" {
-		return "", &WrappedError{Msg: "piv_service: slot " + slot, Err: ErrPIVNoBackend}
+		return "", &WrappedError{Msg: "piv_service: slot " + slot, Err: ipc.ErrPIVNoBackend}
 	}
 	return backend, nil
 }
@@ -1057,7 +1051,7 @@ func listedSlotKeyID(ctx context.Context, backendName, slot string, pub crypto.P
 			return attrs.CN, nil
 		}
 	}
-	return "", ErrPIVKeyNotListed
+	return "", ipc.ErrPIVKeyNotListed
 }
 
 // resolveBackendDisplayName looks up the display name for a backend ID from
