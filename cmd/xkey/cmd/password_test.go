@@ -23,6 +23,7 @@ import (
 	"sync"
 	"testing"
 
+	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/automate-the-things/go-xkey/pkg/ipc"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -128,15 +129,91 @@ func resetPasswordFlags() {
 	}
 }
 
-// withTempXKEYHome gives a test that runs RootCmd a new, empty home, so the
-// command reads neither the home, the configuration nor the volume of whoever
-// runs the tests. What RootCmd resolved from that home is dropped at the end.
+// inheritedVaultSecrets holds the vault secrets the test process started with,
+// so clearXKEYEnv can tell them from the ones a test set for its command.
+var inheritedVaultSecrets = map[string]string{
+	"XKEY_VAULT_PASSPHRASE":    os.Getenv("XKEY_VAULT_PASSPHRASE"),
+	"XKEY_VAULT_RECOVERY_CODE": os.Getenv("XKEY_VAULT_RECOVERY_CODE"),
+}
+
+// clearXKEYEnv removes every XKEY_ variable from the environment until the test
+// ends. They are unset, not emptied, because the configuration loader reports
+// some variables that are set to nothing. Only a vault secret the test itself
+// set stays: runPasswordVault makes the home after the test has set it.
+func clearXKEYEnv(t *testing.T) {
+	t.Helper()
+	for _, variable := range os.Environ() {
+		name, value, _ := strings.Cut(variable, "=")
+		if !strings.HasPrefix(name, "XKEY_") {
+			continue
+		}
+		if inherited, secret := inheritedVaultSecrets[name]; secret && value != inherited {
+			continue
+		}
+		t.Setenv(name, "") // restores the variable when the test ends
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatalf("unset %s: %v", name, err)
+		}
+	}
+}
+
+// withTempXKEYHome gives a test that runs RootCmd a new home, so the command
+// reads neither the home, the configuration nor the volume of whoever runs the
+// tests. The home holds a configuration file, without which the loader reads
+// the one of the system, and no XKEY_ variable from outside applies. What
+// RootCmd resolved from that home is dropped at the end.
 func withTempXKEYHome(t *testing.T) {
 	t.Helper()
 	isolateDataDirSources(t)
-	t.Setenv(xhome.EnvHome, t.TempDir())
+	clearXKEYEnv(t)
+	home := xhome.Home{Root: t.TempDir()}
+	if err := os.WriteFile(home.ConfigPath(), []byte("log:\n  level: info\n"), 0o600); err != nil {
+		t.Fatalf("write the configuration of the temporary home: %v", err)
+	}
+	t.Setenv(xhome.EnvHome, home.Root)
 	previousHome, previousConfig := resolvedHome, loadedConfig
 	t.Cleanup(func() { resolvedHome, loadedConfig = previousHome, previousConfig })
+}
+
+func TestWithTempXKEYHome_InheritedVariablesDoNotApply(t *testing.T) {
+	const ignoredWhenSet = "XKEY_BACKEND_TPM2_SIMULATOR"
+	outside := filepath.Join(t.TempDir(), "outside.log")
+	t.Setenv("XKEY_LOG_FILE", outside)
+	t.Setenv(ignoredWhenSet, "")
+
+	t.Run("command", func(t *testing.T) {
+		mock := &mockPasswordStoreClient{accessMode: AccessModeSessionBased}
+		withMockPasswordClient(t, mock)
+		if _, set := os.LookupEnv(ignoredWhenSet); set {
+			t.Errorf("%s is still set", ignoredWhenSet)
+		}
+		if _, _, err := runPasswordCmd(t, "lock"); err != nil {
+			t.Fatalf("password lock: %v", err)
+		}
+		if mock.lockCalls != 1 {
+			t.Errorf("lock calls = %d, want 1", mock.lockCalls)
+		}
+	})
+
+	if _, err := os.Stat(outside); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("stat of the inherited log file = %v, want it not to exist", err)
+	}
+	if got := os.Getenv("XKEY_LOG_FILE"); got != outside {
+		t.Errorf("XKEY_LOG_FILE after the test = %q, want %q", got, outside)
+	}
+}
+
+func TestWithTempXKEYHome_SystemConfigurationIsNotRead(t *testing.T) {
+	withTempXKEYHome(t)
+	home, err := xhome.Resolve()
+	if err != nil {
+		t.Fatalf("resolve the temporary home: %v", err)
+	}
+
+	errFallback := errors.New("the system configuration would be read")
+	if _, err := xkeyconfig.LoadFromHomeGuarded(home, func() error { return errFallback }); err != nil {
+		t.Fatalf("load the configuration of the temporary home: %v", err)
+	}
 }
 
 // mockPasswordStoreClient implements PasswordStoreClientService for testing.
@@ -1524,7 +1601,7 @@ func TestPasswordStorePath_ExplicitFlagWins(t *testing.T) {
 func TestPasswordStorePath_DefaultsUnderXKEYHome(t *testing.T) {
 	resetPasswordFlags()
 	t.Cleanup(resetPasswordFlags)
-	isolateDataDirSources(t)
+	withTempXKEYHome(t)
 	root := t.TempDir()
 	xhome.SetRoot(root)
 
