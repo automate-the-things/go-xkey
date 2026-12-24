@@ -43,6 +43,10 @@ const needTokenEnv = "XKEY_FIDO2_TEST_NEEDS_TOKEN"
 // TestSoftHSM_ProcessLeavesNothing, which gets no PKCS11_MODULE.
 const processSoftHSMEnv = "XKEY_FIDO2_TEST_SOFTHSM"
 
+// checkFIFOEnv gives the path of a FIFO to the child process of
+// TestSoftHSM_ConfigCheckReportsFIFO, which checks it as a config.
+const checkFIFOEnv = "XKEY_FIDO2_TEST_FIFO"
+
 // softHSMLibraryEnv names the variable with which a caller selects a SoftHSM
 // library that is not at one of softHSMLibraries.
 const softHSMLibraryEnv = "SOFTHSM2_LIB"
@@ -285,15 +289,28 @@ func TestSoftHSM_UnreadableConfigIsNotUsable(t *testing.T) {
 // before it opened them only once.
 func TestSoftHSM_ConfigCheckReportsCause(t *testing.T) {
 	dir := t.TempDir()
-	fifo := filepath.Join(dir, "fifo")
-	require.NoError(t, syscall.Mkfifo(fifo, 0o600))
 	missing := filepath.Join(dir, "missing")
 
 	assert.ErrorIs(t, checkSoftHSMConfig(dir), errNotRegularFile)
-	assert.ErrorIs(t, checkSoftHSMConfig(fifo), errNotRegularFile)
 	err := checkSoftHSMConfig(missing)
 	assert.ErrorIs(t, err, os.ErrNotExist)
 	assert.NotContains(t, err.Error(), missing)
+}
+
+// TestSoftHSM_ConfigCheckReportsFIFO checks the error for a FIFO without a
+// writer. A broken check blocks for ever when it opens the FIFO, so the check
+// runs in a child process, which is killed at its time limit.
+func TestSoftHSM_ConfigCheckReportsFIFO(t *testing.T) {
+	if fifo := os.Getenv(checkFIFOEnv); fifo != "" {
+		assert.ErrorIs(t, checkSoftHSMConfig(fifo), errNotRegularFile)
+		return
+	}
+	fifo := filepath.Join(t.TempDir(), "fifo")
+	require.NoError(t, syscall.Mkfifo(fifo, 0o600))
+
+	out := runTestProcess(t, t.TempDir(), "", "^TestSoftHSM_ConfigCheckReportsFIFO$", checkFIFOEnv+"="+fifo)
+
+	assert.Contains(t, out, "--- PASS: TestSoftHSM_ConfigCheckReportsFIFO")
 }
 
 // TestSoftHSM_ConfigCheckSurvivesSwap replaces the config by a FIFO without a
