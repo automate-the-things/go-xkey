@@ -747,8 +747,8 @@ func TestP5B_OIDCService_TokenResponseToInfo_ScopeFromResponseUsedWhenEmpty(t *t
 	assert.Equal(t, []string{"openid", "profile"}, info.Scopes)
 }
 
-// TestP5B_OIDCService_Login_StoreTokenSaveError verifies that Login logs a
-// warning but succeeds when token store save fails.
+// TestP5B_OIDCService_Login_StoreTokenSaveError verifies that Login fails,
+// and says that the tokens could not be stored, when the token store save fails.
 func TestP5B_OIDCService_Login_StoreTokenSaveError(t *testing.T) {
 	// This is a complex end-to-end test; use the full flow mock server approach.
 	var serverURL string
@@ -831,10 +831,11 @@ func TestP5B_OIDCService_Login_StoreTokenSaveError(t *testing.T) {
 	})
 
 	result, err := svc.Login("test")
-	// Login should succeed even though token store save failed.
+	// Login reports the failure: tokens that were not stored are no sign-in.
 	assert.NoError(t, err)
 	require.NotNil(t, result)
-	assert.True(t, result.Success)
+	assert.False(t, result.Success)
+	assert.Contains(t, result.Error, "tokens could not be stored")
 }
 
 // TestP5B_OIDCService_ApplyTemplate_NonAWSTypeDefault verifies that
