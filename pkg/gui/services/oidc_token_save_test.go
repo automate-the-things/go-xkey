@@ -26,6 +26,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -155,7 +156,8 @@ func TestLoginOnFreePort_Collision(t *testing.T) {
 
 // TestOIDCService_Login_TokenSave drives the whole login. Without a store, or
 // with one that refuses the tokens, it fails and neither the script nor the
-// auto-refresh starts; with a working store it succeeds and both start. The
+// auto-refresh starts; with a working store it succeeds and both start.
+// Without a store the browser does not open either. The
 // "store refuses" and "store works" cases guard behaviour that was there
 // before the login needed a store: they pass with that change or without it.
 func TestOIDCService_Login_TokenSave(t *testing.T) {
@@ -165,15 +167,19 @@ func TestOIDCService_Login_TokenSave(t *testing.T) {
 		// wantErrors are the parts of a failed login's error; empty for a
 		// login that succeeds.
 		wantErrors []string
+		// wantBrowser reports whether the login gets as far as the browser.
+		wantBrowser bool
 	}{
 		{
-			name:       "store refuses",
-			store:      func(t *testing.T) oidc.TokenStore { return refusingTokenStore{newTestOIDCTokenStore(t)} },
-			wantErrors: []string{oidcTokenSaveContext, errTokenStoreRefused.Error()},
+			name:        "store refuses",
+			store:       func(t *testing.T) oidc.TokenStore { return refusingTokenStore{newTestOIDCTokenStore(t)} },
+			wantErrors:  []string{oidcTokenSaveContext, errTokenStoreRefused.Error()},
+			wantBrowser: true,
 		},
 		{
-			name:  "store works",
-			store: func(t *testing.T) oidc.TokenStore { return newTestOIDCTokenStore(t) },
+			name:        "store works",
+			store:       func(t *testing.T) oidc.TokenStore { return newTestOIDCTokenStore(t) },
+			wantBrowser: true,
 		},
 		{
 			name:       "no store",
@@ -185,11 +191,15 @@ func TestOIDCService_Login_TokenSave(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			issuer := tokenIssuer(t)
 			script, scriptRan := markerScript(t)
+			var browserOpened atomic.Bool
 			svc, result := loginOnFreePort(t, func(callback string) *OIDCService {
 				svc := NewOIDCService(nil)
 				t.Cleanup(func() { assert.NoError(t, svc.StopAllRefresh()) })
 				svc.SetCallback("127.0.0.1", 0)
-				svc.SetBrowserOpen(answerCallback)
+				svc.SetBrowserOpen(func(authURL string) error {
+					browserOpened.Store(true)
+					return answerCallback(authURL)
+				})
 				svc.SetTokenStore(tt.store(t))
 				require.NoError(t, svc.AddProvider(&OIDCProviderEntry{
 					Name:        "p",
@@ -206,6 +216,7 @@ func TestOIDCService_Login_TokenSave(t *testing.T) {
 				return statusErr == nil && status.Running
 			}
 
+			assert.Equal(t, tt.wantBrowser, browserOpened.Load(), "browser opened")
 			if len(tt.wantErrors) > 0 {
 				assert.False(t, result.Success)
 				assert.Nil(t, result.Token)
@@ -222,6 +233,26 @@ func TestOIDCService_Login_TokenSave(t *testing.T) {
 				10*time.Second, 20*time.Millisecond, "the script and the auto-refresh did not both start")
 		})
 	}
+}
+
+// TestOIDCService_Login_NoStoreStartsNoListener proves a login without a
+// token store ends before the callback listener: the callback port is taken,
+// so a login that tried to bind it would report the bind instead.
+func TestOIDCService_Login_NoStoreStartsNoListener(t *testing.T) {
+	taken, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, taken.Close()) })
+
+	svc := NewOIDCService(nil)
+	svc.SetCallback("127.0.0.1", 0)
+	svc.SetBrowserOpen(func(string) error { return nil })
+	require.NoError(t, svc.AddProvider(&OIDCProviderEntry{
+		Name: "p", Issuer: tokenIssuer(t).URL, ClientID: "cid", RedirectURL: "http://" + taken.Addr().String() + "/callback",
+	}))
+
+	result := loginResult(t, svc, "p")
+	assert.False(t, result.Success)
+	assert.Equal(t, ErrOIDCTokenStoreUnavailable.Error(), result.Error)
 }
 
 // refusedRefreshService returns a service whose store holds a refresh token

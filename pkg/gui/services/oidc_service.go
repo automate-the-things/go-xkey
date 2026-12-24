@@ -627,6 +627,13 @@ func (s *OIDCService) Login(providerName string) (*OIDCLoginResult, error) {
 		return &OIDCLoginResult{Success: false, Error: "OIDC callback configuration unavailable: " + cfgErr.Error()}, nil
 	}
 
+	// The script and the auto-refresh read the tokens from the store, so a
+	// login without one cannot succeed: it is refused before the browser opens.
+	if s.tokenStore == nil {
+		s.log.Warn("login refused: token store unavailable", "provider", providerName)
+		return &OIDCLoginResult{Success: false, Error: ErrOIDCTokenStoreUnavailable.Error()}, nil
+	}
+
 	ctx := s.ctx
 	if ctx == nil {
 		ctx = context.Background()
@@ -777,14 +784,6 @@ func (s *OIDCService) Login(providerName string) (*OIDCLoginResult, error) {
 	if rs, ok := receivedState.Load().(string); !ok || rs != state {
 		s.log.Warn("login failed: state mismatch", "provider", providerName)
 		return &OIDCLoginResult{Success: false, Error: "state mismatch — possible CSRF attack"}, nil
-	}
-
-	// The script and the auto-refresh read the tokens from the store, so a
-	// login without one has failed: the code is not exchanged for tokens that
-	// nothing would keep.
-	if s.tokenStore == nil {
-		s.log.Warn("login failed: token store unavailable", "provider", providerName)
-		return &OIDCLoginResult{Success: false, Error: ErrOIDCTokenStoreUnavailable.Error()}, nil
 	}
 
 	// Exchange code for tokens.
