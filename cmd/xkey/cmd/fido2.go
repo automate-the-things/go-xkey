@@ -1492,6 +1492,7 @@ func (d *fido2Device) persistCapturedCredential(cred cdp.StoredCredential) error
 	if err := stored.SetPrivateKey(pkcs8Key); err != nil {
 		return errors.Join(ErrFIDO2CDPCaptureDecodeFailed, err)
 	}
+	defer releaseStoredKey(stored)
 
 	d.captureMu.Lock()
 	defer d.captureMu.Unlock()
@@ -1501,6 +1502,7 @@ func (d *fido2Device) persistCapturedCredential(cred cdp.StoredCredential) error
 		return errors.Join(ErrFIDO2CDPCapturePersistFailed, err)
 	}
 	if existing != nil {
+		defer releaseStoredKey(existing)
 		// Chrome reports a credential again after each sign-in and at the
 		// shutdown sweep. Only the counter can have changed, and it only rises:
 		// a relying party refuses a passkey whose counter went back.
@@ -1516,6 +1518,13 @@ func (d *fido2Device) persistCapturedCredential(cred cdp.StoredCredential) error
 	}
 
 	return nil
+}
+
+// releaseStoredKey destroys the protected private key of a record that a store
+// returned or has already saved: both ways the store keeps its own copy.
+func releaseStoredKey(cred *authenticator.StoredCredential) {
+	// An empty key only destroys the old one, which cannot fail.
+	_ = cred.SetPrivateKey(nil)
 }
 
 // loadCapturedCredential returns the stored record of a credential, or nil if
@@ -1682,6 +1691,7 @@ func (d *fido2Device) syncCredentialsToCDPVia(ctx context.Context, syncer creden
 		switch {
 		case sc.HasPrivateKey():
 			pkcs8Key = sc.PrivateKeyBytes()
+			releaseStoredKey(sc)
 		case d.keyBackend != nil:
 			handle, loadKeyErr := d.keyBackend.LoadKey(sc.CredentialID, sc.Algorithm)
 			if loadKeyErr != nil {
@@ -1730,6 +1740,9 @@ func (d *fido2Device) syncCredentialsToCDPVia(ctx context.Context, syncer creden
 		if err := syncer.SyncCredentials(ctx, cdpCreds); err != nil {
 			d.logger.Warn("CDP credential sync failed",
 				slog.String("error", err.Error()))
+		}
+		for i := range cdpCreds {
+			cdpCreds[i].Destroy()
 		}
 	}
 

@@ -81,6 +81,13 @@ func (c *StoredCredential) SetPrivateKey(key []byte) error {
 	return nil
 }
 
+// Destroy releases the protected private key, for every copy of the credential.
+// It may be called more than once.
+func (c *StoredCredential) Destroy() {
+	c.privateKey.Destroy()
+	c.privateKey = nil
+}
+
 // HasPrivateKey reports whether the credential holds private key material.
 func (c *StoredCredential) HasPrivateKey() bool {
 	return c != nil && c.privateKey != nil
@@ -169,6 +176,8 @@ func (c *StoredCredential) UnmarshalJSON(data []byte) error {
 // again after each sign-in (WebAuthn.credentialAsserted) with the advanced
 // signature counter. The same credential can therefore arrive many times.
 // Implementations must be safe for concurrent invocation and must not block.
+// The bridge owns the private key of cred and releases it when the sink
+// returns.
 type CredentialSink func(cred StoredCredential) error
 
 // Bridge syncs xkey FIDO2 credentials to a Chrome DevTools virtual authenticator
@@ -266,6 +275,7 @@ func (b *Bridge) persistCaptured(cred Credential) {
 			slog.String("error", err.Error()))
 		return
 	}
+	defer sc.Destroy()
 
 	if err := b.sink(sc); err != nil {
 		b.logger.Error("CDP credential capture persist failed",

@@ -52,14 +52,33 @@ func newTestPKCS8EC(t *testing.T) []byte {
 	return der
 }
 
-// recordingBridge captures the credentials passed to SyncCredentials.
+// recordingBridge captures the credentials passed to SyncCredentials: lent as
+// they came, creds with a key of their own.
 type recordingBridge struct {
-	creds []cdp.StoredCredential
+	creds, lent []cdp.StoredCredential
+	err         error
 }
 
 func (r *recordingBridge) SyncCredentials(_ context.Context, creds []cdp.StoredCredential) error {
-	r.creds = append(r.creds, creds...)
-	return nil
+	for _, cred := range creds {
+		r.lent = append(r.lent, cred)
+		key, err := cred.PrivateKey()
+		if err != nil {
+			return err
+		}
+		own := cdp.StoredCredential{
+			CredentialID:         cred.CredentialID,
+			IsResidentCredential: cred.IsResidentCredential,
+			RpID:                 cred.RpID,
+			UserHandle:           cred.UserHandle,
+			SignCount:            cred.SignCount,
+		}
+		if err := own.SetPrivateKey(key); err != nil {
+			return err
+		}
+		r.creds = append(r.creds, own)
+	}
+	return r.err
 }
 
 func testCDPDevice(storage authenticator.StatefulCredentialStorage) *fido2Device {
@@ -409,6 +428,62 @@ func TestCDPDaemon_CounterSurvivesKill(t *testing.T) {
 	restored := chrome.credentials()[0]
 	assert.Equal(t, cred.CredentialID, restored.CredentialID)
 	assert.Equal(t, 7, restored.SignCount)
+}
+
+// lendingStorage keeps every record it is handed or hands out.
+type lendingStorage struct {
+	*authenticator.MemoryStorage
+	storeErr error
+	records  []*authenticator.StoredCredential
+}
+
+func (s *lendingStorage) Load(id []byte) (*authenticator.StoredCredential, error) {
+	cred, err := s.MemoryStorage.Load(id)
+	if err == nil {
+		s.records = append(s.records, cred)
+	}
+	return cred, err
+}
+
+func (s *lendingStorage) Store(cred *authenticator.StoredCredential) error {
+	s.records = append(s.records, cred)
+	if s.storeErr != nil {
+		return s.storeErr
+	}
+	return s.MemoryStorage.Store(cred)
+}
+
+// TestCDPSync_ReleasesTheKeys asserts that neither a capture nor the sync to
+// Chrome leaves a protected key behind, whether the write succeeds or not.
+func TestCDPSync_ReleasesTheKeys(t *testing.T) {
+	for name, failure := range map[string]error{"success": nil, "failure": errors.New("broken")} {
+		t.Run(name, func(t *testing.T) {
+			storage := &lendingStorage{MemoryStorage: authenticator.NewMemoryStorage()}
+			d := testCDPDevice(storage)
+			pkcs8 := newTestPKCS8EC(t)
+			require.NoError(t, d.persistCapturedCredential(capturedCredential(t, "lent", pkcs8, 1)))
+
+			storage.storeErr = failure
+			require.ErrorIs(t, d.persistCapturedCredential(capturedCredential(t, "lent", pkcs8, 2)), failure)
+			require.ErrorIs(t, d.persistCapturedCredential(capturedCredential(t, "new", pkcs8, 2)), failure)
+
+			bridge := &recordingBridge{err: failure}
+			d.syncCredentialsToCDPVia(t.Context(), bridge)
+
+			require.NotEmpty(t, storage.records)
+			for _, record := range storage.records {
+				assert.False(t, record.HasPrivateKey(), "the key of a record must be released")
+			}
+			require.NotEmpty(t, bridge.lent)
+			for i := range bridge.lent {
+				_, err := bridge.lent[i].PrivateKey()
+				assert.ErrorIs(t, err, cdp.ErrProtectedMemory, "the key sent to Chrome must be released")
+			}
+			loaded, err := storage.MemoryStorage.Load([]byte("lent"))
+			require.NoError(t, err)
+			assert.Equal(t, pkcs8, loaded.PrivateKeyBytes(), "the store keeps its own copy")
+		})
+	}
 }
 
 // TestDeriveCOSEFromPKCS8_ES256 asserts COSE derivation for a P-256 key.

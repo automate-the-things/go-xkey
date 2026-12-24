@@ -143,8 +143,10 @@ func TestBridge_CredentialAddedEventPersists(t *testing.T) {
 	defer client.Close()
 
 	captured := make(chan StoredCredential, 1)
+	var capturedKey string
 	bridge := NewBridge(client, testLogger())
 	bridge.SetCredentialSink(func(c StoredCredential) error {
+		capturedKey = privateKeyText(&c)
 		captured <- c
 		return nil
 	})
@@ -171,7 +173,7 @@ func TestBridge_CredentialAddedEventPersists(t *testing.T) {
 	case got := <-captured:
 		assert.Equal(t, stdCredID, got.CredentialID)
 		assert.Equal(t, "example.com", got.RpID)
-		assert.Equal(t, "cGtjczgta2V5", privateKeyText(&got))
+		assert.Equal(t, "cGtjczgta2V5", capturedKey)
 		assert.True(t, got.IsResidentCredential)
 	case <-bridgeTestTimeout():
 		t.Fatal("sink was not invoked for credentialAdded event")
@@ -229,6 +231,28 @@ func TestBridge_PersistFailureIsAnError(t *testing.T) {
 	assert.Equal(t, "ERROR", entry["level"])
 	assert.Equal(t, "c2lnbmVkLWlu", entry["credentialId"])
 	assert.Equal(t, "disk full", entry["error"])
+}
+
+// TestBridge_PersistCaptured_ReleasesTheKey asserts that the protected copy of
+// the private key does not outlive the capture, saved or not.
+func TestBridge_PersistCaptured_ReleasesTheKey(t *testing.T) {
+	for name, sinkErr := range map[string]error{"saved": nil, "not saved": fmt.Errorf("disk full")} {
+		t.Run(name, func(t *testing.T) {
+			var kept StoredCredential
+			bridge := &Bridge{logger: testLogger()}
+			bridge.SetCredentialSink(func(c StoredCredential) error {
+				assert.Equal(t, "key-1", privateKeyText(&c), "the sink must be able to read the key")
+				kept = c
+				return sinkErr
+			})
+
+			bridge.persistCaptured(Credential{CredentialID: "id-1", PrivateKey: xkms.SecretBytes("key-1")})
+
+			require.True(t, kept.HasPrivateKey())
+			_, err := kept.PrivateKey()
+			assert.ErrorIs(t, err, ErrProtectedMemory, "the key must be released")
+		})
+	}
 }
 
 // TestBridge_CredentialAddedEvent_NoSinkNoSubscription asserts that without a
