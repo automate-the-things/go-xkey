@@ -83,7 +83,7 @@ type BarrierService struct {
 	configDir string
 	dataDir   string
 	// dataDirFn, when set, finds the storage directory on each use instead of
-	// dataDir (SetBarrierDataDirFunc).
+	// dataDir. Only NewBarrierService sets it.
 	dataDirFn     func() (string, error)
 	baseBackendFn BaseBackendFactory
 
@@ -125,11 +125,21 @@ type BarrierService struct {
 // location (e.g., ~/.xkey/data/) so that all data is transparently encrypted
 // in a dedicated data directory. The barrier is not initialized until
 // Initialize or Unseal is called.
-func NewBarrierService(configDir string, log *slog.Logger) *BarrierService {
-	return &BarrierService{
+//
+// With resolveDataDir (at most one) the service finds its storage directory
+// with that function on each use, for good: a directory that is not usable now
+// can be later. While it fails, Initialize and Unseal return its error, and no
+// other directory is searched for a root key. It is an argument here because
+// Wails binds every exported service method to the frontend.
+func NewBarrierService(configDir string, log *slog.Logger, resolveDataDir ...func() (string, error)) *BarrierService {
+	s := &BarrierService{
 		configDir: configDir,
 		log:       log.With("component", "barrier_service"),
 	}
+	for _, resolve := range resolveDataDir {
+		s.dataDirFn = resolve
+	}
+	return s
 }
 
 // SetContext is the Wails lifecycle hook that provides the application context.
@@ -138,21 +148,15 @@ func (s *BarrierService) SetContext(ctx context.Context) {
 }
 
 // SetDataDir overrides the default barrier storage directory. When set,
-// encrypted data is stored in dataDir instead of configDir/barrier/.
+// encrypted data is stored in dataDir instead of configDir/barrier/. It
+// changes nothing in a service that finds its directory with a function
+// (NewBarrierService): the frontend can call this method.
 func (s *BarrierService) SetDataDir(dir string) {
+	if s.dataDirFn != nil {
+		s.log.Warn("barrier: data directory not changed, the application finds it", "dir", dir)
+		return
+	}
 	s.dataDir = dir
-	s.dataDirFn = nil
-}
-
-// SetBarrierDataDirFunc makes s find its storage directory with resolve on
-// each use, in place of SetDataDir: a directory that is not usable now can be
-// later. While resolve fails, Initialize and Unseal return its error, and no
-// other directory is searched for a root key.
-//
-// It is a function, not a BarrierService method, because Wails binds every
-// exported service method to the frontend.
-func SetBarrierDataDirFunc(s *BarrierService, resolve func() (string, error)) {
-	s.dataDirFn = resolve
 }
 
 // SetTPMSealerFunc sets the function used to obtain a TPM2 sealer. When the
@@ -262,9 +266,10 @@ func (s *BarrierService) barrierAuditErr(op audit.OperationType, success bool, o
 // This indicates that Initialize() was called and completed successfully.
 // A barrier can be initialized but sealed (not yet unlocked with the
 // correct password). Just having the storage directory is not sufficient;
-// the root key must exist for the barrier to be considered initialized.
+// the root key must exist for the barrier to be considered initialized. A
+// barrier that is open has one, also while its storage cannot be read.
 func (s *BarrierService) IsInitialized() bool {
-	return s.checkInitialized() != ""
+	return s.checkInitialized() != "" || s.IsUnsealed()
 }
 
 // ProbeStrategies returns a list of sealing strategies with their current

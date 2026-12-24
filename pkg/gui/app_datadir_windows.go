@@ -15,6 +15,12 @@
 
 package gui
 
+// requireWritable accepts every directory: Windows has no access call for one,
+// and the first store that opens there returns the error.
+func requireWritable(string) error {
+	return nil
+}
+
 // fileDevice returns the same number for every path: an encrypted volume
 // (LUKS) exists on Linux only.
 func fileDevice(string) (uint64, error) {

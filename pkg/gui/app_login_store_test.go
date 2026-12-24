@@ -335,8 +335,32 @@ func TestApp_WarnDataLeftInHome_UnreadableDirectory(t *testing.T) {
 				named = filepath.Join(root, "home", "data", "auth")
 			}
 			assert.True(t, logs.Contains(" path="+named+" "))
+			assert.False(t, app.homeDataChecked, "no answer yet")
 		})
 	}
+}
+
+// A comparison that failed is made again, and one that warned is not.
+func TestApp_WarnDataLeftInHome_TriesAgainAfterAnError(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("XKEY_HOME", filepath.Join(root, "home"))
+	old, moved := filepath.Join(root, "home", "data"), filepath.Join(root, "moved")
+	require.NoError(t, os.MkdirAll(filepath.Dir(old), 0700))
+	require.NoError(t, os.WriteFile(old, []byte("x"), 0600)) // a file in place of the directory
+	app := &App{}
+	logs := captureLog(app)
+
+	app.warnDataLeftInHome(moved)
+	require.True(t, logs.Contains("cannot tell whether the xKey home holds data"))
+	require.False(t, logs.Contains("data directory is empty"))
+
+	require.NoError(t, os.Remove(old))
+	require.NoError(t, os.Mkdir(old, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(old, "kept"), []byte("x"), 0600))
+	app.warnDataLeftInHome(moved)
+	app.warnDataLeftInHome(moved)
+	assert.Equal(t, 1, strings.Count(logs.buf.String(), "data directory is empty"))
+	assert.True(t, app.homeDataChecked)
 }
 
 // The directory in the home is not compared with itself.

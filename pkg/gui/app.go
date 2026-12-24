@@ -274,7 +274,7 @@ type App struct {
 	// already-initialized guard.
 	dataDirInit bool
 
-	// homeDataChecked records that warnDataLeftInHome has read the home.
+	// homeDataChecked records that warnDataLeftInHome has its answer.
 	homeDataChecked bool
 
 	// configDirPath caches the resolved config directory (~/.config/xkey/).
@@ -444,6 +444,9 @@ func makeDataDir(dir string) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return &xhome.ResolveError{Strategy: "ensure_data", Path: dir, Err: err}
 	}
+	if err := dirWritable(dir); err != nil {
+		return &xhome.ResolveError{Strategy: "write_data", Path: dir, Err: err}
+	}
 	return nil
 }
 
@@ -472,12 +475,14 @@ func unlockedDataDir(storage *services.StorageService) (string, error) {
 var errDataDirOffVolume = errors.New("gui: data directory is not on the encrypted volume")
 
 // volumeOpen and volumeMounted report the state of the encrypted volume,
-// deviceOf the file system a path is on; they are variables so that tests need
-// no real mount.
+// deviceOf the file system a path is on, and dirWritable whether the user can
+// use a directory; they are variables so that tests need no real mount and can
+// make a fault that root gets too.
 var (
 	volumeOpen    = luks.IsLUKSOpen
 	volumeMounted = luks.IsMounted
 	deviceOf      = fileDevice
+	dirWritable   = requireWritable
 )
 
 // requireDataDirOnVolume returns errDataDirOffVolume when the xKey home is an
@@ -589,8 +594,9 @@ func resolvePlannedPath(path string) (string, error) {
 
 // warnDataLeftInHome warns once when dir, the data directory in use, or else
 // its login store is empty and the one in the xKey home holds data:
-// XKEY_DATA_DIR moves no data. It runs once, and not while the home is a
-// locked volume, whose data cannot be seen.
+// XKEY_DATA_DIR moves no data. It runs until every comparison gave an answer
+// or it warned, and not while the home is a locked volume, whose data cannot be
+// seen.
 func (a *App) warnDataLeftInHome(dir string) {
 	if a.homeDataChecked || a.storageService != nil && a.storageService.RequireUnlocked() != nil {
 		return
@@ -599,7 +605,7 @@ func (a *App) warnDataLeftInHome(dir string) {
 	if err != nil || dir == home.DataDir() {
 		return
 	}
-	a.homeDataChecked = true
+	answered := true
 	for _, check := range []struct {
 		sub   string
 		holds func(dir string) (bool, error)
@@ -615,14 +621,17 @@ func (a *App) warnDataLeftInHome(dir string) {
 		}
 		if err != nil {
 			a.log.Error("cannot tell whether the xKey home holds data that is not in use", "path", path, "error", err)
+			answered = false
 			continue
 		}
 		if left {
 			a.log.Warn("data directory is empty, but the one in the xKey home holds data; nothing is copied",
 				"data_dir", used, "home_data_dir", old)
-			return
+			answered = true
+			break
 		}
 	}
+	a.homeDataChecked = answered
 }
 
 // hasFiles reports whether dir holds a file at any depth. Directories and the
@@ -2177,7 +2186,7 @@ func NewApp(cfg *GUIConfig) *App {
 	certSvc := services.NewCertificateService()
 
 	// Create barrier service for cross-platform encrypted storage.
-	barrierSvc := services.NewBarrierService(cfgDir, log)
+	barrierSvc := services.NewBarrierService(cfgDir, log, resolveDataDir)
 	if cfg.BarrierStrategy != "" {
 		barrierSvc.SetLastStrategy(cfg.BarrierStrategy)
 	}
@@ -3372,14 +3381,6 @@ func (a *App) startup(ctx context.Context) {
 	})
 	a.deviceNotifier = notify.NewFocusNotifier(wailsNotifier, func() {
 		a.ShowWindow()
-	})
-
-	// Set barrier data directory to ~/.xkey/data/ so all encrypted data
-	// lives in the data directory, not the config directory.
-	// The barrier resolves it on each use: a directory that cannot be used
-	// never sends it to another one.
-	services.SetBarrierDataDirFunc(a.barrierService, func() (string, error) {
-		return unlockedDataDir(a.storageService)
 	})
 
 	// Route the barrier's base storage backend through the configured go-qrdb
