@@ -193,7 +193,8 @@ func TestOIDCProviderUndo_StoredDespiteError(t *testing.T) {
 }
 
 // TestOIDCProviderUndo_ReadFails covers a store that can neither save the new
-// list nor give back the stored one: the previous list is shown.
+// list nor give back the stored one: the previous list is shown. It guards
+// behaviour that was there before the stored list was read again.
 func TestOIDCProviderUndo_ReadFails(t *testing.T) {
 	tests := []struct {
 		name   string
