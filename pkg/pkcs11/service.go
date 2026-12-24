@@ -23,6 +23,8 @@ import (
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
+
+	"github.com/automate-the-things/go-xkey/pkg/pivslot"
 )
 
 // EmbeddedTransport implements xkms.PKCS11Transport by delegating all
@@ -292,6 +294,31 @@ func (t *EmbeddedTransport) ExportPIVCertificate(ctx context.Context, req *trans
 }
 
 // GeneratePIVCSR generates a certificate signing request for a PIV slot key.
+// pivslot finds the key, as it does for the CLI and the desktop app, so every
+// request for a slot is signed by the same key.
 func (t *EmbeddedTransport) GeneratePIVCSR(ctx context.Context, req *transport.GeneratePIVCSRRequest) (*transport.GeneratePIVCSRResponse, error) {
-	return xkms.GeneratePIVCSR(ctx, req)
+	slot := xkms.PIVSlot(req.Slot)
+	if err := xkms.ValidatePIVSlot(slot); err != nil {
+		return nil, xkms.ServiceErrPIVInvalidSlot
+	}
+	signer, err := pivslot.Signer(ctx, req.Backend, slot)
+	if err != nil {
+		return nil, err
+	}
+	subject := req.Subject
+	if subject == "" {
+		subject = "PIV Slot " + req.Slot
+	}
+	csr, err := pivslot.CreateCSR(signer, xkms.TrustedCASubject{
+		CommonName:         subject,
+		Organization:       req.Organization,
+		OrganizationalUnit: req.OrganizationalUnit,
+		Country:            req.Country,
+		Province:           req.State,
+		Locality:           req.Locality,
+	}, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &transport.GeneratePIVCSRResponse{Slot: req.Slot, CSR: csr}, nil
 }
