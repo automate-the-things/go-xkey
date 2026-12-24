@@ -562,6 +562,43 @@ func TestBarrierService_CheckInitialized_NotInitialized_NoDataDir(t *testing.T) 
 	assert.False(t, svc.IsInitialized())
 }
 
+// While the data directory cannot be resolved the barrier works in no other
+// directory, also when the default one holds a root key. It works as soon as
+// the directory is usable.
+func TestBarrierService_DataDirFunc_UnusableDirectory(t *testing.T) {
+	const password = "resolved-dir-pw"
+	configDir, dataDir := t.TempDir(), t.TempDir()
+	require.NoError(t, NewBarrierService(configDir, slog.Default()).Initialize("default-dir-pw", "passphrase"))
+	unusable := errors.New("data directory unusable")
+	resolveErr := unusable
+	svc := NewBarrierService(configDir, slog.Default())
+	SetBarrierDataDirFunc(svc, func() (string, error) {
+		if resolveErr != nil {
+			return "", resolveErr
+		}
+		return dataDir, nil
+	})
+
+	dir, err := svc.findRootKey()
+	assert.ErrorIs(t, err, unusable)
+	assert.Empty(t, dir)
+	assert.False(t, svc.IsInitialized())
+	assert.ErrorIs(t, svc.Unseal("default-dir-pw", "passphrase"), unusable)
+	assert.ErrorIs(t, svc.Initialize(password, "passphrase"), unusable)
+	assert.False(t, svc.IsUnsealed())
+	info := svc.GetSealInfo()
+	assert.False(t, info.Initialized)
+	assert.Empty(t, info.DataDir, "the default directory is not named")
+
+	resolveErr = nil
+	require.NoError(t, svc.Initialize(password, "passphrase"))
+	assert.True(t, svc.IsInitialized())
+	assert.Equal(t, dataDir, svc.GetSealInfo().DataDir)
+
+	svc.SetDataDir(configDir)
+	assert.False(t, svc.IsInitialized(), "a directory set later replaces the function")
+}
+
 // ---------------------------------------------------------------------------
 // probeRootKey
 // ---------------------------------------------------------------------------

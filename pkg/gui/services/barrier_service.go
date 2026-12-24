@@ -79,9 +79,12 @@ type BarrierService struct {
 	// CompleteAutoUnseal) has claimed the current barrier: downstream
 	// stores hold its BarrierBackend, so it is never dropped again by a
 	// later pass. It resets when a fresh barrier is built or dropped.
-	bound         bool
-	configDir     string
-	dataDir       string
+	bound     bool
+	configDir string
+	dataDir   string
+	// dataDirFn, when set, finds the storage directory on each use instead of
+	// dataDir (SetBarrierDataDirFunc).
+	dataDirFn     func() (string, error)
 	baseBackendFn BaseBackendFactory
 
 	// tpmSealerFn is called to obtain a TPM2 sealer when probing strategies.
@@ -138,6 +141,18 @@ func (s *BarrierService) SetContext(ctx context.Context) {
 // encrypted data is stored in dataDir instead of configDir/barrier/.
 func (s *BarrierService) SetDataDir(dir string) {
 	s.dataDir = dir
+	s.dataDirFn = nil
+}
+
+// SetBarrierDataDirFunc makes s find its storage directory with resolve on
+// each use, in place of SetDataDir: a directory that is not usable now can be
+// later. While resolve fails, Initialize and Unseal return its error, and no
+// other directory is searched for a root key.
+//
+// It is a function, not a BarrierService method, because Wails binds every
+// exported service method to the frontend.
+func SetBarrierDataDirFunc(s *BarrierService, resolve func() (string, error)) {
+	s.dataDirFn = resolve
 }
 
 // SetTPMSealerFunc sets the function used to obtain a TPM2 sealer. When the
@@ -266,7 +281,7 @@ func (s *BarrierService) BestStrategy() (*BarrierStrategyInfo, error) {
 }
 
 // Initialize creates a new barrier with a fresh root key. The barrier data
-// is stored under the directory returned by storageDir() using a file
+// is stored under the directory returned by barrierDir() using a file
 // storage backend.
 //
 // The strategyID parameter specifies which sealing strategy to use (e.g.,
@@ -296,7 +311,11 @@ func (s *BarrierService) Initialize(password, strategyID string) (err error) {
 		strategyID = best.ID
 	}
 
-	storageDir := s.storageDir()
+	storageDir, err := s.barrierDir()
+	if err != nil {
+		s.log.Error("barrier: data directory unavailable", "error", err)
+		return err
+	}
 	s.log.Info("barrier: Initialize called",
 		slog.String("storage_dir", storageDir),
 		slog.String("strategy", strategyID),
@@ -492,7 +511,12 @@ func (s *BarrierService) Unseal(password, strategyID string) (err error) {
 		strategyID = best.ID
 	}
 
-	storageDir := s.checkInitialized()
+	storageDir, err := s.findRootKey()
+	if err != nil {
+		s.mu.Unlock()
+		s.log.Error("barrier: data directory unavailable", "error", err)
+		return err
+	}
 	if storageDir == "" {
 		// Barrier root key does not exist — initialize a new barrier instead
 		// of returning an error. This handles the case where the config says
@@ -812,16 +836,35 @@ func (s *BarrierService) storageDir() string {
 	return filepath.Join(s.configDir, barrierSubdir)
 }
 
-// checkInitialized probes storageDir() for an existing root key. Returns
-// the directory where the root key was found, or empty string if not
-// initialized. This method is safe to call without holding s.mu as it
-// performs read-only filesystem operations.
-func (s *BarrierService) checkInitialized() string {
-	dir := s.storageDir()
-	if s.probeRootKey(dir) {
-		return dir
+// barrierDir returns the directory for barrier storage: the one dataDirFn
+// finds when it is set, and else storageDir().
+func (s *BarrierService) barrierDir() (string, error) {
+	if s.dataDirFn != nil {
+		return s.dataDirFn()
 	}
-	return ""
+	return s.storageDir(), nil
+}
+
+// findRootKey probes barrierDir() for an existing root key. It returns the
+// directory where the root key was found, an empty string if there is none,
+// or the error of a directory that cannot be used.
+func (s *BarrierService) findRootKey() (string, error) {
+	dir, err := s.barrierDir()
+	if err != nil || !s.probeRootKey(dir) {
+		return "", err
+	}
+	return dir, nil
+}
+
+// checkInitialized returns the directory where the root key was found, or an
+// empty string if there is none or the directory cannot be used. This method
+// is safe to call without holding s.mu as it writes nothing to the barrier.
+func (s *BarrierService) checkInitialized() string {
+	dir, err := s.findRootKey()
+	if err != nil {
+		s.log.Debug("barrier: data directory unavailable", "error", err)
+	}
+	return dir
 }
 
 // probeRootKey checks whether the barrier root key exists in the given
@@ -914,17 +957,15 @@ func (s *BarrierService) GetSealInfo() *BarrierSealInfo {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	foundDir := s.checkInitialized()
-
-	info := &BarrierSealInfo{
-		DataDir:      s.storageDir(),
-		RootKeyEntry: barrierRootKeyPath,
+	dir, err := s.barrierDir()
+	if err != nil {
+		s.log.Warn("barrier: data directory unavailable", "error", err)
 	}
 
-	if foundDir != "" {
-		info.Initialized = true
-		// Report the data directory the barrier was actually found in.
-		info.DataDir = foundDir
+	info := &BarrierSealInfo{
+		Initialized:  err == nil && s.probeRootKey(dir),
+		DataDir:      dir,
+		RootKeyEntry: barrierRootKeyPath,
 	}
 
 	// If the barrier object is live, pull strategy details from it.

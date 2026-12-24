@@ -3256,10 +3256,9 @@ func (a *App) startup(ctx context.Context) {
 
 	// Set barrier data directory to ~/.xkey/data/ so all encrypted data
 	// lives in the data directory, not the config directory.
-	if dataDirPath, ddErr := dataDir(); ddErr == nil {
-		a.warnDataLeftInHome(dataDirPath)
-		a.barrierService.SetDataDir(dataDirPath)
-	}
+	// The barrier resolves it on each use: a directory that cannot be used
+	// never sends it to another one.
+	services.SetBarrierDataDirFunc(a.barrierService, dataDir)
 
 	// Route the barrier's base storage backend through the configured go-qrdb
 	// storage engine so the engine switch (file/pebble/memory) applies to the
@@ -3271,6 +3270,7 @@ func (a *App) startup(ctx context.Context) {
 		// Returning user: handle LUKS auto-unseal or locked state.
 		a.startupReturningUser(ctx)
 	} else {
+		a.checkDataDir()
 		// First run: wizard mode, no data dir init.
 		// The wizard will trigger initializeDataDir() after LUKS decision.
 		a.log.Info("first run detected, waiting for setup wizard")
@@ -3326,6 +3326,8 @@ func (a *App) startupReturningUser(ctx context.Context) {
 		}
 	}
 
+	dataDirUsable := a.checkDataDir()
+
 	// Check if LUKS exists but is NOT mounted (manual unlock required).
 	status, err := a.storageService.GetStatus()
 	if err == nil && status != nil && status.IsLUKS && !status.IsMounted {
@@ -3333,6 +3335,17 @@ func (a *App) startupReturningUser(ctx context.Context) {
 		// unlock dialog. PostUnlockInitialize() will be called after unlock.
 		a.log.Info("LUKS volume locked, waiting for manual unlock")
 		a.EmitEvent(events.NewEvent(events.EventStorageLUKSLocked, nil))
+		return
+	}
+
+	// Without the directory nothing is known about the barrier in it, so the
+	// config is left alone. An unlock after the directory is usable again
+	// starts the services through the hook.
+	if !dataDirUsable {
+		a.barrierService.SetPostUnsealHook(a.PostBarrierUnseal)
+		if a.config.StorageType == "barrier" {
+			a.EmitEvent(events.NewEvent(events.EventBarrierLocked, nil))
+		}
 		return
 	}
 
@@ -3496,6 +3509,24 @@ func (a *App) startupReturningUser(ctx context.Context) {
 // start; startDataDirServices has logged the cause.
 var errDataDirStartFailed = errors.New("gui: data directory services did not start")
 
+// checkDataDir reports whether the data directory can be used, and tells the
+// user when it cannot. It warns of data left in the xKey home.
+func (a *App) checkDataDir() bool {
+	dir, err := dataDir()
+	if err != nil {
+		a.reportDataDirError(&SentinelCauseError{Sentinel: ErrDataDirInit, Cause: err})
+		return false
+	}
+	a.warnDataLeftInHome(dir)
+	return true
+}
+
+// reportDataDirError logs err and shows it in the window.
+func (a *App) reportDataDirError(err error) {
+	a.log.Error("data directory unavailable: startup stopped", "error", err)
+	a.EmitEvent(events.NewEvent(events.EventError, map[string]string{"error": err.Error()}))
+}
+
 // startDataDirServices is the returning user's data-dir start: it
 // initialises the data directory (creates ~/.xkey/data/) and runs the
 // post-data-dir startup tasks. It fails closed on the audit sink: when the
@@ -3512,8 +3543,7 @@ func (a *App) startDataDirServices() bool {
 			return false
 		}
 		if errors.Is(err, ErrDataDirInit) {
-			a.log.Error("data directory unavailable: startup stopped", "error", err)
-			a.EmitEvent(events.NewEvent(events.EventError, map[string]string{"error": err.Error()}))
+			a.reportDataDirError(err)
 			return false
 		}
 		a.log.Warn("failed to initialize data directory", "error", err)
