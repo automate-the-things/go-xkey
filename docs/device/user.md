@@ -96,7 +96,7 @@ xkey device unpair "Pixel-8"
 
 `device status` prints the stored pairing record (name, address, pairing
 time). It does not contact the phone: its Status line always reads
-"Paired (connection check requires BLE)".
+"Paired (stored pairing record; connection not checked)".
 
 A handshake or attestation-fingerprint mismatch on a previously paired
 device is a security event, not routine connectivity noise — find out why
