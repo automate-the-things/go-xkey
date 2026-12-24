@@ -26,6 +26,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -38,6 +39,7 @@ import (
 	"github.com/jeremyhahn/go-truststrap/pkg/noiseproto"
 	noisebootstrap "github.com/jeremyhahn/go-truststrap/pkg/noiseproto/bootstrap"
 	"github.com/jeremyhahn/go-truststrap/pkg/spkipin"
+	"github.com/jeremyhahn/go-truststrap/pkg/truststrap"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
 )
@@ -176,6 +178,45 @@ func requireStoredCertificates(t *testing.T, dir string, want int) {
 	require.Equal(t, want, count)
 }
 
+// requireStoredSource checks that every certificate of the trust store at dir
+// has the source a bootstrap from host records.
+func requireStoredSource(t *testing.T, dir, host string) {
+	t.Helper()
+	store, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: dir})
+	require.NoError(t, err)
+	defer func() { require.NoError(t, store.Close()) }()
+	certs, err := store.Certificates()
+	require.NoError(t, err)
+	require.NotEmpty(t, certs)
+	for _, cert := range certs {
+		meta, err := store.Metadata(truststore.Fingerprint(cert))
+		require.NoError(t, err)
+		require.Equal(t, "platform:"+host, meta.Source)
+	}
+}
+
+// startNoiseServer serves bundle over Noise and returns the address and the
+// hex-encoded static key of the server.
+func startNoiseServer(t *testing.T, bundle []byte) (addr, serverKey string) {
+	t.Helper()
+	key, err := noiseproto.GenerateStaticKey()
+	require.NoError(t, err)
+	t.Cleanup(key.Destroy)
+	srv, err := noisebootstrap.NewServer(&noisebootstrap.ServerConfig{
+		ListenAddr: "127.0.0.1:0",
+		StaticKey:  key,
+		CABundler:  staticBundle(bundle),
+	})
+	require.NoError(t, err)
+	require.NoError(t, srv.Start())
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		assert.NoError(t, srv.Stop(ctx))
+	})
+	return srv.Addr().String(), hex.EncodeToString(key.PublicBytes())
+}
+
 // staticBundle is a Noise bundle provider that serves fixed PEM data.
 type staticBundle []byte
 
@@ -203,6 +244,7 @@ func TestTrustBootstrap_ConfigFileDirect(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, out, "Certificates imported: 1")
 	requireStoredCertificates(t, storeDir, 1)
+	requireStoredSource(t, storeDir, strings.TrimPrefix(serverURL, "https://"))
 	assert.NoDirExists(t, filepath.Join(os.Getenv("XKEY_DATA_DIR"), trustDataSubdir))
 	assert.Zero(t, noiseConnections.Load(), "the noise method is not in method_order")
 }
@@ -418,21 +460,7 @@ func TestTrustBootstrap_ConfigFileSPKI(t *testing.T) {
 // TestTrustBootstrap_ConfigFileNoise: the handshake completes only with the
 // address and the static key of the server, and both come from the file.
 func TestTrustBootstrap_ConfigFileNoise(t *testing.T) {
-	key, err := noiseproto.GenerateStaticKey()
-	require.NoError(t, err)
-	t.Cleanup(key.Destroy)
-	srv, err := noisebootstrap.NewServer(&noisebootstrap.ServerConfig{
-		ListenAddr: "127.0.0.1:0",
-		StaticKey:  key,
-		CABundler:  staticBundle(newTestCertificatePEM(t, "Noise Config CA")),
-	})
-	require.NoError(t, err)
-	require.NoError(t, srv.Start())
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		assert.NoError(t, srv.Stop(ctx))
-	})
+	addr, serverKey := startNoiseServer(t, newTestCertificatePEM(t, "Noise Config CA"))
 
 	storeDir := filepath.Join(t.TempDir(), "trust")
 	out, err := executeTrustBootstrap(t, fmt.Sprintf(`trust:
@@ -443,10 +471,76 @@ func TestTrustBootstrap_ConfigFileNoise(t *testing.T) {
     noise:
       server_addr: %q
       server_key: %q
-`, storeDir, srv.Addr().String(), hex.EncodeToString(key.PublicBytes())))
+`, storeDir, addr, serverKey))
 	require.NoError(t, err)
 	assert.Contains(t, out, "Certificates imported: 1")
 	requireStoredCertificates(t, storeDir, 1)
+	requireStoredSource(t, storeDir, addr)
+}
+
+// TestTrustBootstrap_SourceOfTheMethodThatSucceeded: with two methods set up,
+// the source is the server of the one that returned the bundle, also when
+// another method was tried first.
+func TestTrustBootstrap_SourceOfTheMethodThatSucceeded(t *testing.T) {
+	noiseAddr, noiseKey := startNoiseServer(t, newTestCertificatePEM(t, "Noise Source CA"))
+	serverURL := startBundleServer(t, newTestCertificatePEM(t, "Direct Source CA"))
+	closedAddr, _ := startCountingListener(t)
+
+	for _, tt := range []struct {
+		name, order, serverURL, noiseAddr, want string
+	}{
+		{"noise first", "[noise, direct]", serverURL, noiseAddr, noiseAddr},
+		{"default order", "[]", serverURL, noiseAddr, noiseAddr},
+		{"direct first", "[direct, noise]", serverURL, noiseAddr, strings.TrimPrefix(serverURL, "https://")},
+		{"direct after noise failed", "[noise, direct]", serverURL, closedAddr, strings.TrimPrefix(serverURL, "https://")},
+		{"noise after direct failed", "[direct, noise]", "https://" + closedAddr, noiseAddr, noiseAddr},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			storeDir := filepath.Join(t.TempDir(), "trust")
+			_, err := executeTrustBootstrap(t, fmt.Sprintf(`trust:
+  store_path: %q
+  bootstrap:
+    method_order: %s
+    server_url: %q
+    noise: {server_addr: %q, server_key: %q}
+    direct: {server_url: %q}
+`, storeDir, tt.order, tt.serverURL, tt.noiseAddr, noiseKey, tt.serverURL))
+			require.NoError(t, err)
+			requireStoredCertificates(t, storeDir, 1)
+			requireStoredSource(t, storeDir, tt.want)
+		})
+	}
+}
+
+// TestFetchBootstrapBundle_Errors: the errors name every method tried, and an
+// ended context stops the bootstrap before the next method.
+func TestFetchBootstrapBundle_Errors(t *testing.T) {
+	assert.Len(t, defaultBootstrapOrder, len(truststrap.DefaultMethodOrder))
+	for i, method := range truststrap.DefaultMethodOrder {
+		assert.Equal(t, string(method), string(defaultBootstrapOrder[i]))
+	}
+
+	addr, connections := startCountingListener(t)
+	cfg := &bootstrap.Config{
+		Mode:      bootstrap.ModeAuto,
+		ServerURL: "https://" + addr,
+		Noise:     &bootstrap.NoiseConfig{ServerAddr: addr, ServerStaticKey: hex.EncodeToString(bytes.Repeat([]byte{9}, 32))},
+		Direct:    &bootstrap.DirectConfig{},
+	}
+	_, _, err := fetchBootstrapBundle(t.Context(), cfg)
+	require.ErrorIs(t, err, truststrap.ErrAllMethodsFailed)
+	var failed *truststrap.AggregateError
+	require.ErrorAs(t, err, &failed)
+	require.Len(t, failed.Attempts, 2)
+	assert.Equal(t, truststrap.MethodNoise, failed.Attempts[0].Method)
+	assert.Equal(t, truststrap.MethodDirect, failed.Attempts[1].Method)
+
+	before := connections.Load()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, _, err = fetchBootstrapBundle(ctx, cfg)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, before, connections.Load())
 }
 
 // TestTrustBootstrap_ConfigFileDANE: the method asks the DNS server of the
