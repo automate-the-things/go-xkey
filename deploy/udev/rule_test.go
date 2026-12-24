@@ -77,6 +77,16 @@ func (r rule) matches(t *testing.T, vendor, product string) bool {
 	return true
 }
 
+func (r rule) conditions() []token {
+	var out []token
+	for _, tok := range r {
+		if tok.isMatch() {
+			out = append(out, tok)
+		}
+	}
+	return out
+}
+
 func (r rule) assignments() []token {
 	var out []token
 	for _, tok := range r {
@@ -113,7 +123,15 @@ func aoaRule(t *testing.T) (name, text string, active, commented []rule) {
 }
 
 func TestAOARule_MatchesTheAccessoryIDs(t *testing.T) {
-	_, _, active, _ := aoaRule(t)
+	_, _, active, commented := aoaRule(t)
+	require.Len(t, commented, 3)
+	variants := []struct {
+		name  string
+		rules []rule
+	}{
+		{"active", active},
+		{"group variant", commented[1:2]},
+	}
 	cases := []struct {
 		vendor, product string
 		want            bool
@@ -130,15 +148,31 @@ func TestAOARule_MatchesTheAccessoryIDs(t *testing.T) {
 		{"04e8", "6860", false}, // a maker's own ID
 		{"04e8", "2d00", false}, // another vendor with an accessory product ID
 	}
-	for _, tc := range cases {
-		t.Run(tc.vendor+":"+tc.product, func(t *testing.T) {
-			got := false
-			for _, r := range active {
-				got = got || r.matches(t, tc.vendor, tc.product)
-			}
-			assert.Equal(t, tc.want, got)
-		})
+	for _, variant := range variants {
+		for _, tc := range cases {
+			t.Run(variant.name+"/"+tc.vendor+":"+tc.product, func(t *testing.T) {
+				got := false
+				for _, r := range variant.rules {
+					got = got || r.matches(t, tc.vendor, tc.product)
+				}
+				assert.Equal(t, tc.want, got)
+			})
+		}
 	}
+}
+
+// The templates for the phone's normal ID name both IDs, so an administrator
+// who fills them in grants access to that phone only.
+func TestAOARule_NormalIDTemplatesNameBothIDs(t *testing.T) {
+	_, _, _, commented := aoaRule(t)
+	require.Len(t, commented, 3)
+	want := []token{
+		{"SUBSYSTEM", "==", "usb"},
+		{"ATTR{idVendor}", "==", "<vendor>"},
+		{"ATTR{idProduct}", "==", "<product>"},
+	}
+	assert.Equal(t, want, commented[0].conditions(), "the uaccess template")
+	assert.Equal(t, want, commented[2].conditions(), "the group template")
 }
 
 func TestAOARule_GrantsAccessThroughUaccessOnly(t *testing.T) {
@@ -149,11 +183,14 @@ func TestAOARule_GrantsAccessThroughUaccessOnly(t *testing.T) {
 	}
 
 	// The rules an administrator can enable: the phone's normal ID, and the
-	// group variant for a host without a seat.
-	require.Len(t, commented, 2)
+	// group variant for a host without a seat, for the accessory IDs and for
+	// the phone's normal ID.
+	require.Len(t, commented, 3)
 	assert.Equal(t, uaccess, commented[0].assignments())
-	assert.Equal(t, []token{{"GROUP", "=", "<group>"}, {"MODE", "=", "0660"}}, commented[1].assignments())
+	group := []token{{"GROUP", "=", "<group>"}, {"MODE", "=", "0660"}}
+	assert.Equal(t, group, commented[1].assignments())
 	assert.True(t, commented[1].matches(t, "18d1", "2d00"))
+	assert.Equal(t, group, commented[2].assignments())
 
 	assert.NotContains(t, text, "0666", "no world-writable mode, in a comment either")
 }

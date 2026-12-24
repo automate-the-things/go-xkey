@@ -16,6 +16,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"flag"
 	"log/slog"
 	"testing"
 	"time"
@@ -67,6 +68,31 @@ func TestParseProbeArgs_RejectsBadArguments(t *testing.T) {
 	require.Error(t, err)
 	_, err = parseProbeArgs([]string{"a:1", "b:2"}, false)
 	require.Error(t, err)
+}
+
+// A flag syntax error is typed like every other argument error, and keeps
+// the flag package's text.
+func TestParseProbeArgs_SyntaxErrorsAreTyped(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"malformed duration", []string{"-transport", "usb", "-usb-open-timeout", "soon"},
+			`invalid value "soon" for flag -usb-open-timeout: parse error`},
+		{"missing value", []string{"-transport", "usb", "-usb-serial"}, "flag needs an argument: -usb-serial"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseProbeArgs(tc.args, false)
+			var msg *MessageError
+			require.ErrorAs(t, err, &msg)
+			assert.Equal(t, tc.want, msg.Msg)
+			assert.Zero(t, got)
+		})
+	}
+	_, err := parseProbeArgs([]string{"-help"}, false)
+	require.ErrorIs(t, err, flag.ErrHelp)
 }
 
 func TestParseProbeArgs_TransportDefaultsToTCP(t *testing.T) {
@@ -133,6 +159,30 @@ func TestParseProbeArgs_RejectsWrongTransportCombinations(t *testing.T) {
 			for _, name := range tc.names {
 				assert.Contains(t, msg.Msg, name)
 			}
+		})
+	}
+}
+
+// Each occurrence of a flag is checked: a later valid value does not hide an
+// earlier invalid one.
+func TestParseProbeArgs_LaterFlagDoesNotHideAnInvalidOne(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"transport", []string{"-transport", "ble", "-transport", "tcp"},
+			`invalid value "ble" for flag -transport: not a transport: use tcp or usb`},
+		{"open timeout", []string{"-transport", "usb", "-usb-open-timeout", "0", "-usb-open-timeout", "1s"},
+			`invalid value "0" for flag -usb-open-timeout: must be above zero`},
+		{"enum timeout", []string{"-transport", "usb", "-usb-enum-timeout", "-1s", "-usb-enum-timeout", "1s"},
+			`invalid value "-1s" for flag -usb-enum-timeout: must be above zero`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseProbeArgs(tc.args, true)
+			require.EqualError(t, err, tc.want)
+			assert.Zero(t, got)
 		})
 	}
 }

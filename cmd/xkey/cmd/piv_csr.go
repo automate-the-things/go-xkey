@@ -16,6 +16,10 @@ package cmd
 import (
 	"context"
 	"crypto"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -26,7 +30,6 @@ import (
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
-	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	"github.com/spf13/cobra"
 )
 
@@ -38,13 +41,14 @@ var (
 	// ErrPIVCSROutputFailed indicates the CSR could not be written to output.
 	ErrPIVCSROutputFailed = errors.New("piv: failed to write CSR to output")
 
-	// errPIVCSRInvalidSAN indicates a Subject Alternative Name flag holds a
+	// ErrPIVCSRInvalidSAN indicates a Subject Alternative Name flag holds a
 	// value that cannot be put in the CSR.
-	errPIVCSRInvalidSAN = errors.New("piv: invalid subject alternative name")
+	ErrPIVCSRInvalidSAN = errors.New("piv: invalid subject alternative name")
 
-	// errPIVSlotKeyAmbiguous indicates a token answered the lookup of a slot
-	// with a key that belongs to another slot, or may belong to one.
-	errPIVSlotKeyAmbiguous = errors.New("piv: the token returned the key of another slot")
+	// errPIVSlotKeyAmbiguous indicates the lookup of a slot does not single
+	// out its key: several keys have the same label or state the same slot, or
+	// the token answered with the key of another slot.
+	errPIVSlotKeyAmbiguous = errors.New("piv: the token does not single out the key of the slot")
 )
 
 // pivCSRCmd generates a CSR for a PIV slot's key.
@@ -180,33 +184,39 @@ func runPivCSR(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// generatePIVSlotCSR returns a PEM CSR signed by the slot's key. The SDK's
-// slot request (GeneratePIVCSR) has no field for Subject Alternative Names,
-// so a CSR with SANs goes through the SDK's CreateCSRWithKey, which takes
-// them together with the slot key's signer.
+// generatePIVSlotCSR returns a PEM CSR signed by the slot's key, which
+// pivSlotSigner finds with and without Subject Alternative Names. The SDK's
+// slot request (GeneratePIVCSR) looks the key up by its name first, so it is
+// not used; a CSR without SANs has the content that request gives it.
 func generatePIVSlotCSR(ctx context.Context, backend PIVBackendType, slot xkms.PIVSlot, subject xkms.TrustedCASubject, sans *xkms.TrustedCASubjectAlternativeNames) ([]byte, error) {
-	if sans != nil {
-		signer, err := pivSlotSigner(ctx, backend, slot)
-		if err != nil {
-			return nil, err
-		}
-		return xkms.CreateCSRWithKey(&xkms.TrustedCACertificateRequest{Subject: subject, SANS: sans}, signer)
-	}
-
-	resp, err := xkms.GeneratePIVCSR(ctx, &transport.GeneratePIVCSRRequest{
-		Backend:            string(backend),
-		Slot:               string(slot),
-		Subject:            subject.CommonName,
-		Organization:       subject.Organization,
-		OrganizationalUnit: subject.OrganizationalUnit,
-		Country:            subject.Country,
-		State:              subject.Province,
-		Locality:           subject.Locality,
-	})
+	signer, err := pivSlotSigner(ctx, backend, slot)
 	if err != nil {
 		return nil, err
 	}
-	return resp.CSR, nil
+	if sans != nil {
+		return xkms.CreateCSRWithKey(&xkms.TrustedCACertificateRequest{Subject: subject, SANS: sans}, signer)
+	}
+
+	name := pkix.Name{CommonName: subject.CommonName}
+	for _, field := range []struct {
+		value string
+		dst   *[]string
+	}{
+		{subject.Organization, &name.Organization},
+		{subject.OrganizationalUnit, &name.OrganizationalUnit},
+		{subject.Country, &name.Country},
+		{subject.Province, &name.Province},
+		{subject.Locality, &name.Locality},
+	} {
+		if field.value != "" {
+			*field.dst = []string{field.value}
+		}
+	}
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: name}, signer)
+	if err != nil {
+		return nil, err
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}), nil
 }
 
 // pivCSRSANs reads the Subject Alternative Name flags. It returns nil when
@@ -234,11 +244,11 @@ func pivCSRSANs(cmd *cobra.Command) (*xkms.TrustedCASubjectAlternativeNames, err
 			return nil, err
 		}
 		if len(values) == 0 {
-			return nil, &DetailError{Err: errPIVCSRInvalidSAN, Detail: fmt.Sprintf(": --%s has no value", f.name)}
+			return nil, &DetailError{Err: ErrPIVCSRInvalidSAN, Detail: fmt.Sprintf(": --%s has no value", f.name)}
 		}
 		for _, v := range values {
 			if !f.valid(v) {
-				return nil, &DetailError{Err: errPIVCSRInvalidSAN, Detail: fmt.Sprintf(": --%s %q is not %s", f.name, v, f.kind)}
+				return nil, &DetailError{Err: ErrPIVCSRInvalidSAN, Detail: fmt.Sprintf(": --%s %q is not %s", f.name, v, f.kind)}
 			}
 		}
 		*f.dst = values
@@ -257,9 +267,10 @@ const (
 )
 
 // isDNSSAN reports whether v is a DNS name for a certificate: labels of
-// letters, digits and inner hyphens, after at most one leading "*." label.
+// letters, digits and inner hyphens, after at most one leading "*." label. An
+// IP address is not a DNS name, though the labels of an IPv4 one are valid.
 func isDNSSAN(v string) bool {
-	if len(v) > maxDNSNameLen {
+	if len(v) > maxDNSNameLen || net.ParseIP(v) != nil {
 		return false
 	}
 	for _, label := range strings.Split(strings.TrimPrefix(v, "*."), ".") {
@@ -309,10 +320,11 @@ func isURISAN(v string) bool {
 	return err == nil && u.Scheme != "" && isSANText(v)
 }
 
-// pivSlotSigner returns the signer of the key in a PIV slot. Among the
-// platform's own keys the slot a key is in decides; the slot's key name counts
-// only for a key that states no slot. A PKCS#11 token is then asked for the
-// slot itself. The backend must be open (ensurePIVInitialized or
+// pivSlotSigner returns the signer of the key in a PIV slot. The slot a listed
+// key states decides, then a PKCS#11 token's own answer for the slot; a key
+// that states no slot and only has the slot's key name comes last. A key is
+// used only when its label is the only one of its kind, because a token may
+// find it by that label. The backend must be open (ensurePIVInitialized or
 // openPIVSlotSigner). ErrPIVSlotKeyNotFound means the slot has no key this
 // process can reach.
 func pivSlotSigner(ctx context.Context, backendType PIVBackendType, slot xkms.PIVSlot) (crypto.Signer, error) {
@@ -327,31 +339,29 @@ func pivSlotSigner(ctx context.Context, backendType PIVBackendType, slot xkms.PI
 	if err != nil {
 		return nil, err
 	}
-	keys, err := backend.ListKeys(ctx)
+	listed, err := backend.ListKeys(ctx)
 	if err != nil {
 		return nil, err
 	}
 
 	name := "piv-" + string(slot)
-	var named *xkms.KeyAttributes
-	var misnamed []*xkms.KeyAttributes // the slot's key name, in another slot
-	for _, attrs := range keys {
-		switch {
-		case attrs == nil || !xkms.ScopeIsSystem(attrs.TenantID):
-		case attrs.PIVSlot == string(slot):
-			return backend.Signer(ctx, attrs)
-		case attrs.CN != name:
-		case attrs.PIVSlot != "":
-			misnamed = append(misnamed, attrs)
-		case named == nil:
-			named = attrs
+	keys := sortPIVSlotKeys(listed, backendType, slot, name)
+	switch {
+	case len(keys.inSlot) > 1:
+		return nil, errPIVSlotKeyAmbiguous
+	case len(keys.inSlot) == 1:
+		if keys.labels[keys.inSlot[0].CN] > 1 {
+			return nil, errPIVSlotKeyAmbiguous
 		}
-	}
-	if named != nil {
-		return backend.Signer(ctx, named)
+		return backend.Signer(ctx, keys.inSlot[0])
+	case keys.labels[name] > 1:
+		return nil, errPIVSlotKeyAmbiguous
 	}
 	if backendType != PIVBackendPKCS11 {
-		return nil, ErrPIVSlotKeyNotFound
+		if keys.named == nil {
+			return nil, ErrPIVSlotKeyNotFound
+		}
+		return backend.Signer(ctx, keys.named)
 	}
 
 	// A hardware token may not list the key of a slot.
@@ -362,11 +372,16 @@ func pivSlotSigner(ctx context.Context, backendType PIVBackendType, slot xkms.PI
 		KeyType:   xkms.KeyTypeSigning,
 	})
 	if err != nil {
+		if keys.named != nil && errors.Is(err, xkms.ErrBackendKeyNotFound) {
+			return backend.Signer(ctx, keys.named)
+		}
+		// Not ErrPIVSlotKeyNotFound, also when the token says "key not found":
+		// the SDK reports other failures to reach a key that way too.
 		return nil, err
 	}
 	// A token without PIV slots answers by the name alone.
-	for _, attrs := range misnamed {
-		other, err := backend.Signer(ctx, attrs)
+	if keys.misnamed != nil {
+		other, err := backend.Signer(ctx, keys.misnamed)
 		if err != nil {
 			return nil, errors.Join(errPIVSlotKeyAmbiguous, err)
 		}
@@ -375,4 +390,39 @@ func pivSlotSigner(ctx context.Context, backendType PIVBackendType, slot xkms.PI
 		}
 	}
 	return signer, nil
+}
+
+// pivSlotKeys are the listed keys that matter to the lookup of one slot.
+type pivSlotKeys struct {
+	inSlot   []*xkms.KeyAttributes // state the slot
+	named    *xkms.KeyAttributes   // has the slot's key name and states no slot
+	misnamed *xkms.KeyAttributes   // has the slot's key name and is not the slot's key
+	labels   map[string]int        // number of keys per label
+}
+
+// sortPIVSlotKeys sorts the listed keys for the lookup of slot, whose key is
+// named name. Only the platform's own keys can be the slot's key. The labels
+// on a token are shared, so there another tenant's key counts as well.
+func sortPIVSlotKeys(listed []*xkms.KeyAttributes, backendType PIVBackendType, slot xkms.PIVSlot, name string) pivSlotKeys {
+	keys := pivSlotKeys{labels: map[string]int{}}
+	for _, attrs := range listed {
+		if attrs == nil {
+			continue
+		}
+		own := xkms.ScopeIsSystem(attrs.TenantID)
+		if !own && backendType != PIVBackendPKCS11 {
+			continue
+		}
+		keys.labels[attrs.CN]++
+		switch {
+		case own && attrs.PIVSlot == string(slot):
+			keys.inSlot = append(keys.inSlot, attrs)
+		case attrs.CN != name:
+		case own && attrs.PIVSlot == "":
+			keys.named = attrs
+		default:
+			keys.misnamed = attrs
+		}
+	}
+	return keys
 }

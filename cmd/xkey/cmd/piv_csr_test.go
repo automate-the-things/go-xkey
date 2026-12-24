@@ -32,6 +32,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
 func TestRunPivCSR_WritesCSRToCommandOutput(t *testing.T) {
@@ -133,6 +134,7 @@ func TestRunPivCSR_InvalidSANIsRefusedByFlagName(t *testing.T) {
 			"", "two words", "h\u00f6st.example.com", "a..example", "host/path", "-a.example", "a-.example",
 			".example.com", "example.com.", "a_b.example", "a.*.example", "*", "*.", "*.*.example.com", "*a.example.com",
 			strings.Repeat("a", 64) + ".example", dnsNameOfLength(254),
+			"192.0.2.1", "2001:db8::1", "::ffff:192.0.2.1",
 		},
 		"san-ip":  {"", "300.0.0.1", "host.example.com"},
 		"san-uri": {"", "no-scheme", "https://example.com/\u00e9"},
@@ -146,7 +148,7 @@ func TestRunPivCSR_InvalidSANIsRefusedByFlagName(t *testing.T) {
 				require.NoError(t, setFlagForTest(t, csrCmd.Flags(), flag, value))
 
 				err := runPivCSR(csrCmd, []string{string(xkms.PIVSlotAuthentication)})
-				require.ErrorIs(t, err, errPIVCSRInvalidSAN)
+				require.ErrorIs(t, err, ErrPIVCSRInvalidSAN)
 				require.ErrorContains(t, err, "--"+flag+" ")
 				require.Empty(t, out.String())
 				_, statErr := os.Stat(path)
@@ -205,6 +207,10 @@ func TestRunPivCSR_EmptyPKCS11PINFromStdinIsRefused(t *testing.T) {
 // errTokenForTest is the failure of a fake token.
 var errTokenForTest = errors.New("token failure")
 
+// errTokenNoKeyForTest is a fake token's answer for a key it does not find. It
+// matches errTokenForTest too: the SDK reports other failures the same way.
+var errTokenNoKeyForTest = errors.Join(errTokenForTest, xkms.ErrBackendKeyNotFound)
+
 // tokenKey is a key on a fake PKCS#11 token.
 type tokenKey struct {
 	name, slot string
@@ -230,6 +236,7 @@ type fakePIVToken struct {
 	listed, unlisted []tokenKey
 	hasSlots         bool
 	listErr          error
+	slotErr          error // answers the lookup of a slot the token does not list
 }
 
 func (f *fakePIVToken) Type() xkms.StoreType { return xkms.StoreType(PIVBackendPKCS11) }
@@ -244,6 +251,9 @@ func (f *fakePIVToken) ListKeys(context.Context) ([]*xkms.KeyAttributes, error) 
 }
 
 func (f *fakePIVToken) Signer(_ context.Context, attrs *xkms.KeyAttributes) (crypto.Signer, error) {
+	if f.slotErr != nil && attrs.PIVSlot != "" {
+		return nil, f.slotErr
+	}
 	for _, k := range append(append([]tokenKey{}, f.listed...), f.unlisted...) {
 		if f.hasSlots && attrs.PIVSlot != "" {
 			if k.slot == attrs.PIVSlot {
@@ -253,7 +263,7 @@ func (f *fakePIVToken) Signer(_ context.Context, attrs *xkms.KeyAttributes) (cry
 			return k.signer, nil
 		}
 	}
-	return nil, errTokenForTest
+	return nil, errTokenNoKeyForTest
 }
 
 // useTokenForTest registers token as the open PKCS#11 key backend.
@@ -268,6 +278,9 @@ func TestGeneratePIVSlotCSR_PKCS11KeyOfTheSlot(t *testing.T) {
 	misnamed := newTokenKeyForTest(t, "piv-9a", "9c")
 	inSlot := newTokenKeyForTest(t, "auth", "9a")
 	noSlot := newTokenKeyForTest(t, "piv-9a", "")
+	named := newTokenKeyForTest(t, "piv-9a", "9a")
+	sameLabel := newTokenKeyForTest(t, "auth", "9c")
+	secondInSlot := newTokenKeyForTest(t, "other", "9a")
 
 	for name, tc := range map[string]struct {
 		token   *fakePIVToken
@@ -278,30 +291,90 @@ func TestGeneratePIVSlotCSR_PKCS11KeyOfTheSlot(t *testing.T) {
 			token: &fakePIVToken{listed: []tokenKey{misnamed, noSlot, inSlot}, hasSlots: true}, want: inSlot},
 		"name of a key without a slot": {
 			token: &fakePIVToken{listed: []tokenKey{noSlot}, hasSlots: true}, want: noSlot},
+		"name of a key on a token without slots": {
+			token: &fakePIVToken{listed: []tokenKey{noSlot}}, want: noSlot},
+		"unlisted key in the slot before the name": {
+			token: &fakePIVToken{listed: []tokenKey{noSlot}, unlisted: []tokenKey{inSlot}, hasSlots: true}, want: inSlot},
+		"failed slot lookup does not fall back to the name": {
+			token: &fakePIVToken{listed: []tokenKey{noSlot}, slotErr: errTokenForTest}, wantErr: errTokenForTest},
 		"only the misnamed key is listed": {
 			token: &fakePIVToken{listed: []tokenKey{misnamed}, unlisted: []tokenKey{inSlot}, hasSlots: true}, want: inSlot},
 		"only the misnamed key exists": {
 			token: &fakePIVToken{listed: []tokenKey{misnamed}, hasSlots: true}, wantErr: errTokenForTest},
 		"token finds keys by name alone": {
 			token: &fakePIVToken{listed: []tokenKey{misnamed}}, wantErr: errPIVSlotKeyAmbiguous},
+		"slot key shares its label": {
+			token: &fakePIVToken{listed: []tokenKey{sameLabel, inSlot}, hasSlots: true}, wantErr: errPIVSlotKeyAmbiguous},
+		"slot key shares the slot's key name": {
+			token: &fakePIVToken{listed: []tokenKey{named, noSlot}}, wantErr: errPIVSlotKeyAmbiguous},
+		"two keys with the slot's key name": {
+			token: &fakePIVToken{listed: []tokenKey{noSlot, noSlot}}, wantErr: errPIVSlotKeyAmbiguous},
+		"two keys state the slot": {
+			token: &fakePIVToken{listed: []tokenKey{inSlot, secondInSlot}, hasSlots: true}, wantErr: errPIVSlotKeyAmbiguous},
 		"keys cannot be listed": {
 			token: &fakePIVToken{listErr: errTokenForTest, unlisted: []tokenKey{inSlot}, hasSlots: true}, wantErr: errTokenForTest},
 	} {
+		for form, sans := range map[string]*xkms.TrustedCASubjectAlternativeNames{
+			"with SANs":    {DNS: []string{"example.com"}},
+			"without SANs": nil,
+		} {
+			t.Run(name+"/"+form, func(t *testing.T) {
+				useTokenForTest(t, tc.token)
+				csrPEM, err := generatePIVSlotCSR(t.Context(), PIVBackendPKCS11, xkms.PIVSlotAuthentication,
+					xkms.TrustedCASubject{CommonName: "user"}, sans)
+				if tc.wantErr != nil {
+					require.ErrorIs(t, err, tc.wantErr)
+					require.Empty(t, csrPEM)
+					return
+				}
+				require.NoError(t, err)
+				block, _ := pem.Decode(csrPEM)
+				require.NotNil(t, block)
+				csr, err := x509.ParseCertificateRequest(block.Bytes)
+				require.NoError(t, err)
+				require.True(t, publicKeysEqual(tc.want.signer.Public(), csr.PublicKey))
+			})
+		}
+	}
+}
+
+// The token's "key not found" may hide another failure, so it does not say
+// that the slot has no key.
+func TestPIVSlotSigner_PKCS11KeyNotFoundIsNotAnEmptySlot(t *testing.T) {
+	useTokenForTest(t, &fakePIVToken{hasSlots: true})
+	_, err := pivSlotSigner(t.Context(), PIVBackendPKCS11, xkms.PIVSlotAuthentication)
+	require.ErrorIs(t, err, xkms.ErrBackendKeyNotFound)
+	require.NotErrorIs(t, err, ErrPIVSlotKeyNotFound)
+}
+
+// A CSR without SAN flags has the content the SDK's slot request gives it.
+func TestGeneratePIVSlotCSR_DefaultContentIsTheSDKs(t *testing.T) {
+	withFilePIVStorage(t)
+	generatePIVSlotForTest(t, "csr")
+	subject := xkms.TrustedCASubject{
+		CommonName: "user", Organization: "ACME", OrganizationalUnit: "IT",
+		Country: "US", Province: "Ohio", Locality: "Dayton",
+	}
+	for name, s := range map[string]xkms.TrustedCASubject{"full": subject, "common name only": {CommonName: "user"}} {
 		t.Run(name, func(t *testing.T) {
-			useTokenForTest(t, tc.token)
-			csrPEM, err := generatePIVSlotCSR(t.Context(), PIVBackendPKCS11, xkms.PIVSlotAuthentication,
-				xkms.TrustedCASubject{CommonName: "user"}, &xkms.TrustedCASubjectAlternativeNames{DNS: []string{"example.com"}})
-			if tc.wantErr != nil {
-				require.ErrorIs(t, err, tc.wantErr)
-				require.Empty(t, csrPEM)
-				return
+			got, err := generatePIVSlotCSR(t.Context(), PIVBackendSoftware, xkms.PIVSlotAuthentication, s, nil)
+			require.NoError(t, err)
+			want, err := xkms.GeneratePIVCSR(t.Context(), &transport.GeneratePIVCSRRequest{
+				Backend: string(PIVBackendSoftware), Slot: string(xkms.PIVSlotAuthentication),
+				Subject: s.CommonName, Organization: s.Organization, OrganizationalUnit: s.OrganizationalUnit,
+				Country: s.Country, State: s.Province, Locality: s.Locality,
+			})
+			require.NoError(t, err)
+			tbs := func(csrPEM []byte) []byte {
+				block, rest := pem.Decode(csrPEM)
+				require.NotNil(t, block)
+				require.Empty(t, rest)
+				require.Equal(t, "CERTIFICATE REQUEST", block.Type)
+				csr, err := x509.ParseCertificateRequest(block.Bytes)
+				require.NoError(t, err)
+				return csr.RawTBSCertificateRequest
 			}
-			require.NoError(t, err)
-			block, _ := pem.Decode(csrPEM)
-			require.NotNil(t, block)
-			csr, err := x509.ParseCertificateRequest(block.Bytes)
-			require.NoError(t, err)
-			require.True(t, publicKeysEqual(tc.want.signer.Public(), csr.PublicKey))
+			require.Equal(t, tbs(want.CSR), tbs(got), "all but the signature")
 		})
 	}
 }
