@@ -277,10 +277,11 @@ type App struct {
 	configDirPath string
 
 	// storageEngine is the resolved go-qrdb storage engine kind ("file",
-	// "pebble", or "memory") backing all local persistence. It is read once
-	// from config via storageEngineOnce and defaults to "file".
-	storageEngine     string
-	storageEngineOnce sync.Once
+	// "pebble", or "memory") backing all local persistence. It is empty
+	// until storageEngineKind has loaded the config, and guarded by
+	// storageEngineMu.
+	storageEngine   string
+	storageEngineMu sync.Mutex
 }
 
 // windowRuntime is the part of the Wails runtime the App drives: frontend
@@ -742,22 +743,26 @@ func closeBackend(log *slog.Logger, b xkmssdk.StorageBackend) {
 	}
 }
 
-// initializeDataDir creates the data directory structure and opens all
-// file-backed stores, wiring them to the services that were constructed
-// with nil stores. This must be called AFTER the LUKS/storage decision
-// so that ~/.xkey/data/ is created on the correct filesystem.
-// storageEngineKind resolves, once, the go-qrdb storage engine backing all
-// local persistence. It reads State.StorageEngine from the unified config and
+// storageEngineKind resolves the go-qrdb storage engine backing all local
+// persistence. It reads State.StorageEngine from the unified config and
 // defaults to the file engine, whose flat <dir>/<key> layout matches xkey's
-// historical on-disk format (no data migration).
-func (a *App) storageEngineKind() xkmssdk.StorageEngineKind {
-	a.storageEngineOnce.Do(func() {
+// historical on-disk format (no data migration). The engine is kept for the
+// life of the App only after a load that succeeded: a config that cannot be
+// loaded is an ErrConfigLoad error, and the next call loads it again.
+func (a *App) storageEngineKind() (xkmssdk.StorageEngineKind, error) {
+	a.storageEngineMu.Lock()
+	defer a.storageEngineMu.Unlock()
+	if a.storageEngine == "" {
+		ucfg, err := config.Load()
+		if err != nil {
+			return "", &SentinelCauseError{Sentinel: ErrConfigLoad, Cause: err}
+		}
 		a.storageEngine = "file"
-		if ucfg, err := config.Load(); err == nil && ucfg.State.StorageEngine != "" {
+		if ucfg.State.StorageEngine != "" {
 			a.storageEngine = ucfg.State.StorageEngine
 		}
-	})
-	return xkmssdk.StorageEngineKind(a.storageEngine)
+	}
+	return xkmssdk.StorageEngineKind(a.storageEngine), nil
 }
 
 // openStore creates a xkmssdk.StorageBackend rooted at dir using the configured
@@ -765,7 +770,11 @@ func (a *App) storageEngineKind() xkmssdk.StorageEngineKind {
 // stores, so flipping State.StorageEngine switches the underlying engine
 // (file, pebble, memory) without changing any call site.
 func (a *App) openStore(dir string) (xkmssdk.StorageBackend, error) {
-	return xkmssdk.StorageOpenEngine(xkmssdk.StorageEngineConfig{Kind: a.storageEngineKind(), Path: dir})
+	kind, err := a.storageEngineKind()
+	if err != nil {
+		return nil, err
+	}
+	return xkmssdk.StorageOpenEngine(xkmssdk.StorageEngineConfig{Kind: kind, Path: dir})
 }
 
 // closeStaticPWStore closes the static password store and then the file
@@ -790,6 +799,21 @@ func (a *App) closeAuditStore() error {
 	return a.auditStore.Close()
 }
 
+// openDataDir is initializeDataDir behind the storage engine: when the config
+// that names the engine cannot be loaded, it returns that error and opens no
+// store.
+func (a *App) openDataDir() error {
+	if _, err := a.storageEngineKind(); err != nil {
+		return err
+	}
+	return a.initializeDataDir()
+}
+
+// initializeDataDir creates the data directory structure and opens all
+// file-backed stores, wiring them to the services that were constructed
+// with nil stores. This must be called AFTER the LUKS/storage decision
+// so that ~/.xkey/data/ is created on the correct filesystem. Callers go
+// through openDataDir.
 func (a *App) initializeDataDir() error {
 	if a.dataDirInit {
 		return ErrDataDirAlreadyInit
@@ -1187,7 +1211,12 @@ func (a *App) moveAuditStoreBehindBarrier(dir string, barrierBackend xkmssdk.Sto
 func (a *App) initializeSSHServices(dir string, barrierBackend xkmssdk.StorageBackend) {
 	a.sshLocalService.SetLogger(a.log)
 
-	sshStorage, sshStoreErr := sshstore.ResolveBackend(dir, a.storageEngineKind(), barrierBackend)
+	kind, kindErr := a.storageEngineKind()
+	if kindErr != nil {
+		a.log.Warn("SSH service disabled: storage engine unknown", "error", kindErr)
+		return
+	}
+	sshStorage, sshStoreErr := sshstore.ResolveBackend(dir, kind, barrierBackend)
 	if sshStoreErr != nil {
 		a.log.Warn("SSH service disabled: failed to open ssh store", "error", sshStoreErr)
 		return
@@ -1750,7 +1779,7 @@ var xkmsBackendConfigsForTest func(map[xkmssdk.ServiceBackendType]map[string]int
 // directory creation. It is called from the setup wizard callback or
 // after a manual LUKS unlock.
 func (a *App) InitializeDataDir() error {
-	if err := a.initializeDataDir(); err != nil {
+	if err := a.openDataDir(); err != nil {
 		return err
 	}
 	a.EmitEvent(events.NewEvent(events.EventDataDirInitialized, events.DataDirInitializedPayload{
@@ -1763,7 +1792,7 @@ func (a *App) InitializeDataDir() error {
 // to create the data directory inside the newly mounted volume and
 // complete the startup sequence.
 func (a *App) PostUnlockInitialize() error {
-	if err := a.initializeDataDir(); err != nil {
+	if err := a.openDataDir(); err != nil {
 		return err
 	}
 
@@ -1796,7 +1825,7 @@ func (a *App) PostBarrierUnseal() error {
 		}
 	}
 
-	if err := a.initializeDataDir(); err != nil {
+	if err := a.openDataDir(); err != nil {
 		if errors.Is(err, ErrDataDirAlreadyInit) {
 			// The data directory is ready (as for the setup wizard's
 			// hook); its services already started.
@@ -2261,7 +2290,7 @@ func NewApp(cfg *GUIConfig) *App {
 	// Wire initDataDirFunc so the wizard triggers data directory creation
 	// after the LUKS/storage decision has been made.
 	setupWizardSvc.SetInitDataDirFunc(func() error {
-		err := a.initializeDataDir()
+		err := a.openDataDir()
 		if err != nil && !errors.Is(err, ErrDataDirAlreadyInit) {
 			return err
 		}
@@ -3237,6 +3266,19 @@ func (a *App) startupReturningUser(ctx context.Context) {
 		return
 	}
 
+	// Without the config the storage engine is unknown, and the barrier looks
+	// as if it had no root key: stop before the repair below saves that. The
+	// app stays locked; an unseal after the config is repaired starts the
+	// data directory through the hook.
+	if _, err := a.storageEngineKind(); err != nil {
+		a.log.Error("storage engine unknown: startup stopped", "error", err)
+		a.barrierService.SetPostUnsealHook(a.PostBarrierUnseal)
+		a.EmitEvent(events.NewEvent(events.EventError, map[string]string{
+			"error": "storage engine unknown: " + err.Error(),
+		}))
+		return
+	}
+
 	// Detect and repair inconsistent config: storage_type says "barrier" but
 	// the barrier root key doesn't actually exist on disk. This can happen
 	// when a prior buggy startup set BarrierInitialized=true without creating
@@ -3404,7 +3446,7 @@ var errDataDirStartFailed = errors.New("gui: data directory services did not sta
 // post-data-dir startup runs (no FIDO2 device, dataReady stays false) and
 // it reports false.
 func (a *App) startDataDirServices() bool {
-	if err := a.initializeDataDir(); err != nil {
+	if err := a.openDataDir(); err != nil {
 		if errors.Is(err, ErrAuditSinkUnavailable) {
 			a.log.Error("audit store unavailable: startup stopped", "error", err)
 			a.EmitEvent(events.NewEvent(events.EventError, map[string]string{
@@ -3485,8 +3527,12 @@ func (a *App) initPINService() {
 		return
 	}
 
-	backend, strategy, err := services.ResolvePINBackend(
-		a.tpmAccessor, a.dataDir, a.storageEngineKind(), a.log)
+	kind, err := a.storageEngineKind()
+	if err != nil {
+		a.log.Error("initPINService: storage engine unknown", "error", err)
+		return
+	}
+	backend, strategy, err := services.ResolvePINBackend(a.tpmAccessor, a.dataDir, kind, a.log)
 	if err != nil {
 		a.log.Error("initPINService: failed to resolve PIN backend", "error", err)
 		return

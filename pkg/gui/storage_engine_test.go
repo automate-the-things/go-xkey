@@ -1,0 +1,125 @@
+package gui
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/automate-the-things/go-xkey/pkg/config"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+)
+
+// danglingUnifiedConfig makes the unified config a symbolic link to a missing
+// file, which config.Load refuses. The caller has isolated the config
+// directory. It returns a function that replaces the link with body.
+func danglingUnifiedConfig(t *testing.T) (repair func(body string)) {
+	t.Helper()
+	path := config.ConfigPath()
+	require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "missing.yaml"), path))
+	return func(body string) {
+		t.Helper()
+		require.NoError(t, os.Remove(path))
+		require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+	}
+}
+
+const pebbleEngineConfig = "state:\n  storage_engine: pebble\n"
+
+// assertPebbleStore checks that a pebble store was opened in dir.
+func assertPebbleStore(t *testing.T, dir string) {
+	t.Helper()
+	manifests, err := filepath.Glob(filepath.Join(dir, "MANIFEST-*"))
+	require.NoError(t, err)
+	assert.NotEmpty(t, manifests, "the configured engine must back %s", dir)
+}
+
+// A config that cannot be loaded opens no store and is not remembered: after
+// the repair the same App opens the configured engine.
+func TestApp_OpenStore_ConfigErrorThenRepair(t *testing.T) {
+	isolateUnifiedConfig(t)
+	repair := danglingUnifiedConfig(t)
+	app := newMinimalApp(t)
+	dir := filepath.Join(t.TempDir(), "store")
+
+	store, err := app.openStore(dir)
+	require.ErrorIs(t, err, ErrConfigLoad)
+	assert.ErrorIs(t, err, config.ErrConfigLoadFailed)
+	assert.Nil(t, store)
+	assert.NoDirExists(t, dir)
+
+	repair(pebbleEngineConfig)
+	store, err = app.openStore(dir)
+	require.NoError(t, err)
+	require.NoError(t, store.Close())
+	assertPebbleStore(t, dir)
+}
+
+// Every way into the data directory returns the config error and creates
+// nothing; the next call after the repair uses the configured engine.
+func TestApp_DataDir_ConfigErrorOpensNoStore(t *testing.T) {
+	for name, open := range map[string]func(*App) error{
+		"InitializeDataDir":    (*App).InitializeDataDir,
+		"PostUnlockInitialize": (*App).PostUnlockInitialize,
+		"setup wizard":         func(app *App) error { return app.setupWizardService.SkipSetup() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			app := newWiredApp(t)
+			repair := danglingUnifiedConfig(t)
+			t.Cleanup(xkms.Reset)
+			dir, err := dataDir()
+			require.NoError(t, err)
+
+			require.ErrorIs(t, open(app), ErrConfigLoad)
+			assert.False(t, app.dataDirInit)
+			assert.NoDirExists(t, filepath.Join(dir, "passwords"))
+			assert.NoDirExists(t, filepath.Join(dir, "fido2"))
+
+			repair(pebbleEngineConfig)
+			require.NoError(t, open(app))
+			t.Cleanup(func() { app.shutdown(context.Background()) })
+			assert.True(t, app.dataDirInit)
+			assertPebbleStore(t, filepath.Join(dir, "passwords"))
+		})
+	}
+}
+
+// Startup on a config that cannot be loaded must not take the barrier for one
+// without a root key: it leaves the saved settings alone and opens nothing.
+// An unseal after the repair then starts the data directory.
+func TestApp_StartupReturningUser_ConfigErrorKeepsBarrierSettings(t *testing.T) {
+	first := newReturningUserApp(t, func(cfg *GUIConfig) {
+		cfg.StorageType = "barrier"
+		cfg.BarrierInitialized = true
+		cfg.BarrierStrategy = "passphrase"
+		cfg.SealerBackend = "tpm2"
+		cfg.LocalAppAccessEnabled = false
+	})
+	sealBarrierOnDisk(t, first)
+	require.NoError(t, SaveGUIConfig(first.config))
+
+	app := NewApp(persistedConfig(t))
+	app.barrierService.SetBaseBackendFactory(app.openStore)
+	repair := danglingUnifiedConfig(t)
+	logs := captureLog(app)
+
+	app.startupReturningUser(context.Background())
+
+	assert.True(t, logs.Contains("storage engine unknown: startup stopped"))
+	assert.False(t, app.dataDirInit)
+	assert.True(t, app.appLockService.IsLocked())
+	saved := persistedConfig(t)
+	assert.True(t, saved.BarrierInitialized)
+	assert.Equal(t, "passphrase", saved.BarrierStrategy)
+	require.Error(t, app.barrierService.Unseal("test-password", "passphrase"))
+	assert.False(t, app.dataDirInit)
+
+	repair("state:\n  storage_engine: file\n")
+	t.Cleanup(xkms.Reset)
+	require.NoError(t, app.barrierService.Unseal("test-password", "passphrase"))
+	t.Cleanup(func() { app.shutdown(context.Background()) })
+	assert.True(t, app.dataDirInit)
+}
