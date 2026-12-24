@@ -257,7 +257,7 @@ func TestAutoUnsealService_Enable_FailureNamesTheObjectLeft(t *testing.T) {
 	_, err := autoSvc.Enable("strongpassphrase", "", "")
 	assert.ErrorIs(t, err, ErrAutoUnsealSealFailed)
 	assert.ErrorIs(t, err, ErrSealStorageFailed)
-	assert.ErrorIs(t, err, errSealObjectLeft)
+	assert.ErrorIs(t, err, ErrSealObjectLeft)
 	require.NotEmpty(t, key)
 	assert.ErrorContains(t, err, sealedObjectPrefix+key[len("sealed/"):])
 }
@@ -437,7 +437,7 @@ func TestAutoUnsealService_Disable_ClearsTheConfigOfABlobThatIsGone(t *testing.T
 		},
 		"deleted, its object is left": {
 			id:     "local",
-			causes: []error{errSealObjectLeft, ErrTPMPolicyUnavailable},
+			causes: []error{ErrSealObjectLeft, ErrTPMPolicyUnavailable},
 			text:   sealedObjectPrefix + "local",
 		},
 	}

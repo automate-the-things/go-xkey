@@ -719,12 +719,12 @@ func TestSealService_StoredThenFailedSave(t *testing.T) {
 			assert.Equal(t, tt.kept, exists)
 
 			if !tt.kept {
-				assert.NotErrorIs(t, err, errSealObjectLeft)
+				assert.NotErrorIs(t, err, ErrSealObjectLeft)
 				assertNoSimObject(t, local, object)
 				assert.NoError(t, policies.DeletePolicy("boot", ""))
 				return
 			}
-			assert.ErrorIs(t, err, errSealObjectLeft)
+			assert.ErrorIs(t, err, ErrSealObjectLeft)
 			assert.ErrorIs(t, err, errSealTestStorage)
 			assert.ErrorContains(t, err, object)
 			_, err = local.UnsealObject(context.Background(), object)
@@ -762,7 +762,7 @@ func TestSealService_DeleteBlob_FailedRecordRemovalKeepsTheBlobUsable(t *testing
 	backend.deleteErr = errSealTestStorage
 	err := seal.DeleteBlob(entry.ID)
 	assert.ErrorIs(t, err, errSealTestStorage)
-	assert.NotErrorIs(t, err, errSealObjectLeft, "the record still refers to the object")
+	assert.NotErrorIs(t, err, ErrSealObjectLeft, "the record still refers to the object")
 	data, err := seal.UnsealData(entry.ID, "")
 	require.NoError(t, err)
 	assert.Equal(t, validSealRequest().Data, data)
@@ -800,7 +800,7 @@ func TestSealService_DeleteBlob_ObjectAfterItsRecordIsGone(t *testing.T) {
 				assertNoSimObject(t, local, object)
 				return
 			}
-			assert.ErrorIs(t, err, errSealObjectLeft)
+			assert.ErrorIs(t, err, ErrSealObjectLeft)
 			assert.ErrorIs(t, err, errSealTestStorage)
 			assert.ErrorContains(t, err, object)
 			_, err = local.UnsealObject(context.Background(), object)
@@ -820,11 +820,31 @@ func TestSealService_DiscardUnsavedKeepsTheObjectAfterAFailedDirectorySync(t *te
 
 	object := sealedObjectPrefix + entry.ID
 	err := seal.discardUnsaved(context.Background(), entry.ID)
-	assert.ErrorIs(t, err, errSealObjectLeft)
+	assert.ErrorIs(t, err, ErrSealObjectLeft)
 	assert.ErrorIs(t, err, errSealTestStorage)
 	assert.ErrorContains(t, err, object)
 	_, err = local.UnsealObject(context.Background(), object)
 	assert.NoError(t, err)
+}
+
+// The same holds for a file that is already gone when the rollback starts.
+func TestSealService_DiscardUnsavedFlushesTheDirectoryOfAMissingRecord(t *testing.T) {
+	_, local, policies := openSimLocal(t)
+	seal, _, entry := newSimBlob(t, local, policies)
+	seal.SetBackend(nil, "")
+	object := sealedObjectPrefix + entry.ID
+
+	seal.syncDir = func(string) error { return errSealTestStorage }
+	err := seal.discardUnsaved(context.Background(), entry.ID)
+	assert.ErrorIs(t, err, ErrSealObjectLeft)
+	assert.ErrorIs(t, err, errSealTestStorage)
+	assert.ErrorContains(t, err, object)
+	_, err = local.UnsealObject(context.Background(), object)
+	assert.NoError(t, err)
+
+	seal.syncDir = syncDirectory
+	require.NoError(t, seal.discardUnsaved(context.Background(), entry.ID))
+	assertNoSimObject(t, local, object)
 }
 
 func TestAutoUnsealService_Disable_KeepsTheConfigOfABlobThatStays(t *testing.T) {
