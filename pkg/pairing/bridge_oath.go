@@ -62,6 +62,8 @@ func (b *Bridge) handleOATHAdd(_ context.Context, params json.RawMessage) (inter
 		return nil, &pairingproto.SentinelCauseError{Sentinel: pairingproto.ErrOATHStoreFailed, Cause: err}
 	}
 
+	defer cred.Destroy()
+
 	if err := b.oathStore.Add(cred); err != nil {
 		if errors.Is(err, oath.ErrCredentialExists) {
 			return nil, pairingproto.ErrKeyExists
@@ -107,6 +109,8 @@ func (b *Bridge) handleOATHGenerate(_ context.Context, params json.RawMessage) (
 		}
 		return nil, &pairingproto.SentinelCauseError{Sentinel: pairingproto.ErrOATHStoreFailed, Cause: err}
 	}
+
+	defer cred.Destroy()
 
 	gen, err := oath.NewGenerator(cred)
 	if err != nil {
