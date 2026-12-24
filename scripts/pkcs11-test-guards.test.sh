@@ -13,7 +13,7 @@ PASS=0
 FAIL=0
 ok() { PASS=$((PASS + 1)); printf '  ok   %s\n' "$1"; }
 no() { FAIL=$((FAIL + 1)); printf '  FAIL %s\n    want: %s\n    got:  %s\n' "$1" "$2" "$3" >&2; }
-eq() { [ "$2" = "$3" ] && ok "$1" || no "$1" "$2" "$3"; }
+eq() { if [ "$2" = "$3" ]; then ok "$1"; else no "$1" "$2" "$3"; fi; }
 section() { printf '\n%s\n' "$1"; }
 
 # The settings of a calling make or shell must not reach the cases.
@@ -67,16 +67,24 @@ cd "$WORK/module" && exec "$REAL_GO" "\$@"
 EOF
 chmod +x "$WORK/bin/go" "$WORK/bin/softhsm2-util" "$WORK/bin/real-go"
 
-# test_package DIR TEST writes a package with one passing test to the module.
+# test_package DIR FILE TEST writes a package with one passing test to the
+# module. The test has the build constraint of FILE, the repository's test file
+# in DIR. The package also has a file without a constraint: go test passes on
+# it when the tags leave the test out, as it does in the repository.
 test_package() {
+	local constraint
+	constraint=$(grep -m 1 '^//go:build ' "$ROOT/$1$2") ||
+		{ echo "$1$2 has no build constraint" >&2; exit 1; }
 	mkdir -p "$WORK/module/$1"
-	printf 'package stub\n\nimport "testing"\n\nfunc %s(t *testing.T) {}\n' "$2" >"$WORK/module/$1/stub_test.go"
+	printf 'package stub\n' >"$WORK/module/$1/stub.go"
+	printf '%s\n\npackage stub\n\nimport "testing"\n\nfunc %s(t *testing.T) {}\n' \
+		"$constraint" "$3" >"$WORK/module/$1/stub_test.go"
 }
 mkdir "$WORK/module"
 printf 'module example.test/stub\n\ngo 1.21\n' >"$WORK/module/go.mod"
-test_package "$FIDO2_PKG" TestWebAuthnFlow_AllBackends_Stub
-test_package "$CERT_PKG" TestPKCS11CertStorage_Stub
-test_package "$KEY_PKG" TestPKCS11PIV_KeyOutlivesTheProcess
+test_package "$FIDO2_PKG" backend_test.go TestWebAuthnFlow_AllBackends_Stub
+test_package "$CERT_PKG" pkcs11_cert_storage_test.go TestPKCS11CertStorage_Stub
+test_package "$KEY_PKG" piv_pkcs11_commands_test.go TestPKCS11PIV_KeyOutlivesTheProcess
 
 # run ARG... runs make with the stubs. It sets RC, OUT (the output, both
 # streams) and the calls file.
@@ -88,7 +96,7 @@ run() {
 
 # passes NAME: the last run succeeded.
 passes() {
-	[ "$RC" -eq 0 ] && ok "$1" || no "$1" "exit 0" "exit $RC: $OUT"
+	if [ "$RC" -eq 0 ]; then ok "$1"; else no "$1" "exit 0" "exit $RC: $OUT"; fi
 }
 
 # fails_with NAME TEXT: the last run failed, and its output has TEXT.
@@ -141,8 +149,11 @@ section "the default and WITH_PKCS11=1 run every test call"
 run integration-test-pkcs11
 passes "integration-test-pkcs11 by default"
 eq "the default runs the three packages" "$FIDO2_PKG $CERT_PKG $KEY_PKG" "$(tested)"
-[[ "$(<"$CALLS")" == "softhsm2-util "* ]] && ok "the token comes first" ||
+if [[ "$(<"$CALLS")" == "softhsm2-util "* ]]; then
+	ok "the token comes first"
+else
 	no "the token comes first" "softhsm2-util ..." "$(<"$CALLS")"
+fi
 run WITH_PKCS11=1 integration-test-pkcs11
 passes "integration-test-pkcs11 WITH_PKCS11=1"
 
@@ -175,6 +186,19 @@ export GOFLAGS=-json GOTOOLCHAIN=local
 run GO="$WORK/bin/real-go" integration-test-pkcs11
 passes "integration-test-pkcs11 with GOFLAGS=-json"
 eq "the real go ran the three packages" "$FIDO2_PKG $CERT_PKG $KEY_PKG" "$(tested)"
+
+section "without the pkcs11 tag no package has a test (real go)"
+run GO="$WORK/bin/real-go" PKCS11_TAG= integration-test-pkcs11
+fails_with "integration-test-pkcs11 without the tag" "integration-test-fido2-adapter: no test in $FIDO2_PKG matches"
+# -i goes on after a failed call, so that each package is tested.
+run -i GO="$WORK/bin/real-go" PKCS11_TAG= integration-test-pkcs11
+for pkg in "$FIDO2_PKG" "$CERT_PKG" "$KEY_PKG"; do
+	if [[ "$OUT" == *"no test in $pkg matches"* ]]; then
+		ok "$pkg has no test without the tag"
+	else
+		no "$pkg has no test without the tag" "no test in $pkg matches" "$OUT"
+	fi
+done
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
