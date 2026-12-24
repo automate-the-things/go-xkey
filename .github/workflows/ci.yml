@@ -5794,11 +5794,11 @@ jobs:
           go-version-file: go.mod
           cache: false   # the tests run as root, outside the runner user's cache
 
+      # The pinned libfido2 (scripts/tool-pins.sh), not the runner's package:
+      # the tests find the daemon by a device name an older one does not list.
       - name: Install fido2-token
         if: ${{ env.LEG_ON == 'true' }}
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends fido2-tools
+        run: scripts/ci/run-fido2-uhid.sh install
 
       - name: FIDO2 daemon tests
         if: ${{ env.LEG_ON == 'true' }}

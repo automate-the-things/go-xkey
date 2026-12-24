@@ -2,6 +2,7 @@
 # run-fido2-uhid.sh: run the FIDO2 daemon tests on a virtual HID device (#98).
 #
 #   run-fido2-uhid.sh load         load uhid; fail when /dev/uhid is unusable
+#   run-fido2-uhid.sh install      build and install the pinned libfido2
 #   run-fido2-uhid.sh test         run the three tests and check their log
 #   run-fido2-uhid.sh check <log>  fail unless the log shows each test passed
 #
@@ -33,6 +34,55 @@ load() {
     return 1
   fi
   echo "/dev/uhid is ready"
+}
+
+# show_token VERSION [COMMAND...]: print the path and the version of the
+# fido2-token on this PATH, looked up through COMMAND, and fail when it is not
+# VERSION.
+show_token() {
+  local want=$1 path got
+  shift
+  if ! path=$("$@" sh -c 'command -v fido2-token'); then
+    echo "::error::fido2-token is not in PATH"
+    return 1
+  fi
+  got=$("$@" "$path" -V 2>&1) || true
+  echo "fido2-token ${got} at ${path}"
+  if [ "$got" != "$want" ]; then
+    echo "::error::${path} reports '${got}', not the pinned libfido2 ${want}"
+    return 1
+  fi
+}
+
+# The tests find the daemon by its device name in `fido2-token -L`, which
+# needs the HID_NAME fallback of libfido2. An older one lists the device
+# without that name, so the job builds the pinned release as
+# build/docker/devcontainer/Dockerfile does.
+install_libfido2() {
+  local pins work name tgz
+  pins=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/tool-pins.sh
+  # shellcheck source=scripts/tool-pins.sh
+  . "$pins"
+  as_root apt-get update
+  as_root apt-get install -y --no-install-recommends build-essential cmake \
+    curl pkg-config libcbor-dev libpcsclite-dev libssl-dev libudev-dev zlib1g-dev
+  work=$(mktemp -d)
+  name="libfido2-${LIBFIDO2_VERSION}"
+  tgz="$work/$name.tar.gz"
+  curl -fsSL --retry 8 --retry-all-errors --retry-max-time 300 --connect-timeout 20 \
+    -o "$tgz" "https://developers.yubico.com/libfido2/Releases/$name.tar.gz"
+  echo "${LIBFIDO2_SHA256}  $tgz" | sha256sum -c -
+  tar -xzf "$tgz" -C "$work"
+  cmake -S "$work/$name" -B "$work/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+  make -C "$work/build" -j"$(nproc)"
+  as_root make -C "$work/build" install
+  as_root ldconfig
+  rm -rf "$work"
+  # The tests run as root with this PATH (see run_tests).
+  echo "as $(id -un):"
+  show_token "$LIBFIDO2_VERSION" env
+  echo "as root:"
+  show_token "$LIBFIDO2_VERSION" as_root env "PATH=$PATH"
 }
 
 check() { # <log>
@@ -74,7 +124,8 @@ run_tests() {
 
 case ${1:-} in
   load) load ;;
+  install) install_libfido2 ;;
   test) run_tests ;;
   check) check "${2:?usage: run-fido2-uhid.sh check <log>}" ;;
-  *) echo "usage: run-fido2-uhid.sh load|test|check <log>" >&2; exit 2 ;;
+  *) echo "usage: run-fido2-uhid.sh load|install|test|check <log>" >&2; exit 2 ;;
 esac
