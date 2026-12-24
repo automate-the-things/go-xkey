@@ -74,8 +74,9 @@ func checkRawResult(method string, raw []byte) error {
 
 // storeStatus decodes a status answer into response, and refuses one that
 // lacks a required field or has a null element in one of lists: each would
-// otherwise decode as its zero value. A list itself may be left out. When a
-// field is repeated, each of its values must be valid.
+// otherwise decode as its zero value. A list itself may be left out. A
+// required field must be present under its exact name. When a field is
+// repeated, in any letter case, each of its values must be valid.
 type storeStatus struct {
 	response interface{}
 	required []string
@@ -92,10 +93,9 @@ func (s *storeStatus) UnmarshalJSON(data []byte) error {
 	for _, name := range s.required {
 		found, null := false, false
 		for _, field := range fields {
-			if field.name == name {
-				found = true
-				null = null || string(field.value) == "null"
-			}
+			found = found || field.name == name
+			// encoding/json fills response from a key in any letter case.
+			null = null || strings.EqualFold(field.name, name) && string(field.value) == "null"
 		}
 		if !found || null {
 			missing = append(missing, name)
