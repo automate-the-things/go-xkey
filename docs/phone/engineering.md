@@ -130,6 +130,45 @@ whatever state it reports, a locked password store or an unavailable seal
 store included. An RPC error, an unknown method, a required field that is
 missing or null, or a field of the wrong type fails the step.
 
+### USB device access
+
+No released build of xkey has USB support yet. The repository already ships
+the udev rule that a USB build will need, `deploy/udev/70-xkey-aoa.rules`.
+xkey does not install it, and no package contains it.
+
+The rule matches a phone in Android Open Accessory mode, `18d1:2d00` to
+`18d1:2d05`, and adds the `uaccess` tag. systemd then gives the user of the
+active local seat access to the device. The rule sets no mode, group or
+owner. To install it, from a checkout of this repository:
+
+```bash
+sudo cp deploy/udev/70-xkey-aoa.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules
+```
+
+Then unplug the phone and plug it in again. Keep the file's number below 73:
+systemd applies the tag in `73-seat-late.rules`, and a rule that sorts after
+that file grants nothing.
+
+The file also holds two rules as comments, to edit in the installed copy:
+
+- **The phone's normal ID.** Before accessory mode a phone has its maker's
+  IDs, which the rule does not match. Most distributions ship Android device
+  rules that cover it. Where they do not, put the phone's IDs from `lsusb`
+  in the template line and remove its leading `#`.
+- **A host without a seat**, such as a server or a login over SSH only.
+  `uaccess` grants nothing there. The variant gives one group access with
+  `GROUP` and `MODE="0660"`. Create a system group, put its name in the line,
+  remove the leading `#`, and add the users who need the phone:
+
+  ```bash
+  sudo groupadd --system <group>
+  sudo usermod -aG <group> <user>   # takes effect at the next login
+  ```
+
+Reload the rules after each edit. Do not make the device world-writable, and
+do not run xkey as root to get around a refused open.
+
 ### Attestation continuity
 
 ```go
@@ -292,4 +331,5 @@ Representative files (not exhaustive): `phone_happy_path_test.go`,
 `phone_pair_naming_test.go`,
 `phone_liveness_test.go`, `phone_record_roundtrip_test.go`,
 `phone_barrier_test_helper_test.go`,
-`phone_storage_trust_coverage_test.go` (under `pkg/gui/services/`).
+`phone_storage_trust_coverage_test.go` (under `pkg/gui/services/`); and
+`rule_test.go` (under `deploy/udev/`), which checks the shipped udev rule.

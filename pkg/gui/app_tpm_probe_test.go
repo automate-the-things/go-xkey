@@ -46,6 +46,62 @@ func TestApp_GetTPM_DeviceUnopenable_ReturnsNilAndRetries(t *testing.T) {
 	}
 }
 
+// copyTPMKeyBlocks returns cfg with key blocks of its own, so that a later
+// write through one of cfg's pointers does not reach the copy.
+func copyTPMKeyBlocks(t *testing.T, cfg xkmssdk.TPMConfig) xkmssdk.TPMConfig {
+	t.Helper()
+	require.NotNil(t, cfg.EK)
+	require.NotNil(t, cfg.SSRK)
+	require.NotNil(t, cfg.PlatformSRK)
+	require.NotNil(t, cfg.IAK)
+	require.NotNil(t, cfg.IDevID)
+	require.NotNil(t, cfg.LAK)
+	ek, ssrk, platformSRK := *cfg.EK, *cfg.SSRK, *cfg.PlatformSRK
+	iak, idevid, lak := *cfg.IAK, *cfg.IDevID, *cfg.LAK
+	cfg.EK, cfg.SSRK, cfg.PlatformSRK = &ek, &ssrk, &platformSRK
+	cfg.IAK, cfg.IDevID, cfg.LAK = &iak, &idevid, &lak
+	return cfg
+}
+
+// TestApp_GetTPM_PinsOpenedConfiguration verifies that, on a device where the
+// probe finds no EK, getTPM opens the TPM with the configuration it cached:
+// go-xkms's defaults when there is no config file.
+func TestApp_GetTPM_PinsOpenedConfiguration(t *testing.T) {
+	loaded, err := loadTPMConfigFrom(lifecycleTestLogger(), filepath.Join(t.TempDir(), "xkey.yaml"), xkmssdk.DefaultTPMConfig)
+	require.NoError(t, err)
+	cfg := copyTPMKeyBlocks(t, loaded)
+	cfg.Device = "/dev/null" // opens, and answers no ReadPublic
+	want := copyTPMKeyBlocks(t, cfg)
+
+	var opened []xkmssdk.TPMConfig
+	tpm := &closingTPM{}
+	app := &App{
+		log:    lifecycleTestLogger(),
+		config: DefaultGUIConfig(),
+		newTPM: func(params *xkmssdk.TPMParams) (xkmssdk.TrustedPlatformModule, error) {
+			opened = append(opened, copyTPMKeyBlocks(t, *params.Config))
+			// An unprovisioned TPM: getTPM returns it and asks it nothing.
+			return tpm, xkmssdk.ErrTPMNotInitialized
+		},
+	}
+	presetTPMConfig(app, cfg)
+	t.Cleanup(func() {
+		if app.tpmStorageFactory != nil {
+			assert.NoError(t, app.tpmStorageFactory.Close())
+		}
+	})
+
+	assert.Same(t, tpm, app.getTPM())
+	require.Len(t, opened, 1)
+	assert.Equal(t, want, opened[0])
+
+	assert.Equal(t, uint32(0x81010001), opened[0].EK.Handle)
+	assert.Equal(t, "RSA", opened[0].EK.KeyAlgorithm)
+	assert.Equal(t, uint32(0x81020001), opened[0].IAK.Handle)
+	assert.Equal(t, uint32(0x81020002), opened[0].LAK.Handle)
+	assert.Equal(t, "ECDSA", opened[0].LAK.KeyAlgorithm)
+}
+
 // TestDetectEKHandle_DeviceNeverAnswers verifies that a device which opens
 // but answers no ReadPublic reports no standard EK handle.
 func TestDetectEKHandle_DeviceNeverAnswers(t *testing.T) {
