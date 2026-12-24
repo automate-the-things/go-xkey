@@ -863,6 +863,7 @@ func (a *App) initializeDataDir() error {
 	} else {
 		a.oathStore = oathStore
 		a.oathService.SetStore(oathStore)
+		services.SetImportAccountStore(a.staticPWService, oathStore)
 	}
 
 	// FIDO2 credential storage — encrypted via barrier or plain file fallback.
@@ -3936,6 +3937,7 @@ func (a *App) shutdown(ctx context.Context) {
 		// Close storage backends.
 		shutdownStep(a.log, "oath-store-close", 1*time.Second, func() error {
 			if a.oathStore != nil {
+				services.SetImportAccountStore(a.staticPWService, nil)
 				return a.oathStore.Close()
 			}
 			return nil

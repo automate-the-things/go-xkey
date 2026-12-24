@@ -1,0 +1,158 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package services
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/automate-the-things/go-xkey/pkg/oath"
+	"github.com/automate-the-things/go-xkey/pkg/pwimport"
+)
+
+// writeAccountImportFile writes a CSV export with one entry that has an
+// otpauth URL and one that has none.
+func writeAccountImportFile(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "export.csv")
+	content := `"Title","Username","Password","TOTP"
+"Mail","alice","pass-1","otpauth://totp/Example:alice@example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA256&issuer=Example"
+"Forum","bob","pass-2",""
+`
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	return path
+}
+
+// requireAccountCount checks how many accounts store holds.
+func requireAccountCount(t *testing.T, store oath.Store, want int) {
+	t.Helper()
+	creds, err := store.List()
+	require.NoError(t, err)
+	require.Len(t, creds, want)
+}
+
+func TestStaticPasswordService_ImportPasswords_CreatesOATHAccount(t *testing.T) {
+	svc, passwords := newTestStaticPWService(t)
+	accounts := oath.NewMemoryStore()
+	SetImportAccountStore(svc, accounts)
+
+	result, err := svc.ImportPasswords(ImportParams{FilePath: writeAccountImportFile(t), ImportTOTP: true})
+
+	require.NoError(t, err)
+	assert.Equal(t, 2, result.Imported)
+	assert.Equal(t, 1, result.TOTPImported)
+	assert.Empty(t, result.Errors)
+	entries, err := passwords.List()
+	require.NoError(t, err)
+	assert.Len(t, entries, 2)
+	creds, err := accounts.List()
+	require.NoError(t, err)
+	require.Len(t, creds, 1)
+	assert.Equal(t, "Example", creds[0].Issuer)
+	assert.Equal(t, "alice@example.com", creds[0].AccountName)
+}
+
+func TestStaticPasswordService_ImportPasswords_OptionOffCreatesNoAccount(t *testing.T) {
+	svc, _ := newTestStaticPWService(t)
+	accounts := oath.NewMemoryStore()
+	SetImportAccountStore(svc, accounts)
+
+	result, err := svc.ImportPasswords(ImportParams{FilePath: writeAccountImportFile(t)})
+
+	require.NoError(t, err)
+	assert.Equal(t, 2, result.Imported)
+	assert.Zero(t, result.TOTPImported)
+	assert.Empty(t, result.Errors)
+	requireAccountCount(t, accounts, 0)
+}
+
+func TestStaticPasswordService_ImportPasswords_TwiceKeepsOneAccount(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		params     ImportParams
+		wantErrors int
+	}{
+		{"skip duplicates", ImportParams{SkipDuplicates: true}, 0},
+		{"overwrite duplicates", ImportParams{OverwriteDuplicates: true}, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, _ := newTestStaticPWService(t)
+			accounts := oath.NewMemoryStore()
+			SetImportAccountStore(svc, accounts)
+			params := tt.params
+			params.FilePath = writeAccountImportFile(t)
+			params.ImportTOTP = true
+
+			first, err := svc.ImportPasswords(params)
+			require.NoError(t, err)
+			require.Equal(t, 1, first.TOTPImported)
+
+			second, err := svc.ImportPasswords(params)
+			require.NoError(t, err)
+			assert.Zero(t, second.TOTPImported)
+			assert.Len(t, second.Errors, tt.wantErrors)
+			requireAccountCount(t, accounts, 1)
+		})
+	}
+}
+
+func TestStaticPasswordService_ImportPasswords_NoAccountStore(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		setup func(*StaticPasswordService)
+	}{
+		{"never set", func(*StaticPasswordService) {}},
+		{"removed", func(svc *StaticPasswordService) {
+			SetImportAccountStore(svc, oath.NewMemoryStore())
+			SetImportAccountStore(svc, nil)
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, passwords := newTestStaticPWService(t)
+			tt.setup(svc)
+
+			result, err := svc.ImportPasswords(ImportParams{FilePath: writeAccountImportFile(t), ImportTOTP: true})
+
+			require.NoError(t, err)
+			assert.Equal(t, 2, result.Imported)
+			assert.Zero(t, result.TOTPImported)
+			require.Len(t, result.Errors, 1)
+			assert.Equal(t, "Mail", result.Errors[0].EntryName)
+			assert.Equal(t, pwimport.ErrNoAccountStore.Error(), result.Errors[0].Error)
+			entries, err := passwords.List()
+			require.NoError(t, err)
+			assert.Len(t, entries, 2)
+		})
+	}
+}
+
+func TestSetImportAccountStore_ReplacesClosedStore(t *testing.T) {
+	svc, _ := newTestStaticPWService(t)
+	closed := oath.NewMemoryStore()
+	SetImportAccountStore(svc, closed)
+	require.NoError(t, closed.Close())
+	present := oath.NewMemoryStore()
+	SetImportAccountStore(svc, present)
+
+	result, err := svc.ImportPasswords(ImportParams{FilePath: writeAccountImportFile(t), ImportTOTP: true})
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, result.TOTPImported)
+	assert.Empty(t, result.Errors)
+	requireAccountCount(t, present, 1)
+}
