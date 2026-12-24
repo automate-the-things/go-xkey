@@ -96,8 +96,7 @@ var (
 	ErrMissingDPoPKeyRef = errors.New("aws: key holder gave no reference to its DPoP key")
 
 	// ErrDPoPKeyMismatch is returned when a DPoP key does not sign for the
-	// public key it is known by: the one its KeyHolder names, or the one of
-	// ClientConfig.KeyThumbprint.
+	// public key its KeyHolder names.
 	ErrDPoPKeyMismatch = errors.New("aws: DPoP key does not match the public key it is known by")
 )
 

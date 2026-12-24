@@ -76,12 +76,6 @@ type ClientConfig struct {
 
 	// TokenEndpointOverride overrides the token endpoint (for testing).
 	TokenEndpointOverride string
-
-	// KeyThumbprint is the RFC 7638 thumbprint of the DPoP key the client is
-	// expected to sign with, as LoginResult.KeyThumbprint reports it. When it
-	// is set, a proof that names another key is ErrDPoPKeyMismatch and is not
-	// sent.
-	KeyThumbprint string
 }
 
 // Validate validates the client configuration.
@@ -117,6 +111,10 @@ type Client struct {
 	dpopKey    ProofKey // an untyped nil when there is no key
 	dpopNonce  string
 	httpClient *http.Client
+
+	// keyThumbprint is the thumbprint of the key every proof must name. When
+	// it is empty, a proof may name any P-256 key.
+	keyThumbprint string
 }
 
 // NewClient creates a new AWS OIDC client that signs with a software key.
@@ -279,7 +277,7 @@ func (c *Client) doTokenRequest(ctx context.Context, data url.Values) (*TokenRes
 		if err != nil {
 			return nil, &SentinelCauseError{Sentinel: ErrTokenRequestFailed, Cause: err}
 		}
-		if err := checkProofKey(dpopProof, c.config.KeyThumbprint); err != nil {
+		if err := checkProofKey(dpopProof, c.keyThumbprint); err != nil {
 			return nil, &SentinelCauseError{Sentinel: ErrTokenRequestFailed, Cause: err}
 		}
 

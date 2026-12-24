@@ -45,9 +45,11 @@ Exported surface, invariants and tests: [engineering.md](engineering.md).
   holder says, not something the package proves: it promises that the key came
   from a holder of that kind and that no key of another kind took its place, but
   not that the private key is in hardware or cannot be copied
-- `ClientConfig.KeyThumbprint`: the thumbprint the client's key must have. `Login`
-  sets it from the holder's `PublicKey`; for a refresh, set it to
-  `LoginResult.KeyThumbprint`. A proof that names another key is not sent
+- Every proof is read before the token request. One whose header does not hold
+  exactly one public P-256 key is not sent (`ErrInvalidDPoPPublicKey`), and for a
+  `Login` neither is one that names another key than the holder's `PublicKey`
+  (`ErrDPoPKeyMismatch`). A refresh does not compare its key with the one of the
+  login yet
 - `Exchange` and `Refresh` call `GenerateProof` directly. They return the error of
   their context when it has ended before or during that call, and send nothing;
   a key that waits for a device holds them up until the device answers or gives up
@@ -91,13 +93,16 @@ Exported surface, invariants and tests: [engineering.md](engineering.md).
 `ErrCredentialsExpired`, `ErrNonceRetryExhausted`, `ErrLoginFailed`,
 `ErrCallbackFailed`, `ErrLoginTimeout`, `ErrStateMismatch`,
 `ErrNoAuthorizationCode`, `ErrTokenExchangeFailed`, `ErrRefreshFailed`,
-`ErrUnknownDPoPKeyKind`, `ErrDPoPKeyUnavailable`, `ErrInvalidDPoPPublicKey`,
+`ErrUnknownDPoPKeyKind`, `ErrDPoPKeyUnavailable`, `ErrInvalidDPoPPublicKey`
+(a public key that is not on P-256, or a proof whose `jwk` is not such a key,
+holds a private member, a coordinate that is not 32 bytes, or a member name that
+occurs twice or in another case),
 `ErrSoftwareDPoPKey` (a `tpm` or `phone` holder gave an `*oidc.DPoPKey`; only
 that concrete type is found, not a software key behind another type),
 `ErrMissingDPoPKeyRef` (a `tpm` or `phone` holder gave a key with an empty
 reference), `ErrDPoPKeyMismatch` (a key does not sign for the public key it is
 known by: before the browser step for a `software` holder, and before the token
-request for a proof that names another key than `ClientConfig.KeyThumbprint`).
+request of a login for a proof that names another key).
 `KeyUnavailableError` (`Kind`, `Cause`) matches `ErrDPoPKeyUnavailable`.
 
 `pkg/oidc/handlers` sentinels: `ErrExecCommandRequired`,

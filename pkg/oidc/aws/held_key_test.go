@@ -141,9 +141,9 @@ func TestRefresh_ChecksTheExpectedThumbprint(t *testing.T) {
 		client, err := NewClientWithProofKey(&ClientConfig{
 			Region:                "us-east-1",
 			TokenEndpointOverride: provider.TokenEndpoint(),
-			KeyThumbprint:         thumbprint,
 		}, opaqueKey{signer})
 		require.NoError(t, err)
+		client.keyThumbprint = thumbprint
 		_, _, err = RefreshCredentials(t.Context(), client, token)
 		return err
 	}

@@ -128,12 +128,12 @@ func Login(ctx context.Context, opts LoginOptions, onAuthURL func(authURL string
 		HTTPClient:                opts.HTTPClient,
 		AuthorizeEndpointOverride: opts.AuthorizeEndpointOverride,
 		TokenEndpointOverride:     opts.TokenEndpointOverride,
-		KeyThumbprint:             key.thumbprint,
 	}
 	client, err := NewClientWithProofKey(clientConfig, key.key)
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrLoginFailed, Cause: err}
 	}
+	client.keyThumbprint = key.thumbprint
 
 	codeVerifier, err := oidc.GenerateCodeVerifier()
 	if err != nil {
