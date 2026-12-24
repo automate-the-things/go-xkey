@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"encoding/pem"
 	"errors"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -75,6 +76,46 @@ func samplePassword(name string) *xkms.StaticPassword {
 		Password: "s3cr3t-value",
 		URL:      "https://example.com",
 		Notes:    "rotate quarterly",
+	}
+}
+
+// storedPasswordNames returns the names of the entries left in the store.
+func storedPasswordNames(t *testing.T, storePath string) []string {
+	t.Helper()
+
+	store, err := openPasswordStore(storePath)
+	require.NoError(t, err)
+	entries, err := store.List()
+	require.NoError(t, err)
+	require.NoError(t, store.Close())
+
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name)
+	}
+	return names
+}
+
+// redirectStderr points os.Stderr at a file for the duration of the test and
+// returns a function that reads what was written to it.
+func redirectStderr(t *testing.T) func() string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "stderr")
+	f, err := os.Create(path)
+	require.NoError(t, err)
+
+	previous := os.Stderr
+	os.Stderr = f
+	t.Cleanup(func() {
+		os.Stderr = previous
+		_ = f.Close()
+	})
+
+	return func() string {
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		return string(data)
 	}
 }
 
@@ -182,13 +223,79 @@ func TestRunPasswordRemove_ConfirmedDeletion(t *testing.T) {
 	assert.Contains(t, listBuf.String(), "No passwords found.")
 }
 
-func TestRunPasswordRemove_UnknownNameIsSkippedNotFatal(t *testing.T) {
+func TestRunPasswordRemove_UnknownNameFailsAfterRemovingTheOthers(t *testing.T) {
 	cmd, buf, store := passwordTestCmd(t)
 	addTestPassword(t, store, samplePassword("DatabaseProd"))
 	require.NoError(t, setFlagForTest(t, cmd.Flags(), "force", "true"))
 
-	require.NoError(t, runPasswordRemove(cmd, []string{"absent", "DatabaseProd"}))
+	err := runPasswordRemove(cmd, []string{"absent", "DatabaseProd"})
+	require.ErrorIs(t, err, ErrPasswordDeleteFailed)
+	assert.ErrorIs(t, err, xkms.ErrStaticPasswordNotFound)
+	assert.Contains(t, err.Error(), "absent")
+	assert.NotContains(t, err.Error(), "DatabaseProd", "a removed entry is not a failure")
 	assert.Contains(t, buf.String(), "Removed: DatabaseProd")
+	assert.Empty(t, storedPasswordNames(t, store))
+}
+
+func TestRunPasswordRemove_EveryFailedNameIsInTheError(t *testing.T) {
+	cmd, _, _ := passwordTestCmd(t)
+	require.NoError(t, setFlagForTest(t, cmd.Flags(), "force", "true"))
+	stderr := redirectStderr(t)
+
+	err := runPasswordRemove(cmd, []string{"absent-one", "absent-two"})
+	require.ErrorIs(t, err, ErrPasswordDeleteFailed)
+	assert.ErrorIs(t, err, xkms.ErrStaticPasswordNotFound)
+	assert.Contains(t, err.Error(), "absent-one")
+	assert.Contains(t, err.Error(), "absent-two")
+
+	lines := strings.Split(strings.TrimSpace(stderr()), "\n")
+	require.Len(t, lines, 2, "one line on standard error for each failed name")
+	assert.Contains(t, lines[0], "absent-one")
+	assert.Contains(t, lines[1], "absent-two")
+}
+
+func TestRunPasswordRemove_UnreadableAnswerFails(t *testing.T) {
+	cmd, _, store := passwordTestCmd(t)
+	addTestPassword(t, store, samplePassword("DatabaseProd"))
+	pipeStdin(t, "")
+	stderr := redirectStderr(t)
+
+	err := runPasswordRemove(cmd, []string{"DatabaseProd"})
+	require.ErrorIs(t, err, ErrPasswordDeleteFailed)
+	assert.ErrorIs(t, err, io.EOF)
+	assert.Contains(t, err.Error(), "DatabaseProd")
+	assert.Equal(t, "  DatabaseProd: failed to read input\n", stderr())
+	assert.Equal(t, []string{"DatabaseProd"}, storedPasswordNames(t, store))
+}
+
+func TestRunPasswordRemove_RefusedDeletionFails(t *testing.T) {
+	cmd, buf, store := passwordTestCmd(t)
+	pinned := samplePassword("Pinned")
+	pinned.ReadOnly = true
+	addTestPassword(t, store, pinned)
+	addTestPassword(t, store, samplePassword("DatabaseProd"))
+	require.NoError(t, setFlagForTest(t, cmd.Flags(), "force", "true"))
+	stderr := redirectStderr(t)
+
+	err := runPasswordRemove(cmd, []string{"Pinned", "DatabaseProd"})
+	require.ErrorIs(t, err, ErrPasswordDeleteFailed)
+	assert.ErrorIs(t, err, xkms.ErrStaticPasswordReadOnly)
+	assert.Contains(t, err.Error(), "Pinned")
+	assert.Contains(t, stderr(), "  Pinned: ")
+	assert.Contains(t, buf.String(), "Removed: DatabaseProd")
+	assert.Equal(t, []string{"Pinned"}, storedPasswordNames(t, store))
+}
+
+func TestRunPasswordRemove_AllNamesRemovedSucceeds(t *testing.T) {
+	cmd, buf, store := passwordTestCmd(t)
+	addTestPassword(t, store, samplePassword("DatabaseProd"))
+	addTestPassword(t, store, samplePassword("WiFi"))
+	pipeStdin(t, "y\nyes\n")
+
+	require.NoError(t, runPasswordRemove(cmd, []string{"DatabaseProd", "WiFi"}))
+	assert.Contains(t, buf.String(), "Removed: DatabaseProd")
+	assert.Contains(t, buf.String(), "Removed: WiFi")
+	assert.Empty(t, storedPasswordNames(t, store))
 }
 
 func TestRunPasswordType_RequiresName(t *testing.T) {

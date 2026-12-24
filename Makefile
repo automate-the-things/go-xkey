@@ -1297,6 +1297,15 @@ assert-tests-in-ci:
 assert-tests-in-ci-selftest:
 	@./scripts/assert-tests-in-ci.test.sh
 
+.PHONY: ci-test-shard-selftest ci-join-coverage-selftest
+## ci-test-shard-selftest: Prove scripts/ci-test-shard.sh puts every package in exactly one unit-test shard (throwaway module, no network)
+ci-test-shard-selftest:
+	@./scripts/ci-test-shard.test.sh
+
+## ci-join-coverage-selftest: Prove scripts/ci-join-coverage.sh joins every shard's newest profile or fails, and coverage-check fails below COVERAGE_THRESHOLD and without a total (fixtures, no network)
+ci-join-coverage-selftest:
+	@./scripts/ci-join-coverage.test.sh
+
 .PHONY: build-tags-selftest
 ## build-tags-selftest: Prove the WITH_* toggles select the same tags on the command line and as assignments, and the opt-outs drop theirs
 # go-xkms test/scripts/xkey-build-tags.test.sh, ported (go-xkms #2982).
@@ -1333,8 +1342,8 @@ secure-analyzer-selftest:
 # job in the toolchain image with no network: none starts a container, calls
 # sudo or installs a tool.
 .PHONY: lint-gates
-## lint-gates: Run the gates beside lint (fmt-check, vet, check-skill-reference, secure-analyzer-selftest, secure-analyzer, build-tags-selftest, assert-tests-in-ci-selftest, licence-inventory-selftest)
-lint-gates: fmt-check vet check-skill-reference secure-analyzer-selftest secure-analyzer build-tags-selftest assert-tests-in-ci-selftest licence-inventory-selftest
+## lint-gates: Run the gates beside lint (fmt-check, vet, check-skill-reference, secure-analyzer-selftest, secure-analyzer, build-tags-selftest, assert-tests-in-ci-selftest, ci-test-shard-selftest, ci-join-coverage-selftest, licence-inventory-selftest)
+lint-gates: fmt-check vet check-skill-reference secure-analyzer-selftest secure-analyzer build-tags-selftest assert-tests-in-ci-selftest ci-test-shard-selftest ci-join-coverage-selftest licence-inventory-selftest
 	@echo "$(GREEN)$(BOLD)✓ Lint gates passed$(RESET)"
 
 # gosec exclusions are go-xkms's (each documented there); go-xkms's gosec run

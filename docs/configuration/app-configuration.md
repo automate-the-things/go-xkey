@@ -15,8 +15,8 @@ The CLI and the desktop app read different files:
 | Desktop app | `~/.config/xkey/xkey.yaml`; `/etc/xkey/xkey.yaml`; built-in defaults |
 
 One exception: `xkey fido2` and `xkey extension serve` read their `fido2.*`
-keys with `Load()`, the desktop app's order (`cmd/xkey/cmd/fido2.go:579`,
-`extension_serve.go:600`). They take `fido2.*` from
+keys with `Load()`, the desktop app's order (`cmd/xkey/cmd/fido2.go:583`,
+`extension_serve.go:604`). They take `fido2.*` from
 `~/.config/xkey/xkey.yaml`, else `/etc/xkey/xkey.yaml`, and from the
 `XKEY_FIDO2_*` variables; a `fido2:` section in the `--config` file or in the
 home's `config.yaml` has no effect on them.
@@ -167,8 +167,9 @@ backends:
 Of a `local[]` entry with `category: tpm2`, `tpm2.device` names the TPM
 device in the `tpm2` backend configuration the desktop app and the
 `xkey password` commands start their local xkms key store with
-(`Config.KeyBackendConfigs`). A software TPM (swtpm) is named by its device
-path in `tpm2.device`. An old simulator key (`backend.tpm2.simulator`,
+(`Config.KeyBackendConfigs`). A software TPM (swtpm) is named here by its
+socket path (`*.sock`) or its device path; this key store does not open a
+`tcp://host:port` address. An old simulator key (`backend.tpm2.simulator`,
 `backends.local[i].tpm2.simulator`, `tpm.simulator` or
 `XKEY_BACKEND_TPM2_SIMULATOR`) is ignored with a warning that names it.
 
