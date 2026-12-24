@@ -566,6 +566,9 @@ func TestOperationType_Constants(t *testing.T) {
 
 		// Configuration operations.
 		OpConfigUpdated,
+
+		// Trust store operations.
+		OpTrustPurposeChanged,
 	}
 
 	seen := make(map[OperationType]bool)

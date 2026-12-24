@@ -77,6 +77,10 @@ var (
 	// ErrTrustStrapEmptyBundle indicates the bootstrapper returned a
 	// successful response but the bundle was empty.
 	ErrTrustStrapEmptyBundle = errors.New("trust: truststrap returned empty bundle")
+
+	// ErrInvalidCertPurpose indicates the requested certificate purpose is
+	// not one the trust store recognizes.
+	ErrInvalidCertPurpose = errors.New("trust: invalid certificate purpose")
 )
 
 // TrustCertInfo is a JSON-friendly certificate representation for the frontend.
@@ -605,6 +609,61 @@ func (s *TrustService) SetBrowserExport(fingerprint string, enabled bool) error 
 	}
 
 	return s.store.SetTags(fingerprint, tags)
+}
+
+// SetCertificatePurpose changes the purpose a stored certificate is filed
+// under, as "xkey trust classify" does. An unknown purpose returns
+// ErrInvalidCertPurpose and an unknown fingerprint
+// truststore.ErrCertificateNotFound.
+//
+// The change is audited with the old and the new purpose. A failed audit write
+// is returned although the purpose has changed; the mutation callback runs
+// before it so that consumers of the store never keep the old purpose.
+func (s *TrustService) SetCertificatePurpose(fingerprint, purpose string) error {
+	if err := s.requireManageTrustStore("set_certificate_purpose"); err != nil {
+		return err
+	}
+	if s.store == nil {
+		return ErrNilTrustStore
+	}
+
+	fingerprint = strings.ToLower(strings.TrimSpace(fingerprint))
+	newPurpose, err := truststore.ParsePurpose(purpose)
+	if err != nil {
+		return &SentinelCauseError{Sentinel: ErrInvalidCertPurpose, Cause: err}
+	}
+
+	// Reloaded for the same reason as ListCertificates. It matters more here:
+	// the store writes its whole index back, so a stale cache would undo what
+	// another process changed.
+	if err := s.store.Reload(); err != nil {
+		return err
+	}
+	meta, err := s.store.Metadata(fingerprint)
+	if err != nil {
+		return err
+	}
+	// Copied before the write: the store may hand out its live metadata.
+	oldPurpose := meta.Purpose
+
+	if err := s.store.SetPurpose(fingerprint, newPurpose); err != nil {
+		return err
+	}
+	s.notifyMutate()
+
+	if p := s.auditLog.Load(); p != nil {
+		return (*p).Log(audit.Entry{
+			Timestamp: time.Now(),
+			Operation: audit.OpTrustPurposeChanged,
+			Success:   true,
+			Details: map[string]any{
+				"fingerprint": fingerprint,
+				"old_purpose": string(oldPurpose),
+				"new_purpose": string(newPurpose),
+			},
+		})
+	}
+	return nil
 }
 
 // ExportBrowserTrustBundle writes all browser-exported certificates as a PEM
