@@ -28,10 +28,26 @@ OATH-capable backend) and hands it to `SetStore`.
 
 | Area | Exported names |
 |---|---|
-| Credential | `NewCredential(name, issuer, otpType string) (*Credential, error)`, `NewCredentialFromManualEntry(accountName, issuer, secret string) (*Credential, error)`, `ParseURI(uri string) (*Credential, error)`, `(*Credential).ToURI`, `Validate`, `SetSecret`, `Secret`, `HasSecret`, `GenerateSecret(length int) (string, error)`, `GenerateCredentialID(issuer, accountName string) string` |
+| Credential | `NewCredential(name, issuer, otpType string) (*Credential, error)`, `NewCredentialFromManualEntry(accountName, issuer, secret string) (*Credential, error)`, `ParseURI(uri string) (*Credential, error)`, `(*Credential).ToURI`, `Validate`, `SetSecret`, `Secret`, `HasSecret`, `Destroy`, `GenerateSecret(length int) (string, error)`, `GenerateCredentialID(issuer, accountName string) string` |
 | Codes | `NewGenerator(cred *Credential) (*Generator, error)`; `(*Generator).Generate`, `GenerateAt`, `GenerateCounter`, `Validate`, `ValidateWithSkew`, `TimeRemaining`, `Counter`, `IncrementCounter` |
-| Stores | the `Store` interface (`Add`, `Get`, `List`, `Update`, `Delete`, `Close`), implemented by `NewFileStore(path string) (*FileStore, error)`, `NewMemoryStore() *MemoryStore`, `NewBackendStore(backend xkms.StorageBackend, prefix string) (*BackendStore, error)` and `NewCompositeStore(defaultStore string) *CompositeStore` (`Register`, `Unregister`, `SetDefault`) |
+| Stores | the `Store` interface (`Add`, `Get`, `List`, `Update`, `UseCounter`, `Delete`, `Close`), implemented by `NewFileStore(path string) (*FileStore, error)`, `NewMemoryStore() *MemoryStore`, `NewBackendStore(backend xkms.StorageBackend, prefix string) (*BackendStore, error)` and `NewCompositeStore(defaultStore string) *CompositeStore` (`Register`, `Unregister`, `SetDefault`) |
 | Partitions | `OpenStores(storage xkms.StorageBackend, path string, ids []string, defaultID string) (*CompositeStore, error)`, `FilePartitionPath(path, id string) (string, error)` |
+
+A store shares no credential with its caller:
+
+- `Get` and `List` return copies. The caller calls `Destroy` on each one.
+- `Add` and `Update` keep a copy. The caller calls `Destroy` on its own.
+- A changed copy reaches the store only through `Update` or `UseCounter`.
+
+Before a HOTP code is shown, `UseCounter` saves that its counter is used.
+When it returns an error, do not show the code. `ErrCounterChanged` means
+that another program used the counter or replaced the account: call `Get`
+again and make a new code. `Update` does not set the counter of a secret
+back.
+
+Open a barrier store with `OpenStores` and a path. The path names the lock
+file that all programs share (`oath.json.lock`). A store without a path, or
+one from `NewBackendStore`, returns an error from `UseCounter`.
 
 ## Errors
 
@@ -44,7 +60,8 @@ OATH-capable backend) and hands it to `SetStore`.
   `ErrProtectedMemory`
 - Codes: `ErrInvalidCode`, `ErrCodeExpired`
 - Stores: `ErrStoreNotInitialized`, `ErrStoreClosed`, `ErrStoreNotFound`,
-  `ErrNilBackend`, `ErrBackendStoreClosed`, `ErrDuplicateCredential`
+  `ErrNilBackend`, `ErrBackendStoreClosed`, `ErrDuplicateCredential`,
+  `ErrCounterChanged`
 - Partitions (`backends.go`): `ErrInvalidBackendID` (a backend id that is
   empty or holds anything but letters, digits, `-`, `_`, `.`),
   `ErrBackendStoreOpen` (one backend's store cannot be opened),

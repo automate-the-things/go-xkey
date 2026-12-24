@@ -27,6 +27,7 @@ func GenerateCredentialID(issuer, accountName string) string
 func (c *Credential) SetSecret(secret []byte) error // copies; the caller wipes secret
 func (c *Credential) Secret() ([]byte, error)       // caller-owned copy, nil when unset
 func (c *Credential) HasSecret() bool
+func (c *Credential) Destroy() // releases the secret; safe on nil and twice
 func (c *Credential) ToURI() (string, error) // embeds the secret
 func (c *Credential) Validate() error
 func (c *Credential) MarshalJSON() ([]byte, error)
@@ -46,10 +47,11 @@ func (g *Generator) IncrementCounter()
 
 // store.go
 type Store interface {
-	Add(cred *Credential) error
-	Get(idOrName string) (*Credential, error)
-	List() ([]*Credential, error)
-	Update(cred *Credential) error
+	Add(cred *Credential) error               // stores a copy
+	Get(idOrName string) (*Credential, error) // a copy; the caller destroys it
+	List() ([]*Credential, error)             // copies; the caller destroys each
+	Update(cred *Credential) error            // stores a copy, never lowers the counter of a secret
+	UseCounter(cred *Credential) error        // call before a HOTP code is shown
 	Delete(idOrName string) error
 	Close() error
 }
@@ -60,7 +62,7 @@ func NewMemoryStore() *MemoryStore
 
 // backend_store.go
 type BackendStore struct{ /* wraps xkms.StorageBackend */ }
-func NewBackendStore(backend xkms.StorageBackend, prefix string) (*BackendStore, error)
+func NewBackendStore(backend xkms.StorageBackend, prefix string) (*BackendStore, error) // no lock file: UseCounter fails
 
 // composite_store.go
 type CompositeStore struct{ /* routes by Credential.BackendID */ }
@@ -143,14 +145,26 @@ func ScanScreenForPairing() (string, error)
   `ErrSecretTooShortForFIPS` below. SHA-1 stays the non-FIPS default: RFC
   6238 and every mainstream authenticator (Google Authenticator, Authy,
   1Password, the `otpauth://` default) assume it.
+- **Whoever holds a credential destroys it.** `Get` and `List` return
+  copies, and `Add` and `Update` store one. The caller calls `Destroy` on
+  each copy it got and on each credential it made.
+- **A HOTP code is shown only after its counter is saved.** `UseCounter`
+  stores the next counter when the account still has the counter, secret,
+  type, algorithm and digits of the code. Otherwise it changes nothing and
+  returns `ErrCounterChanged`. It also fails at the largest counter.
+- **A change starts from what is stored now.** `FileStore` takes
+  `<store file>.lock`, reads the file again, applies the one change and
+  saves. The barrier stores of `OpenStores` take the same lock file, so all
+  programs must pass the same path. Without a path, `UseCounter` returns an
+  error.
 - **A credential ID or name is unique across every backend.**
   `CompositeStore.Get`/`Delete` search all partitions, so `Add` refuses a
   duplicate held by any backend with `ErrCredentialExists`
-  (`checkDuplicate`, `pkg/oath/composite_store.go:228`). `Add` holds the write lock
+  (`checkDuplicate`, `pkg/oath/composite_store.go:251`). `Add` holds the write lock
   across that check and the insertion, so concurrent adds of one name to
   two backends cannot both succeed (`composite_store.go:71`).
 - **A partition file is named after its store file** (`<stem>@<id><ext>`,
-  `pkg/oath/backends.go:76`), and a store path containing `@` in its
+  `pkg/oath/backends.go:87`), and a store path containing `@` in its
   file name is refused (`ErrInvalidStorePath`), so two stores never share or
   alias a partition.
 - **The `software` partition holds credentials with no `BackendID`**
@@ -168,6 +182,7 @@ func ScanScreenForPairing() (string, error)
 | `ErrAlgorithmNotFIPSApproved` | Credential's algorithm (SHA-1) is refused under `GODEBUG=fips140=only` |
 | `ErrSecretTooShortForFIPS` | Credential's secret is under 112 bits under `GODEBUG=fips140=only` |
 | `ErrCredentialExists`, `ErrCredentialNotFound` | Store add/lookup |
+| `ErrCounterChanged` | `UseCounter`: the counter was used, or the account was replaced, after the code was made. Show no code; `Get` the account again |
 | `ErrProtectedMemory` | mlocked secret allocation failed (never falls back to the heap) |
 | `ErrStoreNotInitialized`, `ErrStoreClosed` | `FileStore`/`MemoryStore` lifecycle |
 | `ErrStoreNotFound` | `CompositeStore`: no store registered for the credential's `BackendID`, wrapped in `*BackendError` naming it |
