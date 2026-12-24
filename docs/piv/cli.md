@@ -163,7 +163,13 @@ xkey piv csr 9a --cn "alice@example.com" --san alice@example.com --san-dns "*.ex
 A value that does not fit its flag is refused before a key store is opened.
 `--san-dns` takes DNS names only: labels of 1 to 63 letters, digits and
 hyphens that neither start nor end with a hyphen, at most 253 characters in
-total, with at most one leading `*.`.
+total, with at most one leading `*.`. An IP address goes in `--san-ip`.
+
+`csr` and `import` find the key of a slot in the same way. On a PKCS#11 token
+the key the token has in the slot comes first; a key that is only named
+`piv-<slot>` is used when the token finds none there. When two keys have the
+same label, or two state the same slot, the command refuses instead of
+choosing one.
 
 ## `xkey piv generate <slot>`
 
@@ -209,7 +215,12 @@ Only when xKey can reach no key in the slot (none was generated, there is no
 key store, or the backend is `tpm2`) does it compare against the certificate
 already there; a slot with neither fails with `ErrPIVSlotKeyNotFound`. When
 the key cannot be looked up or read, the import fails with
-`ErrPIVVerificationFailed` and the cause.
+`ErrPIVVerificationFailed` and the cause. That includes a key store that holds
+keys but has lost its barrier root key, and a PKCS#11 token that finds no key
+in the slot: its answer can also stand for another failure.
+
+The key store is the one under the data directory, which `XKEY_DATA_DIR`
+moves. The check of a software key opens no TPM backend and no token.
 
 ```
 xkey piv import 9a new-cert.pem

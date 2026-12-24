@@ -78,8 +78,11 @@ neither fails with `ErrPIVSlotKeyNotFound`),
 `ensurePKCS11BackendResolver`, `pivPINSecret` (`piv_pkcs11.go` only).
 
 `piv_software.go` (no build tag): `ensureSoftwarePIVKeyStore(cmd, logger)`
-opens xKey's barrier-protected key store through `openKeyDatastore` and
-`startLocalKeyStore`, without the PKCS#11 token of the piv settings, and hands it to the PIV manager with `InitPIVBackendResolver`.
+opens xKey's barrier-protected key store under `resolveDataDir` through
+`openKeyDatastore`, starts the software backend alone on it
+(`startSoftwareKeyBackend`; no TPM, no token), and hands it to the PIV manager
+with `InitPIVBackendResolver`. `probeSoftwarePIVKeyStore` tells an absent store
+from one that holds keys and has no root key, which is an error.
 
 `piv_tpm2.go` (build tag `tpm2`) / `piv_tpm2_stub.go` (`!tpm2`):
 `createTPM2PIVStorage`.
@@ -141,9 +144,13 @@ error)`.
   key xKey can reach (`ErrPIVSlotKeyNotFound` from `openPIVSlotSigner`).
   Any other lookup or read failure refuses the import with
   `ErrPIVVerificationFailed` and its cause.
-- `pivSlotSigner` picks the key by its `PIVSlot`, then by the name
-  `piv-<slot>` if the key states no slot, then (PKCS#11) by asking the token
-  for the slot. It never uses a key that states another slot.
+- `pivSlotSigner` is the one slot lookup of `piv import` and of `piv csr`, with
+  and without SAN flags. It picks the listed key whose `PIVSlot` is the slot,
+  then (PKCS#11) asks the token for the slot, then takes a key named
+  `piv-<slot>` that states no slot. It refuses with `errPIVSlotKeyAmbiguous`
+  when the label of the key is not unique or two keys state the slot, and
+  never uses a key that states another slot. A token's "key not found" stays an
+  error, because the SDK reports other failures that way too.
 
 ## Configuration
 
