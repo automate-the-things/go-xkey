@@ -1679,7 +1679,7 @@ func TestSealService_SealData_SaveFailureWithoutPolicyService(t *testing.T) {
 
 			entry, err := svc.SealData(validSealRequest())
 			assert.ErrorIs(t, err, ErrSealStorageFailed)
-			assert.ErrorIs(t, err, ErrSealObjectLeft)
+			assert.ErrorIs(t, err, errSealObjectLeft)
 			assert.ErrorIs(t, err, ErrTPMPolicyUnavailable)
 			require.NotEmpty(t, object)
 			assert.ErrorContains(t, err, object)

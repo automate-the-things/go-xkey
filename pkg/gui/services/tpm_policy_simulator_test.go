@@ -719,12 +719,12 @@ func TestSealService_StoredThenFailedSave(t *testing.T) {
 			assert.Equal(t, tt.kept, exists)
 
 			if !tt.kept {
-				assert.NotErrorIs(t, err, ErrSealObjectLeft)
+				assert.NotErrorIs(t, err, errSealObjectLeft)
 				assertNoSimObject(t, local, object)
 				assert.NoError(t, policies.DeletePolicy("boot", ""))
 				return
 			}
-			assert.ErrorIs(t, err, ErrSealObjectLeft)
+			assert.ErrorIs(t, err, errSealObjectLeft)
 			assert.ErrorIs(t, err, errSealTestStorage)
 			assert.ErrorContains(t, err, object)
 			_, err = local.UnsealObject(context.Background(), object)
