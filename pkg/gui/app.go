@@ -1581,12 +1581,16 @@ const sessionOnlyPasskeyNotice = "Software and TPM passkeys last for this sessio
 
 // memoryEnginePasskeyNotice is what the app logs while the configured storage
 // engine is memory: then the barrier's own data is in memory too.
-const memoryEnginePasskeyNotice = "Software and TPM passkeys last for this session only: " +
-	"state.storage_engine is set to memory, so their keys are lost when xKey closes. " +
-	"Barrier storage keeps them only with another storage engine."
+// The records of all passkeys are in it, also of those whose key is in a cloud
+// KMS or on a PKCS#11 token: the key stays there, but no sign-in finds it.
+const memoryEnginePasskeyNotice = "All passkeys made here last for this session only: " +
+	"state.storage_engine is set to memory, so their records are lost when xKey closes. " +
+	"A key in a cloud KMS or on a PKCS#11 token stays there, but its passkey no longer works. " +
+	"Barrier storage keeps passkeys only with another storage engine."
 
-// reportPasskeyLifetime logs that software and TPM passkeys are lost when the
-// app closes. behindBarrier is true when the local key store has a
+// reportPasskeyLifetime logs which passkeys are lost when the app closes:
+// software and TPM passkeys without a barrier, and all of them with the memory
+// storage engine. behindBarrier is true when the local key store has a
 // barrier-backed datastore, which outlasts the app unless the storage engine
 // under the barrier is memory.
 func (a *App) reportPasskeyLifetime(behindBarrier bool) {

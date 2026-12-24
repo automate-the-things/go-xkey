@@ -173,7 +173,8 @@ func TestApp_InitLocalKeyStore_PasskeyNoticeFollowsTheBarrier(t *testing.T) {
 
 // With state.storage_engine set to memory the barrier's data is in memory
 // too, so the app log says that passkeys end with the session whether the
-// barrier is unsealed or not.
+// barrier is unsealed or not. The statement covers the passkeys whose key is
+// outside this computer, and says that their record is lost, not that key.
 func TestApp_InitLocalKeyStore_PasskeyNoticeWithMemoryEngine(t *testing.T) {
 	isolateUnifiedConfig(t)
 	resetPIVManager(t)
@@ -195,6 +196,13 @@ func TestApp_InitLocalKeyStore_PasskeyNoticeWithMemoryEngine(t *testing.T) {
 			assert.True(t, logs.Contains(memoryEnginePasskeyNotice))
 			assert.False(t, logs.Contains(sessionOnlyPasskeyNotice),
 				"the barrier alone does not keep these passkeys")
+			for _, statement := range []string{
+				"All passkeys made here last for this session only",
+				"their records are lost when xKey closes",
+				"A key in a cloud KMS or on a PKCS#11 token stays there",
+			} {
+				assert.True(t, logs.Contains(statement), "missing: %s", statement)
+			}
 		})
 	}
 }
