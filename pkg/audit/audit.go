@@ -17,7 +17,11 @@ package audit
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
+	"slices"
+	"sync"
 	"time"
 )
 
@@ -221,12 +225,26 @@ type Logger interface {
 	LogUserPresenceEvent(op OperationType, source string, success bool, details map[string]any) error
 }
 
+// DetailRequestID is the key in Entry.Details of the id that the records of one
+// user presence request share.
+const DetailRequestID = "request_id"
+
 // SlogLogger wraps slog for audit logging.
+//
+// The refusal of a touch corrects a confirmation that may already be in the log,
+// so a refusal that could not be written is kept, and is written before the next
+// user presence record. It is kept in memory only: a refusal that is outstanding
+// when the process ends is lost, and the log still ends with the confirmation.
 type SlogLogger struct {
 	logger *slog.Logger
+
+	mu       sync.Mutex // orders the user presence records and guards refusals
+	refusals []Entry    // could not be written, oldest first
 }
 
-// NewSlogLogger creates a new audit logger using slog.
+// NewSlogLogger creates a new audit logger using slog. The handler of logger
+// should write through a LineWriter: without one, a record that follows an
+// incomplete write continues the cut line, and neither can be read.
 func NewSlogLogger(logger *slog.Logger) *SlogLogger {
 	return &SlogLogger{
 		logger: logger.With("component", "audit"),
@@ -260,6 +278,16 @@ type AcknowledgingHandler interface {
 // could not write the entry, Log returns *ErrAuditWriteFailed. Every other entry
 // is an ordinary log line: it follows the level, and Log returns nil for it.
 func (l *SlogLogger) Log(e Entry) error {
+	if userPresenceOps[e.Operation] {
+		return handleWriteFailure(l.logger, e.Operation, l.logPresence(e))
+	}
+	level, attrs := slogRecord(e)
+	l.logger.Log(context.Background(), level, "audit", attrs...)
+	return nil
+}
+
+// slogRecord returns the level and the attributes of the log line for e.
+func slogRecord(e Entry) (slog.Level, []any) {
 	attrs := []any{
 		"operation", string(e.Operation),
 		"success", e.Success,
@@ -287,24 +315,115 @@ func (l *SlogLogger) Log(e Entry) error {
 		attrs = append(attrs, k, v)
 	}
 
-	level := slog.LevelInfo
 	if !e.Success {
-		level = slog.LevelWarn
+		return slog.LevelWarn, attrs
 	}
-	ctx := context.Background()
-	if !userPresenceOps[e.Operation] {
-		l.logger.Log(ctx, level, "audit", attrs...)
-		return nil
-	}
+	return slog.LevelInfo, attrs
+}
+
+// logPresence writes the user presence entry e, after the refusals that earlier
+// calls could not write. If it returns an error, e is not known to be written.
+func (l *SlogLogger) logPresence(e Entry) error {
 	// The logger checks the level and discards the handler's error, so the
 	// record goes to the handler directly.
 	handler := l.logger.Handler()
 	if !acknowledgesWrites(handler) {
-		return handleWriteFailure(l.logger, e.Operation, errWriteNotAcknowledged)
+		return errWriteNotAcknowledged
 	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	kept := slices.ContainsFunc(l.refusals, func(r Entry) bool { return sameRefusal(r, e) })
+	for len(l.refusals) > 0 {
+		if err := writePresence(handler, l.refusals[0]); err != nil {
+			l.keepRefusal(e, kept)
+			return fmt.Errorf("audit: record refused until the outstanding refusal is written: %w", err)
+		}
+		l.refusals = l.refusals[1:]
+	}
+	if kept {
+		// e is a repeat of a refusal that the loop has just written.
+		return nil
+	}
+	err := writePresence(handler, e)
+	if err != nil {
+		l.keepRefusal(e, kept)
+	}
+	return err
+}
+
+// keepRefusal keeps e for the next call of logPresence if it is the refusal of a
+// touch and not kept yet. Callers hold l.mu.
+func (l *SlogLogger) keepRefusal(e Entry, kept bool) {
+	if kept || e.Operation != OpUserPresenceCancelled {
+		return
+	}
+	// The caller may change its map after Log returned.
+	e.Details, _ = cloneDetail(e.Details).(map[string]any)
+	l.refusals = append(l.refusals, e)
+}
+
+// writePresence passes e to handler, whatever its level is.
+func writePresence(handler slog.Handler, e Entry) error {
+	level, attrs := slogRecord(e)
 	record := slog.NewRecord(time.Now(), level, "audit", 0)
 	record.Add(attrs...)
-	return handleWriteFailure(l.logger, e.Operation, handler.Handle(ctx, record))
+	return handler.Handle(context.Background(), record)
+}
+
+// sameRefusal reports whether a and b refuse the same user presence request. An
+// entry without a request id is never the same as another one.
+func sameRefusal(a, b Entry) bool {
+	id := requestID(a.Details)
+	return id != "" && a.Operation == b.Operation && id == requestID(b.Details)
+}
+
+// requestID returns the id of the user presence request that details name, or "".
+func requestID(details map[string]any) string {
+	id, _ := details[DetailRequestID].(string)
+	return id
+}
+
+// LineWriter passes the lines of a log to another writer and keeps each line
+// apart from an incomplete one before it. When the other writer took only a part
+// of a line, for example on a full disk, LineWriter ends that line before it
+// writes anything else, and fails every write until that succeeds. The cut line
+// stays in the log, alone.
+type LineWriter struct {
+	mu  sync.Mutex
+	w   io.Writer
+	cut bool // the last byte that w took does not end a line
+}
+
+// NewLineWriter returns a LineWriter that writes to w. Nothing else should write
+// to w, and each call of Write should pass whole lines, as slog handlers do.
+func NewLineWriter(w io.Writer) *LineWriter {
+	return &LineWriter{w: w}
+}
+
+// Write writes p to the underlying writer, after the end of a cut line if there
+// is one.
+func (l *LineWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.cut {
+		if _, err := l.write([]byte{'\n'}); err != nil {
+			return 0, fmt.Errorf("audit: write refused until the cut log line is ended: %w", err)
+		}
+	}
+	return l.write(p)
+}
+
+// write writes p and notes whether the log now ends in the middle of a line.
+// Callers hold l.mu.
+func (l *LineWriter) write(p []byte) (int, error) {
+	n, err := l.w.Write(p)
+	if n > 0 {
+		l.cut = p[n-1] != '\n'
+	}
+	if err == nil && n < len(p) {
+		err = io.ErrShortWrite
+	}
+	return n, err
 }
 
 // errWriteNotAcknowledged is the cause of an *ErrAuditWriteFailed for a record
