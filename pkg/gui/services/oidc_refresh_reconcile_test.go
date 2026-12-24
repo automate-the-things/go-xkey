@@ -1308,7 +1308,7 @@ func TestOIDCStartAutoRefresh_AWS(t *testing.T) {
 	entry.AWSOutput = handlers.ModeNone
 	require.NoError(t, svc.AddProvider(entry))
 
-	require.ErrorIs(t, svc.StartAutoRefresh("aws"), ErrOIDCAWSSignInRequired)
+	require.ErrorIs(t, svc.StartAutoRefresh("aws"), errOIDCAWSSignInRequired)
 	require.Empty(t, svc.GetAllRefreshStatus())
 
 	client := newFakeAWSTokenClient(t, "refresh-token")

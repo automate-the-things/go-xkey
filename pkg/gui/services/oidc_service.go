@@ -1662,7 +1662,7 @@ func (s *OIDCService) startRefreshLoop(providerName string, entry *OIDCProviderE
 
 	// Only a login gives the AWS refresh its first credentials.
 	if entry.Type == OIDCProviderTypeAWS {
-		return ErrOIDCAWSSignInRequired
+		return errOIDCAWSSignInRequired
 	}
 
 	refreshCtx, proc := newRefreshProcess(providerName, generation)
