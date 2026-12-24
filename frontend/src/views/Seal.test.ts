@@ -2,6 +2,7 @@ import '@testing-library/jest-dom/vitest';
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, fireEvent, waitFor, cleanup, within } from '@testing-library/svelte';
 import Seal from './Seal.svelte';
+import { appLocked } from '$lib/stores/events';
 
 /**
  * The Seal view seals under a TPM policy chosen with SealPolicyPicker, and
@@ -41,6 +42,7 @@ function installMock() {
 
 afterEach(() => {
   cleanup();
+  appLocked.set(false);
   delete (window as any).go;
   vi.restoreAllMocks();
 });
@@ -80,5 +82,92 @@ describe('Seal view', () => {
     await fireEvent.input(password, { target: { value: 'fallback' } });
     await fireEvent.click(within(dialog).getByText('Unseal'));
     await waitFor(() => expect(seal.UnsealData).toHaveBeenCalledWith('b1', 'fallback'));
+  });
+});
+
+describe('Seal view load', () => {
+  const listFailure = 'Failed to load sealed data: storage is not readable';
+
+  it('lists the sealed data without an error', async () => {
+    installMock();
+    const view = render(Seal);
+    expect(await view.findByText('api-token')).toBeInTheDocument();
+    expect(view.queryByRole('alert')).toBeNull();
+    expect(view.queryByText('No sealed data')).toBeNull();
+  });
+
+  it.each([[[]], [null]])('shows the empty state when there are no records (%j)', async (records) => {
+    const seal = installMock();
+    seal.ListBlobs.mockResolvedValue(records);
+    const view = render(Seal);
+    expect(await view.findByText('No sealed data')).toBeInTheDocument();
+    expect(view.queryByRole('alert')).toBeNull();
+    expect(view.queryByText('Try again')).toBeNull();
+  });
+
+  it('shows a list failure as an error, not as an empty list', async () => {
+    const seal = installMock();
+    seal.ListBlobs.mockRejectedValue(new Error('storage is not readable'));
+    const view = render(Seal);
+    expect(await view.findByText(listFailure)).toBeInTheDocument();
+    expect(view.getByText('Try again')).toBeInTheDocument();
+    expect(view.queryByText('No sealed data')).toBeNull();
+    expect(view.queryByText('No matching sealed data')).toBeNull();
+  });
+
+  it('loads the list again with "Try again"', async () => {
+    const seal = installMock();
+    seal.ListBlobs.mockRejectedValue(new Error('storage is not readable'));
+    const view = render(Seal);
+    const retry = await view.findByText('Try again');
+    seal.ListBlobs.mockResolvedValue([blob]);
+    await fireEvent.click(retry);
+    expect(await view.findByText('api-token')).toBeInTheDocument();
+    expect(view.queryByRole('alert')).toBeNull();
+  });
+
+  it('shows the error in place of the list when a reload fails', async () => {
+    const seal = installMock();
+    const view = render(Seal);
+    await fireEvent.click(await view.findByText('api-token'));
+    await waitFor(() => expect(view.getByText('Delete (1)')).toBeInTheDocument());
+    seal.ListBlobs.mockRejectedValue(new Error('storage is not readable'));
+    appLocked.set(true);
+    appLocked.set(false);
+    expect(await view.findByText(listFailure)).toBeInTheDocument();
+    expect(view.queryByText('api-token')).toBeNull();
+    expect(view.queryByText('No sealed data')).toBeNull();
+    expect(view.getByText('Delete (0)')).toBeInTheDocument();
+  });
+
+  it('ignores a load that ends after a newer one', async () => {
+    const seal = installMock();
+    const view = render(Seal);
+    await view.findByText('api-token');
+    let failOld: (err: Error) => void = () => {};
+    seal.ListBlobs.mockReturnValueOnce(new Promise((_, reject) => { failOld = reject; }));
+    appLocked.set(true);
+    appLocked.set(false);
+    appLocked.set(true);
+    appLocked.set(false);
+    await view.findByText('api-token');
+    failOld(new Error('storage is not readable'));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(view.getByText('api-token')).toBeInTheDocument();
+    expect(view.queryByRole('alert')).toBeNull();
+  });
+
+  it.each([
+    ['CanSeal', 'Failed to check whether sealing is available: no connection'],
+    ['AvailableSealers', 'Failed to load the sealing backends: no connection'],
+  ] as const)('shows a failed %s beside the list', async (method, message) => {
+    const seal = installMock();
+    seal[method].mockRejectedValue(new Error('no connection'));
+    const view = render(Seal);
+    expect(await view.findByText(message)).toBeInTheDocument();
+    expect(view.getByText('api-token')).toBeInTheDocument();
+    expect(view.getAllByRole('alert')).toHaveLength(1);
+    expect(view.queryByText('No Sealing Backends Available')).toBeNull();
+    expect(view.queryByText('Try again')).toBeNull();
   });
 });
