@@ -109,14 +109,29 @@ func TestOIDCProviderUndo_UpdateProvider(t *testing.T) {
 			backend.putErr = errProviderUndoSave
 			err := svc.UpdateProvider("alpha", changed)
 			if tt.taken {
-				// Which error a taken name gives is not decided here.
-				require.Error(t, err)
+				// Refused before the save.
+				require.ErrorIs(t, err, ErrOIDCProviderExists)
 			} else {
 				require.ErrorIs(t, err, errProviderUndoSave)
 			}
 			requireProviderUndoList(t, svc, saved)
 		})
 	}
+}
+
+// TestOIDCProviderUndo_RenameTaken covers a rename to the name of another
+// provider, with a storage that works: neither provider changes.
+func TestOIDCProviderUndo_RenameTaken(t *testing.T) {
+	svc, backend, saved := newProviderUndoService(t)
+
+	changed := providerUndoEntry("beta")
+	changed.ClientID = "changed-client"
+	require.ErrorIs(t, svc.UpdateProvider("alpha", changed), ErrOIDCProviderExists)
+	requireProviderUndoList(t, svc, saved)
+
+	next := NewOIDCService(nil)
+	require.NoError(t, next.SetBackend(backend, "undo/"))
+	requireProviderUndoList(t, next, saved)
 }
 
 func TestOIDCProviderUndo_DeleteProvider(t *testing.T) {

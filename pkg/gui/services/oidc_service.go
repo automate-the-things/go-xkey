@@ -590,7 +590,8 @@ func (s *OIDCService) applyTemplate(entry *OIDCProviderEntry) error {
 
 // UpdateProvider updates an existing OIDC provider configuration. A rename
 // that was stored stops the refresh of the old name, and a stored change of
-// what the refresh does stops the refresh.
+// what the refresh does stops the refresh. A rename to the name of another
+// provider is refused with ErrOIDCProviderExists.
 func (s *OIDCService) UpdateProvider(name string, entry *OIDCProviderEntry) error {
 	if name == "" {
 		return ErrOIDCProviderNameRequired
@@ -610,8 +611,11 @@ func (s *OIDCService) UpdateProvider(name string, entry *OIDCProviderEntry) erro
 
 	previous := maps.Clone(s.providers)
 
-	// If renaming, remove old key.
+	// A rename takes no name another provider has, and removes the old key.
 	if entry.Name != name {
+		if _, taken := s.providers[entry.Name]; taken {
+			return ErrOIDCProviderExists
+		}
 		delete(s.providers, name)
 	}
 
