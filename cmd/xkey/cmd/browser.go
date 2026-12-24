@@ -44,8 +44,12 @@ var browserLaunchCmd = &cobra.Command{
 	Use:   "launch [url]",
 	Short: "Launch a browser with trusted CA certificates",
 	Long: `Launch a browser preconfigured with all CA certificates from the
-xkey trust store. Chrome-family browsers get an NSS cert9.db with the
-certificates. Firefox-family browsers get a policies.json overlay.
+xkey trust store. The launch writes the certificates to the browser's NSS
+database (cert9.db): the one in the isolated profile, or ~/.pki/nssdb for
+a Chrome-family browser in shared mode. A Firefox-family browser in shared
+mode gets no certificates, because your own profile is not changed.
+
+Without a URL the browser opens a blank page. A URL must be http or https.
 
 By default, the first detected Chrome or Firefox browser is used.
 Use --browser to specify a particular browser binary.
@@ -141,8 +145,7 @@ func runBrowserLaunch(cmd *cobra.Command, args []string) (err error) {
 	// Create services.
 	trustSvc := services.NewTrustService(store)
 
-	configPath := filepath.Join(xkeyDir, "config", "browser.json")
-	browserSvc, err := services.NewBrowserService(configPath, logger)
+	browserSvc, err := services.NewSharedBrowserService(logger)
 	if err != nil {
 		return &SentinelCauseError{Sentinel: ErrBrowserLaunchFailed,
 			Cause: &WrappedError{Msg: "failed to create browser service", Err: err}}
@@ -175,14 +178,19 @@ func runBrowserLaunch(cmd *cobra.Command, args []string) (err error) {
 		return &SentinelCauseError{Sentinel: ErrBrowserLaunchFailed, Cause: err}
 	}
 
+	certificates := fmt.Sprintf("%d certificates", result.CertCount)
+	if result.CertCount == 0 {
+		certificates = "no certificates injected"
+	}
+
 	if result.ExtensionsImported > 0 {
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-			"Launched %s (%s mode, %d certificates, %d extensions)\n",
-			result.Family, result.Mode, result.CertCount, result.ExtensionsImported)
+			"Launched %s (%s mode, %s, %d extensions)\n",
+			result.Family, result.Mode, certificates, result.ExtensionsImported)
 		return nil
 	}
 
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Launched %s (%s mode, %d certificates)\n",
-		result.Family, result.Mode, result.CertCount)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Launched %s (%s mode, %s)\n",
+		result.Family, result.Mode, certificates)
 	return nil
 }
