@@ -145,11 +145,13 @@ func (s *BackendStore) List() ([]*Credential, error) {
 			if errors.Is(err, xkms.ErrStorageNotFound) {
 				continue
 			}
+			destroyAll(creds)
 			return nil, err
 		}
 
 		var cred Credential
 		if err := json.Unmarshal(data, &cred); err != nil {
+			destroyAll(creds)
 			return nil, err
 		}
 		creds = append(creds, &cred)
