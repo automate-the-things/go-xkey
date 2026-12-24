@@ -86,6 +86,64 @@ func TestSocketHandler_NewSocketHandler_NilNotifier(t *testing.T) {
 	}
 }
 
+// TestSocketHandler_NewSocketHandlerWith verifies that the notifier made for
+// the handler receives its first request and can answer it.
+func TestSocketHandler_NewSocketHandlerWith(t *testing.T) {
+	t.Parallel()
+
+	var given *SocketHandler
+	n := &mockNotifier{}
+	h, err := NewSocketHandlerWith(func(h *SocketHandler) (notify.Notifier, error) {
+		given = h
+		return n, nil
+	}, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewSocketHandlerWith: %v", err)
+	}
+	if given != h {
+		t.Fatal("the notifier was made for another handler")
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := h.RequestUserPresence(context.Background(), &authenticator.UserPresenceRequest{
+			RPID: "example.com", Operation: "register", Timeout: 5 * time.Second,
+		})
+		done <- err
+	}()
+	waitForPending(t, h, true)
+	if !given.Approve() {
+		t.Fatal("Approve returned false, expected true")
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("RequestUserPresence: %v", err)
+	}
+
+	if got := n.calls.Load(); got != 1 {
+		t.Fatalf("the notifier received %d requests, want 1", got)
+	}
+	if got := n.lastReq.Load().RPID; got != "example.com" {
+		t.Errorf("the notifier received RPID %q", got)
+	}
+}
+
+// TestSocketHandler_NewSocketHandlerWith_Error verifies that a notifier that
+// cannot be made leaves no handler.
+func TestSocketHandler_NewSocketHandlerWith_Error(t *testing.T) {
+	t.Parallel()
+
+	errMake := errors.New("no notifier")
+	h, err := NewSocketHandlerWith(func(*SocketHandler) (notify.Notifier, error) {
+		return nil, errMake
+	}, newTestLogger())
+	if !errors.Is(err, errMake) {
+		t.Errorf("got error %v, want %v", err, errMake)
+	}
+	if h != nil {
+		t.Error("got a handler with the error")
+	}
+}
+
 // TestSocketHandler_RequestUserPresence_Approved verifies that calling Approve
 // unblocks RequestUserPresence with an approved result.
 func TestSocketHandler_RequestUserPresence_Approved(t *testing.T) {

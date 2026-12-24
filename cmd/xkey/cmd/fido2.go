@@ -1791,17 +1791,30 @@ func createFIDO2UserPresenceHandler(cfg *FIDO2Config, logger *slog.Logger) (auth
 
 	// Default: socket-based handler for daemon mode
 	logger.Info("using socket-based user presence handler")
-	socketHandler := presence.NewSocketHandler(nil, logger)
-	// Same logger as the authenticator's own security events: this daemon has
-	// no audit store, so the records go to its structured log, whatever the
-	// log level is. A record the log could not take refuses the touch.
-	socketHandler.SetAuditLogger(audit.NewSlogLogger(logger))
-	notifier, err := createNotifier(cfg, logger, socketHandler)
+	var notifier notify.Notifier
+	socketHandler, err := newDaemonPresenceHandler(logger, func(h *presence.SocketHandler) (notify.Notifier, error) {
+		var err error
+		notifier, err = createNotifier(cfg, logger, h)
+		return notifier, err
+	})
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	socketHandler.SetNotifier(notifier)
 	return socketHandler, socketHandler, notifier, nil
+}
+
+// newDaemonPresenceHandler returns the daemon's socket-based presence handler,
+// audited, with the notifier that makeNotifier makes for it.
+func newDaemonPresenceHandler(logger *slog.Logger, makeNotifier func(*presence.SocketHandler) (notify.Notifier, error)) (*presence.SocketHandler, error) {
+	handler, err := presence.NewSocketHandlerWith(makeNotifier, logger)
+	if err != nil {
+		return nil, err
+	}
+	// Same logger as the authenticator's own security events: this daemon has
+	// no audit store, so the records go to its structured log, whatever the
+	// log level is. A record the log could not take refuses the touch.
+	handler.SetAuditLogger(audit.NewSlogLogger(logger))
+	return handler, nil
 }
 
 // createNotifier builds a notifier based on the configured notification type.

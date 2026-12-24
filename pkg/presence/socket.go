@@ -138,10 +138,19 @@ func NewSocketHandler(notifier notify.Notifier, logger *slog.Logger) *SocketHand
 	}
 }
 
-// SetNotifier replaces the notifier, for a notifier that needs the handler to
-// exist first. Call it before the first request.
-func (h *SocketHandler) SetNotifier(notifier notify.Notifier) {
+// NewSocketHandlerWith creates a SocketHandler whose notifier needs the handler
+// itself, for example to answer the request it prompts for. makeNotifier gets
+// the handler while it is still being made: it must only keep it, and not use
+// it before NewSocketHandlerWith returns. An error of makeNotifier is returned
+// as it is, with no handler.
+func NewSocketHandlerWith(makeNotifier func(*SocketHandler) (notify.Notifier, error), logger *slog.Logger) (*SocketHandler, error) {
+	h := NewSocketHandler(nil, logger)
+	notifier, err := makeNotifier(h)
+	if err != nil {
+		return nil, err
+	}
 	h.notifier = notifier
+	return h, nil
 }
 
 // SetAuditLogger sets the audit logger for security event logging. A nil
