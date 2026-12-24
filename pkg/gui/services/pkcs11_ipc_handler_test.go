@@ -216,8 +216,13 @@ type slotKeyStore struct {
 	// provider replaces the key provider if it is not nil.
 	provider xkms.KeyProvider
 
-	bySlot  map[string]string
-	hidden  string
+	bySlot map[string]string
+	hidden string
+	// relist changes the list of keys if it is not nil, and storedAs gives the
+	// stored key of a listed name that relist made up or gave to a tenant.
+	relist   func([]*xkms.KeyAttributes) []*xkms.KeyAttributes
+	storedAs map[string]string
+
 	listErr error
 	listed  atomic.Int32
 }
@@ -256,6 +261,11 @@ func (s *slotKeyStore) Type() xkms.StoreType {
 }
 
 func (s *slotKeyStore) Signer(ctx context.Context, attrs *xkms.KeyAttributes) (crypto.Signer, error) {
+	if stored, ok := s.storedAs[attrs.CN]; ok {
+		found := *attrs
+		found.CN, found.TenantID = stored, ""
+		attrs = &found
+	}
 	name := s.bySlot[attrs.PIVSlot]
 	if !s.isToken || name == "" {
 		return s.ServiceBackend.Signer(ctx, attrs)
@@ -289,6 +299,9 @@ func (s *slotKeyStore) ListKeys(ctx context.Context) ([]*xkms.KeyAttributes, err
 		attrs := *key
 		attrs.PIVSlot = s.slots[key.CN]
 		stated = append(stated, &attrs)
+	}
+	if s.relist != nil {
+		stated = s.relist(stated)
 	}
 	return stated, nil
 }
@@ -661,6 +674,61 @@ func TestPKCS11IPCHandler_PIVWithoutBackend_KeyNotListedByToken(t *testing.T) {
 	assert.Equal(t, "auth", keyID)
 	_, err = listedSlotKeyID(context.Background(), "token", "9c", inSlot.Public())
 	require.ErrorIs(t, err, ipc.ErrPIVKeyNotListed)
+}
+
+// TestPKCS11IPCHandler_PIVWithoutBackend_KeyListedUnderItsOwnName has a token
+// that answers for slot 9a with the key "login". Its list does not say that
+// "login" is in the slot, so the public key must single it out.
+func TestPKCS11IPCHandler_PIVWithoutBackend_KeyListedUnderItsOwnName(t *testing.T) {
+	// add lists one more key, and change changes how "login" is listed.
+	add := func(key *xkms.KeyAttributes) func(*slotKeyStore) {
+		return func(token *slotKeyStore) {
+			token.relist = func(keys []*xkms.KeyAttributes) []*xkms.KeyAttributes { return append(keys, key) }
+		}
+	}
+	change := func(edit func(*xkms.KeyAttributes)) func(*slotKeyStore) {
+		return func(token *slotKeyStore) {
+			token.relist = func(keys []*xkms.KeyAttributes) []*xkms.KeyAttributes {
+				for _, key := range keys {
+					if key.CN == "login" {
+						edit(key)
+					}
+				}
+				return keys
+			}
+		}
+	}
+	for name, tc := range map[string]struct {
+		prepare func(*slotKeyStore)
+		refused bool
+	}{
+		"only key with the public key": {prepare: func(*slotKeyStore) {}},
+		"symmetric key listed":         {prepare: add(&xkms.KeyAttributes{CN: "secret", SymmetricAlgorithm: "aes256-gcm"})},
+		"two keys with the public key": {prepare: add(&xkms.KeyAttributes{CN: "copy"}), refused: true},
+		"copy of a tenant":             {prepare: add(&xkms.KeyAttributes{CN: "copy", TenantID: "acme"}), refused: true},
+		"key of a tenant":              {prepare: change(func(key *xkms.KeyAttributes) { key.TenantID = "acme" }), refused: true},
+		"states another slot":          {prepare: change(func(key *xkms.KeyAttributes) { key.PIVSlot = "9c" }), refused: true},
+		"name listed twice":            {prepare: add(&xkms.KeyAttributes{CN: "login", SymmetricAlgorithm: "aes256-gcm"}), refused: true},
+		"another key cannot be read":   {prepare: add(&xkms.KeyAttributes{CN: "broken"}), refused: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newPIVIPCFixture(t)
+			token := f.connectToken(t, "token")
+			token.addKey(t, "other", "")
+			inSlot := token.fillSlot(t, "9a", "login", "")
+			token.bySlot["9a"] = "login"
+			token.storedAs = map[string]string{"login": "login", "copy": "login", "broken": "missing"}
+			tc.prepare(token)
+			f.piv.SetBackend("token")
+
+			if !tc.refused {
+				f.requireSlot(t, "", "9a", inSlot)
+				return
+			}
+			_, err := f.signature(t, "", "piv-9a", []byte("d"))
+			require.ErrorIs(t, err, ipc.ErrPIVKeyNotListed)
+		})
+	}
 }
 
 // connectModuleToken connects a new token in slot of the module "module".

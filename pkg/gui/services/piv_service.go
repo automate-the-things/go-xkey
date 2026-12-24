@@ -1167,8 +1167,9 @@ func samePublicKey(a, b crypto.PublicKey) bool {
 }
 
 // listedSlotKeyID returns the ID of the platform's own key that the backend
-// lists with the public key pub. Only a key that states slot, or that states
-// no slot and has the slot's key name, can be the key of the slot.
+// lists with the public key pub, which is the key of slot. A key that states
+// slot comes first, then one that states no slot and has the slot's key name,
+// then one with a name of its own (see ownNameKeyID).
 func listedSlotKeyID(ctx context.Context, backendName, slot string, pub crypto.PublicKey) (string, error) {
 	backend, err := xkms.GetBackend(backendName)
 	if err != nil {
@@ -1197,7 +1198,41 @@ func listedSlotKeyID(ctx context.Context, backendName, slot string, pub crypto.P
 			return attrs.CN, nil
 		}
 	}
-	return "", ipc.ErrPIVKeyNotListed
+	return ownNameKeyID(ctx, backend, listed, pub)
+}
+
+// ownNameKeyID returns the ID of the listed key with the public key pub when
+// neither its slot nor its name says that it is the key of a slot. It must be
+// the only listed key with pub, be the platform's own, state no slot, and have
+// a name that no other listed key has, because xkms finds it by that name.
+func ownNameKeyID(ctx context.Context, backend xkms.ServiceBackend, listed []*xkms.KeyAttributes, pub crypto.PublicKey) (string, error) {
+	var match *xkms.KeyAttributes
+	names := map[string]int{}
+	for _, attrs := range listed {
+		if attrs == nil {
+			continue
+		}
+		names[attrs.CN]++
+		if attrs.SymmetricAlgorithm != "" {
+			continue // has no public key
+		}
+		signer, err := backend.Signer(ctx, attrs)
+		if err != nil {
+			// This key could have pub too.
+			return "", &SentinelCauseError{Sentinel: ipc.ErrPIVKeyNotListed, Cause: err}
+		}
+		if !samePublicKey(signer.Public(), pub) {
+			continue
+		}
+		if match != nil {
+			return "", ipc.ErrPIVKeyNotListed
+		}
+		match = attrs
+	}
+	if match == nil || !xkms.ScopeIsSystem(match.TenantID) || match.PIVSlot != "" || names[match.CN] > 1 {
+		return "", ipc.ErrPIVKeyNotListed
+	}
+	return match.CN, nil
 }
 
 // resolveBackendDisplayName looks up the display name for a backend ID from
