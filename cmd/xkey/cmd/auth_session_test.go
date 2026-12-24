@@ -488,7 +488,7 @@ func TestAuthSession_UnknownIssuerIsRefused(t *testing.T) {
 			require.Empty(t, before.ServerID)
 
 			err = run(authServerCACmd(srv.URL, fixture.writeCAFile(t)), nil)
-			var unknown *authServerUnknownError
+			var unknown *AuthServerUnknownError
 			require.ErrorAs(t, err, &unknown)
 			assert.Equal(t, srv.URL, unknown.URL)
 
@@ -515,7 +515,7 @@ func TestAuthSession_PinDoesNotNameTheIssuer(t *testing.T) {
 			require.Empty(t, before.ServerID)
 
 			err = run(authServerCmd(srv.URL), nil)
-			var unknown *authServerUnknownError
+			var unknown *AuthServerUnknownError
 			require.ErrorAs(t, err, &unknown)
 			assert.Equal(t, srv.URL, unknown.URL)
 
@@ -528,13 +528,53 @@ func TestAuthSession_PinDoesNotNameTheIssuer(t *testing.T) {
 	}
 }
 
+// TestRunAuthStatus_RefreshableNamesOnlyAWorkingCommand proves the status
+// offers a refresh only for a session that refresh accepts. The registry holds
+// a pin in every case, and it does not stand in for the recorded server.
+func TestRunAuthStatus_RefreshableNamesOnlyAWorkingCommand(t *testing.T) {
+	const serverURL = "https://piv.example.com:8443"
+	for name, tc := range map[string]struct {
+		store func(t *testing.T)
+		want  string
+	}{
+		"server not recorded": {
+			store: func(t *testing.T) { storeOldSession(t, serverURL) },
+			want:  "no, the session does not record its server: " + pivLoginAgain(serverURL),
+		},
+		"server recorded": {
+			store: func(t *testing.T) { storeOldSessionFrom(t, serverURL, "issuer") },
+			want:  "yes (xkey auth refresh --server " + serverURL + ")",
+		},
+		"no refresh token": {
+			store: func(t *testing.T) {
+				require.NoError(t, storeAuthToken(context.Background(), slog.Default(), loginServer{URL: serverURL}, makeTestJWT(t)))
+			},
+			want: "no (re-run xkey auth login when it expires)",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("XKEY_HOME", t.TempDir())
+			srv := &sessionTestServer{Server: &httptest.Server{URL: serverURL}}
+			srv.register(t, strings.Repeat("a", 64))
+			tc.store(t)
+
+			cmd := authServerCmd("")
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			require.NoError(t, runAuthStatus(cmd, nil))
+			assert.Contains(t, out.String(), "  Refreshable:    "+tc.want+"\n")
+			assert.Equal(t, 1, strings.Count(out.String(), "Refreshable:"))
+		})
+	}
+}
+
 // TestAuthServerErrors_NameThePIVLogin proves both refusals name a login that
 // works for a session with a refresh token, with flags that login has.
 func TestAuthServerErrors_NameThePIVLogin(t *testing.T) {
 	const serverURL = "https://xkms.example.com:8443"
 	for _, err := range []error{
 		&AuthServerChangedError{URL: serverURL},
-		&authServerUnknownError{URL: serverURL},
+		&AuthServerUnknownError{URL: serverURL},
 	} {
 		t.Run(fmt.Sprintf("%T", err), func(t *testing.T) {
 			assert.Contains(t, err.Error(), `"xkey auth login --piv --server `+serverURL+`"`)

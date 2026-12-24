@@ -1070,10 +1070,14 @@ func runAuthStatus(cmd *cobra.Command, args []string) error {
 				token.Source, remaining.Truncate(time.Second))
 		}
 		if tokenErr == nil {
-			if token.HasRefreshToken() {
-				_, _ = fmt.Fprintf(out, "  Refreshable:    yes (xkey auth refresh --server %s)\n", server.URL)
-			} else {
+			switch {
+			case !token.HasRefreshToken():
 				_, _ = fmt.Fprintf(out, "  Refreshable:    no (re-run xkey auth login when it expires)\n")
+			case token.ServerID == "":
+				// connectSession refuses such a session.
+				_, _ = fmt.Fprintf(out, "  Refreshable:    no, the session does not record its server: %s\n", pivLoginAgain(server.URL))
+			default:
+				_, _ = fmt.Fprintf(out, "  Refreshable:    yes (xkey auth refresh --server %s)\n", server.URL)
 			}
 		}
 
