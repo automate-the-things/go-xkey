@@ -131,7 +131,17 @@ cat >"$WORK/package-lock.json" <<'EOF'
  "node_modules/aliased": {"name": "realpkg", "version": "11.0.0", "license": "MIT"},
  "node_modules/cssalias": {"name": "@real/stylepkg", "version": "12.0.0", "license": "MIT", "dev": true},
  "node_modules/cssdup": {"version": "13.0.0", "license": "MIT", "dev": true},
- "node_modules/shipped/node_modules/cssdup": {"version": "13.0.0", "license": "MIT", "dev": true}
+ "node_modules/shipped/node_modules/cssdup": {"version": "13.0.0", "license": "MIT", "dev": true},
+ "node_modules/mixeddev": {"version": "14.0.0", "license": "MIT", "dev": true},
+ "node_modules/shipped/node_modules/mixeddev": {"version": "14.0.0", "license": "MIT"},
+ "node_modules/mixedcss": {"version": "15.0.0", "license": "MIT"},
+ "node_modules/shipped/node_modules/mixedcss": {"version": "15.0.0", "license": "MIT", "dev": true},
+ "node_modules/devtwice": {"version": "16.0.0", "license": "MIT", "dev": true},
+ "node_modules/shipped/node_modules/devtwice": {"version": "16.0.0", "license": "MIT", "dev": true},
+ "node_modules/mixedlic": {"version": "17.0.0"},
+ "node_modules/devtool/node_modules/mixedlic": {"version": "17.0.0", "license": "MIT"},
+ "node_modules/shipped/node_modules/mixedlic": {"version": "17.0.0", "license": "0BSD"},
+ "node_modules/unbundled/node_modules/mixedlic": {"version": "17.0.0", "license": "MIT"}
 }}
 EOF
 # The stylesheets the production build resolved, as its record lists them
@@ -142,6 +152,7 @@ EOF
 # and one of cssdup's two installations of one version.
 printf '%s\n' src/app.css node_modules/cssonly/index.css node_modules/@scope/cssplugin/css/base.css \
 	node_modules/cssalias/dist/theme.css node_modules/shipped/node_modules/cssdup/a.css \
+	node_modules/shipped/node_modules/mixedcss/a.css \
 	src/views/local.css >"$WORK/stylesheets.txt"
 printf '@import "cssprocessor";\n' >"$WORK/unused.css"
 printf '%s\n' src/app.css node_modules/cssonly/index.css node_modules/@scope/cssplugin/css/base.css \
@@ -212,8 +223,10 @@ cp "$WORK/sdk/ssh-console.ts" "$WORK/sdk-nover/"
 # The aliases the production build resolved, as its record lists them
 # (name, tab, target relative to frontend/): the SDK directory comes from
 # the @go-xkms/sdk aliases, every one of which is checked.
+# shellcheck disable=SC2016 # $lib is the alias's name
 printf '%s\t%s\n' '$lib' src/lib '@go-xkms/sdk/ssh-console' src/lib/vendor/go-xkms-sdk/ssh-console.ts >"$WORK/aliases.txt"
 printf '%s\t%s\n' '@go-xkms/sdk/ssh-console' src/vendor/sdk/ssh-console.ts >"$WORK/aliases-moved.txt"
+# shellcheck disable=SC2016 # $lib is the alias's name
 printf '%s\t%s\n' '$lib' src/lib >"$WORK/aliases-noalias.txt"
 printf '%s\t%s\n' '@go-xkms/sdk/ssh-console' src/gone/ssh-console.ts >"$WORK/aliases-gone.txt"
 printf '%s\t%s\n' '@go-xkms/sdk' src/lib/vendor/go-xkms-sdk \
@@ -322,6 +335,16 @@ eq "nested npm package, allowed SPDX expression" "3.0.0${T}(MIT OR Apache-2.0)${
 eq "npm package with no licence is unknown" "4.0.0${T}-${T}not-shipped${T}dev${T}unknown" "$(line npm nolicence)"
 eq "two installations of one package version are one row, shipped when one ships" \
 	"13.0.0${T}MIT${T}standard,fips${T}dev${T}allowed" "$(line npm cssdup)"
+# The dev mark and the licence are not part of what a package is: one name
+# and version is one row, dev only when every installation is.
+eq "a dev and a non-dev installation of one package version are one row, not dev" \
+	"14.0.0${T}MIT${T}not-shipped${T}-${T}allowed" "$(line npm mixeddev)"
+eq "that row ships when only the dev installation does" \
+	"15.0.0${T}MIT${T}standard,fips${T}-${T}allowed" "$(line npm mixedcss)"
+eq "two dev installations of one package version are one dev row" \
+	"16.0.0${T}MIT${T}not-shipped${T}dev${T}allowed" "$(line npm devtwice)"
+eq "installations that state different licences are one row with each licence once" \
+	"17.0.0${T}MIT,0BSD${T}not-shipped${T}-${T}off-list" "$(line npm mixedlic)"
 eq "the output is sorted" "$(LC_ALL=C sort "$WORK/out")" "$(cat "$WORK/out")"
 
 section "the vendored SDK the build resolves"
@@ -397,6 +420,53 @@ fails "a stylesheet record without the package stylesheet src/app.css imports fa
 run TRIVY="$WORK/bin/no-such-trivy"
 fails "a missing trivy fails"
 
+section "the stylesheet imports of src/app.css"
+# css CSS runs the inventory with CSS as src/app.css.
+css() {
+	printf '%s\n' "$1" >"$WORK/app-case.css"
+	run @$APPCSS="$WORK/app-case.css"
+}
+# wants NAME CSS: CSS imports the package unrecorded, which the record does
+# not hold, so the inventory must name it and fail.
+wants() {
+	css "$2"
+	case "$RC:$(cat "$WORK/err")" in
+	0:*) no "$1" "a failure naming unrecorded" "exit 0" ;;
+	*"no stylesheet of unrecorded,"*) ok "$1" ;;
+	*) no "$1" "a failure naming unrecorded" "$(cat "$WORK/err")" ;;
+	esac
+}
+# takes NAME CSS: CSS imports no package the record lacks.
+takes() {
+	css "$2"
+	eq "$1" 0 "$RC$([ "$RC" -eq 0 ] || cat "$WORK/err")"
+}
+wants "a quoted import is read" '@import "unrecorded";'
+wants "an import with url() and a quoted name is read" '@import url("unrecorded/a.css");'
+wants "an import with url() and single quotes is read" "@import url( 'unrecorded/a.css' ) screen;"
+wants "an import with url() and a bare name is read" '@import url(unrecorded/a.css);'
+wants "an import over several lines is read" $'@import\n  "unrecorded"\n  layer(base);'
+wants "a url() import over several lines is read" $'@import url(\n  unrecorded/a.css\n);'
+wants "the second import on one line is read" '@import "cssonly"; @import "unrecorded";'
+wants "an import with no space before its name is read" '@import"unrecorded";'
+wants "an upper-case import is read" '@IMPORT URL("unrecorded");'
+wants "an import with a comment before its name is read" '@import /* the base */ "unrecorded";'
+wants "an import after a comment on its line is read" '/* the base */ @import "unrecorded";'
+wants "a comment opened in a string does not hide an import" $'@import "./a/*.css";\n@import "unrecorded"; /* x */'
+wants "an import after a closed block is read" '@layer base { a { color: red } } @import "unrecorded";'
+takes "an import in a comment is not read" '/* @import "unrecorded"; */'
+takes "an import in a comment over several lines is not read" $'/*\n@import "unrecorded";\n@import url(unrecorded);\n*/'
+takes "an import in a comment that never closes is not read" $'/* x\n@import "unrecorded";'
+takes "an import in a string is not read" "a { content: '@import \"unrecorded\";'; }"
+takes "an import inside a block is no import" $'a {\n@import "unrecorded";\n}'
+takes "another at-rule is no import" $'@imported "unrecorded";\n@source "unrecorded";'
+takes "remote, data and relative url() imports name no package" \
+	$'@import url(https://fonts.example.com/a;b.css);\n@import url(//fonts.example.com/a.css);\n@import url(data:text/css,a);\n@import url(./views/local.css);'
+printf 'a { color: red }\n' >"$WORK/local.css"
+printf '@import url(local.css);\n@import "cssonly";\n' >"$WORK/app-local.css"
+run @$APPCSS="$WORK/app-local.css" @frontend/src/local.css="$WORK/local.css"
+eq "an import of a file beside src/app.css names no package" 0 "$RC"
+
 section "the pinned trivy"
 run FAKE_TRIVY_VERSION=0.1.0
 fails "a trivy of another version than .trivy-version fails"
@@ -427,6 +497,17 @@ printf '  0.74.0  \n\n' >"$WORK/trivy-version-padded"
 run @$PINFILE="$WORK/trivy-version-padded" FAKE_TRIVY_VERSION=0.74.0
 eq "a version padded with whitespace is that version" 0 "$RC"
 eq "scripts/trivy-version.sh prints the padded pin's version" 0.74.0 "$("$ROOT/scripts/trivy-version.sh" "$WORK/trivy-version-padded")"
+# A part of a semver is 0 or starts with 1 to 9: a leading zero names no
+# release of trivy.
+for v in 00.74.0 01.74.0 0.074.0 0.00.0 0.74.00 0.74.01; do
+	printf '%s\n' "$v" >"$WORK/trivy-version-zero"
+	eq "scripts/trivy-version.sh refuses the leading zero of $v" 1: \
+		"$("$ROOT/scripts/trivy-version.sh" "$WORK/trivy-version-zero" 2>/dev/null; echo $?:)"
+done
+for v in 0.0.0 10.20.30 1.0.105; do
+	printf '%s\n' "$v" >"$WORK/trivy-version-good"
+	eq "scripts/trivy-version.sh takes $v" "$v" "$("$ROOT/scripts/trivy-version.sh" "$WORK/trivy-version-good" 2>&1)"
+done
 
 section "only the checkout's own pin and settings"
 # A setting naming another pin, config or input must not change the answer:

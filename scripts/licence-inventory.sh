@@ -37,7 +37,8 @@
 #   frontend-build` writes), or a package installation the production
 #   build read a stylesheet from (the record vite.config.ts writes), which
 #   PostCSS inlines and the notices may omit, otherwise `not-shipped`. `npm-dev` is npm's `dev` mark, kept apart: a
-#   dev package can still be bundled (svelte is). Go modules read `-` there.
+#   dev package can still be bundled (svelte is). One name and version is
+#   one row, `dev` only when every installation of it is. Go modules read `-` there.
 #
 # status: `allowed` when every licence named is on the list, `off-list` when
 # one is not, `unknown` when none was detected. This is a report, not a gate:
@@ -270,18 +271,39 @@ done <"$STYLESHEETS"
 # less (a hook that stopped seeing them) would mark Tailwind not shipped.
 [ -r "$APP_CSS" ] || die "cannot read $APP_CSS"
 [ -n "$app_css" ] || die "$STYLESHEETS does not hold src/app.css: the build recorded no stylesheet it ships"
-import_re='^[[:space:]]*@import[[:space:]]+["'"'"']([^"'"'"']+)["'"'"']'
-while IFS= read -r line || [ -n "$line" ]; do
-	[[ $line =~ $import_re ]] || continue
-	spec=${BASH_REMATCH[1]}
-	case "$spec" in . | ./* | ../* | /* | *://*) continue ;; esac
+# The imports are read from the stylesheet's tokens, not its lines: the
+# string or url() after an @import outside every block, wherever the lines
+# break, while a comment or another string that holds `@import` is one token.
+# shellcheck disable=SC2016 # a jq program, not shell expansions
+import_jq='
+	reduce (match(
+		"/\\*[^*]*\\*+(?:[^/*][^*]*\\*+)*/" + "|/\\*[\\s\\S]*"
+		+ "|\"(?:[^\"\\\\\\n]|\\\\[\\s\\S])*\"?" + "|\u0027(?:[^\u0027\\\\\\n]|\\\\[\\s\\S])*\u0027?"
+		+ "|url\\(\\s*(?![\"\u0027\\s])(?:[^)\\\\]|\\\\[\\s\\S])*\\)"
+		+ "|@[-\\w]+|[{};]"; "gi") | .string) as $t
+	({depth: 0, import: false, names: []};
+		if $t | startswith("/*") then .
+		elif $t == "{" then .depth += 1 | .import = false
+		elif $t == "}" then .depth = ([.depth - 1, 0] | max) | .import = false
+		elif $t == ";" then .import = false
+		elif $t | startswith("@") then .import = (.depth == 0 and ($t | ascii_downcase) == "@import")
+		elif .import then .import = false
+			| .names += [$t | if test("^url"; "i") then sub("^url\\(\\s*"; ""; "i") | sub("\\s*\\)$"; "")
+				else gsub("^[\"\u0027]|[\"\u0027]$"; "") end]
+		else . end)
+	| .names[]'
+jq -Rrs "$import_jq" "$APP_CSS" >"$WORK/imports" || die "cannot read the imports of $APP_CSS"
+while IFS= read -r spec; do
+	case "$spec" in '' | . | ./* | ../* | /* | *://* | data:*) continue ;; esac
+	# Vite takes a name that is a file beside app.css as that file.
+	[ ! -f "${APP_CSS%/*}/$spec" ] || continue
 	case "$spec" in
 	@*/*) name=${spec#*/} && name="${spec%%/*}/${name%%/*}" ;;
 	*) name=${spec%%/*} ;;
 	esac
 	[ -n "${CSS_KEY["node_modules/$name"]:-}" ] ||
 		die "$STYLESHEETS holds no stylesheet of $name, which src/app.css imports: the build did not record what it ships"
-done <"$APP_CSS"
+done <"$WORK/imports"
 
 # headerlicence FILE prints the licence the leading // comment of FILE
 # states: its SPDX-License-Identifier, else the licences it names (go-xkms's
@@ -397,12 +419,17 @@ sdk_row=
 			  else "" end),
 		   (if .value.dev == true then "dev" else "-" end), .key]
 		| join("\u001f")' "$PACKAGE_LOCK" >"$WORK/npm" || die "cannot read $PACKAGE_LOCK"
-	# One row per package identity (name, version, licence and dev mark):
-	# two installations of one package give one row, shipped when either
-	# installation ships.
-	declare -A NPM_USED=()
+	# One row per package name and version: two installations of one package
+	# give one row, shipped when either installation ships, dev only when
+	# both are, with every licence an installation states, once.
+	declare -A NPM_USED=() NPM_DEV=() NPM_LIC=()
 	while IFS=$US read -r name ver lic dev key; do
-		id="$name$US$ver$US$lic$US$dev"
+		id="$name$US$ver"
+		[ "${NPM_DEV[$id]:-dev}" != dev ] || NPM_DEV[$id]=$dev
+		case ",${NPM_LIC[$id]:-}," in
+		*",$lic,"*) ;;
+		*) [ -z "$lic" ] || NPM_LIC[$id]="${NPM_LIC[$id]:+${NPM_LIC[$id]},}$lic" ;;
+		esac
 		if [ -n "${BUNDLED["$name"$'\t'"$ver"]:-}" ] || [ -n "${CSS_KEY[$key]:-}" ]; then
 			NPM_USED[$id]=standard,fips
 		else
@@ -410,8 +437,9 @@ sdk_row=
 		fi
 	done <"$WORK/npm"
 	for id in "${!NPM_USED[@]}"; do
-		IFS=$US read -r name ver lic dev <<<"$id"
-		printf 'npm\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$ver" "${lic:--}" "${NPM_USED[$id]}" "$dev" "$(status "$lic")"
+		IFS=$US read -r name ver <<<"$id"
+		lic=${NPM_LIC[$id]:-}
+		printf 'npm\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$ver" "${lic:--}" "${NPM_USED[$id]}" "${NPM_DEV[$id]}" "$(status "$lic")"
 	done
 	[ -z "$sdk_row" ] || printf '%s\n' "$sdk_row"
 } | LC_ALL=C sort -u >"$WORK/out"
