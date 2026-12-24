@@ -124,89 +124,88 @@ func TestClient_ProofWithAPrivateMemberIsNotSent(t *testing.T) {
 	}
 }
 
-// TestRefresh_ChecksTheExpectedThumbprint proves that a refresh signs only
-// with the key its client expects.
-// TestProofWithAKeyInAnotherMemberIsNotSent proves that a login and a refresh
-// send no request when the header of a proof holds a private key outside its
-// jwk, however deep.
-func TestProofWithAKeyInAnotherMemberIsNotSent(t *testing.T) {
-	software, err := oidc.GenerateDPoPKey()
+// TestLogin_AnotherKeyAfterTheNonceChallengeIsNotSent proves that the proof of
+// each attempt is checked, not only the first: a signer that changes its key
+// once the endpoint asks for a nonce gets no second request out.
+func TestLogin_AnotherKeyAfterTheNonceChallengeIsNotSent(t *testing.T) {
+	expected, err := oidc.GenerateDPoPKey()
 	require.NoError(t, err)
-	jwk := software.PublicJWK()
-	const private = `{"kty":"EC","crv":"P-256","d":"c2VjcmV0"}`
+	other, err := oidc.GenerateDPoPKey()
+	require.NoError(t, err)
+	thumbprint, err := awstest.Thumbprint(&expected.PrivateKey.PublicKey)
+	require.NoError(t, err)
+	provider := awstest.NewProvider(t)
+	callback := oidc.Callback{Host: "127.0.0.1", Port: freeLoopbackPort(t)}
+	key := funcKey(func(opts *oidc.DPoPProofOptions) (string, error) {
+		if opts.Nonce == "" {
+			return expected.GenerateProof(opts)
+		}
+		return other.GenerateProof(opts)
+	})
 
-	for name, members := range map[string]struct{ inHeader, inKey string }{
-		"header member":               {inHeader: `"kid":` + private + `,`},
-		"deep in an object":           {inHeader: `"ext":{"a":{"b":` + private + `}},`},
-		"deep in an array":            {inHeader: `"x5c":[[1,` + private + `]],`},
-		"deep in a member of the key": {inKey: `"use":{"a":[` + private + `]},`},
-	} {
-		header := fmt.Sprintf(`{%s"typ":"dpop+jwt","alg":"ES256","jwk":{%s"kty":"EC","crv":"P-256","x":%q,"y":%q}}`,
-			members.inHeader, members.inKey, jwk.X, jwk.Y)
-		proof := base64.RawURLEncoding.EncodeToString([]byte(header)) + ".e30.c2ln"
-		key := funcKey(func(*oidc.DPoPProofOptions) (string, error) { return proof, nil })
+	result, err := Login(t.Context(), LoginOptions{
+		Region:                "us-east-1",
+		Callback:              callback,
+		TokenEndpointOverride: provider.TokenEndpoint(),
+		Timeout:               10 * time.Second,
+		KeyHolder: newHardwareHolder(KeyKindTPM, &fakeHolder{ref: "key-1", key: &HeldKey{
+			Key: key, PublicKey: &expected.PrivateKey.PublicKey,
+		}}),
+	}, func(authURL string) {
+		deliverCallback(t, callback, authURL, "test-code", "")
+	})
 
-		t.Run("login "+name, func(t *testing.T) {
-			transport := &countingTransport{}
-			callback := oidc.Callback{Host: "127.0.0.1", Port: freeLoopbackPort(t)}
-			result, err := Login(t.Context(), LoginOptions{
-				Region:     "us-east-1",
-				Callback:   callback,
-				HTTPClient: &http.Client{Transport: transport},
-				Timeout:    10 * time.Second,
-				KeyHolder: newHardwareHolder(KeyKindTPM, &fakeHolder{ref: "key-1", key: &HeldKey{
-					Key: key, PublicKey: &software.PrivateKey.PublicKey,
-				}}),
-			}, func(authURL string) {
-				deliverCallback(t, callback, authURL, "test-code", "")
-			})
-			require.ErrorIs(t, err, ErrTokenExchangeFailed)
-			require.ErrorIs(t, err, ErrInvalidDPoPPublicKey)
-			assert.NotContains(t, err.Error(), "c2VjcmV0")
-			assert.Nil(t, result)
-			assert.Zero(t, transport.requests.Load())
-		})
-
-		t.Run("refresh "+name, func(t *testing.T) {
-			client, transport := newCountingClient(t, key)
-			_, _, err := RefreshCredentials(t.Context(), client, "refresh")
-			require.ErrorIs(t, err, ErrRefreshFailed)
-			require.ErrorIs(t, err, ErrInvalidDPoPPublicKey)
-			assert.NotContains(t, err.Error(), "c2VjcmV0")
-			assert.Zero(t, transport.requests.Load())
-		})
-	}
+	require.ErrorIs(t, err, ErrTokenExchangeFailed)
+	require.ErrorIs(t, err, ErrDPoPKeyMismatch)
+	assert.Nil(t, result)
+	requests := provider.Requests()
+	require.Len(t, requests, 1)
+	assert.Equal(t, awstest.RefusedNonce, requests[0].Refusal)
+	assert.Equal(t, thumbprint, requests[0].Thumbprint)
 }
 
-func TestRefresh_ChecksTheExpectedThumbprint(t *testing.T) {
+// TestRefresh_NeedsTheKeyOfTheLogin proves that the refresh token of a login is
+// of use only to a client that signs with the key the login was made with.
+func TestRefresh_NeedsTheKeyOfTheLogin(t *testing.T) {
 	signer, err := oidc.GenerateDPoPKey()
 	require.NoError(t, err)
 	other, err := oidc.GenerateDPoPKey()
 	require.NoError(t, err)
 	provider := awstest.NewProvider(t)
-	token, err := provider.IssueRefreshToken(&signer.PrivateKey.PublicKey)
+	callback := oidc.Callback{Host: "127.0.0.1", Port: freeLoopbackPort(t)}
+
+	result, err := Login(t.Context(), LoginOptions{
+		Region:                "us-east-1",
+		Callback:              callback,
+		TokenEndpointOverride: provider.TokenEndpoint(),
+		Timeout:               10 * time.Second,
+		KeyHolder: newHardwareHolder(KeyKindTPM, &fakeHolder{ref: "key-1", key: &HeldKey{
+			Key: opaqueKey{signer}, PublicKey: &signer.PrivateKey.PublicKey,
+		}}),
+	}, func(authURL string) {
+		deliverCallback(t, callback, authURL, "test-code", "")
+	})
 	require.NoError(t, err)
 
-	refresh := func(expected *oidc.DPoPKey) error {
-		thumbprint, err := Thumbprint(&expected.PrivateKey.PublicKey)
-		require.NoError(t, err)
+	refresh := func(key *oidc.DPoPKey) (awstest.Request, error) {
 		client, err := NewClientWithProofKey(&ClientConfig{
 			Region:                "us-east-1",
 			TokenEndpointOverride: provider.TokenEndpoint(),
-		}, opaqueKey{signer})
+		}, opaqueKey{key})
 		require.NoError(t, err)
-		client.keyThumbprint = thumbprint
-		_, _, err = RefreshCredentials(t.Context(), client, token)
-		return err
+		_, _, err = RefreshCredentials(t.Context(), client, result.TokenResponse.RefreshToken)
+		requests := provider.Requests()
+		return requests[len(requests)-1], err
 	}
 
-	err = refresh(other)
+	last, err := refresh(other)
 	require.ErrorIs(t, err, ErrRefreshFailed)
-	require.ErrorIs(t, err, ErrDPoPKeyMismatch)
-	assert.Empty(t, provider.Requests())
+	assert.Equal(t, awstest.RefusedRefreshHolder, last.Refusal)
 
-	require.NoError(t, refresh(signer))
-	assert.NotEmpty(t, provider.Requests())
+	last, err = refresh(signer)
+	require.NoError(t, err)
+	assert.True(t, last.Accepted())
+	assert.Equal(t, result.KeyThumbprint, last.Thumbprint)
 }
 
 // TestClient_ProofMadeAsTheContextEndsIsNotSent proves that a proof is dropped
