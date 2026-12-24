@@ -203,7 +203,9 @@ func (s *AutoUnsealService) Enable(passphrase, tpmPolicy, backend string) (*Auto
 // Disable deletes the sealed blob and removes the auto-unseal configuration.
 // If the blob cannot be deleted, the configuration keeps its ID, so Disable
 // can be tried again. A blob that does not exist, or an ID that no blob can
-// have, leaves only the configuration to remove.
+// have, leaves only the configuration to remove. Once the blob is gone the
+// configuration is removed even if Disable returns an error, for example that
+// the audit event was not written or that the blob's TPM object is left.
 func (s *AutoUnsealService) Disable() error {
 	if s.configFunc == nil {
 		return ErrAutoUnsealConfigFuncNil
@@ -220,15 +222,22 @@ func (s *AutoUnsealService) Disable() error {
 	blobID := cfg.AutoUnsealBlobID
 
 	// Delete the sealed blob.
-	if err := s.sealSvc.DeleteBlob(blobID); err != nil {
-		if !errors.Is(err, ErrSealBlobNotFound) && !errors.Is(err, ErrSealInvalidBlobID) {
-			s.log.Error("failed to delete auto-unseal blob, keeping config",
-				"blob_id", blobID, "error", err)
-			return err
-		}
+	gone, err, auditErr := s.sealSvc.deleteBlob(blobID)
+	switch {
+	case !gone:
+		s.log.Error("failed to delete auto-unseal blob, keeping config",
+			"blob_id", blobID, "error", err)
+		return errors.Join(err, auditErr)
+	case errors.Is(err, ErrSealBlobNotFound), errors.Is(err, ErrSealInvalidBlobID):
 		s.log.Warn("auto-unseal blob does not exist, clearing config",
 			"blob_id", blobID, "error", err)
+		err = nil
+	case err != nil:
+		s.log.Error("auto-unseal blob not deleted cleanly, clearing config",
+			"blob_id", blobID, "error", err)
 	}
+	// The blob is gone, so what else failed must not keep the configuration.
+	deleteErr := errors.Join(err, auditErr)
 
 	// Clear config fields.
 	updated := *cfg
@@ -238,11 +247,14 @@ func (s *AutoUnsealService) Disable() error {
 	updated.AutoUnsealBackend = ""
 
 	if err := s.configSave(&updated); err != nil {
+		if deleteErr != nil {
+			return errors.Join(deleteErr, err)
+		}
 		return err
 	}
 
 	s.log.Info("auto-unseal disabled", "blob_id", blobID)
-	return nil
+	return deleteErr
 }
 
 // TryAutoUnseal attempts to unseal the passphrase and unlock the volume.
