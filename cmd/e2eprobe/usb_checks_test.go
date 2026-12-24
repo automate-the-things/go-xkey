@@ -88,6 +88,9 @@ func TestUSBStoreFamily_PassesOnBothStatusAnswers(t *testing.T) {
 	}{
 		{"stores in use", passwordStatus(), sealStatus()},
 		{"locked and unavailable", locked, map[string]interface{}{"available": false, "secret_count": 0}},
+		{"no secret names", passwordStatus(), withoutField(sealStatus(), "secret_names")},
+		{"empty secret names", passwordStatus(), withField(sealStatus(), "secret_names", []string{})},
+		{"null secret names", passwordStatus(), withField(sealStatus(), "secret_names", nil)},
 		{"a field the phone adds", withField(passwordStatus(), "extra", 1), withField(sealStatus(), "extra", 1)},
 	}
 	for _, tc := range cases {
@@ -133,6 +136,13 @@ func TestUSBStoreFamily_FailsOnADeviantAnswer(t *testing.T) {
 			deviations = append(deviations,
 				deviation{"without " + field, answering(withoutField(m.answer, field)), "missing " + field},
 				deviation{"null " + field, answering(withField(m.answer, field, nil)), "missing " + field})
+		}
+		if m.method == "SealStoreStatus" {
+			const nullName = "null element in secret_names"
+			deviations = append(deviations,
+				deviation{"null secret name", answering(withField(m.answer, "secret_names", []interface{}{nil})), nullName},
+				deviation{"null among the secret names", answering(withField(m.answer, "secret_names", []interface{}{"barrier", nil})), nullName},
+				deviation{"secret names that are no list", answering(withField(m.answer, "secret_names", "barrier")), "secret_names"})
 		}
 		for _, d := range deviations {
 			t.Run(m.method+" "+d.name, func(t *testing.T) {
