@@ -227,6 +227,13 @@ func TestProbeWith_ChecksEveryOccurrenceOfARepeatedField(t *testing.T) {
 		{"null required field of the password store first", password,
 			`{"access_mode":"pin","is_locked":null,"is_locked":false,"barrier_sealed":false,"auto_unsealed":true,"password_count":3}`,
 			"missing is_locked"},
+		// encoding/json fills the response from a key in any letter case.
+		{"null required field in another spelling first", seal, `{"Available":null,"available":true,"secret_count":0}`, "missing available"},
+		{"null required field in another spelling last", seal, `{"available":true,"Available":null,"secret_count":0}`, "missing available"},
+		{"null required field of the password store in another spelling last", password,
+			`{"access_mode":"pin","is_locked":false,"IS_LOCKED":null,"barrier_sealed":false,"auto_unsealed":true,"password_count":3}`,
+			"missing is_locked"},
+		{"valid required fields in two spellings", seal, `{"Available":false,"available":true,"secret_count":0}`, ""},
 		{"valid lists", seal, sealWith(`"secret_names":["a"],"secret_names":[]`), ""},
 		{"valid required fields", seal, `{"available":false,"available":true,"secret_count":0}`, ""},
 	}
@@ -242,7 +249,7 @@ func TestProbeWith_ChecksEveryOccurrenceOfARepeatedField(t *testing.T) {
 				return
 			}
 			assert.False(t, passed, out)
-			assert.Regexp(t, `\[FAIL\] `+tc.method+` .*`+tc.detail, out)
+			assert.Regexp(t, `(?m)^  \[FAIL\] `+tc.method+`  -> malformed rpc result for `+tc.method+`: .*`+tc.detail, out)
 		})
 	}
 }
