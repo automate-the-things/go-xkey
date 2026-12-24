@@ -93,6 +93,10 @@ func Thumbprint(key *ecdsa.PublicKey) (string, error) {
 	if key.Curve != elliptic.P256() {
 		return "", ErrInvalidDPoPPublicKey
 	}
+	// Bytes panics on a key that was never given a point.
+	if *key == (ecdsa.PublicKey{Curve: key.Curve}) {
+		return "", ErrInvalidDPoPPublicKey
+	}
 	// Bytes also refuses a point that is not on the curve.
 	point, err := key.Bytes()
 	if err != nil {
