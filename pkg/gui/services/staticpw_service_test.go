@@ -2023,6 +2023,16 @@ func TestStaticPasswordService_DeleteEntryNamedLikeAnID(t *testing.T) {
 	require.Empty(t, storedSecrets(t, store))
 }
 
+func TestStaticPasswordService_MovePassword_ReturnsStoreError(t *testing.T) {
+	backend, store := newFailingBackendStore(t)
+	addTestEntries(t, store, map[string]string{"Old/a": "secret-a"})
+	backend.failOn(opCreate, 1, 1)
+	requireStoreUnchanged(t, store, func() {
+		err := NewStaticPasswordService(store).MovePassword(staticpw.GenerateID("a", "Old"), "New")
+		require.ErrorIs(t, err, errTestStorage)
+	})
+}
+
 // TestStaticPasswordService_UpdatePassword_StoresSubmittedFolder saves an edit
 // that changes only the letter case of the folder, which keeps the ID, and one
 // that changes the folder.
