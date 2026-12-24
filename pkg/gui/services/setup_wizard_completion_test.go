@@ -289,12 +289,59 @@ func TestSetupCompletion_Onboarding_UserPINFails(t *testing.T) {
 	require.NoError(t, err)
 	assertOnboardingNotComplete(t, h, res)
 	assert.True(t, containsSubstring(res.Errors, "User PIN setup failed"), "errors: %v", res.Errors)
-	require.Len(t, *saves, 1)
+	assert.Empty(t, *saves)
 	assert.False(t, h.cfg.SetupComplete)
+	assert.Empty(t, dirEntries(t, h.barrierDir), "no storage may be created with a refused PIN")
 
 	unified, err := config.Load()
 	require.NoError(t, err)
 	assert.False(t, unified.State.SetupComplete)
+}
+
+// An earlier run set the User PIN and created no encrypted storage. A second
+// run with another PIN is refused and must not create that storage either.
+func TestSetupCompletion_Onboarding_RefusedPINCreatesNoStorage(t *testing.T) {
+	h := newOnboardingHarness(t)
+	pinSvc := scNewPINServiceWithManager(t)
+	require.NoError(t, pinSvc.SetSOPIN("", testSOPin))
+	require.NoError(t, pinSvc.SetUserPIN(testSOPin, testUserPin))
+	h.svc.SetPINService(pinSvc)
+
+	choices := onboardingChoices()
+	choices.UserPIN = testUserPin + "9"
+	res, err := h.svc.ApplyUserOnboarding(choices)
+	require.NoError(t, err)
+	assertOnboardingNotComplete(t, h, res)
+	assert.Empty(t, dirEntries(t, h.barrierDir))
+
+	res, err = h.svc.ApplyUserOnboarding(onboardingChoices())
+	require.NoError(t, err)
+	assert.True(t, res.SetupComplete, "errors: %v", res.Errors)
+}
+
+// A finished installation refuses another run before anything changes.
+func TestSetupCompletion_Onboarding_AlreadyComplete(t *testing.T) {
+	h := newOnboardingHarness(t)
+	res, err := h.svc.ApplyUserOnboarding(onboardingChoices())
+	require.NoError(t, err)
+	require.True(t, res.SetupComplete, "errors: %v", res.Errors)
+
+	saves := h.recordSaves(neverFail)
+	storage := dirEntries(t, h.barrierDir)
+	choices := onboardingChoices()
+	choices.UserPIN = testUserPin + "9"
+	h.pin.userPIN = "" // a call that got this far would set it again
+	res, err = h.svc.ApplyUserOnboarding(choices)
+	require.ErrorIs(t, err, ErrSetupAlreadyComplete)
+	assert.Nil(t, res)
+	assert.Empty(t, *saves)
+	assert.Empty(t, h.pin.userPIN)
+	assert.True(t, h.cfg.SetupComplete)
+	assert.Equal(t, storage, dirEntries(t, h.barrierDir))
+	assert.Equal(t, 1, h.eventCount(events.EventUserOnboarded))
+	unified, err := config.Load()
+	require.NoError(t, err)
+	assert.True(t, unified.State.SetupComplete)
 }
 
 // A run that failed after it set the User PIN can be run again with the same

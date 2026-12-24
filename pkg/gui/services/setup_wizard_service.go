@@ -1555,6 +1555,14 @@ func (s *SetupWizardService) ApplyUserOnboarding(choices *UserOnboardingChoices)
 		return nil, ErrSetupNotSOProvisioned
 	}
 
+	// A finished installation is not onboarded again: a run that failed would
+	// take its completion back.
+	if s.configFunc != nil {
+		if cfg := s.configFunc(); cfg != nil && cfg.SetupComplete {
+			return nil, ErrSetupAlreadyComplete
+		}
+	}
+
 	result = &SetupResult{
 		Success:  true,
 		Errors:   make([]string, 0),
@@ -1579,8 +1587,12 @@ func (s *SetupWizardService) ApplyUserOnboarding(choices *UserOnboardingChoices)
 	}
 	if err != nil {
 		result.Errors = append(result.Errors,
-			fmt.Sprintf("User PIN setup failed: %v", err))
+			fmt.Sprintf("User PIN setup failed: %v", err),
+			"setup not marked complete: resolve the errors above and run onboarding again")
 		result.Success = false
+		// Stop here: the next step would create the encrypted storage with a
+		// PIN that was refused.
+		return result, nil
 	}
 
 	// Step 3: Initialize or unseal barrier storage.
