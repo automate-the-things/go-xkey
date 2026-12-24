@@ -540,7 +540,7 @@ func TestRunAuthStatus_RefreshableNamesOnlyAWorkingCommand(t *testing.T) {
 		"server not recorded": {
 			store: func(t *testing.T, srv *sessionTestServer) { storeOldSession(t, srv.URL) },
 			want: func(serverURL string) string {
-				return "no, the session does not record its server: " + pivLoginAgain(serverURL)
+				return "no, the session does not record its server: " + unknownServerAdvice(serverURL)
 			},
 		},
 		"server recorded": {
@@ -574,6 +574,38 @@ func TestRunAuthStatus_RefreshableNamesOnlyAWorkingCommand(t *testing.T) {
 			refresh.SetOut(io.Discard)
 			err := runAuthRefresh(refresh, nil)
 			assert.Equal(t, tc.refreshes, err == nil, "the refresh does what the status says: %v", err)
+		})
+	}
+}
+
+// TestAuthSession_KeyCheckComesBeforeTheLogin verifies that status and refresh
+// say to check the server's key before they name the login command: the login
+// shows the slot certificate to the server that now holds the pinned key, and
+// that need not be the one that issued the session.
+func TestAuthSession_KeyCheckComesBeforeTheLogin(t *testing.T) {
+	for name, message := range map[string]func(t *testing.T, serverURL string) string{
+		"status": func(t *testing.T, _ string) string {
+			cmd := authServerCmd("")
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			require.NoError(t, runAuthStatus(cmd, nil))
+			return out.String()
+		},
+		"refresh": func(t *testing.T, serverURL string) string {
+			err := runAuthRefresh(authServerCmd(serverURL), nil)
+			require.Error(t, err)
+			return err.Error()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("XKEY_HOME", t.TempDir())
+			srv, _ := newPrivateCASessionTestServer(t)
+			srv.register(t, tlsServerPin(t, srv.Server))
+			storeOldSession(t, srv.URL)
+
+			before, _, found := strings.Cut(message(t, srv.URL), "xkey auth login --piv --server "+srv.URL)
+			require.True(t, found, "the login command is named")
+			assert.Contains(t, before, "check whether the server's key changed and why, then ")
 		})
 	}
 }

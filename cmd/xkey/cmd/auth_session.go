@@ -93,7 +93,7 @@ type AuthServerUnknownError struct {
 
 // Error implements the error interface. The advice is that of a refresh.
 func (e *AuthServerUnknownError) Error() string {
-	return fmt.Sprintf("%s: check whether the server's key changed and why, then %s", e.refusal(), pivLoginAgain(e.URL))
+	return fmt.Sprintf("%s: %s", e.refusal(), unknownServerAdvice(e.URL))
 }
 
 // refusal says what was refused, without advice.
@@ -108,6 +108,14 @@ func pivLoginAgain(serverURL string) string {
 	return fmt.Sprintf("log in again with \"xkey auth login --piv --server %s\" "+
 		"and the options of the first login (--slot, --backend, --tls-ca); "+
 		"a new login does not end the old session", serverURL)
+}
+
+// unknownServerAdvice tells what to do about a stored session that does not
+// record its server. The key check comes first: the pin can be younger than the
+// session and name another server, and the login shows that server the slot
+// certificate.
+func unknownServerAdvice(serverURL string) string {
+	return "check whether the server's key changed and why, then " + pivLoginAgain(serverURL)
 }
 
 // sessionRefusal is a refusal of connectSession to use the stored session.
