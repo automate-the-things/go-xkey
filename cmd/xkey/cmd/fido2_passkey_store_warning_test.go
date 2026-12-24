@@ -26,10 +26,12 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -68,6 +70,29 @@ func TestCreateFIDO2Storage_MemoryDoesNotWarn(t *testing.T) {
 
 	assert.Empty(t, buf.String(),
 		"in-memory storage never touches disk and must not carry the plaintext warning")
+}
+
+// The barrier the file-storage warning asks for is the one the daemon opens,
+// also where XKEY_DATA_DIR leads elsewhere.
+func TestCreateFIDO2Storage_FileWarningNamesTheDaemonsDirectory(t *testing.T) {
+	home := isolatedBackupHome(t)
+	t.Setenv("XKEY_DATA_DIR", t.TempDir())
+	var buf bytes.Buffer
+
+	storage, err := createFIDO2Storage(&FIDO2Config{StorageType: FIDO2StorageTypeFile, StoragePath: t.TempDir()},
+		slog.New(slog.NewTextHandler(&buf, nil)))
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, storage.Close()) }()
+
+	assert.Contains(t, buf.String(), "xkey barrier init --data-dir "+backupTestDataDir(home)+"'")
+}
+
+// Without a home to find, the text names no directory.
+func TestFIDO2BarrierRemedy_NoHome(t *testing.T) {
+	isolatedBackupHome(t)
+	t.Setenv("XKEY_HOME", "")
+	t.Setenv("HOME", "")
+	assert.Contains(t, fido2BarrierRemedy(), "'xkey barrier init --strategy software' once")
 }
 
 // TestNewFIDO2Device_FileStorageWarnsUnencrypted proves the warning reaches
@@ -199,11 +224,40 @@ func TestNewFIDO2Device_SessionOnlyWarningWithCDP(t *testing.T) {
 
 // An operator who follows the setup the warning names gets a barrier the
 // daemon opens, and passkeys that sign after a restart. Every option in the
-// text must exist on the command it is named for.
+// text must exist on the command it is named for. The setup also works where
+// XKEY_DATA_DIR or the data_dir setting leads `xkey barrier init` elsewhere,
+// and leaves that other directory alone.
 func TestWarnFIDO2SessionOnlyPasskeys_SuggestedSetupWorks(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(t *testing.T, elsewhere string)
+	}{
+		{name: "default directory", setup: func(*testing.T, string) {}},
+		{name: "XKEY_DATA_DIR", setup: func(t *testing.T, elsewhere string) { t.Setenv("XKEY_DATA_DIR", elsewhere) }},
+		{name: "data_dir setting", setup: func(_ *testing.T, elsewhere string) { viper.Set("data_dir", elsewhere) }},
+		{name: "home a shell would split", setup: func(t *testing.T, _ string) {
+			t.Setenv("XKEY_HOME", filepath.Join(t.TempDir(), "my $HOME \"xkey\""))
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			elsewhere := t.TempDir()
+			requireSuggestedSetupWorks(t, func() { tt.setup(t, elsewhere) })
+			barriers, err := filepath.Glob(filepath.Join(elsewhere, "barrier*"))
+			require.NoError(t, err)
+			assert.Empty(t, barriers, "the setup must not make a barrier in the other directory")
+		})
+	}
+}
+
+// requireSuggestedSetupWorks follows the warning's text word by word on an
+// empty home, after setup has changed the environment.
+func requireSuggestedSetupWorks(t *testing.T, setup func()) {
+	t.Helper()
 	isolatedBackupHome(t)
 	isolateBarrier(t)
-	barrierDataDir = "" // the default directory, as the text names no other
+	barrierDataDir = "" // only the text may name a directory
+	setup()
 	barrierStrategy = barrierInitCmd.Flags().Lookup("strategy").DefValue
 	xkms.Reset()
 	t.Cleanup(xkms.Reset)
@@ -220,10 +274,13 @@ func TestWarnFIDO2SessionOnlyPasskeys_SuggestedSetupWorks(t *testing.T) {
 	initArgs, after, found := strings.Cut(rest, "'")
 	require.True(t, found, entry.Remedy)
 
-	fields := strings.Fields(initArgs)
+	// A shell splits the options, as it does for the operator.
+	words, err := exec.CommandContext(t.Context(), "sh", "-c", `printf '%s\n' `+initArgs).Output()
+	require.NoError(t, err)
+	fields := strings.Split(strings.TrimSpace(string(words)), "\n")
 	require.Zero(t, len(fields)%2, "each option of barrier init has a value")
 	for i := 0; i < len(fields); i += 2 {
-		flag := barrierInitCmd.Flags().Lookup(strings.TrimPrefix(fields[i], "--"))
+		flag := barrierInitCmd.Flag(strings.TrimPrefix(fields[i], "--"))
 		require.NotNil(t, flag, "barrier init has no option %s", fields[i])
 		require.NoError(t, flag.Value.Set(fields[i+1]))
 	}
@@ -235,7 +292,7 @@ func TestWarnFIDO2SessionOnlyPasskeys_SuggestedSetupWorks(t *testing.T) {
 	require.Contains(t, after, "--barrier-password-file", "the text says how the daemon gets the password")
 
 	pipeBarrier(t, fido2TestBarrierPassword, fido2TestBarrierPassword)
-	_, err := runBarrierCmd(t, runBarrierInit)
+	_, err = runBarrierCmd(t, runBarrierInit)
 	require.NoError(t, err)
 
 	passwordFile := filepath.Join(t.TempDir(), "barrier-password")

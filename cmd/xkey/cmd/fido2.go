@@ -28,6 +28,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -1787,7 +1788,7 @@ func createFIDO2Storage(cfg *FIDO2Config, logger *slog.Logger) (authenticator.St
 		// refusing or silently falling back.
 		logger.Warn("passkey store is unencrypted at rest: private keys are stored in plaintext",
 			slog.String("path", cfg.StoragePath),
-			slog.String("remedy", "run 'xkey barrier init' to encrypt the passkey store"))
+			slog.String("remedy", "run 'xkey barrier init"+fido2BarrierInitDataDir()+"' to encrypt the passkey store"))
 
 		return storage, nil
 
@@ -2126,8 +2127,35 @@ func fido2PasskeysOutlastProcess(cfg *FIDO2Config) bool {
 // fido2BarrierRemedy is the setup that keeps passkeys with every key backend.
 // It names the software strategy because the daemon opens the barrier with a
 // password, and a TPM barrier does not open with one.
-const fido2BarrierRemedy = "to keep them, run 'xkey barrier init --strategy software' once, " +
-	"then use --storage barrier with --barrier-password-file"
+func fido2BarrierRemedy() string {
+	return "to keep them, run 'xkey barrier init --strategy software" + fido2BarrierInitDataDir() +
+		"' once, then use --storage barrier with --barrier-password-file"
+}
+
+// fido2BarrierInitDataDir returns the --data-dir option, with a leading space,
+// that makes `xkey barrier init` create the barrier openFIDO2Barrier opens.
+// The daemon looks in the data directory under the xkey home and nowhere
+// else, while barrier init follows XKEY_DATA_DIR and the data_dir setting
+// first. It is empty when no xkey home can be found; neither command can use
+// the home then.
+func fido2BarrierInitDataDir() string {
+	home, err := xhome.Resolve()
+	if err != nil {
+		return ""
+	}
+	return " --data-dir " + shellWord(home.DataDir())
+}
+
+// shellPlainWord matches text a shell reads as one word, unchanged.
+var shellPlainWord = regexp.MustCompile(`^[A-Za-z0-9/._+:@%,=-]+$`)
+
+// shellWord returns word as an operator can paste it into a shell command.
+func shellWord(word string) string {
+	if shellPlainWord.MatchString(word) {
+		return word
+	}
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "$", `\$`, "`", "\\`").Replace(word) + `"`
+}
 
 // warnFIDO2SessionOnlyPasskeys logs one warning when passkeys made with cfg
 // are lost when the daemon stops, naming the option that keeps them.
@@ -2135,7 +2163,7 @@ func warnFIDO2SessionOnlyPasskeys(cfg *FIDO2Config, logger *slog.Logger) {
 	if fido2PasskeysOutlastProcess(cfg) {
 		return
 	}
-	remedy := fido2BarrierRemedy
+	remedy := fido2BarrierRemedy()
 	if cfg.Backend == "phone" {
 		remedy += ", or use --storage file"
 	}
