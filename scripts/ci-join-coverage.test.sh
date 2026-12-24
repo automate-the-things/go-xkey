@@ -1,0 +1,235 @@
+#!/usr/bin/env bash
+#
+# Self-test of the coverage gate of the sharded unit suite (#119):
+#   - scripts/ci-join-coverage.sh, on fixture artifacts in a temporary
+#     directory: complete, missing, malformed, re-run, scoped and mixed
+#     shards;
+#   - `make coverage-check` of this repository's Makefile, on fixture
+#     profiles: an empty total, and totals below, at and above the threshold.
+# No network, and nothing is written to the checkout.
+set -uo pipefail
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+SCRIPT="$ROOT/scripts/ci-join-coverage.sh"
+set +e
+PASS=0
+FAIL=0
+ok() { PASS=$((PASS + 1)); printf '  ok   %s\n' "$1"; }
+no() { FAIL=$((FAIL + 1)); printf '  FAIL %s\n    want: %s\n    got:  %s\n' "$1" "$2" "$3" >&2; }
+eq() { if [ "$2" = "$3" ]; then ok "$1"; else no "$1" "$2" "$3"; fi; }
+# has NAME TEXT: the last run's output contains TEXT.
+has() { case $OUT in *"$2"*) ok "$1" ;; *) no "$1" "output with: $2" "$OUT" ;; esac; }
+section() { printf '\n%s\n' "$1"; }
+
+# `make lint-gates` exports its own flags and overrides; the makes below
+# start without them.
+unset MAKEFLAGS MFLAGS GNUMAKEFLAGS MAKEOVERRIDES MAKELEVEL GO_TEST_PKGS
+unset COVERAGE_FILE COVERAGE_HTML COVERAGE_THRESHOLD
+export GOTOOLCHAIN=local GOPROXY=off
+
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+# --- scripts/ci-join-coverage.sh ---------------------------------------------
+
+# fresh NAME starts a case: its own RUNNER_TEMP, checkout and GITHUB_OUTPUT.
+fresh() {
+	section "$1"
+	CASE=$(mktemp -d "$WORK/case-XXXXXX")
+	mkdir -p "$CASE/temp/coverage-shards" "$CASE/checkout"
+	: >"$CASE/output"
+}
+# artifact SHARD ATTEMPT makes the artifact's directory and prints its path.
+artifact() {
+	local dir="$CASE/temp/coverage-shards/coverage-shard-$1-$2"
+	mkdir -p "$dir"
+	printf '%s' "$dir"
+}
+# line SHARD ATTEMPT N prints a profile line only that artifact has.
+line() { printf 'example.test/m/s%s/attempt%s.go:%s.1,%s.9 1 1\n' "$1" "$2" "$3" "$3"; }
+# profile SHARD ATTEMPT adds a full profile of two lines.
+profile() {
+	{ echo 'mode: atomic'; line "$1" "$2" 1; line "$1" "$2" 2; } >"$(artifact "$1" "$2")/shard-$1.out"
+}
+# marker SHARD ATTEMPT adds a scoped marker.
+marker() { echo scoped >"$(artifact "$1" "$2")/shard-$1.scoped"; }
+# join SHARDS runs the script and sets OUT and RC.
+join() {
+	OUT=$(cd "$CASE/checkout" && RUNNER_TEMP="$CASE/temp" CI_TEST_SHARDS="$1" GITHUB_OUTPUT="$CASE/output" "$SCRIPT" 2>&1)
+	RC=$?
+}
+joined() { cat "$CASE/checkout/build/coverage/coverage.out" 2>/dev/null; }
+output() { cat "$CASE/output"; }
+# refused SHARD SHARDS: the join failed, named the shard, and left neither a
+# profile nor an output.
+refused() {
+	eq "exits 1" 1 "$RC"
+	has "names shard $1" "::error::no coverage profile from unit-test shard $1/$2"
+	eq "writes no joined profile" "" "$(joined)"
+	eq "writes no output" "" "$(output)"
+}
+
+fresh "complete profiles"
+for i in 1 2 3 4; do profile "$i" 1; done
+join 4
+eq "exits 0" 0 "$RC"
+eq "one mode line, first, then every line of every shard" \
+	"$(echo 'mode: atomic'; for i in 1 2 3 4; do line "$i" 1 1; line "$i" 1 2; done)" "$(joined)"
+has "reports the joined lines" "joined 4 shard profiles: 9 lines"
+eq "never writes scoped" "" "$(output)"
+
+fresh "a shard with a profile of no statements"
+profile 1 1
+echo 'mode: atomic' >"$(artifact 2 1)/shard-2.out"
+join 2
+eq "exits 0" 0 "$RC"
+eq "joins the other shard" "$(echo 'mode: atomic'; line 1 1 1; line 1 1 2)" "$(joined)"
+
+fresh "a shard without a directory"
+profile 1 1
+profile 3 1
+join 3
+refused 2 3
+
+fresh "no artifact at all"
+rmdir "$CASE/temp/coverage-shards"
+join 2
+refused 1 2
+
+fresh "a shard without a profile"
+profile 1 1
+artifact 2 1 >/dev/null
+join 2
+refused 2 2
+
+fresh "a shard with an empty profile"
+profile 1 1
+: >"$(artifact 2 1)/shard-2.out"
+join 2
+refused 2 2
+
+fresh "a shard without the mode line"
+profile 1 1
+line 2 1 1 >"$(artifact 2 1)/shard-2.out"
+join 2
+refused 2 2
+
+fresh "a shard of another mode"
+profile 1 1
+{ echo 'mode: set'; line 2 1 1; } >"$(artifact 2 1)/shard-2.out"
+join 2
+refused 2 2
+
+fresh "a scoped shard beside a missing one"
+marker 1 1
+join 2
+refused 2 2
+
+for pair in "1 2" "9 10"; do
+	read -r old new <<<"$pair"
+	fresh "attempts $old and $new of shard 1"
+	profile 1 "$old"
+	profile 1 "$new"
+	profile 2 "$old"
+	join 2
+	eq "exits 0" 0 "$RC"
+	eq "takes attempt $new of shard 1, and the only one of shard 2" \
+		"$(echo 'mode: atomic'; line 1 "$new" 1; line 1 "$new" 2; line 2 "$old" 1; line 2 "$old" 2)" "$(joined)"
+done
+
+fresh "a newest attempt without a profile"
+profile 1 9
+artifact 1 10 >/dev/null
+join 1
+refused 1 1
+
+fresh "ten shards: shard 1 is not shard 10"
+for i in 2 3 4 5 6 7 8 9 10; do profile "$i" 1; done
+join 10
+refused 1 10
+
+fresh "every shard scoped"
+for i in 1 2 3; do marker "$i" 1; done
+join 3
+eq "exits 0" 0 "$RC"
+eq "writes scoped=true" "scoped=true" "$(output)"
+eq "writes no joined profile" "" "$(joined)"
+
+for scoped in 1 2 3; do
+	fresh "shard $scoped scoped, the others in full"
+	full=
+	for i in 1 2 3; do
+		if [ "$i" = "$scoped" ]; then marker "$i" 1; else profile "$i" 1; full="$full $i"; fi
+	done
+	join 3
+	eq "exits 1" 1 "$RC"
+	has "names the shards of each kind" "scoped marker from shard(s) $scoped, full coverage profile from shard(s)$full"
+	eq "writes no output" "" "$(output)"
+	eq "writes no joined profile" "" "$(joined)"
+done
+
+for shards in "" 0 four; do
+	fresh "CI_TEST_SHARDS='$shards'"
+	join "$shards"
+	eq "exits 1" 1 "$RC"
+	eq "writes no joined profile" "" "$(joined)"
+done
+
+# --- make coverage-check -----------------------------------------------------
+
+# Two functions; a profile gives each any number of statements. The profile
+# names the file by its absolute path, so cover needs no module.
+SRC="$WORK/src/f.go"
+mkdir -p "$WORK/src" "$WORK/bin"
+printf 'package f\n\nfunc A() {\n}\n\nfunc B() {\n}\n' >"$SRC"
+
+# check COVERED MISSED [VAR=VALUE...] runs this repository's coverage-check
+# on such a profile, against 90, and sets OUT and RC.
+check() {
+	{ echo 'mode: atomic'; echo "$SRC:3.10,4.2 $1 1"; echo "$SRC:6.10,7.2 $2 0"; } >"$WORK/check.out"
+	shift 2
+	run_check "$@"
+}
+run_check() {
+	OUT=$(make --no-print-directory -C "$ROOT" coverage-check COVERAGE_FILE="$WORK/check.out" \
+		COVERAGE_HTML="$WORK/check.html" COVERAGE_THRESHOLD=90 "$@" 2>&1)
+	RC=$?
+}
+# below TOTAL: the check failed, and because of the total.
+below() {
+	if [ "$RC" -ne 0 ]; then ok "fails"; else no "fails" "non-zero" "$RC"; fi
+	has "says the total is below the threshold" "coverage $1% is below COVERAGE_THRESHOLD 90%"
+}
+
+section "coverage-check: a total at the threshold"
+check 90 10
+eq "passes" 0 "$RC"
+has "read the total" "total coverage: 90.0% (threshold 90%)"
+
+section "coverage-check: a total above the threshold"
+check 10 0
+eq "passes: compared as numbers, 100.0 is not below 90" 0 "$RC"
+has "read the total" "total coverage: 100.0% (threshold 90%)"
+
+section "coverage-check: a total just below the threshold"
+check 899 101
+below 89.9
+
+section "coverage-check: a total compared as a number"
+check 95 905
+below 9.5
+
+section "coverage-check: a profile with only its mode line"
+echo 'mode: atomic' >"$WORK/check.out"
+run_check
+below 0.0
+
+section "coverage-check: no total"
+# cover always prints a total, so a stand-in go leaves it out.
+printf '#!/bin/sh\necho "f.go:3: A 100.0%%"\n' >"$WORK/bin/go"
+chmod +x "$WORK/bin/go"
+run_check GO="$WORK/bin/go"
+below ""
+
+printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]
+exit $?

@@ -37,6 +37,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/serverid"
 	"github.com/automate-the-things/go-xkey/pkg/serverregistry"
 	"github.com/automate-the-things/go-xkey/pkg/tokenstore"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -385,7 +386,7 @@ func TestSessionLoginClient_UsesTrustStoreWhenUnpinned(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	client, _, err := connectSession(ctx, &tokenstore.TokenEntry{}, &serverregistry.ServerEntry{
+	client, _, err := connectSession(ctx, &tokenstore.TokenEntry{ServerID: serverid.Of(fixture.server.Certificate())}, &serverregistry.ServerEntry{
 		URL:  fixture.server.URL,
 		Name: fixture.server.URL,
 	}, fixture.server.URL, "")
@@ -410,7 +411,7 @@ func TestSessionLoginClient_UnpinnedWithoutTheCARejects(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	_, _, err := connectSession(ctx, &tokenstore.TokenEntry{}, &serverregistry.ServerEntry{
+	_, _, err := connectSession(ctx, &tokenstore.TokenEntry{ServerID: serverid.Of(fixture.server.Certificate())}, &serverregistry.ServerEntry{
 		URL:  fixture.server.URL,
 		Name: fixture.server.URL,
 	}, fixture.server.URL, "")
@@ -435,7 +436,7 @@ func TestSessionLoginClient_PinnedEntryStaysPinned(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	client, _, err := connectSession(ctx, &tokenstore.TokenEntry{}, &serverregistry.ServerEntry{
+	client, _, err := connectSession(ctx, &tokenstore.TokenEntry{ServerID: serverid.Of(fixture.server.Certificate())}, &serverregistry.ServerEntry{
 		URL:           fixture.server.URL,
 		Name:          fixture.server.URL,
 		CAFingerprint: pin,
@@ -458,7 +459,7 @@ func TestSessionLoginClient_WrongPinRejects(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	_, _, err := connectSession(ctx, &tokenstore.TokenEntry{}, &serverregistry.ServerEntry{
+	_, _, err := connectSession(ctx, &tokenstore.TokenEntry{ServerID: serverid.Of(fixture.server.Certificate())}, &serverregistry.ServerEntry{
 		URL:           fixture.server.URL,
 		Name:          fixture.server.URL,
 		CAFingerprint: "0000000000000000000000000000000000000000000000000000000000000000",

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	tpm2lib "github.com/google/go-tpm/tpm2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -158,9 +159,34 @@ func listenAdjacentLoopbackPorts(t *testing.T) (command, platform net.Listener) 
 	return nil, nil
 }
 
+// tpmRCHandle is the TPM response TPM_RC_HANDLE.
+var tpmRCHandle = []byte{0x80, 0x01, 0, 0, 0, 10, 0, 0, 0x01, 0x8b}
+
 // serveKeylessTPM answers every TPM command on l with TPM_RC_HANDLE, as a
 // TPM without a key at the handle answers ReadPublic.
 func serveKeylessTPM(l net.Listener) {
+	serveTPM(l, func([]byte) []byte { return tpmRCHandle })
+}
+
+// serveECCEKTPM answers every TPM command on l as a TPM whose only key is an
+// ECC P-256 EK at 0x81010002 answers ReadPublic.
+func serveECCEKTPM(l net.Listener) {
+	body := tpm2lib.Marshal(tpm2lib.New2B(tpm2lib.ECCEKTemplate))
+	body = append(body, 0, 0, 0, 0) // empty name and qualified name
+	found := binary.BigEndian.AppendUint32([]byte{0x80, 0x01}, uint32(10+len(body)))
+	found = append(found, 0, 0, 0, 0) // TPM_RC_SUCCESS
+	found = append(found, body...)
+	serveTPM(l, func(command []byte) []byte {
+		// The handle follows the 10-byte command header.
+		if len(command) >= 14 && binary.BigEndian.Uint32(command[10:]) == 0x81010002 {
+			return found
+		}
+		return tpmRCHandle
+	})
+}
+
+// serveTPM answers every TPM command on l with what answer returns for it.
+func serveTPM(l net.Listener, answer func(command []byte) []byte) {
 	for {
 		conn, err := l.Accept()
 		if err != nil {
@@ -174,14 +200,15 @@ func serveKeylessTPM(l net.Listener) {
 				if _, err := io.ReadFull(conn, header[:]); err != nil {
 					return
 				}
-				if _, err := io.CopyN(io.Discard, conn, int64(binary.BigEndian.Uint32(header[5:]))); err != nil {
+				command, err := io.ReadAll(io.LimitReader(conn, int64(binary.BigEndian.Uint32(header[5:]))))
+				if err != nil {
 					return
 				}
-				if _, err := conn.Write([]byte{
-					0, 0, 0, 10, // response length
-					0x80, 0x01, 0, 0, 0, 10, 0, 0, 0x01, 0x8b, // TPM_RC_HANDLE
-					0, 0, 0, 0, // transport result
-				}); err != nil {
+				response := answer(command)
+				framed := binary.BigEndian.AppendUint32(nil, uint32(len(response)))
+				framed = append(framed, response...)
+				framed = append(framed, 0, 0, 0, 0) // transport result
+				if _, err := conn.Write(framed); err != nil {
 					return
 				}
 			}
@@ -228,6 +255,47 @@ func TestApp_GetTPM_AddressReachesConstructor(t *testing.T) {
 	assert.Empty(t, (*opened)[0].Device)
 	assert.False(t, (*opened)[0].UseSimulator)
 	assert.False(t, app.tpmUnavailable)
+}
+
+// TestApp_GetTPM_DetectedECCEKReachesConstructor verifies that, when the
+// probe finds the ECC EK, getTPM opens the TPM with that EK in place of the
+// RSA one its configuration names.
+func TestApp_GetTPM_DetectedECCEKReachesConstructor(t *testing.T) {
+	command, _ := listenAdjacentLoopbackPorts(t)
+	go serveECCEKTPM(command)
+
+	cfg := copyTPMKeyBlocks(t, xkmssdk.DefaultTPMConfig)
+	cfg.UseSimulator = false
+	cfg.Device = "tcp://" + command.Addr().String()
+	require.Equal(t, uint32(0x81010001), cfg.EK.Handle)
+	require.NotNil(t, cfg.EK.RSAConfig)
+
+	var opened []xkmssdk.TPMConfig
+	tpm := &closingTPM{}
+	app := &App{
+		log:    lifecycleTestLogger(),
+		config: DefaultGUIConfig(),
+		newTPM: func(params *xkmssdk.TPMParams) (xkmssdk.TrustedPlatformModule, error) {
+			opened = append(opened, copyTPMKeyBlocks(t, *params.Config))
+			// An unprovisioned TPM: getTPM returns it and asks it nothing.
+			return tpm, xkmssdk.ErrTPMNotInitialized
+		},
+	}
+	presetTPMConfig(app, cfg)
+	t.Cleanup(func() {
+		if app.tpmStorageFactory != nil {
+			assert.NoError(t, app.tpmStorageFactory.Close())
+		}
+	})
+
+	assert.Same(t, tpm, app.getTPM())
+	require.Len(t, opened, 1)
+	ek := opened[0].EK
+	assert.Equal(t, uint32(0x81010002), ek.Handle)
+	assert.Equal(t, "ECDSA", ek.KeyAlgorithm)
+	assert.Equal(t, &xkmssdk.ECCConfig{Curve: "P-256"}, ek.ECCConfig)
+	assert.Equal(t, uint32(0x01C0000A), ek.CertHandle)
+	assert.Nil(t, ek.RSAConfig)
 }
 
 // TestApp_GetTPM_NoTPM verifies that an address nobody listens on, a
