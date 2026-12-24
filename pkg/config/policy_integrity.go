@@ -77,36 +77,69 @@ func IsEnterpriseMode(configDir string) bool {
 
 // PolicySealExists looks for the HMAC file in the config directory. It
 // returns (false, nil) only when the file is confirmed missing: neither the
-// file nor a link has its name, and the config directory is not a link to a
-// missing one. A parent directory that does not exist counts as missing. Any
-// other lookup error is returned, that of a link with a missing target
-// included: the directory may be sealed, and a caller that decides on trust
-// must not take it for personal mode.
+// file nor a link has its name, and the nearest entry above it that exists
+// can be resolved. A parent directory that was never created counts as
+// missing. Any other lookup error is returned, that of a link with a missing
+// target anywhere on the path included: the directory may be sealed, and a
+// caller that decides on trust must not take it for personal mode.
 func PolicySealExists(configDir string) (bool, error) {
+	return policySealExists(configDir, os.Stat, os.Lstat)
+}
+
+// lookupFunc looks up a path, as os.Stat and os.Lstat do.
+type lookupFunc func(path string) (os.FileInfo, error)
+
+// policySealExists is PolicySealExists with its lookups as parameters: stat
+// follows links and lstat does not.
+func policySealExists(configDir string, stat, lstat lookupFunc) (bool, error) {
 	sealPath := PolicyHMACPath(configDir)
-	_, err := os.Stat(sealPath)
+	_, err := stat(sealPath)
 	if err == nil {
 		return true, nil
 	}
-	// Stat follows links, so its "not exist" may be about a link's target.
-	if !errors.Is(err, os.ErrNotExist) || entryExists(sealPath) {
+	if !errors.Is(err, os.ErrNotExist) {
 		return false, err
 	}
-	// Clean drops a trailing slash, which would make Lstat follow the link.
-	dir := filepath.Clean(configDir)
-	if entryExists(dir) {
-		if _, err := os.Stat(dir); err != nil {
-			return false, err
-		}
+
+	// stat follows links, so its "not exist" may be about a link's target.
+	// The nearest existing entry tells the two apart: it resolves unless it
+	// is such a link.
+	entry, err := nearestEntry(sealPath, lstat)
+	if err != nil {
+		return false, err
 	}
-	return false, nil
+	if _, err := stat(entry); err != nil {
+		return false, err
+	}
+	// The seal itself resolves only when it was created since the first look.
+	return entry == sealPath, nil
+}
+
+// nearestEntry walks back from path to the first entry that exists, without
+// following that entry when it is a link. With no such entry it returns the
+// top of the path.
+func nearestEntry(path string, lstat lookupFunc) (string, error) {
+	for {
+		exists, err := entryExists(path, lstat)
+		if err != nil {
+			return "", err
+		}
+		parent := filepath.Dir(path)
+		if exists || parent == path {
+			return path, nil
+		}
+		path = parent
+	}
 }
 
 // entryExists reports whether path names an entry, without following it when
-// it is a link. An entry that cannot be looked up counts as present.
-func entryExists(path string) bool {
-	_, err := os.Lstat(path)
-	return !errors.Is(err, os.ErrNotExist)
+// it is a link. Any lookup error other than "not exist" is returned.
+func entryExists(path string, lstat lookupFunc) (bool, error) {
+	_, err := lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // PolicyHMACPath returns the path to the HMAC file in the given config directory.

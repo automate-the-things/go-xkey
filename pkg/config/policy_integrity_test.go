@@ -129,6 +129,85 @@ func TestPolicySealExists_DanglingLinkIsReturned(t *testing.T) {
 	}
 }
 
+// TestPolicySealExists_MissingParent compares a parent directory that was
+// never created with one that lies below a link whose target is missing.
+func TestPolicySealExists_MissingParent(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "real"), 0700))
+	require.NoError(t, os.Symlink("real", filepath.Join(dir, "good")))
+	require.NoError(t, os.Symlink("absent", filepath.Join(dir, "dangling")))
+
+	for name, tc := range map[string]struct {
+		configDir string
+		wantErr   error
+	}{
+		"never created":                     {filepath.Join(dir, "new", "xkey"), nil},
+		"never created, below a good link":  {filepath.Join(dir, "good", "new", "xkey"), nil},
+		"directly below a dangling link":    {filepath.Join(dir, "dangling", "xkey"), os.ErrNotExist},
+		"two levels below a dangling link":  {filepath.Join(dir, "dangling", "new", "xkey"), os.ErrNotExist},
+		"below a dangling link, with slash": {filepath.Join(dir, "dangling", "xkey") + string(filepath.Separator), os.ErrNotExist},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sealed, err := PolicySealExists(tc.configDir)
+			require.ErrorIs(t, err, tc.wantErr)
+			assert.False(t, sealed)
+		})
+	}
+}
+
+// TestPolicySealExists_EntryLookupErrorIsReturned injects the lookups, so
+// that the second one fails in the same way for every user, root included.
+func TestPolicySealExists_EntryLookupErrorIsReturned(t *testing.T) {
+	configDir := t.TempDir()
+	sealPath := PolicyHMACPath(configDir)
+
+	for _, wantErr := range []error{syscall.EACCES, syscall.EIO} {
+		for name, failing := range map[string]string{"seal": sealPath, "config directory": configDir} {
+			t.Run(name+", "+wantErr.Error(), func(t *testing.T) {
+				lstat := func(path string) (os.FileInfo, error) {
+					if path == failing {
+						return nil, &os.PathError{Op: "lstat", Path: path, Err: wantErr}
+					}
+					return os.Lstat(path)
+				}
+
+				sealed, err := policySealExists(configDir, os.Stat, lstat)
+				require.ErrorIs(t, err, wantErr)
+				assert.NotErrorIs(t, err, os.ErrNotExist)
+				assert.False(t, sealed)
+			})
+		}
+	}
+}
+
+// TestPolicySealExists_NoEntryAtAllIsReturned covers a path of which not even
+// the top can be found, such as a volume that is not there.
+func TestPolicySealExists_NoEntryAtAllIsReturned(t *testing.T) {
+	missing := func(path string) (os.FileInfo, error) {
+		return nil, &os.PathError{Op: "stat", Path: path, Err: syscall.ENOENT}
+	}
+
+	sealed, err := policySealExists(t.TempDir(), missing, missing)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	assert.False(t, sealed)
+}
+
+// TestPolicySealExists_SealCreatedBetweenLookups writes the seal after the
+// first lookup missed it: the later lookups find it, so it is reported.
+func TestPolicySealExists_SealCreatedBetweenLookups(t *testing.T) {
+	configDir := t.TempDir()
+	lstat := func(path string) (os.FileInfo, error) {
+		if err := os.WriteFile(PolicyHMACPath(configDir), nil, 0600); err != nil {
+			return nil, err
+		}
+		return os.Lstat(path)
+	}
+
+	sealed, err := policySealExists(configDir, os.Stat, lstat)
+	require.NoError(t, err)
+	assert.True(t, sealed)
+}
+
 // danglingSealDir returns a config directory whose seal path is a symbolic
 // link to a file that does not exist.
 func danglingSealDir(t *testing.T) string {

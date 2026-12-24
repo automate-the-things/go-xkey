@@ -15,6 +15,7 @@ package config
 
 import (
 	"os"
+	"path/filepath"
 	"syscall"
 	"testing"
 
@@ -163,6 +164,19 @@ func TestLoadVerifiedPolicy_DanglingSealLinkIsRefused(t *testing.T) {
 			assert.Nil(t, vp)
 		})
 	}
+}
+
+// TestLoadVerifiedPolicy_ConfigDirBelowDanglingLinkIsRefused covers a config
+// directory that cannot be reached because a link above it has no target.
+func TestLoadVerifiedPolicy_ConfigDirBelowDanglingLinkIsRefused(t *testing.T) {
+	link := filepath.Join(t.TempDir(), "link")
+	require.NoError(t, os.Symlink("absent", link))
+
+	vp, err := LoadVerifiedPolicy(permissiveEnterpriseConfig(), filepath.Join(link, "xkey"), "")
+	require.ErrorIs(t, err, ErrPolicyUnverifiable)
+	assert.ErrorIs(t, err, os.ErrNotExist)
+	assert.NotErrorIs(t, err, ErrPolicySOPINRequired)
+	assert.Nil(t, vp)
 }
 
 func TestLoadVerifiedPolicy_NilConfigIsRefused(t *testing.T) {
