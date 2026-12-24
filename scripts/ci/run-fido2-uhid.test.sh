@@ -4,8 +4,9 @@
 # passes only a log that shows each of the three tests passed, and names the
 # test that did not. It also proves `install` stops at a wrong hash and
 # refuses a fido2-token of another version, and that `test` gives go the
-# variables it needs, with stubs in place of go, sudo and every tool that
-# downloads, builds or installs. No uhid device, no network, no root.
+# variables it needs and fails when go or the log does, with stubs in place of go, sudo and every tool that
+# downloads, builds or installs. Last, it reads ci.yml: the job's tier and
+# masks, and CI Gate's verdict on a skipped job. No uhid device, no network, no root.
 set -uo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 SCRIPT="$ROOT/scripts/ci/run-fido2-uhid.sh"
@@ -23,8 +24,8 @@ has() { case $OUT in *"$2"*) ok "$1" ;; *) no "$1" "$2" "$OUT" ;; esac; }
 hasnt() { case $OUT in *"$2"*) no "$1" "no '$2'" "$OUT" ;; *) ok "$1" ;; esac; }
 section() { printf '\n%s\n' "$1"; }
 
-WORK=$(mktemp -d)
-trap 'rm -rf "$WORK"' EXIT
+WORK=$(mktemp -d) || exit 1
+trap 'rm -rf "${WORK:?}"' EXIT
 LOG="$WORK/log"
 R=TestFIDO2_RegisterAndSign
 M=TestFIDO2_MakeCredential
@@ -36,13 +37,13 @@ result() { printf '=== RUN   %s\n--- %s: %s (1.23s)\n' "$2" "$1" "$2"; }
 check() { OUT=$("$SCRIPT" check "$LOG" 2>&1); RC=$?; }
 
 section "all three passed"
-{ result PASS "$R"; result PASS "$M"; result PASS "$G"; echo PASS; } >"$LOG"
+{ result PASS "$R"; result PASS "$M"; result PASS "$G"; echo PASS; } >"${LOG:?}"
 check
 eq "check passes" 0 "$RC"
 for t in "$R" "$M" "$G"; do has "it names $t" "passed: $t"; done
 
 section "one skipped"
-{ result PASS "$R"; result SKIP "$M"; result PASS "$G"; echo PASS; } >"$LOG"
+{ result PASS "$R"; result SKIP "$M"; result PASS "$G"; echo PASS; } >"${LOG:?}"
 check
 fails "check fails" "$RC"
 has "it reports the skip" "::error::a FIDO2 daemon test was skipped"
@@ -56,38 +57,38 @@ section "a skipped subtest under three passes"
 	result PASS "$M"
 	result PASS "$G"
 	echo PASS
-} >"$LOG"
+} >"${LOG:?}"
 check
 fails "check fails" "$RC"
 has "it names the skipped subtest" "--- SKIP: $R/pin"
 
 section "one missing"
-{ result PASS "$R"; result PASS "$M"; echo PASS; } >"$LOG"
+{ result PASS "$R"; result PASS "$M"; echo PASS; } >"${LOG:?}"
 check
 fails "check fails" "$RC"
 has "it names the missing test" "::error::$G did not pass"
 hasnt "it reports no skip" "was skipped"$'\n'
 
 section "a longer test name does not stand for a missing one"
-{ result PASS "$R"; result PASS "$M"; result PASS "${G}Twice"; echo PASS; } >"$LOG"
+{ result PASS "$R"; result PASS "$M"; result PASS "${G}Twice"; echo PASS; } >"${LOG:?}"
 check
 fails "check fails" "$RC"
 has "it names the missing test" "::error::$G did not pass"
 
 section "one failed"
-{ result FAIL "$R"; result PASS "$M"; result PASS "$G"; echo FAIL; } >"$LOG"
+{ result FAIL "$R"; result PASS "$M"; result PASS "$G"; echo FAIL; } >"${LOG:?}"
 check
 fails "check fails" "$RC"
 has "it names the failed test" "::error::$R did not pass"
 
 section "an empty log"
-: >"$LOG"
+: >"${LOG:?}"
 check
 fails "check fails" "$RC"
 for t in "$R" "$M" "$G"; do has "it names $t" "::error::$t did not pass"; done
 
 section "a log that is not there"
-rm -f "$LOG"
+rm -f "${LOG:?}"
 check
 fails "check fails" "$RC"
 has "it names the log" "::error::no test log at $LOG"
@@ -98,7 +99,7 @@ STUBS="$WORK/bin"
 SECURE="$WORK/secure"
 mkdir "$STUBS" "$SECURE"
 stub() { # NAME [BODY]
-	printf '#!/bin/sh\necho %s >>"%s/calls"\n%s\n' "$1" "$WORK" "${2:-}" >"$STUBS/$1"
+	printf '#!/bin/sh\necho %s >>"%s/calls"\n%s\n' "$1" "$WORK" "${2:-}" >"${STUBS:?}/${1:?}"
 	chmod +x "$STUBS/$1"
 }
 for t in tar cmake make ldconfig; do stub "$t"; done
@@ -112,13 +113,13 @@ stub id '[ "$1" = -u ] && echo 1000 || echo runner'
 stub sudo "[ \"\$1\" != -E ] || shift
 echo \"sudo: preserving the entire environment is not supported, '-E' is ignored\" >&2
 exec env -i 'PATH=$SECURE:$STUBS:/usr/sbin:/usr/bin:/sbin:/bin' HOME=/root \"\$@\""
-printf '#!/bin/sh\necho 0.0.2 >&2\n' >"$SECURE/fido2-token"
+printf '#!/bin/sh\necho 0.0.2 >&2\n' >"${SECURE:?}/fido2-token"
 chmod +x "$SECURE/fido2-token"
 # shellcheck disable=SC2016 # expanded by the stub
-stub curl 'while [ $# -gt 0 ]; do [ "$1" != -o ] || echo other >"$2"; shift; done'
+stub curl 'while [ $# -gt 0 ]; do [ "$1" != -o ] || echo other >"${2:?}"; shift; done'
 # install runs the script's install on the stubs; OUT and RC hold its result.
 install() {
-	: >"$WORK/calls"
+	: >"${WORK:?}/calls"
 	OUT=$(TMPDIR="$WORK" PATH="$STUBS:$PATH" "$SCRIPT" install 2>&1)
 	RC=$?
 }
@@ -149,12 +150,12 @@ has "it names both versions" "reports '0.0.1', not the pinned libfido2 $VERSION"
 
 section "test: what go gets through sudo"
 # go writes its environment and the log of three passed tests.
-{ result PASS "$R"; result PASS "$M"; result PASS "$G"; echo PASS; } >"$LOG"
+{ result PASS "$R"; result PASS "$M"; result PASS "$G"; echo PASS; } >"${LOG:?}"
 stub go "env >'$WORK/env'
 cat '$LOG'"
 # runtests [NAME=VALUE...] runs the script's test on the stubs.
 runtests() {
-	: >"$WORK/env"
+	: >"${WORK:?}/env"
 	OUT=$(env -u GOTOOLCHAIN "$@" TMPDIR="$WORK" PATH="$STUBS:$PATH" "$SCRIPT" test 2>&1)
 	RC=$?
 }
@@ -170,6 +171,83 @@ for t in GOCACHE GOMODCACHE GOPATH EXAMPLE_TOKEN; do eq "$t of the user does not
 runtests
 eq "without GOTOOLCHAIN the tests pass too" 0 "$RC"
 eq "an unset GOTOOLCHAIN stays unset" "no GOTOOLCHAIN" "$(var GOTOOLCHAIN)"
+
+section "test: go exits 0 and one test was skipped"
+{ result PASS "$R"; result SKIP "$M"; result PASS "$G"; echo PASS; } >"${LOG:?}"
+runtests
+fails "test fails" "$RC"
+has "it reports the skip" "::error::a FIDO2 daemon test was skipped"
+
+section "test: go fails and all three tests passed"
+# As when the package fails after its tests, in TestMain or by its timeout.
+{ result PASS "$R"; result PASS "$M"; result PASS "$G"; echo FAIL; } >"${LOG:?}"
+stub go "cat '$LOG'
+exit 1"
+runtests
+fails "test fails" "$RC"
+for t in "$R" "$M" "$G"; do has "its log shows $t" "passed: $t"; done
+
+# The job in ci.yml and what CI Gate makes of its result.
+CI="$ROOT/.github/workflows/ci.yml"
+# job prints the fido2-uhid job.
+job() { awk '/^  [^ ]/ { on = ($0 == "  fido2-uhid:") } on' "$CI"; }
+# gatescript prints the gate's script, with $UHID as the result of this job
+# and success as that of every other.
+gatescript() {
+	# shellcheck disable=SC2016 # expanded by the gate's script
+	awk '
+		/^      - name: / { step = ($0 == "      - name: Fail closed on any non-success"); on = 0 }
+		on && /^ {0,9}[^ ]/ { exit }
+		on { print substr($0, 11) }
+		step && $0 == "        run: |" { on = 1 }
+	' "$CI" | sed -E \
+		-e 's/\$\{\{ needs\.fido2-uhid\.result \}\}/$UHID/' \
+		-e 's/\$\{\{ needs\.[a-z-]+\.result \}\}/success/'
+}
+gatescript >"${WORK:?}/gate"
+# gate RESULT [NAME=VALUE...] runs the gate on a pull request of the full
+# tier, but for the values given; OUT and RC hold its result.
+gate() {
+	local result=$1
+	shift
+	OUT=$(env UHID="$result" FULL_TIER=true NIGHTLY=false DRAFT=false SCHEDULE=false \
+		SCHEDULE_GUARD=run PROOF= DOCS_ONLY=false LINT_GATES_SEL=true INTEGRATION_SEL=true \
+		CODE_SEL=true GO_SEL=true IT_NONE=false PULL=true DIFF_EVENT=true QUEUE=false \
+		MQ_SKIP= MQ_PROOF= TOOLCHAIN_HIT=true RUNNER_DOCKER= SERVER_URL=https://github.com \
+		"$@" bash -e "$WORK/gate" 2>&1)
+	RC=$?
+}
+
+section "ci.yml: the job"
+TIER=$(sed -nE 's/^  CI_FULL_TIER: \$\{\{ (.*) \}\}$/\1/p' "$CI")
+has_tier() { case $(job | grep '^    if: ') in *" && $TIER }}") echo yes ;; *) echo no ;; esac; }
+eq "CI_FULL_TIER is read" yes "$([ -n "$TIER" ] && echo yes || echo no)"
+eq "its if: ends with CI_FULL_TIER's expression" yes "$(has_tier)"
+eq "the masks come directly after the checkout" \
+	"uses: actions/checkout|name: Mask the forge credentials|name: Mask the LAN addresses|name: Load uhid on the runner" \
+	"$(job | sed -nE 's/^      - ([^@]*).*/\1/p' | head -n 4 | paste -sd '|')"
+eq "the LAN mask is the script's" 1 "$(job | grep -cxF '        run: scripts/ci-mask-lan.sh')"
+
+section "CI Gate on the result of the job"
+gate success
+eq "a passed job passes" 0 "$RC"
+has "it checked the job" "OK   fido2-uhid"
+gate skipped FULL_TIER=false
+eq "a skip on the fast tier passes" 0 "$RC"
+has "it says why" "SKIP fido2-uhid (full tier not selected)"
+gate skipped DOCS_ONLY=true INTEGRATION_SEL=false
+eq "a skip on a docs-only ci:full pull request passes" 0 "$RC"
+gate skipped
+fails "a skip on a ci:full pull request fails" "$RC"
+has "it names the job" "FAIL fido2-uhid (skipped)"
+gate skipped PULL=false QUEUE=true
+fails "a skip in the merge queue fails" "$RC"
+gate skipped PULL=false DIFF_EVENT=false
+fails "a skip on main fails" "$RC"
+for r in failure cancelled; do
+	gate "$r" FULL_TIER=false
+	fails "$r fails on every tier" "$RC"
+done
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
