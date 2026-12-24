@@ -10,6 +10,8 @@ export function EmitEvent(arg1:events.Event):Promise<void>;
 
 export function GetConfig():Promise<services.GUIConfigData>;
 
+export function GetStartupError():Promise<string>;
+
 export function GetStatus():Promise<services.AppStatus>;
 
 export function GetTheme():Promise<string>;

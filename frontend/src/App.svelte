@@ -8,6 +8,7 @@
   import ExtensionPairingDialog from '$lib/components/ExtensionPairingDialog.svelte';
   import VaultBrowserRequestDialog from '$lib/components/VaultBrowserRequestDialog.svelte';
   import AppLockOverlay from '$lib/components/AppLockOverlay.svelte';
+  import StartupErrorBanner from '$lib/components/StartupErrorBanner.svelte';
   import Icon from '$lib/components/Icon.svelte';
   import XKeyBrandIcon from '$lib/components/XKeyBrandIcon.svelte';
   import TouchButton from '$lib/components/TouchButton.svelte';
@@ -464,6 +465,7 @@
 
 <Toast />
 <AppLockOverlay />
+<StartupErrorBanner />
 <ShutdownOverlay />
 <VaultBrowserRequestDialog
   bind:open={vaultRequestOpen}

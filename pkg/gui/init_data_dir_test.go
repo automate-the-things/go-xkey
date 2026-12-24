@@ -313,6 +313,7 @@ func TestStartDataDirServices_AuditSinkFailureStopsStartup(t *testing.T) {
 	assert.False(t, app.dataReady.Load(), "post-data-dir startup must not run")
 	assert.False(t, app.dataDirInit)
 	assert.Nil(t, app.staticpwStore)
+	assert.Contains(t, app.GetStartupError(), "audit store unavailable")
 }
 
 // A second xkey on the same data dir cannot open the same audit chain: the
