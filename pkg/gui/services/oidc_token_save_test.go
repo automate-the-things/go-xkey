@@ -19,12 +19,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -47,8 +49,13 @@ func (refusingTokenStore) Save(string, *oidc.TokenResponse) error {
 	return errTokenStoreRefused
 }
 
+// refusedCode is the authorization code the token endpoint of a tokenIssuer
+// refuses.
+const refusedCode = "refused-code"
+
 // tokenIssuer serves discovery and a token endpoint that answers every
-// request with a new access token and a rotated refresh token.
+// request, but one with refusedCode, with a new access token and a rotated
+// refresh token.
 func tokenIssuer(t *testing.T) *httptest.Server {
 	t.Helper()
 	var server *httptest.Server
@@ -63,6 +70,11 @@ func tokenIssuer(t *testing.T) *httptest.Server {
 				"jwks_uri":               server.URL + "/jwks",
 			}))
 		case "/token":
+			if r.FormValue("code") == refusedCode {
+				w.WriteHeader(http.StatusBadRequest)
+				assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"error": "invalid_grant"}))
+				return
+			}
 			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{
 				"access_token":  "new-access",
 				"refresh_token": "new-refresh",
@@ -91,23 +103,38 @@ func markerScript(t *testing.T) (script string, ran func() bool) {
 // answerCallback is a browser that signs in at once: it calls the redirect
 // URL of the authorization request with a code and the request's state.
 func answerCallback(authURL string) error {
-	parsed, err := url.Parse(authURL)
-	if err != nil {
-		return err
-	}
-	query := parsed.Query()
-	answer := url.Values{"code": {"auth-code"}, "state": {query.Get("state")}}
-	resp, err := http.Get(query.Get("redirect_uri") + "?" + answer.Encode())
-	if err != nil {
-		return err
-	}
-	return resp.Body.Close()
+	_, err := callbackPage(authURL, "auth-code", "")
+	return err
 }
 
-// loginService returns a service with provider "p", completed from entry, whose
-// login serves its callback on a listener the test binds here and never lets
-// go of, so no other process can take the port before the login.
-func loginService(t *testing.T, store oidc.TokenStore, browserOpen BrowserOpenFunc, entry *OIDCProviderEntry) *OIDCService {
+// callbackPage calls the redirect URL of the authorization request with code
+// and the request's state, and returns the page the login answers with. A
+// non-empty addr is called in place of the redirect URL's own host and port.
+func callbackPage(authURL, code, addr string) (string, error) {
+	parsed, err := url.Parse(authURL)
+	if err != nil {
+		return "", err
+	}
+	query := parsed.Query()
+	target, err := url.Parse(query.Get("redirect_uri"))
+	if err != nil {
+		return "", err
+	}
+	if addr != "" {
+		target.Host = addr
+	}
+	target.RawQuery = url.Values{"code": {code}, "state": {query.Get("state")}}.Encode()
+	resp, err := http.Get(target.String())
+	if err != nil {
+		return "", err
+	}
+	page, err := io.ReadAll(resp.Body)
+	return string(page), errors.Join(err, resp.Body.Close())
+}
+
+// callbackListener returns a listener on a free loopback port. The test hands
+// it, still open, to the login, so no other process can take the port before.
+func callbackListener(t *testing.T) net.Listener {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -117,6 +144,15 @@ func loginService(t *testing.T, store oidc.TokenStore, browserOpen BrowserOpenFu
 			assert.ErrorIs(t, closeErr, net.ErrClosed)
 		}
 	})
+	return listener
+}
+
+// loginService returns a service with provider "p", completed from entry, whose
+// login serves its callback on a listener the test binds here and never lets
+// go of, so no other process can take the port before the login.
+func loginService(t *testing.T, store oidc.TokenStore, browserOpen BrowserOpenFunc, entry *OIDCProviderEntry) *OIDCService {
+	t.Helper()
+	listener := callbackListener(t)
 
 	svc := NewOIDCService(nil)
 	t.Cleanup(func() { assert.NoError(t, svc.StopAllRefresh()) })
@@ -222,7 +258,9 @@ func TestOIDCService_Login_StoreRemovedDuringSignIn(t *testing.T) {
 	result := loginResult(t, svc, "p")
 	assert.False(t, result.Success)
 	assert.Nil(t, result.Token)
-	assert.Equal(t, ErrOIDCTokenStoreUnavailable.Error(), result.Error)
+	assert.Contains(t, result.Error, ErrOIDCTokenStoreUnavailable.Error())
+	assert.Contains(t, result.Error, "removed or replaced during the sign-in")
+	assert.Contains(t, result.Error, "were not stored")
 	_, err := store.Load(issuer.URL)
 	assert.ErrorIs(t, err, oidc.ErrTokenNotFound, "the removed store received the tokens")
 	assert.Never(t, func() bool { return scriptRan() || refreshRuns(svc) },
@@ -232,6 +270,105 @@ func TestOIDCService_Login_StoreRemovedDuringSignIn(t *testing.T) {
 // TestOIDCService_Login_NoStoreStartsNoListener proves a login without a
 // token store ends before the callback listener: the callback port is taken,
 // so a login that tried to bind it would report the bind instead.
+// saveHookStore calls onSave at the start of every save of the store it wraps.
+type saveHookStore struct {
+	oidc.TokenStore
+	onSave func()
+}
+
+func (s saveHookStore) Save(issuer string, tokens *oidc.TokenResponse) error {
+	s.onSave()
+	return s.TokenStore.Save(issuer, tokens)
+}
+
+// TestOIDCService_Login_StoreChangedDuringLogin proves a login fails, and
+// starts neither the script nor the auto-refresh, when its store is no longer
+// the active one: removed or replaced while its save is held open, or replaced
+// while the browser is. The held step goes on only once the store has changed.
+func TestOIDCService_Login_StoreChangedDuringLogin(t *testing.T) {
+	tests := []struct {
+		name string
+		// duringSave holds the save open for the change, not the browser.
+		duringSave bool
+		// replace puts another store in place; otherwise there is none left.
+		replace   bool
+		wantError string
+	}{
+		{name: "removed during the save", duringSave: true, wantError: "may still be in the previous store"},
+		{name: "replaced during the save", duringSave: true, replace: true, wantError: "may still be in the previous store"},
+		{name: "replaced while the browser is open", replace: true, wantError: "were not stored"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			issuer := tokenIssuer(t)
+			script, scriptRan := markerScript(t)
+			before, after := newTestOIDCTokenStore(t), newTestOIDCTokenStore(t)
+			held, changed := make(chan struct{}), make(chan struct{})
+			hold := func() {
+				close(held)
+				<-changed
+			}
+			var store oidc.TokenStore = before
+			browserOpen := answerCallback
+			if tt.duringSave {
+				store = saveHookStore{TokenStore: before, onSave: hold}
+			} else {
+				browserOpen = func(authURL string) error {
+					hold()
+					return answerCallback(authURL)
+				}
+			}
+			svc := loginService(t, store, browserOpen,
+				&OIDCProviderEntry{Issuer: issuer.URL, Exec: script, AutoRefresh: 3600})
+			go func() {
+				<-held
+				if tt.replace {
+					svc.SetTokenStore(after)
+				} else {
+					svc.SetTokenStore(nil)
+				}
+				close(changed)
+			}()
+
+			result := loginResult(t, svc, "p")
+			assert.False(t, result.Success)
+			assert.Nil(t, result.Token)
+			assert.Contains(t, result.Error, ErrOIDCTokenStoreUnavailable.Error())
+			assert.Contains(t, result.Error, "removed or replaced during the sign-in")
+			assert.Contains(t, result.Error, tt.wantError)
+
+			_, err := after.Load(issuer.URL)
+			assert.ErrorIs(t, err, oidc.ErrTokenNotFound, "the new store received the tokens")
+			_, err = before.Load(issuer.URL)
+			if tt.duringSave {
+				assert.NoError(t, err, "the error says the previous store has the tokens")
+			} else {
+				assert.ErrorIs(t, err, oidc.ErrTokenNotFound, "the previous store received the tokens")
+			}
+			assert.Never(t, func() bool { return scriptRan() || refreshRuns(svc) },
+				time.Second, 20*time.Millisecond, "the script or the auto-refresh started")
+		})
+	}
+}
+
+// TestOIDCService_Login_CallbackPageClaimsNoSuccess proves the page the
+// browser shows at the callback claims no success: it is written before the
+// token exchange, which fails here.
+func TestOIDCService_Login_CallbackPageClaimsNoSuccess(t *testing.T) {
+	var page string
+	svc := loginService(t, newTestOIDCTokenStore(t), func(authURL string) error {
+		var err error
+		page, err = callbackPage(authURL, refusedCode, "")
+		return err
+	}, &OIDCProviderEntry{Issuer: tokenIssuer(t).URL})
+
+	result := loginResult(t, svc, "p")
+	assert.False(t, result.Success)
+	assert.Contains(t, result.Error, "invalid_grant")
+	assert.Contains(t, page, "Sign-in received")
+	assert.NotContains(t, strings.ToLower(page), "success")
+}
+
 func TestOIDCService_Login_NoStoreStartsNoListener(t *testing.T) {
 	taken, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)

@@ -210,18 +210,21 @@ type OIDCService struct {
 	dataDir       string
 	backend       xkms.StorageBackend
 	backendPrefix string
-	// tokenStoreMu guards tokenStore. It is a leaf lock, held only for the
-	// read or the replacement of the field: never during a store call, and
-	// no other lock is taken under it.
+	// tokenStoreMu guards tokenStore and tokenStoreChanges. It is a leaf
+	// lock, held only for the read or the replacement of the fields: never
+	// during a store call, and no other lock is taken under it.
 	tokenStoreMu sync.Mutex
 	tokenStore   oidc.TokenStore
-	providers    map[string]*OIDCProviderEntry
-	providersMu  sync.RWMutex
-	refreshProcs map[string]*refreshProcess
-	refreshMu    sync.Mutex
-	browserOpen  BrowserOpenFunc
-	callback     oidc.Callback
-	callbackErr  error
+	// tokenStoreChanges counts the calls of SetTokenStore, so that a login
+	// can tell whether the store it took is still the active one.
+	tokenStoreChanges uint64
+	providers         map[string]*OIDCProviderEntry
+	providersMu       sync.RWMutex
+	refreshProcs      map[string]*refreshProcess
+	refreshMu         sync.Mutex
+	browserOpen       BrowserOpenFunc
+	callback          oidc.Callback
+	callbackErr       error
 
 	// awsAuthorizeEndpoint and awsTokenEndpoint override the AWS sign-in
 	// endpoints Login uses for OIDCProviderTypeAWS providers; empty means
@@ -363,20 +366,46 @@ func newOIDCTokenStore(kv qrdbsdk.KVStore) (oidc.TokenStore, error) {
 }
 
 // SetTokenStore replaces the token store; nil removes it. An operation that
-// already took the store finishes on the one it took.
+// already took the store finishes on the one it took, except a login, which
+// fails: its tokens would not be in the active store.
 func (s *OIDCService) SetTokenStore(store oidc.TokenStore) {
 	s.tokenStoreMu.Lock()
 	defer s.tokenStoreMu.Unlock()
 	s.tokenStore = store
+	s.tokenStoreChanges++
 }
 
 // currentTokenStore returns the token store, nil when there is none. A caller
 // takes it once, checks that value and uses that same value, because the
 // field can be replaced at any time.
 func (s *OIDCService) currentTokenStore() oidc.TokenStore {
+	store, _ := s.tokenStoreAndChanges()
+	return store
+}
+
+// tokenStoreAndChanges returns the token store together with the number of
+// times it was set. While that number stays the same, the store is still the
+// active one.
+func (s *OIDCService) tokenStoreAndChanges() (oidc.TokenStore, uint64) {
 	s.tokenStoreMu.Lock()
 	defer s.tokenStoreMu.Unlock()
-	return s.tokenStore
+	return s.tokenStore, s.tokenStoreChanges
+}
+
+// loginStoreChanged returns the failed result of a login whose token store,
+// taken when SetTokenStore had been called changes times, is no longer the
+// active one, and nil while it is. The error ends with tokens, which says
+// where the tokens of the login are.
+func (s *OIDCService) loginStoreChanged(providerName string, changes uint64, tokens string) *OIDCLoginResult {
+	if _, now := s.tokenStoreAndChanges(); now == changes {
+		return nil
+	}
+	err := &SentinelCauseError{
+		Sentinel: ErrOIDCTokenStoreUnavailable,
+		Cause:    &MessageError{Msg: "it was removed or replaced during the sign-in; " + tokens},
+	}
+	s.log.Warn("login failed: token store changed", "provider", providerName, "error", err)
+	return &OIDCLoginResult{Success: false, Error: err.Error()}
 }
 
 // SetContext is called by the Wails startup lifecycle hook.
@@ -650,7 +679,8 @@ func (s *OIDCService) Login(providerName string) (*OIDCLoginResult, error) {
 
 	// The script and the auto-refresh read the tokens from the store, so a
 	// login without one cannot succeed: it is refused before the browser opens.
-	if s.currentTokenStore() == nil {
+	store, storeChanges := s.tokenStoreAndChanges()
+	if store == nil {
 		s.log.Warn("login refused: token store unavailable", "provider", providerName)
 		return &OIDCLoginResult{Success: false, Error: ErrOIDCTokenStoreUnavailable.Error()}, nil
 	}
@@ -759,8 +789,10 @@ func (s *OIDCService) Login(providerName string) (*OIDCLoginResult, error) {
 
 		receivedState.Store(query.Get("state"))
 
-		if writeErr := oidc.WriteCallbackPage(w, oidc.CallbackPage{Title: "Authentication Successful", Message: "You may close this window."}); writeErr != nil {
-			s.log.Debug("failed to write OIDC callback success page", "error", writeErr)
+		// The token exchange and the save are still to come, so the page
+		// does not say how the sign-in ends.
+		if writeErr := oidc.WriteCallbackPage(w, oidc.CallbackPage{Title: "Sign-in received", Message: "The app shows the result. You may close this window."}); writeErr != nil {
+			s.log.Debug("failed to write OIDC callback received page", "error", writeErr)
 		}
 		codeChan <- code
 	}))
@@ -834,17 +866,21 @@ func (s *OIDCService) Login(providerName string) (*OIDCLoginResult, error) {
 	)
 
 	// Store tokens. The script and the auto-refresh below both read them from
-	// the store, so a login whose tokens were not stored has failed. The store
-	// is taken again: it can have been removed or replaced during the sign-in.
-	store := s.currentTokenStore()
-	if store == nil {
-		s.log.Warn("login failed: token store removed during the sign-in", "provider", providerName)
-		return &OIDCLoginResult{Success: false, Error: ErrOIDCTokenStoreUnavailable.Error()}, nil
+	// the active store, so a login whose tokens are not there has failed: the
+	// store can have been removed or replaced during the sign-in.
+	if failed := s.loginStoreChanged(providerName, storeChanges, "the tokens were not stored"); failed != nil {
+		return failed, nil
 	}
 	if storeErr := store.Save(entry.Issuer, tokenResp); storeErr != nil {
 		s.log.Warn("login failed: token store", "provider", providerName, "error", storeErr)
 		saveErr := &WrappedError{Msg: oidcTokenSaveContext, Err: storeErr}
 		return &OIDCLoginResult{Success: false, Error: saveErr.Error()}, nil
+	}
+	// Tokens saved to a store that was replaced during the save stay there. A
+	// store has no conditional delete, and the new store can share its
+	// storage, so taking them back could remove tokens that others wrote.
+	if failed := s.loginStoreChanged(providerName, storeChanges, "the tokens may still be in the previous store"); failed != nil {
+		return failed, nil
 	}
 
 	// Build token info.
