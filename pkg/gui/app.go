@@ -57,6 +57,7 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/gui/icon"
 	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	"github.com/automate-the-things/go-xkey/pkg/ipc"
+	"github.com/automate-the-things/go-xkey/pkg/luks"
 	"github.com/automate-the-things/go-xkey/pkg/nativemsg"
 	"github.com/automate-the-things/go-xkey/pkg/notify"
 	"github.com/automate-the-things/go-xkey/pkg/oath"
@@ -411,6 +412,9 @@ func applyDataToConfig(base *GUIConfig, d *services.GUIConfigData) *GUIConfig {
 func dataDir() (string, error) {
 	if env := os.Getenv("XKEY_DATA_DIR"); env != "" {
 		dir := filepath.Clean(env)
+		if err := requireDataDirOnVolume(dir); err != nil {
+			return "", err
+		}
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			return "", err
 		}
@@ -421,6 +425,76 @@ func dataDir() (string, error) {
 		return "", err
 	}
 	return h.EnsureDataDir()
+}
+
+// errDataDirOffVolume refuses a data directory outside the encrypted volume:
+// the unlock check covers only the volume, which is mounted at the xKey home.
+var errDataDirOffVolume = errors.New("gui: data directory is not on the encrypted volume")
+
+// volumeOpen and volumeMounted report the state of the encrypted volume; they
+// are variables so that tests need no real mount.
+var (
+	volumeOpen    = luks.IsLUKSOpen
+	volumeMounted = luks.IsMounted
+)
+
+// requireDataDirOnVolume returns errDataDirOffVolume when the xKey home is an
+// encrypted volume and dir, with symlinks resolved, does not lie in it. With
+// plain storage every directory is accepted. It creates nothing.
+func requireDataDirOnVolume(dir string) error {
+	home, err := xhome.ResolvePlanned()
+	if errors.Is(err, xhome.ErrHomeNotResolved) {
+		return nil // no home, so no volume
+	}
+	if err != nil {
+		return err
+	}
+	encrypted, err := homeEncrypted(home)
+	if err != nil || !encrypted {
+		return err
+	}
+	root, err := resolvePlannedPath(home.MountPoint())
+	if err != nil {
+		return err
+	}
+	resolved, err := resolvePlannedPath(dir)
+	if err != nil {
+		return &SentinelCauseError{Sentinel: errDataDirOffVolume, Cause: err}
+	}
+	if rel, err := filepath.Rel(root, resolved); err != nil || !filepath.IsLocal(rel) {
+		return &DetailError{Err: errDataDirOffVolume, Detail: fmt.Sprintf(": %s is outside %s", dir, home.MountPoint())}
+	}
+	return nil
+}
+
+// homeEncrypted reports whether home is an encrypted volume, locked or
+// unlocked. A mounted volume can hide its own container file, which lies in
+// the directory it is mounted on.
+func homeEncrypted(home *xhome.Home) (bool, error) {
+	vol := luks.NewVolumeFromHome(home)
+	exists, err := vol.Lookup()
+	if err != nil || exists {
+		return exists, err
+	}
+	if !volumeOpen(vol.MapperName) {
+		return false, nil
+	}
+	return volumeMounted(vol.MountPoint)
+}
+
+// resolvePlannedPath resolves the symlinks of path. For a path that does not
+// exist yet it resolves the nearest existing parent; a symlink without a
+// target is an error.
+func resolvePlannedPath(path string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if !errors.Is(err, fs.ErrNotExist) {
+		return resolved, err
+	}
+	if _, lerr := os.Lstat(path); !errors.Is(lerr, fs.ErrNotExist) {
+		return "", err
+	}
+	parent, err := resolvePlannedPath(filepath.Dir(path))
+	return filepath.Join(parent, filepath.Base(path)), err
 }
 
 // warnDataLeftInHome warns once when dir, the data directory in use, or else
@@ -851,12 +925,17 @@ func (a *App) initializeDataDir() error {
 	}
 
 	dir := a.dataDir
+	var err error
 	if dir == "" {
-		var err error
 		dir, err = dataDir()
-		if err != nil {
-			return &SentinelCauseError{Sentinel: ErrDataDirInit, Cause: err}
-		}
+	}
+	if err == nil {
+		// Also for a directory resolved earlier: the volume can be newer, and
+		// only the unlocked volume shows the symlinks on it.
+		err = requireDataDirOnVolume(dir)
+	}
+	if err != nil {
+		return &SentinelCauseError{Sentinel: ErrDataDirInit, Cause: err}
 	}
 	a.dataDir = dir
 	if a.appLockService != nil {
@@ -3422,7 +3501,7 @@ var errDataDirStartFailed = errors.New("gui: data directory services did not sta
 // post-data-dir startup tasks. It fails closed on the audit sink: when the
 // barrier is unsealed but the durable audit sink cannot open, no
 // post-data-dir startup runs (no FIDO2 device, dataReady stays false) and
-// it reports false.
+// it reports false. It does the same without a usable data directory.
 func (a *App) startDataDirServices() bool {
 	if err := a.initializeDataDir(); err != nil {
 		if errors.Is(err, ErrAuditSinkUnavailable) {
@@ -3430,6 +3509,11 @@ func (a *App) startDataDirServices() bool {
 			a.EmitEvent(events.NewEvent(events.EventError, map[string]string{
 				"error": "audit store unavailable: " + err.Error(),
 			}))
+			return false
+		}
+		if errors.Is(err, ErrDataDirInit) {
+			a.log.Error("data directory unavailable: startup stopped", "error", err)
+			a.EmitEvent(events.NewEvent(events.EventError, map[string]string{"error": err.Error()}))
 			return false
 		}
 		a.log.Warn("failed to initialize data directory", "error", err)

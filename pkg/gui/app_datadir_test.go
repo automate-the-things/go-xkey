@@ -25,7 +25,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/gui/events"
 	"github.com/automate-the-things/go-xkey/pkg/gui/services"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/auth"
 	"github.com/jeremyhahn/go-xkms/sdk/go/testutil/vaulttest/vaultservice"
@@ -70,6 +72,126 @@ func TestDataDir_EnvironmentVariableNamesAFile(t *testing.T) {
 	_, err := dataDir()
 	var pathErr *os.PathError
 	assert.ErrorAs(t, err, &pathErr)
+}
+
+// With an encrypted home the directory of the variable must lie on the volume,
+// also when a symlink leads there. A refusal leaves nothing on disk.
+func TestDataDir_EncryptedHome(t *testing.T) {
+	for name, tc := range map[string]struct {
+		link, variable string // relative to the parent of the home
+		plain, mounted bool
+		refused        bool
+	}{
+		"outside":                             {variable: "other/data", refused: true},
+		"name of the home as a prefix":        {variable: "home2/data", refused: true},
+		"symlink in the home leads outside":   {link: "other", variable: "home/link/new/data", refused: true},
+		"symlink in the home has no target":   {link: "missing", variable: "home/link", refused: true},
+		"mounted volume hides its container":  {mounted: true, variable: "other/data", refused: true},
+		"inside":                              {variable: "home/moved/data"},
+		"symlink in the home stays inside":    {link: "home", variable: "home/link/moved"},
+		"inside a mounted volume":             {mounted: true, variable: "home/moved"},
+		"outside with plain storage":          {plain: true, variable: "other/data"},
+		"symlink outside, with plain storage": {plain: true, link: "other", variable: "home/link/data"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			home, other := filepath.Join(root, "home"), filepath.Join(root, "other")
+			require.NoError(t, os.Mkdir(home, 0700))
+			require.NoError(t, os.Mkdir(other, 0700))
+			if tc.link != "" {
+				require.NoError(t, os.Symlink(filepath.Join(root, tc.link), filepath.Join(home, "link")))
+			}
+			if tc.mounted {
+				fakeMountedHome(t, true, nil)
+			} else if !tc.plain {
+				require.NoError(t, writeFakeLUKSContainer(filepath.Join(home, "xkey.luks")))
+			}
+			t.Setenv("XKEY_HOME", home)
+			want := filepath.Join(root, tc.variable)
+			t.Setenv("XKEY_DATA_DIR", want)
+
+			dir, err := dataDir()
+			if tc.refused {
+				require.ErrorIs(t, err, errDataDirOffVolume)
+				assert.NoDirExists(t, want)
+				left, err := os.ReadDir(other)
+				require.NoError(t, err)
+				assert.Empty(t, left, "nothing is made outside the volume")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, want, dir)
+			assert.DirExists(t, want)
+		})
+	}
+}
+
+// fakeMountedHome stands in for an open encrypted volume whose mount check
+// gives the results passed.
+func fakeMountedHome(t *testing.T, mounted bool, err error) {
+	t.Helper()
+	open, check := volumeOpen, volumeMounted
+	t.Cleanup(func() { volumeOpen, volumeMounted = open, check })
+	volumeOpen = func(string) bool { return true }
+	volumeMounted = func(string) (bool, error) { return mounted, err }
+}
+
+// Without a home there is no volume; when the home or the state of its volume
+// cannot be found out, no directory is accepted.
+func TestRequireDataDirOnVolume_HomeStates(t *testing.T) {
+	dir := t.TempDir()
+
+	t.Run("no home", func(t *testing.T) {
+		t.Setenv("XKEY_HOME", "")
+		t.Setenv("HOME", "")
+		assert.NoError(t, requireDataDirOnVolume(dir))
+	})
+	t.Run("home cannot be resolved", func(t *testing.T) {
+		gone := filepath.Join(t.TempDir(), "gone")
+		require.NoError(t, os.Mkdir(gone, 0700))
+		t.Chdir(gone)
+		require.NoError(t, os.Remove(gone))
+		t.Setenv("XKEY_HOME", "relative")
+		var resolveErr *xhome.ResolveError
+		assert.ErrorAs(t, requireDataDirOnVolume(dir), &resolveErr)
+	})
+	t.Run("mount state unknown", func(t *testing.T) {
+		t.Setenv("XKEY_HOME", t.TempDir())
+		fakeMountedHome(t, false, os.ErrPermission)
+		assert.ErrorIs(t, requireDataDirOnVolume(dir), os.ErrPermission)
+	})
+	t.Run("home is a symlink without a target", func(t *testing.T) {
+		home := filepath.Join(t.TempDir(), "home")
+		require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "missing"), home))
+		t.Setenv("XKEY_HOME", home)
+		fakeMountedHome(t, true, nil)
+		assert.ErrorIs(t, requireDataDirOnVolume(dir), os.ErrNotExist)
+	})
+}
+
+// The refusal stops the start of the data directory services and reaches the
+// window as an error, also when the directory was resolved before the volume
+// existed.
+func TestApp_StartDataDirServices_RefusesDirectoryOutsideTheVolume(t *testing.T) {
+	for name, resolvedBefore := range map[string]bool{"resolved now": false, "resolved before": true} {
+		t.Run(name, func(t *testing.T) {
+			app, window, _ := windowedApp(t)
+			moved := filepath.Join(t.TempDir(), "data")
+			t.Setenv("XKEY_DATA_DIR", moved)
+			if resolvedBefore {
+				app.dataDir = moved
+			}
+			fakeMountedHome(t, true, nil)
+
+			assert.ErrorIs(t, app.initializeDataDir(), errDataDirOffVolume)
+			assert.ErrorIs(t, app.initializeDataDir(), ErrDataDirInit)
+			assert.False(t, app.startDataDirServices())
+			assert.False(t, app.dataReady.Load(), "nothing starts without the stores")
+			assert.Contains(t, window.Events(), string(events.EventError))
+			assert.Nil(t, app.staticpwStore)
+			assert.NoDirExists(t, moved)
+		})
+	}
 }
 
 // Start-up warns once, naming both directories, when the variable leaves the
