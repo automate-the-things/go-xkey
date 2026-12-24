@@ -66,16 +66,6 @@ type ProofKey interface {
 	GenerateProof(opts *oidc.DPoPProofOptions) (string, error)
 }
 
-// ContextProofKey is a ProofKey that can stop while it signs. A key that waits
-// for a device or a person should be one; a Client then never calls its
-// GenerateProof.
-type ContextProofKey interface {
-	ProofKey
-
-	// GenerateProofContext is GenerateProof, and returns soon after ctx ends.
-	GenerateProofContext(ctx context.Context, opts *oidc.DPoPProofOptions) (string, error)
-}
-
 // HeldKey is a key a KeyHolder gives out.
 type HeldKey struct {
 	// Key signs with the private key, wherever that is held.
@@ -164,47 +154,18 @@ func presentKey(key ProofKey) ProofKey {
 	return key
 }
 
-// signProof returns a proof key signs, or the error of ctx once that has ended.
-//
-// Only a key in memory signs on the calling goroutine. Any other key may wait
-// for a device, so it signs on a goroutine of its own. When ctx ends first,
-// signProof returns and that goroutine goes on until the key returns: at once
-// for a ContextProofKey, and for another key when its device answers or gives
-// up. The late proof or error is dropped. A caller that tries again before then
-// has two calls on the same key.
+// signProof returns a proof key signs, or the error of ctx when that has ended
+// before or while key signs. It calls key directly: a key that waits for a
+// device holds up the caller until the device answers or gives up.
 func signProof(ctx context.Context, key ProofKey, opts *oidc.DPoPProofOptions) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	if software, ok := key.(*oidc.DPoPKey); ok {
-		return software.GenerateProof(opts)
+	proof, err := key.GenerateProof(opts)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", ctxErr
 	}
-
-	generate := func() (string, error) { return key.GenerateProof(opts) }
-	if stoppable, ok := key.(ContextProofKey); ok {
-		generate = func() (string, error) { return stoppable.GenerateProofContext(ctx, opts) }
-	}
-	type outcome struct {
-		proof string
-		err   error
-	}
-	// The buffer lets a late key hand over its outcome with nobody waiting.
-	signed := make(chan outcome, 1)
-	go func() {
-		proof, err := generate()
-		signed <- outcome{proof: proof, err: err}
-	}()
-
-	var result outcome
-	select {
-	case result = <-signed:
-	case <-ctx.Done():
-	}
-	// Both may have been ready.
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	return result.proof, result.err
+	return proof, err
 }
 
 // proofMembers and jwkMembers are the names a proof header and its P-256 key

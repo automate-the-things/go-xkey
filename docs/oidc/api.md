@@ -48,10 +48,9 @@ Exported surface, invariants and tests: [engineering.md](engineering.md).
 - `ClientConfig.KeyThumbprint`: the thumbprint the client's key must have. `Login`
   sets it from the holder's `PublicKey`; for a refresh, set it to
   `LoginResult.KeyThumbprint`. A proof that names another key is not sent
-- `ContextProofKey` (`GenerateProofContext`): a `ProofKey` that stops when the
-  context of the exchange or refresh ends. With any other key the operation
-  returns then too, but the key's call goes on until its device answers or gives
-  up, and what it returns is dropped
+- `Exchange` and `Refresh` call `GenerateProof` directly. They return the error of
+  their context when it has ended before or during that call, and send nothing;
+  a key that waits for a device holds them up until the device answers or gives up
 - `Thumbprint(key *ecdsa.PublicKey) (string, error)`: RFC 7638, P-256 only
 - `Login(ctx context.Context, opts LoginOptions, onAuthURL func(authURL string)) (*LoginResult, error)`;
   `LoginOptions.KeyHolder` makes the DPoP key (nil: a software key), and

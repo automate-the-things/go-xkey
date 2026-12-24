@@ -21,7 +21,6 @@ import (
 	"net/http"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/oidc"
@@ -30,19 +29,6 @@ import (
 
 	"github.com/automate-the-things/go-xkey/pkg/oidc/aws/awstest"
 )
-
-// stoppableKey is a ContextProofKey that waits for a device that never
-// answers, and counts the calls that ended with their context.
-type stoppableKey struct {
-	ProofKey
-	stopped atomic.Int32
-}
-
-func (k *stoppableKey) GenerateProofContext(ctx context.Context, _ *oidc.DPoPProofOptions) (string, error) {
-	<-ctx.Done()
-	k.stopped.Add(1)
-	return "", ctx.Err()
-}
 
 // countingTransport counts the requests that reach it and answers none.
 type countingTransport struct {
@@ -171,63 +157,6 @@ func TestRefresh_ChecksTheExpectedThumbprint(t *testing.T) {
 	assert.NotEmpty(t, provider.Requests())
 }
 
-// TestClient_BlockedSignerReturnsWhenTheContextEnds proves that a signer that
-// does not answer holds up neither operation, and that its late proof is
-// dropped. The bubble fails the test when a goroutine stays blocked.
-func TestClient_BlockedSignerReturnsWhenTheContextEnds(t *testing.T) {
-	software, err := oidc.GenerateDPoPKey()
-	require.NoError(t, err)
-
-	for name, call := range tokenCalls {
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				release := make(chan struct{})
-				var late atomic.Bool
-				client, transport := newCountingClient(t, funcKey(func(opts *oidc.DPoPProofOptions) (string, error) {
-					<-release
-					late.Store(true)
-					return software.GenerateProof(opts)
-				}))
-				ctx, cancel := context.WithCancel(t.Context())
-				defer cancel()
-				returned := make(chan error, 1)
-				go func() { returned <- call(ctx, client) }()
-
-				synctest.Wait()
-				assert.Empty(t, returned)
-				cancel()
-				require.ErrorIs(t, <-returned, context.Canceled)
-				assert.False(t, late.Load())
-
-				close(release)
-				synctest.Wait()
-				assert.True(t, late.Load())
-				assert.Zero(t, transport.requests.Load())
-			})
-		})
-	}
-}
-
-// TestClient_ContextReachesTheSigner proves that a signer that takes a context
-// gets the one of the operation, and so stops with it.
-func TestClient_ContextReachesTheSigner(t *testing.T) {
-	for name, call := range tokenCalls {
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				key := &stoppableKey{}
-				client, transport := newCountingClient(t, key)
-				ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-				defer cancel()
-
-				require.ErrorIs(t, call(ctx, client), context.DeadlineExceeded)
-				synctest.Wait()
-				assert.EqualValues(t, 1, key.stopped.Load())
-				assert.Zero(t, transport.requests.Load())
-			})
-		})
-	}
-}
-
 // TestClient_ProofMadeAsTheContextEndsIsNotSent proves that a proof is dropped
 // when the context ended before the signer returned it.
 func TestClient_ProofMadeAsTheContextEndsIsNotSent(t *testing.T) {
@@ -254,21 +183,17 @@ func TestClient_ProofMadeAsTheContextEndsIsNotSent(t *testing.T) {
 func TestClient_EndedContextAsksNoSigner(t *testing.T) {
 	for name, call := range tokenCalls {
 		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				var asked atomic.Bool
-				client, transport := newCountingClient(t, funcKey(func(*oidc.DPoPProofOptions) (string, error) {
-					asked.Store(true)
-					return "", nil
-				}))
-				ctx, cancel := context.WithCancel(t.Context())
-				cancel()
+			asked := false
+			client, transport := newCountingClient(t, funcKey(func(*oidc.DPoPProofOptions) (string, error) {
+				asked = true
+				return "", nil
+			}))
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
 
-				require.ErrorIs(t, call(ctx, client), context.Canceled)
-				// A signer on its own goroutine would run by now.
-				synctest.Wait()
-				assert.False(t, asked.Load())
-				assert.Zero(t, transport.requests.Load())
-			})
+			require.ErrorIs(t, call(ctx, client), context.Canceled)
+			assert.False(t, asked)
+			assert.Zero(t, transport.requests.Load())
 		})
 	}
 }
