@@ -420,6 +420,37 @@ func TestLoadFromPath_TrustBootstrapWrongType(t *testing.T) {
 	assert.NoError(t, loadConfigText(t, trustConfigYAML).Trust.Bootstrap.DecodeError())
 }
 
+// TestLoadFromPath_TrustBootstrapScalarsNotConverted: a number or a truth
+// value where trust.bootstrap has a text is reported and not turned into one,
+// and an empty setting is one that is not set.
+func TestLoadFromPath_TrustBootstrapScalarsNotConverted(t *testing.T) {
+	for _, tt := range []struct{ section, key string }{
+		{"{per_method_timeout: 0}", "trust.bootstrap.per_method_timeout"},
+		{"{per_method_timeout: 7.25}", "trust.bootstrap.per_method_timeout"},
+		{"{server_url: true}", "trust.bootstrap.server_url"},
+		{"{spki: {pin_sha256: 1234567}}", "trust.bootstrap.spki.pin_sha256"},
+		{"{noise: {server_key: 1234567}}", "trust.bootstrap.noise.server_key"},
+		{"{method_order: 1234567}", "trust.bootstrap.method_order"},
+		{"{method_order: [spki, 1234567]}", "trust.bootstrap.method_order[1]"},
+	} {
+		t.Run(tt.section, func(t *testing.T) {
+			err := loadConfigText(t, "trust:\n  bootstrap: "+tt.section+"\n").Trust.Bootstrap.DecodeError()
+			require.ErrorContains(t, err, tt.key)
+			assert.NotContains(t, err.Error(), "1234567")
+		})
+	}
+	for _, section := range []string{
+		"", "{per_method_timeout: }", "{method_order: }", "{direct: }", `{per_method_timeout: ""}`,
+	} {
+		t.Run("empty "+section, func(t *testing.T) {
+			bootstrap := loadConfigText(t, "trust:\n  bootstrap: "+section+"\n").Trust.Bootstrap
+			require.NoError(t, bootstrap.DecodeError())
+			assert.Empty(t, bootstrap.PerMethodTimeout)
+			assert.Empty(t, bootstrap.MethodOrder)
+		})
+	}
+}
+
 // TestLoadFromPath_WrongTypeElsewhere: a wrong type outside trust.bootstrap
 // still fails the load.
 func TestLoadFromPath_WrongTypeElsewhere(t *testing.T) {
