@@ -122,6 +122,98 @@ func TestSetupCompletion_SOProvisioning_ConfigSaveFails(t *testing.T) {
 	assert.Zero(t, h.eventCount(events.EventSOProvisioningCompleted))
 }
 
+// assertNotProvisioned checks that a failed SO provisioning run leaves the
+// machine at the provisioning step.
+func assertNotProvisioned(t *testing.T, h *provisioningHarness, res *SetupResult) {
+	t.Helper()
+	assert.False(t, res.Success)
+	assert.NoFileExists(t, config.PolicyHMACPath(h.configDir))
+	assert.Zero(t, h.eventCount(events.EventSOProvisioningCompleted))
+	state, err := h.svc.GetStartupState()
+	require.NoError(t, err)
+	assert.Equal(t, "so_provisioning", state.EnterpriseWizardMode)
+}
+
+// The policy could not be stored: the machine stays at provisioning, the
+// result says what is already done, and a second run finishes the work.
+func TestSetupCompletion_SOProvisioning_RunAgain(t *testing.T) {
+	for _, tc := range []struct {
+		name, wantErr string
+		breakConfig   func(t *testing.T, h *provisioningHarness)
+	}{
+		{"load fails", "config load failed", func(t *testing.T, _ *provisioningHarness) {
+			dir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "xkey.yaml"), []byte("policy: [unclosed"), 0o600))
+			config.SetConfigDir(dir)
+		}},
+		{"save fails", "config save failed", func(t *testing.T, _ *provisioningHarness) {
+			breakUnifiedSave(t)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newProvisioningHarness(t, nil)
+			pinSvc := scNewPINServiceWithManager(t)
+			h.svc.SetPINService(pinSvc)
+			goodDir := config.ConfigDir()
+			tc.breakConfig(t, h)
+
+			res, err := h.svc.ApplySOProvisioning(provisioningChoices("passphrase"))
+			require.NoError(t, err)
+			assertNotProvisioned(t, h, res)
+			assert.True(t, containsSubstring(res.Errors, tc.wantErr), "errors: %v", res.Errors)
+			assert.True(t, containsSubstring(res.Errors, "run provisioning again"), "errors: %v", res.Errors)
+			assert.True(t, containsSubstring(res.Warnings, "SO PIN is already set"), "warnings: %v", res.Warnings)
+			assert.True(t, containsSubstring(res.Warnings, "encrypted storage is already created"), "warnings: %v", res.Warnings)
+
+			config.SetConfigDir(goodDir)
+			choices := provisioningChoices("passphrase")
+			choices.OrganizationName = "Example Org"
+			res, err = h.svc.ApplySOProvisioning(choices)
+			require.NoError(t, err)
+			assert.True(t, res.Success, "errors: %v", res.Errors)
+			assert.Equal(t, 1, h.eventCount(events.EventSOProvisioningCompleted))
+			assert.FileExists(t, config.PolicyHMACPath(h.configDir))
+			unified, err := config.Load()
+			require.NoError(t, err)
+			assert.Equal(t, "Example Org", unified.Policy.OrganizationName)
+			state, err := h.svc.GetStartupState()
+			require.NoError(t, err)
+			assert.Equal(t, "user_onboarding", state.EnterpriseWizardMode)
+		})
+	}
+}
+
+// Without a PIN and a barrier the result does not claim that they are done.
+func TestSetupCompletion_SOProvisioning_ConfigSaveFailsNothingDone(t *testing.T) {
+	h := newProvisioningHarness(t, nil)
+	h.svc.SetPINService(nil)
+	h.svc.SetBarrierService(nil)
+	breakUnifiedSave(t)
+
+	res, err := h.svc.ApplySOProvisioning(provisioningChoices("passphrase"))
+	require.NoError(t, err)
+	assertNotProvisioned(t, h, res)
+	assert.False(t, containsSubstring(res.Warnings, "already"), "warnings: %v", res.Warnings)
+}
+
+// A second run with another SO PIN than the one that is set stops before it
+// writes anything.
+func TestSetupCompletion_SOProvisioning_RunAgainOtherSOPIN(t *testing.T) {
+	h := newProvisioningHarness(t, nil)
+	pinSvc := scNewPINServiceWithManager(t)
+	require.NoError(t, pinSvc.SetSOPIN("", testSOPin))
+	h.svc.SetPINService(pinSvc)
+
+	choices := provisioningChoices("passphrase")
+	choices.SOPin = testSOPin + "9"
+	res, err := h.svc.ApplySOProvisioning(choices)
+	require.NoError(t, err)
+	assertNotProvisioned(t, h, res)
+	assert.True(t, containsSubstring(res.Errors, "enter the SO PIN that is already set"), "errors: %v", res.Errors)
+	assert.Empty(t, dirEntries(t, h.barrierDir))
+	assert.NoError(t, pinSvc.VerifySOPIN(testSOPin), "the SO PIN set first must stay")
+}
+
 func TestSetupCompletion_Onboarding_Success(t *testing.T) {
 	h := newOnboardingHarness(t)
 	saves := h.recordSaves(neverFail)

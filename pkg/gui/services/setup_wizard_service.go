@@ -1339,6 +1339,25 @@ func (s *SetupWizardService) GetStartupState() (result *StartupState, retErr err
 	return state, nil
 }
 
+// provisioningStopped marks a provisioning run failed because its policy could
+// not be stored, and says what a second run finds already done. The caller
+// returns before it writes the policy HMAC: that file is what moves the next
+// launch on to user onboarding.
+func provisioningStopped(result *SetupResult, soPINSet, barrierInitialized bool) *SetupResult {
+	result.Success = false
+	result.Errors = append(result.Errors,
+		"provisioning not finished: resolve the errors above and run provisioning again")
+	if soPINSet {
+		result.Warnings = append(result.Warnings,
+			"the SO PIN is already set: enter the same SO PIN in the next run")
+	}
+	if barrierInitialized {
+		result.Warnings = append(result.Warnings,
+			"encrypted storage is already created: enter the same storage password in the next run")
+	}
+	return result
+}
+
 // ApplySOProvisioning performs the Security Officer provisioning phase of the
 // enterprise setup workflow. It configures the SO PIN, initializes barrier
 // storage, provisions TPM keys (when available), writes the security policy,
@@ -1378,12 +1397,25 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 
 	// Step 3: Configure SO PIN.
 	s.emitSOProvisioningProgress(3, "Configuring SO PIN")
+	soPINSet := false
 	if s.pinSvc != nil {
-		if err := s.pinSvc.SetSOPIN("", choices.SOPin); err != nil {
+		err := s.pinSvc.SetSOPIN("", choices.SOPin)
+		if errors.Is(err, qrdbsdk.ErrPINAlreadySet) {
+			// An earlier run set the SO PIN and failed at a later step. Go
+			// on only with that same PIN: the policy HMAC is keyed with it.
+			if err = s.pinSvc.VerifySOPIN(choices.SOPin); err != nil {
+				result.Errors = append(result.Errors, fmt.Sprintf(
+					"SO PIN setup failed: %v; enter the SO PIN that is already set and run provisioning again", err))
+				result.Success = false
+				return result, nil
+			}
+		}
+		if err != nil {
 			result.Errors = append(result.Errors,
 				fmt.Sprintf("SO PIN setup failed: %v", err))
 			result.Success = false
 		}
+		soPINSet = err == nil
 	} else {
 		result.Errors = append(result.Errors, "PIN service unavailable")
 		result.Success = false
@@ -1393,9 +1425,10 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 	// NOTE: This step must run AFTER TPM provisioning (steps 1-2) because the
 	// TPM2 sealing strategy requires a provisioned SRK to seal the root key.
 	s.emitSOProvisioningProgress(4, "Initializing built-in encryption")
+	barrierInitialized := false
 	if s.barrierSvc != nil {
 		barrierPW := choices.BarrierPassword
-		s.initBarrier(barrierPW, barrierStrategyForSealer(choices.SealerBackend), result)
+		barrierInitialized, _, _ = s.initBarrier(barrierPW, barrierStrategyForSealer(choices.SealerBackend), result)
 	} else {
 		result.Warnings = append(result.Warnings, "barrier service unavailable")
 	}
@@ -1456,14 +1489,13 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 	if loadErr != nil {
 		result.Errors = append(result.Errors,
 			fmt.Sprintf("config load failed: %v", loadErr))
-		result.Success = false
-	} else {
-		cfg.Policy = *policy
-		if saveErr := config.Save(cfg); saveErr != nil {
-			result.Errors = append(result.Errors,
-				fmt.Sprintf("config save failed: %v", saveErr))
-			result.Success = false
-		}
+		return provisioningStopped(result, soPINSet, barrierInitialized), nil
+	}
+	cfg.Policy = *policy
+	if saveErr := config.Save(cfg); saveErr != nil {
+		result.Errors = append(result.Errors,
+			fmt.Sprintf("config save failed: %v", saveErr))
+		return provisioningStopped(result, soPINSet, barrierInitialized), nil
 	}
 
 	// Step 7: Compute and write the policy HMAC.
