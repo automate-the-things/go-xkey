@@ -337,6 +337,47 @@ func TestAutoUnsealService_Disable_BlobDeleteFails_StillClearsConfig(t *testing.
 	assert.Empty(t, savedCfg.AutoUnsealBlobID)
 }
 
+func TestAutoUnsealService_Disable_KeepsTheBlobIDUntilTheBlobIsDeleted(t *testing.T) {
+	sealSvc, backend := newFaultySealService(t)
+	autoSvc := NewAutoUnsealService(sealSvc, NewStorageService())
+	cfg := testConfigDataWithAutoUnseal("kept")
+	autoSvc.SetConfigFunc(func() *GUIConfigData { return cfg })
+	autoSvc.SetConfigSaveFunc(func(c *GUIConfigData) error {
+		cfg = c
+		return nil
+	})
+
+	backend.getErr["sealed/kept"] = errSealTestStorage
+	assert.ErrorIs(t, autoSvc.Disable(), errSealTestStorage)
+	assert.Equal(t, "kept", cfg.AutoUnsealBlobID)
+	assert.True(t, cfg.AutoUnsealEnabled)
+
+	delete(backend.getErr, "sealed/kept")
+	require.NoError(t, autoSvc.Disable())
+	assert.Empty(t, cfg.AutoUnsealBlobID)
+	assert.False(t, cfg.AutoUnsealEnabled)
+	_, err := sealSvc.loadBlobByID("kept")
+	assert.ErrorIs(t, err, ErrSealBlobNotFound)
+}
+
+func TestAutoUnsealService_Disable_ABlobThatCannotExistCompletes(t *testing.T) {
+	for _, id := range []string{"missing", "../not-an-id"} {
+		t.Run(id, func(t *testing.T) {
+			sealSvc, _ := newFaultySealService(t)
+			autoSvc := NewAutoUnsealService(sealSvc, NewStorageService())
+			cfg := testConfigDataWithAutoUnseal(id)
+			autoSvc.SetConfigFunc(func() *GUIConfigData { return cfg })
+			autoSvc.SetConfigSaveFunc(func(c *GUIConfigData) error {
+				cfg = c
+				return nil
+			})
+			require.NoError(t, autoSvc.Disable())
+			assert.Empty(t, cfg.AutoUnsealBlobID)
+			assert.False(t, cfg.AutoUnsealEnabled)
+		})
+	}
+}
+
 func TestAutoUnsealService_Disable_ConfigSaveFails(t *testing.T) {
 	mock := defaultSealMock()
 	autoSvc, _, _ := newAutoUnsealTestSvc(t, mock)

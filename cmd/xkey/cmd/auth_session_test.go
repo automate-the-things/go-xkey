@@ -26,6 +26,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -416,6 +417,173 @@ func TestAuthSession_UnreadableCAFile(t *testing.T) {
 	}
 }
 
+// --- the server the tokens go to ---
+
+func storeOldSessionFrom(t *testing.T, serverURL, serverID string) {
+	t.Helper()
+	server := loginServer{URL: serverURL, Ref: tokenstore.ServerRef{ID: serverID, Name: "127.0.0.1"}}
+	require.NoError(t, storeAuthTokenPair(context.Background(), slog.Default(), server, tokenstore.SourcePIV,
+		&xkms.TokenPair{AccessToken: "old-access-token", RefreshToken: "old-refresh-token", ExpiresIn: 900}))
+}
+
+// TestAuthSession_AnotherTrustedServerGetsNoToken proves a server that passes
+// every trust check, and is not the one that issued the session, gets no
+// token.
+func TestAuthSession_AnotherTrustedServerGetsNoToken(t *testing.T) {
+	for verb, run := range sessionVerbs {
+		for _, trust := range []string{"trust store", "tls-ca", "pin", "pin and tls-ca"} {
+			t.Run(verb+"/"+trust, func(t *testing.T) {
+				t.Setenv("XKEY_HOME", t.TempDir())
+				srv, fixture := newPrivateCASessionTestServer(t)
+				pin, caFile := "", ""
+				if strings.Contains(trust, "pin") {
+					pin = tlsServerPin(t, srv.Server)
+				}
+				if strings.Contains(trust, "tls-ca") {
+					caFile = fixture.writeCAFile(t)
+				}
+				if trust == "trust store" {
+					seedAuthTrustStore(t, fixture.caCert)
+				}
+				srv.register(t, pin)
+				issuer := serverid.Of(newAuthTLSFixture(t).server.Certificate())
+				storeOldSessionFrom(t, srv.URL, issuer)
+				before, err := loadStoredSession(t, srv.URL)
+				require.NoError(t, err)
+
+				err = run(authServerCACmd(srv.URL, caFile), nil)
+				var changed *AuthServerChangedError
+				require.ErrorAs(t, err, &changed)
+				assert.Equal(t, srv.URL, changed.URL)
+				assert.Contains(t, err.Error(), "xkey auth login --server "+srv.URL)
+
+				assert.Empty(t, srv.received())
+				after, err := loadStoredSession(t, srv.URL)
+				require.NoError(t, err)
+				assert.Equal(t, before, after)
+			})
+		}
+	}
+}
+
+// TestAuthSession_SameOrUnrecordedServerIsAccepted proves the session's own
+// server is accepted, and so is any trusted server for an older session that
+// was stored without a server identity.
+func TestAuthSession_SameOrUnrecordedServerIsAccepted(t *testing.T) {
+	for verb, run := range sessionVerbs {
+		for _, recorded := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/recorded=%t", verb, recorded), func(t *testing.T) {
+				t.Setenv("XKEY_HOME", t.TempDir())
+				srv, fixture := newPrivateCASessionTestServer(t)
+				srv.register(t, "")
+				id := ""
+				if recorded {
+					id = serverid.Of(srv.Certificate())
+				}
+				storeOldSessionFrom(t, srv.URL, id)
+
+				cmd := authServerCACmd(srv.URL, fixture.writeCAFile(t))
+				cmd.SetOut(io.Discard)
+				require.NoError(t, run(cmd, nil))
+				got := srv.received()
+				require.Len(t, got, 1)
+				assert.Equal(t, "old-refresh-token", got[0].refreshToken)
+
+				entry, err := loadStoredSession(t, srv.URL)
+				if verb == "logout" {
+					require.Error(t, err)
+					return
+				}
+				require.NoError(t, err)
+				assert.Equal(t, "rotated-refresh-token", entry.RefreshToken)
+				assert.Equal(t, serverid.Of(srv.Certificate()), entry.ServerID)
+			})
+		}
+	}
+}
+
+// TestAuthSession_TokensGoToTheIdentifiedKeyOnly answers the identification
+// with one key and the token connection with another. The CA of the second is
+// trusted, so only the binding to the identified key refuses it.
+func TestAuthSession_TokensGoToTheIdentifiedKeyOnly(t *testing.T) {
+	want := map[string]error{"refresh": ErrAuthRefreshFailed, "logout": ErrAuthLogoutFailed}
+	for verb, run := range sessionVerbs {
+		t.Run(verb, func(t *testing.T) {
+			t.Setenv("XKEY_HOME", t.TempDir())
+			srv, fixture := newPrivateCASessionTestServer(t)
+			srv.register(t, "")
+			identified := serverid.Of(newAuthTLSFixture(t).server.Certificate())
+			storeOldSessionFrom(t, srv.URL, identified)
+			probe := probeServerID
+			t.Cleanup(func() { probeServerID = probe })
+			probeServerID = func(context.Context, string, *tls.Config) (string, error) { return identified, nil }
+
+			err := run(authServerCACmd(srv.URL, fixture.writeCAFile(t)), nil)
+			require.ErrorIs(t, err, want[verb])
+			var refused *xkms.LoginClientError
+			require.ErrorAs(t, err, &refused, "the token connection itself is refused")
+			assert.Empty(t, srv.received())
+			requireOldSession(t, srv.URL)
+		})
+	}
+}
+
+func TestServerIDPin(t *testing.T) {
+	srv := newAuthTLSFixture(t).server
+	pin, err := serverIDPin(serverid.Of(srv.Certificate()))
+	require.NoError(t, err)
+	assert.Equal(t, tlsServerPin(t, srv), pin)
+
+	for _, id := range []string{"", "AAAA", "not base64url!"} {
+		_, err := serverIDPin(id)
+		assert.ErrorIs(t, err, errAuthServerIDFormat, id)
+	}
+}
+
+// endAfterAnswer ends the network context once the server's answer is in.
+type endAfterAnswer struct {
+	sessionRefresher
+	end context.CancelFunc
+}
+
+func (c endAfterAnswer) Refresh(ctx context.Context, refreshToken string) (*xkms.TokenPair, error) {
+	pair, err := c.sessionRefresher.Refresh(ctx, refreshToken)
+	c.end()
+	return pair, err
+}
+
+// TestRotateSession_SavesAfterTheNetworkContextEnds proves the new pair is
+// stored when the network context ends between the answer and the save. The
+// server has already used up the old refresh token by then. The save refuses an
+// ended context itself, because the file store does not look at its context.
+func TestRotateSession_SavesAfterTheNetworkContextEnds(t *testing.T) {
+	t.Setenv("XKEY_HOME", t.TempDir())
+	srv := newSessionTestServer(t)
+	storeOldSession(t, srv.URL)
+	session, err := loadStoredSession(t, srv.URL)
+	require.NoError(t, err)
+
+	client, err := newSessionLoginClient(srv.URL, tlsServerPin(t, srv.Server))
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	save := func(ctx context.Context, logger *slog.Logger, server loginServer, source string, pair *xkms.TokenPair) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return storeAuthTokenPair(ctx, logger, server, source, pair)
+	}
+
+	require.NoError(t, rotateSession(ctx, slog.Default(), endAfterAnswer{client, cancel}, save, loginServer{URL: srv.URL}, session))
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+
+	entry, err := loadStoredSession(t, srv.URL)
+	require.NoError(t, err)
+	assert.Equal(t, "rotated-access-token", entry.Token)
+	assert.Equal(t, "rotated-refresh-token", entry.RefreshToken)
+}
+
 // --- runAuthLogout ---
 
 func TestRunAuthLogout_MissingServer(t *testing.T) {
@@ -535,13 +703,13 @@ func TestStoreAuthTokenPair_StorageFailure(t *testing.T) {
 // --- newSessionLoginClient ---
 
 func TestNewSessionLoginClient_Success(t *testing.T) {
-	client, err := newSessionLoginClient(&serverregistry.ServerEntry{URL: "https://example.com:8443"}, "")
+	client, err := newSessionLoginClient("https://example.com:8443", strings.Repeat("a", 64))
 	require.NoError(t, err)
 	assert.NotNil(t, client)
 }
 
 func TestNewSessionLoginClient_RequiresURL(t *testing.T) {
-	_, err := newSessionLoginClient(&serverregistry.ServerEntry{}, "")
+	_, err := newSessionLoginClient("", strings.Repeat("a", 64))
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrAuthSessionClientCreationFailed)
 }

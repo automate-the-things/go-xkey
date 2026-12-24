@@ -610,6 +610,8 @@ type ctapHIDClient struct {
 	// touch approves a user presence request and reports whether one was
 	// pending. The client calls it when the device says it waits for a touch.
 	touch func() (bool, error)
+	// touched records that touch approved a request of the current exchange.
+	touched bool
 }
 
 // StartDaemonClient starts the daemon under a unique device name, with the
@@ -639,19 +641,28 @@ func (h *FIDO2TestHelper) StartDaemonClient() *ctapHIDClient {
 		h.t.Fatalf("The daemon's device did not appear: %v", err)
 	}
 
-	conn, err := openHIDRaw(dev.Path, name, 5*time.Second)
+	client, err := openCTAPHIDClient(dev.Path, name, 5*time.Second, hidRawName, h.approveTouch)
 	if err != nil {
-		h.t.Fatalf("Failed to open the daemon's device: %v", err)
+		h.t.Fatalf("Failed to open the daemon's device %s: %v", dev.Path, err)
 	}
 	h.t.Cleanup(func() {
-		_ = conn.Close()
+		_ = client.conn.Close()
 	})
-
-	client, err := newCTAPHIDClient(conn, h.approveTouch)
-	if err != nil {
-		h.t.Fatalf("Failed to open a CTAPHID channel on %s: %v", dev.Path, err)
-	}
 	return client
+}
+
+// openCTAPHIDClient opens the hidraw node at path and allocates a channel on
+// it. It writes nothing to a node that nameOf does not report as expectedName.
+func openCTAPHIDClient(path, expectedName string, timeout time.Duration, nameOf func(*os.File) (string, error), touch func() (bool, error)) (*ctapHIDClient, error) {
+	conn, err := openHIDRaw(path, expectedName, timeout, nameOf)
+	if err != nil {
+		return nil, err
+	}
+	client, err := newCTAPHIDClient(conn, touch)
+	if err != nil {
+		return nil, errors.Join(err, conn.Close())
+	}
+	return client, nil
 }
 
 // approveTouch runs `xkey touch` against the daemon and reports whether it
@@ -664,16 +675,17 @@ func (h *FIDO2TestHelper) approveTouch() (bool, error) {
 	return result.OutputContains("User presence approved"), nil
 }
 
-// openHIDRaw opens the hidraw node at path and refuses it unless the kernel
-// reports exactly expectedName for the opened device. It retries a failed open
+// openHIDRaw opens the hidraw node at path and refuses it unless nameOf, which
+// is hidRawName outside of tests, reports exactly expectedName for the open
+// file. A node that was reused after the device listing is thus refused too. It retries a failed open
 // until the timeout, because udev sets the node's permissions after creating it.
-func openHIDRaw(path, expectedName string, timeout time.Duration) (*os.File, error) {
+func openHIDRaw(path, expectedName string, timeout time.Duration, nameOf func(*os.File) (string, error)) (*os.File, error) {
 	deadline := time.Now().Add(timeout)
 	for {
 		// O_NONBLOCK gives the file read deadlines.
 		f, err := os.OpenFile(path, os.O_RDWR|unix.O_NONBLOCK, 0)
 		if err == nil {
-			if err := checkHIDRawName(f, expectedName); err != nil {
+			if err := checkHIDRawName(f, expectedName, nameOf); err != nil {
 				return nil, errors.Join(err, f.Close())
 			}
 			return f, nil
@@ -685,13 +697,24 @@ func openHIDRaw(path, expectedName string, timeout time.Duration) (*os.File, err
 	}
 }
 
-// checkHIDRawName returns an error unless f is a hidraw node whose device name
-// is expectedName. It asks the open file, so a node that was reused after the
-// device listing is refused too. It sends nothing to the device.
-func checkHIDRawName(f *os.File, expectedName string) error {
+// checkHIDRawName returns an error unless nameOf reports expectedName for f.
+func checkHIDRawName(f *os.File, expectedName string, nameOf func(*os.File) (string, error)) error {
+	name, err := nameOf(f)
+	if err != nil {
+		return err
+	}
+	if name != expectedName {
+		return &MessageError{Msg: fmt.Sprintf("%s is device %q, not the daemon's device %q", f.Name(), name, expectedName)}
+	}
+	return nil
+}
+
+// hidRawName returns the device name the kernel reports for the open hidraw
+// node f. It sends nothing to the device.
+func hidRawName(f *os.File) (string, error) {
 	raw, err := f.SyscallConn()
 	if err != nil {
-		return &WrappedError{Msg: "failed to access HID device node", Err: err}
+		return "", &WrappedError{Msg: "failed to access HID device node", Err: err}
 	}
 
 	var name string
@@ -699,15 +722,12 @@ func checkHIDRawName(f *os.File, expectedName string) error {
 	if err := raw.Control(func(fd uintptr) {
 		name, nameErr = unix.IoctlHIDGetRawName(int(fd))
 	}); err != nil {
-		return &WrappedError{Msg: "failed to access HID device node", Err: err}
+		return "", &WrappedError{Msg: "failed to access HID device node", Err: err}
 	}
 	if nameErr != nil {
-		return &WrappedError{Msg: "failed to read HID device name", Err: nameErr}
+		return "", &WrappedError{Msg: "failed to read HID device name", Err: nameErr}
 	}
-	if name != expectedName {
-		return &MessageError{Msg: fmt.Sprintf("%s is device %q, not the daemon's device %q", f.Name(), name, expectedName)}
-	}
-	return nil
+	return name, nil
 }
 
 // newCTAPHIDClient allocates a channel on conn with CTAPHID_INIT.
@@ -734,13 +754,24 @@ func newCTAPHIDClient(conn hidConn, touch func() (bool, error)) (*ctapHIDClient,
 }
 
 // SendCBOR sends a CTAP2 command and returns the response, status byte first.
+// A MakeCredential or GetAssertion that succeeds although the client approved
+// no touch for it is an error.
 func (c *ctapHIDClient) SendCBOR(cmd byte, data []byte) ([]byte, error) {
-	return c.exchange(ctapHIDCBOR, append([]byte{cmd}, data...), nil)
+	resp, err := c.exchange(ctapHIDCBOR, append([]byte{cmd}, data...), nil)
+	if err != nil {
+		return nil, err
+	}
+	ceremony := cmd == cmdMakeCredential || cmd == cmdGetAssertion
+	if ceremony && !c.touched && len(resp) > 0 && resp[0] == statusOK {
+		return nil, &MessageError{Msg: fmt.Sprintf("command 0x%02X succeeded without an approved touch", cmd)}
+	}
+	return resp, nil
 }
 
 // exchange writes one message and returns the payload of its response. When
 // accept is not nil, responses it rejects are skipped.
 func (c *ctapHIDClient) exchange(cmd byte, payload []byte, accept func([]byte) bool) ([]byte, error) {
+	c.touched = false
 	packets, err := frameCTAPHIDMessage(c.cid, cmd, payload)
 	if err != nil {
 		return nil, err
@@ -781,7 +812,6 @@ func (c *ctapHIDClient) readMessage(cmd byte) ([]byte, error) {
 		want    int
 		seq     byte
 		started bool
-		touched bool
 	)
 
 	for {
@@ -804,8 +834,8 @@ func (c *ctapHIDClient) readMessage(cmd byte) ([]byte, error) {
 			case ctapHIDKeepalive:
 				// The first keepalive can precede the pending request, so a
 				// touch that found none is repeated on the next keepalive.
-				if packet[7] == ctapHIDKeepaliveTouch && !touched && c.touch != nil {
-					if touched, err = c.touch(); err != nil {
+				if packet[7] == ctapHIDKeepaliveTouch && !c.touched && c.touch != nil {
+					if c.touched, err = c.touch(); err != nil {
 						return nil, err
 					}
 				}

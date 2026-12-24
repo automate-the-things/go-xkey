@@ -670,6 +670,69 @@ func TestSealService_UnsavedBlobLeavesNoObject(t *testing.T) {
 	}
 }
 
+// A save that stored the record and still failed leaves neither the record
+// nor the object, or both; never one the error does not name.
+func TestSealService_StoredThenFailedSave(t *testing.T) {
+	tests := map[string]struct {
+		cancel bool
+		fault  func(b *faultyBackend, key string)
+		kept   bool
+	}{
+		"cleaned up":                  {},
+		"cleaned up after a cancel":   {cancel: true},
+		"record cannot be read":       {kept: true, fault: func(b *faultyBackend, key string) { b.getErr[key] = errSealTestStorage }},
+		"record cannot be deleted":    {kept: true, fault: func(b *faultyBackend, _ string) { b.deleteErr = errSealTestStorage }},
+		"canceled and cannot be read": {cancel: true, kept: true, fault: func(b *faultyBackend, key string) { b.getErr[key] = errSealTestStorage }},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, local, policies := openSimLocal(t)
+			_, err := policies.CreatePolicy("boot", "", pcrBranches(simPCR), false, "")
+			require.NoError(t, err)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			var object, key string
+			seal, backend := newFaultySealService(t)
+			seal.SetContext(ctx)
+			seal.SetLocalClient(simSealClient(local, &object))
+			seal.SetTPMPolicyService(policies)
+			backend.storedErr = errors.New("test sync fault")
+			backend.onPut = func(k string) {
+				key = k
+				if tt.cancel {
+					cancel()
+				}
+				if tt.fault != nil {
+					tt.fault(backend, k)
+				}
+			}
+			req := validSealRequest()
+			req.TPMPolicy = "boot"
+
+			entry, err := seal.SealData(req)
+			assert.ErrorIs(t, err, ErrSealStorageFailed)
+			assert.Nil(t, entry)
+			require.NotEmpty(t, object, "the object was sealed")
+			exists, existsErr := backend.Exists(context.Background(), key)
+			require.NoError(t, existsErr)
+			assert.Equal(t, tt.kept, exists)
+
+			if !tt.kept {
+				assert.NotErrorIs(t, err, ErrSealObjectLeft)
+				assertNoSimObject(t, local, object)
+				assert.NoError(t, policies.DeletePolicy("boot", ""))
+				return
+			}
+			assert.ErrorIs(t, err, ErrSealObjectLeft)
+			assert.ErrorIs(t, err, errSealTestStorage)
+			assert.ErrorContains(t, err, object)
+			_, err = local.UnsealObject(context.Background(), object)
+			assert.NoError(t, err, "the object stays with its record")
+		})
+	}
+}
+
 // shutdownBackend shuts the TPM accessor down when a record is stored, and
 // fails to store it.
 type shutdownBackend struct {
