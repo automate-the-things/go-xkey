@@ -105,7 +105,7 @@ func init() {
 	barrierCmd.PersistentFlags().StringVar(&barrierDataDir, "data-dir", "",
 		"data directory for barrier storage (default: ~/.xkey/data)")
 	barrierCmd.PersistentFlags().StringVar(&barrierTPMDevice, "tpm-device", "",
-		"TPM device path for the tpm2 strategy (default: $TPM_DEVICE_PATH or /dev/tpmrm0)")
+		"TPM device path, swtpm socket path (*.sock) or tcp://host:port address for the tpm2 strategy (default: $TPM_DEVICE_PATH or /dev/tpmrm0)")
 }
 
 // resolveBarrierDataDir resolves the data directory for barrier storage.
