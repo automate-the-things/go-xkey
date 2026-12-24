@@ -16,7 +16,7 @@ xkey, the desktop GUI and CLI in this repository, works standalone against its l
 
 ## Boundaries
 
-- Not stated yet: go-xkms's SPEC.md carried none for xkey; the owner's to write.
+- None stated.
 
 ## Features
 
@@ -83,4 +83,4 @@ Cross-cutting documentation, not features: [architecture/](architecture/), [conf
 
 ## Release criteria
 
-- Not stated yet: go-xkms's release criteria cover the repository as a whole; the owner's to write for go-xkey.
+- None stated.
