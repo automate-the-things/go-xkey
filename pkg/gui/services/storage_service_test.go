@@ -184,6 +184,8 @@ func TestStorageService_RequireUnlocked_VolumeStateUnknown(t *testing.T) {
 	require.NoError(t, os.Symlink(vol.LUKSPath+".missing", vol.LUKSPath))
 
 	assert.ErrorIs(t, NewStorageService().RequireUnlocked(), luks.ErrVolumeLookupFailed)
+	_, err = NewStorageService().GetStatus()
+	assert.ErrorIs(t, err, luks.ErrVolumeLookupFailed, "the window is not told that there is no volume")
 }
 
 // --- CreateVolume validation tests ---

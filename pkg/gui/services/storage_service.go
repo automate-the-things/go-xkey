@@ -214,7 +214,9 @@ func (s *StorageService) GetStatus() (*StorageStatus, error) {
 		ElevationAvailable: elevationAvailable,
 	}
 
-	status.VolumeExists = vol.Exists()
+	if status.VolumeExists, err = vol.Lookup(); err != nil {
+		return nil, err
+	}
 	if status.VolumeExists {
 		status.IsLUKS = vol.IsLUKS()
 		mounted, mountErr := vol.IsMounted()

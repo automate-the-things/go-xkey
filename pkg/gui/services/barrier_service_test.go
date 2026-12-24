@@ -677,6 +677,7 @@ func TestBarrierService_RootKeyStateUnknown(t *testing.T) {
 			info := svc.GetSealInfo()
 			assert.ErrorIs(t, info.ProbeErr, fault)
 			assert.False(t, info.Initialized)
+			assert.True(t, info.Sealed, "an unknown barrier is not shown as open")
 			assert.ErrorIs(t, svc.Unseal(password, "passphrase"), fault)
 
 			phone := NewPhoneService()

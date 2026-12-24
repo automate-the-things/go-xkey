@@ -1039,6 +1039,9 @@ func (s *BarrierService) GetSealInfo() *BarrierSealInfo {
 				info.StrategyLabel = best.Label
 			}
 		}
+	} else if err != nil {
+		// A barrier that cannot be looked for is not shown as open.
+		info.Sealed = true
 	}
 
 	return info

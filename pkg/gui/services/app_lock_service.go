@@ -114,7 +114,7 @@ func (s *AppLockService) barrierStateError() error {
 		return nil
 	}
 	if err := b.rootKeyStateError(); err != nil {
-		s.log.Error("app unlock: barrier state unknown - the PIN was not checked", "error", err)
+		s.log.Error("app lock: barrier state unknown", "error", err)
 		return &SentinelCauseError{Sentinel: ErrAppLockBarrierUnknown, Cause: err}
 	}
 	return nil
@@ -633,10 +633,13 @@ func (s *AppLockService) unsealBarrier(pin string) error {
 // snapshot observes the current state of every subsystem the app lock
 // governs. A barrier that was never initialized is not "locked": it does not
 // exist yet, so it is reported as absent rather than as a lock the PIN failed
-// to open.
+// to open. A barrier in an unknown state is reported as sealed.
 func (s *AppLockService) snapshot() lockSnapshot {
 	snap := lockSnapshot{appLocked: s.locked.Load()}
-	if s.barrierSvc != nil && s.barrierSvc.IsInitialized() {
+	if s.barrierStateError() != nil {
+		snap.barrierPresent = true
+		snap.barrierSealed = true
+	} else if s.barrierSvc != nil && s.barrierSvc.IsInitialized() {
 		snap.barrierPresent = true
 		snap.barrierSealed = !s.barrierSvc.IsUnsealed()
 	}
