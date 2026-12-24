@@ -36,6 +36,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
@@ -315,14 +316,26 @@ func TestWarnFIDO2SessionOnlyPasskeys_SuggestedSetupWorks(t *testing.T) {
 	}
 }
 
+// requireInTestDirectory stops the test when path is outside its temporary
+// directories, so that it never writes to the xkey home of the user.
+func requireInTestDirectory(t *testing.T, path string) {
+	t.Helper()
+	rel, err := filepath.Rel(filepath.Dir(t.TempDir()), path)
+	require.NoError(t, err)
+	require.True(t, filepath.IsLocal(rel), "%s is outside the test directory", path)
+}
+
 // requireSuggestedSetupWorks follows the warning's text word by word on an
 // empty home, after setup has changed the environment.
 func requireSuggestedSetupWorks(t *testing.T, setup func()) {
 	t.Helper()
-	isolatedBackupHome(t)
+	t.Setenv("XKEY_HOME", filepath.Join(isolatedBackupHome(t), ".xkey"))
 	isolateBarrier(t)
 	barrierDataDir = "" // only the text may name a directory
 	setup()
+	home, err := xhome.ResolvePlanned()
+	require.NoError(t, err)
+	requireInTestDirectory(t, home.DataDir())
 	barrierStrategy = barrierInitCmd.Flags().Lookup("strategy").DefValue
 	xkms.Reset()
 	t.Cleanup(xkms.Reset)
@@ -353,8 +366,11 @@ func requireSuggestedSetupWorks(t *testing.T, setup func()) {
 	}
 	require.Contains(t, entry.Remedy, "--barrier-password-file", "the text says how the daemon gets the password")
 
+	initDir, err := resolveBarrierDataDir()
+	require.NoError(t, err)
+	requireInTestDirectory(t, initDir)
 	pipeBarrier(t, fido2TestBarrierPassword, fido2TestBarrierPassword)
-	_, err := runBarrierCmd(t, runBarrierInit)
+	_, err = runBarrierCmd(t, runBarrierInit)
 	require.NoError(t, err)
 
 	passwordFile := filepath.Join(t.TempDir(), "barrier-password")

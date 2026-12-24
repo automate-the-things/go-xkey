@@ -36,11 +36,12 @@ import (
 
 const fido2TestBarrierPassword = "fido2-barrier-password"
 
-// initFIDO2TestBarrier isolates HOME and initialises a sealed passphrase
+// initFIDO2TestBarrier isolates the xkey home and initialises a sealed passphrase
 // barrier in the xkey data directory, as `xkey barrier init` would.
 func initFIDO2TestBarrier(t *testing.T) {
 	t.Helper()
 	home := isolatedBackupHome(t)
+	t.Setenv("XKEY_HOME", "") // a set one wins over HOME
 	initTestOATHBarrier(t, home, fido2TestBarrierPassword)
 }
 
