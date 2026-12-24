@@ -1,6 +1,6 @@
 # Platform Trust — CLI
 
-> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-12-24
 > Conflicts with this document are defects. Fix them here first.
 
 Binary: `xkey`, group `trust` (`cmd/xkey/cmd/trust.go`, plus `fetch` and
@@ -13,12 +13,47 @@ Binary: `xkey`, group `trust` (`cmd/xkey/cmd/trust.go`, plus `fetch` and
 | `--method` | string slice | — | methods to try: `dane`, `noise`, `spki`, `direct` |
 | `--timeout` | duration | `60s` | overall timeout, across fallbacks |
 
-The command reads each method's settings from `trust.bootstrap.*`
-(`cmd/xkey/cmd/trust.go`, `buildBootstrapConfig`), but xkey loads no
-configuration into that place: the config loader (`pkg/config`) has no
-`trust.bootstrap` section. Every method is therefore unconfigured, and the
-command fails with `ErrModeNotConfigured` (`trust bootstrap: mode not
-configured`). Use `trust import-platform` or `trust fetch` with a pin.
+The command reads its settings from the `trust.bootstrap` section of the xkey
+configuration file (`cmd/xkey/cmd/trust.go`, `buildBootstrapConfig`). This
+example fetches the bundle with a pin. Put it in `~/.xkey/config.yaml`, or in
+the file you give with `--config`, and run `xkey trust bootstrap`:
+
+```yaml
+trust:
+  bootstrap:
+    server_url: "https://kms.example.com:8443"
+    method_order: [spki]
+    spki:
+      server_url: "https://kms.example.com:8443"
+      pin_sha256: "3a7be5f1c0baf12c3d9e6a1b8f4c2d0e5a9b7c3f1e8d6a4b2c0f9e7d5c3b1a9f"
+```
+
+| Key under `trust.bootstrap` | Meaning |
+|---|---|
+| `server_url` | the server of the `dane`, `spki` and `direct` methods |
+| `method_order` | the methods to try, in order; `--method` wins over it. Default: `dane`, `noise`, `spki`, `direct` |
+| `per_method_timeout` | time limit of one method, for example `"10s"` |
+| `dane.server_url`, `dane.hostname`, `dane.dns_server` | settings of `dane` |
+| `noise.server_addr`, `noise.server_key` | `host:port` and hex public key of the Noise server |
+| `spki.server_url`, `spki.pin_sha256` | settings of `spki`; the pin is the hex SHA-256 of the server's SPKI |
+| `direct.server_url` | setting of `direct` |
+
+- Every server URL must be `https`. Any other scheme is refused with
+  `ErrTrustServerURLNotHTTPS` before a connection is made.
+- A method is on when its own `server_url` is set, or `server_addr` for
+  `noise`. A method that is not on is skipped. When no method is on, the
+  command fails with `ErrModeNotConfigured` (`trust bootstrap: mode not
+  configured`).
+- The `server_url` of a method must be the same as the shared `server_url`.
+  A different one is refused with `ErrTrustServerURLConflict`.
+- Put quotes around keys and pins. Without them, YAML can read a value that
+  has only digits as a number.
+- A value of the wrong type is refused with `ErrTrustInvalidBootstrapSettings`.
+  It stops only `trust bootstrap`; other commands still run.
+
+The certificates go to the local trust store. That is the directory in
+`trust.store_path`, or `trust` in the data directory when the key is not set.
+Every `trust` command, `xkey backup` and `xkey device sync` use the same store.
 
 The methods are the same set as everywhere else in the stack, deliberately —
 see [`go-xkms/docs/trust-bootstrap/cli.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/cli.md)
@@ -26,8 +61,8 @@ for what each one anchors on. `direct` trusts the public web PKI and verifies
 nothing else.
 
 Every fetched certificate is filed under `bootstrap-ca` with source
-`platform:<host>` (the host of `trust.bootstrap.server_url`, or the Noise
-address when only Noise is configured), exactly as `trust fetch` and the GUI's
+`platform:<host>`, the server of the method that succeeded (the Noise address
+for `noise`, the host of `trust.bootstrap.server_url` for the others), exactly as `trust fetch` and the GUI's
 trust-strap import file it. It is never auto-classified.
 
 **Against a server.** With an xkmsd endpoint configured, the bundle is fetched
@@ -226,7 +261,8 @@ sudo xkey trust uninstall 3fa1…
 Both need root (the command's own help says `sudo`). `install` reads the
 local trust store, which xkey finds through its data directory; under `sudo`
 that would be root's, so pass yours (`~/.xkey/data` unless `XKEY_HOME` or
-`XKEY_DATA_DIR` is set).
+`XKEY_DATA_DIR` is set). When your configuration sets `trust.store_path`, give
+that file with `--config` instead, so that root reads the same store.
 
 `install` writes into the **operating system and NSS trust stores**. Every
 application on the machine — browsers included — trusts the certificate
