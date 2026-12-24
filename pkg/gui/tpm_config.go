@@ -15,12 +15,11 @@ package gui
 
 import (
 	"log/slog"
-	"os"
 	"strings"
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
-	"gopkg.in/yaml.v3"
 
+	"github.com/automate-the-things/go-xkey/internal/tpmparams"
 	"github.com/automate-the-things/go-xkey/pkg/config"
 )
 
@@ -76,44 +75,15 @@ func loadTPMConfig(logger *slog.Logger) (xkmssdk.TPMConfig, error) {
 // loadTPMConfigFrom merges the "tpm" section of the config file at
 // configPath over base; a missing file yields base.
 func loadTPMConfigFrom(logger *slog.Logger, configPath string, base xkmssdk.TPMConfig) (xkmssdk.TPMConfig, error) {
-	cfg := base
-
 	// No setting selects the in-memory simulator (SPEC
 	// tpm-simulator-tests-only): the loaded config always opens a device.
-	cfg.UseSimulator = false
+	base.UseSimulator = false
 
-	if _, err := os.Stat(configPath); err != nil {
-		logger.Debug("no config file found, using TPM defaults", "path", configPath)
-		return cfg, nil
-	}
-
-	data, err := os.ReadFile(configPath) // #nosec G304 -- operator-selected config file
+	cfg, err := tpmparams.Build(tpmparams.Inputs{Base: &base, ConfigPath: configPath, Logger: logger})
 	if err != nil {
-		return cfg, &SentinelCauseError{Sentinel: ErrConfigLoad, Cause: err}
+		return base, &SentinelCauseError{Sentinel: ErrConfigLoad, Cause: err}
 	}
-
-	// Parse the full config file to extract the "tpm" section. Decoding
-	// refuses an invalid tpm.platform-pcrs (tpm2.PCRSet.Validate), and a
-	// refused set must never be replaced by the default.
-	var fileConfig struct {
-		TPM xkmssdk.TPMConfig `yaml:"tpm"`
-	}
-	if err := yaml.Unmarshal(data, &fileConfig); err != nil {
-		return cfg, &SentinelCauseError{Sentinel: ErrConfigLoad, Cause: err}
-	}
-
-	var rawTPM struct {
-		TPM map[string]interface{} `yaml:"tpm"`
-	}
-	if yaml.Unmarshal(data, &rawTPM) == nil {
-		if _, has := rawTPM.TPM["simulator"]; has {
-			logger.Warn("config key tpm.simulator is ignored: xKey never selects the TPM simulator", "key", "tpm.simulator", "path", configPath)
-		}
-	}
-
-	merged := mergeTPMConfig(cfg, fileConfig.TPM)
-	logger.Info("loaded TPM config from file", "path", configPath)
-	return merged, nil
+	return *cfg, nil
 }
 
 // LoadTPMConfig is the TPM configuration the GUI opens the TPM with:
@@ -132,69 +102,5 @@ func LoadTPMConfigFrom(logger *slog.Logger, configPath string, base xkmssdk.TPMC
 
 // mergeTPMConfig merges the file's TPM settings over defaults.
 func mergeTPMConfig(defaults, file xkmssdk.TPMConfig) xkmssdk.TPMConfig {
-	cfg := defaults
-
-	if file.Device != "" {
-		cfg.Device = file.Device
-	}
-	if file.Hash != "" {
-		cfg.Hash = file.Hash
-	}
-	cfg.UseEntropy = file.UseEntropy
-
-	if file.PlatformPCRBank != "" {
-		cfg.PlatformPCRBank = file.PlatformPCRBank
-	}
-	if file.PlatformPCRs != nil {
-		cfg.PlatformPCRs = file.PlatformPCRs
-	}
-	if len(file.GoldenPCRs) > 0 {
-		cfg.GoldenPCRs = file.GoldenPCRs
-	}
-
-	// Sub-configs: merge field-by-field so partial YAML entries don't zero
-	// out critical defaults like CertHandle.
-	if file.EK != nil {
-		if cfg.EK == nil {
-			cfg.EK = file.EK
-		} else {
-			// Copy before writing: defaults is usually the package-level
-			// xkmssdk.DefaultTPMConfig, and its EK pointer is shared.
-			ek := *cfg.EK
-			cfg.EK = &ek
-			if file.EK.Handle != 0 {
-				cfg.EK.Handle = file.EK.Handle
-			}
-			if file.EK.CertHandle != 0 {
-				cfg.EK.CertHandle = file.EK.CertHandle
-			}
-			if file.EK.KeyAlgorithm != "" {
-				cfg.EK.KeyAlgorithm = file.EK.KeyAlgorithm
-			}
-			if file.EK.HierarchyAuth != nil && file.EK.HierarchyAuth.Raw != "" {
-				cfg.EK.HierarchyAuth = file.EK.HierarchyAuth
-			}
-			if file.EK.RSAConfig != nil {
-				cfg.EK.RSAConfig = file.EK.RSAConfig
-			}
-			if file.EK.ECCConfig != nil {
-				cfg.EK.ECCConfig = file.EK.ECCConfig
-			}
-			cfg.EK.Debug = file.EK.Debug
-		}
-	}
-	if file.SSRK != nil {
-		cfg.SSRK = file.SSRK
-	}
-	if file.PlatformSRK != nil {
-		cfg.PlatformSRK = file.PlatformSRK
-	}
-	if file.IAK != nil {
-		cfg.IAK = file.IAK
-	}
-	if file.IDevID != nil {
-		cfg.IDevID = file.IDevID
-	}
-
-	return cfg
+	return tpmparams.Merge(defaults, file)
 }

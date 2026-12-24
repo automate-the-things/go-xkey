@@ -17,12 +17,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"time"
 
+	"github.com/automate-the-things/go-xkey/internal/tpmparams"
 	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
 	guiapp "github.com/automate-the-things/go-xkey/pkg/gui"
 	"github.com/automate-the-things/go-xkey/pkg/gui/services"
@@ -111,34 +111,27 @@ func loadACMEEKAttributes(tpm xkms.TrustedPlatformModule) error {
 
 // acmeEnrollTPMConfig is the enrollment TPM configuration, with the handles `xkey tpm provision` uses.
 func acmeEnrollTPMConfig(device string) (*xkms.TPMConfig, error) {
-	base, err := newTPMConfig(device, ekCertHandleRSA)
+	in, err := cliTPMInputs(ekCertHandleRSA)
 	if err != nil {
 		return nil, err
 	}
 	// The blob certificate store keys certificates by CN, so the identity
 	// default is the GUI's, as for a device the GUI enrolled.
-	if def := xkms.DefaultTPMConfig.IDevID; def != nil && base.IDevID != nil {
-		base.IDevID.Model, base.IDevID.Serial = def.Model, def.Serial
-	}
+	in.IDevIDIdentityFromSDK = true
 	// The device's provisioning settings (EK algorithm, IAK and IDevID
 	// handles, certificate indexes, passwords, identity) come from the
 	// config file the root command selected, over the CLI's provisioning
 	// defaults; the CLI's explicit choices are applied last.
-	merged, err := guiapp.LoadTPMConfigFrom(slog.New(slog.NewTextHandler(io.Discard, nil)), acmeConfigPath(), *base)
+	in.ConfigPath = acmeConfigPath()
+	config, err := tpmparams.Build(in)
 	if err != nil {
 		return nil, fmt.Errorf("acme: load TPM config: %w", err)
 	}
-	config := merged
-	guiapp.SetTPMDevice(&config, device)
-	// An old config file may still set tpm.simulator; no setting selects
-	// the in-memory simulator, so the merge never turns it on.
-	config.UseSimulator = false
+	guiapp.SetTPMDevice(config, device)
 	if tpmCfg.hierarchyAuth != "" && config.EK != nil {
-		ek := *config.EK
-		ek.HierarchyAuth = base.EK.HierarchyAuth
-		config.EK = &ek
+		config.EK.HierarchyAuth = in.HierarchyAuth
 	}
-	return &config, nil
+	return config, nil
 }
 
 // acmeConfigPath is the config file the root command loaded: --config,

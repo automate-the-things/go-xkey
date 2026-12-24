@@ -23,10 +23,21 @@ import (
 type consoleTestServer struct {
 	port    int
 	hostKey gossh.PublicKey
+	// users receives the user of each authenticated connection.
+	users chan string
 }
 
 func startConsoleTestServer(t *testing.T, clientKey gossh.PublicKey) consoleTestServer {
 	t.Helper()
+	return startConsoleTestServerWith(t, clientKey, false)
+}
+
+// startConsoleTestServerWith is startConsoleTestServer; with endAfterShell the
+// server ends each session once the shell started, so a console command that
+// runs its session to the end returns.
+func startConsoleTestServerWith(t *testing.T, clientKey gossh.PublicKey, endAfterShell bool) consoleTestServer {
+	t.Helper()
+	users := make(chan string, 8)
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
 	hostSigner, err := gossh.NewSignerFromKey(priv)
@@ -58,22 +69,27 @@ func startConsoleTestServer(t *testing.T, clientKey gossh.PublicKey) consoleTest
 			if aerr != nil {
 				return
 			}
-			go serveConsoleTestConn(nc, cfg)
+			go serveConsoleTestConn(nc, cfg, users, endAfterShell)
 		}
 	}()
 	return consoleTestServer{
 		port:    ln.Addr().(*net.TCPAddr).Port,
 		hostKey: hostSigner.PublicKey(),
+		users:   users,
 	}
 }
 
-func serveConsoleTestConn(nc net.Conn, cfg *gossh.ServerConfig) {
+func serveConsoleTestConn(nc net.Conn, cfg *gossh.ServerConfig, users chan<- string, endAfterShell bool) {
 	defer nc.Close()
 	sc, chans, reqs, err := gossh.NewServerConn(nc, cfg)
 	if err != nil {
 		return
 	}
 	defer sc.Close()
+	select {
+	case users <- sc.User():
+	default:
+	}
 	go gossh.DiscardRequests(reqs)
 	for nch := range chans {
 		if nch.ChannelType() != "session" {
@@ -91,6 +107,9 @@ func serveConsoleTestConn(nc net.Conn, cfg *gossh.ServerConfig) {
 				if req.WantReply {
 					_ = req.Reply(ok, nil)
 				}
+				if endAfterShell && req.Type == "shell" {
+					return
+				}
 			}
 		}()
 	}
@@ -100,7 +119,7 @@ func serveConsoleTestConn(nc net.Conn, cfg *gossh.ServerConfig) {
 // port) in the local pin store under user/owner, the store listPins reads.
 func pinConsoleHost(t *testing.T, owner string, key gossh.PublicKey) {
 	t.Helper()
-	hostKeys, closeHostKeys, err := xkeyHostKeyStore()
+	hostKeys, closeHostKeys, err := xkeyHostKeyStore(nil)
 	require.NoError(t, err)
 	defer closeHostKeys()
 	require.NoError(t, hostKeys.Add(context.Background(),
@@ -128,7 +147,7 @@ func openServerBackedConsole(t *testing.T, port int, keyOwner string) error {
 	if keyOwner != "" {
 		require.NoError(t, cmd.Flags().Set("key-owner", keyOwner))
 	}
-	r := resolveSSHConsole(cmd, "u@127.0.0.1")
+	r := mustResolveSSHConsole(t, cmd, "u@127.0.0.1")
 	cons, err := openSSHConsole(cmd, r, sshsdk.ConsoleConfig{Term: "xterm", Rows: 24, Cols: 80})
 	var unsupported *sshsdk.ConsoleUnsupportedError
 	assert.False(t, errors.As(err, &unsupported), "server-backed console must not be refused: %v", err)
