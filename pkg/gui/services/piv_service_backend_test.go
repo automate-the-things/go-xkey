@@ -15,6 +15,7 @@ package services
 
 import (
 	"context"
+	"sync"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
@@ -68,6 +69,49 @@ func TestPIVService_SetBackend_PropagatedToRemoteOperation(t *testing.T) {
 	_, err := svc.GetSlots()
 	require.NoError(t, err)
 	assert.Equal(t, "tpm2", client.lastListSlotsBackend)
+}
+
+// TestPIVService_SetBackend_WhileIPCRequestsRun changes the chosen backend
+// while the IPC handler serves PIV requests. Each answer must come from one of
+// the two backends; the race detector checks the access to the choice.
+func TestPIVService_SetBackend_WhileIPCRequestsRun(t *testing.T) {
+	f := newPIVIPCFixture(t)
+	inSoftware := f.software.fillSlot(t, "9a", "piv-9a", "")
+	inSecond := f.second.fillSlot(t, "9a", "login", "9a")
+
+	const rounds = 50
+	var requests sync.WaitGroup
+	for range 4 {
+		requests.Go(func() {
+			data := []byte("signed over ipc")
+			for range rounds {
+				cert, err := f.certificate(t, "", "9a")
+				if assert.NoError(t, err) {
+					assert.True(t, inSoftware.Equal(cert) || inSecond.Equal(cert))
+				}
+				signature, err := f.signature(t, "", "piv-9a", data)
+				if assert.NoError(t, err) {
+					assert.True(t, verifiesWith(inSoftware, data, signature) || verifiesWith(inSecond, data, signature))
+				}
+			}
+		})
+	}
+	done := make(chan struct{})
+	go func() {
+		requests.Wait()
+		close(done)
+	}()
+	for {
+		for _, backend := range []string{secondPIVBackend, "software"} {
+			f.piv.SetBackend(backend)
+			assert.Equal(t, backend, f.piv.GetBackend())
+		}
+		select {
+		case <-done:
+			return
+		default:
+		}
+	}
 }
 
 // capturingPIVClient embeds mockPIVClient and overrides ListPIVSlots to

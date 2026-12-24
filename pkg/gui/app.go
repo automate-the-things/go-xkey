@@ -3802,15 +3802,16 @@ func (a *App) closeIPCServer() {
 
 // newPKCS11IPCHandler builds the PKCS#11 half of the IPC handler over the
 // in-process key service. An unavailable key service yields a handler that
-// answers every key operation with ipc.ErrPKCS11Operation.
+// answers every key operation with ipc.ErrPKCS11Operation. A PIV request that
+// names no backend is for the backend chosen in the PIV service.
 func (a *App) newPKCS11IPCHandler() *services.PKCS11IPCHandler {
 	transport, err := pkcs11svc.NewEmbeddedTransport()
 	if err != nil {
 		a.log.Warn("PKCS#11 over IPC unavailable", "error", err)
 	}
-	return services.NewPKCS11IPCHandler(transport, a.log, func() bool {
+	return services.NewPKCS11IPCHandlerWithPIV(transport, a.log, func() bool {
 		return a.barrierService != nil && a.barrierService.IsSealed()
-	})
+	}, a.pivService)
 }
 
 // shutdown is the Wails OnShutdown lifecycle callback.

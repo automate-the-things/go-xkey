@@ -15,6 +15,7 @@ package services
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/sha256"
 	"crypto/x509"
@@ -43,6 +44,13 @@ var (
 	ErrPIVInvalidSubject   = errors.New("piv_service: invalid CSR subject")
 	ErrPIVClientNotSet     = errors.New("piv_service: server connection required for PIV operations")
 	ErrPIVLocalUnavailable = errors.New("piv_service: local PIV storage not initialized")
+
+	// ErrPIVNoBackend indicates that no backend is chosen for PIV.
+	ErrPIVNoBackend = errors.New("piv_service: no backend is chosen for PIV")
+
+	// ErrPIVKeyNotListed indicates a slot whose key the backend can use but
+	// does not list, so the key has no ID a request can name.
+	ErrPIVKeyNotListed = errors.New("piv_service: the backend does not list the key of the slot")
 )
 
 // PIVSlot describes a PIV slot and any certificate it holds.
@@ -986,6 +994,70 @@ func (s *PIVService) resolveXKMSBackendName(registryID string) string {
 		}
 	}
 	return registryID
+}
+
+// localSlotBackend returns the xkms name of the backend of this computer that
+// is chosen for PIV, for a request about slot that names no backend. Without
+// a choice it fails, because xkms would use its default backend.
+func (s *PIVService) localSlotBackend(slot string) (string, error) {
+	backend := s.localXKMSBackend()
+	if backend == "" {
+		return "", &WrappedError{Msg: "piv_service: slot " + slot, Err: ErrPIVNoBackend}
+	}
+	return backend, nil
+}
+
+// localSlotKey returns the xkms name of the backend of this computer that is
+// chosen for PIV, and the ID of its key in slot. pivslot decides which key
+// that is; the ID is that of the listed key with the same public key.
+func (s *PIVService) localSlotKey(ctx context.Context, slot string) (backendName, keyID string, err error) {
+	backendName, err = s.localSlotBackend(slot)
+	if err != nil {
+		return "", "", err
+	}
+	signer, err := pivslot.Signer(ctx, backendName, xkms.PIVSlot(slot))
+	if err == nil {
+		keyID, err = listedSlotKeyID(ctx, backendName, slot, signer.Public())
+	}
+	if err != nil {
+		return "", "", &WrappedError{Msg: fmt.Sprintf("piv_service: key of slot %s on backend %s", slot, backendName), Err: err}
+	}
+	return backendName, keyID, nil
+}
+
+// listedSlotKeyID returns the ID of the platform's own key that the backend
+// lists with the public key pub. Only a key that states slot, or that states
+// no slot and has the slot's key name, can be the key of the slot.
+func listedSlotKeyID(ctx context.Context, backendName, slot string, pub crypto.PublicKey) (string, error) {
+	backend, err := xkms.GetBackend(backendName)
+	if err != nil {
+		return "", err
+	}
+	listed, err := backend.ListKeys(ctx)
+	if err != nil {
+		return "", err
+	}
+	var inSlot, named []*xkms.KeyAttributes
+	for _, attrs := range listed {
+		switch {
+		case attrs == nil || !xkms.ScopeIsSystem(attrs.TenantID):
+		case strings.EqualFold(attrs.PIVSlot, slot):
+			inSlot = append(inSlot, attrs)
+		case attrs.PIVSlot == "" && attrs.CN == "piv-"+slot:
+			named = append(named, attrs)
+		}
+	}
+	for _, attrs := range append(inSlot, named...) {
+		signer, err := backend.Signer(ctx, attrs)
+		if err != nil {
+			return "", err
+		}
+		key, ok := signer.Public().(interface{ Equal(crypto.PublicKey) bool })
+		if ok && key.Equal(pub) {
+			return attrs.CN, nil
+		}
+	}
+	return "", ErrPIVKeyNotListed
 }
 
 // resolveBackendDisplayName looks up the display name for a backend ID from

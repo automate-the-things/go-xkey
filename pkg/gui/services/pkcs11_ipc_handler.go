@@ -16,6 +16,7 @@ package services
 import (
 	"context"
 	"log/slog"
+	"strings"
 
 	"github.com/automate-the-things/go-xkey/pkg/ipc"
 	pkcs11svc "github.com/automate-the-things/go-xkey/pkg/pkcs11"
@@ -29,7 +30,14 @@ type PKCS11IPCHandler struct {
 	transport *pkcs11svc.EmbeddedTransport
 	logger    *slog.Logger
 	isSealed  func() bool
+
+	// piv knows the backend a PIV request without a backend is for. Without
+	// it, such a request goes to the transport unchanged.
+	piv *PIVService
 }
+
+// ipcSignSlots are the PIV slots a sign request can name as "piv-<slot>".
+var ipcSignSlots = map[string]struct{}{"9a": {}, "9c": {}, "9d": {}, "9e": {}}
 
 // Compile-time interface compliance check.
 var _ ipc.PKCS11Handler = (*PKCS11IPCHandler)(nil)
@@ -47,6 +55,20 @@ func NewPKCS11IPCHandler(
 		logger:    logger,
 		isSealed:  isSealed,
 	}
+}
+
+// NewPKCS11IPCHandlerWithPIV creates a PKCS#11 IPC handler that resolves the
+// PIV requests that name no backend on the backend chosen in piv. A nil piv
+// gives the handler of NewPKCS11IPCHandler.
+func NewPKCS11IPCHandlerWithPIV(
+	transport *pkcs11svc.EmbeddedTransport,
+	logger *slog.Logger,
+	isSealed func() bool,
+	piv *PIVService,
+) *PKCS11IPCHandler {
+	h := NewPKCS11IPCHandler(transport, logger, isSealed)
+	h.piv = piv
+	return h
 }
 
 // embeddedCall is an EmbeddedTransport operation as a method expression,
@@ -92,9 +114,26 @@ func (h *PKCS11IPCHandler) HandlePKCS11GenerateKey(ctx context.Context, req *tra
 	return invokePKCS11(ctx, h, ipc.ActionGenerateKey, req, (*pkcs11svc.EmbeddedTransport).GenerateKey)
 }
 
-// HandlePKCS11Sign signs data via the embedded transport.
+// HandlePKCS11Sign signs data via the embedded transport. A request that
+// names no backend and has the key ID "piv-<slot>" is signed by the key in
+// that slot of the backend chosen for PIV.
 func (h *PKCS11IPCHandler) HandlePKCS11Sign(ctx context.Context, req *transport.SignRequest) (*transport.SignResponse, error) {
-	return invokePKCS11(ctx, h, ipc.ActionSign, req, (*pkcs11svc.EmbeddedTransport).Sign)
+	return invokePKCS11(ctx, h, ipc.ActionSign, req, h.sign)
+}
+
+// sign resolves the PIV slot of req, if it has one to resolve, and signs.
+func (h *PKCS11IPCHandler) sign(t *pkcs11svc.EmbeddedTransport, ctx context.Context, req *transport.SignRequest) (*transport.SignResponse, error) {
+	slot, isPIV := strings.CutPrefix(req.KeyID, "piv-")
+	if _, ok := ipcSignSlots[slot]; !ok || !isPIV || req.Backend != "" || h.piv == nil {
+		return t.Sign(ctx, req)
+	}
+	backend, keyID, err := h.piv.localSlotKey(ctx, slot)
+	if err != nil {
+		return nil, err
+	}
+	resolved := *req
+	resolved.Backend, resolved.KeyID = backend, keyID
+	return t.Sign(ctx, &resolved)
 }
 
 // HandlePKCS11Verify verifies a signature via the embedded transport.
@@ -167,9 +206,29 @@ func (h *PKCS11IPCHandler) HandlePKCS11ListPIVSlots(ctx context.Context, req *tr
 }
 
 // HandlePKCS11GetPIVCertificate retrieves a certificate from a PIV slot
-// via the embedded transport.
+// via the embedded transport. A request that names no backend is for the
+// backend chosen for PIV.
 func (h *PKCS11IPCHandler) HandlePKCS11GetPIVCertificate(ctx context.Context, req *transport.GetPIVCertificateRequest) (*transport.GetPIVCertificateResponse, error) {
-	return invokePKCS11(ctx, h, ipc.ActionGetPIVCertificate, req, (*pkcs11svc.EmbeddedTransport).GetPIVCertificate)
+	return invokePKCS11(ctx, h, ipc.ActionGetPIVCertificate, req, h.getPIVCertificate)
+}
+
+// getPIVCertificate resolves the backend of req, if it names none, and
+// retrieves the certificate.
+func (h *PKCS11IPCHandler) getPIVCertificate(t *pkcs11svc.EmbeddedTransport, ctx context.Context, req *transport.GetPIVCertificateRequest) (*transport.GetPIVCertificateResponse, error) {
+	if req.Backend != "" || h.piv == nil {
+		return t.GetPIVCertificate(ctx, req)
+	}
+	backend, err := h.piv.localSlotBackend(req.Slot)
+	if err != nil {
+		return nil, err
+	}
+	resolved := *req
+	resolved.Backend = backend
+	resp, err := t.GetPIVCertificate(ctx, &resolved)
+	if err != nil {
+		return nil, &WrappedError{Msg: "piv_service: certificate of slot " + req.Slot + " on backend " + backend, Err: err}
+	}
+	return resp, nil
 }
 
 // HandlePKCS11GeneratePIVKey generates a key in a PIV slot via the embedded
