@@ -46,6 +46,7 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	"github.com/automate-the-things/go-xkey/pkg/ipc"
+	"github.com/automate-the-things/go-xkey/pkg/tokenstore"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
@@ -86,7 +87,9 @@ func TestNewApp_NilConfig_ConstructsFullyWiredApp(t *testing.T) {
 	assert.NotNil(t, app.auditStore)
 	assert.NotNil(t, app.backendRegistry)
 	require.NotNil(t, app.loginTokens, "server calls read the login store `xkey auth login` writes")
-	assert.DirExists(t, filepath.Join(os.Getenv("XKEY_HOME"), "data", "auth"))
+	assert.NoDirExists(t, filepath.Join(os.Getenv("XKEY_HOME"), "data", "auth"), "the barrier needs an empty directory on a first run")
+	require.NoError(t, app.loginTokens.Save(context.Background(), &tokenstore.TokenEntry{ServerURL: "https://kms.example.com", Token: "token", ExpiresAt: time.Now().Add(time.Hour)}))
+	assert.DirExists(t, filepath.Join(os.Getenv("XKEY_HOME"), "data", "auth"), "a saved login makes the store")
 
 	software, err := app.BackendRegistry().Get("software")
 	require.NoError(t, err, "the software backend must always be registered")
