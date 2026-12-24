@@ -284,16 +284,19 @@ func TestRunPasswordRemove_UnreadableAnswerFails(t *testing.T) {
 	assert.Equal(t, []string{"DatabaseProd"}, storedPasswordNames(t, store))
 }
 
+// TestRunPasswordRemove_FinalAnswerWithoutNewline checks that a refusal needs
+// no newline. The cases y and yes guard older behaviour: input that ends
+// before the newline does not confirm a removal.
 func TestRunPasswordRemove_FinalAnswerWithoutNewline(t *testing.T) {
 	tests := []struct {
-		answer string
-		kept   bool
+		answer     string
+		unfinished bool
 	}{
-		{answer: "no", kept: true},
-		{answer: "n", kept: true},
-		{answer: "maybe", kept: true},
-		{answer: "y"},
-		{answer: "yes"},
+		{answer: "no"},
+		{answer: "n"},
+		{answer: "maybe"},
+		{answer: "y", unfinished: true},
+		{answer: "yes", unfinished: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.answer, func(t *testing.T) {
@@ -302,15 +305,19 @@ func TestRunPasswordRemove_FinalAnswerWithoutNewline(t *testing.T) {
 			pipeStdin(t, tt.answer)
 			stderr := redirectStderr(t)
 
-			require.NoError(t, runPasswordRemove(cmd, []string{"DatabaseProd"}))
-			assert.Empty(t, stderr())
-			if tt.kept {
-				assert.Contains(t, buf.String(), "Skipped DatabaseProd")
-				assert.Equal(t, []string{"DatabaseProd"}, storedPasswordNames(t, store))
+			err := runPasswordRemove(cmd, []string{"DatabaseProd"})
+			assert.Equal(t, []string{"DatabaseProd"}, storedPasswordNames(t, store))
+			assert.NotContains(t, buf.String(), "Removed")
+			if tt.unfinished {
+				require.ErrorIs(t, err, ErrPasswordDeleteFailed)
+				assert.ErrorIs(t, err, io.EOF)
+				assert.Equal(t, "  DatabaseProd: failed to read input: EOF\n", stderr())
+				assert.NotContains(t, buf.String(), "Skipped")
 				return
 			}
-			assert.Contains(t, buf.String(), "Removed: DatabaseProd")
-			assert.Empty(t, storedPasswordNames(t, store))
+			require.NoError(t, err)
+			assert.Empty(t, stderr())
+			assert.Contains(t, buf.String(), "Skipped DatabaseProd")
 		})
 	}
 }

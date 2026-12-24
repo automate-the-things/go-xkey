@@ -812,16 +812,18 @@ func runPasswordRemove(cmd *cobra.Command, args []string) (err error) {
 }
 
 // readRemoveAnswer reads one answer to the confirmation prompt of password
-// remove and reports whether it is a yes. The last answer may end at the end
-// of the input instead of a newline; the end of the input without any text is
-// not an answer and returns io.EOF.
+// remove and reports whether it is a yes. If the input ends without a newline,
+// a yes is an unfinished answer and returns io.EOF, as the end of the input
+// without any text does; any other text is a refusal. Every other read error
+// is returned, also when some text came with it.
 func readRemoveAnswer(reader *bufio.Reader) (bool, error) {
 	answer, err := reader.ReadString('\n')
-	if err != nil && (!errors.Is(err, io.EOF) || answer == "") {
+	text := strings.TrimSpace(strings.ToLower(answer))
+	confirmed := text == "y" || text == "yes"
+	if err != nil && (!errors.Is(err, io.EOF) || answer == "" || confirmed) {
 		return false, err
 	}
-	answer = strings.TrimSpace(strings.ToLower(answer))
-	return answer == "y" || answer == "yes", nil
+	return confirmed, nil
 }
 
 // runPasswordType executes the password type command. It connects to the
