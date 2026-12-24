@@ -17,6 +17,9 @@ SUBSYSTEM=="usb", ATTR{idVendor}=="18d1", ATTR{idProduct}=="2d0[0-5]", TAG+="uac
 #SUBSYSTEM=="usb", ATTR{idVendor}=="<vendor>", ATTR{idProduct}=="<product>", TAG+="uaccess"
 
 # Variant for a host without a seat (a server, or a login over SSH only),
-# where uaccess grants nothing: members of one group get access. Put a system
-# group in place of the name, and remove the leading #.
+# where uaccess grants nothing: members of one group get access. The host opens
+# the phone under its normal ID to switch it to accessory mode, so enable both
+# lines. Put a system group in place of <group> and the phone's IDs from lsusb
+# in place of the two names, and remove the leading # of each line.
 #SUBSYSTEM=="usb", ATTR{idVendor}=="18d1", ATTR{idProduct}=="2d0[0-5]", GROUP="<group>", MODE="0660"
+#SUBSYSTEM=="usb", ATTR{idVendor}=="<vendor>", ATTR{idProduct}=="<product>", GROUP="<group>", MODE="0660"
