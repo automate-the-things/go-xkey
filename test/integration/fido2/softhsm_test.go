@@ -39,6 +39,14 @@ const softHSMConfEnv = "SOFTHSM2_CONF"
 // store. Only TestSoftHSM_ProcessLeavesNothing sets it, for its child process.
 const needTokenEnv = "XKEY_FIDO2_TEST_NEEDS_TOKEN"
 
+// processSoftHSMEnv gives the SoftHSM library to the child process of
+// TestSoftHSM_ProcessLeavesNothing, which gets no PKCS11_MODULE.
+const processSoftHSMEnv = "XKEY_FIDO2_TEST_SOFTHSM"
+
+// softHSMLibraryEnv names the variable with which a caller selects a SoftHSM
+// library that is not at one of softHSMLibraries.
+const softHSMLibraryEnv = "SOFTHSM2_LIB"
+
 // tokenDirName is the name of the token directory in the private store.
 const tokenDirName = "tokens"
 
@@ -422,6 +430,32 @@ func findSoftHSM(paths []string) (string, error) {
 	return "", os.ErrNotExist
 }
 
+// errSoftHSMNotInstalled reports that no known path holds a SoftHSM library and
+// that the caller selected none.
+var errSoftHSMNotInstalled = errors.New("the SoftHSM library is not installed")
+
+// resolveSoftHSM returns the library that SOFTHSM2_LIB names, or else the first
+// of paths that exists. A SOFTHSM2_LIB that names no file is an error with its
+// path, and never errSoftHSMNotInstalled.
+func resolveSoftHSM(paths []string) (string, error) {
+	library := os.Getenv(softHSMLibraryEnv)
+	if library == "" {
+		found, err := findSoftHSM(paths)
+		if errors.Is(err, os.ErrNotExist) {
+			err = errSoftHSMNotInstalled
+		}
+		return found, err
+	}
+	info, err := os.Stat(library)
+	if err == nil && !info.Mode().IsRegular() {
+		err = errNotRegularFile
+	}
+	if err != nil {
+		return "", &WrappedError{Msg: softHSMLibraryEnv + "=" + library + " names no library", Err: withoutPath(err)}
+	}
+	return library, nil
+}
+
 // TestSoftHSM_FindLibrary checks that only a missing library counts as "not
 // installed", which is what makes TestSoftHSM_ProcessLeavesNothing skip.
 func TestSoftHSM_FindLibrary(t *testing.T) {
@@ -442,6 +476,61 @@ func TestSoftHSM_FindLibrary(t *testing.T) {
 	_, err = findSoftHSM([]string{missing, loop, library})
 	assert.ErrorIs(t, err, syscall.ELOOP)
 	assert.NotErrorIs(t, err, os.ErrNotExist)
+}
+
+// TestSoftHSM_ResolveLibrary checks that SOFTHSM2_LIB comes before the known
+// paths, and that only an unset SOFTHSM2_LIB can mean "not installed".
+func TestSoftHSM_ResolveLibrary(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing.so")
+	selected := filepath.Join(dir, "selected.so")
+	known := filepath.Join(dir, "known.so")
+	require.NoError(t, os.WriteFile(selected, nil, 0o600))
+	require.NoError(t, os.WriteFile(known, nil, 0o600))
+
+	t.Setenv(softHSMLibraryEnv, selected)
+	library, err := resolveSoftHSM([]string{known})
+	assert.NoError(t, err)
+	assert.Equal(t, selected, library)
+
+	for path, cause := range map[string]error{missing: os.ErrNotExist, dir: errNotRegularFile} {
+		t.Setenv(softHSMLibraryEnv, path)
+		_, err = resolveSoftHSM([]string{known})
+		assert.ErrorIs(t, err, cause)
+		assert.ErrorContains(t, err, path)
+		assert.NotErrorIs(t, err, errSoftHSMNotInstalled)
+	}
+
+	t.Setenv(softHSMLibraryEnv, "")
+	library, err = resolveSoftHSM([]string{known})
+	assert.NoError(t, err)
+	assert.Equal(t, known, library)
+	_, err = resolveSoftHSM([]string{missing})
+	assert.ErrorIs(t, err, errSoftHSMNotInstalled)
+}
+
+// TestSoftHSM_ProcessLibraryComesFirst checks that the library of the child
+// process wins over PKCS11_MODULE.
+func TestSoftHSM_ProcessLibraryComesFirst(t *testing.T) {
+	t.Setenv(pkcs11ModuleEnv, "/caller.so")
+	t.Setenv(processSoftHSMEnv, "")
+	assert.Equal(t, "/caller.so", pkcs11Library())
+	t.Setenv(processSoftHSMEnv, "/process.so")
+	assert.Equal(t, "/process.so", pkcs11Library())
+}
+
+// TestSoftHSM_MissingSelectedLibraryFails runs the clean-up test with a
+// SOFTHSM2_LIB that names no file. It must fail with that path, not skip.
+func TestSoftHSM_MissingSelectedLibraryFails(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing.so")
+
+	out, err := startTestProcess(t, t.TempDir(), "", "^TestSoftHSM_ProcessLeavesNothing$",
+		softHSMLibraryEnv+"="+missing)
+
+	var exitErr *exec.ExitError
+	require.ErrorAs(t, err, &exitErr)
+	assert.Contains(t, out, "--- FAIL: TestSoftHSM_ProcessLeavesNothing")
+	assert.Contains(t, out, missing)
 }
 
 // TestSoftHSM_TokenDataRequired checks that a run that must write a token fails
@@ -517,9 +606,9 @@ func TestSoftHSM_ProcessWithoutTokenFails(t *testing.T) {
 // test then checks that TestMain removed the store. The PKCS#11 variables that
 // it sets first stand for those of a caller, and must not reach the process.
 func TestSoftHSM_ProcessLeavesNothing(t *testing.T) {
-	library, err := findSoftHSM(softHSMLibraries)
-	if errors.Is(err, os.ErrNotExist) {
-		t.Skip("the SoftHSM library is not installed")
+	library, err := resolveSoftHSM(softHSMLibraries)
+	if errors.Is(err, errSoftHSMNotInstalled) {
+		t.Skip(err)
 	}
 	require.NoError(t, err)
 	t.Setenv(pkcs11ModuleEnv, filepath.Join(t.TempDir(), "other-module.so"))
@@ -531,7 +620,7 @@ func TestSoftHSM_ProcessLeavesNothing(t *testing.T) {
 	out := runTestProcess(t, tmp, "",
 		"^(TestSoftHSM_PackageHasConfig|TestWebAuthnFlow_AllBackends_ES256)$/^PKCS11$",
 		needTokenEnv+"=1",
-		pkcs11ModuleEnv+"="+library,
+		processSoftHSMEnv+"="+library,
 		pkcs11LabelEnv+"=clean-up-test",
 		pkcs11PINEnv+"=246813",
 		pkcs11SOPINEnv+"=13572468")
@@ -557,6 +646,7 @@ func TestSoftHSM_ProcessEnvironment(t *testing.T) {
 		"HOME=/home/PKCS11",
 		pkcs11ModuleEnv + "=a", pkcs11LabelEnv + "=b", pkcs11PINEnv + "=c", pkcs11SOPINEnv + "=d",
 		"PKCS11_MODULE_PATH=e", "XKEY_PIV_PKCS11_PIN=f", softHSMConfEnv + "=g",
+		softHSMLibraryEnv + "=h",
 		"PATH=/usr/bin",
 	}
 	assert.Equal(t, []string{"HOME=/home/PKCS11", "PATH=/usr/bin"}, withoutPKCS11(env))
