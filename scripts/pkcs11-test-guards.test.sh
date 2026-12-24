@@ -15,6 +15,14 @@ ok() { PASS=$((PASS + 1)); printf '  ok   %s\n' "$1"; }
 no() { FAIL=$((FAIL + 1)); printf '  FAIL %s\n    want: %s\n    got:  %s\n' "$1" "$2" "$3" >&2; }
 eq() { if [ "$2" = "$3" ]; then ok "$1"; else no "$1" "$2" "$3"; fi; }
 section() { printf '\n%s\n' "$1"; }
+die() { echo "the self-test cannot run: $1" >&2; exit 1; }
+
+# A case starts this script again to see it stop: SELFTEST_PROBE names the step,
+# directory or stubs, after which that run ends in any event. It ends with an
+# error, so that a value left in the environment never passes for a good run.
+probe_ends() {
+	[ "${SELFTEST_PROBE:-}" != "$1" ] || die "the probe went past the step: $1"
+}
 
 # The settings of a calling make or shell must not reach the cases.
 unset MAKEFLAGS MFLAGS GNUMAKEFLAGS MAKELEVEL MAKEFILES WITH_PKCS11 GOFLAGS LC_ALL
@@ -24,23 +32,24 @@ REAL_GO=$(command -v go) || { echo "go is not on PATH" >&2; exit 1; }
 # directories in it, so every case also shows that such a TMPDIR works.
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/pkcs11 guards.XXXXXX") ||
 	{ echo "mktemp -d failed: no temporary directory" >&2; exit 1; }
-trap 'rm -rf "$WORK"' EXIT
-mkdir "$WORK/tmp"
+trap 'rm -rf "${WORK:?}"' EXIT
+mkdir "$WORK/tmp" || die "no directory for the recipes"
+probe_ends directory
 export TMPDIR="$WORK/tmp"
 
 FIDO2_PKG=./test/integration/fido2/
 CERT_PKG=./test/integration/piv/
 KEY_PKG=./cmd/xkey/cmd/
 
-mkdir "$WORK/bin"
+mkdir "$WORK/bin" "$WORK/no-tmp" "$WORK/no-chmod" || die "no directory for the stubs"
 export CALLS="$WORK/calls"
 
 # The stub go prints what `go test -v` prints for one passing test. The package
 # is its last argument; EMPTY_PKG, SKIP_PKG and FAIL_PKG name the package whose
 # run has no test, skips its test, or fails after its test started.
-cat >"$WORK/bin/go" <<'EOF'
+cat >"${WORK:?}/bin/go" <<'EOF' || die "no stub go"
 #!/bin/sh
-echo "go $*" >>"$CALLS"
+echo "go $*" >>"${CALLS:?}"
 for pkg in "$@"; do :; done
 if [ "$pkg" = "${EMPTY_PKG:-}" ]; then
 	echo "testing: warning: no tests to run"
@@ -59,7 +68,7 @@ fi
 echo PASS
 EOF
 
-cat >"$WORK/bin/softhsm2-util" <<'EOF'
+cat >"${WORK:?}/bin/softhsm2-util" <<'EOF' || die "no stub softhsm2-util"
 #!/bin/sh
 echo "softhsm2-util $*" >>"${CALLS:?}"
 echo "LC_ALL=${LC_ALL-}" >>"${CALLS:?}"
@@ -68,12 +77,38 @@ EOF
 # real-go runs the target's own go command line in the module below. The
 # Makefile has a MODULE of its own, which make would pass on instead.
 export REAL_GO STUB_MODULE="$WORK/module"
-cat >"$WORK/bin/real-go" <<'EOF'
+cat >"${WORK:?}/bin/real-go" <<'EOF' || die "no stub real-go"
 #!/bin/sh
-echo "go $*" >>"$CALLS"
+echo "go $*" >>"${CALLS:?}"
 cd "$STUB_MODULE" && exec "$REAL_GO" "$@"
 EOF
-chmod +x "$WORK/bin/go" "$WORK/bin/softhsm2-util" "$WORK/bin/real-go"
+
+# The stubs of the two cases that start this script again. no-tmp has a mktemp
+# that fails. Its mkdir, the first command that uses the directory, records the
+# call and kills that run: without the stop it would go on with the empty path.
+cat >"${WORK:?}/no-tmp/mktemp" <<'EOF' || die "no stub mktemp"
+#!/bin/sh
+exit 1
+EOF
+cat >"${WORK:?}/no-tmp/mkdir" <<'EOF' || die "no stub mkdir"
+#!/bin/sh
+echo "mkdir $*" >>"${CALLS:?}"
+kill -KILL "$PPID"
+EOF
+# no-chmod has a chmod that changes nothing and exits with CHMOD_RC.
+cat >"${WORK:?}/no-chmod/chmod" <<'EOF' || die "no stub chmod"
+#!/bin/sh
+exit "${CHMOD_RC:?}"
+EOF
+
+# A stub that cannot be executed, as in a TMPDIR mounted noexec, must end the
+# run here: PATH would give the cases the real command in its place.
+STUBS=("$WORK"/bin/{go,softhsm2-util,real-go} "$WORK"/no-tmp/{mktemp,mkdir} "$WORK/no-chmod/chmod")
+chmod +x "${STUBS[@]}" || die "chmod failed on the stubs"
+for stub in "${STUBS[@]}"; do
+	[ -x "$stub" ] || die "$stub cannot be executed"
+done
+probe_ends stubs
 
 # test_package DIR FILE TEST writes a package with one passing test to the
 # module. The test has the build constraint of FILE, the repository's test file
@@ -83,15 +118,15 @@ chmod +x "$WORK/bin/go" "$WORK/bin/softhsm2-util" "$WORK/bin/real-go"
 test_package() {
 	local constraint
 	constraint=$(grep -m 1 '^//go:build ' "$ROOT/$1$2") ||
-		{ echo "$1$2 has no build constraint" >&2; exit 1; }
-	mkdir -p "$WORK/module/$1"
+		die "$1$2 has no build constraint"
+	mkdir -p "$WORK/module/$1" || die "no directory for $1"
 	printf 'package stub\n\nimport "testing"\n\nfunc TestNotSelected(t *testing.T) {}\n' \
-		>"${WORK:?}/module/$1/other_test.go"
+		>"${WORK:?}/module/${1:?}/other_test.go" || die "no unselected test for $1"
 	printf '%s\n\npackage stub\n\nimport "testing"\n\nfunc %s(t *testing.T) {}\n' \
-		"$constraint" "$3" >"$WORK/module/$1/stub_test.go"
+		"$constraint" "$3" >"${WORK:?}/module/${1:?}/stub_test.go" || die "no test for $1"
 }
-mkdir "$WORK/module"
-printf 'module example.test/stub\n\ngo 1.21\n' >"$WORK/module/go.mod"
+mkdir "$WORK/module" || die "no directory for the module"
+printf 'module example.test/stub\n\ngo 1.21\n' >"${WORK:?}/module/go.mod" || die "no go.mod"
 test_package "$FIDO2_PKG" backend_test.go TestWebAuthnFlow_AllBackends_Stub
 test_package "$CERT_PKG" pkcs11_cert_storage_test.go TestPKCS11CertStorage_Stub
 test_package "$KEY_PKG" piv_pkcs11_commands_test.go TestPKCS11PIV_KeyOutlivesTheProcess
@@ -100,7 +135,7 @@ test_package "$KEY_PKG" piv_pkcs11_commands_test.go TestPKCS11PIV_KeyOutlivesThe
 # recipes split a path that has a space. It sets RC, OUT (the output, both
 # streams) and the calls file.
 run() {
-	: >"$CALLS"
+	: >"${CALLS:?}"
 	OUT=$(PATH="$WORK/bin:$PATH" LC_ALL=C make --no-print-directory -C "$ROOT" GO=go "$@" 2>&1)
 	RC=$?
 }
@@ -130,22 +165,32 @@ tested() {
 }
 
 section "the self-test stops when it gets no temporary directory"
-# A second run of this script gets a mktemp that fails. Its mkdir, the first
-# command that uses the directory, records the call and kills that run: without
-# the stop it would go on to write below /, and to start itself again.
-mkdir "$WORK/no-tmp"
-printf '#!/bin/sh\nexit 1\n' >"$WORK/no-tmp/mktemp"
-cat >"$WORK/no-tmp/mkdir" <<'EOF'
-#!/bin/sh
-echo "mkdir $*" >>"$CALLS"
-kill -KILL "$PPID"
-EOF
-chmod +x "$WORK/no-tmp/mktemp" "$WORK/no-tmp/mkdir"
-: >"$CALLS"
-OUT=$(PATH="$WORK/no-tmp:$PATH" "$BASH" "${BASH_SOURCE[0]}" 2>&1)
-RC=$?
+# probe STEP STUBS runs this script again, at most to the end of STEP, with the
+# commands of the directory STUBS first on PATH. It sets RC, OUT and the calls.
+probe() {
+	: >"${CALLS:?}"
+	OUT=$(SELFTEST_PROBE="$1" PATH="$WORK/$2:$PATH" "$BASH" "${BASH_SOURCE[0]}" 2>&1)
+	RC=$?
+}
+probe directory no-tmp
 fails_with "a failing mktemp is an error" "mktemp -d failed"
 eq "nothing is built from the empty path" "" "$(<"$CALLS")"
+eq "the run ends at the failing mktemp" "mktemp -d failed: no temporary directory" "$OUT"
+
+section "the self-test stops when a stub cannot be executed"
+export CHMOD_RC
+CHMOD_RC=0
+probe stubs no-chmod
+fails_with "a stub that is not executable is an error" "/bin/go cannot be executed"
+CHMOD_RC=1
+probe stubs no-chmod
+fails_with "a failing chmod is an error" "chmod failed on the stubs"
+
+section "a run that a case starts ends at its step"
+for step in directory stubs; do
+	probe "$step" bin
+	eq "the probe ends after the step $step" "1 the self-test cannot run: the probe went past the step: $step" "$RC $OUT"
+done
 
 section "a target stops before any call unless WITH_PKCS11 is 1"
 for target in integration-test-fido2-adapter integration-test-piv-pkcs11 integration-test-pkcs11; do
