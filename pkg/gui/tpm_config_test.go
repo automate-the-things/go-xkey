@@ -448,3 +448,26 @@ func TestMergeTPMConfig_EKFieldsAndSubConfigs(t *testing.T) {
 		assert.Same(t, idevid, merged.IDevID)
 	})
 }
+
+// TestMergeTPMConfig_LAKNotMerged checks that a file's LAK block leaves the
+// default's LAK, unlike its other key blocks.
+func TestMergeTPMConfig_LAKNotMerged(t *testing.T) {
+	// A copy of its own, taken before the merge: a write through the default's
+	// LAK would otherwise change the expected value too.
+	require.NotNil(t, xkms.DefaultTPMConfig.LAK)
+	want := *xkms.DefaultTPMConfig.LAK
+	require.NotNil(t, want.ECCConfig)
+	require.Nil(t, want.RSAConfig)
+	require.Nil(t, want.Password)
+	ecc := *want.ECCConfig
+	want.ECCConfig = &ecc
+
+	merged := mergeTPMConfig(xkms.DefaultTPMConfig, xkms.TPMConfig{
+		LAK: &xkms.LAKConfig{Handle: 0x81010003, CertHandle: 0x01C00003, KeyAlgorithm: "RSA"},
+	})
+
+	require.NotNil(t, merged.LAK)
+	assert.Equal(t, &want, merged.LAK)
+	assert.Equal(t, uint32(0x81020002), merged.LAK.Handle)
+	assert.Equal(t, "ECDSA", merged.LAK.KeyAlgorithm)
+}
