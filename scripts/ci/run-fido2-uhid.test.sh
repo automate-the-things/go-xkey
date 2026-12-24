@@ -5,8 +5,8 @@
 # test that did not. It also proves `install` stops at a wrong hash and
 # refuses a fido2-token of another version, and that `test` gives go the
 # variables it needs and fails when go or the log does, with stubs in place of go, sudo and every tool that
-# downloads, builds or installs. Last, it reads ci.yml: the job's tier and
-# masks, and CI Gate's verdict on a skipped job. No uhid device, no network, no root.
+# downloads, builds or installs. Last, it reads ci.yml: the job's tier, masks
+# and calls of the script, and CI Gate's verdict on a skipped job. No uhid device, no network, no root.
 set -uo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 SCRIPT="$ROOT/scripts/ci/run-fido2-uhid.sh"
@@ -235,6 +235,48 @@ eq "the masks come directly after the checkout" \
 	"uses: actions/checkout|name: Mask the forge credentials|name: Mask the LAN addresses|name: Load uhid on the runner" \
 	"$(job | sed -nE 's/^      - ([^@]*).*/\1/p' | head -n 4 | paste -sd '|')"
 eq "the LAN mask is the script's" 1 "$(job | grep -cxF '        run: scripts/ci-mask-lan.sh')"
+
+# calls prints each step of the job that calls the script, on one line,
+# without its name and comments: any other key of the step shows.
+calls() {
+	job | awk '
+		/^ *(#|$)/ { next }
+		/^      - / { if (s) print s; s = $0; next }
+		/^ {0,5}[^ ]/ { if (s) print s; s = ""; next }
+		s { s = s "|" $0 }
+		END { if (s) print s }
+	' | grep -F run-fido2-uhid.sh | sed -E 's/^ *- (name: [^|]*\|)? */- /; s/\| +/|/g'
+}
+# loose prints what lets a failed step pass from outside the step: the job's
+# continue-on-error, or a default shell without -e.
+loose() { { job; grep '^defaults:' "$CI"; } | grep -E '^ *(- )?(continue-on-error|defaults):'; }
+CALLS="- run: scripts/ci/run-fido2-uhid.sh load
+- run: scripts/ci/run-fido2-uhid.sh install
+- run: scripts/ci/run-fido2-uhid.sh test"
+eq "it calls load, install and test, in this order and with no other key" "$CALLS" "$(calls)"
+eq "a failure of a step fails the job" "" "$(loose)"
+
+section "ci.yml: a job that does not run the tests, or passes when they fail"
+# fault NAME SED: the two checks above refuse a copy of ci.yml with this edit.
+fault() {
+	local CI=$CI
+	sed -E "$2" "$CI" >"${WORK:?}/ci.yml"
+	if cmp -s "$CI" "$WORK/ci.yml"; then no "$1" "a changed copy" "the same file"; return; fi
+	CI="$WORK/ci.yml"
+	if [ "$(calls)" = "$CALLS" ] && [ -z "$(loose)" ]; then no "$1" "refused" "accepted"; else ok "$1"; fi
+}
+CALL='^        run: scripts\/ci\/run-fido2-uhid\.sh'
+fault "no call of test" "/$CALL test\$/d"
+fault "the call of test is a comment" "s/$CALL test\$/        run: true # scripts\/ci\/run-fido2-uhid.sh test/"
+fault "no call of load" "/$CALL load\$/d"
+fault "no call of install" "/$CALL install\$/d"
+fault "test before install" "s/($CALL) install\$/\1 TEST/; s/($CALL) test\$/\1 install/; s/($CALL) TEST\$/\1 test/"
+fault "test || true" "s/$CALL test\$/& || true/"
+fault "continue-on-error on the step" "s/$CALL test\$/&\n        continue-on-error: true/"
+fault "a condition on the step" "s/$CALL test\$/        if: false\n&/"
+fault "continue-on-error on the job" 's/^  fido2-uhid:$/&\n    continue-on-error: true/'
+fault "a default shell for the job" 's/^  fido2-uhid:$/&\n    defaults: { run: { shell: "bash {0}" } }/'
+fault "a default shell for the workflow" 's/^env:$/defaults: { run: { shell: "bash {0}" } }\n&/'
 
 section "CI Gate on the result of the job"
 gate success
