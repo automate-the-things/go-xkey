@@ -350,6 +350,34 @@ func TestProvider_RefusesAMiscapitalizedMember(t *testing.T) {
 	}
 }
 
+// TestProvider_RefusesACriticalParameter sends signed proofs that say a header
+// parameter must be understood. The provider supports none, and RFC 7515
+// section 4.1.11 allows neither an empty list nor another JSON type.
+func TestProvider_RefusesACriticalParameter(t *testing.T) {
+	c := newClient(t, awstest.NewProvider(t))
+	tests := []struct {
+		name string
+		crit any
+	}{
+		{name: "unsupported parameter", crit: []string{"example"}},
+		{name: "empty list", crit: []string{}},
+		{name: "null", crit: nil},
+		{name: "not a list", crit: "example"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			proof := c.proof(t, func(header, _ object) {
+				header["crit"] = tt.crit
+				header["example"] = true
+			})
+			c.requireRefused(t, c.post(t, codeGrant(), proof), awstest.RefusedCritical, "invalid_dpop_proof")
+		})
+	}
+
+	got := c.post(t, codeGrant(), c.proof(t, func(header, _ object) { header["example"] = true }))
+	assert.Equal(t, http.StatusOK, got.status, "a parameter not listed in crit is ignored")
+}
+
 func TestProvider_RefusesAProofThatIsNoJWS(t *testing.T) {
 	c := newClient(t, awstest.NewProvider(t))
 	good := c.proof(t, nil)
