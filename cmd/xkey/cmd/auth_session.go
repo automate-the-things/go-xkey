@@ -219,6 +219,17 @@ func init() {
 	authLogoutCmd.Flags().String("tls-ca", "", "PEM bundle of CA certificates to trust, in addition to the xKey trust store")
 }
 
+// unrecordedIssuer returns an *AuthServerUnknownError for a session that does
+// not record its server, and nil for any other. The commands also add it to a
+// registry failure, which would otherwise end them before connectSession and
+// hide its advice.
+func unrecordedIssuer(session *tokenstore.TokenEntry, serverURL string) error {
+	if session.ServerID == "" {
+		return &AuthServerUnknownError{URL: serverURL}
+	}
+	return nil
+}
+
 // connectSession identifies the server that session's tokens are about to go
 // to, and returns a login-plane client bound to that server's key. The server
 // is verified the way the logins verify it: by the pin the registry recorded,
@@ -230,8 +241,8 @@ func init() {
 // holds a pin: the pin can be younger than the session, so it does not tell who
 // issued it. No token is sent here.
 func connectSession(ctx context.Context, session *tokenstore.TokenEntry, entry *serverregistry.ServerEntry, serverURL, tlsCAFile string) (*xkms.LoginClient, loginServer, error) {
-	if session.ServerID == "" {
-		return nil, loginServer{}, &AuthServerUnknownError{URL: serverURL}
+	if err := unrecordedIssuer(session, serverURL); err != nil {
+		return nil, loginServer{}, err
 	}
 	server, err := identifyLoginServer(ctx, authClientConfig{
 		ServerURL: serverURL,
@@ -367,15 +378,16 @@ func runAuthRefresh(cmd *cobra.Command, args []string) error {
 		return ErrAuthRefreshTokenMissing
 	}
 
+	refused := unrecordedIssuer(entry, serverURL)
 	registry, registryCleanup, err := openServerRegistry(logger)
 	if err != nil {
-		return err
+		return errors.Join(err, refused)
 	}
 	defer registryCleanup()
 
 	serverEntry, err := registry.Lookup(ctx, serverURL)
 	if err != nil {
-		return errors.Join(ErrAuthServerLookupFailed, err)
+		return errors.Join(ErrAuthServerLookupFailed, err, refused)
 	}
 
 	// Identify the server before the refresh: the refresh uses up the stored
@@ -419,15 +431,19 @@ func runAuthLogout(cmd *cobra.Command, args []string) error {
 	}
 
 	if entry.HasRefreshToken() {
+		refused := unrecordedIssuer(entry, serverURL)
+		if refused != nil {
+			refused = errors.Join(ErrAuthLogoutFailed, withLogoutAdvice(refused))
+		}
 		registry, registryCleanup, err := openServerRegistry(logger)
 		if err != nil {
-			return err
+			return errors.Join(err, refused)
 		}
 		defer registryCleanup()
 
 		serverEntry, err := registry.Lookup(ctx, serverURL)
 		if err != nil {
-			return errors.Join(ErrAuthServerLookupFailed, err)
+			return errors.Join(ErrAuthServerLookupFailed, err, refused)
 		}
 
 		client, _, err := connectSession(ctx, entry, serverEntry, serverURL, cmdFlagString(cmd, "tls-ca"))

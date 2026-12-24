@@ -528,6 +528,77 @@ func TestAuthSession_PinDoesNotNameTheIssuer(t *testing.T) {
 	}
 }
 
+// TestAuthSession_FailedLookupKeepsTheIssuerAdvice verifies that refresh and
+// logout of a session that records no server report both a failed registry
+// lookup and their own refusal with its advice, while a session that names its
+// server gets the lookup error alone. No connection is made and the stored
+// session stays.
+func TestAuthSession_FailedLookupKeepsTheIssuerAdvice(t *testing.T) {
+	registries := map[string]func(t *testing.T, srv *sessionTestServer){
+		"entry removed": func(t *testing.T, srv *sessionTestServer) {
+			registry, cleanup, err := openServerRegistry(slog.Default())
+			require.NoError(t, err)
+			defer cleanup()
+			require.NoError(t, registry.Delete(context.Background(), srv.URL))
+		},
+		"entry unreadable": func(t *testing.T, _ *sessionTestServer) {
+			root, err := authStoragePath()
+			require.NoError(t, err)
+			backend, err := xkms.NewFileStorageBackend(root)
+			require.NoError(t, err)
+			defer func() { require.NoError(t, backend.Close()) }()
+			keys, err := backend.List(context.Background(), "servers/")
+			require.NoError(t, err)
+			require.Len(t, keys, 1)
+			require.NoError(t, backend.Put(context.Background(), keys[0], []byte("{")))
+		},
+	}
+	for verb, run := range sessionVerbs {
+		for name, breakRegistry := range registries {
+			for _, recorded := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/recorded=%t", verb, name, recorded), func(t *testing.T) {
+					t.Setenv("XKEY_HOME", t.TempDir())
+					srv, fixture := newPrivateCASessionTestServer(t)
+					srv.register(t, tlsServerPin(t, srv.Server))
+					issuer := ""
+					if recorded {
+						issuer = serverid.Of(srv.Certificate())
+					}
+					storeOldSessionFrom(t, srv.URL, issuer)
+					before, err := loadStoredSession(t, srv.URL)
+					require.NoError(t, err)
+					breakRegistry(t, srv)
+
+					err = run(authServerCmd(srv.URL), nil)
+					require.ErrorIs(t, err, ErrAuthServerLookupFailed)
+					assert.Equal(t, name == "entry removed", errors.Is(err, serverregistry.ErrServerNotFound))
+
+					var unknown *AuthServerUnknownError
+					if recorded {
+						assert.False(t, errors.As(err, &unknown), "%v", err)
+						assert.NotErrorIs(t, err, ErrAuthLogoutFailed)
+					} else if assert.ErrorAs(t, err, &unknown) {
+						assert.Equal(t, srv.URL, unknown.URL)
+						if verb == "logout" {
+							assert.ErrorIs(t, err, ErrAuthLogoutFailed)
+							assert.Contains(t, err.Error(), "nothing was revoked and the stored session may still be valid")
+							assert.NotContains(t, err.Error(), "xkey auth login")
+						} else {
+							assert.Contains(t, err.Error(), unknownServerAdvice(srv.URL))
+							assert.NotContains(t, err.Error(), "nothing was revoked")
+						}
+					}
+
+					assert.Zero(t, fixture.conns.openedCount())
+					after, err := loadStoredSession(t, srv.URL)
+					require.NoError(t, err)
+					assert.Equal(t, before, after)
+				})
+			}
+		}
+	}
+}
+
 // TestRunAuthStatus_RefreshableNamesOnlyAWorkingCommand proves the status
 // offers a refresh only for a session that refresh accepts. The registry holds
 // a pin in every case, and it does not stand in for the recorded server.
