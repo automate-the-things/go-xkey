@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
   import GradientHeader from '$lib/components/GradientHeader.svelte';
+  import Button from '$lib/components/Button.svelte';
   import Card from '$lib/components/Card.svelte';
   import StatusBadge from '$lib/components/StatusBadge.svelte';
   import Icon from '$lib/components/Icon.svelte';
@@ -42,6 +43,10 @@
   let appStatus: AppStatus | null = null;
   let barrierInfo: BarrierSealInfo | null = null;
   let showUnsealDialog = false;
+  // The dialog opens by itself at most once per visit, so a refresh does not
+  // bring back one the user cancelled.
+  let unsealOffered = false;
+  let loadSequence = 0;
 
   /** Map audit operation types to icons. */
   const auditIconMap: Record<string, string> = {
@@ -71,15 +76,31 @@
     await loadData();
   }
 
+  /** Opens the unseal dialog for a sealed barrier, and closes it once there is nothing to unseal. */
+  function updateUnsealDialog(info: BarrierSealInfo): void {
+    // Unseal creates a new barrier when there is none, so an uninitialized
+    // barrier must never reach the dialog.
+    if (!info.initialized || !info.sealed) {
+      showUnsealDialog = false;
+    } else if (!unsealOffered) {
+      unsealOffered = true;
+      showUnsealDialog = true;
+    }
+  }
+
   /** Fetch all dashboard data from the backend and rebuild reactive state. */
   async function loadData(): Promise<void> {
+    const sequence = ++loadSequence;
     if (isWailsAvailable()) {
       const [statusResult, barrierResult] = await Promise.all([
         callBackend<AppStatus>('AppService', 'GetStatus'),
         callBackend<BarrierSealInfo>('BarrierService', 'GetSealInfo'),
       ]);
+      // A newer load has started: its answer describes the current seal state.
+      if (sequence !== loadSequence) return;
       appStatus = statusResult;
       barrierInfo = barrierResult;
+      if (barrierInfo) updateUnsealDialog(barrierInfo);
     }
 
     const mode = appStatus?.mode || 'standalone';
@@ -285,13 +306,18 @@
             <StatusBadge status={barrierInfo.sealed ? 'disconnected' : 'verified'} />
           </div>
         </Card>
+        {#if barrierInfo.sealed}
+          <div class="barrier-unseal">
+            <Button variant="outline" size="sm" on:click={() => (showUnsealDialog = true)}>Unseal barrier</Button>
+          </div>
+        {/if}
       </section>
     {/if}
 
     <!-- Unseal Dialog -->
     <UnsealDialog
       bind:open={showUnsealDialog}
-      strategy={appStatus?.seal_strategy || 'software'}
+      strategy={barrierInfo?.strategy ?? ''}
       on:close={() => (showUnsealDialog = false)}
       on:success={handleUnsealSuccess}
     />
@@ -618,6 +644,12 @@
   }
 
   /* Barrier Detail */
+  .barrier-unseal {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 8px;
+  }
+
   .barrier-detail-inner {
     display: flex;
     align-items: center;
