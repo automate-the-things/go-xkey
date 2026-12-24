@@ -270,7 +270,10 @@ func runAWSLogin(cmd *cobra.Command, out io.Writer, region, profile string, cros
 	}
 	writeAWSLoginSummary(out, region, profile, creds.AccessKeyID, expiration)
 
-	// Store session for refresh (if refresh token available)
+	// Store session for refresh (if refresh token available). The foreground
+	// refresh saves to this same store, so a barrier is unsealed only once; it
+	// saves nothing when this login stored no session.
+	var saveRefreshToken func(refreshToken string) error
 	if tokenResp.RefreshToken != "" && sessionStore != "" {
 		session := AWSStoredSession{
 			Region:       region,
@@ -282,8 +285,14 @@ func runAWSLogin(cmd *cobra.Command, out io.Writer, region, profile string, cros
 		if err := setAWSSessionKey(&session, result); err != nil {
 			return err
 		}
-		if err := storeAWSSession(cmd, sessionStoreOverride, session); err != nil {
+		store, err := openAWSSessionStore(cmd, sessionStoreOverride)
+		if err == nil {
+			err = store.Save(session)
+		}
+		if err != nil {
 			_, _ = fmt.Fprintf(os.Stderr, "Warning: failed to store session: %v\n", err)
+		} else {
+			saveRefreshToken = awsRefreshTokenSaver(store, session.RefreshToken)
 		}
 	}
 
@@ -319,7 +328,7 @@ func runAWSLogin(cmd *cobra.Command, out io.Writer, region, profile string, cros
 			return &SentinelCauseError{Sentinel: ErrAWSLoginFailed, Cause: err}
 		}
 
-		return runAWSAutoRefresh(client, tokenResp.RefreshToken, region, profile, credentialsFile, output, execCmd, sessionStore, providerName, time.Duration(autoRefresh)*time.Second)
+		return runAWSAutoRefresh(client, tokenResp.RefreshToken, region, profile, credentialsFile, output, execCmd, sessionStore, providerName, time.Duration(autoRefresh)*time.Second, saveRefreshToken)
 	}
 
 	return nil
@@ -336,10 +345,11 @@ func handleAWSOutput(outputMode string, data *handlers.TokenData, profile, crede
 	return handler.Handle(context.Background(), data)
 }
 
-// runAWSAutoRefresh runs the auto-refresh loop for AWS credentials.
-func runAWSAutoRefresh(client *aws.Client, refreshToken, region, profile, credentialsFile, output, execCmd, sessionStore, providerName string, interval time.Duration) error {
-	return runAWSAutoRefreshWithWriter(client, refreshToken, region, profile,
-		credentialsFile, output, execCmd, sessionStore, providerName, interval, os.Stdout, refreshLoopStop)
+// runAWSAutoRefresh runs the auto-refresh loop for AWS credentials in the
+// foreground. A nil saveRefreshToken saves nothing.
+func runAWSAutoRefresh(client *aws.Client, refreshToken, region, profile, credentialsFile, output, execCmd, sessionStore, providerName string, interval time.Duration, saveRefreshToken func(refreshToken string) error) error {
+	return runAWSAutoRefreshSaving(client, refreshToken, region, profile,
+		credentialsFile, output, execCmd, sessionStore, providerName, interval, os.Stdout, refreshLoopStop, saveRefreshToken)
 }
 
 // runAWSAutoRefreshWithWriter runs the auto-refresh loop for AWS credentials with a custom writer.
@@ -357,8 +367,8 @@ func runAWSAutoRefreshWithWriter(client *aws.Client, refreshToken, region, profi
 // the session in store, where stored is the token the session holds now.
 //
 // The store holds one session, which a new login overwrites and which can be
-// removed while the worker runs. A session that no longer holds the token this
-// worker put there is therefore left as it is.
+// removed while the refresh runs. A session that no longer holds the token this
+// refresh put there is therefore left as it is.
 func awsRefreshTokenSaver(store *awsCLISessionStore, stored string) func(refreshToken string) error {
 	return func(refreshToken string) error {
 		if refreshToken == stored {
