@@ -24,6 +24,10 @@ import (
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
+// ErrReadOnlyEntry reports that an import would replace a read-only entry. The
+// entry is left as it is.
+var ErrReadOnlyEntry = errors.New("pwimport: existing entry is read-only")
+
 // Importer handles importing passwords from various formats.
 type Importer struct {
 	parsers map[string]Parser
@@ -155,38 +159,22 @@ func (i *Importer) Import(ctx context.Context, opts *ImportOptions) (*ImportResu
 	return result, nil
 }
 
-// save stores sp, replacing existing when it is not nil. A failed write does
-// not lose the existing entry (see replaceReadOnly for the one exception).
+// save stores sp, replacing existing when it is not nil. The store replaces an
+// entry in one guarded write, so a failed write keeps the existing entry. A
+// read-only entry is refused with ErrReadOnlyEntry.
 func (i *Importer) save(sp, existing *xkms.StaticPassword) error {
-	switch {
-	case existing == nil:
+	if existing == nil {
 		return i.store.Add(sp)
-	case existing.ReadOnly:
-		return i.replaceReadOnly(sp, existing)
-	default:
-		return i.store.Update(sp)
 	}
-}
-
-// replaceReadOnly replaces a read-only entry, which the store's Update
-// refuses, by deleting it and adding sp. When the add fails it puts the
-// existing entry back; if that fails as well, the error says the entry is
-// missing.
-func (i *Importer) replaceReadOnly(sp, existing *xkms.StaticPassword) error {
-	if err := i.store.ForceDelete(sp.ID); err != nil {
-		return &DetailError{Err: err, Detail: ": failed to delete the existing read-only entry"}
+	if existing.ReadOnly {
+		return ErrReadOnlyEntry
 	}
-	addErr := i.store.Add(sp)
-	if addErr == nil {
-		return nil
+	err := i.store.Update(sp)
+	if errors.Is(err, xkms.ErrStaticPasswordReadOnly) {
+		// The entry became read-only after it was read.
+		return ErrReadOnlyEntry
 	}
-	if err := i.store.Add(existing); err != nil {
-		return &DetailError{
-			Err:    addErr,
-			Detail: fmt.Sprintf(": putting the old read-only entry back failed too, so the entry is missing: %v", err),
-		}
-	}
-	return &DetailError{Err: addErr, Detail: ": the old read-only entry was put back"}
+	return err
 }
 
 // Preview parses the file and returns the entries without storing them.
