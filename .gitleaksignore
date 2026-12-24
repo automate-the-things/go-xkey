@@ -12,3 +12,10 @@ fa765bab1b29e7bc9cac209249f6958755eb0427:test/xkmsd/oidccredentials/main_test.go
 # cmd/xkey/cmd/fido2_provision_attestation_test.go already holds. No secret.
 # The constant is now OWN_AAGUID; the commit cannot be rewritten.
 15e209ea6395026abe9cde53475e9a87114b91e6:frontend/src/lib/utils/vendor-badge.test.ts:generic-api-key:28
+#
+# generic-api-key in the trust section's configuration test (PR #206): the
+# match is the setting server_key and the field ServerKey with a placeholder,
+# the base64 text of the words "server-key". No secret. The value is now the
+# plain words; the commit cannot be rewritten.
+51988853a64778e5e6683cb76fb09be595e72fce:pkg/config/config_test.go:generic-api-key:312
+51988853a64778e5e6683cb76fb09be595e72fce:pkg/config/config_test.go:generic-api-key:339
