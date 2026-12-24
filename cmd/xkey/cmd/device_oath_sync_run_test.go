@@ -28,6 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/automate-the-things/go-xkey/pkg/oath"
+	"github.com/automate-the-things/go-xkey/pkg/phone"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 )
 
@@ -239,6 +240,12 @@ func TestOATHPhoneCommands_ReleaseTheirCredentials(t *testing.T) {
 	pairTestDevice(t, "Test Phone")
 	transport := &fakeDeviceTransport{results: phoneOATHList(phoneOATH("GitHub"), phoneOATH("AWS"))}
 	useFakeTransport(t, transport)
+	// The backend owns the Noise key of its config. The fake keeps no config,
+	// so the key is released here and only the credentials are measured.
+	dialPairedDevice = func(cfg *phone.PhoneKeyBackendConfig) (pairedDeviceTransport, error) {
+		cfg.LocalStaticKey.Destroy()
+		return transport, nil
+	}
 	for name, run := range map[string]func(cmd *cobra.Command) error{
 		"sync": func(cmd *cobra.Command) error { return runOATHSync(cmd, nil) },
 		"push": func(cmd *cobra.Command) error { return runOATHPush(cmd, []string{"GitHub"}) },
