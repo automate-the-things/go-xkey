@@ -34,7 +34,18 @@ Exported surface, invariants and tests: [engineering.md](engineering.md).
   `(*Client).AuthCodeURL`, `Exchange`, `Refresh`, `AuthorizeEndpoint`,
   `TokenEndpoint`, `GetConfig`, `SetDPoPKey`, `GetDPoPKey`,
   `SetDPoPNonce`, `GetDPoPNonce`
-- `Login(ctx context.Context, opts LoginOptions, onAuthURL func(authURL string)) (*LoginResult, error)`
+- `NewClientWithProofKey(config *ClientConfig, key ProofKey) (*Client, error)`:
+  a client that signs through the `ProofKey` interface (`GenerateProof`), which
+  `*oidc.DPoPKey` satisfies; `GetDPoPKey` returns nil for any other key
+- `KeyKind` (`KeyKindSoftware`, `KeyKindTPM`, `KeyKindPhone`);
+  `ParseKeyKind(s string) (KeyKind, error)`, where an empty string is `software`
+- The `KeyHolder` interface (`Kind`, `LoginKey`, `RefreshKey`), which gives out
+  a `HeldKey` (`Key`, `PublicKey`). No holder for `tpm` or `phone` exists yet
+- `Thumbprint(key *ecdsa.PublicKey) (string, error)`: RFC 7638, P-256 only
+- `Login(ctx context.Context, opts LoginOptions, onAuthURL func(authURL string)) (*LoginResult, error)`;
+  `LoginOptions.KeyHolder` makes the DPoP key (nil: a software key), and
+  `LoginResult` reports it as `Key`, `KeyKind`, `KeyRef` and `KeyThumbprint`,
+  with `DPoPKey` set for a software key only
 - `RefreshCredentials(ctx context.Context, client *Client, refreshToken string) (*TokenResponse, string, error)`
 - `ParseTokenResponse(data []byte) (*TokenResponse, error)`; `(*TokenResponse).ToTokenData`,
   `GetCredentials`, `GetExpirationTime`, `IsCredentialsExpired`,
@@ -69,7 +80,9 @@ Exported surface, invariants and tests: [engineering.md](engineering.md).
 `ErrInvalidResponse`, `ErrMissingCredentials`, `ErrDPoPNonceRequired`,
 `ErrCredentialsExpired`, `ErrNonceRetryExhausted`, `ErrLoginFailed`,
 `ErrCallbackFailed`, `ErrLoginTimeout`, `ErrStateMismatch`,
-`ErrNoAuthorizationCode`, `ErrTokenExchangeFailed`, `ErrRefreshFailed`.
+`ErrNoAuthorizationCode`, `ErrTokenExchangeFailed`, `ErrRefreshFailed`,
+`ErrUnknownDPoPKeyKind`, `ErrDPoPKeyUnavailable`, `ErrInvalidDPoPPublicKey`.
+`KeyUnavailableError` (`Kind`, `Cause`) matches `ErrDPoPKeyUnavailable`.
 
 `pkg/oidc/handlers` sentinels: `ErrExecCommandRequired`,
 `ErrExecCommandFailed`, `ErrJSONMarshalFailed`,

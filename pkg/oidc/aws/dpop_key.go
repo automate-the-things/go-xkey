@@ -1,0 +1,172 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package aws
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/sha256"
+	"encoding/base64"
+	"strconv"
+
+	"github.com/jeremyhahn/go-xkms/sdk/go/oidc"
+)
+
+// KeyKind says what holds the private half of a DPoP key.
+type KeyKind string
+
+const (
+	// KeyKindSoftware is a key in this process's memory, stored with the
+	// session. It is the default.
+	KeyKindSoftware KeyKind = "software"
+
+	// KeyKindTPM is a key held by the machine's TPM.
+	KeyKindTPM KeyKind = "tpm"
+
+	// KeyKindPhone is a key held by a paired phone.
+	KeyKindPhone KeyKind = "phone"
+)
+
+// ParseKeyKind returns the kind s spells. An empty s is KeyKindSoftware; any
+// other spelling than the three kinds, also one that differs only in case or
+// surrounding space, is ErrUnknownDPoPKeyKind.
+func ParseKeyKind(s string) (KeyKind, error) {
+	switch kind := KeyKind(s); kind {
+	case "":
+		return KeyKindSoftware, nil
+	case KeyKindSoftware, KeyKindTPM, KeyKindPhone:
+		return kind, nil
+	default:
+		return "", &DetailError{Err: ErrUnknownDPoPKeyKind, Detail: ": " + strconv.Quote(s)}
+	}
+}
+
+// ProofKey signs the DPoP proofs of a Client. *oidc.DPoPKey is one.
+type ProofKey interface {
+	// GenerateProof returns a DPoP proof JWT for the described request.
+	GenerateProof(opts *oidc.DPoPProofOptions) (string, error)
+}
+
+// HeldKey is a key a KeyHolder gives out.
+type HeldKey struct {
+	// Key signs with the private key, wherever that is held.
+	Key ProofKey
+
+	// PublicKey is the public half of the key that Key signs with.
+	PublicKey *ecdsa.PublicKey
+}
+
+// KeyHolder makes DPoP keys and finds them again. A holder that cannot reach
+// its hardware returns a *KeyUnavailableError and never a key of another kind.
+type KeyHolder interface {
+	// Kind says what holds the keys.
+	Kind() KeyKind
+
+	// LoginKey returns the key for a new login, and the reference RefreshKey
+	// finds it by. The reference is opaque to the caller, which may store it
+	// in clear: it holds no private key material.
+	LoginKey(ctx context.Context) (key *HeldKey, ref string, err error)
+
+	// RefreshKey returns the key LoginKey returned with ref, possibly in
+	// another process.
+	RefreshKey(ctx context.Context, ref string) (*HeldKey, error)
+}
+
+// Thumbprint returns the RFC 7638 SHA-256 thumbprint of a P-256 public key,
+// base64url-encoded without padding. Any other key is ErrInvalidDPoPPublicKey.
+func Thumbprint(key *ecdsa.PublicKey) (string, error) {
+	if key == nil {
+		return "", ErrInvalidDPoPPublicKey
+	}
+	if key.Curve != elliptic.P256() {
+		return "", ErrInvalidDPoPPublicKey
+	}
+	// Bytes also refuses a point that is not on the curve.
+	point, err := key.Bytes()
+	if err != nil {
+		return "", &SentinelCauseError{Sentinel: ErrInvalidDPoPPublicKey, Cause: err}
+	}
+
+	// The point is 0x04, x, y with full-length coordinates. RFC 7638 fixes
+	// the members of the hashed JWK, their order and the absence of spaces.
+	coordinates := point[1:]
+	half := len(coordinates) / 2
+	enc := base64.RawURLEncoding
+	sum := sha256.Sum256([]byte(`{"crv":"P-256","kty":"EC","x":"` + enc.EncodeToString(coordinates[:half]) +
+		`","y":"` + enc.EncodeToString(coordinates[half:]) + `"}`))
+	return enc.EncodeToString(sum[:]), nil
+}
+
+// presentKey returns key, or an untyped nil when key is a nil *oidc.DPoPKey,
+// so that a missing key compares equal to nil.
+func presentKey(key ProofKey) ProofKey {
+	if software, ok := key.(*oidc.DPoPKey); ok && software == nil {
+		return nil
+	}
+	return key
+}
+
+// loginKey is the key of one login, in the form LoginResult reports it.
+type loginKey struct {
+	key        ProofKey
+	software   *oidc.DPoPKey // set for KeyKindSoftware only
+	kind       KeyKind
+	ref        string
+	thumbprint string
+}
+
+// newLoginKey returns the key holder gives for a new login, or a new software
+// key when holder is nil. A holder's failure is returned as it is: no software
+// key takes the place of a key that a holder could not give.
+func newLoginKey(ctx context.Context, holder KeyHolder) (*loginKey, error) {
+	if holder == nil {
+		key, err := oidc.GenerateDPoPKey()
+		if err != nil {
+			return nil, err
+		}
+		thumbprint, err := Thumbprint(&key.PrivateKey.PublicKey)
+		if err != nil {
+			return nil, err
+		}
+		return &loginKey{key: key, software: key, kind: KeyKindSoftware, thumbprint: thumbprint}, nil
+	}
+
+	kind, err := ParseKeyKind(string(holder.Kind()))
+	if err != nil {
+		return nil, err
+	}
+	held, ref, err := holder.LoginKey(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if held == nil || presentKey(held.Key) == nil {
+		return nil, ErrMissingDPoPKey
+	}
+	thumbprint, err := Thumbprint(held.PublicKey)
+	if err != nil {
+		return nil, err
+	}
+	result := &loginKey{key: held.Key, kind: kind, ref: ref, thumbprint: thumbprint}
+	if kind == KeyKindSoftware {
+		// Callers store a software key from LoginResult.DPoPKey, so a holder
+		// of that kind must give one.
+		software, ok := held.Key.(*oidc.DPoPKey)
+		if !ok {
+			return nil, ErrMissingDPoPKey
+		}
+		result.software = software
+	}
+	return result, nil
+}

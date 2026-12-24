@@ -1,0 +1,210 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package aws
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/jeremyhahn/go-xkms/sdk/go/oidc"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/automate-the-things/go-xkey/pkg/oidc/aws/awstest"
+)
+
+// opaqueKey hides the type of the key it signs with, as a key in hardware
+// does: only its proofs can be had from it.
+type opaqueKey struct {
+	ProofKey
+}
+
+// fakeHolder is a KeyHolder that gives out one key, or fails with err.
+type fakeHolder struct {
+	kind KeyKind
+	key  *HeldKey
+	ref  string
+	err  error
+}
+
+func (h *fakeHolder) Kind() KeyKind { return h.kind }
+
+func (h *fakeHolder) LoginKey(context.Context) (*HeldKey, string, error) {
+	if h.err != nil {
+		return nil, "", h.err
+	}
+	return h.key, h.ref, nil
+}
+
+func (h *fakeHolder) RefreshKey(_ context.Context, ref string) (*HeldKey, error) {
+	if h.err != nil {
+		return nil, h.err
+	}
+	if ref != h.ref {
+		return nil, &KeyUnavailableError{Kind: h.kind}
+	}
+	return h.key, nil
+}
+
+// TestLogin_KeyHolderFailsBeforeTheBrowserStep proves that a login whose
+// holder gives no usable key ends typed, with no browser step and no token
+// request, instead of going on with another key.
+func TestLogin_KeyHolderFailsBeforeTheBrowserStep(t *testing.T) {
+	software, err := oidc.GenerateDPoPKey()
+	require.NoError(t, err)
+	public := &software.PrivateKey.PublicKey
+	noDevice := errors.New("no device")
+
+	for name, tc := range map[string]struct {
+		holder *fakeHolder
+		want   []error
+	}{
+		"hardware is missing": {
+			holder: &fakeHolder{kind: KeyKindTPM, err: &KeyUnavailableError{Kind: KeyKindTPM, Cause: noDevice}},
+			want:   []error{ErrDPoPKeyUnavailable, noDevice},
+		},
+		"unknown kind": {
+			holder: &fakeHolder{kind: "hsm", key: &HeldKey{Key: opaqueKey{software}, PublicKey: public}},
+			want:   []error{ErrUnknownDPoPKeyKind},
+		},
+		"no held key": {
+			holder: &fakeHolder{kind: KeyKindTPM},
+			want:   []error{ErrMissingDPoPKey},
+		},
+		"nil key": {
+			holder: &fakeHolder{kind: KeyKindTPM, key: &HeldKey{Key: (*oidc.DPoPKey)(nil), PublicKey: public}},
+			want:   []error{ErrMissingDPoPKey},
+		},
+		"no public key": {
+			holder: &fakeHolder{kind: KeyKindPhone, key: &HeldKey{Key: opaqueKey{software}}},
+			want:   []error{ErrInvalidDPoPPublicKey},
+		},
+		"software kind without a software key": {
+			holder: &fakeHolder{kind: KeyKindSoftware, key: &HeldKey{Key: opaqueKey{software}, PublicKey: public}},
+			want:   []error{ErrMissingDPoPKey},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			provider := awstest.NewProvider(t)
+			browserSteps := 0
+
+			result, err := Login(t.Context(), LoginOptions{
+				Region:                "us-east-1",
+				Callback:              oidc.Callback{Host: "127.0.0.1", Port: freeLoopbackPort(t)},
+				TokenEndpointOverride: provider.TokenEndpoint(),
+				Timeout:               time.Second,
+				KeyHolder:             tc.holder,
+			}, func(string) { browserSteps++ })
+
+			require.ErrorIs(t, err, ErrLoginFailed)
+			for _, want := range tc.want {
+				require.ErrorIs(t, err, want)
+			}
+			if tc.holder.err != nil {
+				var unavailable *KeyUnavailableError
+				require.ErrorAs(t, err, &unavailable)
+				assert.Equal(t, tc.holder.kind, unavailable.Kind)
+			}
+			assert.Nil(t, result)
+			assert.Zero(t, browserSteps)
+			assert.Empty(t, provider.Requests())
+		})
+	}
+}
+
+// TestLogin_HolderKeyAndReferenceReachTheResult proves that the holder's key
+// signs the exchange and the refresh, and that the result says how to find
+// that key again.
+func TestLogin_HolderKeyAndReferenceReachTheResult(t *testing.T) {
+	software, err := oidc.GenerateDPoPKey()
+	require.NoError(t, err)
+	public := &software.PrivateKey.PublicKey
+	thumbprint, err := awstest.Thumbprint(public)
+	require.NoError(t, err)
+
+	for name, tc := range map[string]struct {
+		holder  *fakeHolder
+		dpopKey *oidc.DPoPKey
+	}{
+		"tpm": {
+			holder: &fakeHolder{kind: KeyKindTPM, ref: "key-1", key: &HeldKey{Key: opaqueKey{software}, PublicKey: public}},
+		},
+		"phone": {
+			holder: &fakeHolder{kind: KeyKindPhone, ref: "key-2", key: &HeldKey{Key: opaqueKey{software}, PublicKey: public}},
+		},
+		"software": {
+			holder:  &fakeHolder{kind: KeyKindSoftware, ref: "key-3", key: &HeldKey{Key: software, PublicKey: public}},
+			dpopKey: software,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			provider := awstest.NewProvider(t)
+			callback := oidc.Callback{Host: "127.0.0.1", Port: freeLoopbackPort(t)}
+
+			result, err := Login(t.Context(), LoginOptions{
+				Region:                "us-east-1",
+				Callback:              callback,
+				TokenEndpointOverride: provider.TokenEndpoint(),
+				Timeout:               10 * time.Second,
+				KeyHolder:             tc.holder,
+			}, func(authURL string) {
+				deliverCallback(t, callback, authURL, "test-code", "")
+			})
+			require.NoError(t, err)
+			assert.Equal(t, tc.holder.kind, result.KeyKind)
+			assert.Equal(t, tc.holder.ref, result.KeyRef)
+			assert.Equal(t, thumbprint, result.KeyThumbprint)
+			assert.Equal(t, tc.holder.key.Key, result.Key)
+			assert.Same(t, tc.dpopKey, result.DPoPKey)
+
+			held, err := tc.holder.RefreshKey(t.Context(), result.KeyRef)
+			require.NoError(t, err)
+			client, err := NewClientWithProofKey(&ClientConfig{
+				Region:                "us-east-1",
+				TokenEndpointOverride: provider.TokenEndpoint(),
+			}, held.Key)
+			require.NoError(t, err)
+			assert.Same(t, tc.dpopKey, client.GetDPoPKey())
+
+			tokens, _, err := RefreshCredentials(t.Context(), client, result.TokenResponse.RefreshToken)
+			require.NoError(t, err)
+			assert.True(t, tokens.HasCredentials())
+			assert.Equal(t, []string{thumbprint}, provider.Thumbprints())
+		})
+	}
+}
+
+// TestLogin_WithoutAHolderReportsTheSoftwareKey proves that a login without a
+// holder describes its key in the same fields.
+func TestLogin_WithoutAHolderReportsTheSoftwareKey(t *testing.T) {
+	provider := awstest.NewProvider(t)
+	callback := oidc.Callback{Host: "127.0.0.1", Port: freeLoopbackPort(t)}
+
+	result, err := Login(t.Context(), LoginOptions{
+		Region:                "us-east-1",
+		Callback:              callback,
+		TokenEndpointOverride: provider.TokenEndpoint(),
+		Timeout:               10 * time.Second,
+	}, func(authURL string) {
+		deliverCallback(t, callback, authURL, "test-code", "")
+	})
+	require.NoError(t, err)
+	require.NotNil(t, result.DPoPKey)
+	assert.Equal(t, ProofKey(result.DPoPKey), result.Key)
+	assert.Equal(t, KeyKindSoftware, result.KeyKind)
+	assert.Empty(t, result.KeyRef)
+	assert.Equal(t, []string{result.KeyThumbprint}, provider.Thumbprints())
+}
