@@ -18,7 +18,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"slices"
 	"sync"
@@ -245,8 +244,8 @@ type SlogLogger struct {
 }
 
 // NewSlogLogger creates a new audit logger using slog. The handler of logger
-// should write through a LineWriter: without one, a record that follows an
-// incomplete write continues the cut line, and neither can be read.
+// should end a line that was cut by an incomplete write before it writes the next
+// one: otherwise the next record continues the cut line, and neither can be read.
 func NewSlogLogger(logger *slog.Logger) *SlogLogger {
 	return &SlogLogger{
 		logger: logger.With("component", "audit"),
@@ -388,49 +387,6 @@ func sameRefusal(a, b Entry) bool {
 func requestID(details map[string]any) string {
 	id, _ := details[DetailRequestID].(string)
 	return id
-}
-
-// LineWriter passes the lines of a log to another writer and keeps each line
-// apart from an incomplete one before it. When the other writer took only a part
-// of a line, for example on a full disk, LineWriter ends that line before it
-// writes anything else, and fails every write until that succeeds. The cut line
-// stays in the log, alone.
-type LineWriter struct {
-	mu  sync.Mutex
-	w   io.Writer
-	cut bool // the last byte that w took does not end a line
-}
-
-// NewLineWriter returns a LineWriter that writes to w. Nothing else should write
-// to w, and each call of Write should pass whole lines, as slog handlers do.
-func NewLineWriter(w io.Writer) *LineWriter {
-	return &LineWriter{w: w}
-}
-
-// Write writes p to the underlying writer, after the end of a cut line if there
-// is one.
-func (l *LineWriter) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.cut {
-		if _, err := l.write([]byte{'\n'}); err != nil {
-			return 0, fmt.Errorf("audit: write refused until the cut log line is ended: %w", err)
-		}
-	}
-	return l.write(p)
-}
-
-// write writes p and notes whether the log now ends in the middle of a line.
-// Callers hold l.mu.
-func (l *LineWriter) write(p []byte) (int, error) {
-	n, err := l.w.Write(p)
-	if n > 0 {
-		l.cut = p[n-1] != '\n'
-	}
-	if err == nil && n < len(p) {
-		err = io.ErrShortWrite
-	}
-	return n, err
 }
 
 // errWriteNotAcknowledged is the cause of an *ErrAuditWriteFailed for a record

@@ -27,6 +27,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/automate-the-things/go-xkey/cmd/xkey/internal/stdio"
 )
 
 // sigpipeChildEnv marks the subprocess of the test below.
@@ -91,8 +93,8 @@ func TestFido2Device_ClosedStderrRefusesTheTouch(t *testing.T) {
 // touchWithClosedStderr is the subprocess: it waits for its parent before the
 // touch and again after it.
 func touchWithClosedStderr(t *testing.T) {
-	StartFIDO2PipeProtection([]string{"fido2"})
-	defer StopFIDO2PipeProtection()
+	stdio.ProtectPipes()
+	defer stdio.StopProtectingPipes()
 	device, notifier := daemonWithLog(t, os.Stderr)
 	parent := bufio.NewScanner(os.Stdin)
 

@@ -739,33 +739,6 @@ func fido2PINSecret(s string) *secure.Secret {
 	return secret
 }
 
-// fido2PipeCh receives SIGPIPE while the fido2 command runs. Nothing reads it:
-// that SIGPIPE has a channel is what makes a write to a pipe without a reader
-// return its error. signal.Ignore would do that too, but child processes
-// inherit an ignored signal.
-var fido2PipeCh = make(chan os.Signal, 1)
-
-// StartFIDO2PipeProtection makes a write to a standard output or standard error
-// whose reader is gone return an error instead of ending the process with
-// SIGPIPE, if args (without the program name) select the fido2 command. For any
-// other command it does nothing. The daemon logs its audit records there, and a
-// record that cannot be written must refuse the touch. A failed start must also
-// end with its own exit status (see ExitCode), also if it fails before the
-// command itself runs, so main calls this before Execute, and the protection
-// lasts until StopFIDO2PipeProtection.
-func StartFIDO2PipeProtection(args []string) {
-	if selected, _, err := RootCmd.Find(args); err == nil && selected == fido2Cmd {
-		signal.Notify(fido2PipeCh, syscall.SIGPIPE)
-	}
-}
-
-// StopFIDO2PipeProtection ends the protection of StartFIDO2PipeProtection. main
-// calls it after it has printed the command's error. It has no effect after any
-// other command.
-func StopFIDO2PipeProtection() {
-	signal.Stop(fido2PipeCh)
-}
-
 // setupFIDO2SignalHandler creates a context that is cancelled on SIGTERM/SIGINT.
 func setupFIDO2SignalHandler(logger *slog.Logger) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(context.Background())

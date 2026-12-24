@@ -27,7 +27,7 @@ import (
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
-	"github.com/automate-the-things/go-xkey/pkg/audit"
+	"github.com/automate-the-things/go-xkey/cmd/xkey/internal/stdio"
 	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/automate-the-things/go-xkey/pkg/luks"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
@@ -338,7 +338,7 @@ func initLogging() error {
 	}
 
 	// Create and set the default logger
-	handler := slog.NewJSONHandler(audit.NewLineWriter(output), opts)
+	handler := slog.NewJSONHandler(stdio.NewLineWriter(output), opts)
 	slog.SetDefault(slog.New(handler))
 
 	return nil

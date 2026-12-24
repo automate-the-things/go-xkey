@@ -138,9 +138,50 @@ func TestRun_ClosedStderrKeepsTheExitCodeOfAnEarlyFailure(t *testing.T) {
 	assertExitWithClosedStderr(t, 1)
 }
 
-// assertExitWithClosedStderr runs the calling test again in a subprocess whose
-// standard error nobody reads, and checks the exit status of that process.
+// TestRun_ClosedStderrEndsAnotherCommand: only the fido2 command is protected.
+// Another command ends with SIGPIPE, as usual in a pipeline.
+func TestRun_ClosedStderrEndsAnotherCommand(t *testing.T) {
+	if os.Getenv(closedStderrChildEnv) != "" {
+		os.Exit(run([]string{"xkey", "no-such-command"}, os.Stderr))
+	}
+	if runtime.GOOS == "windows" {
+		return // no SIGPIPE
+	}
+	headless(t)
+	if state, out := runWithClosedStderr(t); state != "signal: broken pipe" {
+		t.Fatalf("the process ended with %q, want SIGPIPE\n%s", state, out)
+	}
+}
+
+func TestSelectsFIDO2(t *testing.T) {
+	for _, tt := range []struct {
+		args string
+		want bool
+	}{
+		{args: "fido2 --storage memory", want: true},
+		{args: "--log-level debug fido2", want: true},
+		{args: "version", want: false},
+		{args: "--log-file fido2 version", want: false},
+		{args: "no-such-command", want: false},
+		{args: "", want: false},
+	} {
+		if got := selectsFIDO2(strings.Fields(tt.args)); got != tt.want {
+			t.Errorf("selectsFIDO2(%q) = %v, want %v", tt.args, got, tt.want)
+		}
+	}
+}
+
+// assertExitWithClosedStderr checks the exit status of runWithClosedStderr.
 func assertExitWithClosedStderr(t *testing.T, want int) {
+	t.Helper()
+	if state, out := runWithClosedStderr(t); state != fmt.Sprintf("exit status %d", want) {
+		t.Fatalf("the process ended with %q, want exit status %d\n%s", state, want, out)
+	}
+}
+
+// runWithClosedStderr runs the calling test again in a subprocess whose standard
+// error nobody reads. It returns how that process ended and its output.
+func runWithClosedStderr(t *testing.T) (state string, out []byte) {
 	t.Helper()
 	logReader, logWriter, err := os.Pipe()
 	if err != nil {
@@ -157,11 +198,11 @@ func assertExitWithClosedStderr(t *testing.T, want int) {
 	child.Env = append(os.Environ(), closedStderrChildEnv+"=1", "XKEY_HOME=",
 		"HOME="+home, "XDG_CONFIG_HOME="+home, "XDG_DATA_HOME="+home, "XKEY_DATA_DIR="+home)
 	child.Stderr = logWriter
-	out, err := child.Output()
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != want {
-		t.Fatalf("the process ended with %v, want exit status %d\n%s", err, want, out)
+	out, err = child.Output()
+	if child.ProcessState == nil {
+		t.Fatal(err)
 	}
+	return child.ProcessState.String(), out
 }
 
 func TestRun_ReportsCLIErrorWithExitCodeOne(t *testing.T) {

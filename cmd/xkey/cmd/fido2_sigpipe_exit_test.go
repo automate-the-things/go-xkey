@@ -27,6 +27,8 @@ import (
 
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
+
+	"github.com/automate-the-things/go-xkey/cmd/xkey/internal/stdio"
 )
 
 // TestRunFIDO2_RejectedSRKPINWithClosedStderrKeepsItsExitStatus runs the fido2
@@ -69,7 +71,7 @@ func rejectedSRKPINWithClosedStderr(t *testing.T) int {
 
 	// Not stopped: main exits next, but here the test framework still writes to
 	// the closed standard error.
-	StartFIDO2PipeProtection([]string{"fido2"})
+	stdio.ProtectPipes()
 	err = runFIDO2(fido2Cmd, nil)
 	require.ErrorIs(t, err, ErrFIDO2TPMPlatformSRKAuthRejected)
 	_, printErr := fmt.Fprintf(os.Stderr, "Error: %v\n", err)

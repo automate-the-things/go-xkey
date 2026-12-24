@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"github.com/automate-the-things/go-xkey/cmd/xkey/cmd"
+	"github.com/automate-the-things/go-xkey/cmd/xkey/internal/stdio"
 	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
 
@@ -84,16 +85,26 @@ func run(argv []string, stderr io.Writer) int {
 
 	// Strip --no-gui and --gui flags before cobra processes args.
 	os.Args = stripFlags(os.Args, "--no-gui", "--gui")
-	// For the fido2 command, this has to cover all of the dispatch and the error
-	// line below: with a closed standard error, a write would end the process
-	// before it can return its exit code.
-	cmd.StartFIDO2PipeProtection(os.Args[1:])
-	defer cmd.StopFIDO2PipeProtection()
+	// The daemon logs its audit records to standard error, and a record that
+	// cannot be written must refuse the touch. A failed start must end with its
+	// own exit status, so this covers all of the dispatch and the error line
+	// below.
+	if selectsFIDO2(os.Args[1:]) {
+		stdio.ProtectPipes()
+		defer stdio.StopProtectingPipes()
+	}
 	if err := cliExecute(); err != nil {
 		_, _ = fmt.Fprintf(stderr, "Error: %v\n", err)
 		return cmd.ExitCode(err)
 	}
 	return 0
+}
+
+// selectsFIDO2 reports whether args (without the program name) run the fido2
+// command.
+func selectsFIDO2(args []string) bool {
+	selected, _, err := cmd.RootCmd.Find(args)
+	return err == nil && selected.Name() == "fido2" && selected.Parent() == cmd.RootCmd
 }
 
 // printGUIBuildHelp explains that the binary lacks Wails GUI support and how

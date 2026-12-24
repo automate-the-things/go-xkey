@@ -18,7 +18,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"slices"
 	"strings"
@@ -922,20 +921,18 @@ func TestSlogLogger_PresenceThroughAnAcknowledgingHandler(t *testing.T) {
 	}
 }
 
-// faultyWriter takes the first bytes of each write, up to take, and returns err,
-// as a full disk does. While err is nil it works.
+// faultyWriter takes nothing and returns err, as a full disk does. While err is
+// nil it works.
 type faultyWriter struct {
 	bytes.Buffer
-	take int
-	err  error
+	err error
 }
 
 func (w *faultyWriter) Write(p []byte) (int, error) {
-	if w.err == nil {
-		return w.Buffer.Write(p)
+	if w.err != nil {
+		return 0, w.err
 	}
-	n, _ := w.Buffer.Write(p[:min(w.take, len(p))])
-	return n, w.err
+	return w.Buffer.Write(p)
 }
 
 // logLines returns the operation and the request id of each line of the log, and
@@ -961,52 +958,35 @@ func logTouch(l *SlogLogger, op OperationType, id string) error {
 	return l.LogUserPresenceEvent(op, "fido2", op != OpUserPresenceCancelled, map[string]any{DetailRequestID: id})
 }
 
-// TestSlogLogger_RefusalSurvivesFailedWrites: the write of a confirmation stops
-// in the middle or at the start, and the write of its refusal fails too. The log
-// then holds the refusal before the next record, and each line is one record or
-// the cut line alone.
+// TestSlogLogger_RefusalSurvivesFailedWrites: the write of a confirmation fails,
+// and the write of its refusal fails too. The log then holds the refusal before
+// the next record.
 func TestSlogLogger_RefusalSurvivesFailedWrites(t *testing.T) {
 	errDisk := errors.New("disk full")
-	for _, tt := range []struct {
-		name string
-		take int
-		want []string
-	}{
-		{name: "nothing written", take: 0, want: []string{
-			"user_presence_requested a", "user_presence_cancelled a", "user_presence_requested c"}},
-		{name: "a part written", take: 20, want: []string{
-			"user_presence_requested a", "cut", "user_presence_cancelled a", "user_presence_requested c"}},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			w := &faultyWriter{take: tt.take}
-			auditLogger := NewSlogLogger(slog.New(slog.NewJSONHandler(NewLineWriter(w), nil)))
-			if err := logTouch(auditLogger, OpUserPresenceRequested, "a"); err != nil {
-				t.Fatal(err)
-			}
-			w.err = errDisk
-			if err := logTouch(auditLogger, OpUserPresenceConfirmed, "a"); !errors.Is(err, errDisk) {
-				t.Fatalf("confirmation: error = %v, want the write error", err)
-			}
-			w.take = 0
-			for _, op := range []OperationType{OpUserPresenceCancelled, OpUserPresenceCancelled} {
-				if err := logTouch(auditLogger, op, "a"); !errors.Is(err, errDisk) {
-					t.Fatalf("refusal: error = %v, want the write error", err)
-				}
-			}
-			err := logTouch(auditLogger, OpUserPresenceRequested, "b")
-			var writeFailed *ErrAuditWriteFailed
-			if !errors.As(err, &writeFailed) || !errors.Is(err, errDisk) {
-				t.Fatalf("a request before the recovery: error = %v, want *ErrAuditWriteFailed", err)
-			}
+	w := &faultyWriter{}
+	auditLogger := NewSlogLogger(slog.New(slog.NewJSONHandler(w, nil)))
+	if err := logTouch(auditLogger, OpUserPresenceRequested, "a"); err != nil {
+		t.Fatal(err)
+	}
+	w.err = errDisk
+	for _, op := range []OperationType{OpUserPresenceConfirmed, OpUserPresenceCancelled, OpUserPresenceCancelled} {
+		if err := logTouch(auditLogger, op, "a"); !errors.Is(err, errDisk) {
+			t.Fatalf("%s: error = %v, want the write error", op, err)
+		}
+	}
+	err := logTouch(auditLogger, OpUserPresenceRequested, "b")
+	var writeFailed *ErrAuditWriteFailed
+	if !errors.As(err, &writeFailed) || !errors.Is(err, errDisk) {
+		t.Fatalf("a request before the recovery: error = %v, want *ErrAuditWriteFailed", err)
+	}
 
-			w.err = nil
-			if err := logTouch(auditLogger, OpUserPresenceRequested, "c"); err != nil {
-				t.Fatalf("after the recovery: %v", err)
-			}
-			if got := logLines(w.String()); !slices.Equal(got, tt.want) {
-				t.Errorf("the log holds %q, want %q\n%s", got, tt.want, w.String())
-			}
-		})
+	w.err = nil
+	if err := logTouch(auditLogger, OpUserPresenceRequested, "c"); err != nil {
+		t.Fatalf("after the recovery: %v", err)
+	}
+	want := []string{"user_presence_requested a", "user_presence_cancelled a", "user_presence_requested c"}
+	if got := logLines(w.String()); !slices.Equal(got, want) {
+		t.Errorf("the log holds %q, want %q\n%s", got, want, w.String())
 	}
 }
 
@@ -1014,7 +994,7 @@ func TestSlogLogger_RefusalSurvivesFailedWrites(t *testing.T) {
 // order, with the content they had, and a repeat of a kept one is written once.
 func TestSlogLogger_KeptRefusals(t *testing.T) {
 	w := &faultyWriter{err: errors.New("disk full")}
-	auditLogger := NewSlogLogger(slog.New(slog.NewJSONHandler(NewLineWriter(w), nil)))
+	auditLogger := NewSlogLogger(slog.New(slog.NewJSONHandler(w, nil)))
 	nested := map[string]string{"key": "original"}
 	list := []any{nested}
 	details := map[string]any{DetailRequestID: "a", "list": list}
@@ -1072,41 +1052,5 @@ func TestSlogLogger_RefusalBeforeARecordOfAnotherKind(t *testing.T) {
 	want := []string{"user_presence_confirmed a", "user_presence_cancelled a", "fido2_credential_created "}
 	if got := logLines(w.String()); !slices.Equal(got, want) {
 		t.Errorf("the log holds %q, want %q", got, want)
-	}
-}
-
-// TestLineWriter_KeepsLinesApart: after a write that stopped in the middle, every
-// write fails until the cut line could be ended, and the next line stands alone.
-func TestLineWriter_KeepsLinesApart(t *testing.T) {
-	errDisk := errors.New("disk full")
-	w := &faultyWriter{take: 3, err: errDisk}
-	lines := NewLineWriter(w)
-	if n, err := lines.Write([]byte("first\n")); n != 3 || !errors.Is(err, errDisk) {
-		t.Fatalf("Write() = %d, %v; want 3 and the write error", n, err)
-	}
-	w.take = 0
-	if n, err := lines.Write([]byte("second\n")); n != 0 || !errors.Is(err, errDisk) {
-		t.Fatalf("Write() = %d, %v; want 0 and the write error", n, err)
-	}
-	w.err = nil
-	for _, line := range []string{"third\n", "fourth\n"} {
-		if n, err := lines.Write([]byte(line)); n != len(line) || err != nil {
-			t.Fatalf("Write() = %d, %v", n, err)
-		}
-	}
-	if got, want := w.String(), "fir\nthird\nfourth\n"; got != want {
-		t.Errorf("the log holds %q, want %q", got, want)
-	}
-}
-
-// shortWriter takes one byte of each write and returns no error, against the
-// contract of io.Writer.
-type shortWriter struct{}
-
-func (shortWriter) Write([]byte) (int, error) { return 1, nil }
-
-func TestLineWriter_ShortWriteIsAnError(t *testing.T) {
-	if _, err := NewLineWriter(shortWriter{}).Write([]byte("line\n")); !errors.Is(err, io.ErrShortWrite) {
-		t.Errorf("error = %v, want io.ErrShortWrite", err)
 	}
 }
