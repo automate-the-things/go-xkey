@@ -1015,6 +1015,7 @@ type slotBackend struct {
 type slotKey struct {
 	backend slotBackend
 	id      string
+	pub     crypto.PublicKey
 }
 
 // localSlotBackend returns the backend of this computer that is chosen for
@@ -1052,7 +1053,8 @@ func (s *PIVService) localSlotKey(ctx context.Context, slot string) (slotKey, er
 	key := slotKey{backend: backend}
 	signer, err := pivslot.Signer(ctx, backend.name, xkms.PIVSlot(slot))
 	if err == nil {
-		key.id, err = listedSlotKeyID(ctx, backend.name, slot, signer.Public())
+		key.pub = signer.Public()
+		key.id, err = listedSlotKeyID(ctx, backend.name, slot, key.pub)
 	}
 	if err != nil {
 		return slotKey{}, &WrappedError{Msg: fmt.Sprintf("piv_service: key of slot %s on backend %s", slot, backend.name), Err: err}

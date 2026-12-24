@@ -605,6 +605,49 @@ func TestPKCS11IPCHandler_PIVWithoutBackend_ConnectionChangesWhileRequestsRun(t 
 	}
 }
 
+func TestPKCS11IPCHandler_PIVWithoutBackend_KeyChangedAfterTheCertificate(t *testing.T) {
+	f := newPIVIPCFixture(t)
+	inSoftware := f.software.fillSlot(t, "9a", "piv-9a", "")
+	inSecond := f.second.fillSlot(t, "9a", "login", "9a")
+	otherSlot := f.second.fillSlot(t, "9c", "piv-9c", "")
+	data := []byte("signed over ipc")
+	requireSignature := func(keyID string, want *x509.Certificate) {
+		t.Helper()
+		signature, err := f.signature(t, "", keyID, data)
+		require.NoError(t, err)
+		assert.True(t, verifiesWith(want, data, signature))
+	}
+
+	// Without a certificate request, the key that is in the slot signs.
+	requireSignature("piv-9a", inSoftware)
+	f.piv.SetBackend(secondPIVBackend)
+	requireSignature("piv-9a", inSecond)
+
+	f.requireSlot(t, "", "9a", inSecond)
+	f.piv.SetBackend("software")
+	_, err := f.signature(t, "", "piv-9a", data)
+	require.ErrorIs(t, err, ipc.ErrPIVKeyChanged)
+
+	// A certificate request that fails or names a backend changes nothing.
+	f.piv.SetBackend("")
+	_, err = f.certificate(t, "", "9a")
+	require.ErrorIs(t, err, ipc.ErrPIVNoBackend)
+	f.piv.SetBackend("software")
+	_, err = f.certificate(t, "software", "9a")
+	require.NoError(t, err)
+	_, err = f.signature(t, "", "piv-9a", data)
+	require.ErrorIs(t, err, ipc.ErrPIVKeyChanged)
+
+	// The record is of one slot, and the first choice is good again.
+	f.piv.SetBackend(secondPIVBackend)
+	requireSignature("piv-9c", otherSlot)
+	requireSignature("piv-9a", inSecond)
+
+	// A new certificate request lifts the refusal.
+	f.piv.SetBackend("software")
+	f.requireSlot(t, "", "9a", inSoftware)
+}
+
 func TestPKCS11IPCHandler_PIVWithoutBackend_KeyNotListedByToken(t *testing.T) {
 	inSlot, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)

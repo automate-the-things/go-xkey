@@ -940,6 +940,11 @@ var (
 	// ErrPIVSelectionOnServer indicates that the backend chosen for PIV is on
 	// a server. Only the slots of this computer are used.
 	ErrPIVSelectionOnServer = errors.New("ipc: the backend chosen for PIV is on a server")
+
+	// ErrPIVKeyChanged indicates that the key of the slot is not the one of
+	// the certificate the slot gave out last. A new certificate request makes
+	// the slot usable again.
+	ErrPIVKeyChanged = errors.New("ipc: the key of the PIV slot is not the one of the certificate given out last")
 )
 
 // publicErrors are the handler error classes whose fixed sentinel text is

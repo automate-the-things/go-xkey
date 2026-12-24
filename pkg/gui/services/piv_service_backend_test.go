@@ -18,6 +18,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/automate-the-things/go-xkey/pkg/ipc"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -90,7 +91,10 @@ func TestPIVService_SetBackend_WhileIPCRequestsRun(t *testing.T) {
 					assert.True(t, inSoftware.Equal(cert) || inSecond.Equal(cert))
 				}
 				signature, err := f.signature(t, "", "piv-9a", data)
-				if assert.NoError(t, err) {
+				// The choice can change after the certificate request.
+				if err != nil {
+					assert.ErrorIs(t, err, ipc.ErrPIVKeyChanged)
+				} else {
 					assert.True(t, verifiesWith(inSoftware, data, signature) || verifiesWith(inSecond, data, signature))
 				}
 			}

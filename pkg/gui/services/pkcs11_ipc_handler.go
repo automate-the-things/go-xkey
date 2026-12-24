@@ -20,6 +20,7 @@ import (
 	"encoding/pem"
 	"log/slog"
 	"strings"
+	"sync"
 
 	"github.com/automate-the-things/go-xkey/pkg/ipc"
 	pkcs11svc "github.com/automate-the-things/go-xkey/pkg/pkcs11"
@@ -37,6 +38,13 @@ type PKCS11IPCHandler struct {
 	// piv knows the backend a PIV request without a backend is for. Without
 	// it, such a request goes to the transport unchanged.
 	piv *PIVService
+
+	// certKeys holds the public key of the last certificate each PIV slot gave
+	// to a request without a backend; sign uses no other key for the slot. The
+	// IPC server does not say which client sent a request, so all clients share
+	// the record: a certificate request of one client lifts the refusal for all.
+	certKeysMu sync.Mutex
+	certKeys   map[string]crypto.PublicKey
 }
 
 // ipcSignSlots are the PIV slots a sign request can name as "piv-<slot>".
@@ -57,7 +65,26 @@ func NewPKCS11IPCHandler(
 		transport: transport,
 		logger:    logger,
 		isSealed:  isSealed,
+		certKeys:  map[string]crypto.PublicKey{},
 	}
+}
+
+// recordCertificateKey records pub as the key of the certificate slot gave out.
+func (h *PKCS11IPCHandler) recordCertificateKey(slot string, pub crypto.PublicKey) {
+	h.certKeysMu.Lock()
+	defer h.certKeysMu.Unlock()
+	h.certKeys[slot] = pub
+}
+
+// checkCertificateKey returns an error if slot gave out a certificate of
+// another key than pub.
+func (h *PKCS11IPCHandler) checkCertificateKey(slot string, pub crypto.PublicKey) error {
+	h.certKeysMu.Lock()
+	defer h.certKeysMu.Unlock()
+	if given, ok := h.certKeys[slot]; ok && !samePublicKey(given, pub) {
+		return &WrappedError{Msg: "piv_service: key of slot " + slot, Err: ipc.ErrPIVKeyChanged}
+	}
+	return nil
 }
 
 // NewPKCS11IPCHandlerWithPIV creates a PKCS#11 IPC handler that resolves the
@@ -119,7 +146,8 @@ func (h *PKCS11IPCHandler) HandlePKCS11GenerateKey(ctx context.Context, req *tra
 
 // HandlePKCS11Sign signs data via the embedded transport. A request that
 // names no backend and has the key ID "piv-<slot>" is signed by the key in
-// that slot of the backend chosen for PIV.
+// that slot of the backend chosen for PIV, if it is still the key of the
+// certificate the slot gave out last.
 func (h *PKCS11IPCHandler) HandlePKCS11Sign(ctx context.Context, req *transport.SignRequest) (*transport.SignResponse, error) {
 	return invokePKCS11(ctx, h, ipc.ActionSign, req, h.sign)
 }
@@ -132,6 +160,9 @@ func (h *PKCS11IPCHandler) sign(t *pkcs11svc.EmbeddedTransport, ctx context.Cont
 	}
 	key, err := h.piv.localSlotKey(ctx, slot)
 	if err != nil {
+		return nil, err
+	}
+	if err := h.checkCertificateKey(slot, key.pub); err != nil {
 		return nil, err
 	}
 	resolved := *req
@@ -236,8 +267,8 @@ func (h *PKCS11IPCHandler) getPIVCertificate(t *pkcs11svc.EmbeddedTransport, ctx
 	resolved := *req
 	resolved.Backend = backend.name
 	resp, err := t.GetPIVCertificate(ctx, &resolved)
+	var pub crypto.PublicKey
 	if err == nil {
-		var pub crypto.PublicKey
 		if pub, err = certificateKey(resp.Certificate); err == nil {
 			err = h.piv.checkTokenCertificate(ctx, backend, req.Slot, pub)
 		}
@@ -245,6 +276,7 @@ func (h *PKCS11IPCHandler) getPIVCertificate(t *pkcs11svc.EmbeddedTransport, ctx
 	if err != nil {
 		return nil, &WrappedError{Msg: "piv_service: certificate of slot " + req.Slot + " on backend " + backend.name, Err: err}
 	}
+	h.recordCertificateKey(req.Slot, pub)
 	return resp, nil
 }
 
