@@ -93,6 +93,19 @@ func waitForRefresh(t *testing.T, svc *OIDCService, provider string) *OIDCRefres
 	return status
 }
 
+// listAWSProvider puts the provider "aws" in the provider list, which a
+// refresh needs to start.
+func listAWSProvider(t *testing.T, svc *OIDCService) {
+	t.Helper()
+	svc.dataDir = t.TempDir()
+	require.NoError(t, svc.AddProvider(&OIDCProviderEntry{
+		Name:     "aws",
+		Type:     OIDCProviderTypeAWS,
+		Issuer:   "https://aws.example.com",
+		ClientID: "aws-client",
+	}))
+}
+
 // stopAWSRefresh stops the provider's refresh loop and waits until the loop
 // goroutine has observed the cancellation and marked itself stopped.
 func stopAWSRefresh(t *testing.T, svc *OIDCService, provider string) {
@@ -109,6 +122,7 @@ func stopAWSRefresh(t *testing.T, svc *OIDCService, provider string) {
 
 func TestOIDCService_StartAWSAutoRefresh_Rejects(t *testing.T) {
 	svc := NewOIDCService(nil)
+	listAWSProvider(t, svc)
 	client := newFakeAWSTokenClient(t, "refresh-token")
 
 	err := svc.startAWSAutoRefresh("aws", &OIDCProviderEntry{AutoRefresh: 0}, client, "refresh-token")
@@ -124,6 +138,7 @@ func TestOIDCService_StartAWSAutoRefresh_Rejects(t *testing.T) {
 
 func TestOIDCService_AWSRefreshLoop_WritesCredentials(t *testing.T) {
 	svc := NewOIDCService(nil)
+	listAWSProvider(t, svc)
 	credsFile := filepath.Join(t.TempDir(), "credentials")
 	entry := &OIDCProviderEntry{
 		AutoRefresh:        1,
@@ -159,6 +174,7 @@ func TestOIDCService_AWSRefreshLoop_RecordsErrors(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			svc := NewOIDCService(nil)
+			listAWSProvider(t, svc)
 			entry := &OIDCProviderEntry{AutoRefresh: 1, AWSRegion: "us-east-1", AWSOutput: tt.output}
 			require.NoError(t, svc.startAWSAutoRefresh("aws", entry, newFakeAWSTokenClient(t, "refresh-token"), tt.refreshToken))
 			t.Cleanup(func() { stopAWSRefresh(t, svc, "aws") })

@@ -209,12 +209,17 @@ type OIDCService struct {
 	backendPrefix string
 	tokenStore    oidc.TokenStore
 	providers     map[string]*OIDCProviderEntry
-	providersMu   sync.RWMutex
 	refreshProcs  map[string]*refreshProcess
-	refreshMu     sync.Mutex
-	browserOpen   BrowserOpenFunc
-	callback      oidc.Callback
-	callbackErr   error
+
+	// refreshMu guards refreshProcs and providersMu guards the provider list.
+	// Where both are needed, refreshMu is taken first: never take it while
+	// holding providersMu.
+	refreshMu   sync.Mutex
+	providersMu sync.RWMutex
+
+	browserOpen BrowserOpenFunc
+	callback    oidc.Callback
+	callbackErr error
 
 	// awsAuthorizeEndpoint and awsTokenEndpoint override the AWS sign-in
 	// endpoints Login uses for OIDCProviderTypeAWS providers; empty means
@@ -472,6 +477,8 @@ func (s *OIDCService) AddProvider(entry *OIDCProviderEntry) error {
 		}
 	}
 
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
 	s.providersMu.Lock()
 	defer s.providersMu.Unlock()
 
@@ -531,7 +538,8 @@ func (s *OIDCService) applyTemplate(entry *OIDCProviderEntry) error {
 	return nil
 }
 
-// UpdateProvider updates an existing OIDC provider configuration.
+// UpdateProvider updates an existing OIDC provider configuration. A rename
+// that was stored stops the refresh of the old name.
 func (s *OIDCService) UpdateProvider(name string, entry *OIDCProviderEntry) error {
 	if name == "" {
 		return ErrOIDCProviderNameRequired
@@ -540,6 +548,8 @@ func (s *OIDCService) UpdateProvider(name string, entry *OIDCProviderEntry) erro
 		return ErrOIDCInvalidProvider
 	}
 
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
 	s.providersMu.Lock()
 	defer s.providersMu.Unlock()
 
@@ -566,36 +576,34 @@ func (s *OIDCService) DeleteProvider(name string) error {
 		return ErrOIDCProviderNameRequired
 	}
 
-	listed, err := s.removeProvider(name)
-	if listed {
-		return err
-	}
-
-	// Stop the refresh last, so that one that started meanwhile stops too, and
-	// outside the provider lock: StartAutoRefresh takes that lock while it
-	// holds the refresh lock.
-	if stopErr := s.StopAutoRefresh(name); stopErr != nil {
-		s.log.Warn("failed to stop auto-refresh of a deleted provider", "provider", name, "error", stopErr)
-	}
-	return err
-}
-
-// removeProvider removes a provider from the stored list. It reports whether
-// the provider is still listed afterwards, which a failed save alone does not
-// tell: the list may have been stored all the same.
-func (s *OIDCService) removeProvider(name string) (listed bool, err error) {
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
 	s.providersMu.Lock()
 	defer s.providersMu.Unlock()
 
 	if _, exists := s.providers[name]; !exists {
-		return false, ErrOIDCProviderNotFound
+		s.stopUnlistedRefreshes()
+		return ErrOIDCProviderNotFound
 	}
 
 	previous := maps.Clone(s.providers)
 	delete(s.providers, name)
-	err = s.saveProvidersOrRestore(previous)
-	_, listed = s.providers[name]
-	return listed, err
+	return s.saveProvidersOrRestore(previous)
+}
+
+// stopUnlistedRefreshes stops the refresh of every name that is not in the
+// provider list, and leaves the others as they are. It does not wait for the
+// loops to end.
+// Caller must hold s.refreshMu and s.providersMu, taken in that order.
+func (s *OIDCService) stopUnlistedRefreshes() {
+	for name, proc := range s.refreshProcs {
+		if _, listed := s.providers[name]; listed {
+			continue
+		}
+		proc.cancel()
+		delete(s.refreshProcs, name)
+		s.log.Info("stopped auto-refresh of a provider that is no longer listed", "provider", name)
+	}
 }
 
 // DiscoverProvider discovers OIDC endpoints from an issuer URL.
@@ -973,14 +981,20 @@ func (s *OIDCService) awsTokenInfo(providerName string, entry *OIDCProviderEntry
 // provider, sharing the refreshProcs bookkeeping (status, cancellation)
 // StartAutoRefresh uses for standard OIDC providers, but refreshing AWS
 // credentials through oidcaws.RefreshCredentials instead of the standard
-// token store.
+// token store. The error is ErrOIDCProviderNotFound when the provider was
+// deleted meanwhile.
 func (s *OIDCService) startAWSAutoRefresh(providerName string, entry *OIDCProviderEntry, client *oidcaws.Client, refreshToken string) error {
 	if entry.AutoRefresh <= 0 {
 		return ErrOIDCAutoRefreshDisabled
 	}
 
+	// Looked up under the refresh lock, as in StartAutoRefresh.
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
+
+	if _, err := s.GetProvider(providerName); err != nil {
+		return err
+	}
 
 	if _, exists := s.refreshProcs[providerName]; exists {
 		return ErrOIDCRefreshAlreadyRunning
@@ -1271,9 +1285,9 @@ func (s *OIDCService) GetAllTokens() []OIDCTokenInfo {
 
 // StartAutoRefresh starts a goroutine-based refresh loop for the named provider.
 func (s *OIDCService) StartAutoRefresh(providerName string) error {
-	// The provider is looked up under the refresh lock: DeleteProvider removes
-	// it first and stops its refresh after that, so a refresh that still finds
-	// the provider here is registered before that stop.
+	// The provider is looked up under the refresh lock, which a change of the
+	// provider list holds too: no provider can leave the list between the
+	// lookup and the registration of its refresh.
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
 
@@ -1871,7 +1885,7 @@ func (s *OIDCService) loadProvidersFromBackend() error {
 // that has not been stored yet is no error.
 func (s *OIDCService) showProviders(stored map[string]*OIDCProviderEntry, err error) error {
 	if err != nil {
-		if providersNotStored(err) {
+		if s.providersNotStored(err) {
 			return nil
 		}
 		return err
@@ -1890,9 +1904,13 @@ func (s *OIDCService) readProviders() (map[string]*OIDCProviderEntry, error) {
 }
 
 // providersNotStored reports whether err, from readProviders, says that no
-// provider list has been stored yet.
-func providersNotStored(err error) bool {
-	return errors.Is(err, xkms.ErrStorageNotFound) || errors.Is(err, os.ErrNotExist)
+// provider list has been stored yet. A storage.Backend says so only with
+// xkms.ErrStorageNotFound: a file missing underneath it is a failed read.
+func (s *OIDCService) providersNotStored(err error) bool {
+	if s.backend != nil {
+		return errors.Is(err, xkms.ErrStorageNotFound)
+	}
+	return errors.Is(err, os.ErrNotExist)
 }
 
 // readProvidersFromBackend reads the stored provider list from the
@@ -1947,9 +1965,13 @@ func (s *OIDCService) saveProviders() error {
 // saveProvidersOrRestore persists the changed provider list and returns the
 // error of the save. A failed save may still have stored the list, so the
 // stored list is read again and shown: that is what the next start loads. When
-// it cannot be read, previous is put back.
-// Caller must hold s.providersMu for writing.
+// it cannot be read, previous is put back. The refresh of every provider that
+// is not in the resulting list stops.
+// Caller must hold s.refreshMu, and s.providersMu for writing, taken in that
+// order.
 func (s *OIDCService) saveProvidersOrRestore(previous map[string]*OIDCProviderEntry) error {
+	defer s.stopUnlistedRefreshes()
+
 	saveErr := s.saveProviders()
 	if saveErr == nil {
 		return nil
@@ -1959,7 +1981,7 @@ func (s *OIDCService) saveProvidersOrRestore(previous map[string]*OIDCProviderEn
 	switch {
 	case err == nil:
 		s.providers = stored
-	case providersNotStored(err):
+	case s.providersNotStored(err):
 		s.providers = make(map[string]*OIDCProviderEntry)
 	default:
 		s.log.Warn("failed to read OIDC providers after a failed save", "error", err)
