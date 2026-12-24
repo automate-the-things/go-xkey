@@ -268,6 +268,120 @@ func TestBarrierSink_RepeatedCheckpointFailuresStillReopen(t *testing.T) {
 	require.NoError(t, s.VerifyChain(ctx))
 }
 
+// touchEvent is the audit event of one record of a user presence request.
+func touchEvent(op OperationType, request string) xkms.QRDBNodeAuditEvent {
+	return entryToQRDBEvent(Entry{
+		Timestamp: time.Now(),
+		Operation: op,
+		Details:   map[string]any{"request_id": request},
+	})
+}
+
+// assertChain checks the actions of the persisted records, oldest first, and
+// that the chain verifies.
+func assertChain(t *testing.T, s *BarrierSink, want ...OperationType) {
+	t.Helper()
+	got := []OperationType{}
+	require.NoError(t, s.eachPersisted(t.Context(), func(ev xkms.QRDBNodeAuditEvent) {
+		got = append(got, OperationType(ev.Action))
+	}))
+	assert.Equal(t, want, got)
+	require.NoError(t, s.VerifyChain(t.Context()))
+}
+
+// TestBarrierSink_RefusalSurvivesRepeatedCheckpointFailures: the confirmation of
+// a touch is stored, but its checkpoint fails, and fails again for the refusal
+// that corrects it. The refusal must reach the chain before the next record.
+func TestBarrierSink_RefusalSurvivesRepeatedCheckpointFailures(t *testing.T) {
+	ctx := t.Context()
+	fb := &checkpointFaultBackend{StorageBackend: newSinkBackend(t)}
+	s, err := OpenBarrierSink(ctx, fb, 100)
+	require.NoError(t, err)
+	defer func() { _ = s.Close() }()
+
+	fb.armed = true
+	refusal := touchEvent(OpUserPresenceCancelled, "a")
+	require.ErrorIs(t, s.Emit(ctx, touchEvent(OpUserPresenceConfirmed, "a")), errInjected)
+	require.ErrorIs(t, s.Emit(ctx, refusal), errInjected)
+	require.ErrorIs(t, s.Emit(ctx, refusal), errInjected, "a repeat is not kept twice")
+
+	fb.armed = false
+	require.NoError(t, s.Emit(ctx, touchEvent(OpUserPresenceRequested, "b")))
+	assertChain(t, s, OpUserPresenceConfirmed, OpUserPresenceCancelled, OpUserPresenceRequested)
+}
+
+// TestBarrierSink_RefusalRepeatedAfterRecovery: a caller that emits the kept
+// refusal again gets it stored once.
+func TestBarrierSink_RefusalRepeatedAfterRecovery(t *testing.T) {
+	ctx := t.Context()
+	fb := &checkpointFaultBackend{StorageBackend: newSinkBackend(t)}
+	s, err := OpenBarrierSink(ctx, fb, 100)
+	require.NoError(t, err)
+	defer func() { _ = s.Close() }()
+
+	fb.armed = true
+	refusal := touchEvent(OpUserPresenceCancelled, "a")
+	require.ErrorIs(t, s.Emit(ctx, touchEvent(OpUserPresenceConfirmed, "a")), errInjected)
+	require.ErrorIs(t, s.Emit(ctx, refusal), errInjected)
+
+	fb.armed = false
+	require.NoError(t, s.Emit(ctx, refusal))
+	assertChain(t, s, OpUserPresenceConfirmed, OpUserPresenceCancelled)
+}
+
+// TestBarrierSink_KeptRefusalFailsAgain: storage fails once more while the kept
+// refusal is stored. The next record is refused, and only a refusal is kept.
+func TestBarrierSink_KeptRefusalFailsAgain(t *testing.T) {
+	ctx := t.Context()
+	fb := &checkpointFaultBackend{StorageBackend: &faultBackend{StorageBackend: newSinkBackend(t), failPut: 2}}
+	s, err := OpenBarrierSink(ctx, fb, 100)
+	require.NoError(t, err)
+	defer func() { _ = s.Close() }()
+
+	fb.armed = true
+	require.ErrorIs(t, s.Emit(ctx, touchEvent(OpUserPresenceConfirmed, "a")), errInjected)
+	require.ErrorIs(t, s.Emit(ctx, touchEvent(OpUserPresenceCancelled, "a")), errInjected)
+
+	fb.armed = false
+	require.ErrorIs(t, s.Emit(ctx, touchEvent(OpUserPresenceRequested, "b")), errInjected)
+	assertChain(t, s, OpUserPresenceConfirmed)
+
+	require.NoError(t, s.Emit(ctx, touchEvent(OpUserPresenceRequested, "c")))
+	assertChain(t, s, OpUserPresenceConfirmed, OpUserPresenceCancelled, OpUserPresenceRequested)
+}
+
+// TestBarrierSink_RefusalStoredByAFailedWrite: the write of a refusal returns an
+// error but stores the record, so the next Emit adopts it and must not store it
+// a second time.
+func TestBarrierSink_RefusalStoredByAFailedWrite(t *testing.T) {
+	ctx := t.Context()
+	fb := &storeThenFailBackend{StorageBackend: newSinkBackend(t)}
+	s, err := OpenBarrierSink(ctx, fb, 100)
+	require.NoError(t, err)
+	defer func() { _ = s.Close() }()
+
+	fb.armed = true
+	require.Error(t, s.Emit(ctx, touchEvent(OpUserPresenceCancelled, "a")))
+	fb.armed = false
+	require.NoError(t, s.Emit(ctx, touchEvent(OpUserPresenceRequested, "b")))
+	assertChain(t, s, OpUserPresenceCancelled, OpUserPresenceRequested)
+}
+
+// TestBarrierSink_RefusalThatDoesNotEncodeIsNotKept: such a refusal can never be
+// stored, so it must not hold up the records after it.
+func TestBarrierSink_RefusalThatDoesNotEncodeIsNotKept(t *testing.T) {
+	ctx := t.Context()
+	s, err := OpenBarrierSink(ctx, newSinkBackend(t), 100)
+	require.NoError(t, err)
+	defer func() { _ = s.Close() }()
+
+	refusal := touchEvent(OpUserPresenceCancelled, "a")
+	refusal.Attributes["bad"] = func() {}
+	require.Error(t, s.Emit(ctx, refusal))
+	require.NoError(t, s.Emit(ctx, touchEvent(OpUserPresenceRequested, "b")))
+	assertChain(t, s, OpUserPresenceRequested)
+}
+
 func TestBarrierSink_NilBackend(t *testing.T) {
 	_, err := OpenBarrierSink(context.Background(), nil, 1)
 	assert.ErrorIs(t, err, ErrNilBarrierBackend)
