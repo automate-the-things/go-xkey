@@ -144,13 +144,26 @@ error)`.
   key xKey can reach (`ErrPIVSlotKeyNotFound` from `openPIVSlotSigner`).
   Any other lookup or read failure refuses the import with
   `ErrPIVVerificationFailed` and its cause.
-- `pivSlotSigner` is the one slot lookup of `piv import` and of `piv csr`, with
-  and without SAN flags. It picks the listed key whose `PIVSlot` is the slot,
-  then (PKCS#11) asks the token for the slot, then takes a key named
-  `piv-<slot>` that states no slot. It refuses with `errPIVSlotKeyAmbiguous`
-  when the label of the key is not unique or two keys state the slot, and
-  never uses a key that states another slot. A token's "key not found" stays an
-  error, because the SDK reports other failures that way too.
+- `pivslot.Signer` (`pkg/pivslot`) is the one slot lookup of `piv import`,
+  `piv csr`, `cert request` and the desktop app's local request
+  (`PIVService.GenerateCSR`). The CLI calls it through `pivSlotSigner`, and
+  `pivslot.CreateCSR` builds the request. The SDK's `xkms.GeneratePIVCSR` is
+  not used there, because it looks the key up by its name first. The lookup
+  - picks the listed key whose `PIVSlot` is the slot, then asks a PKCS#11
+    token for the slot, then takes a key named `piv-<slot>` that states no
+    slot; it never uses a key that states another slot;
+  - takes that named key on a token only after a "key not found" for the slot
+    and a positive statement of the token's slot model (`SlotModel`): it has
+    no slots, or, after a refresh, the slot holds no private key. "Key not
+    found" alone stays an error, because the SDK reports other failures that
+    way too;
+  - refuses with `pivslot.ErrKeyAmbiguous` when the label of the key is not
+    unique, when two keys state the slot, or when a key of another tenant on
+    the token states it. In the last case the token is not asked for the slot,
+    because it could answer with that key.
+- The software PIV key store and the vault's key factors
+  (`openLocalKeyBackends`) take their data directory from `resolveDataDir`, so
+  `XKEY_DATA_DIR` moves both.
 
 ## Configuration
 
