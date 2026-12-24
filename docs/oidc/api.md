@@ -81,7 +81,11 @@ Exported surface, invariants and tests: [engineering.md](engineering.md).
 `ErrCredentialsExpired`, `ErrNonceRetryExhausted`, `ErrLoginFailed`,
 `ErrCallbackFailed`, `ErrLoginTimeout`, `ErrStateMismatch`,
 `ErrNoAuthorizationCode`, `ErrTokenExchangeFailed`, `ErrRefreshFailed`,
-`ErrUnknownDPoPKeyKind`, `ErrDPoPKeyUnavailable`, `ErrInvalidDPoPPublicKey`.
+`ErrUnknownDPoPKeyKind`, `ErrDPoPKeyUnavailable`, `ErrInvalidDPoPPublicKey`,
+`ErrSoftwareDPoPKey` (a `tpm` or `phone` holder gave a software key),
+`ErrMissingDPoPKeyRef` (a `tpm` or `phone` holder gave a key with an empty
+reference), `ErrDPoPKeyMismatch` (a `software` holder gave a key that does not
+sign for the public key the holder names).
 `KeyUnavailableError` (`Kind`, `Cause`) matches `ErrDPoPKeyUnavailable`.
 
 `pkg/oidc/handlers` sentinels: `ErrExecCommandRequired`,
