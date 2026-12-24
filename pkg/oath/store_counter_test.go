@@ -100,6 +100,14 @@ func TestFileStore_UseCounter_TwoStoresOnOneFile(t *testing.T) {
 	}
 }
 
+func TestCounterError_Error(t *testing.T) {
+	err := &CounterError{ID: "a", Used: 3, Stored: 5}
+	const want = "oath: the counter changed since the code was made: used 3, stored 5"
+	if got := err.Error(); got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
+}
+
 func TestFileStore_UseCounter_AtTheSameTime(t *testing.T) {
 	const stores, codes = 4, 10
 	f := newCounterFixture(t)
