@@ -71,8 +71,9 @@ type FIDO2DeviceStatus struct {
 	RawReason              string `json:"raw_reason,omitempty"`
 	AuthenticatorAvailable bool   `json:"authenticator_available"` // Authenticator works via IPC even when UHID unavailable
 	// PasskeyNotice says that software and TPM passkeys last for this session
-	// only. Empty when their keys are kept behind the barrier.
-	PasskeyNotice string `json:"passkey_notice,omitempty"`
+	// only. Empty when their keys are kept behind the barrier. The page slice
+	// of #98 gives it a JSON name when the page shows it.
+	PasskeyNotice string `json:"-"`
 }
 
 // FIDO2DeviceService manages the lifecycle of a UHID virtual FIDO2 device that
