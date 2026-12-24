@@ -15,14 +15,28 @@ package services
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
+	"math/big"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/automate-the-things/go-xkey/pkg/ipc"
+	"github.com/automate-the-things/go-xkey/pkg/pivslot"
 	pkcs11svc "github.com/automate-the-things/go-xkey/pkg/pkcs11"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/backend/software"
+	pkgstorage "github.com/jeremyhahn/go-xkms/sdk/go/storage"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
@@ -182,4 +196,316 @@ func TestPKCS11IPCHandler_CheckBarrier_Sealed(t *testing.T) {
 	handler := NewPKCS11IPCHandler(nil, testLogger(), func() bool { return true })
 	err := handler.checkBarrier()
 	assert.True(t, errors.Is(err, ipc.ErrBarrierSealed))
+}
+
+// secondPIVBackend is the backend of pivIPCFixture that is not the default.
+const secondPIVBackend = "second"
+
+// slotKeyStore is an in-memory software key store that states the slot of the
+// keys in slots, as a token does, and counts how often its keys are listed.
+type slotKeyStore struct {
+	xkms.ServiceBackend
+	certs   xkms.PIVCertificateStorage
+	slots   map[string]string
+	listErr error
+	listed  atomic.Int32
+}
+
+func (s *slotKeyStore) ListKeys(ctx context.Context) ([]*xkms.KeyAttributes, error) {
+	s.listed.Add(1)
+	if s.listErr != nil {
+		return nil, s.listErr
+	}
+	keys, err := s.ServiceBackend.ListKeys(ctx)
+	if err != nil {
+		return nil, err
+	}
+	stated := make([]*xkms.KeyAttributes, 0, len(keys))
+	for _, key := range keys {
+		attrs := *key
+		attrs.PIVSlot = s.slots[key.CN]
+		stated = append(stated, &attrs)
+	}
+	return stated, nil
+}
+
+func newSlotKeyStore(t *testing.T) *slotKeyStore {
+	t.Helper()
+	provider, err := software.NewBackend(&software.Config{KeyStorage: pkgstorage.New()})
+	require.NoError(t, err)
+	backend, err := xkms.NewServiceBackend(&xkms.ServiceBackendConfig{Backend: provider, CertStorage: pkgstorage.New()})
+	require.NoError(t, err)
+	daos, err := xkms.NewBackendDAOFactory(xkms.NewStorageMemory())
+	require.NoError(t, err)
+	certs, err := xkms.NewPIVFileBackend(&xkms.PIVFileStorageConfig{DAOs: daos})
+	require.NoError(t, err)
+	return &slotKeyStore{ServiceBackend: backend, certs: certs, slots: map[string]string{}}
+}
+
+// addKey creates a key named keyID that states slot, or no slot if it is
+// empty, and returns a self-signed certificate of it.
+func (s *slotKeyStore) addKey(t *testing.T, keyID, slot string) *x509.Certificate {
+	t.Helper()
+	attrs := &xkms.KeyAttributes{
+		CN: keyID, KeyType: xkms.KeyTypeSigning, StoreType: s.Type(),
+		KeyAlgorithm: x509.ECDSA, ECCAttributes: &xkms.ECCAttributes{Curve: elliptic.P256()},
+	}
+	_, err := s.GenerateECDSA(context.Background(), attrs)
+	require.NoError(t, err)
+	if slot != "" {
+		s.slots[keyID] = slot
+	}
+	signer, err := s.Signer(context.Background(), attrs)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: keyID},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, signer.Public(), signer)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return cert
+}
+
+// fillSlot creates a key as addKey does and stores its certificate in slot.
+func (s *slotKeyStore) fillSlot(t *testing.T, slot, keyID, statedSlot string) *x509.Certificate {
+	t.Helper()
+	cert := s.addKey(t, keyID, statedSlot)
+	require.NoError(t, s.certs.Store(xkms.PIVSlot(slot), cert))
+	return cert
+}
+
+// pivIPCFixture is a PKCS#11 IPC handler with a PIV service over two software
+// key stores: "software", the default backend and the one first chosen for
+// PIV, and secondPIVBackend. The xkms service is a process singleton, so tests
+// that use it do not run in parallel.
+type pivIPCFixture struct {
+	software, second *slotKeyStore
+	piv              *PIVService
+	sealed           atomic.Bool
+	handler          *PKCS11IPCHandler
+}
+
+func newPIVIPCFixture(t *testing.T) *pivIPCFixture {
+	t.Helper()
+	f := &pivIPCFixture{software: newSlotKeyStore(t), second: newSlotKeyStore(t)}
+	xkms.Reset()
+	t.Cleanup(xkms.Reset)
+	require.NoError(t, xkms.ServiceInitialize(&xkms.ServiceConfig{
+		Backends:       map[string]xkms.ServiceBackend{"software": f.software, secondPIVBackend: f.second},
+		DefaultBackend: "software",
+	}))
+	xkms.XKMSResetPIV()
+	t.Cleanup(xkms.XKMSResetPIV)
+	require.NoError(t, xkms.InitializePIV(&xkms.PIVManagerConfig{
+		Stores: map[string]xkms.PIVCertificateStorage{"software": f.software.certs, secondPIVBackend: f.second.certs},
+	}))
+
+	f.piv = NewPIVService(nil, "software")
+	f.piv.SetLocalEnabled(true)
+	f.piv.SetContext(context.Background())
+	embedded, err := pkcs11svc.NewEmbeddedTransport()
+	require.NoError(t, err)
+	f.handler = NewPKCS11IPCHandlerWithPIV(embedded, testLogger(), f.sealed.Load, f.piv)
+	return f
+}
+
+// certificate requests the certificate of slot, and checks that the caller's
+// request is left as it was.
+func (f *pivIPCFixture) certificate(t *testing.T, backend, slot string) (*x509.Certificate, error) {
+	t.Helper()
+	req := &transport.GetPIVCertificateRequest{Backend: backend, Slot: slot, Format: "pem"}
+	sent := *req
+	resp, err := f.handler.HandlePKCS11GetPIVCertificate(context.Background(), req)
+	assert.Equal(t, sent, *req)
+	if err != nil {
+		return nil, err
+	}
+	block, _ := pem.Decode(resp.Certificate)
+	require.NotNil(t, block)
+	return x509.ParseCertificate(block.Bytes)
+}
+
+// signature signs data with keyID, and checks that the caller's request is
+// left as it was.
+func (f *pivIPCFixture) signature(t *testing.T, backend, keyID string, data []byte) ([]byte, error) {
+	t.Helper()
+	req := &transport.SignRequest{Backend: backend, KeyID: keyID, Data: data, Hash: "SHA-256"}
+	sent := *req
+	resp, err := f.handler.HandlePKCS11Sign(context.Background(), req)
+	assert.Equal(t, sent, *req)
+	if err != nil {
+		return nil, err
+	}
+	return resp.Signature, nil
+}
+
+func verifiesWith(cert *x509.Certificate, data, signature []byte) bool {
+	digest := sha256.Sum256(data)
+	key, ok := cert.PublicKey.(*ecdsa.PublicKey)
+	return ok && ecdsa.VerifyASN1(key, digest[:], signature)
+}
+
+// requireSlot checks that a request for slot with backend gives want, and a
+// signature by its key.
+func (f *pivIPCFixture) requireSlot(t *testing.T, backend, slot string, want *x509.Certificate) {
+	t.Helper()
+	cert, err := f.certificate(t, backend, slot)
+	require.NoError(t, err)
+	assert.True(t, want.Equal(cert), "certificate of %s", cert.Subject)
+	data := []byte("signed over ipc")
+	signature, err := f.signature(t, backend, "piv-"+slot, data)
+	require.NoError(t, err)
+	assert.True(t, verifiesWith(want, data, signature))
+}
+
+func TestPKCS11IPCHandler_PIVWithoutBackend_UsesTheChosenBackend(t *testing.T) {
+	for _, slot := range []string{"9a", "9c", "9d", "9e"} {
+		t.Run(slot, func(t *testing.T) {
+			f := newPIVIPCFixture(t)
+			inSoftware := f.software.fillSlot(t, slot, "piv-"+slot, "")
+			inSecond := f.second.fillSlot(t, slot, "piv-"+slot, "")
+
+			f.requireSlot(t, "", slot, inSoftware)
+			f.piv.SetBackend(secondPIVBackend)
+			f.requireSlot(t, "", slot, inSecond)
+		})
+	}
+}
+
+func TestPKCS11IPCHandler_PIVWithoutBackend_KeyWithAnotherName(t *testing.T) {
+	f := newPIVIPCFixture(t)
+	f.software.fillSlot(t, "9a", "piv-9a", "")
+	inSecond := f.second.fillSlot(t, "9a", "login", "9a")
+	f.piv.SetBackend(secondPIVBackend)
+	f.requireSlot(t, "", "9a", inSecond)
+}
+
+func TestPKCS11IPCHandler_PIVWithoutBackend_StatedSlotWinsOverTheName(t *testing.T) {
+	// The names sort before and after "piv-9a", so the order of the list
+	// does not decide.
+	for _, keyID := range []string{"a-login", "z-login"} {
+		t.Run(keyID, func(t *testing.T) {
+			f := newPIVIPCFixture(t)
+			f.second.addKey(t, "piv-9a", "")
+			inSlot := f.second.fillSlot(t, "9a", keyID, "9a")
+			f.piv.SetBackend(secondPIVBackend)
+			f.requireSlot(t, "", "9a", inSlot)
+		})
+	}
+}
+
+func TestPKCS11IPCHandler_PIVWithNamedBackend_Unchanged(t *testing.T) {
+	f := newPIVIPCFixture(t)
+	inSoftware := f.software.fillSlot(t, "9a", "piv-9a", "")
+	inSecond := f.second.fillSlot(t, "9a", "piv-9a", "")
+
+	f.requireSlot(t, secondPIVBackend, "9a", inSecond)
+	f.piv.SetBackend(secondPIVBackend)
+	f.requireSlot(t, "software", "9a", inSoftware)
+}
+
+func TestPKCS11IPCHandler_SignWithoutBackend_OtherKeyIDsUnchanged(t *testing.T) {
+	// The transport signs these with the key of that name on the default
+	// backend, also while another backend is chosen for PIV.
+	for _, keyID := range []string{"login", "piv-9b", "piv-82", "piv-9A", "piv-", "9a"} {
+		t.Run(keyID, func(t *testing.T) {
+			f := newPIVIPCFixture(t)
+			inDefault := f.software.addKey(t, keyID, "")
+			f.second.addKey(t, keyID, "")
+			f.piv.SetBackend(secondPIVBackend)
+
+			data := []byte("signed over ipc")
+			signature, err := f.signature(t, "", keyID, data)
+			require.NoError(t, err)
+			assert.True(t, verifiesWith(inDefault, data, signature))
+			assert.Zero(t, f.second.listed.Load())
+		})
+	}
+}
+
+func TestPKCS11IPCHandler_PIVWithoutBackend_FailsInsteadOfTheDefaultBackend(t *testing.T) {
+	errList := errors.New("token removed")
+	for name, tc := range map[string]struct {
+		prepare  func(*pivIPCFixture)
+		wantSign error
+		wantCert error
+	}{
+		"empty slot": {
+			prepare:  func(f *pivIPCFixture) { f.piv.SetBackend(secondPIVBackend) },
+			wantSign: pivslot.ErrKeyNotFound, wantCert: xkms.ErrPIVCertificateNotFound,
+		},
+		"keys cannot be listed": {
+			prepare: func(f *pivIPCFixture) {
+				f.second.listErr = errList
+				f.piv.SetBackend(secondPIVBackend)
+			},
+			wantSign: errList, wantCert: xkms.ErrPIVCertificateNotFound,
+		},
+		"no backend chosen": {
+			prepare:  func(f *pivIPCFixture) { f.piv.SetBackend("") },
+			wantSign: ErrPIVNoBackend, wantCert: ErrPIVNoBackend,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newPIVIPCFixture(t)
+			f.software.fillSlot(t, "9c", "piv-9c", "")
+			tc.prepare(f)
+
+			_, err := f.signature(t, "", "piv-9c", []byte("d"))
+			require.ErrorIs(t, err, ipc.ErrPKCS11Operation)
+			require.ErrorIs(t, err, tc.wantSign)
+			assert.Contains(t, err.Error(), "slot 9c")
+
+			_, err = f.certificate(t, "", "9c")
+			require.ErrorIs(t, err, ipc.ErrPKCS11Operation)
+			require.ErrorIs(t, err, tc.wantCert)
+			assert.Contains(t, err.Error(), "slot 9c")
+		})
+	}
+}
+
+func TestPKCS11IPCHandler_PIVWithoutBackend_KeyNotListedByToken(t *testing.T) {
+	inSlot, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	newPIVIPCFixture(t)
+	require.NoError(t, xkms.RegisterServiceBackend("token", &fakeSlotToken{inSlot: inSlot, named: other}))
+
+	keyID, err := listedSlotKeyID(context.Background(), "token", "9a", inSlot.Public())
+	require.NoError(t, err)
+	assert.Equal(t, "auth", keyID)
+	_, err = listedSlotKeyID(context.Background(), "token", "9c", inSlot.Public())
+	require.ErrorIs(t, err, ErrPIVKeyNotListed)
+}
+
+func TestPKCS11IPCHandler_PIVWithoutBackend_BarrierSealed(t *testing.T) {
+	f := newPIVIPCFixture(t)
+	f.software.fillSlot(t, "9a", "piv-9a", "")
+	f.software.listed.Store(0)
+	f.sealed.Store(true)
+
+	_, err := f.certificate(t, "", "9a")
+	require.ErrorIs(t, err, ipc.ErrBarrierSealed)
+	_, err = f.signature(t, "", "piv-9a", []byte("d"))
+	require.ErrorIs(t, err, ipc.ErrBarrierSealed)
+	assert.Zero(t, f.software.listed.Load()+f.second.listed.Load())
+}
+
+func TestPKCS11IPCHandler_PIVWithoutBackend_WithoutPIVService(t *testing.T) {
+	f := newPIVIPCFixture(t)
+	inDefault := f.software.fillSlot(t, "9a", "piv-9a", "")
+	f.piv.SetBackend(secondPIVBackend)
+	f.handler = NewPKCS11IPCHandlerWithPIV(f.handler.transport, testLogger(), f.sealed.Load, nil)
+
+	data := []byte("signed over ipc")
+	signature, err := f.signature(t, "", "piv-9a", data)
+	require.NoError(t, err)
+	assert.True(t, verifiesWith(inDefault, data, signature))
 }
