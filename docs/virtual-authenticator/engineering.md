@@ -267,11 +267,17 @@ key backend's own key store decides what survives:
 
 With `--cdp` the browser makes the passkeys, and the next start gives it back
 the stored ones: `file` and `barrier` storage keep them with every backend,
-`memory` does not.
+`memory` does not. `persistCapturedCredential` saves a passkey when it is made
+and its sign count after each sign-in, and never lowers the count; a failed
+save is logged as an error. The bridge's authenticator reports presence and
+user verification without asking, so the two invariants below on user presence
+and user verification hold for the uhid device only.
 
 With `barrier`, `newFIDO2Device` opens the barrier once per start
 (`openFIDO2Barrier`) and gives the same backend to the credential records and
-to the key store, so the password source is read once.
+to the key store, so the password source is read once. With `--backend phone`
+and the bridge to xkmsd on, the bridge's OATH store uses that backend too when
+it is in the same directory (`openBridgeOATHStore`).
 
 No code re-imports a stored key into the backend; the adapter's
 `ImportPrivateKey` returns not supported.
@@ -314,11 +320,13 @@ No code re-imports a stored key into the backend; the adapter's
   one warning per start (`warnFIDO2SessionOnlyPasskeys`, `fido2.go`) when the
   backend and storage lose them on exit: `memory` storage, the default, with
   every backend, and `file` storage with `software` or `tpm2`, except under
-  `--cdp`. The warning names a setup that keeps them. The app logs its own
+  `--cdp`. The warning names a setup that keeps them, with the daemon's data
+  directory (`fido2BarrierRemedy`). The app logs its own
   warning (`reportPasskeyLifetime`, `pkg/gui/app.go`) when its key store has
   no unsealed barrier, and also with an unsealed one when
   `state.storage_engine` is `memory`, because the barrier's data is then in
-  memory too. The app warns in its log only.
+  memory too; that covers every passkey made in the app, also one whose key is
+  in a cloud KMS or on a PKCS#11 token. The app warns in its log only.
 - **go-qrdb's seal barrier is the only at-rest encryption in this stack; xkey
   adds no per-credential wrap of its own on top of it.** `--storage
   barrier` and the GUI's barrier-backed branch construct `BackendStorage`

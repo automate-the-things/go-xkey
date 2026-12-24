@@ -31,7 +31,8 @@ the barrier password (see below).
 
 `xkey barrier init` honours `--data-dir` and `XKEY_DATA_DIR`, but `--storage barrier` does not: it opens the barrier in the data
 directory under `XKEY_HOME` (`~/.xkey/data` by default). Initialise the
-barrier there, or `xkey fido2` finds none.
+barrier there, or `xkey fido2` finds none. The setup in the daemon's warnings
+names that directory with `--data-dir`.
 
 **The default is `memory`, and credentials do not survive a restart.** That is
 fine for a first look and wrong for daily use.
@@ -47,7 +48,8 @@ register anything you care about.
 When the passkeys will not outlast the daemon, it logs one warning at start,
 `passkeys last for this session only: they stop working when this process
 stops`, with the setup that keeps them: `xkey barrier init --strategy
-software` once, then `--storage barrier` with `--barrier-password-file`.
+software --data-dir <the daemon's data directory>` once, then `--storage
+barrier` with `--barrier-password-file`.
 
 **`file` is plaintext at rest; `barrier` is the only encrypted option.**
 go-qrdb's seal barrier is the one at-rest encryption xkey has — there is no
@@ -172,7 +174,9 @@ browser hangs until the timeout.
 | `--cdp-host` | `localhost` |
 | `--cdp-port` | `9222` |
 
-Anything that can reach that debugging port can drive the authenticator.
+Anything that can reach that debugging port can drive the authenticator. With
+`--cdp` the browser holds the keys and nobody is asked for a touch or a PIN —
+see [`user.md`](user.md#testing-in-a-browser-without-the-device).
 
 ## `xkey fido2 status`
 

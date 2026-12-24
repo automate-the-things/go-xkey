@@ -63,7 +63,9 @@ with `--storage barrier`, and only on the same TPM.
 
 The desktop app logs a similar warning when its passkeys end with the session:
 while the barrier is not unsealed, and always when `state.storage_engine` is
-set to `memory`.
+set to `memory`. In that second case the records of all passkeys made in the
+app are lost, also when the key is in a cloud KMS or on a PKCS#11 token; that
+key stays where it is, but the passkey no longer works.
 
 `--barrier-password-stdin` reads standard input to its end, so typed at a
 terminal the password is shown and needs Ctrl-D to finish; use it for a pipe
@@ -165,6 +167,10 @@ passkey store is unencrypted at rest: private keys are stored in plaintext
 path=... remedy="run 'xkey barrier init' to encrypt the passkey store"
 ```
 
+The daemon's warning also gives `xkey barrier init` the option `--data-dir`
+with the directory the daemon opens. Keep it when you copy the command: without
+it, `XKEY_DATA_DIR` or the `data_dir` setting can lead the command elsewhere.
+
 `--storage memory` never touches disk, so it never carries this warning.
 `xkey fido2 status` also reports which store is live and whether it is
 encrypted — see [`cli.md`](cli.md#xkey-fido2-status).
@@ -194,19 +200,31 @@ xkey fido2 profile show
 xkey fido2 --cdp --cdp-port 9222
 ```
 
-This exposes the authenticator over Chrome's DevTools protocol. Anything that
-can reach that port can use it — keep it on loopback and off shared machines.
+This connects xKey to a running Chrome through its DevTools port. Anything
+that can reach that port can use the passkeys — keep it on loopback and off
+shared machines.
+
+In this mode xKey creates no USB device. It adds a virtual authenticator to
+Chrome, and that authenticator answers every ceremony. **Use it for tests, not
+to protect an account:**
+
+- **The browser makes and holds the private key while it runs.** xKey stores a
+  copy in its credential store and gives it back to the browser at the next
+  start. The keys are not held in hardware, whichever `--backend` you use.
+- **Nobody is asked for a touch or a PIN.** The bridge reports presence and
+  user verification for every ceremony. `--require-touch` and `--pin` do not
+  change that.
+- **After each sign-in xKey saves the new sign count**, so a restart does not
+  bring back a lower one.
 
 Passkeys made this way come back at the next start with `--storage file` or
 `--storage barrier`, whichever `--backend` you use. With `--storage memory`
-they do not.
+they do not. With `--storage file` the store then contains each passkey's
+record together with its private key, with no encryption of its own: anyone who
+can read the files can use the passkeys. `--storage barrier` encrypts both.
 
-This drives xkey's own authenticator — real backend, real PIN, real `getInfo`
-— through Chrome's virtual-authenticator slot instead of a physical device;
-it does not change what UV means or how it is reported, so a native PIN
-dialog is avoided but a genuine PIN is still needed for the ceremony to carry
-UV. A test that only needs *a* working credential and has no reason to touch
-xkey at all can use Chrome's virtual authenticator on its own instead — see
+A test that does not need its passkeys again after a restart can use Chrome's
+virtual authenticator on its own instead — see
 [`../agent-automation/user.md`](../agent-automation/user.md#headless-browsers-and-automation).
 
 ## Troubleshooting
