@@ -19,19 +19,27 @@ import (
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rsa"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/http/httptrace"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"text/tabwriter"
 	"time"
 
 	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/jeremyhahn/go-truststrap/pkg/dane"
+	noisebootstrap "github.com/jeremyhahn/go-truststrap/pkg/noiseproto/bootstrap"
+	"github.com/jeremyhahn/go-truststrap/pkg/spkipin"
 	"github.com/jeremyhahn/go-truststrap/pkg/truststrap"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
@@ -90,6 +98,15 @@ var (
 	// ErrTrustServerURLNotHTTPS indicates that a server_url of the bootstrap
 	// settings is not an https URL with a host name.
 	ErrTrustServerURLNotHTTPS = errors.New("trust: bootstrap server URL must start with https:// and a host name")
+
+	// ErrTrustServerIdentity indicates that a bootstrap server did not prove
+	// the identity the settings pin: the SPKI pin, the TLSA record or the
+	// Noise static key.
+	ErrTrustServerIdentity = errors.New("trust: bootstrap server did not prove the configured identity, no further method was tried")
+
+	// ErrTrustUnencryptedRedirect indicates that a bootstrap server redirected
+	// to a URL that is not https.
+	ErrTrustUnencryptedRedirect = errors.New("trust: bootstrap server redirected to an unencrypted connection")
 
 	// ErrTrustInvalidBootstrapSettings indicates that a value of the
 	// trust.bootstrap section has the wrong type.
@@ -1282,26 +1299,41 @@ func runTrustBootstrapXKMSd(ctx context.Context, cmd *cobra.Command, pemData []b
 	return nil
 }
 
-// defaultBootstrapOrder is the order of the methods when none is set. It is
-// the order bootstrap.ModeAuto uses.
-var defaultBootstrapOrder = []bootstrap.Mode{
-	bootstrap.ModeDANE, bootstrap.ModeNoise, bootstrap.ModeSPKI, bootstrap.ModeDirect,
-}
+// defaultBootstrapOrder is the order of the methods when none is set, the one
+// bootstrap.ModeAuto takes from go-truststrap.
+var defaultBootstrapOrder = func() []bootstrap.Mode {
+	order := make([]bootstrap.Mode, len(truststrap.DefaultMethodOrder))
+	for i, method := range truststrap.DefaultMethodOrder {
+		order[i] = bootstrap.Mode(method)
+	}
+	return order
+}()
 
 // fetchBootstrapBundle tries the configured methods in order and returns the
-// first bundle and the server it came from. bootstrap.ModeAuto does not report
-// which method succeeded, so it runs here once for each method. The errors are
-// those of one run over all methods.
+// first bundle and the server it came from.
+//
+// The loop over the methods is here and not in the SDK because one call of
+// bootstrap.ModeAuto does neither of two things the command needs: it does not
+// report which method succeeded, and it goes on to the next method after a
+// server that contradicts the configured identity. So ModeAuto runs once for
+// each method. The errors are those of one run over all methods.
+//
+// Two results end the bootstrap at once: a server that does not prove the
+// identity the settings pin, and a redirect to an unencrypted connection.
 func fetchBootstrapBundle(ctx context.Context, cfg *bootstrap.Config) (*bootstrap.CABundle, string, error) {
 	order := cfg.MethodOrder
 	if len(order) == 0 {
 		order = defaultBootstrapOrder
 	}
+	ctx, unencrypted := refuseUnencryptedHTTP(ctx)
 	var attempts []truststrap.AttemptError
 	for _, mode := range order {
 		single := *cfg
 		single.MethodOrder = []bootstrap.Mode{mode}
 		bundle, err := bootstrap.Fetch(ctx, single)
+		if unencrypted.Load() {
+			return nil, "", &DetailError{Err: ErrTrustUnencryptedRedirect, Detail: ": " + string(mode)}
+		}
 		if err == nil {
 			return bundle, bootstrapServer(cfg, mode), nil
 		}
@@ -1313,14 +1345,64 @@ func fetchBootstrapBundle(ctx context.Context, cfg *bootstrap.Config) (*bootstra
 			return nil, "", err // ctx has ended
 		}
 		attempts = append(attempts, failed.Attempts...)
+		if slices.ContainsFunc(failed.Attempts, identityNotProven) {
+			return nil, "", &SentinelCauseError{Sentinel: ErrTrustServerIdentity, Cause: bootstrapAttemptsError(attempts)}
+		}
 	}
 	if len(attempts) == 0 {
 		return nil, "", bootstrap.ErrModeNotConfigured
 	}
-	return nil, "", &bootstrap.FetchError{
+	return nil, "", bootstrapAttemptsError(attempts)
+}
+
+// bootstrapAttemptsError is the error bootstrap.ModeAuto returns when each of
+// attempts failed.
+func bootstrapAttemptsError(attempts []truststrap.AttemptError) error {
+	return &bootstrap.FetchError{
 		Mode:  bootstrap.ModeAuto,
 		Cause: &truststrap.AggregateError{Attempts: attempts},
 	}
+}
+
+// identityNotProven reports whether a method reached a server that does not
+// have the identity the settings pin, or cannot check it because the pin or
+// the key is malformed. No other method may then vouch for that server. A
+// server that cannot be reached is not such a case.
+//
+// Noise has no message for a wrong static key: the server cannot read the
+// first message and closes the connection. Every handshake that fails after
+// the connection was made therefore counts, unless it ran out of time.
+func identityNotProven(attempt truststrap.AttemptError) bool {
+	for _, identity := range []error{
+		spkipin.ErrSPKIPinMismatch, spkipin.ErrInvalidPinFormat,
+		dane.ErrTLSAVerificationFailed,
+		bootstrap.ErrSuiteKeyInvalid,
+	} {
+		if errors.Is(attempt.Err, identity) {
+			return true
+		}
+	}
+	var timeout net.Error
+	return errors.Is(attempt.Err, noisebootstrap.ErrHandshakeFailed) &&
+		!(errors.As(attempt.Err, &timeout) && timeout.Timeout())
+}
+
+// refuseUnencryptedHTTP returns a context whose HTTP requests send nothing
+// over an unencrypted connection, and a flag that is set when one was opened.
+// Every bootstrap URL is https, so only a redirect leads to one. The SDK
+// follows redirects and takes no HTTP client or redirect rule, and the
+// transport shows the connection only once it is open: the connection is made,
+// and closed before the request is written.
+func refuseUnencryptedHTTP(ctx context.Context) (context.Context, *atomic.Bool) {
+	unencrypted := new(atomic.Bool)
+	return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) {
+			if _, encrypted := info.Conn.(*tls.Conn); !encrypted {
+				unencrypted.Store(true)
+				_ = info.Conn.Close()
+			}
+		},
+	}), unencrypted
 }
 
 // bootstrapServer names the server mode connects to, for the source recorded
