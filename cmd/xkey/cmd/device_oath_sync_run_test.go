@@ -234,6 +234,23 @@ func TestRunOATHSync_MergesBothDirections(t *testing.T) {
 	assert.True(t, transport.closed)
 }
 
+func TestOATHPhoneCommands_ReleaseTheirCredentials(t *testing.T) {
+	isolatedBackupHome(t)
+	pairTestDevice(t, "Test Phone")
+	transport := &fakeDeviceTransport{results: phoneOATHList(phoneOATH("GitHub"), phoneOATH("AWS"))}
+	useFakeTransport(t, transport)
+	for name, run := range map[string]func(cmd *cobra.Command) error{
+		"sync": func(cmd *cobra.Command) error { return runOATHSync(cmd, nil) },
+		"push": func(cmd *cobra.Command) error { return runOATHPush(cmd, []string{"GitHub"}) },
+		"pull": func(cmd *cobra.Command) error { return runOATHPull(cmd, nil) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			cmd := oathSyncTestCmd(t, seedOATHStore(t, "GitHub", "GitLab"))
+			requireReleasesMemory(t, func() { require.NoError(t, run(cmd)) })
+		})
+	}
+}
+
 func TestRunOATHSync_PhoneRefusesAPush(t *testing.T) {
 	isolatedBackupHome(t)
 	pairTestDevice(t, "Test Phone")
