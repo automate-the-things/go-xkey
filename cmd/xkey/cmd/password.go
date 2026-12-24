@@ -767,10 +767,15 @@ func runPasswordRemove(cmd *cobra.Command, args []string) (err error) {
 
 	reader := bufio.NewReader(os.Stdin)
 
+	// A name that fails does not stop the others; every failure is reported
+	// in the returned error, so the exit status shows that an entry was kept.
+	var failures []error
+
 	for _, name := range args {
 		pw, err := store.Get(name)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "  %s: %v\n", name, err)
+			failures = append(failures, &PasswordStoreError{Operation: "remove", Message: name, Err: err})
 			continue
 		}
 
@@ -779,6 +784,9 @@ func runPasswordRemove(cmd *cobra.Command, args []string) (err error) {
 			confirm, readErr := reader.ReadString('\n')
 			if readErr != nil {
 				fmt.Fprintf(os.Stderr, "  %s: failed to read input\n", name)
+				failures = append(failures, &PasswordStoreError{
+					Operation: "remove", Message: name + ": failed to read input", Err: readErr,
+				})
 				continue
 			}
 			confirm = strings.TrimSpace(strings.ToLower(confirm))
@@ -790,12 +798,16 @@ func runPasswordRemove(cmd *cobra.Command, args []string) (err error) {
 
 		if err := store.Delete(pw.ID); err != nil {
 			fmt.Fprintf(os.Stderr, "  %s: %v\n", name, err)
+			failures = append(failures, &PasswordStoreError{Operation: "remove", Message: name, Err: err})
 			continue
 		}
 
 		_, _ = fmt.Fprintf(out, "Removed: %s\n", pw.Name)
 	}
 
+	if len(failures) > 0 {
+		return &SentinelCauseError{Sentinel: ErrPasswordDeleteFailed, Cause: errors.Join(failures...)}
+	}
 	return nil
 }
 
