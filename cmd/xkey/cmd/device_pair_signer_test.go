@@ -64,10 +64,11 @@ func newSignerPairFlow(t *testing.T, ca *attesttest.CA, digest []byte) *pairFlow
 
 	flow.device, flow.done = device, done
 	pairSeams.newTransport = func(*phone.BLETransportConfig) (pairingTransport, error) {
-		return &fakePairingTransport{
+		flow.link = &fakePairingTransport{
 			MemTransport: initiator,
 			device:       phone.ScanResult{Address: "AA:BB:CC:DD:EE:FF", LocalName: "Test Pixel"},
-		}, nil
+		}
+		return flow.link, nil
 	}
 	return flow
 }
@@ -85,6 +86,8 @@ func TestRunDevicePair_RefusesAPhoneSignedByAnotherSigner(t *testing.T) {
 	require.ErrorIs(t, err, pairing.ErrApplicationDenied)
 	assert.Nil(t, flow.saved, "nothing may be written for a phone signed by another signer")
 	assert.Equal(t, 0, flow.saves)
+	require.NotNil(t, flow.link)
+	assert.False(t, flow.link.keptTrust, "a refused phone must not keep the BlueZ trust granted to connect")
 	require.NoError(t, <-flow.done, "the phone simulator must have served both exchanges")
 }
 
@@ -99,6 +102,7 @@ func TestRunDevicePair_PairsThePhoneSignedByTheAllowedSigner(t *testing.T) {
 	require.NotNil(t, flow.saved)
 	assert.Equal(t, 1, flow.saves)
 	require.Len(t, flow.saved.Devices, 1)
+	assert.True(t, flow.link.keptTrust, "a saved pairing keeps the BlueZ trust")
 	require.NoError(t, <-flow.done)
 }
 

@@ -1,6 +1,6 @@
 # OIDC — Architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-10-13
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Two backends
@@ -9,16 +9,16 @@ xkey's OIDC has a **local** backend — everything below: providers, browser
 logins, refresh loops and tokens on this host — and, when an xkmsd is
 configured (`--xkmsd-url`, `XKMSD_URL` or the config), a **server** backend:
 the same `xkey oidc` commands then act on the server's OIDC credentials,
-which xkmsd holds and refreshes ([docs/oidc-credentials](https://github.com/automate-the-things/go-xkms/tree/main/docs/oidc-credentials/)).
+which xkmsd holds and refreshes ([go-xkms/docs/oidc-credentials](https://github.com/automate-the-things/go-xkms/tree/main/docs/oidc-credentials/)).
 `providers list` shows both; `--local` keeps a command on the local backend.
-Without an xkmsd the local backend is exactly what it always was. Both run
-on the one OIDC core, the root module's `pkg/oidc`
+Without an xkmsd only the local backend exists. Both run
+on the one OIDC core, `go-xkms/pkg/oidc` from the pinned go-xkms module
 (`cmd/xkey/cmd/oidc_server.go` holds the server-mode dispatch).
 
 ## Scope
 
-The root module's `pkg/oidc` package (moved there from xkey so xkmsd shares
-it) is an OpenID Connect relying party: PKCE
+The `go-xkms/pkg/oidc` package (it lives in go-xkms so xkmsd shares
+it; this repository keeps only `pkg/oidc/aws` and `pkg/oidc/handlers`) is an OpenID Connect relying party: PKCE
 authorization-code login against any OIDC-compliant provider, an AWS Console
 native DPoP login, provider configuration management, and an access/refresh
 token lifecycle including a background auto-refresh worker. This document
@@ -32,10 +32,10 @@ The xkey GUI's OIDC service (`pkg/gui/services/oidc_service.go`) is a
 separate consumer of the same `go-xkms/pkg/oidc.TokenStore` interface with its own
 storage wiring (`SetDataDir`/`SetBackend`); this document is about the CLI's
 `xkey oidc login`/`token`/`refresh`/`logout` commands only. See
-[engineering.md](engineering.md#gui-token-store-go-xkms1203) for the GUI's
+[engineering.md](engineering.md#gui-token-store) for the GUI's
 own barrier-first decision, which — unlike the CLI's plain-file fallback
 below — keeps tokens in memory only rather than on disk when no barrier is
-available (go-xkms#1203).
+available.
 
 The AWS login *mechanism* itself (not its storage) is shared rather than
 duplicated: `pkg/oidc/aws.Login` runs the DPoP-bound PKCE authorization
@@ -52,36 +52,34 @@ Neither reimplements the OAuth exchange itself.
 
 ## The problem
 
-Before go-xkms#4, `cmd/xkey/cmd/oidc.go` persisted the CLI's active OIDC
-session as plaintext JSON at a fixed path (`~/.xkey/tokens.json`), through a
-hand-rolled `os.ReadFile`/`os.WriteFile` pair independent of every other
-secret-bearing CLI store. That put an OAuth2 access token, refresh token,
-and ID token — the CLI's most sensitive artifact, since the refresh token is
-a durable bearer credential for the provider account — on disk unencrypted
-whenever a barrier was available and protecting every other CLI secret
-(`xkey oath`, `xkey fido2 --storage barrier`, the Noise pairing key), and
-held them as ordinary Go strings in the process the whole time they were in
-memory.
+The CLI keeps its active OIDC session — an OAuth2 access token, refresh
+token, and ID token — on this host. It is the CLI's most sensitive artifact,
+since the refresh token is a durable bearer credential for the provider
+account. Two exposures have to be closed: the tokens must not sit on disk
+unencrypted while a barrier is available and protects every other CLI secret
+(`xkey oath`, `xkey fido2 --storage barrier`, the Noise pairing key), and they
+must not live in memory as ordinary Go strings, which cannot be wiped and
+may be paged out to swap.
 
 ## The decision
 
-The CLI OIDC token store moves behind the same barrier-first, warn-and-proceed
-decision every other CLI secret store already makes, and holds the token
+The CLI OIDC token store sits behind the same barrier-first, warn-and-proceed
+decision every other CLI secret store makes, and holds the token
 values in protected memory while resident in the process — two independent,
 complementary properties:
 
 1. **At rest**: `openOIDCTokenStore` (`cmd/xkey/cmd/oidc_token_store.go`)
    calls `resolveSecretStoreBackend` (`barrier_store.go`) — the exact
-   function `xkey oath` and `xkey fido2` already call — to decide whether a
+   function `xkey oath` and `xkey fido2` call — to decide whether a
    barrier is initialized. A barrier-encrypted `xkms.StorageBackend` is used
-   when one is; the historical unencrypted file is used, with the one
-   standard "unencrypted at rest" warning `resolveSecretStoreBackend` already
+   when one is; a plain unencrypted file store is used, with the one
+   standard "unencrypted at rest" warning `resolveSecretStoreBackend`
    logs, when none is. There is no second encryption scheme, no separate
    wrapping key, and no code path that decides this question independently
    of `resolveSecretStoreBackend`.
 
 2. **In memory**: `OIDCStoredToken`'s `AccessToken`, `RefreshToken`, and
-   `IDToken` fields are `*secure.Buffer` (`sdk/go/secure`) — mlocked,
+   `IDToken` fields are `*secure.Buffer` (`go-xkms/sdk/go/secure`) — mlocked,
    guard-paged memory — rather than plain Go strings, reached only through
    accessor and setter methods. This mirrors `pkg/oath`'s `Credential`,
    which holds its shared TOTP/HOTP secret the same way. `Destroy()` wipes
@@ -98,32 +96,30 @@ is orthogonal and applies either way.
 ## Why one active session, not one per issuer
 
 `go-xkms/pkg/oidc.TokenStore` (used by the GUI) indexes tokens by issuer, supporting
-multiple concurrent provider sessions. The CLI never adopted that model: a
-`login` always replaces whatever was previously stored, `token`/`refresh`/
+multiple concurrent provider sessions. The CLI does not use that model: a
+`login` overwrites the one stored session, `token`/`refresh`/
 `logout` always operate on that one stored entry, and the `--provider` flag
 on `refresh` selects which provider's *endpoints* to use, not which of
 several stored sessions to update. `openOIDCTokenStore` keeps this
 single-active-session behavior deliberately — extending the CLI to concurrent
-multi-provider sessions is a product decision independent of go-xkms#4 and
-is not made here. `oidcCLITokenStore` is therefore a single Put/Get/Delete
+multi-provider sessions is a product decision separate from how tokens are
+stored, and this design does not make it. `oidcCLITokenStore` is therefore a single Put/Get/Delete
 key, not the issuer-keyed `go-xkms/pkg/oidc.DAOStore` the GUI uses; reusing it
-would have required inventing a synthetic per-CLI issuer
+would require inventing a synthetic per-CLI issuer
 key with no real meaning.
 
 ## No migration, by design
 
-go-xkms#4 deletes the CLI's ad hoc plaintext format outright:
-`storeToken`/`loadToken`/`saveTokenStore` over `os.WriteFile`/`os.ReadFile`
-and the `OIDCTokenStore{Tokens []OIDCStoredToken}` envelope are gone, not
-deprecated. `oidcCLITokenStore.Load` treats a value that fails to unmarshal
-as the current format — including a file left over in the old shape, if one
-happens to still exist at the (different) default location — the same as
-"nothing stored": `ErrOIDCNoTokensFound`, prompting the operator to run
-`xkey oidc login` again, never a hard parse failure. The stack's
-pre-release-alpha policy (no deprecated fields, no legacy read paths, no
-compat shims) makes this the correct choice rather than carrying a
-migration path for a data format a handful of local CLI users held
-temporarily.
+The store has exactly one format: the JSON serialization of one
+`OIDCStoredToken` under the store key. `storeToken`/`loadToken` are thin
+`openOIDCTokenStore` + `Save`/`Load` wrappers; nothing in the CLI reads or
+writes tokens through any other path. `oidcCLITokenStore.Load` returns
+`ErrOIDCNoTokensFound` — the same as "nothing stored" — for a value that does
+not unmarshal as an `OIDCStoredToken` or has an empty issuer, prompting the
+operator to run `xkey oidc login` again, never a hard parse failure. There is
+no reader for any other token-file shape: the stack's pre-release-alpha policy
+(no deprecated fields, no legacy read paths, no compat shims) rules one out,
+and logging in again costs the operator one browser round trip.
 
 ## Where the store lives
 
@@ -131,19 +127,17 @@ temporarily.
 |---|---|
 | No `--token-store` override, barrier initialized | `<xkey data dir>` via the barrier-backed `xkms.StorageBackend`, key `oidc/tokens.json` |
 | No `--token-store` override, no barrier | `<xkey data dir>`, unencrypted go-qrdb file store, key `oidc/tokens.json` |
-| `--token-store <dir>` explicitly set | `<dir>` exactly, unencrypted go-qrdb file store — bypasses barrier auto-detection entirely, matching `xkey oath --store` |
+| `--token-store <dir>` explicitly set | `<dir>` exactly, unencrypted go-qrdb file store — bypasses barrier auto-detection entirely, matching `xkey oath <subcommand> --store` |
 
 `<xkey data dir>` is the shared `resolveDataDir("")` chain
-(`cmd/xkey/cmd/datadir.go`): `--data-dir` flag, then `XKEY_DATA_DIR`, then
-the `data_dir` config key, then `~/.xkey/data`. This is a deliberate change
-from the pre-#4 fixed `~/.xkey/tokens.json`: the token store now lives
-alongside every other barrier-aware CLI store instead of at its own special
-top-level path.
+(`cmd/xkey/cmd/datadir.go`). The OIDC commands have no `--data-dir` flag and
+pass an empty flag value, so the chain is `XKEY_DATA_DIR`, then
+`~/.xkey/data`. The token store lives beside every other
+barrier-aware CLI store.
 
 The AWS DPoP session store (`oidc_aws.go`, `oidc_aws_session_store.go`) is a
 **separate** store holding the AWS-specific DPoP signing key and refresh
-token; it was out of scope for go-xkms#4 and unaffected by that change, but
-go-xkms#1325 closes the gap by moving it behind the identical decision:
+token. It sits behind the identical decision:
 
 | Condition | Location |
 |---|---|
@@ -151,14 +145,14 @@ go-xkms#1325 closes the gap by moving it behind the identical decision:
 | No `--session-store` override, no barrier | `<xkey data dir>`, unencrypted go-qrdb file store, key `oidc/aws-session.json` |
 | `--session-store <dir>` explicitly set (directly on `xkey oidc aws`, or saved on an AWS provider via `xkey oidc providers add --session-store`) | `<dir>` exactly, unencrypted go-qrdb file store — bypasses barrier auto-detection entirely |
 
-`--session-store`'s flag default (`~/.xkey/aws-session`) is no longer
-where the session itself is written when left at that default; the flag's
+`--session-store`'s flag default (`~/.xkey/aws-session`) is not
+where the session is written when left at that default; the flag's
 value is still used, always, to derive the default log-file and PID-file
 directories for `--background`/`--auto-refresh` (`getAWSDefaultLogFile`,
-`getAWSPIDFile`) — those are not secrets, so they keep the historical
+`getAWSPIDFile`) — those are not secrets, so they keep the
 `~/.xkey/logs`/`~/.xkey/pids` layout regardless of where the session data
 lives, exactly like `--token-store`'s default does for the RP token store's
-own log/PID paths above.
+own log/PID paths (`getDefaultLogFile`, `getPIDDir`).
 
 ## The auto-refresh loop and the background worker
 
@@ -188,25 +182,21 @@ argument.
 ## Rejected alternatives
 
 - **A second, OIDC-specific encryption scheme** (e.g. an AES-GCM key fixed or
-  derived independently of the barrier). The GUI's own `go-xkms/pkg/oidc.FileTokenStore`
-  no-barrier fallback did exactly this through go-xkms#1203 — a key compiled
-  into the binary is not a secret, so it gave `tokens.json` no real
-  confidentiality — and was replaced by an in-memory-only store rather than
-  fixed by inventing a better independent key (see
-  [engineering.md](engineering.md#gui-token-store-go-xkms1203)); go-xkms#1325
-  later deleted `FileTokenStore` itself once nothing called it. The CLI's
-  other secret stores (`xkey oath`, `xkey fido2 --storage barrier`) never had
-  this second scheme; reusing `resolveSecretStoreBackend` here keeps exactly
+  derived independently of the barrier). A key compiled into the binary is
+  not a secret, so it gives no confidentiality; without a barrier the GUI
+  keeps tokens in memory only (see
+  [engineering.md](engineering.md#gui-token-store)). The CLI's
+  other secret stores (`xkey oath`, `xkey fido2 --storage barrier`) have no
+  second scheme either; reusing `resolveSecretStoreBackend` here keeps exactly
   one CLI mechanism that decides "is the barrier initialized," rather than a
   second, independently-drifting one.
-- **Migrating the pre-#4 plaintext file automatically.** Rejected per the
-  stack's no-backward-compatibility policy during the pre-release alpha: an
-  automatic migration path is itself a legacy read path this stack does not
-  carry.
+- **Reading or converting a token file in any other format.** Rejected per
+  the stack's no-backward-compatibility policy during the pre-release alpha: a
+  conversion path is itself a legacy read path this stack does not carry.
 - **Per-issuer token storage** (reusing `go-xkms/pkg/oidc.DAOStore` directly).
-  Rejected because the CLI's UX has never supported concurrent provider
-  sessions; adopting it here would be a silent, unrequested product change
-  bundled into a storage-hardening fix.
+  Rejected because the CLI offers one active session, not concurrent provider
+  sessions; per-issuer storage would change that product behaviour silently,
+  and a storage design is not the place to decide it.
 
 ## See also
 
@@ -214,3 +204,100 @@ argument.
 - [cli.md](cli.md) — every `xkey oidc` verb and flag
 - `pkg/oath` — `Credential`'s `*secure.Buffer` pattern this design mirrors
 - `barrier_store.go` — `resolveSecretStoreBackend`, the shared barrier decision
+
+## AWS Console Native Login
+
+xkey supports direct AWS Console authentication using AWS's native OIDC signin endpoints with DPoP (Demonstrating Proof-of-Possession). This provides temporary AWS credentials without needing IAM identity providers or role trust policies.
+
+### How It Works
+
+1. xkey generates an EC P-256 DPoP key pair
+2. Opens browser to AWS signin endpoint (`https://{region}.signin.aws.amazon.com`)
+3. User authenticates with AWS credentials
+4. Receives authorization code via callback
+5. Exchanges code for DPoP-bound tokens
+6. AWS returns temporary credentials (access key, secret key, session token)
+7. Writes credentials to `~/.aws/credentials`
+
+### DPoP (Demonstration of Proof-of-Possession)
+
+DPoP (RFC 9449) is a security mechanism that binds tokens to a specific client by requiring proof of possession of a private key. This prevents token theft and replay attacks.
+
+**How DPoP works:**
+
+1. Client generates an ephemeral EC P-256 key pair
+2. Each token request includes a DPoP proof JWT signed with the private key
+3. The proof contains: HTTP method, target URL, unique identifier, and timestamp
+4. Server validates the proof and binds the token to the client's public key
+5. Subsequent requests must include proofs signed with the same private key
+
+**DPoP Proof JWT Structure:**
+
+```json
+{
+  "typ": "dpop+jwt",
+  "alg": "ES256",
+  "jwk": {
+    "kty": "EC",
+    "crv": "P-256",
+    "x": "...",
+    "y": "..."
+  }
+}
+{
+  "jti": "unique-id",
+  "htm": "POST",
+  "htu": "https://us-east-1.signin.aws.amazon.com/v1/token",
+  "iat": 1706800000
+}
+```
+
+## Authentication Flows
+
+### Standard OIDC Authorization Code Flow with PKCE
+
+1. Generates PKCE code verifier (32 random bytes, 43 base64url characters) and challenge (SHA-256)
+2. Generates cryptographic state parameter (32 bytes)
+3. Discovers endpoints via `/.well-known/openid-configuration`
+4. Opens browser to authorization endpoint
+5. Starts the local callback server on `oidc.callback_host` at the redirect URL's port
+6. Receives authorization code and validates state
+7. Exchanges code for tokens
+8. Validates ID token and extracts claims
+9. Stores tokens locally
+
+### AWS DPoP Authorization Flow
+
+1. Generates EC P-256 DPoP key pair
+2. Generates PKCE code verifier and challenge (trimmed of `=` padding per AWS spec)
+3. Generates cryptographic state parameter
+4. Opens browser to `https://{region}.signin.aws.amazon.com/v1/authorize`
+5. Starts the local callback server on `oidc.callback_host` for `http://127.0.0.1:<oidc.callback_port>/oauth/callback` (AWS requires the literal `127.0.0.1` host and `/oauth/callback` path; the port is configuration)
+6. Receives authorization code
+7. Generates DPoP proof JWT signed with private key
+8. Exchanges code for tokens (includes DPoP header)
+9. Handles `use_dpop_nonce` error with automatic retry (at most 3 attempts in all)
+10. Receives AWS credentials (access key, secret key, session token)
+11. Writes credentials to `~/.aws/credentials`
+
+---
+
+## Security Considerations
+
+- **PKCE** is mandatory for all flows, protecting against code interception
+- **DPoP** binds tokens to the client's key, preventing token theft
+- **State parameters** are cryptographically random (32 bytes) for CSRF protection
+- The token and AWS session stores are barrier-encrypted at rest once `xkey barrier init` has been run
+- DPoP private keys are stored in the session store for refresh operations
+- Logout only clears local tokens - use provider's revocation endpoint for immediate invalidation
+- When using `--exec`, tokens are passed via environment variables - avoid logging them
+
+---
+
+## See Also
+
+- [xkey documentation index](../README.md)
+- [AWS Signin OIDC](https://docs.aws.amazon.com/signin/latest/userguide/oidc-native.html)
+- [DPoP RFC 9449](https://datatracker.ietf.org/doc/html/rfc9449)
+- [PKCE RFC 7636](https://datatracker.ietf.org/doc/html/rfc7636)
+- [Okta Developer Docs](https://developer.okta.com/docs/)

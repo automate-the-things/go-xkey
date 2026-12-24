@@ -14,6 +14,7 @@
 package cmd
 
 import (
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -116,6 +117,30 @@ func TestServeEnterprisePolicy_SealedWithWrongPINRefusesToStart(t *testing.T) {
 	require.Error(t, err)
 	require.Nil(t, pol)
 	require.ErrorIs(t, err, ErrServePolicyRefused)
+}
+
+// TestServeEnterprisePolicy_SealRemovedBeforeVerificationRefusesToStart
+// removes the seal while the SO PIN is read, which is between the two looks
+// for it: the raw section must not be taken for a personal-mode one.
+func TestServeEnterprisePolicy_SealRemovedBeforeVerificationRefusesToStart(t *testing.T) {
+	cfg := relaxedExtensionConfig()
+	cfg.Policy.UserCanConfigureExtension = true
+	configDir := sealServePolicy(t, cfg, testSOPIN)
+	cmd := newTestServeCmd()
+	require.NoError(t, setFlagForTest(t, cmd.Flags(), soPINFlagStdin, "true"))
+	stubStdin(t, nil, nil) // restores the reader replaced below
+	stdinReader = func() ([]byte, error) {
+		if err := os.Remove(config.PolicyHMACPath(configDir)); err != nil {
+			return nil, err
+		}
+		return []byte(testSOPIN + "\n"), nil
+	}
+
+	pol, err := serveEnterprisePolicy(cmd, cfg, configDir, discardLogger())
+	require.False(t, config.IsEnterpriseMode(configDir), "the seal must be gone by the second look")
+	require.ErrorIs(t, err, ErrServePolicyRefused)
+	require.ErrorIs(t, err, config.ErrPolicyUnverifiable)
+	require.Nil(t, pol)
 }
 
 func TestServeEnterprisePolicy_EmptyStdinIsReported(t *testing.T) {

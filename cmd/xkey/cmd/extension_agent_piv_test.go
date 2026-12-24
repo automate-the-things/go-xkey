@@ -830,6 +830,7 @@ func newPIVImportTestCmd(t *testing.T, verify, force bool) *cobra.Command {
 	t.Helper()
 
 	cmd := &cobra.Command{}
+	addBarrierPasswordFlags(cmd)
 	cmd.Flags().Bool("verify", verify, "")
 	cmd.Flags().Bool("force", force, "")
 	var buf bytes.Buffer

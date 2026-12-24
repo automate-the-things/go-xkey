@@ -23,6 +23,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/automate-the-things/go-xkey/internal/tpmparams"
+	guiapp "github.com/automate-the-things/go-xkey/pkg/gui"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
@@ -95,7 +97,7 @@ func init() {
 
 	// Add persistent flags for TPM commands
 	tpmCmd.PersistentFlags().StringVar(&tpmCfg.device, "device", "/dev/tpmrm0",
-		"TPM device path")
+		"TPM device path, software TPM (swtpm) socket path (*.sock) or address (tcp://host:port)")
 	tpmCmd.PersistentFlags().BoolVarP(&tpmCfg.verbose, "verbose", "v", false,
 		"Enable verbose output")
 	tpmCmd.PersistentFlags().StringVarP(&tpmCfg.outputFormat, "output", "o", "text",
@@ -201,54 +203,33 @@ func openProvisionedTPMForDevice(device string) (xkms.TrustedPlatformModule, err
 
 // newTPMConfig is the configuration every `tpm` command opens the TPM
 // with: the TCG RSA EK at 0x81010001, its certificate at ekCertHandle, and
-// the shared SRK, IAK, IDevID and LAK at xkey's handles.
+// the shared SRK, IAK, IDevID and LAK at xkey's handles. device is a path or
+// a tcp://host:port address.
 func newTPMConfig(device string, ekCertHandle uint32) (*xkms.TPMConfig, error) {
-	hierarchyAuth, err := xkms.NewLiteralSecretValue(context.Background(), []byte(tpmCfg.hierarchyAuth))
+	in, err := cliTPMInputs(ekCertHandle)
 	if err != nil {
 		return nil, err
 	}
+	config, err := tpmparams.Build(in)
+	if err != nil {
+		return nil, err
+	}
+	guiapp.SetTPMDevice(config, device)
+	return config, nil
+}
 
-	return &xkms.TPMConfig{
-		Device: device,
-		Hash:   "SHA-256",
-		EK: &xkms.EKConfig{
-			Handle:        0x81010001,
-			CertHandle:    ekCertHandle,
-			KeyAlgorithm:  "RSA",
-			HierarchyAuth: hierarchyAuth,
-		},
-		SSRK: &xkms.SRKConfig{
-			Handle:       0x81000001,
-			KeyAlgorithm: "RSA",
-		},
-		IAK: &xkms.IAKConfig{
-			Handle:             0x81010002,
-			Hash:               "SHA-256",
-			KeyAlgorithm:       "RSA",
-			SignatureAlgorithm: "SHA256-RSA-PSS",
-		},
-		IDevID: &xkms.IDevIDConfig{
-			Handle:             0x81020000,
-			CertHandle:         0x01C90000,
-			Hash:               "SHA-256",
-			KeyAlgorithm:       "RSA",
-			SignatureAlgorithm: "SHA256-RSA-PSS",
-			Model:              "xkey",
-			Serial:             "001",
-		},
-		// LAK (go-xkms#715): a Restricted, Sign-only child of the Platform
-		// SRK, certified by the IAK via TPM2_Certify. Its certificate is
-		// stored in TPM NVRAM, like IDevID's, rather than the certificate
-		// store -- xkey does not wire a CertificateStorer into TPMParams.
-		LAK: &xkms.LAKConfig{
-			Handle:             0x81010003,
-			CertHandle:         0x01C00003,
-			Hash:               "SHA-256",
-			KeyAlgorithm:       "RSA",
-			SignatureAlgorithm: "SHA256-RSA-PSS",
-		},
-		PlatformPCRs:    configuredPlatformPCRs(),
-		PlatformPCRBank: xkms.PCRBankSHA256,
+// cliTPMInputs is what the command line and the loaded config file say about
+// the TPM of an "xkey tpm" command, with the EK certificate at ekCertHandle.
+func cliTPMInputs(ekCertHandle uint32) (tpmparams.Inputs, error) {
+	hierarchyAuth, err := xkms.NewLiteralSecretValue(context.Background(), []byte(tpmCfg.hierarchyAuth))
+	if err != nil {
+		return tpmparams.Inputs{}, err
+	}
+	return tpmparams.Inputs{
+		Profile:       tpmparams.ProfileCLI,
+		PlatformPCRs:  configuredPlatformPCRs(),
+		HierarchyAuth: hierarchyAuth,
+		EKCertHandle:  ekCertHandle,
 	}, nil
 }
 
@@ -281,6 +262,7 @@ func newConfiguredTPM2(config *xkms.TPMConfig) (xkms.TrustedPlatformModule, erro
 		}
 		return nil, err
 	}
+	guiapp.NameTPMAddress(config)
 	return tpm, err
 }
 

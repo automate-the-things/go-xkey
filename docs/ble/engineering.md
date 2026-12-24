@@ -1,6 +1,7 @@
 # BLE Transport — Engineering
 
-> **Status: NORMATIVE** · Feature: `ble` · Module: `go-xkey` · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `ble` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
 
@@ -9,7 +10,7 @@
 | Symbol | Kind | Notes |
 |---|---|---|
 | `phone.BLETransportConfig` | type | `DeviceAddress`, `ScanTimeout`, `ConnectTimeout`, `OperationTimeout`, `MTU`, `Logger` |
-| `phone.DefaultBLETransportConfig()` | func | `ScanTimeout=30s`, `ConnectTimeout=10s`, `OperationTimeout=60s`, `MTU=247` (`phone.go:66-75`) |
+| `phone.DefaultBLETransportConfig()` | func | `ScanTimeout=30s`, `ConnectTimeout=10s`, `OperationTimeout=60s`, `MTU=247` (`ble_transport.go:201`; the constants are in `phone.go:83-92`) |
 | `phone.NewBLETransport(cfg)` | func | enables the default adapter; returns `ErrBLEUnavailable` if it can't |
 | `phone.BLETransport` | type | implements `pairingproto.Transport` and the package-local `BLECapableTransport` |
 | `(*BLETransport).Scan/ScanAll/ScanWithOptions(ctx, ...)` | methods | `Scan` stops on first match, `ScanAll` runs the full timeout |
@@ -17,15 +18,15 @@
 | `(*BLETransport).Connect(ctx, address)` / `ConnectWithBondedAddress(ctx, address, bondedAddress)` | methods | see architecture.md "BlueZ integration quirks" |
 | `(*BLETransport).Send/Receive/SendAndReceive(ctx, ...)` | methods | fragment, write with a 10s per-fragment timeout, reassemble |
 | `(*BLETransport).Disconnect()` / `DisconnectAndRemove()` | methods | the latter also removes the BlueZ device object to clear stale GATT handles |
-| `(*BLETransport).IsConnected/ConnectedAddress/StatusChannel/SetMTU/MTU/Close` | methods | — |
+| `(*BLETransport).IsConnected/ConnectedAddress/StatusChannel/SetMTU/MTU/Close` | methods | nothing outside the tests calls `StatusChannel` or `SetMTU` |
 | `(*BLETransport).CleanStaleBlueZEntry(address)` | method | removes a stale classic-BT cache entry before a scan |
 
 ### `pkg/phone` — peripheral (`ble_peripheral.go`, build tag `ble`)
 
 | Symbol | Kind | Notes |
 |---|---|---|
-| `phone.BLEPeripheralConfig` | type | `LocalStaticKey *bootstrap.NoiseStaticKey`, `OwnsStaticKey bool`, `ExpectedRemoteStatic []byte`, `DeviceName string`, `MTU int`, `AdapterID string`, `Logger *slog.Logger`, `RequestHandler PeripheralRequestHandler` |
-| `phone.PeripheralRequestHandler` | interface | `HandleRequest(ctx, request []byte) ([]byte, error)` |
+| `phone.BLEPeripheralConfig` | type | `LocalStaticKey *bootstrap.NoiseStaticKey`, `OwnsStaticKey bool`, `ExpectedRemoteStatic []byte`, `DeviceName string`, `MTU int`, `AdapterID string`, `Logger *slog.Logger`, `RequestHandler PeripheralRequestHandler`, `LiveAttest pairingproto.LiveAttestFunc` (required: nil refuses every connection after the handshake with `ErrLiveAttestationUnavailable`), `LiveAttestTimeout time.Duration` |
+| `phone.PeripheralRequestHandler` | interface | `HandleRequest(ctx, request []byte) ([]byte, error)`; the peripheral wipes the request and the returned response after encrypting, so the handler must not keep either |
 | `phone.NewBLEPeripheral(cfg)` | func | — |
 | `phone.BLEPeripheral` | type | GATT server; advertises `XKeyServiceUUID` |
 | `(*BLEPeripheral).Start(ctx)` / `Stop()` | methods | `Start` is exclusive — a second concurrent `Start` fails (`reserveStart`) |
@@ -43,14 +44,14 @@ build").
 
 | Symbol | Kind | Notes |
 |---|---|---|
-| `pairingproto.Transport` | interface | `Send(ctx, []byte) error`, `Receive(ctx) ([]byte, error)`, `Close() error` — satisfied by `*BLETransport` and the USB/TCP transports alike |
+| `pairingproto.Transport` | interface | `Send(ctx, []byte) error`, `Receive(ctx) ([]byte, error)`, `SendAndReceive(ctx, []byte) ([]byte, error)`, `IsConnected() bool`, `Close() error` — satisfied by `*BLETransport` and the USB/TCP transports alike |
 | `pairingproto.Fragmenter` / `NewFragmenter(mtu)` | type/func | `Fragment(message) ([][]byte, error)` |
 | `pairingproto.Reassembler` / `NewReassembler()` | type/func | `AddFragment`, `Assemble`, `Reset`, `IsComplete`, `Progress` |
 | `pairingproto.DecodeFragment(data)` | func | wire → `*Fragment` |
 | `pairingproto.FragmentHeaderSize` / `MinMTU` | const | `7`, `23` |
 | `bootstrap.NoiseXXProtocolName` | const | `"Noise_XX_25519_ChaChaPoly_SHA256"` |
 | `bootstrap.NoiseSession` | type | the Noise XX session; static keys are `bootstrap.NoiseStaticKey` |
-| `pairing.NoiseKeyBarrier` | interface | how the local Noise static private key is sealed/unsealed (#42; full detail in `xkey/docs/phone-hsm/engineering.md`) |
+| `pairing.NoiseKeyBarrier` | interface | how the local Noise static private key is sealed/unsealed (full detail in [phone-hsm/engineering.md](../phone-hsm/engineering.md)) |
 
 ## Errors
 
@@ -66,6 +67,7 @@ BLE-only sentinels, from `pkg/phone/errors.go`:
 | `phone.ErrShutdownIncomplete` | `Stop`/`Close` could not confirm every in-flight handler finished — see `OwnsStaticKey` above |
 | `phone.ErrPeripheralAlreadyRunning` / `ErrPeripheralNotRunning` / `ErrPeripheralStartFailed` | peripheral lifecycle |
 | `phone.ErrClientDisconnected` | the connected phone disconnected mid-session |
+| `phone.ErrLiveAttestationUnavailable` | a peripheral or TCP session has no `LiveAttest` verifier, so it refuses the connection |
 | `phone.ErrNotifyUnavailable` | GATT service not registered, or the Response characteristic handle never bound (`ble_notify.go`) |
 | `pairingproto.ErrUSBUnavailable` | **not a BLE error** — "pairing: usb transport not built (build with `-tags usb`)"; the AOA transport's sentinel, listed here only to disambiguate it from BLE (architecture.md "Naming collision to avoid") |
 
@@ -73,8 +75,8 @@ Every generic pairing-session error (`ErrNotConnected`, `ErrConnectionFailed`,
 `ErrDeviceNotFound`, `ErrTimeout`, `ErrBackendClosed`, `ErrNoiseHandshakeFailed`,
 and the rest of `pairingproto.Err*`) is re-exported by value from
 `go-xkms/pkg/pairingproto` and `go-xkms/pkg/trust/bootstrap` so `errors.Is` matches
-identically regardless of transport (`pkg/phone/errors.go:46-116`); the full list belongs to
-`xkey/docs/phone-hsm/engineering.md`, not duplicated here.
+identically regardless of transport (`pkg/phone/errors.go:55-124`); the full list belongs to
+[phone-hsm/engineering.md](../phone-hsm/engineering.md), not duplicated here.
 
 ## Configuration
 
@@ -82,9 +84,10 @@ No dedicated config schema for BLE itself. There is no `--transport`
 selector for the phone pairing protocol (unlike `xkey usb device start`'s
 `--transport uhid|gadget`, a different feature): BLE is simply what
 `device pair`, `device scan`, and `device listen` construct directly
-(`cmd/xkey/cmd/device_pair.go:120-127`, `device_listen.go`). The USB AOA
-and TCP relay alternatives are separate commands/flags documented in
-`xkey/docs/phone-hsm/`.
+(`newBLEPairingTransport`, `cmd/xkey/cmd/device_pair.go:136`;
+`phone.NewBLEPeripheral` in `device_listen.go:249`). The USB AOA and TCP
+relay alternatives are separate commands and flags documented in
+[phone-hsm](../phone-hsm/).
 
 ## Tests
 
@@ -93,13 +96,100 @@ and TCP relay alternatives are separate commands/flags documented in
 | `pkg/phone` | `ble_stub_test.go` | `!ble` stub fails closed with `ErrBLEUnavailable` for both transport and peripheral; `ScanResult.DisplayName` fallback |
 | `pkg/phone` | `ble_peripheral_test.go` | request/response notify path, large-response fragmentation, send-failure propagation, MTU selection, fragment reassembly, malformed-fragment handling, `IsConnected`, `LocalStaticPublicKey` |
 | `pkg/phone` | `ble_peripheral_advertising_test.go`, `ble_peripheral_shutdown_test.go` | advertising lifecycle; shutdown / `OwnsStaticKey` release semantics |
+| `pkg/phone` | `ble_transport_central_test.go`, `ble_transport_seams_test.go` | central connect, trust/remove/disconnect `bluetoothctl` calls and notification epochs, against fakes |
 | `pkg/phone` | `phone_connect_ble_test.go` | central `Connect` retry logic: handshake retry, stale D-Bus recovery, scan-failure fallback to a saved address |
-| root `go-xkms/pkg/pairingproto`, `go-xkms/pkg/trust/bootstrap` | `fragmentation_test.go`; `noise_session_test.go`, `noise_session_android_test.go` | wire-format round-trips; Noise handshake compatibility with the Android app's expected byte sequences |
-| `test/integration/ble` | `ble_integration_test.go` (build tags `integration linux ble`) | a virtual-HCI harness (`TestVirtualHCIHarness`) and full peripheral round-trip/repeated-request tests against it — no physical hardware, but a real BlueZ stack |
+| `go-xkms/pkg/pairingproto`, `go-xkms/pkg/trust/bootstrap` | `fragmentation_test.go`; `noise_session_test.go`, `noise_session_android_test.go` | wire-format round-trips; Noise handshake compatibility with the Android app's expected byte sequences |
+| `test/integration/ble` | `ble_integration_test.go` (build tags `integration linux ble`) | a virtual-HCI harness (`TestVirtualHCIHarness`) and peripheral round-trip and repeated-request tests against it (`TestBLEPeripheral_VirtualHCIRoundTrip`, `TestBLEPeripheral_VirtualHCIRepeatedRequests`) — no physical hardware, but a real BlueZ stack |
 
 `make test` links the `!ble` stub (fast, no adapter) per architecture.md;
 `make integration-test-ble` runs the virtual-HCI suite in a privileged
-container.
+Docker Compose stack (`test/integration/ble/docker-compose.yml`).
+
+### Running the tests
+
+The phone backend is `pkg/phone`; `pkg/pairing` holds the pairing
+records and the Noise key barrier. The wire protocol, fragmentation and
+Noise session are in go-xkms (`go-xkms/pkg/pairingproto`,
+`go-xkms/pkg/trust/bootstrap`), and their tests run in that repository.
+
+```bash
+make test-phone                      # ./pkg/phone/... with TEST_TAGS (Makefile:550)
+make test                            # every package, pkg/pairing included
+```
+
+`TEST_TAGS` leaves out `ble`, so these runs link the `!ble` stubs
+([architecture.md](architecture.md#where-ble-sits-in-the-build)).
+
+In a go-xkms checkout:
+
+```bash
+go test ./pkg/pairingproto/ ./pkg/trust/bootstrap/   # in a go-xkms checkout
+go test ./pkg/trust/bootstrap/ -run TestNoiseSession_FullHandshake   # in a go-xkms checkout
+```
+
+| Area | Test files |
+|------|-----------|
+| Noise handshake and transport | `go-xkms/pkg/trust/bootstrap/noise_session_test.go`, `go-xkms/pkg/pairingproto/handshake_test.go` |
+| JSON-RPC encoding | `go-xkms/pkg/pairingproto/protocol_test.go` and `protocol_*_test.go` |
+| Fragment / reassemble | `go-xkms/pkg/pairingproto/fragmentation_test.go` |
+| Backend, config, error paths | `pkg/phone/phone_test.go`, `phone_*_test.go`, `errors_test.go` |
+| BLE central and peripheral (via seams and fakes, no hardware) | `pkg/phone/ble_transport_*_test.go`, `ble_peripheral_*_test.go` |
+| Builds without the `ble` tag | `pkg/phone/ble_stub_test.go` |
+
+Benchmarks:
+
+```bash
+go test -bench=. ./pkg/phone/                                # this repository
+go test -bench=. ./pkg/pairingproto/ ./pkg/trust/bootstrap/  # a go-xkms checkout
+```
+
+- `BenchmarkNoiseHandshake`, `BenchmarkNoiseEncrypt` (`go-xkms/pkg/trust/bootstrap/noise_session_test.go`)
+- `BenchmarkFragment`, `BenchmarkReassemble` (`go-xkms/pkg/pairingproto/fragmentation_test.go`)
+- `BenchmarkPhoneKeyHandle_CredentialID`, `BenchmarkHexEncodeCredentialID` (`pkg/phone/phone_test.go:330`, `:342`)
+
+### Phone integration tests
+
+`make integration-test-phone` (`Makefile:638`) runs
+`./test/integration/phone/...` with `INTEGRATION_TEST_FLAGS` (the
+`integration` tag plus `BUILD_TAGS`). No BLE hardware is involved:
+
+| File | What it covers |
+|------|----------------|
+| `phone_integration_test.go` | `xkey device` CLI surface: help, list, status, unpair, relay, the `phone` alias |
+| `tcp_e2e_test.go` | Full protocol over TCP against an in-process phone server (`tcp_phone_server.go`): handshake, ping, getInfo, generateKey, sign, deleteKey, loadKey, errors, concurrency, reconnect, all algorithms |
+| `android_e2e_test.go` | Emulator boot and TCP pairing; needs the additional `androidemu` tag |
+
+`mock_phone.go` and `mock_transport.go` simulate the phone and the transport
+in-process. `make integration-test-ble` is at `Makefile:758`.
+
+### Manual testing with a phone
+
+Needs the xkey-android app and a desktop built with the `ble` tag
+(`BUILD_TAGS`, `Makefile:100`). Without the tag the BLE transport is a stub
+(`pkg/phone/ble_transport_stub.go`) and phone operations return
+`ErrBLEUnavailable` (`pkg/phone/errors.go:131`).
+
+```bash
+xkey device pair                 # pair (prints the verification code, cmd/xkey/cmd/device_pair.go:386)
+xkey device status               # print the stored pairing record (does not contact the phone)
+sudo --preserve-env=XKEY_BARRIER_PASSWORD xkey fido2 --backend phone       # then register/authenticate on a WebAuthn test site (fido2.go:423, --phone-device fido2.go:429)
+```
+
+`xkey fido2` opens `/dev/uhid`, so it needs root or access to that device.
+A pairing key sealed under a barrier is unsealed only from
+`XKEY_BARRIER_PASSWORD` (`unsealDeviceLocalKey`,
+`cmd/xkey/cmd/device_session_shared.go`); `--preserve-env` keeps it through
+`sudo`. With no barrier initialized at pairing time, plain `sudo` is enough.
+
+The full procedure, with expected results and refusals, is [../testing/phone-handset.md](../testing/phone-handset.md).
+
+Debugging on Linux:
+
+```bash
+sudo btmon                       # monitor BLE traffic
+bluetoothctl show                # adapter status
+bluetoothctl devices             # known devices
+```
 
 ## Non-goals
 

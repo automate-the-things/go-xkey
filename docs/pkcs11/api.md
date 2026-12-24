@@ -1,6 +1,7 @@
 # PKCS#11 — API
 
-> **Status: NORMATIVE** · Feature: `pkcs11` · Module: `go-xkey` · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Feature: `pkcs11` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 No REST/gRPC/QUIC/MCP transport surface. This feature is reachable through
 two xkey-local capabilities: Wails GUI bindings, and a Unix-socket IPC
@@ -22,7 +23,7 @@ Wails-bound methods on `pkg/gui/services.PKCS11Service`
 | Session lifecycle | `Connect(moduleID string, slotID uint, userPin, soPin string) error`, `Disconnect(moduleID string, slotID uint) error`, `GetConnection(moduleID string, slotID uint) (*PKCS11ConnectionInfo, error)`, `ListConnections() []PKCS11ConnectionInfo` |
 | Connectivity testing | `TestConnection(libraryPath string, slotID uint, userPIN string) error` |
 | PIV slot occupancy | `GetSlotOccupancy(moduleID string, slotID uint) ([]SlotOccupancyInfo, error)`, `HasSlotModel(moduleID string, slotID uint) bool` |
-| Wiring (not Wails-bound) | `SetContext`, `SetConnectHook`, `SetDisconnectHook`, `SetManager`, `GetManager`, `SetRegistry` |
+| Go-side, not called by the frontend (Wails binds them too) | `SetContext`, `SetConnectHook`, `SetDisconnectHook`, `SetManager`, `GetManager`, `SetRegistry` |
 
 `Connect` refuses a YubiKey library with an empty `soPin`
 (`ErrPKCS11SOPINRequired`) before it reaches the manager — see
@@ -63,7 +64,7 @@ base64, as `encoding/json` encodes `[]byte`.
 
 | Action | Request / result type | Required fields |
 |---|---|---|
-| `generate_key` | `GenerateKeyRequest` / `GenerateKeyResponse` | `key_id` |
+| `generate_key` | `GenerateKeyRequest` / `GenerateKeyResponse` | *(request only)* |
 | `sign` | `SignRequest` / `SignResponse` | `key_id`, `data` |
 | `verify` | `VerifyRequest` / `VerifyResponse` | `key_id` |
 | `encrypt` | `EncryptRequest` / `EncryptResponse` | `key_id` |
@@ -74,8 +75,8 @@ base64, as `encoding/json` encodes `[]byte`.
 | `wrap_key_by_id` | `WrapKeyByIDRequest` / `WrapKeyByIDResponse` | `wrapping_key_id` |
 | `unwrap_key_by_id` | `UnwrapKeyByIDRequest` / `UnwrapKeyByIDResponse` | `unwrapping_key_id` |
 | `export_key_material` | `ExportKeyMaterialRequest` / `ExportKeyMaterialResponse` | `key_id` |
-| `get_import_parameters` | `GetImportParametersRequest` / `GetImportParametersResponse` | `key_id` |
-| `import_key` | `ImportKeyRequest` / `ImportKeyResponse` | `key_id` |
+| `get_import_parameters` | `GetImportParametersRequest` / `GetImportParametersResponse` | *(request only)* |
+| `import_key` | `ImportKeyRequest` / `ImportKeyResponse` | *(request only)* |
 | `list_piv_slots` | `ListPIVSlotsRequest` / `ListPIVSlotsResponse` | *(request optional)* |
 | `get_piv_certificate` | `GetPIVCertificateRequest` / `GetPIVCertificateResponse` | `slot` |
 | `generate_piv_key` | `GeneratePIVKeyRequest` / `GeneratePIVKeyResponse` | `slot` |
@@ -101,7 +102,8 @@ Example:
 `data_is_digest` is true, in which case `data` is that digest and is signed
 as is. RSA keys take `padding` (`pkcs1v15`, the default, or `pss`) and
 `salt_length` for PSS (0 = auto, -1 = hash length). Ed25519 signs the
-message itself and refuses `data_is_digest`; `pre_hash` selects Ed25519ph.
+message itself and refuses `data_is_digest`; `pre_hash` selects Ed25519ph,
+and `context` carries an optional EdDSA context string.
 A signed digest:
 
 ```json
@@ -111,9 +113,9 @@ A signed digest:
 ```
 
 The server validates the request before dispatch: a missing request body or
-required field fails with `invalid IPC message` and never reaches the
+required field fails with `ipc: invalid message` and never reaches the
 handler. Every action except `barrier_status` requires an unsealed
-barrier; a sealed one fails with `barrier is sealed`. `IPCTransport` asks
+barrier; a sealed one fails with `ipc: barrier is sealed`. `IPCTransport` asks
 for PEM when a `get_piv_certificate` or `export_piv_certificate` request
 names no format.
 
@@ -121,7 +123,7 @@ Response envelope (`pkg/ipc.Response`): `status` (`ok`/`error`),
 `error` (message, when `status == "error"`), and the action's result in
 `pkcs11`. Error text is sanitized: only the invalid-message, sealed-barrier
 and autofill-disabled messages reach the client; any other handler failure
-reads `handler returned error`, and the cause stays in the GUI's log.
+reads `ipc: handler returned error`, and the cause stays in the GUI's log.
 `BarrierStatusResult` is shared with the unrelated `state` message type and
 also carries `initialized`, `strategy`, and `hardware_backed` fields, but
 `HandlePKCS11BarrierStatus` populates only `sealed` — the other three are
@@ -133,9 +135,15 @@ non-exportable is refused over the socket as it is in-process.
 
 ## In-process: `xkms.PKCS11Transport`
 
-Anything already running inside the xkey binary (e.g. `xkey usb device
-start` with local app access off) constructs a `pkcs11.EmbeddedTransport` directly and calls its
-methods as plain Go — there is no serialization boundary. All 21
+Code running inside a process that has initialized the xkms service (the
+GUI, for example, which serves its socket through it) constructs a
+`pkcs11.EmbeddedTransport` with `pkcs11.NewEmbeddedTransport` and calls
+its methods as plain Go — there is no serialization boundary.
+`NewEmbeddedTransport` fails with `pkcs11.ErrServiceNotInitialized`
+(`xkey/pkcs11: xkms service not initialized`) in a process that has not.
+`xkey usb device start` with local app access off is such a process: it
+asks for the embedded transport, never initializes the service, and so
+fails instead of opening keys itself. All 21
 `xkms.PKCS11Transport` operations are available this way; see
 [engineering.md](engineering.md#exported-surface).
 

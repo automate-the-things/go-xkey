@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 
 	"github.com/automate-the-things/go-xkey/pkg/oath"
@@ -123,15 +124,14 @@ func TestSurg_SealListBlobs_RemovedDir(t *testing.T) {
 func TestSurg_SealListBlobs_UnreadableDir(t *testing.T) {
 	tmpDir := t.TempDir()
 	sealDir := filepath.Join(tmpDir, "seals")
-	require.NoError(t, os.MkdirAll(sealDir, 0700))
+	// Whoever runs the test, a link to itself cannot be read.
+	require.NoError(t, os.Symlink(sealDir, sealDir))
 
 	svc := NewSealService(sealDir)
 
-	require.NoError(t, os.Chmod(sealDir, 0000))
-	t.Cleanup(func() { _ = os.Chmod(sealDir, 0700) })
-
 	entries, err := svc.ListBlobs()
-	assert.NoError(t, err)
+	assert.ErrorIs(t, err, ErrSealStorageFailed)
+	assert.ErrorIs(t, err, syscall.ELOOP)
 	assert.Empty(t, entries)
 }
 

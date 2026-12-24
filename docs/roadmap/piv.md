@@ -1,6 +1,6 @@
 # PIV Implementation Roadmap
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Scope: open plan for PIV-I; each phase is marked done or open against the code. For PIV as built, the [piv feature folder](../piv/architecture.md) is normative.
 
 xkey targets PIV-I (PIV-Interoperable, FIPS 201-3 / NIST SP 800-73-4) to enable physical access control and mTLS authentication from both desktop and mobile devices. The goal is for every PIV key to live on FIPS 140-2/3 validated hardware (PKCS#11 HSMs, TPM2, AWS/Azure/GCP cloud KMS).
@@ -42,7 +42,7 @@ Target: CA private keys, PIV slot keys, and content signing keys all reside in v
 | Requirement | Capability | Status |
 |-------------|-----------|--------|
 | Phishing-resistant MFA (OMB M-22-09) | FIDO2/CTAP2 (`go-xkms/pkg/fido2/`) | Done |
-| mTLS client auth | PKCS#11 module + PIV certificates (`go-xkms/pkg/auth/pkcs11_tls.go:236`) | Done |
+| mTLS client auth | PKCS#11 module + PIV certificates (`go-xkms/pkg/auth/pkcs11_tls.go:237`) | Done |
 | PIV certificate management | All slots, file/TPM2/PKCS#11 storage (`go-xkms/pkg/pivcert/`) | Done |
 | CA with PIV-I certificate profiles | `go-xkms/pkg/ca/` has no PIV profile or PIV OIDs | Open |
 | CRL generation | `go-xkms/pkg/ca/revocation.go` | Done |
@@ -64,12 +64,12 @@ Target: CA private keys, PIV slot keys, and content signing keys all reside in v
 - `module_piv.go` creates PKCS#11 objects (CKO_CERTIFICATE, CKO_PUBLIC_KEY, CKO_PRIVATE_KEY) per slot (`LoadPIVObjects`)
 
 **mTLS via PKCS#11** (`go-xkms/pkg/auth/pkcs11_tls.go`):
-- `NewPKCS11TLSConfig()` (`pkcs11_tls.go:236`) creates a `tls.Config` for PKCS#11-backed client auth
+- `NewPKCS11TLSConfig()` (`pkcs11_tls.go:237`) creates a `tls.Config` for PKCS#11-backed client auth
 - The `libxkms_pkcs11.so` shared library is built by the root `Makefile`
 
 **PIV Certificate Storage** (`go-xkms/pkg/pivcert/`):
 - Slots 9A, 9C, 9D, 9E, F9 and retired slots 82-95 (`pivcert.go`)
-- File, TPM2, and PKCS#11 storage backends (`pkg/pivcert/{file,tpm2,pkcs11}`)
+- File, TPM2, and PKCS#11 storage backends (`go-xkms/pkg/pivcert/{file,tpm2,pkcs11}`)
 
 **xkey Desktop PIV CLI**: see the [piv feature folder](../piv/cli.md).
 
@@ -332,7 +332,7 @@ F6-FE  Optional fields: empty
 |          v                                         |
 |  +---------------------------------------------+  |
 |  |         CA Infrastructure                    |  |
-|  |  pkg/ca/ — Certificate issuance, CRL, OCSP  |  |
+|  |  go-xkms/pkg/ca/ — issuance, CRL, OCSP      |  |
 |  |  PIV-I profiles, content signing, key escrow |  |
 |  +---------------------------------------------+  |
 +---------------------------------------------------+
@@ -378,7 +378,7 @@ Add PIV-I profiles to `go-xkms/pkg/ca/profiles.go`; `go-xkms/pkg/ca/` has no PIV
 
 ### Phase 2: OCSP Responder — Done (different layout)
 
-Built as `go-xkms/pkg/ca/ocsp.go`, not a `pkg/ca/ocsp/` package: `NewOCSPResponder` and `OCSPResponder.HandleRequest` (`go-xkms/pkg/ca/ocsp.go:141`) parse an RFC 6960 request and return a signed response, with a response cache (`getCachedResponse`, `cacheResponse`).
+Built as `go-xkms/pkg/ca/ocsp.go`, not a `go-xkms/pkg/ca/ocsp/` package: `NewOCSPResponder` and `OCSPResponder.HandleRequest` (`go-xkms/pkg/ca/ocsp.go:141`) parse an RFC 6960 request and return a signed response, with a response cache (`getCachedResponse`, `cacheResponse`).
 
 **Still open**: an 18-hour CRL publication schedule (FPKI requirement) tied to PIV-I issuance.
 
@@ -456,7 +456,7 @@ type PIVKeyBackend interface {
 
 ### Phase 6: Virtual CCID Device (`pkg/ccid/`) — Done (different layout)
 
-xkey presents a USB smart card reader to the host OS. The CCID message layer is `pkg/ccid/ccid.go` (`PC_to_RDR_XfrBlock` → `handleXfrBlock` → `RDR_to_PC_DataBlock`, `ccid.go:317`, `:391`); descriptors are in `descriptor.go`; APDUs go to the `PKCS11Bridge` of Phase 5. The USB transports (UHID or USB gadget) live in `go-xkms/pkg/fido2/uhid/` and `pkg/gadget/`; see [usb/ccid.md](../usb/ccid.md). There are no `uhid.go` or `transport.go` files in `pkg/ccid/`.
+xkey presents a USB smart card reader to the host OS. The CCID message layer is `pkg/ccid/ccid.go` (`PC_to_RDR_XfrBlock` → `handleXfrBlock` → `RDR_to_PC_DataBlock`, `ccid.go:317`, `:391`); descriptors are in `descriptor.go`; APDUs go to the `PKCS11Bridge` of Phase 5. The USB transports (UHID or USB gadget) live in `go-xkms/pkg/fido2/uhid/` and `pkg/gadget/`; see [usb/architecture.md](../usb/architecture.md#1-virtual-ccid-device). There are no `uhid.go` or `transport.go` files in `pkg/ccid/`.
 
 ### Phase 7: Derived Credentials + Phone Provisioning — Open
 
@@ -492,7 +492,7 @@ Planned, not yet present: `pkg/piv/` and PIV profile tests do not exist. The pla
 ```bash
 # planned
 go test ./pkg/piv/... -v -count=1
-go test ./pkg/ca/ -run TestPIV -v -count=1
+go test ./pkg/ca/ -run TestPIV -v -count=1  # in a go-xkms checkout
 ```
 
 ### Certificate Profile Validation
@@ -565,14 +565,14 @@ APDUs are transport-agnostic — if the APDU engine passes validation via vpcd, 
 
 ### Makefile Targets
 
-Planned, not yet present. Today's PIV integration target is `make integration-test-piv` in `xkey/Makefile` (`./test/integration/piv/...`, line 580); the targets below, aimed at the planned `pkg/piv/` and vpcd harness, do not exist.
+Planned, not yet present. Today's PIV integration target is `make integration-test-piv` in the `Makefile` (`./test/integration/piv/...`, line 673); the targets below, aimed at the planned `pkg/piv/` and vpcd harness, do not exist.
 
 ```makefile
 test-piv:
 	go test ./pkg/piv/... -v -count=1
 
 test-piv-profiles:
-	go test ./pkg/ca/ -run TestPIV -v -count=1
+	go test ./pkg/ca/ -run TestPIV -v -count=1  # in a go-xkms checkout
 
 integration-test-piv:
 	docker compose -f test/docker/docker-compose.piv.yml up --build --abort-on-container-exit

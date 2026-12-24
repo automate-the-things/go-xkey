@@ -1,6 +1,7 @@
 # Headless WebAuthn — Architecture
 
-> **Status: NORMATIVE** · Feature: `headless-webauthn` · Module: `go-xkey` · Last verified: 2026-09-23
+> **Status: NORMATIVE** · Feature: `headless-webauthn` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## The problem
 
@@ -9,19 +10,19 @@ neither, and yet those are exactly the identities that most need a credential
 stronger than a token in a file.
 
 `xkey auth register` and `xkey auth login` run the full WebAuthn ceremonies with
-no browser and no human — using xkey's own virtual authenticator as the
-credential holder.
+no browser and no human — using xkey's own virtual authenticator (or any
+attached CTAP2 security key) as the credential holder.
 
 ## Shape chosen: the single ceremony driver's hardware adapter, plus xkey's own SDK-transport glue
 
-- **`go-xkms/pkg/webauthn/client`**, re-exported at `sdk/go/webauthnclient` —
-  the single canonical headless WebAuthn ceremony driver in the stack
-  (go-xkms#721). xkey drives the authenticator half of both ceremonies
+- **`go-xkms/pkg/webauthn/client`**, re-exported at `go-xkms/sdk/go/webauthnclient` —
+  the single canonical headless WebAuthn ceremony driver in the stack.
+  xkey drives the authenticator half of both ceremonies
   through its `HardwareAdapter` (`webauthnclient.NewHardwareAdapter`), backed
   by `go-xkms/pkg/fido2` — the same adapter `xkmsctl` uses, and the same driver whose
   `RelyingParty` seam (`TransportRelyingParty`) speaks the SDK transport
   routes this feature runs over. Documented in
-  [`../../../docs/webauthn/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/engineering.md)
+  [`go-xkms/docs/webauthn/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/engineering.md)
   §"The headless client".
 - **[`../virtual-authenticator/`](../virtual-authenticator/architecture.md)** —
   xkey's own CTAP2 authenticator (its uhid device), which the hardware
@@ -50,7 +51,7 @@ Rejected alternatives:
 
 | Piece | Where |
 |---|---|
-| Authenticator adapter | `go-xkms/pkg/webauthn/client.HardwareAdapter`, re-exported at `sdk/go/webauthnclient` |
+| Authenticator adapter | `go-xkms/pkg/webauthn/client.HardwareAdapter`, re-exported at `go-xkms/sdk/go/webauthnclient` |
 | Authenticator | `go-xkms/pkg/fido2/authenticator`, `go-xkms/pkg/fido2/uhid` |
 | CLI and server-side ceremony glue | `cmd/xkey/cmd/auth.go`, `cmd/xkey/cmd/webauthn_ceremony.go` |
 | Session and token storage | `pkg/tokenstore`, `pkg/serverregistry` |
@@ -63,7 +64,7 @@ xkey product surface.
 ## Data flow
 
 ```
-xkey auth register --server https://kms.example.com:8443 --spki-pin … --setup-token …
+xkey auth register --server https://kms.example.com:8443 --spki-pin …
    → SDK transport: BeginRegistration (/api/v1/webauthn/sdk/registration/begin)
      → HardwareAdapter.MakeCredential  (presence satisfied locally)
    → SDK transport: FinishRegistration (/api/v1/webauthn/sdk/registration/finish)
@@ -83,9 +84,10 @@ useful where the relying party already trusts a certificate.
 - **`--spki-pin` verifies the server before enrolling.** At registration time
   the client may have no CA bundle; the pin is what stops enrolment against an
   impostor. See [`../platform-trust/architecture.md`](../platform-trust/architecture.md).
-- **`--setup-token` is a pre-authorized enrolment credential.** It is a
-  bearer secret with a narrow purpose and should be short-lived — it authorizes
-  creating a credential, which is the highest-value thing in this flow.
+- **`--setup-token` does not change the outcome of a registration.** The client
+  sends it as a bearer token, and the server's registration endpoints do not
+  read it. Whether a server accepts a new account is decided by its own
+  registration setting, which refuses when it is not set.
 - **The credential is only as strong as the authenticator's backend.** A
   headless login backed by `--backend software` proves possession of a file.
 - **User presence is satisfied without a human.** That is the entire point, and

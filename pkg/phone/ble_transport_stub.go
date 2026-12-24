@@ -136,6 +136,9 @@ func (t *BLETransport) Close() error {
 	return nil
 }
 
+// KeepTrust is a no-op in builds without BLE support.
+func (t *BLETransport) KeepTrust() {}
+
 // StatusChannel returns the channel for status updates.
 func (t *BLETransport) StatusChannel() <-chan []byte {
 	return nil

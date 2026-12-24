@@ -1,6 +1,7 @@
 # Agent Automation — Architecture
 
-> **Status: NORMATIVE** · Feature: `agent-automation` · Module: `go-xkey` · Last verified: 2026-09-28
+> **Status: NORMATIVE** · Feature: `agent-automation` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## The problem
 
@@ -25,9 +26,7 @@ Two gestures matter, and they are treated differently:
   who they were. It is *performed or absent*, never configured on. The
   authenticator sets the UV flag when a PIN was verified in the ceremony or
   the key backend verified a human itself (a paired phone's biometric). There
-  is no flag that turns it on; the one that used to exist reported built-in
-  verification so a browser would skip its PIN dialog, and was removed because
-  the claim was false.
+  is no flag that turns it on.
 
 Automation is configured where the authenticator runs, not where credentials
 are verified:
@@ -47,10 +46,11 @@ Plus PIN and presence supply without a terminal:
 | `xkey unlock` | `--pin-stdin` | unlock an xkey instance that owns an app lock |
 | `xkey touch` | `--password` | approve a pending presence request; optionally type a named password |
 
-There is no `--pin` / `--so-pin` value flag on any of these — removed
-(go-xkms#272) because a value on the command line is visible to every other
+There is no `--pin` / `--so-pin` value flag on any of these, because a value on the command line is visible to every other
 process on the host via `ps`. Only `--pin-stdin` / `--so-pin-stdin` and the
-`XKEY_PIN` / `XKEY_SO_PIN` environment variables remain.
+`XKEY_PIN` / `XKEY_SO_PIN` environment variables remain, plus `--pin-file` /
+`--so-pin-file` (a path, never the PIN) on the commands a service manager runs
+with nobody at a prompt: `xkey fido2 --backend tpm2` and `xkey tpm srk enroll`.
 
 The relying party is unchanged and unaware. That is the design decision: there
 is no "agent mode" on the server, no weakened policy, and no second
@@ -65,14 +65,14 @@ Rejected alternatives:
   xkey instances using FIDO2/PIV/mTLS rather than raw key files.
 - **A server-side "trusted client" exemption.** Rejected: it moves the decision
   to the wrong place and creates a second trust path.
-- **A daemon flag that asserts user verification.** Existed, and was removed.
-  It reported built-in verification whenever the daemon had its key material,
+- **A daemon flag that asserts user verification.** Rejected. It would
+  report built-in verification whenever the daemon has its key material,
   which is exactly what user verification is defined not to mean; downstream,
   administrator enrolment and `credProtect` level 3 gate on that flag being
-  true. Verification is now performed (a PIN, a biometric) or absent.
-- **Auto-granting presence when no handler is configured.** Existed, and was
-  removed. A caller that did not know the field existed got an authenticator
-  that approved every ceremony silently. `NewAuthenticator` now refuses a
+  true. Verification is performed (a PIN, a biometric) or absent.
+- **Auto-granting presence when no handler is configured.** Rejected. A caller
+  that does not know the field exists would get an authenticator that approves
+  every ceremony silently. `NewAuthenticator` refuses a
   missing handler; a device with no human names `NewAutoGrantHandler()` at its
   own construction site, so the decision is visible where it was made.
 - **Making `--require-touch=false` the default.** Rejected. The default has to
@@ -92,8 +92,8 @@ Rejected alternatives:
 | PIN/touch IPC | `pkg/ipc`, `cmd/xkey/cmd/{unlock,touch}.go` |
 | Chrome DevTools bridge | `pkg/cdp` |
 | Synthetic keyboard input | `pkg/keyboard` |
-| Agent lifecycle | `pkg/agent`, `cmd/xkey/cmd/agent*.go` |
-| SDK integration | `go-xkms/sdk/go` `XKEY_IPC_SOCKET` (`sdk/go/options.go`) |
+| Agent server (a separate feature, [`../agent/`](../agent/), named here only because of its name) | `pkg/agent`, `cmd/xkey/cmd/agent*.go` |
+| SDK integration | `go-xkms/sdk/go` `XKEY_IPC_SOCKET` (`go-xkms/sdk/go/options.go`) |
 
 Capability row: **"PIN/touch automation for agents and CI"** under the xkey
 product surface — `xkey auth … --pin-stdin`, `xkey unlock --pin-stdin`,
@@ -139,11 +139,10 @@ auto-grant at construction and drives ceremonies in-process.
   control, and both ends enforce them: the server refuses a directory that is
   a symlink, someone else's, or wider than `0700`, and the client additionally
   refuses a listener whose kernel-reported uid is not the user's, root's, or
-  the `sudo` user's (`pkg/ipc/socketdir.go:51`, `pkg/ipc/peercred.go:26`;
-  #1117). There is no shared `/tmp` fallback path.
-- **There is no PIN value flag to put a PIN in the process list.** It existed
-  through v0.9.x and was removed (go-xkms#272): `--pin-stdin` is the only
-  form now, alongside `XKEY_PIN`.
+  the `sudo` user's (`pkg/ipc/socketdir.go` `validateSocketDir`, `pkg/ipc/peercred.go`
+  `verifyPeer`). There is no shared `/tmp` fallback path.
+- **There is no PIN value flag to put a PIN in the process list.** The forms are
+  `--pin-stdin` and `XKEY_PIN`, plus `--pin-file` (a path) where a service manager starts the daemon.
 - **`xkey unlock` counts a wrong PIN against its own budget, independent of
   the socket's access control.** Filesystem permissions decide who can call
   `unlock` at all; the budget (`AppLockPINMaxAttempts`, 8) decides how many

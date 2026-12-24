@@ -21,6 +21,7 @@ package xkey
 // mutate the shared simulator state other suites depend on.
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -36,6 +37,47 @@ func TestTPMCLI_Info(t *testing.T) {
 	lower := strings.ToLower(stdout)
 	if !strings.Contains(lower, "manufacturer") && !strings.Contains(lower, "tpm") {
 		t.Fatalf("tpm info output missing TPM properties:\n%s", stdout)
+	}
+}
+
+// TestTPMCLI_Info_JSONTypeIsSoftware verifies `xkey tpm info -o json`
+// classifies the real swtpm from the properties it reports as Software,
+// never Hardware.
+func TestTPMCLI_Info_JSONTypeIsSoftware(t *testing.T) {
+	binary := getOrBuildBinary(t)
+	device := swtpmDevicePath(t)
+
+	stdout := RunXKeyExpectSuccess(t, binary, "", "tpm", "info", "--device", device, "--output", "json")
+	assertTPMJSONTypeSoftware(t, "tpm info", stdout)
+}
+
+// TestTPMCLI_Status_JSONTypeIsSoftware verifies `xkey tpm status -o json`
+// gives the real swtpm the same Software type as `xkey tpm info`.
+func TestTPMCLI_Status_JSONTypeIsSoftware(t *testing.T) {
+	binary := getOrBuildBinary(t)
+	device := swtpmDevicePath(t)
+
+	stdout := RunXKeyExpectSuccess(t, binary, "", "tpm", "status", "--device", device, "--output", "json")
+	assertTPMJSONTypeSoftware(t, "tpm status", stdout)
+}
+
+// assertTPMJSONTypeSoftware decodes a tpm command's JSON output and fails
+// unless its type is Software. The manufacturer and vendor string are in the
+// message, so a failure shows what the swtpm really reported.
+func assertTPMJSONTypeSoftware(t *testing.T, command, stdout string) {
+	t.Helper()
+	var out struct {
+		Type         string `json:"type"`
+		Manufacturer string `json:"manufacturer"`
+		VendorID     string `json:"vendor_id"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &out); err != nil {
+		t.Fatalf("%s output is not JSON: %v\n%s", command, err, stdout)
+	}
+	t.Logf("%s: type=%q manufacturer=%q vendor_id=%q", command, out.Type, out.Manufacturer, out.VendorID)
+	if out.Type != "Software" {
+		t.Errorf("%s type = %q, want %q (manufacturer %q, vendor_id %q)",
+			command, out.Type, "Software", out.Manufacturer, out.VendorID)
 	}
 }
 

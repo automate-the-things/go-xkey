@@ -14,13 +14,19 @@
 package cmd
 
 import (
+	"context"
+	"crypto"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/mail"
+	"net/url"
+	"strings"
 
+	"github.com/automate-the-things/go-xkey/pkg/pivslot"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
-	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	"github.com/spf13/cobra"
 )
 
@@ -31,6 +37,14 @@ var (
 
 	// ErrPIVCSROutputFailed indicates the CSR could not be written to output.
 	ErrPIVCSROutputFailed = errors.New("piv: failed to write CSR to output")
+
+	// ErrPIVCSRInvalidSAN indicates a Subject Alternative Name flag holds a
+	// value that cannot be put in the CSR.
+	ErrPIVCSRInvalidSAN = errors.New("piv: invalid subject alternative name")
+
+	// errPIVSlotKeyAmbiguous indicates the lookup of a slot does not single
+	// out its key.
+	errPIVSlotKeyAmbiguous = pivslot.ErrKeyAmbiguous
 )
 
 // pivCSRCmd generates a CSR for a PIV slot's key.
@@ -119,6 +133,12 @@ func runPivCSR(cmd *cobra.Command, args []string) error {
 	province, _ := cmd.Flags().GetString("province")
 	locality, _ := cmd.Flags().GetString("locality")
 
+	// Check the Subject Alternative Names before any key is reached.
+	sans, err := pivCSRSANs(cmd)
+	if err != nil {
+		return err
+	}
+
 	// Get configuration
 	cfg, err := buildPIVConfig(cmd)
 	if err != nil {
@@ -130,18 +150,14 @@ func runPivCSR(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	// Generate CSR via xkms package-level function.
-	ctx := cmd.Context()
-	resp, err := xkms.GeneratePIVCSR(ctx, &transport.GeneratePIVCSRRequest{
-		Backend:            string(cfg.Backend),
-		Slot:               string(slot),
-		Subject:            cn,
+	csrPEM, err := generatePIVSlotCSR(cmd.Context(), cfg.Backend, slot, xkms.TrustedCASubject{
+		CommonName:         cn,
 		Organization:       org,
 		OrganizationalUnit: ou,
 		Country:            country,
-		State:              province,
+		Province:           province,
 		Locality:           locality,
-	})
+	}, sans)
 	if err != nil {
 		return err
 	}
@@ -149,17 +165,144 @@ func runPivCSR(cmd *cobra.Command, args []string) error {
 	// Output CSR
 	outputPath, _ := cmd.Flags().GetString("output")
 	if outputPath != "" {
-		if err := fsutil.WriteFileAtomic(outputPath, resp.CSR, 0600); err != nil {
+		if err := fsutil.WriteFileAtomic(outputPath, csrPEM, 0600); err != nil {
 			return errors.Join(ErrPIVCSROutputFailed, err)
 		}
 		slotName := xkms.PIVSlotName(slot)
 		_, _ = fmt.Fprintf(out, "CSR generated for slot %s (%s) and written to %s\n", slot, slotName, outputPath)
 	} else {
 		// Write to the command's output (stdout unless redirected).
-		if _, err := out.Write(resp.CSR); err != nil {
+		if _, err := out.Write(csrPEM); err != nil {
 			return errors.Join(ErrPIVCSROutputFailed, err)
 		}
 	}
 
 	return nil
+}
+
+// generatePIVSlotCSR returns a PEM CSR signed by the slot's key, which
+// pivSlotSigner finds with and without Subject Alternative Names.
+func generatePIVSlotCSR(ctx context.Context, backend PIVBackendType, slot xkms.PIVSlot, subject xkms.TrustedCASubject, sans *xkms.TrustedCASubjectAlternativeNames) ([]byte, error) {
+	signer, err := pivSlotSigner(ctx, backend, slot)
+	if err != nil {
+		return nil, err
+	}
+	return pivslot.CreateCSR(signer, subject, sans)
+}
+
+// pivCSRSANs reads the Subject Alternative Name flags. It returns nil when
+// none is given. A value the SDK would leave out of the CSR or fail to encode
+// is refused with an error that names its flag.
+func pivCSRSANs(cmd *cobra.Command) (*xkms.TrustedCASubjectAlternativeNames, error) {
+	sans := &xkms.TrustedCASubjectAlternativeNames{}
+	given := false
+	for _, f := range []struct {
+		name  string
+		kind  string
+		valid func(string) bool
+		dst   *[]string
+	}{
+		{"san", "an email address", isEmailSAN, &sans.Email},
+		{"san-dns", "a DNS name", isDNSSAN, &sans.DNS},
+		{"san-ip", "an IP address", func(v string) bool { return net.ParseIP(v) != nil }, &sans.IPs},
+		{"san-uri", "an absolute URI", isURISAN, &sans.URIs},
+	} {
+		if !cmd.Flags().Changed(f.name) {
+			continue
+		}
+		values, err := cmd.Flags().GetStringSlice(f.name)
+		if err != nil {
+			return nil, err
+		}
+		if len(values) == 0 {
+			return nil, &DetailError{Err: ErrPIVCSRInvalidSAN, Detail: fmt.Sprintf(": --%s has no value", f.name)}
+		}
+		for _, v := range values {
+			if !f.valid(v) {
+				return nil, &DetailError{Err: ErrPIVCSRInvalidSAN, Detail: fmt.Sprintf(": --%s %q is not %s", f.name, v, f.kind)}
+			}
+		}
+		*f.dst = values
+		given = true
+	}
+	if !given {
+		return nil, nil
+	}
+	return sans, nil
+}
+
+// Length limits of a DNS name in text form (RFC 1035, section 2.3.4).
+const (
+	maxDNSNameLen  = 253
+	maxDNSLabelLen = 63
+)
+
+// isDNSSAN reports whether v is a DNS name for a certificate: labels of
+// letters, digits and inner hyphens, after at most one leading "*." label. An
+// IP address is not a DNS name, though the labels of an IPv4 one are valid.
+func isDNSSAN(v string) bool {
+	if len(v) > maxDNSNameLen || net.ParseIP(v) != nil {
+		return false
+	}
+	for _, label := range strings.Split(strings.TrimPrefix(v, "*."), ".") {
+		if !isDNSLabel(label) {
+			return false
+		}
+	}
+	return true
+}
+
+// isDNSLabel reports whether label is 1 to 63 ASCII letters, digits and
+// hyphens that neither starts nor ends with a hyphen.
+func isDNSLabel(label string) bool {
+	if label == "" || len(label) > maxDNSLabelLen || label[0] == '-' || label[len(label)-1] == '-' {
+		return false
+	}
+	for _, r := range label {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// isSANText reports whether v is non-empty printable ASCII without spaces:
+// X.509 encodes email and URI names as IA5String.
+func isSANText(v string) bool {
+	for _, r := range v {
+		if r <= ' ' || r > '~' {
+			return false
+		}
+	}
+	return v != ""
+}
+
+// isEmailSAN reports whether v is a bare email address.
+func isEmailSAN(v string) bool {
+	addr, err := mail.ParseAddress(v)
+	return err == nil && addr.Address == v && isSANText(v)
+}
+
+// isURISAN reports whether v is a URI with a scheme.
+func isURISAN(v string) bool {
+	u, err := url.Parse(v)
+	return err == nil && u.Scheme != "" && isSANText(v)
+}
+
+// pivSlotSigner returns the signer of the key in a PIV slot, which
+// pivslot.Signer finds. The backend must be open (ensurePIVInitialized or
+// openPIVSlotSigner). ErrPIVSlotKeyNotFound means the slot has no key this
+// process can reach.
+func pivSlotSigner(ctx context.Context, backendType PIVBackendType, slot xkms.PIVSlot) (crypto.Signer, error) {
+	// The TPM backend stores certificates only: no key backend is opened for it.
+	if backendType != PIVBackendSoftware && backendType != PIVBackendPKCS11 {
+		return nil, ErrPIVSlotKeyNotFound
+	}
+	signer, err := pivslot.Signer(ctx, string(backendType), slot)
+	if errors.Is(err, pivslot.ErrKeyNotFound) {
+		return nil, ErrPIVSlotKeyNotFound
+	}
+	return signer, err
 }

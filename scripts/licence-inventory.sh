@@ -12,7 +12,9 @@
 # - Go modules come from `go list -m all`, the whole resolved graph, so
 #   modules only tests or other build settings use are listed too. Where one
 #   ships comes from `go list -deps ./cmd/xkey` with CGO_ENABLED=1 for each
-#   release variant (.github/workflows/release.yml) on each architecture:
+#   release variant (.github/workflows/release.yml) on each architecture,
+#   where XKEY_RELEASE_TAGS holds every key backend and ble, since every
+#   release variant ships the BLE phone transport:
 #     standard  XKEY_RELEASE_TAGS
 #     fips      XKEY_RELEASE_TAGS,fips   GOFIPS140=latest
 #     cli       nogui,XKEY_RELEASE_TAGS
@@ -43,7 +45,7 @@
 # input or an empty module list does.
 #
 # Environment: XKEY_RELEASE_TAGS (required; the Makefile passes
-# XKEY_BACKEND_TAGS), GO, TRIVY (default: GOPATH/bin/trivy, where
+# XKEY_INVENTORY_TAGS, XKEY_BACKEND_TAGS and ble), GO, TRIVY (default: GOPATH/bin/trivy, where
 # `make install-trivy` puts it, else the first on PATH; it must report the
 # version in .trivy-version). Every input file, the pin among them, is read
 # at its path in this checkout and no setting names another, so one commit

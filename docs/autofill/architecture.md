@@ -1,13 +1,14 @@
 # Browser Extension AutoFill — Architecture
 
-> **Status: NORMATIVE** · Feature: `autofill` · Module: `go-xkey` · Last verified: 2026-10-10
+> **Status: NORMATIVE** · Feature: `autofill` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## Scope
 
 End-to-end credential and TOTP autofill for the xKey browser extension:
 domain matching, policy, rate limiting and CTAP2 assertion verification
-(`go-xkms/pkg/autofill`, root module, reached only through `sdk/go/autofill.go`
-per the SDK boundary in `xkey/CLAUDE.md`), the native messaging host and its
+(`go-xkms/pkg/autofill`, root module, reached only through `go-xkms/sdk/go/autofill.go`:
+xkey imports the go-xkms SDK, never `go-xkms/pkg/autofill` directly), the native messaging host and its
 extension-pairing ceremony (`pkg/nativemsg`), the IPC protocol between
 the host and either server (`pkg/ipc`), the `AutoFillService`
 (`pkg/gui/services/autofill_service.go`) that implements it, and the two
@@ -28,7 +29,7 @@ Browser extension (content script + background worker)
     |  stdin/stdout, length-prefixed JSON
     |  X25519 ECDH session encryption (AES-256-GCM) + Ed25519 extension pairing
     v
-Native messaging host (xkey extension host / part of xkey extension serve)
+Native messaging host (xkey extension host)
     pkg/nativemsg: SessionCrypto (per-connection) + PairingVerifier (persistent identity)
     |  Unix domain socket, JSON (ipc.AutofillPayload / PairingPayload)
     v
@@ -57,8 +58,8 @@ unlocked, and closes it on lock, seal, disable, a disabling policy and
 shutdown (see
 [../gui/architecture.md](../gui/architecture.md)). `xkey extension serve`
 refuses to start while the setting is off. The same setting enables
-`AutoFillService`, replacing the former `BrowserExtensionEnabled` flag, which
-left the socket running even with the extension off.
+`AutoFillService` (`SetEnabled`); there is no separate browser-extension
+toggle that could leave the socket running with the extension off.
 
 ## Components
 
@@ -82,9 +83,8 @@ AuditEnabled}` — validated by `Validate()`, domain-checked by
 everything not blocked). `RateLimiter` is a sliding-60-second-window
 counter (`atomic.Int64` limit, mutex-protected timestamp slice).
 
-**`RequireAuthentication` (bool) replaced the field-per-fill PIN check** an
-earlier design used; see engineering.md's note on the CTAP2 authentication
-this field now gates.
+**`RequireAuthentication` (bool) gates CTAP2 authentication per fill**; see
+engineering.md's note on it.
 
 ### CTAP2 assertion verification (`go-xkms/pkg/autofill/verifier.go`)
 
@@ -95,15 +95,14 @@ signature-counter replay protection, and an ECDSA P-256/SHA-256 signature
 over a COSE-decoded public key. `VerifierOptions.AllowMissingUV` exists for
 exactly one caller — this feature's own — because the in-process ceremony
 that produces the assertion cannot make a genuine UV claim; see the
-doc comment at `AutoFillVerifierOptions` (`sdk/go/autofill.go:28`) and
+doc comment at `AutoFillVerifierOptions` (`go-xkms/sdk/go/autofill.go:28`) and
 `newAutofillVerifier` (`autofill_service.go`) for the full reasoning. It is
 never appropriate for verifying an assertion from an authenticator outside
 this process.
 
 ### `AutoFillService` (`pkg/gui/services/autofill_service.go`)
 
-The orchestrator. Beyond the search/get/TOTP flow the legacy documentation
-described, it also owns:
+The orchestrator. Beyond the search/get/TOTP flow, it also owns:
 
 - **CTAP2 challenge-response authentication** for `GetCredential`, gated by
   `AutoFillPolicy.RequireAuthentication` (or an enterprise policy forcing
@@ -115,8 +114,10 @@ described, it also owns:
   not verification, is the real signal — see the verifier note above) and
   checks it with an `AssertionVerifier`.
 - **`SaveCredential`/`IgnoreDomain`** — the extension can offer to save a
-  newly-typed credential; a per-instance in-memory ignore list
-  (`sync.Map`) suppresses repeated prompts for a domain.
+  newly-typed credential, but not a changed password: a stored entry with the
+  same domain and user name is reported as `Exists` and nothing is offered; a
+  per-instance in-memory ignore list (`sync.Map`) suppresses repeated prompts
+  for a domain.
 - **Enterprise policy overrides** (`EnterpriseExtensionPolicy`): an SO can
   force-enable/disable the extension, force `RequireAuthentication` or
   audit logging on, and set domain allow/block lists that layer on top of
@@ -149,18 +150,21 @@ Two independent layers, both required before autofill traffic flows:
    `SHA-256(ephemeralPubKey || origin || "xkey-ext-v1")` with the identity
    key so the host can verify *this* session belongs to the paired
    extension, not just any process that knows the pairing code once did.
-   Repeated pairing-code or identity-signature failures lock out for 15 and
-   5 minutes respectively (`maxPairingFailures`/`maxVerifyFailures`). The
+   Three wrong pairing codes lock pairing out for 15 minutes, and five
+   failed identity signatures lock verification out for 5 minutes
+   (`maxPairingFailures`/`pairingLockoutDuration`,
+   `maxVerifyFailures`/`verifyLockoutDuration` in `pairing.go`). The
    failure counters and lockout deadlines are durable, kept in
    `<data dir>/extension/pairing-limits.json` (0600) beside the pairing
-   state (`pairing_limits.go:47,62`) and re-read on every check
-   (`pairing_limits.go:120`): the browser launches a fresh native host per
+   state (`pairingLimits`, `limitsPathFor`) and re-read on every check
+   (`updateLimits`): the browser launches a fresh native host per
    connection, so an in-memory counter would reset on every relaunch. They
    live in their own file so unpairing cannot clear a lockout, and an
    unreadable or corrupt file fails pairing closed. The pairing code is
-   compared in constant time (`pairing.go:261`).
-   `--no-pairing` on `extension host`/`extension serve` skips identity
-   verification entirely (development only). `VerifyParentProcess` is an
+   compared in constant time (`subtle.ConstantTimeCompare` in
+   `CompletePairing`).
+   `--no-pairing` on `extension host` skips identity verification entirely
+   (development only); `extension serve` accepts the flag but only logs it. `VerifyParentProcess` is an
    additional, non-authoritative check (reads `/proc/$PPID/exe` on Linux)
    that the process that launched the host is a known browser binary.
 
@@ -189,7 +193,8 @@ Manifest V3, Chrome and Firefox. Background service worker owns the native
 messaging connection and encryption; content script detects password/TOTP
 fields, injects a fill-icon overlay, and sets values through the native
 `HTMLInputElement` setter (to trigger framework change detection); popup
-offers manual search. Permissions: `nativeMessaging`, `activeTab`, `tabs`.
+offers manual search. Permissions: `nativeMessaging`, `activeTab`, `tabs`,
+`storage`.
 
 ## Data flow: credential fill with CTAP2 authentication required
 
