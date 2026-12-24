@@ -359,6 +359,10 @@ var (
 	// ErrSetupStorageFailed indicates encrypted storage creation failed.
 	ErrSetupStorageFailed = errors.New("setup_wizard: storage creation failed")
 
+	// errSetupStoragePassword indicates that encrypted storage of an earlier
+	// setup run exists and did not open with the password given.
+	errSetupStoragePassword = errors.New("setup_wizard: encrypted storage already exists and could not be opened; enter the storage password it was created with")
+
 	// ErrSetupPasswordFailed indicates master password setup failed. The setup
 	// wizard does not return it at present.
 	ErrSetupPasswordFailed = errors.New("setup_wizard: master password setup failed")

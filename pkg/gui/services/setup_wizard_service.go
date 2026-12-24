@@ -15,7 +15,9 @@ package services
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,6 +34,7 @@ import (
 
 	"github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/automate-the-things/go-xkey/pkg/gui/events"
+	"github.com/automate-the-things/go-xkey/pkg/luks"
 )
 
 // Valid setup operating modes.
@@ -173,6 +176,12 @@ type SetupWizardService struct {
 	eventEmitter    func(events.Event)
 	initDataDirFunc func() error
 	configDir       string
+
+	// storagePassKey and storagePassTag are the keyed hash of the passphrase
+	// that opened the encrypted storage in this session; see
+	// openExistingStorage.
+	storagePassKey []byte
+	storagePassTag []byte
 }
 
 // NewSetupWizardService creates a new SetupWizardService with its required
@@ -596,6 +605,77 @@ func (s *SetupWizardService) runSetupTPMProvisioning(
 	return nil
 }
 
+// setupVolumeMounted reports whether the LUKS volume is open and mounted.
+// Tests replace it.
+var setupVolumeMounted = func(vol *luks.Volume) (bool, error) {
+	if !vol.IsOpen() {
+		return false, nil
+	}
+	return vol.IsMounted()
+}
+
+// openExistingStorage makes the LUKS volume of an earlier setup run usable
+// again with passphrase. It returns false when there is no volume. It never
+// creates, formats or overwrites one, and returns an error when the
+// passphrase does not open the volume that exists.
+//
+// The container file lies beneath the mount point, so a mounted volume is
+// looked for first: its file cannot be seen.
+func (s *SetupWizardService) openExistingStorage(passphrase string) (bool, error) {
+	vol, err := luks.NewVolume()
+	if err != nil {
+		// Without a home there is no volume; CreateVolume reports the cause.
+		return false, nil
+	}
+	mounted, err := setupVolumeMounted(vol)
+	if err != nil {
+		return false, &WrappedError{Msg: "setup_wizard: could not tell whether the encrypted storage is open", Err: err}
+	}
+	if mounted {
+		// A run of this session opened it: its stores may be in use there, so
+		// compare the passphrase and leave the volume open.
+		if s.storagePassTag != nil {
+			if !hmac.Equal(s.storagePassTag, s.tagStoragePass(passphrase)) {
+				return true, errSetupStoragePassword
+			}
+			return true, nil
+		}
+		// An open volume cannot check a passphrase. Close it and open it again.
+		if err := s.storageSvc.LockVolume(); err != nil {
+			return true, &WrappedError{
+				Msg: "setup_wizard: encrypted storage is already open and its password could not be checked; lock it and run setup again",
+				Err: err,
+			}
+		}
+	} else {
+		exists, err := vol.Lookup()
+		if err != nil {
+			return false, &WrappedError{Msg: "setup_wizard: could not look for encrypted storage", Err: err}
+		}
+		if !exists {
+			return false, nil
+		}
+	}
+	if err := s.storageSvc.UnlockVolume(passphrase); err != nil {
+		return true, errors.Join(errSetupStoragePassword, err)
+	}
+	s.rememberStoragePass(passphrase)
+	return true, nil
+}
+
+// rememberStoragePass keeps a keyed hash of the passphrase that opened the
+// encrypted storage, for a later setup run of this session.
+func (s *SetupWizardService) rememberStoragePass(passphrase string) {
+	s.storagePassKey = []byte(rand.Text())
+	s.storagePassTag = s.tagStoragePass(passphrase)
+}
+
+func (s *SetupWizardService) tagStoragePass(passphrase string) []byte {
+	mac := hmac.New(sha256.New, s.storagePassKey)
+	mac.Write([]byte(passphrase))
+	return mac.Sum(nil)
+}
+
 // ApplySetup applies the user's wizard choices by delegating to the
 // appropriate services and persisting the configuration.
 func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, error) {
@@ -663,13 +743,23 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 		if s.storageSvc == nil {
 			result.Warnings = append(result.Warnings, "storage service unavailable")
 		} else {
-			params := CreateVolumeParams{
-				SizeGB:     choices.StorageSizeGB,
-				Passphrase: choices.StoragePass,
+			exists, err := s.openExistingStorage(choices.StoragePass)
+			if err != nil {
+				// Nothing is written yet. Without the volume the next steps
+				// would write beneath its mount point.
+				return nil, err
 			}
-			if err := s.storageSvc.CreateVolume(params); err != nil {
-				result.Errors = append(result.Errors, fmt.Sprintf("storage creation failed: %v", err))
-				result.Success = false
+			if !exists {
+				params := CreateVolumeParams{
+					SizeGB:     choices.StorageSizeGB,
+					Passphrase: choices.StoragePass,
+				}
+				if err := s.storageSvc.CreateVolume(params); err != nil {
+					result.Errors = append(result.Errors, fmt.Sprintf("storage creation failed: %v", err))
+					result.Success = false
+				} else {
+					s.rememberStoragePass(choices.StoragePass)
+				}
 			}
 		}
 	}

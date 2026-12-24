@@ -20,6 +20,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/automate-the-things/go-xkey/pkg/gui/events"
+	"github.com/automate-the-things/go-xkey/pkg/luks"
 )
 
 var errFakeDiskFull = errors.New("disk full")
@@ -583,4 +585,162 @@ func TestSetupCompletion_ApplySetup_RunAgain(t *testing.T) {
 			assert.Equal(t, 1, h.eventCount(events.EventSetupCompleted))
 		})
 	}
+}
+
+// volumeElevator stands in for the elevated xkey command. It keeps one
+// volume: "luks2 seal" writes the container, "luks2 unseal" opens it with
+// the passphrase it was made with.
+type volumeElevator struct {
+	t          *testing.T
+	path       string
+	passphrase string
+	mounted    bool
+	lockErr    error
+	calls      []string
+}
+
+func (e *volumeElevator) IsAvailable() bool { return true }
+
+func (e *volumeElevator) Run(args []string, stdin []byte) ([]byte, error) {
+	e.calls = append(e.calls, args[1])
+	pass, _, _ := strings.Cut(string(stdin), "\n")
+	switch args[1] {
+	case "seal":
+		require.NoError(e.t, os.MkdirAll(filepath.Dir(e.path), 0o700))
+		require.NoError(e.t, os.WriteFile(e.path, []byte("container of the first run"), 0o600))
+		e.passphrase = pass
+		e.mounted = true
+	case "unseal":
+		if pass != e.passphrase {
+			return nil, errors.New("wrong passphrase")
+		}
+		e.mounted = true
+	case "lock":
+		if e.lockErr != nil {
+			return nil, e.lockErr
+		}
+		e.mounted = false
+	}
+	return nil, nil
+}
+
+const testVolumePass = "volume-passphrase"
+
+// newVolumeHarness returns a harness with LUKS storage on a fake elevator.
+func newVolumeHarness(t *testing.T) (*provisioningHarness, *volumeElevator) {
+	t.Helper()
+	asUnprivileged(t)
+	h := newProvisioningHarness(t, nil)
+	vol, err := luks.NewVolume()
+	require.NoError(t, err)
+	elev := &volumeElevator{t: t, path: vol.LUKSPath}
+	storageSvc := NewStorageService()
+	storageSvc.SetElevator(elev)
+	h.svc.SetStorageService(storageSvc)
+
+	orig := setupVolumeMounted
+	setupVolumeMounted = func(*luks.Volume) (bool, error) { return elev.mounted, nil }
+	t.Cleanup(func() { setupVolumeMounted = orig })
+	return h, elev
+}
+
+func volumeChoices(pass string) *SetupChoices {
+	choices := provisioningChoices("passphrase")
+	choices.StorageType = "luks"
+	choices.EnableStorage = true
+	choices.StorageSizeGB = 1
+	choices.StoragePass = pass
+	return choices
+}
+
+// A run failed after it had created the volume. The next run uses that
+// volume when the password opens it, and never writes a new one.
+func TestSetupCompletion_ApplySetup_RunAgainWithVolume(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// between is what happened to the volume between the two runs.
+		between func(h *provisioningHarness, e *volumeElevator)
+		// refused and opened are the calls of the run with a wrong password
+		// and of the run with the right one.
+		refused, opened []string
+	}{
+		{"still open", func(*provisioningHarness, *volumeElevator) {}, nil, nil},
+		{"locked", func(_ *provisioningHarness, e *volumeElevator) { e.mounted = false },
+			[]string{"unseal"}, []string{"unseal"}},
+		{"open after a restart", func(h *provisioningHarness, _ *volumeElevator) {
+			h.svc.storagePassKey, h.svc.storagePassTag = nil, nil
+		}, []string{"lock", "unseal"}, []string{"unseal"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, elev := newVolumeHarness(t)
+			h.recordSaves(func(n int) bool { return n == 1 })
+			res, err := h.svc.ApplySetup(volumeChoices(testVolumePass))
+			require.NoError(t, err)
+			require.False(t, res.Success)
+			require.Equal(t, []string{"seal"}, elev.calls)
+			before, err := os.ReadFile(elev.path)
+			require.NoError(t, err)
+			tc.between(h, elev)
+
+			elev.calls = nil
+			res, err = h.svc.ApplySetup(volumeChoices(testVolumePass + "x"))
+			require.ErrorIs(t, err, errSetupStoragePassword)
+			assert.Nil(t, res)
+			assert.Equal(t, tc.refused, elev.calls)
+			assert.False(t, h.cfg.SetupComplete)
+			assert.Zero(t, h.eventCount(events.EventSetupCompleted))
+
+			elev.calls = nil
+			res, err = h.svc.ApplySetup(volumeChoices(testVolumePass))
+			require.NoError(t, err)
+			assert.True(t, res.SetupComplete, "errors: %v", res.Errors)
+			assert.Equal(t, tc.opened, elev.calls)
+			assert.True(t, elev.mounted)
+			assert.Equal(t, 1, h.eventCount(events.EventSetupCompleted))
+
+			after, err := os.ReadFile(elev.path)
+			require.NoError(t, err)
+			assert.Equal(t, before, after, "the volume must not be written again")
+		})
+	}
+}
+
+// The state of the volume is unknown or it cannot be closed for the check:
+// setup stops before it writes anything.
+func TestSetupCompletion_ApplySetup_VolumeUnusable(t *testing.T) {
+	for _, tc := range []struct {
+		name, wantErr string
+		breakVolume   func(t *testing.T, e *volumeElevator)
+	}{
+		{"mount state unknown", "whether the encrypted storage is open", func(*testing.T, *volumeElevator) {
+			setupVolumeMounted = func(*luks.Volume) (bool, error) { return false, errFakeDiskFull }
+		}},
+		{"in use", "password could not be checked", func(_ *testing.T, e *volumeElevator) {
+			e.mounted, e.lockErr = true, errFakeDiskFull
+		}},
+		{"lookup fails", "could not look for encrypted storage", func(t *testing.T, e *volumeElevator) {
+			require.NoError(t, os.MkdirAll(filepath.Dir(e.path), 0o700))
+			require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "missing"), e.path))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, elev := newVolumeHarness(t)
+			tc.breakVolume(t, elev)
+			res, err := h.svc.ApplySetup(volumeChoices(testVolumePass))
+			require.ErrorContains(t, err, tc.wantErr)
+			assert.Nil(t, res)
+			assert.NotContains(t, elev.calls, "seal")
+			h.assertNothingWritten(t)
+		})
+	}
+}
+
+// Without an open mapping nothing counts as a mounted volume, whatever else
+// is mounted at the path.
+func TestSetupVolumeMounted_NoMapping(t *testing.T) {
+	vol := luks.NewVolumeWithPaths(filepath.Join(t.TempDir(), "none.luks"), "/")
+	vol.MapperName = "xkey-test-no-such-mapping"
+	mounted, err := setupVolumeMounted(vol)
+	require.NoError(t, err)
+	assert.False(t, mounted)
 }
