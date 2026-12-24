@@ -158,6 +158,7 @@ func (h *PKCS11IPCHandler) sign(t *pkcs11svc.EmbeddedTransport, ctx context.Cont
 	if _, ok := ipcSignSlots[slot]; !ok || !isPIV || req.Backend != "" || h.piv == nil {
 		return t.Sign(ctx, req)
 	}
+	defer h.piv.holdTokens()()
 	key, err := h.piv.localSlotKey(ctx, slot)
 	if err != nil {
 		return nil, err
@@ -170,7 +171,7 @@ func (h *PKCS11IPCHandler) sign(t *pkcs11svc.EmbeddedTransport, ctx context.Cont
 	if err != nil {
 		return nil, err
 	}
-	// Another token can have taken the name while this one signed.
+	// The user can have taken the token out while it signed.
 	if err := h.piv.checkDevice(key.backend); err != nil {
 		return nil, &WrappedError{Msg: "piv_service: signature of slot " + slot, Err: err}
 	}
@@ -388,13 +389,19 @@ func (h *PKCS11IPCHandler) getPIVCertificate(t *pkcs11svc.EmbeddedTransport, ctx
 	if req.Backend != "" || h.piv == nil {
 		return t.GetPIVCertificate(ctx, req)
 	}
+	defer h.piv.holdTokens()()
 	backend, err := h.piv.localSlotBackend(req.Slot)
 	if err != nil {
 		return nil, err
 	}
-	resolved := *req
-	resolved.Backend = backend.name
-	resp, err := t.GetPIVCertificate(ctx, &resolved)
+	var resp *transport.GetPIVCertificateResponse
+	if backend.keys.Type() == xkms.StorePKCS11 {
+		resp, err = h.piv.tokenCertificate(backend, req)
+	} else {
+		resolved := *req
+		resolved.Backend = backend.name
+		resp, err = t.GetPIVCertificate(ctx, &resolved)
+	}
 	var pub crypto.PublicKey
 	if err == nil {
 		if pub, err = certificateKey(resp.Certificate); err == nil {

@@ -25,6 +25,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/netip"
 	"reflect"
 	"strconv"
 	"strings"
@@ -180,7 +182,7 @@ type CCIDBackendNotifier func(backend string)
 type PIVService struct {
 	ctx context.Context
 
-	// mu guards client, backend, localBackend, chosenDevice and tokenManager:
+	// mu guards client, backend, localBackend, chosenDevice and chosenOnServer:
 	// the app can connect to a server, and the page can choose another backend,
 	// while the IPC server reads them. It is not held during a call to a token
 	// or a server.
@@ -190,9 +192,15 @@ type PIVService struct {
 	localBackend string
 	// chosenDevice is the token or TPM that localBackend named when it was chosen.
 	chosenDevice deviceIdentity
-	// tokenManager returns the manager of the token connections. Without it, no
-	// token can be shown to be the chosen one.
-	tokenManager func() xkms.PKCS11Manager
+	// chosenOnServer says that localBackend was chosen among the backends of a
+	// server. A backend of this computer with the same ID was not chosen.
+	chosenOnServer bool
+
+	// tokens has the connections to the tokens. Without it, no token can be
+	// shown to be the chosen one. tokenCertificates returns the certificate
+	// store of the connection that a backend uses, or nil.
+	tokens            *PKCS11Service
+	tokenCertificates func(xkms.ServiceBackend) xkms.PIVCertificateStorage
 
 	localEnabled     bool
 	localCAAvailable bool
@@ -205,11 +213,28 @@ type PIVService struct {
 // in which case the service falls back to local PIV operations if the local
 // PIV manager has been initialized. The backend parameter identifies the
 // server-side backend to use for remote PIV operations.
-func NewPIVService(client transport.Client, backend string) *PIVService {
-	return &PIVService{
+func NewPIVService(client transport.Client, backend string, opts ...PIVServiceOption) *PIVService {
+	s := &PIVService{
 		client:       client,
 		backend:      backend,
 		localBackend: "software",
+	}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
+}
+
+// PIVServiceOption sets a part of a new PIVService that stays as it is.
+type PIVServiceOption func(*PIVService)
+
+// WithPKCS11Tokens gives the PIV service the connections to the tokens.
+// certificates returns the certificate store that was opened on the same
+// connection as the keys of a backend, or nil if there is none. A slot of a
+// token cannot be used over IPC without this option.
+func WithPKCS11Tokens(tokens *PKCS11Service, certificates func(xkms.ServiceBackend) xkms.PIVCertificateStorage) PIVServiceOption {
+	return func(s *PIVService) {
+		s.tokens, s.tokenCertificates = tokens, certificates
 	}
 }
 
@@ -233,22 +258,10 @@ func (s *PIVService) SetLocalEnabled(enabled bool) {
 // SetLocalBackend configures the local backend name used when delegating
 // to the xkms PIV manager.
 func (s *PIVService) SetLocalBackend(backend string) {
-	device := s.deviceOf(backend)
+	device, remote := s.deviceOf(backend), s.isRemoteBackend(backend)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.localBackend, s.chosenDevice = backend, device
-}
-
-// UsePKCS11Connections lets piv see which tokens are connected in tokens. It
-// is a function, not a method, because the methods of both services are bound to
-// the frontend. It does nothing without one of the services.
-func UsePKCS11Connections(piv *PIVService, tokens *PKCS11Service) {
-	if piv == nil || tokens == nil {
-		return
-	}
-	piv.mu.Lock()
-	defer piv.mu.Unlock()
-	piv.tokenManager = tokens.GetManager
+	s.localBackend, s.chosenDevice, s.chosenOnServer = backend, device, remote
 }
 
 // SetCCIDNotifier registers a callback that is invoked whenever the active
@@ -278,12 +291,13 @@ func (s *PIVService) SetLocalCAAvailable(available bool) {
 // This updates both the remote and local backend names, allowing the
 // frontend to change the active backend before performing operations.
 // If a CCID notifier is registered, it is called to keep the CCID bridge
-// in sync with the selected backend.
+// in sync with the selected backend. While the app is connected to a server, the
+// choice is one of the server's backends, and it stays that after a disconnect.
 func (s *PIVService) SetBackend(backend string) {
-	device := s.deviceOf(backend)
+	device, remote := s.deviceOf(backend), s.isRemoteBackend(backend)
 	s.mu.Lock()
 	s.backend = backend
-	s.localBackend, s.chosenDevice = backend, device
+	s.localBackend, s.chosenDevice, s.chosenOnServer = backend, device, remote || s.client != nil
 	s.mu.Unlock()
 	// Outside the lock: the notifier may ask for the backend.
 	if s.ccidNotifier != nil {
@@ -1029,35 +1043,51 @@ func (s *PIVService) isRemoteBackend(registryID string) bool {
 
 // slotBackend is the backend of this computer that is chosen for PIV: its ID,
 // the name under which the xkms library knows it, and the device it named when
-// it was chosen.
+// it was chosen. keys is the backend that had the name when the request came. The
+// request uses no other one, also if the name gets another backend.
 type slotBackend struct {
 	id, name string
 	device   deviceIdentity
+	keys     xkms.ServiceBackend
 }
 
-// slotKey is the key in a PIV slot of backend. It stays the same key when the
-// slot gets another one.
+// slotKey is the key in a PIV slot of backend, and the name under which the
+// backend lists it. It stays the same key when the slot gets another one.
 type slotKey struct {
 	backend slotBackend
+	name    string
 	signer  crypto.Signer
+}
+
+// holdTokens keeps the connections to the tokens as they are until release is
+// called: a token that connects, disconnects or takes the place of another one
+// waits. A request must not call it again before it has released.
+func (s *PIVService) holdTokens() (release func()) {
+	if s.tokens == nil {
+		return func() {}
+	}
+	s.tokens.inUse.RLock()
+	return s.tokens.inUse.RUnlock
 }
 
 // localSlotBackend returns the backend of this computer that is chosen for
 // PIV, for a request about slot that names no backend. It fails if the choice
-// is one on a server, and without a choice, because xkms would use its default
-// backend.
+// is one on a server, also after the app disconnected from it, and without a
+// choice, because xkms would use its default backend.
 func (s *PIVService) localSlotBackend(slot string) (slotBackend, error) {
 	s.mu.RLock()
-	connected, chosen, device := s.client != nil, s.localBackend, s.chosenDevice
+	onServer, chosen, device := s.client != nil || s.chosenOnServer, s.localBackend, s.chosenDevice
 	s.mu.RUnlock()
-	if connected || s.isRemoteBackend(chosen) {
+	if onServer || s.isRemoteBackend(chosen) {
 		// Before the name is resolved, which can call the server.
 		return slotBackend{}, &WrappedError{Msg: "piv_service: slot " + slot, Err: ipc.ErrPIVSelectionOnServer}
 	}
 	backend := slotBackend{id: chosen, name: s.resolveXKMSBackendName(chosen), device: device}
 	err := ipc.ErrPIVNoBackend
 	if backend.name != "" {
-		err = s.checkDevice(backend)
+		if backend.keys, err = registeredSlotBackend(backend.name); err == nil {
+			err = s.checkDevice(backend)
+		}
 	}
 	if err != nil {
 		return slotBackend{}, &WrappedError{Msg: "piv_service: slot " + slot, Err: err}
@@ -1073,36 +1103,53 @@ func (s *PIVService) localSlotKey(ctx context.Context, slot string) (slotKey, er
 	if err != nil {
 		return slotKey{}, err
 	}
-	signer, err := pivslot.Signer(ctx, backend.name, xkms.PIVSlot(slot))
+	var name string
+	signer, err := pivslot.BackendSigner(ctx, backend.keys, xkms.PIVSlot(slot))
 	if err == nil {
-		_, err = listedSlotKeyID(ctx, backend.name, slot, signer.Public())
+		name, err = listedSlotKeyID(ctx, backend.keys, slot, signer.Public())
 	}
 	if err != nil {
 		return slotKey{}, &WrappedError{Msg: fmt.Sprintf("piv_service: key of slot %s on backend %s", slot, backend.name), Err: err}
 	}
-	return slotKey{backend: backend, signer: signer}, nil
+	return slotKey{backend: backend, name: name, signer: signer}, nil
 }
 
-// checkDevice returns an error if backend is a PKCS#11 token or a TPM, and the
-// one in use now is not shown to be the one that was chosen. xkms knows every
-// token by one name, and every TPM by another.
-func (s *PIVService) checkDevice(backend slotBackend) error {
-	registered, err := xkms.GetBackend(backend.name)
+// registeredSlotBackend returns the backend that xkms knows as name. xkms knows
+// every token by one name, and every TPM by another.
+func registeredSlotBackend(name string) (xkms.ServiceBackend, error) {
+	registered, err := xkms.GetBackend(name)
 	if err != nil {
-		switch backend.name {
+		switch name {
 		case string(backendregistry.CategoryPKCS11):
 			// The app registers this name when it connects a token.
-			return &SentinelCauseError{Sentinel: ipc.ErrPIVTokenNotChosen, Cause: err}
+			return nil, &SentinelCauseError{Sentinel: ipc.ErrPIVTokenNotChosen, Cause: err}
 		case string(backendregistry.CategoryTPM2):
-			return &SentinelCauseError{Sentinel: ipc.ErrPIVTPMNotChosen, Cause: err}
+			return nil, &SentinelCauseError{Sentinel: ipc.ErrPIVTPMNotChosen, Cause: err}
 		}
+		return nil, err
+	}
+	return registered, nil
+}
+
+// checkDevice returns an error if the keys of backend are those of a PKCS#11
+// token or a TPM, and that one is not shown to be the one that was chosen and
+// the one that still has the name.
+func (s *PIVService) checkDevice(backend slotBackend) error {
+	registered, err := registeredSlotBackend(backend.name)
+	if err != nil {
 		return err
 	}
-	switch registered.Type() {
+	switch backend.keys.Type() {
 	case xkms.StorePKCS11:
-		return s.checkToken(registered, backend.device.token)
+		if registered != backend.keys {
+			return ipc.ErrPIVTokenNotChosen
+		}
+		return s.checkToken(backend.keys, backend.device.token)
 	case xkms.StoreTPM2:
-		return s.checkTPM(registered, backend)
+		if registered != backend.keys {
+			return ipc.ErrPIVTPMNotChosen
+		}
+		return s.checkTPM(backend)
 	}
 	return nil
 }
@@ -1123,23 +1170,44 @@ func (s *PIVService) checkToken(registered xkms.ServiceBackend, chosen tokenIden
 	return nil
 }
 
-// checkTPM returns an error if registered does not use the TPM device of the
-// chosen backend. The TPM that the app found itself has no registry entry and is
-// chosen by the name of the backend, so it is always the one in use.
-func (s *PIVService) checkTPM(registered xkms.ServiceBackend, backend slotBackend) error {
+// checkTPM returns an error if the keys of backend are not on the TPM device of
+// the chosen backend, or on a TPM of another computer. The TPM that the app
+// found itself has no registry entry and is chosen by the name of the backend, so
+// only its address is checked.
+func (s *PIVService) checkTPM(backend slotBackend) error {
+	provider, ok := backend.keys.KeyProvider().(interface {
+		TPM() xkms.TrustedPlatformModule
+	})
+	if !ok {
+		return ipc.ErrPIVTPMNotChosen
+	}
+	tpm := provider.TPM()
+	if tpm == nil || !isLocalTPM(tpm.Device()) {
+		return ipc.ErrPIVTPMNotChosen
+	}
 	if backend.device.tpm == "" && backend.id == backend.name && !s.isRegistered(backend.id) {
 		return nil
 	}
-	provider, ok := registered.KeyProvider().(interface {
-		TPM() xkms.TrustedPlatformModule
-	})
-	if !ok || backend.device.tpm == "" {
-		return ipc.ErrPIVTPMNotChosen
-	}
-	if tpm := provider.TPM(); tpm == nil || tpm.Device() != backend.device.tpm {
+	if tpm.Device() != backend.device.tpm {
 		return ipc.ErrPIVTPMNotChosen
 	}
 	return nil
+}
+
+// isLocalTPM reports whether device is a TPM of this computer: the path of a
+// device file or a local socket, or tcp:// with a loopback address. A host name
+// is not an address, also "localhost": what it stands for can change.
+func isLocalTPM(device string) bool {
+	scheme, address, isURL := strings.Cut(device, "://")
+	if !isURL {
+		return device != ""
+	}
+	host, _, err := net.SplitHostPort(address)
+	if scheme != "tcp" || err != nil {
+		return false
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.Unmap().IsLoopback()
 }
 
 // isRegistered reports whether the registry has an entry with the ID.
@@ -1154,13 +1222,10 @@ func (s *PIVService) isRegistered(registryID string) bool {
 // presentToken reads from the module which token is in slot now. It fails if
 // the app has no connection to that slot.
 func (s *PIVService) presentToken(module string, slot uint) (*xkms.PKCS11SlotInfo, error) {
-	s.mu.RLock()
-	tokenManager := s.tokenManager
-	s.mu.RUnlock()
-	if tokenManager == nil {
+	if s.tokens == nil {
 		return nil, ErrPKCS11ServiceNotInitialized
 	}
-	manager := tokenManager()
+	manager := s.tokens.GetManager()
 	if manager == nil {
 		return nil, ErrPKCS11ServiceNotInitialized
 	}
@@ -1179,16 +1244,44 @@ func (s *PIVService) presentToken(module string, slot uint) (*xkms.PKCS11SlotInf
 	return nil, ErrPKCS11SlotNotFound
 }
 
-// checkDeviceCertificate returns an error if backend is a PKCS#11 token and the
-// certificate pub belongs to does not match the token's key in slot. The
-// certificate store of a token is registered apart from its keys, so it can
-// be the store of another token.
-func (s *PIVService) checkDeviceCertificate(ctx context.Context, backend slotBackend, slot string, pub crypto.PublicKey) error {
-	registered, err := xkms.GetBackend(backend.name)
-	if err != nil || registered.Type() != xkms.StorePKCS11 {
-		return err
+// tokenCertificate returns the certificate that req asks for, read over the
+// connection that the keys of backend use. xkms has the certificate store of a
+// token apart from its keys, so the store under the name can be that of another
+// token, and two tokens can have the same key with different certificates.
+func (s *PIVService) tokenCertificate(backend slotBackend, req *transport.GetPIVCertificateRequest) (*transport.GetPIVCertificateResponse, error) {
+	if s.tokenCertificates == nil {
+		return nil, ipc.ErrPIVTokenNotChosen
 	}
-	signer, err := pivslot.Signer(ctx, backend.name, xkms.PIVSlot(strings.ToLower(slot)))
+	store := s.tokenCertificates(backend.keys)
+	if store == nil {
+		return nil, ipc.ErrPIVTokenNotChosen
+	}
+	slot := xkms.PIVSlot(strings.ToLower(req.Slot))
+	if xkms.ValidatePIVSlot(slot) != nil {
+		return nil, xkms.ErrPIVInvalidSlot
+	}
+	format := xkms.PIVFormatPEM
+	switch req.Format {
+	case "pem", "PEM":
+	case "der", "DER":
+		format = xkms.PIVFormatDER
+	default:
+		return nil, xkms.ErrPIVInvalidFormat
+	}
+	data, err := store.Export(slot, format)
+	if err != nil {
+		return nil, err
+	}
+	return &transport.GetPIVCertificateResponse{Slot: req.Slot, Certificate: data, Format: req.Format}, nil
+}
+
+// checkDeviceCertificate returns an error if backend is a PKCS#11 token and the
+// certificate pub belongs to does not match the token's key in slot.
+func (s *PIVService) checkDeviceCertificate(ctx context.Context, backend slotBackend, slot string, pub crypto.PublicKey) error {
+	if backend.keys.Type() != xkms.StorePKCS11 {
+		return nil
+	}
+	signer, err := pivslot.BackendSigner(ctx, backend.keys, xkms.PIVSlot(strings.ToLower(slot)))
 	if err != nil {
 		return err
 	}
@@ -1323,11 +1416,7 @@ func samePublicKey(a, b crypto.PublicKey) bool {
 // lists with the public key pub, which is the key of slot. A key that states
 // slot comes first, then one that states no slot and has the slot's key name,
 // then one with a name of its own (see ownNameKeyID).
-func listedSlotKeyID(ctx context.Context, backendName, slot string, pub crypto.PublicKey) (string, error) {
-	backend, err := xkms.GetBackend(backendName)
-	if err != nil {
-		return "", err
-	}
+func listedSlotKeyID(ctx context.Context, backend xkms.ServiceBackend, slot string, pub crypto.PublicKey) (string, error) {
 	listed, err := backend.ListKeys(ctx)
 	if err != nil {
 		return "", err

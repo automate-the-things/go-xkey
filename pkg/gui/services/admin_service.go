@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"runtime"
 	"sort"
 	"strconv"
@@ -581,7 +582,7 @@ func (s *AdminService) convertRegisteredBackend(rb *backendregistry.RegisteredBa
 		Algorithms:   s.algorithmsForCategory(rb.Category),
 		Description:  s.descriptionForCategory(rb.Category),
 		Capabilities: caps,
-		Metadata:     rb.Metadata,
+		Metadata:     maps.Clone(rb.Metadata), // the live status is added to the copy
 	}
 }
 

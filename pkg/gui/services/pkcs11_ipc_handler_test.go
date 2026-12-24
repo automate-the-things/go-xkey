@@ -385,14 +385,17 @@ type pivIPCFixture struct {
 	present     []xkms.PKCS11SlotInfo
 	connectedMu sync.Mutex
 	connected   map[uint]bool
+	// certs has the certificate store that was opened with the keys of a token.
+	certs map[xkms.ServiceBackend]xkms.PIVCertificateStorage
 }
 
 // serialOf returns the serial number of the token with label.
 func serialOf(label string) string { return "serial of " + label }
 
-// useTokenManager gives the PIV service a manager of the tokens in f.present.
-func (f *pivIPCFixture) useTokenManager() {
+// tokenOption gives a new PIV service a manager of the tokens in f.present.
+func (f *pivIPCFixture) tokenOption() PIVServiceOption {
 	f.connected = map[uint]bool{}
+	f.certs = map[xkms.ServiceBackend]xkms.PIVCertificateStorage{}
 	f.tokens = newPKCS11ServiceWithMock(&pkcs11MockManager{
 		refreshSlotsFn: func(string) ([]xkms.PKCS11SlotInfo, error) { return f.present, nil },
 		getConnectionFn: func(module string, slot uint) (*xkms.PKCS11Connection, error) {
@@ -410,7 +413,7 @@ func (f *pivIPCFixture) useTokenManager() {
 			return nil
 		},
 	})
-	UsePKCS11Connections(f.piv, f.tokens)
+	return WithPKCS11Tokens(f.tokens, func(keys xkms.ServiceBackend) xkms.PIVCertificateStorage { return f.certs[keys] })
 }
 
 // putToken puts a token in slot of "module", in place of the one that is there.
@@ -434,10 +437,9 @@ func newPIVIPCFixture(t *testing.T) *pivIPCFixture {
 		Stores: map[string]xkms.PIVCertificateStorage{"software": f.software.certs, secondPIVBackend: f.second.certs},
 	}))
 
-	f.piv = NewPIVService(nil, "software")
+	f.piv = NewPIVService(nil, "software", f.tokenOption())
 	f.piv.SetLocalEnabled(true)
 	f.piv.SetContext(context.Background())
-	f.useTokenManager()
 	embedded, err := pkcs11svc.NewEmbeddedTransport()
 	require.NoError(t, err)
 	f.handler = NewPKCS11IPCHandler(embedded, testLogger(), f.sealed.Load, f.piv)
@@ -452,6 +454,7 @@ func (f *pivIPCFixture) connectToken(t *testing.T, name string) *slotKeyStore {
 	token.isToken = true
 	require.NoError(t, xkms.RegisterServiceBackend(name, token))
 	require.NoError(t, xkms.RegisterPIVStore(name, token.certs))
+	f.certs[token] = token.certs
 	return token
 }
 
@@ -621,6 +624,13 @@ func TestPKCS11IPCHandler_PIVWithoutBackend_AppConnectedToServer(t *testing.T) {
 	f.requireRefused(t, ipc.ErrPIVSelectionOnServer)
 
 	f.piv.SetBackend("software")
+	f.piv.SetClient(nil)
+	f.requireRefused(t, ipc.ErrPIVSelectionOnServer) // chosen on the server
+	f.piv.SetBackend("software")
+	f.requireSlot(t, "", "9a", inSlot)
+
+	// A choice made before the app connected is good again.
+	f.piv.SetClient(&mockPIVClient{})
 	f.piv.SetClient(nil)
 	f.requireSlot(t, "", "9a", inSlot)
 }
@@ -835,12 +845,12 @@ func TestPKCS11IPCHandler_PIVWithoutBackend_KeyNotListedByToken(t *testing.T) {
 	other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	newPIVIPCFixture(t)
-	require.NoError(t, xkms.RegisterServiceBackend("token", &fakeSlotToken{inSlot: inSlot, named: other}))
+	token := &fakeSlotToken{inSlot: inSlot, named: other}
 
-	keyID, err := listedSlotKeyID(context.Background(), "token", "9a", inSlot.Public())
+	keyID, err := listedSlotKeyID(context.Background(), token, "9a", inSlot.Public())
 	require.NoError(t, err)
 	assert.Equal(t, "auth", keyID)
-	_, err = listedSlotKeyID(context.Background(), "token", "9c", inSlot.Public())
+	_, err = listedSlotKeyID(context.Background(), token, "9c", inSlot.Public())
 	require.ErrorIs(t, err, ipc.ErrPIVKeyNotListed)
 }
 
@@ -1178,6 +1188,9 @@ func TestPKCS11IPCHandler_PIVWithoutBackend_TwoTPMs(t *testing.T) {
 
 func TestPKCS11IPCHandler_PIVWithoutBackend_DeviceOfTheTPM(t *testing.T) {
 	noDevice := map[string]map[string]string{"tpm-a": nil}
+	tpmAt := func(device string) map[string]map[string]string {
+		return map[string]map[string]string{"tpm-a": {"device": device}}
+	}
 	for name, tc := range map[string]struct {
 		listed  map[string]map[string]string
 		saved   string // the device in the configuration file
@@ -1200,6 +1213,17 @@ func TestPKCS11IPCHandler_PIVWithoutBackend_DeviceOfTheTPM(t *testing.T) {
 			listed: map[string]map[string]string{"tpm-a": {"device": "/fake/tpm-a"}}, inUse: "/fake/tpm-a", chosen: "tpm-a",
 			change: func(s *slotKeyStore) { s.provider = tpmProvider{KeyProvider: s.ServiceBackend.KeyProvider()} },
 		},
+		"address of this computer":           {listed: tpmAt("tcp://127.0.0.1:2321"), inUse: "tcp://127.0.0.1:2321", chosen: "tpm-a", allowed: true},
+		"IPv6 address of this computer":      {listed: tpmAt("tcp://[::1]:2321"), inUse: "tcp://[::1]:2321", chosen: "tpm-a", allowed: true},
+		"found by the app, address":          {inUse: "tcp://127.0.0.1:2321", chosen: "tpm2", allowed: true},
+		"another computer":                   {listed: tpmAt("tcp://192.0.2.1:2321"), inUse: "tcp://192.0.2.1:2321", chosen: "tpm-a"},
+		"found by the app, another computer": {inUse: "tcp://192.0.2.1:2321", chosen: "tpm2"},
+		"name of a computer":                 {listed: tpmAt("tcp://localhost:2321"), inUse: "tcp://localhost:2321", chosen: "tpm-a"},
+		"found by the app, name":             {inUse: "tcp://tpm.example:2321", chosen: "tpm2"},
+		"every address":                      {inUse: "tcp://0.0.0.0:2321", chosen: "tpm2"},
+		"address without a port":             {inUse: "tcp://127.0.0.1", chosen: "tpm2"},
+		"scheme in capitals":                 {inUse: "TCP://192.0.2.1:2321", chosen: "tpm2"},
+		"found by the app, no device":        {chosen: "tpm2"},
 		"provider without a TPM": {
 			listed: map[string]map[string]string{"tpm-a": {"device": "/fake/tpm-a"}}, inUse: "/fake/tpm-a", chosen: "tpm-a",
 			change: func(s *slotKeyStore) { s.provider = nil },
@@ -1232,6 +1256,42 @@ func TestPKCS11IPCHandler_PIVWithoutBackend_DeviceOfTheTPM(t *testing.T) {
 	}
 }
 
+// staticTPMStatus is the live status of a TPM that is not opened.
+type staticTPMStatus TPMStatus
+
+func (s staticTPMStatus) GetStatus() (*TPMStatus, error) { return (*TPMStatus)(&s), nil }
+
+func TestPKCS11IPCHandler_PIVWithoutBackend_TPMSelectedWhileBackendsAreListed(t *testing.T) {
+	f := newPIVIPCFixture(t)
+	f.listTPMs(t, map[string]map[string]string{"tpm-a": {"device": "/fake/tpm-a"}})
+	inSlot := f.useTPM(t, "/fake/tpm-a").fillSlot(t, "9a", "piv-9a", "")
+	admin := NewAdminService()
+	admin.SetBackendRegistry(f.piv.registry)
+	admin.SetTPMStatusProvider(staticTPMStatus{Available: true, Manufacturer: "maker", FirmwareVer: "1", DevicePath: "/fake/tpm-a"})
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 200 {
+			backends, err := admin.ListBackends()
+			if assert.NoError(t, err) {
+				i := slices.IndexFunc(backends, func(b BackendInfo) bool { return b.ID == "tpm-a" })
+				if assert.GreaterOrEqual(t, i, 0) {
+					assert.Equal(t, "maker", backends[i].Metadata["manufacturer"])
+				}
+			}
+		}
+	}()
+	for range 200 {
+		f.piv.SetBackend("tpm-a")
+	}
+	<-done
+	f.requireSlot(t, "", "9a", inSlot)
+	entry, err := f.piv.registry.Get("tpm-a")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"device": "/fake/tpm-a"}, entry.Metadata)
+}
+
 func TestPKCS11IPCHandler_PIVWithoutBackend_NoTPMInUse(t *testing.T) {
 	f := newPIVIPCFixture(t)
 	f.piv.SetBackend("tpm2")
@@ -1241,14 +1301,230 @@ func TestPKCS11IPCHandler_PIVWithoutBackend_NoTPMInUse(t *testing.T) {
 func TestPKCS11IPCHandler_PIVWithoutBackend_CertificateStoreOfAnotherToken(t *testing.T) {
 	f := newPIVIPCFixture(t)
 	f.listModuleTokens(t, "token a", "token b")
-	f.connectModuleToken(t, 0, "token a").fillSlot(t, "9a", "piv-9a", "9a")
+	token := f.connectModuleToken(t, 0, "token a")
+	token.fillSlot(t, "9a", "piv-9a", "9a")
 	f.piv.SetBackend("module-slot-0")
 	other := newSlotKeyStore(t)
 	other.fillSlot(t, "9a", "piv-9a", "")
-	require.NoError(t, xkms.RegisterPIVStore("pkcs11", other.certs))
+	f.certs[token] = other.certs
 
 	_, err := f.certificate(t, "", "9a")
 	require.ErrorIs(t, err, ipc.ErrPIVTokenNotChosen)
+}
+
+// certifyAgain returns another certificate of the key of cert.
+func (s *slotKeyStore) certifyAgain(t *testing.T, cert *x509.Certificate) *x509.Certificate {
+	t.Helper()
+	signer, err := s.Signer(context.Background(), &xkms.KeyAttributes{
+		CN: cert.Subject.CommonName, KeyType: xkms.KeyTypeSigning, StoreType: s.ServiceBackend.Type(),
+		KeyAlgorithm: x509.ECDSA, ECCAttributes: &xkms.ECCAttributes{Curve: elliptic.P256()},
+	})
+	require.NoError(t, err)
+	template := *cert
+	template.SerialNumber = big.NewInt(2)
+	der, err := x509.CreateCertificate(rand.Reader, &template, &template, signer.Public(), signer)
+	require.NoError(t, err)
+	again, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return again
+}
+
+// TestPKCS11IPCHandler_PIVWithoutBackend_TwoCertificatesOfOneKey has the
+// certificate store of the token before under the name of the connected one. Both
+// tokens hold the same key.
+func TestPKCS11IPCHandler_PIVWithoutBackend_TwoCertificatesOfOneKey(t *testing.T) {
+	f := newPIVIPCFixture(t)
+	f.listModuleTokens(t, "token a")
+	token := f.connectModuleToken(t, 0, "token a")
+	own := token.fillSlot(t, "9a", "piv-9a", "9a")
+	f.piv.SetBackend("module-slot-0")
+	before := newSlotKeyStore(t)
+	require.NoError(t, before.certs.Store(xkms.PIVSlot("9a"), token.certifyAgain(t, own)))
+	require.NoError(t, xkms.RegisterPIVStore("pkcs11", before.certs))
+	f.requireSlot(t, "", "9a", own)
+
+	delete(f.certs, token) // the store of the connected token did not open
+	_, err := f.certificate(t, "", "9a")
+	require.ErrorIs(t, err, ipc.ErrPIVTokenNotChosen)
+}
+
+// TestPKCS11IPCHandler_PIVWithoutBackend_NameTakenByAnotherToken gives the name
+// of the chosen token to another one after each reading of the slots in turn,
+// and gives it back when the other one was asked for a signer a few times.
+func TestPKCS11IPCHandler_PIVWithoutBackend_NameTakenByAnotherToken(t *testing.T) {
+	const maxReadings = 20
+	for lookups := 1; lookups <= 4; lookups++ {
+		reading := 1
+		for ; signWhileNameIsTaken(t, reading, lookups); reading++ {
+			require.Less(t, reading, maxReadings, "too many readings of the slots")
+		}
+		require.Greater(t, reading, 1, "no reading of the slots")
+	}
+}
+
+// signWhileNameIsTaken signs while another token has the name of the chosen one
+// from the given reading of the slots until the given lookup of its signer. It
+// reports whether the slots were read as often.
+func signWhileNameIsTaken(t *testing.T, reading, lookups int) bool {
+	t.Helper()
+	f := newPIVIPCFixture(t)
+	f.listModuleTokens(t, "token a")
+	other := f.connectModuleToken(t, 0, "token a")
+	other.fillSlot(t, "9a", "piv-9a", "9a")
+	chosen := f.connectModuleToken(t, 0, "token a")
+	inSlot := chosen.fillSlot(t, "9a", "piv-9a", "9a")
+	f.piv.SetBackend("module-slot-0")
+	register := func(token *slotKeyStore) { assert.NoError(t, xkms.RegisterServiceBackend("pkcs11", token)) }
+	asked := 0
+	other.onSigner = func() {
+		if asked++; asked == lookups {
+			register(chosen)
+		}
+	}
+
+	count := 0
+	manager := f.tokens.manager.(*pkcs11MockManager)
+	readSlots := manager.refreshSlotsFn
+	manager.refreshSlotsFn = func(module string) ([]xkms.PKCS11SlotInfo, error) {
+		if count++; count == reading {
+			register(other)
+		}
+		return readSlots(module)
+	}
+	data := []byte("signed over ipc")
+	signature, err := f.signature(t, "", "piv-9a", data)
+	if err == nil {
+		assert.True(t, verifiesWith(inSlot, data, signature),
+			"signed by the other token after reading %d and lookup %d", reading, lookups)
+	}
+	assert.Zero(t, asked, "the other token was asked for a key")
+	return count >= reading
+}
+
+// changeTokens are the calls that close or replace the connection to a token.
+func (f *pivIPCFixture) changeTokens() map[string]func() error {
+	return map[string]func() error{
+		"connect":    func() error { return f.tokens.Connect("module", 0, "123456", "") },
+		"disconnect": func() error { return f.tokens.Disconnect("module", 0) },
+		"unregister": func() error { return f.tokens.UnregisterModule("module") },
+		"close":      f.tokens.Close,
+	}
+}
+
+// useModule lets the manager connect to the tokens in f.present.
+func (f *pivIPCFixture) useModule() *pkcs11MockManager {
+	manager := f.tokens.manager.(*pkcs11MockManager)
+	manager.available = true
+	manager.getModuleFn = func(string) (*xkms.PKCS11ModuleInfo, error) {
+		info := &xkms.PKCS11ModuleInfo{ID: "module", LibraryPath: "/lib/module.so"}
+		for _, slot := range f.present {
+			slot.Initialized = true
+			info.Slots = append(info.Slots, slot)
+		}
+		return info, nil
+	}
+	return manager
+}
+
+// closeRecorder is a manager that records when a connection is closed or
+// replaced.
+type closeRecorder struct {
+	*pkcs11MockManager
+	changed atomic.Bool
+}
+
+func (m *closeRecorder) Connect(string, uint, string, string) (xkms.PKCS11ManagerBackend, error) {
+	m.changed.Store(true)
+	return nil, nil
+}
+func (m *closeRecorder) Disconnect(string, uint) error { m.changed.Store(true); return nil }
+func (m *closeRecorder) UnregisterModule(string) error { m.changed.Store(true); return nil }
+func (m *closeRecorder) Close() error                  { m.changed.Store(true); return nil }
+
+func TestPKCS11IPCHandler_PIVWithoutBackend_TokenHeldWhileSigning(t *testing.T) {
+	for name := range (&pivIPCFixture{}).changeTokens() {
+		t.Run(name, func(t *testing.T) {
+			f := newPIVIPCFixture(t)
+			f.listModuleTokens(t, "token a")
+			token := f.connectModuleToken(t, 0, "token a")
+			inSlot := token.fillSlot(t, "9a", "piv-9a", "9a")
+			f.piv.SetBackend("module-slot-0")
+			manager := &closeRecorder{pkcs11MockManager: f.useModule()}
+			f.tokens.SetManager(manager)
+			change := f.changeTokens()[name]
+
+			done := make(chan error, 1)
+			var once sync.Once
+			token.onSigner = func() {
+				once.Do(func() {
+					go func() { done <- change() }()
+					assert.Never(t, manager.changed.Load, 100*time.Millisecond, 5*time.Millisecond)
+				})
+			}
+			data := []byte("signed over ipc")
+			signature, err := f.signature(t, "", "piv-9a", data)
+			require.NoError(t, err)
+			assert.True(t, verifiesWith(inSlot, data, signature))
+			require.NoError(t, <-done)
+			assert.True(t, manager.changed.Load())
+		})
+	}
+}
+
+// TestPKCS11IPCHandler_PIVWithoutBackend_TokenConnectedAgainWhileRequestsRun
+// replaces the backend and the certificate store of the token with each
+// connection. The race detector shows a request that uses them in between.
+func TestPKCS11IPCHandler_PIVWithoutBackend_TokenConnectedAgainWhileRequestsRun(t *testing.T) {
+	f := newPIVIPCFixture(t)
+	f.listModuleTokens(t, "token a")
+	slot := 0
+	var tokens []*slotKeyStore
+	var inSlot []*x509.Certificate
+	open := make([]bool, 2) // not atomic: the lock of the service guards it
+	for i := range open {
+		token := f.connectModuleToken(t, slot, "token a")
+		inSlot = append(inSlot, token.fillSlot(t, "9a", "piv-9a", "9a"))
+		token.onSigner = func() { assert.True(t, open[i], "token %d is closed", i) }
+		tokens = append(tokens, token)
+	}
+	open[1] = true
+	f.piv.SetBackend("module-slot-0")
+	f.useModule().connectFn = func(string, uint, string, string) (xkms.PKCS11ManagerBackend, error) { return nil, nil }
+	next := 0
+	f.tokens.SetConnectHook(func(string, string, uint, string, string, string) {
+		open[1-next] = false
+		assert.NoError(t, xkms.RegisterServiceBackend("pkcs11", tokens[next]))
+		f.certs = map[xkms.ServiceBackend]xkms.PIVCertificateStorage{tokens[next]: tokens[next].certs}
+		open[next] = true
+		next = 1 - next
+	})
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		data := []byte("signed over ipc")
+		for range 40 {
+			cert, err := f.certificate(t, "", "9a")
+			if !assert.NoError(t, err) {
+				continue
+			}
+			assert.True(t, cert.Equal(inSlot[0]) || cert.Equal(inSlot[1]))
+			signature, err := f.signature(t, "", "piv-9a", data)
+			if err != nil {
+				assert.ErrorIs(t, err, ipc.ErrPIVKeyChanged) // the other token is connected
+				continue
+			}
+			assert.True(t, verifiesWith(cert, data, signature))
+		}
+	}()
+	for {
+		assert.NoError(t, f.tokens.Connect("module", 0, "123456", ""))
+		select {
+		case <-done:
+			return
+		default:
+		}
+	}
 }
 
 func TestPKCS11IPCHandler_PIVWithoutBackend_BarrierSealed(t *testing.T) {

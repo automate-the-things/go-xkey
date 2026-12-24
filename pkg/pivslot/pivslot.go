@@ -49,18 +49,24 @@ type slotModelProvider interface {
 }
 
 // Signer returns the signer of the key in a PIV slot of the open key backend
-// registered as backendName. The slot a listed key states decides, then a
-// PKCS#11 token's own answer for the slot; a key that states no slot and only
-// has the slot's key name comes last, and on a token only when the token says
-// that the slot is empty or that it has no slots. A key is used only when its
-// label is the only one of its kind, because a token may find it by that label.
+// registered as backendName. See BackendSigner.
 func Signer(ctx context.Context, backendName string, slot xkms.PIVSlot) (crypto.Signer, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	backend, err := xkms.GetBackend(backendName)
 	if err != nil {
 		return nil, err
+	}
+	return BackendSigner(ctx, backend, slot)
+}
+
+// BackendSigner returns the signer of the key in a PIV slot of backend, for a
+// caller that must not get the key of another backend with the same name. The
+// slot a listed key states decides, then a PKCS#11 token's own answer for the slot; a key that states no slot and only
+// has the slot's key name comes last, and on a token only when the token says
+// that the slot is empty or that it has no slots. A key is used only when its
+// label is the only one of its kind, because a token may find it by that label.
+func BackendSigner(ctx context.Context, backend xkms.ServiceBackend, slot xkms.PIVSlot) (crypto.Signer, error) {
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	listed, err := backend.ListKeys(ctx)
 	if err != nil {

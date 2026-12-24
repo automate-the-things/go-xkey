@@ -119,6 +119,11 @@ type PKCS11Service struct {
 	connectHook    PKCS11ConnectHook
 	disconnectHook PKCS11DisconnectHook
 
+	// inUse is held for reading while a request uses a connected token, and
+	// for writing while a connection opens, closes or replaces another one, with
+	// the hooks. A hook must not call back into a method that takes it.
+	inUse sync.RWMutex
+
 	// testedModules tracks modules that passed TestConnection and are still
 	// registered, so a subsequent RegisterModule call can reuse them instead
 	// of paying the C_Initialize cost again (YubiKey libykcs11 takes several
@@ -187,6 +192,8 @@ func (s *PKCS11Service) Close() error {
 	if s.manager == nil {
 		return nil
 	}
+	s.inUse.Lock()
+	defer s.inUse.Unlock()
 	if s.registry != nil {
 		for _, mod := range s.manager.ListModules() {
 			s.unregisterSlotBackends(mod.ID)
@@ -442,11 +449,19 @@ func (s *PKCS11Service) UnregisterModule(moduleID string) error {
 	if s.manager == nil {
 		return ErrPKCS11ServiceNotInitialized
 	}
-	if err := s.manager.UnregisterModule(moduleID); err != nil {
+	if err := s.closeModule(moduleID); err != nil {
 		return err
 	}
 	s.unregisterSlotBackends(moduleID)
 	return nil
+}
+
+// closeModule unregisters a module from the manager, which closes its
+// connections, when no request uses a token any more.
+func (s *PKCS11Service) closeModule(moduleID string) error {
+	s.inUse.Lock()
+	defer s.inUse.Unlock()
+	return s.manager.UnregisterModule(moduleID)
 }
 
 // RefreshSlots refreshes the slot list for a module. Slot backends are
@@ -684,6 +699,8 @@ func (s *PKCS11Service) Connect(moduleID string, slotID uint, userPin, soPin str
 		return &DetailError{Err: ErrPKCS11SOPINRequired, Detail: fmt.Sprintf(": YubiKey PIV requires the management key (factory default: %s)", "010203040506070801020304050607080102030405060708")}
 	}
 
+	s.inUse.Lock()
+	defer s.inUse.Unlock()
 	_, err = s.manager.Connect(moduleID, slotID, userPin, soPin)
 	if err != nil {
 		s.log.Error("failed to connect to PKCS#11 token",
@@ -728,6 +745,8 @@ func (s *PKCS11Service) Disconnect(moduleID string, slotID uint) error {
 	if s.manager == nil {
 		return ErrPKCS11ServiceNotInitialized
 	}
+	s.inUse.Lock()
+	defer s.inUse.Unlock()
 	if err := s.manager.Disconnect(moduleID, slotID); err != nil {
 		return err
 	}
@@ -991,7 +1010,7 @@ func (s *PKCS11Service) TestConnection(libraryPath string, slotID uint, userPIN 
 	if loginErr != nil {
 		// Cleanup: unregister the module on failure so the next attempt
 		// starts fresh (e.g., after the user corrects the PIN).
-		if unregErr := s.manager.UnregisterModule(moduleID); unregErr != nil {
+		if unregErr := s.closeModule(moduleID); unregErr != nil {
 			s.log.Warn("test connection: failed to unregister module after login failure",
 				"module_id", moduleID, "error", unregErr)
 		}
@@ -1042,7 +1061,7 @@ func (s *PKCS11Service) ProbeSlots(libraryPath string) ([]PKCS11SlotInfo, error)
 	// Get module info to retrieve slots
 	mod, err := s.manager.GetModule(moduleID)
 	if err != nil {
-		if unregErr := s.manager.UnregisterModule(moduleID); unregErr != nil {
+		if unregErr := s.closeModule(moduleID); unregErr != nil {
 			s.log.Warn("probe slots: failed to unregister module after GetModule failure",
 				"module_id", moduleID, "error", unregErr)
 		}
@@ -1062,7 +1081,7 @@ func (s *PKCS11Service) ProbeSlots(libraryPath string) ([]PKCS11SlotInfo, error)
 	}
 
 	// Unregister the module
-	if unregErr := s.manager.UnregisterModule(moduleID); unregErr != nil {
+	if unregErr := s.closeModule(moduleID); unregErr != nil {
 		s.log.Warn("probe slots: failed to unregister module", "module_id", moduleID, "error", unregErr)
 	}
 
