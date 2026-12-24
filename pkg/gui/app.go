@@ -471,11 +471,13 @@ func unlockedDataDir(storage *services.StorageService) (string, error) {
 // the unlock check covers only the volume, which is mounted at the xKey home.
 var errDataDirOffVolume = errors.New("gui: data directory is not on the encrypted volume")
 
-// volumeOpen and volumeMounted report the state of the encrypted volume; they
-// are variables so that tests need no real mount.
+// volumeOpen and volumeMounted report the state of the encrypted volume,
+// deviceOf the file system a path is on; they are variables so that tests need
+// no real mount.
 var (
 	volumeOpen    = luks.IsLUKSOpen
 	volumeMounted = luks.IsMounted
+	deviceOf      = fileDevice
 )
 
 // requireDataDirOnVolume returns errDataDirOffVolume when the xKey home is an
@@ -496,6 +498,28 @@ func requireDataDirOnVolume(dir string) error {
 	if !encrypted {
 		return nil
 	}
+	return requireDataDirBelow(home, dir)
+}
+
+// requireMigratableDataDir returns errDataDirOffVolume when the data directory
+// in use lies outside the xKey home: a migration to the encrypted volume moves
+// only the home, and would leave the data where it is.
+func requireMigratableDataDir() error {
+	dir, err := plannedDataDir()
+	if err != nil {
+		return err
+	}
+	home, err := xhome.ResolvePlanned()
+	if err != nil {
+		return err
+	}
+	return requireDataDirBelow(home, dir)
+}
+
+// requireDataDirBelow returns errDataDirOffVolume when dir, with symlinks
+// resolved, does not lie in home, or lies on another file system mounted
+// below it.
+func requireDataDirBelow(home *xhome.Home, dir string) error {
 	root, err := resolvePlannedPath(home.MountPoint())
 	if err != nil {
 		return err
@@ -507,7 +531,30 @@ func requireDataDirOnVolume(dir string) error {
 	if rel, err := filepath.Rel(root, resolved); err != nil || !filepath.IsLocal(rel) {
 		return &DetailError{Err: errDataDirOffVolume, Detail: fmt.Sprintf(": %s is outside %s", dir, home.MountPoint())}
 	}
+	rootDevice, err := deviceOf(nearestExisting(root))
+	if err != nil {
+		return err
+	}
+	device, err := deviceOf(nearestExisting(resolved))
+	if err != nil {
+		return err
+	}
+	if device != rootDevice {
+		return &DetailError{Err: errDataDirOffVolume, Detail: fmt.Sprintf(": %s is on a file system mounted below %s", dir, home.MountPoint())}
+	}
 	return nil
+}
+
+// nearestExisting returns path, or its nearest parent that exists.
+func nearestExisting(path string) string {
+	for {
+		_, err := os.Lstat(path)
+		parent := filepath.Dir(path)
+		if !errors.Is(err, fs.ErrNotExist) || parent == path {
+			return path
+		}
+		path = parent
+	}
 }
 
 // homeEncrypted reports whether home is an encrypted volume, locked or
@@ -2043,7 +2090,7 @@ func NewApp(cfg *GUIConfig) *App {
 		tpmSvc.SetDevicePath(ucfg.TPM.Device)
 	}
 
-	storageSvc := services.NewStorageService()
+	storageSvc := services.NewStorageService(requireMigratableDataDir)
 	resolveDataDir := func() (string, error) { return unlockedDataDir(storageSvc) }
 	notifySvc := services.NewNotificationService()
 
