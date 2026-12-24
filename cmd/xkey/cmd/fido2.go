@@ -1985,6 +1985,7 @@ func createFIDO2XKMSSoftwareKeyBackend(cfg *FIDO2Config, logger *slog.Logger) (k
 	if err := xkms.AutoInitialize(&xkms.AutoConfig{
 		Datastore:      keyStorage,
 		DefaultBackend: "software",
+		KeyUseAudit:    audit.NewKeyUseSink(),
 	}); err != nil {
 		return nil, errors.Join(ErrFIDO2BackendCreationFailed, err)
 	}

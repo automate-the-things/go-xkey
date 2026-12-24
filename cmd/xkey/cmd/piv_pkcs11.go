@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
@@ -93,6 +94,7 @@ func ensurePKCS11Backend(cfg *PIVConfig, logger *slog.Logger) error {
 		BackendConfigs: map[xkms.ServiceBackendType]map[string]interface{}{
 			xkms.BackendPKCS11: backendConfig,
 		},
+		KeyUseAudit: audit.NewKeyUseSink(),
 	}); err != nil {
 		return err
 	}

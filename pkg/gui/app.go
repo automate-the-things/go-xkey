@@ -1469,6 +1469,7 @@ func (a *App) initLocalKeyStore(barrierBackend xkmssdk.StorageBackend) {
 		Datastore:      ds,
 		DefaultBackend: "software",
 		BackendConfigs: backendConfigs,
+		KeyUseAudit:    audit.NewKeyUseSink(),
 	}); err != nil {
 		a.log.Warn("failed to initialize local key store", "error", err)
 		return

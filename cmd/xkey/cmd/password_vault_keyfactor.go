@@ -18,6 +18,7 @@ import (
 	"errors"
 	"log/slog"
 
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
@@ -139,7 +140,7 @@ func localKeyBackendConfigs() map[xkms.ServiceBackendType]map[string]interface{}
 // datastore, with the software backend as its default.
 func startLocalKeyStore(datastore xkms.StorageBackend, configs map[xkms.ServiceBackendType]map[string]interface{}) error {
 	xkms.Reset()
-	if err := xkms.AutoInitialize(&xkms.AutoConfig{Datastore: datastore, DefaultBackend: "software", BackendConfigs: configs}); err != nil {
+	if err := xkms.AutoInitialize(&xkms.AutoConfig{Datastore: datastore, DefaultBackend: "software", BackendConfigs: configs, KeyUseAudit: audit.NewKeyUseSink()}); err != nil {
 		return &SentinelCauseError{Sentinel: ErrPasswordKeyStoreUnavailable, Cause: err}
 	}
 	return nil

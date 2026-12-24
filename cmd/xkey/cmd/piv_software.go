@@ -21,6 +21,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
@@ -160,6 +161,8 @@ func initSoftwareKeyBackend(datastore xkms.StorageBackend) error {
 	if err := xkms.ServiceInitialize(&xkms.ServiceConfig{
 		Backends:       map[string]xkms.ServiceBackend{name: backend},
 		DefaultBackend: name,
+		KeyUseAudit:    audit.NewKeyUseSink(),
+		LocalService:   true,
 	}); err != nil {
 		return errors.Join(err, provider.Close())
 	}

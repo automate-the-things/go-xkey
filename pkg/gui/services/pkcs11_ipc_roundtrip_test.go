@@ -31,6 +31,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/ipc"
 	pkcs11svc "github.com/automate-the-things/go-xkey/pkg/pkcs11"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -72,7 +73,7 @@ func newIPCRoundTrip(t *testing.T) *ipcRoundTrip {
 	t.Helper()
 
 	xkms.Reset()
-	require.NoError(t, xkms.AutoInitialize(&xkms.AutoConfig{}))
+	require.NoError(t, xkms.AutoInitialize(&xkms.AutoConfig{KeyUseAudit: audit.NewKeyUseSink()}))
 	t.Cleanup(xkms.Reset)
 	embedded, err := pkcs11svc.NewEmbeddedTransport()
 	require.NoError(t, err)

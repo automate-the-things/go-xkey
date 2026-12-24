@@ -39,6 +39,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/gui/events"
 	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	"github.com/automate-the-things/go-xkey/pkg/ipc"
@@ -157,7 +158,7 @@ func registerCertificateKey(t *testing.T, keyID string) {
 	t.Helper()
 	ctx := context.Background()
 	xkms.Reset()
-	require.NoError(t, xkms.AutoInitialize(&xkms.AutoConfig{Datastore: xkms.NewStorageMemory(), DefaultBackend: bridgeBackend}))
+	require.NoError(t, xkms.AutoInitialize(&xkms.AutoConfig{Datastore: xkms.NewStorageMemory(), DefaultBackend: bridgeBackend, KeyUseAudit: audit.NewKeyUseSink()}))
 	t.Cleanup(xkms.Reset)
 	b, err := xkms.GetBackend(bridgeBackend)
 	require.NoError(t, err)

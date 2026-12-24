@@ -29,6 +29,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/sshstore"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	sshsdk "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
@@ -467,7 +468,7 @@ func (b *sshKeyBackends) open() error {
 		configs[xkmssdk.BackendPKCS11] = token
 	}
 	xkmssdk.Reset()
-	if err := xkmssdk.AutoInitialize(&xkmssdk.AutoConfig{Datastore: datastore, DefaultBackend: "software", BackendConfigs: configs}); err != nil {
+	if err := xkmssdk.AutoInitialize(&xkmssdk.AutoConfig{Datastore: datastore, DefaultBackend: "software", BackendConfigs: configs, KeyUseAudit: audit.NewKeyUseSink()}); err != nil {
 		return &SentinelCauseError{Sentinel: ErrSSHKeyStoreOpenFailed, Cause: err}
 	}
 	if token != nil {

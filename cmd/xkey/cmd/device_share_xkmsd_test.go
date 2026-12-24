@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	software "github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/pairingproto"
@@ -50,6 +51,7 @@ func startShareXKMSd(t *testing.T) {
 	svc, err := pkgxkms.NewService(&pkgxkms.ServiceConfig{
 		Backends:       map[string]pkgxkms.Backend{"software": be},
 		DefaultBackend: "software",
+		KeyUseAudit:    audit.NewKeyUseSink(),
 	})
 	require.NoError(t, err)
 

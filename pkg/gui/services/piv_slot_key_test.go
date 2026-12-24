@@ -20,6 +20,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/backend/software"
 	pkgstorage "github.com/jeremyhahn/go-xkms/sdk/go/storage"
@@ -48,6 +49,7 @@ func newSlotKeyTestService(t *testing.T) *PIVService {
 	require.NoError(t, xkms.ServiceInitialize(&xkms.ServiceConfig{
 		Backends:       map[string]xkms.ServiceBackend{"software": backend},
 		DefaultBackend: "software",
+		KeyUseAudit:    audit.NewKeyUseSink(),
 	}))
 	service, err := xkms.Get()
 	require.NoError(t, err)
