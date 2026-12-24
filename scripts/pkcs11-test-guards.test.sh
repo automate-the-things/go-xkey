@@ -5,7 +5,7 @@
 # test.
 #
 # make runs with a stub go and a stub softhsm2-util that record their calls.
-# One case runs the real go command on a small module in the temporary
+# Two sections run the real go command on a small module in the temporary
 # directory. No network, no container and no SoftHSM.
 set -uo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -20,8 +20,13 @@ section() { printf '\n%s\n' "$1"; }
 unset MAKEFLAGS MFLAGS GNUMAKEFLAGS MAKELEVEL MAKEFILES WITH_PKCS11 GOFLAGS
 
 REAL_GO=$(command -v go) || { echo "go is not on PATH" >&2; exit 1; }
-WORK=$(mktemp -d) || { echo "mktemp -d failed: no temporary directory" >&2; exit 1; }
+# The directory has a space in its name, and the recipes make their temporary
+# directories in it, so every case also shows that such a TMPDIR works.
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/pkcs11 guards.XXXXXX") ||
+	{ echo "mktemp -d failed: no temporary directory" >&2; exit 1; }
 trap 'rm -rf "$WORK"' EXIT
+mkdir "$WORK/tmp"
+export TMPDIR="$WORK/tmp"
 
 FIDO2_PKG=./test/integration/fido2/
 CERT_PKG=./test/integration/piv/
@@ -60,10 +65,11 @@ echo "softhsm2-util $*" >>"$CALLS"
 EOF
 
 # real-go runs the target's own go command line in the module below.
-cat >"$WORK/bin/real-go" <<EOF
+export REAL_GO MODULE="$WORK/module"
+cat >"$WORK/bin/real-go" <<'EOF'
 #!/bin/sh
-echo "go \$*" >>"\$CALLS"
-cd "$WORK/module" && exec "$REAL_GO" "\$@"
+echo "go $*" >>"$CALLS"
+cd "$MODULE" && exec "$REAL_GO" "$@"
 EOF
 chmod +x "$WORK/bin/go" "$WORK/bin/softhsm2-util" "$WORK/bin/real-go"
 
@@ -86,11 +92,12 @@ test_package "$FIDO2_PKG" backend_test.go TestWebAuthnFlow_AllBackends_Stub
 test_package "$CERT_PKG" pkcs11_cert_storage_test.go TestPKCS11CertStorage_Stub
 test_package "$KEY_PKG" piv_pkcs11_commands_test.go TestPKCS11PIV_KeyOutlivesTheProcess
 
-# run ARG... runs make with the stubs. It sets RC, OUT (the output, both
+# run ARG... runs make with the stubs. GO is a name that PATH finds, because the
+# recipes split a path that has a space. It sets RC, OUT (the output, both
 # streams) and the calls file.
 run() {
 	: >"$CALLS"
-	OUT=$(PATH="$WORK/bin:$PATH" make --no-print-directory -C "$ROOT" GO="$WORK/bin/go" "$@" 2>&1)
+	OUT=$(PATH="$WORK/bin:$PATH" make --no-print-directory -C "$ROOT" GO=go "$@" 2>&1)
 	RC=$?
 }
 
@@ -183,15 +190,15 @@ each_call integration-test-piv-pkcs11 "$KEY_PKG"
 
 section "GOFLAGS=-json does not make a good run look empty (real go)"
 export GOFLAGS=-json GOTOOLCHAIN=local
-run GO="$WORK/bin/real-go" integration-test-pkcs11
+run GO=real-go integration-test-pkcs11
 passes "integration-test-pkcs11 with GOFLAGS=-json"
 eq "the real go ran the three packages" "$FIDO2_PKG $CERT_PKG $KEY_PKG" "$(tested)"
 
 section "without the pkcs11 tag no package has a test (real go)"
-run GO="$WORK/bin/real-go" PKCS11_TAG= integration-test-pkcs11
+run GO=real-go PKCS11_TAG= integration-test-pkcs11
 fails_with "integration-test-pkcs11 without the tag" "integration-test-fido2-adapter: no test in $FIDO2_PKG matches"
 # -i goes on after a failed call, so that each package is tested.
-run -i GO="$WORK/bin/real-go" PKCS11_TAG= integration-test-pkcs11
+run -i GO=real-go PKCS11_TAG= integration-test-pkcs11
 for pkg in "$FIDO2_PKG" "$CERT_PKG" "$KEY_PKG"; do
 	if [[ "$OUT" == *"no test in $pkg matches"* ]]; then
 		ok "$pkg has no test without the tag"
