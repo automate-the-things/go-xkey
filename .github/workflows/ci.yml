@@ -5750,6 +5750,53 @@ jobs:
         if: always()
         run: rm -rf "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/handoff-toolchain" .xkms-src
 
+  # CUSTOMIZE (go-xkey, #98): the FIDO2 tests that register and sign through
+  # the running daemon. They need /dev/uhid, which the toolchain image's
+  # container does not have, so the job runs on the hosted runner itself and
+  # loads the module there. It fails when the device is missing and when one
+  # of the tests did not pass, a skip included. The tests and xkey need no
+  # system library under these tags, only fido2-token. Full tier, as
+  # xkmsd-suites is. Not in MQ_PROOF_JOBS, for the reason xkey-legs gives.
+  fido2-uhid:
+    name: FIDO2 daemon tests [uhid]
+    runs-on: ubuntu-latest
+    needs: [preflight]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' }}
+    timeout-minutes: 30
+    env:
+      # The job runs on the full tier only, as xkmsd-suites does.
+      LEG_ON: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Load uhid on the runner
+        if: ${{ env.LEG_ON == 'true' }}
+        run: scripts/ci/run-fido2-uhid.sh load
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        if: ${{ env.LEG_ON == 'true' }}
+        with:
+          go-version-file: go.mod
+          cache: false   # the tests run as root, outside the runner user's cache
+
+      - name: Install fido2-token
+        if: ${{ env.LEG_ON == 'true' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fido2-tools
+
+      - name: FIDO2 daemon tests
+        if: ${{ env.LEG_ON == 'true' }}
+        run: scripts/ci/run-fido2-uhid.sh test
+
+      - name: Not on this tier
+        if: ${{ env.LEG_ON != 'true' }}
+        run: echo "the FIDO2 daemon tests run on the full tier (ci:full, the merge queue, main, the nightly)"
+
   # The xKey GUI frontend (Svelte, npm): go-xkms `make test-web`'s xKey leg,
   # which its CI ran on every pull request (npm ci, svelte-check with
   # warnings as errors, vitest coverage). Node at the tool pin; no Go and
@@ -5992,7 +6039,7 @@ jobs:
     # CUSTOMIZE: the repo's job list. Add every CUSTOMIZE job here AND as a
     # check line below; remove none of the template's jobs. v1.30: lint
     # joins; publish-images is the one job outside the gate (see its comment).
-    needs: [preflight, toolchain, row, lint, image, image-tests, image-coverage, lint-gates, xkey-legs, xkmsd-suites, frontend, template-harness, gitleaks]   # #19: image-tests, image-coverage; v1.34; v1.35.2 signatures.yml; v1.55 row; v1.78 template-harness; v1.80 gitleaks; v1.85.0 toolchain; CUSTOMIZE (go-xkey): xkey-legs, xkmsd-suites, frontend; no integration-image family
+    needs: [preflight, toolchain, row, lint, image, image-tests, image-coverage, lint-gates, xkey-legs, xkmsd-suites, fido2-uhid, frontend, template-harness, gitleaks]   # #19: image-tests, image-coverage; v1.34; v1.35.2 signatures.yml; v1.55 row; v1.78 template-harness; v1.80 gitleaks; v1.85.0 toolchain; CUSTOMIZE (go-xkey): xkey-legs, xkmsd-suites, fido2-uhid, frontend; no integration-image family
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -6154,6 +6201,7 @@ jobs:
           check lint-gates  "${{ needs.lint-gates.result }}" scoped
           check xkey-legs   "${{ needs.xkey-legs.result }}" code   # CUSTOMIZE (go-xkey): its full-tier legs gate themselves inside the job
           check xkmsd-suites "${{ needs.xkmsd-suites.result }}" code   # CUSTOMIZE (go-xkey): full tier, gated inside the job as xkey-legs is
+          check fido2-uhid  "${{ needs.fido2-uhid.result }}" code   # CUSTOMIZE (go-xkey, #98): full tier, gated inside the job as xkmsd-suites is
           check frontend    "${{ needs.frontend.result }}" code   # CUSTOMIZE (go-xkey)
           check template-harness "${{ needs.template-harness.result }}" code   # v1.78
           check gitleaks    "${{ needs.gitleaks.result }}" diff   # v1.80
@@ -6283,7 +6331,7 @@ jobs:
   # dispatch run. CUSTOMIZE: needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    needs: [preflight, toolchain, publish-images, row, lint, image, image-tests, image-coverage, lint-gates, xkey-legs, xkmsd-suites, frontend, template-harness, gitleaks, ci-gate, queue-sweep, affected-audit]   # v1.86.0: queue-sweep, affected-audit
+    needs: [preflight, toolchain, publish-images, row, lint, image, image-tests, image-coverage, lint-gates, xkey-legs, xkmsd-suites, fido2-uhid, frontend, template-harness, gitleaks, ci-gate, queue-sweep, affected-audit]   # v1.86.0: queue-sweep, affected-audit
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write
