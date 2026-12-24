@@ -145,7 +145,7 @@ func init() {
 	extensionServeCmd.Flags().Bool("no-pairing", false, "Disable extension identity verification (testing only)")
 	addSOPINFlags(extensionServeCmd)
 	extensionServeCmd.Flags().String("tpm-device", "",
-		"TPM device path for the tpm2 barrier strategy (default: $TPM_DEVICE_PATH or /dev/tpmrm0)")
+		"TPM device path, swtpm socket path (*.sock) or tcp://host:port address for the tpm2 barrier strategy (default: $TPM_DEVICE_PATH or /dev/tpmrm0)")
 }
 
 // runExtensionServe is the entry point for the headless IPC server command.

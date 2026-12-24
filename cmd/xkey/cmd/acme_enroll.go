@@ -287,7 +287,7 @@ ever written.`,
 	fl.StringVar(&ef.commonName, "common-name", "", "common name of the device certificate")
 	fl.DurationVar(&ef.timeout, "timeout", 30*time.Second, "enrollment timeout")
 	fl.StringVar(&ef.dataDir, "data-dir", "", "xkey data directory (TPM key store)")
-	fl.StringVar(&ef.tpmDevice, "tpm-device", "", "TPM device path")
+	fl.StringVar(&ef.tpmDevice, "tpm-device", "", "TPM device path, swtpm socket path (*.sock) or tcp://host:port address")
 	fl.StringVar(&ef.outDir, "out-dir", "", "directory for the issued certificate (idevid.pem, ek.pem or attested.pem), iak.pem and chain.pem (default stdout)")
 	return c
 }

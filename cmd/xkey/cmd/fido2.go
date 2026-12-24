@@ -427,7 +427,7 @@ func init() {
 	fido2Cmd.Flags().String("backend", defaultFIDO2Backend,
 		"Key backend: software, tpm2, or phone")
 	fido2Cmd.Flags().String("tpm-device", defaultFIDO2TPMDevice,
-		"TPM device path")
+		"TPM device path, swtpm socket path (*.sock) or tcp://host:port address")
 	fido2Cmd.Flags().String("attestation", defaultFIDO2Attestation,
 		"Attestation format: none, packed, or tpm")
 	fido2Cmd.Flags().String("phone-device", "",
