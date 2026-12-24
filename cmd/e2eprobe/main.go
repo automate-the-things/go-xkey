@@ -272,14 +272,14 @@ func main() {
 // probeMain sets up the transport argv names, runs the probe over it and
 // returns the process exit status: 0 only when every required step passed.
 func probeMain(ctx context.Context, argv []string, out io.Writer, logger *slog.Logger) int {
-	tr, staticKey, err := setupProbe(ctx, argv, out)
+	tr, kind, staticKey, err := setupProbe(ctx, argv, out)
 	if err != nil {
 		c := &console{w: out}
 		c.printf("FAIL setup: %v\n", err)
 		return 1
 	}
 	run := probe
-	if _, usb := usbRunArgs(argv); usb {
+	if kind == transportUSB {
 		run = probeUSB
 	}
 	if !run(ctx, tr, staticKey, logger, out) {
@@ -298,33 +298,50 @@ func usbRunArgs(argv []string) (probeArgs, bool) {
 // setupProbe is the probe's entry up to a connected transport. A USB run
 // uses no TCP opt-in, so it resolves no xKey home and loads no config. Every
 // other run, one whose arguments do not parse included, reads the opt-in
-// first. On success the caller owns the transport and the key.
-func setupProbe(ctx context.Context, argv []string, out io.Writer) (pairingproto.Transport, *bootstrap.NoiseStaticKey, error) {
+// first. On success the caller owns the transport and the key, and kind is
+// the kind of transport that was opened, transportTCP or transportUSB; it is
+// empty on error.
+func setupProbe(ctx context.Context, argv []string, out io.Writer) (tr pairingproto.Transport, kind string, staticKey *bootstrap.NoiseStaticKey, err error) {
 	if args, usb := usbRunArgs(argv); usb {
-		return setupUSB(ctx, args, out)
+		tr, staticKey, err = setupUSB(ctx, args, out)
+		if err != nil {
+			return nil, "", nil, err
+		}
+		return tr, transportUSB, staticKey, nil
 	}
 	keyEnabled, err := activeTCPOptIn()
 	if err != nil {
-		return nil, nil, err
+		return nil, "", nil, err
 	}
 	args, err := parseProbeArgs(argv, keyEnabled)
 	if err != nil {
-		return nil, nil, &SetupError{Step: "arguments", Err: err}
+		return nil, "", nil, &SetupError{Step: "arguments", Err: err}
 	}
-	return setupTCP(ctx, args, out)
+	tr, staticKey, err = setupTCP(ctx, args, out)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	return tr, transportTCP, staticKey, nil
 }
+
+// Test hooks: the build's USB support and the opening of its USB transport,
+// so a test can run the probe over USB without a device.
+var (
+	probeUSBSupport = usbSupport
+	probeOpenUSB    = openUSBTransport
+)
 
 // setupUSB opens the USB transport. A build without USB support refuses
 // before the Noise static key is loaded, so a key problem cannot hide it.
 func setupUSB(ctx context.Context, args probeArgs, out io.Writer) (pairingproto.Transport, *bootstrap.NoiseStaticKey, error) {
-	if err := usbSupport(); err != nil {
+	if err := probeUSBSupport(); err != nil {
 		return nil, nil, &SetupError{Step: "usb transport", Err: err}
 	}
 	staticKey, err := reportedStaticKey(out)
 	if err != nil {
 		return nil, nil, err
 	}
-	tr, err := openUSBTransport(ctx, args)
+	tr, err := probeOpenUSB(ctx, args)
 	if err != nil {
 		staticKey.Destroy()
 		return nil, nil, &SetupError{Step: "usb transport", Err: err}
