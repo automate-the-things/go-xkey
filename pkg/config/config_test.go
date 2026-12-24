@@ -15,6 +15,8 @@ package config
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -292,6 +294,112 @@ func TestValidate_AllValidBackends(t *testing.T) {
 			assert.NoError(t, err)
 		})
 	}
+}
+
+// trustConfigYAML sets the store path and every bootstrap key.
+const trustConfigYAML = `trust:
+  store_path: /srv/xkey/trust
+  bootstrap:
+    method_order: [spki, direct]
+    per_method_timeout: 7s
+    server_url: https://kms.example.invalid
+    dane:
+      server_url: https://dane.example.invalid
+      hostname: dane.example.invalid
+      dns_server: 192.0.2.1:53
+    noise:
+      server_addr: noise.example.invalid:9443
+      server_key: c2VydmVyLWtleQ==
+    spki:
+      server_url: https://spki.example.invalid
+      pin_sha256: cGlu
+    direct:
+      server_url: https://direct.example.invalid
+`
+
+// trustConfigValue is the trust section trustConfigYAML describes, with the
+// defaults for the keys it leaves out.
+func trustConfigValue() TrustConfig {
+	defaults := DefaultConfig().Trust
+	return TrustConfig{
+		Roots:       defaults.Roots,
+		SystemTrust: defaults.SystemTrust,
+		StorePath:   "/srv/xkey/trust",
+		Bootstrap: TrustBootstrapConfig{
+			MethodOrder:      []string{"spki", "direct"},
+			PerMethodTimeout: "7s",
+			ServerURL:        "https://kms.example.invalid",
+			DANE: TrustBootstrapDANEConfig{
+				ServerURL: "https://dane.example.invalid",
+				Hostname:  "dane.example.invalid",
+				DNSServer: "192.0.2.1:53",
+			},
+			Noise: TrustBootstrapNoiseConfig{
+				ServerAddr: "noise.example.invalid:9443",
+				ServerKey:  "c2VydmVyLWtleQ==",
+			},
+			SPKI: TrustBootstrapSPKIConfig{
+				ServerURL: "https://spki.example.invalid",
+				PinSHA256: "cGlu",
+			},
+			Direct: TrustBootstrapDirectConfig{ServerURL: "https://direct.example.invalid"},
+		},
+	}
+}
+
+// loadConfigText writes text to a configuration file and loads it.
+func loadConfigText(t *testing.T, text string) *Config {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
+	cfg, err := LoadFromPath(path)
+	require.NoError(t, err)
+	return cfg
+}
+
+func TestLoadFromPath_TrustSection(t *testing.T) {
+	assert.Equal(t, trustConfigValue(), loadConfigText(t, trustConfigYAML).Trust)
+}
+
+// TestLoadFromPath_WithoutTrustSection: a file that names no trust setting
+// loads the defaults, which leave the store path and the bootstrap empty.
+func TestLoadFromPath_WithoutTrustSection(t *testing.T) {
+	trust := loadConfigText(t, "log:\n  level: warn\n").Trust
+	assert.Equal(t, DefaultConfig().Trust, trust)
+	assert.Empty(t, trust.StorePath)
+	assert.Equal(t, TrustBootstrapConfig{}, trust.Bootstrap)
+}
+
+// TestLoadFromPath_TrustEnvironment: the trust settings follow the loader's
+// rule for every setting, where XKEY_ and the key win over the file.
+func TestLoadFromPath_TrustEnvironment(t *testing.T) {
+	t.Setenv("XKEY_TRUST_STORE_PATH", "/env/trust")
+	t.Setenv("XKEY_TRUST_BOOTSTRAP_METHOD_ORDER", "noise,dane")
+	t.Setenv("XKEY_TRUST_BOOTSTRAP_NOISE_SERVER_ADDR", "env.example.invalid:9443")
+
+	trust := loadConfigText(t, trustConfigYAML).Trust
+	assert.Equal(t, "/env/trust", trust.StorePath)
+	assert.Equal(t, []string{"noise", "dane"}, trust.Bootstrap.MethodOrder)
+	assert.Equal(t, "env.example.invalid:9443", trust.Bootstrap.Noise.ServerAddr)
+	assert.Equal(t, "https://kms.example.invalid", trust.Bootstrap.ServerURL)
+}
+
+// TestLoadFromPath_TrustUnparsableTimeout: the bootstrap refuses a timeout it
+// cannot parse; loading the file for any other command does not.
+func TestLoadFromPath_TrustUnparsableTimeout(t *testing.T) {
+	cfg := loadConfigText(t, "trust:\n  bootstrap:\n    per_method_timeout: soon\n")
+	assert.Equal(t, "soon", cfg.Trust.Bootstrap.PerMethodTimeout)
+}
+
+func TestTrustConfigYAMLRoundtrip(t *testing.T) {
+	original := DefaultConfig()
+	original.Trust = trustConfigValue()
+
+	data, err := yaml.Marshal(original)
+	require.NoError(t, err)
+	loaded := loadConfigText(t, string(data)).Trust
+	assert.Equal(t, original.Trust.StorePath, loaded.StorePath)
+	assert.Equal(t, original.Trust.Bootstrap, loaded.Bootstrap)
 }
 
 func TestConfigYAMLRoundtrip(t *testing.T) {

@@ -249,6 +249,60 @@ type PasswordProtectionConfig struct {
 type TrustConfig struct {
 	Roots       []string `yaml:"roots" json:"roots" mapstructure:"roots"`
 	SystemTrust bool     `yaml:"system_trust" json:"system_trust" mapstructure:"system_trust"`
+
+	// StorePath is the directory of the CLI's trust store. Empty means the
+	// trust directory under the xKey data directory.
+	StorePath string `yaml:"store_path,omitempty" json:"store_path,omitempty" mapstructure:"store_path"`
+
+	// Bootstrap holds the settings of `xkey trust bootstrap`.
+	Bootstrap TrustBootstrapConfig `yaml:"bootstrap,omitempty" json:"bootstrap" mapstructure:"bootstrap"`
+}
+
+// TrustBootstrapConfig holds the settings of `xkey trust bootstrap`. The
+// command checks them, not Validate: a fault here must not stop the commands
+// that never read this section.
+type TrustBootstrapConfig struct {
+	// MethodOrder lists the methods to try, in order: dane, noise, spki, direct.
+	MethodOrder []string `yaml:"method_order,omitempty" json:"method_order,omitempty" mapstructure:"method_order"`
+
+	// PerMethodTimeout is a Go duration ("10s"). It is a string so that a
+	// value that cannot be parsed fails the bootstrap and not every load.
+	PerMethodTimeout string `yaml:"per_method_timeout,omitempty" json:"per_method_timeout,omitempty" mapstructure:"per_method_timeout"`
+
+	// ServerURL is the server every method bootstraps from. The server_url of
+	// a method enables that method and must not differ from it.
+	ServerURL string `yaml:"server_url,omitempty" json:"server_url,omitempty" mapstructure:"server_url"`
+
+	DANE   TrustBootstrapDANEConfig   `yaml:"dane,omitempty" json:"dane" mapstructure:"dane"`
+	Noise  TrustBootstrapNoiseConfig  `yaml:"noise,omitempty" json:"noise" mapstructure:"noise"`
+	SPKI   TrustBootstrapSPKIConfig   `yaml:"spki,omitempty" json:"spki" mapstructure:"spki"`
+	Direct TrustBootstrapDirectConfig `yaml:"direct,omitempty" json:"direct" mapstructure:"direct"`
+}
+
+// TrustBootstrapDANEConfig holds the settings of the DANE/TLSA method.
+type TrustBootstrapDANEConfig struct {
+	ServerURL string `yaml:"server_url,omitempty" json:"server_url,omitempty" mapstructure:"server_url"`
+	Hostname  string `yaml:"hostname,omitempty" json:"hostname,omitempty" mapstructure:"hostname"`
+	DNSServer string `yaml:"dns_server,omitempty" json:"dns_server,omitempty" mapstructure:"dns_server"`
+}
+
+// TrustBootstrapNoiseConfig holds the settings of the Noise method.
+type TrustBootstrapNoiseConfig struct {
+	ServerAddr string `yaml:"server_addr,omitempty" json:"server_addr,omitempty" mapstructure:"server_addr"`
+
+	// ServerKey is the hex-encoded static public key of the server.
+	ServerKey string `yaml:"server_key,omitempty" json:"server_key,omitempty" mapstructure:"server_key"`
+}
+
+// TrustBootstrapSPKIConfig holds the settings of the SPKI-pinned TLS method.
+type TrustBootstrapSPKIConfig struct {
+	ServerURL string `yaml:"server_url,omitempty" json:"server_url,omitempty" mapstructure:"server_url"`
+	PinSHA256 string `yaml:"pin_sha256,omitempty" json:"pin_sha256,omitempty" mapstructure:"pin_sha256"`
+}
+
+// TrustBootstrapDirectConfig holds the settings of the plain HTTPS method.
+type TrustBootstrapDirectConfig struct {
+	ServerURL string `yaml:"server_url,omitempty" json:"server_url,omitempty" mapstructure:"server_url"`
 }
 
 // AttestationConfig holds attestation authority settings.
