@@ -19,6 +19,7 @@ package oath
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base32"
 	"encoding/json"
 	"errors"
@@ -109,6 +110,10 @@ var (
 	ErrProtectedMemory = errors.New("oath: protected memory allocation failed")
 )
 
+// newSecretBuffer puts a secret in protected memory. Tests replace it to make
+// the allocation fail.
+var newSecretBuffer = secure.NewBufferFromBytes
+
 // Credential represents an OATH TOTP/HOTP credential.
 type Credential struct {
 	// ID is a unique identifier for this credential.
@@ -180,7 +185,7 @@ func (c *Credential) setSecretBytes(b []byte) error {
 		c.secret = nil
 		return nil
 	}
-	buf, err := secure.NewBufferFromBytes(b)
+	buf, err := newSecretBuffer(b)
 	if err != nil {
 		secure.Wipe(b)
 		return &SentinelCauseError{Sentinel: ErrProtectedMemory, Cause: err}
@@ -222,6 +227,40 @@ func (c *Credential) Secret() ([]byte, error) {
 // HasSecret reports whether the credential holds a shared secret.
 func (c *Credential) HasSecret() bool {
 	return c != nil && c.secret != nil
+}
+
+// clone returns a copy of c whose secret is in a buffer that c does not use.
+// When reuse holds the same secret, the copy takes the buffer of reuse;
+// otherwise it gets a new one. reuse may be nil.
+func (c *Credential) clone(reuse *Credential) (*Credential, error) {
+	out := *c
+	out.secret = nil
+	secret, err := c.Secret()
+	if err != nil {
+		return nil, err
+	}
+	defer secure.Wipe(secret)
+	if len(secret) == 0 {
+		return &out, nil
+	}
+	if reuse.holdsSecret(secret) {
+		out.secret = reuse.secret
+		return &out, nil
+	}
+	if err := out.setSecretBytes(secret); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// holdsSecret reports whether the secret of c is the given one.
+func (c *Credential) holdsSecret(secret []byte) bool {
+	own, err := c.secretCopy()
+	if err != nil {
+		return false
+	}
+	defer secure.Wipe(own)
+	return subtle.ConstantTimeCompare(own, secret) == 1
 }
 
 // credentialJSON is the persisted JSON form of Credential. It exists so the

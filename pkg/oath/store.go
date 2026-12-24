@@ -62,9 +62,12 @@ type FileStore struct {
 	// saved holds the values of each credential as they are in the file.
 	// Get and List hand out the pointers in creds, so a caller can change a
 	// credential before it calls Update; saved is what a failed Update goes
-	// back to. The secret is shared with creds, not copied: it is in locked
-	// memory, which is limited.
-	saved map[string]Credential
+	// back to. Each record has its own secret buffer, which the store never
+	// hands out, so nothing a caller does can destroy it.
+	saved map[string]*Credential
+
+	// write replaces the file. Tests set it to act while a save runs.
+	write func(path string, data []byte, perm os.FileMode) error
 }
 
 // storeData is the JSON structure for the credential file.
@@ -84,6 +87,7 @@ func NewFileStore(path string) (*FileStore, error) {
 	store := &FileStore{
 		path:  path,
 		creds: make(map[string]*Credential),
+		write: fsutil.WriteFileAtomic,
 	}
 
 	// Load existing credentials if file exists
@@ -200,11 +204,19 @@ func (s *FileStore) Update(cred *Credential) error {
 		return ErrCredentialNotFound
 	}
 
-	s.creds[cred.ID] = cred
-	if err := s.save(); err != nil {
-		s.restoreSaved(cred.ID)
+	// The copy to go back to is made first: once the save has failed, there
+	// may be no protected memory left for it.
+	undo, err := s.saved[cred.ID].clone(nil)
+	if err != nil {
 		return err
 	}
+
+	s.creds[cred.ID] = cred
+	if err := s.save(); err != nil {
+		s.creds[cred.ID] = undo
+		return err
+	}
+	undo.secret.Destroy()
 	return nil
 }
 
@@ -251,32 +263,30 @@ func (s *FileStore) deleteAndSave(id string) error {
 	return nil
 }
 
-// restoreSaved puts the last saved values of a credential back in the store,
-// in a new Credential: the caller may still hold, and have changed, the one
-// that was there. Must be called with the write lock held.
-func (s *FileStore) restoreSaved(id string) {
-	old := s.saved[id]
-	if !old.secret.IsAlive() {
-		// The caller replaced the secret through the store's own pointer,
-		// which destroyed the saved one. The file still has it.
-		if creds, err := s.read(); err == nil {
-			for _, cred := range creds {
-				if cred.ID == id {
-					old = *cred
-				} else {
-					cred.secret.Destroy()
-				}
-			}
+// snapshot copies the current values of every credential. A record takes the
+// secret buffer of the saved record when the secret did not change, so a save
+// needs new protected memory only for a new secret.
+func (s *FileStore) snapshot() (map[string]*Credential, error) {
+	records := make(map[string]*Credential, len(s.creds))
+	for id, cred := range s.creds {
+		record, err := cred.clone(s.saved[id])
+		if err != nil {
+			destroySecrets(records, s.saved)
+			return nil, err
 		}
+		records[id] = record
 	}
-	s.creds[id] = &old
+	return records, nil
 }
 
-// markSaved records the current credentials as the ones in the file.
-func (s *FileStore) markSaved() {
-	s.saved = make(map[string]Credential, len(s.creds))
-	for id, cred := range s.creds {
-		s.saved[id] = *cred
+// destroySecrets destroys the secret of each record, except the buffers that
+// the record with the same ID in keep uses.
+func destroySecrets(records, keep map[string]*Credential) {
+	for id, record := range records {
+		if kept, ok := keep[id]; ok && kept.secret == record.secret {
+			continue
+		}
+		record.secret.Destroy()
 	}
 }
 
@@ -290,6 +300,9 @@ func (s *FileStore) Close() error {
 	}
 
 	s.closed = true
+	// The credentials in creds are not destroyed: a caller may hold them.
+	destroySecrets(s.saved, nil)
+	s.saved = nil
 	return nil
 }
 
@@ -304,9 +317,8 @@ func (s *FileStore) load() error {
 	for _, cred := range creds {
 		s.creds[cred.ID] = cred
 	}
-	s.markSaved()
-
-	return nil
+	s.saved, err = s.snapshot()
+	return err
 }
 
 // read returns the credentials that are in the file.
@@ -324,11 +336,18 @@ func (s *FileStore) read() ([]*Credential, error) {
 	return sd.Credentials, nil
 }
 
-// save writes credentials to the file.
+// save writes the credentials to the file. It takes their values once: the
+// values it writes are the ones it keeps as saved, also when a caller changes
+// a credential while the save runs.
 func (s *FileStore) save() error {
-	creds := make([]*Credential, 0, len(s.creds))
-	for _, cred := range s.creds {
-		creds = append(creds, cred)
+	records, err := s.snapshot()
+	if err != nil {
+		return err
+	}
+
+	creds := make([]*Credential, 0, len(records))
+	for _, record := range records {
+		creds = append(creds, record)
 	}
 
 	// Sort for consistent output
@@ -338,14 +357,16 @@ func (s *FileStore) save() error {
 
 	sd := storeData{Credentials: creds}
 	data, err := json.MarshalIndent(sd, "", "  ")
+	if err == nil {
+		err = s.write(s.path, data, 0600)
+	}
 	if err != nil {
+		destroySecrets(records, s.saved)
 		return err
 	}
 
-	if err := fsutil.WriteFileAtomic(s.path, data, 0600); err != nil {
-		return err
-	}
-	s.markSaved()
+	destroySecrets(s.saved, records)
+	s.saved = records
 	return nil
 }
 
