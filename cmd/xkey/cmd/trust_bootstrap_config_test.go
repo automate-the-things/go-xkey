@@ -17,8 +17,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -79,12 +81,46 @@ func bundleHandler(bundle []byte) http.Handler {
 	})
 }
 
-// startBundleServer serves bundle over loopback HTTP and returns the URL.
+// startBundleServer serves bundle over loopback HTTPS and returns the URL.
+// The test process trusts the certificate of the server until t ends.
 func startBundleServer(t *testing.T, bundle []byte) string {
 	t.Helper()
-	srv := httptest.NewServer(bundleHandler(bundle))
+	srv := httptest.NewTLSServer(bundleHandler(bundle))
 	t.Cleanup(srv.Close)
+	trustServerCertificate(t, srv.Certificate())
 	return srv.URL
+}
+
+// trustServerCertificate makes the default HTTP transport of the test process
+// verify servers against cert, in place of the roots of the system, until t
+// ends.
+func trustServerCertificate(t *testing.T, cert *x509.Certificate) {
+	t.Helper()
+	previous := http.DefaultTransport
+	transport := previous.(*http.Transport).Clone()
+	roots := x509.NewCertPool()
+	roots.AddCert(cert)
+	transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+	http.DefaultTransport = transport
+	t.Cleanup(func() {
+		http.DefaultTransport = previous
+		transport.CloseIdleConnections()
+	})
+}
+
+// trustStoreContent returns the content of every file below dir by its path.
+func trustStoreContent(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	files := make(map[string]string)
+	require.NoError(t, filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		content, err := os.ReadFile(path)
+		files[path] = string(content)
+		return err
+	}))
+	return files
 }
 
 // startPinnedBundleServer serves bundle over HTTPS and returns the URL and
@@ -162,6 +198,135 @@ func TestTrustBootstrap_ConfigFileDirect(t *testing.T) {
 	requireStoredCertificates(t, storeDir, 1)
 	assert.NoDirExists(t, filepath.Join(os.Getenv("XKEY_DATA_DIR"), trustDataSubdir))
 	assert.Zero(t, noiseConnections.Load(), "the noise method is not in method_order")
+}
+
+// TestTrustBootstrap_ConfigFileDirectUnknownCertificate: the direct method
+// refuses a server whose certificate the process does not trust.
+func TestTrustBootstrap_ConfigFileDirectUnknownCertificate(t *testing.T) {
+	serverURL, _ := startPinnedBundleServer(t, newTestCertificatePEM(t, "Unknown Server CA"))
+	storeDir := filepath.Join(t.TempDir(), "trust")
+	_, err := executeTrustBootstrap(t, fmt.Sprintf(`trust:
+  store_path: %q
+  bootstrap:
+    method_order: [direct]
+    server_url: %q
+    direct: {server_url: %q}
+`, storeDir, serverURL, serverURL))
+	require.ErrorIs(t, err, ErrTrustBootstrapFailed)
+	assert.NoDirExists(t, storeDir)
+}
+
+// TestTrustBootstrap_RefusesServerURLNotHTTPS: an http server URL stops each
+// method before it connects, and the trust store keeps its content. The server
+// answers every method that would ask it.
+func TestTrustBootstrap_RefusesServerURLNotHTTPS(t *testing.T) {
+	var connections atomic.Int32
+	srv := httptest.NewUnstartedServer(bundleHandler(newTestCertificatePEM(t, "Plain Server CA")))
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			connections.Add(1)
+		}
+	}
+	srv.Start()
+	t.Cleanup(srv.Close)
+
+	storeDir := filepath.Join(t.TempDir(), "trust")
+	store, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: storeDir})
+	require.NoError(t, err)
+	_, err = store.ImportPEM(newTestCertificatePEM(t, "Existing CA"), truststore.BootstrapImportOptions("existing"))
+	require.NoError(t, err)
+	require.NoError(t, store.Close())
+	before := trustStoreContent(t, storeDir)
+	require.NotEmpty(t, before)
+
+	sections := map[string]string{
+		"dane":   "dane: {server_url: %q, hostname: kms.example.invalid, dns_server: \"127.0.0.1:1\"}",
+		"noise":  "noise: {server_addr: %q, server_key: " + hex.EncodeToString(bytes.Repeat([]byte{9}, 32)) + "}",
+		"spki":   "spki: {server_url: %q, pin_sha256: " + hex.EncodeToString(make([]byte, 32)) + "}",
+		"direct": "direct: {server_url: %q}",
+	}
+	refused := func(t *testing.T, key, text string, args ...string) {
+		t.Helper()
+		_, err := executeTrustBootstrap(t, text, args...)
+		require.ErrorIs(t, err, ErrTrustBootstrapFailed)
+		require.ErrorIs(t, err, ErrTrustServerURLNotHTTPS)
+		assert.Contains(t, err.Error(), key)
+		assert.NotContains(t, err.Error(), srv.URL)
+		assert.Zero(t, connections.Load(), "the bootstrap connected to the server")
+		assert.Equal(t, before, trustStoreContent(t, storeDir))
+	}
+
+	for method, section := range sections {
+		methodURL := srv.URL
+		if method == "noise" {
+			methodURL = srv.Listener.Addr().String()
+		}
+		section = fmt.Sprintf(section, methodURL)
+
+		t.Run(method+"/shared URL", func(t *testing.T) {
+			refused(t, "trust.bootstrap.server_url", fmt.Sprintf(`trust:
+  store_path: %q
+  bootstrap:
+    server_url: %q
+    %s
+`, storeDir, srv.URL, section), "--method", method)
+		})
+		if method == "noise" {
+			continue
+		}
+		t.Run(method+"/method URL", func(t *testing.T) {
+			refused(t, "trust.bootstrap."+method+".server_url", fmt.Sprintf(`trust:
+  store_path: %q
+  bootstrap:
+    method_order: [%s]
+    server_url: https://kms.example.invalid
+    %s
+`, storeDir, method, section))
+		})
+	}
+
+	t.Run("environment", func(t *testing.T) {
+		t.Setenv("XKEY_TRUST_BOOTSTRAP_SERVER_URL", srv.URL)
+		t.Setenv("XKEY_TRUST_BOOTSTRAP_DIRECT_SERVER_URL", srv.URL)
+		refused(t, "trust.bootstrap.server_url", fmt.Sprintf(`trust:
+  store_path: %q
+  bootstrap:
+    method_order: [direct]
+    server_url: https://kms.example.invalid
+    direct: {server_url: https://kms.example.invalid}
+`, storeDir))
+	})
+}
+
+// TestBuildBootstrapConfig_ServerURLScheme: only https is accepted, in any
+// case.
+func TestBuildBootstrapConfig_ServerURLScheme(t *testing.T) {
+	for _, tt := range []struct {
+		url     string
+		refused bool
+	}{
+		{"https://kms.example.invalid", false},
+		{"HTTPS://kms.example.invalid", false},
+		{"", false},
+		{"http://kms.example.invalid", true},
+		{"HTTP://kms.example.invalid", true},
+		{" http://kms.example.invalid", true},
+		{"ftp://kms.example.invalid", true},
+		{"//kms.example.invalid", true},
+		{"kms.example.invalid:8443", true},
+		{"https://kms.example.invalid/%zz", true},
+	} {
+		t.Run(tt.url, func(t *testing.T) {
+			resetViperForTest(t)
+			setTrustConfig(t, "trust.bootstrap.server_url", tt.url)
+			_, err := buildBootstrapConfig(&cobra.Command{})
+			if tt.refused {
+				require.ErrorIs(t, err, ErrTrustServerURLNotHTTPS)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
 }
 
 // TestTrustBootstrap_ConfigFileSPKI: the server's certificate is accepted

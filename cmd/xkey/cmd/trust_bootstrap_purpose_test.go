@@ -39,7 +39,7 @@ func TestRunTrustBootstrap_FilesBundleUnderBootstrapCA(t *testing.T) {
 	resetViperForTest(t)
 
 	bundlePEM := newTestCertificatePEM(t, "Bootstrap Purpose CA")
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/ca/bootstrap" {
 			http.NotFound(w, r)
 			return
@@ -48,6 +48,7 @@ func TestRunTrustBootstrap_FilesBundleUnderBootstrapCA(t *testing.T) {
 		_, _ = w.Write(bundlePEM)
 	}))
 	defer srv.Close()
+	trustServerCertificate(t, srv.Certificate())
 
 	dir := t.TempDir()
 	viper.Set("trust.store_path", dir)

@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"sort"
 	"strings"
@@ -84,6 +85,10 @@ var (
 	// server_url that differs from the shared trust.bootstrap.server_url, which
 	// is the only one a bootstrap uses.
 	ErrTrustServerURLConflict = errors.New("trust: bootstrap method server URL differs from trust.bootstrap.server_url")
+
+	// ErrTrustServerURLNotHTTPS indicates that a server_url of the bootstrap
+	// settings has a scheme other than https.
+	ErrTrustServerURLNotHTTPS = errors.New("trust: bootstrap server URL must use https")
 
 	// ErrTrustClassifyFailed indicates a certificate reclassification failed.
 	ErrTrustClassifyFailed = errors.New("trust: classify failed")
@@ -1344,11 +1349,37 @@ func buildBootstrapConfig(cmd *cobra.Command) (*bootstrap.Config, error) {
 	// trust.bootstrap.server_url; bootstrap.Fetch returns
 	// bootstrap.ErrServerURLRequired if it is empty.
 	cfg.ServerURL = settings.ServerURL
+	if err := checkServerURLSchemes(&settings); err != nil {
+		return nil, err
+	}
 	if err := checkMethodServerURLs(&settings); err != nil {
 		return nil, err
 	}
 
 	return cfg, nil
+}
+
+// checkServerURLSchemes refuses every server_url that is set and is not an
+// https URL. The direct method relies on the web PKI to authenticate the
+// server, so the bundle must not travel over anything else. The error names
+// the setting and leaves out the URL, which can hold credentials.
+func checkServerURLSchemes(settings *xkeyconfig.TrustBootstrapConfig) error {
+	for _, setting := range []struct{ key, url string }{
+		{"trust.bootstrap.server_url", settings.ServerURL},
+		{"trust.bootstrap.dane.server_url", settings.DANE.ServerURL},
+		{"trust.bootstrap.spki.server_url", settings.SPKI.ServerURL},
+		{"trust.bootstrap.direct.server_url", settings.Direct.ServerURL},
+	} {
+		value := strings.TrimSpace(setting.url)
+		if value == "" {
+			continue
+		}
+		parsed, err := url.Parse(value)
+		if err != nil || !strings.EqualFold(parsed.Scheme, "https") {
+			return &DetailError{Err: ErrTrustServerURLNotHTTPS, Detail: ": " + setting.key}
+		}
+	}
+	return nil
 }
 
 // checkMethodServerURLs refuses a method's server_url that differs from the
