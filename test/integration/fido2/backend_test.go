@@ -322,7 +322,7 @@ func initTPM2BackendAdapter() (keybackend.FIDO2KeyBackend, error) {
 // wrapped in a BackendAdapter for integration testing. TestMain provides the
 // SoftHSM config and token directory, so the machine needs only the library.
 func newPKCS11BackendAdapter() (keybackend.FIDO2KeyBackend, error) {
-	library := envOrDefault("PKCS11_MODULE", "/usr/lib/softhsm/libsofthsm2.so")
+	library := pkcs11Library()
 	tokenLabel := envOrDefault("PKCS11_TOKEN_LABEL", "test-token")
 	pin := envOrDefault("PKCS11_PIN", "1234")
 	soPin := envOrDefault("PKCS11_SO_PIN", "1234")
@@ -361,6 +361,11 @@ func newPKCS11BackendAdapter() (keybackend.FIDO2KeyBackend, error) {
 	}
 
 	return keybackend.NewBackendAdapter(provider, xkms.BackendTypePKCS11), nil
+}
+
+// pkcs11Library returns the path of the PKCS#11 module that the tests load.
+func pkcs11Library() string {
+	return envOrDefault("PKCS11_MODULE", "/usr/lib/softhsm/libsofthsm2.so")
 }
 
 // envOrDefault reads an environment variable or returns the default value.
