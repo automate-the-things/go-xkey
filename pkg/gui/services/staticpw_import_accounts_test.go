@@ -15,6 +15,7 @@ package services
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -221,15 +222,74 @@ func TestStaticPasswordService_ImportPasswords_RecordsRefusedAccount(t *testing.
 func TestStaticPasswordService_ImportPasswords_ReportsFailedAccountRecord(t *testing.T) {
 	svc, _ := newTestStaticPWService(t)
 	svc.SetAuditLogger(&spwRecordingAuditLogger{logErr: errors.New("audit backend unavailable")})
-	SetImportAccountStore(svc, oath.NewMemoryStore())
+	accounts := oath.NewMemoryStore()
+	SetImportAccountStore(svc, accounts)
+
+	result, err := svc.ImportPasswords(ImportParams{FilePath: writeAccountImportFile(t), ImportTOTP: true})
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, result.TOTPImported)
+	requireAccountCount(t, accounts, 1)
+	require.Len(t, result.Errors, 1)
+	assert.Equal(t, "Mail", result.Errors[0].EntryName)
+	assert.Equal(t, pwimport.ErrAccountNotRecorded.Error(), result.Errors[0].Error)
+}
+
+// refusingAccountStore refuses each account with err and keeps the last one it
+// refused.
+type refusingAccountStore struct {
+	err     error
+	refused *oath.Credential
+}
+
+func (s *refusingAccountStore) Add(cred *oath.Credential) error {
+	s.refused = cred
+	return s.err
+}
+
+func TestStaticPasswordService_ImportPasswords_RecordHoldsNoErrorText(t *testing.T) {
+	const quoted = "otpauth://totp/Mail?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+	for _, tt := range []struct {
+		name string
+		err  error
+		want error
+	}{
+		{"unknown error", errors.New("cannot store " + quoted), pwimport.ErrAccountNotCreated},
+		{"known error", fmt.Errorf("%w: %s", oath.ErrInvalidURI, quoted), oath.ErrInvalidURI},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, _ := newTestStaticPWService(t)
+			rec := &spwRecordingAuditLogger{}
+			svc.SetAuditLogger(rec)
+			SetImportAccountStore(svc, &refusingAccountStore{err: tt.err})
+
+			_, err := svc.ImportPasswords(ImportParams{FilePath: writeAccountImportFile(t), ImportTOTP: true})
+
+			require.NoError(t, err)
+			require.Len(t, rec.entries, 1)
+			assert.False(t, rec.last().Success)
+			assert.Equal(t, tt.want.Error(), rec.last().Error)
+			event := fmt.Sprintf("%+v", rec.last())
+			assert.NotContains(t, event, "GEZDGNBVGY3TQOJQ")
+			assert.NotContains(t, event, "otpauth://")
+		})
+	}
+}
+
+func TestStaticPasswordService_ImportPasswords_DuplicateWithFailedRecordReleasesSecret(t *testing.T) {
+	svc, _ := newTestStaticPWService(t)
+	svc.SetAuditLogger(&spwRecordingAuditLogger{logErr: errors.New("audit backend unavailable")})
+	accounts := &refusingAccountStore{err: oath.ErrCredentialExists}
+	SetImportAccountStore(svc, accounts)
 
 	result, err := svc.ImportPasswords(ImportParams{FilePath: writeAccountImportFile(t), ImportTOTP: true})
 
 	require.NoError(t, err)
 	assert.Zero(t, result.TOTPImported)
 	require.Len(t, result.Errors, 1)
-	assert.Equal(t, "Mail", result.Errors[0].EntryName)
-	assert.Equal(t, pwimport.ErrAccountNotCreated.Error(), result.Errors[0].Error)
+	assert.Contains(t, result.Errors[0].Error, oath.ErrCredentialExists.Error())
+	require.NotNil(t, accounts.refused)
+	assert.False(t, accounts.refused.HasSecret(), "the refused account keeps its secret")
 }
 
 func TestAuditedAccountStore_AddReturnsTheLoggersError(t *testing.T) {
@@ -240,6 +300,11 @@ func TestAuditedAccountStore_AddReturnsTheLoggersError(t *testing.T) {
 	cred, err := oath.ParseURI("otpauth://totp/Example:alice@example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA256&issuer=Example")
 	require.NoError(t, err)
 
-	require.ErrorIs(t, store.Add(cred), logErr, "added account")
-	require.ErrorIs(t, store.Add(cred), logErr, "refused account")
+	added := store.Add(cred)
+	require.ErrorIs(t, added, logErr, "added account")
+	require.ErrorIs(t, added, pwimport.ErrAccountNotRecorded, "added account")
+	refused := store.Add(cred)
+	require.ErrorIs(t, refused, logErr, "refused account")
+	require.ErrorIs(t, refused, oath.ErrCredentialExists, "refused account")
+	require.NotErrorIs(t, refused, pwimport.ErrAccountNotRecorded, "refused account")
 }

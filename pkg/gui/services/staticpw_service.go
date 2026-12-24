@@ -1223,8 +1223,9 @@ type auditedAccountStore struct {
 	auditLog *atomic.Pointer[audit.Logger]
 }
 
-// Add adds cred and records the outcome. It returns the audit log's error when
-// the record cannot be written, and otherwise the store's.
+// Add adds cred and records the outcome. When the record cannot be written, the
+// error wraps the audit log's error and either pwimport.ErrAccountNotRecorded,
+// for an account the store keeps, or the store's error.
 func (s *auditedAccountStore) Add(cred *oath.Credential) error {
 	err := s.accounts.Add(cred)
 	p := s.auditLog.Load()
@@ -1238,12 +1239,23 @@ func (s *auditedAccountStore) Add(cred *oath.Credential) error {
 		Details:   map[string]any{"issuer": cred.Issuer, "account": cred.AccountName},
 	}
 	if err != nil {
-		entry.Error = err.Error()
+		// The text of err could quote the otpauth URL, so only fixed texts
+		// go into the record.
+		cause := pwimport.AccountErrorCause(err)
+		if cause == nil {
+			cause = pwimport.ErrAccountNotCreated
+		}
+		entry.Error = cause.Error()
 	}
-	if auditErr := (*p).Log(entry); auditErr != nil {
-		return auditErr
+	auditErr := (*p).Log(entry)
+	switch {
+	case auditErr == nil:
+		return err
+	case err == nil:
+		return &pwimport.SentinelCauseError{Sentinel: pwimport.ErrAccountNotRecorded, Cause: auditErr}
+	default:
+		return errors.Join(err, auditErr)
 	}
-	return err
 }
 
 // newImporter creates a new pwimport.Importer with the current password store

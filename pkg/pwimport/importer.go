@@ -30,9 +30,14 @@ import (
 // entry is left as it is.
 var ErrReadOnlyEntry = errors.New("pwimport: existing entry is read-only")
 
+// ErrAccountNotRecorded reports that the OATH account of an entry was created
+// and its audit record was not written.
+var ErrAccountNotRecorded = errors.New("pwimport: OATH account created, but its audit record was not written")
+
 // AccountStore receives the OATH accounts an import creates. Add must refuse an
-// account that exists already with oath.ErrCredentialExists. Every oath.Store
-// is an AccountStore.
+// account that exists already with oath.ErrCredentialExists, and may return
+// ErrAccountNotRecorded only for an account it keeps. Every oath.Store is an
+// AccountStore.
 type AccountStore interface {
 	Add(cred *oath.Credential) error
 }
@@ -166,14 +171,16 @@ func (i *Importer) Import(ctx context.Context, opts *ImportOptions) (*ImportResu
 		result.Imported++
 
 		if entry.HasTOTP && opts.ImportTOTP {
-			if err := i.createAccount(entry.TOTPURL); err != nil {
+			err := i.createAccount(entry.TOTPURL)
+			if err != nil {
 				result.Errors = append(result.Errors, ImportError{
 					EntryName: sp.Name,
 					Error:     err.Error(),
 				})
-				continue
 			}
-			result.TOTPImported++
+			if err == nil || errors.Is(err, ErrAccountNotRecorded) {
+				result.TOTPImported++
+			}
 		}
 	}
 
@@ -200,8 +207,9 @@ func (i *Importer) save(sp, existing *xkms.StaticPassword) error {
 	return err
 }
 
-// createAccount creates the OATH account that uri describes. The returned error
-// never holds uri or its secret.
+// createAccount creates the OATH account that uri describes. The account exists
+// when the error is nil or ErrAccountNotRecorded. The returned error never holds
+// uri or its secret.
 func (i *Importer) createAccount(uri string) error {
 	if i.accounts == nil {
 		return ErrNoAccountStore
@@ -211,6 +219,9 @@ func (i *Importer) createAccount(uri string) error {
 		return accountError(err)
 	}
 	if err := i.accounts.Add(cred); err != nil {
+		if errors.Is(err, ErrAccountNotRecorded) {
+			return ErrAccountNotRecorded
+		}
 		// Only this error proves that the store did not keep cred, so only
 		// here may its protected secret be released.
 		if errors.Is(err, oath.ErrCredentialExists) {
@@ -223,7 +234,7 @@ func (i *Importer) createAccount(uri string) error {
 	return nil
 }
 
-// accountErrors are the causes accountError names.
+// accountErrors are the causes AccountErrorCause names.
 var accountErrors = []error{
 	oath.ErrCredentialExists,
 	oath.ErrInvalidURI,
@@ -238,15 +249,28 @@ var accountErrors = []error{
 	oath.ErrProtectedMemory,
 	oath.ErrStoreNotInitialized,
 	oath.ErrStoreClosed,
+	oath.ErrStoreNotFound,
+	oath.ErrBackendStoreClosed,
+	oath.ErrDuplicateCredential,
+}
+
+// AccountErrorCause returns the known error of pkg/oath that err wraps, or nil.
+// The text of that error is fixed, whereas err could quote the URL or the
+// secret.
+func AccountErrorCause(err error) error {
+	for _, known := range accountErrors {
+		if errors.Is(err, known) {
+			return known
+		}
+	}
+	return nil
 }
 
 // accountError returns ErrAccountNotCreated with the known cause of err. It
 // keeps nothing else of err, whose text could quote the URL or the secret.
 func accountError(err error) error {
-	for _, known := range accountErrors {
-		if errors.Is(err, known) {
-			return &SentinelCauseError{Sentinel: ErrAccountNotCreated, Cause: known}
-		}
+	if cause := AccountErrorCause(err); cause != nil {
+		return &SentinelCauseError{Sentinel: ErrAccountNotCreated, Cause: cause}
 	}
 	return ErrAccountNotCreated
 }

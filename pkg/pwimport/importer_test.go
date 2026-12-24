@@ -825,6 +825,24 @@ func TestImporter_Import_AccountStoreErrorIsNotQuoted(t *testing.T) {
 	}
 }
 
+func TestImporter_Import_CountsAccountWithoutRecord(t *testing.T) {
+	totpURL := "otpauth://totp/alice?secret=" + helloBase32
+	imp := newTestImporter(t)
+	imp.SetAccountStore(&recordingAccountStore{
+		err: &SentinelCauseError{Sentinel: ErrAccountNotRecorded, Cause: errors.New("cannot record " + totpURL)},
+	})
+
+	result := importTOTPEntry(t, imp, totpURL, ImportOptions{ImportTOTP: true})
+
+	if result.Imported != 1 || result.TOTPImported != 1 {
+		t.Errorf("Imported, TOTPImported = %d, %d, want 1, 1", result.Imported, result.TOTPImported)
+	}
+	want := ImportError{EntryName: "Mail", Error: ErrAccountNotRecorded.Error()}
+	if len(result.Errors) != 1 || result.Errors[0] != want {
+		t.Errorf("Errors = %v, want one line %v", result.Errors, want)
+	}
+}
+
 func TestImporter_Import_NoAccountStore(t *testing.T) {
 	imp := NewImporter(newTestPasswordStore(t, xkms.NewStorageMemory()))
 
