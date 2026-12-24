@@ -14,11 +14,16 @@
 package services
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
 	"testing"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/automate-the-things/go-xkey/pkg/backendregistry"
+	"github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -200,4 +205,354 @@ func TestPKCS11Service_SyncSlotBackends_NilRegistryIsNoOp(t *testing.T) {
 	assert.Equal(t, "mod-1", moduleID)
 
 	require.NoError(t, svc.UnregisterModule(moduleID))
+}
+
+const mockLibraryPath = "/mock/libpkcs11.so"
+
+// mockToken returns a slot that holds an initialized token.
+func mockToken(slotID uint, label string) xkms.PKCS11SlotInfo {
+	return xkms.PKCS11SlotInfo{SlotID: slotID, TokenPresent: true, Initialized: true, Label: label}
+}
+
+// newStatefulModuleService returns a service whose mock manager holds the
+// module "mod-1" and keeps track of its connections. The slots of the
+// returned module are what the next refresh reports.
+func newStatefulModuleService(t *testing.T, slots ...xkms.PKCS11SlotInfo) (*PKCS11Service, *backendregistry.MemoryRegistry, *xkms.PKCS11ModuleInfo) {
+	t.Helper()
+	isolateHome(t)
+
+	mod := mockModuleInfo("mod-1", slots...)
+	loaded := false
+	mock := &pkcs11MockManager{available: true}
+	setLoaded := func(v bool) {
+		loaded = v
+		mock.listModulesResult = nil
+		if v {
+			mock.listModulesResult = []xkms.PKCS11ModuleInfo{*mod}
+		}
+	}
+	mock.registerFn = func(string, string) (string, error) {
+		setLoaded(true)
+		return mod.ID, nil
+	}
+	mock.getModuleFn = func(moduleID string) (*xkms.PKCS11ModuleInfo, error) {
+		if !loaded || moduleID != mod.ID {
+			return nil, errors.New(moduleNotFoundText)
+		}
+		return mod, nil
+	}
+	mock.unregisterFn = func(moduleID string) error {
+		if !loaded || moduleID != mod.ID {
+			return errors.New(moduleNotFoundText)
+		}
+		setLoaded(false)
+		return nil
+	}
+	mock.refreshSlotsFn = func(string) ([]xkms.PKCS11SlotInfo, error) { return mod.Slots, nil }
+	mock.connectFn = func(moduleID string, slotID uint, _, _ string) (xkms.PKCS11ManagerBackend, error) {
+		conn := &xkms.PKCS11Connection{ModuleID: moduleID, SlotID: slotID}
+		mock.listConnectionResult = append(mock.listConnectionResult, conn)
+		return nil, nil
+	}
+	mock.disconnectFn = func(moduleID string, slotID uint) error {
+		mock.listConnectionResult = slices.DeleteFunc(mock.listConnectionResult, func(c *xkms.PKCS11Connection) bool {
+			return c.ModuleID == moduleID && c.SlotID == slotID
+		})
+		return nil
+	}
+
+	svc := newPKCS11ServiceWithMock(mock)
+	registry := backendregistry.NewMemoryRegistry()
+	svc.SetRegistry(registry)
+	return svc, registry, mod
+}
+
+// registryStates maps every registry entry to its state.
+func registryStates(registry backendregistry.Registry) map[string]backendregistry.BackendState {
+	states := make(map[string]backendregistry.BackendState)
+	for _, rb := range registry.List() {
+		states[rb.ID] = rb.State()
+	}
+	return states
+}
+
+// configureModule stores a pkcs11 backend under an ID of its own and
+// registers its module-level entry, as App.populateBackendRegistry does.
+func configureModule(t *testing.T, registry backendregistry.Registry, id, libraryPath string) {
+	t.Helper()
+	ucfg, err := config.Load()
+	require.NoError(t, err)
+	ucfg.Backends.Local = append(ucfg.Backends.Local, config.LocalBackendConfig{
+		ID: id, Category: "pkcs11", Name: id,
+		PKCS11: &config.PKCS11BackendConfig{LibraryPath: libraryPath},
+	})
+	require.NoError(t, config.Save(ucfg))
+
+	rb := &backendregistry.RegisteredBackend{
+		ID: id, Location: backendregistry.LocationLocal, Category: backendregistry.CategoryPKCS11,
+		DisplayName: id, Metadata: map[string]string{},
+	}
+	rb.SetState(backendregistry.StateOffline)
+	require.NoError(t, registry.Register(rb))
+}
+
+// setDefaults adds entries to backends.defaults.
+func setDefaults(t *testing.T, defaults map[string]string) {
+	t.Helper()
+	ucfg, err := config.Load()
+	require.NoError(t, err)
+	if ucfg.Backends.Defaults == nil {
+		ucfg.Backends.Defaults = make(map[string]string)
+	}
+	for k, v := range defaults {
+		ucfg.Backends.Defaults[k] = v
+	}
+	require.NoError(t, config.Save(ucfg))
+}
+
+// countRemovalSaves counts the saves UnregisterModule makes.
+func countRemovalSaves(t *testing.T) *int {
+	t.Helper()
+	saves := 0
+	saveModuleRemoval = func(cfg *config.Config) error {
+		saves++
+		return config.Save(cfg)
+	}
+	t.Cleanup(func() { saveModuleRemoval = config.Save })
+	return &saves
+}
+
+// localBackendIDs lists the configured pkcs11 backends.
+func localBackendIDs(t *testing.T) []string {
+	t.Helper()
+	ucfg, err := config.Load()
+	require.NoError(t, err)
+	ids := []string{}
+	for _, lb := range ucfg.Backends.Local {
+		if lb.Category == "pkcs11" {
+			ids = append(ids, lb.ID)
+		}
+	}
+	return ids
+}
+
+// TestPKCS11Service_UnregisterModule_RemovesEveryTrace removes a module that
+// is configured twice, under the manager's ID and under an ID of its own, by
+// either ID.
+func TestPKCS11Service_UnregisterModule_RemovesEveryTrace(t *testing.T) {
+	for _, removeID := range []string{"mod-1", "my-token"} {
+		t.Run(removeID, func(t *testing.T) {
+			svc, registry, _ := newStatefulModuleService(t, mockToken(0, "A"), mockToken(3, "B"))
+			configureModule(t, registry, "my-token", mockLibraryPath)
+			configureModule(t, registry, "other", "/mock/other.so")
+			_, err := svc.RegisterModule(mockLibraryPath, "Mock Module")
+			require.NoError(t, err)
+			setDefaults(t, map[string]string{
+				"signing": "mod-1", "piv": "my-token", "sealing": "other",
+			})
+			require.ElementsMatch(t, []string{"mod-1", "my-token", "other"}, localBackendIDs(t))
+			svc.testedModules = map[string]string{mockLibraryPath: "mod-1"}
+			saves := countRemovalSaves(t)
+
+			require.NoError(t, svc.UnregisterModule(removeID))
+
+			assert.Equal(t, 1, *saves)
+			assert.Equal(t, []string{"other"}, localBackendIDs(t))
+			ucfg, err := config.Load()
+			require.NoError(t, err)
+			assert.Equal(t, "other", ucfg.Backends.Defaults["sealing"])
+			for _, purpose := range []string{"signing", "piv"} {
+				assert.NotContains(t, ucfg.Backends.Defaults, purpose)
+			}
+			assert.Equal(t, map[string]backendregistry.BackendState{
+				"other": backendregistry.StateOffline,
+			}, registryStates(registry))
+			assert.Empty(t, svc.ListModules())
+			assert.Empty(t, svc.testedModules)
+		})
+	}
+}
+
+// TestPKCS11Service_UnregisterModule_LibraryNotLoaded removes a configured
+// module that the manager never loaded.
+func TestPKCS11Service_UnregisterModule_LibraryNotLoaded(t *testing.T) {
+	svc, registry, _ := newStatefulModuleService(t)
+	configureModule(t, registry, "broken", "/mock/missing.so")
+	saves := countRemovalSaves(t)
+
+	require.NoError(t, svc.UnregisterModule("broken"))
+
+	assert.Equal(t, 1, *saves)
+	assert.Empty(t, localBackendIDs(t))
+	assert.Empty(t, registry.List())
+
+	assert.ErrorContains(t, svc.UnregisterModule("broken"), moduleNotFoundText,
+		"a module nothing knows is still an error")
+	assert.Equal(t, 1, *saves)
+}
+
+// TestPKCS11Service_UnregisterModule_ManagerErrorKeepsModule verifies that
+// only "module not found" is passed over, and only when the manager really
+// does not list the module.
+func TestPKCS11Service_UnregisterModule_ManagerErrorKeepsModule(t *testing.T) {
+	for _, managerErr := range []error{errors.New("module is busy"), errors.New(moduleNotFoundText)} {
+		t.Run(managerErr.Error(), func(t *testing.T) {
+			svc, registry, _ := newStatefulModuleService(t, mockToken(0, "A"))
+			_, err := svc.RegisterModule(mockLibraryPath, "Mock Module")
+			require.NoError(t, err)
+			svc.manager.(*pkcs11MockManager).unregisterFn = func(string) error { return managerErr }
+			before := registryStates(registry)
+			saves := countRemovalSaves(t)
+
+			require.ErrorIs(t, svc.UnregisterModule("mod-1"), managerErr)
+
+			assert.Zero(t, *saves)
+			assert.Equal(t, []string{"mod-1"}, localBackendIDs(t))
+			assert.Equal(t, before, registryStates(registry))
+		})
+	}
+}
+
+// TestPKCS11Service_UnregisterModule_SaveFails verifies that a failed save is
+// returned and that the removal can be repeated.
+func TestPKCS11Service_UnregisterModule_SaveFails(t *testing.T) {
+	svc, registry, _ := newStatefulModuleService(t, mockToken(2, "A"))
+	_, err := svc.RegisterModule(mockLibraryPath, "Mock Module")
+	require.NoError(t, err)
+	require.NoError(t, svc.Connect("mod-1", 2, "1234", ""))
+
+	saveErr := errors.New("disk full")
+	saveModuleRemoval = func(*config.Config) error { return saveErr }
+	t.Cleanup(func() { saveModuleRemoval = config.Save })
+
+	err = svc.UnregisterModule("mod-1")
+	require.ErrorIs(t, err, ErrPKCS11ConfigPersistFailed)
+	require.ErrorIs(t, err, saveErr)
+	assert.Equal(t, map[string]backendregistry.BackendState{
+		"mod-1-slot-2": backendregistry.StateOffline,
+	}, registryStates(registry))
+
+	saveModuleRemoval = config.Save
+	require.NoError(t, svc.UnregisterModule("mod-1"))
+	assert.Empty(t, localBackendIDs(t))
+	assert.Empty(t, registry.List())
+}
+
+// TestPKCS11Service_UnregisterModule_ConfigUnreadable verifies that nothing
+// is removed when the configuration cannot be read.
+func TestPKCS11Service_UnregisterModule_ConfigUnreadable(t *testing.T) {
+	svc, registry, _ := newStatefulModuleService(t, mockToken(0, "A"))
+	_, err := svc.RegisterModule(mockLibraryPath, "Mock Module")
+	require.NoError(t, err)
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "xkey.yaml"), []byte("not: [valid yaml"), 0o600))
+	config.SetConfigDir(dir)
+
+	require.ErrorIs(t, svc.UnregisterModule("mod-1"), ErrPKCS11ConfigPersistFailed)
+	assert.Len(t, svc.ListModules(), 1)
+	assert.Len(t, registry.List(), 1)
+}
+
+// TestPKCS11Service_SlotState_FollowsConnection connects two slots of one
+// module, refreshes, and disconnects them one by one.
+func TestPKCS11Service_SlotState_FollowsConnection(t *testing.T) {
+	const ready, offline = backendregistry.StateReady, backendregistry.StateOffline
+	svc, registry, _ := newStatefulModuleService(t, mockToken(0, "A"), mockToken(3, "B"), mockToken(7, "C"))
+	configureModule(t, registry, "my-token", mockLibraryPath)
+	_, err := svc.RegisterModule(mockLibraryPath, "Mock Module")
+	require.NoError(t, err)
+
+	expect := func(step string, module, slot0, slot3, slot7 backendregistry.BackendState) {
+		t.Helper()
+		assert.Equal(t, map[string]backendregistry.BackendState{
+			"my-token": module, "mod-1-slot-0": slot0, "mod-1-slot-3": slot3, "mod-1-slot-7": slot7,
+		}, registryStates(registry), step)
+	}
+
+	expect("registered", offline, offline, offline, offline)
+	require.NoError(t, svc.Connect("mod-1", 3, "1234", ""))
+	expect("slot 3 connected", ready, offline, ready, offline)
+	require.NoError(t, svc.Connect("mod-1", 7, "1234", ""))
+	expect("slot 7 connected", ready, offline, ready, ready)
+	_, err = svc.RefreshSlots("mod-1")
+	require.NoError(t, err)
+	expect("refreshed", ready, offline, ready, ready)
+	require.NoError(t, svc.Disconnect("mod-1", 3))
+	expect("slot 3 disconnected", ready, offline, offline, ready)
+	require.NoError(t, svc.Disconnect("mod-1", 7))
+	expect("slot 7 disconnected", offline, offline, offline, offline)
+}
+
+// TestPKCS11Service_SlotState_FailedCallsKeepState verifies that a failed
+// connect or disconnect does not change what the registry shows.
+func TestPKCS11Service_SlotState_FailedCallsKeepState(t *testing.T) {
+	svc, registry, _ := newStatefulModuleService(t, mockToken(0, "A"), mockToken(3, "B"))
+	mock := svc.manager.(*pkcs11MockManager)
+	_, err := svc.RegisterModule(mockLibraryPath, "Mock Module")
+	require.NoError(t, err)
+	require.NoError(t, svc.Connect("mod-1", 3, "1234", ""))
+	before := registryStates(registry)
+
+	mock.connectFn = func(string, uint, string, string) (xkms.PKCS11ManagerBackend, error) {
+		return nil, errors.New("wrong PIN")
+	}
+	mock.disconnectFn = func(string, uint) error { return errors.New("token busy") }
+
+	require.Error(t, svc.Connect("mod-1", 0, "0000", ""))
+	require.Error(t, svc.Disconnect("mod-1", 3))
+	assert.Equal(t, before, registryStates(registry))
+}
+
+// TestPKCS11Service_RefreshSlots_ChangedTokens verifies that a refresh adds
+// an inserted token and drops a removed one, without a reconnect.
+func TestPKCS11Service_RefreshSlots_ChangedTokens(t *testing.T) {
+	svc, registry, mod := newStatefulModuleService(t, mockToken(0, "A"), mockToken(1, "B"))
+	configureModule(t, registry, "other", "/mock/other.so")
+	_, err := svc.RegisterModule(mockLibraryPath, "Mock Module")
+	require.NoError(t, err)
+	require.NoError(t, svc.Connect("mod-1", 1, "1234", ""))
+
+	mod.Slots = []xkms.PKCS11SlotInfo{{SlotID: 0}, mockToken(1, "B"), mockToken(2, "C")}
+	_, err = svc.RefreshSlots("mod-1")
+	require.NoError(t, err)
+
+	assert.Equal(t, map[string]backendregistry.BackendState{
+		"other":        backendregistry.StateOffline,
+		"mod-1-slot-1": backendregistry.StateReady,
+		"mod-1-slot-2": backendregistry.StateOffline,
+	}, registryStates(registry))
+}
+
+// TestPKCS11Service_RegisterModuleFromConfig_RegistryEntries verifies the
+// entries a restored module gets next to its configured one.
+func TestPKCS11Service_RegisterModuleFromConfig_RegistryEntries(t *testing.T) {
+	svc, registry, _ := newStatefulModuleService(t, mockToken(0, "A"), xkms.PKCS11SlotInfo{SlotID: 1}, mockToken(4, "B"))
+	configureModule(t, registry, "my-token", mockLibraryPath)
+
+	id, err := svc.RegisterModuleFromConfig("my-token", mockLibraryPath, "My Token")
+	require.NoError(t, err)
+	assert.Equal(t, "mod-1", id)
+
+	assert.Equal(t, map[string]backendregistry.BackendState{
+		"my-token":     backendregistry.StateOffline,
+		"mod-1-slot-0": backendregistry.StateOffline,
+		"mod-1-slot-4": backendregistry.StateOffline,
+	}, registryStates(registry))
+	assert.Equal(t, []string{"my-token"}, localBackendIDs(t), "a restore must not write the configuration")
+}
+
+// TestPKCS11Service_Close_RegistryEntries verifies that closing the service
+// drops the slot entries and keeps the configured ones.
+func TestPKCS11Service_Close_RegistryEntries(t *testing.T) {
+	svc, registry, _ := newStatefulModuleService(t, mockToken(0, "A"), mockToken(4, "B"))
+	configureModule(t, registry, "my-token", mockLibraryPath)
+	_, err := svc.RegisterModuleFromConfig("my-token", mockLibraryPath, "My Token")
+	require.NoError(t, err)
+	require.Len(t, registry.List(), 3)
+
+	require.NoError(t, svc.Close())
+
+	assert.Equal(t, map[string]backendregistry.BackendState{
+		"my-token": backendregistry.StateOffline,
+	}, registryStates(registry))
 }
