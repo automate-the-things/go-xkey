@@ -779,6 +779,14 @@ func (s *OIDCService) Login(providerName string) (*OIDCLoginResult, error) {
 		return &OIDCLoginResult{Success: false, Error: "state mismatch — possible CSRF attack"}, nil
 	}
 
+	// The script and the auto-refresh read the tokens from the store, so a
+	// login without one has failed: the code is not exchanged for tokens that
+	// nothing would keep.
+	if s.tokenStore == nil {
+		s.log.Warn("login failed: token store unavailable", "provider", providerName)
+		return &OIDCLoginResult{Success: false, Error: ErrOIDCTokenStoreUnavailable.Error()}, nil
+	}
+
 	// Exchange code for tokens.
 	tokenResp, err := client.Exchange(ctx, code, authOpts)
 	if err != nil {
@@ -804,12 +812,10 @@ func (s *OIDCService) Login(providerName string) (*OIDCLoginResult, error) {
 
 	// Store tokens. The script and the auto-refresh below both read them from
 	// the store, so a login whose tokens were not stored has failed.
-	if s.tokenStore != nil {
-		if storeErr := s.tokenStore.Save(entry.Issuer, tokenResp); storeErr != nil {
-			s.log.Warn("login failed: token store", "provider", providerName, "error", storeErr)
-			saveErr := &WrappedError{Msg: oidcTokenSaveContext, Err: storeErr}
-			return &OIDCLoginResult{Success: false, Error: saveErr.Error()}, nil
-		}
+	if storeErr := s.tokenStore.Save(entry.Issuer, tokenResp); storeErr != nil {
+		s.log.Warn("login failed: token store", "provider", providerName, "error", storeErr)
+		saveErr := &WrappedError{Msg: oidcTokenSaveContext, Err: storeErr}
+		return &OIDCLoginResult{Success: false, Error: saveErr.Error()}, nil
 	}
 
 	// Build token info.

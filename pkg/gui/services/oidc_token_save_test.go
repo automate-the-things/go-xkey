@@ -25,6 +25,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -103,63 +104,114 @@ func answerCallback(authURL string) error {
 	return resp.Body.Close()
 }
 
-// TestOIDCService_Login_TokenSave drives the whole login. A store that
-// refuses the tokens fails it, and neither the script nor the auto-refresh
-// starts; with a working store, or with none, it succeeds and both start.
+// loginOnFreePort logs in to provider "p" of the service that setup builds
+// for a free callback address. The login binds the address itself, so another
+// process can take the port first: a login that fails at the bind is set up
+// again on another port.
+func loginOnFreePort(t *testing.T, setup func(callback string) *OIDCService) (*OIDCService, *OIDCLoginResult) {
+	t.Helper()
+	const attempts = 5
+	var result *OIDCLoginResult
+	for range attempts {
+		probe, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		callback := probe.Addr().String()
+		require.NoError(t, probe.Close())
+
+		svc := setup(callback)
+		result = loginResult(t, svc, "p")
+		if !strings.HasPrefix(result.Error, "failed to start callback server") {
+			return svc, result
+		}
+	}
+	t.Fatalf("no callback port could be bound in %d attempts: %s", attempts, result.Error)
+	return nil, nil
+}
+
+// TestLoginOnFreePort_Collision proves a login whose callback port was taken
+// after the probe is set up again on another port.
+func TestLoginOnFreePort_Collision(t *testing.T) {
+	issuer := tokenIssuer(t)
+	setups := 0
+	_, result := loginOnFreePort(t, func(callback string) *OIDCService {
+		setups++
+		if setups == 1 {
+			taken, err := net.Listen("tcp", callback)
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, taken.Close()) })
+		}
+		svc := NewOIDCService(nil)
+		svc.SetCallback("127.0.0.1", 0)
+		svc.SetBrowserOpen(answerCallback)
+		svc.SetTokenStore(newTestOIDCTokenStore(t))
+		require.NoError(t, svc.AddProvider(&OIDCProviderEntry{
+			Name: "p", Issuer: issuer.URL, ClientID: "cid", RedirectURL: "http://" + callback + "/callback",
+		}))
+		return svc
+	})
+	assert.True(t, result.Success, result.Error)
+	assert.GreaterOrEqual(t, setups, 2)
+}
+
+// TestOIDCService_Login_TokenSave drives the whole login. Without a store, or
+// with one that refuses the tokens, it fails and neither the script nor the
+// auto-refresh starts; with a working store it succeeds and both start. The
+// "store refuses" and "store works" cases guard behaviour that was there
+// before the login needed a store: they pass with that change or without it.
 func TestOIDCService_Login_TokenSave(t *testing.T) {
 	tests := []struct {
-		name    string
-		store   func(t *testing.T) oidc.TokenStore
-		refused bool
+		name  string
+		store func(t *testing.T) oidc.TokenStore
+		// wantErrors are the parts of a failed login's error; empty for a
+		// login that succeeds.
+		wantErrors []string
 	}{
 		{
-			name:    "store refuses",
-			store:   func(t *testing.T) oidc.TokenStore { return refusingTokenStore{newTestOIDCTokenStore(t)} },
-			refused: true,
+			name:       "store refuses",
+			store:      func(t *testing.T) oidc.TokenStore { return refusingTokenStore{newTestOIDCTokenStore(t)} },
+			wantErrors: []string{oidcTokenSaveContext, errTokenStoreRefused.Error()},
 		},
 		{
 			name:  "store works",
 			store: func(t *testing.T) oidc.TokenStore { return newTestOIDCTokenStore(t) },
 		},
 		{
-			name:  "no store",
-			store: func(*testing.T) oidc.TokenStore { return nil },
+			name:       "no store",
+			store:      func(*testing.T) oidc.TokenStore { return nil },
+			wantErrors: []string{ErrOIDCTokenStoreUnavailable.Error()},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			issuer := tokenIssuer(t)
-			probe, err := net.Listen("tcp", "127.0.0.1:0")
-			require.NoError(t, err)
-			callback := probe.Addr().String()
-			require.NoError(t, probe.Close())
-
-			svc := NewOIDCService(nil)
-			t.Cleanup(func() { assert.NoError(t, svc.StopAllRefresh()) })
-			svc.SetCallback("127.0.0.1", 0)
-			svc.SetBrowserOpen(answerCallback)
-			svc.SetTokenStore(tt.store(t))
 			script, scriptRan := markerScript(t)
-			require.NoError(t, svc.AddProvider(&OIDCProviderEntry{
-				Name:        "p",
-				Issuer:      issuer.URL,
-				ClientID:    "cid",
-				RedirectURL: "http://" + callback + "/callback",
-				Exec:        script,
-				AutoRefresh: 3600,
-			}))
+			svc, result := loginOnFreePort(t, func(callback string) *OIDCService {
+				svc := NewOIDCService(nil)
+				t.Cleanup(func() { assert.NoError(t, svc.StopAllRefresh()) })
+				svc.SetCallback("127.0.0.1", 0)
+				svc.SetBrowserOpen(answerCallback)
+				svc.SetTokenStore(tt.store(t))
+				require.NoError(t, svc.AddProvider(&OIDCProviderEntry{
+					Name:        "p",
+					Issuer:      issuer.URL,
+					ClientID:    "cid",
+					RedirectURL: "http://" + callback + "/callback",
+					Exec:        script,
+					AutoRefresh: 3600,
+				}))
+				return svc
+			})
 			refreshRuns := func() bool {
 				status, statusErr := svc.GetRefreshStatus("p")
 				return statusErr == nil && status.Running
 			}
 
-			result := loginResult(t, svc, "p")
-
-			if tt.refused {
+			if len(tt.wantErrors) > 0 {
 				assert.False(t, result.Success)
 				assert.Nil(t, result.Token)
-				assert.Contains(t, result.Error, "tokens could not be stored")
-				assert.Contains(t, result.Error, errTokenStoreRefused.Error())
+				for _, want := range tt.wantErrors {
+					assert.Contains(t, result.Error, want)
+				}
 				assert.Never(t, func() bool { return scriptRan() || refreshRuns() },
 					time.Second, 20*time.Millisecond, "the script or the auto-refresh started")
 				return
