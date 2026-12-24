@@ -17,9 +17,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -57,6 +59,12 @@ var (
 
 	// ErrStaticPWReadOnly indicates the entry is read-only and cannot be modified or deleted.
 	ErrStaticPWReadOnly = errors.New("staticpw_service: entry is read-only")
+
+	// ErrStaticPWEntryChanged is returned when no entry has the ID a caller
+	// loaded before: the ID depends on the name and the folder, so the entry
+	// was renamed, moved or deleted since.
+	ErrStaticPWEntryChanged = fmt.Errorf("staticpw_service: the entry was renamed, moved or deleted; "+
+		"load it again and repeat the change: %w", staticpw.ErrPasswordNotFound)
 
 	// ErrStaticPWNoClient indicates no transport client has been configured.
 	ErrStaticPWNoClient = errors.New("staticpw_service: no connected client")
@@ -365,7 +373,7 @@ func (s *StaticPasswordService) UpdatePassword(params UpdatePasswordParams) erro
 		return ErrStaticPWInvalidID
 	}
 
-	existing, err := s.store.Get(params.ID)
+	existing, err := s.loadedEntry(params.ID)
 	if err != nil {
 		return err
 	}
@@ -404,7 +412,8 @@ func (s *StaticPasswordService) UpdatePassword(params UpdatePasswordParams) erro
 	return s.logPasswordEvent(audit.OpPasswordUpdated, params.ID, true, nil, nil)
 }
 
-// DeletePassword removes a static password by ID or name. Returns
+// DeletePassword removes a static password by ID or name. An argument with the
+// form of an ID is never taken for a name (see refuseOldID). Returns
 // ErrStaticPWReadOnly if the entry is read-only.
 func (s *StaticPasswordService) DeletePassword(idOrName string) error {
 	s.changeMu.Lock()
@@ -414,6 +423,10 @@ func (s *StaticPasswordService) DeletePassword(idOrName string) error {
 	}
 	if idOrName == "" {
 		return ErrStaticPWInvalidID
+	}
+
+	if err := s.refuseOldID(idOrName); err != nil {
+		return err
 	}
 
 	existing, err := s.store.Get(idOrName)
@@ -442,6 +455,9 @@ func (s *StaticPasswordService) DeletePasswordForce(idOrName string) error {
 	}
 	if idOrName == "" {
 		return ErrStaticPWInvalidID
+	}
+	if err := s.refuseOldID(idOrName); err != nil {
+		return err
 	}
 	if err := s.store.ForceDelete(idOrName); err != nil {
 		return err
@@ -509,7 +525,11 @@ func (s *StaticPasswordService) MovePassword(id string, folderPath string) error
 	if id == "" {
 		return ErrStaticPWInvalidID
 	}
-	return s.store.MoveToFolder(id, folderPath)
+	pw, err := s.loadedEntry(id)
+	if err != nil {
+		return err
+	}
+	return s.store.MoveToFolder(pw.ID, folderPath)
 }
 
 // inFolder reports whether path is folder or lies beneath it.
@@ -685,6 +705,9 @@ func isCopy(a, b *staticpw.StaticPassword) bool {
 	return reflect.DeepEqual(x, y)
 }
 
+// entryIDPattern matches the IDs that staticpw.GenerateID returns.
+var entryIDPattern = regexp.MustCompile(`^[0-9a-f]{16}$`)
+
 // entryByID returns the entry with the given ID. The store's Get also finds an
 // entry by its name; entryByID does not.
 func (s *StaticPasswordService) entryByID(id string) (*staticpw.StaticPassword, error) {
@@ -696,6 +719,27 @@ func (s *StaticPasswordService) entryByID(id string) (*staticpw.StaticPassword, 
 		return nil, staticpw.ErrPasswordNotFound
 	}
 	return pw, nil
+}
+
+// loadedEntry returns the entry with the ID that a caller loaded before, or
+// ErrStaticPWEntryChanged when no entry has exactly this ID any more.
+func (s *StaticPasswordService) loadedEntry(id string) (*staticpw.StaticPassword, error) {
+	pw, err := s.entryByID(id)
+	if errors.Is(err, staticpw.ErrPasswordNotFound) {
+		return nil, ErrStaticPWEntryChanged
+	}
+	return pw, err
+}
+
+// refuseOldID returns ErrStaticPWEntryChanged when idOrName has the form of an
+// ID and no entry has this ID. It is out of date then, and the store would look
+// for an entry that has it as its name.
+func (s *StaticPasswordService) refuseOldID(idOrName string) error {
+	if !entryIDPattern.MatchString(idOrName) {
+		return nil
+	}
+	_, err := s.loadedEntry(idOrName)
+	return err
 }
 
 // moveToFolder moves pw to folder. When an interrupted move has left a copy of
