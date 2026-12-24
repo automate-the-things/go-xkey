@@ -72,6 +72,19 @@ func TestEnsurePKCS11Backend_InitializesOnceAndRewires(t *testing.T) {
 	require.NoError(t, ensurePKCS11Backend(cfg, discardLogger()))
 }
 
+// The service ensurePKCS11Backend starts lets the token's keys be used:
+// go-xkms refuses every key use of a service without a key-use audit sink.
+func TestEnsurePKCS11Backend_TheTokenKeySigns(t *testing.T) {
+	cfg := pkcs11PIVConfig(t, "xkey-piv-sign")
+	storage := openPKCS11PIVStorage(t, cfg)
+	require.NoError(t, xkms.InitializePIV(&xkms.PIVManagerConfig{
+		Stores: map[string]xkms.PIVCertificateStorage{string(PIVBackendPKCS11): storage},
+	}))
+	require.NoError(t, ensurePKCS11Backend(cfg, discardLogger()))
+
+	requireServiceSigns(t, string(PIVBackendPKCS11))
+}
+
 // TestEnsurePKCS11Backend_RefusesAWrongPIN proves a token login failure is
 // returned to the caller rather than leaving a half-usable backend wired.
 func TestEnsurePKCS11Backend_RefusesAWrongPIN(t *testing.T) {
