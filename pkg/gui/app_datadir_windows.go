@@ -15,10 +15,20 @@
 
 package gui
 
-// requireWritable accepts every directory: Windows has no access call for one,
-// and the first store that opens there returns the error.
-func requireWritable(string) error {
-	return nil
+import (
+	"errors"
+	"os"
+)
+
+// requireWritable returns an error when the user cannot make and remove files
+// in dir. Windows has no access call that answers this, so it makes a file and
+// removes it: the barrier takes only an empty directory.
+func requireWritable(dir string) error {
+	file, err := os.CreateTemp(dir, ".write-check-*")
+	if err != nil {
+		return err
+	}
+	return errors.Join(file.Close(), os.Remove(file.Name()))
 }
 
 // fileDevice returns the same number for every path: an encrypted volume
