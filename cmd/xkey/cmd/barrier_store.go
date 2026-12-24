@@ -116,6 +116,15 @@ func addBarrierPasswordPersistentFlags(cmd *cobra.Command) {
 // environment-variable and interactive-prompt fallbacks. password is unused
 // for the tpm2 strategy, which unseals via tpmDevice instead
 // (PCR-policy auto-unseal first, then a direct TPM unseal).
+// barrierNeedsPassword reports whether the barrier under dataDir is unsealed
+// with a password. Only a tpm2 barrier is not. A strategy that cannot be read
+// counts as one that needs a password, so the caller asks for it first and
+// openBarrierBackend then reports the unreadable root key.
+func barrierNeedsPassword(dataDir string) bool {
+	strategy, err := readBarrierStrategy(dataDir)
+	return err != nil || strategy != xkms.StrategyTPM2
+}
+
 func openBarrierBackend(password, dataDir, tpmDevice string) (xkms.StorageBackend, error) {
 	home, err := xhome.Resolve()
 	if err != nil {
@@ -190,7 +199,8 @@ func unsealTPM2BarrierService(barrierSvc *services.BarrierService, dataDir, tpmD
 // warning naming storeName, and the caller falls back to its historical
 // plain file store. Returns (nil, false, err) when a barrier IS initialized
 // but could not be opened: a typed refusal (ErrBarrierStoreOpenFailed),
-// never a silent downgrade to plaintext.
+// never a silent downgrade to plaintext. The barrier password is asked for only
+// when the barrier needs one (barrierNeedsPassword).
 func resolveSecretStoreBackend(cmd *cobra.Command, dataDir, storeName string, log *slog.Logger) (xkms.StorageBackend, bool, error) {
 	if !barrierRootKeyExists(dataDir) {
 		log.Warn("store is unencrypted at rest; run \"xkey barrier init\" to encrypt it",
@@ -198,9 +208,12 @@ func resolveSecretStoreBackend(cmd *cobra.Command, dataDir, storeName string, lo
 		return nil, false, nil
 	}
 
-	password, err := resolveBarrierPassword(cmd)
-	if err != nil {
-		return nil, false, &SentinelCauseError{Sentinel: ErrBarrierStoreOpenFailed, Cause: err}
+	var password string
+	if barrierNeedsPassword(dataDir) {
+		var err error
+		if password, err = resolveBarrierPassword(cmd); err != nil {
+			return nil, false, &SentinelCauseError{Sentinel: ErrBarrierStoreOpenFailed, Cause: err}
+		}
 	}
 
 	backend, err := openBarrierBackend(password, dataDir, "")
