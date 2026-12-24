@@ -14,6 +14,7 @@
 package oath
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -98,6 +99,13 @@ func NewFileStore(path string) (*FileStore, error) {
 
 // Add adds a new credential to the store.
 func (s *FileStore) Add(cred *Credential) error {
+	return s.AddContext(context.Background(), cred)
+}
+
+// AddContext adds a new credential to the store unless ctx has ended when the
+// file is to be written: it then returns the error of ctx, and neither the
+// store nor the file has changed.
+func (s *FileStore) AddContext(ctx context.Context, cred *Credential) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -122,7 +130,7 @@ func (s *FileStore) Add(cred *Credential) error {
 	}
 
 	s.creds[cred.ID] = cred
-	if err := s.save(); err != nil {
+	if err := s.saveContext(ctx); err != nil {
 		delete(s.creds, cred.ID)
 		return err
 	}
@@ -326,6 +334,12 @@ func (s *FileStore) read() ([]*Credential, error) {
 
 // save writes credentials to the file.
 func (s *FileStore) save() error {
+	return s.saveContext(context.Background())
+}
+
+// saveContext writes credentials to the file. It asks ctx last, just before the
+// new file is begun.
+func (s *FileStore) saveContext(ctx context.Context) error {
 	creds := make([]*Credential, 0, len(s.creds))
 	for _, cred := range s.creds {
 		creds = append(creds, cred)
@@ -342,6 +356,9 @@ func (s *FileStore) save() error {
 		return err
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := fsutil.WriteFileAtomic(s.path, data, 0600); err != nil {
 		return err
 	}

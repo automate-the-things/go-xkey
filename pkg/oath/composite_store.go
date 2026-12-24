@@ -14,6 +14,7 @@
 package oath
 
 import (
+	"context"
 	"errors"
 	"sort"
 	"strings"
@@ -69,6 +70,13 @@ func (c *CompositeStore) SetDefault(backendID string) {
 // If BackendID is empty, the default store is used and BackendID is set
 // on the credential before delegating.
 func (c *CompositeStore) Add(cred *Credential) error {
+	return c.AddContext(context.Background(), cred)
+}
+
+// AddContext is Add for a credential that must not be written once ctx has
+// ended. A store that has an AddContext of its own asks ctx just before it
+// writes; for any other store ctx is asked before the credential goes to it.
+func (c *CompositeStore) AddContext(ctx context.Context, cred *Credential) error {
 	// The write lock spans the duplicate check and the insertion, so two
 	// concurrent Adds of one ID or name to different backends cannot both
 	// pass the check.
@@ -92,6 +100,14 @@ func (c *CompositeStore) Add(cred *Credential) error {
 		return err
 	}
 
+	if adder, ok := store.(interface {
+		AddContext(ctx context.Context, cred *Credential) error
+	}); ok {
+		return adder.AddContext(ctx, cred)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return store.Add(cred)
 }
 
