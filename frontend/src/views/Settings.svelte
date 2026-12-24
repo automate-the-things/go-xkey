@@ -541,35 +541,42 @@
       return;
     }
     autoUnsealEnabling = true;
-    const result = await callBackend<AutoUnsealResult>(
+    const oldBlobId = autoUnsealStatus?.blob_id ?? '';
+    const { result, error } = await callBackendWithError<AutoUnsealResult>(
       'AutoUnsealService', 'Enable',
       autoUnsealPassphrase, 'platform', 'tpm2'
     );
     autoUnsealEnabling = false;
-    if (result && result.success) {
-      addNotification('success', result.message || 'Auto-unseal enabled');
+    const enabled = result?.success ?? false;
+    if (enabled) {
+      addNotification('success', result?.message || 'Auto-unseal enabled');
+    } else {
+      const reason = error || result?.message;
+      addNotification('error', reason ? `Enabling auto-unseal reported an error: ${reason}` : 'Failed to enable auto-unseal', 0);
+    }
+    // Auto-unseal can be enabled in spite of an error. Its status then names
+    // a new blob, and there is nothing left to try again.
+    await loadAutoUnsealStatus();
+    const newBlobId = autoUnsealStatus?.blob_id ?? '';
+    if (enabled || (newBlobId !== '' && newBlobId !== oldBlobId)) {
       showAutoUnsealEnableDialog = false;
       autoUnsealPassphrase = '';
       autoUnsealConfirmPassphrase = '';
-      autoUnsealStatus = null;
-      loadAutoUnsealStatus();
-    } else {
-      addNotification('error', result?.message || 'Failed to enable auto-unseal');
     }
   }
 
   async function handleDisableAutoUnseal(): Promise<void> {
     autoUnsealDisabling = true;
-    const ok = await callBackendVoid('AutoUnsealService', 'Disable');
+    const { ok, error } = await callBackendVoidWithError('AutoUnsealService', 'Disable');
     autoUnsealDisabling = false;
     showAutoUnsealDisableConfirm = false;
     if (ok) {
       addNotification('success', 'Auto-unseal disabled');
-      autoUnsealStatus = null;
-      loadAutoUnsealStatus();
     } else {
-      addNotification('error', 'Failed to disable auto-unseal');
+      addNotification('error', error ? `Disabling auto-unseal reported an error: ${error}` : 'Failed to disable auto-unseal', 0);
     }
+    // Auto-unseal can be disabled in spite of an error.
+    await loadAutoUnsealStatus();
   }
 
   async function loadPINStatus(): Promise<void> {
