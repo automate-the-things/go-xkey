@@ -1528,6 +1528,24 @@ func TestOIDCSessionAWS_LoginEnds(t *testing.T) {
 	require.Empty(t, svc.GetAllTokens())
 }
 
+// TestOIDCSessionAWS_LoginReplaced covers an AWS sign-in whose provider was
+// replaced, and signed in again, meanwhile: it fails and leaves that session as
+// it is.
+func TestOIDCSessionAWS_LoginReplaced(t *testing.T) {
+	svc, entry, _, proc := newAWSSession(t)
+	require.NoError(t, replaceProvider(svc, entry))
+	session := awsSession(t, svc)
+	require.NoError(t, svc.showSummary(context.Background(), "aws", session, &OIDCTokenInfo{Provider: "aws"}))
+
+	log := &outputLog{}
+	_, err := svc.handleAWSLogin(context.Background(), "aws", entry, proc.session.generation,
+		&writtenOutput{name: "login", log: log}, &handlers.TokenData{}, &OIDCTokenInfo{})
+	require.ErrorIs(t, err, errOIDCProviderReplaced)
+	require.Empty(t, log.names())
+	require.Equal(t, session, awsSession(t, svc))
+	require.Equal(t, []string{"aws"}, shownTokens(svc))
+}
+
 // TestOIDCSessionAWS_Shutdown covers the end of the app while a login writes its
 // credentials: the shutdown waits, but not for long.
 func TestOIDCSessionAWS_Shutdown(t *testing.T) {
