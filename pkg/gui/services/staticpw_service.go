@@ -585,13 +585,22 @@ func (s *StaticPasswordService) renameFolder(oldPath, newPath string) error {
 // moveEntry moves pw to folder in one store operation. The store's
 // MoveToFolder reports a conflict when the entry's ID stays the same, which
 // happens when only the case of the folder changes; Update replaces the entry
-// in place then.
+// in place then, from a fresh copy because pw may be out of date.
 func (s *StaticPasswordService) moveEntry(pw *staticpw.StaticPassword, folder string) error {
 	newID := staticpw.GenerateID(pw.Name, folder)
 	if newID == staticpw.GenerateID(pw.Name, pw.FolderPath) {
-		moved := *pw
-		moved.FolderPath = folder
-		return s.store.Update(&moved)
+		fresh, err := s.store.Get(pw.ID)
+		if err != nil {
+			return err
+		}
+		if fresh.ID != pw.ID { // Get also finds an entry by its name
+			return staticpw.ErrPasswordNotFound
+		}
+		fresh.FolderPath = folder
+		// A change made between Get and Update is still overwritten: closing that
+		// gap needs a go-xkms MoveToFolder that accepts a case-only change, or an
+		// update guarded by the version read.
+		return s.store.Update(fresh)
 	}
 	if err := s.store.MoveToFolder(pw.ID, folder); err != nil {
 		return err

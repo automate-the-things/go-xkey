@@ -1055,6 +1055,85 @@ func TestStaticPasswordService_RenameFolder_CaseOnly(t *testing.T) {
 	require.Equal(t, []string{"Work", "Work/sub"}, folders)
 }
 
+// changeAfterListStore is a real store that runs change once, right after the
+// first List has read the entries.
+type changeAfterListStore struct {
+	staticpw.Store
+	change func()
+}
+
+func (s *changeAfterListStore) List() ([]*staticpw.StaticPassword, error) {
+	all, err := s.Store.List()
+	if change := s.change; change != nil {
+		s.change = nil
+		change()
+	}
+	return all, err
+}
+
+func TestStaticPasswordService_RenameFolder_CaseOnlyKeepsLaterChange(t *testing.T) {
+	id := staticpw.GenerateID("a", "work")
+	tests := []struct {
+		name    string
+		change  func(t *testing.T, store staticpw.Store)
+		wantErr error
+		want    map[string]string
+	}{
+		{
+			name: "new secret",
+			change: func(t *testing.T, store staticpw.Store) {
+				pw, err := store.Get(id)
+				require.NoError(t, err)
+				pw.Password = "secret-new"
+				require.NoError(t, store.Update(pw))
+			},
+			want: map[string]string{"Work/a": "secret-new"},
+		},
+		{
+			name: "deleted",
+			change: func(t *testing.T, store staticpw.Store) {
+				require.NoError(t, store.Delete(id))
+			},
+			wantErr: staticpw.ErrPasswordNotFound,
+			want:    map[string]string{},
+		},
+		{
+			// The store's Get also finds an entry by its name.
+			name: "deleted, another entry is named like its ID",
+			change: func(t *testing.T, store staticpw.Store) {
+				require.NoError(t, store.Delete(id))
+				addTestEntries(t, store, map[string]string{"other/" + id: "secret-other"})
+			},
+			wantErr: staticpw.ErrPasswordNotFound,
+			want:    map[string]string{"other/" + id: "secret-other"},
+		},
+		{
+			name: "became read-only",
+			change: func(t *testing.T, store staticpw.Store) {
+				pw, err := store.Get(id)
+				require.NoError(t, err)
+				pw.ReadOnly = true
+				require.NoError(t, store.Update(pw))
+			},
+			wantErr: staticpw.ErrPasswordReadOnly,
+			want:    map[string]string{"work/a": "secret-a"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, store := newTestStaticPWService(t)
+			addTestEntries(t, store, map[string]string{"work/a": "secret-a"})
+			hooked := &changeAfterListStore{Store: store, change: func() { tt.change(t, store) }}
+			svc.SetStore(hooked)
+
+			require.ErrorIs(t, svc.RenameFolder("work", "Work"), tt.wantErr)
+
+			require.Nil(t, hooked.change)
+			require.Equal(t, tt.want, storedSecrets(t, store))
+		})
+	}
+}
+
 func TestStaticPasswordService_RenameFolder_IntoOwnSubfolder(t *testing.T) {
 	svc, store := newTestStaticPWService(t)
 	addTestEntries(t, store, map[string]string{"A/x": "secret-x", "A/B/y": "secret-y"})
