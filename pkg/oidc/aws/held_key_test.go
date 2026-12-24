@@ -222,17 +222,21 @@ func TestClient_ProofMadeAsTheContextEndsIsNotSent(t *testing.T) {
 func TestClient_EndedContextAsksNoSigner(t *testing.T) {
 	for name, call := range tokenCalls {
 		t.Run(name, func(t *testing.T) {
-			var asked atomic.Bool
-			client, transport := newCountingClient(t, funcKey(func(*oidc.DPoPProofOptions) (string, error) {
-				asked.Store(true)
-				return "", nil
-			}))
-			ctx, cancel := context.WithCancel(t.Context())
-			cancel()
+			synctest.Test(t, func(t *testing.T) {
+				var asked atomic.Bool
+				client, transport := newCountingClient(t, funcKey(func(*oidc.DPoPProofOptions) (string, error) {
+					asked.Store(true)
+					return "", nil
+				}))
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel()
 
-			require.ErrorIs(t, call(ctx, client), context.Canceled)
-			assert.False(t, asked.Load())
-			assert.Zero(t, transport.requests.Load())
+				require.ErrorIs(t, call(ctx, client), context.Canceled)
+				// A signer on its own goroutine would run by now.
+				synctest.Wait()
+				assert.False(t, asked.Load())
+				assert.Zero(t, transport.requests.Load())
+			})
 		})
 	}
 }
