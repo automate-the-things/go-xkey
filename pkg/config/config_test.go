@@ -309,7 +309,7 @@ const trustConfigYAML = `trust:
       dns_server: 192.0.2.1:53
     noise:
       server_addr: noise.example.invalid:9443
-      server_key: c2VydmVyLWtleQ==
+      server_key: server-key
     spki:
       server_url: https://spki.example.invalid
       pin_sha256: cGlu
@@ -336,7 +336,7 @@ func trustConfigValue() TrustConfig {
 			},
 			Noise: TrustBootstrapNoiseConfig{
 				ServerAddr: "noise.example.invalid:9443",
-				ServerKey:  "c2VydmVyLWtleQ==",
+				ServerKey:  "server-key",
 			},
 			SPKI: TrustBootstrapSPKIConfig{
 				ServerURL: "https://spki.example.invalid",
