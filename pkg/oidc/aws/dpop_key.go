@@ -19,6 +19,8 @@ import (
 	"crypto/elliptic"
 	"crypto/sha256"
 	"encoding/base64"
+	"math/big"
+	"reflect"
 	"strconv"
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/oidc"
@@ -76,12 +78,20 @@ type KeyHolder interface {
 
 	// LoginKey returns the key for a new login, and the reference RefreshKey
 	// finds it by. The reference is opaque to the caller, which may store it
-	// in clear: it holds no private key material.
+	// in clear: it holds no private key material. Only a holder of
+	// KeyKindSoftware may return an empty reference or a *oidc.DPoPKey.
 	LoginKey(ctx context.Context) (key *HeldKey, ref string, err error)
 
 	// RefreshKey returns the key LoginKey returned with ref, possibly in
 	// another process.
 	RefreshKey(ctx context.Context, ref string) (*HeldKey, error)
+}
+
+// curvePoint has the fields of an ecdsa.PublicKey, whose own coordinates are
+// deprecated. It serves only to see whether they are set.
+type curvePoint struct {
+	elliptic.Curve
+	X, Y *big.Int
 }
 
 // Thumbprint returns the RFC 7638 SHA-256 thumbprint of a P-256 public key,
@@ -93,8 +103,8 @@ func Thumbprint(key *ecdsa.PublicKey) (string, error) {
 	if key.Curve != elliptic.P256() {
 		return "", ErrInvalidDPoPPublicKey
 	}
-	// Bytes panics on a key that was never given a point.
-	if *key == (ecdsa.PublicKey{Curve: key.Curve}) {
+	// Bytes panics on a key that lacks a coordinate.
+	if point := curvePoint(*key); point.X == nil || point.Y == nil {
 		return "", ErrInvalidDPoPPublicKey
 	}
 	// Bytes also refuses a point that is not on the curve.
@@ -113,10 +123,10 @@ func Thumbprint(key *ecdsa.PublicKey) (string, error) {
 	return enc.EncodeToString(sum[:]), nil
 }
 
-// presentKey returns key, or an untyped nil when key is a nil *oidc.DPoPKey,
-// so that a missing key compares equal to nil.
+// presentKey returns key, or an untyped nil when key is a nil pointer of any
+// type, so that a missing key compares equal to nil.
 func presentKey(key ProofKey) ProofKey {
-	if software, ok := key.(*oidc.DPoPKey); ok && software == nil {
+	if v := reflect.ValueOf(key); v.Kind() == reflect.Pointer && v.IsNil() {
 		return nil
 	}
 	return key
@@ -162,15 +172,21 @@ func newLoginKey(ctx context.Context, holder KeyHolder) (*loginKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	result := &loginKey{key: held.Key, kind: kind, ref: ref, thumbprint: thumbprint}
+	software, isSoftware := held.Key.(*oidc.DPoPKey)
 	if kind == KeyKindSoftware {
 		// Callers store a software key from LoginResult.DPoPKey, so a holder
 		// of that kind must give one.
-		software, ok := held.Key.(*oidc.DPoPKey)
-		if !ok {
+		if !isSoftware {
 			return nil, ErrMissingDPoPKey
 		}
-		result.software = software
+		return &loginKey{key: held.Key, software: software, kind: kind, ref: ref, thumbprint: thumbprint}, nil
 	}
-	return result, nil
+	if isSoftware {
+		return nil, ErrSoftwareDPoPKey
+	}
+	// Only the reference finds a key in hardware again for a refresh.
+	if ref == "" {
+		return nil, ErrMissingDPoPKeyRef
+	}
+	return &loginKey{key: held.Key, kind: kind, ref: ref, thumbprint: thumbprint}, nil
 }
