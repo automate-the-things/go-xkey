@@ -19,7 +19,7 @@
   import {
     mdiPlus, mdiOpenInApp, mdiRefresh, mdiContentCopy, mdiPlay, mdiCodeBraces
   } from '$lib/utils/icons';
-  import { callBackend, callBackendVoid, callBackendWithError } from '$lib/api/backend';
+  import { callBackend, callBackendVoid, callBackendVoidWithError, callBackendWithError } from '$lib/api/backend';
   import type {
     OIDCProviderEntry, OIDCTokenInfo, OIDCLoginResult,
     OIDCRefreshStatus, OIDCExecResult, OIDCProviderTemplateInfo
@@ -79,8 +79,6 @@
     }
   }
 
-  // Also called after a failed change: the service then lists what is stored,
-  // which may include the change, or nothing at all.
   async function loadProviders(): Promise<void> {
     setOIDCLoading(true);
     const result = await callBackend<OIDCProviderEntry[]>('OIDCService', 'GetProviders');
@@ -91,10 +89,19 @@
   }
 
   async function loadAllTokens(): Promise<void> {
-    const tokens = await callBackend<OIDCTokenInfo[]>('OIDCService', 'GetAllTokens');
-    if (tokens) {
-      setAllTokens(tokens);
+    // The service answers null when no provider has a token.
+    const { result, error } = await callBackendWithError<OIDCTokenInfo[]>('OIDCService', 'GetAllTokens');
+    if (error === undefined) {
+      setAllTokens(result ?? []);
     }
+  }
+
+  // After a failed change the service lists what is stored, which may include
+  // the change, or nothing at all, and the tokens and refreshes that go with it.
+  async function reloadAfterFailure(): Promise<void> {
+    await loadProviders();
+    await loadAllTokens();
+    await pollRefreshStatuses();
   }
 
   async function pollRefreshStatuses(): Promise<void> {
@@ -114,7 +121,7 @@
         showProviderDialog = false;
       } else {
         addNotification('error', 'Failed to add provider');
-        await loadProviders();
+        await reloadAfterFailure();
       }
     } else {
       const ok = await callBackendVoid('OIDCService', 'UpdateProvider', entry.name, entry);
@@ -124,7 +131,7 @@
         showProviderDialog = false;
       } else {
         addNotification('error', 'Failed to update provider');
-        await loadProviders();
+        await reloadAfterFailure();
       }
     }
     savingProvider = false;
@@ -161,7 +168,7 @@
       showDeleteConfirm = false;
     } else {
       addNotification('error', 'Failed to delete provider');
-      await loadProviders();
+      await reloadAfterFailure();
     }
   }
 
@@ -200,12 +207,12 @@
   }
 
   async function handleStartAutoRefresh(name: string): Promise<void> {
-    const ok = await callBackendVoid('OIDCService', 'StartAutoRefresh', name);
+    const { ok, error } = await callBackendVoidWithError('OIDCService', 'StartAutoRefresh', name);
     if (ok) {
       addNotification('success', `Auto-refresh started for "${name}"`);
       pollRefreshStatuses();
     } else {
-      addNotification('error', 'Failed to start auto-refresh');
+      addNotification('error', error ?? 'Failed to start auto-refresh');
     }
   }
 
