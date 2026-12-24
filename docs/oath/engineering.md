@@ -186,8 +186,7 @@ func ScanScreenForPairing() (string, error)
 `ErrOATHStoreOpenFailed`, `ErrOATHInvalidURI`, `ErrOATHInvalidCredential`,
 `ErrOATHAddFailed`, `ErrOATHListFailed`, `ErrOATHGenerateFailed`,
 `ErrOATHDeleteFailed`, `ErrOATHCredentialNotFound`, `ErrOATHScanFailed`,
-`ErrOATHNoQRFound`, `ErrOATHMultipleQRFound`, `ErrOATHIndexOutOfRange`,
-`ErrOATHSecretStdinEmpty`,
+`ErrOATHNoQRFound`, `ErrOATHMultipleQRFound`, `ErrOATHSecretStdinEmpty`,
 `ErrOATHSecretStdinRead`.
 
 `pkg/qrscan` (`errors.go`): `ErrNoQRCodeFound`, `ErrInvalidQRContent`,

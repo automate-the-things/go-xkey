@@ -132,7 +132,7 @@ backend.
 | `--display` | `-1` | Display index to scan (`-1` = all) |
 | `--list-displays` | `false` | List available displays and exit |
 | `-y, --yes` | `false` | Skip the confirmation prompt |
-| `--index` | `-1` | Select a QR code by index when multiple are found, on one display or on several (without it, several codes list and fail with `ErrOATHMultipleQRFound`). An `--index` that selects none of the codes found, even when only one is found, fails with `ErrOATHIndexOutOfRange` |
+| `--index` | (unset) | Select a QR code by index when multiple are found, on one display or on several (without it, several codes list and fail with `ErrOATHMultipleQRFound`). An `--index` that selects none of the codes found, even when only one is found, fails with `oath: --index is out of range` |
 | `--barrier-password-stdin`, `--barrier-password-file` | | Same as `add` |
 
 ```bash

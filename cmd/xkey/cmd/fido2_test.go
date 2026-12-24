@@ -448,7 +448,7 @@ func TestCreateNotifier_EmptyCommand(t *testing.T) {
 		NotifyCommand: "",
 	}
 
-	notifier, err := createNotifier(cfg, logger)
+	notifier, err := createNotifier(cfg, logger, nil)
 	if err != nil {
 		t.Fatalf("createNotifier: %v", err)
 	}
@@ -475,7 +475,7 @@ func TestCreateNotifier_WithCommand(t *testing.T) {
 		NotifyCommand: "sh -c 'echo touch for $XKEY_RP_ID'",
 	}
 
-	notifier, err := createNotifier(cfg, logger)
+	notifier, err := createNotifier(cfg, logger, nil)
 	if err != nil {
 		t.Fatalf("createNotifier: %v", err)
 	}
@@ -499,7 +499,7 @@ func TestCreateNotifier_InvalidCommand(t *testing.T) {
 		NotifyCommand: "   ", // whitespace-only is invalid
 	}
 
-	notifier, err := createNotifier(cfg, slog.Default())
+	notifier, err := createNotifier(cfg, slog.Default(), nil)
 	if notifier != nil {
 		t.Fatalf("createNotifier returned %T for an invalid command, want nil", notifier)
 	}
@@ -519,7 +519,7 @@ func TestCreateNotifier_InvalidCommand(t *testing.T) {
 func TestCreateNotifier_CommandWithPlaceholder_Refused(t *testing.T) {
 	cfg := &FIDO2Config{NotifyCommand: "notify-send xKey %u"}
 
-	notifier, err := createNotifier(cfg, slog.Default())
+	notifier, err := createNotifier(cfg, slog.Default(), nil)
 	if notifier != nil {
 		t.Fatalf("createNotifier returned %T, want nil", notifier)
 	}
