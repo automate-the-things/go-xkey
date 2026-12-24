@@ -872,6 +872,16 @@ func (s *BarrierService) rootKeyAbsent() bool {
 	return err == nil && dir == ""
 }
 
+// rootKeyStateError returns why it cannot be found out whether a root key
+// exists, or nil when that is known. An open barrier has one.
+func (s *BarrierService) rootKeyStateError() error {
+	if s.IsUnsealed() {
+		return nil
+	}
+	_, err := s.findRootKey()
+	return err
+}
+
 // checkInitialized returns the directory where the root key was found, or an
 // empty string if there is none or the directory cannot be used. This method
 // is safe to call without holding s.mu as it writes nothing to the barrier.
