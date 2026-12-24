@@ -117,7 +117,7 @@ func startRSASHA2OnlySSHServer(t *testing.T, clientKey gossh.PublicKey) consoleT
 			if aerr != nil {
 				return
 			}
-			go serveConsoleTestConn(nc, cfg)
+			go serveConsoleTestConn(nc, cfg, nil, false)
 		}
 	}()
 	return consoleTestServer{port: ln.Addr().(*net.TCPAddr).Port, hostKey: hostSigner.PublicKey()}
@@ -137,7 +137,7 @@ func TestOpenSSHConsole_RemoteRSAKeySignsRSASHA2(t *testing.T) {
 	api := startRESTRSAKeyServer(t, "user", "laptop")
 	savedClient := sshConnectClient
 	sshConnectClient = func(*cobra.Command) (sshsdk.Client, sshsdk.HostKeyStore, sshConnectRelease, error) {
-		hostKeys, closeHostKeys, err := xkeyHostKeyStore()
+		hostKeys, closeHostKeys, err := xkeyHostKeyStore(nil)
 		if err != nil {
 			return nil, nil, sshConnectRelease{}, err
 		}

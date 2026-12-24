@@ -79,6 +79,100 @@ structs, methods) but every method returns `ErrBLEUnavailable` /
 regardless of build (`ble_transport_stub.go`, `ble_peripheral_stub.go`,
 `go-xkms/pkg/pairingproto/usb_transport_stub.go`).
 
+### The conformance probe's transport — `cmd/e2eprobe`
+
+The probe runs over TCP unless `-transport usb` is given. **No build has USB
+support yet**, with or without the `usb` tag: a USB run stops with
+`FAIL setup: usb transport: built without USB support` and exit status 1,
+before the static key is loaded (`cmd/e2eprobe/usb_stub.go`).
+
+| Argument | Default | Valid with | Meaning |
+|---|---|---|---|
+| `-transport` | `tcp` | — | `tcp` or `usb` |
+| `--enable-tcp` | off | `tcp` | The TCP opt-in for this run |
+| `[address]` | `localhost:8444` | `tcp` | The phone's `host:port` |
+| `-usb-serial` | empty | `usb` | Use only the device with this serial |
+| `-usb-enum-timeout` | `10s` | `usb` | Bounds the wait for the phone to come back in accessory mode |
+| `-usb-open-timeout` | `60s` | `usb` | Bounds the first identity write: the phone opens the accessory only after its user taps the prompt |
+
+The two timeouts bound separate waits, so either may be the longer. The
+USB flags are parsed and checked today; the USB transport that applies them
+is not built yet.
+
+These are argument errors, reported as `FAIL setup: arguments: …` with exit
+status 1; none is ignored:
+
+- a `-transport` value other than `tcp` and `usb`;
+- a `-usb-*` flag without `-transport usb`, even one set to its default;
+- `--enable-tcp` or an address with `-transport usb`;
+- a USB timeout that is zero or negative.
+
+A value is checked at each occurrence of its flag, so a later valid one does
+not hide an earlier invalid one.
+
+A USB run needs no TCP opt-in, so it resolves no xKey home and loads no
+configuration: `phone.tcp_transport_enabled` has no effect on it, and a
+locked home does not stop it. A TCP run, and a run whose arguments do not
+parse, check the home and load its configuration first, so an error there is
+reported before an argument error.
+
+A USB run also checks the phone's store status, after the checks every run
+makes and on the same session (`cmd/e2eprobe/usb_checks.go`). A TCP run sends
+neither request. Each is a required step:
+
+| Step and method | Fields that must be present |
+|---|---|
+| `PasswordStoreStatus` | `access_mode`, `is_locked`, `barrier_sealed`, `auto_unsealed`, `password_count` |
+| `SealStoreStatus` | `available`, `secret_count` (`sealer_id` and `secret_names` may be left out) |
+
+The checks are of the methods, not of the stores: a complete answer passes
+whatever state it reports, a locked password store or an unavailable seal
+store included. An RPC error, an unknown method, a required field that is
+missing or null, or a field of the wrong type fails the step.
+
+### USB device access
+
+No released build of xkey has USB support yet. The repository already ships
+the udev rule that a USB build will need, `deploy/udev/70-xkey-aoa.rules`.
+xkey does not install it, and no package contains it.
+
+The rule matches a phone in Android Open Accessory mode, `18d1:2d00` to
+`18d1:2d05`, and adds the `uaccess` tag. systemd then gives the user of the
+active local seat access to the device. The rule sets no mode, group or
+owner. To install it, from a checkout of this repository:
+
+```bash
+sudo cp deploy/udev/70-xkey-aoa.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules
+```
+
+Then unplug the phone and plug it in again. Keep the file's number below 73:
+systemd applies the tag in `73-seat-late.rules`, and a rule that sorts after
+that file grants nothing.
+
+The file also holds rules as comments, to edit in the installed copy:
+
+- **The phone's normal ID.** Before accessory mode a phone has its maker's
+  IDs, which the rule does not match. Most distributions ship Android device
+  rules that cover it. Where they do not, put the phone's IDs from `lsusb`
+  in the template line and remove its leading `#`.
+- **A host without a seat**, such as a server or a login over SSH only.
+  `uaccess` grants nothing there, in this file or in a distribution's rules.
+  The variant gives one group access with `GROUP` and
+  `MODE="0660"`, in two lines: one for the accessory IDs, and one for the
+  phone's normal ID, because xkey must open the phone under that ID to switch
+  it to accessory mode. Enable both. Create a system group, put its name in
+  both lines and the phone's exact vendor and product IDs from `lsusb` in the
+  second, remove each leading `#`, and add the users who need the phone:
+
+  ```bash
+  sudo groupadd --system <group>
+  sudo usermod -aG <group> <user>   # takes effect at the next login
+  ```
+
+Reload the rules after each edit. Do not make the device world-writable, and
+do not run xkey as root to get around a refused open.
+
 ### Attestation continuity
 
 ```go
@@ -241,4 +335,5 @@ Representative files (not exhaustive): `phone_happy_path_test.go`,
 `phone_pair_naming_test.go`,
 `phone_liveness_test.go`, `phone_record_roundtrip_test.go`,
 `phone_barrier_test_helper_test.go`,
-`phone_storage_trust_coverage_test.go` (under `pkg/gui/services/`).
+`phone_storage_trust_coverage_test.go` (under `pkg/gui/services/`); and
+`rule_test.go` (under `deploy/udev/`), which checks the shipped udev rule.

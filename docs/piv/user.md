@@ -49,9 +49,11 @@ xkey piv csr 9a --cn alice@example.com -o alice.csr
 xkey piv import 9a alice.pem
 ```
 
-`import` checks the new certificate against the public key of the
-certificate already in the slot, which is why the self-signed certificate
-from `generate` comes first.
+`import` checks that the new certificate is for the key in the slot, so a
+certificate issued from the slot's own CSR imports as it is, also when the
+slot has no certificate yet. Only when xKey can reach no key in the slot does
+it compare with the certificate already there. If the key cannot be looked up
+or read, `import` refuses the certificate and says why.
 
 ## Store a certificate you already have
 
