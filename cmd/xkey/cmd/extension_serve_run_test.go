@@ -15,6 +15,7 @@ package cmd
 
 import (
 	"context"
+	"encoding/base64"
 	"net"
 	"os"
 	"path/filepath"
@@ -394,21 +395,34 @@ func serveCredentialID(t *testing.T, client *ipc.Client) string {
 	return resp.Autofill.Credentials[0].ID
 }
 
+// requireSeededFill asserts resp is a successful fill holding the alice login
+// the test seeded.
+func requireSeededFill(t *testing.T, resp *ipc.Response) {
+	t.Helper()
+	require.Equal(t, ipc.StatusOK, resp.Status, resp.Error)
+	require.NotNil(t, resp.Autofill)
+	require.NotNil(t, resp.Autofill.Fill)
+	assert.Equal(t, "alice", resp.Autofill.Fill.Username)
+	assert.Equal(t, "s3cret", resp.Autofill.Fill.Password)
+}
+
 // TestExtensionServe_NoAuthUnderAnEnterprisePolicy proves --no-auth never
 // leaves a daemon running whose fills all fail: an enterprise policy that
-// refuses the flag stops the start with an error that names the policy, and
-// without an enterprise policy the flag serves fills with no authentication.
+// refuses the flag stops the start with an error that names the policy, while
+// a policy that permits it, or no enterprise policy at all, serves fills with
+// no authentication.
 func TestExtensionServe_NoAuthUnderAnEnterprisePolicy(t *testing.T) {
-	sealOptionalAuthPolicy := func(t *testing.T) {
+	sealOptionalAuthPolicy := func(t *testing.T, userCanConfigure bool) {
 		t.Helper()
 		cfg := config.DefaultConfig()
 		cfg.Policy.ExtensionRequireAuthentication = false
+		cfg.Policy.UserCanConfigureExtension = userCanConfigure
 		sealEnterprisePolicy(t, cfg)
 	}
 
-	t.Run("a policy that does not require authentication refuses the flag", func(t *testing.T) {
+	t.Run("a policy that forbids extension changes refuses the flag", func(t *testing.T) {
 		isolateServeHome(t)
-		sealOptionalAuthPolicy(t)
+		sealOptionalAuthPolicy(t, false)
 		socketPath := filepath.Join(privateTempDir(t), "serve.sock")
 		cmd := serveRunCmd(t, socketPath, true)
 		require.NoError(t, cmd.Flags().Set("no-auth", "true"))
@@ -428,7 +442,7 @@ func TestExtensionServe_NoAuthUnderAnEnterprisePolicy(t *testing.T) {
 
 	t.Run("the same policy serves without the flag", func(t *testing.T) {
 		dataDir := isolateServeHome(t)
-		sealOptionalAuthPolicy(t)
+		sealOptionalAuthPolicy(t, false)
 		seedServePassword(t, dataDir, "alice", "s3cret")
 		socketPath := filepath.Join(privateTempDir(t), "serve.sock")
 		client, _ := startServe(t, serveRunCmd(t, socketPath, true), socketPath)
@@ -437,6 +451,31 @@ func TestExtensionServe_NoAuthUnderAnEnterprisePolicy(t *testing.T) {
 		require.NoError(t, err)
 		assert.NotEqual(t, ipc.StatusOK, resp.Status, "a fill without a challenge must be refused")
 		assert.NotContains(t, resp.Error, services.ErrAutoFillNotConfigured.Error())
+
+		challenge := base64.StdEncoding.EncodeToString([]byte("serve-recovery-challenge-32bytes"))
+		resp, err = client.AutofillGet(serveCredentialID(t, client), challenge)
+		require.NoError(t, err)
+		requireSeededFill(t, resp)
+		assertion := resp.Autofill.Fill.Assertion
+		require.NotNil(t, assertion, "the fill must carry a CTAP2 assertion")
+		assert.NotEmpty(t, assertion.AuthData)
+		assert.NotEmpty(t, assertion.Signature)
+		assert.NotEmpty(t, assertion.CredentialID)
+	})
+
+	t.Run("a policy that permits extension changes serves fills with the flag", func(t *testing.T) {
+		dataDir := isolateServeHome(t)
+		sealOptionalAuthPolicy(t, true)
+		seedServePassword(t, dataDir, "alice", "s3cret")
+		socketPath := filepath.Join(privateTempDir(t), "serve.sock")
+		cmd := serveRunCmd(t, socketPath, true)
+		require.NoError(t, cmd.Flags().Set("no-auth", "true"))
+		client, _ := startServe(t, cmd, socketPath)
+
+		resp, err := client.AutofillGet(serveCredentialID(t, client), "")
+		require.NoError(t, err)
+		requireSeededFill(t, resp)
+		assert.Nil(t, resp.Autofill.Fill.Assertion)
 	})
 
 	t.Run("without an enterprise policy the flag serves fills", func(t *testing.T) {
@@ -449,11 +488,7 @@ func TestExtensionServe_NoAuthUnderAnEnterprisePolicy(t *testing.T) {
 
 		resp, err := client.AutofillGet(serveCredentialID(t, client), "")
 		require.NoError(t, err)
-		require.Equal(t, ipc.StatusOK, resp.Status, resp.Error)
-		require.NotNil(t, resp.Autofill)
-		require.NotNil(t, resp.Autofill.Fill)
-		assert.Equal(t, "alice", resp.Autofill.Fill.Username)
-		assert.Equal(t, "s3cret", resp.Autofill.Fill.Password)
+		requireSeededFill(t, resp)
 		assert.Nil(t, resp.Autofill.Fill.Assertion)
 	})
 }
