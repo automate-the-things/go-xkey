@@ -773,29 +773,21 @@ integration-test-xkmsd:
 # The suites below need root for uhid, so they run under sudo where it works
 # without a prompt. sudo resets the environment, and the sudo on newer Ubuntu
 # runners ignores -E ("preserving the entire environment is not supported"),
-# so the suites get what they read by name: `sudo env NAME=value ... go`.
+# so scripts/sudo-with-env.sh passes what they read by name, through a file
+# only the caller and root can read: no value is ever an argument.
 # XKMSD_SUDO_ENV is what every one of them needs: the Go tool's environment
 # (each suite builds xkmsd, and its subprocesses run with the suite's
 # environment) and the suites' own inputs. A name unset for the caller stays
-# unset; a value with spaces is passed as one word. Never add a secret here:
-# its value would show on sudo's command line.
+# unset; a value with spaces is passed as one word.
 XKMSD_SUDO_ENV := PATH HOME TMPDIR XDG_CONFIG_HOME XDG_CACHE_HOME \
 	GOROOT GOPATH GOENV GOCACHE GOMODCACHE GOFLAGS GOTOOLCHAIN GOPROXY \
 	GOPRIVATE GONOPROXY GONOSUMDB GOSUMDB GOINSECURE GOEXPERIMENT \
 	CGO_ENABLED CC CXX PKG_CONFIG_PATH \
-	XKMS_SRC XKEY_CLI_BIN XKMSDTEST_REQUIRE_UNSEAL
-# $(call xkmsd_go_argv,EXTRA NAMES) is shell code that sets "$@" to the go
-# command a sudo suite runs: `sudo env` with XKMSD_SUDO_ENV and EXTRA NAMES
-# that are set, where sudo runs without a prompt and the caller is not root;
-# the caller's go otherwise, as the caller.
-xkmsd_go_argv = go=$$(command -v $(GO)); set -- "$$go"; \
-	if [ "$$(id -u)" != 0 ] && sudo -n true 2>/dev/null; then \
-		set --; \
-		for v in $(XKMSD_SUDO_ENV) $(1); do \
-			eval "if [ -n \"\$${$$v+set}\" ]; then set -- \"\$$@\" \"$$v=\$$$$v\"; fi"; \
-		done; \
-		set -- sudo env "$$@" "$$go"; \
-	fi
+	XKMS_SRC XKEY_CLI_BIN
+# $(call xkmsd_sudo_go,EXTRA NAMES) is the go command a sudo suite runs: go
+# under sudo with XKMSD_SUDO_ENV and EXTRA NAMES that are set, where sudo runs
+# without a prompt and the caller is not root; the caller's go otherwise.
+xkmsd_sudo_go = ./scripts/sudo-with-env.sh "$(strip $(XKMSD_SUDO_ENV) $(1))" $(GO)
 
 ## integration-test-xkmsd-logins: Run the xkey FIDO2 login leg against an xkmsd it starts (test/xkmsd/logins; needs XKMS_SRC and uhid, runs under sudo)
 # go-xkms integration-test-logins's xkey leg: the virtual authenticator opens
@@ -810,8 +802,7 @@ integration-test-xkmsd-logins:
 	@mkdir -p $(BIN_DIR)
 	@$(GO) build -buildvcs=false -tags='codec_json' -o $(BIN_DIR)/xkey-logins ./cmd/xkey
 	@XKEY_CLI_BIN=$(CURDIR)/$(BIN_DIR)/xkey-logins; export XKEY_CLI_BIN; \
-	$(call xkmsd_go_argv,QUICBAAS_REST_URL QUICBAAS_REST_WEBAUTHN_URL QUICBAAS_TLS_CA QUICBAAS_ADMIN_CERT QUICBAAS_ADMIN_KEY); \
-	"$$@" test -v -count=1 -tags='integration logins' -timeout=10m ./test/xkmsd/logins/...
+	$(call xkmsd_sudo_go,QUICBAAS_REST_URL QUICBAAS_REST_WEBAUTHN_URL QUICBAAS_TLS_CA QUICBAAS_ADMIN_CERT QUICBAAS_ADMIN_KEY) test -v -count=1 -tags='integration logins' -timeout=10m ./test/xkmsd/logins/...
 
 .PHONY: integration-test-xkmsd-oidc-credentials
 ## integration-test-xkmsd-oidc-credentials: Run xkey's server-side OIDC credential tests against an xkmsd the suite starts (test/xkmsd/oidccredentials; needs XKMS_SRC)
@@ -832,8 +823,7 @@ integration-test-xkmsd-oidc-credentials:
 # It never skips. Its pass is a software-phone pass only: the last line says
 # the real phone was not run.
 integration-test-xkmsd-live-pairing:
-	@$(call xkmsd_go_argv,); \
-	rc=0; "$$@" test -v -count=1 -tags='integration' -timeout=30m ./test/xkmsd/livepairing/... || rc=$$?; \
+	@rc=0; $(call xkmsd_sudo_go,) test -v -count=1 -tags='integration' -timeout=30m ./test/xkmsd/livepairing/... || rc=$$?; \
 	echo "real phone: NOT RUN"; exit $$rc
 
 .PHONY: integration-test-xkmsd-live-pairing-real
@@ -846,8 +836,7 @@ integration-test-xkmsd-live-pairing:
 # certificate), XKEY_REAL_PHONE_ATTESTATION_ROOTS (comma-separated PEM files)
 # and XKEY_REAL_PHONE_XKEY (the release binary; a softphone build is refused).
 integration-test-xkmsd-live-pairing-real:
-	@$(call xkmsd_go_argv,XKEY_REAL_PHONE_SERIAL XKEY_REAL_PHONE_NAME XKEY_REAL_PHONE_PACKAGE XKEY_REAL_PHONE_APK XKEY_REAL_PHONE_SIGNING_DIGEST XKEY_REAL_PHONE_OTHER_SIGNER_APK XKEY_REAL_PHONE_ATTESTATION_ROOTS XKEY_REAL_PHONE_XKEY ANDROID_SERIAL ANDROID_HOME ANDROID_SDK_ROOT ANDROID_ADB_SERVER_PORT); \
-	"$$@" test -v -count=1 -tags='integration realphone' -run '^TestLivePairing_RealPhone$$' -timeout=30m ./test/xkmsd/livepairing/...
+	@$(call xkmsd_sudo_go,XKEY_REAL_PHONE_SERIAL XKEY_REAL_PHONE_NAME XKEY_REAL_PHONE_PACKAGE XKEY_REAL_PHONE_APK XKEY_REAL_PHONE_SIGNING_DIGEST XKEY_REAL_PHONE_OTHER_SIGNER_APK XKEY_REAL_PHONE_ATTESTATION_ROOTS XKEY_REAL_PHONE_XKEY ANDROID_SERIAL ANDROID_HOME ANDROID_SDK_ROOT ANDROID_ADB_SERVER_PORT) test -v -count=1 -tags='integration realphone' -run '^TestLivePairing_RealPhone$$' -timeout=30m ./test/xkmsd/livepairing/...
 
 .PHONY: integration-test-xkmsd-truststrap
 ## integration-test-xkmsd-truststrap: Run the xkey truststrap tests inside an xkmsd bootstrap stack (needs xkms-server)
@@ -1343,6 +1332,11 @@ ci-join-coverage-selftest:
 build-tags-selftest:
 	@./scripts/xkey-build-tags.test.sh
 
+.PHONY: sudo-with-env-selftest
+## sudo-with-env-selftest: Prove the sudo suites get their environment with no value in an argument list, and leave no file of it behind (fake sudo and go)
+sudo-with-env-selftest:
+	@./scripts/sudo-with-env.test.sh
+
 # The licence inventory of the release (#54; SPEC row sbom): every module
 # the four release variants link on amd64 and arm64 (go list -deps under
 # XKEY_INVENTORY_TAGS, release.yml's XKEY_RELEASE_TAGS: every key backend
@@ -1373,8 +1367,8 @@ secure-analyzer-selftest:
 # job in the toolchain image with no network: none starts a container, calls
 # sudo or installs a tool.
 .PHONY: lint-gates
-## lint-gates: Run the gates beside lint (fmt-check, vet, check-skill-reference, secure-analyzer-selftest, secure-analyzer, build-tags-selftest, assert-tests-in-ci-selftest, ci-test-shard-selftest, ci-join-coverage-selftest, licence-inventory-selftest)
-lint-gates: fmt-check vet check-skill-reference secure-analyzer-selftest secure-analyzer build-tags-selftest assert-tests-in-ci-selftest ci-test-shard-selftest ci-join-coverage-selftest licence-inventory-selftest
+## lint-gates: Run the gates beside lint (fmt-check, vet, check-skill-reference, secure-analyzer-selftest, secure-analyzer, build-tags-selftest, assert-tests-in-ci-selftest, ci-test-shard-selftest, ci-join-coverage-selftest, licence-inventory-selftest, sudo-with-env-selftest)
+lint-gates: fmt-check vet check-skill-reference secure-analyzer-selftest secure-analyzer build-tags-selftest assert-tests-in-ci-selftest ci-test-shard-selftest ci-join-coverage-selftest licence-inventory-selftest sudo-with-env-selftest
 	@echo "$(GREEN)$(BOLD)✓ Lint gates passed$(RESET)"
 
 # gosec exclusions are go-xkms's (each documented there); go-xkms's gosec run

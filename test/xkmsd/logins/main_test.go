@@ -16,7 +16,6 @@
 package logins
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -73,10 +72,6 @@ func runSuite(m *testing.M) (code int, err error) {
 
 	server, err := xkmsdtest.Start(xkmsd, filepath.Join(work, "xkmsd"))
 	if err != nil {
-		if skipUpstreamUnseal(err) {
-			fmt.Fprintln(os.Stderr, "SKIP xkmsd logins integration: "+upstreamUnsealReason)
-			return 0, nil
-		}
 		return 0, err
 	}
 	defer func() {
@@ -102,19 +97,4 @@ func runSuite(m *testing.M) (code int, err error) {
 		fmt.Fprintln(os.Stderr, "xkmsd log tail:\n"+server.LogTail(60))
 	}
 	return code, nil
-}
-
-// upstreamUnsealReason is why the suite skips at go-xkms v0.67.0-alpha, as
-// test/xkmsd/oidccredentials does: xkmsd's sealed window answers barrier
-// status with "initialized":true but no "initialized_at", and
-// xkmsdtest.OpenBarrier treats a status without initialized_at as never
-// initialized, so xkmsdtest.Start fails before any test runs. Unsealing that
-// same server by hand succeeds; the fault is upstream, not in this suite.
-const upstreamUnsealReason = "go-xkms v0.67.0-alpha xkmsd omits initialized_at from its sealed-window barrier status, so xkmsdtest.Start reports ErrBarrierUninitialized; set XKMSDTEST_REQUIRE_UNSEAL=1 to fail instead"
-
-// skipUpstreamUnseal reports whether err is that upstream failure and
-// XKMSDTEST_REQUIRE_UNSEAL=1 does not demand the suite fail on it. Any other
-// failure is never skipped.
-func skipUpstreamUnseal(err error) bool {
-	return errors.Is(err, xkmsdtest.ErrBarrierUninitialized) && os.Getenv("XKMSDTEST_REQUIRE_UNSEAL") != "1"
 }
