@@ -798,10 +798,13 @@ func (s *OIDCService) Login(providerName string) (*OIDCLoginResult, error) {
 		"expires_in", tokenResp.ExpiresIn,
 	)
 
-	// Store tokens.
+	// Store tokens. The script and the auto-refresh below both read them from
+	// the store, so a login whose tokens were not stored has failed.
 	if s.tokenStore != nil {
 		if storeErr := s.tokenStore.Save(entry.Issuer, tokenResp); storeErr != nil {
-			s.log.Warn("failed to store OIDC tokens", "error", storeErr)
+			s.log.Warn("login failed: token store", "provider", providerName, "error", storeErr)
+			saveErr := &SentinelCauseError{Sentinel: ErrOIDCTokenSaveFailed, Cause: storeErr}
+			return &OIDCLoginResult{Success: false, Error: saveErr.Error()}, nil
 		}
 	}
 
@@ -1194,7 +1197,8 @@ func (s *OIDCService) RefreshToken(providerName string) (*OIDCTokenInfo, error) 
 	}
 
 	if storeErr := s.tokenStore.Save(entry.Issuer, newTokens); storeErr != nil {
-		s.log.Warn("failed to store refreshed tokens", "error", storeErr)
+		s.log.Warn("failed to store refreshed tokens", "provider", providerName, "error", storeErr)
+		return nil, &SentinelCauseError{Sentinel: ErrOIDCTokenSaveFailed, Cause: storeErr}
 	}
 
 	return s.tokenResponseToInfo(providerName, entry, newTokens), nil
