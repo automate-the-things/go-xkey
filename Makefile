@@ -1143,9 +1143,30 @@ playwright-test-piv:
 	@cd $(FRONTEND_DIR) && npx playwright test piv-integration
 	@echo "$(GREEN)Playwright PIV tests passed$(RESET)"
 
+# The PKCS#11 test targets need the pkcs11 build tag: without it their test
+# files are not compiled, and `go test` passes without running a test. Each
+# target has its guard as first prerequisite.
+PKCS11_TEST_GUARDS := $(addprefix require-pkcs11-for-,integration-test-fido2-adapter \
+	integration-test-piv-pkcs11 integration-test-pkcs11)
+.PHONY: $(PKCS11_TEST_GUARDS)
+$(PKCS11_TEST_GUARDS): require-pkcs11-for-%:
+	@$(if $(PKCS11_TAG),:,echo "$(RED)$* needs WITH_PKCS11=1$(RESET)" >&2; exit 1)
+
+# $(call go_test_some,<-run pattern>,<package>) runs the integration tests that
+# match the pattern, and fails when there is none: `go test` alone passes then.
+# A test that skips counts as run. The subshell keeps its trap from replacing
+# the caller's, and the file carries the status of `go test` past the pipe.
+define go_test_some
+( out=$$(mktemp -d) && trap 'rm -rf "$$out"' EXIT && \
+	{ $(GO) test $(INTEGRATION_TEST_FLAGS) -count=1 -timeout=10m -run '$(1)' $(2); echo $$? > "$$out/status"; } | tee "$$out/log" && \
+	read -r status < "$$out/status" && \
+	{ [ "$$status" -eq 0 ] || exit "$$status"; } && \
+	{ grep -q '^=== RUN' "$$out/log" || { echo "$(RED)$@: no test in $(2) matches $(1)$(RESET)" >&2; exit 1; }; } )
+endef
+
 .PHONY: integration-test-fido2-adapter
 ## integration-test-fido2-adapter: FIDO2 adapter integration tests with ALL backends (software + TPM2 + PKCS#11)
-integration-test-fido2-adapter:
+integration-test-fido2-adapter: require-pkcs11-for-integration-test-fido2-adapter
 	@echo "$(CYAN)$(BOLD)Running FIDO2 adapter integration tests (software + TPM2 + PKCS#11)...$(RESET)"
 	@# A SoftHSM token of its own, in a temporary store: the tests never touch the
 	@# user's tokens. PKCS11_MODULE names the library when it is not at the
@@ -1155,20 +1176,21 @@ integration-test-fido2-adapter:
 		echo "directories.tokendir = $$store/tokens" > "$$store/softhsm2.conf" && \
 		export SOFTHSM2_CONF="$$store/softhsm2.conf" && \
 		softhsm2-util --init-token --free --label xkey-fido2-adapter --so-pin 12345678 --pin 123456 && \
-		PKCS11_TOKEN_LABEL=xkey-fido2-adapter PKCS11_PIN=123456 PKCS11_SO_PIN=12345678 \
-		$(GO) test $(INTEGRATION_TEST_FLAGS) -count=1 -timeout=10m -run '^TestWebAuthnFlow_AllBackends_' ./test/integration/fido2/
+		export PKCS11_TOKEN_LABEL=xkey-fido2-adapter PKCS11_PIN=123456 PKCS11_SO_PIN=12345678 && \
+		$(call go_test_some,^TestWebAuthnFlow_AllBackends_,./test/integration/fido2/)
 	@echo "$(GREEN)FIDO2 adapter integration tests passed (all backends)$(RESET)"
 
 .PHONY: integration-test-piv-pkcs11
-## integration-test-piv-pkcs11: PIV PKCS#11 certificate storage integration tests (requires SoftHSM)
-integration-test-piv-pkcs11:
+## integration-test-piv-pkcs11: PIV PKCS#11 certificate storage and key tests (requires SoftHSM)
+integration-test-piv-pkcs11: require-pkcs11-for-integration-test-piv-pkcs11
 	@echo "$(CYAN)$(BOLD)Running PKCS#11 PIV integration tests with SoftHSM...$(RESET)"
-	@$(GO) test $(INTEGRATION_TEST_FLAGS) -count=1 -timeout=10m -run '^TestPKCS11CertStorage_' ./test/integration/piv/
+	@$(call go_test_some,^TestPKCS11CertStorage_,./test/integration/piv/)
+	@$(call go_test_some,^TestPKCS11PIV_KeyOutlivesTheProcess$$,./cmd/xkey/cmd/)
 	@echo "$(GREEN)PKCS#11 PIV integration tests passed$(RESET)"
 
 .PHONY: integration-test-pkcs11
 ## integration-test-pkcs11: Run all PKCS#11 integration tests (FIDO2 adapter + PIV certs)
-integration-test-pkcs11: integration-test-fido2-adapter integration-test-piv-pkcs11
+integration-test-pkcs11: require-pkcs11-for-integration-test-pkcs11 integration-test-fido2-adapter integration-test-piv-pkcs11
 	@echo "$(GREEN)$(BOLD)All PKCS#11 integration tests passed$(RESET)"
 
 .PHONY: integration-test-fido2-hardware
