@@ -1339,9 +1339,9 @@ func (s *SetupWizardService) GetStartupState() (result *StartupState, retErr err
 	// Determine enterprise wizard mode.
 	if !state.SetupComplete && state.EnterpriseMode {
 		// HMAC file exists but setup is not complete: user onboarding needed.
-		if !state.UserPINSet {
-			state.EnterpriseWizardMode = "user_onboarding"
-		}
+		// A User PIN that is already set comes from an onboarding run that
+		// failed at a later step, and does not finish the setup.
+		state.EnterpriseWizardMode = "user_onboarding"
 	} else if !state.SetupComplete && !state.EnterpriseMode {
 		// No HMAC file and setup not complete: SO provisioning needed.
 		// Only set this when the configDir is configured so we do not
