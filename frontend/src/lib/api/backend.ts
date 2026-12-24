@@ -51,6 +51,7 @@ export interface AppStatus {
   pin_strategy: string;
   seal_strategy: string;
   hardware_backed: boolean;
+  startup_error?: string;
 }
 
 export interface GUIConfig {
@@ -1529,9 +1530,10 @@ export function isWailsAvailable(): boolean {
  */
 export async function getStartupError(): Promise<string> {
   try {
-    return ((await window.go?.gui?.App?.GetStartupError?.()) as string | undefined) ?? '';
+    const status = (await window.go?.gui?.App?.GetStatus?.()) as AppStatus | undefined;
+    return status?.startup_error ?? '';
   } catch (err) {
-    console.error('Backend call App.GetStartupError failed:', err);
+    console.error('Backend call App.GetStatus failed:', err);
     return '';
   }
 }

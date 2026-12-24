@@ -501,7 +501,7 @@ func TestApp_Startup_UnusableDataDirectory(t *testing.T) {
 
 			assert.Contains(t, window.Events(), string(events.EventError))
 			assert.True(t, logs.Contains("data directory unavailable"))
-			assert.Contains(t, app.GetStartupError(), file, "a window that mounts later reads the error")
+			assert.Contains(t, app.GetStatus().StartupError, file, "a window that mounts later reads the error")
 			assert.Equal(t, tc.storage == "barrier", slices.Contains(window.Events(), string(events.EventBarrierLocked)))
 			assert.True(t, app.config.BarrierInitialized, "the settings are not repaired from a directory that was not read")
 			assert.False(t, app.dataReady.Load())
@@ -515,14 +515,14 @@ func TestApp_Startup_UnusableDataDirectory(t *testing.T) {
 			t.Cleanup(func() { app.shutdown(context.Background()) })
 			assert.Equal(t, file, app.barrierService.GetSealInfo().DataDir)
 			assert.Equal(t, tc.returning, app.dataDirInit, "the unlock starts the services of a returning user")
-			assert.Equal(t, tc.returning, app.GetStartupError() == "", "the error is gone when the services run")
+			assert.Equal(t, tc.returning, app.GetStatus().StartupError == "", "the error is gone when the services run")
 			var sent []string
 			for _, e := range window.Emissions() {
 				if e.name == string(events.EventError) {
 					sent = append(sent, e.data[0].(events.Event).Payload.(map[string]string)["error"])
 				}
 			}
-			assert.Equal(t, app.GetStartupError(), sent[len(sent)-1], "the window is told")
+			assert.Equal(t, app.GetStatus().StartupError, sent[len(sent)-1], "the window is told")
 		})
 	}
 }

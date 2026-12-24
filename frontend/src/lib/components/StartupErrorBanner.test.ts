@@ -11,8 +11,9 @@ type Handler = (data: unknown) => void;
 const message = 'data directory unavailable: /srv/xkey is a file';
 let handlers: Record<string, Handler>;
 
-function installBackend(getStartupError: () => Promise<string>) {
-  (window as any).go = { services: {}, gui: { App: { GetStartupError: vi.fn(getStartupError) } } };
+// The app status has no startup_error field when nothing failed.
+function installBackend(getStatus: () => Promise<{ startup_error?: string }>) {
+  (window as any).go = { services: {}, gui: { App: { GetStatus: vi.fn(getStatus) } } };
 }
 
 beforeEach(async () => {
@@ -35,13 +36,13 @@ afterEach(() => {
 
 describe('StartupErrorBanner', () => {
   it('shows an error from before the window mounted', async () => {
-    installBackend(() => Promise.resolve(message));
+    installBackend(() => Promise.resolve({ startup_error: message }));
     const view = render(StartupErrorBanner);
     await waitFor(() => expect(view.getByTestId('startup-error')).toHaveTextContent(message));
   });
 
   it('shows an error that comes as an event and removes it when it is gone', async () => {
-    installBackend(() => Promise.resolve(''));
+    installBackend(() => Promise.resolve({}));
     const view = render(StartupErrorBanner);
     await tick();
     expect(view.queryByTestId('startup-error')).toBeNull();
