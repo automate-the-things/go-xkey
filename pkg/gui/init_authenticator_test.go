@@ -15,10 +15,16 @@ package gui
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/sha256"
+	"encoding/binary"
+	"math/big"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/fxamacker/cbor/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -54,6 +60,117 @@ func newMemoryFIDO2Storage(t *testing.T, backend xkms.StorageBackend) authentica
 	storage, err := authenticator.NewBackendStorage(backend, "xkey/")
 	require.NoError(t, err)
 	return storage
+}
+
+const appPasskeyRPID = "example.com"
+
+// appPasskey is a passkey a test registered: its credential ID and the
+// public key its relying party would have stored.
+type appPasskey struct {
+	id        []byte
+	publicKey *ecdsa.PublicKey
+}
+
+// registerAppPasskey registers a resident ES256 passkey with auth, granting
+// every touch.
+func registerAppPasskey(t *testing.T, auth *authenticator.Authenticator) appPasskey {
+	t.Helper()
+	auth.SetUserPresenceHandler(authenticator.NewAutoGrantHandler())
+	hash := sha256.Sum256([]byte("registration client data"))
+	resp, err := auth.MakeCredential(hash[:],
+		authenticator.RelyingParty{ID: appPasskeyRPID, Name: "Example"},
+		authenticator.User{ID: []byte("user-1"), Name: "user@example.com", DisplayName: "Test User"},
+		[]authenticator.PublicKeyCredentialParam{{Type: "public-key", Alg: authenticator.COSEAlgES256}},
+		&authenticator.MakeCredentialOptions{Options: map[string]bool{"rk": true}})
+	require.NoError(t, err)
+
+	// rpIdHash(32) flags(1) signCount(4) aaguid(16) idLen(2) id coseKey
+	const idLenAt = 32 + 1 + 4 + 16
+	data := resp.AuthData
+	require.Greater(t, len(data), idLenAt+2)
+	idEnd := idLenAt + 2 + int(binary.BigEndian.Uint16(data[idLenAt:]))
+	require.Greater(t, len(data), idEnd)
+	var key struct {
+		X []byte `cbor:"-2,keyasint"`
+		Y []byte `cbor:"-3,keyasint"`
+	}
+	_, err = cbor.UnmarshalFirst(data[idEnd:], &key)
+	require.NoError(t, err)
+	point := make([]byte, 1+32+32)
+	point[0] = 0x04
+	new(big.Int).SetBytes(key.X).FillBytes(point[1:33])
+	new(big.Int).SetBytes(key.Y).FillBytes(point[33:])
+	publicKey, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), point)
+	require.NoError(t, err)
+	return appPasskey{
+		id:        append([]byte(nil), data[idLenAt+2:idEnd]...),
+		publicKey: publicKey,
+	}
+}
+
+// requireAppPasskeySigns signs in with passkey and verifies the signature
+// with the public key from its registration.
+func requireAppPasskeySigns(t *testing.T, auth *authenticator.Authenticator, passkey appPasskey) {
+	t.Helper()
+	auth.SetUserPresenceHandler(authenticator.NewAutoGrantHandler())
+	hash := sha256.Sum256([]byte("sign-in client data"))
+	resp, err := auth.GetAssertion(hash[:], appPasskeyRPID,
+		[]authenticator.CredentialDescriptor{{Type: "public-key", ID: passkey.id}}, nil)
+	require.NoError(t, err)
+	signed := sha256.Sum256(append(append([]byte(nil), resp.AuthData...), hash[:]...))
+	require.True(t, ecdsa.VerifyASN1(passkey.publicKey, signed[:], resp.Signature),
+		"the signature must verify with the registered key")
+}
+
+// startKeyStoreApp returns an App that ran the key store and authenticator
+// steps of a start over store, the unsealed barrier's backend.
+func startKeyStoreApp(t *testing.T, store xkms.StorageBackend) *App {
+	t.Helper()
+	app := newLifecycleApp(t)
+	app.initLocalKeyStore(store)
+	t.Cleanup(xkms.Reset)
+	app.fido2Storage = newMemoryFIDO2Storage(t, store)
+	app.initializeAuthenticator()
+	require.NotNil(t, app.authenticatorInstance)
+	return app
+}
+
+// A software passkey registered while the barrier backs the key store still
+// signs after the app starts again.
+func TestApp_SoftwarePasskeySurvivesRestartWithBarrier(t *testing.T) {
+	isolateUnifiedConfig(t)
+	resetPIVManager(t)
+	barrier := xkms.NewStorageMemory()
+
+	first := startKeyStoreApp(t, barrier)
+	passkey := registerAppPasskey(t, first.authenticatorInstance)
+
+	second := startKeyStoreApp(t, barrier)
+	require.NotSame(t, first.fido2KeyBackend, second.fido2KeyBackend)
+	requireAppPasskeySigns(t, second.authenticatorInstance, passkey)
+}
+
+// The FIDO2 device status says that passkeys end with the session while no
+// barrier backs the key store, and stops saying it once one does.
+func TestApp_InitLocalKeyStore_PasskeyNoticeFollowsTheBarrier(t *testing.T) {
+	isolateUnifiedConfig(t)
+	resetPIVManager(t)
+	app := newLifecycleApp(t)
+	logs := captureLog(app)
+	t.Cleanup(xkms.Reset)
+
+	app.initLocalKeyStore(nil)
+
+	status := app.fido2DeviceService.GetStatus()
+	require.False(t, status.Running)
+	assert.Equal(t, sessionOnlyPasskeyNotice, status.PasskeyNotice)
+	assert.True(t, logs.Contains(sessionOnlyPasskeyNotice), "the app log carries the statement")
+
+	logs = captureLog(app)
+	app.initLocalKeyStore(xkms.NewStorageMemory())
+
+	assert.Empty(t, app.fido2DeviceService.GetStatus().PasskeyNotice)
+	assert.False(t, logs.Contains(sessionOnlyPasskeyNotice))
 }
 
 func TestApp_InitializeAuthenticator_NoStorageBuildsNothing(t *testing.T) {

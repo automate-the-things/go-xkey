@@ -59,7 +59,7 @@ legitimate choice for a host that has no barrier password to manage.
 | Flag | Default | Notes |
 |---|---|---|
 | `--backend` | `software` | `software`, `tpm2`, `phone`. `tpm2`: run `xkey tpm install` first. `phone`: run `xkey device pair` first |
-| `--tpm-device` | `/dev/tpmrm0` | for `tpm2` |
+| `--tpm-device` | `/dev/tpmrm0` | for `tpm2`: a TPM device path, or a software TPM (swtpm) by its socket path (`*.sock`) or its address `tcp://host:port` |
 | `--phone-device` | `""` | a specific paired phone; default is your default phone |
 | `--attestation` | `none` in `--help`; `packed` in effect when nothing sets it | `none`, `packed`, `tpm`; `tpm` requires `--backend tpm2` |
 
@@ -357,5 +357,9 @@ opened.
 
 The multiprotocol parity runner in `go-xkms` covers `xkmsctl`, not `xkey`.
 Coverage here is the `go-xkms/pkg/fido2/authenticator` unit suites, the Playwright
-browser specs via the CDP bridge, and
-`go-xkms/test/integration/{webauthn-browser,logins}`.
+browser specs via the CDP bridge,
+`go-xkms/test/integration/{webauthn-browser,logins}`, and this repository's
+`test/integration/fido2` (`make integration-test-fido2`). That suite starts
+`xkey fido2`, registers a credential through its virtual device, signs with it
+and checks the signature with the registered public key, with the `software`
+backend and no PIN. These tests need `/dev/uhid` and `fido2-token`.

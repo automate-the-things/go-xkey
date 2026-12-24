@@ -70,6 +70,10 @@ type FIDO2DeviceStatus struct {
 	Reason                 string `json:"reason,omitempty"`
 	RawReason              string `json:"raw_reason,omitempty"`
 	AuthenticatorAvailable bool   `json:"authenticator_available"` // Authenticator works via IPC even when UHID unavailable
+	// PasskeyNotice says that software and TPM passkeys last for this session
+	// only. Empty when their keys are kept behind the barrier. The page slice
+	// of #98 gives it a JSON name when the page shows it.
+	PasskeyNotice string `json:"-"`
 }
 
 // FIDO2DeviceService manages the lifecycle of a UHID virtual FIDO2 device that
@@ -95,6 +99,7 @@ type FIDO2DeviceService struct {
 	priorUPHandler authenticator.UserPresenceHandler
 	running        atomic.Bool
 	lastError      atomic.Value // stores string
+	passkeyNotice  atomic.Value // stores string
 	stopCh         chan struct{}
 	bridgeWg       sync.WaitGroup
 
@@ -133,9 +138,23 @@ func (s *FIDO2DeviceService) SetLastError(reason string) {
 	s.lastError.Store(reason)
 }
 
-// SetAuditLogger sets the audit logger for device lifecycle events.
+// SetFIDO2PasskeyNotice records the statement GetStatus carries about how
+// long passkeys last; an empty notice clears it. It is a function and not a
+// method because every exported method of the service is bound to the
+// frontend, which must not set the statement.
+func SetFIDO2PasskeyNotice(s *FIDO2DeviceService, notice string) {
+	if s != nil {
+		s.passkeyNotice.Store(notice)
+	}
+}
+
+// SetAuditLogger sets the audit logger for device lifecycle events and for the
+// touch prompt, also if the prompt exists already.
 func (s *FIDO2DeviceService) SetAuditLogger(l audit.Logger) {
 	s.auditLogger = l
+	if handler := s.presenceHandler(); handler != nil {
+		handler.SetAuditLogger(l)
+	}
 }
 
 // SetAuthenticator sets an external authenticator instance to be used by the
@@ -225,7 +244,9 @@ func (s *FIDO2DeviceService) ensurePresenceHandler(notifier notify.Notifier) *pr
 		return handler
 	}
 
-	candidate := presence.NewSocketHandler(notifier, s.log)
+	candidate := presence.NewSocketHandler(nil, s.log)
+	candidate.SetNotifier(&touchNameNotifier{next: notifier, handler: candidate, emit: s.emit})
+	candidate.SetAuditLogger(s.auditLogger)
 
 	// Emit fido2:touch_resolved on every resolution (approve, deny, timeout)
 	// so the frontend clears the pending TouchButton state. Without this,
@@ -241,6 +262,32 @@ func (s *FIDO2DeviceService) ensurePresenceHandler(notifier notify.Notifier) *pr
 		return s.socketHandler.Load()
 	}
 	return candidate
+}
+
+// touchNameNotifier tells the frontend the name of the request behind each
+// touch prompt, just before the prompt itself, so that the dialog's answer can
+// name the request it was shown for.
+type touchNameNotifier struct {
+	next    notify.Notifier // may be nil
+	handler *presence.SocketHandler
+	emit    func(eventType string, data any)
+}
+
+// NotifyTouchRequired emits fido2:touch_request and passes the prompt on.
+func (n *touchNameNotifier) NotifyTouchRequired(req *notify.TouchRequest) error {
+	n.emit("fido2:touch_request", map[string]string{"request": n.handler.RequestFor(req)})
+	if n.next == nil {
+		return nil
+	}
+	return n.next.NotifyTouchRequired(req)
+}
+
+// Close closes the wrapped notifier.
+func (n *touchNameNotifier) Close() error {
+	if n.next == nil {
+		return nil
+	}
+	return n.next.Close()
 }
 
 // presenceHandler returns the GUI touch prompt, or nil when none has been
@@ -483,6 +530,9 @@ func (s *FIDO2DeviceService) GetStatus() *FIDO2DeviceStatus {
 		Running:                s.running.Load(),
 		AuthenticatorAvailable: s.externalAuth != nil,
 	}
+	if notice, ok := s.passkeyNotice.Load().(string); ok {
+		status.PasskeyNotice = notice
+	}
 
 	if status.Running {
 		status.DeviceName = uhid.AuthenticatorDeviceName
@@ -533,23 +583,47 @@ func (s *FIDO2DeviceService) FixUHIDPermissions() error {
 // if a pending request was claimed and approved, false otherwise. The
 // onResolved callback on the SocketHandler emits fido2:touch_resolved and
 // hides the window --- no manual emit here.
+//
+// A caller that answers a prompt should use approveTouchRequestByName instead,
+// so that a prompt left open cannot approve a later request.
 func (s *FIDO2DeviceService) ApproveTouchRequest() bool {
+	approved, err := ApprovePendingTouch(s)
+	if err != nil {
+		s.log.Error("touch approval failed", slog.String("error", err.Error()))
+	}
+	return approved
+}
+
+// ApprovePendingTouch is ApproveTouchRequest for callers that report why an
+// approval failed: the error is set when it could not be recorded. It is a
+// function because Wails binds every exported method of the service.
+func ApprovePendingTouch(s *FIDO2DeviceService) (bool, error) {
 	handler := s.presenceHandler()
 	if handler == nil {
 		s.log.Debug("ApproveTouchRequest: no presence handler attached")
-		return false
+		return false, nil
 	}
-
 	// Approve the request seen here, not whichever one is pending later.
-	pending := handler.Pending()
-	s.log.Debug("ApproveTouchRequest: attempting approval",
-		slog.Bool("has_pending", pending != nil))
+	return s.approveTouchRequestByName(handler.PendingRequest())
+}
 
-	approved := pending != nil && pending.Approve()
+// approveTouchRequestByName approves the request with the name that
+// fido2:touch_request carried, and no other. Returns false if that request was
+// answered, expired or replaced, and an error if the approval could not be
+// recorded, in which case the request fails. It stays unexported, and so out of
+// the GUI bindings, until the dialog calls it.
+func (s *FIDO2DeviceService) approveTouchRequestByName(request string) (bool, error) {
+	handler := s.presenceHandler()
+	if handler == nil {
+		return false, nil
+	}
+	s.log.Debug("ApproveTouchRequest: attempting approval",
+		slog.Bool("has_pending", request != ""))
+
+	approved, err := handler.ApproveRequest(request)
 	s.log.Debug("ApproveTouchRequest: result",
 		slog.Bool("approved", approved))
-
-	return approved
+	return approved, err
 }
 
 // DenyTouchRequest denies a pending user presence request. Returns true if a
@@ -561,6 +635,17 @@ func (s *FIDO2DeviceService) DenyTouchRequest() bool {
 		return false
 	}
 	return handler.Deny()
+}
+
+// denyTouchRequestByName denies the named request, with the same rules as
+// approveTouchRequestByName. It stays unexported, and so out of the GUI
+// bindings, until the dialog calls it.
+func (s *FIDO2DeviceService) denyTouchRequestByName(request string) (bool, error) {
+	handler := s.presenceHandler()
+	if handler == nil {
+		return false, nil
+	}
+	return handler.DenyRequest(request)
 }
 
 // HasPendingTouch reports whether a user presence request is currently
