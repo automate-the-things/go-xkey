@@ -156,8 +156,9 @@ the policy registry kept in the xKey data directory (shared with the GUI).`,
   xkey tpm policy list
 
   # Before a firmware update: set the "next" branch from its signed CoRIM
-  xkey tpm policy update boot --branch next --reference-values bootloader-v2.corim
-  xkey tpm policy verify boot
+  xkey tpm policy create firmware --branch 'name=current;pcr=0,7' --branch 'name=next;pcr=0,7'
+  xkey tpm policy update firmware --branch next --reference-values bootloader-v2.corim
+  xkey tpm policy verify firmware
 
   # Make the policy the barrier's auto-unseal policy
   xkey tpm policy auto-unseal boot`,
@@ -238,10 +239,14 @@ With --branch <name> and --reference-values, only the named branch is
 updated, to the PCR values the signed CoRIM predicts the platform will hold
 once the images it describes are booted, so the update runs before the
 change and the objects unseal unattended after it. The CoRIM must verify
-under the reference signer xkmsd is configured with. A policy with a
-"current" and a "next" branch approves the running image and the registered
+under the reference signer xkmsd is configured with; the local TPM of this
+host has none, so there the update is refused. A policy with a "current" and a "next" branch approves the running image and the registered
 one at once: update "next" before the change, and both images unseal.`,
-	Example: `  xkey tpm policy update pin-only
+	Example: `  # A policy without a pcr condition is re-approved by name
+  xkey tpm policy update pin-only
+
+  # A policy with a "current" and a "next" branch, and the update of "next"
+  xkey tpm policy create boot --branch 'name=current;pcr=0,7' --branch 'name=next;pcr=0,7'
   xkey tpm policy update boot --branch next --reference-values bootloader-v2.corim`,
 	Args: cobra.ExactArgs(1),
 	RunE: runTPMPolicyUpdate,

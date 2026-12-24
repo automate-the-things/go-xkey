@@ -156,8 +156,8 @@ Persistent flags on the whole `tpm` group:
 | `tpm quote` | `--include-log` | `false` | Include the event log in the output, when one is available |
 | `tpm policy create` | `--branch string` | none | One policy branch, conditions joined by `;`: `pcr=[BANK:]LIST` (bank `sha256` when omitted), `auth_value`, `locality=LIST` (0-4), `name=NAME` (default `branch-N`). Repeatable; branches are tried in order. Mutually exclusive with `--pcrs` |
 | `tpm policy create` | `--description string` | empty | Free-text description of the policy (change it later with `tpm policy describe`) |
-| `tpm policy update` | `--branch string` | empty: every branch is re-captured from the TPM | Update only the named branch, e.g. `next`; needs `--reference-values` |
-| `tpm policy update` | `--reference-values string` | none | Signed CoRIM file the branch's PCR values are predicted from; it must verify under the reference signer xkmsd is configured with. Needs `--branch` |
+| `tpm policy update` | `--branch string` | empty: the policy is re-approved as it is; one with a `pcr` condition is refused | Update only the named branch, e.g. `next`; needs `--reference-values` |
+| `tpm policy update` | `--reference-values string` | none | Signed CoRIM file the branch's PCR values are predicted from; it must verify under the reference signer xkmsd is configured with; the local TPM of this host has none, so there the update is refused. Needs `--branch` |
 
 ```bash
 xkey tpm policy create boot --branch 'name=current;pcr=0,7' --branch 'name=next;pcr=0,7'
@@ -466,8 +466,10 @@ xkey barrier init --strategy tpm2
 
 ```bash
 # A human captures the current boot state as a named TPM policy and seals
-# the barrier password under it
-xkey tpm policy create boot-policy --pcrs 0,2,4,7 --bank sha256
+# the barrier password under it. Both branches start with the live PCR
+# values; "next" is the one a later update sets
+xkey tpm policy create boot-policy --branch 'name=current;pcr=sha256:0,2,4,7' \
+  --branch 'name=next;pcr=sha256:0,2,4,7'
 ```
 
 Type the barrier password; each `read -rs` line in this section waits for
