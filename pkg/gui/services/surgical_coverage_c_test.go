@@ -514,6 +514,7 @@ func TestSC_OIDCService_Close(t *testing.T) {
 func TestSC_OIDCService_Login_DiscoveryFails(t *testing.T) {
 	svc := NewOIDCService(nil)
 	svc.SetContext(context.Background())
+	svc.SetTokenStore(newTestOIDCTokenStore(t))
 	svc.providers["bad"] = &OIDCProviderEntry{
 		Name: "bad", Type: OIDCProviderTypeStandard,
 		Issuer: "http://127.0.0.1:1/invalid", ClientID: "c",
@@ -522,7 +523,7 @@ func TestSC_OIDCService_Login_DiscoveryFails(t *testing.T) {
 
 	result, err := svc.Login("bad")
 	assert.NoError(t, err)
-	assert.NotEmpty(t, result.Error)
+	assert.Contains(t, result.Error, "oidc: discovery failed")
 	assert.NotNil(t, result)
 	assert.False(t, result.Success)
 }

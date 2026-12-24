@@ -1160,6 +1160,7 @@ func TestOIDCService_DiscoverProvider_WithDiscoveryServer(t *testing.T) {
 func TestOIDCService_Login_DiscoveryFailure(t *testing.T) {
 	svc := NewOIDCService(nil)
 	svc.SetContext(context.Background())
+	svc.SetTokenStore(newTestOIDCTokenStore(t))
 
 	// Add a provider with an unreachable issuer.
 	entry := &OIDCProviderEntry{
@@ -1173,12 +1174,13 @@ func TestOIDCService_Login_DiscoveryFailure(t *testing.T) {
 	result, err := svc.Login("broken")
 	assert.NoError(t, err)
 	assert.False(t, result.Success)
-	assert.NotEmpty(t, result.Error)
+	assert.Contains(t, result.Error, "oidc: discovery failed")
 }
 
 func TestOIDCService_Login_NilContext(t *testing.T) {
 	svc := NewOIDCService(nil)
 	// Do not set context; svc.ctx is nil -- should fallback to Background.
+	svc.SetTokenStore(newTestOIDCTokenStore(t))
 
 	entry := &OIDCProviderEntry{
 		Name:     "nil-ctx",
@@ -1192,6 +1194,7 @@ func TestOIDCService_Login_NilContext(t *testing.T) {
 	assert.NoError(t, err)
 	// The error should be a discovery failure since the issuer is unreachable.
 	assert.False(t, result.Success)
+	assert.Contains(t, result.Error, "oidc: discovery failed")
 }
 
 func TestOIDCService_Login_ResultContainsErrorMessage(t *testing.T) {

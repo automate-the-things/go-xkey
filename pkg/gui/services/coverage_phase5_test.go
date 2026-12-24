@@ -203,11 +203,13 @@ func TestP5B_OIDCService_Login_AWSProviderType(t *testing.T) {
 func TestP5B_OIDCService_Login_NilCtxFallsBack(t *testing.T) {
 	svc := NewOIDCService(nil)
 	svc.ctx = nil // explicitly nil
+	svc.SetTokenStore(newTestOIDCTokenStore(t))
 	svc.providers["test"] = &OIDCProviderEntry{
-		Name:     "test",
-		Type:     OIDCProviderTypeStandard,
-		Issuer:   "http://127.0.0.1:1/unreachable",
-		ClientID: "cid",
+		Name:        "test",
+		Type:        OIDCProviderTypeStandard,
+		Issuer:      "http://127.0.0.1:1/unreachable",
+		ClientID:    "cid",
+		RedirectURL: "http://localhost:8085/callback",
 	}
 
 	// Will fail at discovery but exercises the nil ctx fallback.
@@ -215,6 +217,7 @@ func TestP5B_OIDCService_Login_NilCtxFallsBack(t *testing.T) {
 	assert.NoError(t, err)
 	require.NotNil(t, result)
 	assert.False(t, result.Success)
+	assert.Contains(t, result.Error, "oidc: discovery failed")
 }
 
 // TestP5B_OIDCService_Login_BrowserOpenError verifies that a browser open
@@ -305,6 +308,7 @@ func TestP5B_OIDCService_Login_InvalidRedirectURL(t *testing.T) {
 
 	svc := NewOIDCService(nil)
 	svc.SetContext(context.Background())
+	svc.SetTokenStore(newTestOIDCTokenStore(t))
 
 	svc.providers["test"] = &OIDCProviderEntry{
 		Name:        "test",
@@ -318,49 +322,37 @@ func TestP5B_OIDCService_Login_InvalidRedirectURL(t *testing.T) {
 	assert.NoError(t, err)
 	require.NotNil(t, result)
 	assert.False(t, result.Success)
+	assert.Contains(t, result.Error, "oidc: invalid redirect URL")
 }
 
 // TestP5B_OIDCService_Login_RedirectURLDefaultPort verifies that when the
-// redirect URL has no explicit port, the default callback port is used.
+// redirect URL has no explicit port, the callback listener uses the default
+// port of http.
 func TestP5B_OIDCService_Login_RedirectURLDefaultPort(t *testing.T) {
-	var serverURL string
-	mux := http.NewServeMux()
-	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{
-			"issuer":                 serverURL,
-			"authorization_endpoint": serverURL + "/authorize",
-			"token_endpoint":         serverURL + "/token",
-			"jwks_uri":               serverURL + "/jwks",
-		})
-	})
-	mux.HandleFunc("/jwks", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `{"keys":[]}`)
-	})
-	server := httptest.NewServer(mux)
-	defer server.Close()
-	serverURL = server.URL
-
 	svc := NewOIDCService(nil)
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
-	svc.SetContext(ctx)
-	svc.SetBrowserOpen(func(url string) error { return nil })
+	svc.SetContext(context.Background())
+	svc.SetTokenStore(newTestOIDCTokenStore(t))
+	svc.SetBrowserOpen(answerCallback)
 
 	// RedirectURL with no port (e.g., http://localhost/callback).
 	svc.providers["test"] = &OIDCProviderEntry{
 		Name:        "test",
-		Issuer:      serverURL,
+		Issuer:      tokenIssuer(t).URL,
 		ClientID:    "cid",
 		RedirectURL: "http://localhost/callback",
 		Scopes:      []string{"openid"},
 	}
 
-	// This will time out because no callback arrives, but exercises the
-	// default port branch.
-	result, err := svc.Login("test")
-	assert.NoError(t, err)
-	require.NotNil(t, result)
+	// The browser calls the same URL, so it reaches the login only on the
+	// default port of http. Where this process may not bind that port, or
+	// another one holds it, the login fails and names it.
+	result := loginResult(t, svc, "test")
+	if !result.Success {
+		assert.Contains(t, result.Error, "failed to start callback server")
+		assert.Contains(t, result.Error, "127.0.0.1:80:")
+		return
+	}
+	require.NotNil(t, result.Token)
 }
 
 // TestP5B_OIDCService_RefreshToken_NilTokenStore verifies RefreshToken with

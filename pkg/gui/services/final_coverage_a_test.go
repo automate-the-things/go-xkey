@@ -518,16 +518,18 @@ func TestFA_OIDCService_RefreshToken_DiscoveryFails(t *testing.T) {
 func TestFA_OIDCService_Login_DiscoveryFails(t *testing.T) {
 	svc := NewOIDCService(slog.Default())
 	svc.SetContext(context.Background())
+	svc.SetTokenStore(newTestOIDCTokenStore(t))
 	svc.providers["test"] = &OIDCProviderEntry{
-		Name:     "test",
-		Type:     OIDCProviderTypeStandard,
-		Issuer:   "http://127.0.0.1:1/invalid",
-		ClientID: "cid",
+		Name:        "test",
+		Type:        OIDCProviderTypeStandard,
+		Issuer:      "http://127.0.0.1:1/invalid",
+		ClientID:    "cid",
+		RedirectURL: "http://localhost:8085/callback",
 	}
 
 	result, err := svc.Login("test")
 	assert.NoError(t, err)
-	assert.NotEmpty(t, result.Error)
+	assert.Contains(t, result.Error, "oidc: discovery failed")
 	assert.False(t, result.Success)
 }
 
