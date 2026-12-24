@@ -62,6 +62,41 @@ func TestApp_PasswordImportUsesTheAppsOATHStore(t *testing.T) {
 	assert.Empty(t, entries)
 }
 
+// TestApp_ImportsStayInTheirDataDirectory puts another directory in the place of
+// the one the app opened its stores in, as an unmount by another process does.
+func TestApp_ImportsStayInTheirDataDirectory(t *testing.T) {
+	app := newWiredApp(t)
+	dir := filepath.Join(t.TempDir(), "data")
+	app.dataDir = dir
+	require.NoError(t, app.initializeDataDir())
+	t.Cleanup(xkmssdk.Reset)
+	app.staticPWService.SetStore(newStatePWStore(t))
+	require.NoError(t, errors.Join(os.Rename(dir, dir+"-volume"), os.Mkdir(dir, 0o700)))
+
+	_, err := app.staticPWService.ImportPasswords(oneAccountImport(t))
+
+	require.ErrorIs(t, err, services.ErrStaticPWImportsLocked)
+	files, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	assert.Empty(t, files, "the import wrote outside the volume")
+}
+
+// TestApp_NoDataDirectoryTurnsImportsOff opens the stores of the app at a path
+// that cannot be a directory.
+func TestApp_NoDataDirectoryTurnsImportsOff(t *testing.T) {
+	app := newWiredApp(t)
+	file := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+	app.dataDir = filepath.Join(file, "data")
+	_ = app.initializeDataDir() // whether it reports the path is not the point here
+	t.Cleanup(xkmssdk.Reset)
+	app.staticPWService.SetStore(newStatePWStore(t))
+
+	_, err := app.staticPWService.ImportPasswords(oneAccountImport(t))
+
+	require.ErrorIs(t, err, services.ErrStaticPWImportsLocked)
+}
+
 // holdingPWStore saves an entry, reports it on saved and returns only when
 // release is closed.
 type holdingPWStore struct {
