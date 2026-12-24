@@ -76,19 +76,37 @@ func IsEnterpriseMode(configDir string) bool {
 }
 
 // PolicySealExists looks for the HMAC file in the config directory. It
-// returns (false, nil) only when the file is confirmed missing, which
-// includes a parent directory that does not exist. Any other lookup error is
-// returned: the directory may be sealed, and a caller that decides on trust
+// returns (false, nil) only when the file is confirmed missing: neither the
+// file nor a link has its name, and the config directory is not a link to a
+// missing one. A parent directory that does not exist counts as missing. Any
+// other lookup error is returned, that of a link with a missing target
+// included: the directory may be sealed, and a caller that decides on trust
 // must not take it for personal mode.
 func PolicySealExists(configDir string) (bool, error) {
-	_, err := os.Stat(PolicyHMACPath(configDir))
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+	sealPath := PolicyHMACPath(configDir)
+	_, err := os.Stat(sealPath)
+	if err == nil {
+		return true, nil
 	}
-	if err != nil {
+	// Stat follows links, so its "not exist" may be about a link's target.
+	if !errors.Is(err, os.ErrNotExist) || entryExists(sealPath) {
 		return false, err
 	}
-	return true, nil
+	// Clean drops a trailing slash, which would make Lstat follow the link.
+	dir := filepath.Clean(configDir)
+	if entryExists(dir) {
+		if _, err := os.Stat(dir); err != nil {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
+// entryExists reports whether path names an entry, without following it when
+// it is a link. An entry that cannot be looked up counts as present.
+func entryExists(path string) bool {
+	_, err := os.Lstat(path)
+	return !errors.Is(err, os.ErrNotExist)
 }
 
 // PolicyHMACPath returns the path to the HMAC file in the given config directory.

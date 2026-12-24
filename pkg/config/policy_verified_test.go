@@ -150,6 +150,21 @@ func TestLoadVerifiedPolicy_SealLookupErrorIsRefused(t *testing.T) {
 	}
 }
 
+// TestLoadVerifiedPolicy_DanglingSealLinkIsRefused covers a seal entry whose
+// target is missing: the entry is there, so this is not personal mode.
+func TestLoadVerifiedPolicy_DanglingSealLinkIsRefused(t *testing.T) {
+	for name, soPIN := range map[string]string{"without PIN": "", "with PIN": testSOPIN} {
+		t.Run(name, func(t *testing.T) {
+			vp, err := LoadVerifiedPolicy(permissiveEnterpriseConfig(), danglingSealDir(t), soPIN)
+
+			require.ErrorIs(t, err, ErrPolicyUnverifiable)
+			assert.ErrorIs(t, err, os.ErrNotExist)
+			assert.NotErrorIs(t, err, ErrPolicySOPINRequired)
+			assert.Nil(t, vp)
+		})
+	}
+}
+
 func TestLoadVerifiedPolicy_NilConfigIsRefused(t *testing.T) {
 	vp, err := LoadVerifiedPolicy(nil, t.TempDir(), testSOPIN)
 	require.Error(t, err)

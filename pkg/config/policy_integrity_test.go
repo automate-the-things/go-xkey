@@ -110,6 +110,34 @@ func TestPolicySealExists_LookupErrorIsReturned(t *testing.T) {
 	assert.False(t, sealed)
 }
 
+// TestPolicySealExists_DanglingLinkIsReturned covers an entry that is there
+// but whose target is missing: that is not a confirmed missing seal.
+func TestPolicySealExists_DanglingLinkIsReturned(t *testing.T) {
+	configLink := filepath.Join(t.TempDir(), "xkey")
+	require.NoError(t, os.Symlink("absent", configLink))
+
+	for name, configDir := range map[string]string{
+		"seal link":                    danglingSealDir(t),
+		"config directory link":        configLink,
+		"config directory link, slash": configLink + string(filepath.Separator),
+	} {
+		t.Run(name, func(t *testing.T) {
+			sealed, err := PolicySealExists(configDir)
+			require.ErrorIs(t, err, os.ErrNotExist)
+			assert.False(t, sealed)
+		})
+	}
+}
+
+// danglingSealDir returns a config directory whose seal path is a symbolic
+// link to a file that does not exist.
+func danglingSealDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	require.NoError(t, os.Symlink("absent", PolicyHMACPath(dir)))
+	return dir
+}
+
 // sealLoopDir returns a config directory whose seal path is a symbolic link
 // to itself, so that looking it up fails for every user, root included.
 func sealLoopDir(t *testing.T) string {

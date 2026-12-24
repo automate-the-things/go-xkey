@@ -163,6 +163,24 @@ func TestServeEnterprisePolicy_SealLookupErrorRefusesToStart(t *testing.T) {
 	}
 }
 
+// TestServeEnterprisePolicy_DanglingSealLinkRefusesToStart makes the seal path
+// a symbolic link to a missing file: the entry is there, so the seal is not
+// confirmed missing.
+func TestServeEnterprisePolicy_DanglingSealLinkRefusesToStart(t *testing.T) {
+	for name, soPIN := range map[string]string{"without PIN": "", "with PIN": testSOPIN} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(soPINEnvVar, soPIN)
+			configDir := t.TempDir()
+			require.NoError(t, os.Symlink("absent", config.PolicyHMACPath(configDir)))
+
+			pol, err := serveEnterprisePolicy(newTestServeCmd(), relaxedExtensionConfig(), configDir, discardLogger())
+			require.ErrorIs(t, err, ErrServePolicyRefused)
+			require.ErrorIs(t, err, os.ErrNotExist)
+			require.Nil(t, pol)
+		})
+	}
+}
+
 func TestServeEnterprisePolicy_EmptyStdinIsReported(t *testing.T) {
 	cfg := relaxedExtensionConfig()
 	configDir := sealServePolicy(t, cfg, testSOPIN)
