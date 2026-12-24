@@ -14,6 +14,7 @@
 package cmd
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -39,6 +40,34 @@ func TestNewTPMConfig_Device(t *testing.T) {
 			assert.Equal(t, tt.wantDevice, config.Device)
 			assert.Equal(t, tt.wantAddress, config.CommandAddress)
 			assert.False(t, config.UseSimulator)
+		})
+	}
+}
+
+// TestTPMDeviceHelp_NamesEveryForm verifies that the --tpm-device help names
+// each form the command opens, and keeps the default it states.
+func TestTPMDeviceHelp_NamesEveryForm(t *testing.T) {
+	const envDefault = "(default: $TPM_DEVICE_PATH or /dev/tpmrm0)"
+	tests := []struct {
+		command               []string
+		defValue, helpDefault string
+	}{
+		{[]string{"fido2"}, defaultFIDO2TPMDevice, ""},
+		{[]string{"secret-service"}, "", envDefault},
+		{[]string{"acme", "enroll"}, "", ""},
+		{[]string{"extension", "serve"}, "", envDefault},
+	}
+	for _, tt := range tests {
+		t.Run(strings.Join(tt.command, " "), func(t *testing.T) {
+			cmd, rest, err := RootCmd.Find(tt.command)
+			require.NoError(t, err)
+			require.Empty(t, rest)
+			flag := cmd.Flags().Lookup("tpm-device")
+			require.NotNil(t, flag)
+			assert.Equal(t, tt.defValue, flag.DefValue)
+			for _, form := range []string{"TPM device path", "swtpm socket path (*.sock)", "tcp://host:port", tt.helpDefault} {
+				assert.Contains(t, flag.Usage, form)
+			}
 		})
 	}
 }

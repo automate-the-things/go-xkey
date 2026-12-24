@@ -17,10 +17,10 @@ and tests: [engineering.md](engineering.md).
 |---|---|
 | Sealers available here | `AvailableSealers() []SealerInfo`, `BestSealer() *SealerInfo` |
 | Whether sealing works now | `CanSeal() (bool, error)` |
-| List sealed blobs | `ListBlobs() (entries []SealedBlobEntry, retErr error)` |
+| List sealed blobs | `ListBlobs() (entries []SealedBlobEntry, retErr error)`; no stored blobs is an empty list, storage that cannot be listed is `ErrSealStorageFailed`; a record that cannot be loaded or has no `backend_id` is logged and left out |
 | Seal data | `SealData(req *SealRequest) (entry *SealedBlobEntry, retErr error)` |
 | Unseal a blob | `UnsealData(id string, password string) (result string, retErr error)` |
-| Delete a blob | `DeleteBlob(id string) error` |
+| Delete a blob | `DeleteBlob(id string) error`; a record that cannot be read is kept (`ErrSealStorageFailed`), one that can be read but not decoded is deleted |
 | Default sealing backend | `DefaultBackend() string`, `SetDefaultBackend(backend string)` |
 | Blob directory | `StorageDir() string`, `SetStorageDir(newDir string) error` (an absolute path) |
 | Storage backend in use | `Backend() xkms.StorageBackend` |
