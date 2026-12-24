@@ -468,8 +468,9 @@ func replaceProvider(svc *OIDCService, entry *OIDCProviderEntry) error {
 // release is closed.
 type heldProvider struct {
 	url     string
-	entered chan struct{}
+	entered chan string // the refresh token of each request
 	release chan struct{}
+	aws     bool // answer with AWS credentials
 	once    sync.Once
 }
 
@@ -478,7 +479,7 @@ func (p *heldProvider) letGo() { p.once.Do(func() { close(p.release) }) }
 func newHeldProvider(t *testing.T) *heldProvider {
 	t.Helper()
 
-	p := &heldProvider{entered: make(chan struct{}, 16), release: make(chan struct{})}
+	p := &heldProvider{entered: make(chan string, 16), release: make(chan struct{})}
 	mux := http.NewServeMux()
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
@@ -498,13 +499,19 @@ func newHeldProvider(t *testing.T) *heldProvider {
 		})
 	})
 	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		kind := "login"
 		if r.FormValue("grant_type") == "refresh_token" {
-			p.entered <- struct{}{}
+			kind = "answered"
+			p.entered <- r.FormValue("refresh_token")
 			<-p.release
 		}
+		if p.aws {
+			answer(w, awsAnswer())
+			return
+		}
 		answer(w, map[string]any{
-			"access_token":  "answered-access",
-			"refresh_token": "answered-refresh",
+			"access_token":  kind + "-access",
+			"refresh_token": kind + "-refresh",
 			"token_type":    "Bearer",
 			"expires_in":    3600,
 		})
@@ -512,12 +519,15 @@ func newHeldProvider(t *testing.T) *heldProvider {
 	return p
 }
 
-func (p *heldProvider) waitEntered(t *testing.T) {
+// waitEntered waits for a refresh request and returns its refresh token.
+func (p *heldProvider) waitEntered(t *testing.T) string {
 	t.Helper()
 	select {
-	case <-p.entered:
+	case token := <-p.entered:
+		return token
 	case <-time.After(10 * time.Second):
 		t.Fatal("no refresh request arrived")
+		return ""
 	}
 }
 
@@ -667,8 +677,8 @@ func (h *lockCheckHandler) Handle(context.Context, *handlers.TokenData) error {
 
 // TestOIDCRefreshReplaced_Output covers the time between the answer of the token
 // endpoint and the output: a refresh that was stopped, or whose provider was
-// replaced, writes no credentials and runs no script. A script runs without the
-// refresh lock.
+// replaced, writes no credentials and runs no script. Every output runs without
+// the refresh lock.
 func TestOIDCRefreshReplaced_Output(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -709,7 +719,7 @@ func TestOIDCRefreshReplaced_Output(t *testing.T) {
 				}
 				require.ErrorIs(t, err, errProviderUndoSave)
 				require.Equal(t, 1, output.calls)
-				require.Equal(t, mode == handlers.ModeExec, output.freed == 1)
+				require.Equal(t, 1, output.freed)
 			}
 
 			marker := filepath.Join(t.TempDir(), "marker")
@@ -778,11 +788,7 @@ func TestOIDCRefreshReplaced_Login(t *testing.T) {
 	for _, providerType := range []OIDCProviderType{OIDCProviderTypeStandard, OIDCProviderTypeAWS} {
 		for _, replaced := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/replaced=%t", providerType, replaced), func(t *testing.T) {
-				listener, err := net.Listen("tcp", "127.0.0.1:0")
-				require.NoError(t, err)
-				port := listener.Addr().(*net.TCPAddr).Port
-				require.NoError(t, listener.Close())
-
+				port := freePort(t)
 				failures := &startFailures{Handler: slog.Default().Handler(), refused: make(chan string, 1)}
 				svc := NewOIDCService(slog.New(failures))
 				svc.dataDir = t.TempDir()
@@ -809,16 +815,7 @@ func TestOIDCRefreshReplaced_Login(t *testing.T) {
 							return err
 						}
 					}
-					u, err := url.Parse(authURL)
-					if err != nil {
-						return err
-					}
-					resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/oauth/callback?code=test-code&state=%s",
-						port, url.QueryEscape(u.Query().Get("state")))) //nolint:noctx // fixed test-local callback URL
-					if err != nil {
-						return err
-					}
-					return resp.Body.Close()
+					return answerSignIn(port)(authURL)
 				})
 				result, err := svc.Login("alpha")
 				require.NoError(t, err)
@@ -852,18 +849,441 @@ func newAWSLoginServer(t *testing.T) string {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"access_token": map[string]any{
-				"access_key_id":     "test-key-id",
-				"secret_access_key": "secret",
-				"session_token":     "session-token",
-				"expiration":        time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
-			},
-			"token_type":    "DPoP",
-			"expires_in":    3600,
-			"refresh_token": "refresh-token",
-		})
+		_ = json.NewEncoder(w).Encode(awsAnswer())
 	}))
 	t.Cleanup(server.Close)
 	return server.URL
+}
+
+// awsAnswer is what a token endpoint of AWS answers.
+func awsAnswer() map[string]any {
+	return map[string]any{
+		"access_token": map[string]any{
+			"access_key_id":     "TESTACCESSKEYID1",
+			"secret_access_key": "secret",
+			"session_token":     "sessiontoken",
+			"expiration":        time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+		},
+		"token_type":    "DPoP",
+		"expires_in":    3600,
+		"refresh_token": "refresh-token",
+	}
+}
+
+// freePort returns a port of 127.0.0.1 that nothing listens on.
+func freePort(t *testing.T) int {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	require.NoError(t, listener.Close())
+	return listener.Addr().(*net.TCPAddr).Port
+}
+
+// answerSignIn is a browser that answers the sign-in at once.
+func answerSignIn(port int) BrowserOpenFunc {
+	return func(authURL string) error {
+		u, err := url.Parse(authURL)
+		if err != nil {
+			return err
+		}
+		resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/oauth/callback?code=test-code&state=%s",
+			port, url.QueryEscape(u.Query().Get("state")))) //nolint:noctx // fixed test-local callback URL
+		if err != nil {
+			return err
+		}
+		return resp.Body.Close()
+	}
+}
+
+// loadHookStore calls onLoad, when it is set, before every Load.
+type loadHookStore struct {
+	oidc.TokenStore
+	onLoad func()
+}
+
+func (s *loadHookStore) Load(issuer string) (*oidc.TokenResponse, error) {
+	if s.onLoad != nil {
+		s.onLoad()
+	}
+	return s.TokenStore.Load(issuer)
+}
+
+// TestOIDCRefreshSession_ByHandLoad covers a provider that is deleted, added
+// again and signed in while a refresh by hand is about to load the token: the
+// old refresh does not send the refresh token of the new session.
+func TestOIDCRefreshSession_ByHandLoad(t *testing.T) {
+	provider := newHeldProvider(t)
+	svc, newEntry := newHeldService(t, provider, nil)
+	store := &loadHookStore{TokenStore: svc.tokenStore}
+	svc.SetTokenStore(store)
+
+	replaced := make(chan error, 1)
+	var once sync.Once
+	store.onLoad = func() {
+		once.Do(func() {
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				err := replaceProvider(svc, newEntry())
+				if err == nil {
+					err = store.Save(provider.url, &oidc.TokenResponse{AccessToken: "second-access", RefreshToken: "second-refresh"})
+				}
+				// The refresh in flight gets its answer after the replacement.
+				provider.letGo()
+				replaced <- err
+			}()
+			// The replacement ends here only when nothing holds it back.
+			select {
+			case <-done:
+			case <-time.After(300 * time.Millisecond):
+			}
+		})
+	}
+
+	_, err := svc.RefreshToken("alpha")
+	require.ErrorIs(t, err, errOIDCProviderReplaced)
+	require.NoError(t, <-replaced)
+	select {
+	case used := <-provider.entered:
+		require.Equal(t, "first-refresh", used)
+	default:
+	}
+	requireStoredAccess(t, svc, provider.url, "second-access")
+}
+
+// sessionChanges are the ways a session ends while its refresh is in flight,
+// with the access token that is stored after it; empty is none.
+var sessionChanges = []struct {
+	name   string
+	change func(svc *OIDCService, entry *OIDCProviderEntry) error
+	want   string
+}{
+	{name: "replaced", change: replaceProvider, want: "first-access"},
+	{
+		name:   "deleted",
+		change: func(svc *OIDCService, entry *OIDCProviderEntry) error { return svc.DeleteProvider(entry.Name) },
+		want:   "first-access",
+	},
+	{
+		name:   "logout",
+		change: func(svc *OIDCService, entry *OIDCProviderEntry) error { return svc.Logout(entry.Name) },
+	},
+	{
+		name: "signed in again",
+		change: func(svc *OIDCService, entry *OIDCProviderEntry) error {
+			result, err := svc.Login(entry.Name)
+			if err == nil && !result.Success {
+				err = &MessageError{Msg: result.Error}
+			}
+			return err
+		},
+		want: "login-access",
+	},
+}
+
+// TestOIDCRefreshSession_Ended covers a session that ends while a refresh of it
+// waits for the token endpoint: the answer is discarded, also when the refresh
+// had been stopped before.
+func TestOIDCRefreshSession_Ended(t *testing.T) {
+	for _, tt := range sessionChanges {
+		for _, kind := range []string{"by hand", "automatic", "stopped"} {
+			t.Run(tt.name+"/"+kind, func(t *testing.T) {
+				provider := newHeldProvider(t)
+				port := freePort(t)
+				svc, newEntry := newHeldService(t, provider, func(entry *OIDCProviderEntry) {
+					entry.AutoRefresh = 1
+					entry.RedirectURL = fmt.Sprintf("http://127.0.0.1:%d/oauth/callback", port)
+				})
+				svc.SetCallback("127.0.0.1", port)
+				svc.SetBrowserOpen(answerSignIn(port))
+
+				ended := make(chan error, 1)
+				if kind == "by hand" {
+					go func() {
+						_, err := svc.RefreshToken("alpha")
+						ended <- err
+					}()
+				} else {
+					ctx, proc := newRefreshProcess("alpha", 0)
+					entry := newEntry()
+					svc.refreshMu.Lock()
+					svc.refreshProcs["alpha"] = proc
+					svc.refreshMu.Unlock()
+					go func() {
+						svc.refreshLoop(ctx, proc, entry)
+						ended <- nil
+					}()
+				}
+				require.Equal(t, "first-refresh", provider.waitEntered(t))
+				if kind == "stopped" {
+					require.NoError(t, svc.StopAutoRefresh("alpha"))
+				}
+				require.NoError(t, tt.change(svc, newEntry()))
+				// Stops the loop where the change does not.
+				require.NoError(t, svc.StopAutoRefresh("alpha"))
+				provider.letGo()
+
+				err := <-ended
+				if kind == "by hand" {
+					require.Error(t, err)
+				}
+				if tt.want == "" {
+					_, err := svc.tokenStore.Load(provider.url)
+					require.ErrorIs(t, err, oidc.ErrTokenNotFound)
+					return
+				}
+				requireStoredAccess(t, svc, provider.url, tt.want)
+			})
+		}
+	}
+}
+
+// TestOIDCRefreshStopped_ExchangeFinishes covers an ordinary stop while the
+// refresh waits for the token endpoint: it stores the token, runs no script and
+// asks no second time.
+func TestOIDCRefreshStopped_ExchangeFinishes(t *testing.T) {
+	provider := newHeldProvider(t)
+	marker := filepath.Join(t.TempDir(), "marker")
+	svc, _ := newHeldService(t, provider, func(entry *OIDCProviderEntry) {
+		entry.AutoRefresh = 1
+		entry.Exec = "touch '" + marker + "'"
+	})
+	require.NoError(t, svc.StartAutoRefresh("alpha"))
+	proc := reconcileProcs(svc)["alpha"]
+	provider.waitEntered(t)
+
+	require.NoError(t, svc.StopAutoRefresh("alpha"))
+	require.Empty(t, svc.GetAllRefreshStatus())
+	provider.letGo()
+
+	require.Eventually(t, func() bool { return !proc.status.Load().Running }, 10*time.Second, 5*time.Millisecond)
+	requireStoredAccess(t, svc, provider.url, "answered-access")
+	require.NoFileExists(t, marker)
+	require.Empty(t, provider.entered)
+	require.False(t, svc.beginExchange(context.Background(), proc))
+}
+
+// TestOIDCRefreshStopped_Shutdown covers the end of the app while a refresh
+// waits for the token endpoint: it waits for the token, but not for long.
+func TestOIDCRefreshStopped_Shutdown(t *testing.T) {
+	start := func(t *testing.T, wait time.Duration) (*OIDCService, *heldProvider, *refreshProcess) {
+		provider := newHeldProvider(t)
+		svc, _ := newHeldService(t, provider, func(entry *OIDCProviderEntry) { entry.AutoRefresh = 1 })
+		svc.shutdownWait = wait
+		require.NoError(t, svc.StartAutoRefresh("alpha"))
+		proc := reconcileProcs(svc)["alpha"]
+		provider.waitEntered(t)
+		return svc, provider, proc
+	}
+
+	t.Run("answered in time", func(t *testing.T) {
+		svc, provider, _ := start(t, 30*time.Second)
+		// Stopped before: the shutdown waits for it all the same.
+		require.NoError(t, svc.StopAutoRefresh("alpha"))
+		time.AfterFunc(100*time.Millisecond, provider.letGo)
+		require.NoError(t, svc.StopAllRefresh())
+		requireStoredAccess(t, svc, provider.url, "answered-access")
+	})
+	t.Run("not answered", func(t *testing.T) {
+		svc, provider, proc := start(t, 50*time.Millisecond)
+		done := make(chan error, 1)
+		go func() { done <- svc.StopAllRefresh() }()
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+		case <-time.After(10 * time.Second):
+			t.Fatal("the shutdown waits for the token endpoint")
+		}
+		provider.letGo()
+		require.Eventually(t, func() bool { return !proc.status.Load().Running }, 10*time.Second, 5*time.Millisecond)
+		requireStoredAccess(t, svc, provider.url, "first-access")
+	})
+}
+
+// TestOIDCRefreshStopped_AWS covers the same for an AWS provider, whose
+// exchange ends with the output of the credentials.
+func TestOIDCRefreshStopped_AWS(t *testing.T) {
+	for _, logout := range []bool{false, true} {
+		t.Run(fmt.Sprintf("logout=%t", logout), func(t *testing.T) {
+			provider := newHeldProvider(t)
+			provider.aws = true
+			key, err := oidc.GenerateDPoPKey()
+			require.NoError(t, err)
+			client, err := oidcaws.NewClient(&oidcaws.ClientConfig{Region: "us-east-1", TokenEndpointOverride: provider.url + "/token"}, key)
+			require.NoError(t, err)
+
+			svc := NewOIDCService(nil)
+			svc.SetTokenStore(newTestOIDCTokenStore(t))
+			listAWSProvider(t, svc)
+			credentials := filepath.Join(t.TempDir(), "credentials")
+			entry := &OIDCProviderEntry{
+				AutoRefresh: 1, AWSRegion: "us-east-1",
+				AWSOutput: handlers.ModeAWSCredentials, AWSCredentialsFile: credentials,
+			}
+			require.NoError(t, svc.startAWSAutoRefresh("aws", entry, awsGeneration(t, svc), client, "refresh-token"))
+			proc := reconcileProcs(svc)["aws"]
+			provider.waitEntered(t)
+
+			require.NoError(t, svc.StopAutoRefresh("aws"))
+			if logout {
+				require.NoError(t, svc.Logout("aws"))
+			}
+			provider.letGo()
+			require.Eventually(t, func() bool { return !proc.status.Load().Running }, 10*time.Second, 5*time.Millisecond)
+			if logout {
+				require.NoFileExists(t, credentials)
+			} else {
+				require.FileExists(t, credentials)
+				require.Equal(t, "success", proc.status.Load().LastStatus)
+			}
+		})
+	}
+}
+
+// TestOIDCRefreshStopped_Output covers an ordinary stop between the answer of
+// the token endpoint and the output: the credentials are written, and no script
+// runs.
+func TestOIDCRefreshStopped_Output(t *testing.T) {
+	svc, _ := newReconcileService(t)
+	ctx, proc := newRefreshProcess("alpha", 0)
+	defer proc.cancel()
+	proc.letFinish()
+
+	for mode, want := range map[string]int{handlers.ModeExec: 0, handlers.ModeAWSCredentials: 1} {
+		output := &lockCheckHandler{svc: svc}
+		require.Error(t, svc.handleAWSRefresh(ctx, proc, &OIDCProviderEntry{AWSOutput: mode}, output, &handlers.TokenData{}))
+		require.Equal(t, want, output.calls, mode)
+	}
+	entry := reconcileEntry("alpha")
+	marker := filepath.Join(t.TempDir(), "marker")
+	entry.Exec = "touch '" + marker + "'"
+	require.ErrorIs(t, svc.runRefreshScript(ctx, proc, entry), context.Canceled)
+	require.NoFileExists(t, marker)
+}
+
+// TestOIDCRefreshScript_Running covers a change while the script of a refresh
+// runs, which holds up none of them: the delete of the provider ends the
+// script, an ordinary stop lets it finish.
+func TestOIDCRefreshScript_Running(t *testing.T) {
+	for _, deleted := range []bool{true, false} {
+		t.Run(fmt.Sprintf("deleted=%t", deleted), func(t *testing.T) {
+			svc, _ := newReconcileService(t)
+			dir := t.TempDir()
+			started, finish, finished := filepath.Join(dir, "started"), filepath.Join(dir, "finish"), filepath.Join(dir, "finished")
+			entry := reconcileEntry("alpha")
+			entry.Exec = "touch '" + started + "'; for i in $(seq 1500); do [ -e '" + finish + "' ] && break; sleep 0.02; done; touch '" + finished + "'"
+
+			ctx, proc := newRefreshProcess("alpha", 0)
+			defer proc.cancel()
+			svc.refreshMu.Lock()
+			svc.refreshProcs["alpha"].cancel()
+			svc.refreshProcs["alpha"] = proc
+			svc.refreshMu.Unlock()
+			ended := make(chan error, 1)
+			go func() { ended <- svc.runRefreshScript(ctx, proc, entry) }()
+			require.Eventually(t, func() bool { _, err := os.Stat(started); return err == nil }, 10*time.Second, 5*time.Millisecond)
+
+			if deleted {
+				require.NoError(t, svc.DeleteProvider("alpha"))
+			} else {
+				require.NoError(t, svc.StopAutoRefresh("alpha"))
+				require.NoError(t, os.WriteFile(finish, nil, 0600))
+			}
+			select {
+			case err := <-ended:
+				require.NoError(t, err)
+			case <-time.After(10 * time.Second):
+				t.Fatal("the script goes on")
+			}
+			if deleted {
+				require.NoFileExists(t, finished)
+			} else {
+				require.FileExists(t, finished)
+			}
+		})
+	}
+}
+
+// TestOIDCRefreshScript_NotStarted covers a script whose context has ended
+// before its start.
+func TestOIDCRefreshScript_NotStarted(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	marker := filepath.Join(t.TempDir(), "marker")
+	run, err := startScript(ctx, oidcExecPayload{}, "touch '"+marker+"'")
+	require.NoError(t, err)
+	result, err := run.wait()
+	require.ErrorIs(t, err, ErrOIDCExecFailed)
+	require.False(t, result.Success)
+	require.NoFileExists(t, marker)
+}
+
+// blockedOutput is an output nobody reads until release is closed.
+type blockedOutput struct{ entered, release chan struct{} }
+
+func (o *blockedOutput) Name() string { return "blocked" }
+
+func (o *blockedOutput) Handle(context.Context, *handlers.TokenData) error {
+	close(o.entered)
+	<-o.release
+	return nil
+}
+
+// TestOIDCRefreshOutput_Blocked covers an output that nobody reads: it holds up
+// the outputs of its own provider and nothing else.
+func TestOIDCRefreshOutput_Blocked(t *testing.T) {
+	svc, _ := newReconcileService(t)
+	svc.outputWait = 20 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	entry := &OIDCProviderEntry{AWSOutput: handlers.ModeJSON}
+	proc := &refreshProcess{provider: "alpha", cancel: cancel}
+	blocked := &blockedOutput{entered: make(chan struct{}), release: make(chan struct{})}
+	ended := make(chan error, 1)
+	go func() { ended <- svc.handleAWSRefresh(ctx, proc, entry, blocked, &handlers.TokenData{}) }()
+	<-blocked.entered
+
+	others := make(chan struct{})
+	free := &lockCheckHandler{svc: svc}
+	go func() {
+		defer close(others)
+		assert.Len(t, svc.GetAllRefreshStatus(), 2)
+		assert.NoError(t, svc.StopAutoRefresh("alpha"))
+		assert.ErrorIs(t, svc.handleAWSLogin(ctx, "beta", entry, free, &handlers.TokenData{}), errProviderUndoSave)
+		assert.ErrorIs(t, svc.handleAWSLogin(ctx, "alpha", entry, free, &handlers.TokenData{}), errOIDCOutputBusy)
+		assert.NoError(t, svc.UpdateProvider("alpha", reconcileEntry("gamma")))
+		assert.NoError(t, svc.DeleteProvider("beta"))
+		assert.NoError(t, svc.StopAllRefresh())
+	}()
+	select {
+	case <-others:
+		assert.Equal(t, 1, free.calls)
+	case <-time.After(10 * time.Second):
+		assert.Fail(t, "the output holds up the others")
+	}
+
+	// A refresh that waits for the output ends with its cancellation.
+	cancel()
+	if !t.Failed() {
+		require.ErrorIs(t, svc.handleAWSRefresh(ctx, proc, entry, free, &handlers.TokenData{}), context.Canceled)
+	}
+	close(blocked.release)
+	require.NoError(t, <-ended)
+	<-others
+}
+
+// TestOIDCRefreshAWS_LoginDiscardsStopped covers an AWS sign-in while an
+// exchange of the session before, which was stopped, is in flight.
+func TestOIDCRefreshAWS_LoginDiscardsStopped(t *testing.T) {
+	svc, _ := newReconcileService(t)
+	ctx, proc := newRefreshProcess("alpha", 0)
+	require.True(t, svc.beginExchange(ctx, proc))
+	defer svc.endExchange(proc)
+
+	output := &lockCheckHandler{svc: svc}
+	for _, mode := range []string{handlers.ModeJSON, handlers.ModeExec} {
+		require.ErrorIs(t, svc.handleAWSLogin(context.Background(), "alpha", &OIDCProviderEntry{AWSOutput: mode}, output, &handlers.TokenData{}), errProviderUndoSave)
+	}
+	require.Equal(t, 2, output.freed)
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
 }
