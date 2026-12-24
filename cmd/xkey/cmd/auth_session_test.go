@@ -229,8 +229,7 @@ func loadStoredSession(t *testing.T, serverURL string) (*tokenstore.TokenEntry, 
 func TestRunAuthRefresh_RotatesTheStoredPair(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	srv := newSessionTestServer(t)
-	require.NoError(t, storeAuthTokenPair(context.Background(), slog.Default(), loginServer{URL: srv.URL}, tokenstore.SourcePIV,
-		&xkms.TokenPair{AccessToken: "old-access-token", RefreshToken: "old-refresh-token", ExpiresIn: 900}))
+	storeOldSessionFrom(t, srv.URL, serverid.Of(srv.Certificate()))
 
 	cmd := authServerCmd(srv.URL)
 	var out bytes.Buffer
@@ -254,8 +253,7 @@ func TestRunAuthRefresh_ServerRefusalKeepsTheStoredPair(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	srv := newSessionTestServer(t)
 	srv.status = http.StatusUnauthorized
-	require.NoError(t, storeAuthTokenPair(context.Background(), slog.Default(), loginServer{URL: srv.URL}, tokenstore.SourcePIV,
-		&xkms.TokenPair{AccessToken: "old-access-token", RefreshToken: "old-refresh-token", ExpiresIn: 900}))
+	storeOldSessionFrom(t, srv.URL, serverid.Of(srv.Certificate()))
 
 	err := runAuthRefresh(authServerCmd(srv.URL), nil)
 	require.ErrorIs(t, err, ErrAuthRefreshFailed)
@@ -271,7 +269,7 @@ func TestRunAuthRefresh_ServerRefusalKeepsTheStoredPair(t *testing.T) {
 func TestRunAuthRefresh_FailedIdentifyKeepsTheSession(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	srv := newSessionTestServer(t)
-	storeOldSession(t, srv.URL)
+	storeOldSessionFrom(t, srv.URL, serverid.Of(srv.Certificate()))
 
 	probe := probeServerID
 	t.Cleanup(func() { probeServerID = probe })
@@ -377,7 +375,7 @@ func TestAuthSession_PinnedServerWithAnotherCA(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			srv, _ := newPrivateCASessionTestServer(t)
 			srv.register(t, tlsServerPin(t, srv.Server))
-			storeOldSession(t, srv.URL)
+			storeOldSessionFrom(t, srv.URL, serverid.Of(srv.Certificate()))
 			otherCA := newAuthTLSFixture(t).writeCAFile(t)
 
 			require.ErrorIs(t, run(authServerCACmd(srv.URL, otherCA), nil), ErrAuthConnectFailed)
@@ -395,7 +393,7 @@ func TestAuthSession_PinnedServerWithItsCA(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			srv, fixture := newPrivateCASessionTestServer(t)
 			srv.register(t, tlsServerPin(t, srv.Server))
-			storeOldSession(t, srv.URL)
+			storeOldSessionFrom(t, srv.URL, serverid.Of(srv.Certificate()))
 
 			cmd := authServerCACmd(srv.URL, fixture.writeCAFile(t))
 			cmd.SetOut(io.Discard)
@@ -490,10 +488,38 @@ func TestAuthSession_UnknownIssuerIsRefused(t *testing.T) {
 			require.Empty(t, before.ServerID)
 
 			err = run(authServerCACmd(srv.URL, fixture.writeCAFile(t)), nil)
-			var unknown *AuthServerUnknownError
+			var unknown *authServerUnknownError
 			require.ErrorAs(t, err, &unknown)
 			assert.Equal(t, srv.URL, unknown.URL)
 
+			assert.Empty(t, srv.received())
+			after, err := loadStoredSession(t, srv.URL)
+			require.NoError(t, err)
+			assert.Equal(t, before, after)
+		})
+	}
+}
+
+// TestAuthSession_PinDoesNotNameTheIssuer proves a pin in the registry does not
+// make up for a session stored without a server identity: the pin can be younger
+// than the session. The server matches the pin and still sees no connection.
+func TestAuthSession_PinDoesNotNameTheIssuer(t *testing.T) {
+	for verb, run := range sessionVerbs {
+		t.Run(verb, func(t *testing.T) {
+			t.Setenv("XKEY_HOME", t.TempDir())
+			srv, fixture := newPrivateCASessionTestServer(t)
+			srv.register(t, tlsServerPin(t, srv.Server))
+			storeOldSession(t, srv.URL)
+			before, err := loadStoredSession(t, srv.URL)
+			require.NoError(t, err)
+			require.Empty(t, before.ServerID)
+
+			err = run(authServerCmd(srv.URL), nil)
+			var unknown *authServerUnknownError
+			require.ErrorAs(t, err, &unknown)
+			assert.Equal(t, srv.URL, unknown.URL)
+
+			assert.Zero(t, fixture.conns.openedCount())
 			assert.Empty(t, srv.received())
 			after, err := loadStoredSession(t, srv.URL)
 			require.NoError(t, err)
@@ -508,7 +534,7 @@ func TestAuthServerErrors_NameThePIVLogin(t *testing.T) {
 	const serverURL = "https://xkms.example.com:8443"
 	for _, err := range []error{
 		&AuthServerChangedError{URL: serverURL},
-		&AuthServerUnknownError{URL: serverURL},
+		&authServerUnknownError{URL: serverURL},
 	} {
 		t.Run(fmt.Sprintf("%T", err), func(t *testing.T) {
 			assert.Contains(t, err.Error(), `"xkey auth login --piv --server `+serverURL+`"`)
@@ -522,20 +548,20 @@ func TestAuthServerErrors_NameThePIVLogin(t *testing.T) {
 }
 
 // TestAuthSession_KnownServerIsAccepted proves the session's own server is
-// accepted, whether the session records its identity or, for an older session,
-// only the pin in the registry names it.
+// accepted, with and without a pin in the registry next to the identity the
+// session records.
 func TestAuthSession_KnownServerIsAccepted(t *testing.T) {
 	for verb, run := range sessionVerbs {
-		for _, knownBy := range []string{"session", "pin"} {
-			t.Run(verb+"/"+knownBy, func(t *testing.T) {
+		for _, pinned := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/pinned=%t", verb, pinned), func(t *testing.T) {
 				t.Setenv("XKEY_HOME", t.TempDir())
 				srv, fixture := newPrivateCASessionTestServer(t)
-				id, pin := serverid.Of(srv.Certificate()), ""
-				if knownBy == "pin" {
-					id, pin = "", tlsServerPin(t, srv.Server)
+				pin := ""
+				if pinned {
+					pin = tlsServerPin(t, srv.Server)
 				}
 				srv.register(t, pin)
-				storeOldSessionFrom(t, srv.URL, id)
+				storeOldSessionFrom(t, srv.URL, serverid.Of(srv.Certificate()))
 
 				cmd := authServerCACmd(srv.URL, fixture.writeCAFile(t))
 				cmd.SetOut(io.Discard)
@@ -702,7 +728,8 @@ func TestRunAuthLogout_RefreshTokenPresent_ServerUnreachable(t *testing.T) {
 func TestRunAuthLogout_RevokesServerSideThenDeletesLocally(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	srv := newSessionTestServer(t)
-	require.NoError(t, storeAuthTokenPair(context.Background(), slog.Default(), loginServer{URL: srv.URL}, tokenstore.SourcePIV,
+	server := loginServer{URL: srv.URL, Ref: tokenstore.ServerRef{ID: serverid.Of(srv.Certificate())}}
+	require.NoError(t, storeAuthTokenPair(context.Background(), slog.Default(), server, tokenstore.SourcePIV,
 		&xkms.TokenPair{AccessToken: "live-access-token", RefreshToken: "live-refresh-token", ExpiresIn: 900}))
 
 	cmd := authServerCmd(srv.URL)

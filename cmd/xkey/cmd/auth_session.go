@@ -80,15 +80,14 @@ func (e *AuthServerChangedError) Error() string {
 		"no token was sent: check why the key changed, then %s", e.URL, pivLoginAgain(e.URL))
 }
 
-// AuthServerUnknownError is returned when nothing records which server the
-// stored session for URL was issued by: neither the session nor a pin in the
-// server registry. No token was sent.
-type AuthServerUnknownError struct {
+// authServerUnknownError is returned when the stored session for URL does not
+// record which server issued it. No token was sent.
+type authServerUnknownError struct {
 	URL string
 }
 
 // Error implements the error interface.
-func (e *AuthServerUnknownError) Error() string {
+func (e *authServerUnknownError) Error() string {
 	return fmt.Sprintf("auth: the stored session for %s does not record the key of the server that issued it; "+
 		"no token was sent: check whether the server's key changed and why, then %s", e.URL, pivLoginAgain(e.URL))
 }
@@ -173,13 +172,13 @@ func init() {
 // or else by the xKey trust store, the system pool and tlsCAFile (--tls-ca,
 // may be empty); a tlsCAFile given for a pinned server is checked as well. It
 // must also be the server that issued the session: a different one gives an
-// *AuthServerChangedError. For a session stored without a server identity the
-// recorded pin names the server; without a pin too, the issuer is unknown and
-// the session is refused with an *AuthServerUnknownError before any connection.
-// No token is sent here.
+// *AuthServerChangedError. A session stored without a server identity is refused
+// with an *authServerUnknownError before any connection, also when the registry
+// holds a pin: the pin can be younger than the session, so it does not tell who
+// issued it. No token is sent here.
 func connectSession(ctx context.Context, session *tokenstore.TokenEntry, entry *serverregistry.ServerEntry, serverURL, tlsCAFile string) (*xkms.LoginClient, loginServer, error) {
-	if session.ServerID == "" && entry.CAFingerprint == "" {
-		return nil, loginServer{}, &AuthServerUnknownError{URL: serverURL}
+	if session.ServerID == "" {
+		return nil, loginServer{}, &authServerUnknownError{URL: serverURL}
 	}
 	server, err := identifyLoginServer(ctx, authClientConfig{
 		ServerURL: serverURL,
@@ -189,7 +188,7 @@ func connectSession(ctx context.Context, session *tokenstore.TokenEntry, entry *
 	if err != nil {
 		return nil, loginServer{}, err
 	}
-	if session.ServerID != "" && session.ServerID != server.Ref.ID {
+	if session.ServerID != server.Ref.ID {
 		return nil, loginServer{}, &AuthServerChangedError{URL: serverURL}
 	}
 	pin, err := serverIDPin(server.Ref.ID)
