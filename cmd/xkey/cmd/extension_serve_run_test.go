@@ -452,7 +452,7 @@ func TestExtensionServe_NoAuthUnderAnEnterprisePolicy(t *testing.T) {
 		assert.NotEqual(t, ipc.StatusOK, resp.Status, "a fill without a challenge must be refused")
 		assert.NotContains(t, resp.Error, services.ErrAutoFillNotConfigured.Error())
 
-		challenge := base64.StdEncoding.EncodeToString([]byte("serve-recovery-challenge"))
+		challenge := base64.StdEncoding.EncodeToString([]byte("serve-recovery-challenge-32bytes"))
 		resp, err = client.AutofillGet(serveCredentialID(t, client), challenge)
 		require.NoError(t, err)
 		requireSeededFill(t, resp)

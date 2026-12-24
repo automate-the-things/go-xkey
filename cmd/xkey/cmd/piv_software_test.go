@@ -42,6 +42,7 @@ func withSoftwarePIVKeyStore(t *testing.T) string {
 	t.Helper()
 	home := isolatedBackupHome(t)
 	t.Setenv(xhome.EnvHome, "")
+	t.Setenv("XKEY_DATA_DIR", "")
 	initTestOATHBarrier(t, home, testPIVBarrierPassword)
 	t.Setenv("XKEY_BARRIER_PASSWORD", testPIVBarrierPassword)
 	newPIVProcess()

@@ -262,6 +262,21 @@ func TestFIDO2DeviceService_GetStatus_NotRunning_NoError(t *testing.T) {
 	assert.False(t, status.AuthenticatorAvailable)
 }
 
+func TestFIDO2DeviceService_GetStatus_PasskeyNotice(t *testing.T) {
+	for _, running := range []bool{false, true} {
+		svc := NewFIDO2DeviceService(slog.Default())
+		svc.running.Store(running)
+		assert.Empty(t, svc.GetStatus().PasskeyNotice)
+
+		SetFIDO2PasskeyNotice(svc, "session only")
+		assert.Equal(t, "session only", svc.GetStatus().PasskeyNotice, "running=%v", running)
+
+		SetFIDO2PasskeyNotice(svc, "")
+		assert.Empty(t, svc.GetStatus().PasskeyNotice)
+	}
+	assert.NotPanics(t, func() { SetFIDO2PasskeyNotice(nil, "session only") })
+}
+
 func TestFIDO2DeviceService_GetStatus_NotRunning_WithError(t *testing.T) {
 	svc := NewFIDO2DeviceService(slog.Default())
 	svc.SetLastError("UHID not available")

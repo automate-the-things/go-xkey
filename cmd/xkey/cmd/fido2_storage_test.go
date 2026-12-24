@@ -15,11 +15,16 @@ package cmd
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/fxamacker/cbor/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -99,6 +104,159 @@ func TestCreateFIDO2XKMSSoftwareKeyBackend_WrongPassword(t *testing.T) {
 
 	_, err := createFIDO2XKMSSoftwareKeyBackend(&FIDO2Config{BarrierPassword: "wrong-password"}, discardLogger())
 	require.ErrorIs(t, err, ErrFIDO2BarrierUnsealFailed)
+}
+
+// A tpm2 backend whose barrier does not open refuses to start with the
+// software path's error. It opens no TPM and never falls back to memory.
+func TestCreateFIDO2TPM2KeyBackend_BarrierThatDoesNotOpen(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  FIDO2Config
+		want error
+	}{
+		{name: "wrong password", cfg: FIDO2Config{BarrierPassword: "wrong-password"}, want: ErrFIDO2BarrierUnsealFailed},
+		{name: "missing password file", cfg: FIDO2Config{BarrierPasswordFile: "absent.pw"}, want: ErrFIDO2BarrierPasswordRequired},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			initFIDO2TestBarrier(t)
+			opens := 0
+			saved := openTPMForDevice
+			t.Cleanup(func() { openTPMForDevice = saved })
+			openTPMForDevice = func(string) (xkms.TrustedPlatformModule, error) {
+				opens++
+				return nil, os.ErrNotExist
+			}
+			cfg := tt.cfg
+			cfg.StorageType = FIDO2StorageTypeBarrier
+			cfg.Backend = "tpm2"
+			if cfg.BarrierPasswordFile != "" {
+				cfg.BarrierPasswordFile = filepath.Join(t.TempDir(), cfg.BarrierPasswordFile)
+			}
+
+			backend, err := createFIDO2KeyBackend(&cfg, discardLogger())
+
+			require.ErrorIs(t, err, tt.want)
+			assert.Nil(t, backend)
+			assert.Zero(t, opens, "the TPM must not be opened")
+		})
+	}
+}
+
+// The TPM blob store needs guarded writes, which the prefixed barrier has
+// only if the barrier's own backend does.
+func TestOpenFIDO2TPMKeyStorage_BarrierHasGuardedWrites(t *testing.T) {
+	initFIDO2TestBarrier(t)
+
+	storage, err := openFIDO2TPMKeyStorage(&FIDO2Config{
+		StorageType:     FIDO2StorageTypeBarrier,
+		BarrierPassword: fido2TestBarrierPassword,
+	})
+	require.NoError(t, err)
+
+	swapper, ok := storage.(interface {
+		CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, []byte, error)
+	})
+	require.True(t, ok)
+	require.NoError(t, storage.Put(t.Context(), "probe", []byte("old")))
+	swapped, _, err := swapper.CompareAndSwap(t.Context(), "probe", []byte("old"), []byte("new"))
+	require.NoError(t, err)
+	assert.True(t, swapped)
+	swapped, _, err = swapper.CompareAndSwap(t.Context(), "probe", []byte("old"), []byte("newer"))
+	require.NoError(t, err)
+	assert.False(t, swapped, "a stale write must be refused")
+}
+
+// testPasskey is a registered passkey as the relying party knows it.
+type testPasskey struct {
+	id        []byte
+	publicKey *ecdsa.PublicKey
+}
+
+const testPasskeyRPID = "example.com"
+
+// registerTestPasskey registers a discoverable ES256 passkey and returns its
+// ID and public key from the registration response.
+func registerTestPasskey(t *testing.T, auth *authenticator.Authenticator) testPasskey {
+	t.Helper()
+	auth.SetUserPresenceHandler(authenticator.NewAutoGrantHandler())
+	hash := sha256.Sum256([]byte("registration client data"))
+	resp, err := auth.MakeCredential(hash[:],
+		authenticator.RelyingParty{ID: testPasskeyRPID, Name: "Example"},
+		authenticator.User{ID: []byte("user-1"), Name: "user@example.com", DisplayName: "Test User"},
+		[]authenticator.PublicKeyCredentialParam{{Type: "public-key", Alg: authenticator.COSEAlgES256}},
+		&authenticator.MakeCredentialOptions{Options: map[string]bool{"rk": true}})
+	require.NoError(t, err)
+
+	// rpIdHash(32) flags(1) signCount(4) aaguid(16) idLen(2) id coseKey
+	const idLenAt = 32 + 1 + 4 + 16
+	data := resp.AuthData
+	require.Greater(t, len(data), idLenAt+2)
+	idEnd := idLenAt + 2 + int(binary.BigEndian.Uint16(data[idLenAt:]))
+	require.Greater(t, len(data), idEnd)
+	var key struct {
+		X []byte `cbor:"-2,keyasint"`
+		Y []byte `cbor:"-3,keyasint"`
+	}
+	_, err = cbor.UnmarshalFirst(data[idEnd:], &key)
+	require.NoError(t, err)
+	require.Len(t, key.X, 32)
+	require.Len(t, key.Y, 32)
+	point := append(append([]byte{0x04}, key.X...), key.Y...)
+	publicKey, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), point)
+	require.NoError(t, err)
+	return testPasskey{
+		id:        append([]byte(nil), data[idLenAt+2:idEnd]...),
+		publicKey: publicKey,
+	}
+}
+
+// requireTestPasskeySigns signs in with passkey, once with an allow list and
+// once without, and verifies both signatures with the registered public key.
+func requireTestPasskeySigns(t *testing.T, auth *authenticator.Authenticator, passkey testPasskey) {
+	t.Helper()
+	auth.SetUserPresenceHandler(authenticator.NewAutoGrantHandler())
+	for name, allow := range map[string][]authenticator.CredentialDescriptor{
+		"with an allow list":    {{Type: "public-key", ID: passkey.id}},
+		"without an allow list": nil,
+	} {
+		hash := sha256.Sum256([]byte("sign-in client data " + name))
+		resp, err := auth.GetAssertion(hash[:], testPasskeyRPID, allow, nil)
+		require.NoError(t, err, name)
+		require.NotNil(t, resp.Credential, name)
+		assert.Equal(t, passkey.id, resp.Credential.ID, name)
+		signed := sha256.Sum256(append(append([]byte(nil), resp.AuthData...), hash[:]...))
+		assert.True(t, ecdsa.VerifyASN1(passkey.publicKey, signed[:], resp.Signature),
+			"%s: the signature must verify with the registered key", name)
+	}
+}
+
+// barrierDeviceConfig is the daemon's configuration with barrier storage.
+func barrierDeviceConfig(t *testing.T, backend string) *FIDO2Config {
+	t.Helper()
+	cfg := seedPINConfig(t, FIDO2StorageTypeBarrier, "", "")
+	cfg.Backend = backend
+	cfg.BarrierPassword = fido2TestBarrierPassword
+	return cfg
+}
+
+// A passkey made with the software backend and barrier storage signs after
+// the daemon is stopped and started again over the same data directory.
+func TestNewFIDO2Device_SoftwarePasskeySurvivesRestartWithBarrier(t *testing.T) {
+	initFIDO2TestBarrier(t)
+	xkms.Reset()
+	t.Cleanup(xkms.Reset)
+
+	first, err := newFIDO2Device(t.Context(), barrierDeviceConfig(t, "software"), discardLogger())
+	require.NoError(t, err)
+	passkey := registerTestPasskey(t, first.auth)
+	require.NoError(t, first.Close())
+	xkms.Reset()
+
+	second, err := newFIDO2Device(t.Context(), barrierDeviceConfig(t, "software"), discardLogger())
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, second.Close()) }()
+	requireTestPasskeySigns(t, second.auth, passkey)
 }
 
 // The software key backend's keys are exportable, so a credential stored

@@ -138,7 +138,7 @@ func TestRunOATHScan_IndexIsCheckedAgainstTheCodesFound(t *testing.T) {
 				assert.Equal(t, []string{tt.want}, oathStoreNames(t, store))
 				return
 			}
-			require.ErrorIs(t, err, ErrOATHIndexOutOfRange)
+			require.ErrorIs(t, err, errOATHIndexOutOfRange)
 			assert.Contains(t, err.Error(), tt.wantErr)
 			assert.NotContains(t, buf.String(), "Added OATH credential")
 			assert.NoFileExists(t, store)

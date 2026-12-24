@@ -29,6 +29,7 @@ import (
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/automate-the-things/go-xkey/pkg/backendregistry"
+	"github.com/automate-the-things/go-xkey/pkg/pivslot"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
@@ -547,20 +548,25 @@ func (s *PIVService) GenerateCSR(slot string, subject *CSRSubject) (string, erro
 		return string(resp.CSR), nil
 	}
 	if s.localEnabled {
-		resp, err := xkms.GeneratePIVCSR(s.ctx, &transport.GeneratePIVCSRRequest{
-			Backend:            s.resolveXKMSBackendName(s.localBackend),
-			Slot:               slot,
-			Subject:            subject.CommonName,
-			Organization:       subject.Organization,
-			OrganizationalUnit: subject.OrganizationalUnit,
-			Country:            subject.Country,
-			State:              subject.State,
-			Locality:           subject.Locality,
-		})
+		if err := xkms.ValidatePIVSlot(xkms.PIVSlot(slot)); err != nil {
+			return "", ErrPIVInvalidSlot
+		}
+		signer, err := pivslot.Signer(s.ctx, s.resolveXKMSBackendName(s.localBackend), xkms.PIVSlot(slot))
 		if err != nil {
 			return "", err
 		}
-		return string(resp.CSR), nil
+		csrPEM, err := pivslot.CreateCSR(signer, xkms.TrustedCASubject{
+			CommonName:         subject.CommonName,
+			Organization:       subject.Organization,
+			OrganizationalUnit: subject.OrganizationalUnit,
+			Country:            subject.Country,
+			Province:           subject.State,
+			Locality:           subject.Locality,
+		}, nil)
+		if err != nil {
+			return "", err
+		}
+		return string(csrPEM), nil
 	}
 	return "", ErrPIVClientNotSet
 }

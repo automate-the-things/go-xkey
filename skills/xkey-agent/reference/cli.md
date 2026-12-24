@@ -1463,7 +1463,7 @@ Usage: `xkey oath scan [flags]`
 | `--barrier-password-file` | string |  | Read barrier password from file (first line) |
 | `--barrier-password-stdin` | bool | false | Read the barrier password from standard input |
 | `--display` | int | -1 | Display index to scan (-1 for all displays) |
-| `--index` | int | -1 | Select QR code by index when multiple are found |
+| `--index` | int | -1 | QR code to add, from 0 to the number of codes minus 1 (without the flag, a single code is taken and several codes are an error) |
 | `--list-displays` | bool | false | List available displays and exit |
 | `--name` | string |  | Override the credential name |
 | `--store` | string |  | Path to credential store (default: ~/.xkey/data/oath.json) |
