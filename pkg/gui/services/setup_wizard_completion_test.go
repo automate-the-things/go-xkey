@@ -205,6 +205,42 @@ func TestSetupCompletion_Onboarding_UserPINFails(t *testing.T) {
 	assert.False(t, unified.State.SetupComplete)
 }
 
+// A run that failed after it set the User PIN can be run again with the same
+// PIN, and not with another one.
+func TestSetupCompletion_Onboarding_RunAgain(t *testing.T) {
+	for _, tc := range []struct {
+		name, userPIN string
+		completes     bool
+	}{
+		{"same PIN", testUserPin, true},
+		{"other PIN", testUserPin + "9", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newOnboardingHarness(t)
+			pinSvc := scNewPINServiceWithManager(t)
+			require.NoError(t, pinSvc.SetSOPIN("", testSOPin))
+			h.svc.SetPINService(pinSvc)
+			h.recordSaves(func(n int) bool { return n == 1 })
+
+			res, err := h.svc.ApplyUserOnboarding(onboardingChoices())
+			require.NoError(t, err)
+			assertOnboardingNotComplete(t, h, res)
+
+			res, err = h.svc.ApplyUserOnboarding(&UserOnboardingChoices{
+				SOPIN: testSOPin, UserPIN: tc.userPIN, BarrierPassword: testUserPin,
+			})
+			require.NoError(t, err)
+			if !tc.completes {
+				assertOnboardingNotComplete(t, h, res)
+				return
+			}
+			assert.True(t, res.SetupComplete, "errors: %v", res.Errors)
+			assert.True(t, h.cfg.SetupComplete)
+			assert.Equal(t, 1, h.eventCount(events.EventUserOnboarded))
+		})
+	}
+}
+
 func TestSetupCompletion_ApplySetup_Success(t *testing.T) {
 	h := newProvisioningHarness(t, nil)
 

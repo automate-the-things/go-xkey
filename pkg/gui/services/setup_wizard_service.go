@@ -26,6 +26,7 @@ import (
 	"runtime"
 	"strings"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 
@@ -1524,7 +1525,12 @@ func (s *SetupWizardService) ApplyUserOnboarding(choices *UserOnboardingChoices)
 
 	// Step 2: Set User PIN.
 	s.emitUserOnboardingProgress(2, "Configuring User PIN")
-	if err := s.pinSvc.SetUserPIN(choices.SOPIN, choices.UserPIN); err != nil {
+	err := s.pinSvc.SetUserPIN(choices.SOPIN, choices.UserPIN)
+	if errors.Is(err, qrdbsdk.ErrPINAlreadySet) && s.pinSvc.VerifyUserPIN(choices.UserPIN) == nil {
+		// An earlier run set this same PIN and failed at a later step.
+		err = nil
+	}
+	if err != nil {
 		result.Errors = append(result.Errors,
 			fmt.Sprintf("User PIN setup failed: %v", err))
 		result.Success = false
