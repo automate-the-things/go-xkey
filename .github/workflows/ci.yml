@@ -1560,9 +1560,10 @@
 # publish-integration-image) is left out: most of this module's integration
 # suites need /dev/uhid, root or their own compose stacks, and go-xkms's CI
 # ran none of them (data it_family false, soak false, it_shards false). The
-# only tests of test/integration this CI runs are TestTPMForms_*, which need
-# none of that: the `tpm forms` leg of xkey-legs, on the full tier.
-# TEMPLATE_HARNESS_TEST is none.
+# only tests of test/integration this CI runs, both on the full tier, are
+# TestTPMForms_*, which need none of that (the `tpm forms` leg of xkey-legs),
+# and three FIDO2 daemon tests, for which the fido2-uhid job loads uhid on a
+# hosted runner. TEMPLATE_HARNESS_TEST is none.
 
 name: CI
 # v1.81 (Tenant Agent review 2026-12-04 15:00Z): a pull_request run's
