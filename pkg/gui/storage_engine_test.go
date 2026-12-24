@@ -117,7 +117,9 @@ func TestApp_StartupReturningUser_ConfigErrorKeepsBarrierSettings(t *testing.T) 
 	require.Error(t, app.barrierService.Unseal("test-password", "passphrase"))
 	assert.False(t, app.dataDirInit)
 
-	repair("state:\n  storage_engine: file\n")
+	// The data directory starts the TPM backend: name a device that does not
+	// exist, so the test never opens the one of the host.
+	repair("state:\n  storage_engine: file\ntpm:\n  device: " + filepath.Join(t.TempDir(), "tpmrm0") + "\n")
 	t.Cleanup(xkms.Reset)
 	require.NoError(t, app.barrierService.Unseal("test-password", "passphrase"))
 	t.Cleanup(func() { app.shutdown(context.Background()) })
