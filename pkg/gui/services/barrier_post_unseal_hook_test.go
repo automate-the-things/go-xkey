@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -112,6 +113,97 @@ func TestBarrierService_UnsealMissingRootFailsWhenPostUnsealHookFails(t *testing
 	require.ErrorIs(t, err, errTestAuditSink)
 	require.ErrorIs(t, err, ErrBarrierPostUnsealFailed)
 	assert.False(t, svc.IsUnsealed())
+}
+
+// validPINService returns a PIN service that accepts every PIN.
+func validPINService() *PINService {
+	svc := NewPINService()
+	svc.SetPINService(qrdbsdk.NewPINService(&mockPINBackend{
+		strategy:      qrdbsdk.PINStrategySoftware,
+		soPINSet:      true,
+		userPINSet:    true,
+		initialized:   true,
+		lockoutStatus: &qrdbsdk.PINLockoutStatus{MaxAttempts: 5},
+	}, slog.Default()))
+	return svc
+}
+
+// While it is not known whether a barrier exists, the right PIN does not open
+// the app: the error is reported, no attempt is spent, and the PIN opens the
+// app and the barrier when the storage can be read again.
+func TestAppLockService_BarrierStateUnknownStaysLocked(t *testing.T) {
+	const pin = "user-pin"
+	fault := errors.New("storage fault")
+	for name, tc := range map[string]struct {
+		initialized bool
+		goodProbes  int // calls of the storage that work before it fails
+	}{
+		"before the unlock":              {initialized: true},
+		"during the unseal":              {initialized: true, goodProbes: 2},
+		"while a barrier is initialized": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.initialized {
+				require.NoError(t, NewBarrierService(dir, slog.Default()).Initialize(pin, "passphrase"))
+			}
+			barrierSvc := NewBarrierService(dir, slog.Default())
+			calls := 0
+			barrierSvc.SetBaseBackendFactory(func(path string) (xkms.StorageBackend, error) {
+				if calls++; calls > tc.goodProbes {
+					return nil, fault
+				}
+				return xkms.StorageOpenEngine(xkms.StorageEngineConfig{Kind: xkms.StorageEngineFile, Path: path})
+			})
+			appLock := NewAppLockService(validPINService(), barrierSvc)
+			appLock.SetDataDir(t.TempDir())
+			appLock.SetBarrierStrategy("passphrase")
+			appLock.LockForStartup()
+			_, before, err := appLock.attemptCounter().blocked()
+			require.NoError(t, err)
+
+			err = appLock.Unlock(pin)
+			require.ErrorIs(t, err, ErrAppLockBarrierUnknown)
+			assert.ErrorIs(t, err, fault)
+			assert.True(t, appLock.IsLocked())
+			_, after, err := appLock.attemptCounter().blocked()
+			require.NoError(t, err)
+			assert.Equal(t, before, after, "no attempt is spent")
+
+			barrierSvc.SetBaseBackendFactory(nil)
+			require.NoError(t, appLock.Unlock(pin))
+			assert.False(t, appLock.IsLocked())
+			assert.True(t, barrierSvc.IsUnsealed())
+		})
+	}
+}
+
+// An app lock that is open does not hide a barrier in an unknown state.
+func TestAppLockService_OpenAppLockReportsTheUnknownBarrier(t *testing.T) {
+	fault := errors.New("storage fault")
+	dir := t.TempDir()
+	require.NoError(t, NewBarrierService(dir, slog.Default()).Initialize("user-pin", "passphrase"))
+	barrierSvc := NewBarrierService(dir, slog.Default())
+	barrierSvc.SetBaseBackendFactory(func(string) (xkms.StorageBackend, error) { return nil, fault })
+
+	assert.ErrorIs(t, NewAppLockService(validPINService(), barrierSvc).Unlock("user-pin"), ErrAppLockBarrierUnknown)
+}
+
+// lateBarrier is a barrier that another process makes during the unlock.
+type lateBarrier struct{}
+
+func (lateBarrier) IsInitialized() bool             { return false }
+func (lateBarrier) IsUnsealed() bool                { return false }
+func (lateBarrier) Initialize(string, string) error { return ErrBarrierAlreadyInit }
+func (lateBarrier) Unseal(string, string) error     { return nil }
+func (lateBarrier) Seal() error                     { return nil }
+
+func TestAppLockService_BarrierMadeDuringTheUnlockStaysLocked(t *testing.T) {
+	appLock := NewAppLockService(validPINService(), lateBarrier{})
+	appLock.LockForStartup()
+
+	assert.ErrorIs(t, appLock.Unlock("user-pin"), ErrBarrierAlreadyInit)
+	assert.True(t, appLock.IsLocked())
 }
 
 // TestAppLockService_InitRecoveryStaysLockedWhenPostUnsealHookFails: the
