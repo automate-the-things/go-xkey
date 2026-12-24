@@ -1,6 +1,6 @@
 # Virtual FIDO2 Authenticator — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-12-24
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -260,8 +260,18 @@ key backend's own key store decides what survives:
 | `software` | `memory` | `xkms.NewMemoryBackend()` | records and keys gone |
 | `software` | `file` | `xkms.NewMemoryBackend()` (`createFIDO2SoftwareKeyBackend`) | records kept, keys gone: a request with an allow list drops the record, a discoverable request fails at `LoadKey` |
 | `software` | `barrier` | the barrier store under `keys/` (`createFIDO2XKMSSoftwareKeyBackend`) | records and keys kept |
-| `tpm2` | any | key blobs in `xkms.NewMemoryBackend()` (`createFIDO2TPM2KeyBackend`) | keys gone |
+| `tpm2` | `memory` | key blobs in `xkms.NewMemoryBackend()` (`createFIDO2TPM2KeyBackend`) | records and keys gone |
+| `tpm2` | `file` | key blobs in `xkms.NewMemoryBackend()` | records kept, keys gone |
+| `tpm2` | `barrier` | key blobs in the barrier (`openFIDO2BarrierKeyStorage`) | records and keys kept, on the same TPM |
 | `phone` | `file`, `barrier` | the paired phone | records and keys kept |
+
+With `--cdp` the browser makes the passkeys, and the next start gives it back
+the stored ones: `file` and `barrier` storage keep them with every backend,
+`memory` does not.
+
+With `barrier`, `newFIDO2Device` opens the barrier once per start
+(`openFIDO2Barrier`) and gives the same backend to the credential records and
+to the key store, so the password source is read once.
 
 No code re-imports a stored key into the backend; the adapter's
 `ImportPrivateKey` returns not supported.
@@ -300,8 +310,15 @@ No code re-imports a stored key into the backend; the adapter's
   which releases the key borrow before the plaintext borrow is taken. The
   invariants and the deadlock rule are spelled out in
   [`fido2/engineering.md`](../fido2/engineering.md#key-material-handling-in-memory).
-- **`--storage memory` loses credentials on exit.** No warning is emitted; it is
-  the documented default.
+- **Passkeys that end with the process are announced.** `newFIDO2Device` logs
+  one warning per start (`warnFIDO2SessionOnlyPasskeys`, `fido2.go`) when the
+  backend and storage lose them on exit: `memory` storage, the default, with
+  every backend, and `file` storage with `software` or `tpm2`, except under
+  `--cdp`. The warning names a setup that keeps them. The app logs its own
+  warning (`reportPasskeyLifetime`, `pkg/gui/app.go`) when its key store has
+  no unsealed barrier, and also with an unsealed one when
+  `state.storage_engine` is `memory`, because the barrier's data is then in
+  memory too. The app warns in its log only.
 - **go-qrdb's seal barrier is the only at-rest encryption in this stack; xkey
   adds no per-credential wrap of its own on top of it.** `--storage
   barrier` and the GUI's barrier-backed branch construct `BackendStorage`

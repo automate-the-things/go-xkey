@@ -1,6 +1,6 @@
 # Virtual FIDO2 Authenticator — CLI
 
-> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-12-24
 > Conflicts with this document are defects. Fix them here first.
 
 Binary: `xkey`. Groups: `fido2` (the daemon, token lifecycle, and per-RP
@@ -36,15 +36,18 @@ barrier there, or `xkey fido2` finds none.
 **The default is `memory`, and credentials do not survive a restart.** That is
 fine for a first look and wrong for daily use.
 
-**Only two combinations keep passkeys usable after a restart:** `--storage
-barrier --backend software`, and `--backend phone` with `file` or `barrier`
-storage. `--storage file` keeps
-the PIN and the credential records, but the `software` backend holds its
+**`--storage barrier` keeps passkeys usable after a restart with every
+backend** (`tpm2` passkeys need the same TPM). `--storage file` does so only
+with `--backend phone` or with `--cdp`: otherwise it keeps the PIN and the
+credential records, but the `software` and `tpm2` backends then hold their
 signing keys in memory, so they are lost when the daemon stops and a site no
-longer finds a usable credential. `--backend tpm2` keeps its key blobs in
-memory with every storage, so its credentials do not survive a restart
-either. Pick a working combination before you register anything you care
-about.
+longer finds a usable credential. Pick a working combination before you
+register anything you care about.
+
+When the passkeys will not outlast the daemon, it logs one warning at start,
+`passkeys last for this session only: they stop working when this process
+stops`, with the setup that keeps them: `xkey barrier init --strategy
+software` once, then `--storage barrier` with `--barrier-password-file`.
 
 **`file` is plaintext at rest; `barrier` is the only encrypted option.**
 go-qrdb's seal barrier is the one at-rest encryption xkey has — there is no
@@ -341,7 +344,7 @@ on the first start only; once the store holds a PIN the daemon refuses it.
 `xkey tpm install` first, takes a Platform SRK PIN you enrolled with
 `xkey tpm srk enroll` from `--pin-stdin`, `--pin-file` or `XKEY_PIN` (use
 `--pin-file` or `XKEY_PIN` when standard input carries `--set-pin-stdin`),
-and does not keep its keys across a restart with any storage.
+and keeps its keys across a restart only with `--storage barrier`.
 
 For an agent or CI, the same but with `--require-touch=false` and
 `--notify none`, and the PIN sent with each ceremony — because there is nobody
