@@ -307,6 +307,7 @@ func TestNewFIDO2Device_BarrierPasswordFileReadOnce(t *testing.T) {
 // A daemon whose barrier does not open refuses to start.
 func TestNewFIDO2Device_BarrierThatDoesNotOpen(t *testing.T) {
 	initFIDO2TestBarrier(t)
+	unseals := countFIDO2BarrierUnseals(t)
 	cfg := barrierDeviceConfig(t, "software")
 	cfg.BarrierPassword = "wrong-password"
 
@@ -315,6 +316,7 @@ func TestNewFIDO2Device_BarrierThatDoesNotOpen(t *testing.T) {
 	require.ErrorIs(t, err, ErrFIDO2StorageCreationFailed)
 	require.ErrorIs(t, err, ErrFIDO2BarrierUnsealFailed)
 	assert.Nil(t, device)
+	assert.Equal(t, 1, *unseals, "a wrong password is tried once")
 }
 
 // The software key backend's keys are exportable, so a credential stored
