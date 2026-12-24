@@ -276,6 +276,8 @@ func TestSigner_UnlistedKey(t *testing.T) {
 		"RSA slot, ECDSA key":        {inSlot, holds("RSA 2048"), false},
 		"ECDSA slot, RSA key":        {inSlotRSA, holds("ECDSA P-256"), false},
 		"ECDSA slot, Ed25519 key":    {inSlotEd, holds("ECDSA P-256"), false},
+		"Ed25519 slot, ECDSA key":    {inSlot, holds("Ed25519"), false},
+		"Ed25519 slot, RSA key":      {inSlotRSA, holds("Ed25519"), false},
 		"slot is empty":              {nameOnly, slotProvider{model: &fakeSlots{info: empty}}, false},
 		"token without slots":        {nameOnly, slotProvider{}, false},
 		"slots cannot be refreshed":  {inSlot, slotProvider{model: &fakeSlots{info: occupied, refreshErr: errToken}}, false},

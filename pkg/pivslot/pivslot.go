@@ -22,6 +22,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -179,6 +180,9 @@ func otherAlgorithm(stated string, public crypto.PublicKey) bool {
 		return !ok
 	case strings.HasPrefix(stated, "EC"):
 		_, ok := public.(*ecdsa.PublicKey)
+		return !ok
+	case strings.HasPrefix(stated, "ED"):
+		_, ok := public.(ed25519.PublicKey)
 		return !ok
 	}
 	return false
