@@ -15,6 +15,7 @@ package services
 
 import (
 	"context"
+	"encoding/base32"
 	"errors"
 	"fmt"
 	"os"
@@ -250,7 +251,8 @@ func (s *refusingAccountStore) Add(cred *oath.Credential) error {
 }
 
 func TestStaticPasswordService_ImportPasswords_RecordHoldsNoErrorText(t *testing.T) {
-	const quoted = "otpauth://totp/Mail?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+	// The key is the public test key of RFC 4226.
+	quoted := "otpauth://totp/Mail?secret=" + base32.StdEncoding.EncodeToString([]byte("12345678901234567890"))
 	for _, tt := range []struct {
 		name string
 		err  error
