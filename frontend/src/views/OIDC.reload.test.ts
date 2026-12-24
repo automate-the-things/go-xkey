@@ -47,9 +47,10 @@ describe('OIDC view after a failed change', () => {
     tokens = [token('alpha'), token('beta')];
     refreshes = [refresh('alpha'), refresh('beta')];
     // Every change fails, and leaves only "beta", without a token or refresh.
+    // The service lists no tokens then; null says that it cannot read them.
     const fail = vi.fn(async () => {
       providers = [provider('beta')];
-      tokens = null;
+      tokens = [];
       refreshes = [];
       throw new Error('save failed');
     });
@@ -137,14 +138,88 @@ describe('OIDC view after a failed change', () => {
     await expectReloaded('Failed to delete provider');
   });
 
-  it('keeps the tokens on show when they cannot be read', async () => {
+  it.each([
+    ['the service answers null', async () => null],
+    ['the call fails', async () => { throw new Error('not available'); }],
+  ])('keeps the tokens on show when %s', async (_name, answer) => {
     await openView();
-    svc.GetAllTokens.mockRejectedValue(new Error('not available'));
+    svc.GetAllTokens.mockImplementation(answer);
     await chooseAction('alpha', 'Delete');
     await fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete' }));
 
     await vi.waitFor(() => expect(get(oidcState).refreshStatus).toEqual({}));
     expect(Object.keys(get(oidcState).tokens)).toEqual(['alpha', 'beta']);
+  });
+
+  it('keeps an AWS session on its card after a failed edit of another provider', async () => {
+    providers = [{ ...provider('alpha'), type: 'aws' }, provider('beta')];
+    svc.UpdateProvider = vi.fn(async () => {
+      tokens = [token('alpha')];
+      refreshes = [refresh('alpha')];
+      throw new Error('save failed');
+    });
+    await openView();
+    await chooseAction('beta', 'Edit');
+    await fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Save Changes' }));
+    await vi.waitFor(() => {
+      expect(Object.keys(get(oidcState).tokens)).toEqual(['alpha']);
+      expect(Object.keys(get(oidcState).refreshStatus)).toEqual(['alpha']);
+    });
+
+    const card = screen.getByText('alpha').closest('.card-root') as HTMLElement;
+    await fireEvent.click(within(card).getByTitle('Actions'));
+    expect(within(card).getByText('Logout')).toBeInTheDocument();
+    expect(within(card).getByText('Stop Auto')).toBeInTheDocument();
+    expect(within(card).queryByText('Login')).not.toBeInTheDocument();
+  });
+
+  it('shows the sessions that are left after an edit', async () => {
+    svc.UpdateProvider = vi.fn(async () => {
+      tokens = [token('beta')];
+      refreshes = [refresh('beta')];
+    });
+    await openView();
+    await chooseAction('alpha', 'Edit');
+    await fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Save Changes' }));
+
+    await vi.waitFor(() => {
+      expect(Object.keys(get(oidcState).tokens)).toEqual(['beta']);
+      expect(Object.keys(get(oidcState).refreshStatus)).toEqual(['beta']);
+    });
+    expect(errors()).toEqual([]);
+  });
+
+  it.each([
+    ['Logout', 'Logout', 'Logout failed'],
+    ['Stop Auto', 'StopAutoRefresh', 'Failed to stop auto-refresh'],
+  ])('shows the sessions that are left after a failed %s', async (action, method, message) => {
+    svc[method] = vi.fn(async () => {
+      tokens = [token('beta')];
+      refreshes = [refresh('beta')];
+      throw new Error('still running');
+    });
+    await openView();
+    await chooseAction('alpha', action);
+
+    await vi.waitFor(() => {
+      expect(Object.keys(get(oidcState).tokens)).toEqual(['beta']);
+      expect(Object.keys(get(oidcState).refreshStatus)).toEqual(['beta']);
+    });
+    expect(errors()).toEqual([message]);
+  });
+
+  it('shows the sessions that are left after a failed login', async () => {
+    tokens = [token('beta')];
+    svc.Login = vi.fn(async () => {
+      refreshes = [refresh('beta')];
+      return { success: false, error: 'provider was replaced' };
+    });
+    await openView();
+    const card = screen.getByText('alpha').closest('.card-root') as HTMLElement;
+    await fireEvent.click(within(card).getByRole('button', { name: 'Login' }));
+
+    await vi.waitFor(() => expect(Object.keys(get(oidcState).refreshStatus)).toEqual(['beta']));
+    expect(errors()).toEqual(['provider was replaced']);
   });
 
   it('shows why an auto-refresh did not start', async () => {

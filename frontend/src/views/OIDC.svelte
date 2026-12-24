@@ -89,10 +89,11 @@
   }
 
   async function loadAllTokens(): Promise<void> {
-    // The service answers null when no provider has a token.
-    const { result, error } = await callBackendWithError<OIDCTokenInfo[]>('OIDCService', 'GetAllTokens');
-    if (error === undefined) {
-      setAllTokens(result ?? []);
+    // The list is empty when no provider has a token. It is null when the
+    // service cannot read them: then the tokens on show stay.
+    const tokens = await callBackend<OIDCTokenInfo[]>('OIDCService', 'GetAllTokens');
+    if (tokens) {
+      setAllTokens(tokens);
     }
   }
 
@@ -100,6 +101,12 @@
   // the change, or nothing at all, and the tokens and refreshes that go with it.
   async function reloadAfterFailure(): Promise<void> {
     await loadProviders();
+    await reloadSessions();
+  }
+
+  // A change of one provider, and a login or logout that fails, can end the
+  // session that is on show.
+  async function reloadSessions(): Promise<void> {
     await loadAllTokens();
     await pollRefreshStatuses();
   }
@@ -129,6 +136,7 @@
         updateProvider(entry.name, entry);
         addNotification('success', `Provider "${entry.name}" updated`);
         showProviderDialog = false;
+        await reloadSessions();
       } else {
         addNotification('error', 'Failed to update provider');
         await reloadAfterFailure();
@@ -181,6 +189,7 @@
       addNotification('success', `Logged in to "${name}"`);
     } else {
       addNotification('error', result?.error ?? error ?? `Login failed for "${name}"`);
+      await reloadSessions();
     }
   }
 
@@ -191,6 +200,7 @@
       addNotification('info', `Logged out of "${name}"`);
     } else {
       addNotification('error', 'Logout failed');
+      await reloadSessions();
     }
   }
 
@@ -223,6 +233,7 @@
       pollRefreshStatuses();
     } else {
       addNotification('error', 'Failed to stop auto-refresh');
+      await reloadSessions();
     }
   }
 
