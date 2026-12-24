@@ -34,7 +34,10 @@ other one:
 - The backend can be the software store, the TPM or a hardware token of this
   computer. A backend on a server is not used.
 - While the app is connected to a server, it refuses these requests.
-- A hardware token must be connected, and it must be the one you chose.
+- A hardware token must be connected, and it must be the one you chose. The app
+  knows it by its label and serial number. After you disconnect a token or put
+  another one in the reader, connect the token and choose it again.
+- If there is more than one TPM, the one you chose must be the one xKey has open.
 
 If you choose another backend while a tool is running, the tool must ask for
 the certificate again. Restart the tool if it does not do this itself.
@@ -88,7 +91,8 @@ it in the response.
 | `ipc: barrier is sealed` | xKey is sealed. | Unseal xKey. |
 | `ipc: no backend is chosen for PIV` | The app does not know which backend to use. | Choose a backend on the PIV page. |
 | `ipc: the backend chosen for PIV is on a server` | The app is connected to a server, or the chosen backend is on one. | Disconnect from the server, or choose a backend of this computer. |
-| `ipc: the connected token is not the one chosen for PIV` | The chosen token is not connected, another token was connected after it, or the app cannot tell which token it is. | Connect the token you want to use, then choose that token on the PIV page. |
+| `ipc: the connected token is not the one chosen for PIV` | The chosen token is not connected, another token is in its place or was connected after it, or the app cannot tell which token it is, for example because it has no serial number. | Connect the token you want to use, then choose that token on the PIV page. |
+| `ipc: the TPM in use is not the one chosen for PIV` | xKey has another TPM open than the one you chose, no TPM is open, or the app cannot tell which device your choice uses. | Choose the TPM that xKey uses, or set the device of the chosen backend to that TPM and choose it again. |
 | `ipc: the backend chosen for PIV does not list the key of the slot` | The backend has a key in the slot, but the app cannot find it for certain in the list of keys. | Choose a backend where xKey created the key of the slot. |
 | `ipc: the key of the PIV slot is not the one of the certificate given out last` | The backend or the key changed after the tool got its certificate, or the certificate in the slot is not of the key in the slot. | Restart the tool, so that it asks for the certificate again. If the message comes back, store the certificate of the key in the slot. |
 | `ipc: invalid message` | The app could not read the request. | Use a version of the program that fits your version of xKey. |

@@ -35,9 +35,19 @@ request with the app's `PIVService`:
   choice is made. No other backend is tried. The request is refused if no
   backend is chosen, if the app is connected to a server, or if the chosen
   backend is on a server.
-- **Token.** For a PKCS#11 backend, the connected token must be the chosen one.
-- **Key.** `pkg/pivslot` finds the key of the slot. The key is then looked up in
-  the backend's list by its public key, to get the ID to sign with. A key with
+- **Token.** `PIVService` keeps the module, slot, label and serial number of the
+  token when it is chosen. At each request, the app must be connected to that
+  slot, and the token in it must have the same label and serial number. The
+  request is refused if one of them differs or cannot be read, until the user
+  chooses again. A token is known by the type of its backend, not by its name.
+- **TPM.** The library has one name for every TPM. `PIVService` keeps the device
+  of the chosen entry, and the open TPM must use the same device path. The TPM
+  that the app finds itself has no entry and is always the open one.
+- **Key.** `pkg/pivslot` finds the key of the slot, and the handler signs with
+  that key itself, so a key that replaces it during the request does not sign.
+  The handler applies the rules of the xkms service for hash and padding. It
+  refuses if that service has key policies or key versions, which need the name
+  of the key. The key must also be in the backend's list. A key with
   a name of its own is used only if the list leaves no doubt: it is the only
   key with that public key, it belongs to the system tenant, it states no slot,
   and no other key has its name.
