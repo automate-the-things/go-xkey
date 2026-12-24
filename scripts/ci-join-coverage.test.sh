@@ -12,6 +12,14 @@ set -uo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 SCRIPT="$ROOT/scripts/ci-join-coverage.sh"
 set +e
+# `--setup-only [FIXTURE]` is for the setup checks below, which run this file
+# again: it stops after one case directory, or after a FIXTURE that cannot be
+# made. An argument and not a variable, so that no environment cuts a run
+# short.
+case "$#:$*" in
+0:* | "1:--setup-only" | "2:--setup-only "*) ;;
+*) echo "error: unknown argument: $*" >&2; exit 2 ;;
+esac
 PASS=0
 FAIL=0
 ok() { PASS=$((PASS + 1)); printf '  ok   %s\n' "$1"; }
@@ -43,20 +51,38 @@ fresh() {
 		exit 1
 	fi
 }
-# artifact SHARD ATTEMPT makes the artifact's directory and prints its path.
+# must COMMAND... runs a command that makes a fixture, and stops the self-test
+# when it fails: a check of a fixture that is not there can pass. Never call it
+# in a command substitution, where exit ends only the subshell.
+must() {
+	"$@" && return
+	echo "error: cannot make a fixture: $*" >&2
+	exit 1
+}
+# put FILE LINE... writes the lines, or an empty file without any.
+# shellcheck disable=SC2329 # must calls it
+put() {
+	local file=$1
+	shift
+	if [ $# -gt 0 ]; then printf '%s\n' "$@"; fi >"$file"
+}
+# artifact SHARD ATTEMPT makes the artifact's directory and sets DIR to it.
 artifact() {
-	local dir="$CASE/temp/coverage-shards/coverage-shard-$1-$2"
-	mkdir -p "$dir"
-	printf '%s' "$dir"
+	DIR="$CASE/temp/coverage-shards/coverage-shard-$1-$2"
+	must mkdir -p "$DIR"
 }
 # line SHARD ATTEMPT N prints a profile line only that artifact has.
 line() { printf 'example.test/m/s%s/attempt%s.go:%s.1,%s.9 1 1\n' "$1" "$2" "$3" "$3"; }
 # profile SHARD ATTEMPT adds a full profile of two lines.
 profile() {
-	{ echo 'mode: atomic'; line "$1" "$2" 1; line "$1" "$2" 2; } >"$(artifact "$1" "$2")/shard-$1.out"
+	artifact "$1" "$2"
+	must put "$DIR/shard-$1.out" 'mode: atomic' "$(line "$1" "$2" 1)" "$(line "$1" "$2" 2)"
 }
 # marker SHARD ATTEMPT adds a scoped marker.
-marker() { echo scoped >"$(artifact "$1" "$2")/shard-$1.scoped"; }
+marker() {
+	artifact "$1" "$2"
+	must put "$DIR/shard-$1.scoped" scoped
+}
 # join SHARDS runs the script and sets OUT and RC.
 join() {
 	OUT=$(cd "$CASE/checkout" && RUNNER_TEMP="$CASE/temp" CI_TEST_SHARDS="$1" GITHUB_OUTPUT="$CASE/output" "$SCRIPT" 2>&1)
@@ -73,10 +99,19 @@ refused() {
 	eq "writes no output" "" "$(output)"
 }
 
-# The setup checks below run this file again with this set, to stop it after
-# its first case directory. Status 3, so that a run with it set never passes.
-if [ -n "${CI_JOIN_TEST_SETUP_ONLY:-}" ]; then
+# A FIXTURE is blocked by a file where its directory goes, or the reverse,
+# which stops root too. Status 3, so that a run with the argument never passes.
+if [ $# -gt 0 ]; then
 	fresh "setup only"
+	blocked="$CASE/temp/coverage-shards/coverage-shard-1-1"
+	case ${2:-} in
+	"") ;;
+	artifact) must put "$blocked"; artifact 1 1 ;;
+	profile) must mkdir -p "$blocked/shard-1.out"; profile 1 1 ;;
+	marker) must mkdir -p "$blocked/shard-1.scoped"; marker 1 1 ;;
+	rmdir) must put "$blocked"; must rmdir "$CASE/temp/coverage-shards" ;;
+	*) echo "error: unknown fixture: $2" >&2; exit 2 ;;
+	esac
 	exit 3
 fi
 
@@ -91,7 +126,8 @@ eq "never writes scoped" "" "$(output)"
 
 fresh "a shard with a profile of no statements"
 profile 1 1
-echo 'mode: atomic' >"$(artifact 2 1)/shard-2.out"
+artifact 2 1
+must put "$DIR/shard-2.out" 'mode: atomic'
 join 2
 eq "exits 0" 0 "$RC"
 eq "joins the other shard" "$(echo 'mode: atomic'; line 1 1 1; line 1 1 2)" "$(joined)"
@@ -103,31 +139,34 @@ join 3
 refused 2 3
 
 fresh "no artifact at all"
-rmdir "$CASE/temp/coverage-shards"
+must rmdir "$CASE/temp/coverage-shards"
 join 2
 refused 1 2
 
 fresh "a shard without a profile"
 profile 1 1
-artifact 2 1 >/dev/null
+artifact 2 1
 join 2
 refused 2 2
 
 fresh "a shard with an empty profile"
 profile 1 1
-: >"$(artifact 2 1)/shard-2.out"
+artifact 2 1
+must put "$DIR/shard-2.out"
 join 2
 refused 2 2
 
 fresh "a shard without the mode line"
 profile 1 1
-line 2 1 1 >"$(artifact 2 1)/shard-2.out"
+artifact 2 1
+must put "$DIR/shard-2.out" "$(line 2 1 1)"
 join 2
 refused 2 2
 
 fresh "a shard of another mode"
 profile 1 1
-{ echo 'mode: set'; line 2 1 1; } >"$(artifact 2 1)/shard-2.out"
+artifact 2 1
+must put "$DIR/shard-2.out" 'mode: set' "$(line 2 1 1)"
 join 2
 refused 2 2
 
@@ -157,7 +196,7 @@ eq "takes attempt 10" "$(echo 'mode: atomic'; line 1 10 1; line 1 10 2)" "$(join
 
 fresh "a newest attempt without a profile"
 profile 1 9
-artifact 1 10 >/dev/null
+artifact 1 10
 join 1
 refused 1 1
 
@@ -219,62 +258,94 @@ done
 
 # outside lists what a run with an empty work or case directory would make.
 outside() { ls -dl --time-style=full-iso /src /bin/go /check.out /case-* /temp /checkout /output 2>&1; }
-# setup TMPDIR runs this file up to its first case directory, from an empty
+# setup TMPDIR ARG... runs this file with the arguments, from an empty
 # directory and with the stand-ins of $CASE/bin first in PATH.
 setup() {
-	mkdir -p "$CASE/bin" "$CASE/cwd"
-	local before
+	local tmp=$1 before
+	shift
+	must mkdir -p "$CASE/bin" "$CASE/cwd"
 	before=$(outside)
-	OUT=$(cd "$CASE/cwd" && PATH="$CASE/bin:$PATH" TMPDIR="$1" CI_JOIN_TEST_SETUP_ONLY=1 \
-		bash "$ROOT/scripts/ci-join-coverage.test.sh" 2>&1)
+	OUT=$(cd "$CASE/cwd" && PATH="$CASE/bin:$PATH" TMPDIR="$tmp" \
+		bash "$ROOT/scripts/ci-join-coverage.test.sh" "$@" 2>&1)
 	RC=$?
 	eq "makes no file outside its work directory" "$before" "$(outside)"
 	eq "makes no file in the current directory" "" "$(ls -A "$CASE/cwd")"
 }
 # stand_in COMMAND PATTERN: a COMMAND that fails when its arguments match.
 stand_in() {
-	mkdir -p "$CASE/bin"
-	printf '#!/bin/sh\ncase "$*" in %s) exit 1 ;; esac\nexec %s "$@"\n' "$2" "$(command -v "$1")" >"$CASE/bin/$1"
-	chmod +x "$CASE/bin/$1"
+	must mkdir -p "$CASE/bin"
+	must put "$CASE/bin/$1" '#!/bin/sh' "case \"\$*\" in $2) exit 1 ;; esac" "exec $(command -v "$1") \"\$@\""
+	must chmod +x "$CASE/bin/$1"
 }
 
 fresh "setup: both directories can be made"
-mkdir "$CASE/tmp"
-setup "$CASE/tmp"
+must mkdir "$CASE/tmp"
+setup "$CASE/tmp" --setup-only
 eq "reaches its first case" 3 "$RC"
 eq "removes its work directory" "" "$(ls -A "$CASE/tmp")"
 
 fresh "setup: no work directory"
-setup "$CASE/missing"
+setup "$CASE/missing" --setup-only
 eq "exits 1" 1 "$RC"
 has "says why" "error: cannot make the work directory"
 
 fresh "setup: mktemp fails for a case"
-mkdir "$CASE/tmp"
+must mkdir "$CASE/tmp"
 stand_in mktemp '*/case-*'
-setup "$CASE/tmp"
+setup "$CASE/tmp" --setup-only
 eq "exits 1" 1 "$RC"
 has "says why" "error: cannot make the directory of the case: setup only"
 
 fresh "setup: mkdir fails for a case"
-mkdir "$CASE/tmp"
+must mkdir "$CASE/tmp"
 stand_in mkdir '*/checkout*'
-setup "$CASE/tmp"
+setup "$CASE/tmp" --setup-only
 eq "exits 1" 1 "$RC"
 has "says why" "error: cannot make the directory of the case: setup only"
+
+for pair in "artifact mkdir" "profile put" "marker put" "rmdir rmdir"; do
+	read -r fixture command <<<"$pair"
+	fresh "setup: a fixture cannot be made: $fixture"
+	must mkdir "$CASE/tmp"
+	setup "$CASE/tmp" --setup-only "$fixture"
+	eq "exits 1" 1 "$RC"
+	has "says why" "error: cannot make a fixture: $command "
+	eq "removes its work directory" "" "$(ls -A "$CASE/tmp")"
+done
+
+fresh "setup: an unknown argument"
+must mkdir "$CASE/tmp"
+setup "$CASE/tmp" --setup
+eq "exits 2" 2 "$RC"
+has "says why" "error: unknown argument: --setup"
+
+# A run without an argument would run this check again, so its first artifact
+# fails, which ends it. The checks above show that this does end a run; without
+# them the runs could go on for ever.
+fresh "setup: a variable does not cut a run short"
+if [ "$FAIL" -eq 0 ]; then
+	must mkdir "$CASE/tmp"
+	stand_in mkdir '*/coverage-shard-*'
+	CI_JOIN_TEST_SETUP_ONLY=1 setup "$CASE/tmp"
+	eq "gets to its first artifact" 1 "$RC"
+	has "in the first case" "complete profiles"
+	has "and stops there" "error: cannot make a fixture: mkdir"
+else
+	no "runs when all checks above pass" "0 failed" "$FAIL failed"
+fi
 
 # --- make coverage-check -----------------------------------------------------
 
 # Two functions; a profile gives each any number of statements. The profile
 # names the file by its absolute path, so cover needs no module.
 SRC="$WORK/src/f.go"
-mkdir -p "$WORK/src" "$WORK/bin"
-printf 'package f\n\nfunc A() {\n}\n\nfunc B() {\n}\n' >"$SRC"
+must mkdir -p "$WORK/src" "$WORK/bin"
+must put "$SRC" 'package f' '' 'func A() {' '}' '' 'func B() {' '}'
 
 # check COVERED MISSED [VAR=VALUE...] runs this repository's coverage-check
 # on such a profile, against 90, and sets OUT and RC.
 check() {
-	{ echo 'mode: atomic'; echo "$SRC:3.10,4.2 $1 1"; echo "$SRC:6.10,7.2 $2 0"; } >"$WORK/check.out"
+	must put "$WORK/check.out" 'mode: atomic' "$SRC:3.10,4.2 $1 1" "$SRC:6.10,7.2 $2 0"
 	shift 2
 	run_check "$@"
 }
@@ -308,14 +379,14 @@ check 95 905
 below 9.5
 
 section "coverage-check: a profile with only its mode line"
-echo 'mode: atomic' >"$WORK/check.out"
+must put "$WORK/check.out" 'mode: atomic'
 run_check
 below 0.0
 
 section "coverage-check: no total"
 # cover always prints a total, so a stand-in go leaves it out.
-printf '#!/bin/sh\necho "f.go:3: A 100.0%%"\n' >"$WORK/bin/go"
-chmod +x "$WORK/bin/go"
+must put "$WORK/bin/go" '#!/bin/sh' 'echo "f.go:3: A 100.0%"'
+must chmod +x "$WORK/bin/go"
 run_check GO="$WORK/bin/go"
 below ""
 
