@@ -301,14 +301,17 @@ func TestRunOATHGenerate_RequiresCredentialName(t *testing.T) {
 	assert.ErrorIs(t, runOATHGenerate(cmd, nil), ErrOATHMissingCredential)
 }
 
-func TestRunOATHGenerate_UnknownCredentialIsReportedNotFatal(t *testing.T) {
+func TestRunOATHGenerate_UnknownCredentialDoesNotStopTheOthers(t *testing.T) {
 	store := oathStorePath(t)
 	addTestCredential(t, store, totpCredential("GitHub"))
 
-	cmd, buf := newOATHCmd(t, oathGenerateCmd, store)
 	// One good, one bad: the good code must still be emitted.
-	require.NoError(t, runOATHGenerate(cmd, []string{"nope", "github"}))
-	assert.Regexp(t, sixDigits, buf.String())
+	stdout, stderr, err := runOATHGenerateCaptured(t, store, false, "nope", "github")
+	require.ErrorIs(t, err, ErrOATHGenerateFailed)
+	assert.ErrorIs(t, err, oath.ErrCredentialNotFound)
+	assert.ErrorContains(t, err, "nope: ")
+	assert.Regexp(t, sixDigits, stdout)
+	assert.Contains(t, stderr, "nope: "+oath.ErrCredentialNotFound.Error())
 }
 
 func TestRunOATHGenerate_AllEmptyStore(t *testing.T) {
