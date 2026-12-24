@@ -378,14 +378,15 @@ func (e *ConfigError) Error() string {
 	return fmt.Sprintf("config %s failed: %v", e.Operation, e.Err)
 }
 
-// Unwrap returns the underlying error. A config file that cannot be loaded
-// also matches guiapp.ErrConfigLoad, as it does where a command reads its TPM
-// settings from the same file.
+// Unwrap returns the underlying error.
 func (e *ConfigError) Unwrap() error {
-	if e.Operation == opLoadConfig {
-		return &guiapp.SentinelCauseError{Sentinel: guiapp.ErrConfigLoad, Cause: e.Err}
-	}
 	return e.Err
+}
+
+// Is reports a config file that cannot be loaded as guiapp.ErrConfigLoad, the
+// error a command returns where it reads its TPM settings from the same file.
+func (e *ConfigError) Is(target error) bool {
+	return e.Operation == opLoadConfig && target == guiapp.ErrConfigLoad
 }
 
 // geteuid reports the effective user ID the root-only commands check

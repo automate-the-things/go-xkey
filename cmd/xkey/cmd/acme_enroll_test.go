@@ -16,6 +16,7 @@ package cmd
 import (
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -243,4 +244,20 @@ func TestConfigError_OnlyLoadMatchesErrConfigLoad(t *testing.T) {
 	err := &ConfigError{Operation: "open_log_file", Path: "/tmp/x.log", Err: os.ErrPermission}
 	assert.ErrorIs(t, err, os.ErrPermission)
 	assert.NotErrorIs(t, err, guiapp.ErrConfigLoad)
+}
+
+// TestConfigError_LoadUnwrapsToTheStoredError proves that a load error matches
+// the sentinel without a wrapper around its cause: Unwrap gives back the very
+// error that was stored.
+func TestConfigError_LoadUnwrapsToTheStoredError(t *testing.T) {
+	cause := &os.PathError{Op: "open", Path: "/tmp/xkey.yaml", Err: os.ErrPermission}
+	var err error = &ConfigError{Operation: opLoadConfig, Err: cause}
+
+	assert.Same(t, cause, errors.Unwrap(err))
+	assert.ErrorIs(t, err, guiapp.ErrConfigLoad)
+	assert.ErrorIs(t, err, os.ErrPermission)
+	assert.NotErrorIs(t, err, os.ErrNotExist)
+	var pathErr *os.PathError
+	require.ErrorAs(t, err, &pathErr)
+	assert.Same(t, cause, pathErr)
 }
