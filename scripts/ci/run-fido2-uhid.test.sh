@@ -3,8 +3,9 @@
 # Self-test of scripts/ci/run-fido2-uhid.sh (#98) on log fixtures: `check`
 # passes only a log that shows each of the three tests passed, and names the
 # test that did not. It also proves `install` stops at a wrong hash and
-# refuses a fido2-token of another version, with stubs in place of every tool
-# that downloads, builds or installs. No uhid device, no network, no root.
+# refuses a fido2-token of another version, and that `test` gives go the
+# variables it needs, with stubs in place of go, sudo and every tool that
+# downloads, builds or installs. No uhid device, no network, no root.
 set -uo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 SCRIPT="$ROOT/scripts/ci/run-fido2-uhid.sh"
@@ -91,18 +92,28 @@ check
 fails "check fails" "$RC"
 has "it names the log" "::error::no test log at $LOG"
 
-# Stubs for install. Each records its name; sudo runs its command, so that
-# the run is the same for root and for a user.
+# Stubs for install and test. Each records its name. id reports a plain user,
+# so that the script takes sudo, also where this runs as root.
 STUBS="$WORK/bin"
-mkdir "$STUBS"
+SECURE="$WORK/secure"
+mkdir "$STUBS" "$SECURE"
 stub() { # NAME [BODY]
 	printf '#!/bin/sh\necho %s >>"%s/calls"\n%s\n' "$1" "$WORK" "${2:-}" >"$STUBS/$1"
 	chmod +x "$STUBS/$1"
 }
-for t in apt-get tar cmake make ldconfig; do stub "$t"; done
+for t in tar cmake make ldconfig; do stub "$t"; done
+stub apt-get "echo \"frontend=\$DEBIAN_FRONTEND\" >>'$WORK/apt'"
 # shellcheck disable=SC2016 # expanded by the stub
-stub sudo '[ "$1" != -E ] || shift
-exec "$@"'
+stub id '[ "$1" = -u ] && echo 1000 || echo runner'
+# sudo as on the hosted runner: it ignores -E with this line on standard
+# error, and gives its command a PATH of its own, HOME of root and nothing
+# else. The line comes on every call here, so no caller may read it as output.
+# The fido2-token on sudo's own PATH is not the one of the tests.
+stub sudo "[ \"\$1\" != -E ] || shift
+echo \"sudo: preserving the entire environment is not supported, '-E' is ignored\" >&2
+exec env -i 'PATH=$SECURE:$STUBS:/usr/sbin:/usr/bin:/sbin:/bin' HOME=/root \"\$@\""
+printf '#!/bin/sh\necho 0.0.2 >&2\n' >"$SECURE/fido2-token"
+chmod +x "$SECURE/fido2-token"
 # shellcheck disable=SC2016 # expanded by the stub
 stub curl 'while [ $# -gt 0 ]; do [ "$1" != -o ] || echo other >"$2"; shift; done'
 # install runs the script's install on the stubs; OUT and RC hold its result.
@@ -124,15 +135,41 @@ eq "the archive is not unpacked" no "$(called tar)"
 eq "nothing is built" no "$(called cmake)"
 
 section "install: the version of fido2-token"
-stub sha256sum
+stub sha256sum 'cat >/dev/null'
 install
 eq "the pinned version passes" 0 "$RC"
 has "it prints the version and the path" "fido2-token $VERSION at $STUBS/fido2-token"
-has "it looks as root too" "as root:"
+has "it looks as root too" "as root:"$'\n'
+eq "both users find the pinned version" 2 "$(printf '%s\n' "$OUT" | grep -cxF "fido2-token $VERSION at $STUBS/fido2-token")"
+eq "every apt-get asks no question" "frontend=noninteractive" "$(sort -u "$WORK/apt")"
 stub fido2-token 'echo 0.0.1 >&2'
 install
 fails "another version fails" "$RC"
 has "it names both versions" "reports '0.0.1', not the pinned libfido2 $VERSION"
+
+section "test: what go gets through sudo"
+# go writes its environment and the log of three passed tests.
+{ result PASS "$R"; result PASS "$M"; result PASS "$G"; echo PASS; } >"$LOG"
+stub go "env >'$WORK/env'
+cat '$LOG'"
+# runtests [NAME=VALUE...] runs the script's test on the stubs.
+runtests() {
+	: >"$WORK/env"
+	OUT=$(env -u GOTOOLCHAIN "$@" TMPDIR="$WORK" PATH="$STUBS:$PATH" "$SCRIPT" test 2>&1)
+	RC=$?
+}
+# var NAME prints the line of NAME in the environment go got.
+var() { grep "^$1=" "$WORK/env" || echo "no $1"; }
+runtests GOTOOLCHAIN=local GOCACHE=/user/cache GOMODCACHE=/user/mod GOPATH=/user/go EXAMPLE_TOKEN=x
+eq "three passed tests pass" 0 "$RC"
+eq "PATH reaches go" "PATH=$STUBS:$PATH" "$(var PATH)"
+eq "GOFLAGS reaches go" "GOFLAGS=-buildvcs=false -tags=codec_json" "$(var GOFLAGS)"
+eq "GOTOOLCHAIN of the job reaches go" "GOTOOLCHAIN=local" "$(var GOTOOLCHAIN)"
+eq "HOME is root's" "HOME=/root" "$(var HOME)"
+for t in GOCACHE GOMODCACHE GOPATH EXAMPLE_TOKEN; do eq "$t of the user does not reach go" "no $t" "$(var "$t")"; done
+runtests
+eq "without GOTOOLCHAIN the tests pass too" 0 "$RC"
+eq "an unset GOTOOLCHAIN stays unset" "no GOTOOLCHAIN" "$(var GOTOOLCHAIN)"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
