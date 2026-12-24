@@ -258,23 +258,79 @@ func TestSetupCompletion_Onboarding_UnifiedConfigSaveFails(t *testing.T) {
 	assertOnboardingNotComplete(t, h, res)
 	assert.True(t, containsSubstring(res.Errors, "unified config save failed"), "errors: %v", res.Errors)
 
-	require.Len(t, *saves, 2)
-	last := (*saves)[1]
+	require.Len(t, *saves, 1)
+	last := (*saves)[0]
 	assert.False(t, last.SetupComplete, "the GUI config saved last must not record completion")
 	assert.True(t, last.BarrierInitialized, "the barrier was initialized")
 	assert.Equal(t, "passphrase", last.BarrierStrategy)
 }
 
+// The GUI config could not be saved and the unified config, which already
+// records completion, cannot be taken back: the result says so.
 func TestSetupCompletion_Onboarding_ResetSaveFails(t *testing.T) {
 	h := newOnboardingHarness(t)
-	saves := h.recordSaves(func(n int) bool { return n == 2 })
-	breakUnifiedSave(t)
+	h.svc.SetConfigSaveFunc(func(*GUIConfigData) error {
+		breakUnifiedSave(t)
+		return errFakeDiskFull
+	})
 
 	res, err := h.svc.ApplyUserOnboarding(onboardingChoices())
 	require.NoError(t, err)
 	assertOnboardingNotComplete(t, h, res)
-	assert.Len(t, *saves, 2)
-	assert.True(t, containsSubstring(res.Errors, "GUI config could not be reset"), "errors: %v", res.Errors)
+	assert.True(t, containsSubstring(res.Errors, "GUI config save failed"), "errors: %v", res.Errors)
+	assert.True(t, containsSubstring(res.Errors, "unified config could not be reset"), "errors: %v", res.Errors)
+	assert.False(t, h.cfg.SetupComplete)
+}
+
+// The next start reads completion from the GUI config, so that write is the
+// last one: when it starts, the unified config already records completion.
+func TestSetupCompletion_Onboarding_GUIConfigWrittenLast(t *testing.T) {
+	h := newOnboardingHarness(t)
+	unifiedComplete := false
+	h.svc.SetConfigSaveFunc(func(c *GUIConfigData) error {
+		unified, err := config.Load()
+		require.NoError(t, err)
+		unifiedComplete = unified.State.SetupComplete
+		h.cfg = c
+		return nil
+	})
+
+	res, err := h.svc.ApplyUserOnboarding(onboardingChoices())
+	require.NoError(t, err)
+	assert.True(t, res.SetupComplete, "errors: %v", res.Errors)
+	assert.True(t, unifiedComplete, "the unified config must be saved before the GUI config")
+}
+
+// A save that stored the config and failed only to audit it is a stored save.
+func TestSetupCompletion_SavedWithoutAuditRecord(t *testing.T) {
+	errAudit := errors.New("audit log closed")
+	for name, run := range map[string]func(h *provisioningHarness) (*SetupResult, error){
+		"onboarding": func(h *provisioningHarness) (*SetupResult, error) {
+			return h.svc.ApplyUserOnboarding(onboardingChoices())
+		},
+		"setup": func(h *provisioningHarness) (*SetupResult, error) {
+			return h.svc.ApplySetup(provisioningChoices("passphrase"))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newOnboardingHarness(t)
+			saves := 0
+			h.svc.SetConfigSaveFunc(func(c *GUIConfigData) error {
+				saves++
+				h.cfg = c
+				return errAudit
+			})
+
+			res, err := run(h)
+			require.NoError(t, err)
+			assert.True(t, res.SetupComplete, "errors: %v", res.Errors)
+			assert.Empty(t, res.Errors)
+			assert.True(t, containsSubstring(res.Warnings, "audit record could not be written"), "warnings: %v", res.Warnings)
+			assert.Equal(t, 1, saves)
+			assert.True(t, h.cfg.SetupComplete)
+			assert.Equal(t, 1, h.eventCount(events.EventUserOnboarded)+h.eventCount(events.EventSetupCompleted))
+		})
+	}
 }
 
 // A step before the saves failed: neither save may record completion.

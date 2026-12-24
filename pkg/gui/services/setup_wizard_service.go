@@ -1098,7 +1098,7 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 		updated.SetupComplete = result.Success
 		updated.BarrierStrategy = choices.SealerBackend
 	}
-	if err := s.configSave(&updated); err != nil {
+	if err := s.saveGUIConfig(&updated, result); err != nil {
 		result.Errors = append(result.Errors, fmt.Sprintf("config save failed: %v", err))
 		result.Success = false
 	}
@@ -1672,15 +1672,20 @@ func (s *SetupWizardService) ApplyUserOnboarding(choices *UserOnboardingChoices)
 		return result, nil
 	}
 
-	// Step 4: Save configuration. Each save records completion only while
-	// nothing has failed; the barrier fields record what really happened.
+	// Step 4: Save configuration. The next start reads completion from the GUI
+	// config, so that file is written last: a run that stops between the two
+	// writes leaves an installation that is not complete. Each save records
+	// completion only while nothing has failed; the barrier fields record what
+	// really happened.
 	s.emitUserOnboardingProgress(4, "Saving configuration")
+	if err := saveUnifiedOnboarding(result.Success, barrierInitialized, barrierStrategy); err != nil {
+		result.Errors = append(result.Errors, err.Error())
+		result.Success = false
+	}
 
 	// Update the GUI config bridge.
-	var savedGUI *GUIConfigData
 	if s.configFunc != nil && s.configSave != nil {
-		cfg := s.configFunc()
-		if cfg != nil {
+		if cfg := s.configFunc(); cfg != nil {
 			updated := *cfg
 			updated.SetupComplete = result.Success
 			if barrierInitialized {
@@ -1688,41 +1693,17 @@ func (s *SetupWizardService) ApplyUserOnboarding(choices *UserOnboardingChoices)
 				updated.BarrierStrategy = barrierStrategy
 				updated.BarrierAutoUnsealEnabled = (barrierStrategy == "tpm2")
 			}
-			if err := s.configSave(&updated); err != nil {
+			if err := s.saveGUIConfig(&updated, result); err != nil {
 				result.Errors = append(result.Errors,
 					fmt.Sprintf("GUI config save failed: %v", err))
-				result.Success = false
-			} else {
-				savedGUI = &updated
-			}
-		}
-	}
-
-	// Also update the unified config.
-	cfg, loadErr := config.Load()
-	if loadErr != nil {
-		result.Warnings = append(result.Warnings,
-			fmt.Sprintf("unified config load failed: %v", loadErr))
-	} else {
-		cfg.State.SetupComplete = result.Success
-		if barrierInitialized {
-			cfg.State.BarrierInitialized = true
-			cfg.State.BarrierStrategy = barrierStrategy
-		}
-		if saveErr := config.Save(cfg); saveErr != nil {
-			result.Errors = append(result.Errors,
-				fmt.Sprintf("unified config save failed: %v", saveErr))
-			result.Success = false
-
-			// The GUI config already records a completed setup. Take that
-			// back, or the next launch skips the wizard.
-			if savedGUI != nil && savedGUI.SetupComplete {
-				reverted := *savedGUI
-				reverted.SetupComplete = false
-				if err := s.configSave(&reverted); err != nil {
-					result.Errors = append(result.Errors,
-						fmt.Sprintf("GUI config could not be reset to setup not complete: %v", err))
+				// The unified config already records a completed setup.
+				if result.Success {
+					if err := saveUnifiedOnboarding(false, barrierInitialized, barrierStrategy); err != nil {
+						result.Errors = append(result.Errors,
+							fmt.Sprintf("unified config could not be reset to setup not complete: %v", err))
+					}
 				}
+				result.Success = false
 			}
 		}
 	}
@@ -1744,6 +1725,38 @@ func (s *SetupWizardService) ApplyUserOnboarding(choices *UserOnboardingChoices)
 	}
 
 	return result, nil
+}
+
+// saveUnifiedOnboarding records the outcome of an onboarding run in the
+// unified config. The barrier fields are written only when the barrier is open.
+func saveUnifiedOnboarding(complete, barrierInitialized bool, barrierStrategy string) error {
+	cfg, err := config.Load()
+	if err != nil {
+		return &WrappedError{Msg: "unified config load failed", Err: err}
+	}
+	cfg.State.SetupComplete = complete
+	if barrierInitialized {
+		cfg.State.BarrierInitialized = true
+		cfg.State.BarrierStrategy = barrierStrategy
+	}
+	if err := config.Save(cfg); err != nil {
+		return &WrappedError{Msg: "unified config save failed", Err: err}
+	}
+	return nil
+}
+
+// saveGUIConfig stores the GUI config. The save can return an error after the
+// config was stored, when only the audit record of the change could not be
+// written. That is a stored write: the result gets a warning and no error.
+func (s *SetupWizardService) saveGUIConfig(updated *GUIConfigData, result *SetupResult) error {
+	err := s.configSave(updated)
+	if err == nil || s.configFunc() != updated {
+		return err
+	}
+	slog.Warn("wizard: configuration saved without its audit record", "error", err)
+	result.Warnings = append(result.Warnings,
+		fmt.Sprintf("configuration saved, but its audit record could not be written: %v", err))
+	return nil
 }
 
 // GetPolicy returns the policy section from the unified configuration as a

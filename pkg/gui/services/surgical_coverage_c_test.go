@@ -405,7 +405,8 @@ func TestSC_UserOnboarding_SetUserPINFails(t *testing.T) {
 	assert.True(t, len(result.Errors) > 0)
 }
 
-// TestSC_UserOnboarding_ConfigLoadFails covers L912-915: unified config load warning.
+// TestSC_UserOnboarding_ConfigLoadFails checks that onboarding is not complete
+// when the unified config cannot be loaded.
 func TestSC_UserOnboarding_ConfigLoadFails(t *testing.T) {
 	configDir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(configDir, scPolicyHMACFile), []byte("d"), 0600))
@@ -426,18 +427,24 @@ func TestSC_UserOnboarding_ConfigLoadFails(t *testing.T) {
 	wiz := &SetupWizardService{}
 	wiz.SetContext(context.Background())
 	wiz.SetPINService(pinSvc)
-	wiz.SetEventEmitter(func(_ events.Event) {})
+	onboarded := false
+	wiz.SetEventEmitter(func(e events.Event) {
+		onboarded = onboarded || e.Type == events.EventUserOnboarded
+	})
 	wiz.SetConfigDir(configDir)
-	wiz.SetConfigFunc(func() *GUIConfigData { return &GUIConfigData{} })
-	wiz.SetConfigSaveFunc(func(_ *GUIConfigData) error { return nil })
+	saved := &GUIConfigData{}
+	wiz.SetConfigFunc(func() *GUIConfigData { return saved })
+	wiz.SetConfigSaveFunc(func(c *GUIConfigData) error { saved = c; return nil })
 
 	choices := &UserOnboardingChoices{SOPIN: "so-pin", UserPIN: "user-pin"}
 	result, err := wiz.ApplyUserOnboarding(choices)
 	require.NoError(t, err)
 	require.NotNil(t, result)
-	// Config load failure is a warning, not a fatal error.
-	assert.True(t, result.SetupComplete, "errors: %v", result.Errors)
-	assert.True(t, len(result.Warnings) > 0, "expected config load warning")
+	assert.False(t, result.Success)
+	assert.False(t, result.SetupComplete)
+	assert.True(t, containsSubstring(result.Errors, "unified config load failed"), "errors: %v", result.Errors)
+	assert.False(t, saved.SetupComplete)
+	assert.False(t, onboarded, "no event for a failed run")
 }
 
 // TestSC_UserOnboarding_ConfigSaveFails covers L921-925: unified config save failure.
