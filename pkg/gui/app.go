@@ -1838,6 +1838,53 @@ func resolveBrowsersDir() (string, error) {
 	return filepath.Join(home, ".xkey", "browsers"), nil
 }
 
+// openBrowserService creates the browser service on the browser.json that the
+// app shares with the CLI. A corrupt file is removed and the service starts
+// with the defaults. When the xKey home cannot be resolved, the file in cfgDir
+// is used.
+func openBrowserService(cfgDir string, log *slog.Logger) *services.BrowserService {
+	fallback := filepath.Join(cfgDir, "browser.json")
+	open := services.NewSharedBrowserService
+	path, err := services.BrowserConfigPath()
+	source := path
+	if err == nil {
+		source, err = services.BrowserConfigSource()
+	}
+	if err != nil {
+		log.Warn("failed to resolve the shared browser config", "error", err)
+		path, source = fallback, fallback
+		open = func(logger *slog.Logger) (*services.BrowserService, error) {
+			return services.NewBrowserService(fallback, logger)
+		}
+	}
+
+	browserSvc, err := open(log)
+	if err == nil {
+		return browserSvc
+	}
+
+	// Corrupt config file -- remove and retry with defaults.
+	log.Warn("browser config corrupt, resetting to defaults", "path", source, "error", err)
+	if removeErr := os.Remove(source); removeErr != nil && !os.IsNotExist(removeErr) {
+		log.Error("failed to remove corrupt browser config", "path", source, "error", removeErr)
+		panic("browser service initialization failed: could not remove corrupt config: " + removeErr.Error())
+	}
+	browserSvc, err = services.NewBrowserService(path, log)
+	if err != nil {
+		log.Error("failed to create browser service after resetting config", "error", err)
+		panic("browser service initialization failed: " + err.Error())
+	}
+
+	// With the corrupt shared file gone, an earlier file would be found
+	// again. Save the defaults so that the CLI and the next start use them.
+	if next, nextErr := services.BrowserConfigSource(); nextErr == nil && next != path {
+		if saveErr := browserSvc.SetConfig(browserSvc.GetConfig()); saveErr != nil {
+			log.Warn("failed to save the default browser config", "path", path, "error", saveErr)
+		}
+	}
+	return browserSvc
+}
+
 // NewApp creates a new App with the provided configuration. Pass nil to
 // use DefaultGUIConfig.
 func NewApp(cfg *GUIConfig) *App {
@@ -2000,21 +2047,7 @@ func NewApp(cfg *GUIConfig) *App {
 
 	authSvc := services.NewAuthService(pinSvc, cfgDir)
 
-	browserConfigPath := filepath.Join(cfgDir, "browser.json")
-	browserSvc, err := services.NewBrowserService(browserConfigPath, log)
-	if err != nil {
-		// Corrupt config file -- remove and retry with defaults.
-		log.Warn("browser config corrupt, resetting to defaults", "error", err)
-		if removeErr := os.Remove(browserConfigPath); removeErr != nil && !os.IsNotExist(removeErr) {
-			log.Error("failed to remove corrupt browser config", "path", browserConfigPath, "error", removeErr)
-			panic("browser service initialization failed: could not remove corrupt config: " + removeErr.Error())
-		}
-		browserSvc, err = services.NewBrowserService(browserConfigPath, log)
-		if err != nil {
-			log.Error("failed to create browser service after resetting config", "error", err)
-			panic("browser service initialization failed: " + err.Error())
-		}
-	}
+	browserSvc := openBrowserService(cfgDir, log)
 
 	browsersDir, err := resolveBrowsersDir()
 	if err != nil {
