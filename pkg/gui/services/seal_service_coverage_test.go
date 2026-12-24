@@ -1416,6 +1416,7 @@ type faultyBackend struct {
 	putErr, storedErr, listErr, deleteErr error
 	getErr                                map[string]error // by key
 	onPut                                 func(key string)
+	onDeleted                             func() error // its error is reported for a record that is gone
 }
 
 func (b *faultyBackend) Put(ctx context.Context, key string, value []byte) error {
@@ -1449,7 +1450,10 @@ func (b *faultyBackend) Delete(ctx context.Context, key string) error {
 	if err := errors.Join(ctx.Err(), b.deleteErr); err != nil {
 		return err
 	}
-	return b.StorageBackend.Delete(ctx, key)
+	if err := b.StorageBackend.Delete(ctx, key); err != nil || b.onDeleted == nil {
+		return err
+	}
+	return b.onDeleted()
 }
 
 // newFaultySealService returns a SealService over an in-memory backend that
@@ -1773,4 +1777,68 @@ func TestSealService_DeleteBlob_JoinsTheAuditError(t *testing.T) {
 		assert.ErrorIs(t, err, ErrSealBlobNotFound)
 		assert.ErrorIs(t, err, errAudit)
 	})
+}
+
+// localTestBlob is storedTestBlob sealed on xKey's own TPM.
+func localTestBlob(id string) *sealedBlobStorage {
+	blob := storedTestBlob(id)
+	blob.BackendID = string(xkms.BackendTypeTPM2)
+	blob.Local = true
+	return blob
+}
+
+func TestSealService_DeleteBlob_WithoutPolicyServiceNamesTheObject(t *testing.T) {
+	for name, policies := range map[string]*TPMPolicyService{
+		"no service":       nil,
+		"no local service": NewTPMPolicyService(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, _ := newFaultySealService(t)
+			svc.SetTPMPolicyService(policies)
+			require.NoError(t, svc.saveBlob(localTestBlob("local")))
+
+			err := svc.DeleteBlob("local")
+			assert.ErrorIs(t, err, errSealObjectLeft)
+			assert.ErrorIs(t, err, ErrTPMPolicyUnavailable)
+			assert.ErrorContains(t, err, sealedObjectPrefix+"local")
+			_, err = svc.loadBlobByID("local")
+			assert.ErrorIs(t, err, ErrSealBlobNotFound)
+		})
+	}
+}
+
+func TestSealService_DeleteBlob_ReportsAFailedDirectorySync(t *testing.T) {
+	for id, blob := range map[string]*sealedBlobStorage{
+		"local": localTestBlob("local"),
+		"other": storedTestBlob("other"),
+	} {
+		t.Run(id, func(t *testing.T) {
+			dir := t.TempDir()
+			svc := NewSealService(dir)
+			svc.SetContext(context.Background())
+			require.NoError(t, svc.saveBlob(blob))
+			var synced []string
+			svc.syncDir = func(d string) error {
+				synced = append(synced, d)
+				return errSealTestStorage
+			}
+
+			err := svc.DeleteBlob(id)
+			assert.ErrorIs(t, err, ErrSealStorageFailed)
+			assert.ErrorIs(t, err, errSealTestStorage)
+			assert.Equal(t, []string{dir}, synced)
+			if blob.Local {
+				assert.ErrorIs(t, err, errSealObjectLeft)
+				assert.ErrorContains(t, err, sealedObjectPrefix+id)
+			} else {
+				assert.NotErrorIs(t, err, errSealObjectLeft)
+			}
+		})
+	}
+}
+
+func TestSyncDirectory(t *testing.T) {
+	dir := t.TempDir()
+	assert.NoError(t, syncDirectory(dir))
+	assert.ErrorIs(t, syncDirectory(filepath.Join(dir, "missing")), os.ErrNotExist)
 }
