@@ -10,7 +10,8 @@
   import { addNotification } from '$lib/stores/notifications';
 
   export let open: boolean = false;
-  export let strategy: string = 'software';
+  /** The barrier's strategy ID, as BarrierService.GetSealInfo reports it. */
+  export let strategy: string = 'passphrase';
 
   const dispatch = createEventDispatcher<{ close: void; success: void }>();
 
@@ -20,7 +21,7 @@
   let backendError = '';
 
   $: credentialLabel = getCredentialLabel(strategy);
-  $: isTPMAvailable = strategy === 'tpm2' || strategy === 'tpm';
+  $: isTPMAvailable = strategy === 'tpm2';
 
   function getCredentialLabel(strat: string): string {
     if (strat === 'pkcs11' || strat === 'PKCS#11') return 'Enter PKCS#11 PIN';
@@ -45,13 +46,10 @@
     loading = true;
     backendError = '';
 
-    let result: { ok: boolean; error?: string };
-
-    if (autoUnseal) {
-      result = await callBackendVoidWithError('BarrierService', 'AutoUnseal');
-    } else {
-      result = await callBackendVoidWithError('BarrierService', 'Unseal', password);
-    }
+    // An empty password asks the TPM to release the root key without an
+    // authorization value.
+    const credential = autoUnseal ? '' : password;
+    const result = await callBackendVoidWithError('BarrierService', 'Unseal', credential, strategy);
 
     loading = false;
 
@@ -61,6 +59,8 @@
       dispatch('success');
     } else {
       backendError = result.error || 'Failed to unseal. Check your credentials.';
+      // Bring back the password field when the TPM could not unseal alone.
+      autoUnseal = false;
     }
   }
 
