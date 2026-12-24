@@ -64,12 +64,13 @@ cat >"$WORK/bin/softhsm2-util" <<'EOF'
 echo "softhsm2-util $*" >>"$CALLS"
 EOF
 
-# real-go runs the target's own go command line in the module below.
-export REAL_GO MODULE="$WORK/module"
+# real-go runs the target's own go command line in the module below. The
+# Makefile has a MODULE of its own, which make would pass on instead.
+export REAL_GO STUB_MODULE="$WORK/module"
 cat >"$WORK/bin/real-go" <<'EOF'
 #!/bin/sh
 echo "go $*" >>"$CALLS"
-cd "$MODULE" && exec "$REAL_GO" "$@"
+cd "$STUB_MODULE" && exec "$REAL_GO" "$@"
 EOF
 chmod +x "$WORK/bin/go" "$WORK/bin/softhsm2-util" "$WORK/bin/real-go"
 
