@@ -23,10 +23,13 @@ package cmd
 import (
 	"bytes"
 	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
 func TestCreateFIDO2Storage_FileWarnsUnencrypted(t *testing.T) {
@@ -93,4 +96,70 @@ func TestNewFIDO2Device_MemoryStorageDoesNotWarn(t *testing.T) {
 	defer func() { _ = device.Close() }()
 
 	assert.NotContains(t, buf.String(), "passkey store is unencrypted at rest")
+}
+
+const sessionOnlyWarning = "passkeys last for this session only"
+
+// Every valid combination of key backend and storage either keeps passkeys
+// after the daemon stops, or warns that it does not and names the option
+// that does.
+func TestWarnFIDO2SessionOnlyPasskeys(t *testing.T) {
+	tests := []struct {
+		backend string
+		storage FIDO2StorageType
+		lasts   bool
+	}{
+		{"software", FIDO2StorageTypeMemory, false},
+		{"software", FIDO2StorageTypeFile, false},
+		{"software", FIDO2StorageTypeBarrier, true},
+		{"tpm2", FIDO2StorageTypeMemory, false},
+		{"tpm2", FIDO2StorageTypeFile, false},
+		{"tpm2", FIDO2StorageTypeBarrier, true},
+		{"phone", FIDO2StorageTypeMemory, false},
+		{"phone", FIDO2StorageTypeFile, true},
+		{"phone", FIDO2StorageTypeBarrier, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.backend+"/"+string(tt.storage), func(t *testing.T) {
+			assert.Equal(t, tt.lasts, fido2PasskeysOutlastProcess(tt.backend, tt.storage))
+
+			var buf bytes.Buffer
+			warnFIDO2SessionOnlyPasskeys(&FIDO2Config{Backend: tt.backend, StorageType: tt.storage},
+				slog.New(slog.NewTextHandler(&buf, nil)))
+
+			got := buf.String()
+			if tt.lasts {
+				assert.Empty(t, got)
+				return
+			}
+			assert.Equal(t, 1, strings.Count(got, sessionOnlyWarning))
+			assert.Contains(t, got, "--storage barrier")
+			assert.Equal(t, tt.backend == "phone", strings.Contains(got, "--storage file"),
+				"file storage keeps passkeys only for the phone backend")
+		})
+	}
+}
+
+// The daemon gives the session-only warning once per start, and not at all
+// when the passkeys last.
+func TestNewFIDO2Device_SessionOnlyWarning(t *testing.T) {
+	for storageType, want := range map[FIDO2StorageType]int{
+		FIDO2StorageTypeMemory:  1,
+		FIDO2StorageTypeFile:    1,
+		FIDO2StorageTypeBarrier: 0,
+	} {
+		t.Run(string(storageType), func(t *testing.T) {
+			initFIDO2TestBarrier(t)
+			t.Cleanup(xkms.Reset)
+			var buf bytes.Buffer
+			cfg := seedPINConfig(t, storageType, t.TempDir(), "")
+			cfg.BarrierPassword = fido2TestBarrierPassword
+
+			device, err := newFIDO2Device(t.Context(), cfg, slog.New(slog.NewTextHandler(&buf, nil)))
+			require.NoError(t, err)
+			defer func() { assert.NoError(t, device.Close()) }()
+
+			assert.Equal(t, want, strings.Count(buf.String(), sessionOnlyWarning))
+		})
+	}
 }
