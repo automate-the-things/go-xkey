@@ -155,6 +155,15 @@ what tells them apart.
 
 **Fail closed:** an SPKI mismatch, a DANE record that does not validate, a Noise
 key mismatch, or an unverifiable bundle all refuse to store anything.
+`trust bootstrap` also stops there: it returns `ErrTrustServerIdentity` and does
+not try the next method (`fetchBootstrapBundle`, `cmd/xkey/cmd/trust.go`). A
+redirect to an unencrypted connection stops it with
+`ErrTrustUnencryptedRedirect`; the connection is closed before a request is
+sent.
+
+The loop over the methods is in xkey, because one `bootstrap.Fetch` call does
+not report which method succeeded and does not stop at a mismatch. The default
+order comes from `truststrap.DefaultMethodOrder`.
 
 Settings that `trust bootstrap` refuses fail before any connection, and the
 store does not change: `ErrTrustServerURLNotHTTPS`, `ErrTrustServerURLConflict`,
@@ -189,10 +198,12 @@ success output instead
 
 `trust bootstrap` reads the `trust.bootstrap` section of the configuration file
 (`TrustBootstrapConfig`, `pkg/config/config.go`); [`cli.md`](cli.md) has an
-example and the keys. Every server URL must be `https`. `--method` selects and
+example and the keys. Every server URL must start with `https://` and have
+a host name. `--method` selects and
 orders the bootstrap modes and wins over `method_order`; `--timeout` (default
-`60s`) bounds the whole operation. A value of the wrong type in this section
-does not fail the load: only `trust bootstrap` reports it and refuses.
+`60s`) bounds the whole operation. The loader does not convert types in this
+section, so a number is not a text. A value of the wrong type does not fail the
+load: only `trust bootstrap` reports it and refuses.
 
 `--source` on `trust add` records provenance —
 `manual`, `url:…`, `file:…` — which is the only record of where an anchor came
@@ -215,7 +226,9 @@ remove what `trust install` put into the system store.
 `fetch`/`import-platform` persist through the same `go-xkms/pkg/attestation/truststore`
 `FileStore` every other `trust` verb uses (`openTrustStore`,
 `cmd/xkey/cmd/trust.go`): the directory in `trust.store_path`, or `trust` in the
-data directory when the key is not set. There is no separate store for
+data directory when the key is not set. A relative path in the configuration
+file starts at the directory of that file; one from the environment is refused
+(`TrustConfig.ResolveStorePath`, `pkg/config/config.go`). There is no separate store for
 platform-fetched certificates.
 
 With an xkmsd endpoint configured, no local store is opened: every `trust`

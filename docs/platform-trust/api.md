@@ -118,7 +118,10 @@ Bootstrap returns the library's typed errors — `ErrInvalidMode`,
 `ErrModeNotConfigured`, `ErrServerURLRequired`, and `*FetchError` (carrying the
 attempted `Mode`, matching `ErrFetch`, unwrapping to the truststrap cause).
 Before that, `trust bootstrap` checks its settings. A server URL that is not
-`https` is `ErrTrustServerURLNotHTTPS`, and nothing is sent.
+`https` or has no host name is `ErrTrustServerURLNotHTTPS`, and nothing is sent.
+A server that does not prove the configured identity is
+`ErrTrustServerIdentity`, and a redirect to an unencrypted connection is
+`ErrTrustUnencryptedRedirect`. Both end the command.
 
 The `fetch`/`import-platform` path fails closed the same way, through its own,
 separate error set: CLI-level sentinels `ErrTrustFetchInvalidArgs`,
@@ -131,9 +134,9 @@ separate error set: CLI-level sentinels `ErrTrustFetchInvalidArgs`,
 
 | Condition | Result |
 |---|---|
-| SPKI pin mismatch (`trust bootstrap --method spki`) | nothing stored; **investigate rather than retry** |
+| SPKI pin, TLSA record or Noise key does not match the server (`trust bootstrap`) | `ErrTrustServerIdentity`; nothing stored; no other method is tried; **investigate rather than retry** |
 | SPKI pin mismatch (`trust fetch`/`import-platform`) | `ErrPinMismatch`; nothing stored; TLS handshake itself fails, so no bytes are ever read from the server |
-| DANE record does not validate | that method fails; others may still be tried |
+| DNS does not return a validated TLSA record | that method fails; others may still be tried |
 | method not configured | skipped silently under multi-method dispatch |
 | unknown fingerprint | local error |
 | missing `--purpose` on classify | flag validation error |
