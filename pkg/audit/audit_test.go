@@ -15,6 +15,7 @@ package audit
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"strings"
@@ -758,4 +759,68 @@ func TestSlogLogger_LogUserPresenceEvent(t *testing.T) {
 			t.Errorf("expected caller-supplied detail to survive, got: %s", output)
 		}
 	})
+}
+
+// brokenWriter fails every write.
+type brokenWriter struct{ err error }
+
+func (w brokenWriter) Write([]byte) (int, error) { return 0, w.err }
+
+// presenceOps are the operations of a user presence request.
+var presenceOps = []OperationType{
+	OpUserPresenceRequested,
+	OpUserPresenceConfirmed,
+	OpUserPresenceTimedOut,
+	OpUserPresenceCancelled,
+}
+
+// TestSlogLogger_PresenceIgnoresTheLevel writes the presence records through a
+// logger that drops everything, and leaves the other records to its level.
+func TestSlogLogger_PresenceIgnoresTheLevel(t *testing.T) {
+	for _, op := range presenceOps {
+		for _, success := range []bool{true, false} {
+			var buf bytes.Buffer
+			auditLogger := NewSlogLogger(slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelError})))
+			if err := auditLogger.LogUserPresenceEvent(op, "fido2", success, nil); err != nil {
+				t.Fatalf("%s: LogUserPresenceEvent() error = %v", op, err)
+			}
+			var record map[string]any
+			if err := json.Unmarshal(buf.Bytes(), &record); err != nil {
+				t.Fatalf("%s: no record at level error: %v (%q)", op, err, buf.String())
+			}
+			for key, want := range map[string]any{
+				"operation": string(op), "success": success, "source": "fido2", "component": "audit", "msg": "audit",
+			} {
+				if record[key] != want {
+					t.Errorf("%s: %s = %v, want %v", op, key, record[key], want)
+				}
+			}
+		}
+	}
+
+	var buf bytes.Buffer
+	auditLogger := NewSlogLogger(slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelError})))
+	if err := auditLogger.LogServiceEvent(OpServiceStarted, nil); err != nil {
+		t.Fatalf("LogServiceEvent() error = %v", err)
+	}
+	if buf.Len() != 0 {
+		t.Errorf("a service event ignored the level: %s", buf.String())
+	}
+}
+
+// TestSlogLogger_PresenceReturnsTheWriteError returns the error of the
+// underlying writer for the presence records only.
+func TestSlogLogger_PresenceReturnsTheWriteError(t *testing.T) {
+	errDisk := errors.New("disk full")
+	auditLogger := NewSlogLogger(slog.New(slog.NewJSONHandler(brokenWriter{err: errDisk}, nil)))
+	for _, op := range presenceOps {
+		err := auditLogger.LogUserPresenceEvent(op, "fido2", true, nil)
+		var writeFailed *ErrAuditWriteFailed
+		if !errors.As(err, &writeFailed) || writeFailed.Operation != op || !errors.Is(err, errDisk) {
+			t.Errorf("%s: error = %v, want *ErrAuditWriteFailed wrapping the write error", op, err)
+		}
+	}
+	if err := auditLogger.LogServiceEvent(OpServiceStarted, nil); err != nil {
+		t.Errorf("LogServiceEvent() error = %v, want nil", err)
+	}
 }
