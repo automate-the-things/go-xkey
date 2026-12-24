@@ -60,7 +60,7 @@ import (
 //     both without inventing a fourth input.
 //   - The barrier password: addBarrierPasswordFlags/resolveBarrierPassword,
 //     the same pair "xkey extension serve" and fido2's "--storage barrier"
-//     mode already use (--barrier-password, --barrier-password-file, then
+//     mode already use (--barrier-password-stdin, --barrier-password-file, then
 //     XKEY_BARRIER_PASSWORD, then an interactive terminal prompt as a last
 //     resort).
 //
@@ -139,7 +139,7 @@ xkey already uses elsewhere for it -- never one standing in for another:
 
   User PIN            --pin-stdin, then XKEY_PIN
   SO PIN              --so-pin-stdin, then XKEY_SO_PIN
-  Barrier password     --barrier-password, --barrier-password-file, then
+  Barrier password     --barrier-password-stdin, --barrier-password-file, then
                         XKEY_BARRIER_PASSWORD, then an interactive prompt
 
 The user PIN becomes the host PIN service's User PIN. The SO PIN becomes
@@ -208,7 +208,7 @@ func init() {
 	// stands in for another.
 	addPINFlags(provisionCmd)             // user PIN: --pin-stdin, XKEY_PIN
 	addSOPINFlags(provisionCmd)           // SO PIN: --so-pin-stdin, XKEY_SO_PIN
-	addBarrierPasswordFlags(provisionCmd) // barrier password: --barrier-password[-file], XKEY_BARRIER_PASSWORD
+	addBarrierPasswordFlags(provisionCmd) // barrier password: --barrier-password-stdin, --barrier-password-file, XKEY_BARRIER_PASSWORD
 }
 
 // runProvisionPersistentPreRun resolves --home/XKEY_HOME and exports it as
