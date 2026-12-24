@@ -348,13 +348,19 @@ func TestFileStore_Update_SaveFails_ThenOldPointerChanges(t *testing.T) {
 
 func TestFileStore_Update_SaveFailsTwice_RestoredPointerChanges(t *testing.T) {
 	f := newUndoFixture(t)
-	f.breakSave(t)
-	for range 2 {
-		cred := f.get(t, "a")
-		withSecret(cred, undoOtherSecret)
-		requireSaveError(t, f.store.Update(cred))
-	}
+	f.breakFile(t)
+	cred := f.get(t, "a")
+	cred.Counter++
+	requireSaveError(t, f.store.Update(cred))
 
+	restored := f.get(t, "a")
+	withSecret(restored, undoOtherSecret)
+	requireSaveError(t, f.store.Update(restored))
+
+	dir := filepath.Dir(f.path)
+	if err := os.Rename(dir+"-away", dir); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
 	f.requireUnchanged(t)
 }
 
