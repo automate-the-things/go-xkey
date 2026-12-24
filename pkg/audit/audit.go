@@ -364,7 +364,7 @@ func (l *SlogLogger) keepRefusal(e Entry, kept bool) {
 	if kept || e.Operation != OpUserPresenceCancelled {
 		return
 	}
-	// The caller may change its map after Log returned.
+	// The caller may change its map, and the values in it, after Log returned.
 	e.Details, _ = cloneDetail(e.Details).(map[string]any)
 	l.refusals = append(l.refusals, e)
 }

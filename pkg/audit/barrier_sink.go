@@ -234,6 +234,9 @@ func (s *BarrierSink) migrateLegacy(ctx context.Context, migrated map[string]boo
 // so a refusal that Emit could not store is kept, and every later Emit stores it
 // before its own event. It is kept in memory only: if the process ends first,
 // the refusal is lost and the chain still ends with the confirmation.
+//
+// The sink works on its own copy of the attributes, so the caller may change its
+// map, and the maps and slices in it at any depth, after Emit returned.
 func (s *BarrierSink) Emit(ctx context.Context, ev xkms.QRDBNodeAuditEvent) error {
 	if ev.Timestamp.IsZero() {
 		ev.Timestamp = time.Now().UTC()
@@ -298,6 +301,7 @@ func (s *BarrierSink) appendRecord(ctx context.Context, ev xkms.QRDBNodeAuditEve
 	if err != nil {
 		return false, fmt.Errorf("audit: encode event: %w", err)
 	}
+	ev = ownEvent(ev)
 	if err := s.backend.Put(ctx, recordKey(s.seq+1), raw); err != nil {
 		// The record may be stored despite the error; the next Emit reconciles it first.
 		s.pendingRaw, s.pendingEv = raw, ev
@@ -341,8 +345,18 @@ func sameRefusalEvent(a, b xkms.QRDBNodeAuditEvent) bool {
 // refuse every later append. Callers hold s.mu.
 func (s *BarrierSink) keepRefusal(ev xkms.QRDBNodeAuditEvent) {
 	if ev.Action == string(OpUserPresenceCancelled) && eventFingerprint(ev) != "" {
-		s.refusals = append(s.refusals, ev)
+		s.refusals = append(s.refusals, ownEvent(ev))
 	}
+}
+
+// ownEvent returns ev with its own copy of the attributes, which shares no map or
+// slice with the caller's. It must have encoded before: a map that holds itself
+// has no copy.
+func ownEvent(ev xkms.QRDBNodeAuditEvent) xkms.QRDBNodeAuditEvent {
+	if ev.Attributes != nil {
+		ev.Attributes, _ = cloneDetail(ev.Attributes).(map[string]any)
+	}
+	return ev
 }
 
 // reconcilePending resolves a record Put that returned an error: an absent

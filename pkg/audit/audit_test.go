@@ -1015,11 +1015,13 @@ func TestSlogLogger_RefusalSurvivesFailedWrites(t *testing.T) {
 func TestSlogLogger_KeptRefusals(t *testing.T) {
 	w := &faultyWriter{err: errors.New("disk full")}
 	auditLogger := NewSlogLogger(slog.New(slog.NewJSONHandler(NewLineWriter(w), nil)))
-	details := map[string]any{DetailRequestID: "a"}
+	nested := map[string]string{"key": "original"}
+	list := []any{nested}
+	details := map[string]any{DetailRequestID: "a", "list": list}
 	if err := auditLogger.LogUserPresenceEvent(OpUserPresenceCancelled, "fido2", false, details); err == nil {
 		t.Fatal("the failed write returned no error")
 	}
-	details[DetailRequestID] = "changed by the caller"
+	details[DetailRequestID], nested["key"], list[0] = "changed by the caller", "changed", nil
 	if err := logTouch(auditLogger, OpUserPresenceCancelled, "b"); err == nil {
 		t.Fatal("the failed write returned no error")
 	}
@@ -1031,6 +1033,9 @@ func TestSlogLogger_KeptRefusals(t *testing.T) {
 	want := []string{"user_presence_cancelled a", "user_presence_cancelled b"}
 	if got := logLines(w.String()); !slices.Equal(got, want) {
 		t.Errorf("the log holds %q, want %q", got, want)
+	}
+	if nested := `"list":[{"key":"original"}]`; !strings.Contains(w.String(), nested) {
+		t.Errorf("the log does not hold %s:\n%s", nested, w.String())
 	}
 }
 
