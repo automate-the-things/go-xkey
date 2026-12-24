@@ -18,7 +18,9 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -129,25 +131,15 @@ func resetPasswordFlags() {
 	}
 }
 
-// inheritedVaultSecrets holds the vault secrets the test process started with,
-// so clearXKEYEnv can tell them from the ones a test set for its command.
-var inheritedVaultSecrets = map[string]string{
-	"XKEY_VAULT_PASSPHRASE":    os.Getenv("XKEY_VAULT_PASSPHRASE"),
-	"XKEY_VAULT_RECOVERY_CODE": os.Getenv("XKEY_VAULT_RECOVERY_CODE"),
-}
-
-// clearXKEYEnv removes every XKEY_ variable from the environment until the test
-// ends. They are unset, not emptied, because the configuration loader reports
-// some variables that are set to nothing. Only a vault secret the test itself
-// set stays: runPasswordVault makes the home after the test has set it.
-func clearXKEYEnv(t *testing.T) {
+// clearXKEYEnv removes every XKEY_ variable except those in keep from the
+// environment until the test ends. They are unset, not emptied, because the
+// configuration loader reports some variables that are set to nothing. Call it
+// before the test sets variables of its own: it removes those as well.
+func clearXKEYEnv(t *testing.T, keep ...string) {
 	t.Helper()
 	for _, variable := range os.Environ() {
-		name, value, _ := strings.Cut(variable, "=")
-		if !strings.HasPrefix(name, "XKEY_") {
-			continue
-		}
-		if inherited, secret := inheritedVaultSecrets[name]; secret && value != inherited {
+		name, _, _ := strings.Cut(variable, "=")
+		if !strings.HasPrefix(name, "XKEY_") || slices.Contains(keep, name) {
 			continue
 		}
 		t.Setenv(name, "") // restores the variable when the test ends
@@ -161,11 +153,12 @@ func clearXKEYEnv(t *testing.T) {
 // reads neither the home, the configuration nor the volume of whoever runs the
 // tests. The home holds a configuration file, without which the loader reads
 // the one of the system, and no XKEY_ variable from outside applies. What
-// RootCmd resolved from that home is dropped at the end.
-func withTempXKEYHome(t *testing.T) {
+// RootCmd resolved from that home is dropped at the end. Call it before the test
+// sets variables of its own; only those in keep stay.
+func withTempXKEYHome(t *testing.T, keep ...string) {
 	t.Helper()
 	isolateDataDirSources(t)
-	clearXKEYEnv(t)
+	clearXKEYEnv(t, keep...)
 	home := xhome.Home{Root: t.TempDir()}
 	if err := os.WriteFile(home.ConfigPath(), []byte("log:\n  level: info\n"), 0o600); err != nil {
 		t.Fatalf("write the configuration of the temporary home: %v", err)
@@ -180,12 +173,16 @@ func TestWithTempXKEYHome_InheritedVariablesDoNotApply(t *testing.T) {
 	outside := filepath.Join(t.TempDir(), "outside.log")
 	t.Setenv("XKEY_LOG_FILE", outside)
 	t.Setenv(ignoredWhenSet, "")
+	t.Setenv("XKEY_VAULT_PASSPHRASE", "inherited phrase")
+	t.Setenv("XKEY_VAULT_RECOVERY_CODE", "INHERITED-CODE")
 
 	t.Run("command", func(t *testing.T) {
 		mock := &mockPasswordStoreClient{accessMode: AccessModeSessionBased}
-		withMockPasswordClient(t, mock)
-		if _, set := os.LookupEnv(ignoredWhenSet); set {
-			t.Errorf("%s is still set", ignoredWhenSet)
+		withOnlyMockPasswordClient(t, mock)
+		for _, name := range []string{ignoredWhenSet, "XKEY_VAULT_PASSPHRASE", "XKEY_VAULT_RECOVERY_CODE"} {
+			if _, set := os.LookupEnv(name); set {
+				t.Errorf("%s is still set", name)
+			}
 		}
 		if _, _, err := runPasswordCmd(t, "lock"); err != nil {
 			t.Fatalf("password lock: %v", err)
@@ -200,6 +197,39 @@ func TestWithTempXKEYHome_InheritedVariablesDoNotApply(t *testing.T) {
 	}
 	if got := os.Getenv("XKEY_LOG_FILE"); got != outside {
 		t.Errorf("XKEY_LOG_FILE after the test = %q, want %q", got, outside)
+	}
+}
+
+// The tests of the vault commands run again in a process that inherits vault
+// secrets: a secret equal to the one the test sets does not remove it, and one
+// the test does not set does not reach the command.
+func TestPasswordVault_InheritedSecretsDoNotApply(t *testing.T) {
+	for name, tt := range map[string]struct{ test, passphrase, recoveryCode string }{
+		"same passphrase": {
+			"TestPasswordVaultEnroll_LaterEnrollmentHasNoRecoveryBanner", "second phrase", "",
+		},
+		"same recovery code": {
+			"TestPasswordVaultRecover_NewFactorCannotBePrepared", "", "OLD-CODE",
+		},
+		"same passphrase and recovery code": {
+			"TestPasswordVaultRecover_Errors", "fresh phrase", "OLD-CODE",
+		},
+		"passphrase the test does not set": {
+			"TestPasswordVaultRotate_NoNewPassphraseSendsNothing", "inherited phrase", "",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+tt.test+"$", "-test.count=1", "-test.v")
+			cmd.Env = append(os.Environ(),
+				"XKEY_VAULT_PASSPHRASE="+tt.passphrase, "XKEY_VAULT_RECOVERY_CODE="+tt.recoveryCode)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("%s with inherited secrets: %v\n%s", tt.test, err, out)
+			}
+			if !strings.Contains(string(out), "--- PASS: "+tt.test+" ") {
+				t.Errorf("%s did not run:\n%s", tt.test, out)
+			}
+		})
 	}
 }
 
@@ -359,10 +389,13 @@ func (m *mockPasswordStoreClient) PasswordVaultRecover(_ context.Context, req *t
 
 // withMockPasswordClient injects a mock password client factory for the duration
 // of a test and restores the original factory on cleanup. The test
-// also gets a temporary home.
+// also gets a temporary home. The vault secrets stay in the environment, because
+// runPasswordVault calls this after the test has set them: newVaultTestClient
+// has cleared the inherited ones before that. A test without that client uses
+// withOnlyMockPasswordClient.
 func withMockPasswordClient(t *testing.T, mock *mockPasswordStoreClient) {
 	t.Helper()
-	withTempXKEYHome(t)
+	withTempXKEYHome(t, "XKEY_VAULT_PASSPHRASE", "XKEY_VAULT_RECOVERY_CODE")
 	original := passwordClientFactory
 	passwordClientFactory = func() (PasswordStoreClientService, error) {
 		return mock, nil
@@ -370,6 +403,15 @@ func withMockPasswordClient(t *testing.T, mock *mockPasswordStoreClient) {
 	t.Cleanup(func() {
 		passwordClientFactory = original
 	})
+}
+
+// withOnlyMockPasswordClient is withMockPasswordClient for a test that sets its
+// variables afterwards: no XKEY_ variable from outside applies, the vault
+// secrets included.
+func withOnlyMockPasswordClient(t *testing.T, mock *mockPasswordStoreClient) {
+	t.Helper()
+	clearXKEYEnv(t)
+	withMockPasswordClient(t, mock)
 }
 
 // withFailingPasswordClientFactory injects a factory that returns an error. The
@@ -917,7 +959,7 @@ func TestPasswordCmd_Unlock(t *testing.T) {
 	resetCommandFlagsForTest(t, RootCmd)
 	resetPasswordFlags()
 	mock := newMockPasswordStoreClient()
-	withMockPasswordClient(t, mock)
+	withOnlyMockPasswordClient(t, mock)
 
 	t.Setenv("XKEY_VAULT_PASSPHRASE", "correct horse")
 
@@ -954,7 +996,7 @@ func TestPasswordCmd_UnlockMissingPassphrase(t *testing.T) {
 	resetCommandFlagsForTest(t, RootCmd)
 	resetPasswordFlags()
 	mock := newMockPasswordStoreClient()
-	withMockPasswordClient(t, mock)
+	withOnlyMockPasswordClient(t, mock)
 	t.Setenv("XKEY_VAULT_PASSPHRASE", "")
 
 	buf := new(bytes.Buffer)
@@ -977,7 +1019,7 @@ func TestPasswordCmd_UnlockServerError(t *testing.T) {
 	resetPasswordFlags()
 	mock := newMockPasswordStoreClient()
 	mock.unlockErr = errors.New("credential rejected")
-	withMockPasswordClient(t, mock)
+	withOnlyMockPasswordClient(t, mock)
 
 	t.Setenv("XKEY_VAULT_PASSPHRASE", "wrong")
 
@@ -1023,7 +1065,7 @@ func TestPasswordCmd_Lock(t *testing.T) {
 	resetPasswordFlags()
 	mock := newMockPasswordStoreClient()
 	mock.isLocked = false
-	withMockPasswordClient(t, mock)
+	withOnlyMockPasswordClient(t, mock)
 
 	buf := new(bytes.Buffer)
 	RootCmd.SetOut(buf)
@@ -1054,7 +1096,7 @@ func TestPasswordCmd_LockServerError(t *testing.T) {
 	resetPasswordFlags()
 	mock := newMockPasswordStoreClient()
 	mock.lockErr = errors.New("lock failed")
-	withMockPasswordClient(t, mock)
+	withOnlyMockPasswordClient(t, mock)
 
 	buf := new(bytes.Buffer)
 	RootCmd.SetOut(buf)
@@ -1099,7 +1141,7 @@ func TestPasswordCmd_Status(t *testing.T) {
 	mock.isLocked = false
 	mock.autoUnsealed = true
 	mock.passwordCount = 12
-	withMockPasswordClient(t, mock)
+	withOnlyMockPasswordClient(t, mock)
 
 	buf := new(bytes.Buffer)
 	RootCmd.SetOut(buf)
@@ -1141,7 +1183,7 @@ func TestPasswordCmd_StatusLocked(t *testing.T) {
 	mock.isLocked = true
 	mock.autoUnsealed = false
 	mock.passwordCount = 0
-	withMockPasswordClient(t, mock)
+	withOnlyMockPasswordClient(t, mock)
 
 	buf := new(bytes.Buffer)
 	RootCmd.SetOut(buf)
@@ -1173,7 +1215,7 @@ func TestPasswordCmd_StatusServerError(t *testing.T) {
 	resetPasswordFlags()
 	mock := newMockPasswordStoreClient()
 	mock.statusErr = errors.New("server down")
-	withMockPasswordClient(t, mock)
+	withOnlyMockPasswordClient(t, mock)
 
 	buf := new(bytes.Buffer)
 	RootCmd.SetOut(buf)
@@ -1214,7 +1256,7 @@ func TestPasswordCmd_AccessModeSessionBased(t *testing.T) {
 	resetCommandFlagsForTest(t, RootCmd)
 	resetPasswordFlags()
 	mock := newMockPasswordStoreClient()
-	withMockPasswordClient(t, mock)
+	withOnlyMockPasswordClient(t, mock)
 
 	buf := new(bytes.Buffer)
 	RootCmd.SetOut(buf)
@@ -1249,7 +1291,7 @@ func TestPasswordCmd_AccessModePINPerOperation(t *testing.T) {
 	resetPasswordFlags()
 	mock := newMockPasswordStoreClient()
 	mock.accessMode = AccessModeSessionBased
-	withMockPasswordClient(t, mock)
+	withOnlyMockPasswordClient(t, mock)
 
 	buf := new(bytes.Buffer)
 	RootCmd.SetOut(buf)
@@ -1275,7 +1317,7 @@ func TestPasswordCmd_AccessModeMissingMode(t *testing.T) {
 	resetCommandFlagsForTest(t, RootCmd)
 	resetPasswordFlags()
 	mock := newMockPasswordStoreClient()
-	withMockPasswordClient(t, mock)
+	withOnlyMockPasswordClient(t, mock)
 
 	buf := new(bytes.Buffer)
 	RootCmd.SetOut(buf)
@@ -1296,7 +1338,7 @@ func TestPasswordCmd_AccessModeInvalidMode(t *testing.T) {
 	resetCommandFlagsForTest(t, RootCmd)
 	resetPasswordFlags()
 	mock := newMockPasswordStoreClient()
-	withMockPasswordClient(t, mock)
+	withOnlyMockPasswordClient(t, mock)
 
 	buf := new(bytes.Buffer)
 	RootCmd.SetOut(buf)
@@ -1318,7 +1360,7 @@ func TestPasswordCmd_AccessModeServerError(t *testing.T) {
 	resetPasswordFlags()
 	mock := newMockPasswordStoreClient()
 	mock.setModeErr = errors.New("access denied")
-	withMockPasswordClient(t, mock)
+	withOnlyMockPasswordClient(t, mock)
 
 	buf := new(bytes.Buffer)
 	RootCmd.SetOut(buf)
@@ -1359,7 +1401,7 @@ func TestPasswordCmd_UnlockLockRoundtrip(t *testing.T) {
 	resetCommandFlagsForTest(t, RootCmd)
 	resetPasswordFlags()
 	mock := newMockPasswordStoreClient()
-	withMockPasswordClient(t, mock)
+	withOnlyMockPasswordClient(t, mock)
 
 	// Verify store starts locked.
 	if !mock.isLocked {
@@ -1541,7 +1583,7 @@ func TestPasswordCmd_AccessModeThenStatus(t *testing.T) {
 	resetCommandFlagsForTest(t, RootCmd)
 	resetPasswordFlags()
 	mock := newMockPasswordStoreClient()
-	withMockPasswordClient(t, mock)
+	withOnlyMockPasswordClient(t, mock)
 
 	// Set mode to session_based.
 	buf := new(bytes.Buffer)
