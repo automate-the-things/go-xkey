@@ -115,6 +115,14 @@ func TestPKCS11IPC_PIVRefusals_ReachTheClient(t *testing.T) {
 			},
 			wantSign: ipc.ErrPIVKeyNotListed,
 		},
+		"another token connected": {
+			prepare: func(t *testing.T, f *pivIPCFixture) {
+				f.listModuleTokens(t, "token a", "token b")
+				f.connectModuleToken(t, 1, "token b").fillSlot(t, "9a", "piv-9a", "9a")
+				f.piv.SetBackend("module-slot-0")
+			},
+			wantCert: ipc.ErrPIVTokenNotChosen, wantSign: ipc.ErrPIVTokenNotChosen,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newPIVIPCFixture(t)

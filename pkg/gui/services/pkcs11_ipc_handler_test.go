@@ -25,6 +25,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"math/big"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -32,6 +33,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/backendregistry"
 	"github.com/automate-the-things/go-xkey/pkg/ipc"
 	"github.com/automate-the-things/go-xkey/pkg/pivslot"
 	pkcs11svc "github.com/automate-the-things/go-xkey/pkg/pkcs11"
@@ -211,10 +213,39 @@ type slotKeyStore struct {
 	certs   xkms.PIVCertificateStorage
 	slots   map[string]string
 	isToken bool
+	// provider replaces the key provider if it is not nil.
+	provider xkms.KeyProvider
+
 	bySlot  map[string]string
 	hidden  string
 	listErr error
 	listed  atomic.Int32
+}
+
+// slotTokenConfig has the fields of the SDK's PKCS#11 configuration that say
+// which token a backend is connected to.
+type slotTokenConfig struct {
+	Library    string
+	Slot       *int
+	TokenLabel string
+}
+
+type slotTokenProvider[T any] struct {
+	xkms.KeyProvider
+	config T
+}
+
+func (p slotTokenProvider[T]) Config() T { return p.config }
+
+func (s *slotKeyStore) KeyProvider() xkms.KeyProvider {
+	if s.provider == nil {
+		return s.ServiceBackend.KeyProvider()
+	}
+	return s.provider
+}
+
+func configure[T any](token *slotKeyStore, config T) {
+	token.provider = slotTokenProvider[T]{KeyProvider: token.ServiceBackend.KeyProvider(), config: config}
 }
 
 func (s *slotKeyStore) Type() xkms.StoreType {
@@ -527,6 +558,122 @@ func TestPKCS11IPCHandler_PIVWithoutBackend_KeyNotListedByToken(t *testing.T) {
 	assert.Equal(t, "auth", keyID)
 	_, err = listedSlotKeyID(context.Background(), "token", "9c", inSlot.Public())
 	require.ErrorIs(t, err, ipc.ErrPIVKeyNotListed)
+}
+
+// connectModuleToken connects a new token in slot of the module "module".
+func (f *pivIPCFixture) connectModuleToken(t *testing.T, slot int, label string) *slotKeyStore {
+	t.Helper()
+	token := f.connectToken(t, "pkcs11")
+	configure(token, &slotTokenConfig{Library: "/lib/module.so", Slot: &slot, TokenLabel: label})
+	return token
+}
+
+// listModuleTokens puts the registry entries of the tokens of "module" in
+// place: a slot for each label. A slot with an empty label has no token that
+// can be used.
+func (f *pivIPCFixture) listModuleTokens(t *testing.T, labels ...string) *backendregistry.MemoryRegistry {
+	t.Helper()
+	registry := backendregistry.NewMemoryRegistry()
+	ids := map[string]map[string]string{"module": {}, "custom": {}}
+	for slot, label := range labels {
+		ids[slotBackendID("module", uint(slot))] = map[string]string{
+			"module_id": "module", "library_path": "/lib/module.so",
+			slotBackendMetadataKey: strconv.Itoa(slot), "token_label": label,
+		}
+	}
+	for id, metadata := range ids {
+		require.NoError(t, registry.Register(&backendregistry.RegisteredBackend{
+			ID: id, Location: backendregistry.LocationLocal, Category: backendregistry.CategoryPKCS11,
+			DisplayName: id, Metadata: metadata,
+		}))
+	}
+	f.piv.SetRegistry(registry)
+	return registry
+}
+
+// requireRefused checks that both requests for slot 9a are refused with want.
+func (f *pivIPCFixture) requireRefused(t *testing.T, want error) {
+	t.Helper()
+	_, err := f.certificate(t, "", "9a")
+	require.ErrorIs(t, err, want)
+	_, err = f.signature(t, "", "piv-9a", []byte("d"))
+	require.ErrorIs(t, err, want)
+}
+
+func TestPKCS11IPCHandler_PIVWithoutBackend_TwoTokens(t *testing.T) {
+	f := newPIVIPCFixture(t)
+	f.software.fillSlot(t, "9a", "piv-9a", "")
+	f.listModuleTokens(t, "token a", "token b")
+	f.piv.SetBackend("module-slot-0")
+	f.requireRefused(t, ipc.ErrPIVTokenNotChosen) // no token is connected
+
+	inA := f.connectModuleToken(t, 0, "token a").fillSlot(t, "9a", "piv-9a", "9a")
+	f.requireSlot(t, "", "9a", inA)
+
+	inB := f.connectModuleToken(t, 1, "token b").fillSlot(t, "9a", "piv-9a", "9a")
+	f.requireRefused(t, ipc.ErrPIVTokenNotChosen)
+	f.piv.SetBackend("module") // names either token
+	f.requireRefused(t, ipc.ErrPIVTokenNotChosen)
+	f.piv.SetBackend("module-slot-1")
+	f.requireSlot(t, "", "9a", inB)
+}
+
+func TestPKCS11IPCHandler_PIVWithoutBackend_ModuleWithOneToken(t *testing.T) {
+	f := newPIVIPCFixture(t)
+	f.listModuleTokens(t, "token a", "")
+	inSlot := f.connectModuleToken(t, 0, "token a").fillSlot(t, "9a", "piv-9a", "9a")
+	f.piv.SetBackend("module")
+	f.requireSlot(t, "", "9a", inSlot)
+}
+
+func TestPKCS11IPCHandler_PIVWithoutBackend_TokenNotShownToBeTheChosenOne(t *testing.T) {
+	slot, negative := 0, -1
+	token := func(library string, slot *int, label string) func(*slotKeyStore) {
+		return func(s *slotKeyStore) {
+			configure(s, &slotTokenConfig{Library: library, Slot: slot, TokenLabel: label})
+		}
+	}
+	for name, tc := range map[string]struct {
+		chosen    string
+		configure func(*slotKeyStore)
+	}{
+		"entry without a slot":    {"custom", token("/lib/module.so", &slot, "token a")},
+		"ID without an entry":     {"pkcs11", token("/lib/module.so", &slot, "token a")},
+		"another library":         {"module-slot-0", token("/lib/other.so", &slot, "token a")},
+		"another token in a slot": {"module-slot-0", token("/lib/module.so", &slot, "token b")},
+		"token without a slot":    {"module-slot-0", token("/lib/module.so", nil, "token a")},
+		"negative slot":           {"module-slot-0", token("/lib/module.so", &negative, "token a")},
+		"other configuration": {"module-slot-0", func(s *slotKeyStore) {
+			configure(s, &struct{ Library string }{"/lib/module.so"})
+		}},
+		"configuration of another kind": {"module-slot-0", func(s *slotKeyStore) { configure(s, "token a") }},
+		"nil configuration":             {"module-slot-0", func(s *slotKeyStore) { configure[*slotTokenConfig](s, nil) }},
+		"no configuration":              {"module-slot-0", func(*slotKeyStore) {}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newPIVIPCFixture(t)
+			f.listModuleTokens(t, "token a")
+			f.piv.SetBackendTypeFn(func(string) string { return "pkcs11" })
+			token := f.connectToken(t, "pkcs11")
+			token.fillSlot(t, "9a", "piv-9a", "9a")
+			tc.configure(token)
+			f.piv.SetBackend(tc.chosen)
+			f.requireRefused(t, ipc.ErrPIVTokenNotChosen)
+		})
+	}
+}
+
+func TestPKCS11IPCHandler_PIVWithoutBackend_CertificateStoreOfAnotherToken(t *testing.T) {
+	f := newPIVIPCFixture(t)
+	f.listModuleTokens(t, "token a", "token b")
+	f.connectModuleToken(t, 0, "token a").fillSlot(t, "9a", "piv-9a", "9a")
+	f.piv.SetBackend("module-slot-0")
+	other := newSlotKeyStore(t)
+	other.fillSlot(t, "9a", "piv-9a", "")
+	require.NoError(t, xkms.RegisterPIVStore("pkcs11", other.certs))
+
+	_, err := f.certificate(t, "", "9a")
+	require.ErrorIs(t, err, ipc.ErrPIVTokenNotChosen)
 }
 
 func TestPKCS11IPCHandler_PIVWithoutBackend_BarrierSealed(t *testing.T) {

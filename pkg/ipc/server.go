@@ -932,6 +932,10 @@ var (
 	// ErrPIVKeyNotListed indicates a slot whose key the backend can use but
 	// does not list, so the key has no ID a request can name.
 	ErrPIVKeyNotListed = errors.New("ipc: the backend chosen for PIV does not list the key of the slot")
+
+	// ErrPIVTokenNotChosen indicates that the connected token is not the one
+	// chosen for PIV, or cannot be shown to be it.
+	ErrPIVTokenNotChosen = errors.New("ipc: the connected token is not the one chosen for PIV")
 )
 
 // publicErrors are the handler error classes whose fixed sentinel text is
@@ -943,6 +947,7 @@ var publicErrors = []error{
 	ErrAutofillDisabled,
 	ErrPIVNoBackend,
 	ErrPIVKeyNotListed,
+	ErrPIVTokenNotChosen,
 }
 
 // clientErrorMessage returns the text sent to a client for a handler error.

@@ -24,6 +24,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -990,33 +992,155 @@ func (s *PIVService) resolveXKMSBackendName(registryID string) string {
 	return registryID
 }
 
-// localSlotBackend returns the xkms name of the backend of this computer that
-// is chosen for PIV, for a request about slot that names no backend. Without
-// a choice it fails, because xkms would use its default backend.
-func (s *PIVService) localSlotBackend(slot string) (string, error) {
-	backend := s.localXKMSBackend()
-	if backend == "" {
-		return "", &WrappedError{Msg: "piv_service: slot " + slot, Err: ipc.ErrPIVNoBackend}
+// slotBackend is the backend of this computer that is chosen for PIV: its ID,
+// and the name under which the xkms library knows it.
+type slotBackend struct {
+	id, name string
+}
+
+// slotKey is the key in a PIV slot of backend, with the ID a request can name.
+type slotKey struct {
+	backend slotBackend
+	id      string
+}
+
+// localSlotBackend returns the backend of this computer that is chosen for
+// PIV, for a request about slot that names no backend. Without a choice it
+// fails, because xkms would use its default backend.
+func (s *PIVService) localSlotBackend(slot string) (slotBackend, error) {
+	chosen := s.getLocalBackend()
+	backend := slotBackend{id: chosen, name: s.resolveXKMSBackendName(chosen)}
+	err := ipc.ErrPIVNoBackend
+	if backend.name != "" {
+		err = s.checkToken(backend)
+	}
+	if err != nil {
+		return slotBackend{}, &WrappedError{Msg: "piv_service: slot " + slot, Err: err}
 	}
 	return backend, nil
 }
 
-// localSlotKey returns the xkms name of the backend of this computer that is
-// chosen for PIV, and the ID of its key in slot. pivslot decides which key
-// that is; the ID is that of the listed key with the same public key.
-func (s *PIVService) localSlotKey(ctx context.Context, slot string) (backendName, keyID string, err error) {
-	backendName, err = s.localSlotBackend(slot)
+// localSlotKey returns the key in slot of the backend of this computer that is
+// chosen for PIV. pivslot decides which key that is; the ID is that of the
+// listed key with the same public key.
+func (s *PIVService) localSlotKey(ctx context.Context, slot string) (slotKey, error) {
+	backend, err := s.localSlotBackend(slot)
 	if err != nil {
-		return "", "", err
+		return slotKey{}, err
 	}
-	signer, err := pivslot.Signer(ctx, backendName, xkms.PIVSlot(slot))
+	key := slotKey{backend: backend}
+	signer, err := pivslot.Signer(ctx, backend.name, xkms.PIVSlot(slot))
 	if err == nil {
-		keyID, err = listedSlotKeyID(ctx, backendName, slot, signer.Public())
+		key.id, err = listedSlotKeyID(ctx, backend.name, slot, signer.Public())
 	}
 	if err != nil {
-		return "", "", &WrappedError{Msg: fmt.Sprintf("piv_service: key of slot %s on backend %s", slot, backendName), Err: err}
+		return slotKey{}, &WrappedError{Msg: fmt.Sprintf("piv_service: key of slot %s on backend %s", slot, backend.name), Err: err}
 	}
-	return backendName, keyID, nil
+	return key, nil
+}
+
+// checkToken returns an error if backend is a PKCS#11 token and the connected
+// token is another one. xkms knows every token by one name, which belongs to
+// the token connected last.
+func (s *PIVService) checkToken(backend slotBackend) error {
+	if backend.name != string(backendregistry.CategoryPKCS11) {
+		return nil
+	}
+	registered, err := xkms.GetBackend(backend.name)
+	if err != nil {
+		return &SentinelCauseError{Sentinel: ipc.ErrPIVTokenNotChosen, Cause: err}
+	}
+	if token, ok := connectedTokenOf(registered); !ok || !s.isChosenToken(backend.id, token) {
+		return ipc.ErrPIVTokenNotChosen
+	}
+	return nil
+}
+
+// checkTokenCertificate returns an error if backend is a PKCS#11 token and the
+// certificate pub belongs to does not match the token's key in slot. The
+// certificate store of a token is registered apart from its keys, so it can
+// be the store of another token.
+func (s *PIVService) checkTokenCertificate(ctx context.Context, backend slotBackend, slot string, pub crypto.PublicKey) error {
+	if backend.name != string(backendregistry.CategoryPKCS11) {
+		return nil
+	}
+	signer, err := pivslot.Signer(ctx, backend.name, xkms.PIVSlot(strings.ToLower(slot)))
+	if err != nil {
+		return err
+	}
+	if !samePublicKey(signer.Public(), pub) {
+		return ipc.ErrPIVTokenNotChosen
+	}
+	// The token can have been replaced since the certificate was read.
+	return s.checkToken(backend)
+}
+
+// isChosenToken reports whether token is the one the backend ID chosen names:
+// the token in one slot of a module, or the only token of a module. Only the
+// registry entry of the token's slot can show that.
+func (s *PIVService) isChosenToken(chosen string, token connectedToken) bool {
+	if s.registry == nil {
+		return false
+	}
+	entryID := slotBackendID(chosen, token.slot)
+	wholeModule := !strings.HasSuffix(chosen, slotBackendID("", token.slot))
+	if !wholeModule {
+		entryID = chosen
+	}
+	entry, err := s.registry.Get(entryID)
+	if err != nil ||
+		entry.Metadata["library_path"] != token.library ||
+		entry.Metadata["token_label"] != token.label ||
+		entry.Metadata[slotBackendMetadataKey] != strconv.FormatUint(uint64(token.slot), 10) {
+		return false
+	}
+	if !wholeModule {
+		return true
+	}
+	// The metadata of an entry that is not of a slot can change at any time,
+	// so the ID is checked first.
+	for _, other := range s.registry.List() {
+		if other.ID != entryID && strings.HasPrefix(other.ID, chosen+"-slot-") &&
+			(other.Metadata["token_label"] != "" || other.Metadata["token_serial"] != "") {
+			return false
+		}
+	}
+	return true
+}
+
+// connectedToken says which token a PKCS#11 backend is connected to.
+type connectedToken struct {
+	library, label string
+	slot           uint
+}
+
+// connectedTokenOf reads the token from the configuration of the backend's key
+// provider. The SDK does not export the type of that provider, so the fields
+// are read by name; false if one is missing.
+func connectedTokenOf(backend xkms.ServiceBackend) (connectedToken, bool) {
+	provider := backend.KeyProvider()
+	if provider == nil {
+		return connectedToken{}, false
+	}
+	method := reflect.ValueOf(provider).MethodByName("Config")
+	if !method.IsValid() || method.Type().NumIn() != 0 || method.Type().NumOut() != 1 {
+		return connectedToken{}, false
+	}
+	cfg := reflect.Indirect(method.Call(nil)[0])
+	if cfg.Kind() != reflect.Struct {
+		return connectedToken{}, false
+	}
+	library, label, slot := cfg.FieldByName("Library"), cfg.FieldByName("TokenLabel"), reflect.Indirect(cfg.FieldByName("Slot"))
+	if library.Kind() != reflect.String || label.Kind() != reflect.String || !slot.IsValid() || !slot.CanInt() || slot.Int() < 0 {
+		return connectedToken{}, false
+	}
+	return connectedToken{library: library.String(), label: label.String(), slot: uint(slot.Int())}, true
+}
+
+// samePublicKey reports whether a and b are the same public key.
+func samePublicKey(a, b crypto.PublicKey) bool {
+	key, ok := a.(interface{ Equal(crypto.PublicKey) bool })
+	return ok && key.Equal(b)
 }
 
 // listedSlotKeyID returns the ID of the platform's own key that the backend
@@ -1046,8 +1170,7 @@ func listedSlotKeyID(ctx context.Context, backendName, slot string, pub crypto.P
 		if err != nil {
 			return "", err
 		}
-		key, ok := signer.Public().(interface{ Equal(crypto.PublicKey) bool })
-		if ok && key.Equal(pub) {
+		if samePublicKey(signer.Public(), pub) {
 			return attrs.CN, nil
 		}
 	}

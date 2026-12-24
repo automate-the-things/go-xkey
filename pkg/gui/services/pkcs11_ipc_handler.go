@@ -15,6 +15,9 @@ package services
 
 import (
 	"context"
+	"crypto"
+	"crypto/x509"
+	"encoding/pem"
 	"log/slog"
 	"strings"
 
@@ -127,13 +130,21 @@ func (h *PKCS11IPCHandler) sign(t *pkcs11svc.EmbeddedTransport, ctx context.Cont
 	if _, ok := ipcSignSlots[slot]; !ok || !isPIV || req.Backend != "" || h.piv == nil {
 		return t.Sign(ctx, req)
 	}
-	backend, keyID, err := h.piv.localSlotKey(ctx, slot)
+	key, err := h.piv.localSlotKey(ctx, slot)
 	if err != nil {
 		return nil, err
 	}
 	resolved := *req
-	resolved.Backend, resolved.KeyID = backend, keyID
-	return t.Sign(ctx, &resolved)
+	resolved.Backend, resolved.KeyID = key.backend.name, key.id
+	resp, err := t.Sign(ctx, &resolved)
+	if err != nil {
+		return nil, err
+	}
+	// Another token can have taken the name while this one signed.
+	if err := h.piv.checkToken(key.backend); err != nil {
+		return nil, &WrappedError{Msg: "piv_service: signature of slot " + slot, Err: err}
+	}
+	return resp, nil
 }
 
 // HandlePKCS11Verify verifies a signature via the embedded transport.
@@ -223,12 +234,30 @@ func (h *PKCS11IPCHandler) getPIVCertificate(t *pkcs11svc.EmbeddedTransport, ctx
 		return nil, err
 	}
 	resolved := *req
-	resolved.Backend = backend
+	resolved.Backend = backend.name
 	resp, err := t.GetPIVCertificate(ctx, &resolved)
+	if err == nil {
+		var pub crypto.PublicKey
+		if pub, err = certificateKey(resp.Certificate); err == nil {
+			err = h.piv.checkTokenCertificate(ctx, backend, req.Slot, pub)
+		}
+	}
 	if err != nil {
-		return nil, &WrappedError{Msg: "piv_service: certificate of slot " + req.Slot + " on backend " + backend, Err: err}
+		return nil, &WrappedError{Msg: "piv_service: certificate of slot " + req.Slot + " on backend " + backend.name, Err: err}
 	}
 	return resp, nil
+}
+
+// certificateKey returns the public key of a certificate in PEM or DER form.
+func certificateKey(data []byte) (crypto.PublicKey, error) {
+	if block, _ := pem.Decode(data); block != nil {
+		data = block.Bytes
+	}
+	cert, err := x509.ParseCertificate(data)
+	if err != nil {
+		return nil, err
+	}
+	return cert.PublicKey, nil
 }
 
 // HandlePKCS11GeneratePIVKey generates a key in a PIV slot via the embedded
