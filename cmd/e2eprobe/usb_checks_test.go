@@ -142,6 +142,8 @@ func TestUSBStoreFamily_FailsOnADeviantAnswer(t *testing.T) {
 			deviations = append(deviations,
 				deviation{"null secret name", answering(withField(m.answer, "secret_names", []interface{}{nil})), nullName},
 				deviation{"null among the secret names", answering(withField(m.answer, "secret_names", []interface{}{"barrier", nil})), nullName},
+				// A guard, not a test of the null check: the response's own type
+				// refused this answer before that check existed, and still must.
 				deviation{"secret names that are no list", answering(withField(m.answer, "secret_names", "barrier")), "secret_names"})
 		}
 		for _, d := range deviations {
