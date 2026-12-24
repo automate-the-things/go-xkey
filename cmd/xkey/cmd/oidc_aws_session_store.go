@@ -37,6 +37,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/automate-the-things/go-xkey/pkg/oidc/aws"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
@@ -44,6 +45,11 @@ import (
 // opened or accessed: a barrier that is initialized but could not be
 // unsealed, or a plain-file backend that could not be created.
 var ErrAWSSessionStoreFailed = errors.New("aws: failed to access session store")
+
+// ErrAWSSessionKeyMaterial indicates a session of a hardware DPoP key that
+// carries a private key, or no reference to the key. Such a session is not
+// stored.
+var ErrAWSSessionKeyMaterial = errors.New("aws: a session with a hardware DPoP key must hold a key reference and no private key")
 
 // awsSessionStoreKey is the storage key holding the CLI's single active AWS
 // DPoP session, prefixed distinctly from every other store sharing the same
@@ -63,8 +69,18 @@ type awsCLISessionStore struct {
 	key     string
 }
 
-// Save persists session, overwriting whatever was stored before.
+// Save persists session, overwriting whatever was stored before. It refuses,
+// leaving the stored session as it is, a session of an unknown key kind and
+// one of a hardware key that breaks ErrAWSSessionKeyMaterial's rule.
 func (s *awsCLISessionStore) Save(session AWSStoredSession) error {
+	kind, err := aws.ParseKeyKind(session.DPoPKeyKind)
+	if err != nil {
+		return err
+	}
+	if kind != aws.KeyKindSoftware && (session.DPoPKeyPEM != "" || session.DPoPKeyRef == "") {
+		return ErrAWSSessionKeyMaterial
+	}
+
 	data, err := json.Marshal(session)
 	if err != nil {
 		return err

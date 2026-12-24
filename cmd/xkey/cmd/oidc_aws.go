@@ -68,7 +68,10 @@ var (
 	ErrAWSExpirationParseFailed = errors.New("aws: failed to parse credential expiration")
 )
 
-// AWSStoredSession represents a stored AWS session with DPoP key.
+// AWSStoredSession represents a stored AWS session. The session of a software
+// DPoP key carries that key in DPoPKeyPEM. The session of a key held by
+// hardware carries no key: it names the key's kind and holds the reference its
+// holder finds it by. A session without a kind is one of a software key.
 type AWSStoredSession struct {
 	Region       string    `json:"region"`
 	Profile      string    `json:"profile"`
@@ -76,6 +79,10 @@ type AWSStoredSession struct {
 	Expiration   time.Time `json:"expiration"`
 	RefreshToken string    `json:"refresh_token,omitempty"`
 	DPoPKeyPEM   string    `json:"dpop_key_pem,omitempty"`
+
+	DPoPKeyKind       string `json:"dpop_key_kind,omitempty"`
+	DPoPKeyRef        string `json:"dpop_key_ref,omitempty"`
+	DPoPKeyThumbprint string `json:"dpop_key_thumbprint,omitempty"`
 }
 
 // oidcAWSCmd is the AWS-specific OIDC login command.
@@ -243,7 +250,6 @@ func runAWSLogin(cmd *cobra.Command, out io.Writer, region, profile string, cros
 		}
 	}
 	tokenResp := result.TokenResponse
-	dpopKey := result.DPoPKey
 
 	// Convert to token data
 	tokenData, err := tokenResp.ToTokenData(region)
@@ -266,17 +272,15 @@ func runAWSLogin(cmd *cobra.Command, out io.Writer, region, profile string, cros
 
 	// Store session for refresh (if refresh token available)
 	if tokenResp.RefreshToken != "" && sessionStore != "" {
-		dpopKeyPEM, err := dpopKey.SerializePrivateKey()
-		if err != nil {
-			return &SentinelCauseError{Sentinel: ErrAWSDPoPKeySerializationFailed, Cause: err}
-		}
 		session := AWSStoredSession{
 			Region:       region,
 			Profile:      profile,
 			AccessKeyID:  creds.AccessKeyID,
 			Expiration:   expiration,
 			RefreshToken: tokenResp.RefreshToken,
-			DPoPKeyPEM:   dpopKeyPEM,
+		}
+		if err := setAWSSessionKey(&session, result); err != nil {
+			return err
 		}
 		if err := storeAWSSession(cmd, sessionStoreOverride, session); err != nil {
 			_, _ = fmt.Fprintf(os.Stderr, "Warning: failed to store session: %v\n", err)
@@ -306,11 +310,11 @@ func runAWSLogin(cmd *cobra.Command, out io.Writer, region, profile string, cros
 		_, _ = fmt.Fprintln(out, "Press Ctrl+C to stop...")
 		_, _ = fmt.Fprintln(out)
 
-		client, err := awsNewClient(&aws.ClientConfig{
+		client, err := newAWSRefreshClient(&aws.ClientConfig{
 			Region:      region,
 			CrossDevice: crossDevice,
 			RedirectURL: callback.AWSRedirectURL(),
-		}, dpopKey)
+		}, result.Key)
 		if err != nil {
 			return &SentinelCauseError{Sentinel: ErrAWSLoginFailed, Cause: err}
 		}
@@ -671,7 +675,7 @@ func runAWSBackgroundWorker(cmd *cobra.Command, args []string) (err error) {
 	}
 
 	// Restore DPoP key from stored session
-	dpopKey, err := oidc.DeserializeDPoPKey(session.DPoPKeyPEM)
+	dpopKey, err := awsSessionProofKey(cmd, session)
 	if err != nil {
 		return &WrappedError{Msg: "failed to restore DPoP key", Err: err}
 	}
@@ -686,7 +690,7 @@ func runAWSBackgroundWorker(cmd *cobra.Command, args []string) (err error) {
 		RedirectURL: callback.AWSRedirectURL(),
 	}
 
-	client, err := awsNewClient(clientConfig, dpopKey)
+	client, err := newAWSRefreshClient(clientConfig, dpopKey)
 	if err != nil {
 		return &WrappedError{Msg: "failed to create AWS client", Err: err}
 	}
