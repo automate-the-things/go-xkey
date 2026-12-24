@@ -22,6 +22,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"testing"
 
@@ -67,6 +68,7 @@ type fakeBackend struct {
 	nameErr          error // answers every lookup without a slot or of slot 9c
 	provider         xkms.KeyProvider
 	slotLookups      int
+	listings         int
 }
 
 func (f *fakeBackend) Close() error                  { return nil }
@@ -80,6 +82,7 @@ func (f *fakeBackend) Type() xkms.StoreType {
 }
 
 func (f *fakeBackend) ListKeys(context.Context) ([]*xkms.KeyAttributes, error) {
+	f.listings++
 	keys := []*xkms.KeyAttributes{nil}
 	for _, k := range f.listed {
 		keys = append(keys, &xkms.KeyAttributes{CN: k.name, PIVSlot: k.slot, TenantID: k.tenant})
@@ -294,6 +297,22 @@ func TestSigner_NilContext(t *testing.T) {
 	signer, err := Signer(ctx, testBackend, testSlot)
 	require.NoError(t, err)
 	require.Equal(t, inSlot.signer.Public(), signer.Public())
+}
+
+// A slot that is empty or unknown is refused before a key is read: an empty
+// one would match each key that states no slot.
+func TestSigner_InvalidSlot(t *testing.T) {
+	for name, slot := range map[string]xkms.PIVSlot{"empty": "", "unknown": "zz"} {
+		t.Run(name, func(t *testing.T) {
+			backend := &fakeBackend{kind: xkms.StoreSoftware, listed: []testKey{newKey(t, "piv-"+string(slot), "", "")}}
+			use(t, backend)
+			signer, err := Signer(t.Context(), testBackend, slot)
+			require.ErrorIs(t, err, xkms.ErrPIVInvalidSlot)
+			require.ErrorContains(t, err, fmt.Sprintf("%q", string(slot)))
+			require.Nil(t, signer)
+			require.Zero(t, backend.listings)
+		})
+	}
 }
 
 func TestSigner_UnknownBackend(t *testing.T) {
