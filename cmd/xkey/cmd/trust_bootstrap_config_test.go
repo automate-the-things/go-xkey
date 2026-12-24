@@ -36,6 +36,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/jeremyhahn/go-truststrap/pkg/dane"
 	"github.com/jeremyhahn/go-truststrap/pkg/noiseproto"
 	noisebootstrap "github.com/jeremyhahn/go-truststrap/pkg/noiseproto/bootstrap"
 	"github.com/jeremyhahn/go-truststrap/pkg/spkipin"
@@ -516,6 +517,7 @@ func TestTrustBootstrap_SourceOfTheMethodThatSucceeded(t *testing.T) {
 	noiseAddr, noiseKey := startNoiseServer(t, newTestCertificatePEM(t, "Noise Source CA"))
 	serverURL := startBundleServer(t, newTestCertificatePEM(t, "Direct Source CA"))
 	closedAddr, _ := startCountingListener(t)
+	const unreachableAddr = "127.0.0.1:1"
 
 	for _, tt := range []struct {
 		name, order, serverURL, noiseAddr, want string
@@ -523,7 +525,7 @@ func TestTrustBootstrap_SourceOfTheMethodThatSucceeded(t *testing.T) {
 		{"noise first", "[noise, direct]", serverURL, noiseAddr, noiseAddr},
 		{"default order", "[]", serverURL, noiseAddr, noiseAddr},
 		{"direct first", "[direct, noise]", serverURL, noiseAddr, strings.TrimPrefix(serverURL, "https://")},
-		{"direct after noise failed", "[noise, direct]", serverURL, closedAddr, strings.TrimPrefix(serverURL, "https://")},
+		{"direct after noise failed", "[noise, direct]", serverURL, unreachableAddr, strings.TrimPrefix(serverURL, "https://")},
 		{"noise after direct failed", "[direct, noise]", "https://" + closedAddr, noiseAddr, noiseAddr},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -555,7 +557,7 @@ func TestFetchBootstrapBundle_Errors(t *testing.T) {
 	cfg := &bootstrap.Config{
 		Mode:      bootstrap.ModeAuto,
 		ServerURL: "https://" + addr,
-		Noise:     &bootstrap.NoiseConfig{ServerAddr: addr, ServerStaticKey: hex.EncodeToString(bytes.Repeat([]byte{9}, 32))},
+		Noise:     &bootstrap.NoiseConfig{ServerAddr: "127.0.0.1:1", ServerStaticKey: hex.EncodeToString(bytes.Repeat([]byte{9}, 32))},
 		Direct:    &bootstrap.DirectConfig{},
 	}
 	_, _, err := fetchBootstrapBundle(t.Context(), cfg)
@@ -572,6 +574,221 @@ func TestFetchBootstrapBundle_Errors(t *testing.T) {
 	_, _, err = fetchBootstrapBundle(ctx, cfg)
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Equal(t, before, connections.Load())
+}
+
+// newFilledTrustStore returns a trust store directory that holds one
+// certificate, and its content.
+func newFilledTrustStore(t *testing.T) (string, map[string]string) {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "trust")
+	store, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: dir})
+	require.NoError(t, err)
+	_, err = store.ImportPEM(newTestCertificatePEM(t, "Existing CA"), truststore.BootstrapImportOptions("existing"))
+	require.NoError(t, err)
+	require.NoError(t, store.Close())
+	content := trustStoreContent(t, dir)
+	require.NotEmpty(t, content)
+	return dir, content
+}
+
+// startTLSAServer answers every DNS query with one validated TLSA record: trust
+// anchor, public key, SHA-256 and digest.
+func startTLSAServer(t *testing.T, digest []byte) string {
+	t.Helper()
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	require.NoError(t, err)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		buf := make([]byte, 4096)
+		for {
+			n, addr, err := conn.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			nameEnd := bytes.IndexByte(buf[12:n], 0)
+			if n < 17 || nameEnd < 0 {
+				continue
+			}
+			questionEnd := 12 + nameEnd + 5
+			// One question and one answer: a response with recursion and the
+			// AD flag.
+			reply := append([]byte{buf[0], buf[1], 0x81, 0xa0, 0, 1, 0, 1, 0, 0, 0, 0}, buf[12:questionEnd]...)
+			reply = append(reply, 0xc0, 12, 0, 52, 0, 1, 0, 0, 0, 60, 0, byte(3+len(digest)), 2, 1, 1)
+			_, _ = conn.WriteTo(append(reply, digest...), addr)
+		}
+	}()
+	t.Cleanup(func() {
+		_ = conn.Close()
+		<-done
+	})
+	return conn.LocalAddr().String()
+}
+
+// TestTrustBootstrap_IdentityMismatchStops: a server that contradicts the
+// identity in the file ends the bootstrap. The direct method, which would
+// accept the same server, is not tried, and the store keeps its content.
+func TestTrustBootstrap_IdentityMismatchStops(t *testing.T) {
+	bundle := newTestCertificatePEM(t, "Mismatch CA")
+	serverURL := startBundleServer(t, bundle)
+	noiseAddr, _ := startNoiseServer(t, bundle)
+	_, otherLeaf := newTestServerCertificate(t)
+	otherPin := spkipin.ComputeSPKIPin(otherLeaf)
+	otherDigest, err := hex.DecodeString(otherPin)
+	require.NoError(t, err)
+	otherKey, err := noiseproto.GenerateStaticKey()
+	require.NoError(t, err)
+	t.Cleanup(otherKey.Destroy)
+
+	for _, tt := range []struct {
+		name, method, section string
+		cause                 error
+	}{
+		{"SPKI pin of another server", "spki",
+			fmt.Sprintf("spki: {server_url: %q, pin_sha256: %q}", serverURL, otherPin),
+			spkipin.ErrSPKIPinMismatch},
+		{"malformed SPKI pin", "spki",
+			fmt.Sprintf("spki: {server_url: %q, pin_sha256: %q}", serverURL, otherPin[1:]),
+			spkipin.ErrInvalidPinFormat},
+		{"TLSA record of another server", "dane",
+			fmt.Sprintf("dane: {server_url: %q, hostname: localhost, dns_server: %q}", serverURL, startTLSAServer(t, otherDigest)),
+			dane.ErrTLSAVerificationFailed},
+		{"Noise key of another server", "noise",
+			fmt.Sprintf("noise: {server_addr: %q, server_key: %q}", noiseAddr, hex.EncodeToString(otherKey.PublicBytes())),
+			noisebootstrap.ErrHandshakeFailed},
+		{"malformed Noise key", "noise",
+			fmt.Sprintf("noise: {server_addr: %q, server_key: abcd}", noiseAddr),
+			bootstrap.ErrSuiteKeyInvalid},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			storeDir, before := newFilledTrustStore(t)
+			_, err := executeTrustBootstrap(t, fmt.Sprintf(`trust:
+  store_path: %q
+  bootstrap:
+    method_order: [%s, direct]
+    server_url: %q
+    direct: {server_url: %q}
+    %s
+`, storeDir, tt.method, serverURL, serverURL, tt.section))
+			require.ErrorIs(t, err, ErrTrustBootstrapFailed)
+			require.ErrorIs(t, err, ErrTrustServerIdentity)
+			var failed *truststrap.AggregateError
+			require.ErrorAs(t, err, &failed)
+			require.Len(t, failed.Attempts, 1)
+			require.ErrorIs(t, failed.Attempts[0].Err, tt.cause)
+			assert.Equal(t, before, trustStoreContent(t, storeDir))
+		})
+	}
+}
+
+// TestIdentityNotProven_NoAnswer: a server that cannot be reached, or does not
+// answer in time, contradicts nothing.
+func TestIdentityNotProven_NoAnswer(t *testing.T) {
+	silent, err := net.Listen("tcp", "127.0.0.1:0") // connects and never answers
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = silent.Close() })
+
+	for name, addr := range map[string]string{"unreachable": "127.0.0.1:1", "silent": silent.Addr().String()} {
+		t.Run(name, func(t *testing.T) {
+			_, _, err := fetchBootstrapBundle(t.Context(), &bootstrap.Config{
+				Mode:             bootstrap.ModeAuto,
+				PerMethodTimeout: 200 * time.Millisecond,
+				Noise:            &bootstrap.NoiseConfig{ServerAddr: addr, ServerStaticKey: hex.EncodeToString(bytes.Repeat([]byte{9}, 32))},
+			})
+			require.ErrorIs(t, err, truststrap.ErrAllMethodsFailed)
+			var failed *truststrap.AggregateError
+			require.ErrorAs(t, err, &failed)
+			require.Len(t, failed.Attempts, 1)
+			require.NotErrorIs(t, err, ErrTrustServerIdentity)
+		})
+	}
+}
+
+// TestTrustBootstrap_Redirect: a redirect of the https server to http ends the
+// bootstrap. The http address gets a connection at most, and nothing over it;
+// the store keeps its content. A redirect to https is followed.
+func TestTrustBootstrap_Redirect(t *testing.T) {
+	bundle := newTestCertificatePEM(t, "Redirect CA")
+	received := make(chan []byte, 16)
+	plain, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, err := plain.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+			buf := make([]byte, 4096)
+			n, _ := conn.Read(buf)
+			received <- buf[:n]
+			if n > 0 {
+				_, _ = fmt.Fprintf(conn, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(bundle), bundle)
+			}
+			_ = conn.Close()
+		}
+	}()
+	t.Cleanup(func() {
+		_ = plain.Close()
+		<-done
+	})
+
+	var target atomic.Pointer[string]
+	cert, leaf := newTestServerCertificate(t)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/moved" {
+			_, _ = w.Write(bundle)
+			return
+		}
+		http.Redirect(w, r, *target.Load(), http.StatusFound)
+	}))
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	trustServerCertificate(t, leaf)
+	pin := spkipin.ComputeSPKIPin(leaf)
+	digest, err := hex.DecodeString(pin)
+	require.NoError(t, err)
+
+	sections := map[string]string{
+		"direct": fmt.Sprintf("direct: {server_url: %q}", srv.URL),
+		"spki":   fmt.Sprintf("spki: {server_url: %q, pin_sha256: %q}", srv.URL, pin),
+		"dane":   fmt.Sprintf("dane: {server_url: %q, hostname: localhost, dns_server: %q}", srv.URL, startTLSAServer(t, digest)),
+	}
+	run := func(t *testing.T, method, storeDir, location string) error {
+		t.Helper()
+		target.Store(&location)
+		_, err := executeTrustBootstrap(t, fmt.Sprintf(`trust:
+  store_path: %q
+  bootstrap:
+    method_order: [%s]
+    server_url: %q
+    %s
+`, storeDir, method, srv.URL, sections[method]))
+		return err
+	}
+	for method := range sections {
+		t.Run(method+" to http", func(t *testing.T) {
+			storeDir, before := newFilledTrustStore(t)
+			err := run(t, method, storeDir, "http://"+plain.Addr().String()+"/v1/ca/bootstrap")
+			require.ErrorIs(t, err, ErrTrustBootstrapFailed)
+			require.ErrorIs(t, err, ErrTrustUnencryptedRedirect)
+			assert.Equal(t, before, trustStoreContent(t, storeDir))
+			select {
+			case request := <-received:
+				assert.Empty(t, request, "the bootstrap sent a request over http")
+			case <-time.After(10 * time.Second):
+				t.Fatal("the redirect was not followed as far as the connection")
+			}
+		})
+	}
+	t.Run("direct to https", func(t *testing.T) {
+		storeDir := filepath.Join(t.TempDir(), "trust")
+		require.NoError(t, run(t, "direct", storeDir, srv.URL+"/moved"))
+		requireStoredCertificates(t, storeDir, 1)
+	})
 }
 
 // TestTrustBootstrap_ConfigFileDANE: the method asks the DNS server of the
