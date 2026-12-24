@@ -72,6 +72,7 @@ type StorageService struct {
 	ctx      context.Context
 	log      *slog.Logger
 	elevator Elevator
+	checks   []func() error // see NewStorageService
 
 	// luksMu guards luksBackend construction and access.
 	luksMu sync.Mutex
@@ -84,11 +85,24 @@ type StorageService struct {
 	luksBackend *xkms.LUKSStorageBackend
 }
 
-// NewStorageService creates a new StorageService.
-func NewStorageService() *StorageService {
+// NewStorageService creates a new StorageService. CreateVolume and
+// MigrateToEncrypted first run each of the checks and change nothing when one
+// fails: the application refuses there what it could not use afterwards.
+func NewStorageService(checks ...func() error) *StorageService {
 	return &StorageService{
-		log: slog.Default().With("component", "storage_service"),
+		log:    slog.Default().With("component", "storage_service"),
+		checks: checks,
 	}
+}
+
+// runChecks returns the error of the first check that fails.
+func (s *StorageService) runChecks() error {
+	for _, check := range s.checks {
+		if err := check(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // SetContext is called by the Wails startup lifecycle hook.
@@ -209,6 +223,9 @@ func (s *StorageService) CreateVolume(params CreateVolumeParams) error {
 	if err := validatePassphrase(params.Passphrase); err != nil {
 		return err
 	}
+	if err := s.runChecks(); err != nil {
+		return err
+	}
 
 	if geteuid() == 0 {
 		backend, err := s.luksStorageBackend()
@@ -282,6 +299,9 @@ func (s *StorageService) MigrateToEncrypted(sizeGB int, passphrase string, backu
 		return err
 	}
 	if err := validatePassphrase(passphrase); err != nil {
+		return err
+	}
+	if err := s.runChecks(); err != nil {
 		return err
 	}
 

@@ -205,6 +205,101 @@ func TestRequireDataDirOnVolume_HomeStates(t *testing.T) {
 	})
 }
 
+// fakeDevice puts dir and all below it on a file system of its own.
+func fakeDevice(t *testing.T, dir string) {
+	t.Helper()
+	original := deviceOf
+	t.Cleanup(func() { deviceOf = original })
+	deviceOf = func(path string) (uint64, error) {
+		if path == dir || strings.HasPrefix(path, dir+string(filepath.Separator)) {
+			return 2, nil
+		}
+		return 1, nil
+	}
+}
+
+// Another file system mounted below the xKey home is not the volume, also when
+// the data directory below it does not exist yet.
+func TestDataDir_OtherFileSystemBelowTheVolume(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	t.Setenv("XKEY_HOME", home)
+	fakeMountedHome(t, true, nil)
+	mounted := filepath.Join(home, "stick")
+	require.NoError(t, os.Mkdir(mounted, 0700))
+	fakeDevice(t, mounted)
+
+	moved := filepath.Join(mounted, "new", "data")
+	t.Setenv("XKEY_DATA_DIR", moved)
+	_, err = dataDir()
+	require.ErrorIs(t, err, errDataDirOffVolume)
+	assert.NoDirExists(t, filepath.Dir(moved))
+
+	same := filepath.Join(home, "new", "data")
+	t.Setenv("XKEY_DATA_DIR", same)
+	dir, err := dataDir()
+	require.NoError(t, err)
+	assert.Equal(t, same, dir)
+}
+
+// A file system that cannot be read is no proof that the directory lies in the
+// volume.
+func TestRequireDataDirBelow_UnreadableFileSystem(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("XKEY_HOME", root)
+	home, err := xhome.ResolvePlanned()
+	require.NoError(t, err)
+	original := deviceOf
+	t.Cleanup(func() { deviceOf = original })
+	for failing := 1; failing <= 2; failing++ {
+		calls := 0
+		deviceOf = func(string) (uint64, error) {
+			if calls++; calls == failing {
+				return 0, os.ErrPermission
+			}
+			return 1, nil
+		}
+		assert.ErrorIs(t, requireDataDirBelow(home, filepath.Join(root, "data")), os.ErrPermission)
+	}
+	_, err = fileDevice(filepath.Join(root, "missing"))
+	assert.ErrorIs(t, err, os.ErrNotExist)
+}
+
+// A migration moves only the home, so it is refused before any change to the
+// storage while the data directory in use lies elsewhere.
+func TestApp_EncryptedStorage_RefusedForDataOutsideTheHome(t *testing.T) {
+	isolateAppEnv(t)
+	root := t.TempDir()
+	home, other := filepath.Join(root, "home"), filepath.Join(root, "other")
+	require.NoError(t, os.Mkdir(home, 0700))
+	require.NoError(t, os.Mkdir(other, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(home, "kept"), nil, 0600))
+	t.Setenv("XKEY_HOME", home)
+	t.Setenv("XKEY_DATA_DIR", other)
+	app := NewApp(nil)
+	elevator := &countingElevator{}
+	app.storageService.SetElevator(elevator)
+
+	const passphrase = "a long enough passphrase"
+	assert.ErrorIs(t, app.storageService.MigrateToEncrypted(1, passphrase, true), errDataDirOffVolume)
+	assert.ErrorIs(t, app.storageService.CreateVolume(services.CreateVolumeParams{SizeGB: 1, Passphrase: passphrase}), errDataDirOffVolume)
+	assert.Zero(t, elevator.calls)
+	assert.FileExists(t, filepath.Join(home, "kept"))
+
+	t.Setenv("XKEY_DATA_DIR", filepath.Join(home, "data"))
+	assert.NoError(t, requireMigratableDataDir(), "data below the home moves with it")
+}
+
+// countingElevator counts the commands it is asked to run and runs none.
+type countingElevator struct{ calls int }
+
+func (e *countingElevator) Run([]string, []byte) ([]byte, error) {
+	e.calls++
+	return nil, nil
+}
+
+func (e *countingElevator) IsAvailable() bool { return true }
+
 // The refusal stops the start of the data directory services and reaches the
 // window as an error, also when the directory was resolved before the volume
 // existed.
