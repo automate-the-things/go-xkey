@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -326,32 +327,41 @@ func TestP5B_OIDCService_Login_InvalidRedirectURL(t *testing.T) {
 }
 
 // TestP5B_OIDCService_Login_RedirectURLDefaultPort verifies that when the
-// redirect URL has no explicit port, the callback listener uses the default
-// port of http.
+// redirect URL has no explicit port, the callback listener is to use the
+// default port of http, and that a login with such a URL succeeds.
 func TestP5B_OIDCService_Login_RedirectURLDefaultPort(t *testing.T) {
+	const redirectURL = "http://localhost/callback"
+	listener := callbackListener(t)
+
 	svc := NewOIDCService(nil)
 	svc.SetContext(context.Background())
 	svc.SetTokenStore(newTestOIDCTokenStore(t))
-	svc.SetBrowserOpen(answerCallback)
-
-	// RedirectURL with no port (e.g., http://localhost/callback).
+	svc.callbackListeners = []net.Listener{listener}
+	svc.SetBrowserOpen(func(authURL string) error {
+		_, err := callbackPage(authURL, "auth-code", listener.Addr().String())
+		return err
+	})
 	svc.providers["test"] = &OIDCProviderEntry{
 		Name:        "test",
 		Issuer:      tokenIssuer(t).URL,
 		ClientID:    "cid",
-		RedirectURL: "http://localhost/callback",
+		RedirectURL: redirectURL,
 		Scopes:      []string{"openid"},
 	}
 
-	// The browser calls the same URL, so it reaches the login only on the
-	// default port of http. Where this process may not bind that port, or
-	// another one holds it, the login fails and names it.
-	result := loginResult(t, svc, "test")
-	if !result.Success {
-		assert.Contains(t, result.Error, "failed to start callback server")
-		assert.Contains(t, result.Error, "127.0.0.1:80:")
-		return
+	target, err := svc.Callback().ListenAddrs(redirectURL)
+	require.NoError(t, err)
+	require.NotEmpty(t, target.Addrs)
+	for _, addr := range target.Addrs {
+		_, port, splitErr := net.SplitHostPort(addr.Addr)
+		require.NoError(t, splitErr)
+		assert.Equal(t, "80", port)
 	}
+
+	// The login serves the listener of this test in place of that port, so
+	// the test binds no fixed port.
+	result := loginResult(t, svc, "test")
+	require.True(t, result.Success, result.Error)
 	require.NotNil(t, result.Token)
 }
 
@@ -773,13 +783,16 @@ func TestP5B_OIDCService_Login_StoreTokenSaveError(t *testing.T) {
 	store := &p5bMockTokenStore{saveErr: errors.New("save fail")}
 	svc.SetTokenStore(store)
 
-	port := "18097"
+	// The login serves its callback on this listener, already bound here.
+	listener := callbackListener(t)
+	svc.callbackListeners = []net.Listener{listener}
+	redirectURL := "http://" + listener.Addr().String() + "/callback"
 	svc.providers["test"] = &OIDCProviderEntry{
 		Name:        "test",
 		Type:        OIDCProviderTypeStandard,
 		Issuer:      serverURL,
 		ClientID:    "cid",
-		RedirectURL: fmt.Sprintf("http://localhost:%s/callback", port),
+		RedirectURL: redirectURL,
 		Scopes:      []string{"openid"},
 	}
 
@@ -810,7 +823,7 @@ func TestP5B_OIDCService_Login_StoreTokenSaveError(t *testing.T) {
 						end++
 					}
 					state := authURL[start:end]
-					callbackURL := fmt.Sprintf("http://localhost:%s/callback?code=testcode&state=%s", port, state)
+					callbackURL := fmt.Sprintf("%s?code=testcode&state=%s", redirectURL, state)
 					resp, httpErr := http.Get(callbackURL)
 					if httpErr == nil {
 						resp.Body.Close()
