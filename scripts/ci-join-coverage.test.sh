@@ -88,6 +88,15 @@ join() {
 	OUT=$(cd "$CASE/checkout" && RUNNER_TEMP="$CASE/temp" CI_TEST_SHARDS="$1" GITHUB_OUTPUT="$CASE/output" "$SCRIPT" 2>&1)
 	RC=$?
 }
+# no_profile: the join left no joined profile, not even an empty one.
+no_profile() {
+	local file="$CASE/checkout/build/coverage/coverage.out"
+	if test ! -e "$file"; then
+		ok "writes no joined profile"
+	else
+		no "writes no joined profile" "no file" "$(ls -ld "$file")"
+	fi
+}
 joined() { cat "$CASE/checkout/build/coverage/coverage.out" 2>/dev/null; }
 output() { cat "$CASE/output"; }
 # refused SHARD SHARDS: the join failed, named the shard, and left neither a
@@ -95,7 +104,7 @@ output() { cat "$CASE/output"; }
 refused() {
 	eq "exits 1" 1 "$RC"
 	has "names shard $1" "::error::no coverage profile from unit-test shard $1/$2"
-	eq "writes no joined profile" "" "$(joined)"
+	no_profile
 	eq "writes no output" "" "$(output)"
 }
 
@@ -210,7 +219,7 @@ for i in 1 2 3; do marker "$i" 1; done
 join 3
 eq "exits 0" 0 "$RC"
 eq "writes scoped=true" "scoped=true" "$(output)"
-eq "writes no joined profile" "" "$(joined)"
+no_profile
 
 for scoped in 1 2 3; do
 	fresh "shard $scoped scoped, the others in full"
@@ -222,7 +231,7 @@ for scoped in 1 2 3; do
 	eq "exits 1" 1 "$RC"
 	has "names the shards of each kind" "scoped marker from shard(s) $scoped, full coverage profile from shard(s)$full"
 	eq "writes no output" "" "$(output)"
-	eq "writes no joined profile" "" "$(joined)"
+	no_profile
 done
 
 # The other shard is of one kind or the other, so neither can decide for the
@@ -236,7 +245,7 @@ for other in marker profile; do
 	eq "exits 1" 1 "$RC"
 	has "names the shard" "::error::both a scoped marker and a coverage profile from unit-test shard 2/2"
 	eq "writes no output" "" "$(output)"
-	eq "writes no joined profile" "" "$(joined)"
+	no_profile
 done
 
 fresh "both files in an older attempt only"
@@ -251,7 +260,7 @@ for shards in "" 0 four; do
 	fresh "CI_TEST_SHARDS='$shards'"
 	join "$shards"
 	eq "exits 1" 1 "$RC"
-	eq "writes no joined profile" "" "$(joined)"
+	no_profile
 done
 
 # --- the setup of this self-test ---------------------------------------------
