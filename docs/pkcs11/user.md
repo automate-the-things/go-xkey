@@ -56,7 +56,7 @@ printf '%s\n' "$PKCS11_PIN" | xkey piv --backend pkcs11 \
 # PIV-over-mTLS login
 xkey auth login --server https://xkms.example.com:8443 --piv --slot 9c --backend pkcs11
 
-# SSH keys (only against an xkmsd: --server or a configured server)
+# SSH keys (on an xkmsd's token; without a server, on this machine's token)
 xkey ssh keys generate --server https://xkms.example.com:8443 \
   --name yubikey-ssh --type ecdsa-p256 --backend pkcs11
 ```
@@ -82,10 +82,10 @@ sudo HOME="$HOME" XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}" \
 
 Except for `usb device start`, none of these needs the GUI running to
 reach the token, as long as the token itself is plugged in and the PIN is
-correct. `ssh keys generate --backend pkcs11` works only against an xkmsd
-(`--server` or a configured one): the local SSH store has no backend
-provider and rejects any `--backend` value with `BackendUnavailableError`,
-and with an initialized barrier the local SSH store is refused altogether.
+correct. `ssh keys generate --backend pkcs11` uses the token of the xkmsd
+(`--server` or a configured one). Without an xkmsd it uses the token named by
+`piv.pkcs11_token` in the config file, with the PIN from
+`XKEY_PIV_PKCS11_PIN`; that needs an initialized barrier and its password.
 `xkey app-access enable` only writes the settings file: an xKey app that is
 already open reads it at startup, so restart the app afterwards, or turn
 the setting on in the app's Settings, which applies at once. `usb device start` uses the keys of the open, unlocked xKey app

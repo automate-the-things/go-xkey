@@ -137,9 +137,9 @@ At rest:      NOT encrypted — credential records, including passkey
               private keys, are readable with your file permissions
 ```
 
-`Store path` is printed only when the daemon has a storage path set and
-`Store prefix` only for `file` and `barrier` storage, so under
-`--storage memory` both are omitted. A daemon that does not report its store
+`Store path` and `Store prefix` are printed for `file` and `barrier` storage.
+Under `--storage barrier` the path is the xkey data directory, whatever
+`--storage-path` says. Under `--storage memory` both are omitted. A daemon that does not report its store
 prints `Store: unknown (daemon did not report it)` instead of all three lines. Under
 `--storage barrier` the last line reads `At rest: encrypted by the barrier`;
 under `--storage memory` it reads `At rest: nothing stored — credentials are

@@ -110,7 +110,7 @@ calls for browser-extension TOTP autofill (`autofill/engineering.md`).
 
 ```go
 type Scanner struct {
-	AllowMultiple bool     // false: several codes return ErrMultipleQRCodesFound
+	AllowMultiple bool     // true: every code of each display; false: one per display, and codes on several displays return ErrMultipleQRCodesFound
 	Mode          ScanMode // ScanModeOTP (default), ScanModePairing, ScanModeAny
 }
 func NewScanner() *Scanner
@@ -186,7 +186,8 @@ func ScanScreenForPairing() (string, error)
 `ErrOATHStoreOpenFailed`, `ErrOATHInvalidURI`, `ErrOATHInvalidCredential`,
 `ErrOATHAddFailed`, `ErrOATHListFailed`, `ErrOATHGenerateFailed`,
 `ErrOATHDeleteFailed`, `ErrOATHCredentialNotFound`, `ErrOATHScanFailed`,
-`ErrOATHNoQRFound`, `ErrOATHMultipleQRFound`, `ErrOATHSecretStdinEmpty`,
+`ErrOATHNoQRFound`, `ErrOATHMultipleQRFound`, `ErrOATHIndexOutOfRange`,
+`ErrOATHSecretStdinEmpty`,
 `ErrOATHSecretStdinRead`.
 
 `pkg/qrscan` (`errors.go`): `ErrNoQRCodeFound`, `ErrInvalidQRContent`,
@@ -200,7 +201,7 @@ func ScanScreenForPairing() (string, error)
 |---|---|---|
 | Store location | `--store` flag (unset default resolves to `~/.xkey/data/oath.json` via `resolveDataDir`, `datadir.go`) → barrier-or-file decision via `resolveSecretStoreBackend` when `--store` is left at default | See architecture.md's "At-rest encryption" |
 | OATH backends | `backends.local` entries whose category offers `oath` (`software`, `pkcs11`), plus `software` | `backendregistry.ConfiguredFor` |
-| Default OATH backend | `xkey oath add --backend` → `backends.defaults.oath` → `software` | An unknown `--backend` is refused with `*oath.BackendError` |
+| Default OATH backend | `--backend` of `xkey oath add` and `xkey oath scan` → `backends.defaults.oath` → `software` | An unknown `--backend` is refused with `*oath.BackendError` |
 | Barrier password | `--barrier-password-stdin` → `--barrier-password-file` (first line) → `XKEY_BARRIER_PASSWORD` → interactive prompt on a terminal (`resolveBarrierPassword`) | Only consulted when the default store resolves to the barrier |
 
 ## Tests
@@ -218,7 +219,7 @@ func ScanScreenForPairing() (string, error)
 | `pkg/backendregistry/capabilities_test.go` | (none) | `ConfiguredFor` backend selection and default |
 | `cmd/xkey/cmd/oath_test.go`, `oath_barrier_test.go`, `oath_run_test.go`, `oath_cov_test.go`, `oath_secret_helper_test.go` | (none) | CLI verbs, barrier-vs-file store resolution, generate/list/remove flows |
 | `test/integration/oath/oath_test.go`, `testutil.go` | `integration` | the `xkey` binary end to end; `TestOATHCLI_MultiBackend` drives `--backend` across two backends via `--config` |
-| `cmd/xkey/cmd/oath_multibackend_864_test.go` | (none) | `--backend` add/list/generate/remove over two backends (file and barrier), unknown-backend refusal, existing default-backend credentials, a `token1` credential through `xkey backup` create/restore and listed by the extension server |
+| `cmd/xkey/cmd/oath_multibackend_864_test.go` | (none) | `--backend` add/scan/list/generate/remove over two backends (file and barrier), unknown-backend refusal, existing default-backend credentials, a `token1` credential through `xkey backup` create/restore and listed by the extension server |
 
 `device_oath_sync_*_test.go` (phone sync) build only with the `ble` tag, and
 `device_oath_sync_stub_test.go` only without it.
