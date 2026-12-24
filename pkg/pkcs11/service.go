@@ -297,6 +297,9 @@ func (t *EmbeddedTransport) ExportPIVCertificate(ctx context.Context, req *trans
 // pivslot finds the key, as it does for the CLI and the desktop app, so every
 // request for a slot is signed by the same key.
 func (t *EmbeddedTransport) GeneratePIVCSR(ctx context.Context, req *transport.GeneratePIVCSRRequest) (*transport.GeneratePIVCSRResponse, error) {
+	if req == nil {
+		return nil, ErrNilRequest
+	}
 	slot := xkms.PIVSlot(req.Slot)
 	if err := xkms.ValidatePIVSlot(slot); err != nil {
 		return nil, xkms.ServiceErrPIVInvalidSlot
