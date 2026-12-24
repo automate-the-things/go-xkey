@@ -192,10 +192,10 @@ func TestCheckHarnessArgv_AcceptsBareBoolAndInheritedFlags(t *testing.T) {
 }
 
 // TestFIDO2Cmd_RequireTouchReachesAuthenticator follows --require-touch from
-// the command line, through its viper binding and buildFIDO2Config, to the
-// authenticator's RequireUserPresence. Both values are needed: true is the
-// flag's default and false is the zero value, so either one alone could pass
-// with a link of the chain missing.
+// the command line, through its viper binding, buildFIDO2Config and
+// newFIDO2Device, to the authenticator the device holds. Both values are
+// needed: true is the flag's default and false is the zero value, so either
+// one alone could pass with a link of the chain missing.
 func TestFIDO2Cmd_RequireTouchReachesAuthenticator(t *testing.T) {
 	for _, want := range []bool{true, false} {
 		arg := fmt.Sprintf("--require-touch=%t", want)
@@ -210,9 +210,21 @@ func TestFIDO2Cmd_RequireTouchReachesAuthenticator(t *testing.T) {
 			require.Same(t, fido2Cmd, target)
 			require.NoError(t, target.ParseFlags(rest))
 
-			// The function only stores the parts it is given, so none is needed.
-			authConfig := newFIDO2AuthenticatorConfig(buildFIDO2Config(), nil, nil, nil, discardLogger())
-			require.Equal(t, want, authConfig.RequireUserPresence)
+			// Only what lets the device run without hardware, desktop
+			// notifications or the user's files is replaced.
+			cfg := buildFIDO2Config()
+			isolated := seedPINConfig(t, FIDO2StorageTypeMemory, t.TempDir(), "")
+			cfg.StorageType = isolated.StorageType
+			cfg.StoragePath = isolated.StoragePath
+			cfg.Backend = isolated.Backend
+			cfg.NotifyType = isolated.NotifyType
+
+			// The UHID device opens only in Run, which is not called.
+			device, err := newFIDO2Device(t.Context(), cfg, discardLogger())
+			require.NoError(t, err)
+			defer func() { require.NoError(t, device.Close()) }()
+
+			require.Equal(t, want, device.auth.Config().RequireUserPresence)
 		})
 	}
 }
