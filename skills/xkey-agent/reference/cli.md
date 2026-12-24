@@ -99,7 +99,7 @@ Usage: `xkey acme enroll [flags]`
 | `--out-dir` | string |  | directory for the issued certificate (idevid.pem, ek.pem or attested.pem), iak.pem and chain.pem (default stdout) |
 | `--port` | string | 8080 | port of the challenge listener |
 | `--timeout` | duration | 30s | enrollment timeout |
-| `--tpm-device` | string |  | TPM device path |
+| `--tpm-device` | string |  | TPM device path, swtpm socket path (*.sock) or tcp://host:port address |
 
 ## xkey acme renew
 
@@ -1007,7 +1007,7 @@ Usage: `xkey extension serve [flags]`
 | `--no-pairing` | bool | false | Disable extension identity verification (testing only) |
 | `--pin-state` | string |  | PIN state directory path |
 | `--so-pin-stdin` | bool | false | Read the SO PIN from standard input |
-| `--tpm-device` | string |  | TPM device path for the tpm2 barrier strategy (default: $TPM_DEVICE_PATH or /dev/tpmrm0) |
+| `--tpm-device` | string |  | TPM device path, swtpm socket path (*.sock) or tcp://host:port address for the tpm2 barrier strategy (default: $TPM_DEVICE_PATH or /dev/tpmrm0) |
 
 ## xkey extension status
 
@@ -1064,7 +1064,7 @@ Aliases: fido
 | `--storage` | string | memory | Storage type: memory, file, or barrier |
 | `--storage-path` | string |  | Path for file storage and the authenticator profile (default: ~/.xkey/data/fido2, see --data-dir/XKEY_DATA_DIR) |
 | `--timeout` | duration | 30s | Timeout for user presence requests |
-| `--tpm-device` | string | /dev/tpmrm0 | TPM device path |
+| `--tpm-device` | string | /dev/tpmrm0 | TPM device path, swtpm socket path (*.sock) or tcp://host:port address |
 | `--unified-pin` | bool | true | Propagate the host PIN service's user PIN to the virtual FIDO2 authenticator's CTAP2 PIN hash on every set/change/verify (it does not sync a separate PKCS#11 or file PIN store: there is exactly one governing PIN backend, see 'xkey pin status') |
 
 ## xkey fido2 change-so-pin
@@ -1195,7 +1195,7 @@ Usage: `xkey fido2 start [flags]`
 | `--storage` | string | memory | Storage type: memory, file, or barrier |
 | `--storage-path` | string |  | Path for file storage and the authenticator profile (default: ~/.xkey/data/fido2, see --data-dir/XKEY_DATA_DIR) |
 | `--timeout` | duration | 30s | Timeout for user presence requests |
-| `--tpm-device` | string | /dev/tpmrm0 | TPM device path |
+| `--tpm-device` | string | /dev/tpmrm0 | TPM device path, swtpm socket path (*.sock) or tcp://host:port address |
 | `--unified-pin` | bool | true | Propagate the host PIN service's user PIN to the virtual FIDO2 authenticator's CTAP2 PIN hash on every set/change/verify (it does not sync a separate PKCS#11 or file PIN store: there is exactly one governing PIN backend, see 'xkey pin status') |
 
 ## xkey fido2 status
@@ -2230,7 +2230,7 @@ Usage: `xkey secret-service [flags]`
 | `--bus` | string | session | D-Bus bus to own org.freedesktop.secrets on (session or system) |
 | `--data-dir` | string |  | data directory for barrier storage (default: ~/.xkey/data) |
 | `--strategy` | string |  | barrier seal strategy override (default: the strategy the barrier was initialized with) |
-| `--tpm-device` | string |  | TPM device path for the tpm2 strategy (default: $TPM_DEVICE_PATH or /dev/tpmrm0) |
+| `--tpm-device` | string |  | TPM device path, swtpm socket path (*.sock) or tcp://host:port address for the tpm2 strategy (default: $TPM_DEVICE_PATH or /dev/tpmrm0) |
 
 ## xkey ssh
 

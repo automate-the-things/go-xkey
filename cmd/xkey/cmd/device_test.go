@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -30,6 +31,7 @@ func TestPhoneConfig_LoadSave(t *testing.T) {
 	tempDir := t.TempDir()
 	originalHome := os.Getenv("HOME")
 	t.Setenv("HOME", tempDir)
+	t.Setenv("XKEY_HOME", filepath.Join(tempDir, ".xkey"))
 	defer os.Setenv("HOME", originalHome)
 
 	// Create the .xkey directory
@@ -76,6 +78,7 @@ func TestPhoneConfig_LoadNotExist(t *testing.T) {
 	tempDir := t.TempDir()
 	originalHome := os.Getenv("HOME")
 	t.Setenv("HOME", tempDir)
+	t.Setenv("XKEY_HOME", filepath.Join(tempDir, ".xkey"))
 	defer os.Setenv("HOME", originalHome)
 
 	// Loading should return os.ErrNotExist
@@ -194,6 +197,7 @@ func TestPhoneListCmd_NoDevices(t *testing.T) {
 	tempDir := t.TempDir()
 	originalHome := os.Getenv("HOME")
 	t.Setenv("HOME", tempDir)
+	t.Setenv("XKEY_HOME", filepath.Join(tempDir, ".xkey"))
 	defer os.Setenv("HOME", originalHome)
 
 	// Capture stdout
@@ -217,6 +221,7 @@ func TestPhoneListCmd_WithDevices(t *testing.T) {
 	tempDir := t.TempDir()
 	originalHome := os.Getenv("HOME")
 	t.Setenv("HOME", tempDir)
+	t.Setenv("XKEY_HOME", filepath.Join(tempDir, ".xkey"))
 	defer os.Setenv("HOME", originalHome)
 
 	// Create config directory
@@ -265,6 +270,7 @@ func TestPhoneStatusCmd_NoDevices(t *testing.T) {
 	tempDir := t.TempDir()
 	originalHome := os.Getenv("HOME")
 	t.Setenv("HOME", tempDir)
+	t.Setenv("XKEY_HOME", filepath.Join(tempDir, ".xkey"))
 	defer os.Setenv("HOME", originalHome)
 
 	// Capture stdout
@@ -288,6 +294,7 @@ func TestPhoneUnpairCmd_NotPaired(t *testing.T) {
 	tempDir := t.TempDir()
 	originalHome := os.Getenv("HOME")
 	t.Setenv("HOME", tempDir)
+	t.Setenv("XKEY_HOME", filepath.Join(tempDir, ".xkey"))
 	defer os.Setenv("HOME", originalHome)
 
 	err := runDeviceUnpair(deviceUnpairCmd, []string{"NonExistent"})
@@ -299,6 +306,7 @@ func TestPhoneUnpairCmd_DeviceNotFound(t *testing.T) {
 	tempDir := t.TempDir()
 	originalHome := os.Getenv("HOME")
 	t.Setenv("HOME", tempDir)
+	t.Setenv("XKEY_HOME", filepath.Join(tempDir, ".xkey"))
 	defer os.Setenv("HOME", originalHome)
 
 	// Create config directory and file
@@ -323,6 +331,7 @@ func TestPhoneStatusCmd_WithDevices(t *testing.T) {
 	tempDir := t.TempDir()
 	originalHome := os.Getenv("HOME")
 	t.Setenv("HOME", tempDir)
+	t.Setenv("XKEY_HOME", filepath.Join(tempDir, ".xkey"))
 	defer os.Setenv("HOME", originalHome)
 
 	require.NoError(t, os.MkdirAll(filepath.Join(tempDir, ".xkey"), 0700))
@@ -351,6 +360,7 @@ func TestPhoneStatusCmd_FiltersByDeviceFlag(t *testing.T) {
 	tempDir := t.TempDir()
 	originalHome := os.Getenv("HOME")
 	t.Setenv("HOME", tempDir)
+	t.Setenv("XKEY_HOME", filepath.Join(tempDir, ".xkey"))
 	defer os.Setenv("HOME", originalHome)
 
 	require.NoError(t, os.MkdirAll(filepath.Join(tempDir, ".xkey"), 0700))
@@ -380,6 +390,7 @@ func TestPhoneStatusCmd_FiltersByDeviceFlag(t *testing.T) {
 func TestPhoneStatusCmd_UnknownDeviceFlag(t *testing.T) {
 	tempDir := t.TempDir()
 	t.Setenv("HOME", tempDir)
+	t.Setenv("XKEY_HOME", filepath.Join(tempDir, ".xkey"))
 
 	require.NoError(t, os.MkdirAll(filepath.Join(tempDir, ".xkey"), 0700))
 	cfg := &DevicesConfig{
@@ -403,12 +414,87 @@ func TestPhoneStatusCmd_UnknownDeviceFlag(t *testing.T) {
 	assert.Empty(t, buf.String(), "an unknown name must print no header")
 }
 
+// TestPhoneStatusCmd_NamedLookup checks that --device is a lookup whenever it
+// is given: with no devices file, with an empty list and with an empty name. A
+// name that no stored device has is an error with nothing on stdout.
+func TestPhoneStatusCmd_NamedLookup(t *testing.T) {
+	empty := &DevicesConfig{}
+	stored := &DevicesConfig{Devices: []PairedDevice{
+		{Name: "Office Phone", Address: "AA:BB:CC:DD:EE:FF"},
+		{Name: "Home Phone", Address: "11:22:33:44:55:66"},
+	}}
+	unnamed := &DevicesConfig{Devices: []PairedDevice{
+		{Name: "Office Phone", Address: "AA:BB:CC:DD:EE:FF"},
+		{Name: "", Address: "11:22:33:44:55:66"},
+	}}
+
+	tests := []struct {
+		name       string
+		cfg        *DevicesConfig // nil: no devices file
+		args       []string
+		wantErr    error
+		wantOut    string // the whole of stdout, when set
+		contains   []string
+		notContain []string
+	}{
+		{name: "missing file, named", args: []string{"--device", "Pixel"}, wantErr: ErrDeviceNotFound},
+		{name: "missing file, empty name", args: []string{"--device="}, wantErr: ErrDeviceNotFound},
+		{name: "missing file, no flag", wantOut: "No paired devices.\n"},
+		{name: "empty list, named", cfg: empty, args: []string{"--device", "Pixel"}, wantErr: ErrDeviceNotFound},
+		{name: "empty list, empty name", cfg: empty, args: []string{"--device="}, wantErr: ErrDeviceNotFound},
+		{name: "empty list, no flag", cfg: empty, wantOut: "No paired devices.\n"},
+		{name: "stored devices, empty name", cfg: stored, args: []string{"--device="}, wantErr: ErrDeviceNotFound},
+		{name: "stored devices, no flag", cfg: stored, contains: []string{"Office Phone", "Home Phone"}},
+		{
+			name: "stored device without a name, empty name", cfg: unnamed, args: []string{"--device="},
+			contains: []string{"11:22:33:44:55:66"}, notContain: []string{"Office Phone"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tempDir := t.TempDir()
+			t.Setenv("HOME", tempDir)
+			t.Setenv("XKEY_HOME", filepath.Join(tempDir, ".xkey"))
+			if tc.cfg != nil {
+				require.NoError(t, saveDevicesConfig(tc.cfg))
+			}
+
+			// A fresh command, so that the parsed arguments alone decide
+			// whether the flag is Changed.
+			cmd := &cobra.Command{Use: "status", RunE: runDeviceStatus, SilenceErrors: true, SilenceUsage: true}
+			cmd.Flags().String("device", "", "")
+			var stdout bytes.Buffer
+			cmd.SetOut(&stdout)
+			cmd.SetArgs(append([]string{}, tc.args...))
+
+			err := cmd.Execute()
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				assert.Empty(t, stdout.String(), "a failed lookup must print nothing")
+				return
+			}
+			require.NoError(t, err)
+			if tc.wantOut != "" {
+				assert.Equal(t, tc.wantOut, stdout.String())
+			}
+			for _, want := range tc.contains {
+				assert.Contains(t, stdout.String(), want)
+			}
+			for _, unwanted := range tc.notContain {
+				assert.NotContains(t, stdout.String(), unwanted)
+			}
+		})
+	}
+}
+
 // TestPhoneStatusCmd_SaysStoredRecordOnly checks that the help and the output
 // say that the command shows the stored pairing record and does not check the
 // connection.
 func TestPhoneStatusCmd_SaysStoredRecordOnly(t *testing.T) {
 	tempDir := t.TempDir()
 	t.Setenv("HOME", tempDir)
+	t.Setenv("XKEY_HOME", filepath.Join(tempDir, ".xkey"))
 
 	require.NoError(t, os.MkdirAll(filepath.Join(tempDir, ".xkey"), 0700))
 	require.NoError(t, saveDevicesConfig(&DevicesConfig{
@@ -438,6 +524,7 @@ func TestPhoneUnpairCmd_ForceRemovesDevice(t *testing.T) {
 	tempDir := t.TempDir()
 	originalHome := os.Getenv("HOME")
 	t.Setenv("HOME", tempDir)
+	t.Setenv("XKEY_HOME", filepath.Join(tempDir, ".xkey"))
 	defer os.Setenv("HOME", originalHome)
 
 	require.NoError(t, os.MkdirAll(filepath.Join(tempDir, ".xkey"), 0700))
@@ -494,6 +581,8 @@ func TestGetPhoneConfigPath(t *testing.T) {
 	tempDir := t.TempDir()
 	originalHome := os.Getenv("HOME")
 	t.Setenv("HOME", tempDir)
+	t.Setenv("XKEY_HOME", "") // the ~/.xkey fallback is what is checked here
+	t.Setenv("SUDO_USER", "")
 	defer os.Setenv("HOME", originalHome)
 
 	path, err := getDevicesConfigPath()
@@ -507,6 +596,7 @@ func TestPhoneConfig_MultipleDevices(t *testing.T) {
 	tempDir := t.TempDir()
 	originalHome := os.Getenv("HOME")
 	t.Setenv("HOME", tempDir)
+	t.Setenv("XKEY_HOME", filepath.Join(tempDir, ".xkey"))
 	defer os.Setenv("HOME", originalHome)
 
 	// Create config directory
