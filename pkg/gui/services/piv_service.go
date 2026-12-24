@@ -178,13 +178,19 @@ type CCIDBackendNotifier func(backend string)
 type PIVService struct {
 	ctx context.Context
 
-	// mu guards client, backend and localBackend: the app can connect to a
-	// server, and the page can choose another backend, while the IPC server
-	// reads them.
+	// mu guards client, backend, localBackend, chosenToken and tokenManager:
+	// the app can connect to a server, and the page can choose another backend,
+	// while the IPC server reads them. It is not held during a call to a token
+	// or a server.
 	mu           sync.RWMutex
 	client       transport.Client
 	backend      string
 	localBackend string
+	// chosenToken is the token that localBackend named when it was chosen.
+	chosenToken tokenIdentity
+	// tokenManager returns the manager of the token connections. Without it, no
+	// token can be shown to be the chosen one.
+	tokenManager func() xkms.PKCS11Manager
 
 	localEnabled     bool
 	localCAAvailable bool
@@ -225,9 +231,22 @@ func (s *PIVService) SetLocalEnabled(enabled bool) {
 // SetLocalBackend configures the local backend name used when delegating
 // to the xkms PIV manager.
 func (s *PIVService) SetLocalBackend(backend string) {
+	token := s.tokenOf(backend)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.localBackend = backend
+	s.localBackend, s.chosenToken = backend, token
+}
+
+// UsePKCS11Connections lets piv see which tokens are connected in tokens. It
+// is a function, not a method, because the methods of both services are bound to
+// the frontend. It does nothing without one of the services.
+func UsePKCS11Connections(piv *PIVService, tokens *PKCS11Service) {
+	if piv == nil || tokens == nil {
+		return
+	}
+	piv.mu.Lock()
+	defer piv.mu.Unlock()
+	piv.tokenManager = tokens.GetManager
 }
 
 // SetCCIDNotifier registers a callback that is invoked whenever the active
@@ -259,9 +278,10 @@ func (s *PIVService) SetLocalCAAvailable(available bool) {
 // If a CCID notifier is registered, it is called to keep the CCID bridge
 // in sync with the selected backend.
 func (s *PIVService) SetBackend(backend string) {
+	token := s.tokenOf(backend)
 	s.mu.Lock()
 	s.backend = backend
-	s.localBackend = backend
+	s.localBackend, s.chosenToken = backend, token
 	s.mu.Unlock()
 	// Outside the lock: the notifier may ask for the backend.
 	if s.ccidNotifier != nil {
@@ -1006,9 +1026,11 @@ func (s *PIVService) isRemoteBackend(registryID string) bool {
 }
 
 // slotBackend is the backend of this computer that is chosen for PIV: its ID,
-// and the name under which the xkms library knows it.
+// the name under which the xkms library knows it, and the token it named when
+// it was chosen.
 type slotBackend struct {
 	id, name string
+	token    tokenIdentity
 }
 
 // slotKey is the key in a PIV slot of backend, with the ID a request can name.
@@ -1024,13 +1046,13 @@ type slotKey struct {
 // backend.
 func (s *PIVService) localSlotBackend(slot string) (slotBackend, error) {
 	s.mu.RLock()
-	connected, chosen := s.client != nil, s.localBackend
+	connected, chosen, token := s.client != nil, s.localBackend, s.chosenToken
 	s.mu.RUnlock()
 	if connected || s.isRemoteBackend(chosen) {
 		// Before the name is resolved, which can call the server.
 		return slotBackend{}, &WrappedError{Msg: "piv_service: slot " + slot, Err: ipc.ErrPIVSelectionOnServer}
 	}
-	backend := slotBackend{id: chosen, name: s.resolveXKMSBackendName(chosen)}
+	backend := slotBackend{id: chosen, name: s.resolveXKMSBackendName(chosen), token: token}
 	var err error
 	switch {
 	case backend.name == "":
@@ -1064,9 +1086,10 @@ func (s *PIVService) localSlotKey(ctx context.Context, slot string) (slotKey, er
 	return key, nil
 }
 
-// checkToken returns an error if backend is a PKCS#11 token and the connected
-// token is another one. xkms knows every token by one name, which belongs to
-// the token connected last.
+// checkToken returns an error if backend is a PKCS#11 token and the token that
+// is connected now is not shown to be the one that was chosen. xkms knows every
+// token by one name, which belongs to the token connected last and stays after
+// that token is disconnected.
 func (s *PIVService) checkToken(backend slotBackend) error {
 	registered, err := xkms.GetBackend(backend.name)
 	if err != nil {
@@ -1079,10 +1102,46 @@ func (s *PIVService) checkToken(backend slotBackend) error {
 	if registered.Type() != xkms.StorePKCS11 {
 		return nil
 	}
-	if token, ok := connectedTokenOf(registered); !ok || !s.isChosenToken(backend.id, token) {
+	chosen := backend.token
+	if token, ok := connectedTokenOf(registered); !ok || token != chosen.connectedToken {
+		return ipc.ErrPIVTokenNotChosen
+	}
+	present, err := s.presentToken(chosen.module, chosen.slot)
+	if err != nil {
+		return &SentinelCauseError{Sentinel: ipc.ErrPIVTokenNotChosen, Cause: err}
+	}
+	if chosen.serial == "" || present.Serial != chosen.serial || present.Label != chosen.label {
 		return ipc.ErrPIVTokenNotChosen
 	}
 	return nil
+}
+
+// presentToken reads from the module which token is in slot now. It fails if
+// the app has no connection to that slot.
+func (s *PIVService) presentToken(module string, slot uint) (*xkms.PKCS11SlotInfo, error) {
+	s.mu.RLock()
+	tokenManager := s.tokenManager
+	s.mu.RUnlock()
+	if tokenManager == nil {
+		return nil, ErrPKCS11ServiceNotInitialized
+	}
+	manager := tokenManager()
+	if manager == nil {
+		return nil, ErrPKCS11ServiceNotInitialized
+	}
+	if _, err := manager.GetConnection(module, slot); err != nil {
+		return nil, err
+	}
+	slots, err := manager.RefreshSlots(module)
+	if err != nil {
+		return nil, err
+	}
+	for i := range slots {
+		if slots[i].SlotID == slot && slots[i].TokenPresent {
+			return &slots[i], nil
+		}
+	}
+	return nil, ErrPKCS11SlotNotFound
 }
 
 // checkTokenCertificate returns an error if backend is a PKCS#11 token and the
@@ -1105,43 +1164,56 @@ func (s *PIVService) checkTokenCertificate(ctx context.Context, backend slotBack
 	return s.checkToken(backend)
 }
 
-// isChosenToken reports whether token is the one the backend ID chosen names:
-// the token in one slot of a module, or the only token of a module. Only the
-// registry entry of the token's slot can show that.
-func (s *PIVService) isChosenToken(chosen string, token connectedToken) bool {
-	if s.registry == nil {
-		return false
-	}
-	entryID := slotBackendID(chosen, token.slot)
-	wholeModule := !strings.HasSuffix(chosen, slotBackendID("", token.slot))
-	if !wholeModule {
-		entryID = chosen
-	}
-	entry, err := s.registry.Get(entryID)
-	if err != nil ||
-		entry.Metadata["library_path"] != token.library ||
-		entry.Metadata["token_label"] != token.label ||
-		entry.Metadata[slotBackendMetadataKey] != strconv.FormatUint(uint64(token.slot), 10) {
-		return false
-	}
-	if !wholeModule {
-		return true
-	}
-	// The metadata of an entry that is not of a slot can change at any time,
-	// so the ID is checked first.
-	for _, other := range s.registry.List() {
-		if other.ID != entryID && strings.HasPrefix(other.ID, chosen+"-slot-") &&
-			(other.Metadata["token_label"] != "" || other.Metadata["token_serial"] != "") {
-			return false
-		}
-	}
-	return true
-}
-
 // connectedToken says which token a PKCS#11 backend is connected to.
 type connectedToken struct {
 	library, label string
 	slot           uint
+}
+
+// tokenIdentity is the token in a slot of a PKCS#11 module. The serial number
+// tells it from another token that is put in the same slot.
+type tokenIdentity struct {
+	connectedToken
+	module, serial string
+}
+
+// tokenOf returns the token that the backend ID chosen names, as the registry
+// lists it now: the token in one slot of a module, or the only token of a
+// module. It is empty if there is no such token, or more than one. The metadata
+// of an entry that is not of a slot can change at any time, so only entries with
+// the ID of a slot are read.
+func (s *PIVService) tokenOf(chosen string) tokenIdentity {
+	if s.registry == nil {
+		return tokenIdentity{}
+	}
+	var found tokenIdentity
+	for _, entry := range s.registry.List() {
+		if !strings.Contains(entry.ID, "-slot-") || !strings.HasPrefix(entry.ID, chosen) {
+			continue
+		}
+		slot, err := strconv.ParseUint(entry.Metadata[slotBackendMetadataKey], 10, 0)
+		module := entry.Metadata["module_id"]
+		if err != nil || entry.ID != slotBackendID(module, uint(slot)) {
+			continue
+		}
+		token := tokenIdentity{
+			connectedToken: connectedToken{
+				library: entry.Metadata["library_path"], label: entry.Metadata["token_label"], slot: uint(slot),
+			},
+			module: module, serial: entry.Metadata["token_serial"],
+		}
+		if entry.ID == chosen {
+			return token
+		}
+		if module != chosen || token.label == "" && token.serial == "" {
+			continue // of another module, or not a token that can be used
+		}
+		if found != (tokenIdentity{}) {
+			return tokenIdentity{}
+		}
+		found = token
+	}
+	return found
 }
 
 // connectedTokenOf reads the token from the configuration of the backend's key

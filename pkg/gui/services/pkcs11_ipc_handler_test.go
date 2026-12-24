@@ -25,7 +25,9 @@ import (
 	"encoding/pem"
 	"errors"
 	"math/big"
+	"slices"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -366,6 +368,45 @@ type pivIPCFixture struct {
 	piv              *PIVService
 	sealed           atomic.Bool
 	handler          *PKCS11IPCHandler
+
+	// tokens is the service over the tokens of "module": present holds those
+	// that are in a slot, and connected the slots the app is connected to.
+	tokens      *PKCS11Service
+	present     []xkms.PKCS11SlotInfo
+	connectedMu sync.Mutex
+	connected   map[uint]bool
+}
+
+// serialOf returns the serial number of the token with label.
+func serialOf(label string) string { return "serial of " + label }
+
+// useTokenManager gives the PIV service a manager of the tokens in f.present.
+func (f *pivIPCFixture) useTokenManager() {
+	f.connected = map[uint]bool{}
+	f.tokens = newPKCS11ServiceWithMock(&pkcs11MockManager{
+		refreshSlotsFn: func(string) ([]xkms.PKCS11SlotInfo, error) { return f.present, nil },
+		getConnectionFn: func(module string, slot uint) (*xkms.PKCS11Connection, error) {
+			f.connectedMu.Lock()
+			defer f.connectedMu.Unlock()
+			if module != "module" || !f.connected[slot] {
+				return nil, errors.New("no connection")
+			}
+			return &xkms.PKCS11Connection{ModuleID: module, SlotID: slot}, nil
+		},
+		disconnectFn: func(_ string, slot uint) error {
+			f.connectedMu.Lock()
+			defer f.connectedMu.Unlock()
+			delete(f.connected, slot)
+			return nil
+		},
+	})
+	UsePKCS11Connections(f.piv, f.tokens)
+}
+
+// putToken puts a token in slot of "module", in place of the one that is there.
+func (f *pivIPCFixture) putToken(slot uint, label, serial string) {
+	f.present = slices.DeleteFunc(f.present, func(info xkms.PKCS11SlotInfo) bool { return info.SlotID == slot })
+	f.present = append(f.present, xkms.PKCS11SlotInfo{SlotID: slot, Label: label, Serial: serial, TokenPresent: true})
 }
 
 func newPIVIPCFixture(t *testing.T) *pivIPCFixture {
@@ -386,6 +427,7 @@ func newPIVIPCFixture(t *testing.T) *pivIPCFixture {
 	f.piv = NewPIVService(nil, "software")
 	f.piv.SetLocalEnabled(true)
 	f.piv.SetContext(context.Background())
+	f.useTokenManager()
 	embedded, err := pkcs11svc.NewEmbeddedTransport()
 	require.NoError(t, err)
 	f.handler = NewPKCS11IPCHandler(embedded, testLogger(), f.sealed.Load, f.piv)
@@ -759,6 +801,8 @@ func (f *pivIPCFixture) connectModuleTokenAs(t *testing.T, name string, slot int
 	t.Helper()
 	token := f.connectToken(t, name)
 	configure(token, &slotTokenConfig{Library: "/lib/module.so", Slot: &slot, TokenLabel: label})
+	f.putToken(uint(slot), label, serialOf(label))
+	f.connected[uint(slot)] = true
 	return token
 }
 
@@ -796,6 +840,9 @@ func (f *pivIPCFixture) listModuleTokensAs(t *testing.T, name string, labels ...
 		ids[slotBackendID("module", uint(slot))] = map[string]string{
 			"module_id": "module", "library_path": "/lib/module.so",
 			slotBackendMetadataKey: strconv.Itoa(slot), "token_label": label,
+		}
+		if label != "" {
+			ids[slotBackendID("module", uint(slot))]["token_serial"] = serialOf(label)
 		}
 	}
 	for id, metadata := range ids {
@@ -871,12 +918,90 @@ func TestPKCS11IPCHandler_PIVWithoutBackend_TokenNotShownToBeTheChosenOne(t *tes
 			f := newPIVIPCFixture(t)
 			f.listModuleTokens(t, "token a")
 			f.piv.SetBackendTypeFn(func(string) string { return "pkcs11" })
-			token := f.connectToken(t, "pkcs11")
+			token := f.connectModuleToken(t, 0, "token a") // the module shows the right token
 			token.fillSlot(t, "9a", "piv-9a", "9a")
+			token.provider = nil
 			tc.configure(token)
 			f.piv.SetBackend(tc.chosen)
 			f.requireRefused(t, ipc.ErrPIVTokenNotChosen)
 		})
+	}
+}
+
+// TestPKCS11IPCHandler_PIVWithoutBackend_TokenReplaced puts a token with the
+// same label in the slot of the chosen one.
+func TestPKCS11IPCHandler_PIVWithoutBackend_TokenReplaced(t *testing.T) {
+	f := newPIVIPCFixture(t)
+	registry := f.listModuleTokens(t, "token a")
+	first := f.connectModuleToken(t, 0, "token a").fillSlot(t, "9a", "piv-9a", "9a")
+	f.piv.SetBackend("module-slot-0")
+	f.requireSlot(t, "", "9a", first)
+
+	second := f.connectModuleToken(t, 0, "token a").fillSlot(t, "9a", "piv-9a", "9a")
+	f.putToken(0, "token a", "another serial")
+	entry, err := registry.Get("module-slot-0")
+	require.NoError(t, err)
+	entry.Metadata["token_serial"] = "another serial" // the page reads the slots again
+	f.requireRefused(t, ipc.ErrPIVTokenNotChosen)
+
+	// The user selects the token that is in the slot now.
+	f.piv.SetBackend("module-slot-0")
+	f.requireSlot(t, "", "9a", second)
+}
+
+func TestPKCS11IPCHandler_PIVWithoutBackend_TokenCannotBeRead(t *testing.T) {
+	for name, change := range map[string]func(*pivIPCFixture){
+		"another label": func(f *pivIPCFixture) { f.putToken(0, "token b", serialOf("token a")) },
+		"no serial":     func(f *pivIPCFixture) { f.putToken(0, "token a", "") },
+		"no token":      func(f *pivIPCFixture) { f.present[0].TokenPresent = false },
+		"no slot":       func(f *pivIPCFixture) { f.present = nil },
+		"module fails": func(f *pivIPCFixture) {
+			f.tokens.manager.(*pkcs11MockManager).refreshSlotsFn = nil
+		},
+		"no manager":             func(f *pivIPCFixture) { f.tokens.SetManager(nil) },
+		"no serial when chosen":  func(f *pivIPCFixture) { f.chooseTokenWithoutSerial() },
+		"never read when chosen": func(f *pivIPCFixture) { f.piv.SetRegistry(nil); f.piv.SetBackend("module-slot-0") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newPIVIPCFixture(t)
+			f.listModuleTokens(t, "token a")
+			f.piv.SetBackendTypeFn(func(string) string { return "pkcs11" })
+			inSlot := f.connectModuleToken(t, 0, "token a").fillSlot(t, "9a", "piv-9a", "9a")
+			f.piv.SetBackend("module-slot-0")
+			f.requireSlot(t, "", "9a", inSlot)
+			change(f)
+			f.requireRefused(t, ipc.ErrPIVTokenNotChosen)
+		})
+	}
+}
+
+// chooseTokenWithoutSerial chooses the token in slot 0 when neither the
+// registry nor the token gives a serial number.
+func (f *pivIPCFixture) chooseTokenWithoutSerial() {
+	for _, entry := range f.piv.registry.List() {
+		delete(entry.Metadata, "token_serial")
+	}
+	f.putToken(0, "token a", "")
+	f.piv.SetBackend("module-slot-0")
+}
+
+// TestPKCS11IPCHandler_PIVWithoutBackend_TokenDisconnected sends both requests
+// over the socket directly after the app disconnects the token, while xkms
+// still has the token under its name.
+func TestPKCS11IPCHandler_PIVWithoutBackend_TokenDisconnected(t *testing.T) {
+	f := newPIVIPCFixture(t)
+	f.listModuleTokens(t, "token a")
+	inSlot := f.connectModuleToken(t, 0, "token a").fillSlot(t, "9a", "piv-9a", "9a")
+	f.piv.SetBackend("module-slot-0")
+	f.requireSlot(t, "", "9a", inSlot)
+	socketPath := f.serveIPC(t)
+	assert.Empty(t, requestIPC(t, socketPath, pivSignPayload()).Error)
+
+	require.NoError(t, f.tokens.Disconnect("module", 0))
+	for _, payload := range []*ipc.PKCS11Payload{pivSignPayload(), pivCertificatePayload()} {
+		resp := requestIPC(t, socketPath, payload)
+		assert.Equal(t, ipc.ErrPIVTokenNotChosen.Error(), resp.Error, payload.Action)
+		assert.Nil(t, resp.PKCS11, payload.Action)
 	}
 }
 

@@ -93,6 +93,22 @@ func requestIPC(t *testing.T, socketPath string, payload *ipc.PKCS11Payload) *ip
 	return &resp
 }
 
+// pivCertificatePayload requests the certificate in slot 9a without a backend.
+func pivCertificatePayload() *ipc.PKCS11Payload {
+	return &ipc.PKCS11Payload{
+		Action:            ipc.ActionGetPIVCertificate,
+		GetPIVCertificate: &transport.GetPIVCertificateRequest{Slot: "9a", Format: "pem"},
+	}
+}
+
+// pivSignPayload requests a signature by the key in slot 9a without a backend.
+func pivSignPayload() *ipc.PKCS11Payload {
+	return &ipc.PKCS11Payload{
+		Action: ipc.ActionSign,
+		Sign:   &transport.SignRequest{KeyID: "piv-9a", Data: []byte("d"), Hash: "SHA-256"},
+	}
+}
+
 // TestPKCS11IPC_PIVRefusals_ReachTheClient checks the message a client reads
 // when a PIV request without a backend is refused: one fixed text for each
 // reason, with no detail of the backend.
@@ -146,8 +162,8 @@ func TestPKCS11IPC_PIVRefusals_ReachTheClient(t *testing.T) {
 				payload *ipc.PKCS11Payload
 				want    error
 			}{
-				{&ipc.PKCS11Payload{Action: ipc.ActionGetPIVCertificate, GetPIVCertificate: &transport.GetPIVCertificateRequest{Slot: "9a", Format: "pem"}}, tc.wantCert},
-				{&ipc.PKCS11Payload{Action: ipc.ActionSign, Sign: &transport.SignRequest{KeyID: "piv-9a", Data: []byte("d"), Hash: "SHA-256"}}, tc.wantSign},
+				{pivCertificatePayload(), tc.wantCert},
+				{pivSignPayload(), tc.wantSign},
 			} {
 				if request.payload.Action == ipc.ActionSign && tc.beforeSign != nil {
 					tc.beforeSign(f)
