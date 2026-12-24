@@ -751,9 +751,10 @@ integration-test-gadget:
 
 .PHONY: integration-test-ble
 ## integration-test-ble: Run virtual-hardware BLE integration tests (privileged Docker + host netns)
-integration-test-ble:
+integration-test-ble: stage-gomodauth
 	@echo "$(CYAN)$(BOLD)Running BLE integration tests (virtual HCI controllers)...$(RESET)"
-	@docker compose -f test/integration/ble/docker-compose.yml up --build --abort-on-container-exit --exit-code-from ble-tests
+	@GOMODAUTH="$$(cat $(MODULE_ENV_FILE))" \
+		docker compose -f test/integration/ble/docker-compose.yml up --build --abort-on-container-exit --exit-code-from ble-tests
 	@echo "$(GREEN)BLE integration tests passed$(RESET)"
 
 .PHONY: integration-test-xkmsd

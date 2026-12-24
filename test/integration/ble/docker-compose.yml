@@ -16,6 +16,10 @@ services:
     build:
       context: ../../..
       dockerfile: test/integration/ble/Dockerfile
+      # Optional, for the module download only; see the end of this file.
+      secrets:
+        - goproxy
+        - gomodauth
     # Privileged plus CAP_NET_ADMIN: loading hci_vhci and attaching emulated
     # controllers to it are host-kernel operations.
     privileged: true
@@ -37,3 +41,13 @@ services:
       # starting a second daemon that could not register an adapter. When the
       # host has none, the entrypoint starts its own.
       - /run/dbus:/host/run/dbus:ro
+
+# Build secrets, read from the environment of the caller. An unset variable is
+# an empty secret, and the build then uses Go's default module proxy.
+# GO_BUILD_PROXY is a GOPROXY value. GOMODAUTH is the content of the file
+# `make stage-gomodauth` writes; `make integration-test-ble` passes both.
+secrets:
+  goproxy:
+    environment: GO_BUILD_PROXY
+  gomodauth:
+    environment: GOMODAUTH
