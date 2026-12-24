@@ -219,7 +219,7 @@ type OIDCService struct {
 	refreshProcs  map[string]*refreshProcess
 
 	// generations counts, for each provider name, how often its provider was
-	// added, deleted or given another configuration for its refresh. A name is
+	// deleted or given another configuration for its refresh. A name is
 	// never removed, so a provider that is added again is told apart from the
 	// one before it. providersMu guards it.
 	generations map[string]uint64
@@ -642,18 +642,12 @@ func (s *OIDCService) DeleteProvider(name string) error {
 	return s.saveProvidersOrRestore(previous)
 }
 
-// renewGenerations gives a new generation to every provider that was added,
-// deleted or given another configuration for its refresh since the list was
-// previous.
+// renewGenerations gives a new generation to every provider that was deleted or
+// given another configuration for its refresh since the list was previous.
 // Caller must hold s.providersMu for writing.
 func (s *OIDCService) renewGenerations(previous map[string]*OIDCProviderEntry) {
 	for name, before := range previous {
 		if now, listed := s.providers[name]; !listed || !sameRefresh(before, now) {
-			s.generations[name]++
-		}
-	}
-	for name := range s.providers {
-		if _, listed := previous[name]; !listed {
 			s.generations[name]++
 		}
 	}
