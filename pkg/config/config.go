@@ -296,15 +296,16 @@ type trustBootstrapIssue struct {
 // they can use the default encoding.
 type trustBootstrapFields TrustBootstrapConfig
 
-// UnmarshalMapstructure decodes the section by the rules of the load. A value
+// UnmarshalMapstructure decodes the section. It converts no type, unlike the
+// load of the other sections: an unquoted 0 is not a duration. Only a text for
+// a list is split at its commas, the form an environment variable has. A value
 // of the wrong type does not fail the load, because most commands never read
 // this section; DecodeError returns it.
 func (c *TrustBootstrapConfig) UnmarshalMapstructure(input any) error {
 	decoder, err := mapstructure.NewDecoder(&mapstructure.DecoderConfig{
-		DecodeHook:       stringToWeakSliceHookFunc(","),
-		WeaklyTypedInput: true,
-		RootName:         "trust.bootstrap",
-		Result:           (*trustBootstrapFields)(c),
+		DecodeHook: stringToWeakSliceHookFunc(","),
+		RootName:   "trust.bootstrap",
+		Result:     (*trustBootstrapFields)(c),
 	})
 	if err == nil {
 		err = decoder.Decode(input)
