@@ -231,6 +231,18 @@ TIER=$(sed -nE 's/^  CI_FULL_TIER: \$\{\{ (.*) \}\}$/\1/p' "$CI")
 has_tier() { case $(job | grep '^    if: ') in *" && $TIER }}") echo yes ;; *) echo no ;; esac; }
 eq "CI_FULL_TIER is read" yes "$([ -n "$TIER" ] && echo yes || echo no)"
 eq "its if: ends with CI_FULL_TIER's expression" yes "$(has_tier)"
+# forge prints whether github.com is a condition of its own in the job's if:,
+# which no `||` outside parentheses can go round.
+forge() {
+	local terms
+	terms=$(job | sed -nE 's/^    if: \$\{\{ (.*) \}\}$/\1/p' | sed -E ':a; s/\([^()]*\)//; ta')
+	case " && $terms && " in
+	*'||'*) echo no ;;
+	*" && github.server_url == 'https://github.com' && "*) echo yes ;;
+	*) echo no ;;
+	esac
+}
+eq "its if: takes github.com only" yes "$(forge)"
 eq "the masks come directly after the checkout" \
 	"uses: actions/checkout|name: Mask the forge credentials|name: Mask the LAN addresses|name: Load uhid on the runner" \
 	"$(job | sed -nE 's/^      - ([^@]*).*/\1/p' | head -n 4 | paste -sd '|')"
@@ -257,13 +269,13 @@ eq "it calls load, install and test, in this order and with no other key" "$CALL
 eq "a failure of a step fails the job" "" "$(loose)"
 
 section "ci.yml: a job that does not run the tests, or passes when they fail"
-# fault NAME SED: the two checks above refuse a copy of ci.yml with this edit.
+# fault NAME SED: one of the checks above refuses a copy of ci.yml with this edit.
 fault() {
 	local CI=$CI
 	sed -E "$2" "$CI" >"${WORK:?}/ci.yml"
 	if cmp -s "$CI" "$WORK/ci.yml"; then no "$1" "a changed copy" "the same file"; return; fi
 	CI="$WORK/ci.yml"
-	if [ "$(calls)" = "$CALLS" ] && [ -z "$(loose)" ]; then no "$1" "refused" "accepted"; else ok "$1"; fi
+	if [ "$(calls)" = "$CALLS" ] && [ -z "$(loose)" ] && [ "$(forge)" = yes ]; then no "$1" "refused" "accepted"; else ok "$1"; fi
 }
 CALL='^        run: scripts\/ci\/run-fido2-uhid\.sh'
 fault "no call of test" "/$CALL test\$/d"
@@ -277,6 +289,9 @@ fault "a condition on the step" "s/$CALL test\$/        if: false\n&/"
 fault "continue-on-error on the job" 's/^  fido2-uhid:$/&\n    continue-on-error: true/'
 fault "a default shell for the job" 's/^  fido2-uhid:$/&\n    defaults: { run: { shell: "bash {0}" } }/'
 fault "a default shell for the workflow" 's/^env:$/defaults: { run: { shell: "bash {0}" } }\n&/'
+FORGE="github\.server_url == 'https:\/\/github\.com'"
+fault "no forge condition" "/^  fido2-uhid:\$/,/^    steps:/s/ && $FORGE//"
+fault "a way round the forge condition" "/^  fido2-uhid:\$/,/^    steps:/s/ && $FORGE/ || $FORGE/"
 
 section "CI Gate on the result of the job"
 gate success
@@ -287,6 +302,17 @@ eq "a skip on the fast tier passes" 0 "$RC"
 has "it says why" "SKIP fido2-uhid (full tier not selected)"
 gate skipped DOCS_ONLY=true INTEGRATION_SEL=false
 eq "a skip on a docs-only ci:full pull request passes" 0 "$RC"
+# On another forge the job always skips.
+for t in "PULL=true" "PULL=false QUEUE=true" "PULL=false DIFF_EVENT=false"; do
+	# shellcheck disable=SC2086 # one word for each variable
+	gate skipped SERVER_URL=https://forge.example $t
+	eq "a skip on another forge passes ($t)" 0 "$RC"
+	has "it says why" "SKIP fido2-uhid (github.com only)"
+done
+for r in failure cancelled; do
+	gate "$r" SERVER_URL=https://forge.example
+	fails "$r on another forge fails" "$RC"
+done
 gate skipped
 fails "a skip on a ci:full pull request fails" "$RC"
 has "it names the job" "FAIL fido2-uhid (skipped)"

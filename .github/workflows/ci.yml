@@ -5764,16 +5764,17 @@ jobs:
   # CUSTOMIZE (go-xkey, #98): the FIDO2 tests that register and sign through
   # the running daemon. They need /dev/uhid, which the toolchain image's
   # container does not have, so the job runs on the hosted runner itself and
-  # loads the module there. It fails when the device is missing and when one
+  # loads the module there. Only on github.com: the job changes its machine,
+  # so it takes one that is thrown away; elsewhere it skips. It fails when the device is missing and when one
   # of the tests did not pass, a skip included. The tests and xkey need no
   # system library under these tags, only fido2-token. Full tier: the
   # `if:` ends with CI_FULL_TIER's expression, so a fast-tier pull request
-  # takes no runner, and CI Gate checks the job as `full`. Not in MQ_PROOF_JOBS, for the reason xkey-legs gives.
+  # takes no runner, and CI Gate checks the job as `hosted`. Not in MQ_PROOF_JOBS, for the reason xkey-legs gives.
   fido2-uhid:
     name: FIDO2 daemon tests [uhid]
     runs-on: ubuntu-latest
     needs: [preflight]
-    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
+    if: ${{ !cancelled() && github.server_url == 'https://github.com' && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -6157,7 +6158,12 @@ jobs:
               case "${MQ_SKIP}" in *",$j,"*) ;; *) return 1;; esac
             done
           }
-          check() { # <job> <result> <pr|code|scoped|full|pull|nightly|diff|once> [merge queue key, default <job>]
+          check() { # <job> <result> <pr|code|scoped|full|hosted|pull|nightly|diff|once> [merge queue key, default <job>]
+            # CUSTOMIZE (go-xkey, #98): a `hosted` job's if: takes github.com
+            # only. There it is a `full` job; on another forge it may skip.
+            if [ "$3" = hosted ] && [ "${SERVER_URL}" = https://github.com ]; then
+              set -- "$1" "$2" full "${4:-$1}"
+            fi
             case "$2" in
               success) echo "OK   $1";;
               skipped)
@@ -6169,6 +6175,8 @@ jobs:
                   echo "SKIP $1 (tree proven by run ${PROOF})"
                 elif mqproven "${4:-$1}"; then
                   echo "SKIP $1 (tree tested by pull_request run ${MQ_PROOF})"
+                elif [ "$3" = hosted ]; then
+                  echo "SKIP $1 (github.com only)"
                 elif [ "$3" = diff ] && [ "${DIFF_EVENT}" != true ]; then
                   echo "SKIP $1 (pull_request and merge_group only)"
                 elif [ "$3" = code ] && [ "${DOCS_ONLY}" = true ]; then
@@ -6221,7 +6229,7 @@ jobs:
           check lint-gates  "${{ needs.lint-gates.result }}" scoped
           check xkey-legs   "${{ needs.xkey-legs.result }}" code   # CUSTOMIZE (go-xkey): its full-tier legs gate themselves inside the job
           check xkmsd-suites "${{ needs.xkmsd-suites.result }}" code   # CUSTOMIZE (go-xkey): full tier, gated inside the job as xkey-legs is
-          check fido2-uhid  "${{ needs.fido2-uhid.result }}" full   # CUSTOMIZE (go-xkey, #98): full tier, gated by the job's if:
+          check fido2-uhid  "${{ needs.fido2-uhid.result }}" hosted   # CUSTOMIZE (go-xkey, #98): full tier on github.com only, gated by the job's if:
           check frontend    "${{ needs.frontend.result }}" code   # CUSTOMIZE (go-xkey)
           check template-harness "${{ needs.template-harness.result }}" code   # v1.78
           check gitleaks    "${{ needs.gitleaks.result }}" diff   # v1.80
