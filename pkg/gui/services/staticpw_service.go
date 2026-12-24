@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"slices"
@@ -72,9 +73,10 @@ var (
 	// more password imports.
 	ErrStaticPWImportsShutDown = errors.New("staticpw_service: import refused, the app is closing")
 
-	// ErrStaticPWImportsLocked indicates that the encrypted volume is locked, or
-	// is being locked, and no password import can run.
-	ErrStaticPWImportsLocked = errors.New("staticpw_service: import refused, the encrypted volume is locked")
+	// ErrStaticPWImportsLocked indicates that the data directory is not the one
+	// the stores were opened on: the encrypted volume is locked or is being
+	// locked, or it was created, replaced or wiped since the app started.
+	ErrStaticPWImportsLocked = errors.New("staticpw_service: import refused, the encrypted volume is locked or was replaced; unlock it or restart xKey")
 
 	// ErrStaticPWBarrierSealed indicates the barrier is sealed and passwords cannot be accessed.
 	ErrStaticPWBarrierSealed = errors.New("staticpw_service: barrier is sealed, unlock required")
@@ -1253,26 +1255,47 @@ func StopPasswordImports(svc *StaticPasswordService) {
 // ShutdownPasswordImports does what StopPasswordImports does and then waits for
 // a write in progress, at most timeout; past it, it returns an error wrapping
 // context.DeadlineExceeded, and that write is told not to begin a file any more.
-// The GUI calls it before the barrier is sealed and the volume is locked. It is
-// a function, not a method, so that the window does not bind it.
+// The volume cannot be locked until that write has ended. The GUI calls it before
+// the barrier is sealed and the volume is locked. It is a function, not a method,
+// so that the window does not bind it.
 func ShutdownPasswordImports(svc *StaticPasswordService, timeout time.Duration) error {
 	svc.imports.shutdown()
-	if svc.imports.wait(timeout) {
+	idle := svc.imports.wait(timeout)
+	svc.imports.endWait()
+	if idle {
 		return nil
 	}
-	svc.imports.giveUpWrites()
 	return fmt.Errorf("staticpw_service: password import still writing after %s: %w", timeout, context.DeadlineExceeded)
 }
 
-// importGate stands between the password imports and their stores. It is closed
-// while the volume those stores are on is locked, and for good at shutdown.
-// Closing it stops the running imports: they write nothing more, not even when
-// it opens again.
+// importGate stands between the password imports and their stores, for one rule:
+// a write that was admitted ends in the data directory its stores were opened
+// on, or it does not happen.
+//
+//   - Each write holds a handle on that directory from before it begins until it
+//     has ended, and is refused when the directory at the path is another one. An
+//     open handle keeps a volume mounted, also against another process.
+//   - What unmounts, replaces or removes the directory closes the gate first and
+//     then waits for the writes in progress. Closing it stops the running
+//     imports: they write nothing more, not even when it opens again. The gate
+//     opens again on the same directory only.
+//   - A wipe, a migration and a new volume end the stores. After them, and after
+//     a shutdown, no unlock and no failed lock opens the gate, only new stores.
+//
+// Another process does not see the gate. The handle stops its unmount, but not
+// a copy of a directory that is on no volume.
+//
+// Order: a write counts itself under mu, releases mu, opens the handle, and only
+// then calls the store, which takes its own locks. It closes the handle before it
+// counts itself out. Nothing calls a store or waits for a write under mu.
 type importGate struct {
 	mu       sync.Mutex
-	closed   bool // the volume is locked or is being locked
+	closed   bool // the volume is locked or is being locked, or the stores ended
+	ended    bool // the directory of the stores is gone
+	home     *importHome
 	shutDown bool
-	locks    int // locks in progress; none may open the gate for another
+	waited   bool // the shutdown has waited for the writes in progress
+	locks    int  // locks in progress; none may open the gate for another
 	runs     map[*importRun]struct{}
 	writes   int           // writes in progress
 	idle     chan struct{} // closed when writes becomes 0; nil when nobody waits
@@ -1280,6 +1303,67 @@ type importGate struct {
 	// writeCtx ends when shutdown no longer waits for the writes in progress.
 	writeCtx context.Context
 	giveUp   context.CancelFunc
+}
+
+// importHome is the data directory the stores of the imports were opened on. A
+// nil one stands for stores that are in no directory.
+type importHome struct {
+	path string
+	info os.FileInfo
+	// held is open on a directory that is on no volume, so that a directory
+	// made after its removal never looks the same. It is nil on a volume, where
+	// it would stop each lock.
+	held *os.File
+}
+
+// openImportHome returns the directory at path. When mounted says that it is on
+// a volume, no handle stays open.
+func openImportHome(path string, mounted func() (usable, onVolume bool)) (*importHome, error) {
+	dir, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	// The handle keeps what it is on mounted, so the directory at the path is
+	// asked for last: when it is the same, mounted spoke of it too.
+	usable, onVolume := mounted()
+	info, err := dir.Stat()
+	now, nowErr := os.Stat(path)
+	if err != nil || nowErr != nil || !usable || !os.SameFile(info, now) {
+		return nil, errors.Join(ErrStaticPWImportsLocked, dir.Close())
+	}
+	if onVolume {
+		return &importHome{path: path, info: info}, dir.Close()
+	}
+	return &importHome{path: path, info: info, held: dir}, nil
+}
+
+// pin returns an open handle on the directory, or ErrStaticPWImportsLocked when
+// another one is at its path. The caller closes the handle.
+func (h *importHome) pin() (io.Closer, error) {
+	if h == nil {
+		return io.NopCloser(nil), nil
+	}
+	dir, err := os.Open(h.path)
+	if err != nil {
+		return nil, ErrStaticPWImportsLocked
+	}
+	if info, err := dir.Stat(); err != nil || !os.SameFile(info, h.info) {
+		return nil, errors.Join(ErrStaticPWImportsLocked, dir.Close())
+	}
+	return dir, nil
+}
+
+// present reports whether the directory is still at its path.
+func (h *importHome) present() bool {
+	dir, err := h.pin()
+	return err == nil && dir.Close() == nil
+}
+
+// release closes the handle that is kept open.
+func (h *importHome) release() {
+	if h != nil && h.held != nil {
+		_ = h.held.Close()
+	}
 }
 
 // importRun is one running import. Its ctx ends when the gate closes.
@@ -1304,6 +1388,9 @@ func (g *importGate) begin(parent context.Context) (*importRun, error) {
 		g.runs = make(map[*importRun]struct{})
 		g.writeCtx, g.giveUp = context.WithCancel(context.Background())
 	}
+	if !g.home.present() {
+		return nil, ErrStaticPWImportsLocked
+	}
 	run := &importRun{gate: g}
 	run.ctx, run.stop = context.WithCancel(parent)
 	g.runs[run] = struct{}{}
@@ -1319,8 +1406,9 @@ func (r *importRun) end() {
 }
 
 // write runs fn as one write of the import, or returns
-// pwimport.ErrImportStopped without running it when the import has stopped. fn
-// must not begin a file once its context has ended.
+// pwimport.ErrImportStopped without running it when the import has stopped or
+// the data directory is not the one of the stores. fn must not begin a file once
+// its context has ended.
 func (r *importRun) write(fn func(ctx context.Context) error) error {
 	g := r.gate
 	g.mu.Lock()
@@ -1329,8 +1417,10 @@ func (r *importRun) write(fn func(ctx context.Context) error) error {
 		return pwimport.ErrImportStopped
 	}
 	g.writes++
+	home := g.home
 	g.mu.Unlock()
 
+	// Deferred before the handle is closed, so that it runs after that.
 	defer func() {
 		g.mu.Lock()
 		defer g.mu.Unlock()
@@ -1340,6 +1430,11 @@ func (r *importRun) write(fn func(ctx context.Context) error) error {
 			g.idle = nil
 		}
 	}()
+	dir, err := home.pin()
+	if err != nil {
+		return pwimport.ErrImportStopped
+	}
+	defer func() { _ = dir.Close() }()
 	return fn(g.writeCtx)
 }
 
@@ -1382,35 +1477,39 @@ func (g *importGate) wait(timeout time.Duration) bool {
 	}
 }
 
-// giveUpWrites ends the context of the writes in progress.
-func (g *importGate) giveUpWrites() {
+// endWait records that the shutdown has waited, and ends the context of the
+// writes that are still in progress.
+func (g *importGate) endWait() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.waited = true
 	if g.giveUp != nil {
 		g.giveUp()
 	}
 }
 
-// beginLock closes the gate for a lock of the volume and waits for the writes
-// in progress, at most timeout; past it, it returns ErrStorageImportWriting.
-// After a shutdown it returns nil at once: the shutdown has waited, and the
-// volume is then locked in every case. Each call needs one endLock.
+// beginLock closes the gate for an operation that unmounts, replaces or removes
+// the data directory, and waits for the writes in progress, at most timeout; past
+// it, it returns ErrStorageImportWriting, and the operation must not begin. It
+// does not wait again after the shutdown has waited. Each call needs one endLock.
 func (g *importGate) beginLock(timeout time.Duration) error {
 	g.mu.Lock()
 	g.locks++
 	g.closed = true
 	g.stopRuns()
-	shutDown := g.shutDown
+	if g.waited {
+		timeout = 0
+	}
 	g.mu.Unlock()
 
-	if shutDown || g.wait(timeout) {
+	if g.wait(timeout) {
 		return nil
 	}
 	return ErrStorageImportWriting
 }
 
-// endLock ends a lock. One that failed opens the gate again when usable reports
-// that the stores can still be used.
+// endLock ends the operation of beginLock. One that failed opens the gate again
+// when usable reports that the stores can still be used.
 func (g *importGate) endLock(failed bool, usable func() bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1420,17 +1519,58 @@ func (g *importGate) endLock(failed bool, usable func() bool) {
 	}
 }
 
-// unlocked opens the gate when mounted reports that the volume is mounted.
+// endStores ends the stores of the imports for good. The gate stays closed until
+// bind.
+func (g *importGate) endStores() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.dropHome()
+}
+
+// dropHome ends the stores. The caller holds mu.
+func (g *importGate) dropHome() {
+	g.closed, g.ended = true, true
+	g.home.release()
+	g.home = nil
+}
+
+// bind opens the gate for new stores in the directory at path. It stays closed
+// while a lock is in progress, and when mounted does not report the directory as
+// usable.
+func (g *importGate) bind(path string, mounted func() (usable, onVolume bool)) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.dropHome()
+	home, err := openImportHome(path, mounted)
+	if err != nil {
+		return err
+	}
+	g.home, g.ended = home, false
+	g.closed = g.locks > 0
+	return nil
+}
+
+// unlocked opens the gate when mounted reports that the volume is mounted. A
+// volume can come back as another device, so its directory is looked up anew;
+// stores that were not opened on a volume stay with their directory.
 func (g *importGate) unlocked(mounted func() bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.locks == 0 && g.home != nil && g.home.held == nil {
+		home, err := openImportHome(g.home.path, func() (bool, bool) { return mounted(), true })
+		if err != nil {
+			return
+		}
+		g.home = home
+	}
 	g.open(mounted)
 }
 
-// open opens a closed gate when ready reports true and no lock is in progress.
-// The caller holds mu, so no lock begins while ready is asked.
+// open opens a closed gate when ready reports true, no operation is in progress,
+// and the directory of the stores is in its place. The caller holds mu, so none
+// begins while ready is asked.
 func (g *importGate) open(ready func() bool) {
-	if g.closed && g.locks == 0 && ready() {
+	if g.closed && !g.ended && g.locks == 0 && ready() && g.home.present() {
 		g.closed = false
 	}
 }

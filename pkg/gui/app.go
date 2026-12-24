@@ -823,6 +823,9 @@ func (a *App) initializeDataDir() error {
 	if a.appLockService != nil {
 		a.appLockService.SetDataDir(dir)
 	}
+	if err := services.BindImportDir(a.storageService, dir); err != nil {
+		a.log.Warn("password imports are off", "error", err)
+	}
 
 	// Get barrier backend (nil if barrier not active).
 	barrierBackend := a.barrierService.GetBackend()
