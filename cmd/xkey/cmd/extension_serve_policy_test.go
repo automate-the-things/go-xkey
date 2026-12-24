@@ -22,6 +22,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/gui"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
 
 // testSOPIN is the Security Officer PIN the policy fixtures seal under.
@@ -193,6 +195,72 @@ func TestServeEnterprisePolicy_ConfigDirBelowDanglingLinkRefusesToStart(t *testi
 	require.ErrorIs(t, err, ErrServePolicyRefused)
 	require.ErrorIs(t, err, os.ErrNotExist)
 	require.Nil(t, pol)
+}
+
+// TestExtensionServe_UnreachableConfigDirReportsThePolicy runs the command
+// with a config directory that is, or lies below, a link without a target.
+// The settings are unknown then, which is not local app access being off.
+func TestExtensionServe_UnreachableConfigDirReportsThePolicy(t *testing.T) {
+	for name, link := range map[string]string{"is a dangling link": "xkey", "below a dangling link": ""} {
+		t.Run(name, func(t *testing.T) {
+			base := filepath.Join(t.TempDir(), "config")
+			if link != "" {
+				require.NoError(t, os.Mkdir(base, 0o700))
+			}
+			require.NoError(t, os.Symlink("absent", filepath.Join(base, link)))
+			t.Setenv("XDG_CONFIG_HOME", base)
+
+			err := executeServe(t)
+			require.ErrorIs(t, err, ErrServePolicyRefused)
+			require.ErrorIs(t, err, os.ErrNotExist)
+			require.ErrorIs(t, err, gui.ErrConfigLoad)
+			require.NotErrorIs(t, err, ErrServeLocalAppAccessDisabled)
+		})
+	}
+}
+
+// TestExtensionServe_ReadableSettingThatIsOffIsReported runs the command with
+// a setting that can be read and is off, next to a seal that is missing and
+// one that cannot be looked up.
+func TestExtensionServe_ReadableSettingThatIsOffIsReported(t *testing.T) {
+	for name, brokenSeal := range map[string]bool{"no seal": false, "dangling seal link": true} {
+		t.Run(name, func(t *testing.T) {
+			writeGUISettings(t, []byte(`{"local_app_access_enabled": false}`))
+			if brokenSeal {
+				require.NoError(t, os.Symlink("absent", config.PolicyHMACPath(config.ConfigDir())))
+			}
+
+			err := executeServe(t)
+			require.ErrorIs(t, err, ErrServeLocalAppAccessDisabled)
+			require.NotErrorIs(t, err, ErrServePolicyRefused)
+		})
+	}
+}
+
+// executeServe runs the serve command, without a barrier and with an xKey
+// home of its own, and returns its error.
+// TestExtensionServe_UnreachableSettingsWithoutASealAreOff keeps the answer
+// for settings that cannot be reached while the seal is confirmed missing.
+func TestExtensionServe_UnreachableSettingsWithoutASealAreOff(t *testing.T) {
+	base := t.TempDir()
+	require.NoError(t, os.Symlink("absent", filepath.Join(base, "xkey")))
+	t.Setenv("XDG_CONFIG_HOME", base)
+	config.SetConfigDir(t.TempDir())
+	t.Cleanup(config.ResetConfigDir)
+
+	err := executeServe(t)
+	require.ErrorIs(t, err, ErrServeLocalAppAccessDisabled)
+	require.NotErrorIs(t, err, ErrServePolicyRefused)
+}
+
+func executeServe(t *testing.T) error {
+	t.Helper()
+	xhome.SetRoot(t.TempDir())
+	t.Cleanup(xhome.ResetRoot)
+	cmd := newTestServeCmd()
+	cmd.RunE = runExtensionServe
+	cmd.SetArgs([]string{"--no-barrier", "--socket", filepath.Join(privateTempDir(t), "test.sock")})
+	return cmd.Execute()
 }
 
 func TestServeEnterprisePolicy_EmptyStdinIsReported(t *testing.T) {

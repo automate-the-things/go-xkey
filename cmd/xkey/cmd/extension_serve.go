@@ -33,6 +33,7 @@ import (
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/gui"
 	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	"github.com/automate-the-things/go-xkey/pkg/ipc"
 	"github.com/automate-the-things/go-xkey/pkg/staticpw"
@@ -154,11 +155,8 @@ func runExtensionServe(cmd *cobra.Command, _ []string) error {
 	// 0. Refuse before touching anything unless the user let other apps
 	// use their keys.
 	enabled, err := localAppAccessEnabled()
-	if err != nil {
-		return err
-	}
-	if !enabled {
-		return ErrServeLocalAppAccessDisabled
+	if err != nil || !enabled {
+		return localAppAccessRefusal(err)
 	}
 
 	// 1. Resolve xKey home directory.
@@ -586,6 +584,28 @@ func runExtensionServe(cmd *cobra.Command, _ []string) error {
 
 	logger.Info("headless IPC server stopped")
 	return nil
+}
+
+// localAppAccessRefusal returns the error that serve ends with when local app
+// access is not known to be on. loadErr is the error of reading the setting,
+// nil when it was reported as off. It is also reported as off when the config
+// directory cannot be reached. The policy seal lives in that directory: when
+// the setting is unknown and the seal cannot be looked up either, the refused
+// policy is what the user has to know about.
+func localAppAccessRefusal(loadErr error) error {
+	unknown := loadErr
+	if unknown == nil {
+		unknown = gui.CheckConfigDir()
+	}
+	if unknown != nil {
+		if _, err := config.PolicySealExists(config.ConfigDir()); err != nil {
+			return &SentinelCauseError{Sentinel: ErrServePolicyRefused, Cause: errors.Join(err, unknown)}
+		}
+	}
+	if loadErr != nil {
+		return loadErr
+	}
+	return ErrServeLocalAppAccessDisabled
 }
 
 // initHeadlessAuthenticator creates a CTAP2 authenticator for the headless

@@ -277,6 +277,14 @@ func configDir() (string, error) {
 	return dir, nil
 }
 
+// CheckConfigDir returns the error that keeps the GUI config directory from
+// being found or made. LoadGUIConfig returns the defaults in that case, so a
+// caller that must tell a default from a saved setting asks here.
+func CheckConfigDir() error {
+	_, err := configDir()
+	return err
+}
+
 // guiConfigPath returns the file path for GUI-specific configuration.
 // The config file lives in the OS config directory (~/.config/xkey/ on Linux)
 // so it is accessible before any LUKS volume is mounted.
