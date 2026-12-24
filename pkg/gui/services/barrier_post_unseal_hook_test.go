@@ -186,7 +186,11 @@ func TestAppLockService_OpenAppLockReportsTheUnknownBarrier(t *testing.T) {
 	barrierSvc := NewBarrierService(dir, slog.Default())
 	barrierSvc.SetBaseBackendFactory(func(string) (xkms.StorageBackend, error) { return nil, fault })
 
-	assert.ErrorIs(t, NewAppLockService(validPINService(), barrierSvc).Unlock("user-pin"), ErrAppLockBarrierUnknown)
+	appLock := NewAppLockService(validPINService(), barrierSvc)
+	assert.ErrorIs(t, appLock.Unlock("user-pin"), ErrAppLockBarrierUnknown)
+	outcome, err := appLock.UnlockVerified("user-pin")
+	assert.ErrorIs(t, err, ErrAppLockBarrierUnknown)
+	assert.Equal(t, []string{SubsystemBarrier}, outcome.StillLocked)
 }
 
 // lateBarrier is a barrier that another process makes during the unlock.
