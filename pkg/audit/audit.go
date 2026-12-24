@@ -242,11 +242,23 @@ var userPresenceOps = map[OperationType]bool{
 	OpUserPresenceCancelled: true,
 }
 
-// Log writes an audit entry. A user presence entry is written whatever the
-// level of a JSON or text handler is, and an entry that the handler could not
-// write, or that a handler of another type does not accept at its level, is
-// returned as *ErrAuditWriteFailed. Every other entry is an ordinary log line: it
-// follows the level, and Log returns nil for it.
+// AcknowledgingHandler is a slog.Handler whose Handle method returns nil only
+// for a record that it wrote, whatever the level of the record is. The JSON and
+// text handlers of slog keep to this without the interface. A handler of any
+// other type must implement it to receive user presence records, and so must
+// the handlers that its WithAttrs and WithGroup methods return.
+type AcknowledgingHandler interface {
+	slog.Handler
+	// AcknowledgesWrites reports whether the handler keeps to this contract.
+	// A handler that wraps others returns false if one of them does not.
+	AcknowledgesWrites() bool
+}
+
+// Log writes an audit entry. A user presence entry goes only to a handler that
+// acknowledges its writes (see AcknowledgingHandler), and is then written
+// whatever the level of that handler is. If the handler is of another kind, or
+// could not write the entry, Log returns *ErrAuditWriteFailed. Every other entry
+// is an ordinary log line: it follows the level, and Log returns nil for it.
 func (l *SlogLogger) Log(e Entry) error {
 	attrs := []any{
 		"operation", string(e.Operation),
@@ -287,28 +299,31 @@ func (l *SlogLogger) Log(e Entry) error {
 	// The logger checks the level and discards the handler's error, so the
 	// record goes to the handler directly.
 	handler := l.logger.Handler()
-	if !writesLevel(ctx, handler, level) {
-		return handleWriteFailure(l.logger, e.Operation, errRecordFiltered)
+	if !acknowledgesWrites(handler) {
+		return handleWriteFailure(l.logger, e.Operation, errWriteNotAcknowledged)
 	}
 	record := slog.NewRecord(time.Now(), level, "audit", 0)
 	record.Add(attrs...)
 	return handleWriteFailure(l.logger, e.Operation, handler.Handle(ctx, record))
 }
 
-// errRecordFiltered is the cause of an *ErrAuditWriteFailed for a record that
-// no writer of the log handler accepts.
-var errRecordFiltered = errors.New("audit: the log handler drops records of this level")
+// errWriteNotAcknowledged is the cause of an *ErrAuditWriteFailed for a record
+// that was not passed to the log handler, because a nil error from that handler
+// does not show that the record was written.
+var errWriteNotAcknowledged = errors.New("audit: the log handler does not acknowledge its writes")
 
-// writesLevel reports whether h writes a record of the given level that is
-// passed to its Handle method. The JSON and text handlers of slog write every
-// such record. Any other handler may pass it on to handlers that drop it
-// without an error, so it must say that the level is enabled.
-func writesLevel(ctx context.Context, h slog.Handler, level slog.Level) bool {
-	switch h.(type) {
+// acknowledgesWrites reports whether a nil error from the Handle method of h
+// means that the record was written. That h is enabled for the level does not
+// show it: a handler that samples, or that passes the record on, may drop the
+// record and return nil.
+func acknowledgesWrites(h slog.Handler) bool {
+	switch h := h.(type) {
 	case *slog.JSONHandler, *slog.TextHandler:
 		return true
+	case AcknowledgingHandler:
+		return h.AcknowledgesWrites()
 	default:
-		return h.Enabled(ctx, level)
+		return false
 	}
 }
 

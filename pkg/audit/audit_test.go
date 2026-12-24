@@ -15,6 +15,7 @@ package audit
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -831,12 +832,11 @@ func TestSlogLogger_PresenceReturnsTheWriteError(t *testing.T) {
 // and passes with or without the check of the level.
 func TestSlogLogger_PresenceThroughAComposedHandler(t *testing.T) {
 	for _, tt := range []struct {
-		name    string
-		levels  []slog.Level
-		written bool
+		name   string
+		levels []slog.Level
 	}{
 		{name: "every child drops the level", levels: []slog.Level{slog.LevelWarn, slog.LevelError}},
-		{name: "one child accepts the level", levels: []slog.Level{slog.LevelError, slog.LevelInfo}, written: true},
+		{name: "one child accepts the level", levels: []slog.Level{slog.LevelError, slog.LevelInfo}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var buf bytes.Buffer
@@ -847,19 +847,75 @@ func TestSlogLogger_PresenceThroughAComposedHandler(t *testing.T) {
 			auditLogger := NewSlogLogger(slog.New(slog.NewMultiHandler(children...)))
 
 			err := auditLogger.LogUserPresenceEvent(OpUserPresenceConfirmed, "fido2", true, nil)
-			if copies := strings.Count(buf.String(), string(OpUserPresenceConfirmed)); (copies == 1) != tt.written {
-				t.Errorf("the log has %d copies of the record, want written = %v", copies, tt.written)
-			}
-			if tt.written {
-				if err != nil {
-					t.Errorf("error = %v, want nil", err)
-				}
-				return
-			}
 			var writeFailed *ErrAuditWriteFailed
 			if !errors.As(err, &writeFailed) || writeFailed.Operation != OpUserPresenceConfirmed {
 				t.Errorf("error = %v, want *ErrAuditWriteFailed", err)
 			}
 		})
+	}
+}
+
+// droppingHandler is enabled for every level, drops each record and returns nil,
+// as a handler that samples does.
+type droppingHandler struct{ handled *int }
+
+func (h droppingHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h droppingHandler) Handle(_ context.Context, r slog.Record) error {
+	if r.Message == "audit" {
+		*h.handled++
+	}
+	return nil
+}
+func (h droppingHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h droppingHandler) WithGroup(string) slog.Handler      { return h }
+
+// answeringHandler adds the answer of an AcknowledgingHandler to a JSON handler.
+type answeringHandler struct {
+	slog.Handler
+	acknowledges bool
+}
+
+func (h answeringHandler) AcknowledgesWrites() bool { return h.acknowledges }
+func (h answeringHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return answeringHandler{Handler: h.Handler.WithAttrs(attrs), acknowledges: h.acknowledges}
+}
+func (h answeringHandler) WithGroup(name string) slog.Handler {
+	return answeringHandler{Handler: h.Handler.WithGroup(name), acknowledges: h.acknowledges}
+}
+
+// TestSlogLogger_PresenceThroughAHandlerThatDrops passes presence records to a
+// handler that is enabled and writes nothing: the caller must learn of it.
+func TestSlogLogger_PresenceThroughAHandlerThatDrops(t *testing.T) {
+	for op := range userPresenceOps {
+		var handled int
+		auditLogger := NewSlogLogger(slog.New(droppingHandler{handled: &handled}))
+
+		err := auditLogger.LogUserPresenceEvent(op, "fido2", true, nil)
+		var writeFailed *ErrAuditWriteFailed
+		if !errors.As(err, &writeFailed) || writeFailed.Operation != op {
+			t.Errorf("%s: error = %v, want *ErrAuditWriteFailed", op, err)
+		}
+		if handled != 0 {
+			t.Errorf("%s: the handler received the record", op)
+		}
+	}
+}
+
+// TestSlogLogger_PresenceThroughAnAcknowledgingHandler checks that a handler of
+// another type gets presence records when it says that it acknowledges them.
+func TestSlogLogger_PresenceThroughAnAcknowledgingHandler(t *testing.T) {
+	for _, acknowledges := range []bool{true, false} {
+		var buf bytes.Buffer
+		handler := answeringHandler{
+			Handler:      slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelError}),
+			acknowledges: acknowledges,
+		}
+		err := NewSlogLogger(slog.New(handler)).LogUserPresenceEvent(OpUserPresenceConfirmed, "fido2", true, nil)
+		if (err == nil) != acknowledges {
+			t.Errorf("acknowledges = %v: error = %v", acknowledges, err)
+		}
+		if written := strings.Contains(buf.String(), `"operation":"`+string(OpUserPresenceConfirmed)); written != acknowledges {
+			t.Errorf("acknowledges = %v: written = %v", acknowledges, written)
+		}
 	}
 }
