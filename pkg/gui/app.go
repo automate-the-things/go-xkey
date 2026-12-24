@@ -1567,23 +1567,34 @@ func (a *App) initLocalKeyStore(barrierBackend xkmssdk.StorageBackend) {
 	a.log.Info("local key store initialized", "barrier_active", barrierBackend != nil)
 }
 
-// sessionOnlyPasskeyNotice is what the app says while its key store is in
-// memory. It leaves out cloud KMS keys: they stay in the cloud.
+// memoryStorageEngine is the state.storage_engine value that keeps nothing on
+// disk; the SDK exports no constant for it.
+const memoryStorageEngine xkmssdk.StorageEngineKind = "memory"
+
+// sessionOnlyPasskeyNotice is what the app logs while its key store is in
+// memory for want of an unsealed barrier. It leaves out cloud KMS keys: they
+// stay in the cloud.
 const sessionOnlyPasskeyNotice = "Software and TPM passkeys last for this session only: " +
 	"their keys are held in memory and are lost when xKey closes. " +
 	"Barrier storage keeps them."
 
-// reportPasskeyLifetime logs, and puts in the FIDO2 device status, that
-// software and TPM passkeys are lost when the app closes. lasting is true
-// when the local key store has a barrier-backed datastore; the status then
-// carries no statement.
-func (a *App) reportPasskeyLifetime(lasting bool) {
-	if lasting {
-		services.SetFIDO2PasskeyNotice(a.fido2DeviceService, "")
-		return
+// memoryEnginePasskeyNotice is what the app logs while the configured storage
+// engine is memory: then the barrier's own data is in memory too.
+const memoryEnginePasskeyNotice = "Software and TPM passkeys last for this session only: " +
+	"state.storage_engine is set to memory, so their keys are lost when xKey closes. " +
+	"Barrier storage keeps them only with another storage engine."
+
+// reportPasskeyLifetime logs that software and TPM passkeys are lost when the
+// app closes. behindBarrier is true when the local key store has a
+// barrier-backed datastore, which outlasts the app unless the storage engine
+// under the barrier is memory.
+func (a *App) reportPasskeyLifetime(behindBarrier bool) {
+	switch {
+	case a.storageEngineKind() == memoryStorageEngine:
+		a.log.Warn(memoryEnginePasskeyNotice)
+	case !behindBarrier:
+		a.log.Warn(sessionOnlyPasskeyNotice)
 	}
-	a.log.Warn(sessionOnlyPasskeyNotice)
-	services.SetFIDO2PasskeyNotice(a.fido2DeviceService, sessionOnlyPasskeyNotice)
 }
 
 // pkcs11BackendFactory looks up the PKCS#11 KeyProvider factory, which the
