@@ -173,11 +173,71 @@ type oidcProvidersConfig struct {
 	Providers []OIDCProviderEntry `json:"providers"`
 }
 
+// oidcSession names one login of a provider. The zero session is that of a
+// provider that nobody changed or signed in to.
+type oidcSession struct {
+	// generation is that of the provider.
+	generation uint64
+	// key is what the login is stored under, see sessionKey, and number counts
+	// the logins and logouts of that key. The session of a refresh loop for a
+	// standard provider has neither: the loop goes on over a new login, and
+	// takes the session of the stored tokens for each refresh.
+	key    string
+	number uint64
+}
+
+// sessionKey returns what the login of a provider is stored under: the tokens of
+// a standard provider under its issuer, the credentials of an AWS provider under
+// its name.
+func sessionKey(name string, entry *OIDCProviderEntry) string {
+	if entry.Type == OIDCProviderTypeAWS {
+		return "aws:" + name
+	}
+	return "issuer:" + entry.Issuer
+}
+
+// oidcTokens are the tokens of one login or refresh, with the configuration and
+// the session they belong to.
+type oidcTokens struct {
+	entry    *OIDCProviderEntry
+	session  oidcSession
+	response *oidc.TokenResponse
+}
+
+// oidcSummary is the token information shown for a session.
+type oidcSummary struct {
+	session oidcSession
+	info    OIDCTokenInfo
+}
+
+// oidcWorkKind tells what a work does.
+type oidcWorkKind int
+
+const (
+	// oidcWorkExchange is a request to the token endpoint, with what is done
+	// with the answer.
+	oidcWorkExchange oidcWorkKind = iota
+	// oidcWorkOutput gives AWS credentials to the output of the provider.
+	oidcWorkOutput
+	// oidcWorkScript runs the script after a login or a refresh.
+	oidcWorkScript
+)
+
+// oidcWork is something that runs for a session, until done is closed.
+type oidcWork struct {
+	kind     oidcWorkKind
+	provider string
+	session  oidcSession
+	ctx      context.Context
+	cancel   context.CancelFunc
+	done     chan struct{}
+}
+
 // refreshProcess tracks a background refresh goroutine.
 type refreshProcess struct {
 	provider string
-	// generation is the one the provider had when the refresh was started.
-	generation uint64
+	// session is the one the refresh was started for.
+	session oidcSession
 	// cancel ends the refresh at once and discards the exchange in flight.
 	cancel context.CancelFunc
 	// going ends with the context of cancel, and also with stop, which lets
@@ -189,15 +249,15 @@ type refreshProcess struct {
 
 // newRefreshProcess returns the process of a refresh to be started, and the
 // context of its exchanges.
-func newRefreshProcess(providerName string, generation uint64) (context.Context, *refreshProcess) {
+func newRefreshProcess(providerName string, session oidcSession) (context.Context, *refreshProcess) {
 	ctx, cancel := context.WithCancel(context.Background())
 	going, stop := context.WithCancel(ctx)
 	proc := &refreshProcess{
-		provider:   providerName,
-		generation: generation,
-		cancel:     cancel,
-		going:      going,
-		stop:       stop,
+		provider: providerName,
+		session:  session,
+		cancel:   cancel,
+		going:    going,
+		stop:     stop,
 	}
 	proc.status.Store(&OIDCRefreshStatus{Provider: providerName, Running: true})
 	return ctx, proc
@@ -235,8 +295,8 @@ func (p *refreshProcess) markStopped() {
 var errOIDCProviderReplaced = errors.New("oidc_service: provider was replaced meanwhile")
 
 // errOIDCSessionEnded says that the user signed out, or signed in again, while
-// a refresh of the session before was running.
-var errOIDCSessionEnded = errors.New("oidc_service: session ended during the refresh")
+// a login or a refresh of the session before was running.
+var errOIDCSessionEnded = errors.New("oidc_service: session ended meanwhile")
 
 // errOIDCOutputBusy says that an earlier output of the provider does not end.
 var errOIDCOutputBusy = errors.New("oidc_service: an earlier output of the provider is still running")
@@ -246,8 +306,8 @@ const (
 	// flight. It is less than the time the app gives the service to close.
 	oidcShutdownWait = 750 * time.Millisecond
 
-	// oidcOutputWait is how long a login waits for an earlier output of the
-	// same provider.
+	// oidcOutputWait is how long an output, and what ends a session, waits for
+	// an earlier output of the same provider.
 	oidcOutputWait = 5 * time.Second
 )
 
@@ -289,23 +349,30 @@ type OIDCService struct {
 	// one before it. providersMu guards it.
 	generations map[string]uint64
 
-	// exchanges holds every refresh with an exchange in flight, also one that
-	// was stopped since; the channel is closed when the exchange ends.
-	// sessions counts, for each issuer, the logins and logouts, so a refresh
-	// can tell that the stored token is no longer of its session. outputs
-	// holds, for each provider name, the one slot for its output. refreshMu
-	// guards the three.
-	exchanges map[*refreshProcess]chan struct{}
+	// sessions counts, for each session key, the logins and logouts.
+	// summaries holds, for each provider name, the token information shown
+	// last. works holds everything that runs for a session, also after the
+	// refresh that started it was stopped. outputs holds, for each provider
+	// name, the one slot for its output. refreshMu guards the four.
 	sessions  map[string]uint64
+	summaries map[string]oidcSummary
+	works     map[*oidcWork]struct{}
 	outputs   map[string]chan struct{}
 
 	shutdownWait time.Duration
 	outputWait   time.Duration
 
-	// refreshMu guards refreshProcs and providersMu guards the provider list.
-	// Where both are needed, refreshMu is taken first: never take it while
-	// holding providersMu. No output, script, network call or wait for one
-	// happens under either.
+	// refreshMu guards refreshProcs and what is named above, and providersMu
+	// guards the provider list. The order of the locks is: the output slot of a
+	// provider, then refreshMu, then providersMu. None is taken while a later
+	// one is held.
+	//
+	// No output, script, network call, browser or wait for one of them happens
+	// under a mutex, only under the slot. What a session may still do is
+	// checked, and put in works, in one critical section of refreshMu, see
+	// whileCurrent. What ends the session cancels its works in such a section
+	// too, and then waits without a mutex for the outputs among them. So
+	// nothing of the session is written after that.
 	refreshMu   sync.Mutex
 	providersMu sync.RWMutex
 
@@ -332,8 +399,9 @@ func NewOIDCService(log *slog.Logger) *OIDCService {
 		providers:    make(map[string]*OIDCProviderEntry),
 		refreshProcs: make(map[string]*refreshProcess),
 		generations:  make(map[string]uint64),
-		exchanges:    make(map[*refreshProcess]chan struct{}),
 		sessions:     make(map[string]uint64),
+		summaries:    make(map[string]oidcSummary),
+		works:        make(map[*oidcWork]struct{}),
 		outputs:      make(map[string]chan struct{}),
 		shutdownWait: oidcShutdownWait,
 		outputWait:   oidcOutputWait,
@@ -388,6 +456,7 @@ func (s *OIDCService) callbackReady() error {
 // and they do not survive a restart (go-xkms#1203). SetBackend is the
 // barrier-backed path, which persists tokens for real.
 func (s *OIDCService) SetDataDir(dir string) {
+	defer s.replaceStores()()
 	s.dataDir = dir
 
 	tokenStore, err := newOIDCTokenStore(qrdbsdk.NewMemoryKVStore())
@@ -400,6 +469,25 @@ func (s *OIDCService) SetDataDir(dir string) {
 
 	if err := s.loadProviders(); err != nil {
 		s.log.Warn("failed to load OIDC providers", "error", err)
+	}
+}
+
+// replaceStores is called before the providers and the tokens come from another
+// store, and the function it returns afterwards. Every provider gets a new
+// generation, so that no login or refresh from before uses the new store.
+func (s *OIDCService) replaceStores() (done func()) {
+	s.refreshMu.Lock()
+	s.providersMu.Lock()
+	before := s.providers
+
+	return func() {
+		defer s.refreshMu.Unlock()
+		defer s.providersMu.Unlock()
+		for name := range before {
+			s.generations[name]++
+		}
+		clear(s.summaries)
+		s.stopUnlistedRefreshes()
 	}
 }
 
@@ -421,6 +509,7 @@ func (s *OIDCService) SetBackend(backend xkms.StorageBackend, prefix string) err
 		return ErrOIDCTokenStoreUnavailable
 	}
 
+	defer s.replaceStores()()
 	s.backend = backend
 	s.backendPrefix = prefix
 
@@ -575,61 +664,165 @@ func (s *OIDCService) providerOfGeneration(name string, generation uint64) (*OID
 	return entry, nil
 }
 
-// whileCurrent calls act with the provider, unless ctx is cancelled or the
-// provider is no longer the one of that generation. No provider changes, no
-// refresh stops and no session ends while act runs, so act must not wait for
-// the network, an output, a script or the browser.
-func (s *OIDCService) whileCurrent(ctx context.Context, name string, generation uint64, act func(entry *OIDCProviderEntry)) error {
+// whileCurrent calls act with the provider, unless ctx is cancelled, the provider
+// is no longer the one of the session, or the session has ended. No provider
+// changes, no refresh stops and no session ends while act runs, so act must not
+// wait for the network, an output, a script or the browser.
+func (s *OIDCService) whileCurrent(ctx context.Context, name string, session oidcSession, act func(entry *OIDCProviderEntry)) error {
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	entry, err := s.providerOfGeneration(name, generation)
+	entry, err := s.providerOfGeneration(name, session.generation)
 	if err != nil {
 		return err
+	}
+	if s.sessions[session.key] != session.number {
+		return errOIDCSessionEnded
 	}
 	act(entry)
 	return nil
 }
 
-// beginExchange records that proc starts an exchange, which an ordinary stop
-// lets finish. It reports false when the refresh was stopped before.
-func (s *OIDCService) beginExchange(ctx context.Context, proc *refreshProcess) bool {
-	s.refreshMu.Lock()
-	defer s.refreshMu.Unlock()
-
-	if proc.untilStopped(ctx).Err() != nil {
-		return false
-	}
-	s.exchanges[proc] = make(chan struct{})
-	return true
+// currentSession returns the session of entry, which is of that generation.
+// Caller must hold s.refreshMu.
+func (s *OIDCService) currentSession(name string, entry *OIDCProviderEntry, generation uint64) oidcSession {
+	key := sessionKey(name, entry)
+	return oidcSession{generation: generation, key: key, number: s.sessions[key]}
 }
 
-// endExchange records that the exchange of proc is done.
-func (s *OIDCService) endExchange(proc *refreshProcess) {
-	s.refreshMu.Lock()
-	defer s.refreshMu.Unlock()
-
-	if done, inFlight := s.exchanges[proc]; inFlight {
-		close(done)
-		delete(s.exchanges, proc)
+// endSession ends the session of a key, with everything that runs for it, before
+// a login or after a logout. A new session of the key starts.
+// Caller must hold s.refreshMu.
+func (s *OIDCService) endSession(key string) {
+	s.sessions[key]++
+	for name, proc := range s.refreshProcs {
+		if proc.session.key == key {
+			s.endRefresh(name, proc)
+		}
 	}
+	for name, summary := range s.summaries {
+		if summary.session.key == key {
+			delete(s.summaries, name)
+		}
+	}
+	s.cancelWorks(func(work *oidcWork) bool { return work.session.key == key })
 }
 
-// discardStoppedExchanges cancels the exchanges in flight of the provider whose
-// refresh was stopped. Caller must hold s.refreshMu.
-func (s *OIDCService) discardStoppedExchanges(providerName string) {
-	for proc := range s.exchanges {
-		if proc.provider == providerName && s.refreshProcs[providerName] != proc {
-			proc.cancel()
+// endRefresh ends a refresh loop at once, with its exchange in flight.
+// Caller must hold s.refreshMu.
+func (s *OIDCService) endRefresh(name string, proc *refreshProcess) {
+	proc.cancel()
+	delete(s.refreshProcs, name)
+	s.log.Info("stopped auto-refresh", "provider", name)
+}
+
+// cancelWorks cancels the works that match.
+// Caller must hold s.refreshMu.
+func (s *OIDCService) cancelWorks(match func(work *oidcWork) bool) {
+	for work := range s.works {
+		if match(work) {
+			work.cancel()
 		}
 	}
 }
 
-// lockOutput waits until no other output of the provider runs. The caller calls
-// unlock after its own. It holds no lock of the service meanwhile.
+// beginWork records a work of the kind, in the critical section that checks its
+// session and that going has not ended. It calls start, when there is one, in
+// the same section, with the context of the work, which ends with ctx. The
+// caller calls endWork afterwards.
+func (s *OIDCService) beginWork(ctx, going context.Context, kind oidcWorkKind, name string, session oidcSession, start func(ctx context.Context)) (*oidcWork, error) {
+	var work *oidcWork
+	err := s.whileCurrent(going, name, session, func(*OIDCProviderEntry) {
+		workCtx, cancel := context.WithCancel(ctx)
+		work = s.addWork(&oidcWork{kind: kind, provider: name, session: session, ctx: workCtx, cancel: cancel})
+		if start != nil {
+			start(workCtx)
+		}
+	})
+	return work, err
+}
+
+// addWork records a work. Caller must hold s.refreshMu.
+func (s *OIDCService) addWork(work *oidcWork) *oidcWork {
+	work.done = make(chan struct{})
+	s.works[work] = struct{}{}
+	return work
+}
+
+// endWork records that a work is done.
+func (s *OIDCService) endWork(work *oidcWork) {
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+
+	close(work.done)
+	delete(s.works, work)
+}
+
+// beginExchange records that proc starts an exchange, which an ordinary stop
+// lets finish. It returns nil when the refresh was stopped before. The end of
+// the work leaves the context of proc as it is.
+func (s *OIDCService) beginExchange(ctx context.Context, proc *refreshProcess) *oidcWork {
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+
+	if proc.untilStopped(ctx).Err() != nil {
+		return nil
+	}
+	return s.addWork(&oidcWork{kind: oidcWorkExchange, provider: proc.provider, session: proc.session, ctx: ctx, cancel: proc.cancel})
+}
+
+// awaitOutputs waits until the cancelled outputs of the provider have ended, so
+// that nothing is written after its caller has returned. When one does not end
+// in time, that is the error of the caller, unless it has another.
+// Caller must hold no lock.
+func (s *OIDCService) awaitOutputs(name string, callerErr *error) {
+	s.refreshMu.Lock()
+	var outputs []chan struct{}
+	for work := range s.works {
+		if work.kind == oidcWorkOutput && work.provider == name && work.ctx.Err() != nil {
+			outputs = append(outputs, work.done)
+		}
+	}
+	s.refreshMu.Unlock()
+
+	limit := time.After(s.outputWait)
+	for _, done := range outputs {
+		select {
+		case <-done:
+		case <-limit:
+			s.log.Warn("an output of the provider does not end", "provider", name)
+			if *callerErr == nil {
+				*callerErr = errOIDCOutputBusy
+			}
+			return
+		}
+	}
+}
+
+// writeOutput gives credentials of the session to the output of the provider,
+// after an earlier output of the same provider, unless the session has ended.
+func (s *OIDCService) writeOutput(ctx context.Context, name string, session oidcSession, handler handlers.OutputHandler, tokenData *handlers.TokenData) error {
+	unlock, err := s.lockOutput(ctx, name)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	work, err := s.beginWork(ctx, ctx, oidcWorkOutput, name, session, nil)
+	if err != nil {
+		return err
+	}
+	defer s.endWork(work)
+	defer work.cancel()
+	return handler.Handle(work.ctx, tokenData)
+}
+
+// lockOutput waits until no other output of the provider runs, but not for
+// long. The caller calls unlock after its own. It holds no lock of the service
+// meanwhile.
 func (s *OIDCService) lockOutput(ctx context.Context, providerName string) (unlock func(), err error) {
 	s.refreshMu.Lock()
 	slot, exists := s.outputs[providerName]
@@ -639,11 +832,15 @@ func (s *OIDCService) lockOutput(ctx context.Context, providerName string) (unlo
 	}
 	s.refreshMu.Unlock()
 
+	limit := time.NewTimer(s.outputWait)
+	defer limit.Stop()
 	select {
 	case slot <- struct{}{}:
 		return func() { <-slot }, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
+	case <-limit.C:
+		return nil, errOIDCOutputBusy
 	}
 }
 
@@ -731,7 +928,7 @@ func (s *OIDCService) applyTemplate(entry *OIDCProviderEntry) error {
 // that was stored stops the refresh of the old name, and a stored change of
 // what the refresh does stops the refresh. A rename to the name of another
 // provider is refused with ErrOIDCProviderExists.
-func (s *OIDCService) UpdateProvider(name string, entry *OIDCProviderEntry) error {
+func (s *OIDCService) UpdateProvider(name string, entry *OIDCProviderEntry) (err error) {
 	if name == "" {
 		return ErrOIDCProviderNameRequired
 	}
@@ -739,6 +936,7 @@ func (s *OIDCService) UpdateProvider(name string, entry *OIDCProviderEntry) erro
 		return ErrOIDCInvalidProvider
 	}
 
+	defer s.awaitOutputs(name, &err)
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
 	s.providersMu.Lock()
@@ -765,11 +963,12 @@ func (s *OIDCService) UpdateProvider(name string, entry *OIDCProviderEntry) erro
 
 // DeleteProvider removes a provider and stops any running refresh for it. When
 // the deletion is not stored, the provider and its refresh stay.
-func (s *OIDCService) DeleteProvider(name string) error {
+func (s *OIDCService) DeleteProvider(name string) (err error) {
 	if name == "" {
 		return ErrOIDCProviderNameRequired
 	}
 
+	defer s.awaitOutputs(name, &err)
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
 	s.providersMu.Lock()
@@ -786,12 +985,20 @@ func (s *OIDCService) DeleteProvider(name string) error {
 }
 
 // renewGenerations gives a new generation to every provider that was deleted or
-// given another configuration for its refresh since the list was previous.
-// Caller must hold s.providersMu for writing.
+// given another configuration for its refresh since the list was previous. What
+// is shown for an AWS login goes with it; stored tokens stay those of their
+// issuer.
+// Caller must hold s.refreshMu, and s.providersMu for writing, taken in that
+// order.
 func (s *OIDCService) renewGenerations(previous map[string]*OIDCProviderEntry) {
 	for name, before := range previous {
-		if now, listed := s.providers[name]; !listed || !sameRefresh(before, now) {
-			s.generations[name]++
+		now, listed := s.providers[name]
+		if listed && sameRefresh(before, now) {
+			continue
+		}
+		s.generations[name]++
+		if !listed || now.Type == OIDCProviderTypeAWS || s.summaries[name].session.key != sessionKey(name, now) {
+			delete(s.summaries, name)
 		}
 	}
 }
@@ -819,19 +1026,16 @@ func sameRefresh(a, b *OIDCProviderEntry) bool {
 // the others as they are. It does not wait for the loops to end.
 // Caller must hold s.refreshMu and s.providersMu, taken in that order.
 func (s *OIDCService) stopUnlistedRefreshes() {
+	current := func(name string, generation uint64) bool {
+		_, listed := s.providers[name]
+		return listed && generation == s.generations[name]
+	}
 	for name, proc := range s.refreshProcs {
-		if _, listed := s.providers[name]; listed && proc.generation == s.generations[name] {
-			continue
-		}
-		proc.cancel()
-		delete(s.refreshProcs, name)
-		s.log.Info("stopped auto-refresh of a provider that was changed or is no longer listed", "provider", name)
-	}
-	for proc := range s.exchanges {
-		if _, listed := s.providers[proc.provider]; !listed || proc.generation != s.generations[proc.provider] {
-			proc.cancel()
+		if !current(name, proc.session.generation) {
+			s.endRefresh(name, proc)
 		}
 	}
+	s.cancelWorks(func(work *oidcWork) bool { return !current(work.provider, work.session.generation) })
 }
 
 // DiscoverProvider discovers OIDC endpoints from an issuer URL.
@@ -1055,26 +1259,30 @@ func (s *OIDCService) Login(providerName string) (*OIDCLoginResult, error) {
 		"expires_in", tokenResp.ExpiresIn,
 	)
 
-	// Store tokens.
-	if s.tokenStore != nil {
-		s.refreshMu.Lock()
-		storeErr := s.tokenStore.Save(entry.Issuer, tokenResp)
-		if storeErr == nil {
-			s.sessions[entry.Issuer]++
-		}
-		s.refreshMu.Unlock()
-		if storeErr != nil {
-			s.log.Warn("failed to store OIDC tokens", "error", storeErr)
-		}
-	}
-
-	// Build token info.
+	// Store the tokens, unless the provider was replaced since the browser was
+	// opened: then the login is not one of the provider under this name.
+	login := &oidcTokens{entry: entry, response: tokenResp}
 	info := s.tokenResponseToInfo(providerName, entry, tokenResp)
+	if err := s.whileCurrent(ctx, providerName, oidcSession{generation: generation}, func(*OIDCProviderEntry) {
+		if s.tokenStore != nil {
+			if storeErr := s.tokenStore.Save(entry.Issuer, tokenResp); storeErr != nil {
+				s.log.Warn("failed to store OIDC tokens", "error", storeErr)
+			} else {
+				s.endSession(sessionKey(providerName, entry))
+			}
+		}
+		login.session = s.currentSession(providerName, entry, generation)
+		s.summaries[providerName] = oidcSummary{session: login.session, info: *info}
+	}); err != nil {
+		s.log.Warn("login failed: storing tokens", "provider", providerName, "error", err)
+		return &OIDCLoginResult{Success: false, Error: err.Error()}, nil
+	}
 
 	// Execute script if configured.
 	if entry.Exec != "" {
 		go func() {
-			if _, execErr := s.ExecuteScript(providerName, entry.Exec); execErr != nil {
+			scriptCtx := context.Background()
+			if execErr := s.runTokenScript(scriptCtx, scriptCtx, providerName, login); execErr != nil {
 				s.log.Warn("post-login script failed", "provider", providerName, "error", execErr)
 			}
 		}()
@@ -1083,7 +1291,7 @@ func (s *OIDCService) Login(providerName string) (*OIDCLoginResult, error) {
 	// Start auto-refresh if configured.
 	if entry.AutoRefresh > 0 && tokenResp.RefreshToken != "" {
 		go func() {
-			if startErr := s.startAutoRefreshAfterLogin(providerName, generation); startErr != nil {
+			if startErr := s.startAutoRefreshAfterLogin(providerName, login.session); startErr != nil {
 				s.log.Warn("auto-refresh start failed", "provider", providerName, "error", startErr)
 			}
 		}()
@@ -1140,12 +1348,12 @@ func (s *OIDCService) loginAWS(providerName string, entry *OIDCProviderEntry, ge
 		s.log.Warn("AWS login failed: output handler", "provider", providerName, "error", err)
 		return &OIDCLoginResult{Success: false, Error: err.Error()}, nil
 	}
-	if handleErr := s.handleAWSLogin(ctx, providerName, entry, handler, tokenData); handleErr != nil {
+	info := s.awsTokenInfo(providerName, entry, result.TokenResponse)
+	session, handleErr := s.handleAWSLogin(ctx, providerName, entry, generation, handler, tokenData, info)
+	if handleErr != nil {
 		s.log.Warn("AWS login failed: writing credentials", "provider", providerName, "error", handleErr)
 		return &OIDCLoginResult{Success: false, Error: handleErr.Error()}, nil
 	}
-
-	info := s.awsTokenInfo(providerName, entry, result.TokenResponse)
 
 	s.log.Info("AWS OIDC login complete",
 		"provider", providerName,
@@ -1167,7 +1375,7 @@ func (s *OIDCService) loginAWS(providerName string, entry *OIDCProviderEntry, ge
 				s.log.Warn("AWS auto-refresh start failed: client", "provider", providerName, "error", clientErr)
 				return
 			}
-			if startErr := s.startAWSAutoRefresh(providerName, entry, generation, client, result.TokenResponse.RefreshToken); startErr != nil {
+			if startErr := s.startAWSAutoRefresh(providerName, entry, session, client, result.TokenResponse.RefreshToken); startErr != nil {
 				s.log.Warn("AWS auto-refresh start failed", "provider", providerName, "error", startErr)
 			}
 		}()
@@ -1176,24 +1384,30 @@ func (s *OIDCService) loginAWS(providerName string, entry *OIDCProviderEntry, ge
 	return &OIDCLoginResult{Success: true, Token: info}, nil
 }
 
-// handleAWSLogin gives the credentials of a login to the output of the
-// provider, after an earlier output of the same provider.
-func (s *OIDCService) handleAWSLogin(ctx context.Context, providerName string, entry *OIDCProviderEntry, handler handlers.OutputHandler, tokenData *handlers.TokenData) error {
-	// Credentials of the session before must not follow those of this one.
-	s.refreshMu.Lock()
-	s.discardStoppedExchanges(providerName)
-	s.refreshMu.Unlock()
-
-	if entry.AWSOutput != handlers.ModeExec {
-		waitCtx, cancel := context.WithTimeout(ctx, s.outputWait)
-		defer cancel()
-		unlock, err := s.lockOutput(waitCtx, providerName)
-		if err != nil {
-			return &SentinelCauseError{Sentinel: errOIDCOutputBusy, Cause: err}
-		}
-		defer unlock()
+// handleAWSLogin starts the session of an AWS login, whose provider was of that
+// generation when it began, and gives its credentials to the output of the
+// provider. The session before ends first, with its refresh, and a write of it
+// in progress ends before the one of the login starts. info is what is shown.
+func (s *OIDCService) handleAWSLogin(ctx context.Context, providerName string, entry *OIDCProviderEntry, generation uint64, handler handlers.OutputHandler, tokenData *handlers.TokenData, info *OIDCTokenInfo) (oidcSession, error) {
+	var session oidcSession
+	if err := s.whileCurrent(ctx, providerName, oidcSession{generation: generation}, func(*OIDCProviderEntry) {
+		s.endSession(sessionKey(providerName, entry))
+		session = s.currentSession(providerName, entry, generation)
+	}); err != nil {
+		return session, err
 	}
-	return handler.Handle(ctx, tokenData)
+	if err := s.writeOutput(ctx, providerName, session, handler, tokenData); err != nil {
+		return session, err
+	}
+	return session, s.showSummary(ctx, providerName, session, info)
+}
+
+// showSummary makes info the token information shown for the session, unless
+// the session has ended.
+func (s *OIDCService) showSummary(ctx context.Context, name string, session oidcSession, info *OIDCTokenInfo) error {
+	return s.whileCurrent(ctx, name, session, func(*OIDCProviderEntry) {
+		s.summaries[name] = oidcSummary{session: session, info: *info}
+	})
 }
 
 // awsOutputDefaults resolves entry's AWS profile and credentials file
@@ -1220,6 +1434,7 @@ func (s *OIDCService) awsTokenInfo(providerName string, entry *OIDCProviderEntry
 	info := &OIDCTokenInfo{
 		Provider:   providerName,
 		Issuer:     entry.Issuer,
+		Scopes:     []string{},
 		HasRefresh: tokenResp.RefreshToken != "",
 		HasDPoP:    true,
 	}
@@ -1235,33 +1450,36 @@ func (s *OIDCService) awsTokenInfo(providerName string, entry *OIDCProviderEntry
 // provider, sharing the refreshProcs bookkeeping (status, cancellation)
 // StartAutoRefresh uses for standard OIDC providers, but refreshing AWS
 // credentials through oidcaws.RefreshCredentials instead of the standard
-// token store. generation is the one the provider had when the login started:
-// the error is ErrOIDCProviderNotFound when the provider was deleted since, and
-// errOIDCProviderReplaced when it was replaced.
-func (s *OIDCService) startAWSAutoRefresh(providerName string, entry *OIDCProviderEntry, generation uint64, client *oidcaws.Client, refreshToken string) error {
+// token store. session is that of the login: the error is
+// ErrOIDCProviderNotFound when the provider was deleted since,
+// errOIDCProviderReplaced when it was replaced, and errOIDCSessionEnded when the
+// user signed out or in again.
+func (s *OIDCService) startAWSAutoRefresh(providerName string, entry *OIDCProviderEntry, session oidcSession, client *oidcaws.Client, refreshToken string) error {
 	if entry.AutoRefresh <= 0 {
 		return ErrOIDCAutoRefreshDisabled
 	}
 
-	// Looked up under the refresh lock, as in StartAutoRefresh.
-	s.refreshMu.Lock()
-	defer s.refreshMu.Unlock()
+	running := false
+	if err := s.whileCurrent(context.Background(), providerName, session, func(*OIDCProviderEntry) {
+		if _, running = s.refreshProcs[providerName]; running {
+			return
+		}
+		refreshCtx, proc := newRefreshProcess(providerName, session)
+		// Any stop ends the exchange in flight: credentials that arrive after
+		// it are of no use.
+		proc.stop = proc.cancel
+		s.refreshProcs[providerName] = proc
 
-	if _, err := s.providerOfGeneration(providerName, generation); err != nil {
+		go func() {
+			defer proc.cancel()
+			s.awsRefreshLoop(refreshCtx, proc, entry, client, refreshToken)
+		}()
+	}); err != nil {
 		return err
 	}
-
-	if _, exists := s.refreshProcs[providerName]; exists {
+	if running {
 		return ErrOIDCRefreshAlreadyRunning
 	}
-
-	refreshCtx, proc := newRefreshProcess(providerName, generation)
-	s.refreshProcs[providerName] = proc
-
-	go func() {
-		defer proc.cancel()
-		s.awsRefreshLoop(refreshCtx, proc, entry, client, refreshToken)
-	}()
 
 	s.log.Info("started AWS auto-refresh", "provider", providerName, "interval_secs", entry.AutoRefresh)
 	return nil
@@ -1281,11 +1499,12 @@ func (s *OIDCService) awsRefreshLoop(ctx context.Context, proc *refreshProcess, 
 			return
 
 		case <-ticker.C:
-			if !s.beginExchange(ctx, proc) {
+			exchange := s.beginExchange(ctx, proc)
+			if exchange == nil {
 				continue
 			}
 			refreshToken = s.refreshAWS(ctx, proc, entry, client, refreshToken)
-			s.endExchange(proc)
+			s.endWork(exchange)
 		}
 	}
 }
@@ -1321,8 +1540,14 @@ func (s *OIDCService) refreshAWS(ctx context.Context, proc *refreshProcess, entr
 	if convErr == nil {
 		var handler handlers.OutputHandler
 		if handler, convErr = handlers.NewForMode(entry.AWSOutput, profile, credentialsFile, entry.Exec); convErr == nil {
-			convErr = s.handleAWSRefresh(ctx, proc, entry, handler, tokenData)
+			convErr = s.writeOutput(ctx, proc.provider, proc.session, handler, tokenData)
 		}
+	}
+
+	if convErr == nil {
+		info := s.awsTokenInfo(proc.provider, entry, tokenResp)
+		info.HasRefresh = nextRefreshToken != ""
+		convErr = s.showSummary(ctx, proc.provider, proc.session, info)
 	}
 
 	if convErr != nil {
@@ -1335,34 +1560,6 @@ func (s *OIDCService) refreshAWS(ctx context.Context, proc *refreshProcess, entr
 	}
 	proc.status.Store(&updated)
 	return nextRefreshToken
-}
-
-// handleAWSRefresh gives refreshed credentials to the output of the provider,
-// unless the refresh was stopped or the provider was replaced.
-func (s *OIDCService) handleAWSRefresh(ctx context.Context, proc *refreshProcess, entry *OIDCProviderEntry, handler handlers.OutputHandler, tokenData *handlers.TokenData) error {
-	// A script is no part of the exchange: any stop keeps it from starting,
-	// and ends it when it has just started.
-	if entry.AWSOutput == handlers.ModeExec {
-		s.endExchange(proc)
-		going := proc.untilStopped(ctx)
-		if err := s.whileCurrent(going, proc.provider, proc.generation, func(*OIDCProviderEntry) {}); err != nil {
-			return err
-		}
-		return handler.Handle(going, tokenData)
-	}
-
-	// The output can wait for its reader, so only the output of this
-	// provider waits for it.
-	unlock, err := s.lockOutput(ctx, proc.provider)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-
-	if err := s.whileCurrent(ctx, proc.provider, proc.generation, func(*OIDCProviderEntry) {}); err != nil {
-		return err
-	}
-	return handler.Handle(ctx, tokenData)
 }
 
 // GetTokenInfo returns the current token information for the named provider.
@@ -1460,24 +1657,28 @@ func (s *OIDCService) RefreshToken(providerName string) (*OIDCTokenInfo, error) 
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return s.refreshToken(ctx, providerName, generation)
+	tokens, err := s.refreshToken(ctx, providerName, generation)
+	if err != nil {
+		return nil, err
+	}
+	return s.tokenResponseToInfo(providerName, tokens.entry, tokens.response), nil
 }
 
-// refreshToken refreshes the access token for the provider of that generation.
-// It stores nothing when ctx is cancelled, the provider was replaced, or the
-// user signed out or in again meanwhile.
-func (s *OIDCService) refreshToken(ctx context.Context, providerName string, generation uint64) (*OIDCTokenInfo, error) {
+// refreshToken refreshes the access token for the provider of that generation,
+// and returns the new tokens. It stores nothing when ctx is cancelled, the
+// provider was replaced, or the user signed out or in again meanwhile.
+func (s *OIDCService) refreshToken(ctx context.Context, providerName string, generation uint64) (*oidcTokens, error) {
 	// The configuration, the token and its session belong together, so they
 	// are taken under one check.
 	var (
 		entry     *OIDCProviderEntry
 		tokenResp *oidc.TokenResponse
-		session   uint64
+		session   oidcSession
 		loadErr   error
 	)
-	if err := s.whileCurrent(ctx, providerName, generation, func(current *OIDCProviderEntry) {
+	if err := s.whileCurrent(ctx, providerName, oidcSession{generation: generation}, func(current *OIDCProviderEntry) {
 		entry = current
-		session = s.sessions[current.Issuer]
+		session = s.currentSession(providerName, current, generation)
 		if s.tokenStore != nil {
 			tokenResp, loadErr = s.tokenStore.Load(current.Issuer)
 		}
@@ -1545,27 +1746,23 @@ func (s *OIDCService) refreshToken(ctx context.Context, providerName string, gen
 		newTokens.DPoPKeyPEM = tokenResp.DPoPKeyPEM
 	}
 
-	sameSession := false
-	if err := s.whileCurrent(ctx, providerName, generation, func(*OIDCProviderEntry) {
-		if sameSession = s.sessions[entry.Issuer] == session; !sameSession {
-			return
-		}
+	if err := s.whileCurrent(ctx, providerName, session, func(*OIDCProviderEntry) {
 		if storeErr := s.tokenStore.Save(entry.Issuer, newTokens); storeErr != nil {
 			s.log.Warn("failed to store refreshed tokens", "error", storeErr)
 		}
+		s.summaries[providerName] = oidcSummary{session: session, info: *s.tokenResponseToInfo(providerName, entry, newTokens)}
 	}); err != nil {
 		return nil, err
 	}
-	if !sameSession {
-		return nil, errOIDCSessionEnded
-	}
 
-	return s.tokenResponseToInfo(providerName, entry, newTokens), nil
+	return &oidcTokens{entry: entry, session: session, response: newTokens}, nil
 }
 
-// Logout clears stored tokens for the named provider. A refresh in flight for
-// them is discarded.
-func (s *OIDCService) Logout(providerName string) error {
+// Logout clears stored tokens for the named provider, and ends everything that
+// runs for them: the refresh, also one in flight, and the script.
+func (s *OIDCService) Logout(providerName string) (err error) {
+	defer s.awaitOutputs(providerName, &err)
+
 	// Under one lock, so no refresh stores a token after the deletion.
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
@@ -1576,16 +1773,14 @@ func (s *OIDCService) Logout(providerName string) error {
 	}
 
 	if proc, exists := s.refreshProcs[providerName]; exists {
-		proc.cancel()
-		delete(s.refreshProcs, providerName)
-		s.log.Info("stopped auto-refresh", "provider", providerName)
+		s.endRefresh(providerName, proc)
 	}
-	s.discardStoppedExchanges(providerName)
+	s.endSession(sessionKey(providerName, entry))
+	s.cancelWorks(func(work *oidcWork) bool { return work.provider == providerName })
 
 	if s.tokenStore == nil {
 		return ErrOIDCTokenStoreUnavailable
 	}
-	s.sessions[entry.Issuer]++
 
 	if err := s.tokenStore.Delete(entry.Issuer); err != nil {
 		// Treat "not found" as success.
@@ -1597,25 +1792,51 @@ func (s *OIDCService) Logout(providerName string) error {
 	return nil
 }
 
-// GetAllTokens returns token information for all providers that have stored tokens.
+// GetAllTokens returns token information for all providers that have stored
+// tokens or a current AWS login. Where the store cannot be read, it is the
+// information shown last. The result is nil, and not empty, when nothing is
+// known because of that: then what is on show stays right.
 func (s *OIDCService) GetAllTokens() []OIDCTokenInfo {
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
 	s.providersMu.RLock()
 	defer s.providersMu.RUnlock()
 
-	var infos []OIDCTokenInfo
-	if s.tokenStore == nil {
-		return infos
-	}
-
+	infos := []OIDCTokenInfo{}
+	unread := s.tokenStore == nil
 	for name, entry := range s.providers {
-		tokenResp, err := s.tokenStore.Load(entry.Issuer)
-		if err != nil {
-			continue
+		if entry.Type != OIDCProviderTypeAWS && s.tokenStore != nil {
+			tokenResp, err := s.tokenStore.Load(entry.Issuer)
+			switch {
+			case err == nil:
+				session := s.currentSession(name, entry, s.generations[name])
+				s.summaries[name] = oidcSummary{session: session, info: *s.tokenResponseToInfo(name, entry, tokenResp)}
+			case errors.Is(err, oidc.ErrTokenNotFound):
+				delete(s.summaries, name)
+			default:
+				s.log.Warn("failed to read OIDC tokens", "provider", name, "error", err)
+				unread = true
+			}
 		}
-		infos = append(infos, *s.tokenResponseToInfo(name, entry, tokenResp))
+		if summary, known := s.summaries[name]; known {
+			infos = append(infos, summary.now())
+		}
 	}
 
+	if unread && len(infos) == 0 {
+		return nil
+	}
 	return infos
+}
+
+// now returns the token information with the time that is left now.
+func (m oidcSummary) now() OIDCTokenInfo {
+	info := m.info
+	if expiry, err := time.Parse(time.RFC3339, info.ExpiresAt); err == nil {
+		info.ExpiresIn = int64(time.Until(expiry).Seconds())
+		info.IsExpired = info.ExpiresIn <= 0
+	}
+	return info
 }
 
 // --- Background Refresh ---
@@ -1635,17 +1856,16 @@ func (s *OIDCService) StartAutoRefresh(providerName string) error {
 	return s.startRefreshLoop(providerName, entry, generation)
 }
 
-// startAutoRefreshAfterLogin does the same as StartAutoRefresh, if the provider
-// is still of the generation it had when the login started.
-func (s *OIDCService) startAutoRefreshAfterLogin(providerName string, generation uint64) error {
-	s.refreshMu.Lock()
-	defer s.refreshMu.Unlock()
-
-	entry, err := s.providerOfGeneration(providerName, generation)
-	if err != nil {
+// startAutoRefreshAfterLogin does the same as StartAutoRefresh, if the session
+// of the login still goes on.
+func (s *OIDCService) startAutoRefreshAfterLogin(providerName string, session oidcSession) error {
+	var startErr error
+	if err := s.whileCurrent(context.Background(), providerName, session, func(entry *OIDCProviderEntry) {
+		startErr = s.startRefreshLoop(providerName, entry, session.generation)
+	}); err != nil {
 		return err
 	}
-	return s.startRefreshLoop(providerName, entry, generation)
+	return startErr
 }
 
 // startRefreshLoop starts the refresh loop for entry, which is of that
@@ -1665,7 +1885,7 @@ func (s *OIDCService) startRefreshLoop(providerName string, entry *OIDCProviderE
 		return errOIDCAWSSignInRequired
 	}
 
-	refreshCtx, proc := newRefreshProcess(providerName, generation)
+	refreshCtx, proc := newRefreshProcess(providerName, oidcSession{generation: generation})
 	s.refreshProcs[providerName] = proc
 
 	go func() {
@@ -1677,10 +1897,12 @@ func (s *OIDCService) startRefreshLoop(providerName string, entry *OIDCProviderE
 	return nil
 }
 
-// StopAutoRefresh stops the background refresh loop for the named provider. An
-// exchange in flight finishes and stores its token; no script and no further
-// exchange starts.
-func (s *OIDCService) StopAutoRefresh(providerName string) error {
+// StopAutoRefresh stops the background refresh loop for the named provider. No
+// further exchange or script starts. For a standard provider an exchange in
+// flight finishes and stores its token, and a running script goes on. For an AWS
+// provider the exchange is cancelled, and nothing is written after the return.
+func (s *OIDCService) StopAutoRefresh(providerName string) (err error) {
+	defer s.awaitOutputs(providerName, &err)
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
 
@@ -1697,23 +1919,29 @@ func (s *OIDCService) StopAutoRefresh(providerName string) error {
 }
 
 // StopAllRefresh stops all running background refresh goroutines. It waits a
-// short time for the exchanges in flight, and then discards the others.
+// short time for the exchanges and outputs in flight, and then discards the
+// others.
 func (s *OIDCService) StopAllRefresh() error {
 	s.refreshMu.Lock()
 	for name, proc := range s.refreshProcs {
 		proc.letFinish()
 		delete(s.refreshProcs, name)
 	}
-	inFlight := maps.Clone(s.exchanges)
+	var inFlight []*oidcWork
+	for work := range s.works {
+		if work.kind != oidcWorkScript {
+			inFlight = append(inFlight, work)
+		}
+	}
 	s.refreshMu.Unlock()
 
 	limit := time.After(s.shutdownWait)
-	for _, done := range inFlight {
+	for _, work := range inFlight {
 		select {
-		case <-done:
+		case <-work.done:
 		case <-limit:
-			for proc := range inFlight {
-				proc.cancel()
+			for _, other := range inFlight {
+				other.cancel()
 			}
 			s.log.Warn("discarded token refreshes that did not end in time")
 			return nil
@@ -2142,11 +2370,12 @@ func (s *OIDCService) refreshLoop(ctx context.Context, proc *refreshProcess, ent
 			return
 
 		case <-ticker.C:
-			if !s.beginExchange(ctx, proc) {
+			exchange := s.beginExchange(ctx, proc)
+			if exchange == nil {
 				continue
 			}
-			_, err := s.refreshToken(ctx, proc.provider, proc.generation)
-			s.endExchange(proc)
+			tokens, err := s.refreshToken(ctx, proc.provider, proc.session.generation)
+			s.endWork(exchange)
 			if ctx.Err() != nil {
 				// Cancelled during the request: the result is not used.
 				continue
@@ -2171,7 +2400,7 @@ func (s *OIDCService) refreshLoop(ctx context.Context, proc *refreshProcess, ent
 
 				// Execute script if configured.
 				if entry.Exec != "" {
-					if execErr := s.runRefreshScript(ctx, proc, entry); execErr != nil && !errors.Is(execErr, context.Canceled) {
+					if execErr := s.runTokenScript(ctx, proc.untilStopped(ctx), proc.provider, tokens); execErr != nil && !errors.Is(execErr, context.Canceled) {
 						s.log.Warn("post-refresh script failed", "provider", proc.provider, "error", execErr)
 					}
 				}
@@ -2181,24 +2410,27 @@ func (s *OIDCService) refreshLoop(ctx context.Context, proc *refreshProcess, ent
 	}
 }
 
-// runRefreshScript runs the script of the provider after a refresh, unless the
-// refresh was stopped or the provider was replaced. The script starts at that
-// check, with what is stored then, and runs without the locks. The end of ctx
-// ends it, an ordinary stop does not.
-func (s *OIDCService) runRefreshScript(ctx context.Context, proc *refreshProcess, entry *OIDCProviderEntry) error {
+// runTokenScript runs the script of the provider with the tokens of a login or a
+// refresh, unless their session, or going, has ended. The script starts at that
+// check, and runs without the locks. The end of ctx or of the session ends it,
+// the end of going does not.
+func (s *OIDCService) runTokenScript(ctx, going context.Context, providerName string, tokens *oidcTokens) error {
 	var (
 		run      *scriptRun
 		startErr error
 	)
-	if err := s.whileCurrent(proc.untilStopped(ctx), proc.provider, proc.generation, func(*OIDCProviderEntry) {
-		run, startErr = startScript(ctx, s.scriptPayload(proc.provider, entry), entry.Exec)
-	}); err != nil {
+	work, err := s.beginWork(ctx, going, oidcWorkScript, providerName, tokens.session, func(ctx context.Context) {
+		run, startErr = startScript(ctx, s.buildExecPayload(providerName, tokens.entry, tokens.response), tokens.entry.Exec)
+	})
+	if err != nil {
 		return err
 	}
+	defer s.endWork(work)
+	defer work.cancel()
 	if startErr != nil {
 		return startErr
 	}
-	_, err := run.wait()
+	_, err = run.wait()
 	return err
 }
 
