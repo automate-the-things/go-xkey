@@ -17,8 +17,10 @@ import (
 	"context"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -238,6 +240,59 @@ func TestSigner_FailedSlotLookup(t *testing.T) {
 			requireSigner(t, &fakeBackend{
 				listed: []testKey{noSlot}, bySlot: true, slotErr: tc.slotErr, provider: tc.provider,
 			}, noSlot, wantErr)
+		})
+	}
+}
+
+// A signer for a key that the token does not list is used only when the token
+// says that the slot holds a private key, of the algorithm of that signer.
+func TestSigner_UnlistedKey(t *testing.T) {
+	inSlot := newKey(t, "auth", "9a", "")
+	nameOnly := newKey(t, "piv-9a", "", "")
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	_, edKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	inSlotRSA := testKey{name: "auth", slot: "9a", signer: rsaKey}
+	inSlotEd := testKey{name: "auth", slot: "9a", signer: edKey}
+	holds := func(algorithm string) xkms.KeyProvider {
+		return slotProvider{model: &fakeSlots{info: &xkms.PIVSlotOccupancyInfo{
+			Slot: testSlot, Occupied: true, KeyAlgorithm: algorithm}}}
+	}
+	occupied := &xkms.PIVSlotOccupancyInfo{Slot: testSlot, Occupied: true}
+	empty := &xkms.PIVSlotOccupancyInfo{Slot: testSlot}
+
+	for name, tc := range map[string]struct {
+		key      testKey
+		provider xkms.KeyProvider
+		found    bool
+	}{
+		"slot holds a key":           {inSlot, holds(""), true},
+		"ECDSA key":                  {inSlot, holds("ECDSA P-256"), true},
+		"EC key":                     {inSlot, holds("EC"), true},
+		"RSA key":                    {inSlotRSA, holds("RSA 2048"), true},
+		"Ed25519 key":                {inSlotEd, holds("Ed25519"), true},
+		"unknown algorithm":          {inSlot, holds("Unknown"), true},
+		"RSA slot, ECDSA key":        {inSlot, holds("RSA 2048"), false},
+		"ECDSA slot, RSA key":        {inSlotRSA, holds("ECDSA P-256"), false},
+		"ECDSA slot, Ed25519 key":    {inSlotEd, holds("ECDSA P-256"), false},
+		"slot is empty":              {nameOnly, slotProvider{model: &fakeSlots{info: empty}}, false},
+		"token without slots":        {nameOnly, slotProvider{}, false},
+		"slots cannot be refreshed":  {inSlot, slotProvider{model: &fakeSlots{info: occupied, refreshErr: errToken}}, false},
+		"slot cannot be read":        {inSlot, slotProvider{model: &fakeSlots{info: occupied, infoErr: errToken}}, false},
+		"no answer for the slot":     {inSlot, slotProvider{model: &fakeSlots{}}, false},
+		"provider knows no slots":    {nameOnly, plainProvider{}, false},
+		"backend without a provider": {nameOnly, nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var wantErr error
+			if !tc.found {
+				wantErr = ErrKeyAmbiguous
+			}
+			// A key without a slot is found by its name alone.
+			requireSigner(t, &fakeBackend{
+				unlisted: []testKey{tc.key}, bySlot: tc.key.slot != "", provider: tc.provider,
+			}, tc.key, wantErr)
 		})
 	}
 }
