@@ -754,8 +754,9 @@ func (s *StaticPasswordService) moveFolderMarkers(markers, listedBefore []string
 
 // DeleteFolder deletes all entries in the given folder and its subfolders, and
 // then the folders themselves, empty ones included. It returns
-// ErrStaticPWReadOnly, and deletes nothing, when any entry is read-only. A
-// folder that cannot be removed does not keep the others from being removed.
+// ErrStaticPWReadOnly, and deletes nothing, when any entry is read-only. It
+// also deletes nothing when the entries or folders cannot be listed. A folder
+// that cannot be removed does not keep the others from being removed.
 func (s *StaticPasswordService) DeleteFolder(folderPath string) error {
 	s.changeMu.Lock()
 	defer s.changeMu.Unlock()
@@ -774,6 +775,11 @@ func (s *StaticPasswordService) DeleteFolder(folderPath string) error {
 	if err != nil {
 		return err
 	}
+	// Listed before the first delete, so that a failed listing deletes nothing.
+	folders, err := s.store.ListFolders()
+	if err != nil {
+		return err
+	}
 
 	for _, pw := range deleting {
 		if err := s.store.Delete(pw.ID); err != nil {
@@ -781,11 +787,8 @@ func (s *StaticPasswordService) DeleteFolder(folderPath string) error {
 		}
 	}
 
-	// With the entries gone, a folder is still listed because of its marker.
-	folders, err := s.store.ListFolders()
-	if err != nil {
-		return err
-	}
+	// Some folders were listed only because of an entry and are gone already;
+	// removing a folder without a marker is not an error.
 	var errs []error
 	for _, folder := range folders {
 		if !inFolder(folder, folderPath) {

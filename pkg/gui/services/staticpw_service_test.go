@@ -1086,10 +1086,29 @@ func TestStaticPasswordService_DeleteFolder_FailedMarkerDoesNotStopTheOthers(t *
 
 func TestStaticPasswordService_DeleteFolder_ReturnsListFoldersError(t *testing.T) {
 	store := newTestPasswordStore(t, xkms.NewStorageMemory())
+	addTestEntries(t, store, map[string]string{"Work/a": "secret-a", "Work/Sub/b": "secret-b"})
 	require.NoError(t, store.CreateFolder("Work"))
+	require.NoError(t, store.CreateFolder("Work/Empty"))
 	svc := NewStaticPasswordService(&failingListFoldersStore{Store: store, err: errTestStorage})
 
-	require.ErrorIs(t, svc.DeleteFolder("Work"), errTestStorage)
+	requireStoreUnchanged(t, store, func() {
+		require.ErrorIs(t, svc.DeleteFolder("Work"), errTestStorage)
+	})
+}
+
+// TestStaticPasswordService_DeleteFolder_SubfolderWithoutMarker is a guard: it
+// passes also when the folders are listed after the deletes. A folder that is
+// listed only because of its entry is gone with that entry, without an error.
+func TestStaticPasswordService_DeleteFolder_SubfolderWithoutMarker(t *testing.T) {
+	svc, store := newTestStaticPWService(t)
+	addTestEntries(t, store, map[string]string{"Work/Sub/a": "secret-a"})
+
+	require.NoError(t, svc.DeleteFolder("Work"))
+
+	require.Empty(t, storedSecrets(t, store))
+	folders, err := store.ListFolders()
+	require.NoError(t, err)
+	require.Empty(t, folders)
 }
 
 func TestStaticPasswordService_RenameFolder_RefusedBeforeAnyChange(t *testing.T) {
