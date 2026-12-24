@@ -1277,8 +1277,7 @@ func ShutdownPasswordImports(svc *StaticPasswordService, timeout time.Duration) 
 //     open handle keeps a volume mounted, also against another process.
 //   - What unmounts, replaces or removes the directory closes the gate first and
 //     then waits for the writes in progress. Closing it stops the running
-//     imports: they write nothing more, not even when it opens again. The gate
-//     opens again on the same directory only.
+//     imports: they write nothing more, not even when it opens again.
 //   - A wipe, a migration and a new volume end the stores. After them, and after
 //     a shutdown, no unlock and no failed lock opens the gate, only new stores.
 //
@@ -1566,11 +1565,11 @@ func (g *importGate) unlocked(mounted func() bool) {
 	g.open(mounted)
 }
 
-// open opens a closed gate when ready reports true, no operation is in progress,
-// and the directory of the stores is in its place. The caller holds mu, so none
-// begins while ready is asked.
+// open opens a closed gate when ready reports true, the stores have not ended,
+// and no operation is in progress. The caller holds mu, so none begins while
+// ready is asked.
 func (g *importGate) open(ready func() bool) {
-	if g.closed && !g.ended && g.locks == 0 && ready() && g.home.present() {
+	if g.closed && !g.ended && g.locks == 0 && ready() {
 		g.closed = false
 	}
 }

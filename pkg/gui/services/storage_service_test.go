@@ -354,9 +354,11 @@ type importVolume struct {
 	lockErr   error
 	// changed makes a failed migration fail after it removed the original.
 	changed bool
-	volumes int // volumes made so far; each has a directory of its own
-	mu      sync.Mutex
-	runs    [][]string
+	// afterCopy runs in a migration between the copy and the removal.
+	afterCopy func()
+	volumes   int // volumes made so far; each has a directory of its own
+	mu        sync.Mutex
+	runs      [][]string
 }
 
 func newImportVolume(t *testing.T) *importVolume {
@@ -461,6 +463,9 @@ func (v *importVolume) migrate(backup bool) error {
 	v.volumes++
 	if err := os.CopyFS(v.volume(), os.DirFS(v.dir)); err != nil {
 		return err
+	}
+	if v.afterCopy != nil {
+		v.afterCopy()
 	}
 	clean := func() error { return os.RemoveAll(v.dir) }
 	if backup {
@@ -642,8 +647,9 @@ func (v *importVolume) waitForLock(t *testing.T) {
 	t.Helper()
 	require.Eventually(t, func() bool {
 		v.svc.imports.mu.Lock()
-		defer v.svc.imports.mu.Unlock()
-		return v.svc.imports.locks > 0 || v.commands() > 0
+		locks := v.svc.imports.locks
+		v.svc.imports.mu.Unlock()
+		return locks > 0 || v.commands() > 0
 	}, 10*time.Second, time.Millisecond)
 }
 
@@ -657,12 +663,15 @@ func TestStorageService_MigrateToEncrypted_KeepsTheAccountOfARunningImport(t *te
 		t.Run(tt.name, func(t *testing.T) {
 			v := newPlainImportDir(t)
 			v.storage.importWait = time.Minute
-			finish := v.holdAccount(t)
+			// A migration that does not wait copies first, and the account
+			// is then saved to the original before that is removed.
+			finish := sync.OnceValue(v.holdAccount(t))
+			v.afterCopy = func() { finish() }
 
 			migrated := make(chan error, 1)
 			go func() { migrated <- v.storage.MigrateToEncrypted(1, importPassphrase, tt.backup) }()
 			v.waitForLock(t)
-			time.Sleep(20 * time.Millisecond) // a migration that does not wait copies now
+			time.Sleep(20 * time.Millisecond)
 			result := finish()
 			require.NoError(t, <-migrated)
 
