@@ -2066,27 +2066,34 @@ func openFIDO2TPMKeyStorage(cfg *FIDO2Config) (xkms.StorageBackend, error) {
 // backend and storage type can still sign after the daemon stops. A passkey
 // lasts only when both its record and its private key last. The record lasts
 // with file and barrier storage. A software or tpm2 key lasts only with
-// barrier storage; a phone key stays on the phone.
-func fido2PasskeysOutlastProcess(backend string, storage FIDO2StorageType) bool {
-	switch storage {
+// barrier storage; a phone key stays on the phone. With --cdp the browser
+// makes the passkeys, and the next start gives it back the stored ones.
+func fido2PasskeysOutlastProcess(cfg *FIDO2Config) bool {
+	switch cfg.StorageType {
 	case FIDO2StorageTypeBarrier:
 		return true
 	case FIDO2StorageTypeFile:
-		return backend == "phone"
+		return cfg.CDPEnabled || cfg.Backend == "phone"
 	default:
 		return false
 	}
 }
 
+// fido2BarrierRemedy is the setup that keeps passkeys with every key backend.
+// It names the software strategy because the daemon opens the barrier with a
+// password, and a TPM barrier does not open with one.
+const fido2BarrierRemedy = "to keep them, run 'xkey barrier init --strategy software' once, " +
+	"then use --storage barrier with --barrier-password-file"
+
 // warnFIDO2SessionOnlyPasskeys logs one warning when passkeys made with cfg
 // are lost when the daemon stops, naming the option that keeps them.
 func warnFIDO2SessionOnlyPasskeys(cfg *FIDO2Config, logger *slog.Logger) {
-	if fido2PasskeysOutlastProcess(cfg.Backend, cfg.StorageType) {
+	if fido2PasskeysOutlastProcess(cfg) {
 		return
 	}
-	remedy := "use --storage barrier to keep them (needs 'xkey barrier init')"
+	remedy := fido2BarrierRemedy
 	if cfg.Backend == "phone" {
-		remedy = "use --storage barrier (needs 'xkey barrier init') or --storage file to keep them"
+		remedy += ", or use --storage file"
 	}
 	logger.Warn("passkeys last for this session only: they stop working when this process stops",
 		slog.String("backend", cfg.Backend),

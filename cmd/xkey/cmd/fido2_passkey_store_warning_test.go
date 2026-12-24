@@ -22,7 +22,11 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/json"
+	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -107,25 +111,31 @@ func TestWarnFIDO2SessionOnlyPasskeys(t *testing.T) {
 	tests := []struct {
 		backend string
 		storage FIDO2StorageType
+		cdp     bool
 		lasts   bool
 	}{
-		{"software", FIDO2StorageTypeMemory, false},
-		{"software", FIDO2StorageTypeFile, false},
-		{"software", FIDO2StorageTypeBarrier, true},
-		{"tpm2", FIDO2StorageTypeMemory, false},
-		{"tpm2", FIDO2StorageTypeFile, false},
-		{"tpm2", FIDO2StorageTypeBarrier, true},
-		{"phone", FIDO2StorageTypeMemory, false},
-		{"phone", FIDO2StorageTypeFile, true},
-		{"phone", FIDO2StorageTypeBarrier, true},
+		{"software", FIDO2StorageTypeMemory, false, false},
+		{"software", FIDO2StorageTypeFile, false, false},
+		{"software", FIDO2StorageTypeBarrier, false, true},
+		{"tpm2", FIDO2StorageTypeMemory, false, false},
+		{"tpm2", FIDO2StorageTypeFile, false, false},
+		{"tpm2", FIDO2StorageTypeBarrier, false, true},
+		{"phone", FIDO2StorageTypeMemory, false, false},
+		{"phone", FIDO2StorageTypeFile, false, true},
+		{"phone", FIDO2StorageTypeBarrier, false, true},
+		{"software", FIDO2StorageTypeMemory, true, false},
+		{"software", FIDO2StorageTypeFile, true, true},
+		{"software", FIDO2StorageTypeBarrier, true, true},
+		{"tpm2", FIDO2StorageTypeMemory, true, false},
+		{"tpm2", FIDO2StorageTypeFile, true, true},
 	}
 	for _, tt := range tests {
-		t.Run(tt.backend+"/"+string(tt.storage), func(t *testing.T) {
-			assert.Equal(t, tt.lasts, fido2PasskeysOutlastProcess(tt.backend, tt.storage))
+		t.Run(fmt.Sprintf("%s/%s/cdp=%t", tt.backend, tt.storage, tt.cdp), func(t *testing.T) {
+			cfg := &FIDO2Config{Backend: tt.backend, StorageType: tt.storage, CDPEnabled: tt.cdp}
+			assert.Equal(t, tt.lasts, fido2PasskeysOutlastProcess(cfg))
 
 			var buf bytes.Buffer
-			warnFIDO2SessionOnlyPasskeys(&FIDO2Config{Backend: tt.backend, StorageType: tt.storage},
-				slog.New(slog.NewTextHandler(&buf, nil)))
+			warnFIDO2SessionOnlyPasskeys(cfg, slog.New(slog.NewTextHandler(&buf, nil)))
 
 			got := buf.String()
 			if tt.lasts {
@@ -134,6 +144,8 @@ func TestWarnFIDO2SessionOnlyPasskeys(t *testing.T) {
 			}
 			assert.Equal(t, 1, strings.Count(got, sessionOnlyWarning))
 			assert.Contains(t, got, "--storage barrier")
+			assert.Contains(t, got, "xkey barrier init --strategy software")
+			assert.Contains(t, got, "--barrier-password-file")
 			assert.Equal(t, tt.backend == "phone", strings.Contains(got, "--storage file"),
 				"file storage keeps passkeys only for the phone backend")
 		})
@@ -162,4 +174,87 @@ func TestNewFIDO2Device_SessionOnlyWarning(t *testing.T) {
 			assert.Equal(t, want, strings.Count(buf.String(), sessionOnlyWarning))
 		})
 	}
+}
+
+// The daemon does not call --cdp passkeys session-only when they are in file
+// storage, and does when they are in memory.
+func TestNewFIDO2Device_SessionOnlyWarningWithCDP(t *testing.T) {
+	for storageType, want := range map[FIDO2StorageType]int{
+		FIDO2StorageTypeMemory: 1,
+		FIDO2StorageTypeFile:   0,
+	} {
+		t.Run(string(storageType), func(t *testing.T) {
+			var buf bytes.Buffer
+			cfg := seedPINConfig(t, storageType, t.TempDir(), "")
+			cfg.CDPEnabled = true
+
+			device, err := newFIDO2Device(t.Context(), cfg, slog.New(slog.NewTextHandler(&buf, nil)))
+			require.NoError(t, err)
+			defer func() { assert.NoError(t, device.Close()) }()
+
+			assert.Equal(t, want, strings.Count(buf.String(), sessionOnlyWarning))
+		})
+	}
+}
+
+// An operator who follows the setup the warning names gets a barrier the
+// daemon opens, and passkeys that sign after a restart. Every option in the
+// text must exist on the command it is named for.
+func TestWarnFIDO2SessionOnlyPasskeys_SuggestedSetupWorks(t *testing.T) {
+	isolatedBackupHome(t)
+	isolateBarrier(t)
+	barrierDataDir = "" // the default directory, as the text names no other
+	barrierStrategy = barrierInitCmd.Flags().Lookup("strategy").DefValue
+	xkms.Reset()
+	t.Cleanup(xkms.Reset)
+
+	var buf bytes.Buffer
+	warnFIDO2SessionOnlyPasskeys(&FIDO2Config{Backend: "software", StorageType: FIDO2StorageTypeMemory},
+		slog.New(slog.NewJSONHandler(&buf, nil)))
+	var entry struct {
+		Remedy string `json:"remedy"`
+	}
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &entry))
+	before, rest, found := strings.Cut(entry.Remedy, "'xkey barrier init")
+	require.True(t, found, entry.Remedy)
+	initArgs, after, found := strings.Cut(rest, "'")
+	require.True(t, found, entry.Remedy)
+
+	fields := strings.Fields(initArgs)
+	require.Zero(t, len(fields)%2, "each option of barrier init has a value")
+	for i := 0; i < len(fields); i += 2 {
+		flag := barrierInitCmd.Flags().Lookup(strings.TrimPrefix(fields[i], "--"))
+		require.NotNil(t, flag, "barrier init has no option %s", fields[i])
+		require.NoError(t, flag.Value.Set(fields[i+1]))
+	}
+	for _, word := range strings.Fields(before + after) {
+		if name, isFlag := strings.CutPrefix(word, "--"); isFlag {
+			assert.NotNil(t, fido2Cmd.Flags().Lookup(name), "the daemon has no option %s", word)
+		}
+	}
+	require.Contains(t, after, "--barrier-password-file", "the text says how the daemon gets the password")
+
+	pipeBarrier(t, fido2TestBarrierPassword, fido2TestBarrierPassword)
+	_, err := runBarrierCmd(t, runBarrierInit)
+	require.NoError(t, err)
+
+	passwordFile := filepath.Join(t.TempDir(), "barrier-password")
+	require.NoError(t, os.WriteFile(passwordFile, []byte(fido2TestBarrierPassword+"\n"), 0o600))
+	start := func() *fido2Device {
+		xkms.Reset()
+		cfg := seedPINConfig(t, FIDO2StorageTypeBarrier, "", "")
+		cfg.BarrierPasswordFile = passwordFile
+		require.NoError(t, cfg.Validate())
+		device, err := newFIDO2Device(t.Context(), cfg, discardLogger())
+		require.NoError(t, err)
+		return device
+	}
+
+	first := start()
+	passkey := registerTestPasskey(t, first.auth)
+	require.NoError(t, first.Close())
+
+	second := start()
+	defer func() { assert.NoError(t, second.Close()) }()
+	requireTestPasskeySigns(t, second.auth, passkey)
 }
