@@ -241,6 +241,110 @@ func TestImporter_Import_OverwriteDuplicates(t *testing.T) {
 	}
 }
 
+// failingWriteStore decorates a real xkms.StaticPasswordStore: its first
+// addFailures calls of Add fail, and so does every Update when failUpdate is
+// set.
+type failingWriteStore struct {
+	xkms.StaticPasswordStore
+	addFailures int
+	failUpdate  bool
+}
+
+var errTestWrite = errors.New("write failed")
+
+func (s *failingWriteStore) Add(pw *xkms.StaticPassword) error {
+	if s.addFailures > 0 {
+		s.addFailures--
+		return errTestWrite
+	}
+	return s.StaticPasswordStore.Add(pw)
+}
+
+func (s *failingWriteStore) Update(pw *xkms.StaticPassword) error {
+	if s.failUpdate {
+		return errTestWrite
+	}
+	return s.StaticPasswordStore.Update(pw)
+}
+
+func TestImporter_Import_OverwriteKeepsOldEntryOnFailure(t *testing.T) {
+	const oldSecret, newSecret = "old-secret", "new-secret"
+	tests := []struct {
+		name         string
+		readOnly     bool
+		addFailures  int
+		failUpdate   bool
+		wantSecret   string // empty: the entry is missing
+		wantReadOnly bool
+		wantError    string // empty: the import succeeds
+	}{
+		{name: "working store", wantSecret: newSecret},
+		{name: "every write fails", addFailures: 10, failUpdate: true,
+			wantSecret: oldSecret, wantError: errTestWrite.Error()},
+		{name: "read-only, working store", readOnly: true, wantSecret: newSecret},
+		{name: "read-only, first add fails", readOnly: true, addFailures: 1,
+			wantSecret: oldSecret, wantReadOnly: true, wantError: "put back"},
+		{name: "read-only, putting back fails", readOnly: true, addFailures: 2,
+			wantError: "the entry is missing"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			filePath := filepath.Join(t.TempDir(), "test.csv")
+			content := "\"Title\",\"Username\",\"Password\"\n\"Entry1\",\"user1\",\"" + newSecret + "\"\n"
+			if err := os.WriteFile(filePath, []byte(content), 0600); err != nil {
+				t.Fatalf("Failed to write test file: %v", err)
+			}
+			store := newTestPasswordStore(t, xkms.NewStorageMemory())
+			if err := store.Add(&xkms.StaticPassword{
+				Name: "Entry1", Password: oldSecret, ReadOnly: tt.readOnly,
+			}); err != nil {
+				t.Fatalf("Add() error = %v", err)
+			}
+
+			imp := NewImporter(&failingWriteStore{
+				StaticPasswordStore: store, addFailures: tt.addFailures, failUpdate: tt.failUpdate,
+			})
+			result, err := imp.Import(t.Context(), &ImportOptions{
+				FilePath: filePath, OverwriteDuplicates: true,
+			})
+			if err != nil {
+				t.Fatalf("Import() error = %v", err)
+			}
+
+			if tt.wantError == "" {
+				if result.Imported != 1 || result.Failed != 0 || len(result.Errors) != 0 {
+					t.Errorf("result = %+v, want one imported entry", result)
+				}
+			} else {
+				if result.Imported != 0 || result.Failed != 1 || len(result.Errors) != 1 {
+					t.Fatalf("result = %+v, want one failed entry with one error", result)
+				}
+				if got := result.Errors[0].Error; !strings.Contains(got, tt.wantError) {
+					t.Errorf("error = %q, want it to contain %q", got, tt.wantError)
+				}
+			}
+
+			all, err := store.List()
+			if err != nil {
+				t.Fatalf("List() error = %v", err)
+			}
+			if tt.wantSecret == "" {
+				if len(all) != 0 {
+					t.Errorf("store holds %d entries, want none", len(all))
+				}
+				return
+			}
+			if len(all) != 1 {
+				t.Fatalf("store holds %d entries, want 1", len(all))
+			}
+			if all[0].Password != tt.wantSecret || all[0].ReadOnly != tt.wantReadOnly {
+				t.Errorf("entry has secret %q, read-only %v; want %q, %v",
+					all[0].Password, all[0].ReadOnly, tt.wantSecret, tt.wantReadOnly)
+			}
+		})
+	}
+}
+
 func TestImporter_Import_DuplicateError(t *testing.T) {
 	content := `"Title","Username","Password"
 "Entry1","user1","pass1"

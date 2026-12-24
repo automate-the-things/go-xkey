@@ -719,6 +719,197 @@ func TestStaticPasswordService_DeleteFolder_NonexistentFolder(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// --- RenameFolder and DeleteFolder keep every entry ---
+
+// failingMoveStore is a real store whose failOn-th MoveToFolder call fails.
+type failingMoveStore struct {
+	staticpw.Store
+	failOn int
+	calls  int
+	err    error
+}
+
+func (s *failingMoveStore) MoveToFolder(idOrName string, folderPath string) error {
+	s.calls++
+	if s.calls == s.failOn {
+		return s.err
+	}
+	return s.Store.MoveToFolder(idOrName, folderPath)
+}
+
+// failingCreateFolderStore is a real store whose CreateFolder fails.
+type failingCreateFolderStore struct {
+	staticpw.Store
+	err error
+}
+
+func (s *failingCreateFolderStore) CreateFolder(string) error { return s.err }
+
+// addTestEntries adds one entry per "folder/name" key, with the value as its
+// secret.
+func addTestEntries(t *testing.T, store staticpw.Store, secrets map[string]string) {
+	t.Helper()
+	for path, secret := range secrets {
+		cut := strings.LastIndex(path, "/")
+		require.NoError(t, store.Add(&staticpw.StaticPassword{
+			Name: path[cut+1:], FolderPath: path[:max(cut, 0)], Password: secret,
+		}))
+	}
+}
+
+// storedSecrets returns the secret of every entry in store by "folder/name".
+func storedSecrets(t *testing.T, store staticpw.Store) map[string]string {
+	t.Helper()
+	all, err := store.List()
+	require.NoError(t, err)
+	secrets := make(map[string]string, len(all))
+	for _, pw := range all {
+		secrets[pw.FolderPath+"/"+pw.Name] = pw.Password
+	}
+	require.Len(t, secrets, len(all))
+	return secrets
+}
+
+// requireStoreUnchanged runs change and requires the store's entries and
+// folders to be the same before and after.
+func requireStoreUnchanged(t *testing.T, store staticpw.Store, change func()) {
+	t.Helper()
+	entriesBefore, err := store.List()
+	require.NoError(t, err)
+	foldersBefore, err := store.ListFolders()
+	require.NoError(t, err)
+
+	change()
+
+	entriesAfter, err := store.List()
+	require.NoError(t, err)
+	foldersAfter, err := store.ListFolders()
+	require.NoError(t, err)
+	require.ElementsMatch(t, entriesBefore, entriesAfter)
+	require.Equal(t, foldersBefore, foldersAfter)
+}
+
+func TestStaticPasswordService_RenameFolder_FailedMoveKeepsEveryEntry(t *testing.T) {
+	_, store := newTestStaticPWService(t)
+	addTestEntries(t, store, map[string]string{
+		"Old/a": "secret-a", "Old/b": "secret-b", "Old/Sub/c": "secret-c",
+	})
+	require.NoError(t, store.CreateFolder("Old/Empty"))
+
+	moveErr := errors.New("write failed")
+	failing := NewStaticPasswordService(&failingMoveStore{Store: store, failOn: 2, err: moveErr})
+	require.ErrorIs(t, failing.RenameFolder("Old", "New"), moveErr)
+
+	// The store lists entries by name, so only "a" has moved.
+	require.Equal(t, map[string]string{
+		"New/a": "secret-a", "Old/b": "secret-b", "Old/Sub/c": "secret-c",
+	}, storedSecrets(t, store))
+	folders, err := store.ListFolders()
+	require.NoError(t, err)
+	require.Contains(t, folders, "Old/Empty")
+
+	require.NoError(t, NewStaticPasswordService(store).RenameFolder("Old", "New"))
+	require.Equal(t, map[string]string{
+		"New/a": "secret-a", "New/b": "secret-b", "New/Sub/c": "secret-c",
+	}, storedSecrets(t, store))
+	folders, err = store.ListFolders()
+	require.NoError(t, err)
+	require.Equal(t, []string{"New", "New/Empty", "New/Sub"}, folders)
+}
+
+func TestStaticPasswordService_FolderWithReadOnlyEntryIsRefused(t *testing.T) {
+	svc, store := newTestStaticPWService(t)
+	addTestEntries(t, store, map[string]string{"Old/a": "secret-a", "Old/z": "secret-z"})
+	require.NoError(t, store.Add(&staticpw.StaticPassword{
+		Name: "locked", FolderPath: "Old/Sub", Password: "secret-locked", ReadOnly: true,
+	}))
+	require.NoError(t, store.CreateFolder("Old/Empty"))
+
+	requireStoreUnchanged(t, store, func() {
+		require.ErrorIs(t, svc.RenameFolder("Old", "New"), ErrStaticPWReadOnly)
+	})
+	requireStoreUnchanged(t, store, func() {
+		require.ErrorIs(t, svc.DeleteFolder("Old"), ErrStaticPWReadOnly)
+	})
+}
+
+func TestStaticPasswordService_RenameFolder_RefusedBeforeAnyChange(t *testing.T) {
+	tests := []struct {
+		name    string
+		newPath string
+		wantErr error
+	}{
+		{"destination holds the name", "New", xkms.ErrStaticPasswordExists},
+		{"destination holds the name in another case", "nEW", xkms.ErrStaticPasswordExists},
+		{"empty new path", "", ErrStaticPWInvalidFolderPath},
+		{"same path", "Old", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, store := newTestStaticPWService(t)
+			addTestEntries(t, store, map[string]string{
+				"Old/a": "secret-a", "Old/b": "secret-b", "New/B": "secret-other",
+			})
+			requireStoreUnchanged(t, store, func() {
+				require.ErrorIs(t, svc.RenameFolder("Old", tt.newPath), tt.wantErr)
+			})
+		})
+	}
+}
+
+func TestStaticPasswordService_RenameFolder_MovesEmptySubfolder(t *testing.T) {
+	svc, store := newTestStaticPWService(t)
+	addTestEntries(t, store, map[string]string{"Old/a": "secret-a"})
+	for _, folder := range []string{"Old", "Old/Empty", "Older"} {
+		require.NoError(t, store.CreateFolder(folder))
+	}
+
+	require.NoError(t, svc.RenameFolder("Old", "New"))
+
+	folders, err := svc.ListFolders()
+	require.NoError(t, err)
+	require.Equal(t, []string{"New", "New/Empty", "Older"}, folders)
+}
+
+func TestStaticPasswordService_RenameFolder_CaseOnly(t *testing.T) {
+	svc, store := newTestStaticPWService(t)
+	addTestEntries(t, store, map[string]string{"work/a": "secret-a", "work/sub/b": "secret-b"})
+
+	require.NoError(t, svc.RenameFolder("work", "Work"))
+
+	require.Equal(t, map[string]string{
+		"Work/a": "secret-a", "Work/sub/b": "secret-b",
+	}, storedSecrets(t, store))
+	folders, err := svc.ListFolders()
+	require.NoError(t, err)
+	require.Equal(t, []string{"Work", "Work/sub"}, folders)
+}
+
+func TestStaticPasswordService_RenameFolder_IntoOwnSubfolder(t *testing.T) {
+	svc, store := newTestStaticPWService(t)
+	addTestEntries(t, store, map[string]string{"A/x": "secret-x", "A/B/y": "secret-y"})
+
+	require.NoError(t, svc.RenameFolder("A", "A/B"))
+
+	require.Equal(t, map[string]string{
+		"A/B/x": "secret-x", "A/B/B/y": "secret-y",
+	}, storedSecrets(t, store))
+	folders, err := svc.ListFolders()
+	require.NoError(t, err)
+	require.Equal(t, []string{"A", "A/B", "A/B/B"}, folders)
+}
+
+func TestStaticPasswordService_RenameFolder_FailedMarkerKeepsEmptyFolder(t *testing.T) {
+	_, store := newTestStaticPWService(t)
+	require.NoError(t, store.CreateFolder("Old/Empty"))
+
+	markerErr := errors.New("write failed")
+	failing := NewStaticPasswordService(&failingCreateFolderStore{Store: store, err: markerErr})
+	requireStoreUnchanged(t, store, func() {
+		require.ErrorIs(t, failing.RenameFolder("Old", "New"), markerErr)
+	})
+}
+
 // --- SearchPasswords ---
 
 func TestStaticPasswordService_SearchPasswords(t *testing.T) {
