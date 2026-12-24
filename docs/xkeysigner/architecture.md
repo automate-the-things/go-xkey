@@ -1,6 +1,6 @@
 # xkeysigner — Architecture
 
-> **Status: NORMATIVE** · Feature: `xkeysigner` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `xkeysigner` · Module: `go-xkey` · Last verified: 2026-12-24
 > Conflicts with this document are defects. Fix them here first.
 
 ## Scope
@@ -23,8 +23,34 @@ xKey GUI app's IPC server (pkg/gui/services.PKCS11IPCHandler)
       |
 PIV slot (9a / 9c / 9d / 9e) via the embedded PKCS#11 transport
       |
-Software backend (the request names no backend, and the app's default is `software`)
+Backend of this computer that is chosen for PIV (the request names no backend)
 ```
+
+## Which backend and key answer
+
+xkeysigner sends the slot and no backend. `PKCS11IPCHandler` then resolves the
+request with the app's `PIVService`:
+
+- **Backend.** The one chosen on the app's PIV page, or `software` until a
+  choice is made. No other backend is tried. The request is refused if no
+  backend is chosen, if the app is connected to a server, or if the chosen
+  backend is on a server.
+- **Token.** For a PKCS#11 backend, the connected token must be the chosen one.
+- **Key.** `pkg/pivslot` finds the key of the slot. The key is then looked up in
+  the backend's list by its public key, to get the ID to sign with. A key with
+  a name of its own is used only if the list leaves no doubt: it is the only
+  key with that public key, it belongs to the system tenant, it states no slot,
+  and no other key has its name.
+- **Same key as the certificate.** The handler keeps the public key of the last
+  certificate that each slot gave out. It refuses to sign with another key until
+  the certificate is requested again. A sign request without an earlier
+  certificate request is allowed. All clients share this record, because the
+  IPC server does not tell the handler which client sent a request. The record
+  is empty again when the IPC server restarts, for example after a lock.
+
+A request that names a backend goes to that backend unchanged. The refusals
+reach the client as fixed messages (`publicErrors`, `pkg/ipc/server.go`),
+without detail of the backend. The [user guide](user.md) lists them.
 
 ## The daemon on the other end is the GUI app, not `xkey fido2`
 
