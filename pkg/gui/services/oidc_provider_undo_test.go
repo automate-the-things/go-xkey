@@ -281,8 +281,9 @@ func TestOIDCProviderUndo_DeleteProvider_Refresh(t *testing.T) {
 	}
 }
 
-// TestOIDCProviderUndo_StartRefreshOfDeletedProvider covers a refresh that was
-// asked for before a delete and gets its turn after it.
+// TestOIDCProviderUndo_StartRefreshOfDeletedProvider covers a refresh that is
+// asked for while its provider leaves the list. The start must look the
+// provider up while it holds the refresh lock.
 func TestOIDCProviderUndo_StartRefreshOfDeletedProvider(t *testing.T) {
 	svc := NewOIDCService(nil)
 	t.Cleanup(func() { _ = svc.StopAllRefresh() })
@@ -290,18 +291,27 @@ func TestOIDCProviderUndo_StartRefreshOfDeletedProvider(t *testing.T) {
 	entry.AutoRefresh = 3600
 	require.NoError(t, svc.AddProvider(entry))
 
-	svc.refreshMu.Lock()
+	// The provider lock stops the start at its lookup. A start that is there
+	// holds the refresh lock; one that looks up before it takes that lock
+	// never does.
 	started := make(chan error, 1)
-	go func() { started <- svc.StartAutoRefresh("alpha") }()
-	// Lets the start reach the refresh lock. The test passes whether or not it
-	// gets there in time.
-	time.Sleep(50 * time.Millisecond)
-	listed, err := svc.removeProvider("alpha")
-	svc.refreshMu.Unlock()
-	require.NoError(t, err)
-	require.False(t, listed)
-
+	held := func() bool {
+		svc.providersMu.Lock()
+		defer svc.providersMu.Unlock()
+		go func() { started <- svc.StartAutoRefresh("alpha") }()
+		held := assert.Eventually(t, func() bool {
+			if svc.refreshMu.TryLock() {
+				svc.refreshMu.Unlock()
+				return false
+			}
+			return true
+		}, 5*time.Second, time.Millisecond)
+		delete(svc.providers, "alpha")
+		return held
+	}()
 	require.ErrorIs(t, <-started, ErrOIDCProviderNotFound)
+	require.True(t, held, "the provider was looked up without the refresh lock")
+
 	status, err := svc.GetRefreshStatus("alpha")
 	require.NoError(t, err)
 	assert.False(t, status.Running)
