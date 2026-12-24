@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -43,25 +44,54 @@ func storedPasswords(t *testing.T, storePath string) []*xkms.StaticPassword {
 	return entries
 }
 
-// removalErrors runs the password remove command on DatabaseProd and returns
-// what it wrote to standard error. The value the command returns has its own
-// tests and is not checked here.
-func removalErrors(t *testing.T, cmd *cobra.Command) string {
+// capturedErrors returns what run writes to standard error, whether it writes
+// to os.Stderr or to the error writer of cmd. What cmd writes to its standard
+// output is not part of it.
+func capturedErrors(t *testing.T, cmd *cobra.Command, run func()) string {
 	t.Helper()
 
 	path := filepath.Join(t.TempDir(), "stderr")
 	file, err := os.Create(path)
 	require.NoError(t, err)
 	func() {
-		original := os.Stderr
+		original, originalOfCmd := os.Stderr, cmd.ErrOrStderr()
 		os.Stderr = file
-		defer func() { os.Stderr = original }()
-		_ = runPasswordRemove(cmd, []string{"DatabaseProd"})
+		cmd.SetErr(file)
+		defer func() {
+			os.Stderr = original
+			cmd.SetErr(originalOfCmd)
+		}()
+		run()
 	}()
 	require.NoError(t, file.Close())
 	written, err := os.ReadFile(path)
 	require.NoError(t, err)
 	return string(written)
+}
+
+// removalErrors runs the password remove command on DatabaseProd and returns
+// what it wrote to standard error. The value the command returns has its own
+// tests and is not checked here.
+func removalErrors(t *testing.T, cmd *cobra.Command) string {
+	t.Helper()
+	return capturedErrors(t, cmd, func() {
+		_ = runPasswordRemove(cmd, []string{"DatabaseProd"})
+	})
+}
+
+func TestCapturedErrors_BothErrorWritersAndNoOutput(t *testing.T) {
+	cmd, buf, _ := passwordTestCmd(t)
+
+	stderr := capturedErrors(t, cmd, func() {
+		_, err := fmt.Fprintln(os.Stderr, "direct")
+		assert.NoError(t, err)
+		_, err = fmt.Fprintln(cmd.ErrOrStderr(), "through the command")
+		assert.NoError(t, err)
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), "output")
+		assert.NoError(t, err)
+	})
+	assert.Equal(t, "direct\nthrough the command\n", stderr)
+	assert.Equal(t, "output\n", buf.String())
 }
 
 // onDiskPasswordCommands are the password commands that open the store on
