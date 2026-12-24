@@ -275,6 +275,9 @@ type App struct {
 	// already-initialized guard.
 	dataDirInit bool
 
+	// homeDataChecked records that warnDataLeftInHome has read the home.
+	homeDataChecked bool
+
 	// configDirPath caches the resolved config directory (~/.config/xkey/).
 	configDirPath string
 
@@ -503,12 +506,17 @@ func resolvePlannedPath(path string) (string, error) {
 
 // warnDataLeftInHome warns once when dir, the data directory in use, or else
 // its login store is empty and the one in the xKey home holds data:
-// XKEY_DATA_DIR moves no data.
+// XKEY_DATA_DIR moves no data. It runs once, and not while the home is a
+// locked volume, whose data cannot be seen.
 func (a *App) warnDataLeftInHome(dir string) {
+	if a.homeDataChecked || a.storageService != nil && a.storageService.RequireUnlocked() != nil {
+		return
+	}
 	home, err := xhome.ResolvePlanned()
 	if err != nil {
 		return
 	}
+	a.homeDataChecked = true
 	for _, sub := range []string{"", xhome.AuthDirName} {
 		used, old := filepath.Join(dir, sub), filepath.Join(home.DataDir(), sub)
 		if hasFiles(old) && !hasFiles(used) {
@@ -942,6 +950,7 @@ func (a *App) initializeDataDir() error {
 		return &SentinelCauseError{Sentinel: ErrDataDirInit, Cause: err}
 	}
 	a.dataDir = dir
+	a.warnDataLeftInHome(dir) // before the stores below put files in dir
 	if a.appLockService != nil {
 		a.appLockService.SetDataDir(dir)
 	}

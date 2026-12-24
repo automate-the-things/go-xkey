@@ -285,18 +285,19 @@ func TestApp_Startup_WarnsOfDataLeftInTheHome(t *testing.T) {
 		"variable is not set":          {oldData: true, noVariable: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			app, _, _ := windowedApp(t)
-			logs := captureLog(app)
-			app.config.SetupComplete = false
-			app.config.AppLockOnScreenLock = false
 			home, moved := t.TempDir(), t.TempDir()
-			t.Setenv("XKEY_HOME", home)
-			t.Setenv("XKEY_DATA_DIR", moved)
-			if tc.noVariable {
-				t.Setenv("XKEY_DATA_DIR", "")
-			}
+			app, _ := windowedAppWith(t, func(cfg *GUIConfig) {
+				t.Setenv("XKEY_HOME", home)
+				t.Setenv("XKEY_DATA_DIR", moved)
+				if tc.noVariable {
+					t.Setenv("XKEY_DATA_DIR", "")
+				}
+				cfg.SetupComplete = false
+				cfg.AppLockOnScreenLock = false
+			})
+			logs := captureLog(app)
 			old := filepath.Join(home, "data")
-			require.NoError(t, os.Mkdir(old, 0700))
+			require.NoError(t, os.MkdirAll(old, 0700))
 			if tc.oldData {
 				require.NoError(t, os.WriteFile(filepath.Join(old, "kept"), []byte("x"), 0600))
 			}
@@ -320,6 +321,49 @@ func TestApp_Startup_WarnsOfDataLeftInTheHome(t *testing.T) {
 	}
 }
 
+// The data in a locked home cannot be seen at start-up: the warning comes with
+// the manual unlock, before the stores put files in the new directory, and
+// only once.
+func TestApp_ManualUnlock_WarnsOfDataLeftInTheHome(t *testing.T) {
+	const message = `level=WARN msg="data directory is empty`
+	var home, moved string
+	app, window := windowedAppWith(t, func(cfg *GUIConfig) {
+		home = os.Getenv("XKEY_HOME")
+		moved = filepath.Join(home, "moved")
+		t.Setenv("XKEY_DATA_DIR", moved)
+		cfg.SetupComplete = true
+		cfg.StorageType = "luks"
+		cfg.AppLockOnScreenLock = false
+	})
+	logs := captureLog(app)
+	count := func() int {
+		logs.mu.Lock()
+		defer logs.mu.Unlock()
+		return strings.Count(logs.buf.String(), message)
+	}
+	container := filepath.Join(home, "xkey.luks")
+	require.NoError(t, os.WriteFile(container, append([]byte("LUKS\xba\xbe\x00\x02"), make([]byte, 4096)...), 0600))
+
+	app.startup(app.ctx)
+	t.Cleanup(func() { app.shutdown(context.Background()) })
+	require.Contains(t, window.Events(), string(events.EventStorageLUKSLocked))
+	require.Zero(t, count(), "nothing is known about a locked home")
+
+	// The mounted volume hides the container and shows the old data.
+	require.NoError(t, os.Remove(container))
+	old := filepath.Join(home, "data")
+	require.NoError(t, os.MkdirAll(old, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(old, "kept"), []byte("x"), 0600))
+	fakeMountedHome(t, true, nil)
+	require.NoError(t, app.PostUnlockInitialize())
+	assert.Equal(t, 1, count())
+
+	app.dataDirInit = false
+	require.NoError(t, os.RemoveAll(moved))
+	app.warnDataLeftInHome(moved)
+	assert.Equal(t, 1, count(), "the warning is given once per run")
+}
+
 // A vault key factor enrolled in the app opens the vault from the key store
 // `xkey password unlock --key` reads, with only XKEY_DATA_DIR set. The CLI
 // command cannot be called here (its package imports this one), so the unlock
@@ -327,18 +371,25 @@ func TestApp_Startup_WarnsOfDataLeftInTheHome(t *testing.T) {
 // of the variable's directory, the key store in it, and vaulttoken.Find.
 func TestApp_VaultKeyFactor_OpensFromTheKeyStoreOfTheCLI(t *testing.T) {
 	const password = "test-password"
-	app, _, _ := windowedApp(t)
-	app.config.SetupComplete = false
-	app.config.AppLockOnScreenLock = false
 	home, moved := t.TempDir(), t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XKEY_HOME", "")
-	t.Setenv("XKEY_DATA_DIR", moved)
 	t.Setenv("XKMS_DENY_HARDWARE_TPM", "1")
+	// The barrier is older than this run: a new one needs a directory without
+	// the login store that NewApp opens in it.
+	earlier := services.NewBarrierService(t.TempDir(), lifecycleTestLogger())
+	earlier.SetDataDir(moved)
+	require.NoError(t, earlier.Initialize(password, string(xkmssdk.StrategyPassphrase)))
+	require.NoError(t, earlier.Seal())
+	app, _ := windowedAppWith(t, func(cfg *GUIConfig) {
+		t.Setenv("HOME", home)
+		t.Setenv("XKEY_HOME", "")
+		t.Setenv("XKEY_DATA_DIR", moved)
+		cfg.SetupComplete = false
+		cfg.AppLockOnScreenLock = false
+	})
 	t.Cleanup(xkmssdk.Reset)
 
 	app.startup(app.ctx)
-	require.NoError(t, app.barrierService.Initialize(password, string(xkmssdk.StrategyPassphrase)))
+	require.NoError(t, app.barrierService.Unseal(password, string(xkmssdk.StrategyPassphrase)))
 	require.NoError(t, app.initializeDataDir())
 	appKeys, err := xkmssdk.GetBackend("software")
 	require.NoError(t, err)
