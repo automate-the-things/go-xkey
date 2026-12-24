@@ -105,7 +105,7 @@ func init() {
 	barrierCmd.PersistentFlags().StringVar(&barrierDataDir, "data-dir", "",
 		"data directory for barrier storage (default: ~/.xkey/data)")
 	barrierCmd.PersistentFlags().StringVar(&barrierTPMDevice, "tpm-device", "",
-		"TPM device path for the tpm2 strategy (default: $TPM_DEVICE_PATH or /dev/tpmrm0)")
+		"TPM device path, swtpm socket path (*.sock) or tcp://host:port address for the tpm2 strategy (default: $TPM_DEVICE_PATH or /dev/tpmrm0)")
 }
 
 // resolveBarrierDataDir resolves the data directory for barrier storage.
@@ -430,22 +430,30 @@ func readBarrierPasswordFromStdin(_ io.Writer) (string, error) {
 // filesystem. A data directory that does not exist holds no barrier and is not
 // created by the probe.
 func barrierRootKeyExists(dataDir string) bool {
-	if _, err := os.Stat(dataDir); err != nil {
-		return false
-	}
-	backend, err := xkms.NewFileStorageBackend(dataDir)
-	if err != nil {
-		slog.Default().Debug("barrier: cannot open storage to probe for the root key", "dir", dataDir, "error", err)
-		return false
-	}
-	defer closeBarrierProbeBackend(backend, dataDir)
-
-	exists, err := backend.Exists(context.Background(), defaultBarrierRootKeyPath)
+	exists, err := probeBarrierRootKey(dataDir)
 	if err != nil {
 		slog.Default().Debug("barrier: root key probe failed", "dir", dataDir, "error", err)
 		return false
 	}
 	return exists
+}
+
+// probeBarrierRootKey is barrierRootKeyExists for a caller that must tell an
+// absent barrier (false, nil) from one that could not be looked up (an error).
+func probeBarrierRootKey(dataDir string) (bool, error) {
+	if _, err := os.Stat(dataDir); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	backend, err := xkms.NewFileStorageBackend(dataDir)
+	if err != nil {
+		return false, err
+	}
+	defer closeBarrierProbeBackend(backend, dataDir)
+
+	return backend.Exists(context.Background(), defaultBarrierRootKeyPath)
 }
 
 // loadBarrierRootKey reads the sealed root key blob from the barrier's storage

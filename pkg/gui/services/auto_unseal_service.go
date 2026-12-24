@@ -200,7 +200,10 @@ func (s *AutoUnsealService) Enable(passphrase, tpmPolicy, backend string) (*Auto
 	}, nil
 }
 
-// Disable removes the auto-unseal configuration and deletes the sealed blob.
+// Disable deletes the sealed blob and removes the auto-unseal configuration.
+// If the blob cannot be deleted, the configuration keeps its ID, so Disable
+// can be tried again. A blob that does not exist, or an ID that no blob can
+// have, leaves only the configuration to remove.
 func (s *AutoUnsealService) Disable() error {
 	if s.configFunc == nil {
 		return ErrAutoUnsealConfigFuncNil
@@ -218,7 +221,12 @@ func (s *AutoUnsealService) Disable() error {
 
 	// Delete the sealed blob.
 	if err := s.sealSvc.DeleteBlob(blobID); err != nil {
-		s.log.Warn("failed to delete auto-unseal blob, clearing config anyway",
+		if !errors.Is(err, ErrSealBlobNotFound) && !errors.Is(err, ErrSealInvalidBlobID) {
+			s.log.Error("failed to delete auto-unseal blob, keeping config",
+				"blob_id", blobID, "error", err)
+			return err
+		}
+		s.log.Warn("auto-unseal blob does not exist, clearing config",
 			"blob_id", blobID, "error", err)
 	}
 

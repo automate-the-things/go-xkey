@@ -14,6 +14,8 @@
 package pwimport
 
 import (
+	"context"
+	"encoding/base32"
 	"errors"
 	"os"
 	"path/filepath"
@@ -21,6 +23,8 @@ import (
 	"testing"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+
+	"github.com/automate-the-things/go-xkey/pkg/oath"
 )
 
 // newTestPasswordStore opens a static password store over backend through a
@@ -38,11 +42,15 @@ func newTestPasswordStore(t *testing.T, backend xkms.StorageBackend) *xkms.Stati
 	return store
 }
 
+// newTestImporter returns an importer over an empty password store and an empty
+// account store, both in memory.
 func newTestImporter(t *testing.T) *Importer {
 	t.Helper()
 	backend := xkms.NewStorageMemory()
 	store := newTestPasswordStore(t, backend)
-	return NewImporter(store)
+	imp := NewImporter(store)
+	imp.SetAccountStore(oath.NewMemoryStore())
+	return imp
 }
 
 // getErrorStore decorates a real xkms.StaticPasswordStore and overrides Get
@@ -274,18 +282,17 @@ func TestImporter_Import_OverwriteKeepsOldEntryOnFailure(t *testing.T) {
 		readOnly     bool
 		addFailures  int
 		failUpdate   bool
-		wantSecret   string // empty: the entry is missing
+		wantSecret   string
 		wantReadOnly bool
 		wantError    string // empty: the import succeeds
 	}{
 		{name: "working store", wantSecret: newSecret},
 		{name: "every write fails", addFailures: 10, failUpdate: true,
 			wantSecret: oldSecret, wantError: errTestWrite.Error()},
-		{name: "read-only, working store", readOnly: true, wantSecret: newSecret},
-		{name: "read-only, first add fails", readOnly: true, addFailures: 1,
-			wantSecret: oldSecret, wantReadOnly: true, wantError: "put back"},
-		{name: "read-only, putting back fails", readOnly: true, addFailures: 2,
-			wantError: "the entry is missing"},
+		{name: "read-only, working store", readOnly: true,
+			wantSecret: oldSecret, wantReadOnly: true, wantError: ErrReadOnlyEntry.Error()},
+		{name: "read-only, every write fails", readOnly: true, addFailures: 10, failUpdate: true,
+			wantSecret: oldSecret, wantReadOnly: true, wantError: ErrReadOnlyEntry.Error()},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -328,18 +335,116 @@ func TestImporter_Import_OverwriteKeepsOldEntryOnFailure(t *testing.T) {
 			if err != nil {
 				t.Fatalf("List() error = %v", err)
 			}
-			if tt.wantSecret == "" {
-				if len(all) != 0 {
-					t.Errorf("store holds %d entries, want none", len(all))
-				}
-				return
-			}
 			if len(all) != 1 {
 				t.Fatalf("store holds %d entries, want 1", len(all))
 			}
 			if all[0].Password != tt.wantSecret || all[0].ReadOnly != tt.wantReadOnly {
 				t.Errorf("entry has secret %q, read-only %v; want %q, %v",
 					all[0].Password, all[0].ReadOnly, tt.wantSecret, tt.wantReadOnly)
+			}
+		})
+	}
+}
+
+// failingSwapBackend is a storage backend that counts every write and fails
+// each CompareAndSwap while failSwap is set.
+type failingSwapBackend struct {
+	xkms.StorageBackend
+	failSwap bool
+	writes   int
+}
+
+func (b *failingSwapBackend) Put(ctx context.Context, key string, value []byte) error {
+	b.writes++
+	return b.StorageBackend.Put(ctx, key, value)
+}
+
+func (b *failingSwapBackend) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	b.writes++
+	return b.StorageBackend.PutIfAbsent(ctx, key, value)
+}
+
+func (b *failingSwapBackend) Delete(ctx context.Context, key string) error {
+	b.writes++
+	return b.StorageBackend.Delete(ctx, key)
+}
+
+func (b *failingSwapBackend) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, []byte, error) {
+	b.writes++
+	if b.failSwap {
+		return false, nil, errTestWrite
+	}
+	return b.StorageBackend.(interface {
+		CompareAndSwap(context.Context, string, []byte, []byte) (bool, []byte, error)
+	}).CompareAndSwap(ctx, key, expected, next)
+}
+
+func (b *failingSwapBackend) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	b.writes++
+	return b.StorageBackend.(interface {
+		CompareAndDelete(context.Context, string, []byte) (bool, error)
+	}).CompareAndDelete(ctx, key, expected)
+}
+
+// TestImporter_Import_OverwriteWritesOnce checks the writes that reach the
+// storage: none for a read-only entry, and a single swap for an ordinary one,
+// so there is no moment at which the entry is not stored.
+func TestImporter_Import_OverwriteWritesOnce(t *testing.T) {
+	tests := []struct {
+		name       string
+		readOnly   bool
+		failSwap   bool
+		wantSecret string
+		wantWrites int
+		wantError  error
+	}{
+		{name: "ordinary entry", wantSecret: "new-secret", wantWrites: 1},
+		{name: "ordinary entry, failed write", failSwap: true,
+			wantSecret: "old-secret", wantWrites: 1, wantError: errTestWrite},
+		{name: "read-only entry", readOnly: true,
+			wantSecret: "old-secret", wantError: ErrReadOnlyEntry},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			filePath := filepath.Join(t.TempDir(), "test.csv")
+			content := "\"Title\",\"Username\",\"Password\"\n\"Entry1\",\"user1\",\"new-secret\"\n"
+			if err := os.WriteFile(filePath, []byte(content), 0600); err != nil {
+				t.Fatalf("Failed to write test file: %v", err)
+			}
+			backend := &failingSwapBackend{StorageBackend: xkms.NewStorageMemory()}
+			store := newTestPasswordStore(t, backend)
+			if err := store.Add(&xkms.StaticPassword{
+				Name: "Entry1", Password: "old-secret", ReadOnly: tt.readOnly,
+			}); err != nil {
+				t.Fatalf("Add() error = %v", err)
+			}
+			backend.writes, backend.failSwap = 0, tt.failSwap
+
+			result, err := NewImporter(store).Import(t.Context(), &ImportOptions{
+				FilePath: filePath, OverwriteDuplicates: true,
+			})
+			if err != nil {
+				t.Fatalf("Import() error = %v", err)
+			}
+			if backend.writes != tt.wantWrites {
+				t.Errorf("import made %d storage writes, want %d", backend.writes, tt.wantWrites)
+			}
+			if tt.wantError == nil {
+				if result.Imported != 1 || len(result.Errors) != 0 {
+					t.Errorf("result = %+v, want one imported entry", result)
+				}
+			} else if result.Failed != 1 || len(result.Errors) != 1 ||
+				!strings.Contains(result.Errors[0].Error, tt.wantError.Error()) {
+				t.Errorf("result = %+v, want one failure with %q", result, tt.wantError)
+			}
+
+			all, err := store.List()
+			if err != nil {
+				t.Fatalf("List() error = %v", err)
+			}
+			if len(all) != 1 || all[0].Password != tt.wantSecret || all[0].ReadOnly != tt.readOnly {
+				t.Errorf("store holds %+v, want one entry with secret %q, read-only %v",
+					all, tt.wantSecret, tt.readOnly)
 			}
 		})
 	}
@@ -532,6 +637,8 @@ func TestImporter_Import_TOTPTracking(t *testing.T) {
 	}
 
 	imp := newTestImporter(t)
+	accounts := oath.NewMemoryStore()
+	imp.SetAccountStore(accounts)
 	result, err := imp.Import(t.Context(), &ImportOptions{
 		FilePath:   filePath,
 		ImportTOTP: true,
@@ -545,5 +652,220 @@ func TestImporter_Import_TOTPTracking(t *testing.T) {
 	}
 	if result.TOTPImported != 1 {
 		t.Errorf("TOTPImported = %d, want 1", result.TOTPImported)
+	}
+	assertAccount(t, accounts, "test", "ABC")
+}
+
+// helloBase32 is the base32 form of a public sample text of otpauth URL
+// documentation. It protects nothing.
+var helloBase32 = base32.StdEncoding.EncodeToString([]byte("Hello!\xde\xad\xbe\xef"))
+
+// recordingAccountStore counts the Add calls and answers each with err.
+type recordingAccountStore struct {
+	calls int
+	err   error
+}
+
+func (s *recordingAccountStore) Add(*oath.Credential) error {
+	s.calls++
+	return s.err
+}
+
+// assertAccount checks that accounts holds exactly one account, with the given
+// account name and secret, and returns it.
+func assertAccount(t *testing.T, accounts oath.Store, name, secret string) *oath.Credential {
+	t.Helper()
+	creds, err := accounts.List()
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	if len(creds) != 1 {
+		t.Fatalf("store holds %d accounts, want 1", len(creds))
+	}
+	if creds[0].AccountName != name {
+		t.Errorf("AccountName = %q, want %q", creds[0].AccountName, name)
+	}
+	got, err := creds[0].Secret()
+	if err != nil {
+		t.Fatalf("Secret() error = %v", err)
+	}
+	if string(got) != secret {
+		t.Error("the stored account has a different secret")
+	}
+	return creds[0]
+}
+
+// importTOTPEntry imports one entry named "Mail" with the given otpauth URL.
+func importTOTPEntry(t *testing.T, imp *Importer, totpURL string, opts ImportOptions) *ImportResult {
+	t.Helper()
+	opts.FilePath = filepath.Join(t.TempDir(), "test.csv")
+	content := "\"Title\",\"Username\",\"Password\",\"TOTP\"\n" +
+		"\"Mail\",\"user\",\"pass\",\"" + totpURL + "\"\n"
+	if err := os.WriteFile(opts.FilePath, []byte(content), 0600); err != nil {
+		t.Fatalf("Failed to write test file: %v", err)
+	}
+	result, err := imp.Import(t.Context(), &opts)
+	if err != nil {
+		t.Fatalf("Import() error = %v", err)
+	}
+	return result
+}
+
+// assertAccountNotCreated checks that the entry "Mail" was imported without an
+// account, and that its one error line is want and holds no secret.
+func assertAccountNotCreated(t *testing.T, imp *Importer, result *ImportResult, want string) {
+	t.Helper()
+	if result.Imported != 1 || result.Failed != 0 || result.Skipped != 0 {
+		t.Errorf("Imported, Failed, Skipped = %d, %d, %d, want 1, 0, 0",
+			result.Imported, result.Failed, result.Skipped)
+	}
+	if result.TOTPImported != 0 {
+		t.Errorf("TOTPImported = %d, want 0", result.TOTPImported)
+	}
+	if sp, err := imp.store.Get("Mail"); err != nil {
+		t.Errorf("the password entry is not stored: %v", err)
+	} else if sp.Password != "pass" {
+		t.Error("the stored entry has a different password")
+	}
+	if len(result.Errors) != 1 {
+		t.Fatalf("got %d error lines, want 1", len(result.Errors))
+	}
+	line := result.Errors[0]
+	if line.EntryName != "Mail" {
+		t.Errorf("EntryName = %q, want %q", line.EntryName, "Mail")
+	}
+	if strings.Contains(line.Error, helloBase32) || strings.Contains(line.Error, "otpauth://") {
+		t.Error("the error line holds the URL or the secret")
+	}
+	if line.Error != want {
+		t.Errorf("Error = %q, want %q", line.Error, want)
+	}
+}
+
+func TestImporter_Import_CreatesAccount(t *testing.T) {
+	imp := newTestImporter(t)
+	accounts := oath.NewMemoryStore()
+	imp.SetAccountStore(accounts)
+
+	result := importTOTPEntry(t, imp,
+		"otpauth://totp/Example:alice?secret="+helloBase32+"&issuer=Example&digits=8&period=60&algorithm=SHA256",
+		ImportOptions{ImportTOTP: true})
+
+	if result.Imported != 1 || result.TOTPImported != 1 || len(result.Errors) != 0 {
+		t.Errorf("Imported, TOTPImported, error lines = %d, %d, %d, want 1, 1, 0",
+			result.Imported, result.TOTPImported, len(result.Errors))
+	}
+	cred := assertAccount(t, accounts, "alice", helloBase32)
+	if cred.Type != oath.TypeTOTP || cred.Issuer != "Example" || cred.Digits != 8 ||
+		cred.Period != 60 || cred.Algorithm != oath.AlgorithmSHA256 {
+		t.Errorf("account = %s %q %d digits, period %d, %s, want totp \"Example\" 8 digits, period 60, SHA256",
+			cred.Type, cred.Issuer, cred.Digits, cred.Period, cred.Algorithm)
+	}
+}
+
+func TestImporter_Import_InvalidAccountURL(t *testing.T) {
+	tests := []struct {
+		name  string
+		url   string
+		cause error
+	}{
+		{"malformed", "otpauth://totp/%zz?secret=" + helloBase32, oath.ErrInvalidURI},
+		{"bad secret", "otpauth://totp/alice?secret=" + helloBase32 + "!", oath.ErrInvalidSecret},
+		{"bad digits", "otpauth://totp/alice?digits=5&secret=" + helloBase32, oath.ErrInvalidDigits},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			imp := newTestImporter(t)
+			accounts := &recordingAccountStore{}
+			imp.SetAccountStore(accounts)
+
+			result := importTOTPEntry(t, imp, tt.url, ImportOptions{ImportTOTP: true})
+
+			assertAccountNotCreated(t, imp, result, ErrAccountNotCreated.Error()+": "+tt.cause.Error())
+			if accounts.calls != 0 {
+				t.Errorf("Add was called %d times, want 0", accounts.calls)
+			}
+		})
+	}
+}
+
+func TestImporter_Import_ExistingAccountIsKept(t *testing.T) {
+	// The digits start the public test vector of RFC 4226.
+	rfc4226Base32 := base32.StdEncoding.EncodeToString([]byte("1234567890"))
+	existing, err := oath.ParseURI("otpauth://totp/Example:alice?secret=" + rfc4226Base32)
+	if err != nil {
+		t.Fatalf("ParseURI() error = %v", err)
+	}
+	accounts := oath.NewMemoryStore()
+	if err := accounts.Add(existing); err != nil {
+		t.Fatalf("Add() error = %v", err)
+	}
+	imp := newTestImporter(t)
+	imp.SetAccountStore(accounts)
+
+	result := importTOTPEntry(t, imp, "otpauth://totp/Example:alice?secret="+helloBase32,
+		ImportOptions{ImportTOTP: true})
+
+	assertAccountNotCreated(t, imp, result,
+		ErrAccountNotCreated.Error()+": "+oath.ErrCredentialExists.Error())
+	assertAccount(t, accounts, "alice", rfc4226Base32)
+}
+
+func TestImporter_Import_AccountStoreErrorIsNotQuoted(t *testing.T) {
+	totpURL := "otpauth://totp/alice?secret=" + helloBase32
+	imp := newTestImporter(t)
+	accounts := &recordingAccountStore{err: errors.New("cannot store " + totpURL)}
+	imp.SetAccountStore(accounts)
+
+	result := importTOTPEntry(t, imp, totpURL, ImportOptions{ImportTOTP: true})
+
+	assertAccountNotCreated(t, imp, result, ErrAccountNotCreated.Error())
+	if accounts.calls != 1 {
+		t.Errorf("Add was called %d times, want 1", accounts.calls)
+	}
+}
+
+func TestImporter_Import_NoAccountStore(t *testing.T) {
+	imp := NewImporter(newTestPasswordStore(t, xkms.NewStorageMemory()))
+
+	result := importTOTPEntry(t, imp, "otpauth://totp/alice?secret="+helloBase32,
+		ImportOptions{ImportTOTP: true})
+
+	assertAccountNotCreated(t, imp, result, ErrNoAccountStore.Error())
+}
+
+func TestImporter_Import_AccountStoreNotCalled(t *testing.T) {
+	totpURL := "otpauth://totp/alice?secret=" + helloBase32
+	tests := []struct {
+		name     string
+		existing bool
+		opts     ImportOptions
+		want     ImportResult
+	}{
+		{"option off", false, ImportOptions{}, ImportResult{Imported: 1}},
+		{"skipped entry", true, ImportOptions{ImportTOTP: true, SkipDuplicates: true}, ImportResult{Skipped: 1}},
+		{"failed entry", true, ImportOptions{ImportTOTP: true}, ImportResult{Failed: 1}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			imp := newTestImporter(t)
+			if tt.existing {
+				importTOTPEntry(t, imp, "", ImportOptions{})
+			}
+			accounts := &recordingAccountStore{}
+			imp.SetAccountStore(accounts)
+
+			result := importTOTPEntry(t, imp, totpURL, tt.opts)
+
+			if result.Imported != tt.want.Imported || result.Skipped != tt.want.Skipped ||
+				result.Failed != tt.want.Failed || result.TOTPImported != 0 {
+				t.Errorf("Imported, Skipped, Failed, TOTPImported = %d, %d, %d, %d, want %d, %d, %d, 0",
+					result.Imported, result.Skipped, result.Failed, result.TOTPImported,
+					tt.want.Imported, tt.want.Skipped, tt.want.Failed)
+			}
+			if accounts.calls != 0 {
+				t.Errorf("Add was called %d times, want 0", accounts.calls)
+			}
+		})
 	}
 }

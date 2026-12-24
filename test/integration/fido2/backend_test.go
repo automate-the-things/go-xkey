@@ -319,7 +319,8 @@ func initTPM2BackendAdapter() (keybackend.FIDO2KeyBackend, error) {
 }
 
 // newPKCS11BackendAdapter creates a PKCS#11 KeyProvider (via SoftHSM2)
-// wrapped in a BackendAdapter for integration testing.
+// wrapped in a BackendAdapter for integration testing. TestMain provides the
+// SoftHSM config and token directory, so the machine needs only the library.
 func newPKCS11BackendAdapter() (keybackend.FIDO2KeyBackend, error) {
 	library := envOrDefault("PKCS11_MODULE", "/usr/lib/softhsm/libsofthsm2.so")
 	tokenLabel := envOrDefault("PKCS11_TOKEN_LABEL", "test-token")
