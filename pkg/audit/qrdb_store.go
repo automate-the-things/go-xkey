@@ -82,6 +82,11 @@ type QRDBStore struct {
 	tracking     bool
 	pending      []xkms.QRDBNodeAuditEvent
 	pendingLimit int
+
+	// keyUseMu guards keyUseHeld: the key-use decisions KeyUseSink could not
+	// write to the sink yet.
+	keyUseMu   sync.Mutex
+	keyUseHeld []xkms.QRDBNodeAuditEvent
 }
 
 var _ Store = (*QRDBStore)(nil)
@@ -337,11 +342,11 @@ func (s *QRDBStore) VerifyChain(ctx context.Context) error {
 	return v.VerifyChain(ctx)
 }
 
-// Close closes the go-qrdb sink.
+// Close writes the key-use decisions still held and closes the go-qrdb sink.
 func (s *QRDBStore) Close() error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.sink.Close()
+	return s.closeSink()
 }
 
 // Log writes entry to the go-qrdb sink under the go-xkms write-failure

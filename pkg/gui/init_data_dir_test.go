@@ -47,6 +47,7 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	"github.com/automate-the-things/go-xkey/pkg/luks"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -227,6 +228,45 @@ func TestInitializeDataDir_AuditMovesBehindTheBarrier(t *testing.T) {
 	}
 	assert.Contains(t, actions, string(audit.OpServiceStarted), "pre-init event replayed")
 	assert.Contains(t, actions, string(audit.OpKeyCreated), "post-init event persisted")
+}
+
+// A signature by the app's key service is a record of the app's own audit
+// chain: it is there after the barrier was sealed and unsealed again.
+func TestInitializeDataDir_KeyUseIsKeptBehindTheBarrier(t *testing.T) {
+	isolateUnifiedConfig(t)
+	resetPIVManager(t)
+	t.Cleanup(xkmssdk.Reset)
+	app := newMinimalApp(t)
+	require.NoError(t, app.barrierService.Initialize("test-password", "passphrase"))
+	require.NoError(t, app.initializeDataDir())
+	service, err := xkmssdk.Get()
+	require.NoError(t, err)
+	_, err = service.GenerateKey(t.Context(), &transport.GenerateKeyRequest{
+		Backend: "software", KeyID: "audited", Algorithm: "ecdsa", Curve: "P-256",
+	})
+	require.NoError(t, err)
+	_, err = service.Sign(t.Context(), &transport.SignRequest{
+		Backend: "software", KeyID: "audited", Data: []byte("data"),
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, app.auditStore.Close())
+	require.NoError(t, app.barrierService.Seal())
+	require.NoError(t, app.barrierService.Unseal("test-password", "passphrase"))
+
+	be, err := xkmssdk.NewStoragePrefixBackend(app.barrierService.GetBackend(), auditBarrierPrefix)
+	require.NoError(t, err)
+	sink, err := audit.OpenBarrierSink(t.Context(), be, auditRingCapacity)
+	require.NoError(t, err)
+	defer func() { _ = sink.Close() }()
+	require.NoError(t, sink.VerifyChain(t.Context()))
+	page, err := sink.Query(t.Context(), xkmssdk.QRDBNodeAuditFilter{})
+	require.NoError(t, err)
+	var actions []string
+	for _, ev := range page.Events {
+		actions = append(actions, ev.Action)
+	}
+	assert.Contains(t, actions, "key_use", "the action go-xkms records a key-use decision under")
 }
 
 // TestInitializeDataDir_AuditKeepsStartupEventsBeyondTheRing records more
