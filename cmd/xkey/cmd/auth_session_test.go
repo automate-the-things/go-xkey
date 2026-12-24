@@ -532,38 +532,48 @@ func TestAuthSession_PinDoesNotNameTheIssuer(t *testing.T) {
 // offers a refresh only for a session that refresh accepts. The registry holds
 // a pin in every case, and it does not stand in for the recorded server.
 func TestRunAuthStatus_RefreshableNamesOnlyAWorkingCommand(t *testing.T) {
-	const serverURL = "https://piv.example.com:8443"
 	for name, tc := range map[string]struct {
-		store func(t *testing.T)
-		want  string
+		store     func(t *testing.T, srv *sessionTestServer)
+		want      func(serverURL string) string
+		refreshes bool
 	}{
 		"server not recorded": {
-			store: func(t *testing.T) { storeOldSession(t, serverURL) },
-			want:  "no, the session does not record its server: " + pivLoginAgain(serverURL),
+			store: func(t *testing.T, srv *sessionTestServer) { storeOldSession(t, srv.URL) },
+			want: func(serverURL string) string {
+				return "no, the session does not record its server: " + pivLoginAgain(serverURL)
+			},
 		},
 		"server recorded": {
-			store: func(t *testing.T) { storeOldSessionFrom(t, serverURL, "issuer") },
-			want:  "yes (xkey auth refresh --server " + serverURL + ")",
+			store: func(t *testing.T, srv *sessionTestServer) {
+				storeOldSessionFrom(t, srv.URL, serverid.Of(srv.Certificate()))
+			},
+			want:      func(serverURL string) string { return "yes (xkey auth refresh --server " + serverURL + ")" },
+			refreshes: true,
 		},
 		"no refresh token": {
-			store: func(t *testing.T) {
-				require.NoError(t, storeAuthToken(context.Background(), slog.Default(), loginServer{URL: serverURL}, makeTestJWT(t)))
+			store: func(t *testing.T, srv *sessionTestServer) {
+				require.NoError(t, storeAuthToken(context.Background(), slog.Default(), loginServer{URL: srv.URL}, makeTestJWT(t)))
 			},
-			want: "no (re-run xkey auth login when it expires)",
+			want: func(string) string { return "no (re-run xkey auth login when it expires)" },
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("XKEY_HOME", t.TempDir())
-			srv := &sessionTestServer{Server: &httptest.Server{URL: serverURL}}
-			srv.register(t, strings.Repeat("a", 64))
-			tc.store(t)
+			srv, _ := newPrivateCASessionTestServer(t)
+			srv.register(t, tlsServerPin(t, srv.Server))
+			tc.store(t, srv)
 
 			cmd := authServerCmd("")
 			var out bytes.Buffer
 			cmd.SetOut(&out)
 			require.NoError(t, runAuthStatus(cmd, nil))
-			assert.Contains(t, out.String(), "  Refreshable:    "+tc.want+"\n")
+			assert.Contains(t, out.String(), "  Refreshable:    "+tc.want(srv.URL)+"\n")
 			assert.Equal(t, 1, strings.Count(out.String(), "Refreshable:"))
+
+			refresh := authServerCmd(srv.URL)
+			refresh.SetOut(io.Discard)
+			err := runAuthRefresh(refresh, nil)
+			assert.Equal(t, tc.refreshes, err == nil, "the refresh does what the status says: %v", err)
 		})
 	}
 }
@@ -579,11 +589,70 @@ func TestAuthServerErrors_NameThePIVLogin(t *testing.T) {
 		t.Run(fmt.Sprintf("%T", err), func(t *testing.T) {
 			assert.Contains(t, err.Error(), `"xkey auth login --piv --server `+serverURL+`"`)
 			assert.Contains(t, err.Error(), "key changed")
+			assert.Contains(t, err.Error(), "a new login does not end the old session")
 			for _, name := range []string{"slot", "backend", "tls-ca"} {
 				assert.Contains(t, err.Error(), "--"+name)
 				assert.NotNil(t, authLoginCmd.Flags().Lookup(name), name)
 			}
 		})
+	}
+}
+
+// TestAuthSession_RefusalAdviceFitsTheCommand proves refresh and logout give
+// their own advice for both refusals. After a refused logout, a new login would
+// replace the only copy of a session that nothing has revoked.
+func TestAuthSession_RefusalAdviceFitsTheCommand(t *testing.T) {
+	for name, tc := range map[string]struct {
+		issuer  func(t *testing.T) string
+		refused func(err error, serverURL string) bool
+	}{
+		"server not recorded": {
+			issuer: func(*testing.T) string { return "" },
+			refused: func(err error, serverURL string) bool {
+				var unknown *AuthServerUnknownError
+				return errors.As(err, &unknown) && unknown.URL == serverURL
+			},
+		},
+		"server with another key": {
+			issuer: func(t *testing.T) string { return serverid.Of(newAuthTLSFixture(t).server.Certificate()) },
+			refused: func(err error, serverURL string) bool {
+				var changed *AuthServerChangedError
+				return errors.As(err, &changed) && changed.URL == serverURL
+			},
+		},
+	} {
+		for verb, run := range sessionVerbs {
+			t.Run(verb+"/"+name, func(t *testing.T) {
+				t.Setenv("XKEY_HOME", t.TempDir())
+				srv, _ := newPrivateCASessionTestServer(t)
+				srv.register(t, tlsServerPin(t, srv.Server))
+				storeOldSessionFrom(t, srv.URL, tc.issuer(t))
+				before, err := loadStoredSession(t, srv.URL)
+				require.NoError(t, err)
+
+				err = run(authServerCmd(srv.URL), nil)
+				require.Error(t, err)
+				assert.True(t, tc.refused(err, srv.URL), "%v", err)
+				assert.Contains(t, err.Error(), srv.URL)
+				assert.Contains(t, err.Error(), "no token was sent")
+				if verb == "logout" {
+					require.ErrorIs(t, err, ErrAuthLogoutFailed)
+					assert.Contains(t, err.Error(), "nothing was revoked")
+					assert.Contains(t, err.Error(), "the stored session may still be valid")
+					assert.Contains(t, err.Error(), "at the server that issued it")
+					assert.NotContains(t, err.Error(), "log in again")
+					assert.NotContains(t, err.Error(), "xkey auth login")
+				} else {
+					assert.Contains(t, err.Error(), pivLoginAgain(srv.URL))
+					assert.NotContains(t, err.Error(), "nothing was revoked")
+				}
+
+				assert.Empty(t, srv.received())
+				after, err := loadStoredSession(t, srv.URL)
+				require.NoError(t, err)
+				assert.Equal(t, before, after)
+			})
+		}
 	}
 }
 

@@ -74,10 +74,15 @@ type AuthServerChangedError struct {
 	URL string
 }
 
-// Error implements the error interface.
+// Error implements the error interface. The advice is that of a refresh.
 func (e *AuthServerChangedError) Error() string {
+	return fmt.Sprintf("%s: check why the key changed, then %s", e.refusal(), pivLoginAgain(e.URL))
+}
+
+// refusal says what was refused, without advice.
+func (e *AuthServerChangedError) refusal() string {
 	return fmt.Sprintf("auth: the server at %s has a different key from the one the stored session was issued by; "+
-		"no token was sent: check why the key changed, then %s", e.URL, pivLoginAgain(e.URL))
+		"no token was sent", e.URL)
 }
 
 // AuthServerUnknownError is returned when the stored session for URL does not
@@ -86,17 +91,57 @@ type AuthServerUnknownError struct {
 	URL string
 }
 
-// Error implements the error interface.
+// Error implements the error interface. The advice is that of a refresh.
 func (e *AuthServerUnknownError) Error() string {
+	return fmt.Sprintf("%s: check whether the server's key changed and why, then %s", e.refusal(), pivLoginAgain(e.URL))
+}
+
+// refusal says what was refused, without advice.
+func (e *AuthServerUnknownError) refusal() string {
 	return fmt.Sprintf("auth: the stored session for %s does not record the key of the server that issued it; "+
-		"no token was sent: check whether the server's key changed and why, then %s", e.URL, pivLoginAgain(e.URL))
+		"no token was sent", e.URL)
 }
 
 // pivLoginAgain tells how to replace a stored session that has a refresh
-// token. Only a PIV login stores one.
+// token. Only a PIV login stores one. The replaced session is not revoked.
 func pivLoginAgain(serverURL string) string {
 	return fmt.Sprintf("log in again with \"xkey auth login --piv --server %s\" "+
-		"and the options of the first login (--slot, --backend, --tls-ca)", serverURL)
+		"and the options of the first login (--slot, --backend, --tls-ca); "+
+		"a new login does not end the old session", serverURL)
+}
+
+// sessionRefusal is a refusal of connectSession to use the stored session.
+type sessionRefusal interface {
+	error
+	refusal() string
+}
+
+// logoutRefusedError is a sessionRefusal with the advice of a logout. A new
+// login is the wrong advice there: it replaces the stored tokens, and the next
+// logout then revokes only the new session.
+type logoutRefusedError struct {
+	sessionRefusal
+}
+
+// Error implements the error interface.
+func (e *logoutRefusedError) Error() string {
+	return e.refusal() + ": nothing was revoked and the stored session may still be valid; " +
+		"have it ended at the server that issued it before a new login replaces the local entry"
+}
+
+// Unwrap returns the refusal itself.
+func (e *logoutRefusedError) Unwrap() error {
+	return e.sessionRefusal
+}
+
+// withLogoutAdvice gives a refusal of connectSession the advice of a logout.
+// Other errors stay as they are.
+func withLogoutAdvice(err error) error {
+	var refused sessionRefusal
+	if errors.As(err, &refused) {
+		return &logoutRefusedError{refused}
+	}
+	return err
 }
 
 // authRefreshCmd rotates a stored access/refresh token pair.
@@ -379,7 +424,7 @@ func runAuthLogout(cmd *cobra.Command, args []string) error {
 
 		client, _, err := connectSession(ctx, entry, serverEntry, serverURL, cmdFlagString(cmd, "tls-ca"))
 		if err != nil {
-			return errors.Join(ErrAuthLogoutFailed, err)
+			return errors.Join(ErrAuthLogoutFailed, withLogoutAdvice(err))
 		}
 
 		if err := client.Logout(ctx, entry.Token, entry.RefreshToken); err != nil {
