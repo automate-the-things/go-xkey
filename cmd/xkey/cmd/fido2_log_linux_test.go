@@ -18,6 +18,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -27,6 +28,32 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/audit"
 	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
 )
+
+// TestInitLogging_ALogFileCutByAnEarlierProcess: the log file ends in half an
+// object. The first record of this process stands on a line of its own.
+func TestInitLogging_ALogFileCutByAnEarlierProcess(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "xkey.log")
+	require.NoError(t, os.WriteFile(path, []byte(`{"operation":"user_pre`), 0600))
+	logger, file := slog.Default(), logFile
+	t.Cleanup(func() {
+		logFile = file
+		slog.SetDefault(logger)
+	})
+	logFile = path
+	withLoadedConfig(t, &xkeyconfig.Config{})
+	require.NoError(t, initLogging())
+	require.NoError(t, audit.NewSlogLogger(slog.Default()).LogUserPresenceEvent(
+		audit.OpUserPresenceRequested, "fido2", true, nil))
+
+	log, err := os.ReadFile(path)
+	require.NoError(t, err)
+	lines := strings.Split(strings.TrimSuffix(string(log), "\n"), "\n")
+	require.Len(t, lines, 2, "%s", log)
+	require.Equal(t, `{"operation":"user_pre`, lines[0])
+	var record map[string]any
+	require.NoError(t, json.Unmarshal([]byte(lines[1]), &record))
+	require.Equal(t, string(audit.OpUserPresenceRequested), record["operation"])
+}
 
 // TestInitLogging_ACutRecordStaysAlone logs through the logger of the command
 // line to a pipe that is full: the write of a confirmation stops in the middle
