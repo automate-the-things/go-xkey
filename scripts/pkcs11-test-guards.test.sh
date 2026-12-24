@@ -20,7 +20,7 @@ section() { printf '\n%s\n' "$1"; }
 unset MAKEFLAGS MFLAGS GNUMAKEFLAGS MAKELEVEL MAKEFILES WITH_PKCS11 GOFLAGS
 
 REAL_GO=$(command -v go) || { echo "go is not on PATH" >&2; exit 1; }
-WORK=$(mktemp -d)
+WORK=$(mktemp -d) || { echo "mktemp -d failed: no temporary directory" >&2; exit 1; }
 trap 'rm -rf "$WORK"' EXIT
 
 FIDO2_PKG=./test/integration/fido2/
@@ -109,6 +109,24 @@ tested() {
 	done <"$CALLS"
 	echo "${pkgs[*]-}"
 }
+
+section "the self-test stops when it gets no temporary directory"
+# A second run of this script gets a mktemp that fails. Its mkdir, the first
+# command that uses the directory, records the call and kills that run: without
+# the stop it would go on to write below /, and to start itself again.
+mkdir "$WORK/no-tmp"
+printf '#!/bin/sh\nexit 1\n' >"$WORK/no-tmp/mktemp"
+cat >"$WORK/no-tmp/mkdir" <<'EOF'
+#!/bin/sh
+echo "mkdir $*" >>"$CALLS"
+kill -KILL "$PPID"
+EOF
+chmod +x "$WORK/no-tmp/mktemp" "$WORK/no-tmp/mkdir"
+: >"$CALLS"
+OUT=$(PATH="$WORK/no-tmp:$PATH" "$BASH" "${BASH_SOURCE[0]}" 2>&1)
+RC=$?
+fails_with "a failing mktemp is an error" "mktemp -d failed"
+eq "nothing is built from the empty path" "" "$(<"$CALLS")"
 
 section "a target stops before any call unless WITH_PKCS11 is 1"
 for target in integration-test-fido2-adapter integration-test-piv-pkcs11 integration-test-pkcs11; do
