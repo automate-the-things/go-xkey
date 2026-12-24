@@ -687,7 +687,11 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 	if s.pinSvc != nil {
 		soPINSupported = s.pinSvc.SOPINSupported()
 	}
-	if choices.SOPin != "" && s.pinSvc != nil {
+	// Encrypted storage of an earlier run opens with the credential of that
+	// run. Set no PIN before step 5 has shown that this run has it; the retry
+	// after step 6 then sets the PINs.
+	setPINsNow := s.pinSvc != nil && (s.barrierSvc == nil || !s.barrierSvc.IsInitialized())
+	if choices.SOPin != "" && setPINsNow {
 		if !soPINSupported {
 			result.Warnings = append(result.Warnings, fmt.Sprintf(
 				"SO PIN is not applicable for the %s PIN backend (authorization is bound to platform hardware instead of a separate SO PIN)",
@@ -699,7 +703,7 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 			soPINSet = true
 		}
 	}
-	if choices.UserPin != "" && choices.SOPin != "" && s.pinSvc != nil {
+	if choices.UserPin != "" && choices.SOPin != "" && setPINsNow {
 		if err := s.pinSvc.SetUserPIN(choices.SOPin, choices.UserPin); err != nil {
 			result.Warnings = append(result.Warnings,
 				fmt.Sprintf("User PIN setup: %v", err))
@@ -744,6 +748,7 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 	barrierInitialized := false
 	barrierStrategy := ""
 	barrierAutoUnsealEnabled := false
+	barrierSealedShut := false
 	if s.barrierSvc == nil {
 		result.Warnings = append(result.Warnings, "barrier service unavailable")
 	} else {
@@ -778,11 +783,9 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 			"has_barrier_pw", barrierPW != "",
 			"has_user_pin", choices.UserPin != "")
 		barrierErrCount := len(result.Errors)
-		// Plain assignment, not :=. barrierInitialized and barrierStrategy are
-		// declared in the enclosing scope and read after this block; a short
-		// declaration here would shadow them and leave those later reads on the
-		// zero values.
-		var barrierSealedShut bool
+		// Plain assignment, not :=. The three results are declared in the
+		// enclosing scope and read after this block; a short declaration here
+		// would shadow them and leave those later reads on the zero values.
 		barrierInitialized, barrierStrategy, barrierSealedShut = s.initBarrier(
 			barrierPW, choices.SealerBackend, result)
 
@@ -880,6 +883,15 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 		}
 	}
 
+	// A PIN that does not open the storage must not be stored: the lock screen
+	// takes one PIN for both.
+	storeCredentials := dataDirReady && !barrierSealedShut
+	if barrierSealedShut {
+		result.Errors = append(result.Errors,
+			"an earlier setup run created the encrypted storage and this run could not open it: "+
+				"choose manual setup and enter the User PIN or master password of the earlier run")
+	}
+
 	// Retry PIN setup now that PINManager exists (created in postDataDirStartup).
 	// Step 4 may have failed because the PINManager wasn't initialized yet.
 	// Software/PKCS#11 backends need SO PIN configured for user PIN
@@ -887,7 +899,7 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 	// hierarchy passwords during provisioning at step 1). The tpm2 backend
 	// has no SO PIN concept at all (soPINSupported is false), so this block
 	// is skipped entirely for it — see the capability check in Step 4 above.
-	if dataDirReady && s.pinSvc != nil {
+	if storeCredentials && s.pinSvc != nil {
 		// Re-evaluate SO PIN capability: initDataDirFunc re-creates the PIN
 		// manager, and the strategy may have switched (e.g. software → tpm2
 		// once the TPM barrier/platform provisioning completed). The Step 4
@@ -964,7 +976,7 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 	// verifier persists.
 	s.emitProgress(7, "Configuring password protection")
 	saveUserPin := (choices.QuickSetup && choices.DeploymentMode == "personal") || choices.SavePinsToStore
-	if dataDirReady && saveUserPin && s.staticPwSvc != nil {
+	if storeCredentials && saveUserPin && s.staticPwSvc != nil {
 		if choices.UserPin != "" {
 			if _, err := s.staticPwSvc.AddPassword(AddPasswordParams{
 				Name:       "User PIN",

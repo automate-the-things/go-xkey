@@ -388,3 +388,74 @@ func TestSetupCompletion_ApplySetup_DataDirFailsNoBarrier(t *testing.T) {
 	assert.False(t, h.cfg.SetupComplete)
 	assert.False(t, h.cfg.BarrierInitialized)
 }
+
+// After a failed run the encrypted storage exists. A second run with a new
+// PIN, as quick setup generates one, must not store that PIN beside storage
+// it cannot open. The PIN of the first run then completes setup.
+func TestSetupCompletion_ApplySetup_RunAgain(t *testing.T) {
+	const newPIN = testUserPin + "9"
+	for _, tc := range []struct {
+		name string
+		// firstRun makes the first run fail and returns the repair.
+		firstRun func(t *testing.T, h *provisioningHarness, pinSvc *PINService) (repair func())
+		// pinSet reports whether the first run stored its User PIN.
+		pinSet bool
+	}{
+		{"config save failed", func(_ *testing.T, h *provisioningHarness, _ *PINService) func() {
+			h.recordSaves(func(n int) bool { return n == 1 })
+			return func() {}
+		}, true},
+		// The PIN service is ready only when the data directory is.
+		{"data directory failed", func(t *testing.T, h *provisioningHarness, pinSvc *PINService) func() {
+			backend := scNewPINServiceWithManager(t)
+			ready, err := backend.getPINService()
+			require.NoError(t, err)
+			pinSvc.SetPINService(nil)
+			h.svc.SetInitDataDirFunc(func() error { return errFakeDiskFull })
+			return func() {
+				h.svc.SetInitDataDirFunc(func() error { pinSvc.SetPINService(ready); return nil })
+			}
+		}, false},
+		// The PIN service was ready and the PIN was not stored.
+		{"no PIN stored", func(t *testing.T, h *provisioningHarness, pinSvc *PINService) func() {
+			ready, err := pinSvc.getPINService()
+			require.NoError(t, err)
+			pinSvc.SetPINService(nil)
+			h.recordSaves(func(n int) bool { return n == 1 })
+			return func() { pinSvc.SetPINService(ready) }
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newProvisioningHarness(t, nil)
+			pinSvc := scNewPINServiceWithManager(t)
+			h.svc.SetPINService(pinSvc)
+			repair := tc.firstRun(t, h, pinSvc)
+			run := func(userPIN string) *SetupResult {
+				choices := provisioningChoices("passphrase")
+				choices.UserPin = userPIN
+				choices.UseUserPinAsMaster = true
+				res, err := h.svc.ApplySetup(choices)
+				require.NoError(t, err)
+				return res
+			}
+
+			require.False(t, run(testUserPin).SetupComplete)
+			repair()
+
+			res := run(newPIN)
+			assert.False(t, res.SetupComplete)
+			assert.False(t, h.cfg.SetupComplete)
+			assert.Zero(t, h.eventCount(events.EventSetupCompleted))
+			assert.True(t, containsSubstring(res.Errors, "User PIN or master password of the earlier run"), "errors: %v", res.Errors)
+			status, err := pinSvc.GetPINStatus()
+			require.NoError(t, err)
+			assert.Equal(t, tc.pinSet, status.UserPINSet, "the refused run must not store a PIN")
+			assert.Error(t, pinSvc.VerifyUserPIN(newPIN))
+
+			res = run(testUserPin)
+			assert.True(t, res.SetupComplete, "errors: %v", res.Errors)
+			assert.NoError(t, pinSvc.VerifyUserPIN(testUserPin), "one PIN opens the app and the storage")
+			assert.Equal(t, 1, h.eventCount(events.EventSetupCompleted))
+		})
+	}
+}
