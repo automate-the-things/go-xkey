@@ -58,8 +58,9 @@ type slotModelProvider interface {
 // has the slot's key name comes last, and on a token only when the token says
 // that the slot is empty or that it has no slots. A key is used only when its
 // label is the only one of its kind, because a token may find it by that label.
-// The token's own answer is used only when it is known to be that named key, or
-// when the token says that the slot holds a private key. No key is used when
+// The token's own answer is used only when the token says that the slot holds a
+// private key, or when it is known to be that named key and the token says that
+// the slot is empty or that it has no slots. No key is used when
 // the token states another algorithm for the slot. A slot that is empty or
 // unknown is refused.
 func Signer(ctx context.Context, backendName string, slot xkms.PIVSlot) (crypto.Signer, error) {
@@ -94,10 +95,8 @@ func Signer(ctx context.Context, backendName string, slot xkms.PIVSlot) (crypto.
 		if err != nil {
 			return nil, err
 		}
-		if token {
-			if _, other := statesKey(backend, slot, signer.Public()); other {
-				return nil, ErrKeyAmbiguous
-			}
+		if token && statesOther(backend, slot, signer.Public()) {
+			return nil, ErrKeyAmbiguous
 		}
 		return signer, nil
 	case keys.labels[name] > 1:
@@ -128,12 +127,21 @@ func tokenSigner(ctx context.Context, backend xkms.ServiceBackend, slot xkms.PIV
 		}
 		return nil, err
 	}
-	// A token without PIV slots answers by the name alone, so any key but the
-	// named one needs its word that the slot holds a key. No key may contradict
-	// what the token states.
-	holds, other := statesKey(backend, slot, signer.Public())
-	if other || !holds && !isKey(ctx, backend, keys.named, signer.Public()) {
-		return nil, ErrKeyAmbiguous
+	// A token without PIV slots answers by the name alone, so the answer counts
+	// only with the token's word: the slot holds a key that this one does not
+	// contradict, or no slot can hold another key than the named one.
+	info, noSlots, err := occupancy(backend, slot)
+	switch {
+	case info != nil && info.Occupied:
+		if otherAlgorithm(info.KeyAlgorithm, signer.Public()) {
+			return nil, ErrKeyAmbiguous
+		}
+	case noSlots || info != nil:
+		if !isKey(ctx, backend, keys.named, signer.Public()) {
+			return nil, ErrKeyAmbiguous
+		}
+	default:
+		return nil, errors.Join(ErrKeyAmbiguous, err)
 	}
 	if keys.misnamed != nil {
 		other, err := backend.Signer(ctx, keys.misnamed)
@@ -150,41 +158,37 @@ func tokenSigner(ctx context.Context, backend xkms.ServiceBackend, slot xkms.PIV
 // statesNoKey reports whether the token positively says that it has no slots
 // or that the slot holds no private key. Any doubt is false.
 func statesNoKey(backend xkms.ServiceBackend, slot xkms.PIVSlot) bool {
-	info, noSlots := occupancy(backend, slot)
+	info, noSlots, _ := occupancy(backend, slot)
 	return noSlots || info != nil && !info.Occupied
 }
 
-// statesKey reports whether the token positively says that the slot holds a
-// private key, and whether it names another algorithm for it than that of
-// public. Any doubt is false for both. The token's statement does not include
-// the public key of the slot.
-func statesKey(backend xkms.ServiceBackend, slot xkms.PIVSlot, public crypto.PublicKey) (holds, other bool) {
-	info, _ := occupancy(backend, slot)
-	if info == nil || !info.Occupied {
-		return false, false
-	}
-	return true, otherAlgorithm(info.KeyAlgorithm, public)
+// statesOther reports whether the token positively says that the slot holds a
+// private key of another algorithm than that of public. Any doubt is false.
+func statesOther(backend xkms.ServiceBackend, slot xkms.PIVSlot, public crypto.PublicKey) bool {
+	info, _, _ := occupancy(backend, slot)
+	return info != nil && info.Occupied && otherAlgorithm(info.KeyAlgorithm, public)
 }
 
 // occupancy returns what the token now says about the slot, or nil when it
-// cannot say. noSlots means that the token says it has no slots.
-func occupancy(backend xkms.ServiceBackend, slot xkms.PIVSlot) (info *xkms.PIVSlotOccupancyInfo, noSlots bool) {
+// cannot say, with the failure if there was one. noSlots means that the token
+// says it has no slots. The answer does not include the public key of the slot.
+func occupancy(backend xkms.ServiceBackend, slot xkms.PIVSlot) (info *xkms.PIVSlotOccupancyInfo, noSlots bool, err error) {
 	provider, ok := backend.KeyProvider().(slotModelProvider)
 	if !ok {
-		return nil, false
+		return nil, false, nil
 	}
 	model := provider.SlotModel()
 	if model == nil {
-		return nil, true
+		return nil, true, nil
 	}
 	if err := model.Refresh(); err != nil {
-		return nil, false
+		return nil, false, err
 	}
-	info, err := model.SlotOccupancy(slot)
+	info, err = model.SlotOccupancy(slot)
 	if err != nil {
-		return nil, false
+		return nil, false, err
 	}
-	return info, false
+	return info, false, nil
 }
 
 // otherAlgorithm reports whether stated, a token's description of a key such

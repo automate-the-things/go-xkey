@@ -169,12 +169,16 @@ func use(t *testing.T, backend *fakeBackend) {
 	}))
 }
 
-func requireSigner(t *testing.T, backend *fakeBackend, want testKey, wantErr error) {
+// requireSigner looks the slot up on backend. The error must match every one of
+// wantErrs that is not nil; without one, the signer must be that of want.
+func requireSigner(t *testing.T, backend *fakeBackend, want testKey, wantErrs ...error) {
 	t.Helper()
 	use(t, backend)
 	signer, err := Signer(t.Context(), testBackend, testSlot)
-	if wantErr != nil {
-		require.ErrorIs(t, err, wantErr)
+	if wantErr := errors.Join(wantErrs...); wantErr != nil {
+		for _, target := range wantErrs {
+			require.ErrorIs(t, err, target)
+		}
 		require.Nil(t, signer)
 		return
 	}
@@ -206,14 +210,14 @@ func TestSigner_Token(t *testing.T) {
 			backend: &fakeBackend{listed: []testKey{noSlot}, unlisted: []testKey{inSlot}, bySlot: true, provider: holds("RSA 2048")},
 			wantErr: ErrKeyAmbiguous},
 		"token answers with the named key": {
-			backend: &fakeBackend{listed: []testKey{noSlot}}, want: noSlot},
+			backend: &fakeBackend{listed: []testKey{noSlot}, provider: noSlots}, want: noSlot},
 		"named key cannot be read": {
-			backend: &fakeBackend{listed: []testKey{noSlot}, nameErr: errToken}, wantErr: ErrKeyAmbiguous},
+			backend: &fakeBackend{listed: []testKey{noSlot}, nameErr: errToken, provider: noSlots}, wantErr: ErrKeyAmbiguous},
 		"named key cannot be read, slot holds a key": {
 			backend: &fakeBackend{listed: []testKey{noSlot}, unlisted: []testKey{inSlot}, bySlot: true, nameErr: errToken, provider: holds("")},
 			want:    inSlot},
 		"named key cannot be compared": {
-			backend: &fakeBackend{listed: []testKey{{name: "piv-9a", signer: opaqueSigner{}}}}, wantErr: ErrKeyAmbiguous},
+			backend: &fakeBackend{listed: []testKey{{name: "piv-9a", signer: opaqueSigner{}}}, provider: noSlots}, wantErr: ErrKeyAmbiguous},
 		"name on a token without slots": {
 			backend: &fakeBackend{listed: []testKey{noSlot}, slotErr: errTokenNoKey, provider: noSlots}, want: noSlot},
 		"no key at all": {
@@ -335,8 +339,9 @@ func TestSigner_UnlistedKey(t *testing.T) {
 	}
 }
 
-// The listed key with the slot's key name needs no confirmation when the token
-// answers with it, but the token must not state another algorithm.
+// The token's answer with the listed key that has the slot's key name does not
+// tell where the key is. The token must say that the slot holds a key, and not
+// one of another algorithm, or that no slot can hold another key.
 func TestSigner_NamedKey(t *testing.T) {
 	named := newKey(t, "piv-9a", "", "")
 	rsaSlot := func(occupied bool, infoErr, refreshErr error) xkms.KeyProvider {
@@ -346,22 +351,22 @@ func TestSigner_NamedKey(t *testing.T) {
 
 	for name, tc := range map[string]struct {
 		provider xkms.KeyProvider
-		wantErr  error
+		wantErrs []error
 	}{
-		"other algorithm":            {rsaSlot(true, nil, nil), ErrKeyAmbiguous},
+		"other algorithm":            {rsaSlot(true, nil, nil), []error{ErrKeyAmbiguous}},
 		"same algorithm":             {holds("ECDSA P-256"), nil},
 		"algorithm not stated":       {holds(""), nil},
 		"unknown algorithm":          {holds("Unknown"), nil},
 		"slot is empty":              {rsaSlot(false, nil, nil), nil},
 		"token without slots":        {slotProvider{}, nil},
-		"slots cannot be refreshed":  {rsaSlot(true, nil, errToken), nil},
-		"slot cannot be read":        {rsaSlot(true, errToken, nil), nil},
-		"no answer for the slot":     {slotProvider{model: &fakeSlots{}}, nil},
-		"provider knows no slots":    {plainProvider{}, nil},
-		"backend without a provider": {nil, nil},
+		"slots cannot be refreshed":  {rsaSlot(false, nil, errToken), []error{ErrKeyAmbiguous, errToken}},
+		"slot cannot be read":        {rsaSlot(false, errToken, nil), []error{ErrKeyAmbiguous, errToken}},
+		"no answer for the slot":     {slotProvider{model: &fakeSlots{}}, []error{ErrKeyAmbiguous}},
+		"provider knows no slots":    {plainProvider{}, []error{ErrKeyAmbiguous}},
+		"backend without a provider": {nil, []error{ErrKeyAmbiguous}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			requireSigner(t, &fakeBackend{listed: []testKey{named}, provider: tc.provider}, named, tc.wantErr)
+			requireSigner(t, &fakeBackend{listed: []testKey{named}, provider: tc.provider}, named, tc.wantErrs...)
 		})
 	}
 }
