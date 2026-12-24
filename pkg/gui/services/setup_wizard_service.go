@@ -782,7 +782,10 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 			"use_user_pin_as_master", choices.UseUserPinAsMaster,
 			"has_barrier_pw", barrierPW != "",
 			"has_user_pin", choices.UserPin != "")
+		// The fallback below drops only what the hardware attempt reported: a
+		// failure of an earlier step stays a failure.
 		barrierErrCount := len(result.Errors)
+		successBeforeBarrier := result.Success
 		// Plain assignment, not :=. The three results are declared in the
 		// enclosing scope and read after this block; a short declaration here
 		// would shadow them and leave those later reads on the zero values.
@@ -817,7 +820,7 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 			slog.Warn("wizard: hardware barrier init failed, falling back to passphrase",
 				"strategy", choices.SealerBackend)
 			result.Errors = result.Errors[:barrierErrCount]
-			result.Success = true
+			result.Success = successBeforeBarrier
 			barrierInitialized, barrierStrategy, _ = s.initBarrier(
 				barrierPW, "passphrase", result)
 			if barrierInitialized {

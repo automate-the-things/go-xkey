@@ -375,6 +375,28 @@ func TestSetupCompletion_ApplySetup_DataDirFails(t *testing.T) {
 	assert.True(t, h.cfg.BarrierInitialized, "the barrier was initialized")
 }
 
+// The encrypted volume could not be created. The barrier then falls back from
+// hardware to a passphrase, which must not hide that failure.
+func TestSetupCompletion_ApplySetup_StorageFailsBarrierFallsBack(t *testing.T) {
+	h := newProvisioningHarness(t, nil)
+	h.svc.SetStorageService(NewStorageService())
+
+	choices := provisioningChoices("pkcs11")
+	choices.StorageType = "luks"
+	choices.EnableStorage = true
+	choices.StorageSizeGB = 1
+	choices.StoragePass = "short" // refused before anything is written
+	res, err := h.svc.ApplySetup(choices)
+	require.NoError(t, err)
+	assert.False(t, res.Success)
+	assert.False(t, res.SetupComplete)
+	assert.True(t, containsSubstring(res.Errors, "storage creation failed"), "errors: %v", res.Errors)
+	assert.Zero(t, h.eventCount(events.EventSetupCompleted))
+	assert.False(t, h.cfg.SetupComplete)
+	assert.True(t, h.cfg.BarrierInitialized, "the fallback succeeded")
+	assert.Equal(t, "passphrase", h.cfg.BarrierStrategy)
+}
+
 // The same without a barrier service.
 func TestSetupCompletion_ApplySetup_DataDirFailsNoBarrier(t *testing.T) {
 	h := newProvisioningHarness(t, nil)
