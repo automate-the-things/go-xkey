@@ -31,8 +31,16 @@ the barrier password (see below).
 
 `xkey barrier init` honours `--data-dir` and `XKEY_DATA_DIR`, but `--storage barrier` does not: it opens the barrier in the data
 directory under `XKEY_HOME` (`~/.xkey/data` by default). Initialise the
-barrier there, or `xkey fido2` finds none. The setup in the daemon's warnings
-names that directory with `--data-dir`.
+barrier there, or `xkey fido2` finds none. The command in the `setup` field of
+the daemon's warnings names that directory with `--data-dir`.
+
+**One daemon owns a store.** A second `xkey fido2` on the same `file` or
+`barrier` store does not start: it stops with `fido2: another daemon uses this
+passkey store` and the directory. Stop the first daemon, or give the second
+its own `--storage-path` or, for `barrier`, its own `XKEY_HOME`. `memory` has
+nothing to share. The desktop app, `xkey extension serve` and the offline token
+commands do not take this lock: do not use them on the passkeys of a store
+while a daemon runs on it.
 
 **The default is `memory`, and credentials do not survive a restart.** That is
 fine for a first look and wrong for daily use.
@@ -47,16 +55,23 @@ register anything you care about.
 
 When the passkeys will not outlast the daemon, it logs one warning at start,
 `passkeys last for this session only: they stop working when this process
-stops`, with the setup that keeps them: `xkey barrier init --strategy
-software --data-dir <the daemon's data directory>` once, then `--storage
-barrier` with `--barrier-password-file`.
+stops`. The `setup` field is the command to run once, `xkey barrier init
+--strategy software --data-dir '<the daemon's data directory>'`, and `remedy`
+names the start options to use after it: `--storage barrier
+--barrier-password-file FILE`. The command can be copied from the log line as
+it stands. If the path has a quote or a backslash, take the decoded value of
+the field instead, for example with `jq -r .setup` from a JSON log.
 
 **`file` is plaintext at rest; `barrier` is the only encrypted option.**
 go-qrdb's seal barrier is the one at-rest encryption xkey has — there is no
 separate per-credential wrap. Every time `--storage file` opens its store the
-daemon logs one warning naming the exposure and pointing at `xkey barrier
-init`; this is a disclosure, not a refusal, since a plaintext store is a
-legitimate choice for a host that has no barrier password to manage.
+daemon logs one warning naming the exposure, the `setup` command and the start
+options that encrypt new passkeys, `--storage barrier --barrier-password-file
+FILE`; `xkey barrier init` alone changes nothing for the daemon. Passkeys
+already in the file store stay there as they are, and no command moves them to
+the barrier: register them again. The warning is a disclosure, not a refusal,
+since a plaintext store is a legitimate choice for a host that has no barrier
+password to manage.
 `--storage memory` never writes to disk and never carries the warning.
 
 ### Where the keys live

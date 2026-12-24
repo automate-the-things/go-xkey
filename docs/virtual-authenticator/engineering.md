@@ -320,13 +320,24 @@ No code re-imports a stored key into the backend; the adapter's
   one warning per start (`warnFIDO2SessionOnlyPasskeys`, `fido2.go`) when the
   backend and storage lose them on exit: `memory` storage, the default, with
   every backend, and `file` storage with `software` or `tpm2`, except under
-  `--cdp`. The warning names a setup that keeps them, with the daemon's data
-  directory (`fido2BarrierRemedy`). The app logs its own
+  `--cdp`. Its `setup` field is the `xkey barrier init` command for the
+  daemon's data directory (`fido2BarrierSetup`), with the path in single
+  quotes so that it can be copied from the escaped log line; its `remedy`
+  field names the start options. The app logs its own
   warning (`reportPasskeyLifetime`, `pkg/gui/app.go`) when its key store has
   no unsealed barrier, and also with an unsealed one when
   `state.storage_engine` is `memory`, because the barrier's data is then in
   memory too; that covers every passkey made in the app, also one whose key is
   in a cloud KMS or on a PKCS#11 token. The app warns in its log only.
+- **One daemon owns a `file` or `barrier` store.** Two of them could set a
+  signature counter back. `newFIDO2Device` holds a lock on
+  `fido2-daemon.lock` in the store's directory until `Close`
+  (`lockConfiguredFIDO2Store`, `fido2_store_lock.go`), and a second daemon
+  stops with `ErrFIDO2StoreInUse`. It tries the lock before it opens a
+  barrier, because opening one writes to it; a store that no daemon has used
+  has no lock file yet, and gets it after the open. The system drops the lock
+  when the process ends, also after a kill. The app, `xkey extension serve`
+  and the offline token verbs do not take it.
 - **go-qrdb's seal barrier is the only at-rest encryption in this stack; xkey
   adds no per-credential wrap of its own on top of it.** `--storage
   barrier` and the GUI's barrier-backed branch construct `BackendStorage`
@@ -339,7 +350,10 @@ No code re-imports a stored key into the backend; the adapter's
   `FIDO2StorageTypeFile` case in `cmd/xkey/cmd/fido2.go`, and the
   no-barrier branch of `initializeDataDir` in `pkg/gui/app.go`) log one
   `slog.Warn` naming the exposure and pointing at `xkey barrier init` every
-  time the store is opened — never a refusal, never a silent fallback.
+  time the store is opened — never a refusal, never a silent fallback. The
+  daemon's warning also names the start options without which it never writes
+  to the barrier, and says that passkeys already on disk stay as they are: no
+  command moves them.
   `--storage memory` never touches disk and is exempt. `BackendStorage`
   itself (`storage_backend.go`) carries no logger and emits no warning of its
   own; the warning is deliberately at the two call sites that know whether a

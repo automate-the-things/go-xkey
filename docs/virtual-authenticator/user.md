@@ -61,6 +61,10 @@ Or use `--backend phone` with `--storage file` or `barrier`, whose keys stay
 on the paired phone. `--backend tpm2` keeps its passkeys across a restart only
 with `--storage barrier`, and only on the same TPM.
 
+Run one daemon for each store. A second `xkey fido2` on the same `file` or
+`barrier` store does not start and says `another daemon uses this passkey
+store`.
+
 The desktop app logs a similar warning when its passkeys end with the session:
 while the barrier is not unsealed, and always when `state.storage_engine` is
 set to `memory`. In that second case the records of all passkeys made in the
@@ -160,16 +164,24 @@ initialized) is a plain file at `0600`: readable by anything running as you,
 same as any other config file with no encryption of its own. That is a valid
 choice — not everyone wants a barrier password in their startup — but you
 should choose it knowingly. Every time the daemon or the GUI opens an
-unencrypted store it logs one warning naming the exposure and the fix:
+unencrypted store it logs one warning, `passkey store is unencrypted at rest`,
+naming the exposure and the fix. The daemon's warning has these fields:
 
-```
-passkey store is unencrypted at rest: private keys are stored in plaintext
-path=... remedy="run 'xkey barrier init' to encrypt the passkey store"
-```
+| Field | What it says |
+|---|---|
+| `path` | the directory of the store |
+| `setup` | the command to run once: `xkey barrier init --strategy software --data-dir '<directory>'` |
+| `remedy` | the start options to use after it: `--storage barrier --barrier-password-file FILE`, with the other options as they are |
 
-The daemon's warning also gives `xkey barrier init` the option `--data-dir`
-with the directory the daemon opens. Keep it when you copy the command: without
-it, `XKEY_DATA_DIR` or the `data_dir` setting can lead the command elsewhere.
+**`xkey barrier init` alone does not encrypt the daemon's passkeys.** Only a
+daemon started with those options writes to the barrier. Passkeys already in
+the file store stay there as they are, and no command moves them to the
+barrier: register them again, and remove the old ones at each site.
+
+Keep `--data-dir` when you copy the command: it is the directory the daemon
+opens, and without it `XKEY_DATA_DIR` or the `data_dir` setting can lead the
+command elsewhere. The command can be copied from the log line as it stands;
+if the path has a quote or a backslash, take the decoded value of the field.
 
 `--storage memory` never touches disk, so it never carries this warning.
 `xkey fido2 status` also reports which store is live and whether it is
@@ -232,7 +244,8 @@ virtual authenticator on its own instead — see
 | What you see | What it means | What to do |
 |---|---|---|
 | `fido2: UHID open failed` or `fido2: UHID create failed` | no permission for `/dev/uhid` | `sudo xkey uhid setup`, then log out and back in |
-| credentials gone after a restart | `--storage memory`, the default; or `--storage file` with the `software` or `tpm2` backend, which keeps the records but loses the signing keys | use `--storage barrier`, or `--backend phone` with `file` or `barrier` storage |
+| credentials gone after a restart | `--storage memory`, the default; or `--storage file` with the `software` or `tpm2` backend and without `--cdp`, which keeps the records but loses the signing keys; or a change from `file` to `barrier` storage, which moves no passkeys | register them again and use `--storage barrier`, or `--backend phone` with `file` or `barrier` storage |
+| `fido2: another daemon uses this passkey store; stop it first` | a second `xkey fido2` on the same `file` or `barrier` store | use the daemon that runs, or stop it first |
 | the browser hangs at "touch your key" | you were never prompted | `--notify none` with `--require-touch` — set `--notify dialog` |
 | the site does not offer the key | the daemon is not running, or the device was not created | `xkey fido2 status` |
 | "no credentials" on a site you registered with | credentials are per relying party, and were lost or are in another store | check `--storage` and `--storage-path` |
