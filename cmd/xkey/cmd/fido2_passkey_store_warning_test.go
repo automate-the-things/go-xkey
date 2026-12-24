@@ -25,6 +25,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -38,6 +39,8 @@ import (
 
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
+	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/keybackend"
 )
 
 func TestCreateFIDO2Storage_FileWarnsUnencrypted(t *testing.T) {
@@ -156,6 +159,72 @@ func TestFIDO2BarrierSetup_AnyPath(t *testing.T) {
 			assert.Equal(t, filepath.Join(home, "data"), args[len(args)-1])
 		})
 	}
+}
+
+// The barrier alone does not encrypt a file store, so the warning names the
+// start options that do, and says what happens to the passkeys on disk. The
+// options are followed here: the old passkey stays as it is, and only the new
+// one is in the barrier and not readable on disk.
+func TestNewFIDO2Device_FileStorageRemedyEncryptsNewPasskeys(t *testing.T) {
+	initFIDO2TestBarrier(t)
+	xkms.Reset()
+	t.Cleanup(xkms.Reset)
+	fileStore := t.TempDir()
+	passwordFile := filepath.Join(t.TempDir(), "barrier-password")
+	require.NoError(t, os.WriteFile(passwordFile, []byte(fido2TestBarrierPassword+"\n"), 0o600))
+
+	var buf bytes.Buffer
+	cfg := seedPINConfig(t, FIDO2StorageTypeFile, fileStore, "")
+	cfg.CDPEnabled = true
+	device, err := newFIDO2Device(t.Context(), cfg, slog.New(slog.NewJSONHandler(&buf, nil)))
+	require.NoError(t, err)
+	require.NoError(t, device.storage.Store(&authenticator.StoredCredential{
+		CredentialID: []byte("old-passkey"), RPID: "old.example.com", Algorithm: keybackend.COSEAlgES256,
+	}))
+	require.NoError(t, device.Close())
+
+	var entry struct {
+		Msg    string `json:"msg"`
+		Remedy string `json:"remedy"`
+	}
+	require.NoError(t, json.NewDecoder(&buf).Decode(&entry))
+	require.Contains(t, entry.Msg, "passkey store is unencrypted at rest")
+	assert.Contains(t, entry.Remedy, "start with --storage barrier --barrier-password-file FILE")
+	assert.Contains(t, entry.Remedy, "passkeys already on disk stay there as they are")
+	assert.Contains(t, entry.Remedy, "no command moves them")
+
+	xkms.Reset()
+	cfg = seedPINConfig(t, FIDO2StorageTypeBarrier, "", "")
+	cfg.CDPEnabled = true
+	cfg.BarrierPasswordFile = passwordFile
+	device, err = newFIDO2Device(t.Context(), cfg, discardLogger())
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, device.Close()) }()
+	_, err = device.storage.Load([]byte("old-passkey"))
+	require.Error(t, err, "the barrier does not have the passkey of the file store")
+	require.NoError(t, device.storage.Store(&authenticator.StoredCredential{
+		CredentialID: []byte("new-passkey"), RPID: "new.example.com", Algorithm: keybackend.COSEAlgES256,
+	}))
+
+	barrierDir, err := fido2BarrierDataDir()
+	require.NoError(t, err)
+	assert.True(t, directoryContains(t, fileStore, "old.example.com"), "the file store keeps the old passkey as it is")
+	assert.False(t, directoryContains(t, barrierDir, "new.example.com"), "the barrier encrypts the new passkey")
+}
+
+// directoryContains reports whether a file under dir has text in it.
+func directoryContains(t *testing.T, dir, text string) bool {
+	t.Helper()
+	found := false
+	require.NoError(t, filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || !entry.Type().IsRegular() {
+			return err
+		}
+		content, err := os.ReadFile(path)
+		found = found || bytes.Contains(content, []byte(text))
+		return err
+	}))
+	return found
 }
 
 // TestNewFIDO2Device_FileStorageWarnsUnencrypted proves the warning reaches

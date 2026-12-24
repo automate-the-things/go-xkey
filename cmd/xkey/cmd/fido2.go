@@ -1844,7 +1844,7 @@ func createFIDO2Storage(cfg *FIDO2Config, logger *slog.Logger) (authenticator.St
 		logger.Warn("passkey store is unencrypted at rest: private keys are stored in plaintext",
 			slog.String("path", cfg.StoragePath),
 			slog.String("setup", fido2BarrierSetup()),
-			slog.String("remedy", "run the command in setup to encrypt the passkey store"))
+			slog.String("remedy", fido2FileStoreRemedy))
 
 		return storage, nil
 
@@ -2194,6 +2194,13 @@ func fido2PasskeysOutlastProcess(cfg *FIDO2Config) bool {
 // fido2BarrierSetup makes. That barrier keeps passkeys with every key backend.
 const fido2BarrierRemedy = "run the command in setup once, then start with --storage barrier " +
 	"--barrier-password-file FILE and the other options as they are"
+
+// fido2FileStoreRemedy says how to encrypt the passkeys of a file store. The
+// barrier alone changes nothing: the daemon writes to it only with the start
+// options, and nothing moves the passkeys of the file store.
+const fido2FileStoreRemedy = "to encrypt new passkeys, " + fido2BarrierRemedy +
+	"; passkeys already on disk stay there as they are, and no command moves them to the barrier: " +
+	"register them again"
 
 // fido2BarrierSetup returns the command that makes the barrier openFIDO2Barrier
 // opens. It names the software strategy because the daemon opens the barrier
