@@ -41,7 +41,7 @@ func requireReleasesMemory(t *testing.T, run func()) {
 func mixedOATHStore(t *testing.T) string {
 	t.Helper()
 	path := oathStorePath(t)
-	const account = `","type":"totp","algorithm":"SHA256","period":30,"secret":"GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",`
+	account := `","type":"totp","algorithm":"SHA256","period":30,"secret":"` + rfc4226Secret() + `",`
 	require.NoError(t, os.WriteFile(path, []byte(`{"credentials":[`+
 		`{"id":"broken","name":"Broken`+account+`"digits":3}]}`), 0600))
 	hotp := totpCredential("Bank")
