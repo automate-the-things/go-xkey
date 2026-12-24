@@ -18,6 +18,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/automate-the-things/go-xkey/pkg/gui/services"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -65,6 +67,74 @@ func TestDataDir_PropagatesEnsureDataDirError(t *testing.T) {
 
 	_, err := dataDir()
 	assert.Error(t, err)
+}
+
+// TestApp_AutoFillPolicy_SurvivesRestart changes each field of the autofill
+// policy and builds the app again from the configuration that was saved.
+func TestApp_AutoFillPolicy_SurvivesRestart(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(p *xkmssdk.AutoFillPolicy)
+	}{
+		{"fill mode", func(p *xkmssdk.AutoFillPolicy) { p.FillMode = xkmssdk.FillModeAutoFill }},
+		{"totp policy", func(p *xkmssdk.AutoFillPolicy) { p.TOTPPolicy = "auto" }},
+		{"session timeout", func(p *xkmssdk.AutoFillPolicy) { p.SessionTimeoutSec += 60 }},
+		{"authentication", func(p *xkmssdk.AutoFillPolicy) { p.RequireAuthentication = !p.RequireAuthentication }},
+		{"allowed sites", func(p *xkmssdk.AutoFillPolicy) { p.AllowedDomains = []string{"one.example"} }},
+		{"blocked sites", func(p *xkmssdk.AutoFillPolicy) { p.BlockedDomains = []string{"two.example"} }},
+		{"fill limit", func(p *xkmssdk.AutoFillPolicy) { p.MaxFillsPerMinute += 7 }},
+		{"audit", func(p *xkmssdk.AutoFillPolicy) { p.AuditEnabled = !p.AuditEnabled }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			app := newWiredApp(t)
+			policy := *app.autofillService.GetPolicy()
+			tt.change(&policy)
+			require.NotEqual(t, *app.autofillService.GetPolicy(), policy, "precondition: the field changes")
+
+			require.NoError(t, app.autofillService.SetPolicy(&policy))
+
+			restarted := NewApp(persistedConfig(t))
+			assert.Equal(t, policy, *restarted.autofillService.GetPolicy())
+		})
+	}
+}
+
+// TestApp_AutoFillPolicy_SaveFails verifies that a policy that could not be
+// saved is neither in effect nor in the configuration the next save writes.
+func TestApp_AutoFillPolicy_SaveFails(t *testing.T) {
+	app := newWiredApp(t)
+	inEffect, configured := app.autofillService.GetPolicy(), app.config.AutoFillPolicy
+	cfgPath, err := guiConfigPath()
+	require.NoError(t, err)
+	require.NoError(t, os.RemoveAll(cfgPath))
+	require.NoError(t, os.MkdirAll(cfgPath, 0700), "a directory in place of the file makes the save fail")
+	policy := *inEffect
+	policy.MaxFillsPerMinute += 7
+
+	require.ErrorIs(t, app.autofillService.SetPolicy(&policy), ErrConfigSave)
+
+	assert.Same(t, inEffect, app.autofillService.GetPolicy())
+	assert.Equal(t, configured, app.config.AutoFillPolicy)
+}
+
+// TestInitializeDataDir_LoadsIgnoredSites verifies that a site marked "never"
+// is ignored again once the data directory of the next session opens.
+func TestInitializeDataDir_LoadsIgnoredSites(t *testing.T) {
+	app := newMinimalApp(t)
+	dir := t.TempDir()
+	app.dataDir = dir
+	previous := services.NewAutoFillService(nil, nil, nil, nil, nil)
+	require.NoError(t, previous.SetEnabled(true))
+	require.NoError(t, services.OpenIgnoredDomains(previous,
+		filepath.Join(dir, "extension", "autofill", "ignored.json")))
+	_, err := previous.IgnoreDomain("one.example")
+	require.NoError(t, err)
+
+	require.NoError(t, app.initializeDataDir())
+	t.Cleanup(xkmssdk.Reset)
+
+	assert.True(t, app.autofillService.IsIgnoredDomain("one.example"))
 }
 
 func TestParseFirmwareVersion_ValidSemver(t *testing.T) {

@@ -130,7 +130,10 @@ type AutoFillService struct {
 	registrationMu   sync.Mutex
 	persistPolicy    PolicyPersistFunc
 	enterprisePolicy atomic.Pointer[EnterpriseExtensionPolicy]
+	policyMu         sync.Mutex // serializes policy changes, so memory and the saved policy agree
 	ignoredDomains   sync.Map   // map[string]bool -- domains the user chose to never save
+	ignoredMu        sync.Mutex // serializes changes of the ignored list and guards ignoredStore
+	ignoredStore     *ignoredDomainStore
 	writeMu          sync.Mutex // serializes SaveCredential and UpdateCredential
 }
 
@@ -244,11 +247,29 @@ func (s *AutoFillService) GetEnterprisePolicy() *EnterpriseExtensionPolicy {
 	return s.enterprisePolicy.Load()
 }
 
-// SetPolicy validates and stores a new autofill policy, updating the rate
-// limiter limit to match. Returns a *PolicyDeniedError if
-// UserCanConfigureExtension is false.
+// SetPolicy validates a new autofill policy, persists it through the callback
+// set with SetPolicyPersistFunc, and applies it, updating the rate limiter to
+// match. When the policy cannot be persisted the current one stays in effect
+// and the error is returned. Returns a *PolicyDeniedError if
+// UserCanConfigureExtension is false, or ErrAutoFillPolicyEnforced if the
+// policy is weaker than the enterprise policy.
 func (s *AutoFillService) SetPolicy(policy *xkms.AutoFillPolicy) error {
-	if ep := s.enterprisePolicy.Load(); ep != nil && !ep.UserCanConfigure {
+	return s.changePolicy(policy, s.persistPolicy)
+}
+
+// ApplyAutoFillPolicy applies a policy that was read from the configuration.
+// It makes the same checks as SetPolicy and does not persist the policy again.
+// It is a function rather than a method because every exported method of
+// AutoFillService is bound to the web page.
+func ApplyAutoFillPolicy(s *AutoFillService, policy *xkms.AutoFillPolicy) error {
+	return s.changePolicy(policy, nil)
+}
+
+// changePolicy checks policy, hands it to persist unless that is nil, and
+// applies it only after persist succeeded.
+func (s *AutoFillService) changePolicy(policy *xkms.AutoFillPolicy, persist PolicyPersistFunc) error {
+	ep := s.enterprisePolicy.Load()
+	if ep != nil && !ep.UserCanConfigure {
 		err := &PolicyDeniedError{Field: "user_can_configure_extension"}
 		if auditErr := s.auditPreconditionFailure(audit.OpPolicyDenied, "set_policy", err); auditErr != nil {
 			return errors.Join(err, auditErr)
@@ -261,9 +282,44 @@ func (s *AutoFillService) SetPolicy(policy *xkms.AutoFillPolicy) error {
 	if err := policy.Validate(); err != nil {
 		return err
 	}
+	if ep != nil && s.weakensEnterprisePolicy(ep, policy) {
+		return ErrAutoFillPolicyEnforced
+	}
+
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
+	if persist != nil {
+		if err := persist(policy); err != nil {
+			return err
+		}
+	}
 	s.policy.Store(policy)
 	s.rateLimiter.SetLimit(policy.MaxFillsPerMinute)
 	return nil
+}
+
+// weakensEnterprisePolicy reports whether policy asks for less than ep fixes:
+// no authentication or no audit where ep requires them, a higher fill limit (0
+// is no limit), or an allowed domain that ep does not permit. Domain lists that
+// only leave out the enterprise entries are not weaker, because the enterprise
+// lists are enforced in addition to the user's.
+func (s *AutoFillService) weakensEnterprisePolicy(ep *EnterpriseExtensionPolicy, policy *xkms.AutoFillPolicy) bool {
+	if ep.RequireAuthentication && !policy.RequireAuthentication {
+		return true
+	}
+	if ep.ForceAudit && !policy.AuditEnabled {
+		return true
+	}
+	if ep.MaxFillsPerMinute > 0 &&
+		(policy.MaxFillsPerMinute == 0 || policy.MaxFillsPerMinute > ep.MaxFillsPerMinute) {
+		return true
+	}
+	for _, domain := range policy.AllowedDomains {
+		if !s.isEnterpriseDomainAllowed(ep, domain) {
+			return true
+		}
+	}
+	return false
 }
 
 // GetPolicy returns the current autofill policy.
@@ -295,6 +351,8 @@ func (s *AutoFillService) SetRequireAuthentication(required bool) error {
 			return ErrAutoFillPolicyEnforced
 		}
 	}
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
 	p := s.policy.Load()
 	updated := *p
 	updated.RequireAuthentication = required
@@ -654,7 +712,9 @@ func existingCredentialResult(entries []StaticPasswordEntry, domain, username, p
 }
 
 // IgnoreDomain adds a domain to the ignored list so the extension will not
-// prompt to save credentials for it. The list is stored in-memory.
+// prompt to save credentials for it. The list is saved to the file opened with
+// OpenIgnoredDomains; when that fails the domain is not added and the error is
+// returned.
 func (s *AutoFillService) IgnoreDomain(domain string) (*ipc.AutofillResult, error) {
 	if err := s.checkPreconditions(); err != nil {
 		if auditErr := s.auditPreconditionFailure(opAutoFillIgnoreDomain, domain, err); auditErr != nil {
@@ -667,7 +727,9 @@ func (s *AutoFillService) IgnoreDomain(domain string) (*ipc.AutofillResult, erro
 		return nil, &DetailError{Err: ErrAutoFillSaveInvalidInput, Detail: ": domain is required"}
 	}
 
-	s.ignoredDomains.Store(strings.ToLower(domain), true)
+	if err := s.addIgnoredDomain(strings.ToLower(domain)); err != nil {
+		return nil, err
+	}
 
 	// Audit log the ignore operation.
 	policy := s.policy.Load()
