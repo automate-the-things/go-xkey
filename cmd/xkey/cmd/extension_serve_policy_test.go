@@ -15,6 +15,7 @@ package cmd
 
 import (
 	"os"
+	"path/filepath"
 	"syscall"
 	"testing"
 
@@ -179,6 +180,19 @@ func TestServeEnterprisePolicy_DanglingSealLinkRefusesToStart(t *testing.T) {
 			require.Nil(t, pol)
 		})
 	}
+}
+
+// TestServeEnterprisePolicy_ConfigDirBelowDanglingLinkRefusesToStart puts the
+// config directory below a link whose target is missing.
+func TestServeEnterprisePolicy_ConfigDirBelowDanglingLinkRefusesToStart(t *testing.T) {
+	t.Setenv(soPINEnvVar, "")
+	link := filepath.Join(t.TempDir(), "link")
+	require.NoError(t, os.Symlink("absent", link))
+
+	pol, err := serveEnterprisePolicy(newTestServeCmd(), relaxedExtensionConfig(), filepath.Join(link, "xkey"), discardLogger())
+	require.ErrorIs(t, err, ErrServePolicyRefused)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.Nil(t, pol)
 }
 
 func TestServeEnterprisePolicy_EmptyStdinIsReported(t *testing.T) {
