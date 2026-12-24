@@ -388,7 +388,7 @@ func (s *AppLockService) sealBarrier() error {
 	if s.barrierSvc == nil {
 		return nil
 	}
-	if !s.barrierSvc.IsInitialized() || !s.barrierSvc.IsUnsealed() {
+	if !s.barrierSvc.IsUnsealed() {
 		return nil
 	}
 	if err := s.barrierSvc.Seal(); err != nil {
