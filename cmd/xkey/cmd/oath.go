@@ -470,6 +470,10 @@ func runOATHGenerate(cmd *cobra.Command, args []string) (err error) {
 		}
 	}()
 
+	// An account that fails does not stop the others; every failure is reported
+	// in the returned error, so the exit status shows that a code is missing.
+	var failures []error
+
 	if all {
 		// Generate for all credentials
 		creds, err := store.List()
@@ -494,12 +498,14 @@ func runOATHGenerate(cmd *cobra.Command, args []string) (err error) {
 			gen, err := oath.NewGenerator(cred)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "  %-*s  ERROR: %v\n", maxLen, cred.Name, err)
+				failures = append(failures, &WrappedError{Msg: cred.Name, Err: err})
 				continue
 			}
 
 			code, err := nextOATHCode(store, cred, gen)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "  %-*s  ERROR: %v\n", maxLen, cred.Name, err)
+				failures = append(failures, &WrappedError{Msg: cred.Name, Err: err})
 				continue
 			}
 
@@ -511,7 +517,7 @@ func runOATHGenerate(cmd *cobra.Command, args []string) (err error) {
 			}
 		}
 
-		return nil
+		return oathGenerateError(failures)
 	}
 
 	// Generate for specific credential(s)
@@ -523,18 +529,21 @@ func runOATHGenerate(cmd *cobra.Command, args []string) (err error) {
 		cred, err := store.Get(name)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "  %s: %v\n", name, err)
+			failures = append(failures, &WrappedError{Msg: name, Err: err})
 			continue
 		}
 
 		gen, err := oath.NewGenerator(cred)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "  %s: %v\n", name, err)
+			failures = append(failures, &WrappedError{Msg: name, Err: err})
 			continue
 		}
 
 		code, err := nextOATHCode(store, cred, gen)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "  %s: %v\n", name, err)
+			failures = append(failures, &WrappedError{Msg: name, Err: err})
 			continue
 		}
 
@@ -546,7 +555,16 @@ func runOATHGenerate(cmd *cobra.Command, args []string) (err error) {
 		}
 	}
 
-	return nil
+	return oathGenerateError(failures)
+}
+
+// oathGenerateError returns one error for the accounts that gave no code, or
+// nil when there are none.
+func oathGenerateError(failures []error) error {
+	if len(failures) == 0 {
+		return nil
+	}
+	return &SentinelCauseError{Sentinel: ErrOATHGenerateFailed, Cause: errors.Join(failures...)}
 }
 
 // nextOATHCode returns the next code of cred. An HOTP code is returned only
