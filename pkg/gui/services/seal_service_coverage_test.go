@@ -1688,6 +1688,34 @@ func TestSealService_SealData_SaveFailureWithoutPolicyService(t *testing.T) {
 	}
 }
 
+func TestSealService_SealData_StoredThenFailedSaveWithoutPolicyService(t *testing.T) {
+	for name, policies := range map[string]*TPMPolicyService{
+		"no service":       nil,
+		"no local service": NewTPMPolicyService(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, backend := newFaultySealService(t)
+			svc.SetTPMPolicyService(policies)
+			svc.SetLocalClient(defaultSealMockClient())
+			var key string
+			backend.onPut = func(k string) { key = k }
+			backend.storedErr = errSealTestStorage
+
+			entry, err := svc.SealData(validSealRequest())
+			assert.Nil(t, entry)
+			assert.ErrorIs(t, err, ErrSealStorageFailed)
+			assert.ErrorIs(t, err, errSealObjectLeft)
+			assert.ErrorIs(t, err, ErrTPMPolicyUnavailable)
+			require.NotEmpty(t, key)
+			assert.ErrorContains(t, err, sealedObjectPrefix+key[len("sealed/"):])
+
+			keys, err := backend.List(context.Background(), "sealed/")
+			require.NoError(t, err)
+			assert.Equal(t, []string{"sealed/kept"}, keys, "the record is gone")
+		})
+	}
+}
+
 // failingSealAuditLogger records events and fails each one with err.
 type failingSealAuditLogger struct {
 	sealCoverageAuditLogger
