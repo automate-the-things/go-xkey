@@ -71,14 +71,22 @@ func runNeedingToken(run func() int) int {
 var errNoTokenData = errors.New("the private store holds no token data")
 
 // checkTokenData returns nil if the store in root holds a token that is not
-// empty. SoftHSM keeps each token in a directory with a token.object file.
+// empty. SoftHSM keeps each token in a directory with a token.object file. The
+// path of root is never read as a pattern, because the caller chooses it.
 func checkTokenData(root string) error {
-	objects, err := filepath.Glob(filepath.Join(root, tokenDirName, "*", "token.object"))
+	tokenDir := filepath.Join(root, tokenDirName)
+	entries, err := os.ReadDir(tokenDir)
 	if err != nil {
 		return err
 	}
-	for _, object := range objects {
-		info, err := os.Stat(object)
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		info, err := os.Stat(filepath.Join(tokenDir, entry.Name(), "token.object"))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -458,6 +466,35 @@ func TestSoftHSM_TokenDataRequired(t *testing.T) {
 	require.NoError(t, os.WriteFile(object, []byte{1}, 0o600))
 	assert.NoError(t, checkTokenData(root))
 	assert.Zero(t, runNeedingToken(exit(0)))
+}
+
+// TestSoftHSM_TokenDataBelowBracketPath checks that a token is found below a
+// directory whose name would be a pattern for filepath.Glob.
+func TestSoftHSM_TokenDataBelowBracketPath(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "store[1]")
+	token := filepath.Join(root, tokenDirName, "token")
+	require.NoError(t, os.MkdirAll(token, 0o700))
+	assert.ErrorIs(t, checkTokenData(root), errNoTokenData)
+
+	require.NoError(t, os.WriteFile(filepath.Join(token, "token.object"), []byte{1}, 0o600))
+	assert.NoError(t, checkTokenData(root))
+}
+
+// TestSoftHSM_TokenDataErrors checks what is no token and which errors the
+// check reports.
+func TestSoftHSM_TokenDataErrors(t *testing.T) {
+	root := t.TempDir()
+	assert.ErrorIs(t, checkTokenData(root), os.ErrNotExist, "there is no token directory")
+
+	tokenDir := filepath.Join(root, tokenDirName)
+	require.NoError(t, os.Mkdir(tokenDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(tokenDir, "file"), []byte{1}, 0o600))
+	assert.ErrorIs(t, checkTokenData(root), errNoTokenData, "a file is no token")
+
+	object := filepath.Join(tokenDir, "token", "token.object")
+	require.NoError(t, os.Mkdir(filepath.Dir(object), 0o700))
+	require.NoError(t, os.Symlink(object, object))
+	assert.ErrorIs(t, checkTokenData(root), syscall.ELOOP)
 }
 
 // TestSoftHSM_ProcessWithoutTokenFails runs a process that must write a token
