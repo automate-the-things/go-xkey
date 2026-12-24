@@ -40,7 +40,18 @@ Exported surface, invariants and tests: [engineering.md](engineering.md).
 - `KeyKind` (`KeyKindSoftware`, `KeyKindTPM`, `KeyKindPhone`);
   `ParseKeyKind(s string) (KeyKind, error)`, where an empty string is `software`
 - The `KeyHolder` interface (`Kind`, `LoginKey`, `RefreshKey`), which gives out
-  a `HeldKey` (`Key`, `PublicKey`). No holder for `tpm` or `phone` exists yet
+  a `HeldKey` (`Key`, `PublicKey`). No holder for `tpm` or `phone` exists yet.
+  Each holder answers for where its private key lives. A `KeyKind` is what the
+  holder says, not something the package proves: it promises that the key came
+  from a holder of that kind and that no key of another kind took its place, but
+  not that the private key is in hardware or cannot be copied
+- `ClientConfig.KeyThumbprint`: the thumbprint the client's key must have. `Login`
+  sets it from the holder's `PublicKey`; for a refresh, set it to
+  `LoginResult.KeyThumbprint`. A proof that names another key is not sent
+- `ContextProofKey` (`GenerateProofContext`): a `ProofKey` that stops when the
+  context of the exchange or refresh ends. With any other key the operation
+  returns then too, but the key's call goes on until its device answers or gives
+  up, and what it returns is dropped
 - `Thumbprint(key *ecdsa.PublicKey) (string, error)`: RFC 7638, P-256 only
 - `Login(ctx context.Context, opts LoginOptions, onAuthURL func(authURL string)) (*LoginResult, error)`;
   `LoginOptions.KeyHolder` makes the DPoP key (nil: a software key), and
@@ -82,10 +93,12 @@ Exported surface, invariants and tests: [engineering.md](engineering.md).
 `ErrCallbackFailed`, `ErrLoginTimeout`, `ErrStateMismatch`,
 `ErrNoAuthorizationCode`, `ErrTokenExchangeFailed`, `ErrRefreshFailed`,
 `ErrUnknownDPoPKeyKind`, `ErrDPoPKeyUnavailable`, `ErrInvalidDPoPPublicKey`,
-`ErrSoftwareDPoPKey` (a `tpm` or `phone` holder gave a software key),
+`ErrSoftwareDPoPKey` (a `tpm` or `phone` holder gave an `*oidc.DPoPKey`; only
+that concrete type is found, not a software key behind another type),
 `ErrMissingDPoPKeyRef` (a `tpm` or `phone` holder gave a key with an empty
-reference), `ErrDPoPKeyMismatch` (a `software` holder gave a key that does not
-sign for the public key the holder names).
+reference), `ErrDPoPKeyMismatch` (a key does not sign for the public key it is
+known by: before the browser step for a `software` holder, and before the token
+request for a proof that names another key than `ClientConfig.KeyThumbprint`).
 `KeyUnavailableError` (`Kind`, `Cause`) matches `ErrDPoPKeyUnavailable`.
 
 `pkg/oidc/handlers` sentinels: `ErrExecCommandRequired`,
