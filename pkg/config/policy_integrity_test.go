@@ -16,6 +16,7 @@ package config
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -301,6 +302,133 @@ func TestPolicySealExists_LinkTargetAppearsBetweenLookups(t *testing.T) {
 
 // danglingSealDir returns a config directory whose seal path is a symbolic
 // link to a file that does not exist.
+// openHooked returns an openDirFunc whose directories call before ahead of
+// each lookup, with the path of the directory and the name looked up. An
+// error of before is the result of the lookup.
+func openHooked(before func(dirPath, name string) error) openDirFunc {
+	return func(path string) (directory, error) {
+		dir, err := openDirectory(path)
+		if err != nil {
+			return nil, err
+		}
+		return hookedDir{dir, func(name string) (os.FileInfo, error) {
+			if err := before(path, name); err != nil {
+				return nil, err
+			}
+			return dir.Lstat(name)
+		}}, nil
+	}
+}
+
+// TestPolicySealExists_ExchangedDirectoryIsLookedAtAgain puts a sealed
+// directory in the place of the one that was opened and then removes the old
+// one. The old one has no seal, but it is no longer the one at the path.
+func TestPolicySealExists_ExchangedDirectoryIsLookedAtAgain(t *testing.T) {
+	for name, below := range map[string]string{
+		"config directory": "",
+		"parent directory": "xkey",
+	} {
+		t.Run(name, func(t *testing.T) {
+			base := t.TempDir()
+			current := filepath.Join(base, "current")
+			sealed := filepath.Join(base, "sealed")
+			old := filepath.Join(base, "old")
+			require.NoError(t, os.Mkdir(current, 0700))
+			require.NoError(t, os.MkdirAll(filepath.Join(sealed, below), 0700))
+			require.NoError(t, os.WriteFile(PolicyHMACPath(filepath.Join(sealed, below)), nil, 0600))
+
+			exchanged := false
+			openDir := openHooked(func(string, string) error {
+				if exchanged {
+					return nil
+				}
+				exchanged = true
+				return errors.Join(os.Rename(current, old), os.Rename(sealed, current), os.RemoveAll(old))
+			})
+
+			got, err := policySealExists(filepath.Join(current, below), os.Stat, openDir)
+			require.NoError(t, err)
+			assert.True(t, got)
+			assert.True(t, exchanged)
+		})
+	}
+}
+
+// TestPolicySealExists_DirectoryThatKeepsChangingIsRefused exchanges the
+// directory during each attempt.
+func TestPolicySealExists_DirectoryThatKeepsChangingIsRefused(t *testing.T) {
+	configDir := filepath.Join(t.TempDir(), "xkey")
+	require.NoError(t, os.Mkdir(configDir, 0700))
+	attempts := 0
+	openDir := openHooked(func(_, name string) error {
+		if name != hmacFileName {
+			return nil
+		}
+		attempts++
+		return errors.Join(
+			os.Rename(configDir, fmt.Sprintf("%s.%d", configDir, attempts)),
+			os.Mkdir(configDir, 0700))
+	})
+
+	sealed, err := policySealExists(configDir, os.Stat, openDir)
+	require.ErrorIs(t, err, ErrPolicyDirChanged)
+	assert.False(t, sealed)
+	assert.Equal(t, sealLookupAttempts, attempts)
+}
+
+// TestPolicySealExists_RemovedDirectoryIsMissing removes the directory after
+// it was opened: the next attempt confirms that it is gone.
+func TestPolicySealExists_RemovedDirectoryIsMissing(t *testing.T) {
+	configDir := filepath.Join(t.TempDir(), "xkey")
+	require.NoError(t, os.Mkdir(configDir, 0700))
+	var opened []string
+	openDir := openHooked(func(dirPath, name string) error {
+		if name == "." {
+			return nil
+		}
+		opened = append(opened, dirPath)
+		if dirPath == configDir {
+			return os.Remove(configDir)
+		}
+		return nil
+	})
+
+	sealed, err := policySealExists(configDir, os.Stat, openDir)
+	require.NoError(t, err)
+	assert.False(t, sealed)
+	assert.Equal(t, []string{configDir, filepath.Dir(configDir)}, opened)
+}
+
+// TestPolicySealExists_ComparisonErrorIsReturned fails either side of the
+// comparison of the open directory with the one at the path.
+func TestPolicySealExists_ComparisonErrorIsReturned(t *testing.T) {
+	configDir := t.TempDir()
+
+	t.Run("open directory", func(t *testing.T) {
+		openDir := openHooked(func(_, name string) error {
+			if name == "." {
+				return syscall.EIO
+			}
+			return nil
+		})
+		sealed, err := policySealExists(configDir, os.Stat, openDir)
+		require.ErrorIs(t, err, syscall.EIO)
+		assert.False(t, sealed)
+	})
+
+	t.Run("path", func(t *testing.T) {
+		stat := func(path string) (os.FileInfo, error) {
+			if path == configDir {
+				return nil, syscall.EACCES
+			}
+			return os.Stat(path)
+		}
+		sealed, err := policySealExists(configDir, stat, openDirectory)
+		require.ErrorIs(t, err, syscall.EACCES)
+		assert.False(t, sealed)
+	})
+}
+
 func danglingSealDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
