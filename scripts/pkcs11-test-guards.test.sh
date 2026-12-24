@@ -17,7 +17,7 @@ eq() { if [ "$2" = "$3" ]; then ok "$1"; else no "$1" "$2" "$3"; fi; }
 section() { printf '\n%s\n' "$1"; }
 
 # The settings of a calling make or shell must not reach the cases.
-unset MAKEFLAGS MFLAGS GNUMAKEFLAGS MAKELEVEL MAKEFILES WITH_PKCS11 GOFLAGS
+unset MAKEFLAGS MFLAGS GNUMAKEFLAGS MAKELEVEL MAKEFILES WITH_PKCS11 GOFLAGS LC_ALL
 
 REAL_GO=$(command -v go) || { echo "go is not on PATH" >&2; exit 1; }
 # The directory has a space in its name, and the recipes make their temporary
@@ -61,7 +61,8 @@ EOF
 
 cat >"$WORK/bin/softhsm2-util" <<'EOF'
 #!/bin/sh
-echo "softhsm2-util $*" >>"$CALLS"
+echo "softhsm2-util $*" >>"${CALLS:?}"
+echo "LC_ALL=${LC_ALL-}" >>"${CALLS:?}"
 EOF
 
 # real-go runs the target's own go command line in the module below. The
@@ -100,7 +101,7 @@ test_package "$KEY_PKG" piv_pkcs11_commands_test.go TestPKCS11PIV_KeyOutlivesThe
 # streams) and the calls file.
 run() {
 	: >"$CALLS"
-	OUT=$(PATH="$WORK/bin:$PATH" make --no-print-directory -C "$ROOT" GO=go "$@" 2>&1)
+	OUT=$(PATH="$WORK/bin:$PATH" LC_ALL=C make --no-print-directory -C "$ROOT" GO=go "$@" 2>&1)
 	RC=$?
 }
 
@@ -163,6 +164,12 @@ if [[ "$(<"$CALLS")" == "softhsm2-util "* ]]; then
 	ok "the token comes first"
 else
 	no "the token comes first" "softhsm2-util ..." "$(<"$CALLS")"
+fi
+# The cases below look for messages of make, which it translates.
+if [[ "$(<"$CALLS")" == *$'\nLC_ALL=C\n'* ]]; then
+	ok "make runs with LC_ALL=C"
+else
+	no "make runs with LC_ALL=C" "LC_ALL=C" "$(<"$CALLS")"
 fi
 run WITH_PKCS11=1 integration-test-pkcs11
 passes "integration-test-pkcs11 WITH_PKCS11=1"
