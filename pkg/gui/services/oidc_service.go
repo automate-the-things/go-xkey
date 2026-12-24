@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -217,7 +218,8 @@ type OIDCService struct {
 	//
 	// tokenWriteMu makes the check and the save of a login or a refresh one
 	// step for Logout, whose delete then either follows the save or prevents
-	// it. It is the only one of the four that is held during a store call.
+	// it, and for the deletion or rename of a provider, which ends the logins
+	// only after the provider list was saved. It is the only one of the four that is held during a store call.
 	//
 	// tokenStoreMu guards tokenStore, tokenStoreChanges and logins. It is
 	// also held from the check of a tokenUse to the start of the process or
@@ -712,9 +714,10 @@ func (s *OIDCService) AddProvider(entry *OIDCProviderEntry) error {
 		entry.RedirectURL = s.callback.RedirectURL()
 	}
 
+	previous := maps.Clone(s.providers)
 	cpy := *entry
 	s.providers[entry.Name] = &cpy
-	return s.saveProviders()
+	return s.saveProvidersOrRestore(previous)
 }
 
 // applyTemplate applies defaults from a builtin template to the entry,
@@ -765,6 +768,13 @@ func (s *OIDCService) UpdateProvider(name string, entry *OIDCProviderEntry) erro
 		return ErrOIDCInvalidProvider
 	}
 
+	cpy := *entry
+	renamed := cpy.Name != name
+	if renamed {
+		// The old name goes away as in removeProvider.
+		s.tokenWriteMu.Lock()
+		defer s.tokenWriteMu.Unlock()
+	}
 	s.providersMu.Lock()
 	defer s.providersMu.Unlock()
 
@@ -772,31 +782,48 @@ func (s *OIDCService) UpdateProvider(name string, entry *OIDCProviderEntry) erro
 		return ErrOIDCProviderNotFound
 	}
 
+	previous := maps.Clone(s.providers)
+
 	// If renaming, remove old key.
-	if entry.Name != name {
+	if renamed {
 		delete(s.providers, name)
-		s.endLogins(name)
 	}
 
-	cpy := *entry
 	s.providers[cpy.Name] = &cpy
-	return s.saveProviders()
+	if err := s.saveProvidersOrRestore(previous); err != nil {
+		return err
+	}
+	if renamed {
+		s.endLogins(name)
+	}
+	return nil
 }
 
-// DeleteProvider removes a provider and stops any running refresh for it.
+// DeleteProvider removes a provider, ends its logins and stops any running
+// refresh for it. When the list cannot be saved, the provider stays, with its
+// logins and its refresh.
 func (s *OIDCService) DeleteProvider(name string) error {
 	if name == "" {
 		return ErrOIDCProviderNameRequired
 	}
+	if err := s.removeProvider(name); err != nil {
+		return err
+	}
 
-	// Stop refresh last, after the unlock below: once the provider is gone and
-	// its logins have ended, no loop can be registered after the stop.
-	defer func() {
-		if err := s.StopAutoRefresh(name); err != nil {
-			s.log.Warn("failed to stop auto-refresh of deleted provider", "provider", name, "error", err)
-		}
-	}()
+	// Stop the refresh last: once the provider is gone and its logins have
+	// ended, no loop can be registered after the stop.
+	if err := s.StopAutoRefresh(name); err != nil {
+		s.log.Warn("failed to stop auto-refresh of deleted provider", "provider", name, "error", err)
+	}
+	return nil
+}
 
+// removeProvider removes a provider from the saved list and ends its logins.
+func (s *OIDCService) removeProvider(name string) error {
+	// A login or refresh that is about to store tokens waits until it is known
+	// whether the provider is gone, and then stores nothing if it is.
+	s.tokenWriteMu.Lock()
+	defer s.tokenWriteMu.Unlock()
 	s.providersMu.Lock()
 	defer s.providersMu.Unlock()
 
@@ -804,9 +831,13 @@ func (s *OIDCService) DeleteProvider(name string) error {
 		return ErrOIDCProviderNotFound
 	}
 
+	previous := maps.Clone(s.providers)
 	delete(s.providers, name)
+	if err := s.saveProvidersOrRestore(previous); err != nil {
+		return err
+	}
 	s.endLogins(name)
-	return s.saveProviders()
+	return nil
 }
 
 // DiscoverProvider discovers OIDC endpoints from an issuer URL.
@@ -2259,6 +2290,18 @@ func (s *OIDCService) saveProviders() error {
 		return s.saveProvidersToBackend()
 	}
 	return s.saveProvidersToFile()
+}
+
+// saveProvidersOrRestore persists the changed provider list. When the save
+// fails, it puts previous back, so that the list shows what the next start
+// loads, and returns the error of the save.
+// Caller must hold s.providersMu for writing.
+func (s *OIDCService) saveProvidersOrRestore(previous map[string]*OIDCProviderEntry) error {
+	if err := s.saveProviders(); err != nil {
+		s.providers = previous
+		return err
+	}
+	return nil
 }
 
 // saveProvidersToBackend persists providers to the storage.Backend.

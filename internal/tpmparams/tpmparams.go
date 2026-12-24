@@ -21,6 +21,8 @@
 package tpmparams
 
 import (
+	"errors"
+	"io/fs"
 	"log/slog"
 	"os"
 	"slices"
@@ -231,17 +233,17 @@ func clonePtr[T any](p *T) *T {
 }
 
 // mergeFile merges the "tpm" section of the config file at path over config; a
-// missing file yields config.
+// missing file yields config. A file that exists and cannot be reached or read
+// is an error, so the defaults never stand in for the operator's settings.
 func mergeFile(config xkms.TPMConfig, path string, logger *slog.Logger) (xkms.TPMConfig, error) {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	if _, err := os.Stat(path); err != nil {
+	data, err := os.ReadFile(path) // #nosec G304 -- operator-selected config file
+	if errors.Is(err, fs.ErrNotExist) {
 		logger.Debug("no config file found, using TPM defaults", "path", path)
 		return config, nil
 	}
-
-	data, err := os.ReadFile(path) // #nosec G304 -- operator-selected config file
 	if err != nil {
 		return config, err
 	}

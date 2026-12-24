@@ -3,14 +3,14 @@
 
 # Setup Wizard and Unlock Flow
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-24
 > Backend sequence of setup, startup unlock and app lock; the [setup-wizard](../setup-wizard/) feature folder is normative for setup.
 
 This document describes the backend execution flow of the setup wizard, the returning user startup/unlock process, and the component architecture that ties them together.
 
 ## Setup Wizard Backend Execution (ApplySetup)
 
-The `SetupWizardService.ApplySetup()` method executes 9 sequential steps (`setupTotalSteps`, `pkg/gui/services/setup_wizard_service.go`). Each step delegates to a dedicated service. Steps 1 and 2 provision the TPM before any xkey state is written: on a host with a TPM, a failure in either ends setup with `*SetupTPMProvisionError` and nothing saved, unless the user chose Passphrase under Data Sealing without `RequireTPM` (setup goes on with a warning). A host with no TPM skips both with a warning, unless the `tpm2` barrier or `RequireTPM` was asked for. Failures in the later non-critical steps are recorded as warnings.
+The `SetupWizardService.ApplySetup()` method executes 9 sequential steps (`setupTotalSteps`, `pkg/gui/services/setup_wizard_service.go`). Each step delegates to a dedicated service. Steps 1 and 2 provision the TPM before any xkey state is written: on a host with a TPM, a failure in either ends setup with `*SetupTPMProvisionError` and nothing saved, unless the user chose Passphrase under Data Sealing without `RequireTPM` (setup goes on with a warning). A host with no TPM skips both with a warning, unless the `tpm2` barrier or `RequireTPM` was asked for. A failure in a later step does not stop the run: it is recorded as a warning or an error, and setup is marked complete only if the barrier initialized.
 
 ```mermaid
 flowchart TD
@@ -41,14 +41,14 @@ flowchart TD
     end
 
     subgraph S4["Step 4: Configure PINs"]
-        S4A[PINService.SetSOPIN] --> S4B[PINService.SetUserPIN]
-        S4B --> S4C{PINManager ready?}
-        S4C -->|Yes| S4D[Apply immediately]
-        S4C -->|No| S4E[Defer to Step 6]
+        S4A[PINService.SetSOPIN, unless the backend has no SO PIN] --> S4B[PINService.SetUserPIN]
+        S4B --> S4C{Both set?}
+        S4C -->|Yes| S4D[Done]
+        S4C -->|No| S4E[Retry in Step 6]
     end
 
     subgraph S5["Step 5: Initialize Barrier"]
-        S5A{UseUserPinAsMaster?}
+        S5A{UseUserPinAsMaster, or no barrier password?}
         S5A -->|Yes| S5B[barrierPassword = userPIN]
         S5A -->|No| S5C[Use explicit barrier password]
         S5B & S5C --> S5D[BarrierService.Initialize]
@@ -61,25 +61,25 @@ flowchart TD
         S6A["Create ~/.xkey/data/"] --> S6B[initPINService — ResolvePINBackend picks the PIN strategy]
         S6B --> S6C[initializeAuthenticator — PINVerifier wired, already populated]
         S6C --> S6G[postDataDirStartup]
-        S6G --> S6D{PIN deferred from Step 4?}
+        S6G --> S6D{PIN not set in Step 4?}
         S6D -->|Yes| S6E[Retry SetSOPIN + SetUserPIN]
         S6D -->|No| S6F[Skip]
     end
 
     subgraph S7["Step 7: Password Protection"]
-        S7A{Mode?}
-        S7A -->|aes_software| S7B[Argon2id key derivation]
-        S7A -->|tpm_sealed| S7C[TPM sealed master key]
+        S7A{Quick personal setup, or SavePinsToStore?}
+        S7A -->|Yes| S7B[Save the User PIN in the password store]
+        S7A -->|No| S7C[Skip]
     end
 
-    subgraph S8["Step 8: Auto-Unseal"]
-        S8A[TPMPolicyService: create named policy auto-unseal over PCRs 0, 7, 9]
+    subgraph S8["Step 8: Auto-Unseal, if EnableAutoUnseal"]
+        S8C[LUKS storage only: seal the LUKS passphrase under the built-in platform policy]
+        S8C --> S8A[Barrier initialized only: TPMPolicyService creates named policy auto-unseal over PCRs 0, 7, 9]
         S8A --> S8B[BarrierAutoUnsealService.EnableAutoUnseal: seal barrier password under it]
-        S8B --> S8C[LUKS passphrase sealed under the built-in platform policy]
     end
 
     subgraph S9["Step 9: Save Config"]
-        S9A[SetupComplete = true]
+        S9A[Save config; SetupComplete = true only if the barrier initialized]
     end
 
     S1 --> S2 --> PROV
@@ -114,14 +114,18 @@ If eviction fails because the TPM owner hierarchy has auth from a prior installa
 
 ```mermaid
 flowchart TD
-    START([App Starts]) --> D1{Auto-unseal configured?}
+    START([App Starts, locked]) --> D1{Barrier initialized and auto-unseal enabled?}
 
     D1 -->|Yes| AU[BarrierAutoUnsealService.TryAutoUnseal]
     AU --> AUR{TPM releases the password under the auto-unseal policy?}
-    AUR -->|Yes| AUTO([App Unlocked — no interaction])
-    AUR -->|No| PROMPT
+    AUR -->|Yes| START_DATA[Start data directory services]
+    AUR -->|No| TPM2{tpm2 barrier that opens without a password?}
+    TPM2 -->|Yes| START_DATA
+    TPM2 -->|No| PROMPT
+    START_DATA -->|Started| AUTO([App Unlocked — no interaction])
+    START_DATA -->|Audit store fails: barrier sealed again| PROMPT
 
-    D1 -->|No| D2{Barrier sealed?}
+    D1 -->|No| D2{Barrier initialized?}
     D2 -->|Yes| PROMPT
     D2 -->|No| PROMPT2
 
@@ -134,20 +138,23 @@ flowchart TD
 
     PROMPT2[Unlock prompt] --> PIN2[User enters PIN]
     PIN2 --> VERIFY[PINService.VerifyUserPIN]
-    VERIFY -->|Success| DONE2([App Unlocked])
+    VERIFY -->|Success| INIT[Initialize a configured barrier that was never initialized]
+    INIT --> DONE2([App Unlocked])
     VERIFY -->|Fail| ERR([ErrAuthFailed])
 ```
 
-`initPINService` always runs inside `initializeDataDir`, immediately before
-`initializeAuthenticator` — the authenticator publishes the `PINService` as
+`initPINService` runs inside `initializeDataDir` before
+`initializeAuthenticator` (a returning user's startup also calls it while the
+barrier is still sealed) — the authenticator publishes the `PINService` as
 its `PINVerifier` the moment it is constructed, so the PIN backend must
 already be populated by then, or a correct PIN presented to the FIDO2
 authenticator during that window would be rejected.
 
-The right-hand branch — barrier already unsealed, so verify through
-`PINService` — is reached only by an installation that has no barrier at all.
-An installation with a barrier is always sealed when the app is locked,
-because locking seals it. See [App Lock and Inactivity](#app-lock-and-inactivity).
+The right-hand branch — verify through `PINService` — is reached only when
+there is no barrier to unseal: none is wired, or it was never initialized. In
+the second case the app lock then initializes the barrier with the verified
+PIN. An initialized barrier is sealed whenever the app is locked, because
+locking seals it. See [App Lock and Inactivity](#app-lock-and-inactivity).
 
 ## App Lock and Inactivity
 
@@ -189,7 +196,7 @@ until restart.
 
 ```mermaid
 flowchart TD
-    A[AppLockService.Unlock] --> B[PINService.VerifyUserPIN]
+    A[AppLockService.Unlock, no sealed barrier] --> B[PINService.VerifyUserPIN]
     B --> C[qrdbsdk.PINService.VerifyUserPIN]
     C --> D{Backend type?}
 
