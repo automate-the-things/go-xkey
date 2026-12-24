@@ -124,6 +124,14 @@ func TestNewFIDO2Device_PhoneBridgeSharesTheOpenBarrier(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(dataDir, oathStoreFilename))
 }
 
+func TestSameDirectory_MissingDirectoryIsNotTheSame(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing")
+	assert.True(t, sameDirectory(dir, dir+string(filepath.Separator)))
+	assert.False(t, sameDirectory(missing, dir))
+	assert.False(t, sameDirectory(dir, missing))
+}
+
 // The bridge shares the daemon's barrier only when the OATH store is in the
 // same directory: XKEY_DATA_DIR can lead elsewhere.
 func TestNewPhoneBridge_SharesOnlyTheBarrierOfItsOwnDirectory(t *testing.T) {
@@ -143,7 +151,13 @@ func TestNewPhoneBridge_SharesOnlyTheBarrierOfItsOwnDirectory(t *testing.T) {
 			shared: true,
 		},
 		{name: "another directory", oathAt: func(t *testing.T, _ string) string { return t.TempDir() }},
-		{name: "a directory that is missing", oathAt: func(t *testing.T, _ string) string { return filepath.Join(t.TempDir(), "new") }},
+		{
+			name: "another directory with its own barrier",
+			oathAt: func(t *testing.T, _ string) string {
+				t.Setenv("XKEY_BARRIER_PASSWORD", "another-password")
+				return initTestOATHBarrier(t, t.TempDir(), "another-password")
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -153,7 +167,9 @@ func TestNewPhoneBridge_SharesOnlyTheBarrierOfItsOwnDirectory(t *testing.T) {
 			backend, err := openBarrierBackend(fido2TestBarrierPassword, dataDir, "")
 			require.NoError(t, err)
 
-			bridge, collaborators, _, err := newPhoneBridge(&mockSDKClient{}, &cobra.Command{}, testListenDevice,
+			cmd := &cobra.Command{}
+			addBarrierPasswordFlags(cmd)
+			bridge, collaborators, _, err := newPhoneBridge(&mockSDKClient{}, cmd, testListenDevice,
 				&XKMSdBridgeConfig{Enabled: true}, &openedBarrier{backend: backend, dir: dataDir}, discardLogger())
 			require.NoError(t, err)
 			defer collaborators.Close()
