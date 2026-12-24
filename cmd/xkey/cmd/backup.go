@@ -250,7 +250,7 @@ func init() {
 // create and restore commands.
 func addBackupStoreFlags(cmd *cobra.Command) {
 	cmd.Flags().String("trust-store", "",
-		"Trust store directory (default: {xkey-home}/data/trust)")
+		"Trust store directory (default: trust.store_path of the configuration, otherwise {xkey-home}/data/trust)")
 	cmd.Flags().String("oath-store", "",
 		"OATH credential store file, bypassing the barrier "+
 			"(default: the barrier-encrypted store when a barrier is initialized, "+
