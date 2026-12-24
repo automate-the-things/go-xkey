@@ -71,10 +71,16 @@ func (s *storeStatus) UnmarshalJSON(data []byte) error {
 		return &MessageError{Msg: fmt.Sprintf("missing %s in the response", strings.Join(missing, ", "))}
 	}
 	for _, name := range s.lists {
-		// A value that is not a list is left for response's own type to refuse.
-		var elements []interface{}
-		if json.Unmarshal(fields[name], &elements) == nil && slices.Contains(elements, nil) {
-			return &MessageError{Msg: fmt.Sprintf("null element in %s in the response", name)}
+		// encoding/json fills response from a key in any letter case.
+		for key, value := range fields {
+			if !strings.EqualFold(key, name) {
+				continue
+			}
+			// A value that is not a list is left for response's own type to refuse.
+			var elements []interface{}
+			if json.Unmarshal(value, &elements) == nil && slices.Contains(elements, nil) {
+				return &MessageError{Msg: fmt.Sprintf("null element in %s in the response", name)}
+			}
 		}
 	}
 	return json.Unmarshal(data, s.response)

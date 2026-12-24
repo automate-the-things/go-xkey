@@ -91,6 +91,7 @@ func TestUSBStoreFamily_PassesOnBothStatusAnswers(t *testing.T) {
 		{"no secret names", passwordStatus(), withoutField(sealStatus(), "secret_names")},
 		{"empty secret names", passwordStatus(), withField(sealStatus(), "secret_names", []string{})},
 		{"null secret names", passwordStatus(), withField(sealStatus(), "secret_names", nil)},
+		{"secret names under another spelling", passwordStatus(), withField(withoutField(sealStatus(), "secret_names"), "Secret_Names", []string{"barrier"})},
 		{"a field the phone adds", withField(passwordStatus(), "extra", 1), withField(sealStatus(), "extra", 1)},
 	}
 	for _, tc := range cases {
@@ -142,6 +143,9 @@ func TestUSBStoreFamily_FailsOnADeviantAnswer(t *testing.T) {
 			deviations = append(deviations,
 				deviation{"null secret name", answering(withField(m.answer, "secret_names", []interface{}{nil})), nullName},
 				deviation{"null among the secret names", answering(withField(m.answer, "secret_names", []interface{}{"barrier", nil})), nullName},
+				// encoding/json fills the response from a key in any letter case.
+				deviation{"null secret name under another spelling", answering(withField(withoutField(m.answer, "secret_names"), "Secret_Names", []interface{}{nil})), nullName},
+				deviation{"null secret name under another spelling, next to a valid list", answering(withField(m.answer, "Secret_Names", []interface{}{nil})), nullName},
 				// A guard, not a test of the null check: the response's own type
 				// refused this answer before that check existed, and still must.
 				deviation{"secret names that are no list", answering(withField(m.answer, "secret_names", "barrier")), "secret_names"})
