@@ -138,6 +138,20 @@ func TestRun_ClosedStderrKeepsTheExitCodeOfAnEarlyFailure(t *testing.T) {
 	assertExitWithClosedStderr(t, 1)
 }
 
+// TestMain_ClosedStderrKeepsTheExitCodeOfFailedHardening: main reports that the
+// process could not be hardened to a standard error that nobody reads.
+func TestMain_ClosedStderrKeepsTheExitCodeOfFailedHardening(t *testing.T) {
+	if os.Getenv(closedStderrChildEnv) != "" {
+		hardenProcess = func() error { return errors.New("not permitted") }
+		cliExecute = func() error { return cmd.ErrFIDO2TPMPlatformSRKAuthRejected }
+		os.Args = []string{"xkey", "fido2"}
+		main()
+		return
+	}
+	headless(t)
+	assertExitWithClosedStderr(t, 1)
+}
+
 // TestRun_ClosedStderrEndsAnotherCommand: only the fido2 command is protected.
 // Another command ends with SIGPIPE, as usual in a pipeline.
 func TestRun_ClosedStderrEndsAnotherCommand(t *testing.T) {

@@ -34,10 +34,20 @@ var cliExecute = cmd.Execute
 // tests can exercise the GUI dispatch path in builds without the GUI tags.
 var guiBuilt = guiBuildTagPresent
 
+// hardenProcess protects the memory of the process. It is a variable so tests can
+// make it fail.
+var hardenProcess = func() error {
+	_, err := secure.HardenProcess(nil)
+	return err
+}
+
 func main() {
 	// Before anything constructs protected memory: a debugger or a same-user
 	// process must not be able to read it through ptrace or /proc/<pid>/mem.
-	if _, err := secure.HardenProcess(nil); err != nil {
+	if err := hardenProcess(); err != nil {
+		// No command runs, so every command is protected here: a standard error
+		// that nobody reads must not change the exit status.
+		stdio.ProtectPipes()
 		_, _ = fmt.Fprintf(os.Stderr, "xkey: process hardening: %v\n", err)
 		os.Exit(1)
 	}
