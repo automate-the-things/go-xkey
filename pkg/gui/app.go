@@ -47,6 +47,7 @@ import (
 	sshclient "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 	"github.com/jeremyhahn/go-xkms/sdk/go/localtpm"
 
+	"github.com/automate-the-things/go-xkey/internal/tpmparams"
 	"github.com/automate-the-things/go-xkey/pkg/agent"
 	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/backendregistry"
@@ -2660,16 +2661,16 @@ func (a *App) getTPM() xkmssdk.TrustedPlatformModule {
 	if a.tpmConfigErr != nil {
 		return nil
 	}
-	cfg := a.tpmCachedConfig
-	device := cfg.Device
-	SetTPMDevice(&cfg, device)
+	base := a.tpmCachedConfig
+	device := base.Device
+	SetTPMDevice(&base, device)
 
 	// Detect whether the EK is RSA (0x81010001) or ECC (0x81010002).
 	// The DefaultConfig assumes RSA, but many modern TPMs only provision
 	// an ECC P-256 EK at the TCG-standard handle 0x81010002.
 	var ekHandle uint32
-	if cfg.CommandAddress != "" {
-		handle, err := probeTPMAddress(a.log, cfg.CommandAddress, tpmAddressProbeTimeout)
+	if base.CommandAddress != "" {
+		handle, err := probeTPMAddress(a.log, base.CommandAddress, tpmAddressProbeTimeout)
 		if err != nil {
 			a.log.Warn("TPM address not reachable", "device", device, "error", err)
 			a.tpmUnavailable = true
@@ -2684,6 +2685,11 @@ func (a *App) getTPM() xkmssdk.TrustedPlatformModule {
 		}
 		ekHandle = detectEKHandle(a.log, device)
 	}
+	cfg, err := tpmparams.Build(tpmparams.Inputs{Base: &base, DetectedEKHandle: ekHandle})
+	if err != nil {
+		a.log.Error("failed to build the TPM config, not opening the TPM", "error", err)
+		return nil
+	}
 
 	// Use the initialized data directory for TPM storage.
 	// If the data directory hasn't been initialized yet, use an empty
@@ -2697,19 +2703,9 @@ func (a *App) getTPM() xkmssdk.TrustedPlatformModule {
 	// build tag), proceed without persistent storage — the TPM can still
 	// serve property/capability queries with a nil Backend.
 	var factory *xkmssdk.TPMStorageFactory
-	factory, err := xkmssdk.NewTPMStorageFactory(a.log, tpmDataDir)
+	factory, err = xkmssdk.NewTPMStorageFactory(a.log, tpmDataDir)
 	if err != nil {
 		a.log.Warn("failed to create TPM storage factory, continuing without persistent storage", "error", err)
-	}
-
-	if ekHandle != 0 {
-		cfg.EK.Handle = ekHandle
-		if ekHandle == 0x81010002 {
-			cfg.EK.KeyAlgorithm = "ECDSA"
-			cfg.EK.RSAConfig = nil
-			cfg.EK.ECCConfig = &xkmssdk.ECCConfig{Curve: "P-256"}
-			cfg.EK.CertHandle = 0x01C0000A
-		}
 	}
 
 	// Patch WebKit/JSC signal handlers before opening the TPM.
@@ -2722,7 +2718,7 @@ func (a *App) getTPM() xkmssdk.TrustedPlatformModule {
 	// Build TPM params — use the factory's key store when available, nil otherwise.
 	tpmParams := &xkmssdk.TPMParams{
 		Logger: a.log,
-		Config: &cfg,
+		Config: cfg,
 	}
 	if factory != nil {
 		tpmParams.Backend = factory.KeyBackend()
@@ -2731,7 +2727,7 @@ func (a *App) getTPM() xkmssdk.TrustedPlatformModule {
 
 	tpm, err := a.newTPM(tpmParams)
 	if tpm != nil {
-		NameTPMAddress(&cfg)
+		NameTPMAddress(cfg)
 	}
 	if err != nil {
 		// ErrNotInitialized means the TPM is connected and communicating but

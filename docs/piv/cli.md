@@ -152,12 +152,24 @@ Generates a CSR for a slot's existing key.
 |---|---|
 | `--cn` | Common Name (required) |
 | `--organization`, `--organizational-unit`, `--country`, `--province`, `--locality` | Subject fields |
-| `--san`, `--san-dns`, `--san-ip`, `--san-uri` | Accepted but not added to the CSR in this release |
+| `--san`, `--san-dns`, `--san-ip`, `--san-uri` | Email, DNS, IP and URI Subject Alternative Names to put in the CSR; each can be repeated |
 | `--output`/`-o` | Output file (default: stdout) |
 
 ```
 xkey piv csr 9a --cn "alice@example.com" -o auth.csr
+xkey piv csr 9a --cn "alice@example.com" --san alice@example.com --san-dns "*.example.com"
 ```
+
+A value that does not fit its flag is refused before a key store is opened.
+`--san-dns` takes DNS names only: labels of 1 to 63 letters, digits and
+hyphens that neither start nor end with a hyphen, at most 253 characters in
+total, with at most one leading `*.`. An IP address goes in `--san-ip`.
+
+`csr` and `import` find the key of a slot in the same way. On a PKCS#11 token
+the key the token has in the slot comes first; a key that is only named
+`piv-<slot>` is used when the token finds none there. When two keys have the
+same label, or two state the same slot, the command refuses instead of
+choosing one.
 
 ## `xkey piv generate <slot>`
 
@@ -191,17 +203,27 @@ slot; it does not export the existing one.
 
 | Flag | Default | Description |
 |---|---|---|
-| `--verify` | `true` | Compare the certificate's public key with that of the certificate already in the slot |
+| `--verify` | `true` | Compare the certificate's public key with that of the slot's key |
 | `--force`/`-f` | `false` | Import even if verification fails |
 
-The check compares against the certificate already in the slot, not the
-key: an empty slot fails with `ErrPIVSlotKeyNotFound`, and an older
-certificate for another key fails with `ErrPIVCertKeyMismatch`. Use
-`--force`, or `xkey piv store`, which does no check.
+The check compares against the slot's key, so a certificate issued from the
+slot's own CSR imports without `--force`, also into a slot that has a key and
+no certificate yet. A certificate for another key fails with
+`ErrPIVCertKeyMismatch`.
+
+Only when xKey can reach no key in the slot (none was generated, there is no
+key store, or the backend is `tpm2`) does it compare against the certificate
+already there; a slot with neither fails with `ErrPIVSlotKeyNotFound`. When
+the key cannot be looked up or read, the import fails with
+`ErrPIVVerificationFailed` and the cause. That includes a key store that holds
+keys but has lost its barrier root key, and a PKCS#11 token that finds no key
+in the slot: its answer can also stand for another failure.
+
+The key store is the one under the data directory, which `XKEY_DATA_DIR`
+moves. The check of a software key opens no TPM backend and no token.
 
 ```
 xkey piv import 9a new-cert.pem
-xkey piv import 9a new-cert.pem --force
 ```
 
 ## `xkey cert show`
