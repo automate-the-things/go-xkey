@@ -232,6 +232,10 @@ func TestSetupCompletion_Onboarding_RunAgain(t *testing.T) {
 			require.NoError(t, err)
 			if !tc.completes {
 				assertOnboardingNotComplete(t, h, res)
+				assert.True(t, containsSubstring(res.Errors, "User PIN setup failed"), "errors: %v", res.Errors)
+				assert.False(t, h.cfg.SetupComplete)
+				assert.NoError(t, pinSvc.VerifyUserPIN(testUserPin), "the PIN set first must stay")
+				assert.Error(t, pinSvc.VerifyUserPIN(tc.userPIN), "the other PIN must not be set")
 				return
 			}
 			assert.True(t, res.SetupComplete, "errors: %v", res.Errors)
@@ -277,4 +281,18 @@ func TestSetupCompletion_ApplySetup_DataDirFails(t *testing.T) {
 	assert.Zero(t, h.eventCount(events.EventSetupCompleted))
 	assert.False(t, h.cfg.SetupComplete)
 	assert.True(t, h.cfg.BarrierInitialized, "the barrier was initialized")
+}
+
+// The same without a barrier service.
+func TestSetupCompletion_ApplySetup_DataDirFailsNoBarrier(t *testing.T) {
+	h := newProvisioningHarness(t, nil)
+	h.svc.SetBarrierService(nil)
+	h.svc.SetInitDataDirFunc(func() error { return errFakeDiskFull })
+
+	res, err := h.svc.ApplySetup(provisioningChoices("passphrase"))
+	require.NoError(t, err)
+	assert.False(t, res.SetupComplete)
+	assert.Zero(t, h.eventCount(events.EventSetupCompleted))
+	assert.False(t, h.cfg.SetupComplete)
+	assert.False(t, h.cfg.BarrierInitialized)
 }
