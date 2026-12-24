@@ -502,7 +502,7 @@ printf '%s\n%s\n%s\n' "$TOKEN_PIN" "$BARRIER_PASSWORD" "$BARRIER_PASSWORD" |
     --pkcs11-library /usr/lib/softhsm/libsofthsm2.so --pkcs11-token xkey-barrier
 ```
 
-Before a firmware or kernel update changes the measured boot state, set the "next" branch from the update's signed CoRIM. A PCR policy is re-approved only from a signed CoRIM, never from the current PCR values:
+Before a firmware or kernel update changes the measured boot state, set the "next" branch from the update's signed CoRIM. A PCR policy is re-approved only from a signed CoRIM, never from the current PCR values. The update needs an xkmsd with a reference signer; the local TPM of this host has none and refuses it:
 
 ```bash
 xkey tpm policy update boot-policy --branch next --reference-values kernel-v2.corim   # nothing is re-sealed
