@@ -1577,6 +1577,27 @@ func TestStaticPasswordService_AddEntry_NilStore(t *testing.T) {
 	require.ErrorIs(t, err, ErrStaticPWStoreNotSet)
 }
 
+// TestStaticPasswordService_UpdatePassword_KeepsRenamedFolderCase saves an edit
+// dialog that was opened before a rename that changes only letter case.
+func TestStaticPasswordService_UpdatePassword_KeepsRenamedFolderCase(t *testing.T) {
+	svc, store := newTestStaticPWService(t)
+	addTestEntries(t, store, map[string]string{"work/sub/a": "secret-a"})
+	loaded, err := svc.GetPassword(staticpw.GenerateID("a", "work/sub"))
+	require.NoError(t, err)
+
+	require.NoError(t, svc.RenameFolder("work", "Work"))
+	save := UpdatePasswordParams{
+		ID: loaded.ID, Name: loaded.Name, Password: "secret-new", FolderPath: loaded.FolderPath,
+	}
+	require.NoError(t, svc.UpdatePassword(save))
+	require.Equal(t, map[string]string{"Work/sub/a": "secret-new"}, storedSecrets(t, store))
+
+	// Another folder is still written.
+	save.FolderPath = "Home"
+	require.NoError(t, svc.UpdatePassword(save))
+	require.Equal(t, map[string]string{"Home/a": "secret-new"}, storedSecrets(t, store))
+}
+
 // TestStaticPasswordService_RenameFolder_UndoRemovesOnlyNewMarkers fails a
 // rename after its markers are stored. The new path of one marker is listed at
 // that moment: because of the entry that has moved there, or because it had a
