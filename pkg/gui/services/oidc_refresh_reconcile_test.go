@@ -1021,6 +1021,15 @@ func TestOIDCRefreshSession_Ended(t *testing.T) {
 				require.NoError(t, tt.change(svc, newEntry()))
 				// Stops the loop where the change does not.
 				require.NoError(t, svc.StopAutoRefresh("alpha"))
+				if kind != "by hand" && tt.want != "login-access" {
+					// The change ends the exchange before it is answered.
+					select {
+					case err := <-ended:
+						ended <- err
+					case <-time.After(10 * time.Second):
+						t.Fatal("the exchange goes on")
+					}
+				}
 				provider.letGo()
 
 				err := <-ended
