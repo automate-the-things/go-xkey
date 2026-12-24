@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"os/user"
 	"strings"
 	"sync"
 	"syscall"
@@ -40,7 +41,8 @@ var sshConsoleCmd = &cobra.Command{
 'ssh connect' (which execs the system ssh client), 'ssh console' runs the
 session in-process through the xkms SDK console capability — the same capability
 the embedded GUI terminal and other apps use. The argument is a saved profile
-name or a user@host target.`,
+name or a user@host target. A profile that has only an ssh_config alias takes
+its host, port, user and key from the local ssh configuration.`,
 	Args: cobra.ExactArgs(1),
 	RunE: runSSHConsole,
 }
@@ -64,11 +66,19 @@ type sshConsoleResolved struct {
 	keyName, keyScope, keyOwner string
 	identity                    string
 	local                       bool
+
+	// alias is the ssh_config(5) Host alias the target came from, for a
+	// profile without a host; it selects the local key.
+	alias string
 }
 
 // resolveSSHConsole resolves the console flags and the saved profile named
-// by target (if any) into the target, key and key source.
-func resolveSSHConsole(cmd *cobra.Command, target string) sshConsoleResolved {
+// by target (if any) into the target, key and key source. A profile with an
+// alias and no host is resolved from the local ssh configuration.
+func resolveSSHConsole(cmd *cobra.Command, target string) (sshConsoleResolved, error) {
+	if err := refuseSSHStdinConflict(cmd, "ssh console, whose session reads standard input"); err != nil {
+		return sshConsoleResolved{}, err
+	}
 	keyName, _ := cmd.Flags().GetString("key")
 	keyScope, _ := cmd.Flags().GetString("key-scope")
 	keyOwner, _ := cmd.Flags().GetString("key-owner")
@@ -81,9 +91,29 @@ func resolveSSHConsole(cmd *cobra.Command, target string) sshConsoleResolved {
 		local = true
 	}
 
-	host := target
-	if p, ok := lookupSSHProfile(target); ok {
+	host, alias := target, ""
+	p, ok, err := lookupSSHProfile(cmd, target)
+	if err != nil {
+		return sshConsoleResolved{}, err
+	}
+	if ok {
 		host = p.Host
+		if p.Host == "" && p.SSHConfigAlias != "" {
+			alias = p.SSHConfigAlias
+			hc, err := sshConfigHost(alias)
+			if err != nil {
+				return sshConsoleResolved{}, err
+			}
+			// The alias, not the profile, says where to connect: a
+			// profile saved without a port still carries the default.
+			host = hc.HostName
+			if port == 0 {
+				port = hc.Port
+			}
+			if user == "" {
+				user = firstNonEmpty(hc.User, p.User, currentOSUserName())
+			}
+		}
 		if port == 0 {
 			port = p.EffectivePort()
 		}
@@ -126,8 +156,28 @@ func resolveSSHConsole(cmd *cobra.Command, target string) sshConsoleResolved {
 	return sshConsoleResolved{
 		host: host, user: user, port: port,
 		keyName: keyName, keyScope: keyScope, keyOwner: keyOwner,
-		identity: identity, local: local,
+		identity: identity, local: local, alias: alias,
+	}, nil
+}
+
+// sshConfigHost returns the host the local ssh configuration names alias. An
+// alias it does not have is a *sshsdk.LocalHostNotConfiguredError.
+func sshConfigHost(alias string) (*sshsdk.LocalHostConfig, error) {
+	cfg, err := sshsdk.LoadLocalSSHConfig(sshsdk.DefaultLocalSSHConfigPaths()...)
+	if err != nil {
+		return nil, err
 	}
+	return cfg.LookupStrict(alias)
+}
+
+// currentOSUserName returns the login name ssh(1) defaults the remote user
+// to, or "" when it cannot be read.
+func currentOSUserName() string {
+	u, err := user.Current()
+	if err != nil {
+		return ""
+	}
+	return u.Username
 }
 
 func runSSHConsole(cmd *cobra.Command, args []string) error {
@@ -135,7 +185,10 @@ func runSSHConsole(cmd *cobra.Command, args []string) error {
 	if target == "" {
 		return ErrSSHConnectTarget
 	}
-	r := resolveSSHConsole(cmd, target)
+	r, err := resolveSSHConsole(cmd, target)
+	if err != nil {
+		return err
+	}
 	host, user, port := r.host, r.user, r.port
 	keyScope, keyOwner := r.keyScope, r.keyOwner
 	identity, local := r.identity, r.local
@@ -155,12 +208,12 @@ func runSSHConsole(cmd *cobra.Command, args []string) error {
 	var cons sshsdk.ConsoleSession
 	if local {
 		signers, rerr := sshsdk.ResolveLocalSigners(context.Background(), sshsdk.LocalKeySelector{
-			Identity: identity, Host: host,
+			Identity: identity, Alias: r.alias, Host: host,
 		}, os.Getenv("SSH_AUTH_SOCK"))
 		if rerr != nil {
 			return rerr
 		}
-		hostKeys, closeHostKeys, herr := xkeyHostKeyStore()
+		hostKeys, closeHostKeys, herr := xkeyHostKeyStore(cmd)
 		if herr != nil {
 			return herr
 		}
@@ -175,7 +228,7 @@ func runSSHConsole(cmd *cobra.Command, args []string) error {
 		return runConsoleSession(cons, fd)
 	}
 
-	cons, err := openSSHConsole(cmd, r, consoleCfg)
+	cons, err = openSSHConsole(cmd, r, consoleCfg)
 	if err != nil {
 		return err
 	}

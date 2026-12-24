@@ -302,7 +302,7 @@ func TestRunSSHProfileAdd_LocalIdentityImpliesLocalKeySource(t *testing.T) {
 	require.NoError(t, setFlagForTest(t, add.Flags(), "identity", "~/.ssh/id_ed25519"))
 	require.NoError(t, runSSHProfileAdd(add, nil))
 
-	store, closeStore, err := xkeyProfileStore()
+	store, closeStore, err := xkeyProfileStore(nil)
 	require.NoError(t, err)
 	defer closeStore()
 	p, err := store.Get("legacy")
@@ -329,7 +329,7 @@ func TestRunSSHProfileAdd_SSHConfigAliasWithoutHostIsRejectedByTheStore(t *testi
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "host is required")
 
-	store, closeStore, err := xkeyProfileStore()
+	store, closeStore, err := xkeyProfileStore(nil)
 	require.NoError(t, err)
 	defer closeStore()
 	_, err = store.Get("legacy")
@@ -356,7 +356,7 @@ func TestRunSSHProfileMove_RequiresFolder(t *testing.T) {
 func TestXKeyHostKeyStore_OpensUnderResolvedHome(t *testing.T) {
 	withCLIHome(t)
 
-	store, closeStore, err := xkeyHostKeyStore()
+	store, closeStore, err := xkeyHostKeyStore(nil)
 	require.NoError(t, err)
 	defer closeStore()
 	require.NotNil(t, store)

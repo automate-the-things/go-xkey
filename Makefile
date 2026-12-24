@@ -484,7 +484,7 @@ extension-build-firefox:
 # why: make assert-tests-in-ci (go-xkey #36) fails on a tested package in
 # neither. ./frontend is in it: its test reads frontend/dist, which CI's
 # image-tests jobs build first (make frontend-build).
-UNIT_TEST_PKGS := ./cmd/... ./pkg/... ./internal/... ./test/... ./tools/... ./scripts/... ./frontend
+UNIT_TEST_PKGS := ./cmd/... ./pkg/... ./internal/... ./test/... ./tools/... ./scripts/... ./deploy/... ./frontend
 # GO_TEST_PKGS: the packages `make test` and `make coverage` run; CI's
 # affected-package selection (scripts/ci-affected.py) and unit-test shards
 # narrow it, so only targets that support a partial run read it. A local

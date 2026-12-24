@@ -55,6 +55,7 @@ var (
 	ErrOATHScanFailed         = errors.New("oath: failed to scan screen for QR code")
 	ErrOATHNoQRFound          = errors.New("oath: no QR code found on screen")
 	ErrOATHMultipleQRFound    = errors.New("oath: multiple QR codes found, use --index to select one")
+	ErrOATHIndexOutOfRange    = errors.New("oath: --index is out of range")
 
 	// ErrOATHSecretStdinEmpty indicates --secret-stdin was given but standard
 	// input carried no secret.
@@ -236,6 +237,9 @@ Examples:
 
   # Scan and override the credential name
   xkey oath scan --name "My GitHub"
+
+  # Store the credential in a specific backend
+  xkey oath scan --backend token1
 
   # Scan without confirmation prompt
   xkey oath scan --yes
@@ -614,7 +618,6 @@ func runOATHRemove(cmd *cobra.Command, args []string) (err error) {
 	return nil
 }
 
-// runOATHScan executes the oath scan command.
 // oathNumDisplays and oathScanScreen reach the host's displays. Tests
 // replace them, since a test host has no screen to capture.
 var (
@@ -626,6 +629,24 @@ var (
 	}
 )
 
+// oathIndexError reports an --index that selects none of the QR codes found.
+type oathIndexError struct {
+	Index int
+	Found int
+}
+
+// Error implements the error interface.
+func (e *oathIndexError) Error() string {
+	return fmt.Sprintf("%v: index %d, but the scan found %d QR code(s), numbered from 0",
+		ErrOATHIndexOutOfRange, e.Index, e.Found)
+}
+
+// Unwrap returns the sentinel for errors.Is.
+func (e *oathIndexError) Unwrap() error {
+	return ErrOATHIndexOutOfRange
+}
+
+// runOATHScan executes the oath scan command.
 func runOATHScan(cmd *cobra.Command, args []string) (err error) {
 	out := cmd.OutOrStdout()
 	storePath, _ := cmd.Flags().GetString("store")
@@ -634,6 +655,7 @@ func runOATHScan(cmd *cobra.Command, args []string) (err error) {
 	listDisplays, _ := cmd.Flags().GetBool("list-displays")
 	autoConfirm, _ := cmd.Flags().GetBool("yes")
 	scanIndex, _ := cmd.Flags().GetInt("index")
+	backendID, _ := cmd.Flags().GetString("backend")
 
 	// List displays mode
 	if listDisplays {
@@ -671,29 +693,33 @@ func runOATHScan(cmd *cobra.Command, args []string) (err error) {
 
 	// Handle multiple results
 	var selectedResult *qrscan.ScanResult
-	if len(results) > 1 {
-		if scanIndex >= 0 && scanIndex < len(results) {
-			selectedResult = results[scanIndex]
-		} else {
-			_, _ = fmt.Fprintf(out, "\nFound %d QR codes with otpauth:// URIs:\n\n", len(results))
-			for i, r := range results {
-				// Parse to show friendly info
-				cred, parseErr := oath.ParseURI(r.URI)
-				if parseErr != nil {
-					_, _ = fmt.Fprintf(out, "  [%d] (parse error: %v)\n", i, parseErr)
-					continue
-				}
-				_, _ = fmt.Fprintf(out, "  [%d] %s", i, cred.Name)
-				if cred.Issuer != "" {
-					_, _ = fmt.Fprintf(out, " (%s)", cred.Issuer)
-				}
-				_, _ = fmt.Fprintf(out, " - %s %d-digit\n", strings.ToUpper(cred.Type), cred.Digits)
-			}
-			_, _ = fmt.Fprintln(out)
-			_, _ = fmt.Fprintln(out, "Use --index <N> to select which one to add.")
-			return ErrOATHMultipleQRFound
+	switch {
+	case cmd.Flags().Changed("index"):
+		// Checked with a single result too: the code the user meant may no
+		// longer be on the screen.
+		if scanIndex < 0 || scanIndex >= len(results) {
+			return &oathIndexError{Index: scanIndex, Found: len(results)}
 		}
-	} else {
+		selectedResult = results[scanIndex]
+	case len(results) > 1:
+		_, _ = fmt.Fprintf(out, "\nFound %d QR codes with otpauth:// URIs:\n\n", len(results))
+		for i, r := range results {
+			// Parse to show friendly info
+			cred, parseErr := oath.ParseURI(r.URI)
+			if parseErr != nil {
+				_, _ = fmt.Fprintf(out, "  [%d] (parse error: %v)\n", i, parseErr)
+				continue
+			}
+			_, _ = fmt.Fprintf(out, "  [%d] %s", i, cred.Name)
+			if cred.Issuer != "" {
+				_, _ = fmt.Fprintf(out, " (%s)", cred.Issuer)
+			}
+			_, _ = fmt.Fprintf(out, " - %s %d-digit\n", strings.ToUpper(cred.Type), cred.Digits)
+		}
+		_, _ = fmt.Fprintln(out)
+		_, _ = fmt.Fprintln(out, "Use --index <N> to select which one to add.")
+		return ErrOATHMultipleQRFound
+	default:
 		selectedResult = results[0]
 	}
 
@@ -748,11 +774,14 @@ func runOATHScan(cmd *cobra.Command, args []string) (err error) {
 		}
 	}()
 
+	// An empty --backend leaves BackendID empty, so the store's default
+	// backend receives the credential.
+	cred.BackendID = backendID
 	if err := store.Add(cred); err != nil {
 		return &SentinelCauseError{Sentinel: ErrOATHAddFailed, Cause: err}
 	}
 
-	_, _ = fmt.Fprintf(out, "Added OATH credential: %s\n", cred.Name)
+	_, _ = fmt.Fprintf(out, "Added OATH credential: %s (backend %s)\n", cred.Name, cred.BackendID)
 	return nil
 }
 
@@ -803,5 +832,6 @@ func init() {
 	oathScanCmd.Flags().Bool("list-displays", false, "List available displays and exit")
 	oathScanCmd.Flags().BoolP("yes", "y", false, "Don't prompt for confirmation")
 	oathScanCmd.Flags().Int("index", -1, "Select QR code by index when multiple are found")
+	oathScanCmd.Flags().String("backend", "", "Backend to store the credential in (default: backends.defaults.oath, else software)")
 	addBarrierPasswordFlags(oathScanCmd)
 }
