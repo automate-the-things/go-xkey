@@ -15,8 +15,11 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"time"
@@ -252,12 +255,49 @@ type TrustConfig struct {
 	Roots       []string `yaml:"roots" json:"roots" mapstructure:"roots"`
 	SystemTrust bool     `yaml:"system_trust" json:"system_trust" mapstructure:"system_trust"`
 
-	// StorePath is the directory of the CLI's trust store. Empty means the
-	// trust directory under the xKey data directory.
+	// StorePath is the directory of the CLI's trust store, as it was written.
+	// Empty means the trust directory under the xKey data directory. Read it
+	// through ResolveStorePath, which knows what a relative path starts from.
 	StorePath string `yaml:"store_path,omitempty" json:"store_path,omitempty" mapstructure:"store_path"`
 
 	// Bootstrap holds the settings of `xkey trust bootstrap`.
 	Bootstrap TrustBootstrapConfig `yaml:"bootstrap,omitempty" json:"bootstrap" mapstructure:"bootstrap"`
+
+	// storePathBase is the directory of the configuration file that holds a
+	// relative StorePath. It is empty for every other StorePath.
+	storePathBase string
+}
+
+// ErrTrustStorePathRelative indicates a relative trust.store_path that does
+// not come from a configuration file, such as one from the environment.
+var ErrTrustStorePathRelative = errors.New(
+	"config: trust.store_path must be an absolute path when it is not set in the configuration file")
+
+// ResolveStorePath returns the directory StorePath names, or "" when it is not
+// set. A relative path starts from the directory of the configuration file it
+// is written in, so that it names one directory from every working directory.
+// Any other relative path is ErrTrustStorePathRelative.
+func (c TrustConfig) ResolveStorePath() (string, error) {
+	if c.StorePath == "" || filepath.IsAbs(c.StorePath) {
+		return c.StorePath, nil
+	}
+	if c.storePathBase == "" {
+		return "", ErrTrustStorePathRelative
+	}
+	return filepath.Join(c.storePathBase, c.StorePath), nil
+}
+
+// setStorePathBase records the directory of configFile when StorePath is a
+// relative path from that file. The environment wins over the file, so with a
+// value there the path is not from the file. A fault does not fail the load,
+// because most commands never open the store; ResolveStorePath returns it.
+func (c *TrustConfig) setStorePathBase(configFile string) {
+	if c.StorePath == "" || filepath.IsAbs(c.StorePath) || os.Getenv(envPrefix+"_TRUST_STORE_PATH") != "" {
+		return
+	}
+	if path, err := filepath.Abs(configFile); err == nil {
+		c.storePathBase = filepath.Dir(path)
+	}
 }
 
 // TrustBootstrapConfig holds the settings of `xkey trust bootstrap`. The
