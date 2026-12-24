@@ -164,6 +164,24 @@
     await load();
   }
 
+  /** hasPCRCondition reports whether any branch of policy has a pcr condition. */
+  function hasPCRCondition(policy: TPMPolicyInfo): boolean {
+    return (policy.branches ?? []).some((b) => (b.conditions ?? []).some((c) => c.type === 'pcr'));
+  }
+
+  /**
+   * updatePolicy re-approves policy by name. A policy with a pcr condition is
+   * always refused that way: it is updated from a signed CoRIM for one branch,
+   * which the details dialog takes.
+   */
+  async function updatePolicy(policy: TPMPolicyInfo): Promise<void> {
+    if (hasPCRCondition(policy)) {
+      await openDetails(policy.name);
+      return;
+    }
+    await changePolicy('UpdatePolicy', policy.name);
+  }
+
   async function verify(name: string): Promise<void> {
     busy = `verify:${name}`;
     const { result, error } = await callBackendWithError<TPMPolicyVerification>('TPMPolicyService', 'VerifyPolicy', name);
@@ -408,7 +426,7 @@
                 {#if !policy.builtin}
                   <Button size="sm" variant="text" on:click={() => openDescribe(policy)}>Describe</Button>
                   <Button size="sm" variant="text" loading={busy === `verify:${policy.name}`} on:click={() => verify(policy.name)}>Verify</Button>
-                  <Button size="sm" variant="text" loading={busy === `UpdatePolicy:${policy.name}`} on:click={() => changePolicy('UpdatePolicy', policy.name)}>Update</Button>
+                  <Button size="sm" variant="text" loading={busy === `UpdatePolicy:${policy.name}`} on:click={() => updatePolicy(policy)}>Update</Button>
                   <Button size="sm" variant="text" loading={busy === `RevokePolicy:${policy.name}`} disabled={!policy.approved} on:click={() => changePolicy('RevokePolicy', policy.name)}>Revoke</Button>
                   <Button size="sm" variant="text" icon={mdiDelete} on:click={() => openDelete(policy.name)}>Delete</Button>
                 {/if}
