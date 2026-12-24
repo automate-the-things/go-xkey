@@ -596,6 +596,9 @@ func TestHeadlessHandler_AutofillDelegation(t *testing.T) {
 	if _, err := h.HandleAutofillSave("example.com", "user", "pw", "title"); !errors.Is(err, services.ErrAutoFillDisabled) {
 		t.Errorf("HandleAutofillSave error = %v, want %v", err, services.ErrAutoFillDisabled)
 	}
+	if _, err := h.HandleAutofillUpdate("id", "example.com", "user", "pw"); !errors.Is(err, services.ErrAutoFillDisabled) {
+		t.Errorf("HandleAutofillUpdate error = %v, want %v", err, services.ErrAutoFillDisabled)
+	}
 	if _, err := h.HandleAutofillIgnoreDomain("example.com"); !errors.Is(err, services.ErrAutoFillDisabled) {
 		t.Errorf("HandleAutofillIgnoreDomain error = %v, want %v", err, services.ErrAutoFillDisabled)
 	}
