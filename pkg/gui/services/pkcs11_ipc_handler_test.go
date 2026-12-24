@@ -573,6 +573,18 @@ func TestPKCS11IPCHandler_PIVWithoutBackend_AppConnectedToServer(t *testing.T) {
 	f.requireSlot(t, "", "9a", inSlot)
 }
 
+// TestPKCS11IPCHandler_PIVWithoutBackend_NoCallToTheServer has a server that
+// does not answer, which must not hold up the refusal.
+func TestPKCS11IPCHandler_PIVWithoutBackend_NoCallToTheServer(t *testing.T) {
+	f := newPIVIPCFixture(t)
+	calls := 0
+	f.piv.SetBackendTypeFn(func(string) string { calls++; return "software" })
+	f.piv.SetBackend("not-in-the-registry")
+	f.piv.SetClient(&mockPIVClient{})
+	f.requireRefused(t, ipc.ErrPIVSelectionOnServer)
+	assert.Zero(t, calls)
+}
+
 func TestPKCS11IPCHandler_PIVWithoutBackend_ChosenBackendOnServer(t *testing.T) {
 	f := newPIVIPCFixture(t)
 	inSlot := f.software.fillSlot(t, "9a", "piv-9a", "")

@@ -1026,11 +1026,13 @@ func (s *PIVService) localSlotBackend(slot string) (slotBackend, error) {
 	s.mu.RLock()
 	connected, chosen := s.client != nil, s.localBackend
 	s.mu.RUnlock()
+	if connected || s.isRemoteBackend(chosen) {
+		// Before the name is resolved, which can call the server.
+		return slotBackend{}, &WrappedError{Msg: "piv_service: slot " + slot, Err: ipc.ErrPIVSelectionOnServer}
+	}
 	backend := slotBackend{id: chosen, name: s.resolveXKMSBackendName(chosen)}
 	var err error
 	switch {
-	case connected || s.isRemoteBackend(chosen):
-		err = ipc.ErrPIVSelectionOnServer
 	case backend.name == "":
 		err = ipc.ErrPIVNoBackend
 	default:
