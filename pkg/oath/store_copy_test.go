@@ -341,26 +341,33 @@ func TestFileStore_FailedSaveReleasesTheCopy(t *testing.T) {
 	requireSaveError(t, f.store.Add(added))
 	requireSaveError(t, f.store.Update(updated))
 
-	if n := alive(); n != 0 {
-		t.Errorf("%d secret buffers are not released", n)
+	// Each change reads the file again, so the store holds two new ones.
+	if n := alive(); n != 2 {
+		t.Errorf("%d secret buffers alive, want the 2 of the store", n)
 	}
 	f.requireUnchanged(t)
 }
 
+// A change reads the file again, so a secret that the store lost in memory is
+// neither lost in the file nor in the way of the change.
 func TestFileStore_SecretThatCannotBeRead(t *testing.T) {
 	f := newUndoFixture(t)
 	f.store.creds["b"].Destroy()
-
-	err := f.store.Update(createTestCredential("a", "Changed"))
-
-	if !errors.Is(err, ErrInvalidSecret) {
-		t.Fatalf("Update error = %v, want %v", err, ErrInvalidSecret)
-	}
-	if got := f.get(t, "a").Name; got != "Alpha" {
-		t.Errorf("name = %q, want Alpha", got)
-	}
 	if _, err := f.store.Get("b"); !errors.Is(err, ErrInvalidSecret) {
-		t.Errorf("Get error = %v, want %v", err, ErrInvalidSecret)
+		t.Fatalf("Get error = %v, want %v", err, ErrInvalidSecret)
+	}
+
+	if err := f.store.Update(createTestCredential("a", "Changed")); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+
+	for kind, store := range map[string]*FileStore{"open": f.store, "reopened": f.reopen(t)} {
+		requireAccounts(t, store, map[string]string{"a": "Changed", "b": "Beta"})
+		if cred, err := store.Get("b"); err != nil {
+			t.Errorf("%s store: Get: %v", kind, err)
+		} else if got := codeAt(t, cred); got != codeAt(t, createTestCredential("b", "Beta")) {
+			t.Errorf("%s store: the secret of Beta changed", kind)
+		}
 	}
 }
 

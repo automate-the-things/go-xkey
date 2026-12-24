@@ -19,6 +19,7 @@ package oath
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base32"
 	"encoding/json"
 	"errors"
@@ -237,6 +238,22 @@ func (c *Credential) Destroy() {
 	if c != nil {
 		c.secret.Destroy()
 	}
+}
+
+// sameSecret reports whether a and b hold the same secret, however its Base32
+// form is written.
+func sameSecret(a, b *Credential) (bool, error) {
+	secretA, err := a.Secret()
+	if err != nil {
+		return false, err
+	}
+	defer secure.Wipe(secretA)
+	secretB, err := b.Secret()
+	if err != nil {
+		return false, err
+	}
+	defer secure.Wipe(secretB)
+	return subtle.ConstantTimeCompare(canonicalizeSecretBytes(secretA), canonicalizeSecretBytes(secretB)) == 1, nil
 }
 
 // clone returns a copy of c with its own secret buffer.

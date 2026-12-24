@@ -17,8 +17,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -30,33 +32,63 @@ import (
 var (
 	ErrStoreNotInitialized = errors.New("oath: store not initialized")
 	ErrStoreClosed         = errors.New("oath: store is closed")
-	ErrCounterChanged      = errors.New("oath: the counter changed since the code was made")
+	ErrCounterChanged      = errors.New("oath: the account or its counter changed since the code was made")
+
+	errCounterExhausted = errors.New("oath: the counter has no next value")
+	errEmptyEntry       = errors.New("oath: the store file has an empty entry")
 )
 
-// CounterError reports a counter that UseCounter did not find in the store:
+// counterError reports a counter that UseCounter did not find in the store:
 // another code was made in the meantime. It unwraps to ErrCounterChanged.
-type CounterError struct {
-	ID     string // credential ID
-	Used   uint64 // counter the code was made from
-	Stored uint64 // counter the store holds
+type counterError struct {
+	used   uint64 // counter the code was made from
+	stored uint64 // counter the store holds
 }
 
-func (e *CounterError) Error() string {
-	return fmt.Sprintf("%v: used %d, stored %d", ErrCounterChanged, e.Used, e.Stored)
+func (e *counterError) Error() string {
+	return fmt.Sprintf("%v: used %d, stored %d", ErrCounterChanged, e.used, e.stored)
 }
 
-func (e *CounterError) Unwrap() error {
+func (e *counterError) Unwrap() error {
 	return ErrCounterChanged
 }
 
-// useCounter raises the counter of stored when it is still the one used was
-// read with.
+// useCounter raises the counter of stored when a code made from used is a code
+// of stored that no one has used yet. Otherwise it changes nothing.
 func useCounter(stored, used *Credential) error {
+	same, err := sameSecret(stored, used)
+	if err != nil {
+		return err
+	}
+	if !same || stored.Type != used.Type || stored.Algorithm != used.Algorithm || stored.Digits != used.Digits {
+		return ErrCounterChanged
+	}
 	if stored.Counter != used.Counter {
-		return &CounterError{ID: stored.ID, Used: used.Counter, Stored: stored.Counter}
+		return &counterError{used: used.Counter, stored: stored.Counter}
+	}
+	if stored.Counter == math.MaxUint64 {
+		return errCounterExhausted
 	}
 	stored.Counter++
 	return nil
+}
+
+// updatedCopy returns the copy of cred that replaces stored in an update. The
+// counter of a secret never goes back, because a code of the lower counter may
+// have been shown.
+func updatedCopy(stored, cred *Credential) (*Credential, error) {
+	same, err := sameSecret(stored, cred)
+	if err != nil {
+		return nil, err
+	}
+	updated, err := cred.clone()
+	if err != nil {
+		return nil, err
+	}
+	if same {
+		updated.Counter = max(updated.Counter, stored.Counter)
+	}
+	return updated, nil
 }
 
 // Store defines the interface for OATH credential persistence.
@@ -75,13 +107,16 @@ type Store interface {
 	// List returns a copy of every credential in the store.
 	List() ([]*Credential, error)
 
-	// Update replaces an existing credential with a copy of cred.
+	// Update replaces an existing credential with a copy of cred. While the
+	// secret stays the same, the stored counter never goes back: of the two
+	// counters the higher one is kept.
 	Update(cred *Credential) error
 
 	// UseCounter saves that a code was made from cred.Counter. When the store
-	// still holds that counter, it stores the next one and sets it in cred.
-	// Otherwise it changes nothing in cred and returns a *CounterError. Show
-	// the code only when UseCounter succeeds.
+	// still holds that counter for the same secret, type, algorithm and
+	// digits, it stores the next one and sets it in cred. Otherwise it changes
+	// nothing and returns ErrCounterChanged. Show the code only when
+	// UseCounter succeeds.
 	UseCounter(cred *Credential) error
 
 	// Delete removes a credential by ID or name.
@@ -92,6 +127,11 @@ type Store interface {
 }
 
 // FileStore implements Store using a JSON file for persistence.
+//
+// Several stores may be open on one path, in this process or another. Each
+// change reads the file again and saves under a lock that all of them take, so
+// no change of another store is lost. Get and List return what the store read
+// last.
 type FileStore struct {
 	mu     sync.RWMutex
 	path   string
@@ -125,11 +165,8 @@ func NewFileStore(path string) (*FileStore, error) {
 		write: fsutil.WriteFileAtomic,
 	}
 
-	// Load existing credentials if file exists
-	if _, err := os.Stat(path); err == nil {
-		if err := store.load(); err != nil {
-			return nil, err
-		}
+	if err := store.load(); err != nil {
+		return nil, err
 	}
 
 	return store, nil
@@ -147,6 +184,12 @@ func (s *FileStore) Add(cred *Credential) error {
 	if err := cred.Validate(); err != nil {
 		return err
 	}
+
+	unlock, err := s.lockAndReload()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 
 	// Check if credential already exists
 	if _, exists := s.creds[cred.ID]; exists {
@@ -230,12 +273,18 @@ func (s *FileStore) Update(cred *Credential) error {
 		return err
 	}
 
+	unlock, err := s.lockAndReload()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	old, exists := s.creds[cred.ID]
 	if !exists {
 		return ErrCredentialNotFound
 	}
 
-	updated, err := cred.clone()
+	updated, err := updatedCopy(old, cred)
 	if err != nil {
 		return err
 	}
@@ -250,11 +299,9 @@ func (s *FileStore) Update(cred *Credential) error {
 	return nil
 }
 
-// UseCounter saves that a code was made from cred.Counter. It reads the file
-// again, compares and saves under a lock that every FileStore.UseCounter on
-// this path takes, in this process or another. Add, Update and Delete do not
-// take that lock. The store keeps what it read, so after a *CounterError the
-// next Get returns the counter that is in the file.
+// UseCounter saves that a code was made from cred.Counter. The store keeps
+// what it read from the file, so after ErrCounterChanged the next Get returns
+// the account that is there.
 func (s *FileStore) UseCounter(cred *Credential) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -267,19 +314,11 @@ func (s *FileStore) UseCounter(cred *Credential) error {
 		return err
 	}
 
-	unlock, err := lockFile(s.path + ".lock")
+	unlock, err := s.lockAndReload()
 	if err != nil {
 		return err
 	}
 	defer unlock()
-
-	old := s.creds
-	if err := s.load(); err != nil {
-		return err
-	}
-	for _, c := range old {
-		c.Destroy()
-	}
 
 	stored, exists := s.creds[cred.ID]
 	if !exists {
@@ -304,6 +343,12 @@ func (s *FileStore) Delete(idOrName string) error {
 	if s.closed {
 		return ErrStoreClosed
 	}
+
+	unlock, err := s.lockAndReload()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 
 	// Try exact ID match first
 	if _, exists := s.creds[idOrName]; exists {
@@ -357,25 +402,49 @@ func (s *FileStore) Close() error {
 	return nil
 }
 
-// load reads credentials from the file.
+// lockAndReload takes the lock of the file and reads the file again. The
+// caller applies one change, saves it and then calls the returned function.
+// Must be called with the write lock held.
+func (s *FileStore) lockAndReload() (func(), error) {
+	unlock, err := lockFile(s.path + ".lock")
+	if err != nil {
+		return nil, err
+	}
+	if err := s.load(); err != nil {
+		unlock()
+		return nil, err
+	}
+	return unlock, nil
+}
+
+// load replaces the credentials of the store with those in the file. On an
+// error the store keeps the ones it had.
 func (s *FileStore) load() error {
 	creds, err := s.read()
 	if err != nil {
 		return err
 	}
 
+	old := s.creds
 	s.creds = make(map[string]*Credential, len(creds))
 	for _, cred := range creds {
 		// Of two entries with the same ID, the last one counts.
 		s.creds[cred.ID].Destroy()
 		s.creds[cred.ID] = cred
 	}
+	for _, cred := range old {
+		cred.Destroy()
+	}
 	return nil
 }
 
-// read returns the credentials that are in the file.
+// read returns the credentials that are in the file, none when there is no
+// file.
 func (s *FileStore) read() ([]*Credential, error) {
 	data, err := os.ReadFile(s.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -385,6 +454,10 @@ func (s *FileStore) read() ([]*Credential, error) {
 		// The entries before the one that failed have their secret already.
 		destroyAll(sd.Credentials)
 		return nil, err
+	}
+	if slices.Contains(sd.Credentials, nil) {
+		destroyAll(sd.Credentials)
+		return nil, errEmptyEntry
 	}
 
 	return sd.Credentials, nil
@@ -511,7 +584,7 @@ func (s *MemoryStore) Update(cred *Credential) error {
 		return ErrCredentialNotFound
 	}
 
-	updated, err := cred.clone()
+	updated, err := updatedCopy(old, cred)
 	if err != nil {
 		return err
 	}

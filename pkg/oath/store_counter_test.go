@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
@@ -36,11 +37,11 @@ func hotpCredential() *Credential {
 // requireCounterError checks that err reports the counter of "a" as changed.
 func requireCounterError(t *testing.T, err error, used, stored uint64) {
 	t.Helper()
-	var changed *CounterError
+	var changed *counterError
 	if !errors.As(err, &changed) || !errors.Is(err, ErrCounterChanged) {
-		t.Fatalf("error = %v, want a *CounterError", err)
+		t.Fatalf("error = %v, want a counter error", err)
 	}
-	if want := (CounterError{ID: "a", Used: used, Stored: stored}); *changed != want {
+	if want := (counterError{used: used, stored: stored}); *changed != want {
 		t.Fatalf("error = %+v, want %+v", *changed, want)
 	}
 }
@@ -101,8 +102,8 @@ func TestFileStore_UseCounter_TwoStoresOnOneFile(t *testing.T) {
 }
 
 func TestCounterError_Error(t *testing.T) {
-	err := &CounterError{ID: "a", Used: 3, Stored: 5}
-	const want = "oath: the counter changed since the code was made: used 3, stored 5"
+	err := &counterError{used: 3, stored: 5}
+	const want = "oath: the account or its counter changed since the code was made: used 3, stored 5"
 	if got := err.Error(); got != want {
 		t.Errorf("Error() = %q, want %q", got, want)
 	}
@@ -160,6 +161,9 @@ func TestFileStore_UseCounter_Fails(t *testing.T) {
 	}{
 		{"save fails", func(t *testing.T, f *undoFixture) { f.breakSave(t) }, requireSaveError},
 		{"no lock", func(t *testing.T, f *undoFixture) {
+			if err := os.Remove(f.path + ".lock"); err != nil {
+				t.Fatalf("Remove: %v", err)
+			}
 			if err := os.Mkdir(f.path+".lock", 0o700); err != nil {
 				t.Fatalf("Mkdir: %v", err)
 			}
@@ -250,14 +254,22 @@ func (b *swapBackend) CompareAndSwap(ctx context.Context, key string, expected, 
 	return b.StorageBackend.(storage.CompareAndSwapper).CompareAndSwap(ctx, key, expected, next)
 }
 
-// newCounterBackendStore returns a store on backend with the account "a".
-func newCounterBackendStore(t *testing.T, backend xkms.StorageBackend) *BackendStore {
+// newLockedBackendStore returns a store on backend that takes the lock file.
+func newLockedBackendStore(t *testing.T, backend xkms.StorageBackend, lockPath string) *BackendStore {
 	t.Helper()
-	releaseSecretBuffers(t)
 	store, err := NewBackendStore(backend, "oath/")
 	if err != nil {
 		t.Fatalf("NewBackendStore: %v", err)
 	}
+	store.lockPath = lockPath
+	return store
+}
+
+// newCounterBackendStore returns a store on backend with the account "a".
+func newCounterBackendStore(t *testing.T, backend xkms.StorageBackend) *BackendStore {
+	t.Helper()
+	releaseSecretBuffers(t)
+	store := newLockedBackendStore(t, backend, filepath.Join(t.TempDir(), "lock"))
 	if err := store.Add(hotpCredential()); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
@@ -265,11 +277,7 @@ func newCounterBackendStore(t *testing.T, backend xkms.StorageBackend) *BackendS
 }
 
 func TestStore_UseCounter(t *testing.T) {
-	stores := copyStores(t)
-	stores["backend"] = newTestBackendStore(t)
-	stores["backend without a conditional write"], _ = NewBackendStore(
-		&plainBackend{StorageBackend: xkms.NewStorageMemory()}, "oath/")
-	for kind, store := range stores {
+	for kind, store := range counterStores(t) {
 		t.Run(kind, func(t *testing.T) {
 			if err := store.Add(hotpCredential()); err != nil {
 				t.Fatalf("Add: %v", err)
@@ -366,10 +374,9 @@ func TestBackendStore_UseCounter_ChangedBeforeTheWrite(t *testing.T) {
 			memory := xkms.NewStorageMemory()
 			backend := &swapBackend{StorageBackend: memory}
 			store := newCounterBackendStore(t, backend)
-			other, err := NewBackendStore(memory, "oath/")
-			if err != nil {
-				t.Fatalf("NewBackendStore: %v", err)
-			}
+			// Another lock file: a program that the first store's lock does
+			// not hold out.
+			other := newLockedBackendStore(t, memory, filepath.Join(t.TempDir(), "lock"))
 			backend.before = func() error { return tc.change(other) }
 
 			tc.check(t, store, store.UseCounter(hotpCredential()))

@@ -30,6 +30,8 @@ var (
 	ErrNilBackend          = errors.New("oath: nil storage backend")
 	ErrBackendStoreClosed  = errors.New("oath: backend store is closed")
 	ErrDuplicateCredential = errors.New("oath: duplicate credential")
+
+	errNoSharedLock = errors.New("oath: the store has no lock that other programs share, so it cannot save a used counter")
 )
 
 // BackendStore implements Store using a xkms.StorageBackend for persistence.
@@ -40,11 +42,17 @@ type BackendStore struct {
 	backend xkms.StorageBackend
 	prefix  string
 	closed  bool
+
+	// lockPath is the lock file that every opener of the same data takes for a
+	// change. The backend itself orders only the users of one opened backend.
+	// OpenStores sets it.
+	lockPath string
 }
 
 // NewBackendStore creates a new BackendStore using the given storage backend.
 // The prefix is prepended to all storage keys (e.g., "oath/" produces keys
-// like "oath/cred-id.json").
+// like "oath/cred-id.json"). The store knows no lock file, so its UseCounter
+// always fails; OpenStores opens stores that can save a counter.
 func NewBackendStore(backend xkms.StorageBackend, prefix string) (*BackendStore, error) {
 	if backend == nil {
 		return nil, ErrNilBackend
@@ -60,6 +68,15 @@ func (s *BackendStore) credKey(id string) string {
 	return s.prefix + id + ".json"
 }
 
+// lock takes the lock file that the openers of the data share. Without one it
+// takes nothing.
+func (s *BackendStore) lock() (func(), error) {
+	if s.lockPath == "" {
+		return func() {}, nil
+	}
+	return lockFile(s.lockPath)
+}
+
 // Add adds a new credential to the store.
 func (s *BackendStore) Add(cred *Credential) error {
 	s.mu.Lock()
@@ -72,6 +89,12 @@ func (s *BackendStore) Add(cred *Credential) error {
 	if err := cred.Validate(); err != nil {
 		return err
 	}
+
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 
 	// Check for duplicate by ID
 	exists, err := s.backend.Exists(context.Background(), s.credKey(cred.ID))
@@ -177,30 +200,19 @@ func (s *BackendStore) Update(cred *Credential) error {
 		return err
 	}
 
-	// Verify the credential exists
-	exists, err := s.backend.Exists(context.Background(), s.credKey(cred.ID))
+	unlock, err := s.lock()
 	if err != nil {
 		return err
 	}
-	if !exists {
-		return ErrCredentialNotFound
-	}
+	defer unlock()
 
-	data, err := json.Marshal(cred)
-	if err != nil {
-		return err
-	}
-
-	return s.backend.Put(context.Background(), s.credKey(cred.ID), data)
+	return s.replace(cred.ID, func(stored *Credential) (*Credential, error) {
+		return updatedCopy(stored, cred)
+	})
 }
 
-// UseCounter saves that a code was made from cred.Counter. It reads the stored
-// credential again right before the write, and uses the conditional write of
-// the backend when there is one. That write is only as strong as the backend
-// makes it: the file engine compares and writes in one step for the users of
-// one opened engine, not for another process that opened the same directory.
-// Such a change between the read and the write is not seen, nor is any change
-// there when the backend has no conditional write.
+// UseCounter saves that a code was made from cred.Counter. It needs the lock
+// file that all openers of the data share, and fails without one.
 func (s *BackendStore) UseCounter(cred *Credential) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -213,8 +225,34 @@ func (s *BackendStore) UseCounter(cred *Credential) error {
 		return err
 	}
 
+	if s.lockPath == "" {
+		return errNoSharedLock
+	}
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	err = s.replace(cred.ID, func(stored *Credential) (*Credential, error) {
+		if err := useCounter(stored, cred); err != nil {
+			return nil, err
+		}
+		return stored.clone()
+	})
+	if err != nil {
+		return err
+	}
+	cred.Counter++
+	return nil
+}
+
+// replace writes the credential that change makes from the stored one. With a
+// conditional write, a change that did not take the lock file is seen too, and
+// change runs again on the new entry.
+func (s *BackendStore) replace(id string, change func(stored *Credential) (*Credential, error)) error {
 	ctx := context.Background()
-	key := s.credKey(cred.ID)
+	key := s.credKey(id)
 	current, err := s.backend.Get(ctx, key)
 	if errors.Is(err, xkms.ErrStorageNotFound) {
 		return ErrCredentialNotFound
@@ -225,19 +263,15 @@ func (s *BackendStore) UseCounter(cred *Credential) error {
 
 	swapper, ok := s.backend.(storage.CompareAndSwapper)
 	if !ok {
-		next, err := usedCounterEntry(current, cred)
+		next, err := changedEntry(current, change)
 		if err != nil {
 			return err
 		}
-		if err := s.backend.Put(ctx, key, next); err != nil {
-			return err
-		}
-		cred.Counter++
-		return nil
+		return s.backend.Put(ctx, key, next)
 	}
 
 	for {
-		next, err := usedCounterEntry(current, cred)
+		next, err := changedEntry(current, change)
 		if err != nil {
 			return err
 		}
@@ -246,31 +280,30 @@ func (s *BackendStore) UseCounter(cred *Credential) error {
 			return err
 		}
 		if swapped {
-			cred.Counter++
 			return nil
 		}
 		if found == nil {
 			return ErrCredentialNotFound
 		}
-		// Another store wrote first. Its value decides whether the counter
-		// is still unused.
+		// Another store wrote first.
 		current = found
 	}
 }
 
-// usedCounterEntry returns the entry that replaces the stored one when a code
-// was made from cred.Counter.
-func usedCounterEntry(entry []byte, cred *Credential) ([]byte, error) {
+// changedEntry returns the entry that replaces the stored one.
+func changedEntry(entry []byte, change func(stored *Credential) (*Credential, error)) ([]byte, error) {
 	var stored Credential
 	if err := json.Unmarshal(entry, &stored); err != nil {
 		return nil, err
 	}
 	defer stored.Destroy()
 
-	if err := useCounter(&stored, cred); err != nil {
+	next, err := change(&stored)
+	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(&stored)
+	defer next.Destroy()
+	return json.Marshal(next)
 }
 
 // Delete removes a credential by ID or name.
@@ -282,8 +315,14 @@ func (s *BackendStore) Delete(idOrName string) error {
 		return ErrBackendStoreClosed
 	}
 
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	// Try direct delete by ID
-	err := s.backend.Delete(context.Background(), s.credKey(idOrName))
+	err = s.backend.Delete(context.Background(), s.credKey(idOrName))
 	if err == nil {
 		return nil
 	}

@@ -320,6 +320,14 @@ func TestFileStore_Delete_ByName_SaveFails(t *testing.T) {
 	f.requireUnchanged(t)
 }
 
+// requireNoFile checks that a change failed because its directory is gone.
+func requireNoFile(t *testing.T, err error) {
+	t.Helper()
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("error = %v, want %v", err, os.ErrNotExist)
+	}
+}
+
 func TestFileStore_Update_SaveFails_FileUnreadable(t *testing.T) {
 	f := newUndoFixture(t)
 	cred := f.get(t, "a")
@@ -327,7 +335,7 @@ func TestFileStore_Update_SaveFails_FileUnreadable(t *testing.T) {
 	f.breakFile(t)
 	withSecret(cred, undoOtherSecret)
 
-	requireSaveError(t, f.store.Update(cred))
+	requireNoFile(t, f.store.Update(cred))
 
 	if got := codeAt(t, f.get(t, "a")); got != want {
 		t.Errorf("code = %s, want the code of the old secret %s", got, want)
@@ -355,11 +363,11 @@ func TestFileStore_Update_SaveFailsTwice_RestoredPointerChanges(t *testing.T) {
 	f.breakFile(t)
 	cred := f.get(t, "a")
 	cred.Counter++
-	requireSaveError(t, f.store.Update(cred))
+	requireNoFile(t, f.store.Update(cred))
 
 	restored := f.get(t, "a")
 	withSecret(restored, undoOtherSecret)
-	requireSaveError(t, f.store.Update(restored))
+	requireNoFile(t, f.store.Update(restored))
 
 	dir := filepath.Dir(f.path)
 	if err := os.Rename(dir+"-away", dir); err != nil {
