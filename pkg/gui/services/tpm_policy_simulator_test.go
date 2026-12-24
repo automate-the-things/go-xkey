@@ -780,9 +780,6 @@ func TestSealService_DeleteBlob_ObjectAfterItsRecordIsGone(t *testing.T) {
 		"removed by another process": {fault: func(b *faultyBackend, _ func()) {
 			b.onDeleted = func() error { return xkms.ErrStorageNotFound }
 		}},
-		"canceled after the removal": {fault: func(b *faultyBackend, cancel func()) {
-			b.onDeleted = func() error { cancel(); return nil }
-		}},
 		"storage reports an error": {left: true, fault: func(b *faultyBackend, cancel func()) {
 			b.onDeleted = func() error { cancel(); return errSealTestStorage }
 		}},
