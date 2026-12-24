@@ -847,6 +847,9 @@ type fido2Device struct {
 	// captureMu serializes persistCapturedCredential: the event loop of the CDP
 	// client and the shutdown sweep can both report the same credential.
 	captureMu sync.Mutex
+
+	// storeLock makes this the only daemon on its store; nil for memory storage.
+	storeLock *fido2StoreLock
 }
 
 // newFIDO2Device creates a new virtual FIDO2 device with the given configuration.
@@ -883,6 +886,21 @@ func newFIDO2Device(ctx context.Context, cfg *FIDO2Config, logger *slog.Logger) 
 		return nil, err
 	}
 
+	// Own the store before anything opens it or reads the state in it.
+	storeLock, err := lockConfiguredFIDO2Store(cfg, false)
+	if err != nil {
+		return nil, errors.Join(ErrFIDO2StorageCreationFailed, err)
+	}
+	started := false
+	defer func() {
+		if started {
+			return
+		}
+		if err := storeLock.release(); err != nil {
+			logger.Warn("failed to release the passkey store", slog.String("error", err.Error()))
+		}
+	}()
+
 	// Open the barrier once for the credential records and the key store.
 	if cfg.StorageType == FIDO2StorageTypeBarrier {
 		barrier, err := openFIDO2Barrier(cfg)
@@ -897,6 +915,12 @@ func newFIDO2Device(ctx context.Context, cfg *FIDO2Config, logger *slog.Logger) 
 	storage, err := createFIDO2Storage(cfg, logger)
 	if err != nil {
 		return nil, errors.Join(ErrFIDO2StorageCreationFailed, err)
+	}
+
+	if storeLock == nil {
+		if storeLock, err = lockConfiguredFIDO2Store(cfg, true); err != nil {
+			return nil, errors.Join(ErrFIDO2StorageCreationFailed, err, storage.Close())
+		}
 	}
 
 	// Create user presence handler (may return a SocketHandler for daemon mode)
@@ -1008,7 +1032,9 @@ func newFIDO2Device(ctx context.Context, cfg *FIDO2Config, logger *slog.Logger) 
 		socketHandler:   socketHandler,
 		notifier:        notifier,
 		defaultPassword: cfg.DefaultPassword,
+		storeLock:       storeLock,
 	}
+	started = true
 
 	return device, nil
 }
@@ -1436,6 +1462,12 @@ func (d *fido2Device) Close() error {
 		}
 	}
 
+	// Last: the authenticator saves its state when it closes.
+	if err := d.storeLock.release(); err != nil {
+		errs = append(errs, err)
+	}
+	d.storeLock = nil
+
 	if len(errs) > 0 {
 		return errors.Join(errs...)
 	}
@@ -1858,13 +1890,9 @@ func openFIDO2Barrier(cfg *FIDO2Config) (xkms.StorageBackend, error) {
 		return cfg.barrier, nil
 	}
 
-	home, err := xhome.Resolve()
+	dataDir, err := fido2BarrierDataDir()
 	if err != nil {
-		return nil, &SentinelCauseError{Sentinel: ErrFIDO2BarrierUnsealFailed, Cause: err}
-	}
-	dataDir, err := home.EnsureDataDir()
-	if err != nil {
-		return nil, &SentinelCauseError{Sentinel: ErrFIDO2BarrierUnsealFailed, Cause: err}
+		return nil, err
 	}
 
 	password := cfg.BarrierPassword
@@ -1882,6 +1910,20 @@ func openFIDO2Barrier(cfg *FIDO2Config) (xkms.StorageBackend, error) {
 	}
 	cfg.barrierStoreDir = dataDir
 	return barrierBackend, nil
+}
+
+// fido2BarrierDataDir returns the directory of the barrier openFIDO2Barrier
+// opens, and creates it when it is missing.
+func fido2BarrierDataDir() (string, error) {
+	home, err := xhome.Resolve()
+	if err != nil {
+		return "", &SentinelCauseError{Sentinel: ErrFIDO2BarrierUnsealFailed, Cause: err}
+	}
+	dataDir, err := home.EnsureDataDir()
+	if err != nil {
+		return "", &SentinelCauseError{Sentinel: ErrFIDO2BarrierUnsealFailed, Cause: err}
+	}
+	return dataDir, nil
 }
 
 // createFIDO2UserPresenceHandler creates the appropriate user presence handler.
