@@ -403,15 +403,38 @@ func applyDataToConfig(base *GUIConfig, d *services.GUIConfigData) *GUIConfig {
 	return &cfg
 }
 
-// dataDir returns the path to the xKey data directory via unified path
-// resolution. The directory is created with 0700 permissions if it does
-// not exist.
+// dataDir returns the path to the xKey data directory: XKEY_DATA_DIR when it
+// is set, as for the CLI, and else the one in the xKey home. The directory is
+// created with 0700 permissions if it does not exist.
 func dataDir() (string, error) {
+	if env := os.Getenv("XKEY_DATA_DIR"); env != "" {
+		dir := filepath.Clean(env)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return "", err
+		}
+		return dir, nil
+	}
 	h, err := xhome.Resolve()
 	if err != nil {
 		return "", err
 	}
 	return h.EnsureDataDir()
+}
+
+// warnDataLeftInHome warns when dir, the data directory in use, is empty and
+// the one in the xKey home holds data: XKEY_DATA_DIR moves no data.
+func (a *App) warnDataLeftInHome(dir string) {
+	home, err := xhome.ResolvePlanned()
+	if err == nil && hasEntries(home.DataDir()) && !hasEntries(dir) {
+		a.log.Warn("data directory is empty, but the one in the xKey home holds data; nothing is copied",
+			"data_dir", dir, "home_data_dir", home.DataDir())
+	}
+}
+
+// hasEntries reports whether dir can be read and is not empty.
+func hasEntries(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	return err == nil && len(entries) > 0
 }
 
 // openLoginTokenStore opens the login token store in the xKey home, the
@@ -3143,6 +3166,7 @@ func (a *App) startup(ctx context.Context) {
 	// Set barrier data directory to ~/.xkey/data/ so all encrypted data
 	// lives in the data directory, not the config directory.
 	if dataDirPath, ddErr := dataDir(); ddErr == nil {
+		a.warnDataLeftInHome(dataDirPath)
 		a.barrierService.SetDataDir(dataDirPath)
 	}
 
