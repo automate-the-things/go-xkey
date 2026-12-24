@@ -171,7 +171,7 @@ func (s *AutoUnsealService) Enable(passphrase, tpmPolicy, backend string) (*Auto
 	entry, err := s.sealSvc.SealData(req)
 	if err != nil {
 		s.log.Error("failed to seal passphrase for auto-unseal", "error", err)
-		return nil, ErrAutoUnsealSealFailed
+		return nil, errors.Join(ErrAutoUnsealSealFailed, err)
 	}
 
 	// Update and save configuration.

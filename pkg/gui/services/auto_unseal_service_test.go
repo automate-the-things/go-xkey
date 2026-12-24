@@ -241,6 +241,27 @@ func TestAutoUnsealService_Enable_SealFailed(t *testing.T) {
 	assert.ErrorIs(t, err, ErrAutoUnsealSealFailed)
 }
 
+func TestAutoUnsealService_Enable_FailureNamesTheObjectLeft(t *testing.T) {
+	sealSvc, backend := newFaultySealService(t)
+	sealSvc.SetLocalClient(defaultSealMockClient())
+	var key string
+	backend.onPut = func(k string) { key = k }
+	backend.storedErr = errSealTestStorage
+	autoSvc := NewAutoUnsealService(sealSvc, NewStorageService())
+	autoSvc.SetConfigFunc(testConfigData)
+	autoSvc.SetConfigSaveFunc(func(*GUIConfigData) error {
+		t.Error("a failed enrollment saves no configuration")
+		return nil
+	})
+
+	_, err := autoSvc.Enable("strongpassphrase", "", "")
+	assert.ErrorIs(t, err, ErrAutoUnsealSealFailed)
+	assert.ErrorIs(t, err, ErrSealStorageFailed)
+	assert.ErrorIs(t, err, errSealObjectLeft)
+	require.NotEmpty(t, key)
+	assert.ErrorContains(t, err, sealedObjectPrefix+key[len("sealed/"):])
+}
+
 func TestAutoUnsealService_Enable_ConfigSaveFails(t *testing.T) {
 	mock := defaultSealMock()
 	autoSvc, sealSvc, _ := newAutoUnsealTestSvc(t, mock)
