@@ -334,6 +334,26 @@ func TestTrustBootstrap_RefusesServerURLNotHTTPS(t *testing.T) {
 		})
 	}
 
+	// The noise method does not use the shared URL, so it would connect.
+	t.Run("noise/shared URL without a host", func(t *testing.T) {
+		refused(t, "trust.bootstrap.server_url", fmt.Sprintf(`trust:
+  store_path: %q
+  bootstrap:
+    method_order: [noise]
+    server_url: https:/missing-host
+    %s
+`, storeDir, fmt.Sprintf(sections["noise"], srv.Listener.Addr().String())))
+	})
+	t.Run("noise/URL of another method without a host", func(t *testing.T) {
+		refused(t, "trust.bootstrap.direct.server_url", fmt.Sprintf(`trust:
+  store_path: %q
+  bootstrap:
+    method_order: [noise, direct]
+    direct: {server_url: "https:/missing-host"}
+    %s
+`, storeDir, fmt.Sprintf(sections["noise"], srv.Listener.Addr().String())))
+	})
+
 	t.Run("environment", func(t *testing.T) {
 		t.Setenv("XKEY_TRUST_BOOTSTRAP_SERVER_URL", srv.URL)
 		t.Setenv("XKEY_TRUST_BOOTSTRAP_DIRECT_SERVER_URL", srv.URL)
@@ -348,7 +368,7 @@ func TestTrustBootstrap_RefusesServerURLNotHTTPS(t *testing.T) {
 }
 
 // TestBuildBootstrapConfig_ServerURLScheme: only https is accepted, in any
-// case.
+// case, and only with a host name.
 func TestBuildBootstrapConfig_ServerURLScheme(t *testing.T) {
 	for _, tt := range []struct {
 		url     string
@@ -364,6 +384,11 @@ func TestBuildBootstrapConfig_ServerURLScheme(t *testing.T) {
 		{"//kms.example.invalid", true},
 		{"kms.example.invalid:8443", true},
 		{"https://kms.example.invalid/%zz", true},
+		{"https:/kms.example.invalid", true},
+		{"https:kms.example.invalid", true},
+		{"https:///kms.example.invalid", true},
+		{"https://:8443", true},
+		{"https://", true},
 	} {
 		t.Run(tt.url, func(t *testing.T) {
 			resetViperForTest(t)
@@ -638,6 +663,8 @@ func TestTrustBootstrap_ConfigFileRefusals(t *testing.T) {
 		{"method order", "method_order: [carrier-pigeon]",
 			"carrier-pigeon", ErrTrustInvalidMethod},
 		{"list for a text", "per_method_timeout: [7s, 8s]",
+			"trust.bootstrap.per_method_timeout", ErrTrustInvalidBootstrapSettings},
+		{"number for a text", "per_method_timeout: 0",
 			"trust.bootstrap.per_method_timeout", ErrTrustInvalidBootstrapSettings},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

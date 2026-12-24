@@ -88,8 +88,8 @@ var (
 	ErrTrustServerURLConflict = errors.New("trust: bootstrap method server URL differs from trust.bootstrap.server_url")
 
 	// ErrTrustServerURLNotHTTPS indicates that a server_url of the bootstrap
-	// settings has a scheme other than https.
-	ErrTrustServerURLNotHTTPS = errors.New("trust: bootstrap server URL must use https")
+	// settings is not an https URL with a host name.
+	ErrTrustServerURLNotHTTPS = errors.New("trust: bootstrap server URL must start with https:// and a host name")
 
 	// ErrTrustInvalidBootstrapSettings indicates that a value of the
 	// trust.bootstrap section has the wrong type.
@@ -1414,7 +1414,7 @@ func buildBootstrapConfig(cmd *cobra.Command) (*bootstrap.Config, error) {
 	// trust.bootstrap.server_url; bootstrap.Fetch returns
 	// bootstrap.ErrServerURLRequired if it is empty.
 	cfg.ServerURL = settings.ServerURL
-	if err := checkServerURLSchemes(&settings); err != nil {
+	if err := checkServerURLs(&settings); err != nil {
 		return nil, err
 	}
 	if err := checkMethodServerURLs(&settings); err != nil {
@@ -1424,11 +1424,12 @@ func buildBootstrapConfig(cmd *cobra.Command) (*bootstrap.Config, error) {
 	return cfg, nil
 }
 
-// checkServerURLSchemes refuses every server_url that is set and is not an
-// https URL. The direct method relies on the web PKI to authenticate the
+// checkServerURLs refuses every server_url that is set and is not an https URL
+// with a host name. url.Parse accepts https:/host and https:host, which name
+// no host, so the scheme alone does not show that the URL is one. The direct method relies on the web PKI to authenticate the
 // server, so the bundle must not travel over anything else. The error names
 // the setting and leaves out the URL, which can hold credentials.
-func checkServerURLSchemes(settings *xkeyconfig.TrustBootstrapConfig) error {
+func checkServerURLs(settings *xkeyconfig.TrustBootstrapConfig) error {
 	for _, setting := range []struct{ key, url string }{
 		{"trust.bootstrap.server_url", settings.ServerURL},
 		{"trust.bootstrap.dane.server_url", settings.DANE.ServerURL},
@@ -1439,7 +1440,7 @@ func checkServerURLSchemes(settings *xkeyconfig.TrustBootstrapConfig) error {
 			continue
 		}
 		parsed, err := url.Parse(setting.url)
-		if err != nil || !strings.EqualFold(parsed.Scheme, "https") {
+		if err != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.Hostname() == "" {
 			return &DetailError{Err: ErrTrustServerURLNotHTTPS, Detail: ": " + setting.key}
 		}
 	}
