@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/notify"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
 )
 
@@ -64,7 +66,7 @@ func TestSocketHandler_NewSocketHandler(t *testing.T) {
 	if h == nil {
 		t.Fatal("NewSocketHandler returned nil")
 	}
-	if h.notifier != n {
+	if *h.notifier.Load() != n {
 		t.Error("notifier not set correctly")
 	}
 	if h.logger != logger {
@@ -957,6 +959,184 @@ func TestSocketHandler_StoredConfirmationWithErrorIsCorrected(t *testing.T) {
 
 // waitForPending polls HasPending until the desired state is observed
 // or a reasonable deadline is exceeded.
+// replacingAuditLogger is an audit logger that replaces itself in the handler
+// while it writes a confirmation, and then reports that the write failed.
+type replacingAuditLogger struct {
+	storedWithError
+	replace func()
+}
+
+func (l *replacingAuditLogger) LogUserPresenceEvent(op audit.OperationType, source string, success bool, details map[string]any) error {
+	if op == audit.OpUserPresenceConfirmed {
+		l.replace()
+	}
+	return l.storedWithError.LogUserPresenceEvent(op, source, success, details)
+}
+
+// TestSocketHandler_RefusalFollowsItsConfirmation replaces the audit logger
+// during the write of a confirmation: the refusal that corrects this record must
+// reach the logger that holds it.
+func TestSocketHandler_RefusalFollowsItsConfirmation(t *testing.T) {
+	t.Parallel()
+
+	var h *SocketHandler
+	h = NewSocketHandler(promptHook(func() { h.Approve() }), newTestLogger())
+	later := &recordingAuditLogger{}
+	first := &replacingAuditLogger{
+		storedWithError: storedWithError{errs: map[audit.OperationType]error{audit.OpUserPresenceConfirmed: errAuditWrite}},
+		replace:         func() { h.SetAuditLogger(later) },
+	}
+	h.SetAuditLogger(first)
+
+	if _, err := h.RequestUserPresence(t.Context(), auditTestRequest(time.Hour)); !errors.Is(err, errAuditWrite) {
+		t.Fatalf("error = %v, want the audit write error", err)
+	}
+	assertOps(t, first.stored, audit.OpUserPresenceRequested,
+		audit.OpUserPresenceConfirmed, audit.OpUserPresenceCancelled)
+	assertOps(t, later.recorded())
+}
+
+// TestSocketHandler_RecordsShareTheRequestID checks that the records of one
+// request carry one id, and that another request gets another one.
+func TestSocketHandler_RecordsShareTheRequestID(t *testing.T) {
+	t.Parallel()
+
+	var h *SocketHandler
+	h = NewSocketHandler(promptHook(func() { h.Approve() }), newTestLogger())
+	logger := &storedWithError{errs: map[audit.OperationType]error{audit.OpUserPresenceConfirmed: errAuditWrite}}
+	h.SetAuditLogger(logger)
+
+	seen := map[any]bool{}
+	for range 2 {
+		logger.stored = nil
+		if _, err := h.RequestUserPresence(t.Context(), auditTestRequest(time.Hour)); !errors.Is(err, errAuditWrite) {
+			t.Fatalf("error = %v, want the audit write error", err)
+		}
+		assertOps(t, logger.stored, audit.OpUserPresenceRequested,
+			audit.OpUserPresenceConfirmed, audit.OpUserPresenceCancelled)
+		id := logger.stored[0].details["request_id"]
+		if id == nil || id == "" || seen[id] {
+			t.Fatalf("request_id = %v, want a new one for each request", id)
+		}
+		seen[id] = true
+		for _, ev := range logger.stored {
+			if ev.details["request_id"] != id {
+				t.Errorf("%s: request_id = %v, want %v", ev.op, ev.details["request_id"], id)
+			}
+		}
+	}
+}
+
+// TestSocketHandler_SetNotifier replaces the notifier while requests run, for
+// the race detector, and checks that a request uses the one set before it.
+func TestSocketHandler_SetNotifier(t *testing.T) {
+	t.Parallel()
+
+	h := NewSocketHandler(nil, newTestLogger())
+	approve := promptHook(func() { h.Approve() })
+	h.SetNotifier(approve)
+	var setters sync.WaitGroup
+	stop := make(chan struct{})
+	setters.Go(func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				h.SetNotifier(approve)
+			}
+		}
+	})
+	for range 50 {
+		if _, err := h.RequestUserPresence(t.Context(), auditTestRequest(3*time.Second)); err != nil {
+			t.Errorf("RequestUserPresence: %v", err)
+		}
+	}
+	close(stop)
+	setters.Wait()
+
+	n := &mockNotifier{}
+	h.SetNotifier(n)
+	_, _ = h.RequestUserPresence(t.Context(), auditTestRequest(time.Millisecond))
+	if n.calls.Load() != 1 {
+		t.Errorf("the new notifier got %d prompts, want 1", n.calls.Load())
+	}
+	h.SetNotifier(nil)
+	_, _ = h.RequestUserPresence(t.Context(), auditTestRequest(time.Millisecond))
+	if n.calls.Load() != 1 {
+		t.Errorf("the removed notifier got %d prompts, want 1", n.calls.Load())
+	}
+}
+
+// checkpointFault is a storage backend whose write of the chain checkpoint
+// fails while failing is set.
+type checkpointFault struct {
+	xkms.StorageBackend
+	failing bool
+}
+
+func (b *checkpointFault) Put(ctx context.Context, key string, value []byte) error {
+	if b.failing && key == "checkpoint" {
+		return errAuditWrite
+	}
+	return b.StorageBackend.Put(ctx, key, value)
+}
+
+// TestSocketHandler_RefusalReachesTheChainAfterRecovery refuses a touch while
+// the checkpoint of the audit chain fails for its confirmation and for its
+// refusal. After the recovery the chain holds the refusal before the next record.
+func TestSocketHandler_RefusalReachesTheChainAfterRecovery(t *testing.T) {
+	t.Parallel()
+
+	memory, err := xkms.NewMemoryBackend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = memory.Close() }()
+	backend := &checkpointFault{StorageBackend: memory}
+	sink, err := audit.OpenBarrierSink(t.Context(), backend, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := audit.NewQRDBStore(sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+
+	var h *SocketHandler
+	h = NewSocketHandler(promptHook(func() {
+		backend.failing = true
+		h.Approve()
+	}), newTestLogger())
+	h.SetAuditLogger(store)
+	if _, err := h.RequestUserPresence(t.Context(), auditTestRequest(time.Hour)); !errors.Is(err, errAuditWrite) {
+		t.Fatalf("error = %v, want the injected write error", err)
+	}
+	backend.failing = false
+	h.SetNotifier(nil)
+	_, _ = h.RequestUserPresence(t.Context(), auditTestRequest(time.Millisecond))
+
+	page, err := sink.Query(t.Context(), xkms.QRDBNodeAuditFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []audit.OperationType
+	for _, ev := range page.Events {
+		got = append(got, audit.OperationType(ev.Action))
+	}
+	want := []audit.OperationType{
+		audit.OpUserPresenceRequested, audit.OpUserPresenceConfirmed, audit.OpUserPresenceCancelled,
+		audit.OpUserPresenceRequested, audit.OpUserPresenceTimedOut,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the chain holds %v, want %v", got, want)
+	}
+	if err := store.VerifyChain(t.Context()); err != nil {
+		t.Errorf("VerifyChain: %v", err)
+	}
+}
+
 func waitForPending(t *testing.T, h *SocketHandler, want bool) {
 	t.Helper()
 	deadline := time.After(3 * time.Second)
