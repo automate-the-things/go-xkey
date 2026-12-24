@@ -73,7 +73,7 @@ you.
    `fido2 --storage barrier` then unseal through the TPM with an empty
    password, which fails unless a TPM auto-unseal policy is enrolled, so this
    quick start uses `software`. See [seal/user.md](seal/user.md).
-   A reader who did the "First task" in the [project README](../README.md)
+   A reader who did the [Quick start](../README.md#quick-start) in the project README
    already has a barrier and the `GitHub` credential, so they skip
    `xkey barrier init`, which refuses a second run on the same data
    directory, and `xkey oath add`, which refuses a second credential with
