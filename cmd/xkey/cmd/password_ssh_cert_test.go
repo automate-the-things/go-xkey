@@ -14,6 +14,7 @@
 package cmd
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/pem"
 	"errors"
@@ -23,6 +24,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -227,26 +229,40 @@ func TestRunPasswordRemove_UnknownNameFailsAfterRemovingTheOthers(t *testing.T) 
 	cmd, buf, store := passwordTestCmd(t)
 	addTestPassword(t, store, samplePassword("DatabaseProd"))
 	require.NoError(t, setFlagForTest(t, cmd.Flags(), "force", "true"))
+	stderr := redirectStderr(t)
 
 	err := runPasswordRemove(cmd, []string{"absent", "DatabaseProd"})
 	require.ErrorIs(t, err, ErrPasswordDeleteFailed)
 	assert.ErrorIs(t, err, xkms.ErrStaticPasswordNotFound)
-	assert.Contains(t, err.Error(), "absent")
-	assert.NotContains(t, err.Error(), "DatabaseProd", "a removed entry is not a failure")
+	assert.Equal(t, "password: failed to delete password: entries not removed: 1", err.Error(),
+		"a removed entry is not a failure")
+	assert.Contains(t, stderr(), "  absent: ")
+	assert.NotContains(t, stderr(), "DatabaseProd", "a removed entry is not a failure")
 	assert.Contains(t, buf.String(), "Removed: DatabaseProd")
 	assert.Empty(t, storedPasswordNames(t, store))
 }
 
-func TestRunPasswordRemove_EveryFailedNameIsInTheError(t *testing.T) {
+// TestRunPasswordRemove_EachFailureIsPrintedOnce checks that a failure is named
+// on standard error only: main prints the returned error after it.
+func TestRunPasswordRemove_EachFailureIsPrintedOnce(t *testing.T) {
 	cmd, _, _ := passwordTestCmd(t)
 	require.NoError(t, setFlagForTest(t, cmd.Flags(), "force", "true"))
 	stderr := redirectStderr(t)
 
 	err := runPasswordRemove(cmd, []string{"absent-one", "absent-two"})
 	require.ErrorIs(t, err, ErrPasswordDeleteFailed)
-	assert.ErrorIs(t, err, xkms.ErrStaticPasswordNotFound)
-	assert.Contains(t, err.Error(), "absent-one")
-	assert.Contains(t, err.Error(), "absent-two")
+	assert.Equal(t, "password: failed to delete password: entries not removed: 2", err.Error())
+
+	var removeErr *passwordRemoveError
+	require.ErrorAs(t, err, &removeErr)
+	require.Len(t, removeErr.failures, 2)
+	for i, name := range []string{"absent-one", "absent-two"} {
+		assert.ErrorIs(t, err, removeErr.failures[i])
+		assert.ErrorIs(t, removeErr.failures[i], xkms.ErrStaticPasswordNotFound)
+		var storeErr *PasswordStoreError
+		require.ErrorAs(t, removeErr.failures[i], &storeErr)
+		assert.Equal(t, name, storeErr.Message)
+	}
 
 	lines := strings.Split(strings.TrimSpace(stderr()), "\n")
 	require.Len(t, lines, 2, "one line on standard error for each failed name")
@@ -263,9 +279,51 @@ func TestRunPasswordRemove_UnreadableAnswerFails(t *testing.T) {
 	err := runPasswordRemove(cmd, []string{"DatabaseProd"})
 	require.ErrorIs(t, err, ErrPasswordDeleteFailed)
 	assert.ErrorIs(t, err, io.EOF)
-	assert.Contains(t, err.Error(), "DatabaseProd")
-	assert.Equal(t, "  DatabaseProd: failed to read input\n", stderr())
+	assert.NotContains(t, err.Error(), "DatabaseProd")
+	assert.Equal(t, "  DatabaseProd: failed to read input: EOF\n", stderr())
 	assert.Equal(t, []string{"DatabaseProd"}, storedPasswordNames(t, store))
+}
+
+func TestRunPasswordRemove_FinalAnswerWithoutNewline(t *testing.T) {
+	tests := []struct {
+		answer string
+		kept   bool
+	}{
+		{answer: "no", kept: true},
+		{answer: "n", kept: true},
+		{answer: "maybe", kept: true},
+		{answer: "y"},
+		{answer: "yes"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.answer, func(t *testing.T) {
+			cmd, buf, store := passwordTestCmd(t)
+			addTestPassword(t, store, samplePassword("DatabaseProd"))
+			pipeStdin(t, tt.answer)
+			stderr := redirectStderr(t)
+
+			require.NoError(t, runPasswordRemove(cmd, []string{"DatabaseProd"}))
+			assert.Empty(t, stderr())
+			if tt.kept {
+				assert.Contains(t, buf.String(), "Skipped DatabaseProd")
+				assert.Equal(t, []string{"DatabaseProd"}, storedPasswordNames(t, store))
+				return
+			}
+			assert.Contains(t, buf.String(), "Removed: DatabaseProd")
+			assert.Empty(t, storedPasswordNames(t, store))
+		})
+	}
+}
+
+// TestReadRemoveAnswer_ReadErrorAfterTextFails guards behaviour that is older
+// than readRemoveAnswer: text that comes with a read error other than io.EOF
+// is not an answer.
+func TestReadRemoveAnswer_ReadErrorAfterTextFails(t *testing.T) {
+	input := io.MultiReader(strings.NewReader("yes"), iotest.ErrReader(io.ErrUnexpectedEOF))
+
+	confirmed, err := readRemoveAnswer(bufio.NewReader(input))
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	assert.False(t, confirmed)
 }
 
 func TestRunPasswordRemove_RefusedDeletionFails(t *testing.T) {
@@ -280,7 +338,7 @@ func TestRunPasswordRemove_RefusedDeletionFails(t *testing.T) {
 	err := runPasswordRemove(cmd, []string{"Pinned", "DatabaseProd"})
 	require.ErrorIs(t, err, ErrPasswordDeleteFailed)
 	assert.ErrorIs(t, err, xkms.ErrStaticPasswordReadOnly)
-	assert.Contains(t, err.Error(), "Pinned")
+	assert.NotContains(t, err.Error(), "Pinned")
 	assert.Contains(t, stderr(), "  Pinned: ")
 	assert.Contains(t, buf.String(), "Removed: DatabaseProd")
 	assert.Equal(t, []string{"Pinned"}, storedPasswordNames(t, store))
