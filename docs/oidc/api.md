@@ -46,8 +46,10 @@ Exported surface, invariants and tests: [engineering.md](engineering.md).
   never taken from what a holder or a signer says: `Login` refuses any other
   holder that claims them (`ErrUnknownDPoPKeyKind`) before it asks for a key. A
   `KeyKind` does not prove that the private key cannot be copied
-- Every proof is read before the token request. One whose header does not hold
-  exactly one public P-256 key is not sent (`ErrInvalidDPoPPublicKey`), and for a
+- Every proof is read before the token request. Its header may hold only `typ`
+  (`dpop+jwt`), `alg` (`ES256`) and `jwk`, and the `jwk` only `kty`, `crv`, `x` and
+  `y` of a public P-256 key. A proof with anything else, also an optional member
+  such as `kid`, is not sent (`ErrInvalidDPoPPublicKey`), and for a
   `Login` neither is one that names another key than the holder's `PublicKey`
   (`ErrDPoPKeyMismatch`). A refresh does not compare its key with the one of the
   login yet
@@ -96,9 +98,9 @@ Exported surface, invariants and tests: [engineering.md](engineering.md).
 `ErrNoAuthorizationCode`, `ErrTokenExchangeFailed`, `ErrRefreshFailed`,
 `ErrUnknownDPoPKeyKind` (a kind that is not one of the three, or a holder that
 only claims `tpm` or `phone`), `ErrDPoPKeyUnavailable`, `ErrInvalidDPoPPublicKey`
-(a public key that is not on P-256, or a proof whose `jwk` is not such a key,
-holds a private member, a coordinate that is not 32 bytes, or a member name that
-occurs twice or in another case),
+(a public key that is not on P-256, or a proof whose header is not that of an
+ES256 DPoP proof with such a key: another or a repeated member name, or a
+coordinate that is not exactly 32 bytes in unpadded base64url),
 `ErrSoftwareDPoPKey` (this package's `tpm` or `phone` holder gave an
 `*oidc.DPoPKey`; only that concrete type is found, not a software key behind
 another type),

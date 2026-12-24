@@ -210,13 +210,12 @@ func signProof(ctx context.Context, key ProofKey, opts *oidc.DPoPProofOptions) (
 	return proof, err
 }
 
-// proofMembers and jwkMembers are the names a proof header and its P-256 key
-// may use, and privateJWKMembers those of RFC 7518 and RFC 8037 that hold
-// private or secret key material.
+// proofMembers and jwkMembers are the names of all members that a proof header
+// and its P-256 key hold. No other member is accepted, so nothing in a header
+// needs to be searched for private key material.
 var (
-	proofMembers      = []string{"typ", "alg", "jwk"}
-	jwkMembers        = []string{"kty", "crv", "x", "y"}
-	privateJWKMembers = []string{"d", "p", "q", "dp", "dq", "qi", "oth", "k"}
+	proofMembers = []string{"typ", "alg", "jwk"}
+	jwkMembers   = []string{"kty", "crv", "x", "y"}
 )
 
 // invalidProofKey is the error for a proof whose public key cannot be used.
@@ -225,9 +224,9 @@ func invalidProofKey(detail string) error {
 	return &DetailError{Err: ErrInvalidDPoPPublicKey, Detail: ": " + detail}
 }
 
-// exactObject decodes one JSON object by its exact member names. It refuses a
-// name that occurs twice, at any depth, and a name that differs from one of
-// known only in its case: another reader could take either for the other.
+// exactObject decodes one JSON object whose member names are all in known. It
+// refuses any other name, also one that differs only in its case, and a name
+// that occurs twice.
 func exactObject(data []byte, known []string) (map[string]jsontext.Value, error) {
 	if jsontext.Value(data).Kind() != jsontext.KindBeginObject {
 		return nil, invalidProofKey("the proof header or its jwk is not a JSON object")
@@ -237,9 +236,8 @@ func exactObject(data []byte, known []string) (map[string]jsontext.Value, error)
 		return nil, &SentinelCauseError{Sentinel: ErrInvalidDPoPPublicKey, Cause: err}
 	}
 	for name := range members {
-		if !slices.Contains(known, name) &&
-			slices.ContainsFunc(known, func(k string) bool { return strings.EqualFold(k, name) }) {
-			return nil, invalidProofKey("a member name differs from a known one only in its case")
+		if !slices.Contains(known, name) {
+			return nil, invalidProofKey("the proof header or its jwk holds a member it does not need")
 		}
 	}
 	return members, nil
@@ -255,37 +253,42 @@ func stringMember(members map[string]jsontext.Value, name string) string {
 	return value
 }
 
+// decodeBase64URL decodes s when it is the one unpadded base64url spelling of
+// its bytes. The decoder itself skips line breaks, which other readers do not.
+func decodeBase64URL(s string) ([]byte, bool) {
+	decoded, err := base64.RawURLEncoding.DecodeString(s)
+	return decoded, err == nil && base64.RawURLEncoding.EncodeToString(decoded) == s
+}
+
 // coordinate returns the 32 bytes of a P-256 coordinate of a JWK.
 func coordinate(jwk map[string]jsontext.Value, name string) ([]byte, error) {
-	decoded, err := base64.RawURLEncoding.Strict().DecodeString(stringMember(jwk, name))
-	if err != nil || len(decoded) != 32 {
+	decoded, ok := decodeBase64URL(stringMember(jwk, name))
+	if !ok || len(decoded) != 32 {
 		return nil, invalidProofKey("the jwk member " + name + " is not 32 bytes in base64url")
 	}
 	return decoded, nil
 }
 
 // proofThumbprint returns the thumbprint of the public key in the header of
-// proof, which is the key a server binds a refresh token to. A header without
-// exactly one public P-256 key, or with private key material in its key, is
-// ErrInvalidDPoPPublicKey.
+// proof, which is the key a server binds a refresh token to. A header that
+// holds anything but the type and algorithm of a DPoP proof and one public
+// P-256 key is ErrInvalidDPoPPublicKey.
 func proofThumbprint(proof string) (string, error) {
 	encoded, _, _ := strings.Cut(proof, ".")
-	decoded, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
-	if err != nil {
-		return "", &SentinelCauseError{Sentinel: ErrInvalidDPoPPublicKey, Cause: err}
+	decoded, ok := decodeBase64URL(encoded)
+	if !ok {
+		return "", invalidProofKey("the proof header is not base64url")
 	}
 	header, err := exactObject(decoded, proofMembers)
 	if err != nil {
 		return "", err
 	}
-	jwk, err := exactObject(header["jwk"], slices.Concat(jwkMembers, privateJWKMembers))
+	if stringMember(header, "typ") != "dpop+jwt" || stringMember(header, "alg") != "ES256" {
+		return "", invalidProofKey("the header is not the one of an ES256 DPoP proof")
+	}
+	jwk, err := exactObject(header["jwk"], jwkMembers)
 	if err != nil {
 		return "", err
-	}
-	for _, name := range privateJWKMembers {
-		if _, ok := jwk[name]; ok {
-			return "", invalidProofKey("the jwk holds the private member " + name)
-		}
 	}
 	if stringMember(jwk, "kty") != "EC" || stringMember(jwk, "crv") != "P-256" {
 		return "", invalidProofKey("the jwk is not a P-256 key")

@@ -84,8 +84,8 @@ var (
 
 	// ErrInvalidDPoPPublicKey is returned for a public key that is not a
 	// point on P-256, the only curve a DPoP proof is signed on here, and for
-	// a proof whose header does not hold exactly such a key: one with private
-	// key material or an ambiguous member name is never sent.
+	// a proof whose header holds anything but its type, its algorithm and
+	// exactly such a key. Such a proof is never sent.
 	ErrInvalidDPoPPublicKey = errors.New("aws: DPoP public key is not a valid P-256 key")
 
 	// ErrSoftwareDPoPKey is returned when a KeyHolder of a hardware kind

@@ -157,18 +157,22 @@ func TestCheckProofKey_RefusesAProofWithoutAUsableKey(t *testing.T) {
 	require.NoError(t, err)
 	encode := base64.RawURLEncoding.EncodeToString
 	header := func(kty, crv, x, y string) string {
-		return fmt.Sprintf(`{"jwk":{"kty":%q,"crv":%q,"x":%q,"y":%q}}`, kty, crv, x, y)
+		return fmt.Sprintf(`{"typ":"dpop+jwt","alg":"ES256","jwk":{"kty":%q,"crv":%q,"x":%q,"y":%q}}`, kty, crv, x, y)
 	}
 	// with adds members to the front of a header and of its good key.
 	with := func(inHeader, inKey string) string {
-		return fmt.Sprintf(`{%s"jwk":{%s"kty":"EC","crv":"P-256","x":%q,"y":%q}}`, inHeader, inKey, jwk.X, jwk.Y)
+		return fmt.Sprintf(`{%s"typ":"dpop+jwt","alg":"ES256","jwk":{%s"kty":"EC","crv":"P-256","x":%q,"y":%q}}`,
+			inHeader, inKey, jwk.X, jwk.Y)
+	}
+	// broken puts a line break, as a JSON escape, into a coordinate.
+	broken := func(coordinate, lineBreak string) string {
+		return strings.Replace(with("", ""), coordinate, coordinate[:8]+lineBreak+coordinate[8:], 1)
 	}
 	proofWith := func(header string) string { return encode([]byte(header)) + ".e30.c2ln" }
 
 	for name, good := range map[string]string{
 		"a real proof":                 proof,
 		"only the key":                 proofWith(header("EC", "P-256", jwk.X, jwk.Y)),
-		"unknown members of both":      proofWith(with(`"kid":"1",`, `"use":"sig",`)),
 		"names written with an escape": proofWith(strings.Replace(with("", ""), `"kty"`, `"\u006bty"`, 1)),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -182,13 +186,13 @@ func TestCheckProofKey_RefusesAProofWithoutAUsableKey(t *testing.T) {
 		"not JSON":                    proofWith("header"),
 		"not an object":               proofWith("null"),
 		"text after the object":       proofWith(with("", "") + "{}"),
-		"no key":                      proofWith(`{"alg":"ES256"}`),
-		"key is not an object":        proofWith(`{"jwk":"key"}`),
+		"no key":                      proofWith(`{"typ":"dpop+jwt","alg":"ES256"}`),
+		"key is not an object":        proofWith(`{"typ":"dpop+jwt","alg":"ES256","jwk":"key"}`),
 		"another key type":            proofWith(header("OKP", "P-256", jwk.X, jwk.Y)),
 		"another curve":               proofWith(header("EC", "P-384", jwk.X, jwk.Y)),
 		"X is not base64":             proofWith(header("EC", "P-256", "*", jwk.Y)),
 		"Y is not base64":             proofWith(header("EC", "P-256", jwk.X, "*")),
-		"X is not a string":           proofWith(`{"jwk":{"kty":"EC","crv":"P-256","x":1,"y":"` + jwk.Y + `"}}`),
+		"X is not a string":           proofWith(strings.Replace(with("", ""), `"`+jwk.X+`"`, "1", 1)),
 		"not on the curve":            proofWith(header("EC", "P-256", jwk.X, jwk.X)),
 		"X of 31 and Y of 33 bytes":   proofWith(header("EC", "P-256", encode(point[1:32]), encode(point[32:]))),
 		"X of 33 and Y of 31 bytes":   proofWith(header("EC", "P-256", encode(point[1:34]), encode(point[34:]))),
@@ -202,6 +206,19 @@ func TestCheckProofKey_RefusesAProofWithoutAUsableKey(t *testing.T) {
 		"X only in capitals":          proofWith(strings.Replace(with("", ""), `"x"`, `"X"`, 1)),
 		"key type with a Kelvin sign": proofWith(with("", "\"\u212aty\":\"EC\",")),
 		"header is not base64":        "*." + proof,
+		"line break in the header":    proof[:8] + "\n" + proof[8:],
+		"CR in X":                     proofWith(broken(jwk.X, `\r`)),
+		"LF in X":                     proofWith(broken(jwk.X, `\n`)),
+		"CR in Y":                     proofWith(broken(jwk.Y, `\r`)),
+		"LF in Y":                     proofWith(broken(jwk.Y, `\n`)),
+		"unknown header name":         proofWith(with(`"kid":"1",`, "")),
+		"unknown key name":            proofWith(with("", `"use":"sig",`)),
+		"kid and KID in the header":   proofWith(with(`"kid":"1","KID":"2",`, "")),
+		"kid and KID in the key":      proofWith(with("", `"kid":"1","KID":"2",`)),
+		"another type":                proofWith(strings.Replace(with("", ""), "dpop+jwt", "JWT", 1)),
+		"type is an object":           proofWith(strings.Replace(with("", ""), `"dpop+jwt"`, `{"d":"AA"}`, 1)),
+		"another algorithm":           proofWith(strings.Replace(with("", ""), "ES256", "ES384", 1)),
+		"algorithm is an array":       proofWith(strings.Replace(with("", ""), `"ES256"`, `[{"d":"AA"}]`, 1)),
 	} {
 		t.Run(name, func(t *testing.T) {
 			require.ErrorIs(t, checkProofKey(bad, thumbprint), ErrInvalidDPoPPublicKey)
