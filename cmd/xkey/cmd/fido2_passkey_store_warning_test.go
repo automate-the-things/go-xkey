@@ -151,7 +151,7 @@ func TestFIDO2BarrierSetup_CopiedFromTheLogLine(t *testing.T) {
 
 // Any path is one word for the shell, once the log's own escapes are undone.
 func TestFIDO2BarrierSetup_AnyPath(t *testing.T) {
-	for _, name := range []string{"plain", "Jo's xkey", `a "b" c`, `back\slash`, "$(touch x);&|*"} {
+	for _, name := range []string{"plain", "Jo's xkey", `a "b" c`, `back\slash`, "$(echo x);&|*"} {
 		t.Run(name, func(t *testing.T) {
 			home := filepath.Join(t.TempDir(), name)
 			t.Setenv("XKEY_HOME", home)
