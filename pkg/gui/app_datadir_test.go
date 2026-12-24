@@ -53,6 +53,35 @@ func TestDataDir_EnvironmentVariable(t *testing.T) {
 	assert.NoDirExists(t, filepath.Join(home, "data"), "the directory in the home is left alone")
 }
 
+// A relative variable is made absolute before any service gets the directory.
+func TestInitializeDataDir_RelativeEnvironmentVariable(t *testing.T) {
+	app := newMinimalApp(t)
+	t.Chdir(t.TempDir())
+	cwd, err := os.Getwd()
+	require.NoError(t, err)
+	t.Setenv("XKEY_DATA_DIR", "moved/data")
+	want := filepath.Join(cwd, "moved", "data")
+
+	require.NoError(t, app.initializeDataDir())
+	t.Cleanup(xkmssdk.Reset)
+
+	assert.Equal(t, want, app.dataDir)
+	assert.Equal(t, filepath.Join(want, "sealed"), app.sealService.StorageDir())
+	assert.DirExists(t, want)
+}
+
+func TestDataDir_RelativeEnvironmentVariableWithoutWorkingDirectory(t *testing.T) {
+	gone := filepath.Join(t.TempDir(), "gone")
+	require.NoError(t, os.Mkdir(gone, 0700))
+	t.Chdir(gone)
+	require.NoError(t, os.Remove(gone))
+	t.Setenv("XKEY_HOME", t.TempDir())
+	t.Setenv("XKEY_DATA_DIR", "data")
+
+	_, err := dataDir()
+	assert.ErrorIs(t, err, os.ErrNotExist)
+}
+
 func TestDataDir_WithoutEnvironmentVariable(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("XKEY_HOME", home)

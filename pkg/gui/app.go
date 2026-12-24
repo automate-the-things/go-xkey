@@ -407,11 +407,15 @@ func applyDataToConfig(base *GUIConfig, d *services.GUIConfigData) *GUIConfig {
 }
 
 // dataDir returns the path to the xKey data directory: XKEY_DATA_DIR when it
-// is set, as for the CLI, and else the one in the xKey home. The directory is
-// created with 0700 permissions if it does not exist.
+// is set, as for the CLI, and else the one in the xKey home. The path is
+// absolute. The directory is created with 0700 permissions if it does not
+// exist.
 func dataDir() (string, error) {
 	if env := os.Getenv("XKEY_DATA_DIR"); env != "" {
-		dir := filepath.Clean(env)
+		dir, err := filepath.Abs(env)
+		if err != nil {
+			return "", err
+		}
 		if err := requireDataDirOnVolume(dir); err != nil {
 			return "", err
 		}
