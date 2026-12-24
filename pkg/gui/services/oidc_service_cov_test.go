@@ -106,6 +106,15 @@ func listAWSProvider(t *testing.T, svc *OIDCService) {
 	}))
 }
 
+// awsGeneration returns the generation of the provider "aws", which a login
+// takes when it starts.
+func awsGeneration(t *testing.T, svc *OIDCService) uint64 {
+	t.Helper()
+	_, generation, err := svc.providerGeneration("aws")
+	require.NoError(t, err)
+	return generation
+}
+
 // stopAWSRefresh stops the provider's refresh loop and waits until the loop
 // goroutine has observed the cancellation and marked itself stopped.
 func stopAWSRefresh(t *testing.T, svc *OIDCService, provider string) {
@@ -125,14 +134,14 @@ func TestOIDCService_StartAWSAutoRefresh_Rejects(t *testing.T) {
 	listAWSProvider(t, svc)
 	client := newFakeAWSTokenClient(t, "refresh-token")
 
-	err := svc.startAWSAutoRefresh("aws", &OIDCProviderEntry{AutoRefresh: 0}, client, "refresh-token")
+	err := svc.startAWSAutoRefresh("aws", &OIDCProviderEntry{AutoRefresh: 0}, awsGeneration(t, svc), client, "refresh-token")
 	assert.ErrorIs(t, err, ErrOIDCAutoRefreshDisabled)
 
 	entry := &OIDCProviderEntry{AutoRefresh: 3600, AWSOutput: handlers.ModeNone}
-	require.NoError(t, svc.startAWSAutoRefresh("aws", entry, client, "refresh-token"))
+	require.NoError(t, svc.startAWSAutoRefresh("aws", entry, awsGeneration(t, svc), client, "refresh-token"))
 	t.Cleanup(func() { stopAWSRefresh(t, svc, "aws") })
 
-	err = svc.startAWSAutoRefresh("aws", entry, client, "refresh-token")
+	err = svc.startAWSAutoRefresh("aws", entry, awsGeneration(t, svc), client, "refresh-token")
 	assert.ErrorIs(t, err, ErrOIDCRefreshAlreadyRunning)
 }
 
@@ -147,7 +156,7 @@ func TestOIDCService_AWSRefreshLoop_WritesCredentials(t *testing.T) {
 		AWSProfile:         "xkey-test",
 		AWSCredentialsFile: credsFile,
 	}
-	require.NoError(t, svc.startAWSAutoRefresh("aws", entry, newFakeAWSTokenClient(t, "refresh-token"), "refresh-token"))
+	require.NoError(t, svc.startAWSAutoRefresh("aws", entry, awsGeneration(t, svc), newFakeAWSTokenClient(t, "refresh-token"), "refresh-token"))
 	t.Cleanup(func() { stopAWSRefresh(t, svc, "aws") })
 
 	status := waitForRefresh(t, svc, "aws")
@@ -176,7 +185,7 @@ func TestOIDCService_AWSRefreshLoop_RecordsErrors(t *testing.T) {
 			svc := NewOIDCService(nil)
 			listAWSProvider(t, svc)
 			entry := &OIDCProviderEntry{AutoRefresh: 1, AWSRegion: "us-east-1", AWSOutput: tt.output}
-			require.NoError(t, svc.startAWSAutoRefresh("aws", entry, newFakeAWSTokenClient(t, "refresh-token"), tt.refreshToken))
+			require.NoError(t, svc.startAWSAutoRefresh("aws", entry, awsGeneration(t, svc), newFakeAWSTokenClient(t, "refresh-token"), tt.refreshToken))
 			t.Cleanup(func() { stopAWSRefresh(t, svc, "aws") })
 
 			status := waitForRefresh(t, svc, "aws")

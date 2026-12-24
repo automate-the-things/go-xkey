@@ -27,6 +27,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -175,9 +176,15 @@ type oidcProvidersConfig struct {
 // refreshProcess tracks a background refresh goroutine.
 type refreshProcess struct {
 	provider string
-	cancel   context.CancelFunc
-	status   atomic.Pointer[OIDCRefreshStatus]
+	// generation is the one the provider had when the refresh was started.
+	generation uint64
+	cancel     context.CancelFunc
+	status     atomic.Pointer[OIDCRefreshStatus]
 }
+
+// errOIDCProviderReplaced says that a provider was changed, or deleted and
+// added again, while a login or a refresh for it was running.
+var errOIDCProviderReplaced = errors.New("oidc_service: provider was replaced meanwhile")
 
 // BrowserOpenFunc allows tests to replace the browser open call.
 type BrowserOpenFunc func(url string) error
@@ -211,6 +218,12 @@ type OIDCService struct {
 	providers     map[string]*OIDCProviderEntry
 	refreshProcs  map[string]*refreshProcess
 
+	// generations counts, for each provider name, how often its provider was
+	// added, deleted or given another configuration for its refresh. A name is
+	// never removed, so a provider that is added again is told apart from the
+	// one before it. providersMu guards it.
+	generations map[string]uint64
+
 	// refreshMu guards refreshProcs and providersMu guards the provider list.
 	// Where both are needed, refreshMu is taken first: never take it while
 	// holding providersMu.
@@ -239,6 +252,7 @@ func NewOIDCService(log *slog.Logger) *OIDCService {
 		log:          log.With("service", "oidc"),
 		providers:    make(map[string]*OIDCProviderEntry),
 		refreshProcs: make(map[string]*refreshProcess),
+		generations:  make(map[string]uint64),
 		browserOpen:  validatedBrowserOpen(browser.OpenURL),
 		callback:     oidc.Callback{Host: defaults.CallbackHost, Port: defaults.CallbackPort},
 	}
@@ -444,18 +458,54 @@ func (s *OIDCService) GetProviders() []OIDCProviderEntry {
 
 // GetProvider returns a single provider by name.
 func (s *OIDCService) GetProvider(name string) (*OIDCProviderEntry, error) {
+	entry, _, err := s.providerGeneration(name)
+	return entry, err
+}
+
+// providerGeneration returns a provider by name, and its generation.
+func (s *OIDCService) providerGeneration(name string) (*OIDCProviderEntry, uint64, error) {
 	if name == "" {
-		return nil, ErrOIDCProviderNameRequired
+		return nil, 0, ErrOIDCProviderNameRequired
 	}
 	s.providersMu.RLock()
 	defer s.providersMu.RUnlock()
 
 	p, ok := s.providers[name]
 	if !ok {
-		return nil, ErrOIDCProviderNotFound
+		return nil, 0, ErrOIDCProviderNotFound
 	}
 	cpy := *p
-	return &cpy, nil
+	return &cpy, s.generations[name], nil
+}
+
+// providerOfGeneration returns a provider by name. The error is
+// errOIDCProviderReplaced when it is no longer the one of that generation.
+func (s *OIDCService) providerOfGeneration(name string, generation uint64) (*OIDCProviderEntry, error) {
+	entry, current, err := s.providerGeneration(name)
+	if err != nil {
+		return nil, err
+	}
+	if current != generation {
+		return nil, errOIDCProviderReplaced
+	}
+	return entry, nil
+}
+
+// whileCurrent calls act, unless ctx is cancelled or the provider is no longer
+// the one of that generation. No provider changes and no refresh stops while
+// act runs, so act must not wait for the network, a script or the browser.
+func (s *OIDCService) whileCurrent(ctx context.Context, name string, generation uint64, act func()) error {
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if _, err := s.providerOfGeneration(name, generation); err != nil {
+		return err
+	}
+	act()
+	return nil
 }
 
 // AddProvider adds a new OIDC provider configuration.
@@ -539,7 +589,8 @@ func (s *OIDCService) applyTemplate(entry *OIDCProviderEntry) error {
 }
 
 // UpdateProvider updates an existing OIDC provider configuration. A rename
-// that was stored stops the refresh of the old name.
+// that was stored stops the refresh of the old name, and a stored change of
+// what the refresh does stops the refresh.
 func (s *OIDCService) UpdateProvider(name string, entry *OIDCProviderEntry) error {
 	if name == "" {
 		return ErrOIDCProviderNameRequired
@@ -591,18 +642,53 @@ func (s *OIDCService) DeleteProvider(name string) error {
 	return s.saveProvidersOrRestore(previous)
 }
 
-// stopUnlistedRefreshes stops the refresh of every name that is not in the
-// provider list, and leaves the others as they are. It does not wait for the
-// loops to end.
+// renewGenerations gives a new generation to every provider that was added,
+// deleted or given another configuration for its refresh since the list was
+// previous.
+// Caller must hold s.providersMu for writing.
+func (s *OIDCService) renewGenerations(previous map[string]*OIDCProviderEntry) {
+	for name, before := range previous {
+		if now, listed := s.providers[name]; !listed || !sameRefresh(before, now) {
+			s.generations[name]++
+		}
+	}
+	for name := range s.providers {
+		if _, listed := previous[name]; !listed {
+			s.generations[name]++
+		}
+	}
+}
+
+// sameRefresh reports whether a refresh does the same for a and b: it asks the
+// same issuer as the same client, at the same interval, and gives the result
+// to the same output and script.
+func sameRefresh(a, b *OIDCProviderEntry) bool {
+	return (a.Type == OIDCProviderTypeAWS) == (b.Type == OIDCProviderTypeAWS) &&
+		a.Issuer == b.Issuer &&
+		a.ClientID == b.ClientID &&
+		a.ClientSecret == b.ClientSecret &&
+		slices.Equal(a.Scopes, b.Scopes) &&
+		a.AutoRefresh == b.AutoRefresh &&
+		a.Exec == b.Exec &&
+		a.AWSRegion == b.AWSRegion &&
+		a.AWSProfile == b.AWSProfile &&
+		a.AWSCredentialsFile == b.AWSCredentialsFile &&
+		a.AWSOutput == b.AWSOutput &&
+		a.AWSCrossDevice == b.AWSCrossDevice
+}
+
+// stopUnlistedRefreshes stops every refresh whose provider is not in the list,
+// or has another configuration than the refresh was started with, and leaves
+// the others as they are. It does not wait for the loops to end.
 // Caller must hold s.refreshMu and s.providersMu, taken in that order.
 func (s *OIDCService) stopUnlistedRefreshes() {
 	for name, proc := range s.refreshProcs {
-		if _, listed := s.providers[name]; listed {
+		if _, listed := s.providers[name]; listed && proc.generation == s.generations[name] {
 			continue
 		}
 		proc.cancel()
 		delete(s.refreshProcs, name)
-		s.log.Info("stopped auto-refresh of a provider that is no longer listed", "provider", name)
+		s.log.Info("stopped auto-refresh of a provider that was changed or is no longer listed", "provider", name)
 	}
 }
 
@@ -635,14 +721,14 @@ func (s *OIDCService) DiscoverProvider(issuer string) (*oidc.Provider, error) {
 
 // Login initiates a browser-based OIDC login with PKCE for the named provider.
 func (s *OIDCService) Login(providerName string) (*OIDCLoginResult, error) {
-	entry, err := s.GetProvider(providerName)
+	entry, generation, err := s.providerGeneration(providerName)
 	if err != nil {
 		s.log.Warn("login failed: provider lookup", "provider", providerName, "error", err)
 		return &OIDCLoginResult{Success: false, Error: err.Error()}, nil
 	}
 
 	if entry.Type == OIDCProviderTypeAWS {
-		return s.loginAWS(providerName, entry)
+		return s.loginAWS(providerName, entry, generation)
 	}
 
 	// A configuration that failed to load is not replaced by the built-in
@@ -849,7 +935,7 @@ func (s *OIDCService) Login(providerName string) (*OIDCLoginResult, error) {
 	// Start auto-refresh if configured.
 	if entry.AutoRefresh > 0 && tokenResp.RefreshToken != "" {
 		go func() {
-			if startErr := s.StartAutoRefresh(providerName); startErr != nil {
+			if startErr := s.startAutoRefreshAfterLogin(providerName, generation); startErr != nil {
 				s.log.Warn("auto-refresh start failed", "provider", providerName, "error", startErr)
 			}
 		}()
@@ -862,8 +948,8 @@ func (s *OIDCService) Login(providerName string) (*OIDCLoginResult, error) {
 // oidcaws.Login flow -- the same code the "xkey oidc aws" CLI command
 // calls -- writes the resulting credentials through the provider's
 // configured output mode, and returns the outcome in the OIDCLoginResult
-// shape used by every provider type.
-func (s *OIDCService) loginAWS(providerName string, entry *OIDCProviderEntry) (*OIDCLoginResult, error) {
+// shape used by every provider type. generation is that of entry.
+func (s *OIDCService) loginAWS(providerName string, entry *OIDCProviderEntry, generation uint64) (*OIDCLoginResult, error) {
 	if entry.AWSRegion == "" {
 		return &OIDCLoginResult{Success: false, Error: ErrOIDCAWSRegionRequired.Error()}, nil
 	}
@@ -933,7 +1019,7 @@ func (s *OIDCService) loginAWS(providerName string, entry *OIDCProviderEntry) (*
 				s.log.Warn("AWS auto-refresh start failed: client", "provider", providerName, "error", clientErr)
 				return
 			}
-			if startErr := s.startAWSAutoRefresh(providerName, entry, client, result.TokenResponse.RefreshToken); startErr != nil {
+			if startErr := s.startAWSAutoRefresh(providerName, entry, generation, client, result.TokenResponse.RefreshToken); startErr != nil {
 				s.log.Warn("AWS auto-refresh start failed", "provider", providerName, "error", startErr)
 			}
 		}()
@@ -981,9 +1067,10 @@ func (s *OIDCService) awsTokenInfo(providerName string, entry *OIDCProviderEntry
 // provider, sharing the refreshProcs bookkeeping (status, cancellation)
 // StartAutoRefresh uses for standard OIDC providers, but refreshing AWS
 // credentials through oidcaws.RefreshCredentials instead of the standard
-// token store. The error is ErrOIDCProviderNotFound when the provider was
-// deleted meanwhile.
-func (s *OIDCService) startAWSAutoRefresh(providerName string, entry *OIDCProviderEntry, client *oidcaws.Client, refreshToken string) error {
+// token store. generation is the one the provider had when the login started:
+// the error is ErrOIDCProviderNotFound when the provider was deleted since, and
+// errOIDCProviderReplaced when it was replaced.
+func (s *OIDCService) startAWSAutoRefresh(providerName string, entry *OIDCProviderEntry, generation uint64, client *oidcaws.Client, refreshToken string) error {
 	if entry.AutoRefresh <= 0 {
 		return ErrOIDCAutoRefreshDisabled
 	}
@@ -992,7 +1079,7 @@ func (s *OIDCService) startAWSAutoRefresh(providerName string, entry *OIDCProvid
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
 
-	if _, err := s.GetProvider(providerName); err != nil {
+	if _, err := s.providerOfGeneration(providerName, generation); err != nil {
 		return err
 	}
 
@@ -1001,7 +1088,7 @@ func (s *OIDCService) startAWSAutoRefresh(providerName string, entry *OIDCProvid
 	}
 
 	refreshCtx, cancel := context.WithCancel(context.Background())
-	proc := &refreshProcess{provider: providerName, cancel: cancel}
+	proc := &refreshProcess{provider: providerName, generation: generation, cancel: cancel}
 	proc.status.Store(&OIDCRefreshStatus{Provider: providerName, Running: true})
 	s.refreshProcs[providerName] = proc
 
@@ -1032,6 +1119,10 @@ func (s *OIDCService) awsRefreshLoop(ctx context.Context, proc *refreshProcess, 
 
 		case <-ticker.C:
 			tokenResp, nextRefreshToken, err := oidcaws.RefreshCredentials(ctx, client, refreshToken)
+			if ctx.Err() != nil {
+				// Stopped during the request: the result is not used.
+				continue
+			}
 
 			status := proc.status.Load()
 			if status == nil {
@@ -1055,7 +1146,7 @@ func (s *OIDCService) awsRefreshLoop(ctx context.Context, proc *refreshProcess, 
 			if convErr == nil {
 				var handler handlers.OutputHandler
 				if handler, convErr = handlers.NewForMode(entry.AWSOutput, profile, credentialsFile, entry.Exec); convErr == nil {
-					convErr = handler.Handle(ctx, tokenData)
+					convErr = s.handleAWSRefresh(ctx, proc, entry, handler, tokenData)
 				}
 			}
 
@@ -1070,6 +1161,27 @@ func (s *OIDCService) awsRefreshLoop(ctx context.Context, proc *refreshProcess, 
 			proc.status.Store(&updated)
 		}
 	}
+}
+
+// handleAWSRefresh gives refreshed credentials to the output of the provider,
+// unless the refresh was stopped or the provider was replaced.
+func (s *OIDCService) handleAWSRefresh(ctx context.Context, proc *refreshProcess, entry *OIDCProviderEntry, handler handlers.OutputHandler, tokenData *handlers.TokenData) error {
+	var handleErr error
+	handle := func() { handleErr = handler.Handle(ctx, tokenData) }
+
+	// A script runs after the check, without the locks.
+	if entry.AWSOutput == handlers.ModeExec {
+		if err := s.whileCurrent(ctx, proc.provider, proc.generation, func() {}); err != nil {
+			return err
+		}
+		handle()
+		return handleErr
+	}
+
+	if err := s.whileCurrent(ctx, proc.provider, proc.generation, handle); err != nil {
+		return err
+	}
+	return handleErr
 }
 
 // GetTokenInfo returns the current token information for the named provider.
@@ -1154,9 +1266,25 @@ func (s *OIDCService) GetAccessToken(providerName string) (string, error) {
 	return accessToken, nil
 }
 
-// RefreshToken refreshes the access token for the named provider.
+// RefreshToken refreshes the access token for the named provider. It returns
+// an error and stores nothing when the provider was replaced meanwhile.
 func (s *OIDCService) RefreshToken(providerName string) (*OIDCTokenInfo, error) {
-	entry, err := s.GetProvider(providerName)
+	_, generation, err := s.providerGeneration(providerName)
+	if err != nil {
+		return nil, err
+	}
+
+	ctx := s.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return s.refreshToken(ctx, providerName, generation)
+}
+
+// refreshToken refreshes the access token for the provider of that generation.
+// It stores nothing when ctx is cancelled or the provider was replaced.
+func (s *OIDCService) refreshToken(ctx context.Context, providerName string, generation uint64) (*OIDCTokenInfo, error) {
+	entry, err := s.providerOfGeneration(providerName, generation)
 	if err != nil {
 		return nil, err
 	}
@@ -1177,11 +1305,6 @@ func (s *OIDCService) RefreshToken(providerName string) (*OIDCTokenInfo, error) 
 			"configured_scopes", entry.Scopes,
 		)
 		return nil, ErrOIDCNoRefreshToken
-	}
-
-	ctx := s.ctx
-	if ctx == nil {
-		ctx = context.Background()
 	}
 
 	provCfg := &oidc.ProviderConfig{
@@ -1228,8 +1351,12 @@ func (s *OIDCService) RefreshToken(providerName string) (*OIDCTokenInfo, error) 
 		newTokens.DPoPKeyPEM = tokenResp.DPoPKeyPEM
 	}
 
-	if storeErr := s.tokenStore.Save(entry.Issuer, newTokens); storeErr != nil {
-		s.log.Warn("failed to store refreshed tokens", "error", storeErr)
+	if err := s.whileCurrent(ctx, providerName, generation, func() {
+		if storeErr := s.tokenStore.Save(entry.Issuer, newTokens); storeErr != nil {
+			s.log.Warn("failed to store refreshed tokens", "error", storeErr)
+		}
+	}); err != nil {
+		return nil, err
 	}
 
 	return s.tokenResponseToInfo(providerName, entry, newTokens), nil
@@ -1291,11 +1418,30 @@ func (s *OIDCService) StartAutoRefresh(providerName string) error {
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
 
-	entry, err := s.GetProvider(providerName)
+	entry, generation, err := s.providerGeneration(providerName)
 	if err != nil {
 		return err
 	}
+	return s.startRefreshLoop(providerName, entry, generation)
+}
 
+// startAutoRefreshAfterLogin does the same as StartAutoRefresh, if the provider
+// is still of the generation it had when the login started.
+func (s *OIDCService) startAutoRefreshAfterLogin(providerName string, generation uint64) error {
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+
+	entry, err := s.providerOfGeneration(providerName, generation)
+	if err != nil {
+		return err
+	}
+	return s.startRefreshLoop(providerName, entry, generation)
+}
+
+// startRefreshLoop starts the refresh loop for entry, which is of that
+// generation.
+// Caller must hold s.refreshMu since it looked up entry.
+func (s *OIDCService) startRefreshLoop(providerName string, entry *OIDCProviderEntry, generation uint64) error {
 	if entry.AutoRefresh <= 0 {
 		return ErrOIDCAutoRefreshDisabled
 	}
@@ -1307,8 +1453,9 @@ func (s *OIDCService) StartAutoRefresh(providerName string) error {
 	refreshCtx, cancel := context.WithCancel(context.Background())
 
 	proc := &refreshProcess{
-		provider: providerName,
-		cancel:   cancel,
+		provider:   providerName,
+		generation: generation,
+		cancel:     cancel,
 	}
 
 	initialStatus := &OIDCRefreshStatus{
@@ -1401,7 +1548,12 @@ func (s *OIDCService) ExecuteScript(providerName string, script string) (*OIDCEx
 	if err != nil {
 		return &OIDCExecResult{Success: false, Error: err.Error()}, err
 	}
+	return s.runScript(s.scriptPayload(providerName, entry), script)
+}
 
+// scriptPayload returns what a script of the provider is given, with the
+// stored tokens.
+func (s *OIDCService) scriptPayload(providerName string, entry *OIDCProviderEntry) oidcExecPayload {
 	var tokenResp *oidc.TokenResponse
 	if s.tokenStore != nil {
 		var loadErr error
@@ -1411,7 +1563,11 @@ func (s *OIDCService) ExecuteScript(providerName string, script string) (*OIDCEx
 		}
 	}
 
-	payload := s.buildExecPayload(providerName, entry, tokenResp)
+	return s.buildExecPayload(providerName, entry, tokenResp)
+}
+
+// runScript runs a shell script that is given payload.
+func (s *OIDCService) runScript(payload oidcExecPayload, script string) (*OIDCExecResult, error) {
 	payloadJSON, err := json.Marshal(payload)
 	if err != nil {
 		return &OIDCExecResult{Success: false, Error: "failed to marshal payload"}, &SentinelCauseError{Sentinel: ErrOIDCExecFailed, Cause: err}
@@ -1749,7 +1905,11 @@ func (s *OIDCService) refreshLoop(ctx context.Context, proc *refreshProcess, ent
 			return
 
 		case <-ticker.C:
-			_, err := s.RefreshToken(proc.provider)
+			_, err := s.refreshToken(ctx, proc.provider, proc.generation)
+			if ctx.Err() != nil {
+				// Stopped during the request: the result is not used.
+				continue
+			}
 
 			status := proc.status.Load()
 			if status == nil {
@@ -1770,7 +1930,7 @@ func (s *OIDCService) refreshLoop(ctx context.Context, proc *refreshProcess, ent
 
 				// Execute script if configured.
 				if entry.Exec != "" {
-					if _, execErr := s.ExecuteScript(proc.provider, entry.Exec); execErr != nil {
+					if execErr := s.runRefreshScript(ctx, proc, entry); execErr != nil {
 						s.log.Warn("post-refresh script failed", "provider", proc.provider, "error", execErr)
 					}
 				}
@@ -1778,6 +1938,20 @@ func (s *OIDCService) refreshLoop(ctx context.Context, proc *refreshProcess, ent
 			proc.status.Store(&updated)
 		}
 	}
+}
+
+// runRefreshScript runs the script of the provider after a refresh, unless the
+// refresh was stopped or the provider was replaced. The script is given what
+// was stored at that check, and runs without the locks.
+func (s *OIDCService) runRefreshScript(ctx context.Context, proc *refreshProcess, entry *OIDCProviderEntry) error {
+	var payload oidcExecPayload
+	if err := s.whileCurrent(ctx, proc.provider, proc.generation, func() {
+		payload = s.scriptPayload(proc.provider, entry)
+	}); err != nil {
+		return err
+	}
+	_, err := s.runScript(payload, entry.Exec)
+	return err
 }
 
 // tokenResponseToInfo converts an oidc.TokenResponse to an OIDCTokenInfo.
@@ -1966,11 +2140,14 @@ func (s *OIDCService) saveProviders() error {
 // error of the save. A failed save may still have stored the list, so the
 // stored list is read again and shown: that is what the next start loads. When
 // it cannot be read, previous is put back. The refresh of every provider that
-// is not in the resulting list stops.
+// is not in the resulting list, or is changed in it, stops.
 // Caller must hold s.refreshMu, and s.providersMu for writing, taken in that
 // order.
 func (s *OIDCService) saveProvidersOrRestore(previous map[string]*OIDCProviderEntry) error {
-	defer s.stopUnlistedRefreshes()
+	defer func() {
+		s.renewGenerations(previous)
+		s.stopUnlistedRefreshes()
+	}()
 
 	saveErr := s.saveProviders()
 	if saveErr == nil {
