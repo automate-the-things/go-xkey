@@ -5,7 +5,8 @@
 #     directory: complete, missing, malformed, re-run, scoped and mixed
 #     shards;
 #   - `make coverage-check` of this repository's Makefile, on fixture
-#     profiles: an empty total, and totals below, at and above the threshold.
+#     profiles: an empty total, and totals below, at and above the threshold;
+#   - its own setup: it stops when it cannot make its directories.
 # No network, and nothing is written to the checkout.
 set -uo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -26,7 +27,8 @@ unset MAKEFLAGS MFLAGS GNUMAKEFLAGS MAKEOVERRIDES MAKELEVEL GO_TEST_PKGS
 unset COVERAGE_FILE COVERAGE_HTML COVERAGE_THRESHOLD
 export GOTOOLCHAIN=local GOPROXY=off
 
-WORK=$(mktemp -d)
+# Without its directory, a case would write under / or in the current one.
+WORK=$(mktemp -d) || { echo "error: cannot make the work directory" >&2; exit 1; }
 trap 'rm -rf "$WORK"' EXIT
 
 # --- scripts/ci-join-coverage.sh ---------------------------------------------
@@ -34,9 +36,12 @@ trap 'rm -rf "$WORK"' EXIT
 # fresh NAME starts a case: its own RUNNER_TEMP, checkout and GITHUB_OUTPUT.
 fresh() {
 	section "$1"
-	CASE=$(mktemp -d "$WORK/case-XXXXXX")
-	mkdir -p "$CASE/temp/coverage-shards" "$CASE/checkout"
-	: >"$CASE/output"
+	if ! { CASE=$(mktemp -d "$WORK/case-XXXXXX") &&
+		mkdir -p "$CASE/temp/coverage-shards" "$CASE/checkout" &&
+		: >"$CASE/output"; }; then
+		echo "error: cannot make the directory of the case: $1" >&2
+		exit 1
+	fi
 }
 # artifact SHARD ATTEMPT makes the artifact's directory and prints its path.
 artifact() {
@@ -67,6 +72,13 @@ refused() {
 	eq "writes no joined profile" "" "$(joined)"
 	eq "writes no output" "" "$(output)"
 }
+
+# The setup checks below run this file again with this set, to stop it after
+# its first case directory. Status 3, so that a run with it set never passes.
+if [ -n "${CI_JOIN_TEST_SETUP_ONLY:-}" ]; then
+	fresh "setup only"
+	exit 3
+fi
 
 fresh "complete profiles"
 for i in 1 2 3 4; do profile "$i" 1; done
@@ -202,6 +214,54 @@ for shards in "" 0 four; do
 	eq "exits 1" 1 "$RC"
 	eq "writes no joined profile" "" "$(joined)"
 done
+
+# --- the setup of this self-test ---------------------------------------------
+
+# outside lists what a run with an empty work or case directory would make.
+outside() { ls -dl --time-style=full-iso /src /bin/go /check.out /case-* /temp /checkout /output 2>&1; }
+# setup TMPDIR runs this file up to its first case directory, from an empty
+# directory and with the stand-ins of $CASE/bin first in PATH.
+setup() {
+	mkdir -p "$CASE/bin" "$CASE/cwd"
+	local before
+	before=$(outside)
+	OUT=$(cd "$CASE/cwd" && PATH="$CASE/bin:$PATH" TMPDIR="$1" CI_JOIN_TEST_SETUP_ONLY=1 \
+		bash "$ROOT/scripts/ci-join-coverage.test.sh" 2>&1)
+	RC=$?
+	eq "makes no file outside its work directory" "$before" "$(outside)"
+	eq "makes no file in the current directory" "" "$(ls -A "$CASE/cwd")"
+}
+# stand_in COMMAND PATTERN: a COMMAND that fails when its arguments match.
+stand_in() {
+	mkdir -p "$CASE/bin"
+	printf '#!/bin/sh\ncase "$*" in %s) exit 1 ;; esac\nexec %s "$@"\n' "$2" "$(command -v "$1")" >"$CASE/bin/$1"
+	chmod +x "$CASE/bin/$1"
+}
+
+fresh "setup: both directories can be made"
+mkdir "$CASE/tmp"
+setup "$CASE/tmp"
+eq "reaches its first case" 3 "$RC"
+eq "removes its work directory" "" "$(ls -A "$CASE/tmp")"
+
+fresh "setup: no work directory"
+setup "$CASE/missing"
+eq "exits 1" 1 "$RC"
+has "says why" "error: cannot make the work directory"
+
+fresh "setup: mktemp fails for a case"
+mkdir "$CASE/tmp"
+stand_in mktemp '*/case-*'
+setup "$CASE/tmp"
+eq "exits 1" 1 "$RC"
+has "says why" "error: cannot make the directory of the case: setup only"
+
+fresh "setup: mkdir fails for a case"
+mkdir "$CASE/tmp"
+stand_in mkdir '*/checkout*'
+setup "$CASE/tmp"
+eq "exits 1" 1 "$RC"
+has "says why" "error: cannot make the directory of the case: setup only"
 
 # --- make coverage-check -----------------------------------------------------
 
