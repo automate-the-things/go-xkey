@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -34,6 +35,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/oidc/handlers"
 	"github.com/jeremyhahn/go-xkms/sdk/go/oidc"
 )
 
@@ -613,29 +615,327 @@ func TestOIDCService_refreshLoop_ScriptGetsRefreshedTokens(t *testing.T) {
 	assert.Equal(t, "new-access", token())
 }
 
-// TestOIDCService_WorkAfterLogin_StoreChanged proves the work that follows a
-// login does not start when the store changed after the login's last check:
-// neither the script runs nor the refresh loop is registered.
-func TestOIDCService_WorkAfterLogin_StoreChanged(t *testing.T) {
-	script, scriptRan := markerScript(t)
+// completedLogin returns a service with provider "p" and a working store, and
+// the tokens of a login that has just succeeded.
+func completedLogin(t *testing.T) (*OIDCService, *storedTokens) {
+	t.Helper()
 	entry := &OIDCProviderEntry{Name: "p", Issuer: "https://issuer.example.com", ClientID: "cid", AutoRefresh: 3600}
 	svc := NewOIDCService(nil)
 	svc.SetTokenStore(newTestOIDCTokenStore(t))
 	require.NoError(t, svc.AddProvider(entry))
-	t.Cleanup(func() { _ = svc.StopAutoRefresh("p") })
-	_, changes := svc.tokenStoreAndChanges()
-	stored := &storedTokens{provider: "p", entry: entry, tokens: &oidc.TokenResponse{AccessToken: "at"}, changes: changes}
+	t.Cleanup(func() { assert.NoError(t, svc.StopAllRefresh()) })
+	return svc, &storedTokens{use: completeLogin(t, svc, "p"), entry: entry, tokens: &oidc.TokenResponse{AccessToken: "at"}}
+}
 
-	svc.SetTokenStore(newTestOIDCTokenStore(t))
-	svc.runTokenScript(stored, script)
-	assert.False(t, scriptRan(), "the script ran")
-	svc.startLoginRefresh("p", changes)
-	assert.False(t, refreshRuns(svc), "the refresh loop was registered")
+// completeLogin records a login of the named provider that succeeds.
+func completeLogin(t *testing.T, svc *OIDCService, provider string) *tokenUse {
+	t.Helper()
+	_, use := svc.beginTokenUse(provider)
+	use.signIn = true
+	require.NoError(t, svc.finishUse(use, "in the test"))
+	return use
+}
 
-	// With the current store the same calls do both.
-	_, stored.changes = svc.tokenStoreAndChanges()
-	svc.runTokenScript(stored, script)
-	assert.True(t, scriptRan(), "the script did not run")
-	svc.startLoginRefresh("p", stored.changes)
-	assert.True(t, refreshRuns(svc), "the refresh loop was not registered")
+// TestOIDCService_WorkAfterLogin proves the work that follows a login does not
+// start when the login stopped counting after its last check: neither the
+// script runs nor a refresh loop is registered. What happens to another
+// provider does not matter; that case guards the scope of the check.
+func TestOIDCService_WorkAfterLogin(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(t *testing.T, svc *OIDCService)
+		starts bool
+	}{
+		{name: "store replaced", change: func(t *testing.T, svc *OIDCService) { svc.SetTokenStore(newTestOIDCTokenStore(t)) }},
+		{name: "logged out", change: func(t *testing.T, svc *OIDCService) { require.NoError(t, svc.Logout("p")) }},
+		{name: "provider deleted", change: func(t *testing.T, svc *OIDCService) { require.NoError(t, svc.DeleteProvider("p")) }},
+		{name: "provider deleted and added again", change: func(t *testing.T, svc *OIDCService) {
+			entry, err := svc.GetProvider("p")
+			require.NoError(t, err)
+			require.NoError(t, svc.DeleteProvider("p"))
+			require.NoError(t, svc.AddProvider(entry))
+		}},
+		{name: "provider renamed", change: func(t *testing.T, svc *OIDCService) {
+			require.NoError(t, svc.UpdateProvider("p", &OIDCProviderEntry{Name: "renamed", AutoRefresh: 3600}))
+		}},
+		{name: "newer login completed", change: func(t *testing.T, svc *OIDCService) { completeLogin(t, svc, "p") }},
+		{name: "service closed", change: func(t *testing.T, svc *OIDCService) { require.NoError(t, svc.Close()) }},
+		{name: "other provider logged in and deleted", starts: true, change: func(t *testing.T, svc *OIDCService) {
+			require.NoError(t, svc.AddProvider(&OIDCProviderEntry{Name: "other"}))
+			completeLogin(t, svc, "other")
+			require.NoError(t, svc.DeleteProvider("other"))
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			script, scriptRan := markerScript(t)
+			svc, stored := completedLogin(t)
+			tt.change(t, svc)
+
+			svc.runTokenScript(stored, script)
+			assert.Equal(t, tt.starts, scriptRan(), "script")
+			svc.startLoginRefresh(stored.use)
+			assert.Equal(t, tt.starts, refreshRuns(svc), "refresh loop")
+		})
+	}
+}
+
+// TestOIDCService_WorkAfterLogin_AWSProviderDeleted proves the refresh loop of
+// an AWS login is not registered once the provider is deleted.
+func TestOIDCService_WorkAfterLogin_AWSProviderDeleted(t *testing.T) {
+	svc, stored := completedLogin(t)
+	stored.use.anyStore = true
+	require.NoError(t, svc.DeleteProvider("p"))
+	client := newFakeAWSTokenClient(t, "rt")
+	assert.ErrorIs(t, svc.startAWSRefreshOf(stored.use, stored.entry, client, "rt"), errOIDCLoginEnded)
+	assert.False(t, refreshRuns(svc))
+}
+
+// TestOIDCService_StartIsOneStepWithItsCheck proves the store cannot be
+// replaced between the check of a login and the start that depends on it. The
+// hook runs at that point: it replaces the store at once if the lock is free,
+// and otherwise starts a replacement, which then has to wait for the start.
+func TestOIDCService_StartIsOneStepWithItsCheck(t *testing.T) {
+	tests := []struct {
+		name    string
+		start   func(svc *OIDCService, stored *storedTokens, script string)
+		started func(svc *OIDCService, scriptRan func() bool) bool
+	}{
+		{
+			name:    "script",
+			start:   func(svc *OIDCService, stored *storedTokens, script string) { svc.runTokenScript(stored, script) },
+			started: func(_ *OIDCService, scriptRan func() bool) bool { return scriptRan() },
+		},
+		{
+			name:    "refresh loop",
+			start:   func(svc *OIDCService, stored *storedTokens, _ string) { svc.startLoginRefresh(stored.use) },
+			started: func(svc *OIDCService, _ func() bool) bool { return refreshRuns(svc) },
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			script, scriptRan := markerScript(t)
+			svc, stored := completedLogin(t)
+			replacedFirst := false
+			replaced := make(chan struct{})
+			svc.beforeStart = func() {
+				if svc.tokenStoreMu.TryLock() {
+					svc.tokenStoreMu.Unlock()
+					svc.SetTokenStore(nil)
+					replacedFirst = true
+					close(replaced)
+					return
+				}
+				go func() {
+					defer close(replaced)
+					svc.SetTokenStore(nil)
+				}()
+			}
+
+			tt.start(svc, stored, script)
+			<-replaced
+			assert.False(t, replacedFirst, "the store was replaced between the check and the start")
+			assert.True(t, tt.started(svc, scriptRan), "nothing started")
+			assert.Nil(t, svc.currentTokenStore())
+		})
+	}
+}
+
+// TestOIDCService_RunningScriptHoldsNoLock proves the store can be replaced
+// while a script runs: the script ends only after the replacement.
+func TestOIDCService_RunningScriptHoldsNoLock(t *testing.T) {
+	svc, stored := completedLogin(t)
+	started, proceed := filepath.Join(t.TempDir(), "started"), filepath.Join(t.TempDir(), "proceed")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		svc.runTokenScript(stored, ": > '"+started+"'; while [ ! -e '"+proceed+"' ]; do sleep 0.02; done")
+	}()
+	assert.Eventually(t, func() bool { _, err := os.Stat(started); return err == nil },
+		10*time.Second, 20*time.Millisecond, "the script did not start")
+	replaced := make(chan struct{})
+	go func() {
+		defer close(replaced)
+		svc.SetTokenStore(nil)
+	}()
+	select {
+	case <-replaced:
+	case <-time.After(10 * time.Second):
+		t.Error("the running script holds the lock of the store")
+	}
+	require.NoError(t, os.WriteFile(proceed, nil, 0o600))
+	<-done
+}
+
+// TestOIDCService_Login_EndedDuringLogin proves a login fails, starts neither
+// the script nor the auto-refresh, and leaves no tokens, when its provider is
+// logged out or deleted while the browser is open, or logged out while the
+// tokens are being saved.
+func TestOIDCService_Login_EndedDuringLogin(t *testing.T) {
+	logout := func(svc *OIDCService) error { return svc.Logout("p") }
+	tests := []struct {
+		name       string
+		duringSave bool
+		end        func(svc *OIDCService) error
+	}{
+		{name: "logged out while the browser is open", end: logout},
+		{name: "deleted while the browser is open", end: func(svc *OIDCService) error { return svc.DeleteProvider("p") }},
+		{name: "logged out during the save", duringSave: true, end: logout},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			script, scriptRan := markerScript(t)
+			var svc *OIDCService
+			ended := make(chan error, 1)
+			// A logout during the save waits for the save, so the step goes on
+			// once the logins of the provider have ended.
+			end := func() {
+				svc.tokenStoreMu.Lock()
+				live := svc.logins["p"].live
+				svc.tokenStoreMu.Unlock()
+				go func() { ended <- tt.end(svc) }()
+				select {
+				case <-live.Done():
+				case <-time.After(10 * time.Second):
+					t.Error("the logins of the provider were not ended")
+				}
+			}
+			inner := newTestOIDCTokenStore(t)
+			store := inner
+			browser := answerCallback
+			if tt.duringSave {
+				store = saveHookStore{TokenStore: inner, onSave: end}
+			} else {
+				browser = func(authURL string) error {
+					end()
+					return answerCallback(authURL)
+				}
+			}
+			issuer := tokenIssuer(t).URL
+			svc = loginService(t, store, browser, &OIDCProviderEntry{Issuer: issuer, Exec: script, AutoRefresh: 3600})
+
+			result := loginResult(t, svc, "p")
+			require.NoError(t, <-ended)
+			assert.False(t, result.Success)
+			assert.Contains(t, result.Error, "logged out, renamed or deleted during the sign-in")
+			_, err := inner.Load(issuer)
+			assert.ErrorIs(t, err, oidc.ErrTokenNotFound, "the tokens are still stored")
+			assert.False(t, scriptRan(), "the script ran")
+			assert.False(t, refreshRuns(svc), "the auto-refresh started")
+		})
+	}
+}
+
+// TestOIDCService_LogoutDuringTokenUse proves an operation that has loaded the
+// tokens when the provider is logged out fails: a refresh does not store new
+// tokens, and no process starts with the loaded ones.
+func TestOIDCService_LogoutDuringTokenUse(t *testing.T) {
+	tests := []struct {
+		name string
+		use  func(svc *OIDCService, script, program string) error
+	}{
+		{name: "refresh", use: func(svc *OIDCService, _, _ string) error { _, err := svc.RefreshToken("p"); return err }},
+		{name: "script", use: func(svc *OIDCService, script, _ string) error { _, err := svc.ExecuteScript("p", script); return err }},
+		{name: "program", use: func(svc *OIDCService, _, program string) error {
+			_, err := svc.ExecuteProgram("p", program)
+			return err
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			script, scriptRan := markerScript(t)
+			program := filepath.Join(t.TempDir(), "program")
+			require.NoError(t, os.WriteFile(program, []byte("#!/bin/sh\n"+script+"\n"), 0o700))
+			issuer, store := tokenIssuer(t).URL, newTestOIDCTokenStore(t)
+			require.NoError(t, store.Save(issuer, &oidc.TokenResponse{AccessToken: "at", RefreshToken: "rt"}))
+			svc := NewOIDCService(nil)
+			svc.SetTokenStore(loadHookStore{TokenStore: store, onLoad: func() { assert.NoError(t, svc.Logout("p")) }})
+			require.NoError(t, svc.AddProvider(&OIDCProviderEntry{Name: "p", Issuer: issuer, ClientID: "cid"}))
+
+			assert.ErrorIs(t, tt.use(svc, script, program), errOIDCLoginEnded)
+			_, err := store.Load(issuer)
+			assert.ErrorIs(t, err, oidc.ErrTokenNotFound, "tokens were stored after the logout")
+			assert.False(t, scriptRan(), "a process started after the logout")
+		})
+	}
+}
+
+// TestOIDCService_refreshLoop_StoppedDuringRefresh proves a loop that is
+// stopped while it refreshes does not run the script of that round.
+func TestOIDCService_refreshLoop_StoppedDuringRefresh(t *testing.T) {
+	script, scriptRan := markerScript(t)
+	entry := &OIDCProviderEntry{Name: "p", Issuer: tokenIssuer(t).URL, ClientID: "cid", Exec: script, AutoRefresh: 1}
+	store := newTestOIDCTokenStore(t)
+	require.NoError(t, store.Save(entry.Issuer, &oidc.TokenResponse{AccessToken: "at", RefreshToken: "rt"}))
+	svc := NewOIDCService(nil)
+	svc.SetTokenStore(loadHookStore{TokenStore: store, onLoad: func() { assert.NoError(t, svc.StopAutoRefresh("p")) }})
+	require.NoError(t, svc.AddProvider(entry))
+	require.NoError(t, svc.StartAutoRefresh("p"))
+	svc.refreshMu.Lock()
+	proc := svc.refreshProcs["p"]
+	svc.refreshMu.Unlock()
+
+	require.Eventually(t, func() bool { return !proc.status.Load().Running },
+		10*time.Second, 20*time.Millisecond, "the loop did not exit")
+	assert.False(t, scriptRan(), "the script ran after the stop")
+}
+
+// TestOIDCService_Login_AWSProviderDeleted proves an AWS login fails when its
+// provider is deleted meanwhile: before the credentials are handed out the
+// command does not start, and a command that has started is ended.
+func TestOIDCService_Login_AWSProviderDeleted(t *testing.T) {
+	for _, commandRuns := range []bool{false, true} {
+		t.Run(fmt.Sprintf("command runs %t", commandRuns), func(t *testing.T) {
+			svc := NewOIDCService(nil)
+			started := filepath.Join(t.TempDir(), "started")
+			hasStarted := func() bool { _, err := os.Stat(started); return err == nil }
+			remove := func() { assert.NoError(t, svc.DeleteProvider("p")) }
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if !commandRuns {
+					remove()
+				}
+				w.Header().Set("Content-Type", "application/json")
+				assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{
+					"access_token": map[string]any{
+						"access_key_id":     "test-id",
+						"secret_access_key": "test-value",
+						"session_token":     "test-session",
+						"expiration":        time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+					},
+					"token_type":    "DPoP",
+					"expires_in":    900,
+					"refresh_token": "rt",
+				}))
+			}))
+			defer server.Close()
+
+			// The AWS flow opens its own listener, so the port is only picked here.
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			addr := listener.Addr().(*net.TCPAddr)
+			require.NoError(t, listener.Close())
+			svc.SetCallback("127.0.0.1", addr.Port)
+			svc.SetAWSEndpointOverrides("", server.URL)
+			svc.SetBrowserOpen(answerCallback)
+			require.NoError(t, svc.AddProvider(&OIDCProviderEntry{
+				Name: "p", Type: OIDCProviderTypeAWS, AWSRegion: "us-east-1", AWSOutput: handlers.ModeExec,
+				Exec: ": > '" + started + "'; exec sleep 60", AutoRefresh: 3600,
+			}))
+
+			removed := make(chan struct{})
+			go func() {
+				defer close(removed)
+				if commandRuns && assert.Eventually(t, hasStarted, 20*time.Second, 20*time.Millisecond) {
+					remove()
+				}
+			}()
+			begin := time.Now()
+			result := loginResult(t, svc, "p")
+			<-removed
+			assert.False(t, result.Success)
+			assert.Less(t, time.Since(begin), 50*time.Second, "the command was not ended")
+			assert.Equal(t, commandRuns, hasStarted(), "command")
+			assert.False(t, refreshRuns(svc), "the auto-refresh started")
+		})
+	}
 }

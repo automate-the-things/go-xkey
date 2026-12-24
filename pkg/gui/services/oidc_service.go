@@ -15,6 +15,7 @@ package services
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -210,21 +211,34 @@ type OIDCService struct {
 	dataDir       string
 	backend       xkms.StorageBackend
 	backendPrefix string
-	// tokenStoreMu guards tokenStore and tokenStoreChanges. It is a leaf
-	// lock, held only for the read or the replacement of the fields: never
-	// during a store call, and no other lock is taken under it.
+	// Lock order: tokenWriteMu, then providersMu, then refreshMu, then
+	// tokenStoreMu. A caller can skip a lock, but never takes an earlier one
+	// while it holds a later one.
+	//
+	// tokenWriteMu makes the check and the save of a login or a refresh one
+	// step for Logout, whose delete then either follows the save or prevents
+	// it. It is the only one of the four that is held during a store call.
+	//
+	// tokenStoreMu guards tokenStore, tokenStoreChanges and logins. It is
+	// also held from the check of a tokenUse to the start of the process or
+	// the registration of the refresh loop that depends on it, but never
+	// while that process runs, nor during a store call, a network call or the
+	// browser.
+	tokenWriteMu sync.Mutex
 	tokenStoreMu sync.Mutex
 	tokenStore   oidc.TokenStore
 	// tokenStoreChanges counts the calls of SetTokenStore, so that a login
 	// can tell whether the store it took is still the active one.
 	tokenStoreChanges uint64
-	providers         map[string]*OIDCProviderEntry
-	providersMu       sync.RWMutex
-	refreshProcs      map[string]*refreshProcess
-	refreshMu         sync.Mutex
-	browserOpen       BrowserOpenFunc
-	callback          oidc.Callback
-	callbackErr       error
+	// logins has the state of the logins of each provider, by its name.
+	logins       map[string]*providerLogins
+	providers    map[string]*OIDCProviderEntry
+	providersMu  sync.RWMutex
+	refreshProcs map[string]*refreshProcess
+	refreshMu    sync.Mutex
+	browserOpen  BrowserOpenFunc
+	callback     oidc.Callback
+	callbackErr  error
 
 	// awsAuthorizeEndpoint and awsTokenEndpoint override the AWS sign-in
 	// endpoints Login uses for OIDCProviderTypeAWS providers; empty means
@@ -237,6 +251,10 @@ type OIDCService struct {
 	// of oidc.BindCallback, for the addresses the login would bind. Set only
 	// by tests; nil in production.
 	bindCallback func(addrs []string) ([]net.Listener, error)
+
+	// beforeStart runs between the check of a tokenUse and the start that
+	// depends on it. Set only by tests; nil in production.
+	beforeStart func()
 }
 
 // NewOIDCService creates a new OIDCService.
@@ -379,49 +397,186 @@ func (s *OIDCService) SetTokenStore(store oidc.TokenStore) {
 // takes it once, checks that value and uses that same value, because the
 // field can be replaced at any time.
 func (s *OIDCService) currentTokenStore() oidc.TokenStore {
-	store, _ := s.tokenStoreAndChanges()
-	return store
-}
-
-// tokenStoreAndChanges returns the token store together with the number of
-// times it was set. While that number stays the same, the store is still the
-// active one.
-func (s *OIDCService) tokenStoreAndChanges() (oidc.TokenStore, uint64) {
 	s.tokenStoreMu.Lock()
 	defer s.tokenStoreMu.Unlock()
-	return s.tokenStore, s.tokenStoreChanges
+	return s.tokenStore
 }
 
-// storeChanged returns nil while the token store that was taken when
-// SetTokenStore had been called changes times is still the active one, and
-// ErrOIDCTokenStoreUnavailable otherwise. The error ends with detail, which
-// says when the change was noticed and where the tokens are.
-func (s *OIDCService) storeChanged(changes uint64, detail string) error {
-	if _, now := s.tokenStoreAndChanges(); now == changes {
-		return nil
+// errOIDCLoginEnded reports work whose login no longer counts.
+var errOIDCLoginEnded = &MessageError{Msg: "oidc_service: the login no longer counts"}
+
+// providerLogins is the state of the logins of one provider.
+type providerLogins struct {
+	// live is canceled by end when the provider is logged out, renamed or
+	// deleted.
+	live context.Context
+	end  context.CancelFunc
+	// completed counts the logins that have succeeded.
+	completed uint64
+}
+
+// tokenUse is what an operation on the tokens of a provider depends on, as it
+// was when the operation began. The operation has lost its basis when the
+// token store was set again, when the provider was logged out, renamed or
+// deleted, or when a newer login of the provider was completed.
+type tokenUse struct {
+	provider string
+	changes  uint64 // tokenStoreChanges
+	live     context.Context
+	login    uint64 // providerLogins.completed
+	// anyStore is set for AWS logins, which do not use the token store.
+	anyStore bool
+	// signIn is set until the login of this use is completed. The last login
+	// to complete is the one that counts, so others do not end a sign-in.
+	signIn bool
+}
+
+// beginTokenUse returns the token store, nil when there is none, and the
+// basis of an operation on the tokens of the named provider. A caller that
+// also looks the provider up does so afterwards, so that a deletion in
+// between is noticed.
+func (s *OIDCService) beginTokenUse(provider string) (oidc.TokenStore, *tokenUse) {
+	s.tokenStoreMu.Lock()
+	defer s.tokenStoreMu.Unlock()
+	logins := s.logins[provider]
+	if logins == nil {
+		logins = &providerLogins{}
+		logins.live, logins.end = context.WithCancel(context.Background())
+		if s.logins == nil {
+			s.logins = make(map[string]*providerLogins)
+		}
+		s.logins[provider] = logins
 	}
-	return &SentinelCauseError{
-		Sentinel: ErrOIDCTokenStoreUnavailable,
-		Cause:    &MessageError{Msg: "it was removed or replaced " + detail},
+	return s.tokenStore, &tokenUse{
+		provider: provider,
+		changes:  s.tokenStoreChanges,
+		live:     logins.live,
+		login:    logins.completed,
 	}
 }
 
-// saveTokens writes tokens to store and then checks that store, taken when
-// SetTokenStore had been called changes times, is still the active one. It
-// returns both errors when the write failed and the store changed.
+// endLogins ends every use of the tokens of the named provider that has begun.
+func (s *OIDCService) endLogins(provider string) {
+	s.tokenStoreMu.Lock()
+	defer s.tokenStoreMu.Unlock()
+	if logins := s.logins[provider]; logins != nil {
+		logins.end()
+		delete(s.logins, provider)
+	}
+}
+
+// endAllLogins ends every use of the tokens of any provider that has begun,
+// and returns the token store, nil when there is none.
+func (s *OIDCService) endAllLogins() oidc.TokenStore {
+	s.tokenStoreMu.Lock()
+	defer s.tokenStoreMu.Unlock()
+	for _, logins := range s.logins {
+		logins.end()
+	}
+	clear(s.logins)
+	return s.tokenStore
+}
+
+// checkLocked returns nil while use has its basis, and otherwise an error
+// that ends with detail, which says when the change was noticed and where the
+// tokens are. The caller holds tokenStoreMu.
+func (s *OIDCService) checkLocked(use *tokenUse, detail string) error {
+	switch {
+	case !use.anyStore && use.changes != s.tokenStoreChanges:
+		return &SentinelCauseError{
+			Sentinel: ErrOIDCTokenStoreUnavailable,
+			Cause:    &MessageError{Msg: "it was removed or replaced " + detail},
+		}
+	case use.live.Err() != nil:
+		return &SentinelCauseError{
+			Sentinel: errOIDCLoginEnded,
+			Cause:    &MessageError{Msg: "the provider was logged out, renamed or deleted " + detail},
+		}
+	case !use.signIn && use.login != s.logins[use.provider].completed:
+		return &SentinelCauseError{
+			Sentinel: errOIDCLoginEnded,
+			Cause:    &MessageError{Msg: "a newer login was completed " + detail},
+		}
+	}
+	return nil
+}
+
+// checkUse is checkLocked for a caller that does not hold tokenStoreMu.
+func (s *OIDCService) checkUse(use *tokenUse, detail string) error {
+	s.tokenStoreMu.Lock()
+	defer s.tokenStoreMu.Unlock()
+	return s.checkLocked(use, detail)
+}
+
+// finishUse checks use after its tokens were written. A sign-in that still has
+// its basis is then the login that counts, and ends the work that waits for an
+// older one.
+func (s *OIDCService) finishUse(use *tokenUse, detail string) error {
+	s.tokenStoreMu.Lock()
+	defer s.tokenStoreMu.Unlock()
+	if err := s.checkLocked(use, detail); err != nil {
+		return err
+	}
+	if use.signIn {
+		logins := s.logins[use.provider]
+		logins.completed++
+		use.login, use.signIn = logins.completed, false
+	}
+	return nil
+}
+
+// startWith calls start while use has its basis, and returns the error of the
+// check otherwise. Nothing can end the use between the check and the end of
+// start, so start must not block and must not take a lock of the service.
+func (s *OIDCService) startWith(use *tokenUse, detail string, start func()) error {
+	s.tokenStoreMu.Lock()
+	defer s.tokenStoreMu.Unlock()
+	if err := s.checkLocked(use, detail); err != nil {
+		return err
+	}
+	if s.beforeStart != nil {
+		s.beforeStart()
+	}
+	start()
+	return nil
+}
+
+// runCommand starts cmd while use has its basis and waits for it. checkErr is
+// set when the use had ended and cmd was not started.
+func (s *OIDCService) runCommand(cmd *exec.Cmd, use *tokenUse) (runErr, checkErr error) {
+	checkErr = s.startWith(use, "before the script started", func() { runErr = cmd.Start() })
+	if checkErr == nil && runErr == nil {
+		runErr = cmd.Wait()
+	}
+	return runErr, checkErr
+}
+
+// saveTokens writes the tokens of use to store, unless the provider was logged
+// out or deleted or has a newer login. A store that is no longer the active one
+// is still written, and reported after the write: a refresh has already used up
+// the old refresh token. Both errors are returned when the write failed and
+// the use has ended.
 //
 // Tokens saved to a store that was replaced during the save stay there. A
 // store has no conditional delete, and the new store can share its storage, so
 // taking them back could remove tokens that others wrote.
-func (s *OIDCService) saveTokens(store oidc.TokenStore, changes uint64, issuer string, tokens *oidc.TokenResponse, during string) error {
+func (s *OIDCService) saveTokens(store oidc.TokenStore, use *tokenUse, issuer string, tokens *oidc.TokenResponse, during string) error {
+	s.tokenWriteMu.Lock()
+	defer s.tokenWriteMu.Unlock()
+
+	provider := *use
+	provider.anyStore = true
+	if err := s.checkUse(&provider, during+"; the tokens were not stored"); err != nil {
+		return err
+	}
 	if err := store.Save(issuer, tokens); err != nil {
 		saveErr := &WrappedError{Msg: oidcTokenSaveContext, Err: err}
-		if changedErr := s.storeChanged(changes, during); changedErr != nil {
-			return errors.Join(saveErr, changedErr)
+		if endedErr := s.checkUse(use, during); endedErr != nil {
+			return errors.Join(saveErr, endedErr)
 		}
 		return saveErr
 	}
-	return s.storeChanged(changes, during+"; the tokens may still be in the previous store")
+	return s.finishUse(use, during+"; the tokens may still be in the previous store")
 }
 
 // SetContext is called by the Wails startup lifecycle hook.
@@ -442,12 +597,14 @@ func (s *OIDCService) SetAWSEndpointOverrides(authorizeURL, tokenURL string) {
 	s.awsTokenEndpoint = tokenURL
 }
 
-// Close stops all background refresh goroutines and closes the token store.
+// Close ends all waiting work, stops all background refresh goroutines and
+// closes the token store.
 func (s *OIDCService) Close() error {
+	store := s.endAllLogins()
 	if err := s.StopAllRefresh(); err != nil {
 		s.log.Warn("failed to stop all refresh processes", "error", err)
 	}
-	if store := s.currentTokenStore(); store != nil {
+	if store != nil {
 		return store.Close()
 	}
 	return nil
@@ -618,6 +775,7 @@ func (s *OIDCService) UpdateProvider(name string, entry *OIDCProviderEntry) erro
 	// If renaming, remove old key.
 	if entry.Name != name {
 		delete(s.providers, name)
+		s.endLogins(name)
 	}
 
 	cpy := *entry
@@ -631,10 +789,13 @@ func (s *OIDCService) DeleteProvider(name string) error {
 		return ErrOIDCProviderNameRequired
 	}
 
-	// Stop refresh first (outside provider lock to avoid deadlock).
-	if err := s.StopAutoRefresh(name); err != nil {
-		s.log.Warn("failed to stop auto-refresh before deleting provider", "provider", name, "error", err)
-	}
+	// Stop refresh last, after the unlock below: once the provider is gone and
+	// its logins have ended, no loop can be registered after the stop.
+	defer func() {
+		if err := s.StopAutoRefresh(name); err != nil {
+			s.log.Warn("failed to stop auto-refresh of deleted provider", "provider", name, "error", err)
+		}
+	}()
 
 	s.providersMu.Lock()
 	defer s.providersMu.Unlock()
@@ -644,6 +805,7 @@ func (s *OIDCService) DeleteProvider(name string) error {
 	}
 
 	delete(s.providers, name)
+	s.endLogins(name)
 	return s.saveProviders()
 }
 
@@ -676,6 +838,8 @@ func (s *OIDCService) DiscoverProvider(issuer string) (*oidc.Provider, error) {
 
 // Login initiates a browser-based OIDC login with PKCE for the named provider.
 func (s *OIDCService) Login(providerName string) (*OIDCLoginResult, error) {
+	store, use := s.beginTokenUse(providerName)
+	use.signIn = true
 	entry, err := s.GetProvider(providerName)
 	if err != nil {
 		s.log.Warn("login failed: provider lookup", "provider", providerName, "error", err)
@@ -683,7 +847,7 @@ func (s *OIDCService) Login(providerName string) (*OIDCLoginResult, error) {
 	}
 
 	if entry.Type == OIDCProviderTypeAWS {
-		return s.loginAWS(providerName, entry)
+		return s.loginAWS(use, entry)
 	}
 
 	// A configuration that failed to load is not replaced by the built-in
@@ -695,7 +859,6 @@ func (s *OIDCService) Login(providerName string) (*OIDCLoginResult, error) {
 
 	// The script and the auto-refresh read the tokens from the store, so a
 	// login without one cannot succeed: it is refused before the browser opens.
-	store, storeChanges := s.tokenStoreAndChanges()
 	if store == nil {
 		s.log.Warn("login refused: token store unavailable", "provider", providerName)
 		return &OIDCLoginResult{Success: false, Error: ErrOIDCTokenStoreUnavailable.Error()}, nil
@@ -889,10 +1052,11 @@ func (s *OIDCService) Login(providerName string) (*OIDCLoginResult, error) {
 
 	// Store tokens. The auto-refresh and every later use read them from the
 	// active store, so a login whose tokens are not there has failed: the
-	// store can have been removed or replaced during the sign-in.
-	storeErr := s.storeChanged(storeChanges, "during the sign-in; the tokens were not stored")
+	// store can have been removed or replaced during the sign-in. So has a
+	// login whose provider was logged out, renamed or deleted meanwhile.
+	storeErr := s.checkUse(use, "during the sign-in; the tokens were not stored")
 	if storeErr == nil {
-		storeErr = s.saveTokens(store, storeChanges, entry.Issuer, tokenResp, "during the sign-in")
+		storeErr = s.saveTokens(store, use, entry.Issuer, tokenResp, "during the sign-in")
 	}
 	if storeErr != nil {
 		s.log.Warn("login failed: token store", "provider", providerName, "error", storeErr)
@@ -904,12 +1068,12 @@ func (s *OIDCService) Login(providerName string) (*OIDCLoginResult, error) {
 
 	// Execute script if configured.
 	if entry.Exec != "" {
-		go s.runTokenScript(&storedTokens{provider: providerName, entry: entry, tokens: tokenResp, changes: storeChanges}, entry.Exec)
+		go s.runTokenScript(&storedTokens{use: use, entry: entry, tokens: tokenResp}, entry.Exec)
 	}
 
 	// Start auto-refresh if configured.
 	if entry.AutoRefresh > 0 && tokenResp.RefreshToken != "" {
-		go s.startLoginRefresh(providerName, storeChanges)
+		go s.startLoginRefresh(use)
 	}
 
 	return &OIDCLoginResult{Success: true, Token: info}, nil
@@ -920,7 +1084,9 @@ func (s *OIDCService) Login(providerName string) (*OIDCLoginResult, error) {
 // calls -- writes the resulting credentials through the provider's
 // configured output mode, and returns the outcome in the OIDCLoginResult
 // shape used by every provider type.
-func (s *OIDCService) loginAWS(providerName string, entry *OIDCProviderEntry) (*OIDCLoginResult, error) {
+func (s *OIDCService) loginAWS(use *tokenUse, entry *OIDCProviderEntry) (*OIDCLoginResult, error) {
+	providerName := use.provider
+	use.anyStore = true
 	if entry.AWSRegion == "" {
 		return &OIDCLoginResult{Success: false, Error: ErrOIDCAWSRegionRequired.Error()}, nil
 	}
@@ -963,7 +1129,20 @@ func (s *OIDCService) loginAWS(providerName string, entry *OIDCProviderEntry) (*
 		s.log.Warn("AWS login failed: output handler", "provider", providerName, "error", err)
 		return &OIDCLoginResult{Success: false, Error: err.Error()}, nil
 	}
-	if handleErr := handler.Handle(ctx, tokenData); handleErr != nil {
+	// The credentials are not written for a provider that was logged out,
+	// renamed or deleted during the sign-in. The canceled context keeps the
+	// handler from starting its command, and ends one that has started.
+	handleErr := s.checkUse(use, "during the sign-in; the credentials were not written")
+	if handleErr == nil {
+		handleCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		defer context.AfterFunc(use.live, cancel)()
+		handleErr = handler.Handle(handleCtx, tokenData)
+	}
+	if handleErr == nil {
+		handleErr = s.finishUse(use, "during the sign-in; the credentials may already be written")
+	}
+	if handleErr != nil {
 		s.log.Warn("AWS login failed: writing credentials", "provider", providerName, "error", handleErr)
 		return &OIDCLoginResult{Success: false, Error: handleErr.Error()}, nil
 	}
@@ -990,7 +1169,7 @@ func (s *OIDCService) loginAWS(providerName string, entry *OIDCProviderEntry) (*
 				s.log.Warn("AWS auto-refresh start failed: client", "provider", providerName, "error", clientErr)
 				return
 			}
-			if startErr := s.startAWSAutoRefresh(providerName, entry, client, result.TokenResponse.RefreshToken); startErr != nil {
+			if startErr := s.startAWSRefreshOf(use, entry, client, result.TokenResponse.RefreshToken); startErr != nil {
 				s.log.Warn("AWS auto-refresh start failed", "provider", providerName, "error", startErr)
 			}
 		}()
@@ -1034,12 +1213,22 @@ func (s *OIDCService) awsTokenInfo(providerName string, entry *OIDCProviderEntry
 	return info
 }
 
-// startAWSAutoRefresh starts a goroutine-based refresh loop for an AWS
+// startAWSAutoRefresh starts the AWS refresh loop for a refresh token that
+// belongs to no login of this service.
+func (s *OIDCService) startAWSAutoRefresh(providerName string, entry *OIDCProviderEntry, client *oidcaws.Client, refreshToken string) error {
+	_, use := s.beginTokenUse(providerName)
+	use.anyStore = true
+	return s.startAWSRefreshOf(use, entry, client, refreshToken)
+}
+
+// startAWSRefreshOf starts a goroutine-based refresh loop for an AWS
 // provider, sharing the refreshProcs bookkeeping (status, cancellation)
 // StartAutoRefresh uses for standard OIDC providers, but refreshing AWS
 // credentials through oidcaws.RefreshCredentials instead of the standard
-// token store.
-func (s *OIDCService) startAWSAutoRefresh(providerName string, entry *OIDCProviderEntry, client *oidcaws.Client, refreshToken string) error {
+// token store. It starts nothing when use, the login of the refresh token, has
+// ended.
+func (s *OIDCService) startAWSRefreshOf(use *tokenUse, entry *OIDCProviderEntry, client *oidcaws.Client, refreshToken string) error {
+	providerName := use.provider
 	if entry.AutoRefresh <= 0 {
 		return ErrOIDCAutoRefreshDisabled
 	}
@@ -1054,7 +1243,9 @@ func (s *OIDCService) startAWSAutoRefresh(providerName string, entry *OIDCProvid
 	refreshCtx, cancel := context.WithCancel(context.Background())
 	proc := &refreshProcess{provider: providerName, cancel: cancel}
 	proc.status.Store(&OIDCRefreshStatus{Provider: providerName, Running: true})
-	s.refreshProcs[providerName] = proc
+	if err := s.registerRefresh(proc, use); err != nil {
+		return err
+	}
 
 	go s.awsRefreshLoop(refreshCtx, proc, entry, client, refreshToken)
 
@@ -1083,6 +1274,8 @@ func (s *OIDCService) awsRefreshLoop(ctx context.Context, proc *refreshProcess, 
 
 		case <-ticker.C:
 			tokenResp, nextRefreshToken, err := oidcaws.RefreshCredentials(ctx, client, refreshToken)
+			// A loop that was stopped meanwhile writes no credentials.
+			err = cmp.Or(err, ctx.Err())
 
 			status := proc.status.Load()
 			if status == nil {
@@ -1210,17 +1403,14 @@ func (s *OIDCService) GetAccessToken(providerName string) (string, error) {
 
 // storedTokens are the tokens that a login or a refresh has just stored.
 type storedTokens struct {
-	provider string
-	entry    *OIDCProviderEntry
-	tokens   *oidc.TokenResponse
-	// changes is the number of SetTokenStore calls when the store of the
-	// tokens was taken; see storeChanged.
-	changes uint64
+	use    *tokenUse
+	entry  *OIDCProviderEntry
+	tokens *oidc.TokenResponse
 }
 
 // RefreshToken refreshes the access token for the named provider. It fails
 // with ErrOIDCTokenStoreUnavailable when the token store is removed or
-// replaced meanwhile.
+// replaced meanwhile, and stores nothing when the provider is logged out.
 func (s *OIDCService) RefreshToken(providerName string) (*OIDCTokenInfo, error) {
 	stored, err := s.refreshStoredTokens(providerName)
 	if err != nil {
@@ -1232,12 +1422,12 @@ func (s *OIDCService) RefreshToken(providerName string) (*OIDCTokenInfo, error) 
 // refreshStoredTokens refreshes the tokens of the named provider, saves them
 // to the store they were loaded from, and returns them.
 func (s *OIDCService) refreshStoredTokens(providerName string) (*storedTokens, error) {
+	store, use := s.beginTokenUse(providerName)
 	entry, err := s.GetProvider(providerName)
 	if err != nil {
 		return nil, err
 	}
 
-	store, storeChanges := s.tokenStoreAndChanges()
 	if store == nil {
 		return nil, ErrOIDCTokenStoreUnavailable
 	}
@@ -1305,21 +1495,25 @@ func (s *OIDCService) refreshStoredTokens(providerName string) (*storedTokens, e
 		newTokens.DPoPKeyPEM = tokenResp.DPoPKeyPEM
 	}
 
-	if storeErr := s.saveTokens(store, storeChanges, entry.Issuer, newTokens, "during the refresh"); storeErr != nil {
+	if storeErr := s.saveTokens(store, use, entry.Issuer, newTokens, "during the refresh"); storeErr != nil {
 		s.log.Warn("failed to store refreshed tokens", "provider", providerName, "error", storeErr)
 		return nil, storeErr
 	}
 
-	return &storedTokens{provider: providerName, entry: entry, tokens: newTokens, changes: storeChanges}, nil
+	return &storedTokens{use: use, entry: entry, tokens: newTokens}, nil
 }
 
-// Logout clears stored tokens for the named provider.
+// Logout clears stored tokens for the named provider. It also ends a login or
+// refresh of the provider that is still going on, and the script and refresh
+// loop that wait to start after one.
 func (s *OIDCService) Logout(providerName string) error {
 	entry, err := s.GetProvider(providerName)
 	if err != nil {
 		return err
 	}
 
+	// End the logins first: then no loop can be registered after the stop.
+	s.endLogins(providerName)
 	if err := s.StopAutoRefresh(providerName); err != nil {
 		s.log.Warn("failed to stop auto-refresh during logout", "provider", providerName, "error", err)
 	}
@@ -1329,6 +1523,9 @@ func (s *OIDCService) Logout(providerName string) error {
 		return ErrOIDCTokenStoreUnavailable
 	}
 
+	// After a save that has begun, so that its tokens are deleted too.
+	s.tokenWriteMu.Lock()
+	defer s.tokenWriteMu.Unlock()
 	if err := store.Delete(entry.Issuer); err != nil {
 		// Treat "not found" as success.
 		if errors.Is(err, oidc.ErrTokenNotFound) {
@@ -1365,23 +1562,32 @@ func (s *OIDCService) GetAllTokens() []OIDCTokenInfo {
 
 // StartAutoRefresh starts a goroutine-based refresh loop for the named provider.
 func (s *OIDCService) StartAutoRefresh(providerName string) error {
-	return s.startAutoRefresh(providerName, nil)
+	_, use := s.beginTokenUse(providerName)
+	return s.startAutoRefresh(use)
 }
 
-// startLoginRefresh starts the refresh loop after a login, unless the token
-// store of the login, taken at changes, is no longer the active one.
-func (s *OIDCService) startLoginRefresh(providerName string, changes uint64) {
-	err := s.startAutoRefresh(providerName, func() error {
-		return s.storeChanged(changes, "after the sign-in")
-	})
-	if err != nil {
-		s.log.Warn("auto-refresh start failed", "provider", providerName, "error", err)
+// startLoginRefresh starts the refresh loop after the login of use, unless
+// that login no longer counts.
+func (s *OIDCService) startLoginRefresh(use *tokenUse) {
+	if err := s.startAutoRefresh(use); err != nil {
+		s.log.Warn("auto-refresh start failed", "provider", use.provider, "error", err)
 	}
 }
 
-// startAutoRefresh starts the refresh loop. It calls ready, unless that is
-// nil, right before it registers the loop, and starts nothing when ready fails.
-func (s *OIDCService) startAutoRefresh(providerName string, ready func() error) error {
+// registerRefresh adds proc to the running refresh loops, or cancels it when
+// use has ended. The caller holds refreshMu.
+func (s *OIDCService) registerRefresh(proc *refreshProcess, use *tokenUse) error {
+	err := s.startWith(use, "before the refresh started", func() { s.refreshProcs[proc.provider] = proc })
+	if err != nil {
+		proc.cancel()
+	}
+	return err
+}
+
+// startAutoRefresh starts the refresh loop of the provider of use. It starts
+// nothing when use has ended.
+func (s *OIDCService) startAutoRefresh(use *tokenUse) error {
+	providerName := use.provider
 	entry, err := s.GetProvider(providerName)
 	if err != nil {
 		return err
@@ -1398,12 +1604,6 @@ func (s *OIDCService) startAutoRefresh(providerName string, ready func() error) 
 		return ErrOIDCRefreshAlreadyRunning
 	}
 
-	if ready != nil {
-		if err := ready(); err != nil {
-			return err
-		}
-	}
-
 	refreshCtx, cancel := context.WithCancel(context.Background())
 
 	proc := &refreshProcess{
@@ -1417,7 +1617,9 @@ func (s *OIDCService) startAutoRefresh(providerName string, ready func() error) 
 	}
 	proc.status.Store(initialStatus)
 
-	s.refreshProcs[providerName] = proc
+	if err := s.registerRefresh(proc, use); err != nil {
+		return err
+	}
 
 	go s.refreshLoop(refreshCtx, proc, entry)
 
@@ -1497,13 +1699,14 @@ func (s *OIDCService) ExecuteScript(providerName string, script string) (*OIDCEx
 		return nil, ErrOIDCExecEmpty
 	}
 
+	store, use := s.beginTokenUse(providerName)
 	entry, err := s.GetProvider(providerName)
 	if err != nil {
 		return &OIDCExecResult{Success: false, Error: err.Error()}, err
 	}
 
 	var tokenResp *oidc.TokenResponse
-	if store := s.currentTokenStore(); store != nil {
+	if store != nil {
 		var loadErr error
 		tokenResp, loadErr = store.Load(entry.Issuer)
 		if loadErr != nil {
@@ -1511,26 +1714,22 @@ func (s *OIDCService) ExecuteScript(providerName string, script string) (*OIDCEx
 		}
 	}
 
-	return s.runScript(providerName, entry, script, tokenResp, nil)
+	return s.runScript(&storedTokens{use: use, entry: entry, tokens: tokenResp}, script)
 }
 
 // runTokenScript runs the script of a login or a refresh with the tokens that
-// it stored, unless their store is no longer the active one. It does not read
-// the store again.
+// it stored, unless that login no longer counts. It does not read the store
+// again.
 func (s *OIDCService) runTokenScript(stored *storedTokens, script string) {
-	_, err := s.runScript(stored.provider, stored.entry, script, stored.tokens, func() error {
-		return s.storeChanged(stored.changes, "before the script started")
-	})
-	if err != nil {
-		s.log.Warn("token script failed", "provider", stored.provider, "error", err)
+	if _, err := s.runScript(stored, script); err != nil {
+		s.log.Warn("token script failed", "provider", stored.use.provider, "error", err)
 	}
 }
 
-// runScript runs script with tokenResp, which can be nil. It calls ready,
-// unless that is nil, right before the script starts, and does not start it
-// when ready fails.
-func (s *OIDCService) runScript(providerName string, entry *OIDCProviderEntry, script string, tokenResp *oidc.TokenResponse, ready func() error) (*OIDCExecResult, error) {
-	payload := s.buildExecPayload(providerName, entry, tokenResp)
+// runScript runs script with the given tokens, which can be nil, unless their
+// use has ended.
+func (s *OIDCService) runScript(stored *storedTokens, script string) (*OIDCExecResult, error) {
+	payload := s.buildExecPayload(stored.use.provider, stored.entry, stored.tokens)
 	payloadJSON, err := json.Marshal(payload)
 	if err != nil {
 		return &OIDCExecResult{Success: false, Error: "failed to marshal payload"}, &SentinelCauseError{Sentinel: ErrOIDCExecFailed, Cause: err}
@@ -1559,12 +1758,10 @@ func (s *OIDCService) runScript(providerName string, entry *OIDCProviderEntry, s
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
-	if ready != nil {
-		if err := ready(); err != nil {
-			return &OIDCExecResult{Success: false, Error: err.Error()}, err
-		}
+	runErr, checkErr := s.runCommand(cmd, stored.use)
+	if checkErr != nil {
+		return &OIDCExecResult{Success: false, Error: checkErr.Error()}, checkErr
 	}
-	runErr := cmd.Run()
 	exitCode := 0
 	if runErr != nil {
 		if exitErr, ok := runErr.(*exec.ExitError); ok {
@@ -1596,13 +1793,14 @@ func (s *OIDCService) ExecuteProgram(providerName string, programPath string) (*
 		return nil, ErrOIDCExecEmpty
 	}
 
+	store, use := s.beginTokenUse(providerName)
 	entry, err := s.GetProvider(providerName)
 	if err != nil {
 		return &OIDCExecResult{Success: false, Error: err.Error()}, err
 	}
 
 	var tokenResp *oidc.TokenResponse
-	if store := s.currentTokenStore(); store != nil {
+	if store != nil {
 		var loadErr error
 		tokenResp, loadErr = store.Load(entry.Issuer)
 		if loadErr != nil {
@@ -1639,7 +1837,10 @@ func (s *OIDCService) ExecuteProgram(providerName string, programPath string) (*
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
-	runErr := cmd.Run()
+	runErr, checkErr := s.runCommand(cmd, use)
+	if checkErr != nil {
+		return &OIDCExecResult{Success: false, Error: checkErr.Error()}, checkErr
+	}
 	exitCode := 0
 	if runErr != nil {
 		if exitErr, ok := runErr.(*exec.ExitError); ok {
@@ -1874,6 +2075,8 @@ func (s *OIDCService) refreshLoop(ctx context.Context, proc *refreshProcess, ent
 
 		case <-ticker.C:
 			stored, err := s.refreshStoredTokens(proc.provider)
+			// A loop that was stopped meanwhile runs no script.
+			err = cmp.Or(err, ctx.Err())
 
 			status := proc.status.Load()
 			if status == nil {
