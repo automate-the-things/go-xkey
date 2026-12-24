@@ -617,12 +617,11 @@ func TestCTAPHIDClient_RegisterAndSign(t *testing.T) {
 
 	touches := 0
 	client, err := newCTAPHIDClient(conn, func() (bool, error) {
-		if !presenceHandler.HasPending() {
-			return false, nil
+		approved := presenceHandler.Approve()
+		if approved {
+			touches++
 		}
-		touches++
-		presenceHandler.Approve()
-		return true, nil
+		return approved, nil
 	})
 	require.NoError(t, err)
 	require.NotEqual(t, broadcastCID, client.cid, "INIT should allocate a channel")
@@ -960,8 +959,9 @@ func TestOpenCTAPHIDClient_RefusesOtherName(t *testing.T) {
 		return buf[:n], openErr
 	}
 
-	left, err := open(t, "another-key")
-	require.ErrorContains(t, err, `is device "another-key", not the daemon's device "xkey-e2e"`)
+	// Device discovery matches on a substring, so it could pick this name.
+	left, err := open(t, "xkey-e2e-backup")
+	require.ErrorContains(t, err, `is device "xkey-e2e-backup", not the daemon's device "xkey-e2e"`)
 	require.Equal(t, refusal, left, "Only the device's own report should be in the node")
 
 	// With the daemon's name the client takes that report and writes INIT, so
