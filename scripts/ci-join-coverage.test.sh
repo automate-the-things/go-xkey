@@ -11,15 +11,13 @@
 set -uo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 SCRIPT="$ROOT/scripts/ci-join-coverage.sh"
+SELF="$ROOT/scripts/ci-join-coverage.test.sh"
 set +e
-# `--setup-only [FIXTURE]` is for the setup checks below, which run this file
-# again: it stops after one case directory, or after a FIXTURE that cannot be
-# made. An argument and not a variable, so that no environment cuts a run
-# short.
-case "$#:$*" in
-0:* | "1:--setup-only" | "2:--setup-only "*) ;;
-*) echo "error: unknown argument: $*" >&2; exit 2 ;;
-esac
+# Every run makes every check: there is no argument to choose some.
+if [ $# -gt 0 ]; then
+	echo "error: unknown argument: $*" >&2
+	exit 2
+fi
 PASS=0
 FAIL=0
 ok() { PASS=$((PASS + 1)); printf '  ok   %s\n' "$1"; }
@@ -35,9 +33,13 @@ unset MAKEFLAGS MFLAGS GNUMAKEFLAGS MAKEOVERRIDES MAKELEVEL GO_TEST_PKGS
 unset COVERAGE_FILE COVERAGE_HTML COVERAGE_THRESHOLD
 export GOTOOLCHAIN=local GOPROXY=off
 
-# Without its directory, a case would write under / or in the current one.
-WORK=$(mktemp -d) || { echo "error: cannot make the work directory" >&2; exit 1; }
-trap 'rm -rf "$WORK"' EXIT
+# workdir makes WORK, which holds every case, and removes it on exit. Without
+# it, a case would write under / or in the current directory.
+workdir() {
+	WORK=$(mktemp -d) || { echo "error: cannot make the work directory" >&2; exit 1; }
+	trap 'rm -rf "$WORK"' EXIT
+}
+workdir
 
 # --- scripts/ci-join-coverage.sh ---------------------------------------------
 
@@ -107,22 +109,6 @@ refused() {
 	no_profile
 	eq "writes no output" "" "$(output)"
 }
-
-# A FIXTURE is blocked by a file where its directory goes, or the reverse,
-# which stops root too. Status 3, so that a run with the argument never passes.
-if [ $# -gt 0 ]; then
-	fresh "setup only"
-	blocked="$CASE/temp/coverage-shards/coverage-shard-1-1"
-	case ${2:-} in
-	"") ;;
-	artifact) must put "$blocked"; artifact 1 1 ;;
-	profile) must mkdir -p "$blocked/shard-1.out"; profile 1 1 ;;
-	marker) must mkdir -p "$blocked/shard-1.scoped"; marker 1 1 ;;
-	rmdir) must put "$blocked"; must rmdir "$CASE/temp/coverage-shards" ;;
-	*) echo "error: unknown fixture: $2" >&2; exit 2 ;;
-	esac
-	exit 3
-fi
 
 fresh "complete profiles"
 for i in 1 2 3 4; do profile "$i" 1; done
@@ -267,15 +253,19 @@ done
 
 # outside lists what a run with an empty work or case directory would make.
 outside() { ls -dl --time-style=full-iso /src /bin/go /check.out /case-* /temp /checkout /output 2>&1; }
-# setup TMPDIR ARG... runs this file with the arguments, from an empty
-# directory and with the stand-ins of $CASE/bin first in PATH.
+# setup TMPDIR COMMAND... runs the command in a subshell, from an empty
+# directory and with the stand-ins of $CASE/bin first in PATH. RC is 3 when
+# the command came back, and else the status it exited with.
 setup() {
 	local tmp=$1 before
 	shift
 	must mkdir -p "$CASE/bin" "$CASE/cwd"
 	before=$(outside)
-	OUT=$(cd "$CASE/cwd" && PATH="$CASE/bin:$PATH" TMPDIR="$tmp" \
-		bash "$ROOT/scripts/ci-join-coverage.test.sh" "$@" 2>&1)
+	OUT=$(
+		cd "$CASE/cwd" || exit
+		export PATH="$CASE/bin:$PATH" TMPDIR="$tmp"
+		{ "$@"; exit 3; } 2>&1
+	)
 	RC=$?
 	eq "makes no file outside its work directory" "$before" "$(outside)"
 	eq "makes no file in the current directory" "" "$(ls -A "$CASE/cwd")"
@@ -286,29 +276,45 @@ stand_in() {
 	must put "$CASE/bin/$1" '#!/bin/sh' "case \"\$*\" in $2) exit 1 ;; esac" "exec $(command -v "$1") \"\$@\""
 	must chmod +x "$CASE/bin/$1"
 }
+# first_case [FIXTURE] sets up as the start of this file does: the work
+# directory, a case, and a FIXTURE that is blocked by a file where its
+# directory goes, or the reverse, which stops root too.
+# shellcheck disable=SC2329 # setup calls it
+first_case() {
+	workdir
+	fresh "setup only"
+	local blocked="$CASE/temp/coverage-shards/coverage-shard-1-1"
+	case ${1:-} in
+	artifact) must put "$blocked"; artifact 1 1 ;;
+	profile) must mkdir -p "$blocked/shard-1.out"; profile 1 1 ;;
+	marker) must mkdir -p "$blocked/shard-1.scoped"; marker 1 1 ;;
+	rmdir) must put "$blocked"; must rmdir "$CASE/temp/coverage-shards" ;;
+	esac
+}
 
 fresh "setup: both directories can be made"
 must mkdir "$CASE/tmp"
-setup "$CASE/tmp" --setup-only
+setup "$CASE/tmp" first_case
 eq "reaches its first case" 3 "$RC"
 eq "removes its work directory" "" "$(ls -A "$CASE/tmp")"
 
+# On its own: the case after it would fail too, and hide that it went on.
 fresh "setup: no work directory"
-setup "$CASE/missing" --setup-only
+setup "$CASE/missing" workdir
 eq "exits 1" 1 "$RC"
 has "says why" "error: cannot make the work directory"
 
 fresh "setup: mktemp fails for a case"
 must mkdir "$CASE/tmp"
 stand_in mktemp '*/case-*'
-setup "$CASE/tmp" --setup-only
+setup "$CASE/tmp" first_case
 eq "exits 1" 1 "$RC"
 has "says why" "error: cannot make the directory of the case: setup only"
 
 fresh "setup: mkdir fails for a case"
 must mkdir "$CASE/tmp"
 stand_in mkdir '*/checkout*'
-setup "$CASE/tmp" --setup-only
+setup "$CASE/tmp" first_case
 eq "exits 1" 1 "$RC"
 has "says why" "error: cannot make the directory of the case: setup only"
 
@@ -316,7 +322,7 @@ for pair in "artifact mkdir" "profile put" "marker put" "rmdir rmdir"; do
 	read -r fixture command <<<"$pair"
 	fresh "setup: a fixture cannot be made: $fixture"
 	must mkdir "$CASE/tmp"
-	setup "$CASE/tmp" --setup-only "$fixture"
+	setup "$CASE/tmp" first_case "$fixture"
 	eq "exits 1" 1 "$RC"
 	has "says why" "error: cannot make a fixture: $command "
 	eq "removes its work directory" "" "$(ls -A "$CASE/tmp")"
@@ -324,7 +330,7 @@ done
 
 fresh "setup: an unknown argument"
 must mkdir "$CASE/tmp"
-setup "$CASE/tmp" --setup
+setup "$CASE/tmp" exec bash "$SELF" --setup
 eq "exits 2" 2 "$RC"
 has "says why" "error: unknown argument: --setup"
 
@@ -335,7 +341,7 @@ fresh "setup: a variable does not cut a run short"
 if [ "$FAIL" -eq 0 ]; then
 	must mkdir "$CASE/tmp"
 	stand_in mkdir '*/coverage-shard-*'
-	CI_JOIN_TEST_SETUP_ONLY=1 setup "$CASE/tmp"
+	CI_JOIN_TEST_SETUP_ONLY=1 setup "$CASE/tmp" exec bash "$SELF"
 	eq "gets to its first artifact" 1 "$RC"
 	has "in the first case" "complete profiles"
 	has "and stops there" "error: cannot make a fixture: mkdir"
