@@ -1319,6 +1319,12 @@ func TestStaticPasswordService_ChangesWaitForRename(t *testing.T) {
 			_, err := svc.ImportPasswords(ImportParams{FilePath: csvFile})
 			return err
 		},
+		"SaveCredential": func(svc *StaticPasswordService) error {
+			autoFill, _ := newTestAutoFillService(t)
+			autoFill.passwordSvc = svc
+			_, err := autoFill.SaveCredential("new.example", "user", "secret", "new")
+			return err
+		},
 	}
 	for name, change := range changes {
 		t.Run(name, func(t *testing.T) {
@@ -1386,7 +1392,7 @@ func TestStaticPasswordService_RenameFolder_KeepsEditMadeMeanwhile(t *testing.T)
 }
 
 // TestStaticPasswordService_ConcurrentRenamesAndEdits renames a folder again
-// and again while its entries are edited.
+// and again while its entries are edited and the browser saves new ones.
 func TestStaticPasswordService_ConcurrentRenamesAndEdits(t *testing.T) {
 	const editors, rounds = 4, 30
 	svc, store := newTestStaticPWService(t)
@@ -1406,6 +1412,16 @@ func TestStaticPasswordService_ConcurrentRenamesAndEdits(t *testing.T) {
 			}
 		})
 	}
+	autoFill, _ := newTestAutoFillService(t)
+	autoFill.passwordSvc = svc
+	wg.Go(func() {
+		for round := range rounds {
+			result, err := autoFill.SaveCredential(fmt.Sprintf("site-%02d.example", round), "user", "saved", "")
+			if assert.NoError(t, err) {
+				assert.True(t, result.Saved)
+			}
+		}
+	})
 	wg.Go(func() {
 		for range rounds {
 			for _, paths := range [][2]string{{"work", "Work"}, {"Work", "Home"}, {"Home", "work"}} {
@@ -1417,10 +1433,14 @@ func TestStaticPasswordService_ConcurrentRenamesAndEdits(t *testing.T) {
 
 	all, err := store.List()
 	require.NoError(t, err)
-	require.Len(t, all, editors)
-	for i, pw := range all { // sorted by name
+	require.Len(t, all, editors+rounds)
+	for i, pw := range all[:editors] { // sorted by name
 		require.Equal(t, names[i], pw.Name)
 		require.Equal(t, fmt.Sprintf("%s-%d", names[i], rounds-1), pw.Password)
+	}
+	for round, pw := range all[editors:] {
+		require.Equal(t, fmt.Sprintf("site-%02d.example", round), pw.Name)
+		require.Equal(t, "saved", pw.Password)
 	}
 }
 
@@ -1550,6 +1570,11 @@ func TestStaticPasswordService_RenameFolder_EditedCopyIsKept(t *testing.T) {
 
 	require.ErrorIs(t, svc.RenameFolder("Old", "New"), staticpw.ErrPasswordExists)
 	require.Equal(t, map[string]string{"Old/a": "secret-new", "New/a": "secret-a"}, storedSecrets(t, store))
+}
+
+func TestStaticPasswordService_AddEntry_NilStore(t *testing.T) {
+	err := NewStaticPasswordService(nil).addEntry(&staticpw.StaticPassword{Name: "a", Password: "secret"})
+	require.ErrorIs(t, err, ErrStaticPWStoreNotSet)
 }
 
 // TestStaticPasswordService_RenameFolder_UndoRemovesOnlyNewMarkers fails a

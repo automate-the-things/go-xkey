@@ -332,6 +332,18 @@ func (s *StaticPasswordService) AddPassword(params AddPasswordParams) (*StaticPa
 	return &entry, nil
 }
 
+// addEntry stores pw for another service of this package. Such a service must
+// not write to the store itself: only a write under changeMu cannot overlap with
+// RenameFolder.
+func (s *StaticPasswordService) addEntry(pw *staticpw.StaticPassword) error {
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
+	if s.store == nil {
+		return ErrStaticPWStoreNotSet
+	}
+	return s.store.Add(pw)
+}
+
 // UpdatePassword modifies an existing static password entry with all
 // supported fields.
 func (s *StaticPasswordService) UpdatePassword(params UpdatePasswordParams) error {
