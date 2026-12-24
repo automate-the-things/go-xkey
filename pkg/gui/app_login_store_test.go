@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/automate-the-things/go-xkey/pkg/gui/events"
+	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	"github.com/automate-the-things/go-xkey/pkg/serverregistry"
 	"github.com/automate-the-things/go-xkey/pkg/tokenstore"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -79,7 +81,7 @@ func TestLoginStore_FollowsTheDataDirectory(t *testing.T) {
 				saveLoginIn(t, moved, "new")
 			}
 
-			store := &loginStore{resolve: dataDir, log: lifecycleTestLogger()}
+			store := &loginStore{resolve: dataDir}
 			defer func() { assert.NoError(t, store.Close()) }()
 
 			entries, err := store.List(context.Background())
@@ -130,6 +132,27 @@ func requireLogin(t *testing.T, app *App, token string) {
 	require.Contains(t, offered[0].Label, loginStoreServer)
 }
 
+// requireLoginUnavailable checks that app sends no request while it cannot
+// find out whether a login is stored for the server.
+func requireLoginUnavailable(t *testing.T, app *App) {
+	t.Helper()
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) }))
+	defer srv.Close()
+	app.connectionService.SetServerName("named")
+	_, err := app.connectionService.Connect("rest", srv.Listener.Addr().String(), false, "", "")
+	require.ErrorIs(t, err, errLoginStoreUnavailable)
+	require.False(t, app.connectionService.IsConnected())
+	require.Nil(t, app.connectionService.GetClient())
+
+	app.config.DeveloperTools = true
+	resp, err := app.apiExplorerService.Execute(&services.ExplorerRequest{Method: http.MethodGet, URL: srv.URL + "/health"})
+	require.NoError(t, err)
+	require.Contains(t, resp.Error, errLoginStoreUnavailable.Error())
+	require.Empty(t, app.apiExplorerService.ListAvailableTokens())
+	require.Zero(t, requests.Load())
+}
+
 // A first run leaves an empty directory to the barrier, which takes no
 // directory that holds other files. The first login finds its store.
 func TestApp_FirstRun_BarrierTakesTheEmptyDataDirectory(t *testing.T) {
@@ -167,7 +190,7 @@ func TestApp_LockedVolume_LoginStoreOpensAfterTheUnlock(t *testing.T) {
 	t.Cleanup(func() { app.shutdown(context.Background()) })
 	require.Contains(t, window.Events(), string(events.EventStorageLUKSLocked))
 	assert.NotContains(t, window.Events(), string(events.EventError), "a locked volume is no fault")
-	requireLogin(t, app, "")
+	requireLoginUnavailable(t, app)
 	assert.False(t, app.barrierService.IsInitialized())
 	assert.Error(t, app.barrierService.Initialize("test-password", "passphrase"))
 	assert.NoDirExists(t, filepath.Join(home, "data"), "nothing is made below the mount point")
@@ -178,6 +201,113 @@ func TestApp_LockedVolume_LoginStoreOpensAfterTheUnlock(t *testing.T) {
 	fakeMountedHome(t, true, nil)
 	require.NoError(t, app.PostUnlockInitialize())
 	requireLogin(t, app, "on-volume")
+}
+
+// The connection of the startup waits for the logins on the locked volume, and
+// is then made once, with the login.
+func TestApp_AutoConnect_WaitsForTheLoginOnTheVolume(t *testing.T) {
+	var mu sync.Mutex
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		seen = append(seen, r.Header.Get("Authorization"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok","version":"v"}`))
+	}))
+	defer srv.Close()
+	var home string
+	app, _ := windowedAppWith(t, func(cfg *GUIConfig) {
+		home = os.Getenv("XKEY_HOME")
+		require.NoError(t, os.MkdirAll(home, 0700))
+		writeLUKSHeader(t, filepath.Join(home, "xkey.luks"))
+		cfg.SetupComplete = true
+		cfg.StorageType = "luks"
+		cfg.AppLockOnScreenLock = false
+		cfg.ServerAutoConnect = true
+		cfg.ServerProtocol = "rest"
+		cfg.ServerAddress = srv.Listener.Addr().String()
+		cfg.ServerTLSEnabled = false
+	})
+	app.connectionService.SetServerName("named")
+	logs := captureLog(app)
+	app.startup(app.ctx)
+	t.Cleanup(func() { app.shutdown(context.Background()) })
+	require.Eventually(t, func() bool { return logs.Contains("auto-connect waits for the login store") },
+		10*time.Second, 10*time.Millisecond)
+	assert.Equal(t, "disconnected", app.connectionService.GetConnectionInfo().State, "waiting is no fault of the connection")
+
+	require.NoError(t, os.Remove(filepath.Join(home, "xkey.luks")))
+	saveLoginIn(t, filepath.Join(home, "data"), "on-volume")
+	fakeMountedHome(t, true, nil)
+	require.NoError(t, app.PostUnlockInitialize())
+	require.Eventually(t, app.connectionService.IsConnected, 10*time.Second, 10*time.Millisecond)
+	app.autoConnect(*app.config) // has nothing left to do, and waits for the first one
+	require.NoError(t, app.connectionService.Disconnect())
+	mu.Lock()
+	defer mu.Unlock()
+	require.NotEmpty(t, seen)
+	for _, header := range seen {
+		assert.Equal(t, "Bearer on-volume", header)
+	}
+
+	app.autoConnect(*app.config)
+	assert.False(t, app.connectionService.IsConnected(), "the user's disconnect stays")
+}
+
+// The login store can lie on another file system than the data directory it is
+// in. It is then neither opened nor used any longer.
+func TestLoginStore_OffTheVolume(t *testing.T) {
+	for name, link := range map[string]bool{"mounted": false, "symlink": true} {
+		t.Run(name, func(t *testing.T) {
+			home, err := filepath.EvalSymlinks(t.TempDir())
+			require.NoError(t, err)
+			t.Setenv("XKEY_HOME", home)
+			t.Setenv("XKEY_DATA_DIR", "")
+			fakeMountedHome(t, true, nil)
+			auth, kept := filepath.Join(home, "data", "auth"), filepath.Join(home, "kept")
+			entry := &tokenstore.TokenEntry{ServerURL: loginStoreServer, Token: "saved", ExpiresAt: time.Now().Add(time.Hour)}
+			used := &loginStore{resolve: dataDir}
+			require.NoError(t, used.Save(t.Context(), entry))
+			require.NoError(t, os.Rename(auth, kept))
+
+			target := auth
+			if link {
+				target = t.TempDir()
+				require.NoError(t, os.Symlink(target, auth))
+			} else {
+				require.NoError(t, os.Mkdir(auth, 0700))
+				fakeDevice(t, auth)
+			}
+			for name, store := range map[string]*loginStore{"new": {resolve: dataDir}, "in use": used} {
+				assert.ErrorIs(t, store.Save(t.Context(), entry), errDataDirOffVolume, name)
+				_, err := store.List(t.Context())
+				assert.ErrorIs(t, err, errDataDirOffVolume, name)
+				_, err = store.Load(t.Context(), loginStoreServer)
+				assert.ErrorIs(t, err, errDataDirOffVolume, name)
+			}
+			files, err := os.ReadDir(target)
+			require.NoError(t, err)
+			assert.Empty(t, files)
+		})
+	}
+}
+
+// Without a store there is no login; a store that cannot be opened is not a
+// missing one.
+func TestLoginStore_Reads(t *testing.T) {
+	dir := t.TempDir()
+	store := &loginStore{resolve: func() (string, error) { return dir, nil }}
+	_, err := store.Load(t.Context(), loginStoreServer)
+	assert.ErrorIs(t, err, tokenstore.ErrTokenNotFound)
+
+	require.NoError(t, os.Symlink(filepath.Join(dir, "missing", "store"), filepath.Join(dir, "auth")))
+	_, err = store.List(t.Context())
+	assert.ErrorIs(t, err, errLoginStoreUnavailable)
+	require.NoError(t, os.Remove(filepath.Join(dir, "auth")))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "auth"), nil, 0600))
+	_, err = store.Load(t.Context(), loginStoreServer)
+	assert.ErrorIs(t, err, errLoginStoreUnavailable)
 }
 
 // A login saved in a directory that could not be used at the start is found
@@ -192,7 +322,7 @@ func TestApp_RepairedDataDirectory_FindsTheLogin(t *testing.T) {
 	})
 	app.startup(app.ctx)
 	t.Cleanup(func() { app.shutdown(context.Background()) })
-	requireLogin(t, app, "")
+	requireLoginUnavailable(t, app)
 
 	require.NoError(t, os.Remove(moved))
 	saveLoginIn(t, moved, "repaired")
@@ -204,7 +334,7 @@ func TestApp_RepairedDataDirectory_FindsTheLogin(t *testing.T) {
 func TestLoginStore_Writes(t *testing.T) {
 	dir, unusable := t.TempDir(), errors.New("unusable")
 	resolveErr := unusable
-	store := &loginStore{log: lifecycleTestLogger(), resolve: func() (string, error) { return dir, resolveErr }}
+	store := &loginStore{resolve: func() (string, error) { return dir, resolveErr }}
 	entry := &tokenstore.TokenEntry{ServerURL: loginStoreServer, Token: "saved", ExpiresAt: time.Now().Add(time.Hour)}
 	assert.ErrorIs(t, store.Save(t.Context(), entry), unusable)
 	assert.ErrorIs(t, store.Delete(t.Context(), loginStoreServer), unusable)

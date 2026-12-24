@@ -90,21 +90,21 @@ func TestNewApp_InvalidAutofillPolicyKeepsDefault(t *testing.T) {
 }
 
 // TestNewApp_UnopenableLoginStoreLeavesNoLogin verifies that when the
-// login token store cannot be opened, construction continues and no
-// stored login is wired into the connection or the API explorer.
+// login token store cannot be opened, construction continues, and the store
+// gives an error instead of saying that there is no login.
 func TestNewApp_UnopenableLoginStoreLeavesNoLogin(t *testing.T) {
 	isolateAppEnv(t)
 	blocked := filepath.Join(t.TempDir(), "xkey-home")
 	require.NoError(t, os.WriteFile(blocked, nil, 0o600))
 	t.Setenv("XKEY_HOME", blocked)
-	logs := captureDefaultLog(t)
 
 	app := NewApp(nil)
 
-	_, err := app.loginTokens.Load(t.Context(), "https://xkms.example.test")
-	assert.ErrorIs(t, err, tokenstore.ErrTokenNotFound, "an unopenable login store holds no login")
-	assert.True(t, logs.Contains("login token store unavailable"))
+	entry, err := app.loginTokens.Load(t.Context(), "https://xkms.example.test")
+	assert.ErrorIs(t, err, errLoginStoreUnavailable)
+	assert.NotErrorIs(t, err, tokenstore.ErrTokenNotFound)
+	assert.Nil(t, entry)
 	entries, err := app.loginTokens.List(t.Context())
-	assert.NoError(t, err)
+	assert.ErrorIs(t, err, errLoginStoreUnavailable)
 	assert.Empty(t, entries)
 }

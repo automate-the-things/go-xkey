@@ -206,6 +206,11 @@ type App struct {
 	pivFileStore        xkmssdk.PIVCertificateStorage
 	pivStorageBE        xkmssdk.StorageBackend // underlying storage for creating namespaced PIV stores
 
+	// autoConnectPending is set while the connection of the startup is still
+	// to be made; the mutex keeps a second attempt from overlapping the first.
+	autoConnectMu      sync.Mutex
+	autoConnectPending bool
+
 	// TPM instance (lazy-initialized, closed on shutdown).
 	tpmMu             sync.Mutex
 	tpmInstance       xkmssdk.TrustedPlatformModule
@@ -2268,7 +2273,7 @@ func NewApp(cfg *GUIConfig) *App {
 	// The login token store `xkey auth login` writes: every server call the
 	// GUI makes (a connection, the API explorer) presents the login stored
 	// for its server.
-	loginTokens := &loginStore{resolve: resolveDataDir, log: log}
+	loginTokens := &loginStore{resolve: resolveDataDir}
 	connSvc.SetTokenStore(loginTokens)
 	if ucfg, ucfgErr := config.Load(); ucfgErr == nil {
 		connSvc.SetServerName(ucfg.XKMSD.ServerName)
@@ -3403,24 +3408,45 @@ func (a *App) startup(ctx context.Context) {
 
 	// Auto-connect to server if configured.
 	if a.config.ServerAutoConnect && a.config.ServerAddress != "" {
-		go func() {
-			_, err := a.connectionService.Connect(
-				a.config.ServerProtocol,
-				a.config.ServerAddress,
-				a.config.ServerTLSEnabled,
-				a.config.ServerTLSCAFile,
-				a.config.ServerSPKIPin,
-			)
-			if err != nil {
-				a.log.Warn("auto-connect failed", "error", err)
-			}
-		}()
+		a.autoConnectMu.Lock()
+		a.autoConnectPending = true
+		a.autoConnectMu.Unlock()
+		go a.autoConnect(*a.config)
 	}
 
 	// Start system tray if auto-tray is enabled.
 	if a.config.AutoTray {
 		a.tray = NewTrayManager(a)
 		go a.tray.Run()
+	}
+}
+
+// autoConnect connects to the server of cfg when that is still to be done.
+// While the stored logins cannot be read it is put off until the data
+// directory is ready: a connection without the login would stay without it.
+func (a *App) autoConnect(cfg GUIConfig) {
+	a.autoConnectMu.Lock()
+	defer a.autoConnectMu.Unlock()
+	if !a.autoConnectPending {
+		return
+	}
+	_, err := a.loginTokens.open(false)
+	if err == nil {
+		_, err = a.connectionService.Connect(
+			cfg.ServerProtocol,
+			cfg.ServerAddress,
+			cfg.ServerTLSEnabled,
+			cfg.ServerTLSCAFile,
+			cfg.ServerSPKIPin,
+		)
+	}
+	if errors.Is(err, errLoginStoreUnavailable) {
+		a.log.Info("auto-connect waits for the login store", "reason", err)
+		return
+	}
+	a.autoConnectPending = false
+	if err != nil {
+		a.log.Warn("auto-connect failed", "error", err)
 	}
 }
 
@@ -3759,6 +3785,7 @@ func (a *App) postDataDirStartup() {
 	if a.GetStartupError() != "" {
 		a.setStartupError("")
 	}
+	go a.autoConnect(*a.config)
 	a.syncIPCServer()
 }
 
