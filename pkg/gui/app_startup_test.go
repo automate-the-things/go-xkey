@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/automate-the-things/go-xkey/pkg/gui/events"
+	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	"github.com/automate-the-things/go-xkey/pkg/notify"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
@@ -206,6 +207,68 @@ func TestNewApp_CorruptBrowserConfigResetsToDefaults(t *testing.T) {
 	} else {
 		assert.ErrorIs(t, readErr, os.ErrNotExist)
 	}
+}
+
+// browserConfigFiles isolates the app and returns the browser.json it shares
+// with the CLI and the one it used before.
+func browserConfigFiles(t *testing.T) (shared, earlier string) {
+	t.Helper()
+	isolateAppEnv(t)
+	cfgDir, err := configDir()
+	require.NoError(t, err)
+	shared = filepath.Join(os.Getenv("XKEY_HOME"), "config", "browser.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(shared), 0o700))
+	return shared, filepath.Join(cfgDir, "browser.json")
+}
+
+func TestNewApp_SharedBrowserConfig(t *testing.T) {
+	const sharedMode = `{"default_browser":"system","firefox_profile_mode":"shared"}`
+	const isolatedMode = `{"default_browser":"system","firefox_profile_mode":"isolated"}`
+
+	t.Run("a file at the CLI's path is read", func(t *testing.T) {
+		shared, _ := browserConfigFiles(t)
+		require.NoError(t, os.WriteFile(shared, []byte(sharedMode), 0o600))
+		assert.Equal(t, services.ProfileModeShared, NewApp(nil).browserService.GetConfig().FirefoxProfileMode)
+	})
+	t.Run("a change is saved at the CLI's path", func(t *testing.T) {
+		shared, earlier := browserConfigFiles(t)
+		browserSvc := NewApp(nil).browserService
+		cfg := browserSvc.GetConfig()
+		cfg.FirefoxProfileMode = services.ProfileModeShared
+		require.NoError(t, browserSvc.SetConfig(cfg))
+		assert.FileExists(t, shared)
+		assert.NoFileExists(t, earlier)
+	})
+	t.Run("a file only in the earlier place is found and kept", func(t *testing.T) {
+		_, earlier := browserConfigFiles(t)
+		require.NoError(t, os.WriteFile(earlier, []byte(sharedMode), 0o600))
+		assert.Equal(t, services.ProfileModeShared, NewApp(nil).browserService.GetConfig().FirefoxProfileMode)
+		assert.FileExists(t, earlier)
+	})
+	t.Run("the shared file wins", func(t *testing.T) {
+		shared, earlier := browserConfigFiles(t)
+		require.NoError(t, os.WriteFile(shared, []byte(isolatedMode), 0o600))
+		require.NoError(t, os.WriteFile(earlier, []byte(sharedMode), 0o600))
+		assert.Equal(t, services.ProfileModeIsolated, NewApp(nil).browserService.GetConfig().FirefoxProfileMode)
+	})
+	t.Run("a corrupt shared file gives the defaults, also at the next start", func(t *testing.T) {
+		shared, earlier := browserConfigFiles(t)
+		require.NoError(t, os.WriteFile(shared, []byte("{not json"), 0o600))
+		require.NoError(t, os.WriteFile(earlier, []byte(sharedMode), 0o600))
+		for range 2 {
+			assert.Equal(t, services.ProfileModeIsolated, NewApp(nil).browserService.GetConfig().FirefoxProfileMode)
+		}
+		assert.FileExists(t, earlier)
+	})
+	t.Run("an unusable xKey home falls back to the earlier place", func(t *testing.T) {
+		_, earlier := browserConfigFiles(t)
+		require.NoError(t, os.WriteFile(earlier, []byte(sharedMode), 0o600))
+		blocked := filepath.Join(t.TempDir(), "file")
+		require.NoError(t, os.WriteFile(blocked, nil, 0o600))
+		t.Setenv("XKEY_HOME", filepath.Join(blocked, "home"))
+		browserSvc := openBrowserService(filepath.Dir(earlier), slog.Default())
+		assert.Equal(t, services.ProfileModeShared, browserSvc.GetConfig().FirefoxProfileMode)
+	})
 }
 
 func TestApp_BarrierInitialize_TPM2WithoutTPMFails(t *testing.T) {
