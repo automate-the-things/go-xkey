@@ -86,6 +86,8 @@ func TestThumbprint_RefusesAnInvalidKey(t *testing.T) {
 		"no curve":         {},
 		"P-384":            &p384.PublicKey,
 		"without a point":  {Curve: elliptic.P256()},
+		"only X":           {Curve: elliptic.P256(), X: big.NewInt(1)},
+		"only Y":           {Curve: elliptic.P256(), Y: big.NewInt(1)},
 		"not on the curve": {Curve: elliptic.P256(), X: big.NewInt(1), Y: big.NewInt(1)}, // a validating constructor would refuse to build it
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -119,6 +121,46 @@ func TestClient_NilSoftwareKeyIsMissing(t *testing.T) {
 			_, err := client.Refresh(t.Context(), "refresh")
 			require.ErrorIs(t, err, ErrMissingDPoPKey)
 			assert.Nil(t, client.GetDPoPKey())
+		})
+	}
+}
+
+// TestClient_NilKeyOfAnotherSignerTypeIsMissing proves that a nil pointer of
+// any signer type is a missing key, and not a key that fails when it signs.
+func TestClient_NilKeyOfAnotherSignerTypeIsMissing(t *testing.T) {
+	var none *pointerKey
+	config := &ClientConfig{Region: "us-east-1", TokenEndpointOverride: "http://127.0.0.1:0/token"}
+
+	client, err := NewClientWithProofKey(config, none)
+	require.NoError(t, err)
+	require.NotPanics(t, func() {
+		_, err = client.Refresh(t.Context(), "refresh")
+	})
+	require.ErrorIs(t, err, ErrMissingDPoPKey)
+}
+
+func TestPresentKey(t *testing.T) {
+	software, err := oidc.GenerateDPoPKey()
+	require.NoError(t, err)
+
+	for name, key := range map[string]ProofKey{
+		"software key":         software,
+		"pointer signer":       &pointerKey{key: software},
+		"signer not a pointer": opaqueKey{software},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, key, presentKey(key))
+		})
+	}
+
+	for name, key := range map[string]ProofKey{
+		"untyped nil":             nil,
+		"nil software key":        (*oidc.DPoPKey)(nil),
+		"nil of a pointer signer": (*pointerKey)(nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			// Compared with ==: assert.Nil also accepts a typed nil.
+			assert.True(t, presentKey(key) == nil)
 		})
 	}
 }

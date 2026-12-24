@@ -84,6 +84,14 @@ var (
 	// ErrInvalidDPoPPublicKey is returned for a public key that is not a
 	// point on P-256, the only curve a DPoP proof is signed on here.
 	ErrInvalidDPoPPublicKey = errors.New("aws: DPoP public key is not a valid P-256 key")
+
+	// ErrSoftwareDPoPKey is returned when a KeyHolder of a hardware kind
+	// gives a software key.
+	ErrSoftwareDPoPKey = errors.New("aws: key holder of a hardware kind gave a software DPoP key")
+
+	// ErrMissingDPoPKeyRef is returned when a KeyHolder of a hardware kind
+	// gives a key without the reference that finds it again.
+	ErrMissingDPoPKeyRef = errors.New("aws: key holder gave no reference to its DPoP key")
 )
 
 // KeyUnavailableError reports that the hardware that holds, or was to hold, a

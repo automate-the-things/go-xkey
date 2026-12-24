@@ -32,6 +32,16 @@ type opaqueKey struct {
 	ProofKey
 }
 
+// pointerKey is a signer other than *oidc.DPoPKey whose method has a pointer
+// receiver. A nil *pointerKey panics when it signs.
+type pointerKey struct {
+	key ProofKey
+}
+
+func (k *pointerKey) GenerateProof(opts *oidc.DPoPProofOptions) (string, error) {
+	return k.key.GenerateProof(opts)
+}
+
 // fakeHolder is a KeyHolder that gives out one key, or fails with err.
 type fakeHolder struct {
 	kind KeyKind
@@ -87,6 +97,26 @@ func TestLogin_KeyHolderFailsBeforeTheBrowserStep(t *testing.T) {
 		"nil key": {
 			holder: &fakeHolder{kind: KeyKindTPM, key: &HeldKey{Key: (*oidc.DPoPKey)(nil), PublicKey: public}},
 			want:   []error{ErrMissingDPoPKey},
+		},
+		"nil key of another signer type": {
+			holder: &fakeHolder{kind: KeyKindTPM, ref: "key-1", key: &HeldKey{Key: (*pointerKey)(nil), PublicKey: public}},
+			want:   []error{ErrMissingDPoPKey},
+		},
+		"tpm kind with a software key": {
+			holder: &fakeHolder{kind: KeyKindTPM, ref: "key-1", key: &HeldKey{Key: software, PublicKey: public}},
+			want:   []error{ErrSoftwareDPoPKey},
+		},
+		"phone kind with a software key": {
+			holder: &fakeHolder{kind: KeyKindPhone, ref: "key-1", key: &HeldKey{Key: software, PublicKey: public}},
+			want:   []error{ErrSoftwareDPoPKey},
+		},
+		"tpm kind without a reference": {
+			holder: &fakeHolder{kind: KeyKindTPM, key: &HeldKey{Key: opaqueKey{software}, PublicKey: public}},
+			want:   []error{ErrMissingDPoPKeyRef},
+		},
+		"phone kind without a reference": {
+			holder: &fakeHolder{kind: KeyKindPhone, key: &HeldKey{Key: opaqueKey{software}, PublicKey: public}},
+			want:   []error{ErrMissingDPoPKeyRef},
 		},
 		"no public key": {
 			holder: &fakeHolder{kind: KeyKindPhone, key: &HeldKey{Key: opaqueKey{software}}},
@@ -147,6 +177,10 @@ func TestLogin_HolderKeyAndReferenceReachTheResult(t *testing.T) {
 		},
 		"software": {
 			holder:  &fakeHolder{kind: KeyKindSoftware, ref: "key-3", key: &HeldKey{Key: software, PublicKey: public}},
+			dpopKey: software,
+		},
+		"software without a reference": {
+			holder:  &fakeHolder{kind: KeyKindSoftware, key: &HeldKey{Key: software, PublicKey: public}},
 			dpopKey: software,
 		},
 	} {
