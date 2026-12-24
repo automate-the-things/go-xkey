@@ -81,10 +81,12 @@ Relay surface (`cmd/xkey/cmd/device_relay.go`): `ErrDeviceRelayStartFailed`,
 `ErrDeviceRelayStopFailed`, and `startTCPPairingServer`, a package-level `var`
 over `(*phone.TCPPairingServer).Start` that tests replace to observe binds.
 The TCP opt-in (`cmd/xkey/cmd/device_tcp_optin.go`): `addEnableTCPFlag`
-registers `--enable-tcp` (`enableTCPFlag`), and `phoneTCPTransportEnabled`
-is true when either the flag or `phone.tcp_transport_enabled` is set; `runDeviceRelay` passes the
-answer to `pairing.CheckTCPTransportEnabled` before it reads the SO PIN, the
-barrier or `devices.yaml`, or binds anything. The listen address resolves
+registers `--enable-tcp` (`enableTCPFlag`), and `phoneTCPTransportOptIn`
+reads the flag and `phone.tcp_transport_enabled`. With neither,
+`runDeviceRelay` refuses through `pairing.CheckTCPTransportEnabled` before it
+reads the SO PIN, the barrier or `devices.yaml`, or binds anything. Otherwise
+`config.ResolveTCPTransport` applies the enterprise policy, and once the
+listener is bound `auditTCPTransportEnabled` records the start. The listen address resolves
 through `relayListenAddress` (`cmd/xkey/cmd/listen_config.go:57`): `--listen`,
 then `phone.relay_listen_address`, then `127.0.0.1:8444`. `device relay` itself -- its pinning to a
 specific paired device, its `LiveAttest` gate, and its loopback-default

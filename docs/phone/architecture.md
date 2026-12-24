@@ -231,6 +231,19 @@ one of these is given:
 The refusal names both. `xkey device relay` checks the opt-in before it reads
 the SO PIN, the barrier or the devices file, so a refused relay binds nothing.
 
+An opt-in is then checked against the enterprise policy, before anything is
+dialled or bound (`config.ResolveTCPTransport`, `pkg/config/tcp_transport.go`).
+A verified policy that sets `lock_phone_transport_policy` without
+`phone_allow_tcp_transport` refuses TCP with `*config.TCPTransportPolicyError`,
+which also matches `pairing.ErrTCPTransportDisabled`. No policy turns TCP on.
+See [enterprise-mode.md](../configuration/enterprise-mode.md#phone-pairing-and-sync).
+
+Each `xkey device relay` start with TCP enabled writes one `service_started`
+audit event to the command's log at level info, with `enabled_by` (`key` or
+`flag`; `flag` when both are set) and `listen_address`, the bound address. A
+refused start writes none. A start whose event cannot be written is stopped.
+`cmd/e2eprobe` has no audit log and writes no event.
+
 ## What is out of scope here
 
 - `go-xkms/pkg/backend/phone` — the xkmsd-side `types.KeyProvider`
