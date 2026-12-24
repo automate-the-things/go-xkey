@@ -145,6 +145,47 @@ func TestStorageService_RequireUnlocked_Idempotent(t *testing.T) {
 	assert.ErrorIs(t, svc.RequireUnlocked(), xkms.ErrLUKSVolumeLocked)
 }
 
+// mountedVolume stands in for a volume that is mounted when a backend attaches
+// to it.
+type mountedVolume struct{ mountPoint string }
+
+func (mountedVolume) Exists() bool               { return true }
+func (mountedVolume) IsMounted() (bool, error)   { return true, nil }
+func (mountedVolume) IsLUKS() bool               { return true }
+func (mountedVolume) IsOpen() bool               { return true }
+func (mountedVolume) Create(int64, string) error { return nil }
+func (mountedVolume) Unlock(string) error        { return nil }
+func (mountedVolume) Lock() error                { return nil }
+func (v mountedVolume) GetMountPoint() string    { return v.mountPoint }
+
+// A volume this process opened, and another one locked since, is locked, and
+// can be unlocked again.
+func TestStorageService_RequireUnlocked_LockedByAnotherProcess(t *testing.T) {
+	isolateHome(t)
+	svc := NewStorageService()
+	vol, err := luks.NewVolume()
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(vol.LUKSPath, []byte("fake luks container"), 0600))
+	svc.luksBackend = xkms.NewLUKSStorageBackend(mountedVolume{mountPoint: t.TempDir()})
+	require.NoError(t, svc.luksBackend.Attach())
+
+	assert.ErrorIs(t, svc.RequireUnlocked(), xkms.ErrLUKSVolumeLocked)
+
+	backend, err := svc.luksStorageBackend()
+	require.NoError(t, err)
+	assert.False(t, backend.IsUnlocked(), "the next unlock is not a second one")
+}
+
+// A volume that cannot be looked up is not a missing one.
+func TestStorageService_RequireUnlocked_VolumeStateUnknown(t *testing.T) {
+	isolateHome(t)
+	vol, err := luks.NewVolume()
+	require.NoError(t, err)
+	require.NoError(t, os.Symlink(vol.LUKSPath+".missing", vol.LUKSPath))
+
+	assert.ErrorIs(t, NewStorageService().RequireUnlocked(), luks.ErrVolumeLookupFailed)
+}
+
 // --- CreateVolume validation tests ---
 
 func TestStorageService_CreateVolume_InvalidSize_Zero(t *testing.T) {

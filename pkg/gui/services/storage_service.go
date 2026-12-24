@@ -143,9 +143,9 @@ func (s *StorageService) luksStorageBackend() (*xkms.LUKSStorageBackend, error) 
 // refuse to open any store rather than silently writing to the plain,
 // unencrypted directory beneath an unmounted mount point.
 //
-// It returns nil when no LUKS volume is configured for this home (Exists is
-// false — the no-LUKS data directory is unaffected) and when the volume is
-// already usable. "Already usable" includes attaching this process's
+// It returns nil when no LUKS volume is configured for this home (the no-LUKS
+// data directory is unaffected) and when the volume is mounted now. A volume
+// whose state cannot be found out is an error. It attaches this process's
 // LUKSStorageBackend to a volume mounted by someone else — for example an
 // elevated `xkey luks2 unseal` child process this StorageService itself
 // spawned when not running as root, or a separate CLI invocation that
@@ -159,25 +159,43 @@ func (s *StorageService) RequireUnlocked() error {
 		// here on a LUKS-specific error the volume can't actually explain.
 		return nil
 	}
-	if !vol.Exists() {
+	exists, err := vol.Lookup()
+	if err != nil {
+		return err
+	}
+	if !exists {
 		return nil
 	}
 
-	backend, err := s.luksStorageBackend()
-	if err != nil {
-		return nil
-	}
-	if backend.IsUnlocked() {
-		return nil
-	}
+	// The mount is asked for each time: another process can have locked the
+	// volume since this one opened it.
 	mounted, err := vol.IsMounted()
 	if err != nil {
 		return &WrappedError{Msg: "storage_service: could not determine volume mount state", Err: err}
 	}
 	if !mounted {
+		s.dropStaleBackend()
 		return xkms.ErrLUKSVolumeLocked
 	}
+	backend, err := s.luksStorageBackend()
+	if err != nil {
+		return err
+	}
+	if backend.IsUnlocked() {
+		return nil
+	}
 	return backend.Attach()
+}
+
+// dropStaleBackend forgets a backend that still counts the volume as unlocked
+// after it was locked elsewhere, so that the next unlock is not refused as a
+// second one.
+func (s *StorageService) dropStaleBackend() {
+	s.luksMu.Lock()
+	defer s.luksMu.Unlock()
+	if s.luksBackend != nil && s.luksBackend.IsUnlocked() {
+		s.luksBackend = nil
+	}
 }
 
 // GetStatus returns the current state of the encrypted storage volume.
