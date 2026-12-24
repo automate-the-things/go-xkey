@@ -484,7 +484,7 @@ extension-build-firefox:
 # why: make assert-tests-in-ci (go-xkey #36) fails on a tested package in
 # neither. ./frontend is in it: its test reads frontend/dist, which CI's
 # image-tests jobs build first (make frontend-build).
-UNIT_TEST_PKGS := ./cmd/... ./pkg/... ./internal/... ./test/... ./tools/... ./scripts/... ./frontend
+UNIT_TEST_PKGS := ./cmd/... ./pkg/... ./internal/... ./test/... ./tools/... ./scripts/... ./deploy/... ./frontend
 # GO_TEST_PKGS: the packages `make test` and `make coverage` run; CI's
 # affected-package selection (scripts/ci-affected.py) and unit-test shards
 # narrow it, so only targets that support a partial run read it. A local
@@ -620,11 +620,6 @@ integration-test-cli:
 integration-test-fido2:
 	@echo "$(CYAN)$(BOLD)Running FIDO2 integration tests...$(RESET)"
 	@$(GO) test $(INTEGRATION_TEST_FLAGS) -timeout=10m ./test/integration/fido2/...
-	@# FIDO2 key-backend adapter matrix (software + cloud KMS via mocks; the
-	@# TPM2 host entry is opt-in via XKEY_ALLOW_HOST_TPM and skips here). Runs in
-	@# the devcontainer with INTEGRATION_TEST_FLAGS (includes tpm_simulator), so
-	@# no host hardware is touched by default.
-	@cd .. && $(GO) test $(INTEGRATION_TEST_FLAGS) -timeout=10m ./pkg/fido2/authenticator/keybackend/...
 	@echo "$(GREEN)FIDO2 integration tests passed$(RESET)"
 
 .PHONY: integration-test-uhid
@@ -1148,29 +1143,27 @@ playwright-test-piv:
 	@cd $(FRONTEND_DIR) && npx playwright test piv-integration
 	@echo "$(GREEN)Playwright PIV tests passed$(RESET)"
 
-.PHONY: test-fido2-pkcs11
-## test-fido2-pkcs11: FIDO2 PKCS#11 composite key backend unit tests
-test-fido2-pkcs11:
-	@echo "$(CYAN)$(BOLD)Running FIDO2 PKCS#11 composite backend tests...$(RESET)"
-	@cd .. && go test -v -tags "pkcs11,fido2,webauthn" -count=1 -timeout 60s -run 'TestComposite.*PKCS11' ./pkg/fido2/authenticator/keybackend/...
-	@echo "$(GREEN)FIDO2 PKCS#11 composite backend tests passed$(RESET)"
-
 .PHONY: integration-test-fido2-adapter
 ## integration-test-fido2-adapter: FIDO2 adapter integration tests with ALL backends (software + TPM2 + PKCS#11)
 integration-test-fido2-adapter:
-	@echo "$(CYAN)$(BOLD)Setting up SoftHSM PIV test certificates...$(RESET)"
-	@bash test/e2e/setup-softhsm-piv.sh
 	@echo "$(CYAN)$(BOLD)Running FIDO2 adapter integration tests (software + TPM2 + PKCS#11)...$(RESET)"
-	@cd .. && go test -v -tags "pkcs11,fido2,webauthn,integration" -count=1 -timeout 120s -run 'TestAllBackends' ./pkg/fido2/authenticator/keybackend/...
+	@# A SoftHSM token of its own, in a temporary store: the tests never touch the
+	@# user's tokens. PKCS11_MODULE names the library when it is not at the
+	@# default path of test/integration/fido2/backend_test.go.
+	@store=$$(mktemp -d) && trap 'rm -rf "$$store"' EXIT && \
+		mkdir "$$store/tokens" && \
+		echo "directories.tokendir = $$store/tokens" > "$$store/softhsm2.conf" && \
+		export SOFTHSM2_CONF="$$store/softhsm2.conf" && \
+		softhsm2-util --init-token --free --label xkey-fido2-adapter --so-pin 12345678 --pin 123456 && \
+		PKCS11_TOKEN_LABEL=xkey-fido2-adapter PKCS11_PIN=123456 PKCS11_SO_PIN=12345678 \
+		$(GO) test $(INTEGRATION_TEST_FLAGS) -count=1 -timeout=10m -run '^TestWebAuthnFlow_AllBackends_' ./test/integration/fido2/
 	@echo "$(GREEN)FIDO2 adapter integration tests passed (all backends)$(RESET)"
 
 .PHONY: integration-test-piv-pkcs11
-## integration-test-piv-pkcs11: PIV PKCS#11 certificate loading integration tests (requires SoftHSM)
+## integration-test-piv-pkcs11: PIV PKCS#11 certificate storage integration tests (requires SoftHSM)
 integration-test-piv-pkcs11:
-	@echo "$(CYAN)$(BOLD)Setting up SoftHSM PIV test certificates...$(RESET)"
-	@bash test/e2e/setup-softhsm-piv.sh
 	@echo "$(CYAN)$(BOLD)Running PKCS#11 PIV integration tests with SoftHSM...$(RESET)"
-	@cd .. && go test -v -tags "pkcs11,integration" -count=1 -timeout 120s -run 'TestSoftHSM' ./pkg/pivcert/pkcs11/...
+	@$(GO) test $(INTEGRATION_TEST_FLAGS) -count=1 -timeout=10m -run '^TestPKCS11CertStorage_' ./test/integration/piv/
 	@echo "$(GREEN)PKCS#11 PIV integration tests passed$(RESET)"
 
 .PHONY: integration-test-pkcs11
