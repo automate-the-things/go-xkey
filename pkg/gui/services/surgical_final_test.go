@@ -131,7 +131,8 @@ func TestSurg_SealListBlobs_UnreadableDir(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(sealDir, 0700) })
 
 	entries, err := svc.ListBlobs()
-	assert.NoError(t, err)
+	assert.ErrorIs(t, err, ErrSealStorageFailed)
+	assert.ErrorIs(t, err, os.ErrPermission)
 	assert.Empty(t, entries)
 }
 

@@ -1553,13 +1553,16 @@
 # go-xkey LOCAL parts (each marked `CUSTOMIZE (go-xkey)` where it lives),
 # carried from go-xkms's ci.yml, which built and tested this module before it
 # was its own repository: preflight's "xkey is sdk/go-only (production)"
-# step; the xkey-legs job (go-xkms nested-module-test's four xkey legs, and
-# make check-wailsjs); the frontend job (go-xkms make test-web's xKey GUI
-# leg); CI Gate's needs and check lines for both. The integration image
-# family (integration-image, integration, soak, publish-integration-image)
-# is left out: go-xkms's CI ran none of this module's integration suites,
-# which need /dev/uhid, root and their own compose stacks (data it_family
-# false, soak false, it_shards false). TEMPLATE_HARNESS_TEST is none.
+# step; the xkey-legs job (go-xkms nested-module-test's four xkey legs, make
+# check-wailsjs, and the `tpm forms` leg); the frontend job (go-xkms make
+# test-web's xKey GUI leg); CI Gate's needs and check lines for both. The
+# integration image family (integration-image, integration, soak,
+# publish-integration-image) is left out: most of this module's integration
+# suites need /dev/uhid, root or their own compose stacks, and go-xkms's CI
+# ran none of them (data it_family false, soak false, it_shards false). The
+# only tests of test/integration this CI runs are TestTPMForms_*, which need
+# none of that: the `tpm forms` leg of xkey-legs, on the full tier.
+# TEMPLATE_HARNESS_TEST is none.
 
 name: CI
 # v1.81 (Tenant Agent review 2026-12-04 15:00Z): a pull_request run's
@@ -5405,15 +5408,20 @@ jobs:
           sys.exit(1)
           PY
 
-  # >>> CUSTOMIZE (go-xkey, LOCAL): the xkey test legs go-xkms's ci.yml ran
-  # for this module in its `nested-module-test` job, with the same commands,
-  # tags, -race and timeouts, in the run's one toolchain image (the module
-  # needs CGO). Those legs ran on the full tier only (a ci:full pull request,
-  # the merge queue, main and the nightly); `make coverage` in the image job
-  # runs the whole module under TEST_TAGS on every pull request beside them.
+  # >>> CUSTOMIZE (go-xkey, LOCAL): this module's test legs, in the run's one
+  # toolchain image (the module needs CGO). `core`, `cmd`, `cmd ble` and `pkg`
+  # are the legs go-xkms's ci.yml ran for it in its `nested-module-test` job,
+  # with the same commands, tags, -race and timeouts, on the full tier only
+  # (a ci:full pull request, the merge queue, main and the nightly); `make
+  # coverage` in the image job runs the whole module under TEST_TAGS on every
+  # pull request beside them.
   # The `wailsjs` leg is go-xkms `make check-wailsjs` for this module (its
   # coverage job ran it on every pull request): it runs on every event the
   # image job does, and needs the module proxy for the wails CLI.
+  # The `tpm forms` leg is go-xkey's own: the TestTPMForms_* integration tests
+  # against a swtpm in the container, on the full tier. It needs no device, so
+  # it proves the Unix socket and tcp:// forms; the device path form is
+  # skipped where /dev/vtpmx cannot be opened, and the leg says so.
   # Not in MQ_PROOF_JOBS: a pull request run skips the full-tier legs inside
   # the job, so its success never proves the merge queue's run.
   xkey-legs:
@@ -5461,6 +5469,30 @@ jobs:
                 ./pkg/pwimport ./pkg/qrgen ./pkg/qrscan ./pkg/secretservice \
                 ./pkg/serverregistry ./pkg/shellquote ./pkg/sshlocal ./pkg/sshstore ./pkg/sync \
                 ./pkg/tokenstore ./pkg/usb ./pkg/xhome
+          # go test exits 0 when a test skips or -run matches nothing, so the
+          # leg reads the PASS lines of Socket and Address from the output, and
+          # a PASS or SKIP line of DevicePath.
+          - leg: tpm forms
+            tier: full
+            network: none
+            run: |
+              tags=$(make -s print-build-tags)
+              export XKEY_CLI_BUILD_TAGS="$tags"
+              log=/tmp/tpm-forms.log
+              rc=0
+              go test -v -count=1 -timeout 30m -tags "integration tpm_simulator $tags" \
+                -run '^TestTPMForms_(Socket|Address|DevicePath)$' ./test/integration/ > "$log" 2>&1 || rc=$?
+              cat "$log"
+              [ "$rc" -eq 0 ] || exit "$rc"
+              for t in Socket Address; do
+                grep -q "^--- PASS: TestTPMForms_$t " "$log" || { echo "::error::TestTPMForms_$t did not pass"; exit 1; }
+              done
+              if grep -q '^--- SKIP: TestTPMForms_DevicePath ' "$log"; then
+                echo "::notice::TestTPMForms_DevicePath was skipped (no usable /dev/vtpmx in this container): this leg does not prove the device path form"
+              elif ! grep -q '^--- PASS: TestTPMForms_DevicePath ' "$log"; then
+                echo "::error::TestTPMForms_DevicePath did not run: the output has no PASS and no SKIP line for it"
+                exit 1
+              fi
           - leg: wailsjs
             tier: code
             network: bridge
