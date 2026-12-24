@@ -73,6 +73,8 @@ func (m *c704dClosingTPM) Close() error {
 // tpm and err, and returns the params it was opened with.
 func c704dStubAttestationTPM(t *testing.T, tpm xkms.TrustedPlatformModule, err error) **xkms.TPMParams {
 	t.Helper()
+	// The TPM is opened over the persistent store under the data directory.
+	t.Setenv("XKEY_DATA_DIR", t.TempDir())
 	var opened *xkms.TPMParams
 	original := newAttestationTPM
 	newAttestationTPM = func(params *xkms.TPMParams) (xkms.TrustedPlatformModule, error) {
@@ -222,7 +224,8 @@ func TestInitTPMForAttestation_OpensTheConfiguredDevice(t *testing.T) {
 			got, err := initTPMForAttestation(tt.device, tt.pcrBank, discardLogger())
 
 			require.NoError(t, err)
-			assert.Same(t, tpm, got)
+			require.NotNil(t, got)
+			t.Cleanup(func() { _ = got.Close() })
 			require.NotNil(t, *opened)
 			assert.Equal(t, tt.wantDevice, (*opened).Config.Device)
 			assert.Equal(t, "SHA-256", (*opened).Config.Hash)
@@ -233,7 +236,12 @@ func TestInitTPMForAttestation_OpensTheConfiguredDevice(t *testing.T) {
 			require.NotEmpty(t, tt.wantPCRBank)
 			assert.Equal(t, tt.wantPCRBank, (*opened).Config.PlatformPCRBank)
 			assert.False(t, (*opened).Config.UseSimulator)
-			assert.Nil(t, (*opened).CertStore, "the EK certificate is read from NV RAM")
+			// The IAK and IDevID certificates name no NV handle: enrollment
+			// keeps them in the persistent store, which closes with the TPM.
+			assert.NotNil(t, (*opened).Backend, "the TPM opens over the persistent key store")
+			assert.NotNil(t, (*opened).CertStore, "the IAK certificate needs a store when IAK.CertHandle is 0")
+			require.NoError(t, got.Close())
+			assert.True(t, tpm.closed, "closing the attestation TPM closes the TPM it opened")
 		})
 	}
 }
