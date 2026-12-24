@@ -427,7 +427,7 @@ func init() {
 	fido2Cmd.Flags().String("backend", defaultFIDO2Backend,
 		"Key backend: software, tpm2, or phone")
 	fido2Cmd.Flags().String("tpm-device", defaultFIDO2TPMDevice,
-		"TPM device path")
+		"TPM device path, swtpm socket path (*.sock) or tcp://host:port address")
 	fido2Cmd.Flags().String("attestation", defaultFIDO2Attestation,
 		"Attestation format: none, packed, or tpm")
 	fido2Cmd.Flags().String("phone-device", "",
@@ -1171,16 +1171,20 @@ func (d *fido2Device) initSupplementarySubsystems(ctx context.Context) {
 // keyboard.
 func (d *fido2Device) HandleTouch() (*ipc.Response, error) {
 	if d.socketHandler == nil {
-		return d.answerTouch(nil)
+		return d.answerTouch("")
 	}
-	return d.answerTouch(d.socketHandler.Pending())
+	return d.answerTouch(d.socketHandler.PendingRequest())
 }
 
-// answerTouch answers a touch that saw the given pending request, or nil if
-// nothing was waiting. Only that request can be approved by the touch.
-func (d *fido2Device) answerTouch(pending *presence.PendingRequest) (*ipc.Response, error) {
-	if pending != nil {
-		if !pending.Approve() {
+// answerTouch answers a touch that saw the named request, or "" if nothing was
+// waiting. Only that request can be approved by the touch.
+func (d *fido2Device) answerTouch(request string) (*ipc.Response, error) {
+	if request != "" {
+		approved, err := d.socketHandler.ApproveRequest(request)
+		if err != nil {
+			return nil, err
+		}
+		if !approved {
 			// The request timed out or was answered first, so this touch
 			// approved nothing. It was meant for that request: do not type
 			// the default password instead.
@@ -1787,11 +1791,15 @@ func createFIDO2UserPresenceHandler(cfg *FIDO2Config, logger *slog.Logger) (auth
 
 	// Default: socket-based handler for daemon mode
 	logger.Info("using socket-based user presence handler")
-	notifier, err := createNotifier(cfg, logger)
+	socketHandler := presence.NewSocketHandler(nil, logger)
+	// Same logger as the authenticator's own security events: this daemon has
+	// no audit store, so the records go to its structured log.
+	socketHandler.SetAuditLogger(audit.NewSlogLogger(logger))
+	notifier, err := createNotifier(cfg, logger, socketHandler)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	socketHandler := presence.NewSocketHandler(notifier, logger)
+	socketHandler.SetNotifier(notifier)
 	return socketHandler, socketHandler, notifier, nil
 }
 
@@ -1805,7 +1813,10 @@ func createFIDO2UserPresenceHandler(cfg *FIDO2Config, logger *slog.Logger) (auth
 //
 // When running as root via sudo, notifications are sent as the original user.
 // The --notify-command flag overrides all built-in notification types.
-func createNotifier(cfg *FIDO2Config, logger *slog.Logger) (notify.Notifier, error) {
+//
+// handler is the presence handler the notifier will serve; the sudo dialog
+// answers its requests.
+func createNotifier(cfg *FIDO2Config, logger *slog.Logger, handler *presence.SocketHandler) (notify.Notifier, error) {
 	var notifiers []notify.Notifier
 
 	// Handle "none" - no notifications at all
@@ -1839,29 +1850,17 @@ func createNotifier(cfg *FIDO2Config, logger *slog.Logger) (notify.Notifier, err
 	sudoUser := os.Getenv("SUDO_USER")
 	sudoUID := os.Getenv("SUDO_UID")
 
-	// Socket path for dialog mode. cfg.SocketPath is always resolved by
-	// resolvedSocketPath, which under sudo already derives the invoking
-	// user's per-user socket (see ipc.DefaultSocketPath).
-	socketPath := cfg.SocketPath
-
-	// Get the current executable path for self-invocation
-	execPath, err := os.Executable()
-	if err != nil {
-		execPath = "xkey" // Fallback to PATH lookup
-	}
-
 	switch cfg.NotifyType {
 	case "dialog":
 		if isRootViaSudo {
-			// Interactive zenity dialog that runs the xkey touch command on
-			// approval. Both steps run directly via runuser -- neither is
-			// ever handed to a shell, so nothing in the request (operation,
-			// RP ID, user name) can be interpreted as shell syntax. See
-			// sudoDialogNotifier and buildSudoDialogArgv.
+			// Interactive zenity dialog whose approval answers the request
+			// it was shown for. zenity runs directly via runuser and is
+			// never handed to a shell, so nothing in the request
+			// (operation, RP ID, user name) can be interpreted as shell
+			// syntax. See sudoDialogNotifier and buildSudoDialogArgv.
 			logger.Info("using zenity dialog notifications (root via sudo)",
-				slog.String("sudo_user", sudoUser),
-				slog.String("socket_path", socketPath))
-			notifiers = append(notifiers, newSudoDialogNotifier(sudoUser, execPath, socketPath, defaultFIDO2Timeout, logger))
+				slog.String("sudo_user", sudoUser))
+			notifiers = append(notifiers, newSudoDialogNotifier(sudoUser, handler, defaultFIDO2Timeout, logger))
 		} else {
 			// Non-root: try D-Bus, fall back to zenity
 			dbusNotifier, err := notify.NewDBusNotifier(logger)
