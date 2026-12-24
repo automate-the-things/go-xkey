@@ -353,6 +353,55 @@ func TestSSHBarrier_ConnectAndConsoleAskForThePasswordOnce(t *testing.T) {
 	})
 }
 
+// TestSSHBarrier_TPM2BarrierAsksForNoPassword opens the store of a tpm2
+// barrier on a host without a TPM: the TPM is what is missing, not a password.
+func TestSSHBarrier_TPM2BarrierAsksForNoPassword(t *testing.T) {
+	home := withEmbeddedSSHStore(t)
+	t.Setenv("XKEY_BARRIER_PASSWORD", "")
+	writeTPM2BarrierRootKey(t, filepath.Join(home, ".xkey-store"))
+
+	open := func(cmd *cobra.Command) {
+		t.Helper()
+		backend, err := xkeySSHBackend(cmd)
+		require.ErrorIs(t, err, ErrBarrierStoreOpenFailed)
+		require.ErrorIs(t, err, ErrBarrierStoreTPMUnavailable)
+		require.NotErrorIs(t, err, ErrServeBarrierPasswordRequired)
+		assert.Nil(t, backend)
+	}
+
+	cmd, _ := sshTestCmd(t)
+	open(cmd)
+
+	cmd, _ = sshTestCmd(t)
+	password := countBarrierPasswordReads(t, cmd)
+	open(cmd)
+	assert.Zero(t, password.reads)
+}
+
+// TestRefuseSSHStdinConflict_OnlyWhenABarrierPasswordIsRead gives
+// --barrier-password-stdin with a barrier that needs the password and with
+// one that does not.
+func TestRefuseSSHStdinConflict_OnlyWhenABarrierPasswordIsRead(t *testing.T) {
+	refuse := func(t *testing.T) error {
+		t.Helper()
+		cmd, _ := sshTestCmd(t)
+		require.NoError(t, cmd.Flags().Set("barrier-password-stdin", "true"))
+		return refuseSSHStdinConflict(cmd, "the test")
+	}
+
+	t.Run("tpm2", func(t *testing.T) {
+		home := withEmbeddedSSHStore(t)
+		writeTPM2BarrierRootKey(t, filepath.Join(home, ".xkey-store"))
+		require.NoError(t, refuse(t))
+	})
+	t.Run("passphrase", func(t *testing.T) {
+		withBarrierSSHStore(t)
+		var conflict *SSHStdinConflictError
+		require.ErrorAs(t, refuse(t), &conflict)
+		assert.Equal(t, "the test", conflict.Reader)
+	})
+}
+
 // TestSSHBarrier_PasswordIsNotPrintedWithTheContext checks that a printed
 // command context does not show the password it carries.
 func TestSSHBarrier_PasswordIsNotPrintedWithTheContext(t *testing.T) {
