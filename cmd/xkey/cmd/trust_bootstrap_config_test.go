@@ -47,6 +47,13 @@ import (
 // temp dir and no xkmsd endpoint is set.
 func executeTrustBootstrap(t *testing.T, text string, args ...string) (string, error) {
 	t.Helper()
+	return executeWithConfigFile(t, text, append([]string{"trust", "bootstrap", "--timeout", "20s"}, args...)...)
+}
+
+// executeWithConfigFile writes text to a configuration file and runs
+// `xkey --config <file>` with args, as executeTrustBootstrap does.
+func executeWithConfigFile(t *testing.T, text string, args ...string) (string, error) {
+	t.Helper()
 	resetCommandFlagsForTest(t, RootCmd)
 	isolateXKMSdEndpoint(t)
 	t.Setenv("XKEY_HOME", t.TempDir())
@@ -64,7 +71,7 @@ func executeTrustBootstrap(t *testing.T, text string, args ...string) (string, e
 		RootCmd.SetErr(os.Stderr)
 		RootCmd.SetArgs(nil)
 	})
-	RootCmd.SetArgs(append([]string{"--config", path, "trust", "bootstrap", "--timeout", "20s"}, args...))
+	RootCmd.SetArgs(append([]string{"--config", path}, args...))
 	err := RootCmd.Execute()
 	return out.String(), err
 }
@@ -536,6 +543,8 @@ func TestTrustBootstrap_ConfigFileRefusals(t *testing.T) {
 			"trust.bootstrap.spki.server_url", ErrTrustServerURLConflict},
 		{"method order", "method_order: [carrier-pigeon]",
 			"carrier-pigeon", ErrTrustInvalidMethod},
+		{"list for a text", "per_method_timeout: [7s, 8s]",
+			"trust.bootstrap.per_method_timeout", ErrTrustInvalidBootstrapSettings},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := executeTrustBootstrap(t, fmt.Sprintf(`trust:
@@ -548,6 +557,25 @@ func TestTrustBootstrap_ConfigFileRefusals(t *testing.T) {
 			assert.Contains(t, err.Error(), tt.key)
 		})
 	}
+}
+
+// TestTrustList_BootstrapSettingOfWrongType: a command that does not read the
+// bootstrap settings works with a file that holds a wrong one.
+func TestTrustList_BootstrapSettingOfWrongType(t *testing.T) {
+	storeDir := filepath.Join(t.TempDir(), "trust")
+	store, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: storeDir})
+	require.NoError(t, err)
+	_, err = store.AddPEM(newTestCertificatePEM(t, "Listed CA"))
+	require.NoError(t, err)
+	require.NoError(t, store.Close())
+
+	out, err := executeWithConfigFile(t, fmt.Sprintf(`trust:
+  store_path: %q
+  bootstrap:
+    per_method_timeout: [7s, 8s]
+`, storeDir), "trust", "list")
+	require.NoError(t, err)
+	assert.Contains(t, out, "Listed CA")
 }
 
 // TestTrustBootstrap_ConfigFileWithoutSection: without the section the

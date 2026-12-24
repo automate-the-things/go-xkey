@@ -90,6 +90,10 @@ var (
 	// settings has a scheme other than https.
 	ErrTrustServerURLNotHTTPS = errors.New("trust: bootstrap server URL must use https")
 
+	// ErrTrustInvalidBootstrapSettings indicates that a value of the
+	// trust.bootstrap section has the wrong type.
+	ErrTrustInvalidBootstrapSettings = errors.New("trust: invalid bootstrap settings")
+
 	// ErrTrustClassifyFailed indicates a certificate reclassification failed.
 	ErrTrustClassifyFailed = errors.New("trust: classify failed")
 
@@ -1302,6 +1306,9 @@ func trimmedBootstrapSettings(settings xkeyconfig.TrustBootstrapConfig) xkeyconf
 // section of the loaded configuration and command-line flags.
 func buildBootstrapConfig(cmd *cobra.Command) (*bootstrap.Config, error) {
 	settings := trimmedBootstrapSettings(trustSettings().Bootstrap)
+	if err := settings.DecodeError(); err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrTrustInvalidBootstrapSettings, Cause: err}
+	}
 	cfg := &bootstrap.Config{Mode: bootstrap.ModeAuto}
 
 	// Determine method order from flag or config.
