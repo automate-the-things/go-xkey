@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/notify"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
 )
@@ -879,6 +880,78 @@ func TestSocketHandler_OnResolved_Nil(t *testing.T) {
 	_, err := h.RequestUserPresence(context.Background(), req)
 	if !errors.Is(err, authenticator.ErrUserPresenceTimeout) {
 		t.Fatalf("expected timeout error, got: %v", err)
+	}
+}
+
+// storedWithError is an audit logger that stores every record and still returns
+// the error that errs holds for its operation, as a store does whose checkpoint
+// fails after the record was written.
+type storedWithError struct {
+	audit.Logger
+	errs   map[audit.OperationType]error
+	stored []presenceEvent
+}
+
+func (l *storedWithError) LogUserPresenceEvent(op audit.OperationType, source string, success bool, details map[string]any) error {
+	l.stored = append(l.stored, presenceEvent{op: op, source: source, success: success, details: details})
+	return l.errs[op]
+}
+
+// TestSocketHandler_StoredConfirmationWithErrorIsCorrected refuses a touch whose
+// confirmation was stored by a write that returned an error, and ends the
+// history of the request with a record of the refusal.
+func TestSocketHandler_StoredConfirmationWithErrorIsCorrected(t *testing.T) {
+	t.Parallel()
+
+	errCheckpoint := errors.New("checkpoint failed")
+	errRefusal := errors.New("refusal not recorded")
+	for _, tt := range []struct {
+		name string
+		errs map[audit.OperationType]error
+		want []error
+	}{
+		{name: "refusal recorded",
+			errs: map[audit.OperationType]error{audit.OpUserPresenceConfirmed: errCheckpoint},
+			want: []error{errCheckpoint}},
+		{name: "refusal fails too",
+			errs: map[audit.OperationType]error{
+				audit.OpUserPresenceConfirmed: errCheckpoint, audit.OpUserPresenceCancelled: errRefusal},
+			want: []error{errCheckpoint, errRefusal}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var h *SocketHandler
+			var approved bool
+			var answerErr error
+			h = NewSocketHandler(promptHook(func() {
+				approved, answerErr = h.ApproveRequest(h.PendingRequest())
+			}), newTestLogger())
+			logger := &storedWithError{errs: tt.errs}
+			h.SetAuditLogger(logger)
+
+			result, err := h.RequestUserPresence(t.Context(), auditTestRequest(time.Hour))
+			if approved || result != nil {
+				t.Errorf("the touch counted: answer %v, result %+v", approved, result)
+			}
+			for _, want := range tt.want {
+				if !errors.Is(answerErr, want) || !errors.Is(err, want) {
+					t.Errorf("answer error = %v, waiter error = %v; want both to hold %v", answerErr, err, want)
+				}
+			}
+
+			assertOps(t, logger.stored, audit.OpUserPresenceRequested,
+				audit.OpUserPresenceConfirmed, audit.OpUserPresenceCancelled)
+			confirmed, last := logger.stored[1], logger.stored[2]
+			if last.success || last.details["cause"] != errCheckpoint.Error() || last.details["reason"] == nil {
+				t.Errorf("the last record does not name the refusal and its cause: %+v", last)
+			}
+			for _, key := range []string{"ceremony", "rpid"} {
+				if last.details[key] != confirmed.details[key] {
+					t.Errorf("%s = %v, want %v as in the confirmation", key, last.details[key], confirmed.details[key])
+				}
+			}
+		})
 	}
 }
 
