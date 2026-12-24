@@ -524,32 +524,23 @@ func (s *PIVService) ExportPublicKey(slot string) (string, error) {
 
 	if s.localEnabled {
 		backend := s.localXKMSBackend()
-		// Match by PIVSlot first (works for YubiKey PKCS#11 where the CKA_ID is
-		// the slot byte and the user-chosen subject CN cannot be predicted).
-		// Fall back to the software-backend "piv-<slot>" CN convention when the
-		// backend does not populate PIVSlot on listed keys.
-		cn := "piv-" + slot
-		keys, err := xkms.ListKeys(s.ctx, backend)
-		if err != nil {
-			slog.Error("PIV export public key: list keys failed", "slot", slot, "backend", backend, "error", err)
+		signer, err := pivslot.Signer(s.ctx, backend, xkms.PIVSlot(slot))
+		switch {
+		case errors.Is(err, pivslot.ErrKeyNotFound):
+			return "", &MessageError{Msg: fmt.Sprintf("pivcert: no key found in slot %s", slot)}
+		case errors.Is(err, xkms.ErrBackendKeyNotFound):
+			// A token reports an empty slot this way, and other failures to
+			// reach a key too, so the cause stays in the error.
+			return "", &WrappedError{Msg: fmt.Sprintf("pivcert: no key found in slot %s", slot), Err: err}
+		case err != nil:
+			slog.Error("PIV export public key: key lookup failed", "slot", slot, "backend", backend, "error", err)
 			return "", &WrappedError{Msg: fmt.Sprintf("pivcert: export public key for slot %s", slot), Err: err}
 		}
-		for _, ka := range keys {
-			if !strings.EqualFold(ka.PIVSlot, slot) && ka.CN != cn {
-				continue
-			}
-			signer, sErr := xkms.Signer(s.ctx, ka)
-			if sErr != nil {
-				slog.Error("PIV export public key: signer lookup failed", "slot", slot, "cn", ka.CN, "error", sErr)
-				return "", &WrappedError{Msg: fmt.Sprintf("pivcert: export public key for slot %s", slot), Err: sErr}
-			}
-			pubDER, mErr := x509.MarshalPKIXPublicKey(signer.Public())
-			if mErr != nil {
-				return "", &WrappedError{Msg: "pivcert: marshal public key", Err: mErr}
-			}
-			return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER})), nil
+		pubDER, err := x509.MarshalPKIXPublicKey(signer.Public())
+		if err != nil {
+			return "", &WrappedError{Msg: "pivcert: marshal public key", Err: err}
 		}
-		return "", &MessageError{Msg: fmt.Sprintf("pivcert: no key found in slot %s", slot)}
+		return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER})), nil
 	}
 	return "", ErrPIVClientNotSet
 }
@@ -692,6 +683,8 @@ func keyListingFailure(slot string, certNotFound bool, listErr error) error {
 // material from the specified PIV slot. For key-only slots (created via the
 // public-key or CSR output formats), the certificate deletion is a no-op
 // but the underlying key is still removed so the slot becomes fully empty.
+// On this computer pivslot chooses the key: a key that states another slot is
+// never deleted, and when several keys fit, nothing is.
 func (s *PIVService) DeleteCertificate(slot string) error {
 	if slot == "" {
 		return ErrPIVInvalidSlot
@@ -749,6 +742,14 @@ func (s *PIVService) DeleteCertificate(slot string) error {
 	}
 	if s.localEnabled {
 		backend := s.localXKMSBackend()
+		// The key is chosen before the certificate is deleted, so that a slot
+		// whose key is not singled out keeps both. A failed listing is
+		// reported after the certificate step (see keyListingFailure).
+		key, keyErr := pivslot.KeyToDelete(s.ctx, backend, xkms.PIVSlot(slot))
+		if errors.Is(keyErr, pivslot.ErrKeyAmbiguous) {
+			slog.Error("PIV delete refused", "slot", slot, "backend", backend, "error", keyErr)
+			return &WrappedError{Msg: fmt.Sprintf("pivcert: delete slot %s: nothing was deleted", slot), Err: keyErr}
+		}
 		certErr := xkms.DeletePIVCertificate(s.ctx, &transport.DeletePIVCertificateRequest{
 			Backend: backend,
 			Slot:    slot,
@@ -764,33 +765,23 @@ func (s *PIVService) DeleteCertificate(slot string) error {
 		}
 
 		// Now delete the underlying key from the key backend.
-		cn := "piv-" + slot
-		keys, listErr := xkms.ListKeys(s.ctx, backend)
-		if listErr != nil {
-			slog.Error("PIV delete: list keys failed", "slot", slot, "backend", backend, "error", listErr)
-			return keyListingFailure(slot, certNotFound, listErr)
+		if keyErr != nil && !errors.Is(keyErr, pivslot.ErrKeyNotFound) {
+			slog.Error("PIV delete: list keys failed", "slot", slot, "backend", backend, "error", keyErr)
+			return keyListingFailure(slot, certNotFound, keyErr)
 		}
-		keyDeleted := false
-		for _, ka := range keys {
-			// Match by PIVSlot (PKCS#11 YubiKey) or the software-backend CN
-			// convention. See ExportPublicKey for the same logic.
-			if !strings.EqualFold(ka.PIVSlot, slot) && ka.CN != cn {
-				continue
-			}
-			if err := xkms.DeleteKey(s.ctx, ka); err != nil {
-				slog.Error("PIV delete key failed", "slot", slot, "cn", ka.CN, "error", err)
+		if key != nil {
+			if err := xkms.DeleteKey(s.ctx, key); err != nil {
+				slog.Error("PIV delete key failed", "slot", slot, "cn", key.CN, "error", err)
 				return &WrappedError{Msg: fmt.Sprintf("pivcert: delete key for slot %s", slot), Err: err}
 			}
-			keyDeleted = true
 			slog.Info("audit", "component", "audit",
 				"operation", "piv_key_deleted", "success", true,
 				"timestamp", time.Now().Format(time.RFC3339),
 				"slot", slot, "backend", backend)
-			break
 		}
 		// Nothing in the slot at all — report not found only when both cert
 		// and key were absent.
-		if certNotFound && !keyDeleted {
+		if certNotFound && key == nil {
 			return &WrappedError{Msg: fmt.Sprintf("pivcert: slot %s has neither certificate nor key", slot), Err: ErrPIVNoCertificate}
 		}
 		return nil
