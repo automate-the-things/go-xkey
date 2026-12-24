@@ -41,6 +41,8 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/pivslot"
 	pkcs11svc "github.com/automate-the-things/go-xkey/pkg/pkcs11"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
+	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/sdk/go/backend/software"
 	pkgstorage "github.com/jeremyhahn/go-xkms/sdk/go/storage"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
@@ -1525,6 +1527,144 @@ func TestPKCS11IPCHandler_PIVWithoutBackend_TokenConnectedAgainWhileRequestsRun(
 		default:
 		}
 	}
+}
+
+// setKeyStores gives the xkms service a store of key policies and one of key
+// versions, both empty.
+func setKeyStores(t *testing.T) (*keypolicy.Store, *keyversion.Store) {
+	t.Helper()
+	daos, err := xkms.NewBackendDAOFactory(xkms.NewStorageMemory())
+	require.NoError(t, err)
+	policies, err := xkms.NewKeyPolicyStore(daos)
+	require.NoError(t, err)
+	versions, err := xkms.NewKeyVersionStore(daos)
+	require.NoError(t, err)
+	service, err := xkms.Get()
+	require.NoError(t, err)
+	service.SetKeyPolicyStore(policies)
+	service.SetKeyVersionStore(versions)
+	return policies, versions
+}
+
+// TestPKCS11IPCHandler_PIVWithoutBackend_KeyPolicy also signs with the backend
+// named, so that the xkms service shows what it does for the same key.
+func TestPKCS11IPCHandler_PIVWithoutBackend_KeyPolicy(t *testing.T) {
+	policy := func(change func(*keypolicy.Policy)) func(*keypolicy.Record) {
+		return func(record *keypolicy.Record) {
+			record.Policy = &keypolicy.Policy{Version: 1}
+			change(record.Policy)
+		}
+	}
+	for name, tc := range map[string]struct {
+		change  func(*keypolicy.Record) // nil leaves the key without a record
+		allowed bool
+	}{
+		"no record":         {allowed: true},
+		"record, no policy": {change: func(*keypolicy.Record) {}, allowed: true},
+		"signing allowed": {allowed: true, change: policy(func(p *keypolicy.Policy) {
+			p.AllowedOperations = []keypolicy.Operation{keypolicy.OpSign}
+		})},
+		"signing not allowed": {change: policy(func(p *keypolicy.Policy) {
+			p.AllowedOperations = []keypolicy.Operation{keypolicy.OpEncrypt}
+		})},
+		"other principals only": {change: policy(func(p *keypolicy.Policy) { p.AllowedPrincipals = []string{"alice"} })},
+		"expired":               {change: policy(func(p *keypolicy.Policy) { p.ExpiresAt = 1 })},
+		"disabled":              {change: func(r *keypolicy.Record) { r.Status = keypolicy.StatusDisabled }},
+		"being deleted": {change: func(r *keypolicy.Record) {
+			r.Deleting, r.DeletingOwner, r.DeletingSince = true, "test", time.Now().Unix()
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newPIVIPCFixture(t)
+			inSlot := f.second.fillSlot(t, "9a", "piv-9a", "")
+			f.second.fillSlot(t, "9c", "piv-9c", "")
+			f.piv.SetBackend(secondPIVBackend)
+			policies, _ := setKeyStores(t)
+			if tc.change != nil {
+				record, _, err := policies.Load(context.Background(), "", secondPIVBackend, "piv-9a")
+				require.NoError(t, err)
+				tc.change(record)
+				require.NoError(t, policies.Put(context.Background(), "", record))
+			}
+
+			data := []byte("signed over ipc")
+			for _, backend := range []string{secondPIVBackend, ""} {
+				signature, err := f.signature(t, backend, "piv-9a", data)
+				if !tc.allowed {
+					assert.Error(t, err, "backend %q", backend)
+					continue
+				}
+				require.NoError(t, err, "backend %q", backend)
+				assert.True(t, verifiesWith(inSlot, data, signature))
+			}
+			_, err := f.signature(t, "", "piv-9c", data)
+			assert.NoError(t, err, "a policy is of one key")
+		})
+	}
+}
+
+func TestPKCS11IPCHandler_PIVWithoutBackend_KeyPolicyCountsUses(t *testing.T) {
+	const allowed, tries = 20, 32
+	f := newPIVIPCFixture(t)
+	f.software.fillSlot(t, "9a", "login", "9a") // the policy is of the key, not of the slot
+	policies, _ := setKeyStores(t)
+	ctx := context.Background()
+	record, _, err := policies.Load(ctx, "", "software", "login")
+	require.NoError(t, err)
+	record.Policy = &keypolicy.Policy{Version: 1, MaxUsageCount: allowed}
+	require.NoError(t, policies.Put(ctx, "", record))
+
+	var signed atomic.Int32
+	var requests sync.WaitGroup
+	for range tries {
+		requests.Go(func() {
+			if _, err := f.signature(t, "", "piv-9a", []byte("d")); err == nil {
+				signed.Add(1)
+			}
+		})
+	}
+	requests.Wait()
+	assert.EqualValues(t, allowed, signed.Load())
+	record, found, err := policies.Load(ctx, "", "software", "login")
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.EqualValues(t, allowed, record.Usage.Uses)
+	assert.EqualValues(t, allowed, record.OperationCounts[keypolicy.OpSign])
+}
+
+// TestPKCS11IPCHandler_PIVWithoutBackend_KeyVersion has the key of slot 9a and a
+// second version of it, which only one of the two slots holds.
+func TestPKCS11IPCHandler_PIVWithoutBackend_KeyVersion(t *testing.T) {
+	f := newPIVIPCFixture(t)
+	f.software.fillSlot(t, "9a", "login", "9a")
+	newer := f.software.fillSlot(t, "9c", xkms.KeyVersionName("login", 2), "9c")
+	policies, versions := setKeyStores(t)
+	ctx := context.Background()
+	data := []byte("signed over ipc")
+	sign := func(slot string) (*transport.SignResponse, error) {
+		return f.handler.HandlePKCS11Sign(ctx, &transport.SignRequest{KeyID: "piv-" + slot, Data: data, Hash: "SHA-256"})
+	}
+
+	resp, err := sign("9a")
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, resp.KeyVersion)
+	_, err = sign("9c")
+	require.Error(t, err, "a name of a version without a record of it")
+
+	record := xkms.KeyVersionImplicit("login", "software")
+	record.AddCurrent(2, time.Now(), "")
+	require.NoError(t, versions.Put(ctx, "", record))
+	_, err = sign("9a")
+	require.Error(t, err, "not the current version")
+	resp, err = sign("9c")
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, resp.KeyVersion)
+	assert.True(t, verifiesWith(newer, data, resp.Signature))
+
+	uses, found, err := policies.Load(ctx, "", "software", "login")
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.EqualValues(t, 2, uses.Usage.Version)
 }
 
 func TestPKCS11IPCHandler_PIVWithoutBackend_BarrierSealed(t *testing.T) {

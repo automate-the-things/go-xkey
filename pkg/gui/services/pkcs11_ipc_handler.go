@@ -24,9 +24,12 @@ import (
 	"crypto/sha512"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"log/slog"
+	mathrand "math/rand/v2"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/automate-the-things/go-xkey/pkg/ipc"
 	pkcs11svc "github.com/automate-the-things/go-xkey/pkg/pkcs11"
@@ -166,11 +169,16 @@ func (h *PKCS11IPCHandler) sign(t *pkcs11svc.EmbeddedTransport, ctx context.Cont
 	if err := h.checkCertificateKey(slot, key.signer.Public()); err != nil {
 		return nil, err
 	}
+	version, err := admitSlotKey(ctx, key, slot)
+	if err != nil {
+		return nil, &WrappedError{Msg: "piv_service: key of slot " + slot, Err: err}
+	}
 	// Not by a name: the slot can have another key by now.
 	resp, err := signWithSlotKey(key.signer, req)
 	if err != nil {
 		return nil, err
 	}
+	resp.KeyVersion = version
 	// The user can have taken the token out while it signed.
 	if err := h.piv.checkDevice(key.backend); err != nil {
 		return nil, &WrappedError{Msg: "piv_service: signature of slot " + slot, Err: err}
@@ -178,18 +186,116 @@ func (h *PKCS11IPCHandler) sign(t *pkcs11svc.EmbeddedTransport, ctx context.Cont
 	return resp, nil
 }
 
-// signWithSlotKey signs as the xkms service does for a key that a request
-// names, with the same defaults and refusals. The service itself takes no
-// signer. It also applies key policies and versions, which need the name of the
-// key, so a request is refused if the service has a store of them.
-func signWithSlotKey(signer crypto.Signer, req *transport.SignRequest) (*transport.SignResponse, error) {
+// maxKeyUseAttempts limits how often the use of a key is counted again after
+// another process changed the policy record of the key at the same time.
+const maxKeyUseAttempts = 64
+
+var (
+	errKeyDeletion = errors.New("piv_service: the key is being deleted")
+	errKeyPolicy   = errors.New("piv_service: the policy of the key changes too often")
+)
+
+// admitSlotKey applies the key versions and the key policy of the xkms service
+// to a signature by key, counts the use, and returns the version of the key. It
+// does what the service does for a key that a request names, because the service
+// itself takes no signer: a key without a version record has version 1, and a key
+// without a policy record can be used. An IPC request has no principal.
+func admitSlotKey(ctx context.Context, key slotKey, slot string) (uint32, error) {
 	service, err := xkms.Get()
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	if service.KeyPolicyStore() != nil || service.KeyVersionStore() != nil {
-		return nil, &DetailError{Err: xkms.ServiceErrOperationNotSupported, Detail: ": key policies and versions of a PIV slot"}
+	keyID := xkms.KeyVersionBaseKeyID(key.name)
+	versions := xkms.KeyVersionImplicit(keyID, key.backend.name)
+	if store := service.KeyVersionStore(); store != nil {
+		recorded, found, err := store.Load(ctx, "", key.backend.name, keyID)
+		if err != nil {
+			return 0, err
+		}
+		if found {
+			versions = recorded
+		}
 	}
+	if xkms.KeyVersionName(keyID, versions.Current) != key.name {
+		// The service signs with the current version, which is another key.
+		return 0, &xkms.KeyVersionMissingError{KeyID: keyID, Version: versions.Current}
+	}
+	policies := service.KeyPolicyStore()
+	if policies == nil {
+		return versions.Current, nil
+	}
+	defer policies.Lock("", key.backend.name, keyID)()
+	for attempt := range maxKeyUseAttempts {
+		if err := waitForKeyUse(ctx, attempt); err != nil {
+			return 0, err
+		}
+		record, found, err := policies.Load(ctx, "", key.backend.name, keyID)
+		if err != nil {
+			return 0, err
+		}
+		if record.Deleting && record.DeletingVersion == 0 {
+			return 0, errKeyDeletion
+		}
+		expected := record.Clone()
+		if !found {
+			expected = nil
+			// The key can have been deleted with its record.
+			listed, err := listedSlotKeyID(ctx, key.backend.keys, slot, key.signer.Public())
+			if err != nil {
+				return 0, err
+			}
+			if listed != key.name {
+				return 0, ipc.ErrPIVKeyNotListed
+			}
+		}
+		counted := record.Usage.Version
+		if !record.Material(versions.Current) {
+			// The uses of a newer version are counted already.
+			return 0, &xkms.KeyVersionMissingError{KeyID: keyID, Version: record.Usage.Version}
+		}
+		now := time.Now()
+		if moved := record.Usage.Version != counted && (counted != 0 || versions.Current > 1); moved &&
+			record.Rotation != nil && record.Rotation.Enabled {
+			// A rotation made this version, so the next one is due an interval later.
+			created := now
+			if version, err := versions.Version(versions.Current); err == nil && !version.CreatedAt.IsZero() {
+				created = version.CreatedAt
+			}
+			record.Rotation.NextRotation = created.Unix() + record.Rotation.IntervalSeconds
+		}
+		if err := record.CheckMetered("", "sign", false, 0, now); err != nil {
+			return 0, err
+		}
+		record.UseMetered("sign", false, 0, now)
+		saved, err := policies.CompareAndPut(ctx, "", expected, record)
+		if err != nil {
+			return 0, err
+		}
+		if saved {
+			return versions.Current, nil
+		}
+	}
+	return 0, errKeyPolicy
+}
+
+// waitForKeyUse waits before each attempt but the first, up to 20 ms.
+func waitForKeyUse(ctx context.Context, attempt int) error {
+	if attempt == 0 {
+		return ctx.Err()
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(time.Millisecond + mathrand.N(time.Duration(min(attempt, 19))*time.Millisecond)):
+		return nil
+	}
+}
+
+// signWithSlotKey signs as the xkms service does for a key that a request
+// names, with the same defaults and refusals. The service itself takes no
+// signer.
+func signWithSlotKey(signer crypto.Signer, req *transport.SignRequest) (*transport.SignResponse, error) {
+	var err error
 	var data []byte
 	var opts crypto.SignerOpts
 	var algorithm x509.PublicKeyAlgorithm
@@ -213,7 +319,7 @@ func signWithSlotKey(signer crypto.Signer, req *transport.SignRequest) (*transpo
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: pkcs11svc.ErrSigningFailed, Cause: err}
 	}
-	return &transport.SignResponse{Signature: signature, Algorithm: algorithm.String(), KeyVersion: 1}, nil
+	return &transport.SignResponse{Signature: signature, Algorithm: algorithm.String()}, nil
 }
 
 // signingRefusal is the error for a sign request with a value that cannot be
