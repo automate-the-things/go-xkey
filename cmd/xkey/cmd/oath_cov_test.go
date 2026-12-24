@@ -103,6 +103,49 @@ func TestRunOATHScan_IndexSelectsAndNameOverrides(t *testing.T) {
 	assert.Equal(t, []string{"Savings"}, oathStoreNames(t, store))
 }
 
+func TestRunOATHScan_IndexIsCheckedAgainstTheCodesFound(t *testing.T) {
+	one := []*qrscan.ScanResult{{URI: scanTOTPURI}}
+	two := []*qrscan.ScanResult{{URI: scanTOTPURI}, {URI: scanHOTPURI}}
+	const alice, bank = "Example (alice@example.com)", "Bank"
+	tests := []struct {
+		name    string
+		results []*qrscan.ScanResult
+		index   string // empty leaves --index unset
+		want    string // the stored credential; empty expects an error
+		wantErr string
+	}{
+		{name: "one code, no index", results: one, want: alice},
+		{name: "one code, index 0", results: one, index: "0", want: alice},
+		{name: "one code, index 1", results: one, index: "1", wantErr: "index 1, but the scan found 1 QR code(s)"},
+		{name: "one code, index -1", results: one, index: "-1", wantErr: "index -1, but the scan found 1 QR code(s)"},
+		{name: "two codes, index 1", results: two, index: "1", want: bank},
+		{name: "two codes, index 2", results: two, index: "2", wantErr: "index 2, but the scan found 2 QR code(s)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("XKEY_HOME", t.TempDir())
+			withScreen(t, 1, tt.results, nil)
+			store := oathStorePath(t)
+			cmd, buf := newOATHCmd(t, oathScanCmd, store)
+			require.NoError(t, setFlagForTest(t, cmd.Flags(), "yes", "true"))
+			if tt.index != "" {
+				require.NoError(t, setFlagForTest(t, cmd.Flags(), "index", tt.index))
+			}
+
+			err := runOATHScan(cmd, nil)
+			if tt.want != "" {
+				require.NoError(t, err)
+				assert.Equal(t, []string{tt.want}, oathStoreNames(t, store))
+				return
+			}
+			require.ErrorIs(t, err, errOATHIndexOutOfRange)
+			assert.Contains(t, err.Error(), tt.wantErr)
+			assert.NotContains(t, buf.String(), "Added OATH credential")
+			assert.NoFileExists(t, store)
+		})
+	}
+}
+
 func TestRunOATHScan_ConfirmationDefaultsToYes(t *testing.T) {
 	withScreen(t, 1, []*qrscan.ScanResult{{URI: scanTOTPURI}}, nil)
 	store := oathStorePath(t)
