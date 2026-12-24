@@ -673,8 +673,9 @@ func parseSlogLevel(s string) slog.Level {
 // PIN supplied it returns config.DefaultPolicy — the secure configuration —
 // and says so, because a daemon started by a user session has no SO at the
 // keyboard and the sealed file is a value any local user could have written
-// (#118). With an SO PIN supplied and a section that does not verify it
-// returns ErrServePolicyRefused, and the server does not start.
+// (#118). With an SO PIN supplied and a section that does not verify, or
+// whose seal is gone by the time it is loaded, it returns
+// ErrServePolicyRefused, and the server does not start.
 func serveEnterprisePolicy(cmd *cobra.Command, unified *config.Config, configDir string, logger *slog.Logger) (*config.PolicySection, error) {
 	if !config.IsEnterpriseMode(configDir) {
 		return nil, nil
@@ -694,6 +695,11 @@ func serveEnterprisePolicy(cmd *cobra.Command, unified *config.Config, configDir
 	policy, err := config.LoadVerifiedPolicy(unified, configDir, soPIN)
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrServePolicyRefused, Cause: err}
+	}
+	// The loader looks for the seal again. A seal seen above and gone since
+	// leaves the section unverified, not in personal mode.
+	if policy.State != config.PolicySealedVerified {
+		return nil, &SentinelCauseError{Sentinel: ErrServePolicyRefused, Cause: config.ErrPolicyUnverifiable}
 	}
 	logger.Info("enterprise policy verified", "state", policy.State.String())
 	return &policy.Policy, nil
