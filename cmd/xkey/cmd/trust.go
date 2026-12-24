@@ -30,12 +30,12 @@ import (
 	"text/tabwriter"
 	"time"
 
+	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	sdkembedded "github.com/jeremyhahn/go-xkms/sdk/go/transport/embedded"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
 	"github.com/spf13/cobra"
-	"github.com/spf13/viper"
 )
 
 // Trust command errors.
@@ -389,6 +389,15 @@ func init() {
 // directory, the same <dataDir>/trust the GUI opens.
 const trustDataSubdir = "trust"
 
+// trustSettings returns the trust section of the loaded configuration, or an
+// empty section when no configuration is loaded. Tests replace it.
+var trustSettings = func() xkeyconfig.TrustConfig {
+	if cfg := GetConfig(); cfg != nil {
+		return cfg.Trust
+	}
+	return xkeyconfig.TrustConfig{}
+}
+
 // trustStoreDir resolves the trust store directory. An explicit
 // trust.store_path config value wins; otherwise the store lives at
 // <dataDir>/trust with the data directory resolved through the CLI's
@@ -397,7 +406,7 @@ const trustDataSubdir = "trust"
 // openTrustStore and the browser launcher — resolves through here so the
 // path is spelled exactly once.
 func trustStoreDir() (string, error) {
-	if storePath := viper.GetString("trust.store_path"); storePath != "" {
+	if storePath := trustSettings().StorePath; storePath != "" {
 		return storePath, nil
 	}
 	return featureDataDir(trustDataSubdir)
@@ -1268,9 +1277,10 @@ func bootstrapServer(cfg *bootstrap.Config) string {
 	return cfg.ServerURL
 }
 
-// buildBootstrapConfig constructs a bootstrap.Config from viper configuration
-// and command-line flags.
+// buildBootstrapConfig constructs a bootstrap.Config from the trust.bootstrap
+// section of the loaded configuration and command-line flags.
 func buildBootstrapConfig(cmd *cobra.Command) (*bootstrap.Config, error) {
+	settings := trustSettings().Bootstrap
 	cfg := &bootstrap.Config{Mode: bootstrap.ModeAuto}
 
 	// Determine method order from flag or config.
@@ -1282,9 +1292,8 @@ func buildBootstrapConfig(cmd *cobra.Command) (*bootstrap.Config, error) {
 		}
 		cfg.MethodOrder = order
 	} else {
-		configMethods := viper.GetStringSlice("trust.bootstrap.method_order")
-		if len(configMethods) > 0 {
-			order, parseErr := parseMethodOrder(configMethods)
+		if len(settings.MethodOrder) > 0 {
+			order, parseErr := parseMethodOrder(settings.MethodOrder)
 			if parseErr != nil {
 				return nil, parseErr
 			}
@@ -1293,9 +1302,8 @@ func buildBootstrapConfig(cmd *cobra.Command) (*bootstrap.Config, error) {
 	}
 
 	// Per-method timeout.
-	perMethodStr := viper.GetString("trust.bootstrap.per_method_timeout")
-	if perMethodStr != "" {
-		d, parseErr := time.ParseDuration(perMethodStr)
+	if settings.PerMethodTimeout != "" {
+		d, parseErr := time.ParseDuration(settings.PerMethodTimeout)
 		if parseErr != nil {
 			return nil, &SentinelCauseError{
 				Sentinel: ErrTrustInvalidPerMethodTimeout,
@@ -1306,34 +1314,30 @@ func buildBootstrapConfig(cmd *cobra.Command) (*bootstrap.Config, error) {
 	}
 
 	// DANE configuration.
-	daneServerURL := viper.GetString("trust.bootstrap.dane.server_url")
-	if daneServerURL != "" {
+	if settings.DANE.ServerURL != "" {
 		cfg.DANE = &bootstrap.DANEConfig{
-			Hostname:  viper.GetString("trust.bootstrap.dane.hostname"),
-			DNSServer: viper.GetString("trust.bootstrap.dane.dns_server"),
+			Hostname:  settings.DANE.Hostname,
+			DNSServer: settings.DANE.DNSServer,
 		}
 	}
 
 	// Noise configuration.
-	noiseServerAddr := viper.GetString("trust.bootstrap.noise.server_addr")
-	if noiseServerAddr != "" {
+	if settings.Noise.ServerAddr != "" {
 		cfg.Noise = &bootstrap.NoiseConfig{
-			ServerAddr:      noiseServerAddr,
-			ServerStaticKey: viper.GetString("trust.bootstrap.noise.server_key"),
+			ServerAddr:      settings.Noise.ServerAddr,
+			ServerStaticKey: settings.Noise.ServerKey,
 		}
 	}
 
 	// SPKI configuration.
-	spkiServerURL := viper.GetString("trust.bootstrap.spki.server_url")
-	if spkiServerURL != "" {
+	if settings.SPKI.ServerURL != "" {
 		cfg.SPKI = &bootstrap.SPKIConfig{
-			Pin: viper.GetString("trust.bootstrap.spki.pin_sha256"),
+			Pin: settings.SPKI.PinSHA256,
 		}
 	}
 
 	// Direct configuration.
-	directServerURL := viper.GetString("trust.bootstrap.direct.server_url")
-	if directServerURL != "" {
+	if settings.Direct.ServerURL != "" {
 		cfg.Direct = &bootstrap.DirectConfig{}
 	}
 
@@ -1341,8 +1345,8 @@ func buildBootstrapConfig(cmd *cobra.Command) (*bootstrap.Config, error) {
 	// bootstraps the same xkms server). It must be set explicitly at
 	// trust.bootstrap.server_url; bootstrap.Fetch returns
 	// bootstrap.ErrServerURLRequired if it is empty.
-	cfg.ServerURL = viper.GetString("trust.bootstrap.server_url")
-	if err := checkMethodServerURLs(cfg.ServerURL); err != nil {
+	cfg.ServerURL = settings.ServerURL
+	if err := checkMethodServerURLs(&settings); err != nil {
 		return nil, err
 	}
 
@@ -1354,19 +1358,19 @@ func buildBootstrapConfig(cmd *cobra.Command) (*bootstrap.Config, error) {
 // strings, without surrounding white space. When shared is empty there is
 // nothing to compare with, and bootstrap.Fetch reports the missing URL. The
 // error names the setting and leaves out the URLs, which can hold credentials.
-func checkMethodServerURLs(shared string) error {
-	shared = strings.TrimSpace(shared)
+func checkMethodServerURLs(settings *xkeyconfig.TrustBootstrapConfig) error {
+	shared := strings.TrimSpace(settings.ServerURL)
 	if shared == "" {
 		return nil
 	}
-	for _, key := range []string{
-		"trust.bootstrap.dane.server_url",
-		"trust.bootstrap.spki.server_url",
-		"trust.bootstrap.direct.server_url",
+	for _, method := range []struct{ key, url string }{
+		{"trust.bootstrap.dane.server_url", settings.DANE.ServerURL},
+		{"trust.bootstrap.spki.server_url", settings.SPKI.ServerURL},
+		{"trust.bootstrap.direct.server_url", settings.Direct.ServerURL},
 	} {
-		methodURL := strings.TrimSpace(viper.GetString(key))
+		methodURL := strings.TrimSpace(method.url)
 		if methodURL != "" && methodURL != shared {
-			return &DetailError{Err: ErrTrustServerURLConflict, Detail: ": " + key}
+			return &DetailError{Err: ErrTrustServerURLConflict, Detail: ": " + method.key}
 		}
 	}
 	return nil
