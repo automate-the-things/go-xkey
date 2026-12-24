@@ -14,7 +14,7 @@
     mdiChevronUp, mdiChevronDown
   } from '$lib/utils/icons';
   import { navigateTo } from '$lib/stores/app';
-  import { isWailsAvailable, callBackend, callBackendVoid, callBackendVoidWithError } from '$lib/api/backend';
+  import { isWailsAvailable, callBackend, callBackendWithError, callBackendVoid, callBackendVoidWithError } from '$lib/api/backend';
   import { addNotification } from '$lib/stores/notifications';
   import type {
     BackendBackendInfo,
@@ -221,6 +221,7 @@
   // Connect backend dialog state
   let showConnectDialog = false;
   let connectBackendId = '';
+  let connectModuleId = '';
   let connectBackendType = '';
   let connectBackendName = '';
   let connectUserPin = '';
@@ -305,6 +306,44 @@
       }));
     }
     loading = false;
+  }
+
+  // Reads the slots of every loaded PKCS#11 module again, then lists the
+  // backends, so an inserted token appears and a removed one goes away.
+  async function refreshBackends(): Promise<void> {
+    loading = true;
+    const { result: modules, error } = await callBackendWithError<PKCS11ModuleInfo[]>('PKCS11Service', 'ListModules');
+    if (error) {
+      addNotification('error', `Failed to list PKCS#11 modules: ${error}`);
+    }
+    for (const module of modules ?? []) {
+      const { error: refreshError } = await callBackendWithError('PKCS11Service', 'RefreshSlots', module.id);
+      if (refreshError) {
+        addNotification('error', `Failed to refresh ${module.display_name || module.id}: ${refreshError}`);
+      }
+    }
+    await loadBackends();
+  }
+
+  interface PKCS11Target {
+    moduleId: string;
+    slotId: number;
+    // True for the entry of a single slot, false for the entry of a module.
+    isSlot: boolean;
+  }
+
+  // Finds the module and slot an entry stands for. A slot entry names both in
+  // its metadata. A module entry has no module_id: its own ID is the module
+  // ID, and connected_slot is the slot it was last connected to.
+  function pkcs11Target(backendId: string): PKCS11Target {
+    const metadata = backends.find(b => b.id === backendId)?.metadata ?? {};
+    const isSlot = !!metadata.module_id && !!metadata.slot_id;
+    const slot = isSlot ? metadata.slot_id : metadata.connected_slot || metadata.slot_id;
+    return {
+      moduleId: metadata.module_id || backendId,
+      slotId: Number.parseInt(slot ?? '', 10) || 0,
+      isSlot,
+    };
   }
 
   interface AvailableBackendTypeInfo {
@@ -757,13 +796,15 @@
 
   async function handleRemoveBackend(backendId: string, backendType: string): Promise<void> {
     if (backendType === 'pkcs11') {
-      const ok = await callBackendVoid('PKCS11Service', 'UnregisterModule', backendId);
+      const { ok, error } = await callBackendVoidWithError(
+        'PKCS11Service', 'UnregisterModule', pkcs11Target(backendId).moduleId
+      );
       if (ok) {
         addNotification('success', 'Backend removed');
-        await loadBackends();
       } else {
-        addNotification('error', 'Failed to remove backend');
+        addNotification('error', error ? `Failed to remove backend: ${error}` : 'Failed to remove backend');
       }
+      await loadBackends();
     } else {
       // TODO: Call AdminService.RemoveBackend(id)
       addNotification('info', 'Backend removal not implemented for this type');
@@ -778,11 +819,13 @@
   async function handleConnectBackend(backendId: string, backendType: string): Promise<void> {
     if (backendType === 'pkcs11') {
       const backend = backends.find(b => b.id === backendId);
+      const target = pkcs11Target(backendId);
       connectBackendId = backendId;
+      connectModuleId = target.moduleId;
       connectBackendType = backendType;
       connectBackendName = backend?.deviceName || backend?.name || backendId;
       connectUserPin = '';
-      connectSlotId = 0;
+      connectSlotId = target.slotId;
       connecting = false;
 
       // YubiKey PIV requires the management key (SO PIN) for all write ops.
@@ -814,7 +857,7 @@
       if (connectBackendType === 'pkcs11') {
         const { ok, error } = await callBackendVoidWithError(
           'PKCS11Service', 'Connect',
-          connectBackendId, connectSlotId, connectUserPin, connectMgmtKey
+          connectModuleId, connectSlotId, connectUserPin, connectMgmtKey
         );
         if (ok) {
           addNotification('success', `Connected to ${connectBackendName}`);
@@ -834,6 +877,7 @@
   function cancelConnect(): void {
     showConnectDialog = false;
     connectBackendId = '';
+    connectModuleId = '';
     connectBackendType = '';
     connectBackendName = '';
     connectUserPin = '';
@@ -844,11 +888,13 @@
 
   async function handleDisconnectBackend(backendId: string, backendType: string): Promise<void> {
     if (backendType === 'pkcs11') {
-      // Parse module and slot from backend ID
-      const ok = await callBackendVoid('PKCS11Service', 'Disconnect', backendId, 0);
+      const { moduleId, slotId } = pkcs11Target(backendId);
+      const { ok, error } = await callBackendVoidWithError('PKCS11Service', 'Disconnect', moduleId, slotId);
       if (ok) {
         addNotification('success', 'Disconnected from backend');
         await loadBackends();
+      } else {
+        addNotification('error', error ? `Failed to disconnect: ${error}` : 'Failed to disconnect');
       }
     } else {
       addNotification('info', 'Disconnect not implemented for this type');
@@ -884,10 +930,12 @@
 
       // For PKCS#11 backends, get slot details with hardware info
       if (backendType === 'pkcs11') {
-        // Try to get module slots for hardware details
-        const module = await callBackend<PKCS11ModuleInfo>('PKCS11Service', 'GetModule', backendId);
+        // Try to get module slots for hardware details. A slot entry shows
+        // its own slot only.
+        const { moduleId, slotId, isSlot } = pkcs11Target(backendId);
+        const module = await callBackend<PKCS11ModuleInfo>('PKCS11Service', 'GetModule', moduleId);
         if (module?.slots) {
-          configurePKCS11Slots = module.slots.map(s => ({
+          configurePKCS11Slots = module.slots.filter(s => !isSlot || s.slot_id === slotId).map(s => ({
             slot_id: s.slot_id,
             label: s.label,
             serial: s.serial,
@@ -938,7 +986,7 @@
       <div class="section-header">
         <h2 class="text-title-medium section-heading">Configured Backends</h2>
         <div class="section-actions">
-          <Button variant="outline" icon={mdiRefresh} on:click={loadBackends} disabled={loading}>
+          <Button variant="outline" icon={mdiRefresh} on:click={refreshBackends} disabled={loading}>
             Refresh
           </Button>
           <Button variant="primary" icon={mdiPlus} on:click={openAddBackendDialog}>
