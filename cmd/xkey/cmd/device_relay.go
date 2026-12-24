@@ -22,6 +22,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	"github.com/automate-the-things/go-xkey/pkg/phone"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -58,7 +59,8 @@ then use "xkey device relay" for later sessions when BLE is not available.
 
 TCP is off by default: the relay refuses to start, binding nothing, unless
 the config key phone.tcp_transport_enabled or the flag --enable-tcp enables
-it.
+it. An enterprise policy that sets lock_phone_transport_policy without
+phone_allow_tcp_transport refuses it even then.
 
 It binds to loopback (127.0.0.1) by default. Reachable from the network is
 an explicit choice: pass --listen with a non-loopback address (for example
@@ -99,10 +101,12 @@ func runDeviceRelay(cmd *cobra.Command, args []string) (runErr error) {
 	logger := slog.Default()
 
 	// TCP is opt-in (SPEC row phone-tcp-opt-in): checked first, before the
-	// SO PIN, the barrier, the devices file or the listener, so a refused
-	// relay reads nothing and binds nothing.
-	tcpEnabled := phoneTCPTransportEnabled(cmd)
-	if err := pairing.CheckTCPTransportEnabled(tcpEnabled); err != nil {
+	// SO PIN, the barrier, the devices file or the listener, so a relay that
+	// nobody opted in to reads nothing and binds nothing. The enterprise
+	// policy can only refuse an opt-in, never add one, so it is resolved
+	// below, with the SO PIN.
+	tcpKey, tcpFlag := phoneTCPTransportOptIn(cmd)
+	if err := pairing.CheckTCPTransportEnabled(tcpKey || tcpFlag); err != nil {
 		return err
 	}
 
@@ -123,11 +127,15 @@ func runDeviceRelay(cmd *cobra.Command, args []string) (runErr error) {
 	// Resolved before anything else touches the network: an SO PIN that
 	// fails to verify a sealed policy must refuse the whole session, not
 	// just the sync methods it happens to govern (go-xkms#1306).
-	syncPolicy, err := resolvePairingPolicy(cmd, unifiedConfigOrDefault(), logger)
+	policy, err := resolvePairingPolicy(cmd, unifiedConfigOrDefault(), logger)
 	if err != nil {
 		return err
 	}
-	syncAllowed := allowPhoneSyncExport(allowSyncFlag, syncPolicy)
+	tcpSource, err := xkeyconfig.ResolveTCPTransport(tcpKey, tcpFlag, policy, logger)
+	if err != nil {
+		return err
+	}
+	syncAllowed := allowPhoneSyncExport(allowSyncFlag, policy)
 
 	// The barrier is opened, if one is initialized, before the devices file:
 	// this command reads the local Noise static private key to identify
@@ -260,8 +268,8 @@ func runDeviceRelay(cmd *cobra.Command, args []string) (runErr error) {
 		// request (go-xkms#1306). newLiveAttestor is the exact verifier
 		// PhoneKeyBackend.Connect uses on the initiator side.
 		LiveAttest: newLiveAttestor(targetDevice, logger),
-		// Resolved above (phoneTCPTransportEnabled).
-		TCPEnabled: tcpEnabled,
+		// Resolved above (xkeyconfig.ResolveTCPTransport).
+		TCPEnabled: tcpSource.Enabled(),
 	})
 	if err == nil {
 		transferred = true
@@ -279,7 +287,14 @@ func runDeviceRelay(cmd *cobra.Command, args []string) (runErr error) {
 		return &SentinelCauseError{Sentinel: ErrDeviceRelayStartFailed, Cause: errors.Join(err, server.Stop())}
 	}
 
-	_, _ = fmt.Fprintf(out, "TCP pairing relay listening on %s\n", server.Addr())
+	// Recorded once the listener is bound, so the event carries the real
+	// address (--listen may ask for port 0) and a failed bind leaves none.
+	listenAddr = server.Addr()
+	if err := auditTCPTransportEnabled(logger, "device_relay", tcpSource, listenAddr); err != nil {
+		return &SentinelCauseError{Sentinel: ErrDeviceRelayStartFailed, Cause: errors.Join(err, server.Stop())}
+	}
+
+	_, _ = fmt.Fprintf(out, "TCP pairing relay listening on %s\n", listenAddr)
 	_, _ = fmt.Fprintf(out, "Serving paired device %q\n", targetDevice.Name)
 	_, _ = fmt.Fprintln(out, attestationModeLine(attestMode, tpmModule, tpmOpenErr))
 	if bridge != nil {

@@ -14,7 +14,11 @@
 package cmd
 
 import (
+	"log/slog"
+
 	"github.com/automate-the-things/go-xkey/internal/tcpoptin"
+	"github.com/automate-the-things/go-xkey/pkg/audit"
+	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/spf13/cobra"
 )
 
@@ -29,13 +33,32 @@ func addEnableTCPFlag(cmd *cobra.Command) {
 		"Enable the TCP pairing transport for this invocation (off by default; config key "+tcpoptin.ConfigKey+")")
 }
 
-// phoneTCPTransportEnabled resolves the TCP transport opt-in for cmd: the
-// flag --enable-tcp, or the config key phone.tcp_transport_enabled. Either
-// enables it; neither leaves it off (the default).
-func phoneTCPTransportEnabled(cmd *cobra.Command) bool {
-	if flagEnabled, err := cmd.Flags().GetBool(enableTCPFlag); err == nil && flagEnabled {
-		return true
+// phoneTCPTransportOptIn reads the operator's two TCP opt-ins for cmd: the
+// config key phone.tcp_transport_enabled and the flag --enable-tcp. Whether
+// they enable TCP is xkeyconfig.ResolveTCPTransport's decision, which also
+// takes the enterprise policy.
+func phoneTCPTransportOptIn(cmd *cobra.Command) (keyEnabled, flagEnabled bool) {
+	if v, err := cmd.Flags().GetBool(enableTCPFlag); err == nil {
+		flagEnabled = v
 	}
 	_, phoneCfg := listenerConfig()
-	return phoneCfg.TCPTransportEnabled
+	return phoneCfg.TCPTransportEnabled, flagEnabled
+}
+
+// newTCPTransportAuditLogger builds the audit sink of the TCP opt-in: the
+// slog-backed logger the other headless commands use. Tests replace it.
+var newTCPTransportAuditLogger = func(logger *slog.Logger) audit.Logger {
+	return audit.NewSlogLogger(logger)
+}
+
+// auditTCPTransportEnabled records that service started with the TCP
+// transport enabled: what enabled it, and the address it listens on. The
+// caller must stop the service on an error, as the audit.Logger contract asks.
+func auditTCPTransportEnabled(logger *slog.Logger, service string, source xkeyconfig.TCPTransportSource, listenAddr string) error {
+	return newTCPTransportAuditLogger(logger).LogServiceEvent(audit.OpServiceStarted, map[string]any{
+		"service":        service,
+		"transport":      "tcp",
+		"enabled_by":     string(source),
+		"listen_address": listenAddr,
+	})
 }
