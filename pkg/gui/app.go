@@ -25,6 +25,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -421,30 +422,45 @@ func dataDir() (string, error) {
 	return h.EnsureDataDir()
 }
 
-// warnDataLeftInHome warns when dir, the data directory in use, is empty and
-// the one in the xKey home holds data: XKEY_DATA_DIR moves no data.
+// warnDataLeftInHome warns once when dir, the data directory in use, or else
+// its login store is empty and the one in the xKey home holds data:
+// XKEY_DATA_DIR moves no data.
 func (a *App) warnDataLeftInHome(dir string) {
 	home, err := xhome.ResolvePlanned()
-	if err == nil && hasEntries(home.DataDir()) && !hasEntries(dir) {
-		a.log.Warn("data directory is empty, but the one in the xKey home holds data; nothing is copied",
-			"data_dir", dir, "home_data_dir", home.DataDir())
+	if err != nil {
+		return
+	}
+	for _, sub := range []string{"", xhome.AuthDirName} {
+		used, old := filepath.Join(dir, sub), filepath.Join(home.DataDir(), sub)
+		if hasFiles(old) && !hasFiles(used) {
+			a.log.Warn("data directory is empty, but the one in the xKey home holds data; nothing is copied",
+				"data_dir", used, "home_data_dir", old)
+			return
+		}
 	}
 }
 
-// hasEntries reports whether dir can be read and is not empty.
-func hasEntries(dir string) bool {
-	entries, err := os.ReadDir(dir)
-	return err == nil && len(entries) > 0
+// hasFiles reports whether dir holds a file at any depth. Directories and the
+// marker files of a file store do not count: opening the login store creates
+// them before anything is saved.
+func hasFiles(dir string) bool {
+	entries, _ := os.ReadDir(dir) // a directory that cannot be read holds no usable data
+	return slices.ContainsFunc(entries, func(e fs.DirEntry) bool {
+		if e.IsDir() {
+			return hasFiles(filepath.Join(dir, e.Name()))
+		}
+		return !strings.HasPrefix(e.Name(), ".qrdb-file-")
+	})
 }
 
-// openLoginTokenStore opens the login token store in the xKey home, the
+// openLoginTokenStore opens the login token store in the data directory, the
 // same store `xkey auth login` writes.
 func openLoginTokenStore() (*tokenstore.FileStore, error) {
-	home, err := xhome.Resolve()
+	dir, err := dataDir()
 	if err != nil {
 		return nil, err
 	}
-	return tokenstore.Open(home.AuthDir())
+	return tokenstore.Open(filepath.Join(dir, xhome.AuthDirName))
 }
 
 // BackendRegistry returns the application's backend registry. It is safe
