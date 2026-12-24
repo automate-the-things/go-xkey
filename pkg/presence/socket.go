@@ -88,9 +88,9 @@ func (p *pendingRequest) settle(result outcome) (bool, error) {
 	auditLog := p.handler.auditLogger()
 	record := auditRecords[settled]
 	err := logUserPresence(auditLog, record.op, "fido2", record.success, map[string]any{
-		"request_id": p.name,
-		"ceremony":   p.prompt.Operation,
-		"rpid":       p.prompt.RPID,
+		audit.DetailRequestID: p.name,
+		"ceremony":            p.prompt.Operation,
+		"rpid":                p.prompt.RPID,
 	})
 	if err != nil {
 		if settled == outcomeApproved {
@@ -115,11 +115,11 @@ func (p *pendingRequest) settle(result outcome) (bool, error) {
 // that failed too.
 func (p *pendingRequest) recordRefusal(auditLog audit.Logger, cause error) error {
 	err := logUserPresence(auditLog, audit.OpUserPresenceCancelled, "fido2", false, map[string]any{
-		"request_id": p.name,
-		"ceremony":   p.prompt.Operation,
-		"rpid":       p.prompt.RPID,
-		"reason":     "the touch was refused: the record of its confirmation failed",
-		"cause":      cause.Error(),
+		audit.DetailRequestID: p.name,
+		"ceremony":            p.prompt.Operation,
+		"rpid":                p.prompt.RPID,
+		"reason":              "the touch was refused: the record of its confirmation failed",
+		"cause":               cause.Error(),
 	})
 	if err != nil {
 		return errors.Join(cause, err)
@@ -148,7 +148,8 @@ func (p *pendingRequest) outcome() outcome {
 // (e.g. from a CLI touch command or desktop agent).
 //
 // The handler uses lock-free atomic operations for pending request management.
-// All methods are safe for concurrent use.
+// All methods are safe for concurrent use. The zero value is ready to use, with
+// notifications and the audit log off.
 type SocketHandler struct {
 	pendingReq atomic.Pointer[pendingRequest]
 	notifier   atomic.Pointer[notify.Notifier]
@@ -186,6 +187,22 @@ func NewSocketHandlerWith(makeNotifier func(*SocketHandler) (notify.Notifier, er
 // request has ended.
 func (h *SocketHandler) SetNotifier(notifier notify.Notifier) {
 	h.notifier.Store(&notifier)
+}
+
+// currentNotifier returns the current notifier, or nil if there is none.
+func (h *SocketHandler) currentNotifier() notify.Notifier {
+	if ptr := h.notifier.Load(); ptr != nil {
+		return *ptr
+	}
+	return nil
+}
+
+// log returns the logger for diagnostic messages, slog's default if none is set.
+func (h *SocketHandler) log() *slog.Logger {
+	if h.logger != nil {
+		return h.logger
+	}
+	return slog.Default()
 }
 
 // SetAuditLogger sets the audit logger for security event logging. A nil
@@ -236,11 +253,11 @@ func (h *SocketHandler) RequestUserPresence(ctx context.Context, req *authentica
 	// cannot be written fails closed and leaves nothing for Approve to resolve.
 	name := rand.Text()
 	if auditErr := logUserPresence(h.auditLogger(), audit.OpUserPresenceRequested, "fido2", true, map[string]any{
-		"request_id": name,
-		"ceremony":   req.Operation,
-		"rpid":       req.RPID,
-		"rp_name":    req.RPName,
-		"user_name":  req.UserName,
+		audit.DetailRequestID: name,
+		"ceremony":            req.Operation,
+		"rpid":                req.RPID,
+		"rp_name":             req.RPName,
+		"user_name":           req.UserName,
 	}); auditErr != nil {
 		return nil, auditErr
 	}
@@ -260,9 +277,9 @@ func (h *SocketHandler) RequestUserPresence(ctx context.Context, req *authentica
 	h.pendingReq.Store(pending)
 
 	// Fire notification; failures are logged but do not abort the UP request.
-	if notifier := *h.notifier.Load(); notifier != nil {
+	if notifier := h.currentNotifier(); notifier != nil {
 		if err := notifier.NotifyTouchRequired(pending.prompt); err != nil {
-			h.logger.Warn("failed to send touch notification",
+			h.log().Warn("failed to send touch notification",
 				slog.String("error", err.Error()),
 				slog.String("rpid", req.RPID))
 		}
@@ -378,7 +395,7 @@ func (h *SocketHandler) Deny() bool {
 // logAnswerFailure logs an audit failure for the callers that only get a bool.
 func (h *SocketHandler) logAnswerFailure(err error) {
 	if err != nil {
-		h.logger.Error("failed to record the answer to a user presence request",
+		h.log().Error("failed to record the answer to a user presence request",
 			slog.String("error", err.Error()))
 	}
 }

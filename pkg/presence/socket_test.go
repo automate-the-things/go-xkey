@@ -1068,6 +1068,32 @@ func TestSocketHandler_SetNotifier(t *testing.T) {
 	}
 }
 
+// TestSocketHandler_ZeroValue: a handler that no constructor made has no
+// notifier, no audit log and no logger, and serves requests all the same.
+func TestSocketHandler_ZeroValue(t *testing.T) {
+	t.Parallel()
+
+	var h SocketHandler
+	if _, err := h.RequestUserPresence(t.Context(), auditTestRequest(time.Millisecond)); !errors.Is(err, authenticator.ErrUserPresenceTimeout) {
+		t.Fatalf("error = %v, want a timeout", err)
+	}
+
+	// A failed prompt and a failed audit record are both logged.
+	prompt := promptHook(func() { h.Approve() })
+	h.SetNotifier(failingPrompt{prompt})
+	h.SetAuditLogger(&storedWithError{errs: map[audit.OperationType]error{audit.OpUserPresenceConfirmed: errAuditWrite}})
+	if _, err := h.RequestUserPresence(t.Context(), auditTestRequest(time.Hour)); !errors.Is(err, errAuditWrite) {
+		t.Fatalf("error = %v, want the audit write error", err)
+	}
+}
+
+// failingPrompt prompts and then reports that it did not.
+type failingPrompt struct{ notify.Notifier }
+
+func (p failingPrompt) NotifyTouchRequired(req *notify.TouchRequest) error {
+	return errors.Join(p.Notifier.NotifyTouchRequired(req), errors.New("no prompt"))
+}
+
 // checkpointFault is a storage backend whose write of the chain checkpoint
 // fails while failing is set.
 type checkpointFault struct {
