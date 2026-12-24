@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/automate-the-things/go-xkey/pkg/ipc"
@@ -742,6 +743,7 @@ func runPasswordGet(cmd *cobra.Command, args []string) (err error) {
 // runPasswordRemove executes the password remove command.
 func runPasswordRemove(cmd *cobra.Command, args []string) (err error) {
 	out := cmd.OutOrStdout()
+	errOut := cmd.ErrOrStderr()
 	storePath, err := passwordStorePath(cmd)
 	if err != nil {
 		return err
@@ -775,7 +777,7 @@ func runPasswordRemove(cmd *cobra.Command, args []string) (err error) {
 	for _, name := range args {
 		pw, err := store.Get(name)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "  %s: %v\n", name, err)
+			printRemoveFailure(errOut, name, err.Error())
 			failures = append(failures, &PasswordStoreError{Operation: "remove", Message: name, Err: err})
 			continue
 		}
@@ -784,7 +786,7 @@ func runPasswordRemove(cmd *cobra.Command, args []string) (err error) {
 			_, _ = fmt.Fprintf(out, "Remove password '%s'? [y/N]: ", pw.Name)
 			confirmed, readErr := readRemoveAnswer(reader)
 			if readErr != nil {
-				fmt.Fprintf(os.Stderr, "  %s: failed to read input: %v\n", name, readErr)
+				printRemoveFailure(errOut, name, "failed to read input: "+readErr.Error())
 				failures = append(failures, &PasswordStoreError{
 					Operation: "remove", Message: name + ": failed to read input", Err: readErr,
 				})
@@ -797,7 +799,7 @@ func runPasswordRemove(cmd *cobra.Command, args []string) (err error) {
 		}
 
 		if err := store.Delete(pw.ID); err != nil {
-			fmt.Fprintf(os.Stderr, "  %s: %v\n", name, err)
+			printRemoveFailure(errOut, name, err.Error())
 			failures = append(failures, &PasswordStoreError{Operation: "remove", Message: name, Err: err})
 			continue
 		}
@@ -809,6 +811,28 @@ func runPasswordRemove(cmd *cobra.Command, args []string) (err error) {
 		return &passwordRemoveError{failures: failures}
 	}
 	return nil
+}
+
+// printRemoveFailure writes the one line that names an entry password remove
+// kept, and the cause.
+func printRemoveFailure(w io.Writer, name, cause string) {
+	_, _ = fmt.Fprintf(w, "  %s: %s\n", escapeControl(name), escapeControl(cause))
+}
+
+// escapeControl returns text with every line break, control character and
+// other character without a visible form written as a Go escape sequence, so
+// that the text stays on one line. All other text is unchanged.
+func escapeControl(text string) string {
+	var b strings.Builder
+	for _, r := range text {
+		if strconv.IsGraphic(r) {
+			b.WriteRune(r)
+			continue
+		}
+		quoted := strconv.QuoteRune(r)
+		b.WriteString(quoted[1 : len(quoted)-1])
+	}
+	return b.String()
 }
 
 // readRemoveAnswer reads one answer to the confirmation prompt of password
