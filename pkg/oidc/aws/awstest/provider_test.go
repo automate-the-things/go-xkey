@@ -499,8 +499,9 @@ func TestThumbprint_MatchesRFC9449(t *testing.T) {
 	assert.Equal(t, "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I", thumbprint)
 }
 
-// TestThumbprint_RefusesAKeyTheProviderCannotVerify covers another curve and
-// a point that is not on P-256; no refresh token is issued for either.
+// TestThumbprint_RefusesAKeyTheProviderCannotVerify covers a missing
+// key, a key without a curve, another curve and a point that is not on P-256;
+// no refresh token is issued for any of them.
 func TestThumbprint_RefusesAKeyTheProviderCannotVerify(t *testing.T) {
 	provider := awstest.NewProvider(t)
 	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
@@ -510,6 +511,8 @@ func TestThumbprint_RefusesAKeyTheProviderCannotVerify(t *testing.T) {
 		name string
 		key  *ecdsa.PublicKey
 	}{
+		{name: "nil", key: nil},
+		{name: "no curve", key: &ecdsa.PublicKey{X: big.NewInt(1), Y: big.NewInt(1)}},
 		{name: "P-384", key: &p384.PublicKey},
 		{name: "off the curve", key: &ecdsa.PublicKey{Curve: elliptic.P256(), X: big.NewInt(1), Y: big.NewInt(1)}},
 	}
