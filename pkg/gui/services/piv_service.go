@@ -1035,11 +1035,11 @@ type slotBackend struct {
 	device   deviceIdentity
 }
 
-// slotKey is the key in a PIV slot of backend, with the ID a request can name.
+// slotKey is the key in a PIV slot of backend. It stays the same key when the
+// slot gets another one.
 type slotKey struct {
 	backend slotBackend
-	id      string
-	pub     crypto.PublicKey
+	signer  crypto.Signer
 }
 
 // localSlotBackend returns the backend of this computer that is chosen for
@@ -1069,23 +1069,21 @@ func (s *PIVService) localSlotBackend(slot string) (slotBackend, error) {
 }
 
 // localSlotKey returns the key in slot of the backend of this computer that is
-// chosen for PIV. pivslot decides which key that is; the ID is that of the
-// listed key with the same public key.
+// chosen for PIV. pivslot decides which key that is; the backend must also list
+// it, or one key with the same public key.
 func (s *PIVService) localSlotKey(ctx context.Context, slot string) (slotKey, error) {
 	backend, err := s.localSlotBackend(slot)
 	if err != nil {
 		return slotKey{}, err
 	}
-	key := slotKey{backend: backend}
 	signer, err := pivslot.Signer(ctx, backend.name, xkms.PIVSlot(slot))
 	if err == nil {
-		key.pub = signer.Public()
-		key.id, err = listedSlotKeyID(ctx, backend.name, slot, key.pub)
+		_, err = listedSlotKeyID(ctx, backend.name, slot, signer.Public())
 	}
 	if err != nil {
 		return slotKey{}, &WrappedError{Msg: fmt.Sprintf("piv_service: key of slot %s on backend %s", slot, backend.name), Err: err}
 	}
-	return key, nil
+	return slotKey{backend: backend, signer: signer}, nil
 }
 
 // checkDevice returns an error if backend is a PKCS#11 token or a TPM, and the

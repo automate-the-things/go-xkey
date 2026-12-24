@@ -229,6 +229,8 @@ type slotKeyStore struct {
 
 	listErr error
 	listed  atomic.Int32
+	// onSigner runs after each lookup of a signer if it is not nil.
+	onSigner func()
 }
 
 // slotTokenConfig has the fields of the SDK's PKCS#11 configuration that say
@@ -268,6 +270,9 @@ func (s *slotKeyStore) Type() xkms.StoreType {
 }
 
 func (s *slotKeyStore) Signer(ctx context.Context, attrs *xkms.KeyAttributes) (crypto.Signer, error) {
+	if s.onSigner != nil {
+		defer func() { s.onSigner() }()
+	}
 	if stored, ok := s.storedAs[attrs.CN]; ok {
 		found := *attrs
 		found.CN, found.TenantID = stored, ""
@@ -718,6 +723,110 @@ func TestPKCS11IPCHandler_PIVWithoutBackend_KeyChangedAfterTheCertificate(t *tes
 	// A new certificate request lifts the refusal.
 	f.piv.SetBackend("software")
 	f.requireSlot(t, "", "9a", inSoftware)
+}
+
+// TestPKCS11IPCHandler_PIVWithoutBackend_KeyReplacedWhileSigning puts a new key
+// with the same name in the slot after each lookup of a signer in turn.
+func TestPKCS11IPCHandler_PIVWithoutBackend_KeyReplacedWhileSigning(t *testing.T) {
+	const maxLookups = 20
+	data := []byte("signed over ipc")
+	for lookup := 1; lookup <= maxLookups; lookup++ {
+		f := newPIVIPCFixture(t)
+		checked := f.software.fillSlot(t, "9a", "piv-9a", "")
+		f.requireSlot(t, "", "9a", checked)
+
+		count, replaced := 0, false
+		f.software.onSigner = func() {
+			if count++; count != lookup {
+				return
+			}
+			replaced = true
+			f.software.onSigner = func() {}
+			require.NoError(t, f.software.DeleteKey(context.Background(), &xkms.KeyAttributes{
+				CN: "piv-9a", KeyType: xkms.KeyTypeSigning, StoreType: f.software.ServiceBackend.Type(),
+				KeyAlgorithm: x509.ECDSA, ECCAttributes: &xkms.ECCAttributes{Curve: elliptic.P256()},
+			}))
+			f.software.addKey(t, "piv-9a", "")
+		}
+		signature, err := f.signature(t, "", "piv-9a", data)
+		if err == nil {
+			assert.True(t, verifiesWith(checked, data, signature), "signed by the new key after lookup %d", lookup)
+		}
+		if !replaced {
+			require.Greater(t, lookup, 1, "no lookup of a signer")
+			return
+		}
+	}
+	require.Fail(t, "too many lookups of a signer")
+}
+
+// TestPKCS11IPCHandler_PIVWithoutBackend_SignsAsTheService compares the
+// signature for a slot with the one the xkms service makes for the named key.
+func TestPKCS11IPCHandler_PIVWithoutBackend_SignsAsTheService(t *testing.T) {
+	digest := sha256.Sum256([]byte("d"))
+	requests := map[string]transport.SignRequest{
+		"defaults":         {Data: []byte("d")},
+		"SHA-384":          {Data: []byte("d"), Hash: "SHA-384"},
+		"digest":           {Data: digest[:], Hash: "SHA-256", DataIsDigest: true},
+		"digest too short": {Data: digest[:9], Hash: "SHA-256", DataIsDigest: true},
+		"no hash":          {Data: digest[:], Hash: "none"},
+		"no hash, short":   {Data: digest[:9], Hash: "NONE"},
+		"unknown hash":     {Data: []byte("d"), Hash: "SHA-9"},
+		"no data":          {},
+		"PKCS #1 v1.5":     {Data: []byte("d"), Padding: " PKCS1v15"},
+		"PSS":              {Data: []byte("d"), Padding: "pss", SaltLength: 32},
+		"PSS digest":       {Data: digest[:], Hash: "SHA-256", DataIsDigest: true, Padding: "pss", SaltLength: 32},
+		"PSS, no hash":     {Data: digest[:], Hash: "NONE", Padding: "pss"},
+		"unknown padding":  {Data: []byte("d"), Padding: "x"},
+		"Ed25519ph":        {Data: []byte("d"), PreHash: true},
+		"Ed25519ctx":       {Data: []byte("d"), Context: []byte("c")},
+	}
+	ctx := context.Background()
+	for algorithm, generate := range map[string]func(*slotKeyStore, *xkms.KeyAttributes) (crypto.PrivateKey, error){
+		"RSA": func(s *slotKeyStore, attrs *xkms.KeyAttributes) (crypto.PrivateKey, error) {
+			attrs.KeyAlgorithm, attrs.RSAAttributes = x509.RSA, &xkms.RSAAttributes{KeySize: 2048}
+			return s.GenerateRSA(ctx, attrs)
+		},
+		"ECDSA": func(s *slotKeyStore, attrs *xkms.KeyAttributes) (crypto.PrivateKey, error) {
+			attrs.KeyAlgorithm, attrs.ECCAttributes = x509.ECDSA, &xkms.ECCAttributes{Curve: elliptic.P256()}
+			return s.GenerateECDSA(ctx, attrs)
+		},
+		"Ed25519": func(s *slotKeyStore, attrs *xkms.KeyAttributes) (crypto.PrivateKey, error) {
+			attrs.KeyAlgorithm = x509.Ed25519
+			return s.GenerateEd25519(ctx, attrs)
+		},
+	} {
+		f := newPIVIPCFixture(t)
+		_, err := generate(f.software, &xkms.KeyAttributes{
+			CN: "piv-9a", KeyType: xkms.KeyTypeSigning, StoreType: f.software.ServiceBackend.Type(),
+		})
+		require.NoError(t, err)
+		for name, req := range requests {
+			t.Run(algorithm+"/"+name, func(t *testing.T) {
+				req.KeyID = "piv-9a"
+				bySlot, slotErr := f.handler.HandlePKCS11Sign(ctx, &req)
+				req.Backend = "software"
+				byName, nameErr := f.handler.HandlePKCS11Sign(ctx, &req)
+				if nameErr != nil {
+					require.Error(t, slotErr)
+					return
+				}
+				require.NoError(t, slotErr)
+				assert.Equal(t, byName.Algorithm, bySlot.Algorithm)
+				assert.Equal(t, byName.KeyVersion, bySlot.KeyVersion)
+				if algorithm != "ECDSA" && req.Padding != "pss" {
+					assert.Equal(t, byName.Signature, bySlot.Signature) // no random part
+				}
+				verified, err := f.handler.HandlePKCS11Verify(ctx, &transport.VerifyRequest{
+					Backend: "software", KeyID: "piv-9a", Data: req.Data, Signature: bySlot.Signature, Hash: req.Hash,
+					DataIsDigest: req.DataIsDigest, Padding: req.Padding, SaltLength: req.SaltLength,
+					PreHash: req.PreHash, Context: req.Context,
+				})
+				require.NoError(t, err)
+				assert.True(t, verified.Valid)
+			})
+		}
+	}
 }
 
 func TestPKCS11IPCHandler_PIVWithoutBackend_KeyNotListedByToken(t *testing.T) {

@@ -16,6 +16,12 @@ package services
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/fips140"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha512"
 	"crypto/x509"
 	"encoding/pem"
 	"log/slog"
@@ -24,6 +30,7 @@ import (
 
 	"github.com/automate-the-things/go-xkey/pkg/ipc"
 	pkcs11svc "github.com/automate-the-things/go-xkey/pkg/pkcs11"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
@@ -155,12 +162,11 @@ func (h *PKCS11IPCHandler) sign(t *pkcs11svc.EmbeddedTransport, ctx context.Cont
 	if err != nil {
 		return nil, err
 	}
-	if err := h.checkCertificateKey(slot, key.pub); err != nil {
+	if err := h.checkCertificateKey(slot, key.signer.Public()); err != nil {
 		return nil, err
 	}
-	resolved := *req
-	resolved.Backend, resolved.KeyID = key.backend.name, key.id
-	resp, err := t.Sign(ctx, &resolved)
+	// Not by a name: the slot can have another key by now.
+	resp, err := signWithSlotKey(key.signer, req)
 	if err != nil {
 		return nil, err
 	}
@@ -169,6 +175,135 @@ func (h *PKCS11IPCHandler) sign(t *pkcs11svc.EmbeddedTransport, ctx context.Cont
 		return nil, &WrappedError{Msg: "piv_service: signature of slot " + slot, Err: err}
 	}
 	return resp, nil
+}
+
+// signWithSlotKey signs as the xkms service does for a key that a request
+// names, with the same defaults and refusals. The service itself takes no
+// signer. It also applies key policies and versions, which need the name of the
+// key, so a request is refused if the service has a store of them.
+func signWithSlotKey(signer crypto.Signer, req *transport.SignRequest) (*transport.SignResponse, error) {
+	service, err := xkms.Get()
+	if err != nil {
+		return nil, err
+	}
+	if service.KeyPolicyStore() != nil || service.KeyVersionStore() != nil {
+		return nil, &DetailError{Err: xkms.ServiceErrOperationNotSupported, Detail: ": key policies and versions of a PIV slot"}
+	}
+	var data []byte
+	var opts crypto.SignerOpts
+	var algorithm x509.PublicKeyAlgorithm
+	switch signer.Public().(type) {
+	case ed25519.PublicKey:
+		algorithm = x509.Ed25519
+		data, opts, err = ed25519Input(signer, req)
+	case *ecdsa.PublicKey:
+		algorithm = x509.ECDSA
+		data, opts, err = digestInput(signer, req, algorithm)
+	case *rsa.PublicKey:
+		algorithm = x509.RSA
+		data, opts, err = digestInput(signer, req, algorithm)
+	default:
+		err = signingRefusal("key type of the slot")
+	}
+	if err != nil {
+		return nil, err
+	}
+	signature, err := signer.Sign(rand.Reader, data, opts)
+	if err != nil {
+		return nil, &SentinelCauseError{Sentinel: pkcs11svc.ErrSigningFailed, Cause: err}
+	}
+	return &transport.SignResponse{Signature: signature, Algorithm: algorithm.String(), KeyVersion: 1}, nil
+}
+
+// signingRefusal is the error for a sign request with a value that cannot be
+// used.
+func signingRefusal(what string) error {
+	return &DetailError{Err: pkcs11svc.ErrSigningFailed, Detail: ": not supported: " + what}
+}
+
+// isPSSPadding reports whether padding, as a request names it, is RSA-PSS.
+func isPSSPadding(padding string, algorithm x509.PublicKeyAlgorithm) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(padding)) {
+	case "", "pkcs1v15":
+		return false, nil
+	case "pss":
+		if algorithm == x509.RSA {
+			return true, nil
+		}
+	}
+	return false, signingRefusal("padding")
+}
+
+// ed25519Input returns what an Ed25519 signer signs for req: the message, or
+// its digest for Ed25519ph. Only a key in memory knows the variants.
+func ed25519Input(signer crypto.Signer, req *transport.SignRequest) ([]byte, crypto.SignerOpts, error) {
+	if _, err := isPSSPadding(req.Padding, x509.Ed25519); err != nil {
+		return nil, nil, err
+	}
+	if req.DataIsDigest {
+		return nil, nil, xkms.ServiceErrEd25519DigestInput
+	}
+	if !req.PreHash && len(req.Context) == 0 {
+		return req.Data, crypto.Hash(0), nil
+	}
+	if _, ok := signer.(ed25519.PrivateKey); !ok {
+		return nil, nil, signingRefusal("Ed25519 variant")
+	}
+	opts := &ed25519.Options{Context: string(req.Context)}
+	if !req.PreHash {
+		return req.Data, opts, nil
+	}
+	opts.Hash = crypto.SHA512
+	digest := sha512.Sum512(req.Data)
+	return digest[:], opts, nil
+}
+
+// ecdsaDigestHashes gives the hash of an ECDSA digest that a request sends
+// without the name of the hash. A signer must be told one.
+var ecdsaDigestHashes = map[int]crypto.Hash{
+	28: crypto.SHA224, 32: crypto.SHA256, 48: crypto.SHA384, 64: crypto.SHA512,
+}
+
+// digestInput returns the digest that an RSA or ECDSA signer signs for req. The
+// hash "NONE" says that the data is signed as it is.
+func digestInput(signer crypto.Signer, req *transport.SignRequest, algorithm x509.PublicKeyAlgorithm) ([]byte, crypto.SignerOpts, error) {
+	isPSS, err := isPSSPadding(req.Padding, algorithm)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(req.Data) == 0 {
+		return nil, nil, signingRefusal("empty data")
+	}
+	digest, hash := req.Data, crypto.SHA256
+	switch {
+	case strings.EqualFold(req.Hash, "NONE"):
+		hash = 0
+	case req.Hash != "":
+		if hash = xkms.ParseHash(req.Hash); hash == 0 {
+			return nil, nil, signingRefusal("hash")
+		}
+	}
+	switch {
+	case hash == 0 && algorithm == x509.ECDSA:
+		if hash = ecdsaDigestHashes[len(digest)]; hash == 0 {
+			return nil, nil, signingRefusal("length of the digest")
+		}
+	case hash == 0:
+		// crypto/rsa panics on such a signature if only FIPS 140 is allowed.
+		if _, inMemory := signer.(*rsa.PrivateKey); isPSS || inMemory && fips140.Enforced() {
+			return nil, nil, signingRefusal("RSA signature without a hash")
+		}
+	case !req.DataIsDigest:
+		hasher := hash.New()
+		hasher.Write(req.Data)
+		digest = hasher.Sum(nil)
+	case len(digest) != hash.Size():
+		return nil, nil, signingRefusal("length of the digest")
+	}
+	if isPSS {
+		return digest, &rsa.PSSOptions{Hash: hash, SaltLength: req.SaltLength}, nil
+	}
+	return digest, hash, nil
 }
 
 // HandlePKCS11Verify verifies a signature via the embedded transport.
