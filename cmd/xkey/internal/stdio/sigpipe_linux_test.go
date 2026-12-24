@@ -48,8 +48,10 @@ func TestProtectPipes_UntilItIsStopped(t *testing.T) {
 	defer StopProtectingPipes()
 	raise()
 	require.Len(t, pipeCh, 1, "during the protection")
-	<-pipeCh
+	// The second signal can reach seen before pipeCh, so the channel is emptied
+	// only after the stop, which waits for a delivery that is still running.
 	StopProtectingPipes()
+	<-pipeCh
 	raise()
 	require.Empty(t, pipeCh, "after the protection")
 }
