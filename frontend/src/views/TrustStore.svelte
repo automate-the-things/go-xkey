@@ -11,10 +11,11 @@
   import SudoPromptDialog from '$lib/components/SudoPromptDialog.svelte';
   import {
     mdiCertificate, mdiDelete, mdiShieldCheckOutline, mdiAlert,
-    mdiImport, mdiRefresh, mdiDownload, mdiUpload, mdiFilter, mdiWeb
+    mdiImport, mdiRefresh, mdiDownload, mdiUpload, mdiFilter, mdiWeb,
+    mdiSwapHorizontal
   } from '$lib/utils/icons';
   import { addNotification } from '$lib/stores/notifications';
-  import { isWailsAvailable, callBackend, callBackendVoid, callBackendWithError } from '$lib/api/backend';
+  import { isWailsAvailable, callBackend, callBackendVoid, callBackendVoidWithError, callBackendWithError } from '$lib/api/backend';
   import type { TrustCertInfo } from '$lib/api/backend';
 
   type PurposeFilter = 'all' | 'tpm-manufacturer' | 'idevid-issuer' | 'user-ca' | 'bootstrap-ca' | 'android-hardware' | 'general' | 'synced';
@@ -98,6 +99,16 @@
   let showRemoveConfirm = false;
   let removeFingerprint = '';
   let removeSubject = '';
+
+  // Purpose change state. 'synced' marks a certificate that arrived by sync and
+  // that no trust decision uses, so it is never offered as a target, and moving
+  // a certificate out of it needs a confirmation.
+  const purposeTargets = purposeTabs.filter((t) => t.value !== 'all' && t.value !== 'synced');
+  let showPurposeDialog = false;
+  let showPromoteConfirm = false;
+  let purposeCert: TrustCertInfo | null = null;
+  let newPurpose = '';
+  let changingPurpose = false;
 
   // Certificate viewer state
   let selectedCertPEM = '';
@@ -297,6 +308,63 @@
     }
   }
 
+  function openPurposeDialog(cert: TrustCertInfo): void {
+    purposeCert = cert;
+    newPurpose = '';
+    showPurposeDialog = true;
+  }
+
+  async function submitPurpose(): Promise<void> {
+    if (!purposeCert || !newPurpose) return;
+    showPurposeDialog = false;
+    if (purposeCert.purpose === 'synced') {
+      showPromoteConfirm = true;
+      return;
+    }
+    await changePurpose();
+  }
+
+  async function changePurpose(): Promise<void> {
+    if (!purposeCert || !newPurpose || changingPurpose) return;
+    changingPurpose = true;
+    const { ok, error } = await callBackendVoidWithError(
+      'TrustService', 'SetCertificatePurpose', purposeCert.fingerprint, newPurpose);
+    changingPurpose = false;
+    showPromoteConfirm = false;
+
+    if (ok) {
+      addNotification('success', `Certificate purpose changed to ${getPurposeLabel(newPurpose)}`);
+    } else {
+      addNotification('error', `Failed to change certificate purpose: ${error}`);
+    }
+    // Reloaded after a failure too: the backend also reports an error when the
+    // purpose changed but the audit entry could not be written.
+    await loadData();
+  }
+
+  async function exportDer(cert: TrustCertInfo): Promise<void> {
+    // Go's []byte arrives as a base64 string.
+    const { result, error } = await callBackendWithError<string>(
+      'TrustService', 'ExportCertificateDER', cert.fingerprint);
+    if (error || !result) {
+      addNotification('error', `Failed to export certificate: ${error ?? 'no data returned'}`);
+      return;
+    }
+    try {
+      const der = Uint8Array.from(atob(result), (ch) => ch.charCodeAt(0));
+      const url = URL.createObjectURL(new Blob([der], { type: 'application/pkix-cert' }));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${cert.fingerprint}.der`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      addNotification('error', `Failed to export certificate: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
   function promptSudo(action: 'install' | 'uninstall', fingerprint: string): void {
     sudoAction = action;
     sudoFingerprint = fingerprint;
@@ -483,6 +551,24 @@
             on:click={() => toggleBrowserExport(row)}
           >
             {hasBrowserExport(row) ? 'Browser ✓' : 'Browser'}
+          </Button>
+          <Button
+            variant="text"
+            size="sm"
+            icon={mdiSwapHorizontal}
+            data-testid="truststore-purpose-btn"
+            on:click={() => openPurposeDialog(row)}
+          >
+            Purpose
+          </Button>
+          <Button
+            variant="text"
+            size="sm"
+            icon={mdiDownload}
+            data-testid="truststore-export-der-btn"
+            on:click={() => exportDer(row)}
+          >
+            Export DER
           </Button>
           <Button
             variant="text"
@@ -691,6 +777,51 @@
     <svelte:fragment slot="actions">
       <Button variant="text" on:click={() => (showRemoveConfirm = false)}>Cancel</Button>
       <Button variant="danger" on:click={handleRemove}>Remove</Button>
+    </svelte:fragment>
+  </Modal>
+
+  <!-- Change Purpose Modal -->
+  <Modal bind:open={showPurposeDialog} title="Change Purpose" maxWidth="440px">
+    {#if purposeCert}
+      <div class="remove-cert-detail">
+        <span class="text-label-small field-label">Subject</span>
+        <span class="text-body-medium">{purposeCert.subject}</span>
+        <span class="text-label-small field-label">Current purpose</span>
+        <span class="text-body-medium">{getPurposeLabel(purposeCert.purpose)}</span>
+      </div>
+      <div class="form-field">
+        <label class="text-label-large" for="cert-purpose">New purpose</label>
+        <select id="cert-purpose" class="form-input" bind:value={newPurpose}>
+          <option value="" disabled>Select a purpose</option>
+          {#each purposeTargets as target}
+            {#if target.value !== purposeCert.purpose}
+              <option value={target.value}>{target.label}</option>
+            {/if}
+          {/each}
+        </select>
+      </div>
+    {/if}
+    <svelte:fragment slot="actions">
+      <Button variant="text" on:click={() => (showPurposeDialog = false)}>Cancel</Button>
+      <Button variant="primary" disabled={!newPurpose} on:click={submitPurpose}>Change Purpose</Button>
+    </svelte:fragment>
+  </Modal>
+
+  <!-- Confirmation for a certificate that leaves 'synced' -->
+  <Modal bind:open={showPromoteConfirm} title="Trust Synced Certificate?" maxWidth="440px">
+    <p class="text-body-medium">
+      This certificate came from a paired device and is not trusted yet. If you continue, it
+      becomes trusted for the purpose "{getPurposeLabel(newPurpose)}".
+    </p>
+    <div class="remove-cert-detail">
+      <span class="text-label-small field-label">Subject</span>
+      <span class="text-body-medium">{purposeCert?.subject ?? ''}</span>
+      <span class="text-label-small field-label">Fingerprint</span>
+      <span class="text-body-medium font-mono purpose-fingerprint">{purposeCert?.fingerprint ?? ''}</span>
+    </div>
+    <svelte:fragment slot="actions">
+      <Button variant="text" on:click={() => (showPromoteConfirm = false)}>Cancel</Button>
+      <Button variant="danger" loading={changingPurpose} on:click={changePurpose}>Trust Certificate</Button>
     </svelte:fragment>
   </Modal>
 
@@ -1065,6 +1196,10 @@
     color: var(--color-on-surface-variant);
     text-transform: uppercase;
     letter-spacing: 0.5px;
+  }
+
+  .purpose-fingerprint {
+    word-break: break-all;
   }
 
   .remove-warning {

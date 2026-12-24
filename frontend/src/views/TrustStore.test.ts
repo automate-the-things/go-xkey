@@ -1,0 +1,173 @@
+import '@testing-library/jest-dom/vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { render, fireEvent, waitFor, cleanup, within } from '@testing-library/svelte';
+import TrustStore from './TrustStore.svelte';
+
+const FP_A = 'a'.repeat(64);
+const FP_B = 'b'.repeat(64);
+
+function cert(fingerprint: string, subject: string, purpose: string) {
+  return {
+    fingerprint, subject, issuer: subject, algorithm: 'ECDSA',
+    not_before: '2025-01-01T00:00:00Z', not_after: '2045-01-01T00:00:00Z',
+    is_ca: true, is_expired: false, purpose, source: '', tags: [], system_installed: false,
+  };
+}
+
+/** Installs a trust service whose list follows SetCertificatePurpose, as the Go one does. */
+function installMock(certs = [cert(FP_A, 'CN=Alpha CA', 'general'), cert(FP_B, 'CN=Beta CA', 'user-ca')]) {
+  const service = {
+    ListCertificates: vi.fn(async () => certs.map((c) => ({ ...c }))),
+    CertificateCount: vi.fn(async () => certs.length),
+    SetCertificatePurpose: vi.fn(async (fingerprint: string, purpose: string) => {
+      const target = certs.find((c) => c.fingerprint === fingerprint);
+      if (!target) throw new Error('truststore: certificate not found');
+      target.purpose = purpose;
+    }),
+    ExportCertificateDER: vi.fn(),
+  };
+  (window as any).go = { services: { TrustService: service } };
+  return service;
+}
+
+const renderView = () => render(TrustStore);
+type View = ReturnType<typeof renderView>;
+
+async function rowOf(view: View, subject: string): Promise<HTMLElement> {
+  const text = await waitFor(() => view.getByText(subject));
+  return text.closest('tr') as HTMLElement;
+}
+
+function countOf(view: View, label: string): string {
+  const chip = Array.from(view.container.querySelectorAll('.filter-chip'))
+    .find((c) => c.textContent?.includes(label));
+  return chip?.querySelector('.filter-count')?.textContent?.trim() ?? '';
+}
+
+async function choosePurpose(view: View, subject: string, purpose: string): Promise<void> {
+  const row = await rowOf(view, subject);
+  await fireEvent.click(within(row).getByTestId('truststore-purpose-btn'));
+  await fireEvent.change(view.getByLabelText('New purpose'), { target: { value: purpose } });
+  await fireEvent.click(view.getByRole('button', { name: 'Change Purpose' }));
+}
+
+afterEach(() => {
+  cleanup();
+  delete (window as any).go;
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe('TrustStore purpose change', () => {
+  it('changes the purpose, and the list and the counts follow', async () => {
+    const service = installMock();
+    const view = renderView();
+    await rowOf(view, 'CN=Alpha CA');
+    expect(countOf(view, 'General')).toBe('1');
+    expect(countOf(view, 'User CA')).toBe('1');
+
+    await choosePurpose(view, 'CN=Alpha CA', 'user-ca');
+
+    await waitFor(() => expect(countOf(view, 'User CA')).toBe('2'));
+    expect(countOf(view, 'General')).toBe('0');
+    expect(service.SetCertificatePurpose).toHaveBeenCalledTimes(1);
+    expect(service.SetCertificatePurpose).toHaveBeenCalledWith(FP_A, 'user-ca');
+    expect(await rowOf(view, 'CN=Alpha CA')).toHaveTextContent('User CA');
+
+    await fireEvent.click(view.getByRole('button', { name: /^General/ }));
+    await waitFor(() => expect(view.queryByText('CN=Alpha CA')).not.toBeInTheDocument());
+  });
+
+  it('offers only the purposes with a tab, without synced and the current one', async () => {
+    installMock();
+    const view = renderView();
+    await fireEvent.click(within(await rowOf(view, 'CN=Alpha CA')).getByTestId('truststore-purpose-btn'));
+
+    const select = view.getByLabelText('New purpose') as HTMLSelectElement;
+    expect(Array.from(select.options).map((o) => o.value)).toEqual(
+      ['', 'tpm-manufacturer', 'idevid-issuer', 'user-ca', 'bootstrap-ca', 'android-hardware']);
+    expect(view.getByRole('button', { name: 'Change Purpose' })).toBeDisabled();
+  });
+
+  it('keeps the list when the backend refuses', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const service = installMock();
+    service.SetCertificatePurpose.mockRejectedValue(new Error('denied by policy'));
+    const view = renderView();
+
+    await choosePurpose(view, 'CN=Alpha CA', 'user-ca');
+
+    await waitFor(() => expect(service.ListCertificates).toHaveBeenCalledTimes(2));
+    expect(countOf(view, 'General')).toBe('1');
+    expect(countOf(view, 'User CA')).toBe('1');
+  });
+
+  it('asks for a confirmation before a certificate leaves synced', async () => {
+    const service = installMock([cert(FP_A, 'CN=Alpha CA', 'synced')]);
+    const view = renderView();
+
+    // Cancelled: nothing changes.
+    await choosePurpose(view, 'CN=Alpha CA', 'bootstrap-ca');
+    expect(await waitFor(() => view.getByRole('dialog')))
+      .toHaveTextContent(/becomes trusted for the purpose "Bootstrap CA"/);
+    await fireEvent.click(view.getByRole('button', { name: 'Cancel' }));
+    expect(service.SetCertificatePurpose).not.toHaveBeenCalled();
+    expect(countOf(view, 'Synced')).toBe('1');
+
+    // Confirmed: the certificate moves.
+    await choosePurpose(view, 'CN=Alpha CA', 'bootstrap-ca');
+    expect(service.SetCertificatePurpose).not.toHaveBeenCalled();
+    await fireEvent.click(view.getByRole('button', { name: 'Trust Certificate' }));
+    await waitFor(() => expect(countOf(view, 'Bootstrap CA')).toBe('1'));
+    expect(service.SetCertificatePurpose).toHaveBeenCalledWith(FP_A, 'bootstrap-ca');
+    expect(countOf(view, 'Synced')).toBe('0');
+    expect(view.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+});
+
+describe('TrustStore DER export', () => {
+  it('downloads the exact DER bytes', async () => {
+    // Every byte value, so a text decode anywhere on the way would show.
+    const der = Uint8Array.from({ length: 256 }, (_, i) => i);
+    const service = installMock();
+    service.ExportCertificateDER.mockResolvedValue(btoa(String.fromCharCode(...der)));
+
+    let blob: Blob | undefined;
+    const revoke = vi.fn();
+    vi.stubGlobal('URL', Object.assign(class extends URL {}, {
+      createObjectURL: (b: Blob) => { blob = b; return 'blob:der'; },
+      revokeObjectURL: revoke,
+    }));
+    let download = '';
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      download = this.download;
+    });
+
+    const view = renderView();
+    await fireEvent.click(within(await rowOf(view, 'CN=Beta CA')).getByTestId('truststore-export-der-btn'));
+
+    await waitFor(() => expect(download).toBe(`${FP_B}.der`));
+    expect(service.ExportCertificateDER).toHaveBeenCalledWith(FP_B);
+    const bytes = await new Promise<ArrayBuffer>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result as ArrayBuffer);
+      reader.onerror = () => reject(reader.error);
+      reader.readAsArrayBuffer(blob as Blob);
+    });
+    expect(Array.from(new Uint8Array(bytes))).toEqual(Array.from(der));
+    expect(revoke).toHaveBeenCalledWith('blob:der');
+  });
+
+  it('downloads nothing when the export fails', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const service = installMock();
+    service.ExportCertificateDER.mockRejectedValue(new Error('truststore: certificate not found'));
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    const view = renderView();
+    await fireEvent.click(within(await rowOf(view, 'CN=Alpha CA')).getByTestId('truststore-export-der-btn'));
+
+    await waitFor(() => expect(service.ExportCertificateDER).toHaveBeenCalledWith(FP_A));
+    expect(click).not.toHaveBeenCalled();
+  });
+});
