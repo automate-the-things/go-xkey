@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"testing"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -285,6 +286,16 @@ tpm:
 		require.NoError(t, err)
 		assert.False(t, config.UseSimulator)
 		assert.Contains(t, logs.String(), "config key tpm.simulator is ignored")
+	})
+
+	t.Run("a file that cannot be reached", func(t *testing.T) {
+		// A symbolic link to itself: the path exists and never resolves.
+		path := filepath.Join(t.TempDir(), "xkey.yaml")
+		require.NoError(t, os.Symlink(path, path))
+
+		config, err := Build(Inputs{ConfigPath: path})
+		assert.ErrorIs(t, err, syscall.ELOOP)
+		assert.Nil(t, config, "the defaults never replace a file that exists")
 	})
 
 	t.Run("refused files", func(t *testing.T) {
