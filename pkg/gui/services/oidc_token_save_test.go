@@ -308,7 +308,7 @@ func TestOIDCService_Login_StoreChangedDuringLogin(t *testing.T) {
 				close(held)
 				<-changed
 			}
-			var store oidc.TokenStore = before
+			store := before
 			browserOpen := answerCallback
 			if tt.duringSave {
 				store = saveHookStore{TokenStore: before, onSave: hold}
