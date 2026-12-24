@@ -19,7 +19,7 @@ as_root() {
   if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi
 }
 
-apt_get() { as_root env DEBIAN_FRONTEND=noninteractive apt-get "$@"; }
+apt_get() { as_root env DEBIAN_FRONTEND=noninteractive apt-get "$@" </dev/null; }
 
 load() {
   # A static /dev/uhid can exist without the module, so always modprobe.
@@ -63,9 +63,10 @@ show_token() {
 }
 
 # The tests find the daemon by its device name in `fido2-token -L`, which
-# needs the HID_NAME fallback of libfido2. An older one lists the device
-# without that name, so the job builds the pinned release as
-# build/docker/devcontainer/Dockerfile does.
+# needs the HID_NAME fallback of libfido2 (src/hid_linux.c, since 1.15.0): a
+# uhid device has no USB parent to name it, so -L prints the HID_NAME of its
+# uevent. An older one lists the device without that name, so the job builds
+# the pinned release as build/docker/devcontainer/Dockerfile does.
 install_libfido2() {
   local pins work name tgz
   pins=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/tool-pins.sh
@@ -85,7 +86,7 @@ install_libfido2() {
   make -C "$work/build" -j"$(nproc)"
   as_root make -C "$work/build" install
   as_root ldconfig
-  rm -rf "$work"
+  rm -rf "${work:?}"
   # The tests run as root with this PATH (see run_tests).
   echo "as $(id -un):"
   show_token "$LIBFIDO2_VERSION" env
@@ -129,7 +130,7 @@ run_tests() {
     go test -v -count=1 -tags=integration -timeout=10m \
     -run "$pattern" ./test/integration/fido2/ 2>&1 | tee "$log" || rc=$?
   check "$log" || rc=1
-  rm -f "$log"
+  rm -f "${log:?}"
   return "$rc"
 }
 
