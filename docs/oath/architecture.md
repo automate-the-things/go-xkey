@@ -106,19 +106,20 @@ named backend's hardware. `CompositeStore.Add`
 duplicate check and the insertion, so two concurrent adds of one name to
 different backends cannot both succeed: one gets `ErrCredentialExists`.
 
-`openOATHStore` (`cmd/xkey/cmd/oath.go:264`) is the CLI's own decision: an
+`openOATHStore` (`cmd/xkey/cmd/oath.go:268`) is the CLI's own decision: an
 explicit `--store` always wins and selects file partitions at that path;
 otherwise it defers to `resolveSecretStoreBackend` (shared with
 `xkey backup` and `xkey oath sync`, see
 [seal/architecture.md](../seal/architecture.md)) to decide barrier vs. plain
-file; both paths go through `openOATHStores` (`cmd/xkey/cmd/oath.go:295`),
-which supplies the configured backend list. `xkey oath add --backend <id>`
-(`cmd/xkey/cmd/oath.go:780`) sets `Credential.BackendID`.
+file; both paths go through `openOATHStores` (`cmd/xkey/cmd/oath.go:299`),
+which supplies the configured backend list. `--backend <id>` of
+`xkey oath add` (`cmd/xkey/cmd/oath.go:809`) and `xkey oath scan`
+(`cmd/xkey/cmd/oath.go:835`) sets `Credential.BackendID`.
 `pkg/gui/services/oath_service.go`'s `OATHService` takes an
 already-constructed `oath.Store` (via `NewOATHService`/`SetStore`); the GUI
 builds the same composite at startup (`initializeDataDir`, `pkg/gui/app.go:857`), and
 `xkey extension serve` does too (`initPlainStores`/`initBarrierStores`,
-`cmd/xkey/cmd/extension_serve.go:752`), so the browser extension sees every
+`cmd/xkey/cmd/extension_serve.go:756`), so the browser extension sees every
 partition.
 
 `xkey backup` reads every partition (`resolveOATHBackupStore`,
@@ -132,20 +133,23 @@ credential with `ErrStoreNotFound` in the restore errors.
 
 `Scanner.ScanScreen`/`ScanAllScreens` capture the desktop display(s) and
 decode QR codes with `gozxing`. `xkey oath scan` builds a `NewScanner` with
-`AllowMultiple` set and calls `ScanScreen`. The decoder returns at most one
-code for each display, so several codes, and a use for `--index`, arise only
-with several displays; `ScanScreenForOTP` is a one-result convenience it does
+`AllowMultiple` set and calls `ScanScreen`: it then finds every distinct code
+of each display, and `--index` picks one of several. Without `AllowMultiple`
+the scanner reads one code at most from each display.
+`ScanScreenForOTP` is a one-result convenience `xkey oath scan` does
 not use. Scanning is local desktop capture (`github.com/kbinani/screenshot`),
 not a camera or file-based QR reader.
 
 ## Data flow: `xkey oath scan`
 
 1. `Scanner.ScanScreen`/`ScanAllScreens` capture the requested display(s).
-2. The QR payload found on each display (at most one) is handed to
-   `oath.ParseURI`, which validates and builds a `Credential`.
+2. Of the QR payloads found, the one `--index` picks, or without `--index`
+   the only one, is handed to `oath.ParseURI`, which validates and builds a
+   `Credential`.
 3. The user confirms (or `--yes` skips confirmation).
 4. `openOATHStore` resolves the destination store (barrier-backed or plain
-   file) and `Store.Add` persists the credential.
+   file) and `Store.Add` persists the credential in the backend `--backend`
+   names, else the default one.
 
 ## At-rest encryption
 

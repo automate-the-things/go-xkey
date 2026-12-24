@@ -4907,7 +4907,8 @@ jobs:
       # #19: the shards' profiles, joined into the one profile a single
       # `make coverage` run wrote. A re-run takes each shard's newest
       # attempt; a shard with neither a profile nor a scoped marker fails
-      # the job, so the threshold never reads part of the suite.
+      # the job, and so do shards of both kinds, so the threshold never
+      # reads part of the suite (scripts/ci-join-coverage.sh).
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           pattern: coverage-shard-*
@@ -4915,30 +4916,7 @@ jobs:
 
       - name: Join the shards' coverage profiles
         id: join
-        run: |
-          set -euo pipefail
-          d="$RUNNER_TEMP/coverage-shards"
-          mkdir -p build/coverage
-          : > "$RUNNER_TEMP/coverage-body"
-          scoped=0
-          for i in $(seq 1 "$CI_TEST_SHARDS"); do
-            a=$(find "$d" -mindepth 1 -maxdepth 1 -type d -name "coverage-shard-$i-*" | sort -t- -k4,4n | tail -n 1)
-            if [ -n "$a" ] && [ -f "$a/shard-$i.scoped" ]; then
-              scoped=1
-            elif [ -n "$a" ] && [ -f "$a/shard-$i.out" ] && head -n 1 "$a/shard-$i.out" | grep -qx 'mode: atomic'; then
-              tail -n +2 "$a/shard-$i.out" >> "$RUNNER_TEMP/coverage-body"
-            else
-              echo "::error::no coverage profile from unit-test shard $i/$CI_TEST_SHARDS"
-              exit 1
-            fi
-          done
-          if [ "$scoped" = 1 ]; then
-            echo "scoped pull request: the shards tested the affected packages; the merge queue run applies COVERAGE_THRESHOLD to every package"
-            echo "scoped=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          { echo 'mode: atomic'; cat "$RUNNER_TEMP/coverage-body"; } > build/coverage/coverage.out
-          echo "joined $CI_TEST_SHARDS shard profiles: $(wc -l < build/coverage/coverage.out) lines"
+        run: scripts/ci-join-coverage.sh
 
       - name: Reap stale CI stacks
         run: scripts/reap-stale-ci-stacks.sh "$CI_STACK_PREFIX"

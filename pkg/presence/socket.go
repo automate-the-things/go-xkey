@@ -17,8 +17,10 @@ package presence
 
 import (
 	"context"
+	"crypto/rand"
 	"log/slog"
 	"sync/atomic"
+	"time"
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/notify"
@@ -29,41 +31,90 @@ import (
 type outcome int32
 
 const (
-	outcomeWaiting outcome = iota
+	outcomeWaiting  outcome = iota
+	outcomeSettling         // claimed; its audit record is being written
 	outcomeApproved
 	outcomeDenied
 	outcomeExpired // timed out, or its context was cancelled
+	outcomeFailed  // the audit record of its outcome could not be written
 )
 
-// PendingRequest is one user presence request waiting for an answer. It is
+// auditRecord is how an outcome is recorded in the audit log.
+type auditRecord struct {
+	op      audit.OperationType
+	success bool
+}
+
+var auditRecords = map[outcome]auditRecord{
+	outcomeApproved: {op: audit.OpUserPresenceConfirmed, success: true},
+	outcomeDenied:   {op: audit.OpUserPresenceCancelled},
+	outcomeExpired:  {op: audit.OpUserPresenceTimedOut},
+}
+
+// pendingRequest is one user presence request waiting for an answer. It is
 // settled exactly once: an approval, a denial and an expiry all go through
 // settle, and only the first of them takes effect.
-type PendingRequest struct {
+type pendingRequest struct {
 	handler *SocketHandler
-	state   atomic.Int32  // holds an outcome
-	settled chan struct{} // closed once state is final
+	name    string               // identifies this request, never reused
+	prompt  *notify.TouchRequest // the prompt raised for this request
+	ctx     context.Context      // carries the request's deadline
+	state   atomic.Int32         // holds an outcome
+	err     error                // set with outcomeFailed; read only once settled is closed
+	settled chan struct{}        // closed once state is final
 }
 
-// Approve approves this request, and never any other. It returns true only if
-// this call settled the request, in which case the waiter gets the approval.
-func (p *PendingRequest) Approve() bool {
-	return p.settle(outcomeApproved)
-}
+// settle gives the request the outcome result unless another call claimed it
+// first, and reports whether it did. An approval or a denial has no effect on
+// a request whose deadline passed or whose context was cancelled: the request
+// expires instead, even if its waiter has not noticed yet.
+//
+// The outcome's audit record is written before anyone learns the outcome. If
+// that fails, the request fails, and settle, the waiter and the onResolved
+// callback all see it.
+func (p *pendingRequest) settle(result outcome) (bool, error) {
+	if !p.state.CompareAndSwap(int32(outcomeWaiting), int32(outcomeSettling)) {
+		return false, nil
+	}
+	settled := result
+	if p.expired() {
+		settled = outcomeExpired
+	}
 
-// settle records result as the request's outcome unless it already has one,
-// and reports whether it did.
-func (p *PendingRequest) settle(result outcome) bool {
-	if !p.state.CompareAndSwap(int32(outcomeWaiting), int32(result)) {
-		return false
+	record := auditRecords[settled]
+	err := p.handler.logUserPresence(record.op, "fido2", record.success, map[string]any{
+		"operation": p.prompt.Operation,
+		"rpid":      p.prompt.RPID,
+	})
+	if err != nil {
+		p.err = err
+		p.state.Store(int32(outcomeFailed))
+	} else {
+		p.state.Store(int32(settled))
 	}
 	// A newer request may have taken the slot: leave that one alone.
 	p.handler.pendingReq.CompareAndSwap(p, nil)
 	close(p.settled)
-	return true
+
+	if settled != result {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// expired reports whether the request's context was cancelled or its deadline
+// passed. The deadline is compared too, because the context reports it only
+// once its timer has run.
+func (p *pendingRequest) expired() bool {
+	if p.ctx.Err() != nil {
+		return true
+	}
+	deadline, ok := p.ctx.Deadline()
+	return ok && !time.Now().Before(deadline)
 }
 
 // outcome returns the request's current outcome.
-func (p *PendingRequest) outcome() outcome {
+func (p *pendingRequest) outcome() outcome {
 	return outcome(p.state.Load())
 }
 
@@ -74,7 +125,7 @@ func (p *PendingRequest) outcome() outcome {
 // The handler uses lock-free atomic operations for pending request management.
 // All methods are safe for concurrent use.
 type SocketHandler struct {
-	pendingReq atomic.Pointer[PendingRequest]
+	pendingReq atomic.Pointer[pendingRequest]
 	notifier   notify.Notifier
 	logger     *slog.Logger
 	auditLog   atomic.Pointer[audit.Logger]
@@ -90,7 +141,14 @@ func NewSocketHandler(notifier notify.Notifier, logger *slog.Logger) *SocketHand
 	}
 }
 
-// SetAuditLogger sets the audit logger for security event logging.
+// SetNotifier replaces the notifier, for a notifier that needs the handler to
+// exist first. Call it before the first request.
+func (h *SocketHandler) SetNotifier(notifier notify.Notifier) {
+	h.notifier = notifier
+}
+
+// SetAuditLogger sets the audit logger for security event logging. A nil
+// logger turns it off.
 func (h *SocketHandler) SetAuditLogger(logger audit.Logger) {
 	h.auditLog.Store(&logger)
 }
@@ -100,7 +158,7 @@ func (h *SocketHandler) SetAuditLogger(logger audit.Logger) {
 // whether that failure is required to fail the caller.
 func (h *SocketHandler) logUserPresence(op audit.OperationType, source string, success bool, details map[string]any) error {
 	ptr := h.auditLog.Load()
-	if ptr == nil {
+	if ptr == nil || *ptr == nil {
 		return nil
 	}
 	return (*ptr).LogUserPresenceEvent(op, source, success, details)
@@ -108,7 +166,7 @@ func (h *SocketHandler) logUserPresence(op audit.OperationType, source string, s
 
 // SetOnResolved registers a callback that is invoked whenever a user presence
 // request resolves — by approval, denial, or timeout. The approved parameter
-// is true only when the user explicitly approved. This allows the GUI layer
+// is true only when the user explicitly approved and the approval was recorded. This allows the GUI layer
 // to clear pending UI state on timeout without polling.
 func (h *SocketHandler) SetOnResolved(fn func(approved bool)) {
 	h.onResolved = fn
@@ -137,21 +195,23 @@ func (h *SocketHandler) RequestUserPresence(ctx context.Context, req *authentica
 		return nil, auditErr
 	}
 
-	pending := &PendingRequest{
+	pending := &pendingRequest{
 		handler: h,
+		name:    rand.Text(),
+		prompt: &notify.TouchRequest{
+			Operation: req.Operation,
+			RPID:      req.RPID,
+			RPName:    req.RPName,
+			UserName:  req.UserName,
+		},
+		ctx:     timeoutCtx,
 		settled: make(chan struct{}),
 	}
 	h.pendingReq.Store(pending)
 
 	// Fire notification; failures are logged but do not abort the UP request.
 	if h.notifier != nil {
-		touchReq := &notify.TouchRequest{
-			Operation: req.Operation,
-			RPID:      req.RPID,
-			RPName:    req.RPName,
-			UserName:  req.UserName,
-		}
-		if err := h.notifier.NotifyTouchRequired(touchReq); err != nil {
+		if err := h.notifier.NotifyTouchRequired(pending.prompt); err != nil {
 			h.logger.Warn("failed to send touch notification",
 				slog.String("error", err.Error()),
 				slog.String("rpid", req.RPID))
@@ -161,9 +221,11 @@ func (h *SocketHandler) RequestUserPresence(ctx context.Context, req *authentica
 	select {
 	case <-pending.settled:
 	case <-timeoutCtx.Done():
-		// Has no effect when an answer settled the request first: that
-		// answer was reported to its caller, so it stands here too.
-		pending.settle(outcomeExpired)
+		// Has no effect when an answer claimed the request first: that
+		// answer is reported to its caller, so it stands here too. The
+		// audit error, if any, is read from the request below.
+		_, _ = pending.settle(outcomeExpired)
+		<-pending.settled
 	}
 
 	result := pending.outcome()
@@ -171,27 +233,14 @@ func (h *SocketHandler) RequestUserPresence(ctx context.Context, req *authentica
 		h.onResolved(result == outcomeApproved)
 	}
 
-	details := map[string]any{
-		"operation": req.Operation,
-		"rpid":      req.RPID,
-	}
 	switch result {
 	case outcomeApproved:
-		if auditErr := h.logUserPresence(audit.OpUserPresenceConfirmed, "fido2", true, details); auditErr != nil {
-			return nil, auditErr
-		}
 		return &authenticator.UserPresenceResult{Approved: true}, nil
-
 	case outcomeDenied:
-		if auditErr := h.logUserPresence(audit.OpUserPresenceCancelled, "fido2", false, details); auditErr != nil {
-			return nil, auditErr
-		}
 		return nil, authenticator.ErrUserPresenceDenied
-
+	case outcomeFailed:
+		return nil, pending.err
 	default:
-		if auditErr := h.logUserPresence(audit.OpUserPresenceTimedOut, "fido2", false, details); auditErr != nil {
-			return nil, auditErr
-		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -206,37 +255,81 @@ func (h *SocketHandler) RequestUserVerification(ctx context.Context, req *authen
 	return nil, authenticator.ErrTerminalUnavailable
 }
 
-// Pending returns the user presence request currently awaiting an answer, or
-// nil if there is none. A caller that looks before it answers must answer the
-// returned request: the handler may hold a different one by then.
-func (h *SocketHandler) Pending() *PendingRequest {
-	pending := h.pendingReq.Load()
-	if pending == nil || pending.outcome() != outcomeWaiting {
-		return nil
+// PendingRequest names the user presence request that holds the handler, or
+// returns "" if there is none. A request that is being settled still counts,
+// so a caller that gets "" knows that no request was there at all. A caller
+// that looks before it answers must answer the request it saw, by name: the
+// handler may hold a different one by then.
+func (h *SocketHandler) PendingRequest() string {
+	if pending := h.pendingReq.Load(); pending != nil {
+		return pending.name
 	}
-	return pending
+	return ""
+}
+
+// RequestFor names the request that raised the given prompt, or returns "" if
+// that request no longer holds the handler. prompt must be the value the
+// notifier received, not a copy.
+func (h *SocketHandler) RequestFor(prompt *notify.TouchRequest) string {
+	if pending := h.pendingReq.Load(); pending != nil && pending.prompt == prompt {
+		return pending.name
+	}
+	return ""
 }
 
 // HasPending reports whether a user presence request is currently awaiting
 // approval or denial.
 func (h *SocketHandler) HasPending() bool {
-	return h.Pending() != nil
+	pending := h.pendingReq.Load()
+	return pending != nil && pending.outcome() == outcomeWaiting && !pending.expired()
 }
 
-// Approve fulfills the pending user presence request with an approval. It
-// returns true if a pending request was successfully claimed and approved,
-// or false if there was no pending request.
+// ApproveRequest approves the named request, and never any other. It returns
+// true only if this call settled the request and the approval was recorded, in
+// which case the waiter gets the approval. It returns false for a request that
+// was answered, expired or replaced, and an error if the audit record of the
+// approval could not be written, in which case the request fails.
+func (h *SocketHandler) ApproveRequest(name string) (bool, error) {
+	return h.answer(name, outcomeApproved)
+}
+
+// DenyRequest denies the named request, with the same rules as ApproveRequest.
+func (h *SocketHandler) DenyRequest(name string) (bool, error) {
+	return h.answer(name, outcomeDenied)
+}
+
+func (h *SocketHandler) answer(name string, result outcome) (bool, error) {
+	pending := h.pendingReq.Load()
+	if pending == nil || pending.name != name {
+		return false, nil
+	}
+	return pending.settle(result)
+}
+
+// Approve approves whichever request is pending. It returns true if a request
+// was claimed and approved, or false if there was none or its approval could
+// not be recorded.
 func (h *SocketHandler) Approve() bool {
-	pending := h.Pending()
-	return pending != nil && pending.settle(outcomeApproved)
+	approved, err := h.ApproveRequest(h.PendingRequest())
+	h.logAnswerFailure(err)
+	return approved
 }
 
-// Deny fulfills the pending user presence request with a denial. It returns
-// true if a pending request was successfully claimed and denied, or false
-// if there was no pending request.
+// Deny denies whichever request is pending. It returns true if a request was
+// claimed and denied, or false if there was none or its denial could not be
+// recorded.
 func (h *SocketHandler) Deny() bool {
-	pending := h.Pending()
-	return pending != nil && pending.settle(outcomeDenied)
+	denied, err := h.DenyRequest(h.PendingRequest())
+	h.logAnswerFailure(err)
+	return denied
+}
+
+// logAnswerFailure logs an audit failure for the callers that only get a bool.
+func (h *SocketHandler) logAnswerFailure(err error) {
+	if err != nil {
+		h.logger.Error("failed to record the answer to a user presence request",
+			slog.String("error", err.Error()))
+	}
 }
 
 // Ensure SocketHandler implements authenticator.UserPresenceHandler at compile time.

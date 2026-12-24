@@ -1,0 +1,155 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package main
+
+import (
+	"maps"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// passwordStatus and sealStatus are complete answers to the two methods.
+func passwordStatus() map[string]interface{} {
+	return map[string]interface{}{
+		"access_mode": "pin", "is_locked": false, "barrier_sealed": false,
+		"auto_unsealed": true, "password_count": 3,
+	}
+}
+
+func sealStatus() map[string]interface{} {
+	return map[string]interface{}{
+		"available": true, "sealer_id": "strongbox", "secret_count": 1, "secret_names": []string{"barrier"},
+	}
+}
+
+// withField is answer with one field set to value.
+func withField(answer map[string]interface{}, name string, value interface{}) map[string]interface{} {
+	out := maps.Clone(answer)
+	out[name] = value
+	return out
+}
+
+// withoutField is answer with one field left out.
+func withoutField(answer map[string]interface{}, name string) map[string]interface{} {
+	out := maps.Clone(answer)
+	delete(out, name)
+	return out
+}
+
+// answering is a handler that always returns result.
+func answering(result interface{}) phoneHandler {
+	return func(map[string]interface{}) (interface{}, error) { return result, nil }
+}
+
+// withStoreStatus makes ph answer both store status methods.
+func withStoreStatus(ph *phone) *phone {
+	ph.handlers["PasswordStoreStatus"] = answering(passwordStatus())
+	ph.handlers["SealStoreStatus"] = answering(sealStatus())
+	return ph
+}
+
+// runUSBStoreFamily runs the family against ph and returns its two steps.
+func runUSBStoreFamily(t *testing.T, ph *phone) (password, seal step) {
+	t.Helper()
+	p := ph.prober()
+	usbStoreFamily(p)
+	require.Equal(t, []string{"PasswordStoreStatus", "SealStoreStatus"}, ph.calls)
+	require.Len(t, p.steps, 2)
+	assert.Equal(t, "PasswordStoreStatus", p.steps[0].name)
+	assert.Equal(t, "SealStoreStatus", p.steps[1].name)
+	for _, s := range p.steps {
+		assert.True(t, s.required, "%s must be a required step", s.name)
+	}
+	return p.steps[0], p.steps[1]
+}
+
+// The checks are of the methods: a complete answer passes whatever state the
+// store is in.
+func TestUSBStoreFamily_PassesOnBothStatusAnswers(t *testing.T) {
+	locked := map[string]interface{}{
+		"access_mode": "", "is_locked": true, "barrier_sealed": true, "auto_unsealed": false, "password_count": 0,
+	}
+	cases := []struct {
+		name           string
+		password, seal map[string]interface{}
+	}{
+		{"stores in use", passwordStatus(), sealStatus()},
+		{"locked and unavailable", locked, map[string]interface{}{"available": false, "secret_count": 0}},
+		{"a field the phone adds", withField(passwordStatus(), "extra", 1), withField(sealStatus(), "extra", 1)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ph := newPhone(t)
+			ph.handlers["PasswordStoreStatus"] = answering(tc.password)
+			ph.handlers["SealStoreStatus"] = answering(tc.seal)
+			password, seal := runUSBStoreFamily(t, ph)
+			assert.True(t, password.ok, password.detail)
+			assert.True(t, seal.ok, seal.detail)
+		})
+	}
+}
+
+// Each deviant answer fails its own step, and only that one.
+func TestUSBStoreFamily_FailsOnADeviantAnswer(t *testing.T) {
+	type deviation struct {
+		name    string
+		handler phoneHandler // nil: the phone does not know the method
+		detail  string
+	}
+	methods := []struct {
+		method   string
+		answer   map[string]interface{}
+		required []string
+		counter  string
+	}{
+		{"PasswordStoreStatus", passwordStatus(),
+			[]string{"access_mode", "is_locked", "barrier_sealed", "auto_unsealed", "password_count"}, "password_count"},
+		{"SealStoreStatus", sealStatus(), []string{"available", "secret_count"}, "secret_count"},
+	}
+	for _, m := range methods {
+		deviations := []deviation{
+			{"unknown method", nil, "method not found"},
+			{"rpc error", func(map[string]interface{}) (interface{}, error) {
+				return nil, rpcError(-32000, "store is locked")
+			}, "store is locked"},
+			{"empty answer", answering(map[string]interface{}{}), m.required[0]},
+			{"null answer", answering(nil), m.required[0]},
+			{"wrong type", answering(withField(m.answer, m.counter, "three")), m.counter},
+		}
+		for _, field := range m.required {
+			deviations = append(deviations,
+				deviation{"without " + field, answering(withoutField(m.answer, field)), "missing " + field},
+				deviation{"null " + field, answering(withField(m.answer, field, nil)), "missing " + field})
+		}
+		for _, d := range deviations {
+			t.Run(m.method+" "+d.name, func(t *testing.T) {
+				ph := withStoreStatus(newPhone(t))
+				if d.handler == nil {
+					delete(ph.handlers, m.method)
+				} else {
+					ph.handlers[m.method] = d.handler
+				}
+				failed, passed := runUSBStoreFamily(t, ph)
+				if failed.name != m.method {
+					failed, passed = passed, failed
+				}
+				assert.False(t, failed.ok)
+				assert.Contains(t, failed.detail, d.detail)
+				assert.True(t, passed.ok, passed.detail)
+			})
+		}
+	}
+}
