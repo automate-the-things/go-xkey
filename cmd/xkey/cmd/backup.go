@@ -110,7 +110,8 @@ var (
 // The default store locations beneath the xkey data directory
 // ($XKEY_HOME/data, e.g. ~/.xkey/data) resolve through the same
 // feature-subdirectory constants their owning commands use:
-// trustDataSubdir (trust.go), oathStoreFilename (oath.go), and
+// trustStoreDir (trust.go), which also applies trust.store_path,
+// oathStoreFilename (oath.go), and
 // passwordStoreFeature (password.go). A private copy of these names here
 // previously drifted from the owning command's default -- this package once
 // defined its own backupPasswordStoreDir as "passwords" while the static
@@ -647,8 +648,11 @@ func resolveBackupSources(cmd *cobra.Command, paths backupStorePaths, strict boo
 	trustPath := paths.trust
 	var trustMissing bool
 	if trustPath == "" {
-		trustPath = filepath.Join(dataDir, trustDataSubdir)
-		trustMissing, err = defaultSourceMissing(strict, backup.ItemTrustStore, trustPath)
+		// The store the trust commands use: trust.store_path when it is set.
+		trustPath, err = trustStoreDir()
+		if err == nil {
+			trustMissing, err = defaultSourceMissing(strict, backup.ItemTrustStore, trustPath)
+		}
 	} else {
 		err = requireExplicitSource(strict, backup.ItemTrustStore, trustPath)
 	}
