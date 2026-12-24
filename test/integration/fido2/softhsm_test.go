@@ -436,15 +436,21 @@ var errSoftHSMNotInstalled = errors.New("the SoftHSM library is not installed")
 
 // resolveSoftHSM returns the library that SOFTHSM2_LIB names, or else the first
 // of paths that exists. A SOFTHSM2_LIB that names no file is an error with its
-// path, and never errSoftHSMNotInstalled.
+// path, and never errSoftHSMNotInstalled. A relative SOFTHSM2_LIB starts at the
+// working directory. The result is absolute, because the loader looks for a bare
+// file name in its library path and could load another file than the one checked.
 func resolveSoftHSM(paths []string) (string, error) {
-	library := os.Getenv(softHSMLibraryEnv)
-	if library == "" {
+	selected := os.Getenv(softHSMLibraryEnv)
+	if selected == "" {
 		found, err := findSoftHSM(paths)
 		if errors.Is(err, os.ErrNotExist) {
 			err = errSoftHSMNotInstalled
 		}
 		return found, err
+	}
+	library, err := filepath.Abs(selected)
+	if err != nil {
+		return "", &WrappedError{Msg: "failed to make " + softHSMLibraryEnv + "=" + selected + " absolute", Err: err}
 	}
 	info, err := os.Stat(library)
 	if err == nil && !info.Mode().IsRegular() {
@@ -500,6 +506,31 @@ func TestSoftHSM_ResolveLibrary(t *testing.T) {
 		assert.ErrorContains(t, err, path)
 		assert.NotErrorIs(t, err, errSoftHSMNotInstalled)
 	}
+
+	t.Run("bare name", func(t *testing.T) {
+		t.Chdir(dir)
+		t.Setenv(softHSMLibraryEnv, filepath.Base(selected))
+		library, err := resolveSoftHSM([]string{known})
+		assert.NoError(t, err)
+		assert.Equal(t, selected, library)
+
+		t.Setenv(softHSMLibraryEnv, filepath.Base(missing))
+		_, err = resolveSoftHSM([]string{known})
+		assert.ErrorIs(t, err, os.ErrNotExist)
+		assert.ErrorContains(t, err, missing)
+		assert.NotErrorIs(t, err, errSoftHSMNotInstalled)
+	})
+
+	t.Run("bare name without a working directory", func(t *testing.T) {
+		removed := filepath.Join(t.TempDir(), "removed")
+		require.NoError(t, os.Mkdir(removed, 0o700))
+		t.Chdir(removed)
+		require.NoError(t, os.Remove(removed))
+		t.Setenv(softHSMLibraryEnv, filepath.Base(selected))
+		_, err := resolveSoftHSM([]string{known})
+		assert.ErrorContains(t, err, "failed to make "+softHSMLibraryEnv)
+		assert.NotErrorIs(t, err, errSoftHSMNotInstalled)
+	})
 
 	t.Setenv(softHSMLibraryEnv, "")
 	library, err = resolveSoftHSM([]string{known})
