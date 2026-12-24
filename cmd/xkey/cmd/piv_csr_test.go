@@ -215,6 +215,7 @@ var errTokenNoKeyForTest = errors.Join(errTokenForTest, xkms.ErrBackendKeyNotFou
 type tokenKey struct {
 	name, slot string
 	signer     crypto.Signer
+	tenant     string // the platform's own key when empty
 }
 
 func newTokenKeyForTest(t *testing.T, name, slot string) tokenKey {
@@ -242,10 +243,41 @@ type fakePIVToken struct {
 func (f *fakePIVToken) Type() xkms.StoreType { return xkms.StoreType(PIVBackendPKCS11) }
 func (f *fakePIVToken) Close() error         { return nil }
 
+func (f *fakePIVToken) KeyProvider() xkms.KeyProvider { return fakeTokenProvider{token: f} }
+
+// fakeTokenProvider states which slots of a fake token hold a key; a token
+// without slots has no slot model.
+type fakeTokenProvider struct {
+	xkms.KeyProvider
+	token *fakePIVToken
+}
+
+func (p fakeTokenProvider) SlotModel() xkms.PIVSlotModel {
+	if !p.token.hasSlots {
+		return nil
+	}
+	return fakeTokenSlots{token: p.token}
+}
+
+type fakeTokenSlots struct {
+	xkms.PIVSlotModel
+	token *fakePIVToken
+}
+
+func (fakeTokenSlots) Refresh() error { return nil }
+
+func (m fakeTokenSlots) SlotOccupancy(slot xkms.PIVSlot) (*xkms.PIVSlotOccupancyInfo, error) {
+	info := &xkms.PIVSlotOccupancyInfo{Slot: slot}
+	for _, k := range append(append([]tokenKey{}, m.token.listed...), m.token.unlisted...) {
+		info.Occupied = info.Occupied || k.slot == string(slot)
+	}
+	return info, nil
+}
+
 func (f *fakePIVToken) ListKeys(context.Context) ([]*xkms.KeyAttributes, error) {
 	var keys []*xkms.KeyAttributes
 	for _, k := range f.listed {
-		keys = append(keys, &xkms.KeyAttributes{CN: k.name, PIVSlot: k.slot})
+		keys = append(keys, &xkms.KeyAttributes{CN: k.name, PIVSlot: k.slot, TenantID: k.tenant})
 	}
 	return keys, f.listErr
 }
@@ -281,6 +313,8 @@ func TestGeneratePIVSlotCSR_PKCS11KeyOfTheSlot(t *testing.T) {
 	named := newTokenKeyForTest(t, "piv-9a", "9a")
 	sameLabel := newTokenKeyForTest(t, "auth", "9c")
 	secondInSlot := newTokenKeyForTest(t, "other", "9a")
+	foreign := newTokenKeyForTest(t, "theirs", "9a")
+	foreign.tenant = "tenant-b"
 
 	for name, tc := range map[string]struct {
 		token   *fakePIVToken
@@ -297,6 +331,13 @@ func TestGeneratePIVSlotCSR_PKCS11KeyOfTheSlot(t *testing.T) {
 			token: &fakePIVToken{listed: []tokenKey{noSlot}, unlisted: []tokenKey{inSlot}, hasSlots: true}, want: inSlot},
 		"failed slot lookup does not fall back to the name": {
 			token: &fakePIVToken{listed: []tokenKey{noSlot}, slotErr: errTokenForTest}, wantErr: errTokenForTest},
+		"key not found in a slot that holds a key": {
+			token:   &fakePIVToken{listed: []tokenKey{noSlot}, unlisted: []tokenKey{inSlot}, hasSlots: true, slotErr: errTokenNoKeyForTest},
+			wantErr: errTokenForTest},
+		"another tenant's key is in the slot": {
+			token: &fakePIVToken{listed: []tokenKey{foreign}, hasSlots: true}, wantErr: errPIVSlotKeyAmbiguous},
+		"another tenant's key is in the slot, beside the name": {
+			token: &fakePIVToken{listed: []tokenKey{foreign, noSlot}, hasSlots: true}, wantErr: errPIVSlotKeyAmbiguous},
 		"only the misnamed key is listed": {
 			token: &fakePIVToken{listed: []tokenKey{misnamed}, unlisted: []tokenKey{inSlot}, hasSlots: true}, want: inSlot},
 		"only the misnamed key exists": {

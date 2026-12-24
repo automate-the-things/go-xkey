@@ -33,9 +33,9 @@ list` to see the exact name. They also accept the credential's ID, which
 `--name` and a secret, and `issuer:account` in lower case for one added from
 a QR code or URI, even with `--name`.
 
-Without `--backend`, a credential goes to `backends.defaults.oath` in the
-config, else `software`. `list`, `generate` and `remove` work across every
-backend.
+`add` and `scan` take `--backend`. Without it, a credential goes to
+`backends.defaults.oath` in the config, else `software`. `list`, `generate`
+and `remove` work across every backend.
 
 ## Generate a code
 

@@ -27,6 +27,14 @@ var (
 	ErrSSHMissingName = errors.New("ssh_service: key name is required")
 )
 
+// SSHHostKeyMissingHostError indicates the host whose pinned key is to be
+// removed was empty.
+type SSHHostKeyMissingHostError struct{}
+
+func (e *SSHHostKeyMissingHostError) Error() string {
+	return "ssh_hostkey_service: host is required"
+}
+
 // SSHRemoteUnavailableError indicates a remote xkms backend was selected for
 // SSH but no remote connection is available.
 type SSHRemoteUnavailableError struct {

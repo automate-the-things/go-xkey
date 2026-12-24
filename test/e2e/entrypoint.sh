@@ -54,8 +54,8 @@ trap cleanup EXIT
 # Mirrors go-trusted-platform's devcontainer start_swtpm: a fresh TPM state on
 # every container start (no persistence, nothing to clear) exposed as a
 # unix-socket "device". The xkey/xkms binaries open this socket exactly like a
-# real hardware TPM (config: device=<sock>, simulator=false). The in-process
-# google simulator (UseSimulator) is unit-tests-only and never linked here.
+# real hardware TPM (config: device=<sock>). The in-process google simulator
+# (UseSimulator) is unit-tests-only and never linked here.
 SWTPM_SOCK="${SWTPM_STATE}/swtpm.sock"
 echo "[entrypoint] Starting ephemeral swtpm on ${SWTPM_SOCK}..."
 rm -rf "${SWTPM_STATE}"
@@ -94,15 +94,14 @@ echo "[entrypoint] swtpm running (PID ${SWTPM_PID}, socket ${SWTPM_SOCK})"
 # ---------------------------------------------------------------------------
 # AutoInitialize reads ~/.config/xkey/xkey.yaml via config.Load(). Both the
 # global/platform TPM (top-level `tpm:`) and the tpm2 backend point at the
-# swtpm unix socket as their device with simulator=false, so xkms opens it via
-# linuxudstpm and provisions a fresh TPM. The FIDO2 service then registers a
-# real "tpm2" backend so Playwright tests A-1..A-5 can verify it.
+# swtpm unix socket as their device, so xkms opens it via linuxudstpm
+# and provisions a fresh TPM. The FIDO2 service then registers a real "tpm2"
+# backend so Playwright tests A-1..A-5 can verify it.
 XKEY_CFG_DIR="${HOME}/.config/xkey"
 mkdir -p "${XKEY_CFG_DIR}"
 cat > "${XKEY_CFG_DIR}/xkey.yaml" <<XKEYCFG
 tpm:
   device: ${SWTPM_SOCK}
-  simulator: false
 backends:
   local:
     - id: tpm2-swtpm
@@ -110,7 +109,6 @@ backends:
       name: "TPM 2.0 (swtpm)"
       tpm2:
         device: ${SWTPM_SOCK}
-        simulator: false
 XKEYCFG
 echo "[entrypoint] Wrote xkey config for swtpm at ${XKEY_CFG_DIR}/xkey.yaml"
 
