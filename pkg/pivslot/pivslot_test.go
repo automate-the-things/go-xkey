@@ -243,6 +243,8 @@ func TestSigner_Token(t *testing.T) {
 			backend: &fakeBackend{listed: []testKey{noSlot, noSlot}}, wantErr: ErrKeyAmbiguous},
 		"two keys state the slot": {
 			backend: &fakeBackend{listed: []testKey{inSlot, newKey(t, "other", "9a", "")}, bySlot: true}, wantErr: ErrKeyAmbiguous},
+		"slot key cannot be read": {
+			backend: &fakeBackend{listed: []testKey{inSlot}, slotErr: errToken}, wantErr: errToken},
 		"keys cannot be listed": {
 			backend: &fakeBackend{listErr: errToken, unlisted: []testKey{inSlot}, bySlot: true}, wantErr: errToken},
 	} {
@@ -361,6 +363,37 @@ func TestSigner_NamedKey(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			requireSigner(t, &fakeBackend{listed: []testKey{named}, provider: tc.provider}, named, tc.wantErr)
 		})
+	}
+}
+
+// A listed key that states the slot needs no confirmation, but the token must
+// not state another algorithm for the slot.
+func TestSigner_ListedKeyOfTheSlot(t *testing.T) {
+	rsaSlot := func(occupied bool, refreshErr error) xkms.KeyProvider {
+		return slotProvider{model: &fakeSlots{refreshErr: refreshErr, info: &xkms.PIVSlotOccupancyInfo{
+			Slot: testSlot, Occupied: occupied, KeyAlgorithm: "RSA 2048"}}}
+	}
+
+	for name, tc := range map[string]struct {
+		kind     xkms.StoreType
+		provider xkms.KeyProvider
+		wantErr  error
+	}{
+		"other algorithm":           {"", rsaSlot(true, nil), ErrKeyAmbiguous},
+		"same algorithm":            {"", holds("ECDSA P-256"), nil},
+		"algorithm not stated":      {"", holds(""), nil},
+		"slot is empty":             {"", rsaSlot(false, nil), nil},
+		"token without slots":       {"", slotProvider{}, nil},
+		"slots cannot be refreshed": {"", rsaSlot(true, errToken), nil},
+		"not a token":               {xkms.StoreSoftware, rsaSlot(true, nil), nil},
+	} {
+		for _, label := range []string{"piv-9a", "auth"} {
+			t.Run(name+"/"+label, func(t *testing.T) {
+				key := newKey(t, label, "9a", "")
+				requireSigner(t, &fakeBackend{
+					kind: tc.kind, listed: []testKey{key}, bySlot: true, provider: tc.provider}, key, tc.wantErr)
+			})
+		}
 	}
 }
 

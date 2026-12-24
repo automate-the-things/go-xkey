@@ -59,9 +59,9 @@ type slotModelProvider interface {
 // that the slot is empty or that it has no slots. A key is used only when its
 // label is the only one of its kind, because a token may find it by that label.
 // The token's own answer is used only when it is known to be that named key, or
-// when the token says that the slot holds a private key, and never when the
-// token states another algorithm for the slot. A slot that is empty or unknown
-// is refused.
+// when the token says that the slot holds a private key. No key is used when
+// the token states another algorithm for the slot. A slot that is empty or
+// unknown is refused.
 func Signer(ctx context.Context, backendName string, slot xkms.PIVSlot) (crypto.Signer, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -90,7 +90,16 @@ func Signer(ctx context.Context, backendName string, slot xkms.PIVSlot) (crypto.
 		if keys.labels[keys.inSlot[0].CN] > 1 {
 			return nil, ErrKeyAmbiguous
 		}
-		return backend.Signer(ctx, keys.inSlot[0])
+		signer, err := backend.Signer(ctx, keys.inSlot[0])
+		if err != nil {
+			return nil, err
+		}
+		if token {
+			if _, other := statesKey(backend, slot, signer.Public()); other {
+				return nil, ErrKeyAmbiguous
+			}
+		}
+		return signer, nil
 	case keys.labels[name] > 1:
 		return nil, ErrKeyAmbiguous
 	case token:
