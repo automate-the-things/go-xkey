@@ -515,6 +515,10 @@ func runFIDO2(cmd *cobra.Command, args []string) error {
 		cfg.SerialNumber = generateFIDO2SerialNumber()
 	}
 
+	// Setup signal handler for graceful shutdown, before the first log line
+	ctx, cancel := setupFIDO2SignalHandler(logger)
+	defer cancel()
+
 	// Log startup information
 	logger.Info("starting FIDO2 authenticator",
 		slog.String("name", cfg.DeviceName),
@@ -526,10 +530,6 @@ func runFIDO2(cmd *cobra.Command, args []string) error {
 		slog.String("backend", cfg.Backend),
 		slog.String("attestation", cfg.AttestationFormat),
 	)
-
-	// Setup signal handler for graceful shutdown
-	ctx, cancel := setupFIDO2SignalHandler(logger)
-	defer cancel()
 
 	// Create and run the virtual FIDO2 device
 	device, err := newFIDO2Device(ctx, cfg, logger)
@@ -740,8 +740,19 @@ func fido2PINSecret(s string) *secure.Secret {
 }
 
 // setupFIDO2SignalHandler creates a context that is cancelled on SIGTERM/SIGINT.
+//
+// Until the returned function is called, a write to a standard output or
+// standard error whose reader is gone returns an error instead of ending the
+// process with SIGPIPE: the daemon logs its audit records there, and a record
+// that cannot be written must refuse the touch.
 func setupFIDO2SignalHandler(logger *slog.Logger) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(context.Background())
+
+	// Nothing reads the channel: that SIGPIPE has one is what makes the write
+	// return its error. signal.Ignore would do that too, but child processes
+	// inherit an ignored signal.
+	pipeCh := make(chan os.Signal, 1)
+	signal.Notify(pipeCh, syscall.SIGPIPE)
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
@@ -757,7 +768,10 @@ func setupFIDO2SignalHandler(logger *slog.Logger) (context.Context, context.Canc
 		}
 	}()
 
-	return ctx, cancel
+	return ctx, func() {
+		cancel()
+		signal.Stop(pipeCh)
+	}
 }
 
 // generateFIDO2SerialNumber creates a random 16-character hexadecimal serial number.
