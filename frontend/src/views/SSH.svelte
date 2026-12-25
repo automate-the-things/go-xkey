@@ -482,8 +482,11 @@
       addNotification('error', 'This session cannot be reconnected');
       return;
     }
+    // The tab can close, or get its record id, while the console opens.
+    const current = consoleTabs.find((entry) => entry.id === id);
+    if (!current) return;
     if (!result?.url) {
-      addNotification('error', error ? `Failed to reconnect: ${error}` : `Failed to reconnect "${tab.title}"`);
+      addNotification('error', error ? `Failed to reconnect: ${error}` : `Failed to reconnect "${current.title}"`);
       return;
     }
     // A new url remounts the SSHConsole via the keyed each-block.
@@ -493,8 +496,10 @@
     activeConsoleTabId = id;
 
     // Touch the persisted record's last-connected timestamp.
-    if (tab.recordId && isWailsAvailable()) {
-      void SSHConsoleService.saveSession(sessionRecordForTab(tab));
+    if (current.recordId && isWailsAvailable()) {
+      void SSHConsoleService.saveSession(sessionRecordForTab(current)).then((saved) => {
+        if (saved?.id) discardIfTabClosed(id, saved.id);
+      });
     }
   }
 

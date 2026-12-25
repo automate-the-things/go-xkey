@@ -1,6 +1,8 @@
 import '@testing-library/jest-dom/vitest';
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { render, fireEvent, waitFor, cleanup } from '@testing-library/svelte';
+import { get } from 'svelte/store';
+import { notifications } from '$lib/stores/notifications';
 import SSH from './SSH.svelte';
 
 /** Terminal clients the view opened, so a test can end a session. */
@@ -207,5 +209,74 @@ describe('SSH view sessions', () => {
 
     await fireEvent.click(view.getByTestId('ssh-console-tab-close'));
     expect(backend.SSHConsoleService.DeleteSession).toHaveBeenCalledWith('new-id');
+  });
+
+  it('a session saved during a reconnect keeps its new id', async () => {
+    const backend = installMock();
+    const save = deferred<{ id: string; title: string }>();
+    backend.SSHConsoleService.SaveSession.mockReturnValue(save.promise);
+    const view = await openPersistentTab(backend);
+    consoleClients[0].onClose();
+
+    const reopened = deferred<{ url: string; token: string }>();
+    backend.SSHConsoleService.OpenProfileConsole.mockReturnValue(reopened.promise);
+    await fireEvent.click(await view.findByTestId('ssh-console-tab-reconnect'));
+    save.resolve({ id: 'new-id', title: 'admin@build-server' });
+    await settle();
+    reopened.resolve({ url: 'ws://127.0.0.1/2', token: '' });
+
+    await waitFor(() => expect(backend.SSHConsoleService.SaveSession).toHaveBeenCalledTimes(2));
+    expect(backend.SSHConsoleService.SaveSession).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: 'new-id', profile_id: 'p1' }),
+    );
+    await settle();
+    expect(backend.SSHConsoleService.DeleteSession).not.toHaveBeenCalled();
+  });
+
+  /** Opens a restored tab's reconnect and returns the console it waits for. */
+  async function reconnectRestoredTab(backend: ReturnType<typeof installMock>) {
+    backend.SSHConsoleService.ListSessions.mockResolvedValue([{ id: 'old-id', title: 'build', profile_id: 'p1' }]);
+    const reopened = deferred<{ url: string; token: string } | null>();
+    backend.SSHConsoleService.OpenProfileConsole.mockReturnValue(reopened.promise);
+    const view = render(SSH);
+    await fireEvent.click(await view.findByTestId('ssh-console-tab-reconnect'));
+    return { view, reopened };
+  }
+
+  it('a tab closed during a reconnect is not saved again', async () => {
+    const backend = installMock();
+    const { view, reopened } = await reconnectRestoredTab(backend);
+    await fireEvent.click(view.getByTestId('ssh-console-tab-close'));
+    expect(backend.SSHConsoleService.DeleteSession).toHaveBeenCalledWith('old-id');
+
+    reopened.resolve({ url: 'ws://127.0.0.1/2', token: '' });
+    await settle();
+    expect(backend.SSHConsoleService.SaveSession).not.toHaveBeenCalled();
+    expect(view.queryByTestId('ssh-console-tab')).toBeNull();
+  });
+
+  it('a tab closed while its reconnect is saved removes the session', async () => {
+    const backend = installMock();
+    const save = deferred<{ id: string; title: string }>();
+    backend.SSHConsoleService.SaveSession.mockReturnValue(save.promise);
+    const { view, reopened } = await reconnectRestoredTab(backend);
+    reopened.resolve({ url: 'ws://127.0.0.1/2', token: '' });
+    await waitFor(() => expect(backend.SSHConsoleService.SaveSession).toHaveBeenCalledTimes(1));
+
+    await fireEvent.click(view.getByTestId('ssh-console-tab-close'));
+    expect(backend.SSHConsoleService.DeleteSession).toHaveBeenCalledTimes(1);
+    save.resolve({ id: 'old-id', title: 'build' });
+    await waitFor(() => expect(backend.SSHConsoleService.DeleteSession).toHaveBeenCalledTimes(2));
+    expect(backend.SSHConsoleService.DeleteSession).toHaveBeenLastCalledWith('old-id');
+  });
+
+  it('a failed reconnect names the open tab', async () => {
+    const backend = installMock();
+    const { view, reopened } = await reconnectRestoredTab(backend);
+    reopened.resolve(null);
+    await waitFor(() =>
+      expect(get(notifications).map((n) => n.message)).toContain('Failed to reconnect "build"'));
+    expect(view.getByTestId('ssh-console-tab')).toBeInTheDocument();
+    expect(backend.SSHConsoleService.SaveSession).not.toHaveBeenCalled();
   });
 });
