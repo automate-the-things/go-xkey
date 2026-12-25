@@ -718,6 +718,45 @@ func TestLoadFromHomeGuarded_GuardPrecedesSystemFallback(t *testing.T) {
 	})
 }
 
+// A home config that is a symbolic link with a missing target is there and
+// cannot be read: an error, never a reason to use the system-wide file.
+func TestLoadFromHome_BrokenSymlinkIsAnError(t *testing.T) {
+	previous := systemConfDir
+	systemConfDir = t.TempDir()
+	t.Cleanup(func() { systemConfDir = previous })
+	require.NoError(t, os.WriteFile(SystemConfigPath(),
+		[]byte("phone:\n  tcp_transport_enabled: true\n"), 0o600))
+
+	// With no home config at all the system file is read, so the refusal
+	// below is about the link.
+	home := &xhome.Home{Root: t.TempDir()}
+	cfg, err := LoadFromHome(home)
+	require.NoError(t, err)
+	require.True(t, cfg.Phone.TCPTransportEnabled)
+
+	target := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.Symlink(target, home.ConfigPath()))
+
+	cfg, err = LoadFromHome(home)
+	require.ErrorIs(t, err, ErrConfigLoadFailed)
+	assert.NotErrorIs(t, err, os.ErrNotExist, "a caller must not take it for a missing config")
+	assert.ErrorContains(t, err, home.ConfigPath())
+	assert.Nil(t, cfg)
+
+	cfg, err = LoadFromHomeGuarded(home, func() error {
+		t.Error("the system fallback must not be considered")
+		return nil
+	})
+	require.ErrorIs(t, err, ErrConfigLoadFailed)
+	assert.Nil(t, cfg)
+
+	// A link whose target exists is an ordinary home config.
+	require.NoError(t, os.WriteFile(target, []byte("phone:\n  tcp_transport_enabled: false\n"), 0o600))
+	cfg, err = LoadFromHome(home)
+	require.NoError(t, err)
+	assert.False(t, cfg.Phone.TCPTransportEnabled)
+}
+
 // TestLoad_UserConfigExists verifies that Load() reads the user config file
 // from ConfigPath() when it exists.
 func TestLoad_UserConfigExists(t *testing.T) {

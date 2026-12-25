@@ -29,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
@@ -839,11 +840,13 @@ func TestP5B_OIDCService_Login_StoreTokenSaveError(t *testing.T) {
 	})
 
 	result, err := svc.Login("test")
-	// Login reports the failure: tokens that were not stored are no sign-in.
+	// Login reports the failure with the store's cause: tokens that were not
+	// stored are no sign-in.
 	assert.NoError(t, err)
 	require.NotNil(t, result)
 	assert.False(t, result.Success)
-	assert.Contains(t, result.Error, "tokens could not be stored")
+	assert.Contains(t, result.Error, oidcTokenSaveContext)
+	assert.Contains(t, result.Error, "save fail")
 }
 
 // TestP5B_OIDCService_ApplyTemplate_NonAWSTypeDefault verifies that
@@ -929,17 +932,18 @@ func TestP5B_SetupWizard_ApplySOProvisioning_EmitProgressEvents(t *testing.T) {
 		eventLog = append(eventLog, 1)
 	})
 
-	svc.SetPINService(&PINService{})
+	svc.SetPINService(newWizardPINService(&wizardMockPINBackend{strategy: qrdbsdk.PINStrategySoftware}))
 
 	choices := &SetupChoices{
 		SOPin: "123456",
 		Mode:  "standalone",
 	}
 
-	// This will fail in various steps but should still emit progress events.
+	// Only a run in which every step succeeds writes the policy HMAC.
 	result, err := svc.ApplySOProvisioning(choices)
 	assert.NoError(t, err)
 	require.NotNil(t, result)
+	assert.True(t, result.Success, "errors: %v", result.Errors)
 	// Should have emitted at least the step events.
 	assert.True(t, len(eventLog) > 0)
 

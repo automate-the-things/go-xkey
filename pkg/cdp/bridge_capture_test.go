@@ -14,9 +14,11 @@
 package cdp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -141,8 +143,10 @@ func TestBridge_CredentialAddedEventPersists(t *testing.T) {
 	defer client.Close()
 
 	captured := make(chan StoredCredential, 1)
+	var capturedKey string
 	bridge := NewBridge(client, testLogger())
 	bridge.SetCredentialSink(func(c StoredCredential) error {
+		capturedKey = privateKeyText(&c)
 		captured <- c
 		return nil
 	})
@@ -169,10 +173,85 @@ func TestBridge_CredentialAddedEventPersists(t *testing.T) {
 	case got := <-captured:
 		assert.Equal(t, stdCredID, got.CredentialID)
 		assert.Equal(t, "example.com", got.RpID)
-		assert.Equal(t, "cGtjczgta2V5", privateKeyText(&got))
+		assert.Equal(t, "cGtjczgta2V5", capturedKey)
 		assert.True(t, got.IsResidentCredential)
 	case <-bridgeTestTimeout():
 		t.Fatal("sink was not invoked for credentialAdded event")
+	}
+}
+
+// TestBridge_CredentialAssertedEventPersists asserts that the event Chrome
+// sends after a sign-in reaches the sink with the advanced signature counter.
+func TestBridge_CredentialAssertedEventPersists(t *testing.T) {
+	ps := newPushableServer(t, nil)
+	defer ps.close()
+
+	client := ps.client(t)
+	defer client.Close()
+
+	captured := make(chan StoredCredential, 1)
+	bridge := NewBridge(client, testLogger())
+	bridge.SetCredentialSink(func(c StoredCredential) error {
+		captured <- c
+		return nil
+	})
+	require.NoError(t, bridge.Start(context.Background()))
+
+	ps.pushEvent(t, "WebAuthn.credentialAsserted", credentialAddedEvent{
+		AuthenticatorID: "test-auth-001",
+		Credential: Credential{
+			CredentialID: "c2lnbmVkLWlu",
+			RpID:         "example.com",
+			PrivateKey:   xkms.SecretBytes("cGtjczgta2V5"),
+			SignCount:    4,
+		},
+	})
+
+	select {
+	case got := <-captured:
+		assert.Equal(t, "c2lnbmVkLWlu", got.CredentialID)
+		assert.Equal(t, int64(4), got.SignCount)
+	case <-bridgeTestTimeout():
+		t.Fatal("sink was not invoked for credentialAsserted event")
+	}
+}
+
+// TestBridge_PersistFailureIsAnError asserts that a sign-in that cannot be
+// saved is logged as an error that names the credential.
+func TestBridge_PersistFailureIsAnError(t *testing.T) {
+	var logs bytes.Buffer
+	bridge := &Bridge{logger: slog.New(slog.NewJSONHandler(&logs, nil))}
+	bridge.SetCredentialSink(func(StoredCredential) error { return fmt.Errorf("disk full") })
+
+	bridge.handleEvent("WebAuthn.credentialAsserted", json.RawMessage(
+		`{"authenticatorId":"a","credential":{"credentialId":"c2lnbmVkLWlu","rpId":"example.com","privateKey":"a2V5","signCount":4}}`))
+
+	var entry map[string]any
+	require.NoError(t, json.Unmarshal(logs.Bytes(), &entry))
+	assert.Equal(t, "ERROR", entry["level"])
+	assert.Equal(t, "c2lnbmVkLWlu", entry["credentialId"])
+	assert.Equal(t, "disk full", entry["error"])
+}
+
+// TestBridge_PersistCaptured_ReleasesTheKey asserts that the protected copy of
+// the private key does not outlive the capture, saved or not.
+func TestBridge_PersistCaptured_ReleasesTheKey(t *testing.T) {
+	for name, sinkErr := range map[string]error{"saved": nil, "not saved": fmt.Errorf("disk full")} {
+		t.Run(name, func(t *testing.T) {
+			var kept StoredCredential
+			bridge := &Bridge{logger: testLogger()}
+			bridge.SetCredentialSink(func(c StoredCredential) error {
+				assert.Equal(t, "key-1", privateKeyText(&c), "the sink must be able to read the key")
+				kept = c
+				return sinkErr
+			})
+
+			bridge.persistCaptured(Credential{CredentialID: "id-1", PrivateKey: xkms.SecretBytes("key-1")})
+
+			require.True(t, kept.HasPrivateKey())
+			_, err := kept.PrivateKey()
+			assert.ErrorIs(t, err, ErrProtectedMemory, "the key must be released")
+		})
 	}
 }
 
@@ -232,8 +311,8 @@ func TestBridge_CredentialAdded_MissingKeySkipped(t *testing.T) {
 }
 
 // TestBridge_HandleEvent_IgnoresOtherMethods asserts that an event other
-// than WebAuthn.credentialAdded is dropped without touching the sink: the
-// bridge captures exactly one CDP event type, not every unsolicited message.
+// than the two credential events is dropped without touching the sink: the
+// bridge does not capture every unsolicited message.
 func TestBridge_HandleEvent_IgnoresOtherMethods(t *testing.T) {
 	bridge := &Bridge{logger: testLogger()}
 	bridge.SetCredentialSink(func(StoredCredential) error {

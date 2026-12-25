@@ -24,6 +24,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/automate-the-things/go-xkey/internal/datadir"
 	"github.com/automate-the-things/go-xkey/pkg/luks"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
@@ -140,6 +141,16 @@ func runImportData(cmd *cobra.Command, args []string) (err error) {
 	if err != nil {
 		return err
 	}
+
+	// From before the copy until after the clean-up nothing may save to the
+	// source: it would be removed with it. The password imports of the running
+	// app hold the shared lock for each write. The directory the clean-up
+	// leaves is another one, which they refuse.
+	source, err := datadir.Exclusive(sourceDir)
+	if err != nil {
+		return &ImportDataError{Operation: "lock_source", Err: err}
+	}
+	defer func() { _ = source.Close() }()
 
 	// Create a temporary mount point so we don't conflict with the
 	// source directory (which may be the same as the default mount point).

@@ -90,6 +90,9 @@
   $: onboardingChoices = $wizardOnboardingChoices;
   $: applying = $wizardApplying;
   $: result = $wizardResult;
+  // Provisioning is done and user onboarding is still to come.
+  $: provisioned = !!result?.success && !result.setup_complete
+    && flow !== 'user_onboarding' && choices.deployment_mode === 'enterprise';
   $: progress = $wizardProgress;
   $: error = $wizardState.error;
   $: passphraseMatch = choices.storage_passphrase === confirmPassphrase;
@@ -330,8 +333,44 @@
       securityError = 'Please confirm your User PIN';
       return;
     }
-    securityError = '';
-    nextStep();
+    nextStepPasswords();
+  }
+
+  /** Go on only when each password this step shows matches its confirmation. */
+  function nextStepPasswords(): void {
+    securityError = unconfirmedPassword(step);
+    if (!securityError) nextStep();
+  }
+
+  /** What to confirm on this step before the wizard goes on, or ''. Only a
+   *  password whose fields the step shows counts: the conditions here are the
+   *  ones around those fields. An empty password is left to the backend. */
+  function unconfirmedPassword(shownStep: number): string {
+    const personal = choices.deployment_mode === 'personal';
+    // Quick Setup shows none of these fields in the personal flow.
+    if (isQuickSetup && personal) return '';
+
+    const storageStep = shownStep === (personal ? 5 : 4);
+    const hardwareBarrier = !!probe?.barrier_strategies?.some(s => s.available && s.hardware_backed);
+    const passphraseSealer = choices.sealer_backend === 'passphrase';
+
+    const masterShown = personal && shownStep === 4 && choices.password_store_mode === 'aes_software'
+      && !choices.use_user_pin_as_master && choices.enable_master_password;
+    if (masterShown && !masterPWMatch) return 'Please confirm your master password';
+
+    const luksShown = storageStep && choices.storage_type === 'luks' && choices.enable_storage;
+    if (luksShown && !passphraseMatch) return 'Please confirm your LUKS passphrase';
+
+    let barrierShown = false;
+    if (storageStep) {
+      barrierShown = personal
+        ? !hardwareBarrier && !choices.use_user_pin_as_master
+        : !hardwareBarrier || passphraseSealer;
+    } else if (!personal && shownStep === 5) {
+      barrierShown = tpmFound && hardwareBarrier && passphraseSealer;
+    }
+    if (barrierShown && !barrierPWMatch) return 'Please confirm your encryption password';
+    return '';
   }
 
   function nextStepEnterprisePolicy(): void {
@@ -350,6 +389,7 @@
   function resetConfirmFields(): void {
     confirmSoPin = '';
     confirmUserPin = '';
+    securityError = '';
   }
 
   function selectDeploymentMode(dm: DeploymentMode): void {
@@ -441,6 +481,12 @@
   }
 
   async function applySetup(): Promise<void> {
+    // Only the personal flow applies here; its passwords are on steps 4 and 5.
+    const unconfirmed = unconfirmedPassword(4) || unconfirmedPassword(5);
+    if (unconfirmed) {
+      setError(unconfirmed);
+      return;
+    }
     setApplying(true);
     const payload = { ...choices, quick_setup: isQuickSetup };
     const { result: res, error: err } = await callBackendWithError<SetupResult>('SetupWizardService', 'ApplySetup', payload);
@@ -499,6 +545,23 @@
     dispatch('complete');
   }
 
+  /** Provisioning leaves setup incomplete on purpose: start user onboarding,
+   * with none of the Security Officer's entries left in the wizard. */
+  function continueToOnboarding(): void {
+    clearWizardClipboard();
+    resetConfirmFields();
+    confirmBarrierPW = '';
+    confirmPassphrase = '';
+    resetWizard();
+    setWizardFlow('user_onboarding');
+    loadPolicy();
+  }
+
+  /** Go back from a failed run to the step that applies it, with every choice kept. */
+  function retry(): void {
+    wizardState.update((s) => ({ ...s, applying: false, progress: null, result: null, error: null }));
+  }
+
   /** Clear any PINs remaining on the clipboard and stop visual timers. */
   function clearWizardClipboard(): void {
     if (soPinTimerInterval) { clearInterval(soPinTimerInterval); soPinTimerInterval = null; }
@@ -547,11 +610,11 @@
           </div>
           <h2 class="text-headline-medium">
             {#if flow === 'user_onboarding'}
-              {result.success ? 'Onboarding Complete!' : 'Onboarding Completed with Issues'}
+              {result.success ? 'Onboarding Complete!' : 'Onboarding Not Complete'}
             {:else if choices.deployment_mode === 'enterprise'}
-              {result.success ? 'Provisioning Complete!' : 'Provisioning Completed with Issues'}
+              {result.success ? 'Provisioning Complete!' : 'Provisioning Not Complete'}
             {:else}
-              {result.success ? 'Setup Complete!' : 'Setup Completed with Issues'}
+              {result.success ? 'Setup Complete!' : 'Setup Not Complete'}
             {/if}
           </h2>
           {#if result.errors.length > 0}
@@ -570,10 +633,19 @@
               {/each}
             </div>
           {/if}
-          <button class="btn btn-primary" on:click={finish}>
-            <Icon path={mdiRocketLaunchOutline} size={18} />
-            Get Started
-          </button>
+          {#if result.success && result.setup_complete}
+            <button class="btn btn-primary" on:click={finish}>
+              <Icon path={mdiRocketLaunchOutline} size={18} />
+              Get Started
+            </button>
+          {:else if provisioned}
+            <button class="btn btn-primary" on:click={continueToOnboarding}>
+              Continue to User Onboarding
+              <Icon path={mdiArrowRight} size={18} />
+            </button>
+          {:else}
+            <button class="btn btn-primary" on:click={retry}>Retry</button>
+          {/if}
         </div>
 
       <!-- ========== USER ONBOARDING FLOW ========== -->
@@ -1276,9 +1348,9 @@
 
                   {#if choices.enable_master_password}
                     <label class="field-label text-label-medium" for="wizard-master-password">Master Password</label>
-                    <input id="wizard-master-password" type="password" class="field-input" placeholder="Enter master password" value={choices.master_password} on:input={(e) => setChoice('master_password', e.currentTarget.value)} />
+                    <input id="wizard-master-password" type="password" class="field-input" placeholder="Enter master password" value={choices.master_password} on:input={(e) => { setChoice('master_password', e.currentTarget.value); securityError = ''; }} />
                     <label class="field-label text-label-medium" for="wizard-master-confirm">Confirm Password</label>
-                    <input id="wizard-master-confirm" type="password" class="field-input" placeholder="Confirm master password" bind:value={confirmMasterPW} />
+                    <input id="wizard-master-confirm" type="password" class="field-input" placeholder="Confirm master password" bind:value={confirmMasterPW} on:input={() => { securityError = ''; }} />
                     {#if confirmMasterPW && !masterPWMatch}
                       <span class="field-error text-body-small">Passwords do not match</span>
                     {/if}
@@ -1373,6 +1445,13 @@
           <h2 class="text-headline-medium">Encrypted Storage</h2>
           <p class="text-body-large">xKey uses layered encryption. Choose a storage backend and configure barrier encryption.</p>
 
+          {#if securityError}
+            <div class="info-banner warning">
+              <Icon path={mdiAlert} size={18} />
+              <span class="text-body-medium">{securityError}</span>
+            </div>
+          {/if}
+
           <!-- Barrier always-active indicator -->
           <div class="section-group">
             <div class="section-header">
@@ -1433,9 +1512,9 @@
               <label class="field-label text-label-medium" for="wizard-ent-storage-size">Volume Size (GB)</label>
               <input id="wizard-ent-storage-size" type="number" class="field-input" min="1" max="100" value={choices.storage_size_gb} on:input={(e) => setChoice('storage_size_gb', parseInt(e.currentTarget.value) || 2)} />
               <label class="field-label text-label-medium" for="wizard-ent-storage-passphrase">LUKS Passphrase</label>
-              <input id="wizard-ent-storage-passphrase" type="password" class="field-input" placeholder="Minimum 8 characters" value={choices.storage_passphrase} on:input={(e) => setChoice('storage_passphrase', e.currentTarget.value)} />
+              <input id="wizard-ent-storage-passphrase" type="password" class="field-input" placeholder="Minimum 8 characters" value={choices.storage_passphrase} on:input={(e) => { setChoice('storage_passphrase', e.currentTarget.value); securityError = ''; }} />
               <label class="field-label text-label-medium" for="wizard-ent-storage-confirm">Confirm LUKS Passphrase</label>
-              <input id="wizard-ent-storage-confirm" type="password" class="field-input" placeholder="Confirm passphrase" bind:value={confirmPassphrase} />
+              <input id="wizard-ent-storage-confirm" type="password" class="field-input" placeholder="Confirm passphrase" bind:value={confirmPassphrase} on:input={() => { securityError = ''; }} />
               {#if confirmPassphrase && !passphraseMatch}
                 <span class="field-error text-body-small">Passphrases do not match</span>
               {/if}
@@ -1456,9 +1535,9 @@
             {:else}
               <div class="storage-fields">
                 <label class="field-label text-label-medium" for="wizard-ent-barrier-password">Encryption Password</label>
-                <input id="wizard-ent-barrier-password" type="password" class="field-input" placeholder="Password for barrier encryption" value={choices.barrier_password} on:input={(e) => setChoice('barrier_password', e.currentTarget.value)} />
+                <input id="wizard-ent-barrier-password" type="password" class="field-input" placeholder="Password for barrier encryption" value={choices.barrier_password} on:input={(e) => { setChoice('barrier_password', e.currentTarget.value); securityError = ''; }} />
                 <label class="field-label text-label-medium" for="wizard-ent-barrier-confirm">Confirm Password</label>
-                <input id="wizard-ent-barrier-confirm" type="password" class="field-input" placeholder="Confirm password" bind:value={confirmBarrierPW} />
+                <input id="wizard-ent-barrier-confirm" type="password" class="field-input" placeholder="Confirm password" bind:value={confirmBarrierPW} on:input={() => { securityError = ''; }} />
                 {#if confirmBarrierPW && !barrierPWMatch}
                   <span class="field-error text-body-small">Passwords do not match</span>
                 {/if}
@@ -1475,7 +1554,7 @@
 
           <div class="step-actions">
             <button class="btn btn-text" on:click={prevStep}>Back</button>
-            <button class="btn btn-primary" on:click={nextStep}>Next</button>
+            <button class="btn btn-primary" on:click={nextStepPasswords}>Next</button>
           </div>
         </div>
 
@@ -1484,6 +1563,13 @@
         <div class="step-content">
           <h2 class="text-headline-medium">Encrypted Storage</h2>
           <p class="text-body-large">xKey uses layered encryption. Choose a storage backend and configure barrier encryption.</p>
+
+          {#if securityError}
+            <div class="info-banner warning">
+              <Icon path={mdiAlert} size={18} />
+              <span class="text-body-medium">{securityError}</span>
+            </div>
+          {/if}
 
           <!-- Barrier always-active indicator -->
           <div class="section-group">
@@ -1545,9 +1631,9 @@
               <label class="field-label text-label-medium" for="wizard-storage-size">Volume Size (GB)</label>
               <input id="wizard-storage-size" type="number" class="field-input" min="1" max="100" value={choices.storage_size_gb} on:input={(e) => setChoice('storage_size_gb', parseInt(e.currentTarget.value) || 2)} />
               <label class="field-label text-label-medium" for="wizard-storage-passphrase">LUKS Passphrase</label>
-              <input id="wizard-storage-passphrase" type="password" class="field-input" placeholder="Minimum 8 characters" value={choices.storage_passphrase} on:input={(e) => setChoice('storage_passphrase', e.currentTarget.value)} />
+              <input id="wizard-storage-passphrase" type="password" class="field-input" placeholder="Minimum 8 characters" value={choices.storage_passphrase} on:input={(e) => { setChoice('storage_passphrase', e.currentTarget.value); securityError = ''; }} />
               <label class="field-label text-label-medium" for="wizard-storage-confirm">Confirm LUKS Passphrase</label>
-              <input id="wizard-storage-confirm" type="password" class="field-input" placeholder="Confirm passphrase" bind:value={confirmPassphrase} />
+              <input id="wizard-storage-confirm" type="password" class="field-input" placeholder="Confirm passphrase" bind:value={confirmPassphrase} on:input={() => { securityError = ''; }} />
               {#if confirmPassphrase && !passphraseMatch}
                 <span class="field-error text-body-small">Passphrases do not match</span>
               {/if}
@@ -1573,9 +1659,9 @@
             {:else}
               <div class="storage-fields">
                 <label class="field-label text-label-medium" for="wizard-barrier-password">Encryption Password</label>
-                <input id="wizard-barrier-password" type="password" class="field-input" placeholder="Password for barrier encryption" value={choices.barrier_password} on:input={(e) => setChoice('barrier_password', e.currentTarget.value)} />
+                <input id="wizard-barrier-password" type="password" class="field-input" placeholder="Password for barrier encryption" value={choices.barrier_password} on:input={(e) => { setChoice('barrier_password', e.currentTarget.value); securityError = ''; }} />
                 <label class="field-label text-label-medium" for="wizard-barrier-confirm">Confirm Password</label>
-                <input id="wizard-barrier-confirm" type="password" class="field-input" placeholder="Confirm password" bind:value={confirmBarrierPW} />
+                <input id="wizard-barrier-confirm" type="password" class="field-input" placeholder="Confirm password" bind:value={confirmBarrierPW} on:input={() => { securityError = ''; }} />
                 {#if confirmBarrierPW && !barrierPWMatch}
                   <span class="field-error text-body-small">Passwords do not match</span>
                 {/if}
@@ -1592,7 +1678,7 @@
 
           <div class="step-actions">
             <button class="btn btn-text" on:click={prevStep}>Back</button>
-            <button class="btn btn-primary" on:click={nextStep}>Next</button>
+            <button class="btn btn-primary" on:click={nextStepPasswords}>Next</button>
           </div>
         </div>
 
@@ -1601,6 +1687,13 @@
         <div class="step-content">
           <h2 class="text-headline-medium">TPM Configuration</h2>
           <p class="text-body-large">Configure Trusted Platform Module settings for hardware-backed security.</p>
+
+          {#if securityError}
+            <div class="info-banner warning">
+              <Icon path={mdiAlert} size={18} />
+              <span class="text-body-medium">{securityError}</span>
+            </div>
+          {/if}
 
           {#if probe && (probe.tpm_available || probe.tpm_device_exists)}
             <div class="section-group">
@@ -1715,9 +1808,9 @@
                      found; a passphrase barrier needs them. -->
                 <div class="storage-fields" data-testid="sealing-ent-barrier-password">
                   <label class="field-label text-label-medium" for="wizard-ent-sealing-barrier-password">Encryption Password</label>
-                  <input id="wizard-ent-sealing-barrier-password" type="password" class="field-input" placeholder="Password for barrier encryption" value={choices.barrier_password} on:input={(e) => setChoice('barrier_password', e.currentTarget.value)} />
+                  <input id="wizard-ent-sealing-barrier-password" type="password" class="field-input" placeholder="Password for barrier encryption" value={choices.barrier_password} on:input={(e) => { setChoice('barrier_password', e.currentTarget.value); securityError = ''; }} />
                   <label class="field-label text-label-medium" for="wizard-ent-sealing-barrier-confirm">Confirm Password</label>
-                  <input id="wizard-ent-sealing-barrier-confirm" type="password" class="field-input" placeholder="Confirm password" bind:value={confirmBarrierPW} />
+                  <input id="wizard-ent-sealing-barrier-confirm" type="password" class="field-input" placeholder="Confirm password" bind:value={confirmBarrierPW} on:input={() => { securityError = ''; }} />
                   {#if confirmBarrierPW && !barrierPWMatch}
                     <span class="field-error text-body-small">Passwords do not match</span>
                   {/if}
@@ -1771,7 +1864,7 @@
 
           <div class="step-actions">
             <button class="btn btn-text" on:click={prevStep}>Back</button>
-            <button class="btn btn-primary" on:click={nextStep}>Next</button>
+            <button class="btn btn-primary" on:click={nextStepPasswords}>Next</button>
           </div>
         </div>
 
