@@ -10,7 +10,7 @@ import type { BackendOATHAccount } from '$lib/api/backend';
 function backendAccount(id: string, fields: Partial<BackendOATHAccount> = {}): BackendOATHAccount {
   return {
     id, name: id, issuer: id, account_name: `user@${id}`, type: 'totp', algorithm: 'SHA1',
-    digits: 6, period: 30, counter: 0, ...fields,
+    digits: 6, period: 30, counter: 0, backend_id: 'software', ...fields,
   };
 }
 
@@ -70,6 +70,67 @@ afterEach(() => {
   delete (window as any).go;
   vi.useRealTimers();
   vi.restoreAllMocks();
+});
+
+describe('OATH view: codes', () => {
+  /** Renders the view at the start of a 60-second period, on a fake clock. */
+  async function renderAtPeriodStart(): Promise<void> {
+    vi.useFakeTimers({ now: 1_200_000_000 });
+    render(OATH);
+    await vi.advanceTimersByTimeAsync(0);
+  }
+
+  function timeLeft(card: HTMLElement): string | undefined {
+    return card.querySelector('.timer-text')?.textContent?.trim();
+  }
+
+  function cardOf(issuer: string): HTMLElement {
+    return screen.getByText(issuer, { selector: '.totp-issuer' }).closest('.totp-card') as HTMLElement;
+  }
+
+  it('counts down and renews each code on its own period', async () => {
+    const oath = installMock([backendAccount('Short'), backendAccount('Long', { period: 60 })]);
+    const callsFor = (id: string) => oath.GenerateTOTP.mock.calls.filter((c) => c[0] === id).length;
+    await renderAtPeriodStart();
+    expect(cardOf('Short')).toHaveTextContent('123 456');
+    expect([callsFor('Short'), callsFor('Long')]).toEqual([1, 1]);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect([timeLeft(cardOf('Short')), timeLeft(cardOf('Long'))]).toEqual(['29', '59']);
+
+    oath.GenerateTOTP.mockResolvedValue({ code: '777888', time_left: 30, period: 30, account_id: '' });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect([callsFor('Short'), callsFor('Long')]).toEqual([2, 1]);
+    expect(cardOf('Short')).toHaveTextContent('777 888');
+    expect(cardOf('Long')).toHaveTextContent('123 456');
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect([callsFor('Short'), callsFor('Long')]).toEqual([3, 2]);
+    expect(cardOf('Long')).toHaveTextContent('777 888');
+  });
+
+  it('shows no code when the renewal failed', async () => {
+    const oath = installMock([backendAccount('Short')]);
+    await renderAtPeriodStart();
+    expect(cardOf('Short')).toHaveTextContent('123 456');
+
+    oath.GenerateTOTP.mockRejectedValue('store closed');
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(cardOf('Short')).toHaveTextContent('--- ---');
+  });
+
+  it('drops a code that arrives after its period', async () => {
+    const oath = installMock([backendAccount('Short')]);
+    let finishFirst: (code: unknown) => void = () => {};
+    oath.GenerateTOTP.mockImplementationOnce(() => new Promise((resolve) => { finishFirst = resolve; }));
+    await renderAtPeriodStart();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(cardOf('Short')).toHaveTextContent('123 456');
+
+    finishFirst({ code: '000111', time_left: 1, period: 30, account_id: 'Short' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cardOf('Short')).toHaveTextContent('123 456');
+  });
 });
 
 describe('OATH view: add', () => {

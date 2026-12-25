@@ -11,7 +11,7 @@
   import { mdiPlus, mdiNumeric, mdiDelete } from '$lib/utils/icons';
   import {
     oathState, oathAccounts, setAccounts, removeAccount,
-    startOATHTimer, stopOATHTimer, currentTimerSeconds
+    startOATHTimer, stopOATHTimer, oathNow, secondsLeft
   } from '$lib/stores/oath';
   import { addNotification } from '$lib/stores/notifications';
   import type { OATHAccount } from '$lib/stores/oath';
@@ -24,59 +24,51 @@
 
   let codes: Record<string, string> = {};
 
-  async function refreshCodes(): Promise<void> {
-    const newCodes: Record<string, string> = {};
-    if (isWailsAvailable()) {
-      for (const account of $oathState.accounts) {
-        if (account.type.toLowerCase() === 'totp') {
-          const result = await callBackend<TOTPCode>('OATHService', 'GenerateTOTP', account.id);
-          if (result) {
-            newCodes[account.id] = result.code;
-          }
-        }
-      }
-    }
-    codes = newCodes;
+  // The period that each code was made for, by account ID.
+  const codePeriods: Record<string, number> = {};
+
+  /** Renews the code of every TOTP account whose own period has ended. */
+  async function renewCodes(accounts: OATHAccount[], now: number): Promise<void> {
+    if (!isWailsAvailable()) return;
+    await Promise.all(accounts.map(async (account) => {
+      if (account.type.toLowerCase() !== 'totp') return;
+      const current = Math.floor(now / account.period);
+      if (codePeriods[account.id] === current) return;
+      codePeriods[account.id] = current;
+      const result = await callBackend<TOTPCode>('OATHService', 'GenerateTOTP', account.id);
+      // A later period has started, or the account was deleted.
+      if (codePeriods[account.id] !== current) return;
+      codes = { ...codes, [account.id]: result ? result.code : '' };
+    }));
   }
 
   $: filteredAccounts = $oathAccounts;
 
-  // Refresh codes when timer hits period boundary.
-  // Reference $currentTimerSeconds to trigger reactivity on each tick.
-  let lastPeriod = -1;
-  $: {
-    const _tick = $currentTimerSeconds;
-    const currentPeriod = Math.floor(Date.now() / 30000);
-    if (currentPeriod !== lastPeriod) {
-      lastPeriod = currentPeriod;
-      refreshCodes();
-    }
+  // Started before the first renewal, so that it sees the time of now.
+  startOATHTimer();
+  $: renewCodes($oathState.accounts, $oathNow);
+
+  async function loadAccounts(): Promise<void> {
+    if (!isWailsAvailable()) return;
+    const accounts = await callBackend<BackendOATHAccount[]>('OATHService', 'ListAccounts');
+    if (!accounts) return;
+    setAccounts(accounts.map(a => ({
+      id: a.id,
+      issuer: a.issuer,
+      accountName: a.account_name || a.name,
+      algorithm: a.algorithm as OATHAccount['algorithm'],
+      digits: a.digits as OATHAccount['digits'],
+      period: a.period,
+      type: a.type as OATHAccount['type'],
+      currentCode: null,
+      nextRotation: 0,
+      backendId: a.backend_id,
+      created: '',
+      lastUsed: null,
+    })));
   }
 
-  onMount(async () => {
-    startOATHTimer();
-
-    if (isWailsAvailable()) {
-      const accounts = await callBackend<BackendOATHAccount[]>('OATHService', 'ListAccounts');
-      if (accounts && accounts.length > 0) {
-        setAccounts(accounts.map(a => ({
-          id: a.id,
-          issuer: a.issuer,
-          accountName: a.account_name || a.name,
-          algorithm: a.algorithm as OATHAccount['algorithm'],
-          digits: a.digits as OATHAccount['digits'],
-          period: a.period,
-          type: a.type as OATHAccount['type'],
-          currentCode: null,
-          nextRotation: 0,
-          created: '',
-          lastUsed: null,
-        })));
-      }
-    }
-
-    await refreshCodes();
-  });
+  onMount(loadAccounts);
 
   onDestroy(() => {
     stopOATHTimer();
@@ -99,25 +91,10 @@
     const err = await callBackend<unknown>('OATHService', 'DeleteAccount', accountId);
     // DeleteAccount returns error only; null on callBackend error, undefined on success.
     removeAccount(accountId);
+    delete codePeriods[accountId];
     delete codes[accountId];
     codes = codes;
     addNotification('success', 'Account deleted');
-  }
-
-  async function handleAccountAdded(): Promise<void> {
-    if (!isWailsAvailable()) return;
-    const accounts = await callBackend<BackendOATHAccount[]>('OATHService', 'ListAccounts');
-    if (accounts) {
-      setAccounts(accounts.map(a => ({
-        id: a.id, issuer: a.issuer, accountName: a.account_name || a.name,
-        algorithm: a.algorithm as OATHAccount['algorithm'],
-        digits: a.digits as OATHAccount['digits'],
-        period: a.period,
-        type: a.type as OATHAccount['type'],
-        currentCode: null, nextRotation: 0, created: '', lastUsed: null,
-      })));
-    }
-    await refreshCodes();
   }
 
   async function handleAddAccount(data: { issuer: string; account: string; secret: string; digits: number; period: number }): Promise<void> {
@@ -130,7 +107,7 @@
         addNotification('error', `Failed to add account: ${addErr}`);
         return;
       }
-      await handleAccountAdded();
+      await loadAccounts();
     }
     addNotification('success', `Account ${data.issuer} added`);
     showAddDialog = false;
@@ -164,7 +141,7 @@
           <TOTPCard
             {account}
             code={codes[account.id] || ''}
-            timeRemaining={$currentTimerSeconds}
+            timeRemaining={secondsLeft(account.period, $oathNow)}
             period={account.period}
             onCopy={handleCopy}
             onDelete={handleDelete}
@@ -192,7 +169,7 @@
     bind:open={showAddDialog}
     onClose={() => (showAddDialog = false)}
     onAdd={handleAddAccount}
-    onAccountAdded={handleAccountAdded}
+    onAccountAdded={loadAccounts}
   />
 </div>
 
