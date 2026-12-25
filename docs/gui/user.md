@@ -21,7 +21,7 @@ sudo dnf install gtk3 webkit2gtk4.1               # Fedora
 ```
 
 The `xkey-cli` binaries have no desktop app and need no library; take one of
-them for a server without a desktop. Releases up to at least `v0.67.18-alpha`
+them for a server without a desktop. Releases up to `v0.67.29-alpha`
 have no desktop app in any binary.
 
 To build the app from a checkout of this repository and start it from there:

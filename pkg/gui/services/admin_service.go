@@ -600,7 +600,7 @@ func (s *AdminService) convertRegisteredBackend(rb *backendregistry.RegisteredBa
 		Algorithms:   s.algorithmsForCategory(rb.Category),
 		Description:  s.descriptionForCategory(rb.Category),
 		Capabilities: caps,
-		Metadata:     rb.MetadataSnapshot(),
+		Metadata:     rb.MetadataSnapshot(), // the live status is added to the copy
 	}
 }
 

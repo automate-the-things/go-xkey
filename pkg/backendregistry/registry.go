@@ -14,6 +14,7 @@
 package backendregistry
 
 import (
+	"errors"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -62,6 +63,11 @@ type Registry interface {
 	// Unregister removes a backend from the registry by its ID.
 	Unregister(id string) error
 
+	// Replace removes every backend that old selects and adds the new ones, in
+	// one step: Get and List see all of the change or none of it. A new backend
+	// that cannot be added is left out, and the error says which.
+	Replace(old func(*RegisteredBackend) bool, backends []*RegisteredBackend) error
+
 	// Get retrieves a backend by its ID.
 	Get(id string) (*RegisteredBackend, error)
 
@@ -96,9 +102,25 @@ type Registry interface {
 	Close() error
 }
 
+// ReplaceError says which new backend Replace left out, and why.
+type ReplaceError struct {
+	Backend *RegisteredBackend
+	Err     error
+}
+
+func (e *ReplaceError) Error() string {
+	if e.Backend == nil {
+		return e.Err.Error()
+	}
+	return e.Err.Error() + ": " + e.Backend.ID
+}
+
+func (e *ReplaceError) Unwrap() error { return e.Err }
+
 // MemoryRegistry is an in-memory, concurrent-safe implementation of Registry.
 type MemoryRegistry struct {
-	backends    sync.Map
+	backends    map[string]*RegisteredBackend
+	mu          sync.RWMutex // guards backends
 	defaults    sync.Map
 	closed      atomic.Bool
 	subscribers map[int]EventHandler
@@ -109,6 +131,7 @@ type MemoryRegistry struct {
 // NewMemoryRegistry creates a new in-memory registry.
 func NewMemoryRegistry() *MemoryRegistry {
 	return &MemoryRegistry{
+		backends:    make(map[string]*RegisteredBackend),
 		subscribers: make(map[int]EventHandler),
 	}
 }
@@ -120,6 +143,24 @@ func (r *MemoryRegistry) Register(backend *RegisteredBackend) error {
 	if r.closed.Load() {
 		return ErrRegistryClosed
 	}
+	r.mu.Lock()
+	err := r.add(backend)
+	r.mu.Unlock()
+	if err != nil {
+		return err
+	}
+
+	r.emit(Event{
+		Type:      EventRegistered,
+		BackendID: backend.ID,
+		NewState:  backend.State(),
+	})
+
+	return nil
+}
+
+// add checks a backend and puts it in the map. The caller holds mu.
+func (r *MemoryRegistry) add(backend *RegisteredBackend) error {
 	if backend == nil {
 		return ErrNilBackend
 	}
@@ -133,17 +174,43 @@ func (r *MemoryRegistry) Register(backend *RegisteredBackend) error {
 		return ErrInvalidLocation
 	}
 
-	if _, loaded := r.backends.LoadOrStore(backend.ID, backend); loaded {
+	if _, exists := r.backends[backend.ID]; exists {
 		return ErrBackendAlreadyExists
 	}
-
-	r.emit(Event{
-		Type:      EventRegistered,
-		BackendID: backend.ID,
-		NewState:  backend.State(),
-	})
-
+	r.backends[backend.ID] = backend
 	return nil
+}
+
+// Replace removes every backend that old selects and adds the new ones, in one
+// step. The events follow when the change is complete. old must not call the
+// registry.
+func (r *MemoryRegistry) Replace(old func(*RegisteredBackend) bool, backends []*RegisteredBackend) error {
+	if r.closed.Load() {
+		return ErrRegistryClosed
+	}
+
+	var events []Event
+	var errs []error
+	r.mu.Lock()
+	for id, backend := range r.backends {
+		if old(backend) {
+			delete(r.backends, id)
+			events = append(events, Event{Type: EventUnregistered, BackendID: id, OldState: backend.State()})
+		}
+	}
+	for _, backend := range backends {
+		if err := r.add(backend); err != nil {
+			errs = append(errs, &ReplaceError{Backend: backend, Err: err})
+			continue
+		}
+		events = append(events, Event{Type: EventRegistered, BackendID: backend.ID, NewState: backend.State()})
+	}
+	r.mu.Unlock()
+
+	for _, event := range events {
+		r.emit(event)
+	}
+	return errors.Join(errs...)
 }
 
 // Unregister removes a backend from the registry by its ID.
@@ -152,12 +219,14 @@ func (r *MemoryRegistry) Unregister(id string) error {
 		return ErrRegistryClosed
 	}
 
-	val, loaded := r.backends.LoadAndDelete(id)
-	if !loaded {
+	r.mu.Lock()
+	backend, ok := r.backends[id]
+	delete(r.backends, id)
+	r.mu.Unlock()
+	if !ok {
 		return ErrBackendNotFound
 	}
 
-	backend := val.(*RegisteredBackend)
 	r.emit(Event{
 		Type:      EventUnregistered,
 		BackendID: id,
@@ -173,27 +242,32 @@ func (r *MemoryRegistry) Get(id string) (*RegisteredBackend, error) {
 		return nil, ErrRegistryClosed
 	}
 
-	val, ok := r.backends.Load(id)
+	backend, ok := r.lookup(id)
 	if !ok {
 		return nil, ErrBackendNotFound
 	}
-	return val.(*RegisteredBackend), nil
+	return backend, nil
+}
+
+// lookup returns the backend with the ID, if there is one.
+func (r *MemoryRegistry) lookup(id string) (*RegisteredBackend, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	backend, ok := r.backends[id]
+	return backend, ok
 }
 
 // List returns all registered backends, sorted by ID for deterministic output.
 func (r *MemoryRegistry) List() []*RegisteredBackend {
-	var result []*RegisteredBackend
-	r.backends.Range(func(_, value any) bool {
-		result = append(result, value.(*RegisteredBackend))
-		return true
-	})
+	r.mu.RLock()
+	result := make([]*RegisteredBackend, 0, len(r.backends))
+	for _, backend := range r.backends {
+		result = append(result, backend)
+	}
+	r.mu.RUnlock()
 	sort.Slice(result, func(i, j int) bool {
 		return result[i].ID < result[j].ID
 	})
-	// Return empty slice instead of nil for consistent API behavior.
-	if result == nil {
-		result = make([]*RegisteredBackend, 0)
-	}
 	return result
 }
 
@@ -244,12 +318,11 @@ func (r *MemoryRegistry) UpdateDisplayName(id string, displayName string) error 
 		return ErrEmptyDisplayName
 	}
 
-	val, ok := r.backends.Load(id)
+	backend, ok := r.lookup(id)
 	if !ok {
 		return ErrBackendNotFound
 	}
 
-	backend := val.(*RegisteredBackend)
 	backend.DisplayName = displayName
 
 	r.emit(Event{
@@ -272,12 +345,12 @@ func (r *MemoryRegistry) GetDefault(feature Capability) (*RegisteredBackend, err
 	}
 
 	backendID := val.(string)
-	backendVal, ok := r.backends.Load(backendID)
+	backend, ok := r.lookup(backendID)
 	if !ok {
 		return nil, ErrDefaultBackendNotFound
 	}
 
-	return backendVal.(*RegisteredBackend), nil
+	return backend, nil
 }
 
 // SetDefault sets the default backend for the given capability. The backend
@@ -287,7 +360,7 @@ func (r *MemoryRegistry) SetDefault(feature Capability, id string) error {
 		return ErrRegistryClosed
 	}
 
-	if _, ok := r.backends.Load(id); !ok {
+	if _, ok := r.lookup(id); !ok {
 		return ErrBackendNotFound
 	}
 

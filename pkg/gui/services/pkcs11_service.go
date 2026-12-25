@@ -128,6 +128,16 @@ type PKCS11Service struct {
 	connectHook    PKCS11ConnectHook
 	disconnectHook PKCS11DisconnectHook
 
+	// inUse is held for reading while a request uses a connected token, and
+	// for writing while a connection opens, closes or replaces another one, with
+	// the hooks. A hook must not call back into a method that takes it.
+	inUse sync.RWMutex
+
+	// slotSync is held while the registry entries of a module's slots are
+	// brought in line with the manager, so an older slot list never replaces a
+	// newer one.
+	slotSync sync.Mutex
+
 	// testedModules tracks modules that passed TestConnection and are still
 	// registered, so a subsequent RegisterModule call can reuse them instead
 	// of paying the C_Initialize cost again (YubiKey libykcs11 takes several
@@ -137,7 +147,7 @@ type PKCS11Service struct {
 
 	// moduleLocks holds one *sync.Mutex for each module ID of the manager. It
 	// serializes what changes the slots, the connections and the registry
-	// entries of a module. Take it before backendConfigMu.
+	// entries of a module. Take it before inUse and backendConfigMu.
 	moduleLocks sync.Map
 }
 
@@ -201,12 +211,15 @@ func (s *PKCS11Service) Close() error {
 	if s.manager == nil {
 		return nil
 	}
-	if s.registry != nil {
-		for _, mod := range s.manager.ListModules() {
-			unlock := s.lockManagerID(mod.ID)
-			s.unregisterSlotBackends(mod.ID)
-			unlock()
-		}
+	modules := s.manager.ListModules()
+	// Every other caller takes the lock of a module before inUse.
+	for _, mod := range modules {
+		defer s.lockManagerID(mod.ID)()
+	}
+	s.inUse.Lock()
+	defer s.inUse.Unlock()
+	for _, mod := range modules {
+		s.unregisterSlotBackends(mod.ID)
 	}
 	return s.manager.Close()
 }
@@ -485,6 +498,10 @@ func (s *PKCS11Service) UnregisterModule(moduleID string) error {
 
 	_, unlock := s.lockModule(moduleID)
 	defer unlock()
+	// The connections close when no request uses a token any more, and none
+	// starts before the hooks took down what was built on them.
+	s.inUse.Lock()
+	defer s.inUse.Unlock()
 	closed, err := s.removeModule(moduleID)
 	// The hook runs without the configuration lock. The manager closes the
 	// connections of a module before it finalizes the library, so they can be
@@ -496,6 +513,7 @@ func (s *PKCS11Service) UnregisterModule(moduleID string) error {
 }
 
 // removeModule does the work of UnregisterModule under the configuration lock.
+// The caller holds the lock of the module and inUse.
 // It returns the connections that the manager closed, also with an error.
 func (s *PKCS11Service) removeModule(moduleID string) ([]closedConnection, error) {
 	backendConfigMu.Lock()
@@ -536,10 +554,7 @@ func (s *PKCS11Service) removeModule(moduleID string) ([]closedConnection, error
 		}
 	}
 
-	for _, rb := range s.moduleBackends(ref) {
-		s.unregisterBackend(rb.ID)
-		s.clearDefault(rb.ID)
-	}
+	s.removeModuleBackends(ref)
 	s.log.Info("PKCS#11 module removed", "module_id", moduleID)
 	return closed, nil
 }
@@ -756,10 +771,15 @@ func (s *PKCS11Service) forgetTestedModule(ref moduleRef) {
 	})
 }
 
-// RefreshSlots refreshes the slot list for a module. Slot backends are
-// re-synchronized with the registry so a token inserted or removed since the
-// last refresh is reflected immediately: a newly present token gets a
-// backend entry, and a token that is no longer present loses one.
+// closeModule unregisters a module that was loaded only for a test or a probe
+// from the manager, which closes its connections, when no request uses a token
+// any more. UnregisterModule removes a module that the user added.
+func (s *PKCS11Service) closeModule(moduleID string) error {
+	s.inUse.Lock()
+	defer s.inUse.Unlock()
+	return s.manager.UnregisterModule(moduleID)
+}
+
 // lockModule locks the module that moduleID names, which can be the ID of a
 // configured backend. It returns the ID the manager uses and the unlock
 // function.
@@ -796,6 +816,10 @@ func (s *PKCS11Service) loadedConfig(moduleID string) *config.Config {
 	return ucfg
 }
 
+// RefreshSlots refreshes the slot list for a module. Slot backends are
+// re-synchronized with the registry so a token inserted or removed since the
+// last refresh is reflected immediately: a newly present token gets a
+// backend entry, and a token that is no longer present loses one.
 func (s *PKCS11Service) RefreshSlots(moduleID string) ([]PKCS11SlotInfo, error) {
 	if s.manager == nil {
 		return nil, ErrPKCS11ServiceNotInitialized
@@ -1039,6 +1063,8 @@ func (s *PKCS11Service) Connect(moduleID string, slotID uint, userPin, soPin str
 		return &DetailError{Err: ErrPKCS11SOPINRequired, Detail: fmt.Sprintf(": YubiKey PIV requires the management key (factory default: %s)", "010203040506070801020304050607080102030405060708")}
 	}
 
+	s.inUse.Lock()
+	defer s.inUse.Unlock()
 	_, err = s.manager.Connect(moduleID, slotID, userPin, soPin)
 	if err != nil {
 		s.log.Error("failed to connect to PKCS#11 token",
@@ -1065,7 +1091,7 @@ func (s *PKCS11Service) Connect(moduleID string, slotID uint, userPin, soPin str
 		if tokenLabel != "" {
 			metadata["token_label"] = tokenLabel
 		}
-		rb.UpdateMetadata(metadata)
+		rb.UpdateMetadata(metadata) // while the page lists the backends
 	}
 
 	// Notify hook so the PKCS#11 token can be registered as an xkms backend
@@ -1084,6 +1110,8 @@ func (s *PKCS11Service) Disconnect(moduleID string, slotID uint) error {
 	}
 	moduleID, unlock := s.lockModule(moduleID)
 	defer unlock()
+	s.inUse.Lock()
+	defer s.inUse.Unlock()
 	if err := s.manager.Disconnect(moduleID, slotID); err != nil {
 		return err
 	}
@@ -1250,16 +1278,29 @@ func (s *PKCS11Service) connectedSlots(moduleID string) map[uint]struct{} {
 	return slots
 }
 
-// unregisterBackend removes one registry entry.
-func (s *PKCS11Service) unregisterBackend(backendID string) {
-	if err := s.registry.Unregister(backendID); err != nil {
-		s.log.Debug("pkcs11_service: backend not in registry",
-			"backend_id", backendID, "error", err)
+// removeModuleBackends takes every registry entry of a module out in one step,
+// so that a reader never sees only some of its tokens, and clears the defaults
+// that name one of them.
+func (s *PKCS11Service) removeModuleBackends(ref moduleRef) {
+	s.slotSync.Lock()
+	defer s.slotSync.Unlock()
+	backends := s.moduleBackends(ref)
+	if len(backends) == 0 {
+		return
+	}
+	if err := s.registry.Replace(func(rb *backendregistry.RegisteredBackend) bool {
+		return slices.Contains(backends, rb)
+	}, nil); err != nil {
+		s.log.Debug("pkcs11_service: module backends not removed",
+			"module_id", ref.managerID, "error", err)
+	}
+	for _, rb := range backends {
+		s.clearDefault(rb.ID)
 	}
 }
 
 // clearDefault removes the backend ID as a default of the registry. A refresh
-// unregisters and registers the slot entries again, so only a removal does it.
+// replaces the slot entries, so only a removal does it.
 func (s *PKCS11Service) clearDefault(backendID string) {
 	if r, ok := s.registry.(interface{ ClearDefault(id string) }); ok {
 		r.ClearDefault(backendID)
@@ -1271,11 +1312,14 @@ func (s *PKCS11Service) clearDefault(backendID string) {
 // every operation that can change slot state (register, refresh, restore
 // from config) so a token inserted since the last sync gains a backend
 // entry and a token removed since the last sync loses one. It is a no-op
-// when no registry is configured.
+// when no registry is configured. The entries change in one step, so a reader of
+// the registry never sees only some of the module's tokens.
 func (s *PKCS11Service) syncSlotBackends(moduleID string) {
 	if s.registry == nil || s.manager == nil {
 		return
 	}
+	s.slotSync.Lock()
+	defer s.slotSync.Unlock()
 
 	mod, err := s.manager.GetModule(moduleID)
 	if err != nil {
@@ -1284,17 +1328,19 @@ func (s *PKCS11Service) syncSlotBackends(moduleID string) {
 		return
 	}
 
-	s.unregisterSlotBackends(moduleID)
-	s.registerSlotBackends(mod)
+	if err := s.registry.Replace(isSlotBackendOf(moduleID), slotBackends(mod, s.connectedSlots(moduleID))); err != nil {
+		s.log.Warn("pkcs11_service: failed to register slot backends",
+			"module_id", moduleID, "error", err)
+	}
 }
 
-// registerSlotBackends registers each slot that has a token present as its
-// own RegisteredBackend, carrying the token metadata (label, manufacturer,
-// model, serial, hardware/firmware version) the frontend needs to let the
-// user pick a slot before connecting. A slot is ready only while it has an
-// open connection, and offline otherwise.
-func (s *PKCS11Service) registerSlotBackends(mod *xkms.PKCS11ModuleInfo) {
-	connected := s.connectedSlots(mod.ID)
+// slotBackends returns a RegisteredBackend for each slot that has a token
+// present, carrying the token metadata (label, manufacturer, model, serial,
+// hardware/firmware version) the frontend needs to let the user pick a slot
+// before connecting. A slot is ready only while it has an open connection, that
+// is while connected has it, and offline otherwise.
+func slotBackends(mod *xkms.PKCS11ModuleInfo, connected map[uint]struct{}) []*backendregistry.RegisteredBackend {
+	var backends []*backendregistry.RegisteredBackend
 	for _, slot := range mod.Slots {
 		if !slot.TokenPresent {
 			continue
@@ -1336,12 +1382,9 @@ func (s *PKCS11Service) registerSlotBackends(mod *xkms.PKCS11ModuleInfo) {
 		if _, ok := connected[slot.SlotID]; ok {
 			backend.SetState(backendregistry.StateReady)
 		}
-
-		if err := s.registry.Register(backend); err != nil {
-			s.log.Warn("pkcs11_service: failed to register slot backend",
-				"backend_id", backendID, "error", err)
-		}
+		backends = append(backends, backend)
 	}
+	return backends
 }
 
 // unregisterSlotBackends removes every per-slot backend entry previously
@@ -1351,10 +1394,18 @@ func (s *PKCS11Service) unregisterSlotBackends(moduleID string) {
 	if s.registry == nil {
 		return
 	}
-	for _, rb := range s.registry.List() {
-		if isSlotBackend(rb) && rb.MetadataSnapshot()["module_id"] == moduleID {
-			s.unregisterBackend(rb.ID)
-		}
+	s.slotSync.Lock()
+	defer s.slotSync.Unlock()
+	if err := s.registry.Replace(isSlotBackendOf(moduleID), nil); err != nil {
+		s.log.Debug("pkcs11_service: slot backends not removed",
+			"module_id", moduleID, "error", err)
+	}
+}
+
+// isSlotBackendOf selects the per-slot entries of a module.
+func isSlotBackendOf(moduleID string) func(*backendregistry.RegisteredBackend) bool {
+	return func(rb *backendregistry.RegisteredBackend) bool {
+		return isSlotBackend(rb) && rb.MetadataSnapshot()["module_id"] == moduleID
 	}
 }
 
@@ -1450,7 +1501,7 @@ func (s *PKCS11Service) TestConnection(libraryPath string, slotID uint, userPIN 
 	if loginErr != nil {
 		// Cleanup: unregister the module on failure so the next attempt
 		// starts fresh (e.g., after the user corrects the PIN).
-		if unregErr := s.manager.UnregisterModule(moduleID); unregErr != nil {
+		if unregErr := s.closeModule(moduleID); unregErr != nil {
 			s.log.Warn("test connection: failed to unregister module after login failure",
 				"module_id", moduleID, "error", unregErr)
 		}
@@ -1501,7 +1552,7 @@ func (s *PKCS11Service) ProbeSlots(libraryPath string) ([]PKCS11SlotInfo, error)
 	// Get module info to retrieve slots
 	mod, err := s.manager.GetModule(moduleID)
 	if err != nil {
-		if unregErr := s.manager.UnregisterModule(moduleID); unregErr != nil {
+		if unregErr := s.closeModule(moduleID); unregErr != nil {
 			s.log.Warn("probe slots: failed to unregister module after GetModule failure",
 				"module_id", moduleID, "error", unregErr)
 		}
@@ -1521,7 +1572,7 @@ func (s *PKCS11Service) ProbeSlots(libraryPath string) ([]PKCS11SlotInfo, error)
 	}
 
 	// Unregister the module
-	if unregErr := s.manager.UnregisterModule(moduleID); unregErr != nil {
+	if unregErr := s.closeModule(moduleID); unregErr != nil {
 		s.log.Warn("probe slots: failed to unregister module", "module_id", moduleID, "error", unregErr)
 	}
 
