@@ -29,10 +29,11 @@ is covered by the HMAC integrity tag. Defaults are `DefaultPolicy()`
 (`policy.go:166`).
 
 Where a field is gated in a GUI service, a denied call returns a typed
-`*PolicyDeniedError` (`pkg/gui/services/errors.go:665`) and the precondition check
+`*PolicyDeniedError` (`pkg/gui/services/errors.go:783`) and the precondition check
 returns `*PolicyPreconditionError` (`pkg/gui/enterprise_policy.go:143`).
 Fields marked *provisioning only* are written by SO provisioning
-(`pkg/gui/services/setup_wizard_service.go:1346-1400`) and shown in the
+(`ApplySOProvisioning`,
+`pkg/gui/services/setup_wizard_service.go`) and shown in the
 GUI, but no runtime enforcement point reads them.
 
 ### Security Requirements
@@ -75,7 +76,7 @@ would lock out the one person who could fix the deployment.
 ### Auto-Unseal Policy
 
 Both fields gate `AppService.ToggleBarrierAutoUnseal`
-(`pkg/gui/services/app_service.go:617-624`):
+(`pkg/gui/services/app_service.go:682`):
 `user_can_configure_auto_unseal` false refuses any change, and
 `allow_auto_unseal` false refuses enabling it.
 
@@ -91,12 +92,12 @@ by hiding the control in the GUI:
 
 | Field | Type | Default | Enforced in |
 |-------|------|---------|-------------|
-| `user_can_configure_theme` | bool | true | `AppService.SetTheme` (`app_service.go:594`) |
+| `user_can_configure_theme` | bool | true | `AppService.SetTheme` (`app_service.go:660`) |
 | `user_can_manage_trust_store` | bool | true | `TrustService` (`trust_service.go:163`) |
 | `user_can_view_audit_log` | bool | true | `AuditService` (`audit_service.go:136`) |
-| `user_can_manage_sealed_data` | bool | true | `SealService` (`seal_service.go:425`) |
+| `user_can_manage_sealed_data` | bool | true | `SealService` (`seal_service.go:453`) |
 | `user_can_change_own_pin` | bool | true | `PINService` (`pin_service.go:367`) |
-| `user_can_toggle_dev_tools` | bool | true | `AppService` dev-tools toggle (`app_service.go:646`) |
+| `user_can_toggle_dev_tools` | bool | true | `AppService` dev-tools toggle (`app_service.go:711`) |
 | `user_can_configure_extension` | bool | true | Browser-extension settings (`enterprise_policy.go:86`) |
 
 ### Developer Surface
@@ -105,7 +106,7 @@ by hiding the control in the GUI:
 |-------|------|---------|-------------|
 | `api_explorer_enabled` | bool | true | API Explorer is enabled at all (`api_explorer_service.go:212`) |
 | `api_explorer_sandbox_policy` | string | "" | API Explorer sandbox policy; validated on load (`config.go:591`) |
-| `developer_tools_enabled` | bool | true | Developer Tools can be turned on at all (`app_service.go:649`) |
+| `developer_tools_enabled` | bool | true | Developer Tools can be turned on at all (`app_service.go:714`) |
 
 ### Browser Extension
 
@@ -157,7 +158,7 @@ and `allowPhoneSyncExport` (`cmd/xkey/cmd/device_pairing_policy_shared.go`).
 ### Key Derivation
 
 The HMAC key is derived from the SO PIN in two stages
-(`deriveHMACKey`, `policy_integrity.go:221-246`):
+(`deriveHMACKey`, `policy_integrity.go:390-415`):
 
 ```
 SO_PIN + salt
@@ -203,7 +204,7 @@ The HMAC file is JSON at `~/.config/xkey/xkey_policy.hmac`
 
 `tpm_nv_index` is also part of the format, omitted when zero.
 `WritePolicyHMAC` generates a fresh random salt on each write and writes the
-file with 0600 permissions through the atomic writer (`policy_integrity.go:147-186`).
+file with 0600 permissions through the atomic writer (`policy_integrity.go:316-355`).
 
 ### Tamper Response
 
@@ -217,20 +218,23 @@ Tamper detection in the GUI is deferred until SO login, because the SO PIN is re
 
 ### Verification on the CLI path
 
-A CLI command never reads the `policy:` section straight from the loaded config. It goes through `config.LoadVerifiedPolicy(cfg, configDir, soPIN)` (`pkg/config/policy_verified.go:77`), which returns the section together with its verification state and fails closed whenever the section is sealed but cannot be authenticated:
+A CLI command never reads the `policy:` section straight from the loaded config. It goes through `config.LoadVerifiedPolicy(cfg, configDir, soPIN)` (`pkg/config/policy_verified.go:80`), which returns the section together with its verification state and fails closed whenever the section is sealed but cannot be authenticated:
 
 | Config directory | SO PIN | Result |
 |---|---|---|
 | No HMAC file (personal mode) | ignored | `PolicyUnsealed`: the section is the user's own file |
 | HMAC file present, section verifies | supplied | `PolicySealedVerified`: authenticated enterprise policy, honoured in both directions |
 | HMAC file present, anything else | empty, wrong, file unreadable, HMAC mismatch | `ErrPolicyUnverifiable` joined with the cause; **no policy is returned** |
+| The lookup of the HMAC file fails for a reason other than a missing file | ignored | `ErrPolicyUnverifiable` joined with the cause; **no policy is returned** |
 
-The third case is an error rather than a state, so an unverified sealed section cannot be consumed by accident. Commands that consult the policy accept the SO PIN through `--so-pin-stdin` or `XKEY_SO_PIN` (`cmd/xkey/cmd/pin_input.go:95-96`), and never demand it:
+The last two cases are errors rather than states, so an unverified sealed section cannot be consumed by accident. Commands that consult the policy accept the SO PIN through `--so-pin-stdin` or `XKEY_SO_PIN` (`cmd/xkey/cmd/pin_input.go:95-96`), and never demand it:
 
 | Command | No SO PIN supplied | SO PIN supplied, verifies | SO PIN supplied, does not verify |
 |---|---|---|---|
 | `xkey device pair` | sealed policy not consulted for the unattestable-device decision, so such a device is refused; the attested-application allow-list cannot be resolved, so attested pairing refuses (`device_pairing_policy_shared.go:91-104`) | policy honoured in both directions | pairing refused (`ErrPairingPolicyRefused`, `device_pairing_policy_shared.go:158`) |
-| `xkey extension serve` | `DefaultPolicy()` applied for the extension gates (`extension_serve.go:687-692`) | policy honoured in both directions | server does not start (`ErrServePolicyRefused`, `extension_serve.go:66`) |
+| `xkey extension serve` | `DefaultPolicy()` applied for the extension gates (`extension_serve.go`) | policy honoured in both directions | server does not start (`ErrServePolicyRefused`, `extension_serve.go:68`) |
+
+`xkey extension serve` also does not start, with or without an SO PIN, when looking for the HMAC file fails.
 
 The application allow-list is resolved on unattended reconnects too, so there only `XKEY_SO_PIN` can supply the SO PIN (`device_pairing_policy_shared.go:53-54`).
 
@@ -285,47 +289,64 @@ type LoginResult struct {
 The SO's policy view is read-only: it loads the section through
 `SetupWizardService.GetPolicy` (`frontend/src/views/PolicyEditor.svelte:66`).
 The policy and its HMAC are written by SO provisioning
-(`setup_wizard_service.go:1405`).
+(`ApplySOProvisioning`, `setup_wizard_service.go`).
 
 As a `user`, a control whose `user_can_*` field is false is refused by the
 service layer even if reached directly (see [User Permissions](#user-permissions)).
 
 ## SO Provisioning Flow
 
-`ApplySOProvisioning` (`setup_wizard_service.go:1270`) runs seven steps:
+`ApplySOProvisioning` (`setup_wizard_service.go`) first opens an encrypted
+volume left by an earlier run, and an error there stops it. It then runs seven
+steps:
 
 | Step | Action |
 |------|--------|
-| 1 | Configure SO PIN |
-| 2 | Provision TPM keys (when a TPM service is available; failure is a warning) |
-| 3 | Initialize the platform key store (when a TPM service is available) |
+| 1 | Provision TPM keys (when a TPM service is available) |
+| 2 | Initialize the platform key store (when a TPM service is available) |
+| 3 | Configure SO PIN (after step 5 when the PIN backend does not exist yet); a PIN that differs from the one already set stops the run |
 | 4 | Initialize barrier storage (after TPM provisioning, which the TPM2 sealer needs) |
 | 5 | Initialize the data directory |
 | 6 | Write the security policy to the unified config |
 | 7 | Compute and write the policy HMAC |
 
-After SO provisioning, `setup_complete` stays `false` (`setup_wizard_service.go:1412`). The HMAC file puts the device in enterprise mode, and user onboarding must complete before it is operational.
+On a host with a TPM, a failure in step 1 or 2 stops the run with
+`*SetupTPMProvisionError`; it is only a warning when the passphrase barrier was
+chosen explicitly and the policy does not require a TPM. With no TPM, both
+steps are skipped with a warning, unless the `tpm2` barrier was chosen or the
+policy requires a TPM: then the run stops.
+
+If any of steps 3 to 5 fails, neither the policy nor the HMAC is written.
+Provisioning can be run again with the same SO PIN and storage password.
+
+After SO provisioning, `setup_complete` stays `false`. The HMAC file puts the device in enterprise mode, and user onboarding must complete before it is operational.
 
 ## User Onboarding Flow
 
-`ApplyUserOnboarding` (`setup_wizard_service.go:1429`) runs four steps:
+`ApplyUserOnboarding` (`setup_wizard_service.go`) is refused when the device is
+not provisioned (`ErrSetupNotSOProvisioned`), when setup is already complete
+(`ErrSetupAlreadyComplete`), and while LUKS storage is locked. It runs four
+steps:
 
 | Step | Action |
 |------|--------|
 | 1 | Verify the SO PIN the SO provided |
-| 2 | Set the User PIN |
-| 3 | Initialize or unseal barrier storage |
-| 4 | Set `setup_complete=true` in both the GUI and the unified config, and save |
+| 2 | Set the User PIN; the same PIN from an earlier run is accepted, a different one stops the run |
+| 3 | Initialize or unseal barrier storage, then open the data directory |
+| 4 | Save the GUI and the unified config, with `setup_complete=true` only when no step failed |
+
+If the barrier or the data directory cannot be opened, step 4 does not run and
+`setup_complete` stays `false`. Onboarding can then be run again.
 
 ## Startup State Detection
 
-`GetStartupState()` (`setup_wizard_service.go:1216`) reports
+`GetStartupState()` (`setup_wizard_service.go`) reports
 `setup_complete`, whether the HMAC file exists, and whether the SO and User
 PINs are set, plus an `enterprise_wizard_mode`:
 
 | setup_complete | HMAC exists | User PIN set | `enterprise_wizard_mode` |
 |---------------|-------------|--------------|--------------------------|
-| false | true | false | `user_onboarding` |
+| false | true | - | `user_onboarding` |
 | false | false | - | `so_provisioning` (when a config directory is configured) |
 | any other combination | | | `""` |
 

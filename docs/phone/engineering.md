@@ -128,12 +128,15 @@ neither request. Each is a required step:
 The checks are of the methods, not of the stores: a complete answer passes
 whatever state it reports, a locked password store or an unavailable seal
 store included. An RPC error, an unknown method, a required field that is
-missing or null, or a field of the wrong type fails the step.
+missing or null, a null element in `secret_names`, or a field of the wrong
+type fails the step.
 
 ### USB device access
 
-No released build of xkey has USB support yet. The repository already ships
-the udev rule that a USB build will need, `deploy/udev/70-xkey-aoa.rules`.
+No xkey command opens a phone over USB yet. The release files with the desktop
+app are built with the `usb` tag, but nothing in them uses the transport. The
+repository already ships the udev rule that USB access will need,
+`deploy/udev/70-xkey-aoa.rules`.
 xkey does not install it, and no package contains it.
 
 The rule matches a phone in Android Open Accessory mode, `18d1:2d00` to
@@ -250,7 +253,7 @@ the package.
 
 | Source | Key | Meaning |
 |---|---|---|
-| flag | `--phone-device` | Device name or address; falls back to the config's default device, then the first paired device (`fido2_device.go:40-73`); bound to `fido2.phone_device` (`fido2.go:473`), which only the flag sets: a config file's `fido2.phone_device` has no effect |
+| flag | `--phone-device` | Device name or address; falls back to the config's default device, then the first paired device (`fido2_device.go:40-73`); bound to `fido2.phone_device` (`fido2.go`), which only the flag sets: a config file's `fido2.phone_device` has no effect |
 | `devices.yaml` | shared with the CLI's `device` group | Paired-device records: name, address, static keys, stored fingerprint, attestation policy |
 
 ### Bidirectional xkmsd bridge
