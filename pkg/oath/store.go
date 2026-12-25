@@ -185,12 +185,18 @@ func (s *FileStore) Add(cred *Credential) error {
 		return err
 	}
 
-	unlock, err := s.lockAndReload()
+	unlock, err := s.lockAndReload(false)
 	if err != nil {
 		return err
 	}
 	defer unlock()
 
+	return s.add(cred)
+}
+
+// add stores a copy of cred and saves. Must be called with the store locked for
+// a change.
+func (s *FileStore) add(cred *Credential) error {
 	// Check if credential already exists
 	if _, exists := s.creds[cred.ID]; exists {
 		return ErrCredentialExists
@@ -225,7 +231,11 @@ func (s *FileStore) Get(idOrName string) (*Credential, error) {
 	if s.closed {
 		return nil, ErrStoreClosed
 	}
+	return s.get(idOrName)
+}
 
+// get is Get for a caller that holds the lock.
+func (s *FileStore) get(idOrName string) (*Credential, error) {
 	// Try exact ID match first
 	if cred, exists := s.creds[idOrName]; exists {
 		return cred.clone()
@@ -273,7 +283,7 @@ func (s *FileStore) Update(cred *Credential) error {
 		return err
 	}
 
-	unlock, err := s.lockAndReload()
+	unlock, err := s.lockAndReload(false)
 	if err != nil {
 		return err
 	}
@@ -314,7 +324,7 @@ func (s *FileStore) UseCounter(cred *Credential) error {
 		return err
 	}
 
-	unlock, err := s.lockAndReload()
+	unlock, err := s.lockAndReload(false)
 	if err != nil {
 		return err
 	}
@@ -344,7 +354,7 @@ func (s *FileStore) Delete(idOrName string) error {
 		return ErrStoreClosed
 	}
 
-	unlock, err := s.lockAndReload()
+	unlock, err := s.lockAndReload(false)
 	if err != nil {
 		return err
 	}
@@ -402,13 +412,40 @@ func (s *FileStore) Close() error {
 	return nil
 }
 
-// lockAndReload takes the lock of the file and reads the file again. The
-// caller applies one change, saves it and then calls the returned function.
-// Must be called with the write lock held.
-func (s *FileStore) lockAndReload() (func(), error) {
-	unlock, err := lockFile(s.path + ".lock")
+// lockFilePath returns the file whose lock every store on the path takes.
+func (s *FileStore) lockFilePath() string {
+	return s.path + ".lock"
+}
+
+// lockForAdd locks the store and reads the file again. The caller then uses
+// get and add, and calls the returned function at the end.
+func (s *FileStore) lockForAdd(fileLocked bool) (func(), error) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil, ErrStoreClosed
+	}
+	unlock, err := s.lockAndReload(fileLocked)
 	if err != nil {
+		s.mu.Unlock()
 		return nil, err
+	}
+	return func() {
+		unlock()
+		s.mu.Unlock()
+	}, nil
+}
+
+// lockAndReload takes the lock of the file, unless the caller has it already,
+// and reads the file again. The caller applies one change, saves it and then
+// calls the returned function. Must be called with the write lock held.
+func (s *FileStore) lockAndReload(fileLocked bool) (func(), error) {
+	unlock := func() {}
+	if !fileLocked {
+		var err error
+		if unlock, err = lockFile(s.lockFilePath()); err != nil {
+			return nil, err
+		}
 	}
 	if err := s.load(); err != nil {
 		unlock()

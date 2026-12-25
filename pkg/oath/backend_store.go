@@ -78,6 +78,34 @@ func (s *BackendStore) lock() (func(), error) {
 	return lockFile(s.lockPath)
 }
 
+// lockFilePath returns the lock file of the store, "" when it knows none.
+func (s *BackendStore) lockFilePath() string {
+	return s.lockPath
+}
+
+// lockForAdd locks the store, and its lock file unless the caller has that
+// already. The caller then uses get and add, and calls the returned function at
+// the end.
+func (s *BackendStore) lockForAdd(fileLocked bool) (func(), error) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil, ErrBackendStoreClosed
+	}
+	unlock := func() {}
+	if !fileLocked {
+		var err error
+		if unlock, err = s.lock(); err != nil {
+			s.mu.Unlock()
+			return nil, err
+		}
+	}
+	return func() {
+		unlock()
+		s.mu.Unlock()
+	}, nil
+}
+
 // lockEntry is lock for a change of an entry that is there. Without a lock
 // file only a conditional write sees what another store saved meanwhile, so
 // it refuses a backend that has none.
@@ -109,6 +137,12 @@ func (s *BackendStore) Add(cred *Credential) error {
 	}
 	defer unlock()
 
+	return s.add(cred)
+}
+
+// add writes a new entry for cred. Must be called with the store locked for a
+// change.
+func (s *BackendStore) add(cred *Credential) error {
 	// Check for duplicate by ID
 	exists, err := s.backend.Exists(context.Background(), s.credKey(cred.ID))
 	if err != nil {
@@ -148,7 +182,11 @@ func (s *BackendStore) Get(idOrName string) (*Credential, error) {
 	if s.closed {
 		return nil, ErrBackendStoreClosed
 	}
+	return s.get(idOrName)
+}
 
+// get is Get for a caller that holds the lock.
+func (s *BackendStore) get(idOrName string) (*Credential, error) {
 	// Try direct lookup by ID
 	data, err := s.backend.Get(context.Background(), s.credKey(idOrName))
 	if err == nil {
@@ -359,6 +397,7 @@ func (s *BackendStore) Delete(idOrName string) error {
 	if findErr != nil {
 		return findErr
 	}
+	defer cred.Destroy()
 
 	return s.backend.Delete(context.Background(), s.credKey(cred.ID))
 }
@@ -409,6 +448,7 @@ func (s *BackendStore) findByNameOrID(idOrName string) (*Credential, error) {
 		if strings.ToLower(cred.ID) == lower || strings.ToLower(cred.Name) == lower {
 			return &cred, nil
 		}
+		cred.Destroy()
 	}
 
 	return nil, ErrCredentialNotFound
@@ -438,6 +478,8 @@ func (s *BackendStore) checkDuplicateName(name, excludeID string) error {
 		if err := json.Unmarshal(data, &cred); err != nil {
 			return err
 		}
+		// Only the ID and the name are compared.
+		cred.Destroy()
 
 		if cred.ID == excludeID {
 			continue
