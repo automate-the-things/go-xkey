@@ -438,7 +438,7 @@ func TestSealService_Coverage_SetStorageDir_CreatesDir(t *testing.T) {
 	svc := NewSealService(t.TempDir())
 	newDir := filepath.Join(t.TempDir(), "new-seal-dir")
 
-	err := svc.SetStorageDir(newDir)
+	err := svc.setStorageDir(newDir)
 	require.NoError(t, err)
 	assert.Equal(t, newDir, svc.StorageDir())
 

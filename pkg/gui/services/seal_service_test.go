@@ -18,6 +18,7 @@ import (
 	"encoding/base64"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -275,7 +276,7 @@ func TestSealService_SetStorageDir_Success(t *testing.T) {
 	svc := NewSealService(t.TempDir())
 	newDir := filepath.Join(t.TempDir(), "new-sealed")
 
-	err := svc.SetStorageDir(newDir)
+	err := svc.setStorageDir(newDir)
 	require.NoError(t, err)
 	assert.Equal(t, newDir, svc.StorageDir())
 
@@ -287,14 +288,32 @@ func TestSealService_SetStorageDir_Success(t *testing.T) {
 
 func TestSealService_SetStorageDir_EmptyDir(t *testing.T) {
 	svc := NewSealService(t.TempDir())
-	err := svc.SetStorageDir("")
+	err := svc.setStorageDir("")
 	assert.ErrorIs(t, err, ErrSealStorageDirNotSet)
 }
 
 func TestSealService_SetStorageDir_RelativeDir(t *testing.T) {
 	svc := NewSealService(t.TempDir())
-	err := svc.SetStorageDir("relative/path")
+	err := svc.setStorageDir("relative/path")
 	assert.ErrorIs(t, err, ErrSealStorageDirRelative)
+}
+
+// Wails binds each exported method of the service. Only the application may
+// say where the sealed blobs are, after it has checked the data directory.
+func TestSealService_StorageDirIsNotInTheBindings(t *testing.T) {
+	bound := reflect.TypeOf(&SealService{})
+	for i := range bound.NumMethod() {
+		assert.NotContains(t, bound.Method(i).Name, "SetStorageDir")
+	}
+
+	svc := NewSealService(t.TempDir(), WithDataDirPending())
+	_, err := svc.ListBlobs()
+	require.ErrorIs(t, err, ErrSealStorageNotReady)
+	dir := filepath.Join(t.TempDir(), "sealed")
+	require.NoError(t, OpenSealStorage(svc, dir))
+	assert.Equal(t, dir, svc.StorageDir())
+	_, err = svc.ListBlobs()
+	assert.NoError(t, err)
 }
 
 func TestSealService_SetStorageDir_WorksAfterRelocation(t *testing.T) {
@@ -307,7 +326,7 @@ func TestSealService_SetStorageDir_WorksAfterRelocation(t *testing.T) {
 
 	// Relocate storage.
 	newDir := filepath.Join(t.TempDir(), "relocated")
-	require.NoError(t, svc.SetStorageDir(newDir))
+	require.NoError(t, svc.setStorageDir(newDir))
 
 	// The old blob should not be findable (it's in the old dir).
 	_, err = svc.UnsealData(entry.ID, "")

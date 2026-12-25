@@ -157,10 +157,10 @@ func TestAutoUnsealService_BeforeTheDataDirectoryIsOpen(t *testing.T) {
 
 	file := filepath.Join(t.TempDir(), "file")
 	require.NoError(t, os.WriteFile(file, nil, 0600))
-	require.Error(t, sealSvc.SetStorageDir(filepath.Join(file, "sealed")))
+	require.Error(t, sealSvc.setStorageDir(filepath.Join(file, "sealed")))
 	_, err = sealSvc.ListBlobs()
 	assert.ErrorIs(t, err, ErrSealStorageNotReady, "a directory that cannot be made is not open")
-	require.NoError(t, sealSvc.SetStorageDir(t.TempDir()))
+	require.NoError(t, sealSvc.setStorageDir(t.TempDir()))
 	_, err = sealSvc.ListBlobs()
 	assert.NoError(t, err)
 }
