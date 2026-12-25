@@ -43,13 +43,25 @@ step), each time you connect to a slot, and at startup, when saved
 modules are loaded again. A newly inserted token then appears, and one you
 removed disappears.
 
-The **Refresh** button at the top of the Admin view only reloads the
-backend list; it does not re-read the module's slots, so a token you
-insert or remove shows up after the next connect or restart.
+The **Refresh** button at the top of the Admin view does the same for every
+module: it re-reads the slots and then reloads the list, so a token you
+insert or remove shows up at once.
+
+A token's entry shows as connected while xkey has a connection to that
+token. The module's own entry shows as connected while any of its tokens is.
+**Disconnect** on the module's entry closes one connection, the one the entry
+names; if another token is still connected, the entry then names that one.
 
 ## Removing a module
 
-Removing the module's PKCS#11 entry from the Admin list (the one named after
-the module, not a per-token entry) removes the module and all of its tokens'
-entries at the same time -- there is no separate step to clean up
-individual slot entries.
+**Remove** on the module's PKCS#11 entry, or on the entry of any of its
+tokens, removes the module and all of its tokens' entries at the same time --
+there is no separate step to clean up individual slot entries. Open
+connections to its tokens are closed, the module is taken out of the saved
+configuration, and it is no longer the default backend. If you add it again,
+choose it as the default again.
+
+xkey refuses to remove a module when its ID stands for two different
+libraries in the configuration; change one of the IDs first. While xkey is
+connected to a server, the list shows the server's backends, and a PKCS#11
+module cannot be removed from there.
