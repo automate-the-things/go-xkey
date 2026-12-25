@@ -73,6 +73,14 @@
 
   // ----- reactive -----
 
+  // Reset only when the wizard opens, not on each change the user makes. This
+  // comes before canAdvance, so that canAdvance sees the state after the reset.
+  let wasOpen = false;
+  $: if (open !== wasOpen) {
+    wasOpen = open;
+    if (open) handleOpen();
+  }
+
   $: canAdvance = computeCanAdvance(step, selectedType, mtlsCertPEM, fido2Response, pivCertPEM, label);
 
   function computeCanAdvance(
@@ -97,7 +105,7 @@
 
   // ----- lifecycle -----
 
-  $: if (open) {
+  function handleOpen(): void {
     resetState();
     if (selectedType === 'piv') loadPIVCards();
   }
