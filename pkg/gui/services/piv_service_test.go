@@ -1450,6 +1450,21 @@ type fakeSlotToken struct {
 func (*fakeSlotToken) Type() xkms.StoreType { return xkms.StorePKCS11 }
 func (*fakeSlotToken) Close() error         { return nil }
 
+// KeyProvider answers as a real token does: slot 9a holds an ECDSA key.
+func (*fakeSlotToken) KeyProvider() xkms.KeyProvider {
+	return fakeSlotProvider{model: &fakeSlotModel{occupancy: map[xkms.PIVSlot]*xkms.PIVSlotOccupancyInfo{
+		"9a": {Slot: "9a", Occupied: true, KeyAlgorithm: "ECDSA P-256"},
+	}}}
+}
+
+// fakeSlotProvider is a key provider that knows the PIV slots of its token.
+type fakeSlotProvider struct {
+	xkms.KeyProvider
+	model xkms.PIVSlotModel
+}
+
+func (p fakeSlotProvider) SlotModel() xkms.PIVSlotModel { return p.model }
+
 func (*fakeSlotToken) ListKeys(context.Context) ([]*xkms.KeyAttributes, error) {
 	return []*xkms.KeyAttributes{{CN: "piv-9a"}, {CN: "auth", PIVSlot: "9a"}}, nil
 }

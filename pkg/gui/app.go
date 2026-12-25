@@ -273,6 +273,12 @@ type App struct {
 	// already-initialized guard.
 	dataDirInit bool
 
+	// oidcOnBarrier is set once the OIDC service stores its tokens behind the
+	// barrier. oidcStoreMu orders the changes of that store that follow the
+	// barrier's seal state.
+	oidcOnBarrier atomic.Bool
+	oidcStoreMu   sync.Mutex
+
 	// configDirPath caches the resolved config directory (~/.config/xkey/).
 	configDirPath string
 
@@ -1046,6 +1052,7 @@ func (a *App) initializeDataDir() error {
 		if oidcErr := a.oidcService.SetBackend(barrierBackend, "oidc/"); oidcErr != nil {
 			a.log.Warn("failed to set OIDC barrier backend", "error", oidcErr)
 		}
+		a.oidcOnBarrier.Store(true)
 	} else {
 		oidcDataDir := filepath.Join(dir, "oidc")
 		if mkErr := os.MkdirAll(oidcDataDir, 0700); mkErr != nil {
@@ -2590,7 +2597,10 @@ func NewApp(cfg *GUIConfig) *App {
 	// user's choice as enterprise policy allows it), the app lock and the
 	// barrier's seal state; every change to one of them re-evaluates it.
 	appLockSvc.SetLockStateHook(a.syncIPCServer)
-	barrierSvc.SetSealStateHook(a.syncIPCServer)
+	barrierSvc.SetSealStateHook(func() {
+		a.syncOIDCTokenStore()
+		a.syncIPCServer()
+	})
 
 	// Wire callbacks to break the gui -> services -> gui import cycle.
 	appSvc.SetConfigUpdater(func(data *services.GUIConfigData) error {
@@ -3762,6 +3772,25 @@ func (a *App) ipcServerWanted() bool {
 		return false
 	}
 	return a.barrierService == nil || !a.barrierService.IsSealed()
+}
+
+// syncOIDCTokenStore removes the OIDC token store while the barrier is sealed
+// and sets it again afterwards, because the post-unseal hook runs only once.
+// Either change ends the OIDC work that waits with tokens it has already
+// read, so nothing of it starts after a seal has returned.
+func (a *App) syncOIDCTokenStore() {
+	if !a.oidcOnBarrier.Load() {
+		return
+	}
+	a.oidcStoreMu.Lock()
+	defer a.oidcStoreMu.Unlock()
+	a.oidcService.SetTokenStore(nil)
+	if a.barrierService.IsSealed() {
+		return
+	}
+	if err := a.oidcService.SetBackend(a.barrierService.GetBackend(), "oidc/"); err != nil {
+		a.log.Warn("failed to set the OIDC token store after the unseal", "error", err)
+	}
 }
 
 // syncIPCServer starts or stops the IPC server so that it runs exactly when

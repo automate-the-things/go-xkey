@@ -17,11 +17,14 @@ import (
 	"context"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"testing"
 
@@ -68,6 +71,7 @@ type fakeBackend struct {
 	nameErr          error // answers every lookup without a slot or of slot 9c
 	provider         xkms.KeyProvider
 	slotLookups      int
+	listings         int
 }
 
 func (f *fakeBackend) Close() error                  { return nil }
@@ -81,6 +85,7 @@ func (f *fakeBackend) Type() xkms.StoreType {
 }
 
 func (f *fakeBackend) ListKeys(context.Context) ([]*xkms.KeyAttributes, error) {
+	f.listings++
 	keys := []*xkms.KeyAttributes{nil}
 	for _, k := range f.listed {
 		keys = append(keys, &xkms.KeyAttributes{CN: k.name, PIVSlot: k.slot, TenantID: k.tenant})
@@ -144,6 +149,17 @@ func (m *fakeSlots) SlotOccupancy(slot xkms.PIVSlot) (*xkms.PIVSlotOccupancyInfo
 	return m.info, m.infoErr
 }
 
+// holds is the provider of a token whose slot holds a key of algorithm.
+func holds(algorithm string) xkms.KeyProvider {
+	return slotProvider{model: &fakeSlots{info: &xkms.PIVSlotOccupancyInfo{
+		Slot: testSlot, Occupied: true, KeyAlgorithm: algorithm}}}
+}
+
+// opaqueSigner has a public key that cannot be compared.
+type opaqueSigner struct{ crypto.Signer }
+
+func (opaqueSigner) Public() crypto.PublicKey { return struct{}{} }
+
 func use(t *testing.T, backend *fakeBackend) {
 	t.Helper()
 	xkms.Reset()
@@ -155,12 +171,16 @@ func use(t *testing.T, backend *fakeBackend) {
 	}))
 }
 
-func requireSigner(t *testing.T, backend *fakeBackend, want testKey, wantErr error) {
+// requireSigner looks the slot up on backend. The error must match every one of
+// wantErrs that is not nil; without one, the signer must be that of want.
+func requireSigner(t *testing.T, backend *fakeBackend, want testKey, wantErrs ...error) {
 	t.Helper()
 	use(t, backend)
 	signer, err := Signer(t.Context(), testBackend, testSlot)
-	if wantErr != nil {
-		require.ErrorIs(t, err, wantErr)
+	if wantErr := errors.Join(wantErrs...); wantErr != nil {
+		for _, target := range wantErrs {
+			require.ErrorIs(t, err, target)
+		}
 		require.Nil(t, signer)
 		return
 	}
@@ -184,16 +204,43 @@ func TestSigner_Token(t *testing.T) {
 		"slot in upper case": {
 			backend: &fakeBackend{listed: []testKey{noSlot, {name: "auth", slot: "9A", signer: inSlot.signer}}}, want: inSlot},
 		"unlisted key in the slot before the name": {
-			backend: &fakeBackend{listed: []testKey{noSlot}, unlisted: []testKey{inSlot}, bySlot: true}, want: inSlot},
+			backend: &fakeBackend{listed: []testKey{noSlot}, unlisted: []testKey{inSlot}, bySlot: true, provider: holds("ECDSA P-256")},
+			want:    inSlot},
+		"unlisted key beside the name, not confirmed": {
+			backend: &fakeBackend{listed: []testKey{noSlot}, unlisted: []testKey{inSlot}, bySlot: true}, wantErr: ErrKeyAmbiguous},
+		"unlisted key beside the name, other algorithm": {
+			backend: &fakeBackend{listed: []testKey{noSlot}, unlisted: []testKey{inSlot}, bySlot: true, provider: holds("RSA 2048")},
+			wantErr: ErrKeyAmbiguous},
+		"token answers with the named key": {
+			backend: &fakeBackend{listed: []testKey{noSlot}, provider: noSlots}, want: noSlot},
+		"named key cannot be read": {
+			backend: &fakeBackend{listed: []testKey{noSlot}, nameErr: errToken, provider: noSlots}, wantErr: ErrKeyAmbiguous},
+		"named key cannot be read, slot holds a key": {
+			backend: &fakeBackend{listed: []testKey{noSlot}, unlisted: []testKey{inSlot}, bySlot: true, nameErr: errToken, provider: holds("")},
+			want:    inSlot},
+		"named key cannot be compared": {
+			backend: &fakeBackend{listed: []testKey{{name: "piv-9a", signer: opaqueSigner{}}}, provider: noSlots}, wantErr: ErrKeyAmbiguous},
 		"name on a token without slots": {
 			backend: &fakeBackend{listed: []testKey{noSlot}, slotErr: errTokenNoKey, provider: noSlots}, want: noSlot},
 		"no key at all": {
 			backend: &fakeBackend{provider: noSlots}, wantErr: xkms.ErrBackendKeyNotFound},
 		"only the misnamed key is listed": {
-			backend: &fakeBackend{listed: []testKey{misnamed}, unlisted: []testKey{inSlot}, bySlot: true}, want: inSlot},
-		"misnamed key cannot be compared": {
-			backend: &fakeBackend{listed: []testKey{misnamed}, unlisted: []testKey{inSlot}, bySlot: true, nameErr: errToken},
+			backend: &fakeBackend{listed: []testKey{misnamed}, unlisted: []testKey{inSlot}, bySlot: true, provider: holds("ECDSA P-256")},
+			want:    inSlot},
+		"only the misnamed key is listed, not confirmed": {
+			backend: &fakeBackend{listed: []testKey{misnamed}, unlisted: []testKey{inSlot}, bySlot: true}, wantErr: ErrKeyAmbiguous},
+		"only the misnamed key is listed, other algorithm": {
+			backend: &fakeBackend{listed: []testKey{misnamed}, unlisted: []testKey{inSlot}, bySlot: true, provider: holds("RSA 2048")},
 			wantErr: ErrKeyAmbiguous},
+		"misnamed key cannot be compared": {
+			backend: &fakeBackend{listed: []testKey{misnamed}, unlisted: []testKey{inSlot}, bySlot: true, nameErr: errToken, provider: holds("")},
+			wantErr: ErrKeyAmbiguous},
+		"misnamed key has an unknown public key": {
+			backend: &fakeBackend{listed: []testKey{{name: "piv-9a", slot: "9c", signer: opaqueSigner{}}},
+				unlisted: []testKey{inSlot}, bySlot: true, provider: holds("")},
+			wantErr: ErrKeyAmbiguous},
+		"token answers for the slot with the misnamed key": {
+			backend: &fakeBackend{listed: []testKey{misnamed}, provider: holds("")}, wantErr: ErrKeyAmbiguous},
 		"token finds keys by name alone": {
 			backend: &fakeBackend{listed: []testKey{misnamed}}, wantErr: ErrKeyAmbiguous},
 		"slot key shares its label": {
@@ -202,6 +249,8 @@ func TestSigner_Token(t *testing.T) {
 			backend: &fakeBackend{listed: []testKey{noSlot, noSlot}}, wantErr: ErrKeyAmbiguous},
 		"two keys state the slot": {
 			backend: &fakeBackend{listed: []testKey{inSlot, newKey(t, "other", "9a", "")}, bySlot: true}, wantErr: ErrKeyAmbiguous},
+		"slot key cannot be read": {
+			backend: &fakeBackend{listed: []testKey{inSlot}, slotErr: errToken}, wantErr: errToken},
 		"keys cannot be listed": {
 			backend: &fakeBackend{listErr: errToken, unlisted: []testKey{inSlot}, bySlot: true}, wantErr: errToken},
 	} {
@@ -238,6 +287,177 @@ func TestSigner_FailedSlotLookup(t *testing.T) {
 				listed: []testKey{noSlot}, bySlot: true, slotErr: tc.slotErr, provider: tc.provider,
 			}, noSlot, wantErr)
 		})
+	}
+}
+
+// A signer for a key that the token does not list is used only when the token
+// says that the slot holds a private key, of the algorithm of that signer.
+func TestSigner_UnlistedKey(t *testing.T) {
+	inSlot := newKey(t, "auth", "9a", "")
+	nameOnly := newKey(t, "piv-9a", "", "")
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	_, edKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	inSlotRSA := testKey{name: "auth", slot: "9a", signer: rsaKey}
+	inSlotEd := testKey{name: "auth", slot: "9a", signer: edKey}
+	occupied := &xkms.PIVSlotOccupancyInfo{Slot: testSlot, Occupied: true}
+	empty := &xkms.PIVSlotOccupancyInfo{Slot: testSlot}
+
+	for name, tc := range map[string]struct {
+		key      testKey
+		provider xkms.KeyProvider
+		found    bool
+	}{
+		"slot holds a key":           {inSlot, holds(""), true},
+		"ECDSA key":                  {inSlot, holds("ECDSA P-256"), true},
+		"EC key":                     {inSlot, holds("EC"), true},
+		"RSA key":                    {inSlotRSA, holds("RSA 2048"), true},
+		"Ed25519 key":                {inSlotEd, holds("Ed25519"), true},
+		"unknown algorithm":          {inSlot, holds("Unknown"), true},
+		"RSA slot, ECDSA key":        {inSlot, holds("RSA 2048"), false},
+		"ECDSA slot, RSA key":        {inSlotRSA, holds("ECDSA P-256"), false},
+		"ECDSA slot, Ed25519 key":    {inSlotEd, holds("ECDSA P-256"), false},
+		"Ed25519 slot, ECDSA key":    {inSlot, holds("Ed25519"), false},
+		"Ed25519 slot, RSA key":      {inSlotRSA, holds("Ed25519"), false},
+		"slot is empty":              {nameOnly, slotProvider{model: &fakeSlots{info: empty}}, false},
+		"token without slots":        {nameOnly, slotProvider{}, false},
+		"slots cannot be refreshed":  {inSlot, slotProvider{model: &fakeSlots{info: occupied, refreshErr: errToken}}, false},
+		"slot cannot be read":        {inSlot, slotProvider{model: &fakeSlots{info: occupied, infoErr: errToken}}, false},
+		"no answer for the slot":     {inSlot, slotProvider{model: &fakeSlots{}}, false},
+		"provider knows no slots":    {nameOnly, plainProvider{}, false},
+		"backend without a provider": {nameOnly, nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var wantErr error
+			if !tc.found {
+				wantErr = ErrKeyAmbiguous
+			}
+			// A key without a slot is found by its name alone.
+			requireSigner(t, &fakeBackend{
+				unlisted: []testKey{tc.key}, bySlot: tc.key.slot != "", provider: tc.provider,
+			}, tc.key, wantErr)
+		})
+	}
+}
+
+// The token's answer with the listed key that has the slot's key name does not
+// tell where the key is. The token must say that the slot holds a key, and not
+// one of another algorithm, or that no slot can hold another key. A token that
+// cannot say is refused, with the reason.
+func TestSigner_NamedKey(t *testing.T) {
+	named := newKey(t, "piv-9a", "", "")
+	rsaSlot := func(occupied bool, infoErr, refreshErr error) xkms.KeyProvider {
+		return slotProvider{model: &fakeSlots{infoErr: infoErr, refreshErr: refreshErr, info: &xkms.PIVSlotOccupancyInfo{
+			Slot: testSlot, Occupied: occupied, KeyAlgorithm: "RSA 2048"}}}
+	}
+
+	for name, tc := range map[string]struct {
+		provider xkms.KeyProvider
+		wantErrs []error
+	}{
+		"other algorithm":            {rsaSlot(true, nil, nil), []error{ErrKeyAmbiguous}},
+		"same algorithm":             {holds("ECDSA P-256"), nil},
+		"algorithm not stated":       {holds(""), nil},
+		"unknown algorithm":          {holds("Unknown"), nil},
+		"slot is empty":              {rsaSlot(false, nil, nil), nil},
+		"token without slots":        {slotProvider{}, nil},
+		"slots cannot be refreshed":  {rsaSlot(false, nil, errToken), []error{ErrKeyAmbiguous, errToken}},
+		"slot cannot be read":        {rsaSlot(false, errToken, nil), []error{ErrKeyAmbiguous, errToken}},
+		"no answer for the slot":     {slotProvider{model: &fakeSlots{}}, []error{ErrKeyAmbiguous, errSlotNotStated}},
+		"provider knows no slots":    {plainProvider{}, []error{ErrKeyAmbiguous, errSlotNotStated}},
+		"backend without a provider": {nil, []error{ErrKeyAmbiguous, errSlotNotStated}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			requireSigner(t, &fakeBackend{listed: []testKey{named}, provider: tc.provider}, named, tc.wantErrs...)
+		})
+	}
+}
+
+// The key that the token finds by the slot is not the one it finds by the name.
+// Without the token's word that the slot holds a key, neither is used, and the
+// refusal carries the failure.
+func TestSigner_NamedKeyIsAnotherKey(t *testing.T) {
+	named := newKey(t, "piv-9a", "", "")
+	inSlot := newKey(t, "auth", "9a", "")
+	errName := errors.New("name failure")
+	empty := &xkms.PIVSlotOccupancyInfo{Slot: testSlot}
+
+	for name, tc := range map[string]struct {
+		model    *fakeSlots
+		nameErr  error
+		wantErrs []error
+	}{
+		"slot is empty":                           {&fakeSlots{info: empty}, nil, []error{ErrKeyAmbiguous}},
+		"slots cannot be refreshed":               {&fakeSlots{info: empty, refreshErr: errToken}, nil, []error{ErrKeyAmbiguous, errToken}},
+		"slot cannot be read":                     {&fakeSlots{info: empty, infoErr: errToken}, nil, []error{ErrKeyAmbiguous, errToken}},
+		"slot is empty, named key cannot be read": {&fakeSlots{info: empty}, errName, []error{ErrKeyAmbiguous, errName}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			requireSigner(t, &fakeBackend{
+				listed: []testKey{named}, unlisted: []testKey{inSlot}, bySlot: true,
+				nameErr: tc.nameErr, provider: slotProvider{model: tc.model},
+			}, testKey{}, tc.wantErrs...)
+		})
+	}
+}
+
+// The failure to read the named key is not lost in the refusal.
+func TestSigner_NamedKeyCannotBeRead(t *testing.T) {
+	named := newKey(t, "piv-9a", "", "")
+	requireSigner(t, &fakeBackend{listed: []testKey{named}, nameErr: errToken, provider: slotProvider{}},
+		testKey{}, ErrKeyAmbiguous, errToken)
+}
+
+// Keys that cannot be compared are refused with the reason.
+func TestSigner_KeysCannotBeCompared(t *testing.T) {
+	opaque := testKey{name: "piv-9a", signer: opaqueSigner{}}
+	misnamed := testKey{name: "piv-9a", slot: "9c", signer: opaqueSigner{}}
+	inSlot := newKey(t, "auth", "9a", "")
+	empty := &fakeSlots{info: &xkms.PIVSlotOccupancyInfo{Slot: testSlot}}
+
+	for name, backend := range map[string]*fakeBackend{
+		"named key, token without slots": {listed: []testKey{opaque}, provider: slotProvider{}},
+		"named key, slot is empty":       {listed: []testKey{opaque}, provider: slotProvider{model: empty}},
+		"misnamed key": {listed: []testKey{misnamed}, unlisted: []testKey{inSlot}, bySlot: true,
+			provider: holds("ECDSA P-256")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			requireSigner(t, backend, testKey{}, ErrKeyAmbiguous, errKeysNotCompared)
+			_, err := Signer(t.Context(), testBackend, testSlot)
+			require.ErrorContains(t, err, "unsupported public key type")
+		})
+	}
+}
+
+// A listed key that states the slot needs no confirmation, but the token must
+// not state another algorithm for the slot.
+func TestSigner_ListedKeyOfTheSlot(t *testing.T) {
+	rsaSlot := func(occupied bool, refreshErr error) xkms.KeyProvider {
+		return slotProvider{model: &fakeSlots{refreshErr: refreshErr, info: &xkms.PIVSlotOccupancyInfo{
+			Slot: testSlot, Occupied: occupied, KeyAlgorithm: "RSA 2048"}}}
+	}
+
+	for name, tc := range map[string]struct {
+		kind     xkms.StoreType
+		provider xkms.KeyProvider
+		wantErr  error
+	}{
+		"other algorithm":           {"", rsaSlot(true, nil), ErrKeyAmbiguous},
+		"same algorithm":            {"", holds("ECDSA P-256"), nil},
+		"algorithm not stated":      {"", holds(""), nil},
+		"slot is empty":             {"", rsaSlot(false, nil), nil},
+		"token without slots":       {"", slotProvider{}, nil},
+		"slots cannot be refreshed": {"", rsaSlot(true, errToken), nil},
+		"not a token":               {xkms.StoreSoftware, rsaSlot(true, nil), nil},
+	} {
+		for _, label := range []string{"piv-9a", "auth"} {
+			t.Run(name+"/"+label, func(t *testing.T) {
+				key := newKey(t, label, "9a", "")
+				requireSigner(t, &fakeBackend{
+					kind: tc.kind, listed: []testKey{key}, bySlot: true, provider: tc.provider}, key, tc.wantErr)
+			})
+		}
 	}
 }
 
@@ -296,6 +516,22 @@ func TestSigner_NilContext(t *testing.T) {
 	signer, err := Signer(ctx, testBackend, testSlot)
 	require.NoError(t, err)
 	require.Equal(t, inSlot.signer.Public(), signer.Public())
+}
+
+// A slot that is empty or unknown is refused before a key is read: an empty
+// one would match each key that states no slot.
+func TestSigner_InvalidSlot(t *testing.T) {
+	for name, slot := range map[string]xkms.PIVSlot{"empty": "", "unknown": "zz"} {
+		t.Run(name, func(t *testing.T) {
+			backend := &fakeBackend{kind: xkms.StoreSoftware, listed: []testKey{newKey(t, "piv-"+string(slot), "", "")}}
+			use(t, backend)
+			signer, err := Signer(t.Context(), testBackend, slot)
+			require.ErrorIs(t, err, xkms.ErrPIVInvalidSlot)
+			require.ErrorContains(t, err, fmt.Sprintf("%q", string(slot)))
+			require.Nil(t, signer)
+			require.Zero(t, backend.listings)
+		})
+	}
 }
 
 func TestSigner_UnknownBackend(t *testing.T) {
