@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -46,6 +47,13 @@ const checkFIFOEnv = "XKEY_FIDO2_TEST_FIFO"
 // softHSMLibraryEnv names the variable with which a caller selects a SoftHSM
 // library that is not at one of softHSMLibraries.
 const softHSMLibraryEnv = "SOFTHSM2_LIB"
+
+// swapConfigEnv gives the path of the caller's config to the child process of
+// TestSoftHSM_LoadsCheckedConfig, which replaces that config by a FIFO.
+const swapConfigEnv = "XKEY_FIDO2_TEST_SWAP_CONFIG"
+
+// softHSMConfName is the name of the config in the private directory.
+const softHSMConfName = "softhsm2.conf"
 
 // tokenDirName is the name of the token directory in the private store.
 const tokenDirName = "tokens"
@@ -125,20 +133,24 @@ func runWithSoftHSM(run func() int, remove func(path string) error) (code int) {
 	return run()
 }
 
-// setUpSoftHSM points SOFTHSM2_CONF to a new config with an empty token
-// directory and returns the directory that holds both, which the caller must
-// remove, also after an error. If SOFTHSM2_CONF already names a usable config,
-// it changes nothing and returns "", for which os.RemoveAll does nothing.
+// setUpSoftHSM points SOFTHSM2_CONF to a config in a new directory and returns
+// that directory, which the caller must remove, also after an error. If
+// SOFTHSM2_CONF already names a usable config, the new config is a copy of it,
+// so SoftHSM opens what was checked and not what the path names later.
+// Otherwise the new directory also holds an empty token directory.
 func setUpSoftHSM() (string, error) {
-	if checkSoftHSMConfig(os.Getenv(softHSMConfEnv)) == nil {
-		return "", nil
-	}
+	contents, unusable := readSoftHSMConfig(os.Getenv(softHSMConfEnv))
 
 	root, err := os.MkdirTemp("", "xkey-fido2-softhsm-")
 	if err != nil {
 		return "", &WrappedError{Msg: "failed to create the SoftHSM directory", Err: err}
 	}
-	conf, err := writeSoftHSMConfig(root)
+	conf := filepath.Join(root, softHSMConfName)
+	if unusable == nil {
+		err = os.WriteFile(conf, contents, 0o600)
+	} else {
+		conf, err = writeSoftHSMConfig(root)
+	}
 	if err == nil {
 		err = os.Setenv(softHSMConfEnv, conf)
 	}
@@ -151,21 +163,31 @@ func setUpSoftHSM() (string, error) {
 // errNotRegularFile reports a config path that names something else than a file.
 var errNotRegularFile = errors.New("not a regular file")
 
-// checkSoftHSMConfig returns nil if path is a regular file that this process
-// can open. It opens the path once, without blocking, and looks at the type of
-// what it opened, so a FIFO never blocks it, also not one that replaces a file
-// during the check. It does not read the file. The error does not name the
-// path, which can be a value of the caller's environment.
+// checkSoftHSMConfig returns nil if readSoftHSMConfig can read path.
 func checkSoftHSMConfig(path string) error {
+	_, err := readSoftHSMConfig(path)
+	return err
+}
+
+// readSoftHSMConfig returns the contents of path, which must be a regular file.
+// It opens the path once, without blocking, and looks at the type of what it
+// opened, so a FIFO never blocks it, also not one that replaces a file during
+// the check. The error does not name the path, which can be a value of the
+// caller's environment.
+func readSoftHSMConfig(path string) ([]byte, error) {
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return withoutPath(err)
+		return nil, withoutPath(err)
 	}
+	var contents []byte
 	info, err := file.Stat()
 	if err == nil && !info.Mode().IsRegular() {
 		err = errNotRegularFile
 	}
-	return withoutPath(errors.Join(err, file.Close()))
+	if err == nil {
+		contents, err = io.ReadAll(file)
+	}
+	return contents, withoutPath(errors.Join(err, file.Close()))
 }
 
 // withoutPath returns the cause of a file error, without the path. It returns
@@ -185,7 +207,7 @@ func writeSoftHSMConfig(root string) (string, error) {
 	if err := os.Mkdir(tokenDir, 0o700); err != nil {
 		return "", err
 	}
-	conf := filepath.Join(root, "softhsm2.conf")
+	conf := filepath.Join(root, softHSMConfName)
 	contents := fmt.Sprintf(
 		"directories.tokendir = %s\nobjectstore.backend = file\nlog.level = ERROR\nslots.removable = false\n",
 		tokenDir)
@@ -232,8 +254,26 @@ func TestSoftHSM_CreatesPrivateStore(t *testing.T) {
 	}
 }
 
+// assertConfigCopy checks that SOFTHSM2_CONF names a private copy of conf below
+// tmp, and that no token directory was made for it.
+func assertConfigCopy(t *testing.T, tmp, conf string) {
+	t.Helper()
+	used := os.Getenv(softHSMConfEnv)
+	assert.Equal(t, tmp, filepath.Dir(filepath.Dir(used)))
+	want, err := os.ReadFile(conf)
+	assert.NoError(t, err)
+	got, err := os.ReadFile(used)
+	assert.NoError(t, err)
+	assert.Equal(t, string(want), string(got))
+	info, err := os.Stat(used)
+	if assert.NoError(t, err) {
+		assert.Equal(t, os.FileMode(0o600), info.Mode())
+	}
+	assert.NoDirExists(t, filepath.Join(filepath.Dir(used), tokenDirName))
+}
+
 // TestSoftHSM_KeepsCallerConfig checks that a readable config of the caller is
-// neither replaced nor removed.
+// used through a copy, and is neither changed nor removed.
 func TestSoftHSM_KeepsCallerConfig(t *testing.T) {
 	conf, err := writeSoftHSMConfig(t.TempDir())
 	require.NoError(t, err)
@@ -242,10 +282,10 @@ func TestSoftHSM_KeepsCallerConfig(t *testing.T) {
 	t.Setenv(softHSMConfEnv, conf)
 
 	code := runWithSoftHSM(func() int {
-		assert.Equal(t, conf, os.Getenv(softHSMConfEnv))
-		assertEmptyDir(t, tmp)
+		assertConfigCopy(t, tmp, conf)
 		return 0
 	}, os.RemoveAll)
+	assertEmptyDir(t, tmp)
 
 	assert.Zero(t, code)
 	assert.FileExists(t, conf)
@@ -356,10 +396,10 @@ func TestSoftHSM_KeepsCallerConfigWithoutTokenDir(t *testing.T) {
 	t.Setenv(softHSMConfEnv, conf)
 
 	code := runWithSoftHSM(func() int {
-		assert.Equal(t, conf, os.Getenv(softHSMConfEnv))
-		assertEmptyDir(t, tmp)
+		assertConfigCopy(t, tmp, conf)
 		return 0
 	}, os.RemoveAll)
+	assertEmptyDir(t, tmp)
 	assert.Zero(t, code)
 
 	out := runTestProcess(t, tmp, conf, "^TestSoftHSM_PackageHasConfig$")
@@ -711,6 +751,41 @@ func TestSoftHSM_ProcessLeavesNothing(t *testing.T) {
 
 	require.Contains(t, out, "--- PASS: TestSoftHSM_PackageHasConfig")
 	require.Contains(t, out, "--- PASS: TestWebAuthnFlow_AllBackends_ES256/PKCS11")
+	assertEmptyDir(t, tmp)
+}
+
+// TestSoftHSM_LoadsCheckedConfig replaces the config of the caller by a FIFO
+// without a writer after TestMain checked it, and then loads SoftHSM. A load
+// that opens the path of the caller again blocks for ever, so it runs in a child
+// process, which is killed at its time limit. The token must be in the token
+// directory that the checked config names.
+func TestSoftHSM_LoadsCheckedConfig(t *testing.T) {
+	if conf := os.Getenv(swapConfigEnv); conf != "" {
+		require.NoError(t, os.Remove(conf))
+		require.NoError(t, syscall.Mkfifo(conf, 0o600))
+		_, err := newPKCS11BackendAdapter()
+		require.NoError(t, err)
+		return
+	}
+	library, err := resolveSoftHSM(softHSMLibraries)
+	if errors.Is(err, errSoftHSMNotInstalled) {
+		t.Skip(err)
+	}
+	require.NoError(t, err)
+	root := t.TempDir()
+	conf, err := writeSoftHSMConfig(root)
+	require.NoError(t, err)
+	tmp := t.TempDir()
+
+	out := runTestProcess(t, tmp, conf, "^TestSoftHSM_LoadsCheckedConfig$",
+		swapConfigEnv+"="+conf,
+		pkcs11ModuleEnv+"="+library,
+		pkcs11LabelEnv+"=swap-test",
+		pkcs11PINEnv+"=246813",
+		pkcs11SOPINEnv+"=13572468")
+
+	assert.Contains(t, out, "--- PASS: TestSoftHSM_LoadsCheckedConfig")
+	assert.NoError(t, checkTokenData(root))
 	assertEmptyDir(t, tmp)
 }
 
