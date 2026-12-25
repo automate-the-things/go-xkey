@@ -70,12 +70,18 @@ func alwaysFail(int) bool { return true }
 func newOnboardingHarness(t *testing.T) *provisioningHarness {
 	t.Helper()
 	h := newProvisioningHarness(t, nil)
+	h.markSOProvisioned(t)
+	return h
+}
+
+// markSOProvisioned leaves the state of a finished SO provisioning.
+func (h *provisioningHarness) markSOProvisioned(t *testing.T) {
+	t.Helper()
 	h.pin.soPIN = testSOPin
 	h.pin.soPINSet = true
 	require.NoError(t, config.Save(config.DefaultConfig()))
 	require.NoError(t, config.WritePolicyHMAC(
 		config.DefaultPolicy(), testSOPin, config.PolicyHMACPath(h.configDir)))
-	return h
 }
 
 // breakUnifiedSave points the unified config at a directory that is a
@@ -1246,6 +1252,65 @@ func TestSetupCompletion_ApplySetup_VolumeCheckedBeforeTPM(t *testing.T) {
 	assert.True(t, res.SetupComplete, "errors: %v", res.Errors)
 	assert.Len(t, tpm.installCalls, 1)
 	assert.Len(t, pks.initCalls, 1)
+}
+
+// lockedVolume leaves encrypted storage that an earlier run made and that is
+// locked now.
+func lockedVolume(t *testing.T, h *provisioningHarness, elev *volumeElevator) {
+	t.Helper()
+	elev.sealClosed = true
+	_, err := h.svc.ApplySetup(volumeChoices(testVolumePass))
+	require.ErrorIs(t, err, errSetupStorageNotOpen)
+	h.restart(t, elev)
+	elev.calls = nil
+}
+
+// SO provisioning opens existing encrypted storage before it writes.
+func TestSetupCompletion_SOProvisioning_LockedVolume(t *testing.T) {
+	h, elev := newVolumeHarness(t)
+	lockedVolume(t, h, elev)
+	tpm, _ := newProvisioningTPM()
+	h.svc.SetTPMService(newProvisioningTPMService(t, tpm, true))
+
+	res, err := h.svc.ApplySOProvisioning(provisioningChoices("passphrase"))
+	require.ErrorIs(t, err, errSetupStoragePassword)
+	assert.Nil(t, res)
+	assert.Empty(t, tpm.installCalls)
+	h.assertNothingWritten(t)
+	assert.NoFileExists(t, config.PolicyHMACPath(h.configDir))
+
+	res, err = h.svc.ApplySOProvisioning(volumeChoices(testVolumePass))
+	require.NoError(t, err)
+	assert.True(t, res.Success, "errors: %v", res.Errors)
+	assert.True(t, elev.mounted)
+	assert.FileExists(t, config.PolicyHMACPath(h.configDir))
+}
+
+// User onboarding has no storage password to ask for: it stops before it
+// writes and goes on when the storage is open.
+func TestSetupCompletion_Onboarding_LockedVolume(t *testing.T) {
+	h, elev := newVolumeHarness(t)
+	lockedVolume(t, h, elev)
+	h.markSOProvisioned(t)
+
+	res, err := h.svc.ApplyUserOnboarding(onboardingChoices())
+	require.ErrorIs(t, err, errSetupStorageLocked)
+	assert.Nil(t, res)
+	assert.Empty(t, h.pin.userPIN)
+	assert.False(t, h.svc.barrierSvc.holdsBarrier())
+	assert.Empty(t, elev.calls, "no request for administrator rights")
+
+	elev.foreign = true
+	_, err = h.svc.ApplyUserOnboarding(onboardingChoices())
+	require.ErrorIs(t, err, errSetupStorageOtherMount)
+	assert.Empty(t, h.pin.userPIN)
+	elev.foreign = false
+
+	elev.mounted = true
+	res, err = h.svc.ApplyUserOnboarding(onboardingChoices())
+	require.NoError(t, err)
+	assert.True(t, res.SetupComplete, "errors: %v", res.Errors)
+	assert.Equal(t, testUserPin, h.pin.userPIN)
 }
 
 // Between two runs of one session the volume was locked and another one was

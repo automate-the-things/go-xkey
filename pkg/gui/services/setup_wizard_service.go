@@ -1713,6 +1713,12 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 		Warnings: make([]string, 0),
 	}
 
+	// Open the storage of an earlier run first: the volume is mounted over the
+	// xKey home, and all that is written while it is locked is hidden later.
+	if _, err := s.openExistingStorage(choices); err != nil {
+		return nil, err
+	}
+
 	// Steps 1-2: Provision TPM keys, then initialize the Platform Key Store,
 	// both with the SO PIN. This runs before any xkey state is written: when
 	// a TPM is present and provisioning fails, setup stops here with a
@@ -1873,6 +1879,14 @@ func (s *SetupWizardService) ApplyUserOnboarding(choices *UserOnboardingChoices)
 		if cfg := s.configFunc(); cfg != nil && cfg.SetupComplete {
 			return nil, ErrSetupAlreadyComplete
 		}
+	}
+
+	// Onboarding asks for no storage password, so it cannot open a locked
+	// volume. Stop before the PIN and the barrier are written beneath it.
+	if _, err := s.openExistingStorage(&SetupChoices{}); errors.Is(err, errSetupStoragePassword) {
+		return nil, errSetupStorageLocked
+	} else if err != nil {
+		return nil, err
 	}
 
 	result = &SetupResult{
