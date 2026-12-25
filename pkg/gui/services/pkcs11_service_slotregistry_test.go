@@ -960,6 +960,19 @@ func TestPKCS11Service_RefreshSlots_AgainstDisconnect(t *testing.T) {
 	}
 }
 
+// pausingManager calls afterList between reading the connections and returning
+// them.
+type pausingManager struct {
+	*pkcs11MockManager
+	afterList func()
+}
+
+func (m *pausingManager) ListConnections() []*xkms.PKCS11Connection {
+	conns := slices.Clone(m.pkcs11MockManager.ListConnections())
+	m.afterList()
+	return conns
+}
+
 func refreshAgainstDisconnect(t *testing.T, refresh func(*PKCS11Service) error) {
 	t.Helper()
 	svc, registry, _ := newStatefulModuleService(t, mockToken(0, "A"), mockToken(3, "B"))
@@ -967,20 +980,21 @@ func refreshAgainstDisconnect(t *testing.T, refresh func(*PKCS11Service) error) 
 	require.NoError(t, err)
 	require.NoError(t, svc.Connect("mod-1", 3, "1234", ""))
 
-	// The registry reports the entry of slot 0 before the refresh registers
-	// slot 3: start the Disconnect there and give it time to finish.
+	// The refresh registers the slots with the connections it read here: start
+	// the Disconnect in between and give it time to finish.
 	disconnected := make(chan error, 1)
-	var once sync.Once
-	registry.Subscribe(func(e backendregistry.Event) {
-		if e.Type != backendregistry.EventRegistered || e.BackendID != "mod-1-slot-0" {
-			return
-		}
-		once.Do(func() {
-			go func() { disconnected <- svc.Disconnect("mod-1", 3) }()
-			time.Sleep(100 * time.Millisecond)
-		})
-	})
+	var started atomic.Bool
+	svc.manager = &pausingManager{
+		pkcs11MockManager: svc.manager.(*pkcs11MockManager),
+		afterList: func() {
+			if started.CompareAndSwap(false, true) {
+				go func() { disconnected <- svc.Disconnect("mod-1", 3) }()
+				time.Sleep(100 * time.Millisecond)
+			}
+		},
+	}
 	require.NoError(t, refresh(svc))
+	require.True(t, started.Load())
 	require.NoError(t, <-disconnected)
 
 	assert.Equal(t, backendregistry.StateOffline, registryStates(registry)["mod-1-slot-3"])
@@ -1112,6 +1126,112 @@ func TestPKCS11Service_RegisterModuleFromConfig_RegistryEntries(t *testing.T) {
 
 // TestPKCS11Service_Close_RegistryEntries verifies that closing the service
 // drops the slot entries and keeps the configured ones.
+// A token goes away only when no request uses one, and no request starts before
+// the hook has taken down what was built on it.
+func TestPKCS11Service_TokenGone_WaitsForRequests(t *testing.T) {
+	calls := map[string]func(*PKCS11Service) error{
+		"Disconnect":       func(svc *PKCS11Service) error { return svc.Disconnect("mod-1", 0) },
+		"UnregisterModule": func(svc *PKCS11Service) error { return svc.UnregisterModule("mod-1") },
+	}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			svc, _, mod := newStatefulModuleService(t, mockToken(0, "A"))
+			_, err := svc.RegisterModule(mod.LibraryPath, "Mock Module")
+			require.NoError(t, err)
+			require.NoError(t, svc.Connect(mod.ID, 0, "123456", ""))
+
+			var gone atomic.Bool
+			mock := svc.manager.(*pkcs11MockManager)
+			disconnect, unload := mock.disconnectFn, mock.unregisterFn
+			mock.disconnectFn = func(moduleID string, slotID uint) error {
+				gone.Store(true)
+				return disconnect(moduleID, slotID)
+			}
+			mock.unregisterFn = func(moduleID string) error {
+				gone.Store(true)
+				mock.listConnectionResult = nil
+				return unload(moduleID)
+			}
+			hooks := 0
+			svc.SetDisconnectHook(func(string, uint) {
+				hooks++
+				if !assert.False(t, svc.inUse.TryRLock(), "a request started before the hook ended") {
+					svc.inUse.RUnlock()
+				}
+			})
+
+			svc.inUse.RLock()
+			done := make(chan error, 1)
+			go func() { done <- call(svc) }()
+			time.Sleep(50 * time.Millisecond)
+			assert.False(t, gone.Load(), "the token went away while a request used it")
+			svc.inUse.RUnlock()
+
+			require.NoError(t, <-done)
+			assert.True(t, gone.Load())
+			assert.Equal(t, 1, hooks)
+		})
+	}
+}
+
+// Close must not hold back the call that has the lock of a module and still
+// needs inUse, or neither ends.
+func TestPKCS11Service_Close_LocksModulesFirst(t *testing.T) {
+	svc, _, mod := newStatefulModuleService(t, mockToken(0, "A"))
+	_, err := svc.RegisterModule(mod.LibraryPath, "Mock Module")
+	require.NoError(t, err)
+
+	unlock := svc.lockManagerID(mod.ID)
+	done := make(chan error, 1)
+	go func() { done <- svc.Close() }()
+	time.Sleep(50 * time.Millisecond)
+	if assert.True(t, svc.inUse.TryLock(), "Close holds inUse while it waits for a module") {
+		svc.inUse.Unlock()
+	}
+	unlock()
+
+	require.NoError(t, <-done)
+}
+
+// A reader of the registry sees every entry of a module or none.
+func TestPKCS11Service_UnregisterModule_EntriesGoInOneStep(t *testing.T) {
+	svc, registry, mod := newStatefulModuleService(t, mockToken(0, "A"), mockToken(1, "B"))
+	configureModule(t, registry, "my-token", mod.LibraryPath)
+	_, err := svc.RegisterModule(mod.LibraryPath, "Mock Module")
+	require.NoError(t, err)
+	require.Len(t, registry.List(), 3)
+
+	var left []int
+	registry.Subscribe(func(e backendregistry.Event) {
+		if e.Type == backendregistry.EventUnregistered {
+			left = append(left, len(registry.List()))
+		}
+	})
+	require.NoError(t, svc.UnregisterModule(mod.ID))
+
+	assert.Equal(t, []int{0, 0, 0}, left)
+}
+
+// A registry that is closed does not keep a module from being removed.
+func TestPKCS11Service_UnregisterModule_RegistryClosed(t *testing.T) {
+	svc, registry, mod := newStatefulModuleService(t, mockToken(0, "A"))
+	_, err := svc.RegisterModule(mod.LibraryPath, "Mock Module")
+	require.NoError(t, err)
+	svc.SetRegistry(&closingRegistry{MemoryRegistry: registry})
+
+	require.NoError(t, svc.UnregisterModule(mod.ID))
+	assert.Empty(t, svc.manager.ListModules())
+}
+
+// closingRegistry is a registry that closes after its entries were read.
+type closingRegistry struct {
+	*backendregistry.MemoryRegistry
+}
+
+func (*closingRegistry) Replace(func(*backendregistry.RegisteredBackend) bool, []*backendregistry.RegisteredBackend) error {
+	return backendregistry.ErrRegistryClosed
+}
+
 func TestPKCS11Service_Close_RegistryEntries(t *testing.T) {
 	svc, registry, _ := newStatefulModuleService(t, mockToken(0, "A"), mockToken(4, "B"))
 	configureModule(t, registry, "my-token", mockLibraryPath)

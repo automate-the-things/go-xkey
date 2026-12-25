@@ -31,6 +31,9 @@ rest of the application (admin area, setup wizard, key operations) to read.
 and `GetModule` accept the ID the manager assigned or the ID of a configured
 backend that uses the same library. The hooks always get the manager's ID.
 
+`Connect`, `Disconnect`, `UnregisterModule` and `Close` wait until no PIV
+request uses a connected token, and hold back new ones until their hooks ended.
+
 A module without a module-level registry entry (one added since the start)
 still has a card: `AdminService.ListBackends` makes it from `ListModules` and
 `ListConnections`, with `library_path`, `slot_count` and, while a slot is
