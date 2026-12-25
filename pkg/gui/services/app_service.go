@@ -737,8 +737,9 @@ func (s *AppService) UpdateIdentity(identity IdentityConfig) error {
 	if cfg == nil {
 		return ErrAppConfigNil
 	}
-	cfg.Identity = identity
-	return s.UpdateConfig(cfg)
+	updated := *cfg
+	updated.Identity = identity
+	return s.UpdateConfig(&updated)
 }
 
 // MinimizeToTray hides the main application window to the system tray.

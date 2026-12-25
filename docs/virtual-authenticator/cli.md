@@ -1,6 +1,6 @@
 # Virtual FIDO2 Authenticator — CLI
 
-> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-12-24
 > Conflicts with this document are defects. Fix them here first.
 
 Binary: `xkey`. Groups: `fido2` (the daemon, token lifecycle, and per-RP
@@ -26,32 +26,67 @@ the barrier password (see below).
 |---|---|---|
 | `--storage` | `memory` | `memory`, `file`, `barrier`; `barrier` needs `xkey barrier init --strategy software` first and a barrier password |
 | `--storage-path` | `~/.xkey/data/fido2` | for `file`; resolved through the shared xkey data-directory chain (`XKEY_HOME`/`XKEY_DATA_DIR`), never the working directory |
-| `--barrier-password-stdin` | `false` | read the barrier password from standard input, for `barrier` |
-| `--barrier-password-file` | `""` | first line of a file; without `--barrier-password-stdin`, `barrier` reads `XKEY_BARRIER_PASSWORD`, which also wins over this flag when set |
+| `--barrier-password-stdin` | `false` | read the barrier password from standard input, for `barrier` and for a sealed phone pairing |
+| `--barrier-password-file` | `""` | first line of a file, for the same two; without `--barrier-password-stdin`, `XKEY_BARRIER_PASSWORD` is read, which also wins over this flag when set |
+
+A phone pairing made while a barrier was in the xkey home is sealed under that
+barrier. `--backend phone` then needs the barrier password with every
+`--storage`, also with `file` and `memory`.
 
 `xkey barrier init` honours `--data-dir` and `XKEY_DATA_DIR`, but `--storage barrier` does not: it opens the barrier in the data
 directory under `XKEY_HOME` (`~/.xkey/data` by default). Initialise the
-barrier there, or `xkey fido2` finds none.
+barrier there, or `xkey fido2` finds none. `xkey barrier init` takes only an
+empty directory or its own, and the daemon puts files of its own in
+`~/.xkey/data` on its first start, with every storage. After that, give the
+barrier an xkey home of its own, as the `setup` and `environment` fields of the
+daemon's warnings do.
+
+**One daemon owns a store.** A second `xkey fido2` on the same `file` or
+`barrier` store does not start: it stops with `fido2: another daemon uses this
+passkey store` and the directory. Stop the first daemon, or give the second
+its own `--storage-path` or, for `barrier`, its own `XKEY_HOME`. `memory` has
+nothing to share. The daemon locks a file beside the store's directory,
+`<directory>.fido2-daemon.lock`, so a new store needs a parent directory the
+daemon can write to. The desktop app, `xkey extension serve` and the offline token
+commands do not take this lock: do not use them on the passkeys of a store
+while a daemon runs on it.
 
 **The default is `memory`, and credentials do not survive a restart.** That is
 fine for a first look and wrong for daily use.
 
-**Only two combinations keep passkeys usable after a restart:** `--storage
-barrier --backend software`, and `--backend phone` with `file` or `barrier`
-storage. `--storage file` keeps
-the PIN and the credential records, but the `software` backend holds its
+**`--storage barrier` keeps passkeys usable after a restart with every
+backend** (`tpm2` passkeys need the same TPM). `--storage file` does so only
+with `--backend phone` or with `--cdp`: otherwise it keeps the PIN and the
+credential records, but the `software` and `tpm2` backends then hold their
 signing keys in memory, so they are lost when the daemon stops and a site no
-longer finds a usable credential. `--backend tpm2` keeps its key blobs in
-memory with every storage, so its credentials do not survive a restart
-either. Pick a working combination before you register anything you care
-about.
+longer finds a usable credential. Pick a working combination before you
+register anything you care about.
+
+When the passkeys will not outlast the daemon, it logs one warning at start,
+`passkeys last for this session only: they stop working when this process
+stops`. The `setup` field is the command to run once, `xkey barrier init
+--strategy software --data-dir '<directory>'`, and `remedy` names the start
+options to use after it: `--storage barrier --barrier-password-file FILE`. When
+the default data directory cannot take a barrier, the directory is
+`~/.xkey/passkeys/data`, and an `environment` field has the variables to start
+the daemon with from then on: `XKEY_HOME='<home>/.xkey/passkeys'`, and
+`XKEY_DATA_DIR` and `XKEY_IPC_SOCKET` with the values the daemon uses now, so
+that its other files and its socket stay where they are. Both fields can be
+copied from the log line as they stand. If a path has a quote or a backslash,
+take the decoded value of the field instead, for example with `jq -r .setup`
+from a JSON log. A phone pairing is in the xkey home too: with `--backend
+phone`, run `xkey device pair` once with the variables set.
 
 **`file` is plaintext at rest; `barrier` is the only encrypted option.**
 go-qrdb's seal barrier is the one at-rest encryption xkey has — there is no
 separate per-credential wrap. Every time `--storage file` opens its store the
-daemon logs one warning naming the exposure and pointing at `xkey barrier
-init`; this is a disclosure, not a refusal, since a plaintext store is a
-legitimate choice for a host that has no barrier password to manage.
+daemon logs one warning naming the exposure, the `setup` command and the start
+options that encrypt new passkeys, `--storage barrier --barrier-password-file
+FILE`; `xkey barrier init` alone changes nothing for the daemon. Passkeys
+already in the file store stay there as they are, and no command moves them to
+the barrier: register them again. The warning is a disclosure, not a refusal,
+since a plaintext store is a legitimate choice for a host that has no barrier
+password to manage.
 `--storage memory` never writes to disk and never carries the warning.
 
 ### Where the keys live
@@ -169,7 +204,9 @@ browser hangs until the timeout.
 | `--cdp-host` | `localhost` |
 | `--cdp-port` | `9222` |
 
-Anything that can reach that debugging port can drive the authenticator.
+Anything that can reach that debugging port can drive the authenticator. With
+`--cdp` the browser holds the keys and nobody is asked for a touch or a PIN —
+see [`user.md`](user.md#testing-in-a-browser-without-the-device).
 
 ## `xkey fido2 status`
 
@@ -341,7 +378,7 @@ on the first start only; once the store holds a PIN the daemon refuses it.
 `xkey tpm install` first, takes a Platform SRK PIN you enrolled with
 `xkey tpm srk enroll` from `--pin-stdin`, `--pin-file` or `XKEY_PIN` (use
 `--pin-file` or `XKEY_PIN` when standard input carries `--set-pin-stdin`),
-and does not keep its keys across a restart with any storage.
+and keeps its keys across a restart only with `--storage barrier`.
 
 For an agent or CI, the same but with `--require-touch=false` and
 `--notify none`, and the PIN sent with each ceremony — because there is nobody
@@ -358,8 +395,8 @@ opened.
 The multiprotocol parity runner in `go-xkms` covers `xkmsctl`, not `xkey`.
 Coverage here is the `go-xkms/pkg/fido2/authenticator` unit suites, the Playwright
 browser specs via the CDP bridge,
-`go-xkms/test/integration/{webauthn-browser,logins}`, and this repository's
-`test/integration/fido2` (`make integration-test-fido2`). That suite starts
+`go-xkms/test/integration/webauthn-browser`, and this repository's
+`test/xkmsd/logins` and `test/integration/fido2` (`make integration-test-fido2`). That suite starts
 `xkey fido2`, registers a credential through its virtual device, signs with it
 and checks the signature with the registered public key, with the `software`
 backend and no PIN. These tests need `/dev/uhid` and `fido2-token`.

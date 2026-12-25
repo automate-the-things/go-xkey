@@ -94,7 +94,7 @@ func TestClient_GetCredentials_Success(t *testing.T) {
 	require.Len(t, creds, 1)
 	assert.Equal(t, "c1", creds[0].CredentialID)
 	assert.Equal(t, "a.com", creds[0].RpID)
-	assert.Equal(t, 3, creds[0].SignCount)
+	assert.Equal(t, int64(3), creds[0].SignCount)
 	assert.True(t, creds[0].IsResidentCredential)
 }
 

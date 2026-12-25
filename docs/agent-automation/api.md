@@ -73,6 +73,7 @@ func NewAutoGrantHandler() *AutoGrantHandler
 
 // pkg/presence
 func NewSocketHandler(notifier notify.Notifier, logger *slog.Logger) *SocketHandler
+func NewSocketHandlerWith(makeNotifier func(*SocketHandler) (notify.Notifier, error), logger *slog.Logger) (*SocketHandler, error)
 ```
 
 A programmatic device names `NewAutoGrantHandler()` at its own construction
