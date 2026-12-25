@@ -497,11 +497,12 @@ var (
 
 // requireDataDirOnVolume returns errDataDirOffVolume when the xKey home is an
 // encrypted volume and dir, with symlinks resolved, does not lie in it. With
-// plain storage every directory is accepted. It creates nothing.
+// plain storage every directory is accepted, and with no home too; a home that
+// cannot be looked up is an error. It creates nothing.
 func requireDataDirOnVolume(dir string) error {
 	home, err := xhome.ResolvePlanned()
 	if errors.Is(err, xhome.ErrHomeNotResolved) {
-		return nil // no home, so no volume
+		return services.CheckHomeMissing(err) // no home, so no volume
 	}
 	if err != nil {
 		return err

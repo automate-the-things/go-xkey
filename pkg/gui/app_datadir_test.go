@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -181,6 +182,18 @@ func TestRequireDataDirOnVolume_HomeStates(t *testing.T) {
 		t.Setenv("XKEY_HOME", "")
 		t.Setenv("HOME", "")
 		assert.NoError(t, requireDataDirOnVolume(dir))
+	})
+	t.Run("home cannot be looked up", func(t *testing.T) {
+		t.Setenv("XKEY_HOME", "")
+		t.Setenv("HOME", t.TempDir())
+		home := filepath.Join(os.Getenv("HOME"), ".xkey")
+		require.NoError(t, os.Symlink(home, home))
+		err := requireDataDirOnVolume(dir)
+		require.ErrorIs(t, err, xhome.ErrHomeNotResolved)
+		assert.ErrorIs(t, err, syscall.ELOOP)
+		t.Setenv("XKEY_DATA_DIR", dir)
+		_, err = dataDir()
+		assert.ErrorIs(t, err, syscall.ELOOP, "the override is not accepted")
 	})
 	t.Run("home cannot be resolved", func(t *testing.T) {
 		gone := filepath.Join(t.TempDir(), "gone")
