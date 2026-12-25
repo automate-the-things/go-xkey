@@ -87,10 +87,12 @@ func NewPKCS11IPCHandler(
 }
 
 // recordCertificateKey records pub as the key of the certificate slot gave out.
+// A token gives the certificate of a slot for either spelling, so slot counts as
+// the lower-case ID that a sign request names.
 func (h *PKCS11IPCHandler) recordCertificateKey(slot string, pub crypto.PublicKey) {
 	h.certKeysMu.Lock()
 	defer h.certKeysMu.Unlock()
-	h.certKeys[slot] = pub
+	h.certKeys[strings.ToLower(slot)] = pub
 }
 
 // checkCertificateKey returns an error if slot gave out a certificate of
@@ -98,7 +100,7 @@ func (h *PKCS11IPCHandler) recordCertificateKey(slot string, pub crypto.PublicKe
 func (h *PKCS11IPCHandler) checkCertificateKey(slot string, pub crypto.PublicKey) error {
 	h.certKeysMu.Lock()
 	defer h.certKeysMu.Unlock()
-	if given, ok := h.certKeys[slot]; ok && !samePublicKey(given, pub) {
+	if given, ok := h.certKeys[strings.ToLower(slot)]; ok && !samePublicKey(given, pub) {
 		return &WrappedError{Msg: "piv_service: key of slot " + slot, Err: ipc.ErrPIVKeyChanged}
 	}
 	return nil

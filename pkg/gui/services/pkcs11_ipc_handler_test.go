@@ -739,6 +739,33 @@ func TestPKCS11IPCHandler_PIVWithoutBackend_KeyChangedAfterTheCertificate(t *tes
 	f.requireSlot(t, "", "9a", inSoftware)
 }
 
+func TestPKCS11IPCHandler_PIVWithoutBackend_KeyChangedAfterAnUpperCaseSlot(t *testing.T) {
+	f := newPIVIPCFixture(t)
+	f.listModuleTokens(t, "token a")
+	token := f.connectModuleToken(t, 0, "token a")
+	first := token.fillSlot(t, "9a", "first", "9a")
+	token.bySlot["9a"] = "first"
+	f.piv.SetBackend("module-slot-0")
+	cert, err := f.certificate(t, "", "9A")
+	require.NoError(t, err)
+	assert.True(t, first.Equal(cert))
+	data := []byte("signed over ipc")
+	signature, err := f.signature(t, "", "piv-9a", data)
+	require.NoError(t, err)
+	assert.True(t, verifiesWith(first, data, signature))
+
+	delete(token.slots, "first")
+	second := token.fillSlot(t, "9a", "second", "9a")
+	token.bySlot["9a"] = "second"
+	_, err = f.signature(t, "", "piv-9a", data)
+	require.ErrorIs(t, err, ipc.ErrPIVKeyChanged)
+	_, err = f.certificate(t, "", "9A")
+	require.NoError(t, err)
+	signature, err = f.signature(t, "", "piv-9a", data)
+	require.NoError(t, err)
+	assert.True(t, verifiesWith(second, data, signature))
+}
+
 // TestPKCS11IPCHandler_PIVWithoutBackend_KeyReplacedWhileSigning puts a new key
 // with the same name in the slot after each lookup of a signer in turn.
 func TestPKCS11IPCHandler_PIVWithoutBackend_KeyReplacedWhileSigning(t *testing.T) {
