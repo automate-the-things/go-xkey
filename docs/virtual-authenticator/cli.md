@@ -395,8 +395,8 @@ opened.
 The multiprotocol parity runner in `go-xkms` covers `xkmsctl`, not `xkey`.
 Coverage here is the `go-xkms/pkg/fido2/authenticator` unit suites, the Playwright
 browser specs via the CDP bridge,
-`go-xkms/test/integration/{webauthn-browser,logins}`, and this repository's
-`test/integration/fido2` (`make integration-test-fido2`). That suite starts
+`go-xkms/test/integration/webauthn-browser`, and this repository's
+`test/xkmsd/logins` and `test/integration/fido2` (`make integration-test-fido2`). That suite starts
 `xkey fido2`, registers a credential through its virtual device, signs with it
 and checks the signature with the registered public key, with the `software`
 backend and no PIN. These tests need `/dev/uhid` and `fido2-token`.
