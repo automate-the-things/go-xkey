@@ -24,6 +24,8 @@ var (
 	ErrMissingClientID = errors.New("aws: client ID is required")
 
 	// ErrMissingDPoPKey is returned when DPoP key is required but not provided.
+	// That includes a KeyHolder of a hardware kind that gives a software key,
+	// or a key without the reference that finds it again.
 	ErrMissingDPoPKey = errors.New("aws: DPoP key is required for token requests")
 
 	// ErrTokenRequestFailed is returned when the token request fails.
@@ -75,15 +77,22 @@ var (
 	ErrRefreshFailed = errors.New("aws: credential refresh failed")
 
 	// ErrUnknownDPoPKeyKind is returned for a DPoP key kind that is not one
-	// of the KeyKind constants.
+	// of the KeyKind constants, and for a KeyHolder that claims a hardware
+	// kind but was not made by this package.
 	ErrUnknownDPoPKeyKind = errors.New("aws: unknown DPoP key kind")
 
 	// ErrDPoPKeyUnavailable is matched by every KeyUnavailableError.
 	ErrDPoPKeyUnavailable = errors.New("aws: DPoP key is unavailable")
 
 	// ErrInvalidDPoPPublicKey is returned for a public key that is not a
-	// point on P-256, the only curve a DPoP proof is signed on here.
+	// point on P-256, the only curve a DPoP proof is signed on here, and for
+	// a proof whose header holds anything but its type, its algorithm and
+	// exactly such a key. Such a proof is never sent.
 	ErrInvalidDPoPPublicKey = errors.New("aws: DPoP public key is not a valid P-256 key")
+
+	// ErrDPoPKeyMismatch is returned when a DPoP key does not sign for the
+	// public key its KeyHolder names.
+	ErrDPoPKeyMismatch = errors.New("aws: DPoP key does not match the public key it is known by")
 )
 
 // KeyUnavailableError reports that the hardware that holds, or was to hold, a

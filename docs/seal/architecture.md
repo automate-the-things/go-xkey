@@ -226,7 +226,9 @@ open) that records its own `backend_id`. A blob's protection is:
   unseal; each tpm2 blob is sealed as its own object (`xkey-sealed-<id>`), so
   each keeps its own policy binding, and a blob sealed locally under a named
   policy is recorded against it, so the policy cannot be deleted while the
-  blob exists (deleting the blob removes the record);
+  blob exists (deleting the blob removes the object and the record; when a
+  new blob cannot be saved, both are removed again; a blob whose record
+  cannot be read is not deleted);
 - plus an optional **password**: on the tpm2 backend the sealed object's
   TPM authorization value (with a policy, the policy's password branch,
   which still unseals after the PCRs change); on other backends a software

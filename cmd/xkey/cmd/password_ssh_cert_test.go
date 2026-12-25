@@ -14,14 +14,17 @@
 package cmd
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/pem"
 	"errors"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -76,6 +79,31 @@ func samplePassword(name string) *xkms.StaticPassword {
 		URL:      "https://example.com",
 		Notes:    "rotate quarterly",
 	}
+}
+
+// storedPasswordNames returns the names of the entries left in the store.
+func storedPasswordNames(t *testing.T, storePath string) []string {
+	t.Helper()
+
+	store, err := openPasswordStore(storePath)
+	require.NoError(t, err)
+	entries, err := store.List()
+	require.NoError(t, err)
+	require.NoError(t, store.Close())
+
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name)
+	}
+	return names
+}
+
+// captureStderr gives cmd an error writer of its own and returns a function
+// that reads what was written to it.
+func captureStderr(cmd *cobra.Command) func() string {
+	var buf bytes.Buffer
+	cmd.SetErr(&buf)
+	return buf.String
 }
 
 func TestRunPasswordList_EmptyStore(t *testing.T) {
@@ -182,13 +210,193 @@ func TestRunPasswordRemove_ConfirmedDeletion(t *testing.T) {
 	assert.Contains(t, listBuf.String(), "No passwords found.")
 }
 
-func TestRunPasswordRemove_UnknownNameIsSkippedNotFatal(t *testing.T) {
+func TestRunPasswordRemove_UnknownNameFailsAfterRemovingTheOthers(t *testing.T) {
 	cmd, buf, store := passwordTestCmd(t)
 	addTestPassword(t, store, samplePassword("DatabaseProd"))
 	require.NoError(t, setFlagForTest(t, cmd.Flags(), "force", "true"))
+	stderr := captureStderr(cmd)
 
-	require.NoError(t, runPasswordRemove(cmd, []string{"absent", "DatabaseProd"}))
+	err := runPasswordRemove(cmd, []string{"absent", "DatabaseProd"})
+	require.ErrorIs(t, err, ErrPasswordDeleteFailed)
+	assert.ErrorIs(t, err, xkms.ErrStaticPasswordNotFound)
+	assert.Equal(t, "password: failed to delete password: entries not removed: 1", err.Error(),
+		"a removed entry is not a failure")
+	assert.Contains(t, stderr(), "  absent: ")
+	assert.NotContains(t, stderr(), "DatabaseProd", "a removed entry is not a failure")
 	assert.Contains(t, buf.String(), "Removed: DatabaseProd")
+	assert.Empty(t, storedPasswordNames(t, store))
+}
+
+// TestRunPasswordRemove_EachFailureIsPrintedOnce checks that a failure is named
+// on the error writer of the command only, on one line: main prints the
+// returned error after it.
+func TestRunPasswordRemove_EachFailureIsPrintedOnce(t *testing.T) {
+	cmd, _, _ := passwordTestCmd(t)
+	require.NoError(t, setFlagForTest(t, cmd.Flags(), "force", "true"))
+	stderr := captureStderr(cmd)
+
+	names := []string{"absent-one", "absent-two", "absent\nthree"}
+	err := runPasswordRemove(cmd, names)
+	require.ErrorIs(t, err, ErrPasswordDeleteFailed)
+	assert.Equal(t, "password: failed to delete password: entries not removed: 3", err.Error())
+
+	var removeErr *passwordRemoveError
+	require.ErrorAs(t, err, &removeErr)
+	require.Len(t, removeErr.failures, len(names))
+	for i, name := range names {
+		assert.ErrorIs(t, err, removeErr.failures[i])
+		assert.ErrorIs(t, removeErr.failures[i], xkms.ErrStaticPasswordNotFound)
+		var storeErr *PasswordStoreError
+		require.ErrorAs(t, removeErr.failures[i], &storeErr)
+		assert.Equal(t, name, storeErr.Message)
+	}
+
+	lines := strings.Split(strings.TrimSpace(stderr()), "\n")
+	require.Len(t, lines, len(names), "one line on standard error for each failed name")
+	assert.Contains(t, lines[0], "absent-one")
+	assert.Contains(t, lines[1], "absent-two")
+	assert.Contains(t, lines[2], `absent\nthree: `)
+}
+
+// TestRunPasswordRemove_KeptEntryWithLineBreakIsOneLine checks the two
+// failures of an entry that exists: no answer, and a refused deletion.
+func TestRunPasswordRemove_KeptEntryWithLineBreakIsOneLine(t *testing.T) {
+	const name = "Database\nProd"
+	tests := []struct {
+		force string
+		want  string
+		cause error
+	}{
+		{force: "false", want: `  Database\nProd: failed to read input: EOF`, cause: io.EOF},
+		{force: "true", want: `  Database\nProd: ` + xkms.ErrStaticPasswordReadOnly.Error(), cause: xkms.ErrStaticPasswordReadOnly},
+	}
+	for _, tt := range tests {
+		t.Run("force="+tt.force, func(t *testing.T) {
+			cmd, _, store := passwordTestCmd(t)
+			pinned := samplePassword(name)
+			pinned.ReadOnly = true
+			addTestPassword(t, store, pinned)
+			require.NoError(t, setFlagForTest(t, cmd.Flags(), "force", tt.force))
+			pipeStdin(t, "")
+			stderr := captureStderr(cmd)
+
+			err := runPasswordRemove(cmd, []string{name})
+			require.ErrorIs(t, err, tt.cause)
+			var storeErr *PasswordStoreError
+			require.ErrorAs(t, err, &storeErr)
+			assert.Contains(t, storeErr.Message, name, "the error keeps the name as it was given")
+			assert.Equal(t, tt.want+"\n", stderr())
+		})
+	}
+}
+
+func TestPrintRemoveFailure_EscapesNameAndCause(t *testing.T) {
+	var buf bytes.Buffer
+	printRemoveFailure(&buf, "a\r\n\x1b[31m\u0085\u2028b", "one\ntwo\tthree")
+	assert.Equal(t, `  a\r\n\x1b[31m\u0085\u2028b: one\ntwo\tthree`+"\n", buf.String())
+
+	// Text without control characters is printed as it is, as before.
+	buf.Reset()
+	printRemoveFailure(&buf, `Büro "A"\n 日本`, "not found")
+	assert.Equal(t, `  Büro "A"\n 日本: not found`+"\n", buf.String())
+}
+
+func TestRunPasswordRemove_UnreadableAnswerFails(t *testing.T) {
+	cmd, _, store := passwordTestCmd(t)
+	addTestPassword(t, store, samplePassword("DatabaseProd"))
+	pipeStdin(t, "")
+	stderr := captureStderr(cmd)
+
+	err := runPasswordRemove(cmd, []string{"DatabaseProd"})
+	require.ErrorIs(t, err, ErrPasswordDeleteFailed)
+	assert.ErrorIs(t, err, io.EOF)
+	assert.NotContains(t, err.Error(), "DatabaseProd")
+	assert.Equal(t, "  DatabaseProd: failed to read input: EOF\n", stderr())
+	assert.Equal(t, []string{"DatabaseProd"}, storedPasswordNames(t, store))
+}
+
+// TestRunPasswordRemove_FinalAnswerWithoutNewline checks that a refusal needs
+// no newline. The cases y and yes guard older behaviour: input that ends
+// before the newline does not confirm a removal.
+func TestRunPasswordRemove_FinalAnswerWithoutNewline(t *testing.T) {
+	tests := []struct {
+		answer     string
+		unfinished bool
+	}{
+		{answer: "no"},
+		{answer: "n"},
+		{answer: "maybe"},
+		{answer: "y", unfinished: true},
+		{answer: "yes", unfinished: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.answer, func(t *testing.T) {
+			cmd, buf, store := passwordTestCmd(t)
+			addTestPassword(t, store, samplePassword("DatabaseProd"))
+			pipeStdin(t, tt.answer)
+			stderr := captureStderr(cmd)
+
+			err := runPasswordRemove(cmd, []string{"DatabaseProd"})
+			assert.Equal(t, []string{"DatabaseProd"}, storedPasswordNames(t, store))
+			assert.NotContains(t, buf.String(), "Removed")
+			if tt.unfinished {
+				require.ErrorIs(t, err, ErrPasswordDeleteFailed)
+				assert.ErrorIs(t, err, io.EOF)
+				assert.Equal(t, "  DatabaseProd: failed to read input: EOF\n", stderr())
+				assert.NotContains(t, buf.String(), "Skipped")
+				return
+			}
+			require.NoError(t, err)
+			assert.Empty(t, stderr())
+			assert.Contains(t, buf.String(), "Skipped DatabaseProd")
+		})
+	}
+}
+
+// TestReadRemoveAnswer_ReadErrorAfterTextFails guards behaviour that is older
+// than readRemoveAnswer: text that comes with a read error other than io.EOF
+// is not an answer. Only the refusal shows that the kind of the error counts:
+// a yes without a newline fails with every error.
+func TestReadRemoveAnswer_ReadErrorAfterTextFails(t *testing.T) {
+	for _, answer := range []string{"yes", "no"} {
+		t.Run(answer, func(t *testing.T) {
+			input := io.MultiReader(strings.NewReader(answer), iotest.ErrReader(io.ErrUnexpectedEOF))
+
+			confirmed, err := readRemoveAnswer(bufio.NewReader(input))
+			require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+			assert.False(t, confirmed)
+		})
+	}
+}
+
+func TestRunPasswordRemove_RefusedDeletionFails(t *testing.T) {
+	cmd, buf, store := passwordTestCmd(t)
+	pinned := samplePassword("Pinned")
+	pinned.ReadOnly = true
+	addTestPassword(t, store, pinned)
+	addTestPassword(t, store, samplePassword("DatabaseProd"))
+	require.NoError(t, setFlagForTest(t, cmd.Flags(), "force", "true"))
+	stderr := captureStderr(cmd)
+
+	err := runPasswordRemove(cmd, []string{"Pinned", "DatabaseProd"})
+	require.ErrorIs(t, err, ErrPasswordDeleteFailed)
+	assert.ErrorIs(t, err, xkms.ErrStaticPasswordReadOnly)
+	assert.NotContains(t, err.Error(), "Pinned")
+	assert.Contains(t, stderr(), "  Pinned: ")
+	assert.Contains(t, buf.String(), "Removed: DatabaseProd")
+	assert.Equal(t, []string{"Pinned"}, storedPasswordNames(t, store))
+}
+
+func TestRunPasswordRemove_AllNamesRemovedSucceeds(t *testing.T) {
+	cmd, buf, store := passwordTestCmd(t)
+	addTestPassword(t, store, samplePassword("DatabaseProd"))
+	addTestPassword(t, store, samplePassword("WiFi"))
+	pipeStdin(t, "y\nyes\n")
+
+	require.NoError(t, runPasswordRemove(cmd, []string{"DatabaseProd", "WiFi"}))
+	assert.Contains(t, buf.String(), "Removed: DatabaseProd")
+	assert.Contains(t, buf.String(), "Removed: WiFi")
+	assert.Empty(t, storedPasswordNames(t, store))
 }
 
 func TestRunPasswordType_RequiresName(t *testing.T) {
@@ -302,7 +510,7 @@ func TestRunSSHProfileAdd_LocalIdentityImpliesLocalKeySource(t *testing.T) {
 	require.NoError(t, setFlagForTest(t, add.Flags(), "identity", "~/.ssh/id_ed25519"))
 	require.NoError(t, runSSHProfileAdd(add, nil))
 
-	store, closeStore, err := xkeyProfileStore()
+	store, closeStore, err := xkeyProfileStore(nil)
 	require.NoError(t, err)
 	defer closeStore()
 	p, err := store.Get("legacy")
@@ -329,7 +537,7 @@ func TestRunSSHProfileAdd_SSHConfigAliasWithoutHostIsRejectedByTheStore(t *testi
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "host is required")
 
-	store, closeStore, err := xkeyProfileStore()
+	store, closeStore, err := xkeyProfileStore(nil)
 	require.NoError(t, err)
 	defer closeStore()
 	_, err = store.Get("legacy")
@@ -356,7 +564,7 @@ func TestRunSSHProfileMove_RequiresFolder(t *testing.T) {
 func TestXKeyHostKeyStore_OpensUnderResolvedHome(t *testing.T) {
 	withCLIHome(t)
 
-	store, closeStore, err := xkeyHostKeyStore()
+	store, closeStore, err := xkeyHostKeyStore(nil)
 	require.NoError(t, err)
 	defer closeStore()
 	require.NotNil(t, store)

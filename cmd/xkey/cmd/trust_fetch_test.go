@@ -369,6 +369,65 @@ func TestTrustImportPlatform_WrapsFailures(t *testing.T) {
 	})
 }
 
+// TestTrustFetch_PinMismatchKeepsStore checks that a well-formed pin of another
+// key stops both commands, and that the trust store keeps what it held.
+func TestTrustFetch_PinMismatchKeepsStore(t *testing.T) {
+	tests := []struct {
+		name string
+		cmd  func() *cobra.Command
+		arg  func(srv *httptest.Server) string
+		want error
+	}{
+		{
+			name: "fetch",
+			cmd:  newFetchTestCmd,
+			arg:  func(srv *httptest.Server) string { return srv.URL + xkms.TrustFetcherDefaultBundlePath },
+			want: ErrTrustFetchFailed,
+		},
+		{
+			name: "import-platform",
+			cmd:  newImportPlatformTestCmd,
+			arg:  func(srv *httptest.Server) string { return strings.TrimPrefix(srv.URL, "https://") },
+			want: ErrTrustImportPlatformFailed,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			held, _ := makeFetchCA(t)
+			_, bundlePEM := makeFetchCA(t)
+			srv := startFetchServer(t, bundlePEM)
+			storeDir := configureTrustStorePath(t)
+
+			before, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: storeDir})
+			require.NoError(t, err)
+			require.NoError(t, before.AddCertificateWithOptions(held, truststore.BootstrapImportOptions("held.example.com")))
+			require.NoError(t, before.Close())
+
+			// The pin of another certificate has the right form, 64 hex digits.
+			pin := xkms.TrustFetcherSPKIHash(held)
+			require.Len(t, pin, 64)
+			require.NotEqual(t, tlsServerPin(t, srv), pin)
+
+			tcmd := tt.cmd()
+			tcmd.SetOut(&bytes.Buffer{})
+			tcmd.SetErr(&bytes.Buffer{})
+			require.NoError(t, setFlagForTest(t, tcmd.Flags(), "spki-pin", pin))
+
+			err = tcmd.RunE(tcmd, []string{tt.arg(srv)})
+			require.ErrorIs(t, err, tt.want)
+			assert.Contains(t, err.Error(), "mismatch")
+
+			after, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: storeDir})
+			require.NoError(t, err)
+			defer after.Close()
+			certs, err := after.Certificates()
+			require.NoError(t, err)
+			require.Len(t, certs, 1)
+			assert.Equal(t, truststore.Fingerprint(held), truststore.Fingerprint(certs[0]))
+		})
+	}
+}
+
 // --- certIsSelfSigned helper ---
 
 func TestCertIsSelfSigned(t *testing.T) {

@@ -71,9 +71,10 @@ type LoginResult struct {
 	TokenResponse *TokenResponse
 
 	// DPoPKey is the key of this login when KeyKind is KeyKindSoftware, and
-	// nil otherwise. It must be persisted alongside the refresh token to
-	// refresh credentials later, since AWS binds the refresh token to the
-	// key that requested it.
+	// nil otherwise. AWS binds the refresh token to the key that requested
+	// it, so a later refresh needs that key again. For KeyKindSoftware, store
+	// DPoPKey with the refresh token, also when KeyRef is set. For KeyKindTPM
+	// and KeyKindPhone, store KeyKind, KeyRef and KeyThumbprint instead.
 	DPoPKey *oidc.DPoPKey
 
 	// Key signs with the key of this login, whatever its kind.
@@ -82,9 +83,11 @@ type LoginResult struct {
 	// KeyKind says what holds the key of this login.
 	KeyKind KeyKind
 
-	// KeyRef is the reference LoginOptions.KeyHolder finds the key by for a
-	// later refresh. It is persisted in place of the key, and is empty when
-	// Login generated the key itself.
+	// KeyRef is the reference by which RefreshKey of LoginOptions.KeyHolder
+	// finds the key again. For KeyKindTPM and KeyKindPhone it is never empty,
+	// and a later refresh needs it, because the key cannot be stored. For
+	// KeyKindSoftware it is whatever the holder gave, empty without a holder,
+	// and does not replace DPoPKey.
 	KeyRef string
 
 	// KeyThumbprint is the RFC 7638 thumbprint of the key's public half.
@@ -133,6 +136,7 @@ func Login(ctx context.Context, opts LoginOptions, onAuthURL func(authURL string
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrLoginFailed, Cause: err}
 	}
+	client.keyThumbprint = key.thumbprint
 
 	codeVerifier, err := oidc.GenerateCodeVerifier()
 	if err != nil {
