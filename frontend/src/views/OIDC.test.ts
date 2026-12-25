@@ -141,6 +141,17 @@ describe('OIDC view', () => {
     expect(view.queryByText('No Active Tokens')).not.toBeInTheDocument();
   });
 
+  it('shows a failed provider load in place of an empty token list', async () => {
+    const oidc = installMock();
+    oidc.ListProviders.mockRejectedValue('providers unreadable');
+    oidc.ListTokens.mockResolvedValue([]);
+    const view = render(OIDC);
+    await loaded(oidc);
+    await fireEvent.click(view.getByRole('tab', { name: 'Tokens' }));
+    expect(view.getByRole('alert')).toHaveTextContent('providers unreadable');
+    expect(view.queryByText('No Active Tokens')).not.toBeInTheDocument();
+  });
+
   it('loads the tokens again after a login that follows a failed token load', async () => {
     const oidc = installMock();
     oidc.ListProviders.mockResolvedValue([provider]);
