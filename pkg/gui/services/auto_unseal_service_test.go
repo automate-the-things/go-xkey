@@ -1179,6 +1179,26 @@ func TestAutoUnsealService_Enable_UnknownOutcomeWithoutAnOldBlob(t *testing.T) {
 	assert.NotContains(t, err.Error(), "old blob")
 }
 
+// The audit log is a file too. Its failed write says nothing about the
+// configuration file, which may have been replaced.
+func TestAutoUnsealService_Enable_UnknownOutcomeWithALostEvent(t *testing.T) {
+	sealSvc, _ := newFaultySealService(t)
+	mc := passphraseSealMockClient()
+	sealSvc.SetClientFunc(func() xkms.Client { return mc })
+	saveErr := errors.Join(fsutil.ErrWriteFile, &os.LinkError{Op: "rename", Err: syscall.EIO})
+	autoSvc, appSvc := newAutoUnsealAppSvc(sealSvc, testConfigData(), func() error { return saveErr })
+	appSvc.SetAuditLogger(newFailingAuditStore(t, &fs.PathError{Op: "write", Path: "audit.log", Err: syscall.ENOSPC}))
+
+	_, err := autoSvc.Enable("strongpassphrase", "", string(xkms.BackendTypeSoftware))
+	assert.ErrorIs(t, err, errAutoUnsealConfigUncertain)
+	assert.ErrorIs(t, err, syscall.EIO)
+	assert.ErrorIs(t, err, syscall.ENOSPC)
+	assert.ErrorContains(t, err, "rename")
+	blobs, err := sealSvc.ListBlobs()
+	require.NoError(t, err)
+	assert.Len(t, blobs, 2, "the new blob stays next to the one stored before")
+}
+
 func TestAutoUnsealService_Reseal_ReportsAnOldBlobThatIsLeft(t *testing.T) {
 	errAudit := errors.New("test audit fault")
 	for name, auditErr := range map[string]error{"saved": nil, "saved without its event": errAudit} {

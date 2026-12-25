@@ -21,6 +21,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/config"
 )
 
@@ -139,6 +142,62 @@ func TestAppService_UpdateConfig_AuditError(t *testing.T) {
 			assert.Equal(t, "light", svc.GetConfig().Theme)
 		})
 	}
+}
+
+// failingAuditSink is an audit sink whose every write fails.
+type failingAuditSink struct {
+	xkms.QRDBNodeAuditLogger
+	err error
+}
+
+func (s failingAuditSink) Emit(context.Context, xkms.QRDBNodeAuditEvent) error { return s.err }
+
+// newFailingAuditStore returns the audit store of the application over a sink
+// whose every write fails with err.
+func newFailingAuditStore(t *testing.T, err error) *audit.QRDBStore {
+	t.Helper()
+	store, storeErr := audit.NewQRDBStore(failingAuditSink{err: err})
+	require.NoError(t, storeErr)
+	return store
+}
+
+// The audit store of the application returns the error of a lost event for
+// every change of the auto-unseal settings, and only for those.
+func TestAppService_UpdateConfig_LostEventInTheAuditStore(t *testing.T) {
+	errSink := errors.New("test sink fault")
+	tests := map[string]struct {
+		change   func(cfg *GUIConfigData)
+		reported bool
+	}{
+		"enabled":     {reported: true, change: func(cfg *GUIConfigData) { cfg.AutoUnsealEnabled = true }},
+		"blob":        {reported: true, change: func(cfg *GUIConfigData) { cfg.AutoUnsealBlobID = "new" }},
+		"policy":      {reported: true, change: func(cfg *GUIConfigData) { cfg.AutoUnsealTPMPolicy = "boot" }},
+		"backend":     {reported: true, change: func(cfg *GUIConfigData) { cfg.AutoUnsealBackend = "tpm2" }},
+		"other field": {change: func(cfg *GUIConfigData) { cfg.Theme = "dark" }},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			svc := NewAppService(&GUIConfigData{})
+			svc.SetAuditLogger(newFailingAuditStore(t, errSink))
+			cfg := &GUIConfigData{}
+			tt.change(cfg)
+
+			err := svc.UpdateConfig(cfg)
+			assert.Same(t, cfg, svc.GetConfig())
+			if !tt.reported {
+				assert.NoError(t, err)
+				return
+			}
+			assert.ErrorIs(t, err, ErrAppConfigEventFailed)
+			assert.ErrorIs(t, err, errSink)
+			assert.Len(t, configChangedFields(&GUIConfigData{}, cfg), 1, "the event names the field")
+		})
+	}
+}
+
+func TestConfigUpdateOperation_WithoutAnOldConfig(t *testing.T) {
+	assert.Equal(t, audit.OpConfigUpdated, configUpdateOperation(nil, &GUIConfigData{Theme: "dark"}))
+	assert.Equal(t, opAutoUnsealConfigUpdated, configUpdateOperation(nil, &GUIConfigData{AutoUnsealBlobID: "new"}))
 }
 
 func TestAppService_GetTheme(t *testing.T) {

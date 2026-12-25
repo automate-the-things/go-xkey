@@ -473,6 +473,11 @@ func (s *AutoUnsealService) configMayBeSaved(blobID string, saveErr error) bool 
 	if cfg := s.configFunc(); cfg != nil && cfg.AutoUnsealBlobID == blobID {
 		return true
 	}
+	var notSaved *configNotSavedError
+	if errors.As(saveErr, &notSaved) {
+		// The audit error says nothing about the configuration file.
+		saveErr = notSaved.saveErr
+	}
 	if !errors.Is(saveErr, fsutil.ErrWriteFile) {
 		return false
 	}

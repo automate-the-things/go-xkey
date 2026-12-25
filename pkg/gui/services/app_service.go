@@ -494,26 +494,67 @@ func (s *AppService) GetConfig() *GUIConfigData {
 // the registered ConfigUpdater callback. An error that matches
 // ErrAppConfigEventFailed means that cfg is in use and saved, and that only
 // its audit event was not written; after any other error it is not in use.
+// The audit store reports a lost event only for a change of the auto-unseal
+// settings, which has its own operation.
 func (s *AppService) UpdateConfig(cfg *GUIConfigData) error {
 	if cfg == nil {
 		return ErrAppConfigNil
 	}
+	old := s.config.Load()
+	op := configUpdateOperation(old, cfg)
 	if s.configUpdater != nil {
 		if err := s.configUpdater(cfg); err != nil {
-			if auditErr := s.logConfigEvent(audit.OpConfigUpdated, false, err, nil); auditErr != nil {
-				return errors.Join(err, auditErr)
+			if auditErr := s.logConfigEvent(op, false, err, nil); auditErr != nil {
+				return &configNotSavedError{saveErr: err, auditErr: auditErr}
 			}
 			return err
 		}
 	}
-	old := s.config.Load()
 	s.config.Store(cfg)
-	if auditErr := s.logConfigEvent(audit.OpConfigUpdated, true, nil, map[string]any{
+	if auditErr := s.logConfigEvent(op, true, nil, map[string]any{
 		"changed_fields": configChangedFields(old, cfg),
 	}); auditErr != nil {
 		return &SentinelCauseError{Sentinel: ErrAppConfigEventFailed, Cause: auditErr}
 	}
 	return nil
+}
+
+// opAutoUnsealConfigUpdated is the audit operation of a configuration update
+// that changes the auto-unseal settings. Unlike audit.OpConfigUpdated it is a
+// security event, so the audit store returns the error of a lost event.
+const opAutoUnsealConfigUpdated audit.OperationType = "auto_unseal_config_updated"
+
+// configUpdateOperation returns the audit operation of the update from old,
+// which may be nil, to cfg.
+func configUpdateOperation(old, cfg *GUIConfigData) audit.OperationType {
+	if old == nil {
+		old = &GUIConfigData{}
+	}
+	if old.AutoUnsealEnabled != cfg.AutoUnsealEnabled ||
+		old.AutoUnsealBlobID != cfg.AutoUnsealBlobID ||
+		old.AutoUnsealTPMPolicy != cfg.AutoUnsealTPMPolicy ||
+		old.AutoUnsealBackend != cfg.AutoUnsealBackend {
+		return opAutoUnsealConfigUpdated
+	}
+	return audit.OpConfigUpdated
+}
+
+// configNotSavedError reports a configuration that was not saved because of
+// saveErr, and whose audit event was not written because of auditErr. It keeps
+// the two apart for a caller that looks for the cause of saveErr: both can
+// come from writing a file.
+type configNotSavedError struct {
+	saveErr, auditErr error
+}
+
+// Error implements the error interface.
+func (e *configNotSavedError) Error() string {
+	return errors.Join(e.saveErr, e.auditErr).Error()
+}
+
+// Unwrap returns both errors.
+func (e *configNotSavedError) Unwrap() []error {
+	return []error{e.saveErr, e.auditErr}
 }
 
 // configChangedFields compares two config snapshots and returns a list of
@@ -549,6 +590,15 @@ func configChangedFields(old, new *GUIConfigData) []string {
 	}
 	if old.AutoUnsealEnabled != new.AutoUnsealEnabled {
 		fields = append(fields, "auto_unseal_enabled")
+	}
+	if old.AutoUnsealBlobID != new.AutoUnsealBlobID {
+		fields = append(fields, "auto_unseal_blob_id")
+	}
+	if old.AutoUnsealTPMPolicy != new.AutoUnsealTPMPolicy {
+		fields = append(fields, "auto_unseal_tpm_policy")
+	}
+	if old.AutoUnsealBackend != new.AutoUnsealBackend {
+		fields = append(fields, "auto_unseal_backend")
 	}
 	if old.FIDO2AuthenticatorEnabled != new.FIDO2AuthenticatorEnabled {
 		fields = append(fields, "fido2_authenticator_enabled")
