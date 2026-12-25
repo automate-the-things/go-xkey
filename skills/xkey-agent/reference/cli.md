@@ -1161,6 +1161,7 @@ Usage: `xkey fido2 provision-attestation [flags]`
 |---|---|---|---|
 | `--profile` | string |  | CA certificate profile to issue the attestation certificate under (default: the CA's own default) |
 | `--rotate` | bool | false | Replace an existing attestation identity (invalidates every statement issued under the old key) |
+| `--so-pin-stdin` | bool | false | Read the SO PIN from standard input |
 | `--tls-ca` | string |  | CA bundle used to verify TLS transports to xkmsd |
 | `--validity-days` | int | 0 | Certificate validity in days (default: the CA's own default) |
 

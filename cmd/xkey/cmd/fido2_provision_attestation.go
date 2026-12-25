@@ -28,6 +28,7 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	"github.com/spf13/cobra"
 
+	"github.com/jeremyhahn/go-enclave"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/keybackend"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
@@ -150,7 +151,10 @@ provisioning it emits a WebAuthn Level 2 packed attestation statement with an
 x5c chain, which is what a relying party enforcing a hardware policy requires.
 
 This is a Security Officer operation: the SO PIN gates provisioning the
-attestation identity, not using it. The command prompts for the SO PIN.
+attestation identity, not using it. The SO PIN is read, in precedence order,
+from standard input with --so-pin-stdin, from the XKEY_SO_PIN environment
+variable, and from a prompt when neither supplies one. There is no "--so-pin"
+value flag: it would be visible to every other process on the host via 'ps'.
 
 The FIDO2 daemon owns the device state while it runs, so stop it first
 ("xkey fido2 status" reports whether it is running) and start it again
@@ -167,7 +171,10 @@ Examples:
   xkey fido2 provision-attestation --profile attestation --validity-days 730
 
   # Replace an existing attestation identity (invalidates prior statements)
-  xkey fido2 provision-attestation --rotate`,
+  xkey fido2 provision-attestation --rotate
+
+  # Provision unattended, with the SO PIN from a file on standard input
+  xkey fido2 provision-attestation --so-pin-stdin < so-pin.txt`,
 	Args: cobra.NoArgs,
 	RunE: runFIDO2ProvisionAttestation,
 }
@@ -183,6 +190,7 @@ func init() {
 		"Certificate validity in days (default: the CA's own default)")
 	fido2ProvisionAttestationCmd.Flags().String(tlsCAFlagName, "",
 		"CA bundle used to verify TLS transports to xkmsd")
+	addSOPINFlags(fido2ProvisionAttestationCmd) // SO PIN: --so-pin-stdin, XKEY_SO_PIN
 }
 
 // runFIDO2ProvisionAttestation provisions the device attestation identity.
@@ -244,7 +252,7 @@ func runFIDO2ProvisionAttestation(cmd *cobra.Command, _ []string) (err error) {
 
 	// This flow issues only SO-gated authenticatorConfig vendor commands, none
 	// of which consult the presence handler, so nothing here prompts for a
-	// touch today — authorization is the interactively entered SO PIN, not a
+	// touch today — authorization is the SO PIN, not a
 	// presence ceremony. newOfflineAuthenticator still installs an interactive
 	// handler rather than an auto-grant, for the reason stated there.
 	auth, err := newOfflineAuthenticator(cmd.InOrStdin(), out, storage)
@@ -268,7 +276,7 @@ func runFIDO2ProvisionAttestation(cmd *cobra.Command, _ []string) (err error) {
 				"pinned the old certificate will no longer recognise this device.")
 	}
 
-	if err := unlockSecurityOfficer(auth, out); err != nil {
+	if err := unlockSecurityOfficer(cmd, auth, out); err != nil {
 		return err
 	}
 
@@ -345,12 +353,21 @@ func checkReprovisioningAllowed(storage authenticator.StatefulCredentialStorage,
 
 // unlockSecurityOfficer authenticates the Security Officer to the device.
 //
-// The PIN is read through the shared prompt, handed straight to the device and
-// never logged, echoed or carried in an error.
-func unlockSecurityOfficer(auth *authenticator.Authenticator, out io.Writer) error {
-	pin, err := readPIN(out, "Enter SO PIN: ")
+// The PIN comes from --so-pin-stdin or XKEY_SO_PIN, and from the shared prompt
+// only when neither carries one, so the command can run unattended. It is handed
+// straight to the device and never logged, echoed or carried in an error. The
+// buffers that carry it are wiped: the resolver's own by resolveSOPINInput, and
+// the encoded device command by sendVendorCommand.
+func unlockSecurityOfficer(cmd *cobra.Command, auth *authenticator.Authenticator, out io.Writer) error {
+	pin, err := resolveSOPINInput(cmd)
 	if err != nil {
 		return err
+	}
+	if pin == "" {
+		pin, err = readPIN(out, "Enter SO PIN: ")
+		if err != nil {
+			return err
+		}
 	}
 
 	_, err = sendVendorCommand(auth, authenticator.VendorCmdUnlockWithSOPIN, map[string]interface{}{
@@ -580,6 +597,9 @@ func sendVendorCommand(
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrAttestProvisionResponseInvalid, Cause: err}
 	}
+
+	// An unlock request carries the SO PIN. The device decodes its own copy.
+	defer enclave.Wipe(request)
 
 	response, err := auth.ProcessCBOR(authenticator.CmdConfig, request)
 	if err != nil {

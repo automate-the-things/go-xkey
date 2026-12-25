@@ -985,6 +985,55 @@ func TestProvisionAttestation_RefusesAWrongSecurityOfficerPIN(t *testing.T) {
 	}
 }
 
+// TestProvisionAttestation_SOPINSources proves the SO PIN comes from standard
+// input, then from XKEY_SO_PIN, and from the prompt only when neither supplies
+// it. Every lower-precedence source carries a wrong PIN, so a run succeeds only
+// if the expected source was the one used.
+func TestProvisionAttestation_SOPINSources(t *testing.T) {
+	const wrongPIN = "definitely-not-the-so-pin"
+	tests := []struct {
+		name      string
+		stdinPIN  string
+		envPIN    string
+		promptPIN string
+		wantErr   error
+	}{
+		{name: "standard input", stdinPIN: testProvisionSOPIN, envPIN: wrongPIN, promptPIN: wrongPIN},
+		{name: "environment", envPIN: testProvisionSOPIN, promptPIN: wrongPIN},
+		{name: "prompt", promptPIN: testProvisionSOPIN},
+		{
+			name: "empty standard input does not fall through", stdinPIN: "\n",
+			envPIN: testProvisionSOPIN, promptPIN: testProvisionSOPIN, wantErr: ErrSOPINInputStdinEmpty,
+		},
+		{name: "nothing at the prompt", wantErr: ErrPINCmdEmpty},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			newProvisioningDevice(t)
+			setDeviceSOPIN(t)
+			ca := newTestAttestationCA(t, false)
+			useAttestationCA(t, func(*cobra.Command) (attestationCA, error) {
+				return &stubAttestationCA{sign: signWithTestCA(t, ca, testIssueOptions{})}, nil
+			})
+
+			t.Setenv(soPINEnvVar, tt.envPIN)
+			var args []string
+			if tt.stdinPIN != "" {
+				stubStdin(t, []byte(tt.stdinPIN), nil)
+				args = append(args, "--"+soPINFlagStdin)
+			}
+
+			output, err := runProvisionAttestationAs(t, tt.promptPIN, absentSocketPath(t), args...)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("error = %v, want %v (output: %s)", err, tt.wantErr, output)
+			}
+			if got, want := len(deviceState(t).AttestationCert) != 0, tt.wantErr == nil; got != want {
+				t.Errorf("device provisioned = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Preconditions that would produce a half-provisioned device
 // ---------------------------------------------------------------------------
@@ -1187,6 +1236,7 @@ func TestProvisionAttestationCmd_Shape(t *testing.T) {
 		"validity-days": "0",
 		"socket":        "",
 		tlsCAFlagName:   "",
+		soPINFlagStdin:  "false",
 	}
 	for name, want := range wantFlags {
 		flag := found.Flags().Lookup(name)
