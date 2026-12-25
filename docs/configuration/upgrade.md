@@ -96,7 +96,7 @@ sudo dnf install gtk3 webkit2gtk4.1               # Fedora
 ```
 
 **If you replace an older binary, check which asset it was.** Up to
-`v0.67.18-alpha` every asset was a CLI, also the ones named
+`v0.67.29-alpha` every asset was a CLI, also the ones named
 `xkey-<version>-linux-<arch>`, and ran without GTK. On a server that has one of
 those, change to `xkey-cli-<version>-linux-<arch>`, which is a CLI as well.
 What the older releases lack is in
