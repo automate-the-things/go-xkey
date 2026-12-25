@@ -110,7 +110,9 @@ Argon2id `XKPW` envelope with an authenticated header, see
 KDBX / CSV / XML import (`pkg/pwimport`) — **GUI-only**, no CLI
 verb calls `pwimport`. Renaming or deleting a folder with a read-only entry in
 it is refused before anything changes, and so is a rename that would put an
-entry in the place of another; an import that overwrites an entry keeps the old
+entry in the place of another. A rename that fails halfway is taken back. An
+edit, a move or a delete of an entry that has changed since it was loaded is
+refused. An import that overwrites an entry keeps the old
 one when the write fails (read-only entries: see
 [engineering.md](engineering.md#exported-surface-gui-pkgguiservicesstaticpw_servicego)).
 It also binds the session verbs

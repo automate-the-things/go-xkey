@@ -361,7 +361,7 @@ Usage: `xkey backup create [flags]`
 | `--output`, `-o` | string |  | Output file path (default: ~/.xkey/backups/backup-{timestamp}.xkb) |
 | `--password-stdin` | bool | false | Read the backup password from standard input |
 | `--password-store` | string |  | Static password store directory (default: {xkey-home}/data/staticpw) |
-| `--trust-store` | string |  | Trust store directory (default: {xkey-home}/data/trust) |
+| `--trust-store` | string |  | Trust store directory (default: trust.store_path of the configuration, otherwise {xkey-home}/data/trust) |
 
 ## xkey backup from-device
 
@@ -379,7 +379,7 @@ Usage: `xkey backup from-device [flags]`
 | `--password-stdin` | bool | false | Read the backup password from standard input |
 | `--password-store` | string |  | Static password store directory (default: {xkey-home}/data/staticpw) |
 | `--timeout` | duration | 1m0s | Operation timeout |
-| `--trust-store` | string |  | Trust store directory (default: {xkey-home}/data/trust) |
+| `--trust-store` | string |  | Trust store directory (default: trust.store_path of the configuration, otherwise {xkey-home}/data/trust) |
 
 ## xkey backup list
 
@@ -401,7 +401,7 @@ Usage: `xkey backup restore <file> [flags]`
 | `--oath-store` | string |  | OATH credential store file, bypassing the barrier (default: the barrier-encrypted store when a barrier is initialized, otherwise {xkey-home}/data/oath.json) |
 | `--password-stdin` | bool | false | Read the backup password from standard input |
 | `--password-store` | string |  | Static password store directory (default: {xkey-home}/data/staticpw) |
-| `--trust-store` | string |  | Trust store directory (default: {xkey-home}/data/trust) |
+| `--trust-store` | string |  | Trust store directory (default: trust.store_path of the configuration, otherwise {xkey-home}/data/trust) |
 
 ## xkey backup to-device
 
@@ -418,7 +418,7 @@ Usage: `xkey backup to-device [flags]`
 | `--password-stdin` | bool | false | Read the backup password from standard input |
 | `--password-store` | string |  | Static password store directory (default: {xkey-home}/data/staticpw) |
 | `--timeout` | duration | 1m0s | Operation timeout |
-| `--trust-store` | string |  | Trust store directory (default: {xkey-home}/data/trust) |
+| `--trust-store` | string |  | Trust store directory (default: trust.store_path of the configuration, otherwise {xkey-home}/data/trust) |
 
 ## xkey barrier
 

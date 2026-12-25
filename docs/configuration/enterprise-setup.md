@@ -80,12 +80,12 @@ typed `*PolicyDeniedError`:
 | Field | Controls |
 |-------|----------|
 | `user_can_configure_auto_unseal` | `AppService.ToggleBarrierAutoUnseal` (also requires `allow_auto_unseal`) |
-| `user_can_configure_theme` | `AppService.SetTheme` (`app_service.go:594`) |
+| `user_can_configure_theme` | `AppService.SetTheme` (`app_service.go:660`) |
 | `user_can_manage_trust_store` | Mutating `TrustService` calls |
 | `user_can_view_audit_log` | `AuditService.GetEntries` / `ExportEntries` (`audit_service.go:155`, `:210`) |
-| `user_can_manage_sealed_data` | `SealService.SealData` / `DeleteBlob` (`seal_service.go:751`, `:1014`) |
+| `user_can_manage_sealed_data` | `SealService.SealData` / `DeleteBlob` (`seal_service.go:780`, `:1165`) |
 | `user_can_change_own_pin` | `PINService.ChangeUserPIN` (`pin_service.go:359`) |
-| `user_can_toggle_dev_tools` | `AppService.SetDeveloperTools` (`app_service.go:644`; also requires `developer_tools_enabled`) |
+| `user_can_toggle_dev_tools` | `AppService.SetDeveloperTools` (`app_service.go:709`; also requires `developer_tools_enabled`) |
 | `user_can_configure_extension` | `AutoFillService.SetEnabled` / `SetPolicy` / `SetRequireAuthentication` (`autofill_service.go:174`, `:246`, `:281`) |
 
 The full field list, defaults and the requirement checks are in
@@ -96,7 +96,7 @@ The full field list, defaults and the requirement checks are in
 The confirmation screen (`frontend/src/views/FactoryReset.svelte:11`)
 asks for the phrase `FACTORY RESET` and the SO PIN.
 `SetupWizardService.FactoryReset`
-(`pkg/gui/services/setup_wizard_service.go:1631`) refuses without a
+(`pkg/gui/services/setup_wizard_service.go`) refuses without a
 verified SO PIN, then:
 
 1. Resets the TPM (`TPMService.FactoryReset`, `tpm_service.go:1401`)

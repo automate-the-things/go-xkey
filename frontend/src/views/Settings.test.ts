@@ -82,6 +82,100 @@ describe('Settings switches', () => {
   });
 });
 
+describe('Settings storage status', () => {
+  const mounted = {
+    volume_exists: true, is_luks: true, is_open: true, is_mounted: true, elevation_available: true,
+  };
+
+  function installMock() {
+    const storage = { GetStatus: vi.fn(), LockVolume: vi.fn() };
+    (window as any).go = {
+      services: {
+        AutoUnsealService: {
+          GetStatus: vi.fn().mockResolvedValue({ available: true, configured: false, blob_id: '' }),
+        },
+        StorageService: storage,
+      },
+    };
+    return storage;
+  }
+
+  async function openStorage(): Promise<HTMLElement> {
+    render(Settings);
+    await openCategory('Storage');
+    return screen.getByRole('heading', { name: 'LUKS Encrypted Storage' }).closest('.settings-section') as HTMLElement;
+  }
+
+  // Longer than several failed loads take, so a load that repeats is seen.
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+
+  // A load that fails for ever would keep the test from ending, so the
+  // failures are limited and a success follows them.
+  function failTimes(storage: ReturnType<typeof installMock>, times: number): void {
+    for (let i = 0; i < times; i++) {
+      storage.GetStatus.mockRejectedValueOnce(new Error('storage fault'));
+    }
+    storage.GetStatus.mockResolvedValue(mounted);
+  }
+
+  beforeEach(() => clearAllNotifications());
+
+  afterEach(() => {
+    cleanup();
+    clearAllNotifications();
+    delete (window as any).go;
+    vi.restoreAllMocks();
+  });
+
+  it('loads once, shows the error, and loads again only on retry', async () => {
+    const storage = installMock();
+    failTimes(storage, 2);
+    const section = await openStorage();
+
+    await settle();
+    expect(storage.GetStatus).toHaveBeenCalledTimes(1);
+    expect(within(section).getByRole('alert')).toHaveTextContent('storage fault');
+
+    await fireEvent.click(within(section).getByRole('button', { name: 'Retry' }));
+    await settle();
+    expect(storage.GetStatus).toHaveBeenCalledTimes(2);
+    expect(within(section).getByRole('alert')).toHaveTextContent('storage fault');
+
+    await fireEvent.click(within(section).getByRole('button', { name: 'Retry' }));
+    expect(await within(section).findByText('LUKS encrypted')).toBeInTheDocument();
+    expect(storage.GetStatus).toHaveBeenCalledTimes(3);
+    expect(within(section).queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('loads once when the backend returns no status', async () => {
+    const storage = installMock();
+    storage.GetStatus.mockResolvedValueOnce(null).mockResolvedValue(mounted);
+    const section = await openStorage();
+
+    await settle();
+    expect(storage.GetStatus).toHaveBeenCalledTimes(1);
+    expect(within(section).getByRole('alert')).toHaveTextContent('the backend returned no status');
+  });
+
+  it('offers no volume action when the load after an action fails', async () => {
+    const storage = installMock();
+    storage.GetStatus
+      .mockResolvedValueOnce(mounted)
+      .mockRejectedValueOnce(new Error('storage fault'))
+      .mockResolvedValue(mounted);
+    storage.LockVolume.mockResolvedValue(undefined);
+    const section = await openStorage();
+    await within(section).findByText('LUKS encrypted');
+    const actions = screen.getByRole('heading', { name: 'Actions' }).closest('.settings-section') as HTMLElement;
+    await fireEvent.click(within(actions).getAllByRole('button', { name: /^Lock/ })[0]);
+
+    expect(await within(section).findByRole('alert')).toHaveTextContent('storage fault');
+    expect(screen.queryByRole('heading', { name: 'Actions' })).not.toBeInTheDocument();
+    await settle();
+    expect(storage.GetStatus).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('Settings auto-unseal', () => {
   const configured = { available: true, configured: true, blob_id: 'blob-1' };
   const notConfigured = { available: true, configured: false, blob_id: '' };

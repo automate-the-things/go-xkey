@@ -298,6 +298,12 @@ No code re-imports a stored key into the backend; the adapter's
   `NewAutoGrantHandler()` explicitly at its construction site.
   `--require-touch` defaults true and only ever narrows the request: off, a
   verified PIN stands in for the touch, and a ceremony with no PIN still asks.
+- **A touch counts only once its audit record is written.** Both handlers write
+  to one audit logger over the daemon's log, whatever its level
+  (`presence.NewAuditedHandler` around the `InteractiveHandler`,
+  `SocketHandler.SetAuditLogger`). When the record of an approval cannot be
+  written, the touch is refused, and a further record says so. The
+  authenticator uses the same logger.
 - **User verification is performed, never asserted.** The UV flag is set when
   the ceremony carried a verified PIN or the key backend verified a human
   itself; `getInfo` reports `uv=false` where a PIN is the verification method
@@ -471,7 +477,7 @@ material through `keybackend` to software, TPM or phone. RP policies are
   compiled on non-Linux.
 - **Browser end to end** — Playwright specs against the CDP bridge, and
   `go-xkms/test/integration/webauthn-browser`.
-- **Cross-module** — `go-xkms/test/integration/logins` drives xkey against a
+- **Cross-module** — `test/xkmsd/logins` drives xkey against a
   real relying party.
 - **Daemon end to end** — `test/integration/fido2` starts `xkey fido2` and
   registers and signs through its virtual device (needs `/dev/uhid` and

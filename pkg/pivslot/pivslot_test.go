@@ -539,6 +539,49 @@ func TestSigner_UnknownBackend(t *testing.T) {
 	require.Error(t, err)
 }
 
+// BackendSigner follows the rules of Signer for a backend without a name.
+func TestBackendSigner_InvalidSlot(t *testing.T) {
+	for name, slot := range map[string]xkms.PIVSlot{"empty": "", "unknown": "zz"} {
+		t.Run(name, func(t *testing.T) {
+			backend := &fakeBackend{kind: xkms.StoreSoftware, listed: []testKey{newKey(t, "piv-"+string(slot), "", "")}}
+			signer, err := BackendSigner(t.Context(), backend, slot)
+			require.ErrorIs(t, err, xkms.ErrPIVInvalidSlot)
+			require.ErrorContains(t, err, fmt.Sprintf("%q", string(slot)))
+			require.Nil(t, signer)
+			require.Zero(t, backend.listings)
+		})
+	}
+}
+
+func TestBackendSigner_TokenConfirmsTheKey(t *testing.T) {
+	inSlot := newKey(t, "auth", "9a", "")
+	for name, tc := range map[string]struct {
+		backend *fakeBackend
+		wantErr error
+	}{
+		"confirmed":     {&fakeBackend{unlisted: []testKey{inSlot}, provider: holds("ECDSA P-256")}, nil},
+		"not confirmed": {&fakeBackend{unlisted: []testKey{inSlot}}, ErrKeyAmbiguous},
+		"slot stated empty": {&fakeBackend{unlisted: []testKey{inSlot},
+			provider: slotProvider{model: &fakeSlots{info: &xkms.PIVSlotOccupancyInfo{Slot: testSlot}}}}, ErrKeyAmbiguous},
+		"other algorithm":         {&fakeBackend{unlisted: []testKey{inSlot}, provider: holds("RSA 2048")}, ErrKeyAmbiguous},
+		"listed, other algorithm": {&fakeBackend{listed: []testKey{inSlot}, provider: holds("RSA 2048")}, ErrKeyAmbiguous},
+		"listed, label not unique": {&fakeBackend{listed: []testKey{inSlot, newKey(t, "auth", "", "")},
+			provider: holds("ECDSA P-256")}, ErrKeyAmbiguous},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tc.backend.bySlot = true
+			signer, err := BackendSigner(t.Context(), tc.backend, testSlot)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				require.Nil(t, signer)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, inSlot.signer.Public(), signer.Public())
+		})
+	}
+}
+
 func TestCreateCSR(t *testing.T) {
 	key := newKey(t, "auth", "9a", "").signer
 	subject := xkms.TrustedCASubject{

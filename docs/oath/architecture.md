@@ -30,7 +30,8 @@ and `BackendID` (which store manages the credential; empty means the default
 store). The shared secret is never a plain Go field: it lives in an unexported
 `*secure.Buffer` (mlocked, guard-paged memory), set through `SetSecret` and
 read back only through `Secret`, which returns a caller-owned `[]byte` copy
-the caller wipes. `MarshalJSON`/`UnmarshalJSON` round-trip the secret through the
+the caller wipes. Whoever holds a credential calls `Destroy` to release its
+secret. `MarshalJSON`/`UnmarshalJSON` round-trip the secret through the
 `"secret"` JSON key without ever materializing it as a
 long-lived string.
 
@@ -56,7 +57,7 @@ computation: `Generate`/`GenerateAt` (TOTP, current or given time),
 ### Stores (`pkg/oath/store.go`, `backend_store.go`, `composite_store.go`)
 
 Three implementations of the `Store` interface (`Add`, `Get`, `List`,
-`Update`, `Delete`, `Close`):
+`Update`, `UseCounter`, `Delete`, `Close`):
 
 - `FileStore` — plain JSON file, used when no barrier protects the resolved
   store path (or an explicit `--store` path was given).
@@ -68,8 +69,14 @@ Three implementations of the `Store` interface (`Add`, `Get`, `List`,
   `List` across all of them. `Add` refuses an unregistered backend with a
   `*BackendError` naming it (`ErrStoreNotFound`) and refuses an ID or name
   another backend already holds (`checkDuplicate`,
-  `pkg/oath/composite_store.go:228`), because `Get`/`Delete` look a
+  `pkg/oath/composite_store.go:323`), because `Get`/`Delete` look a
   credential up across every backend.
+
+`Get` and `List` return copies, and `Add` and `Update` keep a copy, so a store
+and its callers never share a credential. Each change of a `FileStore` takes
+the lock file `<store file>.lock` and reads the store file again first.
+`UseCounter` saves that an HOTP code was made from the current counter; callers
+show the code only when it succeeds.
 
 ### Multi-backend partitions (`pkg/oath/backends.go`)
 
@@ -81,14 +88,15 @@ config: `software`, then every `backends.local` entry whose category offers
 used by an `Add` that names none, is `backends.defaults.oath`, else
 `software`.
 
-`OpenStores` (`pkg/oath/backends.go:54`) is the one constructor; the CLI,
+`OpenStores` (`pkg/oath/backends.go:56`) is the one constructor; the CLI,
 the GUI, `xkey extension serve` and `xkey backup` all call it:
 
 - with the unsealed barrier — one `BackendStore` per backend: `software`
-  under `oath/`, any other backend under `oath@<id>/`;
+  under `oath/`, any other backend under `oath@<id>/`. When the caller names a
+  store path, each partition takes the lock file `<partition file path>.lock`;
 - without one — one `FileStore` per backend: `software` at the store path,
   any other backend beside it as `<stem>@<id><ext>`
-  (`FilePartitionPath`, `pkg/oath/backends.go:76`). `oath.json` gets
+  (`FilePartitionPath`, `pkg/oath/backends.go:87`). `oath.json` gets
   `oath@token1.json`; `--store /tmp/a.json` gets `/tmp/a@token1.json`, so two
   stores in one directory never share a partition. A store path whose file
   name contains `@` is refused with `ErrInvalidStorePath`, so a store file
@@ -98,28 +106,31 @@ The `software` partition holds credentials with no `BackendID`, so they
 are listed, generated and removed like any other. A backend ID that cannot name a key prefix or file is refused
 with `ErrInvalidBackendID`; a partition that fails to open is
 `ErrBackendStoreOpen`, both wrapped in a `*BackendError` naming the backend
-(`newPartitionedStore`, `pkg/oath/backends.go:99`). Partitions share the
+(`newPartitionedStore`, `pkg/oath/backends.go:110`). Partitions share the
 one store (barrier or files): a backend partition records where a
 credential belongs; the secret is protected by the barrier, not by the
 named backend's hardware. `CompositeStore.Add`
-(`pkg/oath/composite_store.go:71`) holds the write lock across the
+(`pkg/oath/composite_store.go:88`) holds the write lock across the
 duplicate check and the insertion, so two concurrent adds of one name to
-different backends cannot both succeed: one gets `ErrCredentialExists`.
+different backends cannot both succeed: one gets `ErrCredentialExists`. It
+also takes the lock files of the partitions in the order of their paths and
+reads the partitions again, so this holds for two programs that use the lock
+files too. If a partition cannot be locked or read, `Add` fails.
 
-`openOATHStore` (`cmd/xkey/cmd/oath.go:268`) is the CLI's own decision: an
+`openOATHStore` (`cmd/xkey/cmd/oath.go:269`) is the CLI's own decision: an
 explicit `--store` always wins and selects file partitions at that path;
 otherwise it defers to `resolveSecretStoreBackend` (shared with
 `xkey backup` and `xkey oath sync`, see
 [seal/architecture.md](../seal/architecture.md)) to decide barrier vs. plain
-file; both paths go through `openOATHStores` (`cmd/xkey/cmd/oath.go:299`),
+file; both paths go through `openOATHStores` (`cmd/xkey/cmd/oath.go:300`),
 which supplies the configured backend list. `--backend <id>` of
-`xkey oath add` (`cmd/xkey/cmd/oath.go:809`) and `xkey oath scan`
-(`cmd/xkey/cmd/oath.go:835`) sets `Credential.BackendID`.
+`xkey oath add` (`cmd/xkey/cmd/oath.go:826`) and `xkey oath scan`
+(`cmd/xkey/cmd/oath.go:852`) sets `Credential.BackendID`.
 `pkg/gui/services/oath_service.go`'s `OATHService` takes an
 already-constructed `oath.Store` (via `NewOATHService`/`SetStore`); the GUI
-builds the same composite at startup (`initializeDataDir`, `pkg/gui/app.go:857`), and
+builds the same composite at startup (`initializeDataDir`, `pkg/gui/app.go:967`), and
 `xkey extension serve` does too (`initPlainStores`/`initBarrierStores`,
-`cmd/xkey/cmd/extension_serve.go:756`), so the browser extension sees every
+`cmd/xkey/cmd/extension_serve.go:785`), so the browser extension sees every
 partition.
 
 `xkey backup` reads every partition (`resolveOATHBackupStore`,

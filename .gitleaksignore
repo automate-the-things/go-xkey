@@ -1,9 +1,21 @@
 # gitleaks false positives, one fingerprint per line (commit:file:rule:line).
 #
+# generic-api-key in the window's password import test (PR #218): the match is
+# the base32 text of "12345678901234567890", the public test key of RFC 4226,
+# at the end of a sample otpauth URL. No secret. The test now builds the text
+# from the digits; the commit cannot be rewritten.
+bc79074e3d3388df9f02950b01d2b57e2f2ed414:pkg/gui/services/staticpw_import_accounts_test.go:generic-api-key:251
+#
 # generic-api-key in the OATH release test of the CLI (PR #216): the match is
 # the public test secret of RFC 4226 Appendix D in a JSON record, no secret.
 # The test now takes it from rfc4226Secret; the commit cannot be rewritten.
 7dad9f1531c295efcb32dee72e740a612e754a3d:cmd/xkey/cmd/oath_release_test.go:generic-api-key:44
+#
+# generic-api-key in the SoftHSM clean-up test (PR #203): the match is the
+# test's token label, xkey-clean-up-test, followed by the name of the constant
+# for the PIN variable. Neither is a secret value. The commit cannot be
+# rewritten.
+49b61af2b66188cc9d576c2c1dff13959e3e7674:test/integration/fido2/softhsm_test.go:generic-api-key:498
 #
 # generic-api-key in the oidccredentials suite's xkmsd environment: the match
 # is environment variable names joined to test-harness fields, no secret value.
@@ -23,3 +35,10 @@ fa765bab1b29e7bc9cac209249f6958755eb0427:test/xkmsd/oidccredentials/main_test.go
 # RFC 4226, in a constant whose name held Secret. No secret. The test now
 # builds the text from the digits; the commit cannot be rewritten.
 360ee3b5fee53e68c89f199ffe719057b262957b:pkg/pwimport/importer_test.go:generic-api-key:790
+#
+# generic-api-key in the trust section's configuration test (PR #206): the
+# match is the setting server_key and the field ServerKey with a placeholder,
+# the base64 text of the words "server-key". No secret. The value is now the
+# plain words; the commit cannot be rewritten.
+51988853a64778e5e6683cb76fb09be595e72fce:pkg/config/config_test.go:generic-api-key:312
+51988853a64778e5e6683cb76fb09be595e72fce:pkg/config/config_test.go:generic-api-key:339

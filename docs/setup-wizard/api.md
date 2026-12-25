@@ -27,9 +27,12 @@ JSON forms of the Go types in `setup_wizard_service.go`.
 `enterprise_wizard_mode` is `""`, `"so_provisioning"` or `"user_onboarding"`.
 
 `SetupResult` is `{success, errors[], warnings[], setup_complete}`. A
-rejected pre-flight check and a TPM provisioning failure (see errors in
+rejected pre-flight check, encrypted storage of an earlier run that cannot be
+opened, and a TPM provisioning failure (see errors in
 [engineering.md](engineering.md#errors)) arrive as the binding's error, not
-as a result.
+as a result. Any other failed step gives a result with `success` false; then
+`setup_complete` is false too. `ApplySOProvisioning` always returns
+`setup_complete` false, because onboarding completes setup.
 
 `ApplySetup` and `ApplySOProvisioning` provision the TPM keys and the
 platform key store before they write any xkey state. When the host has a TPM
@@ -78,6 +81,9 @@ and the `setup:completed` event carry `so_pin_set` booleans only.
 | `setup:so_provisioned` | `{organization_name, policy_version}` |
 | `setup:user_onboarded` | `{barrier_initialized, barrier_strategy}` |
 | `setup:skipped` | `{reason}`; also sent by `FactoryReset` |
+
+`setup:completed`, `setup:so_provisioned` and `setup:user_onboarded` are sent
+only when the run succeeded.
 
 ## Frontend elements the contract depends on
 
