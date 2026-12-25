@@ -230,8 +230,8 @@ func importDataToVolume(out io.Writer, vol importDataVolume, sourceDir, tmpMount
 	return nil
 }
 
-// removeTempMount removes the temporary mount-point directory used during
-// import, but only after confirming the volume is no longer mounted there.
+// removeTempMount removes a temporary mount-point directory used during
+// import or migration, but only after confirming the volume is no longer mounted there.
 // A directory that is still mounted (because Unlock succeeded but Lock
 // never ran or failed) holds the volume's contents; it is left in place
 // and reported instead of being deleted.

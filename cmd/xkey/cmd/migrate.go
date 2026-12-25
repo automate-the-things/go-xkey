@@ -259,11 +259,9 @@ func runMigrate(cmd *cobra.Command, args []string) error {
 		}
 		return &MigrateError{Operation: "create_temp_mount", Err: &WrappedError{Msg: "failed to create temp mount", Err: err}}
 	}
-	defer func() {
-		if rmErr := os.RemoveAll(oldMount); rmErr != nil {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Warning: could not remove temp mount point %s: %v\n", oldMount, rmErr)
-		}
-	}()
+	// The check asks the volume, which reads its mount point.
+	oldVol.MountPoint = oldMount
+	defer removeTempMount(cmd.OutOrStdout(), oldVolOps, oldMount)
 
 	newMount, err := os.MkdirTemp("", "xkey-migrate-new-")
 	if err != nil {
@@ -273,15 +271,8 @@ func runMigrate(cmd *cobra.Command, args []string) error {
 		}
 		return &MigrateError{Operation: "create_temp_mount", Err: &WrappedError{Msg: "failed to create temp mount", Err: err}}
 	}
-	defer func() {
-		if rmErr := os.RemoveAll(newMount); rmErr != nil {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Warning: could not remove temp mount point %s: %v\n", newMount, rmErr)
-		}
-	}()
-
-	// Update mount points
-	oldVol.MountPoint = oldMount
 	newVol.MountPoint = newMount
+	defer removeTempMount(cmd.OutOrStdout(), newVolOps, newMount)
 
 	// Unlock old container
 	if err := oldVolOps.Unlock(string(oldPassphrase)); err != nil {
