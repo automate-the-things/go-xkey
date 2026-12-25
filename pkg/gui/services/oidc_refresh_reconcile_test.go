@@ -1016,7 +1016,7 @@ var failedSaves = []struct {
 	{
 		name: "lost",
 		fail: func(store *failingStore) {
-			store.onSave = func(issuer string, _ *oidc.TokenResponse) error { return store.TokenStore.Delete(issuer) }
+			store.onSave = func(issuer string, _ *oidc.TokenResponse) error { return store.Delete(issuer) }
 		},
 		ends: true,
 	},
