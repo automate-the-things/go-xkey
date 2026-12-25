@@ -4,6 +4,8 @@
 #   - scripts/ci-join-coverage.sh, on fixture artifacts in a temporary
 #     directory: complete, missing, malformed, re-run, scoped and mixed
 #     shards;
+#   - `make -n coverage-profile` of this repository's Makefile: the flags the
+#     shards run the suite with;
 #   - `make coverage-check` of this repository's Makefile, on fixture
 #     profiles: an empty total, and totals below, at and above the threshold;
 #   - its own setup: it stops when it cannot make its directories.
@@ -348,6 +350,19 @@ if [ "$FAIL" -eq 0 ]; then
 else
 	no "runs when all checks above pass" "0 failed" "$FAIL failed"
 fi
+
+# --- make coverage-profile ---------------------------------------------------
+
+# The command is only printed. Its lines are joined, so each argument has a
+# space on both sides and is compared whole.
+section "coverage-profile: how the suite runs"
+OUT=$(make --no-print-directory -C "$ROOT" -n coverage-profile GO_TEST_PKGS=./x 2>&1)
+eq "make prints the command" 0 "$?"
+OUT=" $(printf '%s' "$OUT" | tr '\\\n\t' '   ') "
+has "with the race detector" " -race "
+has "in atomic mode, as the race detector and the join need" " -covermode=atomic "
+has "writes the profile the shards hand over" " -coverprofile=build/coverage/coverage.out "
+has "over the packages it is given" " ./x "
 
 # --- make coverage-check -----------------------------------------------------
 
