@@ -2,7 +2,9 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -208,4 +210,55 @@ func TestRunProvision_RefusedConfigCanBeRetried(t *testing.T) {
 	out, err := runProvisionCmd(t, happyPathSecrets(), args...)
 	require.NoError(t, err)
 	assert.Contains(t, out, "test-agent")
+}
+
+// TestRunProvision_StorageTypeOfTheConfig checks where the SO credential goes:
+// a daemon with the same config must find it, so "barrier" from the file named
+// with --config is used, and only a volatile type is replaced by "file".
+func TestRunProvision_StorageTypeOfTheConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name, storage string
+		want          FIDO2StorageType
+	}{
+		{"barrier", "barrier", FIDO2StorageTypeBarrier},
+		{"memory", "memory", FIDO2StorageTypeFile},
+		{"file", "file", FIDO2StorageTypeFile},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, os.Remove(danglingXDGConfig(t)))
+			isolateConfigFlags(t)
+			home := os.Getenv(xhome.EnvHome)
+			path := explicitConfig(t, "fido2:\n  storage: "+tc.storage+"\n")
+			// The password comes from a file only: the FIDO2 store must open with
+			// the one provisioning resolved, not with one of its own sources.
+			passwordFile := filepath.Join(t.TempDir(), "password")
+			require.NoError(t, os.WriteFile(passwordFile, []byte(provisionTestBarrierPassword+"\n"), 0o600))
+			secrets := happyPathSecrets()
+			secrets.omitBarrier = true
+
+			out, err := runProvisionCmd(t, secrets, "--home", home, "--agent", "test-agent",
+				"--config", path, "--barrier-password-file", passwordFile, "--json")
+			require.NoError(t, err, out)
+			var report AgentProvisionResult
+			require.NoError(t, json.Unmarshal([]byte(out), &report))
+			require.NotNil(t, report.FIDO2)
+
+			cfg := mustFIDO2Config(t)
+			require.Equal(t, FIDO2StorageType(tc.storage), cfg.StorageType, "provisioning leaves the setting alone")
+			cfg.StorageType, cfg.BarrierPassword = tc.want, provisionTestBarrierPassword
+			storage, err := createFIDO2Storage(cfg, slog.Default())
+			require.NoError(t, err)
+			defer func() { assert.NoError(t, storage.Close()) }()
+			initialized, err := tokenInitialized(storage)
+			require.NoError(t, err)
+			assert.True(t, initialized, "the SO credential is in the %s store", tc.want)
+
+			wantPath := cfg.StoragePath
+			if tc.want == FIDO2StorageTypeBarrier {
+				wantPath = cfg.barrierStoreDir
+				assert.NoDirExists(t, filepath.Join(home, "data", "fido2"), "no file store beside the barrier")
+			}
+			assert.Equal(t, wantPath, report.FIDO2.StoragePath)
+		})
+	}
 }

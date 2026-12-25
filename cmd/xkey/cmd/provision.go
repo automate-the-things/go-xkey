@@ -26,7 +26,6 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/spf13/viper"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	sshsdk "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
@@ -340,12 +339,14 @@ func runProvision(cmd *cobra.Command, _ []string) error {
 	// look for an existing barrier below already opens its store. A
 	// config refused after the barrier exists would make the retry end with
 	// ErrProvisionAlreadyInitialized.
-	restoreStorage := ensureFIDO2PersistentStorage()
-	defer restoreStorage()
 	fido2Cfg, err := buildFIDO2Config()
 	if err != nil {
 		return &ProvisionError{Step: "fido2", Err: err}
 	}
+	ensureFIDO2PersistentStorage(fido2Cfg)
+	// This password seals the barrier below, so it also opens a FIDO2 store
+	// behind it, whichever source it came from.
+	fido2Cfg.BarrierPassword = barrierPassword
 
 	// resolveBarrierDataDir/createBarrier read these barrier.go package
 	// vars; resetting them here keeps provisioning's barrier identical to a
@@ -568,22 +569,17 @@ func provisionDisplayName(agent string) error {
 	return xkeyconfig.SaveToPath(cfg, home.ConfigPath())
 }
 
-// ensureFIDO2PersistentStorage forces the FIDO2 storage type away from its
-// default of "memory" for the duration of provisioning. A Security Officer
-// PIN established in memory storage vanishes the moment this process exits,
-// which "xkey fido2 init-token" already refuses outright
-// (ErrTokenVolatileStorage): provisioning wants a persistent credential, so
-// it makes the same choice an operator configuring a persistent instance
-// would make, rather than surfacing that refusal to the caller. An operator
-// who already configured "file" or "barrier" storage is left alone. The
-// returned func restores the previous viper value; it is always safe to
-// call, whether or not this function changed anything.
-func ensureFIDO2PersistentStorage() func() {
-	previous := viper.GetString("fido2.storage")
-	if previous == "" || previous == string(FIDO2StorageTypeMemory) {
-		viper.Set("fido2.storage", string(FIDO2StorageTypeFile))
+// ensureFIDO2PersistentStorage moves cfg away from the default storage type
+// "memory". A Security Officer PIN established in memory storage vanishes the
+// moment this process exits, which "xkey fido2 init-token" already refuses
+// outright (ErrTokenVolatileStorage): provisioning wants a persistent
+// credential, so it makes the same choice an operator configuring a persistent
+// instance would make, rather than surfacing that refusal to the caller. cfg is
+// the resolved config, so "file" or "barrier" from any source is left alone.
+func ensureFIDO2PersistentStorage(cfg *FIDO2Config) {
+	if cfg.StorageType == "" || cfg.StorageType == FIDO2StorageTypeMemory {
+		cfg.StorageType = FIDO2StorageTypeFile
 	}
-	return func() { viper.Set("fido2.storage", previous) }
 }
 
 // provisionFIDO2 establishes the FIDO2 authenticator's Security Officer PIN
@@ -607,9 +603,12 @@ func provisionFIDO2(cmd *cobra.Command, cfg *FIDO2Config, soPIN string) (result 
 		}
 	}()
 
-	storagePath, err := resolveFIDO2StoragePath(cfg)
-	if err != nil {
-		return nil, err
+	// A barrier store lives in the barrier's directory, not in the file store's.
+	storagePath := cfg.barrierStoreDir
+	if storagePath == "" {
+		if storagePath, err = resolveFIDO2StoragePath(cfg); err != nil {
+			return nil, err
+		}
 	}
 
 	initialized, err := tokenInitialized(storage)
