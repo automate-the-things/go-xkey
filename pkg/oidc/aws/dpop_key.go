@@ -339,7 +339,11 @@ func checkSoftwareKey(key *oidc.DPoPKey, public *ecdsa.PublicKey, thumbprint str
 		return ErrMissingDPoPKey
 	}
 	// A proof names the public key stored with the private key.
-	if own, err := Thumbprint(&key.PrivateKey.PublicKey); err != nil || own != thumbprint {
+	own, err := Thumbprint(&key.PrivateKey.PublicKey)
+	if err != nil {
+		return err
+	}
+	if own != thumbprint {
 		return ErrDPoPKeyMismatch
 	}
 	// That public key may still belong to another private key.

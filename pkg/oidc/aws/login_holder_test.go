@@ -16,7 +16,9 @@ package aws
 import (
 	"context"
 	"crypto/ecdsa"
+	"crypto/elliptic"
 	"errors"
+	"math/big"
 	"testing"
 	"time"
 
@@ -226,6 +228,46 @@ func TestLogin_KeyHolderFailsBeforeTheBrowserStep(t *testing.T) {
 				require.ErrorAs(t, err, &unavailable)
 				assert.Equal(t, tc.holder.kind, unavailable.Kind)
 			}
+			assert.Nil(t, result)
+			assert.Zero(t, browserSteps)
+			assert.Empty(t, provider.Requests())
+		})
+	}
+}
+
+// TestLogin_SoftwareKeyWithAnInvalidPublicPoint proves that a software key
+// whose stored public key is no P-256 point is reported as an invalid key, and
+// not as the key of another, before the browser step.
+func TestLogin_SoftwareKeyWithAnInvalidPublicPoint(t *testing.T) {
+	software, err := oidc.GenerateDPoPKey()
+	require.NoError(t, err)
+
+	for name, point := range map[string]ecdsa.PublicKey{
+		"no curve":         {},
+		"without a point":  {Curve: elliptic.P256()},
+		"only X":           {Curve: elliptic.P256(), X: big.NewInt(1)},
+		"only Y":           {Curve: elliptic.P256(), Y: big.NewInt(1)},
+		"not on the curve": {Curve: elliptic.P256(), X: big.NewInt(1), Y: big.NewInt(1)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			private := *software.PrivateKey
+			private.PublicKey = point
+			provider := awstest.NewProvider(t)
+			browserSteps := 0
+
+			result, err := Login(t.Context(), LoginOptions{
+				Region:                "us-east-1",
+				Callback:              oidc.Callback{Host: "127.0.0.1", Port: freeLoopbackPort(t)},
+				TokenEndpointOverride: provider.TokenEndpoint(),
+				Timeout:               time.Second,
+				KeyHolder: &fakeHolder{kind: KeyKindSoftware, key: &HeldKey{
+					Key: &oidc.DPoPKey{PrivateKey: &private}, PublicKey: &software.PrivateKey.PublicKey,
+				}},
+			}, func(string) { browserSteps++ })
+
+			require.ErrorIs(t, err, ErrLoginFailed)
+			require.ErrorIs(t, err, ErrInvalidDPoPPublicKey)
+			require.NotErrorIs(t, err, ErrDPoPKeyMismatch)
 			assert.Nil(t, result)
 			assert.Zero(t, browserSteps)
 			assert.Empty(t, provider.Requests())
