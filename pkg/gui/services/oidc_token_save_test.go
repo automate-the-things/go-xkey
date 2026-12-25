@@ -1190,7 +1190,7 @@ func TestOIDCService_UsesAreReleased(t *testing.T) {
 // open when a newer one is completed stores nothing: neither its tokens nor
 // its script replace those of the newer login.
 func TestOIDCService_Login_NewerLoginWins(t *testing.T) {
-	script, _ := markerScript(t)
+	script, scriptRan := markerScript(t)
 	var saves atomic.Int32
 	store := saveHookStore{TokenStore: newTestOIDCTokenStore(t), onSave: func() { saves.Add(1) }}
 	newerListener := callbackListener(t)
@@ -1214,6 +1214,8 @@ func TestOIDCService_Login_NewerLoginWins(t *testing.T) {
 	assert.False(t, older.Success)
 	assert.Contains(t, older.Error, "a newer login was completed during the sign-in")
 	assert.EqualValues(t, 1, saves.Load(), "saves")
+	// The script runs in the background and writes to a folder of this test.
+	assert.Eventually(t, scriptRan, 10*time.Second, 20*time.Millisecond, "the script of the newer login did not run")
 }
 
 // TestOIDCService_SignInsInOrder guards the other order: a sign-in that began
