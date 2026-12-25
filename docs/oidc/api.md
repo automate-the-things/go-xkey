@@ -60,7 +60,10 @@ Exported surface, invariants and tests: [engineering.md](engineering.md).
 - `Login(ctx context.Context, opts LoginOptions, onAuthURL func(authURL string)) (*LoginResult, error)`;
   `LoginOptions.KeyHolder` makes the DPoP key (nil: a software key), and
   `LoginResult` reports it as `Key`, `KeyKind`, `KeyRef` and `KeyThumbprint`,
-  with `DPoPKey` set for a software key only
+  with `DPoPKey` set for a software key only. A later refresh needs the key of
+  the login: for `software`, store `DPoPKey` with the refresh token, also when
+  the holder gave a `KeyRef`; for `tpm` and `phone`, store `KeyKind`, `KeyRef`
+  and `KeyThumbprint`, and get the key from the holder's `RefreshKey`
 - `RefreshCredentials(ctx context.Context, client *Client, refreshToken string) (*TokenResponse, string, error)`
 - `ParseTokenResponse(data []byte) (*TokenResponse, error)`; `(*TokenResponse).ToTokenData`,
   `GetCredentials`, `GetExpirationTime`, `IsCredentialsExpired`,
