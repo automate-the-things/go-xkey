@@ -71,7 +71,7 @@ device verbs open the barrier-encrypted OATH store, unsealed with
 
 | Category | Default location | Override |
 |----------|------------------|----------|
-| `trust-store` | `{data}/trust` | `--trust-store` |
+| `trust-store` | `trust.store_path` of the configuration, otherwise `{data}/trust` | `--trust-store` |
 | `oath-credentials` | barrier store, else `{data}/oath.json` | `--oath-store` (bypasses the barrier) |
 | `static-passwords` | `{data}/staticpw` | `--password-store` |
 
