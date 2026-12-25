@@ -201,8 +201,11 @@ describe('TrustStore DER export', () => {
       revokeObjectURL: revoke,
     }));
     let download = '';
+    let revokedAtOnce: boolean | undefined;
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
       download = this.download;
+      // Runs when the code that called click() has ended, before any timer.
+      queueMicrotask(() => { revokedAtOnce = revoke.mock.calls.length > 0; });
     });
 
     const view = renderView();
@@ -217,7 +220,9 @@ describe('TrustStore DER export', () => {
       reader.readAsArrayBuffer(blob as Blob);
     });
     expect(Array.from(new Uint8Array(bytes))).toEqual(Array.from(der));
-    expect(revoke).toHaveBeenCalledWith('blob:der');
+    // The URL outlives the click, so the browser can start the download.
+    expect(revokedAtOnce).toBe(false);
+    await waitFor(() => expect(revoke).toHaveBeenCalledWith('blob:der'));
   });
 
   it('downloads nothing when the export fails', async () => {
