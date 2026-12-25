@@ -195,6 +195,47 @@ func TestAppService_UpdateConfig_LostEventInTheAuditStore(t *testing.T) {
 	}
 }
 
+// A caller can edit the configuration that GetConfig returns and pass it back.
+// It is compared with the one accepted last, also after a failed save.
+func TestAppService_UpdateConfig_EditedInPlace(t *testing.T) {
+	errSink := errors.New("test sink fault")
+	errSave := errors.New("test config fault")
+	svc := NewAppService(&GUIConfigData{})
+	svc.SetAuditLogger(newFailingAuditStore(t, errSink))
+	saveErr := errSave
+	svc.SetConfigUpdater(func(*GUIConfigData) error { return saveErr })
+
+	cfg := svc.GetConfig()
+	cfg.AutoUnsealEnabled = true
+	cfg.AutoUnsealBlobID = "new"
+	err := svc.UpdateConfig(cfg)
+	assert.ErrorIs(t, err, errSave)
+	assert.ErrorIs(t, err, errSink, "the lost event of the failed save is reported")
+	assert.NotErrorIs(t, err, ErrAppConfigEventFailed)
+
+	saveErr = nil
+	err = svc.UpdateConfig(cfg)
+	assert.ErrorIs(t, err, ErrAppConfigEventFailed)
+	assert.ErrorIs(t, err, errSink)
+
+	assert.NoError(t, svc.UpdateConfig(svc.GetConfig()), "nothing changed since the last update")
+	cfg = svc.GetConfig()
+	cfg.AutoUnsealBlobID = ""
+	assert.ErrorIs(t, svc.UpdateConfig(cfg), ErrAppConfigEventFailed)
+}
+
+// The event names the fields that were edited in place.
+func TestAppService_UpdateConfig_EditedInPlaceNamesTheFields(t *testing.T) {
+	svc := NewAppService(&GUIConfigData{})
+	logger := &sealCoverageAuditLogger{}
+	svc.SetAuditLogger(logger)
+	cfg := svc.GetConfig()
+	cfg.Theme = "dark"
+	require.NoError(t, svc.UpdateConfig(cfg))
+	require.Len(t, logger.entries, 1)
+	assert.Equal(t, []string{"theme"}, logger.entries[0].Details["changed_fields"])
+}
+
 func TestConfigUpdateOperation_WithoutAnOldConfig(t *testing.T) {
 	assert.Equal(t, audit.OpConfigUpdated, configUpdateOperation(nil, &GUIConfigData{Theme: "dark"}))
 	assert.Equal(t, opAutoUnsealConfigUpdated, configUpdateOperation(nil, &GUIConfigData{AutoUnsealBlobID: "new"}))

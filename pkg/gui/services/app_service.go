@@ -198,6 +198,7 @@ type PhoneStatusFunc func() (connected bool, deviceName string)
 type AppService struct {
 	ctx               context.Context
 	config            atomic.Pointer[GUIConfigData]
+	accepted          atomic.Pointer[GUIConfigData] // see acceptConfig
 	startTime         time.Time
 	configUpdater     ConfigUpdater
 	themeValidator    ThemeValidator
@@ -242,8 +243,17 @@ func NewAppService(config *GUIConfigData) *AppService {
 			RequireAuth:      true,
 		}
 	}
-	svc.config.Store(config)
+	svc.acceptConfig(config)
 	return svc
+}
+
+// acceptConfig puts cfg into use. GetConfig returns cfg itself, which a caller
+// can edit and pass to UpdateConfig, so a copy is kept for UpdateConfig to
+// compare with. AutoFillPolicy is still shared; it is not compared.
+func (s *AppService) acceptConfig(cfg *GUIConfigData) {
+	accepted := *cfg
+	s.accepted.Store(&accepted)
+	s.config.Store(cfg)
 }
 
 // SetConfigUpdater sets the callback used to persist configuration changes.
@@ -500,7 +510,7 @@ func (s *AppService) UpdateConfig(cfg *GUIConfigData) error {
 	if cfg == nil {
 		return ErrAppConfigNil
 	}
-	old := s.config.Load()
+	old := s.accepted.Load()
 	op := configUpdateOperation(old, cfg)
 	if s.configUpdater != nil {
 		if err := s.configUpdater(cfg); err != nil {
@@ -510,7 +520,7 @@ func (s *AppService) UpdateConfig(cfg *GUIConfigData) error {
 			return err
 		}
 	}
-	s.config.Store(cfg)
+	s.acceptConfig(cfg)
 	if auditErr := s.logConfigEvent(op, true, nil, map[string]any{
 		"changed_fields": configChangedFields(old, cfg),
 	}); auditErr != nil {
