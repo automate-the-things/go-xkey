@@ -937,6 +937,21 @@ func TestOIDCRefreshSession_ByHandLoad(t *testing.T) {
 	requireStoredAccess(t, svc, provider.url, "second-access")
 }
 
+// TestOIDCRefreshSession_ReplacedBefore covers a refresh whose provider was
+// replaced before it loads the token: it asks the token endpoint for nothing.
+func TestOIDCRefreshSession_ReplacedBefore(t *testing.T) {
+	provider := newHeldProvider(t)
+	provider.letGo()
+	svc, newEntry := newHeldService(t, provider, nil)
+	_, generation, err := svc.providerGeneration("alpha")
+	require.NoError(t, err)
+	require.NoError(t, replaceProvider(svc, newEntry()))
+
+	_, err = svc.refreshToken(context.Background(), "alpha", generation)
+	require.ErrorIs(t, err, errOIDCProviderReplaced)
+	require.Empty(t, provider.entered)
+}
+
 // sessionChanges are the ways a session ends while its refresh is in flight,
 // with the access token that is stored after it; empty is none.
 var sessionChanges = []struct {
