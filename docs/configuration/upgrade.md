@@ -1,6 +1,6 @@
 # Upgrading xkey
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-25
 > How to replace the xkey binary with a new release: back up, verify, install, check, and go back.
 
 No code or test checks that data written by one release opens with another.
@@ -80,28 +80,35 @@ The release workflow (`.github/workflows/release.yml`) publishes, for each
 
 | Asset | Build |
 |---|---|
-| `xkey-<version>-linux-<arch>` | standard: the release tag set, without the `nogui` tag |
+| `xkey-<version>-linux-<arch>` | standard: desktop app and command line, needs GTK 3 and WebKitGTK 4.1 |
 | `xkey-<version>-linux-<arch>-fips` | standard, FIPS 140-3 capable |
 | `xkey-cli-<version>-linux-<arch>` | CLI only: the `nogui` tag, links no Wails or WebKit |
 | `xkey-cli-<version>-linux-<arch>-fips` | CLI only, FIPS 140-3 capable |
 
-Every asset is a CLI. The workflow builds all four with the tag set
-`XKEY_RELEASE_TAGS` (`pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault,frost`),
-which has neither `production` nor `ble`. Without a Wails tag
-(`production`, `dev` or `bindings`) `cmd/xkey/gui_disabled.go` is built in, so
-a bare `xkey` prints build instructions instead of opening the desktop GUI;
-without `ble` the phone and BLE commands under `xkey device` are stubs that
-report the feature unavailable, and `xkey device attest-device` and
-`xkey device enroll-phone` are missing (they have no stub). For the desktop GUI or BLE, build from source
-with `make build` or `make build-local` (see
-[the README](../README.md#building)).
+The `xkey-cli` assets are the command line only, static, and need no other
+package: **a server takes `xkey-cli`**. The other two hold the desktop app as
+well, and **do not start at all, not even for a command, without GTK 3 and
+WebKitGTK 4.1**. Install those before you replace the binary:
+
+```bash
+sudo apt install libgtk-3-0 libwebkit2gtk-4.1-0   # Debian 12, Ubuntu 24.04 or later
+sudo dnf install gtk3 webkit2gtk4.1               # Fedora
+```
+
+**If you replace an older binary, check which asset it was.** Up to
+`v0.67.18-alpha` every asset was a CLI, also the ones named
+`xkey-<version>-linux-<arch>`, and ran without GTK. On a server that has one of
+those, change to `xkey-cli-<version>-linux-<arch>`, which is a CLI as well.
+What the older releases lack is in
+[release.md](../release.md#the-binaries).
 
 `<version>` is the tag without its leading `v`. Each binary has a
-`<asset>.sha256` file, the output of `sha256sum`. Tags with `alpha`, `beta` or
+`<asset>.sha256` file, the output of `sha256sum`, and an SBOM,
+`<asset>.cdx.json` ([release.md](../release.md#the-sbom-files)). Tags with `alpha`, `beta` or
 `rc` in the version are published as pre-releases.
 
-The workflow publishes no signature or attestation. The `.sha256` file shows
-the download is intact; it comes from the same release, so it does not prove
+The workflow publishes no signature or attestation, and the SBOM is not signed
+either. The `.sha256` file shows the download is intact; it comes from the same release, so it does not prove
 who built the binary.
 
 ```bash
