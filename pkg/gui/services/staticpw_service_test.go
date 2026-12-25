@@ -1903,6 +1903,145 @@ func TestStaticPasswordService_RenameFolder_RetryMovesNothingTwice(t *testing.T)
 	}
 }
 
+// presetTimeStore is a real store that reports one creation time for all entries
+// with a name of its own.
+type presetTimeStore struct {
+	staticpw.Store
+	createdAt map[string]time.Time // by name
+}
+
+func (s *presetTimeStore) List() ([]*staticpw.StaticPassword, error) {
+	all, err := s.Store.List()
+	for _, pw := range all {
+		s.preset(pw)
+	}
+	return all, err
+}
+
+func (s *presetTimeStore) Get(idOrName string) (*staticpw.StaticPassword, error) {
+	pw, err := s.Store.Get(idOrName)
+	if err == nil {
+		s.preset(pw)
+	}
+	return pw, err
+}
+
+func (s *presetTimeStore) preset(pw *staticpw.StaticPassword) {
+	if createdAt, ok := s.createdAt[pw.Name]; ok {
+		pw.CreatedAt = createdAt
+	}
+}
+
+// TestStaticPasswordService_RenameFolder_RetryWithEqualCreationTimes repeats a
+// failed rename when x, which had moved, and y have the same creation time. The
+// record of x says nothing about y, unless the entry of the record is missing.
+func TestStaticPasswordService_RenameFolder_RetryWithEqualCreationTimes(t *testing.T) {
+	id := staticpw.GenerateID
+	remove := func(del func(svc *StaticPasswordService) error) func(*testing.T, *StaticPasswordService, staticpw.Store) {
+		return func(t *testing.T, svc *StaticPasswordService, _ staticpw.Store) { require.NoError(t, del(svc)) }
+	}
+	tests := []struct {
+		name, oldPath, newPath string
+		before, half, after    map[string]string
+		change                 func(t *testing.T, svc *StaticPasswordService, store staticpw.Store)
+		wantErr                error
+	}{
+		{
+			name: "x in a subfolder", oldPath: "A", newPath: "A/B",
+			before: map[string]string{"A/x": "secret-x", "A/B/y": "secret-y"},
+			half:   map[string]string{"A/B/x": "secret-x", "A/B/y": "secret-y"},
+			change: remove(func(svc *StaticPasswordService) error {
+				return svc.MovePassword(id("x", "A/B"), "A/B/C", loadedAt(svc, id("x", "A/B")))
+			}),
+			after: map[string]string{"A/B/C/x": "secret-x", "A/B/B/y": "secret-y"},
+		},
+		{
+			name: "x outside the folder", oldPath: "A", newPath: "A/B",
+			before: map[string]string{"A/x": "secret-x", "A/B/y": "secret-y"},
+			half:   map[string]string{"A/B/x": "secret-x", "A/B/y": "secret-y"},
+			change: remove(func(svc *StaticPasswordService) error {
+				return svc.MovePassword(id("x", "A/B"), "Z", loadedAt(svc, id("x", "A/B")))
+			}),
+			after: map[string]string{"Z/x": "secret-x", "A/B/B/y": "secret-y"},
+		},
+		{
+			name: "x put back into the old folder", oldPath: "A/B", newPath: "A",
+			before: map[string]string{"A/B/x": "secret-x", "A/B/B/y": "secret-y"},
+			half:   map[string]string{"A/x": "secret-x", "A/B/B/y": "secret-y"},
+			change: remove(func(svc *StaticPasswordService) error {
+				return svc.MovePassword(id("x", "A"), "A/B/C", loadedAt(svc, id("x", "A")))
+			}),
+			after: map[string]string{"A/C/x": "secret-x", "A/B/y": "secret-y"},
+		},
+		{
+			name: "x deleted", oldPath: "A", newPath: "A/B",
+			before: map[string]string{"A/x": "secret-x", "A/B/y": "secret-y"},
+			half:   map[string]string{"A/B/x": "secret-x", "A/B/y": "secret-y"},
+			change: remove(func(svc *StaticPasswordService) error {
+				return svc.DeletePassword(id("x", "A/B"), loadedAt(svc, id("x", "A/B")))
+			}),
+			after: map[string]string{"A/B/B/y": "secret-y"},
+		},
+		{
+			name: "x deleted by force", oldPath: "A", newPath: "A/B",
+			before: map[string]string{"A/x": "secret-x", "A/B/y": "secret-y"},
+			half:   map[string]string{"A/B/x": "secret-x", "A/B/y": "secret-y"},
+			change: remove(func(svc *StaticPasswordService) error {
+				return svc.DeletePasswordForce(id("x", "A/B"), loadedAt(svc, id("x", "A/B")))
+			}),
+			after: map[string]string{"A/B/B/y": "secret-y"},
+		},
+		{
+			name: "x deleted with its folder", oldPath: "A", newPath: "A/B",
+			before: map[string]string{"A/x": "secret-x", "A/B/y": "secret-y"},
+			half:   map[string]string{"A/B/x": "secret-x", "A/B/y": "secret-y"},
+			change: remove(func(svc *StaticPasswordService) error {
+				return errors.Join(
+					svc.MovePassword(id("x", "A/B"), "Z", loadedAt(svc, id("x", "A/B"))), svc.DeleteFolder("Z"))
+			}),
+			after: map[string]string{"A/B/B/y": "secret-y"},
+		},
+		{
+			name: "x deleted by another process", oldPath: "A", newPath: "A/B",
+			before: map[string]string{"A/x": "secret-x", "A/B/y": "secret-y"},
+			half:   map[string]string{"A/B/x": "secret-x", "A/B/y": "secret-y"},
+			change: func(t *testing.T, _ *StaticPasswordService, store staticpw.Store) {
+				require.NoError(t, store.Delete(id("x", "A/B")))
+			},
+			after:   map[string]string{"A/B/y": "secret-y"},
+			wantErr: errStaticPWRenameInterrupted,
+		},
+		{
+			name: "x replaced by another process", oldPath: "A", newPath: "A/B",
+			before: map[string]string{"A/x": "secret-x", "A/B/y": "secret-y"},
+			half:   map[string]string{"A/B/x": "secret-x", "A/B/y": "secret-y"},
+			change: func(t *testing.T, _ *StaticPasswordService, store staticpw.Store) {
+				store.(*presetTimeStore).createdAt["x"] = time.Unix(2, 0)
+			},
+			after:   map[string]string{"A/B/x": "secret-x", "A/B/y": "secret-y"},
+			wantErr: errStaticPWRenameInterrupted,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			backend, base := newFailingBackendStore(t)
+			addTestEntries(t, base, tt.before)
+			store := &presetTimeStore{Store: base, createdAt: map[string]time.Time{
+				"x": time.Unix(1, 0), "y": time.Unix(1, 0),
+			}}
+			svc := NewStaticPasswordService(store)
+			backend.failOn(opCreate, 2, 1000)
+			require.ErrorIs(t, svc.RenameFolder(tt.oldPath, tt.newPath), errTestStorage)
+			require.Equal(t, tt.half, storedSecrets(t, store))
+			backend.failOn("", 0, 0)
+			tt.change(t, svc, store)
+
+			require.ErrorIs(t, svc.RenameFolder(tt.oldPath, tt.newPath), tt.wantErr)
+			require.Equal(t, tt.after, storedSecrets(t, store))
+		})
+	}
+}
+
 // failingGetStore is a real store whose Get fails once for one ID.
 type failingGetStore struct {
 	staticpw.Store

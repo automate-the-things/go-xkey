@@ -477,6 +477,7 @@ func (s *StaticPasswordService) DeletePassword(idOrName string, loadedAt string)
 	if err := s.store.Delete(idOrName); err != nil {
 		return err
 	}
+	s.entryDeleted(existing.ID)
 
 	return s.logPasswordEvent(audit.OpPasswordDeleted, idOrName, true, nil, nil)
 }
@@ -500,6 +501,7 @@ func (s *StaticPasswordService) DeletePasswordForce(idOrName string, loadedAt st
 	if err := s.store.ForceDelete(idOrName); err != nil {
 		return err
 	}
+	s.entryDeleted(idOrName)
 	return s.logPasswordEvent(audit.OpPasswordDeleted, idOrName, true, nil, map[string]any{"forced": true})
 }
 
@@ -671,7 +673,7 @@ func (s *StaticPasswordService) renameFolder(oldPath, newPath string) error {
 	}
 
 	// An entry that an earlier try has moved stays where it is now.
-	moving, err = s.withoutMoved(moving, oldPath, newPath)
+	moving, err = s.withoutMoved(moving, all, oldPath, newPath)
 	if err != nil {
 		return err
 	}
@@ -714,23 +716,42 @@ func (s *StaticPasswordService) renameFolder(oldPath, newPath string) error {
 
 // withoutMoved returns the entries of moving, which are all in oldPath, that a
 // rename of oldPath to newPath still has to move. An entry in newPath that an
-// earlier try has moved is left out. When an entry there may be a moved one that
-// was changed outside this service, withoutMoved returns an error: the rename
-// could move it a second time.
-func (s *StaticPasswordService) withoutMoved(moving []*staticpw.StaticPassword, oldPath, newPath string) ([]*staticpw.StaticPassword, error) {
+// earlier try has moved is left out. all is the full listing: a record belongs to
+// the entry that has its ID, wherever that entry is now, and says nothing about
+// another one. Only a record without an entry can belong to one that was changed
+// outside this service; when an entry in newPath may be that one, withoutMoved
+// returns an error, because the rename could move it a second time.
+func (s *StaticPasswordService) withoutMoved(moving, all []*staticpw.StaticPassword, oldPath, newPath string) ([]*staticpw.StaticPassword, error) {
+	byID := make(map[string]*staticpw.StaticPassword, len(all))
+	for _, pw := range all {
+		byID[pw.ID] = pw
+	}
+	moved := make(map[*staticpw.StaticPassword]*movedEntry)
+	var lost []*movedEntry
+	for _, m := range s.movedEntries {
+		if m.oldPath != oldPath || m.newPath != newPath {
+			continue
+		}
+		if pw := byID[m.id]; pw != nil && pw.CreatedAt.Equal(m.createdAt) {
+			moved[pw] = m
+		} else {
+			lost = append(lost, m)
+		}
+	}
+
 	var left []*staticpw.StaticPassword
 	for _, pw := range moving {
-		var moved, unknown bool
-		for _, m := range s.movedEntries {
-			if m.oldPath == oldPath && m.newPath == newPath &&
-				inFolder(pw.FolderPath, newPath) && m.createdAt.Equal(pw.CreatedAt) {
-				moved = moved || m.id == pw.ID
-				unknown = unknown || m.id != pw.ID
-			}
-		}
+		m := moved[pw]
 		switch {
-		case moved:
-		case unknown:
+		case !inFolder(pw.FolderPath, newPath):
+			left = append(left, pw)
+		case m != nil:
+			// Everything in newPath has moved when newPath is inside oldPath.
+			// Otherwise the user can have put the entry back into oldPath.
+			if pw.FolderPath != m.folder && !inFolder(newPath, oldPath) {
+				left = append(left, pw)
+			}
+		case slices.ContainsFunc(lost, func(m *movedEntry) bool { return m.createdAt.Equal(pw.CreatedAt) }):
 			return nil, &renameInterruptedError{
 				entry: pw.Name, folder: pw.FolderPath, oldPath: oldPath, newPath: newPath,
 			}
@@ -739,6 +760,12 @@ func (s *StaticPasswordService) withoutMoved(moving []*staticpw.StaticPassword, 
 		}
 	}
 	return left, nil
+}
+
+// entryDeleted drops the records of the entry with the ID, which the user has
+// deleted, so that they cannot make another entry doubtful.
+func (s *StaticPasswordService) entryDeleted(id string) {
+	s.movedEntries = slices.DeleteFunc(s.movedEntries, func(m *movedEntry) bool { return m.id == id })
 }
 
 // entryChangedID lets the records of moved entries follow an entry whose name or
@@ -1050,6 +1077,7 @@ func (s *StaticPasswordService) DeleteFolder(folderPath string) error {
 		if err := s.store.Delete(pw.ID); err != nil {
 			return err
 		}
+		s.entryDeleted(pw.ID)
 	}
 
 	// Some folders were listed only because of an entry and are gone already;
