@@ -1,0 +1,96 @@
+import '@testing-library/jest-dom/vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/svelte';
+import { get } from 'svelte/store';
+import OATH from './OATH.svelte';
+import { oathState, setAccounts } from '$lib/stores/oath';
+import { notifications, clearAllNotifications } from '$lib/stores/notifications';
+import type { BackendOATHAccount } from '$lib/api/backend';
+
+function backendAccount(id: string, fields: Partial<BackendOATHAccount> = {}): BackendOATHAccount {
+  return {
+    id, name: id, issuer: id, account_name: `user@${id}`, type: 'totp', algorithm: 'SHA1',
+    digits: 6, period: 30, counter: 0, ...fields,
+  };
+}
+
+/** Installs a mock OATHService whose list grows by what is added. */
+function installMock(accounts: BackendOATHAccount[] = []) {
+  const list = [...accounts];
+  const oath = {
+    ListAccounts: vi.fn().mockImplementation(() => Promise.resolve([...list])),
+    GenerateTOTP: vi.fn().mockImplementation((id: string) =>
+      Promise.resolve({ code: '123456', time_left: 30, period: 30, account_id: id })),
+    GenerateHOTP: vi.fn().mockImplementation((id: string) =>
+      Promise.resolve({ code: '654321', counter: 1, account_id: id })),
+    AddAccountManual: vi.fn().mockImplementation(
+      (account: string, issuer: string, _secret: string, digits: number, period: number) => {
+        const added = backendAccount(issuer, { account_name: account, digits, period });
+        list.push(added);
+        return Promise.resolve(added);
+      }),
+    DeleteAccount: vi.fn().mockResolvedValue(null),
+  };
+  (window as any).go = {
+    services: {
+      OATHService: oath,
+      AdminService: { ListBackends: vi.fn().mockResolvedValue([]) },
+    },
+  };
+  return oath;
+}
+
+/** Returns the card of the account whose issuer is given. */
+async function findCard(issuer: string): Promise<HTMLElement> {
+  const card = (await screen.findByText(issuer, { selector: '.totp-issuer' })).closest('.totp-card');
+  return card as HTMLElement;
+}
+
+/** Fills the add dialog with 8 digits and 60 seconds, and submits it. */
+async function addAccount(issuer: string): Promise<void> {
+  await fireEvent.click(screen.getAllByRole('button', { name: 'Add Account' })[0]);
+  await fireEvent.input(await screen.findByPlaceholderText('e.g., GitHub, Google'), { target: { value: issuer } });
+  await fireEvent.input(screen.getByPlaceholderText('e.g., user@example.com'), { target: { value: 'me' } });
+  await fireEvent.input(screen.getByPlaceholderText('Base32 encoded secret'), { target: { value: 'JBSWY3DPEHPK3PXP' } });
+  await fireEvent.change(screen.getByLabelText('Digits'), { target: { value: '8' } });
+  await fireEvent.change(screen.getByLabelText('Period'), { target: { value: '60' } });
+  const buttons = screen.getAllByRole('button', { name: 'Add Account' });
+  await fireEvent.click(buttons[buttons.length - 1]);
+}
+
+function errorMessages(): string[] {
+  return get(notifications).filter((n) => n.type === 'error').map((n) => n.message);
+}
+
+afterEach(() => {
+  cleanup();
+  setAccounts([]);
+  oathState.update((s) => ({ ...s, searchQuery: '' }));
+  clearAllNotifications();
+  delete (window as any).go;
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe('OATH view: add', () => {
+  it('stores the digits and the period of the dialog', async () => {
+    const oath = installMock();
+    render(OATH);
+    await addAccount('Okta');
+
+    await waitFor(() => expect(oath.AddAccountManual).toHaveBeenCalledTimes(1));
+    expect(oath.AddAccountManual.mock.calls[0].slice(0, 5)).toEqual(['me', 'Okta', 'JBSWY3DPEHPK3PXP', 8, 60]);
+    await findCard('Okta');
+    expect(get(oathState).accounts[0]).toMatchObject({ digits: 8, period: 60 });
+  });
+
+  it('shows the error when the account was not stored', async () => {
+    const oath = installMock();
+    oath.AddAccountManual.mockRejectedValue('credential exists');
+    render(OATH);
+    await addAccount('Okta');
+
+    await waitFor(() => expect(errorMessages()).toEqual(['Failed to add account: credential exists']));
+    expect(get(oathState).accounts).toEqual([]);
+  });
+});

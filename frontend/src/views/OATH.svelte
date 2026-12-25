@@ -123,7 +123,8 @@
   async function handleAddAccount(data: { issuer: string; account: string; secret: string; digits: number; period: number }): Promise<void> {
     if (isWailsAvailable()) {
       const { error: addErr } = await callBackendWithError<BackendOATHAccount>(
-        'OATHService', 'AddAccountManual', data.account, data.issuer, data.secret
+        'OATHService', 'AddAccountManual', data.account, data.issuer, data.secret,
+        data.digits, data.period, ''
       );
       if (addErr) {
         addNotification('error', `Failed to add account: ${addErr}`);
