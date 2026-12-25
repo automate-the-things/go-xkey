@@ -130,4 +130,61 @@ describe('Seal view', () => {
     ]));
     expect(view.getByText('api-token')).toBeInTheDocument();
   });
+
+  /**
+   * Selects three blobs and deletes them. The first deletion succeeds, the
+   * second removes the record but reports an error, the third fails. After
+   * them the list is read with listBlobs.
+   */
+  async function deleteThreeBlobs(listBlobs: () => Promise<unknown>) {
+    clearAllNotifications();
+    const seal = installMock();
+    seal.ListBlobs.mockResolvedValue([
+      { ...blob, id: 'b1', label: 'deleted' },
+      { ...blob, id: 'b2', label: 'object-left' },
+      { ...blob, id: 'b3', label: 'refused' },
+    ]);
+    seal.DeleteBlob.mockImplementation((id: string) => {
+      if (id === 'b2') return Promise.reject(new Error('object fault'));
+      if (id === 'b3') return Promise.reject(new Error('storage fault'));
+      return Promise.resolve();
+    });
+    const view = render(Seal);
+    await waitFor(() => expect(view.getByText('refused')).toBeInTheDocument());
+    await fireEvent.click(within(view.getByRole('table')).getAllByRole('checkbox')[0]);
+    const button = await waitFor(() => view.getByText('Delete (3)'));
+    seal.ListBlobs.mockImplementation(listBlobs);
+    await fireEvent.click(button);
+    await waitFor(() => expect(view.getByText('Delete (0)')).toBeInTheDocument());
+    expect(seal.DeleteBlob.mock.calls.map(([id]) => id)).toEqual(['b1', 'b2', 'b3']);
+    return view;
+  }
+
+  const mixedDeleteError = 'Deleting sealed data reported an error: '
+    + '"object-left" (b2): object fault; "refused" (b3): storage fault';
+
+  it('shows the blobs that are left after a bulk delete with a mixed result', async () => {
+    const view = await deleteThreeBlobs(() => Promise.resolve([{ ...blob, id: 'b3', label: 'refused' }]));
+
+    expect(view.queryByText('deleted')).not.toBeInTheDocument();
+    expect(view.queryByText('object-left')).not.toBeInTheDocument();
+    expect(view.getByText('refused')).toBeInTheDocument();
+    const messages = get(notifications).map((n) => n.message);
+    expect(messages).toHaveLength(2);
+    expect(messages).toContain(mixedDeleteError);
+    expect(messages).toContain('Deleted 1 sealed blob(s)');
+  });
+
+  it('hides only the deleted blobs when the list cannot be read after a bulk delete', async () => {
+    const view = await deleteThreeBlobs(() => Promise.reject(new Error('list fault')));
+
+    expect(view.queryByText('deleted')).not.toBeInTheDocument();
+    expect(view.getByText('object-left')).toBeInTheDocument();
+    expect(view.getByText('refused')).toBeInTheDocument();
+    const messages = get(notifications).map((n) => n.message);
+    expect(messages).toHaveLength(3);
+    expect(messages).toContain(mixedDeleteError);
+    expect(messages).toContain('Failed to read the sealed data again: list fault');
+    expect(messages).toContain('Deleted 1 sealed blob(s)');
+  });
 });
