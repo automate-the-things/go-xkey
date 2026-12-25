@@ -126,6 +126,7 @@ export interface BackendOATHAccount {
   digits: number;
   period: number;
   counter: number;
+  backend_id: string;
 }
 
 export interface TOTPCode {
