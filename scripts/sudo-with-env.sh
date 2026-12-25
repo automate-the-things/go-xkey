@@ -6,10 +6,10 @@
 #
 # sudo resets the environment, and `sudo env NAME=value` shows the value to
 # every user of the host (and to sudo's log). So the values go through a
-# temporary file of mode 0600: the root shell reads and removes it before it
-# starts COMMAND, and this script removes it if the root shell did not get
-# that far. Only NAMEs and the file's path are ever arguments. A NAME that is
-# unset stays unset.
+# temporary file of mode 0600: the root shell (sudo-with-env-root.sh, beside
+# this script) reads and removes it before it starts COMMAND, and this script
+# removes it if the root shell did not get that far. Only NAMEs and the paths
+# of the two files are ever arguments. A NAME that is unset stays unset.
 set -eu
 
 names=$1
@@ -37,6 +37,15 @@ if [ "$(id -u)" = 0 ] || ! sudo -n true 2>/dev/null; then
 	exec "$@"
 fi
 
+# Found beside this script, whatever the working directory is, and before any
+# value is written to disk.
+script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+root_script=$script_dir/sudo-with-env-root.sh
+[ -f "$root_script" ] && [ -r "$root_script" ] || {
+	echo "sudo-with-env: $root_script: not found or not readable" >&2
+	exit 127
+}
+
 env_file=
 trap '[ -z "$env_file" ] || rm -f -- "${env_file:?}"' EXIT
 trap 'exit 129' HUP
@@ -49,12 +58,10 @@ env_file=$(mktemp "${TMPDIR:-/tmp}/sudo-with-env.XXXXXXXXXX")
 # process gets the value as an argument.
 for name in $names; do
 	eval "[ -n \"\${$name+set}\" ]" || continue
-	eval "value=\$$name"
 	printf 'export %s=' "$name" >>"${env_file:?}"
-	printf '%s\n' "$value" | sed "s/'/'\\\\''/g; 1s/^/'/; \$s/\$/'/" >>"${env_file:?}"
+	eval "printf '%s\n' \"\$$name\"" | sed "s/'/'\\\\''/g; 1s/^/'/; \$s/\$/'/" >>"${env_file:?}"
 done
 
 status=0
-# shellcheck disable=SC2016 # the root shell expands these
-sudo -n sh -c '. "$1" && rm -f -- "${1:?}" && shift && exec "$@"' sh "$env_file" "$@" || status=$?
+sudo -n sh "$root_script" "$env_file" "$@" || status=$?
 exit "$status"
