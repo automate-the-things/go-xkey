@@ -101,7 +101,8 @@ type directory interface {
 // openDirFunc opens the directory a path names, following links.
 type openDirFunc func(path string) (directory, error)
 
-// openDirectory is the openDirFunc of the file system.
+// openDirectory is the openDirFunc of the file system. os.Root looks entries up
+// by path only on js and plan9, for which this package does not build.
 func openDirectory(path string) (directory, error) {
 	return os.OpenRoot(path)
 }
