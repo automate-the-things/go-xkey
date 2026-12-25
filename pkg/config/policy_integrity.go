@@ -84,10 +84,10 @@ func IsEnterpriseMode(configDir string) bool {
 // directory keeps being exchanged or written to: the directory may be sealed,
 // and a caller that decides on trust must not take it for personal mode.
 func PolicySealExists(configDir string) (bool, error) {
-	return policySealExists(configDir, os.Stat, openDirectory)
+	return policySealExists(configDir, os.Stat, os.Lstat, openDirectory)
 }
 
-// statFunc looks up a path and follows links, as os.Stat does.
+// statFunc looks up a path, as os.Stat and os.Lstat do.
 type statFunc func(path string) (os.FileInfo, error)
 
 // directory is an open directory. Its lookups stay in that directory when
@@ -112,17 +112,17 @@ func openDirectory(path string) (directory, error) {
 const sealLookupAttempts = 3
 
 // ErrPolicyDirChanged indicates a directory on the path of the policy seal was
-// exchanged or written to during each attempt to look for the seal, so that it is not known
-// whether the policy is sealed.
+// exchanged or written to during each attempt to look for the seal, so that it
+// is not known whether the policy is sealed.
 var ErrPolicyDirChanged = errors.New("config: the policy directory changed while looking for the policy seal")
 
-// policySealExists is PolicySealExists with its lookups as parameters. It
-// looks again when a directory changed under it, and gives up with
-// ErrPolicyDirChanged.
-func policySealExists(configDir string, stat statFunc, openDir openDirFunc) (bool, error) {
+// policySealExists is PolicySealExists with its lookups as parameters: stat
+// follows links and lstat does not. It looks again when a directory changed
+// under it, and gives up with ErrPolicyDirChanged.
+func policySealExists(configDir string, stat, lstat statFunc, openDir openDirFunc) (bool, error) {
 	sealPath := PolicyHMACPath(configDir)
 	for range sealLookupAttempts {
-		sealed, err := lookUpSeal(sealPath, stat, openDir)
+		sealed, err := lookUpSeal(sealPath, stat, lstat, openDir)
 		if !errors.Is(err, ErrPolicyDirChanged) {
 			return sealed, err
 		}
@@ -131,7 +131,7 @@ func policySealExists(configDir string, stat statFunc, openDir openDirFunc) (boo
 }
 
 // lookUpSeal is one attempt of policySealExists.
-func lookUpSeal(sealPath string, stat statFunc, openDir openDirFunc) (bool, error) {
+func lookUpSeal(sealPath string, stat, lstat statFunc, openDir openDirFunc) (bool, error) {
 	_, err := stat(sealPath)
 	if err == nil {
 		return true, nil
@@ -141,7 +141,7 @@ func lookUpSeal(sealPath string, stat statFunc, openDir openDirFunc) (bool, erro
 	}
 
 	// stat follows links, so its "not exist" may be about a link's target.
-	missing, err := confirmMissing(sealPath, stat, openDir)
+	missing, err := confirmMissing(sealPath, stat, lstat, openDir)
 	if err != nil || missing {
 		return false, err
 	}
@@ -158,13 +158,13 @@ func lookUpSeal(sealPath string, stat statFunc, openDir openDirFunc) (bool, erro
 // path in that open directory, so that a link whose target appears meanwhile
 // cannot make two lookups disagree unnoticed. A step above path that could
 // not be opened but has an entry is an error: what lies below it is unknown.
-func confirmMissing(path string, stat statFunc, openDir openDirFunc) (bool, error) {
+func confirmMissing(path string, stat, lstat statFunc, openDir openDirFunc) (bool, error) {
 	var openErr error
 	for entry := path; ; entry = filepath.Dir(entry) {
 		parent := filepath.Dir(entry)
 		dir, err := openDir(parent)
 		if err == nil {
-			exists, err := entryExists(dir, parent, filepath.Base(entry), stat)
+			exists, err := entryExists(dir, parent, filepath.Base(entry), stat, lstat)
 			if err != nil {
 				return false, err
 			}
@@ -191,41 +191,57 @@ func confirmMissing(path string, stat statFunc, openDir openDirFunc) (bool, erro
 // must not have been written to from start to end. Otherwise the directory may
 // have been away, without the entry, and back in between, and the error is
 // ErrPolicyDirChanged.
-func entryExists(dir directory, dirPath, name string, stat statFunc) (exists bool, err error) {
-	// dir stays open during the comparison, so its inode is not used again.
+// entryExists reports whether dir, which was opened by dirPath, has an entry
+// called name, without following it when it is a link, and closes dir. Any
+// lookup error is returned.
+//
+// A missing entry is an answer about dirPath only when dirPath names dir, and
+// dir may be away during a lookup and back after it. So the entry must be
+// missing in dir and also by its path, which finds the entry of any directory
+// that has taken the place of dir, and dirPath must name dir before and after
+// both lookups. Otherwise the error is ErrPolicyDirChanged.
+//
+// One window cannot be closed: dir is away and without the entry during the
+// lookup in it, dirPath leads nowhere during the lookup by path, and dir is
+// back for the last comparison. checkSameDirectory refuses that too when the
+// time dir was last written to shows it, but equal times prove nothing.
+func entryExists(dir directory, dirPath, name string, stat, lstat statFunc) (exists bool, err error) {
+	// dir stays open during the comparisons, so its inode is not used again.
 	defer func() { err = errors.Join(err, dir.Close()) }()
 
-	before, err := dir.Lstat(".")
+	opened, err := dir.Lstat(".")
 	if err != nil {
 		return false, err
 	}
+	if err := checkSameDirectory(opened, dirPath, stat); err != nil {
+		return false, err
+	}
+
 	_, err = dir.Lstat(name)
 	if !errors.Is(err, os.ErrNotExist) {
 		return err == nil, err
 	}
-
-	current, err := stat(dirPath)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return false, err
-	}
-	if err != nil || !os.SameFile(before, current) {
-		return false, ErrPolicyDirChanged
-	}
-
-	if _, err = dir.Lstat(name); err == nil {
+	if _, err = lstat(filepath.Join(dirPath, name)); err == nil {
 		return false, ErrPolicyDirChanged
 	}
 	if !errors.Is(err, os.ErrNotExist) {
 		return false, err
 	}
-	after, err := dir.Lstat(".")
-	if err != nil {
-		return false, err
+
+	return false, checkSameDirectory(opened, dirPath, stat)
+}
+
+// checkSameDirectory returns ErrPolicyDirChanged when dirPath does not name the
+// directory opened describes, or when that was written to since.
+func checkSameDirectory(opened os.FileInfo, dirPath string, stat statFunc) error {
+	current, err := stat(dirPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
-	if !after.ModTime().Equal(before.ModTime()) {
-		return false, ErrPolicyDirChanged
+	if err != nil || !os.SameFile(opened, current) || !current.ModTime().Equal(opened.ModTime()) {
+		return ErrPolicyDirChanged
 	}
-	return false, nil
+	return nil
 }
 
 // PolicyHMACPath returns the path to the HMAC file in the given config directory.
