@@ -17,8 +17,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -189,6 +191,169 @@ func TestMigrate_KeepsTheFilesOfAMountedVolume(t *testing.T) {
 			}
 		})
 	}
+}
+
+// tempMountLog records the temporary mount points that volumes were
+// unlocked at and asked about.
+type tempMountLog struct {
+	unlocked, asked []string
+}
+
+// kernelPathVolume is a fake volume whose mount is listed under its real
+// path, as the kernel lists it, and is found under that path only.
+type kernelPathVolume struct {
+	migrateFilesVolume
+	log *tempMountLog
+}
+
+func (v kernelPathVolume) Unlock(passphrase string) error {
+	if err := v.migrateFilesVolume.Unlock(passphrase); err != nil {
+		return err
+	}
+	v.log.unlocked = append(v.log.unlocked, v.vol.MountPoint)
+	real, err := filepath.Abs(v.vol.MountPoint)
+	if err != nil {
+		return err
+	}
+	if real, err = filepath.EvalSymlinks(real); err != nil {
+		return err
+	}
+	delete(v.host.mounted, v.vol.MountPoint)
+	v.host.mounted[real] = true
+	return nil
+}
+
+func (v kernelPathVolume) IsMounted() (bool, error) {
+	if strings.HasPrefix(filepath.Base(v.vol.MountPoint), "xkey-") {
+		v.log.asked = append(v.log.asked, v.vol.MountPoint)
+	}
+	return v.migrateFilesVolume.IsMounted()
+}
+
+// A temporary mount is used under the path the kernel lists, however TMPDIR
+// spells it, so a volume that did not lock keeps its files.
+func TestTempMount_IsUsedUnderItsResolvedPath(t *testing.T) {
+	spellings := map[string]func(t *testing.T, real string) string{
+		"symbolic link": func(t *testing.T, real string) string {
+			link := filepath.Join(t.TempDir(), "link")
+			require.NoError(t, os.Symlink(real, link))
+			return link
+		},
+		"relative path": func(t *testing.T, real string) string {
+			t.Chdir(filepath.Dir(real))
+			return filepath.Base(real)
+		},
+	}
+	commands := []struct {
+		name  string
+		setup func(t *testing.T) *c704cLUKSHost
+		run   func(cmd *cobra.Command, args []string) error
+		op    string // empty when the command succeeds
+		kept  []string
+	}{
+		{
+			name:  "migrate",
+			setup: func(t *testing.T) *c704cLUKSHost { host, _ := c704cMigrate(t); return host },
+			run:   runMigrate,
+			kept:  []string{"xkey-migrate-old-*", "xkey-migrate-new-*"},
+		},
+		{
+			name:  "import-data",
+			setup: func(t *testing.T) *c704cLUKSHost { host, _ := c704cImport(t); return host },
+			run:   runImportData,
+			op:    "lock",
+			kept:  []string{"xkey-import-*"},
+		},
+	}
+	for _, c := range commands {
+		for spelling, spell := range spellings {
+			t.Run(c.name+" "+spelling, func(t *testing.T) {
+				host := c.setup(t)
+				log := &tempMountLog{}
+				setVar(t, &openLUKSVolume, func(vol *luks.Volume) luksVolume {
+					return kernelPathVolume{migrateFilesVolume{c704cVolume{host: host, vol: vol}}, log}
+				})
+				host.fail["lock xkey.luks.old"] = errC704cHost
+				host.fail["lock xkey.luks"] = errC704cHost
+				real, err := filepath.EvalSymlinks(t.TempDir())
+				require.NoError(t, err)
+				t.Setenv("TMPDIR", spell(t, real))
+
+				out, err := runLUKSCmd(t, c.run)
+				if c.op == "" {
+					require.NoError(t, err)
+				} else {
+					c704cRequireOp(t, err, c.op)
+				}
+
+				var mounts []string
+				for _, pattern := range c.kept {
+					found, gerr := filepath.Glob(filepath.Join(real, pattern))
+					require.NoError(t, gerr)
+					require.Len(t, found, 1, "%s is kept", pattern)
+					assert.FileExists(t, filepath.Join(found[0], "key.json"))
+					assert.Contains(t, out, "Warning: "+found[0]+" is still mounted; leaving it in place.")
+					mounts = append(mounts, found[0])
+				}
+				assert.Equal(t, mounts, log.unlocked)
+				assert.Subset(t, log.asked, mounts)
+				assert.Subset(t, mounts, log.asked, "no other path is asked about")
+			})
+		}
+	}
+}
+
+// A temporary mount point whose path cannot be resolved is removed, and
+// both commands report the error before they unlock a volume.
+func TestTempMount_UnresolvablePathIsRemoved(t *testing.T) {
+	setup := func(t *testing.T) string {
+		tmp := t.TempDir()
+		t.Setenv("TMPDIR", tmp)
+		setVar(t, &evalTempMount, func(string) (string, error) { return "", errC704cHost })
+		return tmp
+	}
+	requireEmpty := func(t *testing.T, dir string) {
+		entries, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		assert.Empty(t, entries)
+	}
+
+	t.Run("migrate", func(t *testing.T) {
+		host, content := c704cMigrate(t)
+		tmp := setup(t)
+		_, err := runLUKSCmd(t, runMigrate)
+		c704cRequireOp(t, err, "create_temp_mount")
+		requireEmpty(t, tmp)
+		assert.Equal(t, []string{"create xkey.luks"}, host.calls)
+		source, rerr := os.ReadFile(migrateSourcePath)
+		require.NoError(t, rerr)
+		assert.Equal(t, content, source, "the original container is restored")
+	})
+	t.Run("migrate, new volume", func(t *testing.T) {
+		host, content := c704cMigrate(t)
+		tmp := setup(t)
+		setVar(t, &evalTempMount, func(path string) (string, error) {
+			if strings.HasPrefix(filepath.Base(path), "xkey-migrate-new-") {
+				return "", errC704cHost
+			}
+			return filepath.EvalSymlinks(path)
+		})
+		_, err := runLUKSCmd(t, runMigrate)
+		c704cRequireOp(t, err, "create_temp_mount")
+		requireEmpty(t, tmp)
+		assert.Equal(t, []string{"create xkey.luks"}, host.calls)
+		source, rerr := os.ReadFile(migrateSourcePath)
+		require.NoError(t, rerr)
+		assert.Equal(t, content, source, "the original container is restored")
+	})
+	t.Run("import-data", func(t *testing.T) {
+		host, _ := c704cImport(t)
+		tmp := setup(t)
+		_, err := runLUKSCmd(t, runImportData)
+		c704cRequireOp(t, err, "create_temp_mount")
+		requireEmpty(t, tmp)
+		assert.Empty(t, host.calls)
+	})
 }
 
 // A failure to make the temporary mount points puts the source back.
