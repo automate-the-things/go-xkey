@@ -1849,8 +1849,9 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 		policy.UserCanConfigureExtension = choices.AllowConfigureExtension
 	}
 
-	// Load the unified config, set the policy section, and save.
-	cfg, loadErr := config.Load()
+	// Load the unified config without the environment, set the policy section,
+	// and save.
+	cfg, loadErr := config.LoadForEdit()
 	if loadErr != nil {
 		result.Errors = append(result.Errors,
 			fmt.Sprintf("config load failed: %v", loadErr))
@@ -2101,7 +2102,7 @@ func (s *SetupWizardService) ApplyUserOnboarding(choices *UserOnboardingChoices)
 // saveUnifiedOnboarding records the outcome of an onboarding run in the
 // unified config. The barrier fields are written only when the barrier is open.
 func saveUnifiedOnboarding(complete, barrierInitialized bool, barrierStrategy string) error {
-	cfg, err := config.Load()
+	cfg, err := config.LoadForEdit()
 	if err != nil {
 		return &WrappedError{Msg: "unified config load failed", Err: err}
 	}

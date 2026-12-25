@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"testing"
 
@@ -26,6 +27,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 // defaultPINs provides standard PIN values for tests that need to pass
@@ -424,6 +426,91 @@ func TestApplySOProvisioning_ExtensionFieldsDefaults(t *testing.T) {
 	assert.False(t, saved.Policy.UserCanConfigureExtension,
 		"UserCanConfigureExtension should be false when SO chose false")
 	assert.Equal(t, "ZeroFieldsOrg", saved.Policy.OrganizationName)
+}
+
+// savedConfigValues are the values the environment tests read from the config
+// file itself, with no loader between the file and the test.
+type savedConfigValues struct {
+	Log struct {
+		Level string `yaml:"level"`
+	} `yaml:"log"`
+	Phone struct {
+		TCPTransportEnabled bool `yaml:"tcp_transport_enabled"`
+	} `yaml:"phone"`
+	Policy struct {
+		OrganizationName string `yaml:"organization_name"`
+	} `yaml:"policy"`
+	State struct {
+		SetupComplete bool `yaml:"setup_complete"`
+	} `yaml:"state"`
+}
+
+// seedConfigUnderEnvironment writes a config file with log level "warn" in a
+// temporary config directory, and then sets environment variables that name
+// other values.
+func seedConfigUnderEnvironment(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	config.SetConfigDir(dir)
+	t.Cleanup(config.ResetConfigDir)
+
+	cfg := config.DefaultConfig()
+	cfg.Log.Level = "warn"
+	require.NoError(t, config.Save(cfg))
+
+	t.Setenv("XKEY_PHONE_TCP_TRANSPORT_ENABLED", "true")
+	t.Setenv("XKEY_LOG_LEVEL", "debug")
+	return dir
+}
+
+func readSavedConfigValues(t *testing.T) savedConfigValues {
+	t.Helper()
+	data, err := os.ReadFile(config.ConfigPath())
+	require.NoError(t, err)
+	var saved savedConfigValues
+	require.NoError(t, yaml.Unmarshal(data, &saved))
+	return saved
+}
+
+// TestApplySOProvisioning_DoesNotSaveEnvironmentOptIn verifies that a value
+// the environment sets for one run does not get into the config file when
+// provisioning saves it, and that a value of the file stays as it is.
+func TestApplySOProvisioning_DoesNotSaveEnvironmentOptIn(t *testing.T) {
+	dir := seedConfigUnderEnvironment(t)
+
+	tw := newTestSetupWizard(&GUIConfigData{})
+	tw.svc.SetConfigDir(dir)
+	tw.svc.SetPINService(newWizardPINService(&wizardMockPINBackend{strategy: qrdbsdk.PINStrategySoftware}))
+	tw.svc.SetInitDataDirFunc(func() error { return nil })
+
+	result, err := tw.svc.ApplySOProvisioning(&SetupChoices{
+		Mode:             "standalone",
+		SOPin:            testSOPin,
+		OrganizationName: "EnvironmentTestOrg",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, result)
+
+	saved := readSavedConfigValues(t)
+	require.Equal(t, "EnvironmentTestOrg", saved.Policy.OrganizationName,
+		"provisioning must have saved the config")
+	assert.False(t, saved.Phone.TCPTransportEnabled,
+		"the opt-in of the environment must not be saved")
+	assert.Equal(t, "warn", saved.Log.Level, "the file keeps its own value")
+}
+
+// TestSaveUnifiedOnboarding_DoesNotSaveEnvironment verifies the same for the
+// save at the end of user onboarding.
+func TestSaveUnifiedOnboarding_DoesNotSaveEnvironment(t *testing.T) {
+	seedConfigUnderEnvironment(t)
+
+	require.NoError(t, saveUnifiedOnboarding(true, false, ""))
+
+	saved := readSavedConfigValues(t)
+	require.True(t, saved.State.SetupComplete, "onboarding must have saved the config")
+	assert.False(t, saved.Phone.TCPTransportEnabled,
+		"the opt-in of the environment must not be saved")
+	assert.Equal(t, "warn", saved.Log.Level, "the file keeps its own value")
 }
 
 // ---------------------------------------------------------------------------
