@@ -295,6 +295,15 @@ func (r *MemoryRegistry) SetDefault(feature Capability, id string) error {
 	return nil
 }
 
+// ClearDefault removes the backend ID as the default of every capability, so
+// that a later backend with the same ID does not become the default again.
+func (r *MemoryRegistry) ClearDefault(id string) {
+	r.defaults.Range(func(feature, _ any) bool {
+		r.defaults.CompareAndDelete(feature, id)
+		return true
+	})
+}
+
 // Subscribe registers an event handler and returns a subscription ID that can
 // be used to unsubscribe later.
 func (r *MemoryRegistry) Subscribe(handler EventHandler) int {
