@@ -60,6 +60,18 @@ const uhidReadTimeout = 10 * time.Millisecond
 // This distinguishes UHID failures from authenticator configuration failures.
 const uhidReasonPrefix = "UHID not available"
 
+// uhidDevice is the part of uhid.Device the service uses.
+type uhidDevice interface {
+	SetReadTimeout(timeout time.Duration)
+	Create(cfg *uhid.CreateConfig) error
+	ReadOutput() ([]byte, error)
+	WriteInput(data []byte) error
+	Close() error
+}
+
+// openUHID opens the UHID kernel interface, replaceable in tests.
+var openUHID = func() (uhidDevice, error) { return uhid.Open() }
+
 // FIDO2DeviceStatus describes the current state of the virtual FIDO2 HID device.
 type FIDO2DeviceStatus struct {
 	Running                bool   `json:"running"`
@@ -82,7 +94,7 @@ type FIDO2DeviceService struct {
 	ctx           context.Context
 	log           *slog.Logger
 	device        *virtualdevice.NativeVirtualDevice
-	uhidDev       *uhid.Device
+	uhidDev       uhidDevice
 	socketHandler atomic.Pointer[presence.SocketHandler]
 	emitFunc      func(eventType string, data any)
 	auditMu       sync.Mutex   // guards auditLogger and the creation of socketHandler
@@ -389,7 +401,7 @@ func (s *FIDO2DeviceService) Start(storage authenticator.StatefulCredentialStora
 			slog.String("user", cred.UserName))
 	})
 	// Open the UHID kernel interface.
-	uhidDev, err := uhid.Open()
+	uhidDev, err := openUHID()
 	if err != nil {
 		s.running.Store(false)
 		closeErr := s.device.Close()
@@ -423,7 +435,7 @@ func (s *FIDO2DeviceService) Start(storage authenticator.StatefulCredentialStora
 	s.stopCh = make(chan struct{})
 	s.lastError.Store("")
 
-	go s.bridgeLoop()
+	s.startBridge()
 
 	s.log.Info("FIDO2 virtual device started",
 		slog.String("device", uhid.AuthenticatorDeviceName),
@@ -465,20 +477,20 @@ func (s *FIDO2DeviceService) Stop() error {
 	// closes respChan, unblocking the read and allowing the goroutine to exit.
 	// Without this, bridgeWg.Wait() deadlocks against cleanup(). The close
 	// error, if any, is reported once the rest of teardown has run rather
-	// than dropped. The field is cleared immediately after closing so
-	// cleanup(), which nil-checks before it closes, never closes the same
-	// device a second time.
+	// than dropped.
 	var deviceCloseErr error
 	if s.device != nil {
 		deviceCloseErr = s.device.Close()
 		if deviceCloseErr != nil {
 			s.log.Warn("failed to close virtual FIDO2 device", "error", deviceCloseErr)
 		}
-		s.device = nil
 	}
 
 	s.bridgeWg.Wait()
 
+	// Drop the device only now that no bridge goroutine uses it, and before
+	// cleanup(), which nil-checks, so the device is never closed twice.
+	s.device = nil
 	s.cleanup()
 
 	// Put back the handler the shared authenticator had before Start, so the
@@ -659,7 +671,7 @@ func (s *FIDO2DeviceService) HasPendingTouch() bool {
 	return handler.HasPending()
 }
 
-// bridgeLoop runs two goroutines that shuttle HID packets between the UHID
+// startBridge starts two goroutines that shuttle HID packets between the UHID
 // kernel device and the native virtual authenticator. The first goroutine
 // reads host-to-device output reports from UHID and writes them into the
 // authenticator. The second reads device-to-host responses from the
@@ -667,7 +679,11 @@ func (s *FIDO2DeviceService) HasPendingTouch() bool {
 //
 // Both goroutines use polling with timeouts so they periodically check the
 // stop channel and exit cleanly when Stop is called.
-func (s *FIDO2DeviceService) bridgeLoop() {
+//
+// startBridge itself must run on the goroutine of Start, not on one of its
+// own: bridgeWg counts both goroutines before Start returns, so a Stop that
+// follows at once waits for them.
+func (s *FIDO2DeviceService) startBridge() {
 	s.bridgeWg.Add(2)
 
 	// Goroutine 1: UHID -> Authenticator (host sends HID commands)
