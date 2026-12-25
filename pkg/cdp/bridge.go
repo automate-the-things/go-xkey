@@ -83,13 +83,6 @@ func (c *StoredCredential) SetPrivateKey(key []byte) error {
 	return nil
 }
 
-// Destroy releases the protected private key, for every copy of the credential.
-// It may be called more than once.
-func (c *StoredCredential) Destroy() {
-	c.privateKey.Destroy()
-	c.privateKey = nil
-}
-
 // HasPrivateKey reports whether the credential holds private key material.
 func (c *StoredCredential) HasPrivateKey() bool {
 	return c != nil && c.privateKey != nil
@@ -277,7 +270,9 @@ func (b *Bridge) persistCaptured(cred Credential) {
 			slog.String("error", err.Error()))
 		return
 	}
-	defer sc.Destroy()
+	// The sink keeps its own copy of the key. An empty key only destroys the
+	// protected one, which cannot fail.
+	defer func() { _ = sc.SetPrivateKey(nil) }()
 
 	if err := b.sink(sc); err != nil {
 		b.logger.Error("CDP credential capture persist failed",

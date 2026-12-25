@@ -1790,7 +1790,8 @@ func (d *fido2Device) syncCredentialsToCDPVia(ctx context.Context, syncer creden
 				slog.String("error", err.Error()))
 		}
 		for i := range cdpCreds {
-			cdpCreds[i].Destroy()
+			// An empty key only destroys the old one, which cannot fail.
+			_ = cdpCreds[i].SetPrivateKey(nil)
 		}
 	}
 
