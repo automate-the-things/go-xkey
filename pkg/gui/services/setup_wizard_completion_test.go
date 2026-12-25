@@ -597,6 +597,9 @@ type volumeElevator struct {
 	path       string
 	passphrase string
 	mounted    bool
+	// opened counts how often a volume was opened; noIdentity hides it.
+	opened     int
+	noIdentity bool
 	// foreign is set while another file system is mounted at the mount point.
 	foreign bool
 	// sealClosed makes "luks2 seal" leave the new volume locked, and sealErr
@@ -612,8 +615,10 @@ func (e *volumeElevator) mountAt(string) (*setupMount, error) {
 	switch {
 	case e.foreign:
 		return &setupMount{}, nil
-	case e.mounted:
+	case e.mounted && e.noIdentity:
 		return &setupMount{mapper: luks.MapperName}, nil
+	case e.mounted:
+		return &setupMount{mapper: luks.MapperName, volume: fmt.Sprintf("volume/%d", e.opened)}, nil
 	}
 	return nil, nil
 }
@@ -629,6 +634,7 @@ func (e *volumeElevator) Run(args []string, stdin []byte) ([]byte, error) {
 		require.NoError(e.t, os.WriteFile(e.path, []byte("container of the first run"), 0o600))
 		e.passphrase = pass
 		e.mounted = !e.sealClosed
+		e.opened++
 		return nil, e.sealErr
 	case "unseal":
 		if e.foreign {
@@ -638,6 +644,7 @@ func (e *volumeElevator) Run(args []string, stdin []byte) ([]byte, error) {
 			return nil, errors.New("wrong passphrase")
 		}
 		e.mounted = true
+		e.opened++
 	case "lock":
 		if e.lockErr != nil {
 			return nil, e.lockErr
@@ -693,6 +700,8 @@ func TestSetupCompletion_ApplySetup_RunAgainWithVolume(t *testing.T) {
 		{"open after a restart", func(h *provisioningHarness, _ *volumeElevator) {
 			h.svc.storagePassKey, h.svc.storagePassTag = nil, nil
 		}, []string{"lock", "unseal"}, []string{"unseal"}},
+		{"open without identity", func(_ *provisioningHarness, e *volumeElevator) { e.noIdentity = true },
+			[]string{"lock", "unseal"}, []string{"unseal"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, elev := newVolumeHarness(t)
@@ -763,14 +772,14 @@ func TestSetupCompletion_ApplySetup_VolumeUnusable(t *testing.T) {
 func TestSetupVolumeMounted_NoMapping(t *testing.T) {
 	vol := luks.NewVolumeWithPaths(filepath.Join(t.TempDir(), "none.luks"), "/")
 	vol.MapperName = "xkey-test-no-such-mapping"
-	mounted, err := setupVolumeMounted(vol)
+	mount, err := setupVolumeMounted(vol)
 	require.ErrorIs(t, err, errSetupStorageOtherMount)
-	assert.False(t, mounted)
+	assert.Nil(t, mount)
 
 	vol.MountPoint = t.TempDir()
-	mounted, err = setupVolumeMounted(vol)
+	mount, err = setupVolumeMounted(vol)
 	require.NoError(t, err)
-	assert.False(t, mounted)
+	assert.Nil(t, mount)
 }
 
 // Another file system is mounted at the home, with or without the volume of
@@ -934,7 +943,6 @@ func TestSetupCompletion_ApplySetup_CreateLeavesVolumeClosed(t *testing.T) {
 	}
 }
 
-// writeTestFile writes a file and the directories above it.
 // A wrong password for the volume of an earlier run stops setup before the
 // TPM is touched. A new volume is made only after the TPM is set up.
 func TestSetupCompletion_ApplySetup_VolumeCheckedBeforeTPM(t *testing.T) {
@@ -968,6 +976,42 @@ func TestSetupCompletion_ApplySetup_VolumeCheckedBeforeTPM(t *testing.T) {
 	assert.Len(t, pks.initCalls, 1)
 }
 
+// Between two runs of one session the volume was locked and another one was
+// mounted in its place. The password of the volume that is there now counts.
+func TestSetupCompletion_ApplySetup_OtherVolumeSamePlace(t *testing.T) {
+	const otherPass = "other-volume-passphrase"
+	for _, tc := range []struct {
+		name string
+		// seen runs setup while the first volume is locked.
+		seen bool
+	}{{"unnoticed", false}, {"locked run between", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, elev := newVolumeHarness(t)
+			h.recordSaves(func(n int) bool { return n == 1 })
+			res, err := h.svc.ApplySetup(volumeChoices(testVolumePass))
+			require.NoError(t, err)
+			require.False(t, res.Success)
+			require.NotNil(t, h.svc.storagePassTag)
+
+			elev.mounted = false
+			if tc.seen {
+				_, err = h.svc.ApplySetup(volumeChoices(otherPass))
+				require.ErrorIs(t, err, errSetupStoragePassword)
+				assert.Nil(t, h.svc.storagePassTag, "a locked volume leaves no password behind")
+			}
+			elev.mounted, elev.passphrase = true, otherPass
+			elev.opened++
+
+			_, err = h.svc.ApplySetup(volumeChoices(testVolumePass))
+			require.ErrorIs(t, err, errSetupStoragePassword)
+			res, err = h.svc.ApplySetup(volumeChoices(otherPass))
+			require.NoError(t, err)
+			assert.True(t, res.SetupComplete, "errors: %v", res.Errors)
+		})
+	}
+}
+
+// writeTestFile writes a file and the directories above it.
 func writeTestFile(t *testing.T, path, content string) {
 	t.Helper()
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
@@ -987,6 +1031,9 @@ func TestReadSetupMount(t *testing.T) {
 	sys := filepath.Join(dir, "sys")
 	writeTestFile(t, filepath.Join(sys, "253:0", "dm", "name"), "xkey\n")
 	require.NoError(t, os.MkdirAll(filepath.Join(sys, "253:9", "dm", "name"), 0o700))
+	writeTestFile(t, filepath.Join(sys, "253:1", "dm", "name"), "xkey\n")
+	writeTestFile(t, filepath.Join(sys, "253:1", "dm", "uuid"), "CRYPT-LUKS2-1\n")
+	writeTestFile(t, filepath.Join(sys, "253:1", "diskseq"), "7\n")
 
 	line := func(id, dev, at string) string {
 		return id + " 1 " + dev + " / " + strings.ReplaceAll(at, " ", `\040`) + " rw - ext4 /dev/x rw\n"
@@ -1002,6 +1049,8 @@ func TestReadSetupMount(t *testing.T) {
 		{name: "nothing mounted", table: other, path: home},
 		{name: "no such directory", table: other, path: filepath.Join(dir, "missing")},
 		{name: "volume", table: other + volume, path: home, want: &setupMount{mapper: "xkey"}},
+		{name: "volume with identity", table: line("33", "253:1", home), path: home,
+			want: &setupMount{mapper: "xkey", volume: "33/CRYPT-LUKS2-1/7"}},
 		{name: "through a link", table: volume, path: link, want: &setupMount{mapper: "xkey"}},
 		{name: "plain device", table: usb, path: home, want: &setupMount{}},
 		{name: "volume covered", table: volume + usb, path: home, want: &setupMount{}},

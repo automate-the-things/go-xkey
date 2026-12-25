@@ -185,10 +185,11 @@ type SetupWizardService struct {
 	configDir       string
 
 	// storagePassKey and storagePassTag are the keyed hash of the passphrase
-	// that opened the encrypted storage in this session; see
-	// openExistingStorage.
-	storagePassKey []byte
-	storagePassTag []byte
+	// that opened the encrypted storage in this session, and
+	// storagePassVolume the volume it opened; see openExistingStorage.
+	storagePassVolume string
+	storagePassKey    []byte
+	storagePassTag    []byte
 }
 
 // NewSetupWizardService creates a new SetupWizardService with its required
@@ -617,6 +618,10 @@ type setupMount struct {
 	// mapper is the device-mapper name of its device, or empty when the
 	// device is not a device-mapper one.
 	mapper string
+	// volume is an identity of this mount of this volume. It changes when the
+	// volume is closed and opened again, and when another one takes its
+	// place. It is empty when the kernel names none.
+	volume string
 }
 
 // setupMountAt returns what is mounted at path, or nil when nothing is.
@@ -663,29 +668,36 @@ func readSetupMount(mountinfo, sysBlock, path string) (*setupMount, error) {
 	if fields == nil {
 		return nil, nil
 	}
-	name, err := os.ReadFile(filepath.Join(sysBlock, fields[2], "dm", "name")) // #nosec G304 -- device number from the kernel
+	device := filepath.Join(sysBlock, fields[2])
+	name, err := os.ReadFile(filepath.Join(device, "dm", "name")) // #nosec G304 -- device number from the kernel
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
-	return &setupMount{mapper: strings.TrimSpace(string(name))}, nil
+	mount := &setupMount{mapper: strings.TrimSpace(string(name))}
+	// The UUID holds that of the LUKS header; the sequence number is new for
+	// each device since the host started. Older kernels lack the second.
+	// Without either the volume has no identity.
+	uuid, _ := os.ReadFile(filepath.Join(device, "dm", "uuid")) // #nosec G304 -- device number from the kernel
+	seq, _ := os.ReadFile(filepath.Join(device, "diskseq"))     // #nosec G304 -- device number from the kernel
+	if id := strings.TrimSpace(string(uuid)) + "/" + strings.TrimSpace(string(seq)); id != "/" {
+		mount.volume = fields[0] + "/" + id
+	}
+	return mount, nil
 }
 
-// setupVolumeMounted reports whether the mapper of the LUKS volume backs the
-// mount at its mount point. It returns errSetupStorageOtherMount when
-// something else is mounted there: "luks2 unseal" takes any mount for the
-// open volume and does not read the password.
-func setupVolumeMounted(vol *luks.Volume) (bool, error) {
+// setupVolumeMounted returns the mount at the mount point of the LUKS volume
+// when the mapper of the volume backs it, and nil when nothing is mounted
+// there. It returns errSetupStorageOtherMount when something else is: "luks2
+// unseal" takes any mount for the open volume and does not read the password.
+func setupVolumeMounted(vol *luks.Volume) (*setupMount, error) {
 	mount, err := setupMountAt(vol.MountPoint)
 	if err != nil {
-		return false, &WrappedError{Msg: "setup_wizard: could not tell whether the encrypted storage is open", Err: err}
+		return nil, &WrappedError{Msg: "setup_wizard: could not tell whether the encrypted storage is open", Err: err}
 	}
-	if mount == nil {
-		return false, nil
+	if mount != nil && mount.mapper != vol.MapperName {
+		return nil, errSetupStorageOtherMount
 	}
-	if mount.mapper != vol.MapperName {
-		return false, errSetupStorageOtherMount
-	}
-	return true, nil
+	return mount, nil
 }
 
 // openExistingStorage makes the LUKS volume of an earlier setup run usable
@@ -703,9 +715,15 @@ func (s *SetupWizardService) openExistingStorage(choices *SetupChoices) (bool, e
 		return false, nil
 	}
 	chosen := choices.wantsVolume()
-	mounted, mountErr := setupVolumeMounted(vol)
+	mount, mountErr := setupVolumeMounted(vol)
 	if mountErr != nil && !errors.Is(mountErr, errSetupStorageOtherMount) {
 		return false, mountErr
+	}
+	mounted := mount != nil
+	if !mounted || mount.volume != s.storagePassVolume {
+		// The volume that the remembered passphrase opened is locked, or
+		// another one is mounted now.
+		s.storagePassVolume, s.storagePassKey, s.storagePassTag = "", nil, nil
 	}
 	switch {
 	case mounted && !chosen:
@@ -755,14 +773,14 @@ func (s *SetupWizardService) openExistingStorage(choices *SetupChoices) (bool, e
 // remembers the passphrase that opened it. The commands that open a volume
 // also succeed when they find another mount in place.
 func (s *SetupWizardService) confirmStorageOpen(vol *luks.Volume, passphrase string) error {
-	mounted, err := setupVolumeMounted(vol)
+	mount, err := setupVolumeMounted(vol)
 	if err != nil {
 		return err
 	}
-	if !mounted {
+	if mount == nil {
 		return errSetupStorageNotOpen
 	}
-	s.rememberStoragePass(passphrase)
+	s.rememberStoragePass(mount, passphrase)
 	return nil
 }
 
@@ -787,8 +805,13 @@ func (s *SetupWizardService) createStorage(choices *SetupChoices) (bool, error) 
 }
 
 // rememberStoragePass keeps a keyed hash of the passphrase that opened the
-// encrypted storage, for a later setup run of this session.
-func (s *SetupWizardService) rememberStoragePass(passphrase string) {
+// encrypted storage, for a later setup run of this session. It is bound to
+// the mount: a volume without an identity is opened again by the next run.
+func (s *SetupWizardService) rememberStoragePass(mount *setupMount, passphrase string) {
+	if mount.volume == "" {
+		return
+	}
+	s.storagePassVolume = mount.volume
 	s.storagePassKey = []byte(rand.Text())
 	s.storagePassTag = s.tagStoragePass(passphrase)
 }
