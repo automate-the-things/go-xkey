@@ -9,6 +9,8 @@
 #   - `make coverage-check` of this repository's Makefile, on fixture
 #     profiles: an empty total, and totals below, at and above the threshold;
 #   - `make print-coverage-threshold`: the Makefile's own threshold;
+#   - scripts/ci-affected.py select, on a fixture module: only a pull request
+#     whose every file has a place is scoped;
 #   - its own setup: it stops when it cannot make its directories.
 # No network, and nothing is written to the checkout.
 set -uo pipefail
@@ -424,6 +426,64 @@ must put "$WORK/bin/go" '#!/bin/sh' 'echo "f.go:3: A 100.0%"'
 must chmod +x "$WORK/bin/go"
 run_check GO="$WORK/bin/go"
 below ""
+
+# --- scripts/ci-affected.py select -------------------------------------------
+
+# A module of one package, whose listing a stand-in for go list prints. It
+# needs python3, and a run without one fails: it never skips.
+PYTHON=$(command -v python3)
+MOD="$WORK/mod"
+must mkdir -p "$MOD/a"
+must put "$MOD/Makefile" 'GO_TEST_PKGS ?= ./...'
+must put "$MOD/a/a.go" 'package a'
+# shellcheck disable=SC2016 # expands in the stand-in, not here
+must put "$WORK/bin/golist" '#!/bin/sh' 'for t in "$@"; do' \
+	'	echo "@@ci-affected tags=$t"' \
+	"	echo '{\"ImportPath\":\"example.test/m/a\",\"Dir\":\"$MOD/a\",\"Module\":{\"Dir\":\"$MOD\"}}'" \
+	'done'
+must chmod +x "$WORK/bin/golist"
+
+# affected EVENT FILE... selects for a change of the files, with the merge
+# queue on and no other setting, and sets OUT, RC and SELECTED.
+affected() {
+	local event=$1
+	shift
+	must put "$WORK/changed" "$@"
+	must put "$WORK/selected"
+	OUT=$(env -i CI_MERGE_QUEUE=true "$PYTHON" -I "$ROOT/scripts/ci-affected.py" select \
+		--event "$event" --workdir "$MOD" --makefile-var GO_TEST_PKGS \
+		--golist-cmd "$WORK/bin/golist" --changed-file "$WORK/changed" --output "$WORK/selected" 2>&1)
+	RC=$?
+	SELECTED=$(cat "$WORK/selected")
+}
+# selected NAME prints the value of an output of the last selection.
+selected() {
+	local rest=${SELECTED#*"$1<<CI_AFFECTED_EOF"$'\n'}
+	printf '%s' "${rest%%$'\n'*}"
+}
+
+# The change that the events below test in full is one a pull request scopes.
+section "select: a pull request with a file it can place"
+affected pull_request a/a.go
+eq "exits 0" 0 "$RC"
+eq "is scoped" scoped "$(selected scope)"
+eq "tests the package" ./a "$(selected pkgs)"
+
+for event in merge_group push; do
+	section "select: the same change in a $event run"
+	affected "$event" a/a.go
+	eq "exits 0" 0 "$RC"
+	eq "is full" full "$(selected scope)"
+	eq "tests every package" ./... "$(selected pkgs)"
+	has "because of the event" "a $event run tests everything"
+done
+
+section "select: a pull request with a file it cannot place"
+affected pull_request a/a.go a/table.bin
+eq "exits 0" 0 "$RC"
+eq "is full" full "$(selected scope)"
+eq "tests every package" ./... "$(selected pkgs)"
+has "because of the file" "a/table.bin: not Go, not embedded"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
