@@ -70,13 +70,17 @@ COPY go.mod go.sum ./
 
 # The module cache fills through two optional BuildKit secrets, mounted as
 # build/docker/devcontainer/Dockerfile mounts them: goproxy holds the module
-# proxy, gomodauth the sourceable variables that give access to the in-house
-# modules. A secret that is absent or empty leaves Go's own defaults. Both
-# exist for this step only: no layer and no history entry keeps them.
+# proxy, gomodauth the quoted shell assignments that give access to the
+# in-house modules. A secret that is absent or empty leaves Go's own defaults.
+# Both exist for this step only: no layer and no history entry keeps them. A
+# gomodauth that does not load stops the build, and the shell's own message,
+# which can quote a part of it, is not shown.
 RUN --mount=type=secret,id=gomodauth --mount=type=secret,id=goproxy \
     GO_BUILD_PROXY="$(cat /run/secrets/goproxy 2>/dev/null || :)" && \
     if [ -n "$GO_BUILD_PROXY" ]; then export GOPROXY="$GO_BUILD_PROXY"; fi && \
     if [ -s /run/secrets/gomodauth ]; then \
+        sh -ec '. /run/secrets/gomodauth' >/dev/null 2>&1 || { \
+            echo "modules: the gomodauth secret does not load as shell assignments" >&2; exit 1; }; \
         set -a; . /run/secrets/gomodauth; set +a; \
         echo "modules: forge credentials loaded from the gomodauth secret"; \
     fi && \

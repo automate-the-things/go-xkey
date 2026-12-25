@@ -5841,11 +5841,18 @@ jobs:
 
       - name: Mask the forge credentials
         run: |
-          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
-            val=${!v:-}
-            [ -n "$val" ] || continue
-            echo "::add-mask::$val"
-            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          # Every entry, whatever GIT_CONFIG_COUNT says. The runner decodes
+          # %25, %0D and %0A, so a value of several lines stays one command.
+          mask() {
+            local m=$1
+            [ -n "$m" ] || return 0
+            m=${m//'%'/%25}; m=${m//$'\r'/%0D}; m=${m//$'\n'/%0A}
+            printf '::add-mask::%s\n' "$m"
+          }
+          for v in "${!GIT_CONFIG_KEY_@}" "${!GIT_CONFIG_VALUE_@}"; do
+            val=${!v}
+            mask "$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; mask "${t#*:}" ;; esac
           done
 
       - name: Mask the LAN addresses
@@ -5853,12 +5860,33 @@ jobs:
 
       # The runner's module proxy and forge credentials reach the build only
       # as the BuildKit secrets goproxy and gomodauth, from this step's
-      # environment. A runner that has neither builds without them.
+      # environment. A runner that has neither builds without them. gomodauth
+      # has the form `make stage-gomodauth` writes: every value single-quoted
+      # for the shell that sources it, and all GIT_CONFIG_COUNT entries. An
+      # error names the variable, never its value.
       - name: Build the BLE test image
         run: |
-          GOMODAUTH=$(for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
-            if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}"; fi
-          done)
+          put() {
+            local r=${!1} sq="'"
+            printf "%s='" "$1"
+            while [[ $r == *"$sq"* ]]; do
+              printf "%s'\\\\''" "${r%%"$sq"*}"; r=${r#*"$sq"}
+            done
+            printf "%s'\n" "$r"
+          }
+          n=${GIT_CONFIG_COUNT:-0}
+          case $n in *[!0-9]*) echo "::error::GIT_CONFIG_COUNT is not a number"; exit 1 ;; esac
+          for ((i = 0; i < 10#$n; i++)); do
+            for v in "GIT_CONFIG_KEY_$i" "GIT_CONFIG_VALUE_$i"; do
+              [ -n "${!v+set}" ] || { echo "::error::$v is not set, and GIT_CONFIG_COUNT counts it"; exit 1; }
+            done
+          done
+          GOMODAUTH=$(
+            if [ -n "${GOPRIVATE:-}" ]; then put GOPRIVATE; fi
+            if ((10#$n > 0)); then
+              put GIT_CONFIG_COUNT
+              for ((i = 0; i < 10#$n; i++)); do put "GIT_CONFIG_KEY_$i"; put "GIT_CONFIG_VALUE_$i"; done
+            fi)
           GO_BUILD_PROXY=
           if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
             GO_BUILD_PROXY="$DEVCACHE_GOPROXY|https://proxy.golang.org"
