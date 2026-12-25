@@ -309,6 +309,7 @@
   }
 
   function openPurposeDialog(cert: TrustCertInfo): void {
+    if (changingPurpose) return;
     purposeCert = cert;
     newPurpose = '';
     showPurposeDialog = true;
@@ -326,21 +327,25 @@
 
   async function changePurpose(): Promise<void> {
     if (!purposeCert || !newPurpose || changingPurpose) return;
-    changingPurpose = true;
+    // What was submitted, for the call and for the message about it.
     const shown = purposeCert;
+    const submitted = newPurpose;
+    changingPurpose = true;
     const { ok, error } = await callBackendVoidWithError(
-      'TrustService', 'SetCertificatePurpose', shown.fingerprint, shown.purpose, newPurpose);
-    changingPurpose = false;
+      'TrustService', 'SetCertificatePurpose', shown.fingerprint, shown.purpose, submitted);
     showPromoteConfirm = false;
 
     if (ok) {
-      addNotification('success', `Certificate purpose changed to ${getPurposeLabel(newPurpose)}`);
-      await loadData();
-      return;
+      addNotification('success',
+        `Purpose of certificate ${shown.fingerprint.slice(0, 16)} changed to ${getPurposeLabel(submitted)}`);
     }
     // Reloaded after a failure too: the backend refuses the change when the
-    // purpose is no longer the one shown here.
+    // purpose is no longer the one shown here. New edits stay blocked until
+    // the list shows the result.
     await loadData();
+    changingPurpose = false;
+    if (ok) return;
+
     const current = certificates.find((c) => c.fingerprint === shown.fingerprint);
     if (current && current.purpose !== shown.purpose) {
       addNotification('warning',
@@ -566,6 +571,7 @@
             size="sm"
             icon={mdiSwapHorizontal}
             data-testid="truststore-purpose-btn"
+            disabled={changingPurpose}
             on:click={() => openPurposeDialog(row)}
           >
             Purpose

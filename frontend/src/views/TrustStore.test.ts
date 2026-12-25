@@ -1,6 +1,8 @@
 import '@testing-library/jest-dom/vitest';
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, fireEvent, waitFor, cleanup, within } from '@testing-library/svelte';
+import { get } from 'svelte/store';
+import { notificationsState } from '$lib/stores/notifications';
 import TrustStore from './TrustStore.svelte';
 
 const FP_A = 'a'.repeat(64);
@@ -114,8 +116,8 @@ describe('TrustStore purpose change', () => {
     await choosePurpose(view, 'CN=Alpha CA', 'user-ca');
 
     // The dialog is open again, shows the current purpose and has no choice made.
-    const dialog = await waitFor(() => view.getByRole('dialog'));
-    expect(within(dialog).getByText('Current purpose').nextElementSibling).toHaveTextContent('Synced');
+    await waitFor(() =>
+      expect(view.getByText('Current purpose').nextElementSibling).toHaveTextContent('Synced'));
     expect(view.getByRole('button', { name: 'Change Purpose' })).toBeDisabled();
     expect(service.SetCertificatePurpose).toHaveBeenCalledTimes(1);
     expect(certs[0].purpose).toBe('synced');
@@ -127,6 +129,39 @@ describe('TrustStore purpose change', () => {
     await fireEvent.click(await waitFor(() => view.getByRole('button', { name: 'Trust Certificate' })));
     await waitFor(() => expect(countOf(view, 'User CA')).toBe('1'));
     expect(service.SetCertificatePurpose).toHaveBeenLastCalledWith(FP_A, 'synced', 'user-ca');
+  });
+
+  it('blocks new edits while a change is saved, and reports the submitted one', async () => {
+    notificationsState.set({ items: [] });
+    const certs = [cert(FP_A, 'CN=Alpha CA', 'general'), cert(FP_B, 'CN=Beta CA', 'user-ca')];
+    const service = installMock(certs);
+    let finish = () => {};
+    service.SetCertificatePurpose.mockImplementationOnce(() => new Promise<void>((resolve) => {
+      finish = () => { certs[0].purpose = 'user-ca'; resolve(); };
+    }));
+    const view = renderView();
+    await choosePurpose(view, 'CN=Alpha CA', 'user-ca');
+    expect(service.SetCertificatePurpose).toHaveBeenCalledTimes(1);
+
+    // Every row is blocked, and a click opens no dialog that would be dropped.
+    const button = async (subject: string) =>
+      within(await rowOf(view, subject)).getByTestId('truststore-purpose-btn');
+    expect(await button('CN=Alpha CA')).toBeDisabled();
+    expect(await button('CN=Beta CA')).toBeDisabled();
+    await fireEvent.click(await button('CN=Beta CA'));
+    expect(view.queryByLabelText('New purpose')).not.toBeInTheDocument();
+    expect(get(notificationsState).items).toHaveLength(0);
+
+    finish();
+    await waitFor(async () => expect(await button('CN=Beta CA')).toBeEnabled());
+    expect(get(notificationsState).items.map((n) => n.message))
+      .toEqual([`Purpose of certificate ${FP_A.slice(0, 16)} changed to User CA`]);
+    expect(countOf(view, 'User CA')).toBe('2');
+
+    // The next change goes through.
+    await choosePurpose(view, 'CN=Beta CA', 'general');
+    await waitFor(() => expect(countOf(view, 'General')).toBe('1'));
+    expect(service.SetCertificatePurpose).toHaveBeenLastCalledWith(FP_B, 'user-ca', 'general');
   });
 
   it('asks for a confirmation before a certificate leaves synced', async () => {
