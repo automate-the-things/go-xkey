@@ -20,6 +20,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -172,6 +173,34 @@ func TestApp_FirstRun_BarrierTakesTheEmptyDataDirectory(t *testing.T) {
 
 	saveLoginIn(t, moved, "first")
 	requireLogin(t, app, "first")
+}
+
+// unlockingElevator stands in for the elevated command: unlock runs in place of
+// "xkey luks2 unseal".
+type unlockingElevator struct {
+	unlock func() error
+
+	mu          sync.Mutex
+	passphrases []string
+}
+
+func (*unlockingElevator) IsAvailable() bool { return true }
+
+func (e *unlockingElevator) Run(args []string, stdin []byte) ([]byte, error) {
+	if len(args) < 2 || args[0] != "luks2" || args[1] != "unseal" {
+		return nil, nil
+	}
+	e.mu.Lock()
+	e.passphrases = append(e.passphrases, string(stdin))
+	e.mu.Unlock()
+	return nil, e.unlock()
+}
+
+// Passphrases returns what the unlocks read from their standard input.
+func (e *unlockingElevator) Passphrases() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.Clone(e.passphrases)
 }
 
 // While the volume is locked nothing is read or made below its mount point:
