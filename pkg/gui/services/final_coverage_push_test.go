@@ -141,6 +141,7 @@ func (m *fcpMockOATHStore) Add(_ *oath.Credential) error              { return n
 func (m *fcpMockOATHStore) Get(_ string) (*oath.Credential, error)    { return nil, nil }
 func (m *fcpMockOATHStore) List() ([]*oath.Credential, error)         { return nil, nil }
 func (m *fcpMockOATHStore) Update(_ *oath.Credential) error           { return nil }
+func (m *fcpMockOATHStore) UseCounter(_ *oath.Credential) error       { return nil }
 func (m *fcpMockOATHStore) Delete(_ string) error                     { return nil }
 func (m *fcpMockOATHStore) IncrementCounter(_ string) (uint64, error) { return 0, nil }
 func (m *fcpMockOATHStore) Close() error                              { return nil }

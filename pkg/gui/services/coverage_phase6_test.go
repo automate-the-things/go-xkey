@@ -110,9 +110,10 @@ func (m *p6bMockOATHStore) List() ([]*oath.Credential, error) {
 	}
 	return result, nil
 }
-func (m *p6bMockOATHStore) Update(c *oath.Credential) error { return m.updErr }
-func (m *p6bMockOATHStore) Delete(_ string) error           { return m.delErr }
-func (m *p6bMockOATHStore) Close() error                    { return nil }
+func (m *p6bMockOATHStore) Update(c *oath.Credential) error     { return m.updErr }
+func (m *p6bMockOATHStore) UseCounter(c *oath.Credential) error { return m.updErr }
+func (m *p6bMockOATHStore) Delete(_ string) error               { return m.delErr }
+func (m *p6bMockOATHStore) Close() error                        { return nil }
 
 // p6bMockTrustStore implements truststore.TrustStore for TrustService testing.
 type p6bMockTrustStore struct {
