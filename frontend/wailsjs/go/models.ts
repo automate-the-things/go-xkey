@@ -2135,6 +2135,7 @@ export namespace services {
 	    description: string;
 	    is_default: boolean;
 	    details?: Record<string, string>;
+	    error?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new SealerInfo(source);
@@ -2150,6 +2151,7 @@ export namespace services {
 	        this.description = source["description"];
 	        this.is_default = source["is_default"];
 	        this.details = source["details"];
+	        this.error = source["error"];
 	    }
 	}
 	export class EnvironmentProbe {

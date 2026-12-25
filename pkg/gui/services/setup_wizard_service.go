@@ -444,13 +444,10 @@ func (s *SetupWizardService) ProbeEnvironment() (*EnvironmentProbe, error) {
 		probe.BarrierStrategies = s.barrierSvc.ProbeStrategies()
 	}
 
-	// Probe available sealers.
+	// Probe available sealers. A failed check is an entry with its error, so
+	// the results above are kept.
 	if s.sealSvc != nil {
-		sealers, err := s.sealSvc.AvailableSealers()
-		if err != nil {
-			return nil, &WrappedError{Msg: "failed to check the sealing backends", Err: err}
-		}
-		probe.AvailableSealers = sealers
+		probe.AvailableSealers = s.sealSvc.AvailableSealers()
 	}
 
 	// Check setup complete status.

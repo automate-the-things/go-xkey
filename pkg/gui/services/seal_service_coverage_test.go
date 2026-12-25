@@ -1094,8 +1094,7 @@ func TestSealService_Coverage_AvailableSealers_SortedByLabel(t *testing.T) {
 	}
 	svc.SetLocalClient(mc)
 
-	sealers, err := svc.AvailableSealers()
-	require.NoError(t, err)
+	sealers := svc.AvailableSealers()
 	require.True(t, len(sealers) >= 2)
 
 	// Verify sorted alphabetically by label.
@@ -1116,8 +1115,7 @@ func TestSealService_Coverage_AvailableSealers_MarksDefault(t *testing.T) {
 	}
 	svc.SetLocalClient(mc)
 
-	sealers, err := svc.AvailableSealers()
-	require.NoError(t, err)
+	sealers := svc.AvailableSealers()
 	foundDefault := false
 	for _, s := range sealers {
 		if s.ID == string(xkms.BackendTypeSoftware) {
@@ -1138,9 +1136,13 @@ func TestSealService_Coverage_AvailableSealers_CanSealError(t *testing.T) {
 	}
 	svc.SetLocalClient(mc)
 
-	sealers, err := svc.AvailableSealers()
-	require.ErrorIs(t, err, errSealTestClient)
-	assert.Empty(t, sealers)
+	sealers := svc.AvailableSealers()
+	require.Len(t, sealers, len(knownSealerMeta))
+	for _, sealer := range sealers {
+		assert.False(t, sealer.Available)
+		assert.Equal(t, errSealTestClient.Error(), sealer.Error)
+	}
+	assert.Nil(t, svc.BestSealer())
 }
 
 func TestSealService_Coverage_KnownSealerMeta(t *testing.T) {
@@ -1401,9 +1403,12 @@ func TestSealService_Coverage_AvailableSealers_NilResponse(t *testing.T) {
 	}
 	svc.SetLocalClient(mc)
 
-	sealers, err := svc.AvailableSealers()
-	require.NoError(t, err)
-	assert.Empty(t, sealers)
+	sealers := svc.AvailableSealers()
+	require.Len(t, sealers, len(knownSealerMeta))
+	for _, sealer := range sealers {
+		assert.False(t, sealer.Available)
+		assert.Equal(t, ErrSealCheckFailed.Error(), sealer.Error)
+	}
 }
 
 // ---------------------------------------------------------------------------
