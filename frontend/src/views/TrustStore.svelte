@@ -14,6 +14,7 @@
     mdiImport, mdiRefresh, mdiDownload, mdiUpload, mdiFilter, mdiWeb,
     mdiSwapHorizontal
   } from '$lib/utils/icons';
+  import { downloadBlob } from '$lib/utils/download';
   import { addNotification } from '$lib/stores/notifications';
   import { isWailsAvailable, callBackend, callBackendVoid, callBackendVoidWithError, callBackendWithError } from '$lib/api/backend';
   import type { TrustCertInfo } from '$lib/api/backend';
@@ -366,14 +367,7 @@
     }
     try {
       const der = Uint8Array.from(atob(result), (ch) => ch.charCodeAt(0));
-      const url = URL.createObjectURL(new Blob([der], { type: 'application/pkix-cert' }));
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${cert.fingerprint}.der`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      downloadBlob(`${cert.fingerprint}.der`, new Blob([der], { type: 'application/pkix-cert' }));
     } catch (err) {
       addNotification('error', `Failed to export certificate: ${err instanceof Error ? err.message : String(err)}`);
     }
