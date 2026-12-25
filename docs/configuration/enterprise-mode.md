@@ -230,7 +230,7 @@ The third case is an error rather than a state, so an unverified sealed section 
 | Command | No SO PIN supplied | SO PIN supplied, verifies | SO PIN supplied, does not verify |
 |---|---|---|---|
 | `xkey device pair` | sealed policy not consulted for the unattestable-device decision, so such a device is refused; the attested-application allow-list cannot be resolved, so attested pairing refuses (`device_pairing_policy_shared.go:91-104`) | policy honoured in both directions | pairing refused (`ErrPairingPolicyRefused`, `device_pairing_policy_shared.go:158`) |
-| `xkey extension serve` | `DefaultPolicy()` applied for the extension gates (`extension_serve.go:683-687`) | policy honoured in both directions | server does not start (`ErrServePolicyRefused`, `extension_serve.go:66`) |
+| `xkey extension serve` | `DefaultPolicy()` applied for the extension gates (`extension_serve.go:687-692`) | policy honoured in both directions | server does not start (`ErrServePolicyRefused`, `extension_serve.go:66`) |
 
 The application allow-list is resolved on unattended reconnects too, so there only `XKEY_SO_PIN` can supply the SO PIN (`device_pairing_policy_shared.go:53-54`).
 

@@ -259,7 +259,7 @@ XKEY_STATIC_PASSWORD="$DB_PASS" xkey password add --name DatabaseProd --title "P
 xkey password list                  # values masked
 xkey password list --source disk --show-passwords
 xkey password get [name]            # prints only the value, for piping
-xkey password remove --force [name...]
+xkey password remove --force [name...]  # exits with an error if any name was not removed
 xkey password status
 ```
 
