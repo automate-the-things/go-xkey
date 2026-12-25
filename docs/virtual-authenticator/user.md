@@ -139,7 +139,9 @@ without setting a PIN. Pass the barrier password through
   but not the keys of the `software` and `tpm2` backends.
 - **`--backend software`** — the keys live in xkey's own store.
   `--backend phone` puts them in a paired phone's secure element; run
-  `xkey device pair` first. `--backend tpm2` creates the keys in the machine's
+  `xkey device pair` first. A pairing made while the xkey home had a barrier
+  needs the barrier password at each start, whatever `--storage` is.
+  `--backend tpm2` creates the keys in the machine's
   TPM; run `xkey tpm install` first, and if you enrolled a Platform SRK PIN
   (`xkey tpm srk enroll`), pass it with `--pin-file` or `XKEY_PIN`, because
   standard input already carries the CTAP2 PIN. The `tpm2` backend keeps its

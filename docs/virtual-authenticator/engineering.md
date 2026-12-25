@@ -277,7 +277,11 @@ With `barrier`, `newFIDO2Device` opens the barrier once per start
 (`openFIDO2Barrier`) and gives the same backend to the credential records and
 to the key store, so the password source is read once. With `--backend phone`
 and the bridge to xkmsd on, the bridge's OATH store uses that backend too when
-it is in the same directory (`openBridgeOATHStore`).
+it is in the same directory (`openBridgeOATHStore`). A pairing sealed under a
+barrier that is not open yet, as with `file` or `memory` storage, gets that
+barrier opened with the same password source (`openPairingBarrier`,
+`fido2_device.go`); it stays open for the bridge's OATH store when that is in
+the same directory, and is closed otherwise.
 
 No code re-imports a stored key into the backend; the adapter's
 `ImportPrivateKey` returns not supported.

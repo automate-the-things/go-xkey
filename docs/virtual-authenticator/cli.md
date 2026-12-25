@@ -26,8 +26,12 @@ the barrier password (see below).
 |---|---|---|
 | `--storage` | `memory` | `memory`, `file`, `barrier`; `barrier` needs `xkey barrier init --strategy software` first and a barrier password |
 | `--storage-path` | `~/.xkey/data/fido2` | for `file`; resolved through the shared xkey data-directory chain (`XKEY_HOME`/`XKEY_DATA_DIR`), never the working directory |
-| `--barrier-password-stdin` | `false` | read the barrier password from standard input, for `barrier` |
-| `--barrier-password-file` | `""` | first line of a file; without `--barrier-password-stdin`, `barrier` reads `XKEY_BARRIER_PASSWORD`, which also wins over this flag when set |
+| `--barrier-password-stdin` | `false` | read the barrier password from standard input, for `barrier` and for a sealed phone pairing |
+| `--barrier-password-file` | `""` | first line of a file, for the same two; without `--barrier-password-stdin`, `XKEY_BARRIER_PASSWORD` is read, which also wins over this flag when set |
+
+A phone pairing made while a barrier was in the xkey home is sealed under that
+barrier. `--backend phone` then needs the barrier password with every
+`--storage`, also with `file` and `memory`.
 
 `xkey barrier init` honours `--data-dir` and `XKEY_DATA_DIR`, but `--storage barrier` does not: it opens the barrier in the data
 directory under `XKEY_HOME` (`~/.xkey/data` by default). Initialise the

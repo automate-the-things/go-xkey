@@ -34,6 +34,7 @@ package cmd
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -51,6 +52,68 @@ import (
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
+
+// sealPairingRecord saves record as the only paired phone, with its key sealed
+// under the barrier in dataDir.
+func sealPairingRecord(t *testing.T, record PairedDevice, dataDir string) {
+	t.Helper()
+	priv, err := base64.StdEncoding.DecodeString(record.LocalNoisePrivateKey)
+	require.NoError(t, err)
+	backend, err := openBarrierBackend(fido2TestBarrierPassword, dataDir, "")
+	require.NoError(t, err)
+	sealer, ok := backend.(pairing.NoiseKeyBarrier)
+	require.True(t, ok)
+	record.LocalNoisePrivateKey, err = pairing.SealLocalNoiseKey(sealer, priv)
+	require.NoError(t, err)
+	require.NoError(t, backend.Close())
+	require.NoError(t, saveDevicesConfig(&DevicesConfig{
+		Devices:           []PairedDevice{record},
+		DefaultDevice:     record.Name,
+		AttestationPolicy: &AttestationPolicy{ApplicationPolicy: attesttest.Applications()},
+	}))
+}
+
+// serveXKMSdBridge turns the bridge to xkmsd on, with a client that answers
+// nothing.
+func serveXKMSdBridge(t *testing.T) {
+	t.Helper()
+	viper.Set("xkmsd.enabled", true)
+	saved := dialPhoneBridgeXKMSd
+	t.Cleanup(func() { dialPhoneBridgeXKMSd = saved })
+	dialPhoneBridgeXKMSd = func(*XKMSdBridgeConfig, *slog.Logger) (transport.Client, error) {
+		return &mockSDKClient{}, nil
+	}
+}
+
+// recordFIDO2Barriers returns the barriers the daemon opens, in order.
+func recordFIDO2Barriers(t *testing.T) *[]*xkms.BarrierBackend {
+	t.Helper()
+	var opened []*xkms.BarrierBackend
+	saved := openFIDO2BarrierBackend
+	t.Cleanup(func() { openFIDO2BarrierBackend = saved })
+	openFIDO2BarrierBackend = func(password, dataDir, tpmDevice string) (xkms.StorageBackend, error) {
+		backend, err := saved(password, dataDir, tpmDevice)
+		if barrier, ok := backend.(*xkms.BarrierBackend); ok {
+			opened = append(opened, barrier)
+		}
+		return backend, err
+	}
+	return &opened
+}
+
+// sealedPairingConfig is a daemon with the phone backend, storage of the given
+// type and a barrier password file that can be read only once.
+func sealedPairingConfig(t *testing.T, storage FIDO2StorageType, phoneName string) *FIDO2Config {
+	t.Helper()
+	cfg := seedPINConfig(t, storage, filepath.Join(t.TempDir(), "fido2"), "")
+	cfg.Backend = "phone"
+	cfg.PhoneDevice = phoneName
+	cfg.BarrierPasswordFile = readOncePasswordFile(t, fido2TestBarrierPassword)
+	cfg.Cmd = &cobra.Command{}
+	addBarrierPasswordFlags(cfg.Cmd)
+	require.NoError(t, cfg.Cmd.Flags().Set("barrier-password-file", cfg.BarrierPasswordFile))
+	return cfg
+}
 
 // addOATHThroughBridge stores one credential through the bridge's
 // remote.oathAdd and returns its ID.
@@ -138,19 +201,7 @@ func TestNewFIDO2Device_SealedPairingUsesTheOpenBarrier(t *testing.T) {
 	xkms.Reset()
 	t.Cleanup(xkms.Reset)
 
-	priv, err := base64.StdEncoding.DecodeString(record.LocalNoisePrivateKey)
-	require.NoError(t, err)
-	backend, err := openBarrierBackend(fido2TestBarrierPassword, dataDir, "")
-	require.NoError(t, err)
-	sealer, ok := backend.(pairing.NoiseKeyBarrier)
-	require.True(t, ok)
-	record.LocalNoisePrivateKey, err = pairing.SealLocalNoiseKey(sealer, priv)
-	require.NoError(t, err)
-	require.NoError(t, saveDevicesConfig(&DevicesConfig{
-		Devices:           []PairedDevice{record},
-		DefaultDevice:     record.Name,
-		AttestationPolicy: &AttestationPolicy{ApplicationPolicy: attesttest.Applications()},
-	}))
+	sealPairingRecord(t, record, dataDir)
 
 	initiator, served := serveReconnect(t, phoneDevice)
 	withPhoneLink(t, phoneLinkOpeners{
@@ -170,6 +221,188 @@ func TestNewFIDO2Device_SealedPairingUsesTheOpenBarrier(t *testing.T) {
 	require.NoError(t, <-served, "phone responder failed")
 	assert.Equal(t, 1, *unseals)
 	require.NoError(t, device.Close())
+}
+
+// With a store that is not the barrier, the daemon opens the barrier of a
+// sealed pairing with the configured password file, once. The bridge's OATH
+// store shares it until the daemon stops; without the bridge it is sealed
+// again before the daemon runs.
+func TestNewFIDO2Device_SealedPairingOpensItsBarrier(t *testing.T) {
+	tests := []struct {
+		name    string
+		storage FIDO2StorageType
+		bridge  bool
+	}{
+		{name: "file", storage: FIDO2StorageTypeFile},
+		{name: "memory", storage: FIDO2StorageTypeMemory},
+		{name: "file with the bridge", storage: FIDO2StorageTypeFile, bridge: true},
+		{name: "memory with the bridge", storage: FIDO2StorageTypeMemory, bridge: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, phoneDevice, record := pairedSignerPhone(t)
+			dataDir := initTestOATHBarrier(t, os.Getenv("HOME"), fido2TestBarrierPassword)
+			resetViperForTest(t)
+			t.Setenv("XKEY_BARRIER_PASSWORD", "")
+			t.Setenv("SUDO_USER", "")
+			xkms.Reset()
+			t.Cleanup(xkms.Reset)
+			sealPairingRecord(t, record, dataDir)
+			if tt.bridge {
+				serveXKMSdBridge(t)
+			}
+			initiator, served := serveReconnect(t, phoneDevice)
+			withPhoneLink(t, phoneLinkOpeners{
+				backend: func(cfg *phone.PhoneKeyBackendConfig) (*phone.PhoneKeyBackend, error) {
+					return phone.NewPhoneKeyBackendWithTransport(cfg, initiator)
+				},
+			})
+			barriers := recordFIDO2Barriers(t)
+			cfg := sealedPairingConfig(t, tt.storage, record.Name)
+
+			device, err := newFIDO2Device(t.Context(), cfg, discardLogger())
+
+			require.NoError(t, err)
+			require.NoError(t, <-served, "phone responder failed")
+			require.Len(t, *barriers, 1)
+			assert.Empty(t, cfg.barrierFilePassword, "the configuration must not keep the password")
+			assert.Equal(t, !tt.bridge, (*barriers)[0].IsSealed())
+			if !tt.bridge {
+				require.NoError(t, device.Close())
+				return
+			}
+			bridged, ok := device.keyBackend.(*phoneBackendWithBridge)
+			require.True(t, ok, "the bridge to xkmsd must be on")
+			id := addOATHThroughBridge(t, bridged.bridge)
+			require.NoError(t, device.Close())
+			assert.True(t, (*barriers)[0].IsSealed(), "a stopped daemon must not hold the barrier open")
+
+			backend, err := openBarrierBackend(fido2TestBarrierPassword, dataDir, "")
+			require.NoError(t, err)
+			defer func() { assert.NoError(t, backend.Close()) }()
+			store, err := openOATHStores(backend, filepath.Join(dataDir, oathStoreFilename))
+			require.NoError(t, err)
+			_, err = store.Get(id)
+			assert.NoError(t, err)
+			assert.NoFileExists(t, filepath.Join(dataDir, oathStoreFilename))
+		})
+	}
+}
+
+// Under sudo the passkeys are in root's barrier and the pairing in the
+// invoking user's: one read of the password file opens both, and only the
+// daemon's own stays open.
+func TestNewFIDO2Device_SealedPairingInAnotherHome(t *testing.T) {
+	_, phoneDevice, record := pairedSignerPhone(t)
+	userHome := os.Getenv("HOME")
+	resetViperForTest(t)
+	t.Setenv("XKEY_BARRIER_PASSWORD", "")
+	t.Setenv("SUDO_USER", "")
+	xkms.Reset()
+	t.Cleanup(xkms.Reset)
+	sealPairingRecord(t, record, initTestOATHBarrier(t, userHome, fido2TestBarrierPassword))
+	savedLookup := lookupUserHome
+	t.Cleanup(func() { lookupUserHome = savedLookup })
+	lookupUserHome = func(string) (string, error) { return userHome, nil }
+	t.Setenv("SUDO_USER", "operator")
+	initTestOATHBarrier(t, isolatedBackupHome(t), fido2TestBarrierPassword)
+
+	initiator, served := serveReconnect(t, phoneDevice)
+	withPhoneLink(t, phoneLinkOpeners{
+		backend: func(cfg *phone.PhoneKeyBackendConfig) (*phone.PhoneKeyBackend, error) {
+			return phone.NewPhoneKeyBackendWithTransport(cfg, initiator)
+		},
+	})
+	barriers := recordFIDO2Barriers(t)
+
+	device, err := newFIDO2Device(t.Context(),
+		sealedPairingConfig(t, FIDO2StorageTypeBarrier, record.Name), discardLogger())
+
+	require.NoError(t, err)
+	require.NoError(t, <-served, "phone responder failed")
+	require.Len(t, *barriers, 2)
+	assert.False(t, (*barriers)[0].IsSealed(), "the passkeys are in this barrier")
+	assert.True(t, (*barriers)[1].IsSealed())
+	require.NoError(t, device.Close())
+}
+
+// A daemon that cannot use the sealed pairing refuses to start, and leaves no
+// barrier open.
+func TestNewFIDO2Device_SealedPairingRefusals(t *testing.T) {
+	errNoPhone := errors.New("no phone in range")
+	tests := []struct {
+		name    string
+		prepare func(t *testing.T, cfg *FIDO2Config, dataDir string)
+		link    phoneLinkOpeners
+		want    error
+	}{
+		{
+			name:    "wrong password",
+			prepare: func(t *testing.T, cfg *FIDO2Config, _ string) { cfg.BarrierPassword = "wrong-password" },
+			want:    ErrDeviceBarrierUnsealFailed,
+		},
+		{
+			name: "password file is missing",
+			prepare: func(t *testing.T, cfg *FIDO2Config, _ string) {
+				cfg.BarrierPasswordFile = filepath.Join(t.TempDir(), "missing")
+			},
+			want: ErrFIDO2BarrierPasswordRequired,
+		},
+		{
+			name:    "no password",
+			prepare: func(t *testing.T, cfg *FIDO2Config, _ string) { cfg.BarrierPasswordFile = "" },
+			want:    pairing.ErrNoiseKeyFormMismatch,
+		},
+		{
+			name: "no barrier",
+			prepare: func(t *testing.T, _ *FIDO2Config, dataDir string) {
+				require.NoError(t, os.Rename(dataDir, filepath.Join(t.TempDir(), "data")))
+			},
+			want: ErrDeviceBarrierNotInitialized,
+		},
+		{
+			name: "key sealed under another barrier",
+			prepare: func(t *testing.T, _ *FIDO2Config, dataDir string) {
+				require.NoError(t, os.Rename(dataDir, filepath.Join(t.TempDir(), "data")))
+				initTestOATHBarrier(t, os.Getenv("HOME"), fido2TestBarrierPassword)
+			},
+			want: ErrFIDO2DeviceBackendCreationFailed,
+		},
+		{
+			name:    "no phone",
+			prepare: func(*testing.T, *FIDO2Config, string) {},
+			link: phoneLinkOpeners{backend: func(*phone.PhoneKeyBackendConfig) (*phone.PhoneKeyBackend, error) {
+				return nil, errNoPhone
+			}},
+			want: errNoPhone,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, _, record := pairedSignerPhone(t)
+			dataDir := initTestOATHBarrier(t, os.Getenv("HOME"), fido2TestBarrierPassword)
+			resetViperForTest(t)
+			t.Setenv("XKEY_BARRIER_PASSWORD", "")
+			t.Setenv("SUDO_USER", "")
+			xkms.Reset()
+			t.Cleanup(xkms.Reset)
+			sealPairingRecord(t, record, dataDir)
+			serveXKMSdBridge(t)
+			withPhoneLink(t, tt.link)
+			barriers := recordFIDO2Barriers(t)
+			cfg := sealedPairingConfig(t, FIDO2StorageTypeMemory, record.Name)
+			tt.prepare(t, cfg, dataDir)
+
+			device, err := newFIDO2Device(t.Context(), cfg, discardLogger())
+
+			require.ErrorIs(t, err, tt.want)
+			require.ErrorIs(t, err, ErrFIDO2DeviceBackendCreationFailed)
+			assert.Nil(t, device)
+			for _, barrier := range *barriers {
+				assert.True(t, barrier.IsSealed())
+			}
+		})
+	}
 }
 
 func TestSameDirectory_MissingDirectoryIsNotTheSame(t *testing.T) {

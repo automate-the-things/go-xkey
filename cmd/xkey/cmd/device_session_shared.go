@@ -52,8 +52,10 @@ var ErrSessionKeyDecode = errors.New("device: stored pairing key is malformed")
 // (which would refuse the same way, since it also has no barrier).
 //
 // open is the barrier the calling command already holds, or nil. The FIDO2
-// daemon has one with barrier storage. When it is the barrier of the pairing
-// records it unseals the key, so the password is not needed a second time.
+// daemon has one with barrier storage, or opens the pairing's own with its
+// configured password (openPairingBarrier). When it is the barrier of the
+// pairing records it unseals the key, so the password is not needed a second
+// time.
 func unsealDeviceLocalKey(device *PairedDevice, open *openedBarrier, logger *slog.Logger) (*secure.Buffer, error) {
 	if !pairing.IsSealedNoiseKey(device.LocalNoisePrivateKey) {
 		return pairing.UnsealLocalNoiseKey(nil, device.LocalNoisePrivateKey)

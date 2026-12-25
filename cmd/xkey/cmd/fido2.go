@@ -222,6 +222,9 @@ type FIDO2Config struct {
 	StoragePath         string
 	BarrierPassword     string
 	BarrierPasswordFile string
+	// barrierFilePassword is what resolveBarrierPassword read from
+	// BarrierPasswordFile, while newFIDO2Device builds a device.
+	barrierFilePassword string
 	// barrierStoreDir is the directory openFIDO2Barrier opened the barrier
 	// store in. It is always the xkey data directory: StoragePath does not
 	// apply to barrier storage. Empty until the store is open.
@@ -903,13 +906,13 @@ func newFIDO2Device(ctx context.Context, cfg *FIDO2Config, logger *slog.Logger) 
 	}()
 
 	// Open the barrier once for the credential records and the key store.
+	defer func() { cfg.barrier, cfg.barrierFilePassword = nil, "" }()
 	if cfg.StorageType == FIDO2StorageTypeBarrier {
 		barrier, err := openFIDO2Barrier(cfg)
 		if err != nil {
 			return nil, errors.Join(ErrFIDO2StorageCreationFailed, err)
 		}
 		cfg.barrier = barrier
-		defer func() { cfg.barrier = nil }()
 	}
 
 	// Create the appropriate storage backend
@@ -1888,21 +1891,35 @@ func openFIDO2Barrier(cfg *FIDO2Config) (xkms.StorageBackend, error) {
 		return nil, err
 	}
 
-	password := cfg.BarrierPassword
-	if password == "" && cfg.BarrierPasswordFile != "" {
-		raw, readErr := os.ReadFile(cfg.BarrierPasswordFile)
-		if readErr != nil {
-			return nil, &SentinelCauseError{Sentinel: ErrFIDO2BarrierPasswordRequired, Cause: readErr}
-		}
-		password = strings.TrimSpace(strings.SplitN(string(raw), "\n", 2)[0])
+	password, err := cfg.resolveBarrierPassword()
+	if err != nil {
+		return nil, err
 	}
-
 	barrierBackend, err := openFIDO2BarrierBackend(password, dataDir, cfg.TPMDevice)
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrFIDO2BarrierUnsealFailed, Cause: err}
 	}
 	cfg.barrierStoreDir = dataDir
 	return barrierBackend, nil
+}
+
+// resolveBarrierPassword returns the configured barrier password: the one
+// from standard input or the environment, or else the first line of the
+// password file. The file is read once, because a pipe gives its content only
+// once. It fails with ErrFIDO2BarrierPasswordRequired when the file cannot be
+// read, and returns "" when no password is configured.
+func (c *FIDO2Config) resolveBarrierPassword() (string, error) {
+	if c.BarrierPassword != "" {
+		return c.BarrierPassword, nil
+	}
+	if c.barrierFilePassword == "" && c.BarrierPasswordFile != "" {
+		raw, err := os.ReadFile(c.BarrierPasswordFile)
+		if err != nil {
+			return "", &SentinelCauseError{Sentinel: ErrFIDO2BarrierPasswordRequired, Cause: err}
+		}
+		c.barrierFilePassword = strings.TrimSpace(strings.SplitN(string(raw), "\n", 2)[0])
+	}
+	return c.barrierFilePassword, nil
 }
 
 // fido2BarrierDataDir returns the directory of the barrier openFIDO2Barrier

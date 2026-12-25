@@ -396,6 +396,14 @@ type openedBarrier struct {
 	dir     string
 }
 
+// Close seals the barrier and closes its storage. It does nothing on nil.
+func (b *openedBarrier) Close() error {
+	if b == nil {
+		return nil
+	}
+	return b.backend.Close()
+}
+
 // openBridgeOATHStore opens the OATH store a bridge serves. When the OATH
 // data directory is the one open is in, the store is built over that barrier:
 // opening it again would read the barrier password a second time, and a
