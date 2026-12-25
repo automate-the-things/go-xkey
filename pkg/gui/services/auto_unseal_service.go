@@ -221,7 +221,7 @@ func (s *AutoUnsealService) Disable() error {
 	blobID := cfg.AutoUnsealBlobID
 
 	// Delete the sealed blob.
-	if err := s.sealSvc.DeleteBlob(blobID); err != nil {
+	if err := s.sealSvc.deleteBlob(blobID); err != nil {
 		if !errors.Is(err, ErrSealBlobNotFound) && !errors.Is(err, ErrSealInvalidBlobID) {
 			s.log.Error("failed to delete auto-unseal blob, keeping config",
 				"blob_id", blobID, "error", err)
