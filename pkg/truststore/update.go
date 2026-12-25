@@ -42,6 +42,17 @@ var (
 // processMu serialises the writers of this process, whatever their store.
 var processMu sync.Mutex
 
+// LockDir takes the lock of the files in dir, which must exist, and waits for
+// the holder, in this process or another. It must not be called while the lock
+// of the same directory is held.
+func LockDir(dir string) (unlock func() error, err error) {
+	unlock, err = lockFile(filepath.Join(dir, lockName))
+	if err != nil {
+		return nil, errors.Join(ErrLock, err)
+	}
+	return unlock, nil
+}
+
 // Store is a trust store whose every write is one locked update of a store
 // that was just reloaded. The underlying store writes its whole index back
 // from its cache, so a write through a store opened earlier would otherwise
@@ -85,9 +96,9 @@ func (s *Store) Update(fn func(store truststore.TrustStore) error) (err error) {
 		if s.dir == "" {
 			return ErrNoDirectory
 		}
-		unlock, lockErr := lockFile(filepath.Join(s.dir, lockName))
+		unlock, lockErr := LockDir(s.dir)
 		if lockErr != nil {
-			return errors.Join(ErrLock, lockErr)
+			return lockErr
 		}
 		defer func() {
 			if unlockErr := unlock(); unlockErr != nil {
