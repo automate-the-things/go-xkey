@@ -15,7 +15,12 @@
 package audit
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"log/slog"
+	"slices"
+	"sync"
 	"time"
 )
 
@@ -222,22 +227,70 @@ type Logger interface {
 	LogUserPresenceEvent(op OperationType, source string, success bool, details map[string]any) error
 }
 
+// DetailRequestID is the key in Entry.Details of the id that the records of one
+// user presence request share.
+const DetailRequestID = "request_id"
+
 // SlogLogger wraps slog for audit logging.
+//
+// The refusal of a touch corrects a confirmation that may already be in the log,
+// so a refusal that could not be written is kept, and is written before the next
+// record of any kind. Each SlogLogger keeps its own refusals, so all producers of
+// records for one log must share one SlogLogger. A refusal is kept in memory only:
+// one that is outstanding when the process ends is lost, and the log still ends
+// with the confirmation.
 type SlogLogger struct {
 	logger *slog.Logger
+
+	mu       sync.Mutex // orders the records and guards refusals
+	refusals []Entry    // could not be written, oldest first
 }
 
-// NewSlogLogger creates a new audit logger using slog.
+// NewSlogLogger creates a new audit logger using slog. The handler of logger
+// should end a line that was cut by an incomplete write before it writes the next
+// one: otherwise the next record continues the cut line, and neither can be read.
 func NewSlogLogger(logger *slog.Logger) *SlogLogger {
 	return &SlogLogger{
 		logger: logger.With("component", "audit"),
 	}
 }
 
-// Log writes an audit entry. SlogLogger has no persistent backing store to
-// fail, so Log always returns nil; it satisfies the Logger contract so
-// SlogLogger is interchangeable with QRDBStore.
+// userPresenceOps are the operations of a user presence request. SlogLogger
+// writes them or returns an error; it never drops one silently.
+var userPresenceOps = map[OperationType]bool{
+	OpUserPresenceRequested: true,
+	OpUserPresenceConfirmed: true,
+	OpUserPresenceTimedOut:  true,
+	OpUserPresenceCancelled: true,
+}
+
+// AcknowledgingHandler is a slog.Handler whose Handle method returns nil only
+// for a record that it wrote, whatever the level of the record is. The JSON and
+// text handlers of slog keep to this without the interface. A handler of any
+// other type must implement it to receive user presence records, and so must
+// the handlers that its WithAttrs and WithGroup methods return.
+type AcknowledgingHandler interface {
+	slog.Handler
+	// AcknowledgesWrites reports whether the handler keeps to this contract.
+	// A handler that wraps others returns false if one of them does not.
+	AcknowledgesWrites() bool
+}
+
+// Log writes an audit entry. A user presence entry goes only to a handler that
+// acknowledges its writes (see AcknowledgingHandler), and is then written
+// whatever the level of that handler is. If the handler is of another kind, or
+// could not write the entry, Log returns *ErrAuditWriteFailed. Every other entry
+// is an ordinary log line: it follows the level, and its own write is not checked.
+//
+// While a refusal that an earlier call could not write is still outstanding, no
+// entry is written: Log returns *ErrAuditWriteFailed for a SeveritySecurity
+// operation, and counts the failure of a SeverityInformational one.
 func (l *SlogLogger) Log(e Entry) error {
+	return handleWriteFailure(l.logger, e.Operation, l.write(e))
+}
+
+// slogRecord returns the level and the attributes of the log line for e.
+func slogRecord(e Entry) (slog.Level, []any) {
 	attrs := []any{
 		"operation", string(e.Operation),
 		"success", e.Success,
@@ -265,12 +318,107 @@ func (l *SlogLogger) Log(e Entry) error {
 		attrs = append(attrs, k, v)
 	}
 
-	if e.Success {
-		l.logger.Info("audit", attrs...)
-	} else {
-		l.logger.Warn("audit", attrs...)
+	if !e.Success {
+		return slog.LevelWarn, attrs
 	}
-	return nil
+	return slog.LevelInfo, attrs
+}
+
+// write writes e after the refusals that earlier calls could not write. If it
+// returns an error, e is not known to be written.
+func (l *SlogLogger) write(e Entry) error {
+	// The logger checks the level and discards the handler's error, so a user
+	// presence record goes to the handler directly.
+	handler := l.logger.Handler()
+	isPresence := userPresenceOps[e.Operation]
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	kept := slices.ContainsFunc(l.refusals, func(r Entry) bool { return sameRefusal(r, e) })
+	for len(l.refusals) > 0 {
+		if err := writePresence(handler, l.refusals[0]); err != nil {
+			l.keepRefusal(e, kept)
+			return fmt.Errorf("audit: record refused until the outstanding refusal is written: %w", err)
+		}
+		l.refusals = l.refusals[1:]
+	}
+	if kept {
+		// e is a repeat of a refusal that the loop has just written.
+		return nil
+	}
+	if !isPresence {
+		level, attrs := slogRecord(e)
+		l.logger.Log(context.Background(), level, "audit", attrs...)
+		return nil
+	}
+	err := writePresence(handler, e)
+	if err != nil {
+		l.keepRefusal(e, kept)
+	}
+	return err
+}
+
+// keepRefusal keeps e for the next call of write if it is the refusal of a
+// touch and not kept yet. Callers hold l.mu.
+func (l *SlogLogger) keepRefusal(e Entry, kept bool) {
+	if kept || e.Operation != OpUserPresenceCancelled {
+		return
+	}
+	// The caller may change its map, and the values in it, after Log returned.
+	// An error is kept as its text, which is what a slog handler writes for it.
+	details := make(map[string]any, len(e.Details))
+	for k, v := range e.Details {
+		if err, ok := v.(error); ok {
+			v = fmt.Sprint(err)
+		}
+		details[k] = cloneDetail(v)
+	}
+	e.Details = details
+	l.refusals = append(l.refusals, e)
+}
+
+// writePresence passes e to handler, whatever its level is. The handler has to
+// acknowledge its writes; its answer may change, so every record asks for it.
+func writePresence(handler slog.Handler, e Entry) error {
+	if !acknowledgesWrites(handler) {
+		return errWriteNotAcknowledged
+	}
+	level, attrs := slogRecord(e)
+	record := slog.NewRecord(time.Now(), level, "audit", 0)
+	record.Add(attrs...)
+	return handler.Handle(context.Background(), record)
+}
+
+// sameRefusal reports whether a and b refuse the same user presence request. An
+// entry without a request id is never the same as another one.
+func sameRefusal(a, b Entry) bool {
+	id := requestID(a.Details)
+	return id != "" && a.Operation == b.Operation && id == requestID(b.Details)
+}
+
+// requestID returns the id of the user presence request that details name, or "".
+func requestID(details map[string]any) string {
+	id, _ := details[DetailRequestID].(string)
+	return id
+}
+
+// errWriteNotAcknowledged is the cause of an *ErrAuditWriteFailed for a record
+// that was not passed to the log handler, because a nil error from that handler
+// does not show that the record was written.
+var errWriteNotAcknowledged = errors.New("audit: the log handler does not acknowledge its writes")
+
+// acknowledgesWrites reports whether a nil error from the Handle method of h
+// means that the record was written. That h is enabled for the level does not
+// show it: a handler that samples, or that passes the record on, may drop the
+// record and return nil.
+func acknowledgesWrites(h slog.Handler) bool {
+	switch h := h.(type) {
+	case *slog.JSONHandler, *slog.TextHandler:
+		return true
+	case AcknowledgingHandler:
+		return h.AcknowledgesWrites()
+	default:
+		return false
+	}
 }
 
 // LogKeyOperation logs a key-related operation.

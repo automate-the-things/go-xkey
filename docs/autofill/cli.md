@@ -95,7 +95,9 @@ It requires local app access, the same setting the GUI's socket follows (see
 [../gui/cli.md](../gui/cli.md)). When the setting is off, `serve` checks it
 before anything else and exits with `ErrServeLocalAppAccessDisabled`
 (the first step of `runExtensionServe`): it opens no socket and creates nothing. An
-unreadable settings file fails with `ErrAppAccessLoadFailed`. Unlike the GUI,
+unreadable settings file fails with `ErrAppAccessLoadFailed`; when the policy
+seal in the config directory cannot be looked up either, the error is
+`ErrServePolicyRefused`. Unlike the GUI,
 `serve` keeps its socket for as long as it runs.
 
 | Flag | Default | Description |
@@ -115,7 +117,7 @@ unreadable settings file fails with `ErrAppAccessLoadFailed`. Unlike the GUI,
 
 The barrier password comes from, in order, `--barrier-password-stdin`,
 `--barrier-password-file`, `XKEY_BARRIER_PASSWORD`, and a no-echo prompt when
-stdin is a terminal (`cmd/xkey/cmd/extension_serve.go:739`). There is no
+stdin is a terminal (`resolveBarrierPassword`, `cmd/xkey/cmd/extension_serve.go`). There is no
 `--barrier-password` value flag.
 
 The barrier strategy is read from the stored root key:
@@ -141,7 +143,8 @@ only after it verifies with the SO PIN (`--so-pin-stdin` or `XKEY_SO_PIN`).
 With no SO PIN, `serve` starts with the built-in default policy and logs a
 warning; the sealed policy, including its domain lists, is not applied. A
 wrong SO PIN or an unverifiable policy stops the command
-(`ErrServePolicyRefused`). The default policy requires authentication, so
+(`ErrServePolicyRefused`), and so does a failed lookup of the policy seal, with
+or without an SO PIN. The default policy requires authentication, so
 `--no-auth` is ignored under it. A verified policy that does not require
 authentication lets `--no-auth` turn it off, unless it sets
 `user_can_configure_extension` to `false`: then the command stops
@@ -192,7 +195,7 @@ with `--allowed-origin`); Firefox manifests use `allowed_extensions`
 `0750`, files mode `0644`.
 
 The file is `com.automatethethings.xkey.json` in each browser's directory
-(`pkg/nativemsg/manifest.go:132`), for example:
+(`manifestFileName`, `pkg/nativemsg/manifest.go`), for example:
 
 | Browser | Linux | macOS |
 |---|---|---|

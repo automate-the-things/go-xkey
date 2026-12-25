@@ -867,6 +867,80 @@ func TestOATHStoreAdapter_GetAndUpdate(t *testing.T) {
 	assert.Equal(t, "Renamed", updated.Name)
 }
 
+// tornOATHStore lists its last credential without a secret, which backup
+// cannot convert.
+type tornOATHStore struct{ oath.Store }
+
+func (s *tornOATHStore) List() ([]*oath.Credential, error) {
+	creds, err := s.Store.List()
+	if len(creds) > 0 {
+		creds[len(creds)-1].Destroy()
+	}
+	return creds, err
+}
+
+func TestOATHStoreAdapter_ReleasesItsCredentials(t *testing.T) {
+	store := oath.NewMemoryStore()
+	defer func() { require.NoError(t, store.Close()) }()
+	for _, name := range []string{"AWS", "GitHub"} {
+		cred := totpCredential(name)
+		cred.ID = name
+		require.NoError(t, store.Add(cred))
+		cred.Destroy()
+	}
+	adapter := &oathStoreAdapter{store: store}
+	info, err := adapter.Get("AWS")
+	require.NoError(t, err)
+	defer info.Destroy()
+
+	for _, tc := range []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{"list", func(t *testing.T) {
+			infos, err := adapter.List()
+			require.NoError(t, err)
+			require.Len(t, infos, 2)
+			for _, listed := range infos {
+				listed.Destroy()
+			}
+		}},
+		{"list, one cannot be converted", func(t *testing.T) {
+			_, err := (&oathStoreAdapter{store: &tornOATHStore{store}}).List()
+			require.ErrorIs(t, err, oath.ErrInvalidSecret)
+		}},
+		{"get", func(t *testing.T) {
+			got, err := adapter.Get("AWS")
+			require.NoError(t, err)
+			got.Destroy()
+		}},
+		{"add refused", func(t *testing.T) {
+			require.ErrorIs(t, adapter.Add(info), oath.ErrCredentialExists)
+		}},
+		{"add", func(t *testing.T) {
+			added := *info
+			added.ID, added.Name = "added", "Added"
+			require.NoError(t, adapter.Add(&added))
+			require.NoError(t, store.Delete("added"))
+		}},
+		{"update", func(t *testing.T) {
+			require.NoError(t, adapter.Update(info))
+		}},
+		{"update refused", func(t *testing.T) {
+			invalid := *info
+			invalid.Name = ""
+			require.Error(t, adapter.Update(&invalid))
+		}},
+		{"update, cannot be converted", func(t *testing.T) {
+			require.Error(t, adapter.Update(&backup.OATHCredentialInfo{ID: "AWS", Name: "AWS"}))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requireReleasesMemory(t, func() { tc.run(t) })
+		})
+	}
+}
+
 func TestOATHStoreAdapter_GetMissingReturnsStoreError(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "oath.json")
 	store, err := oath.NewFileStore(path)
@@ -1053,6 +1127,99 @@ func TestBackupCreate_ExplicitPasswordStoreWins(t *testing.T) {
 	require.Len(t, archive.Passwords, 1)
 	assert.Equal(t, "ExplicitEntry", archive.Passwords[0].Name,
 		"the explicit --password-store entry must be backed up, not the default store's")
+}
+
+// TestBackup_TrustStorePath: backup, restore and device sync use the trust
+// store of trust.store_path, and --trust-store wins over it.
+func TestBackup_TrustStorePath(t *testing.T) {
+	resetViperForTest(t)
+	home := isolatedBackupHome(t)
+	seedBackupStores(t, home) // the store under the data directory is the wrong one
+
+	storeWith := func(name string) string {
+		dir := filepath.Join(t.TempDir(), "trust")
+		store, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: dir})
+		require.NoError(t, err)
+		_, err = store.AddPEM(newTestCertificatePEM(t, name))
+		require.NoError(t, err)
+		require.NoError(t, store.Close())
+		return dir
+	}
+	names := func(sources *backupSources) []string {
+		certs, err := sources.trust.store.Certificates()
+		require.NoError(t, err)
+		var out []string
+		for _, cert := range certs {
+			out = append(out, cert.Subject.CommonName)
+		}
+		return out
+	}
+	configured, explicit := storeWith("configured-ca"), storeWith("explicit-ca")
+	setTrustConfig(t, "trust.store_path", configured)
+
+	const passphrase = "correct-horse-battery-staple"
+	create := func(name string, flags map[string]string) string {
+		output := filepath.Join(home, name)
+		values := map[string]string{"output": output, "password": passphrase}
+		for flag, value := range flags {
+			values[flag] = value
+		}
+		setBackupFlags(t, backupCreateCmd, values)
+		backupCreateCmd.SetOut(&bytes.Buffer{})
+		require.NoError(t, runBackupCreate(backupCreateCmd, nil))
+		return output
+	}
+	restored := func(output string) []string {
+		target := filepath.Join(t.TempDir(), "restored")
+		setTrustConfig(t, "trust.store_path", target)
+		defer setTrustConfig(t, "trust.store_path", configured)
+		isolatedBackupHome(t)
+		setBackupFlags(t, backupRestoreCmd, map[string]string{"password": passphrase, "key": ""})
+		backupRestoreCmd.SetOut(&bytes.Buffer{})
+		require.NoError(t, runBackupRestore(backupRestoreCmd, []string{output}))
+		sources, err := resolveBackupSources(backupRestoreCmd, backupStorePaths{trust: target}, true)
+		require.NoError(t, err)
+		defer sources.Close()
+		return names(sources)
+	}
+
+	fromConfig := create("configured.xkb", nil)
+	fromFlag := create("explicit.xkb", map[string]string{"trust-store": explicit})
+	assert.Equal(t, []string{"configured-ca"}, restored(fromConfig))
+	assert.Equal(t, []string{"explicit-ca"}, restored(fromFlag))
+
+	_, sources, err := openSyncService(&cobra.Command{})
+	require.NoError(t, err)
+	defer sources.Close()
+	assert.Equal(t, []string{"configured-ca"}, names(sources))
+}
+
+// TestBackup_TrustStorePathMissing: a trust.store_path that holds no store
+// yet is reported as not included, and is not created.
+func TestBackup_TrustStorePathMissing(t *testing.T) {
+	resetViperForTest(t)
+	isolatedBackupHome(t)
+	missing := filepath.Join(t.TempDir(), "missing")
+	setTrustConfig(t, "trust.store_path", missing)
+
+	sources, err := resolveBackupSources(backupCreateCmd, backupStorePaths{}, true)
+	require.NoError(t, err)
+	defer sources.Close()
+	assert.Nil(t, sources.trust)
+	assert.Contains(t, sources.summary(), missing)
+	assert.NoDirExists(t, missing)
+}
+
+// TestBackup_TrustStorePathKeepsBarrierCheck: trust.store_path is a default
+// location, so it does not lift the refusal of a barrier-encrypted directory.
+func TestBackup_TrustStorePathKeepsBarrierCheck(t *testing.T) {
+	resetViperForTest(t)
+	home := isolatedBackupHome(t)
+	setTrustConfig(t, "trust.store_path", t.TempDir())
+	writeBarrierRootKey(t, backupTestDataDir(home), []byte("sealed"))
+
+	_, err := resolveBackupSources(backupCreateCmd, backupStorePaths{}, true)
+	require.ErrorIs(t, err, ErrBackupBarrierEncrypted)
 }
 
 func TestBackupLifecycle_CreateContentsRestore(t *testing.T) {

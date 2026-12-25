@@ -59,7 +59,7 @@ frontend implementation detail, not part of this feature's contract.
 
 ## GUI wiring
 
-`pkg/gui/app.go:1957-1988` constructs `BrowserService` from
+`pkg/gui/app.go` constructs `BrowserService` from
 `<config-dir>/browser.json` (a config that fails to load is deleted and the
 service rebuilt with defaults), then
 `SecureBrowserService`, wires `browserSvc.SetTrustSyncer(secureBrowserSvc)`

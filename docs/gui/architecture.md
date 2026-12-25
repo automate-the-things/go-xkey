@@ -150,9 +150,11 @@ duplicate of the window: status line, a Phone submenu (connection status,
 Connect/Disconnect, Attest Device), a managed-key counter, storage status, a
 FIDO2 submenu (Start/Stop Bridge, Credentials), OATH/PIV/TPM entries,
 Settings, Audit Log, and Quit (`TrayManager.onReady`). `TrayManager.handleClicks`
-handles only the Phone items, Start/Stop Bridge, Settings, Audit Log and Quit:
-Credentials and the OATH, PIV and TPM entries do nothing, and Settings and
-Audit Log only show the main window without switching view. Phone connection status
+handles the Phone items, Start/Stop Bridge, the page entries and Quit. The page
+entries (FIDO2 Credentials, OATH Accounts, PIV, TPM, Settings, Audit Log) call
+`openView`, which shows the main window and emits one `tray:navigate` event
+whose `view` is `fido2`, `oath`, `piv`, `tpm`, `settings` or `audit-log`. The
+frontend does not listen for it yet, so the open page stays selected. Phone connection status
 reaches the tray through the same `PhoneStatusChangeFunc` hook `PhoneService`
 uses to notify the rest of the app (`PhoneService.SetStatusChangeFunc`).
 
