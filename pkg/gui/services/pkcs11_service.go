@@ -109,6 +109,11 @@ type ProbeResult struct {
 // PKCS11ConnectHook is called after a PKCS11 token is successfully connected.
 // It receives the module ID, library path, slot ID, user PIN, SO PIN (management key),
 // and token label.
+// backendConfigMu serializes every read, change and save of the unified
+// configuration in this package. Without it, a writer that loaded the file
+// before another one saved would bring the old entries back.
+var backendConfigMu sync.Mutex
+
 type PKCS11ConnectHook func(moduleID, libraryPath string, slotID uint, userPIN, soPin, tokenLabel string)
 
 // PKCS11DisconnectHook is called after a PKCS#11 token is disconnected.
@@ -371,6 +376,9 @@ func (s *PKCS11Service) RegisterModule(libraryPath, displayName string) (string,
 
 // persistModule saves a PKCS#11 module entry to the unified config file.
 func (s *PKCS11Service) persistModule(moduleID, libraryPath, displayName string) error {
+	backendConfigMu.Lock()
+	defer backendConfigMu.Unlock()
+
 	ucfg, err := config.Load()
 	if err != nil {
 		return &SentinelCauseError{Sentinel: ErrPKCS11ConfigPersistFailed, Cause: err}
@@ -461,6 +469,9 @@ func (s *PKCS11Service) UnregisterModule(moduleID string) error {
 	if moduleID == "" {
 		return ErrPKCS11ModuleIDRequired
 	}
+
+	backendConfigMu.Lock()
+	defer backendConfigMu.Unlock()
 
 	// Load before touching the manager: a configuration that cannot be read
 	// must not leave the module half removed.

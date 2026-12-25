@@ -1445,6 +1445,7 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 	}
 
 	// Load the unified config, set the policy section, and save.
+	backendConfigMu.Lock()
 	cfg, loadErr := config.Load()
 	if loadErr != nil {
 		result.Errors = append(result.Errors,
@@ -1458,6 +1459,8 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 			result.Success = false
 		}
 	}
+
+	backendConfigMu.Unlock()
 
 	// Step 7: Compute and write the policy HMAC.
 	s.emitSOProvisioningProgress(7, "Computing policy integrity HMAC")
@@ -1623,6 +1626,7 @@ func (s *SetupWizardService) ApplyUserOnboarding(choices *UserOnboardingChoices)
 	}
 
 	// Also update the unified config.
+	backendConfigMu.Lock()
 	cfg, loadErr := config.Load()
 	if loadErr != nil {
 		result.Warnings = append(result.Warnings,
@@ -1639,6 +1643,8 @@ func (s *SetupWizardService) ApplyUserOnboarding(choices *UserOnboardingChoices)
 			result.Success = false
 		}
 	}
+
+	backendConfigMu.Unlock()
 
 	result.SetupComplete = true
 

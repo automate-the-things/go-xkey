@@ -18,8 +18,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/automate-the-things/go-xkey/pkg/backendregistry"
@@ -552,6 +555,164 @@ func TestPKCS11Service_CheckModuleIdentity_UnknownLibrary(t *testing.T) {
 	require.NoError(t, svc.checkModuleIdentity(ref, ucfg))
 	add("/mock/b.so")
 	require.ErrorIs(t, svc.checkModuleIdentity(ref, ucfg), ErrPKCS11ModuleIDConflict)
+}
+
+// TestBackendConfig_OverlappingWriters starts another writer of the config
+// while the removal of a module is about to save. Both changes must be in the
+// file afterwards, and a restart must not load the removed module.
+func TestBackendConfig_OverlappingWriters(t *testing.T) {
+	const otherPath = "/mock/other.so"
+	load := func(t *testing.T) *config.Config {
+		ucfg, err := config.Load()
+		require.NoError(t, err)
+		return ucfg
+	}
+	tests := []struct {
+		name   string
+		write  func(t *testing.T, svc *PKCS11Service, admin *AdminService) error
+		verify func(t *testing.T)
+		// restored are the libraries that a restart loads.
+		restored []string
+	}{
+		{
+			name: "removal of another module",
+			write: func(_ *testing.T, svc *PKCS11Service, _ *AdminService) error {
+				return svc.UnregisterModule("other")
+			},
+		},
+		{
+			name: "registration of another module",
+			write: func(_ *testing.T, svc *PKCS11Service, _ *AdminService) error {
+				return svc.persistModule("new", "/mock/new.so", "New")
+			},
+			restored: []string{otherPath, "/mock/new.so"},
+		},
+		{
+			name: "configuration of another module",
+			write: func(_ *testing.T, _ *PKCS11Service, admin *AdminService) error {
+				return admin.ConfigureBackend("pkcs11", map[string]string{
+					"id": "new", "name": "New", "library_path": "/mock/new.so",
+				})
+			},
+			restored: []string{otherPath, "/mock/new.so"},
+		},
+		{
+			name: "rename of another module",
+			write: func(_ *testing.T, _ *PKCS11Service, admin *AdminService) error {
+				return admin.RenameBackend("other", "Renamed")
+			},
+			verify: func(t *testing.T) {
+				assert.True(t, slices.ContainsFunc(load(t).Backends.Local, func(lb config.LocalBackendConfig) bool {
+					return lb.ID == "other" && lb.Name == "Renamed"
+				}))
+			},
+			restored: []string{otherPath},
+		},
+		{
+			name: "provisioning by the security officer",
+			write: func(t *testing.T, _ *PKCS11Service, _ *AdminService) error {
+				tw := newTestSetupWizard(&GUIConfigData{})
+				tw.svc.SetConfigDir(t.TempDir())
+				tw.svc.SetPINService(NewPINService())
+				tw.svc.SetInitDataDirFunc(func() error { return nil })
+				_, err := tw.svc.ApplySOProvisioning(&SetupChoices{
+					Mode: "standalone", SOPin: testSOPin, OrganizationName: "Overlap Org", AllowExtension: true,
+				})
+				return err
+			},
+			verify:   func(t *testing.T) { assert.True(t, load(t).Policy.ExtensionEnabled) },
+			restored: []string{otherPath},
+		},
+		{
+			name: "onboarding of the user",
+			write: func(t *testing.T, _ *PKCS11Service, _ *AdminService) error {
+				dir := t.TempDir()
+				if err := os.WriteFile(config.PolicyHMACPath(dir), []byte("fake-hmac"), 0o600); err != nil {
+					return err
+				}
+				tw := newTestSetupWizard(&GUIConfigData{})
+				tw.svc.SetConfigDir(dir)
+				tw.svc.SetPINService(newWizardPINService(&wizardMockPINBackend{
+					strategy: qrdbsdk.PINStrategySoftware, soPIN: testSOPin, soPINSet: true,
+				}))
+				_, err := tw.svc.ApplyUserOnboarding(&UserOnboardingChoices{SOPIN: testSOPin, UserPIN: testUserPin})
+				return err
+			},
+			verify:   func(t *testing.T) { assert.True(t, load(t).State.SetupComplete) },
+			restored: []string{otherPath},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, registry, _ := newStatefulModuleService(t, mockToken(0, "A"))
+			configureModule(t, registry, "other", otherPath)
+			_, err := svc.RegisterModule(mockLibraryPath, "Mock Module")
+			require.NoError(t, err)
+			admin := NewAdminService()
+			admin.SetBackendRegistry(registry)
+
+			overlapSave(t, func() error { return tt.write(t, svc, admin) }, func() {
+				require.NoError(t, svc.UnregisterModule("mod-1"))
+			})
+
+			if tt.verify != nil {
+				tt.verify(t)
+			}
+			assert.ElementsMatch(t, tt.restored, restartedLibraries(t))
+		})
+	}
+}
+
+// overlapSave runs remove, and starts write when remove is about to save. The
+// save goes on when write is done, or after a short time when write waits for
+// the removal to end.
+func overlapSave(t *testing.T, write func() error, remove func()) {
+	t.Helper()
+	var started atomic.Bool
+	written := make(chan error, 1)
+	saveModuleRemoval = func(cfg *config.Config) error {
+		if !started.CompareAndSwap(false, true) {
+			return config.Save(cfg)
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			written <- write()
+		}()
+		select {
+		case <-done:
+		case <-time.After(500 * time.Millisecond):
+		}
+		return config.Save(cfg)
+	}
+	t.Cleanup(func() { saveModuleRemoval = config.Save })
+
+	remove()
+
+	require.True(t, started.Load())
+	require.NoError(t, <-written)
+}
+
+// restartedLibraries restores the configured modules in a new service, as the
+// app does when it starts, and returns the libraries it loaded.
+func restartedLibraries(t *testing.T) []string {
+	t.Helper()
+	libraries := []string{}
+	mock := &pkcs11MockManager{available: true}
+	mock.registerFn = func(libraryPath, _ string) (string, error) {
+		libraries = append(libraries, libraryPath)
+		return libraryPath, nil
+	}
+	svc := newPKCS11ServiceWithMock(mock)
+	ucfg, err := config.Load()
+	require.NoError(t, err)
+	for _, lb := range ucfg.Backends.Local {
+		if isPKCS11Config(lb) {
+			_, err := svc.RegisterModuleFromConfig(lb.ID, lb.PKCS11.LibraryPath, lb.Name)
+			require.NoError(t, err)
+		}
+	}
+	return libraries
 }
 
 // TestPKCS11Service_SlotState_FollowsConnection connects two slots of one
