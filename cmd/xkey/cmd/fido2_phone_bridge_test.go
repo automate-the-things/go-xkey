@@ -16,11 +16,14 @@
 package cmd
 
 import (
+	"errors"
+	"log/slog"
 	"testing"
 	"time"
 
 	"github.com/automate-the-things/go-xkey/pkg/phone"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
+	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
@@ -91,6 +94,68 @@ func TestLoadXKMSdBridgeConfig_FromViper(t *testing.T) {
 	assert.Equal(t, 45*time.Second, cfg.RequestTimeout)
 	assert.Equal(t, []string{"tpm2", "software"}, cfg.AllowedBackends)
 	assert.Equal(t, []string{"vault"}, cfg.DeniedBackends)
+}
+
+// The key backend of "xkey fido2 --backend phone" connects to xkmsd when the
+// config file or the environment turns the bridge on, and only then.
+func TestCreateFIDO2PhoneKeyBackend_BridgeFollowsTheLoadedConfig(t *testing.T) {
+	errDialled := errors.New("bridge dialled")
+	for name, tc := range map[string]struct {
+		file string
+		env  string
+		want *XKMSdBridgeConfig
+	}{
+		"file turns it on": {
+			file: "xkmsd:\n  enabled: true\n  connect_timeout: 3s\n  request_timeout: 45s\n" +
+				"  sharing:\n    denied_backends: [vault]\n",
+			want: &XKMSdBridgeConfig{
+				Enabled:        true,
+				ConnectTimeout: 3 * time.Second,
+				RequestTimeout: 45 * time.Second,
+				DeniedBackends: []string{"vault"},
+			},
+		},
+		"environment turns it on": {
+			file: "log:\n  level: info\n",
+			env:  "true",
+			want: &XKMSdBridgeConfig{Enabled: true},
+		},
+		"off without the setting": {file: "xkmsd:\n  request_timeout: 45s\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, device, record := pairedSignerPhone(t)
+			if tc.env != "" {
+				t.Setenv("XKEY_XKMSD_ENABLED", tc.env)
+			}
+			loadTestConfigFile(t, tc.file)
+
+			var dialled *XKMSdBridgeConfig
+			saved := dialPhoneBridgeXKMSd
+			t.Cleanup(func() { dialPhoneBridgeXKMSd = saved })
+			dialPhoneBridgeXKMSd = func(cfg *XKMSdBridgeConfig, _ *slog.Logger) (transport.Client, error) {
+				dialled = cfg
+				return nil, errDialled
+			}
+			initiator, served := serveReconnect(t, device)
+			withPhoneLink(t, phoneLinkOpeners{
+				backend: func(cfg *phone.PhoneKeyBackendConfig) (*phone.PhoneKeyBackend, error) {
+					return phone.NewPhoneKeyBackendWithTransport(cfg, initiator)
+				},
+			})
+
+			backend, err := createFIDO2PhoneKeyBackend(
+				&FIDO2Config{PhoneDevice: record.Name, Cmd: &cobra.Command{}}, discardLogger())
+			require.NoError(t, <-served, "phone responder failed")
+
+			assert.Equal(t, tc.want, dialled)
+			if tc.want != nil {
+				require.ErrorIs(t, err, errDialled)
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, backend.Close())
+		})
+	}
 }
 
 func TestPhoneBackendWithBridge_Close(t *testing.T) {
