@@ -7,10 +7,10 @@ The Platform Store provides a named-secret API for storing and retrieving sealed
 
 ## Overview
 
-The Platform Store operates through the xkmsd service. The xkey CLI and GUI both delegate to xkmsd over the SDK transport, which manages the actual sealing backend. This architecture means any backend supported by xkmsd (TPM2, PKCS#11, AWS KMS, GCP KMS, Azure Key Vault, HashiCorp Vault, passphrase) is available for secret protection.
+The Platform Store operates through the xkmsd service. The xkey CLI delegates to xkmsd over the SDK transport, and xkmsd manages the actual sealing backend. The GUI has no platform-store binding. This architecture means any backend supported by xkmsd (TPM2, PKCS#11, AWS KMS, GCP KMS, Azure Key Vault, HashiCorp Vault, passphrase) is available for secret protection.
 
 ```
-xkey CLI / GUI
+xkey CLI
       |
       | SDK transport (Unix socket, gRPC, REST, QUIC)
       v
@@ -148,8 +148,9 @@ xkey platform-store status
 
 Output includes:
 - **Available** -- Whether the store is accessible
-- **Sealer** -- Active sealing strategy ID
+- **Sealer** -- Active sealing strategy ID; printed only when xkmsd reports one
 - **Secret Count** -- Number of stored secrets
+- **Secrets** -- Names of the stored secrets, when there are any
 
 The commands are defined in `cmd/xkey/cmd/seal_store.go:103-291`. There
 is no GUI binding for the platform store.
@@ -166,7 +167,7 @@ The following secret names are reserved for platform automation.
 | `platform/tpm2-auth` | TPM 2.0 authorization value |
 | `platform/vault-token` | HashiCorp Vault token |
 
-These names are defined as constants in `go-xkms/pkg/seal/platform_store.go:31-44`:
+These names are defined as the `Secret*` constants in `go-xkms/pkg/seal/platform_store.go`:
 
 ```go
 const (
