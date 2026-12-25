@@ -24,6 +24,8 @@ func danglingXDGConfig(t *testing.T) string {
 	t.Helper()
 	home := isolateProvisionEnv(t)
 	t.Setenv(xhome.EnvHome, home)
+	// A command that gets past its config may look for a TPM.
+	t.Setenv("TPM_DEVICE_PATH", filepath.Join(t.TempDir(), "tpmrm0"))
 	isolateFIDO2ConfigDir(t)
 	xkeyconfig.ResetConfigDir()
 	enableLocalAppAccessForTest(t)
