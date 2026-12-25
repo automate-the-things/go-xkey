@@ -44,14 +44,32 @@ func TestGUIConfig_UncreatableConfigDirLoadsDefaultsAndRefusesSave(t *testing.T)
 	assert.ErrorIs(t, SaveGUIConfig(DefaultGUIConfig()), ErrConfigSave)
 }
 
-// CheckConfigDir reports the directory for which LoadGUIConfig serves the
-// defaults, and nothing for one that can be made.
-func TestCheckConfigDir(t *testing.T) {
-	base := t.TempDir()
+// LoadReachableGUIConfig reports the directory for which LoadGUIConfig serves
+// the defaults, and reads the settings of one that is there.
+func TestLoadReachableGUIConfig(t *testing.T) {
+	home := t.TempDir()
+	base := filepath.Join(home, "config")
+	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", base)
-	require.NoError(t, CheckConfigDir())
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("AppData", base)
 
-	require.NoError(t, os.Remove(filepath.Join(base, "xkey")))
-	require.NoError(t, os.Symlink("absent", filepath.Join(base, "xkey")))
-	require.ErrorIs(t, CheckConfigDir(), ErrConfigLoad)
+	cfg, err := LoadReachableGUIConfig()
+	require.NoError(t, err)
+	assert.Equal(t, DefaultGUIConfig(), cfg, "a missing file means the defaults")
+
+	saved := DefaultGUIConfig()
+	saved.Theme = ThemeDark
+	require.NoError(t, SaveGUIConfig(saved))
+	cfg, err = LoadReachableGUIConfig()
+	require.NoError(t, err)
+	assert.Equal(t, ThemeDark, cfg.Theme)
+
+	dir, err := configDir()
+	require.NoError(t, err)
+	require.NoError(t, os.RemoveAll(dir))
+	require.NoError(t, os.Symlink("absent", dir))
+	cfg, err = LoadReachableGUIConfig()
+	require.ErrorIs(t, err, ErrConfigLoad)
+	assert.Nil(t, cfg)
 }

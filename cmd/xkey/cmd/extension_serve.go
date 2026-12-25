@@ -154,9 +154,8 @@ func init() {
 func runExtensionServe(cmd *cobra.Command, _ []string) error {
 	// 0. Refuse before touching anything unless the user let other apps
 	// use their keys.
-	enabled, err := localAppAccessEnabled()
-	if err != nil || !enabled {
-		return localAppAccessRefusal(err)
+	if err := requireLocalAppAccess(gui.LoadReachableGUIConfig); err != nil {
+		return err
 	}
 
 	// 1. Resolve xKey home directory.
@@ -586,26 +585,23 @@ func runExtensionServe(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
-// localAppAccessRefusal returns the error that serve ends with when local app
-// access is not known to be on. loadErr is the error of reading the setting,
-// nil when it was reported as off. It is also reported as off when the config
-// directory cannot be reached. The policy seal lives in that directory: when
-// the setting is unknown and the seal cannot be looked up either, the refused
-// policy is what the user has to know about.
-func localAppAccessRefusal(loadErr error) error {
-	unknown := loadErr
-	if unknown == nil {
-		unknown = gui.CheckConfigDir()
-	}
-	if unknown != nil {
-		if _, err := config.PolicySealExists(config.ConfigDir()); err != nil {
-			return &SentinelCauseError{Sentinel: ErrServePolicyRefused, Cause: errors.Join(err, unknown)}
+// requireLocalAppAccess returns the error that serve ends with unless local app
+// access is on. The settings are read once, with load, and that outcome alone
+// says whether the setting is off or unknown. When it is unknown and the policy
+// seal, which lives in the same directory, cannot be looked up either, the
+// refused policy is what the user has to know about.
+func requireLocalAppAccess(load func() (*gui.GUIConfig, error)) error {
+	settings, err := load()
+	if err != nil {
+		if _, sealErr := config.PolicySealExists(config.ConfigDir()); sealErr != nil {
+			return &SentinelCauseError{Sentinel: ErrServePolicyRefused, Cause: errors.Join(sealErr, err)}
 		}
+		return &SentinelCauseError{Sentinel: ErrAppAccessLoadFailed, Cause: err}
 	}
-	if loadErr != nil {
-		return loadErr
+	if !settings.LocalAppAccessEnabled {
+		return ErrServeLocalAppAccessDisabled
 	}
-	return ErrServeLocalAppAccessDisabled
+	return nil
 }
 
 // initHeadlessAuthenticator creates a CTAP2 authenticator for the headless

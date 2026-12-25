@@ -197,18 +197,28 @@ func TestServeEnterprisePolicy_ConfigDirBelowDanglingLinkRefusesToStart(t *testi
 	require.Nil(t, pol)
 }
 
+// linkConfigDir isolates the settings and makes the config directory, or the
+// directory above it, a link without a target. It returns the config directory.
+func linkConfigDir(t *testing.T, above bool) string {
+	t.Helper()
+	isolateGUISettings(t)
+	configDir := config.ConfigDir()
+	link := configDir
+	if above {
+		link = filepath.Dir(configDir)
+	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(link), 0o700))
+	require.NoError(t, os.Symlink("absent", link))
+	return configDir
+}
+
 // TestExtensionServe_UnreachableConfigDirReportsThePolicy runs the command
 // with a config directory that is, or lies below, a link without a target.
 // The settings are unknown then, which is not local app access being off.
 func TestExtensionServe_UnreachableConfigDirReportsThePolicy(t *testing.T) {
-	for name, link := range map[string]string{"is a dangling link": "xkey", "below a dangling link": ""} {
+	for name, above := range map[string]bool{"is a dangling link": false, "below a dangling link": true} {
 		t.Run(name, func(t *testing.T) {
-			base := filepath.Join(t.TempDir(), "config")
-			if link != "" {
-				require.NoError(t, os.Mkdir(base, 0o700))
-			}
-			require.NoError(t, os.Symlink("absent", filepath.Join(base, link)))
-			t.Setenv("XDG_CONFIG_HOME", base)
+			linkConfigDir(t, above)
 
 			err := executeServe(t)
 			require.ErrorIs(t, err, ErrServePolicyRefused)
@@ -237,22 +247,42 @@ func TestExtensionServe_ReadableSettingThatIsOffIsReported(t *testing.T) {
 	}
 }
 
-// executeServe runs the serve command, without a barrier and with an xKey
-// home of its own, and returns its error.
-// TestExtensionServe_UnreachableSettingsWithoutASealAreOff keeps the answer
-// for settings that cannot be reached while the seal is confirmed missing.
-func TestExtensionServe_UnreachableSettingsWithoutASealAreOff(t *testing.T) {
-	base := t.TempDir()
-	require.NoError(t, os.Symlink("absent", filepath.Join(base, "xkey")))
-	t.Setenv("XDG_CONFIG_HOME", base)
-	config.SetConfigDir(t.TempDir())
-	t.Cleanup(config.ResetConfigDir)
+// TestRequireLocalAppAccess_UnreachableAtTheRead makes the config directory
+// reachable right after the settings were read. They stay unknown: the setting
+// was not read as off.
+func TestRequireLocalAppAccess_UnreachableAtTheRead(t *testing.T) {
+	configDir := linkConfigDir(t, false)
 
-	err := executeServe(t)
+	err := requireLocalAppAccess(func() (*gui.GUIConfig, error) {
+		settings, err := gui.LoadReachableGUIConfig()
+		require.NoError(t, os.Mkdir(filepath.Join(filepath.Dir(configDir), "absent"), 0o700))
+		return settings, err
+	})
+	require.ErrorIs(t, err, ErrAppAccessLoadFailed)
+	require.ErrorIs(t, err, gui.ErrConfigLoad)
+	require.NotErrorIs(t, err, ErrServeLocalAppAccessDisabled)
+	require.NotErrorIs(t, err, ErrServePolicyRefused)
+}
+
+// TestRequireLocalAppAccess_OffBeforeTheDirectoryWentAway puts a link without
+// a target in the place of the config directory right after the setting was
+// read as off.
+func TestRequireLocalAppAccess_OffBeforeTheDirectoryWentAway(t *testing.T) {
+	writeGUISettings(t, []byte(`{"local_app_access_enabled": false}`))
+	configDir := config.ConfigDir()
+
+	err := requireLocalAppAccess(func() (*gui.GUIConfig, error) {
+		settings, err := gui.LoadReachableGUIConfig()
+		require.NoError(t, os.Rename(configDir, configDir+".away"))
+		require.NoError(t, os.Symlink("absent", configDir))
+		return settings, err
+	})
 	require.ErrorIs(t, err, ErrServeLocalAppAccessDisabled)
 	require.NotErrorIs(t, err, ErrServePolicyRefused)
 }
 
+// executeServe runs the serve command, without a barrier and with an xKey
+// home of its own, and returns its error.
 func executeServe(t *testing.T) error {
 	t.Helper()
 	xhome.SetRoot(t.TempDir())

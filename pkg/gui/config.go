@@ -277,14 +277,6 @@ func configDir() (string, error) {
 	return dir, nil
 }
 
-// CheckConfigDir returns the error that keeps the GUI config directory from
-// being found or made. LoadGUIConfig returns the defaults in that case, so a
-// caller that must tell a default from a saved setting asks here.
-func CheckConfigDir() error {
-	_, err := configDir()
-	return err
-}
-
 // guiConfigPath returns the file path for GUI-specific configuration.
 // The config file lives in the OS config directory (~/.config/xkey/ on Linux)
 // so it is accessible before any LUKS volume is mounted.
@@ -298,15 +290,30 @@ func guiConfigPath() (string, error) {
 
 // LoadGUIConfig loads the GUI configuration from viper settings and the
 // GUI-specific JSON file. Viper values take precedence, then the JSON file,
-// then defaults.
+// then defaults. The defaults are also returned when the config directory can
+// be neither found nor made; LoadReachableGUIConfig reports that.
 func LoadGUIConfig() (*GUIConfig, error) {
-	cfg := DefaultGUIConfig()
-
-	// Attempt to load from the GUI-specific JSON file.
 	cfgPath, err := guiConfigPath()
 	if err != nil {
-		return cfg, nil // Return defaults on path error.
+		return DefaultGUIConfig(), nil // Return defaults on path error.
 	}
+	return loadGUIConfigFile(cfgPath)
+}
+
+// LoadReachableGUIConfig is LoadGUIConfig for a caller that must tell a
+// setting from a default: a config directory that can be neither found nor
+// made is an error. A missing file still means the defaults.
+func LoadReachableGUIConfig() (*GUIConfig, error) {
+	cfgPath, err := guiConfigPath()
+	if err != nil {
+		return nil, err
+	}
+	return loadGUIConfigFile(cfgPath)
+}
+
+// loadGUIConfigFile loads the configuration with the JSON file at cfgPath.
+func loadGUIConfigFile(cfgPath string) (*GUIConfig, error) {
+	cfg := DefaultGUIConfig()
 
 	data, err := os.ReadFile(cfgPath)
 	if err != nil {
