@@ -40,8 +40,6 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/ipc"
 	"github.com/automate-the-things/go-xkey/pkg/pivslot"
 	pkcs11svc "github.com/automate-the-things/go-xkey/pkg/pkcs11"
-	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
-	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/backend/software"
 	pkgstorage "github.com/jeremyhahn/go-xkms/sdk/go/storage"
@@ -1662,7 +1660,7 @@ func TestPKCS11IPCHandler_PIVWithoutBackend_TokenConnectedAgainWhileRequestsRun(
 
 // setKeyStores gives the xkms service a store of key policies and one of key
 // versions, both empty.
-func setKeyStores(t *testing.T) (*keypolicy.Store, *keyversion.Store) {
+func setKeyStores(t *testing.T) (*xkms.KeyPolicyStore, *xkms.KeyVersionStore) {
 	t.Helper()
 	daos, err := xkms.NewBackendDAOFactory(xkms.NewStorageMemory())
 	require.NoError(t, err)
@@ -1689,29 +1687,41 @@ func setKeyPolicy(t *testing.T, backend, keyID string, policy *transport.KeyPoli
 // TestPKCS11IPCHandler_PIVWithoutBackend_KeyPolicy also signs with the backend
 // named, so that the xkms service shows what it does for the same key.
 func TestPKCS11IPCHandler_PIVWithoutBackend_KeyPolicy(t *testing.T) {
-	policy := func(change func(*keypolicy.Policy)) func(*keypolicy.Record) {
-		return func(record *keypolicy.Record) {
-			record.Policy = &keypolicy.Policy{Version: 1}
-			change(record.Policy)
-		}
+	ctx := context.Background()
+	policy := func(policy transport.KeyPolicy) func(*testing.T, *xkms.KeyPolicyStore) {
+		return func(t *testing.T, _ *xkms.KeyPolicyStore) { setKeyPolicy(t, secondPIVBackend, "piv-9a", &policy) }
 	}
 	for name, tc := range map[string]struct {
-		change  func(*keypolicy.Record) // nil leaves the key without a record
+		change  func(*testing.T, *xkms.KeyPolicyStore) // nil leaves the key without a record
 		allowed bool
 	}{
-		"no record":         {allowed: true},
-		"record, no policy": {change: func(*keypolicy.Record) {}, allowed: true},
-		"signing allowed": {allowed: true, change: policy(func(p *keypolicy.Policy) {
-			p.AllowedOperations = []keypolicy.Operation{keypolicy.OpSign}
+		"no record": {allowed: true},
+		"record, no policy": {allowed: true, change: func(t *testing.T, policies *xkms.KeyPolicyStore) {
+			record, _, err := policies.Load(ctx, "", secondPIVBackend, "piv-9a")
+			require.NoError(t, err)
+			require.NoError(t, policies.Put(ctx, "", record))
+		}},
+		"signing allowed": {allowed: true, change: policy(transport.KeyPolicy{
+			AllowedOperations: []transport.KeyUsage{transport.KeyUsageSign},
 		})},
-		"signing not allowed": {change: policy(func(p *keypolicy.Policy) {
-			p.AllowedOperations = []keypolicy.Operation{keypolicy.OpEncrypt}
+		"signing not allowed": {change: policy(transport.KeyPolicy{
+			AllowedOperations: []transport.KeyUsage{transport.KeyUsageEncrypt},
 		})},
-		"other principals only": {change: policy(func(p *keypolicy.Policy) { p.AllowedPrincipals = []string{"alice"} })},
-		"expired":               {change: policy(func(p *keypolicy.Policy) { p.ExpiresAt = 1 })},
-		"disabled":              {change: func(r *keypolicy.Record) { r.Status = keypolicy.StatusDisabled }},
-		"being deleted": {change: func(r *keypolicy.Record) {
-			r.Deleting, r.DeletingOwner, r.DeletingSince = true, "test", time.Now().Unix()
+		"other principals only": {change: policy(transport.KeyPolicy{AllowedPrincipals: []string{"alice"}})},
+		"expired":               {change: policy(transport.KeyPolicy{ExpiresAt: 1})},
+		"disabled": {change: func(t *testing.T, _ *xkms.KeyPolicyStore) {
+			service, err := xkms.Get()
+			require.NoError(t, err)
+			_, err = service.UpdateKeyStatus(ctx, &transport.UpdateKeyStatusRequest{
+				Backend: secondPIVBackend, KeyID: "piv-9a", Status: transport.KeyStatusDisabled,
+			})
+			require.NoError(t, err)
+		}},
+		"being deleted": {change: func(t *testing.T, policies *xkms.KeyPolicyStore) {
+			record, _, err := policies.Load(ctx, "", secondPIVBackend, "piv-9a")
+			require.NoError(t, err)
+			record.Deleting, record.DeletingOwner, record.DeletingSince = true, "test", time.Now().Unix()
+			require.NoError(t, policies.Put(ctx, "", record))
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1721,10 +1731,7 @@ func TestPKCS11IPCHandler_PIVWithoutBackend_KeyPolicy(t *testing.T) {
 			f.piv.SetBackend(secondPIVBackend)
 			policies, _ := setKeyStores(t)
 			if tc.change != nil {
-				record, _, err := policies.Load(context.Background(), "", secondPIVBackend, "piv-9a")
-				require.NoError(t, err)
-				tc.change(record)
-				require.NoError(t, policies.Put(context.Background(), "", record))
+				tc.change(t, policies)
 			}
 
 			data := []byte("signed over ipc")
@@ -1811,10 +1818,7 @@ func TestPKCS11IPCHandler_PIVWithoutBackend_KeyPolicyCountsUses(t *testing.T) {
 	f.software.fillSlot(t, "9a", "login", "9a") // the policy is of the key, not of the slot
 	policies, _ := setKeyStores(t)
 	ctx := context.Background()
-	record, _, err := policies.Load(ctx, "", "software", "login")
-	require.NoError(t, err)
-	record.Policy = &keypolicy.Policy{Version: 1, MaxUsageCount: allowed}
-	require.NoError(t, policies.Put(ctx, "", record))
+	setKeyPolicy(t, "software", "login", &transport.KeyPolicy{MaxUsageCount: allowed})
 
 	var signed atomic.Int32
 	var requests sync.WaitGroup
@@ -1831,7 +1835,7 @@ func TestPKCS11IPCHandler_PIVWithoutBackend_KeyPolicyCountsUses(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, found)
 	assert.EqualValues(t, allowed, record.Usage.Uses)
-	assert.EqualValues(t, allowed, record.OperationCounts[keypolicy.OpSign])
+	assert.EqualValues(t, allowed, record.OperationCounts["sign"])
 }
 
 // TestPKCS11IPCHandler_PIVWithoutBackend_KeyVersion has the key of slot 9a and a
