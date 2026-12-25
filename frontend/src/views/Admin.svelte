@@ -796,6 +796,12 @@
 
   async function handleRemoveBackend(backendId: string, backendType: string): Promise<void> {
     if (backendType === 'pkcs11') {
+      // UnregisterModule acts on this machine. A backend of the connected
+      // server can have the ID of a local module.
+      if (backends.find(b => b.id === backendId)?.metadata?.source !== 'local') {
+        addNotification('error', 'This backend belongs to the connected server and cannot be removed here');
+        return;
+      }
       const { ok, error } = await callBackendVoidWithError(
         'PKCS11Service', 'UnregisterModule', pkcs11Target(backendId).moduleId
       );
