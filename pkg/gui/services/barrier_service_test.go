@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -301,6 +302,47 @@ func TestBarrierService_UnsealAfterInitialize(t *testing.T) {
 	err = svc.Unseal(password, "passphrase")
 	require.NoError(t, err)
 	assert.True(t, svc.IsUnsealed(), "barrier should be unsealed after Unseal()")
+}
+
+func TestBarrierService_UnsealWhileOpenKeepsBarrier(t *testing.T) {
+	const password = "barrier-credential"
+	svc := NewBarrierService(t.TempDir(), slog.Default())
+	require.NoError(t, svc.Initialize(password, "passphrase"))
+	live, store := svc.GetBarrier(), svc.GetBackend()
+	require.NoError(t, store.Put(t.Context(), "item", []byte("value")))
+
+	require.Error(t, svc.Unseal("wrong-credential", "passphrase"))
+	assert.True(t, svc.IsUnsealed(), "a wrong credential must not seal the open barrier")
+
+	// The stores are bound once, by the first pass that has the hook.
+	hooks := 0
+	svc.SetPostUnsealHook(func() error { hooks++; return nil })
+	require.NoError(t, svc.Unseal(password, "passphrase"))
+	require.NoError(t, svc.Unseal(password, "passphrase"))
+	assert.Equal(t, 1, hooks)
+	assert.Same(t, live, svc.GetBarrier())
+
+	require.NoError(t, svc.Seal())
+	_, err := store.Get(t.Context(), "item")
+	assert.Error(t, err)
+}
+
+func TestBarrierService_UnsealUnknownRootKeyState(t *testing.T) {
+	svc := NewBarrierService(t.TempDir(), slog.Default())
+	require.NoError(t, svc.Initialize("barrier-credential", "passphrase"))
+	require.NoError(t, svc.Seal())
+
+	next := NewBarrierService(svc.configDir, slog.Default())
+	errBackend := errors.New("backend cannot be opened")
+	next.SetBaseBackendFactory(func(string) (xkms.StorageBackend, error) { return nil, errBackend })
+	require.ErrorIs(t, next.Unseal("barrier-credential", "passphrase"), errBackend)
+
+	// A path below a file cannot be looked at.
+	file := filepath.Join(svc.storageDir(), "file")
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+	_, err := next.rootKeyExists(filepath.Join(file, "barrier"))
+	require.Error(t, err)
+	assert.False(t, next.probeRootKey(filepath.Join(file, "barrier")))
 }
 
 func TestBarrierService_Unseal_TransparentInit(t *testing.T) {

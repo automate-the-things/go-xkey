@@ -492,8 +492,13 @@ func (s *BarrierService) Unseal(password, strategyID string) (err error) {
 		strategyID = best.ID
 	}
 
-	storageDir := s.checkInitialized()
-	if storageDir == "" {
+	storageDir := s.storageDir()
+	exists, err := s.rootKeyExists(storageDir)
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	if !exists {
 		// Barrier root key does not exist — initialize a new barrier instead
 		// of returning an error. This handles the case where the config says
 		// the barrier is initialized but the root key was never created
@@ -503,6 +508,27 @@ func (s *BarrierService) Unseal(password, strategyID string) (err error) {
 			"strategy", strategyID)
 		s.mu.Unlock()
 		return s.Initialize(password, strategyID)
+	}
+
+	// The barrier is already open in this process and stores may hold its
+	// backend. A second barrier object over the same storage would take over
+	// the seal state and leave those stores readable after Seal, so check the
+	// credential against the open barrier and keep it.
+	if s.barrier != nil {
+		barrier, base := s.barrier, s.baseBackend
+		verifyErr := s.verifyLiveCredential(password)
+		details := map[string]any{"strategy": string(barrier.ActiveStrategy())}
+		auditErr := s.barrierAuditErr(audit.OpBarrierUnsealed, verifyErr == nil, verifyErr, details)
+		hook, bound := s.postUnsealHook, s.bound
+		s.mu.Unlock()
+		if auditErr != nil {
+			return auditErr
+		}
+		// An earlier pass stopped before it bound the stores.
+		if hook != nil && !bound {
+			return s.bindStores(barrier, base, "post-unseal hook", hook)
+		}
+		return nil
 	}
 
 	strategy, stratErr := s.assembleStrategy(strategyID)
@@ -573,6 +599,30 @@ func (s *BarrierService) Unseal(password, strategyID string) (err error) {
 	}
 	s.notifySealState()
 	return nil
+}
+
+// verifyLiveCredential checks password against the open barrier without
+// changing its state. The caller must hold s.mu.
+func (s *BarrierService) verifyLiveCredential(password string) (err error) {
+	ctx := s.context()
+	creds, err := xkms.CredentialsFor(ctx, []byte(password))
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if creds.Secret != nil {
+			err = errors.Join(err, creds.Secret.Destroy())
+		}
+	}()
+	return s.barrier.VerifyCredentials(ctx, creds)
+}
+
+// holdsBarrier reports whether this process holds a barrier object, open or
+// sealed, over storage that still has its root key.
+func (s *BarrierService) holdsBarrier() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.barrier != nil && s.checkInitialized() != ""
 }
 
 // Seal transitions the barrier to the sealed state, zeroing the data
@@ -825,16 +875,26 @@ func (s *BarrierService) checkInitialized() string {
 }
 
 // probeRootKey checks whether the barrier root key exists in the given
-// directory by creating a temporary storage backend and querying for the
-// key. Returns false if the directory does not exist, the backend cannot
-// be created, or the key is not found.
+// directory. An unknown state counts as absent; a caller that writes on the
+// answer uses rootKeyExists.
 func (s *BarrierService) probeRootKey(dir string) bool {
-	if _, err := os.Stat(dir); os.IsNotExist(err) {
-		return false
+	exists, err := s.rootKeyExists(dir)
+	return err == nil && exists
+}
+
+// rootKeyExists looks for the barrier root key in dir with a temporary
+// storage backend. A directory that does not exist holds no key; any other
+// failure to look is returned, because the storage may hold one.
+func (s *BarrierService) rootKeyExists(dir string) (bool, error) {
+	if _, err := os.Stat(dir); err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
 	}
 	base, err := s.createBaseBackend(dir)
 	if err != nil {
-		return false
+		return false, err
 	}
 	defer func() {
 		if closeErr := base.Close(); closeErr != nil {
@@ -842,11 +902,7 @@ func (s *BarrierService) probeRootKey(dir string) bool {
 		}
 	}()
 
-	exists, err := base.Exists(context.Background(), barrierRootKeyPath)
-	if err != nil {
-		return false
-	}
-	return exists
+	return base.Exists(context.Background(), barrierRootKeyPath)
 }
 
 // assembleStrategy builds the single sealing strategy matching strategyID.

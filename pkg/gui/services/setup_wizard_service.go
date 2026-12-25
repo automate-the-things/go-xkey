@@ -896,6 +896,10 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 	s.emitProgress(3, "Creating encrypted storage")
 	switch {
 	case volumeExists || !choices.wantsVolume():
+	case s.barrierSvc != nil && s.barrierSvc.holdsBarrier():
+		// The stores of this process use the barrier of an earlier run. A
+		// volume made now would get a second one that they never move to.
+		return nil, errSetupStorageInUse
 	case s.storageSvc == nil:
 		result.Warnings = append(result.Warnings, "storage service unavailable")
 	default:

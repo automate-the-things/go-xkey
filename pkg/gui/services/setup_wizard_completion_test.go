@@ -28,6 +28,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+
 	"github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/automate-the-things/go-xkey/pkg/gui/events"
 	"github.com/automate-the-things/go-xkey/pkg/luks"
@@ -587,6 +589,78 @@ func TestSetupCompletion_ApplySetup_RunAgain(t *testing.T) {
 			assert.Equal(t, 1, h.eventCount(events.EventSetupCompleted))
 		})
 	}
+}
+
+// openStoreOnce makes the data directory step open one store, as the app
+// does: the first call keeps the barrier backend, a later one changes nothing.
+func (h *provisioningHarness) openStoreOnce() (store func() xkms.StorageBackend) {
+	var backend xkms.StorageBackend
+	h.svc.SetInitDataDirFunc(func() error {
+		h.dataDirCalls++
+		if h.dataDirCalls == 1 {
+			backend = h.svc.barrierSvc.GetBackend()
+		}
+		return nil
+	})
+	return func() xkms.StorageBackend { return backend }
+}
+
+func TestSetupCompletion_ApplySetup_RunAgainKeepsBarrier(t *testing.T) {
+	for _, sealedBetween := range []bool{false, true} {
+		t.Run(fmt.Sprintf("sealed between runs %t", sealedBetween), func(t *testing.T) {
+			h := newProvisioningHarness(t, nil)
+			store := h.openStoreOnce()
+			h.recordSaves(func(n int) bool { return n == 1 })
+
+			res, err := h.svc.ApplySetup(provisioningChoices("passphrase"))
+			require.NoError(t, err)
+			require.False(t, res.SetupComplete)
+			require.NoError(t, store().Put(t.Context(), "item", []byte("value")))
+			live := h.svc.barrierSvc.GetBarrier()
+			if sealedBetween {
+				require.NoError(t, h.svc.barrierSvc.Seal())
+			}
+
+			wrong := provisioningChoices("passphrase")
+			wrong.BarrierPassword = "another-pass-123"
+			res, err = h.svc.ApplySetup(wrong)
+			require.NoError(t, err)
+			assert.False(t, res.SetupComplete)
+			assert.False(t, h.cfg.SetupComplete)
+
+			res, err = h.svc.ApplySetup(provisioningChoices("passphrase"))
+			require.NoError(t, err)
+			require.True(t, res.SetupComplete, "errors: %v", res.Errors)
+			assert.Same(t, live, h.svc.barrierSvc.GetBarrier())
+			got, err := store().Get(t.Context(), "item")
+			require.NoError(t, err)
+			assert.Equal(t, []byte("value"), got)
+
+			require.NoError(t, h.svc.barrierSvc.Seal())
+			_, err = store().Get(t.Context(), "item")
+			assert.Error(t, err, "a store of the first run must close with the lock")
+		})
+	}
+}
+
+// A run that chooses a volume after a run without one would build a second
+// barrier on it.
+func TestSetupCompletion_ApplySetup_VolumeAfterBarrier(t *testing.T) {
+	h, elev := newVolumeHarness(t)
+	h.recordSaves(func(n int) bool { return n == 1 })
+	res, err := h.svc.ApplySetup(provisioningChoices("passphrase"))
+	require.NoError(t, err)
+	require.False(t, res.SetupComplete)
+	live := h.svc.barrierSvc.GetBarrier()
+
+	_, err = h.svc.ApplySetup(volumeChoices(testVolumePass))
+	require.ErrorIs(t, err, errSetupStorageInUse)
+	assert.False(t, elev.mounted, "no volume may be created")
+	assert.Same(t, live, h.svc.barrierSvc.GetBarrier())
+
+	res, err = h.svc.ApplySetup(provisioningChoices("passphrase"))
+	require.NoError(t, err)
+	assert.True(t, res.SetupComplete, "errors: %v", res.Errors)
 }
 
 // volumeElevator stands in for the elevated xkey command. It keeps one

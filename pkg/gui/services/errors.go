@@ -371,6 +371,10 @@ var (
 	// not mounted after it was opened.
 	errSetupStorageNotOpen = errors.New("setup_wizard: encrypted storage exists but is not mounted; run setup again")
 
+	// errSetupStorageInUse indicates that a run of this session already keeps
+	// its data in built-in encryption outside the new volume.
+	errSetupStorageInUse = errors.New("setup_wizard: an earlier setup run already created built-in encryption without a volume; run setup again with built-in encryption, or restart xKey first to choose encrypted storage")
+
 	// ErrSetupPasswordFailed indicates master password setup failed. The setup
 	// wizard does not return it at present.
 	ErrSetupPasswordFailed = errors.New("setup_wizard: master password setup failed")
