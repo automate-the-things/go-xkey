@@ -852,6 +852,122 @@ func TestOIDCRefreshReplaced_Login(t *testing.T) {
 	}
 }
 
+// newLoginService returns a service whose only provider, "alpha" of that type, is
+// ready to sign in, and its entry. The login calls whileOpen while the browser
+// is open, and then gets its answer.
+func newLoginService(t *testing.T, providerType OIDCProviderType, whileOpen func(svc *OIDCService, entry *OIDCProviderEntry) error) (*OIDCService, *OIDCProviderEntry) {
+	t.Helper()
+	port := freePort(t)
+	svc := NewOIDCService(nil)
+	svc.dataDir = t.TempDir()
+	svc.SetTokenStore(newTestOIDCTokenStore(t))
+	svc.SetCallback("127.0.0.1", port)
+	t.Cleanup(func() { _ = svc.StopAllRefresh() })
+
+	dir := t.TempDir()
+	entry := reconcileEntry("alpha")
+	entry.Type = providerType
+	entry.RedirectURL = fmt.Sprintf("http://127.0.0.1:%d/oauth/callback", port)
+	entry.AWSRegion = "us-east-1"
+	entry.AWSOutput = handlers.ModeAWSCredentials
+	entry.AWSCredentialsFile = filepath.Join(dir, "credentials")
+	if providerType == OIDCProviderTypeAWS {
+		svc.SetAWSEndpointOverrides("", newAWSLoginServer(t))
+	} else {
+		entry.Issuer = newHeldProvider(t).url
+		entry.Exec = "touch '" + filepath.Join(dir, "marker") + "'"
+	}
+	require.NoError(t, svc.AddProvider(entry))
+	svc.SetBrowserOpen(func(authURL string) error {
+		if err := whileOpen(svc, entry); err != nil {
+			return err
+		}
+		return answerSignIn(port)(authURL)
+	})
+	return svc, entry
+}
+
+// requireLoginDiscarded checks that a login ended with want and left nothing
+// behind: no session or refresh, no credentials and no script.
+func requireLoginDiscarded(t *testing.T, svc *OIDCService, entry *OIDCProviderEntry, want error) {
+	t.Helper()
+	result, err := svc.Login("alpha")
+	require.NoError(t, err)
+	require.False(t, result.Success)
+	require.Equal(t, want.Error(), result.Error)
+	require.Nil(t, result.Token)
+	require.Empty(t, reconcileProcs(svc))
+	dir := filepath.Dir(entry.AWSCredentialsFile)
+	require.NoFileExists(t, filepath.Join(dir, "credentials"))
+	require.NoFileExists(t, filepath.Join(dir, "marker"))
+}
+
+// TestOIDCLogin_SessionEnded covers a sign-in whose user signs out, or signs in
+// again, while the browser is open: the late answer changes neither.
+func TestOIDCLogin_SessionEnded(t *testing.T) {
+	again := func(svc *OIDCService, entry *OIDCProviderEntry) error {
+		if err := svc.tokenStore.Save(entry.Issuer, &oidc.TokenResponse{AccessToken: "second-access"}); err != nil {
+			return err
+		}
+		svc.refreshMu.Lock()
+		defer svc.refreshMu.Unlock()
+		svc.endSession(sessionKey("alpha", entry))
+		svc.summaries["alpha"] = oidcSummary{
+			session: svc.currentSession("alpha", entry, 0),
+			info:    OIDCTokenInfo{Provider: "alpha"},
+		}
+		return nil
+	}
+	logout := func(svc *OIDCService, _ *OIDCProviderEntry) error { return svc.Logout("alpha") }
+
+	for _, providerType := range []OIDCProviderType{OIDCProviderTypeStandard, OIDCProviderTypeAWS} {
+		t.Run(string(providerType)+"/signed out", func(t *testing.T) {
+			svc, entry := newLoginService(t, providerType, logout)
+			requireLoginDiscarded(t, svc, entry, errOIDCSessionEnded)
+			require.Empty(t, svc.GetAllTokens())
+			_, err := svc.tokenStore.Load(entry.Issuer)
+			require.Error(t, err)
+		})
+		t.Run(string(providerType)+"/signed in again", func(t *testing.T) {
+			svc, entry := newLoginService(t, providerType, again)
+			requireLoginDiscarded(t, svc, entry, errOIDCSessionEnded)
+			requireStoredAccess(t, svc, entry.Issuer, "second-access")
+			require.Equal(t, []string{"alpha"}, shownTokens(svc))
+		})
+	}
+}
+
+// TestOIDCLogin_SettingsChanged covers a setting that only the sign-in uses and
+// that changes while the browser is open: the sign-in fails and stores nothing,
+// and a running refresh goes on.
+func TestOIDCLogin_SettingsChanged(t *testing.T) {
+	for name, change := range map[string]func(entry *OIDCProviderEntry){
+		"dpop":     func(entry *OIDCProviderEntry) { entry.DPoP = true },
+		"redirect": func(entry *OIDCProviderEntry) { entry.RedirectURL += "/changed" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var before map[string]*refreshProcess
+			svc, entry := newLoginService(t, OIDCProviderTypeStandard, func(svc *OIDCService, entry *OIDCProviderEntry) error {
+				if err := svc.StartAutoRefresh("alpha"); err != nil {
+					return err
+				}
+				before = reconcileProcs(svc)
+				changed := *entry
+				change(&changed)
+				return svc.UpdateProvider("alpha", &changed)
+			})
+			result, err := svc.Login("alpha")
+			require.NoError(t, err)
+			require.False(t, result.Success)
+			require.Equal(t, errOIDCProviderReplaced.Error(), result.Error)
+			requireReconciled(t, svc, before, "alpha")
+			_, err = svc.tokenStore.Load(entry.Issuer)
+			require.Error(t, err)
+			require.Empty(t, svc.GetAllTokens())
+		})
+	}
+}
+
 // newAWSLoginServer returns the URL of a token endpoint that answers an AWS
 // sign-in with credentials and a refresh token.
 func newAWSLoginServer(t *testing.T) string {
@@ -1285,7 +1401,7 @@ func TestOIDCRefreshOutput_Blocked(t *testing.T) {
 	defer cancel()
 	entry := &OIDCProviderEntry{Type: OIDCProviderTypeAWS, AWSOutput: handlers.ModeJSON}
 	login := func(name string, output handlers.OutputHandler) error {
-		_, err := svc.handleAWSLogin(ctx, name, entry, 0, output, &handlers.TokenData{}, &OIDCTokenInfo{})
+		_, err := svc.handleAWSLogin(ctx, name, entry, oidcSession{key: sessionKey(name, entry)}, output, &handlers.TokenData{}, &OIDCTokenInfo{})
 		return err
 	}
 	blocked := &blockedOutput{entered: make(chan struct{}), release: make(chan struct{})}
@@ -1340,7 +1456,7 @@ func TestOIDCRefreshAWS_LoginDiscardsStopped(t *testing.T) {
 	defer svc.endWork(exchange)
 
 	output := &lockCheckHandler{svc: svc}
-	_, err = svc.handleAWSLogin(context.Background(), "aws", entry, 0, output, &handlers.TokenData{}, &OIDCTokenInfo{})
+	_, err = svc.handleAWSLogin(context.Background(), "aws", entry, awsSession(t, svc), output, &handlers.TokenData{}, &OIDCTokenInfo{})
 	require.ErrorIs(t, err, errProviderUndoSave)
 	require.Equal(t, 1, output.freed)
 	require.ErrorIs(t, ctx.Err(), context.Canceled)
@@ -1456,7 +1572,7 @@ func TestOIDCSessionAWS_SecondLogin(t *testing.T) {
 	go func() { ended <- svc.writeOutput(ctx, "aws", proc.session, slow, &handlers.TokenData{}) }()
 	<-slow.entered
 
-	session, err := svc.handleAWSLogin(context.Background(), "aws", entry, proc.session.generation,
+	session, err := svc.handleAWSLogin(context.Background(), "aws", entry, proc.session,
 		&writtenOutput{name: "second login", log: log}, &handlers.TokenData{}, &OIDCTokenInfo{Provider: "aws", HasRefresh: true})
 	require.NoError(t, err)
 	require.NoError(t, <-ended)
@@ -1561,7 +1677,7 @@ func TestOIDCSessionAWS_LoginEnds(t *testing.T) {
 		defer svc.refreshMu.Unlock()
 		svc.endSession(sessionKey("aws", entry))
 	}}
-	_, err := svc.handleAWSLogin(context.Background(), "aws", entry, proc.session.generation, output, &handlers.TokenData{}, &OIDCTokenInfo{})
+	_, err := svc.handleAWSLogin(context.Background(), "aws", entry, proc.session, output, &handlers.TokenData{}, &OIDCTokenInfo{})
 	require.ErrorIs(t, err, errOIDCSessionEnded)
 	require.Empty(t, svc.GetAllTokens())
 }
@@ -1576,7 +1692,7 @@ func TestOIDCSessionAWS_LoginReplaced(t *testing.T) {
 	require.NoError(t, svc.showSummary(context.Background(), "aws", session, &OIDCTokenInfo{Provider: "aws"}))
 
 	log := &outputLog{}
-	_, err := svc.handleAWSLogin(context.Background(), "aws", entry, proc.session.generation,
+	_, err := svc.handleAWSLogin(context.Background(), "aws", entry, proc.session,
 		&writtenOutput{name: "login", log: log}, &handlers.TokenData{}, &OIDCTokenInfo{})
 	require.ErrorIs(t, err, errOIDCProviderReplaced)
 	require.Empty(t, log.names())

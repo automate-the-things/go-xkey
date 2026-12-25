@@ -693,6 +693,20 @@ func (s *OIDCService) currentSession(name string, entry *OIDCProviderEntry, gene
 	return oidcSession{generation: generation, key: key, number: s.sessions[key]}
 }
 
+// loginSession returns a provider by name with the session that a login of it
+// replaces. A login that ends after another login, a logout or a change of the
+// provider is not current any more, see whileCurrent.
+func (s *OIDCService) loginSession(name string) (*OIDCProviderEntry, oidcSession, error) {
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+
+	entry, generation, err := s.providerGeneration(name)
+	if err != nil {
+		return nil, oidcSession{}, err
+	}
+	return entry, s.currentSession(name, entry, generation), nil
+}
+
 // endSession ends the session of a key, with everything that runs for it, before
 // a login or after a logout. A new session of the key starts.
 // Caller must hold s.refreshMu.
@@ -1021,6 +1035,13 @@ func sameRefresh(a, b *OIDCProviderEntry) bool {
 		a.AWSCrossDevice == b.AWSCrossDevice
 }
 
+// sameSignIn reports whether a sign-in in the browser does the same for a and b,
+// of which sameRefresh is true. A refresh goes on over a change of these
+// settings, a sign-in with the old ones does not.
+func sameSignIn(a, b *OIDCProviderEntry) bool {
+	return a.DPoP == b.DPoP && a.RedirectURL == b.RedirectURL
+}
+
 // stopUnlistedRefreshes stops every refresh whose provider is not in the list,
 // or has another configuration than the refresh was started with, and leaves
 // the others as they are. It does not wait for the loops to end.
@@ -1067,14 +1088,14 @@ func (s *OIDCService) DiscoverProvider(issuer string) (*oidc.Provider, error) {
 
 // Login initiates a browser-based OIDC login with PKCE for the named provider.
 func (s *OIDCService) Login(providerName string) (*OIDCLoginResult, error) {
-	entry, generation, err := s.providerGeneration(providerName)
+	entry, before, err := s.loginSession(providerName)
 	if err != nil {
 		s.log.Warn("login failed: provider lookup", "provider", providerName, "error", err)
 		return &OIDCLoginResult{Success: false, Error: err.Error()}, nil
 	}
 
 	if entry.Type == OIDCProviderTypeAWS {
-		return s.loginAWS(providerName, entry, generation)
+		return s.loginAWS(providerName, entry, before)
 	}
 
 	// A configuration that failed to load is not replaced by the built-in
@@ -1259,21 +1280,31 @@ func (s *OIDCService) Login(providerName string) (*OIDCLoginResult, error) {
 		"expires_in", tokenResp.ExpiresIn,
 	)
 
-	// Store the tokens, unless the provider was replaced since the browser was
-	// opened: then the login is not one of the provider under this name.
+	// Store the tokens, unless the provider was replaced or its session ended
+	// since the browser was opened: a late answer undoes no logout and replaces
+	// no newer login. Nor does it bring tokens for settings that have changed.
 	login := &oidcTokens{entry: entry, response: tokenResp}
 	info := s.tokenResponseToInfo(providerName, entry, tokenResp)
-	if err := s.whileCurrent(ctx, providerName, oidcSession{generation: generation}, func(*OIDCProviderEntry) {
+	var commitErr error
+	if err := s.whileCurrent(ctx, providerName, before, func(current *OIDCProviderEntry) {
+		if !sameSignIn(entry, current) {
+			commitErr = errOIDCProviderReplaced
+			return
+		}
 		if s.tokenStore != nil {
 			if storeErr := s.tokenStore.Save(entry.Issuer, tokenResp); storeErr != nil {
 				s.log.Warn("failed to store OIDC tokens", "error", storeErr)
 			} else {
-				s.endSession(sessionKey(providerName, entry))
+				s.endSession(before.key)
 			}
 		}
-		login.session = s.currentSession(providerName, entry, generation)
+		login.session = s.currentSession(providerName, entry, before.generation)
 		s.summaries[providerName] = oidcSummary{session: login.session, info: *info}
 	}); err != nil {
+		commitErr = err
+	}
+	if commitErr != nil {
+		err := commitErr
 		s.log.Warn("login failed: storing tokens", "provider", providerName, "error", err)
 		return &OIDCLoginResult{Success: false, Error: err.Error()}, nil
 	}
@@ -1304,8 +1335,8 @@ func (s *OIDCService) Login(providerName string) (*OIDCLoginResult, error) {
 // oidcaws.Login flow -- the same code the "xkey oidc aws" CLI command
 // calls -- writes the resulting credentials through the provider's
 // configured output mode, and returns the outcome in the OIDCLoginResult
-// shape used by every provider type. generation is that of entry.
-func (s *OIDCService) loginAWS(providerName string, entry *OIDCProviderEntry, generation uint64) (*OIDCLoginResult, error) {
+// shape used by every provider type. before is the session it replaces.
+func (s *OIDCService) loginAWS(providerName string, entry *OIDCProviderEntry, before oidcSession) (*OIDCLoginResult, error) {
 	if entry.AWSRegion == "" {
 		return &OIDCLoginResult{Success: false, Error: ErrOIDCAWSRegionRequired.Error()}, nil
 	}
@@ -1349,7 +1380,7 @@ func (s *OIDCService) loginAWS(providerName string, entry *OIDCProviderEntry, ge
 		return &OIDCLoginResult{Success: false, Error: err.Error()}, nil
 	}
 	info := s.awsTokenInfo(providerName, entry, result.TokenResponse)
-	session, handleErr := s.handleAWSLogin(ctx, providerName, entry, generation, handler, tokenData, info)
+	session, handleErr := s.handleAWSLogin(ctx, providerName, entry, before, handler, tokenData, info)
 	if handleErr != nil {
 		s.log.Warn("AWS login failed: writing credentials", "provider", providerName, "error", handleErr)
 		return &OIDCLoginResult{Success: false, Error: handleErr.Error()}, nil
@@ -1384,15 +1415,15 @@ func (s *OIDCService) loginAWS(providerName string, entry *OIDCProviderEntry, ge
 	return &OIDCLoginResult{Success: true, Token: info}, nil
 }
 
-// handleAWSLogin starts the session of an AWS login, whose provider was of that
-// generation when it began, and gives its credentials to the output of the
-// provider. The session before ends first, with its refresh, and a write of it
+// handleAWSLogin starts the session of an AWS login, unless the session before,
+// which was the current one when it began, has ended, and gives its credentials
+// to the output of the provider. The session before ends first, with its refresh, and a write of it
 // in progress ends before the one of the login starts. info is what is shown.
-func (s *OIDCService) handleAWSLogin(ctx context.Context, providerName string, entry *OIDCProviderEntry, generation uint64, handler handlers.OutputHandler, tokenData *handlers.TokenData, info *OIDCTokenInfo) (oidcSession, error) {
+func (s *OIDCService) handleAWSLogin(ctx context.Context, providerName string, entry *OIDCProviderEntry, before oidcSession, handler handlers.OutputHandler, tokenData *handlers.TokenData, info *OIDCTokenInfo) (oidcSession, error) {
 	var session oidcSession
-	if err := s.whileCurrent(ctx, providerName, oidcSession{generation: generation}, func(*OIDCProviderEntry) {
-		s.endSession(sessionKey(providerName, entry))
-		session = s.currentSession(providerName, entry, generation)
+	if err := s.whileCurrent(ctx, providerName, before, func(*OIDCProviderEntry) {
+		s.endSession(before.key)
+		session = s.currentSession(providerName, entry, before.generation)
 	}); err != nil {
 		return session, err
 	}
