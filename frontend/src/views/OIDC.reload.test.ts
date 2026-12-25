@@ -141,14 +141,65 @@ describe('OIDC view after a failed change', () => {
   it.each([
     ['the service answers null', async () => null],
     ['the call fails', async () => { throw new Error('not available'); }],
-  ])('keeps the tokens on show when %s', async (_name, answer) => {
+  ])('keeps only the tokens of listed providers when %s', async (_name, answer) => {
     await openView();
     svc.GetAllTokens.mockImplementation(answer);
     await chooseAction('alpha', 'Delete');
     await fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete' }));
 
     await vi.waitFor(() => expect(get(oidcState).refreshStatus).toEqual({}));
+    expect(Object.keys(get(oidcState).tokens)).toEqual(['beta']);
+  });
+
+  it('keeps all tokens when neither the providers nor the tokens can be read', async () => {
+    await openView();
+    svc.GetProviders.mockImplementation(async () => null);
+    svc.GetAllTokens.mockImplementation(async () => null);
+    await chooseAction('alpha', 'Delete');
+    await fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete' }));
+
+    await vi.waitFor(() => expect(get(oidcState).refreshStatus).toEqual({}));
     expect(Object.keys(get(oidcState).tokens)).toEqual(['alpha', 'beta']);
+  });
+
+  it.each([
+    ['running', ['alpha', 'beta']],
+    ['stopped', ['beta']],
+  ])('offers only what AWS supports on its card, auto-refresh %s', async (_name, running) => {
+    providers = [
+      { ...provider('alpha'), type: 'aws', exec: 'true' },
+      { ...provider('beta'), exec: 'true' },
+    ];
+    refreshes = running.map(refresh);
+    render(OIDC);
+    await vi.waitFor(() => {
+      expect(Object.keys(get(oidcState).refreshStatus)).toEqual(running);
+      expect(screen.getByText('alpha')).toBeInTheDocument();
+    });
+    const actions = async (name: string): Promise<string[]> => {
+      const card = screen.getByText(name).closest('.card-root') as HTMLElement;
+      await fireEvent.click(within(card).getByTitle('Actions'));
+      const names = within(card).getAllByRole('button').map((b) => b.textContent?.trim() ?? '');
+      return names.filter((n) => n !== '');
+    };
+
+    const stop = running.includes('alpha') ? ['Stop Auto'] : [];
+    expect(await actions('alpha')).toEqual([...stop, 'Logout', 'Edit', 'Delete']);
+    expect(await actions('beta')).toEqual(
+      ['Refresh', 'View Token', 'Run Exec', 'Stop Auto', 'Logout', 'Edit', 'Delete', 'Refresh', 'Token']);
+  });
+
+  it('offers only a logout for an AWS sign-in in the Tokens tab', async () => {
+    providers = [{ ...provider('alpha'), type: 'aws' }, provider('beta')];
+    await openView();
+    await fireEvent.click(screen.getByRole('tab', { name: 'Tokens' }));
+    const actions = (name: string): string[] => {
+      const card = screen.getByText(name).closest('.token-card') as HTMLElement;
+      return within(card).getAllByRole('button').map((b) => b.textContent?.trim() ?? '');
+    };
+
+    expect(actions('alpha')).toEqual(['Logout']);
+    expect(actions('beta')).toEqual(['Refresh', 'View JSON', 'Logout']);
   });
 
   it('keeps an AWS session on its card after a failed edit of another provider', async () => {

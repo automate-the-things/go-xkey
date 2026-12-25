@@ -28,6 +28,9 @@
   $: isExpired = token !== undefined && token.is_expired;
   $: tokenStatus = (hasToken ? 'connected' : isExpired ? 'warning' : 'disconnected') as 'connected' | 'warning' | 'disconnected';
   $: isAutoRefreshing = refreshStatus?.running ?? false;
+  // An AWS sign-in has no OIDC tokens to refresh, to view or to give to a script,
+  // and only the sign-in itself starts its auto-refresh.
+  $: hasOIDCTokens = provider.type !== 'aws';
 
   let menuOpen = false;
 
@@ -84,15 +87,17 @@
           {#if menuOpen}
             <div class="menu-dropdown">
               {#if hasToken}
-                <button class="menu-item" on:click={() => menuAction(() => onRefresh(provider.name))}>
-                  <Icon path={mdiRefresh} size={16} />
-                  <span>Refresh</span>
-                </button>
-                <button class="menu-item" on:click={() => menuAction(() => onViewToken(provider.name))}>
-                  <Icon path={mdiCodeBraces} size={16} />
-                  <span>View Token</span>
-                </button>
-                {#if provider.exec}
+                {#if hasOIDCTokens}
+                  <button class="menu-item" on:click={() => menuAction(() => onRefresh(provider.name))}>
+                    <Icon path={mdiRefresh} size={16} />
+                    <span>Refresh</span>
+                  </button>
+                  <button class="menu-item" on:click={() => menuAction(() => onViewToken(provider.name))}>
+                    <Icon path={mdiCodeBraces} size={16} />
+                    <span>View Token</span>
+                  </button>
+                {/if}
+                {#if provider.exec && hasOIDCTokens}
                   <button class="menu-item" on:click={() => menuAction(() => onRunExec(provider))}>
                     <Icon path={mdiCogPlay} size={16} />
                     <span>Run Exec</span>
@@ -104,7 +109,7 @@
                       <Icon path={mdiStop} size={16} />
                       <span>Stop Auto</span>
                     </button>
-                  {:else}
+                  {:else if hasOIDCTokens}
                     <button class="menu-item" on:click={() => menuAction(() => onStartAutoRefresh(provider.name))}>
                       <Icon path={mdiClockOutline} size={16} />
                       <span>Auto Refresh</span>
@@ -191,14 +196,16 @@
     </div>
 
     <!-- Inline primary action -->
-    <div class="card-primary-action">
-      {#if hasToken}
-        <Button variant="outline" size="sm" icon={mdiRefresh} loading={refreshLoading} on:click={() => onRefresh(provider.name)}>Refresh</Button>
-        <Button variant="outline" size="sm" icon={mdiCodeBraces} on:click={() => onViewToken(provider.name)}>Token</Button>
-      {:else}
-        <Button variant="primary" size="sm" icon={mdiLogin} loading={loginLoading} on:click={() => onLogin(provider.name)}>Login</Button>
-      {/if}
-    </div>
+    {#if hasOIDCTokens || !hasToken}
+      <div class="card-primary-action">
+        {#if hasToken}
+          <Button variant="outline" size="sm" icon={mdiRefresh} loading={refreshLoading} on:click={() => onRefresh(provider.name)}>Refresh</Button>
+          <Button variant="outline" size="sm" icon={mdiCodeBraces} on:click={() => onViewToken(provider.name)}>Token</Button>
+        {:else}
+          <Button variant="primary" size="sm" icon={mdiLogin} loading={loginLoading} on:click={() => onLogin(provider.name)}>Login</Button>
+        {/if}
+      </div>
+    {/if}
   </div>
 </Card>
 </div>

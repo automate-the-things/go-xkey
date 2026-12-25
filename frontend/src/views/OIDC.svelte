@@ -60,6 +60,8 @@
   $: state = $oidcState;
   $: providers = $oidcProviders;
   $: tokenList = Object.values(state.tokens);
+  // An AWS sign-in has no OIDC tokens to refresh or to view.
+  $: awsProviders = new Set(state.providers.filter((p) => p.type === 'aws').map((p) => p.name));
 
   onMount(async () => {
     await loadTemplates();
@@ -90,10 +92,14 @@
 
   async function loadAllTokens(): Promise<void> {
     // The list is empty when no provider has a token. It is null when the
-    // service cannot read them: then the tokens on show stay.
+    // service cannot read them: then the tokens on show stay, except those of
+    // providers that are not listed any more.
     const tokens = await callBackend<OIDCTokenInfo[]>('OIDCService', 'GetAllTokens');
     if (tokens) {
       setAllTokens(tokens);
+    } else {
+      const listed = new Set($oidcState.providers.map((p) => p.name));
+      setAllTokens(Object.values($oidcState.tokens).filter((t) => listed.has(t.provider)));
     }
   }
 
@@ -396,12 +402,14 @@
                   </div>
                 </div>
                 <div class="token-actions">
-                  <Button variant="outline" size="sm" icon={mdiRefresh} loading={refreshLoadingMap[token.provider] ?? false} on:click={() => handleRefresh(token.provider)}>
-                    Refresh
-                  </Button>
-                  <Button variant="outline" size="sm" icon={mdiCodeBraces} on:click={() => handleViewToken(token.provider)}>
-                    View JSON
-                  </Button>
+                  {#if !awsProviders.has(token.provider)}
+                    <Button variant="outline" size="sm" icon={mdiRefresh} loading={refreshLoadingMap[token.provider] ?? false} on:click={() => handleRefresh(token.provider)}>
+                      Refresh
+                    </Button>
+                    <Button variant="outline" size="sm" icon={mdiCodeBraces} on:click={() => handleViewToken(token.provider)}>
+                      View JSON
+                    </Button>
+                  {/if}
                   <Button variant="outline" size="sm" on:click={() => handleLogout(token.provider)}>
                     Logout
                   </Button>
