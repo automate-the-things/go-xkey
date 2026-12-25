@@ -18,6 +18,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -316,6 +318,74 @@ func TestPinMeetsComplexity(t *testing.T) {
 // ---------------------------------------------------------------------------
 // Browser extension enterprise policy field tests
 // ---------------------------------------------------------------------------
+
+// Each phase of the setup refuses the encrypted volume when a storage check
+// fails, and has changed nothing by then.
+func TestSetup_RefusedVolumeChangesNothing(t *testing.T) {
+	refused := errors.New("the data directory is not on the volume")
+	for name, tc := range map[string]struct {
+		officerPhaseDone bool
+		badConfig        bool
+		run              func(*SetupWizardService) (*SetupResult, error)
+	}{
+		"setup": {run: func(svc *SetupWizardService) (*SetupResult, error) {
+			return svc.ApplySetup(&SetupChoices{Mode: "standalone", SOPin: testSOPin, UserPin: testUserPin,
+				StorageType: "luks", EnableStorage: true})
+		}},
+		"security officer": {run: func(svc *SetupWizardService) (*SetupResult, error) {
+			return svc.ApplySOProvisioning(&SetupChoices{Mode: "standalone", SOPin: testSOPin,
+				StorageType: "luks", EnableStorage: true})
+		}},
+		"user onboarding, unreadable config": {officerPhaseDone: true, badConfig: true, run: func(svc *SetupWizardService) (*SetupResult, error) {
+			return svc.ApplyUserOnboarding(&UserOnboardingChoices{SOPIN: testSOPin, UserPIN: testUserPin})
+		}},
+		"user onboarding": {officerPhaseDone: true, run: func(svc *SetupWizardService) (*SetupResult, error) {
+			return svc.ApplyUserOnboarding(&UserOnboardingChoices{SOPIN: testSOPin, UserPIN: testUserPin})
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			isolateHome(t)
+			tmpDir := t.TempDir()
+			config.SetConfigDir(tmpDir)
+			t.Cleanup(config.ResetConfigDir)
+			cfg := config.DefaultConfig()
+			if tc.officerPhaseDone {
+				cfg.Policy.StorageType = "luks"
+				hmacPath := config.PolicyHMACPath(tmpDir)
+				require.NoError(t, os.MkdirAll(filepath.Dir(hmacPath), 0700))
+				require.NoError(t, config.WritePolicyHMAC(&cfg.Policy, testSOPin, hmacPath))
+			}
+			require.NoError(t, config.Save(cfg))
+			if tc.badConfig {
+				require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "xkey.yaml"), []byte("policy: ["), 0600))
+			}
+
+			barrierDir := filepath.Join(tmpDir, "barrier")
+			backend := &wizardMockPINBackend{strategy: qrdbsdk.PINStrategySoftware}
+			if tc.officerPhaseDone {
+				backend.soPIN, backend.soPINSet = testSOPin, true
+			}
+			before := *backend
+			tw := newTestSetupWizard(&GUIConfigData{})
+			tw.svc.SetConfigDir(tmpDir)
+			tw.svc.SetPINService(newWizardPINService(backend))
+			tw.svc.SetBarrierService(NewBarrierService(barrierDir, slog.Default()))
+			tw.svc.SetStorageService(NewStorageService(func() error { return refused }))
+			tw.svc.SetInitDataDirFunc(func() error {
+				t.Error("the data directory was opened")
+				return nil
+			})
+
+			result, err := tc.run(tw.svc)
+			require.ErrorIs(t, err, refused)
+			assert.Nil(t, result)
+			assert.Empty(t, *tw.eventLog, "no step was started, the TPM is step 1")
+			assert.Equal(t, before, *backend, "the PINs are as before")
+			assert.NoDirExists(t, barrierDir)
+			assert.Equal(t, tc.officerPhaseDone, config.IsEnterpriseMode(tmpDir))
+		})
+	}
+}
 
 // TestApplySOProvisioning_ExtensionFields verifies that all 5 browser extension
 // enterprise policy fields in SetupChoices are correctly mapped to the
