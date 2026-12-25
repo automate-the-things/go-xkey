@@ -252,6 +252,10 @@ var (
 	// required region.
 	ErrOIDCAWSRegionRequired = errors.New("oidc_service: aws_region is required")
 
+	// errOIDCTokensNotSaved indicates that the save of the tokens of a login or
+	// a refresh failed.
+	errOIDCTokensNotSaved = errors.New("oidc_service: failed to store the tokens")
+
 	// errOIDCAWSSignInRequired indicates that the auto-refresh of an AWS
 	// provider starts only with a sign-in.
 	errOIDCAWSSignInRequired = errors.New("oidc_service: sign in to AWS again to start auto-refresh")

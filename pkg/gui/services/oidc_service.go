@@ -1318,13 +1318,11 @@ func (s *OIDCService) Login(providerName string) (*OIDCLoginResult, error) {
 			commitErr = errOIDCProviderReplaced
 			return
 		}
-		if s.tokenStore != nil {
-			if storeErr := s.tokenStore.Save(entry.Issuer, tokenResp); storeErr != nil {
-				s.log.Warn("failed to store OIDC tokens", "error", storeErr)
-			} else {
-				s.endSession(before.key)
-			}
+		var stored bool
+		if stored, commitErr = s.storeTokens(entry, before.key, tokenResp); !stored {
+			return
 		}
+		s.endSession(before.key)
 		login.session = s.currentSession(providerName, entry, before.generation)
 		s.summaries[providerName] = oidcSummary{session: login.session, info: *info}
 	}); err != nil {
@@ -1356,6 +1354,33 @@ func (s *OIDCService) Login(providerName string) (*OIDCLoginResult, error) {
 	}
 
 	return &OIDCLoginResult{Success: true, Token: info}, nil
+}
+
+// storeTokens saves the tokens of a login or a refresh for the issuer of entry,
+// whose session has that key, and reports whether they are the stored ones now.
+// A failed save may still have stored them, so the stored tokens are read again:
+// the session of tokens that are still stored goes on, and that of tokens that
+// are not there any more ends.
+// Caller must hold s.refreshMu.
+func (s *OIDCService) storeTokens(entry *OIDCProviderEntry, key string, tokens *oidc.TokenResponse) (stored bool, err error) {
+	if s.tokenStore == nil {
+		return false, ErrOIDCTokenStoreUnavailable
+	}
+	saveErr := s.tokenStore.Save(entry.Issuer, tokens)
+	if saveErr == nil {
+		return true, nil
+	}
+
+	current, err := s.tokenStore.Load(entry.Issuer)
+	switch {
+	case err == nil:
+		stored = current.AccessToken == tokens.AccessToken && current.RefreshToken == tokens.RefreshToken
+	case errors.Is(err, oidc.ErrTokenNotFound):
+		s.endSession(key)
+	default:
+		s.log.Warn("failed to read OIDC tokens after a failed save", "error", err)
+	}
+	return stored, &SentinelCauseError{Sentinel: errOIDCTokensNotSaved, Cause: saveErr}
 }
 
 // loginAWS performs the AWS OIDC sign-in for entry through the shared
@@ -1704,7 +1729,7 @@ func (s *OIDCService) GetAccessToken(providerName string) (string, error) {
 
 // RefreshToken refreshes the access token for the named provider. It returns
 // an error and stores nothing when the provider was replaced, or the user
-// signed out or in again, meanwhile.
+// signed out or in again, meanwhile. A failed save is an error too.
 func (s *OIDCService) RefreshToken(providerName string) (*OIDCTokenInfo, error) {
 	_, generation, err := s.providerGeneration(providerName)
 	if err != nil {
@@ -1748,7 +1773,7 @@ func (s *OIDCService) storedTokens(ctx context.Context, providerName string, gen
 }
 
 // refreshToken refreshes the access token for the provider of that generation,
-// and returns the new tokens. It stores nothing when ctx is cancelled, the
+// and returns the new tokens, once they are stored. It stores nothing when ctx is cancelled, the
 // provider was replaced, or the user signed out or in again meanwhile.
 func (s *OIDCService) refreshToken(ctx context.Context, providerName string, generation uint64) (*oidcTokens, error) {
 	stored, err := s.storedTokens(ctx, providerName, generation)
@@ -1810,13 +1835,17 @@ func (s *OIDCService) refreshToken(ctx context.Context, providerName string, gen
 		newTokens.DPoPKeyPEM = tokenResp.DPoPKeyPEM
 	}
 
+	var saveErr error
 	if err := s.whileCurrent(ctx, providerName, session, func(*OIDCProviderEntry) {
-		if storeErr := s.tokenStore.Save(entry.Issuer, newTokens); storeErr != nil {
-			s.log.Warn("failed to store refreshed tokens", "error", storeErr)
+		var saved bool
+		if saved, saveErr = s.storeTokens(entry, session.key, newTokens); saved {
+			s.summaries[providerName] = oidcSummary{session: session, info: *s.tokenResponseToInfo(providerName, entry, newTokens)}
 		}
-		s.summaries[providerName] = oidcSummary{session: session, info: *s.tokenResponseToInfo(providerName, entry, newTokens)}
 	}); err != nil {
 		return nil, err
+	}
+	if saveErr != nil {
+		return nil, saveErr
 	}
 
 	return &oidcTokens{entry: entry, session: session, response: newTokens}, nil

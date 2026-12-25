@@ -969,6 +969,151 @@ func TestOIDCLogin_SettingsChanged(t *testing.T) {
 	}
 }
 
+// failingStore is a token store whose Save fails after it has called onSave.
+type failingStore struct {
+	oidc.TokenStore
+	onSave  func(issuer string, tokens *oidc.TokenResponse) error
+	loadErr error
+}
+
+func (s *failingStore) Save(issuer string, tokens *oidc.TokenResponse) error {
+	if err := s.onSave(issuer, tokens); err != nil {
+		return err
+	}
+	return errProviderUndoSave
+}
+
+func (s *failingStore) Load(issuer string) (*oidc.TokenResponse, error) {
+	if s.loadErr != nil {
+		return nil, s.loadErr
+	}
+	return s.TokenStore.Load(issuer)
+}
+
+// failedSaves are what a failed save can leave: whether the session before ends,
+// the stored access token when it is not the one before, and whether the
+// provider is still shown with tokens.
+var failedSaves = []struct {
+	name    string
+	fail    func(store *failingStore)
+	ends    bool
+	renewed bool
+	shown   bool
+}{
+	{
+		name:  "refused",
+		fail:  func(store *failingStore) { store.onSave = func(string, *oidc.TokenResponse) error { return nil } },
+		shown: true,
+	},
+	{
+		name:    "stored despite the error",
+		fail:    func(store *failingStore) { store.onSave = store.TokenStore.Save },
+		ends:    true,
+		renewed: true,
+		shown:   true,
+	},
+	{
+		name: "lost",
+		fail: func(store *failingStore) {
+			store.onSave = func(issuer string, _ *oidc.TokenResponse) error { return store.TokenStore.Delete(issuer) }
+		},
+		ends: true,
+	},
+	{
+		name: "unreadable",
+		fail: func(store *failingStore) {
+			store.onSave = func(string, *oidc.TokenResponse) error {
+				store.loadErr = errors.New("token save test: read failed")
+				return nil
+			}
+		},
+		shown: true,
+	},
+}
+
+// failSaves stores the tokens "first-access" for the issuer, shows them, and lets
+// every later save fail. It returns the error of such a save.
+func failSaves(t *testing.T, svc *OIDCService, issuer string, fail func(store *failingStore)) error {
+	t.Helper()
+	require.NoError(t, svc.tokenStore.Save(issuer, &oidc.TokenResponse{AccessToken: "first-access", RefreshToken: "first-refresh"}))
+	store := &failingStore{TokenStore: svc.tokenStore}
+	fail(store)
+	svc.SetTokenStore(store)
+	require.Equal(t, []string{"alpha"}, shownTokens(svc))
+	return &SentinelCauseError{Sentinel: errOIDCTokensNotSaved, Cause: errProviderUndoSave}
+}
+
+// TestOIDCTokenSave_Login covers a login whose tokens cannot be saved: it fails,
+// and what is stored then says which session goes on. Nothing runs for tokens
+// that are not stored.
+func TestOIDCTokenSave_Login(t *testing.T) {
+	for _, tt := range failedSaves {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, entry := newLoginService(t, OIDCProviderTypeStandard, func(*OIDCService, *OIDCProviderEntry) error { return nil })
+			want := failSaves(t, svc, entry.Issuer, tt.fail)
+			before := sessionOf(t, svc, "alpha")
+
+			requireLoginDiscarded(t, svc, entry, want)
+			after := sessionOf(t, svc, "alpha")
+			require.Equal(t, tt.ends, after != before)
+			svc.tokenStore.(*failingStore).loadErr = nil
+			summary, shown := svc.summaries["alpha"]
+			require.Equal(t, tt.shown, shown)
+			if shown {
+				require.Equal(t, after, summary.session)
+				require.Equal(t, tt.renewed, summary.info.ExpiresAt != "")
+				requireStoredAccess(t, svc, entry.Issuer, map[bool]string{false: "first-access", true: "login-access"}[tt.renewed])
+			}
+		})
+	}
+	t.Run("without a store", func(t *testing.T) {
+		svc, entry := newLoginService(t, OIDCProviderTypeStandard, func(*OIDCService, *OIDCProviderEntry) error { return nil })
+		svc.SetTokenStore(nil)
+		requireLoginDiscarded(t, svc, entry, ErrOIDCTokenStoreUnavailable)
+		require.Empty(t, svc.GetAllTokens())
+	})
+}
+
+// TestOIDCTokenSave_Refresh covers a refresh whose tokens cannot be saved.
+func TestOIDCTokenSave_Refresh(t *testing.T) {
+	for _, tt := range failedSaves {
+		t.Run(tt.name, func(t *testing.T) {
+			provider := newHeldProvider(t)
+			provider.letGo()
+			svc, _ := newHeldService(t, provider, nil)
+			want := failSaves(t, svc, provider.url, tt.fail)
+			before := sessionOf(t, svc, "alpha")
+
+			info, err := svc.RefreshToken("alpha")
+			require.EqualError(t, err, want.Error())
+			require.Nil(t, info)
+			// A refresh begins no session, so only the loss of the tokens ends it.
+			require.Equal(t, tt.ends && !tt.renewed, sessionOf(t, svc, "alpha") != before)
+			summary, shown := svc.summaries["alpha"]
+			require.Equal(t, tt.shown, shown)
+			require.Equal(t, tt.renewed, summary.info.ExpiresAt != "")
+		})
+	}
+}
+
+// TestOIDCTokenSave_Script covers an auto-refresh whose tokens cannot be saved:
+// it shows the error and runs no script.
+func TestOIDCTokenSave_Script(t *testing.T) {
+	provider := newHeldProvider(t)
+	provider.letGo()
+	marker := filepath.Join(t.TempDir(), "marker")
+	svc, _ := newHeldService(t, provider, func(entry *OIDCProviderEntry) {
+		entry.AutoRefresh = 1
+		entry.Exec = "touch '" + marker + "'"
+	})
+	want := failSaves(t, svc, provider.url, failedSaves[0].fail)
+	require.NoError(t, svc.StartAutoRefresh("alpha"))
+	proc := reconcileProcs(svc)["alpha"]
+	require.Eventually(t, func() bool { return proc.status.Load().RefreshCount > 0 }, 10*time.Second, 5*time.Millisecond)
+	require.Equal(t, want.Error(), proc.status.Load().LastError)
+	require.NoFileExists(t, marker)
+}
+
 // TestOIDCRefreshStore covers a refresh while no token store is there yet: that
 // is its error, also when the store is installed meanwhile.
 func TestOIDCRefreshStore(t *testing.T) {
