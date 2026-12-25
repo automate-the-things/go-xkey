@@ -25,6 +25,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -835,63 +836,35 @@ func (s *TrustService) update(fn func(store truststore.TrustStore) error) error 
 }
 
 // ExportBrowserTrustBundle writes all browser-exported certificates as a PEM
-// bundle to the given path. Certificates with the TagBrowserExport tag and
-// certificates with PurposeBootstrapCA are included automatically. Returns
-// the number of certificates written. If no certificates qualify, any
-// existing bundle file is removed.
+// bundle to the given path. Only a certificate that may anchor a TLS server
+// chain qualifies: every bootstrap CA, and any other one that has the
+// TagBrowserExport tag. Returns the number of certificates written. If no
+// certificates qualify, an existing bundle and its manifest are removed.
 func (s *TrustService) ExportBrowserTrustBundle(bundlePath string) (int, error) {
-	if s.store == nil {
-		return 0, ErrNilTrustStore
-	}
-
-	certs, err := s.store.Certificates()
+	certs, err := s.bundleCertificates()
 	if err != nil {
 		return 0, err
 	}
 
-	var pemData []byte
-	count := 0
-
-	for _, cert := range certs {
-		fp := truststore.Fingerprint(cert)
-		meta, metaErr := s.store.Metadata(fp)
-		if metaErr != nil {
-			continue
-		}
-
-		// Check for browser-export tag.
-		exported := false
-		for _, tag := range meta.Tags {
-			if tag == TagBrowserExport {
-				exported = true
-				break
-			}
-		}
-
-		// Also include bootstrap CA certificates by default.
-		if !exported && meta.Purpose == truststore.PurposeBootstrapCA {
-			exported = true
-		}
-
-		if exported {
-			block := &pem.Block{
-				Type:  "CERTIFICATE",
-				Bytes: cert.Raw,
-			}
-			pemData = append(pemData, pem.EncodeToMemory(block)...)
-			count++
-		}
-	}
+	count := len(certs)
+	dir := filepath.Dir(bundlePath)
+	manifestPath := filepath.Join(dir, browserBundleManifestFile)
 
 	if count == 0 {
-		// Remove stale bundle file if no certs are exported.
-		if err := os.Remove(bundlePath); err != nil && !os.IsNotExist(err) {
+		if err := removeIfExists(bundlePath); err != nil {
 			return 0, &SentinelCauseError{Sentinel: ErrBrowserTrustBundleExport, Cause: err}
+		}
+		if err := removeIfExists(manifestPath); err != nil {
+			return 0, &SentinelCauseError{Sentinel: ErrBrowserTrustBundleManifestWrite, Cause: err}
 		}
 		return 0, nil
 	}
 
-	dir := filepath.Dir(bundlePath)
+	var pemData []byte
+	for _, cert := range certs {
+		pemData = append(pemData, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})...)
+	}
+
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return 0, &SentinelCauseError{Sentinel: ErrBrowserTrustBundleExport, Cause: err}
 	}
@@ -907,7 +880,7 @@ func (s *TrustService) ExportBrowserTrustBundle(bundlePath string) (int, error) 
 	// does not undo the export, so the count of exported certificates is
 	// still returned alongside the error.
 	manifest := bundleManifest{
-		Fingerprints: s.eligibleFingerprints(),
+		Fingerprints: sortedFingerprints(certs),
 		GeneratedAt:  time.Now().UTC(),
 		CertCount:    count,
 	}
@@ -915,7 +888,6 @@ func (s *TrustService) ExportBrowserTrustBundle(bundlePath string) (int, error) 
 	if marshalErr != nil {
 		return count, &SentinelCauseError{Sentinel: ErrBrowserTrustBundleManifestWrite, Cause: marshalErr}
 	}
-	manifestPath := filepath.Join(dir, browserBundleManifestFile)
 	if err := fsutil.WriteFileAtomic(manifestPath, manifestData, 0o600); err != nil {
 		return count, &SentinelCauseError{Sentinel: ErrBrowserTrustBundleManifestWrite, Cause: err}
 	}
@@ -1150,45 +1122,54 @@ func (s *TrustService) tlsAnchors() ([]*x509.Certificate, error) {
 	return anchors, nil
 }
 
-// eligibleFingerprints returns the sorted fingerprints of all certificates
-// that qualify for browser trust bundle export (tagged browser-export or
-// purpose bootstrap-ca).
-func (s *TrustService) eligibleFingerprints() []string {
-	if s.store == nil {
-		return nil
-	}
-
-	certs, err := s.store.Certificates()
+// bundleCertificates returns the certificates that belong in the browser trust
+// bundle: the bootstrap CAs, and the other TLS anchors tagged browser-export.
+// The tag alone does not qualify a certificate, because the bundle anchors TLS
+// server chains in the program that loads it.
+func (s *TrustService) bundleCertificates() ([]*x509.Certificate, error) {
+	anchors, err := s.tlsAnchors()
 	if err != nil {
-		return nil
+		return nil, err
 	}
-
-	var fps []string
-	for _, cert := range certs {
-		fp := truststore.Fingerprint(cert)
-		meta, metaErr := s.store.Metadata(fp)
+	var certs []*x509.Certificate
+	for _, cert := range anchors {
+		meta, metaErr := s.store.Metadata(truststore.Fingerprint(cert))
 		if metaErr != nil {
 			continue
 		}
-
-		eligible := false
-		for _, tag := range meta.Tags {
-			if tag == TagBrowserExport {
-				eligible = true
-				break
-			}
-		}
-		if !eligible && meta.Purpose == truststore.PurposeBootstrapCA {
-			eligible = true
-		}
-
-		if eligible {
-			fps = append(fps, fp)
+		if meta.Purpose == truststore.PurposeBootstrapCA || slices.Contains(meta.Tags, TagBrowserExport) {
+			certs = append(certs, cert)
 		}
 	}
+	return certs, nil
+}
 
+// eligibleFingerprints returns the sorted fingerprints of the certificates
+// that belong in the browser trust bundle, or nil if the store is unreadable.
+func (s *TrustService) eligibleFingerprints() []string {
+	certs, err := s.bundleCertificates()
+	if err != nil {
+		return nil
+	}
+	return sortedFingerprints(certs)
+}
+
+// sortedFingerprints returns the fingerprints of certs in sorted order.
+func sortedFingerprints(certs []*x509.Certificate) []string {
+	var fps []string
+	for _, cert := range certs {
+		fps = append(fps, truststore.Fingerprint(cert))
+	}
 	sort.Strings(fps)
 	return fps
+}
+
+// removeIfExists removes a file. A file that is not there is no error.
+func removeIfExists(path string) error {
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
 }
 
 // findCertByFingerprint iterates the store's certificates to find the one

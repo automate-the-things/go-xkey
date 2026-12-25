@@ -333,10 +333,31 @@ func (s *SecureBrowserService) syncForLaunch(family nativemsg.Browser) (int, err
 }
 
 // Rebuild forces a rebuild of all browser certificate stores regardless
-// of the trust hash. This is called by TrustService when certificates
-// are mutated.
+// of the trust hash, and renews the trust bundle file. This is called by
+// TrustService when certificates are mutated.
 func (s *SecureBrowserService) Rebuild() error {
-	return s.withTargetLock(s.rebuildStores)
+	return s.withTargetLock(func() error {
+		return errors.Join(s.renewTrustBundle(), s.rebuildStores())
+	})
+}
+
+// renewTrustBundle brings the trust bundle file, which child processes get in
+// SSL_CERT_FILE, in line with the trust store. Without the opt-in only a file
+// that is already there is renewed. A bundle that cannot be renewed is removed,
+// because it may hold a CA that the operator no longer trusts for TLS.
+func (s *SecureBrowserService) renewTrustBundle() error {
+	path := s.browserService.GetTrustBundlePath()
+	if path == "" {
+		return nil
+	}
+	if _, err := os.Stat(path); os.IsNotExist(err) && !s.browserService.GetConfig().IncludeTrustBundle {
+		return nil
+	}
+	_, err := s.trustService.ExportBrowserTrustBundle(path)
+	if err == nil || errors.Is(err, ErrBrowserTrustBundleManifestWrite) {
+		return err
+	}
+	return errors.Join(err, removeIfExists(path))
 }
 
 // rebuildStores writes the TLS anchors to the stores of both families. The

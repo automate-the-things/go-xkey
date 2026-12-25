@@ -692,6 +692,101 @@ func TestPurposeChangeKeepsSyncedCertificateOut(t *testing.T) {
 	assert.Equal(t, wantHash, strings.TrimSpace(string(hash)))
 }
 
+// newBundleService returns a service on a file store with the given bootstrap
+// CAs, whose purpose changes rebuild the browser stores, and its bundle path.
+func newBundleService(t *testing.T, cas ...*x509.Certificate) (*SecureBrowserService, truststore.TrustStore, string) {
+	t.Helper()
+	store := newTestFileStore(t)
+	t.Cleanup(func() { _ = store.Close() })
+	for _, cert := range cas {
+		require.NoError(t, store.AddCertificateWithOptions(cert, &truststore.AddCertificateOptions{
+			Purpose: truststore.PurposeBootstrapCA,
+			Tags:    []string{TagBrowserExport},
+		}))
+	}
+	svc, _ := newTestSecureBrowserService(t, nil)
+	svc.trustService.SetStore(store)
+	svc.trustService.SetAuditLogger(&recordingAuditLogger{})
+	svc.trustService.SetOnMutate(func() { require.NoError(t, svc.Rebuild()) })
+	bundlePath := filepath.Join(t.TempDir(), "trust-bundle.pem")
+	svc.browserService.SetTrustBundlePath(bundlePath)
+	return svc, store, bundlePath
+}
+
+// TestDemotedBootstrapCALeavesTheActiveBundle demotes two bootstrap CAs one
+// after the other. The first change renews the bundle that child processes get,
+// and the second one removes it, together with its manifest.
+func TestDemotedBootstrapCALeavesTheActiveBundle(t *testing.T) {
+	if !nssdbOutsideFIPS(t) {
+		return
+	}
+	first, second := testSecureBrowserCA(t, "First CA"), testSecureBrowserCA2(t)
+	svc, _, bundlePath := newBundleService(t, first, second)
+	count, err := svc.trustService.ExportBrowserTrustBundle(bundlePath)
+	require.NoError(t, err)
+	require.Equal(t, 2, count)
+
+	demote := func(cert *x509.Certificate) {
+		t.Helper()
+		require.NoError(t, svc.trustService.SetCertificatePurpose(truststore.Fingerprint(cert),
+			string(truststore.PurposeBootstrapCA), string(truststore.PurposeSynced)))
+	}
+
+	demote(first)
+	certs, listed := readBundle(t, bundlePath)
+	want := []string{truststore.Fingerprint(second)}
+	assert.Equal(t, want, certs)
+	assert.Equal(t, want, listed)
+
+	demote(second)
+	assert.NoFileExists(t, bundlePath)
+	assert.NoFileExists(t, filepath.Join(filepath.Dir(bundlePath), browserBundleManifestFile))
+}
+
+// TestRebuildCreatesTheBundleOnlyWithOptIn expects no new bundle file until the
+// operator asks for one.
+func TestRebuildCreatesTheBundleOnlyWithOptIn(t *testing.T) {
+	if !nssdbOutsideFIPS(t) {
+		return
+	}
+	svc, _, bundlePath := newBundleService(t, testSecureBrowserCA(t, "Only CA"))
+	require.NoError(t, svc.Rebuild())
+	assert.NoFileExists(t, bundlePath)
+
+	config := svc.browserService.GetConfig()
+	config.IncludeTrustBundle = true
+	require.NoError(t, svc.browserService.SetConfig(config))
+	require.NoError(t, svc.Rebuild())
+	assert.FileExists(t, bundlePath)
+}
+
+// TestRebuildRemovesABundleItCannotRenew expects no bundle after a rebuild that
+// could not read the trust store.
+func TestRebuildRemovesABundleItCannotRenew(t *testing.T) {
+	svc, _, bundlePath := newBundleService(t)
+	require.NoError(t, os.WriteFile(bundlePath, []byte("old"), 0o600))
+	svc.trustService.SetStore(nil)
+
+	require.ErrorIs(t, svc.Rebuild(), ErrNilTrustStore)
+	assert.NoFileExists(t, bundlePath)
+}
+
+// TestRebuildReportsAManifestItCannotRenew expects the renewed bundle to stay
+// when only its manifest failed.
+func TestRebuildReportsAManifestItCannotRenew(t *testing.T) {
+	if !nssdbOutsideFIPS(t) {
+		return
+	}
+	svc, _, bundlePath := newBundleService(t, testSecureBrowserCA(t, "Only CA"))
+	require.NoError(t, os.WriteFile(bundlePath, []byte("old"), 0o600))
+	require.NoError(t, os.MkdirAll(filepath.Join(filepath.Dir(bundlePath), browserBundleManifestFile, "occupied"), 0o700))
+
+	require.ErrorIs(t, svc.Rebuild(), ErrBrowserTrustBundleManifestWrite)
+	data, err := os.ReadFile(bundlePath)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "BEGIN CERTIFICATE")
+}
+
 // TestTLSAnchorsErrors verifies that a store that cannot be read yields an
 // error and no certificates.
 func TestTLSAnchorsErrors(t *testing.T) {

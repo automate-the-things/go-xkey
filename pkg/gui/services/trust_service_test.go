@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"os"
 	"path/filepath"
@@ -980,6 +981,73 @@ func TestTrustService_ExportBrowserTrustBundle_NoCerts(t *testing.T) {
 	// Verify the stale bundle file was removed.
 	_, statErr := os.Stat(bundlePath)
 	assert.True(t, os.IsNotExist(statErr), "stale bundle file should be removed")
+}
+
+// readBundle returns the certificates of a PEM bundle and the fingerprints its
+// manifest lists.
+func readBundle(t *testing.T, bundlePath string) (certs, listed []string) {
+	t.Helper()
+	data, err := os.ReadFile(bundlePath)
+	require.NoError(t, err)
+	for block, rest := pem.Decode(data); block != nil; block, rest = pem.Decode(rest) {
+		cert, parseErr := x509.ParseCertificate(block.Bytes)
+		require.NoError(t, parseErr)
+		certs = append(certs, truststore.Fingerprint(cert))
+	}
+	data, err = os.ReadFile(filepath.Join(filepath.Dir(bundlePath), browserBundleManifestFile))
+	require.NoError(t, err)
+	var manifest bundleManifest
+	require.NoError(t, json.Unmarshal(data, &manifest))
+	require.Equal(t, len(manifest.Fingerprints), manifest.CertCount)
+	return certs, manifest.Fingerprints
+}
+
+// TestExportBrowserTrustBundleFollowsTheTLSPurpose tags one certificate of
+// every purpose and expects only the TLS anchors in the bundle and manifest.
+func TestExportBrowserTrustBundleFollowsTheTLSPurpose(t *testing.T) {
+	store := newTestFileStore(t)
+	defer store.Close()
+	svc := NewTrustService(store)
+
+	var want []string
+	for purpose, anchors := range map[truststore.CertPurpose]bool{
+		truststore.PurposeUserCA:          true,
+		truststore.PurposeBootstrapCA:     true,
+		truststore.PurposeGeneral:         true,
+		truststore.PurposeSynced:          false,
+		truststore.PurposeTPMManufacturer: false,
+		truststore.PurposeAndroidHardware: false,
+	} {
+		cert := generateTestCert(t)
+		require.NoError(t, store.AddCertificateWithOptions(cert, &truststore.AddCertificateOptions{
+			Purpose: purpose,
+			Tags:    []string{TagBrowserExport},
+		}))
+		if anchors {
+			want = append(want, truststore.Fingerprint(cert))
+		}
+	}
+
+	bundlePath := filepath.Join(t.TempDir(), "bundle.pem")
+	count, err := svc.ExportBrowserTrustBundle(bundlePath)
+	require.NoError(t, err)
+	assert.Equal(t, len(want), count)
+	certs, listed := readBundle(t, bundlePath)
+	assert.ElementsMatch(t, want, certs)
+	assert.ElementsMatch(t, want, listed)
+	assert.False(t, svc.GetBrowserBundleStatus(bundlePath).Stale)
+}
+
+// TestExportBrowserTrustBundleReportsManifestItCannotRemove expects an error
+// when no certificate qualifies and the old manifest stays.
+func TestExportBrowserTrustBundleReportsManifestItCannotRemove(t *testing.T) {
+	store := newTestFileStore(t)
+	defer store.Close()
+	dir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, browserBundleManifestFile, "occupied"), 0o700))
+
+	_, err := NewTrustService(store).ExportBrowserTrustBundle(filepath.Join(dir, "bundle.pem"))
+	require.ErrorIs(t, err, ErrBrowserTrustBundleManifestWrite)
 }
 
 func TestTrustService_ExportBrowserTrustBundle_NilStore(t *testing.T) {
