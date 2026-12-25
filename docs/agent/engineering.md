@@ -178,8 +178,10 @@ once deleted, the two cases are indistinguishable.
 
 ## Errors
 
-Sentinels in `pkg/agent/errors.go`, all wrapped in `*AgentError`
-(`Operation`, `Err`, optional `Cause`) per this package's convention:
+Sentinels in `pkg/agent/errors.go`. `VerifyAgentCertificate` and `RemoveAgent`
+always wrap them in `*AgentError` (`Operation`, `Err`, optional `Cause`); other
+functions return some of them bare. Match with `errors.Is`, which works for
+both:
 
 | Sentinel | Meaning |
 |---|---|

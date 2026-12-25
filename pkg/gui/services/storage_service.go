@@ -15,13 +15,16 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"sync"
+	"time"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 
+	"github.com/automate-the-things/go-xkey/internal/datadir"
 	"github.com/automate-the-things/go-xkey/pkg/luks"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
@@ -39,6 +42,10 @@ const (
 	// bytesPerGB converts gigabytes to bytes.
 	bytesPerGB = 1024 * 1024 * 1024
 )
+
+// ErrStorageImportWriting indicates a password import was still writing to the
+// data directory, which therefore stays as it is and, on a volume, unlocked.
+var ErrStorageImportWriting = errors.New("storage_service: nothing was locked or changed, a password import is still writing; try again")
 
 // wipeStandards maps user-facing standard names to LUKS wipe constants.
 var wipeStandards = map[string]luks.WipeStandard{
@@ -82,6 +89,101 @@ type StorageService struct {
 	// mount (for example an elevated `xkey luks2 unseal` child process) is
 	// reconciled.
 	luksBackend *xkms.LUKSStorageBackend
+
+	// imports is the gate of the password imports that write to the volume,
+	// nil when there are none (see EndImportsOnLock).
+	imports *importGate
+	// importWait is how long a lock waits for a write of an import.
+	importWait time.Duration
+	// mounted reports whether the volume is mounted. Nil asks the system.
+	mounted func() (bool, error)
+	// identity names the volume a directory is on. Nil asks the system.
+	identity func(dir *os.File) (string, error)
+}
+
+// importLockTimeout caps how long a lock by hand waits for a password import to
+// end a write.
+const importLockTimeout = 3 * time.Second
+
+// EndImportsOnLock makes storage end the password imports of passwords before it
+// unmounts, replaces or removes the data directory, and lets new ones run after
+// an unlock (see importGate). It is a function, not a method, so that the window
+// does not bind it.
+func EndImportsOnLock(storage *StorageService, passwords *StaticPasswordService) {
+	storage.imports = &passwords.imports
+	storage.importWait = importLockTimeout
+}
+
+// BindImportDir tells the import gate of storage that new stores are about to be
+// opened in the directory dir, which it makes when there is none. Password
+// imports write there and nowhere else. When it cannot be told whether dir is on
+// the volume, they stay off and it returns the reason. It is a function, not a
+// method, so that the window does not bind it.
+func BindImportDir(storage *StorageService, dir string) error {
+	if storage == nil || storage.imports == nil {
+		return nil
+	}
+	mkErr := os.MkdirAll(dir, 0o700)
+	return errors.Join(mkErr, storage.imports.bind(dir, storage.lookAtDataDir))
+}
+
+// endImportsFor closes the import gate and runs unmount. When an import does not
+// end its write in time, it returns ErrStorageImportWriting and unmount does not
+// run. The gate opens again only when unmount did not happen or failed, and the
+// data directory is still in its place and usable.
+func (s *StorageService) endImportsFor(unmount func() error) error {
+	if s.imports == nil {
+		return unmount()
+	}
+	err := s.imports.beginLock(s.importWait)
+	if err == nil {
+		err = unmount()
+	}
+	s.imports.endLock(err != nil)
+	return err
+}
+
+// endStoresFor does what endImportsFor does for an operation after which the
+// stores of the app are not those of the data directory any more. Once it has
+// succeeded, imports run only on new stores (see BindImportDir).
+func (s *StorageService) endStoresFor(replace func() error) error {
+	return s.endImportsFor(func() error {
+		err := replace()
+		if err == nil && s.imports != nil {
+			s.imports.endStores()
+		}
+		return err
+	})
+}
+
+// lookAtDataDir tells whether the data directory open as dir can be used and
+// which volume it is on. It asks once whether the volume is mounted, and only
+// when it is not, whether there is one: a mounted volume can hide its container.
+func (s *StorageService) lookAtDataDir(dir *os.File) (homeState, error) {
+	vol, err := luks.NewVolume()
+	if err != nil {
+		return homeState{}, err
+	}
+	mounted, identity := s.mounted, s.identity
+	if mounted == nil {
+		mounted = vol.IsMounted
+	}
+	if identity == nil {
+		identity = datadir.Identity
+	}
+	state := homeState{mountPoint: vol.MountPoint}
+	onVolume, err := mounted()
+	if err != nil {
+		return state, err
+	}
+	if onVolume {
+		state.volume, err = identity(dir)
+		state.usable = err == nil
+		return state, err
+	}
+	locked, err := vol.Lookup()
+	state.usable = err == nil && !locked
+	return state, err
 }
 
 // NewStorageService creates a new StorageService.
@@ -201,7 +303,8 @@ func (s *StorageService) GetStatus() (*StorageStatus, error) {
 
 // CreateVolume creates a new LUKS encrypted volume with the given parameters.
 // The volume is created and locked; use UnlockVolume to open it, or
-// MigrateToEncrypted to import existing data.
+// MigrateToEncrypted to import existing data. Password imports end first, as in
+// LockVolume, and run again only on stores opened after it.
 func (s *StorageService) CreateVolume(params CreateVolumeParams) error {
 	if err := validateVolumeSize(params.SizeGB); err != nil {
 		return err
@@ -209,7 +312,11 @@ func (s *StorageService) CreateVolume(params CreateVolumeParams) error {
 	if err := validatePassphrase(params.Passphrase); err != nil {
 		return err
 	}
+	return s.endStoresFor(func() error { return s.createVolume(params) })
+}
 
+// createVolume creates the volume and mounts it over the data directory.
+func (s *StorageService) createVolume(params CreateVolumeParams) error {
 	if geteuid() == 0 {
 		backend, err := s.luksStorageBackend()
 		if err != nil {
@@ -231,7 +338,18 @@ func (s *StorageService) CreateVolume(params CreateVolumeParams) error {
 }
 
 // UnlockVolume unlocks and mounts the encrypted volume with the given passphrase.
+// Password imports can run again when the volume their stores were opened on is
+// mounted, whatever the unlock returns; another volume does not let them.
 func (s *StorageService) UnlockVolume(passphrase string) error {
+	err := s.unlockVolume(passphrase)
+	if s.imports != nil {
+		s.imports.unlocked()
+	}
+	return err
+}
+
+// unlockVolume unlocks and mounts the volume.
+func (s *StorageService) unlockVolume(passphrase string) error {
 	if err := validatePassphrase(passphrase); err != nil {
 		return err
 	}
@@ -252,8 +370,15 @@ func (s *StorageService) UnlockVolume(passphrase string) error {
 	return s.runElevatedCmd(args, stdinData)
 }
 
-// LockVolume unmounts and locks the encrypted volume.
+// LockVolume unmounts and locks the encrypted volume. It ends the password
+// imports first; when one is still writing after a time limit, it returns
+// ErrStorageImportWriting and the volume stays unlocked.
 func (s *StorageService) LockVolume() error {
+	return s.endImportsFor(s.lockVolume)
+}
+
+// lockVolume unmounts and locks the volume.
+func (s *StorageService) lockVolume() error {
 	if geteuid() == 0 {
 		backend, err := s.luksStorageBackend()
 		if err != nil {
@@ -277,6 +402,9 @@ func (s *StorageService) LockVolume() error {
 //
 // When backupOriginal is true the original data directory is renamed to
 // <dir>-backup before cleanup; otherwise it is removed entirely.
+//
+// Password imports end before the copy, as in LockVolume, and run again only on
+// stores opened after the migration, so that none saves to the original.
 func (s *StorageService) MigrateToEncrypted(sizeGB int, passphrase string, backupOriginal bool) error {
 	if err := validateVolumeSize(sizeGB); err != nil {
 		return err
@@ -284,7 +412,11 @@ func (s *StorageService) MigrateToEncrypted(sizeGB int, passphrase string, backu
 	if err := validatePassphrase(passphrase); err != nil {
 		return err
 	}
+	return s.endStoresFor(func() error { return s.migrateToEncrypted(sizeGB, passphrase, backupOriginal) })
+}
 
+// migrateToEncrypted creates the volume and moves the data directory into it.
+func (s *StorageService) migrateToEncrypted(sizeGB int, passphrase string, backupOriginal bool) error {
 	if geteuid() == 0 {
 		return s.migrateToEncryptedDirect(sizeGB, passphrase, backupOriginal)
 	}
@@ -417,14 +549,20 @@ func (s *StorageService) migrateToEncryptedDirect(sizeGB int, passphrase string,
 }
 
 // WipeVolume securely wipes the encrypted volume using the named standard.
-// Supported standards: "nist", "dod3", "dod7".
+// Supported standards: "nist", "dod3", "dod7". A mounted volume is unmounted
+// first, so the password imports end as in LockVolume, and run again only on
+// stores opened after the wipe.
 func (s *StorageService) WipeVolume(standard string) error {
-	if geteuid() == 0 {
-		std, ok := wipeStandards[standard]
-		if !ok {
-			return ErrStorageInvalidStandard
-		}
+	// Before the imports end and before the user is asked for elevation.
+	if _, ok := wipeStandards[standard]; !ok {
+		return ErrStorageInvalidStandard
+	}
+	return s.endStoresFor(func() error { return s.wipeVolume(standard) })
+}
 
+// wipeVolume wipes the volume with standard, which the caller has checked.
+func (s *StorageService) wipeVolume(standard string) error {
+	if geteuid() == 0 {
 		vol, err := luks.NewVolume()
 		if err != nil {
 			return err
@@ -432,14 +570,8 @@ func (s *StorageService) WipeVolume(standard string) error {
 
 		return luks.Wipe(luks.WipeOptions{
 			Path:     vol.LUKSPath,
-			Standard: std,
+			Standard: wipeStandards[standard],
 		})
-	}
-
-	// Validate the standard before elevating so the user gets an
-	// immediate error for invalid input.
-	if _, ok := wipeStandards[standard]; !ok {
-		return ErrStorageInvalidStandard
 	}
 
 	// Build: xkey luks2 wipe --standard <std> --force --path <path> --mount-point <mount>
