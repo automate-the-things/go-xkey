@@ -83,19 +83,8 @@ func (p *pendingRequest) settle(result outcome) (bool, error) {
 		settled = outcomeExpired
 	}
 
-	// One logger for both writes: a correction in another log than the
-	// record it corrects would leave that record standing.
-	auditLog := p.handler.auditLogger()
-	record := auditRecords[settled]
-	err := logUserPresence(auditLog, record.op, "fido2", record.success, map[string]any{
-		audit.DetailRequestID: p.name,
-		"ceremony":            p.prompt.Operation,
-		"rpid":                p.prompt.RPID,
-	})
+	err := recordOutcome(p.handler.auditLogger(), p.name, p.prompt.Operation, p.prompt.RPID, settled)
 	if err != nil {
-		if settled == outcomeApproved {
-			err = p.recordRefusal(auditLog, err)
-		}
 		p.err = err
 		p.state.Store(int32(outcomeFailed))
 	} else {
@@ -108,20 +97,36 @@ func (p *pendingRequest) settle(result outcome) (bool, error) {
 	return err == nil && settled == result, err
 }
 
-// recordRefusal records that an approval did not count because the write of
-// its own record returned cause. That record may be stored all the same, and
-// the audit history is append-only, so a later record has to correct it, in the
-// same log. It returns cause, joined with the error of the further record if
-// that failed too.
-func (p *pendingRequest) recordRefusal(auditLog audit.Logger, cause error) error {
-	err := logUserPresence(auditLog, audit.OpUserPresenceCancelled, "fido2", false, map[string]any{
-		audit.DetailRequestID: p.name,
-		"ceremony":            p.prompt.Operation,
-		"rpid":                p.prompt.RPID,
-		"reason":              "the touch was refused: the record of its confirmation failed",
-		"cause":               cause.Error(),
+// recordRequest records in auditLog that a user presence request was made. name
+// is its request id.
+func recordRequest(auditLog audit.Logger, name string, req *authenticator.UserPresenceRequest) error {
+	return logUserPresence(auditLog, audit.OpUserPresenceRequested, "fido2", true, map[string]any{
+		audit.DetailRequestID: name,
+		"ceremony":            req.Operation,
+		"rpid":                req.RPID,
+		"rp_name":             req.RPName,
+		"user_name":           req.UserName,
 	})
-	if err != nil {
+}
+
+// recordOutcome records how the request name was settled. An error means that the
+// outcome does not count. The record of an approval may be stored although its
+// write failed, and the audit history is append-only, so a further record then
+// says that the touch was refused. Both go to auditLog: a correction in another
+// log than the record it corrects would leave that record standing.
+func recordOutcome(auditLog audit.Logger, name, ceremony, rpid string, settled outcome) error {
+	details := func() map[string]any {
+		return map[string]any{audit.DetailRequestID: name, "ceremony": ceremony, "rpid": rpid}
+	}
+	record := auditRecords[settled]
+	cause := logUserPresence(auditLog, record.op, "fido2", record.success, details())
+	if cause == nil || settled != outcomeApproved {
+		return cause
+	}
+	refusal := details()
+	refusal["reason"] = "the touch was refused: the record of its confirmation failed"
+	refusal["cause"] = cause.Error()
+	if err := logUserPresence(auditLog, audit.OpUserPresenceCancelled, "fido2", false, refusal); err != nil {
 		return errors.Join(cause, err)
 	}
 	return cause
@@ -252,13 +257,7 @@ func (h *SocketHandler) RequestUserPresence(ctx context.Context, req *authentica
 	// Log the request before publishing it: a request whose audit record
 	// cannot be written fails closed and leaves nothing for Approve to resolve.
 	name := rand.Text()
-	if auditErr := logUserPresence(h.auditLogger(), audit.OpUserPresenceRequested, "fido2", true, map[string]any{
-		audit.DetailRequestID: name,
-		"ceremony":            req.Operation,
-		"rpid":                req.RPID,
-		"rp_name":             req.RPName,
-		"user_name":           req.UserName,
-	}); auditErr != nil {
+	if auditErr := recordRequest(h.auditLogger(), name, req); auditErr != nil {
 		return nil, auditErr
 	}
 
@@ -400,5 +399,53 @@ func (h *SocketHandler) logAnswerFailure(err error) {
 	}
 }
 
-// Ensure SocketHandler implements authenticator.UserPresenceHandler at compile time.
-var _ authenticator.UserPresenceHandler = (*SocketHandler)(nil)
+// AuditedHandler records the user presence requests of a handler that keeps no
+// audit records itself, such as the terminal prompt, by the same rules as
+// SocketHandler: the request is recorded before the user is asked, and an answer
+// counts only once it is recorded. User verification is passed on as it is.
+type AuditedHandler struct {
+	authenticator.UserPresenceHandler
+	auditLog audit.Logger
+}
+
+// NewAuditedHandler returns an AuditedHandler that asks handler and writes its
+// records to auditLog.
+func NewAuditedHandler(handler authenticator.UserPresenceHandler, auditLog audit.Logger) *AuditedHandler {
+	return &AuditedHandler{UserPresenceHandler: handler, auditLog: auditLog}
+}
+
+// RequestUserPresence asks the wrapped handler and returns its answer. If a record
+// cannot be written, it returns that error instead, and the touch is refused.
+func (h *AuditedHandler) RequestUserPresence(ctx context.Context, req *authenticator.UserPresenceRequest) (*authenticator.UserPresenceResult, error) {
+	name := rand.Text()
+	if err := recordRequest(h.auditLog, name, req); err != nil {
+		return nil, err
+	}
+	result, err := h.UserPresenceHandler.RequestUserPresence(ctx, req)
+	if err == nil {
+		// An answer that came after the request was cancelled does not count.
+		err = ctx.Err()
+	}
+	settled := outcomeDenied
+	switch {
+	case err == nil && result != nil && result.Approved:
+		settled = outcomeApproved
+	case errors.Is(err, authenticator.ErrUserPresenceTimeout), ctx.Err() != nil:
+		settled = outcomeExpired
+	case err == nil:
+		err = authenticator.ErrUserPresenceDenied
+	}
+	if auditErr := recordOutcome(h.auditLog, name, req.Operation, req.RPID, settled); auditErr != nil {
+		return nil, auditErr
+	}
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// Ensure the handlers implement authenticator.UserPresenceHandler at compile time.
+var (
+	_ authenticator.UserPresenceHandler = (*SocketHandler)(nil)
+	_ authenticator.UserPresenceHandler = (*AuditedHandler)(nil)
+)

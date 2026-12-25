@@ -110,20 +110,25 @@ func TestRun_PlatformSRKAuthRejectedExitCode(t *testing.T) {
 // closedStderrChildEnv marks the subprocess of the tests below.
 const closedStderrChildEnv = "XKEY_TEST_CLOSED_STDERR_CHILD"
 
-// TestRun_ClosedStderrKeepsTheExitCode runs the real fido2 command in a
-// subprocess whose standard error nobody reads. The command fails, and printing
-// its error must not end the process with SIGPIPE before it returns its exit
-// code. The error is made the one of a rejected Platform SRK PIN, which needs a
-// TPM to occur by itself.
+// TestRun_ClosedStderrKeepsTheExitCode runs the real fido2 command, by each of its
+// two names, in a subprocess whose standard error nobody reads. The command fails,
+// and printing its error must not end the process with SIGPIPE before it returns
+// its exit code. The error is made the one of a rejected Platform SRK PIN, which
+// needs a TPM to occur by itself.
 func TestRun_ClosedStderrKeepsTheExitCode(t *testing.T) {
-	if os.Getenv(closedStderrChildEnv) != "" {
-		cliExecute = func() error {
-			return errors.Join(cmd.Execute(), cmd.ErrFIDO2TPMPlatformSRKAuthRejected)
-		}
-		os.Exit(run([]string{"xkey", "fido2", "--storage", "floppy"}, os.Stderr))
+	for _, command := range []string{"fido2", "fido2 start"} {
+		t.Run(command, func(t *testing.T) {
+			if os.Getenv(closedStderrChildEnv) != "" {
+				cliExecute = func() error {
+					return errors.Join(cmd.Execute(), cmd.ErrFIDO2TPMPlatformSRKAuthRejected)
+				}
+				args := append([]string{"xkey"}, strings.Fields(command)...)
+				os.Exit(run(append(args, "--storage", "floppy"), os.Stderr))
+			}
+			headless(t)
+			assertExitWithClosedStderr(t, cmd.ExitCodePlatformSRKAuthRejected)
+		})
 	}
-	headless(t)
-	assertExitWithClosedStderr(t, cmd.ExitCodePlatformSRKAuthRejected)
 }
 
 // TestRun_ClosedStderrKeepsTheExitCodeOfAnEarlyFailure is the same for a fault
@@ -174,6 +179,10 @@ func TestSelectsFIDO2(t *testing.T) {
 	}{
 		{args: "fido2 --storage memory", want: true},
 		{args: "--log-level debug fido2", want: true},
+		{args: "fido2 start", want: true},
+		{args: "--log-level debug fido2 start --storage memory", want: true},
+		{args: "fido2 status", want: false},
+		{args: "start", want: false},
 		{args: "version", want: false},
 		{args: "--log-file fido2 version", want: false},
 		{args: "no-such-command", want: false},
@@ -207,7 +216,7 @@ func runWithClosedStderr(t *testing.T) (state string, out []byte) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+t.Name()+"$", "-test.count=1")
+	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+strings.ReplaceAll(t.Name(), "/", "$/^")+"$", "-test.count=1")
 	home := t.TempDir()
 	child.Env = append(os.Environ(), closedStderrChildEnv+"=1", "XKEY_HOME=",
 		"HOME="+home, "XDG_CONFIG_HOME="+home, "XDG_DATA_HOME="+home, "XKEY_DATA_DIR="+home)

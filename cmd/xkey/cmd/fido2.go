@@ -1785,7 +1785,7 @@ func createBarrierStorage(cfg *FIDO2Config) (authenticator.StatefulCredentialSto
 // In non-interactive mode, it creates a SocketHandler backed by a notifier for
 // IPC-based approval via the touch command. The auto-grant handler remains
 // available for testing scenarios where PIN is pre-configured.
-// The socket-based handler writes its records to auditLog.
+// Both write their records to auditLog, and a touch counts only once recorded.
 func createFIDO2UserPresenceHandler(cfg *FIDO2Config, logger *slog.Logger, auditLog audit.Logger) (authenticator.UserPresenceHandler, *presence.SocketHandler, notify.Notifier, error) {
 	if cfg.Interactive {
 		logger.Info("using interactive user presence handler")
@@ -1793,7 +1793,7 @@ func createFIDO2UserPresenceHandler(cfg *FIDO2Config, logger *slog.Logger, audit
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		return handler, nil, nil, nil
+		return presence.NewAuditedHandler(handler, auditLog), nil, nil, nil
 	}
 
 	// Default: socket-based handler for daemon mode

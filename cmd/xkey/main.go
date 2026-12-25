@@ -110,11 +110,17 @@ func run(argv []string, stderr io.Writer) int {
 	return 0
 }
 
-// selectsFIDO2 reports whether args (without the program name) run the fido2
-// command.
+// selectsFIDO2 reports whether args (without the program name) run the FIDO2
+// daemon: the fido2 command, or its alias fido2 start.
 func selectsFIDO2(args []string) bool {
 	selected, _, err := cmd.RootCmd.Find(args)
-	return err == nil && selected.Name() == "fido2" && selected.Parent() == cmd.RootCmd
+	if err != nil {
+		return false
+	}
+	if selected.Name() == "start" && selected.HasParent() {
+		selected = selected.Parent()
+	}
+	return selected.Name() == "fido2" && selected.Parent() == cmd.RootCmd
 }
 
 // printGUIBuildHelp explains that the binary lacks Wails GUI support and how
