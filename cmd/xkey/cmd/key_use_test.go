@@ -301,7 +301,7 @@ func (agreementKeysForTest) SupportedCurves() []string { return []string{"P-256"
 func TestKeyUseRecorder_RecordsEachOperation(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
-	sealed, err := rsa.EncryptPKCS1v15(rand.Reader, &key.PublicKey, []byte("secret"))
+	sealed, err := rsa.EncryptOAEP(sha256.New(), rand.Reader, &key.PublicKey, []byte("secret"), nil)
 	require.NoError(t, err)
 	digest := sha256.Sum256([]byte("data"))
 	attrs := &xkms.KeyAttributes{CN: "key"}
@@ -315,7 +315,7 @@ func TestKeyUseRecorder_RecordsEachOperation(t *testing.T) {
 		_, sign = signer.Sign(rand.Reader, digest[:], crypto.SHA256)
 		decrypter, err := keys.Decrypter(t.Context(), attrs)
 		require.NoError(t, err)
-		plain, decrypt := decrypter.Decrypt(rand.Reader, sealed, nil)
+		plain, decrypt := decrypter.Decrypt(rand.Reader, sealed, &rsa.OAEPOptions{Hash: crypto.SHA256})
 		agreement, ok := keys.(xkms.KeyAgreementProvider)
 		require.True(t, ok)
 		assert.Equal(t, []string{"P-256"}, agreement.SupportedCurves())
