@@ -412,6 +412,28 @@ func TestAutoUnsealService_Enable_RollsBackAnUnsavedConfig(t *testing.T) {
 	}
 }
 
+// A software blob has no TPM object that could name it, so the error of its
+// refused deletion names the blob itself.
+func TestAutoUnsealService_Enable_NamesASoftwareBlobThatIsLeft(t *testing.T) {
+	errSave := errors.New("test config fault")
+	sealSvc, backend := newFaultySealService(t)
+	mc := passphraseSealMockClient()
+	sealSvc.SetClientFunc(func() xkms.Client { return mc })
+	var id string
+	backend.onPut = func(key string) { id = key[len("sealed/"):] }
+	backend.deleteErr = errSealTestStorage
+	autoSvc, _ := newAutoUnsealAppSvc(sealSvc, testConfigData(), func() error { return errSave })
+
+	_, err := autoSvc.Enable("strongpassphrase", "", string(xkms.BackendTypeSoftware))
+	assert.ErrorIs(t, err, errSave)
+	assert.ErrorIs(t, err, errSealTestStorage)
+	assert.NotErrorIs(t, err, ErrSealObjectLeft)
+	require.NotEmpty(t, id)
+	assert.ErrorContains(t, err, "sealed blob "+id+" may remain")
+	_, err = sealSvc.loadBlobByID(id)
+	assert.NoError(t, err)
+}
+
 func TestAutoUnsealService_Enable_NilConfigFunc(t *testing.T) {
 	mock := defaultSealMock()
 	autoSvc, _, _ := newAutoUnsealTestSvc(t, mock)

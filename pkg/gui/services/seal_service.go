@@ -1135,7 +1135,8 @@ func (s *SealService) DeleteBlob(id string) error {
 }
 
 // rollBackBlob deletes a blob that SealData returned and that nothing refers
-// to yet. If a tpm2 blob cannot be deleted, the error names its object. A blob
+// to yet. If the blob cannot be deleted, the error names it, or for a tpm2 blob
+// its object, whose name contains the ID. A blob
 // sealed on the TPM of a server always gives that error, because nothing says
 // whether the server keeps the object.
 func (s *SealService) rollBackBlob(entry *SealedBlobEntry) error {
@@ -1148,6 +1149,8 @@ func (s *SealService) rollBackBlob(entry *SealedBlobEntry) error {
 		case err != nil:
 			err = object.leftError(err)
 		}
+	} else if !gone && !errors.Is(err, ErrSealObjectLeft) {
+		err = &WrappedError{Msg: "seal_service: sealed blob " + entry.ID + " may remain", Err: err}
 	}
 	return errors.Join(err, auditErr)
 }
