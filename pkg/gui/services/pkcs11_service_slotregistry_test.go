@@ -918,6 +918,22 @@ func TestPKCS11Service_ConfiguredID_NamesModule(t *testing.T) {
 // A refresh reads the open connections, then registers the slots. A Disconnect
 // that ends in between must not be overwritten.
 func TestPKCS11Service_RefreshSlots_AgainstDisconnect(t *testing.T) {
+	calls := map[string]func(*PKCS11Service) error{
+		"RefreshSlots": func(svc *PKCS11Service) error {
+			_, err := svc.RefreshSlots("mod-1")
+			return err
+		},
+		"InitializeToken": func(svc *PKCS11Service) error {
+			return svc.InitializeToken("mod-1", 0, "A", "12345678", "1234")
+		},
+	}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) { refreshAgainstDisconnect(t, call) })
+	}
+}
+
+func refreshAgainstDisconnect(t *testing.T, refresh func(*PKCS11Service) error) {
+	t.Helper()
 	svc, registry, _ := newStatefulModuleService(t, mockToken(0, "A"), mockToken(3, "B"))
 	_, err := svc.RegisterModule(mockLibraryPath, "Mock Module")
 	require.NoError(t, err)
@@ -936,8 +952,7 @@ func TestPKCS11Service_RefreshSlots_AgainstDisconnect(t *testing.T) {
 			time.Sleep(100 * time.Millisecond)
 		})
 	})
-	_, err = svc.RefreshSlots("mod-1")
-	require.NoError(t, err)
+	require.NoError(t, refresh(svc))
 	require.NoError(t, <-disconnected)
 
 	assert.Equal(t, backendregistry.StateOffline, registryStates(registry)["mod-1-slot-3"])

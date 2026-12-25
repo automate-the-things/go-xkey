@@ -878,6 +878,9 @@ func (s *PKCS11Service) InitializeToken(moduleID string, slotID uint, label, soP
 		return ErrPKCS11UserPINRequired
 	}
 
+	moduleID, unlock := s.lockModule(moduleID)
+	defer unlock()
+
 	s.log.Info("initializing PKCS#11 token",
 		"module_id", moduleID,
 		"slot_id", slotID,
