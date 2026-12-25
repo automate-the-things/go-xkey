@@ -3,11 +3,10 @@
 > **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkey` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
-> **Before you start:** once `xkey barrier init` has run, the CLI cannot
-> use the local SSH store, even while the app is unlocked. Manage SSH in
-> the app. An xkmsd with `--server` covers `keys`, `host-keys`,
-> `authorized-keys` and a `connect` without an xkey key only. See
-> [If SSH commands fail with "local store is barrier-encrypted"](#if-ssh-commands-fail-with-local-store-is-barrier-encrypted).
+> **Before you start:** once `xkey barrier init` has run, the local SSH
+> store is in the barrier, and the CLI needs the barrier password to use it,
+> even while the app is unlocked. See
+> [If SSH commands ask for the barrier password](#if-ssh-commands-ask-for-the-barrier-password).
 
 ## Generate a key and use it
 
@@ -22,11 +21,11 @@ against the local store, while the `keys` verbs default `--owner` to
 `$USER`. Pass `--owner local` to `generate`, `import`, `get`, `export` and
 `delete` so that `connect --key laptop` finds the key.
 
-`--backend` works only with an xkmsd (`--server` or a configured one); the
-local store rejects any `--backend` value. For a local hardware key,
-generate it in the app. `tpm2` has no ed25519, so add `--type ecdsa-p256`
-with `--backend tpm2`. See [`../pkcs11/user.md`](../pkcs11/user.md) for
-the PKCS#11 case.
+`--backend` picks a backend of the xkmsd (`--server` or a configured one),
+or, without an xkmsd, a key backend of this machine. The local ones need an
+initialized barrier (`xkey barrier init`). `tpm2` has no ed25519, so add
+`--type ecdsa-p256` with `--backend tpm2`. See
+[`../pkcs11/user.md`](../pkcs11/user.md) for the PKCS#11 case.
 
 The CLI and the app share one store, but the app reads only scope `user`,
 owner `local`. Keys made in the app show in `xkey ssh keys list`. A CLI key
@@ -93,11 +92,11 @@ xkey ssh connect deploy@web1 --identity agent:SHA256:pNYoqv...
 A profile can be pinned to this mode permanently:
 
 ```bash
-xkey ssh profile add --name bastion --ssh-config-alias prod-bastion
+xkey ssh profile add --name bastion --host bastion.example.com --ssh-config-alias prod-bastion
 ```
 
-Such a profile works with `xkey ssh connect` only: `xkey ssh console`
-ignores the profile's `--ssh-config-alias`.
+With such a profile, `xkey ssh connect` uses the alias. `xkey ssh console`
+connects to the profile's `--host` and does not use the alias.
 
 Connecting with **no key at all** (`xkey ssh connect deploy@web1`) also
 falls back to this plain passthrough — the system agent or a password
@@ -147,18 +146,23 @@ Without `--server`, a configured xkmsd (`--xkmsd-url`, `XKMSD_URL`,
 `connect` and `console`, `--local` instead means "authenticate with my own
 agent/`~/.ssh` keys" (see above).
 
-## If SSH commands fail with "local store is barrier-encrypted"
+## If SSH commands ask for the barrier password
 
-Once `xkey barrier init` has run, the CLI cannot use the local SSH store,
-even while the app is unlocked: it refuses whenever the barrier's root key
-exists, so retrying does not help. Manage SSH in the app. An xkmsd with
-`--server` helps only `keys`, `host-keys`, `authorized-keys` and a `connect`
-without an xkey key (plain `ssh`). A `connect` with `--key` and every
-`console`, with or without `--server`, still open the local pin store and
-fail with this error. `profile` and `sessions` always use the local store.
-Saved profiles live in the same store, so `connect` and `console` then treat
-a profile name as a plain hostname. See
-[`../seal/user.md`](../seal/user.md).
+Once `xkey barrier init` has run, your keys, pins and profiles are in the
+barrier, and the CLI opens it with the barrier password, even while the app
+is unlocked. On a terminal it asks. In a script, set
+`XKEY_BARRIER_PASSWORD` or use one of the two flags:
+
+```bash
+xkey ssh keys list --barrier-password-file ~/barrier-password
+xkey ssh keys list --barrier-password-stdin < ~/barrier-password
+```
+
+`connect` with a target and `console` read standard input for the session,
+so they refuse `--barrier-password-stdin`; use the file or the variable. They
+need the password with `--server` too, because saved profiles and host-key
+pins are local. With a server, `keys`, `host-keys` and `authorized-keys` do
+not need it. See [`../seal/user.md`](../seal/user.md).
 
 ## See also
 

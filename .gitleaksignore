@@ -1,5 +1,10 @@
 # gitleaks false positives, one fingerprint per line (commit:file:rule:line).
 #
+# generic-api-key in the OATH release test of the CLI (PR #216): the match is
+# the public test secret of RFC 4226 Appendix D in a JSON record, no secret.
+# The test now takes it from rfc4226Secret; the commit cannot be rewritten.
+7dad9f1531c295efcb32dee72e740a612e754a3d:cmd/xkey/cmd/oath_release_test.go:generic-api-key:44
+#
 # generic-api-key in the oidccredentials suite's xkmsd environment: the match
 # is environment variable names joined to test-harness fields, no secret value.
 # The finding is in a commit of PR #14 that cannot be rewritten. The same
@@ -12,3 +17,9 @@ fa765bab1b29e7bc9cac209249f6958755eb0427:test/xkmsd/oidccredentials/main_test.go
 # cmd/xkey/cmd/fido2_provision_attestation_test.go already holds. No secret.
 # The constant is now OWN_AAGUID; the commit cannot be rewritten.
 15e209ea6395026abe9cde53475e9a87114b91e6:frontend/src/lib/utils/vendor-badge.test.ts:generic-api-key:28
+#
+# generic-api-key in the password importer's account test (PR #192): the match
+# is the base32 text of "1234567890", the start of the public test key of
+# RFC 4226, in a constant whose name held Secret. No secret. The test now
+# builds the text from the digits; the commit cannot be rewritten.
+360ee3b5fee53e68c89f199ffe719057b262957b:pkg/pwimport/importer_test.go:generic-api-key:790

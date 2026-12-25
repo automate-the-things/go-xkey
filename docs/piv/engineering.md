@@ -157,10 +157,15 @@ error)`.
     no slots, or, after a refresh, the slot holds no private key. "Key not
     found" alone stays an error, because the SDK reports other failures that
     way too;
+  - uses a key that the listing does not show when the token returns a signer
+    for `piv-<slot>`;
   - refuses with `pivslot.ErrKeyAmbiguous` when the label of the key is not
     unique, when two keys state the slot, or when a key of another tenant on
     the token states it. In the last case the token is not asked for the slot,
-    because it could answer with that key.
+    because it could answer with that key. It also refuses when a listed key
+    is named `piv-<slot>` but states another slot or belongs to another
+    tenant, and the token's answer is not known to be a different key from it
+    (that key cannot be read, or the public keys do not differ).
 - The software PIV key store and the vault's key factors
   (`openLocalKeyBackends`) take their data directory from `resolveDataDir`, so
   `XKEY_DATA_DIR` moves both.
@@ -180,7 +185,7 @@ and `pivStorageOverride` (`piv.go:531-588`) implement the precedence, mirroring
 |---|---|---|
 | `--backend` | `software` | `piv.backend` / `XKEY_PIV_BACKEND` |
 | `--piv-storage` | (matches backend) | `piv.storage` / `XKEY_PIV_STORAGE` |
-| `--storage-path` | empty: resolved by `resolvePIVStoragePath` (`cmd/xkey/cmd/piv.go`) to `<xkey-home>/data/piv` | `piv.storage_path` / `XKEY_PIV_STORAGE_PATH` |
+| `--storage-path` | empty: resolved by `resolvePIVStoragePath` (`cmd/xkey/cmd/piv.go`) to `<data dir>/piv`; the data directory is `XKEY_DATA_DIR`, else `<xkey-home>/data` | `piv.storage_path` / `XKEY_PIV_STORAGE_PATH` |
 | `--tpm-device` | `/dev/tpmrm0` | `piv.tpm_device` / `XKEY_PIV_TPM_DEVICE` |
 | `--pkcs11-library` | `/usr/lib/softhsm/libsofthsm2.so` | `piv.pkcs11_library` / `XKEY_PIV_PKCS11_LIBRARY` |
 | `--pkcs11-token` | (none) | `piv.pkcs11_token` / `XKEY_PIV_PKCS11_TOKEN` |

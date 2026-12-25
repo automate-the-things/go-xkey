@@ -914,7 +914,7 @@ func resolveOATHBackupStore(cmd *cobra.Command, dataDir, oathPath string, strict
 		return nil, defaultPath, false, backupStoreError(backup.ItemOATH, defaultPath, err)
 	}
 	if opened {
-		store, err := openOATHStores(backend, "")
+		store, err := openOATHStores(backend, defaultPath)
 		if err != nil {
 			return nil, "barrier:oath/", false, backupStoreError(backup.ItemOATH, "barrier:oath/", err)
 		}
@@ -1037,6 +1037,7 @@ func (a *oathStoreAdapter) List() ([]*backup.OATHCredentialInfo, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer destroyOATHCredentials(creds)
 	out := make([]*backup.OATHCredentialInfo, 0, len(creds))
 	for _, cred := range creds {
 		info, convErr := oathCredentialToInfo(cred)
@@ -1059,6 +1060,7 @@ func (a *oathStoreAdapter) Get(id string) (*backup.OATHCredentialInfo, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer cred.Destroy()
 	return oathCredentialToInfo(cred)
 }
 
@@ -1068,6 +1070,7 @@ func (a *oathStoreAdapter) Add(info *backup.OATHCredentialInfo) error {
 	if err != nil {
 		return err
 	}
+	defer cred.Destroy()
 	return a.store.Add(cred)
 }
 
@@ -1077,10 +1080,12 @@ func (a *oathStoreAdapter) Update(info *backup.OATHCredentialInfo) error {
 	if err != nil {
 		return err
 	}
+	defer existing.Destroy()
 	cred, err := oathInfoToCredential(info, existing.CreatedAt)
 	if err != nil {
 		return err
 	}
+	defer cred.Destroy()
 	// An update never moves a credential: it stays in the backend that
 	// holds it, whatever backend (or none) the incoming record names.
 	cred.BackendID = existing.BackendID
