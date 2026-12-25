@@ -1235,6 +1235,57 @@ func TestStorageService_WipeVolume_InvalidStandardKeepsImports(t *testing.T) {
 	}
 }
 
+// TestStorageService_RefusedCheckKeepsImports refuses a new volume while an
+// import runs, which must go on.
+func TestStorageService_RefusedCheckKeepsImports(t *testing.T) {
+	for name, operation := range map[string]func(*StorageService) error{
+		"create": func(s *StorageService) error {
+			return s.CreateVolume(CreateVolumeParams{SizeGB: 1, Passphrase: "correct horse battery"})
+		},
+		"migrate": func(s *StorageService) error {
+			return s.MigrateToEncrypted(1, "correct horse battery", false)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := newImportVolume(t)
+			refused := errors.New("the directory cannot be moved")
+			v.storage.checks = []func() error{func() error { return refused }}
+			run, err := v.svc.imports.begin(t.Context())
+			require.NoError(t, err)
+			defer run.end()
+
+			require.ErrorIs(t, operation(v.storage), refused)
+
+			assert.NoError(t, run.ctx.Err(), "the import was stopped")
+			assert.Zero(t, v.commands())
+			v.requireImport(t, nil)
+		})
+	}
+}
+
+// TestStorageService_UnlockVolume_ImportsAndHook lets imports run again before
+// the hook, and also after an unlock that failed on a mounted volume, which does
+// not run the hook.
+func TestStorageService_UnlockVolume_ImportsAndHook(t *testing.T) {
+	v := newImportVolume(t)
+	hooks := 0
+	SetPostUnlockHook(v.storage, func() {
+		hooks++
+		v.requireImport(t, nil)
+	})
+
+	require.NoError(t, v.storage.LockVolume())
+	v.mounted.Store(true) // by another process
+	v.requireImport(t, ErrStaticPWImportsLocked)
+	require.ErrorIs(t, v.storage.UnlockVolume("short"), ErrStorageWeakPassphrase)
+	assert.Zero(t, hooks, "the hook ran after a failed unlock")
+	v.requireImport(t, nil)
+
+	require.NoError(t, v.storage.LockVolume())
+	require.NoError(t, v.storage.UnlockVolume("correct horse battery"))
+	assert.Equal(t, 1, hooks)
+}
+
 func TestBindImportDir(t *testing.T) {
 	t.Run("no gate", func(t *testing.T) {
 		require.NoError(t, BindImportDir(NewStorageService(), t.TempDir()))
