@@ -1826,11 +1826,13 @@ func TestStaticPasswordService_SetStore_ForgetsFailedRename(t *testing.T) {
 	require.NotEmpty(t, svc.renameUndo)
 	require.NotEmpty(t, svc.movedEntries)
 	require.NotEmpty(t, svc.ownCopies)
+	svc.lastRename = finishedRename{oldPath: "A", newPath: "A/B"}
 
 	svc.SetStore(newTestPasswordStore(t, xkms.NewStorageMemory()))
 	require.Empty(t, svc.renameUndo)
 	require.Empty(t, svc.movedEntries)
 	require.Empty(t, svc.ownCopies)
+	require.Empty(t, svc.lastRename)
 }
 
 // TestStaticPasswordService_RenameFolder_RetryMovesNothingTwice changes the
@@ -1899,6 +1901,173 @@ func TestStaticPasswordService_RenameFolder_RetryMovesNothingTwice(t *testing.T)
 				require.ErrorContains(t, err, tt.wantErr)
 			}
 			require.Equal(t, tt.want, storedSecrets(t, store))
+		})
+	}
+}
+
+// TestStaticPasswordService_RenameFolder_RepeatAfterSuccess repeats a rename
+// between a folder and its own subfolder that has succeeded, as a caller does
+// that has lost the answer. Only what has not arrived yet may move.
+func TestStaticPasswordService_RenameFolder_RepeatAfterSuccess(t *testing.T) {
+	into := [2]string{"A", "A/B"}
+	out := [2]string{"A/B", "A"}
+	tests := []struct {
+		name                  string
+		paths                 [2]string
+		before, after         map[string]string
+		folders, foldersAfter []string
+	}{
+		{
+			name: "into own subfolder", paths: into,
+			before:       map[string]string{"A/x": "secret-x", "A/B/y": "secret-y", "A/B/B/z": "secret-z"},
+			after:        map[string]string{"A/B/x": "secret-x", "A/B/B/y": "secret-y", "A/B/B/B/z": "secret-z"},
+			folders:      []string{"A/Empty", "A/B/Empty"},
+			foldersAfter: []string{"A/B/Empty", "A/B/B/Empty"},
+		},
+		{
+			name: "into own parent", paths: out,
+			before:       map[string]string{"A/B/x": "secret-x", "A/B/B/y": "secret-y", "A/B/B/B/z": "secret-z"},
+			after:        map[string]string{"A/x": "secret-x", "A/B/y": "secret-y", "A/B/B/z": "secret-z"},
+			folders:      []string{"A/B/Empty", "A/B/B/Empty"},
+			foldersAfter: []string{"A/Empty", "A/B/Empty"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, store := newTestStaticPWService(t)
+			addTestEntries(t, store, tt.before)
+			for _, folder := range tt.folders {
+				require.NoError(t, store.CreateFolder(folder))
+			}
+			require.NoError(t, svc.RenameFolder(tt.paths[0], tt.paths[1]))
+			require.Equal(t, tt.after, storedSecrets(t, store))
+			folders, err := store.ListFolders()
+			require.NoError(t, err)
+			require.Subset(t, folders, tt.foldersAfter)
+
+			for range 2 {
+				requireStoreUnchanged(t, store, func() {
+					require.NoError(t, svc.RenameFolder(tt.paths[0], tt.paths[1]))
+				})
+			}
+		})
+	}
+}
+
+// TestStaticPasswordService_RenameFolder_RepeatAfterChange changes something
+// between two renames with the same nested paths: the second one moves what is
+// not in the new folder.
+func TestStaticPasswordService_RenameFolder_RepeatAfterChange(t *testing.T) {
+	id := staticpw.GenerateID
+	into := [2]string{"A", "A/B"}
+	out := [2]string{"A/B", "A"}
+	add := func(folder string) func(*StaticPasswordService) error {
+		return func(svc *StaticPasswordService) error {
+			_, err := svc.AddPassword(AddPasswordParams{Name: "n", Password: "secret-n", FolderPath: folder})
+			return errors.Join(err, svc.CreateFolder(folder+"/New"))
+		}
+	}
+	rename := func(paths [2]string) func(*StaticPasswordService) error {
+		return func(svc *StaticPasswordService) error { return svc.RenameFolder(paths[0], paths[1]) }
+	}
+	move := func(from, to string) func(*StaticPasswordService) error {
+		return func(svc *StaticPasswordService) error {
+			return svc.MovePassword(id("x", from), to, loadedAt(svc, id("x", from)))
+		}
+	}
+	tests := []struct {
+		name          string
+		paths         [2]string
+		before        map[string]string
+		change        func(svc *StaticPasswordService) error
+		after         map[string]string
+		foldersAfter  []string
+		foldersAbsent []string
+	}{
+		{
+			name: "new entry and folder outside the subfolder", paths: into,
+			before: map[string]string{"A/x": "secret-x"}, change: add("A"),
+			after:        map[string]string{"A/B/x": "secret-x", "A/B/n": "secret-n"},
+			foldersAfter: []string{"A/B/New"}, foldersAbsent: []string{"A/New", "A/B/B"},
+		},
+		{
+			// Nothing tells it from what has arrived there, so it stays.
+			name: "new entry and folder in the new folder", paths: into,
+			before: map[string]string{"A/x": "secret-x"}, change: add("A/B"),
+			after:        map[string]string{"A/B/x": "secret-x", "A/B/n": "secret-n"},
+			foldersAfter: []string{"A/B/New"}, foldersAbsent: []string{"A/B/B/New"},
+		},
+		{
+			name: "new entry and folder in the subfolder", paths: out,
+			before: map[string]string{"A/B/x": "secret-x", "A/B/B/y": "secret-y"}, change: add("A/B"),
+			after:        map[string]string{"A/x": "secret-x", "A/B/y": "secret-y", "A/n": "secret-n"},
+			foldersAfter: []string{"A/New"}, foldersAbsent: []string{"A/B/New"},
+		},
+		{
+			name: "entry put back, own subfolder", paths: into,
+			before: map[string]string{"A/x": "secret-x", "A/B/y": "secret-y"}, change: move("A/B", "A"),
+			after: map[string]string{"A/B/x": "secret-x", "A/B/B/y": "secret-y"},
+		},
+		{
+			name: "entry put back, own parent", paths: out,
+			before: map[string]string{"A/B/x": "secret-x", "A/B/B/y": "secret-y"}, change: move("A", "A/B/C"),
+			after: map[string]string{"A/C/x": "secret-x", "A/B/y": "secret-y"},
+		},
+		{
+			name: "renamed back, own subfolder", paths: into,
+			before: map[string]string{"A/x": "secret-x", "A/B/y": "secret-y"}, change: rename(out),
+			after: map[string]string{"A/B/x": "secret-x", "A/B/B/y": "secret-y"},
+		},
+		{
+			name: "renamed back, own parent", paths: out,
+			before: map[string]string{"A/B/x": "secret-x", "A/B/B/y": "secret-y"}, change: rename(into),
+			after: map[string]string{"A/x": "secret-x", "A/B/y": "secret-y"},
+		},
+		{
+			name: "another folder renamed, own parent", paths: out,
+			before: map[string]string{"A/B/x": "secret-x", "A/B/B/y": "secret-y"}, change: rename([2]string{"C", "D"}),
+			after: map[string]string{"A/x": "secret-x", "A/y": "secret-y"},
+		},
+		{
+			name: "folder deleted and used again", paths: into,
+			before: map[string]string{"A/x": "secret-x"},
+			change: func(svc *StaticPasswordService) error {
+				return errors.Join(svc.DeleteFolder("A"), add("A/B")(svc))
+			},
+			after:        map[string]string{"A/B/B/n": "secret-n"},
+			foldersAfter: []string{"A/B/B/New"}, foldersAbsent: []string{"A/B/New"},
+		},
+		{
+			name: "marker created again", paths: out,
+			before: map[string]string{"A/B/x": "secret-x"},
+			change: func(svc *StaticPasswordService) error {
+				// "A/B/Empty" is what the first rename made of "A/B/B/Empty".
+				return errors.Join(svc.DeleteFolder("A/B/Empty"), svc.CreateFolder("A/B/Empty"))
+			},
+			after:        map[string]string{"A/x": "secret-x"},
+			foldersAfter: []string{"A/Empty"}, foldersAbsent: []string{"A/B/Empty"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, store := newTestStaticPWService(t)
+			addTestEntries(t, store, tt.before)
+			require.NoError(t, store.CreateFolder("A/B/B/Empty"))
+			require.NoError(t, svc.RenameFolder(tt.paths[0], tt.paths[1]))
+			require.NoError(t, tt.change(svc))
+
+			// The last repeat finds nothing to move, whatever moved before it.
+			require.NoError(t, svc.RenameFolder(tt.paths[0], tt.paths[1]))
+			requireStoreUnchanged(t, store, func() {
+				require.NoError(t, svc.RenameFolder(tt.paths[0], tt.paths[1]))
+			})
+			require.Equal(t, tt.after, storedSecrets(t, store))
+			folders, err := store.ListFolders()
+			require.NoError(t, err)
+			require.Subset(t, folders, tt.foldersAfter)
+			for _, folder := range tt.foldersAbsent {
+				require.NotContains(t, folders, folder)
+			}
 		})
 	}
 }

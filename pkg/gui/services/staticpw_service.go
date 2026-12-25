@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"regexp"
@@ -189,6 +190,20 @@ type StaticPasswordService struct {
 	// rename: equal contents do not prove it. Both are guarded by changeMu.
 	movedEntries []*movedEntry
 	ownCopies    map[[2]entryVersion]bool
+
+	// lastRename is the last rename that succeeded, guarded by changeMu. A
+	// caller that has lost its answer repeats it.
+	lastRename finishedRename
+}
+
+// finishedRename is a rename that succeeded. When newPath lies inside oldPath,
+// or the other way round, a repeat finds entries and markers in oldPath that
+// have arrived already. All that is in newPath has when newPath lies inside
+// oldPath. For the other direction movedEntries keeps the records of the
+// entries, and markers holds the new paths of the folder markers.
+type finishedRename struct {
+	oldPath, newPath string
+	markers          []string
 }
 
 // movedEntry identifies an entry that a rename of oldPath to newPath has moved
@@ -266,6 +281,7 @@ func (s *StaticPasswordService) SetStore(store staticpw.Store) {
 	s.store = store
 	// These are about the old store.
 	s.renameUndo, s.movedEntries, s.ownCopies = nil, nil, nil
+	s.lastRename = finishedRename{}
 }
 
 // SetClient sets the transport client used for server-side password store
@@ -610,6 +626,9 @@ func entriesInFolder(all []*staticpw.StaticPassword, folder string) ([]*staticpw
 // Entries move one at a time. When a step fails, the finished steps are taken
 // back, so that the folder is not left split between the two paths. Steps that
 // cannot be taken back yet are retried before the next rename.
+//
+// A repeat of the rename that succeeded last moves only what is not in newPath
+// yet, so that a caller that has lost the answer can repeat the call.
 func (s *StaticPasswordService) RenameFolder(oldPath string, newPath string) error {
 	s.changeMu.Lock()
 	defer s.changeMu.Unlock()
@@ -627,14 +646,47 @@ func (s *StaticPasswordService) RenameFolder(oldPath string, newPath string) err
 		return err
 	}
 
-	if err := s.renameFolder(oldPath, newPath); err != nil {
+	markers, err := s.renameFolder(oldPath, newPath)
+	if err != nil {
 		return errors.Join(err, s.undoRename())
 	}
 	s.renameUndo = nil
+	s.renameFinished(oldPath, newPath, markers)
+	return nil
+}
+
+// renameFinished makes the rename of oldPath to newPath the last one that
+// succeeded. markers are the new paths of the folder markers it has moved.
+func (s *StaticPasswordService) renameFinished(oldPath, newPath string, markers []string) {
+	if s.isRepeat(oldPath, newPath) {
+		markers = append(markers, s.lastRename.markers...)
+	} else {
+		s.forgetLastRename()
+	}
+	s.lastRename = finishedRename{oldPath: oldPath, newPath: newPath, markers: markers}
+	if !inFolder(oldPath, newPath) {
+		s.forgetMoves(oldPath, newPath) // a repeat does not need them
+	}
+}
+
+// isRepeat reports whether the last rename that succeeded had the same paths.
+func (s *StaticPasswordService) isRepeat(oldPath, newPath string) bool {
+	return s.lastRename.oldPath == oldPath && s.lastRename.newPath == newPath
+}
+
+// forgetLastRename lets the next rename with the paths of the last one move
+// everything again.
+func (s *StaticPasswordService) forgetLastRename() {
+	s.forgetMoves(s.lastRename.oldPath, s.lastRename.newPath)
+	s.lastRename = finishedRename{}
+}
+
+// forgetMoves drops the records of the entries that renames of oldPath to
+// newPath have moved.
+func (s *StaticPasswordService) forgetMoves(oldPath, newPath string) {
 	s.movedEntries = slices.DeleteFunc(s.movedEntries, func(m *movedEntry) bool {
 		return m.oldPath == oldPath && m.newPath == newPath
 	})
-	return nil
 }
 
 // undoRename takes back the steps in renameUndo, the last one first. It stops
@@ -653,29 +705,32 @@ func (s *StaticPasswordService) undoRename() error {
 // keepMarkers drops the pending undo steps of every folder marker whose old or
 // new path matches changed. The user has created or deleted that folder since
 // the rename, and an undo must not reverse that. Both steps of a marker go
-// together, so that dropping one never loses an empty folder.
+// together, so that dropping one never loses an empty folder. Such a marker does
+// not come from the last rename any more either.
 func (s *StaticPasswordService) keepMarkers(changed func(path string) bool) {
 	s.renameUndo = slices.DeleteFunc(s.renameUndo, func(step renameStep) bool {
 		return slices.ContainsFunc(step.marker, changed)
 	})
+	s.lastRename.markers = slices.DeleteFunc(s.lastRename.markers, changed)
 }
 
-// renameFolder does the work of RenameFolder and records in renameUndo how to
-// take back each finished step.
-func (s *StaticPasswordService) renameFolder(oldPath, newPath string) error {
-	all, err := s.store.List()
+// entriesToMove returns the entries that a rename of oldPath to newPath has to
+// move, and all entries. It returns the error with which RenameFolder refuses the
+// rename when one of them cannot move.
+func (s *StaticPasswordService) entriesToMove(oldPath, newPath string) (moving, all []*staticpw.StaticPassword, err error) {
+	all, err = s.store.List()
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	moving, err := entriesInFolder(all, oldPath)
+	moving, err = entriesInFolder(all, oldPath)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 
 	// An entry that an earlier try has moved stays where it is now.
 	moving, err = s.withoutMoved(moving, all, oldPath, newPath)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 
 	// Entry IDs ignore case, so an entry keeps its own ID when only the case
@@ -691,23 +746,33 @@ func (s *StaticPasswordService) renameFolder(oldPath, newPath string) error {
 		}
 		// A move keeps the creation time, so this can be an interrupted one.
 		if holder.CreatedAt.Equal(pw.CreatedAt) {
-			return &renameInterruptedError{
+			return nil, nil, &renameInterruptedError{
 				entry: pw.Name, folder: pw.FolderPath, otherFolder: holder.FolderPath,
 				oldPath: oldPath, newPath: newPath,
 			}
 		}
-		return staticpw.ErrPasswordExists
+		return nil, nil, staticpw.ErrPasswordExists
 	}
+	return moving, all, nil
+}
 
+// renameFolder does the work of RenameFolder and records in renameUndo how to
+// take back each finished step. It returns the new paths of the folder markers
+// that it has moved.
+func (s *StaticPasswordService) renameFolder(oldPath, newPath string) ([]string, error) {
+	moving, all, err := s.entriesToMove(oldPath, newPath)
+	if err != nil {
+		return nil, err
+	}
 	folders, err := s.store.ListFolders()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	markers := emptyFolders(folders, all, oldPath)
 
 	for _, pw := range moving {
 		if err := s.moveEntry(pw, oldPath, newPath); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
@@ -745,6 +810,8 @@ func (s *StaticPasswordService) withoutMoved(moving, all []*staticpw.StaticPassw
 		switch {
 		case !inFolder(pw.FolderPath, newPath):
 			left = append(left, pw)
+		case s.isRepeat(oldPath, newPath) && inFolder(newPath, oldPath):
+			// Everything there has arrived; see finishedRename.
 		case m != nil:
 			// Everything in newPath has moved when newPath is inside oldPath.
 			// Otherwise the user can have put the entry back into oldPath.
@@ -997,16 +1064,25 @@ func emptyFolders(folders []string, entries []*staticpw.StaticPassword, root str
 // holds entries both before and after the move stays where it is, and a marker
 // created at the path of such a folder is not removed when the rename is taken
 // back, because it may have been there before.
-func (s *StaticPasswordService) moveFolderMarkers(markers, listedBefore []string, oldPath, newPath string) error {
+//
+// It returns the new paths of the markers.
+func (s *StaticPasswordService) moveFolderMarkers(markers, listedBefore []string, oldPath, newPath string) ([]string, error) {
 	entries, err := s.store.List()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	folders, err := s.store.ListFolders()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	markers = append(markers, emptyFolders(folders, entries, oldPath)...)
+	if s.isRepeat(oldPath, newPath) {
+		// The markers that have arrived stay; see finishedRename.
+		markers = slices.DeleteFunc(markers, func(folder string) bool {
+			return slices.Contains(s.lastRename.markers, folder) ||
+				inFolder(newPath, oldPath) && inFolder(folder, newPath)
+		})
+	}
 	slices.Sort(markers)
 	markers = slices.Compact(markers)
 
@@ -1014,7 +1090,7 @@ func (s *StaticPasswordService) moveFolderMarkers(markers, listedBefore []string
 	for _, folder := range markers {
 		renamed := newPath + folder[len(oldPath):]
 		if err := s.store.CreateFolder(renamed); err != nil {
-			return err
+			return nil, err
 		}
 		created[renamed] = struct{}{}
 		// A folder that was not listed at one of the two moments had no marker.
@@ -1041,7 +1117,7 @@ func (s *StaticPasswordService) moveFolderMarkers(markers, listedBefore []string
 			marker: []string{folder, newPath + folder[len(oldPath):]},
 		})
 	}
-	return errors.Join(errs...)
+	return slices.Collect(maps.Keys(created)), errors.Join(errs...)
 }
 
 // DeleteFolder deletes all entries in the given folder and its subfolders, and
@@ -1078,6 +1154,9 @@ func (s *StaticPasswordService) DeleteFolder(folderPath string) error {
 			return err
 		}
 		s.entryDeleted(pw.ID)
+	}
+	if inFolder(s.lastRename.newPath, folderPath) {
+		s.forgetLastRename() // nothing that it has moved is left there
 	}
 
 	// Some folders were listed only because of an entry and are gone already;
