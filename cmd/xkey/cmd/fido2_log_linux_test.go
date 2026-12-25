@@ -78,16 +78,23 @@ func TestInitLogging_ACutRecordStaysAlone(t *testing.T) {
 	}
 
 	// The record is larger than any pipe, so the write takes a part of it and
-	// then waits for the deadline.
-	require.NoError(t, w.SetWriteDeadline(time.Now().Add(200*time.Millisecond)))
-	require.ErrorIs(t, touch(audit.OpUserPresenceConfirmed, "a", strings.Repeat("x", 4<<20)), os.ErrDeadlineExceeded)
+	// then waits. The deadline passes only after the first byte is in the pipe:
+	// a write that starts after its deadline would leave no cut line.
+	confirmed := make(chan error, 1)
+	go func() { confirmed <- touch(audit.OpUserPresenceConfirmed, "a", strings.Repeat("x", 4<<20)) }()
+	require.NoError(t, r.SetReadDeadline(time.Now().Add(time.Minute)))
+	first := make([]byte, 1)
+	_, err = io.ReadFull(r, first)
+	require.NoError(t, err)
+	require.NoError(t, w.SetWriteDeadline(time.Now()))
+	require.ErrorIs(t, <-confirmed, os.ErrDeadlineExceeded)
 	require.ErrorIs(t, touch(audit.OpUserPresenceCancelled, "a", ""), os.ErrDeadlineExceeded)
 
 	require.NoError(t, w.SetWriteDeadline(time.Time{}))
 	log := make(chan string, 1)
 	go func() {
 		raw, _ := io.ReadAll(r)
-		log <- string(raw)
+		log <- string(first) + string(raw)
 	}()
 	require.NoError(t, touch(audit.OpUserPresenceRequested, "b", ""))
 	require.NoError(t, w.Close())
