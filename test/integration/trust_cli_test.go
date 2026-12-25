@@ -145,8 +145,8 @@ func TestTrustCLI_Lifecycle_AddListShowClassifyRemove(t *testing.T) {
 	if !strings.Contains(listOut, "xKey Integration Test CA") {
 		t.Errorf("Expected list output to contain the certificate's CN, got: %s", listOut)
 	}
-	if !strings.Contains(listOut, fingerprint[:16]+"...") {
-		t.Errorf("Expected list output to contain the truncated fingerprint, got: %s", listOut)
+	if !strings.Contains(listOut, fingerprint) {
+		t.Errorf("Expected list output to contain the full fingerprint, got: %s", listOut)
 	}
 
 	// show by full fingerprint
