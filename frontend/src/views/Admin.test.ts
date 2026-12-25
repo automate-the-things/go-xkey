@@ -12,11 +12,11 @@ const slot = (slotId: number, label: string) => ({
 
 const slotEntry = (moduleId: string, slotId: number, label: string, connected = false) => ({
   id: `${moduleId}-slot-${slotId}`, type: 'pkcs11', display_name: label, connected, key_count: 0,
-  metadata: { module_id: moduleId, slot_id: String(slotId), library_path: `/mock/${moduleId}.so` },
+  metadata: { source: 'local', module_id: moduleId, slot_id: String(slotId), library_path: `/mock/${moduleId}.so` },
 });
 
 const moduleEntry = (id: string, connected: boolean, metadata: Record<string, string> = {}) => ({
-  id, type: 'pkcs11', display_name: id, connected, key_count: 0, metadata,
+  id, type: 'pkcs11', display_name: id, connected, key_count: 0, metadata: { source: 'local', ...metadata },
 });
 
 // The entries ListBackends returns; a test changes them to stand for what the
@@ -128,6 +128,17 @@ describe('Admin PKCS#11 slot entries', () => {
 
     await waitFor(() => expect(pkcs11.UnregisterModule).toHaveBeenCalledWith('mod-1'));
     await waitFor(() => expect(screen.getByText('No Backends Configured')).toBeInTheDocument());
+  });
+
+  it('does not remove a local module for an entry of the connected server', async () => {
+    const { pkcs11 } = installMock([{ ...moduleEntry('mod-1', false), metadata: {} }]);
+    render(Admin);
+    await fireEvent.click((await card('mod-1')).getByText('Remove'));
+
+    await waitFor(() => expect(errors()).toEqual([
+      'This backend belongs to the connected server and cannot be removed here',
+    ]));
+    expect(pkcs11.UnregisterModule).not.toHaveBeenCalled();
   });
 
   it('shows why a removal failed', async () => {
