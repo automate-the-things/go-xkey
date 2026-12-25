@@ -345,6 +345,34 @@ func TestBarrierService_UnsealUnknownRootKeyState(t *testing.T) {
 	assert.False(t, found)
 }
 
+// A barrier that this process holds counts as held while its storage cannot be
+// asked, and its strategy and fallback mark are looked for in the directory
+// that the application finds.
+func TestBarrierService_HeldBarrierInResolvedDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	var resolveErr error
+	resolve := func() (string, error) { return dir, resolveErr }
+	svc := NewBarrierService(t.TempDir(), slog.Default(), resolve)
+	assert.False(t, svc.holdsBarrier())
+	require.NoError(t, svc.Initialize("barrier-credential", "passphrase"))
+	assert.True(t, svc.holdsBarrier())
+	assert.False(t, svc.madeByFallback())
+	require.NoError(t, svc.markFallback())
+	assert.FileExists(t, dir+".fallback")
+	require.NoError(t, svc.Seal())
+
+	next := NewBarrierService(t.TempDir(), slog.Default(), resolve)
+	assert.False(t, next.holdsBarrier())
+	assert.Equal(t, "passphrase", next.persistedStrategy())
+	assert.True(t, next.madeByFallback())
+
+	resolveErr = errors.New("data directory unusable")
+	assert.True(t, svc.holdsBarrier(), "an unknown state is not a missing barrier")
+	assert.Empty(t, next.persistedStrategy())
+	assert.False(t, next.madeByFallback())
+	assert.Error(t, next.markFallback())
+}
+
 func TestBarrierService_PersistedStrategy(t *testing.T) {
 	svc := NewBarrierService(t.TempDir(), slog.Default())
 	require.NoError(t, svc.Initialize("barrier-credential", "passphrase"))
