@@ -54,6 +54,54 @@ func startApp(t *testing.T) (app *App, stop func()) {
 // user onboarding is not.
 func provisionedApp(t *testing.T) (app *App, stop func()) {
 	t.Helper()
+	newInstallation(t)
+	app, stop = startApp(t)
+	res, err := provision(app)
+	require.NoError(t, err)
+	require.True(t, res.Success, "errors: %v", res.Errors)
+	return app, stop
+}
+
+func provision(app *App) (*services.SetupResult, error) {
+	return app.setupWizardService.ApplySOProvisioning(&services.SetupChoices{
+		Mode:            "standalone",
+		SOPin:           onboardingSOPIN,
+		StorageType:     "barrier",
+		BarrierPassword: onboardingUserPIN,
+		SealerBackend:   "passphrase",
+	})
+}
+
+// Provisioning failed on a new installation: the next start asks for it
+// again, and one run there finishes it.
+func TestApp_Startup_FailedProvisioning(t *testing.T) {
+	newInstallation(t)
+	app, stop := startApp(t)
+	app.setupWizardService.SetInitDataDirFunc(func() error { return errOnboardingSave })
+	res, err := provision(app)
+	require.NoError(t, err)
+	require.False(t, res.Success)
+	stop()
+
+	app, stop = startApp(t)
+	state, err := app.setupWizardService.GetStartupState()
+	require.NoError(t, err)
+	assert.Equal(t, "so_provisioning", state.EnterpriseWizardMode)
+	res, err = provision(app)
+	require.NoError(t, err)
+	require.True(t, res.Success, "errors: %v", res.Errors)
+	stop()
+
+	app, _ = startApp(t)
+	state, err = app.setupWizardService.GetStartupState()
+	require.NoError(t, err)
+	assert.Equal(t, "user_onboarding", state.EnterpriseWizardMode)
+	assert.True(t, state.SOPINSet)
+}
+
+// newInstallation gives the test an environment in which xKey never ran.
+func newInstallation(t *testing.T) {
+	t.Helper()
 	isolateAppEnv(t)
 	// The storage engine takes only a directory that is empty or its own.
 	engine, err := xkmssdk.StorageOpenEngine(xkmssdk.StorageEngineConfig{
@@ -61,23 +109,6 @@ func provisionedApp(t *testing.T) (app *App, stop func()) {
 	})
 	require.NoError(t, err)
 	require.NoError(t, engine.Close())
-
-	app, stop = startApp(t)
-	// The first run opens the PIN service in its data directory step, which
-	// comes after the SO PIN step; the second run sets the SO PIN.
-	var res *services.SetupResult
-	for range 2 {
-		res, err = app.setupWizardService.ApplySOProvisioning(&services.SetupChoices{
-			Mode:            "standalone",
-			SOPin:           onboardingSOPIN,
-			StorageType:     "barrier",
-			BarrierPassword: onboardingUserPIN,
-			SealerBackend:   "passphrase",
-		})
-		require.NoError(t, err)
-	}
-	require.True(t, res.Success, "errors: %v", res.Errors)
-	return app, stop
 }
 
 func onboard(app *App) (*services.SetupResult, error) {

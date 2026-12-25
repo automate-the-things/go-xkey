@@ -390,6 +390,10 @@ var (
 	// User PIN than the one given now.
 	errSetupUserPINDiffers = errors.New("setup_wizard: another User PIN is already set; choose manual setup and enter the User PIN of the earlier run")
 
+	// errSetupSOPINDiffers indicates that an earlier provisioning run set
+	// another SO PIN than the one given now.
+	errSetupSOPINDiffers = errors.New("setup_wizard: another SO PIN is already set; enter the SO PIN that is already set and run provisioning again")
+
 	// ErrSetupSOPINRequired indicates that an SO PIN is required for setup.
 	ErrSetupSOPINRequired = errors.New("setup_wizard: SO PIN is required")
 

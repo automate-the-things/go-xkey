@@ -1512,6 +1512,20 @@ func (s *SetupWizardService) findBarrier(choices *SetupChoices) (bool, error) {
 	return exists, nil
 }
 
+// setSOPIN sets the SO PIN, or accepts the one that an earlier run set when it
+// is the same: the policy HMAC is keyed with it. It returns
+// errSetupSOPINDiffers when another SO PIN is set.
+func (s *SetupWizardService) setSOPIN(soPIN string) error {
+	err := s.pinSvc.SetSOPIN("", soPIN)
+	if !errors.Is(err, qrdbsdk.ErrPINAlreadySet) {
+		return err
+	}
+	if verifyErr := s.pinSvc.VerifySOPIN(soPIN); verifyErr != nil {
+		return errors.Join(errSetupSOPINDiffers, verifyErr)
+	}
+	return nil
+}
+
 // setUserPIN sets the User PIN, or accepts the one that an earlier run set
 // when it is the same. It returns errSetupUserPINDiffers when another PIN is
 // set: the lock screen would go on asking for that one.
@@ -1666,8 +1680,8 @@ func (s *SetupWizardService) GetStartupState() (result *StartupState, retErr err
 	return state, nil
 }
 
-// provisioningStopped marks a provisioning run failed because its policy could
-// not be stored, and says what a second run finds already done. The caller
+// provisioningStopped marks a provisioning run failed because a step failed or
+// its policy could not be stored, and says what a second run finds already done. The caller
 // returns before it writes the policy HMAC: that file is what moves the next
 // launch on to user onboarding.
 func provisioningStopped(result *SetupResult, soPINSet, barrierInitialized bool) *SetupResult {
@@ -1730,25 +1744,24 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 
 	// Step 3: Configure SO PIN.
 	s.emitSOProvisioningProgress(3, "Configuring SO PIN")
-	soPINSet := false
+	soPINSet, soPINDeferred := false, false
 	if s.pinSvc != nil {
-		err := s.pinSvc.SetSOPIN("", choices.SOPin)
-		if errors.Is(err, qrdbsdk.ErrPINAlreadySet) {
-			// An earlier run set the SO PIN and failed at a later step. Go
-			// on only with that same PIN: the policy HMAC is keyed with it.
-			if err = s.pinSvc.VerifySOPIN(choices.SOPin); err != nil {
-				result.Errors = append(result.Errors, fmt.Sprintf(
-					"SO PIN setup failed: %v; enter the SO PIN that is already set and run provisioning again", err))
-				result.Success = false
-				return result, nil
-			}
-		}
-		if err != nil {
-			result.Errors = append(result.Errors,
-				fmt.Sprintf("SO PIN setup failed: %v", err))
+		err := s.setSOPIN(choices.SOPin)
+		switch {
+		case err == nil:
+			soPINSet = true
+		case errors.Is(err, errSetupSOPINDiffers):
+			result.Errors = append(result.Errors, fmt.Sprintf("SO PIN setup failed: %v", err))
+			result.Success = false
+			return result, nil
+		case errors.Is(err, ErrPINServiceNotConfigured) && s.initDataDirFunc != nil:
+			// The PIN backend is made with the data directory: set the SO PIN
+			// after step 5.
+			soPINDeferred = true
+		default:
+			result.Errors = append(result.Errors, fmt.Sprintf("SO PIN setup failed: %v", err))
 			result.Success = false
 		}
-		soPINSet = err == nil
 	} else {
 		result.Errors = append(result.Errors, "PIN service unavailable")
 		result.Success = false
@@ -1767,13 +1780,32 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 	}
 
 	// Step 5: Initialize data directory.
+	//
+	// Without an open barrier the stores would open unencrypted and stay so
+	// for the rest of the session: leave the data directory to the next run.
 	s.emitSOProvisioningProgress(5, "Initializing data directory")
-	if s.initDataDirFunc != nil {
+	dataDirReady := s.barrierSvc == nil || barrierInitialized
+	if dataDirReady && s.initDataDirFunc != nil {
 		if err := s.initDataDirFunc(); err != nil {
 			result.Errors = append(result.Errors,
 				fmt.Sprintf("data directory initialization failed: %v", err))
 			result.Success = false
+			dataDirReady = false
 		}
+	}
+	if soPINDeferred && dataDirReady {
+		if err := s.setSOPIN(choices.SOPin); err != nil {
+			result.Errors = append(result.Errors, fmt.Sprintf("SO PIN setup failed: %v", err))
+			result.Success = false
+		} else {
+			soPINSet = true
+		}
+	}
+
+	// The policy and its HMAC say that provisioning is done. Write them only
+	// when every step before them succeeded.
+	if !result.Success {
+		return provisioningStopped(result, soPINSet, barrierInitialized), nil
 	}
 
 	// Step 6: Write security policy to unified config.
@@ -1837,15 +1869,15 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 	if hmacErr := config.WritePolicyHMAC(policy, choices.SOPin, hmacPath); hmacErr != nil {
 		result.Errors = append(result.Errors,
 			fmt.Sprintf("policy HMAC write failed: %v", hmacErr))
-		result.Success = false
+		return provisioningStopped(result, soPINSet, barrierInitialized), nil
 	}
 
 	// Do NOT set SetupComplete = true; user onboarding is still required.
 	result.SetupComplete = false
 
-	// Emit the completed event only for a run that completed: the frontend
-	// reports provisioning as finished when it arrives.
-	if result.Success && s.eventEmitter != nil {
+	// Only a run that completed gets here: the frontend reports provisioning
+	// as finished when this event arrives.
+	if s.eventEmitter != nil {
 		s.eventEmitter(events.NewEvent(events.EventSOProvisioningCompleted,
 			events.SOProvisioningCompletedPayload{
 				OrganizationName: policy.OrganizationName,

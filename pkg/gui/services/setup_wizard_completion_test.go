@@ -28,6 +28,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/automate-the-things/go-xkey/pkg/config"
@@ -224,6 +225,119 @@ func TestSetupCompletion_SOProvisioning_RunAgainOtherSOPIN(t *testing.T) {
 	assert.True(t, containsSubstring(res.Errors, "enter the SO PIN that is already set"), "errors: %v", res.Errors)
 	assert.Empty(t, dirEntries(t, h.barrierDir))
 	assert.NoError(t, pinSvc.VerifySOPIN(testSOPin), "the SO PIN set first must stay")
+}
+
+// lateSOPIN gives the harness a PIN service whose backend is made with the
+// data directory, as on a new desktop. It returns the backend; open is the
+// data directory step that connects it.
+func (h *provisioningHarness) lateSOPIN(t *testing.T) (ready *PINService, open func() error) {
+	t.Helper()
+	ready = scNewPINServiceWithManager(t)
+	store, err := ready.getPINService()
+	require.NoError(t, err)
+	return ready, h.closedPINService(store)
+}
+
+// closedPINService gives the wizard a PIN service that has no backend yet.
+func (h *provisioningHarness) closedPINService(store *qrdbsdk.PINService) (open func() error) {
+	pinSvc := NewPINService()
+	h.svc.SetPINService(pinSvc)
+	return func() error { pinSvc.SetPINService(store); return nil }
+}
+
+// The PIN backend is made with the data directory: one run sets the SO PIN.
+func TestSetupCompletion_SOProvisioning_LatePINBackend(t *testing.T) {
+	h := newProvisioningHarness(t, nil)
+	ready, open := h.lateSOPIN(t)
+	h.svc.SetInitDataDirFunc(open)
+
+	res, err := h.svc.ApplySOProvisioning(provisioningChoices("passphrase"))
+	require.NoError(t, err)
+	assert.True(t, res.Success, "errors: %v", res.Errors)
+	assert.NoError(t, ready.VerifySOPIN(testSOPin))
+	assert.Equal(t, 1, h.eventCount(events.EventSOProvisioningCompleted))
+	state, err := h.svc.GetStartupState()
+	require.NoError(t, err)
+	assert.Equal(t, "user_onboarding", state.EnterpriseWizardMode)
+	assert.True(t, state.SOPINSet)
+}
+
+// A step of provisioning failed: the next start asks for provisioning again,
+// and the same choices finish it there.
+func TestSetupCompletion_SOProvisioning_StepFailsRunAgain(t *testing.T) {
+	for _, tc := range []struct {
+		name, wantErr string
+		// fail makes one step of the first run fail.
+		fail func(t *testing.T, h *provisioningHarness, open func() error)
+		// opened says whether the first run may open the data directory.
+		opened bool
+	}{
+		{"barrier", "barrier passphrase initialization failed", func(_ *testing.T, h *provisioningHarness, open func() error) {
+			h.svc.barrierSvc.SetBaseBackendFactory(func(string) (xkms.StorageBackend, error) {
+				return nil, errFakeDiskFull
+			})
+			h.svc.SetInitDataDirFunc(func() error { h.dataDirCalls++; return open() })
+		}, false},
+		{"data directory", "data directory initialization failed", func(_ *testing.T, h *provisioningHarness, _ func() error) {
+			h.svc.SetInitDataDirFunc(func() error { h.dataDirCalls++; return errFakeDiskFull })
+		}, true},
+		{"PIN backend", "SO PIN setup failed", func(_ *testing.T, h *provisioningHarness, _ func() error) {
+			h.svc.SetInitDataDirFunc(func() error { h.dataDirCalls++; return nil })
+		}, true},
+		{"policy HMAC", "policy HMAC write failed", func(t *testing.T, h *provisioningHarness, open func() error) {
+			h.svc.SetInitDataDirFunc(func() error { h.dataDirCalls++; return open() })
+			file := filepath.Join(t.TempDir(), "file")
+			require.NoError(t, os.WriteFile(file, nil, 0o600))
+			h.svc.SetConfigDir(filepath.Join(file, "xkey"))
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newProvisioningHarness(t, nil)
+			ready, open := h.lateSOPIN(t)
+			tc.fail(t, h, open)
+
+			res, err := h.svc.ApplySOProvisioning(provisioningChoices("passphrase"))
+			require.NoError(t, err)
+			assertNotProvisioned(t, h, res)
+			assert.True(t, containsSubstring(res.Errors, tc.wantErr), "errors: %v", res.Errors)
+			assert.True(t, containsSubstring(res.Errors, "run provisioning again"), "errors: %v", res.Errors)
+			assert.Equal(t, tc.opened, h.dataDirCalls > 0, "the stores open only behind an open barrier")
+
+			h.svc.SetConfigDir(h.configDir)
+			h.restart(t, nil)
+			store, err := ready.getPINService()
+			require.NoError(t, err)
+			h.svc.SetInitDataDirFunc(h.closedPINService(store))
+			res, err = h.svc.ApplySOProvisioning(provisioningChoices("passphrase"))
+			require.NoError(t, err)
+			assert.True(t, res.Success, "errors: %v", res.Errors)
+			assert.NoError(t, ready.VerifySOPIN(testSOPin))
+			assert.Equal(t, 1, h.eventCount(events.EventSOProvisioningCompleted))
+			state, err := h.svc.GetStartupState()
+			require.NoError(t, err)
+			assert.Equal(t, "user_onboarding", state.EnterpriseWizardMode)
+		})
+	}
+}
+
+// The SO PIN of an earlier run is found only when the backend opens: another
+// SO PIN stops the run before the policy is written.
+func TestSetupCompletion_SOProvisioning_LatePINBackendOtherSOPIN(t *testing.T) {
+	h := newProvisioningHarness(t, nil)
+	ready, open := h.lateSOPIN(t)
+	require.NoError(t, ready.SetSOPIN("", testSOPin))
+	h.svc.SetInitDataDirFunc(open)
+
+	choices := provisioningChoices("passphrase")
+	choices.SOPin = testSOPin + "9"
+	res, err := h.svc.ApplySOProvisioning(choices)
+	require.NoError(t, err)
+	assertNotProvisioned(t, h, res)
+	assert.True(t, containsSubstring(res.Errors, "enter the SO PIN that is already set"), "errors: %v", res.Errors)
+
+	res, err = h.svc.ApplySOProvisioning(provisioningChoices("passphrase"))
+	require.NoError(t, err)
+	assert.True(t, res.Success, "errors: %v", res.Errors)
 }
 
 func TestSetupCompletion_Onboarding_Success(t *testing.T) {
