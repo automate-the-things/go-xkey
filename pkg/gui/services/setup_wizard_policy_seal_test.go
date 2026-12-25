@@ -74,3 +74,22 @@ func TestSetupWizard_ApplySOProvisioning_NoSealWithoutSavedPolicy(t *testing.T) 
 		})
 	}
 }
+
+// Onboarding whose PIN service cannot be opened returns the reason, and does
+// not check the SO PIN.
+func TestSetupWizard_ApplyUserOnboarding_PreparerError(t *testing.T) {
+	isolateHome(t)
+	dir := t.TempDir()
+	require.NoError(t, config.WritePolicyHMAC(config.DefaultPolicy(), testSOPin, config.PolicyHMACPath(dir)))
+	backend := &wizardMockPINBackend{strategy: qrdbsdk.PINStrategySoftware}
+	tw := newTestSetupWizard(&GUIConfigData{})
+	tw.svc.SetConfigDir(dir)
+	tw.svc.SetPINService(newWizardPINService(backend))
+	SetOnboardingPreparer(tw.svc, func() error { return errNotPrepared })
+
+	result, err := tw.svc.ApplyUserOnboarding(&UserOnboardingChoices{SOPIN: testSOPin, UserPIN: testUserPin})
+
+	require.ErrorIs(t, err, errNotPrepared)
+	assert.Nil(t, result)
+	assert.Zero(t, backend.verifySOPINCalls)
+}

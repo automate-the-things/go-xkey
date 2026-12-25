@@ -12,6 +12,7 @@ import (
 
 	"github.com/automate-the-things/go-xkey/pkg/backendregistry"
 	"github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/gui/events"
 	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
@@ -397,4 +398,50 @@ func TestApp_StartupReturningUser_NoDataDirStaysLocked(t *testing.T) {
 	assert.True(t, logs.Contains("failed to resolve data dir for the unlock attempt budget"))
 	assert.True(t, app.appLockService.IsLocked())
 	assert.ErrorIs(t, app.openDataDir(), ErrDataDirInit)
+}
+
+// A provisioned installation started on a config that cannot be loaded opens
+// no PIN service and says why. Onboarding then names the config, not the SO
+// PIN, and finishes in the same App once the config is repaired.
+func TestApp_Startup_UnfinishedOnboardingConfigError(t *testing.T) {
+	_, stop := provisionedApp(t)
+	stop()
+	path := config.ConfigPath()
+	body, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(path))
+	repair := danglingUnifiedConfig(t)
+
+	app, _ := startApp(t)
+	assert.Empty(t, app.pinService.Strategy(), "no PIN service without its storage engine")
+	window, ok := app.ui.(*recordingWindow)
+	require.True(t, ok)
+	assert.Contains(t, window.Events(), string(events.EventError))
+	res, err := onboard(app)
+	require.ErrorIs(t, err, ErrConfigLoad)
+	require.ErrorIs(t, err, config.ErrConfigLoadFailed)
+	assert.Nil(t, res)
+
+	repair(string(body))
+	res, err = onboard(app)
+	require.NoError(t, err)
+	assert.True(t, res.SetupComplete, "errors: %v", res.Errors)
+	assert.True(t, app.dataReady.Load())
+}
+
+// Without a data directory the PIN service stays closed, and the log says so.
+// This guards old behaviour and passes with and without the config handling.
+func TestApp_OpenPINServiceEarly_NoDataDir(t *testing.T) {
+	isolateAppEnv(t)
+	app := NewApp(DefaultGUIConfig())
+	withoutTPM(t, app)
+	file := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+	t.Setenv("XKEY_HOME", filepath.Join(file, "home"))
+	logs := captureLog(app)
+
+	app.openPINServiceEarly()
+
+	assert.True(t, logs.Contains("failed to resolve data dir for pre-unseal PIN service"))
+	assert.Empty(t, app.pinService.Strategy())
 }

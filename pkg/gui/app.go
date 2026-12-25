@@ -982,13 +982,7 @@ func (a *App) prepareUnlock() error {
 	if err := a.resolveDataDir(); err != nil {
 		return &SentinelCauseError{Sentinel: services.ErrAppLockAttemptsUnavailable, Cause: err}
 	}
-	if _, err := a.storageEngineKind(); err != nil {
-		return err
-	}
-	if a.pinService.Strategy() == "" {
-		a.initPINService()
-	}
-	return nil
+	return a.preparePINService()
 }
 
 // initializeDataDir creates the data directory structure and opens all
@@ -2480,6 +2474,10 @@ func NewApp(cfg *GUIConfig) *App {
 	setupWizardSvc.SetBarrierService(barrierSvc)
 	setupWizardSvc.SetConfigDir(cfgDir)
 
+	// Onboarding verifies the SO PIN: open the PIN service first when startup
+	// could not load the config that names its storage engine.
+	services.SetOnboardingPreparer(setupWizardSvc, a.preparePINService)
+
 	// Wire initDataDirFunc so the wizard triggers data directory creation
 	// after the LUKS/storage decision has been made.
 	setupWizardSvc.SetInitDataDirFunc(func() error {
@@ -3443,19 +3441,35 @@ func (a *App) startupUnfinishedOnboarding() {
 }
 
 // openPINServiceEarly resolves the data directory path and opens the PIN
-// service in its own pin/ subtree. It opens no store behind the barrier.
+// service in its own pin/ subtree. It opens no store behind the barrier. When
+// the config that names the storage engine cannot be loaded, it says so and
+// opens nothing: user onboarding and an unlock both try again.
 func (a *App) openPINServiceEarly() {
-	if a.dataDir == "" {
-		if dir, err := dataDir(); err == nil {
-			a.dataDir = dir
-			if a.appLockService != nil {
-				a.appLockService.SetDataDir(dir)
-			}
-		} else {
-			a.log.Warn("failed to resolve data dir for pre-unseal PIN service", "error", err)
-		}
+	err := a.preparePINService()
+	switch {
+	case errors.Is(err, ErrConfigLoad):
+		a.log.Error("storage engine unknown: PIN service not opened", "error", err)
+		a.EmitEvent(events.NewEvent(events.EventError, map[string]string{
+			"error": "storage engine unknown: " + err.Error(),
+		}))
+	case err != nil:
+		a.log.Warn("failed to resolve data dir for pre-unseal PIN service", "error", err)
 	}
-	a.initPINService()
+}
+
+// preparePINService opens the PIN service in the data directory with the
+// configured storage engine, unless it is open.
+func (a *App) preparePINService() error {
+	if err := a.resolveDataDir(); err != nil {
+		return err
+	}
+	if _, err := a.storageEngineKind(); err != nil {
+		return err
+	}
+	if a.pinService.Strategy() == "" {
+		a.initPINService()
+	}
+	return nil
 }
 
 // startupReturningUser handles the startup sequence for a user who has
