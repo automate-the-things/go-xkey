@@ -831,10 +831,11 @@ func TestP5B_OIDCService_Login_StoreTokenSaveError(t *testing.T) {
 	})
 
 	result, err := svc.Login("test")
-	// Login should succeed even though token store save failed.
+	// Login must report that the tokens could not be stored.
 	assert.NoError(t, err)
 	require.NotNil(t, result)
-	assert.True(t, result.Success)
+	assert.False(t, result.Success)
+	assert.Contains(t, result.Error, "save fail")
 }
 
 // TestP5B_OIDCService_ApplyTemplate_NonAWSTypeDefault verifies that
