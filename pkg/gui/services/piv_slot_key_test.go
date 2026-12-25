@@ -149,6 +149,14 @@ func TestPIVSlotKey_LocalDeleteOfSlotWithOnlyAKey(t *testing.T) {
 	public, err := svc.ExportPublicKey("9d")
 	require.NoError(t, err)
 	require.Equal(t, generated.PublicKeyPEM, public)
+	// Ask the store itself: ExportCertificate reports every store error as a
+	// missing certificate.
+	_, err = xkms.ExportPIVCertificate(context.Background(), &transport.GetPIVCertificateRequest{
+		Backend: "software",
+		Slot:    "9d",
+		Format:  "pem",
+	})
+	require.ErrorIs(t, err, xkms.ErrPIVCertificateNotFound)
 
 	require.NoError(t, svc.DeleteCertificate("9d"))
 
@@ -236,7 +244,7 @@ func TestPIVSlotKey_GenerateErrors(t *testing.T) {
 
 func TestPIVSlotKey_GenerateMessageNamesTheSlot(t *testing.T) {
 	for _, tc := range []struct{ slot, format, message string }{
-		{"9c", "ca-signed", "CA-signed certificate generated in slot 9c (" + pivSlotNameMap["9c"] + ")"},
+		{"9c", "ca-signed", "CA-signed certificate generated in slot 9c (Digital Signature)"},
 		{"82", "ca-signed", "CA-signed certificate generated in slot 82 (PIV Key 82)"},
 		{"82", "public-key", "Public key generated for slot 82 (PIV Key 82)"},
 	} {

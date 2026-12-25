@@ -1,10 +1,10 @@
 # Phone as HSM — live pairing runbook
 
 > **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-12-23
-> Every command, flag, key and error text below was checked against the code on
-> 2026-12-23. **Nobody has yet run this runbook end to end with the
-> release-signed xkey-android app**, and two steps cannot be completed yet:
-> see [What is still missing](#what-is-still-missing).
+> Step 1 and the xkmsd restart in step 6 cannot be completed until the xkmsd
+> single-node install procedure is published. Steps 2 to 6 cannot be completed
+> until the xkey-android release certificate digest is published. See
+> [What is still missing](#what-is-still-missing).
 
 This runbook takes an operator from three installed products (xkmsd, the
 `xkey` CLI on a Linux desktop, and xkey-android on a phone) to a WebAuthn
@@ -22,8 +22,8 @@ phone and `alice@example.com` for the account. Use your own values.
 ## What you need
 
 - A Linux desktop with an `xkey` binary built with the `ble` tag. `make build`
-  and `make build-cli` include it; the release binaries published up to
-  23 December 2026 do not. `go version -m <binary>` prints the build's
+  and `make build-cli` include it, and so do current release binaries.
+  `go version -m <binary>` prints the build's
   `-tags` line, which must name `ble`. Without the tag, `--backend phone`
   fails with the BLE-unavailable error.
 - BlueZ running on the desktop, and `sudo` rights for `xkey fido2` (it

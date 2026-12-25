@@ -1,6 +1,6 @@
 # go-xkey roadmap
 
-> **Status: REFERENCE** · Owner: Software Department · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-23
 
 ## Mission
 
@@ -9,7 +9,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 
 ## Milestones
 
-- None yet: go-xkey's milestones are the Software Department's to open.
+None open.
 
 ## Complete
 
@@ -50,8 +50,8 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **device-policy-source** — xkey applies the stricter of its SO-sealed and the go-xkms device policy — [#45](https://github.com/automate-the-things/go-xkey/issues/45), [go-xkms#2628](https://github.com/automate-the-things/go-xkms/issues/2628), [SPEC](docs/SPEC.md#features) — open; the remote source waits for a go-xkms row
 - **authz-xkey-uid0** — audit reads authorized through go-qrdb identity and RBAC; production binds no desktop identity yet — [#2188](https://github.com/automate-the-things/go-xkms/issues/2188), [SPEC](docs/SPEC.md#features) — open
 - **xkey-sdk-only** — xkey on `sdk/go` only, every feature kept in both modes; the embedded client and five test files remain — [#2084](https://github.com/automate-the-things/go-xkms/issues/2084), [SPEC](docs/SPEC.md#features) — open
-- **phone-tcp-opt-in** — the TCP pairing transport and relay off by default; the policy fields and audit event remain — [#39](https://github.com/automate-the-things/go-xkey/issues/39), [go-xkms#2534](https://github.com/automate-the-things/go-xkms/issues/2534), [SPEC](docs/SPEC.md#features) — open
-- **e2eprobe-usb** — `cmd/e2eprobe` over USB — [go-xkms#2560](https://github.com/automate-the-things/go-xkms/issues/2560), [SPEC](docs/SPEC.md#features) — open; the USB transport waits for the go-xkms `pairingproto-usb-export` release
+- **phone-tcp-opt-in** — the TCP pairing transport and relay off by default; the policy fields and audit event remain — [#39](https://github.com/automate-the-things/go-xkey/issues/39), [#224](https://github.com/automate-the-things/go-xkey/issues/224), [SPEC](docs/SPEC.md#features) — open
+- **e2eprobe-usb** — `cmd/e2eprobe` over USB — [#226](https://github.com/automate-the-things/go-xkey/issues/226), [SPEC](docs/SPEC.md#features) — open; the USB transport waits for the go-xkms `pairingproto-usb-export` release (go-xkms#3669)
 - **docs-match-main** — every document describes what main does today — [#67](https://github.com/automate-the-things/go-xkey/issues/67), [SPEC](docs/SPEC.md#features) — open
 - **tcg-enrollment-interop** — the desktop side of IAK and IDevID enrollment against the phone's wire format — [#38](https://github.com/automate-the-things/go-xkey/issues/38), [SPEC](docs/SPEC.md#features) — open; the desktop departs from xkey-android's pinned no-EK-certificate fixture until that fixture changes
 - **oidc-dpop-hardware-key** — the AWS Console login's DPoP key on a TPM or the phone — [SPEC](docs/SPEC.md#features) — open; the TPM and phone keys wait for the go-xkms `dpop-signer` release, the phone key also for the phone message contract
@@ -64,7 +64,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 
 - **live-pairing** — one runbook and one end-to-end test for daily use of xkmsd, the desktop and the phone together — [#70](https://github.com/automate-the-things/go-xkey/issues/70), [SPEC](docs/SPEC.md#features) — blocked: first release-signed xkey-android build (xkey-android #655), go-xkms row single-node-install
 - **sbom** — a signed SBOM for every released artifact and a dependency licence check on every pull request — [#54](https://github.com/automate-the-things/go-xkey/issues/54), [SPEC](docs/SPEC.md#features) — open
-- **signed-policy-file** — the SO-signed policy file the desktop and the phone both verify — [#40](https://github.com/automate-the-things/go-xkey/issues/40), [go-xkms#2572](https://github.com/automate-the-things/go-xkms/issues/2572), [SPEC](docs/SPEC.md#features) — open
+- **signed-policy-file** — the SO-signed policy file the desktop and the phone both verify — [#40](https://github.com/automate-the-things/go-xkey/issues/40), [#225](https://github.com/automate-the-things/go-xkey/issues/225), [SPEC](docs/SPEC.md#features) — open
 - **continual-attestation** — standing from go-xkms for this machine, paired phones and agent hosts — [#72](https://github.com/automate-the-things/go-xkey/issues/72), [SPEC](docs/SPEC.md#features) — blocked: go-xkms `attestation-keeper` and `attestation-verdict-api`
 - **tpm-auto-config** — go-xkms chooses the TPM's algorithms and handles — [#73](https://github.com/automate-the-things/go-xkey/issues/73), [SPEC](docs/SPEC.md#features) — blocked: go-xkms `tpm-auto-configuration`
 - **tpm-simulator-tests-only** — the in-memory simulator leaves the main path; a software TPM is swtpm — [#74](https://github.com/automate-the-things/go-xkey/issues/74), [SPEC](docs/SPEC.md#features) — open

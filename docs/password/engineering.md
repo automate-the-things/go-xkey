@@ -120,8 +120,11 @@ func (s *StaticPasswordService) MovePassword(id, folderPath string) error
 // (ErrStaticPWInvalidFolderPath). Entries move one at a time; it stops at the
 // first move that fails, and the entries moved before it stay moved.
 func (s *StaticPasswordService) RenameFolder(oldPath, newPath string) error
-// DeleteFolder deletes the entries of the folder and its subfolders. It deletes
-// nothing when one of them is read-only (ErrStaticPWReadOnly).
+// DeleteFolder deletes the entries of the folder and its subfolders, then
+// removes the folder and every subfolder, empty ones included. It deletes
+// nothing when one of the entries is read-only (ErrStaticPWReadOnly). When a
+// subfolder cannot be removed, the others are still removed and the error is
+// returned.
 func (s *StaticPasswordService) DeleteFolder(folderPath string) error
 
 // Backup / restore (encrypted file, GUI-only)
@@ -134,6 +137,15 @@ func (s *StaticPasswordService) OpenBackupFileDialog() (string, error)
 // package's Parser.Parse, Importer.Import, Importer.Preview and
 // ParsedEntry.ToStaticPassword take a context.Context as their first
 // argument, because each password is sealed into protected memory under it.
+//
+// With ImportOptions.ImportTOTP on, the importer creates the OATH account of an
+// entry with an otpauth URL in the store given to Importer.SetAccountStore
+// (every oath.Store fits), and counts it in TOTPImported only when it was
+// created. When it cannot be created, the password stays imported and the
+// result has an error line for that entry. The error never quotes the URL or
+// its secret. The GUI service sets no account store yet, so it reports 0
+// accounts and ErrNoAccountStore for each such entry whose password it
+// imported. There is no CLI import command.
 func (s *StaticPasswordService) OpenImportFileDialog() (string, error)
 func (s *StaticPasswordService) PreviewImport(params ImportParams) (*ImportPreviewResult, error)
 // ImportPasswords with OverwriteDuplicates replaces an existing entry in place;
@@ -322,6 +334,8 @@ WebKit and object-store tags it detects).
 | `pkg/gui/services/staticpw_vault*_test.go` | GUI vault, passkey, key-factor and browser-unlock bridge |
 | `pkg/gui/services/staticpw_backup_test.go` | Encrypted backup: round trip per algorithm, salt and KDF parameters in the header, fresh salt/key/ciphertext per backup, wrong password, legacy unsalted file refused, header tampering (salt, costs, version, nonce, AAD) |
 | `pkg/pwimport/*_test.go` | KDBX/CSV/XML parsers |
+| `pkg/pwimport/importer_test.go` | The importer: format detection, duplicates, overwrite, preview, target folder |
+| `pkg/pwimport/importer_test.go` | The OATH accounts of an import: created and counted, invalid URL, existing account kept, store error not quoted, no account store |
 | `test/integration/password/` | The CLI end to end (`integration` tag) |
 
 Run them through the Makefile:
