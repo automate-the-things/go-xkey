@@ -361,11 +361,11 @@ var (
 
 	// errSetupStoragePassword indicates that encrypted storage of an earlier
 	// setup run exists and did not open with the password given.
-	errSetupStoragePassword = errors.New("setup_wizard: encrypted storage already exists and could not be opened; enter the storage password it was created with")
+	errSetupStoragePassword = errors.New("setup_wizard: encrypted storage already exists and could not be opened; choose encrypted storage and enter the password it was created with")
 
 	// errSetupStorageOtherMount indicates that the file system mounted at the
 	// xKey home is not the encrypted storage.
-	errSetupStorageOtherMount = errors.New("setup_wizard: another file system is mounted at the xKey home, so encrypted storage cannot be used there; unmount it or choose built-in encryption")
+	errSetupStorageOtherMount = errors.New("setup_wizard: another file system is mounted at the xKey home, so encrypted storage cannot be used there; unmount it, or choose built-in encryption if it holds no encrypted storage")
 
 	// errSetupStorageNotOpen indicates that encrypted storage exists but is
 	// not mounted after it was opened.

@@ -19,6 +19,7 @@ package services
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -598,8 +599,12 @@ type volumeElevator struct {
 	mounted    bool
 	// foreign is set while another file system is mounted at the mount point.
 	foreign bool
-	lockErr error
-	calls   []string
+	// sealClosed makes "luks2 seal" leave the new volume locked, and sealErr
+	// is what it returns.
+	sealClosed bool
+	sealErr    error
+	lockErr    error
+	calls      []string
 }
 
 // mountAt stands in for the mount table of the kernel.
@@ -623,7 +628,8 @@ func (e *volumeElevator) Run(args []string, stdin []byte) ([]byte, error) {
 		require.NoError(e.t, os.MkdirAll(filepath.Dir(e.path), 0o700))
 		require.NoError(e.t, os.WriteFile(e.path, []byte("container of the first run"), 0o600))
 		e.passphrase = pass
-		e.mounted = true
+		e.mounted = !e.sealClosed
+		return nil, e.sealErr
 	case "unseal":
 		if e.foreign {
 			return nil, nil // Like xkey: mounted already, password not read.
@@ -822,6 +828,108 @@ func TestSetupCompletion_ApplySetup_NotOpenAfterUnseal(t *testing.T) {
 			assert.Nil(t, res)
 			assert.Nil(t, h.svc.storagePassTag)
 			h.assertNothingWritten(t)
+		})
+	}
+}
+
+// restart gives the harness the wizard of a new process.
+func (h *provisioningHarness) restart(t *testing.T, elev *volumeElevator) {
+	t.Helper()
+	old := h.svc
+	svc := &SetupWizardService{}
+	svc.SetContext(t.Context())
+	svc.SetConfigFunc(old.configFunc)
+	svc.SetConfigSaveFunc(old.configSave)
+	svc.SetEventEmitter(old.eventEmitter)
+	svc.SetInitDataDirFunc(old.initDataDirFunc)
+	svc.SetConfigDir(old.configDir)
+	svc.SetPINService(newWizardPINService(h.pin))
+	svc.SetTPMService(old.tpmSvc)
+	barrierSvc := NewBarrierService(h.barrierDir, slog.Default())
+	barrierSvc.SetContext(t.Context())
+	svc.SetBarrierService(barrierSvc)
+	storageSvc := NewStorageService()
+	storageSvc.SetElevator(elev)
+	svc.SetStorageService(storageSvc)
+	h.svc = svc
+}
+
+// A run stopped after it had created the volume. The run after a restart
+// chooses built-in encryption: it writes nothing while the volume is locked,
+// and goes on when the volume is open.
+func TestSetupCompletion_ApplySetup_BarrierChoiceWithVolume(t *testing.T) {
+	h, elev := newVolumeHarness(t)
+	created := volumeChoices(testVolumePass)
+	elev.sealClosed = true
+	_, err := h.svc.ApplySetup(created)
+	require.ErrorIs(t, err, errSetupStorageNotOpen)
+	require.Equal(t, []string{"seal"}, elev.calls)
+
+	elev.calls = nil
+	h.restart(t, elev)
+	barrier := provisioningChoices("passphrase")
+	res, err := h.svc.ApplySetup(barrier)
+	require.ErrorIs(t, err, errSetupStoragePassword)
+	assert.Nil(t, res)
+	assert.False(t, elev.mounted)
+	h.assertNothingWritten(t)
+
+	storageSvc := h.svc.storageSvc
+	h.svc.SetStorageService(nil)
+	_, err = h.svc.ApplySetup(barrier)
+	require.ErrorIs(t, err, errSetupStorageNotOpen)
+	h.assertNothingWritten(t)
+	h.svc.SetStorageService(storageSvc)
+
+	elev.mounted, elev.calls = true, nil
+	res, err = h.svc.ApplySetup(barrier)
+	require.NoError(t, err)
+	assert.True(t, res.SetupComplete, "errors: %v", res.Errors)
+	assert.Empty(t, elev.calls, "an open volume stays open")
+	assert.Nil(t, h.svc.storagePassTag)
+}
+
+// A home on a file system of its own takes built-in encryption, unless a
+// volume lies in it.
+func TestSetupCompletion_ApplySetup_BarrierChoiceOnOtherMount(t *testing.T) {
+	h, elev := newVolumeHarness(t)
+	elev.foreign = true
+	writeTestFile(t, elev.path, "container of an earlier run")
+	_, err := h.svc.ApplySetup(provisioningChoices("passphrase"))
+	require.ErrorIs(t, err, errSetupStorageOtherMount)
+	h.assertNothingWritten(t)
+
+	require.NoError(t, os.Remove(elev.path))
+	h.restart(t, elev)
+	res, err := h.svc.ApplySetup(provisioningChoices("passphrase"))
+	require.NoError(t, err)
+	assert.True(t, res.SetupComplete, "errors: %v", res.Errors)
+	assert.Empty(t, elev.calls)
+}
+
+// Creating the volume left a container that is not open: setup stops before
+// it writes a PIN or a barrier, and the next run opens that container.
+func TestSetupCompletion_ApplySetup_CreateLeavesVolumeClosed(t *testing.T) {
+	for _, sealErr := range []error{nil, errFakeDiskFull} {
+		t.Run(fmt.Sprintf("error=%v", sealErr), func(t *testing.T) {
+			h, elev := newVolumeHarness(t)
+			elev.sealClosed, elev.sealErr = true, sealErr
+			res, err := h.svc.ApplySetup(volumeChoices(testVolumePass))
+			if sealErr == nil {
+				require.ErrorIs(t, err, errSetupStorageNotOpen)
+			} else {
+				require.ErrorIs(t, err, sealErr)
+			}
+			assert.Nil(t, res)
+			assert.Nil(t, h.svc.storagePassTag)
+			h.assertNothingWritten(t)
+
+			elev.calls = nil
+			h.restart(t, elev)
+			res, err = h.svc.ApplySetup(volumeChoices(testVolumePass))
+			require.NoError(t, err)
+			assert.True(t, res.SetupComplete, "errors: %v", res.Errors)
+			assert.Equal(t, []string{"unseal"}, elev.calls)
 		})
 	}
 }

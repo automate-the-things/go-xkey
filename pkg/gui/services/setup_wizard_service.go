@@ -131,6 +131,11 @@ type SetupChoices struct {
 	AllowConfigureExtension bool `json:"allow_configure_extension"`
 }
 
+// wantsVolume reports whether the choices ask for a LUKS volume.
+func (c *SetupChoices) wantsVolume() bool {
+	return c.StorageType == "luks" && c.EnableStorage
+}
+
 // SetupResult describes the outcome of applying wizard choices.
 type SetupResult struct {
 	Success       bool     `json:"success"`
@@ -684,31 +689,54 @@ func setupVolumeMounted(vol *luks.Volume) (bool, error) {
 }
 
 // openExistingStorage makes the LUKS volume of an earlier setup run usable
-// again with passphrase. It returns false when there is no volume. It never
-// creates, formats or overwrites one, and returns an error when the
-// passphrase does not open the volume that exists.
+// again, whatever storage this run chooses: a locked one must not get state
+// written beneath its mount point. It returns false when there is no volume.
+// It never creates, formats or overwrites one, and returns an error when the
+// storage passphrase does not open the volume that exists.
 //
 // The container file lies beneath the mount point, so a mounted volume is
 // looked for first: its file cannot be seen.
-func (s *SetupWizardService) openExistingStorage(passphrase string) (bool, error) {
+func (s *SetupWizardService) openExistingStorage(choices *SetupChoices) (bool, error) {
 	vol, err := luks.NewVolume()
 	if err != nil {
 		// Without a home there is no volume; CreateVolume reports the cause.
 		return false, nil
 	}
-	mounted, err := setupVolumeMounted(vol)
-	if err != nil {
-		return false, err
+	chosen := choices.wantsVolume()
+	mounted, mountErr := setupVolumeMounted(vol)
+	if mountErr != nil && !errors.Is(mountErr, errSetupStorageOtherMount) {
+		return false, mountErr
 	}
-	if mounted {
+	switch {
+	case mounted && !chosen:
+		// The next steps write into the open volume. This run was given no
+		// password for it, so there is none to check or keep.
+		return true, nil
+	case mounted && s.storagePassTag != nil:
 		// A run of this session opened it: its stores may be in use there, so
 		// compare the passphrase and leave the volume open.
-		if s.storagePassTag != nil {
-			if !hmac.Equal(s.storagePassTag, s.tagStoragePass(passphrase)) {
-				return true, errSetupStoragePassword
-			}
-			return true, nil
+		if !hmac.Equal(s.storagePassTag, s.tagStoragePass(choices.StoragePass)) {
+			return true, errSetupStoragePassword
 		}
+		return true, nil
+	case !mounted:
+		exists, err := vol.Lookup()
+		if err != nil {
+			return false, &WrappedError{Msg: "setup_wizard: could not look for encrypted storage", Err: err}
+		}
+		// A home on a file system of its own may use built-in encryption, but
+		// no volume can be mounted over it.
+		if mountErr != nil && (exists || chosen) {
+			return exists, mountErr
+		}
+		if !exists {
+			return false, nil
+		}
+	}
+	if s.storageSvc == nil {
+		return true, errSetupStorageNotOpen
+	}
+	if mounted {
 		// An open volume cannot check a passphrase. Close it and open it again.
 		if err := s.storageSvc.LockVolume(); err != nil {
 			return true, &WrappedError{
@@ -716,28 +744,46 @@ func (s *SetupWizardService) openExistingStorage(passphrase string) (bool, error
 				Err: err,
 			}
 		}
-	} else {
-		exists, err := vol.Lookup()
-		if err != nil {
-			return false, &WrappedError{Msg: "setup_wizard: could not look for encrypted storage", Err: err}
-		}
-		if !exists {
-			return false, nil
-		}
 	}
-	if err := s.storageSvc.UnlockVolume(passphrase); err != nil {
+	if err := s.storageSvc.UnlockVolume(choices.StoragePass); err != nil {
 		return true, errors.Join(errSetupStoragePassword, err)
 	}
-	// The command also succeeds when it finds another mount in place.
-	mounted, err = setupVolumeMounted(vol)
+	return true, s.confirmStorageOpen(vol, choices.StoragePass)
+}
+
+// confirmStorageOpen checks that the volume is what is mounted now, and then
+// remembers the passphrase that opened it. The commands that open a volume
+// also succeed when they find another mount in place.
+func (s *SetupWizardService) confirmStorageOpen(vol *luks.Volume, passphrase string) error {
+	mounted, err := setupVolumeMounted(vol)
 	if err != nil {
-		return true, err
+		return err
 	}
 	if !mounted {
-		return true, errSetupStorageNotOpen
+		return errSetupStorageNotOpen
 	}
 	s.rememberStoragePass(passphrase)
-	return true, nil
+	return nil
+}
+
+// createStorage creates the LUKS volume of this run and opens it. The bool is
+// true when setup must stop: a container exists now and is not open, so the
+// next steps would write beneath its mount point.
+func (s *SetupWizardService) createStorage(choices *SetupChoices) (bool, error) {
+	createErr := s.storageSvc.CreateVolume(CreateVolumeParams{
+		SizeGB:     choices.StorageSizeGB,
+		Passphrase: choices.StoragePass,
+	})
+	vol, err := luks.NewVolume()
+	if err != nil {
+		return false, errors.Join(createErr, err)
+	}
+	if createErr == nil {
+		err := s.confirmStorageOpen(vol, choices.StoragePass)
+		return err != nil, err
+	}
+	exists, err := vol.Lookup()
+	return exists || err != nil, errors.Join(createErr, err)
 }
 
 // rememberStoragePass keeps a keyed hash of the passphrase that opened the
@@ -816,28 +862,24 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 
 	// Step 3: Apply LUKS encrypted storage (only for LUKS storage type).
 	s.emitProgress(3, "Creating encrypted storage")
-	if choices.StorageType == "luks" && choices.EnableStorage {
-		if s.storageSvc == nil {
-			result.Warnings = append(result.Warnings, "storage service unavailable")
-		} else {
-			exists, err := s.openExistingStorage(choices.StoragePass)
-			if err != nil {
-				// Nothing is written yet. Without the volume the next steps
-				// would write beneath its mount point.
-				return nil, err
-			}
-			if !exists {
-				params := CreateVolumeParams{
-					SizeGB:     choices.StorageSizeGB,
-					Passphrase: choices.StoragePass,
-				}
-				if err := s.storageSvc.CreateVolume(params); err != nil {
-					result.Errors = append(result.Errors, fmt.Sprintf("storage creation failed: %v", err))
-					result.Success = false
-				} else {
-					s.rememberStoragePass(choices.StoragePass)
-				}
-			}
+	exists, err := s.openExistingStorage(choices)
+	if err != nil {
+		// Nothing is written yet. Without the volume the next steps would
+		// write beneath its mount point.
+		return nil, err
+	}
+	switch {
+	case exists || !choices.wantsVolume():
+	case s.storageSvc == nil:
+		result.Warnings = append(result.Warnings, "storage service unavailable")
+	default:
+		stop, err := s.createStorage(choices)
+		if stop {
+			return nil, err
+		}
+		if err != nil {
+			result.Errors = append(result.Errors, fmt.Sprintf("storage creation failed: %v", err))
+			result.Success = false
 		}
 	}
 
@@ -924,7 +966,7 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 		// data is physically encrypted by LUKS. At wizard time the volume
 		// is already mounted, so plain filestorage on the mount point works.
 		// Runtime LUKS lifecycle (unlock/lock) is handled by app.go.
-		if choices.StorageType == "luks" && choices.EnableStorage {
+		if choices.wantsVolume() {
 			if s.storageSvc != nil {
 				status, sErr := s.storageSvc.GetStatus()
 				if sErr == nil && status.IsMounted {
@@ -1164,7 +1206,7 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 	// Step 8: Configure auto-unseal.
 	s.emitProgress(8, "Configuring auto-unseal")
 	if choices.EnableAutoUnseal {
-		if choices.StorageType == "luks" && choices.EnableStorage && choices.StoragePass != "" {
+		if choices.wantsVolume() && choices.StoragePass != "" {
 			// LUKS auto-unseal (existing logic).
 			if s.autoUnsealSvc != nil {
 				if _, err := s.autoUnsealSvc.Enable(
