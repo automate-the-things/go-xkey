@@ -1046,20 +1046,17 @@ func (s *PIVService) generateRemoteKey(client transport.Client, slot, algorithm 
 
 // --- Local operation methods ---
 
-// getLocalSlots fetches slot status from the local PIV manager.
+// getLocalSlots fetches slot status from the local PIV manager. Slots that
+// cannot be read are an error and never empty slots: a key can be in use there.
 func (s *PIVService) getLocalSlots() ([]PIVSlot, error) {
 	backend, name, err := s.chosenXKMSBackend()
-	if errors.Is(err, ErrPIVTokenNotConnected) {
-		return s.emptySlots(), nil
-	}
 	if err != nil {
 		return nil, err
 	}
 	resp, err := xkms.ListPIVSlots(s.ctx, &transport.ListPIVSlotsRequest{Backend: name})
 	if err != nil {
-		slog.Debug("PIV getLocalSlots failed", "backend", backend, "error", err)
-		// Return empty slot metadata in degraded mode.
-		return s.emptySlots(), nil
+		slog.Error("PIV getLocalSlots failed", "backend", backend, "error", err)
+		return nil, &WrappedError{Msg: "piv_service: cannot read the PIV slots of " + backend, Err: err}
 	}
 	// Remap the backend field from xkms category name back to the
 	// frontend-facing local backend ID so filtering works correctly.
