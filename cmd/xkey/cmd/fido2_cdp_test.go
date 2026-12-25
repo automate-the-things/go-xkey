@@ -186,7 +186,7 @@ func TestPersistCapturedCredential_ExistingIsNoop(t *testing.T) {
 
 // capturedCredential is a credential as Chrome reports it, with its key and
 // signature counter.
-func capturedCredential(t *testing.T, id string, pkcs8 []byte, signCount int) cdp.StoredCredential {
+func capturedCredential(t *testing.T, id string, pkcs8 []byte, signCount int64) cdp.StoredCredential {
 	t.Helper()
 	cred := cdp.StoredCredential{
 		CredentialID:         base64.StdEncoding.EncodeToString([]byte(id)),
@@ -208,12 +208,15 @@ func TestPersistCapturedCredential_CounterOnlyRises(t *testing.T) {
 	pkcs8 := newTestPKCS8EC(t)
 	require.NoError(t, d.persistCapturedCredential(capturedCredential(t, "counted", pkcs8, 2)))
 
-	for _, step := range []struct{ reported, want int }{{5, 5}, {3, 5}, {5, 5}, {0, 5}, {6, 6}} {
+	for _, step := range []struct {
+		reported int64
+		want     uint32
+	}{{5, 5}, {3, 5}, {5, 5}, {0, 5}, {6, 6}} {
 		require.NoError(t, d.persistCapturedCredential(capturedCredential(t, "counted", pkcs8, step.reported)))
 
 		stored, err := storage.Load([]byte("counted"))
 		require.NoError(t, err)
-		assert.Equal(t, uint32(step.want), stored.SignCount, "after a report of %d", step.reported)
+		assert.Equal(t, step.want, stored.SignCount, "after a report of %d", step.reported)
 		assert.Equal(t, "example.com", stored.RPID)
 		assert.Equal(t, pkcs8, stored.PrivateKeyBytes())
 	}
@@ -262,7 +265,7 @@ func TestPersistCapturedCredential_Mismatch(t *testing.T) {
 // credential take every counter of 32 bits and refuse the numbers next to it.
 func TestPersistCapturedCredential_CounterRange(t *testing.T) {
 	for _, tt := range []struct {
-		reported int
+		reported int64
 		ok       bool
 	}{{-1, false}, {0, true}, {math.MaxUint32, true}, {math.MaxUint32 + 1, false}} {
 		t.Run(fmt.Sprint(tt.reported), func(t *testing.T) {
@@ -502,7 +505,7 @@ func TestCDPDaemon_CounterSurvivesKill(t *testing.T) {
 	require.Eventually(t, func() bool { return len(chrome.credentials()) == 1 }, 10*time.Second, 10*time.Millisecond)
 	restored := chrome.credentials()[0]
 	assert.Equal(t, cred.CredentialID, restored.CredentialID)
-	assert.Equal(t, 7, restored.SignCount)
+	assert.Equal(t, int64(7), restored.SignCount)
 }
 
 // lendingStorage keeps every record it is handed or hands out.

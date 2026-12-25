@@ -56,8 +56,10 @@ type StoredCredential struct {
 	// UserHandle is the standard-base64-encoded user handle (may be empty).
 	UserHandle string
 
-	// SignCount is the current signature counter value.
-	SignCount int
+	// SignCount is the current signature counter value. It is 64 bits wide on
+	// every platform, so that a number outside the 32 bits of a WebAuthn
+	// counter arrives as it is and can be refused.
+	SignCount int64
 }
 
 // SetPrivateKey copies the standard-base64-encoded PKCS#8 private key into
@@ -119,7 +121,7 @@ type storedCredentialJSON struct {
 	RpID                 string           `json:"RpID"`
 	PrivateKey           xkms.SecretBytes `json:"PrivateKey"`
 	UserHandle           string           `json:"UserHandle"`
-	SignCount            int              `json:"SignCount"`
+	SignCount            int64            `json:"SignCount"`
 }
 
 // MarshalJSON implements json.Marshaler, exporting the protected private

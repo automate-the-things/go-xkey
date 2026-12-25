@@ -210,7 +210,7 @@ func TestBridge_CredentialAssertedEventPersists(t *testing.T) {
 	select {
 	case got := <-captured:
 		assert.Equal(t, "c2lnbmVkLWlu", got.CredentialID)
-		assert.Equal(t, 4, got.SignCount)
+		assert.Equal(t, int64(4), got.SignCount)
 	case <-bridgeTestTimeout():
 		t.Fatal("sink was not invoked for credentialAsserted event")
 	}

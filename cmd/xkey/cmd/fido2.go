@@ -1487,7 +1487,7 @@ func (d *fido2Device) persistCapturedCredential(cred cdp.StoredCredential) error
 	if d.storage == nil {
 		return ErrFIDO2CDPCaptureNoStorage
 	}
-	if cred.SignCount < 0 || int64(cred.SignCount) > math.MaxUint32 {
+	if cred.SignCount < 0 || cred.SignCount > math.MaxUint32 {
 		return &DetailError{Err: ErrFIDO2CDPCaptureCounterRange, Detail: fmt.Sprintf(": %d", cred.SignCount)}
 	}
 	signCount := uint32(cred.SignCount)
@@ -1769,7 +1769,7 @@ func (d *fido2Device) syncCredentialsToCDPVia(ctx context.Context, syncer creden
 			IsResidentCredential: sc.Discoverable,
 			RpID:                 sc.RPID,
 			UserHandle:           encodeCDPField(sc.UserID),
-			SignCount:            int(sc.SignCount),
+			SignCount:            int64(sc.SignCount),
 		}
 		encodedKey := encodeCDPSecret(pkcs8Key)
 		setErr := cdpCred.SetPrivateKey(encodedKey)
