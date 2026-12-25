@@ -20,8 +20,11 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/automate-the-things/go-xkey/pkg/nativemsg"
+	xkeytrust "github.com/automate-the-things/go-xkey/pkg/truststore"
+	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -291,4 +294,70 @@ func TestLaunchWithoutAnchorsCreatesNoTarget(t *testing.T) {
 
 	require.ErrorIs(t, err, ErrSecureBrowserNoCerts)
 	assert.NoDirExists(t, filepath.Join(baseDir, "chrome"))
+}
+
+// A launch or a rebuild that waits for another process reads the anchors after
+// the wait, so it does not bring back a certificate demoted meanwhile.
+func TestWaitingSyncUsesTheAnchorsAfterTheWait(t *testing.T) {
+	if !nssdbOutsideFIPS(t) {
+		return
+	}
+	for name, sync := range map[string]func(svc *SecureBrowserService) error{
+		"launch": func(svc *SecureBrowserService) error {
+			_, err := svc.LaunchBrowser("/usr/bin/google-chrome", "https://example.com")
+			return err
+		},
+		"rebuild": (*SecureBrowserService).Rebuild,
+	} {
+		t.Run(name, func(t *testing.T) {
+			demoted, kept := testSecureBrowserCA(t, "Demoted CA"), testSecureBrowserCA2(t)
+			dir := t.TempDir()
+			store, err := xkeytrust.Open(dir)
+			require.NoError(t, err)
+			defer func() { _ = store.Close() }()
+			for _, cert := range []*x509.Certificate{demoted, kept} {
+				require.NoError(t, store.AddCertificateWithOptions(cert, &truststore.AddCertificateOptions{Purpose: truststore.PurposeUserCA}))
+			}
+			svc, baseDir := newTestSecureBrowserService(t, nil)
+			svc.trustService.SetStore(store)
+
+			unlock, err := xkeytrust.LockDir(baseDir)
+			require.NoError(t, err)
+			done := make(chan error, 1)
+			go func() { done <- sync(svc) }()
+			select {
+			case <-done:
+				t.Fatal("the sync did not wait for the lock")
+			case <-time.After(200 * time.Millisecond):
+			}
+
+			// The CLI has a store of its own over the same files.
+			other, err := xkeytrust.Open(dir)
+			require.NoError(t, err)
+			require.NoError(t, other.SetPurpose(truststore.Fingerprint(demoted), truststore.PurposeSynced))
+			require.NoError(t, other.Close())
+			require.NoError(t, unlock())
+
+			require.NoError(t, <-done)
+			assert.Equal(t, map[string]struct{}{expectedCertLabel(kept): {}}, targetLabels(t, svc, nativemsg.BrowserChrome))
+		})
+	}
+}
+
+func TestSyncWithoutLockIsRefused(t *testing.T) {
+	cert := testSecureBrowserCA(t, "Unlocked CA")
+	t.Run("base directory cannot be created", func(t *testing.T) {
+		svc, baseDir := newTestSecureBrowserService(t, []*x509.Certificate{cert})
+		require.NoError(t, os.Remove(baseDir))
+		blockPath(t, baseDir)
+		assert.ErrorIs(t, svc.Rebuild(), ErrSecureBrowserCertSync)
+	})
+	t.Run("lock cannot be opened", func(t *testing.T) {
+		svc, baseDir := newTestSecureBrowserService(t, []*x509.Certificate{cert})
+		require.NoError(t, os.Mkdir(filepath.Join(baseDir, ".lock"), 0o700))
+		_, err := svc.LaunchBrowser("/usr/bin/google-chrome", "https://example.com")
+		assert.ErrorIs(t, err, ErrSecureBrowserCertSync)
+		assert.ErrorIs(t, err, xkeytrust.ErrLock)
+		assert.NoDirExists(t, filepath.Join(baseDir, "chrome"))
+	})
 }
