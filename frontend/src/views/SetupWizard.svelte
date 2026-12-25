@@ -464,6 +464,12 @@
   }
 
   async function applySetup(): Promise<void> {
+    // Only the personal flow applies here; its passwords are on steps 4 and 5.
+    const unconfirmed = unconfirmedPassword(4) || unconfirmedPassword(5);
+    if (unconfirmed) {
+      setError(unconfirmed);
+      return;
+    }
     setApplying(true);
     const payload = { ...choices, quick_setup: isQuickSetup };
     const { result: res, error: err } = await callBackendWithError<SetupResult>('SetupWizardService', 'ApplySetup', payload);
