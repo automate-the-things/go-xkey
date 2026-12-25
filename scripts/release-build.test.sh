@@ -7,6 +7,7 @@
 #     and each defect that must stop the release;
 #   - what it installs and builds for each variant, with stand-ins for apt-get,
 #     dpkg, go, gcc and make that record their arguments;
+#   - the C libraries it records from the linker's map and the loader;
 #   - its tag list against the Makefile, and the workflow that calls it.
 # No network, no container, and nothing is written to the checkout.
 set -uo pipefail
@@ -47,9 +48,20 @@ must mkdir -p "$BIN"
 # --- the stand-ins -----------------------------------------------------------
 
 # stand_in NAME reads the body of a shell script from standard input.
+# Each has map, which copies $WORK/map to the file that a linker flag in its
+# argument names, as the linker would write it.
 # shellcheck disable=SC2329 # must calls it
 stand_in() {
-	{ printf '#!/bin/sh\n' && cat; } >"${BIN:?}/${1:?}" && chmod +x "${BIN:?}/${1:?}"
+	{
+		cat <<'EOF' && cat
+#!/bin/sh
+map() {
+	case $1 in *-Wl,-Map=*) ;; *) return 0 ;; esac
+	to=${1#*-Wl,-Map=}
+	[ ! -e "$WORK/map" ] || cp "$WORK/map" "${to%%\'*}"
+}
+EOF
+	} >"${BIN:?}/${1:?}" && chmod +x "${BIN:?}/${1:?}"
 }
 
 # go: `go build` and every command that changes something are recorded, and
@@ -61,6 +73,7 @@ case "$1 ${2:-}" in
 "list -m") echo example.test/m ;;
 "build "*)
 	{ echo "GOFIPS140=${GOFIPS140:-} CGO_ENABLED=${CGO_ENABLED:-}"; printf '%s\n' "$@"; } >"$WORK/calls"
+	map "$*"
 	while [ $# -gt 1 ]; do
 		case $1 in -o) cp "$WORK/app" "$2" ;; esac
 		shift
@@ -77,9 +90,22 @@ cat "$WORK/archive"
 EOF
 must stand_in make <<'EOF'
 { echo "CC=${CC:-}"; printf '%s\n' "$@"; } >"$WORK/calls"
+map "$*"
 for arg; do
 	case $arg in CLI_BIN=*) cp "$WORK/app" "${arg#CLI_BIN=}" ;; esac
 done
+EOF
+# ldd answers with $WORK/loaded. For dpkg-query, libusb-1.0.a is from its own
+# package, no package has unowned.a, every other file is from libc6-dev, and
+# $WORK/fields and $WORK/usb-fields are the versions of the two.
+must stand_in ldd <<'EOF'
+cat "$WORK/loaded"
+EOF
+must stand_in dpkg-query <<'EOF'
+case $1 in
+-S) case $2 in */unowned.a) exit 1 ;; */libusb-1.0.a) echo "libusb-1.0-0-dev:amd64: $2" ;; *) echo "libc6-dev:amd64: $2" ;; esac ;;
+-W) case $4 in libusb*) cat "$WORK/usb-fields" ;; *) cat "$WORK/fields" ;; esac ;;
+esac
 EOF
 for tool in apt-get dpkg; do
 	must stand_in "$tool" <<EOF
@@ -269,6 +295,35 @@ refused "cannot read the build information"
 # --- build -------------------------------------------------------------------
 
 export TAGS=$BACKENDS VERSION=1.2.3 COMMIT=abc DATE=2026-12-25T00:00:00Z
+# recorded FILE...: what the linker and the loader say of the next build. The
+# linker took code from the files; it opened libunused.a and took nothing.
+# shellcheck disable=SC2329 # must calls it
+recorded() {
+	local file library
+	{
+		printf 'Archive member included to satisfy reference by file (symbol)\n\n'
+		for file; do
+			printf '%s(a.o)\n                              /tmp/go-link-1/000001.o (a)\n' "$WORK/lib/$file"
+		done
+		printf '\nMemory Configuration\n\nLOAD /tmp/go-link-1/go.o\nLOAD %s\nLOAD %s\n' "$WORK/lib/crt1.o" "$WORK/lib/libunused.a"
+		printf ' .text          0x0000000000401000        0x1 %s(b.o)\n' "$WORK/lib/libunused.a"
+	} >"$WORK/map"
+	{
+		printf '\tlinux-vdso.so.1 (0x00007ffd)\n\t/lib64/ld-linux-x86-64.so.2 (0x00007f00)\n'
+		for library in $GTK; do printf '\t%s => %s (0x00007f00)\n' "$library" "$WORK/lib/$library"; done
+	} >"$WORK/loaded"
+	printf 'libc6-dev\t2.36-9\tamd64\tglibc\t2.36-9\n' >"$WORK/fields"
+	printf 'libusb-1.0-0-dev\t2:1.0.26-1\tamd64\tlibusb-1.0\t2:1.0.26-1\n' >"$WORK/usb-fields"
+	mkdir -p "$WORK/doc/libc6-dev" "$WORK/doc/libusb-1.0-0-dev" "$WORK/lib"
+	printf 'GNU Lesser General\n Public License\n' >"$WORK/doc/libc6-dev/copyright"
+	printf 'License: LGPL-2.1+\n' >"$WORK/doc/libusb-1.0-0-dev/copyright"
+}
+export XKEY_DOC_DIR="$WORK/doc"
+# shellcheck source=/dev/null
+distribution=$(. /etc/os-release && printf '%s-%s' "$ID" "$VERSION_ID")
+LIBC=$'\tlibc6-dev\t2.36-9\tamd64\tglibc\t2.36-9\t'"$distribution"$'\tLGPL-2.1-or-later'
+LIBUSB=$'\tlibusb-1.0-0-dev\t2:1.0.26-1\tamd64\tlibusb-1.0\t2:1.0.26-1\t'"$distribution"$'\tLGPL-2.1-or-later'
+must recorded libc.a libusb-1.0.a
 must touch "$WORK/libusb-1.0.a"
 must cp /dev/null "$WORK/calls"
 echo "$WORK/libusb-1.0.a" >"$WORK/archive"
@@ -288,7 +343,44 @@ for variant in standard fips; do
 	has "with the version" "-X example.test/m/cmd/xkey/cmd.Version=1.2.3 -X example.test/m/cmd/xkey/cmd.Commit=abc -X example.test/m/cmd/xkey/cmd.Date=2026-12-25T00:00:00Z"
 	has "links externally" "-linkmode external -extldflags '-L"
 	hasnt "does not link statically" "-static"
+	has "with a map" "-Wl,-Map=$WORK/out/$variant.map'"
+	OUT=$(cat "$WORK/out/$variant.libraries")
+	want=$'static\tcrt1.o'"$LIBC"$'\nstatic\tlibc.a'"$LIBC"$'\nstatic\tlibusb-1.0.a'"$LIBUSB"
+	for library in $GTK; do want="$want"$'\nexternal\t'"$library$LIBC"; done
+	eq "records the static and the shared libraries" "$want" "$OUT"
 done
+
+section "build: a C library that cannot be recorded"
+good cli
+must rm -f "${WORK:?}/map"
+run build cli "$WORK/out/none"
+refused "the linker wrote no map"
+echo "LOAD /tmp/go-link-1/go.o" >"$WORK/map"
+run build cli "$WORK/out/none"
+refused "names no static library"
+must recorded unowned.a
+run build cli "$WORK/out/none"
+refused "no Debian package holds $WORK/lib/unowned.a"
+must recorded libc.a
+printf 'libother-dev\t1\tamd64\tother\t1\n' >"$WORK/fields"
+run build cli "$WORK/out/none"
+refused "no licence is recorded for the Debian source package other"
+must recorded libc.a
+echo "License: something else" >"$WORK/doc/libc6-dev/copyright"
+run build cli "$WORK/out/none"
+refused "does not name 'lesser general public license'"
+must recorded libc.a
+must rm -f "${WORK:?}/doc/libc6-dev/copyright"
+run build cli "$WORK/out/none"
+refused "crt1.o (libc6-dev) has no licence"
+
+section "build: a desktop binary with a library that is not installed"
+good standard
+must recorded libc.a libusb-1.0.a
+printf '\tlibgtk-3.so.0 => not found\n' >"$WORK/loaded"
+run build standard "$WORK/out/none"
+refused "the loader does not find libwebkit2gtk-4.1.so.0"
+must recorded libc.a libusb-1.0.a
 
 section "build: a desktop binary that fails its check"
 good standard
@@ -319,7 +411,9 @@ for arch in amd64 arm64; do
 		case $arch in arm64) cc=aarch64-linux-gnu-gcc ;; esac
 		has "with the compiler for it" "CC=$cc"$'\n'
 		has "with make build-cli" $'\n'"build-cli"$'\n'"XKEY_FIPS=$fips"$'\n'"CLI_TAGS=$BACKENDS"$'\n'
-		has "statically" "-extldflags '-static'"
+		has "statically, with a map" "-extldflags '-static -Wl,-Map=$WORK/out/$variant-$arch.map'"
+		OUT=$(cat "$WORK/out/$variant-$arch.libraries")
+		eq "records the static libraries" $'static\tcrt1.o'"$LIBC"$'\nstatic\tlibc.a'"$LIBC"$'\nstatic\tlibusb-1.0.a'"$LIBUSB" "$OUT"
 	done
 done
 
