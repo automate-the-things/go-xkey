@@ -14,6 +14,7 @@
 package oath
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -193,6 +194,57 @@ func TestCompositeStore_Add_PartitionCannotBeUsed(t *testing.T) {
 				t.Errorf("Get error = %v, want %v", err, ErrCredentialNotFound)
 			}
 		})
+	}
+}
+
+// failBackend fails to read or to add an entry.
+type failBackend struct {
+	xkms.StorageBackend
+	get, put error
+}
+
+func (b *failBackend) Get(ctx context.Context, key string) ([]byte, error) {
+	if b.get != nil {
+		return nil, b.get
+	}
+	return b.StorageBackend.Get(ctx, key)
+}
+
+func (b *failBackend) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if b.put != nil {
+		return false, b.put
+	}
+	return b.StorageBackend.PutIfAbsent(ctx, key, value)
+}
+
+// An account is not added when a barrier entry cannot be read or written, or
+// when the account has no name.
+func TestCompositeStore_Add_BackendFails(t *testing.T) {
+	releaseSecretBuffers(t)
+	backend := &failBackend{StorageBackend: xkms.NewStorageMemory()}
+	store, err := OpenStores(backend, filepath.Join(t.TempDir(), "oath.json"), partitionIDs, DefaultBackendID)
+	if err != nil {
+		t.Fatalf("OpenStores: %v", err)
+	}
+	add := func(name string) error { return store.Add(credentialOn("token1", "a", name)) }
+
+	backend.get = errors.New("test: the read fails")
+	if err := add("Alpha"); !errors.Is(err, backend.get) {
+		t.Errorf("error = %v, want %v", err, backend.get)
+	}
+	backend.get = nil
+	backend.put = errors.New("test: the write fails")
+	if err := add("Alpha"); !errors.Is(err, backend.put) {
+		t.Errorf("error = %v, want %v", err, backend.put)
+	}
+	backend.put = nil
+	if err := add(""); !errors.Is(err, ErrInvalidCredential) {
+		t.Errorf("error = %v, want %v", err, ErrInvalidCredential)
+	}
+
+	list, err := store.List()
+	if err != nil || len(list) != 0 {
+		t.Errorf("List = %d accounts, error %v, want none", len(list), err)
 	}
 }
 
