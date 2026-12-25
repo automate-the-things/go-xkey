@@ -206,6 +206,8 @@
       ...rows.filter(b => failed.has(b.id)),
     ];
     blobs = blobs.filter(b => !gone.has(b.id));
+    // What could not be deleted stays selected, so that it can be tried again.
+    selectedBlobIds = new Set([...selectedBlobIds].filter(id => !gone.has(id)));
     await loadData(true);
     deleting = false;
 
@@ -225,7 +227,6 @@
     if (deleted > 0) {
       addNotification('info', `Deleted ${deleted} sealed blob(s)`);
     }
-    selectedBlobIds = new Set();
   }
 
   async function handleSeal(): Promise<void> {

@@ -174,8 +174,10 @@ describe('Seal view', () => {
     await view.findByText('Delete (3)');
     seal.ListBlobs.mockImplementation(listBlobs);
     await bulkDelete(view, 3);
-    await waitFor(() => expect(view.getByText('Delete (0)')).toBeInTheDocument());
+    await waitFor(() => expect(get(notifications).map((n) => n.message)).toContain('Deleted 1 sealed blob(s)'));
     expect(seal.DeleteBlob.mock.calls.map(([id]) => id)).toEqual(['b1', 'b2', 'b3']);
+    // The two that failed stay selected.
+    expect(await view.findByRole('button', { name: 'Delete (2)' })).toBeInTheDocument();
     return view;
   }
 
@@ -472,6 +474,12 @@ describe('Seal view load', () => {
     await bulkDelete(view, 2);
     await waitFor(() => expect(view.queryByText('db-password')).toBeNull());
     expect(view.getByText('api-token')).toBeInTheDocument();
+
+    // It is still selected, so the next bulk delete tries only this one again.
+    await waitFor(() => expect(view.getByRole('button', { name: 'Delete (1)' })).not.toBeDisabled());
+    seal.DeleteBlob.mockClear();
+    await bulkDelete(view, 1);
+    await waitFor(() => expect(seal.DeleteBlob.mock.calls).toEqual([['b1']]));
   });
 
   it('starts no second deletion while one runs', async () => {
