@@ -183,15 +183,29 @@ func TestAWSSessionStore_RefusesKeyMaterialInAHardwareSession(t *testing.T) {
 	}
 }
 
-// loginWithAWSKeyHolder runs runAWSLogin with holder and returns the stored
-// session as raw JSON members.
+// loginWithAWSKeyHolder runs runAWSLogin and returns the stored session as raw
+// JSON members. The login's result names the key of holder, unless holder is
+// nil: aws.Login takes a hardware kind only from a holder of its own package.
 func loginWithAWSKeyHolder(t *testing.T, holder aws.KeyHolder) map[string]any {
 	t.Helper()
 	h := newAWSLoginHarness(t, awsTokenHandler("test-access-key", "refresh-1"))
 	login := awsLogin // the harness restores the original
 	awsLogin = func(ctx context.Context, opts aws.LoginOptions, onAuthURL func(string)) (*aws.LoginResult, error) {
-		opts.KeyHolder = holder
-		return login(ctx, opts, onAuthURL)
+		result, err := login(ctx, opts, onAuthURL)
+		if err != nil || holder == nil {
+			return result, err
+		}
+		held, ref, err := holder.LoginKey(ctx)
+		if err != nil {
+			return nil, err
+		}
+		thumbprint, err := aws.Thumbprint(held.PublicKey)
+		if err != nil {
+			return nil, err
+		}
+		result.Key, result.DPoPKey = held.Key, nil
+		result.KeyKind, result.KeyRef, result.KeyThumbprint = holder.Kind(), ref, thumbprint
+		return result, nil
 	}
 
 	dir := filepath.Join(t.TempDir(), "session")

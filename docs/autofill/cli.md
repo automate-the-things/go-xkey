@@ -108,14 +108,14 @@ unreadable settings file fails with `ErrAppAccessLoadFailed`. Unlike the GUI,
 | `--no-barrier` | `false` | Plain file storage, no encryption (testing/development) |
 | `--auto-lock-minutes` | `15` | Inactivity lock timeout (`0` disables) |
 | `--pin-state` | | PIN state directory path |
-| `--no-auth` | `false` | Disable CTAP2 authentication for autofill (credentials returned without PIN/touch) |
+| `--no-auth` | `false` | Disable CTAP2 authentication for autofill (credentials returned without PIN/touch). Ignored with a warning when the enterprise policy requires authentication. When the policy does not require it but sets `user_can_configure_extension` to `false`, `serve` refuses to start (`ErrServeNoAuthRefused`) |
 | `--no-pairing` | `false` | No effect on `serve`, which only logs it: the browser starts `xkey extension host`, which does the pairing check (`xkey extension host --no-pairing` turns it off) |
 | `--so-pin-stdin` | `false` | Read the SO PIN from stdin, to verify a sealed enterprise policy (no `--so-pin` value flag exists, deliberately — see `xkey pin --help`) |
-| `--tpm-device` | `$TPM_DEVICE_PATH` or `/dev/tpmrm0` | TPM device for the `tpm2` barrier strategy; a software TPM (swtpm) is named by its socket path |
+| `--tpm-device` | `$TPM_DEVICE_PATH` or `/dev/tpmrm0` | TPM device for the `tpm2` barrier strategy; a software TPM (swtpm) is named by its socket path (`*.sock`), its address `tcp://host:port`, or its device path |
 
 The barrier password comes from, in order, `--barrier-password-stdin`,
 `--barrier-password-file`, `XKEY_BARRIER_PASSWORD`, and a no-echo prompt when
-stdin is a terminal (`cmd/xkey/cmd/extension_serve.go:729`). There is no
+stdin is a terminal (`cmd/xkey/cmd/extension_serve.go:739`). There is no
 `--barrier-password` value flag.
 
 The barrier strategy is read from the stored root key:
@@ -141,7 +141,11 @@ only after it verifies with the SO PIN (`--so-pin-stdin` or `XKEY_SO_PIN`).
 With no SO PIN, `serve` starts with the built-in default policy and logs a
 warning; the sealed policy, including its domain lists, is not applied. A
 wrong SO PIN or an unverifiable policy stops the command
-(`ErrServePolicyRefused`).
+(`ErrServePolicyRefused`). The default policy requires authentication, so
+`--no-auth` is ignored under it. A verified policy that does not require
+authentication lets `--no-auth` turn it off, unless it sets
+`user_can_configure_extension` to `false`: then the command stops
+(`ErrServeNoAuthRefused`); start without the flag.
 
 The global `--socket` defaults to `$XKEY_HOME/run/xkey.sock` when `XKEY_HOME`
 is set, otherwise `$XDG_RUNTIME_DIR/xkey/xkey.sock`. Without

@@ -22,12 +22,26 @@ import (
 	"time"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+
+	"github.com/automate-the-things/go-xkey/pkg/oath"
 )
+
+// ErrReadOnlyEntry reports that an import would replace a read-only entry. The
+// entry is left as it is.
+var ErrReadOnlyEntry = errors.New("pwimport: existing entry is read-only")
+
+// AccountStore receives the OATH accounts an import creates. Add must refuse an
+// account that exists already with oath.ErrCredentialExists. Every oath.Store
+// is an AccountStore.
+type AccountStore interface {
+	Add(cred *oath.Credential) error
+}
 
 // Importer handles importing passwords from various formats.
 type Importer struct {
-	parsers map[string]Parser
-	store   xkms.StaticPasswordStore
+	parsers  map[string]Parser
+	store    xkms.StaticPasswordStore
+	accounts AccountStore
 }
 
 // NewImporter creates a new importer with the given password store.
@@ -43,6 +57,13 @@ func NewImporter(store xkms.StaticPasswordStore) *Importer {
 	imp.RegisterParser(NewKDBXParser())
 
 	return imp
+}
+
+// SetAccountStore sets the store that receives the OATH accounts of imported
+// entries when ImportOptions.ImportTOTP is on. Without one, each entry with an
+// otpauth URL is reported with ErrNoAccountStore. Call it before Import.
+func (i *Importer) SetAccountStore(accounts AccountStore) {
+	i.accounts = accounts
 }
 
 // RegisterParser registers a parser for a specific format.
@@ -118,6 +139,10 @@ func (i *Importer) Import(ctx context.Context, opts *ImportOptions) (*ImportResu
 			})
 			continue
 		}
+		if existing != nil && existing.ID != sp.ID {
+			// Get also finds an entry by its name: this one is another entry.
+			existing = nil
+		}
 		if existing != nil {
 			if opts.SkipDuplicates {
 				result.Skipped++
@@ -131,19 +156,9 @@ func (i *Importer) Import(ctx context.Context, opts *ImportOptions) (*ImportResu
 				})
 				continue
 			}
-			// Overwrite: delete existing first, then update.
-			if err := i.store.ForceDelete(sp.ID); err != nil {
-				result.Failed++
-				result.Errors = append(result.Errors, ImportError{
-					EntryName: sp.Name,
-					Error:     fmt.Sprintf("failed to delete existing: %v", err),
-				})
-				continue
-			}
 		}
 
-		// Add the new entry.
-		if err := i.store.Add(sp); err != nil {
+		if err := i.save(sp, existing); err != nil {
 			result.Failed++
 			result.Errors = append(result.Errors, ImportError{
 				EntryName: sp.Name,
@@ -154,8 +169,14 @@ func (i *Importer) Import(ctx context.Context, opts *ImportOptions) (*ImportResu
 
 		result.Imported++
 
-		// Track TOTP imports.
 		if entry.HasTOTP && opts.ImportTOTP {
+			if err := i.createAccount(entry.TOTPURL); err != nil {
+				result.Errors = append(result.Errors, ImportError{
+					EntryName: sp.Name,
+					Error:     err.Error(),
+				})
+				continue
+			}
 			result.TOTPImported++
 		}
 	}
@@ -163,6 +184,75 @@ func (i *Importer) Import(ctx context.Context, opts *ImportOptions) (*ImportResu
 	result.Duration = time.Since(startTime)
 
 	return result, nil
+}
+
+// save stores sp, replacing existing when it is not nil. The store replaces an
+// entry in one guarded write, so a failed write keeps the existing entry. A
+// read-only entry is refused with ErrReadOnlyEntry.
+func (i *Importer) save(sp, existing *xkms.StaticPassword) error {
+	if existing == nil {
+		return i.store.Add(sp)
+	}
+	if existing.ReadOnly {
+		return ErrReadOnlyEntry
+	}
+	err := i.store.Update(sp)
+	if errors.Is(err, xkms.ErrStaticPasswordReadOnly) {
+		// The entry became read-only after it was read.
+		return ErrReadOnlyEntry
+	}
+	return err
+}
+
+// createAccount creates the OATH account that uri describes. The returned error
+// never holds uri or its secret.
+func (i *Importer) createAccount(uri string) error {
+	if i.accounts == nil {
+		return ErrNoAccountStore
+	}
+	cred, err := oath.ParseURI(uri)
+	if err != nil {
+		return accountError(err)
+	}
+	if err := i.accounts.Add(cred); err != nil {
+		// Only this error proves that the store did not keep cred, so only
+		// here may its protected secret be released.
+		if errors.Is(err, oath.ErrCredentialExists) {
+			if clearErr := cred.SetSecret(nil); clearErr != nil {
+				return accountError(clearErr)
+			}
+		}
+		return accountError(err)
+	}
+	return nil
+}
+
+// accountErrors are the causes accountError names.
+var accountErrors = []error{
+	oath.ErrCredentialExists,
+	oath.ErrInvalidURI,
+	oath.ErrInvalidSecret,
+	oath.ErrInvalidType,
+	oath.ErrInvalidAlgorithm,
+	oath.ErrInvalidDigits,
+	oath.ErrInvalidPeriod,
+	oath.ErrInvalidCredential,
+	oath.ErrAlgorithmNotFIPSApproved,
+	oath.ErrSecretTooShortForFIPS,
+	oath.ErrProtectedMemory,
+	oath.ErrStoreNotInitialized,
+	oath.ErrStoreClosed,
+}
+
+// accountError returns ErrAccountNotCreated with the known cause of err. It
+// keeps nothing else of err, whose text could quote the URL or the secret.
+func accountError(err error) error {
+	for _, known := range accountErrors {
+		if errors.Is(err, known) {
+			return &SentinelCauseError{Sentinel: ErrAccountNotCreated, Cause: known}
+		}
+	}
+	return ErrAccountNotCreated
 }
 
 // Preview parses the file and returns the entries without storing them.

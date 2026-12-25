@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -485,9 +486,10 @@ func (s *OIDCService) AddProvider(entry *OIDCProviderEntry) error {
 		entry.RedirectURL = s.callback.RedirectURL()
 	}
 
+	previous := maps.Clone(s.providers)
 	cpy := *entry
 	s.providers[entry.Name] = &cpy
-	return s.saveProviders()
+	return s.saveProvidersOrRestore(previous)
 }
 
 // applyTemplate applies defaults from a builtin template to the entry,
@@ -545,6 +547,8 @@ func (s *OIDCService) UpdateProvider(name string, entry *OIDCProviderEntry) erro
 		return ErrOIDCProviderNotFound
 	}
 
+	previous := maps.Clone(s.providers)
+
 	// If renaming, remove old key.
 	if entry.Name != name {
 		delete(s.providers, name)
@@ -552,7 +556,7 @@ func (s *OIDCService) UpdateProvider(name string, entry *OIDCProviderEntry) erro
 
 	cpy := *entry
 	s.providers[cpy.Name] = &cpy
-	return s.saveProviders()
+	return s.saveProvidersOrRestore(previous)
 }
 
 // DeleteProvider removes a provider and stops any running refresh for it.
@@ -573,8 +577,9 @@ func (s *OIDCService) DeleteProvider(name string) error {
 		return ErrOIDCProviderNotFound
 	}
 
+	previous := maps.Clone(s.providers)
 	delete(s.providers, name)
-	return s.saveProviders()
+	return s.saveProvidersOrRestore(previous)
 }
 
 // DiscoverProvider discovers OIDC endpoints from an issuer URL.
@@ -1896,6 +1901,18 @@ func (s *OIDCService) saveProviders() error {
 		return s.saveProvidersToBackend()
 	}
 	return s.saveProvidersToFile()
+}
+
+// saveProvidersOrRestore persists the changed provider list. When the save
+// fails, it puts previous back, so that the list shows what the next start
+// loads, and returns the error of the save.
+// Caller must hold s.providersMu for writing.
+func (s *OIDCService) saveProvidersOrRestore(previous map[string]*OIDCProviderEntry) error {
+	if err := s.saveProviders(); err != nil {
+		s.providers = previous
+		return err
+	}
+	return nil
 }
 
 // saveProvidersToBackend persists providers to the storage.Backend.

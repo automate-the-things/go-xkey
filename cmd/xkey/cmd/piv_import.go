@@ -191,9 +191,11 @@ func loadCertificateFromFile(path string) (*x509.Certificate, error) {
 }
 
 // verifyCertMatchesSlotKey verifies that the certificate's public key is the
-// public key of the key in the PIV slot. When the slot has no key xKey can
-// reach (a certificate stored on its own, or the tpm2 backend, which stores
-// certificates only), the certificate already in the slot stands in for it.
+// public key of the key in the PIV slot. When the slot is known to have no key
+// xKey can reach (a certificate stored on its own, no key store at all, or the
+// tpm2 backend, which stores certificates only), the certificate already in
+// the slot stands in for it. A key that could not be looked up or read refuses
+// the certificate: the one in the slot may be for an older key.
 func verifyCertMatchesSlotKey(cmd *cobra.Command, cfg *PIVConfig, storage xkms.PIVCertificateStorage, cert *x509.Certificate, slot xkms.PIVSlot, logger *slog.Logger) error {
 	signer, err := openPIVSlotSigner(cmd, cfg, storage, slot, logger)
 	switch {
@@ -202,7 +204,7 @@ func verifyCertMatchesSlotKey(cmd *cobra.Command, cfg *PIVConfig, storage xkms.P
 			return ErrPIVCertKeyMismatch
 		}
 		return nil
-	case errors.Is(err, ErrPIVSlotKeyNotFound), errors.Is(err, ErrPIVSoftwareKeyStoreRequiresBarrier):
+	case errors.Is(err, ErrPIVSlotKeyNotFound):
 		if certErr := verifyCertMatchesSlotCert(storage, cert, slot); certErr != nil {
 			return errors.Join(certErr, err)
 		}
@@ -212,8 +214,14 @@ func verifyCertMatchesSlotKey(cmd *cobra.Command, cfg *PIVConfig, storage xkms.P
 	}
 }
 
+// openPIVPKCS11Backend opens the token's key backend. It is a package-level
+// variable so tests can run without a token.
+var openPIVPKCS11Backend = ensurePKCS11Backend
+
 // openPIVSlotSigner opens the configured backend's key store and returns the
-// signer of the slot's key. The caller keeps ownership of storage.
+// signer of the slot's key. ErrPIVSlotKeyNotFound means the slot is known to
+// have no key, also because there is no key store; any other error means that
+// is not known. The caller keeps ownership of storage.
 func openPIVSlotSigner(cmd *cobra.Command, cfg *PIVConfig, storage xkms.PIVCertificateStorage, slot xkms.PIVSlot, logger *slog.Logger) (crypto.Signer, error) {
 	// Opening a key store sets the PIV manager's key resolver, so the manager
 	// must exist. Every command that uses its stores registers its own.
@@ -224,10 +232,17 @@ func openPIVSlotSigner(cmd *cobra.Command, cfg *PIVConfig, storage xkms.PIVCerti
 	}
 	switch cfg.Backend {
 	case PIVBackendPKCS11:
-		if err := ensurePKCS11Backend(cfg, logger); err != nil {
+		if err := openPIVPKCS11Backend(cfg, logger); err != nil {
 			return nil, err
 		}
 	case PIVBackendSoftware:
+		_, exists, err := probeSoftwarePIVKeyStore()
+		if err != nil {
+			return nil, err
+		}
+		if !exists {
+			return nil, errors.Join(ErrPIVSlotKeyNotFound, ErrPIVSoftwareKeyStoreRequiresBarrier)
+		}
 		if err := ensureSoftwarePIVKeyStore(cmd, logger); err != nil {
 			return nil, err
 		}

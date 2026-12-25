@@ -19,11 +19,13 @@ package oath
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base32"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -109,6 +111,10 @@ var (
 	ErrProtectedMemory = errors.New("oath: protected memory allocation failed")
 )
 
+// newSecretBuffer puts a secret in protected memory. Tests replace it to make
+// the allocation fail.
+var newSecretBuffer = secure.NewBufferFromBytes
+
 // Credential represents an OATH TOTP/HOTP credential.
 type Credential struct {
 	// ID is a unique identifier for this credential.
@@ -180,7 +186,7 @@ func (c *Credential) setSecretBytes(b []byte) error {
 		c.secret = nil
 		return nil
 	}
-	buf, err := secure.NewBufferFromBytes(b)
+	buf, err := newSecretBuffer(b)
 	if err != nil {
 		secure.Wipe(b)
 		return &SentinelCauseError{Sentinel: ErrProtectedMemory, Cause: err}
@@ -222,6 +228,93 @@ func (c *Credential) Secret() ([]byte, error) {
 // HasSecret reports whether the credential holds a shared secret.
 func (c *Credential) HasSecret() bool {
 	return c != nil && c.secret != nil
+}
+
+// Destroy releases the protected memory of the secret. A caller that is done
+// with a credential it got from a Store, or that it made itself, calls it. The
+// secret cannot be read afterwards; the other fields can. Destroy may be
+// called more than once, and on nil.
+func (c *Credential) Destroy() {
+	if c != nil {
+		c.secret.Destroy()
+	}
+}
+
+// sameSecret reports whether a and b hold the same key, however its Base32
+// form is written.
+func sameSecret(a, b *Credential) (bool, error) {
+	keyA, err := a.decodedKey()
+	if err != nil {
+		return false, err
+	}
+	defer secure.Wipe(keyA)
+	keyB, err := b.decodedKey()
+	if err != nil {
+		return false, err
+	}
+	defer secure.Wipe(keyB)
+	return subtle.ConstantTimeCompare(keyA, keyB) == 1, nil
+}
+
+// decodedKey returns the key that the Base32 secret of c stands for. Texts that
+// differ only in the unused last bits stand for one key. A secret that is not
+// Base32 makes no code; its text is returned, so that an update can replace it.
+// The caller wipes the result.
+func (c *Credential) decodedKey() ([]byte, error) {
+	secret, err := c.Secret()
+	if err != nil {
+		return nil, err
+	}
+	defer secure.Wipe(secret)
+	canonical := canonicalizeSecretBytes(secret)
+	enc := base32.StdEncoding.WithPadding(base32.NoPadding)
+	key := make([]byte, enc.DecodedLen(len(canonical)))
+	n, err := enc.Decode(key, canonical)
+	if err != nil {
+		secure.Wipe(key)
+		return bytes.Clone(canonical), nil
+	}
+	return key[:n], nil
+}
+
+// clone returns a copy of c with its own secret buffer.
+func (c *Credential) clone() (*Credential, error) {
+	secret, err := c.Secret()
+	if err != nil {
+		return nil, err
+	}
+	out := *c
+	out.secret = nil
+	// setSecretBytes wipes secret.
+	if err := out.setSecretBytes(secret); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// cloneSorted returns a copy of each credential, sorted by name. When one copy
+// cannot be made, the others are released.
+func cloneSorted(creds map[string]*Credential) ([]*Credential, error) {
+	out := make([]*Credential, 0, len(creds))
+	for _, cred := range creds {
+		dup, err := cred.clone()
+		if err != nil {
+			destroyAll(out)
+			return nil, err
+		}
+		out = append(out, dup)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
+	})
+	return out, nil
+}
+
+// destroyAll releases the secret of each credential.
+func destroyAll(creds []*Credential) {
+	for _, cred := range creds {
+		cred.Destroy()
+	}
 }
 
 // credentialJSON is the persisted JSON form of Credential. It exists so the
