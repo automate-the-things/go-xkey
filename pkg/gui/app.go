@@ -164,6 +164,7 @@ type App struct {
 	sealProtectionSvc        *services.SealProtectionService
 	appLockService           *services.AppLockService
 	pkcs11Service            *services.PKCS11Service
+	tokenCerts               *tokenCertificates
 	teamService              *services.TeamService
 	certificateService       *services.CertificateService
 	securityFactorService    *services.SecurityFactorService
@@ -1009,6 +1010,9 @@ func (a *App) initializeDataDir() error {
 		return err
 	}
 	dir := a.dataDir
+	if err := services.BindImportDir(a.storageService, dir); err != nil {
+		a.log.Warn("password imports are off", "error", err)
+	}
 
 	// Get barrier backend (nil if barrier not active).
 	barrierBackend := a.barrierService.GetBackend()
@@ -1050,6 +1054,7 @@ func (a *App) initializeDataDir() error {
 	} else {
 		a.oathStore = oathStore
 		a.oathService.SetStore(oathStore)
+		services.SetImportAccountStore(a.staticPWService, oathStore)
 	}
 
 	// FIDO2 credential storage — encrypted via barrier or plain file fallback.
@@ -1760,6 +1765,37 @@ func (a *App) initLocalKeyStore(barrierBackend xkmssdk.StorageBackend) {
 	a.log.Info("local key store initialized", "barrier_active", barrierBackend != nil)
 }
 
+// tokenCertificates has the certificate store of the connected PKCS#11 token,
+// with the key backend that was opened for the same connection. The two are
+// registered with xkms one after the other, so a name alone does not show that
+// they are of one token.
+type tokenCertificates struct {
+	mu    sync.Mutex
+	keys  xkmssdk.ServiceBackend
+	store xkmssdk.PIVCertificateStorage
+}
+
+// bind records the store of the connection that keys was opened for. Without
+// both of them there is no store.
+func (c *tokenCertificates) bind(keys xkmssdk.ServiceBackend, store xkmssdk.PIVCertificateStorage) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.keys, c.store = nil, nil
+	if keys != nil && store != nil {
+		c.keys, c.store = keys, store
+	}
+}
+
+// of returns the store of the connection that keys was opened for, or nil.
+func (c *tokenCertificates) of(keys xkmssdk.ServiceBackend) xkmssdk.PIVCertificateStorage {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.keys == nil || c.keys != keys {
+		return nil
+	}
+	return c.store
+}
+
 // memoryStorageEngine is the state.storage_engine value that keeps nothing on
 // disk; the SDK exports no constant for it.
 const memoryStorageEngine xkmssdk.StorageEngineKind = "memory"
@@ -1810,10 +1846,11 @@ var pkcs11BackendFactory = func() (xkmssdk.ServiceBackendFactory, bool) {
 // registerPKCS11XKMSBackend dynamically creates and registers a PKCS#11 backend
 // with the xkms service. Called when a PKCS#11 token is connected via the admin
 // area so PIV key generation and key operations can use the hardware token.
-func (a *App) registerPKCS11XKMSBackend(libraryPath string, slotID uint, userPIN, soPin, tokenLabel string) {
+// It reports whether the backend of this token is registered.
+func (a *App) registerPKCS11XKMSBackend(libraryPath string, slotID uint, userPIN, soPin, tokenLabel string) bool {
 	if !xkmssdk.IsInitialized() {
 		a.log.Warn("cannot register PKCS#11 xkms backend: xkms not initialized")
-		return
+		return false
 	}
 
 	// YubiKey PIV rejects key generation, certificate writes, and certificate
@@ -1824,7 +1861,7 @@ func (a *App) registerPKCS11XKMSBackend(libraryPath string, slotID uint, userPIN
 	if isYubiKeyLibrary(libraryPath) && soPin == "" {
 		a.log.Error("refusing to register YubiKey PKCS#11 backend without SO PIN (management key)",
 			"library", libraryPath, "slot", slotID)
-		return
+		return false
 	}
 
 	// If a backend is already registered, close it and re-register.
@@ -1843,7 +1880,7 @@ func (a *App) registerPKCS11XKMSBackend(libraryPath string, slotID uint, userPIN
 	factory, ok := pkcs11BackendFactory()
 	if !ok {
 		a.log.Warn("PKCS#11 backend factory not registered")
-		return
+		return false
 	}
 
 	cfg := map[string]interface{}{
@@ -1869,7 +1906,7 @@ func (a *App) registerPKCS11XKMSBackend(libraryPath string, slotID uint, userPIN
 		ns, nsErr := xkmssdk.NewStoragePrefixBackend(barrierBackend, "keys/pkcs11/")
 		if nsErr != nil {
 			a.log.Warn("failed to create namespaced PKCS#11 key datastore", "error", nsErr)
-			return
+			return false
 		}
 		cfg["key_storage"] = ns
 	}
@@ -1877,7 +1914,7 @@ func (a *App) registerPKCS11XKMSBackend(libraryPath string, slotID uint, userPIN
 	kp, err := factory(cfg)
 	if err != nil {
 		a.log.Warn("failed to create PKCS#11 key provider", "error", err)
-		return
+		return false
 	}
 
 	// The factory creates the backend but doesn't authenticate.
@@ -1886,7 +1923,7 @@ func (a *App) registerPKCS11XKMSBackend(libraryPath string, slotID uint, userPIN
 	if l, ok := kp.(loginer); ok {
 		if loginErr := l.Login(); loginErr != nil {
 			a.log.Warn("failed to login to PKCS#11 token", "error", loginErr)
-			return
+			return false
 		}
 	}
 
@@ -1898,14 +1935,14 @@ func (a *App) registerPKCS11XKMSBackend(libraryPath string, slotID uint, userPIN
 		ns, nsErr := xkmssdk.NewStoragePrefixBackend(barrierBackend, "keys/certs/")
 		if nsErr != nil {
 			a.log.Warn("failed to create cert storage for PKCS#11 backend", "error", nsErr)
-			return
+			return false
 		}
 		certStore = ns
 	} else {
 		mem, memErr := xkmssdk.NewMemoryBackend()
 		if memErr != nil {
 			a.log.Warn("failed to create cert storage for PKCS#11 backend", "error", memErr)
-			return
+			return false
 		}
 		certStore = mem
 	}
@@ -1916,12 +1953,12 @@ func (a *App) registerPKCS11XKMSBackend(libraryPath string, slotID uint, userPIN
 	})
 	if ksErr != nil {
 		a.log.Warn("failed to create PKCS#11 xkms backend", "error", ksErr)
-		return
+		return false
 	}
 
 	if regErr := xkmssdk.RegisterServiceBackend("pkcs11", ks); regErr != nil {
 		a.log.Warn("failed to register PKCS#11 xkms backend", "error", regErr)
-		return
+		return false
 	}
 
 	// PIV cert storage is registered separately in the connect hook
@@ -1929,6 +1966,7 @@ func (a *App) registerPKCS11XKMSBackend(libraryPath string, slotID uint, userPIN
 
 	a.log.Info("dynamically registered PKCS#11 xkms backend",
 		"library", libraryPath, "slot", slotID)
+	return true
 }
 
 // buildXKMSBackendConfigs extracts backend-specific settings from the unified
@@ -2111,6 +2149,7 @@ func NewApp(cfg *GUIConfig) *App {
 	// Services start with nil stores (degraded mode).
 	// Stores are wired after LUKS mount decision via initializeDataDir().
 	staticPWSvc := services.NewStaticPasswordService(nil)
+	services.EndImportsOnLock(storageSvc, staticPWSvc)
 
 	// Create sealed data storage in the data directory (~/.xkey/data/sealed/).
 	// Sealed blobs are TPM-encrypted and do not need barrier protection,
@@ -2180,7 +2219,9 @@ func NewApp(cfg *GUIConfig) *App {
 
 	// Create PIV service in standalone mode by default. The remote client
 	// is set when the ConnectionService establishes a server connection.
-	pivSvc := services.NewPIVService(nil, "software")
+	pkcs11Svc := services.NewPKCS11Service()
+	tokenCerts := new(tokenCertificates)
+	pivSvc := services.NewPIVService(nil, "software", services.WithPKCS11Tokens(pkcs11Svc, tokenCerts.of))
 
 	// Create security factor service. Proxies auth factor REST API calls to the
 	// connected platform server. The PIV service is passed for smartcard support.
@@ -2366,7 +2407,8 @@ func NewApp(cfg *GUIConfig) *App {
 		loginTokens:              loginTokens,
 		sealProtectionSvc:        sealProtSvc,
 		appLockService:           appLockSvc,
-		pkcs11Service:            services.NewPKCS11Service(),
+		pkcs11Service:            pkcs11Svc,
+		tokenCerts:               tokenCerts,
 		tenantService:            services.NewTenantService(),
 		agentService:             services.NewAgentService(services.WithAgentTLSFiles(agentTLSFilesFromConfig)),
 		teamService:              services.NewTeamService(),
@@ -2552,14 +2594,21 @@ func NewApp(cfg *GUIConfig) *App {
 	a.pkcs11Service.SetConnectHook(func(moduleID, libraryPath string, slotID uint, userPIN, soPin, tokenLabel string) {
 		// Dynamically register the connected PKCS#11 token as an xkms backend
 		// so PIV key generation and other operations can use it.
-		a.registerPKCS11XKMSBackend(libraryPath, slotID, userPIN, soPin, tokenLabel)
+		a.tokenCerts.bind(nil, nil)
+		var tokenKeys xkmssdk.ServiceBackend
+		if a.registerPKCS11XKMSBackend(libraryPath, slotID, userPIN, soPin, tokenLabel) {
+			var keysErr error
+			if tokenKeys, keysErr = xkmssdk.GetBackend("pkcs11"); keysErr != nil {
+				a.log.Warn("no keys for the PIV certificates of the PKCS#11 token", "error", keysErr)
+			}
+		}
 
 		// Create PKCS#11 PIV cert storage that reuses the manager's session.
 		// This reads/writes certs directly on the token (NIST SP 800-73-5).
 		mgr := a.pkcs11Service.GetManager()
 		if mgr != nil {
 			if conn, connErr := mgr.GetConnection(moduleID, slotID); connErr == nil {
-				a.registerPKCS11PIVStore(moduleID, conn, soPin, userPIN)
+				a.tokenCerts.bind(tokenKeys, a.registerPKCS11PIVStore(moduleID, conn, soPin, userPIN))
 
 				// Register the PKCS#11 token as a FIDO2 key backend by wrapping the
 				// go-xkms PKCS#11 KeyProvider via the BackendAdapter. YubiKey PIV's
@@ -2628,6 +2677,7 @@ func NewApp(cfg *GUIConfig) *App {
 		}
 		backends := make([]services.BackendInfo, 0, len(resp.Backends))
 		for _, b := range resp.Backends {
+			// The answer has no field for PIV slots, so PIV stays false.
 			backends = append(backends, services.BackendInfo{
 				ID:      b.ID,
 				Type:    b.Type,
@@ -4129,7 +4179,8 @@ func (a *App) closeIPCServer() {
 
 // newPKCS11IPCHandler builds the PKCS#11 half of the IPC handler over the
 // in-process key service. An unavailable key service yields a handler that
-// answers every key operation with ipc.ErrPKCS11Operation.
+// answers every key operation with ipc.ErrPKCS11Operation. A PIV request that
+// names no backend is for the backend chosen in the PIV service.
 func (a *App) newPKCS11IPCHandler() *services.PKCS11IPCHandler {
 	transport, err := pkcs11svc.NewEmbeddedTransport()
 	if err != nil {
@@ -4137,7 +4188,7 @@ func (a *App) newPKCS11IPCHandler() *services.PKCS11IPCHandler {
 	}
 	return services.NewPKCS11IPCHandler(transport, a.log, func() bool {
 		return a.barrierService != nil && a.barrierService.IsSealed()
-	})
+	}, a.pivService)
 }
 
 // shutdown is the Wails OnShutdown lifecycle callback.
@@ -4145,6 +4196,10 @@ func (a *App) shutdown(ctx context.Context) {
 	a.shutdownOnce.Do(func() {
 		a.log.Info("xKey GUI shutting down")
 		a.running.Store(false)
+
+		// From here on no password import begins a write. This comes before
+		// the steps that wait without a limit.
+		services.StopPasswordImports(a.staticPWService)
 
 		// Tear down any live SSH connection agents (syncs first-contact pins).
 		if a.sshConnectService != nil {
@@ -4162,6 +4217,12 @@ func (a *App) shutdown(ctx context.Context) {
 		// can run for minutes without honouring cancellation, and tearing
 		// its stores down under it is worse than a slow exit.
 		a.closeIPCServer()
+
+		// A write of a password import ends before the barrier is sealed and
+		// the volume is locked, or is given up at the time limit.
+		if err := services.ShutdownPasswordImports(a.staticPWService, importShutdownTimeout); err != nil {
+			a.log.Warn("password import did not end", "error", err)
+		}
 
 		// Each later step has its own timeout to prevent any single
 		// operation from blocking the entire shutdown sequence.
@@ -4333,6 +4394,10 @@ func (a *App) shutdown(ctx context.Context) {
 // acmeShutdownTimeout caps how long shutdown waits for cancelled ACME
 // operations to return before the TPM closes.
 const acmeShutdownTimeout = 5 * time.Second
+
+// importShutdownTimeout caps how long shutdown waits for a password import to
+// end a write. It leaves most of Quit's five seconds to the later steps.
+const importShutdownTimeout = time.Second
 
 // shutdownStep runs fn in a goroutine with a per-step timeout. If the step
 // takes longer than the timeout, it logs a warning and continues.

@@ -263,7 +263,8 @@ device name) and `--timeout` (default `1m0s`); `phone-generate` also takes
 
 `xkey auth login --server <url> --piv --slot <slot> --backend software|pkcs11`
 authenticates over mTLS using a slot's certificate instead of WebAuthn; the
-server need not be registered. The pkcs11 backend also needs the token
+server need not be registered. The server is verified before the certificate
+is used. The pkcs11 backend also needs the token
 label from `XKEY_PIV_PKCS11_TOKEN` or `piv.pkcs11_token` in the config
 file (`auth login` has no `--pkcs11-token`), and its PIN comes only from
 `XKEY_PIV_PKCS11_PIN`; the software backend takes

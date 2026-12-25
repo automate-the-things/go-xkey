@@ -142,7 +142,7 @@ persists state resolves the data directory through one chain in
 
 | Priority | Source | Notes |
 |----------|--------|-------|
-| 1 | The group's `--data-dir` flag | Only `pin`, `barrier`, `secret-service`, `acme enroll` and `acme endorse` expose one (`pin.go:140`, `barrier.go:110`, `secret_service.go:98`, `acme_enroll.go:296`, `acme_endorse.go:67`). |
+| 1 | The group's `--data-dir` flag | Only `pin`, `barrier`, `secret-service`, `acme enroll` and `acme endorse` expose one (`pin.go`, `barrier.go`, `secret_service.go`, `acme_enroll.go`, `acme_endorse.go` in `cmd/xkey/cmd`). |
 | 2 | `XKEY_DATA_DIR` env var | Used as given (cleaned), whether or not it exists. |
 | 3 | `Home.DataDir()` | `<root>/data` under the home resolved by the order above. |
 

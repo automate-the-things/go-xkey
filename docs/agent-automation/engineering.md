@@ -138,6 +138,9 @@ a no-op unless the daemon was started with `--default-password`, in which case
 it types that password; a script that loops on `xkey touch` must run the
 daemon without one.
 
+The audit record of a presence outcome is written before the outcome takes
+effect. A touch whose record cannot be written is refused.
+
 ### Presence handlers (`go-xkms/pkg/fido2/authenticator`, `pkg/presence`)
 
 `NewAuthenticator` returns `ErrUserPresenceHandlerRequired` when
@@ -145,8 +148,8 @@ daemon without one.
 
 | Handler | Constructor | Who installs it |
 |---|---|---|
-| `presence.SocketHandler` | `presence.NewSocketHandler(notifier, logger)` | `xkey fido2` (default) and the GUI; answered by a dialog or `xkey touch` |
-| `InteractiveHandler` | `NewInteractiveHandler()` | `xkey fido2 --interactive`; terminal prompts |
+| `presence.SocketHandler` | `presence.NewSocketHandler(notifier, logger)`, or `presence.NewSocketHandlerWith(makeNotifier, logger)` when the notifier needs the handler | `xkey fido2` (default) and the GUI; answered by a dialog or `xkey touch` |
+| `InteractiveHandler` | `NewInteractiveHandler()` | `xkey fido2 --interactive`, wrapped in `presence.NewAuditedHandler`; terminal prompts |
 | `AutoGrantHandler` | `NewAutoGrantHandler()` | programmatic devices only, named at their construction site |
 
 Auto-grant grants **presence**. It does not assert verification: the UV flag
@@ -405,7 +408,7 @@ Nothing new. Credentials are the authenticator's; sessions are
 
 ## Test strategy
 
-- **End to end** — `go-xkms/test/integration/logins` builds `xkey`, runs the
+- **End to end** — `test/xkmsd/logins` builds `xkey`, runs the
   daemon headlessly and drives registration and login unattended, supplying
   presence with `xkey touch` in a loop. Automation is what makes that suite
   possible, so it is also the suite that covers it.
@@ -444,8 +447,8 @@ Nothing new. Credentials are the authenticator's; sessions are
 ## Observability
 
 `--notify log` is the setting for an automated context that still wants a
-record: no dialog, but every presence event written. `--notify none` is silent
-by design.
+record: no dialog, but every presence event written. `--notify none` shows no
+prompt, but the presence audit records still go to the daemon's log.
 
 The relying party's audit trail records the login regardless — an automated
 login is not distinguishable there, and deliberately so. If you need to tell

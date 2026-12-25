@@ -35,7 +35,10 @@ import (
 	wailsruntime "github.com/automate-the-things/go-xkey/pkg/gui/wailsrt"
 	"github.com/jeremyhahn/go-enclave"
 
+	"github.com/automate-the-things/go-xkey/internal/datadir"
+	"github.com/automate-the-things/go-xkey/internal/oathcause"
 	"github.com/automate-the-things/go-xkey/pkg/audit"
+	"github.com/automate-the-things/go-xkey/pkg/oath"
 	"github.com/automate-the-things/go-xkey/pkg/pwimport"
 	"github.com/automate-the-things/go-xkey/pkg/staticpw"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
@@ -85,6 +88,15 @@ var (
 
 	// ErrStaticPWInvalidGenerateLength indicates a non-positive generate length.
 	ErrStaticPWInvalidGenerateLength = errors.New("staticpw_service: generate length must be positive")
+
+	// ErrStaticPWImportsShutDown indicates that the app is closing and takes no
+	// more password imports.
+	ErrStaticPWImportsShutDown = errors.New("staticpw_service: import refused, the app is closing")
+
+	// ErrStaticPWImportsLocked indicates that the data directory is not the one
+	// the stores were opened on: the encrypted volume is locked or is being
+	// locked, or it was created, replaced or wiped since the app started.
+	ErrStaticPWImportsLocked = errors.New("staticpw_service: import refused, the encrypted volume is locked or was replaced; unlock it or restart xKey")
 
 	// ErrStaticPWBarrierSealed indicates the barrier is sealed and passwords cannot be accessed.
 	ErrStaticPWBarrierSealed = errors.New("staticpw_service: barrier is sealed, unlock required")
@@ -162,6 +174,14 @@ type StaticPasswordService struct {
 	store    staticpw.Store
 	client   atomic.Pointer[transport.Client]
 	auditLog atomic.Pointer[audit.Logger]
+
+	// importAccounts receives the OATH accounts of a password import. Nil
+	// means there is no OATH store (see SetImportAccountStore).
+	importAccounts atomic.Pointer[pwimport.AccountStore]
+
+	// imports ends the password imports before the volume is locked, by hand
+	// (see EndImportsOnLock) or at shutdown (see ShutdownPasswordImports).
+	imports importGate
 
 	// vaultAuthenticatorOpener opens the FIDO2 authenticator a vault
 	// passkey runs on. Nil opens the attached security key over HID (see
@@ -253,8 +273,13 @@ func (s *StaticPasswordService) SetContext(ctx context.Context) {
 	s.ctx = ctx
 }
 
-// SetAuditLogger sets the audit logger for security event logging.
+// SetAuditLogger sets the audit logger for security event logging. Nil removes
+// it.
 func (s *StaticPasswordService) SetAuditLogger(l audit.Logger) {
+	if l == nil {
+		s.auditLog.Store(nil)
+		return
+	}
 	s.auditLog.Store(&l)
 }
 
@@ -1709,14 +1734,25 @@ func (s *StaticPasswordService) ImportPasswords(params ImportParams) (*ImportRes
 	if params.FilePath == "" {
 		return nil, ErrRestoreInvalidPath
 	}
+	run, err := s.imports.begin(s.getContext())
+	if err != nil {
+		return nil, err
+	}
+	defer run.end()
 	if s.store == nil {
 		return nil, ErrStaticPWStoreNotSet
 	}
 
-	importer := s.newImporter()
+	importer := pwimport.NewImporter(&gatedPasswordStore{Store: s.store, run: run})
+	if accounts := s.importAccounts.Load(); accounts != nil && *accounts != nil {
+		importer.SetAccountStore(&gatedAccountStore{
+			accounts: &auditedAccountStore{accounts: *accounts, auditLog: &s.auditLog},
+			run:      run,
+		})
+	}
 	opts := s.paramsToImportOptions(params)
 
-	result, err := importer.Import(s.getContext(), opts)
+	result, err := importer.Import(run.ctx, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -1745,7 +1781,480 @@ func (s *StaticPasswordService) GetSupportedImportFormats() []string {
 	return []string{"csv", "xml", "kdbx"}
 }
 
-// newImporter creates a new pwimport.Importer with the current store.
+// SetImportAccountStore sets the store that receives the OATH accounts of the
+// password imports svc starts from now on. Nil removes it: an import then
+// reports each entry with an otpauth URL. Each account is recorded in the audit
+// log of svc. It is a function, not a method, so that the window does not bind
+// it.
+func SetImportAccountStore(svc *StaticPasswordService, accounts pwimport.AccountStore) {
+	svc.importAccounts.Store(&accounts)
+}
+
+// StopPasswordImports makes svc refuse each new password import and each write
+// of the running ones, for good. It takes effect at once and waits for nothing;
+// a write in progress goes on (see ShutdownPasswordImports). It is a function,
+// not a method, so that the window does not bind it.
+func StopPasswordImports(svc *StaticPasswordService) {
+	svc.imports.shutdown()
+}
+
+// ShutdownPasswordImports does what StopPasswordImports does and then waits for
+// a write in progress, at most timeout; past it, it returns an error wrapping
+// context.DeadlineExceeded, and that write is told not to begin a file any more.
+// The volume cannot be locked until that write has ended. The GUI calls it before
+// the barrier is sealed and the volume is locked. It is a function, not a method,
+// so that the window does not bind it.
+func ShutdownPasswordImports(svc *StaticPasswordService, timeout time.Duration) error {
+	svc.imports.shutdown()
+	idle := svc.imports.wait(timeout)
+	svc.imports.endWait()
+	if idle {
+		return nil
+	}
+	return fmt.Errorf("staticpw_service: password import still writing after %s: %w", timeout, context.DeadlineExceeded)
+}
+
+// importGate stands between the password imports and their stores, for one rule:
+// a write that was admitted ends in the data directory its stores were opened
+// on, or it does not happen.
+//
+//   - Each write holds a handle on that directory from before it begins until it
+//     has ended. An open handle keeps a volume mounted, also against another
+//     process. The write is refused when the directory at the path is another one
+//     or on another volume, and when a volume was made but is not mounted.
+//   - The handle holds the shared lock of internal/datadir. A command that copies
+//     the data into a volume and removes the original holds the exclusive one, so
+//     nothing is saved to the original after the copy.
+//   - What unmounts, replaces or removes the directory closes the gate first and
+//     then waits for the writes in progress. Closing it stops the running
+//     imports: they write nothing more, not even when it opens again.
+//   - A wipe, a migration and a new volume end the stores. After them, and after
+//     a shutdown, no unlock and no failed lock opens the gate, only new stores.
+//
+// Order: a write counts itself under mu, releases mu, opens the handle, and only
+// then calls the store, which takes its own locks. It closes the handle before it
+// counts itself out. Nothing calls a store or waits for a write under mu.
+type importGate struct {
+	mu       sync.Mutex
+	closed   bool // the volume is locked or is being locked, or the stores ended
+	ended    bool // the directory of the stores is gone
+	home     *importHome
+	shutDown bool
+	waited   bool // the shutdown has waited for the writes in progress
+	locks    int  // locks in progress; none may open the gate for another
+	runs     map[*importRun]struct{}
+	writes   int           // writes in progress
+	idle     chan struct{} // closed when writes becomes 0; nil when nobody waits
+
+	// writeCtx ends when shutdown no longer waits for the writes in progress.
+	writeCtx context.Context
+	giveUp   context.CancelFunc
+}
+
+// homeState is what one look at the data directory found.
+type homeState struct {
+	usable bool   // the volume is mounted, or there is none
+	volume string // the volume the directory is on, empty when it is on none
+	// mountPoint is where the volume is mounted. A command that moves the data
+	// into a volume locks it for as long as it copies and removes.
+	mountPoint string
+}
+
+// importHome is the data directory the stores of the imports were opened on. A
+// nil one stands for stores that are in no directory.
+type importHome struct {
+	path string
+	// look looks at the directory open as dir, which stays open meanwhile.
+	look  func(dir *os.File) (homeState, error)
+	state homeState // when the stores were opened
+	// held is open on a directory that is on no volume, so that a directory
+	// made after its removal never looks the same. It is nil on a volume, where
+	// it would stop each lock.
+	held *os.File
+}
+
+// openImportHome returns the directory at path. It is an error when look fails
+// or does not find it usable.
+func openImportHome(path string, look func(dir *os.File) (homeState, error)) (*importHome, error) {
+	home := &importHome{path: path, look: look}
+	dir, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	if home.state, err = home.lookAt(dir); err != nil {
+		return nil, errors.Join(err, dir.Close())
+	}
+	if home.state.volume != "" {
+		return home, dir.Close()
+	}
+	home.held = dir
+	return home, nil
+}
+
+// lookAt returns the state of the directory open as dir. It is an error when the
+// directory cannot be used, and when it is not the one at the path. The open
+// directory keeps what it is on mounted, so the path is asked for last: when it
+// is the same, look spoke of it too.
+func (h *importHome) lookAt(dir *os.File) (homeState, error) {
+	state, err := h.look(dir)
+	if err != nil {
+		return state, errors.Join(ErrStaticPWImportsLocked, err)
+	}
+	if !state.usable || !sameAsPath(dir, h.path) {
+		return state, ErrStaticPWImportsLocked
+	}
+	return state, nil
+}
+
+// sameAsPath reports whether the directory open as dir is the one at path.
+func sameAsPath(dir *os.File, path string) bool {
+	info, err := dir.Stat()
+	now, nowErr := os.Stat(path)
+	return err == nil && nowErr == nil && os.SameFile(info, now)
+}
+
+// pin opens the directory with open and keeps it open until release is called.
+// It returns ErrStaticPWImportsLocked when it cannot be used, or is not the one
+// the stores were opened on: another directory, or one on another volume. It
+// opens the mount point the same way, and looks at both after they are open, so
+// that a lock taken by open covers what it finds.
+func (h *importHome) pin(open func(path string) (*os.File, error)) (release func(), err error) {
+	if h == nil {
+		return func() {}, nil
+	}
+	root, rootErr := open(h.state.mountPoint)
+	dir, err := open(h.path)
+	release = func() {
+		_ = dir.Close()
+		_ = root.Close()
+	}
+	// Without a mount point no command can be moving what is below it.
+	if err == nil && !errors.Is(rootErr, os.ErrNotExist) {
+		err = rootErr
+	}
+	var state homeState
+	if err == nil {
+		state, err = h.lookAt(dir)
+	}
+	if err != nil || state.volume != h.state.volume || h.held != nil && !sameAsPath(h.held, h.path) {
+		release()
+		return nil, ErrStaticPWImportsLocked
+	}
+	return release, nil
+}
+
+// present reports whether the directory is still at its path and can be used.
+func (h *importHome) present() bool {
+	release, err := h.pin(os.Open)
+	if err != nil {
+		return false
+	}
+	release()
+	return true
+}
+
+// release closes the handle that is kept open.
+func (h *importHome) release() {
+	if h != nil && h.held != nil {
+		_ = h.held.Close()
+	}
+}
+
+// importRun is one running import. Its ctx ends when the gate closes.
+type importRun struct {
+	gate *importGate
+	ctx  context.Context
+	stop context.CancelFunc
+}
+
+// begin returns a new import under parent, or the reason why none may run. The
+// caller calls end when the import has ended.
+func (g *importGate) begin(parent context.Context) (*importRun, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.shutDown {
+		return nil, ErrStaticPWImportsShutDown
+	}
+	if g.closed {
+		return nil, ErrStaticPWImportsLocked
+	}
+	if g.runs == nil {
+		g.runs = make(map[*importRun]struct{})
+		g.writeCtx, g.giveUp = context.WithCancel(context.Background())
+	}
+	if !g.home.present() {
+		return nil, ErrStaticPWImportsLocked
+	}
+	run := &importRun{gate: g}
+	run.ctx, run.stop = context.WithCancel(parent)
+	g.runs[run] = struct{}{}
+	return run, nil
+}
+
+// end removes the import from its gate.
+func (r *importRun) end() {
+	r.gate.mu.Lock()
+	defer r.gate.mu.Unlock()
+	r.stop()
+	delete(r.gate.runs, r)
+}
+
+// write runs fn as one write of the import, or returns
+// pwimport.ErrImportStopped without running it when the import has stopped or
+// the data directory is not the one of the stores. fn must not begin a file once
+// its context has ended.
+func (r *importRun) write(fn func(ctx context.Context) error) error {
+	g := r.gate
+	g.mu.Lock()
+	if r.ctx.Err() != nil {
+		g.mu.Unlock()
+		return pwimport.ErrImportStopped
+	}
+	g.writes++
+	home := g.home
+	g.mu.Unlock()
+
+	// Deferred before the handle is closed, so that it runs after that.
+	defer func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.writes--
+		if g.writes == 0 && g.idle != nil {
+			close(g.idle)
+			g.idle = nil
+		}
+	}()
+	release, err := home.pin(datadir.Shared)
+	if err != nil {
+		return pwimport.ErrImportStopped
+	}
+	defer release()
+	return fn(g.writeCtx)
+}
+
+// stopRuns stops each running import. The caller holds mu.
+func (g *importGate) stopRuns() {
+	for run := range g.runs {
+		run.stop()
+	}
+}
+
+// shutdown closes the gate for good.
+func (g *importGate) shutdown() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.shutDown = true
+	g.stopRuns()
+}
+
+// wait waits for the writes in progress, at most timeout, and reports whether
+// they have ended.
+func (g *importGate) wait(timeout time.Duration) bool {
+	g.mu.Lock()
+	if g.writes == 0 {
+		g.mu.Unlock()
+		return true
+	}
+	if g.idle == nil {
+		g.idle = make(chan struct{})
+	}
+	idle := g.idle
+	g.mu.Unlock()
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-idle:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
+// endWait records that the shutdown has waited, and ends the context of the
+// writes that are still in progress.
+func (g *importGate) endWait() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.waited = true
+	if g.giveUp != nil {
+		g.giveUp()
+	}
+}
+
+// beginLock closes the gate for an operation that unmounts, replaces or removes
+// the data directory, and waits for the writes in progress, at most timeout; past
+// it, it returns ErrStorageImportWriting, and the operation must not begin. It
+// does not wait again after the shutdown has waited. Each call needs one endLock.
+func (g *importGate) beginLock(timeout time.Duration) error {
+	g.mu.Lock()
+	g.locks++
+	g.closed = true
+	g.stopRuns()
+	if g.waited {
+		timeout = 0
+	}
+	g.mu.Unlock()
+
+	if g.wait(timeout) {
+		return nil
+	}
+	return ErrStorageImportWriting
+}
+
+// endLock ends the operation of beginLock. One that failed opens the gate again
+// when the stores can still be used.
+func (g *importGate) endLock(failed bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.locks--
+	if failed {
+		g.open()
+	}
+}
+
+// endStores ends the stores of the imports for good. The gate stays closed until
+// bind.
+func (g *importGate) endStores() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.dropHome()
+}
+
+// dropHome ends the stores. The caller holds mu.
+func (g *importGate) dropHome() {
+	g.closed, g.ended = true, true
+	g.home.release()
+	g.home = nil
+}
+
+// bind opens the gate for new stores in the directory at path. It stays closed
+// while a lock is in progress, and when look fails or does not find the directory
+// usable. Each later write looks at it again.
+func (g *importGate) bind(path string, look func(dir *os.File) (homeState, error)) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.dropHome()
+	home, err := openImportHome(path, look)
+	if err != nil {
+		return err
+	}
+	g.home, g.ended = home, false
+	g.closed = g.locks > 0
+	return nil
+}
+
+// unlocked opens the gate after an unlock, when the volume of the stores is back.
+// After a failed unlock, or with another volume at the path, it stays closed.
+func (g *importGate) unlocked() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.open()
+}
+
+// open opens a closed gate when the stores have not ended, no operation is in
+// progress, and the directory of the stores can be used. The caller holds mu, so
+// none begins while the directory is looked at.
+func (g *importGate) open() {
+	if g.closed && !g.ended && g.locks == 0 && g.home.present() {
+		g.closed = false
+	}
+}
+
+// gatedPasswordStore passes the writes of an import through its gate.
+type gatedPasswordStore struct {
+	staticpw.Store
+	run *importRun
+}
+
+// Add adds pw, or returns pwimport.ErrImportStopped.
+func (s *gatedPasswordStore) Add(pw *staticpw.StaticPassword) error {
+	return s.run.write(func(context.Context) error { return s.Store.Add(pw) })
+}
+
+// Update updates pw, or returns pwimport.ErrImportStopped.
+func (s *gatedPasswordStore) Update(pw *staticpw.StaticPassword) error {
+	return s.run.write(func(context.Context) error { return s.Store.Update(pw) })
+}
+
+// gatedAccountStore passes the accounts of an import through its gate.
+type gatedAccountStore struct {
+	accounts *auditedAccountStore
+	run      *importRun
+}
+
+// Add adds cred, or returns oath.ErrStoreClosed when the import has stopped. The
+// write covers the audit record too, and a refusal by the gate writes none: the
+// audit log can be on the volume that is locked by then.
+func (s *gatedAccountStore) Add(cred *oath.Credential) error {
+	err := s.run.write(func(ctx context.Context) error { return s.accounts.AddContext(ctx, cred) })
+	if errors.Is(err, pwimport.ErrImportStopped) {
+		return oath.ErrStoreClosed
+	}
+	return err
+}
+
+// auditedAccountStore records each account added to accounts in the audit log,
+// as OATHService.AddAccount does.
+type auditedAccountStore struct {
+	accounts pwimport.AccountStore
+	auditLog *atomic.Pointer[audit.Logger]
+}
+
+// AddContext adds cred and records the outcome. When the record cannot be
+// written, the error is or wraps pwimport.ErrAccountNotRecorded, for an account
+// the store keeps, or the store's error. Once ctx has ended it begins no file,
+// neither for the account, when the store has an AddContext too, nor for the
+// record.
+func (s *auditedAccountStore) AddContext(ctx context.Context, cred *oath.Credential) error {
+	var err error
+	if store, ok := s.accounts.(interface {
+		AddContext(ctx context.Context, cred *oath.Credential) error
+	}); ok {
+		err = store.AddContext(ctx, cred)
+	} else {
+		err = s.accounts.Add(cred)
+	}
+	if errors.Is(err, context.Canceled) {
+		// Only the store's own error says that it kept nothing; one of the
+		// audit log can wrap the same cause.
+		err = oath.ErrStoreClosed
+	}
+	p := s.auditLog.Load()
+	if p == nil || ctx.Err() != nil {
+		if err == nil {
+			return pwimport.ErrAccountNotRecorded
+		}
+		return err
+	}
+	entry := audit.Entry{
+		Timestamp: time.Now(),
+		Operation: audit.OpOATHCredentialCreated,
+		Success:   err == nil,
+		Details:   map[string]any{"issuer": cred.Issuer, "account": cred.AccountName},
+	}
+	if err != nil {
+		// The text of err could quote the otpauth URL, so only fixed texts
+		// go into the record.
+		cause := oathcause.Of(err)
+		if cause == nil {
+			cause = pwimport.ErrAccountNotCreated
+		}
+		entry.Error = cause.Error()
+	}
+	auditErr := (*p).Log(entry)
+	switch {
+	case auditErr == nil:
+		return err
+	case err == nil:
+		return &pwimport.SentinelCauseError{Sentinel: pwimport.ErrAccountNotRecorded, Cause: auditErr}
+	default:
+		return errors.Join(err, auditErr)
+	}
+}
+
+// newImporter creates a pwimport.Importer that reads files; ImportPasswords
+// makes its own one, whose writes go through the gate.
 func (s *StaticPasswordService) newImporter() *pwimport.Importer {
 	return pwimport.NewImporter(s.store)
 }
