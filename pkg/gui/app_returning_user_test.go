@@ -144,6 +144,47 @@ func TestApp_StartupReturningUser_UnreadableRootKeyLeavesTheConfig(t *testing.T)
 	}
 }
 
+// With a storage type that has no barrier the same failed look-up stops the
+// start too, there and where the stores are opened: they would open their file
+// fallback next to a root key that can exist.
+func TestApp_StartupReturningUser_UnreadableRootKeyStopsEveryStorageType(t *testing.T) {
+	for _, storage := range []string{"luks", "software"} {
+		t.Run(storage, func(t *testing.T) {
+			app, window := windowedAppWith(t, func(cfg *GUIConfig) { cfg.StorageType = storage })
+			require.NoError(t, SaveGUIConfig(app.config))
+			fault := errors.New("storage fault")
+			probes := 0
+			app.barrierService.SetBaseBackendFactory(func(string) (xkmssdk.StorageBackend, error) {
+				probes++
+				return nil, fault
+			})
+
+			app.startupReturningUser(context.Background())
+			t.Cleanup(func() { app.shutdown(context.Background()) })
+
+			assert.Equal(t, 1, probes, "the start stops at the first look-up")
+			assert.Contains(t, window.Events(), string(events.EventError))
+			assert.NotContains(t, window.Events(), string(events.EventBarrierLocked))
+			assert.Equal(t, storage, app.config.StorageType)
+			assert.Equal(t, storage, persistedConfig(t).StorageType)
+			assert.False(t, app.dataReady.Load())
+
+			for _, open := range []func() error{app.initializeDataDir, app.InitializeDataDir, app.PostUnlockInitialize} {
+				err := open()
+				assert.ErrorIs(t, err, ErrDataDirInit)
+				assert.ErrorIs(t, err, fault)
+			}
+			assert.False(t, app.dataDirInit)
+			assert.False(t, app.dataReady.Load())
+			assert.Nil(t, app.staticpwStore, "no store is open")
+
+			app.barrierService.SetBaseBackendFactory(app.openStore)
+			require.NoError(t, app.PostUnlockInitialize())
+			assert.True(t, app.dataReady.Load(), "the services start once the storage can be read")
+		})
+	}
+}
+
 func TestApp_StartupReturningUser_NoStorageTypeDefaultsToSealerBackend(t *testing.T) {
 	app := newReturningUserApp(t, func(cfg *GUIConfig) {
 		cfg.StorageType = ""
