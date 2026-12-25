@@ -87,7 +87,6 @@ func TestCloneDetail_NilContainersAndScalars(t *testing.T) {
 	assert.Equal(t, "s", cloneDetail("s"))
 }
 
-
 // sharedDetail has a slice that a copy of the struct would share.
 type sharedDetail struct {
 	Z    int64    `json:"z"`

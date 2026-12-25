@@ -395,7 +395,6 @@ func TestBarrierSink_KeptEventIsNotTheCallers(t *testing.T) {
 	}
 }
 
-
 // TestBarrierSink_KeptEventSharesNothing: the caller changes a kept refusal through
 // a field of a struct and through a pointer. The chain gets what it was.
 func TestBarrierSink_KeptEventSharesNothing(t *testing.T) {

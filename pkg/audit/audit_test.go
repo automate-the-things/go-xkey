@@ -1020,7 +1020,6 @@ func TestSlogLogger_KeptRefusals(t *testing.T) {
 	}
 }
 
-
 // TestSlogLogger_KeptRefusalSharesNothing: the caller changes a kept refusal
 // through a field of a struct and through a pointer. The log gets what it was, and
 // the text of an error, as for a record that was not kept.

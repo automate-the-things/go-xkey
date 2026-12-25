@@ -43,7 +43,6 @@ func TestQRDBStore_RefusesWritesBeyondThePendingBound(t *testing.T) {
 	require.Empty(t, store.pending)
 }
 
-
 // logTouchTo logs one presence record of the request id to store.
 func logTouchTo(store *QRDBStore, op OperationType, id string) error {
 	return store.LogUserPresenceEvent(op, "fido2", op != OpUserPresenceCancelled, map[string]any{DetailRequestID: id})
