@@ -19,8 +19,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -300,8 +302,6 @@ func TestPolicySealExists_LinkTargetAppearsBetweenLookups(t *testing.T) {
 	}
 }
 
-// danglingSealDir returns a config directory whose seal path is a symbolic
-// link to a file that does not exist.
 // openHooked returns an openDirFunc whose directories call before ahead of
 // each lookup, with the path of the directory and the name looked up. An
 // error of before is the result of the lookup.
@@ -396,7 +396,8 @@ func TestPolicySealExists_RemovedDirectoryIsMissing(t *testing.T) {
 	sealed, err := policySealExists(configDir, os.Stat, openDir)
 	require.NoError(t, err)
 	assert.False(t, sealed)
-	assert.Equal(t, []string{configDir, filepath.Dir(configDir)}, opened)
+	parent := filepath.Dir(configDir)
+	assert.Equal(t, []string{configDir, parent, parent}, opened, "the entry is looked up twice where it is confirmed missing")
 }
 
 // TestPolicySealExists_ComparisonErrorIsReturned fails either side of the
@@ -429,6 +430,102 @@ func TestPolicySealExists_ComparisonErrorIsReturned(t *testing.T) {
 	})
 }
 
+// awayDir is a config directory with a seal that can be exchanged for a second
+// one, which is sealed too, so that the path is sealed at every moment.
+type awayDir struct{ path, away, other string }
+
+// newAwayDir makes both seals links without a target, so that a lookup through
+// the path misses them. The directories were last written to an hour ago.
+func newAwayDir(t *testing.T) awayDir {
+	t.Helper()
+	base := t.TempDir()
+	d := awayDir{filepath.Join(base, "xkey"), filepath.Join(base, "away"), filepath.Join(base, "other")}
+	past := time.Now().Add(-time.Hour)
+	for _, dir := range []string{d.path, d.other} {
+		require.NoError(t, os.Mkdir(dir, 0700))
+		require.NoError(t, os.Symlink("absent", PolicyHMACPath(dir)))
+		require.NoError(t, os.Chtimes(dir, past, past))
+	}
+	return d
+}
+
+// leave puts the other directory at the path and unseals the one moved away.
+func (d awayDir) leave() error {
+	return errors.Join(os.Rename(d.path, d.away), os.Rename(d.other, d.path), os.Remove(PolicyHMACPath(d.away)))
+}
+
+// comeBack seals the directory again and puts it back at the path.
+func (d awayDir) comeBack() error {
+	return errors.Join(os.Symlink("absent", PolicyHMACPath(d.away)), os.Rename(d.path, d.other), os.Rename(d.away, d.path))
+}
+
+// TestPolicySealExists_DirectoryMovedBackIsNotUnsealed moves the open directory
+// away during lookups of the seal in it, and back before the next step. The
+// path has a dangling seal link all the time, so the answer is an error.
+func TestPolicySealExists_DirectoryMovedBackIsNotUnsealed(t *testing.T) {
+	for name, awayAt := range map[string][]int{
+		"during the first lookup": {1},
+		"during both lookups":     {1, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newAwayDir(t)
+			lookups, away := 0, false
+			comeBack := func() error {
+				if !away {
+					return nil
+				}
+				away = false
+				return d.comeBack()
+			}
+			openDir := openHooked(func(_, name string) error {
+				if err := comeBack(); err != nil || name != hmacFileName {
+					return err
+				}
+				if lookups++; !slices.Contains(awayAt, lookups) {
+					return nil
+				}
+				away = true
+				return d.leave()
+			})
+			stat := func(path string) (os.FileInfo, error) {
+				if err := comeBack(); err != nil {
+					return nil, err
+				}
+				return os.Stat(path)
+			}
+
+			sealed, err := policySealExists(d.path, stat, openDir)
+			require.ErrorIs(t, err, os.ErrNotExist)
+			assert.False(t, sealed)
+			assert.Greater(t, lookups, len(awayAt), "the seal is looked for again")
+		})
+	}
+}
+
+// TestPolicySealExists_SecondLookErrorIsReturned fails the lookups that follow
+// the comparison of the open directory with the one at the path.
+func TestPolicySealExists_SecondLookErrorIsReturned(t *testing.T) {
+	for _, failing := range []string{hmacFileName, "."} {
+		t.Run(failing, func(t *testing.T) {
+			seen := 0
+			openDir := openHooked(func(_, name string) error {
+				if name == failing {
+					if seen++; seen == 2 {
+						return syscall.EIO
+					}
+				}
+				return nil
+			})
+			sealed, err := policySealExists(t.TempDir(), os.Stat, openDir)
+			require.ErrorIs(t, err, syscall.EIO)
+			assert.False(t, sealed)
+			assert.Equal(t, 2, seen)
+		})
+	}
+}
+
+// danglingSealDir returns a config directory whose seal path is a symbolic
+// link to a file that does not exist.
 func danglingSealDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()

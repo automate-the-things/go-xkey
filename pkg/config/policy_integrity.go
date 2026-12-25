@@ -81,8 +81,8 @@ func IsEnterpriseMode(configDir string) bool {
 // next step of the path. A parent directory that was never created counts as
 // missing. Any other lookup error is returned, that of a link with a missing
 // target anywhere on the path included, and so is ErrPolicyDirChanged when that
-// directory keeps being exchanged: the directory may be sealed, and a caller
-// that decides on trust must not take it for personal mode.
+// directory keeps being exchanged or written to: the directory may be sealed,
+// and a caller that decides on trust must not take it for personal mode.
 func PolicySealExists(configDir string) (bool, error) {
 	return policySealExists(configDir, os.Stat, openDirectory)
 }
@@ -107,16 +107,16 @@ func openDirectory(path string) (directory, error) {
 }
 
 // sealLookupAttempts is how often the seal is looked for while directories on
-// its path keep being exchanged.
+// its path keep being exchanged or written to.
 const sealLookupAttempts = 3
 
 // ErrPolicyDirChanged indicates a directory on the path of the policy seal was
-// exchanged during each attempt to look for the seal, so that it is not known
+// exchanged or written to during each attempt to look for the seal, so that it is not known
 // whether the policy is sealed.
 var ErrPolicyDirChanged = errors.New("config: the policy directory changed while looking for the policy seal")
 
 // policySealExists is PolicySealExists with its lookups as parameters. It
-// looks again when a directory was exchanged under it, and gives up with
+// looks again when a directory changed under it, and gives up with
 // ErrPolicyDirChanged.
 func policySealExists(configDir string, stat statFunc, openDir openDirFunc) (bool, error) {
 	sealPath := PolicyHMACPath(configDir)
@@ -181,27 +181,47 @@ func confirmMissing(path string, stat statFunc, openDir openDirFunc) (bool, erro
 }
 
 // entryExists reports whether dir, which was opened by dirPath, has an entry
-// called name, without following it when it is a link, and closes dir. A
-// missing entry counts only while dirPath still names dir; otherwise the
-// error is ErrPolicyDirChanged. Any other lookup error is returned.
+// called name, without following it when it is a link, and closes dir. Any
+// lookup error is returned.
+//
+// A missing entry is an answer about dirPath only when dir had no such entry
+// at a moment at which dirPath named dir. So the entry is looked up in the open
+// directory before and after dirPath is compared with it, and the directory
+// must not have been written to from start to end. Otherwise the directory may
+// have been away, without the entry, and back in between, and the error is
+// ErrPolicyDirChanged.
 func entryExists(dir directory, dirPath, name string, stat statFunc) (exists bool, err error) {
 	// dir stays open during the comparison, so its inode is not used again.
 	defer func() { err = errors.Join(err, dir.Close()) }()
 
+	before, err := dir.Lstat(".")
+	if err != nil {
+		return false, err
+	}
 	_, err = dir.Lstat(name)
 	if !errors.Is(err, os.ErrNotExist) {
 		return err == nil, err
 	}
 
-	opened, err := dir.Lstat(".")
-	if err != nil {
-		return false, err
-	}
 	current, err := stat(dirPath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, err
 	}
-	if err != nil || !os.SameFile(opened, current) {
+	if err != nil || !os.SameFile(before, current) {
+		return false, ErrPolicyDirChanged
+	}
+
+	if _, err = dir.Lstat(name); err == nil {
+		return false, ErrPolicyDirChanged
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	after, err := dir.Lstat(".")
+	if err != nil {
+		return false, err
+	}
+	if !after.ModTime().Equal(before.ModTime()) {
 		return false, ErrPolicyDirChanged
 	}
 	return false, nil
