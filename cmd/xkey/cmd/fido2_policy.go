@@ -243,7 +243,7 @@ func createFIDO2RPPolicyStore(cfg *FIDO2Config) (authenticator.RPPolicyStore, er
 
 // runRPPolicyList lists all RP policies in table format.
 func runRPPolicyList(cmd *cobra.Command, args []string) error {
-	cfg, err := loadFIDO2Config()
+	cfg, err := buildFIDO2Config()
 	if err != nil {
 		return err
 	}
@@ -369,7 +369,7 @@ func runRPPolicySet(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	cfg, err := loadFIDO2Config()
+	cfg, err := buildFIDO2Config()
 	if err != nil {
 		return err
 	}
@@ -396,7 +396,7 @@ func runRPPolicyGet(cmd *cobra.Command, args []string) error {
 		return ErrRPPolicyRPIDRequired
 	}
 
-	cfg, err := loadFIDO2Config()
+	cfg, err := buildFIDO2Config()
 	if err != nil {
 		return err
 	}
@@ -429,7 +429,7 @@ func runRPPolicyDelete(cmd *cobra.Command, args []string) error {
 		return ErrRPPolicyRPIDRequired
 	}
 
-	cfg, err := loadFIDO2Config()
+	cfg, err := buildFIDO2Config()
 	if err != nil {
 		return err
 	}
@@ -456,7 +456,7 @@ func runFIDO2ProfileSet(cmd *cobra.Command, args []string) error {
 		return ErrFIDO2ProfileNoSettings
 	}
 
-	cfg, err := loadFIDO2Config()
+	cfg, err := buildFIDO2Config()
 	if err != nil {
 		return err
 	}
@@ -505,7 +505,7 @@ func runFIDO2ProfileSet(cmd *cobra.Command, args []string) error {
 
 // runFIDO2ProfileShow prints the persisted authenticator profile.
 func runFIDO2ProfileShow(cmd *cobra.Command, args []string) error {
-	cfg, err := loadFIDO2Config()
+	cfg, err := buildFIDO2Config()
 	if err != nil {
 		return err
 	}

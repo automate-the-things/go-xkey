@@ -268,7 +268,7 @@ func runFIDO2ChangeSOPIN(cmd *cobra.Command, _ []string) (err error) {
 func openTokenDevice(cmd *cobra.Command) (authenticator.StatefulCredentialStorage, error) {
 	socketPath := resolvedSocketPath(cmd)
 
-	cfg, err := loadFIDO2Config()
+	cfg, err := buildFIDO2Config()
 	if err != nil {
 		return nil, err
 	}

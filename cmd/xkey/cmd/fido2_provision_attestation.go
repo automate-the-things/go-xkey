@@ -210,7 +210,7 @@ func runFIDO2ProvisionAttestation(cmd *cobra.Command, _ []string) (err error) {
 	}
 	socketPath := resolvedSocketPath(cmd)
 
-	cfg, err := loadFIDO2Config()
+	cfg, err := buildFIDO2Config()
 	if err != nil {
 		return err
 	}
