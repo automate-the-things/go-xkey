@@ -44,6 +44,11 @@
 
   let slots: PIVSlot[] = [];
 
+  // False until the slots were read. A slot that is not known can hold a key
+  // that is in use, so the page offers no key generation and no import then.
+  let slotsKnown = false;
+  let slotsError = '';
+
   // Generate key dialog state
   let showGenerateDialog = false;
   let generateSlotId = '';
@@ -79,9 +84,25 @@
     { slotId: 'F9', label: 'Attestation', purpose: 'Device attestation certificate', loaded: false, hasKey: false, algorithm: null, subject: null, issuer: null, serialNumber: null, notBefore: null, notAfter: null, keyUsage: [], fingerprint: null, daysRemaining: null, backend: null, backendDisplayName: null },
   ];
 
+  /** Counts the loads: only the answer of the newest one is shown. */
+  let slotsRequest = 0;
+
   async function loadSlots(): Promise<void> {
+    const request = ++slotsRequest;
+    slotsKnown = false;
     if (isWailsAvailable()) {
-      const backendSlots = await callBackend<BackendPIVSlot[]>('PIVService', 'GetSlots');
+      const { result: backendSlots, error } = await callBackendWithError<BackendPIVSlot[]>('PIVService', 'GetSlots');
+      if (request !== slotsRequest) return;
+      if (error !== undefined) {
+        slots = [];
+        slotsError = error || 'unknown error';
+        // A dialog that is open was opened for slots that were known.
+        showGenerateDialog = false;
+        showImportCertModal = false;
+        return;
+      }
+      slotsError = '';
+      slotsKnown = true;
       if (backendSlots && backendSlots.length > 0) {
         slots = backendSlots.map(s => ({
           slotId: s.slot.toUpperCase(),
@@ -105,6 +126,7 @@
       }
     }
     slots = defaultSlots;
+    slotsKnown = true;
   }
 
   onMount(async () => {
@@ -422,6 +444,14 @@
   </ViewToolbar>
 
   <div class="piv-content">
+    {#if slotsError}
+      <div class="piv-slots-error" role="alert" data-testid="piv-slots-error">
+        <span class="text-body-medium">The PIV slots cannot be read, so it is not known which slots hold a key: {slotsError}</span>
+        <Button variant="outline" size="sm" on:click={loadSlots} data-testid="piv-slots-reload">Reload</Button>
+      </div>
+    {:else if !slotsKnown}
+      <p class="text-body-medium" data-testid="piv-slots-loading">Reading the PIV slots…</p>
+    {:else}
     <div class="piv-grid">
       {#each filteredSlots as slot}
         <Card variant={slot.loaded ? 'elevated' : 'outlined'} hoverable on:click={() => viewSlot(slot)}>
@@ -505,6 +535,7 @@
         </Card>
       {/each}
     </div>
+    {/if}
   </div>
 
   <GeneratePIVKeyDialog
@@ -646,6 +677,17 @@
     flex: 1;
     overflow-y: auto;
     padding: 24px;
+  }
+
+  .piv-slots-error {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 16px;
+    border: 1px solid var(--color-error);
+    border-radius: 8px;
+    color: var(--color-error);
   }
 
   .piv-grid {

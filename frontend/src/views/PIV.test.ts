@@ -202,3 +202,91 @@ describe('PIV view backend choice', () => {
     expect(view.queryByRole('button', { name: 'hsm-1' })).not.toBeInTheDocument();
   });
 });
+
+/** A slot as PIVService.GetSlots returns it. */
+const slot = (id: string, hasKey: boolean) => ({
+  slot: id, name: `Slot ${id}`, description: '', has_cert: false, has_key: hasKey, backend: 'software',
+});
+
+describe('PIV view slots that cannot be read', () => {
+  /** Nothing that writes a key or a certificate to a slot is on the page. */
+  function expectNothingOffered(view: ReturnType<typeof render>) {
+    expect(view.queryByText('Generate Key')).not.toBeInTheDocument();
+    expect(view.queryByText('Import Certificate')).not.toBeInTheDocument();
+    expect(view.queryByTestId('action-menu-kebab')).not.toBeInTheDocument();
+    expect(view.queryByText('Empty slot')).not.toBeInTheDocument();
+  }
+
+  it('shows the error and offers no key generation and no import', async () => {
+    const { piv } = installMock('software', ['software']);
+    piv.GetSlots.mockRejectedValue(new Error('storage is locked'));
+    const view = await openPage(piv, 'software');
+    await waitFor(() => expect(view.getByRole('alert')).toHaveTextContent('storage is locked'));
+    expectNothingOffered(view);
+  });
+
+  it('shows an error that has no text', async () => {
+    const { piv } = installMock('software', ['software']);
+    piv.GetSlots.mockRejectedValue('');
+    const view = await openPage(piv, 'software');
+    await waitFor(() => expect(view.getByRole('alert')).toHaveTextContent('unknown error'));
+    expectNothingOffered(view);
+  });
+
+  it('offers both again after a reload that works', async () => {
+    const { piv } = installMock('software', ['software']);
+    piv.GetSlots.mockRejectedValueOnce(new Error('storage is locked'));
+    piv.GetSlots.mockResolvedValue([slot('9a', true), slot('9c', false)]);
+    const view = render(PIV);
+    await waitFor(() => expect(view.getByRole('alert')).toBeInTheDocument());
+    expectNothingOffered(view);
+
+    await fireEvent.click(view.getByTestId('piv-slots-reload'));
+    await waitFor(() => expect(view.getByTestId('piv-slot-action-9C')).toHaveTextContent('Generate Key'));
+    expect(view.getByTestId('piv-slot-action-F9')).toHaveTextContent('Import Certificate');
+    expect(view.queryByRole('alert')).not.toBeInTheDocument();
+    // The slot that holds a key is not offered as an empty one.
+    expect(view.queryByTestId('piv-slot-action-9A')).not.toBeInTheDocument();
+  });
+
+  it('offers nothing while the slots are being read', async () => {
+    const { piv } = installMock('software', ['software']);
+    const answer = deferred<unknown[]>();
+    piv.GetSlots.mockImplementation(() => answer.promise);
+    const view = await openPage(piv, 'software');
+    expect(view.getByTestId('piv-slots-loading')).toBeInTheDocument();
+    expectNothingOffered(view);
+
+    answer.resolve([]);
+    await waitFor(() => expect(view.getByTestId('piv-slot-action-9A')).toBeInTheDocument());
+  });
+
+  it('does not show a late answer over the error of a newer load', async () => {
+    const { piv } = installMock('software', ['software', 'token-a']);
+    const older = deferred<unknown[]>();
+    piv.GetSlots.mockImplementationOnce(() => older.promise);
+    piv.GetSlots.mockRejectedValue(new Error('storage is locked'));
+    const view = render(PIV);
+    await waitFor(() => expect(piv.GetSlots).toHaveBeenCalledTimes(1));
+
+    await fireEvent.click(view.getByRole('button', { name: 'token-a' }));
+    await waitFor(() => expect(view.getByRole('alert')).toBeInTheDocument());
+    older.resolve([slot('9a', false)]);
+    await settle();
+    expect(view.getByRole('alert')).toBeInTheDocument();
+    expectNothingOffered(view);
+  });
+
+  it('closes the dialog of a slot when a new load fails', async () => {
+    const { piv } = installMock('software', ['software', 'token-a']);
+    const view = await openPage(piv, 'token-a');
+    await waitFor(() => expect(view.getByTestId('piv-slot-action-9A')).toBeInTheDocument());
+    await fireEvent.click(view.getByTestId('piv-slot-action-9A'));
+    await waitFor(() => expect(view.getByRole('dialog')).toBeInTheDocument());
+
+    piv.GetSlots.mockRejectedValue(new Error('storage is locked'));
+    await fireEvent.click(view.getByRole('button', { name: 'token-a' }));
+    await waitFor(() => expect(view.getByRole('alert')).toBeInTheDocument());
+    await waitFor(() => expect(view.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+});
