@@ -290,10 +290,12 @@ func (w *Writer) RemoveByPrefix(prefix string) (err error) {
 
 	// Capture (id, issuer, serial) for every certificate matching the label
 	// prefix. The issuer+serial pairs are what links a trust object to its
-	// certificate in NSS.
+	// certificate in NSS. The prefix is compared byte by byte: LIKE ignores
+	// case and gives "_" and "%" a meaning, so it also selects certificates
+	// of the user.
 	rows, err := w.certDB.Query(
-		"SELECT id, a81, a82 FROM nssPublic WHERE typeof(a3) = 'blob' AND CAST(a3 AS TEXT) LIKE ?",
-		prefix+"%",
+		"SELECT id, a81, a82 FROM nssPublic WHERE typeof(a3) = 'blob' AND substr(a3, 1, ?) = ?",
+		len(prefix), []byte(prefix),
 	)
 	if err != nil {
 		return &DetailError{Err: ErrRemoveCertificate, Detail: fmt.Sprintf(": %s", err)}
@@ -366,13 +368,20 @@ func (w *Writer) RemoveByPrefix(prefix string) (err error) {
 
 	// Drop HMAC signatures for every removed object.
 	for _, id := range allIDs {
-		sigPrefix := fmt.Sprintf("sig_cert_%x_%%", id)
-		if _, err := w.keyDB.Exec("DELETE FROM metaData WHERE id LIKE ?", sigPrefix); err != nil {
+		if err := w.removeSignatures(id); err != nil {
 			return &DetailError{Err: ErrRemoveTrust, Detail: fmt.Sprintf(": %s", err)}
 		}
 	}
 
 	return nil
+}
+
+// removeSignatures deletes the key4.db signatures of the object with the given
+// id, and of no other object.
+func (w *Writer) removeSignatures(id int64) error {
+	sigPrefix := fmt.Sprintf("sig_cert_%x_", id)
+	_, err := w.keyDB.Exec("DELETE FROM metaData WHERE substr(id, 1, ?) = ?", len(sigPrefix), sigPrefix)
+	return err
 }
 
 // deleteObjects deletes the nssPublic rows with the given ids in a single
