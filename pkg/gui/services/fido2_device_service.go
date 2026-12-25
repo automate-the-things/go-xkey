@@ -70,10 +70,6 @@ type FIDO2DeviceStatus struct {
 	Reason                 string `json:"reason,omitempty"`
 	RawReason              string `json:"raw_reason,omitempty"`
 	AuthenticatorAvailable bool   `json:"authenticator_available"` // Authenticator works via IPC even when UHID unavailable
-	// PasskeyNotice says that software and TPM passkeys last for this session
-	// only. Empty when their keys are kept behind the barrier. The page slice
-	// of #98 gives it a JSON name when the page shows it.
-	PasskeyNotice string `json:"-"`
 }
 
 // FIDO2DeviceService manages the lifecycle of a UHID virtual FIDO2 device that
@@ -100,7 +96,6 @@ type FIDO2DeviceService struct {
 	priorUPHandler authenticator.UserPresenceHandler
 	running        atomic.Bool
 	lastError      atomic.Value // stores string
-	passkeyNotice  atomic.Value // stores string
 	stopCh         chan struct{}
 	bridgeWg       sync.WaitGroup
 
@@ -137,16 +132,6 @@ func (s *FIDO2DeviceService) SetEmitFunc(fn func(eventType string, data any)) {
 // device is not running. This is surfaced by GetStatus in the Reason field.
 func (s *FIDO2DeviceService) SetLastError(reason string) {
 	s.lastError.Store(reason)
-}
-
-// SetFIDO2PasskeyNotice records the statement GetStatus carries about how
-// long passkeys last; an empty notice clears it. It is a function and not a
-// method because every exported method of the service is bound to the
-// frontend, which must not set the statement.
-func SetFIDO2PasskeyNotice(s *FIDO2DeviceService, notice string) {
-	if s != nil {
-		s.passkeyNotice.Store(notice)
-	}
 }
 
 // SetAuditLogger sets the audit logger for device lifecycle events and for the
@@ -548,9 +533,6 @@ func (s *FIDO2DeviceService) GetStatus() *FIDO2DeviceStatus {
 	status := &FIDO2DeviceStatus{
 		Running:                s.running.Load(),
 		AuthenticatorAvailable: s.externalAuth != nil,
-	}
-	if notice, ok := s.passkeyNotice.Load().(string); ok {
-		status.PasskeyNotice = notice
 	}
 
 	if status.Running {

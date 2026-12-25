@@ -1891,6 +1891,7 @@ jobs:
       code_paths: ${{ steps.diff.outputs.code_paths }}   # v1.84.0: false only on a PR under the merge queue that changes no CODE_PATTERN file
       components: ${{ steps.diff.outputs.components }}   # v1.86.0: ",all," or the CI_COMPONENTS the PR touches (",go," for the root module)
       go_paths: ${{ steps.diff.outputs.go_paths }}       # v1.86.0: false only on a PR under the merge queue whose files are all docs or declared components
+      ble_image: ${{ steps.ble.outputs.ble_image }}     # CUSTOMIZE (go-xkey): false when no changed file is one the BLE test image is built from
       verdict: ${{ steps.guard.outputs.verdict }}
       proof: ${{ steps.guard.outputs.proof }}   # v1.30
       # v1.80: the tree this run tests; on a merge_group run, the jobs a green
@@ -2626,6 +2627,58 @@ jobs:
             echo "lint_gates=$lint_gates"
             echo "workflows=$workflows"
           } >> "$GITHUB_OUTPUT"
+
+      # CUSTOMIZE (go-xkey): does the change touch a file the BLE test image is
+      # built from (`watched` below; a name that ends in / is a directory; the
+      # root .dockerignore is there because Dockerfile.dockerignore repeats
+      # it)? The ble-image job runs only then. A pull request is compared in
+      # the full checkout above; a queue run, a push and a dispatch have one
+      # commit here, so the compare API names their files, a dispatch's
+      # against the default branch (scans.yml dispatches CI on its bump
+      # branch). A schedule run changes no file. A comparison that fails, or a
+      # list that may be cut (the API stops at 300 files), runs the job.
+      # Neither way quotes a file name: git gets the paths, and jq compares
+      # decoded JSON strings. It runs no repository code.
+      - name: Did a file of the BLE test image change?
+        id: ble
+        if: ${{ steps.guard.outputs.verdict == 'run' }}
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || github.event.repository.default_branch }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+          COMPARE_API: ${{ github.api_url }}/repos/${{ github.repository }}/compare
+          JOB_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          watched=(test/integration/ble/ .dockerignore go.mod go.sum)
+          ble_image=
+          case $EVENT in
+            pull_request)
+              rc=0; git diff --quiet "$BASE...$HEAD" -- "${watched[@]}" || rc=$?
+              case $rc in 0) ble_image=false ;; 1) ble_image=true ;; esac ;;
+            merge_group | push | workflow_dispatch)
+              # A dispatch on the default branch's own commit is `identical`
+              # and lists no file; any other empty list is not believed.
+              ble_image=$(curl -sS --fail --max-time 30 \
+                -H @<(printf 'Authorization: Bearer %s\n' "$JOB_TOKEN") \
+                -H 'Accept: application/vnd.github+json' "$COMPARE_API/$BASE...$HEAD" |
+                jq -r --arg event "$EVENT" '
+                  if (.files | type) != "array" or (.files | length) >= 300 then error("no complete file list")
+                  elif (.files | length) == 0 and ($event != "workflow_dispatch" or .status != "identical") then error("empty file list")
+                  else [.files[] | .filename, (.previous_filename // empty)]
+                    | any(.[]; . as $f | any($ARGS.positional[]; . as $w | if endswith("/") then $f | startswith($w) else $f == $w end))
+                  end' --args "${watched[@]}") || ble_image= ;;
+            *)
+              echo "$EVENT: no changed files, so no BLE image build"
+              ble_image=false ;;
+          esac
+          case $ble_image in
+            true | false) ;;
+            *) echo "::warning::the changed files could not be read: the BLE image job runs"
+               ble_image=true ;;
+          esac
+          echo "BLE image files changed: $ble_image"
+          echo "ble_image=$ble_image" >> "$GITHUB_OUTPUT"
 
       # v1.80 (Tenant Agent order 2026-12-03 15:33Z): the merge queue runs
       # the heavy jobs only for what the pull request run did not test. A
@@ -5817,6 +5870,107 @@ jobs:
         if: always()
         run: rm -rf "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/handoff-toolchain" .xkms-src
 
+  # The image of the virtual-hardware BLE suite (test/integration/ble), built
+  # from a clean checkout as `make integration-test-ble` builds it. The suite
+  # needs a privileged container that loads kernel modules on the host, so it
+  # does not run here: the job only compiles it, in an unprivileged container
+  # of the image without the entrypoint. The job runs on every
+  # tier, but only when a file the image is built from changed (preflight's
+  # ble_image). It does not use the toolchain image, so it needs preflight
+  # alone.
+  ble-image:
+    name: BLE test image
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}
+    needs: [preflight]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.ble_image != 'false' }}
+    timeout-minutes: 60
+    env:
+      # Names the image <project>-ble-tests, so two runs on one Docker host
+      # never share a tag.
+      COMPOSE_PROJECT_NAME: ${{ github.event.repository.name }}-ci-ble-${{ github.run_id }}-${{ github.run_attempt }}
+    permissions:
+      contents: read
+    steps:
+      # The build context is the checkout less Dockerfile.dockerignore's
+      # entries, .git among them; no token is kept in either.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Mask the forge credentials
+        run: |
+          # Every entry, whatever GIT_CONFIG_COUNT says. The runner decodes
+          # %25, %0D and %0A, so a value of several lines stays one command.
+          mask() {
+            local m=$1
+            [ -n "$m" ] || return 0
+            m=${m//'%'/%25}; m=${m//$'\r'/%0D}; m=${m//$'\n'/%0A}
+            printf '::add-mask::%s\n' "$m"
+          }
+          for v in "${!GIT_CONFIG_KEY_@}" "${!GIT_CONFIG_VALUE_@}"; do
+            val=${!v}
+            mask "$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; mask "${t#*:}" ;; esac
+          done
+
+      - name: Mask the LAN addresses
+        run: scripts/ci-mask-lan.sh
+
+      # The runner's module proxy and forge credentials reach the build only
+      # as the BuildKit secrets goproxy and gomodauth, from this step's
+      # environment. A runner that has neither builds without them. gomodauth
+      # has the form `make stage-gomodauth` writes: every value single-quoted
+      # for the shell that sources it, and all GIT_CONFIG_COUNT entries. An
+      # error names the variable, never its value.
+      - name: Build the BLE test image
+        run: |
+          put() {
+            local r=${!1} sq="'"
+            printf "%s='" "$1"
+            while [[ $r == *"$sq"* ]]; do
+              printf "%s'\\\\''" "${r%%"$sq"*}"; r=${r#*"$sq"}
+            done
+            printf "%s'\n" "$r"
+          }
+          n=${GIT_CONFIG_COUNT:-0}
+          case $n in *[!0-9]*) echo "::error::GIT_CONFIG_COUNT is not a number"; exit 1 ;; esac
+          for ((i = 0; i < 10#$n; i++)); do
+            for v in "GIT_CONFIG_KEY_$i" "GIT_CONFIG_VALUE_$i"; do
+              [ -n "${!v+set}" ] || { echo "::error::$v is not set, and GIT_CONFIG_COUNT counts it"; exit 1; }
+            done
+          done
+          GOMODAUTH=$(
+            if [ -n "${GOPRIVATE:-}" ]; then put GOPRIVATE; fi
+            if ((10#$n > 0)); then
+              put GIT_CONFIG_COUNT
+              for ((i = 0; i < 10#$n; i++)); do put "GIT_CONFIG_KEY_$i"; put "GIT_CONFIG_VALUE_$i"; done
+            fi)
+          GO_BUILD_PROXY=
+          if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
+            GO_BUILD_PROXY="$DEVCACHE_GOPROXY|https://proxy.golang.org"
+          fi
+          export GOMODAUTH GO_BUILD_PROXY
+          docker compose -f test/integration/ble/docker-compose.yml build ble-tests
+
+      - name: Check the image carries no private address
+        run: scripts/ci-image-history.sh "$COMPOSE_PROJECT_NAME-ble-tests"
+
+      # The package and the default tags entrypoint.sh runs, compiled with what
+      # the image holds: no network, so a module it lacks fails here too.
+      - name: Compile the BLE test package in the image
+        run: |
+          tags=$(sed -n 's/^BLE_TEST_TAGS=".*:-\(.*\)}"$/\1/p' test/integration/ble/entrypoint.sh)
+          [ -n "$tags" ] || { echo "::error::entrypoint.sh names no default BLE_TEST_TAGS"; exit 1; }
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+            --entrypoint /bin/sh "$COMPOSE_PROJECT_NAME-ble-tests" -euc '
+              [ ! -e /src/.git ] || { echo "the image holds .git" >&2; exit 1; }
+              cd /src
+              go test -c -tags "$1" -o /dev/null ./test/integration/ble' sh "$tags"
+
+      - name: Tear down
+        if: always()
+        run: docker image rm "$COMPOSE_PROJECT_NAME-ble-tests" >/dev/null 2>&1 || true
+
   # The xKey GUI frontend (Svelte, npm): go-xkms `make test-web`'s xKey leg,
   # which its CI ran on every pull request (npm ci, svelte-check with
   # warnings as errors, vitest coverage). Node at the tool pin; no Go and
@@ -6059,7 +6213,7 @@ jobs:
     # CUSTOMIZE: the repo's job list. Add every CUSTOMIZE job here AND as a
     # check line below; remove none of the template's jobs. v1.30: lint
     # joins; publish-images is the one job outside the gate (see its comment).
-    needs: [preflight, toolchain, row, lint, image, image-tests, image-coverage, lint-gates, xkey-legs, xkmsd-suites, frontend, template-harness, gitleaks]   # #19: image-tests, image-coverage; v1.34; v1.35.2 signatures.yml; v1.55 row; v1.78 template-harness; v1.80 gitleaks; v1.85.0 toolchain; CUSTOMIZE (go-xkey): xkey-legs, xkmsd-suites, frontend; no integration-image family
+    needs: [preflight, toolchain, row, lint, image, image-tests, image-coverage, lint-gates, xkey-legs, xkmsd-suites, ble-image, frontend, template-harness, gitleaks]   # #19: image-tests, image-coverage; v1.34; v1.35.2 signatures.yml; v1.55 row; v1.78 template-harness; v1.80 gitleaks; v1.85.0 toolchain; CUSTOMIZE (go-xkey): xkey-legs, xkmsd-suites, ble-image, frontend; no integration-image family
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -6104,6 +6258,9 @@ jobs:
           PROOF: ${{ needs.preflight.outputs.proof }}
           DOCS_ONLY: ${{ needs.preflight.outputs.docs_only == 'true' }}
           LINT_GATES_SEL: ${{ needs.preflight.outputs.lint_gates != 'false' }}
+          # CUSTOMIZE (go-xkey): false when no changed file is one the BLE test
+          # image is built from (the `ble` job skips on it).
+          BLE_IMAGE_SEL: ${{ needs.preflight.outputs.ble_image != 'false' }}
           # v1.76: false only on a ci:full PR whose diff misses INTEGRATION_PATTERN.
           INTEGRATION_SEL: ${{ needs.preflight.outputs.integration_paths != 'false' }}
           # v1.84.0: false only on a PR under the merge queue whose diff
@@ -6157,7 +6314,7 @@ jobs:
               case "${MQ_SKIP}" in *",$j,"*) ;; *) return 1;; esac
             done
           }
-          check() { # <job> <result> <pr|code|scoped|full|pull|nightly|diff|once> [merge queue key, default <job>]
+          check() { # <job> <result> <pr|code|scoped|full|pull|nightly|diff|once|ble> [merge queue key, default <job>]
             case "$2" in
               success) echo "OK   $1";;
               skipped)
@@ -6181,6 +6338,8 @@ jobs:
                   echo "SKIP $1 (no selected package is in a CI_IT_SHARDS shard; the merge queue runs every shard)"
                 elif [ "$3" = scoped ] && [ "${LINT_GATES_SEL}" != true ]; then
                   echo "SKIP $1 (no changed file matches LINT_GATES_PATTERN)"
+                elif [ "$3" = ble ] && [ "${BLE_IMAGE_SEL}" != true ]; then
+                  echo "SKIP $1 (no changed file is one the BLE test image is built from)"
                 elif [ "$3" = full ] && [ "${FULL_TIER}" != true ]; then
                   echo "SKIP $1 (full tier not selected)"
                 elif [ "$3" = full ] && [ "${PULL}" = true ] && [ "${INTEGRATION_SEL}" != true ]; then
@@ -6221,6 +6380,7 @@ jobs:
           check lint-gates  "${{ needs.lint-gates.result }}" scoped
           check xkey-legs   "${{ needs.xkey-legs.result }}" code   # CUSTOMIZE (go-xkey): its full-tier legs gate themselves inside the job
           check xkmsd-suites "${{ needs.xkmsd-suites.result }}" code   # CUSTOMIZE (go-xkey): full tier, gated inside the job as xkey-legs is
+          check ble-image   "${{ needs.ble-image.result }}" ble   # CUSTOMIZE (go-xkey): only when a file of the image changed
           check frontend    "${{ needs.frontend.result }}" code   # CUSTOMIZE (go-xkey)
           check template-harness "${{ needs.template-harness.result }}" code   # v1.78
           check gitleaks    "${{ needs.gitleaks.result }}" diff   # v1.80

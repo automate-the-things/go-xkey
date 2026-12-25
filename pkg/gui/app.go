@@ -156,7 +156,7 @@ type App struct {
 	browserService           *services.BrowserService
 	secureBrowserService     *services.SecureBrowserService
 	apiExplorerService       *services.APIExplorerService
-	loginTokens              *tokenstore.FileStore // nil when the store could not be opened
+	loginTokens              *loginTokenStore // nil when the store could not be opened
 	tenantService            *services.TenantService
 	agentService             *services.AgentService
 	autofillService          *services.AutoFillService
@@ -421,14 +421,114 @@ func dataDir() (string, error) {
 	return h.EnsureDataDir()
 }
 
-// openLoginTokenStore opens the login token store in the xKey home, the
-// same store `xkey auth login` writes.
-func openLoginTokenStore() (*tokenstore.FileStore, error) {
+// errNoLoginStore is returned for a write to a login token store that does not
+// exist: `xkey auth login` creates it, the GUI never does.
+var errNoLoginStore = errors.New("gui: no login token store; run `xkey auth login` first")
+
+// loginTokenStore is the login token store in the xKey home, the one that
+// `xkey auth login` writes. The GUI only reads it. Opening the store creates
+// its directory below the data directory, which must stay empty until setup has
+// put its storage there, so it is opened only once it exists; until then it
+// holds no login.
+type loginTokenStore struct {
+	dir string
+
+	mu     sync.Mutex
+	store  *tokenstore.FileStore // nil until the directory exists
+	closed bool
+}
+
+var _ tokenstore.TokenStore = (*loginTokenStore)(nil)
+
+// openLoginTokenStore returns the login token store in the xKey home. A store
+// that exists and cannot be opened is an error.
+func openLoginTokenStore() (*loginTokenStore, error) {
 	home, err := xhome.Resolve()
 	if err != nil {
 		return nil, err
 	}
-	return tokenstore.Open(home.AuthDir())
+	s := &loginTokenStore{dir: home.AuthDir()}
+	if _, err := s.open(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// open returns the store, or nil when its directory does not exist.
+func (s *loginTokenStore) open() (*tokenstore.FileStore, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, tokenstore.ErrStoreClosed
+	}
+	if s.store != nil {
+		return s.store, nil
+	}
+	if _, err := os.Stat(s.dir); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	store, err := tokenstore.Open(s.dir)
+	if err != nil {
+		return nil, err
+	}
+	s.store = store
+	return store, nil
+}
+
+// Save stores a login in the store when there is one.
+func (s *loginTokenStore) Save(ctx context.Context, entry *tokenstore.TokenEntry) error {
+	store, err := s.open()
+	if err != nil {
+		return err
+	}
+	if store == nil {
+		return errNoLoginStore
+	}
+	return store.Save(ctx, entry)
+}
+
+// Load returns the login for serverURL.
+func (s *loginTokenStore) Load(ctx context.Context, serverURL string) (*tokenstore.TokenEntry, error) {
+	store, err := s.open()
+	if err != nil {
+		return nil, err
+	}
+	if store == nil {
+		return nil, tokenstore.ErrTokenNotFound
+	}
+	return store.Load(ctx, serverURL)
+}
+
+// Delete removes the login for serverURL.
+func (s *loginTokenStore) Delete(ctx context.Context, serverURL string) error {
+	store, err := s.open()
+	if err != nil {
+		return err
+	}
+	if store == nil {
+		return tokenstore.ErrTokenNotFound
+	}
+	return store.Delete(ctx, serverURL)
+}
+
+// List returns every stored login.
+func (s *loginTokenStore) List(ctx context.Context) ([]*tokenstore.TokenEntry, error) {
+	store, err := s.open()
+	if err != nil || store == nil {
+		return nil, err
+	}
+	return store.List(ctx)
+}
+
+// Close closes the store when it was opened, and opens it no more.
+func (s *loginTokenStore) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	if s.store == nil {
+		return nil
+	}
+	return s.store.Close()
 }
 
 // BackendRegistry returns the application's backend registry. It is safe
@@ -1579,23 +1679,38 @@ func (a *App) initLocalKeyStore(barrierBackend xkmssdk.StorageBackend) {
 	a.log.Info("local key store initialized", "barrier_active", barrierBackend != nil)
 }
 
-// sessionOnlyPasskeyNotice is what the app says while its key store is in
-// memory. It leaves out cloud KMS keys: they stay in the cloud.
+// memoryStorageEngine is the state.storage_engine value that keeps nothing on
+// disk; the SDK exports no constant for it.
+const memoryStorageEngine xkmssdk.StorageEngineKind = "memory"
+
+// sessionOnlyPasskeyNotice is what the app logs while its key store is in
+// memory for want of an unsealed barrier. It leaves out cloud KMS keys: they
+// stay in the cloud.
 const sessionOnlyPasskeyNotice = "Software and TPM passkeys last for this session only: " +
 	"their keys are held in memory and are lost when xKey closes. " +
 	"Barrier storage keeps them."
 
-// reportPasskeyLifetime logs, and puts in the FIDO2 device status, that
-// software and TPM passkeys are lost when the app closes. lasting is true
-// when the local key store has a barrier-backed datastore; the status then
-// carries no statement.
-func (a *App) reportPasskeyLifetime(lasting bool) {
-	if lasting {
-		services.SetFIDO2PasskeyNotice(a.fido2DeviceService, "")
-		return
+// memoryEnginePasskeyNotice is what the app logs while the configured storage
+// engine is memory: then the barrier's own data is in memory too.
+// The records of all passkeys are in it, also of those whose key is in a cloud
+// KMS or on a PKCS#11 token: the key stays there, but no sign-in finds it.
+const memoryEnginePasskeyNotice = "All passkeys made here last for this session only: " +
+	"state.storage_engine is set to memory, so their records are lost when xKey closes. " +
+	"A key in a cloud KMS or on a PKCS#11 token stays there, but its passkey no longer works. " +
+	"Barrier storage keeps passkeys only with another storage engine."
+
+// reportPasskeyLifetime logs which passkeys are lost when the app closes:
+// software and TPM passkeys without a barrier, and all of them with the memory
+// storage engine. behindBarrier is true when the local key store has a
+// barrier-backed datastore, which outlasts the app unless the storage engine
+// under the barrier is memory.
+func (a *App) reportPasskeyLifetime(behindBarrier bool) {
+	switch {
+	case a.storageEngineKind() == memoryStorageEngine:
+		a.log.Warn(memoryEnginePasskeyNotice)
+	case !behindBarrier:
+		a.log.Warn(sessionOnlyPasskeyNotice)
 	}
-	a.log.Warn(sessionOnlyPasskeyNotice)
-	services.SetFIDO2PasskeyNotice(a.fido2DeviceService, sessionOnlyPasskeyNotice)
 }
 
 // pkcs11BackendFactory looks up the PKCS#11 KeyProvider factory, which the
@@ -3189,6 +3304,7 @@ func (a *App) startup(ctx context.Context) {
 		// First run: wizard mode, no data dir init.
 		// The wizard will trigger initializeDataDir() after LUKS decision.
 		a.log.Info("first run detected, waiting for setup wizard")
+		a.startupUnfinishedOnboarding()
 	}
 
 	// Auto-connect to server if configured.
@@ -3212,6 +3328,38 @@ func (a *App) startup(ctx context.Context) {
 		a.tray = NewTrayManager(a)
 		go a.tray.Run()
 	}
+}
+
+// startupUnfinishedOnboarding opens the PIN service for an installation that
+// is provisioned and not complete: user onboarding verifies the SO PIN before
+// it does anything else. Any other first run opens it in the wizard, after
+// the storage decision.
+func (a *App) startupUnfinishedOnboarding() {
+	if !config.IsEnterpriseMode(a.configDirPath) {
+		return
+	}
+	// Do not write beneath the mount point of a locked volume.
+	if err := a.storageService.RequireUnlocked(); err != nil {
+		a.log.Warn("PIN service not opened for user onboarding", "error", err)
+		return
+	}
+	a.openPINServiceEarly()
+}
+
+// openPINServiceEarly resolves the data directory path and opens the PIN
+// service in its own pin/ subtree. It opens no store behind the barrier.
+func (a *App) openPINServiceEarly() {
+	if a.dataDir == "" {
+		if dir, err := dataDir(); err == nil {
+			a.dataDir = dir
+			if a.appLockService != nil {
+				a.appLockService.SetDataDir(dir)
+			}
+		} else {
+			a.log.Warn("failed to resolve data dir for pre-unseal PIN service", "error", err)
+		}
+	}
+	a.initPINService()
 }
 
 // startupReturningUser handles the startup sequence for a user who has
@@ -3366,17 +3514,7 @@ func (a *App) startupReturningUser(ctx context.Context) {
 		// Resolve the data directory path so the PIN service can find
 		// its dedicated pin/ subtree. This does NOT initialize any
 		// barrier-dependent stores.
-		if a.dataDir == "" {
-			if dir, err := dataDir(); err == nil {
-				a.dataDir = dir
-				if a.appLockService != nil {
-					a.appLockService.SetDataDir(dir)
-				}
-			} else {
-				a.log.Warn("failed to resolve data dir for pre-unseal PIN service", "error", err)
-			}
-		}
-		a.initPINService()
+		a.openPINServiceEarly()
 		// Emit locked event so the frontend shows the unlock/password dialog.
 		a.EmitEvent(events.NewEvent(events.EventBarrierLocked, nil))
 		return

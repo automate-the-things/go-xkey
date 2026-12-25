@@ -583,11 +583,12 @@ func (s *TPMPolicyService) unassignLocal(ctx context.Context, kind, name string)
 }
 
 // deleteLocalObject removes the local sealed object name and its
-// assignment.
+// assignment. Without a local service it is ErrTPMPolicyUnavailable: the
+// object, if there is one, stays.
 func (s *TPMPolicyService) deleteLocalObject(ctx context.Context, name string) error {
 	l := s.local.Load()
 	if l == nil {
-		return nil
+		return ErrTPMPolicyUnavailable
 	}
 	return l.DeleteObject(ctx, name)
 }

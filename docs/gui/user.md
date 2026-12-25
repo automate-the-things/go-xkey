@@ -1,6 +1,6 @@
 # xKey Desktop GUI — User Guide
 
-> **Status: NORMATIVE** · Feature: `gui` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `gui` · Module: `go-xkey` · Last verified: 2026-12-25
 > Conflicts with this document are defects. Fix them here first.
 
 ## Launching it
@@ -11,8 +11,20 @@ xkey --gui      # force the GUI
 xkey --no-gui   # force the CLI, even with a display available
 ```
 
-Release binaries have no desktop app. Build it from a checkout of this
-repository and start it from there:
+The release binaries `xkey-<version>-linux-<arch>` and
+`xkey-<version>-linux-<arch>-fips` hold the desktop app. They need GTK 3 and
+WebKitGTK 4.1:
+
+```
+sudo apt install libgtk-3-0 libwebkit2gtk-4.1-0   # Debian 12 or later, Ubuntu 24.04 or later
+sudo dnf install gtk3 webkit2gtk4.1               # Fedora
+```
+
+The `xkey-cli` binaries have no desktop app and need no library; take one of
+them for a server without a desktop. Releases up to at least `v0.67.18-alpha`
+have no desktop app in any binary.
+
+To build the app from a checkout of this repository and start it from there:
 
 ```
 make build   # needs Docker; without it use make build-local (needs Node.js and the webkit, libusb and bluetooth development packages)
@@ -82,7 +94,8 @@ socket at once.
 | Symptom | Likely cause |
 |---|---|
 | `xkey` opens a terminal help screen instead of the window | No display detected (`$DISPLAY`/`$WAYLAND_DISPLAY` unset on Linux), or a subcommand was given. Use `xkey --gui` to force it. |
-| "this binary was built without GUI support" | Rebuild from the repository root with `make build-local`, or with `-tags 'ble usb production codec_json'` (the build tags of `BUILD_TAGS` in `Makefile`, without the PKCS#11, WebKit and object-store tags it adds for the build host) — see [cli.md](cli.md) |
+| "this binary was built without GUI support" | It is an `xkey-cli` binary, or a release without the desktop app (`v0.67.18-alpha` is one). Install `xkey-<version>-linux-<arch>` of a newer release, or rebuild from the repository root with `make build-local`, or with `-tags 'ble usb production codec_json'` (the build tags of `BUILD_TAGS` in `Makefile`, without the PKCS#11, WebKit and object-store tags it adds for the build host) — see [cli.md](cli.md) |
+| "error while loading shared libraries", with `libwebkit2gtk-4.1.so.0` or `libgtk-3.so.0` | GTK 3 or WebKitGTK 4.1 is not installed: see [Launching it](#launching-it) for the packages. On a server without a desktop use `xkey-cli` |
 | The Admin view is missing | xKey is in enterprise mode, where the Admin view is always hidden; it is shown only in personal mode |
 | The browser extension or PKCS#11 module cannot reach xKey | Local app access is off, or xKey is locked or closed. Turn the setting on and unlock xKey |
 | A view's action fails with a barrier-related error | A barrier is initialized on this host but not currently unsealed. Lock xKey and unlock it again with the password or PIN you unlock xKey with; unlocking also unseals the barrier. `xkey barrier unseal` runs in its own process and does not unseal the window's barrier |
