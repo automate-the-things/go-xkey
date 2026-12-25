@@ -535,6 +535,12 @@ func (s *AppLockService) releaseAppLock(pin string) error {
 			if err := s.barrierStateError(); err != nil {
 				return err
 			}
+			// Going on without a barrier needs a storage that has none.
+			if s.barrierSvc.IsInitialized() && !s.barrierSvc.IsUnsealed() {
+				s.log.Error("app unlock: a sealed barrier is there after a failed initialization - staying locked",
+					"strategy", s.barrierStrategy, "error", initErr)
+				return &SentinelCauseError{Sentinel: ErrAppLockBarrierUnknown, Cause: initErr}
+			}
 			s.log.Warn("app unlock: barrier initialization with PIN failed (continuing without barrier)",
 				"strategy", s.barrierStrategy, "error", initErr)
 		default:

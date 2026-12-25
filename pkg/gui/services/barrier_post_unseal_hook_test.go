@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"testing"
 
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/stretchr/testify/assert"
@@ -208,6 +209,79 @@ func TestAppLockService_BarrierMadeDuringTheUnlockStaysLocked(t *testing.T) {
 
 	assert.ErrorIs(t, appLock.Unlock("user-pin"), ErrBarrierAlreadyInit)
 	assert.True(t, appLock.IsLocked())
+}
+
+// Another process makes the barrier after the unlock found none: the app stays
+// locked at each point where that can happen, and the PIN of that barrier
+// opens it afterwards.
+// watchedBarrier tells when the unlock starts to initialize the barrier.
+type watchedBarrier struct {
+	*BarrierService
+	onInitialize func()
+}
+
+func (b *watchedBarrier) Initialize(password, strategyID string) error {
+	b.onInitialize()
+	return b.BarrierService.Initialize(password, strategyID)
+}
+
+func TestAppLockService_BarrierOfAnotherProcessStaysLocked(t *testing.T) {
+	const pin = "user-pin"
+	fault := errors.New("storage fault")
+	for name, tc := range map[string]struct {
+		openErr error // of the storage that the barrier is written to
+		auditor audit.Logger
+	}{
+		"the insert is refused":                      {},
+		"the insert is refused and the audit fails":  {auditor: &failingBarrierAuditLogger{err: errors.New("audit fault")}},
+		"the storage fails before the insert is run": {openErr: fault},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			barrierSvc := NewBarrierService(dir, slog.Default())
+			if tc.auditor != nil {
+				barrierSvc.SetAuditLogger(tc.auditor)
+			}
+			open := func(path string) (xkms.StorageBackend, error) {
+				return xkms.StorageOpenEngine(xkms.StorageEngineConfig{Kind: xkms.StorageEngineFile, Path: path})
+			}
+			initializing, made := false, false
+			barrierSvc.SetBaseBackendFactory(func(path string) (xkms.StorageBackend, error) {
+				// The barrier directory is new, so the check at the begin of
+				// Initialize is over when it opens the storage.
+				if initializing && !made {
+					made = true
+					require.NoError(t, NewBarrierService(dir, slog.Default()).Initialize(pin, "passphrase"))
+					if tc.openErr != nil {
+						return nil, tc.openErr
+					}
+				}
+				return open(path)
+			})
+			appLock := NewAppLockService(validPINService(), &watchedBarrier{
+				BarrierService: barrierSvc, onInitialize: func() { initializing = true }})
+			appLock.SetDataDir(t.TempDir())
+			appLock.SetBarrierStrategy("passphrase")
+			appLock.LockForStartup()
+
+			err := appLock.Unlock(pin)
+			require.True(t, made, "the other process made its barrier")
+			require.ErrorIs(t, err, ErrAppLockBarrierUnknown)
+			if tc.openErr != nil {
+				assert.ErrorIs(t, err, tc.openErr)
+			} else {
+				assert.ErrorIs(t, err, ErrBarrierAlreadyInit)
+			}
+			assert.True(t, appLock.IsLocked())
+			assert.False(t, barrierSvc.IsUnsealed())
+
+			barrierSvc.SetBaseBackendFactory(nil)
+			barrierSvc.SetAuditLogger(&failingBarrierAuditLogger{}) // without an error it accepts each event
+			require.NoError(t, appLock.Unlock(pin))
+			assert.False(t, appLock.IsLocked())
+			assert.True(t, barrierSvc.IsUnsealed())
+		})
+	}
 }
 
 // TestAppLockService_InitRecoveryStaysLockedWhenPostUnsealHookFails: the

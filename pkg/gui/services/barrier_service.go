@@ -26,6 +26,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
@@ -417,11 +418,15 @@ func (s *BarrierService) Initialize(password, strategyID string) (err error) {
 	}()
 
 	if initErr := barrier.Initialize(ctx, creds); initErr != nil {
+		if errors.Is(initErr, qrdbsdk.ErrAlreadyInitialized) {
+			// Another process made the barrier after the preflight above.
+			initErr = &SentinelCauseError{Sentinel: ErrBarrierAlreadyInit, Cause: initErr}
+		}
 		closeErr := base.Close()
 		s.log.Error("barrier: barrier.Initialize failed",
 			"strategy", strategyID, "error", initErr)
 		if auditErr := s.logBarrierEvent(audit.OpBarrierInitialized, false, initErr, map[string]any{"strategy": strategyID}); auditErr != nil {
-			return errors.Join(auditErr, closeErr)
+			return errors.Join(auditErr, initErr, closeErr)
 		}
 		return errors.Join(initErr, closeErr)
 	}
