@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -54,7 +53,7 @@ func startApp(t *testing.T) (app *App, stop func()) {
 // user onboarding is not.
 func provisionedApp(t *testing.T) (app *App, stop func()) {
 	t.Helper()
-	newInstallation(t)
+	isolateAppEnv(t)
 	app, stop = startApp(t)
 	res, err := provision(app)
 	require.NoError(t, err)
@@ -75,7 +74,7 @@ func provision(app *App) (*services.SetupResult, error) {
 // Provisioning failed on a new installation: the next start asks for it
 // again, and one run there finishes it.
 func TestApp_Startup_FailedProvisioning(t *testing.T) {
-	newInstallation(t)
+	isolateAppEnv(t)
 	app, stop := startApp(t)
 	app.setupWizardService.SetInitDataDirFunc(func() error { return errOnboardingSave })
 	res, err := provision(app)
@@ -97,18 +96,6 @@ func TestApp_Startup_FailedProvisioning(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "user_onboarding", state.EnterpriseWizardMode)
 	assert.True(t, state.SOPINSet)
-}
-
-// newInstallation gives the test an environment in which xKey never ran.
-func newInstallation(t *testing.T) {
-	t.Helper()
-	isolateAppEnv(t)
-	// The storage engine takes only a directory that is empty or its own.
-	engine, err := xkmssdk.StorageOpenEngine(xkmssdk.StorageEngineConfig{
-		Kind: xkmssdk.StorageEngineFile, Path: filepath.Join(os.Getenv("XKEY_HOME"), "data"),
-	})
-	require.NoError(t, err)
-	require.NoError(t, engine.Close())
 }
 
 func onboard(app *App) (*services.SetupResult, error) {

@@ -156,7 +156,7 @@ type App struct {
 	browserService           *services.BrowserService
 	secureBrowserService     *services.SecureBrowserService
 	apiExplorerService       *services.APIExplorerService
-	loginTokens              *tokenstore.FileStore // nil when the store could not be opened
+	loginTokens              *loginTokenStore // nil when the store could not be opened
 	tenantService            *services.TenantService
 	agentService             *services.AgentService
 	autofillService          *services.AutoFillService
@@ -415,14 +415,114 @@ func dataDir() (string, error) {
 	return h.EnsureDataDir()
 }
 
-// openLoginTokenStore opens the login token store in the xKey home, the
-// same store `xkey auth login` writes.
-func openLoginTokenStore() (*tokenstore.FileStore, error) {
+// errNoLoginStore is returned for a write to a login token store that does not
+// exist: `xkey auth login` creates it, the GUI never does.
+var errNoLoginStore = errors.New("gui: no login token store; run `xkey auth login` first")
+
+// loginTokenStore is the login token store in the xKey home, the one that
+// `xkey auth login` writes. The GUI only reads it. Opening the store creates
+// its directory below the data directory, which must stay empty until setup has
+// put its storage there, so it is opened only once it exists; until then it
+// holds no login.
+type loginTokenStore struct {
+	dir string
+
+	mu     sync.Mutex
+	store  *tokenstore.FileStore // nil until the directory exists
+	closed bool
+}
+
+var _ tokenstore.TokenStore = (*loginTokenStore)(nil)
+
+// openLoginTokenStore returns the login token store in the xKey home. A store
+// that exists and cannot be opened is an error.
+func openLoginTokenStore() (*loginTokenStore, error) {
 	home, err := xhome.Resolve()
 	if err != nil {
 		return nil, err
 	}
-	return tokenstore.Open(home.AuthDir())
+	s := &loginTokenStore{dir: home.AuthDir()}
+	if _, err := s.open(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// open returns the store, or nil when its directory does not exist.
+func (s *loginTokenStore) open() (*tokenstore.FileStore, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, tokenstore.ErrStoreClosed
+	}
+	if s.store != nil {
+		return s.store, nil
+	}
+	if _, err := os.Stat(s.dir); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	store, err := tokenstore.Open(s.dir)
+	if err != nil {
+		return nil, err
+	}
+	s.store = store
+	return store, nil
+}
+
+// Save stores a login in the store when there is one.
+func (s *loginTokenStore) Save(ctx context.Context, entry *tokenstore.TokenEntry) error {
+	store, err := s.open()
+	if err != nil {
+		return err
+	}
+	if store == nil {
+		return errNoLoginStore
+	}
+	return store.Save(ctx, entry)
+}
+
+// Load returns the login for serverURL.
+func (s *loginTokenStore) Load(ctx context.Context, serverURL string) (*tokenstore.TokenEntry, error) {
+	store, err := s.open()
+	if err != nil {
+		return nil, err
+	}
+	if store == nil {
+		return nil, tokenstore.ErrTokenNotFound
+	}
+	return store.Load(ctx, serverURL)
+}
+
+// Delete removes the login for serverURL.
+func (s *loginTokenStore) Delete(ctx context.Context, serverURL string) error {
+	store, err := s.open()
+	if err != nil {
+		return err
+	}
+	if store == nil {
+		return tokenstore.ErrTokenNotFound
+	}
+	return store.Delete(ctx, serverURL)
+}
+
+// List returns every stored login.
+func (s *loginTokenStore) List(ctx context.Context) ([]*tokenstore.TokenEntry, error) {
+	store, err := s.open()
+	if err != nil || store == nil {
+		return nil, err
+	}
+	return store.List(ctx)
+}
+
+// Close closes the store when it was opened, and opens it no more.
+func (s *loginTokenStore) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	if s.store == nil {
+		return nil
+	}
+	return s.store.Close()
 }
 
 // BackendRegistry returns the application's backend registry. It is safe

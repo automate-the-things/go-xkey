@@ -85,7 +85,9 @@ func TestNewApp_NilConfig_ConstructsFullyWiredApp(t *testing.T) {
 	assert.NotNil(t, app.auditStore)
 	assert.NotNil(t, app.backendRegistry)
 	require.NotNil(t, app.loginTokens, "server calls read the login store `xkey auth login` writes")
-	assert.DirExists(t, filepath.Join(os.Getenv("XKEY_HOME"), "data", "auth"))
+	loginDir := filepath.Join(os.Getenv("XKEY_HOME"), "data", "auth")
+	assert.Equal(t, loginDir, app.loginTokens.dir)
+	assert.NoDirExists(t, loginDir, "only `xkey auth login` creates the login store")
 
 	software, err := app.BackendRegistry().Get("software")
 	require.NoError(t, err, "the software backend must always be registered")
