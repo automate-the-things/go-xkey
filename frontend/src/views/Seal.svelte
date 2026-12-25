@@ -112,31 +112,51 @@
   });
   onDestroy(unsubLock);
 
-  // Filter blobs by selected sealer backend.
+  // Rows whose deletion reported an error. ListBlobs skips a record that it
+  // cannot read or that is out of view for now, so a row that is not in the
+  // list says nothing about the removal. These rows stay, so that the deletion
+  // can be tried again, until one succeeds or finds nothing left to delete.
+  let unconfirmed: SealedBlobEntry[] = [];
+  $: rows = [...blobs, ...unconfirmed.filter(u => !blobs.some(b => b.id === u.id))];
+
+  // Filter rows by selected sealer backend.
   $: filteredBlobs = selectedBackend === 'all'
-    ? blobs
-    : blobs.filter(b => b.backend_id === selectedBackend);
+    ? rows
+    : rows.filter(b => b.backend_id === selectedBackend);
+
+  // The text of ErrSealBlobNotFound: there is nothing left to delete.
+  const blobNotFound = 'sealed blob not found';
 
   // Deletes the blobs one after the other and reads the list again. Returns
-  // the number deleted without an error. A blob can be gone in spite of an
-  // error, for example when its TPM object is left, so only the new list says
-  // which blobs still exist. All errors go in one notification, because the
-  // store keeps only the last few.
+  // the number deleted without an error. All errors go in one notification,
+  // because the store keeps only the last few.
   async function deleteBlobs(targets: { id: string; label: string }[]): Promise<number> {
-    const deleted = new Set<string>();
+    let deleted = 0;
+    const gone = new Set<string>();
+    const failed = new Set<string>();
     const errors: string[] = [];
     for (const { id, label } of targets) {
       const { ok, error } = await callBackendVoidWithError('SealService', 'DeleteBlob', id);
       if (ok) {
-        deleted.add(id);
+        deleted++;
+      }
+      if (ok || error?.includes(blobNotFound)) {
+        gone.add(id);
       } else {
+        failed.add(id);
+      }
+      if (!ok) {
         errors.push(`"${label}" (${id}): ${error || 'unknown error'}`);
       }
     }
+    unconfirmed = [
+      ...unconfirmed.filter(b => !gone.has(b.id) && !failed.has(b.id)),
+      ...rows.filter(b => failed.has(b.id)),
+    ];
 
     const { result, error: listError } = await callBackendWithError<SealedBlobEntry[]>('SealService', 'ListBlobs');
     if (listError !== undefined || !isWailsAvailable()) {
-      blobs = blobs.filter(b => !deleted.has(b.id));
+      blobs = blobs.filter(b => !gone.has(b.id));
     } else {
       blobs = result ?? [];
     }
@@ -147,13 +167,13 @@
     if (listError !== undefined) {
       addNotification('error', `Failed to read the sealed data again: ${listError}`, 0);
     }
-    return deleted.size;
+    return deleted;
   }
 
   async function handleBulkDelete(): Promise<void> {
     const targets = [...selectedBlobIds].map(id => ({
       id,
-      label: blobs.find(b => b.id === id)?.label ?? id,
+      label: rows.find(b => b.id === id)?.label ?? id,
     }));
     if (targets.length === 0) return;
 
@@ -409,7 +429,7 @@
       </Card>
     {/if}
 
-    {#if blobs.length === 0 && !loading}
+    {#if rows.length === 0 && !loading}
       <EmptyState
         icon={mdiLockOutline}
         title="No sealed data"

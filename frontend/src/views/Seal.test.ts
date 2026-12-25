@@ -167,7 +167,8 @@ describe('Seal view', () => {
     const view = await deleteThreeBlobs(() => Promise.resolve([{ ...blob, id: 'b3', label: 'refused' }]));
 
     expect(view.queryByText('deleted')).not.toBeInTheDocument();
-    expect(view.queryByText('object-left')).not.toBeInTheDocument();
+    // The list does not have it, but its removal is not confirmed.
+    expect(view.getByText('object-left')).toBeInTheDocument();
     expect(view.getByText('refused')).toBeInTheDocument();
     const messages = get(notifications).map((n) => n.message);
     expect(messages).toHaveLength(2);
@@ -186,5 +187,64 @@ describe('Seal view', () => {
     expect(messages).toContain(mixedDeleteError);
     expect(messages).toContain('Failed to read the sealed data again: list fault');
     expect(messages).toContain('Deleted 1 sealed blob(s)');
+  });
+
+  /**
+   * Shows two blobs, and deletes the first of them. Its record cannot be read,
+   * so the deletion fails and the new list skips it.
+   */
+  async function deleteUnreadableBlob() {
+    clearAllNotifications();
+    const seal = installMock();
+    const other = { ...blob, id: 'b2', label: 'other' };
+    seal.ListBlobs.mockResolvedValue([{ ...blob, label: 'unreadable' }, other]);
+    const view = render(Seal);
+    await waitFor(() => expect(view.getByText('unreadable')).toBeInTheDocument());
+    seal.ListBlobs.mockClear();
+    seal.ListBlobs.mockResolvedValue([other]);
+    seal.DeleteBlob.mockRejectedValue(new Error('read fault'));
+
+    const deleteRow = async (listReads: number): Promise<void> => {
+      const row = view.getByText('unreadable').closest('tr') as HTMLElement;
+      await fireEvent.click(within(row).getByTitle('Delete'));
+      const dialog = await waitFor(() => view.getByRole('dialog'));
+      await fireEvent.click(within(dialog).getByText('Delete'));
+      await waitFor(() => expect(seal.ListBlobs).toHaveBeenCalledTimes(listReads));
+    };
+    await deleteRow(1);
+    await waitFor(() => expect(get(notifications).map((n) => n.message)).toEqual([
+      'Deleting sealed data reported an error: "unreadable" (b1): read fault',
+    ]));
+    return { view, seal, deleteRow };
+  }
+
+  it('keeps the row of a blob that could not be deleted and is not in the list', async () => {
+    const { view, seal, deleteRow } = await deleteUnreadableBlob();
+    expect(view.getByText('unreadable')).toBeInTheDocument();
+    expect(view.getByText('other')).toBeInTheDocument();
+
+    seal.DeleteBlob.mockResolvedValue(undefined);
+    await deleteRow(2);
+    await waitFor(() => expect(view.queryByText('unreadable')).not.toBeInTheDocument());
+    expect(seal.DeleteBlob.mock.calls).toEqual([['b1'], ['b1']]);
+    expect(view.getByText('other')).toBeInTheDocument();
+  });
+
+  it('removes the row once there is nothing left to delete', async () => {
+    const { view, seal, deleteRow } = await deleteUnreadableBlob();
+    seal.DeleteBlob.mockRejectedValue(new Error('seal_service: sealed blob not found'));
+    await deleteRow(2);
+    await waitFor(() => expect(view.queryByText('unreadable')).not.toBeInTheDocument());
+    expect(view.getByText('other')).toBeInTheDocument();
+  });
+
+  it('keeps the row of an unconfirmed deletion after a failed seal', async () => {
+    const { view, seal } = await deleteUnreadableBlob();
+    seal.SealData.mockRejectedValue(new Error('seal fault'));
+    await submitSeal(view);
+    await waitFor(() => expect(seal.ListBlobs).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(get(notifications).map((n) => n.message)).toContain('Failed to seal data: seal fault'));
+    expect(view.getByText('unreadable')).toBeInTheDocument();
+    expect(view.getByText('other')).toBeInTheDocument();
   });
 });
