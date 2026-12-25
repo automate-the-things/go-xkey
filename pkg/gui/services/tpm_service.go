@@ -537,7 +537,7 @@ func (s *TPMService) SetElevatorFunc(fn ElevatorFunc) {
 
 // SetTrustStore sets the trust store used for EK and IDevID certificate verification.
 func (s *TPMService) SetTrustStore(ts truststore.TrustStore) {
-	s.trustStore = ts
+	s.trustStore = shareTrustStore(ts)
 }
 
 // getTPM acquires the shared TPM accessor and returns the current TPM instance.

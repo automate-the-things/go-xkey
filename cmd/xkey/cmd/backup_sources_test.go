@@ -38,6 +38,7 @@ import (
 
 	"github.com/automate-the-things/go-xkey/pkg/backup"
 	"github.com/automate-the-things/go-xkey/pkg/oath"
+	xkeytrust "github.com/automate-the-things/go-xkey/pkg/truststore"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
 	"github.com/spf13/cobra"
@@ -665,9 +666,33 @@ func TestBackupSources_CloseIsNilSafe(t *testing.T) {
 
 // --- Store adapters ---
 
+// TestTrustStoreAdapter_ImportKeepsOtherChanges changes a purpose through
+// another store while a restore or a sync has the trust store open.
+func TestTrustStoreAdapter_ImportKeepsOtherChanges(t *testing.T) {
+	dir := t.TempDir()
+	store, err := xkeytrust.Open(dir)
+	require.NoError(t, err)
+	defer func() { _ = store.Close() }()
+	held := generateTrustTestCert(t)
+	require.NoError(t, store.AddCertificate(held))
+	other, err := xkeytrust.Open(dir)
+	require.NoError(t, err)
+	defer func() { _ = other.Close() }()
+	fp := certFingerprintHex(held.Raw)
+	require.NoError(t, other.SetPurpose(fp, truststore.PurposeSynced))
+
+	_, err = (&trustStoreAdapter{store: store, path: dir}).ImportPEM(newTestCertificatePEM(t, "restored-ca"), nil)
+	require.NoError(t, err)
+
+	require.NoError(t, other.Reload())
+	meta, err := other.Metadata(fp)
+	require.NoError(t, err)
+	assert.Equal(t, truststore.PurposeSynced, meta.Purpose)
+}
+
 func TestTrustStoreAdapter_ReadsMetadata(t *testing.T) {
 	dir := t.TempDir()
-	store, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: dir})
+	store, err := xkeytrust.Open(dir)
 	require.NoError(t, err)
 	defer func() { _ = store.Close() }()
 
@@ -692,7 +717,7 @@ func TestTrustStoreAdapter_ReadsMetadata(t *testing.T) {
 
 func TestTrustStoreAdapter_MetadataUnknownFingerprint(t *testing.T) {
 	dir := t.TempDir()
-	store, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: dir})
+	store, err := xkeytrust.Open(dir)
 	require.NoError(t, err)
 	defer func() { _ = store.Close() }()
 
@@ -787,7 +812,7 @@ func TestPasswordStoreAdapter_AddInvalidEntry(t *testing.T) {
 
 func TestTrustStoreAdapter_Contains(t *testing.T) {
 	dir := t.TempDir()
-	store, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: dir})
+	store, err := xkeytrust.Open(dir)
 	require.NoError(t, err)
 	defer func() { _ = store.Close() }()
 
