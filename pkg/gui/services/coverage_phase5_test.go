@@ -138,6 +138,10 @@ func (s *p5bMockOATHStore) Update(cred *oath.Credential) error {
 	return s.updErr
 }
 
+func (s *p5bMockOATHStore) UseCounter(cred *oath.Credential) error {
+	return s.updErr
+}
+
 func (s *p5bMockOATHStore) Delete(id string) error {
 	return s.delErr
 }

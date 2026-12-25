@@ -46,8 +46,9 @@ If your desktop supports it, xkey runs a tray icon with quick status and
 actions: connection status, a Phone submenu (connect/disconnect/attest),
 managed-key count, storage status, a FIDO2 submenu (start/stop the phone
 bridge, Credentials), OATH, PIV and TPM entries, and Settings and Audit Log
-entries. The OATH, PIV, TPM and FIDO2 Credentials entries do nothing when
-clicked. Settings and Audit Log open the main window but do not switch view.
+entries. The FIDO2 Credentials, OATH Accounts, PIV, TPM, Settings and Audit Log
+entries show the main window. They do not switch the page yet, so the open page
+stays selected.
 Closing the main window hides it to the tray rather than quitting, unless you
 choose Quit from the tray menu. This is the `auto_tray` setting, on by
 default; with it off there is no tray icon, and closing the window quits.

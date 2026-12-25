@@ -82,9 +82,10 @@ func (m *fmOATHStore) List() ([]*oath.Credential, error) {
 	}
 	return m.listCreds, nil
 }
-func (m *fmOATHStore) Update(_ *oath.Credential) error { return m.updateErr }
-func (m *fmOATHStore) Delete(_ string) error           { return nil }
-func (m *fmOATHStore) Close() error                    { return nil }
+func (m *fmOATHStore) Update(_ *oath.Credential) error     { return m.updateErr }
+func (m *fmOATHStore) UseCounter(_ *oath.Credential) error { return m.updateErr }
+func (m *fmOATHStore) Delete(_ string) error               { return nil }
+func (m *fmOATHStore) Close() error                        { return nil }
 
 // fmMockElevator is a simple mock Elevator for storage tests.
 type fmMockElevator struct {

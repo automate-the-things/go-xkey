@@ -1,5 +1,10 @@
 # gitleaks false positives, one fingerprint per line (commit:file:rule:line).
 #
+# generic-api-key in the OATH release test of the CLI (PR #216): the match is
+# the public test secret of RFC 4226 Appendix D in a JSON record, no secret.
+# The test now takes it from rfc4226Secret; the commit cannot be rewritten.
+7dad9f1531c295efcb32dee72e740a612e754a3d:cmd/xkey/cmd/oath_release_test.go:generic-api-key:44
+#
 # generic-api-key in the SoftHSM clean-up test (PR #203): the match is the
 # test's token label, xkey-clean-up-test, followed by the name of the constant
 # for the PIN variable. Neither is a secret value. The commit cannot be

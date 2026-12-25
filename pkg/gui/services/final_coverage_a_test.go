@@ -77,9 +77,10 @@ func (m *faOATHStore) List() ([]*oath.Credential, error) {
 	}
 	return m.listCreds, nil
 }
-func (m *faOATHStore) Update(_ *oath.Credential) error { return m.updateErr }
-func (m *faOATHStore) Delete(_ string) error           { return m.deleteErr }
-func (m *faOATHStore) Close() error                    { return nil }
+func (m *faOATHStore) Update(_ *oath.Credential) error     { return m.updateErr }
+func (m *faOATHStore) UseCounter(_ *oath.Credential) error { return m.updateErr }
+func (m *faOATHStore) Delete(_ string) error               { return m.deleteErr }
+func (m *faOATHStore) Close() error                        { return nil }
 
 // =========================================================================
 // oidc_service.go tests
