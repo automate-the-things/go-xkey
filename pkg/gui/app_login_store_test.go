@@ -374,6 +374,7 @@ func TestApp_UnlockVolume_ContinuesTheStartup(t *testing.T) {
 				require.NoError(t, app.barrierService.Unseal("test-password", "passphrase"))
 			}
 			assert.True(t, app.dataReady.Load())
+			assert.Contains(t, window.Events(), string(events.EventDataDirInitialized), "the window reads the data")
 			require.Eventually(t, app.connectionService.IsConnected, 10*time.Second, 10*time.Millisecond)
 			app.autoConnect(*app.config) // has nothing left to do, and waits for the first one
 

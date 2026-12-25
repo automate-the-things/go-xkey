@@ -3566,8 +3566,14 @@ func (a *App) startupOnVolume(ctx context.Context) {
 		// LUKS volume exists but is locked. Emit event for frontend to show
 		// unlock dialog. The unlock runs the rest of the startup.
 		services.SetPostUnlockHook(a.storageService, func() {
-			if !a.dataDirInit { // else PostUnlockInitialize was first
-				a.startupOnVolume(ctx)
+			if a.dataDirInit {
+				return // PostUnlockInitialize was first
+			}
+			a.startupOnVolume(ctx)
+			if a.dataDirInit { // the window is open already: it reads the data now
+				a.EmitEvent(events.NewEvent(events.EventDataDirInitialized, events.DataDirInitializedPayload{
+					DataDir: a.dataDir,
+				}))
 			}
 		})
 		a.log.Info("LUKS volume locked, waiting for manual unlock")
