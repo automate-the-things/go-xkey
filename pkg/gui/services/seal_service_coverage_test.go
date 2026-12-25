@@ -256,18 +256,21 @@ func TestSealService_Coverage_CanSeal_NilContext(t *testing.T) {
 	assert.True(t, canSeal)
 }
 
+// errSealTestClient is the failed SDK call the capability tests look for.
+var errSealTestClient = errors.New("test client fault")
+
 func TestSealService_Coverage_CanSeal_ClientError(t *testing.T) {
 	svc := NewSealService(t.TempDir())
 	svc.SetContext(context.Background())
 	mc := &sealMockClient{
 		canSealFn: func(_ context.Context, _ string) (*transport.CanSealResponse, error) {
-			return nil, errors.New("client error")
+			return nil, errSealTestClient
 		},
 	}
 	svc.SetLocalClient(mc)
 
 	canSeal, err := svc.CanSeal()
-	require.NoError(t, err) // CanSeal swallows errors
+	require.ErrorIs(t, err, errSealTestClient)
 	assert.False(t, canSeal)
 }
 
@@ -438,7 +441,7 @@ func TestSealService_Coverage_SetStorageDir_CreatesDir(t *testing.T) {
 	svc := NewSealService(t.TempDir())
 	newDir := filepath.Join(t.TempDir(), "new-seal-dir")
 
-	err := svc.SetStorageDir(newDir)
+	err := svc.setStorageDir(newDir)
 	require.NoError(t, err)
 	assert.Equal(t, newDir, svc.StorageDir())
 
@@ -1128,13 +1131,18 @@ func TestSealService_Coverage_AvailableSealers_CanSealError(t *testing.T) {
 	svc.SetContext(context.Background())
 	mc := &sealMockClient{
 		canSealFn: func(_ context.Context, _ string) (*transport.CanSealResponse, error) {
-			return nil, errors.New("connection error")
+			return nil, errSealTestClient
 		},
 	}
 	svc.SetLocalClient(mc)
 
 	sealers := svc.AvailableSealers()
-	assert.Empty(t, sealers) // Errors cause backends to be skipped
+	require.Len(t, sealers, len(knownSealerMeta))
+	for _, sealer := range sealers {
+		assert.False(t, sealer.Available)
+		assert.Equal(t, errSealTestClient.Error(), sealer.Error)
+	}
+	assert.Nil(t, svc.BestSealer())
 }
 
 func TestSealService_Coverage_KnownSealerMeta(t *testing.T) {
@@ -1396,7 +1404,11 @@ func TestSealService_Coverage_AvailableSealers_NilResponse(t *testing.T) {
 	svc.SetLocalClient(mc)
 
 	sealers := svc.AvailableSealers()
-	assert.Empty(t, sealers)
+	require.Len(t, sealers, len(knownSealerMeta))
+	for _, sealer := range sealers {
+		assert.False(t, sealer.Available)
+		assert.Equal(t, ErrSealCheckFailed.Error(), sealer.Error)
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -2119,7 +2131,7 @@ func TestSealService_DeleteBlob_FlushesTheDirectoryOfTheRecord(t *testing.T) {
 	}
 	require.ErrorIs(t, svc.DeleteBlob("other"), errSealTestStorage)
 
-	require.NoError(t, svc.SetStorageDir(second))
+	require.NoError(t, svc.setStorageDir(second))
 	gone, err, _ := svc.deleteBlob("other")
 	assert.False(t, gone)
 	assert.ErrorIs(t, err, errSealTestStorage)

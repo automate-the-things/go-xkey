@@ -340,9 +340,37 @@ func TestBarrierService_UnsealUnknownRootKeyState(t *testing.T) {
 	// A path below a file cannot be looked at.
 	file := filepath.Join(svc.storageDir(), "file")
 	require.NoError(t, os.WriteFile(file, nil, 0o600))
-	_, err := next.rootKeyExists(filepath.Join(file, "barrier"))
+	found, err := next.probeRootKey(filepath.Join(file, "barrier"))
 	require.Error(t, err)
-	assert.False(t, next.probeRootKey(filepath.Join(file, "barrier")))
+	assert.False(t, found)
+}
+
+// A barrier that this process holds counts as held while its storage cannot be
+// asked, and its strategy and fallback mark are looked for in the directory
+// that the application finds.
+func TestBarrierService_HeldBarrierInResolvedDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	var resolveErr error
+	resolve := func() (string, error) { return dir, resolveErr }
+	svc := NewBarrierService(t.TempDir(), slog.Default(), resolve)
+	assert.False(t, svc.holdsBarrier())
+	require.NoError(t, svc.Initialize("barrier-credential", "passphrase"))
+	assert.True(t, svc.holdsBarrier())
+	assert.False(t, svc.madeByFallback())
+	require.NoError(t, svc.markFallback())
+	assert.FileExists(t, dir+".fallback")
+	require.NoError(t, svc.Seal())
+
+	next := NewBarrierService(t.TempDir(), slog.Default(), resolve)
+	assert.False(t, next.holdsBarrier())
+	assert.Equal(t, "passphrase", next.persistedStrategy())
+	assert.True(t, next.madeByFallback())
+
+	resolveErr = errors.New("data directory unusable")
+	assert.True(t, svc.holdsBarrier(), "an unknown state is not a missing barrier")
+	assert.Empty(t, next.persistedStrategy())
+	assert.False(t, next.madeByFallback())
+	assert.Error(t, next.markFallback())
 }
 
 func TestBarrierService_PersistedStrategy(t *testing.T) {
@@ -615,6 +643,47 @@ func TestBarrierService_CheckInitialized_NotInitialized_NoDataDir(t *testing.T) 
 	assert.False(t, svc.IsInitialized())
 }
 
+// While the data directory cannot be resolved the barrier works in no other
+// directory, also when the default one holds a root key. It works as soon as
+// the directory is usable.
+func TestBarrierService_DataDirFunc_UnusableDirectory(t *testing.T) {
+	const password = "resolved-dir-pw"
+	configDir, dataDir := t.TempDir(), t.TempDir()
+	require.NoError(t, NewBarrierService(configDir, slog.Default()).Initialize("default-dir-pw", "passphrase"))
+	unusable := errors.New("data directory unusable")
+	resolveErr := unusable
+	svc := NewBarrierService(configDir, slog.Default(), func() (string, error) {
+		if resolveErr != nil {
+			return "", resolveErr
+		}
+		return dataDir, nil
+	})
+
+	dir, err := svc.findRootKey()
+	assert.ErrorIs(t, err, unusable)
+	assert.Empty(t, dir)
+	assert.False(t, svc.IsInitialized())
+	assert.ErrorIs(t, svc.Unseal("default-dir-pw", "passphrase"), unusable)
+	assert.ErrorIs(t, svc.Initialize(password, "passphrase"), unusable)
+	assert.False(t, svc.IsUnsealed())
+	info := svc.GetSealInfo()
+	assert.False(t, info.Initialized)
+	assert.Empty(t, info.DataDir, "the default directory is not named")
+
+	resolveErr = nil
+	require.NoError(t, svc.Initialize(password, "passphrase"))
+	assert.True(t, svc.IsInitialized())
+	assert.Equal(t, dataDir, svc.GetSealInfo().DataDir)
+
+	svc.SetDataDir(filepath.Join(configDir, barrierSubdir))
+	assert.Equal(t, dataDir, svc.GetSealInfo().DataDir, "the frontend cannot replace the function")
+	resolveErr = unusable
+	assert.ErrorIs(t, svc.GetSealInfo().ProbeErr, unusable)
+	assert.True(t, svc.IsInitialized(), "the barrier is open")
+	require.NoError(t, svc.Seal())
+	assert.False(t, svc.IsInitialized())
+}
+
 // ---------------------------------------------------------------------------
 // probeRootKey
 // ---------------------------------------------------------------------------
@@ -622,7 +691,8 @@ func TestBarrierService_CheckInitialized_NotInitialized_NoDataDir(t *testing.T) 
 func TestBarrierService_ProbeRootKey_NonexistentDir(t *testing.T) {
 	svc := NewBarrierService(t.TempDir(), slog.Default())
 
-	found := svc.probeRootKey("/nonexistent/path/that/does/not/exist")
+	found, err := svc.probeRootKey("/nonexistent/path/that/does/not/exist")
+	require.NoError(t, err)
 	assert.False(t, found, "probeRootKey should return false for nonexistent directory")
 }
 
@@ -630,7 +700,8 @@ func TestBarrierService_ProbeRootKey_EmptyDir(t *testing.T) {
 	svc := NewBarrierService(t.TempDir(), slog.Default())
 	emptyDir := t.TempDir()
 
-	found := svc.probeRootKey(emptyDir)
+	found, err := svc.probeRootKey(emptyDir)
+	require.NoError(t, err)
 	assert.False(t, found, "probeRootKey should return false for empty directory")
 }
 
@@ -644,13 +715,168 @@ func TestBarrierService_ProbeRootKey_WithRootKey(t *testing.T) {
 
 	// Probe the configDir/barrier/ path.
 	probe := NewBarrierService(configDir, slog.Default())
-	found := probe.probeRootKey(filepath.Join(configDir, barrierSubdir))
+	found, err := probe.probeRootKey(filepath.Join(configDir, barrierSubdir))
+	require.NoError(t, err)
 	assert.True(t, found, "probeRootKey should return true when root key exists")
 }
 
 // ---------------------------------------------------------------------------
 // GetSealInfo
 // ---------------------------------------------------------------------------
+
+// unaskableBackend is a storage that opens and cannot be asked for a key.
+type unaskableBackend struct {
+	xkms.StorageBackend
+	err error
+}
+
+func (u unaskableBackend) Exists(context.Context, string) (bool, error) { return false, u.err }
+
+func (u unaskableBackend) Close() error { return nil }
+
+// A storage that cannot be opened or asked is no proof that there is no root
+// key: the error is returned, no new barrier is made, and a pairing key is not
+// written in plain text.
+func TestBarrierService_RootKeyStateUnknown(t *testing.T) {
+	const password = "unknown-state-pw"
+	fault := errors.New("storage fault")
+	for name, factory := range map[string]BaseBackendFactory{
+		"not opened": func(string) (xkms.StorageBackend, error) { return nil, fault },
+		"not asked":  func(string) (xkms.StorageBackend, error) { return unaskableBackend{err: fault}, nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			made := NewBarrierService(dir, slog.Default())
+			require.NoError(t, made.Initialize(password, "passphrase"))
+			svc := NewBarrierService(dir, slog.Default())
+			svc.SetBaseBackendFactory(factory)
+
+			found, err := svc.findRootKey()
+			assert.ErrorIs(t, err, fault)
+			assert.Empty(t, found)
+			assert.False(t, svc.IsInitialized())
+			info := svc.GetSealInfo()
+			assert.ErrorIs(t, info.ProbeErr, fault)
+			assert.False(t, info.Initialized)
+			assert.True(t, info.Sealed, "an unknown barrier is not shown as open")
+			assert.ErrorIs(t, svc.Unseal(password, "passphrase"), fault)
+
+			phone := NewPhoneService()
+			phone.SetBarrierService(svc)
+			key, err := phone.sealOrWarnLocalNoiseKey("phone", []byte("key"))
+			assert.ErrorIs(t, err, ErrPhoneBarrierRequired)
+			assert.Empty(t, key)
+
+			svc.SetBaseBackendFactory(nil)
+			assert.NoError(t, svc.GetSealInfo().ProbeErr)
+			require.NoError(t, svc.Unseal(password, "passphrase"), "the root key is as it was")
+
+			svc.SetBaseBackendFactory(factory)
+			assert.True(t, svc.IsInitialized(), "an open barrier has a root key")
+			lock := NewAppLockService(nil, svc)
+			require.NoError(t, lock.Lock())
+			assert.False(t, svc.IsUnsealed(), "the app lock seals the barrier")
+		})
+	}
+}
+
+// A Pebble directory that is held open has none of the file engine's files, but
+// can hold the root key: the refused open is an error, and no pairing key is
+// written in plain text.
+func TestBarrierService_RootKeyState_PebbleDirectoryHeldOpen(t *testing.T) {
+	const password = "held-open-pw"
+	dir := t.TempDir()
+	openPebble := func(path string) (xkms.StorageBackend, error) {
+		return xkms.StorageOpenEngine(xkms.StorageEngineConfig{Kind: "pebble", Path: path})
+	}
+	var where string
+	var holder xkms.StorageBackend
+	made := NewBarrierService(dir, slog.Default())
+	made.SetBaseBackendFactory(func(path string) (xkms.StorageBackend, error) {
+		base, err := openPebble(path)
+		if err == nil {
+			where, holder = path, base
+		}
+		return base, err
+	})
+	require.NoError(t, made.Initialize(password, "passphrase"))
+	require.NoError(t, made.Seal())
+	assert.True(t, made.IsInitialized(), "the holder knows its sealed barrier")
+	assert.False(t, made.rootKeyAbsent())
+	assert.NoError(t, made.rootKeyStateError())
+	info := made.GetSealInfo()
+	assert.NoError(t, info.ProbeErr)
+	assert.True(t, info.Initialized)
+	assert.True(t, info.Sealed)
+	require.NoError(t, made.Unseal(password, "passphrase"))
+
+	svc := NewBarrierService(dir, slog.Default())
+	svc.SetBaseBackendFactory(openPebble)
+	require.True(t, holdsNoEngineData(where), "precondition: no file of the file engine")
+	assert.Error(t, svc.GetSealInfo().ProbeErr)
+	assert.False(t, svc.rootKeyAbsent())
+	assert.Error(t, svc.rootKeyStateError())
+	phone := NewPhoneService()
+	phone.SetBarrierService(svc)
+	key, err := phone.sealOrWarnLocalNoiseKey("phone", []byte("key"))
+	assert.ErrorIs(t, err, ErrPhoneBarrierRequired)
+	assert.Empty(t, key)
+
+	require.NoError(t, made.Seal())
+	require.NoError(t, holder.Close())
+	assert.NoError(t, svc.GetSealInfo().ProbeErr)
+	assert.True(t, svc.IsInitialized())
+}
+
+// Files of plain storage are no barrier in an unknown state; traces of the
+// storage engine without its format file are.
+func TestBarrierService_RootKeyState_DirectoryWithoutTheFormatFile(t *testing.T) {
+	for name, tc := range map[string]struct {
+		file    string
+		unknown bool
+	}{
+		"plain storage":            {file: "passwords.json"},
+		"plain directories":        {file: "barrier/notes"},
+		"record directory":         {file: "a7/00/record", unknown: true},
+		"file of the engine":       {file: ".qrdb-file-names", unknown: true},
+		"root key, its plain name": {file: barrierRootKeyPath, unknown: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			const pin = "user-pin"
+			dir := t.TempDir()
+			path := filepath.Join(dir, filepath.FromSlash(tc.file))
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+			require.NoError(t, os.WriteFile(path, []byte("data"), 0o600))
+			svc := NewBarrierService(t.TempDir(), slog.Default())
+			svc.SetDataDir(dir)
+			appLock := NewAppLockService(validPINService(), svc)
+			appLock.SetDataDir(t.TempDir())
+			appLock.LockForStartup()
+
+			for range 2 { // the refused open leaves its lock file
+				assert.Equal(t, tc.unknown, svc.GetSealInfo().ProbeErr != nil)
+				assert.Equal(t, !tc.unknown, svc.rootKeyAbsent())
+			}
+			err := appLock.Unlock(pin)
+			assert.Equal(t, tc.unknown, appLock.IsLocked())
+			if tc.unknown {
+				assert.ErrorIs(t, err, ErrAppLockBarrierUnknown)
+			} else {
+				assert.NoError(t, err)
+			}
+		})
+	}
+}
+
+// A directory that cannot be listed can hold a barrier.
+func TestBarrierService_RootKeyState_DirectoryNotListed(t *testing.T) {
+	notADir := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(notADir, nil, 0o600))
+
+	svc := NewBarrierService(t.TempDir(), slog.Default())
+	svc.SetDataDir(notADir)
+	assert.Error(t, svc.rootKeyStateError())
+}
 
 func TestBarrierService_GetSealInfo_NotInitializedWithDataDir(t *testing.T) {
 	// No root key anywhere. dataDir is set but empty.
