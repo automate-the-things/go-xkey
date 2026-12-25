@@ -16,12 +16,14 @@
 package services
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -1108,7 +1110,12 @@ func TestOIDCService_LogoutEndsLoginOfItsSaveTime(t *testing.T) {
 	svc.tokenWriteMu.Lock()
 	loggedOut := make(chan error, 1)
 	go func() { loggedOut <- svc.Logout("p") }()
-	<-stored.use.live.Done()
+	select {
+	case <-stored.use.live.Done():
+	case <-time.After(10 * time.Second):
+		svc.tokenWriteMu.Unlock()
+		require.Fail(t, "a waiting logout has not ended the login")
+	}
 	newer := completeLogin(t, svc, "p")
 	svc.tokenWriteMu.Unlock()
 
@@ -1501,6 +1508,7 @@ func TestOIDCService_AWSHandOver(t *testing.T) {
 						return
 					}
 					require.ErrorIs(t, err, errOIDCLoginEnded, entry.Name)
+					assert.ErrorContains(t, err, "the credentials were not written")
 					assert.NoFileExists(t, out)
 				})
 			}
@@ -1562,13 +1570,15 @@ func awsTokenData() *handlers.TokenData {
 // as after an unseal, brings the token store back and leaves the providers.
 func TestOIDCService_SetBackend_Again(t *testing.T) {
 	backend := newMockStorageBackend()
-	svc := NewOIDCService(nil)
+	var logged bytes.Buffer
+	svc := NewOIDCService(slog.New(slog.NewTextHandler(&logged, nil)))
 	require.NoError(t, svc.SetBackend(backend, "oidc/"))
 	require.NoError(t, svc.AddProvider(&OIDCProviderEntry{Name: "p", Issuer: "https://issuer.example.com"}))
 	svc.SetTokenStore(nil)
-	backend.getErr = errProviderUndoSave // The list is not read again.
+	backend.getErr = errProviderUndoSave
 
 	require.NoError(t, svc.SetBackend(backend, "oidc/"))
+	assert.NotContains(t, logged.String(), "failed to load OIDC providers", "the list was read again")
 	assert.NotNil(t, svc.currentTokenStore())
 	_, err := svc.GetProvider("p")
 	assert.NoError(t, err)
