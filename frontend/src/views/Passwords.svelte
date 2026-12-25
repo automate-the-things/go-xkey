@@ -18,7 +18,7 @@
   import Icon from '$lib/components/Icon.svelte';
   import { mdiPlus, mdiLockOutline, mdiDownload, mdiUpload, mdiImport, mdiAccountGroup, mdiPencil, mdiDelete, mdiShieldLockOutline } from '$lib/utils/icons';
   import { addNotification } from '$lib/stores/notifications';
-  import { isWailsAvailable, notifyBackendUnavailable, callBackend, callBackendVoid, TeamService } from '$lib/api/backend';
+  import { isWailsAvailable, notifyBackendUnavailable, callBackend, callBackendVoid, callBackendVoidWithError, TeamService } from '$lib/api/backend';
   import type {
     StaticPasswordEntry,
     AddPasswordParams,
@@ -281,8 +281,14 @@
     }
   }
 
+  // Shows why the backend refused a change. The message stays until the user
+  // closes it: it can say what to do, or name two entries to compare.
+  function notifyRefused(action: string, error?: string): void {
+    addNotification('error', error ? `${action}: ${error}` : action, 0);
+  }
+
   async function handleEditSave(params: AddPasswordParams | UpdatePasswordParams): Promise<void> {
-    const ok = await callBackendVoid(
+    const { ok, error } = await callBackendVoidWithError(
       'StaticPasswordService',
       'UpdatePassword',
       params,
@@ -300,7 +306,9 @@
         selectedEntry = null;
       }
     } else {
-      addNotification('error', `Failed to update password "${(params as UpdatePasswordParams).name}"`);
+      notifyRefused(`Failed to update password "${(params as UpdatePasswordParams).name}"`, error);
+      // The dialog stays open with what the user has typed.
+      await loadPasswords();
     }
   }
 
@@ -311,17 +319,22 @@
   async function confirmDelete(): Promise<void> {
     if (!deleteConfirmEntry) return;
     const entry = deleteConfirmEntry;
-    const ok = await callBackendVoid('StaticPasswordService', 'DeletePassword', entry.id, entry.updated_at);
+    const { ok, error } = await callBackendVoidWithError(
+      'StaticPasswordService',
+      'DeletePassword',
+      entry.id,
+      entry.updated_at,
+    );
     deleteConfirmEntry = null;
     if (ok) {
       addNotification('info', `Password "${entry.title || entry.name}" deleted`);
       if (selectedEntry?.id === entry.id) {
         selectedEntry = null;
       }
-      await loadPasswords();
     } else {
-      addNotification('error', `Failed to delete password "${entry.title || entry.name}"`);
+      notifyRefused(`Failed to delete password "${entry.title || entry.name}"`, error);
     }
+    await loadPasswords();
   }
 
   function cancelDelete(): void {
@@ -357,17 +370,17 @@
   async function confirmDeleteFolder(): Promise<void> {
     if (!deleteFolderPath) return;
     const path = deleteFolderPath;
-    const ok = await callBackendVoid('StaticPasswordService', 'DeleteFolder', path);
+    const { ok, error } = await callBackendVoidWithError('StaticPasswordService', 'DeleteFolder', path);
     deleteFolderPath = null;
     if (ok) {
       addNotification('info', `Folder "${path}" deleted`);
       if (selectedFolder === path) {
         selectedFolder = null;
       }
-      await loadPasswords();
     } else {
-      addNotification('error', `Failed to delete folder "${path}"`);
+      notifyRefused(`Failed to delete folder "${path}"`, error);
     }
+    await loadPasswords();
   }
 
   function cancelDeleteFolder(): void {
@@ -376,14 +389,19 @@
 
   async function handleFolderSubmit(name: string): Promise<void> {
     if (folderDialogMode === 'rename' && folderToRename) {
-      const ok = await callBackendVoid('StaticPasswordService', 'RenameFolder', folderToRename, name);
+      const { ok, error } = await callBackendVoidWithError(
+        'StaticPasswordService',
+        'RenameFolder',
+        folderToRename,
+        name,
+      );
       if (ok) {
         addNotification('success', `Folder renamed to "${name}"`);
         if (selectedFolder === folderToRename) {
           selectedFolder = name;
         }
       } else {
-        addNotification('error', `Failed to rename folder`);
+        notifyRefused(`Failed to rename folder "${folderToRename}"`, error);
       }
       showFolderDialog = false;
       await loadPasswords();
