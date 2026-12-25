@@ -272,7 +272,8 @@ func TestTPMPolicyService_ServerModeRecordsNothingLocally(t *testing.T) {
 	// server records the objects it creates itself.
 	require.NoError(t, svc.assignLocal(context.Background(), xkms.TPMObjectKindKey, "k1", "boot"))
 	require.NoError(t, svc.unassignLocal(context.Background(), xkms.TPMObjectKindKey, "k1"))
-	require.NoError(t, svc.deleteLocalObject(context.Background(), "obj"))
+	// A deletion that cannot run is not a success: the object may be there.
+	assert.ErrorIs(t, svc.deleteLocalObject(context.Background(), "obj"), ErrTPMPolicyUnavailable)
 }
 
 // panickingTPMPolicies is a server whose every call panics.

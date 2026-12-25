@@ -336,8 +336,7 @@ func TestApplySOProvisioning_ExtensionFields(t *testing.T) {
 	tw.svc.SetConfigDir(tmpDir)
 
 	// Wire a minimal PINService so SO PIN setup succeeds.
-	pinSvc := NewPINService()
-	tw.svc.SetPINService(pinSvc)
+	tw.svc.SetPINService(newWizardPINService(&wizardMockPINBackend{strategy: qrdbsdk.PINStrategySoftware}))
 	tw.svc.SetInitDataDirFunc(func() error { return nil })
 
 	choices := &SetupChoices{
@@ -389,8 +388,7 @@ func TestApplySOProvisioning_ExtensionFieldsDefaults(t *testing.T) {
 	tw := newTestSetupWizard(&GUIConfigData{})
 	tw.svc.SetConfigDir(tmpDir)
 
-	pinSvc := NewPINService()
-	tw.svc.SetPINService(pinSvc)
+	tw.svc.SetPINService(newWizardPINService(&wizardMockPINBackend{strategy: qrdbsdk.PINStrategySoftware}))
 	tw.svc.SetInitDataDirFunc(func() error { return nil })
 
 	choices := &SetupChoices{

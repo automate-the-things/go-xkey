@@ -1,6 +1,9 @@
 import '@testing-library/jest-dom/vitest';
-import { describe, it, expect, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup, within } from '@testing-library/svelte';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { render, screen, fireEvent, waitFor, cleanup, within } from '@testing-library/svelte';
+import { tick } from 'svelte';
+import { get } from 'svelte/store';
+import { clearAllNotifications, notifications } from '$lib/stores/notifications';
 import Settings from './Settings.svelte';
 
 // Every switch on the Settings page is named by the caption of its row, so a
@@ -76,5 +79,127 @@ describe('Settings switches', () => {
         expect(sw).toHaveAccessibleName();
       }
     }
+  });
+});
+
+describe('Settings auto-unseal', () => {
+  const configured = { available: true, configured: true, blob_id: 'blob-1' };
+  const notConfigured = { available: true, configured: false, blob_id: '' };
+
+  function installMock() {
+    const autoUnseal = { GetStatus: vi.fn(), Enable: vi.fn(), Disable: vi.fn() };
+    (window as any).go = {
+      services: {
+        AutoUnsealService: autoUnseal,
+        StorageService: {
+          GetStatus: vi.fn().mockResolvedValue({
+            volume_exists: true, is_luks: true, is_open: true, is_mounted: true, elevation_available: true,
+          }),
+        },
+      },
+    };
+    return autoUnseal;
+  }
+
+  async function openAutoUnseal(): Promise<HTMLElement> {
+    render(Settings);
+    await openCategory('Storage');
+    return screen.getByRole('heading', { name: 'Auto-Unseal with TPM' }).closest('.settings-section') as HTMLElement;
+  }
+
+  async function submitPassphrase(section: HTMLElement): Promise<HTMLElement> {
+    await fireEvent.click(await within(section).findByRole('button', { name: 'Enable' }));
+    const dialog = screen.getByRole('dialog');
+    for (const input of dialog.querySelectorAll('input')) {
+      await fireEvent.input(input, { target: { value: 'strongpassphrase' } });
+    }
+    const submit = within(dialog).getByRole('button', { name: 'Enable Auto-Unseal' });
+    await fireEvent.click(submit);
+    return submit;
+  }
+
+  beforeEach(() => clearAllNotifications());
+
+  afterEach(() => {
+    cleanup();
+    clearAllNotifications();
+    delete (window as any).go;
+    vi.restoreAllMocks();
+  });
+
+  it('keeps the enable button disabled until the new status is there', async () => {
+    const autoUnseal = installMock();
+    let answer: (status: unknown) => void = () => {};
+    autoUnseal.GetStatus
+      .mockResolvedValueOnce(notConfigured)
+      .mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    autoUnseal.Enable.mockResolvedValue({ success: true, message: 'auto-unseal enabled' });
+    const submit = await submitPassphrase(await openAutoUnseal());
+
+    await waitFor(() => expect(autoUnseal.GetStatus).toHaveBeenCalledTimes(2));
+    await tick();
+    expect(submit).toBeInTheDocument();
+    expect(submit).toBeDisabled();
+    await fireEvent.click(submit);
+    expect(autoUnseal.Enable).toHaveBeenCalledTimes(1);
+
+    answer(configured);
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.getByText('blob-1')).toBeInTheDocument();
+  });
+
+  it('disables only once while a disable is running', async () => {
+    const autoUnseal = installMock();
+    autoUnseal.GetStatus.mockResolvedValueOnce(configured).mockResolvedValue(notConfigured);
+    let finish: () => void = () => {};
+    autoUnseal.Disable.mockImplementation(() => new Promise<void>((resolve) => { finish = () => resolve(); }));
+    const section = await openAutoUnseal();
+    await fireEvent.click(await within(section).findByRole('button', { name: 'Disable' }));
+    const confirm = screen.getByRole('button', { name: 'Disable Auto-Unseal' });
+    await fireEvent.click(confirm);
+    expect(confirm).toBeDisabled();
+    await fireEvent.click(confirm);
+    expect(autoUnseal.Disable).toHaveBeenCalledTimes(1);
+
+    finish();
+    expect(await within(section).findByRole('button', { name: 'Enable' })).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('shows an unknown status with the error and a retry after a failed load', async () => {
+    const autoUnseal = installMock();
+    autoUnseal.GetStatus
+      .mockResolvedValueOnce(configured)
+      .mockRejectedValueOnce(new Error('status fault'))
+      .mockResolvedValueOnce(notConfigured);
+    autoUnseal.Disable.mockResolvedValue(undefined);
+    const section = await openAutoUnseal();
+    await fireEvent.click(await within(section).findByRole('button', { name: 'Disable' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Disable Auto-Unseal' }));
+
+    const alert = await within(section).findByRole('alert');
+    expect(alert).toHaveTextContent('Auto-unseal status unknown.');
+    expect(alert).toHaveTextContent('status fault');
+    expect(within(section).queryByText('blob-1')).not.toBeInTheDocument();
+    expect(within(section).queryByRole('button', { name: 'Disable' })).not.toBeInTheDocument();
+    // The page does not ask again by itself.
+    await tick();
+    expect(autoUnseal.GetStatus).toHaveBeenCalledTimes(2);
+
+    await fireEvent.click(within(section).getByRole('button', { name: 'Retry' }));
+    expect(await within(section).findByRole('button', { name: 'Enable' })).toBeInTheDocument();
+    expect(within(section).queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('closes the enable dialog when the status after it is unknown', async () => {
+    const autoUnseal = installMock();
+    autoUnseal.GetStatus.mockResolvedValueOnce(notConfigured).mockRejectedValue(new Error('status fault'));
+    autoUnseal.Enable.mockRejectedValue(new Error('enable fault'));
+    const section = await openAutoUnseal();
+    await submitPassphrase(section);
+
+    expect(await within(section).findByRole('alert')).toHaveTextContent('status fault');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(get(notifications).some((n) => n.message.includes('enable fault'))).toBe(true);
   });
 });

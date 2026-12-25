@@ -751,9 +751,12 @@ integration-test-gadget:
 
 .PHONY: integration-test-ble
 ## integration-test-ble: Run virtual-hardware BLE integration tests (privileged Docker + host netns)
-integration-test-ble:
+integration-test-ble: stage-gomodauth
 	@echo "$(CYAN)$(BOLD)Running BLE integration tests (virtual HCI controllers)...$(RESET)"
-	@docker compose -f test/integration/ble/docker-compose.yml up --build --abort-on-container-exit --exit-code-from ble-tests
+	@GOMODAUTH="$$(cat < '$(subst ','\'',$(MODULE_ENV_FILE))')" || { \
+		echo "integration-test-ble: cannot read MODULE_ENV_FILE; the build does not start without it (an empty file selects the public build)" >&2; exit 1; }; \
+	export GOMODAUTH; \
+	docker compose -f test/integration/ble/docker-compose.yml up --build --abort-on-container-exit --exit-code-from ble-tests
 	@echo "$(GREEN)BLE integration tests passed$(RESET)"
 
 .PHONY: integration-test-xkmsd
@@ -1143,9 +1146,40 @@ playwright-test-piv:
 	@cd $(FRONTEND_DIR) && npx playwright test piv-integration
 	@echo "$(GREEN)Playwright PIV tests passed$(RESET)"
 
+# The PKCS#11 test targets need the pkcs11 build tag: without it their test
+# files are not compiled, and `go test` passes without running a test. Each
+# target has its guard as first prerequisite. Only WITH_PKCS11=1, the default,
+# passes it: `false` or an empty value reads as an opt-out, and is refused even
+# though the tag selection above drops the tag for 0 alone.
+ifeq ($(WITH_PKCS11),1)
+  PKCS11_TEST_GUARD := :
+else
+  PKCS11_TEST_GUARD = echo "$(RED)$* needs WITH_PKCS11=1$(RESET)" >&2; exit 1
+endif
+PKCS11_TEST_GUARDS := $(addprefix require-pkcs11-for-,integration-test-fido2-adapter \
+	integration-test-piv-pkcs11 integration-test-pkcs11)
+.PHONY: $(PKCS11_TEST_GUARDS)
+$(PKCS11_TEST_GUARDS): require-pkcs11-for-%:
+	@$(PKCS11_TEST_GUARD)
+
+# $(call go_test_some,<-run pattern>,<package>) runs the integration tests that
+# match the pattern, and fails when there is none: `go test` alone passes then.
+# A test that skips counts as run. Only the output of -v has lines that start
+# with `=== RUN`: -v comes after the flags, which a caller may override, and
+# -json=false overrides a -json in GOFLAGS. The subshell keeps its trap from
+# replacing the caller's, and the file carries the status of `go test` past the
+# pipe.
+define go_test_some
+( out=$$(mktemp -d) && trap 'rm -rf "$$out"' EXIT && \
+	{ $(GO) test $(INTEGRATION_TEST_FLAGS) -v -json=false -count=1 -timeout=10m -run '$(1)' $(2); echo $$? > "$$out/status"; } | tee "$$out/log" && \
+	read -r status < "$$out/status" && \
+	{ [ "$$status" -eq 0 ] || exit "$$status"; } && \
+	{ grep -q '^=== RUN' "$$out/log" || { echo "$(RED)$@: no test in $(2) matches $(1)$(RESET)" >&2; exit 1; }; } )
+endef
+
 .PHONY: integration-test-fido2-adapter
 ## integration-test-fido2-adapter: FIDO2 adapter integration tests with ALL backends (software + TPM2 + PKCS#11)
-integration-test-fido2-adapter:
+integration-test-fido2-adapter: require-pkcs11-for-integration-test-fido2-adapter
 	@echo "$(CYAN)$(BOLD)Running FIDO2 adapter integration tests (software + TPM2 + PKCS#11)...$(RESET)"
 	@# A SoftHSM token of its own, in a temporary store: the tests never touch the
 	@# user's tokens. PKCS11_MODULE names the library when it is not at the
@@ -1155,20 +1189,21 @@ integration-test-fido2-adapter:
 		echo "directories.tokendir = $$store/tokens" > "$$store/softhsm2.conf" && \
 		export SOFTHSM2_CONF="$$store/softhsm2.conf" && \
 		softhsm2-util --init-token --free --label xkey-fido2-adapter --so-pin 12345678 --pin 123456 && \
-		PKCS11_TOKEN_LABEL=xkey-fido2-adapter PKCS11_PIN=123456 PKCS11_SO_PIN=12345678 \
-		$(GO) test $(INTEGRATION_TEST_FLAGS) -count=1 -timeout=10m -run '^TestWebAuthnFlow_AllBackends_' ./test/integration/fido2/
+		export PKCS11_TOKEN_LABEL=xkey-fido2-adapter PKCS11_PIN=123456 PKCS11_SO_PIN=12345678 && \
+		$(call go_test_some,^TestWebAuthnFlow_AllBackends_,./test/integration/fido2/)
 	@echo "$(GREEN)FIDO2 adapter integration tests passed (all backends)$(RESET)"
 
 .PHONY: integration-test-piv-pkcs11
-## integration-test-piv-pkcs11: PIV PKCS#11 certificate storage integration tests (requires SoftHSM)
-integration-test-piv-pkcs11:
+## integration-test-piv-pkcs11: PIV PKCS#11 certificate storage and key tests (requires SoftHSM)
+integration-test-piv-pkcs11: require-pkcs11-for-integration-test-piv-pkcs11
 	@echo "$(CYAN)$(BOLD)Running PKCS#11 PIV integration tests with SoftHSM...$(RESET)"
-	@$(GO) test $(INTEGRATION_TEST_FLAGS) -count=1 -timeout=10m -run '^TestPKCS11CertStorage_' ./test/integration/piv/
+	@$(call go_test_some,^TestPKCS11CertStorage_,./test/integration/piv/)
+	@$(call go_test_some,^TestPKCS11PIV_KeyOutlivesTheProcess$$,./cmd/xkey/cmd/)
 	@echo "$(GREEN)PKCS#11 PIV integration tests passed$(RESET)"
 
 .PHONY: integration-test-pkcs11
 ## integration-test-pkcs11: Run all PKCS#11 integration tests (FIDO2 adapter + PIV certs)
-integration-test-pkcs11: integration-test-fido2-adapter integration-test-piv-pkcs11
+integration-test-pkcs11: require-pkcs11-for-integration-test-pkcs11 integration-test-fido2-adapter integration-test-piv-pkcs11
 	@echo "$(GREEN)$(BOLD)All PKCS#11 integration tests passed$(RESET)"
 
 .PHONY: integration-test-fido2-hardware
@@ -1312,6 +1347,16 @@ ci-join-coverage-selftest:
 build-tags-selftest:
 	@./scripts/xkey-build-tags.test.sh
 
+.PHONY: pkcs11-test-guards-selftest
+## pkcs11-test-guards-selftest: Prove the PKCS#11 test targets stop without WITH_PKCS11=1 and fail when no test ran (stub go and SoftHSM, no network)
+pkcs11-test-guards-selftest:
+	@./scripts/pkcs11-test-guards.test.sh
+
+.PHONY: release-build-selftest
+## release-build-selftest: Prove scripts/release-build.sh builds the desktop variants with the desktop tags and refuses a released binary without the app or with a library outside its list (stand-ins, no network)
+release-build-selftest:
+	@./scripts/release-build.test.sh
+
 # The licence inventory of the release (#54; SPEC row sbom): every module
 # the four release variants link on amd64 and arm64 (go list -deps under
 # XKEY_INVENTORY_TAGS, release.yml's XKEY_RELEASE_TAGS: every key backend
@@ -1342,8 +1387,8 @@ secure-analyzer-selftest:
 # job in the toolchain image with no network: none starts a container, calls
 # sudo or installs a tool.
 .PHONY: lint-gates
-## lint-gates: Run the gates beside lint (fmt-check, vet, check-skill-reference, secure-analyzer-selftest, secure-analyzer, build-tags-selftest, assert-tests-in-ci-selftest, ci-test-shard-selftest, ci-join-coverage-selftest, licence-inventory-selftest)
-lint-gates: fmt-check vet check-skill-reference secure-analyzer-selftest secure-analyzer build-tags-selftest assert-tests-in-ci-selftest ci-test-shard-selftest ci-join-coverage-selftest licence-inventory-selftest
+## lint-gates: Run the gates beside lint (fmt-check, vet, check-skill-reference, secure-analyzer-selftest, secure-analyzer, build-tags-selftest, pkcs11-test-guards-selftest, assert-tests-in-ci-selftest, ci-test-shard-selftest, ci-join-coverage-selftest, licence-inventory-selftest, release-build-selftest)
+lint-gates: fmt-check vet check-skill-reference secure-analyzer-selftest secure-analyzer build-tags-selftest pkcs11-test-guards-selftest assert-tests-in-ci-selftest ci-test-shard-selftest ci-join-coverage-selftest licence-inventory-selftest release-build-selftest
 	@echo "$(GREEN)$(BOLD)✓ Lint gates passed$(RESET)"
 
 # gosec exclusions are go-xkms's (each documented there); go-xkms's gosec run
@@ -1431,20 +1476,35 @@ install-tools: install-gosec install-govulncheck install-trivy install-actionlin
 # Module-fetch credentials as a BuildKit secret file (dependency-resolution.md
 # §6): sourceable `export` lines from the environment's GOPRIVATE and
 # GIT_CONFIG_*, written 0600 into build/docker/devcontainer/ (gitignored and
-# dockerignored). Empty when none is set: modules resolve publicly.
+# dockerignored). Every value is single-quoted for a POSIX shell, so a reader
+# that sources the file gets its exact contents, and all GIT_CONFIG_COUNT
+# entries are written. Empty when none is set: modules resolve publicly.
 GOMODAUTH_FILE := build/docker/devcontainer/gomodauth.env
 
 .PHONY: stage-gomodauth
 stage-gomodauth:
-	@umask 077; : > $(GOMODAUTH_FILE); \
-	if [ -n "$${GIT_CONFIG_COUNT:-}" ] && [ "$${GIT_CONFIG_COUNT}" != 0 ]; then \
-		{ \
-			printf 'export GOPRIVATE=%s\n' "$${GOPRIVATE:-}"; \
-			printf 'export GIT_CONFIG_COUNT=%s\n' "$$GIT_CONFIG_COUNT"; \
-			printf 'export GIT_CONFIG_KEY_0=%s\n' "$${GIT_CONFIG_KEY_0:-}"; \
-			printf 'export GIT_CONFIG_VALUE_0=%s\n' "$${GIT_CONFIG_VALUE_0:-}"; \
-		} > $(GOMODAUTH_FILE); \
-	fi
+	@umask 077; : > "$(GOMODAUTH_FILE)" || exit 1; \
+	n="$${GIT_CONFIG_COUNT:-0}"; \
+	case "$$n" in *[!0-9]*) echo "stage-gomodauth: GIT_CONFIG_COUNT is not a number" >&2; exit 1;; esac; \
+	[ "$$n" -gt 0 ] || exit 0; \
+	put() { \
+		r="$$2"; printf "export %s='" "$$1"; \
+		while :; do \
+			case "$$r" in *"'"*) printf "%s'\\\\''" "$${r%%"'"*}"; r="$${r#*"'"}";; *) break;; esac; \
+		done; \
+		printf "%s'\n" "$$r"; \
+	}; \
+	( \
+		put GOPRIVATE "$${GOPRIVATE:-}"; put GIT_CONFIG_COUNT "$$n"; i=0; \
+		while [ "$$i" -lt "$$n" ]; do \
+			for v in "GIT_CONFIG_KEY_$$i" "GIT_CONFIG_VALUE_$$i"; do \
+				eval "set -- \"\$${$$v-}\" \"\$${$$v+set}\""; \
+				[ -n "$$2" ] || { echo "stage-gomodauth: $$v is not set, and GIT_CONFIG_COUNT counts it" >&2; exit 1; }; \
+				put "$$v" "$$1"; \
+			done; \
+			i=$$((i + 1)); \
+		done \
+	) > "$(GOMODAUTH_FILE)" || { : > "$(GOMODAUTH_FILE)"; exit 1; }
 
 # The devcontainer image (build/docker/devcontainer/Dockerfile) every CI stage
 # runs in (ci-standard.md §2). TOOLCHAIN_TAG hashes everything the toolchain
