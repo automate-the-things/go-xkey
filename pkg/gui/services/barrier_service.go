@@ -15,14 +15,18 @@ package services
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
@@ -79,9 +83,12 @@ type BarrierService struct {
 	// CompleteAutoUnseal) has claimed the current barrier: downstream
 	// stores hold its BarrierBackend, so it is never dropped again by a
 	// later pass. It resets when a fresh barrier is built or dropped.
-	bound         bool
-	configDir     string
-	dataDir       string
+	bound     bool
+	configDir string
+	dataDir   string
+	// dataDirFn, when set, finds the storage directory on each use instead of
+	// dataDir. Only NewBarrierService sets it.
+	dataDirFn     func() (string, error)
 	baseBackendFn BaseBackendFactory
 
 	// tpmSealerFn is called to obtain a TPM2 sealer when probing strategies.
@@ -122,11 +129,21 @@ type BarrierService struct {
 // location (e.g., ~/.xkey/data/) so that all data is transparently encrypted
 // in a dedicated data directory. The barrier is not initialized until
 // Initialize or Unseal is called.
-func NewBarrierService(configDir string, log *slog.Logger) *BarrierService {
-	return &BarrierService{
+//
+// With resolveDataDir (at most one) the service finds its storage directory
+// with that function on each use, for good: a directory that is not usable now
+// can be later. While it fails, Initialize and Unseal return its error, and no
+// other directory is searched for a root key. It is an argument here because
+// Wails binds every exported service method to the frontend.
+func NewBarrierService(configDir string, log *slog.Logger, resolveDataDir ...func() (string, error)) *BarrierService {
+	s := &BarrierService{
 		configDir: configDir,
 		log:       log.With("component", "barrier_service"),
 	}
+	for _, resolve := range resolveDataDir {
+		s.dataDirFn = resolve
+	}
+	return s
 }
 
 // SetContext is the Wails lifecycle hook that provides the application context.
@@ -135,8 +152,14 @@ func (s *BarrierService) SetContext(ctx context.Context) {
 }
 
 // SetDataDir overrides the default barrier storage directory. When set,
-// encrypted data is stored in dataDir instead of configDir/barrier/.
+// encrypted data is stored in dataDir instead of configDir/barrier/. It
+// changes nothing in a service that finds its directory with a function
+// (NewBarrierService): the frontend can call this method.
 func (s *BarrierService) SetDataDir(dir string) {
+	if s.dataDirFn != nil {
+		s.log.Warn("barrier: data directory not changed, the application finds it", "dir", dir)
+		return
+	}
 	s.dataDir = dir
 }
 
@@ -247,9 +270,10 @@ func (s *BarrierService) barrierAuditErr(op audit.OperationType, success bool, o
 // This indicates that Initialize() was called and completed successfully.
 // A barrier can be initialized but sealed (not yet unlocked with the
 // correct password). Just having the storage directory is not sufficient;
-// the root key must exist for the barrier to be considered initialized.
+// the root key must exist for the barrier to be considered initialized. A
+// barrier that is open has one, also while its storage cannot be read.
 func (s *BarrierService) IsInitialized() bool {
-	return s.checkInitialized() != ""
+	return s.checkInitialized() != "" || s.IsUnsealed()
 }
 
 // ProbeStrategies returns a list of sealing strategies with their current
@@ -266,7 +290,7 @@ func (s *BarrierService) BestStrategy() (*BarrierStrategyInfo, error) {
 }
 
 // Initialize creates a new barrier with a fresh root key. The barrier data
-// is stored under the directory returned by storageDir() using a file
+// is stored under the directory returned by barrierDir() using a file
 // storage backend.
 //
 // The strategyID parameter specifies which sealing strategy to use (e.g.,
@@ -296,7 +320,11 @@ func (s *BarrierService) Initialize(password, strategyID string) (err error) {
 		strategyID = best.ID
 	}
 
-	storageDir := s.storageDir()
+	storageDir, err := s.barrierDir()
+	if err != nil {
+		s.log.Error("barrier: data directory unavailable", "error", err)
+		return err
+	}
 	s.log.Info("barrier: Initialize called",
 		slog.String("storage_dir", storageDir),
 		slog.String("strategy", strategyID),
@@ -390,11 +418,15 @@ func (s *BarrierService) Initialize(password, strategyID string) (err error) {
 	}()
 
 	if initErr := barrier.Initialize(ctx, creds); initErr != nil {
+		if errors.Is(initErr, qrdbsdk.ErrAlreadyInitialized) {
+			// Another process made the barrier after the preflight above.
+			initErr = &SentinelCauseError{Sentinel: ErrBarrierAlreadyInit, Cause: initErr}
+		}
 		closeErr := base.Close()
 		s.log.Error("barrier: barrier.Initialize failed",
 			"strategy", strategyID, "error", initErr)
 		if auditErr := s.logBarrierEvent(audit.OpBarrierInitialized, false, initErr, map[string]any{"strategy": strategyID}); auditErr != nil {
-			return errors.Join(auditErr, closeErr)
+			return errors.Join(auditErr, initErr, closeErr)
 		}
 		return errors.Join(initErr, closeErr)
 	}
@@ -492,13 +524,13 @@ func (s *BarrierService) Unseal(password, strategyID string) (err error) {
 		strategyID = best.ID
 	}
 
-	storageDir := s.storageDir()
-	exists, err := s.rootKeyExists(storageDir)
+	storageDir, err := s.findRootKey()
 	if err != nil {
 		s.mu.Unlock()
+		s.log.Error("barrier: root key state unknown", "error", err)
 		return err
 	}
-	if !exists {
+	if storageDir == "" {
 		// Barrier root key does not exist — initialize a new barrier instead
 		// of returning an error. This handles the case where the config says
 		// the barrier is initialized but the root key was never created
@@ -618,11 +650,15 @@ func (s *BarrierService) verifyLiveCredential(password string) (err error) {
 }
 
 // holdsBarrier reports whether this process holds a barrier object, open or
-// sealed, over storage that still has its root key.
+// sealed, over storage that still has its root key or cannot be asked for it.
 func (s *BarrierService) holdsBarrier() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.barrier != nil && s.checkInitialized() != ""
+	if s.barrier == nil {
+		return false
+	}
+	dir, err := s.findRootKey()
+	return err != nil || dir != ""
 }
 
 // persistedStrategy returns the strategy that the stored root key was sealed
@@ -634,7 +670,11 @@ func (s *BarrierService) persistedStrategy() string {
 	if s.barrier != nil {
 		return string(s.barrier.PersistedStrategy(ctx))
 	}
-	base, err := s.createBaseBackend(s.storageDir())
+	dir, err := s.barrierDir()
+	if err != nil {
+		return ""
+	}
+	base, err := s.createBaseBackend(dir)
 	if err != nil {
 		return ""
 	}
@@ -658,8 +698,13 @@ func (s *BarrierService) persistedStrategy() string {
 
 // fallbackMarkPath names the file that records a barrier made with another
 // strategy than the operator asked for. It lies next to the barrier storage.
+// It is empty, and names no file, while that storage has no usable directory.
 func (s *BarrierService) fallbackMarkPath() string {
-	return s.storageDir() + ".fallback"
+	dir, err := s.barrierDir()
+	if err != nil {
+		return ""
+	}
+	return dir + ".fallback"
 }
 
 // markFallback records that setup itself made the barrier with another
@@ -912,30 +957,71 @@ func (s *BarrierService) storageDir() string {
 	return filepath.Join(s.configDir, barrierSubdir)
 }
 
-// checkInitialized probes storageDir() for an existing root key. Returns
-// the directory where the root key was found, or empty string if not
-// initialized. This method is safe to call without holding s.mu as it
-// performs read-only filesystem operations.
-func (s *BarrierService) checkInitialized() string {
-	dir := s.storageDir()
-	if s.probeRootKey(dir) {
-		return dir
+// barrierDir returns the directory for barrier storage: the one dataDirFn
+// finds when it is set, and else storageDir().
+func (s *BarrierService) barrierDir() (string, error) {
+	if s.dataDirFn != nil {
+		return s.dataDirFn()
 	}
-	return ""
+	return s.storageDir(), nil
+}
+
+// findRootKey probes barrierDir() for an existing root key. It returns the
+// directory where the root key was found, an empty string if there is none,
+// or the error of a directory that cannot be used. The caller holds s.mu.
+func (s *BarrierService) findRootKey() (string, error) {
+	dir, err := s.barrierDir()
+	if err != nil {
+		return "", err
+	}
+	found, err := s.probeRootKey(dir)
+	if err != nil || !found {
+		return "", err
+	}
+	return dir, nil
+}
+
+// lookUpRootKey is findRootKey for a caller that does not hold s.mu.
+func (s *BarrierService) lookUpRootKey() (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.findRootKey()
+}
+
+// rootKeyAbsent reports whether it is certain that no root key exists. While
+// the directory or its storage cannot be read, that is not known.
+func (s *BarrierService) rootKeyAbsent() bool {
+	dir, err := s.lookUpRootKey()
+	return err == nil && dir == ""
+}
+
+// rootKeyStateError returns why it cannot be found out whether a root key
+// exists, or nil when that is known. An open barrier has one.
+func (s *BarrierService) rootKeyStateError() error {
+	if s.IsUnsealed() {
+		return nil
+	}
+	_, err := s.lookUpRootKey()
+	return err
+}
+
+// checkInitialized returns the directory where the root key was found, or an
+// empty string if there is none or the directory cannot be used. This method
+// must be called without holding s.mu.
+func (s *BarrierService) checkInitialized() string {
+	dir, err := s.lookUpRootKey()
+	if err != nil {
+		s.log.Warn("barrier: root key state unknown", "error", err)
+	}
+	return dir
 }
 
 // probeRootKey checks whether the barrier root key exists in the given
-// directory. An unknown state counts as absent; a caller that writes on the
-// answer uses rootKeyExists.
-func (s *BarrierService) probeRootKey(dir string) bool {
-	exists, err := s.rootKeyExists(dir)
-	return err == nil && exists
-}
-
-// rootKeyExists looks for the barrier root key in dir with a temporary
-// storage backend. A directory that does not exist holds no key; any other
-// failure to look is returned, because the storage may hold one.
-func (s *BarrierService) rootKeyExists(dir string) (bool, error) {
+// directory by creating a temporary storage backend and querying for the
+// key. It returns false when the directory does not exist or the key is not
+// found, and the error of a backend that cannot be opened or asked: the key
+// can exist then. The caller holds s.mu.
+func (s *BarrierService) probeRootKey(dir string) (bool, error) {
 	if _, err := os.Stat(dir); err != nil {
 		if os.IsNotExist(err) {
 			return false, nil
@@ -944,6 +1030,17 @@ func (s *BarrierService) rootKeyExists(dir string) (bool, error) {
 	}
 	base, err := s.createBaseBackend(dir)
 	if err != nil {
+		// The file engine refuses a directory that holds only files of
+		// others, as plain storage has them: no barrier was made there. Any
+		// other error, a lock held elsewhere among them, proves nothing.
+		if isForeignDirError(err) && holdsNoEngineData(dir) {
+			return false, nil
+		}
+		// A barrier of this process, sealed or not, keeps its storage open,
+		// and Pebble opens a directory once.
+		if s.baseBackend != nil && strings.HasSuffix(err.Error(), ownLockErrorText) {
+			return s.baseBackend.Exists(context.Background(), barrierRootKeyPath)
+		}
 		return false, err
 	}
 	defer func() {
@@ -953,6 +1050,58 @@ func (s *BarrierService) rootKeyExists(dir string) (bool, error) {
 	}()
 
 	return base.Exists(context.Background(), barrierRootKeyPath)
+}
+
+// engineFilePrefix starts the names of the go-qrdb file engine's own files.
+// engineLockFile is the one that a refused open leaves behind.
+const (
+	engineFilePrefix = ".qrdb-"
+	engineLockFile   = ".qrdb-file-lock"
+)
+
+// foreignDirErrorType is the type of the error with which the go-qrdb file
+// engine refuses a directory that is not empty and has no format file. The SDK
+// does not export it, so it is known by its name: were it renamed, the state of
+// such a directory would be unknown, and never taken for one without a barrier.
+const foreignDirErrorType = "*file.FormatMarkerMissingError"
+
+// ownLockErrorText ends the error of Pebble for a directory that this process
+// has open already. It has no type or sentinel of its own; without a match the
+// state is unknown.
+const ownLockErrorText = "lock held by current process"
+
+// isForeignDirError reports whether err is or wraps the file engine's refusal
+// of a directory it did not make.
+func isForeignDirError(err error) bool {
+	for ; err != nil; err = errors.Unwrap(err) {
+		if fmt.Sprintf("%T", err) == foreignDirErrorType {
+			return true
+		}
+	}
+	return false
+}
+
+// holdsNoEngineData reports whether it is certain that dir has files, but none
+// of the go-qrdb file engine: neither its own files, nor its record
+// directories (two hex digits), nor a root key stored under its plain name.
+func holdsNoEngineData(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	others := false
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == engineLockFile {
+			continue
+		}
+		if _, err := hex.DecodeString(name); strings.HasPrefix(name, engineFilePrefix) || (len(name) == 2 && err == nil) {
+			return false
+		}
+		others = true
+	}
+	_, err = os.Lstat(filepath.Join(dir, barrierRootKeyPath))
+	return others && errors.Is(err, os.ErrNotExist)
 }
 
 // assembleStrategy builds the single sealing strategy matching strategyID.
@@ -1010,6 +1159,10 @@ type BarrierSealInfo struct {
 	// RootKeyEntry is the engine entry that holds the sealed root key; it is
 	// not a file below DataDir.
 	RootKeyEntry string `json:"root_key_entry"`
+	// ProbeErr is the error that kept the root key from being looked up. When
+	// it is set, Initialized is false but the key can exist. It stays in the
+	// process.
+	ProbeErr error `json:"-"`
 }
 
 // GetSealInfo returns a snapshot of the barrier's seal state for display
@@ -1020,21 +1173,25 @@ func (s *BarrierService) GetSealInfo() *BarrierSealInfo {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	foundDir := s.checkInitialized()
-
-	info := &BarrierSealInfo{
-		DataDir:      s.storageDir(),
-		RootKeyEntry: barrierRootKeyPath,
+	var found bool
+	dir, err := s.barrierDir()
+	if err == nil {
+		found, err = s.probeRootKey(dir)
+	}
+	if err != nil {
+		s.log.Warn("barrier: root key state unknown", "error", err)
 	}
 
-	if foundDir != "" {
-		info.Initialized = true
-		// Report the data directory the barrier was actually found in.
-		info.DataDir = foundDir
+	info := &BarrierSealInfo{
+		Initialized:  found,
+		DataDir:      dir,
+		RootKeyEntry: barrierRootKeyPath,
+		ProbeErr:     err,
 	}
 
 	// If the barrier object is live, pull strategy details from it.
-	if s.barrier != nil {
+	switch {
+	case s.barrier != nil:
 		status := s.barrier.Status()
 		info.Sealed = status.Sealed
 		info.HardwareBacked = status.HardwareBacked
@@ -1044,7 +1201,7 @@ func (s *BarrierService) GetSealInfo() *BarrierSealInfo {
 		} else {
 			info.StrategyLabel = string(status.Strategy)
 		}
-	} else if info.Initialized {
+	case info.Initialized:
 		// Barrier exists on disk but has not been unsealed in this session.
 		info.Sealed = true
 		// Use the strategy from the last Initialize/Unseal if available,
@@ -1072,6 +1229,9 @@ func (s *BarrierService) GetSealInfo() *BarrierSealInfo {
 				info.StrategyLabel = best.Label
 			}
 		}
+	case err != nil:
+		// A barrier that cannot be looked for is not shown as open.
+		info.Sealed = true
 	}
 
 	return info

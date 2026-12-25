@@ -61,6 +61,9 @@ type AppStatus struct {
 	PINStrategy      string `json:"pin_strategy"`
 	SealStrategy     string `json:"seal_strategy"`
 	HardwareBacked   bool   `json:"hardware_backed"`
+	// StartupError is what stopped the services of the data directory from
+	// starting. Only the status of the app itself (App.GetStatus) carries it.
+	StartupError string `json:"startup_error,omitempty"`
 }
 
 // IdentityConfig stores default X.509 subject fields used as defaults
@@ -737,8 +740,9 @@ func (s *AppService) UpdateIdentity(identity IdentityConfig) error {
 	if cfg == nil {
 		return ErrAppConfigNil
 	}
-	cfg.Identity = identity
-	return s.UpdateConfig(cfg)
+	updated := *cfg
+	updated.Identity = identity
+	return s.UpdateConfig(&updated)
 }
 
 // MinimizeToTray hides the main application window to the system tray.

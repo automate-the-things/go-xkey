@@ -35,3 +35,10 @@ fa765bab1b29e7bc9cac209249f6958755eb0427:test/xkmsd/oidccredentials/main_test.go
 # RFC 4226, in a constant whose name held Secret. No secret. The test now
 # builds the text from the digits; the commit cannot be rewritten.
 360ee3b5fee53e68c89f199ffe719057b262957b:pkg/pwimport/importer_test.go:generic-api-key:790
+#
+# generic-api-key in the trust section's configuration test (PR #206): the
+# match is the setting server_key and the field ServerKey with a placeholder,
+# the base64 text of the words "server-key". No secret. The value is now the
+# plain words; the commit cannot be rewritten.
+51988853a64778e5e6683cb76fb09be595e72fce:pkg/config/config_test.go:generic-api-key:312
+51988853a64778e5e6683cb76fb09be595e72fce:pkg/config/config_test.go:generic-api-key:339

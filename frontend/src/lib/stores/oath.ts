@@ -10,6 +10,8 @@ export interface OATHAccount {
   type: 'TOTP' | 'HOTP';
   currentCode: string | null;
   nextRotation: number;
+  /** ID of the backend that stores the account. */
+  backendId: string;
   created: string;
   lastUsed: string | null;
 }
@@ -18,14 +20,15 @@ export interface OATHState {
   accounts: OATHAccount[];
   loading: boolean;
   searchQuery: string;
-  timerSeconds: number;
+  /** Unix time in seconds, updated by the OATH timer. */
+  now: number;
 }
 
 const initialState: OATHState = {
   accounts: [],
   loading: false,
   searchQuery: '',
-  timerSeconds: 30,
+  now: Math.floor(Date.now() / 1000),
 };
 
 export const oathState = writable<OATHState>(initialState);
@@ -42,7 +45,16 @@ export const oathAccounts = derived(oathState, ($s) => {
 
 export const oathCount = derived(oathState, ($s) => $s.accounts.length);
 
-export const currentTimerSeconds = derived(oathState, ($s) => $s.timerSeconds);
+export const oathNow = derived(oathState, ($s) => $s.now);
+
+export function isHOTP(account: OATHAccount): boolean {
+  return account.type.toLowerCase() === 'hotp';
+}
+
+/** Seconds until the running period ends, for a code that lasts `period` seconds. */
+export function secondsLeft(period: number, now: number): number {
+  return period - (now % period);
+}
 
 let timerInterval: ReturnType<typeof setInterval> | null = null;
 
@@ -51,8 +63,7 @@ export function startOATHTimer(): void {
 
   function updateTimer(): void {
     const now = Math.floor(Date.now() / 1000);
-    const remaining = 30 - (now % 30);
-    oathState.update((s) => ({ ...s, timerSeconds: remaining }));
+    oathState.update((s) => ({ ...s, now }));
   }
 
   updateTimer();
