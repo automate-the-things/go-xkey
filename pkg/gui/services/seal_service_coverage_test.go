@@ -2021,6 +2021,140 @@ func TestSealService_DeleteBlob_FailedCheckAfterAFailedDeletion(t *testing.T) {
 	}
 }
 
+// A backend that took a record out of view and still reported an error has not
+// confirmed the removal, so "not found" does not finish a retry: the record is
+// put back as it was and deleted without an error first.
+func TestSealService_DeleteBlob_RetryNeedsAConfirmedRemoval(t *testing.T) {
+	svc, backend := newFaultySealService(t)
+	ctx := context.Background()
+	record, err := backend.StorageBackend.Get(ctx, "sealed/kept")
+	require.NoError(t, err)
+	backend.onDeleted = func() error { return errSealTestStorage }
+
+	steps := []struct {
+		name  string
+		fault func()
+	}{
+		{"first deletion", func() {}},
+		{"the record cannot be read", func() { backend.getErr["sealed/kept"] = errSealTestStorage }},
+		{"the record cannot be put back", func() {
+			delete(backend.getErr, "sealed/kept")
+			backend.putErr = errSealTestStorage
+		}},
+		{"the removal reports an error again", func() { backend.putErr = nil }},
+		{"the removal finds no record", func() { backend.onDeleted = func() error { return xkms.ErrStorageNotFound } }},
+		{"the record stays", func() { backend.deleteErr = errSealTestStorage }},
+	}
+	for _, step := range steps {
+		step.fault()
+		gone, err, _ := svc.deleteBlob("kept")
+		assert.False(t, gone, step.name)
+		assert.ErrorIs(t, err, ErrSealStorageFailed, step.name)
+		assert.NotErrorIs(t, err, ErrSealBlobNotFound, step.name)
+		assert.NotErrorIs(t, err, ErrSealObjectLeft, step.name)
+	}
+	stored, err := backend.StorageBackend.Get(ctx, "sealed/kept")
+	require.NoError(t, err)
+	assert.Equal(t, record, stored, "the record is put back unchanged")
+
+	backend.deleteErr, backend.onDeleted = nil, nil
+	gone, err, _ := svc.deleteBlob("kept")
+	assert.True(t, gone)
+	assert.ErrorIs(t, err, ErrSealBlobNotFound)
+	exists, err := backend.Exists(ctx, "sealed/kept")
+	require.NoError(t, err)
+	assert.False(t, exists)
+	assert.Empty(t, svc.pending)
+}
+
+// The store that has the unfinished deletion must confirm it, also when the
+// service uses another one now. A record of the same blob in the new store is
+// deleted as well.
+func TestSealService_DeleteBlob_ConfirmsInTheStoreOfTheRecord(t *testing.T) {
+	for name, copied := range map[string]bool{"new store has no record": false, "new store has the record": true} {
+		t.Run(name, func(t *testing.T) {
+			svc, first := newFaultySealService(t)
+			first.onDeleted = func() error { return errSealTestStorage }
+			require.ErrorIs(t, svc.DeleteBlob("kept"), errSealTestStorage)
+
+			second := xkms.NewStorageMemory()
+			svc.SetBackend(second, "moved/")
+			if copied {
+				require.NoError(t, svc.saveBlob(storedTestBlob("kept")))
+			}
+			gone, err, _ := svc.deleteBlob("kept")
+			assert.False(t, gone)
+			assert.ErrorIs(t, err, errSealTestStorage)
+
+			first.onDeleted = nil
+			gone, err, _ = svc.deleteBlob("kept")
+			assert.True(t, gone)
+			if copied {
+				assert.NoError(t, err)
+			} else {
+				assert.ErrorIs(t, err, ErrSealBlobNotFound)
+			}
+			for store, key := range map[xkms.StorageBackend]string{first: "sealed/kept", second: "moved/kept"} {
+				exists, err := store.Exists(context.Background(), key)
+				require.NoError(t, err)
+				assert.False(t, exists, key)
+			}
+			assert.Empty(t, svc.pending)
+		})
+	}
+}
+
+// The same holds for a file after the storage directory changed.
+func TestSealService_DeleteBlob_FlushesTheDirectoryOfTheRecord(t *testing.T) {
+	first, second := t.TempDir(), t.TempDir()
+	svc := NewSealService(first)
+	svc.SetContext(context.Background())
+	require.NoError(t, svc.saveBlob(storedTestBlob("other")))
+	fail := true
+	svc.syncDir = func(dir string) error {
+		if fail && dir == first {
+			return errSealTestStorage
+		}
+		return nil
+	}
+	require.ErrorIs(t, svc.DeleteBlob("other"), errSealTestStorage)
+
+	require.NoError(t, svc.SetStorageDir(second))
+	gone, err, _ := svc.deleteBlob("other")
+	assert.False(t, gone)
+	assert.ErrorIs(t, err, errSealTestStorage)
+
+	fail = false
+	gone, err, _ = svc.deleteBlob("other")
+	assert.True(t, gone)
+	assert.ErrorIs(t, err, ErrSealBlobNotFound)
+}
+
+// A record that a failed save may have left is not forgotten either.
+func TestSealService_DeleteBlob_FinishesTheCleanUpOfAnUnsavedRecord(t *testing.T) {
+	svc, backend := newFaultySealService(t)
+	backend.onDeleted = func() error { return errSealTestStorage }
+	require.ErrorIs(t, svc.discardUnsavedRecord(context.Background(), "kept"), errSealTestStorage)
+
+	gone, err, _ := svc.deleteBlob("kept")
+	assert.False(t, gone)
+	assert.ErrorIs(t, err, errSealTestStorage)
+
+	backend.onDeleted = nil
+	gone, err, _ = svc.deleteBlob("kept")
+	assert.True(t, gone)
+	assert.ErrorIs(t, err, ErrSealBlobNotFound)
+	exists, err := backend.Exists(context.Background(), "sealed/kept")
+	require.NoError(t, err)
+	assert.False(t, exists)
+}
+
+// The stand-in for a record that cannot be read names the same object.
+func TestStandInRecord(t *testing.T) {
+	assert.Equal(t, sealedObject{name: sealedObjectPrefix + "a"}, localObject("a", standInRecord("a", true)))
+	assert.Equal(t, sealedObject{}, localObject("a", standInRecord("a", false)))
+}
+
 func TestSyncDirectory(t *testing.T) {
 	dir := t.TempDir()
 	assert.NoError(t, syncDirectory(dir))

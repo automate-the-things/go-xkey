@@ -341,10 +341,10 @@ type SealService struct {
 	// syncDir makes the removal of a file from a directory durable.
 	syncDir func(dir string) error
 
-	// leftObjects holds, by blob ID, the TPM objects that a failed deletion
-	// left after it removed their record, so that the next deletion of the
-	// blob can finish the work. mu guards it.
-	leftObjects map[string]sealedObject
+	// pending holds, by blob ID, the deletions that took a record out of view
+	// and did not finish, so that the next deletion of the blob can finish
+	// them. mu guards it.
+	pending map[string]pendingDeletion
 
 	// policy is the enterprise policy section whose UserCanManageSealedData
 	// field gates SealData and DeleteBlob. nil in personal mode. See
@@ -865,7 +865,10 @@ func (s *SealService) SealData(req *SealRequest) (entry *SealedBlobEntry, retErr
 		if err := s.tpmPolicies.assignLocal(ctx, xkms.TPMObjectKindSealed, objectName, req.TPMPolicy); err != nil {
 			// An object the registry does not know would keep its policy
 			// from ever being deleted safely, so it does not survive.
-			return nil, errors.Join(err, s.deleteObject(context.WithoutCancel(ctx), sealedObject{name: objectName}))
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			s.rememberPending(id, pendingDeletion{object: sealedObject{name: objectName}, confirmed: true})
+			return nil, errors.Join(err, s.deleteLeftObject(ctx, id))
 		}
 	}
 
@@ -951,31 +954,57 @@ func (s *SealService) SealData(req *SealRequest) (entry *SealedBlobEntry, retErr
 // record is removed before the TPM object. The object stays, and the error
 // names it, when the record cannot be read or removed: a record is never
 // left without its object. The record is removed also if there is no TPM
-// policy service to remove the object with. The caller holds s.mu.
+// policy service to remove the object with. What fails is tried again by the
+// next deletion of the blob id. The caller holds s.mu.
 func (s *SealService) discardUnsaved(ctx context.Context, id string) error {
-	object := sealedObject{name: sealedObjectPrefix + id}
-	_, err := s.readBlob(ctx, id)
+	pending := pendingDeletion{
+		object: sealedObject{name: sealedObjectPrefix + id},
+		store:  s.recordStore(id),
+	}
+	record, err := pending.store.read(ctx)
 	// A file that is not there is deleted too, for the flush of its directory.
-	missingFile := s.backend == nil && errors.Is(err, ErrSealBlobNotFound)
-	if err == nil || errors.Is(err, ErrSealUnmarshalFailed) || missingFile {
-		err = s.deleteRecord(ctx, id)
+	missingFile := pending.store.path != "" && errors.Is(err, ErrSealBlobNotFound)
+	if err == nil || missingFile {
+		err = pending.store.delete(ctx)
 	}
 	if err != nil && !errors.Is(err, ErrSealBlobNotFound) {
-		return object.leftError(err)
+		if record == nil {
+			record = standInRecord(id, true)
+		}
+		pending.record = record
+		s.rememberPending(id, pending)
+		return pending.leftError(err)
 	}
-	return s.deleteObject(ctx, object)
+	pending.confirmed = true
+	s.rememberPending(id, pending)
+	return s.deleteLeftObject(ctx, id)
 }
 
 // discardUnsavedRecord cleans up after the save of a blob without an object
 // on xKey's own TPM failed: it removes the record the storage may have stored
-// all the same. If that fails, the error names the record. The caller holds
-// s.mu.
+// all the same. If that fails, the error names the record, and the next
+// deletion of the blob id tries again. The caller holds s.mu.
 func (s *SealService) discardUnsavedRecord(ctx context.Context, id string) error {
 	err := s.deleteRecord(ctx, id)
 	if err == nil || errors.Is(err, ErrSealBlobNotFound) {
 		return nil
 	}
+	s.rememberPending(id, pendingDeletion{store: s.recordStore(id), record: standInRecord(id, false)})
 	return &WrappedError{Msg: "seal_service: sealed blob record " + id + " may remain", Err: err}
+}
+
+// standInRecord is a record without data for a blob that was never saved, for
+// recordStore.confirmRemoval if the storage cannot return the record it may
+// have. object reports whether the blob has an object on xKey's own TPM.
+func standInRecord(id string, object bool) []byte {
+	blob := sealedBlobStorage{ID: id, Local: object}
+	if object {
+		blob.BackendID = string(xkms.BackendTypeTPM2)
+	}
+	// This value has nothing that json cannot encode, and a record that
+	// cannot be decoded can be deleted too.
+	record, _ := json.Marshal(blob)
+	return record
 }
 
 // deleteObject removes a TPM object that no record refers to, with its policy
@@ -1200,55 +1229,95 @@ func (s *SealService) deleteBlob(id string) (gone bool, err, auditErr error) {
 // An object that stays without its record is removed by the next call for the
 // same id. The caller holds s.mu.
 func (s *SealService) deleteRecordAndObject(ctx context.Context, id string) (gone bool, err error) {
-	object, err := s.localObject(ctx, id)
-	if s.backend == nil && errors.Is(err, ErrSealBlobNotFound) {
+	pending, err := s.confirmPending(ctx, id)
+	if err != nil {
+		return false, pending.leftError(err)
+	}
+
+	store := s.recordStore(id)
+	record, err := store.read(ctx)
+	if errors.Is(err, ErrSealBlobNotFound) && store.path != "" && store.path != pending.store.path {
 		// The deletion that removed the file may not have made that durable.
-		err = s.flushMissingRecord(id)
+		err = store.flushMissing()
 	}
 	if errors.Is(err, ErrSealBlobNotFound) {
 		return true, s.deleteLeftObject(ctx, id)
 	}
 	if err != nil {
-		if left, ok := s.leftObjects[id]; ok {
-			err = left.leftError(err)
-		}
-		return false, err
+		return false, pending.leftError(err)
 	}
 
-	err = s.deleteRecord(ctx, id)
+	object := localObject(id, record)
+	err = store.delete(ctx)
 	if err != nil && !errors.Is(err, ErrSealBlobNotFound) {
 		// The storage can report an error for a record it did remove. That
-		// record can come back after a crash, so its object is kept, but
-		// until then only this error refers to the object. A canceled
-		// deletion must not cancel this check as well.
-		_, readErr := s.readBlob(context.WithoutCancel(ctx), id)
+		// record can come back after a crash, so its object is kept until the
+		// storage confirms the removal. A canceled deletion must not cancel
+		// this check as well.
+		_, readErr := store.read(context.WithoutCancel(ctx))
 		if readErr == nil {
 			return false, err
 		}
 		if !errors.Is(readErr, ErrSealBlobNotFound) {
 			err = errors.Join(err, readErr)
 		}
-		if object.name != "" {
-			s.rememberLeftObject(id, object)
-			err = object.leftError(err)
-		}
-		return false, err
+		unconfirmed := pendingDeletion{object: object, store: store, record: record}
+		s.rememberPending(id, unconfirmed)
+		return false, unconfirmed.leftError(err)
 	}
 
-	if object.name == "" {
+	if object.name != "" {
+		s.rememberPending(id, pendingDeletion{object: object, store: store, confirmed: true})
+	} else if pending.object.name == "" {
+		delete(s.pending, id)
 		return true, nil
 	}
-	s.rememberLeftObject(id, object)
 	return true, s.deleteLeftObject(ctx, id)
 }
 
-// rememberLeftObject records that the blob id has no record any more, but may
-// still have object. The caller holds s.mu.
-func (s *SealService) rememberLeftObject(id string, object sealedObject) {
-	if s.leftObjects == nil {
-		s.leftObjects = make(map[string]sealedObject)
+// pendingDeletion is a deletion of a blob that took its record out of view
+// but did not finish.
+type pendingDeletion struct {
+	object sealedObject // still to be removed; without a name if there is none
+	store  recordStore  // where the record was, also if the service has another store now
+	record []byte       // the record, for confirmRemoval
+
+	// confirmed is set once store has reported the removal without an error.
+	// Until then the record can come back after a crash, and needs its object.
+	confirmed bool
+}
+
+// leftError is that of the object, or cause if there is no object.
+func (p pendingDeletion) leftError(cause error) error {
+	if p.object.name == "" {
+		return cause
 	}
-	s.leftObjects[id] = object
+	return p.object.leftError(cause)
+}
+
+// rememberPending keeps p for the next deletion of the blob id. The caller
+// holds s.mu.
+func (s *SealService) rememberPending(id string, p pendingDeletion) {
+	if s.pending == nil {
+		s.pending = make(map[string]pendingDeletion)
+	}
+	s.pending[id] = p
+}
+
+// confirmPending returns the unfinished deletion of the blob id, if there is
+// one, after its own store has confirmed that the record is gone. The caller
+// holds s.mu.
+func (s *SealService) confirmPending(ctx context.Context, id string) (pendingDeletion, error) {
+	pending, ok := s.pending[id]
+	if !ok || pending.confirmed {
+		return pending, nil
+	}
+	if err := pending.store.confirmRemoval(ctx, pending.record); err != nil {
+		return pending, err
+	}
+	pending.confirmed, pending.record = true, nil
+	s.pending[id] = pending
+	return pending, nil
 }
 
 // deleteLeftObject removes the TPM object that a deletion of the blob id left
@@ -1260,19 +1329,28 @@ func (s *SealService) rememberLeftObject(id string, object sealedObject) {
 func (s *SealService) deleteLeftObject(ctx context.Context, id string) error {
 	// Nothing refers to the object now, so a cancel comes too late.
 	ctx = context.WithoutCancel(ctx)
-	if object, ok := s.leftObjects[id]; ok {
-		if err := s.deleteObject(ctx, object); err != nil {
+	if pending, ok := s.pending[id]; ok {
+		if pending.object.name == "" {
+			delete(s.pending, id)
+			return ErrSealBlobNotFound
+		}
+		if err := s.deleteObject(ctx, pending.object); err != nil {
 			return err
 		}
-		delete(s.leftObjects, id)
+		delete(s.pending, id)
 		return nil
 	}
 
-	if s.tpmPolicies == nil || s.tpmPolicies.Local() == nil {
+	if s.tpmPolicies == nil {
+		return ErrSealBlobNotFound
+	}
+	// Shutdown can take the local service away at any time.
+	local := s.tpmPolicies.Local()
+	if local == nil {
 		return ErrSealBlobNotFound
 	}
 	object := sealedObject{name: sealedObjectPrefix + id}
-	_, err := s.tpmPolicies.Local().TPMObjectPolicy(ctx, &transport.TPMObjectPolicyRequest{
+	_, err := local.TPMObjectPolicy(ctx, &transport.TPMObjectPolicyRequest{
 		KeyID: object.name, Kind: xkms.TPMObjectKindSealed,
 	})
 	switch {
@@ -1285,40 +1363,109 @@ func (s *SealService) deleteLeftObject(ctx context.Context, id string) error {
 	return object.leftError(errSealRecordGone)
 }
 
-// deleteRecord removes the record of a sealed blob from storage, with the
-// errors of loadBlob. A file whose removal cannot be made durable is an error
-// too, also if the file was already gone. The caller holds s.mu.
+// deleteRecord is recordStore.delete for the record of the blob id in the
+// store the service uses now. The caller holds s.mu.
 func (s *SealService) deleteRecord(ctx context.Context, id string) error {
+	return s.recordStore(id).delete(ctx)
+}
+
+// recordStore is the place of one blob record: a key of a storage backend, or
+// a file.
+type recordStore struct {
+	backend xkms.StorageBackend // nil for a file
+	key     string
+	path    string // empty for a backend
+	syncDir func(dir string) error
+}
+
+// recordStore returns the place of the record of the blob id in the store the
+// service uses now.
+func (s *SealService) recordStore(id string) recordStore {
 	if s.backend != nil {
-		if err := s.backend.Delete(ctx, s.blobPrefix+id); err != nil {
+		return recordStore{backend: s.backend, key: s.blobPrefix + id}
+	}
+	return recordStore{path: s.blobPath(id), syncDir: func(dir string) error { return s.syncDir(dir) }}
+}
+
+// read returns the encoded record, with the errors of loadBlob.
+func (r recordStore) read(ctx context.Context) ([]byte, error) {
+	if r.backend != nil {
+		data, err := r.backend.Get(ctx, r.key)
+		if err != nil {
+			return nil, blobReadError(err, xkms.ErrStorageNotFound)
+		}
+		return data, nil
+	}
+	data, err := os.ReadFile(r.path)
+	if err != nil {
+		return nil, blobReadError(err, os.ErrNotExist)
+	}
+	return data, nil
+}
+
+// delete removes the record, with the errors of loadBlob. A file whose removal
+// cannot be made durable is an error too, also if the file was already gone.
+func (r recordStore) delete(ctx context.Context) error {
+	if r.backend != nil {
+		if err := r.backend.Delete(ctx, r.key); err != nil {
 			return blobReadError(err, xkms.ErrStorageNotFound)
 		}
 		return nil
 	}
-	path := s.blobPath(id)
-	err := os.Remove(path)
+	err := os.Remove(r.path)
 	if errors.Is(err, os.ErrNotExist) {
-		return s.flushMissingRecord(id)
+		return r.flushMissing()
 	}
 	if err != nil {
 		return blobReadError(err, os.ErrNotExist)
 	}
-	if err := s.syncDir(filepath.Dir(path)); err != nil {
+	if err := r.syncDir(filepath.Dir(r.path)); err != nil {
 		return &SentinelCauseError{Sentinel: ErrSealStorageFailed, Cause: err}
 	}
 	return nil
 }
 
-// flushMissingRecord makes the removal of a record file that is already gone
+// flushMissing makes the removal of a record file that is already gone
 // durable: whoever removed it may not have flushed its directory, and until
 // then a crash can bring it back. It returns ErrSealBlobNotFound, or the error
 // of the flush. A directory that does not exist has no file to bring back.
-func (s *SealService) flushMissingRecord(id string) error {
-	err := s.syncDir(filepath.Dir(s.blobPath(id)))
+func (r recordStore) flushMissing() error {
+	err := r.syncDir(filepath.Dir(r.path))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return &SentinelCauseError{Sentinel: ErrSealStorageFailed, Cause: err}
 	}
 	return ErrSealBlobNotFound
+}
+
+// confirmRemoval finishes a deletion that reported an error: it returns nil
+// only after the store has confirmed that the record is gone. A backend that
+// does not find a record says nothing about a crash, and it has no flush. So
+// record is stored again and then deleted: if either fails, the record is there
+// or can come back, and it is complete.
+func (r recordStore) confirmRemoval(ctx context.Context, record []byte) error {
+	if r.backend != nil {
+		_, err := r.read(ctx)
+		// A cancel must not leave the record there that this puts back.
+		ctx = context.WithoutCancel(ctx)
+		if errors.Is(err, ErrSealBlobNotFound) {
+			err = r.backend.Put(ctx, r.key, record)
+			if err != nil {
+				err = &SentinelCauseError{Sentinel: ErrSealStorageFailed, Cause: err}
+			}
+		}
+		if err != nil {
+			return err
+		}
+		if err := r.backend.Delete(ctx, r.key); err != nil {
+			// Also "not found" is no confirmation here.
+			return &SentinelCauseError{Sentinel: ErrSealStorageFailed, Cause: err}
+		}
+		return nil
+	}
+	if err := r.delete(ctx); err != nil && !errors.Is(err, ErrSealBlobNotFound) {
+		return err
+	}
+	return nil
 }
 
 // syncDirectory flushes dir to disk, so that a file removed from it does not
@@ -1331,23 +1478,20 @@ func syncDirectory(dir string) error {
 	return errors.Join(d.Sync(), d.Close())
 }
 
-// localObject returns the TPM sealed object of a blob sealed on xKey's own
-// TPM, or one without a name for any other blob. A record that cannot be
+// localObject returns the TPM sealed object of the blob id, sealed on xKey's
+// own TPM, or one without a name for any other blob. A record that cannot be
 // decoded does not say whether it has an object, so the result is the object
-// it would have, marked as uncertain. A record that does not exist or cannot
-// be read is an error. The caller holds s.mu.
-func (s *SealService) localObject(ctx context.Context, id string) (sealedObject, error) {
+// it would have, marked as uncertain.
+func localObject(id string, record []byte) sealedObject {
 	object := sealedObject{name: sealedObjectPrefix + id}
-	blob, err := s.readBlob(ctx, id)
+	blob, err := decodeBlob(record)
 	switch {
-	case errors.Is(err, ErrSealUnmarshalFailed):
-		object.uncertain = true
 	case err != nil:
-		return sealedObject{}, err
+		object.uncertain = true
 	case !blob.Local || blob.BackendID != string(xkms.BackendTypeTPM2):
-		return sealedObject{}, nil
+		return sealedObject{}
 	}
-	return object, nil
+	return object
 }
 
 // ensureStorageDir creates the storage directory if it doesn't exist.
