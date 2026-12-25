@@ -286,6 +286,141 @@ func TestApp_AutoConnect_WaitsForTheLoginOnTheVolume(t *testing.T) {
 
 // The login store can lie on another file system than the data directory it is
 // in. It is then neither opened nor used any longer.
+// A manual unlock of the volume runs the rest of the startup: the connection
+// that waited is made with the login on the volume. A barrier on the volume
+// still comes first.
+func TestApp_UnlockVolume_ContinuesTheStartup(t *testing.T) {
+	for name, barrier := range map[string]bool{"plain": false, "barrier": true} {
+		t.Run(name, func(t *testing.T) {
+			if os.Geteuid() == 0 {
+				t.Skip("root unlocks without the elevated command")
+			}
+			var mu sync.Mutex
+			var seen []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				seen = append(seen, r.Header.Get("Authorization"))
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"status":"ok","version":"v"}`))
+			}))
+			defer srv.Close()
+			var home string
+			app, window := windowedAppWith(t, func(cfg *GUIConfig) {
+				home = os.Getenv("XKEY_HOME")
+				require.NoError(t, os.MkdirAll(home, 0700))
+				writeLUKSHeader(t, filepath.Join(home, "xkey.luks"))
+				cfg.SetupComplete = true
+				cfg.StorageType = "luks"
+				if barrier {
+					cfg.StorageType = "barrier"
+					cfg.BarrierInitialized = true
+					cfg.BarrierStrategy = "passphrase"
+				}
+				cfg.AppLockOnScreenLock = false
+				cfg.ServerAutoConnect = true
+				cfg.ServerProtocol = "rest"
+				cfg.ServerAddress = srv.Listener.Addr().String()
+				cfg.ServerTLSEnabled = false
+			})
+			app.connectionService.SetServerName("named")
+			refused := errors.New("wrong passphrase")
+			results := []func() error{
+				func() error { return refused },
+				func() error { return nil }, // reports success, but nothing is mounted
+				func() error {
+					require.NoError(t, os.Remove(filepath.Join(home, "xkey.luks")))
+					if barrier {
+						earlier := services.NewBarrierService(t.TempDir(), lifecycleTestLogger())
+						earlier.SetDataDir(filepath.Join(home, "data"))
+						require.NoError(t, earlier.Initialize("test-password", "passphrase"))
+						require.NoError(t, earlier.Seal())
+					}
+					saveLoginIn(t, filepath.Join(home, "data"), "on-volume")
+					fakeMountedHome(t, true, nil)
+					return nil
+				},
+				func() error { return nil },
+			}
+			app.storageService.SetElevator(&unlockingElevator{unlock: func() error {
+				next := results[0]
+				results = results[1:]
+				return next()
+			}})
+			logs := captureLog(app)
+			app.startup(app.ctx)
+			t.Cleanup(func() { app.shutdown(context.Background()) })
+			require.Eventually(t, func() bool { return logs.Contains("auto-connect waits for the login store") },
+				10*time.Second, 10*time.Millisecond)
+			lockedEvents := func() (n int) {
+				for _, event := range window.Events() {
+					if event == string(events.EventBarrierLocked) {
+						n++
+					}
+				}
+				return n
+			}
+
+			require.ErrorIs(t, app.storageService.UnlockVolume("strongpassphrase"), refused)
+			require.NoError(t, app.storageService.UnlockVolume("strongpassphrase"))
+			assert.False(t, app.dataReady.Load(), "the volume is still locked")
+			assert.Zero(t, lockedEvents())
+
+			require.NoError(t, app.storageService.UnlockVolume("strongpassphrase"))
+			if barrier {
+				assert.NotZero(t, lockedEvents(), "the window asks for the password of the barrier")
+				assert.False(t, app.dataReady.Load())
+				assert.False(t, app.connectionService.IsConnected())
+				require.NoError(t, app.barrierService.Unseal("test-password", "passphrase"))
+			}
+			assert.True(t, app.dataReady.Load())
+			require.Eventually(t, app.connectionService.IsConnected, 10*time.Second, 10*time.Millisecond)
+			app.autoConnect(*app.config) // has nothing left to do, and waits for the first one
+
+			// The startup is over: another unlock does not run it again.
+			before := lockedEvents()
+			require.NoError(t, app.storageService.UnlockVolume("strongpassphrase"))
+			assert.Equal(t, before, lockedEvents())
+			assert.False(t, logs.Contains("failed to initialize data directory"))
+
+			require.NoError(t, app.connectionService.Disconnect())
+			mu.Lock()
+			defer mu.Unlock()
+			require.NotEmpty(t, seen)
+			for _, header := range seen {
+				assert.Equal(t, "Bearer on-volume", header)
+			}
+		})
+	}
+}
+
+// The data directory can be open before the unlock is asked for: the volume was
+// mounted from outside. The startup is then not run a second time.
+func TestApp_UnlockVolume_AfterTheDataDirIsOpen(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root unlocks without the elevated command")
+	}
+	var home string
+	app, _ := windowedAppWith(t, func(cfg *GUIConfig) {
+		home = os.Getenv("XKEY_HOME")
+		require.NoError(t, os.MkdirAll(home, 0700))
+		writeLUKSHeader(t, filepath.Join(home, "xkey.luks"))
+		cfg.SetupComplete = true
+		cfg.StorageType = "luks"
+		cfg.AppLockOnScreenLock = false
+	})
+	app.storageService.SetElevator(&unlockingElevator{unlock: func() error { return nil }})
+	logs := captureLog(app)
+	app.startup(app.ctx)
+	t.Cleanup(func() { app.shutdown(context.Background()) })
+
+	require.NoError(t, os.Remove(filepath.Join(home, "xkey.luks")))
+	fakeMountedHome(t, true, nil)
+	require.NoError(t, app.PostUnlockInitialize())
+	require.NoError(t, app.storageService.UnlockVolume("strongpassphrase"))
+	assert.False(t, logs.Contains("failed to initialize data directory"))
+}
+
 func TestLoginStore_OffTheVolume(t *testing.T) {
 	for name, link := range map[string]bool{"mounted": false, "symlink": true} {
 		t.Run(name, func(t *testing.T) {

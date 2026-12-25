@@ -679,6 +679,32 @@ func TestStorageService_UnlockVolume_ElevatorError(t *testing.T) {
 	assert.ErrorIs(t, err, ErrElevationFailed)
 }
 
+// The hook runs once, after an unlock that succeeded, and can set itself again.
+func TestStorageService_UnlockVolume_Hook(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root unlocks without the elevated command")
+	}
+	isolateHome(t)
+	svc := NewStorageService()
+	mock := &mockElevator{available: true, err: ErrElevationFailed}
+	svc.SetElevator(mock)
+	runs := 0
+	SetPostUnlockHook(svc, func() {
+		runs++
+		if runs == 1 {
+			SetPostUnlockHook(svc, func() { runs++ })
+		}
+	})
+
+	require.ErrorIs(t, svc.UnlockVolume("validpassphrase"), ErrElevationFailed)
+	assert.Zero(t, runs)
+	mock.err = nil
+	for _, want := range []int{1, 2, 2} {
+		require.NoError(t, svc.UnlockVolume("validpassphrase"))
+		assert.Equal(t, want, runs)
+	}
+}
+
 // --- LockVolume elevated error propagation ---
 
 func TestStorageService_LockVolume_ElevatorError(t *testing.T) {

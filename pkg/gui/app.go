@@ -3552,12 +3552,24 @@ func (a *App) startupReturningUser(ctx context.Context) {
 		}
 	}
 
+	a.startupOnVolume(ctx)
+}
+
+// startupOnVolume is the part of startupReturningUser that needs the data
+// directory. While the volume that holds it is locked, it waits for the user
+// to unlock the volume and runs then.
+func (a *App) startupOnVolume(ctx context.Context) {
 	dataDirUsable := a.checkDataDir()
 
 	// Check if LUKS exists but is NOT mounted (manual unlock required).
 	if a.volumeLocked() {
 		// LUKS volume exists but is locked. Emit event for frontend to show
-		// unlock dialog. PostUnlockInitialize() will be called after unlock.
+		// unlock dialog. The unlock runs the rest of the startup.
+		services.SetPostUnlockHook(a.storageService, func() {
+			if !a.dataDirInit { // else PostUnlockInitialize was first
+				a.startupOnVolume(ctx)
+			}
+		})
 		a.log.Info("LUKS volume locked, waiting for manual unlock")
 		a.EmitEvent(events.NewEvent(events.EventStorageLUKSLocked, nil))
 		return

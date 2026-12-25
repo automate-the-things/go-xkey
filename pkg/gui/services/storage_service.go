@@ -80,6 +80,10 @@ type StorageService struct {
 	elevator Elevator
 	checks   []func() error // see NewStorageService
 
+	// unlockHook runs once after the next successful UnlockVolume.
+	hookMu     sync.Mutex
+	unlockHook func()
+
 	// luksMu guards luksBackend construction and access.
 	luksMu sync.Mutex
 	// luksBackend is the process-lifetime LUKSStorageBackend used by
@@ -314,8 +318,33 @@ func (s *StorageService) CreateVolume(params CreateVolumeParams) error {
 	return s.runElevatedCmd(args, stdinData)
 }
 
-// UnlockVolume unlocks and mounts the encrypted volume with the given passphrase.
+// SetPostUnlockHook makes hook run once, after the next successful
+// UnlockVolume of s and before that call returns. The hook may set itself
+// again. It is no method of the service, so the frontend cannot call it.
+func SetPostUnlockHook(s *StorageService, hook func()) {
+	s.hookMu.Lock()
+	defer s.hookMu.Unlock()
+	s.unlockHook = hook
+}
+
+// UnlockVolume unlocks and mounts the encrypted volume with the given
+// passphrase, and then runs the hook of SetPostUnlockHook. The hook reports
+// its own errors: the volume is unlocked whatever comes of it.
 func (s *StorageService) UnlockVolume(passphrase string) error {
+	if err := s.unlockVolume(passphrase); err != nil {
+		return err
+	}
+	s.hookMu.Lock()
+	hook := s.unlockHook
+	s.unlockHook = nil
+	s.hookMu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return nil
+}
+
+func (s *StorageService) unlockVolume(passphrase string) error {
 	if err := validatePassphrase(passphrase); err != nil {
 		return err
 	}
