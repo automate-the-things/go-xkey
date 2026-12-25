@@ -251,7 +251,7 @@ func runMigrate(cmd *cobra.Command, args []string) error {
 	_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Unlocking containers for data transfer...")
 
 	// Create temp mount points
-	oldMount, err := os.MkdirTemp("", "xkey-migrate-old-")
+	oldMount, err := makeTempMount("xkey-migrate-old-")
 	if err != nil {
 		restoreErr := os.Rename(oldPath, sourceVol.LUKSPath)
 		if restoreErr != nil {
@@ -263,7 +263,7 @@ func runMigrate(cmd *cobra.Command, args []string) error {
 	oldVol.MountPoint = oldMount
 	defer removeTempMount(cmd.OutOrStdout(), oldVolOps, oldMount)
 
-	newMount, err := os.MkdirTemp("", "xkey-migrate-new-")
+	newMount, err := makeTempMount("xkey-migrate-new-")
 	if err != nil {
 		restoreErr := os.Rename(oldPath, sourceVol.LUKSPath)
 		if restoreErr != nil {
