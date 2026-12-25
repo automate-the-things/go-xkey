@@ -334,6 +334,7 @@
   // PIN management state
   let pinStatus: PINStatus | null = null;
   let pinLoading = false;
+  let pinStatusError = '';
   let lockoutStatusData: LockoutStatus | null = null;
   let lockoutLoading = false;
   let showPINDialog = false;
@@ -344,8 +345,9 @@
 
   $: currentTheme = $theme;
 
-  // Load PIN status when the PIN category is selected
-  $: if (activeCategory === 'pin' && isWailsAvailable() && !pinStatus && !pinLoading) {
+  // Load PIN status when the PIN category is selected. A failed load is tried
+  // again only on request.
+  $: if (activeCategory === 'pin' && isWailsAvailable() && !pinStatus && !pinLoading && !pinStatusError) {
     loadPINStatus();
   }
 
@@ -593,10 +595,9 @@
 
   async function loadPINStatus(): Promise<void> {
     pinLoading = true;
-    const status = await callBackend<PINStatus>('PINService', 'GetPINStatus');
-    if (status) {
-      pinStatus = status;
-    }
+    const { result, error } = await callBackendWithError<PINStatus>('PINService', 'GetPINStatus');
+    pinStatus = result;
+    pinStatusError = result ? '' : error || 'the backend returned no status';
     pinLoading = false;
   }
 
@@ -1354,7 +1355,7 @@
                 <span class="pin-strategy-badge">{formatPINStrategy(pinStatus.strategy)}</span>
               </div>
             {:else}
-              <p class="text-body-medium storage-empty-msg">Unable to load PIN status.</p>
+              <p class="text-body-medium storage-empty-msg" role="alert">Unable to load PIN status.{' '}{pinStatusError}</p>
               <Button variant="outline" on:click={loadPINStatus}>Retry</Button>
             {/if}
           </div>
