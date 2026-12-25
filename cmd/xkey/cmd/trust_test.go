@@ -26,6 +26,7 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"net"
 	"net/http"
@@ -1162,6 +1163,44 @@ func TestRunTrustBootstrap_NoMethodsConfigured(t *testing.T) {
 	err := runTrustBootstrap(cmd, nil)
 	assert.Error(t, err)
 	assert.True(t, errors.Is(err, ErrTrustBootstrapFailed))
+}
+
+// TestTrustBootstrap_BlankMethodAddress: a method whose address is only white
+// space is refused as not configured, whether the file or --method selects it.
+// The shared server URL is valid, and nothing connects to it.
+func TestTrustBootstrap_BlankMethodAddress(t *testing.T) {
+	const blank = " \t\n "
+	for _, tt := range []struct{ method, setting string }{
+		{"dane", "server_url: %q, hostname: kms.example.invalid"},
+		{"noise", "server_addr: %q, server_key: '" + strings.Repeat("09", 32) + "'"},
+		{"spki", "server_url: %q, pin_sha256: '" + strings.Repeat("09", 32) + "'"},
+		{"direct", "server_url: %q"},
+	} {
+		for _, selected := range []struct {
+			by, order string
+			args      []string
+		}{
+			{"file", "method_order: [" + tt.method + "]", nil},
+			{"flag", "method_order: []", []string{"--method", tt.method}},
+			{"default order", "method_order: []", nil},
+		} {
+			t.Run(tt.method+" by "+selected.by, func(t *testing.T) {
+				addr, connections := startCountingListener(t)
+				out, err := executeTrustBootstrap(t, fmt.Sprintf(`trust:
+  store_path: %q
+  bootstrap:
+    server_url: %q
+    %s
+    %s: {%s}
+`, filepath.Join(t.TempDir(), "trust"), "https://"+addr, selected.order,
+					tt.method, fmt.Sprintf(tt.setting, blank)), selected.args...)
+				require.ErrorIs(t, err, ErrTrustBootstrapFailed)
+				require.ErrorIs(t, err, bootstrap.ErrModeNotConfigured)
+				assert.Zero(t, connections.Load(), "a blank address must not enable the method")
+				assert.NotContains(t, out, "Certificates imported")
+			})
+		}
+	}
 }
 
 func TestRunTrustBootstrap_TimeoutFlagDefault(t *testing.T) {
