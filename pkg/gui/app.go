@@ -930,6 +930,9 @@ func (a *App) initializeDataDir() error {
 	if a.appLockService != nil {
 		a.appLockService.SetDataDir(dir)
 	}
+	if err := services.BindImportDir(a.storageService, dir); err != nil {
+		a.log.Warn("password imports are off", "error", err)
+	}
 
 	// Get barrier backend (nil if barrier not active).
 	barrierBackend := a.barrierService.GetBackend()
@@ -971,6 +974,7 @@ func (a *App) initializeDataDir() error {
 	} else {
 		a.oathStore = oathStore
 		a.oathService.SetStore(oathStore)
+		services.SetImportAccountStore(a.staticPWService, oathStore)
 	}
 
 	// FIDO2 credential storage — encrypted via barrier or plain file fallback.
@@ -2054,6 +2058,7 @@ func NewApp(cfg *GUIConfig) *App {
 	// Services start with nil stores (degraded mode).
 	// Stores are wired after LUKS mount decision via initializeDataDir().
 	staticPWSvc := services.NewStaticPasswordService(nil)
+	services.EndImportsOnLock(storageSvc, staticPWSvc)
 
 	// Create sealed data storage in the data directory (~/.xkey/data/sealed/).
 	// Sealed blobs are TPM-encrypted and do not need barrier protection,
@@ -4055,6 +4060,10 @@ func (a *App) shutdown(ctx context.Context) {
 		a.log.Info("xKey GUI shutting down")
 		a.running.Store(false)
 
+		// From here on no password import begins a write. This comes before
+		// the steps that wait without a limit.
+		services.StopPasswordImports(a.staticPWService)
+
 		// Tear down any live SSH connection agents (syncs first-contact pins).
 		if a.sshConnectService != nil {
 			a.sshConnectService.StopAll()
@@ -4071,6 +4080,12 @@ func (a *App) shutdown(ctx context.Context) {
 		// can run for minutes without honouring cancellation, and tearing
 		// its stores down under it is worse than a slow exit.
 		a.closeIPCServer()
+
+		// A write of a password import ends before the barrier is sealed and
+		// the volume is locked, or is given up at the time limit.
+		if err := services.ShutdownPasswordImports(a.staticPWService, importShutdownTimeout); err != nil {
+			a.log.Warn("password import did not end", "error", err)
+		}
 
 		// Each later step has its own timeout to prevent any single
 		// operation from blocking the entire shutdown sequence.
@@ -4242,6 +4257,10 @@ func (a *App) shutdown(ctx context.Context) {
 // acmeShutdownTimeout caps how long shutdown waits for cancelled ACME
 // operations to return before the TPM closes.
 const acmeShutdownTimeout = 5 * time.Second
+
+// importShutdownTimeout caps how long shutdown waits for a password import to
+// end a write. It leaves most of Quit's five seconds to the later steps.
+const importShutdownTimeout = time.Second
 
 // shutdownStep runs fn in a goroutine with a per-step timeout. If the step
 // takes longer than the timeout, it logs a warning and continues.

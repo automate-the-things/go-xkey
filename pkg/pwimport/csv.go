@@ -92,7 +92,7 @@ func (p *CSVParser) Parse(ctx context.Context, filePath string, opts *ImportOpti
 		return nil, ErrNoEntriesFound
 	}
 
-	return entries, nil
+	return entries, stoppedParsing(ctx)
 }
 
 // parseHeader identifies column indices from the CSV header.

@@ -1,5 +1,11 @@
 # gitleaks false positives, one fingerprint per line (commit:file:rule:line).
 #
+# generic-api-key in the window's password import test (PR #218): the match is
+# the base32 text of "12345678901234567890", the public test key of RFC 4226,
+# at the end of a sample otpauth URL. No secret. The test now builds the text
+# from the digits; the commit cannot be rewritten.
+bc79074e3d3388df9f02950b01d2b57e2f2ed414:pkg/gui/services/staticpw_import_accounts_test.go:generic-api-key:251
+#
 # generic-api-key in the OATH release test of the CLI (PR #216): the match is
 # the public test secret of RFC 4226 Appendix D in a JSON record, no secret.
 # The test now takes it from rfc4226Secret; the commit cannot be rewritten.

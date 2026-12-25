@@ -14,6 +14,7 @@
 package oath
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -196,12 +197,13 @@ func (s *FileStore) Add(cred *Credential) error {
 	}
 	defer unlock()
 
-	return s.add(cred)
+	return s.add(context.Background(), cred)
 }
 
-// add stores a copy of cred and saves. Must be called with the store locked for
-// a change.
-func (s *FileStore) add(cred *Credential) error {
+// add stores a copy of cred and saves, unless ctx has ended by then: it then
+// changes nothing and returns the error of ctx. Must be called with the store
+// locked for a change.
+func (s *FileStore) add(ctx context.Context, cred *Credential) error {
 	// Check if credential already exists
 	if _, exists := s.creds[cred.ID]; exists {
 		return ErrCredentialExists
@@ -214,6 +216,9 @@ func (s *FileStore) add(cred *Credential) error {
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	added, err := cred.clone()
 	if err != nil {
 		return err
@@ -236,11 +241,11 @@ func (s *FileStore) Get(idOrName string) (*Credential, error) {
 	if s.closed {
 		return nil, ErrStoreClosed
 	}
-	return s.get(idOrName)
+	return s.get(context.Background(), idOrName)
 }
 
 // get is Get for a caller that holds the lock.
-func (s *FileStore) get(idOrName string) (*Credential, error) {
+func (s *FileStore) get(_ context.Context, idOrName string) (*Credential, error) {
 	// Try exact ID match first
 	if cred, exists := s.creds[idOrName]; exists {
 		return cred.clone()
