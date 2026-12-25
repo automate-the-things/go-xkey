@@ -4,6 +4,7 @@ import { render, screen, fireEvent, waitFor, cleanup, within } from '@testing-li
 import { tick } from 'svelte';
 import { get } from 'svelte/store';
 import { clearAllNotifications, notifications } from '$lib/stores/notifications';
+import { extensionPairingChanged } from '$lib/stores/events';
 import Settings from './Settings.svelte';
 
 // Every switch on the Settings page is named by the caption of its row, so a
@@ -240,6 +241,94 @@ describe('Settings PIN status', () => {
     await settle();
     expect(pin.GetPINStatus).toHaveBeenCalledTimes(1);
     expect(within(section).getByRole('alert')).toHaveTextContent('the backend returned no status');
+  });
+});
+
+describe('Settings extension pairing status', () => {
+  const paired = {
+    ipc_running: true,
+    ipc_socket_path: '/run/xkey.sock',
+    paired_extensions: [{ paired: true, origin: 'chrome-extension://abc', paired_at: '' }],
+    manifests: [],
+  };
+
+  function installMock() {
+    const pairing = { GetExtensionFullStatus: vi.fn() };
+    (window as any).go = { services: { PairingService: pairing } };
+    return pairing;
+  }
+
+  async function openExtension(): Promise<HTMLElement> {
+    render(Settings);
+    await openCategory('Browser');
+    return screen.getByRole('heading', { name: /Browser Extension/ }).closest('.settings-section') as HTMLElement;
+  }
+
+  // Longer than several failed loads take, so a load that repeats is seen.
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+
+  beforeEach(() => {
+    clearAllNotifications();
+    extensionPairingChanged.set(0);
+  });
+
+  afterEach(() => {
+    cleanup();
+    clearAllNotifications();
+    extensionPairingChanged.set(0);
+    delete (window as any).go;
+    vi.restoreAllMocks();
+  });
+
+  it('loads once, shows the error, and loads again only on retry', async () => {
+    const pairing = installMock();
+    // The failures are limited, so a load that repeats still ends.
+    pairing.GetExtensionFullStatus
+      .mockRejectedValueOnce(new Error('pairing fault'))
+      .mockRejectedValueOnce(new Error('pairing fault'))
+      .mockResolvedValue(paired);
+    const section = await openExtension();
+
+    await settle();
+    expect(pairing.GetExtensionFullStatus).toHaveBeenCalledTimes(1);
+    expect(within(section).getByRole('alert')).toHaveTextContent('pairing fault');
+    expect(within(section).queryByText('Not paired')).not.toBeInTheDocument();
+
+    await fireEvent.click(within(section).getByRole('button', { name: 'Retry' }));
+    await settle();
+    expect(pairing.GetExtensionFullStatus).toHaveBeenCalledTimes(2);
+    expect(within(section).getByRole('alert')).toHaveTextContent('pairing fault');
+
+    await fireEvent.click(within(section).getByRole('button', { name: 'Retry' }));
+    expect(await within(section).findByText('Paired extension')).toBeInTheDocument();
+    expect(pairing.GetExtensionFullStatus).toHaveBeenCalledTimes(3);
+    expect(within(section).queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('loads once when the backend returns no status', async () => {
+    const pairing = installMock();
+    pairing.GetExtensionFullStatus.mockResolvedValueOnce(null).mockResolvedValue(paired);
+    const section = await openExtension();
+
+    await settle();
+    expect(pairing.GetExtensionFullStatus).toHaveBeenCalledTimes(1);
+    expect(within(section).getByRole('alert')).toHaveTextContent('the backend returned no status');
+  });
+
+  it('loads once more when the pairing changes, also when that load fails', async () => {
+    const pairing = installMock();
+    pairing.GetExtensionFullStatus
+      .mockResolvedValueOnce(paired)
+      .mockRejectedValueOnce(new Error('pairing fault'))
+      .mockResolvedValue(paired);
+    const section = await openExtension();
+    await within(section).findByText('Paired extension');
+
+    extensionPairingChanged.set(1);
+    await settle();
+    expect(pairing.GetExtensionFullStatus).toHaveBeenCalledTimes(2);
+    expect(within(section).getByRole('alert')).toHaveTextContent('pairing fault');
+    expect(within(section).queryByText('Paired extension')).not.toBeInTheDocument();
   });
 });
 
