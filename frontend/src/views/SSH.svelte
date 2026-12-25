@@ -398,6 +398,14 @@
     return mode === 'embedded' ? 'embedded' : 'system';
   }
 
+  /** Deletes the record of a session whose tab was closed while it was being
+   *  saved. Returns whether the tab is gone. */
+  function discardIfTabClosed(tabId: number, recordId: string): boolean {
+    if (consoleTabs.some((entry) => entry.id === tabId)) return false;
+    void SSHConsoleService.deleteSession(recordId);
+    return true;
+  }
+
   function openConsolePanel(url: string, title: string, origin: ConsoleTabOrigin = {}, persist = false): void {
     consoleTabSeq += 1;
     const tab: ConsoleTab = { id: consoleTabSeq, title, url, status: 'live', origin, persist, recordId: '' };
@@ -415,6 +423,7 @@
           );
           return;
         }
+        if (discardIfTabClosed(tab.id, saved.id)) return;
         consoleTabs = consoleTabs.map((entry) =>
           entry.id === tab.id ? { ...entry, recordId: saved.id ?? '' } : entry
         );

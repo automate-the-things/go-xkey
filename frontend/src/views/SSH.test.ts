@@ -3,6 +3,21 @@ import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { render, fireEvent, waitFor, cleanup } from '@testing-library/svelte';
 import SSH from './SSH.svelte';
 
+/** Terminal clients the view opened, so a test can end a session. */
+const consoleClients = vi.hoisted(() => [] as { onClose: () => void }[]);
+
+vi.mock('@go-xkms/sdk/ssh-console', () => ({
+  SSHConsoleClient: class {
+    onClose = () => {};
+    constructor() {
+      consoleClients.push(this);
+    }
+    open() {}
+    fit() {}
+    dispose() {}
+  },
+}));
+
 /** Installs a backend with one working, empty SSH store; a test overrides what it needs. */
 function installMock() {
   const services = {
@@ -28,7 +43,45 @@ function installMock() {
   return services;
 }
 
+const profile = {
+  id: 'p1',
+  name: 'build',
+  folder_path: '',
+  host: 'build-server',
+  port: 22,
+  user: 'admin',
+  key_name: '',
+  console_mode: 'embedded',
+  persist_session: true,
+};
+
+/** A promise the test resolves by hand. */
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => (resolve = r));
+  return { promise, resolve };
+}
+
+/** Lets every settled promise run its handlers. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+/** Renders the view with one persistent profile and opens its embedded console. */
+async function openPersistentTab(backend: ReturnType<typeof installMock>) {
+  backend.SSHProfileService.ListProfiles.mockResolvedValue([profile]);
+  backend.SSHConsoleService.OpenProfileConsole.mockResolvedValue({ url: 'ws://127.0.0.1/1', token: '' });
+  const view = render(SSH);
+  await fireEvent.click(await view.findByTestId('ssh-connect-button'));
+  await view.findByTestId('ssh-console-tab');
+  await waitFor(() => expect(backend.SSHConsoleService.SaveSession).toHaveBeenCalledTimes(1));
+  return view;
+}
+
 beforeEach(() => {
+  consoleClients.length = 0;
+  vi.stubGlobal('ResizeObserver', class {
+    observe() {}
+    disconnect() {}
+  });
   // callBackendWithError logs each failure these tests provoke.
   vi.spyOn(console, 'error').mockImplementation(() => {});
 });
@@ -124,5 +177,35 @@ describe('SSH view folders', () => {
     expect(await view.findByLabelText('Folder options for Office')).toBeInTheDocument();
     expect(backend.SSHProfileService.RenameFolder).toHaveBeenCalledWith('Work', 'Office');
     expect(view.queryByLabelText('Folder options for Work')).toBeNull();
+  });
+});
+
+describe('SSH view sessions', () => {
+  it.each(['ssh-console-tab-close', 'ssh-console-close'])(
+    'closing a tab during save removes the session (%s)',
+    async (closeButton) => {
+      const backend = installMock();
+      const save = deferred<{ id: string; title: string }>();
+      backend.SSHConsoleService.SaveSession.mockReturnValue(save.promise);
+      const view = await openPersistentTab(backend);
+
+      await fireEvent.click(view.getByTestId(closeButton));
+      expect(view.queryByTestId('ssh-console-tab')).toBeNull();
+      expect(backend.SSHConsoleService.DeleteSession).not.toHaveBeenCalled();
+
+      save.resolve({ id: 'new-id', title: 'admin@build-server' });
+      await waitFor(() => expect(backend.SSHConsoleService.DeleteSession).toHaveBeenCalledWith('new-id'));
+    },
+  );
+
+  it('a tab that stays open keeps its saved session until it is closed', async () => {
+    const backend = installMock();
+    backend.SSHConsoleService.SaveSession.mockResolvedValue({ id: 'new-id', title: 'admin@build-server' });
+    const view = await openPersistentTab(backend);
+    await settle();
+    expect(backend.SSHConsoleService.DeleteSession).not.toHaveBeenCalled();
+
+    await fireEvent.click(view.getByTestId('ssh-console-tab-close'));
+    expect(backend.SSHConsoleService.DeleteSession).toHaveBeenCalledWith('new-id');
   });
 });
