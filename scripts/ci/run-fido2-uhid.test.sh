@@ -197,18 +197,24 @@ for t in "$R" "$M" "$G"; do has "its log shows $t" "passed: $t"; done
 
 # The job in ci.yml and what CI Gate makes of its result.
 CI="$ROOT/.github/workflows/ci.yml"
-# job prints the fido2-uhid job.
-job() { awk '/^  [^ ]/ { on = ($0 == "  fido2-uhid:") } on' "$CI"; }
+# job prints the fido2-uhid job. Only the next key of a job or of the top level
+# ends it: to YAML a comment or a blank line ends nothing, at any indent.
+job() { awk '/^(  )?[^[:space:]#]/ { on = ($0 == "  fido2-uhid:") } on' "$CI"; }
+# runscript STEP prints the `run: |` script of this step of the job on standard
+# input. Here a comment left of the script does end it, as in YAML.
+runscript() {
+	awk -v name="      - name: $1" '
+		/^      - / { step = ($0 == name); on = 0 }
+		on && /^ {0,9}[^ ]/ { exit }
+		on { print substr($0, 11) }
+		step && $0 == "        run: |" { on = 1 }
+	'
+}
 # gatescript prints the gate's script, with $UHID as the result of this job
 # and success as that of every other.
 gatescript() {
 	# shellcheck disable=SC2016 # expanded by the gate's script
-	awk '
-		/^      - name: / { step = ($0 == "      - name: Fail closed on any non-success"); on = 0 }
-		on && /^ {0,9}[^ ]/ { exit }
-		on { print substr($0, 11) }
-		step && $0 == "        run: |" { on = 1 }
-	' "$CI" | sed -E \
+	runscript "Fail closed on any non-success" <"$CI" | sed -E \
 		-e 's/\$\{\{ needs\.fido2-uhid\.result \}\}/$UHID/' \
 		-e 's/\$\{\{ needs\.[a-z-]+\.result \}\}/success/'
 }
@@ -225,6 +231,23 @@ gate() {
 		"$@" bash -e "$WORK/gate" 2>&1)
 	RC=$?
 }
+
+section "the script of a step"
+STEPS='      - name: one
+  # a comment
+
+        run: |
+          a
+
+          # b
+      # a comment
+      - name: two
+        uses: x
+      - id: three
+        run: |
+          c'
+eq "comments and blank lines hide nothing of it" $'a\n\n# b' "$(runscript one <<<"$STEPS")"
+eq "a step without one does not get that of the next" "" "$(runscript two <<<"$STEPS")"
 
 section "ci.yml: the job"
 TIER=$(sed -nE 's/^  CI_FULL_TIER: \$\{\{ (.*) \}\}$/\1/p' "$CI")
@@ -247,6 +270,10 @@ eq "the masks come directly after the checkout" \
 	"uses: actions/checkout|name: Mask the forge credentials|name: Mask the LAN addresses|name: Load uhid on the runner" \
 	"$(job | sed -nE 's/^      - ([^@]*).*/\1/p' | head -n 4 | paste -sd '|')"
 eq "the LAN mask is the script's" 1 "$(job | grep -cxF '        run: scripts/ci-mask-lan.sh')"
+job | runscript "Mask the forge credentials" >"${WORK:?}/mask"
+eq "the forge mask has a script" yes "$([ -s "$WORK/mask" ] && echo yes || echo no)"
+OUT=$(env -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 bash -e "$WORK/mask" 2>&1)
+eq "with nothing to mask it passes and prints nothing" "0:" "$?:$OUT"
 
 # calls prints each step of the job that calls the script, on one line,
 # without its name, comments and the values that loose accepts: any other key
@@ -281,11 +308,26 @@ loose() {
 		}
 	'
 }
+# nobash prints the name of each step of the job that has a script of its own
+# in ci.yml and does not say `shell: bash`: the default may be sh. A step that
+# only calls a file of scripts/ gets the shell that the file names.
+nobash() {
+	job | awk '
+		function done() { if (own && !bash) print name; own = bash = 0; name = "a step with no name" }
+		/^ *(#|$)/ { next }
+		/^      - / { done(); sub(/-/, " ") }
+		/^        name: / { name = substr($0, 15) }
+		/^        run:/ && !/^        run: scripts\/[a-z0-9\/-]+\.sh( [a-z]+)?$/ { own = 1 }
+		/^        shell: bash *( #.*)?$/ { bash = 1 }
+		END { done() }
+	'
+}
 CALLS="- run: scripts/ci/run-fido2-uhid.sh load
 - run: scripts/ci/run-fido2-uhid.sh install
 - run: scripts/ci/run-fido2-uhid.sh test"
 eq "it calls load, install and test, in this order and with no other key" "$CALLS" "$(calls)"
 eq "a failure of a step fails the job" "" "$(loose)"
+eq "a step with a script of its own asks for bash" "" "$(nobash)"
 
 section "ci.yml: a job that does not run the tests, or passes when they fail"
 # judge WANT NAME SED: the checks above give a copy of ci.yml with this edit
@@ -295,7 +337,7 @@ judge() {
 	sed -E "$3" "$CI" >"${WORK:?}/ci.yml"
 	if cmp -s "$CI" "$WORK/ci.yml"; then no "$2" "a changed copy" "the same file"; return; fi
 	CI="$WORK/ci.yml"
-	if [ "$(calls)" = "$CALLS" ] && [ -z "$(loose)" ] && [ "$(forge)" = yes ]; then got=accepted; fi
+	if [ "$(calls)" = "$CALLS" ] && [ -z "$(loose)" ] && [ -z "$(nobash)" ] && [ "$(forge)" = yes ]; then got=accepted; fi
 	eq "$2" "$1" "$got"
 }
 fault() { judge refused "$@"; }
@@ -308,6 +350,11 @@ fault "no call of install" "/$CALL install\$/d"
 fault "test before install" "s/($CALL) install\$/\1 TEST/; s/($CALL) test\$/\1 install/; s/($CALL) TEST\$/\1 test/"
 fault "test || true" "s/$CALL test\$/& || true/"
 fault "continue-on-error on the step" "s/$CALL test\$/&\n        continue-on-error: true/"
+fault "continue-on-error below a comment at the indent of a job" "s/$CALL test\$/&\n  # note\n        continue-on-error: true/"
+fault "continue-on-error below a comment at the margin and a blank line" "s/$CALL test\$/&\n# note\n\n        continue-on-error: true/"
+MASK='^      - name: Mask the forge credentials$'
+fault "no shell on the step of the forge mask" "/^  fido2-uhid:\$/,/^  frontend:/{/$MASK/,/^        run:/{/^        shell: bash\$/d}}"
+fault "shell: sh on the step of the forge mask" "/^  fido2-uhid:\$/,/^  frontend:/{/$MASK/,/^        run:/s/^        shell: bash\$/        shell: sh/}"
 fault "a condition on the step" "s/$CALL test\$/        if: false\n&/"
 fault "continue-on-error on the job" 's/^  fido2-uhid:$/&\n    continue-on-error: true/'
 fault "a default shell for the job" 's/^  fido2-uhid:$/&\n    defaults: { run: { shell: "bash {0}" } }/'
@@ -326,6 +373,8 @@ fault "a way round the forge condition" "/^  fido2-uhid:\$/,/^    steps:/s/ && $
 
 section "ci.yml: values that hide no failure"
 harmless "continue-on-error: false on the step" "s/$CALL test\$/&\n        continue-on-error: false   # note/"
+harmless "continue-on-error: false below a comment at the indent of a job" "s/$CALL test\$/&\n  # note\n        continue-on-error: false/"
+harmless "continue-on-error: true below the next top-level key" 's/^  frontend:$/x-other:\n    continue-on-error: true\n&/'
 harmless "continue-on-error: false on the job" 's/^  fido2-uhid:$/&\n    continue-on-error: false/'
 harmless "shell: bash on the step" "s/$CALL test\$/&\n        shell: bash/"
 harmless "shell: bash as the default of the job" 's/^  fido2-uhid:$/&\n    defaults:\n      run:\n        shell: bash   # note/'

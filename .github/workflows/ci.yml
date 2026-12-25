@@ -5787,6 +5787,7 @@ jobs:
       # addresses, are masked before the first build step. On a hosted
       # runner both find nothing to mask.
       - name: Mask the forge credentials
+        shell: bash
         run: |
           for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
             val=${!v:-}
