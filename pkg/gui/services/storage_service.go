@@ -15,10 +15,13 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"sync"
+	"syscall"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 
@@ -39,6 +42,9 @@ const (
 	// bytesPerGB converts gigabytes to bytes.
 	bytesPerGB = 1024 * 1024 * 1024
 )
+
+// systemHomeDir is the system-wide home of pkg/xhome. Tests replace it.
+var systemHomeDir = "/etc/xkey"
 
 // wipeStandards maps user-facing standard names to LUKS wipe constants.
 var wipeStandards = map[string]luks.WipeStandard{
@@ -145,7 +151,8 @@ func (s *StorageService) luksStorageBackend() (*xkms.LUKSStorageBackend, error) 
 //
 // It returns nil when no LUKS volume is configured for this home (the no-LUKS
 // data directory is unaffected) and when the volume is mounted now. A volume
-// whose state cannot be found out is an error. It attaches this process's
+// whose state cannot be found out, or a home that cannot be looked up, is an
+// error. It attaches this process's
 // LUKSStorageBackend to a volume mounted by someone else — for example an
 // elevated `xkey luks2 unseal` child process this StorageService itself
 // spawned when not running as root, or a separate CLI invocation that
@@ -154,10 +161,7 @@ func (s *StorageService) luksStorageBackend() (*xkms.LUKSStorageBackend, error) 
 func (s *StorageService) RequireUnlocked() error {
 	vol, err := luks.NewVolume()
 	if err != nil {
-		// xhome could not be resolved; the data directory open that follows
-		// will surface the same failure with more context, so do not block
-		// here on a LUKS-specific error the volume can't actually explain.
-		return nil
+		return CheckHomeMissing(err) // no home, so no volume
 	}
 	exists, err := vol.Lookup()
 	if err != nil {
@@ -185,6 +189,49 @@ func (s *StorageService) RequireUnlocked() error {
 		return nil
 	}
 	return backend.Attach()
+}
+
+// CheckHomeMissing takes the error of a home that did not resolve. It returns
+// nil if there is no directory at any place a home can be, and an error if one
+// of them could not be looked up: that one can hold an encrypted volume.
+func CheckHomeMissing(resolveErr error) error {
+	var candidates []string
+	if env := os.Getenv(xhome.EnvHome); env != "" {
+		abs, err := filepath.Abs(env)
+		if err != nil {
+			return &xhome.ResolveError{Strategy: "lookup", Path: env, Err: errors.Join(resolveErr, err)}
+		}
+		candidates = append(candidates, abs)
+	} else {
+		if home, err := os.UserHomeDir(); err == nil {
+			candidates = append(candidates, filepath.Join(home, ".xkey"))
+		}
+		candidates = append(candidates, systemHomeDir)
+	}
+	for _, dir := range candidates {
+		if missing, err := directoryMissing(dir); err != nil || !missing {
+			return &xhome.ResolveError{Strategy: "lookup", Path: dir, Err: errors.Join(resolveErr, err)}
+		}
+	}
+	return nil
+}
+
+// directoryMissing reports whether there is no directory at path. A symlink
+// without a target is an error: its target can be on a disk that is not there.
+func directoryMissing(path string) (bool, error) {
+	info, err := os.Stat(path)
+	if err == nil {
+		return !info.IsDir(), nil
+	}
+	if errors.Is(err, syscall.ENOTDIR) {
+		return true, nil // below a file, as with HOME=/dev/null
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		if _, linkErr := os.Lstat(path); errors.Is(linkErr, os.ErrNotExist) {
+			return true, nil
+		}
+	}
+	return false, err
 }
 
 // dropStaleBackend forgets a backend that still counts the volume as unlocked

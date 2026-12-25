@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -25,6 +26,7 @@ import (
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/automate-the-things/go-xkey/pkg/luks"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
 
 func TestNewStorageService(t *testing.T) {
@@ -186,6 +188,88 @@ func TestStorageService_RequireUnlocked_VolumeStateUnknown(t *testing.T) {
 	assert.ErrorIs(t, NewStorageService().RequireUnlocked(), luks.ErrVolumeLookupFailed)
 	_, err = NewStorageService().GetStatus()
 	assert.ErrorIs(t, err, luks.ErrVolumeLookupFailed, "the window is not told that there is no volume")
+}
+
+// No home means no volume, but only if every place of a home was looked at.
+func TestStorageService_RequireUnlocked_HomeStates(t *testing.T) {
+	setHome := func(t *testing.T) string {
+		home := isolateHome(t)
+		t.Setenv(xhome.EnvHome, "")
+		old := systemHomeDir
+		systemHomeDir = filepath.Join(home, "system")
+		t.Cleanup(func() { systemHomeDir = old })
+		return home
+	}
+	link := func(t *testing.T, target, path string) {
+		require.NoError(t, os.Symlink(target, path))
+	}
+	requireLookupError := func(t *testing.T, path string) {
+		var resolveErr *xhome.ResolveError
+		require.ErrorAs(t, NewStorageService().RequireUnlocked(), &resolveErr)
+		assert.Equal(t, path, resolveErr.Path)
+	}
+
+	t.Run("a file is where the home would be", func(t *testing.T) {
+		home := setHome(t)
+		require.NoError(t, os.WriteFile(filepath.Join(home, ".xkey"), nil, 0600))
+		assert.NoError(t, NewStorageService().RequireUnlocked())
+	})
+	t.Run("the user's home is a file", func(t *testing.T) {
+		setHome(t)
+		t.Setenv("HOME", os.DevNull)
+		assert.NoError(t, NewStorageService().RequireUnlocked())
+	})
+	t.Run("the user has no home", func(t *testing.T) {
+		setHome(t)
+		t.Setenv("HOME", "")
+		assert.NoError(t, NewStorageService().RequireUnlocked())
+	})
+	t.Run("the link of the home goes in a circle", func(t *testing.T) {
+		dir := filepath.Join(setHome(t), ".xkey")
+		link(t, dir, dir)
+		requireLookupError(t, dir)
+	})
+	t.Run("the link of the home has no target", func(t *testing.T) {
+		home := setHome(t)
+		dir := filepath.Join(home, ".xkey")
+		link(t, filepath.Join(home, "missing"), dir)
+		requireLookupError(t, dir)
+	})
+	t.Run("the user may not look into the home", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root may look into every directory")
+		}
+		home := setHome(t)
+		require.NoError(t, os.Chmod(home, 0))
+		t.Cleanup(func() { _ = os.Chmod(home, 0700) }) // for the removal of the directory
+		requireLookupError(t, filepath.Join(home, ".xkey"))
+		assert.ErrorIs(t, NewStorageService().RequireUnlocked(), os.ErrPermission)
+	})
+	t.Run("the system home cannot be looked up", func(t *testing.T) {
+		setHome(t)
+		t.Setenv("HOME", "")
+		link(t, systemHomeDir, systemHomeDir)
+		requireLookupError(t, systemHomeDir)
+	})
+	t.Run("XKEY_HOME cannot be looked up", func(t *testing.T) {
+		dir := filepath.Join(setHome(t), "loop")
+		link(t, dir, dir)
+		t.Setenv(xhome.EnvHome, dir)
+		requireLookupError(t, dir)
+	})
+	t.Run("XKEY_HOME is relative to a missing directory", func(t *testing.T) {
+		gone := filepath.Join(setHome(t), "gone")
+		require.NoError(t, os.Mkdir(gone, 0700))
+		t.Chdir(gone)
+		require.NoError(t, os.Remove(gone))
+		t.Setenv(xhome.EnvHome, "relative")
+		requireLookupError(t, "relative")
+	})
+	t.Run("a home that is there but did not resolve", func(t *testing.T) {
+		home := setHome(t)
+		require.NoError(t, os.Mkdir(filepath.Join(home, ".xkey"), 0700))
+		assert.ErrorIs(t, CheckHomeMissing(xhome.ErrHomeNotResolved), xhome.ErrHomeNotResolved)
+	})
 }
 
 // --- CreateVolume validation tests ---
