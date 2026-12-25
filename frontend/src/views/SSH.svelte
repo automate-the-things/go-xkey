@@ -27,6 +27,7 @@
     isWailsAvailable,
     callBackend,
     callBackendVoid,
+    callBackendWithError,
     SSHProfileService,
     SSHConnectService,
     SSHConsoleService,
@@ -53,6 +54,7 @@
   // ── Keys tab state ───────────────────────────────────────────────────────────
 
   let keys: SSHKeyInfo[] = [];
+  let keysError = '';
   let loading = false;
 
   /** Backend filter chip selection ('all' or a backend id). */
@@ -76,14 +78,21 @@
   let deleteTargetName = '';
   let deleting = false;
 
+  /** Message for a failed load, or '' when the load succeeded. */
+  function loadErrorMessage(what: string, error?: string): string {
+    return error === undefined ? '' : `Failed to load ${what}: ${error}`;
+  }
+
+  // A failed load keeps the rows of the last successful one and sets its error.
   async function loadKeys(): Promise<void> {
     if (!isWailsAvailable()) {
       keys = [];
       return;
     }
     loading = true;
-    const result = await callBackend<SSHKeyInfo[]>('SSHService', 'ListKeys');
-    keys = result ?? [];
+    const { result, error } = await callBackendWithError<SSHKeyInfo[]>('SSHService', 'ListKeys');
+    keysError = loadErrorMessage('SSH keys', error);
+    if (!keysError) keys = result ?? [];
     loading = false;
   }
 
@@ -92,6 +101,7 @@
   let keySource: SSHKeySource = 'xkey';
 
   let localKeys: SSHLocalKeyInfo[] = [];
+  let localKeysError = '';
   let localKeysLoading = false;
   let localKeysLoaded = false;
 
@@ -102,8 +112,9 @@
       return;
     }
     localKeysLoading = true;
-    const result = await SSHLocalService.listLocalKeys();
-    localKeys = result ?? [];
+    const { result, error } = await callBackendWithError<SSHLocalKeyInfo[]>('SSHLocalService', 'ListLocalKeys');
+    localKeysError = loadErrorMessage('local SSH keys', error);
+    if (!localKeysError) localKeys = result ?? [];
     localKeysLoading = false;
     localKeysLoaded = true;
   }
@@ -165,6 +176,8 @@
 
   let profiles: SSHProfileEntry[] = [];
   let folders: string[] = [];
+  let profilesError = '';
+  let foldersError = '';
   let selectedFolder: string | null = null;
   let profilesLoading = false;
   /**
@@ -202,15 +215,36 @@
     if (!isWailsAvailable()) return;
     profilesLoading = true;
     const [profileList, folderList, configHostList] = await Promise.all([
-      SSHProfileService.listProfiles(),
-      SSHProfileService.listFolders(),
+      callBackendWithError<SSHProfileEntry[]>('SSHProfileService', 'ListProfiles'),
+      callBackendWithError<string[]>('SSHProfileService', 'ListFolders'),
       SSHLocalService.listConfigHosts(),
     ]);
-    profiles = profileList ?? [];
-    const merged = new Set([...(folderList ?? []), ...folders]);
-    folders = Array.from(merged).sort();
+    profilesError = loadErrorMessage('SSH profiles', profileList.error);
+    if (!profilesError) profiles = profileList.result ?? [];
+    foldersError = loadErrorMessage('SSH folders', folderList.error);
+    if (!foldersError) {
+      const merged = new Set([...(folderList.result ?? []), ...folders]);
+      folders = Array.from(merged).sort();
+    }
     configHosts = configHostList ?? [];
     profilesLoading = false;
+  }
+
+  /** Errors of the loads behind the list on the screen. */
+  $: loadErrors = (
+    activeTab === 'profiles'
+      ? [profilesError, foldersError]
+      : [keySource === 'local' ? localKeysError : keysError]
+  ).filter((message) => message !== '');
+
+  async function retryLoad(): Promise<void> {
+    if (activeTab === 'profiles') {
+      await loadProfiles();
+    } else if (keySource === 'local') {
+      await loadLocalKeys();
+    } else {
+      await loadKeys();
+    }
   }
 
   // Profile dialog state
@@ -645,6 +679,17 @@
     </button>
   </div>
 
+  {#if loadErrors.length > 0}
+    <div class="load-error" role="alert" data-testid="ssh-load-error">
+      <div class="text-body-medium">
+        {#each loadErrors as message (message)}
+          <p>{message}</p>
+        {/each}
+      </div>
+      <Button variant="outline" size="sm" data-testid="ssh-load-retry" on:click={retryLoad}>Retry</Button>
+    </div>
+  {/if}
+
   <!-- ── KEYS TAB ── -->
   {#if activeTab === 'keys'}
     <div class="ssh-content">
@@ -740,7 +785,7 @@
               </tbody>
             </table>
           </div>
-        {:else if !loading}
+        {:else if !loading && loadErrors.length === 0}
           <EmptyState
             data-testid="ssh-empty-state"
             icon={mdiSsh}
@@ -780,7 +825,7 @@
             </tbody>
           </table>
         </div>
-      {:else if !localKeysLoading}
+      {:else if !localKeysLoading && loadErrors.length === 0}
         <EmptyState
           data-testid="ssh-empty-state"
           icon={mdiSsh}
@@ -884,7 +929,7 @@
               </div>
             {/each}
           </div>
-        {:else if !profilesLoading}
+        {:else if !profilesLoading && loadErrors.length === 0}
           <EmptyState
             icon={mdiSsh}
             title="No Profiles"
@@ -1173,6 +1218,15 @@
     overflow-y: auto;
     display: flex;
     flex-direction: column;
+  }
+
+  .load-error {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 12px 24px;
+    color: var(--color-error);
   }
 
   .ssh-key-table {
