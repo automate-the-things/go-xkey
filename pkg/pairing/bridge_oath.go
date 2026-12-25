@@ -62,6 +62,8 @@ func (b *Bridge) handleOATHAdd(_ context.Context, params json.RawMessage) (inter
 		return nil, &pairingproto.SentinelCauseError{Sentinel: pairingproto.ErrOATHStoreFailed, Cause: err}
 	}
 
+	defer cred.Destroy()
+
 	if err := b.oathStore.Add(cred); err != nil {
 		if errors.Is(err, oath.ErrCredentialExists) {
 			return nil, pairingproto.ErrKeyExists
@@ -81,8 +83,9 @@ func (b *Bridge) handleOATHAdd(_ context.Context, params json.RawMessage) (inter
 //
 // The credential is looked up in the Bridge's configured oath.Store and the
 // code is produced by oath.Generator, the same generator the "oath" command
-// family uses. When no store is configured, ErrOATHNotConfigured is
-// returned.
+// family uses. The counter of a HOTP code is saved before the code is
+// returned; when that fails, the phone gets an error and no code. When no
+// store is configured, ErrOATHNotConfigured is returned.
 func (b *Bridge) handleOATHGenerate(_ context.Context, params json.RawMessage) (interface{}, error) {
 	var p pairingproto.RemoteOATHGenerateParams
 	if err := unmarshalParams(params, &p); err != nil {
@@ -108,6 +111,8 @@ func (b *Bridge) handleOATHGenerate(_ context.Context, params json.RawMessage) (
 		return nil, &pairingproto.SentinelCauseError{Sentinel: pairingproto.ErrOATHStoreFailed, Cause: err}
 	}
 
+	defer cred.Destroy()
+
 	gen, err := oath.NewGenerator(cred)
 	if err != nil {
 		return nil, &pairingproto.SentinelCauseError{Sentinel: pairingproto.ErrOATHGenerateFailed, Cause: err}
@@ -116,6 +121,14 @@ func (b *Bridge) handleOATHGenerate(_ context.Context, params json.RawMessage) (
 	code, err := gen.Generate()
 	if err != nil {
 		return nil, &pairingproto.SentinelCauseError{Sentinel: pairingproto.ErrOATHGenerateFailed, Cause: err}
+	}
+
+	// The phone gets the code only when the counter it used is saved, so no
+	// later request makes the same code again.
+	if cred.Type == oath.TypeHOTP {
+		if err := b.oathStore.UseCounter(cred); err != nil {
+			return nil, &pairingproto.SentinelCauseError{Sentinel: pairingproto.ErrOATHStoreFailed, Cause: err}
+		}
 	}
 
 	var expiresIn int
