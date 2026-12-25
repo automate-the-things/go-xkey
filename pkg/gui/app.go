@@ -1733,11 +1733,26 @@ func (a *App) initializeAuthenticator() {
 		"firmware_version", auth.Config().FirmwareVersion)
 }
 
+// resetEmbeddedService stops the embedded xkms service, which closes its
+// backends. No PKCS#11 token owns the "pkcs11" backend after that, so a later
+// disconnect leaves the backend of the next service alone. The PIV stores are
+// not part of the service and keep their owners.
+func (a *App) resetEmbeddedService() {
+	a.pkcs11Mu.Lock()
+	defer a.pkcs11Mu.Unlock()
+	xkmssdk.Reset()
+	if a.pkcs11BackendOwner != nil {
+		a.pkcs11BackendOwner = nil
+		// The bound certificates belong to keys of the closed backend.
+		a.tokenCerts.bind(nil, nil)
+	}
+}
+
 // openLocalClient starts the embedded xkms service over ds and returns a client
 // of it. With a nil ds every backend, tpm2 too, keeps its keys in memory. The
 // tpm2 backend uses the TPM connection of the app.
 func (a *App) openLocalClient(ds xkmssdk.StorageBackend) (xkmssdk.Client, error) {
-	xkmssdk.Reset()
+	a.resetEmbeddedService()
 	if ds == nil {
 		// The tpm2 backend does not start without a datastore.
 		ds = xkmssdk.NewStorageMemory()
@@ -1798,7 +1813,7 @@ func (a *App) autoUnsealVolume() *services.AutoUnsealResult {
 	}
 	defer func() {
 		a.sealService.SetLocalClient(nil)
-		xkmssdk.Reset()
+		a.resetEmbeddedService()
 		if release, err := a.tpmAccessor.Lock(); err == nil {
 			defer release() // no operation runs on the TPM while it closes
 		}
