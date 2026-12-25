@@ -489,13 +489,17 @@ func (s *AppLockService) unlock(pin string) error {
 	s.transitionMu.Lock()
 	defer s.transitionMu.Unlock()
 
-	if err := s.barrierStateError(); err != nil {
-		return err
-	}
-	if s.locked.Load() {
+	locked := s.locked.Load()
+	if locked {
+		// First: what it connects decides whether the barrier can be read.
 		if err := s.prepareUnlock(); err != nil {
 			return err
 		}
+	}
+	if err := s.barrierStateError(); err != nil {
+		return err
+	}
+	if locked {
 		return s.releaseAppLock(pin)
 	}
 	if !s.barrierIsSealed() {

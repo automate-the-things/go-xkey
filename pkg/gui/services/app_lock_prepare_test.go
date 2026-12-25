@@ -2,10 +2,12 @@ package services
 
 import (
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
 
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -45,6 +47,25 @@ func TestAppLockService_Unlock_PreparerErrorChargesNothing(t *testing.T) {
 }
 
 // Without a PIN store no PIN was checked, so none is counted as wrong.
+// The unlock of a locked app is prepared before the barrier is looked at: a
+// barrier that cannot be read does not hide the reason.
+func TestAppLockService_Unlock_PreparesBeforeTheBarrierIsRead(t *testing.T) {
+	barrier := NewBarrierService(t.TempDir(), slog.Default())
+	barrier.SetBaseBackendFactory(func(string) (xkms.StorageBackend, error) { return nil, errors.New("storage fault") })
+	svc := NewAppLockService(validPINService(), barrier)
+	svc.LockForStartup()
+	prepared := errNotPrepared
+	SetUnlockPreparer(svc, func() error { return prepared })
+
+	err := svc.Unlock("user-pin")
+	require.ErrorIs(t, err, errNotPrepared)
+	require.NotErrorIs(t, err, ErrAppLockBarrierUnknown)
+
+	prepared = nil
+	require.ErrorIs(t, svc.Unlock("user-pin"), ErrAppLockBarrierUnknown)
+	assert.True(t, svc.IsLocked())
+}
+
 func TestAppLockService_Unlock_NoPINStoreChargesNothing(t *testing.T) {
 	svc := NewAppLockService(NewPINService(), &mockBarrierService{})
 	svc.LockForStartup()
