@@ -720,14 +720,14 @@ func (s *PKCS11Service) Connect(moduleID string, slotID uint, userPin, soPin str
 	if s.registry != nil {
 		if rb, getErr := s.registry.Get(moduleID); getErr == nil {
 			rb.SetState(backendregistry.StateReady)
-			if rb.Metadata == nil {
-				rb.Metadata = make(map[string]string)
+			connection := map[string]string{
+				"connected_slot": fmt.Sprintf("%d", slotID),
+				"library_path":   mod.LibraryPath,
 			}
-			rb.Metadata["connected_slot"] = fmt.Sprintf("%d", slotID)
-			rb.Metadata["library_path"] = mod.LibraryPath
 			if tokenLabel != "" {
-				rb.Metadata["token_label"] = tokenLabel
+				connection["token_label"] = tokenLabel
 			}
+			rb.UpdateMetadata(connection) // while the page lists the backends
 		}
 	}
 
@@ -905,10 +905,11 @@ func (s *PKCS11Service) unregisterSlotBackends(moduleID string) {
 		if rb.Category != backendregistry.CategoryPKCS11 {
 			continue
 		}
-		if rb.Metadata["module_id"] != moduleID {
+		metadata := rb.MetadataSnapshot()
+		if metadata["module_id"] != moduleID {
 			continue
 		}
-		if _, ok := rb.Metadata[slotBackendMetadataKey]; !ok {
+		if _, ok := metadata[slotBackendMetadataKey]; !ok {
 			continue
 		}
 		if err := s.registry.Unregister(rb.ID); err != nil {

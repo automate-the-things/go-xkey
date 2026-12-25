@@ -1329,7 +1329,7 @@ func (s *PIVService) tpmDeviceOf(chosen string) string {
 	if err != nil || entry.Category != backendregistry.CategoryTPM2 || entry.Location != backendregistry.LocationLocal {
 		return ""
 	}
-	if device, ok := entry.Metadata["device"]; ok {
+	if device, ok := entry.MetadataSnapshot()["device"]; ok {
 		return cmp.Or(device, defaultTPMDevice) // as AdminService saves it
 	}
 	cfg, err := config.Load()
@@ -1358,16 +1358,17 @@ func (s *PIVService) tokenOf(chosen string) tokenIdentity {
 		if !strings.Contains(entry.ID, "-slot-") || !strings.HasPrefix(entry.ID, chosen) {
 			continue
 		}
-		slot, err := strconv.ParseUint(entry.Metadata[slotBackendMetadataKey], 10, 0)
-		module := entry.Metadata["module_id"]
+		metadata := entry.MetadataSnapshot()
+		slot, err := strconv.ParseUint(metadata[slotBackendMetadataKey], 10, 0)
+		module := metadata["module_id"]
 		if err != nil || entry.ID != slotBackendID(module, uint(slot)) {
 			continue
 		}
 		token := tokenIdentity{
 			connectedToken: connectedToken{
-				library: entry.Metadata["library_path"], label: entry.Metadata["token_label"], slot: uint(slot),
+				library: metadata["library_path"], label: metadata["token_label"], slot: uint(slot),
 			},
-			module: module, serial: entry.Metadata["token_serial"],
+			module: module, serial: metadata["token_serial"],
 		}
 		if entry.ID == chosen {
 			return token

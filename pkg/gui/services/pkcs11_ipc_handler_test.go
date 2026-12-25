@@ -1513,6 +1513,39 @@ func TestPKCS11IPCHandler_PIVWithoutBackend_TokenHeldWhileSigning(t *testing.T) 
 	}
 }
 
+// TestPKCS11Service_ConnectWhileBackendsAreListed connects a token, which writes
+// to the entry of its module, while the page reads the entries.
+func TestPKCS11Service_ConnectWhileBackendsAreListed(t *testing.T) {
+	f := newPIVIPCFixture(t)
+	registry := f.listModuleTokens(t, "token a")
+	f.putToken(0, "token a", serialOf("token a"))
+	f.useModule().connectFn = func(string, uint, string, string) (xkms.PKCS11ManagerBackend, error) { return nil, nil }
+	f.tokens.SetRegistry(registry)
+	admin := NewAdminService()
+	admin.SetBackendRegistry(registry)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 200 {
+			_, err := admin.ListBackends()
+			assert.NoError(t, err)
+		}
+	}()
+	for range 200 {
+		assert.NoError(t, f.tokens.Connect("module", 0, "123456", ""))
+	}
+	<-done
+
+	backends, err := admin.ListBackends()
+	require.NoError(t, err)
+	i := slices.IndexFunc(backends, func(b BackendInfo) bool { return b.ID == "module" })
+	require.GreaterOrEqual(t, i, 0)
+	assert.Equal(t, map[string]string{
+		"connected_slot": "0", "library_path": "/lib/module.so", "token_label": "token a",
+	}, backends[i].Metadata)
+}
+
 // TestPKCS11IPCHandler_PIVWithoutBackend_TokenConnectedAgainWhileRequestsRun
 // replaces the backend and the certificate store of the token with each
 // connection. The race detector shows a request that uses them in between.
