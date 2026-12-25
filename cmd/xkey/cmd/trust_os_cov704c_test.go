@@ -3,11 +3,16 @@ package cmd
 import (
 	"bytes"
 	"crypto/x509"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	xkeytrust "github.com/automate-the-things/go-xkey/pkg/truststore"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
 )
@@ -17,9 +22,17 @@ type c704cOSStore struct {
 	installed  map[string]*x509.Certificate // label -> certificate
 	installErr error
 	removeErr  error
+	onChange   func() // runs while the OS store is being changed
+}
+
+func (s *c704cOSStore) changing() {
+	if s.onChange != nil {
+		s.onChange()
+	}
 }
 
 func (s *c704cOSStore) Install(cert *x509.Certificate, label string) error {
+	s.changing()
 	if s.installErr != nil {
 		return s.installErr
 	}
@@ -28,6 +41,7 @@ func (s *c704cOSStore) Install(cert *x509.Certificate, label string) error {
 }
 
 func (s *c704cOSStore) Remove(label string) error {
+	s.changing()
 	if s.removeErr != nil {
 		return s.removeErr
 	}
@@ -154,6 +168,100 @@ func TestC704cTrustUninstall_OSStoreFailures(t *testing.T) {
 		})
 	}
 }
+
+// TestC704cTrustOSChange_HoldsTheStoreLock starts another writer of the trust
+// store while the OS store is being changed. It has to wait until the change
+// is recorded too.
+func TestC704cTrustOSChange_HoldsTheStoreLock(t *testing.T) {
+	for name, tt := range map[string]struct {
+		run       func(cmd *cobra.Command, args []string) error
+		installed bool
+	}{
+		"install":   {runTrustInstall, true},
+		"uninstall": {runTrustUninstall, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cert, fp, storeDir := c704cTrustedCA(t)
+			osStore := c704cOS(t, nil)
+			other, err := xkeytrust.Open(storeDir)
+			require.NoError(t, err)
+			defer func() { require.NoError(t, other.Close()) }()
+			if !tt.installed {
+				osStore.installed[osTrustLabel(fp)] = cert
+				require.NoError(t, other.SetSystemInstalled(fp, true))
+			}
+
+			recorded := make(chan bool, 1)
+			osStore.onChange = func() {
+				go func() {
+					assert.NoError(t, other.Update(func(store truststore.TrustStore) error {
+						meta, err := store.Metadata(fp)
+						if err != nil {
+							return err
+						}
+						recorded <- meta.SystemInstalled
+						return nil
+					}))
+				}()
+				select {
+				case <-recorded:
+					t.Error("another writer ran during the change of the OS store")
+				case <-time.After(100 * time.Millisecond):
+				}
+			}
+
+			cmd, _ := trustTestCmd(t)
+			require.NoError(t, tt.run(cmd, []string{fp}))
+			assert.Equal(t, tt.installed, <-recorded)
+		})
+	}
+}
+
+// TestC704cTrustOSChange_NoLockNoChange puts a directory in the place of the
+// lock file.
+func TestC704cTrustOSChange_NoLockNoChange(t *testing.T) {
+	cert, fp, storeDir := c704cTrustedCA(t)
+	osStore := c704cOS(t, nil)
+	osStore.onChange = func() { t.Error("the OS store was changed without the lock") }
+	osStore.installed[osTrustLabel(fp)] = cert
+	require.NoError(t, os.Mkdir(filepath.Join(storeDir, ".lock"), 0o700))
+
+	cmd, _ := trustTestCmd(t)
+	err := runTrustInstall(cmd, []string{fp})
+	require.ErrorIs(t, err, ErrTrustInstallFailed)
+	require.ErrorIs(t, err, xkeytrust.ErrLock)
+	err = runTrustUninstall(cmd, []string{fp})
+	require.ErrorIs(t, err, ErrTrustUninstallFailed)
+	require.ErrorIs(t, err, xkeytrust.ErrLock)
+}
+
+// TestInstallFetchedRoot covers a root that another process removed, a store
+// that cannot be read and a record that cannot be written.
+func TestInstallFetchedRoot(t *testing.T) {
+	_, fp, storeDir := c704cTrustedCA(t)
+	osStore := c704cOS(t, nil)
+	raw, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: storeDir})
+	require.NoError(t, err)
+	cmd := newFetchTestCmd()
+	errOut := &bytes.Buffer{}
+	cmd.SetErr(errOut)
+
+	require.NoError(t, installFetchedRoot(cmd, osStore, raw, "00"))
+	assert.Contains(t, errOut.String(), "root 00 not found")
+	assert.Empty(t, osStore.installed)
+
+	require.NoError(t, installFetchedRoot(cmd, osStore, c704cNoRecordStore{raw}, fp))
+	assert.Contains(t, errOut.String(), "failed to mark "+fp)
+	assert.NotEmpty(t, osStore.installed)
+
+	require.NoError(t, raw.Close())
+	require.ErrorIs(t, installFetchedRoot(cmd, osStore, raw, fp), ErrTrustFetchFailed)
+}
+
+// c704cNoRecordStore cannot record an installation.
+type c704cNoRecordStore struct{ truststore.TrustStore }
+
+func (c704cNoRecordStore) SetSystemInstalled(string, bool) error { return errC704cHost }
 
 // c704cFirstErr returns a when it is set, else b.
 func c704cFirstErr(a, b error) error {
