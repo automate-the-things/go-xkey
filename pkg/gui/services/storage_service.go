@@ -137,6 +137,15 @@ func BindImportDir(storage *StorageService, dir string) error {
 	return errors.Join(mkErr, storage.imports.bind(dir, storage.lookAtDataDir))
 }
 
+// EndImportDir turns the password imports of storage off until the next
+// BindImportDir, for a data directory that was refused. It makes no directory.
+// It is a function, not a method, so that the window does not bind it.
+func EndImportDir(storage *StorageService) {
+	if storage != nil && storage.imports != nil {
+		storage.imports.endStores()
+	}
+}
+
 // endImportsFor closes the import gate and runs unmount. When an import does not
 // end its write in time, it returns ErrStorageImportWriting and unmount does not
 // run. The gate opens again only when unmount did not happen or failed, and the

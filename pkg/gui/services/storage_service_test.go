@@ -1286,6 +1286,22 @@ func TestStorageService_UnlockVolume_ImportsAndHook(t *testing.T) {
 	assert.Equal(t, 1, hooks)
 }
 
+func TestEndImportDir(t *testing.T) {
+	t.Run("no gate", func(t *testing.T) {
+		assert.NotPanics(t, func() {
+			EndImportDir(NewStorageService())
+			EndImportDir(nil)
+		})
+	})
+	t.Run("until the next directory", func(t *testing.T) {
+		v := newPlainImportDir(t)
+		EndImportDir(v.storage)
+		v.requireImport(t, ErrStaticPWImportsLocked)
+		require.NoError(t, BindImportDir(v.storage, v.dir))
+		v.requireImport(t, nil)
+	})
+}
+
 func TestBindImportDir(t *testing.T) {
 	t.Run("no gate", func(t *testing.T) {
 		require.NoError(t, BindImportDir(NewStorageService(), t.TempDir()))

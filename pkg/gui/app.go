@@ -1097,6 +1097,7 @@ func (a *App) initializeDataDir() error {
 		err = makeDataDir(dir)
 	}
 	if err != nil {
+		services.EndImportDir(a.storageService)
 		return &SentinelCauseError{Sentinel: ErrDataDirInit, Cause: err}
 	}
 	a.dataDir = dir
