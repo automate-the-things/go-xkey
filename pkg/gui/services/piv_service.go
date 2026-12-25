@@ -182,8 +182,8 @@ type CCIDBackendNotifier func(backend string)
 type PIVService struct {
 	ctx context.Context
 
-	// mu guards client, backend, localBackend, chosenKind, chosenDevice and
-	// chosenOnServer: the app can connect to a server, and the page can choose another backend,
+	// mu guards client, backend, localBackend, chosenKind, chosenDevice,
+	// chosenOnServer, localEnabled and localCAAvailable: the app can connect to a server, and the page can choose another backend,
 	// while the IPC server reads them. It is not held during a call to a token
 	// or a server.
 	mu           sync.RWMutex
@@ -256,6 +256,8 @@ func (s *PIVService) SetClient(client transport.Client) {
 
 // SetLocalEnabled enables or disables local PIV operations.
 func (s *PIVService) SetLocalEnabled(enabled bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.localEnabled = enabled
 }
 
@@ -288,6 +290,8 @@ func (s *PIVService) SetBackendTypeFn(fn func(id string) string) {
 
 // SetLocalCAAvailable sets whether a local CA is available for certificate signing.
 func (s *PIVService) SetLocalCAAvailable(available bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.localCAAvailable = available
 }
 
@@ -318,6 +322,22 @@ func (s *PIVService) GetBackend() string {
 	return s.backend
 }
 
+// remoteClient returns the client of the server that the app is connected to,
+// or nil. The caller keeps it for the whole request: the app can disconnect at
+// any time.
+func (s *PIVService) remoteClient() transport.Client {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.client
+}
+
+// isLocalEnabled reports whether PIV operations on this computer are enabled.
+func (s *PIVService) isLocalEnabled() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.localEnabled
+}
+
 // getLocalBackend returns the ID of the backend of this computer that is
 // chosen for PIV operations.
 func (s *PIVService) getLocalBackend() string {
@@ -335,11 +355,15 @@ func (s *PIVService) localXKMSBackend() string {
 // IsConnected reports whether the PIV service can perform operations,
 // either through a remote transport client or via local storage.
 func (s *PIVService) IsConnected() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.client != nil || s.localEnabled
 }
 
 // GetCAAvailability returns which CA sources are available for certificate signing.
 func (s *PIVService) GetCAAvailability() map[string]bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return map[string]bool{
 		"local":  s.localEnabled && s.localCAAvailable,
 		"remote": s.client != nil,
@@ -348,10 +372,10 @@ func (s *PIVService) GetCAAvailability() map[string]bool {
 
 // GetSlots returns all primary PIV slots with their current certificate status.
 func (s *PIVService) GetSlots() ([]PIVSlot, error) {
-	if s.client != nil {
-		return s.getRemoteSlots()
+	if client := s.remoteClient(); client != nil {
+		return s.getRemoteSlots(client)
 	}
-	if s.localEnabled {
+	if s.isLocalEnabled() {
 		return s.getLocalSlots()
 	}
 	return s.emptySlots(), nil
@@ -364,10 +388,10 @@ func (s *PIVService) GetCertificate(slot string) (*PIVCertificate, error) {
 	}
 	slot = strings.ToLower(slot)
 
-	if s.client != nil {
-		return s.getRemoteCertificate(slot)
+	if client := s.remoteClient(); client != nil {
+		return s.getRemoteCertificate(client, slot)
 	}
-	if s.localEnabled {
+	if s.isLocalEnabled() {
 		return s.getLocalCertificate(slot)
 	}
 	return nil, ErrPIVClientNotSet
@@ -385,10 +409,10 @@ func (s *PIVService) GenerateKey(slot string, algorithm string) (*PIVGenerateKey
 		return nil, ErrPIVInvalidAlgorithm
 	}
 
-	if s.client != nil {
-		return s.generateRemoteKey(slot, algorithm)
+	if client := s.remoteClient(); client != nil {
+		return s.generateRemoteKey(client, slot, algorithm)
 	}
-	if s.localEnabled {
+	if s.isLocalEnabled() {
 		return s.generateLocalKey(slot, algorithm)
 	}
 	return nil, ErrPIVClientNotSet
@@ -427,12 +451,13 @@ func (s *PIVService) GenerateKeyAdvanced(opts PIVGenerateOptions) (*PIVGenerateA
 	var resp *transport.GeneratePIVKeyResponse
 	var err error
 
+	client := s.remoteClient()
 	switch {
-	case s.client != nil && opts.CASource == "remote":
+	case client != nil && opts.CASource == "remote":
 		// Remote mode: send to server, server handles everything.
 		req.Backend = s.GetBackend()
-		resp, err = s.client.GeneratePIVKey(s.ctx, req)
-	case s.localEnabled:
+		resp, err = client.GeneratePIVKey(s.ctx, req)
+	case s.isLocalEnabled():
 		// Local mode: use xkms in-process.
 		req.Backend = s.localXKMSBackend()
 		req.Algorithm = localAlg
@@ -499,15 +524,15 @@ func (s *PIVService) ImportCertificate(slot string, certPEM []byte) error {
 		return ErrPIVInvalidPEM
 	}
 
-	if s.client != nil {
-		return s.client.ImportPIVCertificate(s.ctx, &transport.StorePIVCertificateRequest{
+	if client := s.remoteClient(); client != nil {
+		return client.ImportPIVCertificate(s.ctx, &transport.StorePIVCertificateRequest{
 			Backend:     s.GetBackend(),
 			Slot:        slot,
 			Certificate: certPEM,
 			Format:      "pem",
 		})
 	}
-	if s.localEnabled {
+	if s.isLocalEnabled() {
 		return xkms.StorePIVCertificate(s.ctx, &transport.StorePIVCertificateRequest{
 			Backend:     s.localXKMSBackend(),
 			Slot:        slot,
@@ -527,8 +552,8 @@ func (s *PIVService) ExportCertificate(slot string) (string, error) {
 	}
 	slot = strings.ToLower(slot)
 
-	if s.client != nil {
-		resp, err := s.client.ExportPIVCertificate(s.ctx, &transport.GetPIVCertificateRequest{
+	if client := s.remoteClient(); client != nil {
+		resp, err := client.ExportPIVCertificate(s.ctx, &transport.GetPIVCertificateRequest{
 			Backend: s.GetBackend(),
 			Slot:    slot,
 			Format:  "pem",
@@ -538,7 +563,7 @@ func (s *PIVService) ExportCertificate(slot string) (string, error) {
 		}
 		return string(resp.Certificate), nil
 	}
-	if s.localEnabled {
+	if s.isLocalEnabled() {
 		resp, err := xkms.ExportPIVCertificate(s.ctx, &transport.GetPIVCertificateRequest{
 			Backend: s.localXKMSBackend(),
 			Slot:    slot,
@@ -562,34 +587,25 @@ func (s *PIVService) ExportPublicKey(slot string) (string, error) {
 	}
 	slot = strings.ToLower(slot)
 
-	if s.localEnabled {
+	if s.isLocalEnabled() {
 		backend := s.localXKMSBackend()
-		// Match by PIVSlot first (works for YubiKey PKCS#11 where the CKA_ID is
-		// the slot byte and the user-chosen subject CN cannot be predicted).
-		// Fall back to the software-backend "piv-<slot>" CN convention when the
-		// backend does not populate PIVSlot on listed keys.
-		cn := "piv-" + slot
-		keys, err := xkms.ListKeys(s.ctx, backend)
-		if err != nil {
-			slog.Error("PIV export public key: list keys failed", "slot", slot, "backend", backend, "error", err)
+		signer, err := pivslot.Signer(s.ctx, backend, xkms.PIVSlot(slot))
+		switch {
+		case errors.Is(err, pivslot.ErrKeyNotFound):
+			return "", &MessageError{Msg: fmt.Sprintf("pivcert: no key found in slot %s", slot)}
+		case errors.Is(err, xkms.ErrBackendKeyNotFound):
+			// A token reports an empty slot this way, and other failures to
+			// reach a key too, so the cause stays in the error.
+			return "", &WrappedError{Msg: fmt.Sprintf("pivcert: no key found in slot %s", slot), Err: err}
+		case err != nil:
+			slog.Error("PIV export public key: key lookup failed", "slot", slot, "backend", backend, "error", err)
 			return "", &WrappedError{Msg: fmt.Sprintf("pivcert: export public key for slot %s", slot), Err: err}
 		}
-		for _, ka := range keys {
-			if !strings.EqualFold(ka.PIVSlot, slot) && ka.CN != cn {
-				continue
-			}
-			signer, sErr := xkms.Signer(s.ctx, ka)
-			if sErr != nil {
-				slog.Error("PIV export public key: signer lookup failed", "slot", slot, "cn", ka.CN, "error", sErr)
-				return "", &WrappedError{Msg: fmt.Sprintf("pivcert: export public key for slot %s", slot), Err: sErr}
-			}
-			pubDER, mErr := x509.MarshalPKIXPublicKey(signer.Public())
-			if mErr != nil {
-				return "", &WrappedError{Msg: "pivcert: marshal public key", Err: mErr}
-			}
-			return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER})), nil
+		pubDER, err := x509.MarshalPKIXPublicKey(signer.Public())
+		if err != nil {
+			return "", &WrappedError{Msg: "pivcert: marshal public key", Err: err}
 		}
-		return "", &MessageError{Msg: fmt.Sprintf("pivcert: no key found in slot %s", slot)}
+		return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER})), nil
 	}
 	return "", ErrPIVClientNotSet
 }
@@ -606,8 +622,8 @@ func (s *PIVService) GenerateCSR(slot string, subject *CSRSubject) (string, erro
 		return "", ErrPIVInvalidSubject
 	}
 
-	if s.client != nil {
-		resp, err := s.client.GeneratePIVCSR(s.ctx, &transport.GeneratePIVCSRRequest{
+	if client := s.remoteClient(); client != nil {
+		resp, err := client.GeneratePIVCSR(s.ctx, &transport.GeneratePIVCSRRequest{
 			Backend:            s.GetBackend(),
 			Slot:               slot,
 			Subject:            subject.CommonName,
@@ -622,7 +638,7 @@ func (s *PIVService) GenerateCSR(slot string, subject *CSRSubject) (string, erro
 		}
 		return string(resp.CSR), nil
 	}
-	if s.localEnabled {
+	if s.isLocalEnabled() {
 		if err := xkms.ValidatePIVSlot(xkms.PIVSlot(slot)); err != nil {
 			return "", ErrPIVInvalidSlot
 		}
@@ -732,15 +748,17 @@ func keyListingFailure(slot string, certNotFound bool, listErr error) error {
 // material from the specified PIV slot. For key-only slots (created via the
 // public-key or CSR output formats), the certificate deletion is a no-op
 // but the underlying key is still removed so the slot becomes fully empty.
+// On this computer pivslot chooses the key: a key that states another slot is
+// never deleted, and when several keys fit, nothing is.
 func (s *PIVService) DeleteCertificate(slot string) error {
 	if slot == "" {
 		return ErrPIVInvalidSlot
 	}
 	slot = strings.ToLower(slot)
 
-	if s.client != nil {
+	if client := s.remoteClient(); client != nil {
 		backend := s.GetBackend()
-		certErr := s.client.DeletePIVCertificate(s.ctx, &transport.DeletePIVCertificateRequest{
+		certErr := client.DeletePIVCertificate(s.ctx, &transport.DeletePIVCertificateRequest{
 			Backend: backend,
 			Slot:    slot,
 		})
@@ -759,7 +777,7 @@ func (s *PIVService) DeleteCertificate(slot string) error {
 		// KeyID, so match the software-backend "piv-<slot>" convention used by
 		// key generation and ExportPublicKey.
 		cn := "piv-" + slot
-		listResp, listErr := s.client.ListKeys(s.ctx, backend)
+		listResp, listErr := client.ListKeys(s.ctx, backend)
 		if listErr != nil {
 			slog.Error("PIV delete: remote list keys failed", "slot", slot, "backend", backend, "error", listErr)
 			return keyListingFailure(slot, certNotFound, listErr)
@@ -769,7 +787,7 @@ func (s *PIVService) DeleteCertificate(slot string) error {
 			if !strings.EqualFold(k.KeyID, cn) {
 				continue
 			}
-			if _, delErr := s.client.DeleteKey(s.ctx, backend, k.KeyID); delErr != nil {
+			if _, delErr := client.DeleteKey(s.ctx, backend, k.KeyID); delErr != nil {
 				slog.Error("PIV delete key failed", "slot", slot, "keyID", k.KeyID, "error", delErr)
 				return &WrappedError{Msg: fmt.Sprintf("pivcert: delete key for slot %s", slot), Err: delErr}
 			}
@@ -787,8 +805,16 @@ func (s *PIVService) DeleteCertificate(slot string) error {
 		}
 		return nil
 	}
-	if s.localEnabled {
+	if s.isLocalEnabled() {
 		backend := s.localXKMSBackend()
+		// The key is chosen before the certificate is deleted, so that a slot
+		// whose key is not singled out keeps both. A failed listing is
+		// reported after the certificate step (see keyListingFailure).
+		key, keyErr := pivslot.KeyToDelete(s.ctx, backend, xkms.PIVSlot(slot))
+		if errors.Is(keyErr, pivslot.ErrKeyAmbiguous) {
+			slog.Error("PIV delete refused", "slot", slot, "backend", backend, "error", keyErr)
+			return &WrappedError{Msg: fmt.Sprintf("pivcert: delete slot %s: nothing was deleted", slot), Err: keyErr}
+		}
 		certErr := xkms.DeletePIVCertificate(s.ctx, &transport.DeletePIVCertificateRequest{
 			Backend: backend,
 			Slot:    slot,
@@ -804,33 +830,23 @@ func (s *PIVService) DeleteCertificate(slot string) error {
 		}
 
 		// Now delete the underlying key from the key backend.
-		cn := "piv-" + slot
-		keys, listErr := xkms.ListKeys(s.ctx, backend)
-		if listErr != nil {
-			slog.Error("PIV delete: list keys failed", "slot", slot, "backend", backend, "error", listErr)
-			return keyListingFailure(slot, certNotFound, listErr)
+		if keyErr != nil && !errors.Is(keyErr, pivslot.ErrKeyNotFound) {
+			slog.Error("PIV delete: list keys failed", "slot", slot, "backend", backend, "error", keyErr)
+			return keyListingFailure(slot, certNotFound, keyErr)
 		}
-		keyDeleted := false
-		for _, ka := range keys {
-			// Match by PIVSlot (PKCS#11 YubiKey) or the software-backend CN
-			// convention. See ExportPublicKey for the same logic.
-			if !strings.EqualFold(ka.PIVSlot, slot) && ka.CN != cn {
-				continue
-			}
-			if err := xkms.DeleteKey(s.ctx, ka); err != nil {
-				slog.Error("PIV delete key failed", "slot", slot, "cn", ka.CN, "error", err)
+		if key != nil {
+			if err := xkms.DeleteKey(s.ctx, key); err != nil {
+				slog.Error("PIV delete key failed", "slot", slot, "cn", key.CN, "error", err)
 				return &WrappedError{Msg: fmt.Sprintf("pivcert: delete key for slot %s", slot), Err: err}
 			}
-			keyDeleted = true
 			slog.Info("audit", "component", "audit",
 				"operation", "piv_key_deleted", "success", true,
 				"timestamp", time.Now().Format(time.RFC3339),
 				"slot", slot, "backend", backend)
-			break
 		}
 		// Nothing in the slot at all — report not found only when both cert
 		// and key were absent.
-		if certNotFound && !keyDeleted {
+		if certNotFound && key == nil {
 			return &WrappedError{Msg: fmt.Sprintf("pivcert: slot %s has neither certificate nor key", slot), Err: ErrPIVNoCertificate}
 		}
 		return nil
@@ -847,7 +863,7 @@ func (s *PIVService) SelfSignExistingKey(slot, commonName string, validityDays i
 		return "", ErrPIVInvalidSlot
 	}
 	slot = strings.ToLower(slot)
-	if !s.localEnabled {
+	if !s.isLocalEnabled() {
 		return "", ErrPIVClientNotSet
 	}
 	backend := s.localXKMSBackend()
@@ -857,8 +873,8 @@ func (s *PIVService) SelfSignExistingKey(slot, commonName string, validityDays i
 // --- Remote operation methods ---
 
 // getRemoteSlots fetches slot status from the remote server.
-func (s *PIVService) getRemoteSlots() ([]PIVSlot, error) {
-	resp, err := s.client.ListPIVSlots(s.ctx, &transport.ListPIVSlotsRequest{
+func (s *PIVService) getRemoteSlots(client transport.Client) ([]PIVSlot, error) {
+	resp, err := client.ListPIVSlots(s.ctx, &transport.ListPIVSlotsRequest{
 		Backend: s.GetBackend(),
 	})
 	if err != nil {
@@ -868,8 +884,8 @@ func (s *PIVService) getRemoteSlots() ([]PIVSlot, error) {
 }
 
 // getRemoteCertificate fetches a certificate from the remote server.
-func (s *PIVService) getRemoteCertificate(slot string) (*PIVCertificate, error) {
-	resp, err := s.client.GetPIVCertificate(s.ctx, &transport.GetPIVCertificateRequest{
+func (s *PIVService) getRemoteCertificate(client transport.Client, slot string) (*PIVCertificate, error) {
+	resp, err := client.GetPIVCertificate(s.ctx, &transport.GetPIVCertificateRequest{
 		Backend: s.GetBackend(),
 		Slot:    slot,
 		Format:  "pem",
@@ -881,13 +897,13 @@ func (s *PIVService) getRemoteCertificate(slot string) (*PIVCertificate, error) 
 }
 
 // generateRemoteKey generates a key pair on the remote server.
-func (s *PIVService) generateRemoteKey(slot, algorithm string) (*PIVGenerateKeyResult, error) {
+func (s *PIVService) generateRemoteKey(client transport.Client, slot, algorithm string) (*PIVGenerateKeyResult, error) {
 	slotName, ok := pivSlotNameMap[slot]
 	if !ok {
 		slotName = "PIV Key " + slot
 	}
 
-	resp, err := s.client.GeneratePIVKey(s.ctx, &transport.GeneratePIVKeyRequest{
+	resp, err := client.GeneratePIVKey(s.ctx, &transport.GeneratePIVKeyRequest{
 		Backend:   s.GetBackend(),
 		Slot:      slot,
 		Algorithm: algorithm,
