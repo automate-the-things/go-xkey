@@ -205,6 +205,16 @@ type App struct {
 	pivFileStore        xkmssdk.PIVCertificateStorage
 	pivStorageBE        xkmssdk.StorageBackend // underlying storage for creating namespaced PIV stores
 
+	// pkcs11Mu serializes the PKCS#11 connect and disconnect hooks and guards
+	// the two owners below.
+	pkcs11Mu sync.Mutex
+	// pkcs11BackendOwner is the token whose connection registered the "pkcs11"
+	// xkms backend. It is nil when no connected token did.
+	pkcs11BackendOwner *pkcs11Token
+	// pkcs11PIVOwners holds, for each PIV store name, the token whose
+	// connection registered that store last.
+	pkcs11PIVOwners map[string]pkcs11Token
+
 	// TPM instance (lazy-initialized, closed on shutdown).
 	tpmMu             sync.Mutex
 	tpmInstance       xkmssdk.TrustedPlatformModule
@@ -1718,6 +1728,81 @@ func (a *App) registerPKCS11XKMSBackend(libraryPath string, slotID uint, userPIN
 		"library", libraryPath, "slot", slotID)
 }
 
+// pkcs11BackendName is the name under which the backend and the PIV store of
+// the PKCS#11 token connected last are registered.
+const pkcs11BackendName = "pkcs11"
+
+// pkcs11Token names a token by its module and slot.
+type pkcs11Token struct {
+	moduleID string
+	slotID   uint
+}
+
+// claimPKCS11Backend records token as the owner of the "pkcs11" xkms backend
+// when its connection replaced the backend that was registered before.
+func (a *App) claimPKCS11Backend(token pkcs11Token, before xkmssdk.ServiceBackend) {
+	now, err := xkmssdk.GetBackend(pkcs11BackendName)
+	switch {
+	case err != nil:
+		a.pkcs11BackendOwner = nil
+	case now != before:
+		a.pkcs11BackendOwner = &token
+	}
+}
+
+// claimPKCS11PIVStores puts file storage behind the PIV store names of token
+// and records token as their owner. The on-token store replaces the file
+// storage when the token has one, so no name keeps the store of another token.
+func (a *App) claimPKCS11PIVStores(token pkcs11Token) {
+	if a.pkcs11PIVOwners == nil {
+		a.pkcs11PIVOwners = make(map[string]pkcs11Token)
+	}
+	for _, name := range []string{pkcs11BackendName, token.moduleID} {
+		a.resetPIVStore(name)
+		a.pkcs11PIVOwners[name] = token
+	}
+}
+
+// releasePKCS11Token takes down the "pkcs11" xkms backend and the PIV stores
+// that the connection of token registered. What another token registered since
+// then stays.
+func (a *App) releasePKCS11Token(token pkcs11Token) {
+	if a.pkcs11BackendOwner != nil && *a.pkcs11BackendOwner == token {
+		a.pkcs11BackendOwner = nil
+		backend, err := xkmssdk.GetBackend(pkcs11BackendName)
+		if err == nil {
+			xkmssdk.UnregisterBackend(pkcs11BackendName)
+			if closer, ok := backend.(interface{ Close() error }); ok {
+				if closeErr := closer.Close(); closeErr != nil {
+					a.log.Warn("failed to close PKCS#11 xkms backend", "module_id", token.moduleID, "error", closeErr)
+				}
+			}
+		}
+	}
+	for name, owner := range a.pkcs11PIVOwners {
+		if owner == token {
+			a.resetPIVStore(name)
+			delete(a.pkcs11PIVOwners, name)
+		}
+	}
+}
+
+// resetPIVStore puts the namespaced file storage behind a PIV store name, which
+// is what the PIV manager gives for a name that nothing registered. The SDK
+// cannot remove a PIV store, and a nil store would panic at the next lookup.
+func (a *App) resetPIVStore(name string) {
+	if a.pivStorageBE == nil {
+		return // no PIV manager, so no store is registered either
+	}
+	store, err := newNamespacedPIVStore(a.pivStorageBE, name)
+	if err == nil {
+		err = xkmssdk.RegisterPIVStore(name, store)
+	}
+	if err != nil {
+		a.log.Warn("failed to reset PIV store", "backend", name, "error", err)
+	}
+}
+
 // buildXKMSBackendConfigs extracts backend-specific settings from the unified
 // xkey config and translates them into the map format expected by the xkms
 // backend factory functions. This enables AutoInitialize to successfully create
@@ -2332,13 +2417,22 @@ func NewApp(cfg *GUIConfig) *App {
 	a.pkcs11Service.SetConnectHook(func(moduleID, libraryPath string, slotID uint, userPIN, soPin, tokenLabel string) {
 		// Dynamically register the connected PKCS#11 token as an xkms backend
 		// so PIV key generation and other operations can use it.
+		a.pkcs11Mu.Lock()
+		defer a.pkcs11Mu.Unlock()
+		token := pkcs11Token{moduleID: moduleID, slotID: slotID}
+		before, beforeErr := xkmssdk.GetBackend(pkcs11BackendName)
+		if beforeErr != nil {
+			before = nil
+		}
 		a.registerPKCS11XKMSBackend(libraryPath, slotID, userPIN, soPin, tokenLabel)
+		a.claimPKCS11Backend(token, before)
 
 		// Create PKCS#11 PIV cert storage that reuses the manager's session.
 		// This reads/writes certs directly on the token (NIST SP 800-73-5).
 		mgr := a.pkcs11Service.GetManager()
 		if mgr != nil {
 			if conn, connErr := mgr.GetConnection(moduleID, slotID); connErr == nil {
+				a.claimPKCS11PIVStores(token)
 				a.registerPKCS11PIVStore(moduleID, conn, soPin, userPIN)
 
 				// Register the PKCS#11 token as a FIDO2 key backend by wrapping the
@@ -2380,6 +2474,10 @@ func NewApp(cfg *GUIConfig) *App {
 		}
 	})
 	a.pkcs11Service.SetDisconnectHook(func(moduleID string, slotID uint) {
+		a.pkcs11Mu.Lock()
+		defer a.pkcs11Mu.Unlock()
+		a.releasePKCS11Token(pkcs11Token{moduleID: moduleID, slotID: slotID})
+
 		// Unregister the PKCS#11 FIDO2 key backend when the token disconnects.
 		if a.fido2KeyBackend != nil {
 			a.fido2KeyBackend.Unregister(xkmssdk.BackendType(moduleID))

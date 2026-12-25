@@ -538,6 +538,73 @@ func TestPKCS11Service_UnregisterModule_LinkedLibrary(t *testing.T) {
 	assert.Empty(t, registry.List())
 }
 
+// The disconnect hook takes down what the app built on a connection, so it has
+// to run for each connection that a removal closes, also when the removal
+// reports an error after the connections are gone.
+func TestPKCS11Service_UnregisterModule_ReportsClosedConnections(t *testing.T) {
+	errFinalize := errors.New("failed to finalize PKCS#11 module")
+	tests := []struct {
+		name        string
+		closes      bool  // the manager closes the connections of the module
+		managerErr  error // what the manager returns
+		saveFails   bool
+		wantErr     error
+		wantClosed  []uint
+		wantBackend backendregistry.BackendState // state of the module entry that is left
+	}{
+		{name: "removed", closes: true, wantClosed: []uint{0, 1}},
+		{name: "finalize fails", closes: true, managerErr: errFinalize, wantErr: errFinalize,
+			wantClosed: []uint{0, 1}, wantBackend: backendregistry.StateOffline},
+		{name: "save fails", closes: true, saveFails: true, wantErr: ErrPKCS11ConfigPersistFailed,
+			wantClosed: []uint{0, 1}, wantBackend: backendregistry.StateOffline},
+		{name: "manager refuses", managerErr: errFinalize, wantErr: errFinalize,
+			wantBackend: backendregistry.StateReady},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, registry, mod := newStatefulModuleService(t, mockToken(0, "A"), mockToken(1, "B"))
+			_, err := svc.RegisterModule(mod.LibraryPath, "Mock Module")
+			require.NoError(t, err)
+			require.NoError(t, svc.Connect(mod.ID, 0, "123456", ""))
+			require.NoError(t, svc.Connect(mod.ID, 1, "123456", ""))
+
+			mock := svc.manager.(*pkcs11MockManager)
+			other := &xkms.PKCS11Connection{ModuleID: "mod-2", SlotID: 0}
+			mock.listConnectionResult = append(mock.listConnectionResult, other)
+			unload := mock.unregisterFn
+			mock.unregisterFn = func(moduleID string) error {
+				if tt.closes {
+					mock.listConnectionResult = []*xkms.PKCS11Connection{other}
+				}
+				if tt.managerErr != nil {
+					return tt.managerErr
+				}
+				return unload(moduleID)
+			}
+			if tt.saveFails {
+				save := saveModuleRemoval
+				saveModuleRemoval = func(*config.Config) error { return errFinalize }
+				t.Cleanup(func() { saveModuleRemoval = save })
+			}
+			var closed []uint
+			svc.SetDisconnectHook(func(moduleID string, slotID uint) {
+				assert.Equal(t, mod.ID, moduleID)
+				assert.True(t, backendConfigMu.TryLock(), "the hook must run without the configuration lock")
+				backendConfigMu.Unlock()
+				closed = append(closed, slotID)
+			})
+
+			assert.ErrorIs(t, svc.UnregisterModule(mod.ID), tt.wantErr)
+
+			assert.Equal(t, tt.wantClosed, closed)
+			for id, state := range registryStates(registry) {
+				assert.Equal(t, tt.wantBackend, state, id)
+			}
+			assert.Equal(t, tt.wantErr == nil, len(registry.List()) == 0)
+		})
+	}
+}
+
 // TestPKCS11Service_CheckModuleIdentity_UnknownLibrary checks a module whose
 // own library is not recorded.
 func TestPKCS11Service_CheckModuleIdentity_UnknownLibrary(t *testing.T) {
