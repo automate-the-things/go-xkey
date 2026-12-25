@@ -24,6 +24,7 @@ import (
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 
+	"github.com/automate-the-things/go-xkey/internal/datadir"
 	"github.com/automate-the-things/go-xkey/pkg/luks"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
@@ -96,6 +97,8 @@ type StorageService struct {
 	importWait time.Duration
 	// mounted reports whether the volume is mounted. Nil asks the system.
 	mounted func() (bool, error)
+	// identity names the volume a directory is on. Nil asks the system.
+	identity func(dir *os.File) (string, error)
 }
 
 // importLockTimeout caps how long a lock by hand waits for a password import to
@@ -113,17 +116,15 @@ func EndImportsOnLock(storage *StorageService, passwords *StaticPasswordService)
 
 // BindImportDir tells the import gate of storage that new stores are about to be
 // opened in the directory dir, which it makes when there is none. Password
-// imports write there and nowhere else. It is a function, not a method, so that
-// the window does not bind it.
+// imports write there and nowhere else. When it cannot be told whether dir is on
+// the volume, they stay off and it returns the reason. It is a function, not a
+// method, so that the window does not bind it.
 func BindImportDir(storage *StorageService, dir string) error {
 	if storage == nil || storage.imports == nil {
 		return nil
 	}
 	mkErr := os.MkdirAll(dir, 0o700)
-	err := storage.imports.bind(dir, func() (usable, onVolume bool) {
-		return storage.dataDirUsable(), storage.isMounted()
-	})
-	return errors.Join(mkErr, err)
+	return errors.Join(mkErr, storage.imports.bind(dir, storage.lookAtDataDir))
 }
 
 // endImportsFor closes the import gate and runs unmount. When an import does not
@@ -138,7 +139,7 @@ func (s *StorageService) endImportsFor(unmount func() error) error {
 	if err == nil {
 		err = unmount()
 	}
-	s.imports.endLock(err != nil, s.dataDirUsable)
+	s.imports.endLock(err != nil)
 	return err
 }
 
@@ -155,28 +156,34 @@ func (s *StorageService) endStoresFor(replace func() error) error {
 	})
 }
 
-// dataDirUsable reports whether the volume is mounted or there is none.
-func (s *StorageService) dataDirUsable() bool {
+// lookAtDataDir tells whether the data directory open as dir can be used and
+// which volume it is on. It asks once whether the volume is mounted, and only
+// when it is not, whether there is one: a mounted volume can hide its container.
+func (s *StorageService) lookAtDataDir(dir *os.File) (homeState, error) {
 	vol, err := luks.NewVolume()
 	if err != nil {
-		return false
+		return homeState{}, err
 	}
-	found, err := vol.Lookup()
-	return err == nil && !found || s.isMounted()
-}
-
-// isMounted reports whether the volume is known to be mounted.
-func (s *StorageService) isMounted() bool {
-	mounted := s.mounted
+	mounted, identity := s.mounted, s.identity
 	if mounted == nil {
-		vol, err := luks.NewVolume()
-		if err != nil {
-			return false
-		}
 		mounted = vol.IsMounted
 	}
-	is, err := mounted()
-	return err == nil && is
+	if identity == nil {
+		identity = datadir.Identity
+	}
+	state := homeState{mountPoint: vol.MountPoint}
+	onVolume, err := mounted()
+	if err != nil {
+		return state, err
+	}
+	if onVolume {
+		state.volume, err = identity(dir)
+		state.usable = err == nil
+		return state, err
+	}
+	locked, err := vol.Lookup()
+	state.usable = err == nil && !locked
+	return state, err
 }
 
 // NewStorageService creates a new StorageService.
@@ -331,12 +338,12 @@ func (s *StorageService) createVolume(params CreateVolumeParams) error {
 }
 
 // UnlockVolume unlocks and mounts the encrypted volume with the given passphrase.
-// Password imports can run again when the volume is mounted and the stores are
-// its own.
+// Password imports can run again when the volume their stores were opened on is
+// mounted, whatever the unlock returns; another volume does not let them.
 func (s *StorageService) UnlockVolume(passphrase string) error {
 	err := s.unlockVolume(passphrase)
 	if s.imports != nil {
-		s.imports.unlocked(s.isMounted)
+		s.imports.unlocked()
 	}
 	return err
 }
@@ -546,17 +553,16 @@ func (s *StorageService) migrateToEncryptedDirect(sizeGB int, passphrase string,
 // first, so the password imports end as in LockVolume, and run again only on
 // stores opened after the wipe.
 func (s *StorageService) WipeVolume(standard string) error {
+	// Before the imports end and before the user is asked for elevation.
+	if _, ok := wipeStandards[standard]; !ok {
+		return ErrStorageInvalidStandard
+	}
 	return s.endStoresFor(func() error { return s.wipeVolume(standard) })
 }
 
-// wipeVolume wipes the volume.
+// wipeVolume wipes the volume with standard, which the caller has checked.
 func (s *StorageService) wipeVolume(standard string) error {
 	if geteuid() == 0 {
-		std, ok := wipeStandards[standard]
-		if !ok {
-			return ErrStorageInvalidStandard
-		}
-
 		vol, err := luks.NewVolume()
 		if err != nil {
 			return err
@@ -564,14 +570,8 @@ func (s *StorageService) wipeVolume(standard string) error {
 
 		return luks.Wipe(luks.WipeOptions{
 			Path:     vol.LUKSPath,
-			Standard: std,
+			Standard: wipeStandards[standard],
 		})
-	}
-
-	// Validate the standard before elevating so the user gets an
-	// immediate error for invalid input.
-	if _, ok := wipeStandards[standard]; !ok {
-		return ErrStorageInvalidStandard
 	}
 
 	// Build: xkey luks2 wipe --standard <std> --force --path <path> --mount-point <mount>

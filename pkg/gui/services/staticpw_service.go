@@ -19,7 +19,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"math"
 	"os"
@@ -36,6 +35,7 @@ import (
 	wailsruntime "github.com/automate-the-things/go-xkey/pkg/gui/wailsrt"
 	"github.com/jeremyhahn/go-enclave"
 
+	"github.com/automate-the-things/go-xkey/internal/datadir"
 	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/oath"
 	"github.com/automate-the-things/go-xkey/pkg/pwimport"
@@ -1818,16 +1818,17 @@ func ShutdownPasswordImports(svc *StaticPasswordService, timeout time.Duration) 
 // on, or it does not happen.
 //
 //   - Each write holds a handle on that directory from before it begins until it
-//     has ended, and is refused when the directory at the path is another one. An
-//     open handle keeps a volume mounted, also against another process.
+//     has ended. An open handle keeps a volume mounted, also against another
+//     process. The write is refused when the directory at the path is another one
+//     or on another volume, and when a volume was made but is not mounted.
+//   - The handle holds the shared lock of internal/datadir. A command that copies
+//     the data into a volume and removes the original holds the exclusive one, so
+//     nothing is saved to the original after the copy.
 //   - What unmounts, replaces or removes the directory closes the gate first and
 //     then waits for the writes in progress. Closing it stops the running
 //     imports: they write nothing more, not even when it opens again.
 //   - A wipe, a migration and a new volume end the stores. After them, and after
 //     a shutdown, no unlock and no failed lock opens the gate, only new stores.
-//
-// Another process does not see the gate. The handle stops its unmount, but not
-// a copy of a directory that is on no volume.
 //
 // Order: a write counts itself under mu, releases mu, opens the handle, and only
 // then calls the store, which takes its own locks. It closes the handle before it
@@ -1849,58 +1850,106 @@ type importGate struct {
 	giveUp   context.CancelFunc
 }
 
+// homeState is what one look at the data directory found.
+type homeState struct {
+	usable bool   // the volume is mounted, or there is none
+	volume string // the volume the directory is on, empty when it is on none
+	// mountPoint is where the volume is mounted. A command that moves the data
+	// into a volume locks it for as long as it copies and removes.
+	mountPoint string
+}
+
 // importHome is the data directory the stores of the imports were opened on. A
 // nil one stands for stores that are in no directory.
 type importHome struct {
 	path string
-	info os.FileInfo
+	// look looks at the directory open as dir, which stays open meanwhile.
+	look  func(dir *os.File) (homeState, error)
+	state homeState // when the stores were opened
 	// held is open on a directory that is on no volume, so that a directory
 	// made after its removal never looks the same. It is nil on a volume, where
 	// it would stop each lock.
 	held *os.File
 }
 
-// openImportHome returns the directory at path. When mounted says that it is on
-// a volume, no handle stays open.
-func openImportHome(path string, mounted func() (usable, onVolume bool)) (*importHome, error) {
+// openImportHome returns the directory at path. It is an error when look fails
+// or does not find it usable.
+func openImportHome(path string, look func(dir *os.File) (homeState, error)) (*importHome, error) {
+	home := &importHome{path: path, look: look}
 	dir, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
-	// The handle keeps what it is on mounted, so the directory at the path is
-	// asked for last: when it is the same, mounted spoke of it too.
-	usable, onVolume := mounted()
+	if home.state, err = home.lookAt(dir); err != nil {
+		return nil, errors.Join(err, dir.Close())
+	}
+	if home.state.volume != "" {
+		return home, dir.Close()
+	}
+	home.held = dir
+	return home, nil
+}
+
+// lookAt returns the state of the directory open as dir. It is an error when the
+// directory cannot be used, and when it is not the one at the path. The open
+// directory keeps what it is on mounted, so the path is asked for last: when it
+// is the same, look spoke of it too.
+func (h *importHome) lookAt(dir *os.File) (homeState, error) {
+	state, err := h.look(dir)
+	if err != nil {
+		return state, errors.Join(ErrStaticPWImportsLocked, err)
+	}
+	if !state.usable || !sameAsPath(dir, h.path) {
+		return state, ErrStaticPWImportsLocked
+	}
+	return state, nil
+}
+
+// sameAsPath reports whether the directory open as dir is the one at path.
+func sameAsPath(dir *os.File, path string) bool {
 	info, err := dir.Stat()
 	now, nowErr := os.Stat(path)
-	if err != nil || nowErr != nil || !usable || !os.SameFile(info, now) {
-		return nil, errors.Join(ErrStaticPWImportsLocked, dir.Close())
-	}
-	if onVolume {
-		return &importHome{path: path, info: info}, dir.Close()
-	}
-	return &importHome{path: path, info: info, held: dir}, nil
+	return err == nil && nowErr == nil && os.SameFile(info, now)
 }
 
-// pin returns an open handle on the directory, or ErrStaticPWImportsLocked when
-// another one is at its path. The caller closes the handle.
-func (h *importHome) pin() (io.Closer, error) {
+// pin opens the directory with open and keeps it open until release is called.
+// It returns ErrStaticPWImportsLocked when it cannot be used, or is not the one
+// the stores were opened on: another directory, or one on another volume. It
+// opens the mount point the same way, and looks at both after they are open, so
+// that a lock taken by open covers what it finds.
+func (h *importHome) pin(open func(path string) (*os.File, error)) (release func(), err error) {
 	if h == nil {
-		return io.NopCloser(nil), nil
+		return func() {}, nil
 	}
-	dir, err := os.Open(h.path)
-	if err != nil {
+	root, rootErr := open(h.state.mountPoint)
+	dir, err := open(h.path)
+	release = func() {
+		_ = dir.Close()
+		_ = root.Close()
+	}
+	// Without a mount point no command can be moving what is below it.
+	if err == nil && !errors.Is(rootErr, os.ErrNotExist) {
+		err = rootErr
+	}
+	var state homeState
+	if err == nil {
+		state, err = h.lookAt(dir)
+	}
+	if err != nil || state.volume != h.state.volume || h.held != nil && !sameAsPath(h.held, h.path) {
+		release()
 		return nil, ErrStaticPWImportsLocked
 	}
-	if info, err := dir.Stat(); err != nil || !os.SameFile(info, h.info) {
-		return nil, errors.Join(ErrStaticPWImportsLocked, dir.Close())
-	}
-	return dir, nil
+	return release, nil
 }
 
-// present reports whether the directory is still at its path.
+// present reports whether the directory is still at its path and can be used.
 func (h *importHome) present() bool {
-	dir, err := h.pin()
-	return err == nil && dir.Close() == nil
+	release, err := h.pin(os.Open)
+	if err != nil {
+		return false
+	}
+	release()
+	return true
 }
 
 // release closes the handle that is kept open.
@@ -1974,11 +2023,11 @@ func (r *importRun) write(fn func(ctx context.Context) error) error {
 			g.idle = nil
 		}
 	}()
-	dir, err := home.pin()
+	release, err := home.pin(datadir.Shared)
 	if err != nil {
 		return pwimport.ErrImportStopped
 	}
-	defer func() { _ = dir.Close() }()
+	defer release()
 	return fn(g.writeCtx)
 }
 
@@ -2053,13 +2102,13 @@ func (g *importGate) beginLock(timeout time.Duration) error {
 }
 
 // endLock ends the operation of beginLock. One that failed opens the gate again
-// when usable reports that the stores can still be used.
-func (g *importGate) endLock(failed bool, usable func() bool) {
+// when the stores can still be used.
+func (g *importGate) endLock(failed bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.locks--
 	if failed {
-		g.open(usable)
+		g.open()
 	}
 }
 
@@ -2079,13 +2128,13 @@ func (g *importGate) dropHome() {
 }
 
 // bind opens the gate for new stores in the directory at path. It stays closed
-// while a lock is in progress, and when mounted does not report the directory as
-// usable.
-func (g *importGate) bind(path string, mounted func() (usable, onVolume bool)) error {
+// while a lock is in progress, and when look fails or does not find the directory
+// usable. Each later write looks at it again.
+func (g *importGate) bind(path string, look func(dir *os.File) (homeState, error)) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.dropHome()
-	home, err := openImportHome(path, mounted)
+	home, err := openImportHome(path, look)
 	if err != nil {
 		return err
 	}
@@ -2094,27 +2143,19 @@ func (g *importGate) bind(path string, mounted func() (usable, onVolume bool)) e
 	return nil
 }
 
-// unlocked opens the gate when mounted reports that the volume is mounted. A
-// volume can come back as another device, so its directory is looked up anew;
-// stores that were not opened on a volume stay with their directory.
-func (g *importGate) unlocked(mounted func() bool) {
+// unlocked opens the gate after an unlock, when the volume of the stores is back.
+// After a failed unlock, or with another volume at the path, it stays closed.
+func (g *importGate) unlocked() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.locks == 0 && g.home != nil && g.home.held == nil {
-		home, err := openImportHome(g.home.path, func() (bool, bool) { return mounted(), true })
-		if err != nil {
-			return
-		}
-		g.home = home
-	}
-	g.open(mounted)
+	g.open()
 }
 
-// open opens a closed gate when ready reports true, the stores have not ended,
-// and no operation is in progress. The caller holds mu, so none begins while
-// ready is asked.
-func (g *importGate) open(ready func() bool) {
-	if g.closed && !g.ended && g.locks == 0 && ready() {
+// open opens a closed gate when the stores have not ended, no operation is in
+// progress, and the directory of the stores can be used. The caller holds mu, so
+// none begins while the directory is looked at.
+func (g *importGate) open() {
+	if g.closed && !g.ended && g.locks == 0 && g.home.present() {
 		g.closed = false
 	}
 }

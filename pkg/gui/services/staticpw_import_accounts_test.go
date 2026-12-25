@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -165,6 +166,49 @@ func TestSetImportAccountStore_ReplacesClosedStore(t *testing.T) {
 	assert.Equal(t, 1, result.TOTPImported)
 	assert.Empty(t, result.Errors)
 	requireAccountCount(t, present, 1)
+}
+
+// Two processes have one account file open. The import must keep an account the
+// other one adds meanwhile, and the other one must keep the imported accounts.
+func TestStaticPasswordService_ImportPasswords_TwoProcessesOnOneAccountFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "oath.json")
+	open := func() *oath.CompositeStore {
+		t.Helper()
+		store, err := oath.OpenStores(nil, path, []string{oath.DefaultBackendID}, oath.DefaultBackendID)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = store.Close() })
+		return store
+	}
+	app, other := open(), open()
+	addByOther := func(name string) {
+		t.Helper()
+		cred, err := oath.ParseURI("otpauth://totp/" + name + ":carol@example.com?secret=" +
+			strings.Repeat("GEZDGNBVGY3TQOJQ", 2) + "&issuer=" + name)
+		require.NoError(t, err)
+		require.NoError(t, other.Add(cred))
+	}
+	svc, passwords := newTestStaticPWService(t)
+	svc.SetAuditLogger(&spwRecordingAuditLogger{})
+	SetImportAccountStore(svc, app)
+	held := newHoldingLookupStore(passwords, 2)
+	svc.SetStore(held)
+
+	finish := startImport(t, svc, ImportParams{FilePath: writeTwoAccountImportFile(t), ImportTOTP: true})
+	<-held.held // the first account is saved, the second is not
+	addByOther("During")
+	close(held.release)
+	result := finish()
+	addByOther("After")
+
+	assert.Equal(t, 2, result.TOTPImported)
+	assert.Empty(t, result.Errors)
+	creds, err := open().List()
+	require.NoError(t, err)
+	issuers := make([]string, 0, len(creds))
+	for _, cred := range creds {
+		issuers = append(issuers, cred.Issuer)
+	}
+	assert.ElementsMatch(t, []string{"Example", "During", "Forum", "After"}, issuers)
 }
 
 // writeTwoAccountImportFile writes a CSV export with two entries that each

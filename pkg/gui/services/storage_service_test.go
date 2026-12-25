@@ -32,6 +32,7 @@ import (
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 
+	"github.com/automate-the-things/go-xkey/internal/datadir"
 	"github.com/automate-the-things/go-xkey/pkg/luks"
 	"github.com/automate-the-things/go-xkey/pkg/oath"
 	"github.com/automate-the-things/go-xkey/pkg/pwimport"
@@ -351,7 +352,9 @@ type importVolume struct {
 	passwords staticpw.Store
 	dir       string
 	mounted   atomic.Bool
-	lockErr   error
+	// other makes the directory look as one on another volume.
+	other   atomic.Bool
+	lockErr error
 	// changed makes a failed migration fail after it removed the original.
 	changed bool
 	// afterCopy runs in a migration between the copy and the removal.
@@ -381,6 +384,9 @@ func newImportVolume(t *testing.T) *importVolume {
 	v.storage.SetElevator(v)
 	EndImportsOnLock(v.storage, v.svc)
 	v.storage.mounted = func() (bool, error) { return v.mounted.Load(), nil }
+	v.storage.identity = func(*os.File) (string, error) {
+		return fmt.Sprintf("other volume: %t", v.other.Load()), nil
+	}
 	v.mounted.Store(true)
 	require.NoError(t, BindImportDir(v.storage, v.dir))
 	return v
@@ -395,6 +401,13 @@ func newPlainImportDir(t *testing.T) *importVolume {
 	v.mounted.Store(false)
 	require.NoError(t, BindImportDir(v.storage, v.dir))
 	return v
+}
+
+func (v *importVolume) addContainer(t *testing.T) {
+	t.Helper()
+	vol, err := luks.NewVolume()
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(vol.LUKSPath, []byte("fake luks container"), 0600))
 }
 
 func (v *importVolume) removeContainer(t *testing.T) {
@@ -582,6 +595,8 @@ func TestStorageService_LockVolume_FailedLock(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, os.Remove(vol.LUKSPath))
 			v.storage.mounted = nil
+			// Stores that were opened on a volume stay with it.
+			require.NoError(t, BindImportDir(v.storage, v.dir))
 		}, nil},
 		{"no home", func(t *testing.T, v *importVolume) {
 			t.Setenv("HOME", "")
@@ -730,22 +745,23 @@ func TestStorageService_WriteInProgressStopsEachChange(t *testing.T) {
 
 func TestStorageService_MigrateToEncrypted_Failed(t *testing.T) {
 	for _, tt := range []struct {
-		name    string
-		changed bool
-		want    error
+		name      string
+		changed   bool
+		container bool
+		want      error
 	}{
-		{"original in place", false, nil},
-		{"original removed", true, ErrStaticPWImportsLocked},
+		{"original in place", false, false, nil},
+		{"original in place beside a new volume", false, true, ErrStaticPWImportsLocked},
+		{"original removed", true, true, ErrStaticPWImportsLocked},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			v := newPlainImportDir(t)
-			vol, err := luks.NewVolume()
-			require.NoError(t, err)
-			require.NoError(t, os.WriteFile(vol.LUKSPath, []byte("fake luks container"), 0600))
+			if tt.container {
+				v.addContainer(t)
+			}
 			v.lockErr, v.changed = errors.New("cannot unlock"), tt.changed
-			// The container of a plain directory is not mounted, so only the
-			// directory tells whether the stores can be used.
-			v.mounted.Store(true)
+			// Without the volume only the directory tells that it is another one.
+			v.afterCopy = func() { v.removeContainer(t) }
 
 			require.ErrorIs(t, v.storage.MigrateToEncrypted(1, importPassphrase, false), v.lockErr)
 
@@ -911,6 +927,188 @@ func TestStorageService_LockByAnotherProcess(t *testing.T) {
 	})
 }
 
+// TestStorageService_UnlockVolume_AnotherVolume mounts another volume at the path
+// of the first. The stores of the app hold the accounts of the first one.
+func TestStorageService_UnlockVolume_AnotherVolume(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		passphrase string
+		want       error
+	}{
+		{"by the unlock", importPassphrase, nil},
+		{"by another process, and the unlock fails", "short", ErrStorageWeakPassphrase},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			v := newImportVolume(t)
+			require.NoError(t, v.storage.LockVolume())
+			v.other.Store(true)
+			if tt.want != nil {
+				_, err := v.Run([]string{"luks2", "unseal"}, nil)
+				require.NoError(t, err)
+			}
+
+			require.ErrorIs(t, v.storage.UnlockVolume(tt.passphrase), tt.want)
+			v.requireImport(t, ErrStaticPWImportsLocked)
+
+			// Stores opened on it can be used, and so can the first ones when
+			// their volume is back.
+			require.NoError(t, v.storage.LockVolume())
+			v.other.Store(false)
+			require.NoError(t, v.storage.UnlockVolume(importPassphrase))
+			v.requireImport(t, nil)
+		})
+	}
+	t.Run("without a lock by the app", func(t *testing.T) {
+		v := newImportVolume(t)
+		v.other.Store(true)
+		v.requireImport(t, ErrStaticPWImportsLocked)
+		require.NoError(t, BindImportDir(v.storage, v.dir))
+		v.requireImport(t, nil)
+	})
+}
+
+// TestStorageService_NewVolumeEndsImportsInThePlainDirectory makes a locked
+// volume as another process does while the app uses a plain directory.
+func TestStorageService_NewVolumeEndsImportsInThePlainDirectory(t *testing.T) {
+	t.Run("before an import", func(t *testing.T) {
+		v := newPlainImportDir(t)
+		v.addContainer(t)
+		v.requireImport(t, ErrStaticPWImportsLocked)
+	})
+	t.Run("before an account", func(t *testing.T) {
+		v := newPlainImportDir(t)
+		held := newHoldingLookupStore(v.passwords, 2)
+		v.svc.SetStore(held)
+		finish := startImport(t, v.svc, ImportParams{FilePath: writeTwoAccountImportFile(t), ImportTOTP: true})
+		<-held.held
+		v.addContainer(t)
+		close(held.release)
+
+		requireStoppedAfterFirst(t, finish())
+	})
+}
+
+// TestStorageService_ImportAndACopyByAnotherProcess runs what `xkey luks2
+// import-data --cleanup` does with the directory beside an import.
+func TestStorageService_ImportAndACopyByAnotherProcess(t *testing.T) {
+	mountPoint := func(t *testing.T, _ *importVolume) string {
+		t.Helper()
+		vol, err := luks.NewVolume()
+		require.NoError(t, err)
+		require.NoError(t, os.MkdirAll(vol.MountPoint, 0700))
+		return vol.MountPoint
+	}
+	for name, source := range map[string]func(*testing.T, *importVolume) string{
+		"of the data directory": func(_ *testing.T, v *importVolume) string { return v.dir },
+		"of the mount point":    mountPoint,
+	} {
+		t.Run(name+" before the account", func(t *testing.T) {
+			v := newPlainImportDir(t)
+			held := newHoldingLookupStore(v.passwords, 2)
+			v.svc.SetStore(held)
+			finish := startImport(t, v.svc, ImportParams{FilePath: writeTwoAccountImportFile(t), ImportTOTP: true})
+			<-held.held
+			before, err := os.ReadFile(filepath.Join(v.dir, "oath.json"))
+			require.NoError(t, err)
+			copying, err := datadir.Exclusive(source(t, v))
+			require.NoError(t, err)
+			close(held.release)
+
+			requireStoppedAfterFirst(t, finish())
+			after, err := os.ReadFile(filepath.Join(v.dir, "oath.json"))
+			require.NoError(t, err)
+			assert.Equal(t, before, after, "an account was saved after the copy")
+
+			require.NoError(t, copying.Close())
+			v.requireImport(t, nil)
+		})
+		t.Run(name+" during the account", func(t *testing.T) {
+			v := newPlainImportDir(t)
+			dir := source(t, v)
+			finish := v.holdAccount(t)
+			copied := make(chan error, 1)
+			go func() {
+				copying, err := datadir.Exclusive(dir)
+				if err == nil {
+					_, err = os.Stat(filepath.Join(v.dir, "oath.json"))
+					err = errors.Join(err, copying.Close())
+				}
+				copied <- err
+			}()
+			select {
+			case err := <-copied:
+				t.Error("the copy did not wait for the account")
+				copied <- err
+			case <-time.After(20 * time.Millisecond):
+			}
+
+			assert.Equal(t, 1, finish().TOTPImported)
+			require.NoError(t, <-copied, "the copy has no account")
+		})
+	}
+	t.Run("mount point cannot be locked", func(t *testing.T) {
+		v := newImportVolume(t)
+		path := mountPoint(t, v)
+		require.NoError(t, errors.Join(os.Rename(path, path+".old"), os.Symlink(path, path)))
+		v.requireImport(t, ErrStaticPWImportsLocked)
+	})
+}
+
+func TestBindImportDir_OneLookAtTheVolume(t *testing.T) {
+	t.Run("unknown mount state", func(t *testing.T) {
+		v := newImportVolume(t)
+		cause := errors.New("no mount table")
+		v.storage.mounted = func() (bool, error) { return true, cause }
+		require.ErrorIs(t, BindImportDir(v.storage, v.dir), cause)
+		v.requireImport(t, ErrStaticPWImportsLocked)
+	})
+	t.Run("unknown volume", func(t *testing.T) {
+		v := newImportVolume(t)
+		cause := errors.New("no such filesystem")
+		v.storage.identity = func(*os.File) (string, error) { return "", cause }
+		require.ErrorIs(t, BindImportDir(v.storage, v.dir), cause)
+		v.requireImport(t, ErrStaticPWImportsLocked)
+	})
+	t.Run("asked once", func(t *testing.T) {
+		v := newImportVolume(t)
+		asked := 0
+		v.storage.mounted = func() (bool, error) {
+			asked++
+			return asked == 1, nil
+		}
+		require.NoError(t, BindImportDir(v.storage, v.dir))
+		assert.Equal(t, 1, asked)
+		assert.False(t, v.busy(), "a mounted volume is kept busy")
+	})
+	t.Run("the system tells the volume", func(t *testing.T) {
+		v := newImportVolume(t)
+		v.storage.identity = nil
+		require.NoError(t, BindImportDir(v.storage, v.dir))
+		v.requireImport(t, nil)
+		require.NoError(t, errors.Join(os.RemoveAll(v.dir+".old"), os.Rename(v.dir, v.dir+".old"), os.Mkdir(v.dir, 0700)))
+		v.requireImport(t, ErrStaticPWImportsLocked)
+	})
+}
+
+// TestStorageService_WipeVolume_InvalidStandardKeepsImports refuses a wipe while
+// an import runs, which must go on.
+func TestStorageService_WipeVolume_InvalidStandardKeepsImports(t *testing.T) {
+	for _, uid := range []int{0, 1000} {
+		t.Run(fmt.Sprint(uid), func(t *testing.T) {
+			v := newImportVolume(t)
+			geteuid = func() int { return uid } // newImportVolume restores it
+			run, err := v.svc.imports.begin(t.Context())
+			require.NoError(t, err)
+			defer run.end()
+
+			require.ErrorIs(t, v.storage.WipeVolume("bogus"), ErrStorageInvalidStandard)
+
+			assert.NoError(t, run.ctx.Err(), "the import was stopped")
+			v.requireImport(t, nil)
+		})
+	}
+}
+
 func TestBindImportDir(t *testing.T) {
 	t.Run("no gate", func(t *testing.T) {
 		require.NoError(t, BindImportDir(NewStorageService(), t.TempDir()))
@@ -939,7 +1137,7 @@ func TestBindImportDir(t *testing.T) {
 		require.NoError(t, v.svc.imports.beginLock(0))
 		require.NoError(t, BindImportDir(v.storage, v.dir))
 		v.requireImport(t, ErrStaticPWImportsLocked)
-		v.svc.imports.endLock(true, func() bool { return true })
+		v.svc.imports.endLock(true)
 		v.requireImport(t, nil)
 	})
 	t.Run("directory made anew", func(t *testing.T) {
@@ -952,9 +1150,9 @@ func TestBindImportDir(t *testing.T) {
 	t.Run("volume mounted meanwhile", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "data")
 		require.NoError(t, os.Mkdir(dir, 0700))
-		_, err := openImportHome(dir, func() (bool, bool) {
+		_, err := openImportHome(dir, func(*os.File) (homeState, error) {
 			require.NoError(t, errors.Join(os.Rename(dir, dir+".below"), os.Mkdir(dir, 0700)))
-			return true, true
+			return homeState{usable: true, volume: "volume"}, nil
 		})
 		require.ErrorIs(t, err, ErrStaticPWImportsLocked)
 	})
@@ -964,18 +1162,17 @@ func TestBindImportDir(t *testing.T) {
 // not open the gate while another lock is about to unmount the volume.
 func TestImportGate_FailedLockWaitsForTheOther(t *testing.T) {
 	var gate importGate
-	usable := func() bool { return true }
 	require.NoError(t, gate.beginLock(0))
 	require.NoError(t, gate.beginLock(0))
 
-	gate.endLock(true, usable)
+	gate.endLock(true)
 	_, err := gate.begin(t.Context())
 	require.ErrorIs(t, err, ErrStaticPWImportsLocked)
-	gate.unlocked(usable)
+	gate.unlocked()
 	_, err = gate.begin(t.Context())
 	require.ErrorIs(t, err, ErrStaticPWImportsLocked)
 
-	gate.endLock(true, usable)
+	gate.endLock(true)
 	run, err := gate.begin(t.Context())
 	require.NoError(t, err)
 	run.end()
