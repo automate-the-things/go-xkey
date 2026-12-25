@@ -15,10 +15,12 @@ package services
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -904,6 +906,11 @@ func (s *BarrierService) probeRootKey(dir string) (bool, error) {
 	}
 	base, err := s.createBaseBackend(dir)
 	if err != nil {
+		// The engine refuses a directory that holds only files of others,
+		// as plain storage has them: no barrier was made there.
+		if holdsNoEngineData(dir) {
+			return false, nil
+		}
 		return false, err
 	}
 	defer func() {
@@ -913,6 +920,36 @@ func (s *BarrierService) probeRootKey(dir string) (bool, error) {
 	}()
 
 	return base.Exists(context.Background(), barrierRootKeyPath)
+}
+
+// engineFilePrefix starts the names of the go-qrdb file engine's own files.
+// engineLockFile is the one that a refused open leaves behind.
+const (
+	engineFilePrefix = ".qrdb-"
+	engineLockFile   = ".qrdb-file-lock"
+)
+
+// holdsNoEngineData reports whether it is certain that dir has files, but none
+// of the go-qrdb file engine: neither its own files, nor its record
+// directories (two hex digits), nor a root key stored under its plain name.
+func holdsNoEngineData(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	others := false
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == engineLockFile {
+			continue
+		}
+		if _, err := hex.DecodeString(name); strings.HasPrefix(name, engineFilePrefix) || (len(name) == 2 && err == nil) {
+			return false
+		}
+		others = true
+	}
+	_, err = os.Lstat(filepath.Join(dir, barrierRootKeyPath))
+	return others && errors.Is(err, os.ErrNotExist)
 }
 
 // assembleStrategy builds the single sealing strategy matching strategyID.
@@ -1001,7 +1038,8 @@ func (s *BarrierService) GetSealInfo() *BarrierSealInfo {
 	}
 
 	// If the barrier object is live, pull strategy details from it.
-	if s.barrier != nil {
+	switch {
+	case s.barrier != nil:
 		status := s.barrier.Status()
 		info.Sealed = status.Sealed
 		info.HardwareBacked = status.HardwareBacked
@@ -1011,7 +1049,7 @@ func (s *BarrierService) GetSealInfo() *BarrierSealInfo {
 		} else {
 			info.StrategyLabel = string(status.Strategy)
 		}
-	} else if info.Initialized {
+	case info.Initialized:
 		// Barrier exists on disk but has not been unsealed in this session.
 		info.Sealed = true
 		// Use the strategy from the last Initialize/Unseal if available,
@@ -1039,7 +1077,7 @@ func (s *BarrierService) GetSealInfo() *BarrierSealInfo {
 				info.StrategyLabel = best.Label
 			}
 		}
-	} else if err != nil {
+	case err != nil:
 		// A barrier that cannot be looked for is not shown as open.
 		info.Sealed = true
 	}
