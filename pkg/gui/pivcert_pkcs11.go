@@ -23,12 +23,13 @@ import (
 
 // registerPKCS11PIVStore registers PIV certificate storage that reads and
 // writes certificates directly on the connected token (NIST SP 800-73-5),
-// under the "pkcs11" name and under the module ID.
-func (a *App) registerPKCS11PIVStore(moduleID string, conn *xkms.PKCS11Connection, soPin, userPin string) {
+// under the "pkcs11" name and under the module ID. It returns the storage, or
+// nil if there is none for this connection.
+func (a *App) registerPKCS11PIVStore(moduleID string, conn *xkms.PKCS11Connection, soPin, userPin string) xkms.PIVCertificateStorage {
 	p11Store, err := newPKCS11PIVCertStorageFromConnection(conn, soPin, userPin)
 	if err != nil {
 		a.log.Debug("PKCS#11 PIV cert storage not available", "error", err)
-		return
+		return nil
 	}
 	if err := xkms.RegisterPIVStore("pkcs11", p11Store); err != nil {
 		a.log.Warn("failed to register PKCS#11 PIV store", "error", err)
@@ -38,6 +39,7 @@ func (a *App) registerPKCS11PIVStore(moduleID string, conn *xkms.PKCS11Connectio
 	if err := xkms.RegisterPIVStore(moduleID, p11Store); err != nil {
 		a.log.Debug("failed to register PIV store under module ID", "error", err)
 	}
+	return p11Store
 }
 
 // newPKCS11PIVCertStorageFromConnection creates a PKCS#11 PIV cert storage

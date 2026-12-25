@@ -21,7 +21,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
@@ -292,5 +294,129 @@ func TestCompositeStore_Add_StoreWithoutALockFile(t *testing.T) {
 	}
 	if err := composite.Add(credentialOn("memory", "d", "alpha")); !errors.Is(err, ErrCredentialExists) {
 		t.Errorf("error = %v, want %v", err, ErrCredentialExists)
+	}
+}
+
+// blockingBackend blocks the read of one kind until its context ends or the
+// test releases it.
+type blockingBackend struct {
+	xkms.StorageBackend
+	blockGet, blockList atomic.Bool
+	blocked, release    chan struct{}
+	deaf                bool // waits for the release only
+}
+
+func (b *blockingBackend) wait(ctx context.Context, block *atomic.Bool) error {
+	if !block.CompareAndSwap(true, false) {
+		return nil
+	}
+	b.blocked <- struct{}{}
+	done := ctx.Done()
+	if b.deaf {
+		done = nil
+	}
+	select {
+	case <-done:
+		return ctx.Err()
+	case <-b.release:
+		return nil
+	}
+}
+
+func (b *blockingBackend) Get(ctx context.Context, key string) ([]byte, error) {
+	if err := b.wait(ctx, &b.blockGet); err != nil {
+		return nil, err
+	}
+	return b.StorageBackend.Get(context.WithoutCancel(ctx), key)
+}
+
+func (b *blockingBackend) Exists(ctx context.Context, key string) (bool, error) {
+	return b.StorageBackend.Exists(context.WithoutCancel(ctx), key)
+}
+
+func (b *blockingBackend) List(ctx context.Context, prefix string) ([]string, error) {
+	if err := b.wait(ctx, &b.blockList); err != nil {
+		return nil, err
+	}
+	return b.StorageBackend.List(context.WithoutCancel(ctx), prefix)
+}
+
+// A lookup of a barrier-backed store hangs. The end of the context frees the
+// add, and nothing is written.
+func TestCompositeStore_AddContext_EndsABlockedLookup(t *testing.T) {
+	for kind, block := range map[string]func(*blockingBackend) *atomic.Bool{
+		"by ID":   func(b *blockingBackend) *atomic.Bool { return &b.blockGet },
+		"by name": func(b *blockingBackend) *atomic.Bool { return &b.blockList },
+	} {
+		for file, path := range map[string]string{"": "", " with a lock file": filepath.Join(t.TempDir(), "oath.json")} {
+			t.Run(kind+file, func(t *testing.T) {
+				releaseSecretBuffers(t)
+				backend := &blockingBackend{
+					StorageBackend: xkms.NewStorageMemory(), blocked: make(chan struct{}, 1), release: make(chan struct{}),
+				}
+				store, err := OpenStores(backend, path, partitionIDs, DefaultBackendID)
+				if err != nil {
+					t.Fatalf("OpenStores: %v", err)
+				}
+				t.Cleanup(func() { _ = store.Close() })
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				block(backend).Store(true)
+				added := make(chan error, 1)
+				go func() { added <- store.AddContext(ctx, credentialOn("token1", "a", "Alpha")) }()
+				<-backend.blocked
+
+				cancel()
+				select {
+				case err = <-added:
+				case <-time.After(5 * time.Second):
+					t.Error("the add still waits for the lookup")
+					close(backend.release)
+					err = <-added
+				}
+				if !errors.Is(err, context.Canceled) {
+					t.Errorf("AddContext = %v, want context.Canceled", err)
+				}
+				if list, err := store.List(); err != nil || len(list) != 0 {
+					t.Errorf("List = %d accounts, error %v, want none", len(list), err)
+				}
+			})
+		}
+	}
+}
+
+// A backend that does not look at the context answers late. The add must not
+// begin its write then.
+func TestCompositeStore_AddContext_LateLookupWritesNothing(t *testing.T) {
+	for name, path := range map[string]string{
+		"without a lock file": "", "with a lock file": filepath.Join(t.TempDir(), "oath.json"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			releaseSecretBuffers(t)
+			backend := &blockingBackend{
+				StorageBackend: xkms.NewStorageMemory(), deaf: true,
+				blocked: make(chan struct{}, 1), release: make(chan struct{}),
+			}
+			store, err := OpenStores(backend, path, partitionIDs, DefaultBackendID)
+			if err != nil {
+				t.Fatalf("OpenStores: %v", err)
+			}
+			t.Cleanup(func() { _ = store.Close() })
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			backend.blockGet.Store(true)
+			added := make(chan error, 1)
+			go func() { added <- store.AddContext(ctx, credentialOn("token1", "a", "Alpha")) }()
+			<-backend.blocked
+			cancel()
+			close(backend.release)
+
+			if err := <-added; !errors.Is(err, context.Canceled) {
+				t.Errorf("AddContext = %v, want context.Canceled", err)
+			}
+			if list, err := store.List(); err != nil || len(list) != 0 {
+				t.Errorf("List = %d accounts, error %v, want none", len(list), err)
+			}
+		})
 	}
 }

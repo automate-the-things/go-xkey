@@ -62,6 +62,12 @@ directly — only the SDK.
   `ErrSSHConsoleNotConfigured`, `ErrSSHConsoleProfileNotFound`,
   `ErrSSHConsoleMissingAlias`, `ErrSSHConsoleInvalidToken`,
   `ErrSSHConsoleSessionStoreNotSet`.
+- `SSHHostKeyService` — lists and removes the host keys the app has pinned
+  in the local store (`ListHostKeys`, `RemoveHostKey`).
+  `NewSSHHostKeyService(embedded sshclient.Client) *SSHHostKeyService`.
+  Types: `SSHHostKeyInfo`. Errors: `SSHHostKeyMissingHostError`,
+  `ErrSSHUnavailable`. It is not bound to the window, so the app does
+  not show it.
 - `SSHLocalService` — thin Wails wrapper over `pkg/sshlocal`.
   `NewSSHLocalService() *SSHLocalService`. Types: `SSHConfigHostEntry`,
   `SSHLocalKeyInfo`.
@@ -171,6 +177,9 @@ outside this module's Go surface.
   bookkeeping (register/watch/`StopAll`).
 - `pkg/gui/services/ssh_console_service_test.go` — ticket issuance,
   policy defaults, session save/list/delete, and token resolution.
+- `pkg/gui/services/ssh_hostkey_service_test.go` — host-key list and
+  remove, an empty list, missing client, empty host, a host without a pin,
+  store errors, and a removed pin that is asked for again.
 - `pkg/gui/services/ssh_console_e2e_test.go` — a fresh
   `SSHConsoleService` (default policies, empty pin store) driven through a
   real WebSocket client and an in-process SSH server, so it covers first
