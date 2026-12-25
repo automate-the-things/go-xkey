@@ -55,14 +55,14 @@ var (
 	// ErrAutoUnsealResealFailed indicates the re-seal operation failed.
 	ErrAutoUnsealResealFailed = errors.New("auto_unseal: failed to re-seal passphrase")
 
-	// ErrAutoUnsealConfigUncertain indicates that saving the configuration
+	// errAutoUnsealConfigUncertain indicates that saving the configuration
 	// failed in a way that does not say which configuration a restart reads,
 	// so the old and the new blob are both kept. The error names them.
-	ErrAutoUnsealConfigUncertain = errors.New("auto_unseal: the configuration may or may not be saved")
+	errAutoUnsealConfigUncertain = errors.New("auto_unseal: the configuration may or may not be saved")
 
-	// ErrAutoUnsealOldBlobCleanup indicates that a re-seal is in use, but that
+	// errAutoUnsealOldBlobCleanup indicates that a re-seal is in use, but that
 	// the old blob was not deleted cleanly. The error names the old blob.
-	ErrAutoUnsealOldBlobCleanup = errors.New("auto_unseal: the old sealed blob was not deleted cleanly")
+	errAutoUnsealOldBlobCleanup = errors.New("auto_unseal: the old sealed blob was not deleted cleanly")
 )
 
 // autoUnsealMinPassphraseLength is the minimum passphrase length for auto-unseal.
@@ -345,7 +345,7 @@ func (s *AutoUnsealService) TryAutoUnseal() *AutoUnsealResult {
 // The method creates the new sealed blob first and only deletes the
 // old one after the config update succeeds, so a failure at any earlier
 // step leaves the previous seal intact. An error that matches
-// ErrAutoUnsealOldBlobCleanup means that the new seal is in use and that
+// errAutoUnsealOldBlobCleanup means that the new seal is in use and that
 // the old blob, or something of it, is left.
 func (s *AutoUnsealService) Reseal() error {
 	if s.configFunc == nil {
@@ -401,7 +401,7 @@ func (s *AutoUnsealService) Reseal() error {
 		s.log.Warn("reseal: old blob not deleted cleanly",
 			"blob_id", oldBlobID, "error", cleanErr)
 		return errors.Join(saveErr, &SentinelCauseError{
-			Sentinel: ErrAutoUnsealOldBlobCleanup,
+			Sentinel: errAutoUnsealOldBlobCleanup,
 			Cause:    &WrappedError{Msg: oldBlobID, Err: cleanErr},
 		})
 	}
@@ -424,7 +424,7 @@ func (s *AutoUnsealService) rollBackUnsaved(oldBlobID string, entry *SealedBlobE
 			kept += " and the old blob " + oldBlobID
 		}
 		return &SentinelCauseError{
-			Sentinel: ErrAutoUnsealConfigUncertain,
+			Sentinel: errAutoUnsealConfigUncertain,
 			Cause:    &WrappedError{Msg: kept, Err: saveErr},
 		}
 	}

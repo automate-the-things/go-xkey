@@ -279,7 +279,7 @@ func TestAutoUnsealService_Enable_ConfigSaveFails(t *testing.T) {
 	// The blob was sealed on the TPM of a server, which may keep the object.
 	assert.ErrorIs(t, err, ErrSealObjectLeft)
 	assert.ErrorIs(t, err, errSealServerObject)
-	assert.NotErrorIs(t, err, ErrAutoUnsealConfigUncertain)
+	assert.NotErrorIs(t, err, errAutoUnsealConfigUncertain)
 
 	// Verify the sealed blob was cleaned up (deleted).
 	blobs, listErr := sealSvc.ListBlobs()
@@ -1089,7 +1089,7 @@ func TestAutoUnsealService_ConfigOfUnknownOutcomeKeepsBothBlobs(t *testing.T) {
 					return
 				}
 				assert.NoError(t, loadErr, "the new blob stays")
-				assert.ErrorIs(t, err, ErrAutoUnsealConfigUncertain)
+				assert.ErrorIs(t, err, errAutoUnsealConfigUncertain)
 				assert.ErrorContains(t, err, "new blob "+newID)
 				assert.ErrorContains(t, err, "old blob kept")
 			})
@@ -1104,7 +1104,7 @@ func TestAutoUnsealService_Enable_UnknownOutcomeWithoutAnOldBlob(t *testing.T) {
 	autoSvc.SetConfigSaveFunc(func(*GUIConfigData) error { return fsutil.ErrWriteFile })
 
 	_, err := autoSvc.Enable("strongpassphrase", "", "")
-	assert.ErrorIs(t, err, ErrAutoUnsealConfigUncertain)
+	assert.ErrorIs(t, err, errAutoUnsealConfigUncertain)
 	blobs, listErr := sealSvc.ListBlobs()
 	require.NoError(t, listErr)
 	require.Len(t, blobs, 1)
@@ -1127,9 +1127,9 @@ func TestAutoUnsealService_Reseal_ReportsAnOldBlobThatIsLeft(t *testing.T) {
 			appSvc.SetAuditLogger(&failingSealAuditLogger{err: auditErr})
 
 			err := autoSvc.Reseal()
-			assert.ErrorIs(t, err, ErrAutoUnsealOldBlobCleanup)
+			assert.ErrorIs(t, err, errAutoUnsealOldBlobCleanup)
 			assert.ErrorIs(t, err, errSealTestStorage)
-			assert.ErrorContains(t, err, ErrAutoUnsealOldBlobCleanup.Error()+": kept: ")
+			assert.ErrorContains(t, err, errAutoUnsealOldBlobCleanup.Error()+": kept: ")
 			if auditErr != nil {
 				assert.ErrorIs(t, err, ErrAppConfigEventFailed)
 				assert.ErrorIs(t, err, errAudit)
