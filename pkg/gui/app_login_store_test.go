@@ -284,8 +284,6 @@ func TestApp_AutoConnect_WaitsForTheLoginOnTheVolume(t *testing.T) {
 	assert.False(t, app.connectionService.IsConnected(), "the user's disconnect stays")
 }
 
-// The login store can lie on another file system than the data directory it is
-// in. It is then neither opened nor used any longer.
 // A manual unlock of the volume runs the rest of the startup: the connection
 // that waited is made with the login on the volume. A barrier on the volume
 // still comes first.
@@ -383,6 +381,12 @@ func TestApp_UnlockVolume_ContinuesTheStartup(t *testing.T) {
 			require.NoError(t, app.storageService.UnlockVolume("strongpassphrase"))
 			assert.Equal(t, before, lockedEvents())
 			assert.False(t, logs.Contains("failed to initialize data directory"))
+			notices := 1 // the volume alone does not keep the passkeys
+			if barrier {
+				notices = 0
+			}
+			assert.Equal(t, notices, logs.Count(sessionOnlyPasskeyNotice))
+			assert.Zero(t, logs.Count(memoryEnginePasskeyNotice))
 
 			require.NoError(t, app.connectionService.Disconnect())
 			mu.Lock()
@@ -422,6 +426,8 @@ func TestApp_UnlockVolume_AfterTheDataDirIsOpen(t *testing.T) {
 	assert.False(t, logs.Contains("failed to initialize data directory"))
 }
 
+// The login store can lie on another file system than the data directory it is
+// in. It is then neither opened nor used any longer.
 func TestLoginStore_OffTheVolume(t *testing.T) {
 	for name, link := range map[string]bool{"mounted": false, "symlink": true} {
 		t.Run(name, func(t *testing.T) {
