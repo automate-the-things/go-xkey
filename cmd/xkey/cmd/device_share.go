@@ -302,9 +302,15 @@ func runDeviceShare(cmd *cobra.Command, args []string) (err error) {
 
 // loadSharedKeyMaterial reads a key from a local xkmsd backend so it can be
 // sent to the phone. The public key and certificate are always fetched; raw
-// key material is exported only when the sharing policy asks for it.
+// key material is exported only when the sharing policy asks for it. A backend
+// the xkmsd.sharing settings keep from the phone is refused.
 func loadSharedKeyMaterial(backend, keyID string, includeSecret bool, logger *slog.Logger) (_ *sharedKeyMaterial, err error) {
-	client, err := dialXKMSd(loadXKMSdBridgeConfig(), logger)
+	cfg := loadXKMSdBridgeConfig()
+	if !cfg.allowsBackend(backend) {
+		return nil, &DetailError{Err: ErrSharePolicyDenied, Detail: fmt.Sprintf(": the xkmsd.sharing settings do not allow backend %s", backend)}
+	}
+
+	client, err := dialXKMSd(cfg, logger)
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrShareKeyLoadFailed, Cause: err}
 	}
@@ -314,7 +320,7 @@ func loadSharedKeyMaterial(backend, keyID string, includeSecret bool, logger *sl
 		}
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), defaultXKMSdRequestTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), cfg.RequestTimeout)
 	defer cancel()
 
 	key, err := client.GetKey(ctx, backend, keyID)
