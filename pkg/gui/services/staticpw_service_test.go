@@ -161,7 +161,7 @@ func TestStaticPasswordService_GetPassword_NilStore(t *testing.T) {
 func TestStaticPasswordService_UpdatePassword_NotFound(t *testing.T) {
 	svc, _ := newTestStaticPWService(t)
 
-	err := svc.UpdatePassword(UpdatePasswordParams{ID: "nonexistent-id", Name: "Name", Password: "pw"})
+	err := svc.UpdatePassword(UpdatePasswordParams{ID: "nonexistent-id", Name: "Name", Password: "pw"}, "")
 	assert.Error(t, err)
 	assert.True(t, errors.Is(err, staticpw.ErrPasswordNotFound))
 }
@@ -174,7 +174,7 @@ func TestStaticPasswordService_DeletePassword(t *testing.T) {
 	added, err := svc.AddPassword(AddPasswordParams{Name: "ToDelete", Password: "delPW", Notes: ""})
 	require.NoError(t, err)
 
-	err = svc.DeletePassword(added.ID)
+	err = svc.DeletePassword(added.ID, added.UpdatedAt)
 	require.NoError(t, err)
 
 	// Verify it is gone.
@@ -189,7 +189,7 @@ func TestStaticPasswordService_DeletePassword_ByName(t *testing.T) {
 	_, err := svc.AddPassword(AddPasswordParams{Name: "DeleteByName", Password: "pw", Notes: ""})
 	require.NoError(t, err)
 
-	err = svc.DeletePassword("DeleteByName")
+	err = svc.DeletePassword("DeleteByName", "")
 	require.NoError(t, err)
 
 	_, err = svc.GetPassword("DeleteByName")
@@ -200,7 +200,7 @@ func TestStaticPasswordService_DeletePassword_ByName(t *testing.T) {
 func TestStaticPasswordService_DeletePassword_EmptyID(t *testing.T) {
 	svc, _ := newTestStaticPWService(t)
 
-	err := svc.DeletePassword("")
+	err := svc.DeletePassword("", "")
 	assert.Error(t, err)
 	assert.True(t, errors.Is(err, ErrStaticPWInvalidID))
 }
@@ -208,14 +208,14 @@ func TestStaticPasswordService_DeletePassword_EmptyID(t *testing.T) {
 func TestStaticPasswordService_DeletePassword_NotFound(t *testing.T) {
 	svc, _ := newTestStaticPWService(t)
 
-	err := svc.DeletePassword("nonexistent")
+	err := svc.DeletePassword("nonexistent", "")
 	assert.Error(t, err)
 	assert.True(t, errors.Is(err, staticpw.ErrPasswordNotFound))
 }
 
 func TestStaticPasswordService_DeletePassword_NilStore(t *testing.T) {
 	svc := NewStaticPasswordService(nil)
-	err := svc.DeletePassword("some-id")
+	err := svc.DeletePassword("some-id", "")
 	assert.Error(t, err)
 	assert.True(t, errors.Is(err, ErrStaticPWStoreNotSet))
 }
@@ -379,7 +379,7 @@ func TestStaticPasswordService_UpdatePassword(t *testing.T) {
 		Notes:      "updated notes",
 		FolderPath: "",
 		ExpiresAt:  expires,
-	})
+	}, added.UpdatedAt)
 	require.NoError(t, err)
 
 	// Name changed, so the store regenerated the ID. Look up by new name.
@@ -400,7 +400,7 @@ func TestStaticPasswordService_UpdatePassword_NilStore(t *testing.T) {
 		ID:       "id",
 		Name:     "Test",
 		Password: "pw",
-	})
+	}, "")
 	assert.ErrorIs(t, err, ErrStaticPWStoreNotSet)
 }
 
@@ -409,7 +409,7 @@ func TestStaticPasswordService_UpdatePassword_EmptyID(t *testing.T) {
 	err := svc.UpdatePassword(UpdatePasswordParams{
 		Name:     "Test",
 		Password: "pw",
-	})
+	}, "")
 	assert.ErrorIs(t, err, ErrStaticPWInvalidID)
 }
 
@@ -427,7 +427,7 @@ func TestStaticPasswordService_UpdatePassword_InvalidExpiresAt(t *testing.T) {
 		Name:      "Test",
 		Password:  "pw",
 		ExpiresAt: "bad-date",
-	})
+	}, added.UpdatedAt)
 	assert.ErrorIs(t, err, ErrStaticPWInvalidExpiresAt)
 }
 
@@ -448,7 +448,7 @@ func TestStaticPasswordService_UpdatePassword_ClearsExpiry(t *testing.T) {
 		ID:       added.ID,
 		Name:     "WithExpiry",
 		Password: "pw",
-	})
+	}, added.UpdatedAt)
 	require.NoError(t, err)
 
 	got, err := svc.GetPassword(added.ID)
@@ -577,7 +577,7 @@ func TestStaticPasswordService_MovePassword(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	err = svc.MovePassword(added.ID, "Work")
+	err = svc.MovePassword(added.ID, "Work", added.UpdatedAt)
 	require.NoError(t, err)
 
 	// Moving regenerates the ID. Look up by name to find the moved entry.
@@ -595,13 +595,13 @@ func TestStaticPasswordService_MovePassword(t *testing.T) {
 
 func TestStaticPasswordService_MovePassword_EmptyID(t *testing.T) {
 	svc, _ := newTestStaticPWService(t)
-	err := svc.MovePassword("", "Work")
+	err := svc.MovePassword("", "Work", "")
 	assert.ErrorIs(t, err, ErrStaticPWInvalidID)
 }
 
 func TestStaticPasswordService_MovePassword_NilStore(t *testing.T) {
 	svc := NewStaticPasswordService(nil)
-	err := svc.MovePassword("id", "Work")
+	err := svc.MovePassword("id", "Work", "")
 	assert.ErrorIs(t, err, ErrStaticPWStoreNotSet)
 }
 
@@ -1287,6 +1287,32 @@ func TestStaticPasswordService_RenameFolder_FailedMarkerKeepsEmptyFolder(t *test
 	})
 }
 
+// loadedAt returns the UpdatedAt of the entry with the ID, as a dialog loads it.
+// Without the entry it returns "", which no change of an entry accepts.
+func loadedAt(svc *StaticPasswordService, id string) string {
+	entry, err := svc.GetPassword(id)
+	if err != nil {
+		return ""
+	}
+	return entry.UpdatedAt
+}
+
+// editLoaded loads the entry with the name and changes its password. It loads
+// the entry again when a rename changed it between the two calls.
+func editLoaded(svc *StaticPasswordService, name, password string) error {
+	for {
+		loaded, err := svc.GetPassword(name)
+		if err == nil {
+			err = svc.UpdatePassword(UpdatePasswordParams{
+				ID: loaded.ID, Name: name, Password: password, FolderPath: loaded.FolderPath,
+			}, loaded.UpdatedAt)
+		}
+		if !errors.Is(err, staticpw.ErrPasswordNotFound) && !errors.Is(err, errStaticPWEntryEdited) {
+			return err
+		}
+	}
+}
+
 // TestStaticPasswordService_ChangesWaitForRename starts each change while a
 // rename is reading the entries: it may not finish before the rename does.
 func TestStaticPasswordService_ChangesWaitForRename(t *testing.T) {
@@ -1304,11 +1330,11 @@ func TestStaticPasswordService_ChangesWaitForRename(t *testing.T) {
 			return err
 		},
 		"UpdatePassword": func(svc *StaticPasswordService) error {
-			return svc.UpdatePassword(UpdatePasswordParams{ID: id, Name: "other", Password: "secret-new"})
+			return svc.UpdatePassword(UpdatePasswordParams{ID: id, Name: "other", Password: "secret-new"}, loadedAt(svc, id))
 		},
-		"DeletePassword":      func(svc *StaticPasswordService) error { return svc.DeletePassword(id) },
-		"DeletePasswordForce": func(svc *StaticPasswordService) error { return svc.DeletePasswordForce(id) },
-		"MovePassword":        func(svc *StaticPasswordService) error { return svc.MovePassword(id, "Moved") },
+		"DeletePassword":      func(svc *StaticPasswordService) error { return svc.DeletePassword(id, loadedAt(svc, id)) },
+		"DeletePasswordForce": func(svc *StaticPasswordService) error { return svc.DeletePasswordForce(id, loadedAt(svc, id)) },
+		"MovePassword":        func(svc *StaticPasswordService) error { return svc.MovePassword(id, "Moved", loadedAt(svc, id)) },
 		"CreateFolder":        func(svc *StaticPasswordService) error { return svc.CreateFolder("Created") },
 		"DeleteFolder":        func(svc *StaticPasswordService) error { return svc.DeleteFolder("Gone") },
 		"RestorePasswords": func(svc *StaticPasswordService) error {
@@ -1376,9 +1402,7 @@ func TestStaticPasswordService_RenameFolder_KeepsEditMadeMeanwhile(t *testing.T)
 		finished := make(chan struct{})
 		go func() {
 			defer close(finished)
-			done <- svc.UpdatePassword(UpdatePasswordParams{
-				ID: staticpw.GenerateID("a", "work"), Name: "a", Password: "secret-new", FolderPath: "Work",
-			})
+			done <- editLoaded(svc, "a", "secret-new")
 		}()
 		select {
 		case <-finished:
@@ -1406,18 +1430,7 @@ func TestStaticPasswordService_ConcurrentRenamesAndEdits(t *testing.T) {
 	for _, name := range names {
 		wg.Go(func() {
 			for round := range rounds {
-				// A rename between the two calls changes the ID: load again then.
-				err := staticpw.ErrPasswordNotFound
-				for errors.Is(err, staticpw.ErrPasswordNotFound) {
-					var loaded *StaticPasswordEntry
-					if loaded, err = svc.GetPassword(name); err == nil {
-						err = svc.UpdatePassword(UpdatePasswordParams{
-							ID: loaded.ID, Name: name, FolderPath: loaded.FolderPath,
-							Password: fmt.Sprintf("%s-%d", name, round),
-						})
-					}
-				}
-				assert.NoError(t, err)
+				assert.NoError(t, editLoaded(svc, name, fmt.Sprintf("%s-%d", name, round)))
 			}
 		})
 	}
@@ -1467,14 +1480,14 @@ func TestStaticPasswordService_RenameFolder_LateUndoMovesOnlyItsEntry(t *testing
 			change: func(t *testing.T, svc *StaticPasswordService) {
 				require.NoError(t, svc.UpdatePassword(UpdatePasswordParams{
 					ID: movedID, Name: "x", Password: "secret-new", FolderPath: "A/B",
-				}))
+				}, loadedAt(svc, movedID)))
 			},
 			want: map[string]string{"A/x": "secret-new", "A/B/y": "secret-y"},
 		},
 		{
 			name: "replaced",
 			change: func(t *testing.T, svc *StaticPasswordService) {
-				require.NoError(t, svc.DeletePassword(movedID))
+				require.NoError(t, svc.DeletePassword(movedID, loadedAt(svc, movedID)))
 				_, err := svc.AddPassword(AddPasswordParams{Name: "x", Password: "secret-other", FolderPath: "A/B"})
 				require.NoError(t, err)
 			},
@@ -1484,7 +1497,7 @@ func TestStaticPasswordService_RenameFolder_LateUndoMovesOnlyItsEntry(t *testing
 			// The store's Get also finds an entry by its name.
 			name: "deleted, another entry is named like its ID",
 			change: func(t *testing.T, svc *StaticPasswordService) {
-				require.NoError(t, svc.DeletePassword(movedID))
+				require.NoError(t, svc.DeletePassword(movedID, loadedAt(svc, movedID)))
 				_, err := svc.AddPassword(AddPasswordParams{Name: movedID, Password: "secret-other", FolderPath: "other"})
 				require.NoError(t, err)
 			},
@@ -1580,7 +1593,7 @@ func TestStaticPasswordService_RenameFolder_EditedCopyIsKept(t *testing.T) {
 	backend.failOn("", 0, 0)
 	require.NoError(t, svc.UpdatePassword(UpdatePasswordParams{
 		ID: staticpw.GenerateID("a", "Old"), Name: "a", Password: "secret-new", FolderPath: "Old",
-	}))
+	}, loadedAt(svc, staticpw.GenerateID("a", "Old"))))
 
 	require.ErrorIs(t, svc.RenameFolder("Old", "New"), staticpw.ErrPasswordExists)
 	require.Equal(t, map[string]string{"Old/a": "secret-new", "New/a": "secret-a"}, storedSecrets(t, store))
@@ -1724,21 +1737,21 @@ func TestStaticPasswordService_RenameFolder_RetryMovesNothingTwice(t *testing.T)
 			change: func(t *testing.T, svc *StaticPasswordService, _ staticpw.Store) {
 				require.NoError(t, svc.UpdatePassword(UpdatePasswordParams{
 					ID: movedID, Name: "z", Password: "secret-x", FolderPath: "A/B",
-				}))
+				}, loadedAt(svc, movedID)))
 			},
 			want: map[string]string{"A/B/z": "secret-x", "A/B/B/y": "secret-y"},
 		},
 		{
 			name: "moved to a subfolder",
 			change: func(t *testing.T, svc *StaticPasswordService, _ staticpw.Store) {
-				require.NoError(t, svc.MovePassword(movedID, "A/B/C"))
+				require.NoError(t, svc.MovePassword(movedID, "A/B/C", loadedAt(svc, movedID)))
 			},
 			want: map[string]string{"A/B/C/x": "secret-x", "A/B/B/y": "secret-y"},
 		},
 		{
 			name: "moved to a subfolder that is renamed",
 			change: func(t *testing.T, svc *StaticPasswordService, _ staticpw.Store) {
-				require.NoError(t, svc.MovePassword(movedID, "A/B/C"))
+				require.NoError(t, svc.MovePassword(movedID, "A/B/C", loadedAt(svc, movedID)))
 				require.NoError(t, svc.RenameFolder("A/B/C", "A/B/D"))
 			},
 			want: map[string]string{"A/B/D/x": "secret-x", "A/B/B/y": "secret-y"},
@@ -1973,27 +1986,71 @@ func TestStaticPasswordService_AddEntry_NilStore(t *testing.T) {
 	require.ErrorIs(t, err, ErrStaticPWStoreNotSet)
 }
 
+// changesOfLoaded returns every change that a dialog can send for an entry it
+// has loaded.
+func changesOfLoaded() map[string]func(svc *StaticPasswordService, loaded *StaticPasswordEntry) error {
+	return map[string]func(svc *StaticPasswordService, loaded *StaticPasswordEntry) error{
+		"UpdatePassword": func(svc *StaticPasswordService, loaded *StaticPasswordEntry) error {
+			return svc.UpdatePassword(UpdatePasswordParams{
+				ID: loaded.ID, Name: loaded.Name, Password: "secret-new", FolderPath: loaded.FolderPath,
+			}, loaded.UpdatedAt)
+		},
+		"MovePassword": func(svc *StaticPasswordService, loaded *StaticPasswordEntry) error {
+			return svc.MovePassword(loaded.ID, "Moved", loaded.UpdatedAt)
+		},
+		"DeletePassword": func(svc *StaticPasswordService, loaded *StaticPasswordEntry) error {
+			return svc.DeletePassword(loaded.ID, loaded.UpdatedAt)
+		},
+		"DeletePasswordForce": func(svc *StaticPasswordService, loaded *StaticPasswordEntry) error {
+			return svc.DeletePasswordForce(loaded.ID, loaded.UpdatedAt)
+		},
+	}
+}
+
+// TestStaticPasswordService_ChangedEntryIsRefused sends each change of a dialog
+// that loaded an entry before it changed. The entry has the same ID as before.
+func TestStaticPasswordService_ChangedEntryIsRefused(t *testing.T) {
+	tests := map[string]func(t *testing.T, svc *StaticPasswordService, loaded *StaticPasswordEntry){
+		"folder has a new spelling": func(t *testing.T, svc *StaticPasswordService, _ *StaticPasswordEntry) {
+			require.NoError(t, svc.RenameFolder("work", "Work"))
+		},
+		"deleted and created again": func(t *testing.T, svc *StaticPasswordService, loaded *StaticPasswordEntry) {
+			require.NoError(t, svc.DeletePassword(loaded.ID, loaded.UpdatedAt))
+			_, err := svc.AddPassword(AddPasswordParams{Name: "a", Password: "secret-other", FolderPath: "work"})
+			require.NoError(t, err)
+		},
+		"dialog sends no version": func(_ *testing.T, _ *StaticPasswordService, loaded *StaticPasswordEntry) {
+			loaded.UpdatedAt = ""
+		},
+	}
+	for name, before := range tests {
+		for method, change := range changesOfLoaded() {
+			t.Run(name+"/"+method, func(t *testing.T) {
+				svc, store := newTestStaticPWService(t)
+				addTestEntries(t, store, map[string]string{"work/a": "secret-a"})
+				loaded, err := svc.GetPassword("a")
+				require.NoError(t, err)
+				before(t, svc, loaded)
+
+				requireStoreUnchanged(t, store, func() {
+					err := change(svc, loaded)
+					require.ErrorIs(t, err, errStaticPWEntryEdited)
+					require.ErrorContains(t, err, "load it again")
+				})
+				// The same change goes through after the entry is loaded again.
+				loaded, err = svc.GetPassword("a")
+				require.NoError(t, err)
+				require.NoError(t, change(svc, loaded))
+			})
+		}
+	}
+}
+
 // TestStaticPasswordService_OldIDNeverFindsAnotherEntry sends the ID that a
 // dialog loaded before the entry's folder was renamed, while the name of another
 // entry is this ID. The store's own lookup would find that other entry.
 func TestStaticPasswordService_OldIDNeverFindsAnotherEntry(t *testing.T) {
-	changes := map[string]func(svc *StaticPasswordService, loaded *StaticPasswordEntry) error{
-		"UpdatePassword": func(svc *StaticPasswordService, loaded *StaticPasswordEntry) error {
-			return svc.UpdatePassword(UpdatePasswordParams{
-				ID: loaded.ID, Name: loaded.Name, Password: "secret-new", FolderPath: loaded.FolderPath,
-			})
-		},
-		"MovePassword": func(svc *StaticPasswordService, loaded *StaticPasswordEntry) error {
-			return svc.MovePassword(loaded.ID, "Moved")
-		},
-		"DeletePassword": func(svc *StaticPasswordService, loaded *StaticPasswordEntry) error {
-			return svc.DeletePassword(loaded.ID)
-		},
-		"DeletePasswordForce": func(svc *StaticPasswordService, loaded *StaticPasswordEntry) error {
-			return svc.DeletePasswordForce(loaded.ID)
-		},
-	}
-	for name, change := range changes {
+	for name, change := range changesOfLoaded() {
 		t.Run(name, func(t *testing.T) {
 			svc, store := newTestStaticPWService(t)
 			oldID := staticpw.GenerateID("a", "Old")
@@ -2019,8 +2076,8 @@ func TestStaticPasswordService_DeleteEntryNamedLikeAnID(t *testing.T) {
 	name := staticpw.GenerateID("a", "Old")
 	addTestEntries(t, store, map[string]string{"Other/" + name: "secret-other"})
 
-	require.ErrorIs(t, svc.DeletePassword(name), errStaticPWEntryChanged)
-	require.NoError(t, svc.DeletePassword(staticpw.GenerateID(name, "Other")))
+	require.ErrorIs(t, svc.DeletePassword(name, ""), errStaticPWEntryChanged)
+	require.NoError(t, svc.DeletePassword(staticpw.GenerateID(name, "Other"), loadedAt(svc, staticpw.GenerateID(name, "Other"))))
 	require.Empty(t, storedSecrets(t, store))
 }
 
@@ -2029,7 +2086,8 @@ func TestStaticPasswordService_MovePassword_ReturnsStoreError(t *testing.T) {
 	addTestEntries(t, store, map[string]string{"Old/a": "secret-a"})
 	backend.failOn(opCreate, 1, 1)
 	requireStoreUnchanged(t, store, func() {
-		err := NewStaticPasswordService(store).MovePassword(staticpw.GenerateID("a", "Old"), "New")
+		svc, id := NewStaticPasswordService(store), staticpw.GenerateID("a", "Old")
+		err := svc.MovePassword(id, "New", loadedAt(svc, id))
 		require.ErrorIs(t, err, errTestStorage)
 	})
 }
@@ -2043,11 +2101,11 @@ func TestStaticPasswordService_UpdatePassword_StoresSubmittedFolder(t *testing.T
 	save := UpdatePasswordParams{
 		ID: staticpw.GenerateID("a", "work/sub"), Name: "a", Password: "secret-new", FolderPath: "Work/sub",
 	}
-	require.NoError(t, svc.UpdatePassword(save))
+	require.NoError(t, svc.UpdatePassword(save, loadedAt(svc, save.ID)))
 	require.Equal(t, map[string]string{"Work/sub/a": "secret-new"}, storedSecrets(t, store))
 
 	save.FolderPath = "Home"
-	require.NoError(t, svc.UpdatePassword(save))
+	require.NoError(t, svc.UpdatePassword(save, loadedAt(svc, save.ID)))
 	require.Equal(t, map[string]string{"Home/a": "secret-new"}, storedSecrets(t, store))
 }
 
@@ -2318,7 +2376,7 @@ func TestUpdatePassword_ReadOnlyBlocked(t *testing.T) {
 		ID:       added.ID,
 		Name:     "Renamed",
 		Password: "new-pw",
-	})
+	}, added.UpdatedAt)
 	assert.ErrorIs(t, err, ErrStaticPWReadOnly)
 
 	// Verify the entry was not modified.
@@ -2344,7 +2402,7 @@ func TestUpdatePassword_NonReadOnly_Succeeds(t *testing.T) {
 		ID:       added.ID,
 		Name:     "Mutable Updated",
 		Password: "new-pw",
-	})
+	}, added.UpdatedAt)
 	require.NoError(t, err)
 
 	// Name changed, so the store regenerated the ID. Look up by new name.
@@ -2368,7 +2426,7 @@ func TestDeletePassword_ReadOnlyBlocked(t *testing.T) {
 	require.NoError(t, err)
 
 	// Attempt to delete the read-only entry.
-	err = svc.DeletePassword(added.ID)
+	err = svc.DeletePassword(added.ID, added.UpdatedAt)
 	assert.ErrorIs(t, err, ErrStaticPWReadOnly)
 
 	// Verify the entry still exists.
@@ -2389,7 +2447,7 @@ func TestDeletePassword_ReadOnlyBlocked_ByName(t *testing.T) {
 	require.NoError(t, err)
 
 	// Attempt to delete by name.
-	err = svc.DeletePassword("NameProtected")
+	err = svc.DeletePassword("NameProtected", "")
 	assert.ErrorIs(t, err, ErrStaticPWReadOnly)
 }
 
@@ -2402,7 +2460,7 @@ func TestDeletePassword_NonReadOnly_Succeeds(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	err = svc.DeletePassword(added.ID)
+	err = svc.DeletePassword(added.ID, added.UpdatedAt)
 	require.NoError(t, err)
 
 	// Verify it is gone.
@@ -2424,7 +2482,7 @@ func TestDeletePasswordForce_ReadOnly(t *testing.T) {
 	require.NoError(t, err)
 
 	// Force delete should bypass the read-only check.
-	err = svc.DeletePasswordForce(added.ID)
+	err = svc.DeletePasswordForce(added.ID, added.UpdatedAt)
 	require.NoError(t, err)
 
 	// Verify the entry is gone.
@@ -2442,7 +2500,7 @@ func TestDeletePasswordForce_NonReadOnly(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	err = svc.DeletePasswordForce(added.ID)
+	err = svc.DeletePasswordForce(added.ID, added.UpdatedAt)
 	require.NoError(t, err)
 
 	_, err = svc.GetPassword(added.ID)
@@ -2451,19 +2509,19 @@ func TestDeletePasswordForce_NonReadOnly(t *testing.T) {
 
 func TestDeletePasswordForce_NilStore(t *testing.T) {
 	svc := NewStaticPasswordService(nil)
-	err := svc.DeletePasswordForce("some-id")
+	err := svc.DeletePasswordForce("some-id", "")
 	assert.ErrorIs(t, err, ErrStaticPWStoreNotSet)
 }
 
 func TestDeletePasswordForce_EmptyID(t *testing.T) {
 	svc, _ := newTestStaticPWService(t)
-	err := svc.DeletePasswordForce("")
+	err := svc.DeletePasswordForce("", "")
 	assert.ErrorIs(t, err, ErrStaticPWInvalidID)
 }
 
 func TestDeletePasswordForce_NotFound(t *testing.T) {
 	svc, _ := newTestStaticPWService(t)
-	err := svc.DeletePasswordForce("nonexistent")
+	err := svc.DeletePasswordForce("nonexistent", "")
 	assert.ErrorIs(t, err, staticpw.ErrPasswordNotFound)
 }
 
@@ -2951,7 +3009,7 @@ func TestStaticPasswordService_UpdatePassword_RenameChangesID(t *testing.T) {
 		ID:       origID,
 		Name:     "RenamedEntry",
 		Password: "pw",
-	})
+	}, added.UpdatedAt)
 	require.NoError(t, err)
 
 	// The old ID should no longer resolve.

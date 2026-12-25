@@ -38,6 +38,8 @@
   let folderDialogMode: 'create' | 'rename' = 'create';
   let folderToRename = '';
 
+  // The entry as the edit dialog loaded it: a reload of the list keeps it.
+  let editingEntry: StaticPasswordEntry | null = null;
   let deleteConfirmEntry: StaticPasswordEntry | null = null;
   let deleteFolderPath: string | null = null;
 
@@ -129,6 +131,8 @@
     const result = await callBackend<StaticPasswordEntry[]>('StaticPasswordService', 'ListPasswords');
     if (result) {
       passwords = result;
+      // A changed entry has a new version, a moved entry also a new ID.
+      selectedEntry = passwords.find(p => p.id === selectedEntry?.id) ?? null;
     }
 
     const folderResult = await callBackend<string[]>('StaticPasswordService', 'ListFolders');
@@ -282,6 +286,7 @@
       'StaticPasswordService',
       'UpdatePassword',
       params,
+      editingEntry?.updated_at ?? '',
     );
     if (ok) {
       addNotification('success', `Password "${(params as UpdatePasswordParams).name}" updated`);
@@ -306,7 +311,7 @@
   async function confirmDelete(): Promise<void> {
     if (!deleteConfirmEntry) return;
     const entry = deleteConfirmEntry;
-    const ok = await callBackendVoid('StaticPasswordService', 'DeletePassword', entry.id);
+    const ok = await callBackendVoid('StaticPasswordService', 'DeletePassword', entry.id, entry.updated_at);
     deleteConfirmEntry = null;
     if (ok) {
       addNotification('info', `Password "${entry.title || entry.name}" deleted`);
@@ -399,6 +404,7 @@
 
   function openEditDialog(e: CustomEvent<StaticPasswordEntry>): void {
     selectedEntry = e.detail;
+    editingEntry = e.detail;
     showEditDialog = true;
   }
 
@@ -665,7 +671,7 @@
   <PasswordAddEditDialog
     bind:open={showEditDialog}
     mode="edit"
-    entry={selectedEntry}
+    entry={editingEntry}
     {folders}
     onClose={() => { showEditDialog = false; }}
     onSave={handleEditSave}

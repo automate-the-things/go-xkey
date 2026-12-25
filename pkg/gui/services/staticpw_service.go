@@ -65,6 +65,12 @@ var (
 	errStaticPWEntryChanged = fmt.Errorf("staticpw_service: the entry was renamed, moved or deleted; "+
 		"load it again and repeat the change: %w", staticpw.ErrPasswordNotFound)
 
+	// errStaticPWEntryEdited is returned when the entry with the ID a caller
+	// loaded is not the version it loaded: the entry was edited since, or
+	// deleted and created again.
+	errStaticPWEntryEdited = errors.New("staticpw_service: the entry was changed or replaced after it was loaded; " +
+		"load it again and repeat the change")
+
 	// errStaticPWRenameInterrupted is returned when a folder rename could move
 	// or replace entries that an interrupted rename has moved already.
 	errStaticPWRenameInterrupted = errors.New("staticpw_service: an earlier folder rename was interrupted")
@@ -393,8 +399,9 @@ func (s *StaticPasswordService) addEntry(pw *staticpw.StaticPassword) error {
 }
 
 // UpdatePassword modifies an existing static password entry with all
-// supported fields.
-func (s *StaticPasswordService) UpdatePassword(params UpdatePasswordParams) error {
+// supported fields. loadedAt is the UpdatedAt of the entry as the caller loaded
+// it: an entry that has changed since is left as it is (see loadedEntry).
+func (s *StaticPasswordService) UpdatePassword(params UpdatePasswordParams, loadedAt string) error {
 	s.changeMu.Lock()
 	defer s.changeMu.Unlock()
 	if s.store == nil {
@@ -404,7 +411,7 @@ func (s *StaticPasswordService) UpdatePassword(params UpdatePasswordParams) erro
 		return ErrStaticPWInvalidID
 	}
 
-	existing, err := s.loadedEntry(params.ID)
+	existing, err := s.loadedEntry(params.ID, loadedAt)
 	if err != nil {
 		return err
 	}
@@ -440,10 +447,12 @@ func (s *StaticPasswordService) UpdatePassword(params UpdatePasswordParams) erro
 	return s.logPasswordEvent(audit.OpPasswordUpdated, params.ID, true, nil, nil)
 }
 
-// DeletePassword removes a static password by ID or name. An argument with the
-// form of an ID is never taken for a name (see refuseOldID). Returns
-// ErrStaticPWReadOnly if the entry is read-only.
-func (s *StaticPasswordService) DeletePassword(idOrName string) error {
+// DeletePassword removes a static password by ID or name. A caller that has
+// loaded the entry passes its ID and, as loadedAt, its UpdatedAt; an entry that
+// has changed since is not deleted (see loadedEntry). loadedAt is empty for a
+// name only: an argument with the form of an ID is never taken for a name.
+// Returns ErrStaticPWReadOnly if the entry is read-only.
+func (s *StaticPasswordService) DeletePassword(idOrName string, loadedAt string) error {
 	s.changeMu.Lock()
 	defer s.changeMu.Unlock()
 	if s.store == nil {
@@ -453,7 +462,7 @@ func (s *StaticPasswordService) DeletePassword(idOrName string) error {
 		return ErrStaticPWInvalidID
 	}
 
-	if err := s.refuseOldID(idOrName); err != nil {
+	if err := s.refuseChanged(idOrName, loadedAt); err != nil {
 		return err
 	}
 
@@ -474,8 +483,9 @@ func (s *StaticPasswordService) DeletePassword(idOrName string) error {
 
 // DeletePasswordForce removes a static password by ID or name, bypassing
 // the read-only check. This is used internally for cascade operations
-// (e.g. policy deletion cleaning up auto-generated password entries).
-func (s *StaticPasswordService) DeletePasswordForce(idOrName string) error {
+// (e.g. policy deletion cleaning up auto-generated password entries). See
+// DeletePassword for the arguments.
+func (s *StaticPasswordService) DeletePasswordForce(idOrName string, loadedAt string) error {
 	s.changeMu.Lock()
 	defer s.changeMu.Unlock()
 	if s.store == nil {
@@ -484,7 +494,7 @@ func (s *StaticPasswordService) DeletePasswordForce(idOrName string) error {
 	if idOrName == "" {
 		return ErrStaticPWInvalidID
 	}
-	if err := s.refuseOldID(idOrName); err != nil {
+	if err := s.refuseChanged(idOrName, loadedAt); err != nil {
 		return err
 	}
 	if err := s.store.ForceDelete(idOrName); err != nil {
@@ -543,8 +553,9 @@ func (s *StaticPasswordService) ListPasswordsByFolder(folderPath string) ([]Stat
 	return entries, nil
 }
 
-// MovePassword moves a password entry to a new folder.
-func (s *StaticPasswordService) MovePassword(id string, folderPath string) error {
+// MovePassword moves a password entry to a new folder. loadedAt is the UpdatedAt
+// of the entry as the caller loaded it (see loadedEntry).
+func (s *StaticPasswordService) MovePassword(id string, folderPath string, loadedAt string) error {
 	s.changeMu.Lock()
 	defer s.changeMu.Unlock()
 	if s.store == nil {
@@ -553,7 +564,7 @@ func (s *StaticPasswordService) MovePassword(id string, folderPath string) error
 	if id == "" {
 		return ErrStaticPWInvalidID
 	}
-	pw, err := s.loadedEntry(id)
+	pw, err := s.loadedEntry(id, loadedAt)
 	if err != nil {
 		return err
 	}
@@ -785,24 +796,34 @@ func (s *StaticPasswordService) entryByID(id string) (*staticpw.StaticPassword, 
 	return pw, nil
 }
 
-// loadedEntry returns the entry with the ID that a caller loaded before, or
-// errStaticPWEntryChanged when no entry has exactly this ID any more.
-func (s *StaticPasswordService) loadedEntry(id string) (*staticpw.StaticPassword, error) {
+// loadedEntry returns the entry that a caller loaded before, when it had the
+// given ID and loadedAt as its UpdatedAt. It returns errStaticPWEntryChanged when
+// no entry has exactly this ID any more, and errStaticPWEntryEdited when that
+// entry is another version. The ID alone does not tell: it ignores case, and an
+// entry that is created again gets the ID of the deleted one.
+func (s *StaticPasswordService) loadedEntry(id, loadedAt string) (*staticpw.StaticPassword, error) {
 	pw, err := s.entryByID(id)
 	if errors.Is(err, staticpw.ErrPasswordNotFound) {
 		return nil, errStaticPWEntryChanged
 	}
-	return pw, err
+	if err != nil {
+		return nil, err
+	}
+	loaded, err := time.Parse(time.RFC3339Nano, loadedAt)
+	if err != nil || !loaded.Equal(pw.UpdatedAt) {
+		return nil, errStaticPWEntryEdited
+	}
+	return pw, nil
 }
 
-// refuseOldID returns errStaticPWEntryChanged when idOrName has the form of an
-// ID and no entry has this ID. It is out of date then, and the store would look
-// for an entry that has it as its name.
-func (s *StaticPasswordService) refuseOldID(idOrName string) error {
-	if !entryIDPattern.MatchString(idOrName) {
+// refuseChanged returns the error of loadedEntry for an entry to delete. It lets
+// a name pass, which comes without loadedAt. Without this check the store would
+// take an ID that is out of date for a name.
+func (s *StaticPasswordService) refuseChanged(idOrName, loadedAt string) error {
+	if loadedAt == "" && !entryIDPattern.MatchString(idOrName) {
 		return nil
 	}
-	_, err := s.loadedEntry(idOrName)
+	_, err := s.loadedEntry(idOrName, loadedAt)
 	return err
 }
 
@@ -1353,7 +1374,7 @@ func staticPWToEntry(pw *staticpw.StaticPassword) StaticPasswordEntry {
 		Notes:           pw.Notes,
 		FolderPath:      pw.FolderPath,
 		CreatedAt:       pw.CreatedAt.Format(time.RFC3339),
-		UpdatedAt:       pw.UpdatedAt.Format(time.RFC3339),
+		UpdatedAt:       pw.UpdatedAt.Format(time.RFC3339Nano), // identifies the version (loadedEntry)
 		DaysUntilExpiry: -1,
 		ReadOnly:        pw.ReadOnly,
 	}
