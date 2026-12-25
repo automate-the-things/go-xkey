@@ -323,12 +323,25 @@ nobash() {
 		END { done() }
 	'
 }
+# gateurl prints what the env of the gate's step sets SERVER_URL to. The gate
+# compares it with github.com; without it every skip reads as another forge's.
+gateurl() {
+	awk '
+		/^(  )?[^ #]/ { on = 0 }
+		/^      - / { on = ($0 == "      - name: Fail closed on any non-success"); env = 0 }
+		on && /^        [^ #]/ { env = /^        env: *(#.*)?$/ }
+		on && env && sub(/^          SERVER_URL: */, "") { sub(/ +#.*$/, ""); print }
+	' "$CI"
+}
+# shellcheck disable=SC2016 # an expression of the workflow
+GATEURL='${{ github.server_url }}'
 CALLS="- run: scripts/ci/run-fido2-uhid.sh load
 - run: scripts/ci/run-fido2-uhid.sh install
 - run: scripts/ci/run-fido2-uhid.sh test"
 eq "it calls load, install and test, in this order and with no other key" "$CALLS" "$(calls)"
 eq "a failure of a step fails the job" "" "$(loose)"
 eq "a step with a script of its own asks for bash" "" "$(nobash)"
+eq "CI Gate reads the forge from github.server_url" "$GATEURL" "$(gateurl)"
 
 section "ci.yml: a job that does not run the tests, or passes when they fail"
 # judge WANT NAME SED: the checks above give a copy of ci.yml with this edit
@@ -338,7 +351,7 @@ judge() {
 	sed -E "$3" "$CI" >"${WORK:?}/ci.yml"
 	if cmp -s "$CI" "$WORK/ci.yml"; then no "$2" "a changed copy" "the same file"; return; fi
 	CI="$WORK/ci.yml"
-	if [ "$(calls)" = "$CALLS" ] && [ -z "$(loose)" ] && [ -z "$(nobash)" ] && [ "$(forge)" = yes ]; then got=accepted; fi
+	if [ "$(calls)" = "$CALLS" ] && [ -z "$(loose)" ] && [ -z "$(nobash)" ] && [ "$(forge)" = yes ] && [ "$(gateurl)" = "$GATEURL" ]; then got=accepted; fi
 	eq "$2" "$1" "$got"
 }
 fault() { judge refused "$@"; }
@@ -371,6 +384,10 @@ fault "a shell of its own on the step" "s/$CALL test\$/&\n        shell: bash {0
 FORGE="github\.server_url == 'https:\/\/github\.com'"
 fault "no forge condition" "/^  fido2-uhid:\$/,/^    steps:/s/ && $FORGE//"
 fault "a way round the forge condition" "/^  fido2-uhid:\$/,/^    steps:/s/ && $FORGE/ || $FORGE/"
+URL='^          SERVER_URL: .*$'
+fault "no SERVER_URL on the step of the gate" "/$URL/d"
+fault "SERVER_URL of the gate is a comment" "s/$URL/          # &/"
+fault "SERVER_URL of the gate is a fixed value" "s/$URL/          SERVER_URL: https:\/\/forge.example/"
 
 section "ci.yml: values that hide no failure"
 harmless "continue-on-error: false on the step" "s/$CALL test\$/&\n        continue-on-error: false   # note/"
@@ -392,6 +409,16 @@ eq "a skip on the fast tier passes" 0 "$RC"
 has "it says why" "SKIP fido2-uhid (full tier not selected)"
 gate skipped DOCS_ONLY=true INTEGRATION_SEL=false
 eq "a skip on a docs-only ci:full pull request passes" 0 "$RC"
+# preflight sets integration_paths to false whenever code_paths is.
+gate skipped CODE_SEL=false INTEGRATION_SEL=false
+eq "a skip on a ci:full pull request with no code paths passes" 0 "$RC"
+has "it says why" "SKIP fido2-uhid (no changed file matches INTEGRATION_PATTERN, or the diff is docs-only or misses CODE_PATTERN)"
+# preflight refuses a dispatch from a branch other than main and ci/deps-bump,
+# and CI_FULL_TIER is false: the skip is no fault, but the run is.
+gate skipped FULL_TIER=false NIGHTLY=true PULL=false DIFF_EVENT=false SCHEDULE_GUARD=refused
+fails "a workflow_dispatch from another branch fails" "$RC"
+has "it accepts the skip" "SKIP fido2-uhid (full tier not selected)"
+has "it refuses the run" "FAIL schedule-guard (refused: a workflow_dispatch off main"
 # On another forge the job always skips.
 for t in "PULL=true" "PULL=false QUEUE=true" "PULL=false DIFF_EVENT=false"; do
 	# shellcheck disable=SC2086 # one word for each variable
