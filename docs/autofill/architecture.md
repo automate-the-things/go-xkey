@@ -125,10 +125,10 @@ The orchestrator. Beyond the search/get/TOTP flow, it also owns:
   whether the user may change any setting at all
   (`*PolicyDeniedError` otherwise).
 - **Fuzzy OATH cross-referencing** (`matchOATHAccount`): a TOTP account is
-  offered for a domain when the account's issuer or account name shares a
-  substring with the domain's base label — not an exact match, because
-  issuers rarely spell a domain exactly (e.g., issuer "GitHub" for
-  `github.com`).
+  offered for a domain when its issuer contains, or is contained in, the domain
+  without its last dot segment, or when its account name contains that text.
+  The match ignores case and is not exact, because issuers rarely spell a
+  domain exactly (e.g., issuer "GitHub" for `github.com`).
 
 ### Native messaging (`pkg/nativemsg`)
 

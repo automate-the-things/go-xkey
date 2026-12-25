@@ -95,12 +95,17 @@ sudo apt install libgtk-3-0 libwebkit2gtk-4.1-0   # Debian 12, Ubuntu 24.04 or l
 sudo dnf install gtk3 webkit2gtk4.1               # Fedora
 ```
 
+All four are built with the tag set `XKEY_RELEASE_TAGS`
+(`pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault,frost,ble`), so each one has the
+phone commands over Bluetooth. `go version -m <binary>` prints the tags of a
+binary: `production` stands for the desktop app, `ble` for Bluetooth.
+
 **If you replace an older binary, check which asset it was.** Up to
 `v0.67.29-alpha` every asset was a CLI, also the ones named
 `xkey-<version>-linux-<arch>`, and ran without GTK. On a server that has one of
 those, change to `xkey-cli-<version>-linux-<arch>`, which is a CLI as well.
-What the older releases lack is in
-[release.md](../release.md#the-binaries).
+Some older releases have no Bluetooth in any asset either
+([release.md](../release.md#the-binaries)).
 
 `<version>` is the tag without its leading `v`. Each binary has a
 `<asset>.sha256` file, the output of `sha256sum`, and an SBOM,
