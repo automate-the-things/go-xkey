@@ -43,6 +43,7 @@ var (
 	ErrPKCS11SlotNotFound          = errors.New("pkcs11_service: specified slot not found")
 	ErrPKCS11ConfigPersistFailed   = errors.New("pkcs11_service: failed to persist config")
 	ErrPKCS11ModuleIDRequired      = errors.New("pkcs11_service: module ID is required")
+	ErrPKCS11ModuleIDConflict      = errors.New("pkcs11_service: module ID names more than one library, change the ID of one of them in the configuration")
 )
 
 // softhsm2ConfigTemplate is the default SoftHSM2 configuration.
@@ -468,6 +469,10 @@ func (s *PKCS11Service) UnregisterModule(moduleID string) error {
 		return &SentinelCauseError{Sentinel: ErrPKCS11ConfigPersistFailed, Cause: err}
 	}
 	ref := s.resolveModule(moduleID, ucfg)
+	if err := s.checkModuleIdentity(ref, ucfg); err != nil {
+		s.log.Error("PKCS#11 module not removed", "module_id", moduleID, "error", err)
+		return err
+	}
 
 	if err := s.manager.UnregisterModule(ref.managerID); err != nil {
 		if !s.isUnknownModule(ref.managerID, err) || !s.isKnownBackend(ref, ucfg) {
@@ -543,6 +548,58 @@ func (s *PKCS11Service) resolveModule(moduleID string, ucfg *config.Config) modu
 		}
 	}
 	return ref
+}
+
+// checkModuleIdentity returns ErrPKCS11ModuleIDConflict when an ID of the
+// module also names another library, in the manager or in the configuration.
+// The manager derives its IDs from the file name of the library, so they can
+// equal an ID that a user chose for a different module.
+func (s *PKCS11Service) checkModuleIdentity(ref moduleRef, ucfg *config.Config) error {
+	libraryPath := ref.libraryPath
+	check := func(id, path string) error {
+		if path == "" || !ref.has(id) {
+			return nil
+		}
+		if libraryPath == "" {
+			libraryPath = path
+		}
+		if isSameLibraryFile(path, libraryPath) {
+			return nil
+		}
+		return &SentinelCauseError{
+			Sentinel: ErrPKCS11ModuleIDConflict,
+			Cause:    fmt.Errorf("%q: %s, %s", id, libraryPath, path),
+		}
+	}
+
+	for _, m := range s.manager.ListModules() {
+		if err := check(m.ID, m.LibraryPath); err != nil {
+			return err
+		}
+	}
+	for _, lb := range ucfg.Backends.Local {
+		if !isPKCS11Config(lb) || lb.PKCS11 == nil {
+			continue
+		}
+		if err := check(lb.ID, lb.PKCS11.LibraryPath); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// isSameLibraryFile is sameLibrary that also accepts two paths to one file,
+// such as a symbolic link and its target.
+func isSameLibraryFile(a, b string) bool {
+	if sameLibrary(a, b) {
+		return true
+	}
+	infoA, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	infoB, err := os.Stat(b)
+	return err == nil && os.SameFile(infoA, infoB)
 }
 
 // configuredLibraryPath returns the library path recorded for a backend ID in
