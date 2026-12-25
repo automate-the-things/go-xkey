@@ -204,7 +204,8 @@ func TestC704cTrustOSChange_HoldsTheStoreLock(t *testing.T) {
 					}))
 				}()
 				select {
-				case <-recorded:
+				case early := <-recorded:
+					recorded <- early
 					t.Error("another writer ran during the change of the OS store")
 				case <-time.After(100 * time.Millisecond):
 				}
