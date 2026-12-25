@@ -18,6 +18,18 @@
   /** Only show connected backends. */
   export let connectedOnly: boolean = false;
 
+  /**
+   * Pick a backend when none is selected or the selected one is not in the
+   * list. Set to false where only the user may choose.
+   */
+  export let autoSelect: boolean = true;
+
+  /**
+   * Leave `selected` to the parent, which sets it when it has handled the
+   * `change` event. A choice that fails is then not shown as made.
+   */
+  export let controlled: boolean = false;
+
   /** Compact mode omits icons and uses smaller chips. */
   export let compact: boolean = false;
 
@@ -53,7 +65,7 @@
 
     // Auto-select when "All" is hidden: pick the first backend if nothing
     // is selected, or if the current selection is no longer in the list.
-    if (!showAll && backends.length > 0) {
+    if (autoSelect && !showAll && backends.length > 0) {
       const valid = backends.some(b => b.id === selected);
       if (!valid || selected === '' || selected === 'all') {
         select(backends[0].id);
@@ -62,7 +74,7 @@
   }
 
   function select(id: string): void {
-    selected = id;
+    if (!controlled) selected = id;
     dispatch('change', id);
   }
 

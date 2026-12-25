@@ -491,11 +491,11 @@ CTAP2 status codes returned by the authenticator itself are
   `fido2_init_token_test.go`, `fido2_passkey_store_warning_test.go`,
   `fido2_phone_bridge_test.go`, `fido2_policy_test.go`,
   `fido2_policy_partial_test.go`, `fido2_provision_attestation_test.go`,
-  `fido2_set_pin_test.go`, `fido2_status_store_test.go`, `touch_test.go`,
-  `unlock_test.go` — all in `cmd/xkey/cmd`.
+  `fido2_set_pin_test.go`, `fido2_status_store_test.go`,
+  `fido2_touch_pending_test.go`, `touch_test.go`, `unlock_test.go` — all in `cmd/xkey/cmd`.
 - **GUI**: `fido2_device_service_test.go`,
   `fido2_device_service_presence_test.go`, `fido2_service_test.go`,
   `fido2_service_enrollment_test.go` in `pkg/gui/services`.
-- **Cross-module**: `go-xkms/test/integration/{webauthn-browser,logins}`
-  exercise the daemon end to end; see
+- **Cross-module**: `go-xkms/test/integration/webauthn-browser` and this
+  repository's `test/xkmsd/logins` exercise the daemon end to end; see
   [`virtual-authenticator/engineering.md`](../virtual-authenticator/engineering.md#test-strategy).

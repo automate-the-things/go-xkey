@@ -49,7 +49,11 @@ Exported from `pkg/gui/services` and used by `cmd/xkey/cmd/acme*.go`:
 
 ## Errors
 
-`ErrACMEShutDown` is returned once the service is shut down. Every other
+`ErrACMEShutDown` is returned once the service is shut down. `EnrollDevice`
+and `EndorseDevice` return `ErrTPMNotAvailable` when there is no TPM or no TPM
+key backend, and `ErrTPMShuttingDown` when the shared TPM is closing; both
+start with `tpm_service:`. A panic in a bound method is returned as an
+`acme_service:` error. Every other
 failure is an `acme:`-prefixed error: an input check (a missing directory
 URL, account key path, certificate path or domain; an unconfirmed
 deactivation; dns-01 with no DNS provider) is a plain error, and an SDK

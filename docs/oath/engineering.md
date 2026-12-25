@@ -208,7 +208,9 @@ func ScanScreenForPairing() (string, error)
 `ErrOATHAddFailed`, `ErrOATHListFailed`, `ErrOATHGenerateFailed`,
 `ErrOATHDeleteFailed`, `ErrOATHCredentialNotFound`, `ErrOATHScanFailed`,
 `ErrOATHNoQRFound`, `ErrOATHMultipleQRFound`, `ErrOATHSecretStdinEmpty`,
-`ErrOATHSecretStdinRead`.
+`ErrOATHSecretStdinRead`. Unexported: `errOATHCounterNotSaved` (the HOTP
+counter was not saved, so no code is shown) and `errOATHIndexOutOfRange`
+(`--index`).
 
 `pkg/qrscan` (`errors.go`): `ErrNoQRCodeFound`, `ErrInvalidQRContent`,
 `ErrScreenCaptureUnavailable`, `ErrNoDisplaysFound`,
@@ -233,12 +235,18 @@ func ScanScreenForPairing() (string, error)
 | `pkg/oath/generator_test.go` | (none) | RFC 4226/6238 vectors, skew validation |
 | `pkg/oath/fips_gate_test.go` | (none) | FIPS-mode algorithm/secret-length refusal |
 | `pkg/oath/store_test.go` | (none) | `FileStore`/`MemoryStore` CRUD |
+| `pkg/oath/store_change_test.go` | (none) | several stores on one file, and the lock file |
+| `pkg/oath/store_copy_test.go` | (none) | stores share no credential with their callers |
+| `pkg/oath/store_counter_test.go` | (none) | `UseCounter` |
+| `pkg/oath/store_undo_test.go` | (none) | a change that could not be saved is undone |
 | `pkg/oath/backend_store_test.go` | (none) | `BackendStore` over a fake `xkms.StorageBackend` |
 | `pkg/oath/composite_store_test.go` | (none) | `CompositeStore` routing/merge, unregistered-backend error |
 | `pkg/oath/composite_add_test.go` | (none) | `CompositeStore.Add` from several store sets on the same files or barrier entries |
 | `pkg/oath/backends_test.go` | (none) | partition prefixes/files, legacy credentials on `software`, invalid IDs, cross-backend duplicates (concurrent, under `-race`), partition files named after the store file, two stores in one directory isolated |
 | `pkg/backendregistry/capabilities_test.go` | (none) | `ConfiguredFor` backend selection and default |
 | `cmd/xkey/cmd/oath_test.go`, `oath_barrier_test.go`, `oath_run_test.go`, `oath_cov_test.go`, `oath_secret_helper_test.go` | (none) | CLI verbs, barrier-vs-file store resolution, generate/list/remove flows |
+| `cmd/xkey/cmd/oath_code_save_test.go` | (none) | no HOTP code is shown when its counter was not saved |
+| `cmd/xkey/cmd/oath_release_test.go` | (none) | the commands release their protected memory |
 | `test/integration/oath/oath_test.go`, `testutil.go` | `integration` | the `xkey` binary end to end; `TestOATHCLI_MultiBackend` drives `--backend` across two backends via `--config` |
 | `cmd/xkey/cmd/oath_multibackend_864_test.go` | (none) | `--backend` add/scan/list/generate/remove over two backends (file and barrier), unknown-backend refusal, existing default-backend credentials, a `token1` credential through `xkey backup` create/restore and listed by the extension server |
 

@@ -14,6 +14,7 @@
 package oath
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"sort"
@@ -49,8 +50,15 @@ type partition interface {
 	// With fileLocked the caller has the lock file already.
 	lockForAdd(fileLocked bool) (unlock func(), err error)
 
-	get(idOrName string) (*Credential, error)
-	add(cred *Credential) error
+	get(ctx context.Context, idOrName string) (*Credential, error)
+	add(ctx context.Context, cred *Credential) error
+}
+
+// contextStore is a store without a lock file whose lookups end with ctx, and
+// that asks ctx just before it writes.
+type contextStore interface {
+	getContext(ctx context.Context, idOrName string) (*Credential, error)
+	addContext(ctx context.Context, cred *Credential) error
 }
 
 // NewCompositeStore creates a CompositeStore with the given default store ID.
@@ -86,6 +94,14 @@ func (c *CompositeStore) SetDefault(backendID string) {
 // If BackendID is empty, the default store is used and BackendID is set
 // on the credential before delegating.
 func (c *CompositeStore) Add(cred *Credential) error {
+	return c.AddContext(context.Background(), cred)
+}
+
+// AddContext is Add for a credential that must not be written once ctx has
+// ended: it then returns the error of ctx, and no store has changed. The stores
+// of this package ask ctx just before they write; for any other store it is
+// asked before the credential goes to it.
+func (c *CompositeStore) AddContext(ctx context.Context, cred *Credential) error {
 	// The write lock spans the duplicate check and the insertion, so two
 	// concurrent Adds of one ID or name to different backends cannot both
 	// pass the check. The lock files do the same between two composites.
@@ -111,18 +127,24 @@ func (c *CompositeStore) Add(cred *Credential) error {
 
 	// Get and Delete look a credential up by ID or name across every
 	// backend, so an ID or name may be held by only one of them.
-	if err := c.checkDuplicate(cred, partitions); err != nil {
+	if err := c.checkDuplicate(ctx, cred, partitions); err != nil {
 		return err
 	}
 
 	partition, ok := partitions[backendID]
 	if !ok {
+		if s, ok := store.(contextStore); ok {
+			return s.addContext(ctx, cred)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		return store.Add(cred)
 	}
 	if err := cred.Validate(); err != nil {
 		return err
 	}
-	return partition.add(cred)
+	return partition.add(ctx, cred)
 }
 
 // Get searches all registered stores for a credential matching the given
@@ -320,7 +342,7 @@ func (c *CompositeStore) lockPartitions() (map[string]partition, func(), error) 
 // checkDuplicate returns ErrCredentialExists when any registered store
 // already holds a credential with cred's ID or name. Callers must hold c.mu
 // and the locks of partitions.
-func (c *CompositeStore) checkDuplicate(cred *Credential, partitions map[string]partition) error {
+func (c *CompositeStore) checkDuplicate(ctx context.Context, cred *Credential, partitions map[string]partition) error {
 	for _, key := range []string{cred.ID, cred.Name} {
 		if key == "" {
 			continue
@@ -328,7 +350,9 @@ func (c *CompositeStore) checkDuplicate(cred *Credential, partitions map[string]
 		for backendID, store := range c.stores {
 			get := store.Get
 			if p, ok := partitions[backendID]; ok {
-				get = p.get
+				get = func(key string) (*Credential, error) { return p.get(ctx, key) }
+			} else if s, ok := store.(contextStore); ok {
+				get = func(key string) (*Credential, error) { return s.getContext(ctx, key) }
 			}
 			found, err := get(key)
 			if err == nil {
