@@ -44,7 +44,10 @@ describe('EventLogViewer, Verify Event Log', () => {
     await waitFor(() => expect(shown()).toEqual([['error', 'Event log replay failed']]));
     await waitFor(() => expect(view.queryByText('Replay Verified')).toBeNull());
   });
+});
 
+// Also passes on the old code, which already caught a replay that throws.
+describe('unchanged behaviour', () => {
   it('shows an error when the replay throws', async () => {
     const onReplay = vi.fn().mockRejectedValue(new Error('tpm busy'));
     const view = render(EventLogViewer, { props: { open: true, entries, onReplay } });
