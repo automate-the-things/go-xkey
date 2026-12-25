@@ -77,6 +77,9 @@ type fakePIVToken struct {
 func (*fakePIVToken) Type() xkms.StoreType { return xkms.StorePKCS11 }
 func (*fakePIVToken) Close() error         { return nil }
 
+// KeyProvider is nil: this token says nothing about what its slots hold.
+func (*fakePIVToken) KeyProvider() xkms.KeyProvider { return nil }
+
 func (*fakePIVToken) ListKeys(context.Context) ([]*xkms.KeyAttributes, error) {
 	return []*xkms.KeyAttributes{{CN: "piv-9a"}, {CN: "auth", PIVSlot: "9a"}}, nil
 }
