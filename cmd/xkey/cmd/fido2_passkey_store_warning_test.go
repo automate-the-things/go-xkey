@@ -37,6 +37,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/ipc"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
@@ -81,6 +82,7 @@ func TestCreateFIDO2Storage_MemoryDoesNotWarn(t *testing.T) {
 // also where XKEY_DATA_DIR leads elsewhere.
 func TestCreateFIDO2Storage_FileWarningNamesTheDaemonsDirectory(t *testing.T) {
 	home := isolatedBackupHome(t)
+	t.Setenv("XKEY_HOME", "")
 	t.Setenv("XKEY_DATA_DIR", t.TempDir())
 	var buf bytes.Buffer
 
@@ -97,7 +99,7 @@ func TestFIDO2BarrierSetup_NoHome(t *testing.T) {
 	isolatedBackupHome(t)
 	t.Setenv("XKEY_HOME", "")
 	t.Setenv("HOME", "")
-	assert.Equal(t, "xkey barrier init --strategy software", fido2BarrierSetup())
+	assert.Equal(t, fido2BarrierPlan{setup: "xkey barrier init --strategy software"}, planFIDO2Barrier())
 }
 
 // xkeyArguments runs command in a shell, as an operator does who pastes it,
@@ -109,19 +111,34 @@ func xkeyArguments(t *testing.T, command string) []string {
 	return strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
 }
 
-// The setup command can be copied from the log line as it stands, in both
-// formats of the log, also when the path has a space.
+// xkeyVariables sets the variables in a shell, as an operator does who pastes
+// them, and returns the ones a program then gets.
+func xkeyVariables(t *testing.T, assignments string) map[string]string {
+	t.Helper()
+	out, err := exec.CommandContext(t.Context(), "sh", "-c", assignments+" env -0").Output()
+	require.NoError(t, err, assignments)
+	variables := map[string]string{}
+	for entry := range strings.SplitSeq(string(out), "\x00") {
+		if name, value, _ := strings.Cut(entry, "="); strings.HasPrefix(name, "XKEY_") {
+			variables[name] = value
+		}
+	}
+	return variables
+}
+
+// The setup command and the variables can be copied from the log line as they
+// stand, in both formats of the log, also when the path has a space.
 func TestFIDO2BarrierSetup_CopiedFromTheLogLine(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "my $HOME `xkey`")
 	t.Setenv("XKEY_HOME", home)
-	want := []string{"barrier", "init", "--strategy", "software", "--data-dir", filepath.Join(home, "data")}
+	want := []string{"barrier", "init", "--strategy", "software", "--data-dir", filepath.Join(home, "passkeys", "data")}
 
 	formats := map[string]struct {
 		handler func(io.Writer) slog.Handler
-		before  string
+		before  string // with the name of the field
 	}{
-		"json": {func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) }, `"setup":"`},
-		"text": {func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) }, `setup="`},
+		"json": {func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) }, `"%s":"`},
+		"text": {func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) }, `%s="`},
 	}
 	warnings := map[string]func(*testing.T, *slog.Logger){
 		"session only": func(_ *testing.T, logger *slog.Logger) {
@@ -139,11 +156,17 @@ func TestFIDO2BarrierSetup_CopiedFromTheLogLine(t *testing.T) {
 				var buf bytes.Buffer
 				warn(t, slog.New(f.handler(&buf)))
 
-				_, rest, found := strings.Cut(buf.String(), f.before)
-				require.True(t, found, buf.String())
-				command, _, found := strings.Cut(rest, `"`)
-				require.True(t, found, buf.String())
-				assert.Equal(t, want, xkeyArguments(t, command))
+				copied := func(field string) string {
+					_, rest, found := strings.Cut(buf.String(), fmt.Sprintf(f.before, field))
+					require.True(t, found, buf.String())
+					value, _, found := strings.Cut(rest, `"`)
+					require.True(t, found, buf.String())
+					return value
+				}
+				assert.Equal(t, want, xkeyArguments(t, copied("setup")))
+				variables := xkeyVariables(t, copied("environment"))
+				assert.Equal(t, filepath.Join(home, "passkeys"), variables["XKEY_HOME"])
+				assert.Equal(t, filepath.Join(home, "data"), variables["XKEY_DATA_DIR"])
 			})
 		}
 	}
@@ -155,8 +178,63 @@ func TestFIDO2BarrierSetup_AnyPath(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			home := filepath.Join(t.TempDir(), name)
 			t.Setenv("XKEY_HOME", home)
-			args := xkeyArguments(t, fido2BarrierSetup())
-			assert.Equal(t, filepath.Join(home, "data"), args[len(args)-1])
+			plan := planFIDO2Barrier()
+			args := xkeyArguments(t, plan.setup)
+			assert.Equal(t, filepath.Join(home, "passkeys", "data"), args[len(args)-1])
+			assert.Equal(t, filepath.Join(home, "passkeys"), xkeyVariables(t, plan.environment)["XKEY_HOME"])
+		})
+	}
+}
+
+// The setup names the data directory of the xkey home only where the storage
+// engine takes it, and a home of its own for the barrier otherwise.
+func TestPlanFIDO2Barrier_Directory(t *testing.T) {
+	tests := []struct {
+		name      string
+		elsewhere bool   // the daemon keeps its files in another directory
+		file      string // a file in the data directory, "" for no directory
+		empty     bool   // the data directory is there and empty
+		wantOwn   bool   // the barrier gets a home of its own
+	}{
+		{name: "the daemon will use the directory", wantOwn: true},
+		{name: "the daemon will use the empty directory", empty: true, wantOwn: true},
+		{name: "the daemon has used the directory", file: "fido2/profiles", wantOwn: true},
+		{name: "the engine has the directory", file: storageEngineMarker},
+		{name: "nothing uses the directory", elsewhere: true},
+		{name: "nothing uses the empty directory", elsewhere: true, empty: true},
+		{name: "other files in the unused directory", elsewhere: true, file: "notes", wantOwn: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isolatedBackupHome(t)
+			isolateBarrier(t)
+			t.Setenv("XKEY_IPC_SOCKET", "/run/the-daemon.sock")
+			home := filepath.Join(t.TempDir(), "home")
+			t.Setenv("XKEY_HOME", home)
+			dataDir := filepath.Join(home, "data")
+			daemonDir := dataDir
+			if tt.elsewhere {
+				daemonDir = t.TempDir()
+				t.Setenv("XKEY_DATA_DIR", daemonDir)
+			}
+			if tt.empty {
+				require.NoError(t, os.MkdirAll(dataDir, 0o700))
+			}
+			if tt.file != "" {
+				path := filepath.Join(dataDir, filepath.FromSlash(tt.file))
+				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+				require.NoError(t, os.WriteFile(path, nil, 0o600))
+			}
+
+			plan := planFIDO2Barrier()
+			if !tt.wantOwn {
+				assert.Contains(t, plan.setup, "--data-dir '"+dataDir+"'")
+				assert.Empty(t, plan.environment)
+				return
+			}
+			assert.Contains(t, plan.setup, "--data-dir '"+filepath.Join(home, "passkeys", "data")+"'")
+			assert.Equal(t, "XKEY_HOME='"+filepath.Join(home, "passkeys")+"' XKEY_DATA_DIR='"+daemonDir+
+				"' XKEY_IPC_SOCKET='/run/the-daemon.sock'", plan.environment)
 		})
 	}
 }
@@ -354,30 +432,36 @@ func TestNewFIDO2Device_SessionOnlyWarningWithCDP(t *testing.T) {
 	}
 }
 
-// An operator who follows the setup the warning names gets a barrier the
-// daemon opens, and passkeys that sign after a restart. Every option in the
+// An operator who follows the warning of a daemon that has run gets a barrier
+// the daemon opens, and passkeys that sign after a restart. Every option in the
 // text must exist on the command it is named for. The setup also works where
 // XKEY_DATA_DIR or the data_dir setting leads `xkey barrier init` elsewhere,
-// and leaves that other directory alone.
+// and what the first daemon wrote stays as it is.
 func TestWarnFIDO2SessionOnlyPasskeys_SuggestedSetupWorks(t *testing.T) {
 	tests := []struct {
-		name  string
-		setup func(t *testing.T, elsewhere string)
+		name    string
+		storage FIDO2StorageType
+		setup   func(t *testing.T, elsewhere string)
 	}{
-		{name: "default directory", setup: func(*testing.T, string) {}},
-		{name: "XKEY_DATA_DIR", setup: func(t *testing.T, elsewhere string) { t.Setenv("XKEY_DATA_DIR", elsewhere) }},
-		{name: "data_dir setting", setup: func(_ *testing.T, elsewhere string) { viper.Set("data_dir", elsewhere) }},
-		{name: "home a shell would split", setup: func(t *testing.T, _ string) {
+		{name: "default directory", storage: FIDO2StorageTypeMemory, setup: func(*testing.T, string) {}},
+		{name: "default directory with file storage", storage: FIDO2StorageTypeFile, setup: func(*testing.T, string) {}},
+		{name: "XKEY_DATA_DIR", storage: FIDO2StorageTypeMemory, setup: func(t *testing.T, elsewhere string) {
+			t.Setenv("XKEY_DATA_DIR", elsewhere)
+		}},
+		{name: "data_dir setting", storage: FIDO2StorageTypeFile, setup: func(_ *testing.T, elsewhere string) {
+			viper.Set("data_dir", elsewhere)
+		}},
+		{name: "home a shell would split", storage: FIDO2StorageTypeMemory, setup: func(t *testing.T, _ string) {
 			t.Setenv("XKEY_HOME", filepath.Join(t.TempDir(), "my $HOME \"xkey\""))
 		}},
-		{name: "home with a single quote", setup: func(t *testing.T, _ string) {
+		{name: "home with a single quote", storage: FIDO2StorageTypeFile, setup: func(t *testing.T, _ string) {
 			t.Setenv("XKEY_HOME", filepath.Join(t.TempDir(), "Jo's xkey"))
 		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			elsewhere := t.TempDir()
-			requireSuggestedSetupWorks(t, func() { tt.setup(t, elsewhere) })
+			requireSuggestedSetupWorks(t, tt.storage, func() { tt.setup(t, elsewhere) })
 			barriers, err := filepath.Glob(filepath.Join(elsewhere, "barrier*"))
 			require.NoError(t, err)
 			assert.Empty(t, barriers, "the setup must not make a barrier in the other directory")
@@ -394,9 +478,55 @@ func requireInTestDirectory(t *testing.T, path string) {
 	require.True(t, filepath.IsLocal(rel), "%s is outside the test directory", path)
 }
 
-// requireSuggestedSetupWorks follows the warning's text word by word on an
-// empty home, after setup has changed the environment.
-func requireSuggestedSetupWorks(t *testing.T, setup func()) {
+// filesUnder returns the content of every file under dir by its path.
+func filesUnder(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	require.NoError(t, filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || !entry.Type().IsRegular() {
+			return err
+		}
+		content, err := os.ReadFile(path)
+		files[path] = string(content)
+		return err
+	}))
+	return files
+}
+
+// fido2WarningFields are the fields of a warning that names the barrier.
+type fido2WarningFields struct {
+	Msg         string `json:"msg"`
+	Setup       string `json:"setup"`
+	Environment string `json:"environment"`
+	Remedy      string `json:"remedy"`
+}
+
+// runDefaultDaemon starts and stops a daemon with its default paths, and
+// returns the warnings that name the barrier.
+func runDefaultDaemon(t *testing.T, storage FIDO2StorageType) []fido2WarningFields {
+	t.Helper()
+	xkms.Reset()
+	var buf bytes.Buffer
+	device, err := newFIDO2Device(t.Context(), seedPINConfig(t, storage, "", ""), slog.New(slog.NewJSONHandler(&buf, nil)))
+	require.NoError(t, err)
+	registerTestPasskey(t, device.auth)
+	require.NoError(t, device.Close())
+
+	var warnings []fido2WarningFields
+	for line := range strings.Lines(buf.String()) {
+		var entry fido2WarningFields
+		require.NoError(t, json.Unmarshal([]byte(line), &entry), line)
+		if entry.Setup != "" {
+			warnings = append(warnings, entry)
+		}
+	}
+	return warnings
+}
+
+// requireSuggestedSetupWorks runs a daemon with its default paths, after setup
+// has changed the environment, and then follows the text of its warning word
+// by word.
+func requireSuggestedSetupWorks(t *testing.T, storage FIDO2StorageType, setup func()) {
 	t.Helper()
 	t.Setenv("XKEY_HOME", filepath.Join(isolatedBackupHome(t), ".xkey"))
 	isolateBarrier(t)
@@ -406,17 +536,18 @@ func requireSuggestedSetupWorks(t *testing.T, setup func()) {
 	require.NoError(t, err)
 	requireInTestDirectory(t, home.DataDir())
 	barrierStrategy = barrierInitCmd.Flags().Lookup("strategy").DefValue
-	xkms.Reset()
 	t.Cleanup(xkms.Reset)
 
-	var buf bytes.Buffer
-	warnFIDO2SessionOnlyPasskeys(&FIDO2Config{Backend: "software", StorageType: FIDO2StorageTypeMemory},
-		slog.New(slog.NewJSONHandler(&buf, nil)))
-	var entry struct {
-		Setup  string `json:"setup"`
-		Remedy string `json:"remedy"`
+	warnings := runDefaultDaemon(t, storage)
+	require.NotEmpty(t, warnings)
+	entry := warnings[0]
+	for _, other := range append(warnings, runDefaultDaemon(t, storage)...) {
+		assert.Equal(t, entry.Setup, other.Setup, "each warning of each start names one setup")
+		assert.Equal(t, entry.Environment, other.Environment)
 	}
-	require.NoError(t, json.Unmarshal(buf.Bytes(), &entry))
+	daemonDir, err := resolveDataDir("")
+	require.NoError(t, err)
+	before := filesUnder(t, daemonDir)
 
 	fields := xkeyArguments(t, entry.Setup)
 	require.Greater(t, len(fields), 2, entry.Setup)
@@ -434,6 +565,7 @@ func requireSuggestedSetupWorks(t *testing.T, setup func()) {
 		}
 	}
 	require.Contains(t, entry.Remedy, "--barrier-password-file", "the text says how the daemon gets the password")
+	assert.Equal(t, entry.Environment != "", strings.Contains(entry.Remedy, "with the variables in environment set"))
 
 	initDir, err := resolveBarrierDataDir()
 	require.NoError(t, err)
@@ -441,6 +573,17 @@ func requireSuggestedSetupWorks(t *testing.T, setup func()) {
 	pipeBarrier(t, fido2TestBarrierPassword, fido2TestBarrierPassword)
 	_, err = runBarrierCmd(t, runBarrierInit)
 	require.NoError(t, err)
+
+	socket := ipc.DefaultSocketPath()
+	if entry.Environment != "" {
+		for name, value := range xkeyVariables(t, entry.Environment) {
+			t.Setenv(name, value)
+		}
+	}
+	assert.Equal(t, socket, ipc.DefaultSocketPath(), "xkey touch finds the daemon without the variables")
+	sameDir, err := resolveDataDir("")
+	require.NoError(t, err)
+	assert.Equal(t, daemonDir, sameDir, "the daemon keeps its data directory")
 
 	passwordFile := filepath.Join(t.TempDir(), "barrier-password")
 	require.NoError(t, os.WriteFile(passwordFile, []byte(fido2TestBarrierPassword+"\n"), 0o600))
@@ -461,4 +604,22 @@ func requireSuggestedSetupWorks(t *testing.T, setup func()) {
 	second := start()
 	defer func() { assert.NoError(t, second.Close()) }()
 	requireTestPasskeySigns(t, second.auth, passkey)
+
+	after := filesUnder(t, daemonDir)
+	for path, content := range before {
+		assert.Equal(t, content, after[path], "%s of the first daemon has changed", path)
+	}
+}
+
+// With a phone the pairing is in the xkey home, so the remedy says to pair
+// again where the barrier gets a home of its own.
+func TestWarnFIDO2SessionOnlyPasskeys_PhoneInTheBarriersHome(t *testing.T) {
+	isolateBarrier(t)
+	t.Setenv("XKEY_HOME", t.TempDir())
+	for backend, want := range map[string]bool{"phone": true, "software": false} {
+		var buf bytes.Buffer
+		warnFIDO2SessionOnlyPasskeys(&FIDO2Config{Backend: backend, StorageType: FIDO2StorageTypeMemory},
+			slog.New(slog.NewTextHandler(&buf, nil)))
+		assert.Equal(t, want, strings.Contains(buf.String(), "run xkey device pair with them set first"), backend)
+	}
 }

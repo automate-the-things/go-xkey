@@ -42,11 +42,20 @@ credential records, but the signing keys of the `software` and `tpm2` backends
 are held in memory and are lost when the daemon stops: after a restart the
 site no longer finds a usable credential. The daemon logs `passkeys last for
 this session only` at start when that is the case. To keep passkeys usable
-after a restart, run `xkey barrier init --strategy software` once and then use
-the barrier store, which keeps the records and the backend's keys:
+after a restart, use the barrier store, which keeps the records and the
+backend's keys. The daemon has put files of its own in `~/.xkey/data` by now,
+and a barrier needs an empty directory, so give it an xkey home of its own.
+Make the barrier once:
 
 ```
-xkey barrier init --strategy software
+xkey barrier init --strategy software --data-dir ~/.xkey/passkeys/data
+```
+
+Then start the daemon with that home, and leave its other files where they
+are:
+
+```
+export XKEY_HOME=~/.xkey/passkeys XKEY_DATA_DIR=~/.xkey/data
 ```
 
 ```
@@ -56,6 +65,10 @@ read -rs -p 'Barrier password: ' XKEY_BARRIER_PASSWORD; echo; export XKEY_BARRIE
 ```
 xkey fido2 --storage barrier
 ```
+
+These variables are for the shell that starts the daemon. They also move the
+socket that `xkey touch` uses, so set them there too, or copy the `environment`
+field of the daemon's warning instead, which keeps the socket.
 
 Or use `--backend phone` with `--storage file` or `barrier`, whose keys stay
 on the paired phone. `--backend tpm2` keeps its passkeys across a restart only
@@ -78,7 +91,8 @@ or a redirect, and otherwise the environment variable as above or
 
 ## The configuration to actually use
 
-Once, before the first start, initialize the barrier:
+Once, before the first start of any `xkey fido2`, initialize the barrier (after
+a first start, make it as in [First run](#first-run)):
 
 ```
 xkey barrier init --strategy software
@@ -171,6 +185,7 @@ naming the exposure and the fix. The daemon's warning has these fields:
 |---|---|
 | `path` | the directory of the store |
 | `setup` | the command to run once: `xkey barrier init --strategy software --data-dir '<directory>'` |
+| `environment` | the variables to start the daemon with after it; only there when the barrier needs an xkey home of its own, because the default data directory holds other files |
 | `remedy` | the start options to use after it: `--storage barrier --barrier-password-file FILE`, with the other options as they are |
 
 **`xkey barrier init` alone does not encrypt the daemon's passkeys.** Only a
@@ -180,8 +195,11 @@ barrier: register them again, and remove the old ones at each site.
 
 Keep `--data-dir` when you copy the command: it is the directory the daemon
 opens, and without it `XKEY_DATA_DIR` or the `data_dir` setting can lead the
-command elsewhere. The command can be copied from the log line as it stands;
-if the path has a quote or a backslash, take the decoded value of the field.
+command elsewhere. When there is an `environment` field, put its text before
+`xkey fido2` on every start: without it the daemon looks for the barrier in the
+default data directory. Both fields can be copied from the log line as they
+stand; if a path has a quote or a backslash, take the decoded value of the
+field.
 
 `--storage memory` never touches disk, so it never carries this warning.
 `xkey fido2 status` also reports which store is live and whether it is

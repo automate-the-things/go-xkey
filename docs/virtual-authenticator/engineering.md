@@ -320,10 +320,15 @@ No code re-imports a stored key into the backend; the adapter's
   one warning per start (`warnFIDO2SessionOnlyPasskeys`, `fido2.go`) when the
   backend and storage lose them on exit: `memory` storage, the default, with
   every backend, and `file` storage with `software` or `tpm2`, except under
-  `--cdp`. Its `setup` field is the `xkey barrier init` command for the
-  daemon's data directory (`fido2BarrierSetup`), with the path in single
-  quotes so that it can be copied from the escaped log line; its `remedy`
-  field names the start options. The app logs its own
+  `--cdp`. Its `setup` field is an `xkey barrier init` command that works in
+  the present state of the xkey home (`planFIDO2Barrier`), with the path in
+  single quotes so that it can be copied from the escaped log line; its
+  `remedy` field names the start options. go-qrdb takes only an empty directory
+  or its own, and the daemon fills the default data directory on its first
+  start, so the barrier then gets an xkey home of its own,
+  `<home>/passkeys`, and the `environment` field has the variables that select
+  it and leave the daemon's data directory and socket unchanged. The app logs
+  its own
   warning (`reportPasskeyLifetime`, `pkg/gui/app.go`) when its key store has
   no unsealed barrier, and also with an unsealed one when
   `state.storage_engine` is `memory`, because the barrier's data is then in

@@ -31,8 +31,11 @@ the barrier password (see below).
 
 `xkey barrier init` honours `--data-dir` and `XKEY_DATA_DIR`, but `--storage barrier` does not: it opens the barrier in the data
 directory under `XKEY_HOME` (`~/.xkey/data` by default). Initialise the
-barrier there, or `xkey fido2` finds none. The command in the `setup` field of
-the daemon's warnings names that directory with `--data-dir`.
+barrier there, or `xkey fido2` finds none. `xkey barrier init` takes only an
+empty directory or its own, and the daemon puts files of its own in
+`~/.xkey/data` on its first start, with every storage. After that, give the
+barrier an xkey home of its own, as the `setup` and `environment` fields of the
+daemon's warnings do.
 
 **One daemon owns a store.** A second `xkey fido2` on the same `file` or
 `barrier` store does not start: it stops with `fido2: another daemon uses this
@@ -58,11 +61,17 @@ register anything you care about.
 When the passkeys will not outlast the daemon, it logs one warning at start,
 `passkeys last for this session only: they stop working when this process
 stops`. The `setup` field is the command to run once, `xkey barrier init
---strategy software --data-dir '<the daemon's data directory>'`, and `remedy`
-names the start options to use after it: `--storage barrier
---barrier-password-file FILE`. The command can be copied from the log line as
-it stands. If the path has a quote or a backslash, take the decoded value of
-the field instead, for example with `jq -r .setup` from a JSON log.
+--strategy software --data-dir '<directory>'`, and `remedy` names the start
+options to use after it: `--storage barrier --barrier-password-file FILE`. When
+the default data directory cannot take a barrier, the directory is
+`~/.xkey/passkeys/data`, and an `environment` field has the variables to start
+the daemon with from then on: `XKEY_HOME='<home>/.xkey/passkeys'`, and
+`XKEY_DATA_DIR` and `XKEY_IPC_SOCKET` with the values the daemon uses now, so
+that its other files and its socket stay where they are. Both fields can be
+copied from the log line as they stand. If a path has a quote or a backslash,
+take the decoded value of the field instead, for example with `jq -r .setup`
+from a JSON log. A phone pairing is in the xkey home too: with `--backend
+phone`, run `xkey device pair` once with the variables set.
 
 **`file` is plaintext at rest; `barrier` is the only encrypted option.**
 go-qrdb's seal barrier is the one at-rest encryption xkey has — there is no

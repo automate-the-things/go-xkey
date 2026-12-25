@@ -29,6 +29,7 @@ import (
 	"math"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -1835,10 +1836,7 @@ func createFIDO2Storage(cfg *FIDO2Config, logger *slog.Logger) (authenticator.St
 		// go-qrdb's barrier is the only at-rest encryption in this stack;
 		// this file store has none. Warn once per store open rather than
 		// refusing or silently falling back.
-		logger.Warn("passkey store is unencrypted at rest: private keys are stored in plaintext",
-			slog.String("path", cfg.StoragePath),
-			slog.String("setup", fido2BarrierSetup()),
-			slog.String("remedy", fido2FileStoreRemedy))
+		warnFIDO2UnencryptedStore(cfg, logger)
 
 		return storage, nil
 
@@ -2184,37 +2182,108 @@ func fido2PasskeysOutlastProcess(cfg *FIDO2Config) bool {
 	}
 }
 
-// fido2BarrierRemedy says how to use the barrier that the command in
-// fido2BarrierSetup makes. That barrier keeps passkeys with every key backend.
+// fido2BarrierRemedy says how to use the barrier that the command in the setup
+// field makes. That barrier keeps passkeys with every key backend.
 const fido2BarrierRemedy = "run the command in setup once, then start with --storage barrier " +
 	"--barrier-password-file FILE and the other options as they are"
 
-// fido2FileStoreRemedy says how to encrypt the passkeys of a file store. The
-// barrier alone changes nothing: the daemon writes to it only with the start
-// options, and nothing moves the passkeys of the file store.
-const fido2FileStoreRemedy = "to encrypt new passkeys, " + fido2BarrierRemedy +
-	"; passkeys already on disk stay there as they are, and no command moves them to the barrier: " +
-	"register them again"
+// fido2BarrierHomeName is the xkey home, inside the user's own one, of a
+// barrier that the default data directory has no place for.
+const fido2BarrierHomeName = "passkeys"
 
-// fido2BarrierSetup returns the command that makes the barrier openFIDO2Barrier
-// opens. It names the software strategy because the daemon opens the barrier
-// with a password, and a TPM barrier does not open with one. It names the
-// directory because the daemon looks in the data directory under the xkey home
-// and nowhere else, while barrier init follows XKEY_DATA_DIR and the data_dir
-// setting first. Without an xkey home it names no directory; neither command
-// can use the home then.
+// storageEngineMarker is the file the storage engine puts into a directory it
+// has made a store in.
+const storageEngineMarker = ".qrdb-file-format"
+
+// fido2BarrierPlan says how the operator gets the barrier openFIDO2Barrier
+// opens.
 //
-// The command is a log field of its own, and the path is in single quotes: a
-// log handler escapes double quotes and backslashes, so only this form can be
-// copied from the log line as it stands. A path that has a single quote, a
+// Both fields can be copied from the log line as they stand: they are log
+// fields of their own, and a path is in single quotes, because a log handler
+// escapes double quotes and backslashes. A path that has a single quote, a
 // double quote or a backslash still needs the decoded value of the field.
-func fido2BarrierSetup() string {
+type fido2BarrierPlan struct {
+	setup       string // the command that makes the barrier
+	environment string // the variables to start the daemon with, "" for none
+}
+
+// planFIDO2Barrier returns a setup that works in the present state of the xkey
+// home. The setup names the software strategy because the daemon opens the
+// barrier with a password, and a TPM barrier does not open with one. It names
+// the directory because the daemon looks in the data directory under the xkey
+// home and nowhere else, while barrier init follows XKEY_DATA_DIR and the
+// data_dir setting first. Without an xkey home it names no directory; neither
+// command can use the home then.
+//
+// The storage engine takes only its own directory or an empty one, and the
+// daemon keeps other files in the default data directory, with every storage.
+// The barrier then gets an xkey home of its own, and the variables leave the
+// rest of the daemon where it is: its data directory and its socket.
+func planFIDO2Barrier() fido2BarrierPlan {
 	const command = "xkey barrier init --strategy software"
 	home, err := xhome.Resolve()
 	if err != nil {
-		return command
+		return fido2BarrierPlan{setup: command}
 	}
-	return command + " --data-dir " + shellquote.SingleQuote(home.DataDir())
+	daemonDir, elsewhere := dataDirOverride("")
+	if !elsewhere {
+		daemonDir = home.DataDir()
+	}
+	var environment string
+	if !barrierInitWorksIn(home.DataDir(), elsewhere) {
+		home = &xhome.Home{Root: filepath.Join(home.Root, fido2BarrierHomeName)}
+		if abs, err := filepath.Abs(daemonDir); err == nil {
+			daemonDir = abs
+		}
+		environment = xhome.EnvHome + "=" + shellquote.SingleQuote(home.Root) +
+			" XKEY_DATA_DIR=" + shellquote.SingleQuote(daemonDir)
+		if socket := ipc.DefaultSocketPath(); socket != "" {
+			environment += " " + ipc.EnvSocketPath + "=" + shellquote.SingleQuote(socket)
+		}
+	}
+	return fido2BarrierPlan{
+		setup:       command + " --data-dir " + shellquote.SingleQuote(home.DataDir()),
+		environment: environment,
+	}
+}
+
+// barrierInitWorksIn reports whether `xkey barrier init` can use dir, also
+// after the daemon has run: the directory is a store of the storage engine
+// already, or it is empty and stays so because the daemon keeps its files
+// elsewhere.
+func barrierInitWorksIn(dir string, daemonElsewhere bool) bool {
+	if _, err := os.Stat(filepath.Join(dir, storageEngineMarker)); err == nil {
+		return true
+	}
+	entries, err := os.ReadDir(dir)
+	return daemonElsewhere && len(entries) == 0 && (err == nil || errors.Is(err, os.ErrNotExist))
+}
+
+// attrs returns the log fields of the plan. The remedy field has the start
+// options, between before and after.
+func (p fido2BarrierPlan) attrs(backend, before, after string) []any {
+	remedy := before + fido2BarrierRemedy
+	attrs := []any{slog.String("setup", p.setup)}
+	if p.environment != "" {
+		remedy += ", with the variables in environment set"
+		if backend == "phone" {
+			remedy += "; the phone pairing is not in that home, so run xkey device pair with them set first"
+		}
+		attrs = append(attrs, slog.String("environment", p.environment))
+	}
+	return append(attrs, slog.String("remedy", remedy+after))
+}
+
+// warnFIDO2UnencryptedStore logs that the file store in cfg has no at-rest
+// encryption and how to encrypt new passkeys. The barrier alone changes
+// nothing: the daemon writes to it only with the start options, and nothing
+// moves the passkeys of the file store.
+func warnFIDO2UnencryptedStore(cfg *FIDO2Config, logger *slog.Logger) {
+	logger.Warn("passkey store is unencrypted at rest: private keys are stored in plaintext",
+		append([]any{slog.String("path", cfg.StoragePath)}, planFIDO2Barrier().attrs(cfg.Backend,
+			"to encrypt new passkeys, ",
+			"; passkeys already on disk stay there as they are, and no command moves them to the barrier: "+
+				"register them again")...)...)
 }
 
 // warnFIDO2SessionOnlyPasskeys logs one warning when passkeys made with cfg
@@ -2223,15 +2292,15 @@ func warnFIDO2SessionOnlyPasskeys(cfg *FIDO2Config, logger *slog.Logger) {
 	if fido2PasskeysOutlastProcess(cfg) {
 		return
 	}
-	remedy := "to keep them, " + fido2BarrierRemedy
+	after := ""
 	if cfg.Backend == "phone" {
-		remedy += ", or use --storage file"
+		after = ", or use --storage file"
 	}
 	logger.Warn("passkeys last for this session only: they stop working when this process stops",
-		slog.String("backend", cfg.Backend),
-		slog.String("storage", string(cfg.StorageType)),
-		slog.String("setup", fido2BarrierSetup()),
-		slog.String("remedy", remedy))
+		append([]any{
+			slog.String("backend", cfg.Backend),
+			slog.String("storage", string(cfg.StorageType)),
+		}, planFIDO2Barrier().attrs(cfg.Backend, "to keep them, ", after)...)...)
 }
 
 // newFIDO2TPM2Backend builds the go-xkms TPM2 backend over the opened TPM; a
