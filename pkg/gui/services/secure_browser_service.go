@@ -194,7 +194,7 @@ func (s *SecureBrowserService) LaunchBrowserWithOptions(
 		return nil, ErrSecureBrowserUnknownFamily
 	}
 
-	certs, err := s.trustService.AllCertificates()
+	certs, err := s.trustService.tlsAnchors()
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrSecureBrowserCertSync, Cause: err}
 	}
@@ -301,7 +301,7 @@ func (s *SecureBrowserService) DetectBrowsers() []BrowserInfo {
 // of the trust hash. This is called by TrustService when certificates
 // are mutated.
 func (s *SecureBrowserService) Rebuild() error {
-	certs, err := s.trustService.AllCertificates()
+	certs, err := s.trustService.tlsAnchors()
 	if err != nil {
 		return &SentinelCauseError{Sentinel: ErrSecureBrowserCertSync, Cause: err}
 	}
