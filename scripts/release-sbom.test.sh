@@ -200,6 +200,22 @@ value "one component per Debian package, with its files" "libc6-dev crt1.o libc.
 value "it lists no frontend package" 0 '[.components[] | select((.purl // "") | startswith("pkg:npm/"))] | length' cli.json
 value "without a FIPS module it says off" off '.metadata.component.properties[] | select(.name == "xkey:go:GOFIPS140") | .value' cli.json
 
+section "started from another directory"
+must cp "$WORK/app.json" "$WORK/saved"
+# from DIRECTORY SCRIPTS NAME: both scripts, started in DIRECTORY through the path
+# SCRIPTS, find their jq programs and do what they did above.
+from() {
+	rm -f "${WORK:?}/app.json"
+	OUT=$(cd "$1" && "$2/release-sbom.sh" fips xkey-app "$WORK/app" "$WORK/inventory" "$WORK/app.json" 2>&1)
+	eq "in $3: the generator passes" 0 "$?"
+	if cmp -s "$WORK/saved" "$WORK/app.json"; then ok "in $3: it writes the same SBOM"; else no "in $3: it writes the same SBOM" "the SBOM above" "$OUT"; fi
+	OUT=$(cd "$1" && "$2/release-sbom-check.sh" fips xkey-app "$WORK/app" "$WORK/app.map" "$WORK/app.json" "$WORK/notices" 2>&1)
+	eq "in $3: the check accepts it" "0 xkey-app: the SBOM agrees with the binary" "$? $OUT"
+}
+from "$WORK" "$ROOT/scripts" "the work directory"
+from "$ROOT/scripts" . "scripts"
+from "$ROOT/frontend" ../scripts "frontend"
+
 # --- what the generator refuses ----------------------------------------------
 
 section "the generator refuses"
@@ -356,12 +372,13 @@ ordered() {
 	done
 	ok "$name"
 }
-# shellcheck disable=SC2016 # the workflow's own text
-ordered "release.yml builds, writes the SBOM, checks it, then uploads both" \
-	'scripts/release-build.sh build "$VARIANT" dist/xkey' \
-	'scripts/release-sbom.sh "$VARIANT" "$ASSET" dist/xkey inventory.tsv dist/xkey.cdx.json' \
-	'scripts/release-sbom-check.sh "$VARIANT" "$ASSET" dist/xkey dist/xkey.map dist/xkey.cdx.json' \
-	'gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber "$name" "${name}.sha256" "${name}.cdx.json"'
+mapfile -t steps <<'EOF'
+scripts/release-build.sh build "$VARIANT" dist/xkey
+scripts/release-sbom.sh "$VARIANT" "$ASSET" dist/xkey inventory.tsv dist/xkey.cdx.json
+scripts/release-sbom-check.sh "$VARIANT" "$ASSET" dist/xkey dist/xkey.map dist/xkey.cdx.json
+gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber "$name" "${name}.sha256" "${name}.cdx.json"
+EOF
+ordered "release.yml builds, writes the SBOM, checks it, then uploads both" "${steps[@]}"
 ordered "the release notes say what the desktop binary needs before they list it" \
 	'sudo apt install libgtk-3-0 libwebkit2gtk-4.1-0' 'sudo dnf install gtk3 webkit2gtk4.1' '**Binaries**'
 
