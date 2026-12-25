@@ -224,6 +224,11 @@ func init() {
 // reads them, like the SSH command group's data directory resolution --
 // agree with --home rather than whatever XKEY_HOME happened to be before
 // this command ran.
+//
+// Without --config, provisioning reads the FIDO2 settings from the user's xkey
+// config, which RootCmd's pre-run does not load. It is checked here because
+// that pre-run opens the log: a refused run must not create the log file, and
+// a log that cannot be opened must not hide the config error.
 func runProvisionPersistentPreRun(cmd *cobra.Command, args []string) error {
 	home, err := resolveProvisionHome()
 	if err != nil {
@@ -231,6 +236,11 @@ func runProvisionPersistentPreRun(cmd *cobra.Command, args []string) error {
 	}
 	if err := os.Setenv(xhome.EnvHome, home); err != nil {
 		return &ProvisionError{Step: "resolve_home", Err: err}
+	}
+	if cfgFile == "" {
+		if _, err := selectedConfig(); err != nil {
+			return &ProvisionError{Step: "fido2", Err: err}
+		}
 	}
 	return RootCmd.PersistentPreRunE(cmd, args)
 }

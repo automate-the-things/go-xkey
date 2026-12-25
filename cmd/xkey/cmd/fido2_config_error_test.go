@@ -201,9 +201,14 @@ func TestRunProvision_RefusedConfigCanBeRetried(t *testing.T) {
 	home := os.Getenv(xhome.EnvHome)
 	args := []string{"--home", home, "--agent", "test-agent"}
 
-	_, err := runProvisionCmd(t, happyPathSecrets(), args...)
-	assertConfigLoadError(t, err, link)
-	assertNoFiles(t, home)
+	for _, logPath := range []string{
+		filepath.Join(home, "provision.log"),
+		filepath.Join(home, "missing", "provision.log"), // cannot be opened
+	} {
+		_, err := runProvisionCmd(t, happyPathSecrets(), append(args, "--log-file", logPath)...)
+		assertConfigLoadError(t, err, link)
+		assertNoFiles(t, home)
+	}
 
 	require.NoError(t, os.Remove(link))
 	require.NoError(t, os.WriteFile(link, []byte("fido2:\n  storage: file\n"), 0o600))
