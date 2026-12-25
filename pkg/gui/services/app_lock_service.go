@@ -519,23 +519,25 @@ func (s *AppLockService) releaseAppLock(pin string) error {
 		// degraded state is better than locking them out — but a failed
 		// post-init hook does, as on unseal. The post-init hook
 		// (when registered) wires barrier-dependent stores.
-		if initErr := s.barrierSvc.Initialize(pin, s.barrierStrategy); errors.Is(initErr, ErrBarrierPostUnsealFailed) {
+		initErr := s.barrierSvc.Initialize(pin, s.barrierStrategy)
+		switch {
+		case errors.Is(initErr, ErrBarrierPostUnsealFailed):
 			// The barrier exists but its services (the durable audit sink
 			// among them) did not start: stay locked, as on unseal.
 			s.log.Error("app unlock: barrier initialized but its services failed to start - staying locked",
 				"strategy", s.barrierStrategy, "error", initErr)
 			return &SentinelCauseError{Sentinel: ErrAppLockPostUnsealFailed, Cause: initErr}
-		} else if errors.Is(initErr, ErrBarrierAlreadyInit) {
+		case errors.Is(initErr, ErrBarrierAlreadyInit):
 			// A barrier is there after all, and it is sealed.
 			s.log.Error("app unlock: the barrier appeared during the unlock - staying locked")
 			return &SentinelCauseError{Sentinel: ErrAppLockBarrierUnknown, Cause: initErr}
-		} else if initErr != nil {
+		case initErr != nil:
 			if err := s.barrierStateError(); err != nil {
 				return err
 			}
 			s.log.Warn("app unlock: barrier initialization with PIN failed (continuing without barrier)",
 				"strategy", s.barrierStrategy, "error", initErr)
-		} else {
+		default:
 			s.log.Info("app unlock: barrier initialized with verified PIN",
 				"strategy", s.barrierStrategy)
 		}
