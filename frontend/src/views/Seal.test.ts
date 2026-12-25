@@ -197,4 +197,13 @@ describe('Seal view load', () => {
     expect(view.queryByText('No Sealing Backends Available')).toBeNull();
     expect(view.queryByText('Try again')).toBeNull();
   });
+
+  it.each([[[]], [null]])('reports no backend without an error when the check finds none (%j)', async (sealers) => {
+    const seal = installMock();
+    seal.CanSeal.mockResolvedValue(false);
+    seal.AvailableSealers.mockResolvedValue(sealers);
+    const view = render(Seal);
+    expect(await view.findByText('No Sealing Backends Available')).toBeInTheDocument();
+    expect(view.queryByRole('alert')).toBeNull();
+  });
 });

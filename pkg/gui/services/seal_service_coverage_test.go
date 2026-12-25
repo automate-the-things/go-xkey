@@ -256,18 +256,21 @@ func TestSealService_Coverage_CanSeal_NilContext(t *testing.T) {
 	assert.True(t, canSeal)
 }
 
+// errSealTestClient is the failed SDK call the capability tests look for.
+var errSealTestClient = errors.New("test client fault")
+
 func TestSealService_Coverage_CanSeal_ClientError(t *testing.T) {
 	svc := NewSealService(t.TempDir())
 	svc.SetContext(context.Background())
 	mc := &sealMockClient{
 		canSealFn: func(_ context.Context, _ string) (*transport.CanSealResponse, error) {
-			return nil, errors.New("client error")
+			return nil, errSealTestClient
 		},
 	}
 	svc.SetLocalClient(mc)
 
 	canSeal, err := svc.CanSeal()
-	require.NoError(t, err) // CanSeal swallows errors
+	require.ErrorIs(t, err, errSealTestClient)
 	assert.False(t, canSeal)
 }
 
@@ -1091,7 +1094,8 @@ func TestSealService_Coverage_AvailableSealers_SortedByLabel(t *testing.T) {
 	}
 	svc.SetLocalClient(mc)
 
-	sealers := svc.AvailableSealers()
+	sealers, err := svc.AvailableSealers()
+	require.NoError(t, err)
 	require.True(t, len(sealers) >= 2)
 
 	// Verify sorted alphabetically by label.
@@ -1112,7 +1116,8 @@ func TestSealService_Coverage_AvailableSealers_MarksDefault(t *testing.T) {
 	}
 	svc.SetLocalClient(mc)
 
-	sealers := svc.AvailableSealers()
+	sealers, err := svc.AvailableSealers()
+	require.NoError(t, err)
 	foundDefault := false
 	for _, s := range sealers {
 		if s.ID == string(xkms.BackendTypeSoftware) {
@@ -1128,13 +1133,14 @@ func TestSealService_Coverage_AvailableSealers_CanSealError(t *testing.T) {
 	svc.SetContext(context.Background())
 	mc := &sealMockClient{
 		canSealFn: func(_ context.Context, _ string) (*transport.CanSealResponse, error) {
-			return nil, errors.New("connection error")
+			return nil, errSealTestClient
 		},
 	}
 	svc.SetLocalClient(mc)
 
-	sealers := svc.AvailableSealers()
-	assert.Empty(t, sealers) // Errors cause backends to be skipped
+	sealers, err := svc.AvailableSealers()
+	require.ErrorIs(t, err, errSealTestClient)
+	assert.Empty(t, sealers)
 }
 
 func TestSealService_Coverage_KnownSealerMeta(t *testing.T) {
@@ -1395,7 +1401,8 @@ func TestSealService_Coverage_AvailableSealers_NilResponse(t *testing.T) {
 	}
 	svc.SetLocalClient(mc)
 
-	sealers := svc.AvailableSealers()
+	sealers, err := svc.AvailableSealers()
+	require.NoError(t, err)
 	assert.Empty(t, sealers)
 }
 

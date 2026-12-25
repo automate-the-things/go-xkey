@@ -446,7 +446,11 @@ func (s *SetupWizardService) ProbeEnvironment() (*EnvironmentProbe, error) {
 
 	// Probe available sealers.
 	if s.sealSvc != nil {
-		probe.AvailableSealers = s.sealSvc.AvailableSealers()
+		sealers, err := s.sealSvc.AvailableSealers()
+		if err != nil {
+			return nil, &WrappedError{Msg: "failed to check the sealing backends", Err: err}
+		}
+		probe.AvailableSealers = sealers
 	}
 
 	// Check setup complete status.

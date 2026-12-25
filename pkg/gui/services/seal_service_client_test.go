@@ -175,7 +175,8 @@ func TestSealService_AvailableSealers_WithLocalClient(t *testing.T) {
 	}
 	svc.SetLocalClient(mc)
 
-	sealers := svc.AvailableSealers()
+	sealers, err := svc.AvailableSealers()
+	require.NoError(t, err)
 	require.NotEmpty(t, sealers, "AvailableSealers should return at least one entry")
 
 	// Find the software backend and verify it is marked available.

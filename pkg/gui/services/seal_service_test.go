@@ -242,7 +242,8 @@ func TestSealService_CanSeal_SoftwareBarrierPassphrase(t *testing.T) {
 	assert.True(t, ok, "CanSeal should return true after SetDefaultBackend(passphrase) auto-selects software")
 
 	// AvailableSealers must include the software backend.
-	sealers := svc.AvailableSealers()
+	sealers, err := svc.AvailableSealers()
+	require.NoError(t, err)
 	require.Len(t, sealers, 1)
 	assert.Equal(t, string(xkms.BackendTypeSoftware), sealers[0].ID)
 }
@@ -263,7 +264,8 @@ func TestSealService_CanSeal_SealedBarrier_NoBackendAvailable(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, ok, "CanSeal should return false when no backend is available")
 
-	sealers := svc.AvailableSealers()
+	sealers, err := svc.AvailableSealers()
+	require.NoError(t, err)
 	assert.Empty(t, sealers, "AvailableSealers should be empty when barrier is sealed")
 }
 
@@ -369,8 +371,75 @@ func TestSealService_CanSeal_ClientError(t *testing.T) {
 	}
 	svc := newSealServiceWithMockClient(t, mc)
 	result, err := svc.CanSeal()
-	require.NoError(t, err)
+	require.ErrorIs(t, err, ErrSealNotSupported)
 	assert.False(t, result)
+}
+
+// TestSealService_BackendNotRegistered asks the SDK's embedded client for
+// backends its service does not have: they are not available, without an error.
+func TestSealService_BackendNotRegistered(t *testing.T) {
+	initTestPIVManager(t)
+	useSoftwareKeyStoreForTest(t)
+	sdkService, err := xkms.Get()
+	require.NoError(t, err)
+	client, err := xkms.NewEmbedded(sdkService)
+	require.NoError(t, err)
+	_, err = client.CanSeal(context.Background(), string(xkms.BackendTypeTPM2))
+	require.ErrorIs(t, err, xkms.ServiceErrBackendNotFound)
+
+	svc := NewSealService(t.TempDir())
+	svc.SetContext(context.Background())
+	svc.SetLocalClient(client)
+
+	canSeal, err := svc.CanSeal()
+	require.NoError(t, err)
+	assert.False(t, canSeal)
+
+	sealers, err := svc.AvailableSealers()
+	require.NoError(t, err)
+	for _, sealer := range sealers {
+		assert.NotEqual(t, string(xkms.BackendTypeTPM2), sealer.ID)
+	}
+}
+
+// TestSealService_AvailableSealers_OneCheckFails keeps the backend that was
+// found beside the error of the one that could not be checked.
+func TestSealService_AvailableSealers_OneCheckFails(t *testing.T) {
+	mc := &sealMockClient{
+		canSealFn: func(_ context.Context, backend string) (*transport.CanSealResponse, error) {
+			if backend == string(xkms.BackendTypeTPM2) {
+				return nil, ErrSealNotSupported
+			}
+			return &transport.CanSealResponse{CanSeal: true, Backend: backend}, nil
+		},
+	}
+	svc := newSealServiceWithMockClient(t, mc)
+
+	sealers, err := svc.AvailableSealers()
+	require.ErrorIs(t, err, ErrSealNotSupported)
+	assert.ErrorContains(t, err, string(xkms.BackendTypeTPM2))
+	require.Len(t, sealers, 1)
+	assert.Equal(t, string(xkms.BackendTypeSoftware), sealers[0].ID)
+
+	best := svc.BestSealer()
+	require.NotNil(t, best)
+	assert.Equal(t, string(xkms.BackendTypeSoftware), best.ID)
+}
+
+// TestSetupWizard_ProbeEnvironment_SealerCheckFails returns the failed check
+// instead of a probe that reports no sealers.
+func TestSetupWizard_ProbeEnvironment_SealerCheckFails(t *testing.T) {
+	mc := &sealMockClient{
+		canSealFn: func(_ context.Context, _ string) (*transport.CanSealResponse, error) {
+			return nil, ErrSealNotSupported
+		},
+	}
+	wizard := &SetupWizardService{}
+	wizard.SetSealService(newSealServiceWithMockClient(t, mc))
+
+	probe, err := wizard.ProbeEnvironment()
+	require.ErrorIs(t, err, ErrSealNotSupported)
+	assert.Nil(t, probe)
 }
 
 // ---------------------------------------------------------------------------
@@ -1079,7 +1148,8 @@ func TestSealService_AvailableSealers_AllAvailable(t *testing.T) {
 	}
 	svc := newSealServiceWithMockClient(t, mc)
 
-	infos := svc.AvailableSealers()
+	infos, err := svc.AvailableSealers()
+	require.NoError(t, err)
 	require.Len(t, infos, len(knownSealerMeta))
 
 	// All should be available.
@@ -1096,7 +1166,8 @@ func TestSealService_AvailableSealers_AllAvailable(t *testing.T) {
 func TestSealService_AvailableSealers_OnlyTPM(t *testing.T) {
 	svc := newSealServiceWithMockClient(t, defaultSealMockClient())
 
-	infos := svc.AvailableSealers()
+	infos, err := svc.AvailableSealers()
+	require.NoError(t, err)
 	// Only TPM2 is available in the default mock, so only 1 entry returned.
 	require.Len(t, infos, 1)
 
@@ -1109,7 +1180,8 @@ func TestSealService_AvailableSealers_OnlyTPM(t *testing.T) {
 
 func TestSealService_AvailableSealers_NoClient(t *testing.T) {
 	svc := NewSealService(t.TempDir())
-	infos := svc.AvailableSealers()
+	infos, err := svc.AvailableSealers()
+	require.NoError(t, err)
 	// No client means no backends can be checked; empty result.
 	require.Empty(t, infos)
 }
@@ -1121,7 +1193,8 @@ func TestSealService_AvailableSealers_Details(t *testing.T) {
 		},
 	}
 	svc := newSealServiceWithMockClient(t, mc)
-	infos := svc.AvailableSealers()
+	infos, err := svc.AvailableSealers()
+	require.NoError(t, err)
 
 	require.Len(t, infos, len(knownSealerMeta))
 	for _, info := range infos {

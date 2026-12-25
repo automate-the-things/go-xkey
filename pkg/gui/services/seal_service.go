@@ -190,22 +190,27 @@ type SealerInfo struct {
 }
 
 // AvailableSealers returns only the sealing backends that are actually
-// configured and available (i.e., CanSeal returns true). Backends are
-// sorted by SecurityLevel descending (most secure first), then
-// alphabetically by ID for stable ordering.
-func (s *SealService) AvailableSealers() []SealerInfo {
+// configured and available (i.e., CanSeal returns true), sorted by label.
+// A missing client and a backend that is not registered are "not available",
+// not errors. When the check of a backend fails, its error is returned
+// beside the backends that were found.
+func (s *SealService) AvailableSealers() ([]SealerInfo, error) {
 	var infos []SealerInfo
 
 	client, clientErr := s.getClient()
 	if clientErr != nil {
 		s.log.Debug("AvailableSealers: no client available", "error", clientErr)
-		return infos
+		return infos, nil
 	}
 
+	var failed []error
 	for name, meta := range knownSealerMeta {
 		resp, err := client.CanSeal(context.Background(), name)
+		if errors.Is(err, xkms.ServiceErrBackendNotFound) {
+			continue
+		}
 		if err != nil {
-			s.log.Debug("CanSeal check failed", "backend", name, "error", err)
+			failed = append(failed, &WrappedError{Msg: name, Err: err})
 			continue
 		}
 		if resp == nil || !resp.CanSeal {
@@ -228,8 +233,11 @@ func (s *SealService) AvailableSealers() []SealerInfo {
 	sort.Slice(infos, func(i, j int) bool {
 		return infos[i].Label < infos[j].Label
 	})
+	sort.Slice(failed, func(i, j int) bool {
+		return failed[i].Error() < failed[j].Error()
+	})
 
-	return infos
+	return infos, errors.Join(failed...)
 }
 
 // sealerDetails returns backend-specific display details for the given backend.
@@ -460,9 +468,13 @@ func (s *SealService) logSealEvent(op audit.OperationType, success bool, err err
 
 // BestSealer returns the most secure available sealer, or nil if none available.
 // It picks the sealer with the highest SecurityLevel; ties are broken
-// alphabetically by ID for determinism.
+// alphabetically by ID for determinism. A backend whose check failed is
+// logged and left out.
 func (s *SealService) BestSealer() *SealerInfo {
-	sealers := s.AvailableSealers()
+	sealers, err := s.AvailableSealers()
+	if err != nil {
+		s.log.Warn("some sealing backends could not be checked", "error", err)
+	}
 	if len(sealers) == 0 {
 		return nil
 	}
@@ -566,6 +578,8 @@ func (s *SealService) StorageDir() string {
 }
 
 // CanSeal returns true if the default backend is available and supports sealing.
+// A missing client and a backend that is not registered are "not available",
+// not errors; a check that failed is returned.
 func (s *SealService) CanSeal() (bool, error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -584,8 +598,11 @@ func (s *SealService) CanSeal() (bool, error) {
 	}
 
 	resp, err := client.CanSeal(ctx, s.defaultBackend)
-	if err != nil {
+	if errors.Is(err, xkms.ServiceErrBackendNotFound) {
 		return false, nil
+	}
+	if err != nil {
+		return false, err
 	}
 	return resp.CanSeal, nil
 }
