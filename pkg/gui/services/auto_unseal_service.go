@@ -19,6 +19,7 @@ import (
 	"errors"
 	"io/fs"
 	"log/slog"
+	"sync"
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
 )
@@ -63,6 +64,10 @@ var (
 	// errAutoUnsealOldBlobCleanup indicates that a re-seal is in use, but that
 	// the old blob was not deleted cleanly. The error names the old blob.
 	errAutoUnsealOldBlobCleanup = errors.New("auto_unseal: the old sealed blob was not deleted cleanly")
+
+	// errAutoUnsealBusy indicates that Enable, Disable or Reseal was refused
+	// because another one of them is still running.
+	errAutoUnsealBusy = errors.New("auto_unseal: another change of auto-unseal is still running")
 )
 
 // autoUnsealMinPassphraseLength is the minimum passphrase length for auto-unseal.
@@ -92,6 +97,11 @@ type AutoUnsealService struct {
 	storageSvc *StorageService
 	configFunc func() *GUIConfigData
 	configSave func(*GUIConfigData) error
+
+	// changing is held by Enable, Disable and Reseal. Each of them replaces
+	// the blob the configuration names, so two at once could leave a blob that
+	// nothing names, or delete the one in use.
+	changing sync.Mutex
 }
 
 // NewAutoUnsealService creates a new AutoUnsealService.
@@ -146,8 +156,14 @@ func (s *AutoUnsealService) GetStatus() *AutoUnsealStatus {
 // passphrase carries no password, so the tpm2 backend refuses an empty
 // policy), and stores the configuration for automatic unseal on startup. An
 // error that matches ErrAppConfigEventFailed means that auto-unseal is enabled
-// and that only the audit event of the configuration was not written.
+// and that only the audit event of the configuration was not written. Enable
+// is refused while another change of auto-unseal is running.
 func (s *AutoUnsealService) Enable(passphrase, tpmPolicy, backend string) (*AutoUnsealResult, error) {
+	if !s.changing.TryLock() {
+		return nil, errAutoUnsealBusy
+	}
+	defer s.changing.Unlock()
+
 	// Validate passphrase.
 	if len(passphrase) < autoUnsealMinPassphraseLength {
 		return nil, ErrAutoUnsealInvalidPassphrase
@@ -219,6 +235,11 @@ func (s *AutoUnsealService) Enable(passphrase, tpmPolicy, backend string) (*Auto
 // configuration is removed even if Disable returns an error, for example that
 // the audit event was not written or that the blob's TPM object is left.
 func (s *AutoUnsealService) Disable() error {
+	if !s.changing.TryLock() {
+		return errAutoUnsealBusy
+	}
+	defer s.changing.Unlock()
+
 	if s.configFunc == nil {
 		return ErrAutoUnsealConfigFuncNil
 	}
@@ -348,6 +369,11 @@ func (s *AutoUnsealService) TryAutoUnseal() *AutoUnsealResult {
 // errAutoUnsealOldBlobCleanup means that the new seal is in use and that
 // the old blob, or something of it, is left.
 func (s *AutoUnsealService) Reseal() error {
+	if !s.changing.TryLock() {
+		return errAutoUnsealBusy
+	}
+	defer s.changing.Unlock()
+
 	if s.configFunc == nil {
 		return ErrAutoUnsealConfigFuncNil
 	}

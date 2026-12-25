@@ -20,6 +20,7 @@ import (
 	"os"
 	"syscall"
 	"testing"
+	"time"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
@@ -432,6 +433,50 @@ func TestAutoUnsealService_Enable_NamesASoftwareBlobThatIsLeft(t *testing.T) {
 	assert.ErrorContains(t, err, "sealed blob "+id+" may remain")
 	_, err = sealSvc.loadBlobByID(id)
 	assert.NoError(t, err)
+}
+
+// The view that started an enrollment can be left and opened again while it
+// runs, so the service itself refuses a second change.
+func TestAutoUnsealService_RefusesOverlappingChanges(t *testing.T) {
+	sealSvc, _ := newFaultySealService(t)
+	mc := passphraseSealMockClient()
+	seal := mc.sealFn
+	started, proceed := make(chan struct{}, 2), make(chan struct{})
+	mc.sealFn = func(ctx context.Context, req *transport.SealRequest) (*transport.SealResponse, error) {
+		started <- struct{}{}
+		<-proceed
+		return seal(ctx, req)
+	}
+	sealSvc.SetClientFunc(func() xkms.Client { return mc })
+	autoSvc, appSvc := newAutoUnsealAppSvc(sealSvc, testConfigDataWithAutoUnseal("kept"), func() error { return nil })
+	enable := func() error {
+		_, err := autoSvc.Enable("strongpassphrase", "", string(xkms.BackendTypeSoftware))
+		return err
+	}
+
+	first := make(chan error, 1)
+	go func() { first <- enable() }()
+	<-started
+	operations := map[string]func() error{"enable": enable, "disable": autoSvc.Disable, "reseal": autoSvc.Reseal}
+	for name, run := range operations {
+		refused := make(chan error, 1)
+		go func() { refused <- run() }()
+		select {
+		case err := <-refused:
+			assert.ErrorIs(t, err, errAutoUnsealBusy, name)
+		case <-time.After(5 * time.Second):
+			t.Errorf("%s waits instead of being refused", name)
+		}
+	}
+	close(proceed)
+	require.NoError(t, <-first)
+	_, err := sealSvc.loadBlobByID(appSvc.GetConfig().AutoUnsealBlobID)
+	assert.NoError(t, err)
+	if t.Failed() {
+		return
+	}
+
+	assert.NoError(t, autoSvc.Disable(), "the next change is not refused")
 }
 
 func TestAutoUnsealService_Enable_NilConfigFunc(t *testing.T) {
