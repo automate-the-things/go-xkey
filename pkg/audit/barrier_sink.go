@@ -25,6 +25,10 @@ var ErrNilBarrierBackend = errors.New("audit: nil barrier backend")
 // keeps no hash chain (the start-up ring buffer, or no barrier).
 var ErrChainUnsupported = errors.New("audit: the current sink keeps no hash chain")
 
+// closeSettleTimeout bounds how long Close, which holds the sink's mutex, waits
+// for the backend to store the refusals that are still kept.
+const closeSettleTimeout = 5 * time.Second
+
 // ChainBrokenError reports the first persisted record whose link to its
 // predecessor does not hold.
 type ChainBrokenError struct {
@@ -430,7 +434,8 @@ func (s *BarrierSink) Query(ctx context.Context, f xkms.QRDBNodeAuditFilter) (*x
 
 // Close stores the refusals of touches that are still kept, or returns the
 // error that stopped it, and releases the ring buffer and the writer lock; the
-// barrier backend stays open.
+// barrier backend stays open. The backend gets closeSettleTimeout to store the
+// refusals: after it, Close returns the error and releases the lock.
 func (s *BarrierSink) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -440,7 +445,9 @@ func (s *BarrierSink) Close() error {
 	s.closed = true
 	var err error
 	if len(s.refusals) > 0 {
-		err = s.settle(context.Background())
+		ctx, cancel := context.WithTimeout(context.Background(), closeSettleTimeout)
+		defer cancel()
+		err = s.settle(ctx)
 	}
 	if s.ring != nil {
 		err = errors.Join(err, s.ring.Close())
