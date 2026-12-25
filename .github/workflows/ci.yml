@@ -2629,43 +2629,54 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       # CUSTOMIZE (go-xkey): does the change touch a file the BLE test image is
-      # built from (test/integration/ble/, .dockerignore, go.mod, go.sum)? The
-      # ble-image job runs only then. A pull request's files come from the
-      # full checkout above; a queue run and a push have one commit here, so
-      # the compare API names theirs. A schedule or dispatch run changes no
-      # file. A list that cannot be read, or that may be cut (the API stops at
-      # 300 files), runs the job. It runs no repository code.
+      # built from (`watched` below; a name that ends in / is a directory; the
+      # root .dockerignore is there because Dockerfile.dockerignore repeats
+      # it)? The ble-image job runs only then. A pull request is compared in
+      # the full checkout above; a queue run, a push and a dispatch have one
+      # commit here, so the compare API names their files, a dispatch's
+      # against the default branch (scans.yml dispatches CI on its bump
+      # branch). A schedule run changes no file. A comparison that fails, or a
+      # list that may be cut (the API stops at 300 files), runs the job.
+      # Neither way quotes a file name: git gets the paths, and jq compares
+      # decoded JSON strings. It runs no repository code.
       - name: Did a file of the BLE test image change?
         id: ble
         if: ${{ steps.guard.outputs.verdict == 'run' }}
         env:
           EVENT: ${{ github.event_name }}
-          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || github.event.repository.default_branch }}
           HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
           COMPARE_API: ${{ github.api_url }}/repos/${{ github.repository }}/compare
           JOB_TOKEN: ${{ github.token }}
         run: |
           set -uo pipefail
-          files=
+          watched=(test/integration/ble/ .dockerignore go.mod go.sum)
+          ble_image=
           case $EVENT in
             pull_request)
-              files=$(git diff --name-only --no-renames "$BASE...$HEAD") || files= ;;
-            merge_group | push)
-              files=$(curl -sS --fail --max-time 30 \
+              rc=0; git diff --quiet "$BASE...$HEAD" -- "${watched[@]}" || rc=$?
+              case $rc in 0) ble_image=false ;; 1) ble_image=true ;; esac ;;
+            merge_group | push | workflow_dispatch)
+              # A dispatch on the default branch's own commit is `identical`
+              # and lists no file; any other empty list is not believed.
+              ble_image=$(curl -sS --fail --max-time 30 \
                 -H @<(printf 'Authorization: Bearer %s\n' "$JOB_TOKEN") \
                 -H 'Accept: application/vnd.github+json' "$COMPARE_API/$BASE...$HEAD" |
-                jq -er '.files | arrays | select(length > 0 and length < 300) | .[] | .filename, (.previous_filename // empty)') || files= ;;
+                jq -r --arg event "$EVENT" '
+                  if (.files | type) != "array" or (.files | length) >= 300 then error("no complete file list")
+                  elif (.files | length) == 0 and ($event != "workflow_dispatch" or .status != "identical") then error("empty file list")
+                  else [.files[] | .filename, (.previous_filename // empty)]
+                    | any(.[]; . as $f | any($ARGS.positional[]; . as $w | if endswith("/") then $f | startswith($w) else $f == $w end))
+                  end' --args "${watched[@]}") || ble_image= ;;
             *)
               echo "$EVENT: no changed files, so no BLE image build"
-              echo "ble_image=false" >> "$GITHUB_OUTPUT"
-              exit 0 ;;
+              ble_image=false ;;
           esac
-          ble_image=true
-          if [ -z "$files" ]; then
-            echo "::warning::the changed files could not be read: the BLE image job runs"
-          elif ! grep -qE '^(test/integration/ble/|\.dockerignore$|go\.(mod|sum)$)' <<<"$files"; then
-            ble_image=false
-          fi
+          case $ble_image in
+            true | false) ;;
+            *) echo "::warning::the changed files could not be read: the BLE image job runs"
+               ble_image=true ;;
+          esac
           echo "BLE image files changed: $ble_image"
           echo "ble_image=$ble_image" >> "$GITHUB_OUTPUT"
 
