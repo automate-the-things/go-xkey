@@ -2619,7 +2619,7 @@ Usage: `xkey tpm clear [flags]`
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--force` | bool | false | Force TPM clear via UEFI PPI (requires root, triggers reboot) |
-| `--hierarchy` | string | lockout | Authorization hierarchy for standard clear (lockout, owner, platform) |
+| `--hierarchy` | string | lockout | Authorization hierarchy for standard clear (only lockout is supported) |
 | `--lockout-auth` | string |  | Lockout hierarchy authorization password |
 | `--yes`, `-y` | bool | false | Skip confirmation prompt |
 
