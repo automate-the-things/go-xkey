@@ -462,7 +462,8 @@ func (s *SetupWizardService) ProbeEnvironment() (*EnvironmentProbe, error) {
 		probe.BarrierStrategies = s.barrierSvc.ProbeStrategies()
 	}
 
-	// Probe available sealers.
+	// Probe available sealers. A failed check is an entry with its error, so
+	// the results above are kept.
 	if s.sealSvc != nil {
 		probe.AvailableSealers = s.sealSvc.AvailableSealers()
 	}
@@ -611,6 +612,16 @@ func (s *SetupWizardService) runSetupTPMProvisioning(
 		"TPM not in use: %s failed (%v); setup goes on with the Passphrase barrier you chose",
 		provErr.Step, provErr.Cause))
 	return nil
+}
+
+// checkVolumeStorage returns the error of the first storage check that fails
+// when storageType is the encrypted volume. Every phase of the setup calls it
+// before it changes anything.
+func (s *SetupWizardService) checkVolumeStorage(storageType string) error {
+	if storageType != "luks" || s.storageSvc == nil {
+		return nil
+	}
+	return s.storageSvc.runChecks()
 }
 
 // setupMount is the file system that is mounted at a path.
@@ -857,6 +868,14 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 	// and confirmed the SO PIN themselves.
 	if choices.QuickSetup && !choices.SOPINRecorded {
 		return nil, ErrSetupSOPINNotRecorded
+	}
+
+	// A refused volume stops the setup before anything is made: the data would
+	// be stored outside it, on what then counts as plain storage.
+	if choices.EnableStorage {
+		if err := s.checkVolumeStorage(choices.StorageType); err != nil {
+			return nil, err
+		}
 	}
 
 	result := &SetupResult{
@@ -1505,11 +1524,11 @@ func (s *SetupWizardService) findBarrier(choices *SetupChoices) (bool, error) {
 			})
 		}
 	}
-	exists, err := s.barrierSvc.rootKeyExists(s.barrierSvc.storageDir())
+	dir, err := s.barrierSvc.lookUpRootKey()
 	if err != nil {
 		return false, &WrappedError{Msg: "setup_wizard: could not look for built-in encryption of an earlier setup run", Err: err}
 	}
-	return exists, nil
+	return dir != "", nil
 }
 
 // setSOPIN sets the SO PIN, or accepts the one that an earlier run set when it
@@ -1720,6 +1739,10 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 	if _, ok := validSetupModes[choices.Mode]; !ok {
 		return nil, ErrSetupInvalidDeploymentMode
 	}
+	// The storage type alone decides: it goes into the policy as it is.
+	if err := s.checkVolumeStorage(choices.StorageType); err != nil {
+		return nil, err
+	}
 
 	result = &SetupResult{
 		Success:  true,
@@ -1911,6 +1934,16 @@ func (s *SetupWizardService) ApplyUserOnboarding(choices *UserOnboardingChoices)
 		if cfg := s.configFunc(); cfg != nil && cfg.SetupComplete {
 			return nil, ErrSetupAlreadyComplete
 		}
+	}
+
+	// The security officer chose the storage type in the phase before. A
+	// choice that cannot be read can be the volume.
+	storageType := "luks"
+	if provisioned, err := config.Load(); err == nil {
+		storageType = provisioned.Policy.StorageType
+	}
+	if err := s.checkVolumeStorage(storageType); err != nil {
+		return nil, err
 	}
 
 	// Onboarding asks for no storage password, so it cannot open a locked

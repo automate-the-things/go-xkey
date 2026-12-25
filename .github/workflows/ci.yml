@@ -1560,9 +1560,10 @@
 # publish-integration-image) is left out: most of this module's integration
 # suites need /dev/uhid, root or their own compose stacks, and go-xkms's CI
 # ran none of them (data it_family false, soak false, it_shards false). The
-# only tests of test/integration this CI runs are TestTPMForms_*, which need
-# none of that: the `tpm forms` leg of xkey-legs, on the full tier.
-# TEMPLATE_HARNESS_TEST is none.
+# only tests of test/integration this CI runs, both on the full tier, are
+# TestTPMForms_*, which need none of that (the `tpm forms` leg of xkey-legs),
+# and three FIDO2 daemon tests, for which the fido2-uhid job loads uhid on a
+# hosted runner. TEMPLATE_HARNESS_TEST is none.
 
 name: CI
 # v1.81 (Tenant Agent review 2026-12-04 15:00Z): a pull_request run's
@@ -5914,6 +5915,64 @@ jobs:
         if: always()
         run: docker image rm "$COMPOSE_PROJECT_NAME-ble-tests" >/dev/null 2>&1 || true
 
+  # CUSTOMIZE (go-xkey, #98): the FIDO2 tests that register and sign through
+  # the running daemon. They need /dev/uhid, which the toolchain image's
+  # container does not have, so the job runs on the hosted runner itself and
+  # loads the module there. Only on github.com: the job changes its machine,
+  # so it takes one that is thrown away; elsewhere it skips. It fails when the device is missing and when one
+  # of the tests did not pass, a skip included. The tests and xkey need no
+  # system library under these tags, only fido2-token. Full tier: the
+  # `if:` ends with CI_FULL_TIER's expression, so a fast-tier pull request
+  # takes no runner, and CI Gate checks the job as `hosted`. Not in MQ_PROOF_JOBS, for the reason xkey-legs gives.
+  fido2-uhid:
+    name: FIDO2 daemon tests [uhid]
+    runs-on: ubuntu-latest
+    needs: [preflight]
+    if: ${{ !cancelled() && github.server_url == 'https://github.com' && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # As in every job that builds: the forge credentials, then the LAN
+      # addresses, are masked before the first build step. On a hosted
+      # runner both find nothing to mask.
+      - name: Mask the forge credentials
+        shell: bash
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      - name: Mask the LAN addresses
+        env:
+          # As in the other jobs (v1.53): the guarded secret, empty on a
+          # GitHub-hosted runner, so a pool host masks the registry name.
+          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
+        run: scripts/ci-mask-lan.sh
+
+      - name: Load uhid on the runner
+        run: scripts/ci/run-fido2-uhid.sh load
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache: false   # the tests run as root, outside the runner user's cache
+
+      # The pinned libfido2 (scripts/tool-pins.sh), not the runner's package:
+      # the tests find the daemon by a device name an older one does not list.
+      - name: Install fido2-token
+        run: scripts/ci/run-fido2-uhid.sh install
+
+      - name: FIDO2 daemon tests
+        run: scripts/ci/run-fido2-uhid.sh test
+
   # The xKey GUI frontend (Svelte, npm): go-xkms `make test-web`'s xKey leg,
   # which its CI ran on every pull request (npm ci, svelte-check with
   # warnings as errors, vitest coverage). Node at the tool pin; no Go and
@@ -6156,7 +6215,7 @@ jobs:
     # CUSTOMIZE: the repo's job list. Add every CUSTOMIZE job here AND as a
     # check line below; remove none of the template's jobs. v1.30: lint
     # joins; publish-images is the one job outside the gate (see its comment).
-    needs: [preflight, toolchain, row, lint, image, image-tests, image-coverage, lint-gates, xkey-legs, xkmsd-suites, ble-image, frontend, template-harness, gitleaks]   # #19: image-tests, image-coverage; v1.34; v1.35.2 signatures.yml; v1.55 row; v1.78 template-harness; v1.80 gitleaks; v1.85.0 toolchain; CUSTOMIZE (go-xkey): xkey-legs, xkmsd-suites, ble-image, frontend; no integration-image family
+    needs: [preflight, toolchain, row, lint, image, image-tests, image-coverage, lint-gates, xkey-legs, xkmsd-suites, ble-image, fido2-uhid, frontend, template-harness, gitleaks]   # #19: image-tests, image-coverage; v1.34; v1.35.2 signatures.yml; v1.55 row; v1.78 template-harness; v1.80 gitleaks; v1.85.0 toolchain; CUSTOMIZE (go-xkey): xkey-legs, xkmsd-suites, ble-image, fido2-uhid, frontend; no integration-image family
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -6257,7 +6316,12 @@ jobs:
               case "${MQ_SKIP}" in *",$j,"*) ;; *) return 1;; esac
             done
           }
-          check() { # <job> <result> <pr|code|scoped|full|pull|nightly|diff|once|ble> [merge queue key, default <job>]
+          check() { # <job> <result> <pr|code|scoped|full|hosted|pull|nightly|diff|once|ble> [merge queue key, default <job>]
+            # CUSTOMIZE (go-xkey, #98): a `hosted` job's if: takes github.com
+            # only. There it is a `full` job; on another forge it may skip.
+            if [ "$3" = hosted ] && [ "${SERVER_URL}" = https://github.com ]; then
+              set -- "$1" "$2" full "${4:-$1}"
+            fi
             case "$2" in
               success) echo "OK   $1";;
               skipped)
@@ -6269,6 +6333,8 @@ jobs:
                   echo "SKIP $1 (tree proven by run ${PROOF})"
                 elif mqproven "${4:-$1}"; then
                   echo "SKIP $1 (tree tested by pull_request run ${MQ_PROOF})"
+                elif [ "$3" = hosted ]; then
+                  echo "SKIP $1 (github.com only)"
                 elif [ "$3" = diff ] && [ "${DIFF_EVENT}" != true ]; then
                   echo "SKIP $1 (pull_request and merge_group only)"
                 elif [ "$3" = code ] && [ "${DOCS_ONLY}" = true ]; then
@@ -6324,6 +6390,7 @@ jobs:
           check xkey-legs   "${{ needs.xkey-legs.result }}" code   # CUSTOMIZE (go-xkey): its full-tier legs gate themselves inside the job
           check xkmsd-suites "${{ needs.xkmsd-suites.result }}" code   # CUSTOMIZE (go-xkey): full tier, gated inside the job as xkey-legs is
           check ble-image   "${{ needs.ble-image.result }}" ble   # CUSTOMIZE (go-xkey): only when a file of the image changed
+          check fido2-uhid  "${{ needs.fido2-uhid.result }}" hosted   # CUSTOMIZE (go-xkey, #98): full tier on github.com only, gated by the job's if:
           check frontend    "${{ needs.frontend.result }}" code   # CUSTOMIZE (go-xkey)
           check template-harness "${{ needs.template-harness.result }}" code   # v1.78
           check gitleaks    "${{ needs.gitleaks.result }}" diff   # v1.80
@@ -6453,7 +6520,7 @@ jobs:
   # dispatch run. CUSTOMIZE: needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    needs: [preflight, toolchain, publish-images, row, lint, image, image-tests, image-coverage, lint-gates, xkey-legs, xkmsd-suites, frontend, template-harness, gitleaks, ci-gate, queue-sweep, affected-audit]   # v1.86.0: queue-sweep, affected-audit
+    needs: [preflight, toolchain, publish-images, row, lint, image, image-tests, image-coverage, lint-gates, xkey-legs, xkmsd-suites, ble-image, fido2-uhid, frontend, template-harness, gitleaks, ci-gate, queue-sweep, affected-audit]   # v1.86.0: queue-sweep, affected-audit
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write

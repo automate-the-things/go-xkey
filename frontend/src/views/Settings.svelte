@@ -305,6 +305,7 @@
   // Storage state
   let storageStatus: StorageStatus | null = null;
   let storageLoading = false;
+  let storageStatusError = '';
   let storageLocking = false;
   let storageUnlockPassphrase = '';
   let showCreateDialog = false;
@@ -353,8 +354,9 @@
     loadLockoutStatus();
   }
 
-  // Load storage status when the storage category is selected
-  $: if (activeCategory === 'storage' && isWailsAvailable() && !storageStatus && !storageLoading) {
+  // Load storage status when the storage category is selected. A failed load
+  // is tried again only on request.
+  $: if (activeCategory === 'storage' && isWailsAvailable() && !storageStatus && !storageLoading && !storageStatusError) {
     loadStorageStatus();
   }
 
@@ -439,10 +441,11 @@
 
   async function loadStorageStatus(): Promise<void> {
     storageLoading = true;
-    const status = await callBackend<StorageStatus>('StorageService', 'GetStatus');
-    if (status) {
-      storageStatus = status;
-    }
+    const { result, error } = await callBackendWithError<StorageStatus>('StorageService', 'GetStatus');
+    // After a failed load the status is unknown, and the old one offers
+    // actions that may not fit any more.
+    storageStatus = result;
+    storageStatusError = result ? '' : error || 'the backend returned no status';
     storageLoading = false;
   }
 
@@ -1655,8 +1658,8 @@
                 </div>
               {/if}
             {:else}
-              <p class="text-body-medium storage-empty-msg">
-                Unable to retrieve storage status. Make sure the backend is running.
+              <p class="text-body-medium storage-empty-msg" role="alert">
+                Unable to retrieve storage status.{' '}{storageStatusError || 'Make sure the backend is running.'}
               </p>
               <Button variant="outline" on:click={loadStorageStatus}>
                 Retry

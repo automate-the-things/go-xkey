@@ -19,7 +19,7 @@
   import {
     mdiPlus, mdiOpenInApp, mdiRefresh, mdiContentCopy, mdiPlay, mdiCodeBraces
   } from '$lib/utils/icons';
-  import { callBackend, callBackendVoid, callBackendWithError } from '$lib/api/backend';
+  import { callBackend, callBackendVoid, callBackendVoidWithError, callBackendWithError } from '$lib/api/backend';
   import type {
     OIDCProviderEntry, OIDCTokenInfo, OIDCLoginResult,
     OIDCRefreshStatus, OIDCExecResult, OIDCProviderTemplateInfo
@@ -60,6 +60,8 @@
   $: state = $oidcState;
   $: providers = $oidcProviders;
   $: tokenList = Object.values(state.tokens);
+  // An AWS sign-in has no OIDC tokens to refresh or to view.
+  $: awsProviders = new Set(state.providers.filter((p) => p.type === 'aws').map((p) => p.name));
 
   onMount(async () => {
     await loadTemplates();
@@ -89,10 +91,30 @@
   }
 
   async function loadAllTokens(): Promise<void> {
+    // The list is empty when no provider has a token. It is null when the
+    // service cannot read them: then the tokens on show stay, except those of
+    // providers that are not listed any more.
     const tokens = await callBackend<OIDCTokenInfo[]>('OIDCService', 'GetAllTokens');
     if (tokens) {
       setAllTokens(tokens);
+    } else {
+      const listed = new Set($oidcState.providers.map((p) => p.name));
+      setAllTokens(Object.values($oidcState.tokens).filter((t) => listed.has(t.provider)));
     }
+  }
+
+  // After a failed change the service lists what is stored, which may include
+  // the change, or nothing at all, and the tokens and refreshes that go with it.
+  async function reloadAfterFailure(): Promise<void> {
+    await loadProviders();
+    await reloadSessions();
+  }
+
+  // A change of one provider, and a login or logout that fails, can end the
+  // session that is on show.
+  async function reloadSessions(): Promise<void> {
+    await loadAllTokens();
+    await pollRefreshStatuses();
   }
 
   async function pollRefreshStatuses(): Promise<void> {
@@ -112,6 +134,7 @@
         showProviderDialog = false;
       } else {
         addNotification('error', 'Failed to add provider');
+        await reloadAfterFailure();
       }
     } else {
       const ok = await callBackendVoid('OIDCService', 'UpdateProvider', entry.name, entry);
@@ -119,8 +142,10 @@
         updateProvider(entry.name, entry);
         addNotification('success', `Provider "${entry.name}" updated`);
         showProviderDialog = false;
+        await reloadSessions();
       } else {
         addNotification('error', 'Failed to update provider');
+        await reloadAfterFailure();
       }
     }
     savingProvider = false;
@@ -157,6 +182,7 @@
       showDeleteConfirm = false;
     } else {
       addNotification('error', 'Failed to delete provider');
+      await reloadAfterFailure();
     }
   }
 
@@ -169,6 +195,7 @@
       addNotification('success', `Logged in to "${name}"`);
     } else {
       addNotification('error', result?.error ?? error ?? `Login failed for "${name}"`);
+      await reloadSessions();
     }
   }
 
@@ -179,6 +206,7 @@
       addNotification('info', `Logged out of "${name}"`);
     } else {
       addNotification('error', 'Logout failed');
+      await reloadSessions();
     }
   }
 
@@ -195,12 +223,12 @@
   }
 
   async function handleStartAutoRefresh(name: string): Promise<void> {
-    const ok = await callBackendVoid('OIDCService', 'StartAutoRefresh', name);
+    const { ok, error } = await callBackendVoidWithError('OIDCService', 'StartAutoRefresh', name);
     if (ok) {
       addNotification('success', `Auto-refresh started for "${name}"`);
       pollRefreshStatuses();
     } else {
-      addNotification('error', 'Failed to start auto-refresh');
+      addNotification('error', error ?? 'Failed to start auto-refresh');
     }
   }
 
@@ -211,6 +239,7 @@
       pollRefreshStatuses();
     } else {
       addNotification('error', 'Failed to stop auto-refresh');
+      await reloadSessions();
     }
   }
 
@@ -373,12 +402,14 @@
                   </div>
                 </div>
                 <div class="token-actions">
-                  <Button variant="outline" size="sm" icon={mdiRefresh} loading={refreshLoadingMap[token.provider] ?? false} on:click={() => handleRefresh(token.provider)}>
-                    Refresh
-                  </Button>
-                  <Button variant="outline" size="sm" icon={mdiCodeBraces} on:click={() => handleViewToken(token.provider)}>
-                    View JSON
-                  </Button>
+                  {#if !awsProviders.has(token.provider)}
+                    <Button variant="outline" size="sm" icon={mdiRefresh} loading={refreshLoadingMap[token.provider] ?? false} on:click={() => handleRefresh(token.provider)}>
+                      Refresh
+                    </Button>
+                    <Button variant="outline" size="sm" icon={mdiCodeBraces} on:click={() => handleViewToken(token.provider)}>
+                      View JSON
+                    </Button>
+                  {/if}
                   <Button variant="outline" size="sm" on:click={() => handleLogout(token.provider)}>
                     Logout
                   </Button>
