@@ -45,9 +45,17 @@ that another program used the counter or replaced the account: call `Get`
 again and make a new code. `Update` does not set the counter of a secret
 back.
 
+`UseCounter` takes only a HOTP account. For any other type it returns an
+error and changes nothing.
+
 Open a barrier store with `OpenStores` and a path. The path names the lock
 file that all programs share (`oath.json.lock`). A store without a path, or
-one from `NewBackendStore`, returns an error from `UseCounter`.
+one from `NewBackendStore`, returns an error from `UseCounter`. When its
+backend also has no conditional write (`CompareAndSwapper`), `Update` and
+`Delete` return an error too.
+
+`CompositeStore.Add` locks and reads every registered store before it adds.
+When one of them cannot be locked or read, it adds nothing.
 
 ## Errors
 

@@ -62,7 +62,7 @@ func NewMemoryStore() *MemoryStore
 
 // backend_store.go
 type BackendStore struct{ /* wraps xkms.StorageBackend */ }
-func NewBackendStore(backend xkms.StorageBackend, prefix string) (*BackendStore, error) // no lock file: UseCounter fails
+func NewBackendStore(backend xkms.StorageBackend, prefix string) (*BackendStore, error) // no lock file: UseCounter fails, and Update and Delete need a CompareAndSwapper
 
 // composite_store.go
 type CompositeStore struct{ /* routes by Credential.BackendID */ }
@@ -151,18 +151,24 @@ func ScanScreenForPairing() (string, error)
 - **A HOTP code is shown only after its counter is saved.** `UseCounter`
   stores the next counter when the account still has the counter, secret,
   type, algorithm and digits of the code. Otherwise it changes nothing and
-  returns `ErrCounterChanged`. It also fails at the largest counter.
+  returns `ErrCounterChanged`. It also fails at the largest counter, and for
+  an account that is not HOTP. Two secrets are the same when their decoded
+  keys are, however the Base32 text is written.
 - **A change starts from what is stored now.** `FileStore` takes
   `<store file>.lock`, reads the file again, applies the one change and
   saves. The barrier stores of `OpenStores` take the same lock file, so all
   programs must pass the same path. Without a path, `UseCounter` returns an
-  error.
+  error, and `Update` and `Delete` do so when the backend has no conditional
+  write.
 - **A credential ID or name is unique across every backend.**
   `CompositeStore.Get`/`Delete` search all partitions, so `Add` refuses a
   duplicate held by any backend with `ErrCredentialExists`
-  (`checkDuplicate`, `pkg/oath/composite_store.go:251`). `Add` holds the write lock
-  across that check and the insertion, so concurrent adds of one name to
-  two backends cannot both succeed (`composite_store.go:71`).
+  (`checkDuplicate`, `pkg/oath/composite_store.go:323`). `Add`
+  (`composite_store.go:88`) takes the lock files of all partitions in the
+  order of their paths (`lockPartitions`, `composite_store.go:283`), reads
+  the partitions again, then checks and adds. Concurrent adds of one name to
+  two backends cannot both succeed, also from two programs. When a partition
+  cannot be locked or read, `Add` fails.
 - **A partition file is named after its store file** (`<stem>@<id><ext>`,
   `pkg/oath/backends.go:87`), and a store path containing `@` in its
   file name is refused (`ErrInvalidStorePath`), so two stores never share or
@@ -229,6 +235,7 @@ func ScanScreenForPairing() (string, error)
 | `pkg/oath/store_test.go` | (none) | `FileStore`/`MemoryStore` CRUD |
 | `pkg/oath/backend_store_test.go` | (none) | `BackendStore` over a fake `xkms.StorageBackend` |
 | `pkg/oath/composite_store_test.go` | (none) | `CompositeStore` routing/merge, unregistered-backend error |
+| `pkg/oath/composite_add_test.go` | (none) | `CompositeStore.Add` from several store sets on the same files or barrier entries |
 | `pkg/oath/backends_test.go` | (none) | partition prefixes/files, legacy credentials on `software`, invalid IDs, cross-backend duplicates (concurrent, under `-race`), partition files named after the store file, two stores in one directory isolated |
 | `pkg/backendregistry/capabilities_test.go` | (none) | `ConfiguredFor` backend selection and default |
 | `cmd/xkey/cmd/oath_test.go`, `oath_barrier_test.go`, `oath_run_test.go`, `oath_cov_test.go`, `oath_secret_helper_test.go` | (none) | CLI verbs, barrier-vs-file store resolution, generate/list/remove flows |
