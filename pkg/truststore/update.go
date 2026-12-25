@@ -34,14 +34,14 @@ var processMu sync.Mutex
 // Update on the same files runs. The store is reloaded first: it writes its
 // whole index back, so a stale cache would undo what another process changed.
 //
-// dir is the directory of the files of a file store. A directory that does not
-// exist has no other writer; other kinds of store are locked in this process
-// only. fn must not call Update.
+// dir is the directory of the files of a file store. An empty dir, or one that
+// does not exist, has no other writer; other kinds of store are locked in this
+// process only. fn must not call Update.
 func Update(store truststore.TrustStore, dir string, fn func() error) (err error) {
 	processMu.Lock()
 	defer processMu.Unlock()
 
-	if _, ok := store.(*truststore.FileStore); ok {
+	if _, ok := store.(*truststore.FileStore); ok && dir != "" {
 		unlock, lockErr := lockFile(filepath.Join(dir, lockName))
 		switch {
 		case lockErr == nil:

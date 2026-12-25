@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -31,6 +32,7 @@ import (
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
 )
 
@@ -1410,7 +1412,7 @@ func TestTrustService_SetCertificatePurpose_Success(t *testing.T) {
 	svc.SetOnMutate(func() { mutations++ })
 
 	// The fingerprint is normalized the way the CLI normalizes it.
-	require.NoError(t, svc.SetCertificatePurpose("  "+strings.ToUpper(fp)+"\n", string(truststore.PurposeUserCA)))
+	require.NoError(t, svc.SetCertificatePurpose("  "+strings.ToUpper(fp)+"\n", string(truststore.PurposeAndroidHardware), string(truststore.PurposeUserCA)))
 
 	assert.Equal(t, string(truststore.PurposeUserCA), purposeOf(t, svc, fp))
 	infos, err := svc.ListCertificates()
@@ -1446,7 +1448,7 @@ func TestTrustService_SetCertificatePurpose_KeepsOtherProcessChanges(t *testing.
 	defer other.Close()
 	require.NoError(t, other.SetTags(fp, []string{"from-cli"}))
 
-	require.NoError(t, svc.SetCertificatePurpose(fp, string(truststore.PurposeGeneral)))
+	require.NoError(t, svc.SetCertificatePurpose(fp, string(truststore.PurposeAndroidHardware), string(truststore.PurposeGeneral)))
 
 	require.NoError(t, other.Reload())
 	meta, err := other.Metadata(fp)
@@ -1481,7 +1483,7 @@ func TestTrustService_SetCertificatePurpose_Errors(t *testing.T) {
 			if fp == "" {
 				fp = seeded
 			}
-			require.ErrorIs(t, svc.SetCertificatePurpose(fp, tt.purpose), tt.wantErr)
+			require.ErrorIs(t, svc.SetCertificatePurpose(fp, string(truststore.PurposeAndroidHardware), tt.purpose), tt.wantErr)
 
 			assert.Equal(t, string(truststore.PurposeAndroidHardware), purposeOf(t, svc, seeded))
 			assert.Zero(t, mutations)
@@ -1492,7 +1494,7 @@ func TestTrustService_SetCertificatePurpose_Errors(t *testing.T) {
 
 func TestTrustService_SetCertificatePurpose_NilStore(t *testing.T) {
 	svc := NewTrustService(nil)
-	require.ErrorIs(t, svc.SetCertificatePurpose("abc", string(truststore.PurposeUserCA)), ErrNilTrustStore)
+	require.ErrorIs(t, svc.SetCertificatePurpose("abc", string(truststore.PurposeAndroidHardware), string(truststore.PurposeUserCA)), ErrNilTrustStore)
 }
 
 func TestTrustService_SetCertificatePurpose_PolicyDenied(t *testing.T) {
@@ -1506,7 +1508,7 @@ func TestTrustService_SetCertificatePurpose_PolicyDenied(t *testing.T) {
 	mutations := 0
 	svc.SetOnMutate(func() { mutations++ })
 
-	err := svc.SetCertificatePurpose(fp, string(truststore.PurposeUserCA))
+	err := svc.SetCertificatePurpose(fp, string(truststore.PurposeAndroidHardware), string(truststore.PurposeUserCA))
 
 	var denied *PolicyDeniedError
 	require.ErrorAs(t, err, &denied)
@@ -1528,9 +1530,143 @@ func TestTrustService_SetCertificatePurpose_AuditFailureReturned(t *testing.T) {
 	mutations := 0
 	svc.SetOnMutate(func() { mutations++ })
 
-	require.ErrorIs(t, svc.SetCertificatePurpose(fp, string(truststore.PurposeUserCA)), auditErr)
+	require.ErrorIs(t, svc.SetCertificatePurpose(fp, string(truststore.PurposeAndroidHardware), string(truststore.PurposeUserCA)), auditErr)
 
-	// The store did change, so its consumers must still be told.
-	assert.Equal(t, string(truststore.PurposeUserCA), purposeOf(t, svc, fp))
-	assert.Equal(t, 1, mutations)
+	assert.Equal(t, string(truststore.PurposeAndroidHardware), purposeOf(t, svc, fp), "no change without its record")
+	assert.Zero(t, mutations)
+}
+
+// failingPurposeStore refuses to save a purpose.
+type failingPurposeStore struct {
+	truststore.TrustStore
+	err error
+}
+
+func (f *failingPurposeStore) SetPurpose(string, truststore.CertPurpose) error { return f.err }
+
+func TestTrustService_SetCertificatePurpose_FailedWriteIsRecorded(t *testing.T) {
+	store := &failingPurposeStore{TrustStore: newTestFileStore(t), err: errors.New("disk full")}
+	defer store.Close()
+	svc := NewTrustService(store)
+	fp := seedAndGetFingerprint(t, svc)
+	logger := &recordingAuditLogger{}
+	svc.SetAuditLogger(logger)
+	mutations := 0
+	svc.SetOnMutate(func() { mutations++ })
+
+	require.ErrorIs(t, svc.SetCertificatePurpose(fp, string(truststore.PurposeAndroidHardware), string(truststore.PurposeUserCA)), store.err)
+
+	assert.Zero(t, mutations)
+	require.Len(t, logger.entries, 2)
+	assert.True(t, logger.entries[0].Success)
+	assert.False(t, logger.entries[1].Success)
+	assert.Contains(t, logger.entries[1].Error, "disk full")
+	assert.Equal(t, logger.entries[0].Details, logger.entries[1].Details)
+}
+
+func TestTrustService_SetCertificatePurpose_StaleExpectedPurpose(t *testing.T) {
+	dir := t.TempDir()
+	store, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: dir})
+	require.NoError(t, err)
+	defer store.Close()
+	svc := NewTrustService(store)
+	fp := seedAndGetFingerprint(t, svc)
+	logger := &recordingAuditLogger{}
+	svc.SetAuditLogger(logger)
+	mutations := 0
+	svc.SetOnMutate(func() { mutations++ })
+
+	other, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: dir})
+	require.NoError(t, err)
+	defer other.Close()
+	require.NoError(t, other.SetPurpose(fp, truststore.PurposeSynced))
+
+	err = svc.SetCertificatePurpose(fp, string(truststore.PurposeAndroidHardware), string(truststore.PurposeUserCA))
+
+	require.ErrorIs(t, err, ErrCertPurposeChanged)
+	assert.Equal(t, string(truststore.PurposeSynced), purposeOf(t, svc, fp))
+	assert.Empty(t, logger.entries)
+	assert.Zero(t, mutations)
+}
+
+// TestTrustService_SetCertificatePurpose_Overlapping runs two services, each
+// with its own store on the same files. Every audited change must start at the
+// purpose where the change before it ended.
+func TestTrustService_SetCertificatePurpose_Overlapping(t *testing.T) {
+	dir := t.TempDir()
+	logger := &recordingAuditLogger{}
+	services := make([]*TrustService, 2)
+	for i := range services {
+		store, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: dir})
+		require.NoError(t, err)
+		defer store.Close()
+		services[i] = NewTrustService(store)
+		services[i].SetAuditLogger(logger)
+	}
+	fp := seedAndGetFingerprint(t, services[0])
+
+	purposes := []truststore.CertPurpose{truststore.PurposeUserCA, truststore.PurposeGeneral}
+	var wg sync.WaitGroup
+	for i, svc := range services {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 10 {
+				// Only the change that was shown the current purpose may pass.
+				for _, shown := range []truststore.CertPurpose{truststore.PurposeAndroidHardware, truststore.PurposeUserCA, truststore.PurposeGeneral} {
+					err := svc.SetCertificatePurpose(fp, string(shown), string(purposes[i]))
+					if err != nil {
+						assert.ErrorIs(t, err, ErrCertPurposeChanged)
+					}
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	require.NotEmpty(t, logger.entries)
+	current := string(truststore.PurposeAndroidHardware)
+	for i, entry := range logger.entries {
+		require.Equal(t, current, entry.Details["old_purpose"], "change %d", i)
+		current = entry.Details["new_purpose"].(string)
+	}
+	assert.Equal(t, current, purposeOf(t, services[0], fp))
+}
+
+// TestTrustService_WritesKeepOtherProcessChanges verifies that a write other
+// than a purpose change does not undo a purpose set through another store.
+func TestTrustService_WritesKeepOtherProcessChanges(t *testing.T) {
+	dir := t.TempDir()
+	store, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: dir})
+	require.NoError(t, err)
+	defer store.Close()
+	svc := NewTrustService(store)
+	fp := seedAndGetFingerprint(t, svc)
+	other, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: dir})
+	require.NoError(t, err)
+	defer other.Close()
+	require.NoError(t, other.SetPurpose(fp, truststore.PurposeSynced))
+
+	require.NoError(t, svc.SetBrowserExport(fp, true))
+
+	require.NoError(t, other.Reload())
+	meta, err := other.Metadata(fp)
+	require.NoError(t, err)
+	assert.Equal(t, truststore.PurposeSynced, meta.Purpose)
+	assert.Equal(t, []string{TagBrowserExport}, meta.Tags)
+}
+
+// TestTrustService_LocksTheDefaultStoreFiles verifies that a write locks the
+// directory "xkey trust" uses.
+func TestTrustService_LocksTheDefaultStoreFiles(t *testing.T) {
+	t.Setenv(xhome.EnvHome, t.TempDir())
+	dir := trustStoreDir()
+	require.NotEmpty(t, dir)
+	store, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: dir})
+	require.NoError(t, err)
+	defer store.Close()
+
+	seedAndGetFingerprint(t, NewTrustService(store))
+
+	assert.FileExists(t, filepath.Join(dir, ".lock"))
 }

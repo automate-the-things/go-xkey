@@ -660,7 +660,7 @@ func TestPurposeChangeKeepsSyncedCertificateOut(t *testing.T) {
 	require.ErrorIs(t, err, ErrSecureBrowserNoCerts)
 
 	fp := truststore.Fingerprint(changed)
-	require.NoError(t, svc.trustService.SetCertificatePurpose(fp, string(truststore.PurposeUserCA)))
+	require.NoError(t, svc.trustService.SetCertificatePurpose(fp, string(truststore.PurposeSynced), string(truststore.PurposeUserCA)))
 
 	wantHash := computeTrustHash([]*x509.Certificate{changed})
 	assertStores := func() {
@@ -681,7 +681,7 @@ func TestPurposeChangeKeepsSyncedCertificateOut(t *testing.T) {
 	assertStores()
 
 	// Back to synced: the rebuild takes it out again.
-	require.NoError(t, svc.trustService.SetCertificatePurpose(fp, string(truststore.PurposeSynced)))
+	require.NoError(t, svc.trustService.SetCertificatePurpose(fp, string(truststore.PurposeUserCA), string(truststore.PurposeSynced)))
 	wantHash = computeTrustHash(nil)
 	pems, err := filepath.Glob(filepath.Join(svc.firefoxCertsDir(), "*.pem"))
 	require.NoError(t, err)

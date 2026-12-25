@@ -41,6 +41,7 @@ import (
 
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
+	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	sdkembedded "github.com/jeremyhahn/go-xkms/sdk/go/transport/embedded"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
 	"github.com/spf13/cobra"
@@ -947,6 +948,44 @@ func TestRunTrustClassify_ValidReclassification(t *testing.T) {
 	meta, err := store.Metadata(fp)
 	require.NoError(t, err)
 	assert.Equal(t, truststore.PurposeTPMManufacturer, meta.Purpose)
+}
+
+// TestTrustWrites_ShareTheStoreLock verifies that a local write locks the
+// store files and keeps what another store on them changed.
+func TestTrustWrites_ShareTheStoreLock(t *testing.T) {
+	servicer := newFileTrustServicer(t)
+	dir := viper.GetString("trust.store_path")
+	roots := truststore.LoadEmbeddedRoots(truststore.PurposeAndroidHardware)
+	require.GreaterOrEqual(t, len(roots), 2)
+	require.NoError(t, servicer.store.AddCertificate(roots[0]))
+	require.NoError(t, servicer.store.AddCertificate(roots[1]))
+	fp := truststore.Fingerprint(roots[0])
+
+	other, err := openTrustStore()
+	require.NoError(t, err)
+	defer other.Close()
+	require.NoError(t, other.SetPurpose(fp, truststore.PurposeUserCA))
+
+	_, err = servicer.TrustRootQuarantine(t.Context(), &transport.TrustRootRequest{Fingerprint: truststore.Fingerprint(roots[1])})
+	require.NoError(t, err)
+
+	require.NoError(t, other.Reload())
+	meta, err := other.Metadata(fp)
+	require.NoError(t, err)
+	assert.Equal(t, truststore.PurposeUserCA, meta.Purpose)
+	assert.FileExists(t, filepath.Join(dir, ".lock"))
+}
+
+func TestUpdateTrustStore_UnresolvableHomeErrors(t *testing.T) {
+	servicer := newFileTrustServicer(t)
+	viper.Set("trust.store_path", "")
+	isolateDataDirSources(t)
+	unresolvableXKeyHome(t)
+
+	require.Error(t, updateTrustStore(servicer.store, func() error {
+		t.Error("the change ran")
+		return nil
+	}))
 }
 
 func TestRunTrustClassify_InvalidPurpose(t *testing.T) {
