@@ -56,7 +56,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('App with the setup wizard', () => {
+// The first render of the whole app and the first role queries over all its
+// styles take many seconds on a loaded CI runner. The imports are static, so
+// that time counts in the first test, not in the loading of the file.
+const TEST_TIMEOUT = 60_000;
+/** For each findBy and waitFor, which give up after 1000 ms by default. */
+const SLOW = { timeout: 20_000 };
+
+describe('App with the setup wizard', { timeout: TEST_TIMEOUT }, () => {
   it('keeps the results of onboarding until the user closes the wizard', async () => {
     const state = {
       setup_complete: false, enterprise_mode: true, enterprise_wizard_mode: 'user_onboarding',
@@ -77,19 +84,19 @@ describe('App with the setup wizard', () => {
     });
     const view = render(App);
 
-    await fireEvent.click(await view.findByRole('button', { name: 'Begin Onboarding' }));
-    await fireEvent.input(await view.findByLabelText('Security Officer PIN'), { target: { value: '11223344' } });
+    await fireEvent.click(await view.findByRole('button', { name: 'Begin Onboarding' }, SLOW));
+    await fireEvent.input(await view.findByLabelText('Security Officer PIN', undefined, SLOW), { target: { value: '11223344' } });
     await fireEvent.input(view.getByLabelText('New User PIN'), { target: { value: '55667788' } });
     await fireEvent.input(view.getByLabelText('Confirm User PIN'), { target: { value: '55667788' } });
     await fireEvent.click(view.getByRole('button', { name: 'Next' }));
-    await fireEvent.click(await view.findByRole('button', { name: 'Complete Onboarding' }));
+    await fireEvent.click(await view.findByRole('button', { name: 'Complete Onboarding' }, SLOW));
 
-    expect(await view.findByText('check the audit log')).toBeInTheDocument();
+    expect(await view.findByText('check the audit log', undefined, SLOW)).toBeInTheDocument();
     expect(get(setupComplete)).toBe(true);
     expect(clearClipboard).not.toHaveBeenCalled();
 
     await fireEvent.click(view.getByRole('button', { name: 'Get Started' }));
-    await waitFor(() => expect(view.container.querySelector('.wizard-overlay')).toBeNull());
+    await waitFor(() => expect(view.container.querySelector('.wizard-overlay')).toBeNull(), SLOW);
     expect(clearClipboard).toHaveBeenCalled();
     expect(get(wizardOnboardingChoices).so_pin).toBe('');
     expect(get(wizardState).result).toBeNull();
@@ -105,11 +112,11 @@ describe('App with the setup wizard', () => {
       },
     });
     const view = render(App);
-    expect(await view.findByRole('heading', { name: 'Welcome to xKey' })).toBeInTheDocument();
+    expect(await view.findByRole('heading', { name: 'Welcome to xKey' }, SLOW)).toBeInTheDocument();
 
     emit('setup:completed');
     setResult(done);
-    expect(await view.findByText('check the audit log')).toBeInTheDocument();
+    expect(await view.findByText('check the audit log', undefined, SLOW)).toBeInTheDocument();
     expect(get(setupComplete)).toBe(true);
     expect(view.getByRole('button', { name: 'Get Started' })).toBeInTheDocument();
   });
