@@ -542,6 +542,27 @@ func (s *BarrierService) Unseal(password, strategyID string) (err error) {
 		return s.Initialize(password, strategyID)
 	}
 
+	// The barrier is already open in this process and stores may hold its
+	// backend. A second barrier object over the same storage would take over
+	// the seal state and leave those stores readable after Seal, so check the
+	// credential against the open barrier and keep it.
+	if s.barrier != nil {
+		barrier, base := s.barrier, s.baseBackend
+		verifyErr := s.verifyLiveCredential(password)
+		details := map[string]any{"strategy": string(barrier.ActiveStrategy())}
+		auditErr := s.barrierAuditErr(audit.OpBarrierUnsealed, verifyErr == nil, verifyErr, details)
+		hook, bound := s.postUnsealHook, s.bound
+		s.mu.Unlock()
+		if auditErr != nil {
+			return auditErr
+		}
+		// An earlier pass stopped before it bound the stores.
+		if hook != nil && !bound {
+			return s.bindStores(barrier, base, "post-unseal hook", hook)
+		}
+		return nil
+	}
+
 	strategy, stratErr := s.assembleStrategy(strategyID)
 	if stratErr != nil {
 		s.log.Error("barrier: strategy unavailable for unseal",
@@ -610,6 +631,93 @@ func (s *BarrierService) Unseal(password, strategyID string) (err error) {
 	}
 	s.notifySealState()
 	return nil
+}
+
+// verifyLiveCredential checks password against the open barrier without
+// changing its state. The caller must hold s.mu.
+func (s *BarrierService) verifyLiveCredential(password string) (err error) {
+	ctx := s.context()
+	creds, err := xkms.CredentialsFor(ctx, []byte(password))
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if creds.Secret != nil {
+			err = errors.Join(err, creds.Secret.Destroy())
+		}
+	}()
+	return s.barrier.VerifyCredentials(ctx, creds)
+}
+
+// holdsBarrier reports whether this process holds a barrier object, open or
+// sealed, over storage that still has its root key or cannot be asked for it.
+func (s *BarrierService) holdsBarrier() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.barrier == nil {
+		return false
+	}
+	dir, err := s.findRootKey()
+	return err != nil || dir != ""
+}
+
+// persistedStrategy returns the strategy that the stored root key was sealed
+// with, or "" when it cannot be read.
+func (s *BarrierService) persistedStrategy() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ctx := s.context()
+	if s.barrier != nil {
+		return string(s.barrier.PersistedStrategy(ctx))
+	}
+	dir, err := s.barrierDir()
+	if err != nil {
+		return ""
+	}
+	base, err := s.createBaseBackend(dir)
+	if err != nil {
+		return ""
+	}
+	defer func() {
+		if closeErr := base.Close(); closeErr != nil {
+			s.log.Warn("barrier: failed to close base backend after strategy lookup", "error", closeErr)
+		}
+	}()
+	// Reading the stored strategy needs no strategy of its own; the
+	// constructor asks for one.
+	strategy := xkms.NewSoftwareSealStrategy()
+	barrier, err := xkms.NewBarrier(s.log, base, xkms.BarrierConfig{
+		RootKeyPath:     barrierRootKeyPath,
+		PreferenceOrder: []xkms.StrategyID{strategy.ID()},
+	}, strategy)
+	if err != nil {
+		return ""
+	}
+	return string(barrier.PersistedStrategy(ctx))
+}
+
+// fallbackMarkPath names the file that records a barrier made with another
+// strategy than the operator asked for. It lies next to the barrier storage.
+// It is empty, and names no file, while that storage has no usable directory.
+func (s *BarrierService) fallbackMarkPath() string {
+	dir, err := s.barrierDir()
+	if err != nil {
+		return ""
+	}
+	return dir + ".fallback"
+}
+
+// markFallback records that setup itself made the barrier with another
+// strategy than the one asked for, so that a later run opens it as it is.
+func (s *BarrierService) markFallback() error {
+	return os.WriteFile(s.fallbackMarkPath(), nil, 0600)
+}
+
+// madeByFallback reports whether markFallback was called for this storage, in
+// this process or an earlier one.
+func (s *BarrierService) madeByFallback() bool {
+	_, err := os.Stat(s.fallbackMarkPath())
+	return err == nil
 }
 
 // Seal transitions the barrier to the sealed state, zeroing the data
@@ -873,12 +981,17 @@ func (s *BarrierService) findRootKey() (string, error) {
 	return dir, nil
 }
 
+// lookUpRootKey is findRootKey for a caller that does not hold s.mu.
+func (s *BarrierService) lookUpRootKey() (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.findRootKey()
+}
+
 // rootKeyAbsent reports whether it is certain that no root key exists. While
 // the directory or its storage cannot be read, that is not known.
 func (s *BarrierService) rootKeyAbsent() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	dir, err := s.findRootKey()
+	dir, err := s.lookUpRootKey()
 	return err == nil && dir == ""
 }
 
@@ -888,9 +1001,7 @@ func (s *BarrierService) rootKeyStateError() error {
 	if s.IsUnsealed() {
 		return nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, err := s.findRootKey()
+	_, err := s.lookUpRootKey()
 	return err
 }
 
@@ -898,9 +1009,7 @@ func (s *BarrierService) rootKeyStateError() error {
 // empty string if there is none or the directory cannot be used. This method
 // must be called without holding s.mu.
 func (s *BarrierService) checkInitialized() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	dir, err := s.findRootKey()
+	dir, err := s.lookUpRootKey()
 	if err != nil {
 		s.log.Warn("barrier: root key state unknown", "error", err)
 	}
@@ -913,8 +1022,11 @@ func (s *BarrierService) checkInitialized() string {
 // found, and the error of a backend that cannot be opened or asked: the key
 // can exist then. The caller holds s.mu.
 func (s *BarrierService) probeRootKey(dir string) (bool, error) {
-	if _, err := os.Stat(dir); os.IsNotExist(err) {
-		return false, nil
+	if _, err := os.Stat(dir); err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
 	}
 	base, err := s.createBaseBackend(dir)
 	if err != nil {

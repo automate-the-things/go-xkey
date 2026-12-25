@@ -31,12 +31,19 @@ import (
 // stored: the data directory cannot be used, or the store in it not opened.
 var errLoginStoreUnavailable = errors.New("gui: login store unavailable")
 
+// errNoLoginStore is returned for a write to a login token store that does not
+// exist: `xkey auth login` creates it, the GUI never does.
+var errNoLoginStore = errors.New("gui: no login token store; run `xkey auth login` first")
+
 // loginStore is the login token store in the data directory, the one
 // `xkey auth login` writes. Each use finds the directory again, so a login is
-// found as soon as the directory is usable: after an unlock or a repair. A
-// read never creates the store, and finds no login where there is none; when
-// that cannot be found out it returns errLoginStoreUnavailable, so that no
-// server call goes out without the login it should present.
+// found as soon as the directory is usable: after an unlock or a repair.
+//
+// Opening the store creates its directory below the data directory, which must
+// stay empty until setup has put its storage there, so it is opened only once
+// it exists; until then it holds no login. When that cannot be found out, each
+// use returns errLoginStoreUnavailable, so that no server call goes out
+// without the login it should present.
 type loginStore struct {
 	resolve func() (string, error) // finds the data directory
 
@@ -47,8 +54,8 @@ type loginStore struct {
 
 var _ tokenstore.TokenStore = (*loginStore)(nil)
 
-// open returns the store, or nil when there is none and create is false.
-func (l *loginStore) open(create bool) (*tokenstore.FileStore, error) {
+// open returns the store, or nil when its directory does not exist.
+func (l *loginStore) open() (*tokenstore.FileStore, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closed {
@@ -67,7 +74,7 @@ func (l *loginStore) open(create bool) (*tokenstore.FileStore, error) {
 	if l.store != nil {
 		return l.store, nil
 	}
-	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) && !create {
+	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
 	store, err := tokenstore.Open(dir)
@@ -80,7 +87,7 @@ func (l *loginStore) open(create bool) (*tokenstore.FileStore, error) {
 
 // Load returns the login stored for serverURL.
 func (l *loginStore) Load(ctx context.Context, serverURL string) (*tokenstore.TokenEntry, error) {
-	store, err := l.open(false)
+	store, err := l.open()
 	if err != nil {
 		return nil, err
 	}
@@ -92,25 +99,28 @@ func (l *loginStore) Load(ctx context.Context, serverURL string) (*tokenstore.To
 
 // List returns the stored logins.
 func (l *loginStore) List(ctx context.Context) ([]*tokenstore.TokenEntry, error) {
-	store, err := l.open(false)
+	store, err := l.open()
 	if err != nil || store == nil {
 		return nil, err
 	}
 	return store.List(ctx)
 }
 
-// Save stores a login, and creates the store when there is none.
+// Save stores a login in the store when there is one.
 func (l *loginStore) Save(ctx context.Context, entry *tokenstore.TokenEntry) error {
-	store, err := l.open(true)
+	store, err := l.open()
 	if err != nil {
 		return err
+	}
+	if store == nil {
+		return errNoLoginStore
 	}
 	return store.Save(ctx, entry)
 }
 
 // Delete removes the login stored for serverURL.
 func (l *loginStore) Delete(ctx context.Context, serverURL string) error {
-	store, err := l.open(false)
+	store, err := l.open()
 	if err != nil {
 		return err
 	}

@@ -304,6 +304,58 @@ func TestBarrierService_UnsealAfterInitialize(t *testing.T) {
 	assert.True(t, svc.IsUnsealed(), "barrier should be unsealed after Unseal()")
 }
 
+func TestBarrierService_UnsealWhileOpenKeepsBarrier(t *testing.T) {
+	const password = "barrier-credential"
+	svc := NewBarrierService(t.TempDir(), slog.Default())
+	require.NoError(t, svc.Initialize(password, "passphrase"))
+	live, store := svc.GetBarrier(), svc.GetBackend()
+	require.NoError(t, store.Put(t.Context(), "item", []byte("value")))
+
+	require.Error(t, svc.Unseal("wrong-credential", "passphrase"))
+	assert.True(t, svc.IsUnsealed(), "a wrong credential must not seal the open barrier")
+
+	// The stores are bound once, by the first pass that has the hook.
+	hooks := 0
+	svc.SetPostUnsealHook(func() error { hooks++; return nil })
+	require.NoError(t, svc.Unseal(password, "passphrase"))
+	require.NoError(t, svc.Unseal(password, "passphrase"))
+	assert.Equal(t, 1, hooks)
+	assert.Same(t, live, svc.GetBarrier())
+
+	require.NoError(t, svc.Seal())
+	_, err := store.Get(t.Context(), "item")
+	assert.Error(t, err)
+}
+
+func TestBarrierService_UnsealUnknownRootKeyState(t *testing.T) {
+	svc := NewBarrierService(t.TempDir(), slog.Default())
+	require.NoError(t, svc.Initialize("barrier-credential", "passphrase"))
+	require.NoError(t, svc.Seal())
+
+	next := NewBarrierService(svc.configDir, slog.Default())
+	errBackend := errors.New("backend cannot be opened")
+	next.SetBaseBackendFactory(func(string) (xkms.StorageBackend, error) { return nil, errBackend })
+	require.ErrorIs(t, next.Unseal("barrier-credential", "passphrase"), errBackend)
+
+	// A path below a file cannot be looked at.
+	file := filepath.Join(svc.storageDir(), "file")
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+	found, err := next.probeRootKey(filepath.Join(file, "barrier"))
+	require.Error(t, err)
+	assert.False(t, found)
+}
+
+func TestBarrierService_PersistedStrategy(t *testing.T) {
+	svc := NewBarrierService(t.TempDir(), slog.Default())
+	require.NoError(t, svc.Initialize("barrier-credential", "passphrase"))
+	assert.Equal(t, "passphrase", svc.persistedStrategy())
+
+	next := NewBarrierService(svc.configDir, slog.Default())
+	assert.Equal(t, "passphrase", next.persistedStrategy())
+	next.SetBaseBackendFactory(func(string) (xkms.StorageBackend, error) { return nil, errors.New("no backend") })
+	assert.Empty(t, next.persistedStrategy())
+}
+
 func TestBarrierService_Unseal_TransparentInit(t *testing.T) {
 	svc := newTestBarrierService(t)
 

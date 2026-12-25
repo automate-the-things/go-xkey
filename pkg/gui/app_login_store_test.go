@@ -439,6 +439,7 @@ func TestLoginStore_OffTheVolume(t *testing.T) {
 			auth, kept := filepath.Join(home, "data", "auth"), filepath.Join(home, "kept")
 			entry := &tokenstore.TokenEntry{ServerURL: loginStoreServer, Token: "saved", ExpiresAt: time.Now().Add(time.Hour)}
 			used := &loginStore{resolve: dataDir}
+			saveLoginIn(t, filepath.Join(home, "data"), "saved")
 			require.NoError(t, used.Save(t.Context(), entry))
 			require.NoError(t, os.Rename(auth, kept))
 
@@ -500,8 +501,8 @@ func TestApp_RepairedDataDirectory_FindsTheLogin(t *testing.T) {
 	requireLogin(t, app, "repaired")
 }
 
-// The store reports a directory that cannot be used to a writer, makes itself
-// for the first login, and stays closed.
+// The store reports a directory that cannot be used to a writer, is never made
+// by one, and stays closed.
 func TestLoginStore_Writes(t *testing.T) {
 	dir, unusable := t.TempDir(), errors.New("unusable")
 	resolveErr := unusable
@@ -512,7 +513,9 @@ func TestLoginStore_Writes(t *testing.T) {
 
 	resolveErr = nil
 	assert.ErrorIs(t, store.Delete(t.Context(), loginStoreServer), tokenstore.ErrTokenNotFound)
+	assert.ErrorIs(t, store.Save(t.Context(), entry), errNoLoginStore)
 	assert.NoDirExists(t, filepath.Join(dir, "auth"))
+	saveLoginIn(t, dir, "other")
 	require.NoError(t, store.Save(t.Context(), entry))
 	loaded, err := store.Load(t.Context(), loginStoreServer)
 	require.NoError(t, err)
@@ -651,13 +654,10 @@ func TestApp_WarnDataLeftInHome_OffTheVolume(t *testing.T) {
 				require.NoError(t, err)
 				t.Setenv("XKEY_HOME", filepath.Join(root, "home"))
 				fakeMountedHome(t, true, nil)
-				entry := &tokenstore.TokenEntry{ServerURL: loginStoreServer, Token: "saved", ExpiresAt: time.Now().Add(time.Hour)}
 				for _, dir := range []string{"home/data", "home/moved"} {
 					dir = filepath.Join(root, dir)
 					require.NoError(t, os.MkdirAll(dir, 0700))
-					store := &loginStore{resolve: func() (string, error) { return dir, nil }}
-					require.NoError(t, store.Save(t.Context(), entry))
-					require.NoError(t, store.Close())
+					saveLoginIn(t, dir, "saved")
 				}
 				dir := filepath.Join(root, off)
 				if link {

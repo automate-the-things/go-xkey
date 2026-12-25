@@ -3526,6 +3526,7 @@ func (a *App) startup(ctx context.Context) {
 		// First run: wizard mode, no data dir init.
 		// The wizard will trigger initializeDataDir() after LUKS decision.
 		a.log.Info("first run detected, waiting for setup wizard")
+		a.startupUnfinishedOnboarding()
 	}
 
 	// Auto-connect to server if configured.
@@ -3552,7 +3553,7 @@ func (a *App) autoConnect(cfg GUIConfig) {
 	if !a.autoConnectPending {
 		return
 	}
-	_, err := a.loginTokens.open(false)
+	_, err := a.loginTokens.open()
 	if err == nil {
 		_, err = a.connectionService.Connect(
 			cfg.ServerProtocol,
@@ -3570,6 +3571,22 @@ func (a *App) autoConnect(cfg GUIConfig) {
 	if err != nil {
 		a.log.Warn("auto-connect failed", "error", err)
 	}
+}
+
+// startupUnfinishedOnboarding opens the PIN service for an installation that
+// is provisioned and not complete: user onboarding verifies the SO PIN before
+// it does anything else. Any other first run opens it in the wizard, after
+// the storage decision.
+func (a *App) startupUnfinishedOnboarding() {
+	if !config.IsEnterpriseMode(a.configDirPath) {
+		return
+	}
+	// Do not write beneath the mount point of a locked volume.
+	if err := a.storageService.RequireUnlocked(); err != nil {
+		a.log.Warn("PIN service not opened for user onboarding", "error", err)
+		return
+	}
+	a.openPINServiceEarly()
 }
 
 // startupReturningUser handles the startup sequence for a user who has
@@ -3650,7 +3667,7 @@ func (a *App) startupOnVolume(ctx context.Context) {
 			return // no barrier dialog: the window shows the error
 		}
 		a.config.StorageType = "barrier" // this session only
-		a.initLockedPINService()
+		a.openPINServiceEarly()
 		a.EmitEvent(events.NewEvent(events.EventBarrierLocked, nil))
 		return
 	}
@@ -3765,7 +3782,10 @@ func (a *App) startupOnVolume(ctx context.Context) {
 		} else {
 			a.log.Info("barrier sealed, deferring data directory init until unseal")
 		}
-		a.initLockedPINService()
+		// Resolve the data directory path so the PIN service can find
+		// its dedicated pin/ subtree. This does NOT initialize any
+		// barrier-dependent stores.
+		a.openPINServiceEarly()
 		// Emit locked event so the frontend shows the unlock/password dialog.
 		a.EmitEvent(events.NewEvent(events.EventBarrierLocked, nil))
 		return
@@ -3795,10 +3815,9 @@ func (a *App) startupOnVolume(ctx context.Context) {
 	a.appLockService.AutoUnlock()
 }
 
-// initLockedPINService starts the PIN service before the barrier is unsealed.
-// It resolves the data directory path, so that the service finds its dedicated
-// pin/ subtree, and initializes no barrier-dependent store.
-func (a *App) initLockedPINService() {
+// openPINServiceEarly resolves the data directory path and opens the PIN
+// service in its own pin/ subtree. It opens no store behind the barrier.
+func (a *App) openPINServiceEarly() {
 	if a.dataDir == "" {
 		if dir, err := unlockedDataDir(a.storageService); err == nil {
 			a.dataDir = dir
