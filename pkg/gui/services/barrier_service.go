@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -854,7 +855,7 @@ func (s *BarrierService) barrierDir() (string, error) {
 
 // findRootKey probes barrierDir() for an existing root key. It returns the
 // directory where the root key was found, an empty string if there is none,
-// or the error of a directory that cannot be used.
+// or the error of a directory that cannot be used. The caller holds s.mu.
 func (s *BarrierService) findRootKey() (string, error) {
 	dir, err := s.barrierDir()
 	if err != nil {
@@ -870,6 +871,8 @@ func (s *BarrierService) findRootKey() (string, error) {
 // rootKeyAbsent reports whether it is certain that no root key exists. While
 // the directory or its storage cannot be read, that is not known.
 func (s *BarrierService) rootKeyAbsent() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	dir, err := s.findRootKey()
 	return err == nil && dir == ""
 }
@@ -880,14 +883,18 @@ func (s *BarrierService) rootKeyStateError() error {
 	if s.IsUnsealed() {
 		return nil
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	_, err := s.findRootKey()
 	return err
 }
 
 // checkInitialized returns the directory where the root key was found, or an
 // empty string if there is none or the directory cannot be used. This method
-// is safe to call without holding s.mu as it writes nothing to the barrier.
+// must be called without holding s.mu.
 func (s *BarrierService) checkInitialized() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	dir, err := s.findRootKey()
 	if err != nil {
 		s.log.Warn("barrier: root key state unknown", "error", err)
@@ -899,17 +906,23 @@ func (s *BarrierService) checkInitialized() string {
 // directory by creating a temporary storage backend and querying for the
 // key. It returns false when the directory does not exist or the key is not
 // found, and the error of a backend that cannot be opened or asked: the key
-// can exist then.
+// can exist then. The caller holds s.mu.
 func (s *BarrierService) probeRootKey(dir string) (bool, error) {
 	if _, err := os.Stat(dir); os.IsNotExist(err) {
 		return false, nil
 	}
 	base, err := s.createBaseBackend(dir)
 	if err != nil {
-		// The engine refuses a directory that holds only files of others,
-		// as plain storage has them: no barrier was made there.
-		if holdsNoEngineData(dir) {
+		// The file engine refuses a directory that holds only files of
+		// others, as plain storage has them: no barrier was made there. Any
+		// other error, a lock held elsewhere among them, proves nothing.
+		if isForeignDirError(err) && holdsNoEngineData(dir) {
 			return false, nil
+		}
+		// A barrier of this process, sealed or not, keeps its storage open,
+		// and Pebble opens a directory once.
+		if s.baseBackend != nil && strings.HasSuffix(err.Error(), ownLockErrorText) {
+			return s.baseBackend.Exists(context.Background(), barrierRootKeyPath)
 		}
 		return false, err
 	}
@@ -928,6 +941,28 @@ const (
 	engineFilePrefix = ".qrdb-"
 	engineLockFile   = ".qrdb-file-lock"
 )
+
+// foreignDirErrorType is the type of the error with which the go-qrdb file
+// engine refuses a directory that is not empty and has no format file. The SDK
+// does not export it, so it is known by its name: were it renamed, the state of
+// such a directory would be unknown, and never taken for one without a barrier.
+const foreignDirErrorType = "*file.FormatMarkerMissingError"
+
+// ownLockErrorText ends the error of Pebble for a directory that this process
+// has open already. It has no type or sentinel of its own; without a match the
+// state is unknown.
+const ownLockErrorText = "lock held by current process"
+
+// isForeignDirError reports whether err is or wraps the file engine's refusal
+// of a directory it did not make.
+func isForeignDirError(err error) bool {
+	for ; err != nil; err = errors.Unwrap(err) {
+		if fmt.Sprintf("%T", err) == foreignDirErrorType {
+			return true
+		}
+	}
+	return false
+}
 
 // holdsNoEngineData reports whether it is certain that dir has files, but none
 // of the go-qrdb file engine: neither its own files, nor its record

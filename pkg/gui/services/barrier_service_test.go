@@ -700,6 +700,54 @@ func TestBarrierService_RootKeyStateUnknown(t *testing.T) {
 	}
 }
 
+// A Pebble directory that is held open has none of the file engine's files, but
+// can hold the root key: the refused open is an error, and no pairing key is
+// written in plain text.
+func TestBarrierService_RootKeyState_PebbleDirectoryHeldOpen(t *testing.T) {
+	const password = "held-open-pw"
+	dir := t.TempDir()
+	openPebble := func(path string) (xkms.StorageBackend, error) {
+		return xkms.StorageOpenEngine(xkms.StorageEngineConfig{Kind: "pebble", Path: path})
+	}
+	var where string
+	var holder xkms.StorageBackend
+	made := NewBarrierService(dir, slog.Default())
+	made.SetBaseBackendFactory(func(path string) (xkms.StorageBackend, error) {
+		base, err := openPebble(path)
+		if err == nil {
+			where, holder = path, base
+		}
+		return base, err
+	})
+	require.NoError(t, made.Initialize(password, "passphrase"))
+	require.NoError(t, made.Seal())
+	assert.True(t, made.IsInitialized(), "the holder knows its sealed barrier")
+	assert.False(t, made.rootKeyAbsent())
+	assert.NoError(t, made.rootKeyStateError())
+	info := made.GetSealInfo()
+	assert.NoError(t, info.ProbeErr)
+	assert.True(t, info.Initialized)
+	assert.True(t, info.Sealed)
+	require.NoError(t, made.Unseal(password, "passphrase"))
+
+	svc := NewBarrierService(dir, slog.Default())
+	svc.SetBaseBackendFactory(openPebble)
+	require.True(t, holdsNoEngineData(where), "precondition: no file of the file engine")
+	assert.Error(t, svc.GetSealInfo().ProbeErr)
+	assert.False(t, svc.rootKeyAbsent())
+	assert.Error(t, svc.rootKeyStateError())
+	phone := NewPhoneService()
+	phone.SetBarrierService(svc)
+	key, err := phone.sealOrWarnLocalNoiseKey("phone", []byte("key"))
+	assert.ErrorIs(t, err, ErrPhoneBarrierRequired)
+	assert.Empty(t, key)
+
+	require.NoError(t, made.Seal())
+	require.NoError(t, holder.Close())
+	assert.NoError(t, svc.GetSealInfo().ProbeErr)
+	assert.True(t, svc.IsInitialized())
+}
+
 // Files of plain storage are no barrier in an unknown state; traces of the
 // storage engine without its format file are.
 func TestBarrierService_RootKeyState_DirectoryWithoutTheFormatFile(t *testing.T) {
