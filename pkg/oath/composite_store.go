@@ -16,6 +16,7 @@ package oath
 import (
 	"context"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -35,6 +36,27 @@ type CompositeStore struct {
 	mu           sync.RWMutex
 	stores       map[string]Store // backendID -> store
 	defaultStore string           // used for Add when BackendID is empty
+}
+
+// partition is a store whose data other programs change too, under a lock file
+// that all of them take.
+type partition interface {
+	Store
+
+	// lockFilePath names the lock file, "" when the store has none.
+	lockFilePath() string
+
+	// lockForAdd locks the store and makes get and add use what is saved now.
+	// With fileLocked the caller has the lock file already.
+	lockForAdd(fileLocked bool) (unlock func(), err error)
+
+	get(idOrName string) (*Credential, error)
+	add(ctx context.Context, cred *Credential) error
+}
+
+// contextAdder is a store that asks ctx just before it writes.
+type contextAdder interface {
+	addContext(ctx context.Context, cred *Credential) error
 }
 
 // NewCompositeStore creates a CompositeStore with the given default store ID.
@@ -74,12 +96,13 @@ func (c *CompositeStore) Add(cred *Credential) error {
 }
 
 // AddContext is Add for a credential that must not be written once ctx has
-// ended. A store that has an AddContext of its own asks ctx just before it
-// writes; for any other store ctx is asked before the credential goes to it.
+// ended: it then returns the error of ctx, and no store has changed. The stores
+// of this package ask ctx just before they write; for any other store it is
+// asked before the credential goes to it.
 func (c *CompositeStore) AddContext(ctx context.Context, cred *Credential) error {
 	// The write lock spans the duplicate check and the insertion, so two
 	// concurrent Adds of one ID or name to different backends cannot both
-	// pass the check.
+	// pass the check. The lock files do the same between two composites.
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -94,21 +117,32 @@ func (c *CompositeStore) AddContext(ctx context.Context, cred *Credential) error
 		return &BackendError{Err: ErrStoreNotFound, BackendID: backendID}
 	}
 
+	partitions, unlock, err := c.lockPartitions()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	// Get and Delete look a credential up by ID or name across every
 	// backend, so an ID or name may be held by only one of them.
-	if err := c.checkDuplicate(cred); err != nil {
+	if err := c.checkDuplicate(cred, partitions); err != nil {
 		return err
 	}
 
-	if adder, ok := store.(interface {
-		AddContext(ctx context.Context, cred *Credential) error
-	}); ok {
-		return adder.AddContext(ctx, cred)
+	partition, ok := partitions[backendID]
+	if !ok {
+		if adder, ok := store.(contextAdder); ok {
+			return adder.addContext(ctx, cred)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return store.Add(cred)
 	}
-	if err := ctx.Err(); err != nil {
+	if err := cred.Validate(); err != nil {
 		return err
 	}
-	return store.Add(cred)
+	return partition.add(ctx, cred)
 }
 
 // Get searches all registered stores for a credential matching the given
@@ -145,6 +179,7 @@ func (c *CompositeStore) List() ([]*Credential, error) {
 	for backendID, store := range c.stores {
 		creds, err := store.List()
 		if err != nil {
+			destroyAll(all)
 			return nil, err
 		}
 		for _, cred := range creds {
@@ -169,12 +204,34 @@ func (c *CompositeStore) Update(cred *Credential) error {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
+	store, err := c.route(cred)
+	if err != nil {
+		return err
+	}
+	return store.Update(cred)
+}
+
+// UseCounter routes the credential to its store as Update does.
+func (c *CompositeStore) UseCounter(cred *Credential) error {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	store, err := c.route(cred)
+	if err != nil {
+		return err
+	}
+	return store.UseCounter(cred)
+}
+
+// route returns the store that owns cred, and sets cred.BackendID when it is
+// empty. Must be called with at least a read lock held.
+func (c *CompositeStore) route(cred *Credential) (Store, error) {
 	backendID := cred.BackendID
 	if backendID == "" {
 		// Find which store owns this credential.
 		found, err := c.findOwner(cred.ID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		backendID = found
 		cred.BackendID = backendID
@@ -182,10 +239,9 @@ func (c *CompositeStore) Update(cred *Credential) error {
 
 	store, ok := c.stores[backendID]
 	if !ok {
-		return &BackendError{Err: ErrStoreNotFound, BackendID: backendID}
+		return nil, &BackendError{Err: ErrStoreNotFound, BackendID: backendID}
 	}
-
-	return store.Update(cred)
+	return store, nil
 }
 
 // Delete searches all registered stores and deletes the first credential
@@ -228,8 +284,9 @@ func (c *CompositeStore) Close() error {
 // the backendID that owns it. Must be called with at least a read lock held.
 func (c *CompositeStore) findOwner(idOrName string) (string, error) {
 	for backendID, store := range c.stores {
-		_, err := store.Get(idOrName)
+		cred, err := store.Get(idOrName)
 		if err == nil {
+			cred.Destroy()
 			return backendID, nil
 		}
 		if !errors.Is(err, ErrCredentialNotFound) {
@@ -239,19 +296,68 @@ func (c *CompositeStore) findOwner(idOrName string) (string, error) {
 	return "", ErrCredentialNotFound
 }
 
+// lockPartitions locks every partition for one change and returns them by
+// backend ID. The other stores have no lock file and are not among them.
+// All programs take the lock files in the order of their paths, so none waits
+// for a file while it holds one that comes later. Callers must hold c.mu.
+func (c *CompositeStore) lockPartitions() (map[string]partition, func(), error) {
+	partitions := make(map[string]partition, len(c.stores))
+	var order []partition
+	for backendID, store := range c.stores {
+		p, ok := store.(partition)
+		if !ok || p.lockFilePath() == "" {
+			continue
+		}
+		partitions[backendID] = p
+		// One store may be registered for several backends.
+		if !slices.Contains(order, p) {
+			order = append(order, p)
+		}
+	}
+	slices.SortFunc(order, func(a, b partition) int {
+		return strings.Compare(a.lockFilePath(), b.lockFilePath())
+	})
+
+	unlocks := make([]func(), 0, len(order))
+	unlockAll := func() {
+		for _, unlock := range slices.Backward(unlocks) {
+			unlock()
+		}
+	}
+	for i, p := range order {
+		// Two stores on one file share its lock.
+		fileLocked := i > 0 && order[i-1].lockFilePath() == p.lockFilePath()
+		unlock, err := p.lockForAdd(fileLocked)
+		if err != nil {
+			unlockAll()
+			return nil, nil, err
+		}
+		unlocks = append(unlocks, unlock)
+	}
+	return partitions, unlockAll, nil
+}
+
 // checkDuplicate returns ErrCredentialExists when any registered store
-// already holds a credential with cred's ID or name. Callers must hold c.mu.
-func (c *CompositeStore) checkDuplicate(cred *Credential) error {
+// already holds a credential with cred's ID or name. Callers must hold c.mu
+// and the locks of partitions.
+func (c *CompositeStore) checkDuplicate(cred *Credential, partitions map[string]partition) error {
 	for _, key := range []string{cred.ID, cred.Name} {
 		if key == "" {
 			continue
 		}
-		_, err := c.findOwner(key)
-		if err == nil {
-			return ErrCredentialExists
-		}
-		if !errors.Is(err, ErrCredentialNotFound) {
-			return err
+		for backendID, store := range c.stores {
+			get := store.Get
+			if p, ok := partitions[backendID]; ok {
+				get = p.get
+			}
+			found, err := get(key)
+			if err == nil {
+				found.Destroy()
+				return ErrCredentialExists
+			}
+			if !errors.Is(err, ErrCredentialNotFound) {
+				return err
+			}
 		}
 	}
 	return nil

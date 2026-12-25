@@ -452,6 +452,99 @@ func TestImporter_Import_OverwriteWritesOnce(t *testing.T) {
 	}
 }
 
+// TestImporter_Import_EntryNamedLikeID imports an entry into a store that
+// holds another entry whose name is the ID of the imported one. The store's
+// Get also finds an entry by its name, but the two are not duplicates.
+func TestImporter_Import_EntryNamedLikeID(t *testing.T) {
+	id := xkms.GenerateStaticPasswordID("Entry1", "")
+	for name, opts := range map[string]ImportOptions{
+		"no option": {},
+		"skip":      {SkipDuplicates: true},
+		"overwrite": {OverwriteDuplicates: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts.FilePath = filepath.Join(t.TempDir(), "test.csv")
+			content := "\"Title\",\"Username\",\"Password\"\n\"Entry1\",\"user1\",\"new-secret\"\n"
+			if err := os.WriteFile(opts.FilePath, []byte(content), 0600); err != nil {
+				t.Fatalf("Failed to write test file: %v", err)
+			}
+			store := newTestPasswordStore(t, xkms.NewStorageMemory())
+			// Read-only, so that taking it for the duplicate is refused.
+			if err := store.Add(&xkms.StaticPassword{
+				Name: id, FolderPath: "other", Password: "other-secret", ReadOnly: true,
+			}); err != nil {
+				t.Fatalf("Add() error = %v", err)
+			}
+
+			result, err := NewImporter(store).Import(t.Context(), &opts)
+			if err != nil {
+				t.Fatalf("Import() error = %v", err)
+			}
+			if result.Imported != 1 || result.Skipped != 0 || result.Failed != 0 {
+				t.Errorf("result = %+v, want one imported entry", result)
+			}
+
+			all, err := store.List()
+			if err != nil {
+				t.Fatalf("List() error = %v", err)
+			}
+			secrets := make(map[string]string, len(all))
+			for _, pw := range all {
+				secrets[pw.Name] = pw.Password
+			}
+			if len(all) != 2 || secrets["Entry1"] != "new-secret" || secrets[id] != "other-secret" {
+				t.Errorf("store holds %d entries, want the imported one and the other one unchanged", len(all))
+			}
+		})
+	}
+}
+
+// readOnlyAfterGetStore is a real store in which an entry becomes read-only
+// right after Get has read it.
+type readOnlyAfterGetStore struct {
+	xkms.StaticPasswordStore
+}
+
+func (s *readOnlyAfterGetStore) Get(idOrName string) (*xkms.StaticPassword, error) {
+	found, err := s.StaticPasswordStore.Get(idOrName)
+	if err != nil {
+		return nil, err
+	}
+	locked := *found
+	locked.ReadOnly = true
+	return found, s.Update(&locked)
+}
+
+func TestImporter_Import_EntryBecomesReadOnlyAfterLookup(t *testing.T) {
+	filePath := filepath.Join(t.TempDir(), "test.csv")
+	content := "\"Title\",\"Username\",\"Password\"\n\"Entry1\",\"user1\",\"new-secret\"\n"
+	if err := os.WriteFile(filePath, []byte(content), 0600); err != nil {
+		t.Fatalf("Failed to write test file: %v", err)
+	}
+	store := newTestPasswordStore(t, xkms.NewStorageMemory())
+	if err := store.Add(&xkms.StaticPassword{Name: "Entry1", Password: "old-secret"}); err != nil {
+		t.Fatalf("Add() error = %v", err)
+	}
+
+	result, err := NewImporter(&readOnlyAfterGetStore{store}).Import(t.Context(), &ImportOptions{
+		FilePath: filePath, OverwriteDuplicates: true,
+	})
+	if err != nil {
+		t.Fatalf("Import() error = %v", err)
+	}
+	if result.Imported != 0 || result.Failed != 1 || len(result.Errors) != 1 ||
+		result.Errors[0].Error != ErrReadOnlyEntry.Error() {
+		t.Errorf("result = %+v, want one failure with %q", result, ErrReadOnlyEntry)
+	}
+	all, err := store.List()
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	if len(all) != 1 || all[0].Password != "old-secret" || !all[0].ReadOnly {
+		t.Errorf("store holds %d entries, want the old secret in one read-only entry", len(all))
+	}
+}
+
 func TestImporter_Import_DuplicateError(t *testing.T) {
 	content := `"Title","Username","Password"
 "Entry1","user1","pass1"

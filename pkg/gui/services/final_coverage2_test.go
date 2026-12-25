@@ -264,11 +264,12 @@ func (s *f2EmptyOATHStore) Add(c *oath.Credential) error { return errors.New("no
 func (s *f2EmptyOATHStore) Get(id string) (*oath.Credential, error) {
 	return nil, errors.New("not found")
 }
-func (s *f2EmptyOATHStore) List() ([]*oath.Credential, error) { return nil, nil }
-func (s *f2EmptyOATHStore) Update(c *oath.Credential) error   { return errors.New("not found") }
-func (s *f2EmptyOATHStore) Delete(id string) error            { return errors.New("not found") }
-func (s *f2EmptyOATHStore) Close() error                      { return nil }
-func (s *f2EmptyOATHStore) Validate(c *oath.Credential) error { return nil }
+func (s *f2EmptyOATHStore) List() ([]*oath.Credential, error)   { return nil, nil }
+func (s *f2EmptyOATHStore) Update(c *oath.Credential) error     { return errors.New("not found") }
+func (s *f2EmptyOATHStore) UseCounter(c *oath.Credential) error { return errors.New("not found") }
+func (s *f2EmptyOATHStore) Delete(id string) error              { return errors.New("not found") }
+func (s *f2EmptyOATHStore) Close() error                        { return nil }
+func (s *f2EmptyOATHStore) Validate(c *oath.Credential) error   { return nil }
 
 func TestFinal2_OATH_GenerateTOTP_NotFound(t *testing.T) {
 	svc := NewOATHService(&f2EmptyOATHStore{})

@@ -214,10 +214,11 @@ func (m *mockFailOATHStore) Get(id string) (*oath.Credential, error) {
 	}
 	return m.getCred, nil
 }
-func (m *mockFailOATHStore) List() ([]*oath.Credential, error)  { return nil, m.listErr }
-func (m *mockFailOATHStore) Update(cred *oath.Credential) error { return m.updateErr }
-func (m *mockFailOATHStore) Delete(id string) error             { return m.deleteErr }
-func (m *mockFailOATHStore) Close() error                       { return nil }
+func (m *mockFailOATHStore) List() ([]*oath.Credential, error)      { return nil, m.listErr }
+func (m *mockFailOATHStore) Update(cred *oath.Credential) error     { return m.updateErr }
+func (m *mockFailOATHStore) UseCounter(cred *oath.Credential) error { return m.updateErr }
+func (m *mockFailOATHStore) Delete(id string) error                 { return m.deleteErr }
+func (m *mockFailOATHStore) Close() error                           { return nil }
 
 func TestOATH_GenerateTOTP_GenerateError(t *testing.T) {
 	badCred := oathCredWithSecret(t, &oath.Credential{

@@ -22,6 +22,7 @@ import (
 	"sync"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/storage"
 )
 
 // BackendStore errors.
@@ -29,6 +30,8 @@ var (
 	ErrNilBackend          = errors.New("oath: nil storage backend")
 	ErrBackendStoreClosed  = errors.New("oath: backend store is closed")
 	ErrDuplicateCredential = errors.New("oath: duplicate credential")
+
+	errNoSharedLock = errors.New("oath: the store has no lock that other programs share, so it cannot change an account safely")
 )
 
 // BackendStore implements Store using a xkms.StorageBackend for persistence.
@@ -39,11 +42,18 @@ type BackendStore struct {
 	backend xkms.StorageBackend
 	prefix  string
 	closed  bool
+
+	// lockPath is the lock file that every opener of the same data takes for a
+	// change. The backend itself orders only the users of one opened backend.
+	// OpenStores sets it.
+	lockPath string
 }
 
 // NewBackendStore creates a new BackendStore using the given storage backend.
 // The prefix is prepended to all storage keys (e.g., "oath/" produces keys
-// like "oath/cred-id.json").
+// like "oath/cred-id.json"). The store knows no lock file, so its UseCounter
+// always fails, and so do Update and Delete when the backend has no
+// conditional write; OpenStores opens stores that can do all of them.
 func NewBackendStore(backend xkms.StorageBackend, prefix string) (*BackendStore, error) {
 	if backend == nil {
 		return nil, ErrNilBackend
@@ -59,8 +69,63 @@ func (s *BackendStore) credKey(id string) string {
 	return s.prefix + id + ".json"
 }
 
+// lock takes the lock file that the openers of the data share. Without one it
+// takes nothing.
+func (s *BackendStore) lock() (func(), error) {
+	if s.lockPath == "" {
+		return func() {}, nil
+	}
+	return lockFile(s.lockPath)
+}
+
+// lockFilePath returns the lock file of the store, "" when it knows none.
+func (s *BackendStore) lockFilePath() string {
+	return s.lockPath
+}
+
+// lockForAdd locks the store, and its lock file unless the caller has that
+// already. The caller then uses get and add, and calls the returned function at
+// the end.
+func (s *BackendStore) lockForAdd(fileLocked bool) (func(), error) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil, ErrBackendStoreClosed
+	}
+	unlock := func() {}
+	if !fileLocked {
+		var err error
+		if unlock, err = s.lock(); err != nil {
+			s.mu.Unlock()
+			return nil, err
+		}
+	}
+	return func() {
+		unlock()
+		s.mu.Unlock()
+	}, nil
+}
+
+// lockEntry is lock for a change of an entry that is there. Without a lock
+// file only a conditional write sees what another store saved meanwhile, so
+// it refuses a backend that has none.
+func (s *BackendStore) lockEntry() (func(), error) {
+	if s.lockPath == "" {
+		if _, ok := s.backend.(storage.CompareAndSwapper); !ok {
+			return nil, errNoSharedLock
+		}
+	}
+	return s.lock()
+}
+
 // Add adds a new credential to the store.
 func (s *BackendStore) Add(cred *Credential) error {
+	return s.addContext(context.Background(), cred)
+}
+
+// addContext is Add for a credential that must not be written once ctx has
+// ended.
+func (s *BackendStore) addContext(ctx context.Context, cred *Credential) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -72,8 +137,21 @@ func (s *BackendStore) Add(cred *Credential) error {
 		return err
 	}
 
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	return s.add(ctx, cred)
+}
+
+// add writes a new entry for cred, unless ctx has ended by then: it then writes
+// nothing and returns an error. Must be called with the store locked for a
+// change.
+func (s *BackendStore) add(ctx context.Context, cred *Credential) error {
 	// Check for duplicate by ID
-	exists, err := s.backend.Exists(context.Background(), s.credKey(cred.ID))
+	exists, err := s.backend.Exists(ctx, s.credKey(cred.ID))
 	if err != nil {
 		return err
 	}
@@ -82,7 +160,7 @@ func (s *BackendStore) Add(cred *Credential) error {
 	}
 
 	// Check for duplicate by name (case-insensitive)
-	if err := s.checkDuplicateName(cred.Name, ""); err != nil {
+	if err := s.checkDuplicateName(ctx, cred.Name, ""); err != nil {
 		return err
 	}
 
@@ -91,7 +169,20 @@ func (s *BackendStore) Add(cred *Credential) error {
 		return err
 	}
 
-	return s.backend.Put(context.Background(), s.credKey(cred.ID), data)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// A store that does not take the same lock may have added the ID since the
+	// check. A write that has begun is not cut off: the caller could not tell
+	// whether the entry is there.
+	stored, err := s.backend.PutIfAbsent(context.WithoutCancel(ctx), s.credKey(cred.ID), data)
+	if err != nil {
+		return err
+	}
+	if !stored {
+		return ErrDuplicateCredential
+	}
+	return nil
 }
 
 // Get retrieves a credential by ID or name (case-insensitive).
@@ -102,7 +193,11 @@ func (s *BackendStore) Get(idOrName string) (*Credential, error) {
 	if s.closed {
 		return nil, ErrBackendStoreClosed
 	}
+	return s.get(idOrName)
+}
 
+// get is Get for a caller that holds the lock.
+func (s *BackendStore) get(idOrName string) (*Credential, error) {
 	// Try direct lookup by ID
 	data, err := s.backend.Get(context.Background(), s.credKey(idOrName))
 	if err == nil {
@@ -144,11 +239,13 @@ func (s *BackendStore) List() ([]*Credential, error) {
 			if errors.Is(err, xkms.ErrStorageNotFound) {
 				continue
 			}
+			destroyAll(creds)
 			return nil, err
 		}
 
 		var cred Credential
 		if err := json.Unmarshal(data, &cred); err != nil {
+			destroyAll(creds)
 			return nil, err
 		}
 		creds = append(creds, &cred)
@@ -174,21 +271,112 @@ func (s *BackendStore) Update(cred *Credential) error {
 		return err
 	}
 
-	// Verify the credential exists
-	exists, err := s.backend.Exists(context.Background(), s.credKey(cred.ID))
+	unlock, err := s.lockEntry()
 	if err != nil {
 		return err
 	}
-	if !exists {
+	defer unlock()
+
+	return s.replace(cred.ID, func(stored *Credential) (*Credential, error) {
+		return updatedCopy(stored, cred)
+	})
+}
+
+// UseCounter saves that a code was made from cred.Counter. It needs the lock
+// file that all openers of the data share, and fails without one.
+func (s *BackendStore) UseCounter(cred *Credential) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.closed {
+		return ErrBackendStoreClosed
+	}
+
+	if err := cred.Validate(); err != nil {
+		return err
+	}
+
+	if s.lockPath == "" {
+		return errNoSharedLock
+	}
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	var raised uint64
+	err = s.replace(cred.ID, func(stored *Credential) (*Credential, error) {
+		if err := useCounter(stored, cred); err != nil {
+			return nil, err
+		}
+		raised = stored.Counter
+		return stored.clone()
+	})
+	if err != nil {
+		return err
+	}
+	cred.Counter = raised
+	return nil
+}
+
+// replace writes the credential that change makes from the stored one. With a
+// conditional write, a change that did not take the lock file is seen too, and
+// change runs again on the new entry.
+func (s *BackendStore) replace(id string, change func(stored *Credential) (*Credential, error)) error {
+	ctx := context.Background()
+	key := s.credKey(id)
+	current, err := s.backend.Get(ctx, key)
+	if errors.Is(err, xkms.ErrStorageNotFound) {
 		return ErrCredentialNotFound
 	}
-
-	data, err := json.Marshal(cred)
 	if err != nil {
 		return err
 	}
 
-	return s.backend.Put(context.Background(), s.credKey(cred.ID), data)
+	swapper, ok := s.backend.(storage.CompareAndSwapper)
+	if !ok {
+		next, err := changedEntry(current, change)
+		if err != nil {
+			return err
+		}
+		return s.backend.Put(ctx, key, next)
+	}
+
+	for {
+		next, err := changedEntry(current, change)
+		if err != nil {
+			return err
+		}
+		swapped, found, err := swapper.CompareAndSwap(ctx, key, current, next)
+		if err != nil {
+			return err
+		}
+		if swapped {
+			return nil
+		}
+		if found == nil {
+			return ErrCredentialNotFound
+		}
+		// Another store wrote first.
+		current = found
+	}
+}
+
+// changedEntry returns the entry that replaces the stored one.
+func changedEntry(entry []byte, change func(stored *Credential) (*Credential, error)) ([]byte, error) {
+	var stored Credential
+	if err := json.Unmarshal(entry, &stored); err != nil {
+		return nil, err
+	}
+	defer stored.Destroy()
+
+	next, err := change(&stored)
+	if err != nil {
+		return nil, err
+	}
+	defer next.Destroy()
+	return json.Marshal(next)
 }
 
 // Delete removes a credential by ID or name.
@@ -200,8 +388,14 @@ func (s *BackendStore) Delete(idOrName string) error {
 		return ErrBackendStoreClosed
 	}
 
+	unlock, err := s.lockEntry()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	// Try direct delete by ID
-	err := s.backend.Delete(context.Background(), s.credKey(idOrName))
+	err = s.backend.Delete(context.Background(), s.credKey(idOrName))
 	if err == nil {
 		return nil
 	}
@@ -216,6 +410,7 @@ func (s *BackendStore) Delete(idOrName string) error {
 	if findErr != nil {
 		return findErr
 	}
+	defer cred.Destroy()
 
 	return s.backend.Delete(context.Background(), s.credKey(cred.ID))
 }
@@ -266,6 +461,7 @@ func (s *BackendStore) findByNameOrID(idOrName string) (*Credential, error) {
 		if strings.ToLower(cred.ID) == lower || strings.ToLower(cred.Name) == lower {
 			return &cred, nil
 		}
+		cred.Destroy()
 	}
 
 	return nil, ErrCredentialNotFound
@@ -275,15 +471,15 @@ func (s *BackendStore) findByNameOrID(idOrName string) (*Credential, error) {
 // (case-insensitive). The excludeID parameter allows excluding a specific
 // credential from the check (used during updates). Must be called with the
 // write lock held.
-func (s *BackendStore) checkDuplicateName(name, excludeID string) error {
-	keys, err := s.backend.List(context.Background(), s.prefix)
+func (s *BackendStore) checkDuplicateName(ctx context.Context, name, excludeID string) error {
+	keys, err := s.backend.List(ctx, s.prefix)
 	if err != nil {
 		return err
 	}
 
 	lowerName := strings.ToLower(name)
 	for _, key := range keys {
-		data, err := s.backend.Get(context.Background(), key)
+		data, err := s.backend.Get(ctx, key)
 		if err != nil {
 			if errors.Is(err, xkms.ErrStorageNotFound) {
 				continue
@@ -295,6 +491,8 @@ func (s *BackendStore) checkDuplicateName(name, excludeID string) error {
 		if err := json.Unmarshal(data, &cred); err != nil {
 			return err
 		}
+		// Only the ID and the name are compared.
+		cred.Destroy()
 
 		if cred.ID == excludeID {
 			continue

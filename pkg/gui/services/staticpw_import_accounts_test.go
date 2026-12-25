@@ -473,7 +473,7 @@ func TestShutdownPasswordImports_DoesNotWaitPastItsLimit(t *testing.T) {
 // lateFileStore holds an account that has passed the gate before it goes to the
 // file store.
 type lateFileStore struct {
-	*oath.FileStore
+	*oath.CompositeStore
 	adding  chan struct{}
 	release chan struct{}
 }
@@ -481,7 +481,7 @@ type lateFileStore struct {
 func (s *lateFileStore) AddContext(ctx context.Context, cred *oath.Credential) error {
 	close(s.adding)
 	<-s.release
-	return s.FileStore.AddContext(ctx, cred)
+	return s.CompositeStore.AddContext(ctx, cred)
 }
 
 func TestShutdownPasswordImports_LateAccountBeginsNoFile(t *testing.T) {
@@ -489,9 +489,9 @@ func TestShutdownPasswordImports_LateAccountBeginsNoFile(t *testing.T) {
 	rec := &spwRecordingAuditLogger{}
 	svc.SetAuditLogger(rec)
 	path := filepath.Join(t.TempDir(), "oath.json")
-	files, err := oath.NewFileStore(path)
+	files, err := oath.OpenStores(nil, path, []string{oath.DefaultBackendID}, oath.DefaultBackendID)
 	require.NoError(t, err)
-	accounts := &lateFileStore{FileStore: files, adding: make(chan struct{}), release: make(chan struct{})}
+	accounts := &lateFileStore{CompositeStore: files, adding: make(chan struct{}), release: make(chan struct{})}
 	SetImportAccountStore(svc, accounts)
 	finish := startImport(t, svc, ImportParams{FilePath: writeAccountImportFile(t), ImportTOTP: true})
 	<-accounts.adding

@@ -533,8 +533,13 @@ func TestStorageService_LockVolume_WriteInProgressKeepsTheVolume(t *testing.T) {
 	require.ErrorIs(t, v.storage.LockVolume(), ErrStorageImportWriting)
 
 	assert.Empty(t, v.runs, "the volume was unmounted")
-	v.requireImport(t, nil)
+	// The gate is open again. A whole import waits for the held one, because
+	// one change of the passwords runs at a time.
+	run, err := v.svc.imports.begin(t.Context())
+	require.NoError(t, err)
+	run.end()
 	requireStoppedAfterFirst(t, finish())
+	v.requireImport(t, nil)
 	require.NoError(t, v.storage.LockVolume())
 }
 
@@ -630,9 +635,9 @@ const importPassphrase = "correct horse battery"
 // its result.
 func (v *importVolume) holdAccount(t *testing.T) func() *ImportResult {
 	t.Helper()
-	files, err := oath.NewFileStore(filepath.Join(v.dir, "oath.json"))
+	files, err := oath.OpenStores(nil, filepath.Join(v.dir, "oath.json"), []string{oath.DefaultBackendID}, oath.DefaultBackendID)
 	require.NoError(t, err)
-	accounts := &lateFileStore{FileStore: files, adding: make(chan struct{}), release: make(chan struct{})}
+	accounts := &lateFileStore{CompositeStore: files, adding: make(chan struct{}), release: make(chan struct{})}
 	SetImportAccountStore(v.svc, accounts)
 	finish := startImport(t, v.svc, ImportParams{FilePath: writeAccountImportFile(t), ImportTOTP: true})
 	<-accounts.adding
