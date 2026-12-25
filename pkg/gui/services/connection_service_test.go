@@ -331,6 +331,36 @@ func TestConnectionService_ConcurrentConnect(t *testing.T) {
 	assert.Equal(t, "three:3", svc.GetConnectionInfo().Address)
 }
 
+func TestConnect_HealthFailureClosesClient(t *testing.T) {
+	fault := errors.New("server fault")
+	tests := []struct {
+		name   string
+		client *slowClient
+	}{
+		{"connect fails", &slowClient{connectErr: fault}},
+		{"health check fails", &slowClient{healthErr: fault}},
+		{"close fails too", &slowClient{healthErr: fault, closeErr: errors.New("close fault")}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc := NewConnectionService()
+			svc.SetContext(context.Background())
+			svc.newClient = func(clientParams) (xkms.Client, error) { return tt.client, nil }
+
+			info, err := svc.Connect("rest", "one:1", false, "", "")
+			require.ErrorIs(t, err, fault)
+			assert.Equal(t, "error", info.State)
+			assert.EqualValues(t, 1, tt.client.closed.Load())
+			assert.Nil(t, svc.GetClient())
+
+			// A failed connect does not block the next one.
+			svc.newClient = func(clientParams) (xkms.Client, error) { return &slowClient{}, nil }
+			_, err = svc.Connect("rest", "one:1", false, "", "")
+			require.NoError(t, err)
+		})
+	}
+}
+
 // mockCloseClient is a minimal mock that only implements Close.
 type mockCloseClient struct {
 	mockClient

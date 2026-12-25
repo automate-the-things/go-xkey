@@ -315,11 +315,13 @@ func (s *ConnectionService) Connect(
 	}
 
 	if err := client.Connect(s.ctx); err != nil {
+		s.closeFailed(client)
 		return s.setErrorState(protocol, address, tlsEnabled, "connect", err), err
 	}
 
 	health, err := client.Health(s.ctx)
 	if err != nil {
+		s.closeFailed(client)
 		return s.setErrorState(protocol, address, tlsEnabled, "health_check", err), err
 	}
 
@@ -368,6 +370,14 @@ func (s *ConnectionService) endConnect() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.connecting = false
+}
+
+// closeFailed closes the client of a connect that failed. The caller reports
+// the failure of the connect, so a close error is only logged.
+func (s *ConnectionService) closeFailed(client xkms.Client) {
+	if err := client.Close(); err != nil {
+		s.log.Debug("closing the client of a failed connect", "error", err)
+	}
 }
 
 // Disconnect tears down the current server connection and resets state.
