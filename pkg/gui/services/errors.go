@@ -39,7 +39,7 @@ func (e *SSHHostKeyMissingHostError) Error() string {
 
 // renameInterruptedError refuses the rename of a password folder, because an
 // earlier rename may have stopped halfway and this process has no record of what
-// that one has moved. It matches ErrStaticPWRenameInterrupted.
+// that one has moved. It matches errStaticPWRenameInterrupted.
 type renameInterruptedError struct {
 	entry, folder string
 
@@ -64,9 +64,9 @@ func (e *renameInterruptedError) Error() string {
 // exists twice is also one whose new place is taken.
 func (e *renameInterruptedError) Unwrap() []error {
 	if e.otherFolder == "" {
-		return []error{ErrStaticPWRenameInterrupted}
+		return []error{errStaticPWRenameInterrupted}
 	}
-	return []error{ErrStaticPWRenameInterrupted, staticpw.ErrPasswordExists}
+	return []error{errStaticPWRenameInterrupted, staticpw.ErrPasswordExists}
 }
 
 // SSHRemoteUnavailableError indicates a remote xkms backend was selected for

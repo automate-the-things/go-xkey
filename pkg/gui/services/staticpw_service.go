@@ -59,15 +59,15 @@ var (
 	// ErrStaticPWReadOnly indicates the entry is read-only and cannot be modified or deleted.
 	ErrStaticPWReadOnly = errors.New("staticpw_service: entry is read-only")
 
-	// ErrStaticPWEntryChanged is returned when no entry has the ID a caller
+	// errStaticPWEntryChanged is returned when no entry has the ID a caller
 	// loaded before: the ID depends on the name and the folder, so the entry
 	// was renamed, moved or deleted since.
-	ErrStaticPWEntryChanged = fmt.Errorf("staticpw_service: the entry was renamed, moved or deleted; "+
+	errStaticPWEntryChanged = fmt.Errorf("staticpw_service: the entry was renamed, moved or deleted; "+
 		"load it again and repeat the change: %w", staticpw.ErrPasswordNotFound)
 
-	// ErrStaticPWRenameInterrupted is returned when a folder rename could move
+	// errStaticPWRenameInterrupted is returned when a folder rename could move
 	// or replace entries that an interrupted rename has moved already.
-	ErrStaticPWRenameInterrupted = errors.New("staticpw_service: an earlier folder rename was interrupted")
+	errStaticPWRenameInterrupted = errors.New("staticpw_service: an earlier folder rename was interrupted")
 
 	// ErrStaticPWNoClient indicates no transport client has been configured.
 	ErrStaticPWNoClient = errors.New("staticpw_service: no connected client")
@@ -591,7 +591,7 @@ func entriesInFolder(all []*staticpw.StaticPassword, folder string) ([]*staticpw
 // (ErrStaticPWReadOnly), when an entry already has the name and folder one of
 // the moved entries would get (staticpw.ErrPasswordExists), when that entry or
 // another one may come from an interrupted rename that this process cannot
-// account for (ErrStaticPWRenameInterrupted), or when either path is empty
+// account for (errStaticPWRenameInterrupted), or when either path is empty
 // (ErrStaticPWInvalidFolderPath).
 //
 // Entries move one at a time. When a step fails the rename stops, with every
@@ -786,16 +786,16 @@ func (s *StaticPasswordService) entryByID(id string) (*staticpw.StaticPassword, 
 }
 
 // loadedEntry returns the entry with the ID that a caller loaded before, or
-// ErrStaticPWEntryChanged when no entry has exactly this ID any more.
+// errStaticPWEntryChanged when no entry has exactly this ID any more.
 func (s *StaticPasswordService) loadedEntry(id string) (*staticpw.StaticPassword, error) {
 	pw, err := s.entryByID(id)
 	if errors.Is(err, staticpw.ErrPasswordNotFound) {
-		return nil, ErrStaticPWEntryChanged
+		return nil, errStaticPWEntryChanged
 	}
 	return pw, err
 }
 
-// refuseOldID returns ErrStaticPWEntryChanged when idOrName has the form of an
+// refuseOldID returns errStaticPWEntryChanged when idOrName has the form of an
 // ID and no entry has this ID. It is out of date then, and the store would look
 // for an entry that has it as its name.
 func (s *StaticPasswordService) refuseOldID(idOrName string) error {

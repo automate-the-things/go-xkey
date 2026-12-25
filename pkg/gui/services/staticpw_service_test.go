@@ -1558,7 +1558,7 @@ func TestStaticPasswordService_RenameFolder_RepeatAfterFailedDeletes(t *testing.
 					// Nothing proves to a new service that one is a copy.
 					requireStoreUnchanged(t, store, func() {
 						err := NewStaticPasswordService(store).RenameFolder(tt.oldPath, tt.newPath)
-						require.ErrorIs(t, err, ErrStaticPWRenameInterrupted)
+						require.ErrorIs(t, err, errStaticPWRenameInterrupted)
 					})
 					return
 				}
@@ -1618,7 +1618,7 @@ func TestStaticPasswordService_RenameFolder_InterruptedRenameIsRefused(t *testin
 
 			requireStoreUnchanged(t, store, func() {
 				err := NewStaticPasswordService(store).RenameFolder(tt.oldPath, tt.newPath)
-				require.ErrorIs(t, err, ErrStaticPWRenameInterrupted)
+				require.ErrorIs(t, err, errStaticPWRenameInterrupted)
 				require.ErrorIs(t, err, staticpw.ErrPasswordExists)
 				require.ErrorContains(t, err, fmt.Sprintf(
 					"an earlier rename of folder %q to %q was interrupted: entry \"y\" exists twice, as %q and as %q",
@@ -1665,7 +1665,7 @@ func TestStaticPasswordService_RenameFolder_EqualEntriesStay(t *testing.T) {
 
 			requireStoreUnchanged(t, store, func() {
 				err := svc.RenameFolder("Old", newPath)
-				require.ErrorIs(t, err, ErrStaticPWRenameInterrupted)
+				require.ErrorIs(t, err, errStaticPWRenameInterrupted)
 				require.ErrorContains(t, err, fmt.Sprintf("as %q and as %q", "Old/a", newPath+"/a"))
 			})
 		})
@@ -1684,7 +1684,7 @@ func TestStaticPasswordService_RenameFolder_CopyThatMovesItself(t *testing.T) {
 	backend.failOn("", 0, 0)
 
 	requireStoreUnchanged(t, store, func() {
-		require.ErrorIs(t, svc.RenameFolder("A", "A/B"), ErrStaticPWRenameInterrupted)
+		require.ErrorIs(t, svc.RenameFolder("A", "A/B"), errStaticPWRenameInterrupted)
 	})
 	require.NoError(t, svc.RenameFolder("A/C", "A/B/C"))
 	require.Equal(t, map[string]string{"A/B/C/x": "secret-x"}, storedSecrets(t, store))
@@ -1770,7 +1770,7 @@ func TestStaticPasswordService_RenameFolder_RetryMovesNothingTwice(t *testing.T)
 				require.NoError(t, err)
 				require.Empty(t, svc.movedEntries)
 			} else {
-				require.ErrorIs(t, err, ErrStaticPWRenameInterrupted)
+				require.ErrorIs(t, err, errStaticPWRenameInterrupted)
 				require.ErrorContains(t, err, tt.wantErr)
 			}
 			require.Equal(t, tt.want, storedSecrets(t, store))
@@ -2004,7 +2004,7 @@ func TestStaticPasswordService_OldIDNeverFindsAnotherEntry(t *testing.T) {
 
 			requireStoreUnchanged(t, store, func() {
 				err := change(svc, loaded)
-				require.ErrorIs(t, err, ErrStaticPWEntryChanged)
+				require.ErrorIs(t, err, errStaticPWEntryChanged)
 				require.ErrorContains(t, err, "load it again")
 			})
 		})
@@ -2018,7 +2018,7 @@ func TestStaticPasswordService_DeleteEntryNamedLikeAnID(t *testing.T) {
 	name := staticpw.GenerateID("a", "Old")
 	addTestEntries(t, store, map[string]string{"Other/" + name: "secret-other"})
 
-	require.ErrorIs(t, svc.DeletePassword(name), ErrStaticPWEntryChanged)
+	require.ErrorIs(t, svc.DeletePassword(name), errStaticPWEntryChanged)
 	require.NoError(t, svc.DeletePassword(staticpw.GenerateID(name, "Other")))
 	require.Empty(t, storedSecrets(t, store))
 }
