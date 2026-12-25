@@ -213,8 +213,14 @@ func (s *PKCS11Service) Close() error {
 	}
 	modules := s.manager.ListModules()
 	// Every other caller takes the lock of a module before inUse.
+	unlocks := make([]func(), 0, len(modules))
+	defer func() {
+		for _, unlock := range unlocks {
+			unlock()
+		}
+	}()
 	for _, mod := range modules {
-		defer s.lockManagerID(mod.ID)()
+		unlocks = append(unlocks, s.lockManagerID(mod.ID))
 	}
 	s.inUse.Lock()
 	defer s.inUse.Unlock()

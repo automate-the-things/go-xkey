@@ -494,12 +494,16 @@ func connectToken(t *testing.T, app *App, moduleID string, slotID uint) {
 	require.NoError(t, store.Store(xkmssdk.PIVSlotAuthentication, newPIVTestCert(t)))
 	require.NoError(t, xkmssdk.RegisterPIVStore("pkcs11", store))
 	require.NoError(t, xkmssdk.RegisterPIVStore(moduleID, store))
+	keys, err := xkmssdk.GetBackend("pkcs11")
+	require.NoError(t, err)
+	app.tokenCerts.bind(keys, store)
 }
 
 // TestApp_PKCS11TokenGone_TakesDownRegistrations removes a connected module, or
 // closes one connection, and checks what the real hooks of the app leave: the
-// "pkcs11" backend, the PIV stores and the FIDO2 key backend go when they
-// belong to the token that is gone, and stay when they belong to another.
+// "pkcs11" backend, the certificates bound to its keys, the PIV stores and the
+// FIDO2 key backend go when they belong to the token that is gone, and stay when
+// they belong to another.
 func TestApp_PKCS11TokenGone_TakesDownRegistrations(t *testing.T) {
 	remove := func(app *App) error { return app.pkcs11Service.UnregisterModule("mod-a") }
 	tests := []struct {
@@ -564,14 +568,16 @@ func TestApp_PKCS11TokenGone_TakesDownRegistrations(t *testing.T) {
 			}
 			last := (*providers)[len(*providers)-1]
 			last.closeErr = tt.closeErr
-			_, err := xkmssdk.GetBackend("pkcs11")
+			keys, err := xkmssdk.GetBackend("pkcs11")
 			require.NoError(t, err, "precondition: the connect hook registered the backend")
+			require.NotNil(t, app.tokenCerts.of(keys))
 
 			require.NoError(t, tt.gone(app))
 
 			_, err = xkmssdk.GetBackend("pkcs11")
 			assert.Equal(t, tt.wantBackend, err == nil)
 			assert.Equal(t, tt.wantBackend, !last.closed)
+			assert.Equal(t, tt.wantBackend, app.tokenCerts.of(keys) != nil, "certificates bound to the keys")
 			for name, want := range tt.wantPIV {
 				assert.Equal(t, want, slotHasCert(t, name, xkmssdk.PIVSlotAuthentication), "PIV store %s", name)
 			}
