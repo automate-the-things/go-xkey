@@ -90,6 +90,9 @@
   $: onboardingChoices = $wizardOnboardingChoices;
   $: applying = $wizardApplying;
   $: result = $wizardResult;
+  // Provisioning is done and user onboarding is still to come.
+  $: provisioned = !!result?.success && !result.setup_complete
+    && flow !== 'user_onboarding' && choices.deployment_mode === 'enterprise';
   $: progress = $wizardProgress;
   $: error = $wizardState.error;
   $: passphraseMatch = choices.storage_passphrase === confirmPassphrase;
@@ -482,6 +485,18 @@
     dispatch('complete');
   }
 
+  /** Provisioning leaves setup incomplete on purpose: start user onboarding,
+   * with none of the Security Officer's entries left in the wizard. */
+  function continueToOnboarding(): void {
+    clearWizardClipboard();
+    resetConfirmFields();
+    confirmBarrierPW = '';
+    confirmPassphrase = '';
+    resetWizard();
+    setWizardFlow('user_onboarding');
+    loadPolicy();
+  }
+
   /** Go back from a failed run to the step that applies it, with every choice kept. */
   function retry(): void {
     wizardState.update((s) => ({ ...s, applying: false, progress: null, result: null, error: null }));
@@ -558,10 +573,15 @@
               {/each}
             </div>
           {/if}
-          {#if result.success}
+          {#if result.success && result.setup_complete}
             <button class="btn btn-primary" on:click={finish}>
               <Icon path={mdiRocketLaunchOutline} size={18} />
               Get Started
+            </button>
+          {:else if provisioned}
+            <button class="btn btn-primary" on:click={continueToOnboarding}>
+              Continue to User Onboarding
+              <Icon path={mdiArrowRight} size={18} />
             </button>
           {:else}
             <button class="btn btn-primary" on:click={retry}>Retry</button>
