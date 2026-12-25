@@ -935,6 +935,39 @@ func TestSetupCompletion_ApplySetup_CreateLeavesVolumeClosed(t *testing.T) {
 }
 
 // writeTestFile writes a file and the directories above it.
+// A wrong password for the volume of an earlier run stops setup before the
+// TPM is touched. A new volume is made only after the TPM is set up.
+func TestSetupCompletion_ApplySetup_VolumeCheckedBeforeTPM(t *testing.T) {
+	h, elev := newVolumeHarness(t)
+	tpm, pks := newProvisioningTPM()
+	h.svc.SetTPMService(newProvisioningTPMService(t, tpm, true))
+
+	// The first run creates the volume and stops because it is not open.
+	elev.sealClosed = true
+	pks.onInit = func() { assert.Empty(t, elev.calls, "the TPM comes before a new volume") }
+	_, err := h.svc.ApplySetup(volumeChoices(testVolumePass))
+	require.ErrorIs(t, err, errSetupStorageNotOpen)
+	require.Len(t, tpm.installCalls, 1)
+	require.Len(t, pks.initCalls, 1)
+	require.Equal(t, []string{"seal"}, elev.calls)
+
+	h.restart(t, elev)
+	pks.onInit = nil
+	tpm.installCalls, pks.initCalls = nil, nil
+	res, err := h.svc.ApplySetup(volumeChoices(testVolumePass + "x"))
+	require.ErrorIs(t, err, errSetupStoragePassword)
+	assert.Nil(t, res)
+	assert.Empty(t, tpm.installCalls)
+	assert.Empty(t, pks.initCalls)
+	h.assertNothingWritten(t)
+
+	res, err = h.svc.ApplySetup(volumeChoices(testVolumePass))
+	require.NoError(t, err)
+	assert.True(t, res.SetupComplete, "errors: %v", res.Errors)
+	assert.Len(t, tpm.installCalls, 1)
+	assert.Len(t, pks.initCalls, 1)
+}
+
 func writeTestFile(t *testing.T, path, content string) {
 	t.Helper()
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))

@@ -845,6 +845,15 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 	// Track TPM-specific outcomes for the event payload.
 	tpmSealedPasswords := false
 
+	// Open the storage of an earlier run first: a wrong password must stop
+	// setup before anything is written, to the TPM or beneath the mount point
+	// of the volume. A new volume is created in step 3, after the TPM is set
+	// up.
+	volumeExists, err := s.openExistingStorage(choices)
+	if err != nil {
+		return nil, err
+	}
+
 	// Steps 1-2: Provision TPM keys (EK, Shared SRK, IAK, IDevID), then
 	// initialize the Platform Key Store (creates the Platform SRK). This runs
 	// before any xkey state is written: when a TPM is present and provisioning
@@ -862,14 +871,8 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 
 	// Step 3: Apply LUKS encrypted storage (only for LUKS storage type).
 	s.emitProgress(3, "Creating encrypted storage")
-	exists, err := s.openExistingStorage(choices)
-	if err != nil {
-		// Nothing is written yet. Without the volume the next steps would
-		// write beneath its mount point.
-		return nil, err
-	}
 	switch {
-	case exists || !choices.wantsVolume():
+	case volumeExists || !choices.wantsVolume():
 	case s.storageSvc == nil:
 		result.Warnings = append(result.Warnings, "storage service unavailable")
 	default:
