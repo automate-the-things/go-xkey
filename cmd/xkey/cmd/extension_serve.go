@@ -160,6 +160,14 @@ func runExtensionServe(cmd *cobra.Command, _ []string) error {
 		return ErrServeLocalAppAccessDisabled
 	}
 
+	// The config names the attestation format of the authenticator (8c).
+	// Load it here, so that a config that cannot be loaded stops the start
+	// before the barrier and the PIN state are set up.
+	unified, err := selectedConfig()
+	if err != nil {
+		return err
+	}
+
 	// 1. Resolve xKey home directory.
 	home, err := xhome.Resolve()
 	if err != nil {
@@ -504,11 +512,7 @@ func runExtensionServe(cmd *cobra.Command, _ []string) error {
 		}
 
 		if fido2Backend != nil {
-			auth, authErr := initHeadlessAuthenticator(fido2Backend, pinSvc, logger)
-			var cfgErr *ConfigError
-			if errors.As(authErr, &cfgErr) {
-				return authErr
-			}
+			auth, authErr := initHeadlessAuthenticator(fido2Backend, pinSvc, unified.FIDO2.Attestation, logger)
 			if authErr != nil {
 				logger.Warn("failed to initialize authenticator, autofill will operate without CTAP2 auth",
 					"error", authErr)
@@ -595,24 +599,17 @@ func runExtensionServe(cmd *cobra.Command, _ []string) error {
 // IPC server. It uses the provided storage backend (barrier-encrypted in
 // production, plain file in development) matching the GUI's credential
 // storage, and an AutoGrantHandler for user presence since terminal
-// interaction is not available in headless mode.
-func initHeadlessAuthenticator(backend xkms.StorageBackend, pinSvc *services.PINService, logger *slog.Logger) (*authenticator.Authenticator, error) {
+// interaction is not available in headless mode. attestationFormat is
+// `fido2.attestation` of the unified xkey config, the same place the GUI and
+// the CLI read it from; empty means no attestation.
+func initHeadlessAuthenticator(backend xkms.StorageBackend, pinSvc *services.PINService, attestationFormat string, logger *slog.Logger) (*authenticator.Authenticator, error) {
 	store, err := authenticator.NewBackendStorage(backend, "fido2/xkey/")
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrServeAuthenticatorInitFailed, Cause: err}
 	}
 
-	// The attestation format lives in the unified xkey config
-	// (`fido2.attestation`), the same place the GUI and the CLI read it from.
-	// A config that cannot be loaded is an error: the default would replace
-	// the stored format.
-	ucfg, err := selectedConfig()
-	if err != nil {
-		return nil, err
-	}
-	attestationFormat := authenticator.AttestationFormatNone
-	if ucfg.FIDO2.Attestation != "" {
-		attestationFormat = ucfg.FIDO2.Attestation
+	if attestationFormat == "" {
+		attestationFormat = authenticator.AttestationFormatNone
 	}
 
 	auth, err := authenticator.NewAuthenticator(&authenticator.Config{

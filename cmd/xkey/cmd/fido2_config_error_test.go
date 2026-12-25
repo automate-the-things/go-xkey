@@ -2,7 +2,7 @@ package cmd
 
 import (
 	"context"
-	"log/slog"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,9 +14,7 @@ import (
 
 	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
 	guiapp "github.com/automate-the-things/go-xkey/pkg/gui"
-	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
-	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
 // danglingXDGConfig gives the test a home without a config file and a separate
@@ -167,13 +165,27 @@ func TestExtensionServe_ExplicitConfigIgnoresTheDefaultOne(t *testing.T) {
 	assert.Contains(t, string(logs), "CTAP2 authentication enabled for autofill")
 }
 
-func TestInitHeadlessAuthenticator_ConfigLoadError(t *testing.T) {
-	link := danglingXDGConfig(t)
-	backend, err := xkms.NewFileStorageBackend(t.TempDir())
-	require.NoError(t, err)
+// assertNoFiles checks that nothing was stored below dir.
+func assertNoFiles(t *testing.T, dir string) {
+	t.Helper()
+	require.NoError(t, filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err == nil && !entry.IsDir() {
+			assert.Fail(t, "a refused run must store nothing", path)
+		}
+		return err
+	}))
+}
 
-	auth, err := initHeadlessAuthenticator(backend, services.NewPINService(), slog.New(slog.DiscardHandler))
+// TestExtensionServe_RefusedConfigLeavesNoState checks that a start refused
+// for its config comes before the barrier and the PIN state are set up.
+func TestExtensionServe_RefusedConfigLeavesNoState(t *testing.T) {
+	link := danglingXDGConfig(t)
+	t.Setenv("XKEY_BARRIER_PASSWORD", provisionTestBarrierPassword)
+	home := os.Getenv(xhome.EnvHome)
+
+	err := executeRoot(t, "extension", "serve", "--socket", filepath.Join(t.TempDir(), "x.sock"))
 
 	assertConfigLoadError(t, err, link)
-	assert.Nil(t, auth)
+	assertNoFiles(t, home)
+	assert.NoDirExists(t, filepath.Join(home, "data", "pin"))
 }
