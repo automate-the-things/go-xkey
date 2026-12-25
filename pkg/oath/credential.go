@@ -240,20 +240,41 @@ func (c *Credential) Destroy() {
 	}
 }
 
-// sameSecret reports whether a and b hold the same secret, however its Base32
+// sameSecret reports whether a and b hold the same key, however its Base32
 // form is written.
 func sameSecret(a, b *Credential) (bool, error) {
-	secretA, err := a.Secret()
+	keyA, err := a.decodedKey()
 	if err != nil {
 		return false, err
 	}
-	defer secure.Wipe(secretA)
-	secretB, err := b.Secret()
+	defer secure.Wipe(keyA)
+	keyB, err := b.decodedKey()
 	if err != nil {
 		return false, err
 	}
-	defer secure.Wipe(secretB)
-	return subtle.ConstantTimeCompare(canonicalizeSecretBytes(secretA), canonicalizeSecretBytes(secretB)) == 1, nil
+	defer secure.Wipe(keyB)
+	return subtle.ConstantTimeCompare(keyA, keyB) == 1, nil
+}
+
+// decodedKey returns the key that the Base32 secret of c stands for. Texts that
+// differ only in the unused last bits stand for one key. A secret that is not
+// Base32 makes no code; its text is returned, so that an update can replace it.
+// The caller wipes the result.
+func (c *Credential) decodedKey() ([]byte, error) {
+	secret, err := c.Secret()
+	if err != nil {
+		return nil, err
+	}
+	defer secure.Wipe(secret)
+	canonical := canonicalizeSecretBytes(secret)
+	enc := base32.StdEncoding.WithPadding(base32.NoPadding)
+	key := make([]byte, enc.DecodedLen(len(canonical)))
+	n, err := enc.Decode(key, canonical)
+	if err != nil {
+		secure.Wipe(key)
+		return bytes.Clone(canonical), nil
+	}
+	return key[:n], nil
 }
 
 // clone returns a copy of c with its own secret buffer.

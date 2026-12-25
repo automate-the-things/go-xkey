@@ -435,6 +435,48 @@ func TestStore_SecretInAnotherForm(t *testing.T) {
 	}
 }
 
+// The last character of a Base32 secret can have bits that are not part of the
+// key. Two such texts make the same codes, so they are one account.
+func TestStore_Update_KeepsTheUsedCounter_OtherLastBits(t *testing.T) {
+	const stored, given = "JBSWY3DPEHPK3PXPJBSWY3DPEA", "JBSWY3DPEHPK3PXPJBSWY3DPEB"
+	for kind, store := range counterStores(t) {
+		t.Run(kind, func(t *testing.T) {
+			if err := store.Add(withSecret(hotpCredential(), stored)); err != nil {
+				t.Fatalf("Add: %v", err)
+			}
+			cred := withSecret(hotpCredential(), given)
+			cred.Name = "Renamed"
+			if err := store.UseCounter(withSecret(hotpCredential(), stored)); err != nil {
+				t.Fatalf("UseCounter: %v", err)
+			}
+
+			if err := store.Update(cred); err != nil {
+				t.Fatalf("Update: %v", err)
+			}
+
+			requireStored(t, store, "Renamed", 1, given)
+		})
+	}
+}
+
+// An account whose stored secret is not Base32 makes no code. An update still
+// gives it a new secret, and it is not taken for another account.
+func TestUpdatedCopy_StoredSecretIsNotBase32(t *testing.T) {
+	releaseSecretBuffers(t)
+	stored := withSecret(hotpCredential(), "not*base32")
+	stored.Counter = 4
+
+	for secret, want := range map[string]uint64{rfcTestSecret: 0, "NOT-*base32": 4} {
+		updated, err := updatedCopy(stored, withSecret(hotpCredential(), secret))
+		if err != nil {
+			t.Fatalf("updatedCopy: %v", err)
+		}
+		if updated.Counter != want {
+			t.Errorf("counter = %d, want %d", updated.Counter, want)
+		}
+	}
+}
+
 func TestChangedCredential_SecretCannotBeRead(t *testing.T) {
 	releaseSecretBuffers(t)
 	good, bad := hotpCredential(), hotpCredential()
