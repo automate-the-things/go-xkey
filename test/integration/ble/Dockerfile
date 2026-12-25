@@ -82,7 +82,7 @@ RUN --mount=type=secret,id=gomodauth --mount=type=secret,id=goproxy \
     fi && \
     { go mod download || { sleep 10; go mod download; } || { sleep 10; go mod download; }; }
 
-# Copy full source.
+# Copy full source, less what Dockerfile.dockerignore names (.git is one).
 COPY . .
 
 COPY test/integration/ble/entrypoint.sh /usr/local/bin/ble-entrypoint.sh
