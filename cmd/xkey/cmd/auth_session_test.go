@@ -534,24 +534,9 @@ func TestAuthSession_PinDoesNotNameTheIssuer(t *testing.T) {
 // server gets the lookup error alone. No connection is made and the stored
 // session stays.
 func TestAuthSession_FailedLookupKeepsTheIssuerAdvice(t *testing.T) {
-	registries := map[string]func(t *testing.T, srv *sessionTestServer){
-		"entry removed": func(t *testing.T, srv *sessionTestServer) {
-			registry, cleanup, err := openServerRegistry(slog.Default())
-			require.NoError(t, err)
-			defer cleanup()
-			require.NoError(t, registry.Delete(context.Background(), srv.URL))
-		},
-		"entry unreadable": func(t *testing.T, _ *sessionTestServer) {
-			root, err := authStoragePath()
-			require.NoError(t, err)
-			backend, err := xkms.NewFileStorageBackend(root)
-			require.NoError(t, err)
-			defer func() { require.NoError(t, backend.Close()) }()
-			keys, err := backend.List(context.Background(), "servers/")
-			require.NoError(t, err)
-			require.Len(t, keys, 1)
-			require.NoError(t, backend.Put(context.Background(), keys[0], []byte("{")))
-		},
+	registries := map[string]func(t *testing.T, serverURL string){
+		"entry removed":    removeRegistryEntry,
+		"entry unreadable": damageRegistryEntry,
 	}
 	for verb, run := range sessionVerbs {
 		for name, breakRegistry := range registries {
@@ -567,7 +552,7 @@ func TestAuthSession_FailedLookupKeepsTheIssuerAdvice(t *testing.T) {
 					storeOldSessionFrom(t, srv.URL, issuer)
 					before, err := loadStoredSession(t, srv.URL)
 					require.NoError(t, err)
-					breakRegistry(t, srv)
+					breakRegistry(t, srv.URL)
 
 					err = run(authServerCmd(srv.URL), nil)
 					require.ErrorIs(t, err, ErrAuthServerLookupFailed)
@@ -597,6 +582,126 @@ func TestAuthSession_FailedLookupKeepsTheIssuerAdvice(t *testing.T) {
 			}
 		}
 	}
+}
+
+// removeRegistryEntry takes the server's entry out of the registry.
+func removeRegistryEntry(t *testing.T, serverURL string) {
+	t.Helper()
+	registry, cleanup, err := openServerRegistry(slog.Default())
+	require.NoError(t, err)
+	defer cleanup()
+	require.NoError(t, registry.Delete(context.Background(), serverURL))
+}
+
+// damageRegistryEntry makes the one entry of the registry unreadable.
+func damageRegistryEntry(t *testing.T, _ string) {
+	t.Helper()
+	root, err := authStoragePath()
+	require.NoError(t, err)
+	backend, err := xkms.NewFileStorageBackend(root)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, backend.Close()) }()
+	keys, err := backend.List(context.Background(), "servers/")
+	require.NoError(t, err)
+	require.Len(t, keys, 1)
+	require.NoError(t, backend.Put(context.Background(), keys[0], []byte("{")))
+}
+
+// TestAuthSession_RegistryRepairComesBeforeTheLogin verifies that refresh and
+// logout say to repair a missing or unreadable registry entry, then to check
+// the server's key, and only then speak of a login: a PIV login does not bring
+// a missing entry back, and fails itself on an unreadable one.
+func TestAuthSession_RegistryRepairComesBeforeTheLogin(t *testing.T) {
+	logins := map[string]string{
+		"refresh": "log in again with \"xkey auth login --piv",
+		"logout":  "before a new login replaces the local entry",
+	}
+	for verb, run := range sessionVerbs {
+		for name, tc := range map[string]struct {
+			breakEntry func(t *testing.T, serverURL string)
+			repair     string
+			notFound   bool
+		}{
+			"missing":    {breakEntry: removeRegistryEntry, repair: "restore the server's registry entry", notFound: true},
+			"unreadable": {breakEntry: damageRegistryEntry, repair: "repair the server registry"},
+		} {
+			t.Run(verb+"/"+name, func(t *testing.T) {
+				t.Setenv("XKEY_HOME", t.TempDir())
+				srv, fixture := newPrivateCASessionTestServer(t)
+				srv.register(t, tlsServerPin(t, srv.Server))
+				storeOldSession(t, srv.URL)
+				before, err := loadStoredSession(t, srv.URL)
+				require.NoError(t, err)
+				tc.breakEntry(t, srv.URL)
+
+				err = run(authServerCmd(srv.URL), nil)
+				require.ErrorIs(t, err, ErrAuthServerLookupFailed)
+				assert.Equal(t, tc.notFound, errors.Is(err, serverregistry.ErrServerNotFound))
+				var unknown *AuthServerUnknownError
+				require.ErrorAs(t, err, &unknown)
+				assert.ErrorIs(t, err, unknown)
+				assert.Equal(t, verb == "logout", errors.Is(err, ErrAuthLogoutFailed))
+
+				rest := err.Error()
+				for _, step := range []string{
+					tc.repair,
+					"\"xkey auth register --server " + srv.URL + " --email LOGIN\"",
+					"check whether the server's key changed and why",
+					logins[verb],
+				} {
+					_, after, found := strings.Cut(rest, step)
+					require.True(t, found, "%q is missing or out of order in: %v", step, err)
+					rest = after
+				}
+				assert.Equal(t, !tc.notFound, strings.Contains(err.Error(), "move that file away"))
+
+				assert.Zero(t, fixture.conns.openedCount())
+				after, err := loadStoredSession(t, srv.URL)
+				require.NoError(t, err)
+				assert.Equal(t, before, after)
+			})
+		}
+	}
+
+	// The command the advice names exists, with its options.
+	found, _, err := RootCmd.Find([]string{"auth", "register"})
+	require.NoError(t, err)
+	assert.Same(t, authRegisterCmd, found)
+	for _, name := range []string{"server", "email", "spki-pin", "tls-ca"} {
+		assert.NotNil(t, authRegisterCmd.Flags().Lookup(name), name)
+	}
+}
+
+// TestAuthSession_MovingTheDamagedFileAwayFreesTheEntry verifies the repair the
+// advice describes: one file holds "servers/", and without it the entry is
+// missing instead of unreadable, so the server can be registered again.
+func TestAuthSession_MovingTheDamagedFileAwayFreesTheEntry(t *testing.T) {
+	t.Setenv("XKEY_HOME", t.TempDir())
+	srv, _ := newPrivateCASessionTestServer(t)
+	srv.register(t, tlsServerPin(t, srv.Server))
+	storeOldSession(t, srv.URL)
+	damageRegistryEntry(t, srv.URL)
+
+	root, err := authStoragePath()
+	require.NoError(t, err)
+	var holding []string
+	require.NoError(t, filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err == nil && bytes.Contains(data, []byte("servers/")) {
+			holding = append(holding, path)
+		}
+		return err
+	}))
+	require.Len(t, holding, 1)
+	require.NoError(t, os.Rename(holding[0], filepath.Join(t.TempDir(), "damaged")))
+
+	require.ErrorIs(t, runAuthRefresh(authServerCmd(srv.URL), nil), serverregistry.ErrServerNotFound)
+	srv.register(t, tlsServerPin(t, srv.Server))
+	_, err = loadStoredSession(t, srv.URL)
+	require.NoError(t, err)
 }
 
 // TestRunAuthStatus_RefreshableNamesOnlyAWorkingCommand proves the status

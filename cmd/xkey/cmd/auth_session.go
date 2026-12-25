@@ -110,12 +110,37 @@ func pivLoginAgain(serverURL string) string {
 		"a new login does not end the old session", serverURL)
 }
 
+// keyCheckAdvice is the step before every new login that replaces a session
+// without a recorded server.
+const keyCheckAdvice = "check whether the server's key changed and why"
+
+// logoutWarning says what a refused logout left behind, and what to do first.
+const logoutWarning = "nothing was revoked and the stored session may still be valid; " +
+	"have it ended at the server that issued it"
+
 // unknownServerAdvice tells what to do about a stored session that does not
 // record its server. The key check comes first: the pin can be younger than the
 // session and name another server, and the login shows that server the slot
 // certificate.
 func unknownServerAdvice(serverURL string) string {
-	return "check whether the server's key changed and why, then " + pivLoginAgain(serverURL)
+	return keyCheckAdvice + ", then " + pivLoginAgain(serverURL)
+}
+
+// registryRepairAdvice tells how to get past err, a failure of the server
+// registry for serverURL. It comes before the advice to log in: a PIV login
+// adds no missing entry, so the next refresh or logout fails again, and it
+// fails itself on an entry that cannot be read. "xkey auth register", the one
+// command that adds an entry, fails on that one as well. Each entry is a file of its own
+// next to those of the sessions; the file holds its storage key.
+func registryRepairAdvice(serverURL string, err error) string {
+	register := fmt.Sprintf("\"xkey auth register --server %s --email LOGIN\" "+
+		"and the options of the first registration (--spki-pin, --tls-ca)", serverURL)
+	if errors.Is(err, serverregistry.ErrServerNotFound) {
+		return "restore the server's registry entry with " + register
+	}
+	return "repair the server registry in the auth directory of the xkey data directory: " +
+		"put back a good copy of the file that holds \"servers/\" and this server's address, " +
+		"or move that file away and restore the entry with " + register
 }
 
 // sessionRefusal is a refusal of connectSession to use the stored session.
@@ -124,32 +149,57 @@ type sessionRefusal interface {
 	refusal() string
 }
 
-// logoutRefusedError is a sessionRefusal with the advice of a logout. A new
-// login is the wrong advice there: it replaces the stored tokens, and the next
-// logout then revokes only the new session.
-type logoutRefusedError struct {
+// advisedRefusal is a sessionRefusal with other advice than that of its own
+// Error method.
+type advisedRefusal struct {
 	sessionRefusal
+	advice string
 }
 
 // Error implements the error interface.
-func (e *logoutRefusedError) Error() string {
-	return e.refusal() + ": nothing was revoked and the stored session may still be valid; " +
-		"have it ended at the server that issued it before a new login replaces the local entry"
+func (e *advisedRefusal) Error() string {
+	return e.refusal() + ": " + e.advice
 }
 
 // Unwrap returns the refusal itself.
-func (e *logoutRefusedError) Unwrap() error {
+func (e *advisedRefusal) Unwrap() error {
 	return e.sessionRefusal
 }
 
 // withLogoutAdvice gives a refusal of connectSession the advice of a logout.
-// Other errors stay as they are.
+// A new login is the wrong advice there: it replaces the stored tokens, and the
+// next logout then revokes only the new session. Other errors stay as they are.
 func withLogoutAdvice(err error) error {
 	var refused sessionRefusal
 	if errors.As(err, &refused) {
-		return &logoutRefusedError{refused}
+		return &advisedRefusal{refused, logoutWarning + " before a new login replaces the local entry"}
 	}
 	return err
+}
+
+// refreshRegistryError returns err, a failure of the server registry that ends
+// a refresh. For a session that records no server it adds the refusal that
+// connectSession would give, with the repair of the registry before the login.
+func refreshRegistryError(session *tokenstore.TokenEntry, serverURL string, err error) error {
+	if session.ServerID != "" {
+		return err
+	}
+	return errors.Join(err, &advisedRefusal{
+		&AuthServerUnknownError{URL: serverURL},
+		registryRepairAdvice(serverURL, err) + ", then " + unknownServerAdvice(serverURL),
+	})
+}
+
+// logoutRegistryError is refreshRegistryError for a logout.
+func logoutRegistryError(session *tokenstore.TokenEntry, serverURL string, err error) error {
+	if session.ServerID != "" {
+		return err
+	}
+	return errors.Join(err, ErrAuthLogoutFailed, &advisedRefusal{
+		&AuthServerUnknownError{URL: serverURL},
+		logoutWarning + ", then " + registryRepairAdvice(serverURL, err) + ", and " + keyCheckAdvice +
+			", all before a new login replaces the local entry",
+	})
 }
 
 // authRefreshCmd rotates a stored access/refresh token pair.
@@ -219,17 +269,6 @@ func init() {
 	authLogoutCmd.Flags().String("tls-ca", "", "PEM bundle of CA certificates to trust, in addition to the xKey trust store")
 }
 
-// unrecordedIssuer returns an *AuthServerUnknownError for a session that does
-// not record its server, and nil for any other. The commands also add it to a
-// registry failure, which would otherwise end them before connectSession and
-// hide its advice.
-func unrecordedIssuer(session *tokenstore.TokenEntry, serverURL string) error {
-	if session.ServerID == "" {
-		return &AuthServerUnknownError{URL: serverURL}
-	}
-	return nil
-}
-
 // connectSession identifies the server that session's tokens are about to go
 // to, and returns a login-plane client bound to that server's key. The server
 // is verified the way the logins verify it: by the pin the registry recorded,
@@ -241,8 +280,8 @@ func unrecordedIssuer(session *tokenstore.TokenEntry, serverURL string) error {
 // holds a pin: the pin can be younger than the session, so it does not tell who
 // issued it. No token is sent here.
 func connectSession(ctx context.Context, session *tokenstore.TokenEntry, entry *serverregistry.ServerEntry, serverURL, tlsCAFile string) (*xkms.LoginClient, loginServer, error) {
-	if err := unrecordedIssuer(session, serverURL); err != nil {
-		return nil, loginServer{}, err
+	if session.ServerID == "" {
+		return nil, loginServer{}, &AuthServerUnknownError{URL: serverURL}
 	}
 	server, err := identifyLoginServer(ctx, authClientConfig{
 		ServerURL: serverURL,
@@ -378,16 +417,15 @@ func runAuthRefresh(cmd *cobra.Command, args []string) error {
 		return ErrAuthRefreshTokenMissing
 	}
 
-	refused := unrecordedIssuer(entry, serverURL)
 	registry, registryCleanup, err := openServerRegistry(logger)
 	if err != nil {
-		return errors.Join(err, refused)
+		return refreshRegistryError(entry, serverURL, err)
 	}
 	defer registryCleanup()
 
 	serverEntry, err := registry.Lookup(ctx, serverURL)
 	if err != nil {
-		return errors.Join(ErrAuthServerLookupFailed, err, refused)
+		return refreshRegistryError(entry, serverURL, errors.Join(ErrAuthServerLookupFailed, err))
 	}
 
 	// Identify the server before the refresh: the refresh uses up the stored
@@ -431,19 +469,15 @@ func runAuthLogout(cmd *cobra.Command, args []string) error {
 	}
 
 	if entry.HasRefreshToken() {
-		refused := unrecordedIssuer(entry, serverURL)
-		if refused != nil {
-			refused = errors.Join(ErrAuthLogoutFailed, withLogoutAdvice(refused))
-		}
 		registry, registryCleanup, err := openServerRegistry(logger)
 		if err != nil {
-			return errors.Join(err, refused)
+			return logoutRegistryError(entry, serverURL, err)
 		}
 		defer registryCleanup()
 
 		serverEntry, err := registry.Lookup(ctx, serverURL)
 		if err != nil {
-			return errors.Join(ErrAuthServerLookupFailed, err, refused)
+			return logoutRegistryError(entry, serverURL, errors.Join(ErrAuthServerLookupFailed, err))
 		}
 
 		client, _, err := connectSession(ctx, entry, serverEntry, serverURL, cmdFlagString(cmd, "tls-ca"))
