@@ -167,6 +167,32 @@ func TestUpdate_Errors(t *testing.T) {
 	})
 }
 
+// LockDir waits for the holder of the lock that Update takes too.
+func TestLockDir(t *testing.T) {
+	dir := t.TempDir()
+	unlock, err := LockDir(dir)
+	require.NoError(t, err)
+
+	second := make(chan error, 1)
+	go func() {
+		unlockSecond, lockErr := LockDir(dir)
+		if lockErr == nil {
+			lockErr = unlockSecond()
+		}
+		second <- lockErr
+	}()
+	select {
+	case <-second:
+		t.Fatal("the second lock did not wait for the first")
+	case <-time.After(50 * time.Millisecond):
+	}
+	require.NoError(t, unlock())
+	require.NoError(t, <-second)
+
+	_, err = LockDir(filepath.Join(dir, "missing"))
+	require.ErrorIs(t, err, ErrLock)
+}
+
 func TestSetPurpose_RefusedOrFailedChangeLeavesThePurpose(t *testing.T) {
 	dir := t.TempDir()
 	store := openStore(t, dir)

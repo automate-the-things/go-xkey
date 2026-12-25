@@ -14,7 +14,9 @@
 package services
 
 import (
+	"context"
 	"crypto/x509"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
@@ -142,4 +144,89 @@ func TestBuildLaunchArgsIsolatedProfileUncreatable(t *testing.T) {
 			assert.NotContains(t, args, "https://kms.example.com", "no URL is passed when the profile cannot be prepared")
 		})
 	}
+}
+
+// openCert9 opens the certificate database of the target store of family.
+func openCert9(t *testing.T, svc *SecureBrowserService, family nativemsg.Browser) *sql.DB {
+	t.Helper()
+	dir, ok := svc.targetNSSDBDir(family)
+	require.True(t, ok)
+	db, err := sql.Open("sqlite", filepath.Join(dir, "cert9.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+// targetLabels returns the xkey labels in the target store of family.
+func targetLabels(t *testing.T, svc *SecureBrowserService, family nativemsg.Browser) map[string]struct{} {
+	t.Helper()
+	dir, ok := svc.targetNSSDBDir(family)
+	require.True(t, ok)
+	return nssdbCertLabels(t, dir)
+}
+
+// While another process writes to the NSS database the certificate cannot be
+// removed: the sync fails, records no hash, and the next one removes it.
+func TestSyncReportsBusyNSSDBAndRepairsItLater(t *testing.T) {
+	if !nssdbOutsideFIPS(t) {
+		return
+	}
+	for _, family := range []nativemsg.Browser{nativemsg.BrowserChrome, nativemsg.BrowserFirefox} {
+		t.Run(string(family), func(t *testing.T) {
+			cert := testSecureBrowserCA(t, "Busy CA")
+			label := expectedCertLabel(cert)
+			svc, _ := newTestSecureBrowserService(t, nil)
+			require.NoError(t, svc.syncIfChanged(family, []*x509.Certificate{cert}))
+			require.Contains(t, targetLabels(t, svc, family), label)
+
+			busy, err := openCert9(t, svc, family).Conn(context.Background())
+			require.NoError(t, err)
+			_, err = busy.ExecContext(context.Background(), "BEGIN IMMEDIATE")
+			require.NoError(t, err)
+
+			require.ErrorIs(t, svc.syncIfChanged(family, nil), ErrSecureBrowserNSSDB)
+			require.Contains(t, targetLabels(t, svc, family), label)
+			hash, err := svc.readTrustHash(family)
+			require.NoError(t, err)
+			assert.Empty(t, hash, "a failed sync leaves no hash to compare with")
+
+			_, err = busy.ExecContext(context.Background(), "ROLLBACK")
+			require.NoError(t, err)
+			require.NoError(t, busy.Close())
+			require.NoError(t, svc.syncIfChanged(family, nil))
+			assert.Empty(t, targetLabels(t, svc, family))
+		})
+	}
+}
+
+// A certificate that the database refuses fails the sync, and going back to
+// the set synced before it repairs the database instead of trusting its hash.
+func TestSyncReportsRefusedCertificateAndRepairsTheOldSet(t *testing.T) {
+	if !nssdbOutsideFIPS(t) {
+		return
+	}
+	for _, family := range []nativemsg.Browser{nativemsg.BrowserChrome, nativemsg.BrowserFirefox} {
+		t.Run(string(family), func(t *testing.T) {
+			first := testSecureBrowserCA(t, "First CA")
+			svc, _ := newTestSecureBrowserService(t, nil)
+			require.NoError(t, svc.syncIfChanged(family, []*x509.Certificate{first}))
+
+			db := openCert9(t, svc, family)
+			_, err := db.Exec("CREATE TRIGGER refuse BEFORE INSERT ON nssPublic BEGIN SELECT RAISE(ABORT, 'refused'); END")
+			require.NoError(t, err)
+			err = svc.syncIfChanged(family, []*x509.Certificate{first, testSecureBrowserCA2(t)})
+			require.ErrorIs(t, err, ErrSecureBrowserNSSDB)
+			require.Empty(t, targetLabels(t, svc, family))
+
+			_, err = db.Exec("DROP TRIGGER refuse")
+			require.NoError(t, err)
+			require.NoError(t, svc.syncIfChanged(family, []*x509.Certificate{first}))
+			assert.Equal(t, map[string]struct{}{expectedCertLabel(first): {}}, targetLabels(t, svc, family))
+		})
+	}
+}
+
+func TestSyncTargetUnknownFamily(t *testing.T) {
+	svc, _ := newTestSecureBrowserService(t, nil)
+	assert.ErrorIs(t, svc.syncIfChanged("safari", nil), ErrSecureBrowserUnknownFamily)
 }
