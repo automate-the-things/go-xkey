@@ -54,15 +54,16 @@ written back into `devices.yaml` automatically (`fido2_device.go:116-136`).
 
 ### Bidirectional xkmsd bridge
 
-`connectXKMSdBridge` (`cmd/xkey/cmd/fido2_phone_bridge.go:103-179`) would
-connect `xkey fido2 --backend phone` to this host's own xkmsd and enable
-bidirectional routing, so the phone could call back into this host's key
+`connectXKMSdBridge` (`cmd/xkey/cmd/fido2_phone_bridge.go`) connects
+`xkey fido2 --backend phone` to this host's own xkmsd and enables
+bidirectional routing, so the phone can call back into this host's key
 backends over `remote.*` requests while it answers this host's `local.*`
-FIDO2 requests. The CLI cannot turn the bridge on: it runs only when
-`xkmsd.enabled` is true, no flag sets that key, and a config file's
-`xkmsd.enabled` does not reach the global viper the bridge reads, so the
-bridge is always skipped (see [engineering.md](engineering.md)'s
-configuration table).
+FIDO2 requests. The bridge is off by default. Turn it on with
+`xkmsd.enabled: true` in the config file or `XKEY_XKMSD_ENABLED=true`; there is
+no flag. With the bridge on, `xkey fido2` does not start when xkmsd cannot be
+reached. [engineering.md](engineering.md#bidirectional-xkmsd-bridge) lists the
+settings for the connection, the timeouts, the backends the phone can reach
+and TPM enrollment.
 
 ## Related verbs (documented in phone-hsm)
 
