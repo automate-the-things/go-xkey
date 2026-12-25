@@ -330,14 +330,17 @@ No code re-imports a stored key into the backend; the adapter's
   memory too; that covers every passkey made in the app, also one whose key is
   in a cloud KMS or on a PKCS#11 token. The app warns in its log only.
 - **One daemon owns a `file` or `barrier` store.** Two of them could set a
-  signature counter back. `newFIDO2Device` holds a lock on
-  `fido2-daemon.lock` in the store's directory until `Close`
-  (`lockConfiguredFIDO2Store`, `fido2_store_lock.go`), and a second daemon
-  stops with `ErrFIDO2StoreInUse`. It tries the lock before it opens a
-  barrier, because opening one writes to it; a store that no daemon has used
-  has no lock file yet, and gets it after the open. The system drops the lock
-  when the process ends, also after a kill. The app, `xkey extension serve`
-  and the offline token verbs do not take it.
+  signature counter back. `newFIDO2Device` takes a lock before it opens the
+  store, because opening one writes to it, and holds it until `Close`
+  (`lockConfiguredFIDO2Store`, `fido2_store_lock.go`); a second daemon stops
+  with `ErrFIDO2StoreInUse`. The locked file is
+  `<store directory>.fido2-daemon.lock`, beside the directory, because
+  go-qrdb takes a new directory only when it is empty. When the daemon cannot
+  write there, for example because the store is a mount point, the file is
+  `.fido2-daemon.lock` in a directory that holds a store already, and a new
+  store is refused. The system drops the lock when the process ends, also
+  after a kill. The app, `xkey extension serve` and the offline token verbs do
+  not take it.
 - **go-qrdb's seal barrier is the only at-rest encryption in this stack; xkey
   adds no per-credential wrap of its own on top of it.** `--storage
   barrier` and the GUI's barrier-backed branch construct `BackendStorage`

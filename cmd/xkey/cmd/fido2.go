@@ -887,7 +887,7 @@ func newFIDO2Device(ctx context.Context, cfg *FIDO2Config, logger *slog.Logger) 
 	}
 
 	// Own the store before anything opens it or reads the state in it.
-	storeLock, err := lockConfiguredFIDO2Store(cfg, false)
+	storeLock, err := lockConfiguredFIDO2Store(cfg)
 	if err != nil {
 		return nil, errors.Join(ErrFIDO2StorageCreationFailed, err)
 	}
@@ -915,12 +915,6 @@ func newFIDO2Device(ctx context.Context, cfg *FIDO2Config, logger *slog.Logger) 
 	storage, err := createFIDO2Storage(cfg, logger)
 	if err != nil {
 		return nil, errors.Join(ErrFIDO2StorageCreationFailed, err)
-	}
-
-	if storeLock == nil {
-		if storeLock, err = lockConfiguredFIDO2Store(cfg, true); err != nil {
-			return nil, errors.Join(ErrFIDO2StorageCreationFailed, err, storage.Close())
-		}
 	}
 
 	// Create user presence handler (may return a SocketHandler for daemon mode)

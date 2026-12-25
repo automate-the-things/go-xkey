@@ -16,11 +16,13 @@
 package cmd
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 
-	"github.com/jeremyhahn/go-xkms/pkg/xkms"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -76,40 +78,149 @@ func TestNewFIDO2Device_SecondDaemonOnOneStoreIsRefused(t *testing.T) {
 
 // Memory storage belongs to its process: any number of daemons can use it.
 func TestLockConfiguredFIDO2Store_MemoryNeedsNoLock(t *testing.T) {
-	lock, err := lockConfiguredFIDO2Store(&FIDO2Config{StorageType: FIDO2StorageTypeMemory}, true)
+	lock, err := lockConfiguredFIDO2Store(&FIDO2Config{StorageType: FIDO2StorageTypeMemory})
 	require.NoError(t, err)
 	assert.Nil(t, lock)
 	assert.NoError(t, lock.release())
 }
 
 func TestLockFIDO2Store_Errors(t *testing.T) {
-	missing := &FIDO2Config{StorageType: FIDO2StorageTypeFile, StoragePath: filepath.Join(t.TempDir(), "missing")}
-	_, err := lockConfiguredFIDO2Store(missing, true)
-	require.ErrorIs(t, err, os.ErrNotExist)
-	assert.NotErrorIs(t, err, ErrFIDO2StoreInUse)
-
 	file, err := os.Create(filepath.Join(t.TempDir(), "closed"))
 	require.NoError(t, err)
 	require.NoError(t, file.Close())
 	locked, err := tryLockFile(file)
 	require.Error(t, err, "a failed lock is not a store in use")
 	assert.False(t, locked)
+
+	_, err = lockFIDO2Store(filepath.Join(file.Name(), "store"))
+	require.ErrorIs(t, err, syscall.ENOTDIR)
+	assert.NotErrorIs(t, err, ErrFIDO2StoreInUse)
+
+	loop := filepath.Join(t.TempDir(), "loop")
+	require.NoError(t, os.Mkdir(loop+fido2StoreLockSuffix, 0o700))
+	_, err = lockFIDO2Store(loop)
+	require.ErrorIs(t, err, syscall.EISDIR)
+	assert.NotErrorIs(t, err, ErrFIDO2StoreInUse)
 }
 
-// Two daemons that start at the same time on a store that has no lock file yet
-// both pass the first check; the second check lets only one of them on.
-func TestLockConfiguredFIDO2Store_NewStore(t *testing.T) {
-	cfg := &FIDO2Config{StorageType: FIDO2StorageTypeFile, StoragePath: t.TempDir()}
-	early, err := lockConfiguredFIDO2Store(cfg, false)
-	require.NoError(t, err)
-	require.Nil(t, early)
-	entries, err := os.ReadDir(cfg.StoragePath)
-	require.NoError(t, err)
-	assert.Empty(t, entries, "the storage engine refuses a new directory with a file in it")
+// storeTree returns the content of every file under dir.
+func storeTree(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	tree := map[string]string{}
+	require.NoError(t, filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		tree[path] = string(data)
+		return err
+	}))
+	return tree
+}
 
-	winner, err := lockConfiguredFIDO2Store(cfg, true)
+// Two daemons start for the first time on one barrier, and the second one comes
+// while the first opens it. The second stops before it opens the barrier or
+// reads its password, which can be good for one read only.
+func TestNewFIDO2Device_SecondFirstStartWhileTheBarrierOpens(t *testing.T) {
+	initFIDO2TestBarrier(t)
+	xkms.Reset()
+	t.Cleanup(xkms.Reset)
+	dir, err := fido2BarrierDataDir()
 	require.NoError(t, err)
-	_, err = lockConfiguredFIDO2Store(cfg, true)
+	password := readOncePasswordFile(t, fido2TestBarrierPassword)
+
+	saved := openFIDO2BarrierBackend
+	t.Cleanup(func() { openFIDO2BarrierBackend = saved })
+	opens := 0
+	openFIDO2BarrierBackend = func(pw, dataDir, tpmDevice string) (xkms.StorageBackend, error) {
+		opens++
+		if opens > 1 {
+			return saved(pw, dataDir, tpmDevice)
+		}
+		before := storeTree(t, dir)
+		cfg := barrierDeviceConfig(t, "software")
+		cfg.BarrierPassword = ""
+		cfg.BarrierPasswordFile = password
+		second, err := newFIDO2Device(t.Context(), cfg, discardLogger())
+		assert.ErrorIs(t, err, ErrFIDO2StoreInUse)
+		assert.Nil(t, second)
+		assert.Equal(t, 1, opens, "the second daemon opened the barrier")
+		assert.Equal(t, before, storeTree(t, dir), "the second daemon changed the store")
+		return saved(pw, dataDir, tpmDevice)
+	}
+
+	first, err := newFIDO2Device(t.Context(), barrierDeviceConfig(t, "software"), discardLogger())
+	require.NoError(t, err)
+	requireTestPasskeySigns(t, first.auth, registerTestPasskey(t, first.auth))
+	require.NoError(t, first.Close())
+	left, err := os.ReadFile(password)
+	require.NoError(t, err)
+	assert.Equal(t, fido2TestBarrierPassword+"\n", string(left), "the second daemon used up the password")
+}
+
+// The lock of a file store that is new comes before the store is opened: the
+// directory stays empty for the storage engine, and the second of two daemons
+// finds nothing it could change.
+func TestLockConfiguredFIDO2Store_NewStore(t *testing.T) {
+	cfg := &FIDO2Config{StorageType: FIDO2StorageTypeFile, StoragePath: filepath.Join(t.TempDir(), "new", "store")}
+	winner, err := lockConfiguredFIDO2Store(cfg)
+	require.NoError(t, err)
+	assert.Empty(t, storeTree(t, cfg.StoragePath), "the storage engine refuses a new directory with a file in it")
+
+	_, err = lockConfiguredFIDO2Store(cfg)
 	require.ErrorIs(t, err, ErrFIDO2StoreInUse)
+	backend, err := xkms.NewFileStorageBackend(cfg.StoragePath)
+	require.NoError(t, err, "the owner opens the new store")
+	require.NoError(t, backend.Close())
+	_, err = lockConfiguredFIDO2Store(cfg)
+	require.ErrorIs(t, err, ErrFIDO2StoreInUse)
+
 	require.NoError(t, winner.release())
+	next, err := lockConfiguredFIDO2Store(cfg)
+	require.NoError(t, err)
+	require.NoError(t, next.release())
+}
+
+// Every path to one store leads to one lock.
+func TestLockFIDO2Store_OneLockForEveryPath(t *testing.T) {
+	base := t.TempDir()
+	t.Chdir(base)
+	store := filepath.Join(base, "store")
+	lock, err := lockFIDO2Store(store)
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, lock.release()) }()
+	link := filepath.Join(t.TempDir(), "link")
+	require.NoError(t, os.Symlink(store, link))
+
+	for _, path := range []string{link, "store", store + "/", store + "/../store"} {
+		_, err := lockFIDO2Store(path)
+		assert.ErrorIs(t, err, ErrFIDO2StoreInUse, path)
+	}
+}
+
+// A store at a mount point can lie in a directory the daemon cannot write to.
+// The lock is in the store then, once the storage engine has made it.
+func TestLockFIDO2Store_ParentIsReadOnly(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root writes to a read-only directory")
+	}
+	parent := t.TempDir()
+	store := filepath.Join(parent, "store")
+	require.NoError(t, os.Mkdir(store, 0o700))
+	require.NoError(t, os.Chmod(parent, 0o500))                      // #nosec G302 -- a directory needs the execute bit
+	t.Cleanup(func() { assert.NoError(t, os.Chmod(parent, 0o700)) }) // #nosec G302 -- as above
+
+	_, err := lockFIDO2Store(store)
+	require.ErrorIs(t, err, os.ErrPermission)
+	assert.Contains(t, err.Error(), store+fido2StoreLockSuffix, "the error names the file")
+	assert.Empty(t, storeTree(t, store))
+
+	backend, err := xkms.NewFileStorageBackend(store)
+	require.NoError(t, err)
+	require.NoError(t, backend.Close())
+	lock, err := lockFIDO2Store(store)
+	require.NoError(t, err)
+	_, err = lockFIDO2Store(store)
+	require.ErrorIs(t, err, ErrFIDO2StoreInUse)
+	require.NoError(t, lock.release())
 }

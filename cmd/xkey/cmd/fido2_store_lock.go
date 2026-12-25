@@ -15,8 +15,10 @@ package cmd
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 // ErrFIDO2StoreInUse indicates that another running daemon owns the passkey
@@ -24,9 +26,10 @@ import (
 // relying party refuses a passkey whose counter went back.
 var ErrFIDO2StoreInUse = errors.New("fido2: another daemon uses this passkey store; stop it first")
 
-// fido2StoreLockName is the file in the store's directory that the daemon keeps
-// locked. It holds no data and stays when the daemon ends.
-const fido2StoreLockName = "fido2-daemon.lock"
+// fido2StoreLockSuffix makes the name of the file the daemon keeps locked from
+// the path of the store's directory. The file holds no data and stays when the
+// daemon ends.
+const fido2StoreLockSuffix = ".fido2-daemon.lock"
 
 // fido2StoreLock is one daemon's ownership of a passkey store. The system
 // drops it when the process ends, also after a kill.
@@ -35,50 +38,72 @@ type fido2StoreLock struct {
 }
 
 // lockConfiguredFIDO2Store locks the store cfg names. The daemon calls it
-// before it opens the store, because opening a barrier writes to it, and once
-// more after that when it got no lock: a store no daemon has used has no lock
-// file yet, and the storage engine refuses a new directory that already holds
-// a file. The lock is nil then, and with memory storage, which belongs to its
-// process.
-func lockConfiguredFIDO2Store(cfg *FIDO2Config, opened bool) (*fido2StoreLock, error) {
-	var dir string
+// before it opens the store, because opening a store writes to it. The lock is
+// nil with memory storage, which belongs to its process.
+func lockConfiguredFIDO2Store(cfg *FIDO2Config) (*fido2StoreLock, error) {
 	switch cfg.StorageType {
 	case FIDO2StorageTypeFile:
-		dir = cfg.StoragePath
+		return lockFIDO2Store(cfg.StoragePath)
 	case FIDO2StorageTypeBarrier:
-		var err error
-		if dir, err = fido2BarrierDataDir(); err != nil {
+		dir, err := fido2BarrierDataDir()
+		if err != nil {
 			return nil, err
 		}
+		return lockFIDO2Store(dir)
 	default:
 		return nil, nil
 	}
-	if opened {
-		return lockFIDO2Store(dir, os.O_RDWR|os.O_CREATE)
-	}
-	lock, err := lockFIDO2Store(dir, os.O_RDWR)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	return lock, err
 }
 
-// lockFIDO2Store opens the lock file in dir with flags and makes the caller the
-// only daemon on the store there, or fails with ErrFIDO2StoreInUse.
-func lockFIDO2Store(dir string, flags int) (*fido2StoreLock, error) {
-	path := filepath.Join(dir, fido2StoreLockName)
-	file, err := os.OpenFile(path, flags, 0o600) // #nosec G304 -- the operator's own store directory
+// lockFIDO2Store makes the caller the only daemon on the store in dir, or fails
+// with ErrFIDO2StoreInUse. It creates dir when it is missing.
+func lockFIDO2Store(dir string) (*fido2StoreLock, error) {
+	file, err := openFIDO2StoreLockFile(dir)
 	if err != nil {
 		return nil, err
 	}
 	locked, err := tryLockFile(file)
 	if err != nil {
-		return nil, errors.Join(&os.PathError{Op: "lock", Path: path, Err: err}, file.Close())
+		return nil, errors.Join(&os.PathError{Op: "lock", Path: file.Name(), Err: err}, file.Close())
 	}
 	if !locked {
 		return nil, errors.Join(&DetailError{Err: ErrFIDO2StoreInUse, Detail: ": " + dir}, file.Close())
 	}
 	return &fido2StoreLock{file: file}, nil
+}
+
+// openFIDO2StoreLockFile opens the lock file of the store in dir. It lies
+// beside the directory, because the storage engine takes a new directory only
+// when it is empty. Symbolic links are resolved first: every path to one store
+// has to lead to one lock file.
+//
+// A directory that is a mount point can have a parent the daemon cannot write
+// to. The file then lies in the directory if that holds a store already. A new
+// store has no place for it, and the daemon does not start.
+func openFIDO2StoreLockFile(dir string) (*os.File, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	store, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil, err
+	}
+	if store, err = filepath.Abs(store); err != nil {
+		return nil, err
+	}
+	file, err := createFIDO2StoreLockFile(store + fido2StoreLockSuffix)
+	if !errors.Is(err, fs.ErrPermission) && !errors.Is(err, syscall.EROFS) {
+		return file, err
+	}
+	entries, readErr := os.ReadDir(store)
+	if readErr != nil || len(entries) == 0 {
+		return nil, errors.Join(err, readErr)
+	}
+	return createFIDO2StoreLockFile(filepath.Join(store, fido2StoreLockSuffix))
+}
+
+func createFIDO2StoreLockFile(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600) // #nosec G304 -- the operator's own store directory
 }
 
 // release gives the store free. A nil lock holds nothing.

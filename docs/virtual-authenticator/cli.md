@@ -38,7 +38,9 @@ the daemon's warnings names that directory with `--data-dir`.
 `barrier` store does not start: it stops with `fido2: another daemon uses this
 passkey store` and the directory. Stop the first daemon, or give the second
 its own `--storage-path` or, for `barrier`, its own `XKEY_HOME`. `memory` has
-nothing to share. The desktop app, `xkey extension serve` and the offline token
+nothing to share. The daemon locks a file beside the store's directory,
+`<directory>.fido2-daemon.lock`, so a new store needs a parent directory the
+daemon can write to. The desktop app, `xkey extension serve` and the offline token
 commands do not take this lock: do not use them on the passkeys of a store
 while a daemon runs on it.
 
