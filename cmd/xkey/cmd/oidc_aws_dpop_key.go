@@ -59,17 +59,48 @@ func awsKeyHolder(_ *cobra.Command, kind aws.KeyKind) (aws.KeyHolder, error) {
 	}
 }
 
+// awsLoginProofKey returns the key that signs the refreshes of a login. A
+// software login may name its key in DPoPKey only.
+func awsLoginProofKey(result *aws.LoginResult) (aws.ProofKey, error) {
+	software, isSoftware := result.Key.(*oidc.DPoPKey)
+	if result.Key != nil && (!isSoftware || software != nil) {
+		return result.Key, nil
+	}
+	if !isSoftwareAWSLogin(result) {
+		return nil, &aws.KeyUnavailableError{Kind: result.KeyKind, Cause: aws.ErrMissingDPoPKey}
+	}
+	return awsLoginSoftwareKey(result)
+}
+
+// isSoftwareAWSLogin reports whether a login used a software key. A result that
+// names no kind did.
+func isSoftwareAWSLogin(result *aws.LoginResult) bool {
+	return result.KeyKind == "" || result.KeyKind == aws.KeyKindSoftware
+}
+
+// awsLoginSoftwareKey returns the software key of a login.
+func awsLoginSoftwareKey(result *aws.LoginResult) (*oidc.DPoPKey, error) {
+	if result.DPoPKey == nil {
+		return nil, &SentinelCauseError{Sentinel: ErrAWSDPoPKeySerializationFailed, Cause: aws.ErrMissingDPoPKey}
+	}
+	return result.DPoPKey, nil
+}
+
 // setAWSSessionKey records the key of a login in session: the private key of a
 // software key, and only the kind, reference and thumbprint of any other.
 func setAWSSessionKey(session *AWSStoredSession, result *aws.LoginResult) error {
-	if result.KeyKind != aws.KeyKindSoftware {
+	if !isSoftwareAWSLogin(result) {
 		session.DPoPKeyKind = string(result.KeyKind)
 		session.DPoPKeyRef = result.KeyRef
 		session.DPoPKeyThumbprint = result.KeyThumbprint
 		return nil
 	}
 
-	keyPEM, err := result.DPoPKey.SerializePrivateKey()
+	key, err := awsLoginSoftwareKey(result)
+	if err != nil {
+		return err
+	}
+	keyPEM, err := key.SerializePrivateKey()
 	if err != nil {
 		return &SentinelCauseError{Sentinel: ErrAWSDPoPKeySerializationFailed, Cause: err}
 	}

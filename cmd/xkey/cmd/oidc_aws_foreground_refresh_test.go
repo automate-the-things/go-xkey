@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/automate-the-things/go-xkey/pkg/oidc/aws"
+	"github.com/jeremyhahn/go-xkms/sdk/go/oidc"
 )
 
 // foregroundAWSLogin is a login that keeps refreshing in the foreground, on a
@@ -104,6 +105,51 @@ func TestRunAWSLogin_ForegroundRefreshSavesTheNewestToken(t *testing.T) {
 	stored, err := loadAWSSession(&cobra.Command{}, sessionStore)
 	require.NoError(t, err)
 	assert.Equal(t, want, *stored)
+}
+
+// TestRunAWSLogin_ResultWithOnlyTheSoftwareKey proves that a login result that
+// names its key in DPoPKey alone stores that key and signs its refreshes.
+func TestRunAWSLogin_ResultWithOnlyTheSoftwareKey(t *testing.T) {
+	for name, noKey := range map[string]aws.ProofKey{"no key": nil, "nil software key": (*oidc.DPoPKey)(nil)} {
+		t.Run(name, func(t *testing.T) {
+			sessionStore := filepath.Join(t.TempDir(), "session")
+			login := startForegroundAWSLogin(t, sessionStore, func(result *aws.LoginResult) {
+				result.Key, result.KeyKind, result.KeyThumbprint = noKey, "", ""
+			})
+
+			login.finish(t, 1)
+
+			keyPEM, err := login.result.DPoPKey.SerializePrivateKey()
+			require.NoError(t, err)
+			stored, err := loadAWSSession(&cobra.Command{}, sessionStore)
+			require.NoError(t, err)
+			assert.Equal(t, keyPEM, stored.DPoPKeyPEM)
+			assert.Empty(t, stored.DPoPKeyKind)
+		})
+	}
+}
+
+// TestRunAWSLogin_SoftwareResultWithoutAKeyFails covers a login that stores its
+// session and one that only refreshes.
+func TestRunAWSLogin_SoftwareResultWithoutAKeyFails(t *testing.T) {
+	for name, sessionStore := range map[string]string{
+		"with a session store": filepath.Join(t.TempDir(), "session"), "without a session store": "",
+	} {
+		for _, kind := range []aws.KeyKind{"", aws.KeyKindSoftware} {
+			t.Run(name+" kind "+strconv.Quote(string(kind)), func(t *testing.T) {
+				login := startForegroundAWSLogin(t, sessionStore, func(result *aws.LoginResult) {
+					result.Key, result.DPoPKey, result.KeyKind = nil, nil, kind
+				})
+				// A login that starts to refresh ends here instead of hanging.
+				time.AfterFunc(5*time.Second, func() { close(login.stop) })
+
+				err := <-login.done
+				require.ErrorIs(t, err, ErrAWSDPoPKeySerializationFailed)
+				require.ErrorIs(t, err, aws.ErrMissingDPoPKey)
+				assert.Empty(t, login.server.refreshTokens())
+			})
+		}
+	}
 }
 
 // TestRunAWSLogin_ForegroundRefreshLeavesAnotherLoginAlone stores the session
