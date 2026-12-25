@@ -297,7 +297,6 @@ refused "cannot read the build information"
 export TAGS=$BACKENDS VERSION=1.2.3 COMMIT=abc DATE=2026-12-25T00:00:00Z
 # recorded FILE...: what the linker and the loader say of the next build. The
 # linker took code from the files; it opened libunused.a and took nothing.
-# shellcheck disable=SC2329 # must calls it
 recorded() {
 	local file library
 	{
@@ -318,12 +317,17 @@ recorded() {
 	printf 'GNU Lesser General\n Public License\n' >"$WORK/doc/libc6-dev/copyright"
 	printf 'License: LGPL-2.1+\n' >"$WORK/doc/libusb-1.0-0-dev/copyright"
 }
+# unrecorded stops the self-test when recorded fails, as must does.
+unrecorded() {
+	echo "error: cannot make a fixture: recorded" >&2
+	exit 1
+}
 export XKEY_DOC_DIR="$WORK/doc"
 # shellcheck source=/dev/null
 distribution=$(. /etc/os-release && printf '%s-%s' "$ID" "$VERSION_ID")
 LIBC=$'\tlibc6-dev\t2.36-9\tamd64\tglibc\t2.36-9\t'"$distribution"$'\tLGPL-2.1-or-later'
 LIBUSB=$'\tlibusb-1.0-0-dev\t2:1.0.26-1\tamd64\tlibusb-1.0\t2:1.0.26-1\t'"$distribution"$'\tLGPL-2.1-or-later'
-must recorded libc.a libusb-1.0.a
+recorded libc.a libusb-1.0.a || unrecorded
 must touch "$WORK/libusb-1.0.a"
 must cp /dev/null "$WORK/calls"
 echo "$WORK/libusb-1.0.a" >"$WORK/archive"
@@ -358,29 +362,29 @@ refused "the linker wrote no map"
 echo "LOAD /tmp/go-link-1/go.o" >"$WORK/map"
 run build cli "$WORK/out/none"
 refused "names no static library"
-must recorded unowned.a
+recorded unowned.a || unrecorded
 run build cli "$WORK/out/none"
 refused "no Debian package holds $WORK/lib/unowned.a"
-must recorded libc.a
+recorded libc.a || unrecorded
 printf 'libother-dev\t1\tamd64\tother\t1\n' >"$WORK/fields"
 run build cli "$WORK/out/none"
 refused "no licence is recorded for the Debian source package other"
-must recorded libc.a
+recorded libc.a || unrecorded
 echo "License: something else" >"$WORK/doc/libc6-dev/copyright"
 run build cli "$WORK/out/none"
 refused "does not name 'lesser general public license'"
-must recorded libc.a
+recorded libc.a || unrecorded
 must rm -f "${WORK:?}/doc/libc6-dev/copyright"
 run build cli "$WORK/out/none"
 refused "crt1.o (libc6-dev) has no licence"
 
 section "build: a desktop binary with a library that is not installed"
 good standard
-must recorded libc.a libusb-1.0.a
+recorded libc.a libusb-1.0.a || unrecorded
 printf '\tlibgtk-3.so.0 => not found\n' >"$WORK/loaded"
 run build standard "$WORK/out/none"
 refused "the loader does not find libwebkit2gtk-4.1.so.0"
-must recorded libc.a libusb-1.0.a
+recorded libc.a libusb-1.0.a || unrecorded
 
 section "build: a desktop binary that fails its check"
 good standard
