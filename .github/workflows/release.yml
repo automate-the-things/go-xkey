@@ -16,6 +16,12 @@
 # script's list is linked statically. The build stops when a desktop binary
 # lacks a tag, does not name WebKitGTK, names a library outside the list, or
 # does not start the app.
+# Each binary has its SBOM, <asset>.cdx.json (CycloneDX): the leg that builds
+# the binary writes it with scripts/release-sbom.sh and compares it with the
+# binary with scripts/release-sbom-check.sh before anything is uploaded. The
+# licences come from one run of make licence-inventory, in the job licences; a
+# component without one fails the leg. docs/release.md describes the files. They
+# are not signed.
 # FIPS builds are FIPS-capable as handbook 04-security-model.md §1 and
 # conventions/configuration.md define (GOFIPS140=latest and the fips tag); Go's
 # FIPS 140-3 module works with CGO, so they keep the standard leg's CGO. The
@@ -119,23 +125,69 @@ jobs:
           fi
           {
             printf '%s\n\n' "$log"
-            printf '**Binaries** (linux amd64 and arm64), each with its .sha256:\n\n'
             q='`'
+            # Before the list of binaries: whoever takes the desktop binary
+            # needs these two libraries first.
+            printf '**Before you download:** the desktop binary (%sxkey-%s-linux-<arch>%s) does not start without GTK 3 and WebKitGTK 4.1. Install them first:\n\n' "$q" "$VERSION" "$q"
+            printf -- '- Debian and Ubuntu: %ssudo apt install libgtk-3-0 libwebkit2gtk-4.1-0%s\n' "$q" "$q"
+            printf -- '- Fedora: %ssudo dnf install gtk3 webkit2gtk4.1%s\n\n' "$q" "$q"
+            printf 'A server without a desktop takes %sxkey-cli%s, which needs neither.\n\n' "$q" "$q"
+            printf '**Binaries** (linux amd64 and arm64), each with its .sha256 and its SBOM (.cdx.json, CycloneDX; not signed):\n\n'
             for arch in amd64 arm64; do
               printf -- '- %sxkey-%s-linux-%s%s: desktop app and command line\n' "$q" "$VERSION" "$arch" "$q"
               printf -- '- %sxkey-%s-linux-%s-fips%s: desktop app and command line, FIPS 140-3 capable (GOFIPS140=latest, fips tag; set GODEBUG=fips140=only for strict mode)\n' "$q" "$VERSION" "$arch" "$q"
               printf -- '- %sxkey-cli-%s-linux-%s%s: command line only, for a server without a desktop\n' "$q" "$VERSION" "$arch" "$q"
               printf -- '- %sxkey-cli-%s-linux-%s-fips%s: command line only, FIPS 140-3 capable\n' "$q" "$VERSION" "$arch" "$q"
             done
-            printf '\nThe desktop app needs GTK 3 and WebKitGTK 4.1 at run time: %slibgtk-3-0 libwebkit2gtk-4.1-0%s on Debian and Ubuntu, %sgtk3 webkit2gtk4.1%s on Fedora. On a server without a desktop, take %sxkey-cli%s.\n' "$q" "$q" "$q" "$q" "$q" "$q"
           } > notes.md
           pre=
           case $VERSION in *alpha* | *beta* | *rc*) pre=--prerelease ;; esac
           gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --title "$RELEASE_TAG" --notes-file notes.md ${pre:+"$pre"}
 
+  # The licence of every Go module and frontend package, for the SBOMs: one run
+  # for all legs, since the inventory covers every variant and architecture.
+  licences:
+    name: Licence inventory
+    needs: create-release
+    if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          persist-credentials: false
+
+      - name: Node version (tool pins)
+        id: node
+        run: |
+          . scripts/tool-pins.sh
+          echo "version=${NODE_VERSION#v}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: ${{ steps.node.outputs.version }}
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: make licence-inventory
+        run: |
+          set -euo pipefail
+          make install-trivy
+          make --no-print-directory licence-inventory > inventory.tsv
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: licence-inventory
+          path: inventory.tsv
+          if-no-files-found: error
+
   build-binaries:
     name: Build xkey ${{ matrix.variant }} (linux/${{ matrix.arch }})
-    needs: create-release
+    needs: [create-release, licences]
     if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') }}
     # The arm64 desktop variants build on an arm64 runner: the build then has
     # the same steps as on amd64, against the arm64 packages of GTK and
@@ -177,35 +229,13 @@ jobs:
         if: ${{ !startsWith(matrix.variant, 'cli') }}
         run: make check-frontend-dist
 
-      # The image is the digest-pinned GO_IMAGE, pulled by digest before
-      # `docker create`. The digest names an image index, so a runner gets the
-      # image of its own architecture. The CLI-only arm64 legs cross-compile in
-      # the amd64 image through aarch64-linux-gnu-gcc, as go-xkms's release did
-      # (no QEMU). The checkout is copied in with `docker cp`, never
-      # bind-mounted.
-      - name: Build xkey in the pinned Go image
-        env:
-          VERSION: ${{ needs.create-release.outputs.version }}
-          COMMIT: ${{ needs.create-release.outputs.commit }}
-          GOARCH: ${{ matrix.arch }}
-          VARIANT: ${{ matrix.variant }}
-        run: |
-          set -euo pipefail
-          . scripts/tool-pins.sh
-          docker pull "$GO_IMAGE"
-          cid=$(docker create -w /src \
-            -e VERSION="$VERSION" -e COMMIT="$COMMIT" -e GOARCH="$GOARCH" -e VARIANT="$VARIANT" \
-            -e DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" -e TAGS="$XKEY_RELEASE_TAGS" \
-            "$GO_IMAGE" bash -ec 'scripts/release-build.sh packages "$VARIANT"; scripts/release-build.sh build "$VARIANT" dist/xkey')
-          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
-          docker cp . "$cid":/src
-          docker start -a "$cid"
-          mkdir -p dist
-          docker cp "$cid":/src/dist/. ./dist/
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: licence-inventory
 
-      - name: Prepare and upload the release assets
+      - name: Name the asset
+        id: asset
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.create-release.outputs.version }}
           ARCH: ${{ matrix.arch }}
           VARIANT: ${{ matrix.variant }}
@@ -218,6 +248,56 @@ jobs:
             cli-fips) name="xkey-cli-${VERSION}-linux-${ARCH}-fips" ;;
             *) echo "unknown variant: $VARIANT" >&2; exit 1 ;;
           esac
-          cp dist/xkey "$name"
-          sha256sum "$name" > "${name}.sha256"
-          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber "$name" "${name}.sha256"
+          echo "name=${name}" >> "$GITHUB_OUTPUT"
+
+      # The image is the digest-pinned GO_IMAGE, pulled by digest before
+      # `docker create`. The digest names an image index, so a runner gets the
+      # image of its own architecture. The CLI-only arm64 legs cross-compile in
+      # the amd64 image through aarch64-linux-gnu-gcc, as go-xkms's release did
+      # (no QEMU). The checkout is copied in with `docker cp`, never
+      # bind-mounted. The SBOM is written there too, where the static libraries
+      # and their Debian packages are, and then compared with the binary.
+      - name: Build xkey and its SBOM in the pinned Go image
+        env:
+          VERSION: ${{ needs.create-release.outputs.version }}
+          COMMIT: ${{ needs.create-release.outputs.commit }}
+          GOARCH: ${{ matrix.arch }}
+          VARIANT: ${{ matrix.variant }}
+          ASSET: ${{ steps.asset.outputs.name }}
+          # What the frontend bundle holds; the CLI-only variants have none.
+          NOTICES: ${{ !startsWith(matrix.variant, 'cli') && 'frontend/dist/THIRD-PARTY-NOTICES.md' || '' }}
+        run: |
+          set -euo pipefail
+          . scripts/tool-pins.sh
+          docker pull "$GO_IMAGE"
+          cid=$(docker create -w /src \
+            -e VERSION="$VERSION" -e COMMIT="$COMMIT" -e GOARCH="$GOARCH" -e VARIANT="$VARIANT" \
+            -e DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" -e TAGS="$XKEY_RELEASE_TAGS" \
+            -e ASSET="$ASSET" -e NOTICES="$NOTICES" \
+            "$GO_IMAGE" bash -ec '
+              scripts/release-build.sh packages "$VARIANT"
+              apt-get install -y --no-install-recommends jq </dev/null
+              scripts/release-build.sh build "$VARIANT" dist/xkey
+              scripts/release-sbom.sh "$VARIANT" "$ASSET" dist/xkey inventory.tsv dist/xkey.cdx.json
+              scripts/release-sbom-check.sh "$VARIANT" "$ASSET" dist/xkey dist/xkey.map dist/xkey.cdx.json ${NOTICES:+"$NOTICES"}
+            ')
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          docker cp . "$cid":/src
+          docker start -a "$cid"
+          mkdir -p dist
+          docker cp "$cid":/src/dist/. ./dist/
+
+      - name: Prepare and upload the release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          name: ${{ steps.asset.outputs.name }}
+        run: |
+          set -euo pipefail
+          cp dist/xkey "${name:?}"
+          cp dist/xkey.cdx.json "${name:?}.cdx.json"
+          sha256sum "$name" > "${name:?}.sha256"
+          # The SBOM describes the file that is uploaded, not only the one the
+          # container checked.
+          sbom=$(jq -r '.metadata.component.hashes[0].content' "${name}.cdx.json")
+          [ "$sbom  $name" = "$(cat "${name}.sha256")" ] || { echo "::error::the SBOM of $name names SHA-256 $sbom"; exit 1; }
+          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber "$name" "${name}.sha256" "${name}.cdx.json"
