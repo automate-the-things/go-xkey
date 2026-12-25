@@ -492,11 +492,16 @@ func (s *AdminService) dynamicBackends() []BackendInfo {
 			// Check if any slot in this module is connected
 			connected := false
 			var connectedSlot string
+			metadata := map[string]string{
+				"library_path": mod.LibraryPath,
+				"slot_count":   fmt.Sprintf("%d", len(mod.Slots)),
+			}
 			for _, slot := range mod.Slots {
 				key := fmt.Sprintf("%s:%d", mod.ID, slot.SlotID)
 				if connectedSlots[key] {
 					connected = true
 					connectedSlot = slot.Label
+					metadata["connected_slot"] = fmt.Sprintf("%d", slot.SlotID)
 					break
 				}
 			}
@@ -541,10 +546,7 @@ func (s *AdminService) dynamicBackends() []BackendInfo {
 					OATH:           true,
 					Passwords:      true,
 				},
-				Metadata: map[string]string{
-					"library_path": mod.LibraryPath,
-					"slot_count":   fmt.Sprintf("%d", len(mod.Slots)),
-				},
+				Metadata: metadata,
 			})
 		}
 	}

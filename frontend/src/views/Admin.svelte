@@ -333,8 +333,9 @@
   }
 
   // Finds the module and slot an entry stands for. A slot entry names both in
-  // its metadata. A module entry has no module_id: its own ID is the module
-  // ID, and connected_slot is the slot it was last connected to.
+  // its metadata. A module entry has no module_id: PKCS11Service finds the
+  // module by the ID of the entry, which can be a configured one, and
+  // connected_slot is the slot it was last connected to.
   function pkcs11Target(backendId: string): PKCS11Target {
     const metadata = backends.find(b => b.id === backendId)?.metadata ?? {};
     const isSlot = !!metadata.module_id && !!metadata.slot_id;
