@@ -722,13 +722,21 @@ func TestOIDCService_WorkAfterLogin(t *testing.T) {
 	}
 }
 
-// putHookBackend calls onPut, which gives the result, for each save.
+// putHookBackend calls onPut, which gives the result, for each save. The list
+// cannot be read, so that a failed save leaves the providers as they were.
 type putHookBackend struct {
-	*mockStorageBackend
+	mockStorageBackend
 	onPut func() error
 }
 
-func (b putHookBackend) Put(context.Context, string, []byte) error { return b.onPut() }
+func newPutHookBackend(onPut func() error) *putHookBackend {
+	return &putHookBackend{
+		mockStorageBackend: mockStorageBackend{getErr: errProviderUndoSave},
+		onPut:              onPut,
+	}
+}
+
+func (b *putHookBackend) Put(context.Context, string, []byte) error { return b.onPut() }
 
 // providerRemovals are the ways in which the provider "p" goes away.
 var providerRemovals = []struct {
@@ -751,7 +759,7 @@ func TestOIDCService_ProviderRemovalNotSaved(t *testing.T) {
 			svc, stored := completedLogin(t)
 			svc.startLoginRefresh(stored.use)
 			require.True(t, refreshRuns(svc))
-			svc.backend = putHookBackend{onPut: func() error { return errProviderUndoSave }}
+			svc.backend = newPutHookBackend(func() error { return errProviderUndoSave })
 
 			require.ErrorIs(t, tt.remove(svc), errProviderUndoSave)
 			_, err := svc.GetProvider("p")
@@ -773,7 +781,7 @@ func TestOIDCService_ProviderRemovalHoldsTokenSaves(t *testing.T) {
 				svc, stored := completedLogin(t)
 				store := svc.currentTokenStore()
 				saved := make(chan error, 1)
-				svc.backend = putHookBackend{onPut: func() error {
+				svc.backend = newPutHookBackend(func() error {
 					if svc.tokenWriteMu.TryLock() {
 						svc.tokenWriteMu.Unlock()
 						t.Error("tokens can be stored while the provider list is saved")
@@ -782,7 +790,7 @@ func TestOIDCService_ProviderRemovalHoldsTokenSaves(t *testing.T) {
 						saved <- svc.saveTokens(store, stored.use, stored.entry.Issuer, stored.tokens, "in the test")
 					}()
 					return putErr
-				}}
+				})
 
 				require.ErrorIs(t, tt.remove(svc), putErr)
 				saveErr := <-saved

@@ -290,6 +290,14 @@ var (
 	// required region.
 	ErrOIDCAWSRegionRequired = errors.New("oidc_service: aws_region is required")
 
+	// errOIDCAWSNoTokens indicates that an action needs stored OIDC tokens, which
+	// an AWS provider does not have.
+	errOIDCAWSNoTokens = errors.New("oidc_service: an AWS sign-in has no OIDC tokens")
+
+	// errOIDCAWSSignInRequired indicates that the auto-refresh of an AWS
+	// provider starts only with a sign-in.
+	errOIDCAWSSignInRequired = errors.New("oidc_service: sign in to AWS again to start auto-refresh")
+
 	// ErrOIDCCallbackFailed indicates the OAuth2 callback failed.
 	ErrOIDCCallbackFailed = errors.New("oidc_service: callback failed")
 
