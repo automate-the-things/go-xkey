@@ -306,10 +306,10 @@ func TestRunOATHGenerate_UnknownCredentialDoesNotStopTheOthers(t *testing.T) {
 	addTestCredential(t, store, totpCredential("GitHub"))
 
 	// One good, one bad: the good code must still be emitted.
-	stdout, stderr, err := runOATHGenerateCaptured(t, store, false, "nope", "github")
+	stdout, stderr, err := runOATHGenerateWithError(t, store, false, "nope", "github")
 	require.ErrorIs(t, err, ErrOATHGenerateFailed)
 	assert.ErrorIs(t, err, oath.ErrCredentialNotFound)
-	assert.ErrorContains(t, err, "nope: ")
+	assert.ErrorContains(t, err, "no code for: nope")
 	assert.Regexp(t, sixDigits, stdout)
 	assert.Contains(t, stderr, "nope: "+oath.ErrCredentialNotFound.Error())
 }

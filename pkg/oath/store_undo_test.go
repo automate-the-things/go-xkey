@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -35,14 +36,17 @@ type undoFixture struct {
 }
 
 // releaseSecretBuffers destroys every secret buffer that the test makes from
-// now on when it ends. A store leaves the credentials it handed out alone, and
+// now on when it ends. The tests do not release each credential they get, and
 // the protected memory of the test process is limited.
 func releaseSecretBuffers(t *testing.T) {
 	t.Helper()
 	old := newSecretBuffer
+	var mu sync.Mutex
 	var made []*secure.Buffer
 	newSecretBuffer = func(b []byte) (*secure.Buffer, error) {
 		buf, err := old(b)
+		mu.Lock()
+		defer mu.Unlock()
 		made = append(made, buf)
 		return buf, err
 	}
@@ -316,6 +320,14 @@ func TestFileStore_Delete_ByName_SaveFails(t *testing.T) {
 	f.requireUnchanged(t)
 }
 
+// requireNoFile checks that a change failed because its directory is gone.
+func requireNoFile(t *testing.T, err error) {
+	t.Helper()
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("error = %v, want %v", err, os.ErrNotExist)
+	}
+}
+
 func TestFileStore_Update_SaveFails_FileUnreadable(t *testing.T) {
 	f := newUndoFixture(t)
 	cred := f.get(t, "a")
@@ -323,7 +335,7 @@ func TestFileStore_Update_SaveFails_FileUnreadable(t *testing.T) {
 	f.breakFile(t)
 	withSecret(cred, undoOtherSecret)
 
-	requireSaveError(t, f.store.Update(cred))
+	requireNoFile(t, f.store.Update(cred))
 
 	if got := codeAt(t, f.get(t, "a")); got != want {
 		t.Errorf("code = %s, want the code of the old secret %s", got, want)
@@ -348,13 +360,19 @@ func TestFileStore_Update_SaveFails_ThenOldPointerChanges(t *testing.T) {
 
 func TestFileStore_Update_SaveFailsTwice_RestoredPointerChanges(t *testing.T) {
 	f := newUndoFixture(t)
-	f.breakSave(t)
-	for range 2 {
-		cred := f.get(t, "a")
-		withSecret(cred, undoOtherSecret)
-		requireSaveError(t, f.store.Update(cred))
-	}
+	f.breakFile(t)
+	cred := f.get(t, "a")
+	cred.Counter++
+	requireNoFile(t, f.store.Update(cred))
 
+	restored := f.get(t, "a")
+	withSecret(restored, undoOtherSecret)
+	requireNoFile(t, f.store.Update(restored))
+
+	dir := filepath.Dir(f.path)
+	if err := os.Rename(dir+"-away", dir); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
 	f.requireUnchanged(t)
 }
 
@@ -370,8 +388,12 @@ func TestFileStore_Update_CounterRaisedWhileSaving(t *testing.T) {
 	if err := f.store.Update(cred); err != nil {
 		t.Fatalf("Update: %v", err)
 	}
-	f.breakSave(t)
 
+	// The next change reads the file again, so look at both before it.
+	requireStored(t, f.store, "Alpha", 1, rfcTestSecret)
+	requireStored(t, f.reopen(t), "Alpha", 1, rfcTestSecret)
+
+	f.breakSave(t)
 	requireSaveError(t, f.store.Update(cred))
 
 	inFile, err := f.reopen(t).Get("a")
@@ -398,13 +420,16 @@ func TestFileStore_Add_NoProtectedMemory(t *testing.T) {
 }
 
 func TestFileStore_Update_NoProtectedMemory(t *testing.T) {
-	// The first buffer is for the copy to go back to, the second for the
-	// record of the new secret.
-	for name, buffers := range map[string]int{"copy to go back to": 0, "saved record": 1} {
+	for name, change := range map[string]func(*Credential){
+		"counter": func(cred *Credential) { cred.Counter++ },
+		"secret":  func(cred *Credential) { withSecret(cred, undoOtherSecret) },
+	} {
 		t.Run(name, func(t *testing.T) {
 			f := newUndoFixture(t)
-			cred := withSecret(createTestCredential("a", "Changed"), undoOtherSecret)
-			restore := limitSecretBuffers(t, buffers)
+			cred := f.get(t, "a")
+			cred.Name = "Changed"
+			change(cred)
+			restore := limitSecretBuffers(t, 0)
 
 			err := f.store.Update(cred)
 
@@ -414,15 +439,6 @@ func TestFileStore_Update_NoProtectedMemory(t *testing.T) {
 			}
 			f.requireUnchanged(t)
 		})
-	}
-}
-
-func TestNewFileStore_NoProtectedMemoryForSavedRecord(t *testing.T) {
-	f := newUndoFixture(t)
-	limitSecretBuffers(t, 2) // the two accounts of the file
-
-	if _, err := NewFileStore(f.path); !errors.Is(err, ErrProtectedMemory) {
-		t.Fatalf("NewFileStore error = %v, want %v", err, ErrProtectedMemory)
 	}
 }
 
@@ -436,25 +452,25 @@ func requireAlive(t *testing.T, name string, buf *secure.Buffer, want bool) {
 
 func TestFileStore_DestroysOnlyItsOwnSecrets(t *testing.T) {
 	f := newUndoFixture(t)
-	oldLive, oldSaved := f.get(t, "a"), f.store.saved["a"].secret
+	copied, own := f.get(t, "a"), f.store.creds["a"].secret
 
 	if err := f.store.Update(withSecret(createTestCredential("a", "Alpha"), undoOtherSecret)); err != nil {
 		t.Fatalf("Update: %v", err)
 	}
-	requireAlive(t, "saved secret after it was replaced", oldSaved, false)
-	requireAlive(t, "secret of a caller after Update", oldLive.secret, true)
+	requireAlive(t, "secret of the store after it was replaced", own, false)
+	requireAlive(t, "secret of a caller after Update", copied.secret, true)
 
-	live, saved := f.get(t, "a"), f.store.saved["a"].secret
+	copied, own = f.get(t, "a"), f.store.creds["a"].secret
 	if err := f.store.Delete("a"); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
-	requireAlive(t, "saved secret after Delete", saved, false)
-	requireAlive(t, "secret of a caller after Delete", live.secret, true)
+	requireAlive(t, "secret of the store after Delete", own, false)
+	requireAlive(t, "secret of a caller after Delete", copied.secret, true)
 
-	live, saved = f.get(t, "b"), f.store.saved["b"].secret
+	copied, own = f.get(t, "b"), f.store.creds["b"].secret
 	if err := f.store.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	requireAlive(t, "saved secret after Close", saved, false)
-	requireAlive(t, "secret of a caller after Close", live.secret, true)
+	requireAlive(t, "secret of the store after Close", own, false)
+	requireAlive(t, "secret of a caller after Close", copied.secret, true)
 }

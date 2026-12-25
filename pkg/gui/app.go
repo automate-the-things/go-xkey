@@ -47,6 +47,7 @@ import (
 	sshclient "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 	"github.com/jeremyhahn/go-xkms/sdk/go/localtpm"
 
+	"github.com/automate-the-things/go-xkey/internal/tpmparams"
 	"github.com/automate-the-things/go-xkey/pkg/agent"
 	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/backendregistry"
@@ -1462,6 +1463,7 @@ func (a *App) initLocalKeyStore(barrierBackend xkmssdk.StorageBackend) {
 			ds = ns
 		}
 	}
+	a.reportPasskeyLifetime(ds != nil)
 
 	if err := xkmssdk.AutoInitialize(&xkmssdk.AutoConfig{
 		Datastore:      ds,
@@ -1564,6 +1566,25 @@ func (a *App) initLocalKeyStore(barrierBackend xkmssdk.StorageBackend) {
 	}
 
 	a.log.Info("local key store initialized", "barrier_active", barrierBackend != nil)
+}
+
+// sessionOnlyPasskeyNotice is what the app says while its key store is in
+// memory. It leaves out cloud KMS keys: they stay in the cloud.
+const sessionOnlyPasskeyNotice = "Software and TPM passkeys last for this session only: " +
+	"their keys are held in memory and are lost when xKey closes. " +
+	"Barrier storage keeps them."
+
+// reportPasskeyLifetime logs, and puts in the FIDO2 device status, that
+// software and TPM passkeys are lost when the app closes. lasting is true
+// when the local key store has a barrier-backed datastore; the status then
+// carries no statement.
+func (a *App) reportPasskeyLifetime(lasting bool) {
+	if lasting {
+		services.SetFIDO2PasskeyNotice(a.fido2DeviceService, "")
+		return
+	}
+	a.log.Warn(sessionOnlyPasskeyNotice)
+	services.SetFIDO2PasskeyNotice(a.fido2DeviceService, sessionOnlyPasskeyNotice)
 }
 
 // pkcs11BackendFactory looks up the PKCS#11 KeyProvider factory, which the
@@ -2660,16 +2681,16 @@ func (a *App) getTPM() xkmssdk.TrustedPlatformModule {
 	if a.tpmConfigErr != nil {
 		return nil
 	}
-	cfg := a.tpmCachedConfig
-	device := cfg.Device
-	SetTPMDevice(&cfg, device)
+	base := a.tpmCachedConfig
+	device := base.Device
+	SetTPMDevice(&base, device)
 
 	// Detect whether the EK is RSA (0x81010001) or ECC (0x81010002).
 	// The DefaultConfig assumes RSA, but many modern TPMs only provision
 	// an ECC P-256 EK at the TCG-standard handle 0x81010002.
 	var ekHandle uint32
-	if cfg.CommandAddress != "" {
-		handle, err := probeTPMAddress(a.log, cfg.CommandAddress, tpmAddressProbeTimeout)
+	if base.CommandAddress != "" {
+		handle, err := probeTPMAddress(a.log, base.CommandAddress, tpmAddressProbeTimeout)
 		if err != nil {
 			a.log.Warn("TPM address not reachable", "device", device, "error", err)
 			a.tpmUnavailable = true
@@ -2684,6 +2705,11 @@ func (a *App) getTPM() xkmssdk.TrustedPlatformModule {
 		}
 		ekHandle = detectEKHandle(a.log, device)
 	}
+	cfg, err := tpmparams.Build(tpmparams.Inputs{Base: &base, DetectedEKHandle: ekHandle})
+	if err != nil {
+		a.log.Error("failed to build the TPM config, not opening the TPM", "error", err)
+		return nil
+	}
 
 	// Use the initialized data directory for TPM storage.
 	// If the data directory hasn't been initialized yet, use an empty
@@ -2697,19 +2723,9 @@ func (a *App) getTPM() xkmssdk.TrustedPlatformModule {
 	// build tag), proceed without persistent storage — the TPM can still
 	// serve property/capability queries with a nil Backend.
 	var factory *xkmssdk.TPMStorageFactory
-	factory, err := xkmssdk.NewTPMStorageFactory(a.log, tpmDataDir)
+	factory, err = xkmssdk.NewTPMStorageFactory(a.log, tpmDataDir)
 	if err != nil {
 		a.log.Warn("failed to create TPM storage factory, continuing without persistent storage", "error", err)
-	}
-
-	if ekHandle != 0 {
-		cfg.EK.Handle = ekHandle
-		if ekHandle == 0x81010002 {
-			cfg.EK.KeyAlgorithm = "ECDSA"
-			cfg.EK.RSAConfig = nil
-			cfg.EK.ECCConfig = &xkmssdk.ECCConfig{Curve: "P-256"}
-			cfg.EK.CertHandle = 0x01C0000A
-		}
 	}
 
 	// Patch WebKit/JSC signal handlers before opening the TPM.
@@ -2722,7 +2738,7 @@ func (a *App) getTPM() xkmssdk.TrustedPlatformModule {
 	// Build TPM params — use the factory's key store when available, nil otherwise.
 	tpmParams := &xkmssdk.TPMParams{
 		Logger: a.log,
-		Config: &cfg,
+		Config: cfg,
 	}
 	if factory != nil {
 		tpmParams.Backend = factory.KeyBackend()
@@ -2731,7 +2747,7 @@ func (a *App) getTPM() xkmssdk.TrustedPlatformModule {
 
 	tpm, err := a.newTPM(tpmParams)
 	if tpm != nil {
-		NameTPMAddress(&cfg)
+		NameTPMAddress(cfg)
 	}
 	if err != nil {
 		// ErrNotInitialized means the TPM is connected and communicating but
@@ -3539,12 +3555,19 @@ type guiIPCHandler struct {
 // timeout and failed with "operation denied" — which reads as an authenticator
 // rejection rather than "nobody answered the prompt".
 //
-// ApproveTouchRequest is the only look at the waiting request: it approves the
+// ApprovePendingTouch is the only look at the waiting request: it approves the
 // one it saw, or none. A separate check before it could see one request and
 // approve the next.
 func (h *guiIPCHandler) HandleTouch() (*ipc.Response, error) {
 	svc := h.app.fido2DeviceService
-	if svc == nil || !svc.ApproveTouchRequest() {
+	if svc == nil {
+		return ipc.OKResponse(ipc.ActionNoPending), nil
+	}
+	approved, err := services.ApprovePendingTouch(svc)
+	if err != nil {
+		return nil, err
+	}
+	if !approved {
 		// Nothing was waiting, or another answer or the timeout settled the
 		// request first. Neither is an error.
 		return ipc.OKResponse(ipc.ActionNoPending), nil

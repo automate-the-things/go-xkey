@@ -25,7 +25,7 @@ the presence handler an authenticator is constructed with.
 | `--cdp-port` | `9222` | DevTools port |
 | `--default-password` | `""` | password typed on a bare touch |
 | `--storage` | `memory` | credential storage: `memory`, `file` (unencrypted) or `barrier` (encrypted) |
-| `--storage-path` | `""` | storage directory for `file` / `barrier` |
+| `--storage-path` | `""` | directory for `file` storage and the authenticator profile (empty: `fido2` in the xkey data directory); `barrier` storage is always in the xkey data directory |
 | `--barrier-password-stdin` / `--barrier-password-file` | `false` / `""` | barrier password for `--storage barrier`, then `XKEY_BARRIER_PASSWORD`, then a terminal prompt |
 | `--backend` | `software` | key backend: `software`, `tpm2` or `phone` (`tpm2` binds credentials to the machine) |
 | `--tpm-device` | `/dev/tpmrm0` | TPM device for `--backend tpm2` |
@@ -229,16 +229,12 @@ replaces root's rather than running alongside it, and `resolvedHome` /
 read directly, not re-resolved per call — must already reflect `--home`
 by the time they run.
 
-**Ordering is deliberate, not the order a plain reading of the issue
-suggests.** SSH key generation runs *before* barrier initialization: once a
-barrier root key exists, `xkeySSHBackend` (`ssh.go`) refuses every operation,
-including reads, with `ErrSSHStoreBarrierEncrypted` — the CLI has no
-barrier-unlock flow of its own. Generating the SSH key first is the only
-order in which every step can complete non-interactively on a fresh home.
+**Ordering is fixed.** SSH key generation runs *before* barrier
+initialization, while the local SSH store needs no barrier password.
 On a `--force` re-provision of an already-initialized home, SSH key
 generation is not attempted at all — `AgentProvisionResult.SSHNote` reports
-it as skipped, rather than failing the whole run over one step that cannot
-succeed either way it is ordered.
+it as skipped, rather than failing the whole run. `xkey ssh keys generate`
+with the barrier password generates a key on such a home.
 
 FIDO2 token initialization normally waits on an interactive user-presence
 prompt (`requestUserPresence`, `go-xkms/pkg/fido2/authenticator/token.go`).

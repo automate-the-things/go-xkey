@@ -83,7 +83,7 @@ typed `*PolicyDeniedError`:
 | `user_can_configure_theme` | `AppService.SetTheme` (`app_service.go:594`) |
 | `user_can_manage_trust_store` | Mutating `TrustService` calls |
 | `user_can_view_audit_log` | `AuditService.GetEntries` / `ExportEntries` (`audit_service.go:155`, `:210`) |
-| `user_can_manage_sealed_data` | `SealService.SealData` / `DeleteBlob` (`seal_service.go:740`, `:994`) |
+| `user_can_manage_sealed_data` | `SealService.SealData` / `DeleteBlob` (`seal_service.go:751`, `:1014`) |
 | `user_can_change_own_pin` | `PINService.ChangeUserPIN` (`pin_service.go:359`) |
 | `user_can_toggle_dev_tools` | `AppService.SetDeveloperTools` (`app_service.go:644`; also requires `developer_tools_enabled`) |
 | `user_can_configure_extension` | `AutoFillService.SetEnabled` / `SetPolicy` / `SetRequireAuthentication` (`autofill_service.go:174`, `:246`, `:281`) |
