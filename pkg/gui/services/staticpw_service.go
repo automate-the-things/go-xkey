@@ -1418,8 +1418,9 @@ func (s *StaticPasswordService) OpenBackupFileDialog() (string, error) {
 // the given algorithm and password (openPasswordBackup); the algorithm must
 // match the one the backup header records, and an unsalted backup from an
 // earlier release is refused with ErrRestoreLegacyFormat. An entry
-// whose name and folder both exist already is skipped (no overwrite). Returns
-// the number of passwords imported.
+// whose name and folder both exist already is skipped (no overwrite). An
+// entry the store refuses does not stop the others. Returns the number of
+// passwords imported, also with the error that names each refused entry.
 func (s *StaticPasswordService) RestorePasswords(filePath string, encrypted bool, algorithm string, password string) (int, error) {
 	s.changeMu.Lock()
 	defer s.changeMu.Unlock()
@@ -1471,6 +1472,7 @@ func (s *StaticPasswordService) RestorePasswords(filePath string, encrypted bool
 	}
 
 	imported := 0
+	var refused []error
 	for _, entry := range entries {
 		if entry.Name == "" {
 			continue
@@ -1501,13 +1503,15 @@ func (s *StaticPasswordService) RestorePasswords(filePath string, encrypted bool
 		}
 
 		if addErr := s.store.Add(pw); addErr != nil {
+			refused = append(refused, fmt.Errorf("staticpw_service: could not restore %q: %w",
+				strings.TrimPrefix(entry.FolderPath+"/"+entry.Name, "/"), addErr))
 			continue
 		}
 		existing[id] = struct{}{}
 		imported++
 	}
 
-	return imported, nil
+	return imported, errors.Join(refused...)
 }
 
 // ---------------------------------------------------------------------------

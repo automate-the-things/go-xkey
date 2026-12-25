@@ -1518,6 +1518,32 @@ func TestRestorePasswords_SameNameDifferentFolder(t *testing.T) {
 	assert.Equal(t, want, storedSecrets(t, store))
 }
 
+// TestRestorePasswords_NamesRefusedEntries restores a backup of which the store
+// refuses two entries, one for its content and one for a failed write.
+func TestRestorePasswords_NamesRefusedEntries(t *testing.T) {
+	backupFile := filepath.Join(t.TempDir(), "backup.json")
+	require.NoError(t, os.WriteFile(backupFile, []byte(`[
+		{"name":"empty","folder_path":"Work","username":"user-empty"},
+		{"name":"failed","password":"secret-failed","notes":"note-failed"},
+		{"name":"first","folder_path":"Work","password":"secret-first"},
+		{"name":"second","password":"secret-second"}
+	]`), 0o600))
+	backend, store := newFailingBackendStore(t)
+	svc := NewStaticPasswordService(store)
+	backend.failOn(opCreate, 1, 1)
+
+	imported, err := svc.RestorePasswords(backupFile, false, "", "")
+	assert.Equal(t, 2, imported)
+	assert.Equal(t, map[string]string{"Work/first": "secret-first", "/second": "secret-second"}, storedSecrets(t, store))
+	require.ErrorIs(t, err, staticpw.ErrEmptyPassword)
+	require.ErrorIs(t, err, errTestStorage)
+	assert.ErrorContains(t, err, `"Work/empty"`)
+	assert.ErrorContains(t, err, `"failed"`)
+	for _, absent := range []string{"first", "second", "secret-", "user-", "note-"} {
+		assert.NotContains(t, err.Error(), absent)
+	}
+}
+
 // changeBeforeUpdateStore is a real store that runs change once, right before
 // the first Update writes.
 type changeBeforeUpdateStore struct {
