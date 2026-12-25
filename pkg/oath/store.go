@@ -334,11 +334,12 @@ func (s *FileStore) UseCounter(cred *Credential) error {
 	if !exists {
 		return ErrCredentialNotFound
 	}
+	before := stored.Counter
 	if err := useCounter(stored, cred); err != nil {
 		return err
 	}
 	if err := s.save(); err != nil {
-		stored.Counter = cred.Counter
+		stored.Counter = before
 		return err
 	}
 	cred.Counter = stored.Counter

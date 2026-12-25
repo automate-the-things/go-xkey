@@ -330,6 +330,56 @@ func TestStore_UseCounter(t *testing.T) {
 	}
 }
 
+// The caller's copy changes while the store saves. The store goes back to the
+// counter it held, not to the one in the copy.
+func TestFileStore_UseCounter_CopyChangedWhileSaving(t *testing.T) {
+	f := newCounterFixture(t)
+	cred := f.get(t, "a")
+	write := f.store.write
+	errWrite := errors.New("test: the write fails")
+	f.store.write = func(string, []byte, os.FileMode) error {
+		cred.Counter = 7
+		return errWrite
+	}
+
+	if err := f.store.UseCounter(cred); !errors.Is(err, errWrite) {
+		t.Fatalf("error = %v, want %v", err, errWrite)
+	}
+	requireStored(t, f.store, "Alpha", 0, rfcTestSecret)
+	requireStored(t, f.reopen(t), "Alpha", 0, rfcTestSecret)
+
+	f.store.write = func(path string, data []byte, perm os.FileMode) error {
+		cred.Counter = 7
+		return write(path, data, perm)
+	}
+	cred.Counter = 0
+	if err := f.store.UseCounter(cred); err != nil {
+		t.Fatalf("UseCounter: %v", err)
+	}
+	if cred.Counter != 1 {
+		t.Errorf("counter of the credential = %d, want 1", cred.Counter)
+	}
+	requireStored(t, f.store, "Alpha", 1, rfcTestSecret)
+}
+
+func TestBackendStore_UseCounter_CopyChangedWhileSaving(t *testing.T) {
+	backend := &swapBackend{StorageBackend: xkms.NewStorageMemory()}
+	store := newCounterBackendStore(t, backend)
+	cred := hotpCredential()
+	backend.before = func() error {
+		cred.Counter = 7
+		return nil
+	}
+
+	if err := store.UseCounter(cred); err != nil {
+		t.Fatalf("UseCounter: %v", err)
+	}
+	if cred.Counter != 1 {
+		t.Errorf("counter of the credential = %d, want 1", cred.Counter)
+	}
+	requireStored(t, store, "Alpha", 1, rfcTestSecret)
+}
+
 func TestCompositeStore_UseCounter_UnknownBackend(t *testing.T) {
 	cred := hotpCredential()
 	cred.BackendID = "none"

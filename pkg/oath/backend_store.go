@@ -294,16 +294,18 @@ func (s *BackendStore) UseCounter(cred *Credential) error {
 	}
 	defer unlock()
 
+	var raised uint64
 	err = s.replace(cred.ID, func(stored *Credential) (*Credential, error) {
 		if err := useCounter(stored, cred); err != nil {
 			return nil, err
 		}
+		raised = stored.Counter
 		return stored.clone()
 	})
 	if err != nil {
 		return err
 	}
-	cred.Counter++
+	cred.Counter = raised
 	return nil
 }
 
