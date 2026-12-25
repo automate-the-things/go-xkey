@@ -157,6 +157,33 @@ describe('Seal view load', () => {
     expect(view.queryByRole('alert')).toBeNull();
   });
 
+  it('keeps the new blob when a load that began before the seal ends after it', async () => {
+    const seal = installMock();
+    seal.ListBlobs.mockRejectedValue(new Error('storage is not readable'));
+    const view = render(Seal);
+    const retry = await view.findByText('Try again');
+
+    // "Try again" reads the old list at once, but its capability answer is late.
+    seal.ListBlobs.mockResolvedValue([blob]);
+    let answerOld: (canSeal: boolean) => void = () => {};
+    seal.CanSeal.mockReturnValueOnce(new Promise((resolve) => { answerOld = resolve; }));
+    await fireEvent.click(retry);
+
+    await fireEvent.click(view.getByText('Seal New Data'));
+    const dialog = view.getByRole('dialog');
+    await fireEvent.input(dialog.querySelectorAll('input')[0], { target: { value: 'db-password' } });
+    await fireEvent.input(dialog.querySelector('textarea') as HTMLTextAreaElement, { target: { value: 'hunter2' } });
+    seal.ListBlobs.mockResolvedValue([{ ...blob, id: 'b2', label: 'db-password' }, blob]);
+    await fireEvent.click(within(dialog).getByText('Seal'));
+    expect(await view.findByText('db-password')).toBeInTheDocument();
+
+    answerOld(true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(view.getByText('db-password')).toBeInTheDocument();
+    expect(view.getByText('api-token')).toBeInTheDocument();
+    expect(view.queryByRole('alert')).toBeNull();
+  });
+
   it.each([
     ['CanSeal', 'Failed to check whether sealing is available: no connection'],
     ['AvailableSealers', 'Failed to load the sealing backends: no connection'],

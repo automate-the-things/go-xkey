@@ -202,10 +202,12 @@
     sealing = false;
 
     if (result) {
-      blobs = [result, ...blobs];
       addNotification('success', `Data sealed as "${sealLabel}"`);
       resetSealForm();
       showSealDialog = false;
+      // Load the list again: the answer of a load that began before the seal
+      // does not hold the new blob, and the newer load discards it.
+      await loadData();
     } else {
       addNotification('error', 'Failed to seal data');
     }
