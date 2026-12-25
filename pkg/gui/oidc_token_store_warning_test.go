@@ -74,6 +74,54 @@ func TestInitializeDataDir_NoOIDCTokenFileWithoutBarrier(t *testing.T) {
 	}
 }
 
+// TestOIDCTokenStore_FollowsSeal checks, on an app wired as at startup, that
+// no OIDC work uses the token store once Seal has returned, and that an unseal
+// brings the store back with the providers.
+func TestOIDCTokenStore_FollowsSeal(t *testing.T) {
+	app := newReturningUserApp(t, func(cfg *GUIConfig) { cfg.StorageType = "barrier" })
+	require.NoError(t, app.barrierService.Initialize("test-password", "passphrase"))
+	require.NoError(t, app.initializeDataDir())
+	require.NoError(t, app.oidcService.AddProvider(&services.OIDCProviderEntry{
+		Name: "p", Issuer: "https://issuer.example.com", ClientID: "cid",
+	}))
+	script := func() error {
+		_, err := app.oidcService.ExecuteScript("p", ":")
+		return err
+	}
+	require.ErrorIs(t, script(), services.ErrOIDCTokenNotFound, "the store works, and holds no tokens")
+
+	for range 2 {
+		// The audit entry of the seal has no store left to go to, so Seal can
+		// return an error although it has sealed.
+		sealErr := app.barrierService.Seal()
+		require.True(t, app.barrierService.IsSealed(), "seal: %v", sealErr)
+		require.ErrorIs(t, script(), services.ErrOIDCTokenStoreUnavailable)
+		result, err := app.oidcService.Login("p")
+		require.NoError(t, err)
+		require.Contains(t, result.Error, services.ErrOIDCTokenStoreUnavailable.Error())
+
+		require.NoError(t, app.barrierService.Unseal("test-password", "passphrase"))
+		require.ErrorIs(t, script(), services.ErrOIDCTokenNotFound, "the store is not back")
+	}
+}
+
+// TestSyncOIDCTokenStore_BackendRefused checks that a token store which cannot
+// be set again after an unseal stays removed, and that the log says so.
+func TestSyncOIDCTokenStore_BackendRefused(t *testing.T) {
+	app := newMinimalApp(t)
+	require.NoError(t, app.oidcService.AddProvider(&services.OIDCProviderEntry{Name: "p", Issuer: "https://issuer.example.com"}))
+	var buf bytes.Buffer
+	app.log = slog.New(slog.NewTextHandler(&buf, nil))
+	app.oidcOnBarrier.Store(true)
+	require.False(t, app.barrierService.IsSealed())
+	require.Nil(t, app.barrierService.GetBackend())
+
+	app.syncOIDCTokenStore()
+	assert.Contains(t, buf.String(), "failed to set the OIDC token store")
+	_, err := app.oidcService.ExecuteScript("p", ":")
+	assert.ErrorIs(t, err, services.ErrOIDCTokenStoreUnavailable)
+}
+
 // TestInitializeDataDir_NoOIDCWarningWhenBarrierActive proves the warning is
 // specific to the no-barrier fallback: once the barrier is initialized and
 // unsealed, OIDC tokens are barrier-backed and the in-memory-only warning
