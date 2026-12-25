@@ -34,6 +34,34 @@ import (
 
 // mockModuleInfo is a small helper for building a xkms.PKCS11ModuleInfo with
 // the slots these tests exercise.
+// Every write of the setup wizard to the unified config waits for a writer that
+// loaded the file before, and gives the lock back.
+func TestSetupWizard_UnifiedSavesHoldTheConfigurationLock(t *testing.T) {
+	for name, save := range map[string]func() error{
+		"policy":     func() error { return saveUnifiedPolicy(config.DefaultPolicy()) },
+		"onboarding": func() error { return saveUnifiedOnboarding(true, true, "passphrase") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			isolateHome(t)
+			done := make(chan error, 1)
+
+			backendConfigMu.Lock()
+			go func() { done <- save() }()
+			select {
+			case <-done:
+				backendConfigMu.Unlock()
+				t.Fatal("the save did not wait for the configuration lock")
+			case <-time.After(100 * time.Millisecond):
+			}
+			backendConfigMu.Unlock()
+
+			require.NoError(t, <-done)
+			require.True(t, backendConfigMu.TryLock(), "the save must release the configuration lock")
+			backendConfigMu.Unlock()
+		})
+	}
+}
+
 func mockModuleInfo(moduleID string, slots ...xkms.PKCS11SlotInfo) *xkms.PKCS11ModuleInfo {
 	return &xkms.PKCS11ModuleInfo{
 		ID:          moduleID,
