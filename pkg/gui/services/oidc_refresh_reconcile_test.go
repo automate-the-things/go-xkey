@@ -341,6 +341,29 @@ func TestOIDCRefreshReconcile_StartAWS(t *testing.T) {
 	require.Empty(t, reconcileProcs(svc))
 }
 
+// TestOIDCRefreshReconcile_StartAWSEnded covers a sign-out, and another provider
+// of the same name, between an AWS login and the start of its refresh: the
+// refresh does not start.
+func TestOIDCRefreshReconcile_StartAWSEnded(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		change func(svc *OIDCService, entry *OIDCProviderEntry) error
+		want   error
+	}{
+		{"logout", func(svc *OIDCService, _ *OIDCProviderEntry) error { return svc.Logout("aws") }, errOIDCSessionEnded},
+		{"replaced", replaceProvider, errOIDCProviderReplaced},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, entry, _, proc := newAWSSession(t)
+			require.NoError(t, tt.change(svc, entry))
+
+			err := svc.startAWSAutoRefresh("aws", entry, proc.session, newFakeAWSTokenClient(t, "refresh-token"), "refresh-token")
+			require.ErrorIs(t, err, tt.want)
+			require.Empty(t, reconcileProcs(svc))
+		})
+	}
+}
+
 // TestOIDCRefreshReconcile_BackendFileMissing covers a storage backend whose
 // read fails because a file is missing underneath it: that does not say that
 // no list has been stored.
