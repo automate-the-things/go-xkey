@@ -361,6 +361,52 @@ describe('SetupWizard TPM provisioning', () => {
     expect(view.getByRole('button', { name: 'Back' })).toBeEnabled();
   });
 
+  it.each([
+    ['rejected', 'no connection'],
+    ['null', 'no answer'],
+    ['sealer', 'TPM 2.0: no connection'],
+  ])('chooses nothing in Quick Setup from a failed check (%s)', async (kind, text) => {
+    const wizard = installMock();
+    const good = await wizard.ProbeEnvironment();
+    const before = get(wizardChoices).sealer_backend;
+    if (kind === 'rejected') {
+      wizard.ProbeEnvironment.mockRejectedValueOnce(new Error('no connection'));
+    } else if (kind === 'null') {
+      wizard.ProbeEnvironment.mockResolvedValueOnce(null);
+    } else {
+      wizard.ProbeEnvironment.mockResolvedValueOnce({
+        ...good,
+        available_sealers: [{ ...good.available_sealers[0], available: false, error: 'no connection' }],
+      });
+    }
+    const view = render(SetupWizard);
+    await waitFor(() => expect(view.getByRole('alert')).toHaveTextContent(text));
+
+    await fireEvent.click(view.getByRole('button', { name: 'Quick Setup' }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(get(wizardChoices).sealer_backend).toBe(before);
+    expect(wizard.GenerateSetupPINs).not.toHaveBeenCalled();
+    expect(view.getByRole('button', { name: 'Quick Setup' })).toBeInTheDocument();
+
+    await fireEvent.click(view.getByRole('button', { name: 'Check again' }));
+    await waitFor(() => expect(view.queryByRole('alert')).toBeNull());
+    await fireEvent.click(view.getByRole('button', { name: 'Quick Setup' }));
+    await waitFor(() => expect(get(wizardChoices).sealer_backend).toBe('tpm2'));
+  });
+
+  it('waits in Quick Setup for a check that is still running', async () => {
+    const wizard = installMock();
+    const good = await wizard.ProbeEnvironment();
+    let answer: (env: unknown) => void = () => {};
+    wizard.ProbeEnvironment.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    const view = render(SetupWizard);
+    await fireEvent.click(view.getByRole('button', { name: 'Quick Setup' }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(wizard.GenerateSetupPINs).not.toHaveBeenCalled();
+    answer(good);
+    await waitFor(() => expect(get(wizardChoices).sealer_backend).toBe('tpm2'));
+  });
+
   it('sends passphrase after leaving Quick Setup and choosing the Passphrase card', async () => {
     const wizard = installMock();
     const view = render(SetupWizard);

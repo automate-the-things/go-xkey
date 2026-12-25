@@ -9,7 +9,7 @@
     setProbe, setApplying, setResult, setError, resetWizard, setWizardFlow,
     setQuickSetup
   } from '$lib/stores/wizard';
-  import type { EnvironmentProbe, SetupChoices, SetupResult, BarrierStrategyInfo, UserOnboardingChoices, DeploymentMode, StartupState, GeneratedPINs } from '$lib/types/setup';
+  import type { EnvironmentProbe, SealerInfo, SetupChoices, SetupResult, BarrierStrategyInfo, UserOnboardingChoices, DeploymentMode, StartupState, GeneratedPINs } from '$lib/types/setup';
   import type { PINStatus } from '$lib/api/backend';
   import { addNotification } from '$lib/stores/notifications';
   import Icon from '$lib/components/Icon.svelte';
@@ -158,8 +158,20 @@
     return setupStepLabels;
   }
 
+  // Why the last environment check, or a part of it, failed; '' when it did not.
+  let probeError = '';
+  // The environment check that is running or ran last.
+  let probing: Promise<void> = Promise.resolve();
+
+  /** Says which sealing backends could not be checked; '' when all could. */
+  function failedSealerText(env: EnvironmentProbe): string {
+    const sealers: (SealerInfo & { error?: string })[] = env.available_sealers ?? [];
+    return sealers.filter(s => s.error).map(s => `${s.label || s.id}: ${s.error}`).join('; ');
+  }
+
   async function probeEnvironment(): Promise<void> {
-    const env = await callBackend<EnvironmentProbe>('SetupWizardService', 'ProbeEnvironment');
+    const { result: env, error } = await callBackendWithError<EnvironmentProbe>('SetupWizardService', 'ProbeEnvironment');
+    probeError = env ? failedSealerText(env) : (error ?? 'no answer');
     if (env) {
       setProbe(env);
       if (env.server_address) {
@@ -196,6 +208,11 @@
   }
 
   async function quickSetup(): Promise<void> {
+    // The strategy follows from the check: without a good one, choose nothing.
+    // The Welcome step shows the error and offers the check again.
+    await probing;
+    if (probeError) return;
+    const env = $wizardProbe;
     setQuickSetup(true);
     // DO NOT force hierarchy auth - let user decide. The PINManager works with
     // software backends and does not require TPM hierarchy authorization.
@@ -213,7 +230,7 @@
       showUserPin = false;
     }
     // Auto-select sealer backend based on TPM availability
-    if (probe && (probe.tpm_available || probe.tpm_device_exists)) {
+    if (env && (env.tpm_available || env.tpm_device_exists)) {
       setChoice('sealer_backend', 'tpm2');
     } else {
       setChoice('sealer_backend', 'passphrase');
@@ -557,7 +574,7 @@
       setWizardFlow('user_onboarding');
       loadPolicy();
     }
-    probeEnvironment();
+    probing = probeEnvironment();
     loadPINCapability();
   });
 </script>
@@ -854,6 +871,14 @@
                 <span class="cap-label text-label-medium">Platform</span>
                 <span class="cap-status text-body-small">{probe.platform}</span>
               </div>
+            </div>
+          {/if}
+
+          {#if probeError}
+            <div class="info-banner warning" role="alert">
+              <Icon path={mdiAlert} size={18} />
+              <span class="text-body-medium">The check of this device failed, so Quick Setup cannot choose how to protect your data: {probeError}</span>
+              <button class="btn btn-text" on:click={() => { probing = probeEnvironment(); }}>Check again</button>
             </div>
           {/if}
 
