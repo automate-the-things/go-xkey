@@ -42,6 +42,7 @@ var (
 	ErrPKCS11NoSlotsAvailable      = errors.New("pkcs11_service: no slots available in module")
 	ErrPKCS11SlotNotFound          = errors.New("pkcs11_service: specified slot not found")
 	ErrPKCS11ConfigPersistFailed   = errors.New("pkcs11_service: failed to persist config")
+	ErrPKCS11ModuleIDRequired      = errors.New("pkcs11_service: module ID is required")
 )
 
 // softhsm2ConfigTemplate is the default SoftHSM2 configuration.
@@ -454,6 +455,10 @@ func (s *PKCS11Service) RegisterModuleFromConfig(moduleID, libraryPath, displayN
 func (s *PKCS11Service) UnregisterModule(moduleID string) error {
 	if s.manager == nil {
 		return ErrPKCS11ServiceNotInitialized
+	}
+	// An empty ID would match every entry that records no module ID.
+	if moduleID == "" {
+		return ErrPKCS11ModuleIDRequired
 	}
 
 	// Load before touching the manager: a configuration that cannot be read
