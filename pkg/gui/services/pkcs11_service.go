@@ -470,6 +470,19 @@ func (s *PKCS11Service) UnregisterModule(moduleID string) error {
 		return ErrPKCS11ModuleIDRequired
 	}
 
+	closed, err := s.removeModule(moduleID)
+	// The hook runs without the configuration lock. The manager closes the
+	// connections of a module before it finalizes the library, so they can be
+	// gone even when the removal reports an error.
+	for _, conn := range closed {
+		s.connectionClosed(conn.moduleID, conn.slotID)
+	}
+	return err
+}
+
+// removeModule does the work of UnregisterModule under the configuration lock.
+// It returns the connections that the manager closed, also with an error.
+func (s *PKCS11Service) removeModule(moduleID string) ([]closedConnection, error) {
 	backendConfigMu.Lock()
 	defer backendConfigMu.Unlock()
 
@@ -477,17 +490,20 @@ func (s *PKCS11Service) UnregisterModule(moduleID string) error {
 	// must not leave the module half removed.
 	ucfg, err := config.Load()
 	if err != nil {
-		return &SentinelCauseError{Sentinel: ErrPKCS11ConfigPersistFailed, Cause: err}
+		return nil, &SentinelCauseError{Sentinel: ErrPKCS11ConfigPersistFailed, Cause: err}
 	}
 	ref := s.resolveModule(moduleID, ucfg)
 	if err := s.checkModuleIdentity(ref, ucfg); err != nil {
 		s.log.Error("PKCS#11 module not removed", "module_id", moduleID, "error", err)
-		return err
+		return nil, err
 	}
 
-	if err := s.manager.UnregisterModule(ref.managerID); err != nil {
+	open := s.connectedSlots(ref.managerID)
+	err = s.manager.UnregisterModule(ref.managerID)
+	closed := s.closedSince(ref.managerID, open)
+	if err != nil {
 		if !s.isUnknownModule(ref.managerID, err) || !s.isKnownBackend(ref, ucfg) {
-			return err
+			return closed, err
 		}
 		s.log.Info("PKCS#11 module is not loaded, removing its configuration",
 			"module_id", moduleID)
@@ -501,7 +517,7 @@ func (s *PKCS11Service) UnregisterModule(moduleID string) error {
 			for _, rb := range s.moduleBackends(ref) {
 				rb.SetState(backendregistry.StateOffline)
 			}
-			return &SentinelCauseError{Sentinel: ErrPKCS11ConfigPersistFailed, Cause: err}
+			return closed, &SentinelCauseError{Sentinel: ErrPKCS11ConfigPersistFailed, Cause: err}
 		}
 	}
 
@@ -509,7 +525,26 @@ func (s *PKCS11Service) UnregisterModule(moduleID string) error {
 		s.unregisterBackend(rb.ID)
 	}
 	s.log.Info("PKCS#11 module removed", "module_id", moduleID)
-	return nil
+	return closed, nil
+}
+
+// closedConnection names the token of a connection that is gone.
+type closedConnection struct {
+	moduleID string
+	slotID   uint
+}
+
+// closedSince returns the connections of a module that were open before and are
+// gone now, in slot order.
+func (s *PKCS11Service) closedSince(moduleID string, open map[uint]struct{}) []closedConnection {
+	now := s.connectedSlots(moduleID)
+	var closed []closedConnection
+	for _, slotID := range slices.Sorted(maps.Keys(open)) {
+		if _, still := now[slotID]; !still {
+			closed = append(closed, closedConnection{moduleID: moduleID, slotID: slotID})
+		}
+	}
+	return closed
 }
 
 // saveModuleRemoval is config.Save; tests replace it to count saves and to
@@ -990,21 +1025,23 @@ func (s *PKCS11Service) Disconnect(moduleID string, slotID uint) error {
 		"module_id", moduleID,
 		"slot_id", slotID)
 
-	// Update backend registry state to reflect the closed session. The
-	// module-level entry stays ready while another slot is still connected.
+	s.connectionClosed(moduleID, slotID)
+	return nil
+}
+
+// connectionClosed records that the connection to a token is gone and tells the
+// disconnect hook, so that callers take down what they built on it. The
+// module-level entry stays ready while another slot is still connected.
+func (s *PKCS11Service) connectionClosed(moduleID string, slotID uint) {
 	s.setSlotState(moduleID, slotID, backendregistry.StateOffline)
 	if len(s.connectedSlots(moduleID)) == 0 {
 		for _, rb := range s.moduleLevelBackends(moduleID) {
 			rb.SetState(backendregistry.StateOffline)
 		}
 	}
-
-	// Notify hook so callers can clean up resources (e.g., FIDO2 key backends).
 	if s.disconnectHook != nil {
 		s.disconnectHook(moduleID, slotID)
 	}
-
-	return nil
 }
 
 // GetConnection returns information about an active connection.
