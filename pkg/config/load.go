@@ -283,6 +283,7 @@ func unmarshalAndValidate(v *viper.Viper) (*Config, error) {
 		return nil, errors.Join(ErrConfigLoadFailed, err)
 	}
 	cfg.Policy.allowList = allowList.issue(cfg.Policy.PairingAllowedApplications)
+	cfg.Trust.setStorePathBase(v.ConfigFileUsed())
 	if err := cfg.Validate(); err != nil {
 		return nil, errors.Join(ErrConfigInvalid, err)
 	}

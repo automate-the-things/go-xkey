@@ -539,6 +539,30 @@ func TestAppService_UpdateIdentity_PersistsViaConfig(t *testing.T) {
 	assert.Equal(t, identity, cfg.Identity)
 }
 
+// The updater sees the new identity while the running one is still the old
+// one, and a failed save leaves the old one in use.
+func TestAppService_UpdateIdentity_SaveError(t *testing.T) {
+	old := IdentityConfig{CommonName: "Alice Smith", Organization: "Acme Corp"}
+	cfg := defaultTestConfig()
+	cfg.Identity = old
+	svc := NewAppService(cfg)
+
+	updated := IdentityConfig{CommonName: "Bob Jones", Organization: "WidgetCo"}
+	errSave := errors.New("save failed")
+	var offered, running IdentityConfig
+	svc.SetConfigUpdater(func(c *GUIConfigData) error {
+		offered = c.Identity
+		running = svc.GetIdentity()
+		return errSave
+	})
+
+	require.ErrorIs(t, svc.UpdateIdentity(updated), errSave)
+	assert.Equal(t, updated, offered)
+	assert.Equal(t, old, running)
+	assert.Equal(t, old, svc.GetIdentity())
+	assert.Equal(t, old, svc.GetConfig().Identity)
+}
+
 func TestAppService_ConfigChangedFields_Identity(t *testing.T) {
 	base := defaultTestConfig()
 	updated := defaultTestConfig()
