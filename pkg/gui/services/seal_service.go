@@ -340,7 +340,7 @@ type SealServiceOption func(*SealService)
 
 // WithDataDirPending says that storageDir holds only what the auto-unseal of
 // the encrypted volume needs before the data directory is open. Until
-// SetStorageDir or SetBackend names the storage in it, every other use of the
+// OpenSealStorage or SetBackend names the storage in it, every other use of the
 // sealed blobs returns ErrSealStorageNotReady.
 func WithDataDirPending() SealServiceOption {
 	return func(s *SealService) { s.notReady = true }
@@ -575,11 +575,16 @@ func (s *SealService) DefaultBackend() string {
 	return s.defaultBackend
 }
 
-// SetStorageDir updates the storage directory to newDir. The new directory
-// must be an absolute path. This is used during startup to relocate sealed
-// blob storage from the initial config directory to the data directory
-// (~/.xkey/data/sealed/) once the data directory is available.
-func (s *SealService) SetStorageDir(newDir string) error {
+// OpenSealStorage moves the sealed blobs of s to dir, an absolute path in the
+// data directory that the application has checked and opened, and makes them
+// usable. It is no method of the service, so the frontend cannot call it.
+func OpenSealStorage(s *SealService, dir string) error {
+	return s.setStorageDir(dir)
+}
+
+// setStorageDir updates the storage directory to newDir. The new directory
+// must be an absolute path. See OpenSealStorage.
+func (s *SealService) setStorageDir(newDir string) error {
 	if newDir == "" {
 		return ErrSealStorageDirNotSet
 	}

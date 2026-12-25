@@ -1337,7 +1337,7 @@ func (a *App) initializeDataDir() error {
 
 	// Sealed blob storage lives under the data directory.
 	newSealDir := filepath.Join(dir, "sealed")
-	if err := a.sealService.SetStorageDir(newSealDir); err != nil {
+	if err := services.OpenSealStorage(a.sealService, newSealDir); err != nil {
 		a.log.Warn("failed to set seal storage directory", "dir", newSealDir, "error", err)
 	}
 	// Route sealed blob storage through the barrier when active.
