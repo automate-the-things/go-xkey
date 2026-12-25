@@ -19,9 +19,10 @@ function installMock(certs = [cert(FP_A, 'CN=Alpha CA', 'general'), cert(FP_B, '
   const service = {
     ListCertificates: vi.fn(async () => certs.map((c) => ({ ...c }))),
     CertificateCount: vi.fn(async () => certs.length),
-    SetCertificatePurpose: vi.fn(async (fingerprint: string, purpose: string) => {
+    SetCertificatePurpose: vi.fn(async (fingerprint: string, expected: string, purpose: string) => {
       const target = certs.find((c) => c.fingerprint === fingerprint);
       if (!target) throw new Error('truststore: certificate not found');
+      if (target.purpose !== expected) throw new Error('trust: certificate purpose has changed');
       target.purpose = purpose;
     }),
     ExportCertificateDER: vi.fn(),
@@ -71,7 +72,7 @@ describe('TrustStore purpose change', () => {
     await waitFor(() => expect(countOf(view, 'User CA')).toBe('2'));
     expect(countOf(view, 'General')).toBe('0');
     expect(service.SetCertificatePurpose).toHaveBeenCalledTimes(1);
-    expect(service.SetCertificatePurpose).toHaveBeenCalledWith(FP_A, 'user-ca');
+    expect(service.SetCertificatePurpose).toHaveBeenCalledWith(FP_A, 'general', 'user-ca');
     expect(await rowOf(view, 'CN=Alpha CA')).toHaveTextContent('User CA');
 
     await fireEvent.click(view.getByRole('button', { name: /^General/ }));
@@ -102,6 +103,32 @@ describe('TrustStore purpose change', () => {
     expect(countOf(view, 'User CA')).toBe('1');
   });
 
+  it('asks again with the current purpose when it changed since the row was loaded', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const certs = [cert(FP_A, 'CN=Alpha CA', 'general')];
+    const service = installMock(certs);
+    const view = renderView();
+    await rowOf(view, 'CN=Alpha CA');
+    certs[0].purpose = 'synced'; // Changed elsewhere; the window still shows General.
+
+    await choosePurpose(view, 'CN=Alpha CA', 'user-ca');
+
+    // The dialog is open again, shows the current purpose and has no choice made.
+    const dialog = await waitFor(() => view.getByRole('dialog'));
+    expect(within(dialog).getByText('Current purpose').nextElementSibling).toHaveTextContent('Synced');
+    expect(view.getByRole('button', { name: 'Change Purpose' })).toBeDisabled();
+    expect(service.SetCertificatePurpose).toHaveBeenCalledTimes(1);
+    expect(certs[0].purpose).toBe('synced');
+    expect(countOf(view, 'Synced')).toBe('1');
+
+    // The new choice passes the confirmation that the current purpose asks for.
+    await fireEvent.change(view.getByLabelText('New purpose'), { target: { value: 'user-ca' } });
+    await fireEvent.click(view.getByRole('button', { name: 'Change Purpose' }));
+    await fireEvent.click(await waitFor(() => view.getByRole('button', { name: 'Trust Certificate' })));
+    await waitFor(() => expect(countOf(view, 'User CA')).toBe('1'));
+    expect(service.SetCertificatePurpose).toHaveBeenLastCalledWith(FP_A, 'synced', 'user-ca');
+  });
+
   it('asks for a confirmation before a certificate leaves synced', async () => {
     const service = installMock([cert(FP_A, 'CN=Alpha CA', 'synced')]);
     const view = renderView();
@@ -119,7 +146,7 @@ describe('TrustStore purpose change', () => {
     expect(service.SetCertificatePurpose).not.toHaveBeenCalled();
     await fireEvent.click(view.getByRole('button', { name: 'Trust Certificate' }));
     await waitFor(() => expect(countOf(view, 'Bootstrap CA')).toBe('1'));
-    expect(service.SetCertificatePurpose).toHaveBeenCalledWith(FP_A, 'bootstrap-ca');
+    expect(service.SetCertificatePurpose).toHaveBeenCalledWith(FP_A, 'synced', 'bootstrap-ca');
     expect(countOf(view, 'Synced')).toBe('0');
     expect(view.queryByRole('dialog')).not.toBeInTheDocument();
   });

@@ -327,19 +327,28 @@
   async function changePurpose(): Promise<void> {
     if (!purposeCert || !newPurpose || changingPurpose) return;
     changingPurpose = true;
+    const shown = purposeCert;
     const { ok, error } = await callBackendVoidWithError(
-      'TrustService', 'SetCertificatePurpose', purposeCert.fingerprint, newPurpose);
+      'TrustService', 'SetCertificatePurpose', shown.fingerprint, shown.purpose, newPurpose);
     changingPurpose = false;
     showPromoteConfirm = false;
 
     if (ok) {
       addNotification('success', `Certificate purpose changed to ${getPurposeLabel(newPurpose)}`);
-    } else {
-      addNotification('error', `Failed to change certificate purpose: ${error}`);
+      await loadData();
+      return;
     }
-    // Reloaded after a failure too: the backend also reports an error when the
-    // purpose changed but the audit entry could not be written.
+    // Reloaded after a failure too: the backend refuses the change when the
+    // purpose is no longer the one shown here.
     await loadData();
+    const current = certificates.find((c) => c.fingerprint === shown.fingerprint);
+    if (current && current.purpose !== shown.purpose) {
+      addNotification('warning',
+        `The purpose of this certificate is now ${getPurposeLabel(current.purpose)}. Nothing was changed; choose again.`);
+      openPurposeDialog(current);
+      return;
+    }
+    addNotification('error', `Failed to change certificate purpose: ${error}`);
   }
 
   async function exportDer(cert: TrustCertInfo): Promise<void> {
