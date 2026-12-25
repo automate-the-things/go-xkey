@@ -606,6 +606,10 @@ type mockBackendRegistry struct {
 	defaultBackendID string
 }
 
+func (m *mockBackendRegistry) Replace(_ func(*backendregistry.RegisteredBackend) bool, _ []*backendregistry.RegisteredBackend) error {
+	return nil
+}
+
 func newMockBackendRegistry() *mockBackendRegistry {
 	return &mockBackendRegistry{}
 }
@@ -696,6 +700,10 @@ type mockBackendRegistryWithTPM struct {
 	tpmBackend *backendregistry.RegisteredBackend
 }
 
+func (m *mockBackendRegistryWithTPM) Replace(_ func(*backendregistry.RegisteredBackend) bool, _ []*backendregistry.RegisteredBackend) error {
+	return nil
+}
+
 func newMockBackendRegistryWithTPM() *mockBackendRegistryWithTPM {
 	backend := &backendregistry.RegisteredBackend{
 		ID:          "tpm2",
@@ -773,6 +781,10 @@ func (m *mockBackendRegistryWithTPM) Close() error {
 // registry-based convertRegisteredBackend path with PIV capability.
 type mockBackendRegistryWithSoftware struct {
 	softwareBackend *backendregistry.RegisteredBackend
+}
+
+func (m *mockBackendRegistryWithSoftware) Replace(_ func(*backendregistry.RegisteredBackend) bool, _ []*backendregistry.RegisteredBackend) error {
+	return nil
 }
 
 func newMockBackendRegistryWithSoftware() *mockBackendRegistryWithSoftware {
@@ -1142,6 +1154,10 @@ type mockFullRegistry struct {
 	setDefaultErr error
 	registerErr   error
 	registered    []*backendregistry.RegisteredBackend
+}
+
+func (m *mockFullRegistry) Replace(_ func(*backendregistry.RegisteredBackend) bool, _ []*backendregistry.RegisteredBackend) error {
+	return nil
 }
 
 func newMockFullRegistry() *mockFullRegistry {

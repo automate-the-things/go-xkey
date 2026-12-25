@@ -32,8 +32,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// mockModuleInfo is a small helper for building a xkms.PKCS11ModuleInfo with
-// the slots these tests exercise.
 // Every write of the setup wizard to the unified config waits for a writer that
 // loaded the file before, and gives the lock back.
 func TestSetupWizard_UnifiedSavesHoldTheConfigurationLock(t *testing.T) {
@@ -62,6 +60,8 @@ func TestSetupWizard_UnifiedSavesHoldTheConfigurationLock(t *testing.T) {
 	}
 }
 
+// mockModuleInfo is a small helper for building a xkms.PKCS11ModuleInfo with
+// the slots these tests exercise.
 func mockModuleInfo(moduleID string, slots ...xkms.PKCS11SlotInfo) *xkms.PKCS11ModuleInfo {
 	return &xkms.PKCS11ModuleInfo{
 		ID:          moduleID,

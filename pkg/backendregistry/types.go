@@ -176,12 +176,12 @@ type RegisteredBackend struct {
 	// Capabilities maps feature flags to whether this backend supports them.
 	Capabilities map[Capability]bool
 
-	// Metadata holds arbitrary key-value metadata for this backend.
-	// After registration, read it with MetadataSnapshot and change it with
-	// UpdateMetadata.
+	// Metadata holds arbitrary key-value metadata for this backend. After the
+	// backend is registered, read it with MetadataSnapshot and change it with
+	// UpdateMetadata, because other goroutines use it too.
 	Metadata map[string]string
 
-	// metadataMu guards Metadata after registration.
+	// metadataMu guards Metadata.
 	metadataMu sync.RWMutex
 
 	// state holds the operational state atomically for lock-free access.
@@ -198,14 +198,16 @@ func (b *RegisteredBackend) SetState(s BackendState) {
 	b.state.Store(int32(s))
 }
 
-// MetadataSnapshot returns a copy of the metadata, or nil if there is none.
+// MetadataSnapshot returns a copy of the metadata of this backend, or nil if it
+// has none.
 func (b *RegisteredBackend) MetadataSnapshot() map[string]string {
 	b.metadataMu.RLock()
 	defer b.metadataMu.RUnlock()
 	return maps.Clone(b.Metadata)
 }
 
-// UpdateMetadata copies the entries of changes into the metadata.
+// UpdateMetadata sets the entries of changes in the metadata of this backend, in
+// one step for a reader, and keeps the other entries.
 func (b *RegisteredBackend) UpdateMetadata(changes map[string]string) {
 	b.metadataMu.Lock()
 	defer b.metadataMu.Unlock()
