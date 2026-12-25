@@ -111,6 +111,9 @@ func TestPKCS11Service_SyncSlotBackends_OneSlotFailsToRegister(t *testing.T) {
 		getModuleFn: func(moduleID string) (*xkms.PKCS11ModuleInfo, error) {
 			return mod, nil
 		},
+		connectFn: func(string, uint, string, string) (xkms.PKCS11ManagerBackend, error) {
+			return nil, nil
+		},
 	}
 
 	svc := newPKCS11ServiceWithMock(mock)
@@ -121,12 +124,15 @@ func TestPKCS11Service_SyncSlotBackends_OneSlotFailsToRegister(t *testing.T) {
 	// 1 would use, but in a category syncSlotBackends does not clear before
 	// re-registering, so Register() collides for that slot only.
 	collidingID := slotBackendID("mod-1", 1)
-	require.NoError(t, registry.Register(&backendregistry.RegisteredBackend{
+	const unrelatedState = backendregistry.StateError
+	unrelated := &backendregistry.RegisteredBackend{
 		ID:          collidingID,
 		Location:    backendregistry.LocationLocal,
 		Category:    backendregistry.CategoryXKMS,
 		DisplayName: "Pre-existing unrelated backend",
-	}))
+	}
+	unrelated.SetState(unrelatedState)
+	require.NoError(t, registry.Register(unrelated))
 
 	moduleID, err := svc.RegisterModule("/mock/libpkcs11.so", "Mock Module")
 	require.NoError(t, err, "one slot failing to register must not fail RegisterModule")
@@ -136,9 +142,14 @@ func TestPKCS11Service_SyncSlotBackends_OneSlotFailsToRegister(t *testing.T) {
 	require.NoError(t, err, "the non-colliding slot must still be registered")
 	assert.Equal(t, "Good Slot", rb.DisplayName)
 
-	// The pre-existing entry must be untouched -- still its original category.
+	mod.Slots[1].Initialized = true
+	require.NoError(t, svc.Connect("mod-1", 1, "1234", ""))
+
+	// The pre-existing entry must be untouched -- still its original category,
+	// and not ready because the slot is connected.
 	rb, err = registry.Get(collidingID)
 	require.NoError(t, err)
+	assert.Equal(t, unrelatedState, rb.State())
 	assert.Equal(t, backendregistry.CategoryXKMS, rb.Category)
 	assert.Equal(t, "Pre-existing unrelated backend", rb.DisplayName)
 }
@@ -375,6 +386,41 @@ func TestPKCS11Service_UnregisterModule_RemovesEveryTrace(t *testing.T) {
 			assert.Empty(t, svc.testedModules)
 		})
 	}
+}
+
+func TestPKCS11Service_UnregisterModule_ClearsRegistryDefaults(t *testing.T) {
+	svc, registry, _ := newStatefulModuleService(t, mockToken(3, "B"))
+	add := func() {
+		t.Helper()
+		configureModule(t, registry, "my-token", mockLibraryPath)
+		_, err := svc.RegisterModule(mockLibraryPath, "Mock Module")
+		require.NoError(t, err)
+	}
+	add()
+	require.NoError(t, registry.Register(&backendregistry.RegisteredBackend{
+		ID: "software", Location: backendregistry.LocationLocal, Category: backendregistry.CategorySoftware,
+	}))
+	require.NoError(t, registry.SetDefault(backendregistry.CapSigning, "my-token"))
+	require.NoError(t, registry.SetDefault(backendregistry.CapPIV, "mod-1-slot-3"))
+	require.NoError(t, registry.SetDefault(backendregistry.CapSealing, "software"))
+
+	// A refresh replaces the slot entries and keeps the defaults.
+	_, err := svc.RefreshSlots("mod-1")
+	require.NoError(t, err)
+	rb, err := registry.GetDefault(backendregistry.CapPIV)
+	require.NoError(t, err)
+	assert.Equal(t, "mod-1-slot-3", rb.ID)
+
+	require.NoError(t, svc.UnregisterModule("my-token"))
+	add()
+
+	for _, capability := range []backendregistry.Capability{backendregistry.CapSigning, backendregistry.CapPIV} {
+		_, err = registry.GetDefault(capability)
+		assert.ErrorIs(t, err, backendregistry.ErrNoDefaultSet, "default of %s", capability)
+	}
+	rb, err = registry.GetDefault(backendregistry.CapSealing)
+	require.NoError(t, err)
+	assert.Equal(t, "software", rb.ID)
 }
 
 // TestPKCS11Service_UnregisterModule_LibraryNotLoaded removes a configured
@@ -813,6 +859,90 @@ func TestPKCS11Service_SlotState_FollowsConnection(t *testing.T) {
 	expect("slot 7 disconnected", offline, offline, offline, offline)
 }
 
+func TestPKCS11Service_Disconnect_CardNamesConnectedSlot(t *testing.T) {
+	svc, registry, mod := newStatefulModuleService(t, mockToken(3, "B"), mockToken(7, "C"), mockToken(9, "D"))
+	configureModule(t, registry, "my-token", mockLibraryPath)
+	_, err := svc.RegisterModule(mockLibraryPath, "Mock Module")
+	require.NoError(t, err)
+	expect := func(slot, label string) {
+		t.Helper()
+		card, getErr := registry.Get("my-token")
+		require.NoError(t, getErr)
+		assert.Equal(t, slot, card.MetadataSnapshot()["connected_slot"])
+		assert.Equal(t, label, card.MetadataSnapshot()["token_label"])
+	}
+
+	for _, slotID := range []uint{9, 3, 7} {
+		require.NoError(t, svc.Connect("mod-1", slotID, "1234", ""))
+	}
+	expect("7", "C")
+	require.NoError(t, svc.Disconnect("mod-1", 7))
+	expect("3", "B")
+	require.NoError(t, svc.Disconnect("mod-1", 9))
+	expect("3", "B")
+
+	// The module no longer lists the slot of the connection that remains.
+	require.NoError(t, svc.Connect("mod-1", 7, "1234", ""))
+	mod.Slots = []xkms.PKCS11SlotInfo{mockToken(7, "C")}
+	require.NoError(t, svc.Disconnect("mod-1", 7))
+	expect("3", "")
+}
+
+// The card of a configured backend has an ID the manager does not know.
+func TestPKCS11Service_ConfiguredID_NamesModule(t *testing.T) {
+	svc, registry, _ := newStatefulModuleService(t, mockToken(3, "B"))
+	configureModule(t, registry, "my-token", mockLibraryPath)
+	_, err := svc.RegisterModuleFromConfig("my-token", mockLibraryPath, "Mock Module")
+	require.NoError(t, err)
+	var hooks []string
+	svc.SetConnectHook(func(moduleID, _ string, _ uint, _, _, _ string) { hooks = append(hooks, "connect "+moduleID) })
+	svc.SetDisconnectHook(func(moduleID string, _ uint) { hooks = append(hooks, "disconnect "+moduleID) })
+
+	slots, err := svc.RefreshSlots("my-token")
+	require.NoError(t, err)
+	assert.Len(t, slots, 1)
+	module, err := svc.GetModule("my-token")
+	require.NoError(t, err)
+	assert.Equal(t, "mod-1", module.ID)
+	require.NoError(t, svc.Connect("my-token", 3, "1234", ""))
+	assert.Equal(t, backendregistry.StateReady, registryStates(registry)["my-token"])
+	require.NoError(t, svc.Disconnect("my-token", 3))
+
+	assert.Empty(t, svc.ListConnections())
+	assert.Equal(t, map[string]backendregistry.BackendState{
+		"my-token": backendregistry.StateOffline, "mod-1-slot-3": backendregistry.StateOffline,
+	}, registryStates(registry))
+	assert.Equal(t, []string{"connect mod-1", "disconnect mod-1"}, hooks)
+}
+
+// A refresh reads the open connections, then registers the slots. A Disconnect
+// that ends in between must not be overwritten.
+func TestPKCS11Service_RefreshSlots_AgainstDisconnect(t *testing.T) {
+	svc, registry, _ := newStatefulModuleService(t, mockToken(0, "A"), mockToken(3, "B"))
+	_, err := svc.RegisterModule(mockLibraryPath, "Mock Module")
+	require.NoError(t, err)
+	require.NoError(t, svc.Connect("mod-1", 3, "1234", ""))
+
+	// The registry reports the entry of slot 0 before the refresh registers
+	// slot 3: start the Disconnect there and give it time to finish.
+	disconnected := make(chan error, 1)
+	var once sync.Once
+	registry.Subscribe(func(e backendregistry.Event) {
+		if e.Type != backendregistry.EventRegistered || e.BackendID != "mod-1-slot-0" {
+			return
+		}
+		once.Do(func() {
+			go func() { disconnected <- svc.Disconnect("mod-1", 3) }()
+			time.Sleep(100 * time.Millisecond)
+		})
+	})
+	_, err = svc.RefreshSlots("mod-1")
+	require.NoError(t, err)
+	require.NoError(t, <-disconnected)
+
+	assert.Equal(t, backendregistry.StateOffline, registryStates(registry)["mod-1-slot-3"])
+}
+
 // Run with the race detector: the card is read while slots connect.
 func TestPKCS11Service_Connect_WhileBackendsAreRead(t *testing.T) {
 	svc, registry, _ := newStatefulModuleService(t, mockToken(0, "A"), mockToken(3, "B"))
@@ -852,6 +982,31 @@ func TestPKCS11Service_Connect_WhileBackendsAreRead(t *testing.T) {
 	card, err := registry.Get("my-token")
 	require.NoError(t, err)
 	assert.Equal(t, "3", card.MetadataSnapshot()["connected_slot"])
+}
+
+// A module added since the start has slot entries only: AdminService makes its
+// card from the list of the manager.
+func TestPKCS11Service_AddedModule_CardNamesConnectedSlot(t *testing.T) {
+	svc, registry, _ := newStatefulModuleService(t, mockToken(0, "A"), mockToken(3, "B"))
+	admin := NewAdminService()
+	admin.SetBackendRegistry(registry)
+	admin.SetPKCS11Tester(svc)
+	_, err := svc.RegisterModule(mockLibraryPath, "Mock Module")
+	require.NoError(t, err)
+	card := func() map[string]string {
+		t.Helper()
+		backends, listErr := admin.ListBackends()
+		require.NoError(t, listErr)
+		i := slices.IndexFunc(backends, func(b BackendInfo) bool { return b.ID == "mod-1" })
+		require.GreaterOrEqual(t, i, 0)
+		return backends[i].Metadata
+	}
+
+	assert.NotContains(t, card(), "connected_slot")
+	require.NoError(t, svc.Connect("mod-1", 3, "1234", ""))
+	assert.Equal(t, map[string]string{
+		"source": "local", "library_path": mockLibraryPath, "slot_count": "2", "connected_slot": "3",
+	}, card())
 }
 
 // TestPKCS11Service_SlotState_FailedCallsKeepState verifies that a failed
