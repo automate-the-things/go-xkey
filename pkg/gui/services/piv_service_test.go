@@ -571,14 +571,13 @@ func TestPIVService_IsConnected_AfterSetClient(t *testing.T) {
 
 // --- GetSlots ---
 
+// Without a server and without local PIV there is nothing to read slots from.
 func TestPIVService_GetSlots_NilClient_NoLocal(t *testing.T) {
 	svc := NewPIVService(nil, "")
 	slots, err := svc.GetSlots()
-	require.NoError(t, err)
-	assert.Len(t, slots, 5)
-	assert.Equal(t, "9a", slots[0].Slot)
-	assert.Equal(t, "PIV Authentication", slots[0].Name)
-	assert.False(t, slots[0].HasCert)
+	require.ErrorIs(t, err, ErrPIVClientNotSet)
+	assert.Contains(t, err.Error(), "no PIV backend")
+	assert.Nil(t, slots)
 }
 
 func TestPIVService_GetSlots_Success(t *testing.T) {
@@ -2100,8 +2099,11 @@ func TestPIVService_GetSlots_BackendDisplayName_EmptySlots(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// No client and no local — emptySlots path uses localBackend ("software").
+	// The list of the local backend ("software") was read and is empty.
+	initTestPIVManager(t)
 	svc := NewPIVService(nil, "")
+	svc.SetLocalEnabled(true)
+	svc.SetContext(context.Background())
 	svc.SetLocalBackend("software")
 	svc.SetRegistry(reg)
 
@@ -2117,7 +2119,10 @@ func TestPIVService_GetSlots_BackendDisplayName_EmptySlots(t *testing.T) {
 
 func TestPIVService_GetSlots_BackendDisplayName_NoRegistry(t *testing.T) {
 	// Without a registry, BackendDisplayName should be empty.
-	svc := NewPIVService(nil, "")
+	initTestPIVManager(t)
+	svc := NewPIVService(nil, "software")
+	svc.SetLocalEnabled(true)
+	svc.SetContext(context.Background())
 	slots, err := svc.GetSlots()
 	require.NoError(t, err)
 	require.Len(t, slots, 5)
