@@ -1930,6 +1930,34 @@ func TestTrustService_WritesKeepOtherProcessChanges(t *testing.T) {
 // TestTrustService_LocksTheDefaultStoreFiles verifies that a write locks the
 // directory "xkey trust" uses.
 func TestTrustService_LocksTheDefaultStoreFiles(t *testing.T) {
+	for name, open := range map[string]func(store truststore.TrustStore) func(t *testing.T){
+		"constructor": func(store truststore.TrustStore) func(t *testing.T) {
+			svc := NewTrustService(store)
+			return func(t *testing.T) { seedAndGetFingerprint(t, svc) }
+		},
+		"SetStore": func(store truststore.TrustStore) func(t *testing.T) {
+			svc := NewTrustService(nil)
+			svc.SetStore(store)
+			return func(t *testing.T) { seedAndGetFingerprint(t, svc) }
+		},
+		"TPM service": func(store truststore.TrustStore) func(t *testing.T) {
+			svc := &TPMService{}
+			svc.SetTrustStore(store)
+			return func(t *testing.T) {
+				roots := truststore.LoadEmbeddedRoots(truststore.PurposeAndroidHardware)
+				require.NotEmpty(t, roots)
+				require.NoError(t, svc.trustStore.AddCertificate(roots[0]))
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) { checkDefaultStoreLock(t, open) })
+	}
+}
+
+// checkDefaultStoreLock opens the default store, gives it to open and expects
+// the write that open returns to lock the files of that store, although the
+// xkey home has changed since.
+func checkDefaultStoreLock(t *testing.T, open func(store truststore.TrustStore) func(t *testing.T)) {
 	t.Setenv(xhome.EnvHome, t.TempDir())
 	home, err := xhome.Resolve()
 	require.NoError(t, err)
@@ -1937,12 +1965,12 @@ func TestTrustService_LocksTheDefaultStoreFiles(t *testing.T) {
 	raw, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: dir})
 	require.NoError(t, err)
 	defer raw.Close()
-	svc := NewTrustService(raw)
+	write := open(raw)
 	// The directory was fixed when the store was set.
 	other := t.TempDir()
 	t.Setenv(xhome.EnvHome, other)
 
-	seedAndGetFingerprint(t, svc)
+	write(t)
 
 	entries, err := os.ReadDir(other)
 	require.NoError(t, err)
