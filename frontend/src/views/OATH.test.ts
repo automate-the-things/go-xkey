@@ -184,6 +184,37 @@ describe('OATH view: HOTP', () => {
   });
 });
 
+describe('OATH view: delete', () => {
+  /** Clicks the delete button of the card, and then its confirmation. */
+  async function deleteCard(issuer: string): Promise<void> {
+    const button = within(await findCard(issuer)).getByRole('button', { name: 'Delete account' });
+    await fireEvent.click(button);
+    await fireEvent.click(button);
+  }
+
+  it('keeps the card and shows the error when the delete failed', async () => {
+    const oath = installMock([backendAccount('Okta')]);
+    oath.DeleteAccount.mockRejectedValue('store is read-only');
+    render(OATH);
+    await deleteCard('Okta');
+
+    await waitFor(() => expect(errorMessages()).toEqual(['Failed to delete account: store is read-only']));
+    expect(await findCard('Okta')).toBeInTheDocument();
+    expect(get(notifications).map((n) => n.type)).toEqual(['error']);
+  });
+
+  it('removes the card when the account was deleted', async () => {
+    const oath = installMock([backendAccount('Okta'), backendAccount('GitHub')]);
+    render(OATH);
+    await deleteCard('Okta');
+
+    await waitFor(() => expect(screen.queryByText('Okta', { selector: '.totp-issuer' })).toBeNull());
+    expect(oath.DeleteAccount.mock.calls).toEqual([['Okta']]);
+    expect(await findCard('GitHub')).toBeInTheDocument();
+    expect(get(notifications).map((n) => n.message)).toEqual(['Account deleted']);
+  });
+});
+
 describe('OATH view: add', () => {
   it('stores the digits and the period of the dialog', async () => {
     const oath = installMock();

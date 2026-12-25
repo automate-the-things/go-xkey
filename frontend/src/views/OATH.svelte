@@ -15,7 +15,7 @@
   } from '$lib/stores/oath';
   import { addNotification } from '$lib/stores/notifications';
   import type { OATHAccount } from '$lib/stores/oath';
-  import { isWailsAvailable, callBackend, callBackendWithError } from '$lib/api/backend';
+  import { isWailsAvailable, callBackend, callBackendVoidWithError, callBackendWithError } from '$lib/api/backend';
   import type { BackendOATHAccount, HOTPCode, TOTPCode } from '$lib/api/backend';
 
   let showAddDialog = false;
@@ -104,8 +104,11 @@
 
   async function handleDelete(accountId: string): Promise<void> {
     if (!isWailsAvailable()) return;
-    const err = await callBackend<unknown>('OATHService', 'DeleteAccount', accountId);
-    // DeleteAccount returns error only; null on callBackend error, undefined on success.
+    const { ok, error } = await callBackendVoidWithError('OATHService', 'DeleteAccount', accountId);
+    if (!ok) {
+      addNotification('error', `Failed to delete account: ${error}`);
+      return;
+    }
     removeAccount(accountId);
     delete codePeriods[accountId];
     delete codes[accountId];
