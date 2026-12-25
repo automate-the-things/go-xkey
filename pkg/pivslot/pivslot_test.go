@@ -656,12 +656,14 @@ func TestKeyToDelete_InvalidSlot(t *testing.T) {
 	}
 }
 
+// The key only has the name of the slot, so the token must answer for it, and
+// it refuses a nil context.
 func TestKeyToDelete_NilContext(t *testing.T) {
-	use(t, &fakeBackend{listed: []testKey{newKey(t, "auth", "9a", "")}})
+	use(t, &fakeBackend{listed: []testKey{newKey(t, "piv-9a", "", "")}, provider: holds("ECDSA P-256")})
 	var ctx context.Context
 	key, err := KeyToDelete(ctx, testBackend, testSlot)
 	require.NoError(t, err)
-	require.Equal(t, "auth", key.CN)
+	require.Equal(t, "piv-9a", key.CN)
 }
 
 func TestKeyToDelete_UnknownBackend(t *testing.T) {
