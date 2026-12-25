@@ -195,17 +195,18 @@ runtests
 fails "test fails" "$RC"
 for t in "$R" "$M" "$G"; do has "its log shows $t" "passed: $t"; done
 
-# The job in ci.yml and what CI Gate makes of its result.
+# The job in ci.yml and what CI Gate makes of its result. The awk programs keep
+# to what every awk reads: an old mawk has no {n,m} and no [:space:].
 CI="$ROOT/.github/workflows/ci.yml"
 # job prints the fido2-uhid job. Only the next key of a job or of the top level
 # ends it: to YAML a comment or a blank line ends nothing, at any indent.
-job() { awk '/^(  )?[^[:space:]#]/ { on = ($0 == "  fido2-uhid:") } on' "$CI"; }
+job() { awk '/^(  )?[^ \t\r#]/ { on = ($0 == "  fido2-uhid:") } on' "$CI"; }
 # runscript STEP prints the `run: |` script of this step of the job on standard
 # input. Here a comment left of the script does end it, as in YAML.
 runscript() {
 	awk -v name="      - name: $1" '
 		/^      - / { step = ($0 == name); on = 0 }
-		on && /^ {0,9}[^ ]/ { exit }
+		on && substr($0, 1, 10) ~ /[^ ]/ { exit }
 		on { print substr($0, 11) }
 		step && $0 == "        run: |" { on = 1 }
 	'
@@ -283,7 +284,7 @@ calls() {
 		/^ *(#|$)/ { next }
 		/^        (continue-on-error: false|shell: (bash|sh)) *( #.*)?$/ { next }
 		/^      - / { if (s) print s; s = $0; next }
-		/^ {0,5}[^ ]/ { if (s) print s; s = ""; next }
+		substr($0, 1, 6) ~ /[^ ]/ { if (s) print s; s = ""; next }
 		s { s = s "|" $0 }
 		END { if (s) print s }
 	' | grep -F run-fido2-uhid.sh | sed -E 's/^ *- (name: [^|]*\|)? */- /; s/\| +/|/g'
