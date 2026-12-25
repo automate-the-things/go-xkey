@@ -159,14 +159,10 @@ func TestApp_PKCS11Connect_IPCRequestReachesOnlyTheChosenToken(t *testing.T) {
 	require.NotZero(t, slotB)
 
 	handler := app.newPKCS11IPCHandler()
-	request := func() error {
-		_, certErr := handler.HandlePKCS11GetPIVCertificate(context.Background(), &transport.GetPIVCertificateRequest{Slot: "9a", Format: "pem"})
-		_, signErr := handler.HandlePKCS11Sign(context.Background(), &transport.SignRequest{KeyID: "piv-9a", Data: []byte("d"), Hash: "SHA-256"})
-		if certErr != nil {
-			require.ErrorIs(t, signErr, ipc.ErrPIVTokenNotChosen)
-			return certErr
-		}
-		return signErr
+	request := func() (certErr, signErr error) {
+		_, certErr = handler.HandlePKCS11GetPIVCertificate(context.Background(), &transport.GetPIVCertificateRequest{Slot: "9a", Format: "pem"})
+		_, signErr = handler.HandlePKCS11Sign(context.Background(), &transport.SignRequest{KeyID: "piv-9a", Data: []byte("d"), Hash: "SHA-256"})
+		return certErr, signErr
 	}
 	connect := func(slot uint) {
 		require.NoError(t, app.pkcs11Service.Connect(moduleID, slot, softHSMUserPIN, softHSMSOPIN))
@@ -174,12 +170,16 @@ func TestApp_PKCS11Connect_IPCRequestReachesOnlyTheChosenToken(t *testing.T) {
 		app.pivService.SetBackend(fmt.Sprintf("%s-slot-%d", moduleID, slot))
 		_, err := app.pivService.GenerateKeyAdvanced(services.PIVGenerateOptions{Slot: "9a", Algorithm: "ECCP256", Subject: "piv-9a"})
 		require.NoError(t, err)
-		require.NoError(t, request())
+		certErr, signErr := request()
+		require.NoError(t, certErr)
+		require.NoError(t, signErr)
 	}
 	connect(slotA)
 	connect(slotB)
 	app.pivService.SetBackend(fmt.Sprintf("%s-slot-%d", moduleID, slotA))
-	require.ErrorIs(t, request(), ipc.ErrPIVTokenNotChosen)
+	certErr, signErr := request()
+	assert.ErrorIs(t, certErr, ipc.ErrPIVTokenNotChosen)
+	assert.ErrorIs(t, signErr, ipc.ErrPIVTokenNotChosen)
 }
 
 // With the barrier unsealed, a connected token's certificates are stored in
