@@ -9,6 +9,11 @@ import (
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
+// keyUseDroppedLabel is the action label under which AuditWriteFailuresTotal
+// counts the key-use decisions that were dropped. A failed write that keeps its
+// decision is counted under the decision's own action.
+const keyUseDroppedLabel = "key_use_dropped"
+
 // keyUseStoreSink is the KeyUseAudit sink of an xkms service whose process
 // has an audit store: key-use decisions are records of that store.
 type keyUseStoreSink struct {
@@ -23,7 +28,7 @@ var _ xkms.QRDBNodeAuditLogger = keyUseStoreSink{}
 // Before the store moves to its persistent sink, a decision stays in the
 // start-up memory sink and MoveTo carries it over. While the store cannot be
 // written, a decision stays in bounded memory (keyUseRingCapacity events, the
-// oldest dropped first) and the key use goes ahead; the next decision, a
+// oldest dropped first, each one logged and counted) and the key use goes ahead; the next decision, a
 // Query, MoveTo or Close writes the held ones first. A BarrierSink that stored
 // the record of a failed write does not store it again.
 //
@@ -50,11 +55,25 @@ func (k keyUseStoreSink) Emit(_ context.Context, ev xkms.QRDBNodeAuditEvent) err
 			"held", len(s.keyUseHeld), "error", err)
 		xkms.AuditWriteFailuresTotal.WithLabelValues(ev.Action).Inc()
 		if over := len(s.keyUseHeld) - keyUseRingCapacity; over > 0 {
+			for _, dropped := range s.keyUseHeld[:over] {
+				s.countDroppedKeyUse(dropped)
+			}
 			s.keyUseHeld = append([]xkms.QRDBNodeAuditEvent(nil), s.keyUseHeld[over:]...)
 			s.keyUseTried = false
 		}
 	}
 	return nil
+}
+
+// countDroppedKeyUse logs and counts the loss of a held decision: ev will never
+// be a record of the store. The log line names it, so it is not lost without a
+// trace. Callers hold keyUseMu.
+func (s *QRDBStore) countDroppedKeyUse(ev xkms.QRDBNodeAuditEvent) {
+	s.keyUseDropped++
+	xkms.AuditWriteFailuresTotal.WithLabelValues(keyUseDroppedLabel).Inc()
+	slog.Default().Error("audit: key-use event dropped: too many are waiting for the audit store",
+		"dropped_total", s.keyUseDropped, "time", ev.Timestamp, "actor", ev.Actor,
+		"action", ev.Action, "outcome", ev.Outcome, "attributes", ev.Attributes)
 }
 
 // Query reads the store's records. It fails while decisions are held in

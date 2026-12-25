@@ -97,6 +97,8 @@ type QRDBStore struct {
 	keyUseMu    sync.Mutex
 	keyUseHeld  []xkms.QRDBNodeAuditEvent
 	keyUseTried bool
+	// keyUseDropped counts the held decisions dropped because too many waited.
+	keyUseDropped uint64
 }
 
 var _ Store = (*QRDBStore)(nil)

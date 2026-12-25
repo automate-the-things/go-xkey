@@ -1,8 +1,10 @@
 package audit
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -126,6 +128,39 @@ func TestQRDBStore_KeyUseSinkDropsTheOldestHeldDecision(t *testing.T) {
 	require.Len(t, got, keyUseRingCapacity)
 	assert.Equal(t, "2", got[0])
 	assert.Equal(t, fmt.Sprint(keyUseRingCapacity+1), got[len(got)-1])
+}
+
+// Each decision the full memory drops is logged with what it says and counted,
+// apart from the failed writes, which drop nothing until the memory is full.
+func TestQRDBStore_KeyUseSinkCountsEachDroppedDecision(t *testing.T) {
+	var log bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&log, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	store, inner := newSwitchedStore(t)
+	sink := store.KeyUseSink()
+	inner.down = errSinkDown
+	emit := func(key string) {
+		require.NoError(t, sink.Emit(t.Context(), xkms.QRDBNodeAuditEvent{
+			Action: keyUseAction, Attributes: map[string]any{"key_id": key},
+		}))
+	}
+
+	for i := range keyUseRingCapacity {
+		emit(fmt.Sprint("key-", i))
+	}
+	assert.Zero(t, store.keyUseDropped)
+	assert.NotContains(t, log.String(), "event dropped")
+
+	emit("one-more")
+	emit("two-more")
+
+	assert.EqualValues(t, 2, store.keyUseDropped)
+	assert.Equal(t, 2, strings.Count(log.String(), "event dropped"))
+	assert.Contains(t, log.String(), `"dropped_total":2`)
+	assert.Contains(t, log.String(), `"attributes":{"key_id":"key-0"}`)
+	assert.Contains(t, log.String(), `"attributes":{"key_id":"key-1"}`)
+	assert.NotContains(t, log.String(), `"attributes":{"key_id":"key-2"}`)
 }
 
 // closingSink records the events it held when it was closed.
