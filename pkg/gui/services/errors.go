@@ -382,6 +382,10 @@ var (
 	// ErrSetupUserPINRequired indicates that a user PIN is required for setup.
 	ErrSetupUserPINRequired = errors.New("setup_wizard: user PIN is required")
 
+	// errSetupUserPINDiffers indicates that an earlier setup run set another
+	// User PIN than the one given now.
+	errSetupUserPINDiffers = errors.New("setup_wizard: another User PIN is already set; choose manual setup and enter the User PIN of the earlier run")
+
 	// ErrSetupSOPINRequired indicates that an SO PIN is required for setup.
 	ErrSetupSOPINRequired = errors.New("setup_wizard: SO PIN is required")
 

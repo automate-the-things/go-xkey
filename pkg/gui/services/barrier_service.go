@@ -625,6 +625,56 @@ func (s *BarrierService) holdsBarrier() bool {
 	return s.barrier != nil && s.checkInitialized() != ""
 }
 
+// persistedStrategy returns the strategy that the stored root key was sealed
+// with, or "" when it cannot be read.
+func (s *BarrierService) persistedStrategy() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ctx := s.context()
+	if s.barrier != nil {
+		return string(s.barrier.PersistedStrategy(ctx))
+	}
+	base, err := s.createBaseBackend(s.storageDir())
+	if err != nil {
+		return ""
+	}
+	defer func() {
+		if closeErr := base.Close(); closeErr != nil {
+			s.log.Warn("barrier: failed to close base backend after strategy lookup", "error", closeErr)
+		}
+	}()
+	// Reading the stored strategy needs no strategy of its own; the
+	// constructor asks for one.
+	strategy := xkms.NewSoftwareSealStrategy()
+	barrier, err := xkms.NewBarrier(s.log, base, xkms.BarrierConfig{
+		RootKeyPath:     barrierRootKeyPath,
+		PreferenceOrder: []xkms.StrategyID{strategy.ID()},
+	}, strategy)
+	if err != nil {
+		return ""
+	}
+	return string(barrier.PersistedStrategy(ctx))
+}
+
+// fallbackMarkPath names the file that records a barrier made with another
+// strategy than the operator asked for. It lies next to the barrier storage.
+func (s *BarrierService) fallbackMarkPath() string {
+	return s.storageDir() + ".fallback"
+}
+
+// markFallback records that setup itself made the barrier with another
+// strategy than the one asked for, so that a later run opens it as it is.
+func (s *BarrierService) markFallback() error {
+	return os.WriteFile(s.fallbackMarkPath(), nil, 0600)
+}
+
+// madeByFallback reports whether markFallback was called for this storage, in
+// this process or an earlier one.
+func (s *BarrierService) madeByFallback() bool {
+	_, err := os.Stat(s.fallbackMarkPath())
+	return err == nil
+}
+
 // Seal transitions the barrier to the sealed state, zeroing the data
 // encryption key. Returns ErrBarrierNotInitialized if the barrier has
 // not been created.

@@ -538,8 +538,7 @@ func TestSetupCompletion_ApplySetup_RunAgain(t *testing.T) {
 		}, true},
 		// The PIN service is ready only when the data directory is.
 		{"data directory failed", func(t *testing.T, h *provisioningHarness, pinSvc *PINService) func() {
-			backend := scNewPINServiceWithManager(t)
-			ready, err := backend.getPINService()
+			ready, err := pinSvc.getPINService()
 			require.NoError(t, err)
 			pinSvc.SetPINService(nil)
 			h.svc.SetInitDataDirFunc(func() error { return errFakeDiskFull })
@@ -560,6 +559,8 @@ func TestSetupCompletion_ApplySetup_RunAgain(t *testing.T) {
 			h := newProvisioningHarness(t, nil)
 			pinSvc := scNewPINServiceWithManager(t)
 			h.svc.SetPINService(pinSvc)
+			store, err := pinSvc.getPINService()
+			require.NoError(t, err)
 			repair := tc.firstRun(t, h, pinSvc)
 			run := func(userPIN string) *SetupResult {
 				choices := provisioningChoices("passphrase")
@@ -578,10 +579,14 @@ func TestSetupCompletion_ApplySetup_RunAgain(t *testing.T) {
 			assert.False(t, h.cfg.SetupComplete)
 			assert.Zero(t, h.eventCount(events.EventSetupCompleted))
 			assert.True(t, containsSubstring(res.Errors, "User PIN or master password of the earlier run"), "errors: %v", res.Errors)
-			status, err := pinSvc.GetPINStatus()
+			// The refused run leaves the data directory closed, so the PIN
+			// store may not be wired yet: ask the store itself.
+			stored := NewPINService()
+			stored.SetPINService(store)
+			status, err := stored.GetPINStatus()
 			require.NoError(t, err)
 			assert.Equal(t, tc.pinSet, status.UserPINSet, "the refused run must not store a PIN")
-			assert.Error(t, pinSvc.VerifyUserPIN(newPIN))
+			assert.Error(t, stored.VerifyUserPIN(newPIN))
 
 			res = run(testUserPin)
 			assert.True(t, res.SetupComplete, "errors: %v", res.Errors)
@@ -661,6 +666,199 @@ func TestSetupCompletion_ApplySetup_VolumeAfterBarrier(t *testing.T) {
 	res, err = h.svc.ApplySetup(provisioningChoices("passphrase"))
 	require.NoError(t, err)
 	assert.True(t, res.SetupComplete, "errors: %v", res.Errors)
+}
+
+// A run that cannot open the barrier opens no store: a store opened now would
+// have no encrypted backend until the next restart.
+func TestSetupCompletion_ApplySetup_NoStoreWithoutBarrier(t *testing.T) {
+	t.Run("barrier of an earlier run stays sealed", func(t *testing.T) {
+		h := newProvisioningHarness(t, nil)
+		h.recordSaves(func(n int) bool { return n == 1 })
+		res, err := h.svc.ApplySetup(provisioningChoices("passphrase"))
+		require.NoError(t, err)
+		require.False(t, res.SetupComplete)
+
+		h.restart(t, &volumeElevator{t: t})
+		h.dataDirCalls = 0
+		store := h.openStoreOnce()
+		wrong := provisioningChoices("passphrase")
+		wrong.BarrierPassword = "another-pass-123"
+		res, err = h.svc.ApplySetup(wrong)
+		require.NoError(t, err)
+		assert.False(t, res.SetupComplete)
+		assert.True(t, containsSubstring(res.Errors, "User PIN or master password of the earlier run"), "errors: %v", res.Errors)
+		assert.Zero(t, h.dataDirCalls)
+
+		res, err = h.svc.ApplySetup(provisioningChoices("passphrase"))
+		require.NoError(t, err)
+		assert.True(t, res.SetupComplete, "errors: %v", res.Errors)
+		assert.Equal(t, 1, h.dataDirCalls)
+		assert.NotNil(t, store(), "the store opens on the barrier")
+	})
+	t.Run("barrier cannot be made", func(t *testing.T) {
+		h := newProvisioningHarness(t, nil)
+		store := h.openStoreOnce()
+		require.NoError(t, os.WriteFile(h.barrierDir, nil, 0o600))
+		h.svc.barrierSvc.SetDataDir(filepath.Join(h.barrierDir, "data"))
+		h.svc.barrierSvc.SetBaseBackendFactory(nil)
+		_, err := h.svc.ApplySetup(provisioningChoices("passphrase"))
+		require.Error(t, err)
+
+		// The place can be asked, but nothing can be written there.
+		require.NoError(t, os.Remove(h.barrierDir))
+		h.svc.barrierSvc.SetBaseBackendFactory(func(string) (xkms.StorageBackend, error) { return nil, errFakeDiskFull })
+		res, err := h.svc.ApplySetup(provisioningChoices("passphrase"))
+		require.NoError(t, err)
+		assert.False(t, res.SetupComplete)
+		assert.Zero(t, h.dataDirCalls)
+
+		h.svc.barrierSvc.SetBaseBackendFactory(nil)
+		res, err = h.svc.ApplySetup(provisioningChoices("passphrase"))
+		require.NoError(t, err)
+		assert.True(t, res.SetupComplete, "errors: %v", res.Errors)
+		assert.NotNil(t, store())
+	})
+}
+
+func TestSetupCompletion_ApplySetup_UnknownBarrierState(t *testing.T) {
+	h := newProvisioningHarness(t, nil)
+	h.recordSaves(func(n int) bool { return n == 1 })
+	res, err := h.svc.ApplySetup(provisioningChoices("passphrase"))
+	require.NoError(t, err)
+	require.False(t, res.SetupComplete)
+
+	h.restart(t, &volumeElevator{t: t})
+	pinSvc := scNewPINServiceWithManager(t)
+	h.svc.SetPINService(pinSvc)
+	h.dataDirCalls = 0
+	h.svc.barrierSvc.SetBaseBackendFactory(func(string) (xkms.StorageBackend, error) { return nil, errFakeDiskFull })
+	res, err = h.svc.ApplySetup(provisioningChoices("passphrase"))
+	require.ErrorIs(t, err, errFakeDiskFull)
+	assert.Nil(t, res)
+	status, err := pinSvc.GetPINStatus()
+	require.NoError(t, err)
+	assert.False(t, status.SOPINSet)
+	assert.False(t, status.UserPINSet)
+	assert.Zero(t, h.dataDirCalls)
+	assert.False(t, h.cfg.SetupComplete)
+
+	h.svc.barrierSvc.SetBaseBackendFactory(nil)
+	res, err = h.svc.ApplySetup(provisioningChoices("passphrase"))
+	require.NoError(t, err)
+	assert.True(t, res.SetupComplete, "errors: %v", res.Errors)
+	assert.NoError(t, pinSvc.VerifyUserPIN(testUserPin))
+}
+
+// The barrier of an earlier run on the volume is found after a restart, when
+// the barrier service does not yet point at the volume.
+func TestSetupCompletion_ApplySetup_BarrierOnVolumeFoundFirst(t *testing.T) {
+	h, elev := newVolumeHarness(t)
+	h.recordSaves(func(n int) bool { return n == 1 })
+	res, err := h.svc.ApplySetup(volumeChoices(testVolumePass))
+	require.NoError(t, err)
+	require.False(t, res.SetupComplete)
+
+	h.restart(t, elev)
+	exists, err := h.svc.findBarrier(volumeChoices(testVolumePass))
+	require.NoError(t, err)
+	assert.True(t, exists)
+}
+
+func TestSetupCompletion_ApplySetup_RunAgainOtherUserPIN(t *testing.T) {
+	const otherPIN = testUserPin + "9"
+	for _, tc := range []struct {
+		name string
+		// between changes the state after the first run.
+		between func(t *testing.T, h *provisioningHarness)
+		soPIN   string
+	}{
+		{"same session", func(*testing.T, *provisioningHarness) {}, testSOPin},
+		{"after a restart", func(t *testing.T, h *provisioningHarness) {
+			h.restart(t, &volumeElevator{t: t})
+		}, testSOPin},
+		{"other SO PIN as well", func(*testing.T, *provisioningHarness) {}, testSOPin + "9"},
+		{"no barrier left", func(t *testing.T, h *provisioningHarness) {
+			h.restart(t, &volumeElevator{t: t})
+			h.svc.barrierSvc.SetDataDir(filepath.Join(t.TempDir(), "barrier"))
+		}, testSOPin},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newProvisioningHarness(t, nil)
+			pinSvc := scNewPINServiceWithManager(t)
+			h.svc.SetPINService(pinSvc)
+			h.recordSaves(func(n int) bool { return n == 1 })
+			res, err := h.svc.ApplySetup(provisioningChoices("passphrase"))
+			require.NoError(t, err)
+			require.False(t, res.SetupComplete)
+			tc.between(t, h)
+			h.svc.SetPINService(pinSvc)
+
+			other := provisioningChoices("passphrase")
+			other.UserPin, other.SOPin = otherPIN, tc.soPIN
+			res, err = h.svc.ApplySetup(other)
+			require.NoError(t, err)
+			assert.False(t, res.Success)
+			assert.False(t, res.SetupComplete)
+			assert.False(t, h.cfg.SetupComplete)
+			assert.Zero(t, h.eventCount(events.EventSetupCompleted))
+			assert.True(t, containsSubstring(res.Errors, "another User PIN is already set"), "errors: %v", res.Errors)
+
+			res, err = h.svc.ApplySetup(provisioningChoices("passphrase"))
+			require.NoError(t, err)
+			assert.True(t, res.SetupComplete, "errors: %v", res.Errors)
+			assert.False(t, containsSubstring(res.Warnings, "User PIN setup"), "warnings: %v", res.Warnings)
+			assert.NoError(t, pinSvc.VerifyUserPIN(testUserPin))
+		})
+	}
+}
+
+// The first run falls back from the TPM to a passphrase barrier; the TPM is
+// usable again when setup runs the next time.
+func TestSetupCompletion_ApplySetup_RunAgainAfterFallback(t *testing.T) {
+	// A software barrier that this process has open is kept as well when the
+	// second run asks for hardware, and the operator is told.
+	t.Run("hardware chosen on the second run", func(t *testing.T) {
+		h := newProvisioningHarness(t, nil)
+		h.recordSaves(func(n int) bool { return n == 1 })
+		res, err := h.svc.ApplySetup(provisioningChoices("passphrase"))
+		require.NoError(t, err)
+		require.False(t, res.SetupComplete)
+
+		res, err = h.svc.ApplySetup(provisioningChoices("tpm2"))
+		require.NoError(t, err)
+		assert.True(t, res.SetupComplete, "errors: %v", res.Errors)
+		assert.Equal(t, "passphrase", h.cfg.BarrierStrategy)
+		assert.True(t, containsSubstring(res.Warnings, "downgraded"), "warnings: %v", res.Warnings)
+	})
+	// Without a record of the fallback setup goes on in this process.
+	t.Run("fallback not recorded", func(t *testing.T) {
+		h := newProvisioningHarness(t, nil)
+		require.NoError(t, os.MkdirAll(h.svc.barrierSvc.fallbackMarkPath(), 0700))
+		res, err := h.svc.ApplySetup(provisioningChoices("tpm2"))
+		require.NoError(t, err)
+		assert.True(t, res.SetupComplete, "errors: %v", res.Errors)
+	})
+	for _, restart := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restart %t", restart), func(t *testing.T) {
+			h := newProvisioningHarness(t, nil)
+			h.recordSaves(func(n int) bool { return n == 1 })
+			res, err := h.svc.ApplySetup(provisioningChoices("tpm2"))
+			require.NoError(t, err)
+			require.False(t, res.SetupComplete)
+			require.True(t, containsSubstring(res.Warnings, "downgraded"), "warnings: %v", res.Warnings)
+
+			if restart {
+				h.restart(t, &volumeElevator{t: t})
+			}
+			h.svc.barrierSvc.SetTPMSealerFunc(func() xkms.Sealer { return &mockSealer{canSeal: true} })
+			res, err = h.svc.ApplySetup(provisioningChoices("tpm2"))
+			require.NoError(t, err)
+			assert.True(t, res.SetupComplete, "errors: %v", res.Errors)
+			assert.Equal(t, "passphrase", h.cfg.BarrierStrategy)
+			assert.Equal(t, "software", h.cfg.SealerBackend)
+			assert.True(t, containsSubstring(res.Warnings, "downgraded"), "warnings: %v", res.Warnings)
+		})
+	}
 }
 
 // volumeElevator stands in for the elevated xkey command. It keeps one

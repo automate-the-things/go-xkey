@@ -345,6 +345,17 @@ func TestBarrierService_UnsealUnknownRootKeyState(t *testing.T) {
 	assert.False(t, next.probeRootKey(filepath.Join(file, "barrier")))
 }
 
+func TestBarrierService_PersistedStrategy(t *testing.T) {
+	svc := NewBarrierService(t.TempDir(), slog.Default())
+	require.NoError(t, svc.Initialize("barrier-credential", "passphrase"))
+	assert.Equal(t, "passphrase", svc.persistedStrategy())
+
+	next := NewBarrierService(svc.configDir, slog.Default())
+	assert.Equal(t, "passphrase", next.persistedStrategy())
+	next.SetBaseBackendFactory(func(string) (xkms.StorageBackend, error) { return nil, errors.New("no backend") })
+	assert.Empty(t, next.persistedStrategy())
+}
+
 func TestBarrierService_Unseal_TransparentInit(t *testing.T) {
 	svc := newTestBarrierService(t)
 
