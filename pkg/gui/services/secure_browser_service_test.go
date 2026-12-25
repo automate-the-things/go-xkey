@@ -653,6 +653,7 @@ func TestPurposeChangeKeepsSyncedCertificateOut(t *testing.T) {
 	}
 	svc, baseDir := newTestSecureBrowserService(t, nil)
 	svc.trustService.SetStore(store)
+	svc.trustService.SetAuditLogger(&recordingAuditLogger{})
 	svc.trustService.SetOnMutate(func() { require.NoError(t, svc.Rebuild()) })
 
 	// Nothing may anchor yet, so there is nothing to launch with.

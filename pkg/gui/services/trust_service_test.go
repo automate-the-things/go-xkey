@@ -1480,16 +1480,22 @@ func TestTrustService_SetCertificatePurpose_Success(t *testing.T) {
 	assert.Len(t, infos, count)
 	assert.Equal(t, 1, mutations)
 
-	require.Len(t, logger.entries, 1)
-	entry := logger.entries[0]
-	assert.Equal(t, audit.OpTrustPurposeChanged, entry.Operation)
-	assert.True(t, entry.Success)
-	assert.False(t, entry.Timestamp.IsZero())
-	assert.Equal(t, map[string]any{
-		"fingerprint": fp,
-		"old_purpose": string(truststore.PurposeAndroidHardware),
-		"new_purpose": string(truststore.PurposeUserCA),
-	}, entry.Details)
+	require.Len(t, logger.entries, 2)
+	id := logger.entries[0].Details["change_id"]
+	assert.NotEmpty(t, id)
+	for i, state := range []string{"pending", "committed"} {
+		entry := logger.entries[i]
+		assert.Equal(t, audit.OpTrustPurposeChanged, entry.Operation)
+		assert.Equal(t, state == "committed", entry.Success, "only the outcome may say success")
+		assert.False(t, entry.Timestamp.IsZero())
+		assert.Equal(t, map[string]any{
+			"change_id":   id,
+			"state":       state,
+			"fingerprint": fp,
+			"old_purpose": string(truststore.PurposeAndroidHardware),
+			"new_purpose": string(truststore.PurposeUserCA),
+		}, entry.Details)
+	}
 }
 
 func TestTrustService_SetCertificatePurpose_KeepsOtherProcessChanges(t *testing.T) {
@@ -1498,6 +1504,7 @@ func TestTrustService_SetCertificatePurpose_KeepsOtherProcessChanges(t *testing.
 	require.NoError(t, err)
 	defer store.Close()
 	svc := NewTrustService(store)
+	svc.SetAuditLogger(&recordingAuditLogger{})
 	fp := seedAndGetFingerprint(t, svc)
 
 	other, err := xkeytrust.Open(dir)
@@ -1617,10 +1624,209 @@ func TestTrustService_SetCertificatePurpose_FailedWriteIsRecorded(t *testing.T) 
 
 	assert.Zero(t, mutations)
 	require.Len(t, logger.entries, 2)
-	assert.True(t, logger.entries[0].Success)
+	assert.Equal(t, "pending", logger.entries[0].Details["state"])
+	assert.False(t, logger.entries[0].Success)
+	assert.Equal(t, "failed", logger.entries[1].Details["state"])
 	assert.False(t, logger.entries[1].Success)
 	assert.Contains(t, logger.entries[1].Error, "disk full")
-	assert.Equal(t, logger.entries[0].Details, logger.entries[1].Details)
+	assert.Equal(t, logger.entries[0].Details["change_id"], logger.entries[1].Details["change_id"])
+}
+
+func TestTrustService_SetCertificatePurpose_NoAuditLog(t *testing.T) {
+	for name, set := range map[string]func(*TrustService){
+		"never set": func(*TrustService) {},
+		"set to nil": func(svc *TrustService) {
+			svc.SetAuditLogger(&recordingAuditLogger{})
+			svc.SetAuditLogger(nil)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := newTestFileStore(t)
+			defer store.Close()
+			svc := NewTrustService(store)
+			set(svc)
+			fp := seedAndGetFingerprint(t, svc)
+			mutations := 0
+			svc.SetOnMutate(func() { mutations++ })
+
+			require.ErrorIs(t, svc.SetCertificatePurpose(fp, string(truststore.PurposeAndroidHardware), string(truststore.PurposeUserCA)), ErrNoAuditLog)
+
+			assert.Equal(t, string(truststore.PurposeAndroidHardware), purposeOf(t, svc, fp))
+			assert.Zero(t, mutations)
+		})
+	}
+}
+
+// failingOutcomeLogger records the first entry and refuses the later ones.
+type failingOutcomeLogger struct {
+	recordingAuditLogger
+	err error
+}
+
+func (l *failingOutcomeLogger) Log(e audit.Entry) error {
+	if len(l.entries) > 0 {
+		return l.err
+	}
+	return l.recordingAuditLogger.Log(e)
+}
+
+func TestTrustService_SetCertificatePurpose_UnrecordedOutcomeIsUndone(t *testing.T) {
+	store := newTestFileStore(t)
+	defer store.Close()
+	svc := NewTrustService(store)
+	fp := seedAndGetFingerprint(t, svc)
+	logger := &failingOutcomeLogger{err: errors.New("audit write failed")}
+	svc.SetAuditLogger(logger)
+	mutations := 0
+	svc.SetOnMutate(func() { mutations++ })
+
+	require.ErrorIs(t, svc.SetCertificatePurpose(fp, string(truststore.PurposeAndroidHardware), string(truststore.PurposeUserCA)), logger.err)
+
+	assert.Equal(t, string(truststore.PurposeAndroidHardware), purposeOf(t, svc, fp))
+	assert.Zero(t, mutations)
+}
+
+// onePurposeStore saves one purpose and refuses the later ones.
+type onePurposeStore struct {
+	failingPurposeStore
+	saved bool
+}
+
+func (s *onePurposeStore) SetPurpose(fingerprint string, purpose truststore.CertPurpose) error {
+	if s.saved {
+		return s.err
+	}
+	s.saved = true
+	return s.TrustStore.SetPurpose(fingerprint, purpose)
+}
+
+func TestTrustService_SetCertificatePurpose_FailedUndoIsTold(t *testing.T) {
+	raw, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: t.TempDir()})
+	require.NoError(t, err)
+	store := &onePurposeStore{failingPurposeStore: failingPurposeStore{TrustStore: raw, err: errors.New("disk full")}}
+	defer store.Close()
+	svc := NewTrustService(store)
+	fp := seedAndGetFingerprint(t, svc)
+	logger := &failingOutcomeLogger{err: errors.New("audit write failed")}
+	svc.SetAuditLogger(logger)
+	mutations := 0
+	svc.SetOnMutate(func() { mutations++ })
+
+	err = svc.SetCertificatePurpose(fp, string(truststore.PurposeAndroidHardware), string(truststore.PurposeUserCA))
+
+	require.ErrorIs(t, err, logger.err)
+	require.ErrorIs(t, err, store.err)
+	assert.Equal(t, string(truststore.PurposeUserCA), purposeOf(t, svc, fp))
+	assert.Equal(t, 1, mutations, "consumers must see the purpose the store holds")
+}
+
+// purposeChanges returns the purpose changes in log, oldest first.
+func purposeChanges(t *testing.T, log audit.Store) []audit.Entry {
+	t.Helper()
+	entries, err := log.Query(audit.QueryFilter{Operation: audit.OpTrustPurposeChanged})
+	require.NoError(t, err)
+	return entries
+}
+
+// TestTrustService_ClosesInterruptedPurposeChange leaves a change pending, as a
+// process does that stops in the middle of it. The outcome comes from what the
+// store holds, at the next start and at the next change.
+func TestTrustService_ClosesInterruptedPurposeChange(t *testing.T) {
+	outcomes := []struct {
+		name  string
+		left  func(store truststore.TrustStore, fp string) error
+		state string
+		cause string
+	}{
+		{"change was saved", func(store truststore.TrustStore, fp string) error {
+			return store.SetPurpose(fp, truststore.PurposeUserCA)
+		}, "committed", ""},
+		{"change was not saved", func(truststore.TrustStore, string) error { return nil }, "failed", "android-hardware"},
+		{"certificate is gone", func(store truststore.TrustStore, fp string) error {
+			return store.RemoveCertificate(fp)
+		}, "failed", truststore.ErrCertificateNotFound.Error()},
+	}
+	triggers := map[string]func(t *testing.T, svc *TrustService, store truststore.TrustStore){
+		"next start": func(_ *testing.T, svc *TrustService, store truststore.TrustStore) { svc.SetStore(store) },
+		"next change": func(t *testing.T, svc *TrustService, _ truststore.TrustStore) {
+			require.ErrorIs(t, svc.SetCertificatePurpose(strings.Repeat("0", 64), "", string(truststore.PurposeUserCA)), truststore.ErrCertificateNotFound)
+		},
+	}
+	for _, outcome := range outcomes {
+		for trigger, run := range triggers {
+			t.Run(outcome.name+"/"+trigger, func(t *testing.T) {
+				store := newTestFileStore(t)
+				defer store.Close()
+				svc := NewTrustService(store)
+				log, err := audit.NewQRDBStartupStore(100)
+				require.NoError(t, err)
+				svc.SetAuditLogger(log)
+				fp := seedAndGetFingerprint(t, svc)
+				change := map[string]any{
+					"change_id":   "interrupted",
+					"fingerprint": fp,
+					"old_purpose": string(truststore.PurposeAndroidHardware),
+					"new_purpose": string(truststore.PurposeUserCA),
+				}
+				require.NoError(t, auditPurposeChange(log, change, purposeChangePending, nil))
+				require.NoError(t, outcome.left(store, fp))
+
+				run(t, svc, store)
+				run(t, svc, store)
+
+				entries := purposeChanges(t, log)
+				require.Len(t, entries, 2, "one outcome closes the change")
+				closed := entries[1]
+				assert.Equal(t, "interrupted", closed.Details["change_id"])
+				assert.Equal(t, outcome.state, closed.Details["state"])
+				assert.Equal(t, outcome.state == "committed", closed.Success)
+				assert.Contains(t, closed.Error, outcome.cause)
+			})
+		}
+	}
+}
+
+// unreadableAuditStore cannot be read back.
+type unreadableAuditStore struct {
+	audit.Store
+	err error
+}
+
+func (s unreadableAuditStore) Query(audit.QueryFilter) ([]audit.Entry, error) { return nil, s.err }
+
+// unwritableAuditStore can be read back and takes no entry.
+type unwritableAuditStore struct {
+	audit.Store
+	err error
+}
+
+func (s unwritableAuditStore) Log(audit.Entry) error { return s.err }
+
+// TestTrustService_NoChangeWhileAnotherStaysOpen verifies that a change is
+// refused when an interrupted one cannot be closed first.
+func TestTrustService_NoChangeWhileAnotherStaysOpen(t *testing.T) {
+	log, err := audit.NewQRDBStartupStore(100)
+	require.NoError(t, err)
+	failure := errors.New("audit log failed")
+	for name, logger := range map[string]audit.Logger{
+		"unreadable": unreadableAuditStore{log, failure},
+		"unwritable": unwritableAuditStore{log, failure},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := newTestFileStore(t)
+			defer store.Close()
+			svc := NewTrustService(store)
+			fp := seedAndGetFingerprint(t, svc)
+			require.NoError(t, auditPurposeChange(log, map[string]any{"change_id": name, "fingerprint": fp}, purposeChangePending, nil))
+			svc.SetAuditLogger(logger)
+
+			require.ErrorIs(t, svc.closeInterruptedPurposeChanges(), failure)
+			svc.SetStore(store) // starts all the same
+			require.ErrorIs(t, svc.SetCertificatePurpose(fp, string(truststore.PurposeAndroidHardware), string(truststore.PurposeUserCA)), failure)
+
+			assert.Equal(t, string(truststore.PurposeAndroidHardware), purposeOf(t, svc, fp))
+		})
+	}
 }
 
 func TestTrustService_SetCertificatePurpose_StaleExpectedPurpose(t *testing.T) {
@@ -1686,6 +1892,12 @@ func TestTrustService_SetCertificatePurpose_Overlapping(t *testing.T) {
 	require.NotEmpty(t, logger.entries)
 	current := string(truststore.PurposeAndroidHardware)
 	for i, entry := range logger.entries {
+		if i%2 == 0 {
+			require.Equal(t, "pending", entry.Details["state"], "entry %d", i)
+			continue
+		}
+		require.Equal(t, "committed", entry.Details["state"], "entry %d", i)
+		require.Equal(t, logger.entries[i-1].Details["change_id"], entry.Details["change_id"], "entry %d", i)
 		require.Equal(t, current, entry.Details["old_purpose"], "change %d", i)
 		current = entry.Details["new_purpose"].(string)
 	}
