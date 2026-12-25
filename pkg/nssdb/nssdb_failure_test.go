@@ -14,14 +14,22 @@
 package nssdb
 
 import (
+	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/des" //nolint:gosec // the form NSS wrote before it used AES; matches nssdb.go
+	"crypto/sha256"
 	"database/sql"
+	"encoding/asn1"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/pbkdf2"
 )
 
 // TestInitDir_MkdirFailure verifies InitDir reports a typed error when the
@@ -338,6 +346,155 @@ func TestNewWriter_KeepsPasswordRow(t *testing.T) {
 			assert.Equal(t, 1, countRows(t, db, "metaData", "id = 'password' AND ifnull(length(item1), 0) = 0 AND item2 = x'0102'"))
 		})
 	}
+}
+
+// seedPassword creates a key4.db in dir, in the default journal mode, whose
+// password entry holds the given salt and check value.
+func seedPassword(t *testing.T, dir string, salt, entry []byte) {
+	t.Helper()
+	seedDB(t, filepath.Join(dir, key4DBFile), key4Schema,
+		fmt.Sprintf("INSERT INTO metaData (id, item1, item2) VALUES ('password', x'%x', x'%x')", salt, entry))
+}
+
+// TestNewWriter_NonEmptyPassword verifies that a database protected by a
+// password is refused with an error that says so, and that neither database
+// file is changed.
+func TestNewWriter_NonEmptyPassword(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	salt := []byte("0123456789abcdefghij")
+	entry, err := buildPBES2PasswordEntry(deriveIntermediateKey(append(salt[:len(salt):len(salt)], "secret"...)))
+	require.NoError(t, err)
+	seedPassword(t, dir, salt, entry)
+	seedDB(t, filepath.Join(dir, cert9DBFile), "CREATE TABLE other (id)")
+
+	var before [][]byte
+	for _, name := range []string{cert9DBFile, key4DBFile} {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		require.NoError(t, err)
+		before = append(before, data)
+	}
+
+	w, err := NewWriter(dir)
+	if w != nil {
+		require.NoError(t, w.Close())
+	}
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrPasswordNotEmpty)
+
+	for i, name := range []string{cert9DBFile, key4DBFile} {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		require.NoError(t, err)
+		assert.True(t, bytes.Equal(before[i], data), "%s was changed", name)
+	}
+}
+
+// TestNewWriter_PasswordEntryCannotBeCreated verifies that a key4.db that
+// refuses a new password entry fails NewWriter with ErrPasswordInit.
+func TestNewWriter_PasswordEntryCannotBeCreated(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	seedDB(t, filepath.Join(dir, key4DBFile), key4Schema,
+		"CREATE TRIGGER refuse_insert BEFORE INSERT ON metaData BEGIN SELECT RAISE(ABORT, 'insert refused'); END")
+
+	w, err := NewWriter(dir)
+	assert.Nil(t, w)
+	assert.ErrorIs(t, err, ErrPasswordInit)
+}
+
+// tripleDESEntry builds a password entry in the form NSS wrote before it used
+// AES.
+func tripleDESEntry(t *testing.T, intermediateKey, plaintext []byte) []byte {
+	t.Helper()
+	params, err := asn1.Marshal(tripleDESParams{Salt: []byte("entry-salt"), Iterations: 1})
+	require.NoError(t, err)
+	block, iv, err := tripleDESCipher(intermediateKey, params)
+	require.NoError(t, err)
+
+	var p passwordEntry
+	p.AlgorithmID.OID = oidPBESHA1TripleDES
+	p.AlgorithmID.Params = asn1.RawValue{FullBytes: params}
+	p.Encrypted = make([]byte, len(plaintext))
+	cipher.NewCBCEncrypter(block, iv).CryptBlocks(p.Encrypted, plaintext)
+	entry, err := asn1.Marshal(p)
+	require.NoError(t, err)
+	return entry
+}
+
+// TestCheckPasswordEntry verifies which password entries the writer accepts:
+// both forms NSS writes, for the empty password only.
+func TestCheckPasswordEntry(t *testing.T) {
+	t.Parallel()
+
+	key := deriveIntermediateKey([]byte("global-salt"))
+	otherKey := deriveIntermediateKey([]byte("global-salt" + "secret"))
+	check := pkcs7Pad([]byte("password-check"), des.BlockSize)
+
+	// NSS stores a 14-byte IV and uses its DER encoding, 16 bytes, as the IV.
+	shortIV := []byte("fourteen bytes")
+	salt := []byte("entry-salt")
+	block, err := aes.NewCipher(pbkdf2.Key(key, salt, 1, 32, sha256.New))
+	require.NoError(t, err)
+	encrypted := make([]byte, aes.BlockSize)
+	cipher.NewCBCEncrypter(block, append([]byte{0x04, 0x0e}, shortIV...)).
+		CryptBlocks(encrypted, pkcs7Pad([]byte("password-check"), aes.BlockSize))
+	nssEntry, err := marshalPBES2(salt, shortIV, encrypted)
+	require.NoError(t, err)
+
+	wrongIV, err := marshalPBES2(salt, []byte("short"), encrypted)
+	require.NoError(t, err)
+	wrongLength, err := marshalPBES2(salt, shortIV, encrypted[:5])
+	require.NoError(t, err)
+
+	withParams := func(oid asn1.ObjectIdentifier) []byte {
+		var p passwordEntry
+		p.AlgorithmID.OID = oid
+		p.AlgorithmID.Params = asn1.NullRawValue
+		entry, err := asn1.Marshal(p)
+		require.NoError(t, err)
+		return entry
+	}
+
+	for name, tc := range map[string]struct {
+		entry []byte
+		want  error
+	}{
+		"AES, empty password":           {nssEntry, nil},
+		"3DES, empty password":          {tripleDESEntry(t, key, check), nil},
+		"3DES, other password":          {tripleDESEntry(t, otherKey, check), ErrPasswordNotEmpty},
+		"no entry":                      {nil, ErrPasswordInit},
+		"unknown algorithm":             {withParams(oidPBMAC1), ErrPasswordInit},
+		"PBES2 without parameters":      {withParams(oidPBES2), ErrPasswordInit},
+		"3DES without parameters":       {withParams(oidPBESHA1TripleDES), ErrPasswordInit},
+		"PBES2 with a wrong IV":         {wrongIV, ErrPasswordInit},
+		"check value of a wrong length": {wrongLength, ErrPasswordInit},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.ErrorIs(t, checkPasswordEntry(key, tc.entry), tc.want)
+		})
+	}
+}
+
+// TestNewWriter_KeyDatabaseNotSQLite verifies that a key4.db that is no
+// database is reported and left as it is.
+func TestNewWriter_KeyDatabaseNotSQLite(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	keyPath := filepath.Join(dir, key4DBFile)
+	content := bytes.Repeat([]byte("not a database\n"), 100)
+	require.NoError(t, os.WriteFile(keyPath, content, 0600))
+
+	w, err := NewWriter(dir)
+	assert.Nil(t, w)
+	assert.ErrorIs(t, err, ErrOpenDatabase)
+
+	data, err := os.ReadFile(keyPath)
+	require.NoError(t, err)
+	assert.Equal(t, content, data)
 }
 
 // TestInitDir_UnusableDatabase verifies that InitDir reports the Writer's
