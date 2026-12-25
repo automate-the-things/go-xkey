@@ -25,8 +25,9 @@
 # - Their licences come from Trivy's license scanner over go.mod, which reads
 #   each module's licence file in the module cache; `go mod download` fetches
 #   every listed module's source first, and a failed download fails.
-# - The go-xkms SDK source the GUI vendors (the directory vite.config.ts
-#   aliases @go-xkms/sdk to) has a `vendored`
+# - The go-xkms SDK source the GUI vendors (the directory the production
+#   build resolved the @go-xkms/sdk aliases to, as vite.config.ts records
+#   them) has a `vendored`
 #   row: the release its README names, the licence its file headers state,
 #   and the GUI variants. No lockfile names it.
 # - Frontend packages come from package-lock.json's `license` fields.
@@ -36,7 +37,8 @@
 #   frontend-build` writes), or a package installation the production
 #   build read a stylesheet from (the record vite.config.ts writes), which
 #   PostCSS inlines and the notices may omit, otherwise `not-shipped`. `npm-dev` is npm's `dev` mark, kept apart: a
-#   dev package can still be bundled (svelte is). Go modules read `-` there.
+#   dev package can still be bundled (svelte is). One name and version is
+#   one row, `dev` only when every installation of it is. Go modules read `-` there.
 #
 # status: `allowed` when every licence named is on the list, `off-list` when
 # one is not, `unknown` when none was detected. This is a report, not a gate:
@@ -56,9 +58,10 @@ GO=${GO:-go}
 ALLOWLIST=$ROOT/docs/licence-allowlist
 PACKAGE_LOCK=$ROOT/frontend/package-lock.json
 FRONTEND_NOTICES=$ROOT/frontend/dist/THIRD-PARTY-NOTICES.md
-VITE_CONFIG=$ROOT/frontend/vite.config.ts
 TRIVY_VERSION_FILE=$ROOT/.trivy-version
 STYLESHEETS=$ROOT/frontend/node_modules/.cache/xkey-licence/stylesheets.txt
+ALIASES=$ROOT/frontend/node_modules/.cache/xkey-licence/aliases.txt
+APP_CSS=$ROOT/frontend/src/app.css
 ARCHES="amd64 arm64"
 VARIANTS="standard fips cli cli-fips"
 
@@ -79,15 +82,11 @@ fi
 if [ -z "$TRIVY" ] || { [ ! -x "$TRIVY" ] && ! command -v "$TRIVY" >/dev/null 2>&1; }; then
 	die "trivy is required (make install-trivy)"
 fi
-# scripts/install-trivy.sh's rule: the file holds exactly one
-# whitespace-delimited token (a split `0.74 .0` or a second line is refused,
-# not joined), and that token is a bare semver.
-[ -r "$TRIVY_VERSION_FILE" ] || die "cannot read $TRIVY_VERSION_FILE"
-pins=()
-read -r -d '' -a pins <"$TRIVY_VERSION_FILE" || true
-[ "${#pins[@]}" -eq 1 ] || die "$TRIVY_VERSION_FILE must hold one version, it holds ${#pins[@]} words"
-pin=${pins[0]}
-[[ $pin =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]] || die "$TRIVY_VERSION_FILE: '$pin' is not a bare semver"
+# scripts/trivy-version.sh reads the pin, as scripts/install-trivy.sh does:
+# the whole file must hold exactly one whitespace-delimited token (a split
+# `0.74 .0`, a second line or a NUL byte is refused, not joined or cut
+# short), and that token a bare semver.
+pin=$("$ROOT/scripts/trivy-version.sh" "$TRIVY_VERSION_FILE") || die "$TRIVY_VERSION_FILE holds no valid trivy pin"
 have=$("$TRIVY" --version 2>/dev/null) || die "$TRIVY --version failed"
 have=${have#*Version: }
 have=${have%%[[:space:]]*}
@@ -250,10 +249,11 @@ done <"$FRONTEND_NOTICES"
 # installed there: its lockfile key, the path up to the package's name.
 [ -r "$STYLESHEETS" ] || die "cannot read $STYLESHEETS (make frontend-build writes it)"
 declare -A CSS_KEY=()
-n=0
+n=0 app_css=
 while IFS= read -r line || [ -n "$line" ]; do
 	[ -n "$line" ] || continue
 	n=$((n + 1))
+	[ "$line" != src/app.css ] || app_css=1
 	case "$line" in node_modules/* | */node_modules/*) ;; *) continue ;; esac
 	rest=${line##*node_modules/}
 	case "$rest" in
@@ -265,6 +265,77 @@ while IFS= read -r line || [ -n "$line" ]; do
 	CSS_KEY["${line%"$rest"}$name"]=1
 done <"$STYLESHEETS"
 [ "$n" -gt 0 ] || die "$STYLESHEETS names no stylesheet"
+# The record must hold what the app's stylesheet ships: src/app.css, which
+# main.ts imports, and a stylesheet of each package it @imports by name
+# (Tailwind's), installed in frontend/node_modules. A build that records
+# less (a hook that stopped seeing them) would mark Tailwind not shipped.
+[ -r "$APP_CSS" ] || die "cannot read $APP_CSS"
+[ -n "$app_css" ] || die "$STYLESHEETS does not hold src/app.css: the build recorded no stylesheet it ships"
+# The imports are read from the stylesheet's tokens, not its lines: the
+# string or url() after an @import outside every block, wherever the lines
+# break, while a comment or another string that holds `@import` is one token.
+# shellcheck disable=SC2016 # a jq program, not shell expansions
+import_jq='
+	reduce (match(
+		"/\\*[^*]*\\*+(?:[^/*][^*]*\\*+)*/" + "|/\\*[\\s\\S]*"
+		+ "|\"(?:[^\"\\\\\\n]|\\\\[\\s\\S])*\"?" + "|\u0027(?:[^\u0027\\\\\\n]|\\\\[\\s\\S])*\u0027?"
+		+ "|url\\(\\s*(?![\"\u0027\\s])(?:[^)\\\\]|\\\\[\\s\\S])*\\)"
+		+ "|@[-\\w]+|[{};]"; "gi") | .string) as $t
+	({depth: 0, import: false, names: []};
+		if $t | startswith("/*") then .
+		elif $t == "{" then .depth += 1 | .import = false
+		elif $t == "}" then .depth = ([.depth - 1, 0] | max) | .import = false
+		elif $t == ";" then .import = false
+		elif $t | startswith("@") then .import = (.depth == 0 and ($t | ascii_downcase) == "@import")
+		elif .import then .import = false
+			| .names += [$t | if test("^url"; "i") then sub("^url\\(\\s*"; ""; "i") | sub("\\s*\\)$"; "")
+				else gsub("^[\"\u0027]|[\"\u0027]$"; "") end]
+		else . end)
+	| .names[]'
+jq -Rrs "$import_jq" "$APP_CSS" >"$WORK/imports" || die "cannot read the imports of $APP_CSS"
+# The aliases the production build resolved, which it records in ALIASES,
+# one `name<TAB>target` per line, a path target relative to frontend/.
+[ -r "$ALIASES" ] || die "cannot read $ALIASES (make frontend-build writes it)"
+declare -A ALIAS=()
+while IFS=$'\t' read -r find target || [ -n "$find" ]; do
+	[ -z "$find" ] || ALIAS[$find]=$target
+done <"$ALIASES"
+while IFS= read -r spec; do
+	case "$spec" in '' | //* | *://* | data:*) continue ;; esac
+	# The build puts an alias's target in place of the alias before it looks
+	# for the file. An alias matches whole path parts, and the longest wins.
+	alias=
+	for find in "${!ALIAS[@]}"; do
+		case "$spec" in "$find" | "$find"/*) [ "${#find}" -le "${#alias}" ] || alias=$find ;; esac
+	done
+	modules=node_modules/
+	if [ -n "$alias" ]; then
+		spec=${ALIAS[$alias]}${spec#"$alias"}
+		case "$spec" in
+		node_modules/* | */node_modules/*)
+			# A file of the package installed there.
+			modules=${spec%"${spec##*node_modules/}"}
+			spec=${spec##*node_modules/}
+			;;
+		*)
+			# A stylesheet of the app, named with or without its ending, else
+			# a package.
+			case "$spec" in /*) file=$spec ;; *) file=$ROOT/frontend/$spec ;; esac
+			if [ -f "$file" ] || [ -f "$file.css" ] || [ -f "$file/index.css" ]; then continue; fi
+			;;
+		esac
+	else
+		case "$spec" in . | ./* | ../* | /*) continue ;; esac
+		# Vite takes a name that is a file beside app.css as that file.
+		[ ! -f "${APP_CSS%/*}/$spec" ] || continue
+	fi
+	case "$spec" in
+	@*/*) name=${spec#*/} && name="${spec%%/*}/${name%%/*}" ;;
+	*) name=${spec%%/*} ;;
+	esac
+	[ -n "${CSS_KEY["$modules$name"]:-}" ] ||
+		die "$STYLESHEETS holds no stylesheet of $name, which src/app.css imports: the build did not record what it ships"
+done <"$WORK/imports"
 
 # headerlicence FILE prints the licence the leading // comment of FILE
 # states: its SPDX-License-Identifier, else the licences it names (go-xkms's
@@ -287,29 +358,34 @@ headerlicence() {
 	printf '%s\n' "${line//$'\n'/$sep}"
 }
 
-# The go-xkms SDK source the GUI vendors (vite.config.ts resolves
+# The go-xkms SDK source the GUI vendors (the build resolves
 # @go-xkms/sdk/ssh-console to it), which no lockfile names: the release its
 # README names, and the licence its sources' headers state, which every
 # source (tests aside) must share.
-# The directory is the one the build bundles from: the @go-xkms/sdk aliases
-# of VITE_CONFIG, path.resolve'd from the config's
-# directory (the Makefile runs vite there). A config with no such alias, or
-# aliases into two directories, fails: the SDK row would go missing.
+# The directory is the one the build bundles from: the production build
+# records the aliases it resolved in ALIASES, one `name<TAB>target` per line,
+# the target relative to frontend/. Every @go-xkms/sdk alias must point at
+# a file or directory that exists, and all of them into one directory: no
+# such alias, a missing target, or aliases into two directories fail, since
+# the SDK row would go missing or be read from the wrong source.
 VENDORED_SDK=
 {
-	[ -r "$VITE_CONFIG" ] || die "cannot read $VITE_CONFIG"
-	cfgdir=$(dirname "$VITE_CONFIG")
-	alias_re="^[[:space:]]*'@go-xkms/sdk[^']*':[[:space:]]*path[.]resolve[(]'([^']+)'[)]"
-	while IFS= read -r line || [ -n "$line" ]; do
-		[[ $line =~ $alias_re ]] || continue
-		dir=${BASH_REMATCH[1]%/*}
-		[ "$dir" != "${BASH_REMATCH[1]}" ] || dir=.
-		case "$dir" in /*) ;; *) dir="$cfgdir/${dir#./}" ;; esac
+	while IFS=$'\t' read -r find target || [ -n "$find" ]; do
+		case "$find" in @go-xkms/sdk | @go-xkms/sdk/*) ;; *) continue ;; esac
+		[ -n "$target" ] || die "$ALIASES: the alias $find has no target"
+		case "$target" in /*) ;; *) target="$ROOT/frontend/$target" ;; esac
+		if [ -d "$target" ]; then
+			dir=$target
+		elif [ -e "$target" ]; then
+			dir=${target%/*}
+		else
+			die "the build aliases $find to $target, which does not exist"
+		fi
 		[ -z "$VENDORED_SDK" ] || [ "$VENDORED_SDK" = "$dir" ] ||
-			die "$VITE_CONFIG aliases @go-xkms/sdk into $VENDORED_SDK and $dir"
+			die "the build aliases @go-xkms/sdk into $VENDORED_SDK and $dir"
 		VENDORED_SDK=$dir
-	done <"$VITE_CONFIG"
-	[ -n "$VENDORED_SDK" ] || die "$VITE_CONFIG has no @go-xkms/sdk alias to read the vendored SDK from"
+	done <"$ALIASES"
+	[ -n "$VENDORED_SDK" ] || die "$ALIASES has no @go-xkms/sdk alias to read the vendored SDK from"
 }
 [ -d "$VENDORED_SDK" ] || die "the vendored SDK directory $VENDORED_SDK does not exist"
 [ -r "$VENDORED_SDK/README.md" ] || die "cannot read $VENDORED_SDK/README.md"
@@ -368,18 +444,41 @@ sdk_row=
 		| select(.key | test("(^|/)node_modules/")) | select(.value.link != true)
 		| [(.value.name // (.key | sub(".*node_modules/"; ""))), (.value.version // "-"),
 		   (.value.license
-			| if type == "string" then .
-			  elif type == "object" then (.type // "")
-			  elif type == "array" then (map(if type == "string" then . else (.type // "") end) | join(","))
-			  else "" end),
+			| if type == "array" then . else [.] end
+			| map(if type == "object" then (.type // "") elif type == "string" then . else "" end)
+			| join("\u001e")),
 		   (if .value.dev == true then "dev" else "-" end), .key]
 		| join("\u001f")' "$PACKAGE_LOCK" >"$WORK/npm" || die "cannot read $PACKAGE_LOCK"
+	# One row per package name and version: two installations of one package
+	# give one row, shipped when either installation ships, dev only when
+	# both are, with every licence an installation states, once, in the
+	# lockfile's order. RS separates the licences of a lockfile entry: each
+	# is compared whole, so an SPDX expression stays one licence.
+	RS=$'\x1e'
+	declare -A NPM_USED=() NPM_DEV=() NPM_LIC=()
 	while IFS=$US read -r name ver lic dev key; do
-		used=not-shipped
-		[ -z "${BUNDLED["$name"$'\t'"$ver"]:-}" ] || used=standard,fips
-		[ -z "${CSS_KEY[$key]:-}" ] || used=standard,fips
-		printf 'npm\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$ver" "${lic:--}" "$used" "$dev" "$(status "$lic")"
+		id="$name$US$ver"
+		[ "${NPM_DEV[$id]:-dev}" != dev ] || NPM_DEV[$id]=$dev
+		while [ -n "$lic" ]; do
+			one=${lic%%"$RS"*}
+			case "$lic" in *"$RS"*) lic=${lic#*"$RS"} ;; *) lic= ;; esac
+			case "$RS${NPM_LIC[$id]:-}$RS" in
+			*"$RS$one$RS"*) ;;
+			*) [ -z "$one" ] || NPM_LIC[$id]="${NPM_LIC[$id]:+${NPM_LIC[$id]}$RS}$one" ;;
+			esac
+		done
+		if [ -n "${BUNDLED["$name"$'\t'"$ver"]:-}" ] || [ -n "${CSS_KEY[$key]:-}" ]; then
+			NPM_USED[$id]=standard,fips
+		else
+			: "${NPM_USED[$id]:=not-shipped}"
+		fi
 	done <"$WORK/npm"
+	for id in "${!NPM_USED[@]}"; do
+		IFS=$US read -r name ver <<<"$id"
+		lic=${NPM_LIC[$id]:-}
+		lic=${lic//"$RS"/,}
+		printf 'npm\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$ver" "${lic:--}" "${NPM_USED[$id]}" "${NPM_DEV[$id]}" "$(status "$lic")"
+	done
 	[ -z "$sdk_row" ] || printf '%s\n' "$sdk_row"
 } | LC_ALL=C sort -u >"$WORK/out"
 

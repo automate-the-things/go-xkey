@@ -140,7 +140,7 @@ func (p *XMLParser) Parse(ctx context.Context, filePath string, opts *ImportOpti
 		return nil, ErrNoEntriesFound
 	}
 
-	return entries, nil
+	return entries, stoppedParsing(ctx)
 }
 
 // parseGroup recursively parses a group and its subgroups.
