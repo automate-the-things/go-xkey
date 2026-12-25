@@ -1991,14 +1991,18 @@ func (a *App) reportPasskeyLifetime(behindBarrier bool) {
 }
 
 // recordConfiguredToken records the token of cfg when the start of the local
-// key store registered it, which happens before any token connects.
+// key store registered it, which happens before any token connects. The
+// configuration leaves out slot 0. A negative slot names no token.
 func (a *App) recordConfiguredToken(cfg map[string]interface{}) {
 	if _, err := xkmssdk.GetBackend("pkcs11"); err != nil {
 		return
 	}
 	library, _ := cfg["library"].(string)
 	slot, _ := cfg["slot"].(int)
-	services.SetPIVRegisteredToken(a.pivService, &services.PKCS11Token{LibraryPath: library, SlotID: uint(slot)}) // #nosec G115 -- a configured slot ID is not negative
+	if slot < 0 {
+		return
+	}
+	services.SetPIVRegisteredToken(a.pivService, &services.PKCS11Token{LibraryPath: library, SlotID: uint(slot)})
 }
 
 // pkcs11BackendFactory looks up the PKCS#11 KeyProvider factory, which the

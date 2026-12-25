@@ -334,6 +334,34 @@ func TestApp_InitLocalKeyStore_RecordsTheConfiguredToken(t *testing.T) {
 	assert.False(t, ok)
 }
 
+// A negative slot number names no token. A configuration without a slot means
+// slot 0, which the configuration leaves out.
+func TestApp_RecordConfiguredToken_SlotNumber(t *testing.T) {
+	const library = "/opt/test/liba.so"
+	for name, tc := range map[string]struct {
+		cfg      map[string]interface{}
+		recorded bool
+	}{
+		"negative": {cfg: map[string]interface{}{"library": library, "slot": -1}},
+		"left out": {cfg: map[string]interface{}{"library": library}, recorded: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			app, _, _ := newPKCS11FactoryApp(t)
+			keys, err := xkmssdk.GetBackend("software")
+			require.NoError(t, err)
+			require.NoError(t, xkmssdk.RegisterServiceBackend("pkcs11", keys))
+
+			app.recordConfiguredToken(tc.cfg)
+
+			token, ok := services.PIVRegisteredToken(app.pivService)
+			require.Equal(t, tc.recorded, ok)
+			if tc.recorded {
+				assert.Equal(t, services.PKCS11Token{LibraryPath: library}, token)
+			}
+		})
+	}
+}
+
 // The start of the key store records the token itself. The stand-in for the
 // configured token is registered while the app reads its configuration.
 func TestApp_InitLocalKeyStore_ConfiguredTokenIsRecordedAtStart(t *testing.T) {
