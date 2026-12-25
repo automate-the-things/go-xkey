@@ -14,6 +14,7 @@
 package services
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -228,7 +229,10 @@ func versionOf(pw *staticpw.StaticPassword) entryVersion {
 
 // renameStep takes back one finished step of a rename.
 type renameStep struct {
-	undo func() error
+	// undo works on the given service and record, because checkRepeat tries the
+	// step on copies of both first. moved is the record of the step, if it has one.
+	undo  func(s *StaticPasswordService, moved *movedEntry) error
+	moved *movedEntry
 
 	// marker holds the old and the new path of the folder marker the step is
 	// about. It is empty for the step of an entry.
@@ -625,7 +629,8 @@ func entriesInFolder(all []*staticpw.StaticPassword, folder string) ([]*staticpw
 //
 // Entries move one at a time. When a step fails, the finished steps are taken
 // back, so that the folder is not left split between the two paths. Steps that
-// cannot be taken back yet are retried before the next rename.
+// cannot be taken back yet are retried before the next rename, but not when that
+// one is refused.
 //
 // A repeat of the rename that succeeded last moves only what is not in newPath
 // yet, so that a caller that has lost the answer can repeat the call.
@@ -642,8 +647,13 @@ func (s *StaticPasswordService) RenameFolder(oldPath string, newPath string) err
 		return nil
 	}
 
-	if err := s.undoRename(); err != nil {
-		return err
+	if len(s.renameUndo) > 0 {
+		if err := s.checkRepeat(oldPath, newPath); err != nil {
+			return err
+		}
+		if err := s.undoRename(); err != nil {
+			return err
+		}
 	}
 
 	markers, err := s.renameFolder(oldPath, newPath)
@@ -689,12 +699,85 @@ func (s *StaticPasswordService) forgetMoves(oldPath, newPath string) {
 	})
 }
 
+// checkRepeat returns the error with which a rename of oldPath to newPath would
+// be refused once the steps in renameUndo are taken back. It takes them back in
+// memory only, so that a refused rename changes nothing.
+func (s *StaticPasswordService) checkRepeat(oldPath, newPath string) error {
+	all, err := s.store.List()
+	if err != nil {
+		return err
+	}
+	trial := &StaticPasswordService{
+		store: &trialStore{entries: all}, ownCopies: s.ownCopies, lastRename: s.lastRename,
+	}
+	copies := map[*movedEntry]*movedEntry{nil: nil}
+	copyOf := func(m *movedEntry) *movedEntry {
+		if _, ok := copies[m]; !ok {
+			moved := *m
+			copies[m] = &moved
+		}
+		return copies[m]
+	}
+	for _, m := range s.movedEntries {
+		trial.movedEntries = append(trial.movedEntries, copyOf(m))
+	}
+	for _, step := range s.renameUndo {
+		step.moved = copyOf(step.moved)
+		trial.renameUndo = append(trial.renameUndo, step)
+	}
+
+	undoErr := trial.undoRename()
+	_, _, err = trial.entriesToMove(oldPath, newPath)
+	return errors.Join(undoErr, err)
+}
+
+// trialStore holds the entries that List of a store has returned, which are
+// copies, and changes nothing but them. It has only the
+// methods that an undo and entriesToMove use, and finds entries only by ID. It
+// keeps no folder markers: they do not decide whether a rename is refused.
+type trialStore struct {
+	staticpw.Store
+	entries []*staticpw.StaticPassword
+}
+
+func (t *trialStore) List() ([]*staticpw.StaticPassword, error) { return t.entries, nil }
+
+func (t *trialStore) Get(id string) (*staticpw.StaticPassword, error) {
+	for _, pw := range t.entries {
+		if pw.ID == id {
+			return pw, nil
+		}
+	}
+	return nil, staticpw.ErrPasswordNotFound
+}
+
+// Update has nothing to store: the caller has changed the entry of Get.
+func (t *trialStore) Update(*staticpw.StaticPassword) error { return nil }
+
+// MoveToFolder is called only when no entry has the new ID.
+func (t *trialStore) MoveToFolder(id, folder string) error {
+	pw, err := t.Get(id)
+	if err != nil || pw.ReadOnly {
+		return cmp.Or(err, staticpw.ErrPasswordReadOnly)
+	}
+	pw.ID, pw.FolderPath = staticpw.GenerateID(pw.Name, folder), folder
+	return nil
+}
+
+func (t *trialStore) Delete(id string) error {
+	t.entries = slices.DeleteFunc(t.entries, func(pw *staticpw.StaticPassword) bool { return pw.ID == id })
+	return nil
+}
+
+func (t *trialStore) CreateFolder(string) error { return nil }
+func (t *trialStore) RemoveFolder(string) error { return nil }
+
 // undoRename takes back the steps in renameUndo, the last one first. It stops
 // at a step that fails and keeps that step and the ones before it.
 func (s *StaticPasswordService) undoRename() error {
 	for len(s.renameUndo) > 0 {
 		last := len(s.renameUndo) - 1
-		if err := s.renameUndo[last].undo(); err != nil {
+		if err := s.renameUndo[last].undo(s, s.renameUndo[last].moved); err != nil {
 			return err
 		}
 		s.renameUndo = s.renameUndo[:last]
@@ -951,7 +1034,7 @@ func (s *StaticPasswordService) moveEntry(pw *staticpw.StaticPassword, oldPath, 
 			return err
 		}
 		id, createdAt, oldFolder := fresh.ID, fresh.CreatedAt, fresh.FolderPath
-		s.renameUndo = append(s.renameUndo, renameStep{undo: func() error {
+		s.renameUndo = append(s.renameUndo, renameStep{undo: func(s *StaticPasswordService, _ *movedEntry) error {
 			return s.undoSpelling(id, createdAt, folder, oldFolder)
 		}})
 		fresh.FolderPath = folder
@@ -966,7 +1049,12 @@ func (s *StaticPasswordService) moveEntry(pw *staticpw.StaticPassword, oldPath, 
 	m := &movedEntry{id: newID, createdAt: pw.CreatedAt, folder: folder, oldPath: oldPath, newPath: newPath}
 	oldID, oldFolder := pw.ID, pw.FolderPath
 	s.movedEntries = append(s.movedEntries, m)
-	s.renameUndo = append(s.renameUndo, renameStep{undo: func() error { return s.undoMove(m, oldID, oldFolder) }})
+	s.renameUndo = append(s.renameUndo, renameStep{
+		undo: func(s *StaticPasswordService, moved *movedEntry) error {
+			return s.undoMove(moved, oldID, oldFolder)
+		},
+		moved: m,
+	})
 	return s.moveToFolder(pw, nil, folder)
 }
 
@@ -1096,7 +1184,7 @@ func (s *StaticPasswordService) moveFolderMarkers(markers, listedBefore []string
 		// A folder that was not listed at one of the two moments had no marker.
 		if !slices.Contains(listedBefore, renamed) || !slices.Contains(folders, renamed) {
 			s.renameUndo = append(s.renameUndo, renameStep{
-				undo:   func() error { return s.store.RemoveFolder(renamed) },
+				undo:   func(s *StaticPasswordService, _ *movedEntry) error { return s.store.RemoveFolder(renamed) },
 				marker: []string{folder, renamed},
 			})
 		}
@@ -1113,7 +1201,7 @@ func (s *StaticPasswordService) moveFolderMarkers(markers, listedBefore []string
 			continue
 		}
 		s.renameUndo = append(s.renameUndo, renameStep{
-			undo:   func() error { return s.store.CreateFolder(folder) },
+			undo:   func(s *StaticPasswordService, _ *movedEntry) error { return s.store.CreateFolder(folder) },
 			marker: []string{folder, newPath + folder[len(oldPath):]},
 		})
 	}
