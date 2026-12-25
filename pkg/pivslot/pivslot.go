@@ -61,27 +61,35 @@ type slotModelProvider interface {
 }
 
 // Signer returns the signer of the key in a PIV slot of the open key backend
-// registered as backendName. The slot a listed key states decides, then a
-// PKCS#11 token's own answer for the slot; a key that states no slot and only
-// has the slot's key name comes last, and on a token only when the token says
-// that the slot is empty or that it has no slots. A key is used only when its
-// label is the only one of its kind, because a token may find it by that label.
-// The token's own answer is used only when the token says that the slot holds a
-// private key, or when it is known to be that named key and the token says that
-// the slot is empty or that it has no slots. Neither is used when the token
-// cannot say what the slot holds. No key is used when the token states another
-// algorithm for the slot. A slot that is empty or unknown is refused.
+// registered as backendName. See BackendSigner.
 func Signer(ctx context.Context, backendName string, slot xkms.PIVSlot) (crypto.Signer, error) {
+	backend, err := xkms.GetBackend(backendName)
+	if err != nil {
+		return nil, err
+	}
+	return BackendSigner(ctx, backend, slot)
+}
+
+// BackendSigner returns the signer of the key in a PIV slot of backend, for a
+// caller that must not get the key of another backend with the same name.
+//
+// The slot a listed key states decides, then a PKCS#11 token's own answer for
+// the slot; a key that states no slot and only has the slot's key name comes
+// last, and on a token only when the token says that the slot is empty or that
+// it has no slots. A key is used only when its label is the only one of its
+// kind, because a token may find it by that label. The token's own answer is
+// used only when the token says that the slot holds a private key, or when it
+// is known to be that named key and the token says that the slot is empty or
+// that it has no slots. Neither is used when the token cannot say what the slot
+// holds. No key is used when the token states another algorithm for the slot. A
+// slot that is empty or unknown is refused.
+func BackendSigner(ctx context.Context, backend xkms.ServiceBackend, slot xkms.PIVSlot) (crypto.Signer, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	// Without a valid slot, every key that states no slot would match.
 	if err := xkms.ValidatePIVSlot(slot); err != nil {
 		return nil, fmt.Errorf("%w: %q", err, string(slot))
-	}
-	backend, err := xkms.GetBackend(backendName)
-	if err != nil {
-		return nil, err
 	}
 	listed, err := backend.ListKeys(ctx)
 	if err != nil {
