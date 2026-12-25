@@ -319,11 +319,15 @@ func runAWSLogin(cmd *cobra.Command, out io.Writer, region, profile string, cros
 		_, _ = fmt.Fprintln(out, "Press Ctrl+C to stop...")
 		_, _ = fmt.Fprintln(out)
 
+		refreshKey, err := awsLoginProofKey(result)
+		if err != nil {
+			return err
+		}
 		client, err := newAWSRefreshClient(&aws.ClientConfig{
 			Region:      region,
 			CrossDevice: crossDevice,
 			RedirectURL: callback.AWSRedirectURL(),
-		}, result.Key)
+		}, refreshKey)
 		if err != nil {
 			return &SentinelCauseError{Sentinel: ErrAWSLoginFailed, Cause: err}
 		}
