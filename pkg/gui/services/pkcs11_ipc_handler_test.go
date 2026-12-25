@@ -450,6 +450,7 @@ func newPIVIPCFixture(t *testing.T) *pivIPCFixture {
 	require.NoError(t, xkms.ServiceInitialize(&xkms.ServiceConfig{
 		Backends:       map[string]xkms.ServiceBackend{"software": f.software, secondPIVBackend: f.second},
 		DefaultBackend: "software",
+		KeyUseAudit:    xkms.NewQRDBAuditRingBuffer(16),
 	}))
 	xkms.XKMSResetPIV()
 	t.Cleanup(xkms.XKMSResetPIV)
