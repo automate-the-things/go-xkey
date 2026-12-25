@@ -44,6 +44,14 @@ var (
 	// key: several keys have the same label or state the same slot, or the
 	// token answered, or could answer, with a key that is not the slot's.
 	ErrKeyAmbiguous = errors.New("piv: the token does not single out the key of the slot")
+
+	// errSlotNotStated is the reason for a refusal when the token answers no
+	// question about its slots.
+	errSlotNotStated = errors.New("piv: the token does not state what the slot holds")
+
+	// errKeysNotCompared is the reason for a refusal when a public key has no
+	// encoding to compare.
+	errKeysNotCompared = errors.New("piv: the public keys cannot be compared")
 )
 
 // slotModelProvider is a key provider that knows the PIV slots of its token.
@@ -60,9 +68,9 @@ type slotModelProvider interface {
 // label is the only one of its kind, because a token may find it by that label.
 // The token's own answer is used only when the token says that the slot holds a
 // private key, or when it is known to be that named key and the token says that
-// the slot is empty or that it has no slots, or fails when it is asked. No key
-// is used when the token states another algorithm for the slot. A slot that is
-// empty or unknown is refused.
+// the slot is empty or that it has no slots. Neither is used when the token
+// cannot say what the slot holds. No key is used when the token states another
+// algorithm for the slot. A slot that is empty or unknown is refused.
 func Signer(ctx context.Context, backendName string, slot xkms.PIVSlot) (crypto.Signer, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -129,29 +137,29 @@ func tokenSigner(ctx context.Context, backend xkms.ServiceBackend, slot xkms.PIV
 	}
 	// A token without PIV slots answers by the name alone, so the answer counts
 	// only with the token's word that the slot holds a key, which this one does
-	// not contradict. Without that word it must be the named key, and the token
-	// must say that the slot is empty or that it has no slots, or fail to say.
+	// not contradict. Otherwise it must be the named key, and the token must say
+	// that the slot is empty or that it has no slots.
 	info, noSlots, err := occupancy(backend, slot)
 	switch {
 	case info != nil && info.Occupied:
 		if otherAlgorithm(info.KeyAlgorithm, signer.Public()) {
 			return nil, ErrKeyAmbiguous
 		}
-	case noSlots, info != nil, err != nil:
-		named, keyErr := isKey(ctx, backend, keys.named, signer.Public())
+	case noSlots, info != nil:
+		named, err := isKey(ctx, backend, keys.named, signer.Public())
 		if !named {
-			return nil, errors.Join(ErrKeyAmbiguous, err, keyErr)
+			return nil, errors.Join(ErrKeyAmbiguous, err)
 		}
 	default:
-		return nil, ErrKeyAmbiguous
+		return nil, errors.Join(ErrKeyAmbiguous, err)
 	}
 	if keys.misnamed != nil {
 		other, err := backend.Signer(ctx, keys.misnamed)
 		if err != nil {
 			return nil, errors.Join(ErrKeyAmbiguous, err)
 		}
-		if same, known := compareKeys(signer.Public(), other.Public()); same || !known {
-			return nil, ErrKeyAmbiguous
+		if same, err := compareKeys(signer.Public(), other.Public()); same || err != nil {
+			return nil, errors.Join(ErrKeyAmbiguous, err)
 		}
 	}
 	return signer, nil
@@ -171,13 +179,13 @@ func statesOther(backend xkms.ServiceBackend, slot xkms.PIVSlot, public crypto.P
 	return info != nil && info.Occupied && otherAlgorithm(info.KeyAlgorithm, public)
 }
 
-// occupancy returns what the token now says about the slot, or nil when it
-// cannot say, with the failure if there was one. noSlots means that the token
-// says it has no slots. The answer does not include the public key of the slot.
+// occupancy returns what the token now says about the slot, or the reason why it
+// says nothing. noSlots means that the token says it has no slots; info is then
+// nil without an error. The answer does not include the public key of the slot.
 func occupancy(backend xkms.ServiceBackend, slot xkms.PIVSlot) (info *xkms.PIVSlotOccupancyInfo, noSlots bool, err error) {
 	provider, ok := backend.KeyProvider().(slotModelProvider)
 	if !ok {
-		return nil, false, nil
+		return nil, false, errSlotNotStated
 	}
 	model := provider.SlotModel()
 	if model == nil {
@@ -189,6 +197,9 @@ func occupancy(backend xkms.ServiceBackend, slot xkms.PIVSlot) (info *xkms.PIVSl
 	info, err = model.SlotOccupancy(slot)
 	if err != nil {
 		return nil, false, err
+	}
+	if info == nil {
+		return nil, false, errSlotNotStated
 	}
 	return info, false, nil
 }
@@ -213,8 +224,8 @@ func otherAlgorithm(stated string, public crypto.PublicKey) bool {
 }
 
 // isKey reports whether public is known to be the public key of the listed key
-// attrs. No listed key, or one that cannot be compared, is false; one that
-// cannot be read is false with the failure.
+// attrs. No listed key is false; one that cannot be read or compared is false
+// with the failure.
 func isKey(ctx context.Context, backend xkms.ServiceBackend, attrs *xkms.KeyAttributes, public crypto.PublicKey) (bool, error) {
 	if attrs == nil {
 		return false, nil
@@ -223,19 +234,18 @@ func isKey(ctx context.Context, backend xkms.ServiceBackend, attrs *xkms.KeyAttr
 	if err != nil {
 		return false, err
 	}
-	same, known := compareKeys(public, signer.Public())
-	return same && known, nil
+	return compareKeys(public, signer.Public())
 }
 
-// compareKeys reports whether a and b are the same key. known is false when
-// they cannot be compared.
-func compareKeys(a, b crypto.PublicKey) (same, known bool) {
+// compareKeys reports whether a and b are the same key, or why they cannot be
+// compared.
+func compareKeys(a, b crypto.PublicKey) (bool, error) {
 	aDER, aErr := x509.MarshalPKIXPublicKey(a)
 	bDER, bErr := x509.MarshalPKIXPublicKey(b)
-	if aErr != nil || bErr != nil {
-		return false, false
+	if err := errors.Join(aErr, bErr); err != nil {
+		return false, fmt.Errorf("%w: %w", errKeysNotCompared, err)
 	}
-	return bytes.Equal(aDER, bDER), true
+	return bytes.Equal(aDER, bDER), nil
 }
 
 // slotKeys are the listed keys that matter to the lookup of one slot.
