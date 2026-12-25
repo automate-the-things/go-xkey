@@ -173,6 +173,7 @@ func runOATHSync(cmd *cobra.Command, args []string) (err error) {
 	if err != nil {
 		return &SentinelCauseError{Sentinel: ErrOATHSyncFailed, Cause: err}
 	}
+	defer destroyOATHCredentials(localCreds)
 
 	// Get remote credentials from phone
 	_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Fetching phone credentials...")
@@ -239,7 +240,9 @@ func runOATHSync(cmd *cobra.Command, args []string) (err error) {
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "    Error: %v\n", convErr)
 				continue
 			}
-			if addErr := store.Add(localCred); addErr != nil {
+			addErr := store.Add(localCred)
+			localCred.Destroy()
+			if addErr != nil {
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "    Error: %v\n", addErr)
 				continue
 			}
@@ -298,9 +301,13 @@ func runOATHPush(cmd *cobra.Command, args []string) (err error) {
 	}()
 
 	cred, err := store.Get(nameOrID)
-	if err != nil {
+	if errors.Is(err, oath.ErrCredentialNotFound) {
 		return &SentinelCauseError{Sentinel: ErrOATHCredentialNotFound, Cause: err}
 	}
+	if err != nil {
+		return &SentinelCauseError{Sentinel: ErrOATHPushFailed, Cause: err}
+	}
+	defer cred.Destroy()
 
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Pushing \"%s\" to device \"%s\"...\n\n", cred.Name, device.Name)
 
@@ -452,7 +459,9 @@ func runOATHPull(cmd *cobra.Command, args []string) (err error) {
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Error importing %s: %v\n", remoteCred.Name, convErr)
 			continue
 		}
-		if err := store.Add(localCred); err != nil {
+		err := store.Add(localCred)
+		localCred.Destroy()
+		if err != nil {
 			if errors.Is(err, oath.ErrCredentialExists) {
 				skipped++
 				continue

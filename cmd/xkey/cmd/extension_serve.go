@@ -33,6 +33,7 @@ import (
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/gui"
 	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	"github.com/automate-the-things/go-xkey/pkg/ipc"
 	"github.com/automate-the-things/go-xkey/pkg/staticpw"
@@ -59,10 +60,11 @@ var (
 	ErrServeRootKeyMissingStrategy  = errors.New("extension serve: root key missing strategy field")
 
 	// ErrServePolicyRefused indicates the config directory is sealed, an SO
-	// PIN was supplied, and the policy section did not verify under it. The
-	// server refuses to start rather than serve under a policy that may have
-	// been edited; the cause (config.ErrPolicyUnverifiable joined with the
-	// HMAC error) is reachable with errors.Is.
+	// PIN was supplied, and the policy section did not verify under it, or
+	// that looking for the seal failed. The server refuses to start rather
+	// than serve under a policy that may have been edited; the cause
+	// (config.ErrPolicyUnverifiable joined with the HMAC error, or the lookup
+	// error) is reachable with errors.Is.
 	ErrServePolicyRefused = errors.New("extension serve: sealed enterprise policy could not be verified")
 
 	// ErrServeNoAuthRefused indicates --no-auth was given and the enterprise
@@ -152,12 +154,8 @@ func init() {
 func runExtensionServe(cmd *cobra.Command, _ []string) error {
 	// 0. Refuse before touching anything unless the user let other apps
 	// use their keys.
-	enabled, err := localAppAccessEnabled()
-	if err != nil {
+	if err := requireLocalAppAccess(gui.LoadReachableGUIConfig); err != nil {
 		return err
-	}
-	if !enabled {
-		return ErrServeLocalAppAccessDisabled
 	}
 
 	// The config names the attestation format of the authenticator (8c).
@@ -596,6 +594,25 @@ func runExtensionServe(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
+// requireLocalAppAccess returns the error that serve ends with unless local app
+// access is on. The settings are read once, with load, and that outcome alone
+// says whether the setting is off or unknown. When it is unknown and the policy
+// seal, which lives in the same directory, cannot be looked up either, the
+// refused policy is what the user has to know about.
+func requireLocalAppAccess(load func() (*gui.GUIConfig, error)) error {
+	settings, err := load()
+	if err != nil {
+		if _, sealErr := config.PolicySealExists(config.ConfigDir()); sealErr != nil {
+			return &SentinelCauseError{Sentinel: ErrServePolicyRefused, Cause: errors.Join(sealErr, err)}
+		}
+		return &SentinelCauseError{Sentinel: ErrAppAccessLoadFailed, Cause: err}
+	}
+	if !settings.LocalAppAccessEnabled {
+		return ErrServeLocalAppAccessDisabled
+	}
+	return nil
+}
+
 // initHeadlessAuthenticator creates a CTAP2 authenticator for the headless
 // IPC server. It uses the provided storage backend (barrier-encrypted in
 // production, plain file in development) matching the GUI's credential
@@ -683,9 +700,15 @@ func parseSlogLevel(s string) slog.Level {
 // keyboard and the sealed file is a value any local user could have written
 // (#118). With an SO PIN supplied and a section that does not verify, or
 // whose seal is gone by the time it is loaded, it returns
-// ErrServePolicyRefused, and the server does not start.
+// ErrServePolicyRefused, and the server does not start. The same holds, with
+// or without an SO PIN, when looking for the seal fails: only a seal that is
+// confirmed missing means personal mode.
 func serveEnterprisePolicy(cmd *cobra.Command, unified *config.Config, configDir string, logger *slog.Logger) (*config.PolicySection, error) {
-	if !config.IsEnterpriseMode(configDir) {
+	sealed, err := config.PolicySealExists(configDir)
+	if err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrServePolicyRefused, Cause: err}
+	}
+	if !sealed {
 		return nil, nil
 	}
 
