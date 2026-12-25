@@ -106,8 +106,11 @@
   }
 
   onMount(async () => {
-    if ($pivBackend && isWailsAvailable()) {
-      await callBackend('PIVService', 'SetBackend', $pivBackend);
+    // Show the choice that the service keeps, and do not make it again: a
+    // choice takes the token that is connected now. Only the user chooses.
+    if (!$pivBackend) {
+      const chosen = await callBackend<string>('PIVService', 'GetBackend');
+      if (chosen && !$pivBackend) setPIVBackend(chosen);
     }
     loadSlots();
   });
@@ -399,6 +402,7 @@
       selected={$pivBackend}
       showAll={false}
       connectedOnly={false}
+      autoSelect={false}
       on:change={handleBackendChange}
     />
   </ViewToolbar>

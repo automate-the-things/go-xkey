@@ -30,7 +30,8 @@ Everything built on xkeysigner asks for that slot. See the
 The app looks in the backend that is chosen on its **PIV** page, and in no
 other one:
 
-- After the app starts, the backend is `software` until you open the PIV page.
+- After the app starts, the backend is `software` until you choose another one on
+  the PIV page. Opening the page does not change the choice.
 - The backend can be the software store, the TPM or a hardware token of this
   computer. A backend on a server is not used.
 - While the app is connected to a server, it refuses these requests. If you chose

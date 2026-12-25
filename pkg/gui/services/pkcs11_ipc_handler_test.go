@@ -628,6 +628,8 @@ func TestPKCS11IPCHandler_PIVWithoutBackend_AppConnectedToServer(t *testing.T) {
 	f.piv.SetBackend("software")
 	f.piv.SetClient(nil)
 	f.requireRefused(t, ipc.ErrPIVSelectionOnServer) // chosen on the server
+	f.openPIVPage(t, "software")
+	f.requireRefused(t, ipc.ErrPIVSelectionOnServer)
 	f.piv.SetBackend("software")
 	f.requireSlot(t, "", "9a", inSlot)
 
@@ -981,6 +983,15 @@ func (f *pivIPCFixture) listModuleTokensAs(t *testing.T, name string, labels ...
 	return registry
 }
 
+// openPIVPage makes the calls that the PIV page makes when it opens. They are not
+// a choice, so they must leave the chosen device as it is.
+func (f *pivIPCFixture) openPIVPage(t *testing.T, chosen string) {
+	t.Helper()
+	assert.Equal(t, chosen, f.piv.GetBackend())
+	_, err := f.piv.GetSlots()
+	require.NoError(t, err)
+}
+
 // requireRefused checks that both requests for slot 9a are refused with want.
 func (f *pivIPCFixture) requireRefused(t *testing.T, want error) {
 	t.Helper()
@@ -1068,6 +1079,8 @@ func TestPKCS11IPCHandler_PIVWithoutBackend_TokenReplaced(t *testing.T) {
 	entry, err := registry.Get("module-slot-0")
 	require.NoError(t, err)
 	entry.Metadata["token_serial"] = "another serial" // the page reads the slots again
+	f.requireRefused(t, ipc.ErrPIVTokenNotChosen)
+	f.openPIVPage(t, "module-slot-0")
 	f.requireRefused(t, ipc.ErrPIVTokenNotChosen)
 
 	// The user selects the token that is in the slot now.

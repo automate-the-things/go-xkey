@@ -36,6 +36,8 @@ request with the app's `PIVService`:
   backend is chosen, if the app is connected to a server, or if the chosen
   backend is on a server. `PIVService` records with the choice that it was made
   on a server, and refuses it after the disconnect until the user chooses again.
+  The page calls `SetBackend` only when the user chooses. When it opens, it reads
+  the choice with `GetBackend`.
 - **Token.** `PIVService` keeps the module, slot, label and serial number of the
   token when it is chosen. At each request, the app must be connected to that
   slot, and the token in it must have the same label and serial number. The
