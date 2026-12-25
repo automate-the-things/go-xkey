@@ -680,6 +680,83 @@ func TestOIDCService_WorkAfterLogin(t *testing.T) {
 	}
 }
 
+// putHookBackend calls onPut, which gives the result, for each save.
+type putHookBackend struct {
+	*mockStorageBackend
+	onPut func() error
+}
+
+func (b putHookBackend) Put(context.Context, string, []byte) error { return b.onPut() }
+
+// providerRemovals are the ways in which the provider "p" goes away.
+var providerRemovals = []struct {
+	name   string
+	remove func(svc *OIDCService) error
+}{
+	{name: "delete", remove: func(svc *OIDCService) error { return svc.DeleteProvider("p") }},
+	{name: "rename", remove: func(svc *OIDCService) error {
+		return svc.UpdateProvider("p", &OIDCProviderEntry{Name: "renamed"})
+	}},
+}
+
+// TestOIDCService_ProviderRemovalNotSaved checks that a provider that is put
+// back, because the list could not be saved, keeps its logins and its refresh
+// loop.
+func TestOIDCService_ProviderRemovalNotSaved(t *testing.T) {
+	for _, tt := range providerRemovals {
+		t.Run(tt.name, func(t *testing.T) {
+			script, scriptRan := markerScript(t)
+			svc, stored := completedLogin(t)
+			svc.startLoginRefresh(stored.use)
+			require.True(t, refreshRuns(svc))
+			svc.backend = putHookBackend{onPut: func() error { return errProviderUndoSave }}
+
+			require.ErrorIs(t, tt.remove(svc), errProviderUndoSave)
+			_, err := svc.GetProvider("p")
+			require.NoError(t, err)
+			assert.True(t, refreshRuns(svc), "the refresh loop was stopped")
+			svc.runTokenScript(stored, script)
+			assert.True(t, scriptRan(), "the waiting script did not start")
+		})
+	}
+}
+
+// TestOIDCService_ProviderRemovalHoldsTokenSaves checks that tokens which are
+// about to be stored while the list is saved wait for the result, and are
+// stored only when the provider stays.
+func TestOIDCService_ProviderRemovalHoldsTokenSaves(t *testing.T) {
+	for _, tt := range providerRemovals {
+		for _, putErr := range []error{nil, errProviderUndoSave} {
+			t.Run(fmt.Sprintf("%s, save error %v", tt.name, putErr), func(t *testing.T) {
+				svc, stored := completedLogin(t)
+				store := svc.currentTokenStore()
+				saved := make(chan error, 1)
+				svc.backend = putHookBackend{onPut: func() error {
+					if svc.tokenWriteMu.TryLock() {
+						svc.tokenWriteMu.Unlock()
+						t.Error("tokens can be stored while the provider list is saved")
+					}
+					go func() {
+						saved <- svc.saveTokens(store, stored.use, stored.entry.Issuer, stored.tokens, "in the test")
+					}()
+					return putErr
+				}}
+
+				require.ErrorIs(t, tt.remove(svc), putErr)
+				saveErr := <-saved
+				_, loadErr := store.Load(stored.entry.Issuer)
+				if putErr == nil {
+					require.ErrorIs(t, saveErr, errOIDCLoginEnded)
+					require.ErrorIs(t, loadErr, oidc.ErrTokenNotFound)
+					return
+				}
+				require.NoError(t, saveErr)
+				require.NoError(t, loadErr)
+			})
+		}
+	}
+}
+
 // TestOIDCService_WorkAfterLogin_AWSProviderDeleted proves the refresh loop of
 // an AWS login is not registered once the provider is deleted.
 func TestOIDCService_WorkAfterLogin_AWSProviderDeleted(t *testing.T) {
