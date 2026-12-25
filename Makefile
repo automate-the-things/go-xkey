@@ -751,9 +751,12 @@ integration-test-gadget:
 
 .PHONY: integration-test-ble
 ## integration-test-ble: Run virtual-hardware BLE integration tests (privileged Docker + host netns)
-integration-test-ble:
+integration-test-ble: stage-gomodauth
 	@echo "$(CYAN)$(BOLD)Running BLE integration tests (virtual HCI controllers)...$(RESET)"
-	@docker compose -f test/integration/ble/docker-compose.yml up --build --abort-on-container-exit --exit-code-from ble-tests
+	@GOMODAUTH="$$(cat < '$(subst ','\'',$(MODULE_ENV_FILE))')" || { \
+		echo "integration-test-ble: cannot read MODULE_ENV_FILE; the build does not start without it (an empty file selects the public build)" >&2; exit 1; }; \
+	export GOMODAUTH; \
+	docker compose -f test/integration/ble/docker-compose.yml up --build --abort-on-container-exit --exit-code-from ble-tests
 	@echo "$(GREEN)BLE integration tests passed$(RESET)"
 
 .PHONY: integration-test-xkmsd
@@ -1468,20 +1471,35 @@ install-tools: install-gosec install-govulncheck install-trivy install-actionlin
 # Module-fetch credentials as a BuildKit secret file (dependency-resolution.md
 # §6): sourceable `export` lines from the environment's GOPRIVATE and
 # GIT_CONFIG_*, written 0600 into build/docker/devcontainer/ (gitignored and
-# dockerignored). Empty when none is set: modules resolve publicly.
+# dockerignored). Every value is single-quoted for a POSIX shell, so a reader
+# that sources the file gets its exact contents, and all GIT_CONFIG_COUNT
+# entries are written. Empty when none is set: modules resolve publicly.
 GOMODAUTH_FILE := build/docker/devcontainer/gomodauth.env
 
 .PHONY: stage-gomodauth
 stage-gomodauth:
-	@umask 077; : > $(GOMODAUTH_FILE); \
-	if [ -n "$${GIT_CONFIG_COUNT:-}" ] && [ "$${GIT_CONFIG_COUNT}" != 0 ]; then \
-		{ \
-			printf 'export GOPRIVATE=%s\n' "$${GOPRIVATE:-}"; \
-			printf 'export GIT_CONFIG_COUNT=%s\n' "$$GIT_CONFIG_COUNT"; \
-			printf 'export GIT_CONFIG_KEY_0=%s\n' "$${GIT_CONFIG_KEY_0:-}"; \
-			printf 'export GIT_CONFIG_VALUE_0=%s\n' "$${GIT_CONFIG_VALUE_0:-}"; \
-		} > $(GOMODAUTH_FILE); \
-	fi
+	@umask 077; : > "$(GOMODAUTH_FILE)" || exit 1; \
+	n="$${GIT_CONFIG_COUNT:-0}"; \
+	case "$$n" in *[!0-9]*) echo "stage-gomodauth: GIT_CONFIG_COUNT is not a number" >&2; exit 1;; esac; \
+	[ "$$n" -gt 0 ] || exit 0; \
+	put() { \
+		r="$$2"; printf "export %s='" "$$1"; \
+		while :; do \
+			case "$$r" in *"'"*) printf "%s'\\\\''" "$${r%%"'"*}"; r="$${r#*"'"}";; *) break;; esac; \
+		done; \
+		printf "%s'\n" "$$r"; \
+	}; \
+	( \
+		put GOPRIVATE "$${GOPRIVATE:-}"; put GIT_CONFIG_COUNT "$$n"; i=0; \
+		while [ "$$i" -lt "$$n" ]; do \
+			for v in "GIT_CONFIG_KEY_$$i" "GIT_CONFIG_VALUE_$$i"; do \
+				eval "set -- \"\$${$$v-}\" \"\$${$$v+set}\""; \
+				[ -n "$$2" ] || { echo "stage-gomodauth: $$v is not set, and GIT_CONFIG_COUNT counts it" >&2; exit 1; }; \
+				put "$$v" "$$1"; \
+			done; \
+			i=$$((i + 1)); \
+		done \
+	) > "$(GOMODAUTH_FILE)" || { : > "$(GOMODAUTH_FILE)"; exit 1; }
 
 # The devcontainer image (build/docker/devcontainer/Dockerfile) every CI stage
 # runs in (ci-standard.md §2). TOOLCHAIN_TAG hashes everything the toolchain
