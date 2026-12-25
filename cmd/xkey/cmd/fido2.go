@@ -580,6 +580,20 @@ func runFIDO2(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+// selectedConfig returns the unified config that holds the fido2 settings:
+// the file named with --config, which the root command has loaded, or else
+// the user's xkey config.
+func selectedConfig() (*xkeyconfig.Config, error) {
+	if cfg := GetConfig(); cfgFile != "" && cfg != nil {
+		return cfg, nil
+	}
+	cfg, err := xkeyconfig.Load()
+	if err != nil {
+		return nil, &ConfigError{Operation: opLoadConfig, Err: err}
+	}
+	return cfg, nil
+}
+
 // buildFIDO2Config creates a FIDO2Config from Viper configuration.
 //
 // Every key pkg/config's FIDO2Config declares (storage, storage_path,
@@ -595,9 +609,9 @@ func runFIDO2(cmd *cobra.Command, args []string) error {
 // A config file that cannot be loaded is an error, so that a command stops
 // before it opens a store on defaults that replace the stored choice.
 func buildFIDO2Config() (*FIDO2Config, error) {
-	xcfg, err := xkeyconfig.Load()
+	xcfg, err := selectedConfig()
 	if err != nil {
-		return nil, &ConfigError{Operation: opLoadConfig, Err: err}
+		return nil, err
 	}
 	if xcfg.FIDO2.Storage != "" {
 		viper.SetDefault("fido2.storage", xcfg.FIDO2.Storage)

@@ -606,9 +606,9 @@ func initHeadlessAuthenticator(backend xkms.StorageBackend, pinSvc *services.PIN
 	// (`fido2.attestation`), the same place the GUI and the CLI read it from.
 	// A config that cannot be loaded is an error: the default would replace
 	// the stored format.
-	ucfg, err := config.Load()
+	ucfg, err := selectedConfig()
 	if err != nil {
-		return nil, &ConfigError{Operation: opLoadConfig, Err: err}
+		return nil, err
 	}
 	attestationFormat := authenticator.AttestationFormatNone
 	if ucfg.FIDO2.Attestation != "" {

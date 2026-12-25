@@ -127,6 +127,46 @@ func TestExtensionServe_DanglingXDGConfigIsRefused(t *testing.T) {
 	assert.NoFileExists(t, socket)
 }
 
+// explicitConfig writes a config file outside the default places.
+func explicitConfig(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "explicit.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+	return path
+}
+
+// TestFIDO2_ExplicitConfigIgnoresTheDefaultOne gives a good file with --config
+// while the default config cannot be loaded: the fido2 commands run on the
+// file that was named.
+func TestFIDO2_ExplicitConfigIgnoresTheDefaultOne(t *testing.T) {
+	danglingXDGConfig(t)
+	store := filepath.Join(t.TempDir(), "fido2")
+	path := explicitConfig(t, "fido2:\n  storage: file\n  storage_path: "+store+"\n  device_name: ExplicitKey\n")
+
+	require.NoError(t, executeRoot(t, "--config", path, "fido2", "profile", "show"))
+
+	cfg := mustFIDO2Config(t)
+	assert.Equal(t, FIDO2StorageTypeFile, cfg.StorageType)
+	assert.Equal(t, store, cfg.StoragePath)
+	assert.Equal(t, "ExplicitKey", cfg.DeviceName)
+}
+
+// TestExtensionServe_ExplicitConfigIgnoresTheDefaultOne is the same for the
+// headless server: it starts with its authenticator and stops with the context.
+func TestExtensionServe_ExplicitConfigIgnoresTheDefaultOne(t *testing.T) {
+	danglingXDGConfig(t)
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0o700)) // the socket needs a private directory
+	logPath := filepath.Join(dir, "serve.log")
+
+	require.NoError(t, executeRoot(t, "--config", explicitConfig(t, "fido2:\n  attestation: packed\n"),
+		"extension", "serve", "--no-barrier", "--socket", filepath.Join(dir, "x.sock"), "--log-file", logPath))
+
+	logs, err := os.ReadFile(logPath)
+	require.NoError(t, err)
+	assert.Contains(t, string(logs), "CTAP2 authentication enabled for autofill")
+}
+
 func TestInitHeadlessAuthenticator_ConfigLoadError(t *testing.T) {
 	link := danglingXDGConfig(t)
 	backend, err := xkms.NewFileStorageBackend(t.TempDir())
