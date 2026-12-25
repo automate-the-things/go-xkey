@@ -49,6 +49,23 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const renderSeal = () => render(Seal);
+type View = ReturnType<typeof renderSeal>;
+
+/** Opens the question of the bulk delete for count entries and returns it. */
+async function askBulkDelete(view: View, count: number): Promise<HTMLElement> {
+  await fireEvent.click(await view.findByRole('button', { name: `Delete (${count})` }));
+  const dialog = await view.findByRole('dialog');
+  expect(dialog).toHaveTextContent(`delete the selected entries (${count})?`);
+  return dialog;
+}
+
+/** Deletes the count selected entries and answers the question with Delete. */
+async function bulkDelete(view: View, count: number): Promise<void> {
+  const dialog = await askBulkDelete(view, count);
+  await fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+}
+
 describe('Seal view', () => {
   it('seals under the chosen named TPM policy', async () => {
     const seal = installMock();
@@ -154,9 +171,9 @@ describe('Seal view', () => {
     const view = render(Seal);
     await waitFor(() => expect(view.getByText('refused')).toBeInTheDocument());
     await fireEvent.click(within(view.getByRole('table')).getAllByRole('checkbox')[0]);
-    const button = await waitFor(() => view.getByText('Delete (3)'));
+    await view.findByText('Delete (3)');
     seal.ListBlobs.mockImplementation(listBlobs);
-    await fireEvent.click(button);
+    await bulkDelete(view, 3);
     await waitFor(() => expect(view.getByText('Delete (0)')).toBeInTheDocument());
     expect(seal.DeleteBlob.mock.calls.map(([id]) => id)).toEqual(['b1', 'b2', 'b3']);
     return view;
@@ -358,7 +375,7 @@ describe('Seal view load', () => {
     const row = await view.findByText('api-token');
     if (kind === 'bulk') {
       await fireEvent.click(row);
-      await view.findByText('Delete (1)');
+      await askBulkDelete(view, 1);
     } else {
       await fireEvent.click(view.getAllByTitle('Delete')[0]);
     }
@@ -371,10 +388,7 @@ describe('Seal view load', () => {
     await waitFor(() => expect(seal.ListBlobs).toHaveBeenCalledTimes(3));
 
     seal.DeleteBlob.mockImplementation(async () => { seal.ListBlobs.mockResolvedValue([other]); });
-    const button = kind === 'bulk'
-      ? view.getByText('Delete (1)')
-      : within(view.getByRole('dialog')).getByText('Delete');
-    await fireEvent.click(button);
+    await fireEvent.click(within(view.getByRole('dialog')).getByText('Delete'));
     await waitFor(() => expect(seal.DeleteBlob).toHaveBeenCalledWith('b1'));
 
     answerOld(true);
@@ -414,6 +428,37 @@ describe('Seal view load', () => {
     expect(view.getByText('Delete (0)')).toBeInTheDocument();
   });
 
+  it('deletes only the entry that the backend filter shows', async () => {
+    const { view, seal } = await selectInTwoBackends();
+    await fireEvent.click(view.getByRole('button', { name: 'Software keys' }));
+    await bulkDelete(view, 1);
+    await waitFor(() => expect(view.getByText('Delete (0)')).toBeInTheDocument());
+    expect(seal.DeleteBlob.mock.calls).toEqual([['b2']]);
+  });
+
+  it('deletes nothing and keeps the selection when the bulk delete is cancelled', async () => {
+    const { view, seal } = await selectInTwoBackends();
+    const dialog = await askBulkDelete(view, 2);
+    expect(seal.DeleteBlob).not.toHaveBeenCalled();
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(view.queryByRole('dialog')).toBeNull());
+    expect(seal.DeleteBlob).not.toHaveBeenCalled();
+    expect(view.getByRole('button', { name: 'Delete (2)' })).not.toBeDisabled();
+  });
+
+  it('offers no deletion when a reload removes the entries it asked about', async () => {
+    const { view, seal } = await selectInTwoBackends();
+    const dialog = await askBulkDelete(view, 2);
+    seal.ListBlobs.mockResolvedValue([]);
+    appLocked.set(true);
+    appLocked.set(false);
+    await waitFor(() => expect(dialog).toHaveTextContent('delete the selected entries (0)?'));
+    const confirm = within(dialog).getByRole('button', { name: 'Delete' });
+    expect(confirm).toBeDisabled();
+    await fireEvent.click(confirm);
+    expect(seal.DeleteBlob).not.toHaveBeenCalled();
+  });
+
   it('keeps a row whose deletion failed', async () => {
     const seal = installMock();
     seal.ListBlobs.mockResolvedValue([blob, { ...blob, id: 'b2', label: 'db-password' }]);
@@ -424,7 +469,7 @@ describe('Seal view load', () => {
     const view = render(Seal);
     await fireEvent.click(await view.findByText('api-token'));
     await fireEvent.click(view.getByText('db-password'));
-    await fireEvent.click(await view.findByText('Delete (2)'));
+    await bulkDelete(view, 2);
     await waitFor(() => expect(view.queryByText('db-password')).toBeNull());
     expect(view.getByText('api-token')).toBeInTheDocument();
   });
@@ -438,9 +483,10 @@ describe('Seal view load', () => {
     const view = render(Seal);
     await fireEvent.click(await view.findByText('api-token'));
     const bulk = await view.findByRole('button', { name: 'Delete (1)' });
-    // Both clicks come before the view can disable the button.
-    bulk.click();
-    bulk.click();
+    const bulkConfirm = within(await askBulkDelete(view, 1)).getByRole('button', { name: 'Delete' });
+    // Both clicks come before the view can close the dialog.
+    bulkConfirm.click();
+    bulkConfirm.click();
     await waitFor(() => expect(bulk).toBeDisabled());
 
     await fireEvent.click(view.getAllByTitle('Delete')[1]);
