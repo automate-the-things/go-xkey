@@ -484,7 +484,7 @@ func (s *PIVService) GetSlots() ([]PIVSlot, error) {
 	if s.isLocalEnabled() {
 		return s.getLocalSlots()
 	}
-	return s.emptySlots(), nil
+	return nil, &WrappedError{Msg: "piv_service: no PIV backend, the slots are unknown", Err: ErrPIVClientNotSet}
 }
 
 // GetCertificate returns the certificate details for a given slot.
@@ -1117,23 +1117,6 @@ func (s *PIVService) generateLocalKey(slot, algorithm string) (*PIVGenerateKeyRe
 }
 
 // --- Shared helpers ---
-
-// emptySlots returns the primary PIV slot descriptors without certificate data.
-func (s *PIVService) emptySlots() []PIVSlot {
-	backend := s.getLocalBackend()
-	slots := make([]PIVSlot, 0, len(pivSlotMeta))
-	for _, meta := range pivSlotMeta {
-		slots = append(slots, PIVSlot{
-			Slot:               meta.Slot,
-			Name:               meta.Name,
-			Description:        meta.Description,
-			HasCert:            false,
-			Backend:            backend,
-			BackendDisplayName: s.resolveBackendDisplayName(backend),
-		})
-	}
-	return slots
-}
 
 // mapTransportSlots converts a ListPIVSlotsResponse into the GUI slot model,
 // merging certificate status from the response with static slot metadata.
