@@ -53,6 +53,40 @@ Copyright (c) HashiCorp, Inc.
 License: MPL 2.0
 https://github.com/hashicorp/vault
 
+## C libraries linked into the released binaries
+
+The binaries of a release hold code of these C libraries, linked statically
+from the packages of Debian 12 (bookworm). The SBOM beside each binary
+(<asset>.cdx.json) names the exact packages and versions. The source of a
+Debian package is at https://sources.debian.org/ under the name given here, or
+comes with `apt-get source`; the licence texts are in the source.
+
+"Desktop" is xkey-<version>-linux-<arch>, "CLI" is xkey-cli-<version>-linux-<arch>;
+each includes its -fips variant.
+
+### GNU C Library (glibc)
+Copyright (c) Free Software Foundation, Inc. and others
+License: LGPL-2.1-or-later
+In: CLI (the library and its start files), desktop (the start files only)
+Source: https://sourceware.org/glibc/ ; Debian source package glibc, for the
+arm64 CLI cross-toolchain-base when the package libc6-dev-arm64-cross was used
+
+### GCC runtime library (libgcc and its start files)
+Copyright (c) Free Software Foundation, Inc.
+License: GPL-3.0-or-later WITH GCC-exception-3.1
+In: CLI, desktop
+Source: https://gcc.gnu.org/ ; Debian source package gcc-12, for the arm64 CLI
+gcc-12-cross
+
+### libusb
+Copyright (c) the libusb authors (the AUTHORS file of its source)
+License: LGPL-2.1-or-later
+In: desktop
+Source: https://libusb.info/ ; Debian source package libusb-1.0
+
+The desktop binaries load GTK 3, WebKitGTK 4.1, libudev and the C library from
+the system they run on; the release does not hold those.
+
 ---
 
 TRADEMARKS
