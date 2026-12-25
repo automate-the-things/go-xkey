@@ -931,7 +931,7 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 	// after step 6 then sets the PINs.
 	barrierExists, err := s.findBarrier(choices)
 	if err != nil {
-		return nil, err
+		return stopSetup(result, err), nil
 	}
 	setPINsNow := s.pinSvc != nil && !barrierExists
 	if choices.SOPin != "" && setPINsNow {
@@ -949,7 +949,7 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 	if choices.UserPin != "" && choices.SOPin != "" && setPINsNow {
 		err := s.setUserPIN(choices.SOPin, choices.UserPin)
 		if errors.Is(err, errSetupUserPINDiffers) {
-			return stopOnUserPIN(result, err), nil
+			return stopSetup(result, err), nil
 		}
 		if err != nil {
 			result.Warnings = append(result.Warnings,
@@ -1188,7 +1188,7 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 		if choices.UserPin != "" && choices.SOPin != "" && !userPINSet {
 			err := s.setUserPIN(choices.SOPin, choices.UserPin)
 			if errors.Is(err, errSetupUserPINDiffers) {
-				return stopOnUserPIN(result, err), nil
+				return stopSetup(result, err), nil
 			}
 			if err != nil {
 				result.Warnings = append(result.Warnings,
@@ -1533,8 +1533,8 @@ func (s *SetupWizardService) setUserPIN(soPIN, userPIN string) error {
 	return nil
 }
 
-// stopOnUserPIN ends a setup run whose User PIN is not the one that is set.
-func stopOnUserPIN(result *SetupResult, err error) *SetupResult {
+// stopSetup ends a setup run that err stops before the configuration is saved.
+func stopSetup(result *SetupResult, err error) *SetupResult {
 	result.Errors = append(result.Errors, err.Error(),
 		"setup not marked complete: resolve the errors above and run the setup wizard again")
 	result.Success = false

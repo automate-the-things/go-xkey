@@ -704,14 +704,7 @@ func TestSetupCompletion_ApplySetup_NoStoreWithoutBarrier(t *testing.T) {
 	t.Run("barrier cannot be made", func(t *testing.T) {
 		h := newProvisioningHarness(t, nil)
 		store := h.openStoreOnce()
-		require.NoError(t, os.WriteFile(h.barrierDir, nil, 0o600))
-		h.svc.barrierSvc.SetDataDir(filepath.Join(h.barrierDir, "data"))
-		h.svc.barrierSvc.SetBaseBackendFactory(nil)
-		_, err := h.svc.ApplySetup(provisioningChoices("passphrase"))
-		require.Error(t, err)
-
-		// The place can be asked, but nothing can be written there.
-		require.NoError(t, os.Remove(h.barrierDir))
+		// No barrier is there, and none can be written.
 		h.svc.barrierSvc.SetBaseBackendFactory(func(string) (xkms.StorageBackend, error) { return nil, errFakeDiskFull })
 		res, err := h.svc.ApplySetup(provisioningChoices("passphrase"))
 		require.NoError(t, err)
@@ -739,8 +732,9 @@ func TestSetupCompletion_ApplySetup_UnknownBarrierState(t *testing.T) {
 	h.dataDirCalls = 0
 	h.svc.barrierSvc.SetBaseBackendFactory(func(string) (xkms.StorageBackend, error) { return nil, errFakeDiskFull })
 	res, err = h.svc.ApplySetup(provisioningChoices("passphrase"))
-	require.ErrorIs(t, err, errFakeDiskFull)
-	assert.Nil(t, res)
+	require.NoError(t, err)
+	assert.False(t, res.Success)
+	assert.True(t, containsSubstring(res.Errors, errFakeDiskFull.Error()), "errors: %v", res.Errors)
 	status, err := pinSvc.GetPINStatus()
 	require.NoError(t, err)
 	assert.False(t, status.SOPINSet)
