@@ -374,10 +374,9 @@ func newPKCS11BackendAdapter() (keybackend.FIDO2KeyBackend, error) {
 	return keybackend.NewBackendAdapter(provider, xkms.BackendTypePKCS11), nil
 }
 
-// pkcs11Library returns the path of the PKCS#11 module that the tests load. The
-// process of the clean-up test gets a path of its own, which comes first.
+// pkcs11Library returns the path of the PKCS#11 module that the tests load.
 func pkcs11Library() string {
-	return envOrDefault(processSoftHSMEnv, envOrDefault(pkcs11ModuleEnv, defaultSoftHSMLibrary))
+	return envOrDefault(pkcs11ModuleEnv, defaultSoftHSMLibrary)
 }
 
 // envOrDefault reads an environment variable or returns the default value.

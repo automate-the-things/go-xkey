@@ -39,10 +39,6 @@ const softHSMConfEnv = "SOFTHSM2_CONF"
 // store. Only TestSoftHSM_ProcessLeavesNothing sets it, for its child process.
 const needTokenEnv = "XKEY_FIDO2_TEST_NEEDS_TOKEN"
 
-// processSoftHSMEnv gives the SoftHSM library to the child process of
-// TestSoftHSM_ProcessLeavesNothing, which gets no PKCS11_MODULE.
-const processSoftHSMEnv = "XKEY_FIDO2_TEST_SOFTHSM"
-
 // checkFIFOEnv gives the path of a FIFO to the child process of
 // TestSoftHSM_ConfigCheckReportsFIFO, which checks it as a config.
 const checkFIFOEnv = "XKEY_FIDO2_TEST_FIFO"
@@ -597,14 +593,14 @@ func TestSoftHSM_ResolveLibrary(t *testing.T) {
 	assert.ErrorIs(t, err, errSoftHSMNotInstalled)
 }
 
-// TestSoftHSM_ProcessLibraryComesFirst checks that the library of the child
-// process wins over PKCS11_MODULE.
-func TestSoftHSM_ProcessLibraryComesFirst(t *testing.T) {
+// TestSoftHSM_ModuleVariableSelectsLibrary checks that PKCS11_MODULE alone
+// selects the library. XKEY_FIDO2_TEST_SOFTHSM once came before it.
+func TestSoftHSM_ModuleVariableSelectsLibrary(t *testing.T) {
+	t.Setenv("XKEY_FIDO2_TEST_SOFTHSM", "/process.so")
 	t.Setenv(pkcs11ModuleEnv, "/caller.so")
-	t.Setenv(processSoftHSMEnv, "")
 	assert.Equal(t, "/caller.so", pkcs11Library())
-	t.Setenv(processSoftHSMEnv, "/process.so")
-	assert.Equal(t, "/process.so", pkcs11Library())
+	t.Setenv(pkcs11ModuleEnv, "")
+	assert.Equal(t, defaultSoftHSMLibrary, pkcs11Library())
 }
 
 // TestSoftHSM_MissingSelectedLibraryFails runs the clean-up test with a
@@ -708,7 +704,7 @@ func TestSoftHSM_ProcessLeavesNothing(t *testing.T) {
 	out := runTestProcess(t, tmp, "",
 		"^(TestSoftHSM_PackageHasConfig|TestWebAuthnFlow_AllBackends_ES256)$/^PKCS11$",
 		needTokenEnv+"=1",
-		processSoftHSMEnv+"="+library,
+		pkcs11ModuleEnv+"="+library,
 		pkcs11LabelEnv+"=clean-up-test",
 		pkcs11PINEnv+"=246813",
 		pkcs11SOPINEnv+"=13572468")
