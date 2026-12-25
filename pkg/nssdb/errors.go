@@ -73,6 +73,10 @@ var (
 	// ErrPasswordInit is returned when initializing the key4.db password entry fails.
 	ErrPasswordInit = errors.New("nssdb: failed to initialize password entry")
 
+	// ErrPasswordNotEmpty is returned when the NSS database is protected by a
+	// password: the writer can only sign trust objects for the empty one.
+	ErrPasswordNotEmpty = errors.New("nssdb: the database is protected by a password")
+
 	// ErrSignatureInsert is returned when inserting a trust object signature fails.
 	ErrSignatureInsert = errors.New("nssdb: failed to insert trust signature")
 
