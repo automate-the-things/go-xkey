@@ -139,6 +139,10 @@ func (i *Importer) Import(ctx context.Context, opts *ImportOptions) (*ImportResu
 			})
 			continue
 		}
+		if existing != nil && existing.ID != sp.ID {
+			// Get also finds an entry by its name: this one is another entry.
+			existing = nil
+		}
 		if existing != nil {
 			if opts.SkipDuplicates {
 				result.Skipped++

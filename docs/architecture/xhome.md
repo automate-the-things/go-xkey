@@ -175,6 +175,12 @@ A test in the CLI package (`TestNoAdHocDataDirLiterals`, `cmd/xkey/cmd/datadir_a
 if any command source outside `datadir.go` spells the data directory by
 hand.
 
+The TPM settings in a config file do not treat an unreachable file as a missing
+one. Only a file that does not exist gives the defaults. A file that exists but
+cannot be reached or read is refused (`mergeFile`,
+`internal/tpmparams/tpmparams.go`): the desktop app does not open the TPM, and
+`xkey acme enroll` fails with a config load error.
+
 The home **root** is addressed the same way. `backup` keeps its default
 directory at `<root>/backups` and `device` keeps the shared `devices.yaml`
 at `<root>/devices.yaml`, both under `Resolve()` (or `ResolveForUser` under

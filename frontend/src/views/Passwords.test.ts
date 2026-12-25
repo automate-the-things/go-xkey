@@ -1,0 +1,174 @@
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { render, fireEvent, waitFor, cleanup, within } from '@testing-library/svelte';
+import Passwords from './Passwords.svelte';
+import Toast from '$lib/components/Toast.svelte';
+import { clearAllNotifications, notificationsState } from '$lib/stores/notifications';
+import { get } from 'svelte/store';
+
+/**
+ * The Passwords view passes the version of an entry that the user has loaded to
+ * the backend, which refuses a change of another version. The user has to see
+ * why: Toast shows the notifications, like in the app.
+ */
+
+const loadedAt = '2026-01-02T03:04:05.123456789Z';
+const changedAt = '2026-01-02T03:05:06.987654321Z';
+const reload = 'the entry was changed or replaced after it was loaded; load it again and repeat the change';
+
+const mail = {
+  id: '0123456789abcdef',
+  name: 'mail',
+  title: 'Mail',
+  username: 'user',
+  password: 'old-password',
+  url: '',
+  notes: '',
+  folder_path: 'Work',
+  created_at: '2026-01-01T00:00:00Z',
+  updated_at: loadedAt,
+  is_expired: false,
+  days_until_expiry: -1,
+  read_only: false,
+};
+
+function installMock() {
+  const passwords = {
+    ListPasswords: vi.fn().mockResolvedValue([mail]),
+    ListFolders: vi.fn().mockResolvedValue(['Work']),
+    UpdatePassword: vi.fn().mockResolvedValue(undefined),
+    DeletePassword: vi.fn().mockResolvedValue(undefined),
+    RenameFolder: vi.fn().mockResolvedValue(undefined),
+    DeleteFolder: vi.fn().mockResolvedValue(undefined),
+  };
+  (window as any).go = {
+    services: {
+      AppService: { GetConfig: vi.fn().mockResolvedValue({ clipboard_timeout: 30 }) },
+      TeamService: { ListTeams: vi.fn().mockResolvedValue([]) },
+      StaticPasswordService: passwords,
+    },
+  };
+  return passwords;
+}
+
+function renderView() {
+  render(Toast);
+  return render(Passwords);
+}
+
+type View = ReturnType<typeof renderView>;
+
+async function openEditDialog(view: View) {
+  await fireEvent.click(await view.findByText('Mail'));
+  await fireEvent.click(await view.findByRole('button', { name: 'Edit' }));
+  return view.findByRole('dialog');
+}
+
+async function confirmDelete(view: View) {
+  await fireEvent.click(await view.findByTitle('Delete'));
+  const dialog = await view.findByRole('dialog');
+  await fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+}
+
+async function openFolderMenu(view: View, item: string) {
+  await fireEvent.click(await view.findByRole('button', { name: 'Folder options for Work' }));
+  await fireEvent.click(await view.findByRole('menuitem', { name: item }));
+  return view.findByRole('dialog');
+}
+
+// Wails rejects a call with the text of the Go error. The notification has to
+// stay until the user closes it, so it has no time after which it disappears.
+async function expectNotification(view: View, ...texts: string[]) {
+  const alert = await view.findByRole('alert');
+  for (const text of texts) {
+    expect(alert).toHaveTextContent(text);
+  }
+  expect(get(notificationsState).items.map((n) => n.dismissAfterMs)).toEqual([0]);
+}
+
+afterEach(() => {
+  cleanup();
+  clearAllNotifications();
+  delete (window as any).go;
+  vi.restoreAllMocks();
+});
+
+describe('Passwords view', () => {
+  it('shows why an update is refused and keeps the dialog with the loaded version', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const passwords = installMock();
+    passwords.UpdatePassword.mockRejectedValue(reload);
+    const view = renderView();
+    const dialog = await openEditDialog(view);
+    passwords.ListPasswords.mockResolvedValue([{ ...mail, password: 'new-password', updated_at: changedAt }]);
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+
+    await expectNotification(view, 'Failed to update password "Mail"', reload);
+    await waitFor(() => expect(passwords.ListPasswords).toHaveBeenCalledTimes(2));
+    expect(view.getByRole('dialog')).toBeInTheDocument();
+
+    // The dialog still holds the old values, so it must not pass the new version.
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(passwords.UpdatePassword).toHaveBeenCalledTimes(2));
+    for (const call of passwords.UpdatePassword.mock.calls) {
+      expect(call).toEqual([expect.objectContaining({ id: mail.id, password: 'old-password' }), loadedAt]);
+    }
+  });
+
+  it('shows why a delete is refused and loads the entry again', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const passwords = installMock();
+    passwords.DeletePassword.mockRejectedValueOnce(reload);
+    const view = renderView();
+    await view.findByText('Mail');
+    passwords.ListPasswords.mockResolvedValue([{ ...mail, updated_at: changedAt }]);
+    await confirmDelete(view);
+
+    await expectNotification(view, 'Failed to delete password "Mail"', reload);
+    await waitFor(() => expect(passwords.ListFolders).toHaveBeenCalledTimes(2));
+    await confirmDelete(view);
+    await waitFor(() => expect(passwords.DeletePassword).toHaveBeenCalledTimes(2));
+    expect(passwords.DeletePassword.mock.calls).toEqual([
+      [mail.id, loadedAt],
+      [mail.id, changedAt],
+    ]);
+  });
+
+  it('shows both paths when a folder rename is refused', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const passwords = installMock();
+    const refused = 'entry "mail" exists twice, as "Work/mail" and as "Home/mail"; compare them before you delete either';
+    passwords.RenameFolder.mockRejectedValue(refused);
+    const view = renderView();
+    const dialog = await openFolderMenu(view, 'Rename');
+    await fireEvent.input(within(dialog).getByLabelText('New Name'), { target: { value: 'Home' } });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Rename' }));
+
+    await expectNotification(view, 'Failed to rename folder "Work"', refused);
+    expect(passwords.RenameFolder).toHaveBeenCalledWith('Work', 'Home');
+  });
+
+  it('shows why a folder is not deleted', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const passwords = installMock();
+    passwords.DeleteFolder.mockRejectedValue('entry is read-only');
+    const view = renderView();
+    const dialog = await openFolderMenu(view, 'Delete');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+
+    await expectNotification(view, 'Failed to delete folder "Work"', 'entry is read-only');
+    expect(passwords.DeleteFolder).toHaveBeenCalledWith('Work');
+    // A part of the entries may be gone.
+    await waitFor(() => expect(passwords.ListPasswords).toHaveBeenCalledTimes(2));
+  });
+
+  it('closes the dialog and reports an update that is stored', async () => {
+    const passwords = installMock();
+    const view = renderView();
+    const dialog = await openEditDialog(view);
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+
+    expect(await view.findByRole('alert')).toHaveTextContent('Password "Mail" updated');
+    await waitFor(() => expect(view.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(passwords.UpdatePassword).toHaveBeenCalledTimes(1);
+  });
+});

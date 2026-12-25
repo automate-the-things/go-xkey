@@ -1,6 +1,6 @@
 # go-xkey roadmap
 
-> **Status: REFERENCE** · Owner: Software Department · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-23
 
 ## Mission
 
@@ -9,7 +9,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 
 ## Milestones
 
-- None yet: go-xkey's milestones are the Software Department's to open.
+None open.
 
 ## Complete
 

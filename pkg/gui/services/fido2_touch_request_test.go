@@ -16,8 +16,11 @@
 package services
 
 import (
+	"context"
 	"errors"
 	"log/slog"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,6 +28,7 @@ import (
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/notify"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
 )
 
@@ -216,5 +220,129 @@ func TestFIDO2DeviceService_FailedAuditWriteIsNoApproval(t *testing.T) {
 			require.ErrorIs(t, awaitTouch(t, done), errWrite)
 			require.False(t, <-h.resolved)
 		})
+	}
+}
+
+// breakableSink is a go-qrdb audit sink whose writes fail once broken is set.
+type breakableSink struct {
+	xkms.QRDBNodeAuditLogger
+	broken atomic.Bool
+}
+
+var errSinkBroken = errors.New("audit sink broken")
+
+func (s *breakableSink) Emit(ctx context.Context, ev xkms.QRDBNodeAuditEvent) error {
+	if s.broken.Load() {
+		return errSinkBroken
+	}
+	return s.QRDBNodeAuditLogger.Emit(ctx, ev)
+}
+
+// newBreakableStore returns the audit store the app uses, moved from its
+// start-up ring to a sink that can break.
+func newBreakableStore(t *testing.T) (*audit.QRDBStore, *breakableSink) {
+	t.Helper()
+	store, err := audit.NewQRDBStartupStore(16)
+	require.NoError(t, err)
+	sink := &breakableSink{QRDBNodeAuditLogger: xkms.NewQRDBAuditRingBuffer(16)}
+	require.NoError(t, store.MoveTo(sink))
+	t.Cleanup(func() { _ = store.Close() })
+	return store, sink
+}
+
+// TestFIDO2DeviceService_BrokenAuditStoreRefusesTheTouch breaks the sink of the
+// app's own audit store, before the request and before its answer.
+func TestFIDO2DeviceService_BrokenAuditStoreRefusesTheTouch(t *testing.T) {
+	t.Run("request", func(t *testing.T) {
+		h := newTouchHost(t)
+		store, sink := newBreakableStore(t)
+		h.svc.SetAuditLogger(store)
+		h.svc.AttachPresenceHandler(h)
+		sink.broken.Store(true)
+
+		result, err := h.svc.presenceHandler().RequestUserPresence(t.Context(), &authenticator.UserPresenceRequest{
+			Operation: "register", RPID: "example.com", Timeout: time.Millisecond,
+		})
+		require.ErrorIs(t, err, errSinkBroken)
+		require.Nil(t, result)
+		require.Empty(t, h.prompts, "a request without a record raised a prompt")
+	})
+
+	for _, tt := range []struct {
+		name   string
+		answer func(*FIDO2DeviceService, string) (bool, error)
+	}{
+		{name: "approval", answer: (*FIDO2DeviceService).approveTouchRequestByName},
+		{name: "denial", answer: (*FIDO2DeviceService).denyTouchRequestByName},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newTouchHost(t)
+			store, sink := newBreakableStore(t)
+			h.svc.SetAuditLogger(store)
+			h.svc.AttachPresenceHandler(h)
+			prompt, done := h.request(t)
+			sink.broken.Store(true)
+
+			answered, err := tt.answer(h.svc, prompt.request)
+			require.ErrorIs(t, err, errSinkBroken)
+			require.False(t, answered)
+			require.ErrorIs(t, awaitTouch(t, done), errSinkBroken)
+			require.False(t, <-h.resolved)
+
+			entries, err := store.Query(audit.QueryFilter{})
+			require.NoError(t, err)
+			require.Len(t, entries, 1)
+			require.Equal(t, audit.OpUserPresenceRequested, entries[0].Operation)
+		})
+	}
+}
+
+// TestFIDO2DeviceService_LoggerSetWhileThePromptIsCreated sets the logger from
+// one goroutine while another creates the prompt. Whichever comes first, the
+// prompt ends with the new logger.
+func TestFIDO2DeviceService_LoggerSetWhileThePromptIsCreated(t *testing.T) {
+	for range 200 {
+		h := newTouchHost(t)
+		before, after := &recordingAuditLogger{}, &recordingAuditLogger{}
+		h.svc.SetAuditLogger(before)
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Go(func() { <-start; h.svc.AttachPresenceHandler(h) })
+		wg.Go(func() { <-start; h.svc.SetAuditLogger(after) })
+		close(start)
+		wg.Wait()
+
+		_, done := h.request(t)
+		require.True(t, h.svc.ApproveTouchRequest())
+		require.NoError(t, awaitTouch(t, done))
+		require.Empty(t, before.entries, "the prompt kept the replaced logger")
+		require.Len(t, after.entries, 2)
+	}
+}
+
+// TestFIDO2DeviceService_LoggerSetWhileTheDeviceStops sets the logger while
+// Stop writes its record: exactly one of the two loggers gets it.
+func TestFIDO2DeviceService_LoggerSetWhileTheDeviceStops(t *testing.T) {
+	for range 200 {
+		svc := NewFIDO2DeviceService(slog.New(slog.DiscardHandler))
+		before, after := &recordingAuditLogger{}, &recordingAuditLogger{}
+		svc.SetAuditLogger(before)
+		svc.running.Store(true)
+		svc.stopCh = make(chan struct{})
+
+		start := make(chan struct{})
+		var stopErr error
+		var wg sync.WaitGroup
+		wg.Go(func() { <-start; stopErr = svc.Stop() })
+		wg.Go(func() { <-start; svc.SetAuditLogger(after) })
+		close(start)
+		wg.Wait()
+
+		require.NoError(t, stopErr)
+		entries := append(before.entries, after.entries...)
+		require.Len(t, entries, 1)
+		require.Equal(t, audit.OpServiceStopped, entries[0].Operation)
+		require.Equal(t, "fido2_virtual_device", entries[0].Details["service"])
 	}
 }
