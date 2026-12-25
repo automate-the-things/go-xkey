@@ -2030,6 +2030,19 @@ func (s *SetupWizardService) ApplyUserOnboarding(choices *UserOnboardingChoices)
 		return result, nil
 	}
 
+	// Open the data directory behind the open barrier: after a restart nothing
+	// has done it yet, and a completed installation needs its stores and its
+	// durable audit log.
+	if s.initDataDirFunc != nil {
+		if err := s.initDataDirFunc(); err != nil {
+			result.Success = false
+			result.Errors = append(result.Errors,
+				fmt.Sprintf("data directory initialization failed: %v", err),
+				"setup not marked complete: resolve the errors above and run onboarding again")
+			return result, nil
+		}
+	}
+
 	// Step 4: Save configuration. The next start reads completion from the GUI
 	// config, so that file is written last: a run that stops between the two
 	// writes leaves an installation that is not complete. Each save records

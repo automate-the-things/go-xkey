@@ -566,6 +566,35 @@ func TestSetupCompletion_Onboarding_RunAgain(t *testing.T) {
 	}
 }
 
+// The data directory opens behind the open barrier and before anything records
+// completion. When it does not open, the next start can run onboarding again.
+func TestSetupCompletion_Onboarding_DataDirFails(t *testing.T) {
+	h := newOnboardingHarness(t)
+	saves := h.recordSaves(neverFail)
+	h.svc.SetInitDataDirFunc(func() error {
+		assert.True(t, h.svc.barrierSvc.IsUnsealed(), "the stores open only behind an open barrier")
+		assert.Empty(t, *saves)
+		return errFakeDiskFull
+	})
+
+	res, err := h.svc.ApplyUserOnboarding(onboardingChoices())
+	require.NoError(t, err)
+	assertOnboardingNotComplete(t, h, res)
+	assert.True(t, containsSubstring(res.Errors, "data directory initialization failed"), "errors: %v", res.Errors)
+	assert.Empty(t, *saves)
+	unified, err := config.Load()
+	require.NoError(t, err)
+	assert.False(t, unified.State.SetupComplete)
+
+	h.restart(t, nil)
+	h.svc.SetInitDataDirFunc(func() error { h.dataDirCalls++; return nil })
+	res, err = h.svc.ApplyUserOnboarding(onboardingChoices())
+	require.NoError(t, err)
+	assert.True(t, res.SetupComplete, "errors: %v", res.Errors)
+	assert.Equal(t, 1, h.dataDirCalls)
+	assert.Equal(t, 1, h.eventCount(events.EventUserOnboarded))
+}
+
 func TestSetupCompletion_ApplySetup_Success(t *testing.T) {
 	h := newProvisioningHarness(t, nil)
 

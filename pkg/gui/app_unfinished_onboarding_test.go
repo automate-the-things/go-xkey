@@ -163,6 +163,61 @@ func TestApp_Startup_UnfinishedOnboarding(t *testing.T) {
 	}
 }
 
+// Onboarding after a restart opens the data directory itself: the stores work
+// in that same process, without one more start.
+func TestApp_Startup_OnboardingOpensStores(t *testing.T) {
+	_, stop := provisionedApp(t)
+	stop()
+
+	app, stop := startApp(t)
+	require.Nil(t, app.staticpwStore, "nothing opens the stores before the barrier")
+	require.False(t, app.dataReady.Load())
+	res, err := onboard(app)
+	require.NoError(t, err)
+	require.True(t, res.SetupComplete, "errors: %v", res.Errors)
+
+	assert.True(t, app.dataReady.Load())
+	assert.NotNil(t, app.fido2Storage)
+	assert.True(t, app.auditStore.SealedAtRest(), "the durable audit sink must be connected")
+	require.NotNil(t, app.staticpwStore)
+	added, err := app.staticPWService.AddPassword(services.AddPasswordParams{
+		Name: "first", Username: "user", Password: "onboarding-store-entry",
+	})
+	require.NoError(t, err)
+	stop()
+
+	app, _ = startApp(t)
+	require.NoError(t, app.barrierService.Unseal(onboardingUserPIN, "passphrase"))
+	entries, err := app.staticPWService.ListPasswords()
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	assert.Equal(t, added.ID, entries[0].ID)
+}
+
+// The stores did not open during onboarding: nothing records completion, and
+// the next start runs onboarding again.
+func TestApp_Startup_OnboardingStoresFail(t *testing.T) {
+	_, stop := provisionedApp(t)
+	stop()
+
+	app, stop := startApp(t)
+	app.setupWizardService.SetInitDataDirFunc(func() error { return errOnboardingSave })
+	res, err := onboard(app)
+	require.NoError(t, err)
+	require.False(t, res.SetupComplete)
+	stop()
+	assert.False(t, persistedConfig(t).SetupComplete)
+
+	app, _ = startApp(t)
+	state, err := app.setupWizardService.GetStartupState()
+	require.NoError(t, err)
+	assert.Equal(t, "user_onboarding", state.EnterpriseWizardMode)
+	res, err = onboard(app)
+	require.NoError(t, err)
+	assert.True(t, res.SetupComplete, "errors: %v", res.Errors)
+	assert.NotNil(t, app.staticpwStore)
+}
+
 // failingAudit is an audit log that cannot be written.
 type failingAudit struct{ audit.Logger }
 
