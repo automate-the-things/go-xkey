@@ -2,6 +2,7 @@ package gui
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/backendregistry"
 	"github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -130,6 +132,104 @@ func TestApp_StartupReturningUser_ConfigErrorKeepsBarrierSettings(t *testing.T) 
 	require.NoError(t, app.barrierService.Unseal("test-password", "passphrase"))
 	t.Cleanup(func() { app.shutdown(context.Background()) })
 	assert.True(t, app.dataDirInit)
+}
+
+// unlockAfterConfigRepair makes and starts an App while the config cannot be
+// loaded, repairs the config, whose PKCS#11 module is lib, and unlocks the
+// App. It checks that no backend is registered once the services started.
+func unlockAfterConfigRepair(t *testing.T, lib string) (*App, *logBuffer) {
+	t.Helper()
+	first := newReturningUserApp(t, func(cfg *GUIConfig) {
+		cfg.StorageType = "barrier"
+		cfg.BarrierInitialized = true
+		cfg.BarrierStrategy = "passphrase"
+		cfg.LocalAppAccessEnabled = false
+	})
+	sealBarrierOnDisk(t, first)
+	repair := danglingUnifiedConfig(t)
+
+	app := NewApp(first.config)
+	logs := captureLog(app)
+	t.Cleanup(func() { assert.NoError(t, app.pkcs11Service.Close()) })
+	app.startupReturningUser(context.Background())
+	require.Len(t, app.BackendRegistry().List(), 1, "only the software backend stands in")
+	var early, late int
+	app.BackendRegistry().Subscribe(func(evt backendregistry.Event) {
+		if evt.Type != backendregistry.EventRegistered {
+			return
+		}
+		if app.dataDirInit || app.dataReady.Load() {
+			late++
+			return
+		}
+		early++
+	})
+
+	repair(engineConfig(t, "file") + fmt.Sprintf(`
+backends:
+  local:
+    - id: software
+      category: software
+      name: "My Software"
+    - id: token1
+      category: pkcs11
+      name: "Token"
+      pkcs11:
+        library_path: %s
+  remote:
+    - id: remote1
+      name: "Remote KMS"
+      address: kms.example.com:9443
+      protocol: grpc
+  defaults:
+    signing: remote1
+`, lib))
+	t.Cleanup(xkms.Reset)
+	require.NoError(t, app.appLockService.Unlock("test-password"))
+	t.Cleanup(func() { app.shutdown(context.Background()) })
+	require.True(t, app.dataReady.Load())
+	assert.GreaterOrEqual(t, early, 3)
+	assert.Zero(t, late, "no backend may be registered after the services started")
+	return app, logs
+}
+
+// An App made while the config could not be loaded knows only the software
+// backend. The unlock after the repair registers the configured backends and
+// their defaults, and tries the PKCS#11 modules, before the services start.
+func TestApp_Unlock_ConfigRepairRestoresBackends(t *testing.T) {
+	app, logs := unlockAfterConfigRepair(t, filepath.Join(t.TempDir(), "absent.so"))
+
+	software, err := app.BackendRegistry().Get("software")
+	require.NoError(t, err)
+	assert.Equal(t, "My Software", software.DisplayName, "the configured backend replaces the stand-in")
+	for _, id := range []string{"token1", "remote1"} {
+		_, err := app.BackendRegistry().Get(id)
+		assert.NoError(t, err, id)
+	}
+	signing, err := app.BackendRegistry().GetDefault(backendregistry.CapSigning)
+	require.NoError(t, err)
+	assert.Equal(t, "remote1", signing.ID)
+	assert.True(t, logs.Contains("failed to restore PKCS#11 module from config"), "the configured module was tried")
+}
+
+// The storage engine may be known while the backends are not: a config that
+// breaks again before the data directory opens keeps it closed.
+func TestApp_OpenDataDir_BackendsStayUnknown(t *testing.T) {
+	isolateAppEnv(t)
+	repair := danglingUnifiedConfig(t)
+	app := NewApp(DefaultGUIConfig())
+	app.storageEngine = "file"
+
+	err := app.openDataDir()
+	require.ErrorIs(t, err, ErrConfigLoad)
+	require.ErrorIs(t, err, config.ErrConfigLoadFailed)
+	assert.False(t, app.dataDirInit)
+
+	repair(engineConfig(t, "file"))
+	require.NoError(t, app.backendRegistry.Close())
+	logs := captureLog(app)
+	require.NoError(t, app.recoverBackends())
+	assert.True(t, logs.Contains("failed to unregister the stand-in software backend"))
 }
 
 // A used-up unlock budget on disk still holds after a start on a config that

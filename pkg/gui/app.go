@@ -282,6 +282,10 @@ type App struct {
 	// storageEngineMu.
 	storageEngine   string
 	storageEngineMu sync.Mutex
+
+	// backendsErr is the config error that kept populateBackendRegistry from
+	// registering the configured backends; nil once they are registered.
+	backendsErr error
 }
 
 // windowRuntime is the part of the Wails runtime the App drives: frontend
@@ -436,15 +440,25 @@ func (a *App) BackendRegistry() backendregistry.Registry {
 // in the registry. A fresh config's Backends section is pre-populated by
 // config.DefaultConfig(); an existing config with an empty Backends section
 // registers no local/remote entries here, but the software backend below is
-// always registered regardless, so the registry is never empty.
+// always registered regardless, so the registry is never empty. After a load
+// that failed it can run again: the configured backends then take the place of
+// the software backend that stood in for them.
 func (a *App) populateBackendRegistry() {
 	ucfg, err := config.Load()
+	standIn := a.backendsErr != nil
+	a.backendsErr = err
 	if err != nil {
 		// Unified config may not exist (first run). Register a minimal
 		// software backend so the registry is never empty.
 		a.log.Debug("unified config not available, registering software backend", "error", err)
 		a.registerDefaultSoftwareBackend()
 		return
+	}
+
+	if standIn {
+		if unregErr := a.backendRegistry.Unregister("software"); unregErr != nil {
+			a.log.Warn("failed to unregister the stand-in software backend", "error", unregErr)
+		}
 	}
 
 	registered := 0
@@ -808,7 +822,26 @@ func (a *App) openDataDir() error {
 		// must count against the stored budget by then.
 		return errors.Join(err, a.resolveDataDir())
 	}
+	if err := a.recoverBackends(); err != nil {
+		return err
+	}
 	return a.initializeDataDir()
+}
+
+// recoverBackends registers the configured backends and PKCS#11 modules that
+// NewApp left out because the config could not be loaded then. The stores of
+// the data directory are opened for the registered backends, so this comes
+// before them.
+func (a *App) recoverBackends() error {
+	if a.backendsErr == nil {
+		return nil
+	}
+	a.populateBackendRegistry()
+	if a.backendsErr != nil {
+		return &SentinelCauseError{Sentinel: ErrConfigLoad, Cause: a.backendsErr}
+	}
+	a.restorePKCS11Modules()
+	return nil
 }
 
 // resolveDataDir finds the data directory and connects the app lock to the
