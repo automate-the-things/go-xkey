@@ -383,6 +383,37 @@ describe('Seal view load', () => {
     expect(view.queryByText('api-token')).toBeNull();
   });
 
+  /** Shows an entry of the TPM and one of the software backend, both selected. */
+  async function selectInTwoBackends() {
+    const seal = installMock();
+    const [tpm2] = await seal.AvailableSealers();
+    seal.AvailableSealers.mockResolvedValue([tpm2, { ...tpm2, id: 'software', label: 'Software keys', is_default: false }]);
+    seal.ListBlobs.mockResolvedValue([blob, { ...blob, id: 'b2', label: 'db-password', backend_id: 'software' }]);
+    const view = render(Seal);
+    await fireEvent.click(await view.findByText('api-token'));
+    await fireEvent.click(view.getByText('db-password'));
+    await view.findByText('Delete (2)');
+    return { view, seal };
+  }
+
+  it('selects only entries that the backend filter shows', async () => {
+    const { view, seal } = await selectInTwoBackends();
+    await fireEvent.click(view.getByRole('button', { name: 'Software keys' }));
+    expect(await view.findByText('Delete (1)')).toBeInTheDocument();
+    expect(view.queryByText('api-token')).toBeNull();
+
+    await fireEvent.click(view.getByRole('button', { name: 'TPM 2.0' }));
+    const bulk = await view.findByRole('button', { name: 'Delete (0)' });
+    expect(bulk).toBeDisabled();
+    await fireEvent.click(bulk);
+    expect(seal.DeleteBlob).not.toHaveBeenCalled();
+
+    // An entry that comes back on the screen is not selected again.
+    await fireEvent.click(view.getByRole('button', { name: 'All' }));
+    expect(await view.findByText('db-password')).toBeInTheDocument();
+    expect(view.getByText('Delete (0)')).toBeInTheDocument();
+  });
+
   it('keeps a row whose deletion failed', async () => {
     const seal = installMock();
     seal.ListBlobs.mockResolvedValue([blob, { ...blob, id: 'b2', label: 'db-password' }]);
