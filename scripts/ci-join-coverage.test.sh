@@ -8,6 +8,7 @@
 #     shards run the suite with;
 #   - `make coverage-check` of this repository's Makefile, on fixture
 #     profiles: an empty total, and totals below, at and above the threshold;
+#   - `make print-coverage-threshold`: the Makefile's own threshold;
 #   - its own setup: it stops when it cannot make its directories.
 # No network, and nothing is written to the checkout.
 set -uo pipefail
@@ -389,6 +390,10 @@ below() {
 	if [ "$RC" -ne 0 ]; then ok "fails"; else no "fails" "non-zero" "$RC"; fi
 	has "says the total is below the threshold" "coverage $1% is below COVERAGE_THRESHOLD 90%"
 }
+
+# The checks below pass 90 themselves, so the Makefile's own value is read here.
+section "print-coverage-threshold"
+eq "the Makefile's threshold is 90" 90 "$(make -s --no-print-directory -C "$ROOT" print-coverage-threshold 2>&1)"
 
 section "coverage-check: a total at the threshold"
 check 90 10
