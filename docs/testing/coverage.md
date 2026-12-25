@@ -33,10 +33,12 @@ The gate is two jobs of `.github/workflows/ci.yml`:
    joins the shards' profiles into one `build/coverage/coverage.out` and
    runs `make coverage-check COVERAGE_THRESHOLD=$COVERAGE_THRESHOLD` on
    it, so the threshold judges the whole suite, as a single
-   `make coverage` would. A shard with neither a profile nor a marker
-   fails the job. When any shard is scoped the job passes without the
-   threshold: the merge queue run, which never scopes, applies it to
-   every package.
+   `make coverage` would. After a re-run it takes each shard's newest
+   attempt. A shard with neither a profile nor a marker fails the job,
+   and so does a shard with both. The job passes without the threshold
+   only when every shard is scoped: the merge queue run, which never
+   scopes, applies it to every package. When some shards are scoped and
+   others have a profile, the job fails.
 
 The run's final check job needs `image-coverage` and fails when it does.
 

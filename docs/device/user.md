@@ -12,9 +12,9 @@ OATH sync, sharing), see [phone-hsm/user.md](../phone-hsm/user.md).
 
 ## Pair a phone over Bluetooth
 
-Requires a binary built with the `ble` tag. The release binaries published up
-to 23 December 2026 are built without it. `go version -m <binary>` prints the
-build's `-tags` line, which must name `ble`; otherwise build from source with
+Requires a binary built with the `ble` tag. Current release binaries are built
+with it. `go version -m <binary>` prints the build's `-tags` line, which must
+name `ble`; otherwise take a current release, or build from source with
 `make build`, or `make build-cli` for the CLI only (both include `ble`).
 
 ### Allow the phone app first
@@ -96,7 +96,8 @@ xkey device unpair "Pixel-8"
 
 `device status` prints the stored pairing record (name, address, pairing
 time). It does not contact the phone: its Status line always reads
-"Paired (connection check requires BLE)".
+"Paired (stored pairing record; connection not checked)". With `--device`, a
+name that none of your paired devices has is an error.
 
 A handshake or attestation-fingerprint mismatch on a previously paired
 device is a security event, not routine connectivity noise — find out why

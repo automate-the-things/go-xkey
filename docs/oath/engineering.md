@@ -27,6 +27,7 @@ func GenerateCredentialID(issuer, accountName string) string
 func (c *Credential) SetSecret(secret []byte) error // copies; the caller wipes secret
 func (c *Credential) Secret() ([]byte, error)       // caller-owned copy, nil when unset
 func (c *Credential) HasSecret() bool
+func (c *Credential) Destroy() // releases the secret; safe on nil and twice
 func (c *Credential) ToURI() (string, error) // embeds the secret
 func (c *Credential) Validate() error
 func (c *Credential) MarshalJSON() ([]byte, error)
@@ -46,10 +47,11 @@ func (g *Generator) IncrementCounter()
 
 // store.go
 type Store interface {
-	Add(cred *Credential) error
-	Get(idOrName string) (*Credential, error)
-	List() ([]*Credential, error)
-	Update(cred *Credential) error
+	Add(cred *Credential) error               // stores a copy
+	Get(idOrName string) (*Credential, error) // a copy; the caller destroys it
+	List() ([]*Credential, error)             // copies; the caller destroys each
+	Update(cred *Credential) error            // stores a copy, never lowers the counter of a secret
+	UseCounter(cred *Credential) error        // call before a HOTP code is shown
 	Delete(idOrName string) error
 	Close() error
 }
@@ -60,7 +62,7 @@ func NewMemoryStore() *MemoryStore
 
 // backend_store.go
 type BackendStore struct{ /* wraps xkms.StorageBackend */ }
-func NewBackendStore(backend xkms.StorageBackend, prefix string) (*BackendStore, error)
+func NewBackendStore(backend xkms.StorageBackend, prefix string) (*BackendStore, error) // no lock file: UseCounter fails, and Update and Delete need a CompareAndSwapper
 
 // composite_store.go
 type CompositeStore struct{ /* routes by Credential.BackendID */ }
@@ -110,7 +112,7 @@ calls for browser-extension TOTP autofill (`autofill/engineering.md`).
 
 ```go
 type Scanner struct {
-	AllowMultiple bool     // false: several codes return ErrMultipleQRCodesFound
+	AllowMultiple bool     // true: every code of each display; false: one per display, and codes on several displays return ErrMultipleQRCodesFound
 	Mode          ScanMode // ScanModeOTP (default), ScanModePairing, ScanModeAny
 }
 func NewScanner() *Scanner
@@ -143,14 +145,32 @@ func ScanScreenForPairing() (string, error)
   `ErrSecretTooShortForFIPS` below. SHA-1 stays the non-FIPS default: RFC
   6238 and every mainstream authenticator (Google Authenticator, Authy,
   1Password, the `otpauth://` default) assume it.
+- **Whoever holds a credential destroys it.** `Get` and `List` return
+  copies, and `Add` and `Update` store one. The caller calls `Destroy` on
+  each copy it got and on each credential it made.
+- **A HOTP code is shown only after its counter is saved.** `UseCounter`
+  stores the next counter when the account still has the counter, secret,
+  type, algorithm and digits of the code. Otherwise it changes nothing and
+  returns `ErrCounterChanged`. It also fails at the largest counter, and for
+  an account that is not HOTP. Two secrets are the same when their decoded
+  keys are, however the Base32 text is written.
+- **A change starts from what is stored now.** `FileStore` takes
+  `<store file>.lock`, reads the file again, applies the one change and
+  saves. The barrier stores of `OpenStores` take the same lock file, so all
+  programs must pass the same path. Without a path, `UseCounter` returns an
+  error, and `Update` and `Delete` do so when the backend has no conditional
+  write.
 - **A credential ID or name is unique across every backend.**
   `CompositeStore.Get`/`Delete` search all partitions, so `Add` refuses a
   duplicate held by any backend with `ErrCredentialExists`
-  (`checkDuplicate`, `pkg/oath/composite_store.go:228`). `Add` holds the write lock
-  across that check and the insertion, so concurrent adds of one name to
-  two backends cannot both succeed (`composite_store.go:71`).
+  (`checkDuplicate`, `pkg/oath/composite_store.go:323`). `Add`
+  (`composite_store.go:88`) takes the lock files of all partitions in the
+  order of their paths (`lockPartitions`, `composite_store.go:283`), reads
+  the partitions again, then checks and adds. Concurrent adds of one name to
+  two backends cannot both succeed, also from two programs. When a partition
+  cannot be locked or read, `Add` fails.
 - **A partition file is named after its store file** (`<stem>@<id><ext>`,
-  `pkg/oath/backends.go:76`), and a store path containing `@` in its
+  `pkg/oath/backends.go:87`), and a store path containing `@` in its
   file name is refused (`ErrInvalidStorePath`), so two stores never share or
   alias a partition.
 - **The `software` partition holds credentials with no `BackendID`**
@@ -168,6 +188,7 @@ func ScanScreenForPairing() (string, error)
 | `ErrAlgorithmNotFIPSApproved` | Credential's algorithm (SHA-1) is refused under `GODEBUG=fips140=only` |
 | `ErrSecretTooShortForFIPS` | Credential's secret is under 112 bits under `GODEBUG=fips140=only` |
 | `ErrCredentialExists`, `ErrCredentialNotFound` | Store add/lookup |
+| `ErrCounterChanged` | `UseCounter`: the counter was used, or the account was replaced, after the code was made. Show no code; `Get` the account again |
 | `ErrProtectedMemory` | mlocked secret allocation failed (never falls back to the heap) |
 | `ErrStoreNotInitialized`, `ErrStoreClosed` | `FileStore`/`MemoryStore` lifecycle |
 | `ErrStoreNotFound` | `CompositeStore`: no store registered for the credential's `BackendID`, wrapped in `*BackendError` naming it |
@@ -200,7 +221,7 @@ func ScanScreenForPairing() (string, error)
 |---|---|---|
 | Store location | `--store` flag (unset default resolves to `~/.xkey/data/oath.json` via `resolveDataDir`, `datadir.go`) → barrier-or-file decision via `resolveSecretStoreBackend` when `--store` is left at default | See architecture.md's "At-rest encryption" |
 | OATH backends | `backends.local` entries whose category offers `oath` (`software`, `pkcs11`), plus `software` | `backendregistry.ConfiguredFor` |
-| Default OATH backend | `xkey oath add --backend` → `backends.defaults.oath` → `software` | An unknown `--backend` is refused with `*oath.BackendError` |
+| Default OATH backend | `--backend` of `xkey oath add` and `xkey oath scan` → `backends.defaults.oath` → `software` | An unknown `--backend` is refused with `*oath.BackendError` |
 | Barrier password | `--barrier-password-stdin` → `--barrier-password-file` (first line) → `XKEY_BARRIER_PASSWORD` → interactive prompt on a terminal (`resolveBarrierPassword`) | Only consulted when the default store resolves to the barrier |
 
 ## Tests
@@ -214,11 +235,12 @@ func ScanScreenForPairing() (string, error)
 | `pkg/oath/store_test.go` | (none) | `FileStore`/`MemoryStore` CRUD |
 | `pkg/oath/backend_store_test.go` | (none) | `BackendStore` over a fake `xkms.StorageBackend` |
 | `pkg/oath/composite_store_test.go` | (none) | `CompositeStore` routing/merge, unregistered-backend error |
+| `pkg/oath/composite_add_test.go` | (none) | `CompositeStore.Add` from several store sets on the same files or barrier entries |
 | `pkg/oath/backends_test.go` | (none) | partition prefixes/files, legacy credentials on `software`, invalid IDs, cross-backend duplicates (concurrent, under `-race`), partition files named after the store file, two stores in one directory isolated |
 | `pkg/backendregistry/capabilities_test.go` | (none) | `ConfiguredFor` backend selection and default |
 | `cmd/xkey/cmd/oath_test.go`, `oath_barrier_test.go`, `oath_run_test.go`, `oath_cov_test.go`, `oath_secret_helper_test.go` | (none) | CLI verbs, barrier-vs-file store resolution, generate/list/remove flows |
 | `test/integration/oath/oath_test.go`, `testutil.go` | `integration` | the `xkey` binary end to end; `TestOATHCLI_MultiBackend` drives `--backend` across two backends via `--config` |
-| `cmd/xkey/cmd/oath_multibackend_864_test.go` | (none) | `--backend` add/list/generate/remove over two backends (file and barrier), unknown-backend refusal, existing default-backend credentials, a `token1` credential through `xkey backup` create/restore and listed by the extension server |
+| `cmd/xkey/cmd/oath_multibackend_864_test.go` | (none) | `--backend` add/scan/list/generate/remove over two backends (file and barrier), unknown-backend refusal, existing default-backend credentials, a `token1` credential through `xkey backup` create/restore and listed by the extension server |
 
 `device_oath_sync_*_test.go` (phone sync) build only with the `ble` tag, and
 `device_oath_sync_stub_test.go` only without it.

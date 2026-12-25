@@ -18,9 +18,9 @@ export function CreateFolder(arg1:string):Promise<void>;
 
 export function DeleteFolder(arg1:string):Promise<void>;
 
-export function DeletePassword(arg1:string):Promise<void>;
+export function DeletePassword(arg1:string,arg2:string):Promise<void>;
 
-export function DeletePasswordForce(arg1:string):Promise<void>;
+export function DeletePasswordForce(arg1:string,arg2:string):Promise<void>;
 
 export function DenyBrowserVaultRequest(arg1:string):Promise<void>;
 
@@ -50,7 +50,7 @@ export function ListPasswordsByFolder(arg1:string):Promise<Array<services.Static
 
 export function Lock():Promise<void>;
 
-export function MovePassword(arg1:string,arg2:string):Promise<void>;
+export function MovePassword(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function OpenBackupFileDialog():Promise<string>;
 
@@ -94,6 +94,6 @@ export function UnlockWithKeyFactor():Promise<void>;
 
 export function UnlockWithPasskey(arg1:string):Promise<void>;
 
-export function UpdatePassword(arg1:services.UpdatePasswordParams):Promise<void>;
+export function UpdatePassword(arg1:services.UpdatePasswordParams,arg2:string):Promise<void>;
 
 export function VaultStatus():Promise<services.PasswordVaultStatus>;

@@ -14,6 +14,7 @@
 package cmd
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -45,8 +46,22 @@ func readOnlyOATHStore(t *testing.T) string {
 }
 
 // runOATHGenerateCaptured runs the generate command and returns what it wrote
+// to standard output and standard error. The command must return an error when
+// it reported a failure, and no error when it did not.
+func runOATHGenerateCaptured(t *testing.T, storePath string, all bool, args ...string) (stdout, stderr string) {
+	t.Helper()
+	stdout, stderr, err := runOATHGenerateWithError(t, storePath, all, args...)
+	if stderr == "" {
+		require.NoError(t, err)
+	} else {
+		require.ErrorIs(t, err, ErrOATHGenerateFailed, "a reported failure changes the exit status")
+	}
+	return stdout, stderr
+}
+
+// runOATHGenerateWithError runs the generate command and returns what it wrote
 // to standard output and standard error, and the error it returned.
-func runOATHGenerateCaptured(t *testing.T, storePath string, all bool, args ...string) (stdout, stderr string, runErr error) {
+func runOATHGenerateWithError(t *testing.T, storePath string, all bool, args ...string) (stdout, stderr string, runErr error) {
 	t.Helper()
 	cmd, buf := newOATHCmd(t, oathGenerateCmd, storePath)
 	if all {
@@ -67,43 +82,75 @@ func runOATHGenerateCaptured(t *testing.T, storePath string, all bool, args ...s
 }
 
 func TestRunOATHGenerate_SaveFails_NoCode(t *testing.T) {
-	stdout, stderr, err := runOATHGenerateCaptured(t, readOnlyOATHStore(t), false, "Bank")
-
-	assert.ErrorIs(t, err, ErrOATHGenerateFailed)
-	assert.ErrorIs(t, err, ErrOATHCounterNotSaved)
-	assert.ErrorContains(t, err, "Bank: ")
+	stdout, stderr := runOATHGenerateCaptured(t, readOnlyOATHStore(t), false, "Bank")
 
 	assert.Empty(t, stdout, "no code may be printed when the counter is not saved")
-	assert.Contains(t, stderr, "Bank: "+ErrOATHCounterNotSaved.Error())
+	assert.Contains(t, stderr, "Bank: "+errOATHCounterNotSaved.Error())
+}
+
+// Two commands that read the same counter show one code between them.
+func TestNextOATHCode_CounterUsedByAnotherStore(t *testing.T) {
+	path := oathStorePath(t)
+	hotp := totpCredential("Bank")
+	hotp.ID = "bank-id"
+	hotp.Type = oath.TypeHOTP
+	hotp.Period = 0
+	addTestCredential(t, path, hotp)
+
+	var stores [2]oath.Store
+	var creds [2]*oath.Credential
+	for i := range stores {
+		store, err := oath.NewFileStore(path)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, store.Close()) }()
+		cred, err := store.Get("Bank")
+		require.NoError(t, err)
+		defer cred.Destroy()
+		stores[i], creds[i] = store, cred
+	}
+	next := func(i int) (string, error) {
+		gen, err := oath.NewGenerator(creds[i])
+		require.NoError(t, err)
+		return nextOATHCode(stores[i], creds[i], gen)
+	}
+
+	code, err := next(0)
+	require.NoError(t, err)
+	assert.Regexp(t, sixDigits, code)
+
+	code, err = next(1)
+	require.ErrorIs(t, err, errOATHCounterNotSaved)
+	require.ErrorIs(t, err, oath.ErrCounterChanged)
+	assert.Empty(t, code, "the code of a used counter may not be returned")
 }
 
 func TestRunOATHGenerate_SaveFails_ByIDAndName(t *testing.T) {
-	stdout, stderr, err := runOATHGenerateCaptured(t, readOnlyOATHStore(t), false, "bank-id", "Bank", "GitHub")
-
-	require.ErrorIs(t, err, ErrOATHCounterNotSaved)
-	assert.ErrorContains(t, err, "bank-id: ")
-	assert.ErrorContains(t, err, "Bank: ")
-	assert.NotContains(t, err.Error(), "GitHub")
+	stdout, stderr := runOATHGenerateCaptured(t, readOnlyOATHStore(t), false, "bank-id", "Bank", "GitHub")
 
 	lines := strings.Split(strings.TrimSpace(stdout), "\n")
 	require.Len(t, lines, 1, "only the TOTP account may print a code")
 	assert.Regexp(t, sixDigits, lines[0])
 	assert.Contains(t, lines[0], "expires in")
-	assert.Equal(t, 2, strings.Count(stderr, ErrOATHCounterNotSaved.Error()))
+	assert.Equal(t, 2, strings.Count(stderr, errOATHCounterNotSaved.Error()))
 }
 
 func TestRunOATHGenerate_SaveFails_All(t *testing.T) {
-	stdout, stderr, err := runOATHGenerateCaptured(t, readOnlyOATHStore(t), true)
-
-	require.ErrorIs(t, err, ErrOATHGenerateFailed)
-	assert.ErrorIs(t, err, ErrOATHCounterNotSaved)
-	assert.ErrorContains(t, err, "Bank: ")
-	assert.NotContains(t, err.Error(), "GitHub", "only the account without a code is named")
+	stdout, stderr := runOATHGenerateCaptured(t, readOnlyOATHStore(t), true)
 
 	assert.NotContains(t, stdout, "Bank", "no code may be printed when the counter is not saved")
 	assert.Contains(t, stdout, "GitHub", "the other accounts still get a code")
 	assert.Contains(t, stderr, "Bank")
-	assert.Contains(t, stderr, ErrOATHCounterNotSaved.Error())
+	assert.Contains(t, stderr, errOATHCounterNotSaved.Error())
+}
+
+func TestRunOATHGenerate_SaveFails_ErrorNamesTheAccount(t *testing.T) {
+	stdout, stderr, err := runOATHGenerateWithError(t, readOnlyOATHStore(t), true)
+
+	require.ErrorIs(t, err, ErrOATHGenerateFailed)
+	assert.ErrorIs(t, err, errOATHCounterNotSaved)
+	assert.EqualError(t, err, "oath: failed to generate code: no code for: Bank")
+	assert.Len(t, sixDigits.FindAllString(stdout, -1), 1, "the other account still gets a code")
+	assert.Equal(t, 1, strings.Count(stderr, errOATHCounterNotSaved.Error()))
 }
 
 func TestRunOATHGenerate_UnknownNameBetweenGoodOnes(t *testing.T) {
@@ -111,35 +158,13 @@ func TestRunOATHGenerate_UnknownNameBetweenGoodOnes(t *testing.T) {
 	addTestCredential(t, path, totpCredential("GitHub"))
 	addTestCredential(t, path, totpCredential("GitLab"))
 
-	stdout, stderr, err := runOATHGenerateCaptured(t, path, false, "GitHub", "nope", "GitLab")
+	stdout, stderr, err := runOATHGenerateWithError(t, path, false, "GitHub", "nope", "GitLab")
 
-	lines := strings.Split(strings.TrimSpace(stdout), "\n")
-	require.Len(t, lines, 2, "both known accounts get a code")
-	for _, line := range lines {
-		assert.Regexp(t, sixDigits, line)
-	}
+	assert.Len(t, sixDigits.FindAllString(stdout, -1), 2, "both known accounts get a code")
 	assert.Equal(t, "  nope: "+oath.ErrCredentialNotFound.Error()+"\n", stderr)
-	assert.ErrorIs(t, err, ErrOATHGenerateFailed)
+	require.ErrorIs(t, err, ErrOATHGenerateFailed)
 	assert.ErrorIs(t, err, oath.ErrCredentialNotFound)
-	assert.EqualError(t, err, ErrOATHGenerateFailed.Error()+": nope: "+oath.ErrCredentialNotFound.Error())
-}
-
-// unusableOATHStore returns the path of a store with the TOTP accounts
-// "Broken", whose saved number of digits is not valid, and "GitHub".
-func unusableOATHStore(t *testing.T) string {
-	t.Helper()
-	path := oathStorePath(t)
-	broken := totpCredential("Broken")
-	broken.Digits = 8
-	addTestCredential(t, path, broken)
-	addTestCredential(t, path, totpCredential("GitHub"))
-
-	data, err := os.ReadFile(path)
-	require.NoError(t, err)
-	changed := strings.Replace(string(data), `"digits": 8`, `"digits": 9`, 1)
-	require.NotEqual(t, string(data), changed)
-	require.NoError(t, os.WriteFile(path, []byte(changed), 0o600))
-	return path
+	assert.EqualError(t, err, "oath: failed to generate code: no code for: nope")
 }
 
 func TestRunOATHGenerate_UnusableRecord(t *testing.T) {
@@ -148,21 +173,58 @@ func TestRunOATHGenerate_UnusableRecord(t *testing.T) {
 		all  bool
 		args []string
 	}{
-		{name: "by name", args: []string{"Broken", "GitHub"}},
+		{name: "by name", args: []string{"Broken", "Bank", "GitHub"}},
 		{name: "all", all: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			stdout, stderr, err := runOATHGenerateCaptured(t, unusableOATHStore(t), tt.all, tt.args...)
+			stdout, stderr, err := runOATHGenerateWithError(t, mixedOATHStore(t), tt.all, tt.args...)
 
-			lines := strings.Split(strings.TrimSpace(stdout), "\n")
-			require.Len(t, lines, 1, "the other account still gets a code")
-			assert.Regexp(t, sixDigits, lines[0])
+			assert.Len(t, sixDigits.FindAllString(stdout, -1), 2, "the other accounts still get a code")
 			assert.Contains(t, stderr, "Broken")
-			assert.ErrorIs(t, err, oath.ErrInvalidDigits)
-			assert.EqualError(t, err, ErrOATHGenerateFailed.Error()+": Broken: "+oath.ErrInvalidDigits.Error())
+			require.ErrorIs(t, err, oath.ErrInvalidDigits)
+			assert.EqualError(t, err, "oath: failed to generate code: no code for: Broken")
 		})
 	}
+}
+
+// main prints the returned error after the lines of the command, so the two
+// together may hold each cause only once.
+func TestRunOATHGenerate_EachFailureIsPrintedOnce(t *testing.T) {
+	_, stderr, err := runOATHGenerateWithError(t, readOnlyOATHStore(t), false, "Bank", "nope\nway", "GitHub")
+
+	require.ErrorIs(t, err, errOATHCounterNotSaved)
+	require.ErrorIs(t, err, oath.ErrCredentialNotFound)
+	assert.EqualError(t, err, `oath: failed to generate code: no code for: Bank, nope\nway`)
+	shown := stderr + "Error: " + err.Error() + "\n"
+	assert.Equal(t, 1, strings.Count(shown, errOATHCounterNotSaved.Error()))
+	assert.Equal(t, 1, strings.Count(shown, oath.ErrCredentialNotFound.Error()))
+}
+
+// The whole command, through the root command as main runs it.
+func TestOATHGenerateCmd_FailureChangesTheExitStatus(t *testing.T) {
+	resetCommandFlagsForTest(t, RootCmd)
+	path := oathStorePath(t)
+	addTestCredential(t, path, totpCredential("GitHub"))
+	var out bytes.Buffer
+	RootCmd.SetOut(&out)
+	RootCmd.SetErr(&out)
+	RootCmd.SetArgs([]string{"oath", "generate", "--store", path, "nope", "GitHub"})
+	errFile, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	require.NoError(t, err)
+	old := os.Stderr
+	os.Stderr = errFile
+	defer func() { os.Stderr = old }()
+
+	runErr := Execute()
+	require.NoError(t, errFile.Close())
+	written, err := os.ReadFile(errFile.Name())
+	require.NoError(t, err)
+
+	assert.Equal(t, 1, ExitCode(runErr))
+	assert.ErrorIs(t, runErr, ErrOATHGenerateFailed)
+	assert.Len(t, sixDigits.FindAllString(out.String(), -1), 1, "one code")
+	assert.Equal(t, 1, strings.Count(string(written), oath.ErrCredentialNotFound.Error()), "one message")
 }
 
 func TestRunOATHGenerate_EveryAccountGivesACode(t *testing.T) {
@@ -179,15 +241,24 @@ func TestRunOATHGenerate_EveryAccountGivesACode(t *testing.T) {
 			path := oathStorePath(t)
 			hotp := totpCredential("Bank")
 			hotp.Type = oath.TypeHOTP
-			hotp.Period = 0
 			addTestCredential(t, path, hotp)
 			addTestCredential(t, path, totpCredential("GitHub"))
 
-			stdout, stderr, err := runOATHGenerateCaptured(t, path, tt.all, tt.args...)
+			stdout, stderr, err := runOATHGenerateWithError(t, path, tt.all, tt.args...)
 
 			require.NoError(t, err)
 			assert.Empty(t, stderr)
-			assert.Len(t, strings.Split(strings.TrimSpace(stdout), "\n"), 2, "one code per account")
+			assert.Len(t, sixDigits.FindAllString(stdout, -1), 2, "one code per account")
+		})
+	}
+}
+
+func TestRunOATHGenerate_FailuresReleaseTheirCredentials(t *testing.T) {
+	path := readOnlyOATHStore(t)
+	for _, all := range []bool{false, true} {
+		requireReleasesMemory(t, func() {
+			_, _, err := runOATHGenerateWithError(t, path, all, "Bank", "nope", "GitHub")
+			require.ErrorIs(t, err, errOATHCounterNotSaved)
 		})
 	}
 }
