@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -83,6 +84,30 @@ func TestSetPurpose_OverlappingWritersSeeEachOther(t *testing.T) {
 	meta, err := openStore(t, dir).Metadata(fp)
 	require.NoError(t, err)
 	assert.Equal(t, current, meta.Purpose)
+}
+
+// A store with no files of its own, as behind the barrier, has no file lock:
+// the writers of this process still take turns.
+func TestUpdate_WritersOfOneProcessTakeTurns(t *testing.T) {
+	store := openStore(t, t.TempDir())
+	var inside, overlaps atomic.Int32
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			assert.NoError(t, Update(store, "", func() error {
+				if inside.Add(1) != 1 {
+					overlaps.Add(1)
+				}
+				time.Sleep(10 * time.Millisecond)
+				inside.Add(-1)
+				return nil
+			}))
+		}()
+	}
+	wg.Wait()
+	assert.Zero(t, overlaps.Load())
 }
 
 // TestUpdate_WaitsForTheFileLock holds the lock as another process does.
