@@ -337,7 +337,7 @@ func TestApp_InitLocalKeyStore_RecordsTheConfiguredToken(t *testing.T) {
 // The start of the key store records the token itself. The stand-in for the
 // configured token is registered while the app reads its configuration.
 func TestApp_InitLocalKeyStore_ConfiguredTokenIsRecordedAtStart(t *testing.T) {
-	app, _, _ := newPKCS11FactoryApp(t)
+	app, logs, _ := newPKCS11FactoryApp(t)
 	xkmsBackendConfigsForTest = func(configs map[xkmssdk.ServiceBackendType]map[string]interface{}) {
 		require.NoError(t, xkmssdk.AutoInitialize(&xkmssdk.AutoConfig{DefaultBackend: "software"}))
 		keys, err := xkmssdk.GetBackend("software")
@@ -350,6 +350,11 @@ func TestApp_InitLocalKeyStore_ConfiguredTokenIsRecordedAtStart(t *testing.T) {
 	app.initLocalKeyStore(nil)
 
 	token, ok := services.PIVRegisteredToken(app.pivService)
+	if _, built := xkmssdk.GetBackendFactory(xkmssdk.BackendPKCS11); !built {
+		assert.True(t, logs.Contains("failed to initialize local key store"))
+		assert.False(t, ok, "a key store that does not start has no token")
+		return
+	}
 	require.True(t, ok)
 	assert.Equal(t, services.PKCS11Token{LibraryPath: "/opt/test/liba.so", SlotID: 3}, token)
 }
