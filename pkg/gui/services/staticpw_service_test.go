@@ -2208,6 +2208,67 @@ func TestStaticPasswordService_RenameFolder_RepeatWithoutListing(t *testing.T) {
 	require.Equal(t, map[string]string{"A/B/x": "secret-x", "A/B/y": "secret-y"}, storedSecrets(t, store))
 }
 
+// failingListingStore is a real store of which one List or ListFolders call
+// fails: the one that finds its counter at 1.
+type failingListingStore struct {
+	staticpw.Store
+	list, listFolders int
+}
+
+func (s *failingListingStore) List() ([]*staticpw.StaticPassword, error) {
+	s.list--
+	if s.list == 0 {
+		return nil, errTestStorage
+	}
+	return s.Store.List()
+}
+
+func (s *failingListingStore) ListFolders() ([]string, error) {
+	s.listFolders--
+	if s.listFolders == 0 {
+		return nil, errTestStorage
+	}
+	return s.Store.ListFolders()
+}
+
+// TestStaticPasswordService_RenameFolder_FailedListing verifies that a rename
+// that cannot list the entries or the folders, before or after the entries have
+// moved, leaves everything in place and can be repeated.
+func TestStaticPasswordService_RenameFolder_FailedListing(t *testing.T) {
+	tests := []struct {
+		name              string
+		list, listFolders int
+	}{
+		{name: "entries before the moves", list: 1},
+		{name: "folders before the moves", listFolders: 1},
+		{name: "entries after the moves", list: 2},
+		{name: "folders after the moves", listFolders: 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, store := newFailingBackendStore(t)
+			svc := NewStaticPasswordService(store)
+			addTestEntries(t, store, map[string]string{"A/x": "secret-x", "A/sub/y": "secret-y"})
+			require.NoError(t, store.CreateFolder("A/empty"))
+			folders, err := store.ListFolders()
+			require.NoError(t, err)
+
+			svc.store = &failingListingStore{Store: store, list: tt.list, listFolders: tt.listFolders}
+			require.ErrorIs(t, svc.RenameFolder("A", "B"), errTestStorage)
+			require.Equal(t, map[string]string{"A/x": "secret-x", "A/sub/y": "secret-y"}, storedSecrets(t, store))
+			after, err := store.ListFolders()
+			require.NoError(t, err)
+			require.ElementsMatch(t, folders, after)
+
+			require.NoError(t, svc.RenameFolder("A", "B"))
+			require.Equal(t, map[string]string{"B/x": "secret-x", "B/sub/y": "secret-y"}, storedSecrets(t, store))
+			after, err = store.ListFolders()
+			require.NoError(t, err)
+			require.ElementsMatch(t, []string{"B", "B/sub", "B/empty"}, after)
+		})
+	}
+}
+
 // presetTimeStore is a real store that reports one creation time for all entries
 // with a name of its own.
 type presetTimeStore struct {
