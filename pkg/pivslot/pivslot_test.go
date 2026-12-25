@@ -538,6 +538,54 @@ func TestSigner_UnknownBackend(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestKeyToDelete(t *testing.T) {
+	inSlot := newKey(t, "auth", "9a", "")
+	noSlot := newKey(t, "piv-9a", "", "")
+	misnamed := newKey(t, "piv-9a", "9c", "")
+	foreign := newKey(t, "other", "9a", otherTenant)
+
+	for name, tc := range map[string]struct {
+		kind     xkms.StoreType
+		listed   []testKey
+		listErr  error
+		provider xkms.KeyProvider
+		want     string
+		wantErr  error
+	}{
+		"slot before name":           {listed: []testKey{noSlot, inSlot}, want: "auth"},
+		"slot in upper case":         {listed: []testKey{newKey(t, "auth", "9A", "")}, want: "auth"},
+		"slot beside a misnamed key": {listed: []testKey{misnamed, inSlot}, want: "auth"},
+		"name of a key without a slot": {
+			listed: []testKey{noSlot}, provider: slotProvider{}, want: "piv-9a"},
+		"name of a key elsewhere": {
+			kind: xkms.StoreSoftware, listed: []testKey{noSlot}, want: "piv-9a"},
+		"name of a key in another slot": {listed: []testKey{misnamed}, wantErr: ErrKeyNotFound},
+		"empty":                         {wantErr: ErrKeyNotFound},
+		"two keys state the slot": {
+			listed: []testKey{inSlot, newKey(t, "second", "9a", "")}, wantErr: ErrKeyAmbiguous},
+		"two keys with the slot's key name": {listed: []testKey{noSlot, noSlot}, wantErr: ErrKeyAmbiguous},
+		"slot key shares its label": {
+			listed: []testKey{newKey(t, "auth", "9c", ""), inSlot}, wantErr: ErrKeyAmbiguous},
+		"key of another tenant on a token": {listed: []testKey{foreign, noSlot}, wantErr: ErrKeyAmbiguous},
+		"key of another tenant elsewhere": {
+			kind: xkms.StoreSoftware, listed: []testKey{foreign}, wantErr: ErrKeyNotFound},
+		"keys cannot be listed": {listed: []testKey{inSlot}, listErr: errToken, wantErr: errToken},
+	} {
+		t.Run(name, func(t *testing.T) {
+			use(t, &fakeBackend{kind: tc.kind, listed: tc.listed, listErr: tc.listErr, provider: tc.provider})
+			key, err := KeyToDelete(t.Context(), testBackend, testSlot)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				require.Nil(t, key)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, key.CN)
+			require.Equal(t, testBackend, key.Backend)
+		})
+	}
+}
+
 // BackendSigner follows the rules of Signer for a backend without a name.
 func TestBackendSigner_InvalidSlot(t *testing.T) {
 	for name, slot := range map[string]xkms.PIVSlot{"empty": "", "unknown": "zz"} {
@@ -550,6 +598,76 @@ func TestBackendSigner_InvalidSlot(t *testing.T) {
 			require.Zero(t, backend.listings)
 		})
 	}
+}
+
+// On a token, the key that is deleted is the key that signs for the slot.
+func TestKeyToDelete_TokenHasASay(t *testing.T) {
+	inSlot := newKey(t, "auth", "9a", "")
+	named := newKey(t, "piv-9a", "", "")
+	for name, tc := range map[string]struct {
+		backend *fakeBackend
+		want    string
+		wantErr error
+	}{
+		"slot key confirmed": {
+			&fakeBackend{listed: []testKey{inSlot}, provider: holds("ECDSA P-256")}, "auth", nil},
+		"slot key of another algorithm": {
+			&fakeBackend{listed: []testKey{inSlot}, provider: holds("RSA 2048")}, "", ErrKeyAmbiguous},
+		"slot key cannot sign": {
+			&fakeBackend{listed: []testKey{inSlot}, slotErr: errToken}, "auth", nil},
+		"named key is the answer for the slot": {
+			&fakeBackend{listed: []testKey{named}, provider: holds("ECDSA P-256")}, "piv-9a", nil},
+		"named key beside an unlisted slot key": {
+			&fakeBackend{listed: []testKey{named}, unlisted: []testKey{inSlot}, bySlot: true,
+				provider: holds("ECDSA P-256")}, "", ErrKeyNotFound},
+		"named key, slot not stated": {
+			&fakeBackend{listed: []testKey{named}}, "", ErrKeyAmbiguous},
+		"named key, token fails": {
+			&fakeBackend{listed: []testKey{named}, slotErr: errToken}, "", ErrKeyAmbiguous},
+		"named key cannot be read": {
+			&fakeBackend{listed: []testKey{named}, unlisted: []testKey{inSlot}, bySlot: true,
+				nameErr: errToken, provider: holds("ECDSA P-256")}, "", ErrKeyAmbiguous},
+		"only an unlisted slot key": {
+			&fakeBackend{unlisted: []testKey{inSlot}, bySlot: true, provider: holds("ECDSA P-256")}, "", ErrKeyNotFound},
+	} {
+		t.Run(name, func(t *testing.T) {
+			use(t, tc.backend)
+			key, err := KeyToDelete(t.Context(), testBackend, testSlot)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				require.Nil(t, key)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, key.CN)
+		})
+	}
+}
+
+func TestKeyToDelete_InvalidSlot(t *testing.T) {
+	for name, slot := range map[string]xkms.PIVSlot{"empty": "", "unknown": "zz"} {
+		t.Run(name, func(t *testing.T) {
+			backend := &fakeBackend{kind: xkms.StoreSoftware, listed: []testKey{newKey(t, "piv-"+string(slot), "", "")}}
+			use(t, backend)
+			key, err := KeyToDelete(t.Context(), testBackend, slot)
+			require.ErrorIs(t, err, xkms.ErrPIVInvalidSlot)
+			require.Nil(t, key)
+		})
+	}
+}
+
+func TestKeyToDelete_NilContext(t *testing.T) {
+	use(t, &fakeBackend{listed: []testKey{newKey(t, "auth", "9a", "")}})
+	var ctx context.Context
+	key, err := KeyToDelete(ctx, testBackend, testSlot)
+	require.NoError(t, err)
+	require.Equal(t, "auth", key.CN)
+}
+
+func TestKeyToDelete_UnknownBackend(t *testing.T) {
+	use(t, &fakeBackend{})
+	_, err := KeyToDelete(t.Context(), "absent", testSlot)
+	require.Error(t, err)
 }
 
 func TestBackendSigner_TokenConfirmsTheKey(t *testing.T) {
