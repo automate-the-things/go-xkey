@@ -598,7 +598,7 @@ func (s *AdminService) convertRegisteredBackend(rb *backendregistry.RegisteredBa
 		Algorithms:   s.algorithmsForCategory(rb.Category),
 		Description:  s.descriptionForCategory(rb.Category),
 		Capabilities: caps,
-		Metadata:     rb.Metadata,
+		Metadata:     rb.MetadataSnapshot(),
 	}
 }
 

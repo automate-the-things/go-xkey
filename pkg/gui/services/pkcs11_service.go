@@ -665,8 +665,9 @@ func (s *PKCS11Service) configuredLibraryPath(backendID string, ucfg *config.Con
 		if rb.Category != backendregistry.CategoryPKCS11 {
 			continue
 		}
-		if rb.ID == backendID || rb.Metadata["module_id"] == backendID {
-			if path := rb.Metadata["library_path"]; path != "" {
+		metadata := rb.MetadataSnapshot()
+		if rb.ID == backendID || metadata["module_id"] == backendID {
+			if path := metadata["library_path"]; path != "" {
 				return path
 			}
 		}
@@ -993,14 +994,14 @@ func (s *PKCS11Service) Connect(moduleID string, slotID uint, userPin, soPin str
 	s.setSlotState(moduleID, slotID, backendregistry.StateReady)
 	for _, rb := range s.moduleLevelBackends(moduleID) {
 		rb.SetState(backendregistry.StateReady)
-		if rb.Metadata == nil {
-			rb.Metadata = make(map[string]string)
+		metadata := map[string]string{
+			"connected_slot": fmt.Sprintf("%d", slotID),
+			"library_path":   mod.LibraryPath,
 		}
-		rb.Metadata["connected_slot"] = fmt.Sprintf("%d", slotID)
-		rb.Metadata["library_path"] = mod.LibraryPath
 		if tokenLabel != "" {
-			rb.Metadata["token_label"] = tokenLabel
+			metadata["token_label"] = tokenLabel
 		}
+		rb.UpdateMetadata(metadata)
 	}
 
 	// Notify hook so the PKCS#11 token can be registered as an xkms backend
@@ -1099,8 +1100,9 @@ func slotBackendID(moduleID string, slotID uint) string {
 // syncSlotBackends. A module-level entry can carry a slot_id too (it is a
 // parameter of AdminService.ConfigureBackend), but never a module_id.
 func isSlotBackend(rb *backendregistry.RegisteredBackend) bool {
-	_, hasSlot := rb.Metadata[slotBackendMetadataKey]
-	return rb.Category == backendregistry.CategoryPKCS11 && hasSlot && rb.Metadata["module_id"] != ""
+	metadata := rb.MetadataSnapshot()
+	_, hasSlot := metadata[slotBackendMetadataKey]
+	return rb.Category == backendregistry.CategoryPKCS11 && hasSlot && metadata["module_id"] != ""
 }
 
 // moduleBackends returns every registry entry of a module: its module-level
@@ -1114,8 +1116,9 @@ func (s *PKCS11Service) moduleBackends(ref moduleRef) []*backendregistry.Registe
 		if rb.Category != backendregistry.CategoryPKCS11 {
 			continue
 		}
-		if ref.has(rb.ID) || ref.has(rb.Metadata["module_id"]) ||
-			sameLibrary(rb.Metadata["library_path"], ref.libraryPath) {
+		metadata := rb.MetadataSnapshot()
+		if ref.has(rb.ID) || ref.has(metadata["module_id"]) ||
+			sameLibrary(metadata["library_path"], ref.libraryPath) {
 			result = append(result, rb)
 		}
 	}
@@ -1252,7 +1255,7 @@ func (s *PKCS11Service) unregisterSlotBackends(moduleID string) {
 		return
 	}
 	for _, rb := range s.registry.List() {
-		if isSlotBackend(rb) && rb.Metadata["module_id"] == moduleID {
+		if isSlotBackend(rb) && rb.MetadataSnapshot()["module_id"] == moduleID {
 			s.unregisterBackend(rb.ID)
 		}
 	}
