@@ -2,6 +2,8 @@ import '@testing-library/jest-dom/vitest';
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, fireEvent, waitFor, cleanup } from '@testing-library/svelte';
 import { tick } from 'svelte';
+import { get } from 'svelte/store';
+import { clearAllNotifications, notifications } from '$lib/stores/notifications';
 import TPM from './TPM.svelte';
 
 /**
@@ -54,6 +56,7 @@ async function openCategory(label: string) {
 
 afterEach(() => {
   cleanup();
+  clearAllNotifications();
   delete (window as any).go;
   vi.restoreAllMocks();
 });
@@ -85,6 +88,39 @@ describe('TPM view, key handles', () => {
     await waitFor(() => expect(view.getByText('0x81000001')).toBeInTheDocument());
     expect(ListPersistentHandles).toHaveBeenCalledTimes(2);
     expect(view.queryByText('Retry')).toBeNull();
+  });
+});
+
+describe('TPM view, handle description', () => {
+  async function editDescription(view: Awaited<ReturnType<typeof openCategory>>, text: string) {
+    await fireEvent.click(await waitFor(() => view.getByText('Edit')));
+    const input = view.container.querySelector('.inline-edit-input') as HTMLInputElement;
+    await fireEvent.input(input, { target: { value: text } });
+    await fireEvent.click(view.getByText('Save'));
+  }
+
+  it('shows an error and keeps the editor open when the save fails', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const tpm = installMock({
+      ListPersistentHandles: vi.fn().mockResolvedValue([handle]),
+      SetHandleDescription: vi.fn().mockRejectedValue(new Error('disk full')),
+    });
+    const view = await openCategory('Key Handles');
+    await editDescription(view, 'my key');
+    await waitFor(() => expect(get(notifications).map((n) => [n.type, n.message]))
+      .toEqual([['error', 'Failed to update handle description']]));
+    expect(tpm.SetHandleDescription).toHaveBeenCalledWith('0x81000001', 'my key');
+    expect((view.container.querySelector('.inline-edit-input') as HTMLInputElement).value).toBe('my key');
+    expect(tpm.ListPersistentHandles).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes the editor and reads the handles again when the save succeeds', async () => {
+    const tpm = installMock({ ListPersistentHandles: vi.fn().mockResolvedValue([handle]) });
+    const view = await openCategory('Key Handles');
+    await editDescription(view, 'my key');
+    await waitFor(() => expect(tpm.ListPersistentHandles).toHaveBeenCalledTimes(2));
+    expect(view.container.querySelector('.inline-edit-input')).toBeNull();
+    expect(get(notifications).map((n) => n.type)).toEqual(['success']);
   });
 });
 
