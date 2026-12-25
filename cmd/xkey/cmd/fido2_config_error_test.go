@@ -189,3 +189,21 @@ func TestExtensionServe_RefusedConfigLeavesNoState(t *testing.T) {
 	assertNoFiles(t, home)
 	assert.NoDirExists(t, filepath.Join(home, "data", "pin"))
 }
+
+// TestRunProvision_RefusedConfigCanBeRetried checks that a run refused for its
+// config stores nothing, so that the same command works on a repaired config.
+func TestRunProvision_RefusedConfigCanBeRetried(t *testing.T) {
+	link := danglingXDGConfig(t)
+	home := os.Getenv(xhome.EnvHome)
+	args := []string{"--home", home, "--agent", "test-agent"}
+
+	_, err := runProvisionCmd(t, happyPathSecrets(), args...)
+	assertConfigLoadError(t, err, link)
+	assertNoFiles(t, home)
+
+	require.NoError(t, os.Remove(link))
+	require.NoError(t, os.WriteFile(link, []byte("fido2:\n  storage: file\n"), 0o600))
+	out, err := runProvisionCmd(t, happyPathSecrets(), args...)
+	require.NoError(t, err)
+	assert.Contains(t, out, "test-agent")
+}

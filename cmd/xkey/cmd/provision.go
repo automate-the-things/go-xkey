@@ -336,6 +336,17 @@ func runProvision(cmd *cobra.Command, _ []string) error {
 		return &SentinelCauseError{Sentinel: ErrProvisionBarrierPasswordRequired, Cause: err}
 	}
 
+	// Resolve the FIDO2 config before the first step that stores anything; the
+	// look for an existing barrier below already opens its store. A
+	// config refused after the barrier exists would make the retry end with
+	// ErrProvisionAlreadyInitialized.
+	restoreStorage := ensureFIDO2PersistentStorage()
+	defer restoreStorage()
+	fido2Cfg, err := buildFIDO2Config()
+	if err != nil {
+		return &ProvisionError{Step: "fido2", Err: err}
+	}
+
 	// resolveBarrierDataDir/createBarrier read these barrier.go package
 	// vars; resetting them here keeps provisioning's barrier identical to a
 	// bare "xkey barrier init" regardless of what an earlier command in
@@ -397,7 +408,7 @@ func runProvision(cmd *cobra.Command, _ []string) error {
 		return &ProvisionError{Step: "display_name", Err: err}
 	}
 
-	fido2Result, err := provisionFIDO2(cmd, soPIN)
+	fido2Result, err := provisionFIDO2(cmd, fido2Cfg, soPIN)
 	if err != nil {
 		return &ProvisionError{Step: "fido2", Err: err}
 	}
@@ -579,16 +590,14 @@ func ensureFIDO2PersistentStorage() func() {
 // from soPIN -- the same SO PIN input that sets the host PIN service's SO
 // PIN, an unrelated credential over an unrelated store that happens to share
 // the name (see the file-level comment) -- using the same offline
-// device-storage path "xkey fido2 init-token" uses (openTokenDevice,
+// device-storage path "xkey fido2 init-token" uses (openTokenStorage,
 // tokenInitialized), substituting authenticator.NewAutoGrantHandler() for
 // the interactive user-presence handler that command installs. If the token
 // is already initialized (a --force re-provision), it reports the existing
-// state rather than failing.
-func provisionFIDO2(cmd *cobra.Command, soPIN string) (result *AgentProvisionFIDO2Result, err error) {
-	restoreStorage := ensureFIDO2PersistentStorage()
-	defer restoreStorage()
-
-	storage, err := openTokenDevice(cmd)
+// state rather than failing. cfg is the config runProvision resolved before
+// its first step.
+func provisionFIDO2(cmd *cobra.Command, cfg *FIDO2Config, soPIN string) (result *AgentProvisionFIDO2Result, err error) {
+	storage, err := openTokenStorage(cmd, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -598,10 +607,6 @@ func provisionFIDO2(cmd *cobra.Command, soPIN string) (result *AgentProvisionFID
 		}
 	}()
 
-	cfg, err := buildFIDO2Config()
-	if err != nil {
-		return nil, err
-	}
 	storagePath, err := resolveFIDO2StoragePath(cfg)
 	if err != nil {
 		return nil, err

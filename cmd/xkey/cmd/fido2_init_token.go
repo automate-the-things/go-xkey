@@ -266,12 +266,17 @@ func runFIDO2ChangeSOPIN(cmd *cobra.Command, _ []string) (err error) {
 // openTokenDevice settles the refusals that need no operator input and opens the
 // device's storage.
 func openTokenDevice(cmd *cobra.Command) (authenticator.StatefulCredentialStorage, error) {
-	socketPath := resolvedSocketPath(cmd)
-
 	cfg, err := buildFIDO2Config()
 	if err != nil {
 		return nil, err
 	}
+	return openTokenStorage(cmd, cfg)
+}
+
+// openTokenStorage is openTokenDevice for a caller that already holds the
+// config.
+func openTokenStorage(cmd *cobra.Command, cfg *FIDO2Config) (authenticator.StatefulCredentialStorage, error) {
+	socketPath := resolvedSocketPath(cmd)
 
 	// A memory-backed authenticator discards its state with the process, so an
 	// SO PIN established here would be gone before the daemon ever read it —
