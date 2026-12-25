@@ -73,3 +73,30 @@ func TestLoadReachableGUIConfig(t *testing.T) {
 	require.ErrorIs(t, err, ErrConfigLoad)
 	assert.Nil(t, cfg)
 }
+
+// TestLoadReachableGUIConfig_DanglingFileLink compares a settings file that is
+// a link without a target with one that was never written.
+func TestLoadReachableGUIConfig_DanglingFileLink(t *testing.T) {
+	home := t.TempDir()
+	base := filepath.Join(home, "config")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", base)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("AppData", base)
+
+	cfg, err := LoadReachableGUIConfig()
+	require.NoError(t, err)
+	assert.Equal(t, DefaultGUIConfig(), cfg, "a missing file means the defaults")
+
+	path, err := guiConfigPath()
+	require.NoError(t, err)
+	require.NoError(t, os.Symlink("absent", path))
+	cfg, err = LoadReachableGUIConfig()
+	require.ErrorIs(t, err, ErrConfigLoad)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	assert.Nil(t, cfg)
+
+	cfg, err = LoadGUIConfig()
+	require.NoError(t, err)
+	assert.Equal(t, DefaultGUIConfig(), cfg, "LoadGUIConfig serves the defaults")
+}

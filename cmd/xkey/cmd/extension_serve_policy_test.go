@@ -264,6 +264,19 @@ func TestRequireLocalAppAccess_UnreachableAtTheRead(t *testing.T) {
 	require.NotErrorIs(t, err, ErrServePolicyRefused)
 }
 
+// TestExtensionServe_DanglingSettingsLinkIsNotOff covers settings that are a
+// link without a target: they could not be read, so they are not "off", which
+// is what settings that were never written are.
+func TestExtensionServe_DanglingSettingsLinkIsNotOff(t *testing.T) {
+	isolateGUISettings(t)
+	require.ErrorIs(t, requireLocalAppAccess(gui.LoadReachableGUIConfig), ErrServeLocalAppAccessDisabled)
+
+	require.NoError(t, os.Symlink("absent", filepath.Join(config.ConfigDir(), "gui.json")))
+	err := requireLocalAppAccess(gui.LoadReachableGUIConfig)
+	require.ErrorIs(t, err, ErrAppAccessLoadFailed)
+	require.NotErrorIs(t, err, ErrServeLocalAppAccessDisabled)
+}
+
 // TestRequireLocalAppAccess_OffBeforeTheDirectoryWentAway puts a link without
 // a target in the place of the config directory right after the setting was
 // read as off.

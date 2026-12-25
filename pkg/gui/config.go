@@ -15,6 +15,7 @@ package gui
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 
@@ -291,31 +292,39 @@ func guiConfigPath() (string, error) {
 // LoadGUIConfig loads the GUI configuration from viper settings and the
 // GUI-specific JSON file. Viper values take precedence, then the JSON file,
 // then defaults. The defaults are also returned when the config directory can
-// be neither found nor made; LoadReachableGUIConfig reports that.
+// be neither found nor made; LoadReachableGUIConfig reports that, and
+// a file that is a link without a target.
 func LoadGUIConfig() (*GUIConfig, error) {
 	cfgPath, err := guiConfigPath()
 	if err != nil {
 		return DefaultGUIConfig(), nil // Return defaults on path error.
 	}
-	return loadGUIConfigFile(cfgPath)
+	return parseGUIConfig(os.ReadFile(cfgPath))
 }
 
 // LoadReachableGUIConfig is LoadGUIConfig for a caller that must tell a
 // setting from a default: a config directory that can be neither found nor
-// made is an error. A missing file still means the defaults.
+// made is an error, and so is a file that is a link without a target. A file
+// that has no entry at all still means the defaults.
 func LoadReachableGUIConfig() (*GUIConfig, error) {
 	cfgPath, err := guiConfigPath()
 	if err != nil {
 		return nil, err
 	}
-	return loadGUIConfigFile(cfgPath)
+	data, err := os.ReadFile(cfgPath)
+	if os.IsNotExist(err) {
+		if _, entryErr := os.Lstat(cfgPath); !os.IsNotExist(entryErr) {
+			return nil, &SentinelCauseError{Sentinel: ErrConfigLoad, Cause: errors.Join(err, entryErr)}
+		}
+	}
+	return parseGUIConfig(data, err)
 }
 
-// loadGUIConfigFile loads the configuration with the JSON file at cfgPath.
-func loadGUIConfigFile(cfgPath string) (*GUIConfig, error) {
+// parseGUIConfig makes the configuration from the outcome of reading the JSON
+// file. A file that does not exist means the defaults.
+func parseGUIConfig(data []byte, err error) (*GUIConfig, error) {
 	cfg := DefaultGUIConfig()
 
-	data, err := os.ReadFile(cfgPath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			// No file yet; fall through to viper overlay.
