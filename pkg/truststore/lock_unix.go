@@ -31,13 +31,19 @@ var errNotALock = errors.New("not a regular file with one name")
 // lockFile takes an exclusive advisory flock(2) on path, waiting for the
 // holder to release it. The kernel releases it when the holder exits.
 func lockFile(path string) (func() error, error) {
-	return lockFileAs(path, os.Geteuid(), unix.Fchown)
+	return lockFileAs(path, os.Geteuid(), unix.Openat, unix.Fchown)
 }
 
 // lockFileAs is lockFile for a process with the effective user euid. Root
 // gives the lock to the owner of its directory: a first write with sudo would
-// otherwise leave a lock that the owner of the store cannot open.
-func lockFileAs(path string, euid int, chown func(fd, uid, gid int) error) (func() error, error) {
+// otherwise leave a lock that the owner of the store cannot open. openat and
+// chown are the system calls that open the lock and change its owner.
+func lockFileAs(
+	path string,
+	euid int,
+	openat func(dirfd int, name string, flags int, mode uint32) (int, error),
+	chown func(fd, uid, gid int) error,
+) (func() error, error) {
 	dir, err := os.Open(filepath.Dir(path))
 	if err != nil {
 		return nil, err
@@ -49,7 +55,7 @@ func lockFileAs(path string, euid int, chown func(fd, uid, gid int) error) (func
 	}
 
 	// A link in the place of the lock is refused, not followed.
-	fd, err := unix.Openat(int(dir.Fd()), filepath.Base(path), unix.O_CREAT|unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	fd, err := openat(int(dir.Fd()), filepath.Base(path), unix.O_CREAT|unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
 	if err != nil {
 		openErr := &os.PathError{Op: "open", Path: path, Err: err}
 		if errors.Is(err, fs.ErrPermission) {
