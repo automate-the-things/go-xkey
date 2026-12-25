@@ -16,6 +16,7 @@
 package fido2
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -40,17 +41,25 @@ const softHSMConfEnv = "SOFTHSM2_CONF"
 // store. Only TestSoftHSM_ProcessLeavesNothing sets it, for its child process.
 const needTokenEnv = "XKEY_FIDO2_TEST_NEEDS_TOKEN"
 
-// checkFIFOEnv gives the path of a FIFO to the child process of
-// TestSoftHSM_ConfigCheckReportsFIFO, which checks it as a config.
+// checkFIFOEnv selects the part of TestSoftHSM_ConfigCheckReportsFIFO that runs
+// in its child process. Its value is not used.
 const checkFIFOEnv = "XKEY_FIDO2_TEST_FIFO"
 
 // softHSMLibraryEnv names the variable with which a caller selects a SoftHSM
 // library that is not at one of softHSMLibraries.
 const softHSMLibraryEnv = "SOFTHSM2_LIB"
 
-// swapConfigEnv gives the path of the caller's config to the child process of
-// TestSoftHSM_LoadsCheckedConfig, which replaces that config by a FIFO.
+// swapConfigEnv selects the part of TestSoftHSM_LoadsCheckedConfig that runs in
+// its child process. Its value is not used, and never as a path: a variable that
+// is left over in the environment must not lead to a change of any file.
 const swapConfigEnv = "XKEY_FIDO2_TEST_SWAP_CONFIG"
+
+// The lines with which the child process of TestSoftHSM_LoadsCheckedConfig says
+// that its set-up is done, and the parent that it replaced the config.
+const (
+	setUpDoneLine  = "SoftHSM set-up done"
+	configSwapLine = "SoftHSM config replaced"
+)
 
 // softHSMConfName is the name of the config in the private directory.
 const softHSMConfName = "softhsm2.conf"
@@ -337,14 +346,14 @@ func TestSoftHSM_ConfigCheckReportsCause(t *testing.T) {
 // writer. A broken check blocks for ever when it opens the FIFO, so the check
 // runs in a child process, which is killed at its time limit.
 func TestSoftHSM_ConfigCheckReportsFIFO(t *testing.T) {
-	if fifo := os.Getenv(checkFIFOEnv); fifo != "" {
+	if os.Getenv(checkFIFOEnv) != "" {
+		fifo := filepath.Join(t.TempDir(), "fifo")
+		require.NoError(t, syscall.Mkfifo(fifo, 0o600))
 		assert.ErrorIs(t, checkSoftHSMConfig(fifo), errNotRegularFile)
 		return
 	}
-	fifo := filepath.Join(t.TempDir(), "fifo")
-	require.NoError(t, syscall.Mkfifo(fifo, 0o600))
 
-	out := runTestProcess(t, t.TempDir(), "", "^TestSoftHSM_ConfigCheckReportsFIFO$", checkFIFOEnv+"="+fifo)
+	out := runTestProcess(t, t.TempDir(), "", "^TestSoftHSM_ConfigCheckReportsFIFO$", checkFIFOEnv+"=1")
 
 	assert.Contains(t, out, "--- PASS: TestSoftHSM_ConfigCheckReportsFIFO")
 }
@@ -757,13 +766,16 @@ func TestSoftHSM_ProcessLeavesNothing(t *testing.T) {
 // TestSoftHSM_LoadsCheckedConfig replaces the config of the caller by a FIFO
 // without a writer after TestMain checked it, and then loads SoftHSM. A load
 // that opens the path of the caller again blocks for ever, so it runs in a child
-// process, which is killed at its time limit. The token must be in the token
-// directory that the checked config names.
+// process, which is killed at its time limit. This test made the config, so it
+// replaces the config itself, between the set-up and the load of the child. The
+// token must be in the token directory that the checked config names.
 func TestSoftHSM_LoadsCheckedConfig(t *testing.T) {
-	if conf := os.Getenv(swapConfigEnv); conf != "" {
-		require.NoError(t, os.Remove(conf))
-		require.NoError(t, syscall.Mkfifo(conf, 0o600))
-		_, err := newPKCS11BackendAdapter()
+	if os.Getenv(swapConfigEnv) != "" {
+		fmt.Println(setUpDoneLine)
+		answer, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		require.NoError(t, err, "no parent test replaced the config")
+		require.Equal(t, configSwapLine+"\n", answer)
+		_, err = newPKCS11BackendAdapter()
 		require.NoError(t, err)
 		return
 	}
@@ -777,15 +789,71 @@ func TestSoftHSM_LoadsCheckedConfig(t *testing.T) {
 	require.NoError(t, err)
 	tmp := t.TempDir()
 
-	out := runTestProcess(t, tmp, conf, "^TestSoftHSM_LoadsCheckedConfig$",
-		swapConfigEnv+"="+conf,
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	cmd := newTestProcess(ctx, tmp, conf, "^TestSoftHSM_LoadsCheckedConfig$",
+		swapConfigEnv+"=1",
 		pkcs11ModuleEnv+"="+library,
 		pkcs11LabelEnv+"=swap-test",
 		pkcs11PINEnv+"=246813",
 		pkcs11SOPINEnv+"=13572468")
+	stdin, err := cmd.StdinPipe()
+	require.NoError(t, err)
+	stdout, err := cmd.StdoutPipe()
+	require.NoError(t, err)
+	cmd.Stderr = cmd.Stdout
+	require.NoError(t, cmd.Start())
 
-	assert.Contains(t, out, "--- PASS: TestSoftHSM_LoadsCheckedConfig")
+	var out strings.Builder
+	swapped := false
+	lines := bufio.NewScanner(stdout)
+	for lines.Scan() {
+		out.WriteString(lines.Text() + "\n")
+		if lines.Text() != setUpDoneLine {
+			continue
+		}
+		swapped = assert.NoError(t, os.Remove(conf)) && assert.NoError(t, syscall.Mkfifo(conf, 0o600))
+		if swapped {
+			_, err = io.WriteString(stdin, configSwapLine+"\n")
+			assert.NoError(t, err)
+		}
+		// Without an answer the child reads the end of its input and fails.
+		assert.NoError(t, stdin.Close())
+	}
+	assert.NoError(t, lines.Err())
+	err = cmd.Wait()
+
+	require.NoError(t, ctx.Err(), "the process did not end in time")
+	require.NoError(t, err, out.String())
+	assert.True(t, swapped, "the config was not replaced")
+	assert.Contains(t, out.String(), "--- PASS: TestSoftHSM_LoadsCheckedConfig")
 	assert.NoError(t, checkTokenData(root))
+	assertEmptyDir(t, tmp)
+}
+
+// TestSoftHSM_LeftOverVariableChangesNoFile runs the child parts of the tests
+// without a parent test, as an ordinary run with a left-over variable does. The
+// file that the variables name must stay as it is.
+func TestSoftHSM_LeftOverVariableChangesNoFile(t *testing.T) {
+	const contents = "log.level = ERROR\n"
+	file := filepath.Join(t.TempDir(), "softhsm2.conf")
+	require.NoError(t, os.WriteFile(file, []byte(contents), 0o600))
+	tmp := t.TempDir()
+
+	out, err := startTestProcess(t, tmp, "", "^TestSoftHSM_(LoadsCheckedConfig|ConfigCheckReportsFIFO)$",
+		swapConfigEnv+"="+file,
+		checkFIFOEnv+"="+file)
+
+	var exitErr *exec.ExitError
+	require.ErrorAs(t, err, &exitErr)
+	assert.Contains(t, out, "no parent test replaced the config")
+	assert.Contains(t, out, "--- PASS: TestSoftHSM_ConfigCheckReportsFIFO")
+	info, err := os.Lstat(file)
+	require.NoError(t, err)
+	require.True(t, info.Mode().IsRegular(), "the file was replaced")
+	kept, err := os.ReadFile(file)
+	assert.NoError(t, err)
+	assert.Equal(t, contents, string(kept))
 	assertEmptyDir(t, tmp)
 }
 
@@ -820,19 +888,25 @@ func runTestProcess(t *testing.T, tmp, conf, pattern string, vars ...string) str
 	return out
 }
 
-// startTestProcess runs the tests that match pattern in a new process of this
-// test binary, with tmp as its temporary directory and conf as its SoftHSM
-// config. The process gets vars, but no PKCS#11 variable of the caller. It must
-// end within the time limit. startTestProcess returns its output and result.
+// newTestProcess returns a process of this test binary, not started, that runs
+// the tests that match pattern, with tmp as its temporary directory and conf as
+// its SoftHSM config. It gets vars, but no PKCS#11 variable of the caller, and is
+// killed when ctx ends.
+func newTestProcess(ctx context.Context, tmp, conf, pattern string, vars ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.v", "-test.run="+pattern)
+	cmd.Env = append(withoutPKCS11(os.Environ()), "TMPDIR="+tmp, softHSMConfEnv+"="+conf)
+	cmd.Env = append(cmd.Env, vars...)
+	return cmd
+}
+
+// startTestProcess runs the process of newTestProcess, which must end within the
+// time limit, and returns its output and result.
 func startTestProcess(t *testing.T, tmp, conf, pattern string, vars ...string) (string, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, os.Args[0], "-test.v", "-test.run="+pattern)
-	cmd.Env = append(withoutPKCS11(os.Environ()), "TMPDIR="+tmp, softHSMConfEnv+"="+conf)
-	cmd.Env = append(cmd.Env, vars...)
 
-	out, err := cmd.CombinedOutput()
+	out, err := newTestProcess(ctx, tmp, conf, pattern, vars...).CombinedOutput()
 
 	require.NoError(t, ctx.Err(), "the process did not end in time")
 	return string(out), err
