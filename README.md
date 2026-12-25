@@ -7,9 +7,9 @@
 [![Go](https://img.shields.io/github/go-mod/go-version/automate-the-things/go-xkey)](go.mod)
 [![License: AGPL-3.0 or commercial](https://img.shields.io/badge/license-AGPL--3.0%20%7C%20commercial-blue)](#license)
 
-xKey is a security key on your computer. Built from source, one `xkey`
-binary is a desktop app and a command-line tool; the release binaries are the
-command-line tool only. It holds FIDO2 passkeys, PIV certificates, SSH keys,
+xKey is a security key on your computer. One `xkey` binary is a desktop app
+and a command-line tool; the `xkey-cli` release binaries are the command-line
+tool only. It holds FIDO2 passkeys, PIV certificates, SSH keys,
 one-time codes and passwords. Depending on the feature, keys can live in
 software, a TPM, a PKCS#11 token, a cloud KMS or your phone.
 
@@ -50,7 +50,7 @@ Every feature, with its requirements and status: [docs/SPEC.md](docs/SPEC.md).
 
 | Component | What it does | Docs |
 |---|---|---|
-| Desktop app | The Wails desktop app with a Svelte frontend. In a desktop build (`make build`), `xkey` with no arguments opens it in a graphical session; `xkey --gui` asks for it. No release binary contains it. | [gui/](docs/gui/) |
+| Desktop app | The Wails desktop app with a Svelte frontend. In a desktop build (`make build`), `xkey` with no arguments opens it in a graphical session; `xkey --gui` asks for it. The `xkey-<version>` release binaries contain it, the `xkey-cli` ones do not. | [gui/](docs/gui/) |
 | CLI | Every feature from the shell. `xkey --no-gui` or any subcommand. | [The CLI](docs/README.md#the-cli) |
 | Setup wizard | First-run personal or enterprise setup and the Security Officer PIN. | [setup-wizard/](docs/setup-wizard/) |
 | Configuration | The config files, enterprise mode and the SO-sealed policy. The CLI reads `~/.xkey/config.yaml` (or `$XKEY_HOME/config.yaml`), the desktop app `~/.config/xkey/xkey.yaml`; both fall back to `/etc/xkey/xkey.yaml`. | [configuration/](docs/configuration/) |
