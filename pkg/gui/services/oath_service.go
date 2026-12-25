@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -80,6 +81,10 @@ type OATHService struct {
 	ctx      context.Context
 	store    oath.Store
 	auditLog atomic.Pointer[audit.Logger]
+
+	// hotpMu makes reading a counter and saving the raised one a single step,
+	// so two calls never give out the code of the same counter.
+	hotpMu sync.Mutex
 }
 
 // NewOATHService creates a new OATHService. If store is nil, the service
@@ -140,6 +145,7 @@ func (s *OATHService) ListAccounts() ([]OATHAccount, error) {
 	accounts := make([]OATHAccount, 0, len(creds))
 	for _, c := range creds {
 		accounts = append(accounts, credentialToAccount(c))
+		c.Destroy()
 	}
 	return accounts, nil
 }
@@ -157,6 +163,7 @@ func (s *OATHService) AddAccount(uri string) (*OATHAccount, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer cred.Destroy()
 
 	if err := s.store.Add(cred); err != nil {
 		if auditErr := s.logOATHEvent(audit.OpOATHCredentialCreated, false, err, map[string]any{"issuer": cred.Issuer, "account": cred.AccountName}); auditErr != nil {
@@ -203,6 +210,7 @@ func (s *OATHService) GenerateTOTP(id string) (*TOTPCode, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer cred.Destroy()
 
 	if cred.Type != oath.TypeTOTP {
 		return nil, ErrOATHGenerateFailed
@@ -242,10 +250,14 @@ func (s *OATHService) GenerateHOTP(id string) (*HOTPCode, error) {
 		return nil, ErrOATHInvalidID
 	}
 
+	s.hotpMu.Lock()
+	defer s.hotpMu.Unlock()
+
 	cred, err := s.store.Get(id)
 	if err != nil {
 		return nil, err
 	}
+	defer cred.Destroy()
 
 	if cred.Type != oath.TypeHOTP {
 		return nil, ErrOATHGenerateFailed
@@ -264,10 +276,8 @@ func (s *OATHService) GenerateHOTP(id string) (*HOTPCode, error) {
 		return nil, err
 	}
 
-	// Increment counter and persist.
-	gen.IncrementCounter()
-	if updateErr := s.store.Update(cred); updateErr != nil {
-		return nil, updateErr
+	if useErr := s.store.UseCounter(cred); useErr != nil {
+		return nil, useErr
 	}
 
 	if auditErr := s.logOATHEvent(audit.OpOATHCodeGenerated, true, nil, map[string]any{"account_id": id, "type": "hotp"}); auditErr != nil {
@@ -318,6 +328,7 @@ func (s *OATHService) AddAccountManual(accountName, issuer, secret string) (*OAT
 	if err != nil {
 		return nil, err
 	}
+	defer cred.Destroy()
 
 	if err := s.store.Add(cred); err != nil {
 		if auditErr := s.logOATHEvent(audit.OpOATHCredentialCreated, false, err, map[string]any{"issuer": issuer, "account": accountName}); auditErr != nil {

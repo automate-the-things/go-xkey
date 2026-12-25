@@ -17,6 +17,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"path/filepath"
@@ -28,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/automate-the-things/go-xkey/pkg/oath"
+	"github.com/automate-the-things/go-xkey/pkg/phone"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 )
 
@@ -104,6 +106,30 @@ func TestRunOATHPush_CredentialNotFound(t *testing.T) {
 	cmd := oathSyncTestCmd(t, storePath)
 	err := runOATHPush(cmd, []string{"does-not-exist"})
 	require.ErrorIs(t, err, ErrOATHCredentialNotFound)
+	require.NotErrorIs(t, err, ErrOATHPushFailed)
+}
+
+// Only a credential that is not there is reported as not found. One that
+// cannot be read is a failed push.
+func TestRunOATHPush_CredentialCannotBeRead(t *testing.T) {
+	home := isolatedBackupHome(t)
+	const password = "correct-horse-battery-staple"
+	dataDir := initTestOATHBarrier(t, home, password)
+	t.Setenv("XKEY_BARRIER_PASSWORD", password)
+	pairTestDevice(t, "Test Phone")
+	backend, err := openBarrierBackend(password, dataDir, "")
+	require.NoError(t, err)
+	require.NoError(t, backend.Put(context.Background(), "oath/broken.json", []byte("{")))
+
+	cmd := oathSyncTestCmd(t, "")
+	addBarrierPasswordFlags(cmd)
+
+	err = runOATHPush(cmd, []string{"broken"})
+
+	var syntaxErr *json.SyntaxError
+	require.ErrorAs(t, err, &syntaxErr)
+	require.ErrorIs(t, err, ErrOATHPushFailed)
+	require.NotErrorIs(t, err, ErrOATHCredentialNotFound)
 }
 
 func TestRunOATHPush_ConnectFailure(t *testing.T) {
@@ -232,6 +258,29 @@ func TestRunOATHSync_MergesBothDirections(t *testing.T) {
 	assert.Contains(t, output, "Pulling: AWS")
 	assert.Contains(t, output, "Sync complete: 1 pushed, 1 pulled")
 	assert.True(t, transport.closed)
+}
+
+func TestOATHPhoneCommands_ReleaseTheirCredentials(t *testing.T) {
+	isolatedBackupHome(t)
+	pairTestDevice(t, "Test Phone")
+	transport := &fakeDeviceTransport{results: phoneOATHList(phoneOATH("GitHub"), phoneOATH("AWS"))}
+	useFakeTransport(t, transport)
+	// The backend owns the Noise key of its config. The fake keeps no config,
+	// so the key is released here and only the credentials are measured.
+	dialPairedDevice = func(cfg *phone.PhoneKeyBackendConfig) (pairedDeviceTransport, error) {
+		cfg.LocalStaticKey.Destroy()
+		return transport, nil
+	}
+	for name, run := range map[string]func(cmd *cobra.Command) error{
+		"sync": func(cmd *cobra.Command) error { return runOATHSync(cmd, nil) },
+		"push": func(cmd *cobra.Command) error { return runOATHPush(cmd, []string{"GitHub"}) },
+		"pull": func(cmd *cobra.Command) error { return runOATHPull(cmd, nil) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			cmd := oathSyncTestCmd(t, seedOATHStore(t, "GitHub", "GitLab"))
+			requireReleasesMemory(t, func() { require.NoError(t, run(cmd)) })
+		})
+	}
 }
 
 func TestRunOATHSync_PhoneRefusesAPush(t *testing.T) {
