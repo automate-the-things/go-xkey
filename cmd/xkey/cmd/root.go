@@ -16,7 +16,6 @@ package cmd
 import (
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"strings"
@@ -27,6 +26,7 @@ import (
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
+	"github.com/automate-the-things/go-xkey/cmd/xkey/internal/stdio"
 	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/automate-the-things/go-xkey/pkg/luks"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
@@ -311,7 +311,7 @@ func initLogging() error {
 	level := parseLogLevel(levelStr)
 
 	// Determine log output
-	var output io.Writer = os.Stderr
+	output := os.Stderr
 	logFilePath := loadedConfig.Log.File
 
 	// CLI flag overrides config file value
@@ -337,7 +337,7 @@ func initLogging() error {
 	}
 
 	// Create and set the default logger
-	handler := slog.NewJSONHandler(output, opts)
+	handler := slog.NewJSONHandler(stdio.ForFile(output), opts)
 	slog.SetDefault(slog.New(handler))
 
 	return nil

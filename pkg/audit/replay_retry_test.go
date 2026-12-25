@@ -1,8 +1,10 @@
 package audit
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"testing"
 
@@ -39,6 +41,85 @@ func TestQRDBStore_RefusesWritesBeyondThePendingBound(t *testing.T) {
 	store.KeepInMemory()
 	require.NoError(t, store.LogKeyOperation(OpKeyCreated, "software", "k4", true, nil, 1))
 	require.Empty(t, store.pending)
+}
+
+// logTouchTo logs one presence record of the request id to store.
+func logTouchTo(store *QRDBStore, op OperationType, id string) error {
+	return store.LogUserPresenceEvent(op, "fido2", op != OpUserPresenceCancelled, map[string]any{DetailRequestID: id})
+}
+
+// fullStartupStore returns a store whose last pending slot went to the request
+// "a", and which turned away the confirmation and the refusal of that request.
+func fullStartupStore(t *testing.T) *QRDBStore {
+	t.Helper()
+	store, err := NewQRDBStartupStore(1) // the ring evicts the first event
+	require.NoError(t, err)
+	store.pendingLimit = 2
+	require.NoError(t, store.LogServiceEvent(OpServiceStarted, nil))
+	require.NoError(t, logTouchTo(store, OpUserPresenceRequested, "a"))
+	for _, op := range []OperationType{OpUserPresenceConfirmed, OpUserPresenceCancelled, OpUserPresenceCancelled} {
+		require.ErrorIs(t, logTouchTo(store, op, "a"), ErrAuditPendingFull)
+	}
+	return store
+}
+
+// The refusal of a touch that found the pending bound reached follows its request
+// into the persistent chain, once, also when the replay has to be repeated.
+func TestQRDBStore_RefusalBeyondThePendingBound(t *testing.T) {
+	store := fullStartupStore(t)
+	// The slot is taken, so nothing else is kept: a request that is not pending,
+	// a refusal that names none, and one that no persistent sink takes.
+	require.ErrorIs(t, logTouchTo(store, OpUserPresenceCancelled, "b"), ErrAuditPendingFull)
+	require.ErrorIs(t, store.LogUserPresenceEvent(OpUserPresenceCancelled, "fido2", false, nil), ErrAuditPendingFull)
+	require.Len(t, store.refusals, 1)
+	require.Len(t, store.pending, 2)
+
+	be := &faultBackend{StorageBackend: newSinkBackend(t), failPut: 3}
+	dst, err := OpenBarrierSink(t.Context(), be, 100)
+	require.NoError(t, err)
+	require.Error(t, store.MoveTo(dst), "the refusal is the third record")
+	require.NoError(t, store.MoveTo(dst))
+	defer func() { _ = store.Close() }()
+	assertChain(t, dst, OpServiceStarted, OpUserPresenceRequested, OpUserPresenceCancelled)
+
+	require.NoError(t, logTouchTo(store, OpUserPresenceRequested, "c"))
+	require.Empty(t, store.refusals)
+}
+
+// A refusal that does not encode would fail every replay, so it is not kept.
+func TestQRDBStore_RefusalThatDoesNotEncodeIsNotKept(t *testing.T) {
+	store, err := NewQRDBStartupStore(1)
+	require.NoError(t, err)
+	store.pendingLimit = 1
+	require.NoError(t, logTouchTo(store, OpUserPresenceRequested, "a"))
+	details := map[string]any{DetailRequestID: "a", "func": func() {}}
+	require.ErrorIs(t, store.LogUserPresenceEvent(OpUserPresenceCancelled, "fido2", false, details), ErrAuditPendingFull)
+	require.Empty(t, store.refusals)
+}
+
+// brokenSink takes no event.
+type brokenSink struct{ xkms.QRDBNodeAuditLogger }
+
+func (brokenSink) Emit(context.Context, xkms.QRDBNodeAuditEvent) error { return errInjected }
+
+// A store that stays in memory gets the refusal at the end of the tracking. If its
+// sink does not take it, the log of the process says so.
+func TestQRDBStore_KeepInMemoryStoresTheRefusal(t *testing.T) {
+	store := fullStartupStore(t)
+	store.KeepInMemory()
+	page, err := store.sink.Query(t.Context(), xkms.QRDBNodeAuditFilter{})
+	require.NoError(t, err)
+	require.Len(t, page.Events, 1)
+	require.Equal(t, string(OpUserPresenceCancelled), page.Events[0].Action)
+
+	store = fullStartupStore(t)
+	store.sink = brokenSink{store.sink}
+	var log bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	defer slog.SetDefault(previous)
+	store.KeepInMemory()
+	require.Contains(t, log.String(), "the refusal of a touch is lost")
 }
 
 // A persistent file sink holds every event it accepts, so the store keeps no

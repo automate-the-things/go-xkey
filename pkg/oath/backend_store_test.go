@@ -15,6 +15,8 @@ package oath
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -384,6 +386,73 @@ func TestBackendStore_List_PreservesAllFields(t *testing.T) {
 	}
 }
 
+// lateFailBackend fails to read the entries after the first.
+type lateFailBackend struct {
+	xkms.StorageBackend
+	reads int
+	err   error
+}
+
+func (b *lateFailBackend) Get(ctx context.Context, key string) ([]byte, error) {
+	if b.reads++; b.reads > 1 {
+		return nil, b.err
+	}
+	return b.StorageBackend.Get(ctx, key)
+}
+
+func TestBackendStore_List_FailsAfterAGoodEntry(t *testing.T) {
+	ctx := context.Background()
+	errRead := errors.New("test: the read fails")
+	for _, tc := range []struct {
+		name   string
+		damage func(b *lateFailBackend) error
+		is     func(err error) bool
+	}{
+		{"read fails", func(b *lateFailBackend) error {
+			b.err = errRead
+			return nil
+		}, func(err error) bool { return errors.Is(err, errRead) }},
+		{"entry is damaged", func(b *lateFailBackend) error {
+			b.reads = -10
+			for _, id := range []string{"b", "c"} {
+				if err := b.Put(ctx, "oath/"+id+".json", []byte("{")); err != nil {
+					return err
+				}
+			}
+			return nil
+		}, func(err error) bool {
+			var syntaxErr *json.SyntaxError
+			return errors.As(err, &syntaxErr)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &lateFailBackend{StorageBackend: xkms.NewStorageMemory()}
+			store, err := NewBackendStore(backend, "oath/")
+			if err != nil {
+				t.Fatalf("NewBackendStore: %v", err)
+			}
+			for _, id := range []string{"a", "b", "c"} {
+				backend.reads = -10
+				if err := store.Add(createTestCredential(id, id)); err != nil {
+					t.Fatalf("Add: %v", err)
+				}
+			}
+			backend.reads = 0
+			if err := tc.damage(backend); err != nil {
+				t.Fatalf("break: %v", err)
+			}
+			alive := countSecretBuffers(t)
+
+			if _, err := store.List(); !tc.is(err) {
+				t.Fatalf("unexpected error %v", err)
+			}
+			if n := alive(); n != 0 {
+				t.Errorf("%d secret buffers are not released", n)
+			}
+		})
+	}
+}
+
 func TestBackendStore_List_Closed(t *testing.T) {
 	store := newTestBackendStore(t)
 	store.Close()
@@ -677,6 +746,7 @@ func TestBackendStore_ImplementsStoreInterface(t *testing.T) {
 // Concurrency test
 
 func TestBackendStore_Concurrency(t *testing.T) {
+	releaseSecretBuffers(t)
 	store := newTestBackendStore(t)
 	defer store.Close()
 
