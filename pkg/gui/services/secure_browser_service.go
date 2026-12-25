@@ -194,16 +194,9 @@ func (s *SecureBrowserService) LaunchBrowserWithOptions(
 		return nil, ErrSecureBrowserUnknownFamily
 	}
 
-	certs, err := s.trustService.tlsAnchors()
-	if err != nil {
-		return nil, &SentinelCauseError{Sentinel: ErrSecureBrowserCertSync, Cause: err}
-	}
-	if len(certs) == 0 {
-		return nil, ErrSecureBrowserNoCerts
-	}
-
 	// Synchronize certs if the trust store has changed.
-	if err := s.syncIfChanged(family, certs); err != nil {
+	certCount, err := s.syncForLaunch(family)
+	if err != nil {
 		return nil, err
 	}
 
@@ -264,7 +257,7 @@ func (s *SecureBrowserService) LaunchBrowserWithOptions(
 		"browser", browserPath,
 		"family", string(family),
 		"mode", mode,
-		"certs", len(certs),
+		"certs", certCount,
 		"extensions", extImported,
 		"pid", pid,
 	)
@@ -273,7 +266,7 @@ func (s *SecureBrowserService) LaunchBrowserWithOptions(
 		Browser:            browserPath,
 		Family:             string(family),
 		Mode:               mode,
-		CertCount:          len(certs),
+		CertCount:          certCount,
 		PID:                pid,
 		ExtensionsImported: extImported,
 	}, nil
@@ -295,6 +288,27 @@ func (s *SecureBrowserService) DetectBrowsers() []BrowserInfo {
 		}
 	}
 	return result
+}
+
+// syncForLaunch brings the resolved target store of family in line with the
+// TLS anchors and returns their number. Without an anchor it still empties a
+// target that an earlier sync may have filled, since a browser started without
+// xkey can use it too, and then returns ErrSecureBrowserNoCerts.
+func (s *SecureBrowserService) syncForLaunch(family nativemsg.Browser) (int, error) {
+	certs, err := s.trustService.tlsAnchors()
+	if err != nil {
+		return 0, &SentinelCauseError{Sentinel: ErrSecureBrowserCertSync, Cause: err}
+	}
+	if len(certs) == 0 && !s.targetExists(family) {
+		return 0, ErrSecureBrowserNoCerts
+	}
+	if err := s.syncIfChanged(family, certs); err != nil {
+		return 0, err
+	}
+	if len(certs) == 0 {
+		return 0, ErrSecureBrowserNoCerts
+	}
+	return len(certs), nil
 }
 
 // Rebuild forces a rebuild of all browser certificate stores regardless
@@ -400,8 +414,12 @@ func (s *SecureBrowserService) syncChrome(certs []*x509.Certificate) error {
 // in dir with certs, and creates the database when it is missing. An error
 // means that the database may hold another set than certs.
 func (s *SecureBrowserService) replaceNSSCerts(dir string, certs []*x509.Certificate) error {
-	if err := nssdb.InitDir(dir); err != nil {
-		return &SentinelCauseError{Sentinel: ErrSecureBrowserNSSDB, Cause: err}
+	// InitDir writes pkcs11.txt anew, which emptying a database does not need.
+	_, statErr := os.Stat(filepath.Join(dir, "cert9.db"))
+	if len(certs) > 0 || statErr != nil {
+		if err := nssdb.InitDir(dir); err != nil {
+			return &SentinelCauseError{Sentinel: ErrSecureBrowserNSSDB, Cause: err}
+		}
 	}
 
 	writer, err := nssdb.NewWriter(dir)
@@ -717,6 +735,16 @@ func (s *SecureBrowserService) browserStorePresent(family nativemsg.Browser) boo
 	}
 	_, err := os.Stat(filepath.Join(dir, "cert9.db"))
 	return err == nil
+}
+
+// targetExists reports whether the resolved target store of family may hold
+// certificates of an earlier sync: it has an NSS DB, or a sync was recorded.
+func (s *SecureBrowserService) targetExists(family nativemsg.Browser) bool {
+	if _, err := os.Stat(s.trustHashPath(family)); err == nil {
+		return true
+	}
+	_, hasNSSDB := s.targetNSSDBDir(family)
+	return hasNSSDB && s.browserStorePresent(family)
 }
 
 // targetNSSDBDir returns the NSS database directory that a sync for the
