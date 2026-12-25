@@ -153,6 +153,17 @@ describe('Audit log export', () => {
     expect(filenames).toEqual([]);
   });
 
+  it('shows an error, and saves no file, when the export is empty', async () => {
+    installMock(vi.fn().mockResolvedValue(''));
+    const { view } = await openView();
+    await exportFrom(view);
+    await waitFor(() => expect(shown()).toEqual([['error', 'Failed to export audit log']]));
+    expect(filenames).toEqual([]);
+  });
+});
+
+// Also passes on the old code, which already reported a null answer.
+describe('unchanged behaviour', () => {
   it('shows an error when the export gives no bytes', async () => {
     installMock(vi.fn().mockResolvedValue(null));
     const { view } = await openView();
