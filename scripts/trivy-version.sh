@@ -20,13 +20,30 @@ if [ ! -r "${FILE}" ]; then
 	echo "error: cannot read ${FILE}" >&2
 	exit 1
 fi
-if [ "$(LC_ALL=C tr -cd '\000' < "${FILE}" | wc -c)" -ne 0 ]; then
-	echo "error: ${FILE} holds a NUL byte" >&2
+# The one read of the file, as hexadecimal bytes. It stands alone, not in a
+# pipeline, so that a read that fails is seen; all checks use what it read.
+if ! BYTES=$(LC_ALL=C od -An -v -tx1 < "${FILE}"); then
+	echo "error: reading ${FILE} failed" >&2
 	exit 1
 fi
-# awk counts every token of the whole file and prints the one only when it
-# is the only one and a bare semver; anything else prints nothing.
-VERSION=$(LC_ALL=C awk '{for(i=1;i<=NF;i++){n++;v=$i}} END{if(n==1 && v ~ /^(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$/)print v}' "${FILE}")
+# The bytes as text: a digit, a dot, a blank for a space, tab or newline,
+# and an x, which no version holds, for any other byte.
+TEXT=
+for byte in ${BYTES}; do
+	case "${byte}" in
+	00)
+		echo "error: ${FILE} holds a NUL byte" >&2
+		exit 1
+		;;
+	09 | 0a | 20) TEXT="${TEXT} " ;;
+	2e) TEXT="${TEXT}." ;;
+	3[0-9]) TEXT="${TEXT}${byte#3}" ;;
+	*) TEXT="${TEXT}x" ;;
+	esac
+done
+# awk counts every token and prints the one only when it is the only one
+# and a bare semver; anything else prints nothing.
+VERSION=$(printf '%s\n' "${TEXT}" | LC_ALL=C awk '{for(i=1;i<=NF;i++){n++;v=$i}} END{if(n==1 && v ~ /^(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$/)print v}')
 if [ -z "${VERSION}" ]; then
 	echo "error: ${FILE} must hold one bare semver (e.g. 0.74.0) and nothing else" >&2
 	exit 1

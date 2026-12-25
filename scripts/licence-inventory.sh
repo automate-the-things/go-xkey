@@ -293,15 +293,47 @@ import_jq='
 		else . end)
 	| .names[]'
 jq -Rrs "$import_jq" "$APP_CSS" >"$WORK/imports" || die "cannot read the imports of $APP_CSS"
+# The aliases the production build resolved, which it records in ALIASES,
+# one `name<TAB>target` per line, a path target relative to frontend/.
+[ -r "$ALIASES" ] || die "cannot read $ALIASES (make frontend-build writes it)"
+declare -A ALIAS=()
+while IFS=$'\t' read -r find target || [ -n "$find" ]; do
+	[ -z "$find" ] || ALIAS[$find]=$target
+done <"$ALIASES"
 while IFS= read -r spec; do
-	case "$spec" in '' | . | ./* | ../* | /* | *://* | data:*) continue ;; esac
-	# Vite takes a name that is a file beside app.css as that file.
-	[ ! -f "${APP_CSS%/*}/$spec" ] || continue
+	case "$spec" in '' | //* | *://* | data:*) continue ;; esac
+	# The build puts an alias's target in place of the alias before it looks
+	# for the file. An alias matches whole path parts, and the longest wins.
+	alias=
+	for find in "${!ALIAS[@]}"; do
+		case "$spec" in "$find" | "$find"/*) [ "${#find}" -le "${#alias}" ] || alias=$find ;; esac
+	done
+	modules=node_modules/
+	if [ -n "$alias" ]; then
+		spec=${ALIAS[$alias]}${spec#"$alias"}
+		case "$spec" in
+		node_modules/* | */node_modules/*)
+			# A file of the package installed there.
+			modules=${spec%"${spec##*node_modules/}"}
+			spec=${spec##*node_modules/}
+			;;
+		*)
+			# A stylesheet of the app, named with or without its ending, else
+			# a package.
+			case "$spec" in /*) file=$spec ;; *) file=$ROOT/frontend/$spec ;; esac
+			if [ -f "$file" ] || [ -f "$file.css" ] || [ -f "$file/index.css" ]; then continue; fi
+			;;
+		esac
+	else
+		case "$spec" in . | ./* | ../* | /*) continue ;; esac
+		# Vite takes a name that is a file beside app.css as that file.
+		[ ! -f "${APP_CSS%/*}/$spec" ] || continue
+	fi
 	case "$spec" in
 	@*/*) name=${spec#*/} && name="${spec%%/*}/${name%%/*}" ;;
 	*) name=${spec%%/*} ;;
 	esac
-	[ -n "${CSS_KEY["node_modules/$name"]:-}" ] ||
+	[ -n "${CSS_KEY["$modules$name"]:-}" ] ||
 		die "$STYLESHEETS holds no stylesheet of $name, which src/app.css imports: the build did not record what it ships"
 done <"$WORK/imports"
 
@@ -338,7 +370,6 @@ headerlicence() {
 # the SDK row would go missing or be read from the wrong source.
 VENDORED_SDK=
 {
-	[ -r "$ALIASES" ] || die "cannot read $ALIASES (make frontend-build writes it)"
 	while IFS=$'\t' read -r find target || [ -n "$find" ]; do
 		case "$find" in @go-xkms/sdk | @go-xkms/sdk/*) ;; *) continue ;; esac
 		[ -n "$target" ] || die "$ALIASES: the alias $find has no target"
@@ -413,23 +444,29 @@ sdk_row=
 		| select(.key | test("(^|/)node_modules/")) | select(.value.link != true)
 		| [(.value.name // (.key | sub(".*node_modules/"; ""))), (.value.version // "-"),
 		   (.value.license
-			| if type == "string" then .
-			  elif type == "object" then (.type // "")
-			  elif type == "array" then (map(if type == "string" then . else (.type // "") end) | join(","))
-			  else "" end),
+			| if type == "array" then . else [.] end
+			| map(if type == "object" then (.type // "") elif type == "string" then . else "" end)
+			| join("\u001e")),
 		   (if .value.dev == true then "dev" else "-" end), .key]
 		| join("\u001f")' "$PACKAGE_LOCK" >"$WORK/npm" || die "cannot read $PACKAGE_LOCK"
 	# One row per package name and version: two installations of one package
 	# give one row, shipped when either installation ships, dev only when
-	# both are, with every licence an installation states, once.
+	# both are, with every licence an installation states, once, in the
+	# lockfile's order. RS separates the licences of a lockfile entry: each
+	# is compared whole, so an SPDX expression stays one licence.
+	RS=$'\x1e'
 	declare -A NPM_USED=() NPM_DEV=() NPM_LIC=()
 	while IFS=$US read -r name ver lic dev key; do
 		id="$name$US$ver"
 		[ "${NPM_DEV[$id]:-dev}" != dev ] || NPM_DEV[$id]=$dev
-		case ",${NPM_LIC[$id]:-}," in
-		*",$lic,"*) ;;
-		*) [ -z "$lic" ] || NPM_LIC[$id]="${NPM_LIC[$id]:+${NPM_LIC[$id]},}$lic" ;;
-		esac
+		while [ -n "$lic" ]; do
+			one=${lic%%"$RS"*}
+			case "$lic" in *"$RS"*) lic=${lic#*"$RS"} ;; *) lic= ;; esac
+			case "$RS${NPM_LIC[$id]:-}$RS" in
+			*"$RS$one$RS"*) ;;
+			*) [ -z "$one" ] || NPM_LIC[$id]="${NPM_LIC[$id]:+${NPM_LIC[$id]}$RS}$one" ;;
+			esac
+		done
 		if [ -n "${BUNDLED["$name"$'\t'"$ver"]:-}" ] || [ -n "${CSS_KEY[$key]:-}" ]; then
 			NPM_USED[$id]=standard,fips
 		else
@@ -439,6 +476,7 @@ sdk_row=
 	for id in "${!NPM_USED[@]}"; do
 		IFS=$US read -r name ver <<<"$id"
 		lic=${NPM_LIC[$id]:-}
+		lic=${lic//"$RS"/,}
 		printf 'npm\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$ver" "${lic:--}" "${NPM_USED[$id]}" "${NPM_DEV[$id]}" "$(status "$lic")"
 	done
 	[ -z "$sdk_row" ] || printf '%s\n' "$sdk_row"

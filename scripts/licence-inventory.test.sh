@@ -141,7 +141,11 @@ cat >"$WORK/package-lock.json" <<'EOF'
  "node_modules/mixedlic": {"version": "17.0.0"},
  "node_modules/devtool/node_modules/mixedlic": {"version": "17.0.0", "license": "MIT"},
  "node_modules/shipped/node_modules/mixedlic": {"version": "17.0.0", "license": "0BSD"},
- "node_modules/unbundled/node_modules/mixedlic": {"version": "17.0.0", "license": "MIT"}
+ "node_modules/unbundled/node_modules/mixedlic": {"version": "17.0.0", "license": "MIT"},
+ "node_modules/listlic": {"version": "18.0.0", "license": ["MIT", "ISC"]},
+ "node_modules/shipped/node_modules/listlic": {"version": "18.0.0", "license": ["ISC", {"type": "0BSD"}]},
+ "node_modules/exprlic": {"version": "19.0.0", "license": ["(MIT OR Apache-2.0)", "MIT"]},
+ "node_modules/shipped/node_modules/exprlic": {"version": "19.0.0", "license": ["MIT", "Apache-2.0", "(MIT OR Apache-2.0)"]}
 }}
 EOF
 # The stylesheets the production build resolved, as its record lists them
@@ -345,6 +349,10 @@ eq "two dev installations of one package version are one dev row" \
 	"16.0.0${T}MIT${T}not-shipped${T}dev${T}allowed" "$(line npm devtwice)"
 eq "installations that state different licences are one row with each licence once" \
 	"17.0.0${T}MIT,0BSD${T}not-shipped${T}-${T}off-list" "$(line npm mixedlic)"
+eq "installations whose licence lists overlap name each licence once, in order" \
+	"18.0.0${T}MIT,ISC,0BSD${T}not-shipped${T}-${T}off-list" "$(line npm listlic)"
+eq "an SPDX expression in a licence list stays one licence" \
+	"19.0.0${T}(MIT OR Apache-2.0),MIT,Apache-2.0${T}not-shipped${T}-${T}allowed" "$(line npm exprlic)"
 eq "the output is sorted" "$(LC_ALL=C sort "$WORK/out")" "$(cat "$WORK/out")"
 
 section "the vendored SDK the build resolves"
@@ -467,6 +475,63 @@ printf '@import url(local.css);\n@import "cssonly";\n' >"$WORK/app-local.css"
 run @$APPCSS="$WORK/app-local.css" @frontend/src/local.css="$WORK/local.css"
 eq "an import of a file beside src/app.css names no package" 0 "$RC"
 
+section "the aliases in the stylesheet imports of src/app.css"
+# aliased CSS [ALIAS TARGET]... runs the inventory with CSS as src/app.css,
+# the aliases beside the SDK's, and a stylesheet at src/lib/theme.css.
+aliased() {
+	printf '%s\n' "$1" >"$WORK/app-case.css"
+	shift
+	{
+		cat "$WORK/aliases-moved.txt"
+		[ $# -eq 0 ] || printf '%s\t%s\n' "$@"
+	} >"$WORK/aliases-case.txt"
+	run @$APPCSS="$WORK/app-case.css" @$ALIASES="$WORK/aliases-case.txt" \
+		@frontend/src/vendor/sdk="$WORK/sdk" @frontend/src/lib/theme.css="$WORK/local.css"
+}
+# names NAME PACKAGE: the last run failed for want of a stylesheet of PACKAGE.
+names() {
+	case "$RC:$(cat "$WORK/err")" in
+	0:*) no "$1" "a failure naming $2" "exit 0" ;;
+	*"no stylesheet of $2,"*) ok "$1" ;;
+	*) no "$1" "a failure naming $2" "$(cat "$WORK/err")" ;;
+	esac
+}
+# passes NAME: the last run passed; its message is shown when it did not.
+passes() { eq "$1" 0 "$RC$([ "$RC" -eq 0 ] || cat "$WORK/err")"; }
+# shellcheck disable=SC2016 # $lib is the alias's name
+{
+	aliased '@import "$lib/theme.css";' '$lib' src/lib
+	passes "an alias to a stylesheet of the app names no package"
+	aliased '@import "$lib/theme";' '$lib' src/lib
+	passes "an aliased stylesheet of the app may leave out its ending"
+	aliased '@import "$theme";' '$theme' src/lib/theme.css
+	passes "an alias that is the whole import is applied"
+	aliased '@import "$lib/theme.css";' '$lib' "$REPO/frontend/src/lib"
+	passes "an alias to an absolute path is applied"
+	aliased '@import "$lib/gone.css";' '$lib' src/lib
+	fails "an alias to a stylesheet that does not exist fails"
+}
+aliased '@import "~style/index.css";' '~style' node_modules/cssonly
+passes "an alias into a package is that package, which the record holds"
+aliased '@import "~style/index.css";' '~style' node_modules/unrecorded
+names "an alias into a package the record lacks names that package" unrecorded
+aliased '@import "~style/base.css";' '~style' node_modules/@scope/cssplugin/css
+passes "an alias into a directory of a scoped package is that package"
+aliased '@import "~style/a.css";' '~style' node_modules/shipped/node_modules/cssdup
+passes "an alias to a nested installation is that installation"
+aliased '@import "~style/a.css";' '~style' node_modules/cssdup
+names "an alias to the other installation of that package fails" cssdup
+aliased '@import "~style/index.css";' '~style' unrecorded
+names "an alias to a package's name is that package" unrecorded
+aliased '@import "cssonly/index.css";' cssonly node_modules/unrecorded
+names "an alias that shares a package's name wins over the package" unrecorded
+aliased '@import "~s/deep/index.css";' '~s' node_modules/unrecorded '~s/deep' node_modules/cssonly
+passes "the longest matching alias wins"
+aliased '@import "~s/deep/index.css";' '~s/deep' node_modules/unrecorded '~s' node_modules/cssonly
+names "the longest matching alias wins, in the other order too" unrecorded
+aliased '@import "cssonly/index.css";' css node_modules/unrecorded cssonly/ind node_modules/unrecorded
+passes "an alias matches only whole path parts"
+
 section "the pinned trivy"
 run FAKE_TRIVY_VERSION=0.1.0
 fails "a trivy of another version than .trivy-version fails"
@@ -497,6 +562,29 @@ printf '  0.74.0  \n\n' >"$WORK/trivy-version-padded"
 run @$PINFILE="$WORK/trivy-version-padded" FAKE_TRIVY_VERSION=0.74.0
 eq "a version padded with whitespace is that version" 0 "$RC"
 eq "scripts/trivy-version.sh prints the padded pin's version" 0.74.0 "$("$ROOT/scripts/trivy-version.sh" "$WORK/trivy-version-padded")"
+# A NUL byte is refused even where the rest of the file is one version.
+eq "scripts/trivy-version.sh refuses a NUL byte after the version" 1: \
+	"$("$ROOT/scripts/trivy-version.sh" "$WORK/trivy-version-nul-end" 2>/dev/null; echo $?:)"
+# A byte reader that fails must not let the pin pass unchecked: stand-ins
+# for every tool that could read the bytes, first on PATH. The second kind
+# prints a whole version before it fails.
+printf '0.74.0\n' >"$WORK/trivy-version-plain"
+mkdir -p "$WORK/noread" "$WORK/cutread"
+for tool in tr od; do
+	printf '#!/bin/sh\nexit 1\n' >"$WORK/noread/$tool"
+	printf '#!/bin/sh\necho " 30 2e 37 34 2e 30 0a"\nexit 1\n' >"$WORK/cutread/$tool"
+	chmod +x "$WORK/noread/$tool" "$WORK/cutread/$tool"
+done
+eq "scripts/trivy-version.sh refuses a pin whose byte reader fails" 1: \
+	"$(PATH="$WORK/noread:$PATH" "$ROOT/scripts/trivy-version.sh" "$WORK/trivy-version-plain" 2>/dev/null; echo $?:)"
+eq "scripts/trivy-version.sh refuses a pin whose byte reader fails after a version" 1: \
+	"$(PATH="$WORK/cutread:$PATH" "$ROOT/scripts/trivy-version.sh" "$WORK/trivy-version-plain" 2>/dev/null; echo $?:)"
+# Every byte that is no digit, dot or blank is refused, not dropped.
+for bytes in 'v0.74.0' '0.74.0\r\n' '0.74.0\0303\0251' '0.74.0-rc1' '0.74.*' ''; do
+	printf '%b' "$bytes" >"$WORK/trivy-version-bytes"
+	eq "scripts/trivy-version.sh refuses '$bytes'" 1: \
+		"$("$ROOT/scripts/trivy-version.sh" "$WORK/trivy-version-bytes" 2>/dev/null; echo $?:)"
+done
 # A part of a semver is 0 or starts with 1 to 9: a leading zero names no
 # release of trivy.
 for v in 00.74.0 01.74.0 0.074.0 0.00.0 0.74.00 0.74.01; do
