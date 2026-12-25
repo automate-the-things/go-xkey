@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"github.com/fxamacker/cbor/v2"
@@ -231,6 +232,86 @@ func requireTestPasskeySigns(t *testing.T, auth *authenticator.Authenticator, pa
 		assert.True(t, ecdsa.VerifyASN1(passkey.publicKey, signed[:], resp.Signature),
 			"%s: the signature must verify with the registered key", name)
 	}
+}
+
+// ctapNoCredentials is CTAP2_ERR_NO_CREDENTIALS on the wire.
+const ctapNoCredentials byte = 0x2E
+
+// countingPresence grants every request and counts how often the user was asked.
+type countingPresence struct {
+	authenticator.UserPresenceHandler
+	prompts atomic.Int32
+}
+
+func (p *countingPresence) RequestUserPresence(ctx context.Context, req *authenticator.UserPresenceRequest) (*authenticator.UserPresenceResult, error) {
+	p.prompts.Add(1)
+	return p.UserPresenceHandler.RequestUserPresence(ctx, req)
+}
+
+func (p *countingPresence) RequestUserVerification(ctx context.Context, req *authenticator.UserVerificationRequest) (*authenticator.UserVerificationResult, error) {
+	p.prompts.Add(1)
+	return p.UserPresenceHandler.RequestUserVerification(ctx, req)
+}
+
+// newTouchCountingAuthenticator builds the authenticator from xKey's own file
+// store, software key backend and configuration, with touch required. It holds
+// one passkey, for testPasskeyRPID, and the returned handler has counted nothing.
+func newTouchCountingAuthenticator(t *testing.T) (*authenticator.Authenticator, *countingPresence, testPasskey) {
+	t.Helper()
+	cfg := seedPINConfig(t, FIDO2StorageTypeFile, t.TempDir(), "")
+	cfg.EnablePIN = false
+	cfg.RequireTouch = true
+	storage, err := createFIDO2Storage(cfg, discardLogger())
+	require.NoError(t, err)
+	keyBackend, err := createFIDO2KeyBackend(cfg, discardLogger())
+	require.NoError(t, err)
+
+	presence := &countingPresence{UserPresenceHandler: authenticator.NewAutoGrantHandler()}
+	auth, err := authenticator.NewAuthenticator(
+		newFIDO2AuthenticatorConfig(cfg, storage, presence, keyBackend, discardLogger()))
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, auth.Close()) })
+
+	passkey := registerTestPasskey(t, auth)
+	auth.SetUserPresenceHandler(presence)
+	return auth, presence, passkey
+}
+
+// sendGetAssertion sends authenticatorGetAssertion as a platform would and
+// returns the CTAP status byte of the answer.
+func sendGetAssertion(t *testing.T, auth *authenticator.Authenticator, rpID string, allowIDs ...[]byte) (byte, error) {
+	t.Helper()
+	hash := sha256.Sum256([]byte("sign-in client data"))
+	request := map[int]any{1: rpID, 2: hash[:]}
+	if len(allowIDs) > 0 {
+		allow := make([]map[string]any, 0, len(allowIDs))
+		for _, id := range allowIDs {
+			allow = append(allow, map[string]any{"type": "public-key", "id": id})
+		}
+		request[3] = allow
+	}
+	data, err := cbor.Marshal(request)
+	require.NoError(t, err)
+	resp, err := auth.ProcessCBOR(authenticator.CmdGetAssertion, data)
+	require.NotEmpty(t, resp, "every CTAP answer starts with a status byte")
+	return resp[0], err
+}
+
+// TestGetAssertion_UnknownSiteHasNoCredentials signs in, without an allow list,
+// to a site that has no passkey here while another site has one.
+func TestGetAssertion_UnknownSiteHasNoCredentials(t *testing.T) {
+	auth, presence, _ := newTouchCountingAuthenticator(t)
+
+	status, err := sendGetAssertion(t, auth, "no-passkey.example.org")
+	require.Error(t, err)
+	assert.Equal(t, ctapNoCredentials, status)
+	assert.Zero(t, presence.prompts.Load(), "a site without a passkey must not ask for a touch")
+
+	// The same request for the site that has a passkey succeeds and asks once.
+	status, err = sendGetAssertion(t, auth, testPasskeyRPID)
+	require.NoError(t, err)
+	assert.Zero(t, status)
+	assert.Equal(t, int32(1), presence.prompts.Load())
 }
 
 // barrierDeviceConfig is the daemon's configuration with barrier storage.
