@@ -16,6 +16,7 @@
 package services
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -27,6 +28,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -630,10 +632,25 @@ func completedLogin(t *testing.T) (*OIDCService, *storedTokens) {
 // completeLogin records a login of the named provider that succeeds.
 func completeLogin(t *testing.T, svc *OIDCService, provider string) *tokenUse {
 	t.Helper()
-	_, use := svc.beginTokenUse(provider)
-	use.signIn = true
+	_, use, _, err := svc.beginTokenUse(context.Background(), provider, true)
+	require.NoError(t, err)
 	require.NoError(t, svc.finishUse(use, "in the test"))
 	return use
+}
+
+// usesOf returns the uses of the named provider that are not released, oldest
+// first.
+func usesOf(svc *OIDCService, provider string) []*tokenUse {
+	svc.tokenStoreMu.Lock()
+	defer svc.tokenStoreMu.Unlock()
+	var uses []*tokenUse
+	for use := range svc.uses {
+		if use.provider == provider {
+			uses = append(uses, use)
+		}
+	}
+	slices.SortFunc(uses, func(a, b *tokenUse) int { return cmp.Compare(a.number, b.number) })
+	return uses
 }
 
 // TestOIDCService_WorkAfterLogin proves the work that follows a login does not
@@ -867,9 +884,7 @@ func TestOIDCService_Login_EndedDuringLogin(t *testing.T) {
 			// A logout during the save waits for the save, so the step goes on
 			// once the logins of the provider have ended.
 			end := func() {
-				svc.tokenStoreMu.Lock()
-				live := svc.logins["p"].live
-				svc.tokenStoreMu.Unlock()
+				live := usesOf(svc, "p")[0].live
 				go func() { ended <- tt.end(svc) }()
 				select {
 				case <-live.Done():
