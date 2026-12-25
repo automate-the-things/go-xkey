@@ -68,11 +68,11 @@ root's home, without it yours, so `sudo xkey fido2 --storage file` and
 in memory unless `--storage file` or `--storage barrier` is given.
 `--storage barrier` needs `xkey barrier init --strategy software` first and
 the barrier password from `--barrier-password-stdin`, `--barrier-password-file` or
-`XKEY_BARRIER_PASSWORD`. Passkeys stay usable after a restart only with
-`--storage barrier --backend software`, or with `--backend phone` and `file`
-or `barrier` storage: `--storage file` keeps the PIN and the credential
-records but not the `software` backend's signing keys, and `--backend tpm2`
-keeps no keys across a restart with any storage (see
+`XKEY_BARRIER_PASSWORD`. `--storage barrier` keeps passkeys usable after a
+restart with every backend; `tpm2` passkeys need the same TPM. `--storage
+file` does so only with `--backend phone` or with `--cdp`. Otherwise it keeps
+the PIN and the credential records but not the signing keys. When passkeys
+will not outlast the daemon, it logs a warning at start (see
 [virtual-authenticator/user.md](../virtual-authenticator/user.md#first-run)). Every
 flag, its environment variable and its config-file key are in
 [virtual-authenticator/cli.md](../virtual-authenticator/cli.md#xkey-fido2--run-the-authenticator).
@@ -194,6 +194,7 @@ is the one a browser actually uses.
 | What you see | What it means | What to do |
 |---|---|---|
 | `xkey touch` says "No pending request" | nothing is waiting for presence right now | trigger the ceremony first, or check `--notify` reached you |
+| `xkey touch` says "touch: operation failed" while a request waits | one cause: the daemon could not write the touch to its log, so it refused the touch | check that the daemon can write its log (`--log-file`, or where its error output goes), then start the ceremony again |
 | `xkey fido2 status` exits non-zero | no daemon is listening | start it with `xkey fido2` |
 | `provision-attestation` refuses with a storage error | `fido2.storage` is `memory`, the default | set `XKEY_FIDO2_STORAGE=file` (or `barrier`) for the command; it has no `--storage` flag |
 | `provision-attestation` says the daemon is running | the daemon owns the device state while it runs | stop it, run the command, start it again |

@@ -14,6 +14,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -25,8 +26,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -39,6 +42,7 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/keyboard"
 	"github.com/automate-the-things/go-xkey/pkg/notify"
 	"github.com/automate-the-things/go-xkey/pkg/presence"
+	"github.com/automate-the-things/go-xkey/pkg/shellquote"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	"github.com/jeremyhahn/go-enclave"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -155,6 +159,15 @@ var (
 	// ErrFIDO2CDPCapturePersistFailed indicates the captured credential could
 	// not be written to the storage backend.
 	ErrFIDO2CDPCapturePersistFailed = errors.New("fido2: cdp credential persist failed")
+
+	// ErrFIDO2CDPCaptureCounterRange indicates a captured credential whose
+	// signature counter is not an unsigned 32-bit number (WebAuthn section
+	// 6.1). Nothing of it is saved.
+	ErrFIDO2CDPCaptureCounterRange = errors.New("fido2: cdp credential signature counter out of range")
+
+	// ErrFIDO2CDPCaptureMismatch indicates a captured credential that has the
+	// ID of a stored one but another relying party or public key.
+	ErrFIDO2CDPCaptureMismatch = errors.New("fido2: cdp credential differs from the stored one with its ID")
 )
 
 // FIDO2StorageType represents the credential storage backend type.
@@ -213,10 +226,18 @@ type FIDO2Config struct {
 	StoragePath         string
 	BarrierPassword     string
 	BarrierPasswordFile string
-	// barrierStoreDir is the directory createBarrierStorage opened the
-	// barrier store in. It is always the xkey data directory: StoragePath
-	// does not apply to barrier storage. Empty until the store is open.
+	// barrierFilePassword is what resolveBarrierPassword read from
+	// BarrierPasswordFile, while newFIDO2Device builds a device.
+	barrierFilePassword string
+	// barrierStoreDir is the directory openFIDO2Barrier opened the barrier
+	// store in. It is always the xkey data directory: StoragePath does not
+	// apply to barrier storage. Empty until the store is open.
 	barrierStoreDir string
+	// barrier is the unsealed barrier while newFIDO2Device builds a device,
+	// so the credential records, the key store and the phone bridge's OATH
+	// store share it: the password source may be readable only once. Nil at
+	// any other time.
+	barrier xkms.StorageBackend
 
 	// Device configuration
 	DeviceName   string
@@ -830,6 +851,13 @@ type fido2Device struct {
 	notifier        notify.Notifier
 	defaultPassword string
 	cdpBridge       *cdp.Bridge
+
+	// captureMu serializes persistCapturedCredential: the event loop of the CDP
+	// client and the shutdown sweep can both report the same credential.
+	captureMu sync.Mutex
+
+	// storeLock makes this the only daemon on its store; nil for memory storage.
+	storeLock *fido2StoreLock
 }
 
 // newFIDO2AuthenticatorConfig returns the authenticator configuration for the
@@ -898,6 +926,31 @@ func newFIDO2Device(ctx context.Context, cfg *FIDO2Config, logger *slog.Logger) 
 	// Validate configuration
 	if err := cfg.Validate(); err != nil {
 		return nil, err
+	}
+
+	// Own the store before anything opens it or reads the state in it.
+	storeLock, err := lockConfiguredFIDO2Store(cfg)
+	if err != nil {
+		return nil, errors.Join(ErrFIDO2StorageCreationFailed, err)
+	}
+	started := false
+	defer func() {
+		if started {
+			return
+		}
+		if err := storeLock.release(); err != nil {
+			logger.Warn("failed to release the passkey store", slog.String("error", err.Error()))
+		}
+	}()
+
+	// Open the barrier once for the credential records and the key store.
+	defer func() { cfg.barrier, cfg.barrierFilePassword = nil, "" }()
+	if cfg.StorageType == FIDO2StorageTypeBarrier {
+		barrier, err := openFIDO2Barrier(cfg)
+		if err != nil {
+			return nil, errors.Join(ErrFIDO2StorageCreationFailed, err)
+		}
+		cfg.barrier = barrier
 	}
 
 	// Create the appropriate storage backend
@@ -1000,7 +1053,9 @@ func newFIDO2Device(ctx context.Context, cfg *FIDO2Config, logger *slog.Logger) 
 		socketHandler:   socketHandler,
 		notifier:        notifier,
 		defaultPassword: cfg.DefaultPassword,
+		storeLock:       storeLock,
 	}
+	started = true
 
 	return device, nil
 }
@@ -1089,7 +1144,7 @@ func (d *fido2Device) Run(ctx context.Context) error {
 
 // cdpLoop runs the CDP bridge mode until the context is cancelled. There is no
 // UHID device to poll; the Chrome virtual authenticator drives all ceremonies
-// and credential capture happens asynchronously via credentialAdded events.
+// and credential capture happens asynchronously via credential events.
 func (d *fido2Device) cdpLoop(ctx context.Context) error {
 	d.logger.Info("starting CDP bridge loop")
 	<-ctx.Done()
@@ -1428,6 +1483,12 @@ func (d *fido2Device) Close() error {
 		}
 	}
 
+	// Last: the authenticator saves its state when it closes.
+	if err := d.storeLock.release(); err != nil {
+		errs = append(errs, err)
+	}
+	d.storeLock = nil
+
 	if len(errs) > 0 {
 		return errors.Join(errs...)
 	}
@@ -1438,11 +1499,17 @@ func (d *fido2Device) Close() error {
 // persistCapturedCredential is the cdp.CredentialSink. It maps a credential
 // created inside the Chrome virtual authenticator into xkey's StoredCredential
 // model and persists it to the configured --storage backend so the key
-// survives the CDP session and is re-synced into Chrome on the next start.
+// survives the CDP session and is re-synced into Chrome on the next start. For
+// a credential already stored it saves the signature counter, never a lower one,
+// and refuses a report with another relying party or public key.
 func (d *fido2Device) persistCapturedCredential(cred cdp.StoredCredential) error {
 	if d.storage == nil {
 		return ErrFIDO2CDPCaptureNoStorage
 	}
+	if cred.SignCount < 0 || cred.SignCount > math.MaxUint32 {
+		return &DetailError{Err: ErrFIDO2CDPCaptureCounterRange, Detail: fmt.Sprintf(": %d", cred.SignCount)}
+	}
+	signCount := uint32(cred.SignCount)
 
 	// CDP encodes WebAuthn.Credential binary fields (credentialId, privateKey,
 	// userHandle) as standard base64 (RFC 4648 section 4, with padding), NOT
@@ -1483,23 +1550,73 @@ func (d *fido2Device) persistCapturedCredential(cred cdp.StoredCredential) error
 		UserID:        userID,
 		PublicKeyCOSE: publicKeyCOSE,
 		Algorithm:     algorithm,
-		SignCount:     uint32(cred.SignCount),
+		SignCount:     signCount,
 		Discoverable:  cred.IsResidentCredential,
 	}
 	if err := stored.SetPrivateKey(pkcs8Key); err != nil {
 		return errors.Join(ErrFIDO2CDPCaptureDecodeFailed, err)
 	}
+	defer releaseStoredKey(stored)
 
-	if err := d.storage.Store(stored); err != nil {
-		// A credential created in a prior session is re-reported on re-sync;
-		// treat an existing-credential collision as a successful no-op.
-		if errors.Is(err, authenticator.ErrCredentialExists) {
+	d.captureMu.Lock()
+	defer d.captureMu.Unlock()
+
+	existing, err := d.loadCapturedCredential(credID)
+	if err != nil {
+		return errors.Join(ErrFIDO2CDPCapturePersistFailed, err)
+	}
+	if existing != nil {
+		defer releaseStoredKey(existing)
+		if existing.RPID != cred.RpID || !bytes.Equal(existing.PublicKeyCOSE, publicKeyCOSE) {
+			return ErrFIDO2CDPCaptureMismatch
+		}
+		// Chrome reports a credential again after each sign-in and at the
+		// shutdown sweep. Only the counter can have changed, and it only rises:
+		// a relying party refuses a passkey whose counter went back.
+		if signCount <= existing.SignCount {
 			return nil
 		}
+		existing.SignCount = signCount
+		stored = existing
+	}
+
+	if err := d.storage.Store(stored); err != nil {
 		return errors.Join(ErrFIDO2CDPCapturePersistFailed, err)
 	}
 
 	return nil
+}
+
+// releaseStoredKey destroys the protected private key of a record that a store
+// returned or has already saved: both ways the store keeps its own copy.
+func releaseStoredKey(cred *authenticator.StoredCredential) {
+	// An empty key only destroys the old one, which cannot fail.
+	_ = cred.SetPrivateKey(nil)
+}
+
+// loadCapturedCredential returns the stored record of a credential, or nil if
+// there is none. A record that is listed but does not load is an error, so that
+// it is not overwritten.
+func (d *fido2Device) loadCapturedCredential(credID []byte) (*authenticator.StoredCredential, error) {
+	existing, loadErr := d.storage.Load(credID)
+	if loadErr == nil {
+		return existing, nil
+	}
+
+	listable, ok := d.storage.(authenticator.ListableStorage)
+	if !ok {
+		return nil, loadErr
+	}
+	credIDs, err := listable.ListAll()
+	if err != nil {
+		return nil, errors.Join(loadErr, err)
+	}
+	for _, id := range credIDs {
+		if bytes.Equal(id, credID) {
+			return nil, loadErr
+		}
+	}
+	return nil, nil
 }
 
 // decodeCDPField decodes a binary field as carried on the Chrome DevTools
@@ -1641,6 +1758,7 @@ func (d *fido2Device) syncCredentialsToCDPVia(ctx context.Context, syncer creden
 		switch {
 		case sc.HasPrivateKey():
 			pkcs8Key = sc.PrivateKeyBytes()
+			releaseStoredKey(sc)
 		case d.keyBackend != nil:
 			handle, loadKeyErr := d.keyBackend.LoadKey(sc.CredentialID, sc.Algorithm)
 			if loadKeyErr != nil {
@@ -1670,7 +1788,7 @@ func (d *fido2Device) syncCredentialsToCDPVia(ctx context.Context, syncer creden
 			IsResidentCredential: sc.Discoverable,
 			RpID:                 sc.RPID,
 			UserHandle:           encodeCDPField(sc.UserID),
-			SignCount:            int(sc.SignCount),
+			SignCount:            int64(sc.SignCount),
 		}
 		encodedKey := encodeCDPSecret(pkcs8Key)
 		setErr := cdpCred.SetPrivateKey(encodedKey)
@@ -1689,6 +1807,10 @@ func (d *fido2Device) syncCredentialsToCDPVia(ctx context.Context, syncer creden
 		if err := syncer.SyncCredentials(ctx, cdpCreds); err != nil {
 			d.logger.Warn("CDP credential sync failed",
 				slog.String("error", err.Error()))
+		}
+		for i := range cdpCreds {
+			// An empty key only destroys the old one, which cannot fail.
+			_ = cdpCreds[i].SetPrivateKey(nil)
 		}
 	}
 
@@ -1745,9 +1867,7 @@ func createFIDO2Storage(cfg *FIDO2Config, logger *slog.Logger) (authenticator.St
 		// go-qrdb's barrier is the only at-rest encryption in this stack;
 		// this file store has none. Warn once per store open rather than
 		// refusing or silently falling back.
-		logger.Warn("passkey store is unencrypted at rest: private keys are stored in plaintext",
-			slog.String("path", cfg.StoragePath),
-			slog.String("remedy", "run 'xkey barrier init' to encrypt the passkey store"))
+		warnFIDO2UnencryptedStore(cfg, logger)
 
 		return storage, nil
 
@@ -1760,48 +1880,88 @@ func createFIDO2Storage(cfg *FIDO2Config, logger *slog.Logger) (authenticator.St
 }
 
 // createBarrierStorage creates barrier-encrypted storage that reads the same
-// FIDO2 credentials as the GUI. It resolves the xkey home directory and
-// unseals the barrier through openBarrierBackend (barrier_store.go), the
-// same low-level unseal the oath/backup/device-sync commands use: a
-// tpm2-strategy barrier tries PCR-policy auto-unseal first (see `xkey
-// policy set-auto-unseal`), then a direct TPM unseal using cfg.TPMDevice;
-// every other strategy uses the password resolved below. The directory it
-// opened is recorded in cfg.barrierStoreDir, which describeStorage reports.
+// FIDO2 credentials as the GUI, over the barrier openFIDO2Barrier returns.
 func createBarrierStorage(cfg *FIDO2Config) (authenticator.StatefulCredentialStorage, error) {
-	// Resolve xkey home and data directory.
-	home, err := xhome.Resolve()
-	if err != nil {
-		return nil, &SentinelCauseError{Sentinel: ErrFIDO2BarrierUnsealFailed, Cause: err}
-	}
-	dataDir, err := home.EnsureDataDir()
-	if err != nil {
-		return nil, &SentinelCauseError{Sentinel: ErrFIDO2BarrierUnsealFailed, Cause: err}
-	}
-
-	// Resolve barrier password.
-	password := cfg.BarrierPassword
-	if password == "" && cfg.BarrierPasswordFile != "" {
-		raw, readErr := os.ReadFile(cfg.BarrierPasswordFile)
-		if readErr != nil {
-			return nil, &SentinelCauseError{Sentinel: ErrFIDO2BarrierPasswordRequired, Cause: readErr}
-		}
-		password = strings.TrimSpace(strings.SplitN(string(raw), "\n", 2)[0])
-	}
-
-	barrierBackend, err := openBarrierBackend(password, dataDir, cfg.TPMDevice)
-	if err != nil {
-		return nil, &SentinelCauseError{Sentinel: ErrFIDO2BarrierUnsealFailed, Cause: err}
-	}
-
-	// Create FIDO2 credential storage using the barrier backend.
-	// Prefix "fido2/xkey/" matches the GUI's storage namespace.
-	storage, err := authenticator.NewBackendStorage(barrierBackend, fido2BarrierKeyPrefix)
+	barrierBackend, err := openFIDO2Barrier(cfg)
 	if err != nil {
 		return nil, err
 	}
 
+	// Create FIDO2 credential storage using the barrier backend.
+	// Prefix "fido2/xkey/" matches the GUI's storage namespace.
+	return authenticator.NewBackendStorage(barrierBackend, fido2BarrierKeyPrefix)
+}
+
+// openFIDO2BarrierBackend unseals the barrier; a variable so tests can count
+// how often one daemon start does it.
+var openFIDO2BarrierBackend = openBarrierBackend
+
+// openFIDO2Barrier returns the unsealed barrier in the xkey data directory:
+// the one newFIDO2Device already opened, or else a newly opened one. It
+// unseals through openBarrierBackend (barrier_store.go), the same low-level
+// unseal the oath/backup/device-sync commands use: a tpm2-strategy barrier
+// tries the TPM auto-unseal policy first (see `xkey tpm policy
+// auto-unseal`), then a direct TPM unseal using cfg.TPMDevice; every other
+// strategy uses the password resolved below. The directory it opened is
+// recorded in cfg.barrierStoreDir, which describeStorage reports.
+//
+// It fails with ErrFIDO2BarrierPasswordRequired when the password file
+// cannot be read, and with ErrFIDO2BarrierUnsealFailed when the barrier does
+// not open. The caller must refuse to start on an error, never fall back to
+// memory.
+func openFIDO2Barrier(cfg *FIDO2Config) (xkms.StorageBackend, error) {
+	if cfg.barrier != nil {
+		return cfg.barrier, nil
+	}
+
+	dataDir, err := fido2BarrierDataDir()
+	if err != nil {
+		return nil, err
+	}
+
+	password, err := cfg.resolveBarrierPassword()
+	if err != nil {
+		return nil, err
+	}
+	barrierBackend, err := openFIDO2BarrierBackend(password, dataDir, cfg.TPMDevice)
+	if err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrFIDO2BarrierUnsealFailed, Cause: err}
+	}
 	cfg.barrierStoreDir = dataDir
-	return storage, nil
+	return barrierBackend, nil
+}
+
+// resolveBarrierPassword returns the configured barrier password: the one
+// from standard input or the environment, or else the first line of the
+// password file. The file is read once, because a pipe gives its content only
+// once. It fails with ErrFIDO2BarrierPasswordRequired when the file cannot be
+// read, and returns "" when no password is configured.
+func (c *FIDO2Config) resolveBarrierPassword() (string, error) {
+	if c.BarrierPassword != "" {
+		return c.BarrierPassword, nil
+	}
+	if c.barrierFilePassword == "" && c.BarrierPasswordFile != "" {
+		raw, err := os.ReadFile(c.BarrierPasswordFile)
+		if err != nil {
+			return "", &SentinelCauseError{Sentinel: ErrFIDO2BarrierPasswordRequired, Cause: err}
+		}
+		c.barrierFilePassword = strings.TrimSpace(strings.SplitN(string(raw), "\n", 2)[0])
+	}
+	return c.barrierFilePassword, nil
+}
+
+// fido2BarrierDataDir returns the directory of the barrier openFIDO2Barrier
+// opens, and creates it when it is missing.
+func fido2BarrierDataDir() (string, error) {
+	home, err := xhome.Resolve()
+	if err != nil {
+		return "", &SentinelCauseError{Sentinel: ErrFIDO2BarrierUnsealFailed, Cause: err}
+	}
+	dataDir, err := home.EnsureDataDir()
+	if err != nil {
+		return "", &SentinelCauseError{Sentinel: ErrFIDO2BarrierUnsealFailed, Cause: err}
+	}
+	return dataDir, nil
 }
 
 // createFIDO2UserPresenceHandler creates the appropriate user presence handler.
@@ -2036,37 +2196,14 @@ func createFIDO2XKMSSoftwareKeyBackend(cfg *FIDO2Config, logger *slog.Logger) (k
 	return adapter, nil
 }
 
-// openFIDO2BarrierKeyStorage unseals the barrier in the xkey data directory
-// and returns it namespaced by prefix. Both key backends that keep keys
-// behind the barrier open it here, so they fail with the same errors:
-// ErrFIDO2BarrierPasswordRequired when the password file cannot be read,
-// ErrFIDO2BarrierUnsealFailed when the barrier does not open. The caller
-// must refuse to start on an error, never fall back to memory.
+// openFIDO2BarrierKeyStorage returns the barrier openFIDO2Barrier opens,
+// namespaced by prefix. Both key backends that keep keys behind the barrier
+// use it, so they fail with the same errors.
 func openFIDO2BarrierKeyStorage(cfg *FIDO2Config, prefix string) (xkms.StorageBackend, error) {
-	home, err := xhome.Resolve()
+	barrierBackend, err := openFIDO2Barrier(cfg)
 	if err != nil {
-		return nil, errors.Join(ErrFIDO2BackendCreationFailed, err)
+		return nil, err
 	}
-	dataDir, err := home.EnsureDataDir()
-	if err != nil {
-		return nil, errors.Join(ErrFIDO2BackendCreationFailed, err)
-	}
-
-	// Resolve barrier password exactly as createBarrierStorage does.
-	password := cfg.BarrierPassword
-	if password == "" && cfg.BarrierPasswordFile != "" {
-		raw, readErr := os.ReadFile(cfg.BarrierPasswordFile)
-		if readErr != nil {
-			return nil, &SentinelCauseError{Sentinel: ErrFIDO2BarrierPasswordRequired, Cause: readErr}
-		}
-		password = strings.TrimSpace(strings.SplitN(string(raw), "\n", 2)[0])
-	}
-
-	barrierBackend, err := openBarrierBackend(password, dataDir, cfg.TPMDevice)
-	if err != nil {
-		return nil, &SentinelCauseError{Sentinel: ErrFIDO2BarrierUnsealFailed, Cause: err}
-	}
-
 	keyStorage, err := xkms.NewStoragePrefixBackend(barrierBackend, prefix)
 	if err != nil {
 		return nil, errors.Join(ErrFIDO2BackendCreationFailed, err)
@@ -2092,32 +2229,138 @@ func openFIDO2TPMKeyStorage(cfg *FIDO2Config) (xkms.StorageBackend, error) {
 // backend and storage type can still sign after the daemon stops. A passkey
 // lasts only when both its record and its private key last. The record lasts
 // with file and barrier storage. A software or tpm2 key lasts only with
-// barrier storage; a phone key stays on the phone.
-func fido2PasskeysOutlastProcess(backend string, storage FIDO2StorageType) bool {
-	switch storage {
+// barrier storage; a phone key stays on the phone. With --cdp the browser
+// makes the passkeys, and the next start gives it back the stored ones.
+func fido2PasskeysOutlastProcess(cfg *FIDO2Config) bool {
+	switch cfg.StorageType {
 	case FIDO2StorageTypeBarrier:
 		return true
 	case FIDO2StorageTypeFile:
-		return backend == "phone"
+		return cfg.CDPEnabled || cfg.Backend == "phone"
 	default:
 		return false
 	}
 }
 
+// fido2BarrierRemedy says how to use the barrier that the command in the setup
+// field makes. That barrier keeps passkeys with every key backend.
+const fido2BarrierRemedy = "run the command in setup once, then start with --storage barrier " +
+	"--barrier-password-file FILE and the other options as they are"
+
+// fido2BarrierHomeName is the xkey home, inside the user's own one, of a
+// barrier that the default data directory has no place for.
+const fido2BarrierHomeName = "passkeys"
+
+// storageEngineMarker is the file the storage engine puts into a directory it
+// has made a store in.
+const storageEngineMarker = ".qrdb-file-format"
+
+// fido2BarrierPlan says how the operator gets the barrier openFIDO2Barrier
+// opens.
+//
+// Both fields can be copied from the log line as they stand: they are log
+// fields of their own, and a path is in single quotes, because a log handler
+// escapes double quotes and backslashes. A path that has a single quote, a
+// double quote or a backslash still needs the decoded value of the field.
+type fido2BarrierPlan struct {
+	setup       string // the command that makes the barrier
+	environment string // the variables to start the daemon with, "" for none
+}
+
+// planFIDO2Barrier returns a setup that works in the present state of the xkey
+// home. The setup names the software strategy because the daemon opens the
+// barrier with a password, and a TPM barrier does not open with one. It names
+// the directory because the daemon looks in the data directory under the xkey
+// home and nowhere else, while barrier init follows XKEY_DATA_DIR and the
+// data_dir setting first. Without an xkey home it names no directory; neither
+// command can use the home then.
+//
+// The storage engine takes only its own directory or an empty one, and the
+// daemon keeps other files in the default data directory, with every storage.
+// The barrier then gets an xkey home of its own, and the variables leave the
+// rest of the daemon where it is: its data directory and its socket.
+func planFIDO2Barrier() fido2BarrierPlan {
+	const command = "xkey barrier init --strategy software"
+	home, err := xhome.Resolve()
+	if err != nil {
+		return fido2BarrierPlan{setup: command}
+	}
+	daemonDir, elsewhere := dataDirOverride("")
+	if !elsewhere {
+		daemonDir = home.DataDir()
+	}
+	var environment string
+	if !barrierInitWorksIn(home.DataDir(), elsewhere) {
+		home = &xhome.Home{Root: filepath.Join(home.Root, fido2BarrierHomeName)}
+		if abs, err := filepath.Abs(daemonDir); err == nil {
+			daemonDir = abs
+		}
+		environment = xhome.EnvHome + "=" + shellquote.SingleQuote(home.Root) +
+			" XKEY_DATA_DIR=" + shellquote.SingleQuote(daemonDir)
+		if socket := ipc.DefaultSocketPath(); socket != "" {
+			environment += " " + ipc.EnvSocketPath + "=" + shellquote.SingleQuote(socket)
+		}
+	}
+	return fido2BarrierPlan{
+		setup:       command + " --data-dir " + shellquote.SingleQuote(home.DataDir()),
+		environment: environment,
+	}
+}
+
+// barrierInitWorksIn reports whether `xkey barrier init` can use dir, also
+// after the daemon has run: the directory is a store of the storage engine
+// already, or it is empty and stays so because the daemon keeps its files
+// elsewhere.
+func barrierInitWorksIn(dir string, daemonElsewhere bool) bool {
+	if _, err := os.Stat(filepath.Join(dir, storageEngineMarker)); err == nil {
+		return true
+	}
+	entries, err := os.ReadDir(dir)
+	return daemonElsewhere && len(entries) == 0 && (err == nil || errors.Is(err, os.ErrNotExist))
+}
+
+// attrs returns the log fields of the plan. The remedy field has the start
+// options, between before and after.
+func (p fido2BarrierPlan) attrs(backend, before, after string) []any {
+	remedy := before + fido2BarrierRemedy
+	attrs := []any{slog.String("setup", p.setup)}
+	if p.environment != "" {
+		remedy += ", with the variables in environment set"
+		if backend == "phone" {
+			remedy += "; the phone pairing is not in that home, so run xkey device pair with them set first"
+		}
+		attrs = append(attrs, slog.String("environment", p.environment))
+	}
+	return append(attrs, slog.String("remedy", remedy+after))
+}
+
+// warnFIDO2UnencryptedStore logs that the file store in cfg has no at-rest
+// encryption and how to encrypt new passkeys. The barrier alone changes
+// nothing: the daemon writes to it only with the start options, and nothing
+// moves the passkeys of the file store.
+func warnFIDO2UnencryptedStore(cfg *FIDO2Config, logger *slog.Logger) {
+	logger.Warn("passkey store is unencrypted at rest: private keys are stored in plaintext",
+		append([]any{slog.String("path", cfg.StoragePath)}, planFIDO2Barrier().attrs(cfg.Backend,
+			"to encrypt new passkeys, ",
+			"; passkeys already on disk stay there as they are, and no command moves them to the barrier: "+
+				"register them again")...)...)
+}
+
 // warnFIDO2SessionOnlyPasskeys logs one warning when passkeys made with cfg
 // are lost when the daemon stops, naming the option that keeps them.
 func warnFIDO2SessionOnlyPasskeys(cfg *FIDO2Config, logger *slog.Logger) {
-	if fido2PasskeysOutlastProcess(cfg.Backend, cfg.StorageType) {
+	if fido2PasskeysOutlastProcess(cfg) {
 		return
 	}
-	remedy := "use --storage barrier to keep them (needs 'xkey barrier init')"
+	after := ""
 	if cfg.Backend == "phone" {
-		remedy = "use --storage barrier (needs 'xkey barrier init') or --storage file to keep them"
+		after = ", or use --storage file"
 	}
 	logger.Warn("passkeys last for this session only: they stop working when this process stops",
-		slog.String("backend", cfg.Backend),
-		slog.String("storage", string(cfg.StorageType)),
-		slog.String("remedy", remedy))
+		append([]any{
+			slog.String("backend", cfg.Backend),
+			slog.String("storage", string(cfg.StorageType)),
+		}, planFIDO2Barrier().attrs(cfg.Backend, "to keep them, ", after)...)...)
 }
 
 // newFIDO2TPM2Backend builds the go-xkms TPM2 backend over the opened TPM; a
