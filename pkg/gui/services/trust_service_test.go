@@ -32,6 +32,7 @@ import (
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/config"
+	xkeytrust "github.com/automate-the-things/go-xkey/pkg/truststore"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
 )
@@ -41,7 +42,7 @@ import (
 func newTestFileStore(t *testing.T) truststore.TrustStore {
 	t.Helper()
 	dir := t.TempDir()
-	store, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: dir})
+	store, err := xkeytrust.Open(dir)
 	require.NoError(t, err, "NewFileStore must succeed with temp directory")
 	return store
 }
@@ -1437,13 +1438,13 @@ func TestTrustService_SetCertificatePurpose_Success(t *testing.T) {
 
 func TestTrustService_SetCertificatePurpose_KeepsOtherProcessChanges(t *testing.T) {
 	dir := t.TempDir()
-	store, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: dir})
+	store, err := xkeytrust.Open(dir)
 	require.NoError(t, err)
 	defer store.Close()
 	svc := NewTrustService(store)
 	fp := seedAndGetFingerprint(t, svc)
 
-	other, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: dir})
+	other, err := xkeytrust.Open(dir)
 	require.NoError(t, err)
 	defer other.Close()
 	require.NoError(t, other.SetTags(fp, []string{"from-cli"}))
@@ -1545,7 +1546,9 @@ type failingPurposeStore struct {
 func (f *failingPurposeStore) SetPurpose(string, truststore.CertPurpose) error { return f.err }
 
 func TestTrustService_SetCertificatePurpose_FailedWriteIsRecorded(t *testing.T) {
-	store := &failingPurposeStore{TrustStore: newTestFileStore(t), err: errors.New("disk full")}
+	raw, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: t.TempDir()})
+	require.NoError(t, err)
+	store := &failingPurposeStore{TrustStore: raw, err: errors.New("disk full")}
 	defer store.Close()
 	svc := NewTrustService(store)
 	fp := seedAndGetFingerprint(t, svc)
@@ -1566,7 +1569,7 @@ func TestTrustService_SetCertificatePurpose_FailedWriteIsRecorded(t *testing.T) 
 
 func TestTrustService_SetCertificatePurpose_StaleExpectedPurpose(t *testing.T) {
 	dir := t.TempDir()
-	store, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: dir})
+	store, err := xkeytrust.Open(dir)
 	require.NoError(t, err)
 	defer store.Close()
 	svc := NewTrustService(store)
@@ -1576,7 +1579,7 @@ func TestTrustService_SetCertificatePurpose_StaleExpectedPurpose(t *testing.T) {
 	mutations := 0
 	svc.SetOnMutate(func() { mutations++ })
 
-	other, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: dir})
+	other, err := xkeytrust.Open(dir)
 	require.NoError(t, err)
 	defer other.Close()
 	require.NoError(t, other.SetPurpose(fp, truststore.PurposeSynced))
@@ -1597,7 +1600,7 @@ func TestTrustService_SetCertificatePurpose_Overlapping(t *testing.T) {
 	logger := &recordingAuditLogger{}
 	services := make([]*TrustService, 2)
 	for i := range services {
-		store, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: dir})
+		store, err := xkeytrust.Open(dir)
 		require.NoError(t, err)
 		defer store.Close()
 		services[i] = NewTrustService(store)
@@ -1637,12 +1640,12 @@ func TestTrustService_SetCertificatePurpose_Overlapping(t *testing.T) {
 // than a purpose change does not undo a purpose set through another store.
 func TestTrustService_WritesKeepOtherProcessChanges(t *testing.T) {
 	dir := t.TempDir()
-	store, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: dir})
+	store, err := xkeytrust.Open(dir)
 	require.NoError(t, err)
 	defer store.Close()
 	svc := NewTrustService(store)
 	fp := seedAndGetFingerprint(t, svc)
-	other, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: dir})
+	other, err := xkeytrust.Open(dir)
 	require.NoError(t, err)
 	defer other.Close()
 	require.NoError(t, other.SetPurpose(fp, truststore.PurposeSynced))
@@ -1660,13 +1663,22 @@ func TestTrustService_WritesKeepOtherProcessChanges(t *testing.T) {
 // directory "xkey trust" uses.
 func TestTrustService_LocksTheDefaultStoreFiles(t *testing.T) {
 	t.Setenv(xhome.EnvHome, t.TempDir())
-	dir := trustStoreDir()
-	require.NotEmpty(t, dir)
-	store, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: dir})
+	home, err := xhome.Resolve()
 	require.NoError(t, err)
-	defer store.Close()
+	dir := filepath.Join(home.DataDir(), "trust")
+	raw, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: dir})
+	require.NoError(t, err)
+	defer raw.Close()
+	svc := NewTrustService(raw)
+	// The directory was fixed when the store was set.
+	other := t.TempDir()
+	t.Setenv(xhome.EnvHome, other)
 
-	seedAndGetFingerprint(t, NewTrustService(store))
+	seedAndGetFingerprint(t, svc)
+
+	entries, err := os.ReadDir(other)
+	require.NoError(t, err)
+	assert.Empty(t, entries)
 
 	assert.FileExists(t, filepath.Join(dir, ".lock"))
 }

@@ -39,6 +39,7 @@ import (
 
 	"github.com/automate-the-things/go-xkey/pkg/serverregistry"
 	"github.com/automate-the-things/go-xkey/pkg/tokenstore"
+	xkeytrust "github.com/automate-the-things/go-xkey/pkg/truststore"
 	"github.com/jeremyhahn/go-xkms/sdk/go/oidc"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
 )
@@ -201,9 +202,7 @@ func TestFCP5_ListAvailableTokens_Closed(t *testing.T) {
 
 func TestFCP5_TrustService_ExportBrowserTrustBundle_Success(t *testing.T) {
 	tmpDir := t.TempDir()
-	store, err := truststore.NewFileStore(&truststore.FileStoreConfig{
-		BaseDir: filepath.Join(tmpDir, "trust"),
-	})
+	store, err := xkeytrust.Open(filepath.Join(tmpDir, "trust"))
 	require.NoError(t, err)
 	defer store.Close()
 
@@ -235,9 +234,7 @@ func TestFCP5_TrustService_ExportBrowserTrustBundle_Success(t *testing.T) {
 
 func TestFCP5_TrustService_ExportBrowserTrustBundle_NoCerts(t *testing.T) {
 	tmpDir := t.TempDir()
-	store, err := truststore.NewFileStore(&truststore.FileStoreConfig{
-		BaseDir: filepath.Join(tmpDir, "trust"),
-	})
+	store, err := xkeytrust.Open(filepath.Join(tmpDir, "trust"))
 	require.NoError(t, err)
 	defer store.Close()
 
@@ -256,9 +253,7 @@ func TestFCP5_TrustService_ExportBrowserTrustBundle_NilStore(t *testing.T) {
 
 func TestFCP5_TrustService_ExportBrowserTrustBundle_BootstrapCA(t *testing.T) {
 	tmpDir := t.TempDir()
-	store, err := truststore.NewFileStore(&truststore.FileStoreConfig{
-		BaseDir: filepath.Join(tmpDir, "trust"),
-	})
+	store, err := xkeytrust.Open(filepath.Join(tmpDir, "trust"))
 	require.NoError(t, err)
 	defer store.Close()
 
@@ -276,9 +271,7 @@ func TestFCP5_TrustService_ExportBrowserTrustBundle_BootstrapCA(t *testing.T) {
 
 func TestFCP5_TrustService_GetBrowserBundleStatus_NoBundle(t *testing.T) {
 	tmpDir := t.TempDir()
-	store, err := truststore.NewFileStore(&truststore.FileStoreConfig{
-		BaseDir: filepath.Join(tmpDir, "trust"),
-	})
+	store, err := xkeytrust.Open(filepath.Join(tmpDir, "trust"))
 	require.NoError(t, err)
 	defer store.Close()
 
@@ -289,9 +282,7 @@ func TestFCP5_TrustService_GetBrowserBundleStatus_NoBundle(t *testing.T) {
 
 func TestFCP5_TrustService_GetBrowserBundleStatus_WithBundle(t *testing.T) {
 	tmpDir := t.TempDir()
-	store, err := truststore.NewFileStore(&truststore.FileStoreConfig{
-		BaseDir: filepath.Join(tmpDir, "trust"),
-	})
+	store, err := xkeytrust.Open(filepath.Join(tmpDir, "trust"))
 	require.NoError(t, err)
 	defer store.Close()
 
@@ -314,9 +305,7 @@ func TestFCP5_TrustService_GetBrowserBundleStatus_WithBundle(t *testing.T) {
 
 func TestFCP5_TrustService_GetBrowserBundleStatus_Stale(t *testing.T) {
 	tmpDir := t.TempDir()
-	store, err := truststore.NewFileStore(&truststore.FileStoreConfig{
-		BaseDir: filepath.Join(tmpDir, "trust"),
-	})
+	store, err := xkeytrust.Open(filepath.Join(tmpDir, "trust"))
 	require.NoError(t, err)
 	defer store.Close()
 
@@ -345,9 +334,7 @@ func TestFCP5_TrustService_GetBrowserBundleStatus_Stale(t *testing.T) {
 
 func TestFCP5_TrustService_GetBrowserBundleStatus_NoManifest(t *testing.T) {
 	tmpDir := t.TempDir()
-	store, err := truststore.NewFileStore(&truststore.FileStoreConfig{
-		BaseDir: filepath.Join(tmpDir, "trust"),
-	})
+	store, err := xkeytrust.Open(filepath.Join(tmpDir, "trust"))
 	require.NoError(t, err)
 	defer store.Close()
 
@@ -363,9 +350,7 @@ func TestFCP5_TrustService_GetBrowserBundleStatus_NoManifest(t *testing.T) {
 
 func TestFCP5_TrustService_GetBrowserBundleStatus_CorruptManifest(t *testing.T) {
 	tmpDir := t.TempDir()
-	store, err := truststore.NewFileStore(&truststore.FileStoreConfig{
-		BaseDir: filepath.Join(tmpDir, "trust"),
-	})
+	store, err := xkeytrust.Open(filepath.Join(tmpDir, "trust"))
 	require.NoError(t, err)
 	defer store.Close()
 
@@ -731,9 +716,7 @@ func TestFCP5_NewAPIExplorerService_NilTrustStore(t *testing.T) {
 
 func TestFCP5_TrustService_EligibleFingerprints_WithCerts(t *testing.T) {
 	tmpDir := t.TempDir()
-	store, err := truststore.NewFileStore(&truststore.FileStoreConfig{
-		BaseDir: filepath.Join(tmpDir, "trust"),
-	})
+	store, err := xkeytrust.Open(filepath.Join(tmpDir, "trust"))
 	require.NoError(t, err)
 	defer store.Close()
 

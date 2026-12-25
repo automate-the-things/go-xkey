@@ -407,26 +407,16 @@ func trustStoreDir() (string, error) {
 // openTrustStore creates a FileStore at the directory trustStoreDir
 // resolves. The store constructor creates the directory on open for every
 // caller, so read and write commands share this one creating opener.
-func openTrustStore() (*truststore.FileStore, error) {
+func openTrustStore() (*xkeytrust.Store, error) {
 	storePath, err := trustStoreDir()
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrTrustStoreOpen, Cause: err}
 	}
-	store, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: storePath})
+	store, err := xkeytrust.Open(storePath)
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrTrustStoreOpen, Cause: err}
 	}
 	return store, nil
-}
-
-// updateTrustStore runs fn, which changes store as openTrustStore opened it,
-// apart from every other writer of the same files, the GUI included.
-func updateTrustStore(store truststore.TrustStore, fn func() error) error {
-	dir, err := trustStoreDir()
-	if err != nil {
-		return err
-	}
-	return xkeytrust.Update(store, dir, fn)
 }
 
 // trustRootClient is a TrustRootService the caller closes: the xkmsd client
@@ -467,7 +457,7 @@ var openLocalTrustRoots = func(ctx context.Context) (trustRootClient, error) {
 // closes both.
 type localTrustRoots struct {
 	*sdkembedded.Transport
-	store *truststore.FileStore
+	store *xkeytrust.Store
 }
 
 // Close closes the transport and the store under it.
@@ -480,7 +470,7 @@ func (l *localTrustRoots) Close() error {
 // embedded XKMSServicer is nil, and the trust commands call nothing else.
 type fileTrustRootServicer struct {
 	sdkembedded.XKMSServicer
-	store *truststore.FileStore
+	store *xkeytrust.Store
 }
 
 // TrustRootList lists the local roots, sorted by subject, optionally only
@@ -539,11 +529,8 @@ func (s *fileTrustRootServicer) TrustRootImport(_ context.Context, req *transpor
 			}
 		}
 	}
-	var result truststore.ImportResult
-	if err := updateTrustStore(s.store, func() (importErr error) {
-		result, importErr = s.store.ImportPEM([]byte(req.PEM), opts)
-		return importErr
-	}); err != nil {
+	result, err := s.store.ImportPEM([]byte(req.PEM), opts)
+	if err != nil {
 		return nil, err
 	}
 	return &transport.TrustRootImportResponse{Added: result.Added, Skipped: result.Skipped}, nil
@@ -555,9 +542,7 @@ func (s *fileTrustRootServicer) TrustRootQuarantine(_ context.Context, req *tran
 	if err != nil {
 		return nil, err
 	}
-	if err := updateTrustStore(s.store, func() error {
-		return s.store.SetPurpose(req.Fingerprint, truststore.PurposeSynced)
-	}); err != nil {
+	if err := s.store.SetPurpose(req.Fingerprint, truststore.PurposeSynced); err != nil {
 		return nil, err
 	}
 	root := s.trustRoot(cert, false)
@@ -569,7 +554,7 @@ func (s *fileTrustRootServicer) TrustRootRemove(_ context.Context, req *transpor
 	if _, err := s.certificate(req); err != nil {
 		return err
 	}
-	return updateTrustStore(s.store, func() error { return s.store.RemoveCertificate(req.Fingerprint) })
+	return s.store.RemoveCertificate(req.Fingerprint)
 }
 
 // certificate returns the local certificate whose full fingerprint is
@@ -1060,7 +1045,7 @@ func runTrustClassify(cmd *cobra.Command, args []string) (err error) {
 		}
 	}()
 
-	if err := updateTrustStore(store, func() error { return store.SetPurpose(fingerprint, purpose) }); err != nil {
+	if err := store.SetPurpose(fingerprint, purpose); err != nil {
 		return &SentinelCauseError{Sentinel: ErrTrustClassifyFailed, Cause: err}
 	}
 
@@ -1121,7 +1106,7 @@ func runTrustInstall(cmd *cobra.Command, args []string) (err error) {
 	}
 
 	// Track the installation status in the trust store metadata.
-	if err := updateTrustStore(store, func() error { return store.SetSystemInstalled(fingerprint, true) }); err != nil {
+	if err := store.SetSystemInstalled(fingerprint, true); err != nil {
 		return &DetailError{Err: ErrTrustInstallFailed, Detail: fmt.Sprintf(": failed to update metadata: %v", err)}
 	}
 
@@ -1172,7 +1157,7 @@ func runTrustUninstall(cmd *cobra.Command, args []string) (err error) {
 	}
 
 	// Update the installation status in the trust store metadata.
-	if err := updateTrustStore(store, func() error { return store.SetSystemInstalled(fingerprint, false) }); err != nil {
+	if err := store.SetSystemInstalled(fingerprint, false); err != nil {
 		return &DetailError{Err: ErrTrustUninstallFailed, Detail: fmt.Sprintf(": failed to update metadata: %v", err)}
 	}
 
@@ -1229,11 +1214,8 @@ func runTrustBootstrap(cmd *cobra.Command, args []string) (err error) {
 	// Report skips for the same reason `trust add` does: re-running a
 	// bootstrap against an already-trusted CA is the common case, and
 	// "imported: 0" on its own reads as a failure.
-	var result truststore.ImportResult
-	if err := updateTrustStore(store, func() (importErr error) {
-		result, importErr = store.ImportPEM(resp.PEM, truststore.BootstrapImportOptions(bootstrapServer(autoCfg)))
-		return importErr
-	}); err != nil {
+	result, err := store.ImportPEM(resp.PEM, truststore.BootstrapImportOptions(bootstrapServer(autoCfg)))
+	if err != nil {
 		return &SentinelCauseError{Sentinel: ErrTrustAddFailed, Cause: err}
 	}
 

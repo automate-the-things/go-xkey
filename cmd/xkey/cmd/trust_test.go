@@ -976,16 +976,18 @@ func TestTrustWrites_ShareTheStoreLock(t *testing.T) {
 	assert.FileExists(t, filepath.Join(dir, ".lock"))
 }
 
-func TestUpdateTrustStore_UnresolvableHomeErrors(t *testing.T) {
+// TestTrustWrites_KeepTheDirectoryOfTheStore verifies that a store opened
+// before the configured path changed still locks the files it writes.
+func TestTrustWrites_KeepTheDirectoryOfTheStore(t *testing.T) {
 	servicer := newFileTrustServicer(t)
-	viper.Set("trust.store_path", "")
-	isolateDataDirSources(t)
-	unresolvableXKeyHome(t)
+	dir := viper.GetString("trust.store_path")
+	other := t.TempDir()
+	viper.Set("trust.store_path", other)
 
-	require.Error(t, updateTrustStore(servicer.store, func() error {
-		t.Error("the change ran")
-		return nil
-	}))
+	require.NoError(t, servicer.store.AddCertificate(generateTrustTestCert(t)))
+
+	assert.FileExists(t, filepath.Join(dir, ".lock"))
+	assert.NoFileExists(t, filepath.Join(other, ".lock"))
 }
 
 func TestRunTrustClassify_InvalidPurpose(t *testing.T) {

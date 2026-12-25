@@ -11,13 +11,13 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// Package truststore holds the write operations that the CLI and the GUI share
-// on one trust store, so that writers in two processes do not overlap.
+// Package truststore opens the trust store that the CLI and the GUI share, so
+// that every writer, in this process or another, takes its turn.
 package truststore
 
 import (
+	"crypto/x509"
 	"errors"
-	"io/fs"
 	"path/filepath"
 	"sync"
 
@@ -27,53 +27,174 @@ import (
 // lockName is the lock file inside the directory of a file store.
 const lockName = ".lock"
 
+var (
+	// ErrNoDirectory indicates a file store that was shared without the
+	// directory of its files, so its lock cannot be taken.
+	ErrNoDirectory = errors.New("truststore: the directory of the file store is not known")
+
+	// ErrLock indicates that the lock of a file store cannot be taken.
+	ErrLock = errors.New("truststore: cannot lock the trust store")
+
+	// ErrNoTLSRoots indicates a store that cannot list its TLS roots.
+	ErrNoTLSRoots = errors.New("truststore: the store does not list TLS roots")
+)
+
 // processMu serialises the writers of this process, whatever their store.
 var processMu sync.Mutex
 
-// Update runs fn, which reads and changes store, while no other caller of
-// Update on the same files runs. The store is reloaded first: it writes its
-// whole index back, so a stale cache would undo what another process changed.
-//
-// dir is the directory of the files of a file store. An empty dir, or one that
-// does not exist, has no other writer; other kinds of store are locked in this
-// process only. fn must not call Update.
-func Update(store truststore.TrustStore, dir string, fn func() error) (err error) {
+// Store is a trust store whose every write is one locked update of a store
+// that was just reloaded. The underlying store writes its whole index back
+// from its cache, so a write through a store opened earlier would otherwise
+// undo what another writer changed since.
+type Store struct {
+	raw truststore.TrustStore
+	// dir holds the files of raw. Only a file store has it.
+	dir string
+}
+
+var _ truststore.TrustStore = (*Store)(nil)
+
+// Open opens the file store in dir, which it creates when it is missing.
+func Open(dir string) (*Store, error) {
+	raw, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: dir})
+	if err != nil {
+		return nil, err
+	}
+	return &Store{raw: raw, dir: dir}, nil
+}
+
+// Share returns store with locked writes. dir is the directory of a file
+// store; without it that store refuses every write. Another kind of store has
+// no files to lock, so its writers take turns within this process only.
+func Share(store truststore.TrustStore, dir string) *Store {
+	if shared, ok := store.(*Store); ok {
+		return shared
+	}
+	return &Store{raw: store, dir: dir}
+}
+
+// Update runs fn while no other writer of the same store runs, and hands it
+// the store that was just reloaded. fn changes only that store: a write through
+// s would wait for itself. When fn fails the store is reloaded, so its cache
+// keeps nothing that was never saved.
+func (s *Store) Update(fn func(store truststore.TrustStore) error) (err error) {
 	processMu.Lock()
 	defer processMu.Unlock()
 
-	if _, ok := store.(*truststore.FileStore); ok && dir != "" {
-		unlock, lockErr := lockFile(filepath.Join(dir, lockName))
-		switch {
-		case lockErr == nil:
-			defer func() { err = errors.Join(err, unlock()) }()
-		case !errors.Is(lockErr, fs.ErrNotExist):
-			return lockErr
+	if _, ok := s.raw.(*truststore.FileStore); ok {
+		if s.dir == "" {
+			return ErrNoDirectory
 		}
+		unlock, lockErr := lockFile(filepath.Join(s.dir, lockName))
+		if lockErr != nil {
+			return errors.Join(ErrLock, lockErr)
+		}
+		defer func() {
+			if unlockErr := unlock(); unlockErr != nil {
+				err = errors.Join(err, unlockErr)
+			}
+		}()
 	}
-	if err := store.Reload(); err != nil {
+	if err := s.raw.Reload(); err != nil {
 		return err
 	}
-	return fn()
+	if err := fn(s.raw); err != nil {
+		if reloadErr := s.raw.Reload(); reloadErr != nil {
+			return errors.Join(err, reloadErr)
+		}
+		return err
+	}
+	return nil
 }
 
-// SetPurpose changes the purpose of a certificate as one Update. before, which
-// may be nil, gets the purpose the change replaces; its error stops the change.
-// When the write fails the store is reloaded, so its cache does not keep a
-// purpose that was never saved.
-func SetPurpose(store truststore.TrustStore, dir, fingerprint string, purpose truststore.CertPurpose, before func(old truststore.CertPurpose) error) error {
-	return Update(store, dir, func() error {
-		meta, err := store.Metadata(fingerprint)
-		if err != nil {
-			return err
-		}
-		if before != nil {
-			if err := before(meta.Purpose); err != nil {
-				return err
-			}
-		}
-		if err := store.SetPurpose(fingerprint, purpose); err != nil {
-			return errors.Join(err, store.Reload())
-		}
-		return nil
-	})
+// AddCertificate implements truststore.TrustStore as one Update.
+func (s *Store) AddCertificate(cert *x509.Certificate) error {
+	return s.Update(func(store truststore.TrustStore) error { return store.AddCertificate(cert) })
 }
+
+// AddCertificateWithOptions implements truststore.TrustStore as one Update.
+func (s *Store) AddCertificateWithOptions(cert *x509.Certificate, opts *truststore.AddCertificateOptions) error {
+	return s.Update(func(store truststore.TrustStore) error { return store.AddCertificateWithOptions(cert, opts) })
+}
+
+// AddPEM implements truststore.TrustStore as one Update.
+func (s *Store) AddPEM(pemData []byte) (added int, err error) {
+	err = s.Update(func(store truststore.TrustStore) (addErr error) {
+		added, addErr = store.AddPEM(pemData)
+		return addErr
+	})
+	return added, err
+}
+
+// ImportPEM implements truststore.TrustStore as one Update.
+func (s *Store) ImportPEM(pemData []byte, opts *truststore.AddCertificateOptions) (result truststore.ImportResult, err error) {
+	err = s.Update(func(store truststore.TrustStore) (importErr error) {
+		result, importErr = store.ImportPEM(pemData, opts)
+		return importErr
+	})
+	return result, err
+}
+
+// RemoveCertificate implements truststore.TrustStore as one Update.
+func (s *Store) RemoveCertificate(fingerprint string) error {
+	return s.Update(func(store truststore.TrustStore) error { return store.RemoveCertificate(fingerprint) })
+}
+
+// SetPurpose implements truststore.TrustStore as one Update.
+func (s *Store) SetPurpose(fingerprint string, purpose truststore.CertPurpose) error {
+	return s.Update(func(store truststore.TrustStore) error { return store.SetPurpose(fingerprint, purpose) })
+}
+
+// SetSource implements truststore.TrustStore as one Update.
+func (s *Store) SetSource(fingerprint, source string) error {
+	return s.Update(func(store truststore.TrustStore) error { return store.SetSource(fingerprint, source) })
+}
+
+// SetSystemInstalled implements truststore.TrustStore as one Update.
+func (s *Store) SetSystemInstalled(fingerprint string, installed bool) error {
+	return s.Update(func(store truststore.TrustStore) error { return store.SetSystemInstalled(fingerprint, installed) })
+}
+
+// SetTags implements truststore.TrustStore as one Update.
+func (s *Store) SetTags(fingerprint string, tags []string) error {
+	return s.Update(func(store truststore.TrustStore) error { return store.SetTags(fingerprint, tags) })
+}
+
+// Certificates implements truststore.TrustStore.
+func (s *Store) Certificates() ([]*x509.Certificate, error) { return s.raw.Certificates() }
+
+// CertificatesByPurpose implements truststore.TrustStore.
+func (s *Store) CertificatesByPurpose(purpose truststore.CertPurpose) ([]*x509.Certificate, error) {
+	return s.raw.CertificatesByPurpose(purpose)
+}
+
+// CertPool implements truststore.TrustStore.
+func (s *Store) CertPool() (*x509.CertPool, error) { return s.raw.CertPool() }
+
+// Contains implements truststore.TrustStore.
+func (s *Store) Contains(fingerprint string) (bool, error) { return s.raw.Contains(fingerprint) }
+
+// Count implements truststore.TrustStore.
+func (s *Store) Count() (int, error) { return s.raw.Count() }
+
+// Metadata implements truststore.TrustStore.
+func (s *Store) Metadata(fingerprint string) (*truststore.CertMetadata, error) {
+	return s.raw.Metadata(fingerprint)
+}
+
+// TLSRoots returns the certificates whose purpose allows a TLS anchor.
+func (s *Store) TLSRoots() ([]*x509.Certificate, error) {
+	lister, ok := s.raw.(interface {
+		TLSRoots() ([]*x509.Certificate, error)
+	})
+	if !ok {
+		return nil, ErrNoTLSRoots
+	}
+	return lister.TLSRoots()
+}
+
+// Reload implements truststore.TrustStore.
+func (s *Store) Reload() error { return s.raw.Reload() }
+
+// Close implements truststore.TrustStore.
+func (s *Store) Close() error { return s.raw.Close() }
