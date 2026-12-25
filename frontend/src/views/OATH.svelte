@@ -11,12 +11,12 @@
   import { mdiPlus, mdiNumeric, mdiDelete } from '$lib/utils/icons';
   import {
     oathState, oathAccounts, setAccounts, removeAccount,
-    startOATHTimer, stopOATHTimer, oathNow, secondsLeft
+    startOATHTimer, stopOATHTimer, oathNow, secondsLeft, isHOTP
   } from '$lib/stores/oath';
   import { addNotification } from '$lib/stores/notifications';
   import type { OATHAccount } from '$lib/stores/oath';
   import { isWailsAvailable, callBackend, callBackendWithError } from '$lib/api/backend';
-  import type { BackendOATHAccount, TOTPCode } from '$lib/api/backend';
+  import type { BackendOATHAccount, HOTPCode, TOTPCode } from '$lib/api/backend';
 
   let showAddDialog = false;
   let searchQuery = '';
@@ -31,7 +31,8 @@
   async function renewCodes(accounts: OATHAccount[], now: number): Promise<void> {
     if (!isWailsAvailable()) return;
     await Promise.all(accounts.map(async (account) => {
-      if (account.type.toLowerCase() !== 'totp') return;
+      // Making an HOTP code raises the counter, so only the user asks for one.
+      if (isHOTP(account)) return;
       const current = Math.floor(now / account.period);
       if (codePeriods[account.id] === current) return;
       codePeriods[account.id] = current;
@@ -84,6 +85,21 @@
       navigator.clipboard.writeText(code);
     }
     addNotification('success', 'Code copied to clipboard');
+  }
+
+  // The HOTP accounts whose next code is being made, by account ID.
+  let busy: Record<string, boolean> = {};
+
+  async function handleNextCode(accountId: string): Promise<void> {
+    if (busy[accountId]) return;
+    busy = { ...busy, [accountId]: true };
+    const { result, error } = await callBackendWithError<HOTPCode>('OATHService', 'GenerateHOTP', accountId);
+    busy = { ...busy, [accountId]: false };
+    if (error) {
+      addNotification('error', `Failed to generate code: ${error}`);
+    } else if (result) {
+      codes = { ...codes, [accountId]: result.code };
+    }
   }
 
   async function handleDelete(accountId: string): Promise<void> {
@@ -143,6 +159,8 @@
             code={codes[account.id] || ''}
             timeRemaining={secondsLeft(account.period, $oathNow)}
             period={account.period}
+            busy={busy[account.id] ?? false}
+            onNextCode={handleNextCode}
             onCopy={handleCopy}
             onDelete={handleDelete}
           />

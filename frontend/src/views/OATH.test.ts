@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom/vitest';
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/svelte';
+import { render, screen, fireEvent, waitFor, cleanup, within } from '@testing-library/svelte';
 import { get } from 'svelte/store';
 import OATH from './OATH.svelte';
 import { oathState, setAccounts } from '$lib/stores/oath';
@@ -130,6 +130,57 @@ describe('OATH view: codes', () => {
     finishFirst({ code: '000111', time_left: 1, period: 30, account_id: 'Short' });
     await vi.advanceTimersByTimeAsync(0);
     expect(cardOf('Short')).toHaveTextContent('123 456');
+  });
+});
+
+describe('OATH view: HOTP', () => {
+  it('makes one code for each click and shows no timer', async () => {
+    const oath = installMock([backendAccount('Timed'), backendAccount('Counted', { type: 'hotp', period: 0 })]);
+    render(OATH);
+    const timed = await findCard('Timed');
+    const counted = await findCard('Counted');
+    expect(within(timed).queryByRole('button', { name: 'Next code' })).toBeNull();
+    expect(timed.querySelector('.totp-timer')).not.toBeNull();
+    expect(counted.querySelector('.totp-timer')).toBeNull();
+    expect(counted).toHaveTextContent('--- ---');
+
+    await fireEvent.click(within(counted).getByRole('button', { name: 'Next code' }));
+    await waitFor(() => expect(counted).toHaveTextContent('654 321'));
+    expect(oath.GenerateHOTP.mock.calls).toEqual([['Counted']]);
+  });
+
+  it('never raises the counter from the timer', async () => {
+    vi.useFakeTimers({ now: 1_200_000_000 });
+    const oath = installMock([backendAccount('Counted', { type: 'hotp', period: 30 })]);
+    render(OATH);
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(screen.getByRole('button', { name: 'Next code' })).toBeInTheDocument();
+    expect(oath.GenerateHOTP).not.toHaveBeenCalled();
+    expect(oath.GenerateTOTP).not.toHaveBeenCalled();
+  });
+
+  it('takes no second click while a code is being made', async () => {
+    const oath = installMock([backendAccount('Counted', { type: 'hotp' })]);
+    let finish: (code: unknown) => void = () => {};
+    oath.GenerateHOTP.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    render(OATH);
+    const button = await screen.findByRole('button', { name: 'Next code' });
+    await fireEvent.click(button);
+    expect(button).toBeDisabled();
+    await fireEvent.click(button);
+
+    finish({ code: '654321', counter: 1, account_id: 'Counted' });
+    await waitFor(() => expect(button).toBeEnabled());
+    expect(oath.GenerateHOTP).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the error when no code was made', async () => {
+    const oath = installMock([backendAccount('Counted', { type: 'hotp' })]);
+    oath.GenerateHOTP.mockRejectedValue('counter not saved');
+    render(OATH);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Next code' }));
+    await waitFor(() => expect(errorMessages()).toEqual(['Failed to generate code: counter not saved']));
+    expect(await findCard('Counted')).toHaveTextContent('--- ---');
   });
 });
 
