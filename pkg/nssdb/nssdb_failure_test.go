@@ -116,6 +116,60 @@ func TestAddTrustedCA_TrustInsertFailure(t *testing.T) {
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrInsertTrust)
 	assert.False(t, errors.Is(err, ErrInsertCertificate), "the certificate insert must have succeeded before the trust insert collided")
+	assert.Zero(t, countRows(t, w.certDB, "nssPublic", "hex(a0) = '00000001'"), "a certificate without its trust object was left behind")
+}
+
+// TestAddTrustedCA_SignatureFailureLeavesNothing verifies that when a
+// signature in key4.db cannot be written, neither the certificate, nor its
+// trust object, nor an earlier signature stays.
+func TestAddTrustedCA_SignatureFailureLeavesNothing(t *testing.T) {
+	t.Parallel()
+
+	w, err := NewWriter(t.TempDir())
+	require.NoError(t, err)
+	defer func() { require.NoError(t, w.Close()) }()
+
+	_, err = w.keyDB.Exec(`CREATE TRIGGER refuse_fourth BEFORE INSERT ON metaData
+		WHEN (SELECT count(*) FROM metaData WHERE id LIKE 'sig%') >= 3
+		BEGIN SELECT RAISE(ABORT, 'insert refused'); END`)
+	require.NoError(t, err)
+
+	err = w.AddTrustedCA(testCA(t), "xkey Test CA")
+	assert.ErrorIs(t, err, ErrSignatureInsert)
+	assert.Zero(t, countRows(t, w.certDB, "nssPublic", "1"))
+	assert.Zero(t, countRows(t, w.keyDB, "metaData", "id LIKE 'sig%'"))
+}
+
+// TestAddTrustedCA_CommitFailureLeavesNothing verifies that when cert9.db
+// refuses the commit, the signatures already in key4.db are removed again. A
+// deferred foreign key makes the commit fail, and not an insert.
+func TestAddTrustedCA_CommitFailureLeavesNothing(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	w, err := NewWriter(dir)
+	require.NoError(t, err)
+
+	w.certDB.SetMaxOpenConns(1) // the pragma holds for one connection
+	for _, stmt := range []string{
+		"PRAGMA foreign_keys=ON",
+		"CREATE TABLE parent (id INTEGER PRIMARY KEY)",
+		"CREATE TABLE child (id REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)",
+		"CREATE TRIGGER orphan AFTER INSERT ON nssPublic BEGIN INSERT INTO child VALUES (1); END",
+	} {
+		_, err = w.certDB.Exec(stmt)
+		require.NoError(t, err, stmt)
+	}
+
+	err = w.AddTrustedCA(testCA(t), "xkey Test CA")
+	assert.ErrorIs(t, err, ErrCommitTx)
+	assert.Zero(t, countRows(t, w.keyDB, "metaData", "id LIKE 'sig%'"))
+	require.NoError(t, w.Close())
+
+	db, err := sql.Open("sqlite", filepath.Join(dir, cert9DBFile))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, db.Close()) }()
+	assert.Zero(t, countRows(t, db, "nssPublic", "1"))
 }
 
 // TestRemoveByPrefix_DatabaseFailure verifies removal failures are surfaced,

@@ -237,7 +237,7 @@ func (w *Writer) abandon(err error) error {
 
 // AddTrustedCA inserts a certificate object and a corresponding trust object
 // into cert9.db, then writes PBMAC1 signatures for the trust attributes
-// into key4.db metaData.
+// into key4.db metaData. When one of them cannot be written, none stays.
 func (w *Writer) AddTrustedCA(cert *x509.Certificate, label string) error {
 	if w.closed {
 		return ErrWriterClosed
@@ -262,19 +262,29 @@ func (w *Writer) AddTrustedCA(cert *x509.Certificate, label string) error {
 	certAttrs := w.buildCertAttrs(cert, label, serialDER)
 	trustAttrs := w.buildTrustAttrs(cert, serialDER)
 
-	// Insert certificate object into cert9.db.
-	if err := w.insertObject(w.certDB, "nssPublic", certID, certAttrs); err != nil {
+	// Both objects are in cert9.db: one transaction writes them, and it stays
+	// open until the signatures are in key4.db.
+	tx, err := w.certDB.Begin()
+	if err != nil {
 		return &DetailError{Err: ErrInsertCertificate, Detail: fmt.Sprintf(": %s", err)}
 	}
 
-	// Insert trust object into cert9.db.
-	if err := w.insertObject(w.certDB, "nssPublic", trustID, trustAttrs); err != nil {
-		return &DetailError{Err: ErrInsertTrust, Detail: fmt.Sprintf(": %s", err)}
+	if err := w.insertObject(tx, "nssPublic", certID, certAttrs); err != nil {
+		return errors.Join(&DetailError{Err: ErrInsertCertificate, Detail: fmt.Sprintf(": %s", err)}, tx.Rollback())
+	}
+
+	if err := w.insertObject(tx, "nssPublic", trustID, trustAttrs); err != nil {
+		return errors.Join(&DetailError{Err: ErrInsertTrust, Detail: fmt.Sprintf(": %s", err)}, tx.Rollback())
 	}
 
 	// Write PBMAC1 signatures for trust object attributes into key4.db.
 	if err := w.writeTrustSignatures(trustID, trustAttrs); err != nil {
-		return &DetailError{Err: ErrSignatureInsert, Detail: fmt.Sprintf(": %s", err)}
+		return errors.Join(&DetailError{Err: ErrSignatureInsert, Detail: fmt.Sprintf(": %s", err)}, tx.Rollback())
+	}
+
+	if err := tx.Commit(); err != nil {
+		// The signatures are in another file and need their own removal.
+		return errors.Join(&DetailError{Err: ErrCommitTx, Detail: fmt.Sprintf(": cert9.db: %s", err)}, w.removeSignatures(trustID))
 	}
 
 	return nil
@@ -595,10 +605,15 @@ var (
 	}
 )
 
+// sqlExecer is the part of *sql.DB and *sql.Tx that writes need.
+type sqlExecer interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
 // insertObject inserts a row into the specified table with the given ID and
 // attribute column values. The table and every column name must be in
 // insertTables / insertColumns; the values are bound parameters.
-func (w *Writer) insertObject(db *sql.DB, table string, id int64, attrs map[string][]byte) error {
+func (w *Writer) insertObject(db sqlExecer, table string, id int64, attrs map[string][]byte) error {
 	if !insertTables[table] {
 		return fmt.Errorf("nssdb: insert into unknown table %q", table)
 	}
@@ -822,8 +837,21 @@ func tripleDESCipher(intermediateKey, params []byte) (cipher.Block, []byte, erro
 // the trust attributes NSS verifies on a trust object. NSS only checks the
 // CKA_TRUST_* and CKA_CERT_*_HASH attribute signatures; signing the
 // structural attributes (CLASS/TOKEN/PRIVATE/LABEL/ISSUER/SERIAL/OVERRIDE)
-// just adds noise to metaData. We match what certutil writes.
+// just adds noise to metaData. We match what certutil writes. One transaction
+// writes all signatures or none.
 func (w *Writer) writeTrustSignatures(trustID int64, attrs map[string][]byte) error {
+	tx, err := w.keyDB.Begin()
+	if err != nil {
+		return err
+	}
+	if err := w.insertSignatures(tx, trustID, attrs); err != nil {
+		return errors.Join(err, tx.Rollback())
+	}
+	return tx.Commit()
+}
+
+// insertSignatures inserts the signatures of writeTrustSignatures through db.
+func (w *Writer) insertSignatures(db sqlExecer, trustID int64, attrs map[string][]byte) error {
 	for attrName, attrValue := range attrs {
 		attrType, err := parseAttrHex(attrName)
 		if err != nil {
@@ -844,7 +872,7 @@ func (w *Writer) writeTrustSignatures(trustID int64, attrs map[string][]byte) er
 		// silently ignores the signature, treats the trust attribute as
 		// untrusted, and certutil -L shows the cert with ",," trust flags.
 		sigID := fmt.Sprintf("sig_cert_%x_%x", trustID, attrType)
-		_, err = w.keyDB.Exec(
+		_, err = db.Exec(
 			"INSERT OR REPLACE INTO metaData (id, item1, item2) VALUES (?, ?, NULL)",
 			sigID, sigBlob,
 		)
