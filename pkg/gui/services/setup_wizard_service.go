@@ -595,6 +595,16 @@ func (s *SetupWizardService) runSetupTPMProvisioning(
 	return nil
 }
 
+// checkVolumeStorage returns the error of the first storage check that fails
+// when storageType is the encrypted volume. Every phase of the setup calls it
+// before it changes anything.
+func (s *SetupWizardService) checkVolumeStorage(storageType string) error {
+	if storageType != "luks" || s.storageSvc == nil {
+		return nil
+	}
+	return s.storageSvc.runChecks()
+}
+
 // ApplySetup applies the user's wizard choices by delegating to the
 // appropriate services and persisting the configuration.
 func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, error) {
@@ -634,8 +644,8 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 
 	// A refused volume stops the setup before anything is made: the data would
 	// be stored outside it, on what then counts as plain storage.
-	if choices.StorageType == "luks" && choices.EnableStorage && s.storageSvc != nil {
-		if err := s.storageSvc.runChecks(); err != nil {
+	if choices.EnableStorage {
+		if err := s.checkVolumeStorage(choices.StorageType); err != nil {
 			return nil, err
 		}
 	}
@@ -1361,6 +1371,10 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 	if _, ok := validSetupModes[choices.Mode]; !ok {
 		return nil, ErrSetupInvalidDeploymentMode
 	}
+	// The storage type alone decides: it goes into the policy as it is.
+	if err := s.checkVolumeStorage(choices.StorageType); err != nil {
+		return nil, err
+	}
 
 	result = &SetupResult{
 		Success:  true,
@@ -1506,6 +1520,16 @@ func (s *SetupWizardService) ApplyUserOnboarding(choices *UserOnboardingChoices)
 	// Verify that SO provisioning has been completed.
 	if !config.IsEnterpriseMode(s.configDir) {
 		return nil, ErrSetupNotSOProvisioned
+	}
+
+	// The security officer chose the storage type in the phase before. A
+	// choice that cannot be read can be the volume.
+	storageType := "luks"
+	if provisioned, err := config.Load(); err == nil {
+		storageType = provisioned.Policy.StorageType
+	}
+	if err := s.checkVolumeStorage(storageType); err != nil {
+		return nil, err
 	}
 
 	result = &SetupResult{
