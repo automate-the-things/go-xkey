@@ -1623,6 +1623,7 @@ func TestStaticPasswordService_RenameFolder_InterruptedRenameIsRefused(t *testin
 				require.ErrorContains(t, err, fmt.Sprintf(
 					"an earlier rename of folder %q to %q was interrupted: entry \"y\" exists twice, as %q and as %q",
 					tt.oldPath, tt.newPath, tt.oldPath+"/y", tt.newPath+"/y"))
+				require.ErrorContains(t, err, "compare them before you delete either")
 			})
 
 			// The first service still has its undo steps and can finish.

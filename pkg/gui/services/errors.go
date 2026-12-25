@@ -53,7 +53,7 @@ type renameInterruptedError struct {
 func (e *renameInterruptedError) Error() string {
 	found := fmt.Sprintf("entry %q may have been moved already; move the entries that are left by hand", e.folder+"/"+e.entry)
 	if e.otherFolder != "" {
-		found = fmt.Sprintf("entry %q exists twice, as %q and as %q; delete one copy and move the entries that are left by hand",
+		found = fmt.Sprintf("entry %q exists twice, as %q and as %q, and the two may differ; compare them before you delete either, then move the entries that are left by hand",
 			e.entry, e.folder+"/"+e.entry, e.otherFolder+"/"+e.entry)
 	}
 	return fmt.Sprintf("staticpw_service: an earlier rename of folder %q to %q was interrupted: %s",
