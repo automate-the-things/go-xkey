@@ -588,7 +588,11 @@
   }
 
   async function saveDescription(handle: string): Promise<void> {
-    await callBackend('TPMService', 'SetHandleDescription', handle, editDescription);
+    const ok = await callBackendVoid('TPMService', 'SetHandleDescription', handle, editDescription);
+    if (!ok) {
+      addNotification('error', 'Failed to update handle description');
+      return;
+    }
     editingHandle = null;
     addNotification('success', 'Handle description updated');
     loadHandles();
