@@ -1125,7 +1125,7 @@ func TestFinalCoveragePush_StaticPWService_DeletePassword_ReadOnly(t *testing.T)
 	svc := NewStaticPasswordService(store)
 	svc.SetContext(context.Background())
 
-	err := svc.DeletePassword("ro-1")
+	err := svc.DeletePassword("ro-1", time.Time{}.Format(time.RFC3339Nano))
 	assert.ErrorIs(t, err, ErrStaticPWReadOnly)
 }
 
@@ -1141,7 +1141,7 @@ func TestFinalCoveragePush_StaticPWService_UpdatePassword_ReadOnly(t *testing.T)
 	err := svc.UpdatePassword(UpdatePasswordParams{
 		ID:   "ro-1",
 		Name: "renamed",
-	})
+	}, time.Time{}.Format(time.RFC3339Nano))
 	assert.ErrorIs(t, err, ErrStaticPWReadOnly)
 }
 
@@ -1158,7 +1158,7 @@ func TestFinalCoveragePush_StaticPWService_UpdatePassword_InvalidExpiry(t *testi
 		ID:        "pw-1",
 		Name:      "test-entry",
 		ExpiresAt: "bad-date",
-	})
+	}, time.Time{}.Format(time.RFC3339Nano))
 	assert.ErrorIs(t, err, ErrStaticPWInvalidExpiresAt)
 }
 
@@ -1180,19 +1180,19 @@ func TestFinalCoveragePush_StaticPWService_UpdatePassword_ClearExpiry(t *testing
 		ID:        "pw-1",
 		Name:      "test-entry",
 		ExpiresAt: "",
-	})
+	}, time.Time{}.Format(time.RFC3339Nano))
 	require.NoError(t, err)
 }
 
 func TestFinalCoveragePush_StaticPWService_DeletePasswordForce_NilStore(t *testing.T) {
 	svc := NewStaticPasswordService(nil)
-	err := svc.DeletePasswordForce("test")
+	err := svc.DeletePasswordForce("test", "")
 	assert.ErrorIs(t, err, ErrStaticPWStoreNotSet)
 }
 
 func TestFinalCoveragePush_StaticPWService_DeletePasswordForce_EmptyID(t *testing.T) {
 	svc := NewStaticPasswordService(&fcpMockStaticPWStore{})
-	err := svc.DeletePasswordForce("")
+	err := svc.DeletePasswordForce("", "")
 	assert.ErrorIs(t, err, ErrStaticPWInvalidID)
 }
 
@@ -1210,13 +1210,13 @@ func TestFinalCoveragePush_StaticPWService_ListPasswordsByFolder_NilStore(t *tes
 
 func TestFinalCoveragePush_StaticPWService_MovePassword_NilStore(t *testing.T) {
 	svc := NewStaticPasswordService(nil)
-	err := svc.MovePassword("id", "/folder")
+	err := svc.MovePassword("id", "/folder", "")
 	assert.ErrorIs(t, err, ErrStaticPWStoreNotSet)
 }
 
 func TestFinalCoveragePush_StaticPWService_MovePassword_EmptyID(t *testing.T) {
 	svc := NewStaticPasswordService(&fcpMockStaticPWStore{})
-	err := svc.MovePassword("", "/folder")
+	err := svc.MovePassword("", "/folder", "")
 	assert.ErrorIs(t, err, ErrStaticPWInvalidID)
 }
 
@@ -1288,7 +1288,7 @@ func TestFinalCoveragePush_StaticPWService_UpdatePassword_Legacy(t *testing.T) {
 	svc := NewStaticPasswordService(store)
 	svc.SetContext(context.Background())
 
-	err := svc.UpdatePassword(UpdatePasswordParams{ID: "pw-1", Name: "new-name", Password: "new-pass", Notes: "new-notes"})
+	err := svc.UpdatePassword(UpdatePasswordParams{ID: "pw-1", Name: "new-name", Password: "new-pass", Notes: "new-notes"}, time.Time{}.Format(time.RFC3339Nano))
 	require.NoError(t, err)
 }
 

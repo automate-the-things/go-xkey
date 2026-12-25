@@ -973,7 +973,7 @@ func TestP6B_StaticPW_ListPasswordsByFolder_NoStore(t *testing.T) {
 func TestP6B_StaticPW_MovePassword_NoStore(t *testing.T) {
 	svc := &StaticPasswordService{}
 
-	err := svc.MovePassword("id", "/folder")
+	err := svc.MovePassword("id", "/folder", "")
 	assert.ErrorIs(t, err, ErrStaticPWStoreNotSet)
 }
 
