@@ -184,6 +184,52 @@ describe('Seal view load', () => {
     expect(view.queryByRole('alert')).toBeNull();
   });
 
+  it.each(['bulk', 'single'])('keeps a deleted row away when an older load ends later (%s)', async (kind) => {
+    const seal = installMock();
+    const other = { ...blob, id: 'b2', label: 'db-password' };
+    seal.ListBlobs.mockResolvedValue([blob, other]);
+    const view = render(Seal);
+    const row = await view.findByText('api-token');
+    if (kind === 'bulk') {
+      await fireEvent.click(row);
+      await view.findByText('Delete (1)');
+    } else {
+      await fireEvent.click(view.getAllByTitle('Delete')[0]);
+    }
+
+    // The reload reads the list before the deletion; its capability answer is late.
+    let answerOld: (canSeal: boolean) => void = () => {};
+    seal.CanSeal.mockReturnValueOnce(new Promise((resolve) => { answerOld = resolve; }));
+    appLocked.set(true);
+    appLocked.set(false);
+    await waitFor(() => expect(seal.ListBlobs).toHaveBeenCalledTimes(3));
+
+    seal.DeleteBlob.mockImplementation(async () => { seal.ListBlobs.mockResolvedValue([other]); });
+    const button = kind === 'bulk'
+      ? view.getByText('Delete (1)')
+      : within(view.getByRole('dialog')).getByText('Delete');
+    await fireEvent.click(button);
+    await waitFor(() => expect(seal.DeleteBlob).toHaveBeenCalledWith('b1'));
+
+    answerOld(true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(await view.findByText('db-password')).toBeInTheDocument();
+    expect(view.queryByText('api-token')).toBeNull();
+  });
+
+  it('keeps a row whose deletion failed', async () => {
+    const seal = installMock();
+    seal.ListBlobs.mockResolvedValue([blob, { ...blob, id: 'b2', label: 'db-password' }]);
+    seal.DeleteBlob.mockImplementation((id: string) =>
+      id === 'b1' ? Promise.reject(new Error('storage is not writable')) : Promise.resolve());
+    const view = render(Seal);
+    await fireEvent.click(await view.findByText('api-token'));
+    await fireEvent.click(view.getByText('db-password'));
+    await fireEvent.click(await view.findByText('Delete (2)'));
+    await waitFor(() => expect(view.queryByText('db-password')).toBeNull());
+    expect(view.getByText('api-token')).toBeInTheDocument();
+  });
+
   it.each([
     ['CanSeal', 'Failed to check whether sealing is available: no connection'],
     ['AvailableSealers', 'Failed to load the sealing backends: no connection'],
@@ -196,6 +242,66 @@ describe('Seal view load', () => {
     expect(view.getAllByRole('alert')).toHaveLength(1);
     expect(view.queryByText('No Sealing Backends Available')).toBeNull();
     expect(view.queryByText('Try again')).toBeNull();
+  });
+
+  it('keeps the TPM choice when the check of the software backend failed', async () => {
+    const seal = installMock();
+    const [tpm] = await seal.AvailableSealers();
+    seal.AvailableSealers.mockResolvedValue([
+      { ...tpm, id: 'software', label: 'Software', available: false, is_default: false, error: 'no connection' },
+      tpm,
+    ]);
+    const view = render(Seal);
+    expect(await view.findByText('Failed to check the sealing backend Software: no connection')).toBeInTheDocument();
+    expect(view.queryByRole('button', { name: 'Software' })).toBeNull();
+
+    await fireEvent.click(view.getByText('Seal New Data'));
+    const dialog = view.getByRole('dialog');
+    const backend = within(dialog).getByLabelText('Backend') as HTMLSelectElement;
+    expect([...backend.options].map((o) => o.value)).toEqual(['tpm2']);
+    const policy = within(dialog).getByLabelText('TPM policy') as HTMLSelectElement;
+    await waitFor(() => expect(policy.options.length).toBe(3));
+    await fireEvent.change(policy, { target: { value: 'boot' } });
+    await fireEvent.input(dialog.querySelectorAll('input')[0], { target: { value: 'db-password' } });
+    await fireEvent.input(dialog.querySelector('textarea') as HTMLTextAreaElement, { target: { value: 'hunter2' } });
+    await fireEvent.click(within(dialog).getByText('Seal'));
+    await waitFor(() => expect(seal.SealData).toHaveBeenCalled());
+    expect(seal.SealData.mock.calls[0][0]).toMatchObject({ backend: 'tpm2', tpm_policy: 'boot' });
+  });
+
+  it('does not say that there is no backend when the discovery failed or found one', async () => {
+    const seal = installMock();
+    const [tpm] = await seal.AvailableSealers();
+    seal.CanSeal.mockResolvedValue(false);
+    const software = { ...tpm, id: 'software', label: 'Software', is_default: false };
+
+    // The default backend is not registered and the check of the other failed.
+    seal.AvailableSealers.mockResolvedValue([{ ...software, available: false, error: 'no connection' }]);
+    let view = render(Seal);
+    expect(await view.findByText('Failed to check the sealing backend Software: no connection')).toBeInTheDocument();
+    expect(view.getByText('Default Sealing Backend Not Available')).toBeInTheDocument();
+    expect(view.queryByText('No Sealing Backends Available')).toBeNull();
+    cleanup();
+
+    seal.AvailableSealers.mockRejectedValue(new Error('no connection'));
+    view = render(Seal);
+    expect(await view.findByText('Failed to load the sealing backends: no connection')).toBeInTheDocument();
+    expect(view.queryByText('No Sealing Backends Available')).toBeNull();
+    cleanup();
+
+    seal.AvailableSealers.mockResolvedValue([software]);
+    view = render(Seal);
+    expect(await view.findByText('Default Sealing Backend Not Available')).toBeInTheDocument();
+    expect(view.queryByText('No Sealing Backends Available')).toBeNull();
+    expect(view.queryByRole('alert')).toBeNull();
+  });
+
+  it('does not offer to seal while no backend is known', async () => {
+    const seal = installMock();
+    seal.AvailableSealers.mockRejectedValue(new Error('no connection'));
+    const view = render(Seal);
+    await view.findByText('Failed to load the sealing backends: no connection');
+    expect(view.getByRole('button', { name: 'Seal New Data' })).toBeDisabled();
   });
 
   it.each([[[]], [null]])('reports no backend without an error when the check finds none (%j)', async (sealers) => {

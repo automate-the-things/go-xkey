@@ -22,11 +22,16 @@
   import type { SealedBlobEntry, SealRequest } from '$lib/api/backend';
   import type { SealerInfo } from '$lib/types/setup';
 
+  /** A sealing backend; error says why its check failed. */
+  type SealerStatus = SealerInfo & { error?: string };
+
   let blobs: SealedBlobEntry[] = [];
   let canSeal = false;
   let loading = true;
   let selectedBackend: string = 'all';
-  let availableSealers: SealerInfo[] = [];
+  let availableSealers: SealerStatus[] = [];
+  // Backends whose own check failed; the others can still be used.
+  let failedSealers: SealerStatus[] = [];
 
   // Why each part of the last load failed; null when it did not.
   let listError: string | null = null;
@@ -100,7 +105,7 @@
       callBackend<{ clipboard_timeout: number }>('AppService', 'GetConfig'),
       callBackendWithError<SealedBlobEntry[] | null>('SealService', 'ListBlobs'),
       callBackendWithError<boolean>('SealService', 'CanSeal'),
-      callBackendWithError<SealerInfo[] | null>('SealService', 'AvailableSealers'),
+      callBackendWithError<SealerStatus[] | null>('SealService', 'AvailableSealers'),
     ]);
 
     if (seq !== loadSeq) return;
@@ -111,7 +116,9 @@
 
     blobs = blobResult.result ?? [];
     canSeal = canSealResult.result ?? false;
-    availableSealers = sealersResult.result ?? [];
+    const sealers = sealersResult.result ?? [];
+    availableSealers = sealers.filter(s => s.available);
+    failedSealers = sealers.filter(s => s.error);
     if (listError !== null) {
       // The rows are no longer on the screen: do not leave them selected.
       selectedBlobIds = new Set();
@@ -141,21 +148,32 @@
     ? blobs
     : blobs.filter(b => b.backend_id === selectedBackend);
 
+  /**
+   * Takes deleted blobs off the list. A load that is still running can hold
+   * them: it is replaced by one that begins after the deletion.
+   */
+  function removeBlobs(ids: Set<string>): void {
+    blobs = blobs.filter(b => !ids.has(b.id));
+    if (loading) {
+      loadData();
+    }
+  }
+
   async function handleBulkDelete(): Promise<void> {
     const ids = [...selectedBlobIds];
     if (ids.length === 0) return;
 
-    let deleted = 0;
+    const deleted = new Set<string>();
     for (const id of ids) {
       const ok = await callBackendVoid('SealService', 'DeleteBlob', id);
       if (ok || !isWailsAvailable()) {
-        deleted++;
+        deleted.add(id);
       }
     }
 
-    if (deleted > 0) {
-      blobs = blobs.filter(b => !selectedBlobIds.has(b.id));
-      addNotification('info', `Deleted ${deleted} sealed blob(s)`);
+    if (deleted.size > 0) {
+      removeBlobs(deleted);
+      addNotification('info', `Deleted ${deleted.size} sealed blob(s)`);
     }
     selectedBlobIds = new Set();
   }
@@ -289,7 +307,7 @@
   async function handleDelete(): Promise<void> {
     const ok = await callBackendVoid('SealService', 'DeleteBlob', deleteBlobId);
     if (ok || !isWailsAvailable()) {
-      blobs = blobs.filter(b => b.id !== deleteBlobId);
+      removeBlobs(new Set([deleteBlobId]));
       addNotification('info', `Sealed blob "${deleteBlobLabel}" deleted`);
     } else {
       addNotification('error', `Failed to delete sealed blob "${deleteBlobLabel}"`);
@@ -381,7 +399,7 @@
       icon={mdiPlus}
       variant="primary"
       on:click={() => { resetSealForm(); showSealDialog = true; }}
-      disabled={!canSeal}
+      disabled={!canSeal || availableSealers.length === 0}
     >Seal New Data</Button>
   </ViewToolbar>
 
@@ -398,7 +416,11 @@
         <div class="tpm-warning">
           <Icon path={mdiShieldOutline} size={24} />
           <div>
-            <p class="text-title-small">No Sealing Backends Available</p>
+            {#if sealersError === null && failedSealers.length === 0 && availableSealers.length === 0}
+              <p class="text-title-small">No Sealing Backends Available</p>
+            {:else}
+              <p class="text-title-small">Default Sealing Backend Not Available</p>
+            {/if}
             <p class="text-body-small">Configure a backend in Management to enable seal/unseal operations.</p>
           </div>
         </div>
@@ -412,6 +434,17 @@
           <span class="text-body-medium error-message">Failed to load the sealing backends: {sealersError}</span>
         </div>
       </Card>
+    {/if}
+
+    {#if !loading}
+      {#each failedSealers as sealer (sealer.id)}
+        <Card variant="outlined">
+          <div class="error-row" role="alert">
+            <Icon path={mdiAlert} size={18} color="var(--color-error)" />
+            <span class="text-body-medium error-message">Failed to check the sealing backend {sealer.label || sealer.id}: {sealer.error}</span>
+          </div>
+        </Card>
+      {/each}
     {/if}
 
     {#if listError !== null && !loading}
