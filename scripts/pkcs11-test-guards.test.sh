@@ -19,8 +19,8 @@ section() { printf '\n%s\n' "$1"; }
 die() { echo "the self-test cannot run: $1" >&2; exit 1; }
 
 # A case starts this script again to see it stop: SELFTEST_PROBE names the step,
-# directory or stubs, after which that run ends in any event. It ends with an
-# error, so that a value left in the environment never passes for a good run.
+# directory, stubs or probes, after which that run ends in any event. It ends
+# with an error, so that a value left in the environment never passes for a good run.
 probe_ends() {
 	[ "${SELFTEST_PROBE:-}" != "$1" ] || die "the probe went past the step: $1"
 }
@@ -28,9 +28,6 @@ probe_ends() {
 # The settings of a calling make or shell must not reach the cases.
 unset MAKEFLAGS MFLAGS GNUMAKEFLAGS MAKELEVEL MAKEFILES WITH_PKCS11 GOFLAGS LC_ALL
 
-REAL_GO=$(command -v go) || { echo "go is not on PATH" >&2; exit 1; }
-# A relative entry of PATH gives a relative path, and real-go does a cd.
-[[ "$REAL_GO" == /* ]] || REAL_GO=$PWD/$REAL_GO
 # The directory has a space in its name, and the recipes make their temporary
 # directories in it, so every case also shows that such a TMPDIR works.
 MADE=$(mktemp -d "${TMPDIR:-/tmp}/pkcs11 guards.XXXXXX") ||
@@ -83,7 +80,7 @@ EOF
 
 # real-go runs the target's own go command line in the module below. The
 # Makefile has a MODULE of its own, which make would pass on instead.
-export REAL_GO STUB_MODULE="$WORK/module"
+export STUB_MODULE="$WORK/module"
 cat >"${WORK:?}/bin/real-go" <<'EOF' || die "no stub real-go"
 #!/bin/sh
 echo "go $*" >>"${CALLS:?}"
@@ -127,6 +124,19 @@ for stub in "${STUBS[@]}"; do
 	[ "$found" = "$stub" ] || die "PATH finds '$found' and not the stub $stub"
 done
 probe_ends stubs
+
+# command_path NAME prints the absolute path of a command. A relative entry of
+# PATH gives a relative path, which is lost after a cd.
+command_path() {
+	local found
+	found=$(type -P "$1") || die "$1 is not on PATH"
+	[[ "$found" == /* ]] || found=$PWD/$found
+	printf '%s' "$found"
+}
+# The lookup comes after the steps above: a run that ends there starts in
+# another directory, where a relative entry of PATH finds no go.
+REAL_GO=$(command_path go) || exit 1
+export REAL_GO
 
 # test_package DIR FILE TEST writes a package with one passing test to the
 # module. The test has the build constraint of FILE, the repository's test file
@@ -239,6 +249,23 @@ for step in directory stubs; do
 	probe "$step" bin
 	eq "the probe ends after the step $step" "1 the self-test cannot run: the probe went past the step: $step" "$RC $OUT"
 done
+
+probe_ends probes
+
+section "the cases above pass when only a relative entry of PATH has go"
+# The directory tools has the commands that the run needs up to here, without go.
+mkdir -p "$WORK/tools" "$WORK/tmp/go/bin" || die "no directory for the tools"
+for tool in cat chmod dirname grep mkdir mktemp rm; do
+	tool_path=$(command_path "$tool") || exit 1
+	ln -s "$tool_path" "$WORK/tools/$tool" || die "no link to $tool"
+done
+ln -s "$REAL_GO" "$WORK/tmp/go/bin/go" || die "no link to go"
+PATH=./go/bin probe probes tools
+if [[ "$OUT" == *"the probe went past the step: probes" && "$OUT" != *"  FAIL "* ]]; then
+	ok "with PATH=./go/bin the cases above pass"
+else
+	no "with PATH=./go/bin the cases above pass" "no failed case up to the step probes" "exit $RC: $OUT"
+fi
 
 section "a target stops before any call unless WITH_PKCS11 is 1"
 for target in integration-test-fido2-adapter integration-test-piv-pkcs11 integration-test-pkcs11; do
