@@ -18,10 +18,12 @@
     mdiExport, mdiDelete, mdiContentCopy, mdiDownload, mdiImport,
     mdiFileDocumentOutline, mdiContentSaveOutline,
   } from '$lib/utils/icons';
-  import { appState, pivBackend, setPIVBackend } from '$lib/stores/app';
+  import {
+    appState, pivBackend, setPIVBackend, newPIVChoiceRequest, isLatestPIVChoiceRequest,
+  } from '$lib/stores/app';
   import { addNotification } from '$lib/stores/notifications';
   import { formatDateTime, formatFingerprint } from '$lib/utils/format';
-  import { isWailsAvailable, callBackend, callBackendVoid, callBackendWithError } from '$lib/api/backend';
+  import { isWailsAvailable, callBackend, callBackendVoid, callBackendVoidWithError, callBackendWithError } from '$lib/api/backend';
   import type { BackendPIVSlot } from '$lib/api/backend';
   import type { PIVSlot } from '$lib/types';
   import { isHardwareBackend as sharedIsHardwareBackend } from '$lib/utils/backends';
@@ -108,20 +110,31 @@
   onMount(async () => {
     // Show the choice that the service keeps, and do not make it again: a
     // choice takes the token that is connected now. Only the user chooses.
-    if (!$pivBackend) {
-      const chosen = await callBackend<string>('PIVService', 'GetBackend');
-      if (chosen && !$pivBackend) setPIVBackend(chosen);
-    }
+    await showServiceChoice();
     loadSlots();
   });
 
+  /** Shows the choice of the service, unless a newer request was made since. */
+  async function showServiceChoice(): Promise<void> {
+    if (!isWailsAvailable()) return;
+    const request = newPIVChoiceRequest();
+    const { result, error } = await callBackendWithError<string>('PIVService', 'GetBackend');
+    if (!error && isLatestPIVChoiceRequest(request)) setPIVBackend(result ?? '');
+  }
+
   async function handleBackendChange(e: CustomEvent<string>): Promise<void> {
     const backend = e.detail;
-    setPIVBackend(backend);
-    if (isWailsAvailable() && backend) {
-      await callBackend('PIVService', 'SetBackend', backend);
-      loadSlots();
+    if (!backend) return;
+    const request = newPIVChoiceRequest();
+    const { ok } = await callBackendVoidWithError('PIVService', 'SetBackend', backend);
+    if (ok && isLatestPIVChoiceRequest(request)) {
+      setPIVBackend(backend);
+    } else {
+      // The call failed, or another one ran at the same time: ask which holds.
+      if (!ok) addNotification('error', 'Failed to choose the PIV backend');
+      await showServiceChoice();
     }
+    loadSlots();
   }
 
   $: filteredSlots = (() => {
@@ -403,6 +416,7 @@
       showAll={false}
       connectedOnly={false}
       autoSelect={false}
+      controlled
       on:change={handleBackendChange}
     />
   </ViewToolbar>

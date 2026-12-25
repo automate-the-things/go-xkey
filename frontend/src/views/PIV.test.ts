@@ -3,6 +3,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, fireEvent, waitFor, cleanup } from '@testing-library/svelte';
 import { get } from 'svelte/store';
 import { pivBackend, setPIVBackend } from '$lib/stores/app';
+import { notifications } from '$lib/stores/notifications';
 import PIV from './PIV.svelte';
 
 /**
@@ -11,9 +12,24 @@ import PIV from './PIV.svelte';
  * the page opens.
  */
 
+/** A backend of this computer that can hold PIV slots. */
 const backend = (id: string) => ({
   id, type: 'pkcs11', display_name: id, enabled: true, connected: true, capabilities: { piv: true },
 });
+
+/** A promise that the test settles. */
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((ok, fail) => {
+    resolve = ok;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
+/** Lets the page handle the answers that are there already. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 /** The service keeps its choice while the page is closed. */
 function installMock(chosen: string, ids: string[]) {
@@ -81,9 +97,9 @@ describe('PIV view backend choice', () => {
   });
 
   it('does not choose another backend when the page opens after a disconnect', async () => {
-    const { piv, state } = installMock('software', ['on-server']);
-    let view = await openPage(piv, 'on-server');
-    await fireEvent.click(view.getByRole('button', { name: 'on-server' }));
+    const { piv, state } = installMock('software', ['module-slot-0']);
+    let view = await openPage(piv, 'module-slot-0');
+    await fireEvent.click(view.getByRole('button', { name: 'module-slot-0' }));
     await waitFor(() => expect(piv.SetBackend).toHaveBeenCalledTimes(1));
     view.unmount();
 
@@ -91,9 +107,75 @@ describe('PIV view backend choice', () => {
     view = await openPage(piv, 'software');
     expect(piv.SetBackend).toHaveBeenCalledTimes(1);
     expect(view.getByRole('button', { name: 'software' })).not.toHaveClass('active');
-    expect(get(pivBackend)).toBe('on-server');
+    expect(get(pivBackend)).toBe('module-slot-0');
 
     await fireEvent.click(view.getByRole('button', { name: 'software' }));
     await waitFor(() => expect(piv.SetBackend).toHaveBeenLastCalledWith('software'));
+  });
+
+  it('keeps the choice of the service when a new choice fails', async () => {
+    const { piv } = installMock('token-a', ['token-a', 'token-b']);
+    let view = await openPage(piv, 'token-b');
+    await waitFor(() => expect(view.getByRole('button', { name: 'token-a' })).toHaveClass('active'));
+
+    const call = deferred<void>();
+    piv.SetBackend.mockImplementationOnce(() => call.promise);
+    await fireEvent.click(view.getByRole('button', { name: 'token-b' }));
+    await waitFor(() => expect(piv.SetBackend).toHaveBeenCalledTimes(1));
+    expect(view.getByRole('button', { name: 'token-b' })).not.toHaveClass('active');
+
+    piv.GetSlots.mockClear();
+    call.reject(new Error('no answer'));
+    await waitFor(() => expect(piv.GetSlots).toHaveBeenCalled());
+    expect(view.getByRole('button', { name: 'token-a' })).toHaveClass('active');
+    expect(view.getByRole('button', { name: 'token-b' })).not.toHaveClass('active');
+    expect(get(notifications).some((n) => n.type === 'error')).toBe(true);
+    view.unmount();
+
+    view = await openPage(piv, 'token-b');
+    expect(view.getByRole('button', { name: 'token-a' })).toHaveClass('active');
+    expect(view.getByRole('button', { name: 'token-b' })).not.toHaveClass('active');
+  });
+
+  it('compares a choice that it shows already with the service when the page opens', async () => {
+    const { piv } = installMock('token-a', ['token-a', 'token-b']);
+    setPIVBackend('token-b');
+    const view = await openPage(piv, 'token-a');
+    expect(view.getByRole('button', { name: 'token-a' })).toHaveClass('active');
+    expect(view.getByRole('button', { name: 'token-b' })).not.toHaveClass('active');
+    expect(piv.SetBackend).not.toHaveBeenCalled();
+  });
+
+  it('does not replace a newer choice with a late answer of the service', async () => {
+    const { piv } = installMock('token-a', ['token-a', 'token-b']);
+    const answer = deferred<string>();
+    piv.GetBackend.mockImplementationOnce(() => answer.promise);
+    const view = render(PIV);
+    await waitFor(() => expect(view.getByRole('button', { name: 'token-b' })).toBeInTheDocument());
+    await waitFor(() => expect(piv.GetBackend).toHaveBeenCalledTimes(1));
+
+    await fireEvent.click(view.getByRole('button', { name: 'token-b' }));
+    await waitFor(() => expect(view.getByRole('button', { name: 'token-b' })).toHaveClass('active'));
+
+    answer.resolve('token-a');
+    await settle();
+    expect(get(pivBackend)).toBe('token-b');
+    expect(view.getByRole('button', { name: 'token-b' })).toHaveClass('active');
+  });
+
+  it('shows what the service holds when an older choice ends after a newer one', async () => {
+    const { piv } = installMock('token-a', ['token-a', 'token-b', 'token-c']);
+    const view = await openPage(piv, 'token-c');
+    const older = deferred<void>();
+    piv.SetBackend.mockImplementationOnce(() => older.promise);
+    await fireEvent.click(view.getByRole('button', { name: 'token-b' }));
+    await fireEvent.click(view.getByRole('button', { name: 'token-c' }));
+    await waitFor(() => expect(view.getByRole('button', { name: 'token-c' })).toHaveClass('active'));
+
+    piv.GetSlots.mockClear();
+    older.resolve();
+    await waitFor(() => expect(piv.GetSlots).toHaveBeenCalled());
+    expect(view.getByRole('button', { name: 'token-c' })).toHaveClass('active');
+    expect(view.getByRole('button', { name: 'token-b' })).not.toHaveClass('active');
   });
 });

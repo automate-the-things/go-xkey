@@ -24,6 +24,12 @@
    */
   export let autoSelect: boolean = true;
 
+  /**
+   * Leave `selected` to the parent, which sets it when it has handled the
+   * `change` event. A choice that fails is then not shown as made.
+   */
+  export let controlled: boolean = false;
+
   /** Compact mode omits icons and uses smaller chips. */
   export let compact: boolean = false;
 
@@ -68,7 +74,7 @@
   }
 
   function select(id: string): void {
-    selected = id;
+    if (!controlled) selected = id;
     dispatch('change', id);
   }
 
