@@ -107,6 +107,20 @@ func (s *AutoUnsealService) SetConfigSaveFunc(fn func(*GUIConfigData) error) {
 	s.configSave = fn
 }
 
+// storeOf returns the service that holds the passphrase blob id: the store that
+// is readable before the mount or, for a blob an earlier version sealed after
+// the data directory was open, the store in that directory.
+func (s *AutoUnsealService) storeOf(id string) *SealService {
+	store := s.sealSvc.passphraseStore()
+	if validateBlobID(id) != nil {
+		return store // refused by every use of the store
+	}
+	if _, err := store.loadBlobByID(id); errors.Is(err, ErrSealBlobNotFound) && s.sealSvc.requireReady() == nil {
+		return s.sealSvc
+	}
+	return store
+}
+
 // GetStatus returns the current auto-unseal status.
 func (s *AutoUnsealService) GetStatus() *AutoUnsealStatus {
 	status := &AutoUnsealStatus{}
@@ -169,7 +183,8 @@ func (s *AutoUnsealService) Enable(passphrase, tpmPolicy, backend string) (*Auto
 		Backend:   backend,
 	}
 
-	entry, err := s.sealSvc.sealData(req)
+	store := s.sealSvc.passphraseStore()
+	entry, err := store.sealData(req)
 	if err != nil {
 		s.log.Error("failed to seal passphrase for auto-unseal", "error", err)
 		return nil, ErrAutoUnsealSealFailed
@@ -185,7 +200,7 @@ func (s *AutoUnsealService) Enable(passphrase, tpmPolicy, backend string) (*Auto
 
 	if err := s.configSave(&updated); err != nil {
 		// Attempt cleanup: delete the sealed blob since config save failed.
-		deleteErr := s.sealSvc.deleteBlob(entry.ID)
+		deleteErr := store.deleteBlob(entry.ID)
 		if deleteErr != nil {
 			s.log.Error("failed to clean up sealed blob after config save error",
 				"blob_id", entry.ID, "error", deleteErr)
@@ -221,7 +236,7 @@ func (s *AutoUnsealService) Disable() error {
 	blobID := cfg.AutoUnsealBlobID
 
 	// Delete the sealed blob.
-	if err := s.sealSvc.deleteBlob(blobID); err != nil {
+	if err := s.storeOf(blobID).deleteBlob(blobID); err != nil {
 		if !errors.Is(err, ErrSealBlobNotFound) && !errors.Is(err, ErrSealInvalidBlobID) {
 			s.log.Error("failed to delete auto-unseal blob, keeping config",
 				"blob_id", blobID, "error", err)
@@ -277,7 +292,7 @@ func (s *AutoUnsealService) TryAutoUnseal() *AutoUnsealResult {
 	}
 
 	// Unseal the passphrase (auto-unseal blobs do not use password policy).
-	b64Passphrase, err := s.sealSvc.unsealData(cfg.AutoUnsealBlobID, "")
+	b64Passphrase, err := s.storeOf(cfg.AutoUnsealBlobID).unsealData(cfg.AutoUnsealBlobID, "")
 	if err != nil {
 		s.log.Error("auto-unseal: failed to unseal passphrase",
 			"blob_id", cfg.AutoUnsealBlobID, "error", err)
@@ -338,7 +353,8 @@ func (s *AutoUnsealService) Reseal() error {
 	oldBlobID := cfg.AutoUnsealBlobID
 
 	// Unseal the current passphrase.
-	b64Passphrase, err := s.sealSvc.unsealData(oldBlobID, "")
+	oldStore := s.storeOf(oldBlobID)
+	b64Passphrase, err := oldStore.unsealData(oldBlobID, "")
 	if err != nil {
 		s.log.Error("reseal: failed to unseal current passphrase",
 			"blob_id", oldBlobID, "error", err)
@@ -352,7 +368,8 @@ func (s *AutoUnsealService) Reseal() error {
 		TPMPolicy: cfg.AutoUnsealTPMPolicy,
 		Backend:   cfg.AutoUnsealBackend,
 	}
-	entry, err := s.sealSvc.sealData(req)
+	store := s.sealSvc.passphraseStore()
+	entry, err := store.sealData(req)
 	if err != nil {
 		s.log.Error("reseal: failed to create new sealed blob", "error", err)
 		return errors.Join(ErrAutoUnsealResealFailed, err)
@@ -363,7 +380,7 @@ func (s *AutoUnsealService) Reseal() error {
 	updated.AutoUnsealBlobID = entry.ID
 	if err := s.configSave(&updated); err != nil {
 		// Config save failed; delete the new blob to avoid orphans.
-		if deleteErr := s.sealSvc.deleteBlob(entry.ID); deleteErr != nil {
+		if deleteErr := store.deleteBlob(entry.ID); deleteErr != nil {
 			s.log.Error("reseal: failed to clean up new blob after config save error",
 				"blob_id", entry.ID, "error", deleteErr)
 		}
@@ -371,7 +388,7 @@ func (s *AutoUnsealService) Reseal() error {
 	}
 
 	// Config saved successfully; now safe to delete the old blob.
-	if err := s.sealSvc.deleteBlob(oldBlobID); err != nil {
+	if err := oldStore.deleteBlob(oldBlobID); err != nil {
 		s.log.Warn("reseal: failed to delete old blob (orphaned)",
 			"blob_id", oldBlobID, "error", err)
 	}

@@ -320,6 +320,8 @@ type SealService struct {
 	log            *slog.Logger
 	storageDir     string
 	notReady       bool         // the data directory is not open; see WithDataDirPending
+	preMount       bool         // preMountDir is set; see passphraseStore
+	preMountDir    string       // storageDir before the data directory was open
 	tpmAccessor    *TPMAccessor // kept for NV RAM operations
 	tpmPolicies    *TPMPolicyService
 	localClient    xkms.Client         // embedded local client (always available after init)
@@ -341,9 +343,39 @@ type SealServiceOption func(*SealService)
 // WithDataDirPending says that storageDir holds only what the auto-unseal of
 // the encrypted volume needs before the data directory is open. Until
 // OpenSealStorage or SetBackend names the storage in it, every other use of the
-// sealed blobs returns ErrSealStorageNotReady.
+// sealed blobs returns ErrSealStorageNotReady. The auto-unseal keeps its blob
+// in storageDir also after that; see passphraseStore.
 func WithDataDirPending() SealServiceOption {
-	return func(s *SealService) { s.notReady = true }
+	return func(s *SealService) {
+		s.notReady = true
+		s.preMount = true
+		s.preMountDir = s.storageDir
+	}
+}
+
+// passphraseStore returns the service that holds the sealed passphrase of the
+// encrypted volume. The passphrase is read before the volume is mounted, so it
+// stays in the directory this service was created with, whatever storage the
+// other blobs moved to. It is sealed through the same clients, TPM and policy.
+func (s *SealService) passphraseStore() *SealService {
+	if !s.preMount {
+		return s
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	store := &SealService{
+		ctx:            s.ctx,
+		log:            s.log,
+		storageDir:     s.preMountDir,
+		tpmAccessor:    s.tpmAccessor,
+		tpmPolicies:    s.tpmPolicies,
+		localClient:    s.localClient,
+		clientFunc:     s.clientFunc,
+		defaultBackend: s.defaultBackend,
+	}
+	store.auditLog.Store(s.auditLog.Load())
+	store.policy.Store(s.policy.Load())
+	return store
 }
 
 // NewSealService creates a new SealService that stores sealed blobs in storageDir.

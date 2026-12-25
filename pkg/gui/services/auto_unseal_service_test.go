@@ -165,6 +165,70 @@ func TestAutoUnsealService_BeforeTheDataDirectoryIsOpen(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+// A passphrase sealed after the data directory was opened is found by the next
+// start, which reads only the store it has before the volume is mounted.
+func TestAutoUnsealService_PassphraseIsReadableBeforeTheMount(t *testing.T) {
+	fixed, onVolume := t.TempDir(), t.TempDir()
+	cfg := testConfigData()
+	newRun := func() (*AutoUnsealService, *SealService) {
+		autoSvc, _, _ := newAutoUnsealTestSvc(t, defaultSealMock())
+		sealSvc := NewSealService(fixed, WithDataDirPending())
+		wireSealMockClient(sealSvc, defaultSealMock())
+		autoSvc.sealSvc = sealSvc
+		autoSvc.SetConfigFunc(func() *GUIConfigData { return cfg })
+		autoSvc.SetConfigSaveFunc(func(c *GUIConfigData) error { cfg = c; return nil })
+		return autoSvc, sealSvc
+	}
+
+	for name, open := range map[string]func(*SealService) error{
+		"directory": func(s *SealService) error { return OpenSealStorage(s, onVolume) },
+		"barrier": func(s *SealService) error {
+			s.SetBackend(xkms.NewStorageMemory(), "sealed/")
+			return nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			autoSvc, sealSvc := newRun()
+			require.NoError(t, open(sealSvc))
+			_, err := autoSvc.Enable("strongpassphrase", "", "")
+			require.NoError(t, err)
+			require.NoError(t, autoSvc.Reseal(), "the shutdown seals it again")
+			blobs, err := sealSvc.ListBlobs()
+			require.NoError(t, err)
+			assert.Empty(t, blobs, "nothing is stored on the volume")
+
+			next, _ := newRun()
+			assert.Equal(t, ErrAutoUnsealMountFailed.Error(), next.TryAutoUnseal().Message, "the passphrase is unsealed")
+			require.NoError(t, next.Disable())
+			left, err := os.ReadDir(fixed)
+			require.NoError(t, err)
+			assert.Empty(t, left)
+		})
+	}
+
+	// An earlier version sealed the passphrase on the volume.
+	for name, use := range map[string]func(*AutoUnsealService) error{
+		"moved by the shutdown": (*AutoUnsealService).Reseal,
+		"removed":               (*AutoUnsealService).Disable,
+	} {
+		t.Run(name, func(t *testing.T) {
+			autoSvc, sealSvc := newRun()
+			require.NoError(t, OpenSealStorage(sealSvc, onVolume))
+			old, err := sealSvc.SealData(&SealRequest{Label: "auto-unseal-passphrase", Data: "c3Ryb25ncGFzc3BocmFzZQ=="})
+			require.NoError(t, err)
+			cfg = testConfigDataWithAutoUnseal(old.ID)
+			require.NoError(t, use(autoSvc))
+			blobs, err := sealSvc.ListBlobs()
+			require.NoError(t, err)
+			assert.Empty(t, blobs)
+			if cfg.AutoUnsealEnabled {
+				next, _ := newRun()
+				assert.Equal(t, ErrAutoUnsealMountFailed.Error(), next.TryAutoUnseal().Message)
+			}
+		})
+	}
+}
+
 // ---------------------------------------------------------------------------
 // GetStatus
 // ---------------------------------------------------------------------------
