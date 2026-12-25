@@ -154,6 +154,30 @@ func TestAWSSessionStore_LockFile(t *testing.T) {
 	})
 }
 
+// TestAWSSessionStore_OpensAgainBesideItsLockFile opens the store a second time,
+// as a new worker does, once a save has put the lock file into its directory.
+func TestAWSSessionStore_OpensAgainBesideItsLockFile(t *testing.T) {
+	home := isolatedBackupHome(t)
+	t.Chdir(t.TempDir())
+	session := AWSStoredSession{Region: "us-east-1", RefreshToken: "first"}
+
+	for name, location := range map[string]struct{ explicitPath, dir string }{
+		"a named store":     {explicitPath: filepath.Join(home, "named"), dir: filepath.Join(home, "named")},
+		"the default store": {dir: backupTestDataDir(home)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, storeAWSSession(&cobra.Command{}, location.explicitPath, session))
+			require.FileExists(t, filepath.Join(location.dir, awsSessionLockName))
+
+			again, err := openAWSSessionStore(&cobra.Command{}, location.explicitPath)
+			require.NoError(t, err)
+			stored, err := again.Load()
+			require.NoError(t, err)
+			assert.Equal(t, session, *stored)
+		})
+	}
+}
+
 func TestPlatformLocksFiles(t *testing.T) {
 	for goos, want := range map[string]bool{
 		"linux": true, "darwin": true, "freebsd": true,
