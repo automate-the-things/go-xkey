@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -697,6 +698,56 @@ func TestBarrierService_RootKeyStateUnknown(t *testing.T) {
 			assert.False(t, svc.IsUnsealed(), "the app lock seals the barrier")
 		})
 	}
+}
+
+// Files of plain storage are no barrier in an unknown state; traces of the
+// storage engine without its format file are.
+func TestBarrierService_RootKeyState_DirectoryWithoutTheFormatFile(t *testing.T) {
+	for name, tc := range map[string]struct {
+		file    string
+		unknown bool
+	}{
+		"plain storage":            {file: "passwords.json"},
+		"plain directories":        {file: "barrier/notes"},
+		"record directory":         {file: "a7/00/record", unknown: true},
+		"file of the engine":       {file: ".qrdb-file-names", unknown: true},
+		"root key, its plain name": {file: barrierRootKeyPath, unknown: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			const pin = "user-pin"
+			dir := t.TempDir()
+			path := filepath.Join(dir, filepath.FromSlash(tc.file))
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+			require.NoError(t, os.WriteFile(path, []byte("data"), 0o600))
+			svc := NewBarrierService(t.TempDir(), slog.Default())
+			svc.SetDataDir(dir)
+			appLock := NewAppLockService(validPINService(), svc)
+			appLock.SetDataDir(t.TempDir())
+			appLock.LockForStartup()
+
+			for range 2 { // the refused open leaves its lock file
+				assert.Equal(t, tc.unknown, svc.GetSealInfo().ProbeErr != nil)
+				assert.Equal(t, !tc.unknown, svc.rootKeyAbsent())
+			}
+			err := appLock.Unlock(pin)
+			assert.Equal(t, tc.unknown, appLock.IsLocked())
+			if tc.unknown {
+				assert.ErrorIs(t, err, ErrAppLockBarrierUnknown)
+			} else {
+				assert.NoError(t, err)
+			}
+		})
+	}
+}
+
+// A directory that cannot be listed can hold a barrier.
+func TestBarrierService_RootKeyState_DirectoryNotListed(t *testing.T) {
+	notADir := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(notADir, nil, 0o600))
+
+	svc := NewBarrierService(t.TempDir(), slog.Default())
+	svc.SetDataDir(notADir)
+	assert.Error(t, svc.rootKeyStateError())
 }
 
 func TestBarrierService_GetSealInfo_NotInitializedWithDataDir(t *testing.T) {
