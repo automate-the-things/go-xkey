@@ -16,7 +16,7 @@ const slotEntry = (moduleId: string, slotId: number, label: string, connected = 
 });
 
 const moduleEntry = (id: string, connected: boolean, metadata: Record<string, string> = {}) => ({
-  id, type: 'pkcs11', display_name: id, connected, key_count: 0, metadata: { source: 'local', ...metadata },
+  id, type: 'pkcs11', display_name: id, connected, key_count: 0, metadata: { source: 'local', ...metadata } as Record<string, string>,
 });
 
 // The entries ListBackends returns; a test changes them to stand for what the
