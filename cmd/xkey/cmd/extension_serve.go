@@ -528,7 +528,8 @@ func runExtensionServe(cmd *cobra.Command, _ []string) error {
 					auth.SetFIDO2PINHash(hash)
 				})
 				autofillSvc.SetAuthenticator(auth)
-				logger.Info("CTAP2 authentication enabled for autofill")
+				logger.Info("CTAP2 authentication enabled for autofill",
+					slog.String("attestation_format", auth.Config().AttestationFormat))
 			}
 		}
 	}

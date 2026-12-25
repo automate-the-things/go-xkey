@@ -161,12 +161,14 @@ func TestExtensionServe_ExplicitConfigIgnoresTheDefaultOne(t *testing.T) {
 	require.NoError(t, os.Chmod(dir, 0o700)) // the socket needs a private directory
 	logPath := filepath.Join(dir, "serve.log")
 
-	require.NoError(t, executeRoot(t, "--config", explicitConfig(t, "fido2:\n  attestation: packed\n"),
+	// "tpm" is neither the default of the config nor that of the authenticator.
+	require.NoError(t, executeRoot(t, "--config", explicitConfig(t, "fido2:\n  attestation: tpm\n"),
 		"extension", "serve", "--no-barrier", "--socket", filepath.Join(dir, "x.sock"), "--log-file", logPath))
 
 	logs, err := os.ReadFile(logPath)
 	require.NoError(t, err)
 	assert.Contains(t, string(logs), "CTAP2 authentication enabled for autofill")
+	assert.Regexp(t, `attestation_format"?[:=]"?tpm\b`, string(logs), "the format of the running authenticator")
 }
 
 // assertNoFiles checks that nothing was stored below dir.
