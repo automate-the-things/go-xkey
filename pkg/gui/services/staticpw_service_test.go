@@ -1490,6 +1490,34 @@ func TestStaticPasswordService_ChangesWaitForRename(t *testing.T) {
 	}
 }
 
+// TestRestorePasswords_SameNameDifferentFolder restores a name that is in two
+// folders. An entry is a duplicate only when its name and its folder both exist,
+// and neither is case-sensitive.
+func TestRestorePasswords_SameNameDifferentFolder(t *testing.T) {
+	backupFile := filepath.Join(t.TempDir(), "backup.json")
+	require.NoError(t, os.WriteFile(backupFile, []byte(`[
+		{"name":"mail","folder_path":"Work","password":"backup-work"},
+		{"name":"mail","folder_path":"Home","password":"backup-home"},
+		{"name":"mail","password":"backup-root"},
+		{"name":"Bank","folder_path":"home","password":"backup-bank"}
+	]`), 0o600))
+	svc, store := newTestStaticPWService(t)
+	addTestEntries(t, store, map[string]string{"Work/mail": "kept-work", "Home/bank": "kept-bank"})
+
+	imported, err := svc.RestorePasswords(backupFile, false, "", "")
+	require.NoError(t, err)
+	assert.Equal(t, 2, imported)
+	want := map[string]string{
+		"Work/mail": "kept-work", "Home/bank": "kept-bank", "Home/mail": "backup-home", "/mail": "backup-root",
+	}
+	assert.Equal(t, want, storedSecrets(t, store))
+
+	imported, err = svc.RestorePasswords(backupFile, false, "", "")
+	require.NoError(t, err)
+	assert.Zero(t, imported)
+	assert.Equal(t, want, storedSecrets(t, store))
+}
+
 // changeBeforeUpdateStore is a real store that runs change once, right before
 // the first Update writes.
 type changeBeforeUpdateStore struct {
