@@ -588,6 +588,33 @@ func TestApp_PKCS11TokenGone_TakesDownRegistrations(t *testing.T) {
 	}
 }
 
+// A new embedded service closes the backend of a connected token. The token
+// owns no backend then: its disconnect leaves the "pkcs11" backend that the new
+// service has, and still takes down its own PIV stores.
+func TestApp_EmbeddedServiceReset_ForgetsPKCS11BackendOwner(t *testing.T) {
+	app, providers := newTokenApp(t)
+	connectToken(t, app, "mod-a", 1)
+	keys, err := xkmssdk.GetBackend("pkcs11")
+	require.NoError(t, err)
+	require.NotNil(t, app.pkcs11BackendOwner)
+
+	_, err = app.openLocalClient(nil)
+	require.NoError(t, err)
+
+	assert.True(t, (*providers)[0].closed)
+	assert.Nil(t, app.pkcs11BackendOwner)
+	assert.Nil(t, app.tokenCerts.of(keys), "certificates bound to the closed keys")
+
+	// The backend of the new service, which no connection registered.
+	require.True(t, app.registerPKCS11XKMSBackend("/mock/libother.so", 1, "123456", "", ""))
+	require.NoError(t, app.pkcs11Service.Disconnect("mod-a", 1))
+
+	_, err = xkmssdk.GetBackend("pkcs11")
+	assert.NoError(t, err)
+	assert.False(t, (*providers)[1].closed)
+	assert.False(t, slotHasCert(t, "mod-a", xkmssdk.PIVSlotAuthentication))
+}
+
 // Without local PIV storage, or with a PIV manager that is down, a token still
 // connects and its module is still removed.
 func TestApp_RemovePKCS11Module_WithoutPIV(t *testing.T) {
