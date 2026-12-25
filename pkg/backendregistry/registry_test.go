@@ -55,6 +55,39 @@ func TestNewMemoryRegistry_ImplementsInterface(t *testing.T) {
 	var _ Registry = reg
 }
 
+func TestRegisteredBackend_MetadataSnapshotIsACopy(t *testing.T) {
+	t.Parallel()
+
+	b := newTestBackend("b", CategoryPKCS11, LocationLocal)
+	snapshot := b.MetadataSnapshot()
+	b.UpdateMetadata(map[string]string{"test": "false", "slot": "3"})
+
+	assert.Equal(t, map[string]string{"test": "true"}, snapshot)
+	assert.Equal(t, map[string]string{"test": "false", "slot": "3"}, b.MetadataSnapshot())
+}
+
+func TestRegisteredBackend_MetadataNil(t *testing.T) {
+	t.Parallel()
+
+	b := &RegisteredBackend{ID: "b"}
+	assert.Nil(t, b.MetadataSnapshot())
+	b.UpdateMetadata(map[string]string{"slot": "3"})
+	assert.Equal(t, map[string]string{"slot": "3"}, b.MetadataSnapshot())
+}
+
+func TestRegisteredBackend_MetadataConcurrentUse(t *testing.T) {
+	t.Parallel()
+
+	b := newTestBackend("b", CategoryPKCS11, LocationLocal)
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() { b.UpdateMetadata(map[string]string{"slot": fmt.Sprint(i)}) })
+		wg.Go(func() { assert.Equal(t, "true", b.MetadataSnapshot()["test"]) })
+	}
+	wg.Wait()
+	assert.NotEmpty(t, b.MetadataSnapshot()["slot"])
+}
+
 // --- Register ---
 
 func TestRegister_Success(t *testing.T) {

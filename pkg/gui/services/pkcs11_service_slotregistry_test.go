@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -810,6 +811,47 @@ func TestPKCS11Service_SlotState_FollowsConnection(t *testing.T) {
 	expect("slot 3 disconnected", ready, offline, offline, ready)
 	require.NoError(t, svc.Disconnect("mod-1", 7))
 	expect("slot 7 disconnected", offline, offline, offline, offline)
+}
+
+// Run with the race detector: the card is read while slots connect.
+func TestPKCS11Service_Connect_WhileBackendsAreRead(t *testing.T) {
+	svc, registry, _ := newStatefulModuleService(t, mockToken(0, "A"), mockToken(3, "B"))
+	configureModule(t, registry, "my-token", mockLibraryPath)
+	_, err := svc.RegisterModule(mockLibraryPath, "Mock Module")
+	require.NoError(t, err)
+	admin := NewAdminService()
+	admin.SetBackendRegistry(registry)
+
+	stop, started := make(chan struct{}), make(chan struct{})
+	var reader sync.WaitGroup
+	reader.Go(func() {
+		for first := true; ; first = false {
+			backends, listErr := admin.ListBackends()
+			assert.NoError(t, listErr)
+			assert.NotEmpty(t, backends)
+			if first {
+				close(started)
+			}
+			select {
+			case <-stop:
+				return
+			default:
+			}
+		}
+	})
+	<-started
+	for range 20 {
+		for _, slotID := range []uint{0, 3} {
+			assert.NoError(t, svc.Connect("mod-1", slotID, "1234", ""))
+			assert.NoError(t, svc.Disconnect("mod-1", slotID))
+		}
+	}
+	close(stop)
+	reader.Wait()
+
+	card, err := registry.Get("my-token")
+	require.NoError(t, err)
+	assert.Equal(t, "3", card.MetadataSnapshot()["connected_slot"])
 }
 
 // TestPKCS11Service_SlotState_FailedCallsKeepState verifies that a failed

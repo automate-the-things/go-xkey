@@ -13,7 +13,11 @@
 
 package backendregistry
 
-import "sync/atomic"
+import (
+	"maps"
+	"sync"
+	"sync/atomic"
+)
 
 // BackendCategory represents the type of cryptographic backend.
 type BackendCategory string
@@ -173,7 +177,12 @@ type RegisteredBackend struct {
 	Capabilities map[Capability]bool
 
 	// Metadata holds arbitrary key-value metadata for this backend.
+	// After registration, read it with MetadataSnapshot and change it with
+	// UpdateMetadata.
 	Metadata map[string]string
+
+	// metadataMu guards Metadata after registration.
+	metadataMu sync.RWMutex
 
 	// state holds the operational state atomically for lock-free access.
 	state atomic.Int32
@@ -187,6 +196,23 @@ func (b *RegisteredBackend) State() BackendState {
 // SetState atomically sets the operational state of this backend.
 func (b *RegisteredBackend) SetState(s BackendState) {
 	b.state.Store(int32(s))
+}
+
+// MetadataSnapshot returns a copy of the metadata, or nil if there is none.
+func (b *RegisteredBackend) MetadataSnapshot() map[string]string {
+	b.metadataMu.RLock()
+	defer b.metadataMu.RUnlock()
+	return maps.Clone(b.Metadata)
+}
+
+// UpdateMetadata copies the entries of changes into the metadata.
+func (b *RegisteredBackend) UpdateMetadata(changes map[string]string) {
+	b.metadataMu.Lock()
+	defer b.metadataMu.Unlock()
+	if b.Metadata == nil {
+		b.Metadata = make(map[string]string, len(changes))
+	}
+	maps.Copy(b.Metadata, changes)
 }
 
 // HasCapability returns true if this backend supports the given capability.
