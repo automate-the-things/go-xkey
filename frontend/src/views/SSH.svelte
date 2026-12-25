@@ -222,10 +222,8 @@
     profilesError = loadErrorMessage('SSH profiles', profileList.error);
     if (!profilesError) profiles = profileList.result ?? [];
     foldersError = loadErrorMessage('SSH folders', folderList.error);
-    if (!foldersError) {
-      const merged = new Set([...(folderList.result ?? []), ...folders]);
-      folders = Array.from(merged).sort();
-    }
+    // The store also lists empty folders, so its list replaces the old one.
+    if (!foldersError) folders = [...(folderList.result ?? [])].sort();
     configHosts = configHostList ?? [];
     profilesLoading = false;
   }

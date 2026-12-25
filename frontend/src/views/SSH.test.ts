@@ -95,3 +95,34 @@ describe('SSH view loads', () => {
     await waitFor(() => expect(view.queryByTestId('ssh-load-error')).toBeNull());
   });
 });
+
+describe('SSH view folders', () => {
+  it('a deleted folder is gone after the reload', async () => {
+    const backend = installMock();
+    backend.SSHProfileService.ListFolders.mockResolvedValue(['Home', 'Work']);
+    const view = render(SSH);
+    await fireEvent.click(await view.findByLabelText('Folder options for Work'));
+    await fireEvent.click(view.getByRole('menuitem', { name: 'Delete' }));
+
+    backend.SSHProfileService.ListFolders.mockResolvedValue(['Home']);
+    await fireEvent.click(view.getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(view.queryByLabelText('Folder options for Work')).toBeNull());
+    expect(backend.SSHProfileService.DeleteFolder).toHaveBeenCalledWith('Work');
+    expect(view.getByLabelText('Folder options for Home')).toBeInTheDocument();
+  });
+
+  it('the old name of a renamed folder is gone after the reload', async () => {
+    const backend = installMock();
+    backend.SSHProfileService.ListFolders.mockResolvedValue(['Work']);
+    const view = render(SSH);
+    await fireEvent.click(await view.findByLabelText('Folder options for Work'));
+    await fireEvent.click(view.getByRole('menuitem', { name: 'Rename' }));
+
+    backend.SSHProfileService.ListFolders.mockResolvedValue(['Office']);
+    await fireEvent.input(view.getByLabelText('New Name'), { target: { value: 'Office' } });
+    await fireEvent.click(view.getByRole('button', { name: 'Rename' }));
+    expect(await view.findByLabelText('Folder options for Office')).toBeInTheDocument();
+    expect(backend.SSHProfileService.RenameFolder).toHaveBeenCalledWith('Work', 'Office');
+    expect(view.queryByLabelText('Folder options for Work')).toBeNull();
+  });
+});
