@@ -14,6 +14,7 @@
 package cmd
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -83,6 +84,111 @@ func TestC704gMigrate_FinalLockFailuresAreWarnings(t *testing.T) {
 	assert.Contains(t, out, "Warning: could not lock new container")
 	assert.Contains(t, out, "Migration complete!")
 	assert.NoFileExists(t, migrateSourcePath+".old")
+}
+
+// migrateFilesVolume is a fake volume whose mount holds a file: the file
+// appears at the mount point on unlock and leaves it on lock.
+type migrateFilesVolume struct {
+	c704cVolume
+}
+
+func (v migrateFilesVolume) Unlock(passphrase string) error {
+	if err := v.c704cVolume.Unlock(passphrase); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(v.vol.MountPoint, "key.json"), []byte(v.vol.LUKSPath), 0o600)
+}
+
+func (v migrateFilesVolume) Lock() error {
+	if err := v.c704cVolume.Lock(); err != nil {
+		return err
+	}
+	return os.Remove(filepath.Join(v.vol.MountPoint, "key.json"))
+}
+
+// The temporary mount point of a volume that did not lock is kept with its
+// files and named in the output; the one of a locked volume is removed.
+func TestMigrate_KeepsTheFilesOfAMountedVolume(t *testing.T) {
+	const mounted, unknown = "Warning: %s is still mounted", "Warning: could not determine whether %s is still mounted"
+	tests := []struct {
+		name string
+		fail []string
+		op   string            // empty when the migration succeeds
+		kept map[string]string // kept mount ("old" or "new") to its warning
+	}{
+		{
+			name: "final lock of the old volume",
+			fail: []string{"lock xkey.luks.old"},
+			kept: map[string]string{"old": mounted},
+		},
+		{
+			name: "final lock of the new volume",
+			fail: []string{"lock xkey.luks"},
+			kept: map[string]string{"new": mounted},
+		},
+		{
+			name: "mount state of the old volume unknown",
+			fail: []string{"lock xkey.luks.old", "mounted xkey.luks.old"},
+			kept: map[string]string{"old": unknown},
+		},
+		{
+			name: "copy, then lock of the old volume",
+			fail: []string{"copy xkey.luks", "lock xkey.luks.old"},
+			op:   "copy_data",
+			kept: map[string]string{"old": mounted},
+		},
+		{
+			name: "copy, then lock of both volumes",
+			fail: []string{"copy xkey.luks", "lock xkey.luks.old", "lock xkey.luks"},
+			op:   "copy_data",
+			kept: map[string]string{"old": mounted, "new": mounted},
+		},
+		{
+			name: "unlock of the new volume, then lock of the old volume",
+			fail: []string{"unlock xkey.luks", "lock xkey.luks.old"},
+			op:   "unlock_new",
+			kept: map[string]string{"old": mounted},
+		},
+		{
+			name: "no failure",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			host, _ := c704cMigrate(t)
+			setVar(t, &openLUKSVolume, func(vol *luks.Volume) luksVolume {
+				return migrateFilesVolume{c704cVolume{host: host, vol: vol}}
+			})
+			tmp := t.TempDir()
+			t.Setenv("TMPDIR", tmp)
+			for _, call := range tt.fail {
+				host.fail[call] = errC704cHost
+			}
+
+			out, err := runLUKSCmd(t, runMigrate)
+			if tt.op == "" {
+				require.NoError(t, err)
+			} else {
+				c704cRequireOp(t, err, tt.op)
+			}
+
+			containers := map[string]string{"old": migrateSourcePath + ".old", "new": migrateSourcePath}
+			for which, container := range containers {
+				mounts, gerr := filepath.Glob(filepath.Join(tmp, "xkey-migrate-"+which+"-*"))
+				require.NoError(t, gerr)
+				warning, kept := tt.kept[which]
+				if !kept {
+					assert.Empty(t, mounts, "the %s mount point is removed", which)
+					continue
+				}
+				require.Len(t, mounts, 1, "the %s mount point is kept", which)
+				got, rerr := os.ReadFile(filepath.Join(mounts[0], "key.json"))
+				require.NoError(t, rerr, "the files of the %s volume survive", which)
+				assert.Equal(t, container, string(got))
+				assert.Contains(t, out, fmt.Sprintf(warning, mounts[0]))
+			}
+		})
+	}
 }
 
 // A failure to make the temporary mount points puts the source back.
