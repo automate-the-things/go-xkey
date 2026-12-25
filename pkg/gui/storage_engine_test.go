@@ -132,7 +132,6 @@ func TestApp_StartupReturningUser_ConfigErrorKeepsBarrierSettings(t *testing.T) 
 	assert.True(t, app.dataDirInit)
 }
 
-
 // A used-up unlock budget on disk still holds after a start on a config that
 // could not be loaded: once the config is repaired, not even the right
 // password opens the app until the budget is reset.
