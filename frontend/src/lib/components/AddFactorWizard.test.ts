@@ -53,3 +53,34 @@ describe('AddFactorWizard type selection', () => {
     expect(view.getByRole('button', { name: 'Next' })).toBeDisabled();
   });
 });
+
+describe('AddFactorWizard PIV cards', () => {
+  it('loads the cards once when a PIV factor is added', async () => {
+    const svc = installMock();
+    let resolveCards!: (cards: (typeof card)[]) => void;
+    svc.EnumeratePIVCards.mockReturnValue(new Promise((resolve) => { resolveCards = resolve; }));
+    const view = render(AddFactorWizard, { props: { open: false, userId: 'u-1' } });
+    await view.rerender({ open: true });
+    await fireEvent.click(view.getByRole('radio', { name: 'PIV Smartcard' }));
+    expect(svc.EnumeratePIVCards).not.toHaveBeenCalled();
+
+    await fireEvent.click(view.getByRole('button', { name: 'Next' }));
+    expect(view.getByLabelText('Step 2 of 4')).toBeInTheDocument();
+    await fireEvent.click(view.getByRole('button', { name: 'Next' }));
+    resolveCards([card]);
+
+    expect(await view.findByRole('button', { name: 'Read certificate from card' })).toBeInTheDocument();
+    expect(view.getByLabelText('Step 2 of 4')).toBeInTheDocument();
+    expect(svc.EnumeratePIVCards).toHaveBeenCalledTimes(1);
+  });
+
+  it('loads the cards once when a PIV factor is replaced', async () => {
+    const svc = installMock();
+    const view = render(AddFactorWizard, { props: { open: false, userId: 'u-1' } });
+    await view.rerender({ open: true, rotateFactorId: 'f-1', rotateFactorType: 'piv' });
+
+    expect(await view.findByRole('button', { name: 'Read certificate from card' })).toBeInTheDocument();
+    expect(view.getByLabelText('Step 2 of 4')).toBeInTheDocument();
+    expect(svc.EnumeratePIVCards).toHaveBeenCalledTimes(1);
+  });
+});

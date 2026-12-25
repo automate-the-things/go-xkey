@@ -140,11 +140,11 @@
       return;
     }
     error = '';
-    // When selecting PIV in step 1, load available cards
-    if (step === 1 && selectedType === 'piv') {
-      await loadPIVCards();
-    }
+    const loadCards = step === 1 && selectedType === 'piv';
+    // Go to the next step before the cards load: step 2 shows the progress,
+    // and a second click on Next cannot start a second load.
     step = (step + 1) as Step;
+    if (loadCards) await loadPIVCards();
   }
 
   async function submit(): Promise<void> {
