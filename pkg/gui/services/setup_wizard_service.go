@@ -614,6 +614,16 @@ func (s *SetupWizardService) runSetupTPMProvisioning(
 	return nil
 }
 
+// checkVolumeStorage returns the error of the first storage check that fails
+// when storageType is the encrypted volume. Every phase of the setup calls it
+// before it changes anything.
+func (s *SetupWizardService) checkVolumeStorage(storageType string) error {
+	if storageType != "luks" || s.storageSvc == nil {
+		return nil
+	}
+	return s.storageSvc.runChecks()
+}
+
 // setupMount is the file system that is mounted at a path.
 type setupMount struct {
 	// mapper is the device-mapper name of its device, or empty when the
@@ -858,6 +868,14 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 	// and confirmed the SO PIN themselves.
 	if choices.QuickSetup && !choices.SOPINRecorded {
 		return nil, ErrSetupSOPINNotRecorded
+	}
+
+	// A refused volume stops the setup before anything is made: the data would
+	// be stored outside it, on what then counts as plain storage.
+	if choices.EnableStorage {
+		if err := s.checkVolumeStorage(choices.StorageType); err != nil {
+			return nil, err
+		}
 	}
 
 	result := &SetupResult{
@@ -1506,11 +1524,11 @@ func (s *SetupWizardService) findBarrier(choices *SetupChoices) (bool, error) {
 			})
 		}
 	}
-	exists, err := s.barrierSvc.rootKeyExists(s.barrierSvc.storageDir())
+	dir, err := s.barrierSvc.lookUpRootKey()
 	if err != nil {
 		return false, &WrappedError{Msg: "setup_wizard: could not look for built-in encryption of an earlier setup run", Err: err}
 	}
-	return exists, nil
+	return dir != "", nil
 }
 
 // setSOPIN sets the SO PIN, or accepts the one that an earlier run set when it
@@ -1721,6 +1739,10 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 	if _, ok := validSetupModes[choices.Mode]; !ok {
 		return nil, ErrSetupInvalidDeploymentMode
 	}
+	// The storage type alone decides: it goes into the policy as it is.
+	if err := s.checkVolumeStorage(choices.StorageType); err != nil {
+		return nil, err
+	}
 
 	result = &SetupResult{
 		Success:  true,
@@ -1912,6 +1934,16 @@ func (s *SetupWizardService) ApplyUserOnboarding(choices *UserOnboardingChoices)
 		if cfg := s.configFunc(); cfg != nil && cfg.SetupComplete {
 			return nil, ErrSetupAlreadyComplete
 		}
+	}
+
+	// The security officer chose the storage type in the phase before. A
+	// choice that cannot be read can be the volume.
+	storageType := "luks"
+	if provisioned, err := config.Load(); err == nil {
+		storageType = provisioned.Policy.StorageType
+	}
+	if err := s.checkVolumeStorage(storageType); err != nil {
+		return nil, err
 	}
 
 	// Onboarding asks for no storage password, so it cannot open a locked

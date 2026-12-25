@@ -81,6 +81,10 @@ var (
 	// is joined into a filesystem path by blobPath.
 	ErrSealInvalidBlobID = errors.New("seal_service: invalid blob ID")
 
+	// ErrSealStorageNotReady is returned while the data directory that holds
+	// the sealed blobs is not open.
+	ErrSealStorageNotReady = errors.New("seal_service: storage of sealed data is not open")
+
 	// ErrSealObjectLeft is returned, with the object's name, when a sealed
 	// object stays, or may stay, on the TPM after a failed seal or after its
 	// record was deleted.
@@ -357,7 +361,11 @@ type SealService struct {
 	ctx            context.Context
 	log            *slog.Logger
 	storageDir     string
-	tpmAccessor    *TPMAccessor // kept for NV RAM operations
+	notReady       bool                       // the data directory is not open; see WithDataDirPending
+	preMount       bool                       // preMountDir is set; see passphraseStore
+	preMountDir    string                     // storageDir before the data directory was open
+	preMountLeft   map[string]pendingDeletion // pending of the store in preMountDir
+	tpmAccessor    *TPMAccessor               // kept for NV RAM operations
 	tpmPolicies    *TPMPolicyService
 	localClient    xkms.Client         // embedded local client (always available after init)
 	clientFunc     func() xkms.Client  // remote server client provider
@@ -380,14 +388,88 @@ type SealService struct {
 	policy atomic.Pointer[config.PolicySection]
 }
 
+// SealServiceOption configures a SealService.
+type SealServiceOption func(*SealService)
+
+// WithDataDirPending says that storageDir holds only what the auto-unseal of
+// the encrypted volume needs before the data directory is open. Until
+// OpenSealStorage or SetBackend names the storage in it, every other use of the
+// sealed blobs returns ErrSealStorageNotReady. The auto-unseal keeps its blob
+// in storageDir also after that; see passphraseStore.
+func WithDataDirPending() SealServiceOption {
+	return func(s *SealService) {
+		s.notReady = true
+		s.preMount = true
+		s.preMountDir = s.storageDir
+		s.preMountLeft = make(map[string]pendingDeletion)
+	}
+}
+
+// passphraseStore returns the service that holds the sealed passphrase of the
+// encrypted volume. The passphrase is read before the volume is mounted, so it
+// stays in the directory this service was created with, whatever storage the
+// other blobs moved to. It is sealed through the same clients, TPM and policy.
+// Each call returns the same store with the present settings: the deletions that
+// did not finish are kept from one call to the next. The caller deletes from it
+// only while no other caller does.
+func (s *SealService) passphraseStore() *SealService {
+	if !s.preMount {
+		return s
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	store := &SealService{
+		ctx:            s.ctx,
+		log:            s.log,
+		storageDir:     s.preMountDir,
+		tpmAccessor:    s.tpmAccessor,
+		tpmPolicies:    s.tpmPolicies,
+		localClient:    s.localClient,
+		clientFunc:     s.clientFunc,
+		defaultBackend: s.defaultBackend,
+		syncDir:        s.syncDir,
+		pending:        s.preMountLeft,
+	}
+	store.auditLog.Store(s.auditLog.Load())
+	store.policy.Store(s.policy.Load())
+	return store
+}
+
+// holds reports whether the store has a record of the blob id, also one that
+// cannot be read, or a deletion of it that did not finish.
+func (s *SealService) holds(id string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if _, ok := s.pending[id]; ok {
+		return true
+	}
+	_, err := s.loadBlobByID(id)
+	return !errors.Is(err, ErrSealBlobNotFound)
+}
+
 // NewSealService creates a new SealService that stores sealed blobs in storageDir.
-func NewSealService(storageDir string) *SealService {
-	return &SealService{
+func NewSealService(storageDir string, opts ...SealServiceOption) *SealService {
+	s := &SealService{
 		log:            slog.Default().With("component", "seal_service"),
 		storageDir:     storageDir,
 		defaultBackend: string(xkms.BackendTypeTPM2),
 		syncDir:        syncDirectory,
 	}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
+}
+
+// requireReady returns ErrSealStorageNotReady until the data directory is
+// open.
+func (s *SealService) requireReady() error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.notReady {
+		return ErrSealStorageNotReady
+	}
+	return nil
 }
 
 // SetContext is called by the Wails startup lifecycle hook.
@@ -449,8 +531,13 @@ func (s *SealService) SetTPMPolicyService(svc *TPMPolicyService) {
 // all blob I/O is routed through this backend (typically the barrier for
 // transparent encryption). When nil, blobs are written directly to disk.
 func (s *SealService) SetBackend(b xkms.StorageBackend, prefix string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.backend = b
 	s.blobPrefix = prefix
+	if b != nil {
+		s.notReady = false
+	}
 }
 
 // Backend returns the current storage backend, or nil if direct disk I/O is used.
@@ -589,11 +676,16 @@ func (s *SealService) DefaultBackend() string {
 	return s.defaultBackend
 }
 
-// SetStorageDir updates the storage directory to newDir. The new directory
-// must be an absolute path. This is used during startup to relocate sealed
-// blob storage from the initial config directory to the data directory
-// (~/.xkey/data/sealed/) once the data directory is available.
-func (s *SealService) SetStorageDir(newDir string) error {
+// OpenSealStorage moves the sealed blobs of s to dir, an absolute path in the
+// data directory that the application has checked and opened, and makes them
+// usable. It is no method of the service, so the frontend cannot call it.
+func OpenSealStorage(s *SealService, dir string) error {
+	return s.setStorageDir(dir)
+}
+
+// setStorageDir updates the storage directory to newDir. The new directory
+// must be an absolute path. See OpenSealStorage.
+func (s *SealService) setStorageDir(newDir string) error {
 	if newDir == "" {
 		return ErrSealStorageDirNotSet
 	}
@@ -605,7 +697,11 @@ func (s *SealService) SetStorageDir(newDir string) error {
 	defer s.mu.Unlock()
 
 	s.storageDir = newDir
-	return os.MkdirAll(newDir, 0700)
+	if err := os.MkdirAll(newDir, 0700); err != nil {
+		return err
+	}
+	s.notReady = false
+	return nil
 }
 
 // StorageDir returns the current storage directory path.
@@ -651,6 +747,10 @@ func (s *SealService) ListBlobs() (entries []SealedBlobEntry, retErr error) {
 			retErr = &MessageError{Msg: fmt.Sprintf("seal_service: panic in ListBlobs: %v", r)}
 		}
 	}()
+
+	if err := s.requireReady(); err != nil {
+		return nil, err
+	}
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -796,7 +896,16 @@ func sortAndCollectEntries(items []blobWithTime) []SealedBlobEntry {
 // to req.TPMPolicy and, when set, to req.Password; a blob sealed locally
 // under a named policy is recorded against it, so the policy cannot be
 // deleted while the blob exists.
-func (s *SealService) SealData(req *SealRequest) (entry *SealedBlobEntry, retErr error) {
+func (s *SealService) SealData(req *SealRequest) (*SealedBlobEntry, error) {
+	if err := s.requireReady(); err != nil {
+		return nil, err
+	}
+	return s.sealData(req)
+}
+
+// sealData is SealData for a caller that may use the storage before the data
+// directory is open: the auto-unseal of the encrypted volume.
+func (s *SealService) sealData(req *SealRequest) (entry *SealedBlobEntry, retErr error) {
 	defer func() {
 		if r := recover(); r != nil {
 			s.log.Error("panic in SealData", "recover", r)
@@ -1082,7 +1191,15 @@ func isNamedTPMPolicy(policy string) bool {
 // UnsealData unseals a previously sealed blob and returns the data as base64.
 // The password parameter is required for a blob sealed with a password (on
 // the tpm2 backend, a blob bound to a policy may instead unseal through it).
-func (s *SealService) UnsealData(id string, password string) (result string, retErr error) {
+func (s *SealService) UnsealData(id string, password string) (string, error) {
+	if err := s.requireReady(); err != nil {
+		return "", err
+	}
+	return s.unsealData(id, password)
+}
+
+// unsealData is UnsealData for the callers of sealData.
+func (s *SealService) unsealData(id string, password string) (result string, retErr error) {
 	defer func() {
 		if r := recover(); r != nil {
 			s.log.Error("panic in UnsealData", "recover", r)
@@ -1182,6 +1299,9 @@ func (s *SealService) UnsealData(id string, password string) (result string, ret
 // but not decoded is deleted, and if the object it may have had cannot be
 // removed, the error names that.
 func (s *SealService) DeleteBlob(id string) error {
+	if err := s.requireReady(); err != nil {
+		return err
+	}
 	_, err, auditErr := s.deleteBlob(id)
 	if err != nil && auditErr != nil {
 		return errors.Join(err, auditErr)
@@ -1213,8 +1333,8 @@ func (s *SealService) rollBackBlob(entry *SealedBlobEntry) error {
 	return errors.Join(err, auditErr)
 }
 
-// deleteBlob is DeleteBlob with the state of the blob and the outcome of the
-// audit kept apart: gone is that of deleteRecordAndObject, err is the error of
+// deleteBlob is DeleteBlob for the callers of sealData, with the state of the
+// blob and the outcome of the audit kept apart: gone is that of deleteRecordAndObject, err is the error of
 // the deletion, and auditErr that of its audit event.
 func (s *SealService) deleteBlob(id string) (gone bool, err, auditErr error) {
 	if err := s.requireManageSealedData("delete_blob"); err != nil {
