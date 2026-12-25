@@ -41,6 +41,17 @@ import (
 	"github.com/jeremyhahn/go-xkms/sdk/go/oidc"
 )
 
+// saveTestTokens gives svc a working store that holds tokens for the named
+// provider.
+func saveTestTokens(t *testing.T, svc *OIDCService, provider string) {
+	t.Helper()
+	entry, err := svc.GetProvider(provider)
+	require.NoError(t, err)
+	store := newTestOIDCTokenStore(t)
+	require.NoError(t, store.Save(entry.Issuer, &oidc.TokenResponse{AccessToken: "at", RefreshToken: "rt"}))
+	svc.SetTokenStore(store)
+}
+
 // errTokenStoreRefused is the error of a refusingTokenStore.
 var errTokenStoreRefused = errors.New("the store refused the write")
 
@@ -62,8 +73,18 @@ const refusedCode = "refused-code"
 // refresh token.
 func tokenIssuer(t *testing.T) *httptest.Server {
 	t.Helper()
+	return hookedIssuer(t, nil)
+}
+
+// hookedIssuer is a tokenIssuer that first calls onRequest, unless it is nil,
+// with each request.
+func hookedIssuer(t *testing.T, onRequest func(r *http.Request)) *httptest.Server {
+	t.Helper()
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if onRequest != nil {
+			onRequest(r)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":

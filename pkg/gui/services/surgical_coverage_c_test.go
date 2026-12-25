@@ -545,6 +545,7 @@ func TestSC_OIDCService_Login_AWSType(t *testing.T) {
 func TestSC_OIDCService_ExecuteScript_ExitCode(t *testing.T) {
 	svc := NewOIDCService(nil)
 	svc.providers["p"] = &OIDCProviderEntry{Name: "p", Issuer: "https://x.com", ClientID: "c"}
+	saveTestTokens(t, svc, "p")
 
 	result, err := svc.ExecuteScript("p", "exit 42")
 	require.NoError(t, err)
@@ -600,6 +601,7 @@ func TestSC_OIDCService_Refresh_DiscoveryFails(t *testing.T) {
 func TestSC_OIDCService_PostRefreshScript(t *testing.T) {
 	svc := NewOIDCService(nil)
 	svc.providers["p"] = &OIDCProviderEntry{Name: "p", Issuer: "https://x.com", ClientID: "c", Exec: "exit 1"}
+	saveTestTokens(t, svc, "p")
 
 	result, err := svc.ExecuteScript("p", "exit 1")
 	require.NoError(t, err)

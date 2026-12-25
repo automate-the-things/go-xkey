@@ -285,8 +285,8 @@ func TestFA_OIDCService_ExecuteScript_NilTokenStore(t *testing.T) {
 	svc.SetTokenStore(nil) // no token store
 
 	result, err := svc.ExecuteScript("test", "echo hello")
-	assert.NoError(t, err)
-	assert.True(t, result.Success)
+	require.ErrorIs(t, err, ErrOIDCTokenStoreUnavailable)
+	assert.False(t, result.Success)
 }
 
 // TestFA_OIDCService_SaveProviders_ReadOnlyDir covers L1098-1100: saveProviders

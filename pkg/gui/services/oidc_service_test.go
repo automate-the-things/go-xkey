@@ -613,6 +613,7 @@ func TestOIDCService_ExecuteScript_Failure(t *testing.T) {
 	svc := NewOIDCService(nil)
 	entry := &OIDCProviderEntry{Name: "test", Issuer: "https://ex.com", ClientID: "id"}
 	require.NoError(t, svc.AddProvider(entry))
+	saveTestTokens(t, svc, "test")
 
 	result, err := svc.ExecuteScript("test", "exit 42")
 	require.NoError(t, err)
@@ -624,10 +625,11 @@ func TestOIDCService_ExecuteScript_NoToken(t *testing.T) {
 	svc := NewOIDCService(nil)
 	entry := &OIDCProviderEntry{Name: "test", Issuer: "https://ex.com", ClientID: "id"}
 	require.NoError(t, svc.AddProvider(entry))
+	svc.SetTokenStore(newTestOIDCTokenStore(t))
 
 	result, err := svc.ExecuteScript("test", "echo ok")
-	require.NoError(t, err)
-	assert.True(t, result.Success)
+	require.ErrorIs(t, err, ErrOIDCTokenNotFound)
+	assert.False(t, result.Success)
 }
 
 // --- Provider persistence tests ---
@@ -1612,6 +1614,7 @@ func TestOIDCService_ExecuteScript_StderrOutput(t *testing.T) {
 	svc := NewOIDCService(nil)
 	entry := &OIDCProviderEntry{Name: "test", Issuer: "https://ex.com", ClientID: "id"}
 	require.NoError(t, svc.AddProvider(entry))
+	saveTestTokens(t, svc, "test")
 
 	result, err := svc.ExecuteScript("test", "echo 'error output' >&2")
 	require.NoError(t, err)

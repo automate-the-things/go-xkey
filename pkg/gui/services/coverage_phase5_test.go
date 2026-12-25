@@ -1845,6 +1845,7 @@ func TestP5B_OIDCService_ExecuteScript_NonZeroExitCode(t *testing.T) {
 		Issuer:   "https://example.com",
 		ClientID: "cid",
 	}
+	saveTestTokens(t, svc, "test")
 
 	result, err := svc.ExecuteScript("test", "exit 42")
 	assert.NoError(t, err)

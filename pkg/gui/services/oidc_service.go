@@ -1600,9 +1600,10 @@ func (s *OIDCService) refreshStoredTokens(parent context.Context, providerName s
 		return nil, ErrOIDCTokenStoreUnavailable
 	}
 
+	const notStored = "during the refresh; the tokens were not stored"
 	tokenResp, err := store.Load(entry.Issuer)
 	if err != nil {
-		return nil, &SentinelCauseError{Sentinel: ErrOIDCTokenNotFound, Cause: err}
+		return nil, s.useError(use, &SentinelCauseError{Sentinel: ErrOIDCTokenNotFound, Cause: err}, notStored)
 	}
 
 	if tokenResp.RefreshToken == "" {
@@ -1629,7 +1630,7 @@ func (s *OIDCService) refreshStoredTokens(parent context.Context, providerName s
 
 	oidcProvider, err := oidc.NewProvider(ctx, provCfg)
 	if err != nil {
-		return nil, &SentinelCauseError{Sentinel: ErrOIDCRefreshFailed, Cause: err}
+		return nil, s.useError(use, &SentinelCauseError{Sentinel: ErrOIDCRefreshFailed, Cause: err}, notStored)
 	}
 
 	client := oidc.NewClient(oidcProvider, provCfg)
@@ -1645,10 +1646,10 @@ func (s *OIDCService) refreshStoredTokens(parent context.Context, providerName s
 	}
 
 	newTokens, err := client.Refresh(ctx, tokenResp.RefreshToken)
-	if endedErr := s.useError(use, nil, "during the refresh; the tokens were not stored"); err != nil && endedErr != nil {
-		return nil, endedErr
-	}
 	if err != nil {
+		if use.live.Err() != nil {
+			return nil, s.checkUse(use, notStored)
+		}
 		var tokenErr *oidc.TokenRequestError
 		if errors.As(err, &tokenErr) && tokenErr.Description != "" {
 			return nil, &DetailError{Err: ErrOIDCRefreshFailed, Detail: ": " + oidc.SanitizeProviderText(tokenErr.Description)}
