@@ -14,6 +14,18 @@ set -eu
 
 names=$1
 shift
+# The names are part of what eval runs below.
+for name in $names; do
+	(
+		LC_ALL=C
+		case $name in
+		[!A-Za-z_]* | *[!A-Za-z0-9_]*) exit 1 ;;
+		esac
+	) || {
+		echo "sudo-with-env: $name: not a variable name" >&2
+		exit 2
+	}
+done
 command=$(command -v "$1") || {
 	echo "sudo-with-env: $1: not found" >&2
 	exit 127

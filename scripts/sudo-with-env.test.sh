@@ -102,6 +102,18 @@ status=0
 run_missing || status=$?
 check "a command that does not exist fails" [ "$status" = 127 ]
 
+refused() { # refused NAMES : the script fails with status 2 and runs nothing
+	: >"$SWE_ARGV"
+	status=0
+	PATH="$bin:$PATH" "$root/scripts/sudo-with-env.sh" "$1" touch "$work/ran" </dev/null 2>/dev/null || status=$?
+	[ "$status" = 2 ] && [ ! -e "$work/ran" ] && [ ! -e "$work/evaluated" ] && [ ! -s "$SWE_ARGV" ]
+}
+for name in 1CC C-C C.C 'CC}' 'x}$(touch${IFS}'"$work"'/evaluated)' 'CC;touch${IFS}'"$work"'/evaluated'; do
+	check "$name is refused as a variable name" refused "CXX $name"
+done
+check "names with letters, digits and underscores are accepted" \
+	env PATH="$bin:$PATH" "$root/scripts/sudo-with-env.sh" "_a CC2 GO_1" true
+
 for target in integration-test-xkmsd-logins integration-test-xkmsd-live-pairing integration-test-xkmsd-live-pairing-real; do
 	: >"$SWE_ARGV"
 	: >"$SWE_SEEN"
