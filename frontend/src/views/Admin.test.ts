@@ -98,6 +98,16 @@ describe('Admin PKCS#11 slot entries', () => {
     await waitFor(() => expect(pkcs11.Disconnect).toHaveBeenCalledWith('mod-1', 3));
   });
 
+  it('disconnects the connected slot of a module added since the start', async () => {
+    // The metadata AdminService makes for a module that has no registry entry.
+    const { pkcs11 } = installMock([
+      moduleEntry('mod-1', true, { library_path: '/mock/mod-1.so', slot_count: '2', connected_slot: '3' }),
+    ]);
+    render(Admin);
+    await fireEvent.click((await card('mod-1')).getByText('Disconnect'));
+    await waitFor(() => expect(pkcs11.Disconnect).toHaveBeenCalledWith('mod-1', 3));
+  });
+
   it('shows a failed disconnect', async () => {
     const { pkcs11 } = installMock([slotEntry('mod-1', 3, 'Token B', true)]);
     pkcs11.Disconnect.mockRejectedValue(new Error('token busy'));
