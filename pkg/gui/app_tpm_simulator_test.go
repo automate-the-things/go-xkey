@@ -304,6 +304,7 @@ func TestApp_AutoUnsealVolume_NextStart(t *testing.T) {
 				return os.Remove(filepath.Join(home, "xkey.luks"))
 			}}
 			second.storageService.SetElevator(elevator)
+			logs := captureLog(second)
 			second.startup(second.ctx)
 			t.Cleanup(func() { second.shutdown(context.Background()) })
 
@@ -319,8 +320,10 @@ func TestApp_AutoUnsealVolume_NextStart(t *testing.T) {
 				canSeal, err := second.sealService.CanSeal()
 				require.NoError(t, err)
 				assert.False(t, canSeal, "the seal service has no client left")
+				assert.Zero(t, logs.Count(sessionOnlyPasskeyNotice), "the key store of the attempt holds no passkeys")
 				return
 			}
+			assert.Equal(t, 1, logs.Count(sessionOnlyPasskeyNotice))
 			assert.Contains(t, window.Events(), "storage:auto_unseal_success")
 			assert.NotContains(t, window.Events(), string(events.EventStorageLUKSLocked))
 			assert.True(t, second.dataReady.Load())
