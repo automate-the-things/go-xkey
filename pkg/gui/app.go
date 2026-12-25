@@ -1711,63 +1711,29 @@ func (a *App) initializeAuthenticator() {
 		"firmware_version", auth.Config().FirmwareVersion)
 }
 
-// initLocalKeyStore sets up the embedded SDK client for local key management.
-// It loads backend-specific settings from the unified config (TPM2 device path,
-// PKCS#11 library path, etc.) so that AutoInitialize can successfully create
-// hardware backends for PIV key generation.
-//
-// Key storage is routed through the SAME barrier-backed datastore every
-// other xkey subsystem uses (barrierService.GetBackend(), under "keys/") --
-// never a private, unencrypted file store under dataDir -- matching the
-// oath/fido2/staticpw/trust/oidc/shares/sealed/ssh pattern elsewhere in this
-// file. When no barrier is active (barrierBackend nil), AutoInitialize's own
-// default applies: in-memory, session-only key storage, never a plaintext
-// file fallback.
-func (a *App) initLocalKeyStore(barrierBackend xkmssdk.StorageBackend) {
+// openLocalClient starts the embedded xkms service over ds and returns a client
+// of it. With a nil ds every backend, tpm2 too, keeps its keys in memory. The
+// tpm2 backend uses the TPM connection of the app.
+func (a *App) openLocalClient(ds xkmssdk.StorageBackend) (xkmssdk.Client, error) {
 	xkmssdk.Reset()
-
-	backendConfigs := a.buildXKMSBackendConfigs()
-
-	var ds xkmssdk.StorageBackend
-	if barrierBackend != nil {
-		ns, nsErr := xkmssdk.NewStoragePrefixBackend(barrierBackend, "keys/")
-		if nsErr != nil {
-			a.log.Warn("failed to create namespaced key datastore; local key store will be memory-only", "error", nsErr)
-		} else {
-			ds = ns
-		}
+	if ds == nil {
+		// The tpm2 backend does not start without a datastore.
+		ds = xkmssdk.NewStorageMemory()
 	}
-
 	if err := xkmssdk.AutoInitialize(&xkmssdk.AutoConfig{
 		Datastore:      ds,
 		DefaultBackend: "software",
-		BackendConfigs: backendConfigs,
+		BackendConfigs: a.buildXKMSBackendConfigs(),
 	}); err != nil {
-		a.log.Warn("failed to initialize local key store", "error", err)
-		return
+		return nil, err
 	}
-
 	svc, err := xkmssdk.Get()
 	if err != nil {
-		a.log.Warn("failed to get xkms service for local key store", "error", err)
-		return
+		return nil, err
 	}
-
-	// Audit reads go through the embedded service's go-qrdb authorizer. The
-	// accessor is nil without RBAC, and then AdminService keeps refusing.
-	if authorizer := svc.EnabledAuthorizer(); authorizer != nil {
-		if a.adminService != nil {
-			a.adminService.SetAuthorizer(authorizer)
-		}
-		if a.auditService != nil {
-			a.auditService.SetAuthorizer(authorizer)
-		}
-	}
-
 	localClient, err := xkmssdk.NewEmbedded(svc)
 	if err != nil {
-		a.log.Warn("failed to create embedded SDK client", "error", err)
-		return
+		return nil, err
 	}
 
 	// Replace the xkms TPM2 backend's TPM instance with the shared GUI TPM.
@@ -1795,6 +1761,98 @@ func (a *App) initLocalKeyStore(barrierBackend xkmssdk.StorageBackend) {
 					}
 				}
 			}
+		}
+	}
+	return localClient, nil
+}
+
+// autoUnsealVolume unlocks the encrypted volume with its sealed passphrase.
+// The seal service gets a client for this attempt only: the key store and the
+// TPM storage are on the volume, so what was opened without them is closed
+// again and opened over the data directory later.
+func (a *App) autoUnsealVolume() *services.AutoUnsealResult {
+	if !a.volumeLocked() {
+		return a.autoUnsealService.TryAutoUnseal()
+	}
+	defer func() {
+		a.sealService.SetLocalClient(nil)
+		xkmssdk.Reset()
+		if release, err := a.tpmAccessor.Lock(); err == nil {
+			defer release() // no operation runs on the TPM while it closes
+		}
+		a.closeTPM()
+	}()
+	if client, err := a.openLocalClient(nil); err != nil {
+		a.log.Warn("no seal backend before the volume is mounted", "error", err)
+	} else {
+		a.sealService.SetLocalClient(client)
+	}
+	return a.autoUnsealService.TryAutoUnseal()
+}
+
+// closeTPM closes the TPM connection and its storage. The next use opens them
+// again.
+func (a *App) closeTPM() {
+	a.tpmMu.Lock()
+	defer a.tpmMu.Unlock()
+	if a.tpmInstance != nil {
+		if err := a.tpmInstance.Close(); err != nil {
+			a.log.Warn("failed to close TPM", "error", err)
+		}
+		a.tpmInstance = nil
+	}
+	a.tpmUnavailable = false
+	if a.tpmStorageFactory != nil {
+		if err := a.tpmStorageFactory.Close(); err != nil {
+			a.log.Warn("failed to close TPM storage factory", "error", err)
+		}
+		a.tpmStorageFactory = nil
+	}
+}
+
+// initLocalKeyStore sets up the embedded SDK client for local key management.
+// It loads backend-specific settings from the unified config (TPM2 device path,
+// PKCS#11 library path, etc.) so that AutoInitialize can successfully create
+// hardware backends for PIV key generation.
+//
+// Key storage is routed through the SAME barrier-backed datastore every
+// other xkey subsystem uses (barrierService.GetBackend(), under "keys/") --
+// never a private, unencrypted file store under dataDir -- matching the
+// oath/fido2/staticpw/trust/oidc/shares/sealed/ssh pattern elsewhere in this
+// file. When no barrier is active (barrierBackend nil), openLocalClient's
+// default applies: in-memory, session-only key storage, never a plaintext
+// file fallback.
+func (a *App) initLocalKeyStore(barrierBackend xkmssdk.StorageBackend) {
+	var ds xkmssdk.StorageBackend
+	if barrierBackend != nil {
+		ns, nsErr := xkmssdk.NewStoragePrefixBackend(barrierBackend, "keys/")
+		if nsErr != nil {
+			a.log.Warn("failed to create namespaced key datastore; local key store will be memory-only", "error", nsErr)
+		} else {
+			ds = ns
+		}
+	}
+
+	localClient, err := a.openLocalClient(ds)
+	if err != nil {
+		a.log.Warn("failed to initialize local key store", "error", err)
+		return
+	}
+
+	svc, err := xkmssdk.Get()
+	if err != nil {
+		a.log.Warn("failed to get xkms service for local key store", "error", err)
+		return
+	}
+
+	// Audit reads go through the embedded service's go-qrdb authorizer. The
+	// accessor is nil without RBAC, and then AdminService keeps refusing.
+	if authorizer := svc.EnabledAuthorizer(); authorizer != nil {
+		if a.adminService != nil {
+			a.adminService.SetAuthorizer(authorizer)
+		}
+		if a.auditService != nil {
+			a.auditService.SetAuthorizer(authorizer)
 		}
 	}
 
@@ -3477,7 +3535,7 @@ func (a *App) startupReturningUser(ctx context.Context) {
 
 	// Auto-unseal LUKS volume if configured.
 	if a.config.AutoUnsealEnabled && a.config.AutoUnsealBlobID != "" {
-		result := a.autoUnsealService.TryAutoUnseal()
+		result := a.autoUnsealVolume()
 		if result.Success {
 			a.log.Info("auto-unseal succeeded", "message", result.Message)
 			a.ui.EventsEmit(ctx, "storage:auto_unseal_success", result)
@@ -4343,22 +4401,10 @@ func (a *App) shutdown(ctx context.Context) {
 
 		// Close TPM if it was initialized.
 		shutdownStep(a.log, "tpm-close", 2*time.Second, func() error {
+			a.closeTPM()
 			a.tpmMu.Lock()
 			defer a.tpmMu.Unlock()
-			if a.tpmInstance != nil {
-				if err := a.tpmInstance.Close(); err != nil {
-					a.log.Warn("failed to close TPM", "error", err)
-				}
-				a.tpmInstance = nil
-			}
-			a.tpmUnavailable = false
 			a.tpmConfigOnce = sync.Once{}
-			if a.tpmStorageFactory != nil {
-				if err := a.tpmStorageFactory.Close(); err != nil {
-					a.log.Warn("failed to close TPM storage factory", "error", err)
-				}
-				a.tpmStorageFactory = nil
-			}
 			return nil
 		})
 
