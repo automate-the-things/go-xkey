@@ -88,6 +88,27 @@ func TestRegisteredBackend_MetadataConcurrentUse(t *testing.T) {
 	assert.NotEmpty(t, b.MetadataSnapshot()["slot"])
 }
 
+func TestClearDefault_OnlyNamedBackend(t *testing.T) {
+	t.Parallel()
+
+	reg := NewMemoryRegistry()
+	require.NoError(t, reg.Register(newTestBackend("a", CategoryPKCS11, LocationLocal, CapSigning)))
+	require.NoError(t, reg.Register(newTestBackend("b", CategorySoftware, LocationLocal, CapSealing)))
+	require.NoError(t, reg.SetDefault(CapSigning, "a"))
+	require.NoError(t, reg.SetDefault(CapPIV, "a"))
+	require.NoError(t, reg.SetDefault(CapSealing, "b"))
+
+	reg.ClearDefault("a")
+
+	for _, capability := range []Capability{CapSigning, CapPIV} {
+		_, err := reg.GetDefault(capability)
+		assert.ErrorIs(t, err, ErrNoDefaultSet)
+	}
+	b, err := reg.GetDefault(CapSealing)
+	require.NoError(t, err)
+	assert.Equal(t, "b", b.ID)
+}
+
 // --- Register ---
 
 func TestRegister_Success(t *testing.T) {
