@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/automate-the-things/go-xkey/pkg/serverregistry"
@@ -126,21 +127,63 @@ func unknownServerAdvice(serverURL string) string {
 	return keyCheckAdvice + ", then " + pivLoginAgain(serverURL)
 }
 
-// registryRepairAdvice tells how to get past err, a failure of the server
-// registry for serverURL. It comes before the advice to log in: a PIV login
-// adds no missing entry, so the next refresh or logout fails again, and it
-// fails itself on an entry that cannot be read. "xkey auth register", the one
-// command that adds an entry, fails on that one as well. Each entry is a file of its own
-// next to those of the sessions; the file holds its storage key.
-func registryRepairAdvice(serverURL string, err error) string {
-	register := fmt.Sprintf("\"xkey auth register --server %s --email LOGIN\" "+
-		"and the options of the first registration (--spki-pin, --tls-ca)", serverURL)
-	if errors.Is(err, serverregistry.ErrServerNotFound) {
-		return "restore the server's registry entry with " + register
+// registryKeyCheck comes before every advice that names a registration: that
+// command sends the account's email and can enroll a credential.
+const registryKeyCheck = "check the server's key with its operator, not over this connection"
+
+// registryRepairAdvice tells what to do about err, a failure of the server
+// registry for serverURL. registeredURL is the other spelling of the URL that
+// the registry has an entry for, or empty. afterRepair follows the repair of an
+// entry; in the other cases the next run of the command gives the next advice.
+//
+// Restoring the entry comes before "xkey auth register": the registration can
+// store a new token over the session. That command fails on a corrupt entry as
+// well, so its file has to go first. Each entry is a file of its own next to
+// those of the sessions, and the file holds its storage key.
+func registryRepairAdvice(serverURL, registeredURL, afterRepair string, err error) string {
+	if registeredURL != "" {
+		return registeredURLAdvice(registeredURL)
 	}
-	return "repair the server registry in the auth directory of the xkey data directory: " +
-		"put back a good copy of the file that holds \"servers/\" and this server's address, " +
-		"or move that file away and restore the entry with " + register
+	first, moveAway := "", ""
+	var corrupt *serverregistry.CorruptEntryError
+	switch {
+	case errors.Is(err, serverregistry.ErrServerNotFound):
+		first = "use the exact URL the server was registered with (\"xkey auth status\" lists them); if it is not there, "
+	case errors.As(err, &corrupt):
+		moveAway = "move the damaged file away and "
+	default:
+		return "fix the storage error of the server registry shown above and run the command again"
+	}
+	return first + registryKeyCheck + "; then put back a known good copy of the server's entry, " +
+		"the file in the auth directory of the xkey data directory that holds \"servers/\" and the server's host name; " +
+		"only without such a copy " + moveAway +
+		fmt.Sprintf("run \"xkey auth register --server %s --email LOGIN\" "+
+			"with the options of the first registration (--spki-pin, --tls-ca), which sends the account's email "+
+			"and can replace the stored token without ending its session", serverURL) + afterRepair
+}
+
+// registeredURLAdvice tells to use the URL the server is registered with.
+func registeredURLAdvice(registeredURL string) string {
+	return "the server is registered as " + registeredURL + "; run the command again with exactly that URL"
+}
+
+// otherRegisteredURL returns the spelling of serverURL that the registry has an
+// entry for when a lookup of serverURL itself gave lookupErr, or an empty
+// string. The token store ignores a trailing slash and the case of the URL, the
+// registry does not, so a session can be found without its server. An entry
+// that is there but cannot be read counts: it must not be registered again.
+func otherRegisteredURL(ctx context.Context, registry serverregistry.ServerRegistry, serverURL string, lookupErr error) string {
+	if !errors.Is(lookupErr, serverregistry.ErrServerNotFound) {
+		return ""
+	}
+	trimmed := strings.TrimSuffix(serverURL, "/")
+	lower := strings.ToLower(trimmed)
+	for _, other := range []string{trimmed, trimmed + "/", lower, lower + "/"} {
+		if _, err := registry.Lookup(ctx, other); !errors.Is(err, serverregistry.ErrServerNotFound) {
+			return other
+		}
+	}
+	return ""
 }
 
 // sessionRefusal is a refusal of connectSession to use the stored session.
@@ -178,28 +221,39 @@ func withLogoutAdvice(err error) error {
 }
 
 // refreshRegistryError returns err, a failure of the server registry that ends
-// a refresh. For a session that records no server it adds the refusal that
-// connectSession would give, with the repair of the registry before the login.
-func refreshRegistryError(session *tokenstore.TokenEntry, serverURL string, err error) error {
+// a refresh, with what to do about it. For a session that records no server it
+// adds the refusal that connectSession would give. registeredURL is as in
+// registryRepairAdvice.
+func refreshRegistryError(session *tokenstore.TokenEntry, serverURL, registeredURL string, err error) error {
 	if session.ServerID != "" {
-		return err
+		return withRegisteredURL(registeredURL, err)
 	}
 	return errors.Join(err, &advisedRefusal{
 		&AuthServerUnknownError{URL: serverURL},
-		registryRepairAdvice(serverURL, err) + ", then " + unknownServerAdvice(serverURL),
+		"the stored session may still be valid at the server that issued it; " +
+			registryRepairAdvice(serverURL, registeredURL, "; then "+pivLoginAgain(serverURL), err),
 	})
 }
 
 // logoutRegistryError is refreshRegistryError for a logout.
-func logoutRegistryError(session *tokenstore.TokenEntry, serverURL string, err error) error {
+func logoutRegistryError(session *tokenstore.TokenEntry, serverURL, registeredURL string, err error) error {
 	if session.ServerID != "" {
-		return err
+		return withRegisteredURL(registeredURL, err)
 	}
 	return errors.Join(err, ErrAuthLogoutFailed, &advisedRefusal{
 		&AuthServerUnknownError{URL: serverURL},
-		logoutWarning + ", then " + registryRepairAdvice(serverURL, err) + ", and " + keyCheckAdvice +
-			", all before a new login replaces the local entry",
+		logoutWarning + " before a new login or registration replaces the local entry; then " +
+			registryRepairAdvice(serverURL, registeredURL, "", err),
 	})
+}
+
+// withRegisteredURL adds registeredURL, when there is one, to a failed lookup
+// for a session that records its server: with that URL the command works.
+func withRegisteredURL(registeredURL string, err error) error {
+	if registeredURL == "" {
+		return err
+	}
+	return &DetailError{Err: err, Detail: ": " + registeredURLAdvice(registeredURL)}
 }
 
 // authRefreshCmd rotates a stored access/refresh token pair.
@@ -419,13 +473,13 @@ func runAuthRefresh(cmd *cobra.Command, args []string) error {
 
 	registry, registryCleanup, err := openServerRegistry(logger)
 	if err != nil {
-		return refreshRegistryError(entry, serverURL, err)
+		return refreshRegistryError(entry, serverURL, "", err)
 	}
 	defer registryCleanup()
 
 	serverEntry, err := registry.Lookup(ctx, serverURL)
 	if err != nil {
-		return refreshRegistryError(entry, serverURL, errors.Join(ErrAuthServerLookupFailed, err))
+		return refreshRegistryError(entry, serverURL, otherRegisteredURL(ctx, registry, serverURL, err), errors.Join(ErrAuthServerLookupFailed, err))
 	}
 
 	// Identify the server before the refresh: the refresh uses up the stored
@@ -471,13 +525,13 @@ func runAuthLogout(cmd *cobra.Command, args []string) error {
 	if entry.HasRefreshToken() {
 		registry, registryCleanup, err := openServerRegistry(logger)
 		if err != nil {
-			return logoutRegistryError(entry, serverURL, err)
+			return logoutRegistryError(entry, serverURL, "", err)
 		}
 		defer registryCleanup()
 
 		serverEntry, err := registry.Lookup(ctx, serverURL)
 		if err != nil {
-			return logoutRegistryError(entry, serverURL, errors.Join(ErrAuthServerLookupFailed, err))
+			return logoutRegistryError(entry, serverURL, otherRegisteredURL(ctx, registry, serverURL, err), errors.Join(ErrAuthServerLookupFailed, err))
 		}
 
 		client, _, err := connectSession(ctx, entry, serverEntry, serverURL, cmdFlagString(cmd, "tls-ca"))
