@@ -134,6 +134,11 @@ type PKCS11Service struct {
 	// seconds to enumerate USB on each load).
 	testedModules   map[string]string // libraryPath -> moduleID
 	testedModulesMu sync.RWMutex
+
+	// moduleLocks holds one *sync.Mutex for each module ID of the manager. It
+	// serializes what changes the slots, the connections and the registry
+	// entries of a module. Take it before backendConfigMu.
+	moduleLocks sync.Map
 }
 
 // NewPKCS11Service creates a new PKCS11Service with a fresh manager.
@@ -198,7 +203,9 @@ func (s *PKCS11Service) Close() error {
 	}
 	if s.registry != nil {
 		for _, mod := range s.manager.ListModules() {
+			unlock := s.lockManagerID(mod.ID)
 			s.unregisterSlotBackends(mod.ID)
+			unlock()
 		}
 	}
 	return s.manager.Close()
@@ -324,6 +331,8 @@ func (s *PKCS11Service) RegisterModule(libraryPath, displayName string) (string,
 				s.testedModulesMu.Lock()
 				delete(s.testedModules, libraryPath)
 				s.testedModulesMu.Unlock()
+				unlock := s.lockManagerID(existingID)
+				defer unlock()
 				s.syncSlotBackends(existingID)
 				return existingID, nil
 			}
@@ -362,6 +371,8 @@ func (s *PKCS11Service) RegisterModule(libraryPath, displayName string) (string,
 	// Register each slot that has a token present as its own backend so the
 	// registry (and the GUI/admin surfaces that read it) can show per-slot
 	// token metadata before the user picks which slot to connect.
+	unlock := s.lockManagerID(moduleID)
+	defer unlock()
 	s.syncSlotBackends(moduleID)
 
 	// Persist the PKCS#11 backend to the unified config so it survives restarts.
@@ -444,6 +455,8 @@ func (s *PKCS11Service) RegisterModuleFromConfig(moduleID, libraryPath, displayN
 	s.log.Info("PKCS#11 module restored from config",
 		"module_id", id, "library", libraryPath)
 
+	unlock := s.lockManagerID(id)
+	defer unlock()
 	s.syncSlotBackends(id)
 
 	return id, nil
@@ -470,6 +483,8 @@ func (s *PKCS11Service) UnregisterModule(moduleID string) error {
 		return ErrPKCS11ModuleIDRequired
 	}
 
+	_, unlock := s.lockModule(moduleID)
+	defer unlock()
 	closed, err := s.removeModule(moduleID)
 	// The hook runs without the configuration lock. The manager closes the
 	// connections of a module before it finalizes the library, so they can be
@@ -523,6 +538,7 @@ func (s *PKCS11Service) removeModule(moduleID string) ([]closedConnection, error
 
 	for _, rb := range s.moduleBackends(ref) {
 		s.unregisterBackend(rb.ID)
+		s.clearDefault(rb.ID)
 	}
 	s.log.Info("PKCS#11 module removed", "module_id", moduleID)
 	return closed, nil
@@ -744,10 +760,53 @@ func (s *PKCS11Service) forgetTestedModule(ref moduleRef) {
 // re-synchronized with the registry so a token inserted or removed since the
 // last refresh is reflected immediately: a newly present token gets a
 // backend entry, and a token that is no longer present loses one.
+// lockModule locks the module that moduleID names, which can be the ID of a
+// configured backend. It returns the ID the manager uses and the unlock
+// function.
+func (s *PKCS11Service) lockModule(moduleID string) (string, func()) {
+	managerID := s.managerModuleID(moduleID)
+	return managerID, s.lockManagerID(managerID)
+}
+
+// lockManagerID locks a module by the ID the manager uses.
+func (s *PKCS11Service) lockManagerID(managerID string) func() {
+	mu, _ := s.moduleLocks.LoadOrStore(managerID, &sync.Mutex{})
+	lock := mu.(*sync.Mutex)
+	lock.Lock()
+	return lock.Unlock
+}
+
+// managerModuleID returns the ID the manager uses for the module that
+// moduleID names.
+func (s *PKCS11Service) managerModuleID(moduleID string) string {
+	if mod, err := s.manager.GetModule(moduleID); err == nil && mod != nil {
+		return moduleID
+	}
+	return s.resolveModule(moduleID, s.loadedConfig(moduleID)).managerID
+}
+
+// loadedConfig returns the configuration, or nil when it cannot be read.
+func (s *PKCS11Service) loadedConfig(moduleID string) *config.Config {
+	ucfg, err := config.Load()
+	if err != nil {
+		s.log.Warn("pkcs11_service: configuration not available, matching backends by module ID only",
+			"module_id", moduleID, "error", err)
+		return nil
+	}
+	return ucfg
+}
+
 func (s *PKCS11Service) RefreshSlots(moduleID string) ([]PKCS11SlotInfo, error) {
 	if s.manager == nil {
 		return nil, ErrPKCS11ServiceNotInitialized
 	}
+	moduleID, unlock := s.lockModule(moduleID)
+	defer unlock()
+	return s.refreshSlots(moduleID)
+}
+
+// refreshSlots is RefreshSlots for a caller that holds the module lock.
+func (s *PKCS11Service) refreshSlots(moduleID string) ([]PKCS11SlotInfo, error) {
 	slots, err := s.manager.RefreshSlots(moduleID)
 	if err != nil {
 		return nil, err
@@ -761,7 +820,7 @@ func (s *PKCS11Service) GetModule(moduleID string) (*PKCS11ModuleInfo, error) {
 	if s.manager == nil {
 		return nil, ErrPKCS11ServiceNotInitialized
 	}
-	mod, err := s.manager.GetModule(moduleID)
+	mod, err := s.manager.GetModule(s.managerModuleID(moduleID))
 	if err != nil {
 		return nil, err
 	}
@@ -895,6 +954,8 @@ func (s *PKCS11Service) Connect(moduleID string, slotID uint, userPin, soPin str
 	if userPin == "" {
 		return ErrPKCS11UserPINRequired
 	}
+	moduleID, unlock := s.lockModule(moduleID)
+	defer unlock()
 
 	s.log.Info("connecting to PKCS#11 token",
 		"module_id", moduleID,
@@ -903,7 +964,7 @@ func (s *PKCS11Service) Connect(moduleID string, slotID uint, userPin, soPin str
 	// Re-probe the module's slots before connecting. Modules restored from
 	// config at startup may have stale slot info (e.g., YubiKey not plugged
 	// in yet, or another app held the CCID interface during startup scan).
-	if _, refreshErr := s.RefreshSlots(moduleID); refreshErr != nil {
+	if _, refreshErr := s.refreshSlots(moduleID); refreshErr != nil {
 		s.log.Debug("slot refresh before connect failed, proceeding with cached info",
 			"module_id", moduleID, "error", refreshErr)
 	}
@@ -1018,6 +1079,8 @@ func (s *PKCS11Service) Disconnect(moduleID string, slotID uint) error {
 	if s.manager == nil {
 		return ErrPKCS11ServiceNotInitialized
 	}
+	moduleID, unlock := s.lockModule(moduleID)
+	defer unlock()
 	if err := s.manager.Disconnect(moduleID, slotID); err != nil {
 		return err
 	}
@@ -1032,17 +1095,40 @@ func (s *PKCS11Service) Disconnect(moduleID string, slotID uint) error {
 
 // connectionClosed records that the connection to a token is gone and tells the
 // disconnect hook, so that callers take down what they built on it. The
-// module-level entry stays ready while another slot is still connected.
+// module-level entry stays ready while another slot is still connected, and
+// names a slot that is connected. The caller holds the module lock.
 func (s *PKCS11Service) connectionClosed(moduleID string, slotID uint) {
 	s.setSlotState(moduleID, slotID, backendregistry.StateOffline)
-	if len(s.connectedSlots(moduleID)) == 0 {
-		for _, rb := range s.moduleLevelBackends(moduleID) {
+	remaining := s.connectedSlots(moduleID)
+	for _, rb := range s.moduleLevelBackends(moduleID) {
+		if len(remaining) == 0 {
 			rb.SetState(backendregistry.StateOffline)
+			continue
+		}
+		if rb.MetadataSnapshot()["connected_slot"] == fmt.Sprintf("%d", slotID) {
+			next := slices.Min(slices.Collect(maps.Keys(remaining)))
+			rb.UpdateMetadata(map[string]string{
+				"connected_slot": fmt.Sprintf("%d", next),
+				"token_label":    s.tokenLabel(moduleID, next),
+			})
 		}
 	}
 	if s.disconnectHook != nil {
 		s.disconnectHook(moduleID, slotID)
 	}
+}
+
+// tokenLabel returns the label of the token in a slot, or an empty string if
+// the manager does not know it.
+func (s *PKCS11Service) tokenLabel(moduleID string, slotID uint) string {
+	if mod, err := s.manager.GetModule(moduleID); err == nil && mod != nil {
+		for _, slot := range mod.Slots {
+			if slot.SlotID == slotID {
+				return slot.Label
+			}
+		}
+	}
+	return ""
 }
 
 // GetConnection returns information about an active connection.
@@ -1131,13 +1217,8 @@ func (s *PKCS11Service) moduleLevelBackends(moduleID string) []*backendregistry.
 	if s.registry == nil {
 		return nil
 	}
-	ucfg, err := config.Load()
-	if err != nil {
-		s.log.Warn("pkcs11_service: configuration not available, matching backends by module ID only",
-			"module_id", moduleID, "error", err)
-		ucfg = nil
-	}
-	return slices.DeleteFunc(s.moduleBackends(s.resolveModule(moduleID, ucfg)), isSlotBackend)
+	ref := s.resolveModule(moduleID, s.loadedConfig(moduleID))
+	return slices.DeleteFunc(s.moduleBackends(ref), isSlotBackend)
 }
 
 // setSlotState updates the state of a slot's registry entry, if it has one.
@@ -1145,7 +1226,12 @@ func (s *PKCS11Service) setSlotState(moduleID string, slotID uint, state backend
 	if s.registry == nil {
 		return
 	}
-	if rb, err := s.registry.Get(slotBackendID(moduleID, slotID)); err == nil {
+	rb, err := s.registry.Get(slotBackendID(moduleID, slotID))
+	if err != nil || !isSlotBackend(rb) {
+		return
+	}
+	metadata := rb.MetadataSnapshot()
+	if metadata["module_id"] == moduleID && metadata[slotBackendMetadataKey] == fmt.Sprintf("%d", slotID) {
 		rb.SetState(state)
 	}
 }
@@ -1166,6 +1252,14 @@ func (s *PKCS11Service) unregisterBackend(backendID string) {
 	if err := s.registry.Unregister(backendID); err != nil {
 		s.log.Debug("pkcs11_service: backend not in registry",
 			"backend_id", backendID, "error", err)
+	}
+}
+
+// clearDefault removes the backend ID as a default of the registry. A refresh
+// unregisters and registers the slot entries again, so only a removal does it.
+func (s *PKCS11Service) clearDefault(backendID string) {
+	if r, ok := s.registry.(interface{ ClearDefault(id string) }); ok {
+		r.ClearDefault(backendID)
 	}
 }
 
