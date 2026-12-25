@@ -618,14 +618,22 @@ func (w *Writer) insertObject(db *sql.DB, table string, id int64, attrs map[stri
 // ensurePassword checks whether the key4.db metaData already has a "password"
 // entry. If not, it creates one for an empty password and derives the
 // intermediate key. If the entry exists, it re-derives the intermediate key
-// from the stored global salt.
+// from the stored global salt. Only a missing entry leads to a new one: the
+// keys in the database are encrypted under the entry, so an entry that cannot
+// be read is an error and stays as it is.
 func (w *Writer) ensurePassword() error {
 	var item1 []byte
 	err := w.keyDB.QueryRow("SELECT item1 FROM metaData WHERE id = 'password'").Scan(&item1)
-	if err == nil && len(item1) > 0 {
+	if err == nil {
+		if len(item1) == 0 {
+			return &DetailError{Err: ErrPasswordInit, Detail: ": the password entry has no salt"}
+		}
 		// Password entry exists; derive intermediate key from stored global salt.
 		w.intermediateKey = deriveIntermediateKey(item1)
 		return nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return &DetailError{Err: ErrPasswordInit, Detail: fmt.Sprintf(": %s", err)}
 	}
 
 	// Generate a new password entry for empty password.
@@ -642,7 +650,9 @@ func (w *Writer) ensurePassword() error {
 	}
 
 	_, err = w.keyDB.Exec(
-		"INSERT OR REPLACE INTO metaData (id, item1, item2) VALUES (?, ?, ?)",
+		// ABORT overrides the REPLACE of the table: an entry another program
+		// wrote since the read above is kept.
+		"INSERT OR ABORT INTO metaData (id, item1, item2) VALUES (?, ?, ?)",
 		"password", globalSalt, item2,
 	)
 	if err != nil {

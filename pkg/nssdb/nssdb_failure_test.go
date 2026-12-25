@@ -310,6 +310,36 @@ func TestNewWriter_ForeignMetaDataTable(t *testing.T) {
 	assert.ErrorIs(t, err, ErrPasswordInit)
 }
 
+// TestNewWriter_KeepsPasswordRow verifies that a password row the writer
+// cannot use is reported and left as it is. The keys in the database are
+// encrypted under that row: replacing it makes them unreadable for good.
+func TestNewWriter_KeepsPasswordRow(t *testing.T) {
+	t.Parallel()
+
+	for name, insert := range map[string]string{
+		"null salt":  "INSERT INTO metaData (id, item1, item2) VALUES ('password', NULL, x'0102')",
+		"empty salt": "INSERT INTO metaData (id, item1, item2) VALUES ('password', x'', x'0102')",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			keyPath := filepath.Join(dir, key4DBFile)
+			seedDB(t, keyPath, key4Schema, insert)
+
+			w, err := NewWriter(dir)
+			require.Error(t, err)
+			assert.Nil(t, w)
+			assert.ErrorIs(t, err, ErrPasswordInit)
+
+			db, err := sql.Open("sqlite", keyPath)
+			require.NoError(t, err)
+			defer func() { require.NoError(t, db.Close()) }()
+			assert.Equal(t, 1, countRows(t, db, "metaData", "id = 'password' AND ifnull(length(item1), 0) = 0 AND item2 = x'0102'"))
+		})
+	}
+}
+
 // TestInitDir_UnusableDatabase verifies that InitDir reports the Writer's
 // error when the directory already holds a cert9.db it cannot open.
 func TestInitDir_UnusableDatabase(t *testing.T) {
