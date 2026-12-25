@@ -28,6 +28,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -1175,6 +1176,148 @@ func TestOIDCService_UsesAreReleased(t *testing.T) {
 	require.NoError(t, svc.StopAutoRefresh("p"))
 	assert.Eventually(t, func() bool { return len(usesOf(svc, "p")) == 0 },
 		10*time.Second, 20*time.Millisecond, "the stopped loop is not released")
+}
+
+// TestOIDCService_Login_NewerLoginWins checks that a sign-in which is still
+// open when a newer one is completed stores nothing: neither its tokens nor
+// its script replace those of the newer login.
+func TestOIDCService_Login_NewerLoginWins(t *testing.T) {
+	script, _ := markerScript(t)
+	var saves atomic.Int32
+	store := saveHookStore{TokenStore: newTestOIDCTokenStore(t), onSave: func() { saves.Add(1) }}
+	newerListener := callbackListener(t)
+	var svc *OIDCService
+	var newer *OIDCLoginResult
+	browser := func(authURL string) error {
+		// The older sign-in is open: the newer one runs from start to end.
+		svc.bindCallback = serveOn(newerListener)
+		svc.SetBrowserOpen(func(authURL string) error {
+			_, err := callbackPage(authURL, "auth-code", newerListener.Addr().String())
+			return err
+		})
+		var err error
+		newer, err = svc.Login("p")
+		return errors.Join(err, answerCallback(authURL))
+	}
+	svc = loginService(t, store, browser, &OIDCProviderEntry{Issuer: tokenIssuer(t).URL, Exec: script})
+
+	older := loginResult(t, svc, "p")
+	require.True(t, newer.Success, newer.Error)
+	assert.False(t, older.Success)
+	assert.Contains(t, older.Error, "a newer login was completed during the sign-in")
+	assert.EqualValues(t, 1, saves.Load(), "saves")
+}
+
+// TestOIDCService_SignInsInOrder guards the other order: a sign-in that began
+// later is not ended by an older one that is completed first.
+func TestOIDCService_SignInsInOrder(t *testing.T) {
+	svc, stored := completedLogin(t)
+	store, older, _, err := svc.beginTokenUse(context.Background(), "p", true)
+	require.NoError(t, err)
+	_, newer, _, err := svc.beginTokenUse(context.Background(), "p", true)
+	require.NoError(t, err)
+	for _, use := range []*tokenUse{older, newer} {
+		require.NoError(t, svc.saveTokens(store, use, stored.entry.Issuer, stored.tokens, "in the test"))
+	}
+	assert.ErrorIs(t, svc.checkUse(older, "in the test"), errOIDCLoginEnded)
+	assert.NoError(t, svc.checkUse(newer, "in the test"))
+}
+
+// waitsForTokenWrite reports whether a save of tokens waits for its lock.
+func waitsForTokenWrite() bool {
+	stacks := make([]byte, 1<<20)
+	stacks = stacks[:runtime.Stack(stacks, true)]
+	for _, stack := range strings.Split(string(stacks), "\n\n") {
+		if strings.Contains(stack, "[sync.Mutex.Lock") && strings.Contains(stack, ".saveTokens(") {
+			return true
+		}
+	}
+	return false
+}
+
+// TestOIDCService_Login_StoreReplacedBeforeSave checks that a login whose
+// store is replaced while it waits to save its tokens does not write them to
+// the old store.
+func TestOIDCService_Login_StoreReplacedBeforeSave(t *testing.T) {
+	issuer, old := tokenIssuer(t).URL, newTestOIDCTokenStore(t)
+	svc := loginService(t, old, answerCallback, &OIDCProviderEntry{Issuer: issuer})
+	svc.tokenWriteMu.Lock()
+	go func() {
+		defer svc.tokenWriteMu.Unlock()
+		if assert.Eventually(t, waitsForTokenWrite, 5*time.Second, 5*time.Millisecond, "the login does not wait") {
+			svc.SetTokenStore(newTestOIDCTokenStore(t))
+		}
+	}()
+
+	result := loginResult(t, svc, "p")
+	assert.False(t, result.Success)
+	assert.Contains(t, result.Error, ErrOIDCTokenStoreUnavailable.Error())
+	_, err := old.Load(issuer)
+	assert.ErrorIs(t, err, oidc.ErrTokenNotFound, "the tokens were written to the old store")
+}
+
+// TestOIDCService_Login_EndedLoginStopsWaiting checks that a login which ends
+// returns at once from the step it is in, gives its callback port back and
+// exchanges no code that comes later.
+func TestOIDCService_Login_EndedLoginStopsWaiting(t *testing.T) {
+	const discovery, browser, exchange = "discovery", "browser", "exchange"
+	for _, step := range []string{discovery, browser, exchange} {
+		for _, endedBy := range []string{"logout", "application"} {
+			t.Run(step+", "+endedBy, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				var svc *OIDCService
+				end := func() {
+					if endedBy == "application" {
+						cancel()
+						return
+					}
+					assert.NoError(t, svc.Logout("p"))
+				}
+				var exchanges atomic.Int32
+				issuer := hookedIssuer(t, func(r *http.Request) {
+					at := discovery
+					if r.URL.Path == "/token" {
+						at = exchange
+						exchanges.Add(1)
+						assert.NoError(t, r.ParseForm()) // The server sees a disconnect only after the body.
+					}
+					if at != step {
+						return
+					}
+					end()
+					select {
+					case <-r.Context().Done():
+					case <-time.After(5 * time.Second): // Less than loginResult waits.
+						t.Error("the login still waits for the answer")
+					}
+				})
+				authURL := ""
+				store := newTestOIDCTokenStore(t)
+				svc = loginService(t, store, func(u string) error {
+					authURL = u
+					if step == browser {
+						end()
+						return nil
+					}
+					return answerCallback(u)
+				}, &OIDCProviderEntry{Issuer: issuer.URL})
+				svc.SetContext(ctx)
+
+				result := loginResult(t, svc, "p")
+				assert.False(t, result.Success)
+				assert.Contains(t, result.Error, errOIDCLoginEnded.Error())
+				assert.Equal(t, step == discovery, authURL == "", "the browser")
+				if step == browser {
+					_, err := callbackPage(authURL, "auth-code", "")
+					assert.Error(t, err, "the callback port is still served")
+					assert.Zero(t, exchanges.Load(), "exchanges")
+				}
+				_, err := store.Load(issuer.URL)
+				assert.ErrorIs(t, err, oidc.ErrTokenNotFound)
+			})
+		}
+	}
 }
 
 // TestOIDCService_Login_AWSProviderDeleted proves an AWS login fails when its
