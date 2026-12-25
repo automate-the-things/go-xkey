@@ -608,6 +608,11 @@ var (
 	// credential retries.
 	ErrAppLockStorageCorrupt = errors.New("app_lock: encrypted storage is corrupt - the PIN was not checked")
 
+	// ErrAppLockBarrierUnknown reports that it cannot be found out whether a
+	// barrier exists, so there is no knowing which credential opens the app.
+	// The app stays locked and no unlock attempt is spent.
+	ErrAppLockBarrierUnknown = errors.New("app_lock: encrypted storage cannot be read - the app stays locked")
+
 	// ErrAppLockPostUnsealFailed reports that the PIN unsealed the barrier
 	// but the services behind it (e.g. the audit sink) failed to start, so
 	// the app stays locked.

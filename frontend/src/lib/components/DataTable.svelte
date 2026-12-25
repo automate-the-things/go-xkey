@@ -266,6 +266,7 @@
                   type="checkbox"
                   checked={selectedIds.has(String(row[rowKey]))}
                   on:click|stopPropagation={() => {}}
+                  on:dblclick|stopPropagation={() => {}}
                   on:change|stopPropagation={() => toggleRowSelection(String(row[rowKey]))}
                 />
               </td>

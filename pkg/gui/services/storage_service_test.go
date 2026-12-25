@@ -37,6 +37,7 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/oath"
 	"github.com/automate-the-things/go-xkey/pkg/pwimport"
 	"github.com/automate-the-things/go-xkey/pkg/staticpw"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
 
 func TestNewStorageService(t *testing.T) {
@@ -155,6 +156,131 @@ func TestStorageService_RequireUnlocked_Idempotent(t *testing.T) {
 
 	assert.ErrorIs(t, svc.RequireUnlocked(), xkms.ErrLUKSVolumeLocked)
 	assert.ErrorIs(t, svc.RequireUnlocked(), xkms.ErrLUKSVolumeLocked)
+}
+
+// mountedVolume stands in for a volume that is mounted when a backend attaches
+// to it.
+type mountedVolume struct{ mountPoint string }
+
+func (mountedVolume) Exists() bool               { return true }
+func (mountedVolume) IsMounted() (bool, error)   { return true, nil }
+func (mountedVolume) IsLUKS() bool               { return true }
+func (mountedVolume) IsOpen() bool               { return true }
+func (mountedVolume) Create(int64, string) error { return nil }
+func (mountedVolume) Unlock(string) error        { return nil }
+func (mountedVolume) Lock() error                { return nil }
+func (v mountedVolume) GetMountPoint() string    { return v.mountPoint }
+
+// A volume this process opened, and another one locked since, is locked, and
+// can be unlocked again.
+func TestStorageService_RequireUnlocked_LockedByAnotherProcess(t *testing.T) {
+	isolateHome(t)
+	svc := NewStorageService()
+	vol, err := luks.NewVolume()
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(vol.LUKSPath, []byte("fake luks container"), 0600))
+	svc.luksBackend = xkms.NewLUKSStorageBackend(mountedVolume{mountPoint: t.TempDir()})
+	require.NoError(t, svc.luksBackend.Attach())
+
+	assert.ErrorIs(t, svc.RequireUnlocked(), xkms.ErrLUKSVolumeLocked)
+
+	backend, err := svc.luksStorageBackend()
+	require.NoError(t, err)
+	assert.False(t, backend.IsUnlocked(), "the next unlock is not a second one")
+}
+
+// A volume that cannot be looked up is not a missing one.
+func TestStorageService_RequireUnlocked_VolumeStateUnknown(t *testing.T) {
+	isolateHome(t)
+	vol, err := luks.NewVolume()
+	require.NoError(t, err)
+	require.NoError(t, os.Symlink(vol.LUKSPath+".missing", vol.LUKSPath))
+
+	assert.ErrorIs(t, NewStorageService().RequireUnlocked(), luks.ErrVolumeLookupFailed)
+	_, err = NewStorageService().GetStatus()
+	assert.ErrorIs(t, err, luks.ErrVolumeLookupFailed, "the window is not told that there is no volume")
+}
+
+// No home means no volume, but only if every place of a home was looked at.
+func TestStorageService_RequireUnlocked_HomeStates(t *testing.T) {
+	setHome := func(t *testing.T) string {
+		home := isolateHome(t)
+		t.Setenv(xhome.EnvHome, "")
+		old := systemHomeDir
+		systemHomeDir = filepath.Join(home, "system")
+		t.Cleanup(func() { systemHomeDir = old })
+		return home
+	}
+	link := func(t *testing.T, target, path string) {
+		require.NoError(t, os.Symlink(target, path))
+	}
+	requireLookupError := func(t *testing.T, path string) {
+		var resolveErr *xhome.ResolveError
+		require.ErrorAs(t, NewStorageService().RequireUnlocked(), &resolveErr)
+		assert.Equal(t, path, resolveErr.Path)
+	}
+
+	t.Run("a file is where the home would be", func(t *testing.T) {
+		home := setHome(t)
+		require.NoError(t, os.WriteFile(filepath.Join(home, ".xkey"), nil, 0600))
+		assert.NoError(t, NewStorageService().RequireUnlocked())
+	})
+	t.Run("the user's home is a file", func(t *testing.T) {
+		setHome(t)
+		t.Setenv("HOME", os.DevNull)
+		assert.NoError(t, NewStorageService().RequireUnlocked())
+	})
+	t.Run("the user has no home", func(t *testing.T) {
+		setHome(t)
+		t.Setenv("HOME", "")
+		assert.NoError(t, NewStorageService().RequireUnlocked())
+	})
+	t.Run("the link of the home goes in a circle", func(t *testing.T) {
+		dir := filepath.Join(setHome(t), ".xkey")
+		link(t, dir, dir)
+		requireLookupError(t, dir)
+	})
+	t.Run("the link of the home has no target", func(t *testing.T) {
+		home := setHome(t)
+		dir := filepath.Join(home, ".xkey")
+		link(t, filepath.Join(home, "missing"), dir)
+		requireLookupError(t, dir)
+	})
+	t.Run("the user may not look into the home", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root may look into every directory")
+		}
+		home := setHome(t)
+		require.NoError(t, os.Chmod(home, 0))
+		t.Cleanup(func() { _ = os.Chmod(home, 0700) }) // for the removal of the directory
+		requireLookupError(t, filepath.Join(home, ".xkey"))
+		assert.ErrorIs(t, NewStorageService().RequireUnlocked(), os.ErrPermission)
+	})
+	t.Run("the system home cannot be looked up", func(t *testing.T) {
+		setHome(t)
+		t.Setenv("HOME", "")
+		link(t, systemHomeDir, systemHomeDir)
+		requireLookupError(t, systemHomeDir)
+	})
+	t.Run("XKEY_HOME cannot be looked up", func(t *testing.T) {
+		dir := filepath.Join(setHome(t), "loop")
+		link(t, dir, dir)
+		t.Setenv(xhome.EnvHome, dir)
+		requireLookupError(t, dir)
+	})
+	t.Run("XKEY_HOME is relative to a missing directory", func(t *testing.T) {
+		gone := filepath.Join(setHome(t), "gone")
+		require.NoError(t, os.Mkdir(gone, 0700))
+		t.Chdir(gone)
+		require.NoError(t, os.Remove(gone))
+		t.Setenv(xhome.EnvHome, "relative")
+		requireLookupError(t, "relative")
+	})
+	t.Run("a home that is there but did not resolve", func(t *testing.T) {
+		home := setHome(t)
+		require.NoError(t, os.Mkdir(filepath.Join(home, ".xkey"), 0700))
+		assert.ErrorIs(t, CheckHomeMissing(xhome.ErrHomeNotResolved), xhome.ErrHomeNotResolved)
+	})
 }
 
 // --- CreateVolume validation tests ---
@@ -1109,6 +1235,73 @@ func TestStorageService_WipeVolume_InvalidStandardKeepsImports(t *testing.T) {
 	}
 }
 
+// TestStorageService_RefusedCheckKeepsImports refuses a new volume while an
+// import runs, which must go on.
+func TestStorageService_RefusedCheckKeepsImports(t *testing.T) {
+	for name, operation := range map[string]func(*StorageService) error{
+		"create": func(s *StorageService) error {
+			return s.CreateVolume(CreateVolumeParams{SizeGB: 1, Passphrase: "correct horse battery"})
+		},
+		"migrate": func(s *StorageService) error {
+			return s.MigrateToEncrypted(1, "correct horse battery", false)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := newImportVolume(t)
+			refused := errors.New("the directory cannot be moved")
+			v.storage.checks = []func() error{func() error { return refused }}
+			run, err := v.svc.imports.begin(t.Context())
+			require.NoError(t, err)
+			defer run.end()
+
+			require.ErrorIs(t, operation(v.storage), refused)
+
+			assert.NoError(t, run.ctx.Err(), "the import was stopped")
+			assert.Zero(t, v.commands())
+			v.requireImport(t, nil)
+		})
+	}
+}
+
+// TestStorageService_UnlockVolume_ImportsAndHook lets imports run again before
+// the hook, and also after an unlock that failed on a mounted volume, which does
+// not run the hook.
+func TestStorageService_UnlockVolume_ImportsAndHook(t *testing.T) {
+	v := newImportVolume(t)
+	hooks := 0
+	SetPostUnlockHook(v.storage, func() {
+		hooks++
+		v.requireImport(t, nil)
+	})
+
+	require.NoError(t, v.storage.LockVolume())
+	v.mounted.Store(true) // by another process
+	v.requireImport(t, ErrStaticPWImportsLocked)
+	require.ErrorIs(t, v.storage.UnlockVolume("short"), ErrStorageWeakPassphrase)
+	assert.Zero(t, hooks, "the hook ran after a failed unlock")
+	v.requireImport(t, nil)
+
+	require.NoError(t, v.storage.LockVolume())
+	require.NoError(t, v.storage.UnlockVolume("correct horse battery"))
+	assert.Equal(t, 1, hooks)
+}
+
+func TestEndImportDir(t *testing.T) {
+	t.Run("no gate", func(t *testing.T) {
+		assert.NotPanics(t, func() {
+			EndImportDir(NewStorageService())
+			EndImportDir(nil)
+		})
+	})
+	t.Run("until the next directory", func(t *testing.T) {
+		v := newPlainImportDir(t)
+		EndImportDir(v.storage)
+		v.requireImport(t, ErrStaticPWImportsLocked)
+		require.NoError(t, BindImportDir(v.storage, v.dir))
+		v.requireImport(t, nil)
+	})
+}
+
 func TestBindImportDir(t *testing.T) {
 	t.Run("no gate", func(t *testing.T) {
 		require.NoError(t, BindImportDir(NewStorageService(), t.TempDir()))
@@ -1400,6 +1593,32 @@ func TestStorageService_UnlockVolume_ElevatorError(t *testing.T) {
 
 	err := svc.UnlockVolume("validpassphrase")
 	assert.ErrorIs(t, err, ErrElevationFailed)
+}
+
+// The hook runs once, after an unlock that succeeded, and can set itself again.
+func TestStorageService_UnlockVolume_Hook(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root unlocks without the elevated command")
+	}
+	isolateHome(t)
+	svc := NewStorageService()
+	mock := &mockElevator{available: true, err: ErrElevationFailed}
+	svc.SetElevator(mock)
+	runs := 0
+	SetPostUnlockHook(svc, func() {
+		runs++
+		if runs == 1 {
+			SetPostUnlockHook(svc, func() { runs++ })
+		}
+	})
+
+	require.ErrorIs(t, svc.UnlockVolume("validpassphrase"), ErrElevationFailed)
+	assert.Zero(t, runs)
+	mock.err = nil
+	for _, want := range []int{1, 2, 2} {
+		require.NoError(t, svc.UnlockVolume("validpassphrase"))
+		assert.Equal(t, want, runs)
+	}
 }
 
 // --- LockVolume elevated error propagation ---
