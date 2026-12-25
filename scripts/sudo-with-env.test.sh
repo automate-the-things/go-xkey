@@ -23,11 +23,18 @@ logged() { grep -qF -- "$1" "$SWE_ARGV"; }
 no_env_file() { [ -z "$(ls -A "$tmp")" ]; }
 seen() { [ "$(cat "$SWE_SEEN")" = "$1" ]; }
 
-for tool in mktemp sed rm env; do
+for tool in mktemp sed rm env cat; do
 	real=$(command -v "$tool")
-	printf '#!/bin/sh\nprintf "%%s\\n" "%s $*" >>"$SWE_ARGV"\nexec "%s" "$@"\n' "$tool" "$real" >"$bin/$tool"
+	cat >"${bin:?}/${tool:?}" <<EOF
+#!/bin/sh
+printf '%s\\n' "$tool \$*" >>"\$SWE_ARGV"
+exec "$real" "\$@"
+EOF
 done
-printf '#!/bin/sh\necho "${SWE_UID:-1000}"\n' >"$bin/id"
+cat >"${bin:?}/id" <<'EOF'
+#!/bin/sh
+echo "${SWE_UID:-1000}"
+EOF
 
 # sudo resets the environment, so the fake keeps only what the test needs.
 cat >"$bin/sudo" <<'EOF'
@@ -59,13 +66,18 @@ proxy="https://user:$token@proxy.example"
 odd="gcc -DX='a b' \"\$HOME\" \`x\` \\
 second line"
 
-run() { # run NAME=value... : the script, over go test, in a clean environment
+from=$root
+script=$root/scripts/sudo-with-env.sh
+run() { # run NAME=value... : $script, over go test, started in $from, in a clean environment
 	: >"$SWE_ARGV"
 	: >"$SWE_SEEN"
 	status=0
-	/usr/bin/env -i PATH="$bin:$PATH" TMPDIR="$tmp" SWE_ARGV="$SWE_ARGV" SWE_SEEN="$SWE_SEEN" SWE_MODE="$SWE_MODE" \
-		GOPROXY="$proxy" CC="$odd" "$@" \
-		"$root/scripts/sudo-with-env.sh" "GOPROXY CC CXX" go test "two words" </dev/null || status=$?
+	(
+		cd "$from"
+		exec /usr/bin/env -i PATH="$bin:$PATH" TMPDIR="$tmp" SWE_ARGV="$SWE_ARGV" SWE_SEEN="$SWE_SEEN" SWE_MODE="$SWE_MODE" \
+			GOPROXY="$proxy" CC="$odd" "$@" \
+			"$script" "GOPROXY CC CXX" go test "two words" </dev/null
+	) || status=$?
 }
 
 run SWE_RC=0
@@ -95,6 +107,27 @@ run SWE_UID=0
 check "root runs the command without sudo" seen "no|$proxy|$odd|unset"
 check "and sudo is not called" not logged "sudo "
 
+# The root script is found beside the script, not through the working directory.
+from=$work
+run SWE_RC=0
+check "the script works from another directory" seen "yes|$proxy|$odd|unset"
+check "the file is gone after a start from another directory" no_env_file
+
+mkdir "$work/copy"
+cp "$root/scripts/sudo-with-env.sh" "$root/scripts/sudo-with-env-root.sh" "$work/copy/"
+script=copy/sudo-with-env.sh
+run SWE_RC=0
+check "the script works by a relative path from another directory" seen "yes|$proxy|$odd|unset"
+check "the file is gone after a start by a relative path" no_env_file
+
+rm -f -- "${work:?}/copy/sudo-with-env-root.sh"
+run SWE_RC=0 2>"${work:?}/err"
+check "a missing root script fails" [ "$status" = 127 ]
+check "a missing root script is named in the error" grep -qF "copy/sudo-with-env-root.sh: not found" "$work/err"
+check "a missing root script stops the command" seen ""
+check "a missing root script stops the script before it makes a file" not logged "mktemp "
+check "a missing root script leaves no file" no_env_file
+
 run_missing() {
 	PATH="$bin:$PATH" "$root/scripts/sudo-with-env.sh" "" swe-no-such-command 2>/dev/null
 }
@@ -108,7 +141,7 @@ refused() { # refused NAMES : the script fails with status 2 and runs nothing
 	PATH="$bin:$PATH" "$root/scripts/sudo-with-env.sh" "$1" touch "$work/ran" </dev/null 2>/dev/null || status=$?
 	[ "$status" = 2 ] && [ ! -e "$work/ran" ] && [ ! -e "$work/evaluated" ] && [ ! -s "$SWE_ARGV" ]
 }
-for name in 1CC C-C C.C 'CC}' 'x}$(touch${IFS}'"$work"'/evaluated)' 'CC;touch${IFS}'"$work"'/evaluated'; do
+for name in 1CC C-C C.C 'CC}' "x}\$(touch\${IFS}$work/evaluated)" "CC;touch\${IFS}$work/evaluated"; do
 	check "$name is refused as a variable name" refused "CXX $name"
 done
 check "names with letters, digits and underscores are accepted" \
