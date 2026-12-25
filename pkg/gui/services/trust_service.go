@@ -960,6 +960,33 @@ func (s *TrustService) AllCertificates() ([]*x509.Certificate, error) {
 	return s.store.Certificates()
 }
 
+// tlsAnchors returns the certificates whose purpose allows them to anchor a TLS
+// server chain. A synced certificate is absent until the operator reclassifies
+// it, and the attestation purposes are absent because they vouch for devices.
+//
+// The store is reloaded first, so a purpose another process changed counts.
+func (s *TrustService) tlsAnchors() ([]*x509.Certificate, error) {
+	if s.store == nil {
+		return nil, ErrNilTrustStore
+	}
+	if err := s.store.Reload(); err != nil {
+		return nil, err
+	}
+	var anchors []*x509.Certificate
+	for _, purpose := range []truststore.CertPurpose{
+		truststore.PurposeUserCA,
+		truststore.PurposeBootstrapCA,
+		truststore.PurposeGeneral,
+	} {
+		certs, err := s.store.CertificatesByPurpose(purpose)
+		if err != nil {
+			return nil, err
+		}
+		anchors = append(anchors, certs...)
+	}
+	return anchors, nil
+}
+
 // eligibleFingerprints returns the sorted fingerprints of all certificates
 // that qualify for browser trust bundle export (tagged browser-export or
 // purpose bootstrap-ca).
