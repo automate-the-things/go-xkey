@@ -133,6 +133,10 @@ var (
 
 	// ErrAppFIDO2ToggleUnavailable indicates the FIDO2 toggle function has not been configured.
 	ErrAppFIDO2ToggleUnavailable = errors.New("app_service: FIDO2 toggle function not configured")
+
+	// ErrAppConfigEventFailed indicates that the configuration was saved, but
+	// its audit event was not written. It is returned with the cause.
+	ErrAppConfigEventFailed = errors.New("app_service: configuration saved, but its audit event was not written")
 )
 
 // ConnectionService errors.

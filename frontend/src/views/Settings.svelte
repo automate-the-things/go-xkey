@@ -320,6 +320,7 @@
   // Auto-unseal state
   let autoUnsealStatus: AutoUnsealStatus | null = null;
   let autoUnsealLoading = false;
+  let autoUnsealStatusError = '';
   let showAutoUnsealEnableDialog = false;
   let autoUnsealPassphrase = '';
   let autoUnsealConfirmPassphrase = '';
@@ -357,8 +358,9 @@
     loadStorageStatus();
   }
 
-  // Load auto-unseal status when the storage category is selected
-  $: if (activeCategory === 'storage' && isWailsAvailable() && !autoUnsealStatus && !autoUnsealLoading) {
+  // Load auto-unseal status when the storage category is selected. A failed
+  // load is tried again only on request.
+  $: if (activeCategory === 'storage' && isWailsAvailable() && !autoUnsealStatus && !autoUnsealLoading && !autoUnsealStatusError) {
     loadAutoUnsealStatus();
   }
 
@@ -525,10 +527,11 @@
 
   async function loadAutoUnsealStatus(): Promise<void> {
     autoUnsealLoading = true;
-    const status = await callBackend<AutoUnsealStatus>('AutoUnsealService', 'GetStatus');
-    if (status) {
-      autoUnsealStatus = status;
-    }
+    const { result, error } = await callBackendWithError<AutoUnsealStatus>('AutoUnsealService', 'GetStatus');
+    // After a failed load the status is unknown, and the old one offers
+    // actions that may not fit any more.
+    autoUnsealStatus = result;
+    autoUnsealStatusError = result ? '' : error || 'the backend returned no status';
     autoUnsealLoading = false;
   }
 
@@ -536,40 +539,53 @@
     && autoUnsealPassphrase === autoUnsealConfirmPassphrase;
 
   async function handleEnableAutoUnseal(): Promise<void> {
+    // The disabled button stops a click of the user, but not every event.
+    if (autoUnsealEnabling) return;
     if (!autoUnsealPassphraseIsValid) {
       addNotification('error', 'Passphrases must match and be at least 8 characters');
       return;
     }
     autoUnsealEnabling = true;
-    const result = await callBackend<AutoUnsealResult>(
+    const oldBlobId = autoUnsealStatus?.blob_id ?? '';
+    const { result, error } = await callBackendWithError<AutoUnsealResult>(
       'AutoUnsealService', 'Enable',
       autoUnsealPassphrase, 'platform', 'tpm2'
     );
+    const enabled = result?.success ?? false;
+    if (enabled) {
+      addNotification('success', result?.message || 'Auto-unseal enabled');
+    } else {
+      const reason = error || result?.message;
+      addNotification('error', reason ? `Enabling auto-unseal reported an error: ${reason}` : 'Failed to enable auto-unseal', 0);
+    }
+    // Auto-unseal can be enabled in spite of an error. Its status then names
+    // a new blob, and there is nothing left to try again. The button stays
+    // disabled until the status is there: a second click would enroll twice.
+    await loadAutoUnsealStatus();
     autoUnsealEnabling = false;
-    if (result && result.success) {
-      addNotification('success', result.message || 'Auto-unseal enabled');
+    const newBlobId = autoUnsealStatus?.blob_id ?? '';
+    // With an unknown status the page behind the dialog shows the error and
+    // offers a retry.
+    if (enabled || !autoUnsealStatus || (newBlobId !== '' && newBlobId !== oldBlobId)) {
       showAutoUnsealEnableDialog = false;
       autoUnsealPassphrase = '';
       autoUnsealConfirmPassphrase = '';
-      autoUnsealStatus = null;
-      loadAutoUnsealStatus();
-    } else {
-      addNotification('error', result?.message || 'Failed to enable auto-unseal');
     }
   }
 
   async function handleDisableAutoUnseal(): Promise<void> {
+    if (autoUnsealDisabling) return;
     autoUnsealDisabling = true;
-    const ok = await callBackendVoid('AutoUnsealService', 'Disable');
-    autoUnsealDisabling = false;
+    const { ok, error } = await callBackendVoidWithError('AutoUnsealService', 'Disable');
     showAutoUnsealDisableConfirm = false;
     if (ok) {
       addNotification('success', 'Auto-unseal disabled');
-      autoUnsealStatus = null;
-      loadAutoUnsealStatus();
     } else {
-      addNotification('error', 'Failed to disable auto-unseal');
+      addNotification('error', error ? `Disabling auto-unseal reported an error: ${error}` : 'Failed to disable auto-unseal', 0);
     }
+    // Auto-unseal can be disabled in spite of an error.
+    await loadAutoUnsealStatus();
+    autoUnsealDisabling = false;
   }
 
   async function loadPINStatus(): Promise<void> {
@@ -1799,7 +1815,9 @@
                 </div>
               {/if}
             {:else}
-              <p class="text-body-medium storage-empty-msg">Unable to load auto-unseal status.</p>
+              <p class="text-body-medium storage-empty-msg" role="alert">
+                Auto-unseal status unknown.{#if autoUnsealStatusError}{' '}Unable to load it: {autoUnsealStatusError}{/if}
+              </p>
               <Button variant="outline" on:click={loadAutoUnsealStatus}>Retry</Button>
             {/if}
           </div>
