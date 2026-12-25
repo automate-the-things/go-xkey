@@ -2,6 +2,7 @@ package gui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -96,6 +97,34 @@ func TestApp_DataDir_ConfigErrorOpensNoStore(t *testing.T) {
 			assertPebbleStore(t, filepath.Join(dir, "passwords"))
 		})
 	}
+}
+
+// Password imports are bound to the data directory when its stores open. With a
+// config that cannot be loaded there is no store to import to; after the repair
+// an import works, and only in the directory the stores were opened in.
+func TestApp_DataDir_ConfigRepairBindsImports(t *testing.T) {
+	app := newWiredApp(t)
+	repair := danglingUnifiedConfig(t)
+	t.Cleanup(xkms.Reset)
+	dir := filepath.Join(t.TempDir(), "data")
+	app.dataDir = dir
+
+	require.ErrorIs(t, app.InitializeDataDir(), ErrConfigLoad)
+	_, err := app.staticPWService.ImportPasswords(oneAccountImport(t))
+	require.ErrorIs(t, err, services.ErrStaticPWStoreNotSet)
+	assert.NoDirExists(t, dir)
+
+	repair(engineConfig(t, "file"))
+	require.NoError(t, app.InitializeDataDir())
+	t.Cleanup(func() { app.shutdown(context.Background()) })
+	result, err := app.staticPWService.ImportPasswords(oneAccountImport(t))
+	require.NoError(t, err)
+	assert.Equal(t, 1, result.Imported)
+	assert.Equal(t, 1, result.TOTPImported)
+
+	require.NoError(t, errors.Join(os.Rename(dir, dir+"-volume"), os.Mkdir(dir, 0o700)))
+	_, err = app.staticPWService.ImportPasswords(oneAccountImport(t))
+	require.ErrorIs(t, err, services.ErrStaticPWImportsLocked)
 }
 
 // Startup on a config that cannot be loaded must not take the barrier for one
