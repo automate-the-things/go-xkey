@@ -30,6 +30,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -917,6 +918,132 @@ func TestProvisionAttestation_RotateReplacesTheIdentity(t *testing.T) {
 	}
 	if !secondKey.Equal(leaf.PublicKey) {
 		t.Error("the rotated certificate does not certify the rotated key")
+	}
+}
+
+// TestProvisionAttestation_FailedRotationKeepsTheIdentity proves a rotation that
+// fails after the device made its new key leaves the device with the key and the
+// chain it had, still attesting under them, and that rotation still works later.
+func TestProvisionAttestation_FailedRotationKeepsTheIdentity(t *testing.T) {
+	refusal := errors.New("policy: device is not enrolled")
+	otherKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate unrelated key: %v", err)
+	}
+
+	tests := []struct {
+		name    string
+		sign    func(*testing.T, *testAttestationCA) func(context.Context, *transport.SignCSRRequest) (*transport.SignCSRResponse, error)
+		wantErr error
+	}{
+		{
+			name: "the CA fails at signing",
+			sign: func(*testing.T, *testAttestationCA) func(context.Context, *transport.SignCSRRequest) (*transport.SignCSRResponse, error) {
+				return func(context.Context, *transport.SignCSRRequest) (*transport.SignCSRResponse, error) {
+					return nil, refusal
+				}
+			},
+			wantErr: ErrAttestProvisionCARefused,
+		},
+		{
+			name: "the device refuses the new chain",
+			sign: func(t *testing.T, ca *testAttestationCA) func(context.Context, *transport.SignCSRRequest) (*transport.SignCSRResponse, error) {
+				return signWithTestCA(t, ca, testIssueOptions{publicKey: otherKey.Public()})
+			},
+			wantErr: ErrAttestProvisionInstallFailed,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			newProvisioningDevice(t)
+			setDeviceSOPIN(t)
+
+			ca := newTestAttestationCA(t, true)
+			working := signWithTestCA(t, ca, testIssueOptions{})
+			stub := &stubAttestationCA{sign: working}
+			useAttestationCA(t, func(*cobra.Command) (attestationCA, error) { return stub, nil })
+
+			if _, err := runProvisionAttestation(t); err != nil {
+				t.Fatalf("first provisioning: %v", err)
+			}
+			before := deviceState(t)
+			keyBefore := attestationKeyFingerprint(t)
+			if len(before.AttestationCertChain) == 0 {
+				t.Fatal("the test device has no intermediate chain to keep")
+			}
+
+			stub.sign = tt.sign(t, ca)
+			output, err := runProvisionAttestation(t, "--rotate")
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("error = %v, want wrapped %v (output: %s)", err, tt.wantErr, output)
+			}
+			if errors.Is(err, ErrAttestProvisionRestoreFailed) {
+				t.Errorf("error = %v, want the old identity restored", err)
+			}
+			if !strings.Contains(output, "keeps its previous attestation identity") {
+				t.Errorf("the operator was not told the old identity was kept, got:\n%s", output)
+			}
+
+			after := deviceState(t)
+			if !bytes.Equal(after.AttestationCert, before.AttestationCert) {
+				t.Error("the old certificate was not kept")
+			}
+			if !slices.EqualFunc(after.AttestationCertChain, before.AttestationCertChain, bytes.Equal) {
+				t.Error("the old intermediate chain was not kept")
+			}
+			if !bytes.Equal(attestationKeyFingerprint(t), keyBefore) {
+				t.Error("the old attestation key was not kept")
+			}
+			if format, _ := makeCredentialAttestation(t); format != keybackend.AttestationFormatPacked {
+				t.Errorf("attestation format = %q, want %q", format, keybackend.AttestationFormatPacked)
+			}
+
+			stub.sign = working
+			if _, err := runProvisionAttestation(t, "--rotate"); err != nil {
+				t.Fatalf("rotate after a failed rotation: %v", err)
+			}
+			if bytes.Equal(attestationKeyFingerprint(t), keyBefore) {
+				t.Error("the later rotation did not replace the key")
+			}
+		})
+	}
+}
+
+// failingSaveStorage is a device storage whose state can no longer be written.
+type failingSaveStorage struct {
+	authenticator.StatefulCredentialStorage
+	err error
+}
+
+func (s failingSaveStorage) SaveState(*authenticator.AuthenticatorState) error { return s.err }
+
+// TestAttestationIdentityRestore_ReportsAnUnsavedIdentity proves that when the
+// old identity cannot be written back, the error says so, says how to repair the
+// device, and still carries both causes.
+func TestAttestationIdentityRestore_ReportsAnUnsavedIdentity(t *testing.T) {
+	newProvisioningDevice(t)
+	setDeviceSOPIN(t)
+	auth, storage := openTestDevice(t)
+	defer func() {
+		_ = auth.Close()
+		_ = storage.Close()
+	}()
+
+	cause := errors.New("the CA failed")
+	saveErr := errors.New("disk full")
+	var out bytes.Buffer
+	err := captureAttestationIdentity(auth).restore(
+		auth, failingSaveStorage{StatefulCredentialStorage: storage, err: saveErr}, &out, cause)
+	for _, want := range []error{cause, saveErr, ErrAttestProvisionRestoreFailed} {
+		if !errors.Is(err, want) {
+			t.Errorf("error = %v, want wrapped %v", err, want)
+		}
+	}
+	if err != nil && !strings.Contains(err.Error(), "provision-attestation --rotate") {
+		t.Errorf("error = %v, want it to name the repair command", err)
+	}
+	if out.Len() != 0 {
+		t.Errorf("output claims the identity was kept: %s", out.String())
 	}
 }
 
