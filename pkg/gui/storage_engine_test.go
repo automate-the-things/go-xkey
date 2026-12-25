@@ -27,7 +27,14 @@ func danglingUnifiedConfig(t *testing.T) (repair func(body string)) {
 	}
 }
 
-const pebbleEngineConfig = "state:\n  storage_engine: pebble\n"
+// engineConfig is a config for the given engine. It names a TPM device that
+// does not exist, because the data directory starts the TPM backend and must
+// never open the device of the host.
+func engineConfig(t *testing.T, engine string) string {
+	t.Helper()
+	return "state:\n  storage_engine: " + engine +
+		"\ntpm:\n  device: " + filepath.Join(t.TempDir(), "tpmrm0") + "\n"
+}
 
 // assertPebbleStore checks that a pebble store was opened in dir.
 func assertPebbleStore(t *testing.T, dir string) {
@@ -51,7 +58,7 @@ func TestApp_OpenStore_ConfigErrorThenRepair(t *testing.T) {
 	assert.Nil(t, store)
 	assert.NoDirExists(t, dir)
 
-	repair(pebbleEngineConfig)
+	repair(engineConfig(t, "pebble"))
 	store, err = app.openStore(dir)
 	require.NoError(t, err)
 	require.NoError(t, store.Close())
@@ -78,7 +85,7 @@ func TestApp_DataDir_ConfigErrorOpensNoStore(t *testing.T) {
 			assert.NoDirExists(t, filepath.Join(dir, "passwords"))
 			assert.NoDirExists(t, filepath.Join(dir, "fido2"))
 
-			repair(pebbleEngineConfig)
+			repair(engineConfig(t, "pebble"))
 			require.NoError(t, open(app))
 			t.Cleanup(func() { app.shutdown(context.Background()) })
 			assert.True(t, app.dataDirInit)
@@ -117,9 +124,7 @@ func TestApp_StartupReturningUser_ConfigErrorKeepsBarrierSettings(t *testing.T) 
 	require.Error(t, app.barrierService.Unseal("test-password", "passphrase"))
 	assert.False(t, app.dataDirInit)
 
-	// The data directory starts the TPM backend: name a device that does not
-	// exist, so the test never opens the one of the host.
-	repair("state:\n  storage_engine: file\ntpm:\n  device: " + filepath.Join(t.TempDir(), "tpmrm0") + "\n")
+	repair(engineConfig(t, "file"))
 	t.Cleanup(xkms.Reset)
 	require.NoError(t, app.barrierService.Unseal("test-password", "passphrase"))
 	t.Cleanup(func() { app.shutdown(context.Background()) })
