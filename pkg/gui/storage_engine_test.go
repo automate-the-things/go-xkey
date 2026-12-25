@@ -404,9 +404,14 @@ func TestApp_StartupReturningUser_NoDataDirStaysLocked(t *testing.T) {
 // no PIN service and says why. Onboarding then names the config, not the SO
 // PIN, and finishes in the same App once the config is repaired.
 func TestApp_Startup_UnfinishedOnboardingConfigError(t *testing.T) {
-	_, stop := provisionedApp(t)
-	stop()
+	isolateAppEnv(t)
 	path := config.ConfigPath()
+	require.NoError(t, os.WriteFile(path, []byte(engineConfig(t, "file")), 0o600))
+	first, stop := startApp(t)
+	provisioned, err := provision(first)
+	require.NoError(t, err)
+	require.True(t, provisioned.Success, "errors: %v", provisioned.Errors)
+	stop()
 	body, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.NoError(t, os.Remove(path))
