@@ -183,6 +183,105 @@ func TestApp_Unlock_StoredBudgetHoldsAfterConfigRepair(t *testing.T) {
 	}
 }
 
+// writeUnlockBudget stores the number of unlock attempts that are left.
+func writeUnlockBudget(t *testing.T, remaining string) {
+	t.Helper()
+	dir, err := dataDir()
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "pin"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "pin", "unlock_attempts"),
+		[]byte(`{"remaining":`+remaining+`}`), 0o600))
+}
+
+// A startup that could not find the data directory leaves no budget in memory
+// to unlock against: the unlock is refused while the directory is gone, and
+// the used-up budget on disk holds as soon as it is back.
+func TestApp_Unlock_StoredBudgetHoldsAfterDataDirReturns(t *testing.T) {
+	first := newReturningUserApp(t, func(cfg *GUIConfig) {
+		cfg.StorageType = "barrier"
+		cfg.BarrierInitialized = true
+		cfg.BarrierStrategy = "passphrase"
+		cfg.SealerBackend = "passphrase"
+		cfg.LocalAppAccessEnabled = false
+	})
+	require.NoError(t, os.WriteFile(config.ConfigPath(), []byte(engineConfig(t, "file")), 0o600))
+	t.Cleanup(xkms.Reset)
+	sealBarrierOnDisk(t, first)
+	writeUnlockBudget(t, "0")
+	dir, err := dataDir()
+	require.NoError(t, err)
+
+	home := os.Getenv("XKEY_HOME")
+	file := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+	t.Setenv("XKEY_HOME", filepath.Join(file, "home"))
+	app := NewApp(first.config)
+	app.startupReturningUser(context.Background())
+
+	err = app.appLockService.Unlock("test-password")
+	require.ErrorIs(t, err, services.ErrAppLockAttemptsUnavailable)
+	require.ErrorIs(t, err, ErrDataDirInit)
+
+	t.Setenv("XKEY_HOME", home)
+	require.ErrorIs(t, app.appLockService.Unlock("test-password"), services.ErrAppLockPINBlocked)
+	assert.True(t, app.appLockService.IsLocked())
+	assert.False(t, app.barrierService.IsUnsealed())
+	assert.False(t, app.dataDirInit)
+
+	require.NoError(t, services.ResetAppLockAttempts(dir))
+	require.NoError(t, app.appLockService.Unlock("test-password"))
+	t.Cleanup(func() { app.shutdown(context.Background()) })
+	assert.False(t, app.appLockService.IsLocked())
+	assert.True(t, app.dataDirInit)
+}
+
+// While the config cannot be loaded, an unlock returns that error and charges
+// no attempt, however often it is tried. After the repair the PIN is checked
+// against the store it was saved in, with and without a barrier on disk.
+func TestApp_Unlock_ConfigErrorChargesNoAttempt(t *testing.T) {
+	for name, withBarrier := range map[string]bool{"sealed barrier": true, "barrier never created": false} {
+		t.Run(name, func(t *testing.T) {
+			first := newReturningUserApp(t, func(cfg *GUIConfig) {
+				cfg.StorageType = "barrier"
+				cfg.BarrierInitialized = withBarrier
+				cfg.BarrierStrategy = "passphrase"
+				cfg.LocalAppAccessEnabled = false
+			})
+			path := config.ConfigPath()
+			require.NoError(t, os.WriteFile(path, []byte(engineConfig(t, "file")), 0o600))
+			t.Cleanup(xkms.Reset)
+			require.NoError(t, first.resolveDataDir())
+			first.initPINService()
+			require.NoError(t, first.pinService.SetSOPIN("", "87654321"))
+			require.NoError(t, first.pinService.SetUserPIN("87654321", "test-password"))
+			if withBarrier {
+				sealBarrierOnDisk(t, first)
+			}
+			writeUnlockBudget(t, "2")
+
+			require.NoError(t, os.Remove(path))
+			repair := danglingUnifiedConfig(t)
+			app := NewApp(first.config)
+			app.startupReturningUser(context.Background())
+			for range 3 {
+				err := app.appLockService.Unlock("wrong-password")
+				require.ErrorIs(t, err, ErrConfigLoad)
+				require.ErrorIs(t, err, config.ErrConfigLoadFailed)
+			}
+			assert.True(t, app.appLockService.IsLocked())
+
+			repair(engineConfig(t, "file"))
+			var attempts *services.AppLockAttemptsError
+			require.ErrorAs(t, app.appLockService.Unlock("wrong-password"), &attempts)
+			assert.Equal(t, 1, attempts.Remaining, "only the PIN that was checked counts")
+			require.NoError(t, app.appLockService.Unlock("test-password"))
+			t.Cleanup(func() { app.shutdown(context.Background()) })
+			assert.False(t, app.appLockService.IsLocked())
+			assert.True(t, app.dataDirInit)
+		})
+	}
+}
+
 // Without a data directory there is no stored budget to connect: startup says
 // so and the app stays locked.
 func TestApp_StartupReturningUser_NoDataDirStaysLocked(t *testing.T) {

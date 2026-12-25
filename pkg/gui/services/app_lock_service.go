@@ -172,6 +172,10 @@ type AppLockService struct {
 	// defaults to an in-memory-only counter until SetDataDir wires a
 	// persisted one.
 	attempts atomic.Pointer[appLockAttemptCounter]
+
+	// unlockPreparer runs before an unlock evaluates a credential; see
+	// SetUnlockPreparer.
+	unlockPreparer atomic.Pointer[func() error]
 }
 
 // NewAppLockService creates a new AppLockService that starts in the
@@ -238,8 +242,40 @@ func (s *AppLockService) SetBarrierStrategy(strategyID string) {
 // AppLockService that never has this called keeps the budget in memory
 // only, for the life of the process — the state every test in this package
 // that does not call SetDataDir relies on.
+//
+// A call with the directory already in use keeps the counter, so everyone
+// that holds it goes on sharing its mutex.
 func (s *AppLockService) SetDataDir(dataDir string) {
-	s.attempts.Store(newAppLockAttemptCounter(dataDir))
+	next := newAppLockAttemptCounter(dataDir)
+	if cur := s.attempts.Load(); cur != nil && cur.path != "" && cur.path == next.path {
+		return
+	}
+	s.attempts.Store(next)
+}
+
+// SetUnlockPreparer registers fn to run at the start of every unlock that is
+// going to evaluate a credential, before the unlock asks for the barrier's
+// state and before it reads the attempt budget. fn connects what the unlock
+// depends on; an error refuses the unlock, and no attempt is charged. It runs
+// with the lock transition held, so it must not lock or unlock svc.
+//
+// It is a function, not a method of AppLockService: Wails binds every
+// exported method of the service to the window.
+func SetUnlockPreparer(svc *AppLockService, fn func() error) {
+	svc.unlockPreparer.Store(&fn)
+}
+
+// prepareUnlock runs the unlock preparer, if one is registered.
+func (s *AppLockService) prepareUnlock() error {
+	prepare := s.unlockPreparer.Load()
+	if prepare == nil {
+		return nil
+	}
+	if err := (*prepare)(); err != nil {
+		s.log.Error("app unlock: refused - the credential was not checked", "error", err)
+		return err
+	}
+	return nil
 }
 
 // ResetAttempts clears the app lock's own unlock-attempt budget back to
@@ -314,12 +350,15 @@ func (s *AppLockService) evaluateCredential(verify func() error, isFault func(er
 }
 
 // verifyUserPIN evaluates pin through PINService, counted against the app
-// lock's own unlock-attempt budget. qrdbsdk.ErrPINNotSet is a fault — the
-// PIN store has nothing to check against — never a rejection.
+// lock's own unlock-attempt budget. qrdbsdk.ErrPINNotSet (the PIN store has
+// nothing to check against) and ErrPINServiceNotConfigured (there is no PIN
+// store) are faults, never a rejection.
 func (s *AppLockService) verifyUserPIN(pin string) error {
 	return s.evaluateCredential(
 		func() error { return s.pinSvc.VerifyUserPIN(pin) },
-		func(err error) bool { return errors.Is(err, qrdbsdk.ErrPINNotSet) },
+		func(err error) bool {
+			return errors.Is(err, qrdbsdk.ErrPINNotSet) || errors.Is(err, ErrPINServiceNotConfigured)
+		},
 	)
 }
 
@@ -437,10 +476,16 @@ func (s *AppLockService) unlock(pin string) error {
 	defer s.transitionMu.Unlock()
 
 	if s.locked.Load() {
+		if err := s.prepareUnlock(); err != nil {
+			return err
+		}
 		return s.releaseAppLock(pin)
 	}
 	if !s.barrierIsSealed() {
 		return nil
+	}
+	if err := s.prepareUnlock(); err != nil {
+		return err
 	}
 
 	s.log.Info("app unlock: app lock is already open, unsealing the barrier that stayed sealed")

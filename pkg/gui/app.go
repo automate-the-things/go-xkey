@@ -834,6 +834,24 @@ func (a *App) resolveDataDir() error {
 	return nil
 }
 
+// prepareUnlock makes sure that an unlock can be judged before its PIN is
+// checked. A startup that stopped early leaves the attempt budget in memory
+// and the PIN service without a backend, and without the storage engine the
+// barrier looks as if it did not exist. All of that is put right here once
+// the cause is gone; until then the error refuses the unlock.
+func (a *App) prepareUnlock() error {
+	if err := a.resolveDataDir(); err != nil {
+		return &SentinelCauseError{Sentinel: services.ErrAppLockAttemptsUnavailable, Cause: err}
+	}
+	if _, err := a.storageEngineKind(); err != nil {
+		return err
+	}
+	if a.pinService.Strategy() == "" {
+		a.initPINService()
+	}
+	return nil
+}
+
 // initializeDataDir creates the data directory structure and opens all
 // file-backed stores, wiring them to the services that were constructed
 // with nil stores. This must be called AFTER the LUKS/storage decision
@@ -2033,10 +2051,9 @@ func NewApp(cfg *GUIConfig) *App {
 	appLockSvc.SetBarrierStrategy(cfg.BarrierStrategy)
 	appLockSvc.SetAutoLockMinutes(cfg.AppAutoLockMinutes)
 	appLockSvc.SetLockOnScreenLock(cfg.AppLockOnScreenLock)
-	// The data directory is not resolved yet at this point in startup (see
-	// initializeDataDir / the pre-unseal PIN path below); wiring the
-	// unlock-attempt counter's persisted location happens there, once
-	// a.dataDir is known.
+	// The data directory is not resolved yet at this point in startup;
+	// resolveDataDir connects the unlock-attempt counter to its persisted
+	// location, at the latest when an unlock starts (prepareUnlock).
 	pinSvc.SetAppLockService(appLockSvc)
 
 	authSvc := services.NewAuthService(pinSvc, cfgDir)
@@ -2207,6 +2224,10 @@ func NewApp(cfg *GUIConfig) *App {
 	// replaces the startup defaults on the authenticator and the autofill
 	// service.
 	authSvc.SetVerifiedPolicyHandler(a.applyVerifiedEnterprisePolicy)
+
+	// No unlock checks a PIN before the stored attempt budget is connected
+	// and the storage engine is known.
+	services.SetUnlockPreparer(appLockSvc, a.prepareUnlock)
 
 	// Wire the backend registry into the PKCS#11 service before restoring
 	// modules below, so slots discovered during restore are registered as
