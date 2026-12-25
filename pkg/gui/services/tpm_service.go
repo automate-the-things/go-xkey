@@ -474,7 +474,7 @@ type TPMService struct {
 	// store has taken: only the store says whether these are still trusted.
 	mfgCAStored map[string]struct{}
 
-	trustStore   truststore.TrustStore
+	trustStore truststore.TrustStore
 }
 
 // NewTPMService creates a new TPMService.
