@@ -470,6 +470,46 @@ func TestApp_WarnDataLeftInHome_UnreadableDirectory(t *testing.T) {
 	}
 }
 
+// A login store that is not on the encrypted volume is not opened for the
+// comparison either, and its content is no answer.
+func TestApp_WarnDataLeftInHome_OffTheVolume(t *testing.T) {
+	for _, off := range []string{"home/data/auth", "home/moved/auth", "home/data"} {
+		for name, link := range map[string]bool{"mounted": false, "symlink": true} {
+			t.Run(off+" "+name, func(t *testing.T) {
+				root, err := filepath.EvalSymlinks(t.TempDir())
+				require.NoError(t, err)
+				t.Setenv("XKEY_HOME", filepath.Join(root, "home"))
+				fakeMountedHome(t, true, nil)
+				entry := &tokenstore.TokenEntry{ServerURL: loginStoreServer, Token: "saved", ExpiresAt: time.Now().Add(time.Hour)}
+				for _, dir := range []string{"home/data", "home/moved"} {
+					dir = filepath.Join(root, dir)
+					require.NoError(t, os.MkdirAll(dir, 0700))
+					store := &loginStore{resolve: func() (string, error) { return dir, nil }}
+					require.NoError(t, store.Save(t.Context(), entry))
+					require.NoError(t, store.Close())
+				}
+				dir := filepath.Join(root, off)
+				if link {
+					require.NoError(t, os.Rename(dir, filepath.Join(root, "elsewhere")))
+					require.NoError(t, os.Symlink(filepath.Join(root, "elsewhere"), dir))
+				} else {
+					fakeDevice(t, dir)
+				}
+				app := &App{}
+				logs := captureLog(app)
+
+				app.warnDataLeftInHome(filepath.Join(root, "home", "moved"))
+
+				assert.True(t, logs.Contains("cannot tell whether the xKey home holds data"))
+				assert.True(t, logs.Contains(" path="+dir+" "))
+				assert.True(t, logs.Contains(errDataDirOffVolume.Error()))
+				assert.False(t, logs.Contains("data directory is empty"))
+				assert.False(t, app.homeDataChecked, "no answer yet")
+			})
+		}
+	}
+}
+
 // A comparison that failed is made again, and one that warned is not.
 func TestApp_WarnDataLeftInHome_TriesAgainAfterAnError(t *testing.T) {
 	root := t.TempDir()
