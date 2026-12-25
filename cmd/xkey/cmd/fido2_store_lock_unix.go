@@ -32,3 +32,8 @@ func tryLockFile(f *os.File) (bool, error) {
 	}
 	return err == nil, err
 }
+
+// releaseLockFile drops the lock tryLockFile took on f.
+func releaseLockFile(f *os.File) error {
+	return unix.Flock(int(f.Fd()), unix.LOCK_UN)
+}

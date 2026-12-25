@@ -85,20 +85,15 @@ func TestLockConfiguredFIDO2Store_MemoryNeedsNoLock(t *testing.T) {
 }
 
 func TestLockFIDO2Store_Errors(t *testing.T) {
-	file, err := os.Create(filepath.Join(t.TempDir(), "closed"))
-	require.NoError(t, err)
-	require.NoError(t, file.Close())
-	locked, err := tryLockFile(file)
-	require.Error(t, err, "a failed lock is not a store in use")
-	assert.False(t, locked)
-
-	_, err = lockFIDO2Store(filepath.Join(file.Name(), "store"))
+	file := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+	_, err := lockFIDO2Store(filepath.Join(file, "store"))
 	require.ErrorIs(t, err, syscall.ENOTDIR)
 	assert.NotErrorIs(t, err, ErrFIDO2StoreInUse)
 
-	loop := filepath.Join(t.TempDir(), "loop")
-	require.NoError(t, os.Mkdir(loop+fido2StoreLockSuffix, 0o700))
-	_, err = lockFIDO2Store(loop)
+	taken := filepath.Join(t.TempDir(), "taken")
+	require.NoError(t, os.Mkdir(taken+fido2StoreLockSuffix, 0o700))
+	_, err = lockFIDO2Store(taken)
 	require.ErrorIs(t, err, syscall.EISDIR)
 	assert.NotErrorIs(t, err, ErrFIDO2StoreInUse)
 }

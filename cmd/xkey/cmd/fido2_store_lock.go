@@ -111,5 +111,5 @@ func (l *fido2StoreLock) release() error {
 	if l == nil {
 		return nil
 	}
-	return l.file.Close()
+	return errors.Join(releaseLockFile(l.file), l.file.Close())
 }
