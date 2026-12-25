@@ -24,8 +24,8 @@ var _ xkms.QRDBNodeAuditLogger = keyUseStoreSink{}
 // start-up memory sink and MoveTo carries it over. While the store cannot be
 // written, a decision stays in bounded memory (keyUseRingCapacity events, the
 // oldest dropped first) and the key use goes ahead; the next decision, a
-// Query or Close writes the held ones first. A write that failed after its
-// record was stored is written again, so a record may appear twice.
+// Query, MoveTo or Close writes the held ones first. A BarrierSink that stored
+// the record of a failed write does not store it again.
 //
 // Closing the returned sink leaves the store open: the store belongs to the
 // process, not to the key service.
@@ -51,6 +51,7 @@ func (k keyUseStoreSink) Emit(_ context.Context, ev xkms.QRDBNodeAuditEvent) err
 		xkms.AuditWriteFailuresTotal.WithLabelValues(ev.Action).Inc()
 		if over := len(s.keyUseHeld) - keyUseRingCapacity; over > 0 {
 			s.keyUseHeld = append([]xkms.QRDBNodeAuditEvent(nil), s.keyUseHeld[over:]...)
+			s.keyUseTried = false
 		}
 	}
 	return nil
@@ -84,18 +85,44 @@ func (k keyUseStoreSink) Close() error {
 // and keeps the ones it could not write. Callers hold mu and keyUseMu.
 func (s *QRDBStore) flushKeyUse() error {
 	for len(s.keyUseHeld) > 0 {
-		if err := s.emit(s.keyUseHeld[0]); err != nil {
+		if err := s.emitKeyUse(s.keyUseHeld[0], s.keyUseTried); err != nil {
+			s.keyUseTried = true
 			return err
 		}
-		s.keyUseHeld = s.keyUseHeld[1:]
+		s.keyUseHeld, s.keyUseTried = s.keyUseHeld[1:], false
 	}
 	s.keyUseHeld = nil
 	return nil
 }
 
-// closeSink writes the held key-use decisions and closes the sink.
+// emitKeyUse is emit for a key-use decision, which has its own share of the
+// pending copies. With again set, an earlier write of ev failed.
+func (s *QRDBStore) emitKeyUse(ev xkms.QRDBNodeAuditEvent, again bool) error {
+	s.emitMu.Lock()
+	defer s.emitMu.Unlock()
+	if s.tracking && s.pendingKeyUse >= s.pendingLimit {
+		return ErrAuditPendingFull
+	}
+	write := s.sink.Emit
+	if b, ok := s.sink.(*BarrierSink); ok && again {
+		write = b.emitAgain
+	}
+	if err := write(context.Background(), ev); err != nil {
+		return err
+	}
+	if s.tracking {
+		s.pending = append(s.pending, ev)
+		s.pendingKeyUse++
+	}
+	return nil
+}
+
+// closeSink writes the held key-use decisions and refusals and closes the sink.
 func (s *QRDBStore) closeSink() error {
 	s.keyUseMu.Lock()
 	defer s.keyUseMu.Unlock()
-	return errors.Join(s.flushKeyUse(), s.sink.Close())
+	err := s.flushKeyUse()
+	s.emitMu.Lock()
+	defer s.emitMu.Unlock()
+	return errors.Join(err, s.writeRefusals(), s.sink.Close())
 }

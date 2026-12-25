@@ -232,8 +232,8 @@ func (s *BarrierSink) migrateLegacy(ctx context.Context, migrated map[string]boo
 //
 // The refusal of a touch corrects a confirmation that is already in the chain,
 // so a refusal that Emit could not store is kept, and every later Emit stores it
-// before its own event. It is kept in memory only: if the process ends first,
-// the refusal is lost and the chain still ends with the confirmation.
+// before its own event, or Close does. It is kept in memory only: if the process
+// ends first, the refusal is lost and the chain still ends with the confirmation.
 //
 // The sink works on its own copy of the attributes, so the caller may change its
 // map, and any value in it at any depth, after Emit returned.
@@ -260,6 +260,31 @@ func (s *BarrierSink) Emit(ctx context.Context, ev xkms.QRDBNodeAuditEvent) erro
 	if err != nil && !stored && !kept {
 		s.keepRefusal(ev)
 	}
+	return err
+}
+
+// emitAgain is Emit for an event whose earlier Emit returned an error. That
+// call may have stored the record; settle then brings it into the ring, and it
+// is not stored a second time.
+func (s *BarrierSink) emitAgain(ctx context.Context, ev xkms.QRDBNodeAuditEvent) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return ErrBarrierSinkClosed
+	}
+	if err := s.settle(ctx); err != nil {
+		return err
+	}
+	want, stored := eventFingerprint(ev), false
+	at := xkms.QRDBNodeAuditFilter{From: ev.Timestamp, To: ev.Timestamp.Add(time.Nanosecond)}
+	err := walkSink(ctx, s.ring, at, func(got xkms.QRDBNodeAuditEvent) (bool, error) {
+		stored = eventFingerprint(got) == want
+		return !stored, nil
+	})
+	if err != nil || stored {
+		return err
+	}
+	_, err = s.appendRecord(ctx, ev)
 	return err
 }
 
@@ -403,8 +428,9 @@ func (s *BarrierSink) Query(ctx context.Context, f xkms.QRDBNodeAuditFilter) (*x
 	return s.ring.Query(ctx, f)
 }
 
-// Close releases the ring buffer and the writer lock; the barrier backend
-// stays open.
+// Close stores the refusals of touches that are still kept, or returns the
+// error that stopped it, and releases the ring buffer and the writer lock; the
+// barrier backend stays open.
 func (s *BarrierSink) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -413,8 +439,11 @@ func (s *BarrierSink) Close() error {
 	}
 	s.closed = true
 	var err error
+	if len(s.refusals) > 0 {
+		err = s.settle(context.Background())
+	}
 	if s.ring != nil {
-		err = s.ring.Close()
+		err = errors.Join(err, s.ring.Close())
 	}
 	if s.lock != nil {
 		err = errors.Join(err, s.lock.release())
