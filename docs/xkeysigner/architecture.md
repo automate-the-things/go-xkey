@@ -59,7 +59,10 @@ request with the app's `PIVService`:
   The handler applies the rules of the xkms service for hash and padding
   (`slotSignInput`). It then applies the key versions and the key policy of that
   service to the key (`admitSlotKey`) and counts the use, so a request with a
-  wrong hash, padding or length is not a use. A key without a record is treated
+  wrong hash, padding or length is not a use. If only FIPS 140 is allowed
+  (`GODEBUG=fips140=only`), the handler also refuses a PSS salt longer than the
+  hash, a BLAKE2 hash with RSA, and Ed25519 with a context but no prehash, before
+  the use is counted. A key without a record is treated
   as the service treats it. A key that is not the current version is refused. The
   key must also be in the backend's list. A key with a name of its own is used
   only if the list leaves no doubt: it is the only key with that public key, it

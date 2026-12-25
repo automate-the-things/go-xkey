@@ -18,13 +18,17 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/fips140"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"maps"
 	"math/big"
+	"os"
+	"os/exec"
 	"slices"
 	"strconv"
 	"sync"
@@ -1805,6 +1809,8 @@ func TestPKCS11IPCHandler_PIVWithoutBackend_RefusedRequestIsNoUse(t *testing.T) 
 		"PSS, long salt":   {Data: data, Hash: "SHA-256", Padding: "pss", SaltLength: 400},
 		"PSS, wrong salt":  {Data: data, Hash: "SHA-256", Padding: "pss", SaltLength: -2},
 	}
+	rsaRefused := maps.Clone(refused)
+	rsaRefused["hash without an identifier"] = transport.SignRequest{Data: data, Hash: "BLAKE2b-256"}
 	ed25519Refused := map[string]transport.SignRequest{
 		"digest":       {Data: make([]byte, 64), DataIsDigest: true},
 		"padding":      {Data: data, Padding: "pss"},
@@ -1814,7 +1820,7 @@ func TestPKCS11IPCHandler_PIVWithoutBackend_RefusedRequestIsNoUse(t *testing.T) 
 		generate func(*slotKeyStore, *xkms.KeyAttributes) error
 		refused  map[string]transport.SignRequest
 	}{
-		"RSA": {refused: refused, generate: func(s *slotKeyStore, attrs *xkms.KeyAttributes) error {
+		"RSA": {refused: rsaRefused, generate: func(s *slotKeyStore, attrs *xkms.KeyAttributes) error {
 			attrs.KeyAlgorithm, attrs.RSAAttributes = x509.RSA, &xkms.RSAAttributes{KeySize: 2048}
 			_, err := s.GenerateRSA(ctx, attrs)
 			return err
@@ -1848,6 +1854,75 @@ func TestPKCS11IPCHandler_PIVWithoutBackend_RefusedRequestIsNoUse(t *testing.T) 
 			_, err := f.signature(t, "", "piv-9a", data)
 			require.NoError(t, err)
 			_, err = f.signature(t, "", "piv-9a", data)
+			require.Error(t, err, "the policy allows one use")
+		})
+	}
+}
+
+// If only FIPS 140 is allowed, Go refuses more requests than the encoding does.
+// They are no use of the key either.
+func TestPKCS11IPCHandler_PIVWithoutBackend_StrictFIPSRefusalIsNoUse(t *testing.T) {
+	if !fips140.Enforced() {
+		cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.count=1", "-test.v")
+		cmd.Env = append(os.Environ(), "GODEBUG=fips140=only")
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(out))
+		require.Contains(t, string(out), "--- PASS: "+t.Name()+" ")
+		return
+	}
+	ctx := context.Background()
+	data := []byte("d")
+	for name, tc := range map[string]struct {
+		generate func(*slotKeyStore, *xkms.KeyAttributes) error
+		refused  transport.SignRequest
+		allowed  transport.SignRequest
+	}{
+		"PSS, salt longer than the hash": {
+			generate: func(s *slotKeyStore, attrs *xkms.KeyAttributes) error {
+				attrs.KeyAlgorithm, attrs.RSAAttributes = x509.RSA, &xkms.RSAAttributes{KeySize: 2048}
+				_, err := s.GenerateRSA(ctx, attrs)
+				return err
+			},
+			refused: transport.SignRequest{Data: data, Hash: "SHA-256", Padding: "pss", SaltLength: 33},
+			allowed: transport.SignRequest{Data: data, Hash: "SHA-256", Padding: "pss", SaltLength: 32},
+		},
+		"PSS with a hash that is not approved": {
+			generate: func(s *slotKeyStore, attrs *xkms.KeyAttributes) error {
+				attrs.KeyAlgorithm, attrs.RSAAttributes = x509.RSA, &xkms.RSAAttributes{KeySize: 2048}
+				_, err := s.GenerateRSA(ctx, attrs)
+				return err
+			},
+			refused: transport.SignRequest{Data: data, Hash: "BLAKE2b-256", Padding: "pss"},
+			allowed: transport.SignRequest{Data: data, Hash: "SHA3-256", Padding: "pss"},
+		},
+		"Ed25519 with a context": {
+			generate: func(s *slotKeyStore, attrs *xkms.KeyAttributes) error {
+				attrs.KeyAlgorithm = x509.Ed25519
+				_, err := s.GenerateEd25519(ctx, attrs)
+				return err
+			},
+			refused: transport.SignRequest{Data: data, Context: []byte("c")},
+			allowed: transport.SignRequest{Data: data, Context: []byte("c"), PreHash: true},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newPIVIPCFixture(t)
+			require.NoError(t, tc.generate(f.software, &xkms.KeyAttributes{
+				CN: "piv-9a", KeyType: xkms.KeyTypeSigning, StoreType: f.software.ServiceBackend.Type(),
+			}))
+			policies, _ := setKeyStores(t)
+			setKeyPolicy(t, "software", "piv-9a", &transport.KeyPolicy{MaxUsageCount: 1})
+			tc.refused.KeyID, tc.allowed.KeyID = "piv-9a", "piv-9a"
+
+			_, err := f.handler.HandlePKCS11Sign(ctx, &tc.refused)
+			require.Error(t, err)
+			record, _, err := policies.Load(ctx, "", "software", "piv-9a")
+			require.NoError(t, err)
+			assert.Zero(t, record.Usage.Uses)
+
+			_, err = f.handler.HandlePKCS11Sign(ctx, &tc.allowed)
+			require.NoError(t, err)
+			_, err = f.handler.HandlePKCS11Sign(ctx, &tc.allowed)
 			require.Error(t, err, "the policy allows one use")
 		})
 	}

@@ -350,6 +350,10 @@ func checkRSALength(pub *rsa.PublicKey, input signInput) error {
 	if salt < 0 || salt > (pub.N.BitLen()+6)/8-pss.Hash.Size()-2 {
 		return signingRefusal("length of the salt")
 	}
+	// FIPS 186-5 allows no salt longer than the hash.
+	if fips140.Enforced() && salt > pss.Hash.Size() {
+		return signingRefusal("length of the salt")
+	}
 	return nil
 }
 
@@ -401,6 +405,9 @@ func ed25519Input(signer crypto.Signer, req *transport.SignRequest) ([]byte, cry
 	}
 	opts := &ed25519.Options{Context: string(req.Context)}
 	if !req.PreHash {
+		if fips140.Enforced() { // which has no Ed25519ctx
+			return nil, nil, signingRefusal("Ed25519 variant")
+		}
 		return req.Data, opts, nil
 	}
 	opts.Hash = crypto.SHA512
@@ -430,6 +437,10 @@ func digestInput(signer crypto.Signer, req *transport.SignRequest, algorithm x50
 		hash = 0
 	case req.Hash != "":
 		if hash = xkms.ParseHash(req.Hash); !hash.Available() {
+			return nil, nil, signingRefusal("hash")
+		}
+		// PKCS#1 v1.5 has no identifier for BLAKE2, and FIPS 140 does not allow it.
+		if algorithm == x509.RSA && hash >= crypto.BLAKE2s_256 && (!isPSS || fips140.Enforced()) {
 			return nil, nil, signingRefusal("hash")
 		}
 	}
