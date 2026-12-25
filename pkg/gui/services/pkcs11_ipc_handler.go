@@ -14,6 +14,7 @@
 package services
 
 import (
+	"cmp"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -537,6 +538,8 @@ func (h *PKCS11IPCHandler) getPIVCertificate(t *pkcs11svc.EmbeddedTransport, ctx
 	if req.Backend != "" || h.piv == nil {
 		return t.GetPIVCertificate(ctx, req)
 	}
+	resolved := *req
+	resolved.Format = cmp.Or(req.Format, "pem") // the answer names the format
 	defer h.piv.holdTokens()()
 	backend, err := h.piv.localSlotBackend(req.Slot)
 	if err != nil {
@@ -544,9 +547,8 @@ func (h *PKCS11IPCHandler) getPIVCertificate(t *pkcs11svc.EmbeddedTransport, ctx
 	}
 	var resp *transport.GetPIVCertificateResponse
 	if backend.keys.Type() == xkms.StorePKCS11 {
-		resp, err = h.piv.tokenCertificate(backend, req)
+		resp, err = h.piv.tokenCertificate(backend, &resolved)
 	} else {
-		resolved := *req
 		resolved.Backend = backend.name
 		resp, err = t.GetPIVCertificate(ctx, &resolved)
 	}

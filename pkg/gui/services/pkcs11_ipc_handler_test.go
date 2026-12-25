@@ -766,6 +766,29 @@ func TestPKCS11IPCHandler_PIVWithoutBackend_KeyChangedAfterAnUpperCaseSlot(t *te
 	assert.True(t, verifiesWith(second, data, signature))
 }
 
+// TestPKCS11IPCHandler_PIVWithoutBackend_CertificateWithoutFormat leaves out the
+// format, which a client does not have to send.
+func TestPKCS11IPCHandler_PIVWithoutBackend_CertificateWithoutFormat(t *testing.T) {
+	f := newPIVIPCFixture(t)
+	f.listModuleTokens(t, "token a")
+	for backend, inSlot := range map[string]*x509.Certificate{
+		"software":      f.software.fillSlot(t, "9a", "piv-9a", ""),
+		"module-slot-0": f.connectModuleToken(t, 0, "token a").fillSlot(t, "9a", "piv-9a", "9a"),
+	} {
+		t.Run(backend, func(t *testing.T) {
+			f.piv.SetBackend(backend)
+			req := &transport.GetPIVCertificateRequest{Slot: "9a"}
+			resp, err := f.handler.HandlePKCS11GetPIVCertificate(context.Background(), req)
+			require.NoError(t, err)
+			assert.Equal(t, transport.GetPIVCertificateRequest{Slot: "9a"}, *req)
+			assert.Equal(t, "pem", resp.Format)
+			block, _ := pem.Decode(resp.Certificate)
+			require.NotNil(t, block)
+			assert.Equal(t, inSlot.Raw, block.Bytes)
+		})
+	}
+}
+
 // TestPKCS11IPCHandler_PIVWithoutBackend_KeyReplacedWhileSigning puts a new key
 // with the same name in the slot after each lookup of a signer in turn.
 func TestPKCS11IPCHandler_PIVWithoutBackend_KeyReplacedWhileSigning(t *testing.T) {
