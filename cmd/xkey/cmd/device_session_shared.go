@@ -50,9 +50,18 @@ var ErrSessionKeyDecode = errors.New("device: stored pairing key is malformed")
 // as plaintext: with no password available, this refuses via
 // pairing.ErrNoiseKeyFormMismatch before ever calling UnsealLocalNoiseKey
 // (which would refuse the same way, since it also has no barrier).
-func unsealDeviceLocalKey(device *PairedDevice, logger *slog.Logger) (*secure.Buffer, error) {
+//
+// open is the barrier the calling command already holds, or nil. The FIDO2
+// daemon has one with barrier storage, or opens the pairing's own with its
+// configured password (openPairingBarrier). When it is the barrier of the
+// pairing records it unseals the key, so the password is not needed a second
+// time.
+func unsealDeviceLocalKey(device *PairedDevice, open *openedBarrier, logger *slog.Logger) (*secure.Buffer, error) {
 	if !pairing.IsSealedNoiseKey(device.LocalNoisePrivateKey) {
 		return pairing.UnsealLocalNoiseKey(nil, device.LocalNoisePrivateKey)
+	}
+	if barrier := open.forPairingRecords(); barrier != nil {
+		return pairing.UnsealLocalNoiseKey(barrier, device.LocalNoisePrivateKey)
 	}
 
 	password := os.Getenv("XKEY_BARRIER_PASSWORD")
@@ -66,6 +75,24 @@ func unsealDeviceLocalKey(device *PairedDevice, logger *slog.Logger) (*secure.Bu
 	defer closeBarrier()
 
 	return pairing.UnsealLocalNoiseKey(barrier, device.LocalNoisePrivateKey)
+}
+
+// forPairingRecords returns the open barrier when it is the one the pairing
+// keys are sealed under, else nil: under sudo the records are the invoking
+// user's, and so is their barrier (resolveInvokingUserHome).
+func (b *openedBarrier) forPairingRecords() pairing.NoiseKeyBarrier {
+	if b == nil {
+		return nil
+	}
+	home, err := resolveInvokingUserHome()
+	if err != nil || !sameDirectory(home.DataDir(), b.dir) {
+		return nil
+	}
+	barrier, ok := b.backend.(pairing.NoiseKeyBarrier)
+	if !ok {
+		return nil
+	}
+	return barrier
 }
 
 // newLiveAttestor builds the verifier the phone backend calls after its
