@@ -46,6 +46,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/automate-the-things/go-xkey/pkg/attestation/attesttest"
+	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/oath"
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	"github.com/automate-the-things/go-xkey/pkg/phone"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -326,10 +328,21 @@ func TestNewFIDO2Device_SealedPairingInAnotherHome(t *testing.T) {
 	require.NoError(t, device.Close())
 }
 
+// failingCloseBarrier is a barrier that reports err when it closes.
+type failingCloseBarrier struct {
+	*xkms.BarrierBackend
+	err error
+}
+
+func (b failingCloseBarrier) Close() error {
+	return errors.Join(b.err, b.BarrierBackend.Close())
+}
+
 // A daemon that cannot use the sealed pairing refuses to start, and leaves no
 // barrier open.
 func TestNewFIDO2Device_SealedPairingRefusals(t *testing.T) {
 	errNoPhone := errors.New("no phone in range")
+	errNoClose := errors.New("the barrier does not close")
 	tests := []struct {
 		name    string
 		prepare func(t *testing.T, cfg *FIDO2Config, dataDir string)
@@ -376,6 +389,21 @@ func TestNewFIDO2Device_SealedPairingRefusals(t *testing.T) {
 			}},
 			want: errNoPhone,
 		},
+		{
+			name: "barrier does not close",
+			prepare: func(_ *testing.T, _ *FIDO2Config, _ string) {
+				viper.Set("xkmsd.enabled", false)
+				open := openFIDO2BarrierBackend
+				openFIDO2BarrierBackend = func(password, dataDir, tpmDevice string) (xkms.StorageBackend, error) {
+					backend, err := open(password, dataDir, tpmDevice)
+					if barrier, ok := backend.(*xkms.BarrierBackend); ok {
+						return failingCloseBarrier{BarrierBackend: barrier, err: errNoClose}, err
+					}
+					return backend, err
+				}
+			},
+			want: errNoClose,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -403,6 +431,84 @@ func TestNewFIDO2Device_SealedPairingRefusals(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A daemon that reaches the phone but not xkmsd refuses to start, and leaves
+// neither the phone link nor the pairing's barrier open.
+func TestNewFIDO2Device_SealedPairingWithoutXKMSd(t *testing.T) {
+	_, phoneDevice, record := pairedSignerPhone(t)
+	dataDir := initTestOATHBarrier(t, os.Getenv("HOME"), fido2TestBarrierPassword)
+	resetViperForTest(t)
+	t.Setenv("XKEY_BARRIER_PASSWORD", "")
+	t.Setenv("SUDO_USER", "")
+	xkms.Reset()
+	t.Cleanup(xkms.Reset)
+	sealPairingRecord(t, record, dataDir)
+	serveXKMSdBridge(t)
+	errNoXKMSd := errors.New("no xkmsd")
+	dialPhoneBridgeXKMSd = func(*XKMSdBridgeConfig, *slog.Logger) (transport.Client, error) {
+		return nil, errNoXKMSd
+	}
+	initiator, served := serveReconnect(t, phoneDevice)
+	var link *phone.PhoneKeyBackend
+	withPhoneLink(t, phoneLinkOpeners{
+		backend: func(cfg *phone.PhoneKeyBackendConfig) (*phone.PhoneKeyBackend, error) {
+			var err error
+			link, err = phone.NewPhoneKeyBackendWithTransport(cfg, initiator)
+			return link, err
+		},
+	})
+	barriers := recordFIDO2Barriers(t)
+
+	device, err := newFIDO2Device(t.Context(),
+		sealedPairingConfig(t, FIDO2StorageTypeMemory, record.Name), discardLogger())
+
+	require.ErrorIs(t, err, errNoXKMSd)
+	require.ErrorIs(t, err, ErrFIDO2DeviceBackendCreationFailed)
+	assert.Nil(t, device)
+	require.NoError(t, <-served, "phone responder failed")
+	assert.False(t, link.IsConnected())
+	require.Len(t, *barriers, 1)
+	assert.True(t, (*barriers)[0].IsSealed())
+}
+
+// Without the invoking user's home there is no barrier to look for.
+func TestOpenPairingBarrier_NoHome(t *testing.T) {
+	_, _, record := pairedSignerPhone(t)
+	sealPairingRecord(t, record, initTestOATHBarrier(t, os.Getenv("HOME"), fido2TestBarrierPassword))
+	devices, err := loadDevicesConfig()
+	require.NoError(t, err)
+	file := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+	t.Setenv("SUDO_USER", "")
+	t.Setenv("XKEY_HOME", filepath.Join(file, "home"))
+	barriers := recordFIDO2Barriers(t)
+
+	barrier, err := openPairingBarrier(
+		&FIDO2Config{BarrierPassword: fido2TestBarrierPassword}, &devices.Devices[0], nil)
+
+	require.ErrorIs(t, err, ErrDeviceBarrierUnsealFailed)
+	assert.Nil(t, barrier)
+	assert.Empty(t, *barriers)
+}
+
+// A backend ID that cannot name a part of the store is an error over the
+// shared barrier too.
+func TestOpenBridgeOATHStore_SharedBarrierInvalidBackendID(t *testing.T) {
+	saved := loadedConfig
+	t.Cleanup(func() { loadedConfig = saved })
+	loadedConfig = &xkeyconfig.Config{}
+	loadedConfig.Backends.Local = []xkeyconfig.LocalBackendConfig{{ID: "token/1", Category: "pkcs11"}}
+	dataDir := initTestOATHBarrier(t, isolatedListenHome(t), fido2TestBarrierPassword)
+	backend, err := openBarrierBackend(fido2TestBarrierPassword, dataDir, "")
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, backend.Close()) }()
+
+	store, err := openBridgeOATHStore(&cobra.Command{}, &openedBarrier{backend: backend, dir: dataDir})
+
+	require.ErrorIs(t, err, ErrOATHStoreOpenFailed)
+	require.ErrorIs(t, err, oath.ErrInvalidBackendID)
+	assert.Nil(t, store)
 }
 
 func TestSameDirectory_MissingDirectoryIsNotTheSame(t *testing.T) {

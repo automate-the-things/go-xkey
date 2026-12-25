@@ -16,6 +16,7 @@
 package cmd
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -96,6 +97,88 @@ func TestLockFIDO2Store_Errors(t *testing.T) {
 	_, err = lockFIDO2Store(taken)
 	require.ErrorIs(t, err, syscall.EISDIR)
 	assert.NotErrorIs(t, err, ErrFIDO2StoreInUse)
+}
+
+// A directory that is removed has no path to put the lock beside, and no lock
+// file is made in another place.
+func TestLockFIDO2Store_RemovedDirectory(t *testing.T) {
+	removed := func(t *testing.T) string {
+		t.Helper()
+		dir := filepath.Join(t.TempDir(), "removed")
+		require.NoError(t, os.Mkdir(dir, 0o700))
+		return dir
+	}
+
+	t.Run("working directory", func(t *testing.T) {
+		dir := removed(t)
+		t.Chdir(dir)
+		require.NoError(t, os.Remove(dir))
+
+		_, err := lockFIDO2Store(".")
+
+		require.ErrorIs(t, err, fs.ErrNotExist)
+		assert.NotContains(t, err.Error(), fido2StoreLockSuffix)
+	})
+
+	t.Run("open directory", func(t *testing.T) {
+		dir := removed(t)
+		open, err := os.Open(dir) // #nosec G304 -- the test's own directory
+		require.NoError(t, err)
+		defer func() { assert.NoError(t, open.Close()) }()
+		require.NoError(t, os.Remove(dir))
+		path := fmt.Sprintf("/proc/self/fd/%d", open.Fd())
+		if _, err := os.Stat(path); err != nil {
+			t.Skip("this system has no path to a removed directory")
+		}
+		base := t.TempDir()
+		t.Chdir(base)
+
+		_, err = lockFIDO2Store(path)
+
+		require.ErrorIs(t, err, fs.ErrNotExist)
+		assert.NoFileExists(t, base+fido2StoreLockSuffix)
+	})
+}
+
+// A daemon that finds no data directory for its barrier does not start.
+func TestFIDO2BarrierStore_NoDataDirectory(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+	home := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(home, "data"), nil, 0o600))
+
+	for name, xkeyHome := range map[string]string{
+		"no home":                      filepath.Join(file, "home"),
+		"a file at the data directory": home,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("XKEY_HOME", xkeyHome)
+			cfg := barrierDeviceConfig(t, "software")
+
+			lock, err := lockConfiguredFIDO2Store(cfg)
+			require.ErrorIs(t, err, ErrFIDO2BarrierUnsealFailed)
+			require.ErrorIs(t, err, syscall.ENOTDIR)
+			assert.Nil(t, lock)
+
+			unseals := countFIDO2BarrierUnseals(t)
+			backend, err := openFIDO2Barrier(cfg)
+			require.ErrorIs(t, err, ErrFIDO2BarrierUnsealFailed)
+			assert.Nil(t, backend)
+			assert.Zero(t, *unseals)
+		})
+	}
+}
+
+// A daemon that cannot give the store free says so when it stops.
+func TestFIDO2Device_CloseReportsTheStoreLock(t *testing.T) {
+	xkms.Reset()
+	t.Cleanup(xkms.Reset)
+	device, err := newFIDO2Device(t.Context(),
+		seedPINConfig(t, FIDO2StorageTypeFile, t.TempDir(), ""), discardLogger())
+	require.NoError(t, err)
+	require.NoError(t, device.storeLock.file.Close())
+
+	require.ErrorIs(t, device.Close(), os.ErrClosed)
 }
 
 // storeTree returns the content of every file under dir.
