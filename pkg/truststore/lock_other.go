@@ -15,8 +15,10 @@
 
 package truststore
 
-// lockFile does nothing on platforms without flock(2) or LockFileEx: there is
-// no portable lock between processes, and Update serialises this one itself.
+import "errors"
+
+// lockFile fails on platforms without flock(2) or LockFileEx: without a lock
+// between processes a write could undo what another process changed.
 func lockFile(string) (func() error, error) {
-	return func() error { return nil }, nil
+	return nil, errors.ErrUnsupported
 }
