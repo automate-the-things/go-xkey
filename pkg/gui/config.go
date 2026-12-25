@@ -15,7 +15,6 @@ package gui
 
 import (
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 
@@ -314,7 +313,7 @@ func LoadReachableGUIConfig() (*GUIConfig, error) {
 	data, err := os.ReadFile(cfgPath)
 	if os.IsNotExist(err) {
 		if _, entryErr := os.Lstat(cfgPath); !os.IsNotExist(entryErr) {
-			return nil, &SentinelCauseError{Sentinel: ErrConfigLoad, Cause: errors.Join(err, entryErr)}
+			return nil, &SentinelCauseError{Sentinel: ErrConfigLoad, Cause: err}
 		}
 	}
 	return parseGUIConfig(data, err)
