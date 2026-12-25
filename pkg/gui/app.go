@@ -2452,6 +2452,7 @@ func NewApp(cfg *GUIConfig) *App {
 		}
 		backends := make([]services.BackendInfo, 0, len(resp.Backends))
 		for _, b := range resp.Backends {
+			// The answer has no field for PIV slots, so PIV stays false.
 			backends = append(backends, services.BackendInfo{
 				ID:      b.ID,
 				Type:    b.Type,

@@ -33,7 +33,7 @@ other one:
 - After the app starts, the backend is `software` until you choose another one on
   the PIV page. Opening the page does not change the choice.
 - The backend can be the software store, the TPM or a hardware token of this
-  computer. A backend on a server is not used.
+  computer. A backend on a server is not used, and the PIV page does not list it.
 - While the app is connected to a server, it refuses these requests. If you chose
   a backend during the connection, choose one again after you disconnect.
 - A hardware token must be connected, and it must be the one you chose. The app

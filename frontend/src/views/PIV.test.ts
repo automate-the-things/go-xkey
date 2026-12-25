@@ -17,6 +17,20 @@ const backend = (id: string) => ({
   id, type: 'pkcs11', display_name: id, enabled: true, connected: true, capabilities: { piv: true },
 });
 
+/**
+ * A backend of a connected server, as AdminService.ListBackends returns it: the
+ * server does not say whether a backend has PIV slots. The Go test
+ * TestNewApp_ServerBackendHasNoPIVCapability checks the same JSON.
+ */
+const serverBackend = (id: string, type: string) => ({
+  id, type, enabled: true, connected: false, key_count: 0, algorithms: null, description: '',
+  capabilities: {
+    signing: false, encryption: false, decryption: false, key_encapsulation: false, sealing: false,
+    attestation: false, hardware_backed: false, quantum_signing: false, fido2: false, piv: false,
+    oath: false, passwords: false,
+  },
+});
+
 /** A promise that the test settles. */
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -177,5 +191,14 @@ describe('PIV view backend choice', () => {
     await waitFor(() => expect(piv.GetSlots).toHaveBeenCalled());
     expect(view.getByRole('button', { name: 'token-c' })).toHaveClass('active');
     expect(view.getByRole('button', { name: 'token-b' })).not.toHaveClass('active');
+  });
+
+  it('does not offer a backend of a server, which does not say that it has PIV slots', async () => {
+    const { piv } = installMock('software', []);
+    const listed = vi.fn().mockResolvedValue([serverBackend('hsm-1', 'pkcs11'), backend('software')]);
+    (window as any).go.services.AdminService.ListBackends = listed;
+    const view = await openPage(piv, 'software');
+    expect(listed).toHaveBeenCalled();
+    expect(view.queryByRole('button', { name: 'hsm-1' })).not.toBeInTheDocument();
   });
 });
