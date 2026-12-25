@@ -49,12 +49,23 @@ var ErrInvalidStorePath = errors.New("oath: invalid store path")
 //
 // With storage non-nil (the unsealed barrier) each backend is a BackendStore,
 // DefaultBackendID under the "oath/" prefix and any other backend under
-// "oath@<id>/". Otherwise each backend is a FileStore at
-// FilePartitionPath(path, id).
+// "oath@<id>/". Its stores take the lock file of the file store at path for
+// each change, so path names the same file for every program that opens that
+// barrier; with an empty path they cannot save a used HOTP counter. With
+// storage nil each backend is a FileStore at FilePartitionPath(path, id).
 func OpenStores(storage xkms.StorageBackend, path string, ids []string, defaultID string) (*CompositeStore, error) {
 	if storage != nil {
 		return newPartitionedStore(ids, defaultID, func(id string) (Store, error) {
-			return NewBackendStore(storage, keyPrefix(id))
+			store, err := NewBackendStore(storage, keyPrefix(id))
+			if err != nil || path == "" {
+				return store, err
+			}
+			partition, err := FilePartitionPath(path, id)
+			if err != nil {
+				return nil, err
+			}
+			store.lockPath = partition + ".lock"
+			return store, nil
 		})
 	}
 	return newPartitionedStore(ids, defaultID, func(id string) (Store, error) {

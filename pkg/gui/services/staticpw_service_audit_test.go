@@ -93,7 +93,7 @@ func TestStaticPasswordService_UpdatePassword_RecordsOpPasswordUpdated(t *testin
 	entry, err := svc.AddPassword(AddPasswordParams{Name: "site", Password: "secret"})
 	require.NoError(t, err)
 
-	err = svc.UpdatePassword(UpdatePasswordParams{ID: entry.ID, Name: "site", Password: "new-secret"})
+	err = svc.UpdatePassword(UpdatePasswordParams{ID: entry.ID, Name: "site", Password: "new-secret"}, entry.UpdatedAt)
 	require.NoError(t, err)
 
 	assert.Equal(t, audit.OpPasswordUpdated, rec.last().Operation)
@@ -108,7 +108,7 @@ func TestStaticPasswordService_DeletePassword_RecordsOpPasswordDeleted(t *testin
 	entry, err := svc.AddPassword(AddPasswordParams{Name: "site", Password: "secret"})
 	require.NoError(t, err)
 
-	require.NoError(t, svc.DeletePassword(entry.ID))
+	require.NoError(t, svc.DeletePassword(entry.ID, entry.UpdatedAt))
 
 	assert.Equal(t, audit.OpPasswordDeleted, rec.last().Operation)
 	assert.True(t, rec.last().Success)

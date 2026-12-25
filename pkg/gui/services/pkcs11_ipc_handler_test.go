@@ -248,9 +248,22 @@ type slotTokenConfig struct {
 type slotTokenProvider[T any] struct {
 	xkms.KeyProvider
 	config T
+	token  *slotKeyStore
 }
 
 func (p slotTokenProvider[T]) Config() T { return p.config }
+
+// SlotModel answers as a real token does: each slot in bySlot holds an ECDSA
+// key.
+func (p slotTokenProvider[T]) SlotModel() xkms.PIVSlotModel {
+	model := &fakeSlotModel{occupancy: map[xkms.PIVSlot]*xkms.PIVSlotOccupancyInfo{}}
+	for slot := range p.token.bySlot {
+		model.occupancy[xkms.PIVSlot(slot)] = &xkms.PIVSlotOccupancyInfo{
+			Slot: xkms.PIVSlot(slot), Occupied: true, KeyAlgorithm: "ECDSA P-256",
+		}
+	}
+	return model
+}
 
 func (s *slotKeyStore) KeyProvider() xkms.KeyProvider {
 	if s.provider == nil {
@@ -260,7 +273,7 @@ func (s *slotKeyStore) KeyProvider() xkms.KeyProvider {
 }
 
 func configure[T any](token *slotKeyStore, config T) {
-	token.provider = slotTokenProvider[T]{KeyProvider: token.ServiceBackend.KeyProvider(), config: config}
+	token.provider = slotTokenProvider[T]{KeyProvider: token.ServiceBackend.KeyProvider(), config: config, token: token}
 }
 
 func (s *slotKeyStore) Type() xkms.StoreType {

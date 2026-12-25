@@ -56,6 +56,9 @@ request with the app's `PIVService`:
   socket or a loopback IP address. A host name is not resolved and is refused.
 - **Key.** `pkg/pivslot` finds the key of the slot, and the handler signs with
   that key itself, so a key that replaces it during the request does not sign.
+  A key that no listed key states for the slot is used only when the token
+  confirms it, and no key is used when the token states another algorithm for
+  the slot.
   The handler applies the rules of the xkms service for hash and padding
   (`slotSignInput`). It then applies the key versions and the key policy of that
   service to the key (`admitSlotKey`) and counts the use, so a request with a

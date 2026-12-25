@@ -132,6 +132,10 @@ func (s *phase3OATHStore) Update(c *oath.Credential) error {
 	s.accounts[c.ID] = c
 	return nil
 }
+func (s *phase3OATHStore) UseCounter(c *oath.Credential) error {
+	c.Counter++
+	return s.Update(c)
+}
 func (s *phase3OATHStore) Close() error { return nil }
 
 var _ oath.Store = (*phase3OATHStore)(nil)
