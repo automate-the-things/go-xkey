@@ -36,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-enclave"
 
 	"github.com/automate-the-things/go-xkey/internal/datadir"
+	"github.com/automate-the-things/go-xkey/internal/oathcause"
 	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/oath"
 	"github.com/automate-the-things/go-xkey/pkg/pwimport"
@@ -2235,7 +2236,7 @@ func (s *auditedAccountStore) AddContext(ctx context.Context, cred *oath.Credent
 	if err != nil {
 		// The text of err could quote the otpauth URL, so only fixed texts
 		// go into the record.
-		cause := pwimport.AccountErrorCause(err)
+		cause := oathcause.Of(err)
 		if cause == nil {
 			cause = pwimport.ErrAccountNotCreated
 		}

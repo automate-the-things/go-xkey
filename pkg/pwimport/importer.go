@@ -23,6 +23,7 @@ import (
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 
+	"github.com/automate-the-things/go-xkey/internal/oathcause"
 	"github.com/automate-the-things/go-xkey/pkg/oath"
 )
 
@@ -273,7 +274,7 @@ func (i *Importer) createAccount(ctx context.Context, uri string) error {
 		}
 		// Only this error proves that the store did not keep cred, so only
 		// here may its protected secret be released.
-		if errors.Is(AccountErrorCause(err), oath.ErrCredentialExists) {
+		if errors.Is(oathcause.Of(err), oath.ErrCredentialExists) {
 			if clearErr := cred.SetSecret(nil); clearErr != nil {
 				return accountError(clearErr)
 			}
@@ -283,44 +284,10 @@ func (i *Importer) createAccount(ctx context.Context, uri string) error {
 	return nil
 }
 
-// accountErrors are the causes AccountErrorCause names.
-var accountErrors = []error{
-	oath.ErrCredentialExists,
-	oath.ErrInvalidURI,
-	oath.ErrInvalidSecret,
-	oath.ErrInvalidType,
-	oath.ErrInvalidAlgorithm,
-	oath.ErrInvalidDigits,
-	oath.ErrInvalidPeriod,
-	oath.ErrInvalidCredential,
-	oath.ErrAlgorithmNotFIPSApproved,
-	oath.ErrSecretTooShortForFIPS,
-	oath.ErrProtectedMemory,
-	oath.ErrStoreNotInitialized,
-	oath.ErrStoreClosed,
-	oath.ErrStoreNotFound,
-	oath.ErrBackendStoreClosed,
-}
-
-// AccountErrorCause returns the known error of pkg/oath that err wraps, or nil.
-// The text of that error is fixed, whereas err could quote the URL or the
-// secret. An account that exists already is always oath.ErrCredentialExists.
-func AccountErrorCause(err error) error {
-	if errors.Is(err, oath.ErrDuplicateCredential) {
-		return oath.ErrCredentialExists
-	}
-	for _, known := range accountErrors {
-		if errors.Is(err, known) {
-			return known
-		}
-	}
-	return nil
-}
-
 // accountError returns ErrAccountNotCreated with the known cause of err. It
 // keeps nothing else of err, whose text could quote the URL or the secret.
 func accountError(err error) error {
-	if cause := AccountErrorCause(err); cause != nil {
+	if cause := oathcause.Of(err); cause != nil {
 		return &SentinelCauseError{Sentinel: ErrAccountNotCreated, Cause: cause}
 	}
 	return ErrAccountNotCreated
