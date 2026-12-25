@@ -804,9 +804,34 @@ func (a *App) closeAuditStore() error {
 // store.
 func (a *App) openDataDir() error {
 	if _, err := a.storageEngineKind(); err != nil {
-		return err
+		// The app can be unlocked once the config is repaired: the attempts
+		// must count against the stored budget by then.
+		return errors.Join(err, a.resolveDataDir())
 	}
 	return a.initializeDataDir()
+}
+
+// resolveDataDir finds the data directory and connects the app lock to the
+// unlock-attempt budget stored in it. It opens no store. A configured but
+// locked LUKS volume is an error, because the directory found then would lie
+// beneath the unmounted mount point.
+func (a *App) resolveDataDir() error {
+	if a.storageService != nil {
+		if err := a.storageService.RequireUnlocked(); err != nil {
+			return err
+		}
+	}
+	if a.dataDir == "" {
+		dir, err := dataDir()
+		if err != nil {
+			return &SentinelCauseError{Sentinel: ErrDataDirInit, Cause: err}
+		}
+		a.dataDir = dir
+	}
+	if a.appLockService != nil {
+		a.appLockService.SetDataDir(a.dataDir)
+	}
+	return nil
 }
 
 // initializeDataDir creates the data directory structure and opens all
@@ -829,24 +854,10 @@ func (a *App) initializeDataDir() error {
 	// PostUnlockInitialize paths that call initializeDataDir directly once
 	// they believe the volume is mounted. No-LUKS configurations are
 	// unaffected: RequireUnlocked returns nil immediately.
-	if a.storageService != nil {
-		if err := a.storageService.RequireUnlocked(); err != nil {
-			return err
-		}
+	if err := a.resolveDataDir(); err != nil {
+		return err
 	}
-
 	dir := a.dataDir
-	if dir == "" {
-		var err error
-		dir, err = dataDir()
-		if err != nil {
-			return &SentinelCauseError{Sentinel: ErrDataDirInit, Cause: err}
-		}
-	}
-	a.dataDir = dir
-	if a.appLockService != nil {
-		a.appLockService.SetDataDir(dir)
-	}
 
 	// Get barrier backend (nil if barrier not active).
 	barrierBackend := a.barrierService.GetBackend()
@@ -3266,6 +3277,12 @@ func (a *App) startupReturningUser(ctx context.Context) {
 		return
 	}
 
+	// Count unlock attempts against the stored budget from here on, before
+	// anything below can end the startup early.
+	if err := a.resolveDataDir(); err != nil {
+		a.log.Warn("failed to resolve data dir for the unlock attempt budget", "error", err)
+	}
+
 	// Without the config the storage engine is unknown, and the barrier looks
 	// as if it had no root key: stop before the repair below saves that. The
 	// app stays locked; an unseal after the config is repaired starts the
@@ -3391,19 +3408,9 @@ func (a *App) startupReturningUser(ctx context.Context) {
 		} else {
 			a.log.Info("barrier sealed, deferring data directory init until unseal")
 		}
-		// Resolve the data directory path so the PIN service can find
-		// its dedicated pin/ subtree. This does NOT initialize any
+		// The data directory path is resolved above, so the PIN service
+		// finds its dedicated pin/ subtree. This does NOT initialize any
 		// barrier-dependent stores.
-		if a.dataDir == "" {
-			if dir, err := dataDir(); err == nil {
-				a.dataDir = dir
-				if a.appLockService != nil {
-					a.appLockService.SetDataDir(dir)
-				}
-			} else {
-				a.log.Warn("failed to resolve data dir for pre-unseal PIN service", "error", err)
-			}
-		}
 		a.initPINService()
 		// Emit locked event so the frontend shows the unlock/password dialog.
 		a.EmitEvent(events.NewEvent(events.EventBarrierLocked, nil))

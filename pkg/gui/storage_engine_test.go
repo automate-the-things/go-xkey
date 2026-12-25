@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
@@ -129,4 +130,73 @@ func TestApp_StartupReturningUser_ConfigErrorKeepsBarrierSettings(t *testing.T) 
 	require.NoError(t, app.barrierService.Unseal("test-password", "passphrase"))
 	t.Cleanup(func() { app.shutdown(context.Background()) })
 	assert.True(t, app.dataDirInit)
+}
+
+
+// A used-up unlock budget on disk still holds after a start on a config that
+// could not be loaded: once the config is repaired, not even the right
+// password opens the app until the budget is reset.
+func TestApp_Unlock_StoredBudgetHoldsAfterConfigRepair(t *testing.T) {
+	for name, start := range map[string]func(*testing.T, *App){
+		"startup": func(_ *testing.T, app *App) {
+			app.startupReturningUser(context.Background())
+		},
+		"data directory": func(t *testing.T, app *App) {
+			app.appLockService.LockForStartup()
+			app.barrierService.SetPostUnsealHook(app.PostBarrierUnseal)
+			require.ErrorIs(t, app.PostUnlockInitialize(), ErrConfigLoad)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			first := newReturningUserApp(t, func(cfg *GUIConfig) {
+				cfg.StorageType = "barrier"
+				cfg.BarrierInitialized = true
+				cfg.BarrierStrategy = "passphrase"
+				cfg.LocalAppAccessEnabled = false
+			})
+			sealBarrierOnDisk(t, first)
+			dir, err := dataDir()
+			require.NoError(t, err)
+			pinDir := filepath.Join(dir, "pin")
+			pinStore, err := first.openStore(pinDir)
+			require.NoError(t, err)
+			require.NoError(t, pinStore.Close())
+			require.NoError(t, os.WriteFile(filepath.Join(pinDir, "unlock_attempts"), []byte(`{"remaining":0}`), 0o600))
+
+			app := NewApp(first.config)
+			app.barrierService.SetBaseBackendFactory(app.openStore)
+			repair := danglingUnifiedConfig(t)
+			start(t, app)
+			repair(engineConfig(t, "file"))
+			t.Cleanup(xkms.Reset)
+
+			require.ErrorIs(t, app.appLockService.Unlock("test-password"), services.ErrAppLockPINBlocked)
+			assert.True(t, app.appLockService.IsLocked())
+			assert.False(t, app.barrierService.IsUnsealed())
+			assert.False(t, app.dataDirInit)
+
+			require.NoError(t, services.ResetAppLockAttempts(dir))
+			require.NoError(t, app.appLockService.Unlock("test-password"))
+			t.Cleanup(func() { app.shutdown(context.Background()) })
+			assert.False(t, app.appLockService.IsLocked())
+			assert.True(t, app.dataDirInit)
+		})
+	}
+}
+
+// Without a data directory there is no stored budget to connect: startup says
+// so and the app stays locked.
+func TestApp_StartupReturningUser_NoDataDirStaysLocked(t *testing.T) {
+	app := newReturningUserApp(t, func(cfg *GUIConfig) { cfg.StorageType = "barrier" })
+	danglingUnifiedConfig(t)
+	file := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+	t.Setenv("XKEY_HOME", filepath.Join(file, "home"))
+	logs := captureLog(app)
+
+	app.startupReturningUser(context.Background())
+
+	assert.True(t, logs.Contains("failed to resolve data dir for the unlock attempt budget"))
+	assert.True(t, app.appLockService.IsLocked())
+	assert.ErrorIs(t, app.openDataDir(), ErrDataDirInit)
 }
