@@ -35,8 +35,11 @@ const (
 	configDirName  = "xkey"
 	configFileName = "xkey.yaml"
 	envPrefix      = "XKEY"
-	systemConfDir  = "/etc/xkey"
 )
+
+// systemConfDir is the directory of the system-wide config. It is a
+// variable so that tests can point it at a temporary directory.
+var systemConfDir = "/etc/xkey"
 
 // configDirOverride allows tests to redirect the config directory to a
 // temporary path. When non-empty, ConfigDir returns this value instead of
@@ -91,13 +94,13 @@ func Load() (*Config, error) {
 	v.SetConfigFile(ConfigPath())
 	if readErr := v.ReadInConfig(); readErr != nil {
 		if !isConfigFileAbsent(ConfigPath(), readErr) {
-			return nil, errors.Join(ErrConfigLoadFailed, readErr)
+			return nil, configReadError(ConfigPath(), readErr)
 		}
 		// User config not found; try system config.
-		v.SetConfigFile(systemConfigPath())
+		v.SetConfigFile(SystemConfigPath())
 		if sysErr := v.ReadInConfig(); sysErr != nil {
-			if !isConfigFileAbsent(systemConfigPath(), sysErr) {
-				return nil, errors.Join(ErrConfigLoadFailed, sysErr)
+			if !isConfigFileAbsent(SystemConfigPath(), sysErr) {
+				return nil, configReadError(SystemConfigPath(), sysErr)
 			}
 			// Neither file found: the valid first-run state. The defaults
 			// and the environment still come through viper, so an
@@ -126,6 +129,7 @@ func LoadFromPath(path string) (*Config, error) {
 
 // LoadFromHome loads config using the resolved xhome.Home directory.
 // It checks Home.ConfigPath() first, then SystemConfigPath(), then defaults.
+// A home config that is a symbolic link with a missing target is an error.
 func LoadFromHome(h *xhome.Home) (*Config, error) {
 	return LoadFromHomeGuarded(h, nil)
 }
@@ -143,7 +147,7 @@ func LoadFromHomeGuarded(h *xhome.Home, beforeSystemFallback func() error) (*Con
 	v.SetConfigFile(h.ConfigPath())
 	if readErr := v.ReadInConfig(); readErr != nil {
 		if !isConfigFileAbsent(h.ConfigPath(), readErr) {
-			return nil, errors.Join(ErrConfigLoadFailed, readErr)
+			return nil, configReadError(h.ConfigPath(), readErr)
 		}
 		if beforeSystemFallback != nil {
 			if err := beforeSystemFallback(); err != nil {
@@ -151,10 +155,10 @@ func LoadFromHomeGuarded(h *xhome.Home, beforeSystemFallback func() error) (*Con
 			}
 		}
 		// Home config not found; try system config.
-		v.SetConfigFile(systemConfigPath())
+		v.SetConfigFile(SystemConfigPath())
 		if sysErr := v.ReadInConfig(); sysErr != nil {
-			if !isConfigFileAbsent(systemConfigPath(), sysErr) {
-				return nil, errors.Join(ErrConfigLoadFailed, sysErr)
+			if !isConfigFileAbsent(SystemConfigPath(), sysErr) {
+				return nil, configReadError(SystemConfigPath(), sysErr)
 			}
 			// Neither file found: defaults and environment through viper.
 			return unmarshalAndValidate(v)
@@ -283,6 +287,7 @@ func unmarshalAndValidate(v *viper.Viper) (*Config, error) {
 		return nil, errors.Join(ErrConfigLoadFailed, err)
 	}
 	cfg.Policy.allowList = allowList.issue(cfg.Policy.PairingAllowedApplications)
+	cfg.Trust.setStorePathBase(v.ConfigFileUsed())
 	if err := cfg.Validate(); err != nil {
 		return nil, errors.Join(ErrConfigInvalid, err)
 	}
@@ -555,6 +560,14 @@ func isConfigFileAbsent(path string, err error) bool {
 	return errors.Is(statErr, os.ErrNotExist)
 }
 
-// systemConfigPath is the system-wide config path the loaders read. Tests
-// replace it, so that they never depend on /etc/xkey.
-var systemConfigPath = SystemConfigPath
+// configReadError returns the error for a config file at path that is there
+// but could not be read because of err. For a symbolic link with a missing
+// target, err says that the file does not exist; it is then not wrapped,
+// because a caller must not take the refusal for a missing config.
+func configReadError(path string, err error) error {
+	if isConfigNotFoundError(err) {
+		return fmt.Errorf("%w: %s exists but cannot be read: %v",
+			ErrConfigLoadFailed, path, err)
+	}
+	return errors.Join(ErrConfigLoadFailed, err)
+}
