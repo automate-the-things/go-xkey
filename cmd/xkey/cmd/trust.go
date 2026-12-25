@@ -1281,17 +1281,6 @@ func bootstrapServer(cfg *bootstrap.Config) string {
 // section of the loaded configuration and command-line flags.
 func buildBootstrapConfig(cmd *cobra.Command) (*bootstrap.Config, error) {
 	settings := trustSettings().Bootstrap
-	// The addresses are trimmed here and nowhere else, so that a blank one is
-	// the same as a missing one for every use below. settings is a copy.
-	for _, address := range []*string{
-		&settings.ServerURL,
-		&settings.DANE.ServerURL,
-		&settings.Noise.ServerAddr,
-		&settings.SPKI.ServerURL,
-		&settings.Direct.ServerURL,
-	} {
-		*address = strings.TrimSpace(*address)
-	}
 	cfg := &bootstrap.Config{Mode: bootstrap.ModeAuto}
 
 	// Determine method order from flag or config.
@@ -1366,11 +1355,12 @@ func buildBootstrapConfig(cmd *cobra.Command) (*bootstrap.Config, error) {
 
 // checkMethodServerURLs refuses a method's server_url that differs from the
 // shared one, because the bootstrap would ignore it. The URLs are compared as
-// strings, and the caller has trimmed them. When the shared URL is empty there
-// is nothing to compare with, and bootstrap.Fetch reports the missing URL. The
+// strings, without surrounding white space. When shared is empty there is
+// nothing to compare with, and bootstrap.Fetch reports the missing URL. The
 // error names the setting and leaves out the URLs, which can hold credentials.
 func checkMethodServerURLs(settings *xkeyconfig.TrustBootstrapConfig) error {
-	if settings.ServerURL == "" {
+	shared := strings.TrimSpace(settings.ServerURL)
+	if shared == "" {
 		return nil
 	}
 	for _, method := range []struct{ key, url string }{
@@ -1378,7 +1368,8 @@ func checkMethodServerURLs(settings *xkeyconfig.TrustBootstrapConfig) error {
 		{"trust.bootstrap.spki.server_url", settings.SPKI.ServerURL},
 		{"trust.bootstrap.direct.server_url", settings.Direct.ServerURL},
 	} {
-		if method.url != "" && method.url != settings.ServerURL {
+		methodURL := strings.TrimSpace(method.url)
+		if methodURL != "" && methodURL != shared {
 			return &DetailError{Err: ErrTrustServerURLConflict, Detail: ": " + method.key}
 		}
 	}
