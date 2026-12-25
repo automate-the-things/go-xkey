@@ -17,27 +17,74 @@ package truststore
 
 import (
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 
 	"golang.org/x/sys/unix"
 )
 
+// errNotALock indicates that something else is in the place of the lock file.
+var errNotALock = errors.New("not a regular file with one name")
+
 // lockFile takes an exclusive advisory flock(2) on path, waiting for the
 // holder to release it. The kernel releases it when the holder exits.
 func lockFile(path string) (func() error, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	return lockFileAs(path, os.Geteuid(), unix.Fchown)
+}
+
+// lockFileAs is lockFile for a process with the effective user euid. Root
+// gives the lock to the owner of its directory: a first write with sudo would
+// otherwise leave a lock that the owner of the store cannot open.
+func lockFileAs(path string, euid int, chown func(fd, uid, gid int) error) (func() error, error) {
+	dir, err := os.Open(filepath.Dir(path))
 	if err != nil {
 		return nil, err
 	}
-	for {
-		err = unix.Flock(int(f.Fd()), unix.LOCK_EX)
-		if !errors.Is(err, unix.EINTR) {
-			break
-		}
+	defer func() { _ = dir.Close() }()
+	var owner unix.Stat_t
+	if err := unix.Fstat(int(dir.Fd()), &owner); err != nil {
+		return nil, &os.PathError{Op: "stat", Path: dir.Name(), Err: err}
 	}
+
+	// A link in the place of the lock is refused, not followed.
+	fd, err := unix.Openat(int(dir.Fd()), filepath.Base(path), unix.O_CREAT|unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
 	if err != nil {
-		return nil, errors.Join(err, f.Close())
+		openErr := &os.PathError{Op: "open", Path: path, Err: err}
+		if errors.Is(err, fs.ErrPermission) {
+			return nil, fmt.Errorf("%w: the lock file must belong to the owner of its directory; run as root: chown -h %d:%d %q",
+				openErr, owner.Uid, owner.Gid, path)
+		}
+		return nil, openErr
+	}
+	f := os.NewFile(uintptr(fd), path)
+	if err := prepareLock(f, &owner, euid, chown); err != nil {
+		return nil, errors.Join(&os.PathError{Op: "lock", Path: path, Err: err}, f.Close())
 	}
 	// Closing the only descriptor of the lock releases it.
 	return f.Close, nil
+}
+
+// prepareLock checks the open lock file, gives it the owner of its directory
+// when this process is root, and then waits for the lock.
+func prepareLock(f *os.File, owner *unix.Stat_t, euid int, chown func(fd, uid, gid int) error) error {
+	fd := int(f.Fd())
+	var lock unix.Stat_t
+	if err := unix.Fstat(fd, &lock); err != nil {
+		return err
+	}
+	if lock.Mode&unix.S_IFMT != unix.S_IFREG || lock.Nlink != 1 {
+		return errNotALock
+	}
+	if euid == 0 {
+		if err := chown(fd, int(owner.Uid), int(owner.Gid)); err != nil {
+			return err
+		}
+	}
+	for {
+		if err := unix.Flock(fd, unix.LOCK_EX); !errors.Is(err, unix.EINTR) {
+			return err
+		}
+	}
 }
