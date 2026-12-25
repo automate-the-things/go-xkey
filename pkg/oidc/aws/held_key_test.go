@@ -16,6 +16,7 @@ package aws
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"net/http"
@@ -119,6 +120,40 @@ func TestClient_ProofWithAPrivateMemberIsNotSent(t *testing.T) {
 				require.ErrorIs(t, err, ErrInvalidDPoPPublicKey)
 				assert.NotContains(t, err.Error(), "c2VjcmV0")
 				assert.Empty(t, provider.Requests())
+			})
+		}
+	}
+}
+
+// TestProofThatDoesNotDecodeIsNotQuoted proves that the error of a proof whose
+// header does not decode holds no text of the proof: the decoder's own error
+// quotes the name of a repeated member.
+func TestProofThatDoesNotDecodeIsNotQuoted(t *testing.T) {
+	const marked = "marked-c2VjcmV0"
+	twice := fmt.Sprintf(`"%s":1,"%s":2`, marked, marked)
+
+	for name, header := range map[string]string{
+		"twice in the header":     `{"typ":"dpop+jwt","alg":"ES256",` + twice + `}`,
+		"twice in the key":        `{"typ":"dpop+jwt","alg":"ES256","jwk":{` + twice + `}}`,
+		"twice deep in a member":  `{"typ":"dpop+jwt","alg":"ES256","jwk":{"x":[{` + twice + `}]}}`,
+		"broken after the member": `{"typ":"dpop+jwt","` + marked + `":{"a":?}}`,
+	} {
+		proof := base64.RawURLEncoding.EncodeToString([]byte(header)) + ".e30.c2ln"
+		for operation, call := range tokenCalls {
+			t.Run(name+" "+operation, func(t *testing.T) {
+				client, transport := newCountingClient(t, funcKey(func(*oidc.DPoPProofOptions) (string, error) {
+					return proof, nil
+				}))
+
+				err := call(t.Context(), client)
+				require.ErrorIs(t, err, ErrInvalidDPoPPublicKey)
+				var decoding *jsontext.SyntacticError
+				require.NotErrorAs(t, err, &decoding)
+				wrapped := fmt.Errorf("wrapped: %w", err)
+				for _, text := range []string{err.Error(), wrapped.Error(), fmt.Sprintf("%+v", err), fmt.Sprintf("%+v", wrapped)} {
+					assert.NotContains(t, text, marked)
+				}
+				assert.Zero(t, transport.requests.Load())
 			})
 		}
 	}

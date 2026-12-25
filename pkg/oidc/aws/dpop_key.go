@@ -219,7 +219,7 @@ var (
 )
 
 // invalidProofKey is the error for a proof whose public key cannot be used.
-// The detail never quotes a value, which may be private.
+// The detail is fixed text: a name or a value of the proof may be private.
 func invalidProofKey(detail string) error {
 	return &DetailError{Err: ErrInvalidDPoPPublicKey, Detail: ": " + detail}
 }
@@ -233,7 +233,8 @@ func exactObject(data []byte, known []string) (map[string]jsontext.Value, error)
 	}
 	var members map[string]jsontext.Value
 	if err := json.Unmarshal(data, &members); err != nil {
-		return nil, &SentinelCauseError{Sentinel: ErrInvalidDPoPPublicKey, Cause: err}
+		// The decoder's error quotes member names, and callers log errors.
+		return nil, invalidProofKey("the proof header or its jwk does not decode, or repeats a member")
 	}
 	for name := range members {
 		if !slices.Contains(known, name) {
