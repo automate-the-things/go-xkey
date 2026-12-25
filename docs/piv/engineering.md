@@ -149,7 +149,8 @@ error)`.
   `piv csr`, `cert request` and the desktop app's local request
   (`PIVService.GenerateCSR`). The CLI calls it through `pivSlotSigner`, and
   `pivslot.CreateCSR` builds the request. The SDK's `xkms.GeneratePIVCSR` is
-  not used there, because it looks the key up by its name first. The lookup
+  not used there, because it looks the key up by its name first. An empty or
+  unknown slot is refused before any key is read. The lookup
   - picks the listed key whose `PIVSlot` is the slot, then asks a PKCS#11
     token for the slot, then takes a key named `piv-<slot>` that states no
     slot; it never uses a key that states another slot;

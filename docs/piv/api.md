@@ -20,7 +20,7 @@ only maps the two xkey-side façades to each other.
 | Generate a CSR for an existing key | `piv csr <slot>` | `GenerateCSR(slot, subject)` |
 | Export a certificate | `piv export <slot>` | `ExportCertificate(slot)` |
 | Export the public key | none: `piv generate --output-format public-key` generates a new key in the slot and prints its public key; it does not export the existing one | `ExportPublicKey(slot)` |
-| Delete a certificate | `piv delete <slot>` | `DeleteCertificate(slot)` |
+| Delete a certificate | `piv delete <slot>` | `DeleteCertificate(slot)`; it also deletes the slot's private key |
 | Import an external certificate with verification | `piv import <slot> <cert-file>` | `ImportCertificate(slot, certPEM)` (verification is a CLI-side option, not exposed as a GUI parameter) |
 | Self-sign an existing key without regenerating it | (no direct CLI equivalent) | `SelfSignExistingKey(slot, commonName, validityDays)` |
 | Report whether a CA is available | none: `piv generate --output-format ca-signed` always fails with `ErrPIVCASignFuncNotSet`, because xkey sets no CA signing function | `GetCAAvailability() map[string]bool`, keyed `local` (local storage enabled and a local CA set by `SetLocalCAAvailable`) and `remote` (a transport client is set) |

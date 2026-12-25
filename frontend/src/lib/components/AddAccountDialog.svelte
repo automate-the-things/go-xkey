@@ -9,6 +9,8 @@
   import { addNotification } from '$lib/stores/notifications';
 
   export let open: boolean = false;
+  /** Backend that stores a scanned account; empty means the default backend. */
+  export let backendId: string = '';
   export let onClose: () => void = () => {};
   export let onAdd: ((data: { issuer: string; account: string; secret: string; digits: number; period: number }) => void) | null = null;
   export let onAccountAdded: (() => void) | null = null;
@@ -72,7 +74,7 @@
     }
 
     if (result && result.uri) {
-      const { error: addErr } = await callBackendWithError<unknown>('OATHService', 'AddAccountFromURI', result.uri);
+      const { error: addErr } = await callBackendWithError<unknown>('OATHService', 'AddScannedAccount', result.uri, backendId);
       if (addErr) {
         scanError = `Failed to add account: ${addErr}`;
       } else {
