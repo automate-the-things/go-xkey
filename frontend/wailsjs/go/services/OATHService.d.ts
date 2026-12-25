@@ -11,6 +11,8 @@ export function AddAccountFromURI(arg1:string):Promise<services.OATHAccount>;
 
 export function AddAccountManual(arg1:string,arg2:string,arg3:string,arg4:number,arg5:number,arg6:string):Promise<services.OATHAccount>;
 
+export function AddScannedAccount(arg1:string,arg2:string):Promise<services.OATHAccount>;
+
 export function DeleteAccount(arg1:string):Promise<void>;
 
 export function GenerateHOTP(arg1:string):Promise<services.HOTPCode>;

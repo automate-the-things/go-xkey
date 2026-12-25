@@ -555,6 +555,23 @@ func TestOATHService_AddAccountManual_RefusesBadParameters(t *testing.T) {
 	}
 }
 
+func TestOATHService_AddScannedAccount_StoresInBackend(t *testing.T) {
+	const uri = "otpauth://totp/Test:user?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA256&issuer=Test"
+	svc := NewOATHService(openTwoBackendOATHStore(t))
+
+	_, err := svc.AddScannedAccount(uri, "nosuch")
+	require.ErrorIs(t, err, oath.ErrStoreNotFound)
+
+	acct, err := svc.AddScannedAccount(uri, "token1")
+	require.NoError(t, err)
+	assert.Equal(t, "token1", acct.BackendID)
+
+	accounts, err := svc.ListAccounts()
+	require.NoError(t, err)
+	require.Len(t, accounts, 1)
+	assert.Equal(t, "token1", accounts[0].BackendID)
+}
+
 func TestOATHService_BackendID_MappedToAccount(t *testing.T) {
 	store := oath.NewMemoryStore()
 	svc := NewOATHService(store)

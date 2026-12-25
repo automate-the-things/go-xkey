@@ -14,6 +14,10 @@ function backendAccount(id: string, fields: Partial<BackendOATHAccount> = {}): B
   };
 }
 
+function backend(id: string) {
+  return { id, type: id, display_name: `Backend ${id}`, enabled: true, connected: true };
+}
+
 /** Installs a mock OATHService whose list grows by what is added. */
 function installMock(accounts: BackendOATHAccount[] = []) {
   const list = [...accounts];
@@ -24,17 +28,23 @@ function installMock(accounts: BackendOATHAccount[] = []) {
     GenerateHOTP: vi.fn().mockImplementation((id: string) =>
       Promise.resolve({ code: '654321', counter: 1, account_id: id })),
     AddAccountManual: vi.fn().mockImplementation(
-      (account: string, issuer: string, _secret: string, digits: number, period: number) => {
-        const added = backendAccount(issuer, { account_name: account, digits, period });
+      (account: string, issuer: string, _secret: string, digits: number, period: number, backend: string) => {
+        const added = backendAccount(issuer, { account_name: account, digits, period, backend_id: backend || 'software' });
         list.push(added);
         return Promise.resolve(added);
       }),
+    ScanQR: vi.fn().mockResolvedValue({ uri: 'otpauth://totp/Scanned', display_index: 0 }),
+    AddScannedAccount: vi.fn().mockImplementation((_uri: string, backend: string) => {
+      const added = backendAccount('Scanned', { backend_id: backend || 'software' });
+      list.push(added);
+      return Promise.resolve(added);
+    }),
     DeleteAccount: vi.fn().mockResolvedValue(null),
   };
   (window as any).go = {
     services: {
       OATHService: oath,
-      AdminService: { ListBackends: vi.fn().mockResolvedValue([]) },
+      AdminService: { ListBackends: vi.fn().mockResolvedValue([backend('software'), backend('token1')]) },
     },
   };
   return oath;
@@ -215,6 +225,55 @@ describe('OATH view: delete', () => {
   });
 });
 
+describe('OATH view: backend', () => {
+  function shownIssuers(): (string | null)[] {
+    return [...document.querySelectorAll('.totp-issuer')].map((e) => e.textContent);
+  }
+
+  async function chooseBackend(name: string): Promise<void> {
+    await fireEvent.click(await screen.findByRole('button', { name }));
+  }
+
+  it('shows only the accounts of the chosen backend', async () => {
+    installMock([backendAccount('Okta'), backendAccount('GitHub', { backend_id: 'token1' })]);
+    render(OATH);
+    await findCard('Okta');
+    expect(shownIssuers()).toEqual(['Okta', 'GitHub']);
+
+    await chooseBackend('Backend token1');
+    expect(shownIssuers()).toEqual(['GitHub']);
+    await chooseBackend('All Backends');
+    expect(shownIssuers()).toEqual(['Okta', 'GitHub']);
+  });
+
+  it('says that the chosen backend has no accounts', async () => {
+    installMock([backendAccount('Okta')]);
+    render(OATH);
+    await findCard('Okta');
+    await chooseBackend('Backend token1');
+    expect(screen.getByText('No accounts on this backend')).toBeInTheDocument();
+  });
+
+  it('stores a typed account in the chosen backend', async () => {
+    const oath = installMock();
+    render(OATH);
+    await chooseBackend('Backend token1');
+    await addAccount('Okta');
+    await findCard('Okta');
+    expect(oath.AddAccountManual.mock.calls[0][5]).toBe('token1');
+  });
+
+  it('stores a scanned account in the chosen backend', async () => {
+    const oath = installMock();
+    render(OATH);
+    await chooseBackend('Backend token1');
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Add Account' })[0]);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Scan QR from Screen' }));
+    await findCard('Scanned');
+    expect(oath.AddScannedAccount.mock.calls).toEqual([['otpauth://totp/Scanned', 'token1']]);
+  });
+});
+
 describe('OATH view: add', () => {
   it('stores the digits and the period of the dialog', async () => {
     const oath = installMock();
@@ -222,7 +281,7 @@ describe('OATH view: add', () => {
     await addAccount('Okta');
 
     await waitFor(() => expect(oath.AddAccountManual).toHaveBeenCalledTimes(1));
-    expect(oath.AddAccountManual.mock.calls[0].slice(0, 5)).toEqual(['me', 'Okta', 'JBSWY3DPEHPK3PXP', 8, 60]);
+    expect(oath.AddAccountManual.mock.calls[0]).toEqual(['me', 'Okta', 'JBSWY3DPEHPK3PXP', 8, 60, '']);
     await findCard('Okta');
     expect(get(oathState).accounts[0]).toMatchObject({ digits: 8, period: 60 });
   });

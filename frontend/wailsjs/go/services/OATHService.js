@@ -14,6 +14,10 @@ export function AddAccountManual(arg1, arg2, arg3, arg4, arg5, arg6) {
   return window['go']['services']['OATHService']['AddAccountManual'](arg1, arg2, arg3, arg4, arg5, arg6);
 }
 
+export function AddScannedAccount(arg1, arg2) {
+  return window['go']['services']['OATHService']['AddScannedAccount'](arg1, arg2);
+}
+
 export function DeleteAccount(arg1) {
   return window['go']['services']['OATHService']['DeleteAccount'](arg1);
 }

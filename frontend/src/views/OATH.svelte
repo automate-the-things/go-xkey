@@ -43,7 +43,12 @@
     }));
   }
 
-  $: filteredAccounts = $oathAccounts;
+  $: filteredAccounts = selectedBackend === 'all'
+    ? $oathAccounts
+    : $oathAccounts.filter((a) => a.backendId === selectedBackend);
+
+  // Where a new account is stored; empty means the default backend.
+  $: targetBackend = selectedBackend === 'all' ? '' : selectedBackend;
 
   // Started before the first renewal, so that it sees the time of now.
   startOATHTimer();
@@ -120,7 +125,7 @@
     if (isWailsAvailable()) {
       const { error: addErr } = await callBackendWithError<BackendOATHAccount>(
         'OATHService', 'AddAccountManual', data.account, data.issuer, data.secret,
-        data.digits, data.period, ''
+        data.digits, data.period, targetBackend
       );
       if (addErr) {
         addNotification('error', `Failed to add account: ${addErr}`);
@@ -175,6 +180,14 @@
         title="No matching accounts"
         description="No accounts match your search. Try a different search term."
       />
+    {:else if selectedBackend !== 'all'}
+      <EmptyState
+        icon={mdiNumeric}
+        title="No accounts on this backend"
+        description="A new account is stored on the selected backend."
+        actionLabel="Add Account"
+        onAction={() => (showAddDialog = true)}
+      />
     {:else}
       <EmptyState
         icon={mdiNumeric}
@@ -188,6 +201,7 @@
 
   <AddAccountDialog
     bind:open={showAddDialog}
+    backendId={targetBackend}
     onClose={() => (showAddDialog = false)}
     onAdd={handleAddAccount}
     onAccountAdded={loadAccounts}
