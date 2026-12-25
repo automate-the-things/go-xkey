@@ -1580,18 +1580,21 @@ func TestPKCS11Service_ConnectWhileBackendsAreListed(t *testing.T) {
 	admin := NewAdminService()
 	admin.SetBackendRegistry(registry)
 
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for range 200 {
-			_, err := admin.ListBackends()
-			assert.NoError(t, err)
-		}
-	}()
-	for range 200 {
+	var connected atomic.Bool
+	var readers sync.WaitGroup
+	for range 4 {
+		readers.Go(func() {
+			for !connected.Load() {
+				_, err := admin.ListBackends()
+				assert.NoError(t, err)
+			}
+		})
+	}
+	for range 3000 {
 		assert.NoError(t, f.tokens.Connect("module", 0, "123456", ""))
 	}
-	<-done
+	connected.Store(true)
+	readers.Wait()
 
 	backends, err := admin.ListBackends()
 	require.NoError(t, err)
