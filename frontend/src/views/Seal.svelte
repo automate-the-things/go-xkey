@@ -167,6 +167,13 @@
     ? rows
     : rows.filter(b => b.backend_id === selectedBackend);
 
+  // A bulk delete must not reach an entry that is not on the screen.
+  $: deselectHidden(filteredBlobs);
+
+  function deselectHidden(shown: SealedBlobEntry[]): void {
+    selectedBlobIds = new Set(shown.map(b => b.id).filter(id => selectedBlobIds.has(id)));
+  }
+
   // The text of ErrSealBlobNotFound: there is nothing left to delete.
   const blobNotFound = 'sealed blob not found';
 
@@ -209,10 +216,7 @@
 
   async function handleBulkDelete(): Promise<void> {
     if (deleting) return;
-    const targets = [...selectedBlobIds].map(id => ({
-      id,
-      label: rows.find(b => b.id === id)?.label ?? id,
-    }));
+    const targets = filteredBlobs.filter(b => selectedBlobIds.has(b.id));
     if (targets.length === 0) return;
 
     const deleted = await deleteBlobs(targets);
