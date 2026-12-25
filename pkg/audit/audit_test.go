@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -1016,6 +1017,86 @@ func TestSlogLogger_KeptRefusals(t *testing.T) {
 	}
 	if nested := `"list":[{"key":"original"}]`; !strings.Contains(w.String(), nested) {
 		t.Errorf("the log does not hold %s:\n%s", nested, w.String())
+	}
+}
+
+
+// TestSlogLogger_KeptRefusalSharesNothing: the caller changes a kept refusal
+// through a field of a struct and through a pointer. The log gets what it was, and
+// the text of an error, as for a record that was not kept.
+func TestSlogLogger_KeptRefusalSharesNothing(t *testing.T) {
+	w := &faultyWriter{err: errors.New("disk full")}
+	auditLogger := NewSlogLogger(slog.New(slog.NewJSONHandler(w, nil)))
+	details, encoded, change := sharedDetails("a")
+	details["cause"] = errors.New("no space")
+	if err := auditLogger.LogUserPresenceEvent(OpUserPresenceCancelled, "fido2", false, details); err == nil {
+		t.Fatal("the failed write returned no error")
+	}
+	change()
+	w.err = nil
+	if err := logTouch(auditLogger, OpUserPresenceRequested, "b"); err != nil {
+		t.Fatal(err)
+	}
+
+	line, _, _ := strings.Cut(w.String(), "\n")
+	var got, want map[string]any
+	if err := json.Unmarshal([]byte(line), &got); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte("{"+encoded+`,"cause":"no space"}`), &want); err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range want {
+		if !reflect.DeepEqual(got[key], value) {
+			t.Errorf("%s = %v, want %v", key, got[key], value)
+		}
+	}
+}
+
+// changingHandler acknowledges its writes while acknowledges holds, and drops the
+// records otherwise.
+type changingHandler struct {
+	slog.Handler
+	acknowledges *bool
+}
+
+func (h changingHandler) AcknowledgesWrites() bool { return *h.acknowledges }
+func (h changingHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return changingHandler{Handler: h.Handler.WithAttrs(attrs), acknowledges: h.acknowledges}
+}
+func (h changingHandler) Handle(ctx context.Context, record slog.Record) error {
+	if !*h.acknowledges {
+		return nil
+	}
+	return h.Handler.Handle(ctx, record)
+}
+
+// TestSlogLogger_RefusalWaitsForAnAcknowledgingHandler: the handler stops
+// acknowledging its writes while a refusal is kept. Neither a record of a credential
+// nor another refusal may use it up; both refusals are written after the recovery.
+func TestSlogLogger_RefusalWaitsForAnAcknowledgingHandler(t *testing.T) {
+	w := &faultyWriter{err: errors.New("disk full")}
+	acknowledges := true
+	auditLogger := NewSlogLogger(slog.New(changingHandler{Handler: slog.NewJSONHandler(w, nil), acknowledges: &acknowledges}))
+	if err := logTouch(auditLogger, OpUserPresenceCancelled, "a"); !errors.Is(err, w.err) {
+		t.Fatalf("error = %v, want the write error", err)
+	}
+
+	w.err, acknowledges = nil, false
+	if err := NewFIDO2Logger(auditLogger).LogCredentialCreated("x"); !errors.Is(err, errWriteNotAcknowledged) {
+		t.Errorf("a credential while the refusal waits: error = %v", err)
+	}
+	if err := logTouch(auditLogger, OpUserPresenceCancelled, "b"); !errors.Is(err, errWriteNotAcknowledged) {
+		t.Errorf("a further refusal: error = %v", err)
+	}
+
+	acknowledges = true
+	if err := logTouch(auditLogger, OpUserPresenceRequested, "c"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"user_presence_cancelled a", "user_presence_cancelled b", "user_presence_requested c"}
+	if got := logLines(w.String()); !slices.Equal(got, want) {
+		t.Errorf("the log holds %q, want %q", got, want)
 	}
 }
 

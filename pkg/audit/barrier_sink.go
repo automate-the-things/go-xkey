@@ -236,7 +236,7 @@ func (s *BarrierSink) migrateLegacy(ctx context.Context, migrated map[string]boo
 // the refusal is lost and the chain still ends with the confirmation.
 //
 // The sink works on its own copy of the attributes, so the caller may change its
-// map, and the maps and slices in it at any depth, after Emit returned.
+// map, and any value in it at any depth, after Emit returned.
 func (s *BarrierSink) Emit(ctx context.Context, ev xkms.QRDBNodeAuditEvent) error {
 	if ev.Timestamp.IsZero() {
 		ev.Timestamp = time.Now().UTC()
@@ -331,13 +331,17 @@ func sameRefusalEvent(a, b xkms.QRDBNodeAuditEvent) bool {
 	if a.Action != string(OpUserPresenceCancelled) || b.Action != a.Action {
 		return false
 	}
-	detailsA, _ := a.Attributes[attrDetails].(map[string]any)
-	detailsB, _ := b.Attributes[attrDetails].(map[string]any)
-	idA, idB := requestID(detailsA), requestID(detailsB)
+	idA, idB := eventRequestID(a), eventRequestID(b)
 	if idA == "" && idB == "" {
 		return eventFingerprint(a) == eventFingerprint(b)
 	}
 	return idA == idB
+}
+
+// eventRequestID returns the id of the user presence request that ev names, or "".
+func eventRequestID(ev xkms.QRDBNodeAuditEvent) string {
+	details, _ := ev.Attributes[attrDetails].(map[string]any)
+	return requestID(details)
 }
 
 // keepRefusal keeps ev for the next Emit if it is the refusal of a touch. An
@@ -349,8 +353,8 @@ func (s *BarrierSink) keepRefusal(ev xkms.QRDBNodeAuditEvent) {
 	}
 }
 
-// ownEvent returns ev with its own copy of the attributes, which shares no map or
-// slice with the caller's. It must have encoded before: a map that holds itself
+// ownEvent returns ev with its own copy of the attributes (see cloneDetail), which
+// the caller cannot change. It must have encoded before: a map that holds itself
 // has no copy.
 func ownEvent(ev xkms.QRDBNodeAuditEvent) xkms.QRDBNodeAuditEvent {
 	if ev.Attributes != nil {

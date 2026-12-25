@@ -328,9 +328,6 @@ func (l *SlogLogger) write(e Entry) error {
 	// presence record goes to the handler directly.
 	handler := l.logger.Handler()
 	isPresence := userPresenceOps[e.Operation]
-	if isPresence && !acknowledgesWrites(handler) {
-		return errWriteNotAcknowledged
-	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	kept := slices.ContainsFunc(l.refusals, func(r Entry) bool { return sameRefusal(r, e) })
@@ -364,12 +361,24 @@ func (l *SlogLogger) keepRefusal(e Entry, kept bool) {
 		return
 	}
 	// The caller may change its map, and the values in it, after Log returned.
-	e.Details, _ = cloneDetail(e.Details).(map[string]any)
+	// An error is kept as its text, which is what a slog handler writes for it.
+	details := make(map[string]any, len(e.Details))
+	for k, v := range e.Details {
+		if err, ok := v.(error); ok {
+			v = fmt.Sprint(err)
+		}
+		details[k] = cloneDetail(v)
+	}
+	e.Details = details
 	l.refusals = append(l.refusals, e)
 }
 
-// writePresence passes e to handler, whatever its level is.
+// writePresence passes e to handler, whatever its level is. The handler has to
+// acknowledge its writes; its answer may change, so every record asks for it.
 func writePresence(handler slog.Handler, e Entry) error {
+	if !acknowledgesWrites(handler) {
+		return errWriteNotAcknowledged
+	}
 	level, attrs := slogRecord(e)
 	record := slog.NewRecord(time.Now(), level, "audit", 0)
 	record.Add(attrs...)

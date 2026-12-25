@@ -395,6 +395,33 @@ func TestBarrierSink_KeptEventIsNotTheCallers(t *testing.T) {
 	}
 }
 
+
+// TestBarrierSink_KeptEventSharesNothing: the caller changes a kept refusal through
+// a field of a struct and through a pointer. The chain gets what it was.
+func TestBarrierSink_KeptEventSharesNothing(t *testing.T) {
+	ctx := t.Context()
+	be := newSinkBackend(t)
+	fb := &checkpointFaultBackend{StorageBackend: be}
+	s, err := OpenBarrierSink(ctx, fb, 100)
+	require.NoError(t, err)
+	defer func() { _ = s.Close() }()
+
+	fb.armed = true
+	require.ErrorIs(t, s.Emit(ctx, touchEvent(OpUserPresenceConfirmed, "a")), errInjected)
+	refusal := touchEvent(OpUserPresenceCancelled, "a")
+	details, encoded, change := sharedDetails("a")
+	refusal.Attributes = map[string]any{attrDetails: details}
+	require.ErrorIs(t, s.Emit(ctx, refusal), errInjected)
+	change()
+	fb.armed = false
+	require.NoError(t, s.Emit(ctx, touchEvent(OpUserPresenceRequested, "b")))
+
+	assertChain(t, s, OpUserPresenceConfirmed, OpUserPresenceCancelled, OpUserPresenceRequested)
+	raw, err := be.Get(ctx, recordKey(2))
+	require.NoError(t, err)
+	require.Contains(t, string(raw), encoded)
+}
+
 // TestBarrierSink_UnencodableEventIsRefused: an event whose attributes hold
 // themselves gives an error, and does not stop the next event.
 func TestBarrierSink_UnencodableEventIsRefused(t *testing.T) {
