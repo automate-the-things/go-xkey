@@ -12,7 +12,7 @@
   } from '$lib/utils/icons';
   import { navigateTo, appState } from '$lib/stores/app';
   import { formatDateTime, formatFingerprint } from '$lib/utils/format';
-  import { isWailsAvailable, callBackend } from '$lib/api/backend';
+  import { isWailsAvailable, callBackend, callBackendWithError } from '$lib/api/backend';
   import type { BackendPIVSlot } from '$lib/api/backend';
   import type { PIVSlot } from '$lib/types';
 
@@ -43,6 +43,8 @@
   let certPEM = '';
   let slot: PIVSlot | null = null;
   let slotId = '';
+  // Set when the slots could not be read, so that nothing is known of this one.
+  let slotError = '';
 
   $: slotId = ($appState.modalProps?.slotId as string) || '';
 
@@ -52,6 +54,7 @@
 
   async function loadCertificate(): Promise<void> {
     loading = true;
+    slotError = '';
     const id = slotId;
     const meta = slotMeta[id] || { label: `Slot ${id}`, purpose: '' };
 
@@ -98,7 +101,14 @@
     } else {
       let hasKey = false;
       let keyAlgorithm: string | null = null;
-      const slotList = await callBackend<BackendPIVSlot[]>('PIVService', 'GetSlots');
+      const { result: slotList, error } = await callBackendWithError<BackendPIVSlot[]>('PIVService', 'GetSlots');
+      if (error !== undefined) {
+        // The slot can hold a key that is in use: do not show it as empty.
+        slot = null;
+        slotError = error || 'unknown error';
+        loading = false;
+        return;
+      }
       if (slotList) {
         const match = slotList.find(s => s.slot.toUpperCase() === id);
         if (match) {
@@ -146,6 +156,11 @@
     <div class="loading-container">
       <LoadingSpinner size={48} />
       <p class="text-body-medium loading-text">Loading certificate data...</p>
+    </div>
+  {:else if slotError}
+    <div class="slot-error" role="alert" data-testid="piv-slot-error">
+      <span class="text-body-medium">Slot {slotId} cannot be read, so it is not known whether it holds a key: {slotError}</span>
+      <Button variant="outline" size="sm" on:click={loadCertificate} data-testid="piv-slot-reload">Reload</Button>
     </div>
   {:else if slot}
     <div class="detail-content">
@@ -307,6 +322,13 @@
   .loading-container {
     flex: 1; display: flex; flex-direction: column;
     align-items: center; justify-content: center; gap: 16px;
+  }
+
+  .slot-error {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    margin: 24px; padding: 16px;
+    border: 1px solid var(--color-error); border-radius: 8px;
+    color: var(--color-error);
   }
 
   .loading-text {
