@@ -122,13 +122,14 @@ func (i *Importer) Import(ctx context.Context, opts *ImportOptions) (*ImportResu
 		return nil, &DetailError{Err: ErrUnsupportedFormat, Detail: fmt.Sprintf(": %s", format)}
 	}
 
-	// Parse the file.
+	if ctx.Err() != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrImportStopped, Cause: ctx.Err()}
+	}
+
+	// Parse the file. When ctx ends meanwhile, the entries that were read are
+	// reported below as not imported.
 	entries, err := parser.Parse(ctx, opts.FilePath, opts)
-	if err != nil {
-		if ctx.Err() != nil {
-			// The parser could not seal a password once ctx ended.
-			return nil, &SentinelCauseError{Sentinel: ErrImportStopped, Cause: ctx.Err()}
-		}
+	if err != nil && (ctx.Err() == nil || len(entries) == 0) {
 		return nil, err
 	}
 
@@ -343,7 +344,11 @@ func (i *Importer) Preview(ctx context.Context, opts *ImportOptions) ([]*ParsedE
 		return nil, &DetailError{Err: ErrUnsupportedFormat, Detail: fmt.Sprintf(": %s", format)}
 	}
 
-	return parser.Parse(ctx, opts.FilePath, opts)
+	entries, err := parser.Parse(ctx, opts.FilePath, opts)
+	if err != nil {
+		return nil, err
+	}
+	return entries, nil
 }
 
 // SupportedFormats returns a list of supported import formats.

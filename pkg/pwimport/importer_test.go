@@ -20,7 +20,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -1098,6 +1100,85 @@ func TestImporter_Import_StoppedWhileParsing(t *testing.T) {
 
 	if !errors.Is(err, ErrImportStopped) || !errors.Is(err, context.Canceled) {
 		t.Errorf("Import() error = %v, want ErrImportStopped and context.Canceled", err)
+	}
+}
+
+// endingContext ends at the given number of looks at its error.
+type endingContext struct {
+	context.Context
+	cancel context.CancelFunc
+	looks  atomic.Int64
+}
+
+func (c *endingContext) Err() error {
+	if c.looks.Add(-1) <= 0 {
+		c.cancel()
+	}
+	return c.Context.Err()
+}
+
+// The import stops at each point it can, also between two rows of the file. An
+// entry is then either imported or named as failed.
+func TestImporter_Import_StoppedAnywhereNamesEveryEntry(t *testing.T) {
+	xmlEntry := func(name string) string {
+		return "<Entry><String><Key>Title</Key><Value>" + name + "</Value></String>" +
+			"<String><Key>Password</Key><Value>p</Value></String></Entry>"
+	}
+	for format, file := range map[string]struct {
+		path  string
+		names []string
+	}{
+		FormatCSV: {writeStopImportFile(t), []string{"A", "B", "C"}},
+		FormatXML: {writeTempFile(t, "test.xml", "<KeePassFile><Root><Group><UUID>u</UUID><Name>Root</Name>"+
+			xmlEntry("A")+xmlEntry("B")+"<Group><Name>Sub</Name>"+xmlEntry("C")+
+			"</Group></Group></Root></KeePassFile>"), []string{"A", "B", "C"}},
+		FormatKDBX: {writeTestKDBX(t, "pw"), []string{"GitHub", "Bank"}},
+	} {
+		t.Run(format, func(t *testing.T) {
+			for looks := int64(1); ; looks++ {
+				ctx, cancel := context.WithCancel(t.Context())
+				ending := &endingContext{Context: ctx, cancel: cancel}
+				ending.looks.Store(looks)
+				result, err := newTestImporter(t).Import(ending, &ImportOptions{FilePath: file.path, Password: "pw"})
+				cancel()
+
+				if looks == 1 {
+					if !errors.Is(err, ErrImportStopped) {
+						t.Errorf("stopped before the file was read: error = %v, want ErrImportStopped", err)
+					}
+					continue
+				}
+				if err != nil {
+					t.Fatalf("stopped at look %d: error = %v", looks, err)
+				}
+				failed := make([]string, 0, len(file.names))
+				for _, e := range result.Errors {
+					failed = append(failed, e.EntryName)
+					if e.Error != ErrImportStopped.Error() {
+						t.Errorf("stopped at look %d: %v, want ErrImportStopped", looks, e)
+					}
+				}
+				if result.Failed != len(failed) || !slices.Equal(failed, file.names[result.Imported:]) {
+					t.Fatalf("stopped at look %d: imported %d, failed %d %v, want each of %v once",
+						looks, result.Imported, result.Failed, failed, file.names)
+				}
+				if result.Imported == len(file.names) {
+					return
+				}
+			}
+		})
+	}
+}
+
+// Without the passwords of all entries there is nothing to preview.
+func TestImporter_Preview_Stopped(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	entries, err := newTestImporter(t).Preview(ctx, &ImportOptions{FilePath: writeStopImportFile(t)})
+
+	if entries != nil || !errors.Is(err, context.Canceled) {
+		t.Errorf("Preview() = %d entries, error %v, want none and context.Canceled", len(entries), err)
 	}
 }
 

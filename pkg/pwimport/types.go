@@ -142,9 +142,21 @@ type ParsedEntry struct {
 func newParsedPassword(ctx context.Context, raw string) (*secure.Secret, error) {
 	secret, err := secure.NewSecret(ctx, []byte(raw))
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, nil // the parser still names the entry
+		}
 		return nil, &SentinelCauseError{Sentinel: ErrProtectedMemory, Cause: err}
 	}
 	return secret, nil
+}
+
+// stoppedParsing returns the error of a parser whose ctx ended, or nil. The
+// parser returns it with the entries, because some of them have no password.
+func stoppedParsing(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return &SentinelCauseError{Sentinel: ErrProtectedMemory, Cause: err}
+	}
+	return nil
 }
 
 // passwordString returns a copy of the entry's password as a string, or ""
@@ -225,7 +237,9 @@ func (p *ParsedEntry) ToStaticPassword(ctx context.Context) (*xkms.StaticPasswor
 // Parser defines the interface for import file parsers.
 type Parser interface {
 	// Parse reads and parses the file at the given path, sealing each
-	// entry's password under ctx.
+	// entry's password under ctx. When ctx ends meanwhile, it returns every
+	// entry of the file together with an error, and the entries it had not
+	// sealed by then have no password.
 	Parse(ctx context.Context, filePath string, opts *ImportOptions) ([]*ParsedEntry, error)
 
 	// Format returns the format this parser handles.

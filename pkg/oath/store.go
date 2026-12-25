@@ -241,11 +241,11 @@ func (s *FileStore) Get(idOrName string) (*Credential, error) {
 	if s.closed {
 		return nil, ErrStoreClosed
 	}
-	return s.get(idOrName)
+	return s.get(context.Background(), idOrName)
 }
 
 // get is Get for a caller that holds the lock.
-func (s *FileStore) get(idOrName string) (*Credential, error) {
+func (s *FileStore) get(_ context.Context, idOrName string) (*Credential, error) {
 	// Try exact ID match first
 	if cred, exists := s.creds[idOrName]; exists {
 		return cred.clone()

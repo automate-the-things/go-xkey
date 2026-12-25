@@ -187,19 +187,24 @@ func (s *BackendStore) add(ctx context.Context, cred *Credential) error {
 
 // Get retrieves a credential by ID or name (case-insensitive).
 func (s *BackendStore) Get(idOrName string) (*Credential, error) {
+	return s.getContext(context.Background(), idOrName)
+}
+
+// getContext is Get for a lookup that ends with ctx.
+func (s *BackendStore) getContext(ctx context.Context, idOrName string) (*Credential, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	if s.closed {
 		return nil, ErrBackendStoreClosed
 	}
-	return s.get(idOrName)
+	return s.get(ctx, idOrName)
 }
 
 // get is Get for a caller that holds the lock.
-func (s *BackendStore) get(idOrName string) (*Credential, error) {
+func (s *BackendStore) get(ctx context.Context, idOrName string) (*Credential, error) {
 	// Try direct lookup by ID
-	data, err := s.backend.Get(context.Background(), s.credKey(idOrName))
+	data, err := s.backend.Get(ctx, s.credKey(idOrName))
 	if err == nil {
 		var cred Credential
 		if unmarshalErr := json.Unmarshal(data, &cred); unmarshalErr != nil {
@@ -214,7 +219,7 @@ func (s *BackendStore) get(idOrName string) (*Credential, error) {
 	}
 
 	// Scan all credentials to find by name or case-insensitive ID
-	return s.findByNameOrID(idOrName)
+	return s.findByNameOrID(ctx, idOrName)
 }
 
 // List returns all credentials sorted by name.
@@ -406,7 +411,7 @@ func (s *BackendStore) Delete(idOrName string) error {
 	}
 
 	// Scan to find by name or case-insensitive ID
-	cred, findErr := s.findByNameOrID(idOrName)
+	cred, findErr := s.findByNameOrID(context.Background(), idOrName)
 	if findErr != nil {
 		return findErr
 	}
@@ -432,15 +437,15 @@ func (s *BackendStore) Close() error {
 // findByNameOrID scans all credentials to find one matching the given
 // string by case-insensitive name or ID. Must be called with at least
 // a read lock held.
-func (s *BackendStore) findByNameOrID(idOrName string) (*Credential, error) {
-	keys, err := s.backend.List(context.Background(), s.prefix)
+func (s *BackendStore) findByNameOrID(ctx context.Context, idOrName string) (*Credential, error) {
+	keys, err := s.backend.List(ctx, s.prefix)
 	if err != nil {
 		return nil, err
 	}
 
 	lower := strings.ToLower(idOrName)
 	for _, key := range keys {
-		data, err := s.backend.Get(context.Background(), key)
+		data, err := s.backend.Get(ctx, key)
 		if err != nil {
 			if errors.Is(err, xkms.ErrStorageNotFound) {
 				continue
