@@ -168,6 +168,16 @@ func TestAWSSessionStore_RefusesKeyMaterialInAHardwareSession(t *testing.T) {
 			require.ErrorIs(t, store.Save(session), ErrAWSSessionKeyMaterial, "%s: %s", kind, name)
 		}
 	}
+	for _, kind := range []string{"", "software"} {
+		for name, session := range map[string]AWSStoredSession{
+			"reference":  {DPoPKeyRef: "held-key-1"},
+			"thumbprint": {DPoPKeyThumbprint: "thumbprint"},
+			"both":       {DPoPKeyRef: "held-key-1", DPoPKeyThumbprint: "thumbprint"},
+		} {
+			session.DPoPKeyKind, session.DPoPKeyPEM = kind, keyPEM
+			require.ErrorIs(t, store.Save(session), ErrAWSSessionKeyMaterial, "%q: %s", kind, name)
+		}
+	}
 	require.ErrorIs(t, store.Save(AWSStoredSession{DPoPKeyKind: "yubikey", DPoPKeyPEM: keyPEM}), aws.ErrUnknownDPoPKeyKind)
 
 	stored, err := store.Load()
@@ -243,6 +253,21 @@ func TestRunAWSLogin_SoftwareSessionKeepsItsForm(t *testing.T) {
 	for _, member := range []string{"dpop_key_kind", "dpop_key_ref", "dpop_key_thumbprint"} {
 		assert.NotContains(t, session, member)
 	}
+}
+
+// TestAWSLoginProofKey_HardwareLoginWithoutAKey also gives the result a software
+// key, which must not take the place of the hardware key.
+func TestAWSLoginProofKey_HardwareLoginWithoutAKey(t *testing.T) {
+	software, err := oidc.GenerateDPoPKey()
+	require.NoError(t, err)
+
+	key, err := awsLoginProofKey(&aws.LoginResult{KeyKind: aws.KeyKindTPM, DPoPKey: software})
+
+	var unavailable *aws.KeyUnavailableError
+	require.ErrorAs(t, err, &unavailable)
+	assert.Equal(t, aws.KeyKindTPM, unavailable.Kind)
+	require.ErrorIs(t, err, aws.ErrMissingDPoPKey)
+	assert.Nil(t, key)
 }
 
 func TestAWSHeldSessionKey(t *testing.T) {

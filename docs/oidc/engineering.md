@@ -382,7 +382,8 @@ Three fields of `AWSStoredSession` describe a DPoP key held by hardware:
 | `dpop_key_thumbprint` | The RFC 7638 thumbprint of the public key |
 
 A login with a software key writes none of the three. `awsCLISessionStore.Save`
-refuses a `tpm` or `phone` session that carries `dpop_key_pem` or no reference
+refuses a `tpm` or `phone` session that carries `dpop_key_pem` or no reference,
+and a software session that carries a reference or a thumbprint
 (`ErrAWSSessionKeyMaterial`), and a session of an unknown kind. The background
 worker restores the key through `awsSessionProofKey`: an unknown kind is
 `aws.ErrUnknownDPoPKeyKind`, a hardware key that is missing or has another
