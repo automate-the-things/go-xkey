@@ -35,6 +35,7 @@ var (
 	ErrCounterChanged      = errors.New("oath: the account or its counter changed since the code was made")
 
 	errCounterExhausted = errors.New("oath: the counter has no next value")
+	errNotHOTP          = errors.New("oath: only an HOTP account has a counter to use")
 	errEmptyEntry       = errors.New("oath: the store file has an empty entry")
 )
 
@@ -56,6 +57,9 @@ func (e *counterError) Unwrap() error {
 // useCounter raises the counter of stored when a code made from used is a code
 // of stored that no one has used yet. Otherwise it changes nothing.
 func useCounter(stored, used *Credential) error {
+	if used.Type != TypeHOTP {
+		return errNotHOTP
+	}
 	same, err := sameSecret(stored, used)
 	if err != nil {
 		return err
@@ -112,7 +116,8 @@ type Store interface {
 	// counters the higher one is kept.
 	Update(cred *Credential) error
 
-	// UseCounter saves that a code was made from cred.Counter. When the store
+	// UseCounter saves that a code was made from cred.Counter. It refuses an
+	// account that is not HOTP and changes nothing then. When the store
 	// still holds that counter for the same secret, type, algorithm and
 	// digits, it stores the next one and sets it in cred. Otherwise it changes
 	// nothing and returns ErrCounterChanged. Show the code only when

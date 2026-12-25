@@ -330,6 +330,34 @@ func TestStore_UseCounter(t *testing.T) {
 	}
 }
 
+// A TOTP account has no counter to use, so nothing changes.
+func TestStore_UseCounter_TOTP(t *testing.T) {
+	for kind, store := range counterStores(t) {
+		t.Run(kind, func(t *testing.T) {
+			releaseSecretBuffers(t)
+			cred := mustAdd(t, store, "a", "Alpha")
+			if cred.Type != TypeTOTP {
+				t.Fatalf("type = %q, want %q", cred.Type, TypeTOTP)
+			}
+
+			if err := store.UseCounter(cred); !errors.Is(err, errNotHOTP) {
+				t.Errorf("error = %v, want %v", err, errNotHOTP)
+			}
+			if cred.Counter != 0 || cred.Type != TypeTOTP {
+				t.Errorf("the credential changed to type %q, counter %d", cred.Type, cred.Counter)
+			}
+			requireStored(t, store, "Alpha", 0, rfcTestSecret)
+			stored, err := store.Get("a")
+			if err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			if stored.Type != TypeTOTP {
+				t.Errorf("stored type = %q, want %q", stored.Type, TypeTOTP)
+			}
+		})
+	}
+}
+
 // The caller's copy changes while the store saves. The store goes back to the
 // counter it held, not to the one in the copy.
 func TestFileStore_UseCounter_CopyChangedWhileSaving(t *testing.T) {
