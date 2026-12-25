@@ -50,10 +50,11 @@ import (
 // unsealed, or a plain-file backend that could not be created.
 var ErrAWSSessionStoreFailed = errors.New("aws: failed to access session store")
 
-// ErrAWSSessionKeyMaterial indicates a session of a hardware DPoP key that
-// carries a private key, or no reference to the key. Such a session is not
+// ErrAWSSessionKeyMaterial indicates a session whose key fields do not fit its
+// key kind: a hardware DPoP key with a private key or without a reference to the
+// key, or a software key with a reference or a thumbprint. Such a session is not
 // stored.
-var ErrAWSSessionKeyMaterial = errors.New("aws: a session with a hardware DPoP key must hold a key reference and no private key")
+var ErrAWSSessionKeyMaterial = errors.New("aws: a session with a hardware DPoP key must hold a key reference and no private key, and one with a software key neither a key reference nor a thumbprint")
 
 // ErrAWSSessionBarrierInitialized indicates that a barrier was initialized
 // after the plain session store was opened. The session is not written outside
@@ -136,8 +137,8 @@ func (s *awsCLISessionStore) checkBarrier() error {
 
 // Save persists session under the store's lock, overwriting whatever was
 // stored before. It refuses, leaving the stored session as it is, a session of
-// an unknown key kind, one of a hardware key that breaks
-// ErrAWSSessionKeyMaterial's rule, and any session once checkBarrier fails.
+// an unknown key kind, one that breaks ErrAWSSessionKeyMaterial's rule,
+// and any session once checkBarrier fails.
 func (s *awsCLISessionStore) Save(session AWSStoredSession) error {
 	unlock, err := s.lock()
 	if err != nil {
@@ -183,7 +184,11 @@ func (s *awsCLISessionStore) put(session AWSStoredSession) error {
 	if err != nil {
 		return err
 	}
-	if kind != aws.KeyKindSoftware && (session.DPoPKeyPEM != "" || session.DPoPKeyRef == "") {
+	wrongKey := session.DPoPKeyPEM != "" || session.DPoPKeyRef == ""
+	if kind == aws.KeyKindSoftware {
+		wrongKey = session.DPoPKeyRef != "" || session.DPoPKeyThumbprint != ""
+	}
+	if wrongKey {
 		return ErrAWSSessionKeyMaterial
 	}
 
