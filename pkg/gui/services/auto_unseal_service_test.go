@@ -149,8 +149,11 @@ func TestAutoUnsealService_BeforeTheDataDirectoryIsOpen(t *testing.T) {
 	_, err = sealSvc.SealData(&SealRequest{Label: "x", Data: "eA=="})
 	assert.ErrorIs(t, err, ErrSealStorageNotReady)
 	assert.ErrorIs(t, sealSvc.DeleteBlob(cfg.AutoUnsealBlobID), ErrSealStorageNotReady)
-	assert.ErrorIs(t, autoSvc.Disable(), ErrSealStorageNotReady)
-	assert.True(t, cfg.AutoUnsealEnabled)
+	require.NoError(t, autoSvc.Disable())
+	assert.False(t, cfg.AutoUnsealEnabled)
+	left, err = os.ReadDir(sealSvc.StorageDir())
+	require.NoError(t, err)
+	assert.Empty(t, left, "the passphrase blob is removed")
 
 	file := filepath.Join(t.TempDir(), "file")
 	require.NoError(t, os.WriteFile(file, nil, 0600))
