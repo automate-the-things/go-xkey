@@ -185,6 +185,10 @@ LIST is comma-separated indices or ranges ("0,7" or "0-7"). Branches are
 tried in order when an object is used. --pcrs and --branch are mutually
 exclusive.
 
+A key or sealed object bound to a --pcrs policy cannot be used after the PCR
+values change, for example by a firmware update: it must be created or sealed
+again under a new policy.
+
 --hierarchy-auth is the TPM owner password when the owner hierarchy has one
 (it authorizes the policy's NV index).`,
 	Example: `  xkey tpm policy create boot --pcrs 0,7 --description "firmware and Secure Boot"
@@ -370,6 +374,13 @@ func writeTPMPolicyOutput(out io.Writer, v any, text func(io.Writer) error) erro
 	return text(out)
 }
 
+// tpmPolicyPCRWarning tells the operator, on stderr, what a change of the
+// measured boot state does to the objects of a policy made with --pcrs.
+const tpmPolicyPCRWarning = `Warning: a key or sealed object bound to TPM policy %q cannot be used after
+these PCR values change, for example by a firmware update. It must then be
+created or sealed again under a new policy.
+`
+
 func runTPMPolicyCreate(cmd *cobra.Command, args []string) error {
 	var pcrs []uint
 	if tpmPolicyPCRs != "" {
@@ -389,6 +400,10 @@ func runTPMPolicyCreate(cmd *cobra.Command, args []string) error {
 		p, err := s.svc.CreatePolicy(args[0], tpmPolicyDescription, branches, markOnCreate, tpmCfg.hierarchyAuth)
 		if err != nil {
 			return err
+		}
+		if tpmPolicyPCRs != "" {
+			// The policy exists now: a closed stderr does not fail the command.
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), tpmPolicyPCRWarning, p.Name)
 		}
 		if tpmPolicyAutoUnseal && s.local != nil {
 			if err := enableLocalAutoUnseal(cmd, s.local, p.Name); err != nil {

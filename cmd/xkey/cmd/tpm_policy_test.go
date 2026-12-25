@@ -94,6 +94,39 @@ func TestTPMPolicyCreate_ServerModeCapturesAndRenders(t *testing.T) {
 	assert.Contains(t, out, "aa")
 }
 
+// create --pcrs says on stderr, not in the output, that a change of the PCR
+// values ends the use of what is bound to the policy.
+func TestTPMPolicyCreate_PCRsWarnThatObjectsAreLostWithTheValues(t *testing.T) {
+	create := func(t *testing.T, stderr io.Writer) (string, error) {
+		serverTPMPolicies(t)
+		cmd := &cobra.Command{}
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(stderr)
+		cmd.SetContext(t.Context())
+		err := runTPMPolicyCreate(cmd, []string{"boot"})
+		return out.String(), err
+	}
+
+	withTPMPolicyFlags(t, "0,7", "sha256", false, false)
+	var stderr bytes.Buffer
+	out, err := create(t, &stderr)
+	require.NoError(t, err)
+	assert.Contains(t, stderr.String(), `Warning: a key or sealed object bound to TPM policy "boot" cannot be used after`)
+	assert.Contains(t, stderr.String(), "created or sealed again")
+	assert.NotContains(t, out, "Warning")
+
+	_, err = create(t, failingWriter{})
+	require.NoError(t, err, "the policy was created")
+
+	withTPMPolicyFlags(t, "", "", false, false)
+	withTPMPolicyBranches(t, []string{"auth_value"}, "")
+	stderr.Reset()
+	_, err = create(t, &stderr)
+	require.NoError(t, err)
+	assert.Empty(t, stderr.String())
+}
+
 func TestTPMPolicyCreate_CompositeBranchesAndDescription(t *testing.T) {
 	fake := serverTPMPolicies(t)
 	withTPMPolicyFlags(t, "", "", false, false)
