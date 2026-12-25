@@ -388,8 +388,12 @@ func TestFileStore_Update_CounterRaisedWhileSaving(t *testing.T) {
 	if err := f.store.Update(cred); err != nil {
 		t.Fatalf("Update: %v", err)
 	}
-	f.breakSave(t)
 
+	// The next change reads the file again, so look at both before it.
+	requireStored(t, f.store, "Alpha", 1, rfcTestSecret)
+	requireStored(t, f.reopen(t), "Alpha", 1, rfcTestSecret)
+
+	f.breakSave(t)
 	requireSaveError(t, f.store.Update(cred))
 
 	inFile, err := f.reopen(t).Get("a")
