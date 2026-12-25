@@ -171,12 +171,17 @@ func (h *PKCS11IPCHandler) sign(t *pkcs11svc.EmbeddedTransport, ctx context.Cont
 	if err := h.checkCertificateKey(slot, key.signer.Public()); err != nil {
 		return nil, err
 	}
+	// Before the use is counted: a request that cannot be signed is none.
+	input, err := slotSignInput(key.signer, req)
+	if err != nil {
+		return nil, err
+	}
 	version, err := admitSlotKey(ctx, key, slot)
 	if err != nil {
 		return nil, &WrappedError{Msg: "piv_service: key of slot " + slot, Err: err}
 	}
 	// Not by a name: the slot can have another key by now.
-	resp, err := signWithSlotKey(key.signer, req)
+	resp, err := signWithSlotKey(key.signer, input)
 	if err != nil {
 		return nil, err
 	}
@@ -293,35 +298,67 @@ func waitForKeyUse(ctx context.Context, attempt int) error {
 	}
 }
 
-// signWithSlotKey signs as the xkms service does for a key that a request
-// names, with the same defaults and refusals. The service itself takes no
-// signer.
-func signWithSlotKey(signer crypto.Signer, req *transport.SignRequest) (*transport.SignResponse, error) {
+// signInput is what a signer gets for a sign request.
+type signInput struct {
+	data      []byte
+	opts      crypto.SignerOpts
+	algorithm x509.PublicKeyAlgorithm
+}
+
+// slotSignInput returns the input for signer that the xkms service makes from a
+// request that names the key, with the same defaults and refusals. It also
+// refuses what only the signer would refuse, such as data too long for the key.
+func slotSignInput(signer crypto.Signer, req *transport.SignRequest) (signInput, error) {
+	var input signInput
 	var err error
-	var data []byte
-	var opts crypto.SignerOpts
-	var algorithm x509.PublicKeyAlgorithm
-	switch signer.Public().(type) {
+	switch pub := signer.Public().(type) {
 	case ed25519.PublicKey:
-		algorithm = x509.Ed25519
-		data, opts, err = ed25519Input(signer, req)
+		input.algorithm = x509.Ed25519
+		input.data, input.opts, err = ed25519Input(signer, req)
 	case *ecdsa.PublicKey:
-		algorithm = x509.ECDSA
-		data, opts, err = digestInput(signer, req, algorithm)
+		input.algorithm = x509.ECDSA
+		input.data, input.opts, err = digestInput(signer, req, input.algorithm)
 	case *rsa.PublicKey:
-		algorithm = x509.RSA
-		data, opts, err = digestInput(signer, req, algorithm)
+		input.algorithm = x509.RSA
+		if input.data, input.opts, err = digestInput(signer, req, input.algorithm); err == nil {
+			err = checkRSALength(pub, input)
+		}
 	default:
 		err = signingRefusal("key type of the slot")
 	}
-	if err != nil {
-		return nil, err
+	return input, err
+}
+
+// checkRSALength returns an error if the padded input is longer than pub, or
+// names no valid length of the salt.
+func checkRSALength(pub *rsa.PublicKey, input signInput) error {
+	pss, ok := input.opts.(*rsa.PSSOptions)
+	if !ok {
+		if len(input.data)+11 > pub.Size() {
+			return signingRefusal("length of the data")
+		}
+		return nil
 	}
-	signature, err := signer.Sign(rand.Reader, data, opts)
+	salt := pss.SaltLength
+	switch salt {
+	case rsa.PSSSaltLengthEqualsHash:
+		salt = pss.Hash.Size()
+	case rsa.PSSSaltLengthAuto: // as long as the key allows
+	}
+	// The encoded message has one bit less than the key.
+	if salt < 0 || salt > (pub.N.BitLen()+6)/8-pss.Hash.Size()-2 {
+		return signingRefusal("length of the salt")
+	}
+	return nil
+}
+
+// signWithSlotKey signs input. The xkms service itself takes no signer.
+func signWithSlotKey(signer crypto.Signer, input signInput) (*transport.SignResponse, error) {
+	signature, err := signer.Sign(rand.Reader, input.data, input.opts)
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: pkcs11svc.ErrSigningFailed, Cause: err}
 	}
-	return &transport.SignResponse{Signature: signature, Algorithm: algorithm.String()}, nil
+	return &transport.SignResponse{Signature: signature, Algorithm: input.algorithm.String()}, nil
 }
 
 // signingRefusal is the error for a sign request with a value that cannot be
@@ -358,6 +395,9 @@ func ed25519Input(signer crypto.Signer, req *transport.SignRequest) ([]byte, cry
 	if _, ok := signer.(ed25519.PrivateKey); !ok {
 		return nil, nil, signingRefusal("Ed25519 variant")
 	}
+	if len(req.Context) > 255 { // the longest that RFC 8032 allows
+		return nil, nil, signingRefusal("length of the context")
+	}
 	opts := &ed25519.Options{Context: string(req.Context)}
 	if !req.PreHash {
 		return req.Data, opts, nil
@@ -388,7 +428,7 @@ func digestInput(signer crypto.Signer, req *transport.SignRequest, algorithm x50
 	case strings.EqualFold(req.Hash, "NONE"):
 		hash = 0
 	case req.Hash != "":
-		if hash = xkms.ParseHash(req.Hash); hash == 0 {
+		if hash = xkms.ParseHash(req.Hash); !hash.Available() {
 			return nil, nil, signingRefusal("hash")
 		}
 	}

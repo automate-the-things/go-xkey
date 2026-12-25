@@ -818,9 +818,13 @@ func TestPKCS11IPCHandler_PIVWithoutBackend_SignsAsTheService(t *testing.T) {
 		"PSS":              {Data: []byte("d"), Padding: "pss", SaltLength: 32},
 		"PSS digest":       {Data: digest[:], Hash: "SHA-256", DataIsDigest: true, Padding: "pss", SaltLength: 32},
 		"PSS, no hash":     {Data: digest[:], Hash: "NONE", Padding: "pss"},
+		"PSS, long salt":   {Data: []byte("d"), Padding: "pss", SaltLength: 400},
+		"PSS, wrong salt":  {Data: []byte("d"), Padding: "pss", SaltLength: -2},
+		"no hash, long":    {Data: make([]byte, 300), Hash: "NONE"},
 		"unknown padding":  {Data: []byte("d"), Padding: "x"},
 		"Ed25519ph":        {Data: []byte("d"), PreHash: true},
 		"Ed25519ctx":       {Data: []byte("d"), Context: []byte("c")},
+		"long context":     {Data: []byte("d"), Context: make([]byte, 256)},
 	}
 	ctx := context.Background()
 	for algorithm, generate := range map[string]func(*slotKeyStore, *xkms.KeyAttributes) (crypto.PrivateKey, error){
@@ -1619,6 +1623,15 @@ func setKeyStores(t *testing.T) (*keypolicy.Store, *keyversion.Store) {
 	return policies, versions
 }
 
+// setKeyPolicy sets the policy of a key through the xkms service.
+func setKeyPolicy(t *testing.T, backend, keyID string, policy *transport.KeyPolicy) {
+	t.Helper()
+	service, err := xkms.Get()
+	require.NoError(t, err)
+	_, err = service.SetKeyPolicy(context.Background(), &transport.SetKeyPolicyRequest{Backend: backend, KeyID: keyID, Policy: policy})
+	require.NoError(t, err)
+}
+
 // TestPKCS11IPCHandler_PIVWithoutBackend_KeyPolicy also signs with the backend
 // named, so that the xkms service shows what it does for the same key.
 func TestPKCS11IPCHandler_PIVWithoutBackend_KeyPolicy(t *testing.T) {
@@ -1672,6 +1685,68 @@ func TestPKCS11IPCHandler_PIVWithoutBackend_KeyPolicy(t *testing.T) {
 			}
 			_, err := f.signature(t, "", "piv-9c", data)
 			assert.NoError(t, err, "a policy is of one key")
+		})
+	}
+}
+
+// TestPKCS11IPCHandler_PIVWithoutBackend_RefusedRequestIsNoUse sends requests
+// that cannot be signed before the only one that the policy of the key allows.
+func TestPKCS11IPCHandler_PIVWithoutBackend_RefusedRequestIsNoUse(t *testing.T) {
+	ctx := context.Background()
+	data := []byte("d")
+	refused := map[string]transport.SignRequest{
+		"unknown hash":     {Data: data, Hash: "SHA-9"},
+		"unknown padding":  {Data: data, Hash: "SHA-256", Padding: "x"},
+		"digest too short": {Data: data, Hash: "SHA-256", DataIsDigest: true},
+		"no data":          {Hash: "SHA-256"},
+		"no hash, long":    {Data: make([]byte, 300), Hash: "NONE"},
+		"PSS, long salt":   {Data: data, Hash: "SHA-256", Padding: "pss", SaltLength: 400},
+		"PSS, wrong salt":  {Data: data, Hash: "SHA-256", Padding: "pss", SaltLength: -2},
+	}
+	ed25519Refused := map[string]transport.SignRequest{
+		"digest":       {Data: make([]byte, 64), DataIsDigest: true},
+		"padding":      {Data: data, Padding: "pss"},
+		"long context": {Data: data, Context: make([]byte, 256)},
+	}
+	for name, tc := range map[string]struct {
+		generate func(*slotKeyStore, *xkms.KeyAttributes) error
+		refused  map[string]transport.SignRequest
+	}{
+		"RSA": {refused: refused, generate: func(s *slotKeyStore, attrs *xkms.KeyAttributes) error {
+			attrs.KeyAlgorithm, attrs.RSAAttributes = x509.RSA, &xkms.RSAAttributes{KeySize: 2048}
+			_, err := s.GenerateRSA(ctx, attrs)
+			return err
+		}},
+		"ECDSA": {refused: refused, generate: func(s *slotKeyStore, attrs *xkms.KeyAttributes) error {
+			attrs.KeyAlgorithm, attrs.ECCAttributes = x509.ECDSA, &xkms.ECCAttributes{Curve: elliptic.P256()}
+			_, err := s.GenerateECDSA(ctx, attrs)
+			return err
+		}},
+		"Ed25519": {refused: ed25519Refused, generate: func(s *slotKeyStore, attrs *xkms.KeyAttributes) error {
+			attrs.KeyAlgorithm = x509.Ed25519
+			_, err := s.GenerateEd25519(ctx, attrs)
+			return err
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newPIVIPCFixture(t)
+			require.NoError(t, tc.generate(f.software, &xkms.KeyAttributes{
+				CN: "piv-9a", KeyType: xkms.KeyTypeSigning, StoreType: f.software.ServiceBackend.Type(),
+			}))
+			policies, _ := setKeyStores(t)
+			setKeyPolicy(t, "software", "piv-9a", &transport.KeyPolicy{MaxUsageCount: 1})
+			for what, req := range tc.refused {
+				req.KeyID = "piv-9a"
+				_, err := f.handler.HandlePKCS11Sign(ctx, &req)
+				require.Error(t, err, what)
+				record, _, err := policies.Load(ctx, "", "software", "piv-9a")
+				require.NoError(t, err)
+				assert.Zero(t, record.Usage.Uses, what)
+			}
+			_, err := f.signature(t, "", "piv-9a", data)
+			require.NoError(t, err)
+			_, err = f.signature(t, "", "piv-9a", data)
+			require.Error(t, err, "the policy allows one use")
 		})
 	}
 }
