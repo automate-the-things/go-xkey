@@ -467,6 +467,12 @@ func (a *App) populateBackendRegistry() {
 			Capabilities: caps,
 			Metadata:     make(map[string]string),
 		}
+		if lb.PKCS11 != nil && lb.PKCS11.LibraryPath != "" {
+			backend.Metadata["library_path"] = lb.PKCS11.LibraryPath
+			if lb.PKCS11.SlotID != 0 {
+				backend.Metadata["slot_id"] = strconv.Itoa(lb.PKCS11.SlotID)
+			}
+		}
 
 		// PKCS#11 backends require PIN authentication before they are usable,
 		// so they start offline. Other local backends (software) are ready
@@ -1458,6 +1464,7 @@ func (a *App) initializeAuthenticator() {
 // default applies: in-memory, session-only key storage, never a plaintext
 // file fallback.
 func (a *App) initLocalKeyStore(barrierBackend xkmssdk.StorageBackend) {
+	services.SetPIVRegisteredToken(a.pivService, nil)
 	xkmssdk.Reset()
 
 	backendConfigs := a.buildXKMSBackendConfigs()
@@ -1481,6 +1488,7 @@ func (a *App) initLocalKeyStore(barrierBackend xkmssdk.StorageBackend) {
 		a.log.Warn("failed to initialize local key store", "error", err)
 		return
 	}
+	a.recordConfiguredToken(backendConfigs[xkmssdk.BackendPKCS11])
 
 	svc, err := xkmssdk.Get()
 	if err != nil {
@@ -1641,6 +1649,17 @@ func (a *App) reportPasskeyLifetime(behindBarrier bool) {
 	}
 }
 
+// recordConfiguredToken records the token of cfg when the start of the local
+// key store registered it, which happens before any token connects.
+func (a *App) recordConfiguredToken(cfg map[string]interface{}) {
+	if _, err := xkmssdk.GetBackend("pkcs11"); err != nil {
+		return
+	}
+	library, _ := cfg["library"].(string)
+	slot, _ := cfg["slot"].(int)
+	services.SetPIVRegisteredToken(a.pivService, &services.PKCS11Token{LibraryPath: library, SlotID: uint(slot)}) // #nosec G115 -- a configured slot ID is not negative
+}
+
 // pkcs11BackendFactory looks up the PKCS#11 KeyProvider factory, which the
 // pkcs11 build registers from the backend's init. The SDK registry has no
 // unregister, so tests replace this lookup for the length of one test.
@@ -1672,6 +1691,7 @@ func (a *App) registerPKCS11XKMSBackend(libraryPath string, slotID uint, userPIN
 	// If a backend is already registered, close it and re-register.
 	// This handles reconnection after YubiKey reset or disconnect/reconnect
 	// cycles where the old backend's sessions may be stale.
+	services.SetPIVRegisteredToken(a.pivService, nil)
 	if existingBackend, err := xkmssdk.GetBackend("pkcs11"); err == nil {
 		a.log.Info("replacing existing PKCS#11 xkms backend (reconnect)")
 		if closer, ok := existingBackend.(interface{ Close() error }); ok {
@@ -1765,6 +1785,7 @@ func (a *App) registerPKCS11XKMSBackend(libraryPath string, slotID uint, userPIN
 		a.log.Warn("failed to register PKCS#11 xkms backend", "error", regErr)
 		return false
 	}
+	services.SetPIVRegisteredToken(a.pivService, &services.PKCS11Token{LibraryPath: libraryPath, SlotID: slotID})
 
 	// PIV cert storage is registered separately in the connect hook
 	// using the manager's existing session (avoids double-initialization).
@@ -2461,6 +2482,13 @@ func NewApp(cfg *GUIConfig) *App {
 			return ""
 		}
 		return info.Type
+	})
+	services.SetPIVTokenLookup(a.pivService, func(id string) string {
+		info, err := adminSvc.GetBackendInfo(id)
+		if err != nil {
+			return ""
+		}
+		return info.Metadata["library_path"]
 	})
 	adminSvc.SetConnectionInfoFunc(connSvc.GetConnectionInfo)
 	adminSvc.SetRemoteBackendsFunc(func() ([]services.BackendInfo, error) {
