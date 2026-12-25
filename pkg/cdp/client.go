@@ -119,7 +119,7 @@ type Credential struct {
 	RpID                 string           `json:"rpId"`
 	PrivateKey           xkms.SecretBytes `json:"privateKey"`
 	UserHandle           string           `json:"userHandle,omitempty"`
-	SignCount            int              `json:"signCount"`
+	SignCount            int64            `json:"signCount"`
 }
 
 // Wipe zeroes the private key the credential carries.

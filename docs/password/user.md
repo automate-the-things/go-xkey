@@ -76,6 +76,9 @@ xkey password remove "DatabaseProd"           # asks to confirm
 xkey password remove --force "ServiceAccount" "WiFi"
 ```
 
+The command exits with an error when any named entry was not removed. A name
+that fails does not stop the others.
+
 ## Check where the store lives
 
 ```bash

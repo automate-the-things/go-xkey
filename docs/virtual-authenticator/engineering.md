@@ -1,6 +1,6 @@
 # Virtual FIDO2 Authenticator — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-12-24
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -236,7 +236,7 @@ Defaults are the `defaultFIDO2*` constants in `cmd/xkey/cmd/fido2.go`.
 | `--require-touch` | `true` | require user presence |
 | `--timeout` | `30s` | operation timeout |
 | `--backend` | `software` | `software`, `tpm2`, or `phone` |
-| `--tpm-device` | `/dev/tpmrm0` | TPM device path |
+| `--tpm-device` | `/dev/tpmrm0` | TPM device path, or a software TPM (swtpm) by its socket path (`*.sock`) or its address `tcp://host:port` |
 | `--attestation` | `none` in `--help`; `packed` in effect when nothing sets it (the `fido2.attestation` config default, `pkg/config/config.go`, which `buildFIDO2Config` installs as the viper default) | `none`, `packed`, or `tpm` |
 | `--phone-device` | `""` | specific paired phone; default is the default phone |
 | `--password-store` | `~/.xkey/data/staticpw` | static password store path — the same store `xkey password` uses (`passwordStoreFeature`, `password.go`); resolved through the shared xkey data-directory chain, never the working directory |
@@ -260,8 +260,28 @@ key backend's own key store decides what survives:
 | `software` | `memory` | `xkms.NewMemoryBackend()` | records and keys gone |
 | `software` | `file` | `xkms.NewMemoryBackend()` (`createFIDO2SoftwareKeyBackend`) | records kept, keys gone: a request with an allow list drops the record, a discoverable request fails at `LoadKey` |
 | `software` | `barrier` | the barrier store under `keys/` (`createFIDO2XKMSSoftwareKeyBackend`) | records and keys kept |
-| `tpm2` | any | key blobs in `xkms.NewMemoryBackend()` (`createFIDO2TPM2KeyBackend`) | keys gone |
+| `tpm2` | `memory` | key blobs in `xkms.NewMemoryBackend()` (`createFIDO2TPM2KeyBackend`) | records and keys gone |
+| `tpm2` | `file` | key blobs in `xkms.NewMemoryBackend()` | records kept, keys gone |
+| `tpm2` | `barrier` | key blobs in the barrier (`openFIDO2BarrierKeyStorage`) | records and keys kept, on the same TPM |
 | `phone` | `file`, `barrier` | the paired phone | records and keys kept |
+
+With `--cdp` the browser makes the passkeys, and the next start gives it back
+the stored ones: `file` and `barrier` storage keep them with every backend,
+`memory` does not. `persistCapturedCredential` saves a passkey when it is made
+and its sign count after each sign-in, and never lowers the count; a failed
+save is logged as an error. The bridge's authenticator reports presence and
+user verification without asking, so the two invariants below on user presence
+and user verification hold for the uhid device only.
+
+With `barrier`, `newFIDO2Device` opens the barrier once per start
+(`openFIDO2Barrier`) and gives the same backend to the credential records and
+to the key store, so the password source is read once. With `--backend phone`
+and the bridge to xkmsd on, the bridge's OATH store uses that backend too when
+it is in the same directory (`openBridgeOATHStore`). A pairing sealed under a
+barrier that is not open yet, as with `file` or `memory` storage, gets that
+barrier opened with the same password source (`openPairingBarrier`,
+`fido2_device.go`); it stays open for the bridge's OATH store when that is in
+the same directory, and is closed otherwise.
 
 No code re-imports a stored key into the backend; the adapter's
 `ImportPrivateKey` returns not supported.
@@ -300,8 +320,36 @@ No code re-imports a stored key into the backend; the adapter's
   which releases the key borrow before the plaintext borrow is taken. The
   invariants and the deadlock rule are spelled out in
   [`fido2/engineering.md`](../fido2/engineering.md#key-material-handling-in-memory).
-- **`--storage memory` loses credentials on exit.** No warning is emitted; it is
-  the documented default.
+- **Passkeys that end with the process are announced.** `newFIDO2Device` logs
+  one warning per start (`warnFIDO2SessionOnlyPasskeys`, `fido2.go`) when the
+  backend and storage lose them on exit: `memory` storage, the default, with
+  every backend, and `file` storage with `software` or `tpm2`, except under
+  `--cdp`. Its `setup` field is an `xkey barrier init` command that works in
+  the present state of the xkey home (`planFIDO2Barrier`), with the path in
+  single quotes so that it can be copied from the escaped log line; its
+  `remedy` field names the start options. go-qrdb takes only an empty directory
+  or its own, and the daemon fills the default data directory on its first
+  start, so the barrier then gets an xkey home of its own,
+  `<home>/passkeys`, and the `environment` field has the variables that select
+  it and leave the daemon's data directory and socket unchanged. The app logs
+  its own
+  warning (`reportPasskeyLifetime`, `pkg/gui/app.go`) when its key store has
+  no unsealed barrier, and also with an unsealed one when
+  `state.storage_engine` is `memory`, because the barrier's data is then in
+  memory too; that covers every passkey made in the app, also one whose key is
+  in a cloud KMS or on a PKCS#11 token. The app warns in its log only.
+- **One daemon owns a `file` or `barrier` store.** Two of them could set a
+  signature counter back. `newFIDO2Device` takes a lock before it opens the
+  store, because opening one writes to it, and holds it until `Close`
+  (`lockConfiguredFIDO2Store`, `fido2_store_lock.go`); a second daemon stops
+  with `ErrFIDO2StoreInUse`. The locked file is
+  `<store directory>.fido2-daemon.lock`, beside the directory, because
+  go-qrdb takes a new directory only when it is empty. When the daemon cannot
+  write there, for example because the store is a mount point, the file is
+  `.fido2-daemon.lock` in a directory that holds a store already, and a new
+  store is refused. The system drops the lock when the process ends, also
+  after a kill. The app, `xkey extension serve` and the offline token verbs do
+  not take it.
 - **go-qrdb's seal barrier is the only at-rest encryption in this stack; xkey
   adds no per-credential wrap of its own on top of it.** `--storage
   barrier` and the GUI's barrier-backed branch construct `BackendStorage`
@@ -314,7 +362,10 @@ No code re-imports a stored key into the backend; the adapter's
   `FIDO2StorageTypeFile` case in `cmd/xkey/cmd/fido2.go`, and the
   no-barrier branch of `initializeDataDir` in `pkg/gui/app.go`) log one
   `slog.Warn` naming the exposure and pointing at `xkey barrier init` every
-  time the store is opened — never a refusal, never a silent fallback.
+  time the store is opened — never a refusal, never a silent fallback. The
+  daemon's warning also names the start options without which it never writes
+  to the barrier, and says that passkeys already on disk stay as they are: no
+  command moves them.
   `--storage memory` never touches disk and is exempt. `BackendStorage`
   itself (`storage_backend.go`) carries no logger and emits no warning of its
   own; the warning is deliberately at the two call sites that know whether a
@@ -422,6 +473,10 @@ material through `keybackend` to software, TPM or phone. RP policies are
   `go-xkms/test/integration/webauthn-browser`.
 - **Cross-module** — `go-xkms/test/integration/logins` drives xkey against a
   real relying party.
+- **Daemon end to end** — `test/integration/fido2` starts `xkey fido2` and
+  registers and signs through its virtual device (needs `/dev/uhid` and
+  `fido2-token`). Its `TestCTAPHIDClient_*` tests check the test client itself
+  and need no device.
 
 ## Observability
 
