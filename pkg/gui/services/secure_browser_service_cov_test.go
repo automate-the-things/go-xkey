@@ -230,3 +230,65 @@ func TestSyncTargetUnknownFamily(t *testing.T) {
 	svc, _ := newTestSecureBrowserService(t, nil)
 	assert.ErrorIs(t, svc.syncIfChanged("safari", nil), ErrSecureBrowserUnknownFamily)
 }
+
+// A launch without any TLS anchor is refused, but it first takes the
+// certificates of an earlier sync out of the store it would have used.
+func TestLaunchWithoutAnchorsEmptiesAnExistingTarget(t *testing.T) {
+	if !nssdbOutsideFIPS(t) {
+		return
+	}
+	for _, tc := range []struct {
+		binary, mode string
+		family       nativemsg.Browser
+	}{
+		{"/usr/bin/google-chrome", ProfileModeIsolated, nativemsg.BrowserChrome},
+		{"/usr/bin/google-chrome", ProfileModeShared, nativemsg.BrowserChrome},
+		{"/usr/bin/firefox", ProfileModeIsolated, nativemsg.BrowserFirefox},
+	} {
+		t.Run(string(tc.family)+" "+tc.mode, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			store := &mockSecureBrowserTrustStore{certs: []*x509.Certificate{testSecureBrowserCA(t, "Last CA")}}
+			svc, _ := newTestSecureBrowserService(t, nil)
+			svc.trustService = NewTrustService(store)
+			if tc.family == nativemsg.BrowserChrome {
+				setChromeMode(t, svc, tc.mode)
+			}
+			_, err := svc.LaunchBrowser(tc.binary, "https://example.com")
+			require.NoError(t, err)
+			require.Len(t, targetLabels(t, svc, tc.family), 1)
+			dir, _ := svc.targetNSSDBDir(tc.family)
+			modules := filepath.Join(dir, "pkcs11.txt")
+			require.NoError(t, os.WriteFile(modules, []byte("library=mine\n"), 0o600))
+
+			store.certs = nil
+			_, err = svc.LaunchBrowser(tc.binary, "https://example.com")
+
+			require.ErrorIs(t, err, ErrSecureBrowserNoCerts)
+			assert.Empty(t, targetLabels(t, svc, tc.family))
+			kept, err := os.ReadFile(modules)
+			require.NoError(t, err)
+			assert.Equal(t, "library=mine\n", string(kept))
+		})
+	}
+}
+
+// When the store cannot be emptied, the launch says so.
+func TestLaunchWithoutAnchorsReportsFailedCleanup(t *testing.T) {
+	svc, baseDir := newTestSecureBrowserService(t, nil)
+	require.NoError(t, svc.writeTrustHash(nativemsg.BrowserChrome, "older"))
+	blockPath(t, filepath.Join(baseDir, "chrome"))
+
+	_, err := svc.LaunchBrowser("/usr/bin/google-chrome", "https://example.com")
+
+	assert.ErrorIs(t, err, ErrSecureBrowserNSSDB)
+}
+
+// A target that never existed is not created for an empty set.
+func TestLaunchWithoutAnchorsCreatesNoTarget(t *testing.T) {
+	svc, baseDir := newTestSecureBrowserService(t, nil)
+
+	_, err := svc.LaunchBrowser("/usr/bin/google-chrome", "https://example.com")
+
+	require.ErrorIs(t, err, ErrSecureBrowserNoCerts)
+	assert.NoDirExists(t, filepath.Join(baseDir, "chrome"))
+}
