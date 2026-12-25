@@ -1,10 +1,12 @@
 package services
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -90,10 +92,11 @@ func TestOIDCProviderUndo_UpdateProvider(t *testing.T) {
 	tests := []struct {
 		name    string
 		newName string
+		taken   bool
 	}{
 		{name: "same name", newName: "alpha"},
 		{name: "rename", newName: "gamma"},
-		{name: "rename to a taken name", newName: "beta"},
+		{name: "rename to a taken name", newName: "beta", taken: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -104,10 +107,31 @@ func TestOIDCProviderUndo_UpdateProvider(t *testing.T) {
 			changed.ClientID = "changed-client"
 
 			backend.putErr = errProviderUndoSave
-			require.ErrorIs(t, svc.UpdateProvider("alpha", changed), errProviderUndoSave)
+			err := svc.UpdateProvider("alpha", changed)
+			if tt.taken {
+				// Refused before the save.
+				require.ErrorIs(t, err, ErrOIDCProviderExists)
+			} else {
+				require.ErrorIs(t, err, errProviderUndoSave)
+			}
 			requireProviderUndoList(t, svc, saved)
 		})
 	}
+}
+
+// TestOIDCProviderUndo_RenameTaken covers a rename to the name of another
+// provider, with a storage that works: neither provider changes.
+func TestOIDCProviderUndo_RenameTaken(t *testing.T) {
+	svc, backend, saved := newProviderUndoService(t)
+
+	changed := providerUndoEntry("beta")
+	changed.ClientID = "changed-client"
+	require.ErrorIs(t, svc.UpdateProvider("alpha", changed), ErrOIDCProviderExists)
+	requireProviderUndoList(t, svc, saved)
+
+	next := NewOIDCService(nil)
+	require.NoError(t, next.SetBackend(backend, "undo/"))
+	requireProviderUndoList(t, next, saved)
 }
 
 func TestOIDCProviderUndo_DeleteProvider(t *testing.T) {
@@ -116,4 +140,180 @@ func TestOIDCProviderUndo_DeleteProvider(t *testing.T) {
 	backend.putErr = errProviderUndoSave
 	require.ErrorIs(t, svc.DeleteProvider("alpha"), errProviderUndoSave)
 	requireProviderUndoList(t, svc, saved)
+}
+
+// storeThenFailProviderBackend stores the value of a Put and, once armed,
+// returns an error all the same.
+type storeThenFailProviderBackend struct {
+	*mockStorageBackend
+	armed bool
+}
+
+func (b *storeThenFailProviderBackend) Put(ctx context.Context, key string, value []byte) error {
+	if err := b.mockStorageBackend.Put(ctx, key, value); err != nil {
+		return err
+	}
+	if b.armed {
+		return errProviderUndoSave
+	}
+	return nil
+}
+
+// TestOIDCProviderUndo_StoredDespiteError covers a save that stores the list
+// and then returns an error: the new list is shown, with the error.
+func TestOIDCProviderUndo_StoredDespiteError(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(svc *OIDCService) error
+		want   []string
+	}{
+		{
+			name:   "add",
+			change: func(svc *OIDCService) error { return svc.AddProvider(providerUndoEntry("gamma")) },
+			want:   []string{"alpha", "beta", "gamma"},
+		},
+		{
+			name:   "update",
+			change: func(svc *OIDCService) error { return svc.UpdateProvider("alpha", providerUndoEntry("gamma")) },
+			want:   []string{"beta", "gamma"},
+		},
+		{
+			name:   "delete",
+			change: func(svc *OIDCService) error { return svc.DeleteProvider("alpha") },
+			want:   []string{"beta"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, stored, _ := newProviderUndoService(t)
+			backend := &storeThenFailProviderBackend{mockStorageBackend: stored}
+			svc := NewOIDCService(nil)
+			require.NoError(t, svc.SetBackend(backend, "undo/"))
+
+			backend.armed = true
+			require.ErrorIs(t, tt.change(svc), errProviderUndoSave)
+
+			names := make([]string, 0, len(tt.want))
+			for _, p := range svc.GetProviders() {
+				names = append(names, p.Name)
+			}
+			require.ElementsMatch(t, tt.want, names)
+
+			// The next start loads the same list.
+			next := NewOIDCService(nil)
+			require.NoError(t, next.SetBackend(stored, "undo/"))
+			requireProviderUndoList(t, svc, next.GetProviders())
+		})
+	}
+}
+
+// TestOIDCProviderUndo_ReadFails covers a store that can neither save the new
+// list nor give back the stored one: the previous list is shown. It guards
+// behaviour that was there before the stored list was read again.
+func TestOIDCProviderUndo_ReadFails(t *testing.T) {
+	tests := []struct {
+		name   string
+		damage func(backend *mockStorageBackend)
+	}{
+		{name: "read error", damage: func(b *mockStorageBackend) { b.getErr = errors.New("provider undo test: read failed") }},
+		{name: "damaged list", damage: func(b *mockStorageBackend) { b.data["undo/"+oidcProvidersBackendKey] = []byte("{") }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, backend, saved := newProviderUndoService(t)
+			backend.putErr = errProviderUndoSave
+			tt.damage(backend)
+
+			require.ErrorIs(t, svc.AddProvider(providerUndoEntry("gamma")), errProviderUndoSave)
+			requireProviderUndoList(t, svc, saved)
+			require.ErrorIs(t, svc.UpdateProvider("alpha", providerUndoEntry("gamma")), errProviderUndoSave)
+			requireProviderUndoList(t, svc, saved)
+			require.ErrorIs(t, svc.DeleteProvider("alpha"), errProviderUndoSave)
+			requireProviderUndoList(t, svc, saved)
+		})
+	}
+}
+
+// TestOIDCProviderUndo_NothingStored covers a failed save to a store that says
+// that it has no list: the list is empty, whatever was shown before.
+func TestOIDCProviderUndo_NothingStored(t *testing.T) {
+	svc, backend, _ := newProviderUndoService(t)
+	delete(backend.data, "undo/"+oidcProvidersBackendKey)
+
+	backend.putErr = errProviderUndoSave
+	require.ErrorIs(t, svc.AddProvider(providerUndoEntry("gamma")), errProviderUndoSave)
+	requireProviderUndoList(t, svc, nil)
+
+	backend.putErr = nil
+	require.NoError(t, svc.AddProvider(providerUndoEntry("gamma")))
+	assert.Len(t, svc.GetProviders(), 1)
+}
+
+// TestOIDCProviderUndo_DeleteProvider_Refresh checks that the automatic
+// refresh stops only when the provider is gone.
+func TestOIDCProviderUndo_DeleteProvider_Refresh(t *testing.T) {
+	tests := []struct {
+		name        string
+		putErr      error
+		armed       bool
+		wantErr     error
+		wantRunning bool
+	}{
+		{name: "deleted"},
+		{name: "not deleted", putErr: errProviderUndoSave, wantErr: errProviderUndoSave, wantRunning: true},
+		{name: "deleted despite the error", armed: true, wantErr: errProviderUndoSave},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			backend := &storeThenFailProviderBackend{mockStorageBackend: newMockStorageBackend()}
+			svc := NewOIDCService(nil)
+			require.NoError(t, svc.SetBackend(backend, "undo/"))
+			t.Cleanup(func() { _ = svc.StopAllRefresh() })
+
+			entry := providerUndoEntry("alpha")
+			entry.AutoRefresh = 3600
+			require.NoError(t, svc.AddProvider(entry))
+			require.NoError(t, svc.StartAutoRefresh("alpha"))
+			svc.refreshMu.Lock()
+			proc := svc.refreshProcs["alpha"]
+			svc.refreshMu.Unlock()
+
+			backend.putErr, backend.armed = tt.putErr, tt.armed
+			require.ErrorIs(t, svc.DeleteProvider("alpha"), tt.wantErr)
+
+			status, err := svc.GetRefreshStatus("alpha")
+			require.NoError(t, err)
+			require.Equal(t, tt.wantRunning, status.Running)
+			if tt.wantRunning {
+				// The refresh that was started, not a new one.
+				svc.refreshMu.Lock()
+				defer svc.refreshMu.Unlock()
+				require.Same(t, proc, svc.refreshProcs["alpha"])
+				return
+			}
+			require.Eventually(t, func() bool { return !proc.status.Load().Running }, 5*time.Second, 5*time.Millisecond)
+		})
+	}
+}
+
+// TestOIDCProviderUndo_StartRefreshOfDeletedProvider covers a refresh that is
+// asked for while its provider leaves the list: the deletion ends the use that
+// the start began, so that no loop is registered for the provider.
+func TestOIDCProviderUndo_StartRefreshOfDeletedProvider(t *testing.T) {
+	svc := NewOIDCService(nil)
+	t.Cleanup(func() { _ = svc.StopAllRefresh() })
+	entry := providerUndoEntry("alpha")
+	entry.AutoRefresh = 3600
+	require.NoError(t, svc.AddProvider(entry))
+
+	use := useOf(t, svc, "alpha", false)
+	require.NoError(t, svc.DeleteProvider("alpha"))
+	require.ErrorIs(t, svc.startAutoRefresh(use), ErrOIDCProviderNotFound)
+	// Another provider of the same name does not bring the start back.
+	require.NoError(t, svc.AddProvider(entry))
+	require.ErrorIs(t, svc.startAutoRefresh(use), errOIDCLoginEnded)
+
+	status, err := svc.GetRefreshStatus("alpha")
+	require.NoError(t, err)
+	assert.False(t, status.Running)
 }
