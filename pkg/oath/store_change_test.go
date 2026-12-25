@@ -14,6 +14,7 @@
 package oath
 
 import (
+	"context"
 	"errors"
 	"math"
 	"os"
@@ -489,6 +490,109 @@ func TestBackendStore_UseCounter_NoSharedLock(t *testing.T) {
 
 // The stores of a barrier wait for the lock file that the file store at the
 // same path uses, one file for each backend.
+// A store without the shared lock file does not change an account when the
+// backend cannot tell it that another store has written: its Update could
+// write back a counter that was used meanwhile.
+func TestBackendStore_NoLockNoConditionalWrite(t *testing.T) {
+	backend := &plainBackend{StorageBackend: xkms.NewStorageMemory()}
+	locked := newCounterBackendStore(t, backend)
+	unlocked, err := NewBackendStore(backend, "oath/")
+	if err != nil {
+		t.Fatalf("NewBackendStore: %v", err)
+	}
+	// The counter is used between the read and the write of the Update.
+	reads := 0
+	backend.afterGet = func() {
+		if reads++; reads == 1 {
+			if err := locked.UseCounter(hotpCredential()); err != nil {
+				t.Errorf("UseCounter: %v", err)
+			}
+		}
+	}
+
+	for name, err := range map[string]error{
+		"Update": unlocked.Update(hotpCredential()),
+		"Delete": unlocked.Delete("a"),
+	} {
+		if !errors.Is(err, errNoSharedLock) {
+			t.Errorf("%s: error = %v, want %v", name, err, errNoSharedLock)
+		}
+	}
+
+	// Nothing was read so far, so the counter is used after this read.
+	if _, err := unlocked.Get("a"); err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	requireStored(t, locked, "Alpha", 1, rfcTestSecret)
+}
+
+// With a conditional write the store needs no lock file for an Update.
+func TestBackendStore_Update_ConditionalWriteKeepsTheUsedCounter(t *testing.T) {
+	memory := xkms.NewStorageMemory()
+	locked := newCounterBackendStore(t, memory)
+	unlocked, err := NewBackendStore(&swapBackend{
+		StorageBackend: memory,
+		before:         func() error { return locked.UseCounter(hotpCredential()) },
+	}, "oath/")
+	if err != nil {
+		t.Fatalf("NewBackendStore: %v", err)
+	}
+	cred := hotpCredential()
+	cred.Name = "Renamed"
+
+	if err := unlocked.Update(cred); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+
+	requireStored(t, locked, "Renamed", 1, rfcTestSecret)
+}
+
+// lateAddBackend runs add after the check whether an entry is there.
+type lateAddBackend struct {
+	xkms.StorageBackend
+	add func() error
+	err error
+}
+
+func (b *lateAddBackend) Exists(ctx context.Context, key string) (bool, error) {
+	exists, err := b.StorageBackend.Exists(ctx, key)
+	return exists, errors.Join(err, b.add())
+}
+
+func (b *lateAddBackend) List(context.Context, string) ([]string, error) { return nil, nil }
+
+func (b *lateAddBackend) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if b.err != nil {
+		return false, b.err
+	}
+	return b.StorageBackend.PutIfAbsent(ctx, key, value)
+}
+
+func TestBackendStore_Add_AddedByAnotherStore(t *testing.T) {
+	releaseSecretBuffers(t)
+	errWrite := errors.New("test: the write fails")
+	for _, want := range []error{ErrDuplicateCredential, errWrite} {
+		memory := xkms.NewStorageMemory()
+		other := newLockedBackendStore(t, memory, filepath.Join(t.TempDir(), "lock"))
+		backend := &lateAddBackend{StorageBackend: memory, add: func() error {
+			return errors.Join(other.Add(hotpCredential()), other.UseCounter(hotpCredential()))
+		}}
+		if want == errWrite {
+			backend.err = errWrite
+		}
+		store, err := NewBackendStore(backend, "oath/")
+		if err != nil {
+			t.Fatalf("NewBackendStore: %v", err)
+		}
+
+		if err := store.Add(hotpCredential()); !errors.Is(err, want) {
+			t.Errorf("Add error = %v, want %v", err, want)
+		}
+
+		requireStored(t, other, "Alpha", 1, rfcTestSecret)
+	}
+}
+
 func TestOpenStores_BarrierTakesTheLockFile(t *testing.T) {
 	releaseSecretBuffers(t)
 	path := filepath.Join(t.TempDir(), "oath.json")

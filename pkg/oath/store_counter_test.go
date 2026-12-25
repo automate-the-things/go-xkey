@@ -222,13 +222,20 @@ type plainBackend struct {
 	xkms.StorageBackend
 	getErr error
 	putErr error
+
+	// afterGet, when set, runs after each read.
+	afterGet func()
 }
 
 func (b *plainBackend) Get(ctx context.Context, key string) ([]byte, error) {
 	if b.getErr != nil {
 		return nil, b.getErr
 	}
-	return b.StorageBackend.Get(ctx, key)
+	value, err := b.StorageBackend.Get(ctx, key)
+	if b.afterGet != nil {
+		b.afterGet()
+	}
+	return value, err
 }
 
 func (b *plainBackend) Put(ctx context.Context, key string, value []byte) error {

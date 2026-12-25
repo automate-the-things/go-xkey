@@ -31,7 +31,7 @@ var (
 	ErrBackendStoreClosed  = errors.New("oath: backend store is closed")
 	ErrDuplicateCredential = errors.New("oath: duplicate credential")
 
-	errNoSharedLock = errors.New("oath: the store has no lock that other programs share, so it cannot save a used counter")
+	errNoSharedLock = errors.New("oath: the store has no lock that other programs share, so it cannot change an account safely")
 )
 
 // BackendStore implements Store using a xkms.StorageBackend for persistence.
@@ -52,7 +52,8 @@ type BackendStore struct {
 // NewBackendStore creates a new BackendStore using the given storage backend.
 // The prefix is prepended to all storage keys (e.g., "oath/" produces keys
 // like "oath/cred-id.json"). The store knows no lock file, so its UseCounter
-// always fails; OpenStores opens stores that can save a counter.
+// always fails, and so do Update and Delete when the backend has no
+// conditional write; OpenStores opens stores that can do all of them.
 func NewBackendStore(backend xkms.StorageBackend, prefix string) (*BackendStore, error) {
 	if backend == nil {
 		return nil, ErrNilBackend
@@ -75,6 +76,18 @@ func (s *BackendStore) lock() (func(), error) {
 		return func() {}, nil
 	}
 	return lockFile(s.lockPath)
+}
+
+// lockEntry is lock for a change of an entry that is there. Without a lock
+// file only a conditional write sees what another store saved meanwhile, so
+// it refuses a backend that has none.
+func (s *BackendStore) lockEntry() (func(), error) {
+	if s.lockPath == "" {
+		if _, ok := s.backend.(storage.CompareAndSwapper); !ok {
+			return nil, errNoSharedLock
+		}
+	}
+	return s.lock()
 }
 
 // Add adds a new credential to the store.
@@ -115,7 +128,16 @@ func (s *BackendStore) Add(cred *Credential) error {
 		return err
 	}
 
-	return s.backend.Put(context.Background(), s.credKey(cred.ID), data)
+	// A store that does not take the same lock may have added the ID since the
+	// check.
+	stored, err := s.backend.PutIfAbsent(context.Background(), s.credKey(cred.ID), data)
+	if err != nil {
+		return err
+	}
+	if !stored {
+		return ErrDuplicateCredential
+	}
+	return nil
 }
 
 // Get retrieves a credential by ID or name (case-insensitive).
@@ -200,7 +222,7 @@ func (s *BackendStore) Update(cred *Credential) error {
 		return err
 	}
 
-	unlock, err := s.lock()
+	unlock, err := s.lockEntry()
 	if err != nil {
 		return err
 	}
@@ -315,7 +337,7 @@ func (s *BackendStore) Delete(idOrName string) error {
 		return ErrBackendStoreClosed
 	}
 
-	unlock, err := s.lock()
+	unlock, err := s.lockEntry()
 	if err != nil {
 		return err
 	}
