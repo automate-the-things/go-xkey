@@ -314,6 +314,30 @@ func TestGetAssertion_UnknownSiteHasNoCredentials(t *testing.T) {
 	assert.Equal(t, int32(1), presence.prompts.Load())
 }
 
+// TestGetAssertion_AllowListOfUnknownCredentialHasNoCredentials names, in the
+// allow list, a credential this authenticator does not have, both for a site
+// without a passkey and for the site that has another one.
+func TestGetAssertion_AllowListOfUnknownCredentialHasNoCredentials(t *testing.T) {
+	auth, presence, passkey := newTouchCountingAuthenticator(t)
+	// As long as a real one, so that only its value tells them apart.
+	unknownID := sha256.Sum256(passkey.id)
+	unknown := append(unknownID[:], passkey.id...)[:len(passkey.id)]
+	require.NotEqual(t, passkey.id, unknown)
+
+	for _, rpID := range []string{"no-passkey.example.org", testPasskeyRPID} {
+		status, err := sendGetAssertion(t, auth, rpID, unknown)
+		require.Error(t, err, rpID)
+		assert.Equal(t, ctapNoCredentials, status, rpID)
+		assert.Zero(t, presence.prompts.Load(), "%s: an unknown credential must not ask for a touch", rpID)
+	}
+
+	// The same request with the credential it has succeeds and asks once.
+	status, err := sendGetAssertion(t, auth, testPasskeyRPID, unknown, passkey.id)
+	require.NoError(t, err)
+	assert.Zero(t, status)
+	assert.Equal(t, int32(1), presence.prompts.Load())
+}
+
 // barrierDeviceConfig is the daemon's configuration with barrier storage.
 func barrierDeviceConfig(t *testing.T, backend string) *FIDO2Config {
 	t.Helper()
