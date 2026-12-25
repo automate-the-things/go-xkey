@@ -31,6 +31,7 @@ import (
 
 	"github.com/automate-the-things/go-xkey/pkg/nativemsg"
 	"github.com/automate-the-things/go-xkey/pkg/nssdb"
+	xkeytrust "github.com/automate-the-things/go-xkey/pkg/truststore"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
 	"github.com/jeremyhahn/go-xkms/sdk/go/urlsafety"
 )
@@ -195,7 +196,11 @@ func (s *SecureBrowserService) LaunchBrowserWithOptions(
 	}
 
 	// Synchronize certs if the trust store has changed.
-	certCount, err := s.syncForLaunch(family)
+	certCount := 0
+	err = s.withTargetLock(func() (syncErr error) {
+		certCount, syncErr = s.syncForLaunch(family)
+		return syncErr
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -290,6 +295,22 @@ func (s *SecureBrowserService) DetectBrowsers() []BrowserInfo {
 	return result
 }
 
+// withTargetLock runs fn while no other launch or rebuild, in this process or
+// another, works on the browser stores of baseDir. fn reads the anchors itself:
+// anchors read before the wait could bring back a certificate that the holder
+// of the lock has just removed. fn must not take the lock again.
+func (s *SecureBrowserService) withTargetLock(fn func() error) (err error) {
+	if err := os.MkdirAll(s.baseDir, 0o700); err != nil {
+		return &SentinelCauseError{Sentinel: ErrSecureBrowserCertSync, Cause: err}
+	}
+	unlock, err := xkeytrust.LockDir(s.baseDir)
+	if err != nil {
+		return &SentinelCauseError{Sentinel: ErrSecureBrowserCertSync, Cause: err}
+	}
+	defer func() { err = errors.Join(err, unlock()) }()
+	return fn()
+}
+
 // syncForLaunch brings the resolved target store of family in line with the
 // TLS anchors and returns their number. Without an anchor it still empties a
 // target that an earlier sync may have filled, since a browser started without
@@ -315,6 +336,12 @@ func (s *SecureBrowserService) syncForLaunch(family nativemsg.Browser) (int, err
 // of the trust hash. This is called by TrustService when certificates
 // are mutated.
 func (s *SecureBrowserService) Rebuild() error {
+	return s.withTargetLock(s.rebuildStores)
+}
+
+// rebuildStores writes the TLS anchors to the stores of both families. The
+// caller holds the target lock.
+func (s *SecureBrowserService) rebuildStores() error {
 	certs, err := s.trustService.tlsAnchors()
 	if err != nil {
 		return &SentinelCauseError{Sentinel: ErrSecureBrowserCertSync, Cause: err}
