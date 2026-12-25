@@ -45,7 +45,7 @@ export function SetAuditLogger(arg1:audit.Logger):Promise<void>;
 
 export function SetBrowserExport(arg1:string,arg2:boolean):Promise<void>;
 
-export function SetCertificatePurpose(arg1:string,arg2:string):Promise<void>;
+export function SetCertificatePurpose(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function SetContext(arg1:context.Context):Promise<void>;
 

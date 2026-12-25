@@ -130,6 +130,11 @@ func TestUpdate_Errors(t *testing.T) {
 		assert.True(t, ran)
 		assert.NoDirExists(t, missing)
 	})
+	t.Run("no directory leaves no lock file", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		require.NoError(t, Update(openStore(t, t.TempDir()), "", func() error { return nil }))
+		assert.NoFileExists(t, lockName)
+	})
 }
 
 func TestSetPurpose_RefusedOrFailedChangeLeavesThePurpose(t *testing.T) {

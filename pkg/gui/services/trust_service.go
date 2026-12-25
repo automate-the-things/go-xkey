@@ -35,6 +35,8 @@ import (
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/config"
+	xkeytrust "github.com/automate-the-things/go-xkey/pkg/truststore"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
 )
 
@@ -58,6 +60,10 @@ type bundleManifest struct {
 var (
 	// ErrNilTrustStore indicates the trust store has not been initialized.
 	ErrNilTrustStore = errors.New("trust: store not initialized")
+
+	// ErrCertPurposeChanged indicates the purpose of a certificate is no
+	// longer the one the caller was shown.
+	ErrCertPurposeChanged = errors.New("trust: certificate purpose has changed")
 
 	// ErrImportCancelled indicates the user cancelled the import file dialog.
 	ErrImportCancelled = errors.New("trust: import cancelled by user")
@@ -304,7 +310,11 @@ func (s *TrustService) AddCertificatesPEM(pemData string) (int, error) {
 	if s.store == nil {
 		return 0, nil
 	}
-	n, err := s.store.AddPEM([]byte(pemData))
+	var n int
+	err := s.update(func() (addErr error) {
+		n, addErr = s.store.AddPEM([]byte(pemData))
+		return addErr
+	})
 	if err == nil && n > 0 {
 		s.notifyMutate()
 	}
@@ -319,7 +329,7 @@ func (s *TrustService) RemoveCertificate(fingerprint string) error {
 	if s.store == nil {
 		return nil
 	}
-	err := s.store.RemoveCertificate(fingerprint)
+	err := s.update(func() error { return s.store.RemoveCertificate(fingerprint) })
 	if err == nil {
 		s.notifyMutate()
 	}
@@ -411,7 +421,11 @@ func (s *TrustService) importCertificatePath(filePath string) (int, error) {
 
 	// Detect PEM vs DER by checking for the PEM header.
 	if strings.Contains(string(data), "BEGIN CERTIFICATE") {
-		n, addErr := s.store.AddPEM(data)
+		var n int
+		addErr := s.update(func() (err error) {
+			n, err = s.store.AddPEM(data)
+			return err
+		})
 		if addErr != nil {
 			s.log.Error("ImportCertificateFile: AddPEM failed", "path", filePath, "error", addErr)
 			return 0, &WrappedError{Msg: fmt.Sprintf("parse PEM from %s", filePath), Err: addErr}
@@ -429,7 +443,7 @@ func (s *TrustService) importCertificatePath(filePath string) (int, error) {
 		return 0, &WrappedError{Msg: fmt.Sprintf("parse DER from %s", filePath), Err: err}
 	}
 
-	if err := s.store.AddCertificate(cert); err != nil {
+	if err := s.update(func() error { return s.store.AddCertificate(cert) }); err != nil {
 		s.log.Error("ImportCertificateFile: AddCertificate failed", "path", filePath, "error", err)
 		return 0, &WrappedError{Msg: fmt.Sprintf("add certificate from %s", filePath), Err: err}
 	}
@@ -510,7 +524,11 @@ func (s *TrustService) ImportFromTrustStrap(req TrustStrapImportRequest) (int, e
 	// File the bundle exactly as "xkey trust bootstrap" and "xkey trust
 	// fetch" do: under bootstrap-ca, sourced to the server. Auto-classifying
 	// it would let the server choose an attestation purpose (#1312).
-	result, err := s.store.ImportPEM(bundle.PEM, truststore.BootstrapImportOptions(cfg.ServerURL))
+	var result truststore.ImportResult
+	err = s.update(func() (importErr error) {
+		result, importErr = s.store.ImportPEM(bundle.PEM, truststore.BootstrapImportOptions(cfg.ServerURL))
+		return importErr
+	})
 	if err != nil {
 		return 0, err
 	}
@@ -592,23 +610,25 @@ func (s *TrustService) SetBrowserExport(fingerprint string, enabled bool) error 
 		return ErrNilTrustStore
 	}
 
-	meta, err := s.store.Metadata(fingerprint)
-	if err != nil {
-		return err
-	}
-
-	// Build new tags list, filtering out any existing browser-export tag.
-	tags := make([]string, 0, len(meta.Tags)+1)
-	for _, t := range meta.Tags {
-		if t != TagBrowserExport {
-			tags = append(tags, t)
+	return s.update(func() error {
+		meta, err := s.store.Metadata(fingerprint)
+		if err != nil {
+			return err
 		}
-	}
-	if enabled {
-		tags = append(tags, TagBrowserExport)
-	}
 
-	return s.store.SetTags(fingerprint, tags)
+		// Build new tags list, filtering out any existing browser-export tag.
+		tags := make([]string, 0, len(meta.Tags)+1)
+		for _, t := range meta.Tags {
+			if t != TagBrowserExport {
+				tags = append(tags, t)
+			}
+		}
+		if enabled {
+			tags = append(tags, TagBrowserExport)
+		}
+
+		return s.store.SetTags(fingerprint, tags)
+	})
 }
 
 // SetCertificatePurpose changes the purpose a stored certificate is filed
@@ -616,10 +636,13 @@ func (s *TrustService) SetBrowserExport(fingerprint string, enabled bool) error 
 // ErrInvalidCertPurpose and an unknown fingerprint
 // truststore.ErrCertificateNotFound.
 //
-// The change is audited with the old and the new purpose. A failed audit write
-// is returned although the purpose has changed; the mutation callback runs
-// before it so that consumers of the store never keep the old purpose.
-func (s *TrustService) SetCertificatePurpose(fingerprint, purpose string) error {
+// expected is the purpose the caller was shown and decided on. When the store
+// holds another one, nothing changes and ErrCertPurposeChanged is returned.
+//
+// The audit record, with the old and the new purpose, is written before the
+// change: when it cannot be written the old purpose stays and no consumer is
+// told. When the change itself then fails, a second record says so.
+func (s *TrustService) SetCertificatePurpose(fingerprint, expected, purpose string) error {
 	if err := s.requireManageTrustStore("set_certificate_purpose"); err != nil {
 		return err
 	}
@@ -633,37 +656,66 @@ func (s *TrustService) SetCertificatePurpose(fingerprint, purpose string) error 
 		return &SentinelCauseError{Sentinel: ErrInvalidCertPurpose, Cause: err}
 	}
 
-	// Reloaded for the same reason as ListCertificates. It matters more here:
-	// the store writes its whole index back, so a stale cache would undo what
-	// another process changed.
-	if err := s.store.Reload(); err != nil {
-		return err
-	}
-	meta, err := s.store.Metadata(fingerprint)
+	var oldPurpose truststore.CertPurpose
+	recorded := false
+	err = xkeytrust.SetPurpose(s.store, trustStoreDir(), fingerprint, newPurpose, func(old truststore.CertPurpose) error {
+		if string(old) != expected {
+			return ErrCertPurposeChanged
+		}
+		oldPurpose = old
+		if auditErr := s.auditPurposeChange(fingerprint, old, newPurpose, nil); auditErr != nil {
+			return auditErr
+		}
+		recorded = true
+		return nil
+	})
 	if err != nil {
-		return err
-	}
-	// Copied before the write: the store may hand out its live metadata.
-	oldPurpose := meta.Purpose
-
-	if err := s.store.SetPurpose(fingerprint, newPurpose); err != nil {
+		if recorded {
+			return errors.Join(err, s.auditPurposeChange(fingerprint, oldPurpose, newPurpose, err))
+		}
 		return err
 	}
 	s.notifyMutate()
-
-	if p := s.auditLog.Load(); p != nil {
-		return (*p).Log(audit.Entry{
-			Timestamp: time.Now(),
-			Operation: audit.OpTrustPurposeChanged,
-			Success:   true,
-			Details: map[string]any{
-				"fingerprint": fingerprint,
-				"old_purpose": string(oldPurpose),
-				"new_purpose": string(newPurpose),
-			},
-		})
-	}
 	return nil
+}
+
+// auditPurposeChange records a purpose change, or with cause that it failed.
+func (s *TrustService) auditPurposeChange(fingerprint string, from, to truststore.CertPurpose, cause error) error {
+	p := s.auditLog.Load()
+	if p == nil {
+		return nil
+	}
+	entry := audit.Entry{
+		Timestamp: time.Now(),
+		Operation: audit.OpTrustPurposeChanged,
+		Success:   cause == nil,
+		Details: map[string]any{
+			"fingerprint": fingerprint,
+			"old_purpose": string(from),
+			"new_purpose": string(to),
+		},
+	}
+	if cause != nil {
+		entry.Error = cause.Error()
+	}
+	return (*p).Log(entry)
+}
+
+// trustStoreDir is the directory of the plain trust store, which "xkey trust"
+// opens too. It is not created here. It is empty when there is no home
+// directory, and then no other process shares the store either.
+func trustStoreDir() string {
+	home, err := xhome.Resolve()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home.DataDir(), "trust")
+}
+
+// update runs fn, which changes the store, apart from every other writer.
+// fn must not call update.
+func (s *TrustService) update(fn func() error) error {
+	return xkeytrust.Update(s.store, trustStoreDir(), fn)
 }
 
 // ExportBrowserTrustBundle writes all browser-exported certificates as a PEM
@@ -842,9 +894,11 @@ func (s *TrustService) SeedEmbeddedRoots(purpose string) (int, error) {
 		}
 
 		// Add with purpose and source metadata.
-		if err := s.store.AddCertificateWithOptions(root, &truststore.AddCertificateOptions{
-			Purpose: truststore.CertPurpose(purpose),
-			Source:  "embedded",
+		if err := s.update(func() error {
+			return s.store.AddCertificateWithOptions(root, &truststore.AddCertificateOptions{
+				Purpose: truststore.CertPurpose(purpose),
+				Source:  "embedded",
+			})
 		}); err != nil {
 			return added, err
 		}
@@ -894,7 +948,7 @@ func (s *TrustService) InstallToSystem(fingerprint string, password string) erro
 	}
 
 	s.log.Debug("InstallToSystem succeeded", "fingerprint", fingerprint)
-	return s.store.SetSystemInstalled(fingerprint, true)
+	return s.update(func() error { return s.store.SetSystemInstalled(fingerprint, true) })
 }
 
 // RemoveFromSystem removes a certificate from the OS trust store using
@@ -932,7 +986,7 @@ func (s *TrustService) RemoveFromSystem(fingerprint string, password string) err
 		return err
 	}
 
-	return s.store.SetSystemInstalled(fingerprint, false)
+	return s.update(func() error { return s.store.SetSystemInstalled(fingerprint, false) })
 }
 
 // IsSystemInstalled checks if a certificate is installed in the OS trust store.
