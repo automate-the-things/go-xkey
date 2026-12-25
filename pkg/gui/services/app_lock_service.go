@@ -106,6 +106,20 @@ type barrierUnsealer interface {
 	Seal() error
 }
 
+// barrierStateError reports a barrier of which it cannot be found out whether
+// it exists. IsInitialized is false then, which must not count as no barrier.
+func (s *AppLockService) barrierStateError() error {
+	b, ok := s.barrierSvc.(interface{ rootKeyStateError() error })
+	if !ok {
+		return nil
+	}
+	if err := b.rootKeyStateError(); err != nil {
+		s.log.Error("app lock: barrier state unknown", "error", err)
+		return &SentinelCauseError{Sentinel: ErrAppLockBarrierUnknown, Cause: err}
+	}
+	return nil
+}
+
 // AppLockService manages a global app-level lock with PIN-based unlock.
 // When locked, the frontend prevents access to sensitive operations.
 // When unlocked, the user has full access until the inactivity timer fires.
@@ -475,6 +489,9 @@ func (s *AppLockService) unlock(pin string) error {
 	s.transitionMu.Lock()
 	defer s.transitionMu.Unlock()
 
+	if err := s.barrierStateError(); err != nil {
+		return err
+	}
 	if s.locked.Load() {
 		if err := s.prepareUnlock(); err != nil {
 			return err
@@ -547,16 +564,31 @@ func (s *AppLockService) releaseAppLock(pin string) error {
 		// degraded state is better than locking them out — but a failed
 		// post-init hook does, as on unseal. The post-init hook
 		// (when registered) wires barrier-dependent stores.
-		if initErr := s.barrierSvc.Initialize(pin, s.barrierStrategy); errors.Is(initErr, ErrBarrierPostUnsealFailed) {
+		initErr := s.barrierSvc.Initialize(pin, s.barrierStrategy)
+		switch {
+		case errors.Is(initErr, ErrBarrierPostUnsealFailed):
 			// The barrier exists but its services (the durable audit sink
 			// among them) did not start: stay locked, as on unseal.
 			s.log.Error("app unlock: barrier initialized but its services failed to start - staying locked",
 				"strategy", s.barrierStrategy, "error", initErr)
 			return &SentinelCauseError{Sentinel: ErrAppLockPostUnsealFailed, Cause: initErr}
-		} else if initErr != nil {
+		case errors.Is(initErr, ErrBarrierAlreadyInit):
+			// A barrier is there after all, and it is sealed.
+			s.log.Error("app unlock: the barrier appeared during the unlock - staying locked")
+			return &SentinelCauseError{Sentinel: ErrAppLockBarrierUnknown, Cause: initErr}
+		case initErr != nil:
+			if err := s.barrierStateError(); err != nil {
+				return err
+			}
+			// Going on without a barrier needs a storage that has none.
+			if s.barrierSvc.IsInitialized() && !s.barrierSvc.IsUnsealed() {
+				s.log.Error("app unlock: a sealed barrier is there after a failed initialization - staying locked",
+					"strategy", s.barrierStrategy, "error", initErr)
+				return &SentinelCauseError{Sentinel: ErrAppLockBarrierUnknown, Cause: initErr}
+			}
 			s.log.Warn("app unlock: barrier initialization with PIN failed (continuing without barrier)",
 				"strategy", s.barrierStrategy, "error", initErr)
-		} else {
+		default:
 			s.log.Info("app unlock: barrier initialized with verified PIN",
 				"strategy", s.barrierStrategy)
 		}
@@ -638,12 +670,15 @@ func (s *AppLockService) unsealBarrier(pin string) error {
 					"strategy", s.barrierStrategy, "error", err)
 				return ErrAppLockUnsealUnavailable
 			}
+			if stateErr := s.barrierStateError(); stateErr != nil {
+				return stateErr
+			}
 			s.log.Warn("app unlock: barrier unseal failed", "error", err)
 			return ErrAppLockPINInvalid
 		},
 		func(err error) bool {
 			return errors.Is(err, ErrAppLockStorageCorrupt) || errors.Is(err, ErrAppLockUnsealUnavailable) ||
-				errors.Is(err, ErrAppLockPostUnsealFailed)
+				errors.Is(err, ErrAppLockPostUnsealFailed) || errors.Is(err, ErrAppLockBarrierUnknown)
 		},
 	)
 }
@@ -651,10 +686,13 @@ func (s *AppLockService) unsealBarrier(pin string) error {
 // snapshot observes the current state of every subsystem the app lock
 // governs. A barrier that was never initialized is not "locked": it does not
 // exist yet, so it is reported as absent rather than as a lock the PIN failed
-// to open.
+// to open. A barrier in an unknown state is reported as sealed.
 func (s *AppLockService) snapshot() lockSnapshot {
 	snap := lockSnapshot{appLocked: s.locked.Load()}
-	if s.barrierSvc != nil && s.barrierSvc.IsInitialized() {
+	if s.barrierStateError() != nil {
+		snap.barrierPresent = true
+		snap.barrierSealed = true
+	} else if s.barrierSvc != nil && s.barrierSvc.IsInitialized() {
 		snap.barrierPresent = true
 		snap.barrierSealed = !s.barrierSvc.IsUnsealed()
 	}

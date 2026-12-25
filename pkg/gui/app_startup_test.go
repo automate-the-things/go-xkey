@@ -49,6 +49,13 @@ func (b *logBuffer) Contains(s string) bool {
 	return strings.Contains(b.buf.String(), s)
 }
 
+// Count returns how often s was logged.
+func (b *logBuffer) Count(s string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return strings.Count(b.buf.String(), s)
+}
+
 // captureLog routes app's log into a buffer the test can read.
 func captureLog(app *App) *logBuffer {
 	logs := &logBuffer{}

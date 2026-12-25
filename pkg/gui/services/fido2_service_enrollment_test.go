@@ -17,7 +17,10 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -183,4 +186,87 @@ func TestFIDO2Service_StopReleasesTheEnrollmentTPM(t *testing.T) {
 
 	assert.Nil(t, svc.tpmEnroller)
 	assert.False(t, svc.GetBridgeStatus().Running)
+}
+
+// closeCountingEnroller counts how often it is closed.
+type closeCountingEnroller struct {
+	quoteOnlyEnroller
+	closed *atomic.Int32
+}
+
+func (e closeCountingEnroller) Close() error {
+	e.closed.Add(1)
+	return nil
+}
+
+// TestStartPhoneBridge_Concurrent starts the bridge twice while the first
+// start is still opening its TPM: only one of them may create a bridge.
+func TestStartPhoneBridge_Concurrent(t *testing.T) {
+	var opened, closed atomic.Int32
+	opening := make(chan struct{}, 2)
+	release := make(chan struct{})
+	orig := openPhoneBridgeTPM
+	openPhoneBridgeTPM = func(*pairing.TPMEnrollerConfig) (pairing.TPMEnrollerCloser, error) {
+		opened.Add(1)
+		opening <- struct{}{}
+		<-release
+		return closeCountingEnroller{closed: &closed}, nil
+	}
+	t.Cleanup(func() { openPhoneBridgeTPM = orig })
+
+	svc := NewFIDO2Service(nil)
+	svc.SetClientFunc(func() xkms.Client { return &mockCAClient{} })
+	svc.SetTPMEnrollment(true, "")
+
+	errs := make(chan error, 2)
+	go func() { errs <- svc.StartPhoneBridge() }()
+	<-opening
+	go func() { errs <- svc.StartPhoneBridge() }()
+	// The second start has to reach the lock before the first one ends.
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+
+	assert.ElementsMatch(t, []error{nil, ErrFIDO2BridgeRunning}, []error{<-errs, <-errs})
+	assert.Equal(t, int32(1), opened.Load(), "only one start may open the TPM")
+
+	require.NoError(t, svc.StopPhoneBridge())
+	assert.Equal(t, opened.Load(), closed.Load(), "every opened TPM must be closed")
+}
+
+// TestStopPhoneBridge_Concurrent stops the bridge from several goroutines
+// while the phone sends requests and the window reads the status.
+func TestStopPhoneBridge_Concurrent(t *testing.T) {
+	svc := NewFIDO2Service(nil)
+	svc.SetContext(t.Context())
+	svc.SetClientFunc(func() xkms.Client { return &mockCAClient{} })
+
+	for range 50 {
+		require.NoError(t, svc.StartPhoneBridge())
+		const stops = 4
+		errs := make(chan error, stops)
+		var wg sync.WaitGroup
+		for range stops {
+			wg.Go(func() { errs <- svc.StopPhoneBridge() })
+			wg.Go(func() {
+				_, err := svc.HandleBridgeRequest("remote.unknown", nil)
+				assert.Error(t, err)
+			})
+			wg.Go(func() {
+				status := svc.GetBridgeStatus()
+				assert.Equal(t, status.Running, !status.StartedAt.IsZero())
+			})
+		}
+		wg.Wait()
+		close(errs)
+
+		var stopped int
+		for err := range errs {
+			if err == nil {
+				stopped++
+				continue
+			}
+			require.ErrorIs(t, err, ErrFIDO2BridgeStopped)
+		}
+		require.Equal(t, 1, stopped, "exactly one stop ends the bridge")
+	}
 }
