@@ -15,6 +15,7 @@ package services
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -50,6 +51,66 @@ func newTestStaticPWService(t *testing.T) (*StaticPasswordService, staticpw.Stor
 	svc := NewStaticPasswordService(store)
 	svc.SetContext(context.Background())
 	return svc, store
+}
+
+// restoreRefusingStore is a staticpw.Store that refuses to add any entry whose
+// name is in refuse, and delegates everything else to the embedded store.
+type restoreRefusingStore struct {
+	staticpw.Store
+	refuse map[string]bool
+}
+
+func (s *restoreRefusingStore) Add(pw *staticpw.StaticPassword) error {
+	if s.refuse[pw.Name] {
+		return errors.New("store refused entry")
+	}
+	return s.Store.Add(pw)
+}
+
+func writeRestoreBackup(t *testing.T, entries []StaticPasswordEntry) string {
+	t.Helper()
+	data, err := json.Marshal(entries)
+	require.NoError(t, err)
+	filePath := filepath.Join(t.TempDir(), "restore.json")
+	require.NoError(t, os.WriteFile(filePath, data, 0600))
+	return filePath
+}
+
+func TestRestorePasswords_SameNameDifferentFolder(t *testing.T) {
+	svc, store := newTestStaticPWService(t)
+
+	filePath := writeRestoreBackup(t, []StaticPasswordEntry{
+		{Name: "shared", FolderPath: "work", Password: "work-pw"},
+		{Name: "shared", FolderPath: "home", Password: "home-pw"},
+	})
+
+	imported, err := svc.RestorePasswords(filePath, false, "", "")
+	require.NoError(t, err)
+	assert.Equal(t, 2, imported)
+
+	all, err := store.List()
+	require.NoError(t, err)
+	assert.Len(t, all, 2)
+}
+
+func TestRestorePasswords_StoreRefusesEntryReportsName(t *testing.T) {
+	backend := xkms.NewStorageMemory()
+	inner := newTestPasswordStore(t, backend)
+	store := &restoreRefusingStore{Store: inner, refuse: map[string]bool{"bad": true}}
+	svc := NewStaticPasswordService(store)
+	svc.SetContext(context.Background())
+
+	filePath := writeRestoreBackup(t, []StaticPasswordEntry{
+		{Name: "good", Password: "pw1"},
+		{Name: "bad", FolderPath: "ops", Password: "pw2"},
+	})
+
+	imported, err := svc.RestorePasswords(filePath, false, "", "")
+	require.Error(t, err, "a refused entry must not report a complete restore")
+	assert.ErrorIs(t, err, ErrRestoreFailed)
+	assert.Contains(t, err.Error(), "bad (folder ops)")
+	assert.NotContains(t, err.Error(), "good")
+	assert.Equal(t, 1, imported, "the entry that was added is still counted")
 }
 
 func TestNewStaticPasswordService(t *testing.T) {

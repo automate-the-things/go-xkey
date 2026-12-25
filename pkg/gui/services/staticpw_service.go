@@ -1460,23 +1460,30 @@ func (s *StaticPasswordService) RestorePasswords(filePath string, encrypted bool
 		return 0, ErrRestoreParseFailed
 	}
 
-	// Build a set of existing password names for dedup.
+	// Build a set of existing password identities for dedup. An entry is
+	// identified by its name and folder, case-insensitively
+	// (docs/password/engineering.md).
 	existing, err := s.store.List()
 	if err != nil {
 		return 0, err
 	}
-	existingNames := make(map[string]struct{}, len(existing))
+	restoreKey := func(folderPath, name string) string {
+		return strings.ToLower(folderPath) + "\x00" + strings.ToLower(name)
+	}
+	existingKeys := make(map[string]struct{}, len(existing))
 	for _, pw := range existing {
-		existingNames[pw.Name] = struct{}{}
+		existingKeys[restoreKey(pw.FolderPath, pw.Name)] = struct{}{}
 	}
 
 	imported := 0
+	var refused []string
 	for _, entry := range entries {
 		if entry.Name == "" {
 			continue
 		}
 		// Skip duplicates.
-		if _, exists := existingNames[entry.Name]; exists {
+		key := restoreKey(entry.FolderPath, entry.Name)
+		if _, exists := existingKeys[key]; exists {
 			continue
 		}
 
@@ -1500,10 +1507,20 @@ func (s *StaticPasswordService) RestorePasswords(filePath string, encrypted bool
 		}
 
 		if addErr := s.store.Add(pw); addErr != nil {
+			label := entry.Name
+			if entry.FolderPath != "" {
+				label = entry.Name + " (folder " + entry.FolderPath + ")"
+			}
+			refused = append(refused, label)
 			continue
 		}
-		existingNames[entry.Name] = struct{}{}
+		existingKeys[key] = struct{}{}
 		imported++
+	}
+
+	if len(refused) > 0 {
+		return imported, fmt.Errorf("%w: %d entries could not be added: %s",
+			ErrRestoreFailed, len(refused), strings.Join(refused, ", "))
 	}
 
 	return imported, nil
