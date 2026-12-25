@@ -19,24 +19,34 @@ import (
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rsa"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/http/httptrace"
+	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"text/tabwriter"
 	"time"
 
+	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
 	xkeytrust "github.com/automate-the-things/go-xkey/pkg/truststore"
+	"github.com/jeremyhahn/go-truststrap/pkg/dane"
+	noisebootstrap "github.com/jeremyhahn/go-truststrap/pkg/noiseproto/bootstrap"
+	"github.com/jeremyhahn/go-truststrap/pkg/spkipin"
+	"github.com/jeremyhahn/go-truststrap/pkg/truststrap"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	sdkembedded "github.com/jeremyhahn/go-xkms/sdk/go/transport/embedded"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
 	"github.com/spf13/cobra"
-	"github.com/spf13/viper"
 )
 
 // Trust command errors.
@@ -85,6 +95,23 @@ var (
 	// server_url that differs from the shared trust.bootstrap.server_url, which
 	// is the only one a bootstrap uses.
 	ErrTrustServerURLConflict = errors.New("trust: bootstrap method server URL differs from trust.bootstrap.server_url")
+
+	// ErrTrustServerURLNotHTTPS indicates that a server_url of the bootstrap
+	// settings is not an https URL with a host name.
+	ErrTrustServerURLNotHTTPS = errors.New("trust: bootstrap server URL must start with https:// and a host name")
+
+	// ErrTrustServerIdentity indicates that a bootstrap server did not prove
+	// the identity the settings pin: the SPKI pin, the TLSA record or the
+	// Noise static key.
+	ErrTrustServerIdentity = errors.New("trust: bootstrap server did not prove the configured identity, no further method was tried")
+
+	// ErrTrustUnencryptedRedirect indicates that a bootstrap server redirected
+	// to a URL that is not https.
+	ErrTrustUnencryptedRedirect = errors.New("trust: bootstrap server redirected to an unencrypted connection")
+
+	// ErrTrustInvalidBootstrapSettings indicates that a value of the
+	// trust.bootstrap section has the wrong type.
+	ErrTrustInvalidBootstrapSettings = errors.New("trust: invalid bootstrap settings")
 
 	// ErrTrustClassifyFailed indicates a certificate reclassification failed.
 	ErrTrustClassifyFailed = errors.New("trust: classify failed")
@@ -390,15 +417,29 @@ func init() {
 // directory, the same <dataDir>/trust the GUI opens.
 const trustDataSubdir = "trust"
 
+// trustSettings returns the trust section of the loaded configuration, or an
+// empty section when no configuration is loaded. Tests replace it.
+var trustSettings = func() xkeyconfig.TrustConfig {
+	if cfg := GetConfig(); cfg != nil {
+		return cfg.Trust
+	}
+	return xkeyconfig.TrustConfig{}
+}
+
 // trustStoreDir resolves the trust store directory. An explicit
-// trust.store_path config value wins; otherwise the store lives at
+// trust.store_path config value wins, where a relative path in the
+// configuration file starts from the directory of that file; otherwise the store lives at
 // <dataDir>/trust with the data directory resolved through the CLI's
 // single chain (featureDataDir), so XKEY_HOME, portable mode,
 // XKEY_DATA_DIR and `data_dir` all apply. Every opener of the store —
 // openTrustStore and the browser launcher — resolves through here so the
 // path is spelled exactly once.
 func trustStoreDir() (string, error) {
-	if storePath := viper.GetString("trust.store_path"); storePath != "" {
+	storePath, err := trustSettings().ResolveStorePath()
+	if err != nil {
+		return "", err
+	}
+	if storePath != "" {
 		return storePath, nil
 	}
 	return featureDataDir(trustDataSubdir)
@@ -1206,7 +1247,7 @@ func runTrustBootstrap(cmd *cobra.Command, args []string) (err error) {
 
 	fmt.Fprintf(os.Stderr, "Bootstrapping trust store...\n")
 
-	resp, err := bootstrap.Fetch(ctx, *autoCfg)
+	resp, server, err := fetchBootstrapBundle(ctx, autoCfg)
 	if err != nil {
 		return &SentinelCauseError{Sentinel: ErrTrustBootstrapFailed, Cause: err}
 	}
@@ -1217,7 +1258,7 @@ func runTrustBootstrap(cmd *cobra.Command, args []string) (err error) {
 	}
 
 	if resolveXKMSdURL() != "" {
-		return runTrustBootstrapXKMSd(ctx, cmd, resp.PEM, bootstrapServer(autoCfg))
+		return runTrustBootstrapXKMSd(ctx, cmd, resp.PEM, server)
 	}
 
 	store, err := openTrustStore()
@@ -1237,7 +1278,7 @@ func runTrustBootstrap(cmd *cobra.Command, args []string) (err error) {
 	// Report skips for the same reason `trust add` does: re-running a
 	// bootstrap against an already-trusted CA is the common case, and
 	// "imported: 0" on its own reads as a failure.
-	result, err := store.ImportPEM(resp.PEM, truststore.BootstrapImportOptions(bootstrapServer(autoCfg)))
+	result, err := store.ImportPEM(resp.PEM, truststore.BootstrapImportOptions(server))
 	if err != nil {
 		return &SentinelCauseError{Sentinel: ErrTrustAddFailed, Cause: err}
 	}
@@ -1282,19 +1323,147 @@ func runTrustBootstrapXKMSd(ctx context.Context, cmd *cobra.Command, pemData []b
 	return nil
 }
 
-// bootstrapServer names the server a bootstrap fetch reached, for the source
-// recorded on the imported certificates. Only the Noise mode can succeed
-// without a ServerURL, dialing its configured address instead.
-func bootstrapServer(cfg *bootstrap.Config) string {
-	if cfg.ServerURL == "" && cfg.Noise != nil {
+// defaultBootstrapOrder is the order of the methods when none is set, the one
+// bootstrap.ModeAuto takes from go-truststrap.
+var defaultBootstrapOrder = func() []bootstrap.Mode {
+	order := make([]bootstrap.Mode, len(truststrap.DefaultMethodOrder))
+	for i, method := range truststrap.DefaultMethodOrder {
+		order[i] = bootstrap.Mode(method)
+	}
+	return order
+}()
+
+// fetchBootstrapBundle tries the configured methods in order and returns the
+// first bundle and the server it came from.
+//
+// The loop over the methods is here and not in the SDK because one call of
+// bootstrap.ModeAuto does neither of two things the command needs: it does not
+// report which method succeeded, and it goes on to the next method after a
+// server that contradicts the configured identity. So ModeAuto runs once for
+// each method. The errors are those of one run over all methods.
+//
+// Two results end the bootstrap at once: a server that does not prove the
+// identity the settings pin, and a redirect to an unencrypted connection.
+func fetchBootstrapBundle(ctx context.Context, cfg *bootstrap.Config) (*bootstrap.CABundle, string, error) {
+	order := cfg.MethodOrder
+	if len(order) == 0 {
+		order = defaultBootstrapOrder
+	}
+	ctx, unencrypted := refuseUnencryptedHTTP(ctx)
+	var attempts []truststrap.AttemptError
+	for _, mode := range order {
+		single := *cfg
+		single.MethodOrder = []bootstrap.Mode{mode}
+		bundle, err := bootstrap.Fetch(ctx, single)
+		if unencrypted.Load() {
+			return nil, "", &DetailError{Err: ErrTrustUnencryptedRedirect, Detail: ": " + string(mode)}
+		}
+		if err == nil {
+			return bundle, bootstrapServer(cfg, mode), nil
+		}
+		if errors.Is(err, bootstrap.ErrModeNotConfigured) {
+			continue
+		}
+		var failed *truststrap.AggregateError
+		if !errors.As(err, &failed) {
+			return nil, "", err // ctx has ended
+		}
+		attempts = append(attempts, failed.Attempts...)
+		if slices.ContainsFunc(failed.Attempts, identityNotProven) {
+			return nil, "", &SentinelCauseError{Sentinel: ErrTrustServerIdentity, Cause: bootstrapAttemptsError(attempts)}
+		}
+	}
+	if len(attempts) == 0 {
+		return nil, "", bootstrap.ErrModeNotConfigured
+	}
+	return nil, "", bootstrapAttemptsError(attempts)
+}
+
+// bootstrapAttemptsError is the error bootstrap.ModeAuto returns when each of
+// attempts failed.
+func bootstrapAttemptsError(attempts []truststrap.AttemptError) error {
+	return &bootstrap.FetchError{
+		Mode:  bootstrap.ModeAuto,
+		Cause: &truststrap.AggregateError{Attempts: attempts},
+	}
+}
+
+// identityNotProven reports whether a method reached a server that does not
+// have the identity the settings pin, or cannot check it because the pin or
+// the key is malformed. No other method may then vouch for that server. A
+// server that cannot be reached is not such a case.
+//
+// Noise has no message for a wrong static key: the server cannot read the
+// first message and closes the connection. Every handshake that fails after
+// the connection was made therefore counts, unless it ran out of time.
+func identityNotProven(attempt truststrap.AttemptError) bool {
+	for _, identity := range []error{
+		spkipin.ErrSPKIPinMismatch, spkipin.ErrInvalidPinFormat,
+		dane.ErrTLSAVerificationFailed,
+		bootstrap.ErrSuiteKeyInvalid,
+	} {
+		if errors.Is(attempt.Err, identity) {
+			return true
+		}
+	}
+	if !errors.Is(attempt.Err, noisebootstrap.ErrHandshakeFailed) {
+		return false
+	}
+	var netErr net.Error
+	return !errors.As(attempt.Err, &netErr) || !netErr.Timeout()
+}
+
+// refuseUnencryptedHTTP returns a context whose HTTP requests send nothing
+// over an unencrypted connection, and a flag that is set when one was opened.
+// Every bootstrap URL is https, so only a redirect leads to one. The SDK
+// follows redirects and takes no HTTP client or redirect rule, and the
+// transport shows the connection only once it is open: the connection is made,
+// and closed before the request is written.
+func refuseUnencryptedHTTP(ctx context.Context) (context.Context, *atomic.Bool) {
+	unencrypted := new(atomic.Bool)
+	return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) {
+			if _, encrypted := info.Conn.(*tls.Conn); !encrypted {
+				unencrypted.Store(true)
+				_ = info.Conn.Close()
+			}
+		},
+	}), unencrypted
+}
+
+// bootstrapServer names the server mode connects to, for the source recorded
+// on the imported certificates. Noise dials its own address; every other mode
+// uses the shared server URL.
+func bootstrapServer(cfg *bootstrap.Config, mode bootstrap.Mode) string {
+	if mode == bootstrap.ModeNoise && cfg.Noise != nil {
 		return cfg.Noise.ServerAddr
 	}
 	return cfg.ServerURL
 }
 
-// buildBootstrapConfig constructs a bootstrap.Config from viper configuration
-// and command-line flags.
+// trimmedBootstrapSettings returns settings without the white space around
+// the values a method connects with. The bootstrap reads only this copy, so
+// one value enables a method, is checked, and is connected to.
+func trimmedBootstrapSettings(settings xkeyconfig.TrustBootstrapConfig) xkeyconfig.TrustBootstrapConfig {
+	for _, value := range []*string{
+		&settings.ServerURL,
+		&settings.DANE.ServerURL, &settings.DANE.Hostname, &settings.DANE.DNSServer,
+		&settings.Noise.ServerAddr, &settings.Noise.ServerKey,
+		&settings.SPKI.ServerURL, &settings.SPKI.PinSHA256,
+		&settings.Direct.ServerURL,
+	} {
+		*value = strings.TrimSpace(*value)
+	}
+	return settings
+}
+
+// buildBootstrapConfig constructs a bootstrap.Config from the trust.bootstrap
+// section of the loaded configuration and command-line flags.
 func buildBootstrapConfig(cmd *cobra.Command) (*bootstrap.Config, error) {
+	settings := trimmedBootstrapSettings(trustSettings().Bootstrap)
+	if err := settings.DecodeError(); err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrTrustInvalidBootstrapSettings, Cause: err}
+	}
 	cfg := &bootstrap.Config{Mode: bootstrap.ModeAuto}
 
 	// Determine method order from flag or config.
@@ -1305,21 +1474,17 @@ func buildBootstrapConfig(cmd *cobra.Command) (*bootstrap.Config, error) {
 			return nil, parseErr
 		}
 		cfg.MethodOrder = order
-	} else {
-		configMethods := viper.GetStringSlice("trust.bootstrap.method_order")
-		if len(configMethods) > 0 {
-			order, parseErr := parseMethodOrder(configMethods)
-			if parseErr != nil {
-				return nil, parseErr
-			}
-			cfg.MethodOrder = order
+	} else if len(settings.MethodOrder) > 0 {
+		order, parseErr := parseMethodOrder(settings.MethodOrder)
+		if parseErr != nil {
+			return nil, parseErr
 		}
+		cfg.MethodOrder = order
 	}
 
 	// Per-method timeout.
-	perMethodStr := viper.GetString("trust.bootstrap.per_method_timeout")
-	if perMethodStr != "" {
-		d, parseErr := time.ParseDuration(perMethodStr)
+	if settings.PerMethodTimeout != "" {
+		d, parseErr := time.ParseDuration(settings.PerMethodTimeout)
 		if parseErr != nil {
 			return nil, &SentinelCauseError{
 				Sentinel: ErrTrustInvalidPerMethodTimeout,
@@ -1330,34 +1495,30 @@ func buildBootstrapConfig(cmd *cobra.Command) (*bootstrap.Config, error) {
 	}
 
 	// DANE configuration.
-	daneServerURL := viper.GetString("trust.bootstrap.dane.server_url")
-	if daneServerURL != "" {
+	if settings.DANE.ServerURL != "" {
 		cfg.DANE = &bootstrap.DANEConfig{
-			Hostname:  viper.GetString("trust.bootstrap.dane.hostname"),
-			DNSServer: viper.GetString("trust.bootstrap.dane.dns_server"),
+			Hostname:  settings.DANE.Hostname,
+			DNSServer: settings.DANE.DNSServer,
 		}
 	}
 
 	// Noise configuration.
-	noiseServerAddr := viper.GetString("trust.bootstrap.noise.server_addr")
-	if noiseServerAddr != "" {
+	if settings.Noise.ServerAddr != "" {
 		cfg.Noise = &bootstrap.NoiseConfig{
-			ServerAddr:      noiseServerAddr,
-			ServerStaticKey: viper.GetString("trust.bootstrap.noise.server_key"),
+			ServerAddr:      settings.Noise.ServerAddr,
+			ServerStaticKey: settings.Noise.ServerKey,
 		}
 	}
 
 	// SPKI configuration.
-	spkiServerURL := viper.GetString("trust.bootstrap.spki.server_url")
-	if spkiServerURL != "" {
+	if settings.SPKI.ServerURL != "" {
 		cfg.SPKI = &bootstrap.SPKIConfig{
-			Pin: viper.GetString("trust.bootstrap.spki.pin_sha256"),
+			Pin: settings.SPKI.PinSHA256,
 		}
 	}
 
 	// Direct configuration.
-	directServerURL := viper.GetString("trust.bootstrap.direct.server_url")
-	if directServerURL != "" {
+	if settings.Direct.ServerURL != "" {
 		cfg.Direct = &bootstrap.DirectConfig{}
 	}
 
@@ -1365,32 +1526,55 @@ func buildBootstrapConfig(cmd *cobra.Command) (*bootstrap.Config, error) {
 	// bootstraps the same xkms server). It must be set explicitly at
 	// trust.bootstrap.server_url; bootstrap.Fetch returns
 	// bootstrap.ErrServerURLRequired if it is empty.
-	cfg.ServerURL = viper.GetString("trust.bootstrap.server_url")
-	if err := checkMethodServerURLs(cfg.ServerURL); err != nil {
+	cfg.ServerURL = settings.ServerURL
+	if err := checkServerURLs(&settings); err != nil {
+		return nil, err
+	}
+	if err := checkMethodServerURLs(&settings); err != nil {
 		return nil, err
 	}
 
 	return cfg, nil
 }
 
+// checkServerURLs refuses every server_url that is set and is not an https URL
+// with a host name. url.Parse accepts https:/host and https:host, which name
+// no host, so the scheme alone does not show that the URL is one. The direct method relies on the web PKI to authenticate the
+// server, so the bundle must not travel over anything else. The error names
+// the setting and leaves out the URL, which can hold credentials.
+func checkServerURLs(settings *xkeyconfig.TrustBootstrapConfig) error {
+	for _, setting := range []struct{ key, url string }{
+		{"trust.bootstrap.server_url", settings.ServerURL},
+		{"trust.bootstrap.dane.server_url", settings.DANE.ServerURL},
+		{"trust.bootstrap.spki.server_url", settings.SPKI.ServerURL},
+		{"trust.bootstrap.direct.server_url", settings.Direct.ServerURL},
+	} {
+		if setting.url == "" {
+			continue
+		}
+		parsed, err := url.Parse(setting.url)
+		if err != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.Hostname() == "" {
+			return &DetailError{Err: ErrTrustServerURLNotHTTPS, Detail: ": " + setting.key}
+		}
+	}
+	return nil
+}
+
 // checkMethodServerURLs refuses a method's server_url that differs from the
 // shared one, because the bootstrap would ignore it. The URLs are compared as
-// strings, without surrounding white space. When shared is empty there is
-// nothing to compare with, and bootstrap.Fetch reports the missing URL. The
+// strings. When shared is empty there is nothing to compare with, and bootstrap.Fetch reports the missing URL. The
 // error names the setting and leaves out the URLs, which can hold credentials.
-func checkMethodServerURLs(shared string) error {
-	shared = strings.TrimSpace(shared)
-	if shared == "" {
+func checkMethodServerURLs(settings *xkeyconfig.TrustBootstrapConfig) error {
+	if settings.ServerURL == "" {
 		return nil
 	}
-	for _, key := range []string{
-		"trust.bootstrap.dane.server_url",
-		"trust.bootstrap.spki.server_url",
-		"trust.bootstrap.direct.server_url",
+	for _, method := range []struct{ key, url string }{
+		{"trust.bootstrap.dane.server_url", settings.DANE.ServerURL},
+		{"trust.bootstrap.spki.server_url", settings.SPKI.ServerURL},
+		{"trust.bootstrap.direct.server_url", settings.Direct.ServerURL},
 	} {
-		methodURL := strings.TrimSpace(viper.GetString(key))
-		if methodURL != "" && methodURL != shared {
-			return &DetailError{Err: ErrTrustServerURLConflict, Detail: ": " + key}
+		if method.url != "" && method.url != settings.ServerURL {
+			return &DetailError{Err: ErrTrustServerURLConflict, Detail: ": " + method.key}
 		}
 	}
 	return nil

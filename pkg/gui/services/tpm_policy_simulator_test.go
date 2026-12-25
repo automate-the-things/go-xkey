@@ -733,6 +733,420 @@ func TestSealService_StoredThenFailedSave(t *testing.T) {
 	}
 }
 
+// newSimBlob seals a blob whose object is on the simulator, in a store whose
+// faults the caller sets. UnsealData of it goes to the simulator too.
+func newSimBlob(t *testing.T, local *localtpm.Policies, policies *TPMPolicyService) (*SealService, *faultyBackend, *SealedBlobEntry) {
+	t.Helper()
+	var object string
+	client := simSealClient(local, &object)
+	client.unsealFn = func(ctx context.Context, req *transport.UnsealRequest) (*transport.UnsealResponse, error) {
+		data, err := local.UnsealObject(ctx, req.KeyID)
+		if err != nil {
+			return nil, err
+		}
+		return &transport.UnsealResponse{Plaintext: data}, nil
+	}
+	seal, backend := newFaultySealService(t)
+	seal.SetLocalClient(client)
+	seal.SetTPMPolicyService(policies)
+	entry, err := seal.SealData(validSealRequest())
+	require.NoError(t, err)
+	require.Equal(t, sealedObjectPrefix+entry.ID, object)
+	return seal, backend, entry
+}
+
+func TestSealService_DeleteBlob_FailedRecordRemovalKeepsTheBlobUsable(t *testing.T) {
+	_, local, policies := openSimLocal(t)
+	seal, backend, entry := newSimBlob(t, local, policies)
+
+	backend.deleteErr = errSealTestStorage
+	err := seal.DeleteBlob(entry.ID)
+	assert.ErrorIs(t, err, errSealTestStorage)
+	assert.NotErrorIs(t, err, ErrSealObjectLeft, "the record still refers to the object")
+	data, err := seal.UnsealData(entry.ID, "")
+	require.NoError(t, err)
+	assert.Equal(t, validSealRequest().Data, data)
+
+	backend.deleteErr = nil
+	require.NoError(t, seal.DeleteBlob(entry.ID))
+	assertNoSimObject(t, local, sealedObjectPrefix+entry.ID)
+}
+
+func TestSealService_DeleteBlob_ObjectAfterItsRecordIsGone(t *testing.T) {
+	tests := map[string]struct {
+		fault func(b *faultyBackend, cancel func())
+		left  bool
+	}{
+		"removed by another process": {fault: func(b *faultyBackend, _ func()) {
+			b.onDeleted = func() error { return xkms.ErrStorageNotFound }
+		}},
+		"storage reports an error": {left: true, fault: func(b *faultyBackend, cancel func()) {
+			b.onDeleted = func() error { cancel(); return errSealTestStorage }
+		}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, local, policies := openSimLocal(t)
+			seal, backend, entry := newSimBlob(t, local, policies)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			seal.SetContext(ctx)
+			tt.fault(backend, cancel)
+			object := sealedObjectPrefix + entry.ID
+
+			err := seal.DeleteBlob(entry.ID)
+			if !tt.left {
+				assert.NoError(t, err)
+				assertNoSimObject(t, local, object)
+				return
+			}
+			assert.ErrorIs(t, err, ErrSealObjectLeft)
+			assert.ErrorIs(t, err, errSealTestStorage)
+			assert.ErrorContains(t, err, object)
+			_, err = local.UnsealObject(context.Background(), object)
+			assert.NoError(t, err, "the object is kept for a record that can come back")
+		})
+	}
+}
+
+// A record file whose removal is not durable can come back, so a rollback
+// keeps the object of it and names it.
+func TestSealService_DiscardUnsavedKeepsTheObjectAfterAFailedDirectorySync(t *testing.T) {
+	_, local, policies := openSimLocal(t)
+	seal, _, entry := newSimBlob(t, local, policies)
+	seal.SetBackend(nil, "")
+	require.NoError(t, seal.saveBlob(localTestBlob(entry.ID)))
+	seal.syncDir = func(string) error { return errSealTestStorage }
+
+	object := sealedObjectPrefix + entry.ID
+	err := seal.discardUnsaved(context.Background(), entry.ID)
+	assert.ErrorIs(t, err, ErrSealObjectLeft)
+	assert.ErrorIs(t, err, errSealTestStorage)
+	assert.ErrorContains(t, err, object)
+	_, err = local.UnsealObject(context.Background(), object)
+	assert.NoError(t, err)
+}
+
+// The same holds for a file that is already gone when the rollback starts.
+func TestSealService_DiscardUnsavedFlushesTheDirectoryOfAMissingRecord(t *testing.T) {
+	_, local, policies := openSimLocal(t)
+	seal, _, entry := newSimBlob(t, local, policies)
+	seal.SetBackend(nil, "")
+	object := sealedObjectPrefix + entry.ID
+
+	seal.syncDir = func(string) error { return errSealTestStorage }
+	err := seal.discardUnsaved(context.Background(), entry.ID)
+	assert.ErrorIs(t, err, ErrSealObjectLeft)
+	assert.ErrorIs(t, err, errSealTestStorage)
+	assert.ErrorContains(t, err, object)
+	_, err = local.UnsealObject(context.Background(), object)
+	assert.NoError(t, err)
+
+	seal.syncDir = syncDirectory
+	require.NoError(t, seal.discardUnsaved(context.Background(), entry.ID))
+	assertNoSimObject(t, local, object)
+}
+
+func TestAutoUnsealService_Disable_KeepsTheConfigOfABlobThatStays(t *testing.T) {
+	_, local, policies := openSimLocal(t)
+	seal, backend, entry := newSimBlob(t, local, policies)
+	errAudit := errors.New("test audit fault")
+	seal.SetAuditLogger(&failingSealAuditLogger{err: errAudit})
+	backend.deleteErr = errSealTestStorage
+
+	auto := NewAutoUnsealService(seal, NewStorageService())
+	auto.SetConfigFunc(func() *GUIConfigData { return testConfigDataWithAutoUnseal(entry.ID) })
+	auto.SetConfigSaveFunc(func(*GUIConfigData) error {
+		t.Error("the configuration of a blob that stays is kept")
+		return nil
+	})
+
+	err := auto.Disable()
+	assert.ErrorIs(t, err, errSealTestStorage)
+	assert.ErrorIs(t, err, errAudit)
+	seal.SetAuditLogger(&sealCoverageAuditLogger{})
+	data, err := seal.UnsealData(entry.ID, "")
+	require.NoError(t, err, "the kept configuration still unseals")
+	assert.Equal(t, validSealRequest().Data, data)
+}
+
+// newSimFileBlob is newSimBlob for a blob under the named policy "boot" whose
+// record is a file.
+func newSimFileBlob(t *testing.T, local *localtpm.Policies, policies *TPMPolicyService) (*SealService, *SealedBlobEntry) {
+	t.Helper()
+	_, err := policies.CreatePolicy("boot", "", pcrBranches(simPCR), false, "")
+	require.NoError(t, err)
+	var object string
+	seal := NewSealService(t.TempDir())
+	seal.SetContext(context.Background())
+	seal.SetLocalClient(simSealClient(local, &object))
+	seal.SetTPMPolicyService(policies)
+	req := validSealRequest()
+	req.TPMPolicy = "boot"
+	entry, err := seal.SealData(req)
+	require.NoError(t, err)
+	require.Equal(t, sealedObjectPrefix+entry.ID, object)
+	return seal, entry
+}
+
+// The first attempt removes the record but cannot make that durable, so it
+// keeps the object. A later one, which finds no record, removes the object.
+func TestAutoUnsealService_Disable_FinishesTheCleanUpOfTheObject(t *testing.T) {
+	_, local, policies := openSimLocal(t)
+	seal, entry := newSimFileBlob(t, local, policies)
+	object := sealedObjectPrefix + entry.ID
+	auto, app := newAutoUnsealAppSvc(seal, testConfigDataWithAutoUnseal(entry.ID), func() error { return nil })
+
+	seal.syncDir = func(string) error { return errSealTestStorage }
+	for _, attempt := range []string{"record removed", "record already gone"} {
+		err := auto.Disable()
+		assert.ErrorIs(t, err, errSealTestStorage, attempt)
+		assert.ErrorIs(t, err, ErrSealObjectLeft, attempt)
+		assert.ErrorContains(t, err, object, attempt)
+		assert.Equal(t, entry.ID, app.GetConfig().AutoUnsealBlobID, attempt)
+		_, err = local.UnsealObject(context.Background(), object)
+		assert.NoError(t, err, attempt)
+	}
+
+	seal.syncDir = syncDirectory
+	require.NoError(t, auto.Disable())
+	assert.Empty(t, app.GetConfig().AutoUnsealBlobID)
+	assertNoSimObject(t, local, object)
+	assert.NoError(t, policies.DeletePolicy("boot", ""), "nothing is assigned to the policy")
+	assert.ErrorIs(t, seal.DeleteBlob(entry.ID), ErrSealBlobNotFound, "nothing is left to delete")
+}
+
+// After a restart nothing remembers the first attempt, so the object that has
+// no record is reported and not removed.
+func TestAutoUnsealService_Disable_ReportsAnObjectWithoutARecordAfterARestart(t *testing.T) {
+	_, local, policies := openSimLocal(t)
+	seal, entry := newSimFileBlob(t, local, policies)
+	object := sealedObjectPrefix + entry.ID
+	seal.syncDir = func(string) error { return errSealTestStorage }
+	require.ErrorIs(t, seal.DeleteBlob(entry.ID), errSealTestStorage)
+
+	restarted := NewSealService(seal.storageDir)
+	restarted.SetContext(context.Background())
+	restarted.SetTPMPolicyService(policies)
+	auto, app := newAutoUnsealAppSvc(restarted, testConfigDataWithAutoUnseal(entry.ID), func() error { return nil })
+	err := auto.Disable()
+	assert.ErrorIs(t, err, ErrSealObjectLeft)
+	assert.ErrorIs(t, err, errSealRecordGone)
+	assert.ErrorContains(t, err, object)
+	assert.Empty(t, app.GetConfig().AutoUnsealBlobID)
+	_, err = local.UnsealObject(context.Background(), object)
+	assert.NoError(t, err)
+}
+
+// A policy service that cannot answer does not count as "no object".
+func TestSealService_DeleteBlob_UnknownObjectWithoutARecord(t *testing.T) {
+	sim := openSimTPM(t)
+	accessor := NewTPMAccessor(func() xkms.TrustedPlatformModule { return sim.tpm })
+	local, err := localtpm.Open(localtpm.Params{
+		TPM:       sim.tpm,
+		Keys:      sim.keys,
+		DataDir:   t.TempDir(),
+		OpenStore: func(string) (xkms.StorageBackend, error) { return xkms.NewStorageMemory(), nil },
+		Lock:      accessor.Lock,
+		Logger:    simQuietLogger,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, local.Close()) })
+	policies := NewTPMPolicyService()
+	policies.SetLocal(local)
+	seal, _ := newFaultySealService(t)
+	seal.SetTPMPolicyService(policies)
+	assert.ErrorIs(t, seal.DeleteBlob("never-sealed"), ErrSealBlobNotFound)
+
+	accessor.Shutdown()
+	err = seal.DeleteBlob("never-sealed")
+	assert.ErrorIs(t, err, ErrTPMShuttingDown)
+	assert.ErrorIs(t, err, ErrSealObjectLeft)
+	assert.ErrorContains(t, err, "may remain")
+}
+
+// The record is removed for good, but its object is not: deleting the blob
+// again removes the object.
+func TestSealService_DeleteBlob_RetriesTheObjectAlone(t *testing.T) {
+	_, local, policies := openSimLocal(t)
+	seal, _, entry := newSimBlob(t, local, policies)
+	seal.SetTPMPolicyService(nil)
+	for _, attempt := range []string{"record and object", "object alone"} {
+		err := seal.DeleteBlob(entry.ID)
+		assert.ErrorIs(t, err, ErrTPMPolicyUnavailable, attempt)
+		assert.ErrorContains(t, err, sealedObjectPrefix+entry.ID, attempt)
+	}
+
+	seal.SetTPMPolicyService(policies)
+	require.NoError(t, seal.DeleteBlob(entry.ID))
+	assertNoSimObject(t, local, sealedObjectPrefix+entry.ID)
+}
+
+// A "not found" of a backend that reported an error for the removal does not
+// say that the record cannot come back, so the object and the settings stay
+// until the store of the record has confirmed it, also if the service has
+// another store by then.
+func TestAutoUnsealService_Disable_KeepsTheObjectUntilTheStoreConfirms(t *testing.T) {
+	for name, moved := range map[string]bool{"same store": false, "another store": true} {
+		t.Run(name, func(t *testing.T) {
+			_, local, policies := openSimLocal(t)
+			seal, backend, entry := newSimBlob(t, local, policies)
+			object := sealedObjectPrefix + entry.ID
+			auto, app := newAutoUnsealAppSvc(seal, testConfigDataWithAutoUnseal(entry.ID), func() error { return nil })
+
+			backend.onDeleted = func() error { return errSealTestStorage }
+			for _, attempt := range []string{"record out of view", "record not found"} {
+				err := auto.Disable()
+				assert.ErrorIs(t, err, errSealTestStorage, attempt)
+				assert.ErrorIs(t, err, ErrSealObjectLeft, attempt)
+				assert.ErrorContains(t, err, object, attempt)
+				assert.Equal(t, entry.ID, app.GetConfig().AutoUnsealBlobID, attempt)
+				_, err = local.UnsealObject(context.Background(), object)
+				assert.NoError(t, err, attempt)
+				if moved {
+					seal.SetBackend(xkms.NewStorageMemory(), "sealed/")
+				}
+			}
+
+			backend.onDeleted = nil
+			require.NoError(t, auto.Disable())
+			assert.Empty(t, app.GetConfig().AutoUnsealBlobID)
+			assertNoSimObject(t, local, object)
+			exists, err := backend.Exists(context.Background(), "sealed/"+entry.ID)
+			require.NoError(t, err)
+			assert.False(t, exists)
+		})
+	}
+}
+
+// What a failed SealData could not clean up is removed by DeleteBlob, once the
+// TPM service or the storage is back.
+func TestSealService_DeleteBlob_FinishesTheCleanUpOfAFailedSeal(t *testing.T) {
+	tests := map[string]struct {
+		// fault runs once the object is sealed, onPut when its record is stored.
+		fault func(b *faultyBackend, policies *TPMPolicyService)
+		onPut func(b *faultyBackend, policies *TPMPolicyService, key string)
+	}{
+		"no TPM service after a failed save": {
+			fault: func(b *faultyBackend, _ *TPMPolicyService) { b.storedErr = errSealTestStorage },
+			onPut: func(_ *faultyBackend, policies *TPMPolicyService, _ string) { policies.SetLocal(nil) },
+		},
+		"unconfirmed removal of the record": {
+			fault: func(b *faultyBackend, _ *TPMPolicyService) {
+				b.storedErr = errSealTestStorage
+				b.onDeleted = func() error { return errSealTestStorage }
+			},
+		},
+		"record cannot be read": {
+			fault: func(b *faultyBackend, _ *TPMPolicyService) { b.putErr = errSealTestStorage },
+			onPut: func(b *faultyBackend, _ *TPMPolicyService, key string) { b.getErr[key] = errSealTestStorage },
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, local, policies := openSimLocal(t)
+			var object string
+			client := simSealClient(local, &object)
+			sealObject := client.sealFn
+			seal, backend := newFaultySealService(t)
+			client.sealFn = func(ctx context.Context, req *transport.SealRequest) (*transport.SealResponse, error) {
+				resp, err := sealObject(ctx, req)
+				tt.fault(backend, policies)
+				return resp, err
+			}
+			if tt.onPut != nil {
+				backend.onPut = func(key string) { tt.onPut(backend, policies, key) }
+			}
+			seal.SetLocalClient(client)
+			seal.SetTPMPolicyService(policies)
+
+			_, err := seal.SealData(validSealRequest())
+			assert.ErrorIs(t, err, ErrSealObjectLeft)
+			require.NotEmpty(t, object)
+			assert.ErrorContains(t, err, object)
+			_, err = local.UnsealObject(context.Background(), object)
+			require.NoError(t, err)
+
+			policies.SetLocal(local)
+			backend.onPut, backend.onDeleted, backend.putErr, backend.storedErr = nil, nil, nil, nil
+			clear(backend.getErr)
+			id := object[len(sealedObjectPrefix):]
+			require.NoError(t, seal.DeleteBlob(id))
+			assertNoSimObject(t, local, object)
+			assert.ErrorIs(t, seal.DeleteBlob(id), ErrSealBlobNotFound, "nothing is left to delete")
+		})
+	}
+}
+
+// An object that cannot be assigned to its policy is removed. If that fails
+// too, DeleteBlob removes it later, although it never had a record.
+func TestSealService_DeleteBlob_FinishesTheCleanUpOfAFailedAssignment(t *testing.T) {
+	sim, local, policies := openSimLocal(t)
+	_, err := policies.CreatePolicy("boot", "", pcrBranches(simPCR), false, "")
+	require.NoError(t, err)
+
+	var object string
+	client := simSealClient(local, &object)
+	sealObject := client.sealFn
+	client.sealFn = func(ctx context.Context, req *transport.SealRequest) (*transport.SealResponse, error) {
+		resp, err := sealObject(ctx, req)
+		// From here on the TPM service is a closed one.
+		closed, openErr := localtpm.Open(localtpm.Params{
+			TPM:       sim.tpm,
+			Keys:      sim.keys,
+			DataDir:   t.TempDir(),
+			OpenStore: func(string) (xkms.StorageBackend, error) { return xkms.NewStorageMemory(), nil },
+			Logger:    simQuietLogger,
+		})
+		require.NoError(t, openErr)
+		require.NoError(t, closed.Close())
+		policies.SetLocal(closed)
+		return resp, err
+	}
+	seal, _ := newFaultySealService(t)
+	seal.SetLocalClient(client)
+	seal.SetTPMPolicyService(policies)
+	req := validSealRequest()
+	req.TPMPolicy = "boot"
+	_, err = seal.SealData(req)
+	assert.ErrorIs(t, err, ErrSealObjectLeft)
+	require.NotEmpty(t, object)
+	assert.ErrorContains(t, err, object)
+
+	policies.SetLocal(local)
+	id := object[len(sealedObjectPrefix):]
+	require.NoError(t, seal.DeleteBlob(id))
+	assertNoSimObject(t, local, object)
+	assert.ErrorIs(t, seal.DeleteBlob(id), ErrSealBlobNotFound, "nothing is left to delete")
+	assert.NoError(t, policies.DeletePolicy("boot", ""))
+}
+
+// Shutdown takes the local TPM service away while a deletion looks for an
+// object.
+func TestSealService_DeleteBlob_TPMServiceGoesAway(t *testing.T) {
+	_, local, policies := openSimLocal(t)
+	seal, _ := newFaultySealService(t)
+	seal.SetTPMPolicyService(policies)
+
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				policies.SetLocal(nil)
+				policies.SetLocal(local)
+			}
+		}
+	}()
+	defer func() { close(stop); <-stopped }()
+	for range 5000 {
+		require.ErrorIs(t, seal.DeleteBlob("never-sealed"), ErrSealBlobNotFound)
+	}
+}
+
 // shutdownBackend shuts the TPM accessor down when a record is stored, and
 // fails to store it.
 type shutdownBackend struct {

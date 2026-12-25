@@ -84,9 +84,11 @@ SOPINRecorded   bool   `json:"so_pin_recorded"`    // quick setup: operator reco
    acknowledgement gate. A missing SO PIN reports `ErrSetupSOPINRequired`,
    never `ErrSetupSOPINNotRecorded`.
 6. Steps 5 → 6 → 7 are ordered: barrier (built-in encryption), then data
-   directory, then password store. PIN calls that fail at step 2 because the
+   directory, then password store. PIN calls that fail at step 4 because the
    PIN manager does not exist yet are retried at step 6, after the data
-   directory is initialized.
+   directory is initialized. When the barrier of an earlier run exists, step 4
+   sets no PIN; they are set at step 6. Steps 6 and 7 run only when the
+   barrier is open.
 7. **A failed barrier attempt never persists `barrier_strategy: tpm2` on a
    build/host with no usable TPM sealer.** When `ApplySetup`'s barrier step
    fails, the config-commit switch persists `choices.SealerBackend` so the
@@ -119,7 +121,7 @@ All declared in `errors.go`, all typed values, all prefixed `setup_wizard:`.
 | Error | When |
 |---|---|
 | `ErrSetupWizardPINServiceRequired` | `NewSetupWizardService` called with a nil `pinSvc` |
-| `ErrSetupAlreadyComplete` | `setup_complete` already true |
+| `ErrSetupAlreadyComplete` | `setup_complete` already true, in `ApplySetup` and in user onboarding |
 | `ErrSetupInvalidMode` | mode not `standalone`, `server`, `both` |
 | `ErrSetupStorageFailed` | config functions missing, or config nil |
 | `ErrSetupSOPINRequired` | empty SO PIN |
@@ -134,11 +136,23 @@ All declared in `errors.go`, all typed values, all prefixed `setup_wizard:`.
 | `ErrSetupSealStrategyUnavailable` | a failed barrier attempt requested `tpm2` and no usable TPM sealer is wired in on this build/host; the config write for `barrier_strategy` is skipped |
 | `ErrSetupTPMProvisioningFailed` / `*SetupTPMProvisionError` | `ApplySetup` or `ApplySOProvisioning` on a host with a TPM, and `TPMService.Install` (step `TPM key provisioning`) or `InitializePlatformKeyStore` (step `platform key store initialization`) failed; also no TPM on the host when `tpm2` or `RequireTPM` was asked for (cause `ErrTPMNotAvailable`). Returned as `(nil, err)` before any xkey state is written, except after an explicit Passphrase choice without `RequireTPM`, which goes on with a warning |
 
-Step failures inside `ApplySetup` after TPM provisioning are soft: they land
-in `SetupResult.Warnings` or `SetupResult.Errors` with `Success` false, and
-the method still returns the result. The pre-flight checks above and a TPM
-provisioning failure (`*SetupTPMProvisionError`, steps 1 and 2) return an
-error.
+Unexported errors cover the state of an earlier run:
+
+| Error | When |
+|---|---|
+| `errSetupStoragePassword` | the encrypted volume exists and the storage passphrase does not open it |
+| `errSetupStorageOtherMount` | another file system is mounted at the xKey home, and a volume exists or was chosen |
+| `errSetupStorageNotOpen` | the volume exists but is not mounted after it was opened or created |
+| `errSetupStorageLocked` | user onboarding while the volume is locked |
+| `errSetupStorageInUse` | a new volume was chosen after a run in the same process created the barrier without one |
+| `errSetupUserPINDiffers`, `errSetupSOPINDiffers` | another User PIN, or in SO provisioning another SO PIN, is already set |
+
+Step failures inside `ApplySetup` after TPM provisioning land in
+`SetupResult.Warnings`, or in `SetupResult.Errors` with `Success` false, and
+the method still returns the result. A User PIN that differs from the one that
+is set ends the run at once. The pre-flight checks above, storage of an
+earlier run that cannot be opened, and a TPM provisioning failure
+(`*SetupTPMProvisionError`, steps 1 and 2) return an error.
 
 ## Configuration
 
@@ -181,9 +195,9 @@ the strategy it has resolved (see item 6 above).
 | Event | Payload | When |
 |---|---|---|
 | `setup:progress` | `{step, total_steps, label}` | before each step; totals are 9 / 7 / 4 for `ApplySetup`, `ApplySOProvisioning`, `ApplyUserOnboarding` |
-| `setup:completed` | `{mode, storage_created, master_password_set, tpm_sealed_passwords, user_pin_set, so_pin_set, barrier_initialized, barrier_strategy}` | end of `ApplySetup` |
-| `setup:so_provisioned` | `{organization_name, policy_version}` | end of `ApplySOProvisioning` |
-| `setup:user_onboarded` | `{barrier_initialized, barrier_strategy}` | end of `ApplyUserOnboarding` |
+| `setup:completed` | `{mode, storage_created, master_password_set, tpm_sealed_passwords, user_pin_set, so_pin_set, barrier_initialized, barrier_strategy}` | after an `ApplySetup` that succeeded, with the configuration saved |
+| `setup:so_provisioned` | `{organization_name, policy_version}` | after an `ApplySOProvisioning` that succeeded, with the policy HMAC written |
+| `setup:user_onboarded` | `{barrier_initialized, barrier_strategy}` | after an `ApplyUserOnboarding` that succeeded, with the configuration saved |
 | `setup:skipped` | `{reason}` | `SkipSetup`, and `FactoryReset` with reason `factory reset performed` |
 
 ## Tests
@@ -214,6 +228,7 @@ allow several minutes). The SO PIN contract lives in
 | `TestSetupTPMProvisioning_NoTPM` | a host without a TPM: setup goes on with one warning, unless `tpm2` or `RequireTPM` was asked for |
 | `TestSetupTPMProvisioning_ExplicitPassphrase` | a failing TPM after the user chose the passphrase barrier: setup completes with one warning; an empty choice, or `RequireTPM`, still stops |
 | `TestSetupTPMProvisioning_Success` | the arguments each flow passes, and that provisioning runs before the PINs and the barrier |
+| `TestSetupCompletion_*` (`setup_wizard_completion_test.go`) | setup is reported complete only when it succeeded, and a run after a failed one uses the volume, barrier and PINs that exist |
 | `TestBarrierStrategyForSealer` | the seal feature's `software` sealer maps to the barrier's `passphrase` strategy; every other ID is unchanged |
 
 Mutation checks: reinstating the `SO PIN` store

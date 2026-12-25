@@ -142,7 +142,7 @@ persists state resolves the data directory through one chain in
 
 | Priority | Source | Notes |
 |----------|--------|-------|
-| 1 | The group's `--data-dir` flag | Only `pin`, `barrier`, `secret-service`, `acme enroll` and `acme endorse` expose one (`pin.go:140`, `barrier.go:110`, `secret_service.go:98`, `acme_enroll.go:296`, `acme_endorse.go:67`). |
+| 1 | The group's `--data-dir` flag | Only `pin`, `barrier`, `secret-service`, `acme enroll` and `acme endorse` expose one (`pin.go`, `barrier.go`, `secret_service.go`, `acme_enroll.go`, `acme_endorse.go` in `cmd/xkey/cmd`). |
 | 2 | `XKEY_DATA_DIR` env var | Used as given (cleaned), whether or not it exists. |
 | 3 | `Home.DataDir()` | `<root>/data` under the home resolved by the order above. |
 
@@ -174,6 +174,12 @@ the data directory: the config file has no `data_dir` key, and only
 A test in the CLI package (`TestNoAdHocDataDirLiterals`, `cmd/xkey/cmd/datadir_adoption_test.go:724`) fails the build
 if any command source outside `datadir.go` spells the data directory by
 hand.
+
+The TPM settings in a config file do not treat an unreachable file as a missing
+one. Only a file that does not exist gives the defaults. A file that exists but
+cannot be reached or read is refused (`mergeFile`,
+`internal/tpmparams/tpmparams.go`): the desktop app does not open the TPM, and
+`xkey acme enroll` fails with a config load error.
 
 The home **root** is addressed the same way. `backup` keeps its default
 directory at `<root>/backups` and `device` keeps the shared `devices.yaml`
