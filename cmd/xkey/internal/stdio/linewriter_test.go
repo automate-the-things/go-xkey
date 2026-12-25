@@ -130,7 +130,8 @@ func TestForFile_UnknownEnd(t *testing.T) {
 			if err := os.Rename(path, path+".1"); err != nil {
 				return err
 			}
-			return os.WriteFile(path, []byte("other\n"), 0600)
+			// Wherever it is read, the other file ends a line.
+			return os.WriteFile(path, bytes.Repeat([]byte{'\n'}, 100), 0600)
 		}},
 		{name: "not readable", change: func(path string) error { return os.Chmod(path, 0200) }},
 	} {
