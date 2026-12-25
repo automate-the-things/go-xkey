@@ -605,7 +605,8 @@ func resolvePlannedPath(path string) (string, error) {
 
 // warnDataLeftInHome warns once when dir, the data directory in use, or else
 // its login store is empty and the one in the xKey home holds data:
-// XKEY_DATA_DIR moves no data. It runs until every comparison gave an answer
+// XKEY_DATA_DIR moves no data. A directory that is not on the encrypted volume
+// is not looked into and gives no answer. It runs until every comparison gave one
 // or it warned, and not while the home is a locked volume, whose data cannot be
 // seen.
 func (a *App) warnDataLeftInHome(dir string) {
@@ -621,13 +622,21 @@ func (a *App) warnDataLeftInHome(dir string) {
 		sub   string
 		holds func(dir string) (bool, error)
 	}{{"", hasFiles}, {xhome.AuthDirName, holdsLogin}} {
+		holds := func(dir string) (bool, error) {
+			// As before a store is opened: each directory can lie elsewhere
+			// than the one it is in.
+			if err := requireDataDirOnVolume(dir); err != nil {
+				return false, err
+			}
+			return check.holds(dir)
+		}
 		used, old := filepath.Join(dir, check.sub), filepath.Join(home.DataDir(), check.sub)
 		path := old
-		left, err := check.holds(old)
+		left, err := holds(old)
 		if left {
 			var present bool
 			path = used
-			present, err = check.holds(used)
+			present, err = holds(used)
 			left = !present
 		}
 		if err != nil {
