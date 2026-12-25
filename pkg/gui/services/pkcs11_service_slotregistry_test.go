@@ -471,6 +471,89 @@ func TestPKCS11Service_UnregisterModule_EmptyID(t *testing.T) {
 	assert.Len(t, svc.ListModules(), 1)
 }
 
+// TestPKCS11Service_UnregisterModule_IDNamesTwoLibraries checks that nothing
+// changes when an ID of the module also names another library.
+func TestPKCS11Service_UnregisterModule_IDNamesTwoLibraries(t *testing.T) {
+	tests := []struct {
+		name       string
+		configured map[string]string
+		removeID   string
+	}{
+		{
+			name:       "the configured ID of one is the manager ID of the other",
+			configured: map[string]string{"mod-1": "/mock/other.so"},
+			removeID:   "mod-1",
+		},
+		{
+			name:       "removal by the second configured ID",
+			configured: map[string]string{"mod-1": "/mock/other.so", "my-token": mockLibraryPath},
+			removeID:   "my-token",
+		},
+		{
+			name:       "removal of the library that is not loaded",
+			configured: map[string]string{"mod-1": "/mock/other.so", "spare": "/mock/other.so"},
+			removeID:   "spare",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, registry, _ := newStatefulModuleService(t, mockToken(3, "B"))
+			for id, path := range tt.configured {
+				configureModule(t, registry, id, path)
+			}
+			_, err := svc.RegisterModuleFromConfig("", mockLibraryPath, "Mock Module")
+			require.NoError(t, err)
+			saves := countRemovalSaves(t)
+			configured, before := localBackendIDs(t), registryStates(registry)
+
+			require.ErrorIs(t, svc.UnregisterModule(tt.removeID), ErrPKCS11ModuleIDConflict)
+
+			assert.Zero(t, *saves)
+			assert.Equal(t, configured, localBackendIDs(t))
+			assert.Equal(t, before, registryStates(registry))
+			assert.Len(t, svc.ListModules(), 1)
+		})
+	}
+}
+
+// TestPKCS11Service_UnregisterModule_LinkedLibrary checks that a module
+// configured through a symbolic link is not taken for another library.
+func TestPKCS11Service_UnregisterModule_LinkedLibrary(t *testing.T) {
+	svc, registry, mod := newStatefulModuleService(t, mockToken(0, "A"))
+	dir := t.TempDir()
+	mod.LibraryPath = filepath.Join(dir, "libreal.so")
+	link := filepath.Join(dir, "liblink.so")
+	require.NoError(t, os.WriteFile(mod.LibraryPath, nil, 0o600))
+	require.NoError(t, os.Symlink(mod.LibraryPath, link))
+	configureModule(t, registry, "mod-1", link)
+	_, err := svc.RegisterModuleFromConfig("", link, "Mock Module")
+	require.NoError(t, err)
+
+	require.NoError(t, svc.UnregisterModule("mod-1"))
+
+	assert.Empty(t, localBackendIDs(t))
+	assert.Empty(t, registry.List())
+}
+
+// TestPKCS11Service_CheckModuleIdentity_UnknownLibrary checks a module whose
+// own library is not recorded.
+func TestPKCS11Service_CheckModuleIdentity_UnknownLibrary(t *testing.T) {
+	svc, _, _ := newStatefulModuleService(t)
+	ref := moduleRef{managerID: "x", ids: map[string]struct{}{"x": {}}}
+	ucfg := &config.Config{}
+	add := func(path string) {
+		ucfg.Backends.Local = append(ucfg.Backends.Local, config.LocalBackendConfig{
+			ID: "x", Category: "pkcs11", PKCS11: &config.PKCS11BackendConfig{LibraryPath: path},
+		})
+	}
+	ucfg.Backends.Local = append(ucfg.Backends.Local, config.LocalBackendConfig{ID: "x", Category: "pkcs11"})
+	add("")
+	add("/mock/a.so")
+	require.NoError(t, svc.checkModuleIdentity(ref, ucfg))
+	add("/mock/b.so")
+	require.ErrorIs(t, svc.checkModuleIdentity(ref, ucfg), ErrPKCS11ModuleIDConflict)
+}
+
 // TestPKCS11Service_SlotState_FollowsConnection connects two slots of one
 // module, refreshes, and disconnects them one by one.
 func TestPKCS11Service_SlotState_FollowsConnection(t *testing.T) {
