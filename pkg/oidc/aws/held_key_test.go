@@ -124,6 +124,58 @@ func TestClient_ProofWithAPrivateMemberIsNotSent(t *testing.T) {
 	}
 }
 
+// TestProofWithAKeyInAnotherMemberIsNotSent proves that a login and a refresh
+// send no request when the header of a proof holds a private key outside its
+// jwk, however deep.
+func TestProofWithAKeyInAnotherMemberIsNotSent(t *testing.T) {
+	software, err := oidc.GenerateDPoPKey()
+	require.NoError(t, err)
+	jwk := software.PublicJWK()
+	const private = `{"kty":"EC","crv":"P-256","d":"c2VjcmV0"}`
+
+	for name, members := range map[string]struct{ inHeader, inKey string }{
+		"header member":               {inHeader: `"kid":` + private + `,`},
+		"deep in an object":           {inHeader: `"ext":{"a":{"b":` + private + `}},`},
+		"deep in an array":            {inHeader: `"x5c":[[1,` + private + `]],`},
+		"deep in a member of the key": {inKey: `"use":{"a":[` + private + `]},`},
+	} {
+		header := fmt.Sprintf(`{%s"typ":"dpop+jwt","alg":"ES256","jwk":{%s"kty":"EC","crv":"P-256","x":%q,"y":%q}}`,
+			members.inHeader, members.inKey, jwk.X, jwk.Y)
+		proof := base64.RawURLEncoding.EncodeToString([]byte(header)) + ".e30.c2ln"
+		key := funcKey(func(*oidc.DPoPProofOptions) (string, error) { return proof, nil })
+
+		t.Run("login "+name, func(t *testing.T) {
+			transport := &countingTransport{}
+			callback := oidc.Callback{Host: "127.0.0.1", Port: freeLoopbackPort(t)}
+			result, err := Login(t.Context(), LoginOptions{
+				Region:     "us-east-1",
+				Callback:   callback,
+				HTTPClient: &http.Client{Transport: transport},
+				Timeout:    10 * time.Second,
+				KeyHolder: newHardwareHolder(KeyKindTPM, &fakeHolder{ref: "key-1", key: &HeldKey{
+					Key: key, PublicKey: &software.PrivateKey.PublicKey,
+				}}),
+			}, func(authURL string) {
+				deliverCallback(t, callback, authURL, "test-code", "")
+			})
+			require.ErrorIs(t, err, ErrTokenExchangeFailed)
+			require.ErrorIs(t, err, ErrInvalidDPoPPublicKey)
+			assert.NotContains(t, err.Error(), "c2VjcmV0")
+			assert.Nil(t, result)
+			assert.Zero(t, transport.requests.Load())
+		})
+
+		t.Run("refresh "+name, func(t *testing.T) {
+			client, transport := newCountingClient(t, key)
+			_, _, err := RefreshCredentials(t.Context(), client, "refresh")
+			require.ErrorIs(t, err, ErrRefreshFailed)
+			require.ErrorIs(t, err, ErrInvalidDPoPPublicKey)
+			assert.NotContains(t, err.Error(), "c2VjcmV0")
+			assert.Zero(t, transport.requests.Load())
+		})
+	}
+}
+
 // TestLogin_AnotherKeyAfterTheNonceChallengeIsNotSent proves that the proof of
 // each attempt is checked, not only the first: a signer that changes its key
 // once the endpoint asks for a nonce gets no second request out.
