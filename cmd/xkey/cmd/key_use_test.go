@@ -24,6 +24,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -167,6 +168,36 @@ func TestFIDO2_KeyUseIsInTheAuditStoreAfterTheCommand(t *testing.T) {
 	events := storedKeyUses(t, fido2TestBarrierPassword, cfg.barrierStoreDir)
 	require.Len(t, events, 1, "looking a key up is not a use")
 	requireKeyUse(t, events[0], "software", listed[0].CN, "sign")
+}
+
+// A daemon that has its barrier open and a command that opens the same barrier
+// later record their uses in turn. Each use is in the store or, when a process
+// cannot read what the other wrote, in its log; the chain stays valid.
+func TestSharedKeyUse_TwoOpenBarriersKeepOneValidChain(t *testing.T) {
+	initFIDO2TestBarrier(t)
+	dataDir, err := fido2BarrierDataDir()
+	require.NoError(t, err)
+	var log bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&log, nil))
+	var recorders []keyUseRecorder
+	for _, name := range []string{"daemon", "command"} {
+		barrier, err := openBarrierBackend(fido2TestBarrierPassword, dataDir, "")
+		require.NoError(t, err)
+		defer func() { require.NoError(t, barrier.Close()) }()
+		recorders = append(recorders, keyUseRecorder{sink: audit.NewSharedKeyUseSink(barrier, dataDir, logger), backend: name})
+	}
+	const rounds = 3
+	for range rounds {
+		for _, r := range recorders {
+			require.NoError(t, r.record(t.Context(), "key", keyUseSign))
+		}
+	}
+
+	stored := storedKeyUses(t, fido2TestBarrierPassword, dataDir)
+	logged := strings.Count(log.String(), "operation=key_use")
+	t.Logf("stored %d, logged %d", len(stored), logged)
+	assert.NotEmpty(t, stored)
+	assert.Equal(t, 2*rounds, len(stored)+logged, "no use is lost and none is recorded twice")
 }
 
 // With passkeys in memory there is no audit store: the log has the event.
