@@ -51,7 +51,57 @@ var (
 	ErrPIVInvalidSubject   = errors.New("piv_service: invalid CSR subject")
 	ErrPIVClientNotSet     = errors.New("piv_service: server connection required for PIV operations")
 	ErrPIVLocalUnavailable = errors.New("piv_service: local PIV storage not initialized")
+
+	// ErrPIVTokenNotConnected indicates that a PKCS#11 token is chosen for PIV
+	// and that no token is connected.
+	ErrPIVTokenNotConnected = errors.New("piv_service: the PKCS#11 token chosen for PIV is not connected")
+
+	// ErrPIVOtherToken indicates that the connected PKCS#11 token is not the
+	// one chosen for PIV.
+	ErrPIVOtherToken = errors.New("piv_service: another PKCS#11 token is connected than the one chosen for PIV")
 )
+
+// pkcs11XKMSBackend is the one name under which the xkms library knows the
+// connected PKCS#11 token, whichever token that is.
+const pkcs11XKMSBackend = "pkcs11"
+
+// PKCS11Token names a token: a slot of a PKCS#11 module.
+type PKCS11Token struct {
+	LibraryPath string
+	SlotID      uint
+}
+
+// SetPIVTokenLookup makes svc refuse operations on a chosen PKCS#11 token that
+// is not the one of SetPIVRegisteredToken. libraryOf returns the module library
+// of a backend ID whose registry entry does not state it, or "". It is called
+// before svc is used. Like the two functions below it is no method, because the
+// window binds the methods.
+func SetPIVTokenLookup(svc *PIVService, libraryOf func(id string) string) {
+	svc.tokenLibrary = libraryOf
+}
+
+// SetPIVRegisteredToken records the token that the xkms backend "pkcs11"
+// belongs to, or that there is none if token is nil.
+func SetPIVRegisteredToken(svc *PIVService, token *PKCS11Token) {
+	if token != nil {
+		recorded := *token
+		token = &recorded
+	}
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+	svc.registeredToken = token
+}
+
+// PIVRegisteredToken returns the token of the last SetPIVRegisteredToken, and
+// whether there is one.
+func PIVRegisteredToken(svc *PIVService) (PKCS11Token, bool) {
+	svc.mu.RLock()
+	defer svc.mu.RUnlock()
+	if svc.registeredToken == nil {
+		return PKCS11Token{}, false
+	}
+	return *svc.registeredToken, true
+}
 
 // PIVSlot describes a PIV slot and any certificate it holds.
 type PIVSlot struct {
@@ -183,7 +233,8 @@ type PIVService struct {
 	ctx context.Context
 
 	// mu guards client, backend, localBackend, chosenKind, chosenDevice,
-	// chosenOnServer, localEnabled and localCAAvailable: the app can connect to a server, and the page can choose another backend,
+	// chosenOnServer, registeredToken, localEnabled and localCAAvailable: the app
+	// can connect to a server or a token, and the page can choose another backend,
 	// while the IPC server reads them. It is not held during a call to a token
 	// or a server.
 	mu           sync.RWMutex
@@ -199,6 +250,9 @@ type PIVService struct {
 	// chosenOnServer says that localBackend was chosen among the backends of a
 	// server. A backend of this computer with the same ID was not chosen.
 	chosenOnServer bool
+	// registeredToken is the token that the xkms backend "pkcs11" belongs to, or
+	// nil. It is not changed in place.
+	registeredToken *PKCS11Token
 
 	// tokens has the connections to the tokens. Without it, no token can be
 	// shown to be the chosen one. tokenCertificates returns the certificate
@@ -211,6 +265,10 @@ type PIVService struct {
 	ccidNotifier     CCIDBackendNotifier
 	registry         backendregistry.Registry
 	backendTypeFn    func(id string) string // resolves backend ID to xkms type (e.g., "softhsm" -> "pkcs11")
+
+	// tokenLibrary is set by SetPIVTokenLookup. Without it, the chosen token is
+	// not compared with registeredToken.
+	tokenLibrary func(id string) string
 }
 
 // NewPIVService creates a new PIVService. The client parameter may be nil,
@@ -347,9 +405,57 @@ func (s *PIVService) getLocalBackend() string {
 }
 
 // localXKMSBackend returns the name under which the xkms library knows the
-// backend of this computer that is chosen for PIV operations.
-func (s *PIVService) localXKMSBackend() string {
-	return s.resolveXKMSBackendName(s.getLocalBackend())
+// backend of this computer that is chosen for PIV operations. It fails when
+// that is a PKCS#11 token and not the connected one.
+func (s *PIVService) localXKMSBackend() (string, error) {
+	_, name, err := s.chosenXKMSBackend()
+	return name, err
+}
+
+// chosenXKMSBackend is localXKMSBackend and also returns the ID that was
+// chosen. The choice and the connected token are read together.
+func (s *PIVService) chosenXKMSBackend() (id, name string, err error) {
+	s.mu.RLock()
+	chosen, registered := s.localBackend, s.registeredToken
+	s.mu.RUnlock()
+	name = s.resolveXKMSBackendName(chosen)
+	if name == pkcs11XKMSBackend && s.tokenLibrary != nil {
+		if err := s.checkChosenToken(chosen, registered); err != nil {
+			return "", "", err
+		}
+	}
+	return chosen, name, nil
+}
+
+// checkChosenToken fails unless registered is the token that the backend ID id
+// names. The ID of a module names no slot: any slot of the module is accepted
+// then. The bare name "pkcs11" names no token at all.
+func (s *PIVService) checkChosenToken(id string, registered *PKCS11Token) error {
+	var stated map[string]string
+	configured := false
+	if s.registry != nil {
+		if entry, err := s.registry.Get(id); err == nil {
+			stated, configured = entry.MetadataSnapshot(), true
+		}
+	}
+	if id == pkcs11XKMSBackend && !configured {
+		return nil
+	}
+	if registered == nil {
+		return &WrappedError{Msg: "piv_service: token " + id, Err: ErrPIVTokenNotConnected}
+	}
+	library := stated["library_path"]
+	if library == "" {
+		library = s.tokenLibrary(id)
+	}
+	slot := stated[slotBackendMetadataKey]
+	if library == registered.LibraryPath && (slot == "" || slot == strconv.FormatUint(uint64(registered.SlotID), 10)) {
+		return nil
+	}
+	return &WrappedError{
+		Msg: fmt.Sprintf("piv_service: token %s is chosen, slot %d of %s is connected", id, registered.SlotID, registered.LibraryPath),
+		Err: ErrPIVOtherToken,
+	}
 }
 
 // IsConnected reports whether the PIV service can perform operations,
@@ -459,7 +565,9 @@ func (s *PIVService) GenerateKeyAdvanced(opts PIVGenerateOptions) (*PIVGenerateA
 		resp, err = client.GeneratePIVKey(s.ctx, req)
 	case s.isLocalEnabled():
 		// Local mode: use xkms in-process.
-		req.Backend = s.localXKMSBackend()
+		if req.Backend, err = s.localXKMSBackend(); err != nil {
+			return nil, err
+		}
 		req.Algorithm = localAlg
 		resp, err = xkms.GeneratePIVKey(s.ctx, req)
 	default:
@@ -533,8 +641,12 @@ func (s *PIVService) ImportCertificate(slot string, certPEM []byte) error {
 		})
 	}
 	if s.isLocalEnabled() {
+		backend, err := s.localXKMSBackend()
+		if err != nil {
+			return err
+		}
 		return xkms.StorePIVCertificate(s.ctx, &transport.StorePIVCertificateRequest{
-			Backend:     s.localXKMSBackend(),
+			Backend:     backend,
 			Slot:        slot,
 			Certificate: certPEM,
 			Format:      "pem",
@@ -564,8 +676,12 @@ func (s *PIVService) ExportCertificate(slot string) (string, error) {
 		return string(resp.Certificate), nil
 	}
 	if s.isLocalEnabled() {
+		backend, err := s.localXKMSBackend()
+		if err != nil {
+			return "", err
+		}
 		resp, err := xkms.ExportPIVCertificate(s.ctx, &transport.GetPIVCertificateRequest{
-			Backend: s.localXKMSBackend(),
+			Backend: backend,
 			Slot:    slot,
 			Format:  "pem",
 		})
@@ -588,7 +704,10 @@ func (s *PIVService) ExportPublicKey(slot string) (string, error) {
 	slot = strings.ToLower(slot)
 
 	if s.isLocalEnabled() {
-		backend := s.localXKMSBackend()
+		backend, err := s.localXKMSBackend()
+		if err != nil {
+			return "", err
+		}
 		signer, err := pivslot.Signer(s.ctx, backend, xkms.PIVSlot(slot))
 		switch {
 		case errors.Is(err, pivslot.ErrKeyNotFound):
@@ -642,7 +761,11 @@ func (s *PIVService) GenerateCSR(slot string, subject *CSRSubject) (string, erro
 		if err := xkms.ValidatePIVSlot(xkms.PIVSlot(slot)); err != nil {
 			return "", ErrPIVInvalidSlot
 		}
-		signer, err := pivslot.Signer(s.ctx, s.localXKMSBackend(), xkms.PIVSlot(slot))
+		backend, err := s.localXKMSBackend()
+		if err != nil {
+			return "", err
+		}
+		signer, err := pivslot.Signer(s.ctx, backend, xkms.PIVSlot(slot))
 		if err != nil {
 			return "", err
 		}
@@ -806,7 +929,10 @@ func (s *PIVService) DeleteCertificate(slot string) error {
 		return nil
 	}
 	if s.isLocalEnabled() {
-		backend := s.localXKMSBackend()
+		backend, err := s.localXKMSBackend()
+		if err != nil {
+			return err
+		}
 		// The key is chosen before the certificate is deleted, so that a slot
 		// whose key is not singled out keeps both. A failed listing is
 		// reported after the certificate step (see keyListingFailure).
@@ -866,7 +992,10 @@ func (s *PIVService) SelfSignExistingKey(slot, commonName string, validityDays i
 	if !s.isLocalEnabled() {
 		return "", ErrPIVClientNotSet
 	}
-	backend := s.localXKMSBackend()
+	backend, err := s.localXKMSBackend()
+	if err != nil {
+		return "", err
+	}
 	return xkms.SelfSignExistingPIVKey(s.ctx, backend, slot, commonName, validityDays)
 }
 
@@ -919,10 +1048,14 @@ func (s *PIVService) generateRemoteKey(client transport.Client, slot, algorithm 
 
 // getLocalSlots fetches slot status from the local PIV manager.
 func (s *PIVService) getLocalSlots() ([]PIVSlot, error) {
-	backend := s.getLocalBackend()
-	resp, err := xkms.ListPIVSlots(s.ctx, &transport.ListPIVSlotsRequest{
-		Backend: s.resolveXKMSBackendName(backend),
-	})
+	backend, name, err := s.chosenXKMSBackend()
+	if errors.Is(err, ErrPIVTokenNotConnected) {
+		return s.emptySlots(), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	resp, err := xkms.ListPIVSlots(s.ctx, &transport.ListPIVSlotsRequest{Backend: name})
 	if err != nil {
 		slog.Debug("PIV getLocalSlots failed", "backend", backend, "error", err)
 		// Return empty slot metadata in degraded mode.
@@ -938,8 +1071,12 @@ func (s *PIVService) getLocalSlots() ([]PIVSlot, error) {
 
 // getLocalCertificate retrieves a certificate from the local PIV manager.
 func (s *PIVService) getLocalCertificate(slot string) (*PIVCertificate, error) {
+	backend, err := s.localXKMSBackend()
+	if err != nil {
+		return nil, err
+	}
 	resp, err := xkms.GetPIVCertificate(s.ctx, &transport.GetPIVCertificateRequest{
-		Backend: s.localXKMSBackend(),
+		Backend: backend,
 		Slot:    slot,
 		Format:  "pem",
 	})
@@ -962,8 +1099,12 @@ func (s *PIVService) generateLocalKey(slot, algorithm string) (*PIVGenerateKeyRe
 		return nil, ErrPIVInvalidAlgorithm
 	}
 
+	backend, err := s.localXKMSBackend()
+	if err != nil {
+		return nil, err
+	}
 	resp, err := xkms.GeneratePIVKey(s.ctx, &transport.GeneratePIVKeyRequest{
-		Backend:   s.localXKMSBackend(),
+		Backend:   backend,
 		Slot:      slot,
 		Algorithm: localAlg,
 		Subject:   slotName,
