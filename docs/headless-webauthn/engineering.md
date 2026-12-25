@@ -120,9 +120,9 @@ with the authenticator's own remaining-attempts counter
 says so. `errors.Is(err, fido2.ErrInvalidPIN)` still matches.
 
 Session verbs: `xkey auth status [--server <url>]`, `xkey auth token --server <url>`,
-`xkey auth refresh --server <url>` (only `--piv` sessions carry a refresh
+`xkey auth refresh --server <url> [--tls-ca <file>]` (only `--piv` sessions carry a refresh
 token; a WebAuthn session fails with `ErrAuthRefreshTokenMissing`),
-`xkey auth logout --server <url>`.
+`xkey auth logout --server <url> [--tls-ca <file>]`.
 
 ## Invariants
 
@@ -146,7 +146,12 @@ token; a WebAuthn session fails with `ErrAuthRefreshTokenMissing`),
 - **A setup token has no effect on registration.** The server's own
   registration setting decides whether it accepts a new account.
 - **`--piv` is a different authentication path, not a fallback.** It uses mTLS
-  with a slot certificate; WebAuthn is not attempted.
+  with a slot certificate; WebAuthn is not attempted. The server is identified
+  first, and the login is bound to that key.
+- **A PIV session belongs to the server that issued it.** `auth refresh` and
+  `auth logout` compare the server's key with the one the session records
+  (`connectSession`, `cmd/xkey/cmd/auth_session.go`) before they send a token.
+  A session with a refresh token and no recorded server is refused.
 - **The login key is an email, and it has no default.** The server resolves
   both ceremonies with `GetUserByEmail`, so `--email` is the only identifier
   that reaches a principal; there is no `--username` flag. A guessed default
@@ -160,12 +165,13 @@ token; a WebAuthn session fails with `ErrAuthRefreshTokenMissing`),
 ## Error semantics
 
 Failures surface as xkey's own typed errors (`cmd/xkey/cmd/auth.go`,
-`webauthn_ceremony.go`): `ErrAuthServerRequired`, `ErrAuthEmailRequired`,
+`auth_session.go`, `webauthn_ceremony.go`): `ErrAuthServerRequired`, `ErrAuthEmailRequired`,
 `ErrAuthLoginKeyNotEmail`, `ErrAuthConnectFailed`,
 `ErrAuthBeginRegistrationFailed`, `ErrAuthFinishRegistrationFailed`,
 `ErrAuthRegistrationRejected`, `ErrAuthBeginAuthenticationFailed`,
 `ErrAuthFinishAuthenticationFailed`, `ErrAuthLoginRejected`,
-`ErrAuthNoToken`, `ErrWebAuthnAuthenticatorUnavailable`,
+`ErrAuthNoToken`, `AuthServerChangedError`, `AuthServerUnknownError`,
+`ErrWebAuthnAuthenticatorUnavailable`,
 `ErrWebAuthnRegistrationFailed`, `ErrWebAuthnAssertionFailed`,
 `ErrWebAuthnPINRequired`. The authenticator-adapter layer beneath
 `fido2Ceremony` reports through the driver's own sentinels
@@ -202,7 +208,7 @@ Credentials live in the authenticator's store; session tokens in
 
 ## Test strategy
 
-- **Cross-module end to end** — `go-xkms/test/integration/logins` builds `xkey`
+- **Cross-module end to end** — `test/xkmsd/logins` builds `xkey`
   and drives real registration and login against a running server. This is the
   suite that actually covers this feature.
 - **Client unit** — `go-xkms/pkg/webauthn` client and `SoftwareAdapter` suites.

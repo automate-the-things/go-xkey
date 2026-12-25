@@ -87,7 +87,7 @@ Browser authentication uses **WebAuthn** — the app's own FIDO2 authenticator a
 
 ### Built: the `windowRuntime` seam in `pkg/gui/app.go`
 
-Every Wails event and window call the `App` makes already goes through its `ui` field (`app.go:255`), a `windowRuntime` interface (`EventsEmit`, `WindowShow`, `WindowHide`, `WindowUnminimise`, `WindowCenter`, `WindowSetAlwaysOnTop`). `NewApp` sets it to `wailsWindowRuntime{}` (`app.go:2064`), the only type in `app.go` that calls `wailsruntime` (`app.go:297`-`309`). `EmitEvent()` and the injected emitter callbacks call `a.ui.EventsEmit`.
+Every Wails event and window call the `App` makes already goes through its `ui` field, a `windowRuntime` interface (`EventsEmit`, `WindowShow`, `WindowHide`, `WindowUnminimise`, `WindowCenter`, `WindowSetAlwaysOnTop`). `NewApp` sets it to `wailsWindowRuntime{}`, the only type in `app.go` that calls `wailsruntime`. `EmitEvent()` and the injected emitter callbacks call `a.ui.EventsEmit`.
 
 ### Open: `pkg/gui/app.go`
 
@@ -242,19 +242,19 @@ Add to **`auth.go`**:
 
 | Location | Wails Call | Abstraction |
 |----------|-----------|-------------|
-| `app.go:297`-`309` | `wailsWindowRuntime`: the only `wailsruntime` calls in `app.go` | Web-mode `windowRuntime` |
-| `app.go:3990` | `a.ui.EventsEmit` in `EmitEvent()` | Through `windowRuntime` |
-| `app.go:3061`, `:3066`, `:3093` | `a.ui.EventsEmit` inside injected emitter callbacks | Already callback-injected |
-| `app.go:3156`, `:3159` | `a.ui.EventsEmit` for auto-unseal events | Through `windowRuntime` |
-| `app.go:3386` | `a.ui.EventsEmit` for `password:expired` | Through `windowRuntime` |
-| `app.go:4040` | `a.ui.EventsEmit` for `app:shutting_down` | Through `windowRuntime` |
-| `app.go:2967` | `a.ui.WindowHide` | No-op in web mode |
-| `app.go:4079`-`4082`, `:4088` | `a.ui.WindowUnminimise/Show/Center/SetAlwaysOnTop` | No-op in web mode |
-| `app.go:4098` | `a.ui.WindowHide` | No-op in web mode |
-| `app_service.go:698`, `:723` | `SaveFileDialog` | `FileDialogProvider` |
+| `wailsWindowRuntime` in `app.go` | The only `wailsruntime` calls in `app.go` | Web-mode `windowRuntime` |
+| `App.EmitEvent` | `a.ui.EventsEmit` | Through `windowRuntime` |
+| `app.go:3246`, `:3251`, `:3278` | `a.ui.EventsEmit` inside injected emitter callbacks | Already callback-injected |
+| `app.go:3374`, `:3377` | `a.ui.EventsEmit` for auto-unseal events | Through `windowRuntime` |
+| `app.go:3594` | `a.ui.EventsEmit` for `password:expired` | Through `windowRuntime` |
+| `App.Quit` | `a.ui.EventsEmit` for `app:shutting_down` | Through `windowRuntime` |
+| `app.go:3152` | `a.ui.WindowHide` | No-op in web mode |
+| `App.ShowWindow` | `a.ui.WindowUnminimise/Show/Center/SetAlwaysOnTop` | No-op in web mode |
+| `App.HideWindow` | `a.ui.WindowHide` | No-op in web mode |
+| `app_service.go:763`, `:788` | `SaveFileDialog` | `FileDialogProvider` |
 | `key_service.go:750` / `:763` | `OpenFileDialog` / `SaveFileDialog` | `FileDialogProvider` |
-| `oidc_service.go:1630` | `OpenFileDialog` | `FileDialogProvider` |
-| `staticpw_service.go:624` / `:638`, `:909` | `SaveFileDialog` / `OpenFileDialog` | `FileDialogProvider` |
+| `oidc_service.go:2196` | `OpenFileDialog` | `FileDialogProvider` |
+| `staticpw_service.go:1367` / `:1381`, `:1654` | `SaveFileDialog` / `OpenFileDialog` | `FileDialogProvider` |
 | `trust_service.go:376` | `OpenFileDialog` | `FileDialogProvider` |
 
 `tpm_service.go` calls no Wails file dialog.
