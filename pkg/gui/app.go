@@ -1690,10 +1690,16 @@ const memoryEnginePasskeyNotice = "All passkeys made here last for this session 
 // software and TPM passkeys without a barrier, and all of them with the memory
 // storage engine. behindBarrier is true when the local key store has a
 // barrier-backed datastore, which outlasts the app unless the storage engine
-// under the barrier is memory.
+// under the barrier is memory. When the config that names the engine cannot be
+// loaded, it logs that instead of a statement about the engine; the keys of a
+// store without a barrier are in memory with any engine.
 func (a *App) reportPasskeyLifetime(behindBarrier bool) {
+	kind, err := a.storageEngineKind()
+	if err != nil {
+		a.log.Warn("storage engine unknown: cannot tell whether passkeys outlast xKey", "error", err)
+	}
 	switch {
-	case a.storageEngineKind() == memoryStorageEngine:
+	case kind == memoryStorageEngine:
 		a.log.Warn(memoryEnginePasskeyNotice)
 	case !behindBarrier:
 		a.log.Warn(sessionOnlyPasskeyNotice)
