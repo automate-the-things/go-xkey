@@ -112,7 +112,9 @@ enterprise SO's policy always takes precedence over your own settings.
 defaults. There is no CLI verb
 for editing the policy directly; `xkey extension serve`'s `--no-auth` flag
 is the one CLI-level override, and it is meant for development, not daily
-use.
+use. It does not override an enterprise policy: if the policy requires
+authentication the flag is ignored, and if the policy does not let users
+configure the extension, `serve` refuses to start with it.
 
 ## Run headless (server, SSH session, no desktop)
 

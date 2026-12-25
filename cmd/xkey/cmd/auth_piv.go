@@ -16,7 +16,6 @@ package cmd
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -158,25 +157,29 @@ func runAuthLoginPIV(cmd *cobra.Command, logger *slog.Logger, serverURL string) 
 		return errors.Join(ErrAuthServerLookupFailed, err)
 	}
 
-	// Without a recorded pin the roots come from the xKey trust store, the
-	// system pool and --tls-ca, so `auth login --piv` reaches a server by the
-	// CA an operator added just as the WebAuthn path does (#250).
-	// LoginClientConfig ignores RootCAs when SPKIPin is set.
-	tlsCAFile, _ := cmd.Flags().GetString("tls-ca")
-	var roots *x509.CertPool
-	if serverEntry.CAFingerprint == "" {
-		pool, poolErr := authRootPool(tlsCAFile)
-		if poolErr != nil {
-			return poolErr
-		}
-		roots = pool
+	// Identify the server before the client certificate is used, and log in to
+	// the identified key only: the session belongs to the server that issued
+	// it. The server is verified by the recorded pin, or else by the xKey trust
+	// store, the system pool and --tls-ca, so `auth login --piv` reaches a
+	// server by the CA an operator added just as the WebAuthn path does (#250);
+	// a --tls-ca given for a pinned server is checked as well.
+	server, err := identifyLoginServer(ctx, authClientConfig{
+		ServerURL: serverEntry.URL,
+		SPKIPin:   serverEntry.CAFingerprint,
+		TLSCAFile: cmdFlagString(cmd, "tls-ca"),
+	})
+	if err != nil {
+		return err
+	}
+	pin, err := serverIDPin(server.Ref.ID)
+	if err != nil {
+		return errors.Join(ErrAuthPIVClientCreationFailed, err)
 	}
 
 	loginClient, err := xkms.NewLoginClient(xkms.LoginClientConfig{
 		BaseURL:           serverEntry.URL,
 		ClientCertificate: &clientCert,
-		SPKIPin:           serverEntry.CAFingerprint,
-		RootCAs:           roots,
+		SPKIPin:           pin,
 		Timeout:           defaultAuthTimeout,
 	})
 	if err != nil {
@@ -192,14 +195,6 @@ func runAuthLoginPIV(cmd *cobra.Command, logger *slog.Logger, serverURL string) 
 		return errors.Join(ErrAuthPIVLoginFailed, err)
 	}
 
-	server, err := identifyLoginServer(ctx, authClientConfig{
-		ServerURL: serverEntry.URL,
-		SPKIPin:   serverEntry.CAFingerprint,
-		TLSCAFile: tlsCAFile,
-	})
-	if err != nil {
-		return err
-	}
 	if err := storeAuthTokenPair(ctx, logger, server, tokenstoreSourcePIV, pair); err != nil {
 		return err
 	}

@@ -402,3 +402,128 @@ func TestApp_InitializeAuthenticator_OffersConfiguredCloudBackendsToFIDO2(t *tes
 	assert.NotContains(t, backends, xkmssdk.BackendTypeAWSKMS, "an unconfigured cloud backend must not be offered")
 	assert.NotContains(t, backends, xkmssdk.BackendTypeAzureKV, "an unconfigured cloud backend must not be offered")
 }
+
+// sharedSimulator is one in-process TPM simulator that several TPM objects
+// use in turn, as several starts of the app use one TPM. It has no Close, so
+// closing a TPM object opened over it leaves the simulator running.
+type sharedSimulator struct {
+	mu  sync.Mutex
+	tpm xkmssdk.TrustedPlatformModule
+}
+
+func newSharedSimulator(t *testing.T) *sharedSimulator {
+	t.Helper()
+	cfg := xkmssdk.DefaultTPMConfig
+	cfg.UseSimulator = true
+	tpm, err := xkmssdk.NewTPM2(&xkmssdk.TPMParams{Logger: lifecycleTestLogger(), Config: &cfg})
+	require.ErrorIs(t, err, xkmssdk.ErrTPMNotInitialized, "a new simulator has no EK")
+	require.NotNil(t, tpm)
+	t.Cleanup(func() { assert.NoError(t, tpm.Close()) })
+	return &sharedSimulator{tpm: tpm}
+}
+
+// Send runs one TPM command on the simulator.
+func (s *sharedSimulator) Send(command []byte) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.tpm.Transport().Send(command)
+}
+
+// listen serves the simulator on a Unix socket, one command a connection as
+// a TPM emulator does, and returns the socket's path.
+func (s *sharedSimulator) listen(t *testing.T) string {
+	t.Helper()
+	// Not t.TempDir: its path can pass the length limit of a socket address.
+	dir, err := os.MkdirTemp("", "xkey-tpm")
+	require.NoError(t, err)
+	path := filepath.Join(dir, "tpm.sock")
+	listener, err := net.Listen("unix", path)
+	require.NoError(t, err)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			command := make([]byte, 4096)
+			if n, err := conn.Read(command); err == nil {
+				if response, err := s.Send(command[:n]); err == nil {
+					_, _ = conn.Write(response)
+				}
+			}
+			_ = conn.Close()
+		}
+	}()
+	t.Cleanup(func() {
+		_ = listener.Close()
+		<-done
+		assert.NoError(t, os.RemoveAll(dir))
+	})
+	return path
+}
+
+// A TPM passkey registered while the barrier backs the key store still signs
+// after the app starts again on the same TPM, with TPM objects of its own.
+func TestApp_TPM2PasskeySurvivesRestartWithBarrier(t *testing.T) {
+	resetPIVManager(t)
+	sim := newSharedSimulator(t)
+	socket := sim.listen(t)
+	barrier, dataDir := xkmssdk.NewStorageMemory(), t.TempDir()
+	t.Cleanup(xkmssdk.Reset)
+
+	provisioned := false
+	start := func() *App {
+		app := fakeTPMApp(t, nil)
+		app.ctx = t.Context()
+		app.dataDir = dataDir
+		app.newTPM = func(params *xkmssdk.TPMParams) (xkmssdk.TrustedPlatformModule, error) {
+			cfg := xkmssdk.DefaultTPMConfig
+			params.Config, params.Transport = &cfg, sim
+			tpm, err := xkmssdk.NewTPM2(params)
+			if provisioned {
+				return tpm, err
+			}
+			if !errors.Is(err, xkmssdk.ErrTPMNotInitialized) {
+				return nil, errors.Join(errors.New("the first start must find an unprovisioned TPM"), err)
+			}
+			provisioned = true
+			if err := tpm.Provision(nil); err != nil {
+				return nil, err
+			}
+			return tpm, xkmstest.EnrollPlatformSRK(tpm, &cfg)
+		}
+		guiTPM := app.getTPM()
+		require.NotNil(t, guiTPM)
+
+		ucfg, err := config.Load()
+		require.NoError(t, err)
+		ucfg.Backends.Local = append(ucfg.Backends.Local, config.LocalBackendConfig{
+			ID:       "tpm2-sim",
+			Category: "tpm2",
+			Name:     "Simulated TPM",
+			TPM2:     &config.TPM2BackendConfig{Device: socket},
+		})
+		require.NoError(t, config.Save(ucfg))
+
+		app.initLocalKeyStore(barrier)
+		app.fido2Storage = newMemoryFIDO2Storage(t, barrier)
+		app.initializeAuthenticator()
+		require.NotNil(t, app.authenticatorInstance)
+		require.Contains(t, app.fido2KeyBackend.Backends(), xkmssdk.BackendTypeTPM2)
+		return app
+	}
+
+	first := start()
+	require.NoError(t, first.fido2Service.SetDefaultBackend(xkmssdk.BackendTypeTPM2))
+	passkey := registerAppPasskey(t, first.authenticatorInstance)
+	first.shutdown(first.ctx)
+	blobs, err := barrier.List(t.Context(), "keys/tpm2/")
+	require.NoError(t, err)
+	require.NotEmpty(t, blobs, "the passkey's key is a TPM blob in the barrier")
+
+	second := start()
+	defer second.shutdown(second.ctx)
+	requireAppPasskeySigns(t, second.authenticatorInstance, passkey)
+}

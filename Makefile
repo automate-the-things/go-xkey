@@ -1143,9 +1143,40 @@ playwright-test-piv:
 	@cd $(FRONTEND_DIR) && npx playwright test piv-integration
 	@echo "$(GREEN)Playwright PIV tests passed$(RESET)"
 
+# The PKCS#11 test targets need the pkcs11 build tag: without it their test
+# files are not compiled, and `go test` passes without running a test. Each
+# target has its guard as first prerequisite. Only WITH_PKCS11=1, the default,
+# passes it: `false` or an empty value reads as an opt-out, and is refused even
+# though the tag selection above drops the tag for 0 alone.
+ifeq ($(WITH_PKCS11),1)
+  PKCS11_TEST_GUARD := :
+else
+  PKCS11_TEST_GUARD = echo "$(RED)$* needs WITH_PKCS11=1$(RESET)" >&2; exit 1
+endif
+PKCS11_TEST_GUARDS := $(addprefix require-pkcs11-for-,integration-test-fido2-adapter \
+	integration-test-piv-pkcs11 integration-test-pkcs11)
+.PHONY: $(PKCS11_TEST_GUARDS)
+$(PKCS11_TEST_GUARDS): require-pkcs11-for-%:
+	@$(PKCS11_TEST_GUARD)
+
+# $(call go_test_some,<-run pattern>,<package>) runs the integration tests that
+# match the pattern, and fails when there is none: `go test` alone passes then.
+# A test that skips counts as run. Only the output of -v has lines that start
+# with `=== RUN`: -v comes after the flags, which a caller may override, and
+# -json=false overrides a -json in GOFLAGS. The subshell keeps its trap from
+# replacing the caller's, and the file carries the status of `go test` past the
+# pipe.
+define go_test_some
+( out=$$(mktemp -d) && trap 'rm -rf "$$out"' EXIT && \
+	{ $(GO) test $(INTEGRATION_TEST_FLAGS) -v -json=false -count=1 -timeout=10m -run '$(1)' $(2); echo $$? > "$$out/status"; } | tee "$$out/log" && \
+	read -r status < "$$out/status" && \
+	{ [ "$$status" -eq 0 ] || exit "$$status"; } && \
+	{ grep -q '^=== RUN' "$$out/log" || { echo "$(RED)$@: no test in $(2) matches $(1)$(RESET)" >&2; exit 1; }; } )
+endef
+
 .PHONY: integration-test-fido2-adapter
 ## integration-test-fido2-adapter: FIDO2 adapter integration tests with ALL backends (software + TPM2 + PKCS#11)
-integration-test-fido2-adapter:
+integration-test-fido2-adapter: require-pkcs11-for-integration-test-fido2-adapter
 	@echo "$(CYAN)$(BOLD)Running FIDO2 adapter integration tests (software + TPM2 + PKCS#11)...$(RESET)"
 	@# A SoftHSM token of its own, in a temporary store: the tests never touch the
 	@# user's tokens. PKCS11_MODULE names the library when it is not at the
@@ -1155,20 +1186,21 @@ integration-test-fido2-adapter:
 		echo "directories.tokendir = $$store/tokens" > "$$store/softhsm2.conf" && \
 		export SOFTHSM2_CONF="$$store/softhsm2.conf" && \
 		softhsm2-util --init-token --free --label xkey-fido2-adapter --so-pin 12345678 --pin 123456 && \
-		PKCS11_TOKEN_LABEL=xkey-fido2-adapter PKCS11_PIN=123456 PKCS11_SO_PIN=12345678 \
-		$(GO) test $(INTEGRATION_TEST_FLAGS) -count=1 -timeout=10m -run '^TestWebAuthnFlow_AllBackends_' ./test/integration/fido2/
+		export PKCS11_TOKEN_LABEL=xkey-fido2-adapter PKCS11_PIN=123456 PKCS11_SO_PIN=12345678 && \
+		$(call go_test_some,^TestWebAuthnFlow_AllBackends_,./test/integration/fido2/)
 	@echo "$(GREEN)FIDO2 adapter integration tests passed (all backends)$(RESET)"
 
 .PHONY: integration-test-piv-pkcs11
-## integration-test-piv-pkcs11: PIV PKCS#11 certificate storage integration tests (requires SoftHSM)
-integration-test-piv-pkcs11:
+## integration-test-piv-pkcs11: PIV PKCS#11 certificate storage and key tests (requires SoftHSM)
+integration-test-piv-pkcs11: require-pkcs11-for-integration-test-piv-pkcs11
 	@echo "$(CYAN)$(BOLD)Running PKCS#11 PIV integration tests with SoftHSM...$(RESET)"
-	@$(GO) test $(INTEGRATION_TEST_FLAGS) -count=1 -timeout=10m -run '^TestPKCS11CertStorage_' ./test/integration/piv/
+	@$(call go_test_some,^TestPKCS11CertStorage_,./test/integration/piv/)
+	@$(call go_test_some,^TestPKCS11PIV_KeyOutlivesTheProcess$$,./cmd/xkey/cmd/)
 	@echo "$(GREEN)PKCS#11 PIV integration tests passed$(RESET)"
 
 .PHONY: integration-test-pkcs11
 ## integration-test-pkcs11: Run all PKCS#11 integration tests (FIDO2 adapter + PIV certs)
-integration-test-pkcs11: integration-test-fido2-adapter integration-test-piv-pkcs11
+integration-test-pkcs11: require-pkcs11-for-integration-test-pkcs11 integration-test-fido2-adapter integration-test-piv-pkcs11
 	@echo "$(GREEN)$(BOLD)All PKCS#11 integration tests passed$(RESET)"
 
 .PHONY: integration-test-fido2-hardware
@@ -1297,11 +1329,25 @@ assert-tests-in-ci:
 assert-tests-in-ci-selftest:
 	@./scripts/assert-tests-in-ci.test.sh
 
+.PHONY: ci-test-shard-selftest ci-join-coverage-selftest
+## ci-test-shard-selftest: Prove scripts/ci-test-shard.sh puts every package in exactly one unit-test shard (throwaway module, no network)
+ci-test-shard-selftest:
+	@./scripts/ci-test-shard.test.sh
+
+## ci-join-coverage-selftest: Prove scripts/ci-join-coverage.sh joins every shard's newest profile or fails, and coverage-check fails below COVERAGE_THRESHOLD and without a total (fixtures, no network)
+ci-join-coverage-selftest:
+	@./scripts/ci-join-coverage.test.sh
+
 .PHONY: build-tags-selftest
 ## build-tags-selftest: Prove the WITH_* toggles select the same tags on the command line and as assignments, and the opt-outs drop theirs
 # go-xkms test/scripts/xkey-build-tags.test.sh, ported (go-xkms #2982).
 build-tags-selftest:
 	@./scripts/xkey-build-tags.test.sh
+
+.PHONY: pkcs11-test-guards-selftest
+## pkcs11-test-guards-selftest: Prove the PKCS#11 test targets stop without WITH_PKCS11=1 and fail when no test ran (stub go and SoftHSM, no network)
+pkcs11-test-guards-selftest:
+	@./scripts/pkcs11-test-guards.test.sh
 
 # The licence inventory of the release (#54; SPEC row sbom): every module
 # the four release variants link on amd64 and arm64 (go list -deps under
@@ -1333,8 +1379,8 @@ secure-analyzer-selftest:
 # job in the toolchain image with no network: none starts a container, calls
 # sudo or installs a tool.
 .PHONY: lint-gates
-## lint-gates: Run the gates beside lint (fmt-check, vet, check-skill-reference, secure-analyzer-selftest, secure-analyzer, build-tags-selftest, assert-tests-in-ci-selftest, licence-inventory-selftest)
-lint-gates: fmt-check vet check-skill-reference secure-analyzer-selftest secure-analyzer build-tags-selftest assert-tests-in-ci-selftest licence-inventory-selftest
+## lint-gates: Run the gates beside lint (fmt-check, vet, check-skill-reference, secure-analyzer-selftest, secure-analyzer, build-tags-selftest, pkcs11-test-guards-selftest, assert-tests-in-ci-selftest, ci-test-shard-selftest, ci-join-coverage-selftest, licence-inventory-selftest)
+lint-gates: fmt-check vet check-skill-reference secure-analyzer-selftest secure-analyzer build-tags-selftest pkcs11-test-guards-selftest assert-tests-in-ci-selftest ci-test-shard-selftest ci-join-coverage-selftest licence-inventory-selftest
 	@echo "$(GREEN)$(BOLD)✓ Lint gates passed$(RESET)"
 
 # gosec exclusions are go-xkms's (each documented there); go-xkms's gosec run
