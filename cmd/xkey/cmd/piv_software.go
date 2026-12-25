@@ -21,7 +21,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/automate-the-things/go-xkey/pkg/audit"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
@@ -102,7 +101,7 @@ func ensureSoftwarePIVKeyStore(cmd *cobra.Command, logger *slog.Logger) error {
 	if !exists {
 		return ErrPIVSoftwareKeyStoreRequiresBarrier
 	}
-	datastore, err := openKeyDatastore(cmd, dataDir)
+	datastore, keyUse, err := openKeyDatastore(cmd, dataDir)
 	if err != nil {
 		return err
 	}
@@ -111,9 +110,10 @@ func ensureSoftwarePIVKeyStore(cmd *cobra.Command, logger *slog.Logger) error {
 		// slot would look empty.
 		return errPIVSoftwareKeyStoreUnreadable
 	}
-	if err := startSoftwareKeyBackend(datastore); err != nil {
+	if err := startSoftwareKeyBackend(datastore, keyUse); err != nil {
 		return err
 	}
+	pivKeyUse = keyUse
 	svc, err := xkms.Get()
 	if err != nil {
 		return err
@@ -126,9 +126,9 @@ func ensureSoftwarePIVKeyStore(cmd *cobra.Command, logger *slog.Logger) error {
 // software backend alone, its keys in datastore under the names
 // startLocalKeyStore gives them. startLocalKeyStore itself opens every backend
 // this binary has, a TPM included, whatever the configuration names.
-func startSoftwareKeyBackend(datastore xkms.StorageBackend) error {
+func startSoftwareKeyBackend(datastore xkms.StorageBackend, keyUse xkms.QRDBNodeAuditLogger) error {
 	xkms.Reset()
-	if err := initSoftwareKeyBackend(datastore); err != nil {
+	if err := initSoftwareKeyBackend(datastore, keyUse); err != nil {
 		return &SentinelCauseError{Sentinel: errPIVSoftwareKeyStoreUnreadable, Cause: err}
 	}
 	return nil
@@ -136,7 +136,7 @@ func startSoftwareKeyBackend(datastore xkms.StorageBackend) error {
 
 // initSoftwareKeyBackend is startSoftwareKeyBackend for a process whose xkms
 // service is not set.
-func initSoftwareKeyBackend(datastore xkms.StorageBackend) error {
+func initSoftwareKeyBackend(datastore xkms.StorageBackend, keyUse xkms.QRDBNodeAuditLogger) error {
 	name := string(PIVBackendSoftware)
 	factory, ok := xkms.GetBackendFactory(xkms.ServiceBackendType(name))
 	if !ok {
@@ -161,7 +161,7 @@ func initSoftwareKeyBackend(datastore xkms.StorageBackend) error {
 	if err := xkms.ServiceInitialize(&xkms.ServiceConfig{
 		Backends:       map[string]xkms.ServiceBackend{name: backend},
 		DefaultBackend: name,
-		KeyUseAudit:    audit.NewKeyUseSink(),
+		KeyUseAudit:    keyUse,
 		// Only this process reaches the service, so its key uses are audited
 		// as those of the local service, not of an unauthenticated caller.
 		// The setting names the actor of the audit event: it grants no role

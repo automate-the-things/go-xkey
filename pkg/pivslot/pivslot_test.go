@@ -30,7 +30,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/automate-the-things/go-xkey/pkg/audit"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
@@ -167,7 +166,7 @@ func use(t *testing.T, backend *fakeBackend) {
 	require.NoError(t, xkms.ServiceInitialize(&xkms.ServiceConfig{
 		Backends:       map[string]xkms.ServiceBackend{testBackend: backend},
 		DefaultBackend: testBackend,
-		KeyUseAudit:    audit.NewKeyUseSink(),
+		KeyUseAudit:    xkms.NewQRDBAuditRingBuffer(16),
 	}))
 }
 

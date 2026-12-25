@@ -9,6 +9,10 @@ import (
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
+// keyUseRingCapacity bounds the key-use events a store holds while it cannot be
+// written; the oldest is dropped when there are more.
+const keyUseRingCapacity = 1024
+
 // keyUseDroppedLabel is the action label under which AuditWriteFailuresTotal
 // counts the key-use decisions that were dropped. A failed write that keeps its
 // decision is counted under the decision's own action.

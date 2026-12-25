@@ -25,7 +25,6 @@ import (
 
 	"golang.org/x/crypto/hkdf"
 
-	"github.com/automate-the-things/go-xkey/pkg/audit"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
@@ -45,7 +44,7 @@ func newDeriveTestTransport(t *testing.T) *EmbeddedTransport {
 	t.Helper()
 
 	xkms.Reset()
-	if err := xkms.AutoInitialize(&xkms.AutoConfig{KeyUseAudit: audit.NewKeyUseSink()}); err != nil {
+	if err := xkms.AutoInitialize(&xkms.AutoConfig{KeyUseAudit: xkms.NewQRDBAuditRingBuffer(16)}); err != nil {
 		t.Fatalf("AutoInitialize() error = %v", err)
 	}
 	t.Cleanup(xkms.Reset)

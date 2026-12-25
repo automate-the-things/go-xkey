@@ -45,13 +45,13 @@ func requireServiceSigns(t *testing.T, backend string) {
 func TestLocalServices_LetTheirKeysBeUsed(t *testing.T) {
 	for name, start := range map[string]func(t *testing.T) error{
 		"password vault key factor": func(*testing.T) error {
-			return startLocalKeyStore(xkms.NewStorageMemory(), nil)
+			return startLocalKeyStore(xkms.NewStorageMemory(), nil, logKeyUse(discardLogger()))
 		},
-		"ssh key backends": func(*testing.T) error {
-			return (&sshKeyBackends{cmd: sshKeysListCmd, barrier: xkms.NewStorageMemory()}).open()
+		"ssh key backends": func(t *testing.T) error {
+			return (&sshKeyBackends{cmd: sshKeysListCmd, barrier: xkms.NewStorageMemory(), dataDir: t.TempDir()}).open()
 		},
 		"piv software backend": func(*testing.T) error {
-			return initSoftwareKeyBackend(xkms.NewStorageMemory())
+			return initSoftwareKeyBackend(xkms.NewStorageMemory(), logKeyUse(discardLogger()))
 		},
 		"fido2 software backend": func(t *testing.T) error {
 			initFIDO2TestBarrier(t)

@@ -23,13 +23,13 @@ import (
 )
 
 // go-xkms refuses every key use of a service without an audit sink, so a
-// service must sign with NewKeyUseSink and must not sign without it.
-func TestNewKeyUseSink_LetsAServiceUseItsKeys(t *testing.T) {
+// service must sign with a SharedKeyUseSink and must not sign without it.
+func TestSharedKeyUseSink_LetsAServiceUseItsKeys(t *testing.T) {
 	for name, tc := range map[string]struct {
 		sink    xkms.QRDBNodeAuditLogger
 		wantErr error
 	}{
-		"with the sink":  {sink: NewKeyUseSink()},
+		"with the sink":  {sink: NewSharedKeyUseSink(newSinkBackend(t), t.TempDir(), nil)},
 		"without a sink": {wantErr: xkms.ErrKeyUseAuditNotConfigured},
 	} {
 		t.Run(name, func(t *testing.T) {

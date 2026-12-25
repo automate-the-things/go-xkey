@@ -20,7 +20,6 @@ import (
 	"log/slog"
 	"strings"
 
-	"github.com/automate-the-things/go-xkey/pkg/audit"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
@@ -89,15 +88,18 @@ func ensurePKCS11Backend(cfg *PIVConfig, logger *slog.Logger) error {
 		backendConfig["so_pin"] = cfg.PKCS11SOPIN
 	}
 
+	// The token is used without xKey's barrier, so there is no audit store.
+	keyUse := logKeyUse(logger)
 	if err := xkms.AutoInitialize(&xkms.AutoConfig{
 		DefaultBackend: string(xkms.BackendPKCS11),
 		BackendConfigs: map[xkms.ServiceBackendType]map[string]interface{}{
 			xkms.BackendPKCS11: backendConfig,
 		},
-		KeyUseAudit: audit.NewKeyUseSink(),
+		KeyUseAudit: keyUse,
 	}); err != nil {
 		return err
 	}
+	pivKeyUse = keyUse
 
 	// AutoInitialize creates the backend but does not authenticate.
 	// Login establishes the PKCS#11 session pool required for all operations.
