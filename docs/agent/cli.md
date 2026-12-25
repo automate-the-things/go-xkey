@@ -13,8 +13,9 @@ then the `XKMSD_URL` / `XKEY_XKMSD_URL` environment variables, then
 `xkmsd.address` in the xkey config (a config file has no `xkmsd_url` key:
 that key is bound only to the flag, `cmd/xkey/cmd/root.go:250`); its TLS
 trust bundle comes from `XKMSD_TLS_CA` (or `xkmsd.tls_ca_file`). A verb
-that cannot reach the authority fails before it touches the enrollment
-store. Every verb exits non-zero on failure.
+that cannot reach the authority fails before it reads or writes an enrollment
+record, but it may already have created the empty store directories. Every verb
+exits non-zero on failure.
 
 State lives under the xKey data directory: the run-state file of a running
 server at `agent/server.state.json`, and the enrollment store (agents, code

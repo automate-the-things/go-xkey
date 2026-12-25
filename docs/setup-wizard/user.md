@@ -6,8 +6,12 @@
 The wizard runs the first time you open xKey. It sets up two PINs and the
 encrypted storage behind them.
 
-The release binaries have no desktop app, so build it from source and start
-it with `--gui`:
+The release files `xkey-<version>-linux-<arch>` and
+`xkey-<version>-linux-<arch>-fips` contain the desktop app. They need GTK 3
+and WebKitGTK 4.1 (`libgtk-3-0` and `libwebkit2gtk-4.1-0` on Debian and
+Ubuntu, `gtk3` and `webkit2gtk4.1` on Fedora). Start the file with `--gui`.
+The `xkey-cli-<version>-…` files have no desktop app. You can also build the
+app from source:
 
 ```
 make build   # needs Docker; without it use make build-local (needs Node.js and the webkit, libusb and bluetooth development packages)
@@ -74,6 +78,22 @@ configuration. You have two ways on:
 A computer with no TPM at all does not stop here: setup goes on and warns
 that TPM provisioning was skipped, unless you asked for the TPM.
 
+Setup is complete only when every step succeeded and the configuration was
+saved. If a later step fails, xKey lists the errors and shows the wizard
+again at the next start. The PINs and the encrypted storage that the run
+already made stay, and the next run uses them:
+
+- Choose manual setup and enter the User PIN, or the master password, of the
+  earlier run. Another User PIN is refused. Built-in encryption that does not
+  open is kept, not replaced.
+- If the earlier run made an encrypted volume, enter the password it was made
+  with. A wrong password stops setup before anything is written.
+- If another file system is mounted at the xKey home, encrypted storage
+  cannot be used there. Unmount it, or choose built-in encryption if it holds
+  no encrypted storage.
+- Enterprise: run provisioning again with the same SO PIN. A user who is
+  onboarded while the encrypted volume is locked must unlock it first.
+
 ## Managing the PINs from the command line
 
 There is no `xkey setup` command: the wizard runs only in the desktop app,
@@ -130,5 +150,6 @@ lost.
 Set `"setup_complete": false` in `gui.json` in the `xkey` folder of your
 user configuration directory (`~/.config/xkey/gui.json` on Linux) and
 restart xKey.
-Existing data is not touched; the wizard offers to override the choices it
+Existing data is not touched. Use the PINs and passwords that are already set
+(see "When setup stops"); the wizard offers to override the choices it
 knows about.
