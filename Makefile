@@ -1354,11 +1354,16 @@ pkcs11-test-guards-selftest:
 release-build-selftest:
 	@./scripts/release-build.test.sh
 
+.PHONY: release-sbom-selftest
+## release-sbom-selftest: Prove the SBOM of a released binary is refused with a module or static library missing, a wrong SHA-256 or a component without a licence (stand-ins, no network)
+release-sbom-selftest:
+	@./scripts/release-sbom.test.sh
+
 # The licence inventory of the release (#54; SPEC row sbom): every module
 # the four release variants link on amd64 and arm64 (go list -deps under
 # XKEY_INVENTORY_TAGS, release.yml's XKEY_RELEASE_TAGS: every key backend
-# and ble) and every frontend package, with
-# its licence from the pinned Trivy, against docs/licence-allowlist. A
+# and ble; the script adds the desktop tags to the two desktop variants) and
+# every frontend package, with its licence from the pinned Trivy, against docs/licence-allowlist. A
 # report, not a gate: off-list and unknown lines do not fail it.
 .PHONY: licence-inventory licence-inventory-selftest
 XKEY_INVENTORY_TAGS := $(XKEY_BACKEND_TAGS),ble
@@ -1384,8 +1389,8 @@ secure-analyzer-selftest:
 # job in the toolchain image with no network: none starts a container, calls
 # sudo or installs a tool.
 .PHONY: lint-gates
-## lint-gates: Run the gates beside lint (fmt-check, vet, check-skill-reference, secure-analyzer-selftest, secure-analyzer, build-tags-selftest, pkcs11-test-guards-selftest, assert-tests-in-ci-selftest, ci-test-shard-selftest, ci-join-coverage-selftest, licence-inventory-selftest, release-build-selftest)
-lint-gates: fmt-check vet check-skill-reference secure-analyzer-selftest secure-analyzer build-tags-selftest pkcs11-test-guards-selftest assert-tests-in-ci-selftest ci-test-shard-selftest ci-join-coverage-selftest licence-inventory-selftest release-build-selftest
+## lint-gates: Run the gates beside lint (fmt-check, vet, check-skill-reference, secure-analyzer-selftest, secure-analyzer, build-tags-selftest, pkcs11-test-guards-selftest, assert-tests-in-ci-selftest, ci-test-shard-selftest, ci-join-coverage-selftest, licence-inventory-selftest, release-build-selftest, release-sbom-selftest)
+lint-gates: fmt-check vet check-skill-reference secure-analyzer-selftest secure-analyzer build-tags-selftest pkcs11-test-guards-selftest assert-tests-in-ci-selftest ci-test-shard-selftest ci-join-coverage-selftest licence-inventory-selftest release-build-selftest release-sbom-selftest
 	@echo "$(GREEN)$(BOLD)✓ Lint gates passed$(RESET)"
 
 # gosec exclusions are go-xkms's (each documented there); go-xkms's gosec run
