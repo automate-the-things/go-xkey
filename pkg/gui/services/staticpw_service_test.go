@@ -1537,6 +1537,7 @@ func TestRestorePasswords_NamesRefusedEntries(t *testing.T) {
 	assert.Equal(t, map[string]string{"Work/first": "secret-first", "/second": "secret-second"}, storedSecrets(t, store))
 	require.ErrorIs(t, err, staticpw.ErrEmptyPassword)
 	require.ErrorIs(t, err, errTestStorage)
+	assert.ErrorContains(t, err, "restored 2, could not restore 2")
 	assert.ErrorContains(t, err, `"Work/empty"`)
 	assert.ErrorContains(t, err, `"failed"`)
 	for _, absent := range []string{"first", "second", "secret-", "user-", "note-"} {

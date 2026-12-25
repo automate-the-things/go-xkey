@@ -1503,7 +1503,7 @@ func (s *StaticPasswordService) RestorePasswords(filePath string, encrypted bool
 		}
 
 		if addErr := s.store.Add(pw); addErr != nil {
-			refused = append(refused, fmt.Errorf("staticpw_service: could not restore %q: %w",
+			refused = append(refused, fmt.Errorf("%q: %w",
 				strings.TrimPrefix(entry.FolderPath+"/"+entry.Name, "/"), addErr))
 			continue
 		}
@@ -1511,7 +1511,12 @@ func (s *StaticPasswordService) RestorePasswords(filePath string, encrypted bool
 		imported++
 	}
 
-	return imported, errors.Join(refused...)
+	if len(refused) > 0 {
+		// The window gets no number together with an error, so the text has it.
+		return imported, fmt.Errorf("staticpw_service: restored %d, could not restore %d:\n%w",
+			imported, len(refused), errors.Join(refused...))
+	}
+	return imported, nil
 }
 
 // ---------------------------------------------------------------------------
