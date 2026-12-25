@@ -396,14 +396,6 @@ func (s *PIVService) isLocalEnabled() bool {
 	return s.localEnabled
 }
 
-// getLocalBackend returns the ID of the backend of this computer that is
-// chosen for PIV operations.
-func (s *PIVService) getLocalBackend() string {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.localBackend
-}
-
 // localXKMSBackend returns the name under which the xkms library knows the
 // backend of this computer that is chosen for PIV operations. It fails when
 // that is a PKCS#11 token and not the connected one.
