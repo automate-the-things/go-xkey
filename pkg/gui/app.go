@@ -156,7 +156,7 @@ type App struct {
 	browserService           *services.BrowserService
 	secureBrowserService     *services.SecureBrowserService
 	apiExplorerService       *services.APIExplorerService
-	loginTokens              *tokenstore.FileStore // nil when the store could not be opened
+	loginTokens              *loginTokenStore // nil when the store could not be opened
 	tenantService            *services.TenantService
 	agentService             *services.AgentService
 	autofillService          *services.AutoFillService
@@ -164,6 +164,7 @@ type App struct {
 	sealProtectionSvc        *services.SealProtectionService
 	appLockService           *services.AppLockService
 	pkcs11Service            *services.PKCS11Service
+	tokenCerts               *tokenCertificates
 	teamService              *services.TeamService
 	certificateService       *services.CertificateService
 	securityFactorService    *services.SecurityFactorService
@@ -272,6 +273,12 @@ type App struct {
 	// barrier-backed stores, so dataDir alone must not be used as the
 	// already-initialized guard.
 	dataDirInit bool
+
+	// oidcOnBarrier is set once the OIDC service stores its tokens behind the
+	// barrier. oidcStoreMu orders the changes of that store that follow the
+	// barrier's seal state.
+	oidcOnBarrier atomic.Bool
+	oidcStoreMu   sync.Mutex
 
 	// configDirPath caches the resolved config directory (~/.config/xkey/).
 	configDirPath string
@@ -415,14 +422,114 @@ func dataDir() (string, error) {
 	return h.EnsureDataDir()
 }
 
-// openLoginTokenStore opens the login token store in the xKey home, the
-// same store `xkey auth login` writes.
-func openLoginTokenStore() (*tokenstore.FileStore, error) {
+// errNoLoginStore is returned for a write to a login token store that does not
+// exist: `xkey auth login` creates it, the GUI never does.
+var errNoLoginStore = errors.New("gui: no login token store; run `xkey auth login` first")
+
+// loginTokenStore is the login token store in the xKey home, the one that
+// `xkey auth login` writes. The GUI only reads it. Opening the store creates
+// its directory below the data directory, which must stay empty until setup has
+// put its storage there, so it is opened only once it exists; until then it
+// holds no login.
+type loginTokenStore struct {
+	dir string
+
+	mu     sync.Mutex
+	store  *tokenstore.FileStore // nil until the directory exists
+	closed bool
+}
+
+var _ tokenstore.TokenStore = (*loginTokenStore)(nil)
+
+// openLoginTokenStore returns the login token store in the xKey home. A store
+// that exists and cannot be opened is an error.
+func openLoginTokenStore() (*loginTokenStore, error) {
 	home, err := xhome.Resolve()
 	if err != nil {
 		return nil, err
 	}
-	return tokenstore.Open(home.AuthDir())
+	s := &loginTokenStore{dir: home.AuthDir()}
+	if _, err := s.open(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// open returns the store, or nil when its directory does not exist.
+func (s *loginTokenStore) open() (*tokenstore.FileStore, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, tokenstore.ErrStoreClosed
+	}
+	if s.store != nil {
+		return s.store, nil
+	}
+	if _, err := os.Stat(s.dir); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	store, err := tokenstore.Open(s.dir)
+	if err != nil {
+		return nil, err
+	}
+	s.store = store
+	return store, nil
+}
+
+// Save stores a login in the store when there is one.
+func (s *loginTokenStore) Save(ctx context.Context, entry *tokenstore.TokenEntry) error {
+	store, err := s.open()
+	if err != nil {
+		return err
+	}
+	if store == nil {
+		return errNoLoginStore
+	}
+	return store.Save(ctx, entry)
+}
+
+// Load returns the login for serverURL.
+func (s *loginTokenStore) Load(ctx context.Context, serverURL string) (*tokenstore.TokenEntry, error) {
+	store, err := s.open()
+	if err != nil {
+		return nil, err
+	}
+	if store == nil {
+		return nil, tokenstore.ErrTokenNotFound
+	}
+	return store.Load(ctx, serverURL)
+}
+
+// Delete removes the login for serverURL.
+func (s *loginTokenStore) Delete(ctx context.Context, serverURL string) error {
+	store, err := s.open()
+	if err != nil {
+		return err
+	}
+	if store == nil {
+		return tokenstore.ErrTokenNotFound
+	}
+	return store.Delete(ctx, serverURL)
+}
+
+// List returns every stored login.
+func (s *loginTokenStore) List(ctx context.Context) ([]*tokenstore.TokenEntry, error) {
+	store, err := s.open()
+	if err != nil || store == nil {
+		return nil, err
+	}
+	return store.List(ctx)
+}
+
+// Close closes the store when it was opened, and opens it no more.
+func (s *loginTokenStore) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	if s.store == nil {
+		return nil
+	}
+	return s.store.Close()
 }
 
 // BackendRegistry returns the application's backend registry. It is safe
@@ -823,6 +930,9 @@ func (a *App) initializeDataDir() error {
 	if a.appLockService != nil {
 		a.appLockService.SetDataDir(dir)
 	}
+	if err := services.BindImportDir(a.storageService, dir); err != nil {
+		a.log.Warn("password imports are off", "error", err)
+	}
 
 	// Get barrier backend (nil if barrier not active).
 	barrierBackend := a.barrierService.GetBackend()
@@ -864,6 +974,7 @@ func (a *App) initializeDataDir() error {
 	} else {
 		a.oathStore = oathStore
 		a.oathService.SetStore(oathStore)
+		services.SetImportAccountStore(a.staticPWService, oathStore)
 	}
 
 	// FIDO2 credential storage — encrypted via barrier or plain file fallback.
@@ -1046,6 +1157,7 @@ func (a *App) initializeDataDir() error {
 		if oidcErr := a.oidcService.SetBackend(barrierBackend, "oidc/"); oidcErr != nil {
 			a.log.Warn("failed to set OIDC barrier backend", "error", oidcErr)
 		}
+		a.oidcOnBarrier.Store(true)
 	} else {
 		oidcDataDir := filepath.Join(dir, "oidc")
 		if mkErr := os.MkdirAll(oidcDataDir, 0700); mkErr != nil {
@@ -1568,23 +1680,69 @@ func (a *App) initLocalKeyStore(barrierBackend xkmssdk.StorageBackend) {
 	a.log.Info("local key store initialized", "barrier_active", barrierBackend != nil)
 }
 
-// sessionOnlyPasskeyNotice is what the app says while its key store is in
-// memory. It leaves out cloud KMS keys: they stay in the cloud.
+// tokenCertificates has the certificate store of the connected PKCS#11 token,
+// with the key backend that was opened for the same connection. The two are
+// registered with xkms one after the other, so a name alone does not show that
+// they are of one token.
+type tokenCertificates struct {
+	mu    sync.Mutex
+	keys  xkmssdk.ServiceBackend
+	store xkmssdk.PIVCertificateStorage
+}
+
+// bind records the store of the connection that keys was opened for. Without
+// both of them there is no store.
+func (c *tokenCertificates) bind(keys xkmssdk.ServiceBackend, store xkmssdk.PIVCertificateStorage) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.keys, c.store = nil, nil
+	if keys != nil && store != nil {
+		c.keys, c.store = keys, store
+	}
+}
+
+// of returns the store of the connection that keys was opened for, or nil.
+func (c *tokenCertificates) of(keys xkmssdk.ServiceBackend) xkmssdk.PIVCertificateStorage {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.keys == nil || c.keys != keys {
+		return nil
+	}
+	return c.store
+}
+
+// memoryStorageEngine is the state.storage_engine value that keeps nothing on
+// disk; the SDK exports no constant for it.
+const memoryStorageEngine xkmssdk.StorageEngineKind = "memory"
+
+// sessionOnlyPasskeyNotice is what the app logs while its key store is in
+// memory for want of an unsealed barrier. It leaves out cloud KMS keys: they
+// stay in the cloud.
 const sessionOnlyPasskeyNotice = "Software and TPM passkeys last for this session only: " +
 	"their keys are held in memory and are lost when xKey closes. " +
 	"Barrier storage keeps them."
 
-// reportPasskeyLifetime logs, and puts in the FIDO2 device status, that
-// software and TPM passkeys are lost when the app closes. lasting is true
-// when the local key store has a barrier-backed datastore; the status then
-// carries no statement.
-func (a *App) reportPasskeyLifetime(lasting bool) {
-	if lasting {
-		services.SetFIDO2PasskeyNotice(a.fido2DeviceService, "")
-		return
+// memoryEnginePasskeyNotice is what the app logs while the configured storage
+// engine is memory: then the barrier's own data is in memory too.
+// The records of all passkeys are in it, also of those whose key is in a cloud
+// KMS or on a PKCS#11 token: the key stays there, but no sign-in finds it.
+const memoryEnginePasskeyNotice = "All passkeys made here last for this session only: " +
+	"state.storage_engine is set to memory, so their records are lost when xKey closes. " +
+	"A key in a cloud KMS or on a PKCS#11 token stays there, but its passkey no longer works. " +
+	"Barrier storage keeps passkeys only with another storage engine."
+
+// reportPasskeyLifetime logs which passkeys are lost when the app closes:
+// software and TPM passkeys without a barrier, and all of them with the memory
+// storage engine. behindBarrier is true when the local key store has a
+// barrier-backed datastore, which outlasts the app unless the storage engine
+// under the barrier is memory.
+func (a *App) reportPasskeyLifetime(behindBarrier bool) {
+	switch {
+	case a.storageEngineKind() == memoryStorageEngine:
+		a.log.Warn(memoryEnginePasskeyNotice)
+	case !behindBarrier:
+		a.log.Warn(sessionOnlyPasskeyNotice)
 	}
-	a.log.Warn(sessionOnlyPasskeyNotice)
-	services.SetFIDO2PasskeyNotice(a.fido2DeviceService, sessionOnlyPasskeyNotice)
 }
 
 // pkcs11BackendFactory looks up the PKCS#11 KeyProvider factory, which the
@@ -1597,10 +1755,11 @@ var pkcs11BackendFactory = func() (xkmssdk.ServiceBackendFactory, bool) {
 // registerPKCS11XKMSBackend dynamically creates and registers a PKCS#11 backend
 // with the xkms service. Called when a PKCS#11 token is connected via the admin
 // area so PIV key generation and key operations can use the hardware token.
-func (a *App) registerPKCS11XKMSBackend(libraryPath string, slotID uint, userPIN, soPin, tokenLabel string) {
+// It reports whether the backend of this token is registered.
+func (a *App) registerPKCS11XKMSBackend(libraryPath string, slotID uint, userPIN, soPin, tokenLabel string) bool {
 	if !xkmssdk.IsInitialized() {
 		a.log.Warn("cannot register PKCS#11 xkms backend: xkms not initialized")
-		return
+		return false
 	}
 
 	// YubiKey PIV rejects key generation, certificate writes, and certificate
@@ -1611,7 +1770,7 @@ func (a *App) registerPKCS11XKMSBackend(libraryPath string, slotID uint, userPIN
 	if isYubiKeyLibrary(libraryPath) && soPin == "" {
 		a.log.Error("refusing to register YubiKey PKCS#11 backend without SO PIN (management key)",
 			"library", libraryPath, "slot", slotID)
-		return
+		return false
 	}
 
 	// If a backend is already registered, close it and re-register.
@@ -1630,7 +1789,7 @@ func (a *App) registerPKCS11XKMSBackend(libraryPath string, slotID uint, userPIN
 	factory, ok := pkcs11BackendFactory()
 	if !ok {
 		a.log.Warn("PKCS#11 backend factory not registered")
-		return
+		return false
 	}
 
 	cfg := map[string]interface{}{
@@ -1656,7 +1815,7 @@ func (a *App) registerPKCS11XKMSBackend(libraryPath string, slotID uint, userPIN
 		ns, nsErr := xkmssdk.NewStoragePrefixBackend(barrierBackend, "keys/pkcs11/")
 		if nsErr != nil {
 			a.log.Warn("failed to create namespaced PKCS#11 key datastore", "error", nsErr)
-			return
+			return false
 		}
 		cfg["key_storage"] = ns
 	}
@@ -1664,7 +1823,7 @@ func (a *App) registerPKCS11XKMSBackend(libraryPath string, slotID uint, userPIN
 	kp, err := factory(cfg)
 	if err != nil {
 		a.log.Warn("failed to create PKCS#11 key provider", "error", err)
-		return
+		return false
 	}
 
 	// The factory creates the backend but doesn't authenticate.
@@ -1673,7 +1832,7 @@ func (a *App) registerPKCS11XKMSBackend(libraryPath string, slotID uint, userPIN
 	if l, ok := kp.(loginer); ok {
 		if loginErr := l.Login(); loginErr != nil {
 			a.log.Warn("failed to login to PKCS#11 token", "error", loginErr)
-			return
+			return false
 		}
 	}
 
@@ -1685,14 +1844,14 @@ func (a *App) registerPKCS11XKMSBackend(libraryPath string, slotID uint, userPIN
 		ns, nsErr := xkmssdk.NewStoragePrefixBackend(barrierBackend, "keys/certs/")
 		if nsErr != nil {
 			a.log.Warn("failed to create cert storage for PKCS#11 backend", "error", nsErr)
-			return
+			return false
 		}
 		certStore = ns
 	} else {
 		mem, memErr := xkmssdk.NewMemoryBackend()
 		if memErr != nil {
 			a.log.Warn("failed to create cert storage for PKCS#11 backend", "error", memErr)
-			return
+			return false
 		}
 		certStore = mem
 	}
@@ -1703,12 +1862,12 @@ func (a *App) registerPKCS11XKMSBackend(libraryPath string, slotID uint, userPIN
 	})
 	if ksErr != nil {
 		a.log.Warn("failed to create PKCS#11 xkms backend", "error", ksErr)
-		return
+		return false
 	}
 
 	if regErr := xkmssdk.RegisterServiceBackend("pkcs11", ks); regErr != nil {
 		a.log.Warn("failed to register PKCS#11 xkms backend", "error", regErr)
-		return
+		return false
 	}
 
 	// PIV cert storage is registered separately in the connect hook
@@ -1716,6 +1875,7 @@ func (a *App) registerPKCS11XKMSBackend(libraryPath string, slotID uint, userPIN
 
 	a.log.Info("dynamically registered PKCS#11 xkms backend",
 		"library", libraryPath, "slot", slotID)
+	return true
 }
 
 // buildXKMSBackendConfigs extracts backend-specific settings from the unified
@@ -1898,6 +2058,7 @@ func NewApp(cfg *GUIConfig) *App {
 	// Services start with nil stores (degraded mode).
 	// Stores are wired after LUKS mount decision via initializeDataDir().
 	staticPWSvc := services.NewStaticPasswordService(nil)
+	services.EndImportsOnLock(storageSvc, staticPWSvc)
 
 	// Create sealed data storage in the data directory (~/.xkey/data/sealed/).
 	// Sealed blobs are TPM-encrypted and do not need barrier protection,
@@ -1967,7 +2128,9 @@ func NewApp(cfg *GUIConfig) *App {
 
 	// Create PIV service in standalone mode by default. The remote client
 	// is set when the ConnectionService establishes a server connection.
-	pivSvc := services.NewPIVService(nil, "software")
+	pkcs11Svc := services.NewPKCS11Service()
+	tokenCerts := new(tokenCertificates)
+	pivSvc := services.NewPIVService(nil, "software", services.WithPKCS11Tokens(pkcs11Svc, tokenCerts.of))
 
 	// Create security factor service. Proxies auth factor REST API calls to the
 	// connected platform server. The PIV service is passed for smartcard support.
@@ -2154,7 +2317,8 @@ func NewApp(cfg *GUIConfig) *App {
 		loginTokens:              loginTokens,
 		sealProtectionSvc:        sealProtSvc,
 		appLockService:           appLockSvc,
-		pkcs11Service:            services.NewPKCS11Service(),
+		pkcs11Service:            pkcs11Svc,
+		tokenCerts:               tokenCerts,
 		tenantService:            services.NewTenantService(),
 		agentService:             services.NewAgentService(services.WithAgentTLSFiles(agentTLSFilesFromConfig)),
 		teamService:              services.NewTeamService(),
@@ -2332,14 +2496,21 @@ func NewApp(cfg *GUIConfig) *App {
 	a.pkcs11Service.SetConnectHook(func(moduleID, libraryPath string, slotID uint, userPIN, soPin, tokenLabel string) {
 		// Dynamically register the connected PKCS#11 token as an xkms backend
 		// so PIV key generation and other operations can use it.
-		a.registerPKCS11XKMSBackend(libraryPath, slotID, userPIN, soPin, tokenLabel)
+		a.tokenCerts.bind(nil, nil)
+		var tokenKeys xkmssdk.ServiceBackend
+		if a.registerPKCS11XKMSBackend(libraryPath, slotID, userPIN, soPin, tokenLabel) {
+			var keysErr error
+			if tokenKeys, keysErr = xkmssdk.GetBackend("pkcs11"); keysErr != nil {
+				a.log.Warn("no keys for the PIV certificates of the PKCS#11 token", "error", keysErr)
+			}
+		}
 
 		// Create PKCS#11 PIV cert storage that reuses the manager's session.
 		// This reads/writes certs directly on the token (NIST SP 800-73-5).
 		mgr := a.pkcs11Service.GetManager()
 		if mgr != nil {
 			if conn, connErr := mgr.GetConnection(moduleID, slotID); connErr == nil {
-				a.registerPKCS11PIVStore(moduleID, conn, soPin, userPIN)
+				a.tokenCerts.bind(tokenKeys, a.registerPKCS11PIVStore(moduleID, conn, soPin, userPIN))
 
 				// Register the PKCS#11 token as a FIDO2 key backend by wrapping the
 				// go-xkms PKCS#11 KeyProvider via the BackendAdapter. YubiKey PIV's
@@ -2408,6 +2579,7 @@ func NewApp(cfg *GUIConfig) *App {
 		}
 		backends := make([]services.BackendInfo, 0, len(resp.Backends))
 		for _, b := range resp.Backends {
+			// The answer has no field for PIV slots, so PIV stays false.
 			backends = append(backends, services.BackendInfo{
 				ID:      b.ID,
 				Type:    b.Type,
@@ -2586,7 +2758,10 @@ func NewApp(cfg *GUIConfig) *App {
 	// user's choice as enterprise policy allows it), the app lock and the
 	// barrier's seal state; every change to one of them re-evaluates it.
 	appLockSvc.SetLockStateHook(a.syncIPCServer)
-	barrierSvc.SetSealStateHook(a.syncIPCServer)
+	barrierSvc.SetSealStateHook(func() {
+		a.syncOIDCTokenStore()
+		a.syncIPCServer()
+	})
 
 	// Wire callbacks to break the gui -> services -> gui import cycle.
 	appSvc.SetConfigUpdater(func(data *services.GUIConfigData) error {
@@ -3175,6 +3350,7 @@ func (a *App) startup(ctx context.Context) {
 		// First run: wizard mode, no data dir init.
 		// The wizard will trigger initializeDataDir() after LUKS decision.
 		a.log.Info("first run detected, waiting for setup wizard")
+		a.startupUnfinishedOnboarding()
 	}
 
 	// Auto-connect to server if configured.
@@ -3198,6 +3374,38 @@ func (a *App) startup(ctx context.Context) {
 		a.tray = NewTrayManager(a)
 		go a.tray.Run()
 	}
+}
+
+// startupUnfinishedOnboarding opens the PIN service for an installation that
+// is provisioned and not complete: user onboarding verifies the SO PIN before
+// it does anything else. Any other first run opens it in the wizard, after
+// the storage decision.
+func (a *App) startupUnfinishedOnboarding() {
+	if !config.IsEnterpriseMode(a.configDirPath) {
+		return
+	}
+	// Do not write beneath the mount point of a locked volume.
+	if err := a.storageService.RequireUnlocked(); err != nil {
+		a.log.Warn("PIN service not opened for user onboarding", "error", err)
+		return
+	}
+	a.openPINServiceEarly()
+}
+
+// openPINServiceEarly resolves the data directory path and opens the PIN
+// service in its own pin/ subtree. It opens no store behind the barrier.
+func (a *App) openPINServiceEarly() {
+	if a.dataDir == "" {
+		if dir, err := dataDir(); err == nil {
+			a.dataDir = dir
+			if a.appLockService != nil {
+				a.appLockService.SetDataDir(dir)
+			}
+		} else {
+			a.log.Warn("failed to resolve data dir for pre-unseal PIN service", "error", err)
+		}
+	}
+	a.initPINService()
 }
 
 // startupReturningUser handles the startup sequence for a user who has
@@ -3352,17 +3560,7 @@ func (a *App) startupReturningUser(ctx context.Context) {
 		// Resolve the data directory path so the PIN service can find
 		// its dedicated pin/ subtree. This does NOT initialize any
 		// barrier-dependent stores.
-		if a.dataDir == "" {
-			if dir, err := dataDir(); err == nil {
-				a.dataDir = dir
-				if a.appLockService != nil {
-					a.appLockService.SetDataDir(dir)
-				}
-			} else {
-				a.log.Warn("failed to resolve data dir for pre-unseal PIN service", "error", err)
-			}
-		}
-		a.initPINService()
+		a.openPINServiceEarly()
 		// Emit locked event so the frontend shows the unlock/password dialog.
 		a.EmitEvent(events.NewEvent(events.EventBarrierLocked, nil))
 		return
@@ -3760,6 +3958,25 @@ func (a *App) ipcServerWanted() bool {
 	return a.barrierService == nil || !a.barrierService.IsSealed()
 }
 
+// syncOIDCTokenStore removes the OIDC token store while the barrier is sealed
+// and sets it again afterwards, because the post-unseal hook runs only once.
+// Either change ends the OIDC work that waits with tokens it has already
+// read, so nothing of it starts after a seal has returned.
+func (a *App) syncOIDCTokenStore() {
+	if !a.oidcOnBarrier.Load() {
+		return
+	}
+	a.oidcStoreMu.Lock()
+	defer a.oidcStoreMu.Unlock()
+	a.oidcService.SetTokenStore(nil)
+	if a.barrierService.IsSealed() {
+		return
+	}
+	if err := a.oidcService.SetBackend(a.barrierService.GetBackend(), "oidc/"); err != nil {
+		a.log.Warn("failed to set the OIDC token store after the unseal", "error", err)
+	}
+}
+
 // syncIPCServer starts or stops the IPC server so that it runs exactly when
 // ipcServerWanted holds. It is idempotent and is called on every change to
 // an input of ipcServerWanted: a settings save, the end of data-directory
@@ -3825,7 +4042,8 @@ func (a *App) closeIPCServer() {
 
 // newPKCS11IPCHandler builds the PKCS#11 half of the IPC handler over the
 // in-process key service. An unavailable key service yields a handler that
-// answers every key operation with ipc.ErrPKCS11Operation.
+// answers every key operation with ipc.ErrPKCS11Operation. A PIV request that
+// names no backend is for the backend chosen in the PIV service.
 func (a *App) newPKCS11IPCHandler() *services.PKCS11IPCHandler {
 	transport, err := pkcs11svc.NewEmbeddedTransport()
 	if err != nil {
@@ -3833,7 +4051,7 @@ func (a *App) newPKCS11IPCHandler() *services.PKCS11IPCHandler {
 	}
 	return services.NewPKCS11IPCHandler(transport, a.log, func() bool {
 		return a.barrierService != nil && a.barrierService.IsSealed()
-	})
+	}, a.pivService)
 }
 
 // shutdown is the Wails OnShutdown lifecycle callback.
@@ -3841,6 +4059,10 @@ func (a *App) shutdown(ctx context.Context) {
 	a.shutdownOnce.Do(func() {
 		a.log.Info("xKey GUI shutting down")
 		a.running.Store(false)
+
+		// From here on no password import begins a write. This comes before
+		// the steps that wait without a limit.
+		services.StopPasswordImports(a.staticPWService)
 
 		// Tear down any live SSH connection agents (syncs first-contact pins).
 		if a.sshConnectService != nil {
@@ -3858,6 +4080,12 @@ func (a *App) shutdown(ctx context.Context) {
 		// can run for minutes without honouring cancellation, and tearing
 		// its stores down under it is worse than a slow exit.
 		a.closeIPCServer()
+
+		// A write of a password import ends before the barrier is sealed and
+		// the volume is locked, or is given up at the time limit.
+		if err := services.ShutdownPasswordImports(a.staticPWService, importShutdownTimeout); err != nil {
+			a.log.Warn("password import did not end", "error", err)
+		}
 
 		// Each later step has its own timeout to prevent any single
 		// operation from blocking the entire shutdown sequence.
@@ -4029,6 +4257,10 @@ func (a *App) shutdown(ctx context.Context) {
 // acmeShutdownTimeout caps how long shutdown waits for cancelled ACME
 // operations to return before the TPM closes.
 const acmeShutdownTimeout = 5 * time.Second
+
+// importShutdownTimeout caps how long shutdown waits for a password import to
+// end a write. It leaves most of Quit's five seconds to the later steps.
+const importShutdownTimeout = time.Second
 
 // shutdownStep runs fn in a goroutine with a per-step timeout. If the step
 // takes longer than the timeout, it logs a warning and continues.

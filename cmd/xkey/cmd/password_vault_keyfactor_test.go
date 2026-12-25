@@ -68,7 +68,8 @@ func TestOpenLocalKeyBackends_FindsPIVKeyUnderXKEYDataDir(t *testing.T) {
 	withFilePIVStorage(t)
 	moved := filepath.Join(t.TempDir(), "moved")
 	require.NoError(t, os.Rename(backupTestDataDir(os.Getenv("HOME")), moved))
-	t.Setenv(xhome.EnvHome, t.TempDir())
+	withTempXKEYHome(t)
+	t.Setenv("XKEY_BARRIER_PASSWORD", testPIVBarrierPassword)
 	t.Setenv("XKEY_DATA_DIR", moved)
 	want := signCSRForTest(t, generatePIVSlotForTest(t, "csr")).PublicKey
 	newPIVProcess()
@@ -86,7 +87,8 @@ func TestOpenLocalKeyBackends_FindsPIVKeyUnderXKEYDataDir(t *testing.T) {
 
 	entries, err := os.ReadDir(os.Getenv(xhome.EnvHome))
 	require.NoError(t, err)
-	assert.Empty(t, entries)
+	require.Len(t, entries, 1, "nothing is added to the home")
+	assert.Equal(t, "config.yaml", entries[0].Name())
 }
 
 func TestPasswordVaultKeyFactor_EnrollThenUnlockEndToEnd(t *testing.T) {

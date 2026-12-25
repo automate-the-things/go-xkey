@@ -34,7 +34,36 @@ Exported surface, invariants and tests: [engineering.md](engineering.md).
   `(*Client).AuthCodeURL`, `Exchange`, `Refresh`, `AuthorizeEndpoint`,
   `TokenEndpoint`, `GetConfig`, `SetDPoPKey`, `GetDPoPKey`,
   `SetDPoPNonce`, `GetDPoPNonce`
-- `Login(ctx context.Context, opts LoginOptions, onAuthURL func(authURL string)) (*LoginResult, error)`
+- `NewClientWithProofKey(config *ClientConfig, key ProofKey) (*Client, error)`:
+  a client that signs through the `ProofKey` interface (`GenerateProof`), which
+  `*oidc.DPoPKey` satisfies; `GetDPoPKey` returns nil for any other key
+- `KeyKind` (`KeyKindSoftware`, `KeyKindTPM`, `KeyKindPhone`);
+  `ParseKeyKind(s string) (KeyKind, error)`, where an empty string is `software`
+- The `KeyHolder` interface (`Kind`, `LoginKey`, `RefreshKey`), which gives out
+  a `HeldKey` (`Key`, `PublicKey`). No holder for `tpm` or `phone` exists yet.
+  `software` means a `*oidc.DPoPKey` in this process's memory, which `Login`
+  checks. `tpm` and `phone` are set by this package where it opens the device, and
+  never taken from what a holder or a signer says: `Login` refuses any other
+  holder that claims them (`ErrUnknownDPoPKeyKind`) before it asks for a key. A
+  `KeyKind` does not prove that the private key cannot be copied
+- Every proof is read before the token request. Its header may hold only `typ`
+  (`dpop+jwt`), `alg` (`ES256`) and `jwk`, and the `jwk` only `kty`, `crv`, `x` and
+  `y` of a public P-256 key. A proof with anything else, also an optional member
+  such as `kid`, is not sent (`ErrInvalidDPoPPublicKey`), and for a
+  `Login` neither is one that names another key than the holder's `PublicKey`
+  (`ErrDPoPKeyMismatch`). A refresh does not compare its key with the one of the
+  login yet
+- `Exchange` and `Refresh` call `GenerateProof` directly. They return the error of
+  their context when it has ended before or during that call, and send nothing;
+  a key that waits for a device holds them up until the device answers or gives up
+- `Thumbprint(key *ecdsa.PublicKey) (string, error)`: RFC 7638, P-256 only
+- `Login(ctx context.Context, opts LoginOptions, onAuthURL func(authURL string)) (*LoginResult, error)`;
+  `LoginOptions.KeyHolder` makes the DPoP key (nil: a software key), and
+  `LoginResult` reports it as `Key`, `KeyKind`, `KeyRef` and `KeyThumbprint`,
+  with `DPoPKey` set for a software key only. A later refresh needs the key of
+  the login: for `software`, store `DPoPKey` with the refresh token, also when
+  the holder gave a `KeyRef`; for `tpm` and `phone`, store `KeyKind`, `KeyRef`
+  and `KeyThumbprint`, and get the key from the holder's `RefreshKey`
 - `RefreshCredentials(ctx context.Context, client *Client, refreshToken string) (*TokenResponse, string, error)`
 - `ParseTokenResponse(data []byte) (*TokenResponse, error)`; `(*TokenResponse).ToTokenData`,
   `GetCredentials`, `GetExpirationTime`, `IsCredentialsExpired`,
@@ -65,11 +94,22 @@ Exported surface, invariants and tests: [engineering.md](engineering.md).
 `ErrOIDCScriptDirUnavailable`.
 
 `pkg/oidc/aws` sentinels: `ErrMissingRegion`, `ErrMissingClientID`,
-`ErrMissingDPoPKey`, `ErrTokenRequestFailed`, `ErrAuthorizationFailed`,
+`ErrMissingDPoPKey` (no key; also a `tpm` or `phone` holder that gave an
+`*oidc.DPoPKey`, the only type found to be a software key, or a key with an empty
+reference), `ErrTokenRequestFailed`, `ErrAuthorizationFailed`,
 `ErrInvalidResponse`, `ErrMissingCredentials`, `ErrDPoPNonceRequired`,
 `ErrCredentialsExpired`, `ErrNonceRetryExhausted`, `ErrLoginFailed`,
 `ErrCallbackFailed`, `ErrLoginTimeout`, `ErrStateMismatch`,
-`ErrNoAuthorizationCode`, `ErrTokenExchangeFailed`, `ErrRefreshFailed`.
+`ErrNoAuthorizationCode`, `ErrTokenExchangeFailed`, `ErrRefreshFailed`,
+`ErrUnknownDPoPKeyKind` (a kind that is not one of the three, or a holder that
+only claims `tpm` or `phone`), `ErrDPoPKeyUnavailable`, `ErrInvalidDPoPPublicKey`
+(a public key that is not on P-256, or a proof whose header is not that of an
+ES256 DPoP proof with such a key: another or a repeated member name, or a
+coordinate that is not exactly 32 bytes in unpadded base64url),
+`ErrDPoPKeyMismatch` (a key does not sign for the public key it is
+known by: before the browser step for a `software` holder, and before the token
+request of a login for a proof that names another key).
+`KeyUnavailableError` (`Kind`, `Cause`) matches `ErrDPoPKeyUnavailable`.
 
 `pkg/oidc/handlers` sentinels: `ErrExecCommandRequired`,
 `ErrExecCommandFailed`, `ErrJSONMarshalFailed`,

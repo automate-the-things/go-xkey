@@ -9,7 +9,7 @@ Tracks registered xkms server connections and the pin each one is trusted by.
 
 ## Overview
 
-When `xkey auth` registers an xkms server, the entry records its URL, protocol, and `CAFingerprint`. Later `xkey auth` commands pass that fingerprint as the SPKI pin of the client connection (`cmd/xkey/cmd/auth_session.go:137`, `auth_piv.go:178`), so a registered server is reached without manual certificate management.
+When `xkey auth` registers an xkms server, the entry records its URL, protocol, and `CAFingerprint`. Later `xkey auth` commands pass that fingerprint as the SPKI pin of the client connection (`connectSession` in `cmd/xkey/cmd/auth_session.go`, `runAuthLoginPIV` in `auth_piv.go`), so a registered server is reached without manual certificate management.
 
 ```
 Request URL -> ServerRegistry.Lookup(url) -> CAFingerprint -> SPKI pin -> TLS config
@@ -25,7 +25,7 @@ Request URL -> ServerRegistry.Lookup(url) -> CAFingerprint -> SPKI pin -> TLS co
 | `ServerRegistry` | Persistence interface (`types.go:48`) |
 | `BackendServerRegistry` | Persistence via `xkms.StorageBackend`, used by the CLI (`backend_store.go:30`) |
 | `DAOStore` | Persistence via a go-qrdb `GenericDAO` keyed by a hash of the URL (`dao_store.go:29`) |
-| `MemoryServerRegistry` | In-memory store, used by the GUI (`memory_store.go:25`, `pkg/gui/app.go:2010`) |
+| `MemoryServerRegistry` | In-memory store, used by the GUI (`memory_store.go:25`, `pkg/gui/app.go`) |
 
 ### Protocol Constants
 

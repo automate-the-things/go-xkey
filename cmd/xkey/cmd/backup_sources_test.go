@@ -842,6 +842,80 @@ func TestOATHStoreAdapter_GetAndUpdate(t *testing.T) {
 	assert.Equal(t, "Renamed", updated.Name)
 }
 
+// tornOATHStore lists its last credential without a secret, which backup
+// cannot convert.
+type tornOATHStore struct{ oath.Store }
+
+func (s *tornOATHStore) List() ([]*oath.Credential, error) {
+	creds, err := s.Store.List()
+	if len(creds) > 0 {
+		creds[len(creds)-1].Destroy()
+	}
+	return creds, err
+}
+
+func TestOATHStoreAdapter_ReleasesItsCredentials(t *testing.T) {
+	store := oath.NewMemoryStore()
+	defer func() { require.NoError(t, store.Close()) }()
+	for _, name := range []string{"AWS", "GitHub"} {
+		cred := totpCredential(name)
+		cred.ID = name
+		require.NoError(t, store.Add(cred))
+		cred.Destroy()
+	}
+	adapter := &oathStoreAdapter{store: store}
+	info, err := adapter.Get("AWS")
+	require.NoError(t, err)
+	defer info.Destroy()
+
+	for _, tc := range []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{"list", func(t *testing.T) {
+			infos, err := adapter.List()
+			require.NoError(t, err)
+			require.Len(t, infos, 2)
+			for _, listed := range infos {
+				listed.Destroy()
+			}
+		}},
+		{"list, one cannot be converted", func(t *testing.T) {
+			_, err := (&oathStoreAdapter{store: &tornOATHStore{store}}).List()
+			require.ErrorIs(t, err, oath.ErrInvalidSecret)
+		}},
+		{"get", func(t *testing.T) {
+			got, err := adapter.Get("AWS")
+			require.NoError(t, err)
+			got.Destroy()
+		}},
+		{"add refused", func(t *testing.T) {
+			require.ErrorIs(t, adapter.Add(info), oath.ErrCredentialExists)
+		}},
+		{"add", func(t *testing.T) {
+			added := *info
+			added.ID, added.Name = "added", "Added"
+			require.NoError(t, adapter.Add(&added))
+			require.NoError(t, store.Delete("added"))
+		}},
+		{"update", func(t *testing.T) {
+			require.NoError(t, adapter.Update(info))
+		}},
+		{"update refused", func(t *testing.T) {
+			invalid := *info
+			invalid.Name = ""
+			require.Error(t, adapter.Update(&invalid))
+		}},
+		{"update, cannot be converted", func(t *testing.T) {
+			require.Error(t, adapter.Update(&backup.OATHCredentialInfo{ID: "AWS", Name: "AWS"}))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requireReleasesMemory(t, func() { tc.run(t) })
+		})
+	}
+}
+
 func TestOATHStoreAdapter_GetMissingReturnsStoreError(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "oath.json")
 	store, err := oath.NewFileStore(path)

@@ -309,6 +309,8 @@ Sealed-blob store (`SealService`/`AutoUnsealService`, GUI-only):
 |---|---|
 | `ErrSealTPMNotAvailable`, `ErrSealBackendNotFound`, `ErrSealPolicyRequiresTPM` | Sealer/backend resolution failures; a TPM policy on a non-TPM backend |
 | `ErrSealBlobNotFound`, `ErrSealBlobBackendIDMissing` | A sealed blob record is missing, or lacks the required `backend_id` (rejected, never defaulted) |
+| `ErrSealObjectLeft` | A sealed object stays, or may stay, on the TPM after a failed seal or after its record was deleted; the error names the object |
+| `ErrAppConfigEventFailed` | The configuration was saved and the change is in effect, but its audit event was not written |
 | `ErrSealStorageFailed`, `ErrSealUnmarshalFailed` | The blob storage cannot be read, listed or written; a sealed blob record cannot be decoded |
 | `ErrSealPasswordRequired`, `ErrSealPolicyMismatch` | A non-TPM blob's password is missing or wrong (the TPM checks a tpm2 blob's password itself) |
 | `ErrAutoUnsealNotConfigured`, `ErrAutoUnsealUnsealFailed`, `ErrAutoUnsealMountFailed`, `ErrAutoUnsealResealFailed` | LUKS-volume auto-unseal (`AutoUnsealService`) |
