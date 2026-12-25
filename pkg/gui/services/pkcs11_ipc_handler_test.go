@@ -398,6 +398,9 @@ func (f *pivIPCFixture) tokenOption() PIVServiceOption {
 	f.certs = map[xkms.ServiceBackend]xkms.PIVCertificateStorage{}
 	f.tokens = newPKCS11ServiceWithMock(&pkcs11MockManager{
 		refreshSlotsFn: func(string) ([]xkms.PKCS11SlotInfo, error) { return f.present, nil },
+		getModuleFn: func(module string) (*xkms.PKCS11ModuleInfo, error) {
+			return &xkms.PKCS11ModuleInfo{ID: module, LibraryPath: "/lib/module.so", Slots: f.present}, nil
+		},
 		getConnectionFn: func(module string, slot uint) (*xkms.PKCS11Connection, error) {
 			f.connectedMu.Lock()
 			defer f.connectedMu.Unlock()
@@ -1077,6 +1080,41 @@ func TestPKCS11IPCHandler_PIVWithoutBackend_ModuleWithOneToken(t *testing.T) {
 	inSlot := f.connectModuleToken(t, 0, "token a").fillSlot(t, "9a", "piv-9a", "9a")
 	f.piv.SetBackend("module")
 	f.requireSlot(t, "", "9a", inSlot)
+}
+
+// TestPKCS11IPCHandler_PIVWithoutBackend_ChosenDuringARefresh chooses a backend
+// at each change of the registry that a refresh of two tokens makes.
+func TestPKCS11IPCHandler_PIVWithoutBackend_ChosenDuringARefresh(t *testing.T) {
+	for stop := range 4 { // each of the two entries goes and comes back
+		t.Run(strconv.Itoa(stop), func(t *testing.T) {
+			f := newPIVIPCFixture(t)
+			registry := f.listModuleTokens(t, "token a", "token b")
+			inA := f.connectModuleToken(t, 0, "token a").fillSlot(t, "9a", "piv-9a", "9a")
+			f.putToken(1, "token b", serialOf("token b"))
+			f.tokens.SetRegistry(registry)
+
+			chosen := ""
+			changes := 0
+			registry.Subscribe(func(backendregistry.Event) {
+				if changes == stop {
+					f.piv.SetBackend(chosen)
+				}
+				changes++
+			})
+			refresh := func(choice string) {
+				chosen, changes = choice, 0
+				_, err := f.tokens.RefreshSlots("module")
+				require.NoError(t, err)
+				require.Equal(t, 4, changes)
+				require.Equal(t, choice, f.piv.GetBackend())
+			}
+			refresh("module") // names either token
+			_, err := f.signature(t, "", "piv-9a", []byte("d"))
+			assert.ErrorIs(t, err, ipc.ErrPIVTokenNotChosen)
+			refresh("module-slot-0")
+			f.requireSlot(t, "", "9a", inA)
+		})
+	}
 }
 
 func TestPKCS11IPCHandler_PIVWithoutBackend_TokenNotShownToBeTheChosenOne(t *testing.T) {

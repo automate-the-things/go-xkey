@@ -124,6 +124,11 @@ type PKCS11Service struct {
 	// the hooks. A hook must not call back into a method that takes it.
 	inUse sync.RWMutex
 
+	// slotSync is held while the registry entries of a module's slots are
+	// brought in line with the manager, so an older slot list never replaces a
+	// newer one.
+	slotSync sync.Mutex
+
 	// testedModules tracks modules that passed TestConnection and are still
 	// registered, so a subsequent RegisterModule call can reuse them instead
 	// of paying the C_Initialize cost again (YubiKey libykcs11 takes several
@@ -826,11 +831,14 @@ func slotBackendID(moduleID string, slotID uint) string {
 // every operation that can change slot state (register, refresh, restore
 // from config) so a token inserted since the last sync gains a backend
 // entry and a token removed since the last sync loses one. It is a no-op
-// when no registry is configured.
+// when no registry is configured. The entries change in one step, so a reader of
+// the registry never sees only some of the module's tokens.
 func (s *PKCS11Service) syncSlotBackends(moduleID string) {
 	if s.registry == nil || s.manager == nil {
 		return
 	}
+	s.slotSync.Lock()
+	defer s.slotSync.Unlock()
 
 	mod, err := s.manager.GetModule(moduleID)
 	if err != nil {
@@ -839,15 +847,18 @@ func (s *PKCS11Service) syncSlotBackends(moduleID string) {
 		return
 	}
 
-	s.unregisterSlotBackends(moduleID)
-	s.registerSlotBackends(mod)
+	if err := s.registry.Replace(isSlotBackendOf(moduleID), slotBackends(mod)); err != nil {
+		s.log.Warn("pkcs11_service: failed to register slot backends",
+			"module_id", moduleID, "error", err)
+	}
 }
 
-// registerSlotBackends registers each slot that has a token present as its
-// own RegisteredBackend, carrying the token metadata (label, manufacturer,
-// model, serial, hardware/firmware version) the frontend needs to let the
-// user pick a slot before connecting.
-func (s *PKCS11Service) registerSlotBackends(mod *xkms.PKCS11ModuleInfo) {
+// slotBackends returns a RegisteredBackend for each slot that has a token
+// present, carrying the token metadata (label, manufacturer, model, serial,
+// hardware/firmware version) the frontend needs to let the user pick a slot
+// before connecting.
+func slotBackends(mod *xkms.PKCS11ModuleInfo) []*backendregistry.RegisteredBackend {
+	var backends []*backendregistry.RegisteredBackend
 	for _, slot := range mod.Slots {
 		if !slot.TokenPresent {
 			continue
@@ -886,12 +897,9 @@ func (s *PKCS11Service) registerSlotBackends(mod *xkms.PKCS11ModuleInfo) {
 			},
 		}
 		backend.SetState(backendregistry.StateReady)
-
-		if err := s.registry.Register(backend); err != nil {
-			s.log.Warn("pkcs11_service: failed to register slot backend",
-				"backend_id", backendID, "error", err)
-		}
+		backends = append(backends, backend)
 	}
+	return backends
 }
 
 // unregisterSlotBackends removes every per-slot backend entry previously
@@ -901,21 +909,23 @@ func (s *PKCS11Service) unregisterSlotBackends(moduleID string) {
 	if s.registry == nil {
 		return
 	}
-	for _, rb := range s.registry.List() {
+	s.slotSync.Lock()
+	defer s.slotSync.Unlock()
+	if err := s.registry.Replace(isSlotBackendOf(moduleID), nil); err != nil {
+		s.log.Debug("pkcs11_service: slot backends not removed",
+			"module_id", moduleID, "error", err)
+	}
+}
+
+// isSlotBackendOf selects the per-slot entries of a module.
+func isSlotBackendOf(moduleID string) func(*backendregistry.RegisteredBackend) bool {
+	return func(rb *backendregistry.RegisteredBackend) bool {
 		if rb.Category != backendregistry.CategoryPKCS11 {
-			continue
+			return false
 		}
 		metadata := rb.MetadataSnapshot()
-		if metadata["module_id"] != moduleID {
-			continue
-		}
-		if _, ok := metadata[slotBackendMetadataKey]; !ok {
-			continue
-		}
-		if err := s.registry.Unregister(rb.ID); err != nil {
-			s.log.Debug("pkcs11_service: slot backend not in registry",
-				"backend_id", rb.ID, "error", err)
-		}
+		_, ok := metadata[slotBackendMetadataKey]
+		return ok && metadata["module_id"] == moduleID
 	}
 }
 

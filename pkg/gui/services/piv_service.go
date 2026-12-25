@@ -1370,7 +1370,8 @@ func (s *PIVService) tpmDeviceOf(chosen string) string {
 
 // tokenOf returns the token that the backend ID chosen names, as the registry
 // lists it now: the token in one slot of a module, or the only token of a
-// module. It is empty if there is no such token, or more than one. The metadata
+// module. It is empty if there is no such token, or more than one. The registry
+// changes the slots of a module in one step, so the list has all of them. The metadata
 // of an entry that is not of a slot can change at any time, so only entries with
 // the ID of a slot are read.
 func (s *PIVService) tokenOf(chosen string) tokenIdentity {
