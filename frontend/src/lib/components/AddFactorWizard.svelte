@@ -135,6 +135,7 @@
   }
 
   async function handleNext(): Promise<void> {
+    if (!canAdvance || busy) return;
     if (step === 3) {
       await submit();
       return;
