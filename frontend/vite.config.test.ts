@@ -128,7 +128,8 @@ describe('stylesheetRecord', () => {
         write(`node_modules/${name}/index.css`, `.${name} { color: red; }\n`);
       }
       write('index.html', '<script type="module" src="/src/main.js"></script>\n');
-      write('src/app.css', '@import "app-pkg/index.css";\n.app { color: blue; }\n');
+      write('src/app.css', '@import "app-pkg/index.css";\n@import "$lib/theme.css";\n.app { color: blue; }\n');
+      write('src/lib/theme.css', '.theme { color: blue; }\n');
       write('src/kept.css', '@import "kept-pkg/index.css";\n.kept { color: blue; }\n');
       write('src/dropped.css', '@import "dropped-pkg/index.css";\n.dropped { color: blue; }\n');
       write('src/mixed.css', '@import "raw-pkg/index.css";\n.mixed { color: blue; }\n');
@@ -151,7 +152,19 @@ describe('stylesheetRecord', () => {
         logLevel: 'silent',
         plugins: [record.vite],
         css: { postcss: { plugins: [record.postcss] } },
+        resolve: {
+          alias: {
+            '$lib': path.join(root, 'src/lib'),
+            '@go-xkms/sdk/ssh-console': path.join(root, 'src/lib/vendor/go-xkms-sdk/ssh-console.ts'),
+          },
+        },
       });
+
+      // The inventory finds the vendored SDK, and the file an aliased
+      // @import names, through this record.
+      expect(readFileSync(path.join(root, 'node_modules/.cache/xkey-licence/aliases.txt'), 'utf8')).toBe(
+        '$lib\tsrc/lib\n@go-xkms/sdk/ssh-console\tsrc/lib/vendor/go-xkms-sdk/ssh-console.ts\n',
+      );
 
       expect(readFileSync(path.join(root, 'node_modules/.cache/xkey-licence/stylesheets.txt'), 'utf8')).toBe(
         [
@@ -160,6 +173,7 @@ describe('stylesheetRecord', () => {
           'node_modules/url-pkg/index.css',
           'src/app.css',
           'src/kept.css',
+          'src/lib/theme.css',
           'src/linked.css',
           '',
         ].join('\n'),
