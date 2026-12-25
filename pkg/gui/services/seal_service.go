@@ -89,6 +89,11 @@ var (
 	// on the TPM of a server: the server's API does not say whether it keeps
 	// the object, and has no call that removes one.
 	errSealServerObject = errors.New("seal_service: the removal of a sealed object on a server cannot be confirmed")
+
+	// errSealRecordGone is the cause of an ErrSealObjectLeft for an object on
+	// xKey's own TPM whose blob has no record. It does not match
+	// ErrSealBlobNotFound, which means that there is nothing left to delete.
+	errSealRecordGone = errors.New("seal_service: the record of the sealed blob is gone")
 )
 
 // maxBlobIDLength bounds the length of a blob ID. SealData generates IDs by
@@ -335,6 +340,11 @@ type SealService struct {
 
 	// syncDir makes the removal of a file from a directory durable.
 	syncDir func(dir string) error
+
+	// leftObjects holds, by blob ID, the TPM objects that a failed deletion
+	// left after it removed their record, so that the next deletion of the
+	// blob can finish the work. mu guards it.
+	leftObjects map[string]sealedObject
 
 	// policy is the enterprise policy section whose UserCanManageSealedData
 	// field gates SealData and DeleteBlob. nil in personal mode. See
@@ -1187,15 +1197,22 @@ func (s *SealService) deleteBlob(id string) (gone bool, err, auditErr error) {
 // under id, whether or not there was one, and that none can come back. It is
 // false while the storage reports an error for the deletion, for example that
 // the directory of the file cannot be flushed, so that the caller tries again.
-// The caller holds s.mu.
+// An object that stays without its record is removed by the next call for the
+// same id. The caller holds s.mu.
 func (s *SealService) deleteRecordAndObject(ctx context.Context, id string) (gone bool, err error) {
 	object, err := s.localObject(ctx, id)
 	if s.backend == nil && errors.Is(err, ErrSealBlobNotFound) {
 		// The deletion that removed the file may not have made that durable.
 		err = s.flushMissingRecord(id)
 	}
+	if errors.Is(err, ErrSealBlobNotFound) {
+		return true, s.deleteLeftObject(ctx, id)
+	}
 	if err != nil {
-		return errors.Is(err, ErrSealBlobNotFound), err
+		if left, ok := s.leftObjects[id]; ok {
+			err = left.leftError(err)
+		}
+		return false, err
 	}
 
 	err = s.deleteRecord(ctx, id)
@@ -1212,6 +1229,7 @@ func (s *SealService) deleteRecordAndObject(ctx context.Context, id string) (gon
 			err = errors.Join(err, readErr)
 		}
 		if object.name != "" {
+			s.rememberLeftObject(id, object)
 			err = object.leftError(err)
 		}
 		return false, err
@@ -1220,8 +1238,51 @@ func (s *SealService) deleteRecordAndObject(ctx context.Context, id string) (gon
 	if object.name == "" {
 		return true, nil
 	}
+	s.rememberLeftObject(id, object)
+	return true, s.deleteLeftObject(ctx, id)
+}
+
+// rememberLeftObject records that the blob id has no record any more, but may
+// still have object. The caller holds s.mu.
+func (s *SealService) rememberLeftObject(id string, object sealedObject) {
+	if s.leftObjects == nil {
+		s.leftObjects = make(map[string]sealedObject)
+	}
+	s.leftObjects[id] = object
+}
+
+// deleteLeftObject removes the TPM object that a deletion of the blob id left
+// after it removed the record. If this process knows of none, it returns
+// ErrSealBlobNotFound, or names an object that is still assigned to a policy,
+// for example after a restart. That one is only reported: a missing record
+// does not prove that no other store has one. An object under the built-in
+// platform policy has no assignment, so it is not found. The caller holds s.mu.
+func (s *SealService) deleteLeftObject(ctx context.Context, id string) error {
 	// Nothing refers to the object now, so a cancel comes too late.
-	return true, s.deleteObject(context.WithoutCancel(ctx), object)
+	ctx = context.WithoutCancel(ctx)
+	if object, ok := s.leftObjects[id]; ok {
+		if err := s.deleteObject(ctx, object); err != nil {
+			return err
+		}
+		delete(s.leftObjects, id)
+		return nil
+	}
+
+	if s.tpmPolicies == nil || s.tpmPolicies.Local() == nil {
+		return ErrSealBlobNotFound
+	}
+	object := sealedObject{name: sealedObjectPrefix + id}
+	_, err := s.tpmPolicies.Local().TPMObjectPolicy(ctx, &transport.TPMObjectPolicyRequest{
+		KeyID: object.name, Kind: xkms.TPMObjectKindSealed,
+	})
+	switch {
+	case errors.Is(err, xkms.ErrTPMPolicyNotAssigned):
+		return ErrSealBlobNotFound
+	case err != nil:
+		object.uncertain = true
+		return object.leftError(err)
+	}
+	return object.leftError(errSealRecordGone)
 }
 
 // deleteRecord removes the record of a sealed blob from storage, with the
