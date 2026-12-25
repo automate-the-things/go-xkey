@@ -453,6 +453,24 @@ func TestPKCS11Service_UnregisterModule_ConfigUnreadable(t *testing.T) {
 	assert.Len(t, registry.List(), 1)
 }
 
+// TestPKCS11Service_UnregisterModule_EmptyID checks that an empty ID is
+// refused before it can match entries that record no module ID.
+func TestPKCS11Service_UnregisterModule_EmptyID(t *testing.T) {
+	svc, registry, _ := newStatefulModuleService(t, mockToken(0, "A"))
+	configureModule(t, registry, "other", "/mock/other.so")
+	_, err := svc.RegisterModule(mockLibraryPath, "Mock Module")
+	require.NoError(t, err)
+	saves := countRemovalSaves(t)
+	before := registryStates(registry)
+
+	require.ErrorIs(t, svc.UnregisterModule(""), ErrPKCS11ModuleIDRequired)
+
+	assert.Zero(t, *saves)
+	assert.Equal(t, before, registryStates(registry))
+	assert.ElementsMatch(t, []string{"mod-1", "other"}, localBackendIDs(t))
+	assert.Len(t, svc.ListModules(), 1)
+}
+
 // TestPKCS11Service_SlotState_FollowsConnection connects two slots of one
 // module, refreshes, and disconnects them one by one.
 func TestPKCS11Service_SlotState_FollowsConnection(t *testing.T) {
