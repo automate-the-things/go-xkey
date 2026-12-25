@@ -391,6 +391,7 @@ func TestApp_InitLocalKeyStore_ConfiguredTokenIsRecordedAtStart(t *testing.T) {
 // configured token too, and leaves none behind when it is closed.
 func TestApp_AutoUnsealVolume_LeavesNoConfiguredToken(t *testing.T) {
 	app, _, _ := newPKCS11FactoryApp(t)
+	app.autoUnsealService = services.NewAutoUnsealService(app.sealService, app.storageService)
 	// The stand-in for the configured token is registered at each start. It has
 	// no configuration entry, which a build without PKCS#11 would refuse.
 	starts := 0
