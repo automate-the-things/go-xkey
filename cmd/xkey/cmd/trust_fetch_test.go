@@ -253,6 +253,61 @@ func TestTrustImportPlatform_HappyPath(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// TestTrustFetch_ExplicitPurposeIsStored verifies that a purpose given with
+// --purpose, and not the bootstrap-ca default, is stored with the fetched
+// certificate by both commands that share the fetch flags.
+func TestTrustFetch_ExplicitPurposeIsStored(t *testing.T) {
+	tests := []struct {
+		name   string
+		newCmd func() *cobra.Command
+		run    func(*cobra.Command, []string) error
+		target func(serverURL string) string
+	}{
+		{
+			name:   "fetch",
+			newCmd: newFetchTestCmd,
+			run:    runTrustFetch,
+			target: func(serverURL string) string {
+				return serverURL + xkms.TrustFetcherDefaultBundlePath
+			},
+		},
+		{
+			name:   "import-platform",
+			newCmd: newImportPlatformTestCmd,
+			run:    runTrustImportPlatform,
+			target: func(serverURL string) string {
+				return strings.TrimPrefix(serverURL, "https://")
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ca, bundlePEM := makeFetchCA(t)
+			srv := startFetchServer(t, bundlePEM)
+			storeDir := configureTrustStorePath(t)
+
+			fcmd := tt.newCmd()
+			errOut := &bytes.Buffer{}
+			fcmd.SetOut(&bytes.Buffer{})
+			fcmd.SetErr(errOut)
+			require.NoError(t, setFlagForTest(t, fcmd.Flags(), "spki-pin", tlsServerPin(t, srv)))
+			require.NoError(t, setFlagForTest(t, fcmd.Flags(), "purpose", "user-ca"))
+
+			require.NoError(t, tt.run(fcmd, []string{tt.target(srv.URL)}), "stderr=%s", errOut)
+
+			store, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: storeDir})
+			require.NoError(t, err)
+			defer store.Close()
+
+			meta, err := store.Metadata(truststore.Fingerprint(ca))
+			require.NoError(t, err)
+			require.NotNil(t, meta)
+			assert.Equal(t, truststore.PurposeUserCA, meta.Purpose)
+		})
+	}
+}
+
 func TestTrustImportPlatform_StripsScheme(t *testing.T) {
 	_, bundlePEM := makeFetchCA(t)
 	srv := startFetchServer(t, bundlePEM)
