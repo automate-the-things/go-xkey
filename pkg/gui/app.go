@@ -1088,8 +1088,15 @@ func (a *App) initializeDataDir() error {
 		a.appLockService.SetDataDir(dir)
 	}
 
-	// Get barrier backend (nil if barrier not active).
+	// Get barrier backend (nil if barrier not active). Without one the stores
+	// below open their file fallback, so it must be known that no root key
+	// exists or that its barrier is only sealed: a failed lookup stops here.
 	barrierBackend := a.barrierService.GetBackend()
+	if barrierBackend == nil {
+		if err := a.barrierService.GetSealInfo().ProbeErr; err != nil {
+			return &SentinelCauseError{Sentinel: ErrDataDirInit, Cause: err}
+		}
+	}
 
 	// Audit store, before any store or service is wired: with the barrier
 	// unsealed, move from the start-up ring to a sink that persists each
@@ -3503,9 +3510,12 @@ func (a *App) startupReturningUser(ctx context.Context) {
 	// not repaired: the barrier counts as locked, and an unlock returns the
 	// error or opens it.
 	info := a.barrierService.GetSealInfo()
-	if info.ProbeErr != nil && (a.config.StorageType == "barrier" || a.config.StorageType == "") {
+	if info.ProbeErr != nil {
 		a.reportDataDirError(&SentinelCauseError{Sentinel: ErrDataDirInit, Cause: info.ProbeErr})
 		a.barrierService.SetPostUnsealHook(a.PostBarrierUnseal)
+		if a.config.StorageType != "barrier" && a.config.StorageType != "" {
+			return // no barrier dialog: the window shows the error
+		}
 		a.config.StorageType = "barrier" // this session only
 		a.initLockedPINService()
 		a.EmitEvent(events.NewEvent(events.EventBarrierLocked, nil))
