@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -54,11 +55,16 @@ type BarrierSink struct {
 	// persist; the next Emit seals it before appending, so the checkpoint
 	// is never more than one record behind the chain.
 	cpPending bool
+	// cpEv is the event of that last record while cpPending is set.
+	cpEv xkms.QRDBNodeAuditEvent
 	// pendingRaw holds the bytes of a record whose Put returned an error;
 	// no append runs until record seq+1 is reconciled against it.
 	pendingRaw []byte
 	pendingEv  xkms.QRDBNodeAuditEvent
-	closed     bool
+	// refusals holds the refusals of touches that could not be stored, oldest
+	// first; the next Emit stores them before its own event.
+	refusals []xkms.QRDBNodeAuditEvent
+	closed   bool
 }
 
 // ErrAuditWriterLocked is returned by OpenBarrierSink when another sink,
@@ -223,6 +229,14 @@ func (s *BarrierSink) migrateLegacy(ctx context.Context, migrated map[string]boo
 
 // Emit links ev to the chain, persists it through the barrier and holds it
 // in the ring. A nil return means the sealed record is stored.
+//
+// The refusal of a touch corrects a confirmation that is already in the chain,
+// so a refusal that Emit could not store is kept, and every later Emit stores it
+// before its own event. It is kept in memory only: if the process ends first,
+// the refusal is lost and the chain still ends with the confirmation.
+//
+// The sink works on its own copy of the attributes, so the caller may change its
+// map, and any value in it at any depth, after Emit returned.
 func (s *BarrierSink) Emit(ctx context.Context, ev xkms.QRDBNodeAuditEvent) error {
 	if ev.Timestamp.IsZero() {
 		ev.Timestamp = time.Now().UTC()
@@ -232,6 +246,27 @@ func (s *BarrierSink) Emit(ctx context.Context, ev xkms.QRDBNodeAuditEvent) erro
 	if s.closed {
 		return ErrBarrierSinkClosed
 	}
+	kept := s.keptRefusal(ev) >= 0
+	stored := s.cpPending && sameRefusalEvent(s.cpEv, ev)
+	err := s.settle(ctx)
+	if err == nil && (kept || stored) {
+		// ev is a repeat of a refusal whose record or checkpoint failed
+		// before; settle has just completed it.
+		return nil
+	}
+	if err == nil {
+		stored, err = s.appendRecord(ctx, ev)
+	}
+	if err != nil && !stored && !kept {
+		s.keepRefusal(ev)
+	}
+	return err
+}
+
+// settle completes what earlier calls of Emit left open: the record of a failed
+// write, the checkpoint and the refusals that were not stored, in this order.
+// An event may be appended only after it returns nil. Callers hold s.mu.
+func (s *BarrierSink) settle(ctx context.Context) error {
 	if s.pendingRaw != nil {
 		if err := s.reconcilePending(ctx); err != nil {
 			return err
@@ -243,26 +278,89 @@ func (s *BarrierSink) Emit(ctx context.Context, ev xkms.QRDBNodeAuditEvent) erro
 		if err := s.writeCheckpoint(ctx); err != nil {
 			return fmt.Errorf("audit: append refused until the outstanding checkpoint persists: %w", err)
 		}
-		s.cpPending = false
+		s.cpPending, s.cpEv = false, xkms.QRDBNodeAuditEvent{}
 	}
+	for len(s.refusals) > 0 {
+		stored, err := s.appendRecord(ctx, s.refusals[0])
+		if stored {
+			s.refusals = s.refusals[1:]
+		}
+		if err != nil {
+			return fmt.Errorf("audit: append refused until the outstanding refusal persists: %w", err)
+		}
+	}
+	return nil
+}
+
+// appendRecord stores ev as the next record of the chain and seals the checkpoint.
+// It reports whether the record is known to be stored, which can be so although
+// it returns an error. Callers hold s.mu and have called settle.
+func (s *BarrierSink) appendRecord(ctx context.Context, ev xkms.QRDBNodeAuditEvent) (stored bool, err error) {
 	ev.PrevHash = s.head
 	raw, err := json.Marshal(ev)
 	if err != nil {
-		return fmt.Errorf("audit: encode event: %w", err)
+		return false, fmt.Errorf("audit: encode event: %w", err)
 	}
+	ev = ownEvent(ev)
 	if err := s.backend.Put(ctx, recordKey(s.seq+1), raw); err != nil {
 		// The record may be stored despite the error; the next Emit reconciles it first.
 		s.pendingRaw, s.pendingEv = raw, ev
-		return fmt.Errorf("audit: persist event through the barrier: %w", err)
+		return false, fmt.Errorf("audit: persist event through the barrier: %w", err)
 	}
 	s.seq++
 	s.head = digest(raw)
 	if err := s.writeCheckpoint(ctx); err != nil {
-		s.cpPending = true
+		s.cpPending, s.cpEv = true, ev
 		// The record is durable, so it stays queryable while the checkpoint is outstanding.
-		return errors.Join(err, s.ring.Emit(ctx, ev))
+		return true, errors.Join(err, s.ring.Emit(ctx, ev))
 	}
-	return s.ring.Emit(ctx, ev)
+	return true, s.ring.Emit(ctx, ev)
+}
+
+// keptRefusal returns the index of ev in s.refusals, or -1. Callers hold s.mu.
+func (s *BarrierSink) keptRefusal(ev xkms.QRDBNodeAuditEvent) int {
+	return slices.IndexFunc(s.refusals, func(r xkms.QRDBNodeAuditEvent) bool {
+		return sameRefusalEvent(r, ev)
+	})
+}
+
+// sameRefusalEvent reports whether a and b are the refusal of the same user
+// presence request. The request id decides, because a repeat may carry another
+// time and another cause. Without an id the whole content has to be equal.
+func sameRefusalEvent(a, b xkms.QRDBNodeAuditEvent) bool {
+	if a.Action != string(OpUserPresenceCancelled) || b.Action != a.Action {
+		return false
+	}
+	idA, idB := eventRequestID(a), eventRequestID(b)
+	if idA == "" && idB == "" {
+		return eventFingerprint(a) == eventFingerprint(b)
+	}
+	return idA == idB
+}
+
+// eventRequestID returns the id of the user presence request that ev names, or "".
+func eventRequestID(ev xkms.QRDBNodeAuditEvent) string {
+	details, _ := ev.Attributes[attrDetails].(map[string]any)
+	return requestID(details)
+}
+
+// keepRefusal keeps ev for the next Emit if it is the refusal of a touch. An
+// event that does not encode is not kept: it can never be stored, and would
+// refuse every later append. Callers hold s.mu.
+func (s *BarrierSink) keepRefusal(ev xkms.QRDBNodeAuditEvent) {
+	if ev.Action == string(OpUserPresenceCancelled) && eventFingerprint(ev) != "" {
+		s.refusals = append(s.refusals, ownEvent(ev))
+	}
+}
+
+// ownEvent returns ev with its own copy of the attributes (see cloneDetail), which
+// the caller cannot change. It must have encoded before: a map that holds itself
+// has no copy.
+func ownEvent(ev xkms.QRDBNodeAuditEvent) xkms.QRDBNodeAuditEvent {
+	if ev.Attributes != nil {
+		ev.Attributes, _ = cloneDetail(ev.Attributes).(map[string]any)
+	}
+	return ev
 }
 
 // reconcilePending resolves a record Put that returned an error: an absent
@@ -287,10 +385,13 @@ func (s *BarrierSink) reconcilePending(ctx context.Context) error {
 	}
 	ev := s.pendingEv
 	s.pendingRaw, s.pendingEv = nil, xkms.QRDBNodeAuditEvent{}
+	if i := s.keptRefusal(ev); i >= 0 {
+		s.refusals = slices.Delete(s.refusals, i, i+1)
+	}
 	s.seq++
 	s.head = digest(raw)
 	// The adopted record has no checkpoint yet; the caller seals it before appending.
-	s.cpPending = true
+	s.cpPending, s.cpEv = true, ev
 	if err := s.ring.Emit(ctx, ev); err != nil {
 		return fmt.Errorf("audit: load adopted record %s: %w", key, err)
 	}

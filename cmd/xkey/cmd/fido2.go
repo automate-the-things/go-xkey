@@ -185,6 +185,15 @@ const (
 	// fido2FileKeyPrefix namespaces credentials inside a plain file backend
 	// already rooted at the fido2 directory.
 	fido2FileKeyPrefix = "xkey/"
+
+	// fido2BarrierSoftwareKeyPrefix namespaces the xkms key store inside the
+	// barrier backend: the location the GUI's initLocalKeyStore uses.
+	fido2BarrierSoftwareKeyPrefix = "keys/"
+
+	// fido2BarrierTPMKeyPrefix namespaces the tpm2 backend's key blobs inside
+	// the barrier backend. Nothing else writes there: the GUI keeps its own
+	// tpm2 keys under "keys/tpm2/".
+	fido2BarrierTPMKeyPrefix = "fido2/tpm2-keys/"
 )
 
 // Default FIDO2 configuration values.
@@ -515,6 +524,10 @@ func runFIDO2(cmd *cobra.Command, args []string) error {
 		cfg.SerialNumber = generateFIDO2SerialNumber()
 	}
 
+	// Setup signal handler for graceful shutdown, before the first log line
+	ctx, cancel := setupFIDO2SignalHandler(logger)
+	defer cancel()
+
 	// Log startup information
 	logger.Info("starting FIDO2 authenticator",
 		slog.String("name", cfg.DeviceName),
@@ -526,10 +539,6 @@ func runFIDO2(cmd *cobra.Command, args []string) error {
 		slog.String("backend", cfg.Backend),
 		slog.String("attestation", cfg.AttestationFormat),
 	)
-
-	// Setup signal handler for graceful shutdown
-	ctx, cancel := setupFIDO2SignalHandler(logger)
-	defer cancel()
 
 	// Create and run the virtual FIDO2 device
 	device, err := newFIDO2Device(ctx, cfg, logger)
@@ -823,6 +832,40 @@ type fido2Device struct {
 	cdpBridge       *cdp.Bridge
 }
 
+// newFIDO2AuthenticatorConfig returns the authenticator configuration for the
+// command's configuration and the parts newFIDO2Device has already created. It
+// opens nothing and does not apply the persisted authenticator profile.
+//
+// RequireUserPresence defaults to true to match hardware authenticator behavior
+// (YubiKey requires touch even after PIN verification). This ensures the
+// SocketHandler is invoked for every operation, triggering D-Bus notifications
+// and allowing approval via `xkey touch`. Can be disabled with --require-touch=false.
+func newFIDO2AuthenticatorConfig(
+	cfg *FIDO2Config,
+	storage authenticator.StatefulCredentialStorage,
+	upHandler authenticator.UserPresenceHandler,
+	keyBackend keybackend.FIDO2KeyBackend,
+	logger *slog.Logger,
+) *authenticator.Config {
+	return &authenticator.Config{
+		// One product, one AAGUID: authenticator.DefaultAAGUID is the single
+		// definition every xkey entry point reports.
+		AAGUID:                     authenticator.DefaultAAGUID,
+		EnablePIN:                  cfg.EnablePIN,
+		EnableResidentKey:          true,
+		EnableCredentialManagement: true,
+		EnableHMACSecret:           true,
+		EnableUserIntentCheck:      false,
+		Storage:                    storage,
+		UserPresenceHandler:        upHandler,
+		UserPresenceTimeout:        cfg.UserPresenceTimeout,
+		RequireUserPresence:        cfg.RequireTouch,
+		KeyBackend:                 keyBackend,
+		AttestationFormat:          cfg.AttestationFormat,
+		Logger:                     logger,
+	}
+}
+
 // newFIDO2Device creates a new virtual FIDO2 device with the given configuration.
 func newFIDO2Device(ctx context.Context, cfg *FIDO2Config, logger *slog.Logger) (*fido2Device, error) {
 	if cfg == nil {
@@ -863,8 +906,13 @@ func newFIDO2Device(ctx context.Context, cfg *FIDO2Config, logger *slog.Logger) 
 		return nil, errors.Join(ErrFIDO2StorageCreationFailed, err)
 	}
 
+	// One audit logger for the presence handler and the authenticator: a refused
+	// touch that the log could not take is then written before the next record
+	// of either of them.
+	auditLog := audit.NewSlogLogger(logger)
+
 	// Create user presence handler (may return a SocketHandler for daemon mode)
-	upHandler, socketHandler, notifier, err := createFIDO2UserPresenceHandler(cfg, logger)
+	upHandler, socketHandler, notifier, err := createFIDO2UserPresenceHandler(cfg, logger, auditLog)
 	if err != nil {
 		return nil, errors.Join(ErrFIDO2AuthenticatorCreationFailed, err, storage.Close())
 	}
@@ -875,28 +923,7 @@ func newFIDO2Device(ctx context.Context, cfg *FIDO2Config, logger *slog.Logger) 
 		return nil, errors.Join(ErrFIDO2AuthenticatorCreationFailed, err, storage.Close())
 	}
 
-	// Create authenticator configuration
-	// RequireUserPresence defaults to true to match hardware authenticator behavior
-	// (YubiKey requires touch even after PIN verification). This ensures the
-	// SocketHandler is invoked for every operation, triggering D-Bus notifications
-	// and allowing approval via `xkey touch`. Can be disabled with --require-touch=false.
-	authConfig := &authenticator.Config{
-		// One product, one AAGUID: authenticator.DefaultAAGUID is the single
-		// definition every xkey entry point reports.
-		AAGUID:                     authenticator.DefaultAAGUID,
-		EnablePIN:                  cfg.EnablePIN,
-		EnableResidentKey:          true,
-		EnableCredentialManagement: true,
-		EnableHMACSecret:           true,
-		EnableUserIntentCheck:      false,
-		Storage:                    storage,
-		UserPresenceHandler:        upHandler,
-		UserPresenceTimeout:        cfg.UserPresenceTimeout,
-		RequireUserPresence:        cfg.RequireTouch,
-		KeyBackend:                 keyBackend,
-		AttestationFormat:          cfg.AttestationFormat,
-		Logger:                     logger,
-	}
+	authConfig := newFIDO2AuthenticatorConfig(cfg, storage, upHandler, keyBackend, logger)
 
 	// Apply the persisted authenticator profile (`xkey fido2 profile set`).
 	// Without this the saved settings would never reach GetInfo, which is
@@ -923,9 +950,10 @@ func newFIDO2Device(ctx context.Context, cfg *FIDO2Config, logger *slog.Logger) 
 	// slog-backed audit.Logger the headless `xkey extension serve` daemon
 	// uses for its own security events (#688): SeveritySecurity events
 	// (OpPINSeeded, OpFIDO2CredentialCreated) are recorded in the structured
-	// log stream this daemon already writes, and SlogLogger has no
-	// persistent store to fail, so it never refuses an operation.
-	auth.SetAuditLogger(audit.NewFIDO2Logger(audit.NewSlogLogger(logger)))
+	// log stream this daemon already writes. SlogLogger does not check the
+	// write of such a record, so it refuses the operation only while the
+	// refusal of an earlier touch is still to be written.
+	auth.SetAuditLogger(audit.NewFIDO2Logger(auditLog))
 
 	// Establish the initial PIN if configured. --set-pin-stdin is the operator
 	// seeding a first PIN, so it goes through the authenticator's
@@ -956,6 +984,8 @@ func newFIDO2Device(ctx context.Context, cfg *FIDO2Config, logger *slog.Logger) 
 		}
 		logger.Info("initial PIN configured")
 	}
+
+	warnFIDO2SessionOnlyPasskeys(cfg, logger)
 
 	// Create CTAP-HID handler
 	hidHandler := authenticator.NewCTAPHIDHandler(auth)
@@ -1779,28 +1809,43 @@ func createBarrierStorage(cfg *FIDO2Config) (authenticator.StatefulCredentialSto
 // In non-interactive mode, it creates a SocketHandler backed by a notifier for
 // IPC-based approval via the touch command. The auto-grant handler remains
 // available for testing scenarios where PIN is pre-configured.
-func createFIDO2UserPresenceHandler(cfg *FIDO2Config, logger *slog.Logger) (authenticator.UserPresenceHandler, *presence.SocketHandler, notify.Notifier, error) {
+// Both write their records to auditLog, and a touch counts only once recorded.
+func createFIDO2UserPresenceHandler(cfg *FIDO2Config, logger *slog.Logger, auditLog audit.Logger) (authenticator.UserPresenceHandler, *presence.SocketHandler, notify.Notifier, error) {
 	if cfg.Interactive {
 		logger.Info("using interactive user presence handler")
 		handler, err := authenticator.NewInteractiveHandler()
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		return handler, nil, nil, nil
+		return presence.NewAuditedHandler(handler, auditLog), nil, nil, nil
 	}
 
 	// Default: socket-based handler for daemon mode
 	logger.Info("using socket-based user presence handler")
-	socketHandler := presence.NewSocketHandler(nil, logger)
-	// Same logger as the authenticator's own security events: this daemon has
-	// no audit store, so the records go to its structured log.
-	socketHandler.SetAuditLogger(audit.NewSlogLogger(logger))
-	notifier, err := createNotifier(cfg, logger, socketHandler)
+	var notifier notify.Notifier
+	socketHandler, err := newDaemonPresenceHandler(logger, auditLog, func(h *presence.SocketHandler) (notify.Notifier, error) {
+		var err error
+		notifier, err = createNotifier(cfg, logger, h)
+		return notifier, err
+	})
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	socketHandler.SetNotifier(notifier)
 	return socketHandler, socketHandler, notifier, nil
+}
+
+// newDaemonPresenceHandler returns the daemon's socket-based presence handler,
+// audited through auditLog, with the notifier that makeNotifier makes for it.
+func newDaemonPresenceHandler(logger *slog.Logger, auditLog audit.Logger, makeNotifier func(*presence.SocketHandler) (notify.Notifier, error)) (*presence.SocketHandler, error) {
+	handler, err := presence.NewSocketHandlerWith(makeNotifier, logger)
+	if err != nil {
+		return nil, err
+	}
+	// This daemon has no audit store, so the records go to its structured log,
+	// whatever the log level is. A record the log could not take refuses the
+	// touch.
+	handler.SetAuditLogger(auditLog)
+	return handler, nil
 }
 
 // createNotifier builds a notifier based on the configured notification type.
@@ -1965,6 +2010,39 @@ func createFIDO2SoftwareKeyBackend(cfg *FIDO2Config, logger *slog.Logger) (keyba
 // FIDO2 credential store's barrier path) and every other barrier-aware CLI
 // command (oath, backup, device oath-sync) share.
 func createFIDO2XKMSSoftwareKeyBackend(cfg *FIDO2Config, logger *slog.Logger) (keybackend.FIDO2KeyBackend, error) {
+	keyStorage, err := openFIDO2BarrierKeyStorage(cfg, fido2BarrierSoftwareKeyPrefix)
+	if err != nil {
+		return nil, err
+	}
+
+	xkms.Reset()
+	if err := xkms.AutoInitialize(&xkms.AutoConfig{
+		Datastore:      keyStorage,
+		DefaultBackend: "software",
+	}); err != nil {
+		return nil, errors.Join(ErrFIDO2BackendCreationFailed, err)
+	}
+
+	swBackend, err := xkms.GetBackend("software")
+	if err != nil {
+		return nil, errors.Join(ErrFIDO2BackendCreationFailed, err)
+	}
+
+	adapter := keybackend.NewBackendAdapter(swBackend.KeyProvider(), xkms.BackendTypeSoftware)
+	adapter.SetLogger(logger)
+
+	logger.Info("xkms software key backend initialized over the barrier-backed datastore")
+
+	return adapter, nil
+}
+
+// openFIDO2BarrierKeyStorage unseals the barrier in the xkey data directory
+// and returns it namespaced by prefix. Both key backends that keep keys
+// behind the barrier open it here, so they fail with the same errors:
+// ErrFIDO2BarrierPasswordRequired when the password file cannot be read,
+// ErrFIDO2BarrierUnsealFailed when the barrier does not open. The caller
+// must refuse to start on an error, never fall back to memory.
+func openFIDO2BarrierKeyStorage(cfg *FIDO2Config, prefix string) (xkms.StorageBackend, error) {
 	home, err := xhome.Resolve()
 	if err != nil {
 		return nil, errors.Join(ErrFIDO2BackendCreationFailed, err)
@@ -1989,30 +2067,57 @@ func createFIDO2XKMSSoftwareKeyBackend(cfg *FIDO2Config, logger *slog.Logger) (k
 		return nil, &SentinelCauseError{Sentinel: ErrFIDO2BarrierUnsealFailed, Cause: err}
 	}
 
-	keyStorage, err := xkms.NewStoragePrefixBackend(barrierBackend, "keys/")
+	keyStorage, err := xkms.NewStoragePrefixBackend(barrierBackend, prefix)
 	if err != nil {
 		return nil, errors.Join(ErrFIDO2BackendCreationFailed, err)
 	}
+	return keyStorage, nil
+}
 
-	xkms.Reset()
-	if err := xkms.AutoInitialize(&xkms.AutoConfig{
-		Datastore:      keyStorage,
-		DefaultBackend: "software",
-	}); err != nil {
-		return nil, errors.Join(ErrFIDO2BackendCreationFailed, err)
+// openFIDO2TPMKeyStorage returns the storage the tpm2 backend keeps its key
+// blobs in: the barrier with barrier storage, so the keys outlast the
+// process, and memory with every other storage type.
+func openFIDO2TPMKeyStorage(cfg *FIDO2Config) (xkms.StorageBackend, error) {
+	if cfg.StorageType == FIDO2StorageTypeBarrier {
+		return openFIDO2BarrierKeyStorage(cfg, fido2BarrierTPMKeyPrefix)
 	}
-
-	swBackend, err := xkms.GetBackend("software")
+	memStorage, err := xkms.NewMemoryBackend()
 	if err != nil {
-		return nil, errors.Join(ErrFIDO2BackendCreationFailed, err)
+		return nil, errors.Join(ErrFIDO2TPMBackendCreationFailed, err)
 	}
+	return memStorage, nil
+}
 
-	adapter := keybackend.NewBackendAdapter(swBackend.KeyProvider(), xkms.BackendTypeSoftware)
-	adapter.SetLogger(logger)
+// fido2PasskeysOutlastProcess reports whether passkeys made with this key
+// backend and storage type can still sign after the daemon stops. A passkey
+// lasts only when both its record and its private key last. The record lasts
+// with file and barrier storage. A software or tpm2 key lasts only with
+// barrier storage; a phone key stays on the phone.
+func fido2PasskeysOutlastProcess(backend string, storage FIDO2StorageType) bool {
+	switch storage {
+	case FIDO2StorageTypeBarrier:
+		return true
+	case FIDO2StorageTypeFile:
+		return backend == "phone"
+	default:
+		return false
+	}
+}
 
-	logger.Info("xkms software key backend initialized over the barrier-backed datastore")
-
-	return adapter, nil
+// warnFIDO2SessionOnlyPasskeys logs one warning when passkeys made with cfg
+// are lost when the daemon stops, naming the option that keeps them.
+func warnFIDO2SessionOnlyPasskeys(cfg *FIDO2Config, logger *slog.Logger) {
+	if fido2PasskeysOutlastProcess(cfg.Backend, cfg.StorageType) {
+		return
+	}
+	remedy := "use --storage barrier to keep them (needs 'xkey barrier init')"
+	if cfg.Backend == "phone" {
+		remedy = "use --storage barrier (needs 'xkey barrier init') or --storage file to keep them"
+	}
+	logger.Warn("passkeys last for this session only: they stop working when this process stops",
+		slog.String("backend", cfg.Backend),
+		slog.String("storage", string(cfg.StorageType)),
+		slog.String("remedy", remedy))
 }
 
 // newFIDO2TPM2Backend builds the go-xkms TPM2 backend over the opened TPM; a
@@ -2021,13 +2126,22 @@ func createFIDO2XKMSSoftwareKeyBackend(cfg *FIDO2Config, logger *slog.Logger) (k
 var newFIDO2TPM2Backend = xkms.NewTPM2BackendWithTPM
 
 // createFIDO2TPM2KeyBackend creates a TPM2-backed FIDO2 key backend by wrapping
-// the go-xkms TPM2 backend with BackendAdapter.
+// the go-xkms TPM2 backend with BackendAdapter. With barrier storage the key
+// blobs live in the barrier, under fido2BarrierTPMKeyPrefix, and a barrier
+// that does not open is an error; with any other storage they are in memory.
 func createFIDO2TPM2KeyBackend(cfg *FIDO2Config, logger *slog.Logger) (keybackend.FIDO2KeyBackend, error) {
 	// A named PIN source that failed stops here, before any TPM open or
 	// auth: falling back to an empty auth would fail later as an unrelated
 	// TPM auth error.
 	if cfg.PlatformSRKPINErr != nil {
 		return nil, cfg.PlatformSRKPINErr
+	}
+
+	// Opened before the TPM, so a barrier that does not open leaves no TPM
+	// to close.
+	keyStorage, err := openFIDO2TPMKeyStorage(cfg)
+	if err != nil {
+		return nil, err
 	}
 
 	logger.Info("opening TPM device", slog.String("device", cfg.TPMDevice))
@@ -2039,11 +2153,7 @@ func createFIDO2TPM2KeyBackend(cfg *FIDO2Config, logger *slog.Logger) (keybacken
 		return nil, errors.Join(ErrFIDO2TPMOpenFailed, err)
 	}
 
-	memStorage, err := xkms.NewMemoryBackend()
-	if err != nil {
-		return nil, errors.Join(ErrFIDO2TPMBackendCreationFailed, err, tpm.Close())
-	}
-	keyBackend, err := xkms.NewTPMBackendBlobStore(logger, memStorage)
+	keyBackend, err := xkms.NewTPMBackendBlobStore(logger, keyStorage)
 	if err != nil {
 		return nil, errors.Join(ErrFIDO2TPMBackendCreationFailed, err, tpm.Close())
 	}

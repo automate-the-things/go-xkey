@@ -514,6 +514,7 @@ func TestSC_OIDCService_Close(t *testing.T) {
 func TestSC_OIDCService_Login_DiscoveryFails(t *testing.T) {
 	svc := NewOIDCService(nil)
 	svc.SetContext(context.Background())
+	svc.SetTokenStore(newTestOIDCTokenStore(t))
 	svc.providers["bad"] = &OIDCProviderEntry{
 		Name: "bad", Type: OIDCProviderTypeStandard,
 		Issuer: "http://127.0.0.1:1/invalid", ClientID: "c",
@@ -522,7 +523,7 @@ func TestSC_OIDCService_Login_DiscoveryFails(t *testing.T) {
 
 	result, err := svc.Login("bad")
 	assert.NoError(t, err)
-	assert.NotEmpty(t, result.Error)
+	assert.Contains(t, result.Error, "oidc: discovery failed")
 	assert.NotNil(t, result)
 	assert.False(t, result.Success)
 }
@@ -544,6 +545,7 @@ func TestSC_OIDCService_Login_AWSType(t *testing.T) {
 func TestSC_OIDCService_ExecuteScript_ExitCode(t *testing.T) {
 	svc := NewOIDCService(nil)
 	svc.providers["p"] = &OIDCProviderEntry{Name: "p", Issuer: "https://x.com", ClientID: "c"}
+	saveTestTokens(t, svc, "p")
 
 	result, err := svc.ExecuteScript("p", "exit 42")
 	require.NoError(t, err)
@@ -599,6 +601,7 @@ func TestSC_OIDCService_Refresh_DiscoveryFails(t *testing.T) {
 func TestSC_OIDCService_PostRefreshScript(t *testing.T) {
 	svc := NewOIDCService(nil)
 	svc.providers["p"] = &OIDCProviderEntry{Name: "p", Issuer: "https://x.com", ClientID: "c", Exec: "exit 1"}
+	saveTestTokens(t, svc, "p")
 
 	result, err := svc.ExecuteScript("p", "exit 1")
 	require.NoError(t, err)

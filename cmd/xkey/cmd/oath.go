@@ -50,12 +50,13 @@ var (
 	ErrOATHAddFailed          = errors.New("oath: failed to add credential")
 	ErrOATHListFailed         = errors.New("oath: failed to list credentials")
 	ErrOATHGenerateFailed     = errors.New("oath: failed to generate code")
+	errOATHCounterNotSaved    = errors.New("oath: failed to save the HOTP counter, no code is shown")
 	ErrOATHDeleteFailed       = errors.New("oath: failed to delete credential")
 	ErrOATHCredentialNotFound = errors.New("oath: credential not found")
 	ErrOATHScanFailed         = errors.New("oath: failed to scan screen for QR code")
 	ErrOATHNoQRFound          = errors.New("oath: no QR code found on screen")
 	ErrOATHMultipleQRFound    = errors.New("oath: multiple QR codes found, use --index to select one")
-	ErrOATHIndexOutOfRange    = errors.New("oath: --index is out of range")
+	errOATHIndexOutOfRange    = errors.New("oath: --index is out of range")
 
 	// ErrOATHSecretStdinEmpty indicates --secret-stdin was given but standard
 	// input carried no secret.
@@ -330,6 +331,7 @@ func runOATHAdd(cmd *cobra.Command, args []string) (err error) {
 	}()
 
 	var cred *oath.Credential
+	defer func() { cred.Destroy() }()
 
 	if uri != "" {
 		// Parse from URI
@@ -411,6 +413,7 @@ func runOATHList(cmd *cobra.Command, args []string) (err error) {
 	if err != nil {
 		return &SentinelCauseError{Sentinel: ErrOATHListFailed, Cause: err}
 	}
+	defer destroyOATHCredentials(creds)
 
 	if len(creds) == 0 {
 		_, _ = fmt.Fprintln(out, "No OATH credentials found.")
@@ -476,6 +479,7 @@ func runOATHGenerate(cmd *cobra.Command, args []string) (err error) {
 		if err != nil {
 			return &SentinelCauseError{Sentinel: ErrOATHListFailed, Cause: err}
 		}
+		defer destroyOATHCredentials(creds)
 
 		if len(creds) == 0 {
 			_, _ = fmt.Fprintln(out, "No OATH credentials found.")
@@ -497,7 +501,7 @@ func runOATHGenerate(cmd *cobra.Command, args []string) (err error) {
 				continue
 			}
 
-			code, err := gen.Generate()
+			code, err := nextOATHCode(store, cred, gen)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "  %-*s  ERROR: %v\n", maxLen, cred.Name, err)
 				continue
@@ -508,15 +512,6 @@ func runOATHGenerate(cmd *cobra.Command, args []string) (err error) {
 				_, _ = fmt.Fprintf(out, "  %-*s  %s  (expires in %ds)\n", maxLen, cred.Name, code, remaining)
 			} else {
 				_, _ = fmt.Fprintf(out, "  %-*s  %s\n", maxLen, cred.Name, code)
-				// Update counter for HOTP. A failed persist leaves the
-				// counter desynced from what was just shown, so the
-				// server-side counter can drift ahead of the client's on
-				// the next generation; that is worth surfacing even
-				// though the code itself was already displayed.
-				gen.IncrementCounter()
-				if updateErr := store.Update(cred); updateErr != nil {
-					fmt.Fprintf(os.Stderr, "  %-*s  WARNING: failed to persist HOTP counter: %v\n", maxLen, cred.Name, updateErr)
-				}
 			}
 		}
 
@@ -537,11 +532,13 @@ func runOATHGenerate(cmd *cobra.Command, args []string) (err error) {
 
 		gen, err := oath.NewGenerator(cred)
 		if err != nil {
+			cred.Destroy()
 			fmt.Fprintf(os.Stderr, "  %s: %v\n", name, err)
 			continue
 		}
 
-		code, err := gen.Generate()
+		code, err := nextOATHCode(store, cred, gen)
+		cred.Destroy()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "  %s: %v\n", name, err)
 			continue
@@ -552,16 +549,32 @@ func runOATHGenerate(cmd *cobra.Command, args []string) (err error) {
 			_, _ = fmt.Fprintf(out, "%s  (expires in %ds)\n", code, remaining)
 		} else {
 			_, _ = fmt.Fprintf(out, "%s\n", code)
-			// Update counter for HOTP. See the "all" branch above for why a
-			// failed persist is reported rather than dropped.
-			gen.IncrementCounter()
-			if updateErr := store.Update(cred); updateErr != nil {
-				fmt.Fprintf(os.Stderr, "  %s: WARNING: failed to persist HOTP counter: %v\n", name, updateErr)
-			}
 		}
 	}
 
 	return nil
+}
+
+// nextOATHCode returns the next code of cred. An HOTP code is returned only
+// after the store has saved that its counter is used: a code that was shown but
+// not counted, or made from a counter already used, would be given out twice.
+func nextOATHCode(store oath.Store, cred *oath.Credential, gen *oath.Generator) (string, error) {
+	code, err := gen.Generate()
+	if err != nil || cred.Type != oath.TypeHOTP {
+		return code, err
+	}
+	if err := store.UseCounter(cred); err != nil {
+		return "", &SentinelCauseError{Sentinel: errOATHCounterNotSaved, Cause: err}
+	}
+	return code, nil
+}
+
+// destroyOATHCredentials releases the secrets of the credentials a store
+// listed.
+func destroyOATHCredentials(creds []*oath.Credential) {
+	for _, cred := range creds {
+		cred.Destroy()
+	}
 }
 
 // runOATHRemove executes the oath remove command.
@@ -592,6 +605,8 @@ func runOATHRemove(cmd *cobra.Command, args []string) (err error) {
 			fmt.Fprintf(os.Stderr, "  %s: %v\n", name, err)
 			continue
 		}
+		// Only the name and the ID are used from here on.
+		cred.Destroy()
 
 		if !force {
 			_, _ = fmt.Fprintf(out, "Remove credential '%s'? [y/N]: ", cred.Name)
@@ -638,12 +653,12 @@ type oathIndexError struct {
 // Error implements the error interface.
 func (e *oathIndexError) Error() string {
 	return fmt.Sprintf("%v: index %d, but the scan found %d QR code(s), numbered from 0",
-		ErrOATHIndexOutOfRange, e.Index, e.Found)
+		errOATHIndexOutOfRange, e.Index, e.Found)
 }
 
 // Unwrap returns the sentinel for errors.Is.
 func (e *oathIndexError) Unwrap() error {
-	return ErrOATHIndexOutOfRange
+	return errOATHIndexOutOfRange
 }
 
 // runOATHScan executes the oath scan command.
@@ -710,6 +725,7 @@ func runOATHScan(cmd *cobra.Command, args []string) (err error) {
 				_, _ = fmt.Fprintf(out, "  [%d] (parse error: %v)\n", i, parseErr)
 				continue
 			}
+			cred.Destroy()
 			_, _ = fmt.Fprintf(out, "  [%d] %s", i, cred.Name)
 			if cred.Issuer != "" {
 				_, _ = fmt.Fprintf(out, " (%s)", cred.Issuer)
@@ -728,6 +744,7 @@ func runOATHScan(cmd *cobra.Command, args []string) (err error) {
 	if err != nil {
 		return &SentinelCauseError{Sentinel: ErrOATHInvalidURI, Cause: err}
 	}
+	defer cred.Destroy()
 
 	// Apply name override if specified
 	if nameOverride != "" {
@@ -831,7 +848,7 @@ func init() {
 	oathScanCmd.Flags().Int("display", -1, "Display index to scan (-1 for all displays)")
 	oathScanCmd.Flags().Bool("list-displays", false, "List available displays and exit")
 	oathScanCmd.Flags().BoolP("yes", "y", false, "Don't prompt for confirmation")
-	oathScanCmd.Flags().Int("index", -1, "Select QR code by index when multiple are found")
+	oathScanCmd.Flags().Int("index", -1, "QR code to add, from 0 to the number of codes minus 1 (without the flag, a single code is taken and several codes are an error)")
 	oathScanCmd.Flags().String("backend", "", "Backend to store the credential in (default: backends.defaults.oath, else software)")
 	addBarrierPasswordFlags(oathScanCmd)
 }

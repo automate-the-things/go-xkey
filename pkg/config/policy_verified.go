@@ -68,8 +68,11 @@ type VerifiedPolicy struct {
 //     with the cause (ErrPolicySOPINRequired, ErrPolicyHMACLoadFailed,
 //     ErrPolicyHMACMismatch). No policy is returned with the error, so an
 //     unverified sealed section cannot be consumed by accident.
+//   - The lookup of the HMAC file fails for a reason other than a missing
+//     file: ErrPolicyUnverifiable joined with the lookup error, because the
+//     directory may be sealed.
 //
-// The third case is deliberately an error rather than a state. A sealed
+// The last two are deliberately errors rather than states. A sealed
 // section that cannot be verified is a value any local user may have written,
 // and the whole point of sealing is that such a value grants nothing (#118).
 // A consumer that reaches it either refuses the operation or falls back to
@@ -79,7 +82,11 @@ func LoadVerifiedPolicy(cfg *Config, configDir string, soPIN string) (*VerifiedP
 		return nil, errors.Join(ErrConfigInvalid, errors.New("config is nil"))
 	}
 
-	if !IsEnterpriseMode(configDir) {
+	sealed, err := PolicySealExists(configDir)
+	if err != nil {
+		return nil, errors.Join(ErrPolicyUnverifiable, err)
+	}
+	if !sealed {
 		return &VerifiedPolicy{Policy: cfg.Policy, State: PolicyUnsealed}, nil
 	}
 

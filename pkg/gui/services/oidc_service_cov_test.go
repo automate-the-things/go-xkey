@@ -14,6 +14,7 @@
 package services
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -106,21 +107,37 @@ func listAWSProvider(t *testing.T, svc *OIDCService) {
 	}))
 }
 
-// awsSession returns the current session of the provider "aws", which a login
-// starts.
-func awsSession(t *testing.T, svc *OIDCService) oidcSession {
+// useOf begins a use of the tokens of the provider, which is a sign-in or not.
+func useOf(t *testing.T, svc *OIDCService, name string, signIn bool) *tokenUse {
 	t.Helper()
-	return sessionOf(t, svc, "aws")
+	_, use, _, err := svc.beginTokenUse(context.Background(), name, signIn)
+	require.NoError(t, err)
+	t.Cleanup(func() { svc.releaseUse(use) })
+	return use
 }
 
-// sessionOf returns the current session of the provider.
-func sessionOf(t *testing.T, svc *OIDCService, name string) oidcSession {
+// loopOf registers a refresh loop of the provider that does not run, in place of
+// the one there is.
+func loopOf(t *testing.T, svc *OIDCService, name string) *refreshProcess {
 	t.Helper()
-	entry, generation, err := svc.providerGeneration(name)
-	require.NoError(t, err)
+	use := useOf(t, svc, name, false)
+	proc := &refreshProcess{provider: name}
+	proc.status.Store(&OIDCRefreshStatus{Provider: name, Running: true})
+	svc.stopRefresh(name)
 	svc.refreshMu.Lock()
 	defer svc.refreshMu.Unlock()
-	return svc.currentSession(name, entry, generation)
+	require.NoError(t, svc.registerRefresh(proc, use))
+	return proc
+}
+
+// roundOf returns the tokens of a refresh that the loop proc has made.
+func roundOf(t *testing.T, svc *OIDCService, proc *refreshProcess) *storedTokens {
+	t.Helper()
+	use := useOf(t, svc, proc.provider, false)
+	step, err := svc.beginRound(use, proc.use.live)
+	require.NoError(t, err)
+	svc.endStep(step)
+	return &storedTokens{use: use, entry: use.entry}
 }
 
 // stopAWSRefresh stops the provider's refresh loop and waits until the loop
@@ -142,14 +159,14 @@ func TestOIDCService_StartAWSAutoRefresh_Rejects(t *testing.T) {
 	listAWSProvider(t, svc)
 	client := newFakeAWSTokenClient(t, "refresh-token")
 
-	err := svc.startAWSAutoRefresh("aws", &OIDCProviderEntry{AutoRefresh: 0}, awsSession(t, svc), client, "refresh-token")
+	err := svc.startAWSAutoRefresh("aws", &OIDCProviderEntry{AutoRefresh: 0}, client, "refresh-token")
 	assert.ErrorIs(t, err, ErrOIDCAutoRefreshDisabled)
 
 	entry := &OIDCProviderEntry{AutoRefresh: 3600, AWSOutput: handlers.ModeNone}
-	require.NoError(t, svc.startAWSAutoRefresh("aws", entry, awsSession(t, svc), client, "refresh-token"))
+	require.NoError(t, svc.startAWSAutoRefresh("aws", entry, client, "refresh-token"))
 	t.Cleanup(func() { stopAWSRefresh(t, svc, "aws") })
 
-	err = svc.startAWSAutoRefresh("aws", entry, awsSession(t, svc), client, "refresh-token")
+	err = svc.startAWSAutoRefresh("aws", entry, client, "refresh-token")
 	assert.ErrorIs(t, err, ErrOIDCRefreshAlreadyRunning)
 }
 
@@ -164,7 +181,7 @@ func TestOIDCService_AWSRefreshLoop_WritesCredentials(t *testing.T) {
 		AWSProfile:         "xkey-test",
 		AWSCredentialsFile: credsFile,
 	}
-	require.NoError(t, svc.startAWSAutoRefresh("aws", entry, awsSession(t, svc), newFakeAWSTokenClient(t, "refresh-token"), "refresh-token"))
+	require.NoError(t, svc.startAWSAutoRefresh("aws", entry, newFakeAWSTokenClient(t, "refresh-token"), "refresh-token"))
 	t.Cleanup(func() { stopAWSRefresh(t, svc, "aws") })
 
 	status := waitForRefresh(t, svc, "aws")
@@ -193,7 +210,7 @@ func TestOIDCService_AWSRefreshLoop_RecordsErrors(t *testing.T) {
 			svc := NewOIDCService(nil)
 			listAWSProvider(t, svc)
 			entry := &OIDCProviderEntry{AutoRefresh: 1, AWSRegion: "us-east-1", AWSOutput: tt.output}
-			require.NoError(t, svc.startAWSAutoRefresh("aws", entry, awsSession(t, svc), newFakeAWSTokenClient(t, "refresh-token"), tt.refreshToken))
+			require.NoError(t, svc.startAWSAutoRefresh("aws", entry, newFakeAWSTokenClient(t, "refresh-token"), tt.refreshToken))
 			t.Cleanup(func() { stopAWSRefresh(t, svc, "aws") })
 
 			status := waitForRefresh(t, svc, "aws")

@@ -297,8 +297,8 @@ func TestOIDCProviderUndo_DeleteProvider_Refresh(t *testing.T) {
 }
 
 // TestOIDCProviderUndo_StartRefreshOfDeletedProvider covers a refresh that is
-// asked for while its provider leaves the list. The start must look the
-// provider up while it holds the refresh lock.
+// asked for while its provider leaves the list: the deletion ends the use that
+// the start began, so that no loop is registered for the provider.
 func TestOIDCProviderUndo_StartRefreshOfDeletedProvider(t *testing.T) {
 	svc := NewOIDCService(nil)
 	t.Cleanup(func() { _ = svc.StopAllRefresh() })
@@ -306,26 +306,12 @@ func TestOIDCProviderUndo_StartRefreshOfDeletedProvider(t *testing.T) {
 	entry.AutoRefresh = 3600
 	require.NoError(t, svc.AddProvider(entry))
 
-	// The provider lock stops the start at its lookup. A start that is there
-	// holds the refresh lock; one that looks up before it takes that lock
-	// never does.
-	started := make(chan error, 1)
-	held := func() bool {
-		svc.providersMu.Lock()
-		defer svc.providersMu.Unlock()
-		go func() { started <- svc.StartAutoRefresh("alpha") }()
-		held := assert.Eventually(t, func() bool {
-			if svc.refreshMu.TryLock() {
-				svc.refreshMu.Unlock()
-				return false
-			}
-			return true
-		}, 5*time.Second, time.Millisecond)
-		delete(svc.providers, "alpha")
-		return held
-	}()
-	require.ErrorIs(t, <-started, ErrOIDCProviderNotFound)
-	require.True(t, held, "the provider was looked up without the refresh lock")
+	use := useOf(t, svc, "alpha", false)
+	require.NoError(t, svc.DeleteProvider("alpha"))
+	require.ErrorIs(t, svc.startAutoRefresh(use), ErrOIDCProviderNotFound)
+	// Another provider of the same name does not bring the start back.
+	require.NoError(t, svc.AddProvider(entry))
+	require.ErrorIs(t, svc.startAutoRefresh(use), errOIDCLoginEnded)
 
 	status, err := svc.GetRefreshStatus("alpha")
 	require.NoError(t, err)

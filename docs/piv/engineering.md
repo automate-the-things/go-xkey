@@ -144,13 +144,31 @@ error)`.
   key xKey can reach (`ErrPIVSlotKeyNotFound` from `openPIVSlotSigner`).
   Any other lookup or read failure refuses the import with
   `ErrPIVVerificationFailed` and its cause.
-- `pivSlotSigner` is the one slot lookup of `piv import` and of `piv csr`, with
-  and without SAN flags. It picks the listed key whose `PIVSlot` is the slot,
-  then (PKCS#11) asks the token for the slot, then takes a key named
-  `piv-<slot>` that states no slot. It refuses with `errPIVSlotKeyAmbiguous`
-  when the label of the key is not unique or two keys state the slot, and
-  never uses a key that states another slot. A token's "key not found" stays an
-  error, because the SDK reports other failures that way too.
+- `pivslot.Signer` (`pkg/pivslot`) is the one slot lookup of `piv import`,
+  `piv csr`, `cert request` and the desktop app's local request
+  (`PIVService.GenerateCSR`). The CLI calls it through `pivSlotSigner`, and
+  `pivslot.CreateCSR` builds the request. The SDK's `xkms.GeneratePIVCSR` is
+  not used there, because it looks the key up by its name first. The lookup
+  - picks the listed key whose `PIVSlot` is the slot, then asks a PKCS#11
+    token for the slot, then takes a key named `piv-<slot>` that states no
+    slot; it never uses a key that states another slot;
+  - takes that named key on a token only after a "key not found" for the slot
+    and a positive statement of the token's slot model (`SlotModel`): it has
+    no slots, or, after a refresh, the slot holds no private key. "Key not
+    found" alone stays an error, because the SDK reports other failures that
+    way too;
+  - uses a key that the listing does not show when the token returns a signer
+    for `piv-<slot>`;
+  - refuses with `pivslot.ErrKeyAmbiguous` when the label of the key is not
+    unique, when two keys state the slot, or when a key of another tenant on
+    the token states it. In the last case the token is not asked for the slot,
+    because it could answer with that key. It also refuses when a listed key
+    is named `piv-<slot>` but states another slot or belongs to another
+    tenant, and the token's answer is not known to be a different key from it
+    (that key cannot be read, or the public keys do not differ).
+- The software PIV key store and the vault's key factors
+  (`openLocalKeyBackends`) take their data directory from `resolveDataDir`, so
+  `XKEY_DATA_DIR` moves both.
 
 ## Configuration
 
@@ -167,7 +185,7 @@ and `pivStorageOverride` (`piv.go:531-588`) implement the precedence, mirroring
 |---|---|---|
 | `--backend` | `software` | `piv.backend` / `XKEY_PIV_BACKEND` |
 | `--piv-storage` | (matches backend) | `piv.storage` / `XKEY_PIV_STORAGE` |
-| `--storage-path` | empty: resolved by `resolvePIVStoragePath` (`cmd/xkey/cmd/piv.go`) to `<xkey-home>/data/piv` | `piv.storage_path` / `XKEY_PIV_STORAGE_PATH` |
+| `--storage-path` | empty: resolved by `resolvePIVStoragePath` (`cmd/xkey/cmd/piv.go`) to `<data dir>/piv`; the data directory is `XKEY_DATA_DIR`, else `<xkey-home>/data` | `piv.storage_path` / `XKEY_PIV_STORAGE_PATH` |
 | `--tpm-device` | `/dev/tpmrm0` | `piv.tpm_device` / `XKEY_PIV_TPM_DEVICE` |
 | `--pkcs11-library` | `/usr/lib/softhsm/libsofthsm2.so` | `piv.pkcs11_library` / `XKEY_PIV_PKCS11_LIBRARY` |
 | `--pkcs11-token` | (none) | `piv.pkcs11_token` / `XKEY_PIV_PKCS11_TOKEN` |

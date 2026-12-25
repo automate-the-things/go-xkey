@@ -107,6 +107,7 @@ type sessionTestServer struct {
 	status int // answered by every verb when non-zero
 
 	mu       sync.Mutex
+	logins   int // PIV login requests, with or without a client certificate
 	requests []sessionTestRequest
 }
 
@@ -143,6 +144,9 @@ func newPrivateCASessionTestServer(t *testing.T) (*sessionTestServer, *authTLSFi
 func (s *sessionTestServer) handler(t *testing.T) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/auth/login/piv" {
+			s.mu.Lock()
+			s.logins++
+			s.mu.Unlock()
 			if len(r.TLS.PeerCertificates) == 0 {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
@@ -206,6 +210,12 @@ func (s *sessionTestServer) received() []sessionTestRequest {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]sessionTestRequest(nil), s.requests...)
+}
+
+func (s *sessionTestServer) loginCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.logins
 }
 
 func loadStoredSession(t *testing.T, serverURL string) (*tokenstore.TokenEntry, error) {
@@ -350,7 +360,7 @@ func TestAuthSession_PrivateCAWithoutTheFlag(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			srv, _ := newPrivateCASessionTestServer(t)
 			srv.register(t, "")
-			storeOldSession(t, srv.URL)
+			storeOldSessionFrom(t, srv.URL, serverid.Of(srv.Certificate()))
 
 			require.ErrorIs(t, run(authServerCmd(srv.URL), nil), want[verb])
 			assert.Empty(t, srv.received())
@@ -406,7 +416,7 @@ func TestAuthSession_UnreadableCAFile(t *testing.T) {
 					pin = tlsServerPin(t, srv.Server)
 				}
 				srv.register(t, pin)
-				storeOldSession(t, srv.URL)
+				storeOldSessionFrom(t, srv.URL, serverid.Of(srv.Certificate()))
 
 				absent := filepath.Join(t.TempDir(), "absent.pem")
 				require.ErrorIs(t, run(authServerCACmd(srv.URL, absent), nil), ErrAuthTLSCARead)
@@ -455,7 +465,6 @@ func TestAuthSession_AnotherTrustedServerGetsNoToken(t *testing.T) {
 				var changed *AuthServerChangedError
 				require.ErrorAs(t, err, &changed)
 				assert.Equal(t, srv.URL, changed.URL)
-				assert.Contains(t, err.Error(), "xkey auth login --server "+srv.URL)
 
 				assert.Empty(t, srv.received())
 				after, err := loadStoredSession(t, srv.URL)
@@ -466,20 +475,66 @@ func TestAuthSession_AnotherTrustedServerGetsNoToken(t *testing.T) {
 	}
 }
 
-// TestAuthSession_SameOrUnrecordedServerIsAccepted proves the session's own
-// server is accepted, and so is any trusted server for an older session that
-// was stored without a server identity.
-func TestAuthSession_SameOrUnrecordedServerIsAccepted(t *testing.T) {
+// TestAuthSession_UnknownIssuerIsRefused proves a session stored without a
+// server identity, for a server without a recorded pin, is not used: the server
+// passes every trust check and still gets no token.
+func TestAuthSession_UnknownIssuerIsRefused(t *testing.T) {
 	for verb, run := range sessionVerbs {
-		for _, recorded := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/recorded=%t", verb, recorded), func(t *testing.T) {
+		t.Run(verb, func(t *testing.T) {
+			t.Setenv("XKEY_HOME", t.TempDir())
+			srv, fixture := newPrivateCASessionTestServer(t)
+			srv.register(t, "")
+			storeOldSession(t, srv.URL)
+			before, err := loadStoredSession(t, srv.URL)
+			require.NoError(t, err)
+			require.Empty(t, before.ServerID)
+
+			err = run(authServerCACmd(srv.URL, fixture.writeCAFile(t)), nil)
+			var unknown *AuthServerUnknownError
+			require.ErrorAs(t, err, &unknown)
+			assert.Equal(t, srv.URL, unknown.URL)
+
+			assert.Empty(t, srv.received())
+			after, err := loadStoredSession(t, srv.URL)
+			require.NoError(t, err)
+			assert.Equal(t, before, after)
+		})
+	}
+}
+
+// TestAuthServerErrors_NameThePIVLogin proves both refusals name a login that
+// works for a session with a refresh token, with flags that login has.
+func TestAuthServerErrors_NameThePIVLogin(t *testing.T) {
+	const serverURL = "https://xkms.example.com:8443"
+	for _, err := range []error{
+		&AuthServerChangedError{URL: serverURL},
+		&AuthServerUnknownError{URL: serverURL},
+	} {
+		t.Run(fmt.Sprintf("%T", err), func(t *testing.T) {
+			assert.Contains(t, err.Error(), `"xkey auth login --piv --server `+serverURL+`"`)
+			assert.Contains(t, err.Error(), "key changed")
+			for _, name := range []string{"slot", "backend", "tls-ca"} {
+				assert.Contains(t, err.Error(), "--"+name)
+				assert.NotNil(t, authLoginCmd.Flags().Lookup(name), name)
+			}
+		})
+	}
+}
+
+// TestAuthSession_KnownServerIsAccepted proves the session's own server is
+// accepted, whether the session records its identity or, for an older session,
+// only the pin in the registry names it.
+func TestAuthSession_KnownServerIsAccepted(t *testing.T) {
+	for verb, run := range sessionVerbs {
+		for _, knownBy := range []string{"session", "pin"} {
+			t.Run(verb+"/"+knownBy, func(t *testing.T) {
 				t.Setenv("XKEY_HOME", t.TempDir())
 				srv, fixture := newPrivateCASessionTestServer(t)
-				srv.register(t, "")
-				id := ""
-				if recorded {
-					id = serverid.Of(srv.Certificate())
+				id, pin := serverid.Of(srv.Certificate()), ""
+				if knownBy == "pin" {
+					id, pin = "", tlsServerPin(t, srv.Server)
 				}
+				srv.register(t, pin)
 				storeOldSessionFrom(t, srv.URL, id)
 
 				cmd := authServerCACmd(srv.URL, fixture.writeCAFile(t))
@@ -628,12 +683,14 @@ func TestRunAuthLogout_RefreshTokenPresent_ServerUnreachable(t *testing.T) {
 	const serverURL = "https://127.0.0.1:1"
 
 	registerTestServer(t, serverURL)
-	require.NoError(t, storeAuthTokenPair(context.Background(), slog.Default(), loginServer{URL: serverURL}, tokenstore.SourcePIV,
+	require.NoError(t, storeAuthTokenPair(context.Background(), slog.Default(),
+		loginServer{URL: serverURL, Ref: tokenstore.ServerRef{ID: "issuer"}}, tokenstore.SourcePIV,
 		&xkms.TokenPair{AccessToken: "at", RefreshToken: "rt"}))
 
 	err := runAuthLogout(authServerCmd(serverURL), nil)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrAuthLogoutFailed)
+	assert.ErrorIs(t, err, ErrAuthConnectFailed)
 
 	tokens, cleanup, err := openTokenStore(slog.Default())
 	require.NoError(t, err)
