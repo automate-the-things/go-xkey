@@ -334,6 +334,26 @@ func TestApp_InitLocalKeyStore_RecordsTheConfiguredToken(t *testing.T) {
 	assert.False(t, ok)
 }
 
+// The start of the key store records the token itself. The stand-in for the
+// configured token is registered while the app reads its configuration.
+func TestApp_InitLocalKeyStore_ConfiguredTokenIsRecordedAtStart(t *testing.T) {
+	app, _, _ := newPKCS11FactoryApp(t)
+	xkmsBackendConfigsForTest = func(configs map[xkmssdk.ServiceBackendType]map[string]interface{}) {
+		require.NoError(t, xkmssdk.AutoInitialize(&xkmssdk.AutoConfig{DefaultBackend: "software"}))
+		keys, err := xkmssdk.GetBackend("software")
+		require.NoError(t, err)
+		require.NoError(t, xkmssdk.RegisterServiceBackend("pkcs11", keys))
+		configs[xkmssdk.BackendPKCS11] = map[string]interface{}{"library": "/opt/test/liba.so", "slot": 3}
+	}
+	t.Cleanup(func() { xkmsBackendConfigsForTest = nil })
+
+	app.initLocalKeyStore(nil)
+
+	token, ok := services.PIVRegisteredToken(app.pivService)
+	require.True(t, ok)
+	assert.Equal(t, services.PKCS11Token{LibraryPath: "/opt/test/liba.so", SlotID: 3}, token)
+}
+
 // A configured PKCS#11 backend states its library, and its slot if it has
 // one, so that it can be compared with the connected token.
 func TestApp_PopulateBackendRegistry_ConfiguredTokenStatesLibraryAndSlot(t *testing.T) {
