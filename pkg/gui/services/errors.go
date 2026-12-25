@@ -397,11 +397,40 @@ var (
 	// ErrSetupStorageFailed indicates encrypted storage creation failed.
 	ErrSetupStorageFailed = errors.New("setup_wizard: storage creation failed")
 
-	// ErrSetupPasswordFailed indicates master password setup failed.
+	// errSetupStoragePassword indicates that encrypted storage of an earlier
+	// setup run exists and did not open with the password given.
+	errSetupStoragePassword = errors.New("setup_wizard: encrypted storage already exists and could not be opened; choose encrypted storage and enter the password it was created with")
+
+	// errSetupStorageOtherMount indicates that the file system mounted at the
+	// xKey home is not the encrypted storage.
+	errSetupStorageOtherMount = errors.New("setup_wizard: another file system is mounted at the xKey home, so encrypted storage cannot be used there; unmount it, or choose built-in encryption if it holds no encrypted storage")
+
+	// errSetupStorageNotOpen indicates that encrypted storage exists but is
+	// not mounted after it was opened.
+	errSetupStorageNotOpen = errors.New("setup_wizard: encrypted storage exists but is not mounted; run setup again")
+
+	// errSetupStorageLocked indicates that user onboarding, which asks for no
+	// storage password, found encrypted storage that is locked.
+	errSetupStorageLocked = errors.New("setup_wizard: encrypted storage exists but is locked; unlock it and run onboarding again")
+
+	// errSetupStorageInUse indicates that a run of this session already keeps
+	// its data in built-in encryption outside the new volume.
+	errSetupStorageInUse = errors.New("setup_wizard: an earlier setup run already created built-in encryption without a volume; run setup again with built-in encryption, or restart xKey first to choose encrypted storage")
+
+	// ErrSetupPasswordFailed indicates master password setup failed. The setup
+	// wizard does not return it at present.
 	ErrSetupPasswordFailed = errors.New("setup_wizard: master password setup failed")
 
 	// ErrSetupUserPINRequired indicates that a user PIN is required for setup.
 	ErrSetupUserPINRequired = errors.New("setup_wizard: user PIN is required")
+
+	// errSetupUserPINDiffers indicates that an earlier setup run set another
+	// User PIN than the one given now.
+	errSetupUserPINDiffers = errors.New("setup_wizard: another User PIN is already set; choose manual setup and enter the User PIN of the earlier run")
+
+	// errSetupSOPINDiffers indicates that an earlier provisioning run set
+	// another SO PIN than the one given now.
+	errSetupSOPINDiffers = errors.New("setup_wizard: another SO PIN is already set; enter the SO PIN that is already set and run provisioning again")
 
 	// ErrSetupSOPINRequired indicates that an SO PIN is required for setup.
 	ErrSetupSOPINRequired = errors.New("setup_wizard: SO PIN is required")
