@@ -1130,22 +1130,15 @@ func (a *App) resolveDataDir() error {
 			return err
 		}
 	}
-	dir := a.dataDir
-	var err error
-	if dir == "" {
-		dir, err = plannedDataDir()
+	if a.dataDir == "" {
+		dir, err := dataDir()
+		if err != nil {
+			return &SentinelCauseError{Sentinel: ErrDataDirInit, Cause: err}
+		}
+		a.dataDir = dir
 	}
-	if err == nil {
-		// Also for a directory resolved earlier: the volume can be newer, and
-		// only the unlocked volume shows the symlinks on it.
-		err = makeDataDir(dir)
-	}
-	if err != nil {
-		return &SentinelCauseError{Sentinel: ErrDataDirInit, Cause: err}
-	}
-	a.dataDir = dir
 	if a.appLockService != nil {
-		a.appLockService.SetDataDir(dir)
+		a.appLockService.SetDataDir(a.dataDir)
 	}
 	return nil
 }
@@ -1182,13 +1175,21 @@ func (a *App) initializeDataDir() error {
 	// PostUnlockInitialize paths that call initializeDataDir directly once
 	// they believe the volume is mounted. No-LUKS configurations are
 	// unaffected: RequireUnlocked returns nil immediately.
-	if err := a.resolveDataDir(); err != nil {
+	err := a.resolveDataDir()
+	dir := a.dataDir
+	if err == nil {
+		// Also for a directory resolved earlier: the volume can be newer, and
+		// only the unlocked volume shows the symlinks on it.
+		if dirErr := makeDataDir(dir); dirErr != nil {
+			err = &SentinelCauseError{Sentinel: ErrDataDirInit, Cause: dirErr}
+		}
+	}
+	if err != nil {
 		if errors.Is(err, ErrDataDirInit) {
 			services.EndImportDir(a.storageService)
 		}
 		return err
 	}
-	dir := a.dataDir
 	a.warnDataLeftInHome(dir) // before the stores below put files in dir
 	if err := services.BindImportDir(a.storageService, dir); err != nil {
 		a.log.Warn("password imports are off", "error", err)
@@ -3768,6 +3769,12 @@ func (a *App) preparePINService() error {
 		return err
 	}
 	if a.pinService.Strategy() == "" {
+		if a.config.StorageType == "barrier" {
+			// The lookup marks an empty data directory for the storage engine
+			// of the barrier, which refuses one that holds only other files.
+			// GetSealInfo logs a failed lookup; opening the barrier returns it.
+			a.barrierService.GetSealInfo()
+		}
 		a.initPINService()
 	}
 	return nil

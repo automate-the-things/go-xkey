@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -380,13 +381,17 @@ func TestApp_Unlock_ConfigErrorChargesNoAttempt(t *testing.T) {
 			path := config.ConfigPath()
 			require.NoError(t, os.WriteFile(path, []byte(engineConfig(t, "file")), 0o600))
 			t.Cleanup(xkms.Reset)
+			// As in a real start, the barrier is looked up before the PIN
+			// service puts files in the data directory.
+			if withBarrier {
+				sealBarrierOnDisk(t, first)
+			} else {
+				require.NoError(t, first.barrierService.GetSealInfo().ProbeErr)
+			}
 			require.NoError(t, first.resolveDataDir())
 			first.initPINService()
 			require.NoError(t, first.pinService.SetSOPIN("", "87654321"))
 			require.NoError(t, first.pinService.SetUserPIN("87654321", "test-password"))
-			if withBarrier {
-				sealBarrierOnDisk(t, first)
-			}
 			writeUnlockBudget(t, "2")
 
 			require.NoError(t, os.Remove(path))
@@ -412,6 +417,29 @@ func TestApp_Unlock_ConfigErrorChargesNoAttempt(t *testing.T) {
 	}
 }
 
+// The storage of the barrier is the data directory, and its engine refuses one
+// that holds only files of others. The first unlock after a stopped startup
+// must not put the PIN store there before the engine has marked it.
+func TestApp_Unlock_ConfigRepairKeepsTheDataDirForTheBarrier(t *testing.T) {
+	app := newReturningUserApp(t, func(cfg *GUIConfig) {
+		cfg.StorageType = "barrier"
+		cfg.BarrierStrategy = "passphrase"
+		cfg.LocalAppAccessEnabled = false
+	})
+	repair := danglingUnifiedConfig(t)
+	t.Cleanup(xkms.Reset)
+	app.barrierService.SetBaseBackendFactory(app.openStore)
+	app.startupReturningUser(context.Background())
+	repair(engineConfig(t, "file"))
+
+	require.Error(t, app.appLockService.Unlock("test-password"), "no PIN is set")
+	require.DirExists(t, filepath.Join(app.dataDir, "pin"))
+
+	require.NoError(t, app.barrierService.Initialize("test-password", "passphrase"))
+	t.Cleanup(func() { app.shutdown(context.Background()) })
+	assert.True(t, app.dataDirInit)
+}
+
 // Without a data directory there is no stored budget to connect: startup says
 // so and the app stays locked.
 func TestApp_StartupReturningUser_NoDataDirStaysLocked(t *testing.T) {
@@ -424,9 +452,88 @@ func TestApp_StartupReturningUser_NoDataDirStaysLocked(t *testing.T) {
 
 	app.startupReturningUser(context.Background())
 
-	assert.True(t, logs.Contains("failed to resolve data dir for the unlock attempt budget"))
+	assert.True(t, logs.Contains("data directory unavailable: startup stopped"))
 	assert.True(t, app.appLockService.IsLocked())
 	assert.ErrorIs(t, app.openDataDir(), ErrDataDirInit)
+}
+
+// Startup stops on a data directory that cannot be used, on a config that
+// cannot be loaded, and on both. It says so once, naming the directory first,
+// and changes no setting. An unlock names what is still wrong, and starts the
+// services once nothing is.
+func TestApp_StartupReturningUser_DataDirAndConfigErrors(t *testing.T) {
+	for name, tc := range map[string]struct {
+		badDir, badConfig, configFirst bool
+		reported                       string
+		stops                          []error // of each unlock until all is repaired
+	}{
+		"data directory":              {badDir: true, reported: ErrDataDirInit.Error(), stops: []error{ErrDataDirInit}},
+		"config":                      {badConfig: true, reported: "storage engine unknown", stops: []error{ErrConfigLoad}},
+		"both, directory fixed first": {badDir: true, badConfig: true, reported: ErrDataDirInit.Error(), stops: []error{ErrDataDirInit, ErrConfigLoad}},
+		"both, config fixed first":    {badDir: true, badConfig: true, configFirst: true, reported: ErrDataDirInit.Error(), stops: []error{ErrDataDirInit, ErrDataDirInit}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			first := newReturningUserApp(t, func(cfg *GUIConfig) {
+				cfg.StorageType = "barrier"
+				cfg.BarrierInitialized = true
+				cfg.BarrierStrategy = "passphrase"
+				cfg.SealerBackend = "tpm2"
+				cfg.LocalAppAccessEnabled = false
+			})
+			t.Cleanup(xkms.Reset)
+			sealBarrierOnDisk(t, first)
+			require.NoError(t, SaveGUIConfig(first.config))
+			saved := persistedConfig(t)
+
+			var repairs []func()
+			if tc.badDir {
+				writable := dirWritable
+				restore := func() { dirWritable = writable }
+				t.Cleanup(restore)
+				dirWritable = func(string) error { return os.ErrPermission }
+				repairs = append(repairs, restore)
+			}
+			if tc.badConfig {
+				repair := danglingUnifiedConfig(t)
+				repairs = append(repairs, func() { repair(engineConfig(t, "file")) })
+			} else {
+				require.NoError(t, os.WriteFile(config.ConfigPath(), []byte(engineConfig(t, "file")), 0o600))
+			}
+			if tc.configFirst {
+				slices.Reverse(repairs)
+			}
+			app, window, _ := onRecordingWindow(t, NewApp(persistedConfig(t)))
+			app.barrierService.SetBaseBackendFactory(app.openStore)
+
+			app.startupReturningUser(app.ctx)
+			t.Cleanup(func() { app.shutdown(context.Background()) })
+
+			reports := 0
+			for _, name := range window.Events() {
+				if name == string(events.EventError) {
+					reports++
+				}
+			}
+			assert.Equal(t, 1, reports, "one stop, one report")
+			assert.Contains(t, app.GetStatus().StartupError, tc.reported)
+			assert.Equal(t, tc.badDir, slices.Contains(window.Events(), string(events.EventBarrierLocked)))
+
+			require.Len(t, repairs, len(tc.stops))
+			for i, stop := range tc.stops {
+				require.ErrorIs(t, app.appLockService.Unlock("test-password"), stop)
+				assert.True(t, app.appLockService.IsLocked())
+				assert.False(t, app.barrierService.IsUnsealed())
+				assert.False(t, app.dataDirInit, "no store is open")
+				assert.Equal(t, saved, persistedConfig(t), "no setting is repaired")
+				repairs[i]()
+			}
+
+			require.NoError(t, app.appLockService.Unlock("test-password"))
+			assert.False(t, app.appLockService.IsLocked())
+			assert.True(t, app.dataReady.Load())
+			assert.Empty(t, app.GetStatus().StartupError, "the fault is gone")
+		})
+	}
 }
 
 // A provisioned installation started on a config that cannot be loaded opens
