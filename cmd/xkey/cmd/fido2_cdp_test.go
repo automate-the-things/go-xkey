@@ -209,15 +209,52 @@ func TestPersistCapturedCredential_CounterOnlyRises(t *testing.T) {
 	require.NoError(t, d.persistCapturedCredential(capturedCredential(t, "counted", pkcs8, 2)))
 
 	for _, step := range []struct{ reported, want int }{{5, 5}, {3, 5}, {5, 5}, {0, 5}, {6, 6}} {
-		again := capturedCredential(t, "counted", newTestPKCS8EC(t), step.reported)
-		again.RpID = "other.example"
-		require.NoError(t, d.persistCapturedCredential(again))
+		require.NoError(t, d.persistCapturedCredential(capturedCredential(t, "counted", pkcs8, step.reported)))
 
 		stored, err := storage.Load([]byte("counted"))
 		require.NoError(t, err)
 		assert.Equal(t, uint32(step.want), stored.SignCount, "after a report of %d", step.reported)
 		assert.Equal(t, "example.com", stored.RPID)
 		assert.Equal(t, pkcs8, stored.PrivateKeyBytes())
+	}
+}
+
+// TestPersistCapturedCredential_Mismatch asserts that a report with the ID of a
+// stored credential but another relying party or key leaves the record as it is,
+// whatever counter it has.
+func TestPersistCapturedCredential_Mismatch(t *testing.T) {
+	pkcs8, otherKey := newTestPKCS8EC(t), newTestPKCS8EC(t)
+	for _, tt := range []struct {
+		name string
+		rpID string
+		key  []byte
+	}{
+		{"relying party", "other.example", pkcs8},
+		{"no relying party", "", pkcs8},
+		{"public key", "example.com", otherKey},
+		{"both", "other.example", otherKey},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			storage := authenticator.NewMemoryStorage()
+			d := testCDPDevice(storage)
+			require.NoError(t, d.persistCapturedCredential(capturedCredential(t, "stored", pkcs8, 2)))
+			before, err := storage.Load([]byte("stored"))
+			require.NoError(t, err)
+
+			higher := capturedCredential(t, "stored", tt.key, 5)
+			higher.RpID = tt.rpID
+			require.ErrorIs(t, d.persistCapturedCredential(higher), ErrFIDO2CDPCaptureMismatch)
+			lower := capturedCredential(t, "stored", tt.key, 1)
+			lower.RpID = tt.rpID
+			require.ErrorIs(t, d.persistCapturedCredential(lower), ErrFIDO2CDPCaptureMismatch)
+
+			after, err := storage.Load([]byte("stored"))
+			require.NoError(t, err)
+			assert.Equal(t, uint32(2), after.SignCount)
+			assert.Equal(t, "example.com", after.RPID)
+			assert.Equal(t, before.PublicKeyCOSE, after.PublicKeyCOSE)
+			assert.Equal(t, pkcs8, after.PrivateKeyBytes())
+		})
 	}
 }
 

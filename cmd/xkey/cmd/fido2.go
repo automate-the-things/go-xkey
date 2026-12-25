@@ -164,6 +164,10 @@ var (
 	// signature counter is not an unsigned 32-bit number (WebAuthn section
 	// 6.1). Nothing of it is saved.
 	ErrFIDO2CDPCaptureCounterRange = errors.New("fido2: cdp credential signature counter out of range")
+
+	// ErrFIDO2CDPCaptureMismatch indicates a captured credential that has the
+	// ID of a stored one but another relying party or public key.
+	ErrFIDO2CDPCaptureMismatch = errors.New("fido2: cdp credential differs from the stored one with its ID")
 )
 
 // FIDO2StorageType represents the credential storage backend type.
@@ -1477,7 +1481,8 @@ func (d *fido2Device) Close() error {
 // created inside the Chrome virtual authenticator into xkey's StoredCredential
 // model and persists it to the configured --storage backend so the key
 // survives the CDP session and is re-synced into Chrome on the next start. For
-// a credential already stored it saves the signature counter, never a lower one.
+// a credential already stored it saves the signature counter, never a lower one,
+// and refuses a report with another relying party or public key.
 func (d *fido2Device) persistCapturedCredential(cred cdp.StoredCredential) error {
 	if d.storage == nil {
 		return ErrFIDO2CDPCaptureNoStorage
@@ -1543,6 +1548,9 @@ func (d *fido2Device) persistCapturedCredential(cred cdp.StoredCredential) error
 	}
 	if existing != nil {
 		defer releaseStoredKey(existing)
+		if existing.RPID != cred.RpID || !bytes.Equal(existing.PublicKeyCOSE, publicKeyCOSE) {
+			return ErrFIDO2CDPCaptureMismatch
+		}
 		// Chrome reports a credential again after each sign-in and at the
 		// shutdown sweep. Only the counter can have changed, and it only rises:
 		// a relying party refuses a passkey whose counter went back.
