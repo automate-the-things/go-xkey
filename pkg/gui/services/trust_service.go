@@ -877,31 +877,26 @@ func (s *TrustService) SeedEmbeddedRoots(purpose string) (int, error) {
 	}
 
 	added := 0
-	for _, root := range roots {
-		fp := truststore.Fingerprint(root)
-
-		// Skip if already present.
-		exists, err := s.store.Contains(fp)
-		if err != nil {
-			return added, err
+	err := s.update(func(store truststore.TrustStore) error {
+		for _, root := range roots {
+			err := store.AddCertificateWithOptions(root, &truststore.AddCertificateOptions{
+				Purpose: truststore.CertPurpose(purpose),
+				Source:  "embedded",
+			})
+			if errors.Is(err, truststore.ErrCertificateExists) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			added++
 		}
-		if exists {
-			continue
-		}
-
-		// Add with purpose and source metadata.
-		if err := s.store.AddCertificateWithOptions(root, &truststore.AddCertificateOptions{
-			Purpose: truststore.CertPurpose(purpose),
-			Source:  "embedded",
-		}); err != nil {
-			return added, err
-		}
-		added++
-	}
+		return nil
+	})
 	if added > 0 {
 		s.notifyMutate()
 	}
-	return added, nil
+	return added, err
 }
 
 // InstallToSystem installs a certificate to the OS trust store using

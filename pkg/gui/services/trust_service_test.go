@@ -60,6 +60,62 @@ func seedAndGetFingerprint(t *testing.T, svc *TrustService) string {
 	return infos[0].Fingerprint
 }
 
+// TestTrustService_SeedEmbeddedRoots_RootAddedElsewhere has another store add
+// the first root, with a purpose of its own, after the service opened its store.
+func TestTrustService_SeedEmbeddedRoots_RootAddedElsewhere(t *testing.T) {
+	roots := truststore.LoadEmbeddedRoots(truststore.PurposeAndroidHardware)
+	require.Greater(t, len(roots), 1)
+	dir := t.TempDir()
+	store, err := xkeytrust.Open(dir)
+	require.NoError(t, err)
+	defer store.Close()
+	svc := NewTrustService(store)
+	other, err := xkeytrust.Open(dir)
+	require.NoError(t, err)
+	defer other.Close()
+	require.NoError(t, other.AddCertificateWithOptions(roots[0], &truststore.AddCertificateOptions{Purpose: truststore.PurposeGeneral}))
+
+	added, err := svc.SeedEmbeddedRoots(string(truststore.PurposeAndroidHardware))
+
+	require.NoError(t, err)
+	assert.Equal(t, len(roots)-1, added)
+	count, err := svc.CertificateCount()
+	require.NoError(t, err)
+	assert.Equal(t, len(roots), count)
+	assert.Equal(t, string(truststore.PurposeGeneral), purposeOf(t, svc, truststore.Fingerprint(roots[0])))
+}
+
+// oneAddStore adds one certificate and then fails.
+type oneAddStore struct {
+	truststore.TrustStore
+	added bool
+	err   error
+}
+
+func (s *oneAddStore) AddCertificateWithOptions(cert *x509.Certificate, opts *truststore.AddCertificateOptions) error {
+	if s.added {
+		return s.err
+	}
+	s.added = true
+	return s.TrustStore.AddCertificateWithOptions(cert, opts)
+}
+
+func TestTrustService_SeedEmbeddedRoots_TellsWhatWasAddedBeforeAFailure(t *testing.T) {
+	raw, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: t.TempDir()})
+	require.NoError(t, err)
+	store := &oneAddStore{TrustStore: raw, err: errors.New("disk full")}
+	defer store.Close()
+	svc := NewTrustService(store)
+	mutations := 0
+	svc.SetOnMutate(func() { mutations++ })
+
+	added, err := svc.SeedEmbeddedRoots(string(truststore.PurposeAndroidHardware))
+
+	require.ErrorIs(t, err, store.err)
+	assert.Equal(t, 1, added)
+	assert.Equal(t, 1, mutations)
+}
+
 func TestTrustService_SeedEmbeddedRoots_NilStore(t *testing.T) {
 	svc := NewTrustService(nil)
 
