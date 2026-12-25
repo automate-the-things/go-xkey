@@ -43,7 +43,10 @@ type phoneBackendWithBridge struct {
 	// paired through this bridge reaches the identical on-disk stores those
 	// commands read and write, not a second wiring that leaves them nil.
 	collaborators *listenBridgeCollaborators
-	logger        *slog.Logger
+	// pairingBarrier is the barrier createFIDO2PhoneKeyBackend opened for the
+	// pairing key and the bridge's OATH store shares, nil when it opened none.
+	pairingBarrier *openedBarrier
+	logger         *slog.Logger
 }
 
 // Close closes the phone backend, stops the message router, releases the
@@ -58,6 +61,7 @@ func (b *phoneBackendWithBridge) Close() error {
 	// collaborators in. b.collaborators.Close() is a safe no-op when nil (no
 	// bridge was built, or a collaborator failed to open).
 	b.collaborators.Close()
+	barrierErr := b.pairingBarrier.Close()
 
 	// Close the xkmsd SDK client.
 	var clientErr error
@@ -78,7 +82,7 @@ func (b *phoneBackendWithBridge) Close() error {
 		}
 	}
 
-	return errors.Join(backendErr, clientErr, enrollerErr)
+	return errors.Join(backendErr, barrierErr, clientErr, enrollerErr)
 }
 
 // Ensure phoneBackendWithBridge implements FIDO2KeyBackend.
@@ -99,19 +103,21 @@ var _ keybackend.FIDO2KeyBackend = (*phoneBackendWithBridge)(nil)
 // identical barrier the operator already unlocked for FIDO2 credential
 // storage, not a second, differently-configured one. device is the paired
 // phone the bridge serves; bridge calls are audited against it (see
-// buildListenBridgeConfig).
-func connectXKMSdBridge(backend *phone.PhoneKeyBackend, cmd *cobra.Command, device *PairedDevice, logger *slog.Logger) (*phoneBackendWithBridge, error) {
+// buildListenBridgeConfig). barrier is the barrier the daemon has already
+// opened, for its passkeys or for the pairing key, nil when it opened none; the
+// bridge's OATH store shares it.
+func connectXKMSdBridge(backend *phone.PhoneKeyBackend, cmd *cobra.Command, device *PairedDevice, barrier *openedBarrier, logger *slog.Logger) (*phoneBackendWithBridge, error) {
 	cfg := loadXKMSdBridgeConfig()
 	if !cfg.Enabled {
 		return nil, nil
 	}
 
-	client, err := dialXKMSd(cfg, logger)
+	client, err := dialPhoneBridgeXKMSd(cfg, logger)
 	if err != nil {
 		return nil, err
 	}
 
-	bridge, collaborators, enrollerCloser, err := newPhoneBridge(client, cmd, device, cfg, logger)
+	bridge, collaborators, enrollerCloser, err := newPhoneBridge(client, cmd, device, cfg, barrier, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -153,6 +159,10 @@ func connectXKMSdBridge(backend *phone.PhoneKeyBackend, cmd *cobra.Command, devi
 // remote.* enrollment and attestation from. Tests replace it.
 var resolvePhoneBridgeEnroller = resolveListenEnroller
 
+// dialPhoneBridgeXKMSd connects the "xkey fido2" bridge to xkmsd. Tests
+// replace it.
+var dialPhoneBridgeXKMSd = dialXKMSd
+
 // newPhoneBridge builds the Bridge a phone reaches through "xkey fido2",
 // before any phone backend routes to it. On failure it closes what it opened
 // and the client, and the error matches ErrXKMSdBridgeCreationFailed.
@@ -161,6 +171,7 @@ func newPhoneBridge(
 	cmd *cobra.Command,
 	device *PairedDevice,
 	cfg *XKMSdBridgeConfig,
+	barrier *openedBarrier,
 	logger *slog.Logger,
 ) (*pairing.Bridge, *listenBridgeCollaborators, io.Closer, error) {
 	// Resolve the TPM the remote.* enrollment methods answer from. This is
@@ -171,7 +182,7 @@ func newPhoneBridge(
 		cfg.TPMEnrollment, nil, cfg.TPMDevice, cfg.TPMPCRBank, logger)
 
 	// Build the Bridge configuration through the exact same collaborator
-	// wiring "xkey device listen" uses (buildListenBridgeConfig,
+	// wiring "xkey device listen" uses (buildBridgeConfigOverBarrier,
 	// device_listen_handler.go): the OATH store, PIV certificate storage, and
 	// sync service a phone reaches through this bridge are the same ones a
 	// paired laptop's "xkey device listen" serves, not a parallel
@@ -186,7 +197,7 @@ func newPhoneBridge(
 	// exporting the password vault or OATH secrets to the phone from here
 	// would need the same explicit decision "device listen"/"relay" require,
 	// which nothing here collects.
-	bridgeCfg, collaborators := buildListenBridgeConfig(cmd, logger, cfg, device, enroller, enrollerErr, nil)
+	bridgeCfg, collaborators := buildBridgeConfigOverBarrier(cmd, logger, cfg, device, enroller, enrollerErr, nil, barrier)
 
 	bridge, err := pairing.NewBridge(client, bridgeCfg)
 	if err != nil {

@@ -20,6 +20,7 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/notify"
 	"github.com/automate-the-things/go-xkey/pkg/presence"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
+	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/uhid"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/virtualdevice"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -260,21 +262,6 @@ func TestFIDO2DeviceService_GetStatus_NotRunning_NoError(t *testing.T) {
 	assert.False(t, status.HasPending)
 	assert.Empty(t, status.Reason)
 	assert.False(t, status.AuthenticatorAvailable)
-}
-
-func TestFIDO2DeviceService_GetStatus_PasskeyNotice(t *testing.T) {
-	for _, running := range []bool{false, true} {
-		svc := NewFIDO2DeviceService(slog.Default())
-		svc.running.Store(running)
-		assert.Empty(t, svc.GetStatus().PasskeyNotice)
-
-		SetFIDO2PasskeyNotice(svc, "session only")
-		assert.Equal(t, "session only", svc.GetStatus().PasskeyNotice, "running=%v", running)
-
-		SetFIDO2PasskeyNotice(svc, "")
-		assert.Empty(t, svc.GetStatus().PasskeyNotice)
-	}
-	assert.NotPanics(t, func() { SetFIDO2PasskeyNotice(nil, "session only") })
 }
 
 func TestFIDO2DeviceService_GetStatus_NotRunning_WithError(t *testing.T) {
@@ -992,4 +979,114 @@ func TestFIDO2DeviceService_Start_ConcurrentCalls_WhenRunning_AllFail(t *testing
 	assert.Nil(t, svc.uhidDev)
 	assert.Nil(t, svc.stopCh)
 	assert.True(t, svc.IsRunning())
+}
+
+// streamingUHID stands in for /dev/uhid: the host sends CTAPHID_INIT without
+// pause, and answered receives a value when a response comes back.
+type streamingUHID struct {
+	createErr error
+	answered  chan struct{}
+	closed    atomic.Bool
+	lateUse   atomic.Bool
+}
+
+func (d *streamingUHID) SetReadTimeout(time.Duration)    {}
+func (d *streamingUHID) Create(*uhid.CreateConfig) error { return d.createErr }
+
+func (d *streamingUHID) ReadOutput() ([]byte, error) {
+	if d.closed.Load() {
+		d.lateUse.Store(true)
+	}
+	time.Sleep(10 * time.Microsecond)
+	packet := make([]byte, uhid.HIDReportSize)
+	// Broadcast channel, CTAPHID_INIT, 8-byte nonce.
+	copy(packet, []byte{0xff, 0xff, 0xff, 0xff, 0x86, 0x00, 0x08, 1, 2, 3, 4, 5, 6, 7, 8})
+	return packet, nil
+}
+
+func (d *streamingUHID) WriteInput([]byte) error {
+	if d.closed.Load() {
+		d.lateUse.Store(true)
+	}
+	select {
+	case d.answered <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+func (d *streamingUHID) Close() error {
+	d.closed.Store(true)
+	return nil
+}
+
+// useUHID makes Start open dev instead of /dev/uhid for the rest of the test.
+func useUHID(t *testing.T, open func() (uhidDevice, error)) {
+	t.Helper()
+	orig := openUHID
+	openUHID = open
+	t.Cleanup(func() { openUHID = orig })
+}
+
+// TestFIDO2Device_StopWhileStreaming stops the device while packets flow in
+// both directions. Run it with the race detector.
+func TestFIDO2Device_StopWhileStreaming(t *testing.T) {
+	var dev *streamingUHID
+	useUHID(t, func() (uhidDevice, error) { return dev, nil })
+	svc := NewFIDO2DeviceService(slog.New(slog.DiscardHandler))
+
+	for round := range 100 {
+		dev = &streamingUHID{answered: make(chan struct{}, 1)}
+		require.NoError(t, svc.Start(authenticator.NewMemoryStorage(), nil))
+		select {
+		case <-dev.answered:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("round %d: no response came back", round)
+		}
+		require.NoError(t, svc.Stop())
+		require.False(t, dev.lateUse.Load(), "round %d: the bridge used the UHID device after Stop closed it", round)
+		require.True(t, dev.closed.Load())
+		require.Nil(t, svc.device)
+		require.Nil(t, svc.uhidDev)
+	}
+}
+
+// TestFIDO2Device_StopRightAfterStart stops before the bridge has moved a
+// packet: Stop must still wait for the bridge goroutines.
+func TestFIDO2Device_StopRightAfterStart(t *testing.T) {
+	var dev *streamingUHID
+	useUHID(t, func() (uhidDevice, error) { return dev, nil })
+	svc := NewFIDO2DeviceService(slog.New(slog.DiscardHandler))
+
+	for round := range 100 {
+		dev = &streamingUHID{answered: make(chan struct{}, 1)}
+		require.NoError(t, svc.Start(authenticator.NewMemoryStorage(), nil))
+		require.NoError(t, svc.Stop())
+		require.False(t, dev.lateUse.Load(), "round %d: the bridge used the UHID device after Stop closed it", round)
+	}
+}
+
+func TestFIDO2Device_StartUHIDFailures(t *testing.T) {
+	cause := errors.New("no such device")
+
+	t.Run("open", func(t *testing.T) {
+		useUHID(t, func() (uhidDevice, error) { return nil, cause })
+		svc := NewFIDO2DeviceService(slog.New(slog.DiscardHandler))
+		err := svc.Start(authenticator.NewMemoryStorage(), nil)
+		require.ErrorIs(t, err, ErrFIDO2UHIDNotAvailable)
+		require.ErrorIs(t, err, cause)
+		assert.False(t, svc.IsRunning())
+		assert.Nil(t, svc.device)
+	})
+
+	t.Run("create", func(t *testing.T) {
+		dev := &streamingUHID{createErr: cause}
+		useUHID(t, func() (uhidDevice, error) { return dev, nil })
+		svc := NewFIDO2DeviceService(slog.New(slog.DiscardHandler))
+		err := svc.Start(authenticator.NewMemoryStorage(), nil)
+		require.ErrorContains(t, err, cause.Error())
+		assert.False(t, svc.IsRunning())
+		assert.True(t, dev.closed.Load())
+		assert.Nil(t, svc.device)
+	})
 }

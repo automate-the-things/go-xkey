@@ -92,7 +92,8 @@ builds a `PIVConfig` for `xkey auth login --piv` from that command's own
 `--backend` flag plus the same unified-config-resolved storage settings the
 `piv` group uses (see Configuration below); errors
 `ErrAuthPIVSignerCreationFailed`, `ErrAuthPIVLoginFailed`,
-`ErrAuthPIVClientCreationFailed`.
+`ErrAuthPIVClientCreationFailed`. The server is identified before the slot
+certificate is used; when that fails the error is `ErrAuthConnectFailed`.
 
 ## Exported surface — SDK types this feature consumes
 
@@ -148,7 +149,8 @@ error)`.
   `piv csr`, `cert request` and the desktop app's local request
   (`PIVService.GenerateCSR`). The CLI calls it through `pivSlotSigner`, and
   `pivslot.CreateCSR` builds the request. The SDK's `xkms.GeneratePIVCSR` is
-  not used there, because it looks the key up by its name first. The lookup
+  not used there, because it looks the key up by its name first. An empty or
+  unknown slot is refused before any key is read. The lookup
   - picks the listed key whose `PIVSlot` is the slot, then asks a PKCS#11
     token for the slot, then takes a key named `piv-<slot>` that states no
     slot; it never uses a key that states another slot;
@@ -157,10 +159,15 @@ error)`.
     no slots, or, after a refresh, the slot holds no private key. "Key not
     found" alone stays an error, because the SDK reports other failures that
     way too;
-  - uses a key that the listing does not show when the token returns a signer
-    for `piv-<slot>`;
+  - uses the key that the token returns for `piv-<slot>` only when the token,
+    after a refresh, states that the slot holds a private key and states no
+    other algorithm for it. When the token states that the slot is empty or
+    that it has no slots, the answer must be the listed key named
+    `piv-<slot>` that states no slot. Any other answer is refused with
+    `pivslot.ErrKeyAmbiguous`;
   - refuses with `pivslot.ErrKeyAmbiguous` when the label of the key is not
-    unique, when two keys state the slot, or when a key of another tenant on
+    unique, when two keys state the slot, when the token states another
+    algorithm for the slot than the listed key has, or when a key of another tenant on
     the token states it. In the last case the token is not asked for the slot,
     because it could answer with that key. It also refuses when a listed key
     is named `piv-<slot>` but states another slot or belongs to another
@@ -220,8 +227,13 @@ always uses, so `XKEY_PIV_BACKEND` has no effect there.
 
 ## Tests
 
-`cmd/xkey/cmd/piv_test.go` and the other `piv_*_test.go` files, `piv_tpm2_test.go`,
+`cmd/xkey/cmd/piv_test.go` and the other `piv_*_test.go` files (among them
+`piv_pkcs11_commands_test.go`, build tag `pkcs11`: a key generated on a token
+is used by a new process), `piv_tpm2_test.go`,
 `piv_tpm2_simulator_test.go` (build tags `tpm2 && tpm_simulator`); GUI-side
 `pkg/gui/services/piv_service_test.go`, `piv_service_backend_test.go`,
-`piv_cert_absent_test.go`; integration coverage under
-`test/integration/piv/`.
+`piv_cert_absent_test.go`, `piv_slot_key_test.go` (export, delete and generate
+work on the key of the slot); integration coverage under
+`test/integration/piv/`. `make integration-test-piv-pkcs11` runs the
+`TestPKCS11CertStorage_*` tests there and
+`TestPKCS11PIV_KeyOutlivesTheProcess` in `cmd/xkey/cmd`; it needs SoftHSM.

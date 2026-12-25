@@ -89,10 +89,10 @@ you.
    session.
 5. `xkey fido2` shows up in the browser as a USB security key while it runs.
    `--storage barrier` keeps the PIN, the credential records and the signing
-   keys of the default `software` backend in the barrier, so passkeys still
+   keys of the `software` (default) and `tpm2` backends in the barrier, so passkeys still
    work after a restart. `--storage memory` (the default) loses everything on
    exit, and `--storage file` keeps the PIN and the records but not the
-   `software` backend's keys, so its passkeys stop working after a restart.
+   signing keys of these two backends, so its passkeys stop working after a restart.
    `--set-pin-stdin` sets the first PIN, read from stdin without echo, and is
    for the first start only: once the store holds a PIN, `xkey fido2` refuses
    it, so start it later with `xkey fido2 --storage barrier`. The PIN is
@@ -188,7 +188,8 @@ The `xkey fido2` daemon flags are local, not persistent, so `policy` and
 per relying party, `profile` takes `set` and `show`, and `status` honours the
 global `--socket`, as do `unlock` and `touch`. The GUI normally runs
 `xkey uhid setup` through privilege escalation
-(`cmd/xkey/cmd/uhid_setup.go:81`). The removal verb of `password` and `oath`
+(`FIDO2DeviceService.FixUHIDPermissions`,
+`pkg/gui/services/fido2_device_service.go`). The removal verb of `password` and `oath`
 is `remove`, not `delete`.
 `xkey password vault` takes `enroll`, `status`, `rotate`, `recover` and
 `remove`. Under `xkey tpm`: `ek` takes `show`, `export`, `backup` and
@@ -224,6 +225,7 @@ beside the bare `csr`, which emits TCG-CSR-IDEVID; `lak` takes `show`,
 | phone | [phone/](phone/) | The phone FIDO2 key backend and its BLE and TCP transports |
 | phone-hsm | [phone-hsm/](phone-hsm/) | The phone as an HSM and its pairing protocol |
 | phone-hsm | [phone-hsm/live-pairing.md](phone-hsm/live-pairing.md) | Runbook: xkey, xkmsd and the phone app together, through restarts |
+| live-pairing | [phone-hsm/live-pairing.md](phone-hsm/live-pairing.md) | The same runbook, with its end-to-end test |
 | phone-verify-user | [phone-hsm/engineering.md](phone-hsm/engineering.md) | On-demand user verification on the phone |
 | piv | [piv/](piv/) | `xkey piv` in the CLI and the GUI |
 | pkcs11 | [pkcs11/](pkcs11/) | PKCS#11 modules, slots and tokens, transports, `--backend pkcs11` |
@@ -252,7 +254,7 @@ beside the bare `csr`, which emits TCG-CSR-IDEVID; `lak` takes `show`,
 | barrier-pin-binding | [seal/](seal/) | Planned: the record of whether the barrier is bound to the user PIN; requirements in its SPEC row |
 | xkey-ci-coverage | [testing/](testing/) | The CI coverage gate, in [testing/coverage.md](testing/coverage.md) |
 | ca, xkey-sdk-only, authz-xkey-uid0 | none | No folder: each one's SPEC row holds its detail |
-| live-pairing, sbom | none | Planned, no folder: each one's SPEC row holds its requirements |
+| sbom | none | Planned, no folder: its SPEC row holds its requirements |
 | docs-match-main | none | This index's own row: the documentation describes what `main` does today |
 
 ## Cross-cutting

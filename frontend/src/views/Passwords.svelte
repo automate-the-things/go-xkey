@@ -812,7 +812,7 @@
       <div class="confirm-dialog">
         <h3 class="text-title-medium confirm-title">Delete Folder</h3>
         <p class="text-body-medium confirm-message">
-          Are you sure you want to delete the folder "{deleteFolderPath}"? Passwords in this folder will become unorganized.
+          Are you sure you want to delete the folder "{deleteFolderPath}"? All passwords in this folder and its subfolders will be deleted too. This action cannot be undone.
         </p>
         <div class="confirm-actions">
           <Button variant="text" on:click={cancelDeleteFolder}>Cancel</Button>

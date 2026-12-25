@@ -3,7 +3,7 @@
 > **Status: REFERENCE** · Last verified: 2026-12-23
 > The `xkey.yaml` schema, defaults and loader, from `pkg/config`; cross-cutting, no feature folder.
 
-xKey uses a single YAML configuration file that merges all subsystem settings (CLI, GUI, FIDO2, TPM, policy, etc.) into one location. The schema is the `Config` struct in `pkg/config/config.go:29-49`; defaults are `DefaultConfig()` (`config.go:421`).
+xKey uses a single YAML configuration file that merges all subsystem settings (CLI, GUI, FIDO2, TPM, policy, etc.) into one location. The schema is the `Config` struct in `pkg/config/config.go:29-49`; defaults are `DefaultConfig()` in the same file.
 
 ## File Locations
 
@@ -15,8 +15,9 @@ The CLI and the desktop app read different files:
 | Desktop app | `~/.config/xkey/xkey.yaml`; `/etc/xkey/xkey.yaml`; built-in defaults |
 
 One exception: `xkey fido2` and `xkey extension serve` read their `fido2.*`
-keys with `Load()`, the desktop app's order (`cmd/xkey/cmd/fido2.go:583`,
-`extension_serve.go:604`). They take `fido2.*` from
+keys with `Load()`, the desktop app's order (`buildFIDO2Config` in
+`cmd/xkey/cmd/fido2.go`, `initHeadlessAuthenticator` in
+`extension_serve.go`). They take `fido2.*` from
 `~/.config/xkey/xkey.yaml`, else `/etc/xkey/xkey.yaml`, and from the
 `XKEY_FIDO2_*` variables; a `fido2:` section in the `--config` file or in the
 home's `config.yaml` has no effect on them.
@@ -194,7 +195,7 @@ fido2:
 ```
 
 `attestation` is the only FIDO2 key with a built-in default
-(`config.go:446`). `xkey fido2` reads `storage`, `storage_path`,
+(`DefaultConfig()`). `xkey fido2` reads `storage`, `storage_path`,
 `device_name` and `attestation`, and `xkey extension serve` reads
 `attestation`, from the desktop app's file (see [File Locations](#file-locations)).
 
@@ -431,16 +432,18 @@ state:
 ```
 
 `storage_engine` selects the go-qrdb storage engine of the desktop app's
-local stores (`pkg/gui/app.go:749`). The CLI reads it only for the TPM policy
-registry (`cmd/xkey/cmd/barrier_auto_unseal.go:50`) and the SSH store
-(`ssh.go:456`); it opens its other stores (barrier, FIDO2, auth, OIDC tokens)
-with the file engine whatever the key says (`barrier.go:240`, `fido2.go:1684`,
-`auth.go:1142`, `oidc_token_store.go:352`).
+local stores (`storageEngineKind` in `pkg/gui/app.go`). The CLI reads it only
+for the TPM policy registry (`openEngineStore` in
+`cmd/xkey/cmd/barrier_auto_unseal.go`) and the SSH store
+(`xkeySSHStorageEngineKind` in `ssh.go`); it opens its other stores (barrier,
+FIDO2, auth, OIDC tokens) with the file engine whatever the key says
+(`createBarrier`, `createFIDO2Storage`, `openServerRegistry`,
+`openOIDCTokenStore`).
 
 Loaded, but no code reads it: `state.storage_type` and `state.mode`.
 `Validate()` checks only that `state.mode` is `personal` or `enterprise`.
 `state.setup_complete` and `state.barrier_initialized` are only written, by the
-desktop app's setup wizard (`pkg/gui/services/setup_wizard_service.go:1571`);
+desktop app's setup wizard (`pkg/gui/services/setup_wizard_service.go`);
 no code reads them back.
 
 - `file` (default) — one flat file per key under the data directory
@@ -479,7 +482,7 @@ device:
 
 ## Validation Rules
 
-`Config.Validate()` (`config.go:530`) enforces:
+`Config.Validate()` (`pkg/config/config.go`) enforces:
 
 - `log.level` must be one of: trace, debug, info, warn, error (`trace` logs
   as `info`, `cmd/xkey/cmd/root.go:347`)

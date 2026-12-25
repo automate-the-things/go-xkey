@@ -15,22 +15,28 @@ package services
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"math/big"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 
 	"github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/automate-the-things/go-xkey/pkg/gui/events"
+	"github.com/automate-the-things/go-xkey/pkg/luks"
 )
 
 // Valid setup operating modes.
@@ -125,6 +131,11 @@ type SetupChoices struct {
 	AllowConfigureExtension bool `json:"allow_configure_extension"`
 }
 
+// wantsVolume reports whether the choices ask for a LUKS volume.
+func (c *SetupChoices) wantsVolume() bool {
+	return c.StorageType == "luks" && c.EnableStorage
+}
+
 // SetupResult describes the outcome of applying wizard choices.
 type SetupResult struct {
 	Success       bool     `json:"success"`
@@ -172,6 +183,13 @@ type SetupWizardService struct {
 	eventEmitter    func(events.Event)
 	initDataDirFunc func() error
 	configDir       string
+
+	// storagePassKey and storagePassTag are the keyed hash of the passphrase
+	// that opened the encrypted storage in this session, and
+	// storagePassVolume the volume it opened; see openExistingStorage.
+	storagePassVolume string
+	storagePassKey    []byte
+	storagePassTag    []byte
 }
 
 // NewSetupWizardService creates a new SetupWizardService with its required
@@ -444,7 +462,8 @@ func (s *SetupWizardService) ProbeEnvironment() (*EnvironmentProbe, error) {
 		probe.BarrierStrategies = s.barrierSvc.ProbeStrategies()
 	}
 
-	// Probe available sealers.
+	// Probe available sealers. A failed check is an entry with its error, so
+	// the results above are kept.
 	if s.sealSvc != nil {
 		probe.AvailableSealers = s.sealSvc.AvailableSealers()
 	}
@@ -595,6 +614,225 @@ func (s *SetupWizardService) runSetupTPMProvisioning(
 	return nil
 }
 
+// checkVolumeStorage returns the error of the first storage check that fails
+// when storageType is the encrypted volume. Every phase of the setup calls it
+// before it changes anything.
+func (s *SetupWizardService) checkVolumeStorage(storageType string) error {
+	if storageType != "luks" || s.storageSvc == nil {
+		return nil
+	}
+	return s.storageSvc.runChecks()
+}
+
+// setupMount is the file system that is mounted at a path.
+type setupMount struct {
+	// mapper is the device-mapper name of its device, or empty when the
+	// device is not a device-mapper one.
+	mapper string
+	// volume is an identity of this mount of this volume. It changes when the
+	// volume is closed and opened again, and when another one takes its
+	// place. It is empty when the kernel names none.
+	volume string
+}
+
+// setupMountAt returns what is mounted at path, or nil when nothing is.
+// Tests replace it.
+var setupMountAt = func(path string) (*setupMount, error) {
+	if runtime.GOOS != "linux" {
+		return nil, nil // LUKS volumes exist on Linux only.
+	}
+	return readSetupMount("/proc/self/mountinfo", "/sys/dev/block", path)
+}
+
+// mountinfoEscapes undoes the escapes of a path in mountinfo; see proc(5).
+var mountinfoEscapes = strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
+
+// readSetupMount looks path up in the mountinfo table and the device of the
+// mount in sysBlock, the directory that names block devices by number. Both
+// can be read without elevated rights.
+func readSetupMount(mountinfo, sysBlock, path string) (*setupMount, error) {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	// The table holds paths without symbolic links.
+	path, err = filepath.EvalSymlinks(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	table, err := os.ReadFile(mountinfo) // #nosec G304 -- fixed path, or a test file
+	if err != nil {
+		return nil, err
+	}
+
+	// Fields: mount ID, parent ID, major:minor, root, mount point, ...
+	// A later mount at the same path covers an earlier one.
+	var fields []string
+	for line := range strings.Lines(string(table)) {
+		if f := strings.Fields(line); len(f) > 4 && mountinfoEscapes.Replace(f[4]) == path {
+			fields = f
+		}
+	}
+	if fields == nil {
+		return nil, nil
+	}
+	device := filepath.Join(sysBlock, fields[2])
+	name, err := os.ReadFile(filepath.Join(device, "dm", "name")) // #nosec G304 -- device number from the kernel
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	mount := &setupMount{mapper: strings.TrimSpace(string(name))}
+	// The UUID holds that of the LUKS header; the sequence number is new for
+	// each device since the host started. Older kernels lack the second.
+	// Without either the volume has no identity.
+	uuid, _ := os.ReadFile(filepath.Join(device, "dm", "uuid")) // #nosec G304 -- device number from the kernel
+	seq, _ := os.ReadFile(filepath.Join(device, "diskseq"))     // #nosec G304 -- device number from the kernel
+	if id := strings.TrimSpace(string(uuid)) + "/" + strings.TrimSpace(string(seq)); id != "/" {
+		mount.volume = fields[0] + "/" + id
+	}
+	return mount, nil
+}
+
+// setupVolumeMounted returns the mount at the mount point of the LUKS volume
+// when the mapper of the volume backs it, and nil when nothing is mounted
+// there. It returns errSetupStorageOtherMount when something else is: "luks2
+// unseal" takes any mount for the open volume and does not read the password.
+func setupVolumeMounted(vol *luks.Volume) (*setupMount, error) {
+	mount, err := setupMountAt(vol.MountPoint)
+	if err != nil {
+		return nil, &WrappedError{Msg: "setup_wizard: could not tell whether the encrypted storage is open", Err: err}
+	}
+	if mount != nil && mount.mapper != vol.MapperName {
+		return nil, errSetupStorageOtherMount
+	}
+	return mount, nil
+}
+
+// openExistingStorage makes the LUKS volume of an earlier setup run usable
+// again, whatever storage this run chooses: a locked one must not get state
+// written beneath its mount point. It returns false when there is no volume.
+// It never creates, formats or overwrites one, and returns an error when the
+// storage passphrase does not open the volume that exists.
+//
+// The container file lies beneath the mount point, so a mounted volume is
+// looked for first: its file cannot be seen.
+func (s *SetupWizardService) openExistingStorage(choices *SetupChoices) (bool, error) {
+	vol, err := luks.NewVolume()
+	if err != nil {
+		// Without a home there is no volume; CreateVolume reports the cause.
+		return false, nil
+	}
+	chosen := choices.wantsVolume()
+	mount, mountErr := setupVolumeMounted(vol)
+	if mountErr != nil && !errors.Is(mountErr, errSetupStorageOtherMount) {
+		return false, mountErr
+	}
+	mounted := mount != nil
+	if !mounted || mount.volume != s.storagePassVolume {
+		// The volume that the remembered passphrase opened is locked, or
+		// another one is mounted now.
+		s.storagePassVolume, s.storagePassKey, s.storagePassTag = "", nil, nil
+	}
+	switch {
+	case mounted && !chosen:
+		// The next steps write into the open volume. This run was given no
+		// password for it, so there is none to check or keep.
+		return true, nil
+	case mounted && s.storagePassTag != nil:
+		// A run of this session opened it: its stores may be in use there, so
+		// compare the passphrase and leave the volume open.
+		if !hmac.Equal(s.storagePassTag, s.tagStoragePass(choices.StoragePass)) {
+			return true, errSetupStoragePassword
+		}
+		return true, nil
+	case !mounted:
+		exists, err := vol.Lookup()
+		if err != nil {
+			return false, &WrappedError{Msg: "setup_wizard: could not look for encrypted storage", Err: err}
+		}
+		// A home on a file system of its own may use built-in encryption, but
+		// no volume can be mounted over it.
+		if mountErr != nil && (exists || chosen) {
+			return exists, mountErr
+		}
+		if !exists {
+			return false, nil
+		}
+	}
+	if s.storageSvc == nil {
+		return true, errSetupStorageNotOpen
+	}
+	if mounted {
+		// An open volume cannot check a passphrase. Close it and open it again.
+		if err := s.storageSvc.LockVolume(); err != nil {
+			return true, &WrappedError{
+				Msg: "setup_wizard: encrypted storage is already open and its password could not be checked; lock it and run setup again",
+				Err: err,
+			}
+		}
+	}
+	if err := s.storageSvc.UnlockVolume(choices.StoragePass); err != nil {
+		return true, errors.Join(errSetupStoragePassword, err)
+	}
+	return true, s.confirmStorageOpen(vol, choices.StoragePass)
+}
+
+// confirmStorageOpen checks that the volume is what is mounted now, and then
+// remembers the passphrase that opened it. The commands that open a volume
+// also succeed when they find another mount in place.
+func (s *SetupWizardService) confirmStorageOpen(vol *luks.Volume, passphrase string) error {
+	mount, err := setupVolumeMounted(vol)
+	if err != nil {
+		return err
+	}
+	if mount == nil {
+		return errSetupStorageNotOpen
+	}
+	s.rememberStoragePass(mount, passphrase)
+	return nil
+}
+
+// createStorage creates the LUKS volume of this run and opens it. The bool is
+// true when setup must stop: a container exists now and is not open, so the
+// next steps would write beneath its mount point.
+func (s *SetupWizardService) createStorage(choices *SetupChoices) (bool, error) {
+	createErr := s.storageSvc.CreateVolume(CreateVolumeParams{
+		SizeGB:     choices.StorageSizeGB,
+		Passphrase: choices.StoragePass,
+	})
+	vol, err := luks.NewVolume()
+	if err != nil {
+		return false, errors.Join(createErr, err)
+	}
+	if createErr == nil {
+		err := s.confirmStorageOpen(vol, choices.StoragePass)
+		return err != nil, err
+	}
+	exists, err := vol.Lookup()
+	return exists || err != nil, errors.Join(createErr, err)
+}
+
+// rememberStoragePass keeps a keyed hash of the passphrase that opened the
+// encrypted storage, for a later setup run of this session. It is bound to
+// the mount: a volume without an identity is opened again by the next run.
+func (s *SetupWizardService) rememberStoragePass(mount *setupMount, passphrase string) {
+	if mount.volume == "" {
+		return
+	}
+	s.storagePassVolume = mount.volume
+	s.storagePassKey = []byte(rand.Text())
+	s.storagePassTag = s.tagStoragePass(passphrase)
+}
+
+func (s *SetupWizardService) tagStoragePass(passphrase string) []byte {
+	mac := hmac.New(sha256.New, s.storagePassKey)
+	mac.Write([]byte(passphrase))
+	return mac.Sum(nil)
+}
+
 // ApplySetup applies the user's wizard choices by delegating to the
 // appropriate services and persisting the configuration.
 func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, error) {
@@ -632,6 +870,14 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 		return nil, ErrSetupSOPINNotRecorded
 	}
 
+	// A refused volume stops the setup before anything is made: the data would
+	// be stored outside it, on what then counts as plain storage.
+	if choices.EnableStorage {
+		if err := s.checkVolumeStorage(choices.StorageType); err != nil {
+			return nil, err
+		}
+	}
+
 	result := &SetupResult{
 		Success:  true,
 		Errors:   make([]string, 0),
@@ -640,6 +886,15 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 
 	// Track TPM-specific outcomes for the event payload.
 	tpmSealedPasswords := false
+
+	// Open the storage of an earlier run first: a wrong password must stop
+	// setup before anything is written, to the TPM or beneath the mount point
+	// of the volume. A new volume is created in step 3, after the TPM is set
+	// up.
+	volumeExists, err := s.openExistingStorage(choices)
+	if err != nil {
+		return nil, err
+	}
 
 	// Steps 1-2: Provision TPM keys (EK, Shared SRK, IAK, IDevID), then
 	// initialize the Platform Key Store (creates the Platform SRK). This runs
@@ -658,18 +913,22 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 
 	// Step 3: Apply LUKS encrypted storage (only for LUKS storage type).
 	s.emitProgress(3, "Creating encrypted storage")
-	if choices.StorageType == "luks" && choices.EnableStorage {
-		if s.storageSvc == nil {
-			result.Warnings = append(result.Warnings, "storage service unavailable")
-		} else {
-			params := CreateVolumeParams{
-				SizeGB:     choices.StorageSizeGB,
-				Passphrase: choices.StoragePass,
-			}
-			if err := s.storageSvc.CreateVolume(params); err != nil {
-				result.Errors = append(result.Errors, fmt.Sprintf("storage creation failed: %v", err))
-				result.Success = false
-			}
+	switch {
+	case volumeExists || !choices.wantsVolume():
+	case s.barrierSvc != nil && s.barrierSvc.holdsBarrier():
+		// The stores of this process use the barrier of an earlier run. A
+		// volume made now would get a second one that they never move to.
+		return nil, errSetupStorageInUse
+	case s.storageSvc == nil:
+		result.Warnings = append(result.Warnings, "storage service unavailable")
+	default:
+		stop, err := s.createStorage(choices)
+		if stop {
+			return nil, err
+		}
+		if err != nil {
+			result.Errors = append(result.Errors, fmt.Sprintf("storage creation failed: %v", err))
+			result.Success = false
 		}
 	}
 
@@ -686,7 +945,15 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 	if s.pinSvc != nil {
 		soPINSupported = s.pinSvc.SOPINSupported()
 	}
-	if choices.SOPin != "" && s.pinSvc != nil {
+	// Encrypted storage of an earlier run opens with the credential of that
+	// run. Set no PIN before step 5 has shown that this run has it; the retry
+	// after step 6 then sets the PINs.
+	barrierExists, err := s.findBarrier(choices)
+	if err != nil {
+		return stopSetup(result, err), nil
+	}
+	setPINsNow := s.pinSvc != nil && !barrierExists
+	if choices.SOPin != "" && setPINsNow {
 		if !soPINSupported {
 			result.Warnings = append(result.Warnings, fmt.Sprintf(
 				"SO PIN is not applicable for the %s PIN backend (authorization is bound to platform hardware instead of a separate SO PIN)",
@@ -698,8 +965,12 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 			soPINSet = true
 		}
 	}
-	if choices.UserPin != "" && choices.SOPin != "" && s.pinSvc != nil {
-		if err := s.pinSvc.SetUserPIN(choices.SOPin, choices.UserPin); err != nil {
+	if choices.UserPin != "" && choices.SOPin != "" && setPINsNow {
+		err := s.setUserPIN(choices.SOPin, choices.UserPin)
+		if errors.Is(err, errSetupUserPINDiffers) {
+			return stopSetup(result, err), nil
+		}
+		if err != nil {
 			result.Warnings = append(result.Warnings,
 				fmt.Sprintf("User PIN setup: %v", err))
 		} else {
@@ -743,26 +1014,10 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 	barrierInitialized := false
 	barrierStrategy := ""
 	barrierAutoUnsealEnabled := false
+	barrierSealedShut := false
 	if s.barrierSvc == nil {
 		result.Warnings = append(result.Warnings, "barrier service unavailable")
 	} else {
-		// When LUKS is the storage type and the volume was created/unlocked
-		// in Step 3, point the barrier at the LUKS mount point so barrier
-		// data is physically encrypted by LUKS. At wizard time the volume
-		// is already mounted, so plain filestorage on the mount point works.
-		// Runtime LUKS lifecycle (unlock/lock) is handled by app.go.
-		if choices.StorageType == "luks" && choices.EnableStorage {
-			if s.storageSvc != nil {
-				status, sErr := s.storageSvc.GetStatus()
-				if sErr == nil && status.IsMounted {
-					mountPoint := status.MountPoint
-					s.barrierSvc.SetBaseBackendFactory(func(_ string) (xkms.StorageBackend, error) {
-						return xkms.NewFileStorageBackend(mountPoint)
-					})
-				}
-			}
-		}
-
 		// Determine the barrier password. The lock screen always sends the
 		// User PIN, so the barrier must be unlockable with the User PIN.
 		// When a separate master password is set, prefer it. Otherwise,
@@ -776,14 +1031,19 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 			"use_user_pin_as_master", choices.UseUserPinAsMaster,
 			"has_barrier_pw", barrierPW != "",
 			"has_user_pin", choices.UserPin != "")
+		// The fallback below drops only what the hardware attempt reported: a
+		// failure of an earlier step stays a failure.
 		barrierErrCount := len(result.Errors)
-		// Plain assignment, not :=. barrierInitialized and barrierStrategy are
-		// declared in the enclosing scope and read after this block; a short
-		// declaration here would shadow them and leave those later reads on the
-		// zero values.
-		var barrierSealedShut bool
+		successBeforeBarrier := result.Success
+		// Plain assignment, not :=. The three results are declared in the
+		// enclosing scope and read after this block; a short declaration here
+		// would shadow them and leave those later reads on the zero values.
 		barrierInitialized, barrierStrategy, barrierSealedShut = s.initBarrier(
 			barrierPW, choices.SealerBackend, result)
+		if barrierInitialized {
+			// An existing barrier keeps its own strategy.
+			choices.SealerBackend = barrierStrategy
+		}
 
 		// Graceful hardware->software fallback. When a hardware sealing strategy
 		// (tpm2 / pkcs11) fails to initialize the barrier — e.g. a TPM that was
@@ -813,13 +1073,17 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 			slog.Warn("wizard: hardware barrier init failed, falling back to passphrase",
 				"strategy", choices.SealerBackend)
 			result.Errors = result.Errors[:barrierErrCount]
-			result.Success = true
+			result.Success = successBeforeBarrier
 			barrierInitialized, barrierStrategy, _ = s.initBarrier(
 				barrierPW, "passphrase", result)
 			if barrierInitialized {
 				// Persist the actual strategy so downstream config, seal-default
 				// mapping, and auto-unseal wiring all reflect passphrase/software.
 				choices.SealerBackend = "passphrase"
+				if err := s.barrierSvc.markFallback(); err != nil {
+					slog.Warn("wizard: strategy fallback not recorded; after a restart setup needs the passphrase strategy",
+						"error", err)
+				}
 			}
 		}
 
@@ -869,8 +1133,16 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 	// postDataDirStartup(). PINs set at step 4 may have failed because
 	// the PINManager did not exist yet; retry here.
 	s.emitProgress(6, "Initializing data directory")
-	dataDirReady := true
-	if s.initDataDirFunc != nil {
+	//
+	// Without an open barrier the stores would open unencrypted and stay so
+	// for the rest of the session: leave the data directory to the next run.
+	dataDirReady := s.barrierSvc == nil || barrierInitialized
+	if barrierSealedShut {
+		result.Errors = append(result.Errors,
+			"an earlier setup run created the encrypted storage and this run could not open it: "+
+				"choose manual setup and enter the User PIN or master password of the earlier run")
+	}
+	if dataDirReady && s.initDataDirFunc != nil {
 		if err := s.initDataDirFunc(); err != nil {
 			result.Errors = append(result.Errors,
 				fmt.Sprintf("data directory initialization failed: %v", err))
@@ -879,6 +1151,10 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 		}
 	}
 
+	// A PIN that does not open the storage must not be stored: the lock screen
+	// takes one PIN for both.
+	storeCredentials := dataDirReady
+
 	// Retry PIN setup now that PINManager exists (created in postDataDirStartup).
 	// Step 4 may have failed because the PINManager wasn't initialized yet.
 	// Software/PKCS#11 backends need SO PIN configured for user PIN
@@ -886,7 +1162,7 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 	// hierarchy passwords during provisioning at step 1). The tpm2 backend
 	// has no SO PIN concept at all (soPINSupported is false), so this block
 	// is skipped entirely for it — see the capability check in Step 4 above.
-	if dataDirReady && s.pinSvc != nil {
+	if storeCredentials && s.pinSvc != nil {
 		// Re-evaluate SO PIN capability: initDataDirFunc re-creates the PIN
 		// manager, and the strategy may have switched (e.g. software → tpm2
 		// once the TPM barrier/platform provisioning completed). The Step 4
@@ -929,7 +1205,11 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 			}
 		}
 		if choices.UserPin != "" && choices.SOPin != "" && !userPINSet {
-			if err := s.pinSvc.SetUserPIN(choices.SOPin, choices.UserPin); err != nil {
+			err := s.setUserPIN(choices.SOPin, choices.UserPin)
+			if errors.Is(err, errSetupUserPINDiffers) {
+				return stopSetup(result, err), nil
+			}
+			if err != nil {
 				result.Warnings = append(result.Warnings,
 					fmt.Sprintf("deferred User PIN setup: %v", err))
 			} else {
@@ -963,7 +1243,7 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 	// verifier persists.
 	s.emitProgress(7, "Configuring password protection")
 	saveUserPin := (choices.QuickSetup && choices.DeploymentMode == "personal") || choices.SavePinsToStore
-	if dataDirReady && saveUserPin && s.staticPwSvc != nil {
+	if storeCredentials && saveUserPin && s.staticPwSvc != nil {
 		if choices.UserPin != "" {
 			if _, err := s.staticPwSvc.AddPassword(AddPasswordParams{
 				Name:       "User PIN",
@@ -981,7 +1261,7 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 	// Step 8: Configure auto-unseal.
 	s.emitProgress(8, "Configuring auto-unseal")
 	if choices.EnableAutoUnseal {
-		if choices.StorageType == "luks" && choices.EnableStorage && choices.StoragePass != "" {
+		if choices.wantsVolume() && choices.StoragePass != "" {
 			// LUKS auto-unseal (existing logic).
 			if s.autoUnsealSvc != nil {
 				if _, err := s.autoUnsealSvc.Enable(
@@ -1049,11 +1329,12 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 	barrierAttempted := s.barrierSvc != nil
 	switch {
 	case barrierInitialized:
-		updated.SetupComplete = true
+		// An earlier step may have failed: record completion only when
+		// nothing has.
+		updated.SetupComplete = result.Success
 		updated.BarrierInitialized = true
 		updated.BarrierStrategy = barrierStrategy
 		updated.BarrierAutoUnsealEnabled = barrierAutoUnsealEnabled || barrierStrategy == "tpm2"
-		result.SetupComplete = true
 	case barrierAttempted:
 		// Barrier init was attempted with a real service and failed.
 		// Persist the intended strategy so the user can retry, but do
@@ -1072,29 +1353,34 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 		} else {
 			updated.BarrierStrategy = choices.SealerBackend
 		}
-		result.SetupComplete = false
 		result.Success = false
 		result.Errors = append(result.Errors,
 			fmt.Sprintf("barrier %s initialization failed — setup cannot complete; please re-run the wizard with a different sealer backend or resolve the underlying error",
 				choices.SealerBackend))
 	default:
-		// No barrier service wired (test path). Preserve legacy behavior.
-		updated.SetupComplete = true
+		// No barrier service wired (test path).
+		updated.SetupComplete = result.Success
 		updated.BarrierStrategy = choices.SealerBackend
-		result.SetupComplete = true
 	}
-	if err := s.configSave(&updated); err != nil {
+	if err := s.saveGUIConfig(&updated, result); err != nil {
 		result.Errors = append(result.Errors, fmt.Sprintf("config save failed: %v", err))
 		result.Success = false
+	}
+
+	result.SetupComplete = result.Success
+	if !result.Success {
+		result.Errors = append(result.Errors,
+			"setup not marked complete: resolve the errors above and run the setup wizard again")
+		return result, nil
 	}
 
 	// Emit setup completed event.
 	if s.eventEmitter != nil {
 		s.eventEmitter(events.NewEvent(events.EventSetupCompleted, events.SetupCompletedPayload{
 			Mode:               choices.Mode,
-			StorageCreated:     choices.EnableStorage && result.Success,
-			MasterPWSet:        choices.EnableMasterPW && choices.MasterPassword != "" && result.Success,
-			TPMSealedPasswords: tpmSealedPasswords && result.Success,
+			StorageCreated:     choices.EnableStorage,
+			MasterPWSet:        choices.EnableMasterPW && choices.MasterPassword != "",
+			TPMSealedPasswords: tpmSealedPasswords,
 			UserPINSet:         userPINSet,
 			SOPINSet:           soPINSet,
 			BarrierInitialized: barrierInitialized,
@@ -1187,7 +1473,15 @@ func (s *SetupWizardService) initBarrier(
 	if err := s.barrierSvc.Initialize(password, strategyID); err == nil {
 		return true, strategyID, false
 	} else if errors.Is(err, ErrBarrierAlreadyInit) {
-		// Barrier was initialized in a prior run. Unseal instead.
+		// Barrier was initialized in a prior run. Unseal it with the strategy
+		// it was made with. A software barrier is no silent substitute for the
+		// hardware strategy the operator asks for: open it as it is only when
+		// setup itself fell back to it, or when this process has it open.
+		made := s.barrierSvc.persistedStrategy()
+		downgrade := made == string(xkms.StrategyPassphrase) && strategyID != "" && strategyID != made
+		if made != "" && (!downgrade || s.barrierSvc.holdsBarrier() || s.barrierSvc.madeByFallback()) {
+			strategyID = made
+		}
 		slog.Info("wizard: barrier already initialized, unsealing existing barrier",
 			"strategy", strategyID)
 		if unsealErr := s.barrierSvc.Unseal(password, strategyID); unsealErr != nil {
@@ -1206,6 +1500,79 @@ func (s *SetupWizardService) initBarrier(
 		result.Success = false
 		return false, "", false
 	}
+}
+
+// findBarrier points the barrier service at the storage of this run and
+// reports whether a barrier exists there. An error means that the storage
+// could not be asked; setup must then write no PIN, because a barrier with
+// other credentials may exist.
+func (s *SetupWizardService) findBarrier(choices *SetupChoices) (bool, error) {
+	if s.barrierSvc == nil {
+		return false, nil
+	}
+	// When LUKS is the storage type and the volume was created/unlocked in
+	// step 3, point the barrier at the LUKS mount point so barrier data is
+	// physically encrypted by LUKS. At wizard time the volume is already
+	// mounted, so plain filestorage on the mount point works. Runtime LUKS
+	// lifecycle (unlock/lock) is handled by app.go.
+	if choices.wantsVolume() && s.storageSvc != nil {
+		status, err := s.storageSvc.GetStatus()
+		if err == nil && status.IsMounted {
+			mountPoint := status.MountPoint
+			s.barrierSvc.SetBaseBackendFactory(func(_ string) (xkms.StorageBackend, error) {
+				return xkms.NewFileStorageBackend(mountPoint)
+			})
+		}
+	}
+	dir, err := s.barrierSvc.lookUpRootKey()
+	if err != nil {
+		return false, &WrappedError{Msg: "setup_wizard: could not look for built-in encryption of an earlier setup run", Err: err}
+	}
+	return dir != "", nil
+}
+
+// setSOPIN sets the SO PIN, or accepts the one that an earlier run set when it
+// is the same: the policy HMAC is keyed with it. It returns
+// errSetupSOPINDiffers when another SO PIN is set.
+func (s *SetupWizardService) setSOPIN(soPIN string) error {
+	err := s.pinSvc.SetSOPIN("", soPIN)
+	if !errors.Is(err, qrdbsdk.ErrPINAlreadySet) {
+		return err
+	}
+	if verifyErr := s.pinSvc.VerifySOPIN(soPIN); verifyErr != nil {
+		return errors.Join(errSetupSOPINDiffers, verifyErr)
+	}
+	return nil
+}
+
+// setUserPIN sets the User PIN, or accepts the one that an earlier run set
+// when it is the same. It returns errSetupUserPINDiffers when another PIN is
+// set: the lock screen would go on asking for that one.
+func (s *SetupWizardService) setUserPIN(soPIN, userPIN string) error {
+	err := s.pinSvc.SetUserPIN(soPIN, userPIN)
+	if err == nil {
+		return nil
+	}
+	// The SO PIN may be refused before the User PIN is looked at, so ask for
+	// the state as well.
+	status, statusErr := s.pinSvc.GetPINStatus()
+	isSet := statusErr == nil && status.UserPINSet
+	if !isSet && !errors.Is(err, qrdbsdk.ErrPINAlreadySet) {
+		return err
+	}
+	if verifyErr := s.pinSvc.VerifyUserPIN(userPIN); verifyErr != nil {
+		return errors.Join(errSetupUserPINDiffers, verifyErr)
+	}
+	return nil
+}
+
+// stopSetup ends a setup run that err stops before the configuration is saved.
+func stopSetup(result *SetupResult, err error) *SetupResult {
+	result.Errors = append(result.Errors, err.Error(),
+		"setup not marked complete: resolve the errors above and run the setup wizard again")
+	result.Success = false
+	result.SetupComplete = false
+	return result
 }
 
 // SkipSetup marks the setup wizard as complete without making any changes.
@@ -1317,9 +1684,9 @@ func (s *SetupWizardService) GetStartupState() (result *StartupState, retErr err
 	// Determine enterprise wizard mode.
 	if !state.SetupComplete && state.EnterpriseMode {
 		// HMAC file exists but setup is not complete: user onboarding needed.
-		if !state.UserPINSet {
-			state.EnterpriseWizardMode = "user_onboarding"
-		}
+		// A User PIN that is already set comes from an onboarding run that
+		// failed at a later step, and does not finish the setup.
+		state.EnterpriseWizardMode = "user_onboarding"
 	} else if !state.SetupComplete && !state.EnterpriseMode {
 		// No HMAC file and setup not complete: SO provisioning needed.
 		// Only set this when the configDir is configured so we do not
@@ -1330,6 +1697,25 @@ func (s *SetupWizardService) GetStartupState() (result *StartupState, retErr err
 	}
 
 	return state, nil
+}
+
+// provisioningStopped marks a provisioning run failed because a step failed or
+// its policy could not be stored, and says what a second run finds already done. The caller
+// returns before it writes the policy HMAC: that file is what moves the next
+// launch on to user onboarding.
+func provisioningStopped(result *SetupResult, soPINSet, barrierInitialized bool) *SetupResult {
+	result.Success = false
+	result.Errors = append(result.Errors,
+		"provisioning not finished: resolve the errors above and run provisioning again")
+	if soPINSet {
+		result.Warnings = append(result.Warnings,
+			"the SO PIN is already set: enter the same SO PIN in the next run")
+	}
+	if barrierInitialized {
+		result.Warnings = append(result.Warnings,
+			"encrypted storage is already created: enter the same storage password in the next run")
+	}
+	return result
 }
 
 // ApplySOProvisioning performs the Security Officer provisioning phase of the
@@ -1353,11 +1739,21 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 	if _, ok := validSetupModes[choices.Mode]; !ok {
 		return nil, ErrSetupInvalidDeploymentMode
 	}
+	// The storage type alone decides: it goes into the policy as it is.
+	if err := s.checkVolumeStorage(choices.StorageType); err != nil {
+		return nil, err
+	}
 
 	result = &SetupResult{
 		Success:  true,
 		Errors:   make([]string, 0),
 		Warnings: make([]string, 0),
+	}
+
+	// Open the storage of an earlier run first: the volume is mounted over the
+	// xKey home, and all that is written while it is locked is hidden later.
+	if _, err := s.openExistingStorage(choices); err != nil {
+		return nil, err
 	}
 
 	// Steps 1-2: Provision TPM keys, then initialize the Platform Key Store,
@@ -1371,10 +1767,22 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 
 	// Step 3: Configure SO PIN.
 	s.emitSOProvisioningProgress(3, "Configuring SO PIN")
+	soPINSet, soPINDeferred := false, false
 	if s.pinSvc != nil {
-		if err := s.pinSvc.SetSOPIN("", choices.SOPin); err != nil {
-			result.Errors = append(result.Errors,
-				fmt.Sprintf("SO PIN setup failed: %v", err))
+		err := s.setSOPIN(choices.SOPin)
+		switch {
+		case err == nil:
+			soPINSet = true
+		case errors.Is(err, errSetupSOPINDiffers):
+			result.Errors = append(result.Errors, fmt.Sprintf("SO PIN setup failed: %v", err))
+			result.Success = false
+			return result, nil
+		case errors.Is(err, ErrPINServiceNotConfigured) && s.initDataDirFunc != nil:
+			// The PIN backend is made with the data directory: set the SO PIN
+			// after step 5.
+			soPINDeferred = true
+		default:
+			result.Errors = append(result.Errors, fmt.Sprintf("SO PIN setup failed: %v", err))
 			result.Success = false
 		}
 	} else {
@@ -1386,21 +1794,41 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 	// NOTE: This step must run AFTER TPM provisioning (steps 1-2) because the
 	// TPM2 sealing strategy requires a provisioned SRK to seal the root key.
 	s.emitSOProvisioningProgress(4, "Initializing built-in encryption")
+	barrierInitialized := false
 	if s.barrierSvc != nil {
 		barrierPW := choices.BarrierPassword
-		s.initBarrier(barrierPW, barrierStrategyForSealer(choices.SealerBackend), result)
+		barrierInitialized, _, _ = s.initBarrier(barrierPW, barrierStrategyForSealer(choices.SealerBackend), result)
 	} else {
 		result.Warnings = append(result.Warnings, "barrier service unavailable")
 	}
 
 	// Step 5: Initialize data directory.
+	//
+	// Without an open barrier the stores would open unencrypted and stay so
+	// for the rest of the session: leave the data directory to the next run.
 	s.emitSOProvisioningProgress(5, "Initializing data directory")
-	if s.initDataDirFunc != nil {
+	dataDirReady := s.barrierSvc == nil || barrierInitialized
+	if dataDirReady && s.initDataDirFunc != nil {
 		if err := s.initDataDirFunc(); err != nil {
 			result.Errors = append(result.Errors,
 				fmt.Sprintf("data directory initialization failed: %v", err))
 			result.Success = false
+			dataDirReady = false
 		}
+	}
+	if soPINDeferred && dataDirReady {
+		if err := s.setSOPIN(choices.SOPin); err != nil {
+			result.Errors = append(result.Errors, fmt.Sprintf("SO PIN setup failed: %v", err))
+			result.Success = false
+		} else {
+			soPINSet = true
+		}
+	}
+
+	// The policy and its HMAC say that provisioning is done. Write them only
+	// when every step before them succeeded.
+	if !result.Success {
+		return provisioningStopped(result, soPINSet, barrierInitialized), nil
 	}
 
 	// Step 6: Write security policy to unified config.
@@ -1449,14 +1877,13 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 	if loadErr != nil {
 		result.Errors = append(result.Errors,
 			fmt.Sprintf("config load failed: %v", loadErr))
-		result.Success = false
-	} else {
-		cfg.Policy = *policy
-		if saveErr := config.Save(cfg); saveErr != nil {
-			result.Errors = append(result.Errors,
-				fmt.Sprintf("config save failed: %v", saveErr))
-			result.Success = false
-		}
+		return provisioningStopped(result, soPINSet, barrierInitialized), nil
+	}
+	cfg.Policy = *policy
+	if saveErr := config.Save(cfg); saveErr != nil {
+		result.Errors = append(result.Errors,
+			fmt.Sprintf("config save failed: %v", saveErr))
+		return provisioningStopped(result, soPINSet, barrierInitialized), nil
 	}
 
 	// Step 7: Compute and write the policy HMAC.
@@ -1465,13 +1892,14 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 	if hmacErr := config.WritePolicyHMAC(policy, choices.SOPin, hmacPath); hmacErr != nil {
 		result.Errors = append(result.Errors,
 			fmt.Sprintf("policy HMAC write failed: %v", hmacErr))
-		result.Success = false
+		return provisioningStopped(result, soPINSet, barrierInitialized), nil
 	}
 
 	// Do NOT set SetupComplete = true; user onboarding is still required.
 	result.SetupComplete = false
 
-	// Emit SO provisioning completed event.
+	// Only a run that completed gets here: the frontend reports provisioning
+	// as finished when this event arrives.
 	if s.eventEmitter != nil {
 		s.eventEmitter(events.NewEvent(events.EventSOProvisioningCompleted,
 			events.SOProvisioningCompletedPayload{
@@ -1500,6 +1928,32 @@ func (s *SetupWizardService) ApplyUserOnboarding(choices *UserOnboardingChoices)
 		return nil, ErrSetupNotSOProvisioned
 	}
 
+	// A finished installation is not onboarded again: a run that failed would
+	// take its completion back.
+	if s.configFunc != nil {
+		if cfg := s.configFunc(); cfg != nil && cfg.SetupComplete {
+			return nil, ErrSetupAlreadyComplete
+		}
+	}
+
+	// The security officer chose the storage type in the phase before. A
+	// choice that cannot be read can be the volume.
+	storageType := "luks"
+	if provisioned, err := config.Load(); err == nil {
+		storageType = provisioned.Policy.StorageType
+	}
+	if err := s.checkVolumeStorage(storageType); err != nil {
+		return nil, err
+	}
+
+	// Onboarding asks for no storage password, so it cannot open a locked
+	// volume. Stop before the PIN and the barrier are written beneath it.
+	if _, err := s.openExistingStorage(&SetupChoices{}); errors.Is(err, errSetupStoragePassword) {
+		return nil, errSetupStorageLocked
+	} else if err != nil {
+		return nil, err
+	}
+
 	result = &SetupResult{
 		Success:  true,
 		Errors:   make([]string, 0),
@@ -1517,10 +1971,19 @@ func (s *SetupWizardService) ApplyUserOnboarding(choices *UserOnboardingChoices)
 
 	// Step 2: Set User PIN.
 	s.emitUserOnboardingProgress(2, "Configuring User PIN")
-	if err := s.pinSvc.SetUserPIN(choices.SOPIN, choices.UserPIN); err != nil {
+	err := s.pinSvc.SetUserPIN(choices.SOPIN, choices.UserPIN)
+	if errors.Is(err, qrdbsdk.ErrPINAlreadySet) && s.pinSvc.VerifyUserPIN(choices.UserPIN) == nil {
+		// An earlier run set this same PIN and failed at a later step.
+		err = nil
+	}
+	if err != nil {
 		result.Errors = append(result.Errors,
-			fmt.Sprintf("User PIN setup failed: %v", err))
+			fmt.Sprintf("User PIN setup failed: %v", err),
+			"setup not marked complete: resolve the errors above and run onboarding again")
 		result.Success = false
+		// Stop here: the next step would create the encrypted storage with a
+		// PIN that was refused.
+		return result, nil
 	}
 
 	// Step 3: Initialize or unseal barrier storage.
@@ -1600,47 +2063,61 @@ func (s *SetupWizardService) ApplyUserOnboarding(choices *UserOnboardingChoices)
 		return result, nil
 	}
 
-	// Step 4: Mark setup as complete and save configuration.
+	// Open the data directory behind the open barrier: after a restart nothing
+	// has done it yet, and a completed installation needs its stores and its
+	// durable audit log.
+	if s.initDataDirFunc != nil {
+		if err := s.initDataDirFunc(); err != nil {
+			result.Success = false
+			result.Errors = append(result.Errors,
+				fmt.Sprintf("data directory initialization failed: %v", err),
+				"setup not marked complete: resolve the errors above and run onboarding again")
+			return result, nil
+		}
+	}
+
+	// Step 4: Save configuration. The next start reads completion from the GUI
+	// config, so that file is written last: a run that stops between the two
+	// writes leaves an installation that is not complete. Each save records
+	// completion only while nothing has failed; the barrier fields record what
+	// really happened.
 	s.emitUserOnboardingProgress(4, "Saving configuration")
+	if err := saveUnifiedOnboarding(result.Success, barrierInitialized, barrierStrategy); err != nil {
+		result.Errors = append(result.Errors, err.Error())
+		result.Success = false
+	}
 
 	// Update the GUI config bridge.
 	if s.configFunc != nil && s.configSave != nil {
-		cfg := s.configFunc()
-		if cfg != nil {
+		if cfg := s.configFunc(); cfg != nil {
 			updated := *cfg
-			updated.SetupComplete = true
+			updated.SetupComplete = result.Success
 			if barrierInitialized {
 				updated.BarrierInitialized = true
 				updated.BarrierStrategy = barrierStrategy
 				updated.BarrierAutoUnsealEnabled = (barrierStrategy == "tpm2")
 			}
-			if err := s.configSave(&updated); err != nil {
+			if err := s.saveGUIConfig(&updated, result); err != nil {
 				result.Errors = append(result.Errors,
 					fmt.Sprintf("GUI config save failed: %v", err))
+				// The unified config already records a completed setup.
+				if result.Success {
+					if err := saveUnifiedOnboarding(false, barrierInitialized, barrierStrategy); err != nil {
+						result.Errors = append(result.Errors,
+							fmt.Sprintf("unified config could not be reset to setup not complete: %v", err))
+					}
+				}
 				result.Success = false
 			}
 		}
 	}
 
-	// Also update the unified config.
-	cfg, loadErr := config.Load()
-	if loadErr != nil {
-		result.Warnings = append(result.Warnings,
-			fmt.Sprintf("unified config load failed: %v", loadErr))
-	} else {
-		cfg.State.SetupComplete = true
-		if barrierInitialized {
-			cfg.State.BarrierInitialized = true
-			cfg.State.BarrierStrategy = barrierStrategy
-		}
-		if saveErr := config.Save(cfg); saveErr != nil {
-			result.Errors = append(result.Errors,
-				fmt.Sprintf("unified config save failed: %v", saveErr))
-			result.Success = false
-		}
+	result.SetupComplete = result.Success
+	if !result.Success {
+		result.Errors = append(result.Errors,
+			"setup not marked complete: resolve the errors above and run onboarding again")
+		return result, nil
 	}
-
-	result.SetupComplete = true
 
 	// Emit user onboarded event.
 	if s.eventEmitter != nil {
@@ -1652,6 +2129,38 @@ func (s *SetupWizardService) ApplyUserOnboarding(choices *UserOnboardingChoices)
 	}
 
 	return result, nil
+}
+
+// saveUnifiedOnboarding records the outcome of an onboarding run in the
+// unified config. The barrier fields are written only when the barrier is open.
+func saveUnifiedOnboarding(complete, barrierInitialized bool, barrierStrategy string) error {
+	cfg, err := config.Load()
+	if err != nil {
+		return &WrappedError{Msg: "unified config load failed", Err: err}
+	}
+	cfg.State.SetupComplete = complete
+	if barrierInitialized {
+		cfg.State.BarrierInitialized = true
+		cfg.State.BarrierStrategy = barrierStrategy
+	}
+	if err := config.Save(cfg); err != nil {
+		return &WrappedError{Msg: "unified config save failed", Err: err}
+	}
+	return nil
+}
+
+// saveGUIConfig stores the GUI config. The save can return an error after the
+// config was stored, when only the audit record of the change could not be
+// written. That is a stored write: the result gets a warning and no error.
+func (s *SetupWizardService) saveGUIConfig(updated *GUIConfigData, result *SetupResult) error {
+	err := s.configSave(updated)
+	if err == nil || s.configFunc() != updated {
+		return err
+	}
+	slog.Warn("wizard: configuration saved without its audit record", "error", err)
+	result.Warnings = append(result.Warnings,
+		fmt.Sprintf("configuration saved, but its audit record could not be written: %v", err))
+	return nil
 }
 
 // GetPolicy returns the policy section from the unified configuration as a

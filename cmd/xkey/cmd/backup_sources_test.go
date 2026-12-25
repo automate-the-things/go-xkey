@@ -1104,6 +1104,99 @@ func TestBackupCreate_ExplicitPasswordStoreWins(t *testing.T) {
 		"the explicit --password-store entry must be backed up, not the default store's")
 }
 
+// TestBackup_TrustStorePath: backup, restore and device sync use the trust
+// store of trust.store_path, and --trust-store wins over it.
+func TestBackup_TrustStorePath(t *testing.T) {
+	resetViperForTest(t)
+	home := isolatedBackupHome(t)
+	seedBackupStores(t, home) // the store under the data directory is the wrong one
+
+	storeWith := func(name string) string {
+		dir := filepath.Join(t.TempDir(), "trust")
+		store, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: dir})
+		require.NoError(t, err)
+		_, err = store.AddPEM(newTestCertificatePEM(t, name))
+		require.NoError(t, err)
+		require.NoError(t, store.Close())
+		return dir
+	}
+	names := func(sources *backupSources) []string {
+		certs, err := sources.trust.store.Certificates()
+		require.NoError(t, err)
+		var out []string
+		for _, cert := range certs {
+			out = append(out, cert.Subject.CommonName)
+		}
+		return out
+	}
+	configured, explicit := storeWith("configured-ca"), storeWith("explicit-ca")
+	setTrustConfig(t, "trust.store_path", configured)
+
+	const passphrase = "correct-horse-battery-staple"
+	create := func(name string, flags map[string]string) string {
+		output := filepath.Join(home, name)
+		values := map[string]string{"output": output, "password": passphrase}
+		for flag, value := range flags {
+			values[flag] = value
+		}
+		setBackupFlags(t, backupCreateCmd, values)
+		backupCreateCmd.SetOut(&bytes.Buffer{})
+		require.NoError(t, runBackupCreate(backupCreateCmd, nil))
+		return output
+	}
+	restored := func(output string) []string {
+		target := filepath.Join(t.TempDir(), "restored")
+		setTrustConfig(t, "trust.store_path", target)
+		defer setTrustConfig(t, "trust.store_path", configured)
+		isolatedBackupHome(t)
+		setBackupFlags(t, backupRestoreCmd, map[string]string{"password": passphrase, "key": ""})
+		backupRestoreCmd.SetOut(&bytes.Buffer{})
+		require.NoError(t, runBackupRestore(backupRestoreCmd, []string{output}))
+		sources, err := resolveBackupSources(backupRestoreCmd, backupStorePaths{trust: target}, true)
+		require.NoError(t, err)
+		defer sources.Close()
+		return names(sources)
+	}
+
+	fromConfig := create("configured.xkb", nil)
+	fromFlag := create("explicit.xkb", map[string]string{"trust-store": explicit})
+	assert.Equal(t, []string{"configured-ca"}, restored(fromConfig))
+	assert.Equal(t, []string{"explicit-ca"}, restored(fromFlag))
+
+	_, sources, err := openSyncService(&cobra.Command{})
+	require.NoError(t, err)
+	defer sources.Close()
+	assert.Equal(t, []string{"configured-ca"}, names(sources))
+}
+
+// TestBackup_TrustStorePathMissing: a trust.store_path that holds no store
+// yet is reported as not included, and is not created.
+func TestBackup_TrustStorePathMissing(t *testing.T) {
+	resetViperForTest(t)
+	isolatedBackupHome(t)
+	missing := filepath.Join(t.TempDir(), "missing")
+	setTrustConfig(t, "trust.store_path", missing)
+
+	sources, err := resolveBackupSources(backupCreateCmd, backupStorePaths{}, true)
+	require.NoError(t, err)
+	defer sources.Close()
+	assert.Nil(t, sources.trust)
+	assert.Contains(t, sources.summary(), missing)
+	assert.NoDirExists(t, missing)
+}
+
+// TestBackup_TrustStorePathKeepsBarrierCheck: trust.store_path is a default
+// location, so it does not lift the refusal of a barrier-encrypted directory.
+func TestBackup_TrustStorePathKeepsBarrierCheck(t *testing.T) {
+	resetViperForTest(t)
+	home := isolatedBackupHome(t)
+	setTrustConfig(t, "trust.store_path", t.TempDir())
+	writeBarrierRootKey(t, backupTestDataDir(home), []byte("sealed"))
+
+	_, err := resolveBackupSources(backupCreateCmd, backupStorePaths{}, true)
+	require.ErrorIs(t, err, ErrBackupBarrierEncrypted)
+}
+
 func TestBackupLifecycle_CreateContentsRestore(t *testing.T) {
 	home := isolatedBackupHome(t)
 	seedBackupStores(t, home)

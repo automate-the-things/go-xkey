@@ -13,7 +13,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/gui/services"
+	"github.com/automate-the-things/go-xkey/pkg/ipc"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
 const (
@@ -59,12 +62,16 @@ func isolatedSoftHSM(t *testing.T) string {
 // newSoftHSMApp returns a fully wired App with its data directory
 // initialised and a freshly initialised SoftHSM token registered through
 // the PKCS#11 service, plus the module's library path, the module ID and
-// the token's slot ID.
-func newSoftHSMApp(t *testing.T) (*App, string, string, uint) {
+// the token's slot ID. The functions of before run ahead of the data directory
+// services: an app with a barrier unseals it first.
+func newSoftHSMApp(t *testing.T, before ...func(app *App)) (*App, string, string, uint) {
 	t.Helper()
 
 	lib := isolatedSoftHSM(t)
 	app := newWiredApp(t)
+	for _, run := range before {
+		run(app)
+	}
 	require.NoError(t, app.initializeDataDir())
 	t.Cleanup(xkmssdk.Reset)
 	// Finalize the module so the next test can initialise SoftHSM afresh.
@@ -130,11 +137,61 @@ func TestApp_PKCS11Connect_OffersTokenToFIDO2UntilDisconnect(t *testing.T) {
 		"a disconnected token must no longer be offered to FIDO2")
 }
 
+// Two tokens share the name "pkcs11", which belongs to the one connected last.
+// An IPC request for the PIV slot of the chosen token must not reach the other.
+func TestApp_PKCS11Connect_IPCRequestReachesOnlyTheChosenToken(t *testing.T) {
+	xkmssdk.XKMSResetPIV()
+	t.Cleanup(xkmssdk.XKMSResetPIV)
+	app, _, moduleID, slotA := newSoftHSMApp(t)
+	app.pivService.SetContext(context.Background())
+
+	slots, err := app.pkcs11Service.GetModuleSlots(moduleID)
+	require.NoError(t, err)
+	for _, slot := range slots {
+		if slot.Label == "" {
+			require.NoError(t, app.pkcs11Service.InitializeToken(moduleID, slot.SlotID, "token b", softHSMSOPIN, softHSMUserPIN))
+		}
+	}
+	slots, err = app.pkcs11Service.RefreshSlots(moduleID)
+	require.NoError(t, err)
+	var slotB uint
+	for _, slot := range slots {
+		if slot.Label == "token b" {
+			slotB = slot.SlotID
+		}
+	}
+	require.NotZero(t, slotB)
+
+	handler := app.newPKCS11IPCHandler()
+	request := func() (certErr, signErr error) {
+		_, certErr = handler.HandlePKCS11GetPIVCertificate(context.Background(), &transport.GetPIVCertificateRequest{Slot: "9a", Format: "pem"})
+		_, signErr = handler.HandlePKCS11Sign(context.Background(), &transport.SignRequest{KeyID: "piv-9a", Data: []byte("d"), Hash: "SHA-256"})
+		return certErr, signErr
+	}
+	connect := func(slot uint) {
+		require.NoError(t, app.pkcs11Service.Connect(moduleID, slot, softHSMUserPIN, softHSMSOPIN))
+		t.Cleanup(func() { assert.NoError(t, app.pkcs11Service.Disconnect(moduleID, slot)) })
+		app.pivService.SetBackend(fmt.Sprintf("%s-slot-%d", moduleID, slot))
+		_, err := app.pivService.GenerateKeyAdvanced(services.PIVGenerateOptions{Slot: "9a", Algorithm: "ECCP256", Subject: "piv-9a"})
+		require.NoError(t, err)
+		certErr, signErr := request()
+		require.NoError(t, certErr)
+		require.NoError(t, signErr)
+	}
+	connect(slotA)
+	connect(slotB)
+	app.pivService.SetBackend(fmt.Sprintf("%s-slot-%d", moduleID, slotA))
+	certErr, signErr := request()
+	assert.ErrorIs(t, certErr, ipc.ErrPIVTokenNotChosen)
+	assert.ErrorIs(t, signErr, ipc.ErrPIVTokenNotChosen)
+}
+
 // With the barrier unsealed, a connected token's certificates are stored in
 // the barrier datastore under keys/certs/, never in session-only memory.
 func TestApp_PKCS11Connect_BarrierActiveStoresCertsInBarrier(t *testing.T) {
-	app, _, moduleID, slotID := newSoftHSMApp(t)
-	require.NoError(t, app.barrierService.Initialize("test-password", "passphrase"))
+	app, _, moduleID, slotID := newSoftHSMApp(t, func(app *App) {
+		require.NoError(t, app.barrierService.Initialize("test-password", "passphrase"))
+	})
 	barrier := app.barrierService.GetBackend()
 	require.NotNil(t, barrier, "precondition: the barrier must be unsealed")
 

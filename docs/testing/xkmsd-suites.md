@@ -15,6 +15,7 @@ These suites live under `test/xkmsd/`, outside `./test/integration/...`, which r
 | `make integration-test-xkmsd-live-pairing-real` | the same flow, tags `integration realphone`: `TestLivePairing_RealPhone`, the xkey app on a handset over adb and the release xkey. Every `XKEY_REAL_PHONE_*` input the Makefile lists is required, and a `softphone` build of xkey is refused | no: it needs a handset |
 | `make integration-test-xkmsd-truststrap` | `test/xkmsd/scripts/run-xkey-truststrap-tests.sh` inside go-xkms's bootstrap compose stack | no: it needs that stack and root |
 | `make build-tags-selftest` | `scripts/xkey-build-tags.test.sh`: `print-build-tags` follows the `WITH_*` toggles | the lint-gates job (`make lint-gates`) |
+| `make pkcs11-test-guards-selftest` | `scripts/pkcs11-test-guards.test.sh`: the PKCS#11 test targets stop without `WITH_PKCS11=1` and fail when no test ran (stand-ins for go and SoftHSM) | the lint-gates job (`make lint-gates`) |
 
 ## Running them
 

@@ -61,8 +61,9 @@ A wrong password or key fails with
 ## Data sources
 
 By default the commands read and write the stores under the xkey data
-directory (`$XKEY_HOME/data`, normally `~/.xkey/data`) — the same locations
-the xkey GUI uses when the barrier is not active. The OATH store is
+directory: `XKEY_DATA_DIR`, else `$XKEY_HOME/data`, normally `~/.xkey/data`.
+The xkey GUI uses the second when the barrier is not active, and does not
+read `XKEY_DATA_DIR`. The OATH store is
 barrier-aware: when a barrier is initialized, `create`, `restore` and the
 device verbs open the barrier-encrypted OATH store, unsealed with
 `--barrier-password-stdin`, `--barrier-password-file` or
@@ -70,7 +71,7 @@ device verbs open the barrier-encrypted OATH store, unsealed with
 
 | Category | Default location | Override |
 |----------|------------------|----------|
-| `trust-store` | `{data}/trust` | `--trust-store` |
+| `trust-store` | `trust.store_path` of the configuration, otherwise `{data}/trust` | `--trust-store` |
 | `oath-credentials` | barrier store, else `{data}/oath.json` | `--oath-store` (bypasses the barrier) |
 | `static-passwords` | `{data}/staticpw` | `--password-store` |
 

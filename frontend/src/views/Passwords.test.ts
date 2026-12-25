@@ -158,6 +158,17 @@ describe('Passwords view', () => {
     expect(passwords.RenameFolder).toHaveBeenCalledWith('Work', 'Home');
   });
 
+  it('says that deleting a folder deletes its passwords', async () => {
+    const passwords = installMock();
+    const view = renderView();
+    const dialog = await openFolderMenu(view, 'Delete');
+
+    expect(dialog).toHaveTextContent('delete the folder "Work"?');
+    expect(dialog).toHaveTextContent('All passwords in this folder and its subfolders will be deleted too.');
+    expect(dialog).toHaveTextContent('This action cannot be undone.');
+    expect(passwords.DeleteFolder).not.toHaveBeenCalled();
+  });
+
   it('shows why a folder is not deleted', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const passwords = installMock();

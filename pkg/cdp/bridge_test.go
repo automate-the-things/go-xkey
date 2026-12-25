@@ -365,5 +365,5 @@ func TestStoredCredential_ZeroValue(t *testing.T) {
 	assert.Empty(t, sc.CredentialID)
 	assert.Empty(t, sc.RpID)
 	assert.False(t, sc.IsResidentCredential)
-	assert.Equal(t, 0, sc.SignCount)
+	assert.Equal(t, int64(0), sc.SignCount)
 }
