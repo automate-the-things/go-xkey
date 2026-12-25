@@ -363,6 +363,9 @@
     {:else if activeTab === 'tokens'}
       {#if tokensError}
         <p class="text-body-medium error-text" role="alert">{tokensError}</p>
+      {:else if tokenList.length === 0 && providersError}
+        <!-- The service reads the tokens of the providers that it has loaded. -->
+        <p class="text-body-medium error-text" role="alert">{providersError}</p>
       {:else if tokenList.length === 0}
         <EmptyState
           icon={mdiOpenInApp}
