@@ -56,6 +56,8 @@
     replayLoading = true;
     try {
       replayResult = await onReplay();
+      // The backend helper answers null, and does not throw, when a call fails.
+      if (!replayResult) addNotification('error', 'Event log replay failed');
     } catch {
       addNotification('error', 'Event log replay failed');
       replayResult = null;
