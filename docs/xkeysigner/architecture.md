@@ -42,7 +42,9 @@ request with the app's `PIVService`:
   token when it is chosen. At each request, the app must be connected to that
   slot, and the token in it must have the same label and serial number. The
   request is refused if one of them differs or cannot be read, until the user
-  chooses again. A token is known by the type of its backend, not by its name.
+  chooses again. `PIVService` also keeps the kind of the backend with the choice,
+  because the registry entry of a token goes away with the token. A token is known
+  by the type of its backend, not by its name.
   The backend that is checked is the one that signs, and a connect, disconnect
   or close of a token waits until the request is done. The certificate store is
   bound to the connection (`tokenCertificates`, `pkg/gui/app.go`); without a
@@ -54,15 +56,19 @@ request with the app's `PIVService`:
   socket or a loopback IP address. A host name is not resolved and is refused.
 - **Key.** `pkg/pivslot` finds the key of the slot, and the handler signs with
   that key itself, so a key that replaces it during the request does not sign.
-  The handler applies the rules of the xkms service for hash and padding. It
-  also applies the key versions and the key policy of that service to the key
-  (`admitSlotKey`) and counts the use. A key without a record is treated as the
-  service treats it. A key that is not the current version is refused. The key must also be in the backend's list. A key with
-  a name of its own is used only if the list leaves no doubt: it is the only
-  key with that public key, it belongs to the system tenant, it states no slot,
-  and no other key has its name.
+  The handler applies the rules of the xkms service for hash and padding
+  (`slotSignInput`). It then applies the key versions and the key policy of that
+  service to the key (`admitSlotKey`) and counts the use, so a request with a
+  wrong hash, padding or length is not a use. A key without a record is treated
+  as the service treats it. A key that is not the current version is refused. The
+  key must also be in the backend's list. A key with a name of its own is used
+  only if the list leaves no doubt: it is the only key with that public key, it
+  belongs to the system tenant, it states no slot, and no other key has its name.
+- **Certificate format.** A certificate request without a format gets PEM, and the
+  answer names the format.
 - **Same key as the certificate.** The handler keeps the public key of the last
-  certificate that each slot gave out. It refuses to sign with another key until
+  certificate that each slot gave out, for either spelling of the slot (`9a` or
+  `9A`). It refuses to sign with another key until
   the certificate is requested again. A sign request without an earlier
   certificate request is allowed. All clients share this record, because the
   IPC server does not tell the handler which client sent a request. The record

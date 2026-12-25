@@ -44,6 +44,7 @@ other one:
 - The TPM must be in this computer: a device file, a local socket, or a loopback
   IP address such as `127.0.0.1`. A host name is refused, also `localhost`.
 - If the key has a usage policy, the policy applies and each signature counts.
+  A request that the app refuses because its input is wrong does not count.
 
 If you choose another backend while a tool is running, the tool must ask for
 the certificate again. Restart the tool if it does not do this itself.
