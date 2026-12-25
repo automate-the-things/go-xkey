@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1818,6 +1819,41 @@ func TestOIDCSessionAWS_Write(t *testing.T) {
 			require.NoError(t, <-ended)
 		})
 	}
+}
+
+// TestOIDCSessionAWS_SharedIssuer covers an AWS provider with the issuer of a
+// standard provider that is signed in: every action works on the AWS session, or
+// is refused, and the tokens of the other provider stay out of it.
+func TestOIDCSessionAWS_SharedIssuer(t *testing.T) {
+	svc, entry, _, _ := newAWSSession(t)
+	other := reconcileEntry("alpha")
+	other.Issuer = entry.Issuer
+	require.NoError(t, svc.AddProvider(other))
+	require.NoError(t, svc.tokenStore.Save(entry.Issuer, &oidc.TokenResponse{AccessToken: "alpha-access", RefreshToken: "alpha-refresh"}))
+
+	info, err := svc.GetTokenInfo("aws")
+	require.NoError(t, err)
+	require.Equal(t, "aws", info.Provider)
+	require.False(t, info.HasRefresh, "the token of the other provider is shown")
+	_, err = svc.RefreshToken("aws")
+	require.ErrorIs(t, err, errOIDCAWSNoTokens)
+	_, err = svc.GetRawTokenResponse("aws")
+	require.ErrorIs(t, err, errOIDCAWSNoTokens)
+	_, err = svc.GetAccessToken("aws")
+	require.ErrorIs(t, err, errOIDCAWSNoTokens)
+	result, err := svc.ExecuteScript("aws", "env")
+	require.NoError(t, err)
+	require.False(t, strings.Contains(result.Stdout, "alpha-access"), "the script gets the token of the other provider")
+	result, err = svc.ExecuteProgram("aws", "env")
+	require.NoError(t, err)
+	require.False(t, strings.Contains(result.Stdout, "alpha-access"), "the program gets the token of the other provider")
+
+	require.NoError(t, svc.Logout("aws"))
+	requireStoredAccess(t, svc, entry.Issuer, "alpha-access")
+	require.Equal(t, []string{"alpha"}, shownTokens(svc))
+	require.Empty(t, reconcileProcs(svc))
+	_, err = svc.GetTokenInfo("aws")
+	require.ErrorIs(t, err, ErrOIDCTokenNotFound)
 }
 
 // otherChanges are the changes that end the session of the provider "aws" with

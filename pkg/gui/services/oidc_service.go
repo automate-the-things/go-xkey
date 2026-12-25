@@ -1651,6 +1651,9 @@ func (s *OIDCService) GetTokenInfo(providerName string) (*OIDCTokenInfo, error) 
 	if err != nil {
 		return nil, err
 	}
+	if entry.Type == OIDCProviderTypeAWS {
+		return s.awsSessionInfo(providerName)
+	}
 
 	if s.tokenStore == nil {
 		return nil, ErrOIDCTokenStoreUnavailable
@@ -1664,6 +1667,20 @@ func (s *OIDCService) GetTokenInfo(providerName string) (*OIDCTokenInfo, error) 
 	return s.tokenResponseToInfo(providerName, entry, tokenResp), nil
 }
 
+// awsSessionInfo returns the token information of the current AWS login. The
+// tokens stored for the issuer are those of a standard provider.
+func (s *OIDCService) awsSessionInfo(providerName string) (*OIDCTokenInfo, error) {
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+
+	summary, known := s.summaries[providerName]
+	if !known {
+		return nil, ErrOIDCTokenNotFound
+	}
+	info := summary.now()
+	return &info, nil
+}
+
 // GetRawTokenResponse returns the raw JSON token response for the named
 // provider. This includes the access token, refresh token, ID token, and
 // all other fields from the provider's token endpoint response.
@@ -1673,6 +1690,9 @@ func (s *OIDCService) GetRawTokenResponse(providerName string) (string, error) {
 		return "", err
 	}
 
+	if entry.Type == OIDCProviderTypeAWS {
+		return "", errOIDCAWSNoTokens
+	}
 	if s.tokenStore == nil {
 		return "", ErrOIDCTokenStoreUnavailable
 	}
@@ -1699,6 +1719,9 @@ func (s *OIDCService) GetAccessToken(providerName string) (string, error) {
 		return "", err
 	}
 
+	if entry.Type == OIDCProviderTypeAWS {
+		return "", errOIDCAWSNoTokens
+	}
 	if s.tokenStore == nil {
 		return "", ErrOIDCTokenStoreUnavailable
 	}
@@ -1729,7 +1752,8 @@ func (s *OIDCService) GetAccessToken(providerName string) (string, error) {
 
 // RefreshToken refreshes the access token for the named provider. It returns
 // an error and stores nothing when the provider was replaced, or the user
-// signed out or in again, meanwhile. A failed save is an error too.
+// signed out or in again, meanwhile. A failed save is an error too. An AWS
+// provider has no token to refresh: its auto-refresh renews the credentials.
 func (s *OIDCService) RefreshToken(providerName string) (*OIDCTokenInfo, error) {
 	_, generation, err := s.providerGeneration(providerName)
 	if err != nil {
@@ -1756,6 +1780,10 @@ func (s *OIDCService) storedTokens(ctx context.Context, providerName string, gen
 		loadErr error
 	)
 	if err := s.whileCurrent(ctx, providerName, oidcSession{generation: generation}, func(entry *OIDCProviderEntry) {
+		if entry.Type == OIDCProviderTypeAWS {
+			loadErr = errOIDCAWSNoTokens
+			return
+		}
 		if s.tokenStore == nil {
 			loadErr = ErrOIDCTokenStoreUnavailable
 			return
@@ -1870,6 +1898,10 @@ func (s *OIDCService) Logout(providerName string) (err error) {
 	}
 	s.endSession(sessionKey(providerName, entry))
 	s.cancelWorks(func(work *oidcWork) bool { return work.provider == providerName })
+	if entry.Type == OIDCProviderTypeAWS {
+		// The stored tokens of the issuer are those of a standard provider.
+		return nil
+	}
 
 	if s.tokenStore == nil {
 		return ErrOIDCTokenStoreUnavailable
@@ -2101,7 +2133,7 @@ func (s *OIDCService) ExecuteScript(providerName string, script string) (*OIDCEx
 // stored tokens.
 func (s *OIDCService) scriptPayload(providerName string, entry *OIDCProviderEntry) oidcExecPayload {
 	var tokenResp *oidc.TokenResponse
-	if s.tokenStore != nil {
+	if s.tokenStore != nil && entry.Type != OIDCProviderTypeAWS {
 		var loadErr error
 		tokenResp, loadErr = s.tokenStore.Load(entry.Issuer)
 		if loadErr != nil {
@@ -2197,7 +2229,7 @@ func (s *OIDCService) ExecuteProgram(providerName string, programPath string) (*
 	}
 
 	var tokenResp *oidc.TokenResponse
-	if s.tokenStore != nil {
+	if s.tokenStore != nil && entry.Type != OIDCProviderTypeAWS {
 		var loadErr error
 		tokenResp, loadErr = s.tokenStore.Load(entry.Issuer)
 		if loadErr != nil {
