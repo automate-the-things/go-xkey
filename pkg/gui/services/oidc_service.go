@@ -456,7 +456,7 @@ func (s *OIDCService) callbackReady() error {
 // and they do not survive a restart (go-xkms#1203). SetBackend is the
 // barrier-backed path, which persists tokens for real.
 func (s *OIDCService) SetDataDir(dir string) {
-	defer s.replaceStores()()
+	defer s.awaitReplaced(s.replaceStores())
 	s.dataDir = dir
 
 	tokenStore, err := newOIDCTokenStore(qrdbsdk.NewMemoryKVStore())
@@ -474,21 +474,30 @@ func (s *OIDCService) SetDataDir(dir string) {
 
 // replaceStores is called before the providers and the tokens come from another
 // store, and the function it returns afterwards. Every provider gets a new
-// generation, so that no login or refresh from before uses the new store.
-func (s *OIDCService) replaceStores() (done func()) {
+// generation, so that no login or refresh from before uses the new store. That
+// function returns the outputs that this cancels.
+func (s *OIDCService) replaceStores() (done func() []*oidcWork) {
 	s.refreshMu.Lock()
 	s.providersMu.Lock()
 	before := s.providers
 
-	return func() {
+	return func() []*oidcWork {
 		defer s.refreshMu.Unlock()
 		defer s.providersMu.Unlock()
 		for name := range before {
 			s.generations[name]++
 		}
 		clear(s.summaries)
-		s.stopUnlistedRefreshes()
+		return s.stopUnlistedRefreshes()
 	}
+}
+
+// awaitReplaced ends the replacement of the stores with done, and waits for the
+// outputs that it cancelled. One that does not end in time is logged and is no
+// error: the new stores are in use, and the caller must not take others.
+func (s *OIDCService) awaitReplaced(done func() []*oidcWork) {
+	var busy error
+	s.awaitOutputs("", done(), &busy)
 }
 
 // SetBackend configures the OIDC service to persist providers and tokens
@@ -509,7 +518,7 @@ func (s *OIDCService) SetBackend(backend xkms.StorageBackend, prefix string) err
 		return ErrOIDCTokenStoreUnavailable
 	}
 
-	defer s.replaceStores()()
+	defer s.awaitReplaced(s.replaceStores())
 	s.backend = backend
 	s.backendPrefix = prefix
 
@@ -544,6 +553,8 @@ func newOIDCTokenStore(kv qrdbsdk.KVStore) (oidc.TokenStore, error) {
 
 // SetTokenStore sets the token store (used for testing).
 func (s *OIDCService) SetTokenStore(store oidc.TokenStore) {
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
 	s.tokenStore = store
 }
 
@@ -788,26 +799,26 @@ func (s *OIDCService) beginExchange(ctx context.Context, proc *refreshProcess) *
 	return s.addWork(&oidcWork{kind: oidcWorkExchange, provider: proc.provider, session: proc.session, ctx: ctx, cancel: proc.cancel})
 }
 
-// awaitOutputs waits until the cancelled outputs of the provider have ended, so
-// that nothing is written after its caller has returned. When one does not end
-// in time, that is the error of the caller, unless it has another.
+// awaitOutputs waits until the cancelled outputs of the provider have ended, and
+// the outputs in ended, which its caller cancelled for other providers, so that
+// nothing is written after the caller has returned. When one does not end in
+// time, that is the error of the caller, unless it has another.
 // Caller must hold no lock.
-func (s *OIDCService) awaitOutputs(name string, callerErr *error) {
+func (s *OIDCService) awaitOutputs(name string, ended []*oidcWork, callerErr *error) {
 	s.refreshMu.Lock()
-	var outputs []chan struct{}
 	for work := range s.works {
 		if work.kind == oidcWorkOutput && work.provider == name && work.ctx.Err() != nil {
-			outputs = append(outputs, work.done)
+			ended = append(ended, work)
 		}
 	}
 	s.refreshMu.Unlock()
 
 	limit := time.After(s.outputWait)
-	for _, done := range outputs {
+	for _, work := range ended {
 		select {
-		case <-done:
+		case <-work.done:
 		case <-limit:
-			s.log.Warn("an output of the provider does not end", "provider", name)
+			s.log.Warn("an output of the provider does not end", "provider", work.provider)
 			if *callerErr == nil {
 				*callerErr = errOIDCOutputBusy
 			}
@@ -862,7 +873,7 @@ func (s *OIDCService) lockOutput(ctx context.Context, providerName string) (unlo
 // When entry.Template is set, template defaults (issuer, scopes, client_id,
 // auto_refresh) are applied before saving -- the same pattern as ApplyTemplate
 // in oidc/templates.go.
-func (s *OIDCService) AddProvider(entry *OIDCProviderEntry) error {
+func (s *OIDCService) AddProvider(entry *OIDCProviderEntry) (err error) {
 	if entry == nil {
 		return ErrOIDCInvalidProvider
 	}
@@ -877,6 +888,9 @@ func (s *OIDCService) AddProvider(entry *OIDCProviderEntry) error {
 		}
 	}
 
+	// The list that a failed save leaves can lack another provider.
+	var ended []*oidcWork
+	defer func() { s.awaitOutputs("", ended, &err) }()
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
 	s.providersMu.Lock()
@@ -896,7 +910,8 @@ func (s *OIDCService) AddProvider(entry *OIDCProviderEntry) error {
 	previous := maps.Clone(s.providers)
 	cpy := *entry
 	s.providers[entry.Name] = &cpy
-	return s.saveProvidersOrRestore(previous)
+	ended, err = s.saveProvidersOrRestore(previous)
+	return err
 }
 
 // applyTemplate applies defaults from a builtin template to the entry,
@@ -950,7 +965,8 @@ func (s *OIDCService) UpdateProvider(name string, entry *OIDCProviderEntry) (err
 		return ErrOIDCInvalidProvider
 	}
 
-	defer s.awaitOutputs(name, &err)
+	var ended []*oidcWork
+	defer func() { s.awaitOutputs(name, ended, &err) }()
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
 	s.providersMu.Lock()
@@ -972,7 +988,8 @@ func (s *OIDCService) UpdateProvider(name string, entry *OIDCProviderEntry) (err
 
 	cpy := *entry
 	s.providers[cpy.Name] = &cpy
-	return s.saveProvidersOrRestore(previous)
+	ended, err = s.saveProvidersOrRestore(previous)
+	return err
 }
 
 // DeleteProvider removes a provider and stops any running refresh for it. When
@@ -982,20 +999,22 @@ func (s *OIDCService) DeleteProvider(name string) (err error) {
 		return ErrOIDCProviderNameRequired
 	}
 
-	defer s.awaitOutputs(name, &err)
+	var ended []*oidcWork
+	defer func() { s.awaitOutputs(name, ended, &err) }()
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
 	s.providersMu.Lock()
 	defer s.providersMu.Unlock()
 
 	if _, exists := s.providers[name]; !exists {
-		s.stopUnlistedRefreshes()
+		ended = s.stopUnlistedRefreshes()
 		return ErrOIDCProviderNotFound
 	}
 
 	previous := maps.Clone(s.providers)
 	delete(s.providers, name)
-	return s.saveProvidersOrRestore(previous)
+	ended, err = s.saveProvidersOrRestore(previous)
+	return err
 }
 
 // renewGenerations gives a new generation to every provider that was deleted or
@@ -1044,12 +1063,19 @@ func sameSignIn(a, b *OIDCProviderEntry) bool {
 
 // stopUnlistedRefreshes stops every refresh whose provider is not in the list,
 // or has another configuration than the refresh was started with, and leaves
-// the others as they are. It does not wait for the loops to end.
+// the others as they are. It does not wait for the loops to end, and returns
+// the outputs that it cancels for the caller to wait for, see awaitOutputs.
 // Caller must hold s.refreshMu and s.providersMu, taken in that order.
-func (s *OIDCService) stopUnlistedRefreshes() {
+func (s *OIDCService) stopUnlistedRefreshes() (ended []*oidcWork) {
 	current := func(name string, generation uint64) bool {
 		_, listed := s.providers[name]
 		return listed && generation == s.generations[name]
+	}
+	// The end of a refresh cancels its output, so the outputs are taken first.
+	for work := range s.works {
+		if work.kind == oidcWorkOutput && work.ctx.Err() == nil && !current(work.provider, work.session.generation) {
+			ended = append(ended, work)
+		}
 	}
 	for name, proc := range s.refreshProcs {
 		if !current(name, proc.session.generation) {
@@ -1057,6 +1083,7 @@ func (s *OIDCService) stopUnlistedRefreshes() {
 		}
 	}
 	s.cancelWorks(func(work *oidcWork) bool { return !current(work.provider, work.session.generation) })
+	return ended
 }
 
 // DiscoverProvider discovers OIDC endpoints from an issuer URL.
@@ -1695,34 +1722,40 @@ func (s *OIDCService) RefreshToken(providerName string) (*OIDCTokenInfo, error) 
 	return s.tokenResponseToInfo(providerName, tokens.entry, tokens.response), nil
 }
 
+// storedTokens returns the stored tokens for the provider of that generation.
+// The configuration, the tokens and their session belong together, so they are
+// taken under one check, with the store itself.
+func (s *OIDCService) storedTokens(ctx context.Context, providerName string, generation uint64) (*oidcTokens, error) {
+	var (
+		stored  *oidcTokens
+		loadErr error
+	)
+	if err := s.whileCurrent(ctx, providerName, oidcSession{generation: generation}, func(entry *OIDCProviderEntry) {
+		if s.tokenStore == nil {
+			loadErr = ErrOIDCTokenStoreUnavailable
+			return
+		}
+		response, err := s.tokenStore.Load(entry.Issuer)
+		if err != nil {
+			loadErr = &SentinelCauseError{Sentinel: ErrOIDCTokenNotFound, Cause: err}
+			return
+		}
+		stored = &oidcTokens{entry: entry, session: s.currentSession(providerName, entry, generation), response: response}
+	}); err != nil {
+		return nil, err
+	}
+	return stored, loadErr
+}
+
 // refreshToken refreshes the access token for the provider of that generation,
 // and returns the new tokens. It stores nothing when ctx is cancelled, the
 // provider was replaced, or the user signed out or in again meanwhile.
 func (s *OIDCService) refreshToken(ctx context.Context, providerName string, generation uint64) (*oidcTokens, error) {
-	// The configuration, the token and its session belong together, so they
-	// are taken under one check.
-	var (
-		entry     *OIDCProviderEntry
-		tokenResp *oidc.TokenResponse
-		session   oidcSession
-		loadErr   error
-	)
-	if err := s.whileCurrent(ctx, providerName, oidcSession{generation: generation}, func(current *OIDCProviderEntry) {
-		entry = current
-		session = s.currentSession(providerName, current, generation)
-		if s.tokenStore != nil {
-			tokenResp, loadErr = s.tokenStore.Load(current.Issuer)
-		}
-	}); err != nil {
+	stored, err := s.storedTokens(ctx, providerName, generation)
+	if err != nil {
 		return nil, err
 	}
-
-	if s.tokenStore == nil {
-		return nil, ErrOIDCTokenStoreUnavailable
-	}
-	if loadErr != nil {
-		return nil, &SentinelCauseError{Sentinel: ErrOIDCTokenNotFound, Cause: loadErr}
-	}
+	entry, session, tokenResp := stored.entry, stored.session, stored.response
 
 	if tokenResp.RefreshToken == "" {
 		s.log.Warn("no refresh token in stored response",
@@ -1792,7 +1825,7 @@ func (s *OIDCService) refreshToken(ctx context.Context, providerName string, gen
 // Logout clears stored tokens for the named provider, and ends everything that
 // runs for them: the refresh, also one in flight, and the script.
 func (s *OIDCService) Logout(providerName string) (err error) {
-	defer s.awaitOutputs(providerName, &err)
+	defer s.awaitOutputs(providerName, nil, &err)
 
 	// Under one lock, so no refresh stores a token after the deletion.
 	s.refreshMu.Lock()
@@ -1933,7 +1966,7 @@ func (s *OIDCService) startRefreshLoop(providerName string, entry *OIDCProviderE
 // flight finishes and stores its token, and a running script goes on. For an AWS
 // provider the exchange is cancelled, and nothing is written after the return.
 func (s *OIDCService) StopAutoRefresh(providerName string) (err error) {
-	defer s.awaitOutputs(providerName, &err)
+	defer s.awaitOutputs(providerName, nil, &err)
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
 
@@ -2651,18 +2684,19 @@ func (s *OIDCService) saveProviders() error {
 // error of the save. A failed save may still have stored the list, so the
 // stored list is read again and shown: that is what the next start loads. When
 // it cannot be read, previous is put back. The refresh of every provider that
-// is not in the resulting list, or is changed in it, stops.
+// is not in the resulting list, or is changed in it, stops; the outputs that
+// this cancels are returned.
 // Caller must hold s.refreshMu, and s.providersMu for writing, taken in that
 // order.
-func (s *OIDCService) saveProvidersOrRestore(previous map[string]*OIDCProviderEntry) error {
+func (s *OIDCService) saveProvidersOrRestore(previous map[string]*OIDCProviderEntry) (ended []*oidcWork, saveErr error) {
 	defer func() {
 		s.renewGenerations(previous)
-		s.stopUnlistedRefreshes()
+		ended = s.stopUnlistedRefreshes()
 	}()
 
-	saveErr := s.saveProviders()
+	saveErr = s.saveProviders()
 	if saveErr == nil {
-		return nil
+		return nil, nil
 	}
 
 	stored, err := s.readProviders()
@@ -2675,7 +2709,7 @@ func (s *OIDCService) saveProvidersOrRestore(previous map[string]*OIDCProviderEn
 		s.log.Warn("failed to read OIDC providers after a failed save", "error", err)
 		s.providers = previous
 	}
-	return saveErr
+	return nil, saveErr
 }
 
 // saveProvidersToBackend persists providers to the storage.Backend.

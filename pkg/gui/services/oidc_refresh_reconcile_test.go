@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -968,6 +969,33 @@ func TestOIDCLogin_SettingsChanged(t *testing.T) {
 	}
 }
 
+// TestOIDCRefreshStore covers a refresh while no token store is there yet: that
+// is its error, also when the store is installed meanwhile.
+func TestOIDCRefreshStore(t *testing.T) {
+	svc := NewOIDCService(nil)
+	svc.dataDir = t.TempDir()
+	require.NoError(t, svc.AddProvider(reconcileEntry("alpha")))
+	_, err := svc.storedTokens(context.Background(), "alpha", 0)
+	require.ErrorIs(t, err, ErrOIDCTokenStoreUnavailable)
+
+	store := newTestOIDCTokenStore(t)
+	for range 100 {
+		svc.SetTokenStore(nil)
+		start, installed := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(installed)
+			<-start
+			svc.SetTokenStore(store)
+		}()
+		close(start)
+		_, err := svc.RefreshToken("alpha")
+		if !errors.Is(err, ErrOIDCTokenStoreUnavailable) {
+			require.ErrorIs(t, err, ErrOIDCTokenNotFound)
+		}
+		<-installed
+	}
+}
+
 // newAWSLoginServer returns the URL of a token endpoint that answers an AWS
 // sign-in with credentials and a refresh token.
 func newAWSLoginServer(t *testing.T) string {
@@ -1641,6 +1669,110 @@ func TestOIDCSessionAWS_Write(t *testing.T) {
 			<-blocked.entered
 
 			require.ErrorIs(t, tt.change(svc, entry), errOIDCOutputBusy)
+			close(blocked.release)
+			require.NoError(t, <-ended)
+		})
+	}
+}
+
+// otherChanges are the changes that end the session of the provider "aws" with
+// all others: a failed change of another provider, after which no list is stored
+// any more, and other stores.
+var otherChanges = []struct {
+	name    string
+	change  func(svc *OIDCService) error
+	wantErr error
+}{
+	{
+		name:    "add",
+		change:  func(svc *OIDCService) error { return svc.AddProvider(reconcileEntry("gamma")) },
+		wantErr: errProviderUndoSave,
+	},
+	{
+		name:    "update",
+		change:  func(svc *OIDCService) error { return svc.UpdateProvider("alpha", reconcileEntry("alpha")) },
+		wantErr: errProviderUndoSave,
+	},
+	{
+		name:    "delete",
+		change:  func(svc *OIDCService) error { return svc.DeleteProvider("alpha") },
+		wantErr: errProviderUndoSave,
+	},
+	{
+		name:   "backend",
+		change: func(svc *OIDCService) error { return svc.SetBackend(newMockStorageBackend(), "undo/") },
+	},
+	{
+		name: "directory",
+		change: func(svc *OIDCService) error {
+			svc.backend = nil
+			svc.SetDataDir(svc.dataDir)
+			return nil
+		},
+	},
+}
+
+// watchedOutput is an output that, once cancelled, goes on until returned is
+// closed, but not for long, and tells which of the two ended it.
+type watchedOutput struct {
+	entered, returned chan struct{}
+	outlived          bool
+}
+
+func (o *watchedOutput) Name() string { return "watched" }
+
+func (o *watchedOutput) Handle(ctx context.Context, _ *handlers.TokenData) error {
+	close(o.entered)
+	<-ctx.Done()
+	select {
+	case <-o.returned:
+		o.outlived = true
+	case <-time.After(100 * time.Millisecond):
+	}
+	return nil
+}
+
+// TestOIDCSessionAWS_WriteOther covers a change that is not one of the provider
+// whose credentials are written, but ends its session: the write has ended when
+// the change returns. The error of the change is its own, also when the write
+// does not end.
+func TestOIDCSessionAWS_WriteOther(t *testing.T) {
+	newService := func(t *testing.T) *OIDCService {
+		t.Helper()
+		svc, backend := newReconcileService(t)
+		listAWSProvider(t, svc)
+		require.NoError(t, backend.Delete(context.Background(), "undo/"+oidcProvidersBackendKey))
+		backend.putErr = errProviderUndoSave
+		return svc
+	}
+	for _, tt := range otherChanges {
+		t.Run(tt.name, func(t *testing.T) {
+			svc := newService(t)
+			output := &watchedOutput{entered: make(chan struct{}), returned: make(chan struct{})}
+			ended := make(chan error, 1)
+			session := awsSession(t, svc)
+			go func() {
+				ended <- svc.writeOutput(context.Background(), "aws", session, output, &handlers.TokenData{})
+			}()
+			<-output.entered
+
+			require.ErrorIs(t, tt.change(svc), tt.wantErr)
+			close(output.returned)
+			require.NoError(t, <-ended)
+			require.False(t, output.outlived, "written after the return")
+		})
+		t.Run(tt.name+" without an end", func(t *testing.T) {
+			svc := newService(t)
+			svc.outputWait = 20 * time.Millisecond
+			blocked := &blockedOutput{entered: make(chan struct{}), release: make(chan struct{})}
+			ended := make(chan error, 1)
+			session := awsSession(t, svc)
+			go func() {
+				ended <- svc.writeOutput(context.Background(), "aws", session, blocked, &handlers.TokenData{})
+			}()
+			<-blocked.entered
+
+			require.ErrorIs(t, tt.change(svc), tt.wantErr)
 			close(blocked.release)
 			require.NoError(t, <-ended)
 		})
