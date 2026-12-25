@@ -1142,6 +1142,37 @@ func TestPKCS11IPCHandler_PIVWithoutBackend_TokenReplaced(t *testing.T) {
 	f.requireSlot(t, "", "9a", second)
 }
 
+// TestPKCS11IPCHandler_PIVWithoutBackend_TokenRemoved takes the token out, and
+// the page reads the slots again, which removes the registry entry of the token.
+func TestPKCS11IPCHandler_PIVWithoutBackend_TokenRemoved(t *testing.T) {
+	for _, chosen := range []string{"module-slot-0", "module"} {
+		t.Run(chosen, func(t *testing.T) {
+			f := newPIVIPCFixture(t)
+			registry := f.listModuleTokens(t, "token a")
+			require.NoError(t, registry.Unregister("module")) // the app found the module itself
+			f.useModule()
+			f.tokens.SetRegistry(registry)
+			token := f.connectModuleToken(t, 0, "token a")
+			inSlot := token.fillSlot(t, "9a", "piv-9a", "9a")
+			f.piv.SetBackend(chosen)
+			f.requireSlot(t, "", "9a", inSlot)
+
+			f.present = nil
+			_, err := f.tokens.RefreshSlots("module")
+			require.NoError(t, err)
+			_, err = registry.Get("module-slot-0")
+			require.Error(t, err)
+			f.requireRefused(t, ipc.ErrPIVTokenNotChosen)
+
+			// The same token is the chosen one again.
+			f.putToken(0, "token a", serialOf("token a"))
+			_, err = f.tokens.RefreshSlots("module")
+			require.NoError(t, err)
+			f.requireSlot(t, "", "9a", inSlot)
+		})
+	}
+}
+
 func TestPKCS11IPCHandler_PIVWithoutBackend_TokenCannotBeRead(t *testing.T) {
 	for name, change := range map[string]func(*pivIPCFixture){
 		"another label": func(f *pivIPCFixture) { f.putToken(0, "token b", serialOf("token a")) },

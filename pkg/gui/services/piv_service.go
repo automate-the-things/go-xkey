@@ -182,14 +182,18 @@ type CCIDBackendNotifier func(backend string)
 type PIVService struct {
 	ctx context.Context
 
-	// mu guards client, backend, localBackend, chosenDevice and chosenOnServer:
-	// the app can connect to a server, and the page can choose another backend,
+	// mu guards client, backend, localBackend, chosenKind, chosenDevice and
+	// chosenOnServer: the app can connect to a server, and the page can choose another backend,
 	// while the IPC server reads them. It is not held during a call to a token
 	// or a server.
 	mu           sync.RWMutex
 	client       transport.Client
 	backend      string
 	localBackend string
+	// chosenKind is the name under which the xkms library knew localBackend when
+	// it was chosen, or empty if the registry did not list it. The entry of a
+	// token goes away with the token, and the choice does not.
+	chosenKind string
 	// chosenDevice is the token or TPM that localBackend named when it was chosen.
 	chosenDevice deviceIdentity
 	// chosenOnServer says that localBackend was chosen among the backends of a
@@ -258,10 +262,10 @@ func (s *PIVService) SetLocalEnabled(enabled bool) {
 // SetLocalBackend configures the local backend name used when delegating
 // to the xkms PIV manager.
 func (s *PIVService) SetLocalBackend(backend string) {
-	device, remote := s.deviceOf(backend), s.isRemoteBackend(backend)
+	kind, device, remote := s.kindOf(backend), s.deviceOf(backend), s.isRemoteBackend(backend)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.localBackend, s.chosenDevice, s.chosenOnServer = backend, device, remote
+	s.localBackend, s.chosenKind, s.chosenDevice, s.chosenOnServer = backend, kind, device, remote
 }
 
 // SetCCIDNotifier registers a callback that is invoked whenever the active
@@ -294,10 +298,11 @@ func (s *PIVService) SetLocalCAAvailable(available bool) {
 // in sync with the selected backend. While the app is connected to a server, the
 // choice is one of the server's backends, and it stays that after a disconnect.
 func (s *PIVService) SetBackend(backend string) {
-	device, remote := s.deviceOf(backend), s.isRemoteBackend(backend)
+	kind, device, remote := s.kindOf(backend), s.deviceOf(backend), s.isRemoteBackend(backend)
 	s.mu.Lock()
 	s.backend = backend
-	s.localBackend, s.chosenDevice, s.chosenOnServer = backend, device, remote || s.client != nil
+	s.localBackend, s.chosenKind, s.chosenDevice = backend, kind, device
+	s.chosenOnServer = remote || s.client != nil
 	s.mu.Unlock()
 	// Outside the lock: the notifier may ask for the backend.
 	if s.ccidNotifier != nil {
@@ -1031,6 +1036,21 @@ func (s *PIVService) resolveXKMSBackendName(registryID string) string {
 	return registryID
 }
 
+// kindOf returns the category of the registry entry chosen, or that of the
+// tokens if the ID has no entry but names a token.
+func (s *PIVService) kindOf(chosen string) string {
+	if s.registry == nil {
+		return ""
+	}
+	if entry, err := s.registry.Get(chosen); err == nil {
+		return string(entry.Category)
+	}
+	if s.tokenOf(chosen) != (tokenIdentity{}) {
+		return string(backendregistry.CategoryPKCS11)
+	}
+	return ""
+}
+
 // isRemoteBackend reports whether the registry lists the backend ID as one on a
 // server.
 func (s *PIVService) isRemoteBackend(registryID string) bool {
@@ -1076,13 +1096,17 @@ func (s *PIVService) holdTokens() (release func()) {
 // choice, because xkms would use its default backend.
 func (s *PIVService) localSlotBackend(slot string) (slotBackend, error) {
 	s.mu.RLock()
-	onServer, chosen, device := s.client != nil || s.chosenOnServer, s.localBackend, s.chosenDevice
+	onServer, chosen := s.client != nil || s.chosenOnServer, s.localBackend
+	kind, device := s.chosenKind, s.chosenDevice
 	s.mu.RUnlock()
 	if onServer || s.isRemoteBackend(chosen) {
 		// Before the name is resolved, which can call the server.
 		return slotBackend{}, &WrappedError{Msg: "piv_service: slot " + slot, Err: ipc.ErrPIVSelectionOnServer}
 	}
-	backend := slotBackend{id: chosen, name: s.resolveXKMSBackendName(chosen), device: device}
+	if kind == "" {
+		kind = s.resolveXKMSBackendName(chosen)
+	}
+	backend := slotBackend{id: chosen, name: kind, device: device}
 	err := ipc.ErrPIVNoBackend
 	if backend.name != "" {
 		if backend.keys, err = registeredSlotBackend(backend.name); err == nil {
