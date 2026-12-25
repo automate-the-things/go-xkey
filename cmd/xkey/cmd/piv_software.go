@@ -162,7 +162,11 @@ func initSoftwareKeyBackend(datastore xkms.StorageBackend) error {
 		Backends:       map[string]xkms.ServiceBackend{name: backend},
 		DefaultBackend: name,
 		KeyUseAudit:    audit.NewKeyUseSink(),
-		LocalService:   true,
+		// Only this process reaches the service, so its key uses are audited
+		// as those of the local service, not of an unauthenticated caller.
+		// The setting names the actor of the audit event: it grants no role
+		// and relaxes no check.
+		LocalService: true,
 	}); err != nil {
 		return errors.Join(err, provider.Close())
 	}
