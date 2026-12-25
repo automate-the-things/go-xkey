@@ -1075,6 +1075,25 @@ func TestOIDCTokenSave_Login(t *testing.T) {
 	})
 }
 
+// TestOIDCTokenSave_StoreReplaced covers a login whose store is replaced during
+// a save that fails: the login has ended, so it ends nothing of the provider.
+func TestOIDCTokenSave_StoreReplaced(t *testing.T) {
+	svc, entry := newLoginService(t, OIDCProviderTypeStandard, func(*OIDCService, *OIDCProviderEntry) error { return nil })
+	loop := loopOf(t, svc, "alpha")
+	login := useOf(t, svc, "alpha", true)
+	store := &failingStore{TokenStore: svc.tokenStore}
+	store.onSave = func(issuer string, tokens *oidc.TokenResponse) error {
+		svc.SetTokenStore(newTestOIDCTokenStore(t))
+		return store.TokenStore.Save(issuer, tokens)
+	}
+
+	err := svc.saveTokens(store, login, entry.Issuer, &oidc.TokenResponse{AccessToken: "login-access"}, "during the login")
+	require.ErrorIs(t, err, errProviderUndoSave)
+	require.ErrorIs(t, err, ErrOIDCTokenStoreUnavailable)
+	require.NoError(t, loop.use.live.Err())
+	require.Empty(t, svc.GetAllTokens())
+}
+
 // TestOIDCTokenSave_Refresh covers a refresh whose tokens cannot be saved.
 func TestOIDCTokenSave_Refresh(t *testing.T) {
 	for _, tt := range failedSaves {
@@ -1382,6 +1401,45 @@ func TestOIDCRefreshStopped_ExchangeFinishes(t *testing.T) {
 	_, err := svc.refreshStoredTokens(proc.use.live, "alpha")
 	requireEnded(t, err, errOIDCRefreshStopped)
 	require.Empty(t, provider.entered)
+}
+
+// TestOIDCSetTokenStore_Uses covers a replaced token store: a standard sign-in
+// ends at once and its tokens are not shown any more, but an AWS sign-in, which
+// stores nothing there, goes on.
+func TestOIDCSetTokenStore_Uses(t *testing.T) {
+	svc, _, _ := newAWSSession(t)
+	require.NoError(t, svc.AddProvider(reconcileEntry("alpha")))
+	aws, standard := useOf(t, svc, "aws", true), useOf(t, svc, "alpha", true)
+	svc.showSummary(standard, &OIDCTokenInfo{Provider: "alpha"})
+
+	svc.SetTokenStore(nil)
+	require.ErrorIs(t, context.Cause(standard.live), errOIDCStoreChanged)
+	require.NoError(t, aws.live.Err())
+	require.Equal(t, []string{"aws"}, shownTokens(svc))
+}
+
+// TestOIDCClose_Waiting covers the end of the service while a refresh waits for
+// the token endpoint: a login that waits ends at once and not after the refresh,
+// and what begins meanwhile ends too.
+func TestOIDCClose_Waiting(t *testing.T) {
+	provider := newHeldProvider(t)
+	svc, _ := newHeldService(t, provider, func(entry *OIDCProviderEntry) { entry.AutoRefresh = 1 })
+	svc.shutdownWait = time.Minute
+	require.NoError(t, svc.StartAutoRefresh("alpha"))
+	provider.waitEntered(t)
+	login := useOf(t, svc, "alpha", true)
+
+	closed := make(chan error, 1)
+	go func() { closed <- svc.Close() }()
+	select {
+	case <-login.live.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("the login waits for the refresh")
+	}
+	late := useOf(t, svc, "alpha", false)
+	provider.letGo()
+	require.NoError(t, <-closed)
+	require.ErrorIs(t, context.Cause(late.live), errOIDCServiceClosed)
 }
 
 // TestOIDCRefreshStopped_Shutdown covers the end of the app while a refresh

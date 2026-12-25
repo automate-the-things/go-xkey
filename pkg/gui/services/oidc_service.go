@@ -550,10 +550,8 @@ type tokenUse struct {
 	live context.Context
 	end  context.CancelCauseFunc
 	// going is set for a round of a refresh loop, and is the context of the
-	// loop: once it has ended, the round starts nothing. unwatch ends the
-	// watch of it.
-	going   context.Context
-	unwatch func() bool
+	// loop: once it has ended, the round starts nothing.
+	going context.Context
 	// loop is set for a refresh loop.
 	loop bool
 	// signIn is set until the login of this use is completed.
@@ -644,9 +642,6 @@ func (s *OIDCService) addUseLocked(ctx context.Context, provider string, entry *
 func (s *OIDCService) releaseUse(use *tokenUse) {
 	s.tokenStoreMu.Lock()
 	defer s.tokenStoreMu.Unlock()
-	if use.unwatch != nil {
-		use.unwatch()
-	}
 	use.end(errOIDCTokenUseIsOver)
 	delete(s.uses, use)
 }
@@ -1981,8 +1976,9 @@ func (s *OIDCService) RefreshToken(providerName string) (*OIDCTokenInfo, error) 
 
 // refreshStoredTokens refreshes the tokens of the named provider, saves them
 // to the store they were loaded from, and returns them. parent is the context of
-// the refresh loop for one of its rounds. The refresh ends with parent, but goes
-// on when the loop was only stopped. The caller releases the use of the result.
+// the refresh loop for one of its rounds. The refresh goes on when the loop was
+// only stopped; what ends the login of the loop ends the refresh as well. The
+// caller releases the use of the result.
 func (s *OIDCService) refreshStoredTokens(parent context.Context, providerName string) (_ *storedTokens, err error) {
 	store, use, entry, err := s.beginTokenUse(context.WithoutCancel(parent), providerName, false)
 	if err != nil {
@@ -2092,11 +2088,6 @@ func (s *OIDCService) beginRound(use *tokenUse, loop context.Context) (*tokenSte
 		return nil, endedError(context.Cause(loop), "before the refresh started")
 	}
 	use.going = loop
-	use.unwatch = context.AfterFunc(loop, func() {
-		if reason := context.Cause(loop); reason != errOIDCRefreshStopped {
-			use.end(reason)
-		}
-	})
 	step := &tokenStep{use: use, done: make(chan struct{})}
 	s.steps[step] = struct{}{}
 	return step, nil
