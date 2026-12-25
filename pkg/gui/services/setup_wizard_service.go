@@ -21,10 +21,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"math/big"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -605,13 +607,80 @@ func (s *SetupWizardService) runSetupTPMProvisioning(
 	return nil
 }
 
-// setupVolumeMounted reports whether the LUKS volume is open and mounted.
+// setupMount is the file system that is mounted at a path.
+type setupMount struct {
+	// mapper is the device-mapper name of its device, or empty when the
+	// device is not a device-mapper one.
+	mapper string
+}
+
+// setupMountAt returns what is mounted at path, or nil when nothing is.
 // Tests replace it.
-var setupVolumeMounted = func(vol *luks.Volume) (bool, error) {
-	if !vol.IsOpen() {
+var setupMountAt = func(path string) (*setupMount, error) {
+	if runtime.GOOS != "linux" {
+		return nil, nil // LUKS volumes exist on Linux only.
+	}
+	return readSetupMount("/proc/self/mountinfo", "/sys/dev/block", path)
+}
+
+// mountinfoEscapes undoes the escapes of a path in mountinfo; see proc(5).
+var mountinfoEscapes = strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
+
+// readSetupMount looks path up in the mountinfo table and the device of the
+// mount in sysBlock, the directory that names block devices by number. Both
+// can be read without elevated rights.
+func readSetupMount(mountinfo, sysBlock, path string) (*setupMount, error) {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	// The table holds paths without symbolic links.
+	path, err = filepath.EvalSymlinks(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	table, err := os.ReadFile(mountinfo) // #nosec G304 -- fixed path, or a test file
+	if err != nil {
+		return nil, err
+	}
+
+	// Fields: mount ID, parent ID, major:minor, root, mount point, ...
+	// A later mount at the same path covers an earlier one.
+	var fields []string
+	for line := range strings.Lines(string(table)) {
+		if f := strings.Fields(line); len(f) > 4 && mountinfoEscapes.Replace(f[4]) == path {
+			fields = f
+		}
+	}
+	if fields == nil {
+		return nil, nil
+	}
+	name, err := os.ReadFile(filepath.Join(sysBlock, fields[2], "dm", "name")) // #nosec G304 -- device number from the kernel
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	return &setupMount{mapper: strings.TrimSpace(string(name))}, nil
+}
+
+// setupVolumeMounted reports whether the mapper of the LUKS volume backs the
+// mount at its mount point. It returns errSetupStorageOtherMount when
+// something else is mounted there: "luks2 unseal" takes any mount for the
+// open volume and does not read the password.
+func setupVolumeMounted(vol *luks.Volume) (bool, error) {
+	mount, err := setupMountAt(vol.MountPoint)
+	if err != nil {
+		return false, &WrappedError{Msg: "setup_wizard: could not tell whether the encrypted storage is open", Err: err}
+	}
+	if mount == nil {
 		return false, nil
 	}
-	return vol.IsMounted()
+	if mount.mapper != vol.MapperName {
+		return false, errSetupStorageOtherMount
+	}
+	return true, nil
 }
 
 // openExistingStorage makes the LUKS volume of an earlier setup run usable
@@ -629,7 +698,7 @@ func (s *SetupWizardService) openExistingStorage(passphrase string) (bool, error
 	}
 	mounted, err := setupVolumeMounted(vol)
 	if err != nil {
-		return false, &WrappedError{Msg: "setup_wizard: could not tell whether the encrypted storage is open", Err: err}
+		return false, err
 	}
 	if mounted {
 		// A run of this session opened it: its stores may be in use there, so
@@ -658,6 +727,14 @@ func (s *SetupWizardService) openExistingStorage(passphrase string) (bool, error
 	}
 	if err := s.storageSvc.UnlockVolume(passphrase); err != nil {
 		return true, errors.Join(errSetupStoragePassword, err)
+	}
+	// The command also succeeds when it finds another mount in place.
+	mounted, err = setupVolumeMounted(vol)
+	if err != nil {
+		return true, err
+	}
+	if !mounted {
+		return true, errSetupStorageNotOpen
 	}
 	s.rememberStoragePass(passphrase)
 	return true, nil

@@ -18,6 +18,7 @@ package services
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -595,8 +596,21 @@ type volumeElevator struct {
 	path       string
 	passphrase string
 	mounted    bool
-	lockErr    error
-	calls      []string
+	// foreign is set while another file system is mounted at the mount point.
+	foreign bool
+	lockErr error
+	calls   []string
+}
+
+// mountAt stands in for the mount table of the kernel.
+func (e *volumeElevator) mountAt(string) (*setupMount, error) {
+	switch {
+	case e.foreign:
+		return &setupMount{}, nil
+	case e.mounted:
+		return &setupMount{mapper: luks.MapperName}, nil
+	}
+	return nil, nil
 }
 
 func (e *volumeElevator) IsAvailable() bool { return true }
@@ -611,6 +625,9 @@ func (e *volumeElevator) Run(args []string, stdin []byte) ([]byte, error) {
 		e.passphrase = pass
 		e.mounted = true
 	case "unseal":
+		if e.foreign {
+			return nil, nil // Like xkey: mounted already, password not read.
+		}
 		if pass != e.passphrase {
 			return nil, errors.New("wrong passphrase")
 		}
@@ -638,9 +655,9 @@ func newVolumeHarness(t *testing.T) (*provisioningHarness, *volumeElevator) {
 	storageSvc.SetElevator(elev)
 	h.svc.SetStorageService(storageSvc)
 
-	orig := setupVolumeMounted
-	setupVolumeMounted = func(*luks.Volume) (bool, error) { return elev.mounted, nil }
-	t.Cleanup(func() { setupVolumeMounted = orig })
+	orig := setupMountAt
+	setupMountAt = elev.mountAt
+	t.Cleanup(func() { setupMountAt = orig })
 	return h, elev
 }
 
@@ -713,7 +730,7 @@ func TestSetupCompletion_ApplySetup_VolumeUnusable(t *testing.T) {
 		breakVolume   func(t *testing.T, e *volumeElevator)
 	}{
 		{"mount state unknown", "whether the encrypted storage is open", func(*testing.T, *volumeElevator) {
-			setupVolumeMounted = func(*luks.Volume) (bool, error) { return false, errFakeDiskFull }
+			setupMountAt = func(string) (*setupMount, error) { return nil, errFakeDiskFull }
 		}},
 		{"in use", "password could not be checked", func(_ *testing.T, e *volumeElevator) {
 			e.mounted, e.lockErr = true, errFakeDiskFull
@@ -735,12 +752,129 @@ func TestSetupCompletion_ApplySetup_VolumeUnusable(t *testing.T) {
 	}
 }
 
-// Without an open mapping nothing counts as a mounted volume, whatever else
-// is mounted at the path.
+// A mount that the mapper of the volume does not back is refused, whatever
+// else is mounted at the path.
 func TestSetupVolumeMounted_NoMapping(t *testing.T) {
 	vol := luks.NewVolumeWithPaths(filepath.Join(t.TempDir(), "none.luks"), "/")
 	vol.MapperName = "xkey-test-no-such-mapping"
 	mounted, err := setupVolumeMounted(vol)
+	require.ErrorIs(t, err, errSetupStorageOtherMount)
+	assert.False(t, mounted)
+
+	vol.MountPoint = t.TempDir()
+	mounted, err = setupVolumeMounted(vol)
 	require.NoError(t, err)
 	assert.False(t, mounted)
+}
+
+// Another file system is mounted at the home, with or without the volume of
+// an earlier run in it. Setup stops before it writes anything, and goes on
+// once that file system is gone.
+func TestSetupCompletion_ApplySetup_OtherMountAtHome(t *testing.T) {
+	for _, withVolume := range []bool{false, true} {
+		t.Run(fmt.Sprintf("volume=%t", withVolume), func(t *testing.T) {
+			h, elev := newVolumeHarness(t)
+			if withVolume {
+				_, err := elev.Run([]string{"luks2", "seal"}, []byte(testVolumePass+"\n"))
+				require.NoError(t, err)
+				elev.mounted, elev.calls = false, nil
+			}
+			elev.foreign = true
+			res, err := h.svc.ApplySetup(volumeChoices(testVolumePass + "x"))
+			require.ErrorIs(t, err, errSetupStorageOtherMount)
+			assert.Nil(t, res)
+			assert.Empty(t, elev.calls)
+			assert.Nil(t, h.svc.storagePassTag, "a password that was not checked must not be kept")
+			h.assertNothingWritten(t)
+
+			elev.foreign = false
+			res, err = h.svc.ApplySetup(volumeChoices(testVolumePass))
+			require.NoError(t, err)
+			assert.True(t, res.SetupComplete, "errors: %v", res.Errors)
+		})
+	}
+}
+
+// The command that opens the volume reports success, but the volume is not
+// what is mounted afterwards.
+func TestSetupCompletion_ApplySetup_NotOpenAfterUnseal(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		after   *setupMount
+		wantErr error
+	}{
+		{"other mount", &setupMount{mapper: "other"}, errSetupStorageOtherMount},
+		{"no mount", nil, errSetupStorageNotOpen},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, elev := newVolumeHarness(t)
+			_, err := elev.Run([]string{"luks2", "seal"}, []byte(testVolumePass+"\n"))
+			require.NoError(t, err)
+			elev.mounted = false
+			setupMountAt = func(string) (*setupMount, error) {
+				if !elev.mounted {
+					return nil, nil
+				}
+				return tc.after, nil
+			}
+			res, err := h.svc.ApplySetup(volumeChoices(testVolumePass))
+			require.ErrorIs(t, err, tc.wantErr)
+			assert.Nil(t, res)
+			assert.Nil(t, h.svc.storagePassTag)
+			h.assertNothingWritten(t)
+		})
+	}
+}
+
+// writeTestFile writes a file and the directories above it.
+func writeTestFile(t *testing.T, path, content string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+}
+
+func TestReadSetupMount(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	home := filepath.Join(dir, "my home")
+	require.NoError(t, os.Mkdir(home, 0o700))
+	link := filepath.Join(dir, "link")
+	require.NoError(t, os.Symlink(home, link))
+	loop := filepath.Join(dir, "loop")
+	require.NoError(t, os.Symlink(loop, loop))
+	table := filepath.Join(dir, "mountinfo")
+	sys := filepath.Join(dir, "sys")
+	writeTestFile(t, filepath.Join(sys, "253:0", "dm", "name"), "xkey\n")
+	require.NoError(t, os.MkdirAll(filepath.Join(sys, "253:9", "dm", "name"), 0o700))
+
+	line := func(id, dev, at string) string {
+		return id + " 1 " + dev + " / " + strings.ReplaceAll(at, " ", `\040`) + " rw - ext4 /dev/x rw\n"
+	}
+	other := line("20", "8:1", dir)
+	volume := line("30", "253:0", home)
+	usb := line("31", "8:17", home)
+	for _, tc := range []struct {
+		name, table, path string
+		want              *setupMount
+		wantErr           bool
+	}{
+		{name: "nothing mounted", table: other, path: home},
+		{name: "no such directory", table: other, path: filepath.Join(dir, "missing")},
+		{name: "volume", table: other + volume, path: home, want: &setupMount{mapper: "xkey"}},
+		{name: "through a link", table: volume, path: link, want: &setupMount{mapper: "xkey"}},
+		{name: "plain device", table: usb, path: home, want: &setupMount{}},
+		{name: "volume covered", table: volume + usb, path: home, want: &setupMount{}},
+		{name: "name unreadable", table: line("32", "253:9", home), path: home, wantErr: true},
+		{name: "path unreadable", table: other, path: loop, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, os.WriteFile(table, []byte(tc.table), 0o600))
+			got, err := readSetupMount(table, sys, tc.path)
+			assert.Equal(t, tc.wantErr, err != nil, "error: %v", err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+
+	_, err = readSetupMount(filepath.Join(dir, "missing"), sys, home)
+	assert.ErrorIs(t, err, os.ErrNotExist)
 }
