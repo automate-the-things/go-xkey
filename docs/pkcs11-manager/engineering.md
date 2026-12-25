@@ -72,9 +72,14 @@ It is called from every operation that can change slot state:
 | `RegisterModuleFromConfig` | same, on startup restore |
 | `RefreshSlots` | explicit hot-plug re-enumeration |
 | `InitializeToken` | label, serial, and initialized state just changed |
-| `Connect` (through its `RefreshSlots` call before opening the session) | a module restored at startup may hold stale slot info |
-| `UnregisterModule` (via `unregisterSlotBackends` directly -- there is no module left to re-register slots for) | module is gone, so are its slots |
+| `Connect` (through `refreshSlots`, before opening the session) | a module restored at startup may hold stale slot info |
 | `Close` (via `unregisterSlotBackends` for every module, before closing the manager) | same, for every module at shutdown |
+
+`UnregisterModule` does not sync: there is no module left to register slots
+for. It removes every entry `moduleBackends` finds for the module, the
+module-level one included, and clears the registry defaults that name them
+(`MemoryRegistry.ClearDefault`). A sync replaces the slot entries and must
+keep a default that names one, so `Unregister` itself clears nothing.
 
 `syncSlotBackends` and `unregisterSlotBackends` are no-ops when
 `s.registry == nil`: a `PKCS11Service` with no registry wired in manages its
@@ -90,11 +95,28 @@ login fails; on success it keeps the manager registration in
 that library reuses it -- persisting it and running the sync then -- instead
 of loading the library a second time.
 
+### Locking
+
+`lockModule` serializes refresh, token initialization, connect, disconnect and
+removal of one module, each with its registry update and its hook; without it
+a refresh could publish a slot as `ready` after its Disconnect had finished.
+Registration takes the same lock once the manager has assigned the ID. The
+lock belongs to the manager's module ID, so `lockModule` first resolves the ID
+of a configured backend to it. Different modules do not wait for each other.
+Take the module lock before `backendConfigMu`, which covers load, change and
+save of the unified config. A hook runs with the module lock held and must not
+call these methods.
+
+The metadata of a registered backend is read with `MetadataSnapshot` and
+changed with `UpdateMetadata`; the `Metadata` field is for building an entry
+before `Register`.
+
 ## Registry entry shape
 
 Slot backend ID: `fmt.Sprintf("%s-slot-%d", moduleID, slotID)`. Cannot
 collide with a module-level entry's ID (an admin-configured module ID never
-contains `-slot-N`).
+contains `-slot-N`). If an unrelated backend has the ID all the same, the slot
+gets no entry and the other backend is not changed.
 
 ```go
 &backendregistry.RegisteredBackend{
@@ -122,14 +144,18 @@ contains `-slot-N`).
 }
 ```
 
-State is always `StateReady` at registration time: a slot backend represents
-"a token is present and its metadata is known," not "a session is open."
-Connection state is tracked separately, on the module-level entry, by
-`Connect`/`Disconnect` (unchanged by this feature).
+State follows the connection: `StateReady` while the manager has a connection
+to the slot, `StateOffline` otherwise. A sync sets it from
+`s.manager.ListConnections`; `Connect` and `Disconnect` change it with
+`setSlotState`, which leaves an entry alone unless its category, `module_id`
+and `slot_id` are those of the slot. The module-level entry is `StateReady`
+while any slot of the module is connected. Its `connected_slot` and
+`token_label` name the slot connected last; when that one is disconnected,
+`connectionClosed` changes them to the lowest slot that is still connected.
 
 `slot_id` in `Metadata` doubles as the marker that distinguishes a
-per-slot entry from a module-level one during `unregisterSlotBackends`'s
-scan of the registry (`Category == CategoryPKCS11 && Metadata["module_id"]
+per-slot entry from a module-level one (`isSlotBackend`), for example in
+`unregisterSlotBackends`'s scan of the registry (`Category == CategoryPKCS11 && Metadata["module_id"]
 == moduleID && Metadata["slot_id"] present`). A module-level entry is left
 untouched because it has no `module_id` key: `populateBackendRegistry`
 sets neither key, and `AdminService.ConfigureBackend` copies its request
@@ -171,7 +197,7 @@ already has its own success/failure result to report to its caller.
 
 | File | Build tag | What it covers |
 |---|---|---|
-| `pkg/gui/services/pkcs11_service_slotregistry_test.go` | none | Slot sync logic against a mock manager: registers only present slots, one slot's registry failure does not block the others or fail `RegisterModule`, `UnregisterModule` removes the module's slot backends, a `nil` registry is a no-op |
+| `pkg/gui/services/pkcs11_service_slotregistry_test.go` | none | Slot sync logic against a mock manager: registers only present slots, one slot's registry failure does not block the others or fail `RegisterModule`, `UnregisterModule` removes the module's entries, config and defaults and reports closed connections, slot and module state follow the connections, a refresh does not overtake a Disconnect, the card is read safely during a connect, a `nil` registry is a no-op |
 | `pkg/gui/services/pkcs11_service_softhsm_test.go` | `pkcs11` | The same behaviors against a real SoftHSM2 token in an isolated `t.TempDir()`-backed token store: registration carries real token metadata, `InitializeToken` updates it in place, `UnregisterModule` removes it, an invalid library path leaves the registry untouched, no registry configured is a no-op |
 
 Run both suites with `make test-gui`: its `TEST_TAGS` include `pkcs11`
