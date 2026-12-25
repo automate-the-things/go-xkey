@@ -1445,18 +1445,21 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 	}
 
 	// Load the unified config, set the policy section, and save.
+	// Stop when that fails: the HMAC file alone turns enterprise mode on, so
+	// it is written only for a policy that was saved.
 	cfg, loadErr := config.Load()
 	if loadErr != nil {
 		result.Errors = append(result.Errors,
 			fmt.Sprintf("config load failed: %v", loadErr))
 		result.Success = false
-	} else {
-		cfg.Policy = *policy
-		if saveErr := config.Save(cfg); saveErr != nil {
-			result.Errors = append(result.Errors,
-				fmt.Sprintf("config save failed: %v", saveErr))
-			result.Success = false
-		}
+		return result, nil
+	}
+	cfg.Policy = *policy
+	if saveErr := config.Save(cfg); saveErr != nil {
+		result.Errors = append(result.Errors,
+			fmt.Sprintf("config save failed: %v", saveErr))
+		result.Success = false
+		return result, nil
 	}
 
 	// Step 7: Compute and write the policy HMAC.
