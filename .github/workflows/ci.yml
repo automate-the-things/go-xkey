@@ -5814,9 +5814,10 @@ jobs:
         run: rm -rf "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/handoff-toolchain" .xkms-src
 
   # The image of the virtual-hardware BLE suite (test/integration/ble), built
-  # from a clean checkout as `make integration-test-ble` builds it. Build
-  # only: the suite needs a privileged container that loads kernel modules on
-  # the host, so no container of the image runs here. The job runs on every
+  # from a clean checkout as `make integration-test-ble` builds it. The suite
+  # needs a privileged container that loads kernel modules on the host, so it
+  # does not run here: the job only compiles it, in an unprivileged container
+  # of the image without the entrypoint. The job runs on every
   # tier, but only when a file the image is built from changed (preflight's
   # ble_image). It does not use the toolchain image, so it needs preflight
   # alone.
@@ -5896,6 +5897,18 @@ jobs:
 
       - name: Check the image carries no private address
         run: scripts/ci-image-history.sh "$COMPOSE_PROJECT_NAME-ble-tests"
+
+      # The package and the default tags entrypoint.sh runs, compiled with what
+      # the image holds: no network, so a module it lacks fails here too.
+      - name: Compile the BLE test package in the image
+        run: |
+          tags=$(sed -n 's/^BLE_TEST_TAGS=".*:-\(.*\)}"$/\1/p' test/integration/ble/entrypoint.sh)
+          [ -n "$tags" ] || { echo "::error::entrypoint.sh names no default BLE_TEST_TAGS"; exit 1; }
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+            --entrypoint /bin/sh "$COMPOSE_PROJECT_NAME-ble-tests" -euc '
+              [ ! -e /src/.git ] || { echo "the image holds .git" >&2; exit 1; }
+              cd /src
+              go test -c -tags "$1" -o /dev/null ./test/integration/ble' sh "$tags"
 
       - name: Tear down
         if: always()
