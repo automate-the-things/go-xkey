@@ -54,8 +54,14 @@
   let generateSlotId = '';
   let generateSlotLabel = '';
 
-  // Active slot for modal operations
+  // Slot of the certificate viewer
   let activeSlot: PIVSlot | null = null;
+
+  // Slot that the open import, delete or CSR request dialog acts on
+  let actionSlot: PIVSlot | null = null;
+
+  // ID of the slot that the shown CSR was made for
+  let csrSlotId = '';
 
   // Modal visibility flags
   let showCertViewer = false;
@@ -87,43 +93,61 @@
   /** Counts the loads: only the answer of the newest one is shown. */
   let slotsRequest = 0;
 
+  /**
+   * Closes every dialog that acts on a slot. It was opened for what the slot
+   * held before, and the slot can hold something else now. A dialog that only
+   * shows a result or a certificate stays.
+   */
+  function closeSlotDialogs(): void {
+    showGenerateDialog = false;
+    generateSlotId = '';
+    generateSlotLabel = '';
+    showImportCertModal = false;
+    importCertPEM = '';
+    showDeleteConfirm = false;
+    showCSRDialog = false;
+    actionSlot = null;
+  }
+
   async function loadSlots(): Promise<void> {
     const request = ++slotsRequest;
     slotsKnown = false;
+    closeSlotDialogs();
     if (isWailsAvailable()) {
       const { result: backendSlots, error } = await callBackendWithError<BackendPIVSlot[]>('PIVService', 'GetSlots');
       if (request !== slotsRequest) return;
       if (error !== undefined) {
         slots = [];
         slotsError = error || 'unknown error';
-        // A dialog that is open was opened for slots that were known.
-        showGenerateDialog = false;
-        showImportCertModal = false;
+        return;
+      }
+      if (!backendSlots || backendSlots.length === 0) {
+        // The service lists every slot, also the empty ones.
+        slots = [];
+        slotsError = 'the backend returned no slots';
         return;
       }
       slotsError = '';
       slotsKnown = true;
-      if (backendSlots && backendSlots.length > 0) {
-        slots = backendSlots.map(s => ({
-          slotId: s.slot.toUpperCase(),
-          label: s.name,
-          purpose: s.description,
-          loaded: s.has_cert,
-          hasKey: s.has_key || s.has_cert,
-          algorithm: s.algorithm || null,
-          subject: s.subject || null,
-          issuer: s.issuer || null,
-          serialNumber: null,
-          notBefore: s.not_before || null,
-          notAfter: s.not_after || null,
-          keyUsage: [],
-          fingerprint: s.fingerprint || null,
-          daysRemaining: s.not_after ? Math.floor((new Date(s.not_after).getTime() - Date.now()) / 86400000) : null,
-          backend: s.backend || null,
-          backendDisplayName: s.backend_display_name || null,
-        }));
-        return;
-      }
+      slots = backendSlots.map(s => ({
+        slotId: s.slot.toUpperCase(),
+        label: s.name,
+        purpose: s.description,
+        loaded: s.has_cert,
+        hasKey: s.has_key || s.has_cert,
+        algorithm: s.algorithm || null,
+        subject: s.subject || null,
+        issuer: s.issuer || null,
+        serialNumber: null,
+        notBefore: s.not_before || null,
+        notAfter: s.not_after || null,
+        keyUsage: [],
+        fingerprint: s.fingerprint || null,
+        daysRemaining: s.not_after ? Math.floor((new Date(s.not_after).getTime() - Date.now()) / 86400000) : null,
+        backend: s.backend || null,
+        backendDisplayName: s.backend_display_name || null,
+      }));
+      return;
     }
     slots = defaultSlots;
     slotsKnown = true;
@@ -305,13 +329,15 @@
   }
 
   function openCSRDialog(slot: PIVSlot): void {
-    activeSlot = slot;
+    actionSlot = slot;
     csrPEM = '';
     showCSRDialog = true;
   }
 
   async function handleGenerateCSR(data: CSRDialogData): Promise<void> {
-    if (!activeSlot) return;
+    if (!actionSlot) return;
+    // A new load clears actionSlot while the call runs.
+    const { slotId } = actionSlot;
     generatingCSR = true;
     showCSRDialog = false;
 
@@ -324,11 +350,12 @@
       locality: data.locality,
     };
 
-    const result = await callBackend<string>('PIVService', 'GenerateCSR', activeSlot.slotId, subject);
+    const result = await callBackend<string>('PIVService', 'GenerateCSR', slotId, subject);
     generatingCSR = false;
 
     if (result) {
       csrPEM = result;
+      csrSlotId = slotId;
       showCSRResult = true;
       addNotification('success', 'CSR generated successfully');
     } else {
@@ -346,8 +373,8 @@
   }
 
   async function handleSaveCSR(): Promise<void> {
-    if (!activeSlot || !csrPEM) return;
-    const suggested = `slot-${activeSlot.slotId.toLowerCase()}-csr.pem`;
+    if (!csrPEM) return;
+    const suggested = `slot-${csrSlotId.toLowerCase()}-csr.pem`;
     const { result, error } = await callBackendWithError<string>('AppService', 'SavePEMFile', suggested, csrPEM);
     if (result) {
       addNotification('success', `Saved to ${result}`);
@@ -357,44 +384,46 @@
   }
 
   function openDeleteConfirm(slot: PIVSlot): void {
-    activeSlot = slot;
+    actionSlot = slot;
     showDeleteConfirm = true;
   }
 
   async function handleDelete(): Promise<void> {
-    if (!activeSlot) return;
+    if (!actionSlot) return;
+    const { slotId } = actionSlot;
     deleting = true;
-    const ok = await callBackendVoid('PIVService', 'DeleteCertificate', activeSlot.slotId);
+    const ok = await callBackendVoid('PIVService', 'DeleteCertificate', slotId);
     deleting = false;
     showDeleteConfirm = false;
 
     if (ok) {
-      addNotification('info', `Slot ${activeSlot.slotId} cleared`);
+      addNotification('info', `Slot ${slotId} cleared`);
       await loadSlots();
     } else {
-      addNotification('error', `Failed to delete key from slot ${activeSlot.slotId}`);
+      addNotification('error', `Failed to delete key from slot ${slotId}`);
     }
   }
 
   function openImportModal(slot: PIVSlot): void {
-    activeSlot = slot;
+    actionSlot = slot;
     importCertPEM = '';
     showImportCertModal = true;
   }
 
   async function handleImportCertificate(): Promise<void> {
-    if (!activeSlot || !importCertPEM.trim()) return;
+    if (!actionSlot || !importCertPEM.trim()) return;
+    const { slotId } = actionSlot;
     importing = true;
-    const ok = await callBackendVoid('PIVService', 'ImportCertificate', activeSlot.slotId, importCertPEM);
+    const ok = await callBackendVoid('PIVService', 'ImportCertificate', slotId, importCertPEM);
     importing = false;
 
     if (ok) {
       showImportCertModal = false;
       importCertPEM = '';
-      addNotification('success', `Certificate imported into slot ${activeSlot.slotId}`);
+      addNotification('success', `Certificate imported into slot ${slotId}`);
       await loadSlots();
     } else {
-      addNotification('error', `Failed to import certificate into slot ${activeSlot.slotId}`);
+      addNotification('error', `Failed to import certificate into slot ${slotId}`);
     }
   }
 
@@ -614,7 +643,7 @@
   <!-- Delete confirm modal -->
   <Modal bind:open={showDeleteConfirm} title="Delete Key and Certificate?" maxWidth="400px">
     <p class="text-body-medium">
-      This will permanently delete the key and certificate from slot <strong>{activeSlot?.slotId}</strong>.
+      This will permanently delete the key and certificate from slot <strong>{actionSlot?.slotId}</strong>.
       This action cannot be undone.
     </p>
     <svelte:fragment slot="actions">
@@ -627,7 +656,7 @@
   <Modal bind:open={showImportCertModal} title="Import Certificate" maxWidth="560px">
     <div class="import-cert-form">
       <p class="text-body-medium">
-        Paste a PEM-encoded certificate below. The certificate must match the key pair in slot <strong>{activeSlot?.slotId}</strong>.
+        Paste a PEM-encoded certificate below. The certificate must match the key pair in slot <strong>{actionSlot?.slotId}</strong>.
       </p>
       <textarea
         class="pem-textarea text-body-small font-mono"
@@ -650,7 +679,7 @@
   <Modal bind:open={showCSRResult} title="Certificate Signing Request" maxWidth="560px">
     <div class="csr-result">
       <p class="text-body-medium">
-        CSR generated for slot <strong>{activeSlot?.slotId}</strong>. Copy the PEM below and submit it to your certificate authority.
+        CSR generated for slot <strong>{csrSlotId}</strong>. Copy the PEM below and submit it to your certificate authority.
       </p>
       <pre class="csr-pem text-body-small font-mono">{csrPEM}</pre>
     </div>
