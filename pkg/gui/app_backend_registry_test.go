@@ -577,6 +577,8 @@ func TestApp_PKCS11TokenGone_TakesDownRegistrations(t *testing.T) {
 			_, err = xkmssdk.GetBackend("pkcs11")
 			assert.Equal(t, tt.wantBackend, err == nil)
 			assert.Equal(t, tt.wantBackend, !last.closed)
+			_, recorded := services.PIVRegisteredToken(app.pivService)
+			assert.Equal(t, tt.wantBackend, recorded, "the token recorded for the backend")
 			assert.Equal(t, tt.wantBackend, app.tokenCerts.of(keys) != nil, "certificates bound to the keys")
 			for name, want := range tt.wantPIV {
 				assert.Equal(t, want, slotHasCert(t, name, xkmssdk.PIVSlotAuthentication), "PIV store %s", name)
@@ -603,6 +605,8 @@ func TestApp_EmbeddedServiceReset_ForgetsPKCS11BackendOwner(t *testing.T) {
 
 	assert.True(t, (*providers)[0].closed)
 	assert.Nil(t, app.pkcs11BackendOwner)
+	_, recorded := services.PIVRegisteredToken(app.pivService)
+	assert.False(t, recorded, "the token recorded for the closed backend")
 	assert.Nil(t, app.tokenCerts.of(keys), "certificates bound to the closed keys")
 
 	// The backend of the new service, which no connection registered.

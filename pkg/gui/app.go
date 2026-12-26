@@ -2301,6 +2301,7 @@ func (a *App) claimPKCS11PIVStores(token pkcs11Token) {
 func (a *App) releasePKCS11Token(token pkcs11Token) {
 	if a.pkcs11BackendOwner != nil && *a.pkcs11BackendOwner == token {
 		a.pkcs11BackendOwner = nil
+		services.SetPIVRegisteredToken(a.pivService, nil)
 		// The binding is of the keys that go away here, so of this token too.
 		a.tokenCerts.bind(nil, nil)
 		backend, err := xkmssdk.GetBackend(pkcs11BackendName)
