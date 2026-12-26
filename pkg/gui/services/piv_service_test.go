@@ -1865,12 +1865,52 @@ func TestPIVService_ListSlots_LocalReadError(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, slots, 5, "a list that was read and is empty gives the empty slots")
 
+	// The manager stays, and only the listing of its store fails.
+	cause := errors.New("storage is locked")
 	xkms.XKMSResetPIV()
+	require.NoError(t, xkms.InitializePIV(&xkms.PIVManagerConfig{
+		Stores: map[string]xkms.PIVCertificateStorage{"software": unlistablePIVStore{err: cause}},
+	}))
 	slots, err = svc.GetSlots()
-	require.Error(t, err)
+	require.ErrorIs(t, err, cause)
 	assert.Contains(t, err.Error(), "cannot read the PIV slots")
-	assert.NotNil(t, errors.Unwrap(err), "the error must hold its cause")
 	assert.Nil(t, slots)
+}
+
+// unlistablePIVStore is a certificate store whose slots cannot be listed.
+type unlistablePIVStore struct {
+	xkms.PIVCertificateStorage
+	err error
+}
+
+func (s unlistablePIVStore) List() ([]xkms.PIVSlotInfo, error) { return nil, s.err }
+
+// Close does nothing: the store holds nothing.
+func (unlistablePIVStore) Close() error { return nil }
+
+// The PIV page offers both on an empty slot F9, so the service must take both.
+func TestPIVService_AttestationSlot_GenerateAndImport(t *testing.T) {
+	for name, write := range map[string]func(svc *PIVService) error{
+		"import": func(svc *PIVService) error {
+			return svc.ImportCertificate("F9", generatePIVCertPEM(t, "attestation"))
+		},
+		"generation": func(svc *PIVService) error {
+			_, err := svc.GenerateKeyAdvanced(PIVGenerateOptions{Slot: "F9", Algorithm: "ECCP256", Subject: "attestation"})
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			initTestPIVManager(t)
+			svc := NewPIVService(nil, "software")
+			svc.SetLocalEnabled(true)
+			svc.SetContext(context.Background())
+
+			require.NoError(t, write(svc))
+			cert, err := svc.GetCertificate("F9")
+			require.NoError(t, err)
+			assert.Contains(t, cert.Subject, "attestation")
+		})
+	}
 }
 
 func TestPIVService_LocalGetSlots_DegradedMode(t *testing.T) {
