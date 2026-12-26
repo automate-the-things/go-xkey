@@ -500,8 +500,11 @@ describe('PIV view dialogs over a new load of the slots', () => {
     expect(piv.GetSlots).not.toHaveBeenCalled();
     expect(view.queryByTestId('piv-slot-action-9A')).not.toBeInTheDocument();
 
+    // The mock of these calls does not keep the choice, so the service says it.
+    piv.GetBackend.mockResolvedValue('token-b');
     last.resolve();
     await waitFor(() => expect(view.getByTestId('piv-slot-action-9A')).toBeInTheDocument());
+    expect(view.getByRole('button', { name: 'token-b' })).toHaveClass('active');
     expect(piv.GetSlots).toHaveBeenCalledTimes(1);
   });
 
