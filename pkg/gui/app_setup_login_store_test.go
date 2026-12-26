@@ -19,6 +19,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -107,8 +108,17 @@ func TestApp_FirstStart_BarrierCreationFails(t *testing.T) {
 		}
 		return app.openStore(dir)
 	})
-	_, err := applyPersonal(app)
-	require.ErrorIs(t, err, errOnboardingSave)
+	res, err := applyPersonal(app)
+	require.NoError(t, err)
+	assert.False(t, res.SetupComplete)
+	assert.Contains(t, strings.Join(res.Errors, "\n"), errOnboardingSave.Error())
+	assert.True(t, setAside)
+	requireKeptLogin(t, app)
+
+	setAside = false
+	res, err = provision(app)
+	require.NoError(t, err)
+	assert.False(t, res.Success)
 	assert.True(t, setAside)
 	requireKeptLogin(t, app)
 

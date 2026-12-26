@@ -1081,9 +1081,34 @@ const (
 // state is unknown.
 const ownLockErrorText = "lock held by current process"
 
-// prepareStorage makes the barrier's storage in the data directory when only
+// checkStorage returns the error for a data directory that the storage engine
+// refuses for the entries in it, and changes nothing. Setup calls it before it
+// touches the TPM.
+func (s *BarrierService) checkStorage() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dir, err := s.barrierDir()
+	if err != nil {
+		return err
+	}
+	return xhome.CheckStorage(dir, s.engineOpener(dir))
+}
+
+// engineOpener returns a function that opens the storage engine on dir, which
+// makes its storage there, and closes it again. The caller holds s.mu.
+func (s *BarrierService) engineOpener(dir string) func() error {
+	return func() error {
+		base, err := s.createBaseBackend(dir)
+		if err != nil {
+			return err
+		}
+		return base.Close()
+	}
+}
+
+// prepareStorage makes the barrier's storage in the data directory, also when
 // the login store is there, and returns the error for a directory with other
-// entries in it. Setup calls it before it writes anything.
+// entries in it. Setup calls it before it writes a PIN.
 func (s *BarrierService) prepareStorage() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1099,13 +1124,7 @@ func (s *BarrierService) prepareStorage() error {
 // own use of it: a barrier of this process, for one, can have it open. The
 // caller holds s.mu.
 func (s *BarrierService) makeStorage(dir string) error {
-	open := func() error {
-		base, err := s.createBaseBackend(dir)
-		if err != nil {
-			return err
-		}
-		return base.Close()
-	}
+	open := s.engineOpener(dir)
 	moved := func() error { return xhome.MakeStorage(dir, open) }
 
 	err := open()

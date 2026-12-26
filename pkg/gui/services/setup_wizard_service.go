@@ -844,7 +844,7 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 	// A data directory that cannot hold the barrier stops the setup before
 	// anything is made. That of a volume is looked at once the volume is there.
 	if !choices.wantsVolume() {
-		if err := s.prepareBarrierStorage(); err != nil {
+		if err := s.checkBarrierStorage(); err != nil {
 			return nil, err
 		}
 	}
@@ -1455,13 +1455,27 @@ func (s *SetupWizardService) initBarrier(
 	}
 }
 
+// checkBarrierStorage refuses a data directory that prepareBarrierStorage would
+// refuse, and changes nothing.
+func (s *SetupWizardService) checkBarrierStorage() error {
+	if s.barrierSvc == nil {
+		return nil
+	}
+	return barrierStorageError(s.barrierSvc.checkStorage())
+}
+
 // prepareBarrierStorage makes the data directory the barrier's storage, also
 // when it holds the login store, and refuses one that holds anything else.
 func (s *SetupWizardService) prepareBarrierStorage() error {
 	if s.barrierSvc == nil {
 		return nil
 	}
-	if err := s.barrierSvc.prepareStorage(); err != nil {
+	return barrierStorageError(s.barrierSvc.prepareStorage())
+}
+
+// barrierStorageError says what err, when there is one, means for setup.
+func barrierStorageError(err error) error {
+	if err != nil {
 		return &WrappedError{Msg: "setup_wizard: the data directory cannot be used for built-in encryption", Err: err}
 	}
 	return nil
@@ -1726,7 +1740,7 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 
 	// A data directory that cannot hold the barrier stops the setup before
 	// anything is made.
-	if err := s.prepareBarrierStorage(); err != nil {
+	if err := s.checkBarrierStorage(); err != nil {
 		return nil, err
 	}
 
@@ -1739,7 +1753,13 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 		return nil, err
 	}
 
-	// Step 3: Configure SO PIN.
+	// Step 3: Configure SO PIN. The PIN can be stored in the data directory,
+	// which must be the barrier's storage by then.
+	if err := s.prepareBarrierStorage(); err != nil {
+		result.Errors = append(result.Errors, err.Error())
+		result.Success = false
+		return result, nil
+	}
 	s.emitSOProvisioningProgress(3, "Configuring SO PIN")
 	soPINSet, soPINDeferred := false, false
 	if s.pinSvc != nil {

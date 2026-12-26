@@ -134,6 +134,21 @@ func MakeStorage(dataDir string, open func() error) (err error) {
 	return open()
 }
 
+// CheckStorage returns the ForeignEntriesError that MakeStorage would return
+// for dataDir, and moves nothing. open is called only when dataDir holds more
+// than the login store, so no storage is made in a directory without entries of
+// others. Any other failure is left to MakeStorage.
+func CheckStorage(dataDir string, open func() error) error {
+	_, others, err := listDataDir(dataDir)
+	if err != nil || len(others) == 0 {
+		return nil
+	}
+	if refusal := open(); IsForeignDirError(refusal) {
+		return &ForeignEntriesError{Dir: dataDir, Entries: others, Err: refusal}
+	}
+	return nil
+}
+
 // RestoreLoginStore puts a login store back that a stopped MakeStorage left
 // beside dataDir. It runs at each start, before a store in dataDir is opened.
 // It changes nothing when dataDir has a login store or none was set aside.

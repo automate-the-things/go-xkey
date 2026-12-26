@@ -114,6 +114,25 @@ func TestMakeStorage_OtherEntries(t *testing.T) {
 	assertLoginInPlace(t, dir)
 }
 
+func TestCheckStorage(t *testing.T) {
+	dir := newLoginDataDir(t)
+	calls := 0
+	open := openEngine(dir, &calls)
+	require.NoError(t, CheckStorage(filepath.Join(dir, "missing"), open))
+	require.NoError(t, CheckStorage(dir, open))
+	assert.Zero(t, calls, "nothing is made beside the login store")
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "notes.txt"), nil, 0600))
+	var foreign *ForeignEntriesError
+	require.ErrorAs(t, CheckStorage(dir, open), &foreign)
+	assert.Equal(t, []string{"notes.txt"}, foreign.Entries)
+	assertLoginInPlace(t, dir)
+
+	require.NoError(t, os.Rename(filepath.Join(dir, "notes.txt"), dir+".notes"))
+	require.NoError(t, MakeStorage(dir, open))
+	require.NoError(t, CheckStorage(dir, open), "the engine opens its own storage")
+}
+
 // A login store that is a file or a symlink is an entry like any other.
 func TestMakeStorage_LoginStoreNotADirectory(t *testing.T) {
 	dir := t.TempDir()
