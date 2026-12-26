@@ -492,6 +492,9 @@ func TestTrustBootstrap_ConfigFileSPKI(t *testing.T) {
 // TestTrustBootstrap_ConfigFileNoise: the handshake completes only with the
 // address and the static key of the server, and both come from the file.
 func TestTrustBootstrap_ConfigFileNoise(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	addr, serverKey := startNoiseServer(t, newTestCertificatePEM(t, "Noise Config CA"))
 
 	storeDir := filepath.Join(t.TempDir(), "trust")
@@ -514,6 +517,9 @@ func TestTrustBootstrap_ConfigFileNoise(t *testing.T) {
 // the source is the server of the one that returned the bundle, also when
 // another method was tried first.
 func TestTrustBootstrap_SourceOfTheMethodThatSucceeded(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	noiseAddr, noiseKey := startNoiseServer(t, newTestCertificatePEM(t, "Noise Source CA"))
 	serverURL := startBundleServer(t, newTestCertificatePEM(t, "Direct Source CA"))
 	closedAddr, _ := startCountingListener(t)
@@ -629,6 +635,9 @@ func startTLSAServer(t *testing.T, digest []byte) string {
 // identity in the file ends the bootstrap. The direct method, which would
 // accept the same server, is not tried, and the store keeps its content.
 func TestTrustBootstrap_IdentityMismatchStops(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	bundle := newTestCertificatePEM(t, "Mismatch CA")
 	serverURL := startBundleServer(t, bundle)
 	noiseAddr, _ := startNoiseServer(t, bundle)
