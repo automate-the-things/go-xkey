@@ -151,6 +151,96 @@ describe('SetupWizard after SO provisioning', () => {
   });
 });
 
+describe('SetupWizard outcomes', () => {
+  const failed = { success: false, errors: ['first failure', 'second failure'], warnings: [], setup_complete: false };
+  const provisioned = { success: true, errors: [], warnings: [], setup_complete: false };
+  const done = { success: true, errors: [], warnings: [], setup_complete: true };
+
+  /** Apply Provisioning on the summary step, with this backend method. */
+  async function provision(ApplySOProvisioning: ReturnType<typeof vi.fn>) {
+    const wizard = Object.assign(installMock(), { ApplySOProvisioning });
+    const complete = vi.fn();
+    const view = render(SetupWizard, { props: { mode: 'so_provisioning' }, events: { complete } });
+    await waitFor(() => expect(get(wizardState).probe).toBeTruthy());
+    setDeploymentMode('enterprise');
+    setChoice('so_pin', '11223344');
+    navigateStep(6);
+    await fireEvent.click(await view.findByRole('button', { name: 'Apply Provisioning' }));
+    await waitFor(() => expect(wizard.ApplySOProvisioning).toHaveBeenCalledTimes(1));
+    expect(wizard.ApplySOProvisioning.mock.calls[0][0]).toMatchObject({ so_pin: '11223344' });
+    return { view, complete };
+  }
+
+  /** Complete Onboarding on the last step, with this backend method. */
+  async function onboard(ApplyUserOnboarding: ReturnType<typeof vi.fn>) {
+    const wizard = Object.assign(installMock(), {
+      GetPolicy: vi.fn().mockResolvedValue({}),
+      ApplyUserOnboarding,
+    });
+    const complete = vi.fn();
+    const view = render(SetupWizard, { props: { mode: 'user_onboarding' }, events: { complete } });
+    await waitFor(() => expect(get(wizardState).probe).toBeTruthy());
+    await fireEvent.click(await view.findByRole('button', { name: 'Begin Onboarding' }));
+    await fireEvent.input(await view.findByLabelText('Security Officer PIN'), { target: { value: '11223344' } });
+    await fireEvent.input(view.getByLabelText('New User PIN'), { target: { value: '55667788' } });
+    await fireEvent.input(view.getByLabelText('Confirm User PIN'), { target: { value: '55667788' } });
+    await fireEvent.click(view.getByRole('button', { name: 'Next' }));
+    await fireEvent.click(await view.findByRole('button', { name: 'Complete Onboarding' }));
+    await waitFor(() => expect(wizard.ApplyUserOnboarding).toHaveBeenCalledTimes(1));
+    expect(wizard.ApplyUserOnboarding.mock.calls[0][0]).toMatchObject({ so_pin: '11223344', user_pin: '55667788' });
+    return { view, complete };
+  }
+
+  it('provisioning: shows completion on success', async () => {
+    const { view } = await provision(vi.fn().mockResolvedValue(provisioned));
+    expect(await view.findByRole('heading', { name: 'Provisioning Complete!' })).toBeInTheDocument();
+    expect(view.getByRole('button', { name: 'Continue to User Onboarding' })).toBeInTheDocument();
+    expect(view.queryByRole('heading', { name: 'Errors' })).not.toBeInTheDocument();
+  });
+
+  it('provisioning: lists the errors of an unsuccessful result', async () => {
+    const { view, complete } = await provision(vi.fn().mockResolvedValue(failed));
+    expect(await view.findByRole('heading', { name: 'Provisioning Not Complete' })).toBeInTheDocument();
+    expect(view.getByText('first failure')).toBeInTheDocument();
+    expect(view.getByText('second failure')).toBeInTheDocument();
+    expect(view.queryByRole('button', { name: 'Continue to User Onboarding' })).not.toBeInTheDocument();
+    expect(complete).not.toHaveBeenCalled();
+  });
+
+  it('provisioning: shows the error of a rejected call', async () => {
+    const { view, complete } = await provision(vi.fn().mockRejectedValue(new Error(provisionError)));
+    expect(await view.findByText(provisionError)).toBeInTheDocument();
+    expect(view.queryByRole('heading', { name: /^Provisioning (Not )?Complete/ })).not.toBeInTheDocument();
+    expect(await view.findByRole('button', { name: 'Apply Provisioning' })).toBeEnabled();
+    expect(complete).not.toHaveBeenCalled();
+  });
+
+  it('onboarding: shows completion on success', async () => {
+    const { view, complete } = await onboard(vi.fn().mockResolvedValue(done));
+    expect(await view.findByRole('heading', { name: 'Onboarding Complete!' })).toBeInTheDocument();
+    expect(view.queryByRole('heading', { name: 'Errors' })).not.toBeInTheDocument();
+    await fireEvent.click(view.getByRole('button', { name: 'Get Started' }));
+    expect(complete).toHaveBeenCalledTimes(1);
+  });
+
+  it('onboarding: lists the errors of an unsuccessful result', async () => {
+    const { view, complete } = await onboard(vi.fn().mockResolvedValue(failed));
+    expect(await view.findByRole('heading', { name: 'Onboarding Not Complete' })).toBeInTheDocument();
+    expect(view.getByText('first failure')).toBeInTheDocument();
+    expect(view.getByText('second failure')).toBeInTheDocument();
+    expect(view.queryByRole('button', { name: 'Get Started' })).not.toBeInTheDocument();
+    expect(complete).not.toHaveBeenCalled();
+  });
+
+  it('onboarding: shows the error of a rejected call', async () => {
+    const { view, complete } = await onboard(vi.fn().mockRejectedValue(new Error('no connection')));
+    expect(await view.findByText('no connection')).toBeInTheDocument();
+    expect(view.queryByRole('heading', { name: /^Onboarding (Not )?Complete/ })).not.toBeInTheDocument();
+    expect(await view.findByRole('button', { name: 'Complete Onboarding' })).toBeEnabled();
+    expect(complete).not.toHaveBeenCalled();
+  });
+});
+
 describe('SetupWizard password confirmations', () => {
   const noHardware: Partial<EnvironmentProbe> = {
     tpm_available: false,
