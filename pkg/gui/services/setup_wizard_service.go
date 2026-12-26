@@ -841,6 +841,14 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 		return nil, err
 	}
 
+	// A data directory that cannot hold the barrier stops the setup before
+	// anything is made. That of a volume is looked at once the volume is there.
+	if !choices.wantsVolume() {
+		if err := s.prepareBarrierStorage(); err != nil {
+			return nil, err
+		}
+	}
+
 	// Steps 1-2: Provision TPM keys (EK, Shared SRK, IAK, IDevID), then
 	// initialize the Platform Key Store (creates the Platform SRK). This runs
 	// before any xkey state is written: when a TPM is present and provisioning
@@ -1447,6 +1455,18 @@ func (s *SetupWizardService) initBarrier(
 	}
 }
 
+// prepareBarrierStorage makes the data directory the barrier's storage, also
+// when it holds the login store, and refuses one that holds anything else.
+func (s *SetupWizardService) prepareBarrierStorage() error {
+	if s.barrierSvc == nil {
+		return nil
+	}
+	if err := s.barrierSvc.prepareStorage(); err != nil {
+		return &WrappedError{Msg: "setup_wizard: the data directory cannot be used for built-in encryption", Err: err}
+	}
+	return nil
+}
+
 // findBarrier points the barrier service at the storage of this run and
 // reports whether a barrier exists there. An error means that the storage
 // could not be asked; setup must then write no PIN, because a barrier with
@@ -1468,6 +1488,9 @@ func (s *SetupWizardService) findBarrier(choices *SetupChoices) (bool, error) {
 				return xkms.NewFileStorageBackend(mountPoint)
 			})
 		}
+	}
+	if err := s.prepareBarrierStorage(); err != nil {
+		return false, err
 	}
 	dir, err := s.barrierSvc.lookUpRootKey()
 	if err != nil {
@@ -1698,6 +1721,12 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 	// Open the storage of an earlier run first: the volume is mounted over the
 	// xKey home, and all that is written while it is locked is hidden later.
 	if _, err := s.openExistingStorage(choices); err != nil {
+		return nil, err
+	}
+
+	// A data directory that cannot hold the barrier stops the setup before
+	// anything is made.
+	if err := s.prepareBarrierStorage(); err != nil {
 		return nil, err
 	}
 
