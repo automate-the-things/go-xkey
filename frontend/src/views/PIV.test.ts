@@ -251,8 +251,28 @@ describe('PIV view slots that cannot be read', () => {
     await waitFor(() => expect(view.getByTestId('piv-slot-action-9C')).toHaveTextContent('Generate Key'));
     expect(view.queryByTestId('piv-slot-action-F9')).not.toBeInTheDocument();
     expect(view.queryByRole('alert')).not.toBeInTheDocument();
-    // The slot that holds a key is not offered as an empty one.
+    // The slot that holds a key is not offered as an empty one, but takes a certificate.
     expect(view.queryByTestId('piv-slot-action-9A')).not.toBeInTheDocument();
+    await fireEvent.click(view.getByTestId('action-menu-kebab'));
+    await waitFor(() => expect(view.getByTestId('piv-action-import-cert')).toBeInTheDocument());
+    await fireEvent.click(view.getByTestId('piv-action-import-cert'));
+    await fireEvent.input(await view.findByLabelText('Certificate PEM'), { target: { value: 'pem-text' } });
+    await fireEvent.click(view.getByRole('button', { name: 'Import' }));
+    expect(piv.ImportCertificate).toHaveBeenCalledWith('9A', 'pem-text');
+  });
+
+  it('offers a generation and an import on a reported empty slot F9', async () => {
+    const { piv } = installMock('software', ['software']);
+    piv.GetSlots.mockResolvedValue([slot('9a', false), slot('f9', false)]);
+    const view = await openPage(piv, 'software');
+    await waitFor(() => expect(view.getByTestId('piv-slot-action-F9')).toHaveTextContent('Generate Key'));
+    expect(view.queryByTestId('piv-slot-import-9A')).not.toBeInTheDocument();
+
+    await fireEvent.click(view.getByTestId('piv-slot-import-F9'));
+    await fireEvent.input(await view.findByLabelText('Certificate PEM'), { target: { value: 'pem-text' } });
+    expect(view.queryByTestId('piv-generate-dialog')).not.toBeInTheDocument();
+    await fireEvent.click(view.getByRole('button', { name: 'Import' }));
+    expect(piv.ImportCertificate).toHaveBeenCalledWith('F9', 'pem-text');
   });
 
   it('offers nothing while the slots are being read', async () => {
@@ -317,6 +337,7 @@ describe('PIV view slots that the selected backend did not report', () => {
     for (const id of ['9A', '9C', '9D', '9E', 'F9']) {
       expect(view.getByTestId(`piv-slot-card-${id}`)).toBeInTheDocument();
       expect(view.queryByTestId(`piv-slot-action-${id}`)).not.toBeInTheDocument();
+      expect(view.queryByTestId(`piv-slot-import-${id}`)).not.toBeInTheDocument();
     }
     expect(view.queryByText('Empty slot')).not.toBeInTheDocument();
     expect(view.queryByTestId('action-menu-kebab')).not.toBeInTheDocument();

@@ -603,10 +603,10 @@
                 <span class="text-body-medium slot-empty-text">Empty slot</span>
                 <!-- svelte-ignore a11y-click-events-have-key-events -->
                 <div on:click|stopPropagation role="none">
+                  <Button variant="outline" size="sm" icon={mdiPlus} on:click={() => openGenerateDialog(slot)} data-testid="piv-slot-action-{slot.slotId}">Generate Key</Button>
                   {#if slot.slotId === 'F9'}
-                    <Button variant="outline" size="sm" icon={mdiPlus} on:click={() => openGenerateDialog(slot)} data-testid="piv-slot-action-{slot.slotId}">Import Certificate</Button>
-                  {:else}
-                    <Button variant="outline" size="sm" icon={mdiPlus} on:click={() => openGenerateDialog(slot)} data-testid="piv-slot-action-{slot.slotId}">Generate Key</Button>
+                    <!-- The attestation certificate can come from elsewhere -->
+                    <Button variant="outline" size="sm" icon={mdiImport} on:click={() => openImportModal(slot)} data-testid="piv-slot-import-{slot.slotId}">Import Certificate</Button>
                   {/if}
                 </div>
               </div>
