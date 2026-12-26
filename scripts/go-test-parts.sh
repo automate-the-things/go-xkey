@@ -36,8 +36,8 @@ SPLIT='pkg/gui/services cmd/xkey/cmd'
 patterns() {
   PATTERNS=()
   case /$1 in
-    */pkg/gui/services) PATTERNS=('^Test[A-E]' '^Test[F-O]' '^TestP') ;;
-    */cmd/xkey/cmd) PATTERNS=('^Test[A-F]' '^Test[G-P]' '^TestR') ;;
+    */pkg/gui/services) PATTERNS=('^Test[A-E]' '^Test[F-O]' '^TestSe') ;;
+    */cmd/xkey/cmd) PATTERNS=('^Test[A-FP]' '^Test[G-MS-Z]' '^Test(N|Run[PT])') ;;
   esac
 }
 
