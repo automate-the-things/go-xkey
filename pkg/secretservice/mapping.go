@@ -15,6 +15,7 @@ package secretservice
 
 import (
 	"encoding/hex"
+	"maps"
 	"strconv"
 	"strings"
 
@@ -33,15 +34,21 @@ func NewPathMapper(config *ServiceConfig) *PathMapper {
 	return &PathMapper{config: config}
 }
 
-// CollectionPathFromFolder returns the D-Bus object path for a folder.
+// encodedPathPrefix starts the object path of a folder whose name cannot be
+// used as it is: such a collection is collection/_/_<encoded name>. The extra
+// path level keeps these paths apart from collection/<name>, whatever name
+// is. The second "_" keeps them apart from the items of a folder that is
+// itself called "_", whose last element is always plain hex.
+const encodedPathPrefix = CollectionPathPrefix + "_/_"
+
+// CollectionPathFromFolder returns the D-Bus object path for a folder. Two
+// folders never share a path, whatever CollectionFolderMap holds:
 //
-// The default collection's folder (and the root folder "", when nothing else
-// is configured) is collection/default, and a folder named by
-// CollectionFolderMap is collection/<name>. Every other folder name is
-// encoded with encodePathElement, so the path is always a valid D-Bus object
-// path and two folders never share one. A folder whose encoded name is
-// already taken by one of those fixed names (a folder that is itself called
-// "login", say) has its leading characters escaped too.
+//   - the folder of the default collection is collection/default;
+//   - a folder named by CollectionFolderMap is collection/<name>;
+//   - a folder whose own name is a valid path element is collection/<folder>,
+//     unless one of the names above already takes that path;
+//   - every other folder is encoded, below encodedPathPrefix.
 func (m *PathMapper) CollectionPathFromFolder(folderPath string) dbus.ObjectPath {
 	if folderPath == m.config.DefaultCollectionFolder {
 		return dbus.ObjectPath(CollectionPathPrefix + DefaultCollection)
@@ -49,11 +56,10 @@ func (m *PathMapper) CollectionPathFromFolder(folderPath string) dbus.ObjectPath
 	if name, ok := m.mappedName(folderPath); ok {
 		return dbus.ObjectPath(CollectionPathPrefix + name)
 	}
-	encoded := encodePathElement(folderPath, 0)
-	for escaped := 1; m.isFixedName(encoded) && escaped <= len(folderPath); escaped++ {
-		encoded = encodePathElement(folderPath, escaped)
+	if isPathElement(folderPath) && !m.isFixedName(folderPath) {
+		return dbus.ObjectPath(CollectionPathPrefix + folderPath)
 	}
-	return dbus.ObjectPath(CollectionPathPrefix + encoded)
+	return dbus.ObjectPath(encodedPathPrefix + encodePathElement(folderPath))
 }
 
 // FolderFromCollectionPath returns the folder path for a collection D-Bus
@@ -72,24 +78,29 @@ func (m *PathMapper) FolderFromCollectionPath(path dbus.ObjectPath) string {
 }
 
 // folderForCollectionPath is FolderFromCollectionPath with an explicit
-// answer to whether path addresses a collection.
+// answer to whether path can address a collection. It does not look whether
+// the folder exists.
 func (m *PathMapper) folderForCollectionPath(path dbus.ObjectPath) (string, bool) {
 	if alias, ok := strings.CutPrefix(string(path), AliasPathPrefix); ok {
 		return m.FolderFromAlias(alias), isPathElement(alias)
 	}
 
-	name, ok := strings.CutPrefix(string(path), CollectionPathPrefix)
-	if !ok {
-		return "", false
+	var folder string
+	if encoded, ok := strings.CutPrefix(string(path), encodedPathPrefix); ok {
+		if folder, ok = decodePathElement(encoded); !ok {
+			return "", false
+		}
+	} else {
+		name, ok := strings.CutPrefix(string(path), CollectionPathPrefix)
+		if !ok || !isPathElement(name) {
+			return "", false
+		}
+		if m.isFixedName(name) {
+			return m.FolderFromAlias(name), true
+		}
+		folder = name
 	}
-	if m.isFixedName(name) {
-		return m.FolderFromAlias(name), true
-	}
-	folder, ok := decodePathElement(name)
-	if !ok || m.CollectionPathFromFolder(folder) != path {
-		return "", false
-	}
-	return folder, true
+	return folder, m.CollectionPathFromFolder(folder) == path
 }
 
 // isFixedName reports whether name is a collection path element with a fixed
@@ -117,11 +128,11 @@ func (m *PathMapper) mappedName(folderPath string) (string, bool) {
 	return found, found != ""
 }
 
-// AliasPath returns the D-Bus object path of a collection alias. Clients
+// aliasPath returns the D-Bus object path of a collection alias. Clients
 // build this path themselves by appending the alias to AliasPathPrefix, so
 // it is never encoded: an alias that is not a valid path element has no
 // object path, and ok is false.
-func (m *PathMapper) AliasPath(alias string) (path dbus.ObjectPath, ok bool) {
+func (m *PathMapper) aliasPath(alias string) (path dbus.ObjectPath, ok bool) {
 	if !isPathElement(alias) {
 		return "", false
 	}
@@ -145,18 +156,13 @@ func isPathElement(name string) bool {
 	return name != ""
 }
 
-// encodePathElement encodes name as one element of a D-Bus object path:
-// ASCII letters and digits stand for themselves and every other byte, "_"
-// included, becomes "_" and two lower-case hex digits. The first escaped
-// bytes are written in the hex form whatever they are. The empty name is
-// "_", which no other name encodes to.
-func encodePathElement(name string, escaped int) string {
-	if name == "" {
-		return "_"
-	}
+// encodePathElement encodes name with the characters of a D-Bus object path
+// element: ASCII letters and digits stand for themselves and every other
+// byte, "_" included, becomes "_" and two lower-case hex digits.
+func encodePathElement(name string) string {
 	var b strings.Builder
 	for i := range len(name) {
-		if i >= escaped && isPathElementByte(name[i]) {
+		if isPathElementByte(name[i]) {
 			b.WriteByte(name[i])
 			continue
 		}
@@ -166,12 +172,9 @@ func encodePathElement(name string, escaped int) string {
 	return b.String()
 }
 
-// decodePathElement reverses encodePathElement. ok is false when encoded is
-// not something encodePathElement can produce.
+// decodePathElement reverses encodePathElement. ok is false when encoded has
+// an incomplete or invalid escape.
 func decodePathElement(encoded string) (name string, ok bool) {
-	if encoded == "_" {
-		return "", true
-	}
 	var b strings.Builder
 	for i := 0; i < len(encoded); i++ {
 		if isPathElementByte(encoded[i]) {
@@ -188,7 +191,7 @@ func decodePathElement(encoded string) (name string, ok bool) {
 		b.Write(decoded)
 		i += 2
 	}
-	return b.String(), encoded != ""
+	return b.String(), true
 }
 
 // FolderFromAlias returns the folder path for a collection alias.
@@ -281,9 +284,20 @@ func ItemAttributesFromPassword(pw *xkms.StaticPassword) ItemAttributes {
 		attrs["url"] = pw.URL
 	}
 	attrs["xdg:schema"] = "org.freedesktop.Secret.Generic"
-	for k, v := range pw.Attributes {
-		attrs[k] = v
-	}
+	maps.Copy(attrs, explicitAttributes(pw))
+	return attrs
+}
+
+// serviceNameKey is the key in a stored entry's Attributes that holds the
+// name itemServiceName returns, for an entry whose Name and Title no longer
+// give it. D-Bus strings hold no NUL, so no client can set or see the key.
+const serviceNameKey = "\x00service"
+
+// explicitAttributes returns a copy of the attributes a client gave the
+// entry, without the one the daemon keeps for itself.
+func explicitAttributes(pw *xkms.StaticPassword) map[string]string {
+	attrs := maps.Clone(pw.Attributes)
+	delete(attrs, serviceNameKey)
 	return attrs
 }
 
@@ -299,6 +313,9 @@ func storedItemName(label string, n int) string {
 // itemServiceName returns the "service" attribute derived for pw: its name,
 // without the number storedItemName added to it.
 func itemServiceName(pw *xkms.StaticPassword) string {
+	if name, ok := pw.Attributes[serviceNameKey]; ok {
+		return name
+	}
 	if number, ok := strings.CutPrefix(pw.Name, pw.Title+" ("); ok && pw.Title != "" {
 		n, err := strconv.Atoi(strings.TrimSuffix(number, ")"))
 		if err == nil && n > 1 && pw.Name == storedItemName(pw.Title, n) {

@@ -619,6 +619,7 @@ func TestDaemon_ReadWriteAlias(t *testing.T) {
 	})
 
 	t.Run("set_alias_on_a_store_without_alias_persistence_is_a_no-op", func(t *testing.T) {
+		require.NoError(t, store.CreateFolder("Custom"))
 		collectionPath := daemon.mapper.CollectionPathFromFolder("Custom")
 		dbusErr := daemon.SetAlias("custom", collectionPath)
 
@@ -648,6 +649,7 @@ func TestDaemon_ReadWriteAlias_Persisted(t *testing.T) {
 	daemon, err := NewDaemon(store, newTestBarrier(t), nil, nil)
 	require.NoError(t, err)
 
+	require.NoError(t, store.CreateFolder("Custom"))
 	collectionPath := daemon.mapper.CollectionPathFromFolder("Custom")
 	dbusErr := daemon.SetAlias("custom", collectionPath)
 	require.Nil(t, dbusErr)
@@ -671,10 +673,10 @@ func TestDaemon_CreateCollection(t *testing.T) {
 	})
 
 	t.Run("verify_label_mapping", func(t *testing.T) {
-		// Labels map to folders with the same name, encoded as
-		// a valid D-Bus path element.
+		// Labels map to folders with the same name, encoded as a
+		// valid D-Bus path that no other folder name can have.
 		collectionPath := mapper.CollectionPathFromFolder("Work Passwords")
-		assert.Equal(t, dbus.ObjectPath(CollectionPathPrefix+"Work_20Passwords"), collectionPath)
+		assert.Equal(t, dbus.ObjectPath(CollectionPathPrefix+"_/_Work_20Passwords"), collectionPath)
 	})
 
 	t.Run("verify_default_alias", func(t *testing.T) {
