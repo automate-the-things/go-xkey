@@ -124,6 +124,20 @@ type PolicySection struct {
 	PhoneSyncAllowSecretExport bool `yaml:"phone_sync_allow_secret_export" json:"phone_sync_allow_secret_export" mapstructure:"phone_sync_allow_secret_export"`
 	LockPhoneSyncPolicy        bool `yaml:"lock_phone_sync_policy" json:"lock_phone_sync_policy" mapstructure:"lock_phone_sync_policy"`
 
+	// PhoneAllowTCPTransport permits the TCP phone transport to be enabled in
+	// enterprise mode. It never enables TCP by itself: the operator still opts
+	// in with the config key phone.tcp_transport_enabled or the --enable-tcp
+	// flag. Default false. When LockPhoneTransportPolicy is true, a false value
+	// refuses TCP even with the key or the flag; when it is not locked, a false
+	// value only logs a warning.
+	//
+	// LockPhoneTransportPolicy makes PhoneAllowTCPTransport binding on the key
+	// and the flag. Like every lock here, it counts only from a sealed and
+	// verified policy section. A sealed section that the run cannot verify
+	// refuses TCP, because it may hold this lock (ResolveTCPTransport).
+	PhoneAllowTCPTransport   bool `yaml:"phone_allow_tcp_transport" json:"phone_allow_tcp_transport" mapstructure:"phone_allow_tcp_transport"`
+	LockPhoneTransportPolicy bool `yaml:"lock_phone_transport_policy" json:"lock_phone_transport_policy" mapstructure:"lock_phone_transport_policy"`
+
 	OrganizationName string `yaml:"organization_name" json:"organization_name" mapstructure:"organization_name"`
 	PolicyVersion    int    `yaml:"policy_version" json:"policy_version" mapstructure:"policy_version"`
 
