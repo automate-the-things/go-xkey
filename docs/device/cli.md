@@ -74,8 +74,9 @@ xkey device relay --enable-tcp --allow-sync             # also allow this sessio
 
 TCP is off by default: each example passes `--enable-tcp`, which can be left
 out when the config sets `phone.tcp_transport_enabled: true`. A sealed
-enterprise policy can refuse both (`lock_phone_transport_policy`, see
-[enterprise-mode.md](../configuration/enterprise-mode.md#phone-pairing-and-sync)).
+enterprise policy can refuse both (`lock_phone_transport_policy`), and on a
+sealed host the relay also needs the SO PIN (`--so-pin-stdin` or `XKEY_SO_PIN`;
+see [enterprise-mode.md](../configuration/enterprise-mode.md#phone-pairing-and-sync)).
 
 The built-in default binds loopback only, `127.0.0.1:8444`; a bare `:port`
 binds every interface, so reaching it from the network needs an explicit
