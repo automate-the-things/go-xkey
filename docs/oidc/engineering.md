@@ -385,12 +385,30 @@ together skips discovery for that provider from then on, on both `login` and
 
 ### AWS Session Store
 
-Stores the DPoP private key and refresh token for AWS credential refresh.
+Stores the refresh token and the DPoP key, or a reference to it, for AWS
+credential refresh.
 Barrier-encrypted when `xkey barrier init` has been run, an unencrypted file
 under the xkey data directory with one warning otherwise, or an unencrypted
 store in exactly the directory `--session-store` names when it is explicitly set (directly, or saved on the
 provider). See [architecture.md](architecture.md#where-the-store-lives) and
 [cli.md](cli.md#xkey-oidc-aws) for the full decision.
+
+Three fields of `AWSStoredSession` describe a DPoP key held by hardware:
+
+| Field | Content |
+|---|---|
+| `dpop_key_kind` | `software`, `tpm` or `phone` (`aws.ParseKeyKind`). A session without it is a software session, which carries its key in `dpop_key_pem` |
+| `dpop_key_ref` | The opaque reference that `aws.KeyHolder.RefreshKey` finds the key by |
+| `dpop_key_thumbprint` | The RFC 7638 thumbprint of the public key |
+
+A login with a software key writes none of the three. `awsCLISessionStore.Save`
+refuses a `tpm` or `phone` session that carries `dpop_key_pem` or no reference,
+and a software session that carries a reference or a thumbprint
+(`ErrAWSSessionKeyMaterial`), and a session of an unknown kind. The background
+worker restores the key through `awsSessionProofKey`: an unknown kind is
+`aws.ErrUnknownDPoPKeyKind`, a hardware key that is missing or has another
+thumbprint is `*aws.KeyUnavailableError`, and neither falls back to a software
+key. No holder for `tpm` or `phone` exists yet, so the worker refuses both.
 
 ---
 

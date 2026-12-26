@@ -370,6 +370,16 @@ AWS sessions are stored for refresh token management:
 
 The DPoP key is stored with the session because refresh requests must be signed with the same key that was used for the initial token request.
 
+The session format also has three fields for a DPoP key that is held by hardware. No option of `xkey oidc aws` makes such a key yet.
+
+| Field | Description |
+|---|---|
+| `dpop_key_kind` | What holds the key: `software`, `tpm` or `phone`. A session without this field is a software session, and the refresh stops at any other value |
+| `dpop_key_ref` | The reference the hardware finds the key by |
+| `dpop_key_thumbprint` | The RFC 7638 thumbprint of the public key. A key with another thumbprint is refused |
+
+A `tpm` or `phone` session has these three fields and no `dpop_key_pem`: it never holds a private key.
+
 ---
 
 ## Provider Types

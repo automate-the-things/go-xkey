@@ -178,6 +178,9 @@ func (p *Provider) Thumbprints() []string {
 
 // Thumbprint returns the RFC 7638 thumbprint of a P-256 public key.
 func Thumbprint(key *ecdsa.PublicKey) (string, error) {
+	if key == nil || key.Curve == nil {
+		return "", errors.New("awstest: the key is nil or has no curve")
+	}
 	if key.Curve != elliptic.P256() {
 		return "", fmt.Errorf("awstest: key is on %s, not P-256", key.Params().Name)
 	}
