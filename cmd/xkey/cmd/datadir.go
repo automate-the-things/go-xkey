@@ -31,16 +31,24 @@ import (
 // Priority: the command group's own --data-dir flag value > XKEY_DATA_DIR
 // environment variable > viper config `data_dir` > the xhome data
 // directory (~/.xkey/data by default), created if it does not exist.
+//
+// Every store is opened below the path it returns, so a login store that a
+// stopped setup left beside the directory is put back here, and in
+// resolveDataDirExisting.
 func resolveDataDir(flagValue string) (string, error) {
 	if dir, ok := dataDirOverride(flagValue); ok {
-		return dir, nil
+		return dir, xhome.RestoreLoginStore(dir)
 	}
 
 	home, err := xhome.Resolve()
 	if err != nil {
 		return "", err
 	}
-	return home.EnsureDataDir()
+	dir, err := home.EnsureDataDir()
+	if err != nil {
+		return "", err
+	}
+	return dir, xhome.RestoreLoginStore(dir)
 }
 
 // resolveDataDirExisting resolves the same chain as resolveDataDir but
@@ -52,14 +60,14 @@ func resolveDataDir(flagValue string) (string, error) {
 // that already exists, returning xhome.ErrHomeNotResolved otherwise.
 func resolveDataDirExisting(flagValue string) (string, error) {
 	if dir, ok := dataDirOverride(flagValue); ok {
-		return dir, nil
+		return dir, xhome.RestoreLoginStore(dir)
 	}
 
 	home, err := xhome.ResolveExisting()
 	if err != nil {
 		return "", err
 	}
-	return home.DataDir(), nil
+	return home.DataDir(), xhome.RestoreLoginStore(home.DataDir())
 }
 
 // dataDirOverride returns the explicitly configured data directory, if

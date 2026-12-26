@@ -120,6 +120,12 @@ func runBarrierInit(cmd *cobra.Command, args []string) (err error) {
 		return err
 	}
 
+	// Make the storage first: a directory that cannot hold it is refused before
+	// any setting is saved or password asked.
+	if err := makeBarrierStorage(dataDir); err != nil {
+		return err
+	}
+
 	// Check if barrier already initialized, before any setting is saved.
 	if barrierRootKeyExists(dataDir) {
 		return &BarrierError{
