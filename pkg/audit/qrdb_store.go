@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -82,6 +83,22 @@ type QRDBStore struct {
 	tracking     bool
 	pending      []xkms.QRDBNodeAuditEvent
 	pendingLimit int
+	// refusals holds the refusals of touches that the limit kept out of
+	// pending, at most one for each request in it; see keepRefusal.
+	refusals []xkms.QRDBNodeAuditEvent
+	// pendingKeyUse counts the key-use decisions in pending. They have a
+	// limit of their own (also pendingLimit), so they never use up the room
+	// of the other events.
+	pendingKeyUse int
+
+	// keyUseMu guards keyUseHeld, the key-use decisions KeyUseSink could not
+	// write to the sink yet, and keyUseTried, which says that a write of the
+	// first of them failed.
+	keyUseMu    sync.Mutex
+	keyUseHeld  []xkms.QRDBNodeAuditEvent
+	keyUseTried bool
+	// keyUseDropped counts the held decisions dropped because too many waited.
+	keyUseDropped uint64
 }
 
 var _ Store = (*QRDBStore)(nil)
@@ -122,17 +139,38 @@ func (s *QRDBStore) KeepInMemory() {
 	defer s.mu.Unlock()
 	s.emitMu.Lock()
 	defer s.emitMu.Unlock()
+	if err := s.writeRefusals(); err != nil {
+		slog.Error("audit: the refusal of a touch is lost", "error", err)
+	}
+	s.endTracking()
+}
+
+// writeRefusals writes the kept refusals to the sink and returns the errors of
+// those it did not take. Callers hold emitMu.
+func (s *QRDBStore) writeRefusals() error {
+	var errs []error
+	for _, ev := range s.refusals {
+		errs = append(errs, s.sink.Emit(context.Background(), ev))
+	}
+	s.refusals = nil
+	return errors.Join(errs...)
+}
+
+// endTracking drops the replay copies. Callers hold emitMu.
+func (s *QRDBStore) endTracking() {
 	s.tracking = false
-	s.pending = nil
+	s.pending, s.refusals, s.pendingKeyUse = nil, nil, 0
 }
 
 // emit writes ev to the sink and, while tracking, keeps it for replay. It
 // refuses a write that would exceed the pending bound instead of letting the
-// sink evict an event that never reached persistent storage.
+// sink evict an event that never reached persistent storage. A refusal of a
+// touch that it turns away is kept for the replay, and still returns the error.
 func (s *QRDBStore) emit(ev xkms.QRDBNodeAuditEvent) error {
 	s.emitMu.Lock()
 	defer s.emitMu.Unlock()
-	if s.tracking && len(s.pending) >= s.pendingLimit {
+	if s.tracking && len(s.pending)-s.pendingKeyUse >= s.pendingLimit {
+		s.keepRefusal(ev)
 		return ErrAuditPendingFull
 	}
 	if err := s.sink.Emit(context.Background(), ev); err != nil {
@@ -144,8 +182,27 @@ func (s *QRDBStore) emit(ev xkms.QRDBNodeAuditEvent) error {
 	return nil
 }
 
+// keepRefusal keeps ev outside the pending bound if it is the refusal of a touch
+// whose request is pending: replayed alone, that request would look unanswered.
+// One refusal for each such request is kept, so pendingLimit bounds them too. An
+// event that does not encode is not kept, because no persistent sink takes it.
+// Like pending, the refusals live in memory only and are lost if the process ends
+// before the move. Callers hold emitMu.
+func (s *QRDBStore) keepRefusal(ev xkms.QRDBNodeAuditEvent) {
+	id := eventRequestID(ev)
+	if ev.Action != string(OpUserPresenceCancelled) || id == "" || eventFingerprint(ev) == "" {
+		return
+	}
+	requested := func(p xkms.QRDBNodeAuditEvent) bool { return eventRequestID(p) == id }
+	refused := func(r xkms.QRDBNodeAuditEvent) bool { return sameRefusalEvent(r, ev) }
+	if slices.ContainsFunc(s.pending, requested) && !slices.ContainsFunc(s.pending, refused) && !slices.ContainsFunc(s.refusals, refused) {
+		s.refusals = append(s.refusals, ev)
+	}
+}
+
 // eachUnpersisted visits the events MoveTo replays: every event in the
-// current sink plus the pending events it evicted. The caller holds mu.
+// current sink plus the pending events it evicted, then the refusals that the
+// pending bound turned away, which are the newest. The caller holds mu.
 func (s *QRDBStore) eachUnpersisted(ctx context.Context, fn func(xkms.QRDBNodeAuditEvent) (bool, error)) error {
 	if len(s.pending) > 0 {
 		// The pending events the sink no longer holds (evicted, so the
@@ -168,7 +225,15 @@ func (s *QRDBStore) eachUnpersisted(ctx context.Context, fn func(xkms.QRDBNodeAu
 			}
 		}
 	}
-	return walkSink(ctx, s.sink, xkms.QRDBNodeAuditFilter{}, fn)
+	if err := walkSink(ctx, s.sink, xkms.QRDBNodeAuditFilter{}, fn); err != nil {
+		return err
+	}
+	for _, ev := range s.refusals {
+		if more, err := fn(ev); err != nil || !more {
+			return err
+		}
+	}
+	return nil
 }
 
 // MoveTo replays every event of the current sink into next, closes the
@@ -202,11 +267,16 @@ func (s *QRDBStore) MoveTo(next xkms.QRDBNodeAuditLogger) error {
 	}
 	// Every pending event now sits in next, the store's persistent home.
 	s.emitMu.Lock()
-	s.tracking = false
-	s.pending = nil
+	s.endTracking()
 	s.emitMu.Unlock()
 	old := s.sink
 	s.sink = next
+	// The limit that held back a key-use decision is gone.
+	s.keyUseMu.Lock()
+	defer s.keyUseMu.Unlock()
+	if err := s.flushKeyUse(); err != nil {
+		slog.Error("audit: key-use events stay in memory", "held", len(s.keyUseHeld), "error", err)
+	}
 	return old.Close()
 }
 
@@ -337,11 +407,12 @@ func (s *QRDBStore) VerifyChain(ctx context.Context) error {
 	return v.VerifyChain(ctx)
 }
 
-// Close closes the go-qrdb sink.
+// Close writes the key-use decisions and the refusals of touches still held,
+// and closes the go-qrdb sink. It returns the error of what it could not write.
 func (s *QRDBStore) Close() error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.sink.Close()
+	return s.closeSink()
 }
 
 // Log writes entry to the go-qrdb sink under the go-xkms write-failure
@@ -518,9 +589,12 @@ func entryToQRDBEvent(e Entry) xkms.QRDBNodeAuditEvent {
 	}
 }
 
-// cloneDetail deep-copies the maps and slices of an audit detail value, at
-// any depth, so the copy shares no mutable container with v. Other values
-// are copied as they are.
+// cloneDetail returns a copy of an audit detail value that shares nothing with v
+// that the caller can change. Maps and slices are copied with their type, at any
+// depth. A value behind a struct, a pointer or an array cannot be copied in
+// general (it may have unexported fields), so its JSON encoding stands for it,
+// which is what every sink stores. A value that does not encode is returned as it
+// is; no persistent sink takes it.
 func cloneDetail(v any) any {
 	switch t := v.(type) {
 	case map[string]any:
@@ -535,55 +609,76 @@ func cloneDetail(v any) any {
 			out[i] = cloneDetail(x)
 		}
 		return out
-	case nil:
-		return nil
+	case nil, time.Time:
+		return v
 	}
-	return cloneReflect(reflect.ValueOf(v)).Interface()
+	if c, ok := cloneReflect(reflect.ValueOf(v)); ok {
+		return c.Interface()
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return v
+	}
+	return json.RawMessage(raw)
 }
 
 // cloneReflect deep-copies typed maps and slices (map[string]string,
-// []string, ...); a nil or other value is returned as it is.
-func cloneReflect(rv reflect.Value) reflect.Value {
+// []string, ...); a nil or a scalar is returned as it is. It reports false for a
+// value that has no copy of its own type.
+func cloneReflect(rv reflect.Value) (reflect.Value, bool) {
 	switch rv.Kind() {
+	case reflect.Struct, reflect.Array:
+		return rv, false
+	case reflect.Pointer:
+		return rv, rv.IsNil()
 	case reflect.Map:
 		if rv.IsNil() {
-			return rv
+			return rv, true
 		}
 		out := reflect.MakeMapWithSize(rv.Type(), rv.Len())
 		iter := rv.MapRange()
 		for iter.Next() {
-			out.SetMapIndex(iter.Key(), cloneElem(iter.Value(), rv.Type().Elem()))
+			key, keyOK := cloneReflect(iter.Key())
+			elem, elemOK := cloneElem(iter.Value(), rv.Type().Elem())
+			if !keyOK || !elemOK {
+				return rv, false
+			}
+			out.SetMapIndex(key, elem)
 		}
-		return out
+		return out, true
 	case reflect.Slice:
 		if rv.IsNil() {
-			return rv
+			return rv, true
 		}
 		out := reflect.MakeSlice(rv.Type(), rv.Len(), rv.Len())
 		for i := 0; i < rv.Len(); i++ {
-			out.Index(i).Set(cloneElem(rv.Index(i), rv.Type().Elem()))
+			elem, ok := cloneElem(rv.Index(i), rv.Type().Elem())
+			if !ok {
+				return rv, false
+			}
+			out.Index(i).Set(elem)
 		}
-		return out
+		return out, true
 	}
-	return rv
+	return rv, true
 }
 
 // cloneElem clones a container element and converts it back to the
 // container's element type (an interface element holds its dynamic value).
-func cloneElem(v reflect.Value, elem reflect.Type) reflect.Value {
+func cloneElem(v reflect.Value, elem reflect.Type) (reflect.Value, bool) {
 	if v.Kind() == reflect.Interface {
 		if v.IsNil() {
-			return reflect.Zero(elem)
+			return reflect.Zero(elem), true
 		}
 		v = v.Elem()
 	}
-	c := cloneReflect(v)
-	if elem.Kind() == reflect.Interface {
+	c, ok := cloneReflect(v)
+	if ok && elem.Kind() == reflect.Interface {
 		out := reflect.New(elem).Elem()
 		out.Set(c)
-		return out
+		return out, true
 	}
-	return c
+	return c, ok
 }
 
 func qrdbEventToEntry(ev xkms.QRDBNodeAuditEvent) Entry {

@@ -446,8 +446,7 @@ func TestFSC_ApplySetup_ConfigSaveError(t *testing.T) {
 	require.NotNil(t, result)
 	assert.False(t, result.Success)
 	assert.True(t, containsSubstring(result.Errors, "config save failed"))
-	// SetupComplete is still set to true regardless of save error.
-	assert.True(t, result.SetupComplete)
+	assert.False(t, result.SetupComplete, "a setup whose config was not saved is not complete")
 }
 
 // ---------------------------------------------------------------------------

@@ -75,8 +75,8 @@ one is initialized → enable the adapter → scan for the xKey GATT service
 (first result, or the `--device` match) → BLE-connect
 → Noise XX handshake → verify hardware attestation → save the pairing
 record. `pairingTransport` is an injection seam
-(`newBLEPairingTransport` wires the real `phone.NewBLETransport` in
-production) so the command can be driven in tests without a radio.
+(`openPairingPhoneLink` opens the real `phone.NewBLETransport` in a
+release build) so the command can be driven in tests without a radio.
 
 ## `xkey device scan` — central: discovery only
 

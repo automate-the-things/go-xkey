@@ -620,11 +620,6 @@ integration-test-cli:
 integration-test-fido2:
 	@echo "$(CYAN)$(BOLD)Running FIDO2 integration tests...$(RESET)"
 	@$(GO) test $(INTEGRATION_TEST_FLAGS) -timeout=10m ./test/integration/fido2/...
-	@# FIDO2 key-backend adapter matrix (software + cloud KMS via mocks; the
-	@# TPM2 host entry is opt-in via XKEY_ALLOW_HOST_TPM and skips here). Runs in
-	@# the devcontainer with INTEGRATION_TEST_FLAGS (includes tpm_simulator), so
-	@# no host hardware is touched by default.
-	@cd .. && $(GO) test $(INTEGRATION_TEST_FLAGS) -timeout=10m ./pkg/fido2/authenticator/keybackend/...
 	@echo "$(GREEN)FIDO2 integration tests passed$(RESET)"
 
 .PHONY: integration-test-uhid
@@ -756,9 +751,12 @@ integration-test-gadget:
 
 .PHONY: integration-test-ble
 ## integration-test-ble: Run virtual-hardware BLE integration tests (privileged Docker + host netns)
-integration-test-ble:
+integration-test-ble: stage-gomodauth
 	@echo "$(CYAN)$(BOLD)Running BLE integration tests (virtual HCI controllers)...$(RESET)"
-	@docker compose -f test/integration/ble/docker-compose.yml up --build --abort-on-container-exit --exit-code-from ble-tests
+	@GOMODAUTH="$$(cat < '$(subst ','\'',$(MODULE_ENV_FILE))')" || { \
+		echo "integration-test-ble: cannot read MODULE_ENV_FILE; the build does not start without it (an empty file selects the public build)" >&2; exit 1; }; \
+	export GOMODAUTH; \
+	docker compose -f test/integration/ble/docker-compose.yml up --build --abort-on-container-exit --exit-code-from ble-tests
 	@echo "$(GREEN)BLE integration tests passed$(RESET)"
 
 .PHONY: integration-test-xkmsd
@@ -775,17 +773,39 @@ integration-test-xkmsd:
 	@echo "$(GREEN)xkey-against-xkmsd integration tests passed$(RESET)"
 
 .PHONY: integration-test-xkmsd-logins
+# The suites below need root for uhid, so they run under sudo where it works
+# without a prompt. sudo resets the environment, and the sudo on newer Ubuntu
+# runners ignores -E ("preserving the entire environment is not supported"),
+# so scripts/sudo-with-env.sh passes what they read by name, through a file
+# only the caller and root can read: no value is ever an argument.
+# XKMSD_SUDO_ENV is what every one of them needs: the Go tool's environment
+# (each suite builds xkmsd, and its subprocesses run with the suite's
+# environment) and the suites' own inputs. A name unset for the caller stays
+# unset; a value with spaces is passed as one word.
+XKMSD_SUDO_ENV := PATH HOME TMPDIR XDG_CONFIG_HOME XDG_CACHE_HOME \
+	GOROOT GOPATH GOENV GOCACHE GOMODCACHE GOFLAGS GOTOOLCHAIN GOPROXY \
+	GOPRIVATE GONOPROXY GONOSUMDB GOSUMDB GOINSECURE GOEXPERIMENT \
+	CGO_ENABLED CC CXX PKG_CONFIG_PATH \
+	XKMS_SRC XKEY_CLI_BIN
+# $(call xkmsd_sudo_go,EXTRA NAMES) is the go command a sudo suite runs: go
+# under sudo with XKMSD_SUDO_ENV and EXTRA NAMES that are set, where sudo runs
+# without a prompt and the caller is not root; the caller's go otherwise.
+xkmsd_sudo_go = ./scripts/sudo-with-env.sh "$(strip $(XKMSD_SUDO_ENV) $(1))" $(GO)
+
 ## integration-test-xkmsd-logins: Run the xkey FIDO2 login leg against an xkmsd it starts (test/xkmsd/logins; needs XKMS_SRC and uhid, runs under sudo)
 # go-xkms integration-test-logins's xkey leg: the virtual authenticator opens
 # a uhid device, so the suite runs under sudo, as it did there. Its TestMain
-# builds xkmsd from XKMS_SRC and starts it through xkmsdtest.Start. Where
-# sudo cannot run without a prompt (CI's toolchain image: non-root,
-# no-new-privileges) the suite runs as the caller, without uhid.
+# builds xkmsd from XKMS_SRC and starts it through xkmsdtest.Start. It needs
+# root and /dev/uhid (the harness also creates a hidraw node); its build needs
+# only Go and a C compiler. Where sudo cannot run without a prompt the suite
+# runs as the caller and fails without uhid. CI's toolchain image has neither
+# root nor uhid, so the xkmsd-suites job runs this target on the runner host,
+# only on a GitHub-hosted runner, after loading uhid (docs/testing/xkmsd-suites.md).
 integration-test-xkmsd-logins:
 	@mkdir -p $(BIN_DIR)
 	@$(GO) build -buildvcs=false -tags='codec_json' -o $(BIN_DIR)/xkey-logins ./cmd/xkey
-	@sudo=; if [ "$$(id -u)" != 0 ] && sudo -n true 2>/dev/null; then sudo='sudo -E'; fi; \
-	XKEY_CLI_BIN=$(CURDIR)/$(BIN_DIR)/xkey-logins $$sudo $$(command -v $(GO)) test -v -count=1 -tags='integration logins' -timeout=10m ./test/xkmsd/logins/...
+	@XKEY_CLI_BIN=$(CURDIR)/$(BIN_DIR)/xkey-logins; export XKEY_CLI_BIN; \
+	$(call xkmsd_sudo_go,QUICBAAS_REST_URL QUICBAAS_REST_WEBAUTHN_URL QUICBAAS_TLS_CA QUICBAAS_ADMIN_CERT QUICBAAS_ADMIN_KEY) test -v -count=1 -tags='integration logins' -timeout=10m ./test/xkmsd/logins/...
 
 .PHONY: integration-test-xkmsd-oidc-credentials
 ## integration-test-xkmsd-oidc-credentials: Run xkey's server-side OIDC credential tests against an xkmsd the suite starts (test/xkmsd/oidccredentials; needs XKMS_SRC)
@@ -806,8 +826,7 @@ integration-test-xkmsd-oidc-credentials:
 # It never skips. Its pass is a software-phone pass only: the last line says
 # the real phone was not run.
 integration-test-xkmsd-live-pairing:
-	@sudo=; if [ "$$(id -u)" != 0 ] && sudo -n true 2>/dev/null; then sudo='sudo -E'; fi; \
-	rc=0; $$sudo $$(command -v $(GO)) test -v -count=1 -tags='integration' -timeout=30m ./test/xkmsd/livepairing/... || rc=$$?; \
+	@rc=0; $(call xkmsd_sudo_go,) test -v -count=1 -tags='integration' -timeout=30m ./test/xkmsd/livepairing/... || rc=$$?; \
 	echo "real phone: NOT RUN"; exit $$rc
 
 .PHONY: integration-test-xkmsd-live-pairing-real
@@ -820,8 +839,7 @@ integration-test-xkmsd-live-pairing:
 # certificate), XKEY_REAL_PHONE_ATTESTATION_ROOTS (comma-separated PEM files)
 # and XKEY_REAL_PHONE_XKEY (the release binary; a softphone build is refused).
 integration-test-xkmsd-live-pairing-real:
-	@sudo=; if [ "$$(id -u)" != 0 ] && sudo -n true 2>/dev/null; then sudo='sudo -E'; fi; \
-	$$sudo $$(command -v $(GO)) test -v -count=1 -tags='integration realphone' -run '^TestLivePairing_RealPhone$$' -timeout=30m ./test/xkmsd/livepairing/...
+	@$(call xkmsd_sudo_go,XKEY_REAL_PHONE_SERIAL XKEY_REAL_PHONE_NAME XKEY_REAL_PHONE_PACKAGE XKEY_REAL_PHONE_APK XKEY_REAL_PHONE_SIGNING_DIGEST XKEY_REAL_PHONE_OTHER_SIGNER_APK XKEY_REAL_PHONE_ATTESTATION_ROOTS XKEY_REAL_PHONE_XKEY ANDROID_SERIAL ANDROID_HOME ANDROID_SDK_ROOT ANDROID_ADB_SERVER_PORT) test -v -count=1 -tags='integration realphone' -run '^TestLivePairing_RealPhone$$' -timeout=30m ./test/xkmsd/livepairing/...
 
 .PHONY: integration-test-xkmsd-truststrap
 ## integration-test-xkmsd-truststrap: Run the xkey truststrap tests inside an xkmsd bootstrap stack (needs xkms-server)
@@ -1148,34 +1166,64 @@ playwright-test-piv:
 	@cd $(FRONTEND_DIR) && npx playwright test piv-integration
 	@echo "$(GREEN)Playwright PIV tests passed$(RESET)"
 
-.PHONY: test-fido2-pkcs11
-## test-fido2-pkcs11: FIDO2 PKCS#11 composite key backend unit tests
-test-fido2-pkcs11:
-	@echo "$(CYAN)$(BOLD)Running FIDO2 PKCS#11 composite backend tests...$(RESET)"
-	@cd .. && go test -v -tags "pkcs11,fido2,webauthn" -count=1 -timeout 60s -run 'TestComposite.*PKCS11' ./pkg/fido2/authenticator/keybackend/...
-	@echo "$(GREEN)FIDO2 PKCS#11 composite backend tests passed$(RESET)"
+# The PKCS#11 test targets need the pkcs11 build tag: without it their test
+# files are not compiled, and `go test` passes without running a test. Each
+# target has its guard as first prerequisite. Only WITH_PKCS11=1, the default,
+# passes it: `false` or an empty value reads as an opt-out, and is refused even
+# though the tag selection above drops the tag for 0 alone.
+ifeq ($(WITH_PKCS11),1)
+  PKCS11_TEST_GUARD := :
+else
+  PKCS11_TEST_GUARD = echo "$(RED)$* needs WITH_PKCS11=1$(RESET)" >&2; exit 1
+endif
+PKCS11_TEST_GUARDS := $(addprefix require-pkcs11-for-,integration-test-fido2-adapter \
+	integration-test-piv-pkcs11 integration-test-pkcs11)
+.PHONY: $(PKCS11_TEST_GUARDS)
+$(PKCS11_TEST_GUARDS): require-pkcs11-for-%:
+	@$(PKCS11_TEST_GUARD)
+
+# $(call go_test_some,<-run pattern>,<package>) runs the integration tests that
+# match the pattern, and fails when there is none: `go test` alone passes then.
+# A test that skips counts as run. Only the output of -v has lines that start
+# with `=== RUN`: -v comes after the flags, which a caller may override, and
+# -json=false overrides a -json in GOFLAGS. The subshell keeps its trap from
+# replacing the caller's, and the file carries the status of `go test` past the
+# pipe.
+define go_test_some
+( out=$$(mktemp -d) && trap 'rm -rf "$$out"' EXIT && \
+	{ $(GO) test $(INTEGRATION_TEST_FLAGS) -v -json=false -count=1 -timeout=10m -run '$(1)' $(2); echo $$? > "$$out/status"; } | tee "$$out/log" && \
+	read -r status < "$$out/status" && \
+	{ [ "$$status" -eq 0 ] || exit "$$status"; } && \
+	{ grep -q '^=== RUN' "$$out/log" || { echo "$(RED)$@: no test in $(2) matches $(1)$(RESET)" >&2; exit 1; }; } )
+endef
 
 .PHONY: integration-test-fido2-adapter
 ## integration-test-fido2-adapter: FIDO2 adapter integration tests with ALL backends (software + TPM2 + PKCS#11)
-integration-test-fido2-adapter:
-	@echo "$(CYAN)$(BOLD)Setting up SoftHSM PIV test certificates...$(RESET)"
-	@bash test/e2e/setup-softhsm-piv.sh
+integration-test-fido2-adapter: require-pkcs11-for-integration-test-fido2-adapter
 	@echo "$(CYAN)$(BOLD)Running FIDO2 adapter integration tests (software + TPM2 + PKCS#11)...$(RESET)"
-	@cd .. && go test -v -tags "pkcs11,fido2,webauthn,integration" -count=1 -timeout 120s -run 'TestAllBackends' ./pkg/fido2/authenticator/keybackend/...
+	@# A SoftHSM token of its own, in a temporary store: the tests never touch the
+	@# user's tokens. PKCS11_MODULE names the library when it is not at the
+	@# default path of test/integration/fido2/backend_test.go.
+	@store=$$(mktemp -d) && trap 'rm -rf "$$store"' EXIT && \
+		mkdir "$$store/tokens" && \
+		echo "directories.tokendir = $$store/tokens" > "$$store/softhsm2.conf" && \
+		export SOFTHSM2_CONF="$$store/softhsm2.conf" && \
+		softhsm2-util --init-token --free --label xkey-fido2-adapter --so-pin 12345678 --pin 123456 && \
+		export PKCS11_TOKEN_LABEL=xkey-fido2-adapter PKCS11_PIN=123456 PKCS11_SO_PIN=12345678 && \
+		$(call go_test_some,^TestWebAuthnFlow_AllBackends_,./test/integration/fido2/)
 	@echo "$(GREEN)FIDO2 adapter integration tests passed (all backends)$(RESET)"
 
 .PHONY: integration-test-piv-pkcs11
-## integration-test-piv-pkcs11: PIV PKCS#11 certificate loading integration tests (requires SoftHSM)
-integration-test-piv-pkcs11:
-	@echo "$(CYAN)$(BOLD)Setting up SoftHSM PIV test certificates...$(RESET)"
-	@bash test/e2e/setup-softhsm-piv.sh
+## integration-test-piv-pkcs11: PIV PKCS#11 certificate storage and key tests (requires SoftHSM)
+integration-test-piv-pkcs11: require-pkcs11-for-integration-test-piv-pkcs11
 	@echo "$(CYAN)$(BOLD)Running PKCS#11 PIV integration tests with SoftHSM...$(RESET)"
-	@cd .. && go test -v -tags "pkcs11,integration" -count=1 -timeout 120s -run 'TestSoftHSM' ./pkg/pivcert/pkcs11/...
+	@$(call go_test_some,^TestPKCS11CertStorage_,./test/integration/piv/)
+	@$(call go_test_some,^TestPKCS11PIV_KeyOutlivesTheProcess$$,./cmd/xkey/cmd/)
 	@echo "$(GREEN)PKCS#11 PIV integration tests passed$(RESET)"
 
 .PHONY: integration-test-pkcs11
 ## integration-test-pkcs11: Run all PKCS#11 integration tests (FIDO2 adapter + PIV certs)
-integration-test-pkcs11: integration-test-fido2-adapter integration-test-piv-pkcs11
+integration-test-pkcs11: require-pkcs11-for-integration-test-pkcs11 integration-test-fido2-adapter integration-test-piv-pkcs11
 	@echo "$(GREEN)$(BOLD)All PKCS#11 integration tests passed$(RESET)"
 
 .PHONY: integration-test-fido2-hardware
@@ -1304,11 +1352,40 @@ assert-tests-in-ci:
 assert-tests-in-ci-selftest:
 	@./scripts/assert-tests-in-ci.test.sh
 
+.PHONY: ci-test-shard-selftest ci-join-coverage-selftest
+## ci-test-shard-selftest: Prove scripts/ci-test-shard.sh puts every package in exactly one unit-test shard (throwaway module, no network)
+ci-test-shard-selftest:
+	@./scripts/ci-test-shard.test.sh
+
+## ci-join-coverage-selftest: Prove scripts/ci-join-coverage.sh joins every shard's newest profile or fails, and coverage-check fails below COVERAGE_THRESHOLD and without a total (fixtures, no network)
+ci-join-coverage-selftest:
+	@./scripts/ci-join-coverage.test.sh
+
+.PHONY: fido2-uhid-check-selftest
+## fido2-uhid-check-selftest: Prove scripts/ci/run-fido2-uhid.sh refuses a log with a skipped, missing or failed FIDO2 daemon test, and a libfido2 that is not the pinned one (fixtures, no uhid device, no network)
+fido2-uhid-check-selftest:
+	@./scripts/ci/run-fido2-uhid.test.sh
+
 .PHONY: build-tags-selftest
 ## build-tags-selftest: Prove the WITH_* toggles select the same tags on the command line and as assignments, and the opt-outs drop theirs
 # go-xkms test/scripts/xkey-build-tags.test.sh, ported (go-xkms #2982).
 build-tags-selftest:
 	@./scripts/xkey-build-tags.test.sh
+
+.PHONY: pkcs11-test-guards-selftest
+## pkcs11-test-guards-selftest: Prove the PKCS#11 test targets stop without WITH_PKCS11=1 and fail when no test ran (stub go and SoftHSM, no network)
+pkcs11-test-guards-selftest:
+	@./scripts/pkcs11-test-guards.test.sh
+
+.PHONY: sudo-with-env-selftest
+## sudo-with-env-selftest: Prove the sudo suites get their environment with no value in an argument list, and leave no file of it behind (fake sudo and go)
+sudo-with-env-selftest:
+	@./scripts/sudo-with-env.test.sh
+
+.PHONY: release-build-selftest
+## release-build-selftest: Prove scripts/release-build.sh builds the desktop variants with the desktop tags and refuses a released binary without the app or with a library outside its list (stand-ins, no network)
+release-build-selftest:
+	@./scripts/release-build.test.sh
 
 # The licence inventory of the release (#54; SPEC row sbom): every module
 # the four release variants link on amd64 and arm64 (go list -deps under
@@ -1340,8 +1417,8 @@ secure-analyzer-selftest:
 # job in the toolchain image with no network: none starts a container, calls
 # sudo or installs a tool.
 .PHONY: lint-gates
-## lint-gates: Run the gates beside lint (fmt-check, vet, check-skill-reference, secure-analyzer-selftest, secure-analyzer, build-tags-selftest, assert-tests-in-ci-selftest, licence-inventory-selftest)
-lint-gates: fmt-check vet check-skill-reference secure-analyzer-selftest secure-analyzer build-tags-selftest assert-tests-in-ci-selftest licence-inventory-selftest
+## lint-gates: Run the gates beside lint (fmt-check, vet, check-skill-reference, secure-analyzer-selftest, secure-analyzer, build-tags-selftest, pkcs11-test-guards-selftest, assert-tests-in-ci-selftest, ci-test-shard-selftest, ci-join-coverage-selftest, fido2-uhid-check-selftest, licence-inventory-selftest, sudo-with-env-selftest, release-build-selftest)
+lint-gates: fmt-check vet check-skill-reference secure-analyzer-selftest secure-analyzer build-tags-selftest pkcs11-test-guards-selftest assert-tests-in-ci-selftest ci-test-shard-selftest ci-join-coverage-selftest fido2-uhid-check-selftest licence-inventory-selftest sudo-with-env-selftest release-build-selftest
 	@echo "$(GREEN)$(BOLD)✓ Lint gates passed$(RESET)"
 
 # gosec exclusions are go-xkms's (each documented there); go-xkms's gosec run
@@ -1429,20 +1506,35 @@ install-tools: install-gosec install-govulncheck install-trivy install-actionlin
 # Module-fetch credentials as a BuildKit secret file (dependency-resolution.md
 # §6): sourceable `export` lines from the environment's GOPRIVATE and
 # GIT_CONFIG_*, written 0600 into build/docker/devcontainer/ (gitignored and
-# dockerignored). Empty when none is set: modules resolve publicly.
+# dockerignored). Every value is single-quoted for a POSIX shell, so a reader
+# that sources the file gets its exact contents, and all GIT_CONFIG_COUNT
+# entries are written. Empty when none is set: modules resolve publicly.
 GOMODAUTH_FILE := build/docker/devcontainer/gomodauth.env
 
 .PHONY: stage-gomodauth
 stage-gomodauth:
-	@umask 077; : > $(GOMODAUTH_FILE); \
-	if [ -n "$${GIT_CONFIG_COUNT:-}" ] && [ "$${GIT_CONFIG_COUNT}" != 0 ]; then \
-		{ \
-			printf 'export GOPRIVATE=%s\n' "$${GOPRIVATE:-}"; \
-			printf 'export GIT_CONFIG_COUNT=%s\n' "$$GIT_CONFIG_COUNT"; \
-			printf 'export GIT_CONFIG_KEY_0=%s\n' "$${GIT_CONFIG_KEY_0:-}"; \
-			printf 'export GIT_CONFIG_VALUE_0=%s\n' "$${GIT_CONFIG_VALUE_0:-}"; \
-		} > $(GOMODAUTH_FILE); \
-	fi
+	@umask 077; : > "$(GOMODAUTH_FILE)" || exit 1; \
+	n="$${GIT_CONFIG_COUNT:-0}"; \
+	case "$$n" in *[!0-9]*) echo "stage-gomodauth: GIT_CONFIG_COUNT is not a number" >&2; exit 1;; esac; \
+	[ "$$n" -gt 0 ] || exit 0; \
+	put() { \
+		r="$$2"; printf "export %s='" "$$1"; \
+		while :; do \
+			case "$$r" in *"'"*) printf "%s'\\\\''" "$${r%%"'"*}"; r="$${r#*"'"}";; *) break;; esac; \
+		done; \
+		printf "%s'\n" "$$r"; \
+	}; \
+	( \
+		put GOPRIVATE "$${GOPRIVATE:-}"; put GIT_CONFIG_COUNT "$$n"; i=0; \
+		while [ "$$i" -lt "$$n" ]; do \
+			for v in "GIT_CONFIG_KEY_$$i" "GIT_CONFIG_VALUE_$$i"; do \
+				eval "set -- \"\$${$$v-}\" \"\$${$$v+set}\""; \
+				[ -n "$$2" ] || { echo "stage-gomodauth: $$v is not set, and GIT_CONFIG_COUNT counts it" >&2; exit 1; }; \
+				put "$$v" "$$1"; \
+			done; \
+			i=$$((i + 1)); \
+		done \
+	) > "$(GOMODAUTH_FILE)" || { : > "$(GOMODAUTH_FILE)"; exit 1; }
 
 # The devcontainer image (build/docker/devcontainer/Dockerfile) every CI stage
 # runs in (ci-standard.md §2). TOOLCHAIN_TAG hashes everything the toolchain

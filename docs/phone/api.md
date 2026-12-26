@@ -25,7 +25,7 @@ This document does not restate that catalog.
 ## GUI: `PhoneService` (Wails-bound)
 
 `pkg/gui/services/phone_service.go`'s `*PhoneService` is registered in
-the Wails `Bind` list (`bindings`, `pkg/gui/app.go:2875`), so every exported method
+the Wails `Bind` list (`bindings` in `pkg/gui/app.go`), so every exported method
 below is callable directly from the Svelte frontend
 (`frontend/wailsjs/go/services/PhoneService`) — backing the **Pairing**
 view (`frontend/src/views/Pairing.svelte`, `PairingDetail.svelte`,
@@ -58,7 +58,7 @@ its callers are Go code and tests.
 `SetPolicy`, `SetEnterpriseSealed`, `SetContext`, `SetEventEmitter`,
 `SetStatusChangeFunc`, `SetTrustStore`, and `SetBarrierService`
 (`phone_service.go:392-453`) are wiring calls the app makes during startup
-(`pkg/gui/app.go:844, 984, 996, 2046, 2532, 3010, 3055`) or, for
+(`pkg/gui/app.go`) or, for
 `SetPolicy`, after an SO login verifies the enterprise policy
 (`pkg/gui/enterprise_policy.go:240`), not part of the frontend-facing surface.
 

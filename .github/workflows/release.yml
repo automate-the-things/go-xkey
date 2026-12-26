@@ -4,23 +4,32 @@
 # `.sha256`, built with CGO in the digest-pinned Go image of
 # scripts/tool-pins.sh with the key-backend tags go-xkms's standard build used,
 # in four variants:
-#   standard      xkey-<version>-linux-<arch>
-#   fips          xkey-<version>-linux-<arch>-fips
-#   cli           xkey-cli-<version>-linux-<arch>
-#   cli-fips      xkey-cli-<version>-linux-<arch>-fips
+#   standard      xkey-<version>-linux-<arch>           desktop app and CLI
+#   fips          xkey-<version>-linux-<arch>-fips      desktop app and CLI
+#   cli           xkey-cli-<version>-linux-<arch>       CLI only
+#   cli-fips      xkey-cli-<version>-linux-<arch>-fips  CLI only
+# scripts/release-build.sh holds the build and its checks, and
+# scripts/release-build.test.sh (make lint-gates) tests them on a pull request.
+# The desktop variants add the desktop tags (production among them, without
+# which Wails builds no app) and are linked dynamically: GTK 3 and WebKitGTK
+# 4.1 come from the user's distribution, and every library outside the
+# script's list is linked statically. The build stops when a desktop binary
+# lacks a tag, does not name WebKitGTK, names a library outside the list, or
+# does not start the app.
 # FIPS builds are FIPS-capable as handbook 04-security-model.md §1 and
 # conventions/configuration.md define (GOFIPS140=latest and the fips tag); Go's
 # FIPS 140-3 module works with CGO, so they keep the standard leg's CGO. The
-# CLI-only builds are `make build-cli` (the nogui tag): no desktop GUI, so no
-# Wails, WebKit or embedded frontend.
+# CLI-only builds are `make build-cli` (the nogui tag), linked statically: no
+# desktop GUI, so no Wails, WebKit or embedded frontend.
 #
-# Two triggers, one behaviour. A pushed `v*` tag runs it, and so does a
-# dispatch from main naming the tag (`gh workflow run release.yml --ref main
+# Two triggers, one behaviour. A `v*` tag pushed by hand runs it, and so does a
+# dispatch naming the tag (`gh workflow run release.yml --ref <tag>
 # -f tag=<tag>`), which is how release-on-push.yml publishes the -alpha it
-# tags on every green push to main (a tag pushed with GITHUB_TOKEN starts no
-# workflow). The dispatch runs main's release.yml, never the tag's: a tag cut
-# on a commit older than this workflow's workflow_dispatch trigger cannot be
-# dispatched on its own ref (HTTP 422). Either way the release tag is
+# tags on main's head after each green CI run (a tag pushed with GITHUB_TOKEN
+# starts no workflow). A dispatch runs the release.yml of its --ref: on the
+# tag, the tagged commit's own; a tag cut on a commit older than this
+# workflow's workflow_dispatch trigger cannot be dispatched on its own ref
+# (HTTP 422) and needs `--ref main`. Either way the release tag is
 # RELEASE_TAG (the `tag` input, else the pushed tag), every job checks out
 # refs/tags/<tag>, so the binaries are built from the tagged commit's source,
 # and every variant is built and uploaded on both triggers. A dispatch's tag
@@ -52,7 +61,9 @@ env:
   # The run-name names the same tag: release-on-push.yml's resume step finds a
   # dispatched run (which runs on main) by that title.
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-  # go-xkms release.yml's standard BUILD_FLAGS: every key backend at once.
+  # go-xkms release.yml's standard BUILD_FLAGS: every key backend at once. All
+  # four variants have them; scripts/release-build.sh adds the desktop tags to
+  # standard and fips.
   XKEY_RELEASE_TAGS: pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault,frost,ble
 
 jobs:
@@ -111,11 +122,12 @@ jobs:
             printf '**Binaries** (linux amd64 and arm64), each with its .sha256:\n\n'
             q='`'
             for arch in amd64 arm64; do
-              printf -- '- %sxkey-%s-linux-%s%s: standard\n' "$q" "$VERSION" "$arch" "$q"
-              printf -- '- %sxkey-%s-linux-%s-fips%s: FIPS 140-3 capable (GOFIPS140=latest, fips tag; set GODEBUG=fips140=only for strict mode)\n' "$q" "$VERSION" "$arch" "$q"
-              printf -- '- %sxkey-cli-%s-linux-%s%s: CLI only, no desktop GUI\n' "$q" "$VERSION" "$arch" "$q"
-              printf -- '- %sxkey-cli-%s-linux-%s-fips%s: CLI only, FIPS 140-3 capable\n' "$q" "$VERSION" "$arch" "$q"
+              printf -- '- %sxkey-%s-linux-%s%s: desktop app and command line\n' "$q" "$VERSION" "$arch" "$q"
+              printf -- '- %sxkey-%s-linux-%s-fips%s: desktop app and command line, FIPS 140-3 capable (GOFIPS140=latest, fips tag; set GODEBUG=fips140=only for strict mode)\n' "$q" "$VERSION" "$arch" "$q"
+              printf -- '- %sxkey-cli-%s-linux-%s%s: command line only, for a server without a desktop\n' "$q" "$VERSION" "$arch" "$q"
+              printf -- '- %sxkey-cli-%s-linux-%s-fips%s: command line only, FIPS 140-3 capable\n' "$q" "$VERSION" "$arch" "$q"
             done
+            printf '\nThe desktop app needs GTK 3 and WebKitGTK 4.1 at run time: %slibgtk-3-0 libwebkit2gtk-4.1-0%s on Debian and Ubuntu, %sgtk3 webkit2gtk4.1%s on Fedora. On a server without a desktop, take %sxkey-cli%s.\n' "$q" "$q" "$q" "$q" "$q" "$q"
           } > notes.md
           pre=
           case $VERSION in *alpha* | *beta* | *rc*) pre=--prerelease ;; esac
@@ -125,7 +137,10 @@ jobs:
     name: Build xkey ${{ matrix.variant }} (linux/${{ matrix.arch }})
     needs: create-release
     if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') }}
-    runs-on: ubuntu-latest
+    # The arm64 desktop variants build on an arm64 runner: the build then has
+    # the same steps as on amd64, against the arm64 packages of GTK and
+    # WebKitGTK, and can start the app it built.
+    runs-on: ${{ matrix.arch == 'arm64' && !startsWith(matrix.variant, 'cli') && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 75
     permissions:
       contents: write   # upload the release assets
@@ -162,10 +177,12 @@ jobs:
         if: ${{ !startsWith(matrix.variant, 'cli') }}
         run: make check-frontend-dist
 
-      # Both legs cross-compile in the same amd64 Go image (no QEMU), the arm64
-      # leg through aarch64-linux-gnu-gcc, as go-xkms's release did. The image
-      # is the digest-pinned GO_IMAGE, pulled by digest before `docker create`.
-      # The checkout is copied in with `docker cp`, never bind-mounted.
+      # The image is the digest-pinned GO_IMAGE, pulled by digest before
+      # `docker create`. The digest names an image index, so a runner gets the
+      # image of its own architecture. The CLI-only arm64 legs cross-compile in
+      # the amd64 image through aarch64-linux-gnu-gcc, as go-xkms's release did
+      # (no QEMU). The checkout is copied in with `docker cp`, never
+      # bind-mounted.
       - name: Build xkey in the pinned Go image
         env:
           VERSION: ${{ needs.create-release.outputs.version }}
@@ -175,66 +192,11 @@ jobs:
         run: |
           set -euo pipefail
           . scripts/tool-pins.sh
-          module=$(awk '/^module /{print $2; exit}' go.mod)
-          cat > build.sh <<'EOF'
-          set -e
-          apt-get update
-          apt-get install -y --no-install-recommends ca-certificates file git build-essential pkg-config
-          if [ "$GOARCH" = arm64 ]; then
-            dpkg --add-architecture arm64
-            apt-get update
-            apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu \
-              libtss2-dev:arm64 libicu-dev:arm64 libusb-1.0-0-dev:arm64 libssl-dev:arm64
-            export CC=aarch64-linux-gnu-gcc
-          else
-            apt-get install -y --no-install-recommends libtss2-dev libicu-dev libusb-1.0-0-dev libssl-dev
-          fi
-          pkg="${MODULE}/cmd/xkey/cmd"
-          linkflags="-s -w -linkmode external -extldflags '-static'"
-          ldflags="-X ${pkg}.Version=${VERSION} -X ${pkg}.Commit=${COMMIT} -X ${pkg}.Date=${DATE} ${linkflags}"
-          fips=0
-          case "$VARIANT" in *fips) fips=1 ;; esac
-          mkdir -p /src/dist
-          case "$VARIANT" in
-            cli | cli-fips)
-              # The Makefile's CLI-only build (nogui tag); XKEY_FIPS=1 adds
-              # GOFIPS140=latest and the fips tag.
-              make build-cli XKEY_FIPS="$fips" CLI_TAGS="$TAGS" CLI_BIN=/src/dist/xkey \
-                CLI_LDFLAGS="$linkflags" VERSION="$VERSION" GIT_COMMIT="$COMMIT" BUILD_DATE="$DATE"
-              ;;
-            standard)
-              CGO_ENABLED=1 go build -buildvcs=false -tags "${TAGS}" -ldflags="${ldflags}" -o /src/dist/xkey ./cmd/xkey
-              ;;
-            fips)
-              CGO_ENABLED=1 GOFIPS140=latest go build -buildvcs=false -tags "${TAGS},fips" -ldflags="${ldflags}" -o /src/dist/xkey ./cmd/xkey
-              ;;
-            *)
-              echo "unknown variant: $VARIANT" >&2
-              exit 1
-              ;;
-          esac
-          file /src/dist/xkey
-          go version -m /src/dist/xkey > /src/dist/buildinfo.txt
-          # Every variant pairs a phone over BLE: without the ble tag
-          # `xkey device pair` and `--backend phone` are stubs.
-          grep -Eq -- '-tags=([^ ]*,)?ble(,| |$)' /src/dist/buildinfo.txt || { echo "$VARIANT build without the ble tag: the released xkey could not pair a phone" >&2; exit 1; }
-          if [ "$fips" = 1 ]; then
-            grep -q 'GOFIPS140=latest' /src/dist/buildinfo.txt || { echo "FIPS build without GOFIPS140" >&2; exit 1; }
-          fi
-          case "$VARIANT" in
-            cli*)
-              if grep -Eiq 'wails|webkit' /src/dist/buildinfo.txt; then
-                echo "CLI-only build links the GUI" >&2
-                exit 1
-              fi
-              ;;
-          esac
-          EOF
           docker pull "$GO_IMAGE"
           cid=$(docker create -w /src \
             -e VERSION="$VERSION" -e COMMIT="$COMMIT" -e GOARCH="$GOARCH" -e VARIANT="$VARIANT" \
-            -e DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" -e MODULE="$module" -e TAGS="$XKEY_RELEASE_TAGS" \
-            "$GO_IMAGE" bash /src/build.sh)
+            -e DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" -e TAGS="$XKEY_RELEASE_TAGS" \
+            "$GO_IMAGE" bash -ec 'scripts/release-build.sh packages "$VARIANT"; scripts/release-build.sh build "$VARIANT" dist/xkey')
           trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
           docker cp . "$cid":/src
           docker start -a "$cid"

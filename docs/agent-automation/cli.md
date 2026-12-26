@@ -240,12 +240,10 @@ two via file or environment variable.
 
 `--force` provisions an already-initialized home instead of refusing. It
 completes every step that still can run (PIN, FIDO2, PIV) and reports SSH key
-generation as skipped rather than failing the whole command: the local SSH
-store refuses every operation once a barrier root key exists
-(`ErrSSHStoreBarrierEncrypted`, see
-[`../ssh/engineering.md`](../ssh/engineering.md)), and the CLI has no
-barrier-unlock flow of its own, so an SSH key can only be generated on a
-fresh home, before its own barrier step runs.
+generation as skipped rather than failing the whole command: this command
+generates an SSH key only on a fresh home, before its own barrier step runs.
+On an initialized home, generate one with `xkey ssh keys generate` and the
+barrier password (see [`../ssh/cli.md`](../ssh/cli.md)).
 
 The report (human-readable, or `--json`) names the `XKEY_HOME` export line,
 the resolved IPC socket path, the FIDO2 AAGUID and token state, the PIV slots
@@ -274,9 +272,10 @@ xkmsctl --server "$XKMS" --token "$(xkey auth token --server "$XKMS")" key list
 Step 1's flags are the automation. Step 2 sends the authenticator PIN with each
 ceremony; the daemon verifies it, sets UV because it did, and asks for no touch
 because `--require-touch` is off. Step 2's `trust add` is what lets `auth`
-verify the server by its CA; pass `--spki-pin` instead when you have no CA
-bundle, or `--tls-ca ca-chain.crt` to trust the file without adding it to the
-store. Step 3's environment variable is how the SDK finds the running xkey
+verify the server by its CA. With no CA bundle, pass `--spki-pin` to
+`auth register` instead: the pin is saved when the server is first registered,
+and `auth login` uses it. Or pass `--tls-ca ca-chain.crt` to both commands to
+trust the file without adding it to the store. Step 3's environment variable is how the SDK finds the running xkey
 instead of wanting a key file.
 
 The variant with no PIN (`xkey fido2 --pin=false …`) needs presence supplied

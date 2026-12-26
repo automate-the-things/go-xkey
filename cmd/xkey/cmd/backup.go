@@ -110,7 +110,8 @@ var (
 // The default store locations beneath the xkey data directory
 // ($XKEY_HOME/data, e.g. ~/.xkey/data) resolve through the same
 // feature-subdirectory constants their owning commands use:
-// trustDataSubdir (trust.go), oathStoreFilename (oath.go), and
+// trustStoreDir (trust.go), which also applies trust.store_path,
+// oathStoreFilename (oath.go), and
 // passwordStoreFeature (password.go). A private copy of these names here
 // previously drifted from the owning command's default -- this package once
 // defined its own backupPasswordStoreDir as "passwords" while the static
@@ -249,7 +250,7 @@ func init() {
 // create and restore commands.
 func addBackupStoreFlags(cmd *cobra.Command) {
 	cmd.Flags().String("trust-store", "",
-		"Trust store directory (default: {xkey-home}/data/trust)")
+		"Trust store directory (default: trust.store_path of the configuration, otherwise {xkey-home}/data/trust)")
 	cmd.Flags().String("oath-store", "",
 		"OATH credential store file, bypassing the barrier "+
 			"(default: the barrier-encrypted store when a barrier is initialized, "+
@@ -647,8 +648,11 @@ func resolveBackupSources(cmd *cobra.Command, paths backupStorePaths, strict boo
 	trustPath := paths.trust
 	var trustMissing bool
 	if trustPath == "" {
-		trustPath = filepath.Join(dataDir, trustDataSubdir)
-		trustMissing, err = defaultSourceMissing(strict, backup.ItemTrustStore, trustPath)
+		// The store the trust commands use: trust.store_path when it is set.
+		trustPath, err = trustStoreDir()
+		if err == nil {
+			trustMissing, err = defaultSourceMissing(strict, backup.ItemTrustStore, trustPath)
+		}
 	} else {
 		err = requireExplicitSource(strict, backup.ItemTrustStore, trustPath)
 	}
@@ -914,7 +918,7 @@ func resolveOATHBackupStore(cmd *cobra.Command, dataDir, oathPath string, strict
 		return nil, defaultPath, false, backupStoreError(backup.ItemOATH, defaultPath, err)
 	}
 	if opened {
-		store, err := openOATHStores(backend, "")
+		store, err := openOATHStores(backend, defaultPath)
 		if err != nil {
 			return nil, "barrier:oath/", false, backupStoreError(backup.ItemOATH, "barrier:oath/", err)
 		}
@@ -1037,6 +1041,7 @@ func (a *oathStoreAdapter) List() ([]*backup.OATHCredentialInfo, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer destroyOATHCredentials(creds)
 	out := make([]*backup.OATHCredentialInfo, 0, len(creds))
 	for _, cred := range creds {
 		info, convErr := oathCredentialToInfo(cred)
@@ -1059,6 +1064,7 @@ func (a *oathStoreAdapter) Get(id string) (*backup.OATHCredentialInfo, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer cred.Destroy()
 	return oathCredentialToInfo(cred)
 }
 
@@ -1068,6 +1074,7 @@ func (a *oathStoreAdapter) Add(info *backup.OATHCredentialInfo) error {
 	if err != nil {
 		return err
 	}
+	defer cred.Destroy()
 	return a.store.Add(cred)
 }
 
@@ -1077,10 +1084,12 @@ func (a *oathStoreAdapter) Update(info *backup.OATHCredentialInfo) error {
 	if err != nil {
 		return err
 	}
+	defer existing.Destroy()
 	cred, err := oathInfoToCredential(info, existing.CreatedAt)
 	if err != nil {
 		return err
 	}
+	defer cred.Destroy()
 	// An update never moves a credential: it stays in the backend that
 	// holds it, whatever backend (or none) the incoming record names.
 	cred.BackendID = existing.BackendID

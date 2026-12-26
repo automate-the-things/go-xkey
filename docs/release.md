@@ -1,27 +1,66 @@
 # Releases
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
-> How `main` is released: `.github/workflows/release-on-push.yml` tags every green push as an `-alpha`, and `.github/workflows/release.yml` builds and publishes it. Cross-cutting, no SPEC feature.
+> **Status: REFERENCE** · Last verified: 2026-12-25
+> How `main` is released: `.github/workflows/release-on-push.yml` tags `main`'s head as an `-alpha` after each green CI run, and `.github/workflows/release.yml` builds and publishes it. Cross-cutting, no SPEC feature.
 
 ## Release on push
 
-Every green push to `main` is published as an `-alpha` release
-(`.github/workflows/release-on-push.yml`). Each completed CI run for a
-push to `main` starts the workflow. It walks `main`'s first-parent history
-from the highest `v*` tag, oldest first, and gives every untagged commit whose
-CI push run succeeded the next `-alpha` version: the highest tag with its
-pre-release dropped and PATCH incremented (`v0.67.1-alpha` gives
-`v0.67.2-alpha`). A commit whose CI is still running stops the walk until its
-own CI run completes. A tag is never forced or moved: a tag that already
-exists fails the run.
+Each CI run that succeeds for a push to `main` publishes the commit it tested
+as an `-alpha` release (`.github/workflows/release-on-push.yml`): one alpha
+per green CI run of `main`'s head, not one per commit. A commit that was not
+the head of its push, or whose CI did not pass, gets no alpha of its own; the
+next green push contains it. Older commits are never tagged afterwards.
 
-The workflow creates each tag through the REST API (an annotated tag, then
-its `refs/tags` ref). That tag push starts `.github/workflows/release.yml`,
-which builds the binaries and publishes the release. If no release run for
-the tag is listed within a minute, the workflow dispatches `release.yml` from
-`main` with the tag as its input. If the highest `v*` tag has no release and
-no release run in flight, the next run dispatches `release.yml` for it again.
+The version is the highest `v*` tag with its pre-release dropped and PATCH
+incremented (`v0.67.1-alpha` gives `v0.67.2-alpha`). The workflow publishes
+nothing, and succeeds, when:
+
+- the tested commit already has a `v*` tag, such as a release cut by hand
+  (for an alpha without a release, see
+  [When the dispatch failed](#when-the-dispatch-failed));
+- the tested commit is not a descendant of the highest tag's commit: a higher
+  version never names older code.
+
 With no `v*` tag at all the run fails: the first release is cut by hand.
+
+The workflow signs an annotated tag, verifies the signature, pushes the tag
+with the job token, and dispatches `.github/workflows/release.yml` on it, which
+builds the binaries and publishes the release. A tag is never forced or moved:
+if the name is already taken, the push and the run fail. The workflow needs no
+secret or variable of its own.
+
+### The tag signature
+
+The tag is signed keyless with [gitsign](https://github.com/sigstore/gitsign),
+under the workflow's own OIDC identity, and the signature is recorded in the
+public Rekor transparency log. If the signature does not verify within about
+two minutes, the run fails and pushes nothing. To check a tag, install gitsign
+and run, in a clone that has the tag:
+
+```bash
+gitsign verify-tag \
+  --certificate-identity=https://github.com/automate-the-things/go-xkey/.github/workflows/release-on-push.yml@refs/heads/main \
+  --certificate-oidc-issuer=https://token.actions.githubusercontent.com \
+  v0.67.2-alpha
+```
+
+Tags cut by hand, and the alphas up to `v0.67.1-alpha`, do not carry this
+signature.
+
+### When the dispatch failed
+
+If the tag was pushed but `release.yml` was not dispatched, or its run failed
+before it created the release, the tag has no release. Re-run the failed
+"Release on push" run, or the CI run of that commit: the workflow finds its own
+tag on the commit, makes no new one, and dispatches `release.yml` on it again,
+unless a `release.yml` run for the tag has not completed. The same can be done
+by hand:
+
+```bash
+gh workflow run release.yml --ref v0.67.2-alpha -f tag=v0.67.2-alpha
+```
+
+A later green push does not go back to that tag; it publishes the next version.
 
 ### The binaries
 
@@ -31,53 +70,46 @@ leading `v`):
 
 | Asset | Build |
 |---|---|
-| `xkey-<version>-linux-<arch>` | standard: the release tag set, without the `nogui` tag |
+| `xkey-<version>-linux-<arch>` | standard: desktop app and command line, linked against GTK 3 and WebKitGTK 4.1 |
 | `xkey-<version>-linux-<arch>-fips` | standard, FIPS 140-3 capable (`GOFIPS140=latest`, `fips` tag) |
-| `xkey-cli-<version>-linux-<arch>` | CLI only: `make build-cli`, the `nogui` tag, links no Wails or WebKit |
+| `xkey-cli-<version>-linux-<arch>` | CLI only: `make build-cli`, the `nogui` tag, static, links no Wails or WebKit |
 | `xkey-cli-<version>-linux-<arch>-fips` | CLI only, FIPS 140-3 capable |
 
-All four are built with `XKEY_RELEASE_TAGS` in `.github/workflows/release.yml`,
-which has no `production` tag. For the releases published up to
-23 December 2026 it was `pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault,frost`,
-without `ble`. No release asset opens the desktop GUI: without a
-Wails tag `cmd/xkey/gui_disabled.go` is built in and a bare `xkey` prints build
-instructions. No release asset published up to 23 December 2026 has BLE: the
-phone and BLE commands under `xkey device` are stubs, and `attest-device` and
-`enroll-phone` are missing (they have no stub). `go version -m <binary>` prints
-the `-tags` a binary was built with. The desktop GUI, and BLE in those
-releases, need a source build (`make build` or
+`scripts/release-build.sh` builds and checks each binary in the pinned Go
+image, and `make release-build-selftest` (in `make lint-gates`) tests the
+script on a pull request. All four are built with `XKEY_RELEASE_TAGS` in
+`.github/workflows/release.yml`; the script adds the desktop tags
+(`production`, `webkit2_41`, `usb` and `codec_json`) to the standard and FIPS
+builds. The arm64 builds with the desktop app run on an arm64 runner; the CLI
+builds for arm64 are cross-compiled.
+
+The desktop app needs these packages at run time, and without them the binary
+does not start at all:
+
+| Distribution | Packages |
+|---|---|
+| Debian 12 or later, Ubuntu 24.04 or later | `libgtk-3-0`, `libwebkit2gtk-4.1-0` |
+| Fedora | `gtk3`, `webkit2gtk4.1` |
+
+A server without a desktop takes `xkey-cli`, which is static. The desktop
+binaries name only glibc, GTK, WebKitGTK, the libraries those two need, and
+`libudev`; the list is `DESKTOP_LIBRARIES` in the script, and everything else
+is linked statically.
+
+The release of a variant stops, and uploads nothing for it, when a desktop
+binary lacks a desktop tag, does not name the WebKitGTK library, names a
+library outside the list, or does not reach the desktop app when it is started
+with `--gui`; and when a CLI binary links the desktop app or is not static.
+
+Releases made before those checks, `v0.67.18-alpha` among them, have no
+desktop app in any asset: they were built without the `production` tag, and
+`xkey --gui` prints build instructions. For the releases published up to
+23 December 2026 the tag set was
+`pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault,frost`, without `ble`, so they
+have no BLE either: the phone and BLE commands under `xkey device` are stubs,
+and `attest-device` and `enroll-phone` are missing (they have no stub).
+`go version -m <binary>` prints the `-tags` a binary was built with. With such
+a release, take a newer one or build from source (`make build` or
 `make build-local`, see [README.md](README.md#building)). Downloading and
 verifying a release is in
 [configuration/upgrade.md](configuration/upgrade.md#2-download-and-verify-the-release).
-
-### The release App
-
-GitHub refuses a tag that points at a commit that adds or changes a file in
-`.github/workflows/` unless the token holds the **Workflows** permission. The
-job token (`GITHUB_TOKEN`) can never hold it, so the workflow tags with a
-GitHub App installation token, minted on each run by
-`actions/create-github-app-token`. Two repository settings give the App:
-
-| Setting | Kind | Value |
-|---------|------|-------|
-| `RELEASE_APP_ID` | Actions variable | The GitHub App's ID |
-| `RELEASE_APP_KEY` | Actions secret | A private key (PEM) of that App |
-
-The App is installed on this repository with these repository permissions:
-
-| Permission | Access | Used for |
-|------------|--------|----------|
-| Contents | Read and write | Creating the tag objects and their refs; reading releases |
-| Workflows | Read and write | Creating a tag on a commit that carries a workflow file |
-| Actions | Read and write | Reading CI and release runs; dispatching `release.yml` |
-| Metadata | Read | Required by GitHub for every App |
-
-The repository owner provisions the App and both settings; no workflow creates them.
-
-If either setting is unset, the run fails at its first step with one error
-naming `RELEASE_APP_ID` and `RELEASE_APP_KEY`, and nothing is tagged. If the
-tag API refuses a request, the run prints the HTTP status and GitHub's
-`X-Accepted-GitHub-Permissions` header, which names the permissions the App
-lacks. It never prints the token. Once both settings are present, the next
-green push to `main` tags every green commit since the highest tag, oldest
-first.

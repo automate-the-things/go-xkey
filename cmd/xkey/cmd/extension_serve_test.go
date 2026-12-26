@@ -878,7 +878,7 @@ func TestInitHeadlessAuthenticator_Success(t *testing.T) {
 	}
 	pinSvc := services.NewPINService()
 
-	auth, err := initHeadlessAuthenticator(backend, pinSvc, logger)
+	auth, err := initHeadlessAuthenticator(backend, pinSvc, "", logger)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -907,7 +907,7 @@ func TestInitHeadlessAuthenticator_StorageError(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
 	pinSvc := services.NewPINService()
 
-	auth, err := initHeadlessAuthenticator(nil, pinSvc, logger)
+	auth, err := initHeadlessAuthenticator(nil, pinSvc, "", logger)
 	if err == nil {
 		t.Fatal("expected error when the storage backend is unusable")
 	}

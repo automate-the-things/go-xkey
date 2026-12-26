@@ -25,7 +25,7 @@ the presence handler an authenticator is constructed with.
 | `--cdp-port` | `9222` | DevTools port |
 | `--default-password` | `""` | password typed on a bare touch |
 | `--storage` | `memory` | credential storage: `memory`, `file` (unencrypted) or `barrier` (encrypted) |
-| `--storage-path` | `""` | storage directory for `file` / `barrier` |
+| `--storage-path` | `""` | directory for `file` storage and the authenticator profile (empty: `fido2` in the xkey data directory); `barrier` storage is always in the xkey data directory |
 | `--barrier-password-stdin` / `--barrier-password-file` | `false` / `""` | barrier password for `--storage barrier`, then `XKEY_BARRIER_PASSWORD`, then a terminal prompt |
 | `--backend` | `software` | key backend: `software`, `tpm2` or `phone` (`tpm2` binds credentials to the machine) |
 | `--tpm-device` | `/dev/tpmrm0` | TPM device for `--backend tpm2` |
@@ -138,6 +138,9 @@ a no-op unless the daemon was started with `--default-password`, in which case
 it types that password; a script that loops on `xkey touch` must run the
 daemon without one.
 
+The audit record of a presence outcome is written before the outcome takes
+effect. A touch whose record cannot be written is refused.
+
 ### Presence handlers (`go-xkms/pkg/fido2/authenticator`, `pkg/presence`)
 
 `NewAuthenticator` returns `ErrUserPresenceHandlerRequired` when
@@ -145,8 +148,8 @@ daemon without one.
 
 | Handler | Constructor | Who installs it |
 |---|---|---|
-| `presence.SocketHandler` | `presence.NewSocketHandler(notifier, logger)` | `xkey fido2` (default) and the GUI; answered by a dialog or `xkey touch` |
-| `InteractiveHandler` | `NewInteractiveHandler()` | `xkey fido2 --interactive`; terminal prompts |
+| `presence.SocketHandler` | `presence.NewSocketHandler(notifier, logger)`, or `presence.NewSocketHandlerWith(makeNotifier, logger)` when the notifier needs the handler | `xkey fido2` (default) and the GUI; answered by a dialog or `xkey touch` |
+| `InteractiveHandler` | `NewInteractiveHandler()` | `xkey fido2 --interactive`, wrapped in `presence.NewAuditedHandler`; terminal prompts |
 | `AutoGrantHandler` | `NewAutoGrantHandler()` | programmatic devices only, named at their construction site |
 
 Auto-grant grants **presence**. It does not assert verification: the UV flag
@@ -229,16 +232,12 @@ replaces root's rather than running alongside it, and `resolvedHome` /
 read directly, not re-resolved per call — must already reflect `--home`
 by the time they run.
 
-**Ordering is deliberate, not the order a plain reading of the issue
-suggests.** SSH key generation runs *before* barrier initialization: once a
-barrier root key exists, `xkeySSHBackend` (`ssh.go`) refuses every operation,
-including reads, with `ErrSSHStoreBarrierEncrypted` — the CLI has no
-barrier-unlock flow of its own. Generating the SSH key first is the only
-order in which every step can complete non-interactively on a fresh home.
+**Ordering is fixed.** SSH key generation runs *before* barrier
+initialization, while the local SSH store needs no barrier password.
 On a `--force` re-provision of an already-initialized home, SSH key
 generation is not attempted at all — `AgentProvisionResult.SSHNote` reports
-it as skipped, rather than failing the whole run over one step that cannot
-succeed either way it is ordered.
+it as skipped, rather than failing the whole run. `xkey ssh keys generate`
+with the barrier password generates a key on such a home.
 
 FIDO2 token initialization normally waits on an interactive user-presence
 prompt (`requestUserPresence`, `go-xkms/pkg/fido2/authenticator/token.go`).
@@ -409,7 +408,7 @@ Nothing new. Credentials are the authenticator's; sessions are
 
 ## Test strategy
 
-- **End to end** — `go-xkms/test/integration/logins` builds `xkey`, runs the
+- **End to end** — `test/xkmsd/logins` builds `xkey`, runs the
   daemon headlessly and drives registration and login unattended, supplying
   presence with `xkey touch` in a loop. Automation is what makes that suite
   possible, so it is also the suite that covers it.
@@ -448,8 +447,8 @@ Nothing new. Credentials are the authenticator's; sessions are
 ## Observability
 
 `--notify log` is the setting for an automated context that still wants a
-record: no dialog, but every presence event written. `--notify none` is silent
-by design.
+record: no dialog, but every presence event written. `--notify none` shows no
+prompt, but the presence audit records still go to the daemon's log.
 
 The relying party's audit trail records the login regardless — an automated
 login is not distinguishable there, and deliberately so. If you need to tell

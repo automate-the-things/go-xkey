@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
@@ -103,11 +104,15 @@ type MFAPolicyRequest struct {
 // SecurityFactorService is a Wails-bound service for managing auth factors.
 // It proxies requests to the connected platform server's REST API.
 type SecurityFactorService struct {
-	ctx        context.Context
-	log        *slog.Logger
-	connSvc    *ConnectionService
-	pivSvc     *PIVService
+	ctx     context.Context
+	log     *slog.Logger
+	connSvc *ConnectionService
+	pivSvc  *PIVService
+
+	mu         sync.Mutex // guards the fields below
 	clientCert *tls.Certificate
+	client     *http.Client // built from clientCert, nil until the next request
+	server     string       // scheme and host that client talks to
 }
 
 // NewSecurityFactorService creates a new SecurityFactorService.
@@ -126,7 +131,10 @@ func (s *SecurityFactorService) SetContext(ctx context.Context) {
 
 // SetClientCert configures the mTLS client certificate for outbound API calls.
 func (s *SecurityFactorService) SetClientCert(cert *tls.Certificate) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.clientCert = cert
+	s.dropClient()
 }
 
 // ListFactors returns all active auth factors for the given user.
@@ -231,7 +239,7 @@ func (s *SecurityFactorService) LoginMTLS() (*FactorLoginResult, error) {
 	if err != nil {
 		return nil, &WrappedError{Msg: "security_factor: parse admin cert", Err: err}
 	}
-	s.clientCert = &cert
+	s.SetClientCert(&cert)
 
 	var result FactorLoginResult
 	if err := s.post("/api/v1/auth/mtls/login", nil, &result); err != nil {
@@ -332,19 +340,47 @@ func (s *SecurityFactorService) baseURL() (string, error) {
 	return fmt.Sprintf("%s://%s", scheme, info.Address), nil
 }
 
+// dropClient makes the next request open a new connection. A request that is
+// still running finishes on the old one. The caller holds s.mu.
+func (s *SecurityFactorService) dropClient() {
+	if s.client != nil {
+		s.client.CloseIdleConnections()
+		s.client = nil
+	}
+}
+
+// useServer drops the client when the requests move to another server.
+func (s *SecurityFactorService) useServer(server string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.server != server {
+		s.server = server
+		s.dropClient()
+	}
+}
+
+// httpClient returns the client that the requests share, so that they reuse
+// its connection.
 func (s *SecurityFactorService) httpClient() *http.Client {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.client != nil {
+		return s.client
+	}
 	transport := &http.Transport{
 		TLSClientConfig: &tls.Config{
 			MinVersion: tls.VersionTLS13,
 		},
+		IdleConnTimeout: 30 * time.Second,
 	}
 	if s.clientCert != nil {
 		transport.TLSClientConfig.Certificates = []tls.Certificate{*s.clientCert}
 	}
-	return &http.Client{
+	s.client = &http.Client{
 		Transport: transport,
 		Timeout:   30 * time.Second,
 	}
+	return s.client
 }
 
 func (s *SecurityFactorService) get(path string, dst any) error {
@@ -408,6 +444,7 @@ type apiErrBody struct {
 }
 
 func (s *SecurityFactorService) do(req *http.Request, dst any) error {
+	s.useServer(req.URL.Scheme + "://" + req.URL.Host)
 	resp, err := s.httpClient().Do(req)
 	if err != nil {
 		return &WrappedError{Msg: fmt.Sprintf("security_factor: %s %s", req.Method, req.URL.Path), Err: err}

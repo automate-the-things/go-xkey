@@ -19,11 +19,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/automate-the-things/go-xkey/internal/datadir"
 	"github.com/automate-the-things/go-xkey/pkg/luks"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
@@ -141,9 +143,19 @@ func runImportData(cmd *cobra.Command, args []string) (err error) {
 		return err
 	}
 
+	// From before the copy until after the clean-up nothing may save to the
+	// source: it would be removed with it. The password imports of the running
+	// app hold the shared lock for each write. The directory the clean-up
+	// leaves is another one, which they refuse.
+	source, err := datadir.Exclusive(sourceDir)
+	if err != nil {
+		return &ImportDataError{Operation: "lock_source", Err: err}
+	}
+	defer func() { _ = source.Close() }()
+
 	// Create a temporary mount point so we don't conflict with the
 	// source directory (which may be the same as the default mount point).
-	tmpMount, err := os.MkdirTemp("", "xkey-import-")
+	tmpMount, err := makeTempMount("xkey-import-")
 	if err != nil {
 		return &ImportDataError{Operation: "create_temp_mount", Err: err}
 	}
@@ -230,11 +242,34 @@ func importDataToVolume(out io.Writer, vol importDataVolume, sourceDir, tmpMount
 	return nil
 }
 
-// removeTempMount removes the temporary mount-point directory used during
-// import, but only after confirming the volume is no longer mounted there.
+// removeTempMount removes a temporary mount-point directory used during
+// import or migration, but only after confirming the volume is no longer mounted there.
 // A directory that is still mounted (because Unlock succeeded but Lock
 // never ran or failed) holds the volume's contents; it is left in place
 // and reported instead of being deleted.
+// evalTempMount resolves the symbolic links in the path of a temporary
+// mount point. Tests replace it to make the resolution fail.
+var evalTempMount = filepath.EvalSymlinks
+
+// makeTempMount creates a temporary mount-point directory and returns its
+// absolute path without symbolic links. The kernel lists a mount under that
+// path, so a check with any other spelling reports it as not mounted.
+func makeTempMount(pattern string) (string, error) {
+	dir, err := os.MkdirTemp("", pattern)
+	if err != nil {
+		return "", err
+	}
+	resolved, err := filepath.Abs(dir)
+	if err == nil {
+		resolved, err = evalTempMount(resolved)
+	}
+	if err != nil {
+		// Nothing is mounted yet, so the directory is still empty.
+		return "", errors.Join(err, os.Remove(dir))
+	}
+	return resolved, nil
+}
+
 func removeTempMount(out io.Writer, vol importDataVolume, tmpMount string) {
 	mounted, err := vol.IsMounted()
 	if err != nil {

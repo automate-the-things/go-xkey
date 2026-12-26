@@ -14,13 +14,20 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/ipc"
 	"github.com/automate-the-things/go-xkey/pkg/keyboard"
 	"github.com/automate-the-things/go-xkey/pkg/notify"
@@ -182,8 +189,8 @@ func TestFido2Device_TouchThatLostItsRequest(t *testing.T) {
 			device, typed := newTypingDevice(t, notifier)
 
 			first := requestPresence(t, device, notifier)
-			seen := device.socketHandler.Pending()
-			require.NotNil(t, seen)
+			seen := device.socketHandler.PendingRequest()
+			require.NotEmpty(t, seen)
 			require.True(t, tt.answer(device.socketHandler))
 			require.ErrorIs(t, awaitPresence(t, first), tt.want)
 
@@ -205,6 +212,167 @@ func TestFido2Device_TouchThatLostItsRequest(t *testing.T) {
 			}
 		})
 	}
+}
+
+// presenceAuditHook runs hook for each user presence record and returns its
+// error as the result of the write.
+type presenceAuditHook struct {
+	audit.Logger
+	hook func(audit.OperationType) error
+}
+
+func (l *presenceAuditHook) LogUserPresenceEvent(op audit.OperationType, _ string, _ bool, _ map[string]any) error {
+	return l.hook(op)
+}
+
+// TestFido2Device_TouchWhileRequestIsBeingSettled sends a touch while another
+// responder's denial is being recorded. The request is there to be seen, so
+// the touch must not type.
+func TestFido2Device_TouchWhileRequestIsBeingSettled(t *testing.T) {
+	notifier := &promptNotifier{prompts: make(chan struct{}, 1)}
+	device, typed := newTypingDevice(t, notifier)
+	done := requestPresence(t, device, notifier)
+
+	touched := false
+	device.socketHandler.SetAuditLogger(&presenceAuditHook{hook: func(audit.OperationType) error {
+		touched = true
+		resp, err := device.HandleTouch()
+		require.NoError(t, err)
+		require.Equal(t, ipc.ActionNoPending, resp.Action)
+		return nil
+	}})
+	require.True(t, device.socketHandler.Deny())
+	require.True(t, touched)
+	require.ErrorIs(t, awaitPresence(t, done), authenticator.ErrUserPresenceDenied)
+	require.Zero(t, typed.reports, "a touch meant for a request must not type")
+}
+
+// TestFido2Device_TouchReportsFailedAuditWrite answers the touch with the
+// failure, not with an approval and not with "nothing pending".
+func TestFido2Device_TouchReportsFailedAuditWrite(t *testing.T) {
+	notifier := &promptNotifier{prompts: make(chan struct{}, 1)}
+	device, typed := newTypingDevice(t, notifier)
+	done := requestPresence(t, device, notifier)
+
+	errWrite := errors.New("audit store full")
+	device.socketHandler.SetAuditLogger(&failingAuditLogger{err: errWrite})
+	resp, err := device.HandleTouch()
+	require.ErrorIs(t, err, errWrite)
+	require.Nil(t, resp)
+	require.ErrorIs(t, awaitPresence(t, done), errWrite)
+	require.Zero(t, typed.reports)
+}
+
+// TestFido2Device_TouchIsAudited resolves a touch through the presence handler
+// the daemon builds for itself and reads the record in the daemon's log.
+func TestFido2Device_TouchIsAudited(t *testing.T) {
+	var log bytes.Buffer
+	logger := bufferLogger(&log)
+	_, handler, _, err := createFIDO2UserPresenceHandler(&FIDO2Config{NotifyType: "none"}, logger, audit.NewSlogLogger(logger))
+	require.NoError(t, err)
+	device := &fido2Device{logger: discardLogger(), socketHandler: handler}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := handler.RequestUserPresence(context.Background(), &authenticator.UserPresenceRequest{
+			Operation: "register", RPID: "example.com", Timeout: time.Hour,
+		})
+		done <- err
+	}()
+	require.Eventually(t, handler.HasPending, touchTestLimit, time.Millisecond)
+	resp, err := device.HandleTouch()
+	require.NoError(t, err)
+	require.Equal(t, ipc.ActionApprovedUP, resp.Action)
+	require.NoError(t, awaitPresence(t, done))
+
+	require.Contains(t, log.String(), string(audit.OpUserPresenceRequested))
+	require.Contains(t, log.String(), string(audit.OpUserPresenceConfirmed))
+}
+
+// daemonWithLog returns a daemon device with the presence handler the daemon
+// builds for itself, logging to w at level warn.
+// TestCreateFIDO2UserPresenceHandler_NotifierError gives no handler when its
+// notifier cannot be made.
+func TestCreateFIDO2UserPresenceHandler_NotifierError(t *testing.T) {
+	handler, socketHandler, notifier, err := createFIDO2UserPresenceHandler(
+		&FIDO2Config{NotifyType: "dialog", NotifyCommand: "   "}, discardLogger(), audit.NewSlogLogger(discardLogger()))
+	require.ErrorIs(t, err, ErrFIDO2InvalidNotifyCommand)
+	require.Nil(t, handler)
+	require.Nil(t, socketHandler)
+	require.Nil(t, notifier)
+}
+
+func daemonWithLog(t *testing.T, w io.Writer) (*fido2Device, *promptNotifier) {
+	t.Helper()
+	logger := slog.New(slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	notifier := &promptNotifier{prompts: make(chan struct{}, 1)}
+	handler, err := newDaemonPresenceHandler(logger, audit.NewSlogLogger(logger), func(*presence.SocketHandler) (notify.Notifier, error) {
+		return notifier, nil
+	})
+	require.NoError(t, err)
+	return &fido2Device{logger: discardLogger(), socketHandler: handler}, notifier
+}
+
+// TestFido2Device_TouchIsAuditedAtLevelWarn reads the records of an approved
+// touch from the log of a daemon that runs with --log-level warn.
+func TestFido2Device_TouchIsAuditedAtLevelWarn(t *testing.T) {
+	var log bytes.Buffer
+	device, notifier := daemonWithLog(t, &log)
+
+	done := requestPresence(t, device, notifier)
+	resp, err := device.HandleTouch()
+	require.NoError(t, err)
+	require.Equal(t, ipc.ActionApprovedUP, resp.Action)
+	require.NoError(t, awaitPresence(t, done))
+
+	decoder := json.NewDecoder(&log)
+	for _, op := range []audit.OperationType{audit.OpUserPresenceRequested, audit.OpUserPresenceConfirmed} {
+		var record map[string]any
+		require.NoError(t, decoder.Decode(&record), "the log has no %s record", op)
+		require.Equal(t, "audit", record["component"])
+		require.Equal(t, string(op), record["operation"])
+		require.Equal(t, "register", record["ceremony"])
+		require.Equal(t, "example.com", record["rpid"])
+		require.Equal(t, true, record["success"])
+	}
+	require.False(t, decoder.More(), "the log has more than the two records")
+}
+
+// TestFido2Device_TouchIsRefusedWhenTheLogFails closes the daemon's log file
+// before the request and before the touch.
+func TestFido2Device_TouchIsRefusedWhenTheLogFails(t *testing.T) {
+	openLog := func(t *testing.T) *os.File {
+		t.Helper()
+		file, err := os.OpenFile(filepath.Join(t.TempDir(), "xkey.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = file.Close() })
+		return file
+	}
+
+	t.Run("request", func(t *testing.T) {
+		file := openLog(t)
+		device, notifier := daemonWithLog(t, file)
+		require.NoError(t, file.Close())
+
+		result, err := device.socketHandler.RequestUserPresence(t.Context(), &authenticator.UserPresenceRequest{
+			Operation: "register", RPID: "example.com", Timeout: time.Millisecond,
+		})
+		require.ErrorIs(t, err, os.ErrClosed)
+		require.Nil(t, result)
+		require.Empty(t, notifier.prompts, "a request without a record raised a prompt")
+	})
+
+	t.Run("touch", func(t *testing.T) {
+		file := openLog(t)
+		device, notifier := daemonWithLog(t, file)
+		done := requestPresence(t, device, notifier)
+		require.NoError(t, file.Close())
+
+		resp, err := device.HandleTouch()
+		require.ErrorIs(t, err, os.ErrClosed)
+		require.Nil(t, resp)
+		require.ErrorIs(t, awaitPresence(t, done), os.ErrClosed)
+	})
 }
 
 // TestFido2Device_TouchTypesDefaultPasswordWhenNothingWaits is the one case

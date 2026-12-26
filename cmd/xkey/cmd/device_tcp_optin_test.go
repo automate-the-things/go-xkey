@@ -14,6 +14,9 @@
 package cmd
 
 import (
+	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -26,6 +29,7 @@ import (
 	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	"github.com/automate-the-things/go-xkey/pkg/phone"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
 
 // withTCPTransportKey loads a default config whose phone.tcp_transport_enabled
@@ -172,6 +176,128 @@ func TestRunDeviceRelay_EnabledByFlag(t *testing.T) {
 	assert.Contains(t, out.String(), "TCP pairing relay listening on 127.0.0.1:")
 	// The observation the refusal test relies on does see the start.
 	assert.Equal(t, int32(1), starts.Load())
+}
+
+// sudoRelayHomes stands in for `sudo xkey device relay`: root and the
+// invoking user each have a home with their own opt-in and their own paired
+// device, and the configuration is loaded from root's home, as the root
+// command does before any subcommand runs.
+func sudoRelayHomes(t *testing.T, rootConfig, userConfig string) (*cobra.Command, *bytes.Buffer) {
+	t.Helper()
+	xhome.ResetRoot()
+	t.Setenv(xhome.EnvHome, "")
+	t.Setenv("XKEY_BARRIER_PASSWORD", "")
+	rootHome, userHome := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", rootHome)
+
+	previousLookup := lookupUserHome
+	lookupUserHome = func(name string) (string, error) {
+		require.Equal(t, "operator", name)
+		return userHome, nil
+	}
+	previousHome, previousConfig, previousFile := resolvedHome, loadedConfig, cfgFile
+	t.Cleanup(func() {
+		lookupUserHome = previousLookup
+		resolvedHome, loadedConfig, cfgFile = previousHome, previousConfig, previousFile
+	})
+
+	for _, account := range []struct{ sudoUser, device, config string }{
+		{"", "Root phone", rootConfig},
+		{"operator", "Operator phone", userConfig},
+	} {
+		t.Setenv("SUDO_USER", account.sudoUser)
+		require.NoError(t, saveDevicesConfig(&DevicesConfig{Devices: []PairedDevice{{
+			Name:                 account.device,
+			Address:              "11:22:33:44:55:66",
+			NoisePublicKey:       validNoisePublicKeyForTest(t),
+			LocalNoisePrivateKey: validLocalNoisePrivateKeyForTest(t),
+		}}}))
+		home, err := resolveInvokingUserHome()
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(home.ConfigPath(), []byte(account.config), 0o600))
+	}
+
+	var err error
+	cfgFile = ""
+	resolvedHome, err = xhome.Resolve()
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(rootHome, ".xkey"), resolvedHome.Root)
+	loadedConfig, err = xkeyconfig.LoadFromHome(resolvedHome)
+	require.NoError(t, err)
+
+	cmd := relayCommand(t)
+	require.NoError(t, cmd.Flags().Set(enableTCPFlag, "false"))
+	require.NoError(t, setFlagForTest(t, cmd.Flags(), "listen", "127.0.0.1:0"))
+	require.NoError(t, setFlagForTest(t, cmd.Flags(), "timeout", "50ms"))
+	require.NoError(t, setFlagForTest(t, cmd.Flags(), "attestation-mode", "software"))
+	out := &bytes.Buffer{}
+	cmd.SetOut(out)
+	return cmd, out
+}
+
+const (
+	relayTCPOn  = "phone:\n  tcp_transport_enabled: true\n"
+	relayTCPOff = "phone:\n  tcp_transport_enabled: false\n"
+)
+
+// Under sudo the opt-in comes from the account the paired device comes
+// from: the invoking user's.
+func TestRunDeviceRelay_SudoUsesOneAccount(t *testing.T) {
+	t.Run("the invoking user opted in", func(t *testing.T) {
+		cmd, out := sudoRelayHomes(t, relayTCPOff, relayTCPOn)
+		starts := countRelayStarts(t)
+
+		err := runDeviceRelay(cmd, nil)
+		if !relayOutsideFIPS(t, err) {
+			return
+		}
+		require.NoError(t, err)
+		assert.Contains(t, out.String(), "Operator phone")
+		assert.NotContains(t, out.String(), "Root phone")
+		assert.Equal(t, int32(1), starts.Load())
+	})
+	t.Run("only root opted in", func(t *testing.T) {
+		cmd, _ := sudoRelayHomes(t, relayTCPOn, relayTCPOff)
+		starts := countRelayStarts(t)
+
+		require.ErrorIs(t, runDeviceRelay(cmd, nil), pairing.ErrTCPTransportDisabled)
+		assert.Zero(t, starts.Load())
+	})
+	t.Run("the invoking user's config is not valid", func(t *testing.T) {
+		cmd, _ := sudoRelayHomes(t, relayTCPOn, "phone: [\n")
+		starts := countRelayStarts(t)
+
+		require.ErrorIs(t, runDeviceRelay(cmd, nil), pairing.ErrTCPTransportDisabled)
+		assert.Zero(t, starts.Load())
+	})
+	t.Run("the invoking user's home cannot be resolved", func(t *testing.T) {
+		cmd, _ := sudoRelayHomes(t, relayTCPOn, relayTCPOn)
+		blocker := filepath.Join(t.TempDir(), "not-a-directory")
+		require.NoError(t, os.WriteFile(blocker, []byte("x"), 0o600))
+		t.Setenv(xhome.EnvHome, filepath.Join(blocker, "home"))
+
+		key, flag := phoneTCPTransportOptIn(cmd)
+		assert.False(t, key)
+		assert.False(t, flag)
+	})
+	t.Run("--config names the file for every account", func(t *testing.T) {
+		cmd, _ := sudoRelayHomes(t, relayTCPOff, relayTCPOff)
+		cfgFile = filepath.Join(t.TempDir(), "named.yaml")
+		withTCPTransportKey(t, true)
+
+		key, _ := phoneTCPTransportOptIn(cmd)
+		assert.True(t, key)
+	})
+	t.Run("XKEY_HOME is one home for both", func(t *testing.T) {
+		cmd, _ := sudoRelayHomes(t, relayTCPOff, relayTCPOff)
+		shared := t.TempDir()
+		t.Setenv(xhome.EnvHome, shared)
+		resolvedHome = &xhome.Home{Root: shared}
+		withTCPTransportKey(t, true)
+
+		key, _ := phoneTCPTransportOptIn(cmd)
+		assert.True(t, key, "the loaded configuration is that home's")
+	})
 }
 
 // Every relay example in the help runs with the default configuration: it

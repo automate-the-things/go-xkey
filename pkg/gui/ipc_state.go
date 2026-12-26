@@ -85,7 +85,8 @@ func (h *guiIPCHandler) HandleStatePIN() (*ipc.PINStateResult, error) {
 	return result, nil
 }
 
-// HandleStateBarrier reports the live barrier seal state.
+// HandleStateBarrier reports the live barrier seal state. A barrier that
+// cannot be looked for is an error, not a barrier that was never initialized.
 func (h *guiIPCHandler) HandleStateBarrier() (*ipc.BarrierStatusResult, error) {
 	svc := h.app.barrierService
 	if svc == nil {
@@ -93,8 +94,12 @@ func (h *guiIPCHandler) HandleStateBarrier() (*ipc.BarrierStatusResult, error) {
 	}
 
 	status := svc.Status()
+	info := svc.GetSealInfo()
+	if status.Sealed && info.ProbeErr != nil {
+		return nil, info.ProbeErr
+	}
 	return &ipc.BarrierStatusResult{
-		Initialized:    svc.IsInitialized(),
+		Initialized:    info.Initialized || !status.Sealed,
 		Sealed:         status.Sealed,
 		Strategy:       string(status.Strategy),
 		HardwareBacked: status.HardwareBacked,

@@ -81,7 +81,8 @@ The CLI does not read the file the desktop app reads
 One exception: `xkey fido2` and `xkey extension serve` read their `fido2.*`
 keys in the desktop app's order, from `~/.config/xkey/xkey.yaml` of the user
 who runs them, else `/etc/xkey/xkey.yaml`, and from the `XKEY_FIDO2_*`
-variables (`cmd/xkey/cmd/fido2.go:579`, `extension_serve.go:600`). A `fido2:`
+variables (`buildFIDO2Config` in `cmd/xkey/cmd/fido2.go`,
+`initHeadlessAuthenticator` in `extension_serve.go`). A `fido2:`
 section in the `--config` file or the home's `config.yaml` has no effect on
 them.
 

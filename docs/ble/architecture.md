@@ -114,11 +114,12 @@ in `go-xkms/pkg/trust/bootstrap`) documented in [phone-hsm](../phone-hsm/).
 Two consequences:
 
 - **The central deliberately does not perform OS-level BLE
-  pairing/bonding.** `Connect` calls `trustBlueZDevice` before connecting
-  "to avoid pairing prompts", with the comment *"For BLE, the pairing
-  happens at the application level (Noise handshake)"*
-  (`ble_transport.go:507-508`), and classic-Bluetooth bonding state is
-  explicitly called "irrelevant for BLE" (`ble_transport.go:538`) — the
+  pairing/bonding.** `ConnectWithBondedAddress` marks the device trusted in
+  BlueZ (`grantTrustLocked`) before connecting "to avoid pairing prompts",
+  with the comment *"For BLE, the pairing happens at the application level
+  (Noise handshake)"*. That trust is taken back on `Close` unless
+  `KeepTrust` was called. Classic-Bluetooth bonding is explicitly called
+  "irrelevant for BLE" in the same function (`ble_transport.go`) — the
   code trusts the device and connects without ever calling BlueZ's pairing
   API.
 - **No characteristic carries an encrypted-permission flag.** The
@@ -136,7 +137,7 @@ one.
 | Threat | Mitigation |
 |--------|------------|
 | BLE eavesdropping | Noise XX session encryption |
-| BLE MITM | Noise XX against the phone's pinned static key (`ExpectedRemoteStatic`, required unless `TrustNewDevices`, `pkg/phone/phone.go:400`) |
+| BLE MITM | Noise XX against the phone's pinned static key (`ExpectedRemoteStatic`, required unless `TrustNewDevices`, `pkg/phone/phone.go`) |
 | Compromised BLE stack | Noise layer still protects |
 | Stolen laptop | No keys stored, just pairing info |
 | Replay attacks | Noise transport nonces |
@@ -149,20 +150,20 @@ object lifecycle, worth keeping in mind when reading or changing it:
 - **Android RPA rotation**: Android rotates its BLE resolvable private
   address periodically. `ConnectWithBondedAddress` accepts both the
   current scanned address and the last-bonded address so it can clean up
-  the stale D-Bus object for the old address (`ble_transport.go:500-505`).
+  the stale D-Bus object for the old address (`refreshBlueZDevice`).
 - **Stale D-Bus objects**: `isBlueZCacheError` recognizes BlueZ's
   `org.freedesktop.DBus.Properties` "doesn't exist" error and triggers a
   full `bluetoothctl remove` + rescan rather than a retry
-  (`isBlueZCacheError`, `ble_transport.go:1151`; used at `:527-561`), returning the sentinel `ErrDBusStaleObject`
+  (in `ConnectWithBondedAddress`), returning the sentinel `ErrDBusStaleObject`
   to the caller so it knows to rescan.
 - **`connEpoch`**: every new connection increments an atomic counter;
   notification callbacks captured at registration time compare against the
   live epoch and silently drop fragments from a stale, un-deregistered
-  D-Bus signal handler (`ble_transport.go:249-253, 720, 738`) — TinyGo/BlueZ
+  D-Bus signal handler (`connEpoch` in `ble_transport.go`) — TinyGo/BlueZ
   is documented as failing to unregister these on disconnect.
 - All of this shells out to `bluetoothctl` directly
   (`trustBlueZDevice`, `removeBlueZDevice`, `disconnectBlueZDevice`,
-  `refreshBlueZDevice`, `isDevicePaired`, `ble_transport.go:1162-1222`), which is BlueZ-specific.
+  `refreshBlueZDevice`, `isDevicePaired` in `ble_transport.go`), which is BlueZ-specific.
   **Cross-platform (macOS/Windows) BLE central support is not verifiable
   from this code**: every recovery path assumes `bluetoothctl` is on
   `PATH`, which is Linux/BlueZ-only.
@@ -201,7 +202,7 @@ blocks for roughly 25 seconds on a machine with no BLE hardware, so `make
 test` builds against the `!ble` stub instead and gets fast, hardware-free
 runs (`Makefile:100-115`). Virtual-HCI coverage runs separately under
 `make integration-test-ble`, which starts a privileged Docker Compose stack
-(`Makefile:757-760`, `test/integration/ble/docker-compose.yml`).
+(`test/integration/ble/docker-compose.yml`).
 
 ## Naming collision to avoid
 

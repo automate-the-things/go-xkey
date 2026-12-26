@@ -11,9 +11,10 @@ decision order these commands drive.
 
 Persistent flags on the whole group: `--data-dir string` (default
 `~/.xkey/data`), `--tpm-device string` (default `$TPM_DEVICE_PATH` or
-`/dev/tpmrm0`). No flag selects a TPM simulator: a software TPM (swtpm)
-is reached by its device path, for example
-`--tpm-device /run/swtpm/swtpm.sock`.
+`/dev/tpmrm0`). No flag selects a TPM simulator. A software TPM (swtpm)
+is named by its socket path, which must end in `.sock`, for example
+`--tpm-device /run/swtpm/swtpm.sock`, by its address, for example
+`--tpm-device tcp://127.0.0.1:2321`, or by its device path.
 
 ### `xkey barrier init [flags]`
 
@@ -131,7 +132,7 @@ Persistent flags on the whole `tpm` group:
 | Flag | Default | Meaning |
 |---|---|---|
 | `--hierarchy-auth string` | empty | Hierarchy authorization password. `tpm policy create` and `delete` use it as the TPM owner password for the policy's NV index; `tpm clear` falls back to it when `--lockout-auth` is unset; `ek restore`, `idevid`, `lak` and `provision`/`install` pass it to the TPM as well |
-| `--device string` | `/dev/tpmrm0` | TPM device path; a software TPM (swtpm) is named by its socket, for example `/run/swtpm/swtpm.sock` |
+| `--device string` | `/dev/tpmrm0` | TPM device path; a software TPM (swtpm) is named by its socket path (`*.sock`), for example `/run/swtpm/swtpm.sock`, its address `tcp://host:port`, or its device path |
 | `--output`, `-o string` | `text` | Output format, `text` or `json`. `ek backup`, `ek export`, `iak export`/`csr` and `idevid export`/`csr`/`csr export` and `quote` declare their own `--output` file or directory flag, which takes its place there |
 | `--verbose`, `-v` | `false` | Enable verbose output |
 
@@ -155,8 +156,8 @@ Persistent flags on the whole `tpm` group:
 | `tpm quote` | `--include-log` | `false` | Include the event log in the output, when one is available |
 | `tpm policy create` | `--branch string` | none | One policy branch, conditions joined by `;`: `pcr=[BANK:]LIST` (bank `sha256` when omitted), `auth_value`, `locality=LIST` (0-4), `name=NAME` (default `branch-N`). Repeatable; branches are tried in order. Mutually exclusive with `--pcrs` |
 | `tpm policy create` | `--description string` | empty | Free-text description of the policy (change it later with `tpm policy describe`) |
-| `tpm policy update` | `--branch string` | empty: every branch is re-captured from the TPM | Update only the named branch, e.g. `next`; needs `--reference-values` |
-| `tpm policy update` | `--reference-values string` | none | Signed CoRIM file the branch's PCR values are predicted from; it must verify under the reference signer xkmsd is configured with. Needs `--branch` |
+| `tpm policy update` | `--branch string` | empty: the policy is re-approved as it is; one with a `pcr` condition is refused | Update only the named branch, e.g. `next`; needs `--reference-values` |
+| `tpm policy update` | `--reference-values string` | none | Signed CoRIM file the branch's PCR values are predicted from; it must verify under the reference signer xkmsd is configured with; the local TPM of this host has none, so there the update is refused. Needs `--branch` |
 
 ```bash
 xkey tpm policy create boot --branch 'name=current;pcr=0,7' --branch 'name=next;pcr=0,7'
@@ -421,7 +422,7 @@ error naming the interactive alternative (`xkey barrier unseal`), `fido2` with
 
 Shared by `barrier` and `extension serve` (`resolveTPMDevice`); `xkey tpm policy` uses the `tpm` group's `--device`:
 
-1. `--tpm-device` flag (a device path, or a software TPM's socket path)
+1. `--tpm-device` flag (a device path, or a software TPM's socket path or `tcp://host:port` address)
 2. `TPM_DEVICE_PATH` environment variable
 3. `/dev/tpmrm0` (default)
 
@@ -465,8 +466,10 @@ xkey barrier init --strategy tpm2
 
 ```bash
 # A human captures the current boot state as a named TPM policy and seals
-# the barrier password under it
-xkey tpm policy create boot-policy --pcrs 0,2,4,7 --bank sha256
+# the barrier password under it. Both branches start with the live PCR
+# values; "next" is the one a later update sets
+xkey tpm policy create boot-policy --branch 'name=current;pcr=sha256:0,2,4,7' \
+  --branch 'name=next;pcr=sha256:0,2,4,7'
 ```
 
 Type the barrier password; each `read -rs` line in this section waits for
@@ -499,9 +502,22 @@ printf '%s\n%s\n%s\n' "$TOKEN_PIN" "$BARRIER_PASSWORD" "$BARRIER_PASSWORD" |
     --pkcs11-library /usr/lib/softhsm/libsofthsm2.so --pkcs11-token xkey-barrier
 ```
 
-After a firmware or kernel update changes the measured boot state:
+Before a firmware or kernel update changes the measured boot state, set the "next" branch from the update's signed CoRIM. A PCR policy is re-approved only from a signed CoRIM, never from the current PCR values. The update needs an xkmsd with a reference signer; the local TPM of this host has none and refuses it:
 
 ```bash
-xkey tpm policy verify boot-policy   # reports the change, non-zero exit
-xkey tpm policy update boot-policy   # re-captures and re-approves; nothing is re-sealed
+xkey tpm policy update boot-policy --branch next --reference-values kernel-v2.corim   # nothing is re-sealed
+xkey tpm policy verify boot-policy   # after the update: reports a change, non-zero exit
 ```
+
+A key or sealed object bound to a PCR policy cannot be used after the PCR values change, for example by a firmware update, unless a branch of the policy was set to the new values before. On a host without a reference signer no branch can be set, so there every such change ends the use of the policy's objects. `xkey tpm policy create --pcrs` prints this as a warning on stderr.
+
+The way back is a new policy over the new values, with each object created or sealed again under it. For the barrier, unseal with the password, then seal the password under the new policy:
+
+```bash
+xkey barrier unseal                                    # asks for the barrier password
+xkey tpm policy create boot-policy-2 --pcrs 0,2,4,7    # captures the new values
+xkey tpm policy auto-unseal boot-policy-2              # asks for the password and seals it again
+xkey tpm policy delete boot-policy                     # the old policy, when nothing else is bound to it
+```
+
+A sealed secret is sealed again from its original. A TPM key bound to the old policy cannot be moved to another one: create a new key under the new policy and enroll its public key again wherever the old one was used.

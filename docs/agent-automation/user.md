@@ -40,13 +40,13 @@ xkey fido2 \
   (with `memory`, the default, nothing does). The signing keys do not: the
   `software` and `tpm2` backends hold them in memory, so after a restart a
   credential registered earlier no longer signs. To keep credentials between
-  runs, use `--storage barrier --backend software` after `xkey barrier init
-  --strategy software`. The file is not encrypted; `--storage barrier` encrypts
+  runs, use `--storage barrier`, with the `software` or the `tpm2`
+  backend, after `xkey barrier init --strategy software`. The file is not encrypted; `--storage barrier` encrypts
   it. It lives in `~/.xkey/data/fido2` unless `--storage-path` names another
   directory.
 - **`--backend tpm2`** — the credential is bound to this machine and cannot be
-  copied off it. It lasts only as long as the daemon that created it, with
-  every `--storage`. This is the part that makes automating its use reasonable.
+  copied off it. Unless `--storage barrier` is used, it lasts only as long as
+  the daemon that created it. This is the part that makes automating its use reasonable.
 
 There is no flag that satisfies user verification without a human. The PIN
 you send with each ceremony is the verification; the authenticator reports it
@@ -352,8 +352,8 @@ call; give the other two as a file or an environment variable.
 
 Running it again against an already-provisioned home refuses unless you add
 `--force`, in which case it does whatever is still needed (PIN, FIDO2, PIV)
-and reports the SSH step as skipped, since the SSH store cannot be
-reached once a barrier exists.
+and reports the SSH step as skipped. To add an SSH key to such a home, run
+`xkey ssh keys generate` with the barrier password.
 
 Add `--chrome-profile-dir <dir>` to also pair a Chrome profile in the same
 call, and `--json` for scripting:
@@ -379,7 +379,7 @@ up, and the SSH public key and fingerprint. It never prints a secret.
 | a dialog nobody sees | `--notify dialog` in an unattended context | `--notify none`, or `--notify log` to keep a record |
 | `daemon is not running` | the daemon is not running, or `--socket` disagrees | start `xkey fido2`; check the path |
 | the SDK will not authenticate | `XKEY_IPC_SOCKET` unset or wrong | export it |
-| credentials gone after the job restarts | `--storage memory`, `--storage file` with the `software` backend, or `--backend tpm2` with any storage | use `--storage barrier --backend software` |
+| credentials gone after the job restarts | `--storage memory`, or `--storage file` with the `software` or `tpm2` backend | use `--storage barrier` |
 | the PIN turned up in a CI log | a leftover `--pin <value>` in a script | switch to `--pin-stdin` — `auth`, `unlock` and `provision` have no `--pin` flag at all (on `xkey fido2`, `--pin` is only the on/off switch for PIN support) |
 | `unlock` refuses every PIN, even one you know is right | the unlock-attempt budget hit zero | `xkey pin reset-lockout` against the daemon's data directory |
 | it works locally, not in the container | `$XDG_RUNTIME_DIR` differs, or no TPM | set `--socket` explicitly; check the backend |

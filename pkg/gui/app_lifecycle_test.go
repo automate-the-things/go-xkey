@@ -50,6 +50,7 @@ func newLifecycleApp(t *testing.T) *App {
 
 	xkeyHome := t.TempDir()
 	t.Setenv("XKEY_HOME", xkeyHome)
+	t.Setenv("XKEY_DATA_DIR", "")
 
 	log := lifecycleTestLogger()
 	cfgDir := filepath.Join(xkeyHome, "config")
