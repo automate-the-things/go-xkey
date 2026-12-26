@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom/vitest';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, fireEvent, waitFor, cleanup } from '@testing-library/svelte';
+import { render, fireEvent, waitFor, cleanup, within } from '@testing-library/svelte';
 import { get } from 'svelte/store';
 import { pivBackend, setPIVBackend } from '$lib/stores/app';
 import { clearAllNotifications, notifications } from '$lib/stores/notifications';
@@ -556,6 +556,94 @@ describe('PIV view dialogs over a new load of the slots', () => {
     if (works) call.resolve();
     else call.reject(new Error('no answer'));
     await waitFor(() => expect(messages()).toContain(message));
+  });
+
+  /** Starts a generation in the open dialog; the test settles the returned call. */
+  async function startGeneration(view: Page, piv: ReturnType<typeof installMock>['piv'], format: string) {
+    const call = deferred<Record<string, string>>();
+    piv.GenerateKeyAdvanced.mockImplementation(() => call.promise);
+    // The form is reset just after it opens.
+    await settle();
+    await fireEvent.change(view.getByTestId('piv-output-format-select'), { target: { value: format } });
+    await fireEvent.click(within(view.getByRole('dialog')).getByRole('button', { name: 'Generate Key' }));
+    await waitFor(() => expect(piv.GenerateKeyAdvanced).toHaveBeenCalledTimes(1));
+    expect(piv.GenerateKeyAdvanced.mock.calls[0][0]).toMatchObject({ slot: '9A', output_format: format });
+    return call;
+  }
+
+  it.each([
+    ['csr', { csr_pem: 'pem-of-9a' }, 'slot-9a-csr.pem'],
+    ['public-key', { public_key_pem: 'pem-of-9a' }, 'slot-9a-public.pem'],
+  ])('reads the slots when a %s generation succeeds, and keeps its PEM until Done', async (format, pem, file) => {
+    const { piv, app } = installMock('software', ['software', 'token-a']);
+    const view = await openPage(piv, 'token-a');
+    await openGenerate(view);
+    const call = await startGeneration(view, piv, format);
+
+    piv.GetSlots.mockClear();
+    piv.GetSlots.mockResolvedValue([slot('9a', true)]);
+    call.resolve({ message: 'Key generated', ...pem });
+    await waitFor(() => expect(view.getByTestId('piv-slot-key-only-9A')).toBeInTheDocument());
+    expect(piv.GetSlots).toHaveBeenCalledTimes(1);
+    expect(view.getByLabelText('PEM output')).toHaveValue('pem-of-9a');
+
+    // The result stays, with its slot and backend, over the slots of another backend.
+    await switchBackend(view, piv);
+    await settle();
+    expect(view.getByLabelText('PEM output')).toHaveValue('pem-of-9a');
+    expect(view.getByTestId('piv-generate-slot-info')).toHaveTextContent('9A -- Slot 9a');
+    expect(view.getByTestId('piv-generate-backend-info')).toHaveTextContent('software');
+    await fireEvent.click(view.getByRole('button', { name: 'Save...' }));
+    await waitFor(() => expect(app.SavePEMFile).toHaveBeenCalledWith(file, 'pem-of-9a'));
+
+    await fireEvent.click(view.getByRole('button', { name: 'Done' }));
+    await waitFor(() => expect(view.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('shows the PEM of a generation that ends after a new load', async () => {
+    const { piv } = installMock('software', ['software', 'token-a']);
+    const view = await openPage(piv, 'token-a');
+    await openGenerate(view);
+    const call = await startGeneration(view, piv, 'csr');
+    await switchBackend(view, piv);
+    await slotsShown(view);
+    expect(view.getByRole('dialog')).toHaveTextContent('Generating...');
+
+    call.resolve({ message: 'Key generated', csr_pem: 'pem-of-9a' });
+    await waitFor(() => expect(view.getByLabelText('PEM output')).toHaveValue('pem-of-9a'));
+    expect(view.getByTestId('piv-generate-slot-info')).toHaveTextContent('9A -- Slot 9a');
+    expect(view.getByTestId('piv-generate-backend-info')).toHaveTextContent('software');
+    await waitFor(() => expect(piv.GetSlots).toHaveBeenCalledTimes(2));
+  });
+
+  it('shows the PEM of a generation whose dialog was closed', async () => {
+    const { piv } = installMock('software', ['software']);
+    const view = await openPage(piv, 'software');
+    await openGenerate(view);
+    const call = await startGeneration(view, piv, 'csr');
+    await fireEvent.click(view.getByRole('button', { name: 'Close dialog' }));
+    await waitFor(() => expect(view.queryByRole('dialog')).not.toBeInTheDocument());
+
+    call.resolve({ message: 'Key generated', csr_pem: 'pem-of-9a' });
+    await waitFor(() => expect(view.getByLabelText('PEM output')).toHaveValue('pem-of-9a'));
+    await settle();
+    expect(view.getByLabelText('PEM output')).toHaveValue('pem-of-9a');
+    expect(view.getByTestId('piv-generate-slot-info')).toHaveTextContent('9A -- Slot 9a');
+  });
+
+  it('closes the dialog of a generation that fails after a new load', async () => {
+    const { piv } = installMock('software', ['software', 'token-a']);
+    const view = await openPage(piv, 'token-a');
+    await openGenerate(view);
+    const call = await startGeneration(view, piv, 'csr');
+    await switchBackend(view, piv);
+    await slotsShown(view);
+    expect(view.getByRole('dialog')).toBeInTheDocument();
+
+    // The form names a slot that was read before: a retry could hit a key.
+    call.reject(new Error('token removed'));
+    await waitFor(() => expect(view.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(get(notifications).some((n) => n.type === 'error')).toBe(true);
   });
 
   it('shows the CSR of its slot when the request ends after a new load, and keeps it', async () => {

@@ -54,6 +54,11 @@
   let showGenerateDialog = false;
   let generateSlotId = '';
   let generateSlotLabel = '';
+  let generateBackend = '';
+  // A generation runs, or the PEM that it returned is shown
+  let generateBusy = false;
+  // The slots were read again since the dialog was opened
+  let generateStale = false;
 
   // Slot of the certificate viewer
   let activeSlot: PIVSlot | null = null;
@@ -94,15 +99,25 @@
   /** Counts the loads: only the answer of the newest one is shown. */
   let slotsRequest = 0;
 
-  /**
-   * Closes every dialog that acts on a slot. It was opened for what the slot
-   * held before, and the slot can hold something else now. A dialog that only
-   * shows a result or a certificate stays.
-   */
-  function closeSlotDialogs(): void {
+  function closeGenerateDialog(): void {
     showGenerateDialog = false;
     generateSlotId = '';
     generateSlotLabel = '';
+    generateBackend = '';
+    generateStale = false;
+  }
+
+  $: if (generateStale && !generateBusy) closeGenerateDialog();
+
+  /**
+   * Closes every dialog that acts on a slot. It was opened for what the slot
+   * held before, and the slot can hold something else now. A dialog that only
+   * shows a result or a certificate stays, and so does a generation that runs:
+   * its dialog closes when it is done with the slot.
+   */
+  function closeSlotDialogs(): void {
+    if (generateBusy) generateStale = true;
+    else closeGenerateDialog();
     showImportCertModal = false;
     importCertPEM = '';
     showDeleteConfirm = false;
@@ -232,14 +247,13 @@
   }
 
   function openGenerateDialog(slot: PIVSlot): void {
-    generateSlotId = slot.slotId;
-    generateSlotLabel = slot.label;
+    // A generation that still runs is shown again: its PEM needs the dialog.
+    if (!generateBusy) {
+      generateSlotId = slot.slotId;
+      generateSlotLabel = slot.label;
+      generateBackend = selectedBackend;
+    }
     showGenerateDialog = true;
-  }
-
-  function handleKeyGenerated(): void {
-    showGenerateDialog = false;
-    loadSlots();
   }
 
   function getCertStatus(slot: PIVSlot): 'connected' | 'warning' | 'error' | 'neutral' {
@@ -608,9 +622,10 @@
     bind:open={showGenerateDialog}
     slotId={generateSlotId}
     slotLabel={generateSlotLabel}
-    backend={selectedBackend}
+    backend={generateBackend}
+    bind:busy={generateBusy}
     onClose={() => (showGenerateDialog = false)}
-    onGenerated={handleKeyGenerated}
+    onGenerated={loadSlots}
   />
 
   <CSRDialog
