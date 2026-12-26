@@ -126,8 +126,19 @@ func loadDefaultPaths(v *viper.Viper) (*Config, error) {
 
 // LoadFromPath loads config from a specific file path.
 func LoadFromPath(path string) (*Config, error) {
-	v := newViperInstance()
+	return loadPath(newViperInstance(), path)
+}
 
+// LoadFromPathForEdit loads the config file at path as LoadFromPath does, but
+// without the environment, so a caller that saves the result to path does not
+// write an XKEY_ value into the file.
+func LoadFromPathForEdit(path string) (*Config, error) {
+	return loadPath(newFileViperInstance(), path)
+}
+
+// loadPath reads the config file at path into v and returns the validated
+// result.
+func loadPath(v *viper.Viper, path string) (*Config, error) {
 	v.SetConfigFile(path)
 	if err := v.ReadInConfig(); err != nil {
 		if isConfigNotFoundError(err) {
@@ -154,8 +165,31 @@ func LoadFromHome(h *xhome.Home) (*Config, error) {
 // that state still holds, so a home locked during the load cannot hand
 // its configuration over to the system-wide file.
 func LoadFromHomeGuarded(h *xhome.Home, beforeSystemFallback func() error) (*Config, error) {
-	v := newViperInstance()
+	return loadHome(newViperInstance(), h, beforeSystemFallback)
+}
 
+// LoadFromHomeForEdit loads the config as LoadFromHome does, but without the
+// environment, so a caller that saves the result to Home.ConfigPath() does not
+// write an XKEY_ value into the file. A relative trust.store_path that comes
+// from the system-wide config is returned as an absolute path, because in the
+// home's file it would name another directory.
+func LoadFromHomeForEdit(h *xhome.Home) (*Config, error) {
+	v := newFileViperInstance()
+	cfg, err := loadHome(v, h, nil)
+	if err != nil {
+		return nil, err
+	}
+	store := cfg.Trust.StorePath
+	if v.ConfigFileUsed() != h.ConfigPath() && store != "" && !filepath.IsAbs(store) {
+		cfg.Trust.StorePath = filepath.Join(filepath.Dir(v.ConfigFileUsed()), store)
+	}
+	return cfg, nil
+}
+
+// loadHome reads the home's config, else the system-wide config, into v and
+// returns the validated result. LoadFromHomeGuarded describes
+// beforeSystemFallback.
+func loadHome(v *viper.Viper, h *xhome.Home, beforeSystemFallback func() error) (*Config, error) {
 	v.SetConfigFile(h.ConfigPath())
 	if readErr := v.ReadInConfig(); readErr != nil {
 		if !isConfigFileAbsent(h.ConfigPath(), readErr) {
@@ -172,7 +206,8 @@ func LoadFromHomeGuarded(h *xhome.Home, beforeSystemFallback func() error) (*Con
 			if !isConfigFileAbsent(SystemConfigPath(), sysErr) {
 				return nil, configReadError(SystemConfigPath(), sysErr)
 			}
-			// Neither file found: defaults and environment through viper.
+			// Neither file found: the defaults and, where it is bound, the
+			// environment still come through viper.
 			return unmarshalAndValidate(v)
 		}
 	}

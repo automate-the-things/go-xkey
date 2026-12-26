@@ -747,6 +747,73 @@ func TestLoadForEdit_IgnoresEnvironment(t *testing.T) {
 	})
 }
 
+// TestLoadFromHomeForEdit proves that the loader for the home's config reads
+// the files LoadFromHome reads, without the environment.
+func TestLoadFromHomeForEdit(t *testing.T) {
+	setup := func(t *testing.T) (home *xhome.Home, system string) {
+		t.Helper()
+		t.Setenv("XKEY_LOG_LEVEL", "debug")
+		t.Setenv("XKEY_TRUST_STORE_PATH", "/env/trust")
+		return &xhome.Home{Root: t.TempDir()}, useSystemConfig(t)
+	}
+	const relativeStore = "log:\n  level: warn\ntrust:\n  store_path: roots\n"
+
+	t.Run("home file", func(t *testing.T) {
+		home, system := setup(t)
+		require.NoError(t, os.WriteFile(home.ConfigPath(), []byte(relativeStore), 0o600))
+		require.NoError(t, os.WriteFile(system, []byte("log:\n  level: error\n"), 0o600))
+
+		cfg, err := LoadFromHomeForEdit(home)
+		require.NoError(t, err)
+		assert.Equal(t, "warn", cfg.Log.Level)
+		assert.Equal(t, "roots", cfg.Trust.StorePath)
+	})
+
+	t.Run("system file", func(t *testing.T) {
+		home, system := setup(t)
+		require.NoError(t, os.WriteFile(system, []byte(relativeStore), 0o600))
+
+		cfg, err := LoadFromHomeForEdit(home)
+		require.NoError(t, err)
+		assert.Equal(t, "warn", cfg.Log.Level)
+		assert.Equal(t, filepath.Join(filepath.Dir(system), "roots"), cfg.Trust.StorePath,
+			"the path must name the same directory from the home's file")
+	})
+
+	t.Run("no file", func(t *testing.T) {
+		home, _ := setup(t)
+
+		cfg, err := LoadFromHomeForEdit(home)
+		require.NoError(t, err)
+		assert.Equal(t, DefaultConfig(), cfg)
+	})
+
+	t.Run("damaged file", func(t *testing.T) {
+		home, _ := setup(t)
+		require.NoError(t, os.WriteFile(home.ConfigPath(), []byte("log: [\n"), 0o600))
+
+		cfg, err := LoadFromHomeForEdit(home)
+		require.ErrorIs(t, err, ErrConfigLoadFailed)
+		assert.Nil(t, cfg)
+	})
+}
+
+// TestLoadFromPathForEdit proves that the loader for a named file ignores the
+// environment and refuses a missing file.
+func TestLoadFromPathForEdit(t *testing.T) {
+	t.Setenv("XKEY_LOG_LEVEL", "debug")
+	path := filepath.Join(t.TempDir(), "custom.yaml")
+
+	cfg, err := LoadFromPathForEdit(path)
+	require.ErrorIs(t, err, ErrConfigNotFound)
+	assert.Nil(t, cfg)
+
+	require.NoError(t, os.WriteFile(path, []byte("log:\n  level: warn\n"), 0o600))
+	cfg, err = LoadFromPathForEdit(path)
+	require.NoError(t, err)
+	assert.Equal(t, "warn", cfg.Log.Level)
+}
+
 // TestLoadFromHome_NoConfigFiles_EnvironmentStillApplies proves the same for
 // the home-directory loader, valid and invalid.
 func TestLoadFromHome_NoConfigFiles_EnvironmentStillApplies(t *testing.T) {
