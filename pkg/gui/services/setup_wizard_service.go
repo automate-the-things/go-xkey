@@ -845,7 +845,7 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 	// anything is made. That of a volume is looked at once the volume is there.
 	if !choices.wantsVolume() {
 		if err := s.checkBarrierStorage(); err != nil {
-			return nil, err
+			return stopSetup(result, err), nil
 		}
 	}
 
@@ -1741,7 +1741,7 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 	// A data directory that cannot hold the barrier stops the setup before
 	// anything is made.
 	if err := s.checkBarrierStorage(); err != nil {
-		return nil, err
+		return stopSetup(result, err), nil
 	}
 
 	// Steps 1-2: Provision TPM keys, then initialize the Platform Key Store,
@@ -1753,13 +1753,7 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 		return nil, err
 	}
 
-	// Step 3: Configure SO PIN. The PIN can be stored in the data directory,
-	// which must be the barrier's storage by then.
-	if err := s.prepareBarrierStorage(); err != nil {
-		result.Errors = append(result.Errors, err.Error())
-		result.Success = false
-		return result, nil
-	}
+	// Step 3: Configure SO PIN.
 	s.emitSOProvisioningProgress(3, "Configuring SO PIN")
 	soPINSet, soPINDeferred := false, false
 	if s.pinSvc != nil {

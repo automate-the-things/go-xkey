@@ -127,7 +127,7 @@ All declared in `errors.go`, all typed values, all prefixed `setup_wizard:`.
 | `ErrSetupSOPINRequired` | empty SO PIN |
 | `ErrSetupUserPINRequired` | empty User PIN |
 | `ErrSetupSOPINNotRecorded` | quick setup without `so_pin_recorded` |
-| `*xhome.ForeignEntriesError` | the data directory holds entries that are neither the storage of the go-qrdb file engine nor the login store `auth`; the message names them. `ApplySetup` and `ApplySOProvisioning` return it before the TPM is used; with an encrypted volume `ApplySetup` reports it in `Errors` at step 4. A directory with only `auth` is accepted: `xhome.MakeStorage` renames `auth` to `<data directory>.login-store`, has the engine make its storage, and renames it back. `xhome.RestoreLoginStore` repairs a stop in between when the data directory is next resolved |
+| `*xhome.ForeignEntriesError` | the data directory holds entries that are neither the storage of the go-qrdb file engine nor the login store `auth`; the message names them. `ApplySetup` and `ApplySOProvisioning` stop with it in `Errors` before the TPM is used; with an encrypted volume `ApplySetup` stops at step 4. A directory with only `auth` is accepted: `xhome.MakeStorage` renames `auth` to `<data directory>.login-store`, has the engine make its storage, and renames it back. `xhome.RestoreLoginStore` repairs a stop in between when the data directory is next resolved |
 | `ErrSetupPINGenerationFailed` | the PIN generator of the go-xkms SDK failed in `GenerateSetupPINs` |
 | `ErrSetupInvalidDeploymentMode` | enterprise flow with an unknown mode |
 | `ErrSetupSOPINVerifyFailed` | user onboarding presented the wrong SO PIN |

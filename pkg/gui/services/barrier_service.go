@@ -1089,7 +1089,7 @@ func (s *BarrierService) checkStorage() error {
 	defer s.mu.Unlock()
 	dir, err := s.barrierDir()
 	if err != nil {
-		return err
+		return nil // prepareStorage reports it
 	}
 	return xhome.CheckStorage(dir, s.engineOpener(dir))
 }

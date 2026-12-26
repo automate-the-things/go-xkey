@@ -27,6 +27,7 @@ import (
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
+	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
 
@@ -74,23 +75,27 @@ func TestApp_FirstStart_SetupRefusesOtherEntries(t *testing.T) {
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "pictures"), 0700))
 	app, _ := startApp(t)
 
-	check := func(err error) {
+	check := func(message string) {
 		t.Helper()
-		var foreign *xhome.ForeignEntriesError
-		require.ErrorAs(t, err, &foreign)
-		assert.Equal(t, []string{"notes.txt", "pictures"}, foreign.Entries)
-		assert.ErrorContains(t, err, "notes.txt, pictures")
+		assert.Contains(t, message, "notes.txt, pictures")
 		data, readErr := os.ReadFile(notes)
 		require.NoError(t, readErr)
 		assert.Equal(t, "mine", string(data))
 		assert.DirExists(t, filepath.Join(dir, "pictures"))
 		requireKeptLogin(t, app)
 	}
-	_, err := applyPersonal(app)
-	check(err)
-	_, err = provision(app)
-	check(err)
-	check(app.barrierService.Initialize(onboardingUserPIN, "passphrase"))
+	for _, apply := range []func(*App) (*services.SetupResult, error){applyPersonal, provision} {
+		res, err := apply(app)
+		require.NoError(t, err)
+		assert.False(t, res.Success)
+		require.Len(t, res.Errors, 2, "the refusal, and that setup is not complete")
+		check(res.Errors[0])
+	}
+	err := app.barrierService.Initialize(onboardingUserPIN, "passphrase")
+	var foreign *xhome.ForeignEntriesError
+	require.ErrorAs(t, err, &foreign)
+	assert.Equal(t, []string{"notes.txt", "pictures"}, foreign.Entries)
+	check(err.Error())
 	assert.False(t, persistedConfig(t).SetupComplete)
 }
 
