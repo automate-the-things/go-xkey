@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -46,10 +45,9 @@ var validSetupModes = map[string]struct{}{
 	"both":       {},
 }
 
-// pinCharset defines the character set used for random PIN generation.
-// Includes uppercase, lowercase, digits, and special characters for
-// maximum entropy per character in alignment with CTAP2 UTF-8 PIN support.
-const pinCharset = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()-_=+[]{}|;:,.<>?"
+// generatePIN makes a random PIN. It is a variable so that a test can make it
+// fail.
+var generatePIN = xkms.GeneratePIN
 
 // EnvironmentProbe describes the capabilities detected on the system.
 type EnvironmentProbe struct {
@@ -220,70 +218,6 @@ func NewSetupWizardService(pinSvc *PINService) (*SetupWizardService, error) {
 	return &SetupWizardService{pinSvc: pinSvc}, nil
 }
 
-// generateRandomPIN generates a cryptographically random string of the
-// specified length using crypto/rand, sampling uniformly from pinCharset.
-// The generated PIN is guaranteed to contain at least one character from
-// each class (uppercase, lowercase, digit, special) when length >= 4.
-//
-// Candidates are drawn by rejection sampling: each candidate is uniform
-// over pinCharset^length, and one that fails the complexity check is
-// discarded and redrawn. This keeps the result uniformly distributed over
-// the set of complexity-satisfying PINs, and the loop has no attempt cap
-// -- a bounded cap can fail outright, however rarely, and for length 4 the
-// per-attempt acceptance rate is only ~7% (a 4-character PIN must place a
-// distinct character class in each of its 4 positions), so a 100-attempt
-// cap failed with probability on the order of 1 in 1,300 calls, which is
-// exactly the flake observed in CI (#1210). Every accepted length has a
-// strictly positive per-attempt success probability, so the loop below
-// terminates with certainty; the only error path left is a genuine
-// crypto/rand failure.
-func generateRandomPIN(length int) (string, error) {
-	if length <= 0 {
-		return "", nil
-	}
-
-	charsetLen := big.NewInt(int64(len(pinCharset)))
-
-	for {
-		b := make([]byte, length)
-		for i := range b {
-			idx, err := rand.Int(rand.Reader, charsetLen)
-			if err != nil {
-				return "", err
-			}
-			b[i] = pinCharset[idx.Int64()]
-		}
-
-		pin := string(b)
-
-		// For PINs >= 4 chars, enforce all character classes are present.
-		if length >= 4 && !pinMeetsComplexity(pin) {
-			continue
-		}
-
-		return pin, nil
-	}
-}
-
-// pinMeetsComplexity checks that the PIN contains at least one character
-// from each class: uppercase, lowercase, digit, and special character.
-func pinMeetsComplexity(pin string) bool {
-	var hasUpper, hasLower, hasDigit, hasSpecial bool
-	for _, c := range pin {
-		switch {
-		case c >= 'A' && c <= 'Z':
-			hasUpper = true
-		case c >= 'a' && c <= 'z':
-			hasLower = true
-		case c >= '0' && c <= '9':
-			hasDigit = true
-		default:
-			hasSpecial = true
-		}
-	}
-	return hasUpper && hasLower && hasDigit && hasSpecial
-}
-
 // GenerateSetupPINs generates cryptographically random PINs for quick setup.
 // SO PIN: 16 characters with full complexity (uppercase, lowercase, digits,
 // special characters). User PIN: 12 characters with full complexity.
@@ -293,12 +227,12 @@ func pinMeetsComplexity(pin string) bool {
 // displays it once and the device never keeps a retrievable copy (#290).
 // ApplySetup only persists what verification needs, through the PIN service.
 func (s *SetupWizardService) GenerateSetupPINs() (*GeneratedPINs, error) {
-	soPin, err := generateRandomPIN(16)
+	soPin, err := generatePIN(16, xkms.PINPolicyAll)
 	if err != nil {
 		return nil, ErrSetupPINGenerationFailed
 	}
 
-	userPin, err := generateRandomPIN(12)
+	userPin, err := generatePIN(12, xkms.PINPolicyAll)
 	if err != nil {
 		return nil, ErrSetupPINGenerationFailed
 	}
@@ -907,6 +841,14 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 		return nil, err
 	}
 
+	// A data directory that cannot hold the barrier stops the setup before
+	// anything is made. That of a volume is looked at once the volume is there.
+	if !choices.wantsVolume() {
+		if err := s.checkBarrierStorage(); err != nil {
+			return stopSetup(result, err), nil
+		}
+	}
+
 	// Steps 1-2: Provision TPM keys (EK, Shared SRK, IAK, IDevID), then
 	// initialize the Platform Key Store (creates the Platform SRK). This runs
 	// before any xkey state is written: when a TPM is present and provisioning
@@ -1513,6 +1455,32 @@ func (s *SetupWizardService) initBarrier(
 	}
 }
 
+// checkBarrierStorage refuses a data directory that prepareBarrierStorage would
+// refuse, and changes nothing.
+func (s *SetupWizardService) checkBarrierStorage() error {
+	if s.barrierSvc == nil {
+		return nil
+	}
+	return barrierStorageError(s.barrierSvc.checkStorage())
+}
+
+// prepareBarrierStorage makes the data directory the barrier's storage, also
+// when it holds the login store, and refuses one that holds anything else.
+func (s *SetupWizardService) prepareBarrierStorage() error {
+	if s.barrierSvc == nil {
+		return nil
+	}
+	return barrierStorageError(s.barrierSvc.prepareStorage())
+}
+
+// barrierStorageError says what err, when there is one, means for setup.
+func barrierStorageError(err error) error {
+	if err != nil {
+		return &WrappedError{Msg: "setup_wizard: the data directory cannot be used for built-in encryption", Err: err}
+	}
+	return nil
+}
+
 // findBarrier points the barrier service at the storage of this run and
 // reports whether a barrier exists there. An error means that the storage
 // could not be asked; setup must then write no PIN, because a barrier with
@@ -1534,6 +1502,9 @@ func (s *SetupWizardService) findBarrier(choices *SetupChoices) (bool, error) {
 				return xkms.NewFileStorageBackend(mountPoint)
 			})
 		}
+	}
+	if err := s.prepareBarrierStorage(); err != nil {
+		return false, err
 	}
 	dir, err := s.barrierSvc.lookUpRootKey()
 	if err != nil {
@@ -1765,6 +1736,12 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 	// xKey home, and all that is written while it is locked is hidden later.
 	if _, err := s.openExistingStorage(choices); err != nil {
 		return nil, err
+	}
+
+	// A data directory that cannot hold the barrier stops the setup before
+	// anything is made.
+	if err := s.checkBarrierStorage(); err != nil {
+		return stopSetup(result, err), nil
 	}
 
 	// Steps 1-2: Provision TPM keys, then initialize the Platform Key Store,

@@ -130,6 +130,18 @@ func (l *loginStore) Delete(ctx context.Context, serverURL string) error {
 	return store.Delete(ctx, serverURL)
 }
 
+// whileClosed runs fn while the store is closed. The next use opens it again.
+func (l *loginStore) whileClosed(fn func() error) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.store == nil || l.closed {
+		return fn()
+	}
+	err := l.store.Close()
+	l.store = nil
+	return errors.Join(err, fn())
+}
+
 // Close closes the store; it does not open again.
 func (l *loginStore) Close() error {
 	l.mu.Lock()
