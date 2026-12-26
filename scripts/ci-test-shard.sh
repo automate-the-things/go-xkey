@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # ci-test-shard.sh <shard> <shards>: print the packages of GO_TEST_PKGS
 # (default: the Makefile's print-test-pkgs) that unit-test shard
-# <shard> of <shards> runs, on one line, space-separated (go-xkey #19).
+# <shard> of <shards> runs, on one line, space-separated (go-xkey #19). The
+# packages that scripts/go-test-parts.sh splits are dealt in parts, each one
+# word of that line: <import path>@<part>/<parts> (go-xkey #119).
 #
 # CI's unit-test job runs `make coverage-profile` (or, on a scoped pull
 # request, `make test`) in <shards> parallel jobs, so no job runs the whole
@@ -12,7 +14,9 @@
 # function of the tree: packages are weighed by the size of their test
 # files and dealt, heaviest first, to the lightest shard (ties to the lower
 # shard, then by import path), so a rerun of the same tree runs the same
-# split.
+# split. A part weighs its share of the package, and goes to the lightest of
+# the shards that hold the fewest parts of that package, so the parts are on
+# different shards when there are enough.
 #
 # Run it in the toolchain image (scripts/in-toolchain-image.sh), where the
 # module cache is: `go list` reads no network.
@@ -43,7 +47,10 @@ if [ "$shard" -eq 1 ]; then
   env -u GO_TEST_PKGS make -s --no-print-directory assert-tests-in-ci >&2
 fi
 
-# One line per package: <weight> <import path>. -e keeps a package go list
+# One line per split package: <directory in the module> <parts>.
+split=$("$(dirname "$0")/go-test-parts.sh" --packages)
+
+# One line per package or part: <weight> <word>. -e keeps a package go list
 # cannot load (a tag set that excludes every file) in the list, so go test
 # reports it, as a single `make coverage` run would. -race, as the shards'
 # `go test -race` builds, so a test file behind `//go:build race` counts.
@@ -54,14 +61,28 @@ go list -e -race -tags "$tags" -f '{{.ImportPath}} {{.Dir}}{{range .TestGoFiles}
     for f in $files; do
       w=$((w + $(stat -c %s "$dir/$f")))
     done
-    echo "$w $path"
+    parts=1
+    while read -r pkg n; do
+      case $path in */"$pkg") parts=$n ;; esac
+    done <<<"$split"
+    if [ "$parts" -eq 1 ]; then
+      echo "$w $path"
+      continue
+    fi
+    for i in $(seq 1 "$parts"); do
+      echo "$((w / parts)) $path@$i/$parts"
+    done
   done |
   sort -k1,1nr -k2,2 |
   awk -v want="$shard" -v n="$shards" '
     BEGIN { for (i = 1; i <= n; i++) load[i] = 0 }
     {
+      pkg = $2
+      sub(/@.*/, "", pkg)
       best = 1
-      for (i = 2; i <= n; i++) if (load[i] < load[best]) best = i
+      for (i = 2; i <= n; i++)
+        if (held[pkg, i] + 0 < held[pkg, best] + 0 || (held[pkg, i] + 0 == held[pkg, best] + 0 && load[i] < load[best])) best = i
+      held[pkg, best]++
       load[best] += $1 + 1
       if (best == want) out = out (out == "" ? "" : " ") $2
     }
