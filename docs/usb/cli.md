@@ -50,6 +50,13 @@ sudo xkey usb create /tmp/xkey.img --size 4G \
 sudo xkey usb create /dev/sdb --binary ./xkey-linux-amd64   # writes the whole device; --size ignored
 ```
 
+`xkey-<version>-linux-<arch>` and its `-fips` file contain the desktop app,
+and need GTK 3 and WebKitGTK 4.1 on each computer the drive is used on, also
+for the command line. `xkey-cli-<version>-linux-<arch>` and its `-fips` file
+are command line only and need no installed libraries. `xkey.sh` passes its
+arguments on, so with a command-line file give it a command:
+`./xkey.sh <command>`.
+
 ### `xkey usb status` — show image or device status
 
 ```bash

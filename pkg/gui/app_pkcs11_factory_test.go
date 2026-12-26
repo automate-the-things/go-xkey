@@ -337,6 +337,34 @@ func TestApp_InitLocalKeyStore_RecordsTheConfiguredToken(t *testing.T) {
 	assert.False(t, ok)
 }
 
+// A negative slot number names no token. A configuration without a slot means
+// slot 0, which the configuration leaves out.
+func TestApp_RecordConfiguredToken_SlotNumber(t *testing.T) {
+	const library = "/opt/test/liba.so"
+	for name, tc := range map[string]struct {
+		cfg      map[string]interface{}
+		recorded bool
+	}{
+		"negative": {cfg: map[string]interface{}{"library": library, "slot": -1}},
+		"left out": {cfg: map[string]interface{}{"library": library}, recorded: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			app, _, _ := newPKCS11FactoryApp(t)
+			keys, err := xkmssdk.GetBackend("software")
+			require.NoError(t, err)
+			require.NoError(t, xkmssdk.RegisterServiceBackend("pkcs11", keys))
+
+			app.recordConfiguredToken(tc.cfg)
+
+			token, ok := services.PIVRegisteredToken(app.pivService)
+			require.Equal(t, tc.recorded, ok)
+			if tc.recorded {
+				assert.Equal(t, services.PKCS11Token{LibraryPath: library}, token)
+			}
+		})
+	}
+}
+
 // The start of the key store records the token itself. The stand-in for the
 // configured token is registered while the app reads its configuration.
 func TestApp_InitLocalKeyStore_ConfiguredTokenIsRecordedAtStart(t *testing.T) {
@@ -360,6 +388,38 @@ func TestApp_InitLocalKeyStore_ConfiguredTokenIsRecordedAtStart(t *testing.T) {
 	}
 	require.True(t, ok)
 	assert.Equal(t, services.PKCS11Token{LibraryPath: "/opt/test/liba.so", SlotID: 3}, token)
+}
+
+// The key store that the auto-unseal opens for its attempt records the
+// configured token too, and leaves none behind when it is closed.
+func TestApp_AutoUnsealVolume_LeavesNoConfiguredToken(t *testing.T) {
+	app, _, _ := newPKCS11FactoryApp(t)
+	app.autoUnsealService = services.NewAutoUnsealService(app.sealService, app.storageService)
+	// The stand-in for the configured token is registered at each start. It has
+	// no configuration entry, which a build without PKCS#11 would refuse.
+	starts := 0
+	xkmsBackendConfigsForTest = func(map[xkmssdk.ServiceBackendType]map[string]interface{}) {
+		starts++
+		require.NoError(t, xkmssdk.AutoInitialize(&xkmssdk.AutoConfig{DefaultBackend: "software"}))
+		keys, err := xkmssdk.GetBackend("software")
+		require.NoError(t, err)
+		require.NoError(t, xkmssdk.RegisterServiceBackend("pkcs11", keys))
+	}
+	t.Cleanup(func() { xkmsBackendConfigsForTest = nil })
+
+	_, err := app.openLocalClient(nil)
+	require.NoError(t, err)
+	_, ok := services.PIVRegisteredToken(app.pivService)
+	require.True(t, ok, "the start records the token")
+
+	writeLUKSHeader(t, filepath.Join(os.Getenv("XKEY_HOME"), "xkey.luks"))
+	require.True(t, app.volumeLocked())
+	app.autoUnsealVolume()
+
+	assert.Equal(t, 2, starts, "the attempt starts its own key store")
+	assert.False(t, xkmssdk.IsInitialized())
+	_, ok = services.PIVRegisteredToken(app.pivService)
+	assert.False(t, ok, "the token went with the key store of the attempt")
 }
 
 // A configured PKCS#11 backend states its library, and its slot if it has

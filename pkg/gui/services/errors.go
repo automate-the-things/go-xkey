@@ -290,6 +290,14 @@ var (
 	// required region.
 	ErrOIDCAWSRegionRequired = errors.New("oidc_service: aws_region is required")
 
+	// errOIDCAWSNoTokens indicates that an action needs stored OIDC tokens, which
+	// an AWS provider does not have.
+	errOIDCAWSNoTokens = errors.New("oidc_service: an AWS sign-in has no OIDC tokens")
+
+	// errOIDCAWSSignInRequired indicates that the auto-refresh of an AWS
+	// provider starts only with a sign-in.
+	errOIDCAWSSignInRequired = errors.New("oidc_service: sign in to AWS again to start auto-refresh")
+
 	// ErrOIDCCallbackFailed indicates the OAuth2 callback failed.
 	ErrOIDCCallbackFailed = errors.New("oidc_service: callback failed")
 
@@ -397,11 +405,40 @@ var (
 	// ErrSetupStorageFailed indicates encrypted storage creation failed.
 	ErrSetupStorageFailed = errors.New("setup_wizard: storage creation failed")
 
-	// ErrSetupPasswordFailed indicates master password setup failed.
+	// errSetupStoragePassword indicates that encrypted storage of an earlier
+	// setup run exists and did not open with the password given.
+	errSetupStoragePassword = errors.New("setup_wizard: encrypted storage already exists and could not be opened; choose encrypted storage and enter the password it was created with")
+
+	// errSetupStorageOtherMount indicates that the file system mounted at the
+	// xKey home is not the encrypted storage.
+	errSetupStorageOtherMount = errors.New("setup_wizard: another file system is mounted at the xKey home, so encrypted storage cannot be used there; unmount it, or choose built-in encryption if it holds no encrypted storage")
+
+	// errSetupStorageNotOpen indicates that encrypted storage exists but is
+	// not mounted after it was opened.
+	errSetupStorageNotOpen = errors.New("setup_wizard: encrypted storage exists but is not mounted; run setup again")
+
+	// errSetupStorageLocked indicates that user onboarding, which asks for no
+	// storage password, found encrypted storage that is locked.
+	errSetupStorageLocked = errors.New("setup_wizard: encrypted storage exists but is locked; unlock it and run onboarding again")
+
+	// errSetupStorageInUse indicates that a run of this session already keeps
+	// its data in built-in encryption outside the new volume.
+	errSetupStorageInUse = errors.New("setup_wizard: an earlier setup run already created built-in encryption without a volume; run setup again with built-in encryption, or restart xKey first to choose encrypted storage")
+
+	// ErrSetupPasswordFailed indicates master password setup failed. The setup
+	// wizard does not return it at present.
 	ErrSetupPasswordFailed = errors.New("setup_wizard: master password setup failed")
 
 	// ErrSetupUserPINRequired indicates that a user PIN is required for setup.
 	ErrSetupUserPINRequired = errors.New("setup_wizard: user PIN is required")
+
+	// errSetupUserPINDiffers indicates that an earlier setup run set another
+	// User PIN than the one given now.
+	errSetupUserPINDiffers = errors.New("setup_wizard: another User PIN is already set; choose manual setup and enter the User PIN of the earlier run")
+
+	// errSetupSOPINDiffers indicates that an earlier provisioning run set
+	// another SO PIN than the one given now.
+	errSetupSOPINDiffers = errors.New("setup_wizard: another SO PIN is already set; enter the SO PIN that is already set and run provisioning again")
 
 	// ErrSetupSOPINRequired indicates that an SO PIN is required for setup.
 	ErrSetupSOPINRequired = errors.New("setup_wizard: SO PIN is required")
@@ -570,6 +607,11 @@ var (
 	// invalid PIN both contradicts them and hides storage corruption behind
 	// credential retries.
 	ErrAppLockStorageCorrupt = errors.New("app_lock: encrypted storage is corrupt - the PIN was not checked")
+
+	// ErrAppLockBarrierUnknown reports that it cannot be found out whether a
+	// barrier exists, so there is no knowing which credential opens the app.
+	// The app stays locked and no unlock attempt is spent.
+	ErrAppLockBarrierUnknown = errors.New("app_lock: encrypted storage cannot be read - the app stays locked")
 
 	// ErrAppLockPostUnsealFailed reports that the PIN unsealed the barrier
 	// but the services behind it (e.g. the audit sink) failed to start, so

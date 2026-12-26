@@ -18,6 +18,7 @@ declare global {
   interface Window {
     go: {
       services: Record<string, Record<string, (...args: unknown[]) => Promise<unknown>>>;
+      gui?: Record<string, Record<string, (...args: unknown[]) => Promise<unknown>>>;
     };
   }
 }
@@ -50,6 +51,7 @@ export interface AppStatus {
   pin_strategy: string;
   seal_strategy: string;
   hardware_backed: boolean;
+  startup_error?: string;
 }
 
 export interface GUIConfig {
@@ -126,6 +128,7 @@ export interface BackendOATHAccount {
   digits: number;
   period: number;
   counter: number;
+  backend_id: string;
 }
 
 export interface TOTPCode {
@@ -1519,6 +1522,21 @@ export const TeamService = {
 
 export function isWailsAvailable(): boolean {
   return typeof window !== 'undefined' && window.go !== undefined;
+}
+
+/**
+ * getStartupError returns what stopped the services of the data directory from
+ * starting, or an empty string. The backend can fail before the window listens
+ * for events, so the window asks once when it mounts.
+ */
+export async function getStartupError(): Promise<string> {
+  try {
+    const status = (await window.go?.gui?.App?.GetStatus?.()) as AppStatus | undefined;
+    return status?.startup_error ?? '';
+  } catch (err) {
+    console.error('Backend call App.GetStatus failed:', err);
+    return '';
+  }
 }
 
 /**

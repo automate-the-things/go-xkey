@@ -15,12 +15,12 @@ and tests: [engineering.md](engineering.md).
 
 | Capability | Method |
 |---|---|
-| Sealers available here | `AvailableSealers() []SealerInfo`, `BestSealer() *SealerInfo` |
-| Whether sealing works now | `CanSeal() (bool, error)` |
+| Sealers available here | `AvailableSealers() []SealerInfo`; a backend whose check failed, panicked or gave no answer is an entry with `available: false` and the reason in `error`, beside the backends that can seal; no client, or a backend that is not registered or cannot seal, is left out. `BestSealer() *SealerInfo` chooses among the available entries |
+| Whether sealing works now | `CanSeal() (bool, error)`, for the default backend; a check that failed, panicked or gave no answer is returned as the error; no client, or a backend that is not registered, is `false` without an error |
 | List sealed blobs | `ListBlobs() (entries []SealedBlobEntry, retErr error)`; no stored blobs is an empty list, storage that cannot be listed is `ErrSealStorageFailed`; a record that cannot be loaded or has no `backend_id` is logged and left out |
 | Seal data | `SealData(req *SealRequest) (entry *SealedBlobEntry, retErr error)` |
 | Unseal a blob | `UnsealData(id string, password string) (result string, retErr error)` |
-| Delete a blob | `DeleteBlob(id string) error`; a record that cannot be read is kept (`ErrSealStorageFailed`), one that can be read but not decoded is deleted |
+| Delete a blob | `DeleteBlob(id string) error`; removes the record first, then the TPM object of a blob sealed on this machine's TPM. If the record cannot be removed, the object stays too. If only the object cannot be removed, the error names it and matches `ErrSealObjectLeft`; a retry in the same run removes it. A record that cannot be read is kept (`ErrSealStorageFailed`), one that can be read but not decoded is deleted |
 | Default sealing backend | `DefaultBackend() string`, `SetDefaultBackend(backend string)` |
 | Blob directory | `StorageDir() string`, `SetStorageDir(newDir string) error` (an absolute path) |
 | Storage backend in use | `Backend() xkms.StorageBackend` |
@@ -37,7 +37,7 @@ The Seal view calls `AvailableSealers`, `CanSeal`, `ListBlobs`,
 | Service | Methods |
 |---|---|
 | `SealProtectionService` (`seal_protection_service.go`) | `GetStatus() (*SealProtectionStatus, error)` — whether the UI may reach seal operations; wiring `SetContext`, `SetAuditLogger` |
-| `AutoUnsealService` (`auto_unseal_service.go`) | `GetStatus() *AutoUnsealStatus`, `Enable(passphrase, tpmPolicy, backend string) (*AutoUnsealResult, error)`, `Disable() error`, `TryAutoUnseal() *AutoUnsealResult`, `Reseal() error` — the encrypted volume's passphrase sealed to the TPM; wiring `SetContext`, `SetConfigFunc`, `SetConfigSaveFunc` |
+| `AutoUnsealService` (`auto_unseal_service.go`) | `GetStatus() *AutoUnsealStatus`, `Enable(passphrase, tpmPolicy, backend string) (*AutoUnsealResult, error)`, `Disable() error`, `TryAutoUnseal() *AutoUnsealResult`, `Reseal() error` — the encrypted volume's passphrase sealed to the TPM; wiring `SetContext`, `SetConfigFunc`, `SetConfigSaveFunc`. `Enable`, `Disable` and `Reseal` refuse while another of them runs. When sealing fails, `Enable` returns `ErrAutoUnsealSealFailed` together with the cause. `Disable` deletes the blob, then the settings: if the blob cannot be deleted, the settings stay and `Disable` can be tried again; once the blob is gone, the settings are removed even if `Disable` returns an error. An error that matches `ErrAppConfigEventFailed` means that the configuration was saved and the change is in effect, and only the audit event was not written |
 
 `SealStoreServiceGUI` (`seal_store_service.go`: `Put`, `Get`, `Delete`,
 `List`, `Reseal`, `ResealAll`, `GetStatus`) is defined but `App` never
@@ -52,7 +52,7 @@ constructs it, so it is not bound.
 `ErrSealPolicyMismatch`, `ErrSealStorageDirNotSet`,
 `ErrSealStorageDirRelative`, `ErrSealBackendNotFound`,
 `ErrSealPolicyRequiresTPM`, `ErrSealNoClient`,
-`ErrSealBlobBackendIDMissing`, `ErrSealInvalidBlobID`.
+`ErrSealBlobBackendIDMissing`, `ErrSealInvalidBlobID`, `ErrSealObjectLeft`.
 
 `AutoUnsealService` sentinels: `ErrAutoUnsealTPMNotAvailable`,
 `ErrAutoUnsealNotConfigured`, `ErrAutoUnsealSealFailed`,

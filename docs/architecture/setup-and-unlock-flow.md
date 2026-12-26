@@ -10,11 +10,11 @@ This document describes the backend execution flow of the setup wizard, the retu
 
 ## Setup Wizard Backend Execution (ApplySetup)
 
-The `SetupWizardService.ApplySetup()` method executes 9 sequential steps (`setupTotalSteps`, `pkg/gui/services/setup_wizard_service.go`). Each step delegates to a dedicated service. Steps 1 and 2 provision the TPM before any xkey state is written: on a host with a TPM, a failure in either ends setup with `*SetupTPMProvisionError` and nothing saved, unless the user chose Passphrase under Data Sealing without `RequireTPM` (setup goes on with a warning). A host with no TPM skips both with a warning, unless the `tpm2` barrier or `RequireTPM` was asked for. A failure in a later step does not stop the run: it is recorded as a warning or an error, and setup is marked complete only if the barrier initialized.
+The `SetupWizardService.ApplySetup()` method executes 9 sequential steps (`setupTotalSteps`, `pkg/gui/services/setup_wizard_service.go`). Each step delegates to a dedicated service. Steps 1 and 2 provision the TPM before any xkey state is written: on a host with a TPM, a failure in either ends setup with `*SetupTPMProvisionError` and nothing saved, unless the user chose Passphrase under Data Sealing without `RequireTPM` (setup goes on with a warning). A host with no TPM skips both with a warning, unless the `tpm2` barrier or `RequireTPM` was asked for. Before step 1, an encrypted volume left by an earlier run is opened, and a wrong password stops setup. A volume creation that leaves an unopened container, or a User PIN that differs from the one already set, also stops it. Any other failure in a later step is recorded as a warning or an error, and setup is marked complete only if the barrier initialized and no step reported an error.
 
 ```mermaid
 flowchart TD
-    START([ApplySetup]) --> S1
+    START([ApplySetup]) --> OPEN[Open an existing LUKS volume, if any] --> S1
 
     subgraph S1["Step 1: Provision TPM Keys"]
         S1A[TPMService.Install] --> S1B[Create EK + Shared SRK + IAK + IDevID]
@@ -35,7 +35,7 @@ flowchart TD
     PROV -->|No, or Passphrase chosen: warning| S3
 
     subgraph S3["Step 3: Create Encrypted Storage"]
-        S3A{LUKS selected?}
+        S3A{LUKS selected and no volume yet?}
         S3A -->|Yes| S3B[StorageService.CreateVolume]
         S3A -->|No| S3C[Skip]
     end
@@ -79,7 +79,7 @@ flowchart TD
     end
 
     subgraph S9["Step 9: Save Config"]
-        S9A[Save config; SetupComplete = true only if the barrier initialized]
+        S9A[Save config; SetupComplete = true only if the barrier initialized and no step failed]
     end
 
     S1 --> S2 --> PROV

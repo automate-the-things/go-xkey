@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -80,7 +81,7 @@ func TestPersistBarrierCloudKMSConfig_NonCloudStrategyIsNoOp(t *testing.T) {
 	defer func() { loadedConfig = saved }()
 
 	for _, s := range []string{"", "software", "tpm2", "pkcs11"} {
-		err := persistBarrierCloudKMSConfig(s)
+		err := persistBarrierCloudKMSConfig(&pflag.FlagSet{}, s)
 		require.NoError(t, err, "strategy %q must be a no-op", s)
 	}
 }
@@ -93,7 +94,7 @@ func TestPersistBarrierCloudKMSConfig_NoConfigLoaded(t *testing.T) {
 	loadedConfig = nil
 	defer func() { loadedConfig = saved }()
 
-	err := persistBarrierCloudKMSConfig("aws_kms")
+	err := persistBarrierCloudKMSConfig(&pflag.FlagSet{}, "aws_kms")
 	require.ErrorIs(t, err, ErrBarrierConfigNotLoaded)
 }
 
@@ -119,7 +120,7 @@ func TestPersistBarrierCloudKMSConfig_AWSKMS(t *testing.T) {
 	barrierAWSEndpoint = "https://kms.example.test"
 	barrierAWSKeyID = "arn:aws:kms:us-west-2:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
 
-	err := persistBarrierCloudKMSConfig("aws_kms")
+	err := persistBarrierCloudKMSConfig(&pflag.FlagSet{}, "aws_kms")
 	require.NoError(t, err)
 
 	loaded, err := config.LoadFromPath(filepath.Join(tmpDir, "xkey.yaml"))
@@ -152,7 +153,7 @@ func TestPersistBarrierCloudKMSConfig_AWSKMSInvalid(t *testing.T) {
 	loadedConfig = &config.Config{}
 	barrierAWSRegion = ""
 
-	err := persistBarrierCloudKMSConfig("aws_kms")
+	err := persistBarrierCloudKMSConfig(&pflag.FlagSet{}, "aws_kms")
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, config.ErrBarrierCloudKMSConfigInvalid))
 }
@@ -229,12 +230,12 @@ func TestPersistBarrierCloudKMSConfig_OtherProviders(t *testing.T) {
 			loadedConfig = config.DefaultConfig()
 			configPath := filepath.Join(tmpDir, "xkey.yaml")
 
-			err := persistBarrierCloudKMSConfig(tt.strategy)
+			err := persistBarrierCloudKMSConfig(&pflag.FlagSet{}, tt.strategy)
 			require.ErrorIs(t, err, config.ErrBarrierCloudKMSConfigInvalid, "the required flags are unset")
 			assert.NoFileExists(t, configPath, "a refused configuration is never written")
 
 			tt.setFlags(t)
-			require.NoError(t, persistBarrierCloudKMSConfig(tt.strategy))
+			require.NoError(t, persistBarrierCloudKMSConfig(&pflag.FlagSet{}, tt.strategy))
 
 			loaded, err := config.LoadFromPath(configPath)
 			require.NoError(t, err)
