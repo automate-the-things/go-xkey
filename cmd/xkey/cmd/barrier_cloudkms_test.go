@@ -16,7 +16,6 @@ package cmd
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"testing"
 
 	"github.com/spf13/pflag"
@@ -104,11 +103,9 @@ func TestPersistBarrierCloudKMSConfig_NoConfigLoaded(t *testing.T) {
 // mechanism unseal and headless serve rely on to rebuild the same strategy
 // without repeating the flags.
 func TestPersistBarrierCloudKMSConfig_AWSKMS(t *testing.T) {
-	tmpDir := t.TempDir()
-	config.SetConfigDir(tmpDir)
+	home := useBarrierHome(t)
 	savedCfg := loadedConfig
 	defer func() {
-		config.ResetConfigDir()
 		loadedConfig = savedCfg
 		barrierAWSRegion = ""
 		barrierAWSEndpoint = ""
@@ -123,7 +120,7 @@ func TestPersistBarrierCloudKMSConfig_AWSKMS(t *testing.T) {
 	err := persistBarrierCloudKMSConfig(&pflag.FlagSet{}, "aws_kms")
 	require.NoError(t, err)
 
-	loaded, err := config.LoadFromPath(filepath.Join(tmpDir, "xkey.yaml"))
+	loaded, err := config.LoadFromPath(home.ConfigPath())
 	require.NoError(t, err)
 	require.NotNil(t, loaded.Barrier.CloudKMS.AWSKMS)
 	assert.Equal(t, "us-west-2", loaded.Barrier.CloudKMS.AWSKMS.Region)
@@ -222,13 +219,10 @@ func TestPersistBarrierCloudKMSConfig_OtherProviders(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.strategy, func(t *testing.T) {
-			tmpDir := t.TempDir()
-			config.SetConfigDir(tmpDir)
-			t.Cleanup(config.ResetConfigDir)
+			configPath := useBarrierHome(t).ConfigPath()
 			saved := loadedConfig
 			t.Cleanup(func() { loadedConfig = saved })
 			loadedConfig = config.DefaultConfig()
-			configPath := filepath.Join(tmpDir, "xkey.yaml")
 
 			err := persistBarrierCloudKMSConfig(&pflag.FlagSet{}, tt.strategy)
 			require.ErrorIs(t, err, config.ErrBarrierCloudKMSConfigInvalid, "the required flags are unset")

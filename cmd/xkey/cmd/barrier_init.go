@@ -94,6 +94,10 @@ Examples:
 	RunE: runBarrierInit,
 }
 
+// errBarrierHomeNotResolved indicates that there is neither a --config file
+// nor a resolved xKey home to save the barrier settings to.
+var errBarrierHomeNotResolved = &BarrierError{Operation: "save_config", Message: "xkey home not resolved"}
+
 func init() {
 	barrierInitCmd.Flags().StringVar(&barrierStrategy, "strategy", "",
 		"sealing strategy: software, tpm2, pkcs11, aws_kms, gcp_kms, azure_kv, vault (default: auto-detect)")
@@ -201,10 +205,9 @@ func isValidStrategy(s string) bool {
 	return ok
 }
 
-// persistBarrierCloudKMSConfig builds the BarrierAWSKMSConfig/
-// BarrierGCPKMSConfig/BarrierAzureKVConfig/BarrierVaultConfig section for
-// strategyFlag from the loaded config and the --aws-*/--gcp-*/--azure-*/
-// --vault-* flags, validates it, and saves it into the xkey config so every
+// persistBarrierCloudKMSConfig applies the --aws-*/--gcp-*/--azure-*/--vault-*
+// flags to the cloud KMS settings of strategyFlag, validates the settings of
+// this run, and saves the change to the config file the CLI reads, so every
 // later command that rebuilds this strategy (unseal, headless serve) reads
 // the same settings back instead of requiring the flags again. Only the
 // settings whose flag is given change; the rest, such as credential
@@ -223,10 +226,60 @@ func persistBarrierCloudKMSConfig(flags *pflag.FlagSet, strategyFlag string) err
 	if cfg == nil {
 		return ErrBarrierConfigNotLoaded
 	}
-	section := &cfg.Barrier.CloudKMS
 
-	// Each case edits a copy, so a refused configuration leaves the loaded
-	// one as it was.
+	// Only the settings of this run are validated: they include the
+	// environment, and the saved ones may lack what only it gives.
+	section := cfg.Barrier.CloudKMS
+	if err := applyBarrierCloudKMSFlags(flags, strategyFlag, &section).Validate(); err != nil {
+		return err
+	}
+	if err := saveBarrierConfig(func(saved *config.BarrierSection) {
+		applyBarrierCloudKMSFlags(flags, strategyFlag, &saved.CloudKMS)
+	}); err != nil {
+		return err
+	}
+	cfg.Barrier.CloudKMS = section
+	return nil
+}
+
+// saveBarrierConfig applies change to the barrier settings of the config file
+// the CLI reads and saves that file: the --config file, or else the home's
+// config.yaml. The rest of the file keeps its values, and no XKEY_ value of
+// this run is written. When the home has no config.yaml yet, the new file
+// starts from the system-wide config or the defaults. A file that cannot be
+// loaded is an error and stays as it is.
+func saveBarrierConfig(change func(*config.BarrierSection)) error {
+	var (
+		cfg    *config.Config
+		target string
+		err    error
+	)
+	if cfgFile != "" {
+		target = cfgFile
+		cfg, err = config.LoadFromPathForEdit(target)
+	} else {
+		home := GetHome()
+		if home == nil {
+			return errBarrierHomeNotResolved
+		}
+		target = home.ConfigPath()
+		cfg, err = config.LoadFromHomeForEdit(home)
+	}
+	if err != nil {
+		return &BarrierError{Operation: opLoadConfig, Err: err}
+	}
+
+	change(&cfg.Barrier)
+	if err := config.SaveToPath(cfg, target); err != nil {
+		return &BarrierError{Operation: "save_config", Err: err}
+	}
+	return nil
+}
+
+// applyBarrierCloudKMSFlags replaces the settings of strategyFlag in section
+// with a copy that has the given flags applied, and returns that copy for the
+// caller to validate. strategyFlag is one of the four cloud KMS strategies.
+func applyBarrierCloudKMSFlags(flags *pflag.FlagSet, strategyFlag string, section *config.BarrierCloudKMSConfig) interface{ Validate() error } {
 	switch strategyFlag {
 	case "aws_kms":
 		var awsCfg config.BarrierAWSKMSConfig
@@ -238,10 +291,8 @@ func persistBarrierCloudKMSConfig(flags *pflag.FlagSet, strategyFlag string) err
 		applyBarrierFlag(flags, "aws-region", &awsCfg.Region, barrierAWSRegion)
 		applyBarrierFlag(flags, "aws-endpoint", &awsCfg.Endpoint, barrierAWSEndpoint)
 		applyBarrierFlag(flags, "aws-key-id", &awsCfg.KeyID, barrierAWSKeyID)
-		if err := awsCfg.Validate(); err != nil {
-			return err
-		}
 		section.AWSKMS = &awsCfg
+		return &awsCfg
 	case "gcp_kms":
 		var gcpCfg config.BarrierGCPKMSConfig
 		if section.GCPKMS != nil {
@@ -251,10 +302,8 @@ func persistBarrierCloudKMSConfig(flags *pflag.FlagSet, strategyFlag string) err
 		applyBarrierFlag(flags, "gcp-location", &gcpCfg.LocationID, barrierGCPLocationID)
 		applyBarrierFlag(flags, "gcp-key-ring", &gcpCfg.KeyRingID, barrierGCPKeyRingID)
 		applyBarrierFlag(flags, "gcp-credentials-file", &gcpCfg.CredentialsFile, barrierGCPCredentialsFile)
-		if err := gcpCfg.Validate(); err != nil {
-			return err
-		}
 		section.GCPKMS = &gcpCfg
+		return &gcpCfg
 	case "azure_kv":
 		var azureCfg config.BarrierAzureKVConfig
 		if section.AzureKV != nil {
@@ -263,11 +312,9 @@ func persistBarrierCloudKMSConfig(flags *pflag.FlagSet, strategyFlag string) err
 		azureCfg.ClientSecret = normalizeAmbientSecret(azureCfg.ClientSecret)
 		applyBarrierFlag(flags, "azure-vault-url", &azureCfg.VaultURL, barrierAzureVaultURL)
 		applyBarrierFlag(flags, "azure-allow-local-vault-url", &azureCfg.AllowLocalVaultURL, barrierAzureAllowLocalVaultURL)
-		if err := azureCfg.Validate(); err != nil {
-			return err
-		}
 		section.AzureKV = &azureCfg
-	case "vault":
+		return &azureCfg
+	default: // vault
 		var vaultCfg config.BarrierVaultConfig
 		if section.Vault != nil {
 			vaultCfg = *section.Vault
@@ -275,18 +322,9 @@ func persistBarrierCloudKMSConfig(flags *pflag.FlagSet, strategyFlag string) err
 		vaultCfg.Token = normalizeAmbientSecret(vaultCfg.Token)
 		applyBarrierFlag(flags, "vault-address", &vaultCfg.Address, barrierVaultAddress)
 		applyBarrierFlag(flags, "vault-mount-path", &vaultCfg.MountPath, barrierVaultMountPath)
-		if err := vaultCfg.Validate(); err != nil {
-			return err
-		}
 		section.Vault = &vaultCfg
-	default:
-		return nil
+		return &vaultCfg
 	}
-
-	if err := config.Save(cfg); err != nil {
-		return &BarrierError{Operation: "save_config", Err: err}
-	}
-	return nil
 }
 
 // applyBarrierFlag sets *setting to value when the flag name gave one: the
