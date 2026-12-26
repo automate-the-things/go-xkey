@@ -535,7 +535,11 @@
 
   async function skipSetup(): Promise<void> {
     clearWizardClipboard();
-    await callBackend<void>('SetupWizardService', 'SkipSetup');
+    const { error: err } = await callBackendWithError<void>('SetupWizardService', 'SkipSetup');
+    if (err !== undefined) {
+      setError(err || 'Failed to skip setup');
+      return;
+    }
     dispatch('complete');
   }
 
@@ -879,6 +883,13 @@
               <Icon path={mdiAlert} size={18} />
               <span class="text-body-medium">The check of this device failed, so Quick Setup cannot choose how to protect your data: {probeError}</span>
               <button class="btn btn-text" on:click={() => { probing = probeEnvironment(); }}>Check again</button>
+            </div>
+          {/if}
+
+          {#if error}
+            <div class="info-banner warning" role="alert">
+              <Icon path={mdiAlert} size={18} />
+              <span class="text-body-medium">{error}</span>
             </div>
           {/if}
 

@@ -241,6 +241,26 @@ describe('SetupWizard outcomes', () => {
   });
 });
 
+describe('SetupWizard Welcome step', () => {
+  it('failed skip keeps the wizard open', async () => {
+    const wizard = Object.assign(installMock(), {
+      SkipSetup: vi.fn().mockRejectedValueOnce(new Error('save failed')).mockResolvedValue(null),
+    });
+    const complete = vi.fn();
+    const view = render(SetupWizard, { events: { complete } });
+    await waitFor(() => expect(get(wizardState).probe).toBeTruthy());
+
+    await fireEvent.click(view.getByRole('button', { name: 'Skip Setup' }));
+    expect(await view.findByText('save failed')).toBeInTheDocument();
+    expect(complete).not.toHaveBeenCalled();
+    expect(get(wizardStep)).toBe(1);
+
+    await fireEvent.click(view.getByRole('button', { name: 'Skip Setup' }));
+    await waitFor(() => expect(complete).toHaveBeenCalledTimes(1));
+    expect(wizard.SkipSetup).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('SetupWizard password confirmations', () => {
   const noHardware: Partial<EnvironmentProbe> = {
     tpm_available: false,
