@@ -7,9 +7,9 @@
 [![Go](https://img.shields.io/github/go-mod/go-version/automate-the-things/go-xkey)](go.mod)
 [![License: AGPL-3.0 or commercial](https://img.shields.io/badge/license-AGPL--3.0%20%7C%20commercial-blue)](#license)
 
-xKey is a security key on your computer. Built from source, one `xkey`
-binary is a desktop app and a command-line tool; the release binaries are the
-command-line tool only. It holds FIDO2 passkeys, PIV certificates, SSH keys,
+xKey is a security key on your computer. One `xkey` binary is a desktop app
+and a command-line tool; the `xkey-cli` release binaries are the command-line
+tool only. It holds FIDO2 passkeys, PIV certificates, SSH keys,
 one-time codes and passwords. Depending on the feature, keys can live in
 software, a TPM, a PKCS#11 token, a cloud KMS or your phone.
 
@@ -50,7 +50,7 @@ Every feature, with its requirements and status: [docs/SPEC.md](docs/SPEC.md).
 
 | Component | What it does | Docs |
 |---|---|---|
-| Desktop app | The Wails desktop app with a Svelte frontend. In a desktop build (`make build`), `xkey` with no arguments opens it in a graphical session; `xkey --gui` asks for it. No release binary contains it. | [gui/](docs/gui/) |
+| Desktop app | The Wails desktop app with a Svelte frontend. In a desktop build (`make build`), `xkey` with no arguments opens it in a graphical session; `xkey --gui` asks for it. The `xkey-<version>` release binaries contain it, the `xkey-cli` ones do not. | [gui/](docs/gui/) |
 | CLI | Every feature from the shell. `xkey --no-gui` or any subcommand. | [The CLI](docs/README.md#the-cli) |
 | Setup wizard | First-run personal or enterprise setup and the Security Officer PIN. | [setup-wizard/](docs/setup-wizard/) |
 | Configuration | The config files, enterprise mode and the SO-sealed policy. The CLI reads `~/.xkey/config.yaml` (or `$XKEY_HOME/config.yaml`), the desktop app `~/.config/xkey/xkey.yaml`; both fall back to `/etc/xkey/xkey.yaml`. | [configuration/](docs/configuration/) |
@@ -117,18 +117,29 @@ four variants, each binary with a `.sha256` file:
 
 | Asset | What it is |
 |---|---|
-| `xkey-<version>-linux-<arch>` | standard: the command-line tool, without the desktop app |
-| `xkey-<version>-linux-<arch>-fips` | FIPS 140-3 capable (`GOFIPS140=latest`, `fips` tag; set `GODEBUG=fips140=only` for strict mode) |
-| `xkey-cli-<version>-linux-<arch>` | command-line tool built with the `nogui` tag |
-| `xkey-cli-<version>-linux-<arch>-fips` | command-line tool built with the `nogui` tag, FIPS 140-3 capable |
+| `xkey-<version>-linux-<arch>` | standard: the desktop app and the command-line tool |
+| `xkey-<version>-linux-<arch>-fips` | desktop app and command-line tool, FIPS 140-3 capable (`GOFIPS140=latest`, `fips` tag; set `GODEBUG=fips140=only` for strict mode) |
+| `xkey-cli-<version>-linux-<arch>` | command-line tool only, static (`nogui` tag): for a server without a desktop |
+| `xkey-cli-<version>-linux-<arch>-fips` | command-line tool only, static, FIPS 140-3 capable |
 
-The release workflow builds all four with the `ble` tag and stops if a build
-lacks it, so current releases can pair a phone over Bluetooth. None is built
-with the desktop tags (`production`, `webkit2_41`).
-`go version -m <binary>` prints a binary's `-tags` line. For the desktop app,
-or to use a phone over Bluetooth with a binary whose tags lack `ble`, build
-from source with `make build` (or `make build-cli` for the CLI only; both
-include `ble`, see [Development](#development)).
+The desktop app uses GTK 3 and WebKitGTK 4.1 of your distribution, and the
+`xkey-<version>` binaries do not start without them, not even as a
+command-line tool:
+
+```sh
+sudo apt install libgtk-3-0 libwebkit2gtk-4.1-0   # Debian 12 or later, Ubuntu 24.04 or later
+sudo dnf install gtk3 webkit2gtk4.1               # Fedora
+```
+
+On a server without a desktop take `xkey-cli`, which needs no library.
+
+The release workflow builds all four with the `ble` tag and the first two with
+the desktop tags (`production` among them), and stops if a build lacks them.
+Older releases, `v0.67.18-alpha` among them, have no desktop app in any
+binary. `go version -m <binary>` prints a binary's `-tags` line. To use the
+desktop app, or a phone over Bluetooth, with a binary whose tags lack
+`production` or `ble`, take a newer release or build from source with
+`make build` (see [Development](#development)).
 
 ```sh
 sha256sum -c xkey-<version>-linux-amd64.sha256

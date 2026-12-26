@@ -18,6 +18,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"syscall"
 	"testing"
 	"time"
@@ -117,6 +118,119 @@ func TestAutoUnsealService_SetConfigSaveFunc(t *testing.T) {
 
 	svc.SetConfigSaveFunc(func(cfg *GUIConfigData) error { return nil })
 	assert.NotNil(t, svc.configSave)
+}
+
+// Before the data directory is open the auto-unseal alone can use the sealed
+// blobs, and only its own.
+func TestAutoUnsealService_BeforeTheDataDirectoryIsOpen(t *testing.T) {
+	autoSvc, _, _ := newAutoUnsealTestSvc(t, defaultSealMock())
+	sealSvc := NewSealService(t.TempDir(), WithDataDirPending())
+	wireSealMockClient(sealSvc, defaultSealMock())
+	autoSvc.sealSvc = sealSvc
+	cfg := testConfigData()
+	autoSvc.SetConfigFunc(func() *GUIConfigData { return cfg })
+	saveErr := errors.New("not saved")
+	autoSvc.SetConfigSaveFunc(func(c *GUIConfigData) error { return saveErr })
+
+	_, err := autoSvc.Enable("strongpassphrase", "", "")
+	require.ErrorIs(t, err, saveErr)
+	left, err := os.ReadDir(sealSvc.StorageDir())
+	require.NoError(t, err)
+	assert.Empty(t, left, "a blob that no config names is removed")
+
+	autoSvc.SetConfigSaveFunc(func(c *GUIConfigData) error { cfg = c; return nil })
+	_, err = autoSvc.Enable("strongpassphrase", "", "")
+	require.NoError(t, err)
+	first := cfg.AutoUnsealBlobID
+	require.NoError(t, autoSvc.Reseal())
+	assert.NotEqual(t, first, cfg.AutoUnsealBlobID)
+	assert.Equal(t, ErrAutoUnsealMountFailed.Error(), autoSvc.TryAutoUnseal().Message, "the passphrase is unsealed")
+
+	_, err = sealSvc.ListBlobs()
+	assert.ErrorIs(t, err, ErrSealStorageNotReady)
+	_, err = sealSvc.UnsealData(cfg.AutoUnsealBlobID, "")
+	assert.ErrorIs(t, err, ErrSealStorageNotReady)
+	_, err = sealSvc.SealData(&SealRequest{Label: "x", Data: "eA=="})
+	assert.ErrorIs(t, err, ErrSealStorageNotReady)
+	assert.ErrorIs(t, sealSvc.DeleteBlob(cfg.AutoUnsealBlobID), ErrSealStorageNotReady)
+	require.NoError(t, autoSvc.Disable())
+	assert.False(t, cfg.AutoUnsealEnabled)
+	left, err = os.ReadDir(sealSvc.StorageDir())
+	require.NoError(t, err)
+	assert.Empty(t, left, "the passphrase blob is removed")
+
+	file := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(file, nil, 0600))
+	require.Error(t, sealSvc.setStorageDir(filepath.Join(file, "sealed")))
+	_, err = sealSvc.ListBlobs()
+	assert.ErrorIs(t, err, ErrSealStorageNotReady, "a directory that cannot be made is not open")
+	require.NoError(t, sealSvc.setStorageDir(t.TempDir()))
+	_, err = sealSvc.ListBlobs()
+	assert.NoError(t, err)
+}
+
+// A passphrase sealed after the data directory was opened is found by the next
+// start, which reads only the store it has before the volume is mounted.
+func TestAutoUnsealService_PassphraseIsReadableBeforeTheMount(t *testing.T) {
+	fixed, onVolume := t.TempDir(), t.TempDir()
+	cfg := testConfigData()
+	newRun := func() (*AutoUnsealService, *SealService) {
+		autoSvc, _, _ := newAutoUnsealTestSvc(t, defaultSealMock())
+		sealSvc := NewSealService(fixed, WithDataDirPending())
+		wireSealMockClient(sealSvc, defaultSealMock())
+		autoSvc.sealSvc = sealSvc
+		autoSvc.SetConfigFunc(func() *GUIConfigData { return cfg })
+		autoSvc.SetConfigSaveFunc(func(c *GUIConfigData) error { cfg = c; return nil })
+		return autoSvc, sealSvc
+	}
+
+	for name, open := range map[string]func(*SealService) error{
+		"directory": func(s *SealService) error { return OpenSealStorage(s, onVolume) },
+		"barrier": func(s *SealService) error {
+			s.SetBackend(xkms.NewStorageMemory(), "sealed/")
+			return nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			autoSvc, sealSvc := newRun()
+			require.NoError(t, open(sealSvc))
+			_, err := autoSvc.Enable("strongpassphrase", "", "")
+			require.NoError(t, err)
+			require.NoError(t, autoSvc.Reseal(), "the shutdown seals it again")
+			blobs, err := sealSvc.ListBlobs()
+			require.NoError(t, err)
+			assert.Empty(t, blobs, "nothing is stored on the volume")
+
+			next, _ := newRun()
+			assert.Equal(t, ErrAutoUnsealMountFailed.Error(), next.TryAutoUnseal().Message, "the passphrase is unsealed")
+			require.NoError(t, next.Disable())
+			left, err := os.ReadDir(fixed)
+			require.NoError(t, err)
+			assert.Empty(t, left)
+		})
+	}
+
+	// An earlier version sealed the passphrase on the volume.
+	for name, use := range map[string]func(*AutoUnsealService) error{
+		"moved by the shutdown": (*AutoUnsealService).Reseal,
+		"removed":               (*AutoUnsealService).Disable,
+	} {
+		t.Run(name, func(t *testing.T) {
+			autoSvc, sealSvc := newRun()
+			require.NoError(t, OpenSealStorage(sealSvc, onVolume))
+			old, err := sealSvc.SealData(&SealRequest{Label: "auto-unseal-passphrase", Data: "c3Ryb25ncGFzc3BocmFzZQ=="})
+			require.NoError(t, err)
+			cfg = testConfigDataWithAutoUnseal(old.ID)
+			require.NoError(t, use(autoSvc))
+			blobs, err := sealSvc.ListBlobs()
+			require.NoError(t, err)
+			assert.Empty(t, blobs)
+			if cfg.AutoUnsealEnabled {
+				next, _ := newRun()
+				assert.Equal(t, ErrAutoUnsealMountFailed.Error(), next.TryAutoUnseal().Message)
+			}
+		})
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -729,6 +843,79 @@ func TestAutoUnsealService_Disable_KeepsTheConfigOfARemovalThatCanBeUndone(t *te
 			assert.False(t, cfg.AutoUnsealEnabled)
 		})
 	}
+}
+
+// A deletion that did not finish goes on in the store it began in, and the
+// configuration keeps the blob until then: in the store that is read before the
+// mount, and in the data directory for a blob of an earlier version.
+func TestAutoUnsealService_Disable_FinishesInTheStoreOfTheBlob(t *testing.T) {
+	for name, onVolume := range map[string]bool{"before the mount": false, "on the volume": true} {
+		t.Run(name, func(t *testing.T) {
+			fixed, volume := t.TempDir(), t.TempDir()
+			sealSvc := NewSealService(fixed, WithDataDirPending())
+			sealSvc.SetContext(context.Background())
+			require.NoError(t, OpenSealStorage(sealSvc, volume))
+			holder, dir := sealSvc.passphraseStore(), fixed
+			if onVolume {
+				holder, dir = sealSvc, volume
+			}
+			require.NoError(t, holder.saveBlob(storedTestBlob("kept")))
+			var flushed []string
+			syncErr := errSealTestStorage
+			sealSvc.syncDir = func(path string) error {
+				flushed = append(flushed, path)
+				return syncErr
+			}
+			autoSvc := NewAutoUnsealService(sealSvc, NewStorageService())
+			cfg := testConfigDataWithAutoUnseal("kept")
+			autoSvc.SetConfigFunc(func() *GUIConfigData { return cfg })
+			autoSvc.SetConfigSaveFunc(func(c *GUIConfigData) error {
+				cfg = c
+				return nil
+			})
+
+			assert.ErrorIs(t, autoSvc.Disable(), errSealTestStorage)
+			assert.Equal(t, "kept", cfg.AutoUnsealBlobID)
+			_, err := holder.loadBlobByID("kept")
+			assert.ErrorIs(t, err, ErrSealBlobNotFound, "the fault came after the removal")
+			assert.Len(t, holder.pending, 1, "the deletion is remembered")
+
+			syncErr = nil
+			assert.NoError(t, autoSvc.Disable())
+			assert.Empty(t, cfg.AutoUnsealBlobID)
+			assert.Empty(t, holder.pending)
+			require.Len(t, flushed, 2)
+			for _, path := range flushed {
+				assert.Contains(t, path, dir)
+			}
+		})
+	}
+}
+
+// A configuration that is not saved leaves no new blob before the mount, and
+// the old one stays, also when it is on the volume.
+func TestAutoUnsealService_UnsavedConfigRollsBackBeforeTheMount(t *testing.T) {
+	errSave := errors.New("test config fault")
+	fixed, volume := t.TempDir(), t.TempDir()
+	sealSvc := NewSealService(fixed, WithDataDirPending())
+	wireSealMockClient(sealSvc, defaultSealMock())
+	require.NoError(t, OpenSealStorage(sealSvc, volume))
+	old, err := sealSvc.SealData(&SealRequest{Label: "auto-unseal-passphrase", Data: "c3Ryb25ncGFzc3BocmFzZQ=="})
+	require.NoError(t, err)
+	autoSvc := NewAutoUnsealService(sealSvc, NewStorageService())
+	cfg := testConfigDataWithAutoUnseal(old.ID)
+	autoSvc.SetConfigFunc(func() *GUIConfigData { return cfg })
+	autoSvc.SetConfigSaveFunc(func(*GUIConfigData) error { return errSave })
+
+	assert.ErrorIs(t, autoSvc.Reseal(), errSave)
+	_, err = autoSvc.Enable("strongpassphrase", "", "")
+	assert.ErrorIs(t, err, errSave)
+
+	left, err := os.ReadDir(fixed)
+	require.NoError(t, err)
+	assert.Empty(t, left)
+	_, err = sealSvc.loadBlobByID(old.ID)
+	assert.NoError(t, err)
 }
 
 // ---------------------------------------------------------------------------

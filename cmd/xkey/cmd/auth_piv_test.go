@@ -24,6 +24,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/automate-the-things/go-xkey/pkg/serverid"
@@ -153,7 +154,10 @@ func TestRunAuthLoginPIV_ConnectionRefused(t *testing.T) {
 
 // TestRunAuthLoginPIV_AnotherTrustedKeyGetsNoLogin answers the identification
 // with one key and the login connection with another. The CA of the second is
-// trusted, so only the binding to the identified key refuses it.
+// trusted, so only the binding to the identified key refuses it. The slot
+// certificate must not reach that server either, not even in a handshake that
+// carries no login request; the login to the identified server at the end shows
+// that the test server does record a certificate it is given.
 func TestRunAuthLoginPIV_AnotherTrustedKeyGetsNoLogin(t *testing.T) {
 	t.Setenv("XKEY_HOME", t.TempDir())
 	isolateCertPIV(t)
@@ -170,9 +174,17 @@ func TestRunAuthLoginPIV_AnotherTrustedKeyGetsNoLogin(t *testing.T) {
 	var refused *xkms.LoginClientError
 	require.ErrorAs(t, err, &refused, "the login connection itself is refused")
 
+	// The server is done with a connection only after it has read what the
+	// client sent, so nothing can still arrive after this.
+	require.Eventually(t, fixture.conns.allClosed, 10*time.Second, 5*time.Millisecond)
+	assert.Empty(t, fixture.conns.presentedCerts(), "the server with the other key received a client certificate")
 	assert.Zero(t, srv.loginCount())
 	_, err = loadStoredSession(t, srv.URL)
 	require.ErrorIs(t, err, tokenstore.ErrTokenNotFound)
+
+	stubServerIdentity(t, serverid.Of(srv.Certificate()))
+	require.NoError(t, runAuthLoginPIV(cmd, slog.Default(), srv.URL))
+	assert.Len(t, fixture.conns.presentedCerts(), 1)
 }
 
 // TestRunAuthLoginPIV_UnidentifiedServerGetsNoLogin proves a server that no

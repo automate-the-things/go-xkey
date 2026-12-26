@@ -1,6 +1,6 @@
 # Platform Trust — API
 
-> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-12-24
 > Conflicts with this document are defects. Fix them here first.
 
 Transport shapes:
@@ -62,7 +62,8 @@ three cannot drift. Semantics, anchors and the per-mode configuration are in
 [`go-xkms/docs/trust-bootstrap/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/api.md).
 
 `--timeout` (default `60s`) bounds the whole operation including fallbacks;
-per-method bounding is `Config.PerMethodTimeout` on the library side.
+`trust.bootstrap.per_method_timeout` in the configuration file bounds one method
+(`Config.PerMethodTimeout` in the library).
 
 ## SPKI-pinned fetch (`fetch`/`import-platform`)
 
@@ -116,6 +117,11 @@ RPCs instead of the local store, and never fall back to it:
 Bootstrap returns the library's typed errors — `ErrInvalidMode`,
 `ErrModeNotConfigured`, `ErrServerURLRequired`, and `*FetchError` (carrying the
 attempted `Mode`, matching `ErrFetch`, unwrapping to the truststrap cause).
+Before that, `trust bootstrap` checks its settings. A server URL that is not
+`https` or has no host name is `ErrTrustServerURLNotHTTPS`, and nothing is sent.
+A server that does not prove the configured identity is
+`ErrTrustServerIdentity`, and a redirect to an unencrypted connection is
+`ErrTrustUnencryptedRedirect`. Both end the command.
 
 The `fetch`/`import-platform` path fails closed the same way, through its own,
 separate error set: CLI-level sentinels `ErrTrustFetchInvalidArgs`,
@@ -128,9 +134,9 @@ separate error set: CLI-level sentinels `ErrTrustFetchInvalidArgs`,
 
 | Condition | Result |
 |---|---|
-| SPKI pin mismatch (`trust bootstrap --method spki`) | nothing stored; **investigate rather than retry** |
+| SPKI pin, TLSA record or Noise key does not match the server (`trust bootstrap`) | `ErrTrustServerIdentity`; nothing stored; no other method is tried; **investigate rather than retry** |
 | SPKI pin mismatch (`trust fetch`/`import-platform`) | `ErrPinMismatch`; nothing stored; TLS handshake itself fails, so no bytes are ever read from the server |
-| DANE record does not validate | that method fails; others may still be tried |
+| DNS does not return a validated TLSA record | that method fails; others may still be tried |
 | method not configured | skipped silently under multi-method dispatch |
 | unknown fingerprint | local error |
 | missing `--purpose` on classify | flag validation error |

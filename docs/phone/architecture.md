@@ -29,7 +29,7 @@ characteristics and the Android app are covered by
 
 `xkey fido2` needs a `keybackend.FIDO2KeyBackend` to generate and use
 credential keys. Three backends exist: software, TPM 2.0, and phone
-(`cmd/xkey/cmd/fido2.go:292` validates exactly those three names:
+(`cmd/xkey/cmd/fido2.go` validates exactly those three names:
 `software`, `tpm2` and `phone`).
 `pkg/phone.PhoneKeyBackend` is the phone one: it holds a
 `pairingproto.Transport` and a `bootstrap.NoiseSession` and turns
@@ -75,7 +75,7 @@ with a BLE transport it manages itself (`NewPhoneKeyBackend`,
 | Tag | Enables | Why gated |
 |---|---|---|
 | `ble` | `BLETransport` (central), `BLEPeripheral` (peripheral) | `tinygo.org/x/bluetooth` and BlueZ D-Bus are Linux/BlueZ-specific |
-| `usb` | `pairingproto.USBTransport`, AOA constants (`go-xkms/pkg/pairingproto/aoa.go`) | `google/gousb`'s libusb cgo dependency has no static/`CGO_ENABLED=0` build, so static release and FIPS-lane binaries exclude it (`go-xkms/pkg/pairingproto/usb_transport_stub.go`) |
+| `usb` | `pairingproto.USBTransport`, AOA constants (`go-xkms/pkg/pairingproto/aoa.go`) | `google/gousb` needs cgo and libusb. The release files with the desktop app (`xkey-<version>-linux-<arch>` and its `-fips` file) are built with the tag and link libusb statically; the `xkey-cli-…` files are built without it and hold the stub (`go-xkms/pkg/pairingproto/usb_transport_stub.go`) |
 
 Without a tag, the corresponding type still compiles (stub files mirror the
 real exported surface field-for-field) but every method returns
@@ -210,7 +210,7 @@ the desktop GUI's **Pairing** view
   rule phone-hsm's engineering.md documents for the CLI path.
 - `pkg/gui/events` to push connection/pairing/attestation events to the
   Svelte frontend, and a `PhoneStatusChangeFunc` hook the systray uses to
-  reflect connection state (`pkg/gui/app.go:2532-2536`).
+  reflect connection state (`pkg/gui/app.go`).
 
 See [engineering.md](engineering.md) for the exported method groups and
 [api.md](api.md) for the Wails-facing surface.

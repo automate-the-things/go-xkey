@@ -50,7 +50,7 @@ Two small xkey packages serve both CLI and GUI:
 
 ## Unified Configuration
 
-The GUI reads `~/.config/xkey/xkey.yaml` (`ConfigPath`, `pkg/config/load.go:76`) through `config.Load()`. The CLI resolves the xKey home first (`cmd/xkey/cmd/root.go:179`) and reads, in order of precedence, the `--config` file (`LoadFromPath`), the home's `config.yaml` (`LoadFromHome`, see [xhome.md](xhome.md)), and only without a home `config.Load()` (`initConfig`, `root.go:270`). The two files hold the same schema; they are one file only when the xKey home's `config.yaml` and `~/.config/xkey/xkey.yaml` are the same path. GUI bootstrap state needed before the barrier opens stays in `gui.json` (`pkg/gui/config.go:288`).
+The GUI reads `~/.config/xkey/xkey.yaml` (`ConfigPath`, `pkg/config/load.go:76`) through `config.Load()`. The CLI resolves the xKey home first (`xhome.Resolve`, called in `cmd/xkey/cmd/root.go`) and reads, in order of precedence, the `--config` file (`LoadFromPath`), the home's `config.yaml` (`LoadFromHome`, see [xhome.md](xhome.md)), and only without a home `config.Load()` (`initConfig`, `root.go`). The two files hold the same schema; they are one file only when the xKey home's `config.yaml` and `~/.config/xkey/xkey.yaml` are the same path. GUI bootstrap state needed before the barrier opens stays in `gui.json` (`pkg/gui/config.go:288`).
 
 ```
 ~/.config/xkey/
@@ -153,7 +153,7 @@ HMAC-SHA256(key, canonical_json(PolicySection))
 Tag stored in xkey_policy.hmac
 ```
 
-Verification occurs on SO login. `WritePolicyHMAC` (`pkg/config/policy_integrity.go:147`) draws a fresh salt on each policy write, preventing salt reuse across policy revisions.
+Verification occurs on SO login. `WritePolicyHMAC` (`pkg/config/policy_integrity.go:316`) draws a fresh salt on each policy write, preventing salt reuse across policy revisions.
 
 See [enterprise-mode.md](../configuration/enterprise-mode.md) for full details.
 
@@ -171,25 +171,25 @@ The SO can switch to user mode for testing. Logout always returns to `locked`.
 
 ## Setup Workflows
 
-Step counts are the progress steps each apply method emits (`pkg/gui/services/setup_wizard_service.go:465`, `:1182`, `:1198`); the [setup-wizard](../setup-wizard/) feature folder is normative.
+Step counts are the progress steps each apply method emits (`setupTotalSteps`, `soProvisioningTotalSteps` and `userOnboardingTotalSteps` in `pkg/gui/services/setup_wizard_service.go`); the [setup-wizard](../setup-wizard/) feature folder is normative.
 
 ### Personal Setup (9 steps)
 
-Standard first-run wizard for standalone use. Configures storage, PINs, TPM, password protection, auto-unseal, and saves config with `setup_complete=true`.
+Standard first-run wizard for standalone use. Configures storage, PINs, TPM, password protection, auto-unseal, and saves the config, with `setup_complete=true` only when every step succeeded.
 
 ### Enterprise Setup (Two Phases)
 
 **Phase A: SO Provisioning (7 steps)**
 
-The SO sets the SO PIN, provisions TPM keys and the platform key store (when a TPM is present), initializes the barrier and the data directory, writes the security policy, and writes the policy HMAC, in that order. Setup is intentionally left incomplete (`setup_complete=false`).
+The SO provisions TPM keys and the platform key store (when a TPM is present), sets the SO PIN, initializes the barrier and the data directory, writes the security policy, and writes the policy HMAC, in that order. A failed step stops the run before the policy is written. Setup is intentionally left incomplete (`setup_complete=false`).
 
 **Phase B: User Onboarding (4 steps)**
 
-The user verifies SO PIN, sets their User PIN, initializes/unseals barrier, and marks `setup_complete=true`.
+The user verifies SO PIN, sets their User PIN, initializes/unseals barrier, opens the data directory, and marks `setup_complete=true` only when no step failed.
 
 ### Startup State Router
 
-`GetStartupState()` produces a `StartupState` struct (`setup_wizard_service.go:139`) that the frontend uses to determine the initial view:
+`GetStartupState()` produces a `StartupState` struct (`setup_wizard_service.go`) that the frontend uses to determine the initial view:
 
 ```go
 type StartupState struct {

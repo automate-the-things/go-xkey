@@ -97,12 +97,19 @@ func (s *StaticPasswordService) SetClient(c transport.Client)
 func (s *StaticPasswordService) SetAuditLogger(l audit.Logger)
 
 // CRUD
+//
+// loadedAt is the updated_at of the entry as the caller loaded it (RFC 3339
+// with nanoseconds). When no entry has the ID, the call fails with
+// errStaticPWEntryChanged, which wraps staticpw.ErrPasswordNotFound; when the
+// entry has another version, with errStaticPWEntryEdited. Nothing is written
+// then. In a delete, loadedAt may be empty only with a name; an argument in the
+// form of an ID (16 hex digits) is never taken for a name.
 func (s *StaticPasswordService) ListPasswords() ([]StaticPasswordEntry, error)
 func (s *StaticPasswordService) GetPassword(idOrName string) (*StaticPasswordEntry, error)
 func (s *StaticPasswordService) AddPassword(params AddPasswordParams) (*StaticPasswordEntry, error)
-func (s *StaticPasswordService) UpdatePassword(params UpdatePasswordParams) error
-func (s *StaticPasswordService) DeletePassword(idOrName string) error
-func (s *StaticPasswordService) DeletePasswordForce(idOrName string) error
+func (s *StaticPasswordService) UpdatePassword(params UpdatePasswordParams, loadedAt string) error
+func (s *StaticPasswordService) DeletePassword(idOrName, loadedAt string) error
+func (s *StaticPasswordService) DeletePasswordForce(idOrName, loadedAt string) error
 func (s *StaticPasswordService) GeneratePassword(length int, charset string) (string, error)
 func (s *StaticPasswordService) Generate(length int, upper, lower, digits, symbols bool) (string, error)
 func (s *StaticPasswordService) SearchPasswords(query string) ([]StaticPasswordEntry, error)
@@ -111,18 +118,23 @@ func (s *StaticPasswordService) SearchPasswords(query string) ([]StaticPasswordE
 func (s *StaticPasswordService) ListFolders() ([]string, error)
 func (s *StaticPasswordService) CreateFolder(path string) error
 func (s *StaticPasswordService) ListPasswordsByFolder(folderPath string) ([]StaticPasswordEntry, error)
-func (s *StaticPasswordService) MovePassword(id, folderPath string) error
+func (s *StaticPasswordService) MovePassword(id, folderPath, loadedAt string) error
 // RenameFolder moves every entry and subfolder, empty ones included. It changes
 // nothing when an entry in the folder or a subfolder is read-only
 // (ErrStaticPWReadOnly), when a moved entry would get the name and folder of
 // another entry, upper and lower case being equal
 // (staticpw.ErrPasswordExists), or when a path is empty
-// (ErrStaticPWInvalidFolderPath). Entries move one at a time; it stops at the
-// first move that fails, and the entries moved before it stay moved.
+// (ErrStaticPWInvalidFolderPath). It also refuses when an entry may come from
+// an interrupted rename that this process cannot account for
+// (errStaticPWRenameInterrupted). Entries move one at a time; when a step
+// fails, the finished steps are taken back, and those that cannot be taken back
+// are tried again before the next rename. No other change made through the
+// service overlaps a rename.
 func (s *StaticPasswordService) RenameFolder(oldPath, newPath string) error
 // DeleteFolder deletes the entries of the folder and its subfolders, then
 // removes the folder and every subfolder, empty ones included. It deletes
-// nothing when one of the entries is read-only (ErrStaticPWReadOnly). When a
+// nothing when one of the entries is read-only (ErrStaticPWReadOnly), or when
+// the entries or folders cannot be listed. When a
 // subfolder cannot be removed, the others are still removed and the error is
 // returned.
 func (s *StaticPasswordService) DeleteFolder(folderPath string) error
@@ -294,7 +306,9 @@ type constants shared with the extension protocol.
 `ErrStaticPWInvalidFolderPath`, `ErrStaticPWInvalidExpiresAt`,
 `ErrStaticPWReadOnly`, `ErrStaticPWNoClient`,
 `ErrStaticPWInvalidAccessMode`, `ErrStaticPWInvalidGenerateLength`,
-`ErrStaticPWBarrierSealed`. `pkg/gui/services/staticpw_vault.go`:
+`ErrStaticPWBarrierSealed`; unexported `errStaticPWEntryChanged`,
+`errStaticPWEntryEdited`, `errStaticPWRenameInterrupted`.
+`pkg/gui/services/staticpw_vault.go`:
 `ErrStaticPWFactorIDRequired`, `ErrStaticPWPassphraseRequired`,
 `ErrStaticPWRecoveryCodeRequired`, `ErrStaticPWSecurityKeyPINRequired`,
 `ErrStaticPWSecurityKeyPINSealFailed`, `ErrStaticPWSecurityKeyUnavailable`.

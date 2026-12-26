@@ -251,7 +251,7 @@ func runMigrate(cmd *cobra.Command, args []string) error {
 	_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Unlocking containers for data transfer...")
 
 	// Create temp mount points
-	oldMount, err := os.MkdirTemp("", "xkey-migrate-old-")
+	oldMount, err := makeTempMount("xkey-migrate-old-")
 	if err != nil {
 		restoreErr := os.Rename(oldPath, sourceVol.LUKSPath)
 		if restoreErr != nil {
@@ -259,29 +259,20 @@ func runMigrate(cmd *cobra.Command, args []string) error {
 		}
 		return &MigrateError{Operation: "create_temp_mount", Err: &WrappedError{Msg: "failed to create temp mount", Err: err}}
 	}
-	defer func() {
-		if rmErr := os.RemoveAll(oldMount); rmErr != nil {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Warning: could not remove temp mount point %s: %v\n", oldMount, rmErr)
-		}
-	}()
-
-	newMount, err := os.MkdirTemp("", "xkey-migrate-new-")
-	if err != nil {
-		restoreErr := os.Rename(oldPath, sourceVol.LUKSPath)
-		if restoreErr != nil {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Warning: could not restore original container: %v\n", restoreErr)
-		}
-		return &MigrateError{Operation: "create_temp_mount", Err: &WrappedError{Msg: "failed to create temp mount", Err: err}}
-	}
-	defer func() {
-		if rmErr := os.RemoveAll(newMount); rmErr != nil {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Warning: could not remove temp mount point %s: %v\n", newMount, rmErr)
-		}
-	}()
-
-	// Update mount points
+	// The check asks the volume, which reads its mount point.
 	oldVol.MountPoint = oldMount
+	defer removeTempMount(cmd.OutOrStdout(), oldVolOps, oldMount)
+
+	newMount, err := makeTempMount("xkey-migrate-new-")
+	if err != nil {
+		restoreErr := os.Rename(oldPath, sourceVol.LUKSPath)
+		if restoreErr != nil {
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Warning: could not restore original container: %v\n", restoreErr)
+		}
+		return &MigrateError{Operation: "create_temp_mount", Err: &WrappedError{Msg: "failed to create temp mount", Err: err}}
+	}
 	newVol.MountPoint = newMount
+	defer removeTempMount(cmd.OutOrStdout(), newVolOps, newMount)
 
 	// Unlock old container
 	if err := oldVolOps.Unlock(string(oldPassphrase)); err != nil {
