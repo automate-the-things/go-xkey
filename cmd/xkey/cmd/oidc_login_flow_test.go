@@ -93,6 +93,76 @@ func replyWithTokens(tokens OIDCTokenResponse) func(w http.ResponseWriter) {
 	}
 }
 
+// testClientSecret is the made-up secret newConfidentialOIDCTestIdP requires.
+const testClientSecret = "made-up-client-secret"
+
+// newConfidentialOIDCTestIdP starts an identity provider that answers 401 to
+// every token request without testClientSecret. The n-th request it receives
+// is answered with the tokens access-n and refresh-n.
+func newConfidentialOIDCTestIdP(t *testing.T) *oidcTestIdP {
+	t.Helper()
+
+	var idp *oidcTestIdP
+	idp = newOIDCTestIdP(t, func(w http.ResponseWriter) {
+		requests := idp.tokenRequests()
+		n := len(requests)
+		if requests[n-1].Get("client_secret") != testClientSecret {
+			http.Error(w, `{"error":"invalid_client"}`, http.StatusUnauthorized)
+			return
+		}
+		replyWithTokens(OIDCTokenResponse{
+			AccessToken:  xkms.SecretBytes(fmt.Sprintf("access-%d", n)),
+			RefreshToken: xkms.SecretBytes(fmt.Sprintf("refresh-%d", n)),
+			ExpiresIn:    600,
+		})(w)
+	})
+	return idp
+}
+
+// completeOIDCLogin starts the login cmd describes and answers its
+// authorization request with a code.
+func completeOIDCLogin(t *testing.T, cmd *cobra.Command, idp *oidcTestIdP) *oidcLoginFlow {
+	t.Helper()
+	flow := startOIDCLogin(cmd)
+	authURL := flow.authorizationURL(t, idp.URL)
+	flow.redirect(t, authURL, url.Values{"code": {"code"}, "state": {authURL.Query().Get("state")}})
+	return flow
+}
+
+// withRefreshLoopStop installs a stop channel for the refresh loops and
+// returns the function that closes it.
+func withRefreshLoopStop(t *testing.T) func() {
+	t.Helper()
+	stop := make(chan struct{})
+	previous := refreshLoopStop
+	refreshLoopStop = stop
+	t.Cleanup(func() { refreshLoopStop = previous })
+	return sync.OnceFunc(func() { close(stop) })
+}
+
+// waitForRefreshTick waits until the loop behind done has recorded its first
+// tick, stops it, and returns the status it recorded.
+func waitForRefreshTick(t *testing.T, done <-chan error, stop func(), statePath, name string) *OIDCRefreshStatus {
+	t.Helper()
+	defer stop()
+
+	var status *OIDCRefreshStatus
+	deadline := time.After(20 * time.Second)
+	for status == nil {
+		select {
+		case err := <-done:
+			t.Fatalf("the refresh loop ended before its first tick: %v", err)
+		case <-deadline:
+			t.Fatal("the refresh loop recorded no tick")
+		case <-time.After(10 * time.Millisecond):
+			status, _ = loadRefreshStatus(statePath, name)
+		}
+	}
+	stop()
+	require.NoError(t, <-done)
+	return status
+}
+
 // oidcFlowCmd returns a login command that serves its callback on a free
 // loopback port and prints the authorization URL instead of opening a
 // browser, plus the token store it writes to.
@@ -416,6 +486,73 @@ func TestRunOIDCLogin_RefusesBeforeTheBrowser(t *testing.T) {
 			err := loginError(t, func() error { return runOIDCLogin(cmd, nil) })
 			require.ErrorIs(t, err, tt.want)
 			assert.NotContains(t, out.String(), "redirect_uri")
+		})
+	}
+}
+
+// TestRunOIDCLogin_ForegroundAutoRefreshSendsTheClientSecret proves that the
+// foreground loop authenticates with the secret the login itself used.
+func TestRunOIDCLogin_ForegroundAutoRefreshSendsTheClientSecret(t *testing.T) {
+	stop := withRefreshLoopStop(t)
+	idp := newConfidentialOIDCTestIdP(t)
+	cmd, store := oidcFlowCmd(t, map[string]string{
+		"issuer":        idp.URL,
+		"client-id":     "client",
+		"client-secret": testClientSecret,
+		"callback-port": freeLoopbackPort(t),
+		"auto-refresh":  "1",
+	})
+
+	flow := completeOIDCLogin(t, cmd, idp)
+	status := waitForRefreshTick(t, flow.done, stop, store, "")
+	assert.Equal(t, "success", status.LastStatus, status.LastError)
+
+	token, err := loadToken(cmd, store)
+	require.NoError(t, err)
+	defer token.Destroy()
+	assert.NotEqual(t, "access-1", string(token.AccessToken()), "the refresh must have replaced the login's token")
+	assert.NotContains(t, flow.out.String(), testClientSecret)
+}
+
+// TestRunOIDCLogin_BackgroundRefusesAnUnsavedClientSecret proves that a
+// background login whose secret the worker could not load stops before the
+// browser and before a worker.
+func TestRunOIDCLogin_BackgroundRefusesAnUnsavedClientSecret(t *testing.T) {
+	tests := []struct {
+		name     string
+		provider string
+	}{
+		{name: "no provider"},
+		{name: "another secret than the saved one", provider: "corp"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			launched := withLaunchBrowser(t, nil)
+			got := withStandInWorker(t)
+			idp := newConfidentialOIDCTestIdP(t)
+			cmd, store := oidcFlowCmd(t, map[string]string{
+				"no-browser":    "false",
+				"provider":      tt.provider,
+				"issuer":        idp.URL,
+				"client-id":     "client",
+				"client-secret": testClientSecret,
+				"callback-port": freeLoopbackPort(t),
+				"auto-refresh":  "1",
+				"background":    "true",
+			})
+			addStandardProvider(t, store, map[string]string{
+				"name": "corp", "issuer": idp.URL, "client-id": "client", "client-secret": "older-made-up-value",
+			})
+
+			err := loginError(t, func() error { return runOIDCLogin(cmd, nil) })
+			require.ErrorIs(t, err, ErrOIDCBackgroundSecretNotSaved)
+			assert.ErrorContains(t, err, "xkey oidc providers add --client-secret")
+			assert.ErrorContains(t, err, "--provider NAME")
+			assert.NotContains(t, err.Error(), testClientSecret)
+			assert.NotContains(t, err.Error(), "older-made-up-value")
+			assert.Empty(t, launched, "no browser may open")
+			assert.Empty(t, *got, "no worker may start")
+			assert.Empty(t, idp.tokenRequests())
 		})
 	}
 }
