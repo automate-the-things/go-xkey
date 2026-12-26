@@ -110,9 +110,35 @@ func TestRunDeviceRelay_LockedPolicyBindsNothing(t *testing.T) {
 	}
 }
 
-// A sealed section that does not verify is handled as for the sync policy:
-// checked and failed refuses the relay, and without an SO PIN it is not
-// consulted, so a policy that allows TCP still enables nothing.
+// A sealed policy and no SO PIN refuses every opt-in: the policy may lock TCP
+// off. The relay binds nothing and audits no start, whatever the policy says.
+func TestRunDeviceRelay_SealedUnverifiedPolicyRefuses(t *testing.T) {
+	for name, opt := range map[string]struct{ key, flag bool }{
+		"key": {true, false}, "flag": {false, true}, "key and flag": {true, true},
+	} {
+		for _, allowed := range []bool{false, true} {
+			t.Run(name+"/allowed="+strconv.FormatBool(allowed), func(t *testing.T) {
+				withSealedTransportPolicy(t, opt.key, true, allowed)
+				starts := countRelayStarts(t)
+				logs := captureAuditLog(t)
+				cmd, out := softwareRelayCommand(t, opt.flag)
+
+				err := runDeviceRelay(cmd, nil)
+				var refused *xkeyconfig.TCPTransportPolicyUnverifiedError
+				require.ErrorAs(t, err, &refused)
+				require.ErrorIs(t, err, pairing.ErrTCPTransportDisabled)
+				assert.Contains(t, err.Error(), soPINEnvVar)
+				assert.Contains(t, err.Error(), "--"+soPINFlagStdin)
+				assert.Zero(t, starts.Load(), "a refused relay must not start its server")
+				assert.NotContains(t, out.String(), "listening")
+				assert.Empty(t, tcpEnabledEvents(t, logs))
+			})
+		}
+	}
+}
+
+// A sealed section that was checked and failed refuses the relay, and one that
+// was not checked enables nothing, also when it allows TCP.
 func TestRunDeviceRelay_UnverifiedPolicyNeverEnablesTCP(t *testing.T) {
 	t.Run("wrong SO PIN refuses", func(t *testing.T) {
 		withSealedTransportPolicy(t, true, true, true)
@@ -123,6 +149,7 @@ func TestRunDeviceRelay_UnverifiedPolicyNeverEnablesTCP(t *testing.T) {
 
 		err := runDeviceRelay(cmd, nil)
 		require.ErrorIs(t, err, ErrPairingPolicyRefused)
+		require.ErrorIs(t, err, pairing.ErrTCPTransportDisabled)
 		assert.Zero(t, starts.Load())
 		assert.Empty(t, tcpEnabledEvents(t, logs))
 	})
@@ -136,18 +163,6 @@ func TestRunDeviceRelay_UnverifiedPolicyNeverEnablesTCP(t *testing.T) {
 		require.ErrorIs(t, err, pairing.ErrTCPTransportDisabled)
 		assert.Zero(t, starts.Load())
 		assert.Empty(t, tcpEnabledEvents(t, logs))
-	})
-	t.Run("no SO PIN leaves the flag to decide", func(t *testing.T) {
-		withSealedTransportPolicy(t, false, true, false)
-		starts := countRelayStarts(t)
-		cmd, _ := softwareRelayCommand(t, true)
-
-		err := runDeviceRelay(cmd, nil)
-		if !relayOutsideFIPS(t, err) {
-			return
-		}
-		require.NoError(t, err)
-		assert.Equal(t, int32(1), starts.Load())
 	})
 }
 
