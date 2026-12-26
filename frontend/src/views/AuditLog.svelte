@@ -12,7 +12,8 @@
     mdiExport, mdiClipboardTextOutline
   } from '$lib/utils/icons';
   import { addNotification } from '$lib/stores/notifications';
-  import { isWailsAvailable, callBackend } from '$lib/api/backend';
+  import { isWailsAvailable, callBackend, callBackendWithError } from '$lib/api/backend';
+  import { base64ToText } from '$lib/utils/encoding';
 
   /** Shape returned by AuditService.GetEntries on the backend. */
   interface BackendAuditEntry {
@@ -33,6 +34,8 @@
     timestamp: string;
     operation: string;
     device: string;
+    /** What the device filter compares: the device ID, which is all the backend can filter by. */
+    deviceKey: string;
     backend: string;
     keyId: string;
     success: boolean;
@@ -41,6 +44,8 @@
   }
 
   let entries: AuditEntryData[] = [];
+  /** The entries the operation, device and status filters keep: what an export holds. */
+  let selectedEntries: AuditEntryData[] = [];
   let filteredEntries: AuditEntryData[] = [];
   let searchQuery = '';
   let filterOperation = 'all';
@@ -55,6 +60,20 @@
   $: {
     let result = entries;
 
+    if (filterOperation !== 'all') {
+      result = result.filter((e) => e.operation.toLowerCase() === filterOperation);
+    }
+
+    if (filterDevice !== 'all') {
+      result = result.filter((e) => e.deviceKey === filterDevice);
+    }
+
+    if (filterStatus !== 'all') {
+      result = result.filter((e) => (filterStatus === 'success' ? e.success : !e.success));
+    }
+
+    selectedEntries = result;
+
     if (searchQuery) {
       const q = searchQuery.toLowerCase();
       result = result.filter(
@@ -66,26 +85,16 @@
       );
     }
 
-    if (filterOperation !== 'all') {
-      result = result.filter((e) => e.operation.toLowerCase() === filterOperation);
-    }
-
-    if (filterDevice !== 'all') {
-      result = result.filter((e) => e.device === filterDevice);
-    }
-
-    if (filterStatus !== 'all') {
-      result = result.filter((e) => (filterStatus === 'success' ? e.success : !e.success));
-    }
-
     filteredEntries = result;
   }
 
   $: totalPages = Math.max(1, Math.ceil(filteredEntries.length / pageSize));
   $: pagedEntries = filteredEntries.slice((currentPage - 1) * pageSize, currentPage * pageSize);
 
-  /** Unique device names derived from loaded entries for the filter dropdown. */
-  $: deviceNames = [...new Set(entries.map(e => e.device).filter(Boolean))];
+  /** Devices of the loaded entries for the filter dropdown: ID to its latest name. */
+  $: devices = [...new Map(
+    [...entries].reverse().filter(e => e.deviceKey).map(e => [e.deviceKey, e.device] as const)
+  )];
 
   /** Unique operations derived from loaded entries for the filter dropdown. */
   $: operationNames = [...new Set(entries.map(e => e.operation.toLowerCase()).filter(Boolean))];
@@ -101,6 +110,7 @@
         timestamp: e.timestamp,
         operation: e.operation,
         device: e.device_name || e.device_id || '',
+        deviceKey: e.device_id || e.device_name || '',
         backend: e.backend,
         keyId: e.key_id || '',
         success: e.success,
@@ -116,13 +126,40 @@
 
   onMount(loadEntries);
 
+  /** The filters chosen in the view, in the shape of the backend's AuditFilter. */
+  function exportFilter(): { operation?: string; device_id?: string; success?: boolean } {
+    return {
+      ...(filterOperation !== 'all' && { operation: filterOperation }),
+      ...(filterDevice !== 'all' && { device_id: filterDevice }),
+      ...(filterStatus !== 'all' && { success: filterStatus === 'success' }),
+    };
+  }
+
+  function saveFile(filename: string, content: string, type: string): void {
+    const url = URL.createObjectURL(new Blob([content], { type }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    // Revoking the URL in the same tick cancels the download in Chromium.
+    setTimeout(() => {
+      a.remove();
+      URL.revokeObjectURL(url);
+    }, 0);
+  }
+
   async function handleExport(): Promise<void> {
     if (isWailsAvailable()) {
-      const data = await callBackend<Uint8Array>('AuditService', 'ExportEntries', exportFormat, {});
-      if (data !== null) {
-        addNotification('success', `Audit log exported as ${exportFormat.toUpperCase()}`);
+      const format = exportFormat;
+      // Wails carries a Go []byte as base64 text.
+      const { result, error } = await callBackendWithError<string>('AuditService', 'ExportEntries', format, exportFilter());
+      if (result) {
+        const day = new Date().toISOString().slice(0, 10);
+        saveFile(`audit-log-${day}.${format}`, base64ToText(result), format === 'csv' ? 'text/csv' : 'application/json');
+        addNotification('success', `Audit log exported as ${format.toUpperCase()}`);
       } else {
-        addNotification('error', 'Failed to export audit log');
+        addNotification('error', error || 'Failed to export audit log');
       }
     } else {
       addNotification('info', 'Export not available outside desktop application');
@@ -149,8 +186,8 @@
       </select>
       <select class="filter-select text-label-medium" bind:value={filterDevice}>
         <option value="all">All devices</option>
-        {#each deviceNames as dev}
-          <option value={dev}>{dev}</option>
+        {#each devices as [key, name]}
+          <option value={key}>{name}</option>
         {/each}
       </select>
       <select class="filter-select text-label-medium" bind:value={filterStatus}>
@@ -215,7 +252,8 @@
         </select>
       </div>
       <p class="text-body-small export-info">
-        Exporting {filteredEntries.length} event(s) matching your current filters.
+        Exporting {selectedEntries.length} event(s) matching your current filters.
+        {#if searchQuery}The search text does not limit the export.{/if}
       </p>
     </div>
     <svelte:fragment slot="actions">

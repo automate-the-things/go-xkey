@@ -94,6 +94,8 @@
   let persistentHandles: HandleInfo[] = [];
   let transientHandles: HandleInfo[] = [];
   let handlesLoading = false;
+  let handlesLoadAttempted = false;
+  let handlesLoadFailed = false;
   let handleTab: 'persistent' | 'transient' = 'persistent';
   let editingHandle: string | null = null;
   let editDescription = '';
@@ -101,6 +103,7 @@
   // NV Storage state
   let nvSummary: NVSummary | null = null;
   let nvLoading = false;
+  let nvLoadAttempted = false;
   let showNVCreateDialog = false;
   let nvCreateType = 'ordinary';
   let nvCreateHandle = '';
@@ -118,6 +121,7 @@
   // Lockout state
   let lockoutInfo: LockoutInfo | null = null;
   let lockoutLoading = false;
+  let lockoutLoadAttempted = false;
   let lockoutResetAuth = '';
   let lockoutResetting = false;
   let showForceResetLockoutConfirm = false;
@@ -316,15 +320,15 @@
     loadPCRs(selectedPCRBank);
   }
 
-  $: if (activeCategory === 'key-handles' && isWailsAvailable() && persistentHandles.length === 0 && !handlesLoading) {
+  $: if (activeCategory === 'key-handles' && isWailsAvailable() && !handlesLoading && !handlesLoadAttempted) {
     loadHandles();
   }
 
-  $: if (activeCategory === 'nv-storage' && isWailsAvailable() && !nvSummary && !nvLoading) {
+  $: if (activeCategory === 'nv-storage' && isWailsAvailable() && !nvSummary && !nvLoading && !nvLoadAttempted) {
     loadNVSummary();
   }
 
-  $: if (activeCategory === 'lockout' && isWailsAvailable() && !lockoutInfo && !lockoutLoading) {
+  $: if (activeCategory === 'lockout' && isWailsAvailable() && !lockoutInfo && !lockoutLoading && !lockoutLoadAttempted) {
     loadLockoutInfo();
   }
 
@@ -567,12 +571,14 @@
   // --- Key Handles ---
   async function loadHandles(): Promise<void> {
     handlesLoading = true;
+    handlesLoadAttempted = true;
     const [persistent, transient] = await Promise.all([
-      callBackend<HandleInfo[]>('TPMService', 'ListPersistentHandles'),
-      callBackend<HandleInfo[]>('TPMService', 'ListTransientHandles'),
+      callBackendWithError<HandleInfo[]>('TPMService', 'ListPersistentHandles'),
+      callBackendWithError<HandleInfo[]>('TPMService', 'ListTransientHandles'),
     ]);
-    persistentHandles = persistent ?? [];
-    transientHandles = transient ?? [];
+    persistentHandles = persistent.result ?? [];
+    transientHandles = transient.result ?? [];
+    handlesLoadFailed = persistent.error !== undefined || transient.error !== undefined;
     handlesLoading = false;
   }
 
@@ -582,7 +588,11 @@
   }
 
   async function saveDescription(handle: string): Promise<void> {
-    await callBackend('TPMService', 'SetHandleDescription', handle, editDescription);
+    const ok = await callBackendVoid('TPMService', 'SetHandleDescription', handle, editDescription);
+    if (!ok) {
+      addNotification('error', 'Failed to update handle description');
+      return;
+    }
     editingHandle = null;
     addNotification('success', 'Handle description updated');
     loadHandles();
@@ -596,6 +606,7 @@
   // --- NV Storage ---
   async function loadNVSummary(): Promise<void> {
     nvLoading = true;
+    nvLoadAttempted = true;
     const result = await callBackend<NVSummary>('TPMService', 'GetNVSummary');
     nvSummary = result;
     nvLoading = false;
@@ -706,6 +717,7 @@
   // --- Lockout ---
   async function loadLockoutInfo(): Promise<void> {
     lockoutLoading = true;
+    lockoutLoadAttempted = true;
     const result = await callBackend<LockoutInfo>('TPMService', 'GetLockoutInfo');
     lockoutInfo = result;
     lockoutLoading = false;
@@ -1418,8 +1430,12 @@
                       </div>
                     {/each}
                   </div>
-                {:else}
+                {:else if !handlesLoadFailed}
                   <p class="text-body-medium empty-text">No {handleTab} handles found.</p>
+                {/if}
+                {#if handlesLoadFailed}
+                  <p class="text-body-medium empty-text">Unable to load all key handles.</p>
+                  <Button variant="outline" on:click={loadHandles}>Retry</Button>
                 {/if}
               {/if}
             </div>
