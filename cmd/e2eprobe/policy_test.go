@@ -104,9 +104,45 @@ func TestSetupProbe_AllowingPolicyStillNeedsTheOptIn(t *testing.T) {
 	requireConnected(t, out, err)
 }
 
-// A sealed section that does not verify is handled as the relay handles it:
-// checked and failed refuses the run, whatever it says, and without an SO PIN
-// it is not consulted, so it neither enables TCP nor lifts the opt-in.
+// A sealed policy and no SO PIN refuses every opt-in, before the static key
+// and the dial: the policy may lock TCP off. What it says does not matter.
+func TestSetupProbe_SealedUnverifiedPolicyRefuses(t *testing.T) {
+	cases := map[string]struct {
+		yaml string
+		argv []string
+	}{
+		"key":          {tcpOn, nil},
+		"flag":         {tcpOff, []string{tcpoptin.Flag}},
+		"key and flag": {tcpOn, []string{tcpoptin.Flag}},
+	}
+	for policyName, policy := range map[string]string{"locked off": policyLockedOff, "allowed": policyLockedAllowed} {
+		for name, tc := range cases {
+			t.Run(policyName+"/"+name, func(t *testing.T) {
+				probeHomes(t, tc.yaml+policy, "")
+				sealActivePolicy(t)
+				addr, requireNoDial := quietListener(t)
+
+				out, err := setupForTest(t, append(tc.argv, addr)...)
+				var refused *xkeyconfig.TCPTransportPolicyUnverifiedError
+				require.ErrorAs(t, err, &refused)
+				require.ErrorIs(t, err, pairing.ErrTCPTransportDisabled)
+				assert.Contains(t, err.Error(), soPINEnvVar)
+				assert.Empty(t, out, "the static key must not be loaded before the refusal")
+				requireNoDial()
+			})
+		}
+	}
+}
+
+// An unsealed policy is the user's own file: the opt-in decides.
+func TestSetupProbe_UnsealedPolicyDoesNotCount(t *testing.T) {
+	probeHomes(t, tcpOn+policyLockedOff, "")
+	out, err := setupForTest(t, acceptingListener(t))
+	requireConnected(t, out, err)
+}
+
+// A sealed section that was checked and failed refuses the run, whatever it
+// says, and one that was not checked does not enable TCP.
 func TestSetupProbe_UnverifiedPolicy(t *testing.T) {
 	t.Run("wrong SO PIN refuses", func(t *testing.T) {
 		probeHomes(t, tcpOn+policyLockedAllowed, "")
@@ -115,6 +151,7 @@ func TestSetupProbe_UnverifiedPolicy(t *testing.T) {
 		addr, requireNoDial := quietListener(t)
 
 		out, err := setupForTest(t, tcpoptin.Flag, addr)
+		require.ErrorIs(t, err, pairing.ErrTCPTransportDisabled)
 		require.ErrorIs(t, err, xkeyconfig.ErrPolicyUnverifiable)
 		require.ErrorIs(t, err, xkeyconfig.ErrPolicyHMACMismatch)
 		assert.Empty(t, out)
@@ -128,12 +165,5 @@ func TestSetupProbe_UnverifiedPolicy(t *testing.T) {
 		_, err := setupForTest(t, addr)
 		require.ErrorIs(t, err, pairing.ErrTCPTransportDisabled)
 		requireNoDial()
-	})
-	t.Run("no SO PIN leaves the flag to decide", func(t *testing.T) {
-		probeHomes(t, tcpOff+policyLockedOff, "")
-		sealActivePolicy(t)
-
-		out, err := setupForTest(t, tcpoptin.Flag, acceptingListener(t))
-		requireConnected(t, out, err)
 	})
 }

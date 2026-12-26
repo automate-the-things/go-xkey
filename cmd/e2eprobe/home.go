@@ -122,9 +122,10 @@ func activeConfig() (*xkeyconfig.Config, error) {
 // the variable the xkey commands read.
 const soPINEnvVar = "XKEY_SO_PIN"
 
-// activePolicy returns cfg's enterprise policy under the rules of the relay's
-// resolvePairingPolicy: a sealed section without an SO PIN is not consulted
-// (nil, with no error), and one that was checked and failed is an error.
+// activePolicy returns cfg's enterprise policy as the relay resolves it. A
+// sealed section without an SO PIN is not consulted and comes back as nil with
+// no error, which ResolveTCPTransport refuses; one that was checked and failed
+// is a *TCPTransportPolicyUnverifiedError with the cause.
 func activePolicy(cfg *xkeyconfig.Config, logger *slog.Logger) (*xkeyconfig.VerifiedPolicy, error) {
 	configDir := xkeyconfig.ConfigDir()
 	soPIN := os.Getenv(soPINEnvVar)
@@ -132,7 +133,11 @@ func activePolicy(cfg *xkeyconfig.Config, logger *slog.Logger) (*xkeyconfig.Veri
 		logger.Info("sealed enterprise policy not consulted: no SO PIN supplied", "config_dir", configDir)
 		return nil, nil
 	}
-	return xkeyconfig.LoadVerifiedPolicy(cfg, configDir, soPIN)
+	policy, err := xkeyconfig.LoadVerifiedPolicy(cfg, configDir, soPIN)
+	if err != nil {
+		return nil, &xkeyconfig.TCPTransportPolicyUnverifiedError{Cause: err}
+	}
+	return policy, nil
 }
 
 // tcpTransportEnabled decides whether this run may use TCP, by the same rule
