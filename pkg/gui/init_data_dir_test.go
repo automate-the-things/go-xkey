@@ -140,7 +140,7 @@ func newMinimalApp(t *testing.T) *App {
 // closeStaticPWStore released the file backend the DAO store does not own.
 func TestApp_CloseStaticPWStore_ReleasesFileBackend(t *testing.T) {
 	app := newMinimalApp(t)
-	app.storageEngineOnce.Do(func() { app.storageEngine = "pebble" })
+	app.storageEngine = "pebble"
 
 	require.NoError(t, app.initializeDataDir())
 	t.Cleanup(xkmssdk.Reset)

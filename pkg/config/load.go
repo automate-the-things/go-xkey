@@ -89,22 +89,34 @@ func SystemConfigPath() string {
 // Search order: ConfigPath(), SystemConfigPath(), then defaults.
 // Environment prefix: XKEY_ (e.g., XKEY_LOG_LEVEL=debug)
 func Load() (*Config, error) {
-	v := newViperInstance()
+	return loadDefaultPaths(newViperInstance())
+}
 
+// LoadForEdit loads the config as Load does, but without the environment, so
+// the result holds only the values of the file and the defaults. A caller that
+// changes the config and saves it uses this function: with Load, a variable
+// set for one run would be written to the file.
+func LoadForEdit() (*Config, error) {
+	return loadDefaultPaths(newFileViperInstance())
+}
+
+// loadDefaultPaths reads the first config file found on the default paths
+// into v and returns the validated result.
+func loadDefaultPaths(v *viper.Viper) (*Config, error) {
 	v.SetConfigFile(ConfigPath())
 	if readErr := v.ReadInConfig(); readErr != nil {
-		if !isConfigNotFoundError(readErr) {
-			return nil, errors.Join(ErrConfigLoadFailed, readErr)
+		if !isConfigFileAbsent(ConfigPath(), readErr) {
+			return nil, configReadError(ConfigPath(), readErr)
 		}
 		// User config not found; try system config.
 		v.SetConfigFile(SystemConfigPath())
 		if sysErr := v.ReadInConfig(); sysErr != nil {
-			if !isConfigNotFoundError(sysErr) {
-				return nil, errors.Join(ErrConfigLoadFailed, sysErr)
+			if !isConfigFileAbsent(SystemConfigPath(), sysErr) {
+				return nil, configReadError(SystemConfigPath(), sysErr)
 			}
 			// Neither file found: the valid first-run state. The defaults
-			// and the environment still come through viper, so an
-			// XKEY_ variable applies, and is validated, with no file.
+			// and, for Load, the environment still come through viper, so
+			// an XKEY_ variable applies, and is validated, with no file.
 			return unmarshalAndValidate(v)
 		}
 	}
@@ -146,16 +158,8 @@ func LoadFromHomeGuarded(h *xhome.Home, beforeSystemFallback func() error) (*Con
 
 	v.SetConfigFile(h.ConfigPath())
 	if readErr := v.ReadInConfig(); readErr != nil {
-		if !isConfigNotFoundError(readErr) {
-			return nil, errors.Join(ErrConfigLoadFailed, readErr)
-		}
-		// Reading follows a symbolic link, so a link with a missing target
-		// also reads as "not found". Only a name that is not there at all
-		// gives way to the system config. The cause is not wrapped: a caller
-		// must not take this for a missing config.
-		if _, statErr := os.Lstat(h.ConfigPath()); !errors.Is(statErr, os.ErrNotExist) {
-			return nil, fmt.Errorf("%w: %s exists but cannot be read: %v",
-				ErrConfigLoadFailed, h.ConfigPath(), readErr)
+		if !isConfigFileAbsent(h.ConfigPath(), readErr) {
+			return nil, configReadError(h.ConfigPath(), readErr)
 		}
 		if beforeSystemFallback != nil {
 			if err := beforeSystemFallback(); err != nil {
@@ -165,8 +169,8 @@ func LoadFromHomeGuarded(h *xhome.Home, beforeSystemFallback func() error) (*Con
 		// Home config not found; try system config.
 		v.SetConfigFile(SystemConfigPath())
 		if sysErr := v.ReadInConfig(); sysErr != nil {
-			if !isConfigNotFoundError(sysErr) {
-				return nil, errors.Join(ErrConfigLoadFailed, sysErr)
+			if !isConfigFileAbsent(SystemConfigPath(), sysErr) {
+				return nil, configReadError(SystemConfigPath(), sysErr)
 			}
 			// Neither file found: defaults and environment through viper.
 			return unmarshalAndValidate(v)
@@ -179,8 +183,7 @@ func LoadFromHomeGuarded(h *xhome.Home, beforeSystemFallback func() error) (*Con
 // newViperInstance creates a configured viper instance with defaults and
 // environment variable binding.
 func newViperInstance() *viper.Viper {
-	v := viper.New()
-	v.SetConfigType("yaml")
+	v := newFileViperInstance()
 
 	// Bind environment variables with the XKEY_ prefix.
 	// XKEY_LOG_LEVEL maps to log.level, XKEY_BACKEND_DEFAULT maps to
@@ -189,8 +192,17 @@ func newViperInstance() *viper.Viper {
 	v.AutomaticEnv()
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_", "-", "_"))
 
-	// Register every leaf key with its default and its environment binding,
-	// so that environment variables and partial YAML files merge correctly.
+	return v
+}
+
+// newFileViperInstance creates a viper instance with the defaults and no
+// environment variables.
+func newFileViperInstance() *viper.Viper {
+	v := viper.New()
+	v.SetConfigType("yaml")
+
+	// Register every leaf key with its default, so that partial YAML files
+	// and, where they are bound, environment variables merge correctly.
 	registerConfigKeys(v, DefaultConfig())
 
 	return v
@@ -554,4 +566,28 @@ func isConfigNotFoundError(err error) bool {
 		return true
 	}
 	return os.IsNotExist(err) || errors.Is(err, os.ErrNotExist)
+}
+
+// isConfigFileAbsent reports whether err, the error of reading the config
+// file at path, means that there is no such file. A symbolic link whose
+// target is missing gives the same read error, but an entry is there: the
+// loaders report it instead of falling back to other settings.
+func isConfigFileAbsent(path string, err error) bool {
+	if !isConfigNotFoundError(err) {
+		return false
+	}
+	_, statErr := os.Lstat(path)
+	return errors.Is(statErr, os.ErrNotExist)
+}
+
+// configReadError returns the error for a config file at path that is there
+// but could not be read because of err. For a symbolic link with a missing
+// target, err says that the file does not exist; it is then not wrapped,
+// because a caller must not take the refusal for a missing config.
+func configReadError(path string, err error) error {
+	if isConfigNotFoundError(err) {
+		return fmt.Errorf("%w: %s exists but cannot be read: %v",
+			ErrConfigLoadFailed, path, err)
+	}
+	return errors.Join(ErrConfigLoadFailed, err)
 }

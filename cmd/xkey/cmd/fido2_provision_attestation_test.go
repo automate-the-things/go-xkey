@@ -302,7 +302,7 @@ func newProvisioningDevice(t *testing.T) string {
 func openTestDevice(t *testing.T) (*authenticator.Authenticator, authenticator.StatefulCredentialStorage) {
 	t.Helper()
 
-	storage, err := createFIDO2Storage(buildFIDO2Config(), discardLogger())
+	storage, err := createFIDO2Storage(mustFIDO2Config(t), discardLogger())
 	if err != nil {
 		t.Fatalf("open device storage: %v", err)
 	}
@@ -344,7 +344,7 @@ func setDeviceSOPIN(t *testing.T) {
 func deviceState(t *testing.T) *authenticator.AuthenticatorState {
 	t.Helper()
 
-	storage, err := createFIDO2Storage(buildFIDO2Config(), discardLogger())
+	storage, err := createFIDO2Storage(mustFIDO2Config(t), discardLogger())
 	if err != nil {
 		t.Fatalf("open device storage: %v", err)
 	}
@@ -1545,7 +1545,7 @@ func TestReportAttestationState_RefusesAMismatchedStoredChain(t *testing.T) {
 	defer func() { _ = storage.Close() }()
 
 	var buf bytes.Buffer
-	err = reportAttestationState(&buf, buildFIDO2Config(), storage, &testSignerSource{signer: deviceKey})
+	err = reportAttestationState(&buf, mustFIDO2Config(t), storage, &testSignerSource{signer: deviceKey})
 	if !errors.Is(err, ErrAttestProvisionVerifyFailed) {
 		t.Errorf("error = %v, want wrapped %v", err, ErrAttestProvisionVerifyFailed)
 	}
@@ -1568,7 +1568,7 @@ func TestReportAttestationState_RefusesAnEmptyStoredChain(t *testing.T) {
 	defer func() { _ = storage.Close() }()
 
 	var buf bytes.Buffer
-	if err := reportAttestationState(&buf, buildFIDO2Config(), storage, &testSignerSource{signer: deviceKey}); !errors.Is(err, ErrAttestProvisionVerifyFailed) {
+	if err := reportAttestationState(&buf, mustFIDO2Config(t), storage, &testSignerSource{signer: deviceKey}); !errors.Is(err, ErrAttestProvisionVerifyFailed) {
 		t.Errorf("error = %v, want wrapped %v", err, ErrAttestProvisionVerifyFailed)
 	}
 }
@@ -1608,7 +1608,7 @@ func newTestAttestationCSR(t *testing.T, key *ecdsa.PrivateKey, aaguid []byte) [
 func saveTestDeviceState(t *testing.T, certDER []byte) authenticator.StatefulCredentialStorage {
 	t.Helper()
 
-	storage, err := createFIDO2Storage(buildFIDO2Config(), discardLogger())
+	storage, err := createFIDO2Storage(mustFIDO2Config(t), discardLogger())
 	if err != nil {
 		t.Fatalf("open device storage: %v", err)
 	}
@@ -1783,7 +1783,7 @@ func TestReportAttestationState_RefusesAStateWithNoKey(t *testing.T) {
 	source := &testSignerSource{err: authenticator.ErrKeyManagerNoAttestKey}
 
 	var buf bytes.Buffer
-	err = reportAttestationState(&buf, buildFIDO2Config(), storage, source)
+	err = reportAttestationState(&buf, mustFIDO2Config(t), storage, source)
 	if !errors.Is(err, ErrAttestProvisionVerifyFailed) {
 		t.Errorf("error = %v, want wrapped %v", err, ErrAttestProvisionVerifyFailed)
 	}
@@ -1832,7 +1832,7 @@ func TestReportAttestationState_RefusesALockedKeyManager(t *testing.T) {
 	// No SO unlock happened on this authenticator, so its key manager is
 	// locked and AttestationSigner must refuse.
 	var buf bytes.Buffer
-	err = reportAttestationState(&buf, buildFIDO2Config(), storage, auth.GetKeyManager())
+	err = reportAttestationState(&buf, mustFIDO2Config(t), storage, auth.GetKeyManager())
 	if !errors.Is(err, ErrAttestProvisionVerifyFailed) {
 		t.Errorf("error = %v, want wrapped %v", err, ErrAttestProvisionVerifyFailed)
 	}
@@ -1866,7 +1866,7 @@ func signWithTestCA(t *testing.T, ca *testAttestationCA, opts testIssueOptions) 
 func makeCredentialAttestation(t *testing.T) (string, [][]byte) {
 	t.Helper()
 
-	cfg := buildFIDO2Config()
+	cfg := mustFIDO2Config(t)
 	storage, err := createFIDO2Storage(cfg, discardLogger())
 	if err != nil {
 		t.Fatalf("open device storage: %v", err)
