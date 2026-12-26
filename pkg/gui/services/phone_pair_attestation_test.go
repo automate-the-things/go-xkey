@@ -53,12 +53,25 @@ import (
 // pairingHarness is one isolated desktop: its own home from isolateHome (so
 // devices.yaml, xkey.yaml and the trust store land in a temp dir), and a
 // PhoneService wired to a trust store the test controls.
+// trustRecordingTransport records a KeepTrust call, as the Bluetooth
+// transport would act on it.
+type trustRecordingTransport struct {
+	*attesttest.MemTransport
+	kept bool
+}
+
+func (t *trustRecordingTransport) KeepTrust() { t.kept = true }
+
 type pairingHarness struct {
 	t      *testing.T
 	home   string
 	svc    *PhoneService
 	store  truststore.TrustStore
 	events []events.Event
+
+	// keptTrust records that the last pair() told the link to keep the
+	// BlueZ trust it granted.
+	keptTrust bool
 
 	// lastLocalPrivate is a copy of the raw Noise private scalar the most
 	// recent pair() call generated, captured before pairOverTransport seals
@@ -182,7 +195,9 @@ func (h *pairingHarness) pair(device *attesttest.Phone, exchanges int, address s
 	})
 	require.NoError(h.t, err)
 
-	paired, pairErr := h.svc.pairOverTransport(ctx, initiator, session, localKey, address)
+	link := &trustRecordingTransport{MemTransport: initiator}
+	paired, pairErr := h.svc.pairOverTransport(ctx, link, session, localKey, address)
+	h.keptTrust = link.kept
 
 	// The phone must have been satisfied with every exchange it served. A
 	// desktop that stops early leaves the phone waiting; cancel so it reports
@@ -252,6 +267,50 @@ func TestPairRefusesAnUnattestableDeviceByDefault(t *testing.T) {
 // the GUI surface: a trusted, healthy device is still refused while
 // devices.yaml allow-lists no application, and the refusal names the missing
 // configuration rather than blaming the device.
+// TestPairKeepsTheBlueZTrustOnlyOfASavedPhone proves the trust granted to
+// connect is kept once the record is written, and not for a refused phone or
+// one whose record could not be saved.
+func TestPairKeepsTheBlueZTrustOnlyOfASavedPhone(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
+
+	newHarness := func(t *testing.T) (*pairingHarness, *attesttest.CA) {
+		h := newPairingHarness(t)
+		ca := attesttest.NewCA(t, "Trusted Attestation Root")
+		h.trust(ca)
+		h.allowFixtureApplication()
+		return h, ca
+	}
+	t.Run("saved", func(t *testing.T) {
+		h, ca := newHarness(t)
+		_, err := h.pair(attesttest.NewPhone(t, healthyDAK(t, ca)), 2, testPairAddress)
+		require.NoError(t, err)
+		h.savedDevice(testPairAddress)
+		require.True(t, h.keptTrust, "a saved phone must keep the BlueZ trust")
+	})
+	t.Run("refused", func(t *testing.T) {
+		h, _ := newHarness(t)
+		rogue := attesttest.NewCA(t, "A Root It Does Not")
+		_, err := h.pair(attesttest.NewPhone(t, healthyDAK(t, rogue)), 2, testPairAddress)
+		require.ErrorIs(t, err, ErrPhonePairAttestationRefused)
+		require.False(t, h.keptTrust, "a refused phone must not keep the BlueZ trust")
+	})
+	t.Run("not saved", func(t *testing.T) {
+		h, ca := newHarness(t)
+		dir := filepath.Join(h.home, ".xkey")
+		require.NoError(t, os.Chmod(dir, 0o500))
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+		if probe, err := os.CreateTemp(dir, "probe"); err == nil {
+			_ = probe.Close()
+			t.Skip("this user can write to a read-only directory")
+		}
+		_, err := h.pair(attesttest.NewPhone(t, healthyDAK(t, ca)), 2, testPairAddress)
+		require.ErrorIs(t, err, ErrPhonePairFailed)
+		require.False(t, h.keptTrust, "a phone that was not saved must not keep the BlueZ trust")
+	})
+}
+
 func TestPairRefusesWhenNoApplicationIsAllowListed(t *testing.T) {
 	if !noiseOutsideFIPS(t) {
 		return
