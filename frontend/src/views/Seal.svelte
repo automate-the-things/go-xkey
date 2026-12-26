@@ -83,6 +83,7 @@
   let showDeleteConfirm = false;
   let deleteBlobId = '';
   let deleteBlobLabel = '';
+  let showBulkDeleteConfirm = false;
   // A deletion runs, single or bulk; no second one starts before it ends.
   let deleting = false;
 
@@ -167,6 +168,13 @@
     ? rows
     : rows.filter(b => b.backend_id === selectedBackend);
 
+  // A bulk delete must not reach an entry that is not on the screen.
+  $: deselectHidden(filteredBlobs);
+
+  function deselectHidden(shown: SealedBlobEntry[]): void {
+    selectedBlobIds = new Set(shown.map(b => b.id).filter(id => selectedBlobIds.has(id)));
+  }
+
   // The text of ErrSealBlobNotFound: there is nothing left to delete.
   const blobNotFound = 'sealed blob not found';
 
@@ -198,6 +206,8 @@
       ...rows.filter(b => failed.has(b.id)),
     ];
     blobs = blobs.filter(b => !gone.has(b.id));
+    // What could not be deleted stays selected, so that it can be tried again.
+    selectedBlobIds = new Set([...selectedBlobIds].filter(id => !gone.has(id)));
     await loadData(true);
     deleting = false;
 
@@ -209,17 +219,14 @@
 
   async function handleBulkDelete(): Promise<void> {
     if (deleting) return;
-    const targets = [...selectedBlobIds].map(id => ({
-      id,
-      label: rows.find(b => b.id === id)?.label ?? id,
-    }));
+    const targets = filteredBlobs.filter(b => selectedBlobIds.has(b.id));
     if (targets.length === 0) return;
 
+    showBulkDeleteConfirm = false;
     const deleted = await deleteBlobs(targets);
     if (deleted > 0) {
       addNotification('info', `Deleted ${deleted} sealed blob(s)`);
     }
-    selectedBlobIds = new Set();
   }
 
   async function handleSeal(): Promise<void> {
@@ -440,7 +447,7 @@
     <Button
       icon={mdiDelete}
       variant="outline"
-      on:click={handleBulkDelete}
+      on:click={() => (showBulkDeleteConfirm = true)}
       disabled={selectedBlobIds.size === 0 || deleting}
     >Delete ({selectedBlobIds.size})</Button>
     <Button
@@ -697,6 +704,21 @@
     <svelte:fragment slot="actions">
       <Button variant="text" on:click={() => (showDeleteConfirm = false)}>Cancel</Button>
       <Button variant="danger" on:click={handleDelete} disabled={deleting}>Delete</Button>
+    </svelte:fragment>
+  </Modal>
+
+  <!-- Bulk Delete Confirmation -->
+  <Modal bind:open={showBulkDeleteConfirm} title="Delete Sealed Data?" maxWidth="400px">
+    <p class="text-body-medium">
+      Are you sure you want to delete the selected entries ({selectedBlobIds.size})? This action cannot be undone.
+    </p>
+    <svelte:fragment slot="actions">
+      <Button variant="text" on:click={() => (showBulkDeleteConfirm = false)}>Cancel</Button>
+      <Button
+        variant="danger"
+        on:click={handleBulkDelete}
+        disabled={selectedBlobIds.size === 0 || deleting}
+      >Delete</Button>
     </svelte:fragment>
   </Modal>
 </div>
