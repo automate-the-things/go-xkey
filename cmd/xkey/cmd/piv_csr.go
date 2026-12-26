@@ -304,5 +304,8 @@ func pivSlotSigner(ctx context.Context, backendType PIVBackendType, slot xkms.PI
 	if errors.Is(err, pivslot.ErrKeyNotFound) {
 		return nil, ErrPIVSlotKeyNotFound
 	}
-	return signer, err
+	if err != nil {
+		return nil, err
+	}
+	return pivKeyUseRecorder(backendType).slotSigner(ctx, signer, slot), nil
 }

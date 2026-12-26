@@ -298,6 +298,30 @@ tpm:
 		assert.Nil(t, config, "the defaults never replace a file that exists")
 	})
 
+	t.Run("a symbolic link whose target is missing", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "xkey.yaml")
+		require.NoError(t, os.Symlink(filepath.Join(dir, "missing.yaml"), path))
+
+		config, err := Build(Inputs{ConfigPath: path})
+		var pathErr *fs.PathError
+		require.ErrorAs(t, err, &pathErr)
+		assert.Equal(t, path, pathErr.Path, "the error names the link")
+		assert.ErrorIs(t, err, fs.ErrNotExist)
+		assert.Nil(t, config, "the defaults never replace a file the operator linked")
+	})
+
+	// Guards old behaviour: this passes with and without the check for a
+	// symbolic link whose target is missing.
+	t.Run("an absent path keeps the defaults", func(t *testing.T) {
+		config, err := Build(Inputs{ConfigPath: filepath.Join(t.TempDir(), "xkey.yaml")})
+		require.NoError(t, err)
+
+		want := defaultKeyBlocks(t)
+		want.UseSimulator = false
+		assert.Equal(t, &want, config)
+	})
+
 	t.Run("refused files", func(t *testing.T) {
 		config, err := Build(Inputs{ConfigPath: writeConfig(t, "tpm:\n  platform-pcrs: [7, 16]\n")})
 		assert.ErrorIs(t, err, xkms.ErrTPMPlatformPCRResettable)

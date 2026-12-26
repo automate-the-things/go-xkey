@@ -413,6 +413,34 @@ func TestSetupProbe_HomeLockedDuringLoadIsRefused(t *testing.T) {
 	}
 }
 
+// A home that goes away while its configuration is read is refused even
+// though the read succeeded, whether the read returned the home's own
+// config.yaml or the system configuration.
+func TestSetupProbe_HomeUnmountedDuringRead(t *testing.T) {
+	for name, tc := range map[string]struct {
+		homeYAML string
+		mounted  []bool
+	}{
+		"home configuration":   {homeYAML: tcpOn, mounted: []bool{true, false}},
+		"system configuration": {mounted: []bool{true, true, false}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			probeHomes(t, tc.homeYAML, "")
+			withLUKSVolume(t)
+			stubVolumeMountedSequence(t, tc.mounted, nil)
+			loads := recordConfigLoads(t, tcpOn)
+
+			out, err := setupForTest(t, acceptingListener(t))
+			require.ErrorIs(t, err, xkmssdk.ErrLUKSVolumeLocked)
+			var setup *SetupError
+			require.ErrorAs(t, err, &setup)
+			assert.Equal(t, "check xkey home", setup.Step)
+			assert.Equal(t, []string{os.Getenv(xhome.EnvHome)}, *loads)
+			assert.Empty(t, out)
+		})
+	}
+}
+
 // A home whose config.yaml was missing when read but is present before the
 // fallback changed during the load (unmounted and remounted): the probe
 // refuses rather than take the system configuration's opt-in.
