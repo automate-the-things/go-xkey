@@ -15,8 +15,8 @@ and tests: [engineering.md](engineering.md).
 
 | Capability | Method |
 |---|---|
-| Sealers available here | `AvailableSealers() []SealerInfo`, `BestSealer() *SealerInfo` |
-| Whether sealing works now | `CanSeal() (bool, error)` |
+| Sealers available here | `AvailableSealers() []SealerInfo`; a backend whose check failed, panicked or gave no answer is an entry with `available: false` and the reason in `error`, beside the backends that can seal; no client, or a backend that is not registered or cannot seal, is left out. `BestSealer() *SealerInfo` chooses among the available entries |
+| Whether sealing works now | `CanSeal() (bool, error)`, for the default backend; a check that failed, panicked or gave no answer is returned as the error; no client, or a backend that is not registered, is `false` without an error |
 | List sealed blobs | `ListBlobs() (entries []SealedBlobEntry, retErr error)`; no stored blobs is an empty list, storage that cannot be listed is `ErrSealStorageFailed`; a record that cannot be loaded or has no `backend_id` is logged and left out |
 | Seal data | `SealData(req *SealRequest) (entry *SealedBlobEntry, retErr error)` |
 | Unseal a blob | `UnsealData(id string, password string) (result string, retErr error)` |

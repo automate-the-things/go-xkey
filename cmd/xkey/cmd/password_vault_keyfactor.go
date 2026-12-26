@@ -18,6 +18,7 @@ import (
 	"errors"
 	"log/slog"
 
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
@@ -87,7 +88,7 @@ func openLocalKeyBackends(cmd *cobra.Command) (vaulttoken.Lookup, error) {
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrPasswordKeyStoreUnavailable, Cause: err}
 	}
-	datastore, err := openKeyDatastore(cmd, dataDir)
+	datastore, keyUse, err := openKeyDatastore(cmd, dataDir)
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +100,7 @@ func openLocalKeyBackends(cmd *cobra.Command) (vaulttoken.Lookup, error) {
 	if token != nil {
 		configs[xkms.BackendPKCS11] = token
 	}
-	if err := startLocalKeyStore(datastore, configs); err != nil {
+	if err := startLocalKeyStore(datastore, configs, keyUse); err != nil {
 		return nil, err
 	}
 	if token != nil {
@@ -107,21 +108,26 @@ func openLocalKeyBackends(cmd *cobra.Command) (vaulttoken.Lookup, error) {
 			return nil, &SentinelCauseError{Sentinel: ErrPasswordKeyStoreUnavailable, Cause: err}
 		}
 	}
-	return xkms.GetBackend, nil
+	return recordedBackends(keyUse), nil
 }
 
 // openKeyDatastore opens the "keys/" namespace of the barrier under dataDir,
-// or returns nil when there is no barrier.
-func openKeyDatastore(cmd *cobra.Command, dataDir string) (xkms.StorageBackend, error) {
+// or returns nil when there is no barrier. The second result is where the uses
+// of its keys are recorded: the audit store in the same barrier, or the log
+// when there is none.
+func openKeyDatastore(cmd *cobra.Command, dataDir string) (xkms.StorageBackend, xkms.QRDBNodeAuditLogger, error) {
 	barrier, _, err := resolveSecretStoreBackend(cmd, dataDir, "key store", slog.Default())
-	if err != nil || barrier == nil {
-		return nil, err
+	if err != nil {
+		return nil, nil, err
+	}
+	if barrier == nil {
+		return nil, logKeyUse(nil), nil
 	}
 	datastore, err := xkms.NewStoragePrefixBackend(barrier, "keys/")
 	if err != nil {
-		return nil, &SentinelCauseError{Sentinel: ErrPasswordKeyStoreUnavailable, Cause: err}
+		return nil, nil, &SentinelCauseError{Sentinel: ErrPasswordKeyStoreUnavailable, Cause: err}
 	}
-	return datastore, nil
+	return datastore, audit.NewSharedKeyUseSink(barrier, dataDir, nil), nil
 }
 
 // localKeyBackendConfigs returns the key backends the configuration names.
@@ -136,10 +142,11 @@ func localKeyBackendConfigs() map[xkms.ServiceBackendType]map[string]interface{}
 }
 
 // startLocalKeyStore replaces the xkms service with one whose keys are in
-// datastore, with the software backend as its default.
-func startLocalKeyStore(datastore xkms.StorageBackend, configs map[xkms.ServiceBackendType]map[string]interface{}) error {
+// datastore, with the software backend as its default. The service records its
+// key uses in keyUse.
+func startLocalKeyStore(datastore xkms.StorageBackend, configs map[xkms.ServiceBackendType]map[string]interface{}, keyUse xkms.QRDBNodeAuditLogger) error {
 	xkms.Reset()
-	if err := xkms.AutoInitialize(&xkms.AutoConfig{Datastore: datastore, DefaultBackend: "software", BackendConfigs: configs}); err != nil {
+	if err := xkms.AutoInitialize(&xkms.AutoConfig{Datastore: datastore, DefaultBackend: "software", BackendConfigs: configs, KeyUseAudit: keyUse}); err != nil {
 		return &SentinelCauseError{Sentinel: ErrPasswordKeyStoreUnavailable, Cause: err}
 	}
 	return nil

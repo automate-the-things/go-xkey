@@ -109,5 +109,10 @@ func activeTCPOptIn() (bool, error) {
 	if err != nil {
 		return false, &SetupError{Step: "load xkey config", Err: err}
 	}
+	// The read can succeed while the home goes away: what it returned is
+	// the active home's configuration only if the home is still unlocked.
+	if err := requireHomeUnlocked(home); err != nil {
+		return false, &SetupError{Step: "check xkey home", Err: err}
+	}
 	return cfg.Phone.TCPTransportEnabled, nil
 }

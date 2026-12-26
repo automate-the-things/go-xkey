@@ -47,7 +47,7 @@ describe('OIDC view after a failed change', () => {
     tokens = [token('alpha'), token('beta')];
     refreshes = [refresh('alpha'), refresh('beta')];
     // Every change fails, and leaves only "beta", without a token or refresh.
-    // The service lists no tokens then; null says that it cannot read them.
+    // The service lists no tokens then.
     const fail = vi.fn(async () => {
       providers = [provider('beta')];
       tokens = [];
@@ -58,8 +58,8 @@ describe('OIDC view after a failed change', () => {
       GetTemplates: vi.fn(async () => [
         { name: 'custom', description: '', issuer: '', scopes: [], requires_region: false, requires_issuer: true, type: 'oidc', dpop: false },
       ]),
-      GetProviders: vi.fn(async () => providers),
-      GetAllTokens: vi.fn(async () => tokens),
+      ListProviders: vi.fn(async () => providers),
+      ListTokens: vi.fn(async () => tokens),
       GetAllRefreshStatus: vi.fn(async () => refreshes),
       AddProvider: fail,
       UpdateProvider: fail,
@@ -139,22 +139,23 @@ describe('OIDC view after a failed change', () => {
   });
 
   it.each([
-    ['the service answers null', async () => null],
-    ['the call fails', async () => { throw new Error('not available'); }],
-  ])('keeps only the tokens of listed providers when %s', async (_name, answer) => {
+    ['the service answers null', async () => null, []],
+    ['the call fails', async () => { throw new Error('not available'); }, ['beta']],
+  ])('shows the tokens that are left when %s', async (_name, answer, kept) => {
     await openView();
-    svc.GetAllTokens.mockImplementation(answer);
+    svc.ListTokens.mockImplementation(answer);
     await chooseAction('alpha', 'Delete');
     await fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete' }));
 
     await vi.waitFor(() => expect(get(oidcState).refreshStatus).toEqual({}));
-    expect(Object.keys(get(oidcState).tokens)).toEqual(['beta']);
+    expect(Object.keys(get(oidcState).tokens)).toEqual(kept);
   });
 
   it('keeps all tokens when neither the providers nor the tokens can be read', async () => {
     await openView();
-    svc.GetProviders.mockImplementation(async () => null);
-    svc.GetAllTokens.mockImplementation(async () => null);
+    const fail = async () => { throw new Error('not available'); };
+    svc.ListProviders.mockImplementation(fail);
+    svc.ListTokens.mockImplementation(fail);
     await chooseAction('alpha', 'Delete');
     await fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete' }));
 

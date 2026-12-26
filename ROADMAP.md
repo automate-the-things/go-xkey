@@ -43,12 +43,12 @@ None open.
 
 ## Now
 
-- **agent** — network agent enrollment, revocation checking and removal; no RPC redeems a code or takes a request yet — [SPEC](docs/SPEC.md#features) — open
-- **device** — client-side agent enrollment, and pairing and management of paired devices; registration with a master remains — [SPEC](docs/SPEC.md#features) — open
+- **agent** — a laptop or desktop pairs with another xkey as a phone does, in place of the network agent; two hosts cannot pair yet — [#103](https://github.com/automate-the-things/go-xkey/issues/103), [SPEC](docs/SPEC.md#features) — open
+- **device** — client-side agent enrollment, and pairing and management of paired devices; with no xkms, this xkey is the authority of a pairing — [SPEC](docs/SPEC.md#features) — open
 - **phone** — the phone FIDO2 key backend and its transports; BLE and the TCP relay ship, USB remains — [SPEC](docs/SPEC.md#features) — open
 - **device-policy-source** — xkey applies the stricter of its SO-sealed and the go-xkms device policy — [#45](https://github.com/automate-the-things/go-xkey/issues/45), [go-xkms#2628](https://github.com/automate-the-things/go-xkms/issues/2628), [SPEC](docs/SPEC.md#features) — open; the remote source waits for a go-xkms row
 - **authz-xkey-uid0** — audit reads authorized through go-qrdb identity and RBAC; production binds no desktop identity yet — [#2188](https://github.com/automate-the-things/go-xkms/issues/2188), [SPEC](docs/SPEC.md#features) — open
-- **xkey-sdk-only** — xkey on `sdk/go` only, every feature kept in both modes; the embedded client and five test files remain — [#2084](https://github.com/automate-the-things/go-xkms/issues/2084), [SPEC](docs/SPEC.md#features) — open
+- **xkey-sdk-only** — xkey on `sdk/go` only, every feature kept in both modes; the one embedded client and five test files remain — [#121](https://github.com/automate-the-things/go-xkey/issues/121), [go-xkms#4059](https://github.com/automate-the-things/go-xkms/issues/4059), [go-xkms#4060](https://github.com/automate-the-things/go-xkms/issues/4060), [go-xkms#4061](https://github.com/automate-the-things/go-xkms/issues/4061), [#2084](https://github.com/automate-the-things/go-xkms/issues/2084), [SPEC](docs/SPEC.md#features) — open
 - **phone-tcp-opt-in** — the TCP pairing transport and relay off by default; the policy fields and audit event remain — [#39](https://github.com/automate-the-things/go-xkey/issues/39), [#224](https://github.com/automate-the-things/go-xkey/issues/224), [SPEC](docs/SPEC.md#features) — open
 - **e2eprobe-usb** — `cmd/e2eprobe` over USB — [#226](https://github.com/automate-the-things/go-xkey/issues/226), [SPEC](docs/SPEC.md#features) — open; the USB transport waits for the go-xkms `pairingproto-usb-export` release (go-xkms#3669)
 - **docs-match-main** — every document describes what main does today — [#67](https://github.com/automate-the-things/go-xkey/issues/67), [SPEC](docs/SPEC.md#features) — open
@@ -70,7 +70,7 @@ None open.
 - **tpm-auto-config** — go-xkms chooses the TPM's algorithms and handles — [#73](https://github.com/automate-the-things/go-xkey/issues/73), [SPEC](docs/SPEC.md#features) — blocked: go-xkms `tpm-auto-configuration`
 - **barrier-pin-binding** — a user PIN change stops when a PIN-bound barrier does not verify the current PIN — [#8](https://github.com/automate-the-things/go-xkey/issues/8), [SPEC](docs/SPEC.md#features) — blocked: go-xkms#2588
 - **usb-store-scheme** — the `usb://` server URL for the phone's stores — [go-xkms#1775](https://github.com/automate-the-things/go-xkms/issues/1775), [SPEC](docs/SPEC.md#features) — blocked: after e2eprobe-usb
-- **ca** — a local `TrustedCA` in standalone xkey as well as a server's CA, in both modes — [#2627](https://github.com/automate-the-things/go-xkms/issues/2627), [SPEC](docs/SPEC.md#features) — open
+- **ca** — a local user CA in standalone xkey as well as a server's CA, in both modes — [#120](https://github.com/automate-the-things/go-xkey/issues/120), [go-xkms#4019](https://github.com/automate-the-things/go-xkms/issues/4019), [#2627](https://github.com/automate-the-things/go-xkms/issues/2627), [SPEC](docs/SPEC.md#features) — open
 
 ## Future
 

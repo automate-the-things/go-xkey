@@ -182,6 +182,7 @@ type SetupWizardService struct {
 	configSave      func(*GUIConfigData) error
 	eventEmitter    func(events.Event)
 	initDataDirFunc func() error
+	pinPreparer     func() error // see SetOnboardingPreparer
 	configDir       string
 
 	// storagePassKey and storagePassTag are the keyed hash of the passphrase
@@ -393,6 +394,16 @@ func (s *SetupWizardService) SetInitDataDirFunc(fn func() error) {
 	s.initDataDirFunc = fn
 }
 
+// SetOnboardingPreparer registers fn to run in user onboarding before the SO
+// PIN is verified. fn opens the PIN service when startup could not; an error
+// stops the onboarding, and no PIN is checked.
+//
+// It is a function, not a method of SetupWizardService: Wails binds every
+// exported method of the service to the window.
+func SetOnboardingPreparer(svc *SetupWizardService, fn func() error) {
+	svc.pinPreparer = fn
+}
+
 // SetConfigDir sets the configuration directory path used for enterprise
 // mode detection and policy HMAC file operations.
 func (s *SetupWizardService) SetConfigDir(dir string) {
@@ -462,7 +473,8 @@ func (s *SetupWizardService) ProbeEnvironment() (*EnvironmentProbe, error) {
 		probe.BarrierStrategies = s.barrierSvc.ProbeStrategies()
 	}
 
-	// Probe available sealers.
+	// Probe available sealers. A failed check is an entry with its error, so
+	// the results above are kept.
 	if s.sealSvc != nil {
 		probe.AvailableSealers = s.sealSvc.AvailableSealers()
 	}
@@ -611,6 +623,16 @@ func (s *SetupWizardService) runSetupTPMProvisioning(
 		"TPM not in use: %s failed (%v); setup goes on with the Passphrase barrier you chose",
 		provErr.Step, provErr.Cause))
 	return nil
+}
+
+// checkVolumeStorage returns the error of the first storage check that fails
+// when storageType is the encrypted volume. Every phase of the setup calls it
+// before it changes anything.
+func (s *SetupWizardService) checkVolumeStorage(storageType string) error {
+	if storageType != "luks" || s.storageSvc == nil {
+		return nil
+	}
+	return s.storageSvc.runChecks()
 }
 
 // setupMount is the file system that is mounted at a path.
@@ -857,6 +879,14 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 	// and confirmed the SO PIN themselves.
 	if choices.QuickSetup && !choices.SOPINRecorded {
 		return nil, ErrSetupSOPINNotRecorded
+	}
+
+	// A refused volume stops the setup before anything is made: the data would
+	// be stored outside it, on what then counts as plain storage.
+	if choices.EnableStorage {
+		if err := s.checkVolumeStorage(choices.StorageType); err != nil {
+			return nil, err
+		}
 	}
 
 	result := &SetupResult{
@@ -1505,11 +1535,11 @@ func (s *SetupWizardService) findBarrier(choices *SetupChoices) (bool, error) {
 			})
 		}
 	}
-	exists, err := s.barrierSvc.rootKeyExists(s.barrierSvc.storageDir())
+	dir, err := s.barrierSvc.lookUpRootKey()
 	if err != nil {
 		return false, &WrappedError{Msg: "setup_wizard: could not look for built-in encryption of an earlier setup run", Err: err}
 	}
-	return exists, nil
+	return dir != "", nil
 }
 
 // setSOPIN sets the SO PIN, or accepts the one that an earlier run set when it
@@ -1720,6 +1750,10 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 	if _, ok := validSetupModes[choices.Mode]; !ok {
 		return nil, ErrSetupInvalidDeploymentMode
 	}
+	// The storage type alone decides: it goes into the policy as it is.
+	if err := s.checkVolumeStorage(choices.StorageType); err != nil {
+		return nil, err
+	}
 
 	result = &SetupResult{
 		Success:  true,
@@ -1849,8 +1883,11 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 		policy.UserCanConfigureExtension = choices.AllowConfigureExtension
 	}
 
-	// Load the unified config, set the policy section, and save.
-	cfg, loadErr := config.Load()
+	// Load the unified config without the environment, set the policy section,
+	// and save.
+	// Stop when that fails: the HMAC file alone turns enterprise mode on, so
+	// it is written only for a policy that was saved.
+	cfg, loadErr := config.LoadForEdit()
 	if loadErr != nil {
 		result.Errors = append(result.Errors,
 			fmt.Sprintf("config load failed: %v", loadErr))
@@ -1913,6 +1950,16 @@ func (s *SetupWizardService) ApplyUserOnboarding(choices *UserOnboardingChoices)
 		}
 	}
 
+	// The security officer chose the storage type in the phase before. A
+	// choice that cannot be read can be the volume.
+	storageType := "luks"
+	if provisioned, err := config.Load(); err == nil {
+		storageType = provisioned.Policy.StorageType
+	}
+	if err := s.checkVolumeStorage(storageType); err != nil {
+		return nil, err
+	}
+
 	// Onboarding asks for no storage password, so it cannot open a locked
 	// volume. Stop before the PIN and the barrier are written beneath it.
 	if _, err := s.openExistingStorage(&SetupChoices{}); errors.Is(err, errSetupStoragePassword) {
@@ -1931,6 +1978,11 @@ func (s *SetupWizardService) ApplyUserOnboarding(choices *UserOnboardingChoices)
 	s.emitUserOnboardingProgress(1, "Verifying SO PIN")
 	if s.pinSvc == nil {
 		return nil, ErrPINServiceNotConfigured
+	}
+	if s.pinPreparer != nil {
+		if err := s.pinPreparer(); err != nil {
+			return nil, err
+		}
 	}
 	if err := s.pinSvc.VerifySOPIN(choices.SOPIN); err != nil {
 		return nil, ErrSetupSOPINVerifyFailed
@@ -2101,7 +2153,7 @@ func (s *SetupWizardService) ApplyUserOnboarding(choices *UserOnboardingChoices)
 // saveUnifiedOnboarding records the outcome of an onboarding run in the
 // unified config. The barrier fields are written only when the barrier is open.
 func saveUnifiedOnboarding(complete, barrierInitialized bool, barrierStrategy string) error {
-	cfg, err := config.Load()
+	cfg, err := config.LoadForEdit()
 	if err != nil {
 		return &WrappedError{Msg: "unified config load failed", Err: err}
 	}
