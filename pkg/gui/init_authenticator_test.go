@@ -207,6 +207,37 @@ func TestApp_InitLocalKeyStore_PasskeyNoticeWithMemoryEngine(t *testing.T) {
 	}
 }
 
+// While the config cannot be loaded the storage engine is unknown: the app log
+// says so, with the cause, and makes no statement about the engine. The keys
+// of a store without a barrier are in memory with any engine, so that notice
+// stays. Once the config is repaired the notice follows its engine.
+func TestApp_ReportPasskeyLifetime_ConfigError(t *testing.T) {
+	const unknown = "storage engine unknown: cannot tell whether passkeys outlast xKey"
+	for name, behindBarrier := range map[string]bool{"barrier": true, "no barrier": false} {
+		t.Run(name, func(t *testing.T) {
+			isolateUnifiedConfig(t)
+			repair := danglingUnifiedConfig(t)
+			app := newMinimalApp(t)
+			logs := captureLog(app)
+
+			app.reportPasskeyLifetime(behindBarrier)
+
+			assert.True(t, logs.Contains(unknown))
+			assert.True(t, logs.Contains(ErrConfigLoad.Error()), "the log names the cause")
+			assert.False(t, logs.Contains(memoryEnginePasskeyNotice))
+			assert.Equal(t, !behindBarrier, logs.Contains(sessionOnlyPasskeyNotice))
+
+			repair(engineConfig(t, string(memoryStorageEngine)))
+			logs = captureLog(app)
+			app.reportPasskeyLifetime(behindBarrier)
+
+			assert.False(t, logs.Contains(unknown))
+			assert.True(t, logs.Contains(memoryEnginePasskeyNotice))
+			assert.False(t, logs.Contains(sessionOnlyPasskeyNotice))
+		})
+	}
+}
+
 func TestApp_InitializeAuthenticator_NoStorageBuildsNothing(t *testing.T) {
 	isolateUnifiedConfig(t)
 	app := newLifecycleApp(t)

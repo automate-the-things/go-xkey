@@ -26,7 +26,6 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/spf13/viper"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	sshsdk "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
@@ -225,6 +224,11 @@ func init() {
 // reads them, like the SSH command group's data directory resolution --
 // agree with --home rather than whatever XKEY_HOME happened to be before
 // this command ran.
+//
+// Without --config, provisioning reads the FIDO2 settings from the user's xkey
+// config, which RootCmd's pre-run does not load. It is checked here because
+// that pre-run opens the log: a refused run must not create the log file, and
+// a log that cannot be opened must not hide the config error.
 func runProvisionPersistentPreRun(cmd *cobra.Command, args []string) error {
 	home, err := resolveProvisionHome()
 	if err != nil {
@@ -232,6 +236,11 @@ func runProvisionPersistentPreRun(cmd *cobra.Command, args []string) error {
 	}
 	if err := os.Setenv(xhome.EnvHome, home); err != nil {
 		return &ProvisionError{Step: "resolve_home", Err: err}
+	}
+	if cfgFile == "" {
+		if _, err := selectedConfig(); err != nil {
+			return &ProvisionError{Step: "fido2", Err: err}
+		}
 	}
 	return RootCmd.PersistentPreRunE(cmd, args)
 }
@@ -336,6 +345,19 @@ func runProvision(cmd *cobra.Command, _ []string) error {
 		return &SentinelCauseError{Sentinel: ErrProvisionBarrierPasswordRequired, Cause: err}
 	}
 
+	// Resolve the FIDO2 config before the first step that stores anything; the
+	// look for an existing barrier below already opens its store. A
+	// config refused after the barrier exists would make the retry end with
+	// ErrProvisionAlreadyInitialized.
+	fido2Cfg, err := buildFIDO2Config()
+	if err != nil {
+		return &ProvisionError{Step: "fido2", Err: err}
+	}
+	ensureFIDO2PersistentStorage(fido2Cfg)
+	// This password seals the barrier below, so it also opens a FIDO2 store
+	// behind it, whichever source it came from.
+	fido2Cfg.BarrierPassword = barrierPassword
+
 	// resolveBarrierDataDir/createBarrier read these barrier.go package
 	// vars; resetting them here keeps provisioning's barrier identical to a
 	// bare "xkey barrier init" regardless of what an earlier command in
@@ -397,7 +419,7 @@ func runProvision(cmd *cobra.Command, _ []string) error {
 		return &ProvisionError{Step: "display_name", Err: err}
 	}
 
-	fido2Result, err := provisionFIDO2(cmd, soPIN)
+	fido2Result, err := provisionFIDO2(cmd, fido2Cfg, soPIN)
 	if err != nil {
 		return &ProvisionError{Step: "fido2", Err: err}
 	}
@@ -557,38 +579,31 @@ func provisionDisplayName(agent string) error {
 	return xkeyconfig.SaveToPath(cfg, home.ConfigPath())
 }
 
-// ensureFIDO2PersistentStorage forces the FIDO2 storage type away from its
-// default of "memory" for the duration of provisioning. A Security Officer
-// PIN established in memory storage vanishes the moment this process exits,
-// which "xkey fido2 init-token" already refuses outright
-// (ErrTokenVolatileStorage): provisioning wants a persistent credential, so
-// it makes the same choice an operator configuring a persistent instance
-// would make, rather than surfacing that refusal to the caller. An operator
-// who already configured "file" or "barrier" storage is left alone. The
-// returned func restores the previous viper value; it is always safe to
-// call, whether or not this function changed anything.
-func ensureFIDO2PersistentStorage() func() {
-	previous := viper.GetString("fido2.storage")
-	if previous == "" || previous == string(FIDO2StorageTypeMemory) {
-		viper.Set("fido2.storage", string(FIDO2StorageTypeFile))
+// ensureFIDO2PersistentStorage moves cfg away from the default storage type
+// "memory". A Security Officer PIN established in memory storage vanishes the
+// moment this process exits, which "xkey fido2 init-token" already refuses
+// outright (ErrTokenVolatileStorage): provisioning wants a persistent
+// credential, so it makes the same choice an operator configuring a persistent
+// instance would make, rather than surfacing that refusal to the caller. cfg is
+// the resolved config, so "file" or "barrier" from any source is left alone.
+func ensureFIDO2PersistentStorage(cfg *FIDO2Config) {
+	if cfg.StorageType == "" || cfg.StorageType == FIDO2StorageTypeMemory {
+		cfg.StorageType = FIDO2StorageTypeFile
 	}
-	return func() { viper.Set("fido2.storage", previous) }
 }
 
 // provisionFIDO2 establishes the FIDO2 authenticator's Security Officer PIN
 // from soPIN -- the same SO PIN input that sets the host PIN service's SO
 // PIN, an unrelated credential over an unrelated store that happens to share
 // the name (see the file-level comment) -- using the same offline
-// device-storage path "xkey fido2 init-token" uses (openTokenDevice,
+// device-storage path "xkey fido2 init-token" uses (openTokenStorage,
 // tokenInitialized), substituting authenticator.NewAutoGrantHandler() for
 // the interactive user-presence handler that command installs. If the token
 // is already initialized (a --force re-provision), it reports the existing
-// state rather than failing.
-func provisionFIDO2(cmd *cobra.Command, soPIN string) (result *AgentProvisionFIDO2Result, err error) {
-	restoreStorage := ensureFIDO2PersistentStorage()
-	defer restoreStorage()
-
-	storage, err := openTokenDevice(cmd)
+// state rather than failing. cfg is the config runProvision resolved before
+// its first step.
+func provisionFIDO2(cmd *cobra.Command, cfg *FIDO2Config, soPIN string) (result *AgentProvisionFIDO2Result, err error) {
+	storage, err := openTokenStorage(cmd, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -598,10 +613,12 @@ func provisionFIDO2(cmd *cobra.Command, soPIN string) (result *AgentProvisionFID
 		}
 	}()
 
-	cfg := buildFIDO2Config()
-	storagePath, err := resolveFIDO2StoragePath(cfg)
-	if err != nil {
-		return nil, err
+	// A barrier store lives in the barrier's directory, not in the file store's.
+	storagePath := cfg.barrierStoreDir
+	if storagePath == "" {
+		if storagePath, err = resolveFIDO2StoragePath(cfg); err != nil {
+			return nil, err
+		}
 	}
 
 	initialized, err := tokenInitialized(storage)

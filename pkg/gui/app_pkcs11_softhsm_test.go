@@ -288,6 +288,19 @@ backends:
 	assert.Equal(t, yaml, string(after), "restoring modules must not rewrite the config")
 }
 
+// The unlock after a config repair also loads the PKCS#11 modules again.
+func TestApp_Unlock_ConfigRepairRestoresPKCS11Modules(t *testing.T) {
+	lib := isolatedSoftHSM(t)
+
+	app, _ := unlockAfterConfigRepair(t, lib)
+
+	var libraries []string
+	for _, m := range app.pkcs11Service.ListModules() {
+		libraries = append(libraries, m.LibraryPath)
+	}
+	assert.Contains(t, libraries, lib)
+}
+
 // TestApp_RegisterPKCS11XKMSBackend_XKMSNotInitialized verifies that a
 // token cannot be registered before the xkms runtime is up.
 func TestApp_RegisterPKCS11XKMSBackend_XKMSNotInitialized(t *testing.T) {
