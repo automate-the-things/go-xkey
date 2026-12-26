@@ -590,9 +590,10 @@ func xkeySSHStorageEngineKind() xkmssdk.StorageEngineKind {
 // When the barrier has been initialized the store is opened inside it with
 // the operator's barrier password (see sshBarrierPassword), so the CLI reads
 // the entries the xkey app wrote; a missing or wrong password is
-// ErrBarrierStoreOpenFailed, never a plain store. When the barrier has never
-// been initialized, this opens the plain (unencrypted) engine store and asks
-// for no password.
+// ErrBarrierStoreOpenFailed, never a plain store. A tpm2 barrier is unsealed by
+// the TPM and asks for no password. When the barrier has never been
+// initialized, this opens the plain (unencrypted) engine store and asks for no
+// password either.
 func xkeySSHBackend(cmd *cobra.Command) (*sshBackend, error) {
 	dataDir, err := resolveXKeySSHDataDir()
 	if err != nil {
@@ -606,9 +607,11 @@ func xkeySSHBackend(cmd *cobra.Command) (*sshBackend, error) {
 		return &sshBackend{StorageBackend: backend}, nil
 	}
 
-	password, err := sshBarrierPassword(cmd)
-	if err != nil {
-		return nil, &SentinelCauseError{Sentinel: ErrBarrierStoreOpenFailed, Cause: err}
+	var password string
+	if barrierNeedsPassword(dataDir) {
+		if password, err = sshBarrierPassword(cmd); err != nil {
+			return nil, &SentinelCauseError{Sentinel: ErrBarrierStoreOpenFailed, Cause: err}
+		}
 	}
 	barrier, err := openBarrierBackend(password, dataDir, "")
 	if err != nil {
@@ -674,7 +677,8 @@ func sshBarrierPassword(cmd *cobra.Command) (string, error) {
 
 // refuseSSHStdinConflict refuses --barrier-password-stdin in a command where
 // reader also takes standard input: the password would swallow its input.
-// Without a barrier no password is read, so there is nothing to refuse.
+// Without a barrier, or with one the TPM unseals, no password is read, so there
+// is nothing to refuse.
 func refuseSSHStdinConflict(cmd *cobra.Command, reader string) error {
 	fromStdin, err := commandFlagBool(cmd, barrierPasswordSource.stdinFlag)
 	if err != nil || !fromStdin {
@@ -684,7 +688,7 @@ func refuseSSHStdinConflict(cmd *cobra.Command, reader string) error {
 	if err != nil {
 		return err
 	}
-	if !barrierRootKeyExists(dataDir) {
+	if !barrierRootKeyExists(dataDir) || !barrierNeedsPassword(dataDir) {
 		return nil
 	}
 	return &SSHStdinConflictError{Reader: reader}
