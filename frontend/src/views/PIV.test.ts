@@ -3,7 +3,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, fireEvent, waitFor, cleanup } from '@testing-library/svelte';
 import { get } from 'svelte/store';
 import { pivBackend, setPIVBackend } from '$lib/stores/app';
-import { notifications } from '$lib/stores/notifications';
+import { clearAllNotifications, notifications } from '$lib/stores/notifications';
 import PIV from './PIV.svelte';
 
 /**
@@ -15,6 +15,11 @@ import PIV from './PIV.svelte';
 /** A backend of this computer that can hold PIV slots. */
 const backend = (id: string) => ({
   id, type: 'pkcs11', display_name: id, enabled: true, connected: true, capabilities: { piv: true },
+});
+
+/** A slot as PIVService.GetSlots returns it. */
+const slot = (id: string, hasKey: boolean) => ({
+  slot: id, name: `Slot ${id}`, description: '', has_cert: false, has_key: hasKey, backend: 'software',
 });
 
 /**
@@ -54,15 +59,21 @@ function installMock(chosen: string, ids: string[]) {
       chosen = id;
       return Promise.resolve();
     }),
-    GetSlots: vi.fn().mockResolvedValue([]),
+    GetSlots: vi.fn().mockResolvedValue([slot('9a', false)]),
+    GenerateKeyAdvanced: vi.fn().mockResolvedValue({ message: 'Key generated' }),
+    DeleteCertificate: vi.fn().mockResolvedValue(undefined),
+    ImportCertificate: vi.fn().mockResolvedValue(undefined),
+    GenerateCSR: vi.fn().mockResolvedValue('csr-of-the-slot'),
   };
+  const app = { SavePEMFile: vi.fn().mockResolvedValue('') };
   (window as any).go = {
     services: {
       PIVService: piv,
+      AppService: app,
       AdminService: { ListBackends: vi.fn().mockImplementation(() => Promise.resolve(state.ids.map(backend))) },
     },
   };
-  return { piv, state };
+  return { piv, app, state };
 }
 
 /** Opens the page and waits until it shows the backends and has the slots. */
@@ -203,11 +214,6 @@ describe('PIV view backend choice', () => {
   });
 });
 
-/** A slot as PIVService.GetSlots returns it. */
-const slot = (id: string, hasKey: boolean) => ({
-  slot: id, name: `Slot ${id}`, description: '', has_cert: false, has_key: hasKey, backend: 'software',
-});
-
 describe('PIV view slots that cannot be read', () => {
   /** Nothing that writes a key or a certificate to a slot is on the page. */
   function expectNothingOffered(view: Awaited<ReturnType<typeof openPage>>) {
@@ -257,7 +263,7 @@ describe('PIV view slots that cannot be read', () => {
     expect(view.getByTestId('piv-slots-loading')).toBeInTheDocument();
     expectNothingOffered(view);
 
-    answer.resolve([]);
+    answer.resolve([slot('9a', false)]);
     await waitFor(() => expect(view.getByTestId('piv-slot-action-9A')).toBeInTheDocument());
   });
 
@@ -288,5 +294,160 @@ describe('PIV view slots that cannot be read', () => {
     await fireEvent.click(view.getByRole('button', { name: 'token-a' }));
     await waitFor(() => expect(view.getByRole('alert')).toBeInTheDocument());
     await waitFor(() => expect(view.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it.each([['an empty list', []], ['no list', null]])('shows an error when the backend returns %s', async (_name, answer) => {
+    const { piv } = installMock('software', ['software']);
+    piv.GetSlots.mockResolvedValue(answer);
+    const view = await openPage(piv, 'software');
+    await waitFor(() => expect(view.getByRole('alert')).toHaveTextContent('the backend returned no slots'));
+    expectNothingOffered(view);
+  });
+});
+
+describe('PIV view dialogs over a new load of the slots', () => {
+  type Page = Awaited<ReturnType<typeof openPage>>;
+
+  /** Opens the generate dialog of the empty slot 9A. */
+  async function openGenerate(view: Page) {
+    await waitFor(() => expect(view.getByTestId('piv-slot-action-9A')).toBeInTheDocument());
+    await fireEvent.click(view.getByTestId('piv-slot-action-9A'));
+    await waitFor(() => expect(view.getByRole('dialog')).toBeInTheDocument());
+  }
+
+  /** Opens the dialog of a menu entry of slot 9A, which holds a key. */
+  async function openFromMenu(view: Page, entry: string) {
+    await waitFor(() => expect(view.getByTestId('action-menu-kebab')).toBeInTheDocument());
+    await fireEvent.click(view.getByTestId('action-menu-kebab'));
+    await waitFor(() => expect(view.getByTestId(entry)).toBeInTheDocument());
+    await fireEvent.click(view.getByTestId(entry));
+    await waitFor(() => expect(view.getByRole('dialog')).toBeInTheDocument());
+  }
+
+  /** Chooses token-a and waits until its slots were asked for. */
+  async function switchBackend(view: Page, piv: ReturnType<typeof installMock>['piv']) {
+    piv.GetSlots.mockClear();
+    await fireEvent.click(view.getByRole('button', { name: 'token-a' }));
+    await waitFor(() => expect(piv.GetSlots).toHaveBeenCalledTimes(1));
+  }
+
+  /** The page shows its slots again. */
+  const slotsShown = (view: Page) =>
+    waitFor(() => expect(view.getByTestId('piv-slot-card-9A')).toBeInTheDocument());
+
+  const messages = () => get(notifications).map((n) => n.message);
+
+  beforeEach(() => clearAllNotifications());
+
+  it('closes the generate dialog when the slots of another backend are read', async () => {
+    const { piv } = installMock('software', ['software', 'token-a']);
+    const view = await openPage(piv, 'token-a');
+    await openGenerate(view);
+
+    await switchBackend(view, piv);
+    await slotsShown(view);
+    await waitFor(() => expect(view.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(view.getByRole('button', { name: 'token-a' })).toHaveClass('active');
+    expect(piv.GenerateKeyAdvanced).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['delete', 'piv-action-delete'],
+    ['import', 'piv-action-import-cert'],
+    ['CSR', 'piv-action-gen-csr'],
+  ])('closes the %s dialog when the slots of another backend are read', async (_name, entry) => {
+    const { piv } = installMock('software', ['software', 'token-a']);
+    piv.GetSlots.mockResolvedValue([slot('9a', true)]);
+    const view = await openPage(piv, 'token-a');
+    await openFromMenu(view, entry);
+
+    await switchBackend(view, piv);
+    await slotsShown(view);
+    await waitFor(() => expect(view.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(piv.DeleteCertificate).not.toHaveBeenCalled();
+    expect(piv.ImportCertificate).not.toHaveBeenCalled();
+    expect(piv.GenerateCSR).not.toHaveBeenCalled();
+  });
+
+  it('closes the dialog while the new load still runs', async () => {
+    const { piv } = installMock('software', ['software', 'token-a']);
+    const view = await openPage(piv, 'token-a');
+    await openGenerate(view);
+
+    const answer = deferred<unknown[]>();
+    piv.GetSlots.mockImplementation(() => answer.promise);
+    await switchBackend(view, piv);
+    await waitFor(() => expect(view.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(view.getByTestId('piv-slots-loading')).toBeInTheDocument();
+
+    answer.resolve([slot('9a', false)]);
+    await slotsShown(view);
+    expect(view.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['success', true, 'Slot 9A cleared'],
+    ['failure', false, 'Failed to delete key from slot 9A'],
+  ])('reports the %s of a delete that ends after a new load', async (_name, works, message) => {
+    const { piv } = installMock('software', ['software', 'token-a']);
+    piv.GetSlots.mockResolvedValue([slot('9a', true)]);
+    const call = deferred<void>();
+    piv.DeleteCertificate.mockImplementation(() => call.promise);
+    const view = await openPage(piv, 'token-a');
+    await openFromMenu(view, 'piv-action-delete');
+    await fireEvent.click(view.getByRole('button', { name: 'Delete' }));
+    expect(piv.DeleteCertificate).toHaveBeenCalledWith('9A');
+
+    await switchBackend(view, piv);
+    await waitFor(() => expect(view.queryByRole('dialog')).not.toBeInTheDocument());
+    if (works) call.resolve();
+    else call.reject(new Error('no answer'));
+    await waitFor(() => expect(messages()).toContain(message));
+  });
+
+  it.each([
+    ['success', true, 'Certificate imported into slot 9A'],
+    ['failure', false, 'Failed to import certificate into slot 9A'],
+  ])('reports the %s of an import that ends after a new load', async (_name, works, message) => {
+    const { piv } = installMock('software', ['software', 'token-a']);
+    piv.GetSlots.mockResolvedValue([slot('9a', true)]);
+    const call = deferred<void>();
+    piv.ImportCertificate.mockImplementation(() => call.promise);
+    const view = await openPage(piv, 'token-a');
+    await openFromMenu(view, 'piv-action-import-cert');
+    await fireEvent.input(view.getByLabelText('Certificate PEM'), { target: { value: 'pem-text' } });
+    await fireEvent.click(view.getByRole('button', { name: 'Import' }));
+    expect(piv.ImportCertificate).toHaveBeenCalledWith('9A', 'pem-text');
+
+    await switchBackend(view, piv);
+    await waitFor(() => expect(view.queryByRole('dialog')).not.toBeInTheDocument());
+    if (works) call.resolve();
+    else call.reject(new Error('no answer'));
+    await waitFor(() => expect(messages()).toContain(message));
+  });
+
+  it('shows the CSR of its slot when the request ends after a new load, and keeps it', async () => {
+    const { piv, app } = installMock('software', ['software', 'token-a']);
+    piv.GetSlots.mockResolvedValue([slot('9a', true)]);
+    const call = deferred<string>();
+    piv.GenerateCSR.mockImplementation(() => call.promise);
+    const view = await openPage(piv, 'token-a');
+    await openFromMenu(view, 'piv-action-gen-csr');
+    await fireEvent.input(view.getByPlaceholderText('e.g., John Doe'), { target: { value: 'user' } });
+    await fireEvent.click(view.getByRole('button', { name: 'Generate CSR' }));
+    await waitFor(() => expect(piv.GenerateCSR).toHaveBeenCalledTimes(1));
+
+    await switchBackend(view, piv);
+    call.resolve('csr-of-the-slot');
+    await waitFor(() => expect(view.getByRole('dialog')).toHaveTextContent('CSR generated for slot 9A'));
+
+    // A result stays over a further load, and can still be saved.
+    piv.GetSlots.mockClear();
+    await fireEvent.click(view.getByRole('button', { name: 'software' }));
+    await waitFor(() => expect(piv.GetSlots).toHaveBeenCalledTimes(1));
+    await slotsShown(view);
+    expect(view.getByRole('dialog')).toHaveTextContent('csr-of-the-slot');
+    await fireEvent.click(view.getByRole('button', { name: 'Save...' }));
+    await waitFor(() => expect(app.SavePEMFile).toHaveBeenCalledWith('slot-9a-csr.pem', 'csr-of-the-slot'));
   });
 });
