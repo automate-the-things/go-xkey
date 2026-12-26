@@ -210,7 +210,7 @@ const slot = (id: string, hasKey: boolean) => ({
 
 describe('PIV view slots that cannot be read', () => {
   /** Nothing that writes a key or a certificate to a slot is on the page. */
-  function expectNothingOffered(view: ReturnType<typeof render>) {
+  function expectNothingOffered(view: Awaited<ReturnType<typeof openPage>>) {
     expect(view.queryByText('Generate Key')).not.toBeInTheDocument();
     expect(view.queryByText('Import Certificate')).not.toBeInTheDocument();
     expect(view.queryByTestId('action-menu-kebab')).not.toBeInTheDocument();
