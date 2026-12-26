@@ -6,7 +6,8 @@
 # it on every pull request, without a release.
 #
 #   release-build.sh packages VARIANT         install the Debian packages (root)
-#   release-build.sh build VARIANT OUTPUT     build OUTPUT, then check it
+#   release-build.sh build VARIANT OUTPUT     build OUTPUT, check it, and record
+#                                             its C libraries
 #   release-build.sh check VARIANT BINARY     check a built binary
 #   release-build.sh tags VARIANT             print the build tags
 #
@@ -21,9 +22,18 @@
 # is linked statically, so one binary runs on distributions with different
 # versions of, say, ICU or OpenSSL.
 #
+# build also writes OUTPUT.map, the linker's own map of the binary, and
+# OUTPUT.libraries, which scripts/release-sbom.sh reads (#54): one line per
+# static library or start file the linker took code from (static), and per
+# shared library a desktop binary names (external), tab separated:
+#
+#   static|external  file  package  version  architecture  source-package
+#   source-version  distribution  licence
+#
 # Environment: TAGS (the key-backend tags, release.yml's XKEY_RELEASE_TAGS;
 # required by build and tags), GOARCH (default: the architecture of the
-# image), and for build VERSION, COMMIT and DATE.
+# image), for build VERSION, COMMIT and DATE, and XKEY_DOC_DIR (where the
+# self-test has its copyright files; default /usr/share/doc).
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -120,7 +130,7 @@ build_desktop() {
 	package=$(cd "$ROOT" && go list -m) || die "go list -m failed"
 	package="$package/cmd/xkey/cmd"
 	ldflags="-X $package.Version=$VERSION -X $package.Commit=$COMMIT -X $package.Date=$DATE"
-	ldflags="$ldflags -s -w -linkmode external -extldflags '-L$STATIC -l:libudev.so.1'"
+	ldflags="$ldflags -s -w -linkmode external -extldflags '-L$STATIC -l:libudev.so.1 -Wl,-Map=$output.map'"
 	if fips "$variant"; then export GOFIPS140=latest; fi
 	(cd "$ROOT" && CGO_ENABLED=1 go build -buildvcs=false -tags "$(build_tags "$variant")" \
 		-ldflags "$ldflags" -o "$output" ./cmd/xkey)
@@ -138,7 +148,7 @@ build_cli() {
 		esac
 	fi
 	make -C "$ROOT" build-cli XKEY_FIPS="$fips" CLI_TAGS="$TAGS" CLI_BIN="$output" \
-		CLI_LDFLAGS="-s -w -linkmode external -extldflags '-static'" \
+		CLI_LDFLAGS="-s -w -linkmode external -extldflags '-static -Wl,-Map=$output.map'" \
 		VERSION="$VERSION" GIT_COMMIT="$COMMIT" BUILD_DATE="$DATE"
 }
 
@@ -147,12 +157,102 @@ build() {
 	: "${TAGS:?}" "${VERSION:?}" "${COMMIT:?}" "${DATE:?}"
 	case $output in /*) ;; *) output="$PWD/$output" ;; esac
 	mkdir -p "$(dirname "$output")"
+	# go build does not link again over a binary that is up to date, and would
+	# leave no map.
+	rm -f "${output:?}" "${output:?}.map" "${output:?}.libraries"
 	if desktop "$variant"; then
 		build_desktop "$variant" "$output"
 	else
 		build_cli "$variant" "$output"
 	fi
 	check "$variant" "$output"
+	record "$variant" "$output"
+}
+
+# licence SOURCE-PACKAGE COPYRIGHT-FILE prints the SPDX licence of the
+# libraries that the Debian source package builds. Debian's copyright file
+# covers the whole source package, its tools and tests too, so the licence of
+# the library itself is stated here, and the file has to hold the text that
+# goes with it. A package that is not here stops the build: read its licence,
+# add it, and name a static one in NOTICE.
+licence() {
+	local id text words
+	case $1 in
+	# Contained in the binary.
+	glibc | cross-toolchain-base*) id=LGPL-2.1-or-later words='lesser general public license' ;;
+	gcc-[0-9]*) id='GPL-3.0-or-later WITH GCC-exception-3.1' words='gcc runtime library exception' ;;
+	libusb-1.0) id=LGPL-2.1-or-later words='lgpl-2.1' ;;
+	# Loaded from the user's system by the desktop variants.
+	webkit2gtk) id='LGPL-2.0-or-later AND LGPL-2.1-or-later AND BSD-2-Clause AND BSD-3-Clause' words='lgpl-2+' ;;
+	gtk+3.0 | libsoup3 | pango1.0 | at-spi2-core) id=LGPL-2.0-or-later words='lgpl-2+' ;;
+	gdk-pixbuf | glib2.0 | systemd) id=LGPL-2.1-or-later words='lgpl-2.1+' ;;
+	cairo) id='LGPL-2.1-only OR MPL-1.1' words='mozilla public license' ;;
+	harfbuzz) id=MIT words='mit' ;;
+	zlib) id=Zlib words='zlib' ;;
+	*)
+		echo "release-build: no licence is recorded for the Debian source package $1" >&2
+		return 1
+		;;
+	esac
+	text=$(tr -s '[:space:]' ' ' <"$2") || return 1
+	case ${text,,} in
+	*"$words"*) printf '%s\n' "$id" ;;
+	*)
+		echo "release-build: $2 does not name '$words', which goes with $id" >&2
+		return 1
+		;;
+	esac
+}
+
+# library KIND NAME PATH prints the record of one file of a C library.
+library() {
+	local path owner fields package package_version arch source source_version distribution id
+	path=$(readlink -f "$3") || die "cannot resolve $3"
+	# Debian 12 lists some libraries below /lib, which is a link to /usr/lib.
+	owner=$(dpkg-query -S "$path" 2>/dev/null) || owner=$(dpkg-query -S "${path#/usr}" 2>/dev/null) ||
+		die "no Debian package holds $3, which the binary links"
+	owner=${owner%%: /*}
+	fields=$(dpkg-query -W -f '${Package}\t${Version}\t${Architecture}\t${source:Package}\t${source:Version}' "${owner%%,*}") ||
+		die "cannot read the version of ${owner%%,*}"
+	IFS=$'\t' read -r package package_version arch source source_version <<<"$fields"
+	# shellcheck source=/dev/null
+	distribution=$(. /etc/os-release && printf '%s-%s' "$ID" "$VERSION_ID") || die "cannot read /etc/os-release"
+	id=$(licence "$source" "${XKEY_DOC_DIR:-/usr/share/doc}/$package/copyright") || die "$2 ($package) has no licence"
+	printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+		"$1" "$2" "$package" "$package_version" "$arch" "$source" "$source_version" "$distribution" "$id"
+}
+
+# record VARIANT BINARY writes BINARY.libraries. The map names every member
+# the linker took from a static library at the start of a line, and every file
+# it opened after LOAD; an object file it opened is part of the binary.
+record() {
+	local variant=$1 binary=$2 files file libraries first rest path n=0
+	local -A loaded=()
+	[ -s "$binary.map" ] || die "the linker wrote no map of $binary"
+	files=$(sed -n -e 's/^\(\/.*\.a\)(.*$/\1/p' -e 's/^LOAD \(\/.*\.o\)$/\1/p' "$binary.map" | LC_ALL=C sort -u) ||
+		die "cannot read $binary.map"
+	: >"${binary:?}.libraries"
+	while IFS= read -r file; do
+		# The objects of the Go packages themselves.
+		case $file in '' | */go-link-*/*) continue ;; esac
+		library static "${file##*/}" "$file" >>"${binary:?}.libraries"
+		n=$((n + 1))
+	done <<<"$files"
+	[ "$n" -gt 0 ] || die "$binary.map names no static library"
+	desktop "$variant" || return 0
+
+	libraries=$(LC_ALL=C ldd "$binary") || die "cannot resolve the libraries of $binary"
+	while read -r first rest; do
+		case $rest in
+		'=> /'*) path=${rest#=> } && loaded[$first]=${path%% (*} ;;
+		*) case $first in /*) loaded[${first##*/}]=$first ;; esac ;;
+		esac
+	done <<<"$libraries"
+	libraries=$(needed "$binary") || die "cannot read the libraries of $binary"
+	while IFS= read -r file; do
+		[ -n "${loaded[$file]:-}" ] || die "the loader does not find $file"
+		library external "$file" "${loaded[$file]}" >>"${binary:?}.libraries"
+	done <<<"$libraries"
 }
 
 # needed BINARY prints the shared libraries it names, one per line.

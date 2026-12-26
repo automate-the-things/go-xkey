@@ -65,8 +65,9 @@ A later green push does not go back to that tag; it publishes the next version.
 ### The binaries
 
 `release.yml` publishes Linux binaries for `amd64` and `arm64`, each with a
-`<asset>.sha256` file, in four variants (`<version>` is the tag without its
-leading `v`):
+`<asset>.sha256` file and its SBOM, `<asset>.cdx.json`
+([The SBOM files](#the-sbom-files)), in four variants (`<version>` is the tag
+without its leading `v`):
 
 | Asset | Build |
 |---|---|
@@ -99,7 +100,8 @@ is linked statically.
 The release of a variant stops, and uploads nothing for it, when a desktop
 binary lacks a desktop tag, does not name the WebKitGTK library, names a
 library outside the list, or does not reach the desktop app when it is started
-with `--gui`; and when a CLI binary links the desktop app or is not static.
+with `--gui`; when a CLI binary links the desktop app or is not static; and
+when its SBOM cannot be written or does not agree with the binary.
 
 Releases made before those checks, `v0.67.18-alpha` among them, have no
 desktop app in any asset: they were built without the `production` tag, and
@@ -113,3 +115,55 @@ a release, take a newer one or build from source (`make build` or
 `make build-local`, see [README.md](README.md#building)). Downloading and
 verifying a release is in
 [configuration/upgrade.md](configuration/upgrade.md#2-download-and-verify-the-release).
+
+### The SBOM files
+
+`<asset>.cdx.json` lists what is in one binary, as CycloneDX 1.7 JSON.
+Releases made before the workflow wrote these files have none. **The files are
+not signed yet**: like the `.sha256`, an SBOM comes from the same release as the
+binary, so it does not prove who made either.
+
+| In the SBOM | Where it comes from |
+|---|---|
+| `metadata.component`: the asset, its version, licence and SHA-256, and as properties the tag commit, variant, architecture, Go version, `GOFIPS140` and build tags | the release and the binary |
+| Go modules (`pkg:golang/`), a replaced module as its replacement, and the standard library (`std`) | `go version -m` of the binary |
+| npm packages (`pkg:npm/`) and the vendored `@go-xkms/sdk`, in the standard and FIPS builds | `make licence-inventory` |
+| C libraries linked statically (`pkg:deb/`): one component per Debian package, with the files the linker took from it in `xkey:file` | the linker's map and `dpkg` in the build image |
+| Libraries the desktop binaries load from your system, such as GTK and WebKitGTK, with `"isExternal": true` and no version | the binary's dynamic section |
+
+Every component has a licence; a component without one stops the release of that
+binary. The licences of Go modules and npm packages are those of
+`make licence-inventory`, which one job of `release.yml` runs for all builds.
+Those of the C libraries are in `licence` in `scripts/release-build.sh`, which
+stops at a package it does not know. [NOTICE](../NOTICE) says where the source
+of the static C libraries is.
+
+`scripts/release-sbom.sh` writes the file in the build image.
+`scripts/release-sbom-check.sh`, which shares no code with it, then compares it
+with the binary, the linker's map and the frontend's notices, and nothing is
+uploaded unless they agree. `make release-sbom-selftest` (in `make lint-gates`)
+tests both on a pull request.
+
+To compare a downloaded SBOM with its binary, with `jq` and Go installed:
+
+```bash
+asset=xkey-cli-<version>-linux-amd64
+gh release download v<version> --repo automate-the-things/go-xkey \
+  --pattern "$asset" --pattern "$asset.cdx.json"
+
+# The SBOM is about this file: prints "<asset>: OK".
+echo "$(jq -r '.metadata.component.hashes[0].content' "$asset.cdx.json")  $asset" | sha256sum -c
+
+# It lists the Go modules of the binary: prints nothing when they agree.
+diff \
+  <(jq -r '.components[] | select((.purl // "") | startswith("pkg:golang/"))
+      | select(.name != "std") | "\(.name) \(.version)"' "$asset.cdx.json" | sort) \
+  <(go version -m "$asset" | jq -Rrn '
+      reduce (inputs | split("\t") | select(.[1] == "dep" or .[1] == "=>")) as $line ([];
+        (if $line[1] == "=>" then .[:-1] else . end) + ["\($line[2]) \($line[3])"])
+      | .[]' | sort)
+```
+
+For a desktop binary, `readelf -d "$asset"` names the external libraries
+(`NEEDED`). The linker's map is not published, so the static C libraries can
+only be compared during the build.
