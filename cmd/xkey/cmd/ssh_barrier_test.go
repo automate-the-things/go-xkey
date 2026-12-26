@@ -587,7 +587,12 @@ func TestSSHKeysGenerate_LocalBackend(t *testing.T) {
 		return keys
 	}
 
-	for _, algo := range []string{"ed25519", "ecdsa-p256", "rsa"} {
+	for _, tc := range []struct{ algo, signAlgorithm string }{
+		{"ed25519", ""},
+		{"ecdsa-p256", ""},
+		{"rsa", gossh.KeyAlgoRSASHA256},
+	} {
+		algo := tc.algo
 		t.Run(algo, func(t *testing.T) {
 			before := len(backendKeys(t))
 			_, err := runSSHTestCmd(t, runSSHKeysGenerate, map[string]string{
@@ -603,7 +608,11 @@ func TestSSHKeysGenerate_LocalBackend(t *testing.T) {
 			defer closer()
 			signer, err := client.Keys().Signer(ctx, sshsdk.GetKeyRequest{Scope: "user", Owner: "alice", Name: algo})
 			require.NoError(t, err)
-			sig, err := signer.Sign(rand.Reader, []byte("challenge"))
+			// Sign uses SHA-1 for an RSA key, which GODEBUG=fips140=only refuses,
+			// so the RSA case names an algorithm. "" is the default of the key.
+			algorithmSigner, ok := signer.(gossh.AlgorithmSigner)
+			require.True(t, ok, "%T", signer)
+			sig, err := algorithmSigner.SignWithAlgorithm(rand.Reader, []byte("challenge"), tc.signAlgorithm)
 			require.NoError(t, err)
 			require.NoError(t, signer.PublicKey().Verify([]byte("challenge"), sig))
 		})

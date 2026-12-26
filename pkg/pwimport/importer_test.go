@@ -725,7 +725,7 @@ func TestImporter_Import_WithTargetFolder(t *testing.T) {
 func TestImporter_Import_TOTPTracking(t *testing.T) {
 	content := `"Title","Username","Password","TOTP"
 "Entry1","user1","pass1",""
-"Entry2","user2","pass2","otpauth://totp/test?secret=ABC"
+"Entry2","user2","pass2","otpauth://totp/test?secret=` + helloBase32 + `&algorithm=SHA256"
 `
 	tmpDir := t.TempDir()
 	filePath := filepath.Join(tmpDir, "test.csv")
@@ -750,12 +750,13 @@ func TestImporter_Import_TOTPTracking(t *testing.T) {
 	if result.TOTPImported != 1 {
 		t.Errorf("TOTPImported = %d, want 1", result.TOTPImported)
 	}
-	assertAccount(t, accounts, "test", "ABC")
+	assertAccount(t, accounts, "test", helloBase32)
 }
 
 // helloBase32 is the base32 form of a public sample text of otpauth URL
-// documentation. It protects nothing.
-var helloBase32 = base32.StdEncoding.EncodeToString([]byte("Hello!\xde\xad\xbe\xef"))
+// documentation, twice: GODEBUG=fips140=only refuses an HMAC key as short as
+// the sample itself. It protects nothing.
+var helloBase32 = base32.StdEncoding.EncodeToString([]byte("Hello!\xde\xad\xbe\xefHello!\xde\xad\xbe\xef"))
 
 // recordingAccountStore counts the Add calls and answers each with err.
 type recordingAccountStore struct {
@@ -887,9 +888,9 @@ func TestImporter_Import_InvalidAccountURL(t *testing.T) {
 }
 
 func TestImporter_Import_ExistingAccountIsKept(t *testing.T) {
-	// The digits start the public test vector of RFC 4226.
-	rfc4226Base32 := base32.StdEncoding.EncodeToString([]byte("1234567890"))
-	existing, err := oath.ParseURI("otpauth://totp/Example:alice?secret=" + rfc4226Base32)
+	// The digits are the secret of the public test vectors of RFC 4226.
+	rfc4226Base32 := base32.StdEncoding.EncodeToString([]byte("12345678901234567890"))
+	existing, err := oath.ParseURI("otpauth://totp/Example:alice?algorithm=SHA256&secret=" + rfc4226Base32)
 	if err != nil {
 		t.Fatalf("ParseURI() error = %v", err)
 	}
@@ -900,7 +901,7 @@ func TestImporter_Import_ExistingAccountIsKept(t *testing.T) {
 	imp := newTestImporter(t)
 	imp.SetAccountStore(accounts)
 
-	result := importTOTPEntry(t, imp, "otpauth://totp/Example:alice?secret="+helloBase32,
+	result := importTOTPEntry(t, imp, "otpauth://totp/Example:alice?algorithm=SHA256&secret="+helloBase32,
 		ImportOptions{ImportTOTP: true})
 
 	assertAccountNotCreated(t, imp, result,
