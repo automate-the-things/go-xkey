@@ -149,7 +149,12 @@ SVELTE_CHECK := node $(FRONTEND_DIR)/node_modules/svelte-check/bin/svelte-check
 VITEST := node $(FRONTEND_DIR)/node_modules/vitest/vitest.mjs
 
 # Test configuration
-TEST_FLAGS := -v -race
+# RACE_TEST_TIMEOUT is the limit per test package with -race. Go's default of
+# 10m is too short: the largest packages take 5m on a hosted runner and more
+# than twice that on a busy one. Keep it below CI's 30m job limit, so that a
+# hung test reaches this limit first and Go prints its stack.
+RACE_TEST_TIMEOUT ?= 20m
+TEST_FLAGS := -v -race -timeout=$(RACE_TEST_TIMEOUT)
 COVERAGE_FILE := $(COVERAGE_DIR)/coverage.out
 COVERAGE_HTML := $(COVERAGE_DIR)/coverage.html
 COVERAGE_THRESHOLD ?= 90
@@ -864,7 +869,7 @@ coverage-profile: export XKMS_DENY_HARDWARE_TPM := 1
 coverage-profile:
 	@echo "$(CYAN)$(BOLD)Generating aggregate coverage report...$(RESET)"
 	@mkdir -p $(COVERAGE_DIR)
-	@$(GOTEST) -race \
+	@$(GOTEST) -race -timeout=$(RACE_TEST_TIMEOUT) \
 		-coverprofile=$(COVERAGE_FILE) \
 		-covermode=atomic \
 		$(GO_TEST_PKGS)
@@ -889,7 +894,7 @@ coverage-full: frontend-build
 	@echo "$(CYAN)$(BOLD)Running comprehensive coverage (unit + integration)...$(RESET)"
 	@mkdir -p $(COVERAGE_DIR)
 	@echo "$(CYAN)Step 1: Running unit tests with coverage...$(RESET)"
-	@$(GOTEST) -race -coverprofile=$(COVERAGE_DIR)/unit.out -covermode=atomic \
+	@$(GOTEST) -race -timeout=$(RACE_TEST_TIMEOUT) -coverprofile=$(COVERAGE_DIR)/unit.out -covermode=atomic \
 		$(UNIT_TEST_PKGS) 2>&1 | tee $(COVERAGE_DIR)/unit.log; \
 		unit_exit=$$?; \
 		if [ ! -f "$(COVERAGE_DIR)/unit.out" ] || [ ! -s "$(COVERAGE_DIR)/unit.out" ]; then \
@@ -920,7 +925,7 @@ coverage-full: frontend-build
 coverage-gui:
 	@echo "$(CYAN)Generating GUI coverage report...$(RESET)"
 	@mkdir -p $(COVERAGE_DIR)
-	@$(GOTEST) -race -coverprofile=$(COVERAGE_DIR)/gui.out -covermode=atomic ./pkg/gui/...
+	@$(GOTEST) -race -timeout=$(RACE_TEST_TIMEOUT) -coverprofile=$(COVERAGE_DIR)/gui.out -covermode=atomic ./pkg/gui/...
 	@$(GO) tool cover -html=$(COVERAGE_DIR)/gui.out -o $(COVERAGE_DIR)/gui.html
 	@$(GO) tool cover -func=$(COVERAGE_DIR)/gui.out | tail -1
 	@echo "$(GREEN)Coverage report: $(COVERAGE_DIR)/gui.html$(RESET)"
@@ -948,7 +953,7 @@ coverage-ccid:
 coverage-ipc:
 	@echo "$(CYAN)Generating IPC coverage report...$(RESET)"
 	@mkdir -p $(COVERAGE_DIR)
-	@$(GOTEST) -race -coverprofile=$(COVERAGE_DIR)/ipc.out -covermode=atomic ./pkg/ipc/...
+	@$(GOTEST) -race -timeout=$(RACE_TEST_TIMEOUT) -coverprofile=$(COVERAGE_DIR)/ipc.out -covermode=atomic ./pkg/ipc/...
 	@$(GO) tool cover -html=$(COVERAGE_DIR)/ipc.out -o $(COVERAGE_DIR)/ipc.html
 	@$(GO) tool cover -func=$(COVERAGE_DIR)/ipc.out | tail -1
 	@echo "$(GREEN)Coverage report: $(COVERAGE_DIR)/ipc.html$(RESET)"
@@ -958,7 +963,7 @@ coverage-ipc:
 coverage-keyboard:
 	@echo "$(CYAN)Generating keyboard coverage report...$(RESET)"
 	@mkdir -p $(COVERAGE_DIR)
-	@$(GOTEST) -race -coverprofile=$(COVERAGE_DIR)/keyboard.out -covermode=atomic ./pkg/keyboard/...
+	@$(GOTEST) -race -timeout=$(RACE_TEST_TIMEOUT) -coverprofile=$(COVERAGE_DIR)/keyboard.out -covermode=atomic ./pkg/keyboard/...
 	@$(GO) tool cover -html=$(COVERAGE_DIR)/keyboard.out -o $(COVERAGE_DIR)/keyboard.html
 	@$(GO) tool cover -func=$(COVERAGE_DIR)/keyboard.out | tail -1
 	@echo "$(GREEN)Coverage report: $(COVERAGE_DIR)/keyboard.html$(RESET)"
@@ -968,7 +973,7 @@ coverage-keyboard:
 coverage-notify:
 	@echo "$(CYAN)Generating notification coverage report...$(RESET)"
 	@mkdir -p $(COVERAGE_DIR)
-	@$(GOTEST) -race -coverprofile=$(COVERAGE_DIR)/notify.out -covermode=atomic ./pkg/notify/...
+	@$(GOTEST) -race -timeout=$(RACE_TEST_TIMEOUT) -coverprofile=$(COVERAGE_DIR)/notify.out -covermode=atomic ./pkg/notify/...
 	@$(GO) tool cover -html=$(COVERAGE_DIR)/notify.out -o $(COVERAGE_DIR)/notify.html
 	@$(GO) tool cover -func=$(COVERAGE_DIR)/notify.out | tail -1
 	@echo "$(GREEN)Coverage report: $(COVERAGE_DIR)/notify.html$(RESET)"
@@ -978,7 +983,7 @@ coverage-notify:
 coverage-staticpw:
 	@echo "$(CYAN)Generating static password coverage report...$(RESET)"
 	@mkdir -p $(COVERAGE_DIR)
-	@$(GOTEST) -race -coverprofile=$(COVERAGE_DIR)/staticpw.out -covermode=atomic ./pkg/staticpw/...
+	@$(GOTEST) -race -timeout=$(RACE_TEST_TIMEOUT) -coverprofile=$(COVERAGE_DIR)/staticpw.out -covermode=atomic ./pkg/staticpw/...
 	@$(GO) tool cover -html=$(COVERAGE_DIR)/staticpw.out -o $(COVERAGE_DIR)/staticpw.html
 	@$(GO) tool cover -func=$(COVERAGE_DIR)/staticpw.out | tail -1
 	@echo "$(GREEN)Coverage report: $(COVERAGE_DIR)/staticpw.html$(RESET)"
@@ -988,7 +993,7 @@ coverage-staticpw:
 coverage-%:
 	@echo "$(CYAN)Generating coverage for pkg/$*...$(RESET)"
 	@mkdir -p $(COVERAGE_DIR)
-	@$(GOTEST) -race -coverprofile=$(COVERAGE_DIR)/$*.out -covermode=atomic ./pkg/$*/...
+	@$(GOTEST) -race -timeout=$(RACE_TEST_TIMEOUT) -coverprofile=$(COVERAGE_DIR)/$*.out -covermode=atomic ./pkg/$*/...
 	@$(GO) tool cover -html=$(COVERAGE_DIR)/$*.out -o $(COVERAGE_DIR)/$*-coverage.html
 	@$(GO) tool cover -func=$(COVERAGE_DIR)/$*.out | tail -1
 	@echo "$(GREEN)Coverage report: $(COVERAGE_DIR)/$*-coverage.html$(RESET)"
