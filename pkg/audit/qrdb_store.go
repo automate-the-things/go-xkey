@@ -86,6 +86,19 @@ type QRDBStore struct {
 	// refusals holds the refusals of touches that the limit kept out of
 	// pending, at most one for each request in it; see keepRefusal.
 	refusals []xkms.QRDBNodeAuditEvent
+	// pendingKeyUse counts the key-use decisions in pending. They have a
+	// limit of their own (also pendingLimit), so they never use up the room
+	// of the other events.
+	pendingKeyUse int
+
+	// keyUseMu guards keyUseHeld, the key-use decisions KeyUseSink could not
+	// write to the sink yet, and keyUseTried, which says that a write of the
+	// first of them failed.
+	keyUseMu    sync.Mutex
+	keyUseHeld  []xkms.QRDBNodeAuditEvent
+	keyUseTried bool
+	// keyUseDropped counts the held decisions dropped because too many waited.
+	keyUseDropped uint64
 }
 
 var _ Store = (*QRDBStore)(nil)
@@ -126,13 +139,27 @@ func (s *QRDBStore) KeepInMemory() {
 	defer s.mu.Unlock()
 	s.emitMu.Lock()
 	defer s.emitMu.Unlock()
-	for _, ev := range s.refusals {
-		if err := s.sink.Emit(context.Background(), ev); err != nil {
-			slog.Error("audit: the refusal of a touch is lost", "error", err)
-		}
+	if err := s.writeRefusals(); err != nil {
+		slog.Error("audit: the refusal of a touch is lost", "error", err)
 	}
+	s.endTracking()
+}
+
+// writeRefusals writes the kept refusals to the sink and returns the errors of
+// those it did not take. Callers hold emitMu.
+func (s *QRDBStore) writeRefusals() error {
+	var errs []error
+	for _, ev := range s.refusals {
+		errs = append(errs, s.sink.Emit(context.Background(), ev))
+	}
+	s.refusals = nil
+	return errors.Join(errs...)
+}
+
+// endTracking drops the replay copies. Callers hold emitMu.
+func (s *QRDBStore) endTracking() {
 	s.tracking = false
-	s.pending, s.refusals = nil, nil
+	s.pending, s.refusals, s.pendingKeyUse = nil, nil, 0
 }
 
 // emit writes ev to the sink and, while tracking, keeps it for replay. It
@@ -142,7 +169,7 @@ func (s *QRDBStore) KeepInMemory() {
 func (s *QRDBStore) emit(ev xkms.QRDBNodeAuditEvent) error {
 	s.emitMu.Lock()
 	defer s.emitMu.Unlock()
-	if s.tracking && len(s.pending) >= s.pendingLimit {
+	if s.tracking && len(s.pending)-s.pendingKeyUse >= s.pendingLimit {
 		s.keepRefusal(ev)
 		return ErrAuditPendingFull
 	}
@@ -240,11 +267,16 @@ func (s *QRDBStore) MoveTo(next xkms.QRDBNodeAuditLogger) error {
 	}
 	// Every pending event now sits in next, the store's persistent home.
 	s.emitMu.Lock()
-	s.tracking = false
-	s.pending, s.refusals = nil, nil
+	s.endTracking()
 	s.emitMu.Unlock()
 	old := s.sink
 	s.sink = next
+	// The limit that held back a key-use decision is gone.
+	s.keyUseMu.Lock()
+	defer s.keyUseMu.Unlock()
+	if err := s.flushKeyUse(); err != nil {
+		slog.Error("audit: key-use events stay in memory", "held", len(s.keyUseHeld), "error", err)
+	}
 	return old.Close()
 }
 
@@ -375,11 +407,12 @@ func (s *QRDBStore) VerifyChain(ctx context.Context) error {
 	return v.VerifyChain(ctx)
 }
 
-// Close closes the go-qrdb sink.
+// Close writes the key-use decisions and the refusals of touches still held,
+// and closes the go-qrdb sink. It returns the error of what it could not write.
 func (s *QRDBStore) Close() error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.sink.Close()
+	return s.closeSink()
 }
 
 // Log writes entry to the go-qrdb sink under the go-xkms write-failure

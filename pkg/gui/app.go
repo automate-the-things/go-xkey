@@ -100,11 +100,11 @@ func ParseFirmwareVersion(version string) uint32 {
 // App is the central Wails v2 application. It wires the config, services,
 // tray manager, and Wails lifecycle hooks together.
 // auditBarrierPrefix is where the audit records live in the barrier backend.
-const auditBarrierPrefix = "audit/"
+const auditBarrierPrefix = audit.BarrierPrefix
 
 // auditWriterLockFile, in the data dir, is the barrier audit sink's
 // exclusive writer lock.
-const auditWriterLockFile = "audit.lock"
+const auditWriterLockFile = audit.WriterLockFile
 
 // auditRingCapacity is the number of audit events held in process for
 // queries, both before the barrier opens and after.
@@ -1536,7 +1536,8 @@ func (a *App) initializeDataDir() error {
 // when the store already writes through one (a second data-dir open must
 // not replay the stored records into themselves). The sink holds the
 // writer lock dir/audit.lock for its lifetime, so a second xkey process on
-// the same data dir cannot append to the same chain.
+// the same data dir cannot append to the same chain. A command holds that lock
+// for one key-use event at a time, and the open waits for it.
 func (a *App) moveAuditStoreBehindBarrier(dir string, barrierBackend xkmssdk.StorageBackend) error {
 	if barrierBackend == nil {
 		a.log.Info("audit events kept in memory only: no barrier to encrypt them at rest")
@@ -1546,12 +1547,7 @@ func (a *App) moveAuditStoreBehindBarrier(dir string, barrierBackend xkmssdk.Sto
 	if a.auditStore.SealedAtRest() {
 		return nil
 	}
-	auditBE, err := xkmssdk.NewStoragePrefixBackend(barrierBackend, auditBarrierPrefix)
-	if err != nil {
-		return fmt.Errorf("scope the barrier backend for audit: %w", err)
-	}
-	sink, err := audit.OpenBarrierSink(context.Background(), auditBE, auditRingCapacity,
-		audit.WithWriterLock(filepath.Join(dir, auditWriterLockFile)))
+	sink, err := audit.OpenDataDirSink(context.Background(), barrierBackend, dir, auditRingCapacity)
 	if err != nil {
 		return fmt.Errorf("open the barrier audit sink: %w", err)
 	}
@@ -1836,6 +1832,10 @@ func (a *App) openLocalClient(ds xkmssdk.StorageBackend) (xkmssdk.Client, error)
 		Datastore:      ds,
 		DefaultBackend: "software",
 		BackendConfigs: backendConfigs,
+		// Key-use decisions are records of the app's own audit store. Until
+		// that store is open behind the barrier, and while it cannot be
+		// written, they stay in its bounded memory sink.
+		KeyUseAudit: a.auditStore.KeyUseSink(),
 	}); err != nil {
 		return nil, err
 	}

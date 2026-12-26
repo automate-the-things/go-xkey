@@ -155,9 +155,10 @@ the policy registry kept in the xKey data directory (shared with the GUI).`,
   # List policies with the number of objects bound to each
   xkey tpm policy list
 
-  # After a firmware update: check, then re-capture and re-approve
-  xkey tpm policy verify boot
-  xkey tpm policy update boot
+  # Before a firmware update: set the "next" branch from its signed CoRIM
+  xkey tpm policy create firmware --branch 'name=current;pcr=0,7' --branch 'name=next;pcr=0,7'
+  xkey tpm policy update firmware --branch next --reference-values bootloader-v2.corim
+  xkey tpm policy verify firmware
 
   # Make the policy the barrier's auto-unseal policy
   xkey tpm policy auto-unseal boot`,
@@ -183,6 +184,10 @@ by ";":
 LIST is comma-separated indices or ranges ("0,7" or "0-7"). Branches are
 tried in order when an object is used. --pcrs and --branch are mutually
 exclusive.
+
+A key or sealed object bound to a --pcrs policy cannot be used after the PCR
+values change, for example by a firmware update: it must be created or sealed
+again under a new policy.
 
 --hierarchy-auth is the TPM owner password when the owner hierarchy has one
 (it authorizes the policy's NV index).`,
@@ -224,22 +229,28 @@ var tpmPolicyGetCmd = &cobra.Command{
 // tpmPolicyUpdateCmd is `xkey tpm policy update`.
 var tpmPolicyUpdateCmd = &cobra.Command{
 	Use:   "update <name>",
-	Short: "Update the PCR values and re-approve the policy",
-	Long: `Update the policy's PCR values and re-approve it, for an intended change
-of platform state (a firmware or boot loader update). No key or sealed object
-is re-keyed; a revoked policy is approved again.
+	Short: "Re-approve the policy, or set a branch from a signed CoRIM",
+	Long: `Re-approve the policy, or update one branch's PCR values from a signed
+CoRIM, for an intended change of platform state (a firmware or boot loader
+update). No key or sealed object is re-keyed.
 
-Without --branch, every branch's PCR values are re-captured from the TPM,
-so the update runs after the change.
+Without --branch, the policy is re-approved as it is. A policy with a pcr
+condition is re-approved only from a signed CoRIM for a named branch, never
+from the current PCR values: without --branch such a policy is refused, and
+nothing changes.
 
 With --branch <name> and --reference-values, only the named branch is
 updated, to the PCR values the signed CoRIM predicts the platform will hold
 once the images it describes are booted, so the update runs before the
 change and the objects unseal unattended after it. The CoRIM must verify
-under the reference signer xkmsd is configured with. A policy with a
-"current" and a "next" branch approves the running image and the registered
+under the reference signer xkmsd is configured with; the local TPM of this
+host has none, so there the update is refused. A policy with a "current" and a "next" branch approves the running image and the registered
 one at once: update "next" before the change, and both images unseal.`,
-	Example: `  xkey tpm policy update boot
+	Example: `  # A policy without a pcr condition is re-approved by name
+  xkey tpm policy update pin-only
+
+  # A policy with a "current" and a "next" branch, and the update of "next"
+  xkey tpm policy create boot --branch 'name=current;pcr=0,7' --branch 'name=next;pcr=0,7'
   xkey tpm policy update boot --branch next --reference-values bootloader-v2.corim`,
 	Args: cobra.ExactArgs(1),
 	RunE: runTPMPolicyUpdate,
@@ -363,6 +374,13 @@ func writeTPMPolicyOutput(out io.Writer, v any, text func(io.Writer) error) erro
 	return text(out)
 }
 
+// tpmPolicyPCRWarning tells the operator, on stderr, what a change of the
+// measured boot state does to the objects of a policy made with --pcrs.
+const tpmPolicyPCRWarning = `Warning: a key or sealed object bound to TPM policy %q cannot be used after
+these PCR values change, for example by a firmware update. It must then be
+created or sealed again under a new policy.
+`
+
 func runTPMPolicyCreate(cmd *cobra.Command, args []string) error {
 	var pcrs []uint
 	if tpmPolicyPCRs != "" {
@@ -382,6 +400,10 @@ func runTPMPolicyCreate(cmd *cobra.Command, args []string) error {
 		p, err := s.svc.CreatePolicy(args[0], tpmPolicyDescription, branches, markOnCreate, tpmCfg.hierarchyAuth)
 		if err != nil {
 			return err
+		}
+		if tpmPolicyPCRs != "" {
+			// The policy exists now: a closed stderr does not fail the command.
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), tpmPolicyPCRWarning, p.Name)
 		}
 		if tpmPolicyAutoUnseal && s.local != nil {
 			if err := enableLocalAutoUnseal(cmd, s.local, p.Name); err != nil {

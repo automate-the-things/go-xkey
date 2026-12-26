@@ -32,6 +32,7 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/config"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
+	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
 // isolateUnifiedConfig points the unified xkey config at an empty temporary
@@ -133,6 +134,27 @@ func startKeyStoreApp(t *testing.T, store xkms.StorageBackend) *App {
 	app.initializeAuthenticator()
 	require.NotNil(t, app.authenticatorInstance)
 	return app
+}
+
+// The key store's service lets its keys be used: go-xkms refuses each key use
+// of a service that has no key-use audit sink.
+func TestApp_InitLocalKeyStore_LetsKeysBeUsed(t *testing.T) {
+	isolateUnifiedConfig(t)
+	resetPIVManager(t)
+	t.Cleanup(xkms.Reset)
+	newLifecycleApp(t).initLocalKeyStore(xkms.NewStorageMemory())
+	service, err := xkms.Get()
+	require.NoError(t, err)
+	_, err = service.GenerateKey(t.Context(), &transport.GenerateKeyRequest{
+		Backend: "software", KeyID: "audited", Algorithm: "ecdsa", Curve: "P-256",
+	})
+	require.NoError(t, err)
+
+	_, err = service.Sign(t.Context(), &transport.SignRequest{
+		Backend: "software", KeyID: "audited", Data: []byte("data"),
+	})
+
+	require.NoError(t, err)
 }
 
 // A software passkey registered while the barrier backs the key store still

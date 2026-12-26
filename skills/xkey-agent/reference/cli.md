@@ -2955,7 +2955,7 @@ Usage: `xkey tpm policy revoke <name>`
 
 ## xkey tpm policy update
 
-Update the PCR values and re-approve the policy
+Re-approve the policy, or set a branch from a signed CoRIM
 
 Usage: `xkey tpm policy update <name> [flags]`
 

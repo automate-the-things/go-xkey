@@ -2175,7 +2175,9 @@ func createFIDO2SoftwareKeyBackend(cfg *FIDO2Config, logger *slog.Logger) (keyba
 		return nil, errors.Join(ErrFIDO2BackendCreationFailed, err)
 	}
 
-	return keybackend.NewBackendAdapter(backend, xkms.BackendTypeSoftware), nil
+	// Keys in memory have no audit store beside them.
+	keys := keyUseRecorder{sink: logKeyUse(logger), backend: "software"}.provider(backend)
+	return keybackend.NewBackendAdapter(keys, xkms.BackendTypeSoftware), nil
 }
 
 // createFIDO2XKMSSoftwareKeyBackend initializes the xkms service and creates
@@ -2191,15 +2193,22 @@ func createFIDO2SoftwareKeyBackend(cfg *FIDO2Config, logger *slog.Logger) (keyba
 // FIDO2 credential store's barrier path) and every other barrier-aware CLI
 // command (oath, backup, device oath-sync) share.
 func createFIDO2XKMSSoftwareKeyBackend(cfg *FIDO2Config, logger *slog.Logger) (keybackend.FIDO2KeyBackend, error) {
-	keyStorage, err := openFIDO2BarrierKeyStorage(cfg, fido2BarrierSoftwareKeyPrefix)
+	barrier, err := openFIDO2Barrier(cfg)
+	if err != nil {
+		return nil, err
+	}
+	keyStorage, err := fido2BarrierKeyStorage(barrier, fido2BarrierSoftwareKeyPrefix)
 	if err != nil {
 		return nil, err
 	}
 
+	// The audit store is in the barrier that holds the keys.
+	keyUse := audit.NewSharedKeyUseSink(barrier, cfg.barrierStoreDir, logger)
 	xkms.Reset()
 	if err := xkms.AutoInitialize(&xkms.AutoConfig{
 		Datastore:      keyStorage,
 		DefaultBackend: "software",
+		KeyUseAudit:    keyUse,
 	}); err != nil {
 		return nil, errors.Join(ErrFIDO2BackendCreationFailed, err)
 	}
@@ -2209,7 +2218,8 @@ func createFIDO2XKMSSoftwareKeyBackend(cfg *FIDO2Config, logger *slog.Logger) (k
 		return nil, errors.Join(ErrFIDO2BackendCreationFailed, err)
 	}
 
-	adapter := keybackend.NewBackendAdapter(swBackend.KeyProvider(), xkms.BackendTypeSoftware)
+	keys := keyUseRecorder{sink: keyUse, backend: "software"}.provider(swBackend.KeyProvider())
+	adapter := keybackend.NewBackendAdapter(keys, xkms.BackendTypeSoftware)
 	adapter.SetLogger(logger)
 
 	logger.Info("xkms software key backend initialized over the barrier-backed datastore")
@@ -2217,15 +2227,11 @@ func createFIDO2XKMSSoftwareKeyBackend(cfg *FIDO2Config, logger *slog.Logger) (k
 	return adapter, nil
 }
 
-// openFIDO2BarrierKeyStorage returns the barrier openFIDO2Barrier opens,
-// namespaced by prefix. Both key backends that keep keys behind the barrier
-// use it, so they fail with the same errors.
-func openFIDO2BarrierKeyStorage(cfg *FIDO2Config, prefix string) (xkms.StorageBackend, error) {
-	barrierBackend, err := openFIDO2Barrier(cfg)
-	if err != nil {
-		return nil, err
-	}
-	keyStorage, err := xkms.NewStoragePrefixBackend(barrierBackend, prefix)
+// fido2BarrierKeyStorage returns barrier namespaced by prefix. Both key
+// backends that keep keys behind the barrier use it, so they fail with the
+// same errors.
+func fido2BarrierKeyStorage(barrier xkms.StorageBackend, prefix string) (xkms.StorageBackend, error) {
+	keyStorage, err := xkms.NewStoragePrefixBackend(barrier, prefix)
 	if err != nil {
 		return nil, errors.Join(ErrFIDO2BackendCreationFailed, err)
 	}
@@ -2237,7 +2243,11 @@ func openFIDO2BarrierKeyStorage(cfg *FIDO2Config, prefix string) (xkms.StorageBa
 // process, and memory with every other storage type.
 func openFIDO2TPMKeyStorage(cfg *FIDO2Config) (xkms.StorageBackend, error) {
 	if cfg.StorageType == FIDO2StorageTypeBarrier {
-		return openFIDO2BarrierKeyStorage(cfg, fido2BarrierTPMKeyPrefix)
+		barrier, err := openFIDO2Barrier(cfg)
+		if err != nil {
+			return nil, err
+		}
+		return fido2BarrierKeyStorage(barrier, fido2BarrierTPMKeyPrefix)
 	}
 	memStorage, err := xkms.NewMemoryBackend()
 	if err != nil {
