@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import GradientHeader from '$lib/components/GradientHeader.svelte';
   import ViewToolbar from '$lib/components/ViewToolbar.svelte';
   import Card from '$lib/components/Card.svelte';
@@ -20,6 +20,7 @@
   } from '$lib/utils/icons';
   import {
     appState, pivBackend, setPIVBackend, newPIVChoiceRequest, isLatestPIVChoiceRequest,
+    pendingPIVChoices, trackPIVChoice,
   } from '$lib/stores/app';
   import { addNotification } from '$lib/stores/notifications';
   import { formatDateTime, formatFingerprint } from '$lib/utils/format';
@@ -109,9 +110,6 @@
     actionSlot = null;
   }
 
-  /** Choices of a backend that the service has not answered yet. */
-  let pendingChoices = 0;
-
   /**
    * Makes the slots unknown: nothing acts on them until they are read again,
    * and the answer of a load that still runs is not shown.
@@ -126,7 +124,7 @@
     const request = forgetSlots();
     // The slots can be those of either backend now. The end of the last choice
     // loads them.
-    if (pendingChoices > 0) return;
+    if (choicePending) return;
     if (isWailsAvailable()) {
       const { result: backendSlots, error } = await callBackendWithError<BackendPIVSlot[]>('PIVService', 'GetSlots');
       if (request !== slotsRequest) return;
@@ -167,6 +165,15 @@
     slotsKnown = true;
   }
 
+  /** Whether the service has not answered a choice, of this page or an older one. */
+  let choicePending = false;
+  onDestroy(pendingPIVChoices.subscribe((count) => {
+    const wasPending = choicePending;
+    choicePending = count > 0;
+    if (choicePending) forgetSlots();
+    else if (wasPending) loadSlots();
+  }));
+
   onMount(async () => {
     // Show the choice that the service keeps, and do not make it again: a
     // choice takes the token that is connected now. Only the user chooses.
@@ -185,19 +192,18 @@
   async function handleBackendChange(e: CustomEvent<string>): Promise<void> {
     const backend = e.detail;
     if (!backend) return;
-    const request = newPIVChoiceRequest();
-    pendingChoices++;
-    forgetSlots();
-    const { ok } = await callBackendVoidWithError('PIVService', 'SetBackend', backend);
-    if (ok && isLatestPIVChoiceRequest(request)) {
-      setPIVBackend(backend);
-    } else {
-      // The call failed, or another one ran at the same time: ask which holds.
-      if (!ok) addNotification('error', 'Failed to choose the PIV backend');
-      await showServiceChoice();
-    }
-    pendingChoices--;
-    loadSlots();
+    // The end of the last choice loads the slots of the page that is open then.
+    await trackPIVChoice(async () => {
+      const request = newPIVChoiceRequest();
+      const { ok } = await callBackendVoidWithError('PIVService', 'SetBackend', backend);
+      if (ok && isLatestPIVChoiceRequest(request)) {
+        setPIVBackend(backend);
+      } else {
+        // The call failed, or another one ran at the same time: ask which holds.
+        if (!ok) addNotification('error', 'Failed to choose the PIV backend');
+        await showServiceChoice();
+      }
+    });
   }
 
   /**
