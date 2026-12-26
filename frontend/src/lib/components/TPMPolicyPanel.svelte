@@ -159,9 +159,27 @@
       return;
     }
     addNotification('success', method === 'UpdatePolicy'
-      ? `Policy "${name}" re-captured and re-approved`
+      ? `Policy "${name}" re-approved`
       : `Policy "${name}" revoked`);
     await load();
+  }
+
+  /** hasPCRCondition reports whether any branch of policy has a pcr condition. */
+  function hasPCRCondition(policy: TPMPolicyInfo): boolean {
+    return (policy.branches ?? []).some((b) => (b.conditions ?? []).some((c) => c.type === 'pcr'));
+  }
+
+  /**
+   * updatePolicy re-approves policy by name. A policy with a pcr condition is
+   * always refused that way: it is updated from a signed CoRIM for one branch,
+   * which the details dialog takes.
+   */
+  async function updatePolicy(policy: TPMPolicyInfo): Promise<void> {
+    if (hasPCRCondition(policy)) {
+      await openDetails(policy.name);
+      return;
+    }
+    await changePolicy('UpdatePolicy', policy.name);
   }
 
   async function verify(name: string): Promise<void> {
@@ -348,9 +366,10 @@
     <p class="text-body-small description">
       A named policy is one or more branches, each requiring all of its conditions: the live values of
       selected PCRs, the object's password, or the TPM locality. It is approved by a TPM-resident authority,
-      and keys and sealed data bound to it open only while a branch holds. After an intended change (a
-      firmware update), <em>Update</em> re-captures and re-approves it without re-keying anything. Before an
-      update, a policy's details can instead set one branch to the values a signed CoRIM predicts.
+      and keys and sealed data bound to it open only while a branch holds. <em>Update</em> re-approves a
+      policy with no PCR condition without re-keying anything. A policy with a PCR condition is re-approved
+      only from a signed CoRIM: before an intended change (a firmware update), set one of its branches, in
+      the policy's details, to the values the CoRIM predicts.
     </p>
 
     {#if loading}
@@ -407,7 +426,7 @@
                 {#if !policy.builtin}
                   <Button size="sm" variant="text" on:click={() => openDescribe(policy)}>Describe</Button>
                   <Button size="sm" variant="text" loading={busy === `verify:${policy.name}`} on:click={() => verify(policy.name)}>Verify</Button>
-                  <Button size="sm" variant="text" loading={busy === `UpdatePolicy:${policy.name}`} on:click={() => changePolicy('UpdatePolicy', policy.name)}>Update</Button>
+                  <Button size="sm" variant="text" loading={busy === `UpdatePolicy:${policy.name}`} on:click={() => updatePolicy(policy)}>Update</Button>
                   <Button size="sm" variant="text" loading={busy === `RevokePolicy:${policy.name}`} disabled={!policy.approved} on:click={() => changePolicy('RevokePolicy', policy.name)}>Revoke</Button>
                   <Button size="sm" variant="text" icon={mdiDelete} on:click={() => openDelete(policy.name)}>Delete</Button>
                 {/if}

@@ -16,12 +16,21 @@ const boot = {
   auto_unseal: false, object_count: 2, index: 0x01500000,
 };
 
-function installMock(mode: 'local' | 'server', policies = [platform, boot]) {
+const pinOnly = {
+  name: 'pin-only', builtin: false, description: 'password only', approved: true,
+  branches: [{ name: 'branch-1', conditions: [{ type: 'auth_value' }], approved: true }],
+  auto_unseal: false, object_count: 0, index: 0x01500001,
+};
+
+function installMock(mode: 'local' | 'server', policies: unknown[] = [platform, boot]) {
   const tpm = {
     GetStatus: vi.fn().mockResolvedValue({ available: true, mode, scope: mode === 'local' ? 'system' : '' }),
     ListPolicies: vi.fn().mockResolvedValue(policies),
     CreatePolicy: vi.fn().mockResolvedValue({ ...boot, name: 'new' }),
-    UpdatePolicy: vi.fn().mockResolvedValue(boot),
+    // As the backend: a policy with a pcr condition is refused by name.
+    UpdatePolicy: vi.fn((name: string) => (name === pinOnly.name
+      ? Promise.resolve(pinOnly)
+      : Promise.reject(new Error(`tpm_policy: policy "${name}" is re-approved only from a signed CoRIM for a named branch`)))),
     UpdateBranch: vi.fn().mockResolvedValue(boot),
     RevokePolicy: vi.fn().mockResolvedValue({ ...boot, approved: false }),
     VerifyPolicy: vi.fn().mockResolvedValue({
@@ -58,10 +67,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function renderLoaded(mode: 'local' | 'server' = 'local') {
-  const mocks = installMock(mode);
+async function renderLoaded(mode: 'local' | 'server' = 'local', policies: { name: string }[] = [platform, boot]) {
+  const mocks = installMock(mode, policies);
   const view = render(TPMPolicyPanel);
-  await waitFor(() => expect(view.getByTestId('policy-row-boot')).toBeInTheDocument());
+  await waitFor(() => {
+    for (const p of policies) expect(view.getByTestId(`policy-row-${p.name}`)).toBeInTheDocument();
+  });
   return { ...mocks, view };
 }
 
@@ -201,21 +212,31 @@ describe('TPMPolicyPanel', () => {
     await waitFor(() => expect(view.getByTestId('policy-objects')).toHaveTextContent('key/signer'));
   });
 
-  it('updates and revokes a policy', async () => {
+  it('opens the details with the CoRIM picker to update a policy with a pcr condition', async () => {
     const { tpm, view } = await renderLoaded();
+    await fireEvent.click(within(view.getByTestId('policy-row-boot')).getByText('Update'));
+    const detailsView = await waitFor(() => view.getByTestId('policy-details'));
+    expect(tpm.GetPolicy).toHaveBeenCalledWith('boot');
+    expect(within(detailsView).getByLabelText('Reference values for branch current')).toHaveAttribute('type', 'file');
+    expect(tpm.UpdatePolicy).not.toHaveBeenCalled();
+  });
+
+  it('updates a policy without a pcr condition by name, and revokes it', async () => {
+    const { tpm, view } = await renderLoaded('local', [platform, pinOnly]);
     // The reload after Update returns a description the first list did not
     // have, so the row below can only show it if the list was reloaded.
-    tpm.ListPolicies.mockResolvedValueOnce([platform, { ...boot, description: 'firmware, Secure Boot and kernel' }]);
-    const row = view.getByTestId('policy-row-boot');
+    tpm.ListPolicies.mockResolvedValueOnce([platform, { ...pinOnly, description: 'password of the operator' }]);
+    const row = view.getByTestId('policy-row-pin-only');
     await fireEvent.click(within(row).getByText('Update'));
-    await waitFor(() => expect(tpm.UpdatePolicy).toHaveBeenCalledWith('boot'));
+    await waitFor(() => expect(tpm.UpdatePolicy).toHaveBeenCalledWith('pin-only'));
+    expect(tpm.GetPolicy).not.toHaveBeenCalled();
     const reloaded = await waitFor(() => {
-      const r = view.getByTestId('policy-row-boot');
-      expect(r).toHaveTextContent('firmware, Secure Boot and kernel');
+      const r = view.getByTestId('policy-row-pin-only');
+      expect(r).toHaveTextContent('password of the operator');
       return r;
     });
     await fireEvent.click(within(reloaded).getByText('Revoke'));
-    await waitFor(() => expect(tpm.RevokePolicy).toHaveBeenCalledWith('boot'));
+    await waitFor(() => expect(tpm.RevokePolicy).toHaveBeenCalledWith('pin-only'));
   });
 
   it('enables local barrier auto-unseal by sealing the barrier password under the policy', async () => {

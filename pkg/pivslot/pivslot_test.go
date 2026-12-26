@@ -166,6 +166,7 @@ func use(t *testing.T, backend *fakeBackend) {
 	require.NoError(t, xkms.ServiceInitialize(&xkms.ServiceConfig{
 		Backends:       map[string]xkms.ServiceBackend{testBackend: backend},
 		DefaultBackend: testBackend,
+		KeyUseAudit:    xkms.NewQRDBAuditRingBuffer(16),
 	}))
 }
 
