@@ -60,7 +60,8 @@ then use "xkey device relay" for later sessions when BLE is not available.
 TCP is off by default: the relay refuses to start, binding nothing, unless
 the config key phone.tcp_transport_enabled or the flag --enable-tcp enables
 it. An enterprise policy that sets lock_phone_transport_policy without
-phone_allow_tcp_transport refuses it even then.
+phone_allow_tcp_transport refuses it even then, and so does a sealed policy
+that cannot be verified: supply the SO PIN on a sealed host.
 
 It binds to loopback (127.0.0.1) by default. Reachable from the network is
 an explicit choice: pass --listen with a non-loopback address (for example
@@ -127,7 +128,12 @@ func runDeviceRelay(cmd *cobra.Command, args []string) (runErr error) {
 	// Resolved before anything else touches the network: an SO PIN that
 	// fails to verify a sealed policy must refuse the whole session, not
 	// just the sync methods it happens to govern (go-xkms#1306).
+	// Without an SO PIN a sealed policy comes back as nil, and
+	// ResolveTCPTransport refuses the opt-in.
 	policy, err := resolvePairingPolicy(cmd, unifiedConfigOrDefault(), logger)
+	if errors.Is(err, xkeyconfig.ErrPolicyUnverifiable) {
+		return &xkeyconfig.TCPTransportPolicyUnverifiedError{Cause: err}
+	}
 	if err != nil {
 		return err
 	}
