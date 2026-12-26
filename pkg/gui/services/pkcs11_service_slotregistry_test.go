@@ -531,6 +531,109 @@ func TestPKCS11Service_UnregisterModule_ConfigUnreadable(t *testing.T) {
 	assert.Len(t, registry.List(), 1)
 }
 
+// backendConfigWrites are the changes that save the backends of the unified
+// config. Each works on a file that has the pkcs11 backend "mod-1".
+var backendConfigWrites = []struct {
+	name    string
+	write   func(*AdminService, *PKCS11Service) error
+	loadErr error
+	saved   func(*config.Config) bool
+}{
+	{
+		name:    "rename a backend",
+		write:   func(admin *AdminService, _ *PKCS11Service) error { return admin.RenameBackend("mod-1", "Renamed") },
+		loadErr: ErrAdminConfigLoadFailed,
+		saved: func(cfg *config.Config) bool {
+			backend := findLocalBackend(cfg, "mod-1")
+			return backend != nil && backend.Name == "Renamed"
+		},
+	},
+	{
+		name: "configure a backend",
+		write: func(admin *AdminService, _ *PKCS11Service) error {
+			return admin.ConfigureBackend("tpm2", map[string]string{"id": "tpm-1", "name": "TPM One", "device": "/dev/mock-tpm"})
+		},
+		loadErr: ErrAdminConfigLoadFailed,
+		saved:   func(cfg *config.Config) bool { return findLocalBackend(cfg, "tpm-1") != nil },
+	},
+	{
+		name: "persist a module",
+		write: func(_ *AdminService, pkcs11 *PKCS11Service) error {
+			return pkcs11.persistModule("mod-2", "/mock/other.so", "Other")
+		},
+		loadErr: ErrPKCS11ConfigPersistFailed,
+		saved:   func(cfg *config.Config) bool { return findLocalBackend(cfg, "mod-2") != nil },
+	},
+	{
+		name:    "remove a module",
+		write:   func(_ *AdminService, pkcs11 *PKCS11Service) error { return pkcs11.UnregisterModule("mod-1") },
+		loadErr: ErrPKCS11ConfigPersistFailed,
+		saved:   func(cfg *config.Config) bool { return findLocalBackend(cfg, "mod-1") == nil },
+	},
+}
+
+// newBackendConfigWriters returns the services that backendConfigWrites use,
+// over a config file seeded by seedConfigUnderEnvironment.
+func newBackendConfigWriters(t *testing.T) (*AdminService, *PKCS11Service) {
+	t.Helper()
+	svc, registry, _ := newStatefulModuleService(t, mockToken(0, "A"))
+	configureModule(t, registry, "mod-1", mockLibraryPath)
+	seedConfigUnderEnvironment(t)
+	cfg, err := config.LoadForEdit()
+	require.NoError(t, err)
+	cfg.Backends.Local = append(cfg.Backends.Local, config.LocalBackendConfig{
+		ID: "mod-1", Category: "pkcs11", Name: "mod-1",
+		PKCS11: &config.PKCS11BackendConfig{LibraryPath: mockLibraryPath},
+	})
+	require.NoError(t, config.Save(cfg))
+
+	admin := NewAdminService()
+	admin.SetBackendRegistry(registry)
+	return admin, svc
+}
+
+// TestBackendConfig_DoesNotSaveEnvironment verifies that a value the
+// environment sets for one run does not get into the config file when a change
+// of the backends saves it, and that a value of the file stays as it is.
+func TestBackendConfig_DoesNotSaveEnvironment(t *testing.T) {
+	for _, tt := range backendConfigWrites {
+		t.Run(tt.name, func(t *testing.T) {
+			admin, pkcs11 := newBackendConfigWriters(t)
+
+			require.NoError(t, tt.write(admin, pkcs11))
+
+			cfg, err := config.LoadForEdit()
+			require.NoError(t, err)
+			require.True(t, tt.saved(cfg), "the change must have been saved")
+			saved := readSavedConfigValues(t)
+			assert.False(t, saved.Phone.TCPTransportEnabled,
+				"the opt-in of the environment must not be saved")
+			assert.Equal(t, "warn", saved.Log.Level, "the file keeps its own value")
+		})
+	}
+}
+
+// TestBackendConfig_UnreadableFileStays verifies that a change of the backends
+// returns the load error, and leaves the file alone, when the config cannot be
+// loaded.
+func TestBackendConfig_UnreadableFileStays(t *testing.T) {
+	broken := []byte("not: [valid yaml")
+	for _, tt := range backendConfigWrites {
+		t.Run(tt.name, func(t *testing.T) {
+			admin, pkcs11 := newBackendConfigWriters(t)
+			require.NoError(t, os.WriteFile(config.ConfigPath(), broken, 0o600))
+
+			err := tt.write(admin, pkcs11)
+
+			require.ErrorIs(t, err, tt.loadErr)
+			require.ErrorIs(t, err, config.ErrConfigLoadFailed)
+			after, readErr := os.ReadFile(config.ConfigPath())
+			require.NoError(t, readErr)
+			assert.Equal(t, broken, after)
+		})
+	}
+}
+
 // TestPKCS11Service_UnregisterModule_EmptyID checks that an empty ID is
 // refused before it can match entries that record no module ID.
 func TestPKCS11Service_UnregisterModule_EmptyID(t *testing.T) {
