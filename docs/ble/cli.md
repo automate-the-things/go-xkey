@@ -23,7 +23,7 @@ files. Most have a matching `//go:build !ble` stub: `device attest`,
 one untagged `*_flags.go` file, so the flag sets cannot drift. The stub
 keeps the same `Use` and flags, tells the reader to build with
 `-tags ble` in its long help, and returns `ErrDeviceBLEUnavailable`
-(`device.go:37`) from `RunE` (`device_pair_stub.go` and siblings).
+(`device.go:38`) from `RunE` (`device_pair_stub.go` and siblings).
 
 `device attest-device` (`device_attest_device.go`) and
 `device enroll-phone` (`device_enroll_phone.go`) are `ble`-only and have

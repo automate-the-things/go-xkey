@@ -110,11 +110,11 @@ line, because only these four are declared on `xkeyconfig.FIDO2Config`
 `--pin`, `--interactive`, `--notify*`, `--cdp*`, the phone and password
 settings, …) is CLI-only. `buildFIDO2Config`
 (`cmd/xkey/cmd/fido2.go`) resolves the four in flag-beats-
-environment-beats-config-file order. The config file here is the desktop
-app's, `~/.config/xkey/xkey.yaml`, else `/etc/xkey/xkey.yaml`, which
-`buildFIDO2Config` reads through `xkeyconfig.Load()`; it is not the file the
-rest of the CLI reads, so `--config`, `$XKEY_HOME/config.yaml` and
-`~/.xkey/config.yaml` do not set these four:
+environment-beats-config-file order. The config file here is the `--config`
+file or, without that flag, the desktop app's, `~/.config/xkey/xkey.yaml`, else
+`/etc/xkey/xkey.yaml` (`selectedConfig`). `$XKEY_HOME/config.yaml` and
+`~/.xkey/config.yaml` do not set these four. A config file that cannot be
+loaded stops the command:
 
 | Flag | Config key | Environment variable |
 |---|---|---|
@@ -279,7 +279,8 @@ change the other.
 Provisions or rotates the device's FIDO2 attestation identity through the
 xkms enterprise CA: the device generates an attestation key on-device, the
 command submits the resulting CSR, and the issued chain is installed back
-onto the device. This is SO-gated — it prompts for the SO PIN — and, like
+onto the device. This is SO-gated — it reads the SO PIN from standard input
+with `--so-pin-stdin`, else from `XKEY_SO_PIN`, else from a prompt — and, like
 `init-token`/`change-so-pin`, refuses while the daemon is running.
 
 | Flag | Default | Notes |
@@ -289,6 +290,7 @@ onto the device. This is SO-gated — it prompts for the SO PIN — and, like
 | `--validity-days` | `0` | certificate validity in days (default: the CA's own default) |
 | `--socket` | `""` | FIDO2 daemon IPC socket path used for the liveness check (default: auto-detect) |
 | `--tls-ca` | `""` | CA bundle used to verify TLS transports to xkmsd |
+| `--so-pin-stdin` | `false` | read the SO PIN from standard input |
 
 ```
 xkey fido2 provision-attestation
@@ -297,9 +299,10 @@ xkey fido2 provision-attestation --rotate
 ```
 
 Leave `fido2.attestation` at `packed`, its default (start the daemon with
-`--attestation packed`, set `XKEY_FIDO2_ATTESTATION=packed`, or set it in
-`~/.config/xkey/xkey.yaml`, else `/etc/xkey/xkey.yaml`; `--config` and the
-home's `config.yaml` do not set it) so the daemon presents the installed
+`--attestation packed`, set `XKEY_FIDO2_ATTESTATION=packed`, or set it in the
+`--config` file or, without that flag, in `~/.config/xkey/xkey.yaml`, else
+`/etc/xkey/xkey.yaml`; the home's `config.yaml` does not set it) so the daemon
+presents the installed
 identity once provisioning finishes; the command reports when that setting
 would leave it unused.
 

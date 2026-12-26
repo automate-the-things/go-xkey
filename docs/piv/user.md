@@ -99,6 +99,10 @@ exception: it prints the error as its `Storage Status` line and exits 0.
 xkey piv --backend pkcs11 --pkcs11-token <label> list
 ```
 
+In the desktop app, the PIV view works with the token you chose there. If
+another token is connected, the app refuses the operation and names both
+tokens. Connect the chosen token, or choose the connected one.
+
 ## Log in with a PIV certificate instead of WebAuthn
 
 ```

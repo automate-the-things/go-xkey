@@ -244,17 +244,17 @@ Add to **`auth.go`**:
 |----------|-----------|-------------|
 | `wailsWindowRuntime` in `app.go` | The only `wailsruntime` calls in `app.go` | Web-mode `windowRuntime` |
 | `App.EmitEvent` | `a.ui.EventsEmit` | Through `windowRuntime` |
-| `app.go:3246`, `:3251`, `:3278` | `a.ui.EventsEmit` inside injected emitter callbacks | Already callback-injected |
-| `app.go:3374`, `:3377` | `a.ui.EventsEmit` for auto-unseal events | Through `windowRuntime` |
-| `app.go:3594` | `a.ui.EventsEmit` for `password:expired` | Through `windowRuntime` |
+| `app.go:3672`, `:3677`, `:3704` | `a.ui.EventsEmit` inside injected emitter callbacks | Already callback-injected |
+| `app.go:3836`, `:3839` | `a.ui.EventsEmit` for auto-unseal events | Through `windowRuntime` |
+| `app.go:4152` | `a.ui.EventsEmit` for `password:expired` | Through `windowRuntime` |
 | `App.Quit` | `a.ui.EventsEmit` for `app:shutting_down` | Through `windowRuntime` |
-| `app.go:3152` | `a.ui.WindowHide` | No-op in web mode |
+| `app.go:3578` | `a.ui.WindowHide` | No-op in web mode |
 | `App.ShowWindow` | `a.ui.WindowUnminimise/Show/Center/SetAlwaysOnTop` | No-op in web mode |
 | `App.HideWindow` | `a.ui.WindowHide` | No-op in web mode |
-| `app_service.go:763`, `:788` | `SaveFileDialog` | `FileDialogProvider` |
+| `app_service.go:767`, `:792` | `SaveFileDialog` | `FileDialogProvider` |
 | `key_service.go:750` / `:763` | `OpenFileDialog` / `SaveFileDialog` | `FileDialogProvider` |
-| `oidc_service.go:2196` | `OpenFileDialog` | `FileDialogProvider` |
-| `staticpw_service.go:1367` / `:1381`, `:1654` | `SaveFileDialog` / `OpenFileDialog` | `FileDialogProvider` |
+| `oidc_service.go:2744` | `OpenFileDialog` | `FileDialogProvider` |
+| `staticpw_service.go:1392` / `:1406`, `:1689` | `SaveFileDialog` / `OpenFileDialog` | `FileDialogProvider` |
 | `trust_service.go:376` | `OpenFileDialog` | `FileDialogProvider` |
 
 `tpm_service.go` calls no Wails file dialog.

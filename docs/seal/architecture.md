@@ -220,7 +220,9 @@ LUKS passphrase, a password master key) to a chosen backend through the SDK
 client — the connected server's, or the embedded local one — and persists
 each as an individual `{id}.sealed.json` file (in `<data dir>/sealed/`,
 mode `0600`, or through the barrier once it is
-open) that records its own `backend_id`. A blob's protection is:
+open) that records its own `backend_id`. The sealed passphrase of the LUKS
+volume is the exception: it stays in `sealed/` of the app's config directory,
+because it is read before the volume is mounted. A blob's protection is:
 
 - a **TPM policy** (tpm2 backend only): none, the built-in `platform`
   policy (the default), or a named policy — the TPM enforces it on every
@@ -244,7 +246,10 @@ volume: `Enable(passphrase, tpmPolicy, backend)` seals the volume
 passphrase (the wizard uses the built-in `platform` policy);
 `TryAutoUnseal()` (called at GUI startup) retrieves and uses it; `Reseal()`
 re-seals under the same policy, which for the platform policy re-binds it to
-the current platform PCR. The first-run setup wizard wires all of this
+the current platform PCR. Before the mount the embedded key store is in memory
+only, because the stored one is on the volume. A passphrase sealed by the
+`software` backend, or under a named TPM policy, therefore cannot be unsealed at
+startup, and the app asks for it. The first-run setup wizard wires all of this
 together; see [setup-wizard/](../setup-wizard/).
 
 ## Transport surface

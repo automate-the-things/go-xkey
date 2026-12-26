@@ -40,7 +40,7 @@ every command group that talks to xkmsd (`platform-store`, `password`, `ssh`,
 
 The chain also reads the `xkmsd_url` key of the CLI's global viper
 (`cmd/xkey/cmd/xkmsd_client.go:330`), but that key is bound only to `--xkmsd-url`
-(`cmd/xkey/cmd/root.go:250`), so a config file cannot set it: `xkmsd_url` in
+(`cmd/xkey/cmd/root.go:251`), so a config file cannot set it: `xkmsd_url` in
 `config.yaml` has no effect. Name the server in a config file with
 `xkmsd.address`.
 
@@ -137,6 +137,10 @@ xkey platform-store reseal --all
 | Flag | Description |
 |------|-------------|
 | `--all` | Reseal all secrets at once |
+
+`--all` tries every secret. When some fail, it prints `Resealed N of M
+secret(s).` and returns an error that names each failed one. It is an error too
+when the store holds no secrets.
 
 ### `xkey platform-store status`
 

@@ -46,6 +46,13 @@ xkey oath generate "GitHub"
 xkey oath generate --all
 ```
 
+In the app, the OATH view shows the code of each TOTP account and renews it
+when its period ends. A HOTP account has a **Next code** button instead: each
+click makes one code and uses one counter value, so click only when you need a
+code. The backend selector filters the list and also chooses where a new
+account is stored. With **All Backends**, a new account goes to the default
+backend.
+
 ## List credentials
 
 ```bash

@@ -30,7 +30,7 @@ register` / `login` are [`headless-webauthn/cli.md`](../headless-webauthn/cli.md
 | `xkey fido2 status` | `fido2_status.go:63` | [below](#xkey-fido2-status) |
 | `xkey fido2 policy`, `profile` | `fido2_policy.go:62`, `:123` | [virtual-authenticator/cli.md](../virtual-authenticator/cli.md) |
 | `xkey fido2 init-token`, `change-so-pin` | `fido2_init_token.go:90`, `:125` | [virtual-authenticator/cli.md](../virtual-authenticator/cli.md) |
-| `xkey fido2 provision-attestation` | `fido2_provision_attestation.go:137` | [below](#xkey-fido2-provision-attestation) |
+| `xkey fido2 provision-attestation` | `fido2_provision_attestation.go:142` | [below](#xkey-fido2-provision-attestation) |
 | `xkey touch` | `touch.go:32` | [below](#xkey-touch) |
 | `xkey unlock` | `unlock.go:64` | [below](#xkey-unlock) |
 
@@ -156,9 +156,9 @@ lost when the daemon exits`. Exits non-zero when no daemon is listening
 Provisions the device's attestation identity so registrations stop reporting
 `fmt: none` and start carrying a WebAuthn Level 2 packed statement with an
 x5c chain. This is a Security Officer operation: the SO PIN gates
-provisioning the identity, not using it, and the command prompts for it on
-the terminal (`Enter SO PIN: `). It has no `--so-pin-stdin` flag and does not
-read `XKEY_SO_PIN`.
+provisioning the identity, not using it. The command reads it from standard
+input with `--so-pin-stdin`, else from `XKEY_SO_PIN`, and else prompts for it
+on the terminal (`Enter SO PIN: `).
 
 Before you run it:
 
@@ -182,6 +182,7 @@ Before you run it:
 | `--validity-days` | `0` | Certificate validity in days (default: the CA's own default) |
 | `--socket` | auto-detect | IPC socket used only for the daemon-liveness check |
 | `--tls-ca` | `""` | CA bundle used to verify TLS transports to xkmsd |
+| `--so-pin-stdin` | `false` | Read the SO PIN from standard input |
 
 ```bash
 xkey fido2 provision-attestation
@@ -201,17 +202,21 @@ presents the installed identity only when its attestation format is
 `packed`. That is the format in effect when nothing sets one, although
 `--help` shows `none`. If `--attestation`, `XKEY_FIDO2_ATTESTATION` or
 `fido2.attestation` names another format, set it back to `packed`. The
-daemon reads `fido2.attestation` from `~/.config/xkey/xkey.yaml`, else
-`/etc/xkey/xkey.yaml`, never from `--config` or the home's `config.yaml`.
+daemon reads `fido2.attestation` from the `--config` file. Without that flag it
+reads `~/.config/xkey/xkey.yaml`, else `/etc/xkey/xkey.yaml`, never the home's
+`config.yaml`.
 The command says so when the current setting would leave the identity
 unused.
 
 An unreachable CA (`ErrAttestProvisionCAUnreachable`) leaves the device
 exactly as it was: the CA is reached before the device generates a key. A
-request the CA refuses (`ErrAttestProvisionCARefused`) does not: the device
+request the CA refuses (`ErrAttestProvisionCARefused`) comes later: the device
 has already generated its new attestation key, which stays without a
-certificate, and with `--rotate` the certificate installed before is lost, so
-the device has no attestation certificate until a later run succeeds.
+certificate until a later run succeeds. With `--rotate` a failure at this point
+puts the old identity back, and the command says that the device keeps it. If
+the old identity cannot be written back
+(`ErrAttestProvisionRestoreFailed`), the device may have no attestation
+certificate: correct the cause and run the command with `--rotate` again.
 
 The other failures it names: an identity already present without `--rotate`
 (`ErrAttestProvisionAlreadyProvisioned`), a device with no SO PIN

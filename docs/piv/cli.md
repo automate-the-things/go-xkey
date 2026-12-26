@@ -48,7 +48,7 @@ xkey piv --backend tpm2 --piv-storage file list
 file's `piv:` section or the matching `XKEY_PIV_*` environment variable
 (`XKEY_PIV_BACKEND`, `XKEY_PIV_STORAGE`, `XKEY_PIV_STORAGE_PATH`,
 `XKEY_PIV_TPM_DEVICE`, `XKEY_PIV_PKCS11_LIBRARY`, `XKEY_PIV_PKCS11_TOKEN`) —
-`xkeyconfig.PIVConfig`, `pkg/config/config.go:95-109`. A flag wins over the
+`xkeyconfig.PIVConfig`, `pkg/config/config.go:99-113`. A flag wins over the
 config/environment source, which wins over the backend-matched default;
 `buildPIVConfig`, `cmd/xkey/cmd/piv.go:596-631`, resolves all six the same
 way `resolveXKMSdURL` resolves the xkmsd endpoint

@@ -61,8 +61,8 @@ xkey ssh keys generate --server https://xkms.example.com:8443 \
   --name yubikey-ssh --type ecdsa-p256 --backend pkcs11
 ```
 
-Barrier sealing saves the module and token to `~/.config/xkey/xkey.yaml`
-(the CLI reads `~/.xkey/config.yaml`, see the note below). It asks for the
+Barrier sealing saves the module and token to `~/.xkey/config.yaml`, the file
+the CLI reads (see the note below). It asks for the
 token PIN, then the barrier password twice, in the terminal, so run it on
 its own:
 
@@ -96,10 +96,9 @@ config keys `piv.pkcs11_library` and `piv.pkcs11_token`, which `auth login`
 also reads), and the PIN from `--pkcs11-pin-stdin` or the
 `XKEY_PIV_PKCS11_PIN` environment variable — never as a flag value. `barrier
 init` prompts for the token PIN once and seals it to this host's TPM. It
-saves the module and token label to `~/.config/xkey/xkey.yaml`, the desktop
-app's file, while `xkey barrier unseal` reads the CLI's file
-(`~/.xkey/config.yaml`): give the unseal `--config ~/.config/xkey/xkey.yaml`
-or copy the `barrier.pkcs11` settings across. See
+saves the module and token label to the file the CLI reads
+(`~/.xkey/config.yaml`, or the `--config` file), so `xkey barrier unseal` finds
+them. See
 [CLI](cli.md) for every flag.
 
 ## When to use the GUI vs. the CLI

@@ -23,7 +23,7 @@ dispatch, no DANE, no Noise on that path.
 ## Certificate purposes
 
 The closed set, from `trustAddCmd`'s `--purpose` help
-(`cmd/xkey/cmd/trust.go:359`):
+(`cmd/xkey/cmd/trust.go:396`):
 
 ```
 general | tpm-manufacturer | android-hardware | user-ca | bootstrap-ca | idevid-issuer | synced
@@ -54,7 +54,7 @@ and the attestation verifier's pool builder refuses it with
 | `trust import-platform <host:port>` | same flag set as `trust fetch` — `--spki-pin` **required** |
 
 There is no `trust test` verb. `trustCmd.AddCommand` registers exactly the ten
-verbs above (`cmd/xkey/cmd/trust.go:355`,
+verbs above (`cmd/xkey/cmd/trust.go:392`,
 `cmd/xkey/cmd/trust_fetch.go:110`); `trustTestCmd` in
 `tpm_signer_trust_test.go` is an unrelated Go-test helper function name, not a
 CLI command.
@@ -112,7 +112,7 @@ three cannot drift
   (`executeTrustFetch`, `cmd/xkey/cmd/trust_fetch.go:166`); there is no
   `--insecure-first-touch` flag, and a fresh command build never has one
   (`TestTrustFetchCmd_NoTOFUFlag`, `TestRegisterTrustFetchFlags`,
-  `cmd/xkey/cmd/trust_fetch_test.go:144,383`).
+  `cmd/xkey/cmd/trust_fetch_test.go:157,465`).
 - **Session resumption is disabled on the pinned fetch path**, deliberately.
   `go-xkms/pkg/trust/fetcher` builds its TLS configuration with
   `go-xkms/pkg/trust/bootstrap.PinTLSConfig`, which enforces the pin in

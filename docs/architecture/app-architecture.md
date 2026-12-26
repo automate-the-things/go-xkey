@@ -50,7 +50,7 @@ Two small xkey packages serve both CLI and GUI:
 
 ## Unified Configuration
 
-The GUI reads `~/.config/xkey/xkey.yaml` (`ConfigPath`, `pkg/config/load.go:76`) through `config.Load()`. The CLI resolves the xKey home first (`xhome.Resolve`, called in `cmd/xkey/cmd/root.go`) and reads, in order of precedence, the `--config` file (`LoadFromPath`), the home's `config.yaml` (`LoadFromHome`, see [xhome.md](xhome.md)), and only without a home `config.Load()` (`initConfig`, `root.go`). The two files hold the same schema; they are one file only when the xKey home's `config.yaml` and `~/.config/xkey/xkey.yaml` are the same path. GUI bootstrap state needed before the barrier opens stays in `gui.json` (`pkg/gui/config.go:288`).
+The GUI reads `~/.config/xkey/xkey.yaml` (`ConfigPath`, `pkg/config/load.go:79`) through `config.Load()`. The CLI resolves the xKey home first (`xhome.Resolve`, called in `cmd/xkey/cmd/root.go`) and reads, in order of precedence, the `--config` file (`LoadFromPath`), the home's `config.yaml` (`LoadFromHome`, see [xhome.md](xhome.md)), and only without a home `config.Load()` (`initConfig`, `root.go`). Code that changes a config and saves it, such as the setup wizard, loads it with `LoadForEdit`, `LoadFromPathForEdit` or `LoadFromHomeForEdit`, which leave out the environment. The two files hold the same schema; they are one file only when the xKey home's `config.yaml` and `~/.config/xkey/xkey.yaml` are the same path. GUI bootstrap state needed before the barrier opens stays in `gui.json` (`pkg/gui/config.go:288`).
 
 ```
 ~/.config/xkey/
@@ -60,13 +60,15 @@ The GUI reads `~/.config/xkey/xkey.yaml` (`ConfigPath`, `pkg/config/load.go:76`)
 
 ### Load Order
 
-`config.Load()` (`pkg/config/load.go:88`):
+`config.Load()` (`pkg/config/load.go:91`):
 
 1. `~/.config/xkey/xkey.yaml` (user config)
 2. `/etc/xkey/xkey.yaml` (system fallback)
 3. `DefaultConfig()` (built-in defaults)
 
-`LoadFromHome` follows the same order with the home's `config.yaml` in place of the first file. Only the first file found is read. Environment variables with the `XKEY_` prefix override any loaded value (`envPrefix`, `load.go:37`; `newViperInstance`, `:169`); Viper handles merging.
+`LoadFromHome` follows the same order with the home's `config.yaml` in place of the first file. Only the first file found is read. Environment variables with the `XKEY_` prefix override any loaded value (`envPrefix`, `load.go:37`; `newViperInstance`, `:220`); Viper handles merging.
+
+A file that exists but cannot be loaded is an error, also when it is a symbolic link with a missing target; the next file is not tried. CLI commands then refuse to run, and the desktop app opens no store until the file is repaired.
 
 See [app-configuration.md](../configuration/app-configuration.md) for the field reference.
 

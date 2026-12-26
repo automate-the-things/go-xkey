@@ -164,7 +164,8 @@ xkey fido2 init-token            # once
 xkey fido2 provision-attestation
 ```
 
-This is Security Officer work — it prompts for the SO PIN, because turning
+This is Security Officer work — it asks for the SO PIN (or reads it from
+standard input with `--so-pin-stdin`, or from `XKEY_SO_PIN`), because turning
 on attestation is provisioning a new trust claim, not an everyday
 operation. The private key is generated on the device and never leaves it;
 only a certificate signing request travels to the CA.
